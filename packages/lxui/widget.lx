@@ -122,6 +122,28 @@ pub enum Content {
     HoverCard,
     /// 浮动面板容器：`title` 非空时顶部 32px 标题带画 14px 标题 + 底部分隔线，子节点下移。
     FloatingPanel { title: str },
+    /// 可调整大小容器：paint 在右下角画三枚斜向 2×2 调整柄（theme.border_strong）。
+    Resizable,
+    /// 可用宽度容器：paint 在左右两侧画 1px border 竖线（宽度边界）。
+    AvailableWidth,
+    /// 分段容器：paint 画 1px border 圆角外框 + 相邻子节点间 1px 竖分隔线。
+    Segmented,
+    /// 步骤容器：paint 在左侧画 1px border 竖直引导线。
+    Steps,
+    /// 面包屑容器：paint 在相邻子节点间画 `>` 形箭头分隔符。
+    Breadcrumb,
+    /// 切换按钮组容器：paint 画 1px border 圆角外框 + 相邻子节点间 1px 竖分隔线。
+    ToggleGroup,
+    /// 单选按钮组容器：paint 在左侧画 1px border 竖直边界线。
+    RadioGroup,
+    /// 标签页容器：paint 在底边画 1px border 横线。
+    Tabs,
+    /// 可折叠容器：paint 在顶部 32px 标题带画向下箭头 + 底部分隔线，子节点下移。
+    Collapsible,
+    /// 手风琴容器：paint 画 1px border 圆角外框 + 相邻子节点间 1px 横分隔线。
+    Accordion,
+    /// 表单容器：paint 画 1px border 圆角外框。
+    Form,
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -187,6 +209,17 @@ impl Content {
             Content::Menu => (0.0f32, 0.0f32),
             Content::HoverCard => (0.0f32, 0.0f32),
             Content::FloatingPanel { title } => (0.0f32, 0.0f32),
+            Content::Resizable => (0.0f32, 0.0f32),
+            Content::AvailableWidth => (0.0f32, 0.0f32),
+            Content::Segmented => (0.0f32, 0.0f32),
+            Content::Steps => (0.0f32, 0.0f32),
+            Content::Breadcrumb => (0.0f32, 0.0f32),
+            Content::ToggleGroup => (0.0f32, 0.0f32),
+            Content::RadioGroup => (0.0f32, 0.0f32),
+            Content::Tabs => (0.0f32, 0.0f32),
+            Content::Collapsible => (0.0f32, 0.0f32),
+            Content::Accordion => (0.0f32, 0.0f32),
+            Content::Form => (0.0f32, 0.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -708,34 +741,34 @@ impl Widget {
         return Widget::new(style, Content::Box, children)
     }
 
-    /// 可调整大小容器（`resizable`），简化实现：垂直容器，调整由上层处理。
+    /// 可调整大小容器（`resizable`），垂直容器；paint 在右下角画调整柄。
     fn resizable(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Resizable, children)
     }
 
-    /// 可用宽度容器（`available-width`），宽度填满父节点供子节点测量。
+    /// 可用宽度容器（`available-width`），宽度填满父节点供子节点测量；paint 画左右宽度边界线。
     fn available_width(children: Vec<Widget>): Widget {
         let style = Style::column().w_fill()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::AvailableWidth, children)
     }
 
-    /// 分段容器（`segmented`），水平排列子节点。
+    /// 分段容器（`segmented`），水平排列子节点；paint 画圆角外框与竖分隔线。
     fn segmented(children: Vec<Widget>): Widget {
-        let style = Style::row()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::row().rounded(6.0f32)
+        return Widget::new(style, Content::Segmented, children)
     }
 
-    /// 步骤容器（`steps`），垂直排列子节点。
+    /// 步骤容器（`steps`），垂直排列子节点；paint 画左侧竖直引导线。
     fn steps(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().pl(20.0f32)
+        return Widget::new(style, Content::Steps, children)
     }
 
-    /// 面包屑容器（`breadcrumb`），水平排列子节点。
+    /// 面包屑容器（`breadcrumb`），水平排列子节点；paint 在子节点间画箭头分隔符。
     fn breadcrumb(children: Vec<Widget>): Widget {
-        let style = Style::row()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::row().gap(8.0f32)
+        return Widget::new(style, Content::Breadcrumb, children)
     }
 
     /// 分隔线（`separator`）。
@@ -844,10 +877,10 @@ impl Widget {
         return Widget::new(style, Content::Toggle { on: on, label: label }, Vec::new())
     }
 
-    /// 切换按钮组（`toggle-group`），容器。
+    /// 切换按钮组（`toggle-group`），水平容器；paint 画圆角外框与竖分隔线。
     fn toggle_group(children: Vec<Widget>): Widget {
-        let style = Style::row()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::row().rounded(6.0f32)
+        return Widget::new(style, Content::ToggleGroup, children)
     }
 
     /// 复选框（`checkbox`），简化：使用 Check 变体。
@@ -855,10 +888,10 @@ impl Widget {
         return Widget::new(Style::default(), Content::Check { checked: checked, mixed: false, hover: 0.0f32 }, Vec::new())
     }
 
-    /// 单选按钮组（`radio-group`），容器。
+    /// 单选按钮组（`radio-group`），垂直容器；paint 画左侧竖直边界线。
     fn radio_group(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().pl(12.0f32)
+        return Widget::new(style, Content::RadioGroup, children)
     }
 
     /// 滑块（`slider`），value/max 决定填充比例与滑块位置（paint 画轨道/填充/滑块）。
@@ -993,10 +1026,10 @@ impl Widget {
         return Widget::new(style, Content::TimeInput { text: text, placeholder: placeholder }, Vec::new())
     }
 
-    /// 标签页容器（`tabs`），容器。
+    /// 标签页容器（`tabs`），垂直容器；paint 在底边画 1px 分隔线。
     fn tabs(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Tabs, children)
     }
 
     /// 侧栏项（`sidebar-item`），未选中；paint 画左对齐 14px 文本。
@@ -1011,22 +1044,22 @@ impl Widget {
         return Widget::new(style, Content::SidebarItem { label: label, active: true }, Vec::new())
     }
 
-    /// 可折叠容器（`collapsible`），容器。
+    /// 可折叠容器（`collapsible`），垂直容器；顶部 32px 标题带画折叠箭头 + 分隔线，子节点下移。
     fn collapsible(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().pt(32.0f32)
+        return Widget::new(style, Content::Collapsible, children)
     }
 
-    /// 手风琴容器（`accordion`），容器。
+    /// 手风琴容器（`accordion`），垂直容器；paint 画圆角外框与横分隔线。
     fn accordion(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Accordion, children)
     }
 
-    /// 表单容器（`form`），容器。
+    /// 表单容器（`form`），垂直容器；paint 画圆角外框。
     fn form(children: Vec<Widget>): Widget {
         let style = Style::column().gap(12.0f32)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Form, children)
     }
 
     /// 表单字段（`field`），label + children；顶部 20px 标签带画 12px 弱化色标签。

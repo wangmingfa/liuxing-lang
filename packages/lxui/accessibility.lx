@@ -95,6 +95,12 @@ pub const ROLE_LIST: u32 = 24
 pub const ROLE_MENU: u32 = 25
 /// 菜单栏（MenuBar）。
 pub const ROLE_MENUBAR: u32 = 26
+/// 导航（面包屑 Breadcrumb）。
+pub const ROLE_NAVIGATION: u32 = 27
+/// 标签页列表（Tabs）。
+pub const ROLE_TABLIST: u32 = 28
+/// 表单（Form）。
+pub const ROLE_FORM: u32 = 29
 
 // ---- 状态 ----
 
@@ -209,6 +215,17 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Menu => ROLE_MENU,
             Content::HoverCard => ROLE_GROUP,
             Content::FloatingPanel { .. } => ROLE_GROUP,
+            Content::Resizable => ROLE_GROUP,
+            Content::AvailableWidth => ROLE_GROUP,
+            Content::Segmented => ROLE_GROUP,
+            Content::Steps => ROLE_GROUP,
+            Content::Breadcrumb => ROLE_NAVIGATION,
+            Content::ToggleGroup => ROLE_GROUP,
+            Content::RadioGroup => ROLE_GROUP,
+            Content::Tabs => ROLE_TABLIST,
+            Content::Collapsible => ROLE_GROUP,
+            Content::Accordion => ROLE_GROUP,
+            Content::Form => ROLE_FORM,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },

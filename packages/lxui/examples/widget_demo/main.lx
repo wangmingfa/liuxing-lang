@@ -2,6 +2,7 @@
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/widget_demo/main.lx
 // 输出为纯 ASCII：每例打印 direction/gap/wrap/columns/both_axes，便于逐行断言。
 
+use lxui::frame::assertions::content_kind
 use lxui::style::Direction
 use lxui::style::Sizing
 use lxui::widget::Widget
@@ -55,4 +56,14 @@ fn main() {
     println(`sep_ok`)
     let sp = Widget::spacer(40.0f32, 20.0f32)
     println(`spacer_w=${sizing_name(sp.style.width)} spacer_h=${sizing_name(sp.style.height)}`)
+    let rsz = Widget::resizable(kids())
+    println(`resizable_kind=${content_kind(&rsz.content)}`)
+    let aw = Widget::available_width(kids())
+    println(`available_width_kind=${content_kind(&aw.content)}`)
+    let sg = Widget::segmented(kids())
+    println(`segmented_kind=${content_kind(&sg.content)}`)
+    let st = Widget::steps(kids())
+    println(`steps_kind=${content_kind(&st.content)}`)
+    let bc = Widget::breadcrumb(kids())
+    println(`breadcrumb_kind=${content_kind(&bc.content)}`)
 }

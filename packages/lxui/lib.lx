@@ -351,6 +351,21 @@
 //!   `KIND_HOVER_CARD`（55）/`KIND_FLOATING_PANEL`（56）。
 //! - `examples/paint_demo/` 追加 T 段逐像素断言；`examples/overlay_widget_demo/` 追加种类编码与标题/侧边输出。
 //!
+//! 布局与输入容器控件细化第十批（设计稿 §7.40）：
+//! - `lxui::widget`：`Content` 新增 `Resizable`/`AvailableWidth`/`Segmented`/`Steps`/`Breadcrumb`/
+//!   `ToggleGroup`/`RadioGroup`/`Tabs`/`Collapsible`/`Accordion`/`Form`；构造函数改用新变体并调整样式
+//!   （`breadcrumb` gap 8、`steps`/`radio_group`/`collapsible` 左侧或顶部留白、`form` gap 12、`segmented`/`toggle_group` 圆角 6）。
+//! - `lxui::paint`：`paint_resizable_grip` 右下角三枚调整柄；`paint_available_width_edges` 左右 1px 边界；
+//!   `paint_steps_guide`/`paint_radio_group_guide` 竖直引导线；`paint_tabs_bottom` 底边横线；
+//!   `paint_collapsible` 顶部 32px 标题带箭头 + 分隔线；`paint_data_separators` 支持竖分隔线（Segmented/ToggleGroup）、
+//!   面包屑箭头（Breadcrumb）与横分隔线（Accordion）；圆角外框复用 `paint_overlay_surface`。
+//! - `lxui::accessibility`：新增 `ROLE_NAVIGATION`（27）/`ROLE_TABLIST`（28）/`ROLE_FORM`（29）。
+//! - `lxui::frame::assertions`：`KIND_RESIZABLE`（57）/`KIND_AVAILABLE_WIDTH`（58）/`KIND_SEGMENTED`（59）/
+//!   `KIND_STEPS`（60）/`KIND_BREADCRUMB`（61）/`KIND_TOGGLE_GROUP`（62）/`KIND_RADIO_GROUP`（63）/
+//!   `KIND_TABS`（64）/`KIND_COLLAPSIBLE`（65）/`KIND_ACCORDION`（66）/`KIND_FORM`（67）。
+//! - `examples/paint_demo/` 追加 U 段逐像素断言；`examples/widget_demo/` 与 `examples/input_widget_demo/`
+//!   追加种类编码输出。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

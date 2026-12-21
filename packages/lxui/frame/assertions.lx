@@ -63,6 +63,17 @@ pub const KIND_MENU_BAR: u32 = 53
 pub const KIND_MENU: u32 = 54
 pub const KIND_HOVER_CARD: u32 = 55
 pub const KIND_FLOATING_PANEL: u32 = 56
+pub const KIND_RESIZABLE: u32 = 57
+pub const KIND_AVAILABLE_WIDTH: u32 = 58
+pub const KIND_SEGMENTED: u32 = 59
+pub const KIND_STEPS: u32 = 60
+pub const KIND_BREADCRUMB: u32 = 61
+pub const KIND_TOGGLE_GROUP: u32 = 62
+pub const KIND_RADIO_GROUP: u32 = 63
+pub const KIND_TABS: u32 = 64
+pub const KIND_COLLAPSIBLE: u32 = 65
+pub const KIND_ACCORDION: u32 = 66
+pub const KIND_FORM: u32 = 67
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -122,6 +133,17 @@ pub fn content_kind(c: &Content): u32 {
         Content::Menu => KIND_MENU,
         Content::HoverCard => KIND_HOVER_CARD,
         Content::FloatingPanel { .. } => KIND_FLOATING_PANEL,
+        Content::Resizable => KIND_RESIZABLE,
+        Content::AvailableWidth => KIND_AVAILABLE_WIDTH,
+        Content::Segmented => KIND_SEGMENTED,
+        Content::Steps => KIND_STEPS,
+        Content::Breadcrumb => KIND_BREADCRUMB,
+        Content::ToggleGroup => KIND_TOGGLE_GROUP,
+        Content::RadioGroup => KIND_RADIO_GROUP,
+        Content::Tabs => KIND_TABS,
+        Content::Collapsible => KIND_COLLAPSIBLE,
+        Content::Accordion => KIND_ACCORDION,
+        Content::Form => KIND_FORM,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }

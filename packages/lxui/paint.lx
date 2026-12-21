@@ -1,7 +1,7 @@
 // 绘制通道（paint pass）：把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`。
 //
 // 一帧按先序遍历值树并与布局树逐节点对位，每个节点依次画：阴影 → 背景/渐变 →
-// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel/Image/Drawing/Custom）→ 子节点 → 数据容器行分隔线 → 焦点环。
+// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel/Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form/Image/Drawing/Custom）→ 子节点 → 数据容器行分隔线 → 焦点环。
 // `clip`（`overflow_hidden`）与 `opacity < 1` 的节点先画进独立图层，再按图层矩形裁剪、
 // 以 `opacity` 合成回父层（组透明度）；其余节点直接画进当前位图。
 // 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
@@ -1162,6 +1162,64 @@ fn paint_floating_panel(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, title:
     }
 }
 
+fn paint_resizable_grip(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.width < 12.0f32 * scale || rect.height < 12.0f32 * scale {
+        return
+    }
+    let sz = 2.0f32 * scale
+    fill_rect(&mut * bmp, &Rect::new(rect.right() - 4.0f32 * scale, rect.bottom() - 4.0f32 * scale, sz, sz), theme.border_strong)
+    fill_rect(&mut * bmp, &Rect::new(rect.right() - 7.0f32 * scale, rect.bottom() - 7.0f32 * scale, sz, sz), theme.border_strong)
+    fill_rect(&mut * bmp, &Rect::new(rect.right() - 10.0f32 * scale, rect.bottom() - 10.0f32 * scale, sz, sz), theme.border_strong)
+}
+
+fn paint_available_width_edges(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let w = 1.0f32 * scale
+    fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y, w, rect.height), theme.border)
+    fill_rect(&mut * bmp, &Rect::new(rect.right() - w, rect.y, w, rect.height), theme.border)
+}
+
+fn paint_steps_guide(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let gx = rect.x + 8.0f32 * scale
+    stroke_line(&mut * bmp, &Point::new(gx, rect.y), &Point::new(gx, rect.bottom()), 1.0f32 * scale, theme.border)
+}
+
+fn paint_radio_group_guide(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let gx = rect.x + 4.0f32 * scale
+    fill_rect(&mut * bmp, &Rect::new(gx, rect.y, 1.0f32 * scale, rect.height), theme.border)
+}
+
+fn paint_tabs_bottom(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let h = 1.0f32 * scale
+    fill_rect(&mut * bmp, &Rect::new(rect.x, rect.bottom() - h, rect.width, h), theme.border)
+}
+
+fn paint_collapsible(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let bar_h = 32.0f32 * scale
+    let cx = rect.x + 12.0f32 * scale
+    let cy = rect.y + 16.0f32 * scale
+    let cw = 1.5f32 * scale
+    stroke_line(&mut * bmp, &Point::new(cx - 4.0f32 * scale, cy - 2.0f32 * scale), &Point::new(cx, cy + 2.0f32 * scale), cw, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx, cy + 2.0f32 * scale), &Point::new(cx + 4.0f32 * scale, cy - 2.0f32 * scale), cw, theme.muted_foreground)
+    if rect.height > bar_h {
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y + bar_h, rect.width, 1.0f32 * scale), theme.border)
+    }
+}
+
 fn paint_table_frame(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
@@ -1218,25 +1276,49 @@ fn paint_pagination(bmp: &mut Bitmap, rect: &Rect, page: u32, total: u32, theme:
 
 /// 数据容器行分隔线：List/KeyedList/Table/DescriptionList 在相邻子节点根节点顶边画 1px border。
 fn paint_data_separators(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, idx: usize, rect: &Rect, theme: &Theme, scale: f32, ox: f32, oy: f32) {
-    let divided = match &w.content {
-        Content::List { divided } => divided,
-        Content::KeyedList { divided } => divided,
-        Content::Table { bordered } => bordered,
-        Content::DescriptionList => true,
-        _ => false,
+    let mode: u32 = match &w.content {
+        Content::List { divided } => if divided { 1u32 } else { 0u32 },
+        Content::KeyedList { divided } => if divided { 1u32 } else { 0u32 },
+        Content::Table { bordered } => if bordered { 1u32 } else { 0u32 },
+        Content::DescriptionList => 1u32,
+        Content::Accordion => 1u32,
+        Content::Segmented => 2u32,
+        Content::ToggleGroup => 2u32,
+        Content::Breadcrumb => 3u32,
+        _ => 0u32,
     }
-    if !divided {
+    if mode == 0 {
         return
     }
     let mut i = idx + 1
     let mut k: usize = 0
     let m = w.children.len()
+    let mut prev_right = rect.x
     while k < m {
-        if k > 0 && i < tree.nodes.len() {
+        if i < tree.nodes.len() {
             let r = srect(&tree.nodes[i].rect, scale, ox, oy)
-            if r.y > rect.y && r.y < rect.bottom() {
-                stroke_line(&mut * bmp, &Point::new(rect.x, r.y), &Point::new(rect.right(), r.y), 1.0f32 * scale, theme.border)
+            if k > 0 {
+                if mode == 1u32 {
+                    if r.y > rect.y && r.y < rect.bottom() {
+                        stroke_line(&mut * bmp, &Point::new(rect.x, r.y), &Point::new(rect.right(), r.y), 1.0f32 * scale, theme.border)
+                    }
+                } else if mode == 2u32 {
+                    let bx = (prev_right + r.x) / 2.0f32
+                    if r.height > 2.0f32 * scale {
+                        stroke_line(&mut * bmp, &Point::new(bx, rect.y + 1.0f32 * scale), &Point::new(bx, rect.bottom() - 1.0f32 * scale), 1.0f32 * scale, theme.border)
+                    }
+                } else {
+                    let gap = r.x - prev_right
+                    if gap >= 4.0f32 * scale && r.height > 0.0f32 {
+                        let cx = (prev_right + r.x) / 2.0f32
+                        let cy = rect.y + rect.height / 2.0f32
+                        let cw = 1.5f32 * scale
+                        stroke_line(&mut * bmp, &Point::new(cx - 2.0f32 * scale, cy - 4.0f32 * scale), &Point::new(cx + 2.0f32 * scale, cy), cw, theme.muted_foreground)
+                        stroke_line(&mut * bmp, &Point::new(cx + 2.0f32 * scale, cy), &Point::new(cx - 2.0f32 * scale, cy + 4.0f32 * scale), cw, theme.muted_foreground)
+                    }
+                }
             }
+            prev_right = r.right()
         }
         i = i + subtree_count(&w.children[k])
         k = k + 1
@@ -1412,6 +1494,37 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::FloatingPanel { title } => {
             paint_floating_panel(&mut * bmp, rect, &corners, title, theme, scale)
+        }
+        Content::Resizable => {
+            paint_resizable_grip(&mut * bmp, rect, theme, scale)
+        }
+        Content::AvailableWidth => {
+            paint_available_width_edges(&mut * bmp, rect, theme, scale)
+        }
+        Content::Segmented => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::Steps => {
+            paint_steps_guide(&mut * bmp, rect, theme, scale)
+        }
+        Content::Breadcrumb => {}
+        Content::ToggleGroup => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::RadioGroup => {
+            paint_radio_group_guide(&mut * bmp, rect, theme, scale)
+        }
+        Content::Tabs => {
+            paint_tabs_bottom(&mut * bmp, rect, theme, scale)
+        }
+        Content::Collapsible => {
+            paint_collapsible(&mut * bmp, rect, theme, scale)
+        }
+        Content::Accordion => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::Form => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
         }
         Content::Image { width, height, src } => {
             if has_icon(src) {
