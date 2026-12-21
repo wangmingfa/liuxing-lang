@@ -11,8 +11,8 @@
 //   回退为占位圆角块；真实平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 接入；
 // - 虚线/点线边框沿圆角矩形边界中线按弧长布段（虚线 4 倍线宽实段 + 2 倍线宽间隔，点线直径=线宽圆点、中心间距 2 倍线宽）；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
 // - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 的 `src` 命中内置图标名时
-//   按 `icons.lx` 路径表描边；否则按路径读 PNG 解码后最近邻缩放绘制（圆角裁剪），
-//   读取或解码失败回退占位框；
+//   按 `icons.lx` 路径表描边；否则按路径读 PNG 解码后按 `ImageFit`（Fill/Contain/Cover/None）
+//   最近邻缩放绘制（圆角裁剪），读取或解码失败回退占位框；
 // - 阴影用 4 层扩散圆角矩形近似模糊。
 
 use @bitmap::Bitmap
@@ -47,6 +47,7 @@ use @textlayout::layout_lines
 use @textlayout::line_visual_order
 use @theme::Theme
 use @widget::Content
+use @widget::ImageFit
 use @widget::Widget
 
 fn clamp01(v: f32): f32 {
@@ -894,14 +895,56 @@ fn corner_radius_at(px: f32, py: f32, rect: &Rect, corners: &Corners): f32 {
     return corners.bottom_right
 }
 
-fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap) {
+fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, scale: f32) {
     if rect.is_empty() || img.width <= 0 || img.height <= 0 {
         return
     }
-    let x0 = (rect.x.floor() as i32).max(0)
-    let y0 = (rect.y.floor() as i32).max(0)
-    let x1 = (rect.right().ceil() as i32).min(bmp.width)
-    let y1 = (rect.bottom().ceil() as i32).min(bmp.height)
+    let iw = img.width as f32
+    let ih = img.height as f32
+    let mut dest = *rect
+    let mut sx0 = 0.0f32
+    let mut sy0 = 0.0f32
+    let mut sw = iw
+    let mut sh = ih
+    match fit {
+        ImageFit::Fill => {}
+        ImageFit::Contain => {
+            let k = (rect.width / iw).min(rect.height / ih)
+            let dw = iw * k
+            let dh = ih * k
+            dest = Rect::new(
+                rect.x + (rect.width - dw) / 2.0f32,
+                rect.y + (rect.height - dh) / 2.0f32,
+                dw,
+                dh,
+            )
+        }
+        ImageFit::Cover => {
+            let k = (rect.width / iw).max(rect.height / ih)
+            sw = rect.width / k
+            sh = rect.height / k
+            sx0 = (iw - sw) / 2.0f32
+            sy0 = (ih - sh) / 2.0f32
+        }
+        ImageFit::None => {
+            let dw = iw * scale
+            let dh = ih * scale
+            dest = Rect::new(
+                rect.x + (rect.width - dw) / 2.0f32,
+                rect.y + (rect.height - dh) / 2.0f32,
+                dw,
+                dh,
+            )
+        }
+    }
+    let lx = rect.x.max(dest.x)
+    let ty = rect.y.max(dest.y)
+    let rx = rect.right().min(dest.right())
+    let by = rect.bottom().min(dest.bottom())
+    let x0 = (lx.floor() as i32).max(0)
+    let y0 = (ty.floor() as i32).max(0)
+    let x1 = (rx.ceil() as i32).min(bmp.width)
+    let y1 = (by.ceil() as i32).min(bmp.height)
     let mut y = y0
     while y < y1 {
         let mut x = x0
@@ -911,10 +954,10 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
             let r = corner_radius_at(px, py, rect, corners)
             let cov = rounded_coverage(px, py, rect, r)
             if cov > 0.0f32 {
-                let u = (px - rect.x) / rect.width
-                let v = (py - rect.y) / rect.height
-                let mut sx = (u * img.width as f32).floor() as i32
-                let mut sy = (v * img.height as f32).floor() as i32
+                let u = (px - dest.x) / dest.width
+                let v = (py - dest.y) / dest.height
+                let mut sx = (sx0 + u * sw).floor() as i32
+                let mut sy = (sy0 + v * sh).floor() as i32
                 if sx < 0 {
                     sx = 0
                 }
@@ -948,14 +991,14 @@ fn load_image(src: str): Option<Bitmap> {
     return out
 }
 
-fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, theme: &Theme, scale: f32) {
+fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
     let mut drawn = false
     match load_image(src) {
         Option::Some(img) => {
-            paint_decoded_image(&mut * bmp, rect, corners, &img)
+            paint_decoded_image(&mut * bmp, rect, corners, &img, fit, scale)
             drawn = true
         }
         Option::None => {}
@@ -1935,11 +1978,11 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Scroll { both } => {}
         Content::Overlay => {}
-        Content::Image { width, height, src } => {
+        Content::Image { width, height, src, fit } => {
             if has_icon(src) {
                 let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)
             } else {
-                paint_image(&mut * bmp, &content, &corners, src, theme, scale)
+                paint_image(&mut * bmp, &content, &corners, src, fit, theme, scale)
             }
         }
         Content::Custom { key, revision, width, height } => {

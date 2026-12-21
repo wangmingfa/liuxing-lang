@@ -397,6 +397,13 @@
 //!   `paint_decoded_image`（最近邻缩放 + 圆角裁剪），失败回退原占位框。
 //! - `examples/paint_demo/` 新增三张 PNG fixture 与 X 段逐像素断言。
 //!
+//! 绘制通道细化第十五批（设计稿 §7.45）：
+//! - `lxui::widget`：新增 `ImageFit`（Fill/Contain/Cover/None），`Content::Image` 增加 `fit` 字段，
+//!   新增 `Widget::image_fit`；`image`/`icon`/`avatar` 默认 Fill。
+//! - `lxui::paint`：`paint_decoded_image` 按 `ImageFit` 求目标矩形与源窗口（Contain 居中留白、
+//!   Cover 居中裁剪、None 原始尺寸居中），最近邻采样与圆角裁剪不变。
+//! - `examples/paint_demo/` X 段追加 `image_fit=...` 逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

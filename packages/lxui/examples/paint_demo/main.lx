@@ -29,6 +29,7 @@ use lxui::style::Gradient
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Content
+use lxui::widget::ImageFit
 use lxui::widget::Widget
 
 fn px(bmp: &Bitmap, x: i32, y: i32): str {
@@ -679,6 +680,28 @@ fn main() {
     let fb_root = Widget::container(Style::default().p(10.0f32).bg(white), one(fb_w))
     let fb_bmp = render_widget(&fb_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
     assert_eq(px(&fb_bmp, 15, 11), "244,244,245,255")
+    // 图像适配模式：Contain 居中留白 / Cover 居中裁剪 / None 原始尺寸居中
+    let ct_w = Widget::image_fit(Style::default(), 20.0f32, 20.0f32, rgba_path, ImageFit::Contain)
+    let ct_root = Widget::container(Style::default().p(10.0f32).bg(white), one(ct_w))
+    let ct_bmp = render_widget(&ct_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&ct_bmp, 10, 12), "255,255,255,255")
+    assert_eq(px(&ct_bmp, 12, 12), "10,20,30,255")
+    assert_eq(px(&ct_bmp, 28, 12), "255,255,255,255")
+    let cv_w = Widget::image_fit(Style::default(), 20.0f32, 20.0f32, rgba_path, ImageFit::Cover)
+    let cv_root = Widget::container(Style::default().p(10.0f32).bg(white), one(cv_w))
+    let cv_bmp = render_widget(&cv_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&cv_bmp, 12, 11), "10,20,30,255")
+    assert_eq(px(&cv_bmp, 12, 26), "1,2,3,255")
+    assert_eq(px(&im_bmp, 12, 26), "0,0,0,255")
+    let nt_w = Widget::image_fit(Style::default(), 20.0f32, 20.0f32, gray_path, ImageFit::None)
+    let nt_root = Widget::container(Style::default().p(10.0f32).bg(white), one(nt_w))
+    let nt_bmp = render_widget(&nt_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&nt_bmp, 18, 19), "255,255,255,255")
+    assert_eq(px(&nt_bmp, 19, 19), "0,0,0,255")
+    assert_eq(px(&nt_bmp, 20, 19), "255,255,255,255")
+    assert_eq(px(&nt_bmp, 19, 20), "128,128,128,255")
+    assert_eq(px(&nt_bmp, 20, 20), "64,64,64,255")
     println(`png_decode=${rgba_img.width},${rgba_img.height}|${px(&rgba_img, 0, 0)}|${px(&rgba_img, 1, 1)}|${px(&rgba_img, 0, 2)}|${px(&rgba_img, 1, 4)}|${px(&rgba_img, 3, 2)}|${px(&gray_img, 0, 0)}|${px(&gray_img, 1, 1)}|${px(&pal_img, 0, 0)}|${px(&pal_img, 1, 0)}`)
     println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
+    println(`image_fit=${px(&ct_bmp, 10, 12)}|${px(&ct_bmp, 12, 12)}|${px(&ct_bmp, 28, 12)}|${px(&cv_bmp, 12, 11)}|${px(&cv_bmp, 12, 26)}|${px(&nt_bmp, 18, 19)}|${px(&nt_bmp, 19, 19)}|${px(&nt_bmp, 20, 19)}|${px(&nt_bmp, 19, 20)}|${px(&nt_bmp, 20, 20)}`)
 }
