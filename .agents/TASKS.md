@@ -14,11 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-<<<<<<< HEAD
-=======
-| lxpf macOS 真实现收尾：修复字体 `font_glyph_info` ABI 与度量改用已加载字体、剪贴板 UTI 往返、无障碍注册/焦点状态、demo 与回归同步 | wangmingfa | `feat/lxpf-macos` | 2026-12-21 | `packages/lxpf/ffi/platform.c`、`font.lx`、`clipboard.lx`、`a11y.lx`、`lib.lx`、`examples/platform_demo/main.lx`、`crates/lx/tests/platform_ffi.rs`、设计稿、`PROGRESS.md` |
-| 网络剩余缺口：`core::net` 补 UDP（`UdpSocket`）与 Unix domain socket（`UnixStream`/`UnixListener` 及异步版），同步 + 异步双口径，含设计稿、运行时内建、集成测试与文档 | doubao-agent | feat/net-udp-unix | 12-21 | `docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`core/net.lx`、`crates/lx/src/codegen.rs`、`crates/lx/tests/net_udp_unix.rs`、`tests/core/net_udp_unix.lx`、`docs/tutorial/17.resources.md`、`docs/tutorial/19.concurrency.md`、`docs/design/流星语言系统接口分层设计-v2.md` |
->>>>>>> feat/lxpf-macos
 
 
 
@@ -89,6 +84,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxpf macOS 真实现收尾：字体 `font_glyph_info` ABI 修正 + 已加载字体度量 + 剪贴板 UTI 往返 + 无障碍注册/焦点校验 | wangmingfa | `feat/lxpf-macos` | 2026-12-21 | `57f5c7c` |
 | lxui 阶段 2/6 图标几何表：`lxui::icons` 内置 18 图标路径表 + paint 按名描边 `Content::Image` | wangmingfa | `feat/lxui-icons` | 2026-12-21 | `0dc3151` |
 | P3 网络 UDP：`core::net::UdpSocket` / `AsyncUdpSocket` 完整基础集（bind/connect/send/recv/send_to/recv_from/local_port/set_timeout/close，异步收发与取消语义，65507 上限、`max` 截断与 `max==0` 固定错误，空 host bind 通配，bind/connect/send_to 域名解析）；运行时同步 POSIX/Windows `lx_net_udp_*` 与异步 `lx_anet_udp_*`/`lx_anet_res_*`，内建 `net_udp_*_fd` / `net_async_udp_*`；测试/示例/教程 17.16.4、19.9、设计稿与 SPEC v1.17 同步；六条门禁全绿（97 测试二进制，docs 77 文件/359 块） | doubao-agent | `feat/net-udp-unix` | 2026-12-21 | `ffb24dd` |
 | P3 网络 Unix domain socket：`UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`（POSIX AF_UNIX 完整、Windows stub，路径校验/不自动 unlink/不删路径，异步 connect EINPROGRESS + SO_ERROR，accept 取消只摘 waiter）；内建 `net_unix_connect_fd`/`net_unix_listen_fd`/`net_unix_accept_fd` 与 `net_async_unix_connect`/`net_async_unix_accept`；测试/示例/教程 17.16.5、19.9、设计稿与 SPEC v1.18 同步；六条门禁全绿（97 测试二进制，docs 77 文件/360 块） | doubao-agent | `feat/net-udp-unix` | 2026-12-21 | `f364586` |
