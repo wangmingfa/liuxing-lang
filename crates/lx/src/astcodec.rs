@@ -709,6 +709,207 @@ impl<'a> Enc<'a> {
             }
         }
     }
+
+    pub fn attr_decl(&mut self, a: &Attr) {
+        self.span(a.span);
+        self.str(&a.name);
+        self.vec(&a.args, |e, s| e.str(s));
+        self.vec(&a.kv, |e, (k, v)| {
+            e.str(k);
+            match v {
+                FfiVal::Str(s) => {
+                    e.u8(0);
+                    e.str(s);
+                }
+                FfiVal::List(xs) => {
+                    e.u8(1);
+                    e.vec(xs, |e, s| e.str(s));
+                }
+            }
+        });
+    }
+
+    pub fn attrs_decl(&mut self, attrs: &[Attr]) {
+        self.vec(attrs, |e, a| e.attr_decl(a));
+    }
+
+    pub fn generics_decl(&mut self, gs: &[GenericParam]) {
+        self.vec(gs, |e, g| {
+            e.str(&g.name);
+            e.vec(&g.bounds, |e, tr| e.trait_ref_decl(tr));
+        });
+    }
+
+    pub fn trait_ref_decl(&mut self, tr: &TraitRef) {
+        self.path(&tr.path);
+        self.vec(&tr.args, |e, t| e.ty(t));
+    }
+
+    pub fn field_decl(&mut self, f: &FieldDecl) {
+        self.bool(f.is_pub);
+        self.str(&f.name);
+        self.ty(&f.ty);
+        self.bool(f.label);
+        self.opt(&f.default, |e, x| e.expr(x));
+    }
+
+    pub fn fields_decl(&mut self, fs: &[FieldDecl]) {
+        self.vec(fs, |e, f| e.field_decl(f));
+    }
+
+    pub fn fn_decl(&mut self, f: &FnDecl) {
+        self.span(f.span);
+        self.bool(f.is_pub);
+        self.bool(f.is_async);
+        self.bool(f.is_blocking);
+        self.attrs_decl(&f.attrs);
+        self.str(&f.name);
+        self.generics_decl(&f.generics);
+        self.vec(&f.params, |e, p| e.param(p));
+        self.opt(&f.ret, |e, t| e.ty(t));
+        self.bool(f.is_extern);
+        self.bool(f.is_variadic);
+        self.opt(&f.body, |e, b| e.block(b));
+    }
+
+    pub fn fn_sig_decl(&mut self, f: &FnSig) {
+        self.span(f.span);
+        self.str(&f.name);
+        self.generics_decl(&f.generics);
+        self.bool(f.is_async);
+        self.bool(f.is_blocking);
+        self.vec(&f.params, |e, p| e.param(p));
+        self.opt(&f.ret, |e, t| e.ty(t));
+        self.opt(&f.body, |e, b| e.block(b));
+    }
+
+    fn assoc_decl(&mut self, a: &AssocDecl) {
+        self.str(&a.name);
+        self.opt(&a.default, |e, t| e.ty(t));
+        self.vec(&a.bounds, |e, tr| e.trait_ref_decl(tr));
+    }
+
+    fn assoc_binding(&mut self, a: &AssocBinding) {
+        self.str(&a.name);
+        self.ty(&a.ty);
+    }
+
+    fn variant_fields(&mut self, vf: &VariantFields) {
+        match vf {
+            VariantFields::Unit => self.u8(0),
+            VariantFields::Tuple(ts) => {
+                self.u8(1);
+                self.vec(ts, |e, t| e.ty(t));
+            }
+            VariantFields::Struct(fs) => {
+                self.u8(2);
+                self.fields_decl(fs);
+            }
+        }
+    }
+
+    pub fn item(&mut self, item: &Item) {
+        match item {
+            Item::Fn(f) => {
+                self.u8(0);
+                self.fn_decl(f);
+            }
+            Item::Struct(s) => {
+                self.u8(1);
+                self.span(s.span);
+                self.attrs_decl(&s.attrs);
+                self.bool(s.is_pub);
+                self.bool(s.is_copy);
+                self.bool(s.is_unsafe_share);
+                self.str(&s.name);
+                self.generics_decl(&s.generics);
+                self.fields_decl(&s.fields);
+                self.vec(&s.methods, |e, m| e.fn_decl(m));
+            }
+            Item::Enum(e) => {
+                self.u8(2);
+                self.span(e.span);
+                self.attrs_decl(&e.attrs);
+                self.bool(e.is_pub);
+                self.bool(e.is_copy);
+                self.bool(e.is_unsafe_share);
+                self.str(&e.name);
+                self.generics_decl(&e.generics);
+                self.vec(&e.variants, |e, v| {
+                    e.str(&v.name);
+                    e.variant_fields(&v.fields);
+                });
+            }
+            Item::Trait(t) => {
+                self.u8(3);
+                self.span(t.span);
+                self.bool(t.is_pub);
+                self.str(&t.name);
+                self.generics_decl(&t.generics);
+                self.vec(&t.supers, |e, tr| e.trait_ref_decl(tr));
+                self.vec(&t.methods, |e, m| e.fn_sig_decl(m));
+                self.vec(&t.assocs, |e, a| e.assoc_decl(a));
+            }
+            Item::Impl(b) => {
+                self.u8(4);
+                self.span(b.span);
+                self.generics_decl(&b.generics);
+                self.ty(&b.target);
+                self.opt(&b.trait_path, |e, tr| e.trait_ref_decl(tr));
+                self.vec(&b.methods, |e, m| e.fn_decl(m));
+                self.bool(b.derived);
+                self.vec(&b.assocs, |e, a| e.assoc_binding(a));
+            }
+            Item::Mod(m) => {
+                self.u8(5);
+                self.span(m.span);
+                self.str(&m.name);
+                self.opt(&m.items, |e, items| e.items(items));
+            }
+            Item::Use(u) => {
+                self.u8(6);
+                self.span(u.span);
+                self.path(&u.path);
+                self.opt_str(&u.alias);
+            }
+            Item::Const(c) => {
+                self.u8(7);
+                self.span(c.span);
+                self.bool(c.is_pub);
+                self.str(&c.name);
+                self.ty(&c.ty);
+                self.expr(&c.value);
+            }
+            Item::GlobalLet(g) => {
+                self.u8(8);
+                self.span(g.span);
+                self.bool(g.is_pub);
+                self.bool(g.is_mut);
+                self.str(&g.name);
+                self.opt(&g.ty, |e, t| e.ty(t));
+                self.expr(&g.value);
+            }
+            Item::TypeAlias(t) => {
+                self.u8(9);
+                self.span(t.span);
+                self.bool(t.is_pub);
+                self.str(&t.name);
+                self.generics_decl(&t.generics);
+                self.ty(&t.ty);
+            }
+            Item::ExternType(t) => {
+                self.u8(10);
+                self.span(t.span);
+                self.bool(t.is_pub);
+                self.str(&t.name);
+                self.generics_decl(&t.generics);
+            }
+        }
+    }
+
+    pub fn items(&mut self, xs: &[Item]) {
+        self.vec(xs, |e, it| e.item(it));
+    }
 }
 
 pub struct Dec<'a> {
@@ -1210,5 +1411,203 @@ impl<'a> Dec<'a> {
             _ => return None,
         };
         Some(Expr { kind, span })
+    }
+
+    pub fn attr_decl(&mut self) -> Option<Attr> {
+        Some(Attr {
+            span: self.span()?,
+            name: self.str()?,
+            args: self.vec(|d| d.str())?,
+            kv: self.vec(|d| {
+                let k = d.str()?;
+                let v = match d.u8()? {
+                    0 => FfiVal::Str(d.str()?),
+                    1 => FfiVal::List(d.vec(|d| d.str())?),
+                    _ => return None,
+                };
+                Some((k, v))
+            })?,
+        })
+    }
+
+    pub fn attrs_decl(&mut self) -> Option<Vec<Attr>> {
+        self.vec(|d| d.attr_decl())
+    }
+
+    pub fn generics_decl(&mut self) -> Option<Vec<GenericParam>> {
+        self.vec(|d| {
+            Some(GenericParam {
+                name: d.str()?,
+                bounds: d.vec(|d| d.trait_ref_decl())?,
+            })
+        })
+    }
+
+    pub fn trait_ref_decl(&mut self) -> Option<TraitRef> {
+        Some(TraitRef {
+            path: self.path()?,
+            args: self.vec(|d| d.ty())?,
+        })
+    }
+
+    pub fn field_decl(&mut self) -> Option<FieldDecl> {
+        Some(FieldDecl {
+            is_pub: self.bool()?,
+            name: self.str()?,
+            ty: self.ty()?,
+            label: self.bool()?,
+            default: self.opt(|d| Some(Box::new(d.expr()?)))?,
+        })
+    }
+
+    pub fn fields_decl(&mut self) -> Option<Vec<FieldDecl>> {
+        self.vec(|d| d.field_decl())
+    }
+
+    pub fn fn_decl(&mut self) -> Option<FnDecl> {
+        Some(FnDecl {
+            span: self.span()?,
+            is_pub: self.bool()?,
+            is_async: self.bool()?,
+            is_blocking: self.bool()?,
+            attrs: self.attrs_decl()?,
+            name: self.str()?,
+            generics: self.generics_decl()?,
+            params: self.vec(|d| d.param())?,
+            ret: self.opt(|d| d.ty())?,
+            is_extern: self.bool()?,
+            is_variadic: self.bool()?,
+            body: self.opt(|d| d.block())?,
+        })
+    }
+
+    pub fn fn_sig_decl(&mut self) -> Option<FnSig> {
+        Some(FnSig {
+            span: self.span()?,
+            name: self.str()?,
+            generics: self.generics_decl()?,
+            is_async: self.bool()?,
+            is_blocking: self.bool()?,
+            params: self.vec(|d| d.param())?,
+            ret: self.opt(|d| d.ty())?,
+            body: self.opt(|d| d.block())?,
+        })
+    }
+
+    fn assoc_decl(&mut self) -> Option<AssocDecl> {
+        Some(AssocDecl {
+            name: self.str()?,
+            default: self.opt(|d| d.ty())?,
+            bounds: self.vec(|d| d.trait_ref_decl())?,
+        })
+    }
+
+    fn assoc_binding(&mut self) -> Option<AssocBinding> {
+        Some(AssocBinding {
+            name: self.str()?,
+            ty: self.ty()?,
+        })
+    }
+
+    fn variant_fields(&mut self) -> Option<VariantFields> {
+        Some(match self.u8()? {
+            0 => VariantFields::Unit,
+            1 => VariantFields::Tuple(self.vec(|d| d.ty())?),
+            2 => VariantFields::Struct(self.fields_decl()?),
+            _ => return None,
+        })
+    }
+
+    pub fn item(&mut self) -> Option<Item> {
+        Some(match self.u8()? {
+            0 => Item::Fn(self.fn_decl()?),
+            1 => Item::Struct(StructDecl {
+                span: self.span()?,
+                attrs: self.attrs_decl()?,
+                is_pub: self.bool()?,
+                is_copy: self.bool()?,
+                is_unsafe_share: self.bool()?,
+                name: self.str()?,
+                generics: self.generics_decl()?,
+                fields: self.fields_decl()?,
+                methods: self.vec(|d| d.fn_decl())?,
+            }),
+            2 => Item::Enum(EnumDecl {
+                span: self.span()?,
+                attrs: self.attrs_decl()?,
+                is_pub: self.bool()?,
+                is_copy: self.bool()?,
+                is_unsafe_share: self.bool()?,
+                name: self.str()?,
+                generics: self.generics_decl()?,
+                variants: self.vec(|d| {
+                    Some(VariantDecl {
+                        name: d.str()?,
+                        fields: d.variant_fields()?,
+                    })
+                })?,
+            }),
+            3 => Item::Trait(TraitDecl {
+                span: self.span()?,
+                is_pub: self.bool()?,
+                name: self.str()?,
+                generics: self.generics_decl()?,
+                supers: self.vec(|d| d.trait_ref_decl())?,
+                methods: self.vec(|d| d.fn_sig_decl())?,
+                assocs: self.vec(|d| d.assoc_decl())?,
+            }),
+            4 => Item::Impl(ImplBlock {
+                span: self.span()?,
+                generics: self.generics_decl()?,
+                target: self.ty()?,
+                trait_path: self.opt(|d| d.trait_ref_decl())?,
+                methods: self.vec(|d| d.fn_decl())?,
+                derived: self.bool()?,
+                assocs: self.vec(|d| d.assoc_binding())?,
+            }),
+            5 => Item::Mod(ModDecl {
+                span: self.span()?,
+                name: self.str()?,
+                items: self.opt(|d| d.items())?,
+            }),
+            6 => Item::Use(UseDecl {
+                span: self.span()?,
+                path: self.path()?,
+                alias: self.opt_str()?,
+            }),
+            7 => Item::Const(ConstDecl {
+                span: self.span()?,
+                is_pub: self.bool()?,
+                name: self.str()?,
+                ty: self.ty()?,
+                value: self.expr()?,
+            }),
+            8 => Item::GlobalLet(GlobalLet {
+                span: self.span()?,
+                is_pub: self.bool()?,
+                is_mut: self.bool()?,
+                name: self.str()?,
+                ty: self.opt(|d| d.ty())?,
+                value: self.expr()?,
+            }),
+            9 => Item::TypeAlias(TypeAliasDecl {
+                span: self.span()?,
+                is_pub: self.bool()?,
+                name: self.str()?,
+                generics: self.generics_decl()?,
+                ty: self.ty()?,
+            }),
+            10 => Item::ExternType(ExternTypeDecl {
+                span: self.span()?,
+                is_pub: self.bool()?,
+                name: self.str()?,
+                generics: self.generics_decl()?,
+            }),
+            _ => return None,
+        })
+    }
+
+    pub fn items(&mut self) -> Option<Vec<Item>> {
+        self.vec(|d| d.item())
     }
 }

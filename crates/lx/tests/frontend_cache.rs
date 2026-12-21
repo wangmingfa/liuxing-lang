@@ -25,6 +25,18 @@ fn with_fe_env(cmd: &mut Command, root: &Path) {
         .env("LX_RT_CACHE_DIR", root.join("rt-cache"));
 }
 
+fn parse_stats(stderr: &[u8]) -> Option<(usize, usize)> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("frontend-parse-cache: "))?;
+    let body = line.trim_start_matches("frontend-parse-cache: ");
+    let (hits, misses) = body.split_once(", ").expect("parse 统计行格式不对");
+    let hits = hits.strip_suffix(" hit")?.parse().ok()?;
+    let misses = misses.strip_suffix(" miss")?.parse().ok()?;
+    Some((hits, misses))
+}
+
 fn fe_stats(stderr: &[u8]) -> (usize, usize) {
     let text = String::from_utf8_lossy(stderr);
     let line = text
@@ -100,7 +112,16 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     let out1 = emit_c(&mut c1, "首次 build");
     let (h1, m1) = fe_stats(&out1.stderr);
     assert_eq!(h1, 0, "首次不应有命中：{h1}/{m1}");
-    assert!(m1 >= 3, "core + a + b 应至少有 3 个模块 miss：{h1}/{m1}");
+    assert!(
+        m1 >= 4,
+        "core + a + b + 根直接项应至少 4 个 miss：{h1}/{m1}"
+    );
+    let (ph1, pm1) = parse_stats(&out1.stderr).expect("首次应有 parse 统计行");
+    assert_eq!(ph1, 0, "首次 parse 不应有命中：{ph1}/{pm1}");
+    assert!(
+        pm1 >= 3,
+        "首次 parse 至少 core/a/b/根 各片段 miss：{ph1}/{pm1}"
+    );
 
     // 未改源码再构建：全部命中，生成的 C 与关闭前端缓存逐字一致。
     let mut c2 = build_cmd(&src);
@@ -108,7 +129,10 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     let out2 = emit_c(&mut c2, "热 build");
     let (h2, m2) = fe_stats(&out2.stderr);
     assert_eq!(m2, 0, "未改源码不应有 miss：{h2}/{m2}");
-    assert!(h2 >= 3, "应至少命中 3 个顶层模块：{h2}/{m2}");
+    assert!(h2 >= 4, "应命中模块与根直接项：{h2}/{m2}");
+    let (ph2, pm2) = parse_stats(&out2.stderr).expect("热构建应有 parse 统计行");
+    assert_eq!(pm2, 0, "未改源码不应有 parse miss：{ph2}/{pm2}");
+    assert!(ph2 >= 3, "应有 parse 命中：{ph2}/{pm2}");
     let cached_c = read_c(&src);
 
     let mut full = build_cmd(&src);
@@ -116,6 +140,10 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     full.env("LX_NO_FRONTEND_CACHE", "1");
     let out_full = emit_c(&mut full, "关闭前端缓存 build");
     assert_eq!(fe_stats(&out_full.stderr), (0, 0), "关闭缓存统计应为 0/0");
+    assert!(
+        parse_stats(&out_full.stderr).is_none(),
+        "关闭缓存不应有 parse 统计行"
+    );
     assert_eq!(read_c(&src), cached_c, "命中缓存产物应与全量一致");
 
     // 只改 b.lx 函数体（签名不变）：只有 b miss，a 与 core 命中。
@@ -130,7 +158,10 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     let out3 = emit_c(&mut c3, "改 b 后 build");
     let (h3, m3) = fe_stats(&out3.stderr);
     assert_eq!(m3, 1, "只应重查 b 模块：{h3}/{m3}");
-    assert_eq!(h3, 2, "a 与 core 应命中：{h3}/{m3}");
+    assert_eq!(h3, 4, "a / core / 根项应命中：{h3}/{m3}");
+    let (ph3, pm3) = parse_stats(&out3.stderr).expect("改 b 后应有 parse 统计行");
+    assert_eq!(pm3, 1, "只应重解析 b 源文件片段：{ph3}/{pm3}");
+    assert_eq!(ph3 + pm3, ph1 + pm1, "parse 片段总数应保持不变");
     let edited_c = read_c(&src);
     let mut full2 = build_cmd(&src);
     with_fe_env(&mut full2, &dir);
@@ -139,7 +170,8 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     assert_eq!(read_c(&src), edited_c, "改 b 后缓存产物应与全量一致");
     assert!(edited_c.contains("+ 1"), "生成的 C 应体现新的函数体");
 
-    // 只改根文件函数体：根项不进缓存，三个模块继续全部命中。
+    // 只改根文件函数体：根直接项缓存 miss，三个模块继续全部命中；
+    // parse 缓存也只重析根文件片段。
     let main = dir.join("proj").join("main.lx");
     std::fs::write(
         &main,
@@ -150,8 +182,11 @@ fn frontend_cache_hits_and_per_module_invalidation() {
     with_fe_env(&mut c4, &dir);
     let out4 = emit_c(&mut c4, "改根文件后 build");
     let (h4, m4) = fe_stats(&out4.stderr);
-    assert_eq!(m4, 0, "改根文件函数体不应使模块缓存失效：{h4}/{m4}");
-    assert_eq!(h4, 3, "core / a / b 都应命中：{h4}/{m4}");
+    assert_eq!(m4, 1, "改根文件函数体只应让根直接项 miss：{h4}/{m4}");
+    assert_eq!(h4, 4, "core / a / b / 未改根项都应命中：{h4}/{m4}");
+    let (ph4, pm4) = parse_stats(&out4.stderr).expect("改根文件后应有 parse 统计行");
+    assert_eq!(pm4, 1, "只应重解析根文件片段：{ph4}/{pm4}");
+    assert_eq!(ph4 + pm4, ph1 + pm1, "parse 片段总数应保持不变");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -166,7 +201,8 @@ fn frontend_cache_interface_change_invalidates_all_modules() {
     with_fe_env(&mut c1, &dir);
     emit_c(&mut c1, "首次 build");
 
-    // 改默认参数值（接口指纹的一部分）：所有模块都应失效并重查。
+    // 改默认参数值（接口指纹的一部分）：依赖 b 接口的模块失效；core 不依赖 b
+    // 继续命中；根直接项也缓存命中。
     std::fs::write(
         &b,
         "pub fn add(x~: i32, y~: i32 = 10): i32 {\n    x + y\n}\n",
@@ -176,8 +212,8 @@ fn frontend_cache_interface_change_invalidates_all_modules() {
     with_fe_env(&mut c2, &dir);
     let out2 = emit_c(&mut c2, "改接口后 build");
     let (h2, m2) = fe_stats(&out2.stderr);
-    assert_eq!(h2, 0, "接口变化后不应有命中：{h2}/{m2}");
-    assert!(m2 >= 3, "接口变化应重查全部顶层模块：{h2}/{m2}");
+    assert_eq!(m2, 2, "b 自身与依赖 b 接口的 a 应重查：{h2}/{m2}");
+    assert_eq!(h2, 3, "core 与根直接项不应受影响：{h2}/{m2}");
     let cached_c = read_c(&src);
 
     let mut full = build_cmd(&src);
@@ -192,7 +228,7 @@ fn frontend_cache_interface_change_invalidates_all_modules() {
     let out3 = emit_c(&mut c3, "再次 build");
     let (h3, m3) = fe_stats(&out3.stderr);
     assert_eq!(m3, 0);
-    assert!(h3 >= 3);
+    assert!(h3 >= 4);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -243,7 +279,9 @@ fn frontend_cache_replays_borrow_diagnostics_with_original_span() {
     );
     let body = |s: &str| {
         s.lines()
-            .filter(|l| !l.starts_with("frontend-cache: "))
+            .filter(|l| {
+                !l.starts_with("frontend-cache: ") && !l.starts_with("frontend-parse-cache: ")
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -252,6 +290,35 @@ fn frontend_cache_replays_borrow_diagnostics_with_original_span() {
         body(&err2),
         "命中缓存的诊断文本应与首次完整检查一致"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frontend_cache_replays_generic_trait_instances() {
+    let dir = temp_root("trait-inst");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    std::fs::write(
+        &src,
+        "trait Maker<T> {\n    type Out\n    fn make(&self): Self::Out\n}\n\nstruct Boxer<T> { v: T }\n\nimpl<T> Maker<T> for Boxer<T> {\n    type Out = T\n    fn make(&self): T { self.v }\n}\n\nfn main() {\n    let om: dyn Maker<i64, Out = i64> = Boxer { v: 12 as i64 }\n    println(om.make())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+
+    let mut c1 = build_cmd(&src);
+    with_fe_env(&mut c1, &dir);
+    emit_c(&mut c1, "首次 build");
+    let first_c = read_c(&src);
+
+    // 命中缓存时会跳过 main 体，但缓存的 dyn_refs 仍引用 `Maker<i64>`；
+    // 懒注册的泛型 trait 实例必须随缓存重放，否则对象安全检查误报 LX0263。
+    let mut c2 = build_cmd(&src);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "命中缓存 build");
+    let (_, m2) = fe_stats(&out2.stderr);
+    assert_eq!(m2, 0, "第二次构建应全部命中前端缓存");
+    assert_eq!(read_c(&src), first_c, "缓存命中产物应与首次一致");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

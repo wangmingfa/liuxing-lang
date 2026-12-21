@@ -4011,24 +4011,37 @@ impl Checker {
     }
 
     fn bodies_cached(&mut self, prog: &Program, cache: &mut crate::fcache::Session) {
-        for item in &prog.items {
-            let Item::Mod(m) = item else {
-                self.body_item(item, prog);
+        for (idx, item) in prog.items.iter().enumerate() {
+            if let Item::Mod(m) = item {
+                let Some(key) = cache.key_for(&m.name) else {
+                    self.check_mod_subtree(m);
+                    continue;
+                };
+                if let Some(unit) = cache.get(&key) {
+                    self.apply_unit_cache(unit);
+                    continue;
+                }
+                self.check_body_with_cache(&key, cache, |s| s.check_mod_subtree(m));
                 continue;
-            };
-            let Some(key) = cache.key_for(&m.name) else {
-                self.check_mod_subtree(m);
+            }
+            let Some(key) = cache.key_for_root(idx) else {
+                self.body_item(item, prog);
                 continue;
             };
             if let Some(unit) = cache.get(&key) {
                 self.apply_unit_cache(unit);
                 continue;
             }
-            self.check_mod_with_cache(m, &key, cache);
+            self.check_body_with_cache(&key, cache, |s| s.body_item(item, prog));
         }
     }
 
-    fn check_mod_with_cache(&mut self, m: &ModDecl, key: &str, cache: &mut crate::fcache::Session) {
+    fn check_body_with_cache(
+        &mut self,
+        key: &str,
+        cache: &mut crate::fcache::Session,
+        check: impl FnOnce(&mut Self),
+    ) {
         let local_base = self.locals.len();
         let point_base = self.point;
         let borrows_start = self.borrows.len();
@@ -4037,12 +4050,34 @@ impl Checker {
         let dyn_start = self.dyn_refs.len();
         let joins_before: std::collections::HashSet<String> =
             self.dyn_join_members.keys().cloned().collect();
+        let trait_insts_before: std::collections::HashSet<String> =
+            self.trait_base_of.keys().cloned().collect();
         let saved_lowered = std::mem::take(&mut self.lowered);
         let saved_let_types = std::mem::take(&mut self.inferred_let_types);
         let saved_edges = std::mem::take(&mut self.suspend_edges);
         let saved_sites = std::mem::take(&mut self.await_sites);
 
-        self.check_mod_subtree(m);
+        check(self);
+
+        let mut unit_trait_insts: Vec<crate::fcache::TraitInstData> = self
+            .trait_base_of
+            .iter()
+            .filter(|(k, _)| !trait_insts_before.contains(*k))
+            .map(|(k, base)| {
+                let span = self.dyn_refs[dyn_start..]
+                    .iter()
+                    .find(|(dk, _, _)| dk == k)
+                    .map(|(_, _, s)| *s)
+                    .unwrap_or_default();
+                crate::fcache::TraitInstData {
+                    base: base.clone(),
+                    key: k.clone(),
+                    args: self.trait_inst_args.get(k).cloned().unwrap_or_default(),
+                    span,
+                }
+            })
+            .collect();
+        unit_trait_insts.sort_by(|a, b| a.key.cmp(&b.key));
 
         let unit_lowered_map = std::mem::replace(&mut self.lowered, saved_lowered);
         let unit_let_map = std::mem::replace(&mut self.inferred_let_types, saved_let_types);
@@ -4137,6 +4172,7 @@ impl Checker {
                     )
                 })
                 .collect(),
+            trait_insts: unit_trait_insts,
             locals_count: self.locals.len() - local_base,
             point_len: self.point - point_base,
             fn_end_rel: self.fn_end.saturating_sub(point_base),
@@ -4147,6 +4183,18 @@ impl Checker {
     fn apply_unit_cache(&mut self, unit: crate::fcache::UnitCache) {
         let local_base = self.locals.len();
         let point_base = self.point;
+        // 体检查时懒注册的泛型 trait 实例在缓存命中路径被跳过；这里重放注册
+        // （方法签名/默认体/关联类型/父 trait 实例化），否则后续 `check_dyn_traits`
+        // 会拿着缓存里的 `Maker<i64>` 键却查不到表项。
+        let replay_diags = self.diags.len();
+        for ti in &unit.trait_insts {
+            let tr = TraitRef {
+                path: ti.base.split("::").map(str::to_string).collect(),
+                args: ti.args.iter().filter_map(ty_to_ast).collect(),
+            };
+            self.ensure_trait_instance(&ti.base, &ti.key, &tr, &ti.args, &[], ti.span);
+        }
+        self.diags.truncate(replay_diags);
         for _ in 0..unit.locals_count {
             self.locals.push(Local::placeholder());
             self.local_syms.defs.push(LocalSym {

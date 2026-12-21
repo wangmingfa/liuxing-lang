@@ -759,7 +759,8 @@ pub struct Codegen {
     /// 已声明的非泛型 struct 名字（同理，也支持 `Vec<Node>` 这种自引用字段）
     struct_decls: std::collections::HashSet<String>,
     instantiated: std::collections::HashSet<String>,
-    mono_bodies: Vec<String>,
+    /// 泛型实例 / Ord 定义的正文与所属细化单元（不再全部挤进共享 `*inst`）。
+    mono_bodies: Vec<(String, String)>,
     subst: HashMap<String, CTy>,
     /// 泛型实例化期间的关联类型投影：`(类型参数名, 关联类型名) -> 具体 CTy`。
     /// 由约束与实参类型的 trait impl 绑定算出，供 `T::Item` / `Self::Item` 落 C 类型。
@@ -1809,10 +1810,12 @@ fn generate_inner(
         .insert("Timeout".into(), builtin_timeout_enum());
     g.collect(prog);
     g.emit(prog);
-    // §9.3：所有站点登记完毕后，把静态站点表填进运行时占位
+    // §9.3：所有站点登记完毕后先按单元稳定分配编号，再改写各段文本里的
+    // 旧编号，最后把静态站点表填进运行时占位。
+    let site_map = g.allocate_stable_site_ids(loc);
     let table = g.render_site_table(loc);
     g.out = g.out.replace("/*__LX_SITES__*/", &table);
-    SplitOut {
+    let mut out = SplitOut {
         text: g.out,
         diags: g.diags,
         unit_defs: std::mem::take(&mut g.split_unit_defs),
@@ -1844,7 +1847,114 @@ fn generate_inner(
         ffi_keep_cb_chunks: std::mem::take(&mut g.split_ffi_keep_cb_chunks),
         ord_proto_chunks: std::mem::take(&mut g.split_ord_proto_chunks),
         tuple_to_string_chunks: std::mem::take(&mut g.split_tuple_to_string_chunks),
+    };
+    rewrite_splitout_site_ids(&mut out, &site_map);
+    out
+}
+
+/// 把一段生成文本里 `LX_GUARD(rep, N, ...)` 与
+/// `lx_cleanup_push(&_lx_rep, N, ...)` 的数字站点编号按 map 重写。
+fn rewrite_site_ids(text: &str, map: &[u16]) -> String {
+    fn rewrite_at(
+        text: &str,
+        marker: &str,
+        commas_before_num: usize,
+        map: &[u16],
+        out: &mut String,
+    ) {
+        let bytes = text.as_bytes();
+        let mb = marker.as_bytes();
+        let mut i = 0usize;
+        let mut last = 0usize;
+        while i + mb.len() <= bytes.len() {
+            if &bytes[i..i + mb.len()] == mb {
+                let mut p = i + mb.len();
+                let mut seen = 0usize;
+                let mut found = None;
+                while p < bytes.len() {
+                    if bytes[p] == b',' {
+                        seen += 1;
+                        if seen == commas_before_num {
+                            // 跳过逗号后的空格/制表符，读取数字。
+                            let mut q = p + 1;
+                            while q < bytes.len() && (bytes[q] == b' ' || bytes[q] == b'\t') {
+                                q += 1;
+                            }
+                            let ds = q;
+                            while q < bytes.len() && bytes[q].is_ascii_digit() {
+                                q += 1;
+                            }
+                            if q > ds && q < bytes.len() && bytes[q] == b',' {
+                                let old_id: usize = text[ds..q].parse().unwrap_or(usize::MAX);
+                                if let Some(&new_id) = map.get(old_id) {
+                                    found = Some((ds, q, new_id));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    p += 1;
+                }
+                if let Some((ds, de, new_id)) = found {
+                    out.push_str(&text[last..ds]);
+                    out.push_str(&new_id.to_string());
+                    last = de;
+                    i = de;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out.push_str(&text[last..]);
     }
+    let mut out = String::with_capacity(text.len());
+    rewrite_at(text, "LX_GUARD(", 1, map, &mut out);
+    let mut out2 = String::with_capacity(out.len());
+    rewrite_at(&out, "lx_cleanup_push(", 1, map, &mut out2);
+    out2
+}
+
+fn rewrite_splitout_site_ids(out: &mut SplitOut, map: &[u16]) {
+    out.text = rewrite_site_ids(&out.text, map);
+    fn pair_str(v: &mut [(String, String)], map: &[u16]) {
+        for (_, s) in v {
+            *s = rewrite_site_ids(s, map);
+        }
+    }
+    fn chunks(v: &mut [(Vec<String>, String)], map: &[u16]) {
+        for (_, s) in v {
+            *s = rewrite_site_ids(s, map);
+        }
+    }
+    pair_str(&mut out.unit_defs, map);
+    pair_str(&mut out.unit_prefixes, map);
+    pair_str(&mut out.user_protos, map);
+    chunks(&mut out.header_chunks, map);
+    chunks(&mut out.type_chunks, map);
+    chunks(&mut out.glue_proto_chunks, map);
+    chunks(&mut out.glue_def_chunks, map);
+    chunks(&mut out.dyn_forward_chunks, map);
+    chunks(&mut out.dyn_typedef_chunks, map);
+    chunks(&mut out.dyn_chunks, map);
+    chunks(&mut out.dyn_async_chunks, map);
+    chunks(&mut out.rawbuf_typedef_chunks, map);
+    chunks(&mut out.rawbuf_helper_chunks, map);
+    chunks(&mut out.iter_chunks, map);
+    chunks(&mut out.vec_typedef_chunks, map);
+    chunks(&mut out.slice_typedef_chunks, map);
+    chunks(&mut out.vec_helper_chunks, map);
+    chunks(&mut out.slice_helper_chunks, map);
+    chunks(&mut out.key_helper_chunks, map);
+    chunks(&mut out.map_runtime_chunks, map);
+    chunks(&mut out.json_pat_chunks, map);
+    chunks(&mut out.ffi_vec_view_chunks, map);
+    chunks(&mut out.ffi_vec_copy_chunks, map);
+    chunks(&mut out.ffi_extern_chunks, map);
+    chunks(&mut out.ffi_cb_slot_chunks, map);
+    chunks(&mut out.cfn_tramp_chunks, map);
+    chunks(&mut out.ffi_keep_cb_chunks, map);
+    chunks(&mut out.ord_proto_chunks, map);
+    chunks(&mut out.tuple_to_string_chunks, map);
 }
 
 /// C14 增量第二批：抽取文本里的 ASCII 标识符集合，供用户原型按引用注入。
@@ -6146,7 +6256,7 @@ static void *lx_gc_new(size_t n);\n\
              /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
                 越界返回空串；site 编号越界（表满退化）落到 0 号「未知」条目。 */\n\
              static int lx_cleanup_fmt_rec(const lx_cleanup_rec *rec, char *buf, int cap) {\n\
-                 const lx_site *st = (rec->site < LX_SITE_COUNT) ? &lx_sites[rec->site] : &lx_sites[0];\n\
+                 const lx_site *st = (rec->site < lx_site_count) ? &lx_sites[rec->site] : &lx_sites[0];\n\
                  int n;\n\
                  if (st->ty[0] && st->path[0]) {\n\
                      n = snprintf(buf, (size_t)cap, \"%s %s:%u %s.%s code=%d\",\n\
@@ -18182,26 +18292,27 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     }
                 }
             }
-            let _ = writeln!(
-                ord_defs,
-                "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{"
-            );
+            let mut one = String::new();
+            let _ = writeln!(one, "{vis}int lx_ord_{n}(const {n} *a, const {n} *b) {{");
             if !lines.is_empty() {
-                let _ = writeln!(ord_defs, "    int _c;");
+                let _ = writeln!(one, "    int _c;");
                 for l in lines {
-                    let _ = writeln!(ord_defs, "{l}");
+                    let _ = writeln!(one, "{l}");
                 }
             }
-            let _ = writeln!(ord_defs, "    return 0;");
-            let _ = writeln!(ord_defs, "}}");
-            ord_defs.push('\n');
-        }
-        // 整段编译照旧就地输出（一个字节都不变）；切分下改走单元文件。
-        if self.split {
-            if !ord_defs.is_empty() {
-                self.split_unit_defs.push(("*inst".to_string(), ord_defs));
+            let _ = writeln!(one, "    return 0;");
+            let _ = writeln!(one, "}}");
+            one.push('\n');
+            if self.split {
+                // 第二十一批：每个 Ord 具体类型单独一个细化实例单元，
+                // 增删/修改某个 Ord 类型只重编它自己的单元，不再牵动所有泛型实例。
+                self.split_unit_defs.push((format!("*inst:ord:{n}"), one));
+            } else {
+                ord_defs.push_str(&one);
             }
-        } else {
+        }
+        // 整段编译照旧就地输出（一个字节都不变）；切分下按类型分单元。
+        if !self.split {
             self.out.push_str(&ord_defs);
         }
 
@@ -18227,10 +18338,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     }
                     let ord = CTy::Named(ord_name.clone());
                     let vis = self.vis();
-                    self.mono_bodies.push(format!(
-                        "{vis}{} {n}_cmp(const {n} *v_self, const {n} *a0) {{\n                             int _c = lx_ord_{n}(v_self, a0);\n                             return ({}){{ .tag = _c < 0 ? {less} : (_c > 0 ? {greater} : {equal}) }};\n}}\n",
-                        ord.c(),
-                        ord.c()
+                    self.mono_bodies.push((
+                        format!("*inst:ord:{n}"),
+                        format!(
+                            "{vis}{} {n}_cmp(const {n} *v_self, const {n} *a0) {{\n                             int _c = lx_ord_{n}(v_self, a0);\n                             return ({}){{ .tag = _c < 0 ? {less} : (_c > 0 ? {greater} : {equal}) }};\n}}\n",
+                            ord.c(),
+                            ord.c()
+                        ),
                     ));
                 }
             }
@@ -18298,9 +18412,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体。
         // 实例不属于任何源码模块，切分时统一进 `*inst` 单元（避免跟着上一个模块走）。
-        for b in self.mono_bodies.drain(..) {
+        for (unit, b) in self.mono_bodies.drain(..) {
             if self.split {
-                bodies.push_str("/*@u *inst*/\n");
+                let _ = writeln!(bodies, "/*@u {unit}*/");
             }
             bodies.push_str(&b);
         }
@@ -18322,9 +18436,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 continue;
             }
             self.instantiate_generic_method(&ty, "drop", &[], Span::default());
-            for b in self.mono_bodies.drain(..) {
+            for (unit, b) in self.mono_bodies.drain(..) {
                 if self.split {
-                    bodies.push_str("/*@u *inst*/\n");
+                    let _ = writeln!(bodies, "/*@u {unit}*/");
                 }
                 bodies.push_str(&b);
             }
@@ -18543,7 +18657,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
             let _ = writeln!(self.out, "{vis}void lx_{name}_cancel(void *_envv);");
         }
-        if !polls.is_empty() {
+        if self.split || !polls.is_empty() {
+            // 切分模式固定保留空行：首个 async 函数出现/消失不改变公共头行数。
             self.out.push('\n');
         }
         for (name, (src, _)) in &polls {
@@ -22711,8 +22826,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 "typedef struct {{ {fields} }} {st};\n\
                  {vis}bool {st}_nx(void *p, {o} *out);\n"
             ));
-            self.mono_bodies.push(format!(
-                "{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
+            self.mono_bodies.push((
+                "*inst".to_string(),
+                format!("{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"),
             ));
         }
         format!(
@@ -23870,10 +23986,11 @@ static void __N___clear(__N__ *m) {
                     is_async: f.is_async,
                 },
             );
-            let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
+            let unit = format!("*inst:ty:{prefix}");
+            let saved_unit = std::mem::replace(&mut self.cur_unit, unit.clone());
             let body = self.gen_method(prefix, sym, &self_cty, f);
             self.cur_unit = saved_unit;
-            self.mono_bodies.push(body);
+            self.mono_bodies.push((unit, body));
         }
 
         self.subst = saved_subst;
@@ -24509,11 +24626,12 @@ static void __N___clear(__N__ *m) {
         self.instantiated.insert(cname.clone());
         self.fns.insert(cname.clone(), sig.clone());
         self.fn_order.push(cname.clone());
-        // 实例不属于任何源码模块：里面的闭包 / 任务体定义跟实例体一起进 `*inst`
-        let saved_unit = std::mem::replace(&mut self.cur_unit, "*inst".to_string());
+        // 实例不属于任何源码模块：按实例符号落独立细化单元，里面的闭包 / 任务体一起走。
+        let unit = format!("*inst:fn:{cname}");
+        let saved_unit = std::mem::replace(&mut self.cur_unit, unit.clone());
         let body = self.gen_fn_named(&cname, &f, &sig);
         self.cur_unit = saved_unit;
-        self.mono_bodies.push(body);
+        self.mono_bodies.push((unit, body));
         self.subst = saved;
         self.subst_proj = saved_proj;
         Some(cname)
@@ -26057,6 +26175,73 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 站点编号按所属单元分块稳定分配：单元内站点相对顺序不变，块大小取
+    /// 2 的幂并留最小 4 格余量；改动某单元的站点数量只重写该单元（块内），
+    /// 不改变其他单元代码里的数字编号。多余槽位填占位项（unknown），
+    /// 运行时记录只会引用真实分配到的槽位。
+    fn allocate_stable_site_ids(&self, loc: &dyn Fn(usize) -> (String, usize)) -> Vec<u16> {
+        let old = self.sites.borrow().clone();
+        let n = old.len();
+        let mut map = vec![0u16; n];
+        if n <= 1 {
+            return map;
+        }
+        // 按站点归属的源文件分组：同一文件的站点相对顺序不变，块大小取
+        // 2 的幂并留最小 4 格余量；增删一个站点只在所属文件块内重编号，
+        // 不会把其他文件单元的站点编号整体挪位。
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for i in 1..n {
+            let key = if old[i].span == 0 {
+                format!("*span0:{}", old[i].ty)
+            } else {
+                loc(old[i].span).0
+            };
+            if let Some(g) = groups.iter_mut().find(|(k, _)| *k == key) {
+                g.1.push(i);
+            } else {
+                groups.push((key, vec![i]));
+            }
+        }
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+        // 先估算总容量；超过 u16::MAX 则退回原顺序（保持旧行为）。
+        let mut total = 1usize;
+        let mut blocks = Vec::new();
+        for (_, idxs) in &groups {
+            let want = idxs.len().max(1);
+            let block = want.next_power_of_two().max(4);
+            blocks.push(block);
+            total += block;
+        }
+        if total > usize::from(u16::MAX) {
+            for i in 0..n {
+                map[i] = i as u16;
+            }
+            return map;
+        }
+        let placeholder = Site {
+            span: 0,
+            ty: "-".into(),
+            path: String::new(),
+            note: "unknown",
+        };
+        let mut new = Vec::with_capacity(total);
+        new.push(old[0].clone());
+        let mut base = 1usize;
+        for ((_, idxs), block) in groups.iter().zip(blocks.iter()) {
+            for (k, &old_idx) in idxs.iter().enumerate() {
+                let id = base + k;
+                map[old_idx] = id as u16;
+                new.push(old[old_idx].clone());
+            }
+            for _ in idxs.len()..*block {
+                new.push(placeholder.clone());
+            }
+            base += *block;
+        }
+        *self.sites.borrow_mut() = new;
+        map
+    }
+
     /// §9.3：站点表落地成 C 静态数组。只在编译期跑，运行期查表 O(1) 且不分配。
     fn render_site_table(&self, loc: &dyn Fn(usize) -> (String, usize)) -> String {
         fn esc(s: &str) -> String {
@@ -26080,11 +26265,11 @@ static void __N___clear(__N__ *m) {
             );
         }
         s.push_str("};\n");
-        // 站点表可能被切分模式外置到另一个编译单元（单文件模式 main 侧也会把
-        // 它从运行库搬进程序 TU），那时 `sizeof` 拿到的是不完整类型——直接发
-        // 字面计数，跨 TU 都能用。
+        // 站点计数是程序相关数据：写成与数组一起搬进根单元的 const 定义，
+        // 不再用 `#define LX_SITE_COUNT` 进公共头——否则清理站点数量一变，
+        // 头文件跟着变，所有单元对象缓存全部失效。
         s.push_str(&format!(
-            "#define LX_SITE_COUNT ((uint32_t){})\n",
+            "static const uint32_t lx_site_count = {};\n",
             sites.len()
         ));
         s

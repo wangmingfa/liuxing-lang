@@ -30,6 +30,7 @@ mod module;
 mod newpkg;
 mod parser;
 mod paths;
+mod pcache;
 mod prelude;
 mod refgen;
 mod sema;
@@ -232,9 +233,9 @@ lx — Liuxing 编译器（流星）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
-  LX_NO_FRONTEND_CACHE=1 关闭 build/run 的前端模块级 sema 缓存（增量编译）
+  LX_NO_FRONTEND_CACHE=1 关闭 build/run 的前端缓存（lex/parse 按文件与 sema 模块/根项）
   LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 target 下的 lx-frontend-cache/v1）
-  LX_FRONTEND_CACHE_STATS=1 在 stderr 打一行 `frontend-cache: N hit, M miss`（调试用）
+  LX_FRONTEND_CACHE_STATS=1 在 stderr 打 frontend-cache 与 frontend-parse-cache 命中统计（调试用）
   LX_NO_BUILD_CACHE=1 关闭 build/run 的对象 .o 与链接产物缓存
   LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 target 下的 lx-build-cache/v1）
   LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
@@ -2681,14 +2682,21 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             return 1;
         }
         let mut diags = Vec::new();
-        let tokens = lexer::lex(&src, &mut diags);
-        let mut program = parser::parse_program_with_scopes_and_prefixes(
-            &tokens,
-            &mut diags,
-            &scopes,
-            &sm,
-            man.prefixes.clone(),
-        );
+        let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
+        let mut pc = pcache::Session::new(&sm, &compiler_fingerprint(), fe_enabled);
+        let mut program = if fe_enabled {
+            pc.parse(&scopes, man.prefixes.clone(), &mut diags)
+        } else {
+            let tokens = lexer::lex(&src, &mut diags);
+            parser::parse_program_with_scopes_and_prefixes(
+                &tokens,
+                &mut diags,
+                &scopes,
+                &sm,
+                man.prefixes.clone(),
+            )
+        };
+        pc.report();
         program.pkg_deps = man.root_aliases();
         program.pkg_prefixes = man.prefixes.clone();
         if diagnostics::error_count(&diags) > 0 {
@@ -2700,7 +2708,6 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         }
         // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序。
         // 前端按顶层模块缓存（增量第十九批）：未改模块跳过 sema 体检查。
-        let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
         let mut fc = fcache::Session::new(&program, &sm, &compiler_fingerprint(), fe_enabled);
         let (program, sema_diags) = if fe_enabled {
             sema::check_and_lower_cached(&program, &mut fc)
@@ -3375,19 +3382,35 @@ fn extract_sites_table(body: &str) -> (String, String) {
                     break;
                 }
             }
-            let table: Vec<&str> = lines[i..=end].to_vec();
+            // 紧跟数组的 `const uint32_t lx_site_count = N;` 一起搬走：
+            // 计数与站点表同属程序数据，留在运行库会让 `lx_rt.c` 每次变。
+            let mut count_line: Option<usize> = None;
+            for (j, l) in lines.iter().enumerate().skip(end + 1) {
+                if l.trim().is_empty() {
+                    continue;
+                }
+                if l.trim_start().starts_with("const uint32_t lx_site_count") {
+                    count_line = Some(j);
+                }
+                break;
+            }
+            let skip_end = count_line.unwrap_or(end);
             let mut out = String::new();
             for l in &lines[..i] {
                 out.push_str(l);
                 out.push('\n');
             }
-            for l in &lines[end + 1..] {
+            for l in &lines[skip_end + 1..] {
                 out.push_str(l);
                 out.push('\n');
             }
             let mut def = String::new();
-            for l in &table {
+            for l in &lines[i..=end] {
                 def.push_str(l);
+                def.push('\n');
+            }
+            if let Some(cj) = count_line {
+                def.push_str(lines[cj]);
                 def.push('\n');
             }
             return (out, def);

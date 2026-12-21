@@ -39,6 +39,23 @@ pub fn parse_program_with_scopes_and_prefixes(
     map: &SourceMap,
     pkg_prefixes: Vec<String>,
 ) -> Program {
+    let p = parse_program_items_raw(toks, diags);
+    finish_parsed_program(
+        Program {
+            items: p,
+            pkg_deps: Vec::new(),
+            pkg_prefixes: Vec::new(),
+        },
+        diags,
+        scopes,
+        map,
+        pkg_prefixes,
+    )
+}
+
+/// 只做核心语法解析（不跑 struct 方法提升 / 生命周期归一 / DSL / derive）。
+/// 供前端按文件缓存：每个源文件片段独立解析后，再统一走 `finish_parsed_program`。
+pub fn parse_program_items_raw(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
     let mut p = Parser {
         toks,
         pos: 0,
@@ -47,7 +64,18 @@ pub fn parse_program_with_scopes_and_prefixes(
         stop_is_at: None,
         cast_hint: false,
     };
-    let mut p = crate::ast::lower_struct_methods(p.program());
+    p.program().items
+}
+
+/// 已按文件拼装好的 raw Program 走完整语法变换链（与整份解析出口完全一致）。
+pub fn finish_parsed_program(
+    mut p: Program,
+    diags: &mut Vec<Diag>,
+    scopes: &DslScopes,
+    map: &SourceMap,
+    pkg_prefixes: Vec<String>,
+) -> Program {
+    p = crate::ast::lower_struct_methods(p);
     p = crate::ast::normalize_lifecycle_methods(p);
     p.pkg_prefixes = pkg_prefixes;
     let p = crate::dsl::expand_with_scopes(p, diags, scopes, map);

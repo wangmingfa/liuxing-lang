@@ -1858,10 +1858,16 @@ fn split_ord_prototypes_stay_out_of_public_header() {
     );
     let ub1 = std::fs::read_to_string(cdir1.join("u_b.c")).expect("读初始 u_b.c 失败");
     assert!(!ub1.contains("lx_ord_"), "B 单元不应注入 Ord 原型");
-    let ui1 = std::fs::read_to_string(cdir1.join("u_inst.c")).expect("读初始 u_inst.c 失败");
+    let ui1 = std::fs::read_to_string(cdir1.join("u_inst_ord_a__Bag.c"))
+        .expect("读初始 Ord 实例单元失败");
     assert!(
         ui1.contains("int lx_ord_a__Bag(const a__Bag *a, const a__Bag *b) {"),
-        "Ord 定义应落在 *inst 单元"
+        "Ord 定义应落在按类型细化的 *inst:ord 单元"
+    );
+    let ubad = cdir1.join("u_inst.c");
+    assert!(
+        !ubad.exists() || !std::fs::read_to_string(&ubad).unwrap().contains("lx_ord_"),
+        "普通 *inst 单元不应再混入 Ord 定义"
     );
 
     let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
@@ -1886,8 +1892,8 @@ fn split_ord_prototypes_stay_out_of_public_header() {
     let out2 = run_ok(&mut b2, "删掉 Ord 类型后 split build");
     assert_eq!(
         stats(&out2.stderr).1,
-        3,
-        "删除 A 的 Ord 类型应仅重编 A、*inst 与链接，公共头不变"
+        2,
+        "删除 A 的 Ord 类型应仅重编 A 与移除细化 Ord 单元，公共头不变"
     );
     assert_eq!(run_exe(&exe), "9\n12\n");
 
@@ -1905,11 +1911,286 @@ fn split_ord_prototypes_stay_out_of_public_header() {
     assert_eq!(hdr1, hdr2, "Ord 类型有无不应改变公共头文本");
     let ua2 = std::fs::read_to_string(cdir2.join("u_a.c")).expect("读修改后 u_a.c 失败");
     let ub2 = std::fs::read_to_string(cdir2.join("u_b.c")).expect("读修改后 u_b.c 失败");
-    let ui2 = std::fs::read_to_string(cdir2.join("u_inst.c")).expect("读修改后 u_inst.c 失败");
     assert!(
-        !ua2.contains("lx_ord_") && !ub2.contains("lx_ord_") && !ui2.contains("lx_ord_"),
+        !ua2.contains("lx_ord_") && !ub2.contains("lx_ord_"),
         "删除后各单元不应再出现 Ord 原型或定义"
     );
+    assert!(
+        !cdir2.join("u_inst_ord_a__Bag.c").exists(),
+        "删除后细化 Ord 单元文件不应再生成"
+    );
+    let stale_ord_units: Vec<_> = std::fs::read_dir(&cdir2)
+        .expect("读 split-c2 目录失败")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.contains("inst_ord"))
+        .collect();
+    assert!(
+        stale_ord_units.is_empty(),
+        "split-c2 不应残留 Ord 实例单元：{stale_ord_units:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_first_async_function_keeps_public_header_stable() {
+    // 公共头固定骨架：从纯同步工程首次新增 async 函数（poll_cache 由空变非空）
+    // 不应多出/少掉空行改动 lx_prog.h，只重编所属模块并重新链接。
+    let dir = temp_root("split-first-async");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(&a, "pub fn fa(): i32 { 1 }\n").expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(): i32 { 2 }\n").expect("写 b.lx 失败");
+
+    let cdir1 = dir.join("c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "首次同步工程 emit-c");
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+
+    let exe = dir.join(exe_name());
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    run_ok(&mut b1, "首次构建");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    std::fs::write(
+        &a,
+        "pub fn fa(): i32 { 1 }\n\npub async fn slow(): i64 {\n    yield_now().await\n    2\n}\n",
+    )
+    .expect("给 a.lx 新增 async 函数失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "新增首个 async 函数后构建");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(m2, 2, "只应重编 A 单元并重新链接：hit={h2} miss={m2}");
+    assert!(h2 >= 2, "其余单元应命中：hit={h2}");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    let cdir2 = dir.join("c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "新增 async 后 emit-c");
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "同步工程首次出现 async 函数不应改变公共头文本");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_site_count_change_keeps_runtime_and_public_header_stable() {
+    // 清理站点数量变化只应改动站点表所在根单元与真正改动的模块，
+    // 不再改 `lx_rt.h` 的宏常量把全部单元对象缓存打掉。
+    let dir = temp_root("split-site-count");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    let a_base = "pub struct Bag { pub tag: str }\n\nimpl Bag {\n    fn drop() {\n    }\n}\n\npub fn fa(): i32 {\n    let b = Bag { tag: \"a\" }\n    b.tag.len() as i32\n}\n";
+    std::fs::write(&a, &a_base).expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(): i32 { 2 }\n").expect("写 b.lx 失败");
+
+    let cdir1 = dir.join("c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "站点工程初始 emit-c");
+    let rt_h1 = std::fs::read_to_string(cdir1.join("lx_rt.h")).expect("读初始 lx_rt.h 失败");
+    let rt_c1 = std::fs::read_to_string(cdir1.join("lx_rt.c")).expect("读初始 lx_rt.c 失败");
+    let prog_h1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+
+    let exe = dir.join(exe_name());
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    run_ok(&mut b1, "站点工程首次构建");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    std::fs::write(
+        &a,
+        "pub struct Bag { pub tag: str }\n\nimpl Bag {\n    fn drop() {\n    }\n}\n\npub fn fa(): i32 {\n    let b = Bag { tag: \"a\" }\n    let r = RawBuf<f32>::with_capacity(2)\n    (b.tag.len() + r.len()) as i32\n}\n",
+    )
+    .expect("给 a.lx 增加清理站点失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "站点数量变化后构建");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(
+        m2, 3,
+        "站点数变化只应重编 A、站点表所在根单元并重新链接：hit={h2} miss={m2}"
+    );
+    assert!(h2 >= 2, "B/core 等未改单元应命中：hit={h2}");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    let cdir2 = dir.join("c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "站点变化后 emit-c");
+    let rt_h2 = std::fs::read_to_string(cdir2.join("lx_rt.h")).expect("读修改后 lx_rt.h 失败");
+    let rt_c2 = std::fs::read_to_string(cdir2.join("lx_rt.c")).expect("读修改后 lx_rt.c 失败");
+    let prog_h2 =
+        std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(rt_h1, rt_h2, "清理站点数量不应改变 lx_rt.h");
+    assert_eq!(rt_c1, rt_c2, "清理站点数量不应改变 lx_rt.c");
+    assert_eq!(prog_h1, prog_h2, "清理站点数量不应改变 lx_prog.h");
+    let root2 = std::fs::read_to_string(cdir2.join("u_root.c")).expect("读修改后 u_root.c 失败");
+    assert!(
+        root2.contains("lx_site_count =")
+            && root2.contains("lx_site lx_sites[] =")
+            && root2.contains("RawBuf<float>"),
+        "新的站点表与计数应落在根单元，供跨单元 extern 引用"
+    );
+    assert!(
+        !rt_h2.contains("LX_SITE_COUNT"),
+        "运行库公共头不应再出现会随站点数变化的 LX_SITE_COUNT 宏"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_generic_function_instances_are_separate_units() {
+    // 泛型实例细化：同一泛型函数的不同具体类型各自一个 `*inst` 单元；
+    // 删除某一类型的调用只移除该实例，别的实例单元对象缓存继续命中。
+    let dir = temp_root("split-generic-inst");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(
+        p.join("a.lx"),
+        "pub fn id<T>(x: T): T { x }\n\npub fn fa(): i32 { id(1) }\n",
+    )
+    .expect("写 a.lx 失败");
+    let b = p.join("b.lx");
+    std::fs::write(
+        &b,
+        "use @a::id\n\npub fn fb(): i64 { let x: i64 = 2; id(x) }\n",
+    )
+    .expect("写 b.lx 失败");
+
+    let cdir1 = dir.join("c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "泛型实例工程初始 emit-c");
+    let ci32 = cdir1.join("u_inst_fn_a__id__i32.c");
+    let ci64 = cdir1.join("u_inst_fn_a__id__i64.c");
+    assert!(
+        ci32.is_file() && ci64.is_file(),
+        "两个具体类型应各占一个细化实例单元"
+    );
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+
+    let exe = dir.join(exe_name());
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    run_ok(&mut b1, "泛型实例工程首次构建");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    std::fs::write(&b, "pub fn fb(): i64 { 2 }\n").expect("删除 b 的 i64 实例调用失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "删除 i64 实例后构建");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(
+        m2, 2,
+        "只应重编 B 单元并重新链接，i32 实例应命中：hit={h2} miss={m2}"
+    );
+    assert!(h2 >= 2, "其余单元应命中对象缓存：hit={h2}");
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    let cdir2 = dir.join("c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "删除 i64 实例后 emit-c");
+    assert!(cdir2.join("u_inst_fn_a__id__i32.c").is_file());
+    assert!(
+        !cdir2.join("u_inst_fn_a__id__i64.c").exists(),
+        "不再实例化的 i64 单元不应继续生成"
+    );
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "增删泛型实例不应改变公共头");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

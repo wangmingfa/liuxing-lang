@@ -118,6 +118,8 @@ pub struct Chunk {
     /// 该片段所属文件的原文；一个文件的多段共享同一份（故用 `Rc`）
     pub src: Rc<str>,
     pub local_start: usize,
+    /// 该片段所属的逻辑模块路径（`[]` = 包根，`["core", "str"]` 等）。
+    pub module: Vec<String>,
 }
 
 /// 展开后的合并源码 + 反向映射。用 [`SourceMap::render`] 出诊断即可拿到原文件名与行号。
@@ -126,6 +128,9 @@ pub struct SourceMap {
     chunks: Vec<Chunk>,
     root_path: String,
     root_src: String,
+    /// 合成 `mod NAME { … }` 包裹层的 span（模块路径 -> 包裹范围），
+    /// 供按文件重建 AST 时还原 `ModDecl.span`。
+    mod_spans: std::collections::HashMap<Vec<String>, Span>,
 }
 
 impl SourceMap {
@@ -142,6 +147,11 @@ impl SourceMap {
             }
         }
         best
+    }
+
+    /// 根文件原文（模块展开前的入口源码）。
+    pub fn root_source(&self) -> &str {
+        &self.root_src
     }
 
     /// 把合并源码坐标下的 span 还原成 (所属原文件路径, 该文件内的局部 span)。
@@ -208,6 +218,47 @@ impl SourceMap {
                     .any(|(p, s)| p == &c.path && s.as_ref() == c.src.as_ref())
                 {
                     out.push((c.path.clone(), c.src.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// 前端 parse 缓存用：按展开顺序列出每个源文件片段及其所属逻辑模块路径。
+    pub fn parse_chunks(&self) -> Vec<(Vec<String>, String, Rc<str>, usize, usize)> {
+        self.chunks
+            .iter()
+            .map(|c| {
+                (
+                    c.module.clone(),
+                    c.path.clone(),
+                    c.src.clone(),
+                    c.exp_start,
+                    c.exp_end,
+                )
+            })
+            .collect()
+    }
+
+    /// 合成 `mod NAME { … }` 包裹层的 span（没有该层/根模块时返回空 span）。
+    pub fn mod_span(&self, module: &[String]) -> Span {
+        self.mod_spans
+            .get(module)
+            .copied()
+            .unwrap_or_else(Span::default)
+    }
+
+    /// 展开坐标 `span` 覆盖的文本（只拼接实际源文件片段，不含合成包裹行）。
+    pub fn text_in_span(&self, span: Span) -> String {
+        let mut out = String::new();
+        for c in &self.chunks {
+            let s = span.start.max(c.exp_start);
+            let e = span.end.min(c.exp_end);
+            if s < e {
+                let a = s - c.exp_start + c.local_start;
+                let b = (e - c.exp_start + c.local_start).min(c.src.len());
+                if a < b {
+                    out.push_str(&c.src[a..b]);
                 }
             }
         }
@@ -459,15 +510,29 @@ pub fn expand_core_only() -> (String, SourceMap) {
     inject_core(&mut loaded).expect("内嵌 core 不含用户模块，注入不会撞保留名");
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut mod_spans: std::collections::HashMap<Vec<String>, Span> =
+        std::collections::HashMap::new();
+    let core_start = out.len();
     out.push_str(&format!("mod {CORE_ROOT} {{\n"));
-    emit(&[CORE_ROOT.to_string()], &loaded, &mut out, &mut chunks);
+    emit(
+        &[CORE_ROOT.to_string()],
+        &loaded,
+        &mut out,
+        &mut chunks,
+        &mut mod_spans,
+    );
     out.push_str("\n}\n");
+    mod_spans.insert(
+        vec![CORE_ROOT.to_string()],
+        Span::new(core_start, out.len()),
+    );
     (
         out,
         SourceMap {
             chunks,
             root_path: String::new(),
             root_src: String::new(),
+            mod_spans,
         },
     )
 }
@@ -659,19 +724,32 @@ fn expand_file_at(
 
     let mut out = String::new();
     let mut chunks: Vec<Chunk> = Vec::new();
+    let mut mod_spans: std::collections::HashMap<Vec<String>, Span> =
+        std::collections::HashMap::new();
     // 预置标准库排在用户程序之前：注册顺序决定优先级，后注册的同名方法覆盖先注册的，
     // 所以 core 必须先落地，用户写同名 `impl str` 才能接管（§6.19）。
     if with_core && loaded.contains_key(CORE_ROOT) {
+        let core_start = out.len();
         out.push_str(&format!("mod {CORE_ROOT} {{\n"));
-        emit(&[CORE_ROOT.to_string()], &loaded, &mut out, &mut chunks);
+        emit(
+            &[CORE_ROOT.to_string()],
+            &loaded,
+            &mut out,
+            &mut chunks,
+            &mut mod_spans,
+        );
         out.push_str("\n}\n");
+        mod_spans.insert(
+            vec![CORE_ROOT.to_string()],
+            Span::new(core_start, out.len()),
+        );
         // 去掉 `core` 锚点后根展开不会再走一遍子模块（`core::str` 的键带 `::`，
         // 不是根的直接子），避免同一份源码进两次
         let mut user_loaded = loaded.clone();
         user_loaded.remove(CORE_ROOT);
-        emit(&[], &user_loaded, &mut out, &mut chunks);
+        emit(&[], &user_loaded, &mut out, &mut chunks, &mut mod_spans);
     } else {
-        emit(&[], &loaded, &mut out, &mut chunks);
+        emit(&[], &loaded, &mut out, &mut chunks, &mut mod_spans);
     }
     Ok((
         out,
@@ -679,6 +757,7 @@ fn expand_file_at(
             chunks,
             root_path: path.to_string(),
             root_src: src.to_string(),
+            mod_spans,
         },
     ))
 }
@@ -995,6 +1074,7 @@ fn emit(
     loaded: &BTreeMap<String, LoadedFile>,
     out: &mut String,
     chunks: &mut Vec<Chunk>,
+    mod_spans: &mut std::collections::HashMap<Vec<String>, Span>,
 ) {
     if let Some(f) = loaded.get(&segs.join("::")) {
         if !f.src.is_empty() {
@@ -1006,6 +1086,7 @@ fn emit(
                 path: f.path.clone(),
                 src: f.src.clone(),
                 local_start: 0,
+                module: segs.to_vec(),
             });
         }
         // 追加段（白盒测试）：紧跟在模块体后面，各自成 chunk。换行是必需的：
@@ -1023,6 +1104,7 @@ fn emit(
                 path: epath.clone(),
                 src: esrc.clone(),
                 local_start: 0,
+                module: segs.to_vec(),
             });
         }
     }
@@ -1039,12 +1121,14 @@ fn emit(
             .get(&child)
             .map(|f| f.path.clone())
             .unwrap_or_default();
+        let wrap_start = out.len();
         out.push_str(&format!("mod {name} {{\n"));
         if !file.is_empty() {
             out.push_str(&format!("// # {file}\n"));
         }
-        emit(&child_segs, loaded, out, chunks);
+        emit(&child_segs, loaded, out, chunks, mod_spans);
         out.push_str("\n}\n");
+        mod_spans.insert(child_segs, Span::new(wrap_start, out.len()));
     }
 }
 
