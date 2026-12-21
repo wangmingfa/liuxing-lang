@@ -949,3 +949,391 @@ async fn main(): Result<(), str> {{
          plain alpn true\n"
     );
 }
+
+#[test]
+fn tls_unix_sync_roundtrip_mtls_and_errors() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-unix-sync-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let path = format!("/tmp/lx-tls-unix-sync-{}.sock", std::process::id());
+    let path_mtls = format!("/tmp/lx-tls-unix-mtls-{}.sock", std::process::id());
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&path_mtls);
+    let script = format!(
+        r#"use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+use core::net::UnixStream
+use core::net::UnixTlsListener
+
+fn clientFn(path: str): Result<str, str> {{
+    let r = UnixStream::connect_tls(path, "localhost")
+    let mut c = r?
+    defer c.close()
+    let sr = c.tls_peer_subject()
+    let subj = match sr {{
+        Result::Ok(s) => s.starts_with("/CN=localhost"),
+        Result::Err(_) => false,
+    }}
+    let alpn_len = c.tls_alpn_selected().len() as i64
+    let again = c.start_tls("localhost")
+    let again_msg = match again {{
+        Result::Ok(_) => "ok",
+        Result::Err(m) => m,
+    }}
+    let msg = "ping".to_bytes()
+    c.send(&msg[..])?
+    let got = c.recv(64)?
+    Result::Ok(to_string(got.len() as i64) + " " + to_string(subj) + " " + to_string(alpn_len) + " " + again_msg)
+}}
+
+fn clientMtls(path: str, cert: str, key: str): Result<i64, str> {{
+    let ccfg = TlsClientConfig::new(cert, key)?
+    let r = UnixStream::connect_tls_with(path, "localhost", &ccfg)
+    let mut c = r?
+    defer c.close()
+    let msg = "ping".to_bytes()
+    c.send(&msg[..])?
+    let got = c.recv(64)?
+    Result::Ok(got.len() as i64)
+}}
+
+fn startClient(path: str): JoinHandle<Result<str, str>> {{
+    spawn_thread {{ clientFn(path) }}
+}}
+
+fn startMtls(path: str, cert: str, key: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientMtls(path, cert, key) }}
+}}
+
+fn main(): Result<(), str> {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    match UnixTlsListener::bind(&cfg, "") {{
+        Result::Ok(_) => println("empty ok?"),
+        Result::Err(m) => println("empty " + m),
+    }}
+    let mut listener = UnixTlsListener::bind(&cfg, "{path}")?
+    defer listener.close()
+    listener.set_timeout(3000)?
+    let t = startClient("{path}")
+    let ar = listener.accept()
+    let mut conn = ar?
+    defer conn.close()
+    let req = conn.recv(64)?
+    println("server " + to_string(req.len() as i64))
+    let pong = "pong".to_bytes()
+    conn.send(&pong[..])?
+    let cl = listener.close()
+    cl?
+    println("closed " + to_string(listener.is_closed()))
+    match listener.accept() {{
+        Result::Ok(_) => println("accept ok?"),
+        Result::Err(m) => println("accept " + m),
+    }}
+    let tr = t.await
+    let n = tr?
+    println("client " + to_string(n))
+
+    let mut mcfg = TlsServerConfig::new("{cert}", "{key}")?
+    let _ = mcfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
+    let mut mlistener = UnixTlsListener::bind(&mcfg, "{path_mtls}")?
+    defer mlistener.close()
+    let tbad = startClient("{path_mtls}")
+    match mlistener.accept() {{
+        Result::Ok(_) => println("nocert ok?"),
+        Result::Err(_) => println("nocert err"),
+    }}
+    let _ = tbad.await
+    let tgood = startMtls("{path_mtls}", "{cert}", "{key}")
+    let mconn = mlistener.accept()
+    let mut mc = mconn?
+    defer mc.close()
+    let ms = mc.tls_peer_subject()
+    match ms {{
+        Result::Ok(s) => println("mtls subject " + to_string(s.starts_with("/CN=localhost"))),
+        Result::Err(m) => println("mtls subject err " + m),
+    }}
+    let mreq = mc.recv(64)?
+    println("mtls server " + to_string(mreq.len() as i64))
+    let mpong = "pong".to_bytes()
+    mc.send(&mpong[..])?
+    let mt = tgood.await
+    let mn = mt?
+    println("mtls client " + to_string(mn))
+    Result::Ok(())
+}}
+"#
+    );
+    let Some((out, err, rc)) = run_script(&dir, "sync.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "empty UnixSocket: 路径不能为空\n\
+         server 4\n\
+         closed true\n\
+         accept UnixTlsListener: 已关闭\n\
+         client 4 true 0 UnixStream: 已启用 TLS\n\
+         nocert err\n\
+         mtls subject true\n\
+         mtls server 4\n\
+         mtls client 4\n"
+    );
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "close 不应删除 socket 文件"
+    );
+    assert!(
+        std::path::Path::new(&path_mtls).exists(),
+        "close 不应删除 socket 文件"
+    );
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&path_mtls);
+}
+
+#[test]
+fn tls_unix_async_listener_and_stream_variants() {
+    let dir = std::env::temp_dir().join(format!("lx-tls-unix-async-{}", std::process::id()));
+    setup_certs(&dir);
+    let ca = lx_path(&dir.join("ca.pem"));
+    let cert = lx_path(&dir.join("srv.pem"));
+    let key = lx_path(&dir.join("srv.key"));
+    let pid = std::process::id();
+    let paths: Vec<String> = (1..=5)
+        .map(|i| format!("/tmp/lx-tls-unix-async-{pid}-{i}.sock"))
+        .collect();
+    for p in &paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let script = format!(
+        r#"use core::net::AsyncUnixStream
+use core::net::AsyncUnixTlsListener
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+use core::net::UnixStream
+use core::net::UnixTlsListener
+
+fn syncClient(path: str): Result<i64, str> {{
+    let r = UnixStream::connect_tls(path, "localhost")
+    let mut c = r?
+    defer c.close()
+    let msg = "ping".to_bytes()
+    c.send(&msg[..])?
+    let got = c.recv(64)?
+    Result::Ok(got.len() as i64)
+}}
+
+fn syncServer(path: str, cert: str, key: str): Result<i64, str> {{
+    let cfg = TlsServerConfig::new(cert, key)?
+    let mut listener = UnixTlsListener::bind(&cfg, path)?
+    defer listener.close()
+    let ar = listener.accept()
+    let mut conn = ar?
+    defer conn.close()
+    let req = conn.recv(64)?
+    let pong = "pong".to_bytes()
+    conn.send(&pong[..])?
+    Result::Ok(req.len() as i64)
+}}
+
+fn syncMtlsServer(path: str, cert: str, key: str, ca: str): Result<i64, str> {{
+    let mut cfg = TlsServerConfig::new(cert, key)?
+    let _ = cfg.set_client_auth(TlsClientAuth::Required, ca)?
+    let mut listener = UnixTlsListener::bind(&cfg, path)?
+    defer listener.close()
+    let ar = listener.accept()
+    let mut conn = ar?
+    defer conn.close()
+    let req = conn.recv(64)?
+    let pong = "pong".to_bytes()
+    conn.send(&pong[..])?
+    Result::Ok(req.len() as i64)
+}}
+
+fn startSyncClient(path: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ syncClient(path) }}
+}}
+
+fn startSyncServer(path: str, cert: str, key: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ syncServer(path, cert, key) }}
+}}
+
+fn startSyncMtlsServer(path: str, cert: str, key: str, ca: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ syncMtlsServer(path, cert, key, ca) }}
+}}
+
+async fn main(): Result<(), str> {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+    let br = AsyncUnixTlsListener::bind(&cfg, "{p1}").await
+    let mut listener = br?
+    defer listener.close()
+    let tr = with_timeout(deadline_in(50), listener.accept()).await
+    println("timeout " + to_string(tr.is_err()))
+
+    let t = startSyncClient("{p1}")
+    let ar = listener.accept().await
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv(64).await
+    let req = rr?
+    println("async listener server " + to_string(req.len() as i64))
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..]).await
+    sr?
+    let tres = t.await
+    let tn = tres?
+    println("sync client " + to_string(tn))
+    let q = conn.quiesce().await
+    q?
+    let cl = conn.close()
+    cl?
+    let lcl = listener.close()
+    lcl?
+    println("listener closed " + to_string(listener.is_closed()))
+    let ar2 = listener.accept().await
+    let lmsg = match ar2 {{
+        Result::Ok(_) => "ok?",
+        Result::Err(m) => m,
+    }}
+    println("accept " + lmsg)
+
+    let st2 = startSyncServer("{p2}", "{cert}", "{key}")
+    sleep(100).await
+    let cr2 = AsyncUnixStream::connect_tls("{p2}", "localhost").await
+    let mut ac2 = cr2?
+    defer ac2.close()
+    let m2 = "ping".to_bytes()
+    let s2 = ac2.send(&m2[..]).await
+    s2?
+    let r2 = ac2.recv(64).await
+    let g2 = r2?
+    println("connect_tls " + to_string(g2.len() as i64))
+    let q2 = ac2.quiesce().await
+    q2?
+    let c2 = ac2.close()
+    c2?
+    let sr2 = st2.await
+    let sn2 = sr2?
+    println("sync server2 " + to_string(sn2))
+
+    let st3 = startSyncServer("{p3}", "{cert}", "{key}")
+    sleep(100).await
+    let cr3 = AsyncUnixStream::connect("{p3}").await
+    let mut ac3 = cr3?
+    defer ac3.close()
+    let tsr3 = ac3.start_tls("localhost").await
+    tsr3?
+    let s3 = ac3.send(&m2[..]).await
+    s3?
+    let r3 = ac3.recv(64).await
+    let g3 = r3?
+    println("start_tls " + to_string(g3.len() as i64))
+    let q3 = ac3.quiesce().await
+    q3?
+    let c3 = ac3.close()
+    c3?
+    let sr3 = st3.await
+    let sn3 = sr3?
+    println("sync server3 " + to_string(sn3))
+
+    let ccfg = TlsClientConfig::new("{cert}", "{key}")?
+    let st4 = startSyncMtlsServer("{p4}", "{cert}", "{key}", "{ca}")
+    sleep(100).await
+    let cr4 = AsyncUnixStream::connect_tls_with("{p4}", "localhost", &ccfg).await
+    let mut ac4 = cr4?
+    defer ac4.close()
+    let s4 = ac4.send(&m2[..]).await
+    s4?
+    let r4 = ac4.recv(64).await
+    let g4 = r4?
+    println("connect_tls_with " + to_string(g4.len() as i64))
+    let q4 = ac4.quiesce().await
+    q4?
+    let c4 = ac4.close()
+    c4?
+    let sr4 = st4.await
+    let sn4 = sr4?
+    println("sync server4 " + to_string(sn4))
+
+    let st5 = startSyncMtlsServer("{p5}", "{cert}", "{key}", "{ca}")
+    sleep(100).await
+    let cr5 = AsyncUnixStream::connect("{p5}").await
+    let mut ac5 = cr5?
+    defer ac5.close()
+    let tsr5 = ac5.start_tls_with("localhost", &ccfg).await
+    tsr5?
+    let s5 = ac5.send(&m2[..]).await
+    s5?
+    let r5 = ac5.recv(64).await
+    let g5 = r5?
+    println("start_tls_with " + to_string(g5.len() as i64))
+    let q5 = ac5.quiesce().await
+    q5?
+    let c5 = ac5.close()
+    c5?
+    let sr5 = st5.await
+    let sn5 = sr5?
+    println("sync server5 " + to_string(sn5))
+    Result::Ok(())
+}}
+"#,
+        p1 = paths[0],
+        p2 = paths[1],
+        p3 = paths[2],
+        p4 = paths[3],
+        p5 = paths[4]
+    );
+    let Some((out, err, rc)) = run_script(&dir, "async.lx", &script, &[("LX_TLS_CA_FILE", &ca)])
+    else {
+        return;
+    };
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "timeout true\n\
+         async listener server 4\n\
+         sync client 4\n\
+         listener closed true\n\
+         accept AsyncUnixTlsListener: 已关闭\n\
+         connect_tls 4\n\
+         sync server2 4\n\
+         start_tls 4\n\
+         sync server3 4\n\
+         connect_tls_with 4\n\
+         sync server4 4\n\
+         start_tls_with 4\n\
+         sync server5 4\n"
+    );
+    for p in &paths {
+        assert!(
+            std::path::Path::new(p).exists(),
+            "close 不应删除 socket 文件: {p}"
+        );
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[test]
+fn tls_unix_offline_path_validation() {
+    let p = format!(
+        "{}/../../tests/core/tls_unix.lx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (out, err, rc) = lx_env(&["run", &p], &[]);
+    assert_eq!(rc, 0, "stdout: {out}\nstderr: {err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(
+        out,
+        "sync tls UnixSocket: 路径不能为空\n\
+         sync mtls UnixSocket: 路径不能为空\n\
+         async tls UnixSocket: 路径不能为空\n\
+         async mtls UnixSocket: 路径不能为空\n"
+    );
+}

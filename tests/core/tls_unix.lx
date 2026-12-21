@@ -1,0 +1,28 @@
+// TLS over Unix domain socket 离线自测：路径校验在 TLS 握手/OpenSSL 加载之前返回，
+// 不创建 socket 文件、不依赖 OpenSSL。真实 TLS/mTLS 回环由 crates/lx/tests/tls_server.rs 覆盖。
+use core::net::AsyncUnixStream
+use core::net::TlsClientConfig
+use core::net::UnixStream
+
+async fn main(): Result<(), str> {
+    match UnixStream::connect_tls("", "localhost") {
+        Result::Ok(_) => println("sync tls ok?"),
+        Result::Err(m1) => println("sync tls " + m1),
+    }
+    let ccfg = TlsClientConfig::new("client.crt", "client.key")?
+    match UnixStream::connect_tls_with("", "localhost", &ccfg) {
+        Result::Ok(_) => println("sync mtls ok?"),
+        Result::Err(m2) => println("sync mtls " + m2),
+    }
+    let ar = AsyncUnixStream::connect_tls("", "localhost").await
+    match ar {
+        Result::Ok(_) => println("async tls ok?"),
+        Result::Err(m3) => println("async tls " + m3),
+    }
+    let ar2 = AsyncUnixStream::connect_tls_with("", "localhost", &ccfg).await
+    match ar2 {
+        Result::Ok(_) => println("async mtls ok?"),
+        Result::Err(m4) => println("async mtls " + m4),
+    }
+    Result::Ok(())
+}

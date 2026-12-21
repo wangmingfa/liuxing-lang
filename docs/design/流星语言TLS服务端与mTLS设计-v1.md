@@ -1,6 +1,6 @@
 # 流星语言 TLS 服务端与 mTLS 设计 v1
 
-> 状态：阶段 1、阶段 2a 已落地（2026-12-21）。承接《流星语言系统接口分层设计 v2》§6.3，
+> 状态：阶段 1、阶段 2a 与扩展 TLS over Unix socket 已落地（2026-12-21）。承接《流星语言系统接口分层设计 v2》§6.3，
 > 补全 `core::net` 的 TLS 服务端、双向认证（mTLS）、服务端 ALPN 选择与对端证书/ALPN 查询；
 > §8 五项待确认项均已按推荐方案确认。阶段 2b（基于 `AsyncTlsListener` 的 HTTPS 服务端）
 > 按原约定另立设计稿。
@@ -31,7 +31,7 @@
 7. **分阶段落地**：阶段 1 完成上述配置、同步/异步监听器、mTLS 双向、测试/示例/文档；
    阶段 2a 完成服务端 ALPN 选择（`TlsServerConfig::set_alpn`）与对端证书主题/ALPN 查询
    （`tls_peer_subject`/`tls_alpn_selected`，同步与异步流同接口）；阶段 2b 的 HTTPS 服务端
-   另立设计稿。TLS over Unix socket、STARTTLS 不在本稿范围。
+   另立设计稿。TLS over Unix socket 已作为扩展落地（见 §9）；STARTTLS 不在本稿范围。
 
 ## 1. 背景与现状
 
@@ -540,3 +540,25 @@ typedef struct lx_tls_sctx {
 4. **握手时机**：已确认在 `TlsListener::accept` / `AsyncTlsListener::accept().await` 内完成握手；
    同步 `set_timeout` 同时限制 accept 等待与新连接握手超时。
 5. **ALPN 与对端信息**：已确认放到阶段 2（首批不做服务端 ALPN），先收口证书/私钥/mTLS 主线。
+
+## 9. 扩展：TLS over Unix socket（2026-12-21 落地）
+
+阶段 1/2a 的 TLS 运行时按 fd 工作（`net_tls_start_fd`、`net_tls_accept_fd`、
+`net_async_tls_connect*`、`net_async_tls_accept_fd`），因此可直接复用到 `AF_UNIX` 流式 socket，
+无需新增内建或 OpenSSL 符号：
+
+- **流复用**：`UnixStream` / `AsyncUnixStream` 增加私有 `tls` 字段；`connect_tls` /
+  `connect_tls_with` / `start_tls` / `start_tls_with` 完成握手后，`send`/`recv`/`shutdown`/
+  `quiesce`/`close`/`drop` 复用现有 TLS 路径；`tls_peer_subject` / `tls_alpn_selected` 同口径。
+- **服务端监听器**：新增 `UnixTlsListener`（同步 `bind`/`accept`/`set_timeout`/`close`/
+  `is_closed`/`drop`）与 `AsyncUnixTlsListener`（async `bind`/`accept` + 同步 `close`/
+  `is_closed`/`drop`），分别对应 `TlsListener` / `AsyncTlsListener`，配置仍用
+  `TlsServerConfig`（mTLS、ALPN 全部可用）；`set_timeout` 同时约束 accept 等待与握手。
+- **语义**：路径规则与 Unix socket 一致（空/过长/已存在返回固定 `UnixSocket:*` 错误，
+  `bind` 不自动 unlink、`close`/`drop` 不删 socket 文件）；已关闭/已启用 TLS/未启用 TLS 错误
+  前缀为 `UnixStream:` / `AsyncUnixStream:` / `UnixTlsListener:` / `AsyncUnixTlsListener:`；
+  握手失败关闭本次连接，监听器保持可用；异步取消/超时只清理本次已接受连接。
+- **验证**：`crates/lx/tests/tls_server.rs` 覆盖同步/异步 TLS 与 mTLS 回环、对端信息、重复
+  升级/已关闭错误、超时取消、路径保留与离线路径校验 `tests/core/tls_unix.lx`；示例
+  `examples/std/unix_tls.lx`、`examples/async/async_unix_tls.lx`；教程 17.16.9 / 19.9、
+  SPEC v1.24 与 22.reference 同步。

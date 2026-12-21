@@ -1,0 +1,99 @@
+// 演示 core::net::AsyncUnixTlsListener 异步 TLS over Unix domain socket
+// （async bind/accept 在同一 future 内完成 AF_UNIX accept 与非阻塞 TLS 握手）。
+// 无参数运行只演示离线校验（离线可跑）：
+//   lx run examples/async/async_unix_tls.lx
+// 带证书参数运行会在 /tmp/lx_async_unix_tls_demo.sock 监听并完成一次异步 TLS 回环后退出：
+//   lx run examples/async/async_unix_tls.lx -- server.crt server.key
+//   lx run examples/async/async_unix_tls.lx -- server.crt server.key client-ca.crt
+// 运行前会先清理旧 socket 文件；Windows 上 Unix socket 返回平台不支持。
+use core::net::AsyncUnixTlsListener
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+use core::net::UnixStream
+
+fn clean(path: str) {
+    let h = spawn_process_or_panic("rm", vec_of("-f", path), false)
+    let _ = proc_wait(h)
+}
+
+fn clientOnce(path: str, cert_file: str, key_file: str, has_cert: bool): Result<i64, str> {
+    let msg = "ping".to_bytes()
+    if has_cert {
+        let ccfg = TlsClientConfig::new(cert_file, key_file)?
+        let mut c = UnixStream::connect_tls_with(path, "localhost", &ccfg)?
+        defer c.close()
+        c.send(&msg[..])?
+        let got = c.recv(64)?
+        return Result::Ok(got.len() as i64)
+    }
+    let mut c = UnixStream::connect_tls(path, "localhost")?
+    defer c.close()
+    c.send(&msg[..])?
+    let got = c.recv(64)?
+    Result::Ok(got.len() as i64)
+}
+
+fn startClient(path: str, cert_file: str, key_file: str, has_cert: bool): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(path, cert_file, key_file, has_cert) }
+}
+
+fn offline() {
+    match UnixStream::connect_tls("", "localhost") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match TlsServerConfig::new("", "k") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+}
+
+async fn serve(cert: str, key: str, ca: str): Result<(), str> {
+    if cert.len() <= 0 {
+        offline()
+        return Result::Ok(())
+    }
+    let path = "/tmp/lx_async_unix_tls_demo.sock"
+    clean(path)
+    let mut cfg = TlsServerConfig::new(cert, key)?
+    if ca.len() > 0 {
+        cfg.set_client_auth(TlsClientAuth::Required, ca)?
+    }
+    let br = AsyncUnixTlsListener::bind(&cfg, path).await
+    let mut listener = br?
+    defer listener.close()
+    let t = startClient(path, cert, key, ca.len() > 0)
+    let ar = listener.accept().await
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv(64).await
+    let req = rr?
+    println("server got " + to_string(req.len() as i64) + " bytes")
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..]).await
+    sr?
+    let res = t.await
+    let _ = res?
+    let q = conn.quiesce().await
+    q?
+    let cl = conn.close()
+    cl?
+    Result::Ok(())
+}
+
+async fn main(): Result<(), str> {
+    let a = args()
+    let mut cert = ""
+    let mut key = ""
+    let mut ca = ""
+    if a.len() >= 2 {
+        cert = a[0]
+        key = a[1]
+    }
+    if a.len() >= 3 {
+        ca = a[2]
+    }
+    let r = serve(cert, key, ca).await
+    r
+}

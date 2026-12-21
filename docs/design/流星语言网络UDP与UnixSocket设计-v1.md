@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）与阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）与阶段 4（TLS over Unix socket）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -27,6 +27,7 @@ socket 选项小项。仍缺：
 - 同步 `UdpSocket` + 异步 `AsyncUdpSocket`（bind/connect/send/recv/send_to/recv_from/close/drop）；
 - 同步 `UnixStream` / `UnixListener` + 异步 `AsyncUnixStream` / `AsyncUnixListener`；
 - 阶段 3：同步 `UnixDatagram` + 异步 `AsyncUnixDatagram`（`bind`/`connect`/`unbound`/`send`/`send_to`/`recv`/`recv_from`/`close`）；
+- 阶段 4：TLS over Unix socket（`UnixStream`/`AsyncUnixStream` 的 TLS/mTLS 升级，新增 `UnixTlsListener`/`AsyncUnixTlsListener`）；
 - 对应运行时内建、codegen 返回类型、教程、回归测试与示例。
 
 **明确不做（留待后续）：**
@@ -35,7 +36,7 @@ socket 选项小项。仍缺：
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
 - Unix socket 抽象命名空间（Linux `@name` / `\0` 前缀）、传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）（`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地）；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；
-- TLS over Unix socket、HTTP over Unix socket（后续可按需组合）；
+- HTTP over Unix socket（TLS over Unix socket 已在阶段 4 落地；HTTP 可按需组合）；
 - 新增 `SocketAddr` 通用地址类型（见 §3.2，首版返回元组）。
 
 ## 3. 关键取舍
@@ -305,6 +306,64 @@ impl AsyncUnixDatagram {
 - Windows 上全部构造返回 `Err("UnixSocket: 当前平台不支持")`（与流式 socket 一致）。
 - 句柄进 `MustClose`（有 `close()`），未关闭触发 `W0101`。
 
+### 4.6 TLS over Unix socket（阶段 4）
+
+不新增流类型：`UnixStream` / `AsyncUnixStream` 增加私有 `tls` 会话句柄字段，TLS 握手后
+`send`/`recv`/`shutdown`/`quiesce`/`close`/`drop` 自动走 TLS 路径；未启用 TLS 时保持原
+AF_UNIX 行为不变。服务端新增同步/异步监听器，复用 `TlsServerConfig` 与现有 TLS 内建。
+
+```text
+impl UnixStream {
+    fn connect_tls(path: str, host: str): Result<UnixStream, str>
+    fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<UnixStream, str>
+    fn start_tls(&mut self, host: str): Result<(), str>
+    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str>
+    fn tls_peer_subject(&self): Result<str, str>
+    fn tls_alpn_selected(&self): str
+}
+impl AsyncUnixStream {
+    async fn connect_tls(path: str, host: str): Result<AsyncUnixStream, str>
+    async fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<AsyncUnixStream, str>
+    async fn start_tls(&mut self, host: str): Result<(), str>
+    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str>
+    fn tls_peer_subject(&self): Result<str, str>
+    fn tls_alpn_selected(&self): str
+}
+pub struct UnixTlsListener { fd, ctx, closed, timeout_ms }
+impl UnixTlsListener {
+    fn bind(config: &TlsServerConfig, path: str): Result<UnixTlsListener, str>
+    fn accept(&mut self): Result<UnixStream, str>
+    fn set_timeout(&mut self, ms: i64): Result<(), str>
+    fn close(&mut self): Result<(), str>
+    fn is_closed(&self): bool
+    fn drop()
+}
+pub struct AsyncUnixTlsListener { fd, ctx, closed }
+impl AsyncUnixTlsListener {
+    async fn bind(config: &TlsServerConfig, path: str): Result<AsyncUnixTlsListener, str>
+    async fn accept(&mut self): Result<AsyncUnixStream, str>
+    fn close(&mut self): Result<(), str>
+    fn is_closed(&self): bool
+    fn drop()
+}
+```
+
+语义边界：
+
+- 路径与 TLS 配置规则完全复用：`connect_tls*` 先做 Unix 路径连接/校验，再按需加载系统
+  OpenSSL 握手；`UnixTlsListener::bind` 先创建 `SSL_CTX`，再 `AF_UNIX` bind+listen，失败时
+  关闭已创建的 ctx/fd；`bind` 不自动 unlink、`close`/`drop` 不删除 socket 文件。
+- 握手失败：客户端关闭本次流并返回错误；服务端 `accept` 关闭本次已接受连接，监听器保持
+  可用；`set_timeout` 同时约束 accept 等待与握手（与 `TlsListener` 同口径）。
+- 关闭/重复升级错误：已关闭返回 `UnixStream: 已关闭`（异步前缀 `AsyncUnixStream`）；
+  已启用 TLS 再升级返回 `UnixStream: 已启用 TLS`（异步同前缀）；未启用 TLS 查询对端主题
+  返回 `UnixStream: 未启用 TLS`（异步同前缀）；监听器已关闭分别返回
+  `UnixTlsListener: 已关闭` / `AsyncUnixTlsListener: 已关闭`。
+- 异步 `connect_tls*`/`start_tls*` 的握手走非阻塞 OpenSSL + fd waiter poller；
+  `AsyncUnixTlsListener::accept` 与 `AsyncTlsListener::accept` 同口径，取消/超时只清理本次
+  已接受连接。`AsyncUnixStream` 仍走 `quiesce().await` 后同步 `close()` 两段收尾。
+- Windows 上仍按 Unix socket 平台不支持路径处理（TLS over AF_UNIX 属 Windows AF_UNIX 后续项）。
+
 ## 5. 运行时与 codegen 实现方案
 
 ### 5.1 新增内建（`core::net` 包装）
@@ -537,6 +596,11 @@ async fn main(): Result<(), str> {
      仍可继续收包、`connect.await` + `send.await`、未 connect/关闭后拒绝、重复 bind；
   9. Windows：Unix 系列（含 datagram 构造）返回 `Err("UnixSocket: 当前平台不支持")`
      （`#[cfg(windows)]` 分支断言）。
+- **TLS over Unix socket（阶段 4）**：`crates/lx/tests/tls_server.rs` 新增同步 TLS/mTLS 回环
+  （对端主题、ALPN、重复升级、监听器关闭/路径保留）、异步监听器与 `AsyncUnixStream` 的
+  `connect_tls`/`start_tls`/`connect_tls_with`/`start_tls_with`、取消超时与离线路径校验
+  `tests/core/tls_unix.lx`；示例 `examples/std/unix_tls.lx`、`examples/async/async_unix_tls.lx`；
+  复用现有 `net_tls_*` / `net_async_tls_*` 内建，不新增 codegen 内建。
 - **回归** `tests/core/net_udp_unix.lx`：UDP 本地回环与参数错误离线断言（跨平台可跑）；
   Unix 只断言不存在路径/超长路径/空路径报错，真实回环放 Rust 集成测试按平台执行。
   `tests/core/net_unix_dgram.lx`：Unix datagram 空路径/超长路径/未 connect/关闭后拒绝/
@@ -559,6 +623,8 @@ async fn main(): Result<(), str> {
   示例 + 文档同步；六条门禁全绿。
 - **阶段 3（Unix datagram POSIX + Windows stub）**：内建 + `UnixDatagram`/`AsyncUnixDatagram` +
   测试 7–9 + 示例 + 文档同步；六条门禁全绿。
+- **阶段 4（TLS over Unix socket）**：`UnixStream`/`AsyncUnixStream` TLS/mTLS 升级 +
+  `UnixTlsListener`/`AsyncUnixTlsListener` + 测试 + 示例 + 文档同步；六条门禁全绿。
 - 两阶段各独立提交并合 main；验收沿用设计 v2 §6.2/§6.3：错误一律 `Result`、超时 `Err("timeout")`、
   取消 `Err("cancelled")` 且不关句柄、`close` 幂等、`MustClose`（W0101）生效、
   异步等待不阻塞 worker 线程。

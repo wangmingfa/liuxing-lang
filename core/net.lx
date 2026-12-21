@@ -990,6 +990,7 @@ impl AsyncUdpSocket {
 // Windows 上全部方法返回 Err("UnixSocket: 当前平台不支持")。
 pub struct UnixStream {
     fd: i64,
+    tls: i64,
     closed: bool,
 }
 
@@ -997,13 +998,105 @@ impl UnixStream {
     // 连接已 bind + listen 的 Unix socket 路径
     fn connect(path: str): Result<UnixStream, str> {
         let fd = net_unix_connect_fd(path)?
-        Result::Ok(UnixStream { fd: fd, closed: false })
+        Result::Ok(UnixStream { fd: fd, tls: 0, closed: false })
+    }
+
+    // 连接 Unix socket 并立即完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
+    fn connect_tls(path: str, host: str): Result<UnixStream, str> {
+        let mut s = UnixStream::connect(path)?
+        let r = s.start_tls(host)
+        if r.is_err() {
+            let e = r.err().unwrap_or("TLS 握手失败")
+            let _ = s.close()
+            return Result::Err(e)
+        }
+        let pair = s.into_pooled()
+        let fd = pair.0
+        let tls = pair.1
+        Result::Ok(UnixStream { fd: fd, tls: tls, closed: false })
+    }
+
+    // 连接 Unix socket 并立即完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
+    fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<UnixStream, str> {
+        let mut s = UnixStream::connect(path)?
+        let r = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file)
+        if r.is_err() {
+            let e = r.err().unwrap_or("TLS 握手失败")
+            let _ = s.close()
+            return Result::Err(e)
+        }
+        let h = r.ok().unwrap_or(0)
+        s.tls = h
+        let pair = s.into_pooled()
+        let fd = pair.0
+        let tls = pair.1
+        Result::Ok(UnixStream { fd: fd, tls: tls, closed: false })
+    }
+
+    // 交出 fd 与 TLS 句柄所有权（内部原流标记已关闭，避免 drop 重复释放）
+    fn into_pooled(&mut self): (i64, i64) {
+        let fd = self.fd
+        let tls = self.tls
+        self.fd = -1
+        self.tls = 0
+        self.closed = true
+        return (fd, tls)
+    }
+
+    // 在已连接流上升级 TLS；失败保持原流可继续使用
+    fn start_tls(&mut self, host: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("UnixStream: 已启用 TLS")
+        }
+        let r = net_tls_start_fd(self.fd, host)
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 在已连接流上升级 mTLS；失败保持原流可继续使用
+    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("UnixStream: 已启用 TLS")
+        }
+        let r = net_tls_start_fd_with(self.fd, host, config.cert_file, config.key_file)
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
+    fn tls_peer_subject(&self): Result<str, str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls == 0 {
+            return Result::Err("UnixStream: 未启用 TLS")
+        }
+        net_tls_peer_subject(self.tls)
+    }
+
+    // 查询本次 TLS 握手协商选中的 ALPN 协议（未选中返回空串）
+    fn tls_alpn_selected(&self): str {
+        if self.closed || self.tls == 0 {
+            return ""
+        }
+        net_tls_alpn_selected(self.tls)
     }
 
     // 发送全部字节（循环写到写完；超时/断开返回 Err）
     fn send(&mut self, data: &[u8]): Result<(), str> {
         if self.closed {
             return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return net_tls_send_fd(self.tls, data)
         }
         net_send_fd(self.fd, data)
     }
@@ -1013,6 +1106,9 @@ impl UnixStream {
         if self.closed {
             return Result::Err("UnixStream: 已关闭")
         }
+        if self.tls != 0 {
+            return net_tls_recv_fd(self.tls, max as i64)
+        }
         net_recv_fd(self.fd, max as i64)
     }
 
@@ -1021,6 +1117,7 @@ impl UnixStream {
         if self.closed {
             return Result::Err("UnixStream: 已关闭")
         }
+        let _ = net_tls_shutdown_fd(self.tls)
         net_shutdown_fd(self.fd)
     }
 
@@ -1038,6 +1135,8 @@ impl UnixStream {
             return Result::Ok(())
         }
         self.closed = true
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         net_close_fd(self.fd)
     }
 
@@ -1049,6 +1148,8 @@ impl UnixStream {
         if self.closed {
             return
         }
+        let _ = net_tls_close_fd(self.tls)
+        self.tls = 0
         let fd = self.fd
         self.fd = -1
         let _ = net_close_fd(fd)
@@ -1074,7 +1175,7 @@ impl UnixListener {
             return Result::Err("UnixListener: 已关闭")
         }
         let fd = net_unix_accept_fd(self.fd)?
-        Result::Ok(UnixStream { fd: fd, closed: false })
+        Result::Ok(UnixStream { fd: fd, tls: 0, closed: false })
     }
 
     // 设置 accept 等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
@@ -1113,8 +1214,89 @@ impl UnixListener {
 
 // L2 异步 Unix domain socket（设计《网络 UDP 与 Unix socket》§4.4）：
 // connect/send/recv/quiesce 为 async；正常流程 quiesce().await 后同步 close()。
+// Unix domain socket 上的 TLS 服务端监听器（TLS over AF_UNIX；复用系统 OpenSSL）
+pub struct UnixTlsListener {
+    fd: i64,
+    ctx: i64,
+    closed: bool,
+    timeout_ms: i64,
+}
+
+impl UnixTlsListener {
+    fn bind(config: &TlsServerConfig, path: str): Result<UnixTlsListener, str> {
+        let ctx = tlsServerCtxCreate(config)?
+        let fr = net_unix_listen_fd(path)
+        let fd: i64 = match fr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_tls_ctx_close(ctx)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(UnixTlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 })
+    }
+
+    // 阻塞等待一个连接并完成 TLS 握手；失败时关闭本次连接，监听器保持可用
+    fn accept(&mut self): Result<UnixStream, str> {
+        if self.closed {
+            return Result::Err("UnixTlsListener: 已关闭")
+        }
+        let fd = net_unix_accept_fd(self.fd)?
+        let tr = net_tls_accept_fd(self.ctx, fd, self.timeout_ms)
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(UnixStream { fd: fd, tls: h, closed: false })
+    }
+
+    // 同时约束 accept 等待与新接受连接的握手超时（毫秒；0 表示不设超时）
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixTlsListener: 已关闭")
+        }
+        let r = net_set_timeout_fd(self.fd, ms)
+        let _ = r?
+        self.timeout_ms = ms
+        Result::Ok(())
+    }
+
+    // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let fd = self.fd
+        let ctx = self.ctx
+        self.fd = -1
+        self.ctx = 0
+        let _ = net_tls_ctx_close(ctx)
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_tls_ctx_close(self.ctx)
+        self.ctx = 0
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
 pub struct AsyncUnixStream {
     fd: i64,
+    tls: i64,
     closed: bool,
     quiesced: bool,
 }
@@ -1123,14 +1305,91 @@ impl AsyncUnixStream {
     async fn connect(path: str): Result<AsyncUnixStream, str> {
         let r = net_async_unix_connect(path).await
         let fd = r?
-        Result::Ok(AsyncUnixStream { fd: fd, closed: false, quiesced: false })
+        Result::Ok(AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false })
+    }
+
+    // 异步连接 Unix socket 并完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
+    async fn connect_tls(path: str, host: str): Result<AsyncUnixStream, str> {
+        let r = net_async_unix_connect(path).await
+        let fd = r?
+        let tr = net_async_tls_connect(fd, host, true).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
+    // 异步连接 Unix socket 并完成 mTLS 客户端握手
+    async fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<AsyncUnixStream, str> {
+        let r = net_async_unix_connect(path).await
+        let fd = r?
+        let tr = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_close_fd(fd)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
+    // 在已连接的异步流上升级 TLS
+    async fn start_tls(&mut self, host: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncUnixStream: 已启用 TLS")
+        }
+        let r = net_async_tls_connect(self.fd, host, true).await
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 在已连接的异步流上升级 mTLS
+    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncUnixStream: 已启用 TLS")
+        }
+        let r = net_async_tls_connect_with(self.fd, host, true, config.cert_file, config.key_file).await
+        let h = r?
+        self.tls = h
+        Result::Ok(())
+    }
+
+    // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
+    fn tls_peer_subject(&self): Result<str, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls == 0 {
+            return Result::Err("AsyncUnixStream: 未启用 TLS")
+        }
+        net_tls_peer_subject(self.tls)
+    }
+
+    // 查询本次 TLS 握手协商选中的 ALPN 协议（未选中返回空串）
+    fn tls_alpn_selected(&self): str {
+        if self.closed || self.tls == 0 {
+            return ""
+        }
+        net_tls_alpn_selected(self.tls)
     }
 
     async fn send(&mut self, data: &[u8]): Result<(), str> {
         if self.closed {
             return Result::Err("AsyncUnixStream: 已关闭")
         }
-        let r = net_async_send_all(self.fd, 0, data).await
+        let r = net_async_send_all(self.fd, self.tls, data).await
         r
     }
 
@@ -1138,7 +1397,7 @@ impl AsyncUnixStream {
         if self.closed {
             return Result::Err("AsyncUnixStream: 已关闭")
         }
-        let r = net_async_recv(self.fd, 0, max as i64).await
+        let r = net_async_recv(self.fd, self.tls, max as i64).await
         r
     }
 
@@ -1205,7 +1464,7 @@ impl AsyncUnixListener {
         }
         let r = net_async_unix_accept(self.fd).await
         let fd = r?
-        Result::Ok(AsyncUnixStream { fd: fd, closed: false, quiesced: false })
+        Result::Ok(AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false })
     }
 
     fn close(&mut self): Result<(), str> {
@@ -1419,6 +1678,74 @@ impl AsyncUnixDatagram {
         if self.closed {
             return
         }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// 异步 Unix domain socket 上的 TLS 服务端监听器：accept 内完成非阻塞 TLS 握手
+pub struct AsyncUnixTlsListener {
+    fd: i64,
+    ctx: i64,
+    closed: bool,
+}
+
+impl AsyncUnixTlsListener {
+    async fn bind(config: &TlsServerConfig, path: str): Result<AsyncUnixTlsListener, str> {
+        let ctx = tlsServerCtxCreate(config)?
+        let fr = net_unix_listen_fd(path)
+        let fd: i64 = match fr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                let _ = net_tls_ctx_close(ctx)
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncUnixTlsListener { fd: fd, ctx: ctx, closed: false })
+    }
+
+    async fn accept(&mut self): Result<AsyncUnixStream, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixTlsListener: 已关闭")
+        }
+        let ar = net_async_unix_accept(self.fd).await
+        let fd = ar?
+        let tr = net_async_tls_accept_fd(fd, self.ctx).await
+        let h: i64 = match tr {
+            Result::Ok(v) => v,
+            Result::Err(e) => {
+                // 握手 future 在失败/取消时已释放本次已接受 fd 与会话
+                return Result::Err(e)
+            },
+        }
+        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+    }
+
+    // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        let ctx = self.ctx
+        self.closed = true
+        self.fd = -1
+        self.ctx = 0
+        let _ = net_tls_ctx_close(ctx)
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let _ = net_tls_ctx_close(self.ctx)
+        self.ctx = 0
         let fd = self.fd
         self.fd = -1
         let _ = net_close_fd(fd)
