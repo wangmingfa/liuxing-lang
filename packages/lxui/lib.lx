@@ -216,9 +216,8 @@
 //! - `examples/textlayout_demo/`：折行/硬切/换行空段落/bidi 视觉序/对齐与混排绘制逐行断言。
 //!
 //! 图标几何表（设计稿阶段 2/6 图标）：
-//! - `lxui::icons`：内置 24×24 视图框线性图标路径表（18 个：check/close/plus/minus/menu/
-//!   search/home/user/settings/info/warning/error/chevron_left/chevron_right/chevron_up/
-//!   chevron_down/arrow_left/arrow_right），`icon_names`/`icon_count`/`find_icon`/`has_icon`/
+//! - `lxui::icons`：内置 24×24 视图框线性图标路径表（60 个：起步 18 个 + 第十一批扩充 42 个，
+//!   见 §7.41），`icon_names`/`icon_count`/`find_icon`/`has_icon`/
 //!   `icon_paths`/`paint_icon`（等比缩放 + 2 视图框单位线宽 `stroke_line` 描边）。
 //! - `lxui::paint`：`Content::Image` 的 `src` 命中内置图标名时按 `paint_icon` 描边，
 //!   否则仍画占位框；`examples/icons/` 扩展表查询/描边/回退断言。
@@ -365,6 +364,14 @@
 //!   `KIND_TABS`（64）/`KIND_COLLAPSIBLE`（65）/`KIND_ACCORDION`（66）/`KIND_FORM`（67）。
 //! - `examples/paint_demo/` 追加 U 段逐像素断言；`examples/widget_demo/` 与 `examples/input_widget_demo/`
 //!   追加种类编码输出。
+//!
+//! 图标几何表扩充第十一批（设计稿 §7.41）：
+//! - `lxui::icons`：新增 42 个常用图标（下标 18..59：arrow_up/arrow_down/edit/trash/copy/save/download/
+//!   upload/refresh/share/link/external_link/filter/more_horizontal/more_vertical/success/help/lock/unlock/
+//!   eye/eye_off/star/heart/bookmark/bell/grid/list/folder/file/image/calendar/clock/mail/message/phone/
+//!   camera/play/pause/sun/moon/globe/shield），总数 60；新增 `poly4`/`poly5`/`poly6`/`poly10`/`rect_path`/
+//!   `closed_path` 辅助；`icon_paths` 拆分 `icon_paths_extra1`..`icon_paths_extra4` 避免 codegen 栈溢出。
+//! - `examples/icons/` 更新数量/下标断言并追加 `play` 描边逐像素断言。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

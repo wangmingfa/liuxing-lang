@@ -4,7 +4,7 @@
 // `closed` 为真时首尾相连。绘制时按目标矩形等比缩放（取宽高较小边 / 24），
 // 用 `raster.lx` 的 `stroke_line`（圆头线段）描边，线宽固定 2 个视图框单位。
 //
-// 本表是常用图标起步集（18 个），完整 cpui-icons 几何表待上游数据源接入后替换。
+// 本表是常用图标集（60 个：起步 18 个 + 第十一批扩充 42 个），完整 cpui-icons 几何表待上游数据源接入后替换。
 
 use @bitmap::Bitmap
 use @color::Color
@@ -36,6 +36,95 @@ fn poly3(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32): IconPath {
     v.push(x3)
     v.push(y3)
     return IconPath { points: v, closed: false }
+}
+
+fn poly4(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x3)
+    v.push(y3)
+    v.push(x4)
+    v.push(y4)
+    return IconPath { points: v, closed: false }
+}
+
+fn poly5(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32, x5: f32, y5: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x3)
+    v.push(y3)
+    v.push(x4)
+    v.push(y4)
+    v.push(x5)
+    v.push(y5)
+    return IconPath { points: v, closed: false }
+}
+
+fn poly6(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32, x5: f32, y5: f32, x6: f32, y6: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x3)
+    v.push(y3)
+    v.push(x4)
+    v.push(y4)
+    v.push(x5)
+    v.push(y5)
+    v.push(x6)
+    v.push(y6)
+    return IconPath { points: v, closed: false }
+}
+
+fn poly10(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32, x5: f32, y5: f32, x6: f32, y6: f32, x7: f32, y7: f32, x8: f32, y8: f32, x9: f32, y9: f32, x10: f32, y10: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x3)
+    v.push(y3)
+    v.push(x4)
+    v.push(y4)
+    v.push(x5)
+    v.push(y5)
+    v.push(x6)
+    v.push(y6)
+    v.push(x7)
+    v.push(y7)
+    v.push(x8)
+    v.push(y8)
+    v.push(x9)
+    v.push(y9)
+    v.push(x10)
+    v.push(y10)
+    return IconPath { points: v, closed: false }
+}
+
+fn rect_path(x1: f32, y1: f32, x2: f32, y2: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x1)
+    v.push(y2)
+    return IconPath { points: v, closed: true }
+}
+
+fn closed_path(p: IconPath): IconPath {
+    let mut q = p
+    q.closed = true
+    return q
 }
 
 fn circle(cx: f32, cy: f32, r: f32): IconPath {
@@ -92,6 +181,48 @@ pub fn icon_names(): Vec<str> {
     v.push("chevron_down")
     v.push("arrow_left")
     v.push("arrow_right")
+    v.push("arrow_up")
+    v.push("arrow_down")
+    v.push("edit")
+    v.push("trash")
+    v.push("copy")
+    v.push("save")
+    v.push("download")
+    v.push("upload")
+    v.push("refresh")
+    v.push("share")
+    v.push("link")
+    v.push("external_link")
+    v.push("filter")
+    v.push("more_horizontal")
+    v.push("more_vertical")
+    v.push("success")
+    v.push("help")
+    v.push("lock")
+    v.push("unlock")
+    v.push("eye")
+    v.push("eye_off")
+    v.push("star")
+    v.push("heart")
+    v.push("bookmark")
+    v.push("bell")
+    v.push("grid")
+    v.push("list")
+    v.push("folder")
+    v.push("file")
+    v.push("image")
+    v.push("calendar")
+    v.push("clock")
+    v.push("mail")
+    v.push("message")
+    v.push("phone")
+    v.push("camera")
+    v.push("play")
+    v.push("pause")
+    v.push("sun")
+    v.push("moon")
+    v.push("globe")
+    v.push("shield")
     return v
 }
 
@@ -209,6 +340,216 @@ pub fn icon_paths(name: str): Option<Vec<IconPath>> {
     } else if name == "arrow_right" {
         add(&mut paths, line(5.0f32, 12.0f32, 19.0f32, 12.0f32))
         add(&mut paths, poly3(13.0f32, 6.0f32, 19.0f32, 12.0f32, 13.0f32, 18.0f32))
+    } else {
+        return icon_paths_extra1(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra1(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "arrow_up" {
+        add(&mut paths, line(12.0f32, 19.0f32, 12.0f32, 5.0f32))
+        add(&mut paths, poly3(6.0f32, 11.0f32, 12.0f32, 5.0f32, 18.0f32, 11.0f32))
+    } else if name == "arrow_down" {
+        add(&mut paths, line(12.0f32, 5.0f32, 12.0f32, 19.0f32))
+        add(&mut paths, poly3(6.0f32, 13.0f32, 12.0f32, 19.0f32, 18.0f32, 13.0f32))
+    } else if name == "edit" {
+        add(&mut paths, closed_path(poly5(4.0f32, 20.0f32, 4.0f32, 16.0f32, 16.0f32, 4.0f32, 20.0f32, 8.0f32, 8.0f32, 20.0f32)))
+        add(&mut paths, line(14.0f32, 6.0f32, 18.0f32, 10.0f32))
+    } else if name == "trash" {
+        add(&mut paths, line(4.0f32, 7.0f32, 20.0f32, 7.0f32))
+        add(&mut paths, poly4(9.0f32, 7.0f32, 9.0f32, 4.0f32, 15.0f32, 4.0f32, 15.0f32, 7.0f32))
+        add(&mut paths, poly4(6.0f32, 7.0f32, 7.0f32, 20.0f32, 17.0f32, 20.0f32, 18.0f32, 7.0f32))
+        add(&mut paths, line(10.0f32, 11.0f32, 10.0f32, 16.0f32))
+        add(&mut paths, line(14.0f32, 11.0f32, 14.0f32, 16.0f32))
+    } else if name == "copy" {
+        add(&mut paths, rect_path(8.0f32, 8.0f32, 20.0f32, 20.0f32))
+        add(&mut paths, poly4(16.0f32, 8.0f32, 16.0f32, 4.0f32, 4.0f32, 4.0f32, 4.0f32, 16.0f32))
+        add(&mut paths, line(4.0f32, 16.0f32, 8.0f32, 16.0f32))
+    } else if name == "save" {
+        add(&mut paths, closed_path(poly5(4.0f32, 4.0f32, 17.0f32, 4.0f32, 20.0f32, 7.0f32, 20.0f32, 20.0f32, 4.0f32, 20.0f32)))
+        add(&mut paths, rect_path(8.0f32, 4.0f32, 16.0f32, 10.0f32))
+        add(&mut paths, rect_path(7.0f32, 14.0f32, 17.0f32, 20.0f32))
+    } else if name == "download" {
+        add(&mut paths, line(12.0f32, 4.0f32, 12.0f32, 16.0f32))
+        add(&mut paths, poly3(7.0f32, 11.0f32, 12.0f32, 16.0f32, 17.0f32, 11.0f32))
+        add(&mut paths, poly4(4.0f32, 17.0f32, 4.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32, 17.0f32))
+    } else if name == "upload" {
+        add(&mut paths, line(12.0f32, 16.0f32, 12.0f32, 4.0f32))
+        add(&mut paths, poly3(7.0f32, 9.0f32, 12.0f32, 4.0f32, 17.0f32, 9.0f32))
+        add(&mut paths, poly4(4.0f32, 17.0f32, 4.0f32, 20.0f32, 20.0f32, 20.0f32, 20.0f32, 17.0f32))
+    } else if name == "refresh" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 8.0f32))
+        add(&mut paths, poly3(18.0f32, 4.0f32, 20.0f32, 8.0f32, 15.0f32, 9.0f32))
+    } else if name == "share" {
+        add(&mut paths, circle(18.0f32, 5.0f32, 2.5f32))
+        add(&mut paths, circle(6.0f32, 12.0f32, 2.5f32))
+        add(&mut paths, circle(18.0f32, 19.0f32, 2.5f32))
+        add(&mut paths, line(8.0f32, 11.0f32, 16.0f32, 6.0f32))
+        add(&mut paths, line(8.0f32, 13.0f32, 16.0f32, 18.0f32))
+    } else if name == "link" {
+        add(&mut paths, poly4(10.0f32, 14.0f32, 7.0f32, 17.0f32, 4.0f32, 14.0f32, 7.0f32, 11.0f32))
+        add(&mut paths, poly4(14.0f32, 10.0f32, 17.0f32, 7.0f32, 20.0f32, 10.0f32, 17.0f32, 13.0f32))
+        add(&mut paths, line(9.0f32, 15.0f32, 15.0f32, 9.0f32))
+    } else {
+        return icon_paths_extra2(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra2(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "external_link" {
+        add(&mut paths, poly3(13.0f32, 4.0f32, 20.0f32, 4.0f32, 20.0f32, 11.0f32))
+        add(&mut paths, line(20.0f32, 4.0f32, 11.0f32, 13.0f32))
+        add(&mut paths, poly5(10.0f32, 6.0f32, 4.0f32, 6.0f32, 4.0f32, 20.0f32, 18.0f32, 20.0f32, 18.0f32, 14.0f32))
+    } else if name == "filter" {
+        add(&mut paths, poly3(4.0f32, 5.0f32, 20.0f32, 5.0f32, 14.0f32, 12.0f32))
+        add(&mut paths, line(14.0f32, 12.0f32, 14.0f32, 19.0f32))
+        add(&mut paths, line(14.0f32, 19.0f32, 10.0f32, 17.0f32))
+        add(&mut paths, line(10.0f32, 17.0f32, 10.0f32, 12.0f32))
+        add(&mut paths, line(10.0f32, 12.0f32, 4.0f32, 5.0f32))
+    } else if name == "more_horizontal" {
+        add(&mut paths, circle(5.0f32, 12.0f32, 1.2f32))
+        add(&mut paths, circle(12.0f32, 12.0f32, 1.2f32))
+        add(&mut paths, circle(19.0f32, 12.0f32, 1.2f32))
+    } else if name == "more_vertical" {
+        add(&mut paths, circle(12.0f32, 5.0f32, 1.2f32))
+        add(&mut paths, circle(12.0f32, 12.0f32, 1.2f32))
+        add(&mut paths, circle(12.0f32, 19.0f32, 1.2f32))
+    } else if name == "success" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, poly3(8.0f32, 12.0f32, 11.0f32, 15.0f32, 16.0f32, 9.0f32))
+    } else if name == "help" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, poly3(9.0f32, 9.0f32, 12.0f32, 6.0f32, 15.0f32, 9.0f32))
+        add(&mut paths, line(15.0f32, 9.0f32, 12.0f32, 13.0f32))
+        add(&mut paths, line(12.0f32, 13.0f32, 12.0f32, 16.0f32))
+        add(&mut paths, line(12.0f32, 18.0f32, 12.0f32, 19.0f32))
+    } else if name == "lock" {
+        add(&mut paths, rect_path(5.0f32, 11.0f32, 19.0f32, 20.0f32))
+        add(&mut paths, poly4(8.0f32, 11.0f32, 8.0f32, 8.0f32, 16.0f32, 8.0f32, 16.0f32, 11.0f32))
+        add(&mut paths, circle(12.0f32, 15.0f32, 1.2f32))
+    } else if name == "unlock" {
+        add(&mut paths, rect_path(5.0f32, 11.0f32, 19.0f32, 20.0f32))
+        add(&mut paths, poly4(8.0f32, 11.0f32, 8.0f32, 7.0f32, 10.0f32, 4.0f32, 14.0f32, 4.0f32))
+        add(&mut paths, line(14.0f32, 4.0f32, 16.0f32, 6.0f32))
+        add(&mut paths, circle(12.0f32, 15.0f32, 1.2f32))
+    } else if name == "eye" {
+        add(&mut paths, poly3(3.0f32, 12.0f32, 8.0f32, 7.0f32, 12.0f32, 6.0f32))
+        add(&mut paths, poly3(12.0f32, 6.0f32, 16.0f32, 7.0f32, 21.0f32, 12.0f32))
+        add(&mut paths, poly3(21.0f32, 12.0f32, 16.0f32, 17.0f32, 12.0f32, 18.0f32))
+        add(&mut paths, poly3(12.0f32, 18.0f32, 8.0f32, 17.0f32, 3.0f32, 12.0f32))
+        add(&mut paths, circle(12.0f32, 12.0f32, 3.0f32))
+    } else if name == "eye_off" {
+        add(&mut paths, poly3(3.0f32, 12.0f32, 8.0f32, 7.0f32, 12.0f32, 6.0f32))
+        add(&mut paths, poly3(12.0f32, 6.0f32, 16.0f32, 7.0f32, 21.0f32, 12.0f32))
+        add(&mut paths, poly3(21.0f32, 12.0f32, 16.0f32, 17.0f32, 12.0f32, 18.0f32))
+        add(&mut paths, poly3(12.0f32, 18.0f32, 8.0f32, 17.0f32, 3.0f32, 12.0f32))
+        add(&mut paths, circle(12.0f32, 12.0f32, 3.0f32))
+        add(&mut paths, line(4.0f32, 4.0f32, 20.0f32, 20.0f32))
+    } else if name == "star" {
+        add(&mut paths, closed_path(poly10(12.0f32, 3.0f32, 14.5f32, 9.0f32, 21.0f32, 9.5f32, 16.0f32, 14.0f32, 17.5f32, 20.5f32, 12.0f32, 17.0f32, 6.5f32, 20.5f32, 8.0f32, 14.0f32, 3.0f32, 9.5f32, 9.5f32, 9.0f32)))
+    } else {
+        return icon_paths_extra3(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra3(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "heart" {
+        add(&mut paths, circle(8.0f32, 9.0f32, 4.0f32))
+        add(&mut paths, circle(16.0f32, 9.0f32, 4.0f32))
+        add(&mut paths, poly3(4.0f32, 11.0f32, 12.0f32, 20.0f32, 20.0f32, 11.0f32))
+    } else if name == "bookmark" {
+        add(&mut paths, closed_path(poly5(6.0f32, 3.0f32, 18.0f32, 3.0f32, 18.0f32, 21.0f32, 12.0f32, 17.0f32, 6.0f32, 21.0f32)))
+    } else if name == "bell" {
+        add(&mut paths, poly4(6.0f32, 17.0f32, 18.0f32, 17.0f32, 16.0f32, 13.0f32, 8.0f32, 13.0f32))
+        add(&mut paths, poly4(8.0f32, 13.0f32, 8.0f32, 8.0f32, 16.0f32, 8.0f32, 16.0f32, 13.0f32))
+        add(&mut paths, line(12.0f32, 4.0f32, 12.0f32, 6.0f32))
+        add(&mut paths, circle(12.0f32, 20.0f32, 1.2f32))
+    } else if name == "grid" {
+        add(&mut paths, rect_path(4.0f32, 4.0f32, 10.0f32, 10.0f32))
+        add(&mut paths, rect_path(14.0f32, 4.0f32, 20.0f32, 10.0f32))
+        add(&mut paths, rect_path(4.0f32, 14.0f32, 10.0f32, 20.0f32))
+        add(&mut paths, rect_path(14.0f32, 14.0f32, 20.0f32, 20.0f32))
+    } else if name == "list" {
+        add(&mut paths, line(8.0f32, 6.0f32, 20.0f32, 6.0f32))
+        add(&mut paths, line(8.0f32, 12.0f32, 20.0f32, 12.0f32))
+        add(&mut paths, line(8.0f32, 18.0f32, 20.0f32, 18.0f32))
+        add(&mut paths, circle(4.0f32, 6.0f32, 1.2f32))
+        add(&mut paths, circle(4.0f32, 12.0f32, 1.2f32))
+        add(&mut paths, circle(4.0f32, 18.0f32, 1.2f32))
+    } else if name == "folder" {
+        add(&mut paths, closed_path(poly6(3.0f32, 7.0f32, 3.0f32, 19.0f32, 21.0f32, 19.0f32, 21.0f32, 9.0f32, 12.0f32, 9.0f32, 10.0f32, 7.0f32)))
+    } else if name == "file" {
+        add(&mut paths, closed_path(poly5(6.0f32, 3.0f32, 14.0f32, 3.0f32, 19.0f32, 8.0f32, 19.0f32, 21.0f32, 6.0f32, 21.0f32)))
+        add(&mut paths, poly3(14.0f32, 3.0f32, 14.0f32, 8.0f32, 19.0f32, 8.0f32))
+    } else if name == "image" {
+        add(&mut paths, rect_path(3.0f32, 5.0f32, 21.0f32, 19.0f32))
+        add(&mut paths, circle(8.0f32, 10.0f32, 1.5f32))
+        add(&mut paths, poly3(3.0f32, 17.0f32, 10.0f32, 12.0f32, 15.0f32, 17.0f32))
+        add(&mut paths, poly3(15.0f32, 17.0f32, 18.0f32, 14.0f32, 21.0f32, 17.0f32))
+    } else if name == "calendar" {
+        add(&mut paths, rect_path(4.0f32, 5.0f32, 20.0f32, 20.0f32))
+        add(&mut paths, line(4.0f32, 10.0f32, 20.0f32, 10.0f32))
+        add(&mut paths, line(8.0f32, 3.0f32, 8.0f32, 7.0f32))
+        add(&mut paths, line(16.0f32, 3.0f32, 16.0f32, 7.0f32))
+        add(&mut paths, circle(8.0f32, 14.0f32, 1.0f32))
+        add(&mut paths, circle(12.0f32, 14.0f32, 1.0f32))
+        add(&mut paths, circle(16.0f32, 14.0f32, 1.0f32))
+    } else if name == "clock" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, line(12.0f32, 7.0f32, 12.0f32, 12.0f32))
+        add(&mut paths, line(12.0f32, 12.0f32, 16.0f32, 14.0f32))
+    } else {
+        return icon_paths_extra4(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra4(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "mail" {
+        add(&mut paths, rect_path(3.0f32, 6.0f32, 21.0f32, 18.0f32))
+        add(&mut paths, poly3(3.0f32, 7.0f32, 12.0f32, 13.0f32, 21.0f32, 7.0f32))
+    } else if name == "message" {
+        add(&mut paths, rect_path(4.0f32, 5.0f32, 20.0f32, 16.0f32))
+        add(&mut paths, poly3(8.0f32, 16.0f32, 8.0f32, 20.0f32, 12.0f32, 16.0f32))
+    } else if name == "phone" {
+        add(&mut paths, closed_path(poly5(7.0f32, 3.0f32, 4.0f32, 6.0f32, 9.0f32, 15.0f32, 15.0f32, 20.0f32, 20.0f32, 17.0f32)))
+        add(&mut paths, line(9.0f32, 12.0f32, 12.0f32, 9.0f32))
+    } else if name == "camera" {
+        add(&mut paths, rect_path(3.0f32, 7.0f32, 21.0f32, 20.0f32))
+        add(&mut paths, circle(12.0f32, 13.5f32, 3.5f32))
+        add(&mut paths, poly4(8.0f32, 7.0f32, 10.0f32, 4.0f32, 14.0f32, 4.0f32, 16.0f32, 7.0f32))
+    } else if name == "play" {
+        add(&mut paths, closed_path(poly3(7.0f32, 4.0f32, 20.0f32, 12.0f32, 7.0f32, 20.0f32)))
+    } else if name == "pause" {
+        add(&mut paths, line(8.0f32, 5.0f32, 8.0f32, 19.0f32))
+        add(&mut paths, line(16.0f32, 5.0f32, 16.0f32, 19.0f32))
+    } else if name == "sun" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 4.0f32))
+        add(&mut paths, line(12.0f32, 2.0f32, 12.0f32, 4.0f32))
+        add(&mut paths, line(12.0f32, 20.0f32, 12.0f32, 22.0f32))
+        add(&mut paths, line(2.0f32, 12.0f32, 4.0f32, 12.0f32))
+        add(&mut paths, line(20.0f32, 12.0f32, 22.0f32, 12.0f32))
+        add(&mut paths, line(5.0f32, 5.0f32, 6.5f32, 6.5f32))
+        add(&mut paths, line(17.5f32, 17.5f32, 19.0f32, 19.0f32))
+        add(&mut paths, line(19.0f32, 5.0f32, 17.5f32, 6.5f32))
+        add(&mut paths, line(6.5f32, 17.5f32, 5.0f32, 19.0f32))
+    } else if name == "moon" {
+        add(&mut paths, closed_path(poly6(19.0f32, 15.0f32, 13.0f32, 19.0f32, 7.0f32, 17.0f32, 5.0f32, 11.0f32, 9.0f32, 6.0f32, 14.0f32, 5.0f32)))
+    } else if name == "globe" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, line(3.0f32, 12.0f32, 21.0f32, 12.0f32))
+        add(&mut paths, poly4(12.0f32, 3.0f32, 8.0f32, 8.0f32, 8.0f32, 16.0f32, 12.0f32, 21.0f32))
+        add(&mut paths, poly4(12.0f32, 3.0f32, 16.0f32, 8.0f32, 16.0f32, 16.0f32, 12.0f32, 21.0f32))
+    } else if name == "shield" {
+        add(&mut paths, closed_path(poly6(12.0f32, 3.0f32, 20.0f32, 6.0f32, 20.0f32, 12.0f32, 12.0f32, 21.0f32, 4.0f32, 12.0f32, 4.0f32, 6.0f32)))
+        add(&mut paths, poly3(8.0f32, 12.0f32, 11.0f32, 15.0f32, 16.0f32, 9.0f32))
     } else {
         return Option::None
     }
