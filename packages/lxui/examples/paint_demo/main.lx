@@ -977,6 +977,19 @@ fn main() {
     assert_eq(px(&bq_bmp, 20, 20), "194,166,116,255")
     assert_eq(px(&bp3_bmp, 20, 20), "215,255,215,255")
     assert_eq(px(&bq_ref_bmp, 20, 20), "197,170,124,255")
+    // Lanczos-3 采样
+    let lz_w = Widget::image_scaled(Style::default(), 21.0f32, 21.0f32, gray_path, ImageFit::Fill, ImageScale::Lanczos)
+    let lz_root = Widget::container(Style::default().p(10.0f32).bg(white), one(lz_w))
+    let lz_bmp = render_widget(&lz_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    let lq_w = Widget::image_scaled(Style::default(), 21.0f32, 21.0f32, rgba_path, ImageFit::Fill, ImageScale::Lanczos)
+    let lq_root = Widget::container(Style::default().p(10.0f32).bg(white), one(lq_w))
+    let lq_bmp = render_widget(&lq_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    let lp_w = Widget::image_scaled(Style::default(), 21.0f32, 21.0f32, p2_path, ImageFit::Fill, ImageScale::Lanczos)
+    let lp_root = Widget::container(Style::default().p(10.0f32).bg(white), one(lp_w))
+    let lp_bmp = render_widget(&lp_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&lz_bmp, 20, 20), "112,112,112,255")
+    assert_eq(px(&lq_bmp, 20, 20), "190,162,108,255")
+    assert_eq(px(&lp_bmp, 20, 20), "234,255,234,255")
     // ImageFit::Tile：4×5 图像在 20×20 矩形内按原始尺寸重复平铺
     let tl_w = Widget::image_fit(Style::default(), 20.0f32, 20.0f32, rgba_path, ImageFit::Tile)
     let tl_root = Widget::container(Style::default().p(10.0f32).bg(white), one(tl_w))
@@ -1002,6 +1015,7 @@ fn main() {
     println(`png_bitdepth=${g1_enc[24] as i32}|${g2_enc[24] as i32}|${g4_enc[24] as i32}|${p1_enc[24] as i32}|${p2_enc[24] as i32}|${px(&p1_dec, 0, 0)}|${px(&p2_dec, 3, 0)}`)
     println(`png_grayalpha=${ga_enc[24] as i32}|${ga_enc[25] as i32}|${px(&ga_dec, 0, 0)}|${px(&ga_dec, 1, 0)}`)
     println(`image_bicubic=${px(&bc_bmp, 20, 20)}|${px(&bq_bmp, 20, 20)}|${px(&bp3_bmp, 20, 20)}|${px(&bq_ref_bmp, 20, 20)}`)
+    println(`image_lanczos=${px(&lz_bmp, 20, 20)}|${px(&lq_bmp, 20, 20)}|${px(&lp_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }

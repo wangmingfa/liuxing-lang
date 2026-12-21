@@ -967,6 +967,83 @@ fn bicubic_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     )
 }
 
+fn sinc_f(x: f32): f32 {
+    if x == 0.0f32 {
+        return 1.0f32
+    }
+    let px = PI_F * x
+    return sin_f(px) / px
+}
+
+fn lanczos_w(t: f32): f32 {
+    let d = if t < 0.0f32 { -t } else { t }
+    if d >= 3.0f32 {
+        return 0.0f32
+    }
+    return sinc_f(d) * sinc_f(d / 3.0f32)
+}
+
+fn lanczos_sample(img: &Bitmap, fx: f32, fy: f32): Color {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let mut pr = 0.0f32
+    let mut pg = 0.0f32
+    let mut pb = 0.0f32
+    let mut pa = 0.0f32
+    let mut ws = 0.0f32
+    let mut j = 0
+    while j < 6 {
+        let oy = j - 2
+        let wy = lanczos_w(ty - (oy as f32))
+        let mut sy = y0 + oy
+        if sy < 0 {
+            sy = 0
+        }
+        if sy >= img.height {
+            sy = img.height - 1
+        }
+        let mut i = 0
+        while i < 6 {
+            let ox = i - 2
+            let wx = lanczos_w(tx - (ox as f32))
+            let mut sx = x0 + ox
+            if sx < 0 {
+                sx = 0
+            }
+            if sx >= img.width {
+                sx = img.width - 1
+            }
+            let p = img.get_raw(sx, sy)
+            let w = wx * wy
+            ws = ws + w
+            pr = pr + (p.0 as f32 / 255.0f32) * w
+            pg = pg + (p.1 as f32 / 255.0f32) * w
+            pb = pb + (p.2 as f32 / 255.0f32) * w
+            pa = pa + (p.3 as f32 / 255.0f32) * w
+            i = i + 1
+        }
+        j = j + 1
+    }
+    if ws == 0.0f32 || ws < 0.0f32 {
+        return Color::transparent()
+    }
+    let a = clamp01(pa / ws)
+    if a <= 0.0001f32 {
+        return Color::transparent()
+    }
+    let r = clamp01(pr / pa)
+    let g = clamp01(pg / pa)
+    let b = clamp01(pb / pa)
+    return Color::from_u8(
+        (r * 255.0f32 + 0.5f32) as u8,
+        (g * 255.0f32 + 0.5f32) as u8,
+        (b * 255.0f32 + 0.5f32) as u8,
+        (a * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
 fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     let x0 = fx.floor() as i32
     let y0 = fy.floor() as i32
@@ -1124,6 +1201,7 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                     }
                     ImageScale::Bilinear => bilinear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                     ImageScale::Bicubic => bicubic_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
+                    ImageScale::Lanczos => lanczos_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                 }
                 bmp.blend_pixel(x, y, c, cov)
             }

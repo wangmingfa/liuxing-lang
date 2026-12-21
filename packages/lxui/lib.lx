@@ -466,6 +466,11 @@
 //!   `make_raw_scanlines` 支持 `ct=4`（`r,a` 两通道），与 RGBA 比较 IDAT 长度。
 //! - `examples/paint_demo/` X 段追加 `png_grayalpha=...` 断言。
 //!
+//! 绘制通道细化第二十八批（设计稿 §7.58）：
+//! - `lxui::widget::ImageScale` 新增 `Lanczos`；`paint.lx` 新增 `sinc_f`/`lanczos_w`/
+//!   `lanczos_sample`（6×6 邻域加权、权重和归一化、预乘 RGBA 累加后反预乘）。
+//! - `examples/paint_demo/` X 段追加 `image_lanczos=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
