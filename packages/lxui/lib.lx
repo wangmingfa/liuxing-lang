@@ -9,7 +9,7 @@
 //! - `lxui::bitmap`：预乘 RGBA8 `Bitmap`、像素混合、合成与 damage 差分
 //! - `lxui::path`：路径命令与矩形/圆角矩形/圆构造
 //! - `lxui::raster`：抗锯齿矩形、圆角矩形、圆、线段与路径填充
-//! - `lxui::png`：纯 lx PNG 编码（stored deflate）
+//! - `lxui::png`：纯 lx PNG 编码（自适应行滤波 + fixed Huffman deflate）
 //!
 //! 框架骨架（设计稿阶段 3 第一批）：
 //! - `lxui::style`：`Style` 链式布局/外观配置与 `Sizing`/`Direction`/`Align` 等
@@ -419,6 +419,11 @@
 //!   新增 `Widget::image_scaled`；`image`/`image_fit`/`icon`/`avatar` 默认 Nearest。
 //! - `lxui::paint`：`paint_decoded_image` 按 `ImageScale` 采样，Bilinear 在预乘 RGBA 上做四邻域双线性插值。
 //! - `examples/paint_demo/` X 段追加 `image_scale=...` 逐像素断言。
+//!
+//! 绘制通道细化第十九批（设计稿 §7.49）：
+//! - `lxui::png::encode`：逐行自适应滤波（0-4 按绝对值和最小选择）+ fixed Huffman DEFLATE
+//!   （单候选哈希表 LZ77，窗口 32768、匹配 3–258），新增 `BitWriter`/`deflate_fixed`/`zlib_fixed`。
+//! - `examples/paint_demo/` X 段追加 32×16 棋盘位图压缩往返断言 `png_encode=...`。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

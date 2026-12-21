@@ -1,4 +1,4 @@
-// PNG 编解码：编码输出 RGBA8（非隔行、filter 0）、DEFLATE stored 块（无压缩但完全合法）；
+// PNG 编解码：编码输出 RGBA8（非隔行、逐行自适应滤波 0-4）、DEFLATE fixed Huffman + LZ77；
 // 解码支持 1/2/4/8/16 位（灰度与调色板支持 1/2/4 位打包样本）、非隔行与 Adam7 隔行、
 // 灰度/RGB/调色板/灰度+alpha/RGBA、tRNS 透明，校验 chunk CRC 与 zlib Adler-32。
 // 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
@@ -102,71 +102,281 @@ fn unpremul_u8(c: u8, a: i32): u8 {
     return v as u8
 }
 
-/// 只取 RGBA8 扫描线（每行前面加 filter 字节 0），供 zlib stored 块打包。
+/// 取 RGBA8 扫描线，逐行在 filter 0-4 中选绝对值和最小的滤波方式。
 fn make_raw_scanlines(bitmap: &Bitmap): Vec<u8> {
     let mut raw: Vec<u8> = Vec::new()
     let w = bitmap.width
     let h = bitmap.height
+    let stride = w * 4
+    let mut prev: Vec<u8> = Vec::new()
     let mut y = 0
     while y < h {
-        raw.push(0 as u8)
+        let mut row: Vec<u8> = Vec::new()
         let mut x = 0
         while x < w {
             let i = (((y as i64) * (w as i64) + (x as i64)) * 4) as usize
             let a = bitmap.pixels[i + 3] as i32
             if a == 0 {
-                raw.push(0 as u8)
-                raw.push(0 as u8)
-                raw.push(0 as u8)
-                raw.push(0 as u8)
+                row.push(0 as u8)
+                row.push(0 as u8)
+                row.push(0 as u8)
+                row.push(0 as u8)
             } else {
-                raw.push(unpremul_u8(bitmap.pixels[i], a))
-                raw.push(unpremul_u8(bitmap.pixels[i + 1], a))
-                raw.push(unpremul_u8(bitmap.pixels[i + 2], a))
-                raw.push(a as u8)
+                row.push(unpremul_u8(bitmap.pixels[i], a))
+                row.push(unpremul_u8(bitmap.pixels[i + 1], a))
+                row.push(unpremul_u8(bitmap.pixels[i + 2], a))
+                row.push(a as u8)
             }
             x = x + 1
         }
+        let mut best_f = 0
+        let mut best_cost = -1
+        let mut best_row: Vec<u8> = Vec::new()
+        let mut f = 0
+        while f < 5 {
+            let mut cand: Vec<u8> = Vec::new()
+            let mut cost = 0
+            let mut i = 0
+            while i < stride {
+                let cur = row[i as usize] as i32
+                let left = if i >= 4 { row[(i - 4) as usize] as i32 } else { 0 }
+                let up = if y > 0 { prev[i as usize] as i32 } else { 0 }
+                let upleft = if y > 0 && i >= 4 { prev[(i - 4) as usize] as i32 } else { 0 }
+                let pred = if f == 0 {
+                    0
+                } else if f == 1 {
+                    left
+                } else if f == 2 {
+                    up
+                } else if f == 3 {
+                    (left + up) / 2
+                } else {
+                    paeth(left, up, upleft)
+                }
+                let v = (cur - pred) & 255
+                cand.push(v as u8)
+                cost = cost + (if v > 127 { 256 - v } else { v })
+                i = i + 1
+            }
+            if best_cost < 0 || cost < best_cost {
+                best_cost = cost
+                best_f = f
+                best_row = cand
+            }
+            f = f + 1
+        }
+        raw.push(best_f as u8)
+        let mut j = 0
+        while j < stride {
+            raw.push(best_row[j as usize])
+            j = j + 1
+        }
+        prev = row
         y = y + 1
     }
     return raw
 }
 
-/// 把 RGBA8 扫描线包成 zlib 流（stored DEFLATE 块，最多 65535 字节一块）。
-fn zlib_stored(raw: &[u8]): Vec<u8> {
+struct BitWriter {
+    out: Vec<u8>,
+    buf: u32,
+    nbits: u32,
+}
+
+fn bw_write(bw: &mut BitWriter, val: u32, n: u32) {
+    let mask = (1u32 << n) - 1u32
+    bw.buf = bw.buf | ((val & mask) << bw.nbits)
+    bw.nbits = bw.nbits + n
+    while bw.nbits >= 8u32 {
+        bw.out.push((bw.buf & 0xFFu32) as u8)
+        bw.buf = bw.buf >> 8u32
+        bw.nbits = bw.nbits - 8u32
+    }
+}
+
+fn bw_flush(bw: &mut BitWriter) {
+    if bw.nbits > 0u32 {
+        bw.out.push((bw.buf & 0xFFu32) as u8)
+        bw.buf = 0u32
+        bw.nbits = 0u32
+    }
+}
+
+fn rev_bits(v: u32, n: u32): u32 {
+    let mut r = 0u32
+    let mut i = 0u32
+    while i < n {
+        r = (r << 1u32) | ((v >> i) & 1u32)
+        i = i + 1u32
+    }
+    return r
+}
+
+/// fixed Huffman 字面/长度码（RFC 1951 3.2.6），Huffman 码按 MSB 优先写入。
+fn bw_fixed_lit(bw: &mut BitWriter, sym: u32) {
+    if sym <= 143u32 {
+        bw_write(bw, rev_bits(0x30u32 + sym, 8u32), 8u32)
+    } else if sym <= 255u32 {
+        bw_write(bw, rev_bits(0x190u32 + (sym - 144u32), 9u32), 9u32)
+    } else if sym <= 279u32 {
+        bw_write(bw, rev_bits(sym - 256u32, 7u32), 7u32)
+    } else {
+        bw_write(bw, rev_bits(0xC0u32 + (sym - 280u32), 8u32), 8u32)
+    }
+}
+
+fn len_code(len: i32): (u32, u32, u32) {
+    if len <= 10 {
+        return (257u32 + (len - 3) as u32, 0u32, 0u32)
+    } else if len <= 18 {
+        let e = len - 11
+        return (265u32 + (e / 2) as u32, 1u32, (e % 2) as u32)
+    } else if len <= 34 {
+        let e = len - 19
+        return (269u32 + (e / 4) as u32, 2u32, (e % 4) as u32)
+    } else if len <= 66 {
+        let e = len - 35
+        return (273u32 + (e / 8) as u32, 3u32, (e % 8) as u32)
+    } else if len <= 130 {
+        let e = len - 67
+        return (277u32 + (e / 16) as u32, 4u32, (e % 16) as u32)
+    } else if len <= 257 {
+        let e = len - 131
+        return (281u32 + (e / 32) as u32, 5u32, (e % 32) as u32)
+    }
+    return (285u32, 0u32, 0u32)
+}
+
+fn dist_code(dist: i32): (u32, u32, u32) {
+    if dist <= 4 {
+        return ((dist - 1) as u32, 0u32, 0u32)
+    } else if dist <= 8 {
+        let e = dist - 5
+        return (4u32 + (e / 2) as u32, 1u32, (e % 2) as u32)
+    } else if dist <= 16 {
+        let e = dist - 9
+        return (6u32 + (e / 4) as u32, 2u32, (e % 4) as u32)
+    } else if dist <= 32 {
+        let e = dist - 17
+        return (8u32 + (e / 8) as u32, 3u32, (e % 8) as u32)
+    } else if dist <= 64 {
+        let e = dist - 33
+        return (10u32 + (e / 16) as u32, 4u32, (e % 16) as u32)
+    } else if dist <= 128 {
+        let e = dist - 65
+        return (12u32 + (e / 32) as u32, 5u32, (e % 32) as u32)
+    } else if dist <= 256 {
+        let e = dist - 129
+        return (14u32 + (e / 64) as u32, 6u32, (e % 64) as u32)
+    } else if dist <= 512 {
+        let e = dist - 257
+        return (16u32 + (e / 128) as u32, 7u32, (e % 128) as u32)
+    } else if dist <= 1024 {
+        let e = dist - 513
+        return (18u32 + (e / 256) as u32, 8u32, (e % 256) as u32)
+    } else if dist <= 2048 {
+        let e = dist - 1025
+        return (20u32 + (e / 512) as u32, 9u32, (e % 512) as u32)
+    } else if dist <= 4096 {
+        let e = dist - 2049
+        return (22u32 + (e / 1024) as u32, 10u32, (e % 1024) as u32)
+    } else if dist <= 8192 {
+        let e = dist - 4097
+        return (24u32 + (e / 2048) as u32, 11u32, (e % 2048) as u32)
+    } else if dist <= 16384 {
+        let e = dist - 8193
+        return (26u32 + (e / 4096) as u32, 12u32, (e % 4096) as u32)
+    }
+    let e = dist - 16385
+    return (28u32 + (e / 8192) as u32, 13u32, (e % 8192) as u32)
+}
+
+fn hash3(raw: &[u8], pos: i32): usize {
+    let b0 = raw[pos as usize] as u32
+    let b1 = raw[(pos + 1) as usize] as u32
+    let b2 = raw[(pos + 2) as usize] as u32
+    return ((((b0 * 31u32 + b1) * 31u32 + b2) & 4095u32)) as usize
+}
+
+/// fixed Huffman + 单候选哈希链 LZ77 的 DEFLATE 压缩。
+fn deflate_fixed(raw: &[u8]): Vec<u8> {
+    let mut bw = BitWriter { out: Vec::new(), buf: 0u32, nbits: 0u32 }
+    bw_write(&mut bw, 1u32, 1u32)
+    bw_write(&mut bw, 1u32, 2u32)
+    let n = raw.len() as i32
+    let mut head: Vec<u32> = Vec::new()
+    let mut hi = 0
+    while hi < 4096 {
+        head.push(0u32)
+        hi = hi + 1
+    }
+    let mut pos = 0
+    while pos < n {
+        let mut best_len = 0
+        let mut best_dist = 0
+        if pos + 2 < n {
+            let h = hash3(raw, pos)
+            let prev = head[h]
+            if prev != 0u32 {
+                let cand = (prev - 1u32) as i32
+                let dist = pos - cand
+                if dist > 0 && dist <= 32768 {
+                    let remain = n - pos
+                    let maxl = if remain < 258 { remain } else { 258 }
+                    let mut l = 0
+                    while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
+                        l = l + 1
+                    }
+                    if l >= 3 {
+                        best_len = l
+                        best_dist = dist
+                    }
+                }
+            }
+            head[h] = (pos + 1) as u32
+        }
+        if best_len >= 3 {
+            let lc = len_code(best_len)
+            bw_fixed_lit(&mut bw, lc.0)
+            if lc.1 > 0u32 {
+                bw_write(&mut bw, lc.2, lc.1)
+            }
+            let dc = dist_code(best_dist)
+            bw_write(&mut bw, rev_bits(dc.0, 5u32), 5u32)
+            if dc.1 > 0u32 {
+                bw_write(&mut bw, dc.2, dc.1)
+            }
+            let mut k = 1
+            while k < best_len {
+                let p2 = pos + k
+                if p2 + 2 < n {
+                    let h2 = hash3(raw, p2)
+                    head[h2] = (p2 + 1) as u32
+                }
+                k = k + 1
+            }
+            pos = pos + best_len
+        } else {
+            bw_fixed_lit(&mut bw, raw[pos as usize] as u32)
+            pos = pos + 1
+        }
+    }
+    bw_fixed_lit(&mut bw, 256u32)
+    bw_flush(&mut bw)
+    return bw.out
+}
+
+/// 把 RGBA8 扫描线包成 zlib 流（fixed Huffman + LZ77）。
+fn zlib_fixed(raw: &[u8]): Vec<u8> {
     let mut out: Vec<u8> = Vec::new()
     out.push(0x78 as u8)
     out.push(0x01 as u8)
-    let total = raw.len() as i64
-    if total == 0 {
-        out.push(0x01 as u8)
-        out.push(0 as u8)
-        out.push(0 as u8)
-        out.push(0xFF as u8)
-        out.push(0xFF as u8)
-    } else {
-        let mut pos: i64 = 0
-        while pos < total {
-            let remain = total - pos
-            let chunk_len: i64 = if remain > 65535 { 65535 } else { remain }
-            let is_final = pos + chunk_len >= total
-            if is_final {
-                out.push(1 as u8)
-            } else {
-                out.push(0 as u8)
-            }
-            out.push((chunk_len & 0xFF) as u8)
-            out.push(((chunk_len >> 8) & 0xFF) as u8)
-            let nlen: i64 = 65535 - chunk_len
-            out.push((nlen & 0xFF) as u8)
-            out.push(((nlen >> 8) & 0xFF) as u8)
-            let mut k: i64 = 0
-            while k < chunk_len {
-                out.push(raw[(pos + k) as usize])
-                k = k + 1
-            }
-            pos = pos + chunk_len
-        }
+    let body = deflate_fixed(raw)
+    let mut i = 0
+    let nb = body.len() as i32
+    while i < nb {
+        out.push(body[i as usize])
+        i = i + 1
     }
     let ad = adler32(raw)
     out.push(((ad >> 24) & 0xFFu32) as u8)
@@ -176,7 +386,7 @@ fn zlib_stored(raw: &[u8]): Vec<u8> {
     return out
 }
 
-/// 把位图编码成 PNG 字节流（8 位 RGBA，非隔行）。
+/// 把位图编码成 PNG 字节流（8 位 RGBA，非隔行，自适应行滤波 + fixed Huffman）。
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
     let table = make_crc_table()
     let mut out: Vec<u8> = Vec::new()
@@ -200,7 +410,7 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     push_chunk(&mut out, "IHDR", &ihdr[..], &table)
 
     let raw = make_raw_scanlines(bitmap)
-    let idat = zlib_stored(&raw[..])
+    let idat = zlib_fixed(&raw[..])
     push_chunk(&mut out, "IDAT", &idat[..], &table)
 
     let empty: Vec<u8> = Vec::new()

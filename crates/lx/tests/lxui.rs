@@ -53,14 +53,14 @@ fn png_demo_renders_and_encodes_valid_png() {
             "diff=1,2,1,1",
             "lxui=0.1.0",
             "frame=160x120",
-            "png_bytes=76993",
+            "png_bytes=2365",
             "png_written=lxui_render.png",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 
     let png = std::fs::read(dir.join("lxui_render.png")).unwrap();
-    assert_eq!(png.len(), 76993);
+    assert_eq!(png.len(), 2365);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut pos = 8usize;
     let mut tags = Vec::new();
@@ -1312,6 +1312,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "png_decode2=18,86,154,255|254,128,1,255|255,0,128,255|0,0,0,0|255,0,0,128|0,0,0,0|0,0,0,0|40,50,60,255|10,20,31,255|0,0,0,255|120,0,40,255|0,120,40,255|30,30,20,255|90,150,80,255|210,210,140,255|true",
             "png_decode3=0,0,0,0|85,85,85,255|170,170,170,255|255,255,255,255|255,255,255,255|0,0,0,0|255,0,0,255|0,255,0,128|0,0,0,0|255,255,255,255|0,0,0,0|0,255,0,128|255,255,255,255",
             "image_scale=112,112,112,255|64,64,64,255|191,255,191,255|127,255,127,255",
+            "png_encode=true|200,100,50,255|10,20,30,128|10,20,30,128",
             "png_decode3b=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|255,255,255,255|0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
