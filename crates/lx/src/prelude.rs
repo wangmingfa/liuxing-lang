@@ -1,6 +1,7 @@
-//! 进程级 prelude 基线：全量 `mod core { … }`（6203 行）只 lex/parse/sema 一次，
+//! 进程级 prelude 基线：全量 `mod core { … }` 只 lex/parse/sema 一次，
 //! 冻结成 [`sema::PreludeEnv`]；之后每个检查单元（`.md` 的一个块、一个 `.lx` 文件）
-//! 在基线上 clone 一份 `Checker`，只查自己新增的项。
+//! 在基线上 clone 一份 `Checker`，只查自己新增的项。直接检查 `core/*.lx` 时使用
+//! 独立 `check_std` 基线，普通文件与标准库内部豁免互不泄漏。
 //!
 //! 设计稿：`docs/design/流星语言文档块检查prelude复用设计-v1.md`（md 块，S1/S2 已落地）
 //! 与 `docs/design/流星语言检查prelude复用推广到-lx-设计-v1.md`（`.lx` 推广）。
@@ -12,16 +13,19 @@ use crate::{dslcfg, lexer, module, parser, sema};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// 启用复用的最小检查单元数（本次 `check` 要查的 md 块数 + `.lx` 文件数合计）。
+/// 启用复用的最小检查单元数（md 块 + 全部 `.lx` 文件，core 源也计入）。
 const MIN_UNITS: usize = 8;
 
 static ELIGIBLE: AtomicBool = AtomicBool::new(false);
 static ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
+/// 直接检查 `core/*.lx` 时使用 `check_std` 口径的独立基线。
+static STD_ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
 /// 全量 prelude 的记号数：复用路径下程序里没有 core，`--verbose` 报告的
 /// 「N 个记号」要把它加回来，输出才与拼接路径逐字一致。
 static CORE_TOKENS: OnceLock<usize> = OnceLock::new();
 
 /// 由 `check` 在开始检查前设置：本次要查的单元总数够不够摊平基线成本。
+/// 普通文件与 core 源分别建普通/标准库基线，按需各建一次。
 pub fn configure(units: usize) {
     ELIGIBLE.store(units >= MIN_UNITS, Ordering::Relaxed);
 }
@@ -48,36 +52,44 @@ pub fn baseline() -> Option<&'static Arc<sema::PreludeEnv>> {
     if full_requested() || !reuse_enabled() {
         return None;
     }
-    env()
+    ENV.get_or_init(|| build_env(false)).as_ref()
 }
 
-/// 全量 prelude 的冻结基线（进程级一次）。core 自身前端/检查有诊断时返回 `None`
-/// 并告警一次，调用方退回不依赖基线的路径——绝不静默吞掉 core 的问题。
-fn env() -> Option<&'static Arc<sema::PreludeEnv>> {
-    ENV.get_or_init(|| {
-        // 用「与拼接路径逐字相同」的 core 文本建基线（多出的只有来源注释行）
-        let text = module::expand_core_only().0;
-        let mut diags = Vec::new();
-        let tokens = lexer::lex(&text, &mut diags);
-        CORE_TOKENS.get_or_init(|| tokens.iter().filter(|t| t.tok != lexer::Tok::Eof).count());
-        let prog =
-            parser::parse_program_with_dsl(&tokens, &mut diags, &dslcfg::DslConfig::default());
-        if !diags.is_empty() {
-            eprintln!(
-                "warning: 预置标准库 prelude 自身前端报错（{}），检查退回拼接路径",
-                diags[0].code
-            );
-            return None;
+/// `core/*.lx` 的标准库口径基线。与普通基线分开，避免把 `force_std` 泄漏给用户文件。
+pub fn std_baseline() -> Option<&'static Arc<sema::PreludeEnv>> {
+    if full_requested() || !reuse_enabled() {
+        return None;
+    }
+    STD_ENV.get_or_init(|| build_env(true)).as_ref()
+}
+
+/// 构建一份冻结基线；core 自身前端/检查有诊断时返回 `None`，调用方退回拼接路径。
+fn build_env(force_std: bool) -> Option<Arc<sema::PreludeEnv>> {
+    // 用「与拼接路径逐字相同」的 core 文本建基线（多出的只有来源注释行）
+    let text = module::expand_core_only().0;
+    let mut diags = Vec::new();
+    let tokens = lexer::lex(&text, &mut diags);
+    CORE_TOKENS.get_or_init(|| tokens.iter().filter(|t| t.tok != lexer::Tok::Eof).count());
+    let prog = parser::parse_program_with_dsl(&tokens, &mut diags, &dslcfg::DslConfig::default());
+    if !diags.is_empty() {
+        eprintln!(
+            "warning: 预置标准库 prelude 自身前端报错（{}），检查退回拼接路径",
+            diags[0].code
+        );
+        return None;
+    }
+    let built = if force_std {
+        sema::PreludeEnv::build_std(&prog)
+    } else {
+        sema::PreludeEnv::build(&prog)
+    };
+    match built {
+        Some(env) => Some(Arc::new(env)),
+        None => {
+            eprintln!("warning: 预置标准库 prelude 自身检查未通过，检查退回拼接路径");
+            None
         }
-        match sema::PreludeEnv::build(&prog) {
-            Some(env) => Some(Arc::new(env)),
-            None => {
-                eprintln!("warning: 预置标准库 prelude 自身检查未通过，检查退回拼接路径");
-                None
-            }
-        }
-    })
-    .as_ref()
+    }
 }
 
 /// 全量 prelude 的记号数（基线构建时顺带记下；没建基线时现算一次）。

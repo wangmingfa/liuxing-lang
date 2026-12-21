@@ -9,7 +9,8 @@
 //! 1. 复用路径 == 「整段 core 拼进程序」（`LX_FULL_PRELUDE=1`，优化前行为）逐字节一致，
 //!    含用户 `impl str` 覆盖 core 方法、`use core::json`、跨文件模块、错误与警告；
 //! 2. 单文件（不到阈值、不建基线）与强制复用结论一致；
-//! 3. 例外入口不被改坏：`--dump-ast` 打印整个 program（含 core），`mod core;` 报 LX0295。
+//! 3. 例外入口不被改坏：`--dump-ast` 打印整个 program（含 core），`mod core;` 报 LX0295；
+//! 4. `core/*.lx` 使用独立 `check_std` 基线，标准库豁免与普通用户文件隔离。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -56,7 +57,7 @@ enum Mode {
     Full,
 }
 
-fn assert_same(dir: &Path, args: &[&str]) {
+fn assert_same(dir: &Path, args: &[&str]) -> Output {
     let reuse = check(dir, args, Mode::Reuse);
     let full = check(dir, args, Mode::Full);
     let rs = String::from_utf8_lossy(&reuse.stdout).to_string();
@@ -74,6 +75,7 @@ fn assert_same(dir: &Path, args: &[&str]) {
         String::from_utf8_lossy(&full.stderr),
         "复用路径与全量 prelude 的 stderr 不一致"
     );
+    reuse
 }
 
 const FILES: &[(&str, &str)] = &[
@@ -164,6 +166,26 @@ fn mod_core_module_is_rejected_in_both_paths() {
         String::from_utf8_lossy(&reuse.stdout),
         String::from_utf8_lossy(&full.stdout),
         "保留名诊断不一致"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `core/*.lx` 也复用基线，但根文件必须保留 `check_std` 豁免：这个签名若误用普通
+/// 基线会报 LX0303（用户代码不允许返回 `Option<&mut T>`）。
+#[test]
+fn core_source_uses_std_prelude_and_matches_full() {
+    let dir = fixture(
+        "core-std",
+        &[(
+            "core/str.lx",
+            "pub fn std_borrow(x: &mut i32): Option<&mut i32> {\n    return Option::Some(x)\n}\n",
+        )],
+    );
+    let reuse = assert_same(&dir, &["--verbose", "core"]);
+    assert!(
+        reuse.status.success(),
+        "check_std 基线不应把标准库豁免丢掉：\n{}",
+        String::from_utf8_lossy(&reuse.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

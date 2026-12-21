@@ -1332,6 +1332,7 @@ struct CheckProgress {
     done: usize,
     total: usize,
     started: Instant,
+    last_draw: Option<Instant>,
     width: usize,
 }
 
@@ -1343,16 +1344,28 @@ impl CheckProgress {
             done: 0,
             total,
             started,
+            last_draw: None,
             width: total.to_string().len(),
         }
     }
 
-    /// 完成一个文件（或等待间隙的 tick）：刷新进度行。
+    /// 完成一个文件（或等待间隙的 tick）：按 50ms 帧率上限刷新进度行。
     fn advance(&mut self, n: usize) {
         if !self.enabled {
             return;
         }
         self.done += n;
+        // 几百个小文件可能在一帧内全部完成；逐文件 flush 会让进度条本身成为瓶颈。
+        // 最多 50ms 刷新一次，最后一个文件仍强制画出 100%。
+        let now = Instant::now();
+        if self.done < self.total
+            && self
+                .last_draw
+                .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(50))
+        {
+            return;
+        }
+        self.last_draw = Some(now);
         let pct = if self.total == 0 {
             100
         } else {
@@ -1450,8 +1463,7 @@ fn check(args: &[String]) -> u8 {
     }
 
     // 并行度方案：`-j N` > `LX_JOBS` > CPU 核数，统一 clamp 到 1..=MAX_JOBS。
-    // `.lx` 文件按文件并行，worker 数再收敛到 `min(budget, .lx 文件数)`；
-    // `.md` 文件保持原有「按输入顺序逐个文件处理、文件内按块并行」的线程模型，
+    // `.lx` 与 `.md` 按文件统一并行；多文件时每份 md 内串行查块，单份 md 保留块级并行，
     // 避免出现「文件级 × 块级」两层线程池 N×N 超卖。
     let budget = jobs.unwrap_or_else(default_jobs).clamp(1, MAX_JOBS);
     let is_md: Vec<bool> = files.iter().map(|p| is_markdown(p)).collect();
@@ -1473,11 +1485,8 @@ fn check(args: &[String]) -> u8 {
             .filter_map(|(p, _)| std::fs::read_to_string(p).ok())
             .map(|s| docmd::count_checkable_blocks(&s))
             .sum();
-        // core 自身的源文件（`lx check core/*.lx`）要按标准库口径检查，不参与复用
-        let lx_files = lx_positions
-            .iter()
-            .filter(|&&i| !module::is_core_source_path(&files[i]))
-            .count();
+        // `core/*.lx` 使用独立的 check_std 基线，也计入是否值得建基线的单元数。
+        let lx_files = lx_positions.len();
         prelude::configure(md_blocks + lx_files);
     }
 
@@ -1527,63 +1536,42 @@ fn check(args: &[String]) -> u8 {
     // 索引与 results 一致（都是 files 的下标）。
     let mut streamed: Vec<bool> = vec![false; files.len()];
     let mut progress = CheckProgress::new(files.len(), started);
-    if !lx_positions.is_empty() {
-        let workers = budget.min(lx_positions.len());
-        // 用 parallel_map_live：每完成一个文件就推进度，等待间隙 tick 刷耗时。
-        // 结果仍按索引回填，回放顺序与串行版逐字节一致。
-        let outs = parallel_map_live(
-            lx_positions.len(),
-            workers,
-            |k| {
-                let idx = lx_positions[k];
-                check_file(
-                    &files[idx],
-                    dump,
-                    syntax_only,
-                    verify,
-                    budget,
-                    &man_cache,
-                    &dsl_cache,
-                    &cache,
-                )
-            },
-            |ev| match ev {
-                Some((k, buf)) => {
-                    if stream {
-                        // 流式：先清掉进度行，立刻回放这个文件的诊断并标记，
-                        // 最后统一回放时跳过它。回调在主线程执行，不与 worker 抢输出。
-                        progress.finish();
-                        buf.emit(verbose);
-                        streamed[lx_positions[k]] = true;
-                    }
-                    progress.advance(1);
-                }
-                None => progress.advance(0),
-            },
-        );
-        for (k, buf) in outs.into_iter().enumerate() {
-            results[lx_positions[k]] = Some(buf);
-        }
-    }
-    for (idx, md) in is_md.iter().enumerate() {
-        if *md {
-            results[idx] = Some(check_file(
+    // 全部文件统一调度：旧实现先并行查完 `.lx`，再逐份串行查 `.md`，文档阶段的
+    // CPU 大量空转。文件数 > 1 时每份 md 内部串行查块，避免文件级 × 块级两层线程池
+    // 超卖；只查一份 md 时仍保留块级并行。
+    let workers = budget.min(files.len());
+    let outs = parallel_map_live(
+        files.len(),
+        workers,
+        |idx| {
+            let md_jobs = if files.len() == 1 { budget } else { 1 };
+            check_file(
                 &files[idx],
                 dump,
                 syntax_only,
                 verify,
-                budget,
+                md_jobs,
                 &man_cache,
                 &dsl_cache,
                 &cache,
-            ));
-            if stream {
-                progress.finish();
-                results[idx].as_ref().unwrap().emit(verbose);
-                streamed[idx] = true;
+            )
+        },
+        |ev| match ev {
+            Some((idx, buf)) => {
+                if stream {
+                    // 流式：先清掉进度行，立刻回放这个文件的诊断并标记，
+                    // 最后统一回放时跳过它。回调在主线程执行，不与 worker 抢输出。
+                    progress.finish();
+                    buf.emit(verbose);
+                    streamed[idx] = true;
+                }
+                progress.advance(1);
             }
-            progress.advance(1);
-        }
+            None => progress.advance(0),
+        },
+    );
+    for (idx, buf) in outs.into_iter().enumerate() {
+        results[idx] = Some(buf);
     }
     progress.finish();
 
@@ -1805,12 +1793,15 @@ fn check_file(
     let rec = RecordingResolver {
         files: RefCell::new(Vec::new()),
     };
-    // prelude 复用（`.lx` 推广）：基线已冻结时不再把 6203 行 core 拼进本文件——
+    // prelude 复用（`.lx` 推广）：基线已冻结时不再把整份 core 拼进本文件——
     // 展开跳过 `inject_core`，sema 在基线上 clone 只查本文件新增项。
-    // 例外：`--dump-ast` 打印的是整个 program（含 core），`core/*.lx` 要按标准库口径检查。
+    // 例外：`--dump-ast` 打印的是整个 program（含 core），不做拆分。
+    // `core/*.lx` 使用独立 `check_std` 基线，保留标准库专用借用检查口径。
     let core_src = module::is_core_source_path(path);
-    let env = if dump || syntax_only || core_src {
+    let env = if dump || syntax_only {
         None
+    } else if core_src {
+        prelude::std_baseline()
     } else {
         prelude::baseline()
     };
@@ -1879,11 +1870,12 @@ fn check_file(
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
     if !syntax_only && diags.is_empty() {
-        let sema_diags = if core_src {
-            sema::check_std(&program)
-        } else if let Some(env) = env {
-            // 基线里的 core 全局表就是「整段 core 拼进去再查」的结果，只查本文件新增项
+        let sema_diags = if let Some(env) = env {
+            // 基线里的 core 全局表就是「整段 core 拼进去再查」的结果，只查本文件新增项；
+            // core 源文件进来的是 check_std 基线，force_std 随基线保留。
             sema::check_after(env, &program)
+        } else if core_src {
+            sema::check_std(&program)
         } else {
             sema::check(&program)
         };

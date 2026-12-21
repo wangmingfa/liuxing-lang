@@ -1311,8 +1311,10 @@ fn profiling_enabled() -> bool {
 /// （全部全局表都在，字段私有）。只能经 [`PreludeEnv::build`] 构造——半成品基线
 /// 会让块检查静默出错。
 pub(crate) struct PreludeEnv {
+    /// 线程本地快照的键；不能用基线地址（局部 env 释放后地址可能复用）。
+    id: usize,
     /// 基线本身。`Mutex` 只为让 `&PreludeEnv` 能跨线程共享（`Checker` 里有两个
-    /// `RefCell` 缓存不是 `Sync`）；锁只包住一次 clone。
+    /// `RefCell` 缓存不是 `Sync`）；每个工作线程只在首次取快照时进一次锁。
     base: std::sync::Mutex<Checker>,
 }
 
@@ -1320,7 +1322,18 @@ impl PreludeEnv {
     /// 在内部跑完整 `Checker::new` + `run`；出现非告警诊断（core 自身不干净）返回
     /// `None`，调用方打告警并退回不依赖基线的路径。
     pub(crate) fn build(prog: &Program) -> Option<PreludeEnv> {
+        Self::build_with_mode(prog, false)
+    }
+
+    /// `core/*.lx` 直接检查使用 `check_std` 口径，基线也必须带同样的标准库豁免，
+    /// 否则复用路径与旧的整段拼接路径在借用检查上不等价。
+    pub(crate) fn build_std(prog: &Program) -> Option<PreludeEnv> {
+        Self::build_with_mode(prog, true)
+    }
+
+    fn build_with_mode(prog: &Program, force_std: bool) -> Option<PreludeEnv> {
         let mut c = Checker::new(prog);
+        c.force_std = force_std;
         c.run(prog);
         let diags = std::mem::take(&mut c.diags);
         if diags.iter().any(|d| !d.is_warning()) {
@@ -1330,15 +1343,22 @@ impl PreludeEnv {
         c.base_keys = c.structs.keys().cloned().collect();
         c.base_trait_impl_sites = c.trait_impl_sites.len();
         Some(PreludeEnv {
+            id: next_prelude_env_id(),
             base: std::sync::Mutex::new(c),
         })
     }
+}
+
+fn next_prelude_env_id() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// 出厂默认基线：`Checker::new` = `thaw(空基线)`（见 [`Checker::thaw`]）。
 fn empty_env() -> &'static PreludeEnv {
     static E: std::sync::OnceLock<PreludeEnv> = std::sync::OnceLock::new();
     E.get_or_init(|| PreludeEnv {
+        id: 0,
         base: std::sync::Mutex::new(Checker::empty()),
     })
 }
@@ -1593,10 +1613,24 @@ impl Checker {
         Checker::thaw(empty_env(), prog)
     }
 
-    /// 用冻结基线开一份新 Checker：clone 全部全局表，再复位「每程序检查态」。
+    /// 用冻结基线开一份新 Checker：克隆本线程的只读快照，再复位「每程序检查态」。
+    /// 旧实现每个文件都锁同一个全局 `base` 再 clone，导致多个 worker 在锁内串行复制。
+    /// 改为每线程首次缓存一份快照，之后同一线程的文件/文档块都不再碰全局锁。
     fn thaw(env: &PreludeEnv, prog: &Program) -> Checker {
-        let base = env.base.lock().unwrap_or_else(|e| e.into_inner());
-        let mut c = base.clone();
+        thread_local! {
+            static SNAPSHOTS: std::cell::RefCell<HashMap<usize, Checker>> =
+                std::cell::RefCell::new(HashMap::new());
+        }
+        let mut c = SNAPSHOTS.with(|slots| {
+            let mut slots = slots.borrow_mut();
+            slots
+                .entry(env.id)
+                .or_insert_with(|| {
+                    let base = env.base.lock().unwrap_or_else(|e| e.into_inner());
+                    base.clone()
+                })
+                .clone()
+        });
         c.reset_program_state(prog);
         c
     }

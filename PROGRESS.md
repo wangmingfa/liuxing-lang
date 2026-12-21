@@ -54,7 +54,7 @@ lx test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored] [
 lx lsp                                            语言服务器（stdio），供编辑器接入诊断/悬停/跳转
 ```
 
-`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。`lx check` 还接受目录：递归查找目录下的 `.lx` / `.md` / `.markdown`（跳过以 `.` 开头的隐藏文件/目录和符号链接，目录内结果按路径排序），可与文件参数混用并保持命令行顺序；目录里没有可检查文件时报错退出 2。`lx check` 检查多个 `.lx` 时默认按 CPU 核数并行（受 `LX_JOBS` 与 `-j N` 控制，`-j 1` 串行）；输出仍按展开后的文件顺序回放，并行与串行的 stdout/stderr 逐字节一致。`.md` 文件保持原有的块级并行。
+`check` 和 `run` 都接受多个文件，`.md` 也行：会把文档里的 lx 围栏块抽出来逐块处理，见下节「文档代码块」。`lx check` 还接受目录：递归查找目录下的 `.lx` / `.md` / `.markdown`（跳过以 `.` 开头的隐藏文件/目录和符号链接，目录内结果按路径排序），可与文件参数混用并保持命令行顺序；目录里没有可检查文件时报错退出 2。`lx check` 的 `.lx` 与 `.md` 文件默认按 CPU 核数统一并行（受 `LX_JOBS` 与 `-j N` 控制，`-j 1` 串行）；多文件时每份 md 内串行查块，单份 md 保留块级并行。输出仍按展开后的文件顺序回放，并行与串行的 stdout/stderr 逐字节一致。
 
 `.lx` 检查结果默认缓存到 `target/lx-check-cache/v1/`（编译器二进制所在 target 下，已忽略），未变化的源文件直接回放上次诊断，重复 `check` 不再重跑语义分析。缓存键覆盖源文件内容、展开时读到的模块文件、`lx.toml` 依赖图、二进制指纹、影响输出的选项与颜色状态；改依赖或重建编译器都会失效。`--no-cache`（或 `LX_NO_CHECK_CACHE=1`）强制全量重查，`LX_CHECK_CACHE_DIR` 可换目录，`LX_CHECK_CACHE_STATS=1` 在 stderr 打命中/未命中计数。`.md` 代码块走同一套缓存：键额外覆盖文档原文、生效的 `lx.dsl.toml`、`--verify-output` 用的 `CC`，改文档/改配置/换 cc 都会重查；74 个 md、358 个块的文档集重查从约 15 s（release）降到几十毫秒。
 
@@ -694,3 +694,5 @@ env.sh                非交互 shell 的工具链路径
 43. **lxui 绘制通道细化第二十八批：Image Lanczos-3 采样（设计稿 §7.58）**：`packages/lxui/widget.lx` 的 `ImageScale` 新增 `Lanczos`；`packages/lxui/paint.lx` 新增 `sinc_f`/`lanczos_w`/`lanczos_sample`（6×6 邻域加权、权重和归一化、预乘 RGBA 累加后反预乘，`ws <= 0` 返回透明），`paint_decoded_image` 增加 Lanczos 分支。21×21 灰度/RGBA/调色板三组图在 41×41 画布中心像素 `112,112,112,255` / `190,162,108,255` / `234,255,234,255`；`paint_demo` X 段追加 `image_lanczos=...` 断言，`lxui.rs` 同步；边界：mipmap/降采样预过滤、sRGB 线性空间插值、`object-position` 自定义对齐、平铺对齐偏移/镜像重复、图像解码缓存不做。
 
 44. **lxui 绘制通道细化第二十九批：Image object-position 对齐与平铺偏移（设计稿 §7.59）**：`Content::Image` 增加 `align_x`/`align_y`，新增 `Widget::image_aligned`；`image_fit`/`image_scaled` 在 `ImageFit::Tile` 下默认对齐 `0.0/0.0` 保持旧平铺起点，其余默认 `0.5/0.5`。`paint_decoded_image` 的 Contain/None 目标矩形、Cover 源窗口偏移、Tile 平铺坐标均按 `ax`/`ay` 计算。paint_demo X 段追加 `image_align=...` 断言（Contain 左对齐与右侧留白、Cover 顶/底对齐、Tile 偏移），`lxui.rs` 同步；边界：mipmap/降采样预过滤、sRGB 线性空间插值、平铺镜像重复、图像解码缓存不做。
+
+45. **`lx check` 全量无缓存检查提速到约 1 秒**：以 `lx check docs tests packages examples/ core --no-cache`（618 文件、533 块）为基准做三项优化：**① `.lx` 与 `.md` 统一文件级并行**，不再先查源码再逐份查文档，多文件时 md 内串行查块、单份 md 保留块级并行，结果仍按输入顺序回放，终端进度条按 50 ms 帧率上限刷新；**② `core/*.lx` 也复用 prelude**——普通与 `check_std` 基线分开按需构建，标准库基线构建和根文件检查都带 `force_std`，并给每个工作线程保存基线快照，消除全局 Mutex 内串行 clone；**③ `[profile.dev.package.lx]` 对齐 release 运行参数**（opt 3、16 codegen units、关 debug 断言/溢出检查），test profile 不变，让 `lx.sh` 默认路径直接受益。用户基线 4.59 s，默认 dev 优化后后三轮 **0.909 / 0.985 / 0.917 s**；去掉线程本地快照回升至 1.7–2.2 s。`core` 单独复用与 `LX_FULL_PRELUDE=1` stdout/stderr 逐字节一致；新增 `core_source_uses_std_prelude_and_matches_full` 回归，`lx_prelude_reuse.rs` 共 5 例。教程 §20、prelude 设计稿 §5–§9 同步。

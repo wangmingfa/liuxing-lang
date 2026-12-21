@@ -153,8 +153,9 @@ release 版 lx/测试二进制，按套件耗时 `TEST_SHARDS/TEST_SHARD` 分片
 本地绿了也别忘 CI 才是最终裁判。
 
 > `lx check` 的多文件检查与 `--verify-output` 文档块并行度：默认 CPU 核数，环境变量 `LX_JOBS=N`
-> 可覆盖（1 = 串行），`lx check -j N` 显式值优先。`.lx` 按文件并行（worker = min(budget, .lx 文件数)），
-> `.md` 保持按块并行并按输入顺序逐个处理；所有输出按命令行文件顺序回放，串行与并行 stdout/stderr
+> 可覆盖（1 = 串行），`lx check -j N` 显式值优先。`.lx` 与 `.md` 按文件统一并行
+> （worker = min(budget, 文件数)）；多文件时每份 md 内串行查块，单份 md 保留块级并行。
+> 所有输出按命令行文件顺序回放，串行与并行 stdout/stderr
 > 逐字节一致（回归测试：`crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`、
 > `crates/lx/tests/check_parallel.rs`）。`LX_JOBS` 同时作用于 `lx test` 的并行度；`lx test -j N` 显式值仍优先。
 

@@ -4,3 +4,11 @@ members = ["crates/lx"]
 
 [profile.dev]
 debug = 0          # 本机系统盘剩余空间有限，调试信息是 target/ 的主要占用
+
+# `lx.sh` 日常直接跑 dev 二进制；全量 `check --no-cache` 是高频开发门禁。
+# 只优化编译器包自身（无第三方依赖），test profile 不变，兼顾冷检查速度与测试构建。
+[profile.dev.package.lx]
+opt-level = 3
+codegen-units = 16
+debug-assertions = false
+overflow-checks = false

@@ -146,12 +146,12 @@ CARGO_PKG_VERSION + CACHE_RULES_VERSION + env!("LX_FRONTEND_HASH") + hash(module
 | --- | --- |
 | `LX_PRELUDE_REUSE=1/0` | 强制开/关基线复用（旧名 `LX_DOC_PRELUDE_REUSE` 仍认）；不设则看阈值 |
 | `LX_FULL_PRELUDE=1` | 强制全量拼接（旧名 `LX_DOC_FULL_PRELUDE` 仍认），对拍与排查用 |
-| 阈值 8 | 「md 可查块数 + 非 core 的 `.lx` 文件数」合计 ≥ 8 才建基线；只查一两个文件时不为建基线付 0.14 s |
+| 阈值 8 | 「md 可查块数 + 全部 `.lx` 文件数」合计 ≥ 8 才建基线；只查一两个文件时不为建基线付 0.14 s |
 | `LX_CHECK_CACHE_STRICT=1` | 缓存指纹退回「exe 路径 + 整份字节」 |
 | `LX_NO_CHECK_CACHE=1` / `--no-cache` | 不复用缓存 |
 
 阈值为什么是「合计」而不是各自算：`check docs examples` 这种混查里 md 块与 `.lx` 文件共享同一份基线，
-合计才有意义；而且基线本身是 md 块与 `.lx` 共用的（`prelude.rs` 一个 `OnceLock`）。
+合计才有意义；普通 md 块与 `.lx` 共用普通基线，core 源按需使用独立 `check_std` 基线（两个 `OnceLock`）。
 
 ## 6. 实测
 
@@ -170,11 +170,11 @@ release（`--no-cache`）：
 | `check examples` | 8.74 s | **0.44 s** | 20× |
 | `check examples/basics/hello.lx`（单文件，低于阈值） | 0.16 s | 0.17 s | 不变（不进复用路径） |
 
-`core/*.lx` 13 个文件仍走 `force_std` 旧路径，是剩下的主要固定成本（debug 约 2.4 s）。
+当时 `core/*.lx` 13 个文件仍走 `force_std` 旧路径，是剩下的主要固定成本（debug 约 2.4 s）；§9 已用独立标准库基线消除这项重复工作。
 
 ## 7. 边界与未做
 
-- **`core/*.lx` 不复用**：它们自己就是基线来源，`force_std` 口径要检查 core 内部实现（含对 core 类型的 `impl`），复用会绕过这条；
+- **`core/*.lx` 使用独立标准库基线（§9）**：基线构建与根文件检查都带 `force_std`，既不重复检查整份 core，也不把标准库豁免泄漏给普通文件；
 - **`--dump-ast` / `--syntax-only` 不复用**：前者要输出拼接后的完整 AST（S4），后者本就不跑 sema；
 - **`lx build` / `lx run` / `lx test` / `lx lsp` 未接**：仍走 `module::expand_file_with` + `sema::check`，语义不变，只是没提速；接线复用要先确认这些路径对「AST 全景」的依赖（codegen 需要 core 的 impl/单调态化信息）；
 - **缓存键不含「是否复用」**：因为 S1 保证两模式结论逐字一致，同一份源码在两模式间共享缓存条目是安全的；若将来 S1 不再成立，必须把模式位加进 key；
@@ -188,6 +188,16 @@ release（`--no-cache`）：
 2. `docs examples core tests` 全量一致：`Check Files 508 passed (508)` / `Blocks 358 passed | 152 skipped (510)` / `Warnings 3`；
 3. `-j 1`、`--stream`（`sort` 后）一致；`--dump-ast`、`--syntax-only` 一致；
 4. `mod core;` 文件模块两模式均 rc=1 且输出一致；内联 `mod core { … }` 两模式均通过；
-5. `crates/lx/tests/lx_prelude_reuse.rs` 4 例：`dir_check_matches_full_prelude_byte_for_byte`（12 个夹具：hello / `impl str` 覆盖 / `use core::json::Json` / `mod geom;` 跨文件 / 语义错 / 语法错 / `W0121` 丢弃 `Option` 警告 / 内联 `mod core` / trait+泛型 / `async yield_now`）、`single_file_matches_full_prelude`、`dump_ast_matches_full_prelude`、`mod_core_module_is_rejected_in_both_paths`；
+5. `crates/lx/tests/lx_prelude_reuse.rs` 5 例：前四例覆盖 12 夹具逐字节对拍、单文件、dump 与 `mod core` 拒绝，新增 `core_source_uses_std_prelude_and_matches_full` 验证标准库豁免与全量路径一致；
 6. 缓存粒度实验：只改 `main.rs` 重建 → 全 hit；改 `sema.rs` → 全 miss；
 7. 六条门禁全过（`scripts/test-fast.sh` 仅既有 `tls` 2 + `http2` 7 环境性失败）。
+
+## 9. 第二轮：全量无缓存检查压到约 1 秒
+
+以 `lx check docs tests packages examples/ core --no-cache`（618 文件、533 个文档块）为基准，继续消除三类固定成本：
+
+1. **统一文件调度**：`.lx` 与 `.md` 进入同一个文件级并行队列，不再先查完源码再逐份查文档。多文件时每份 md 内串行查块，单份 md 仍保留块级并行；结果下标不变，非 stream 输出顺序不变。终端进度条最多每 50 ms 刷新一次，避免逐文件 flush 自身成为瓶颈。
+2. **标准库基线 + 线程本地快照**：`prelude` 拆成普通与 `check_std` 两个按需 `OnceLock`，后者构建和后续根文件检查均带 `force_std`。每个工作线程首次从全局基线克隆并保存本地快照，同线程后续文件不再抢全局基线 Mutex；基线以递增 id 区分，避免地址复用串快照。
+3. **日常 dev 编译器对齐 release 运行参数**：仅 `[profile.dev.package.lx]` 使用 `opt-level=3`、16 个 codegen units，关闭 dev 的 debug 断言与溢出检查；test profile 不变。`lx.sh` 默认路径因此获得与 release 相同的检查速度，代价是编译器源码变动后的构建时间增加。
+
+实测同一台 14 核机器：优化前用户基线 4.59 s；优化后默认 dev 二进制后三轮 **0.909 / 0.985 / 0.917 s**，release 约 0.8–1.1 s（并行任务负载会影响单轮数值）。`core` 单独对拍从 2.31 s 降到 0.91 s（未优化 dev 阶段测得），stdout/stderr 与 `LX_FULL_PRELUDE=1` 逐字节一致；去掉线程本地快照后同机回升到 1.7–2.2 s，因此保留该项。
