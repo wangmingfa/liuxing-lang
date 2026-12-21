@@ -1019,6 +1019,9 @@ pub struct Codegen {
     /// 第十七批：`impl Ord for P {}` 的 `lx_ord_<P>` 原型按引用注入——
     /// 定义落在 `*inst` 单元，公共头不再直接保留原型。
     split_ord_proto_chunks: Vec<(Vec<String>, String)>,
+    /// 第十八批：元组 `to_string` 辅助（`static` 定义）按引用注入使用方单元；
+    /// 公共头不再直接保留原型，也不再把这些定义塞进最后一个单元。
+    split_tuple_to_string_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1769,6 +1772,7 @@ fn generate_inner(
         split_cfn_tramp_chunks: Vec::new(),
         split_ffi_keep_cb_chunks: Vec::new(),
         split_ord_proto_chunks: Vec::new(),
+        split_tuple_to_string_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1832,6 +1836,7 @@ fn generate_inner(
         cfn_tramp_chunks: std::mem::take(&mut g.split_cfn_tramp_chunks),
         ffi_keep_cb_chunks: std::mem::take(&mut g.split_ffi_keep_cb_chunks),
         ord_proto_chunks: std::mem::take(&mut g.split_ord_proto_chunks),
+        tuple_to_string_chunks: std::mem::take(&mut g.split_tuple_to_string_chunks),
     }
 }
 
@@ -1992,6 +1997,7 @@ pub fn generate_split(
         cfn_tramp_chunks,
         ffi_keep_cb_chunks,
         ord_proto_chunks,
+        tuple_to_string_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -2038,7 +2044,8 @@ pub fn generate_split(
         .replace("/*__LX_FFI_CB_SLOTS__*/", "")
         .replace("/*__LX_CFN_TRAMPS__*/", "")
         .replace("/*__LX_FFI_KEEP_CBS__*/", "")
-        .replace("/*__LX_ORD_PROTOS__*/", "");
+        .replace("/*__LX_ORD_PROTOS__*/", "")
+        .replace("/*__LX_TUPLE_TO_STRING__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2074,6 +2081,7 @@ pub fn generate_split(
             &cfn_tramp_chunks[..],
             &ffi_keep_cb_chunks[..],
             &ord_proto_chunks[..],
+            &tuple_to_string_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2104,7 +2112,8 @@ pub fn generate_split(
         .replace("/*__LX_FFI_CB_SLOTS__*/", &header_groups[21])
         .replace("/*__LX_CFN_TRAMPS__*/", &header_groups[22])
         .replace("/*__LX_FFI_KEEP_CBS__*/", &header_groups[23])
-        .replace("/*__LX_ORD_PROTOS__*/", &header_groups[24]);
+        .replace("/*__LX_ORD_PROTOS__*/", &header_groups[24])
+        .replace("/*__LX_TUPLE_TO_STRING__*/", &header_groups[25]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2170,6 +2179,7 @@ pub fn generate_split(
                     &cfn_tramp_chunks[..],
                     &ffi_keep_cb_chunks[..],
                     &ord_proto_chunks[..],
+                    &tuple_to_string_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2198,6 +2208,7 @@ pub fn generate_split(
             let cfn_tramp_decls = &unit_groups[22];
             let ffi_keep_cb_decls = &unit_groups[23];
             let ord_proto_decls = &unit_groups[24];
+            let tuple_to_string_decls = &unit_groups[25];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2229,6 +2240,10 @@ pub fn generate_split(
             }
             if !ord_proto_decls.is_empty() {
                 src.push_str(ord_proto_decls);
+                src.push('\n');
+            }
+            if !tuple_to_string_decls.is_empty() {
+                src.push_str(tuple_to_string_decls);
                 src.push('\n');
             }
             if !iter_typedef_decls.is_empty() {
@@ -2393,6 +2408,8 @@ pub struct SplitOut {
     pub ffi_keep_cb_chunks: Vec<(Vec<String>, String)>,
     /// 第十七批：`lx_ord_<T>` 原型 chunk（标识符 `lx_ord_<T>`）。
     pub ord_proto_chunks: Vec<(Vec<String>, String)>,
+    /// 第十八批：元组 `to_string` 辅助完整定义 chunk（标识符 `<tup>_to_string`）。
+    pub tuple_to_string_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -5910,6 +5927,20 @@ impl Codegen {
             .position(|v| v.name == "Err")
             .unwrap_or(1);
         Some((tag, self.c_val(ret)))
+    }
+
+    fn emit_tuple_to_string_helpers(&mut self, bodies: &str) {
+        let (tuple_protos, tuple_defs, tuple_chunks) = self.tuple_to_string_fns();
+        if self.split {
+            self.out.push_str("/*__LX_TUPLE_TO_STRING__*/\n");
+            self.split_tuple_to_string_chunks = tuple_chunks;
+        } else {
+            self.out.push_str(&tuple_protos);
+        }
+        self.out.push_str(bodies);
+        if !self.split {
+            self.out.push_str(&tuple_defs);
+        }
     }
 
     fn emit_ffi_callback_sections(&mut self) {
@@ -17303,10 +17334,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.out.push_str(&def);
             }
         }
-        let (tuple_protos, tuple_defs) = self.tuple_to_string_fns();
-        self.out.push_str(&tuple_protos);
-        self.out.push_str(&bodies);
-        self.out.push_str(&tuple_defs);
+        self.emit_tuple_to_string_helpers(&bodies);
 
         if self.split {
             self.out.push_str("/*@u *entry*/\n");
@@ -38538,10 +38566,13 @@ static void __N___clear(__N__ *m) {
         })
     }
 
-    /// 元组的 `to_string` 辅助函数：先出原型，函数体放在所有用户函数之后
-    fn tuple_to_string_fns(&self) -> (String, String) {
+    /// 元组的 `to_string` 辅助函数：整段模式先出原型、函数体放在所有用户函数之后；
+    /// 切分模式改按元组生成完整 static 定义 chunk，由 `generate_split` 按引用注入
+    /// 各单元（公共头不再留原型、定义也不再挤在最后一个单元里）。
+    fn tuple_to_string_fns(&self) -> (String, String, Vec<(Vec<String>, String)>) {
         let mut protos = String::new();
         let mut defs = String::new();
+        let mut chunks = Vec::new();
         let mut order = self.tuple_order.clone();
         order.sort_by_key(|items| tuple_depth(items));
         for items in order {
@@ -38549,22 +38580,30 @@ static void __N___clear(__N__ *m) {
                 continue;
             }
             let name = tuple_name(&items);
-            protos.push_str(&format!("static lx_str {name}_to_string({name} v);\n"));
-            defs.push_str(&format!("static lx_str {name}_to_string({name} v) {{\n"));
-            defs.push_str("    lx_str r = (lx_str){ \"(\", INT64_C(1) };\n");
+            let proto = format!("static lx_str {name}_to_string({name} v);\n");
+            let mut def = format!("static lx_str {name}_to_string({name} v) {{\n");
+            def.push_str("    lx_str r = (lx_str){ \"(\", INT64_C(1) };\n");
             for (i, t) in items.iter().enumerate() {
                 if i > 0 {
-                    defs.push_str("    r = lx_str_concat(r, (lx_str){ \", \", INT64_C(2) });\n");
+                    def.push_str("    r = lx_str_concat(r, (lx_str){ \", \", INT64_C(2) });\n");
                 }
                 let Some(e) = self.display_of(t, &format!("v.f{i}")) else {
                     continue;
                 };
-                defs.push_str(&format!("    r = lx_str_concat(r, {e});\n"));
+                def.push_str(&format!("    r = lx_str_concat(r, {e});\n"));
             }
-            defs.push_str("    r = lx_str_concat(r, (lx_str){ \")\", INT64_C(1) });\n");
-            defs.push_str("    return r;\n}\n");
+            def.push_str("    r = lx_str_concat(r, (lx_str){ \")\", INT64_C(1) });\n");
+            def.push_str("    return r;\n}\n");
+            if self.split {
+                let mut chunk = proto.clone();
+                chunk.push_str(&def);
+                chunks.push((vec![format!("{name}_to_string")], chunk));
+            } else {
+                protos.push_str(&proto);
+                defs.push_str(&def);
+            }
         }
-        (protos, defs)
+        (protos, defs, chunks)
     }
 
     /// 把任意 Display 值转成 `lx_str`，供模板插值与 `to_string` 复用。
