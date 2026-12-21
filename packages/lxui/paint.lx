@@ -1107,7 +1107,7 @@ fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     )
 }
 
-fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, sampling: ImageScale, scale: f32) {
+fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, sampling: ImageScale, scale: f32, ax: f32, ay: f32) {
     if rect.is_empty() || img.width <= 0 || img.height <= 0 {
         return
     }
@@ -1125,8 +1125,8 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
             let dw = iw * k
             let dh = ih * k
             dest = Rect::new(
-                rect.x + (rect.width - dw) / 2.0f32,
-                rect.y + (rect.height - dh) / 2.0f32,
+                rect.x + (rect.width - dw) * ax,
+                rect.y + (rect.height - dh) * ay,
                 dw,
                 dh,
             )
@@ -1135,15 +1135,15 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
             let k = (rect.width / iw).max(rect.height / ih)
             sw = rect.width / k
             sh = rect.height / k
-            sx0 = (iw - sw) / 2.0f32
-            sy0 = (ih - sh) / 2.0f32
+            sx0 = (iw - sw) * ax
+            sy0 = (ih - sh) * ay
         }
         ImageFit::None => {
             let dw = iw * scale
             let dh = ih * scale
             dest = Rect::new(
-                rect.x + (rect.width - dw) / 2.0f32,
-                rect.y + (rect.height - dh) / 2.0f32,
+                rect.x + (rect.width - dw) * ax,
+                rect.y + (rect.height - dh) * ay,
                 dw,
                 dh,
             )
@@ -1176,8 +1176,8 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                 let mut u = (px - dest.x) / dest.width
                 let mut v = (py - dest.y) / dest.height
                 if tiled {
-                    let tu = (px - dest.x) / (iw * scale)
-                    let tv = (py - dest.y) / (ih * scale)
+                    let tu = (px - dest.x) / (iw * scale) + ax
+                    let tv = (py - dest.y) / (ih * scale) + ay
                     u = tu - tu.floor()
                     v = tv - tv.floor()
                 }
@@ -1223,14 +1223,14 @@ fn load_image(src: str): Option<Bitmap> {
     return out
 }
 
-fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, sampling: ImageScale, theme: &Theme, scale: f32) {
+fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, sampling: ImageScale, theme: &Theme, scale: f32, ax: f32, ay: f32) {
     if rect.is_empty() {
         return
     }
     let mut drawn = false
     match load_image(src) {
         Option::Some(img) => {
-            paint_decoded_image(&mut * bmp, rect, corners, &img, fit, sampling, scale)
+            paint_decoded_image(&mut * bmp, rect, corners, &img, fit, sampling, scale, ax, ay)
             drawn = true
         }
         Option::None => {}
@@ -2210,11 +2210,11 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Scroll { both } => {}
         Content::Overlay => {}
-        Content::Image { width, height, src, fit, sampling } => {
+        Content::Image { width, height, src, fit, sampling, align_x, align_y } => {
             if has_icon(src) {
                 let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)
             } else {
-                paint_image(&mut * bmp, &content, &corners, src, fit, sampling, theme, scale)
+                paint_image(&mut * bmp, &content, &corners, src, fit, sampling, theme, scale, align_x, align_y)
             }
         }
         Content::Custom { key, revision, width, height } => {

@@ -187,7 +187,7 @@ pub enum Content {
     /// 浮层容器（Overlay）：绝对定位覆盖父节点，无额外装饰。
     Overlay,
     /// 位图图像：尺寸、来源标识、适配模式与采样模式。
-    Image { width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale },
+    Image { width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale, align_x: f32, align_y: f32 },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
     Custom { key: u64, revision: u64, width: f32, height: f32 },
 }
@@ -270,7 +270,7 @@ impl Content {
             Content::Card => (0.0f32, 0.0f32),
             Content::Scroll { both } => (0.0f32, 0.0f32),
             Content::Overlay => (0.0f32, 0.0f32),
-            Content::Image { width, height, src, fit, sampling } => (width, height),
+            Content::Image { width, height, src, fit, sampling, align_x, align_y } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
     }
@@ -479,25 +479,52 @@ impl Widget {
     fn image(style: Style, width: f32, height: f32, src: str): Widget {
         return Widget::new(
             style,
-            Content::Image { width: width, height: height, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest },
+            Content::Image { width: width, height: height, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest, align_x: 0.5f32, align_y: 0.5f32 },
             Vec::new(),
         )
     }
 
     /// 图像节点（显式指定适配模式，最近邻采样）。
     fn image_fit(style: Style, width: f32, height: f32, src: str, fit: ImageFit): Widget {
+        let mut ax = 0.5f32
+        let mut ay = 0.5f32
+        match fit {
+            ImageFit::Tile => {
+                ax = 0.0f32
+                ay = 0.0f32
+            }
+            _ => {}
+        }
         return Widget::new(
             style,
-            Content::Image { width: width, height: height, src: src, fit: fit, sampling: ImageScale::Nearest },
+            Content::Image { width: width, height: height, src: src, fit: fit, sampling: ImageScale::Nearest, align_x: ax, align_y: ay },
             Vec::new(),
         )
     }
 
     /// 图像节点（显式指定适配模式与采样模式）。
     fn image_scaled(style: Style, width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale): Widget {
+        let mut ax = 0.5f32
+        let mut ay = 0.5f32
+        match fit {
+            ImageFit::Tile => {
+                ax = 0.0f32
+                ay = 0.0f32
+            }
+            _ => {}
+        }
         return Widget::new(
             style,
-            Content::Image { width: width, height: height, src: src, fit: fit, sampling: sampling },
+            Content::Image { width: width, height: height, src: src, fit: fit, sampling: sampling, align_x: ax, align_y: ay },
+            Vec::new(),
+        )
+    }
+
+    /// 图像节点（显式指定适配模式、采样模式与 object-position 对齐，0.0 左/上、0.5 居中、1.0 右/下）。
+    fn image_aligned(style: Style, width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale, align_x: f32, align_y: f32): Widget {
+        return Widget::new(
+            style,
+            Content::Image { width: width, height: height, src: src, fit: fit, sampling: sampling, align_x: align_x, align_y: align_y },
             Vec::new(),
         )
     }
@@ -868,13 +895,13 @@ impl Widget {
     /// 图标占位（`icon`），`src` 为字形名或图像路径。
     fn icon(src: str, size: f32): Widget {
         let style = Style::default().w(size).h(size)
-        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest }, Vec::new())
+        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest, align_x: 0.5f32, align_y: 0.5f32 }, Vec::new())
     }
 
     /// 头像（`avatar`），圆形裁剪。
     fn avatar(src: str, size: f32): Widget {
         let style = Style::default().w(size).h(size).rounded(size / 2.0f32)
-        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest }, Vec::new())
+        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest, align_x: 0.5f32, align_y: 0.5f32 }, Vec::new())
     }
 
     /// 徽标（`badge`），小号文本标签；paint 画胶囊底 + 居中白字。

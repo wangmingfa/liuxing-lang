@@ -471,6 +471,11 @@
 //!   `lanczos_sample`（6×6 邻域加权、权重和归一化、预乘 RGBA 累加后反预乘）。
 //! - `examples/paint_demo/` X 段追加 `image_lanczos=...` 断言。
 //!
+//! 绘制通道细化第二十九批（设计稿 §7.59）：
+//! - `Content::Image` 增加 `align_x`/`align_y`（object-position，0 左/上、0.5 居中、1 右/下），
+//!   新增 `Widget::image_aligned`；Contain/Cover/None/Tile 均按对齐偏移，Tile 默认仍左上角。
+//! - `examples/paint_demo/` X 段追加 `image_align=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
