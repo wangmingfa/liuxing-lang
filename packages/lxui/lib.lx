@@ -373,6 +373,13 @@
 //!   `closed_path` 辅助；`icon_paths` 拆分 `icon_paths_extra1`..`icon_paths_extra4` 避免 codegen 栈溢出。
 //! - `examples/icons/` 更新数量/下标断言并追加 `play` 描边逐像素断言。
 //!
+//! 绘制通道细化第十二批（设计稿 §7.42）：
+//! - `lxui::paint`：`paint_box` 按 `Style.border_style` 分派，`Dashed`/`Dotted` 走新增
+//!   `stroke_box_dashed`——沿圆角矩形边界中线按弧长布段（虚线 4 倍线宽实段 + 2 倍线宽间隔，
+//!   点线直径=线宽圆点、中心间距 2 倍线宽）；新增 `push_pt`/`append_arc_points`/`border_midline`/
+//!   `cum_lengths`/`point_at`/`strip_offset`/`dash_strip` 辅助。
+//! - `examples/paint_demo/` 追加 V 段虚线/点线边框逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

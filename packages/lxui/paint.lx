@@ -9,7 +9,7 @@
 // 本批边界：
 // - 文本用内置 8×8 点阵字体（`font.lx`，ASCII 0x20–0x7E）按字号缩放绘制，非 ASCII 字素
 //   回退为占位圆角块；真实平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 接入；
-// - 虚线/点线边框按实线绘制；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
+// - 虚线/点线边框沿圆角矩形边界中线按弧长布段（虚线 4 倍线宽实段 + 2 倍线宽间隔，点线直径=线宽圆点、中心间距 2 倍线宽）；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
 // - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 的 `src` 命中内置图标名时
 //   按 `icons.lx` 路径表描边，否则画占位框；
 // - 阴影用 4 层扩散圆角矩形近似模糊。
@@ -35,6 +35,7 @@ use @raster::fill_rect
 use @raster::fill_rounded_rect
 use @raster::stroke_line
 use @style::Align
+use @style::BorderStyle
 use @style::Corners
 use @style::Gradient
 use @style::Shadow
@@ -374,8 +375,255 @@ fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
         Option::None => {}
     }
     match &st.border {
-        Option::Some(b) => stroke_box(&mut * bmp, rect, &corners, b.width * scale, b.color),
+        Option::Some(b) => {
+            let bw = b.width * scale
+            match &st.border_style {
+                BorderStyle::Solid => stroke_box(&mut * bmp, rect, &corners, bw, b.color),
+                BorderStyle::Dashed => stroke_box_dashed(&mut * bmp, rect, &corners, bw, b.color, false),
+                BorderStyle::Dotted => stroke_box_dashed(&mut * bmp, rect, &corners, bw, b.color, true),
+            }
+        }
         Option::None => {}
+    }
+}
+
+fn push_pt(pts: &mut Vec<Point>, p: Point) {
+    let n = pts.len()
+    if n > 0 {
+        let last = pts[n - 1]
+        if last.x == p.x && last.y == p.y {
+            return
+        }
+    }
+    pts.push(p)
+}
+
+/// 追加圆弧采样点（角度弧度，跳过起点，保留终点）。
+fn append_arc_points(pts: &mut Vec<Point>, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
+    if r <= 0.0f32 {
+        return
+    }
+    let arc_len = r * (a1 - a0).abs()
+    let mut steps = (arc_len / 1.0f32).ceil() as i32
+    if steps < 2 {
+        steps = 2
+    }
+    let mut k = 1
+    while k <= steps {
+        let a = a0 + (a1 - a0) * (k as f32) / (steps as f32)
+        push_pt(pts, Point::new(cx + r * cos_f(a), cy + r * sin_f(a)))
+        k = k + 1
+    }
+}
+
+/// 圆角矩形边界中线（内缩 `half`）的顺时针采样折线。
+fn border_midline(rect: &Rect, corners: &Corners, half: f32): Vec<Point> {
+    let mut pts: Vec<Point> = Vec::new()
+    let mid = rect.inset(half, half)
+    if mid.width <= 0.0f32 || mid.height <= 0.0f32 {
+        return pts
+    }
+    let cs = shrink_corners(corners, half)
+    let l = mid.x
+    let t = mid.y
+    let r = mid.right()
+    let b = mid.bottom()
+    let max_r = (if mid.width < mid.height { mid.width } else { mid.height }) / 2.0f32
+    let tl = cs.top_left.max(0.0f32).min(max_r)
+    let tr = cs.top_right.max(0.0f32).min(max_r)
+    let br = cs.bottom_right.max(0.0f32).min(max_r)
+    let bl = cs.bottom_left.max(0.0f32).min(max_r)
+    push_pt(&mut pts, Point::new(l + tl, t))
+    push_pt(&mut pts, Point::new(r - tr, t))
+    append_arc_points(&mut pts, r - tr, t + tr, tr, -PI_F / 2.0f32, 0.0f32)
+    push_pt(&mut pts, Point::new(r, b - br))
+    append_arc_points(&mut pts, r - br, b - br, br, 0.0f32, PI_F / 2.0f32)
+    push_pt(&mut pts, Point::new(l + bl, b))
+    append_arc_points(&mut pts, l + bl, b - bl, bl, PI_F / 2.0f32, PI_F)
+    push_pt(&mut pts, Point::new(l, t + tl))
+    append_arc_points(&mut pts, l + tl, t + tl, tl, PI_F, PI_F + PI_F / 2.0f32)
+    return pts
+}
+
+/// 折线累计弧长（含回到首点的闭合段）。
+fn cum_lengths(pts: &Vec<Point>): Vec<f32> {
+    let mut cum: Vec<f32> = Vec::new()
+    let mut total = 0.0f32
+    cum.push(0.0f32)
+    let n = pts.len()
+    let mut i: usize = 0
+    while i < n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        total = total + (dx * dx + dy * dy).sqrt()
+        cum.push(total)
+        i = i + 1
+    }
+    return cum
+}
+
+/// 弧长 `s` 处的折线点。
+fn point_at(pts: &Vec<Point>, cum: &Vec<f32>, s: f32): Point {
+    let n = pts.len()
+    if n == 0 {
+        return Point::new(0.0f32, 0.0f32)
+    }
+    let mut i: usize = 0
+    while i < n {
+        if s <= cum[i + 1] || i + 1 == n {
+            let seg = cum[i + 1] - cum[i]
+            let t = if seg > 0.0f32 { clamp01((s - cum[i]) / seg) } else { 0.0f32 }
+            let a = pts[i]
+            let b = pts[(i + 1) % n]
+            return Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        }
+        i = i + 1
+    }
+    return pts[0]
+}
+
+/// 折线顶点处沿法线偏移 `half`（斜接，拐角处按 1/dot 放大）。
+fn strip_offset(sp: &Vec<Point>, k: usize, half: f32, sign: f32): Point {
+    let m = sp.len()
+    let mut n1x = 0.0f32
+    let mut n1y = 0.0f32
+    let mut has1 = false
+    if k > 0 {
+        let a = sp[k - 1]
+        let b = sp[k]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = (dx * dx + dy * dy).sqrt()
+        if len > 0.0f32 {
+            n1x = -dy / len
+            n1y = dx / len
+            has1 = true
+        }
+    }
+    let mut n2x = n1x
+    let mut n2y = n1y
+    let mut has2 = false
+    if k + 1 < m {
+        let a = sp[k]
+        let b = sp[k + 1]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = (dx * dx + dy * dy).sqrt()
+        if len > 0.0f32 {
+            n2x = -dy / len
+            n2y = dx / len
+            has2 = true
+        }
+    }
+    if !has1 && !has2 {
+        return sp[k]
+    }
+    if !has1 {
+        n1x = n2x
+        n1y = n2y
+    }
+    if !has2 {
+        n2x = n1x
+        n2y = n1y
+    }
+    let mut nx = n1x + n2x
+    let mut ny = n1y + n2y
+    let nlen = (nx * nx + ny * ny).sqrt()
+    if nlen <= 0.0f32 {
+        nx = n1x
+        ny = n1y
+    } else {
+        nx = nx / nlen
+        ny = ny / nlen
+    }
+    let mut dot = nx * n1x + ny * n1y
+    if dot < 0.25f32 {
+        dot = 0.25f32
+    }
+    let d = half / dot * sign
+    return Point::new(sp[k].x + nx * d, sp[k].y + ny * d)
+}
+
+/// 一段虚线：沿折线 [s0, s1] 生成带宽 `2*half` 的实段多边形并填充。
+fn dash_strip(bmp: &mut Bitmap, pts: &Vec<Point>, cum: &Vec<f32>, s0: f32, s1: f32, half: f32, color: Color) {
+    if s1 <= s0 {
+        return
+    }
+    let mut sp: Vec<Point> = Vec::new()
+    push_pt(&mut sp, point_at(pts, cum, s0))
+    let n = pts.len()
+    let mut i: usize = 0
+    while i < n {
+        let c = cum[i + 1]
+        if c > s0 && c < s1 {
+            push_pt(&mut sp, pts[(i + 1) % n])
+        }
+        i = i + 1
+    }
+    push_pt(&mut sp, point_at(pts, cum, s1))
+    let m = sp.len()
+    if m < 2 {
+        return
+    }
+    let mut path = Path::new()
+    defer path.close()
+    let mut k: usize = 0
+    while k < m {
+        let p = strip_offset(&sp, k, half, 1.0f32)
+        if k == 0 {
+            path.move_to(p.x, p.y)
+        } else {
+            path.line_to(p.x, p.y)
+        }
+        k = k + 1
+    }
+    let mut j: usize = m
+    while j > 0 {
+        j = j - 1
+        let p = strip_offset(&sp, j, half, -1.0f32)
+        path.line_to(p.x, p.y)
+    }
+    fill_path(&mut * bmp, &path, color)
+}
+
+/// 虚线/点线边框：沿边界中线按弧长布段（`dotted` 为真画圆点，否则画实段）。
+fn stroke_box_dashed(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f32, color: Color, dotted: bool) {
+    if width <= 0.0f32 || rect.is_empty() {
+        return
+    }
+    let half = width / 2.0f32
+    let pts = border_midline(rect, corners, half)
+    let n = pts.len()
+    if n < 2 {
+        return
+    }
+    let cum = cum_lengths(&pts)
+    let total = cum[n]
+    if total <= 0.0f32 {
+        return
+    }
+    if dotted {
+        let period = width * 2.0f32
+        let mut s = period * 0.5f32
+        while s < total {
+            let p = point_at(&pts, &cum, s)
+            fill_circle(&mut * bmp, &p, half, color)
+            s = s + period
+        }
+        return
+    }
+    let period = width * 6.0f32
+    let dash = width * 4.0f32
+    let mut s0 = 0.0f32
+    while s0 < total {
+        let mut s1 = s0 + dash
+        if s1 > total {
+            s1 = total
+        }
+        dash_strip(&mut * bmp, &pts, &cum, s0, s1, half, color)
+        s0 = s0 + period
     }
 }
 

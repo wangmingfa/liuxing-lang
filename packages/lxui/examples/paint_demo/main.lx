@@ -9,7 +9,8 @@
 // List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制、
 // Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制、
 // Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 真实绘制、
-// Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
+// Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移、
+// 虚线/点线边框真实绘制。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
@@ -580,4 +581,31 @@ fn main() {
     println(`accordion=${px(&ac_bmp, 40, 10)}|${px(&ac_bmp, 40, 26)}|${px(&ac_bmp, 40, 18)}`)
     println(`form=${px(&fm_bmp, 40, 10)}|${px(&fm_bmp, 40, 20)}`)
 
+    // V. 虚线/点线边框（BorderStyle::Dashed/Dotted 真实绘制）
+    let v_dash = Widget::container(Style::default().w(60.0f32).h(30.0f32).border(1.0f32, Color::black()).border_dashed(), Vec::new())
+    let vd_root = Widget::container(Style::default().p(10.0f32).bg(white), one(v_dash))
+    let vd_bmp = render_widget(&vd_root, 80.0f32, 50.0f32, white, &theme, 1.0f32)
+    let v_dot = Widget::container(Style::default().w(60.0f32).h(30.0f32).border(1.0f32, Color::black()).border_dotted(), Vec::new())
+    let vt_root = Widget::container(Style::default().p(10.0f32).bg(white), one(v_dot))
+    let vt_bmp = render_widget(&vt_root, 80.0f32, 50.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&vd_bmp, 11, 10), "0,0,0,255")
+    assert_eq(px(&vd_bmp, 14, 10), "128,128,128,255")
+    assert_eq(px(&vd_bmp, 15, 10), "255,255,255,255")
+    assert_eq(px(&vd_bmp, 17, 10), "0,0,0,255")
+    assert_eq(px(&vd_bmp, 69, 12), "0,0,0,255")
+    assert_eq(px(&vd_bmp, 69, 16), "255,255,255,255")
+    assert_eq(px(&vt_bmp, 11, 10), "0,0,0,255")
+    assert_eq(px(&vt_bmp, 12, 10), "255,255,255,255")
+    assert_eq(px(&vt_bmp, 13, 10), "0,0,0,255")
+    assert_eq(px(&vt_bmp, 69, 10), "0,0,0,255")
+    assert_eq(px(&vt_bmp, 69, 11), "255,255,255,255")
+    assert_eq(px(&vt_bmp, 69, 12), "0,0,0,255")
+    let v_r = Widget::container(Style::default().w(40.0f32).h(40.0f32).rounded(8.0f32).border(1.0f32, Color::black()).border_dashed(), Vec::new())
+    let vr_root = Widget::container(Style::default().p(10.0f32).bg(white), one(v_r))
+    let vr_bmp = render_widget(&vr_root, 70.0f32, 70.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&vr_bmp, 18, 10), "0,0,0,255")
+    assert_eq(px(&vr_bmp, 22, 10), "255,255,255,255")
+    assert_eq(px(&vr_bmp, 10, 10), "255,255,255,255")
+    assert_eq(px(&vr_bmp, 48, 14), "24,24,24,255")
+    println(`border_styles=${px(&vd_bmp, 11, 10)}|${px(&vd_bmp, 15, 10)}|${px(&vt_bmp, 11, 10)}|${px(&vt_bmp, 12, 10)}|${px(&vr_bmp, 48, 14)}`)
 }

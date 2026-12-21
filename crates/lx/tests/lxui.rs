@@ -1285,6 +1285,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "collapsible=228,228,231,255|255,255,255,255",
             "accordion=228,228,231,255|242,242,243,255|255,255,255,255",
             "form=228,228,231,255|255,255,255,255",
+            "border_styles=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|24,24,24,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
