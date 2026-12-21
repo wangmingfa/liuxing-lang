@@ -1450,22 +1450,20 @@ fn split_ffi_vec_copy_helpers_stay_out_of_public_header() {
     run_ok(&mut e, "emit-c 检查 ffi vec chunk");
     let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
     assert!(
-        hdr.contains("typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;")
-            && hdr.contains("extern lx_ffi_vec_view s13_get_ints(void);")
-            && hdr.contains("extern lx_ffi_vec_view s13_get_floats(void);"),
-        "公共头应保留视图 typedef 与 extern 声明"
-    );
-    assert!(
-        !hdr.contains("lx_ffi_vec_copy_")
+        !hdr.contains("lx_ffi_vec_")
+            && !hdr.contains("s13_get_")
             && !hdr.contains("lx_vec_i32")
             && !hdr.contains("lx_vec_f64"),
-        "公共头不应含 FFI Vec 拷贝 helper 及被其引用的 Vec 类型/运行时"
+        "公共头不应含 FFI extern 声明、视图 typedef、拷贝 helper 或 Vec 类型"
     );
     let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
     assert!(
-        ua.contains("static lx_vec_f64 lx_ffi_vec_copy_f64(")
+        ua.contains("extern lx_ffi_vec_view s13_get_floats(void);")
+            && !ua.contains("s13_get_ints")
+            && ua.contains("typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;")
+            && ua.contains("static lx_vec_f64 lx_ffi_vec_copy_f64(")
             && ua.contains("typedef struct lx_vec_f64 {"),
-        "A 单元应注入其引用的 f64 拷贝 helper 与 Vec 类型"
+        "A 单元应只注入其当前引用的 extern 声明、视图 typedef、f64 拷贝 helper 与 Vec 类型"
     );
     assert!(
         !ua.contains("lx_ffi_vec_copy_i32("),
@@ -1473,8 +1471,127 @@ fn split_ffi_vec_copy_helpers_stay_out_of_public_header() {
     );
     let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
     assert!(
-        !ub.contains("lx_ffi_vec_") && !ub.contains("lx_vec_f64"),
-        "未引用 FFI Vec 返回的 B 单元不应注入 helper 或 Vec 类型"
+        !ub.contains("lx_ffi_vec_") && !ub.contains("s13_get_") && !ub.contains("lx_vec_f64"),
+        "未引用 FFI Vec 返回的 B 单元不应注入 extern 声明、helper 或 Vec 类型"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_ffi_signature_change_stays_out_of_public_header() {
+    // 第十四批：FFI extern C 声明按符号拆 chunk 注入真正调用它的单元；改 FFI
+    // 签名（含返回类型从 Vec<T> 变为标量、符号改名）不应改动公共头。
+    let dir = temp_root("split-ffiext");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(p.join("ffi")).expect("建工程目录失败");
+    std::fs::write(
+        p.join("lx.toml"),
+        "[package]\nname = \"split_ffiext\"\n\n[[bin]]\nname = \"app\"\npath = \"main.lx\"\n\n[[ffi]]\nsource = \"ffi/adapter.c\"\n",
+    )
+    .expect("写 lx.toml 失败");
+    std::fs::write(
+        p.join("ffi/adapter.c"),
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef struct { const void *data; int64_t len; } LxVecView;\nstatic int32_t s14_ints[2] = {1, 2};\nLxVecView s14_get_ints(void) { return (LxVecView){ s14_ints, 2 }; }\nint32_t s14_count(void) { return 7; }\n",
+    )
+    .expect("写 adapter.c 失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "#[ffi(symbol = \"s14_get_ints\")]\nextern fn get_ints(): Vec<i32>;\n\npub fn fa(): i32 {\n    let v = get_ints()\n    if v.len() == 2 { 2 } else { 0 }\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let cdir1 = dir.join("split-c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "FFI extern 工程初始 emit-c");
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+    assert!(
+        !hdr1.contains("s14_get_ints") && !hdr1.contains("lx_ffi_vec_"),
+        "公共头不应含 FFI extern 声明与视图 typedef"
+    );
+    let ua1 = std::fs::read_to_string(cdir1.join("u_a.c")).expect("读初始 u_a.c 失败");
+    assert!(
+        ua1.contains("extern lx_ffi_vec_view s14_get_ints(void);")
+            && ua1.contains("static lx_vec_i32 lx_ffi_vec_copy_i32("),
+        "A 单元应注入 extern 声明与 Vec<i32> 拷贝 helper"
+    );
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "FFI extern 工程首次 split build");
+    assert!(stats(&out1.stderr).1 >= 2);
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 改 A：extern 符号改名且返回类型从 Vec<i32> 变成 i32；fa 签名不变。
+    std::fs::write(
+        &a,
+        "#[ffi(symbol = \"s14_count\")]\nextern fn count(): i32;\n\npub fn fa(): i32 {\n    count()\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "改 FFI 签名后 split build");
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "改 A 的 FFI 声明应仅重编 A + 链接，公共头不变"
+    );
+    assert_eq!(run_exe(&exe), "7\n12\n");
+
+    let cdir2 = dir.join("split-c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "FFI extern 工程修改后 emit-c");
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "改 FFI 声明前后公共头应逐字节一致");
+    assert!(
+        !hdr2.contains("s14_count") && !hdr2.contains("s14_get_ints"),
+        "公共头不应含修改后的 FFI extern 声明"
+    );
+    let ua2 = std::fs::read_to_string(cdir2.join("u_a.c")).expect("读修改后 u_a.c 失败");
+    assert!(
+        ua2.contains("extern int32_t s14_count(void);")
+            && !ua2.contains("s14_get_ints")
+            && !ua2.contains("lx_ffi_vec_"),
+        "A 单元应只注入修改后的标量 extern 声明，不再带旧声明或 FFI Vec 辅助"
+    );
+    let ub2 = std::fs::read_to_string(cdir2.join("u_b.c")).expect("读修改后 u_b.c 失败");
+    assert!(
+        !ub2.contains("s14_") && !ub2.contains("lx_ffi_vec_"),
+        "B 单元不应注入 FFI extern 声明"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

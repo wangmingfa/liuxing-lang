@@ -1009,6 +1009,8 @@ pub struct Codegen {
     /// 按引用注入，不再整批留在公共头。
     split_ffi_vec_view_chunks: Vec<(Vec<String>, String)>,
     split_ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
+    /// 第十四批：切分模式下 FFI extern C 声明按符号拆 chunk，按引用注入。
+    split_ffi_extern_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1754,6 +1756,7 @@ fn generate_inner(
         split_json_pat_chunks: Vec::new(),
         split_ffi_vec_view_chunks: Vec::new(),
         split_ffi_vec_copy_chunks: Vec::new(),
+        split_ffi_extern_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1812,6 +1815,7 @@ fn generate_inner(
         json_pat_chunks: std::mem::take(&mut g.split_json_pat_chunks),
         ffi_vec_view_chunks: std::mem::take(&mut g.split_ffi_vec_view_chunks),
         ffi_vec_copy_chunks: std::mem::take(&mut g.split_ffi_vec_copy_chunks),
+        ffi_extern_chunks: std::mem::take(&mut g.split_ffi_extern_chunks),
     }
 }
 
@@ -1967,6 +1971,7 @@ pub fn generate_split(
         json_pat_chunks,
         ffi_vec_view_chunks,
         ffi_vec_copy_chunks,
+        ffi_extern_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -2008,7 +2013,8 @@ pub fn generate_split(
         .replace("/*__LX_MAP_RUNTIME__*/", "")
         .replace("/*__LX_JSON_PAT_HELPERS__*/", "")
         .replace("/*__LX_FFI_VEC_VIEW__*/", "")
-        .replace("/*__LX_FFI_VEC_COPIES__*/", "");
+        .replace("/*__LX_FFI_VEC_COPIES__*/", "")
+        .replace("/*__LX_FFI_EXTERNS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2039,6 +2045,7 @@ pub fn generate_split(
             &json_pat_chunks[..],
             &ffi_vec_view_chunks[..],
             &ffi_vec_copy_chunks[..],
+            &ffi_extern_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2064,7 +2071,8 @@ pub fn generate_split(
         .replace("/*__LX_MAP_RUNTIME__*/", &header_groups[16])
         .replace("/*__LX_JSON_PAT_HELPERS__*/", &header_groups[17])
         .replace("/*__LX_FFI_VEC_VIEW__*/", &header_groups[18])
-        .replace("/*__LX_FFI_VEC_COPIES__*/", &header_groups[19]);
+        .replace("/*__LX_FFI_VEC_COPIES__*/", &header_groups[19])
+        .replace("/*__LX_FFI_EXTERNS__*/", &header_groups[20]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2125,6 +2133,7 @@ pub fn generate_split(
                     &json_pat_chunks[..],
                     &ffi_vec_view_chunks[..],
                     &ffi_vec_copy_chunks[..],
+                    &ffi_extern_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2148,6 +2157,7 @@ pub fn generate_split(
             let json_pat_decls = &unit_groups[17];
             let ffi_vec_view_decls = &unit_groups[18];
             let ffi_vec_copy_decls = &unit_groups[19];
+            let ffi_extern_decls = &unit_groups[20];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2179,6 +2189,10 @@ pub fn generate_split(
             }
             if !iter_typedef_decls.is_empty() {
                 src.push_str(iter_typedef_decls);
+                src.push('\n');
+            }
+            if !ffi_extern_decls.is_empty() {
+                src.push_str(ffi_extern_decls);
                 src.push('\n');
             }
             if !decls.is_empty() {
@@ -2315,6 +2329,8 @@ pub struct SplitOut {
     /// 第十三批：FFI Vec 返回视图 typedef 与拷贝 helper chunk。
     pub ffi_vec_view_chunks: Vec<(Vec<String>, String)>,
     pub ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
+    /// 第十四批：FFI extern C 声明 chunk（标识符为 C 符号名）。
+    pub ffi_extern_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16599,11 +16615,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
             }
         }
+        if self.split {
+            // 占位符无条件发射：公共头的行结构不随“本次是否用到 FFI Vec 返回”变化。
+            self.out.push_str("/*__LX_FFI_VEC_VIEW__*/\n");
+            self.out.push_str("/*__LX_FFI_VEC_COPIES__*/\n");
+        }
         if !self.ffi_vec_returns.is_empty() {
             let view = "typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;\n";
             if self.split {
-                self.out.push_str("/*__LX_FFI_VEC_VIEW__*/\n");
-                self.out.push_str("/*__LX_FFI_VEC_COPIES__*/\n");
                 self.split_ffi_vec_view_chunks
                     .push((vec!["lx_ffi_vec_view".to_string()], view.to_string()));
             } else {
@@ -16686,9 +16705,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.out.push('\n');
             }
         }
-        for decl in self.extern_decls.values() {
-            self.out.push_str(decl);
-            self.out.push('\n');
+        if self.split {
+            self.out.push_str("/*__LX_FFI_EXTERNS__*/\n");
+        }
+        for (symbol, decl) in self.extern_decls.clone() {
+            if self.split {
+                self.split_ffi_extern_chunks
+                    .push((vec![symbol], format!("{decl}\n")));
+            } else {
+                self.out.push_str(&decl);
+                self.out.push('\n');
+            }
         }
         let mut method_keys: Vec<(String, String)> = self.methods.keys().cloned().collect();
         method_keys.sort();
