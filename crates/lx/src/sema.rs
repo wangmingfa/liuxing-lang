@@ -213,6 +213,11 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_unix_dgram_recv_from"
             | "net_async_unix_recv_cred"
             | "net_async_unix_dgram_recv_cred"
+            | "net_async_unix_send_with_fd"
+            | "net_async_unix_recv_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd"
+            | "net_async_unix_dgram_recv_with_fd"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -11804,6 +11809,101 @@ impl Checker {
                         }))),
                     };
                 }
+                "net_async_unix_send_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_unix_recv_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_unix_dgram_send_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_unix_dgram_send_to_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                            Ty::Str,
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_unix_dgram_recv_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
                 // L2 异步 UDP 内建（core::net::AsyncUdpSocket 包装）
                 "net_async_udp_bind" | "net_async_udp_connect" => {
                     return Ty::Fn {
@@ -12040,6 +12140,59 @@ impl Checker {
                         }),
                     };
                 }
+                // 文件句柄底层内建（core::file::File 包装）
+                "file_open_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "file_read_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "file_write_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "file_close_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
                 // 同步 Unix domain socket 底层原语（core::net::UnixStream/Listener 包装）
                 "net_unix_connect_fd" | "net_unix_listen_fd" => {
                     return Ty::Fn {
@@ -12179,6 +12332,102 @@ impl Checker {
                                     },
                                     Ty::Int(IntTy::I32),
                                     Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                // Unix socket SCM_RIGHTS 传递文件描述符内建（core::net 同步方法）
+                "net_unix_send_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_unix_recv_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "net_unix_dgram_send_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_unix_dgram_send_to_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Int(IntTy::I64),
+                            Ty::Str,
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_unix_dgram_recv_with_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
                                     Ty::Int(IntTy::I64),
                                 ]),
                                 Ty::Str,

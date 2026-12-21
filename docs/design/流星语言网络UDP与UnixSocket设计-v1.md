@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）、阶段 4（TLS over Unix socket）、阶段 5（HTTP over Unix socket）、阶段 6（HTTP/2 over Unix socket）、阶段 7（Linux 抽象命名空间 `@name`）与阶段 8（Unix socket 凭据 `peer_credentials` / 同步与异步 `SCM_CREDENTIALS`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）、阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）、阶段 4（TLS over Unix socket）、阶段 5（HTTP over Unix socket）、阶段 6（HTTP/2 over Unix socket）、阶段 7（Linux 抽象命名空间 `@name`）、阶段 8（Unix socket 凭据 `peer_credentials` / 同步与异步 `SCM_CREDENTIALS`）与阶段 9 同步/异步 `SCM_RIGHTS`（`core::file::File` 句柄传递）已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -31,14 +31,15 @@ socket 选项小项。仍缺：
 - 阶段 5：HTTP over Unix socket（同步/异步 HTTP/1.1 客户端显式指定 Unix socket 路径，支持普通 HTTP 与 HTTPS over Unix、连接池与重定向）；
 - 阶段 6：HTTP/2 over Unix socket（`core::http2` 多路复用客户端显式指定 Unix socket 路径，h2c prior knowledge 与 TLS ALPN h2、连接池按 socket 路径隔离、重定向沿用同一 socket）；
 - 阶段 7：Unix socket 抽象命名空间（Linux `@name`，解析层同时接受首字节 `\0`；同步/异步 Unix stream/listener/datagram 与 TLS/HTTP/HTTP2 over Unix 全部复用同一路径解析；非 Linux POSIX 明确返回不支持错误）；
-- 阶段 8：Unix socket 凭据（`PeerCredentials { pid, uid, gid }`；Linux `SO_PEERCRED` + `SO_PASSCRED`/`SCM_CREDENTIALS` 同步与异步消息凭据，macOS 等 BSD `getpeereid` 返回 uid/gid 且 pid=0；同步/异步 socket 的 `peer_credentials` 与 `set_passcred`/`recv_with_credentials`/`recv_from_with_credentials`；`SCM_RIGHTS` 留待后续）；
+- 阶段 8：Unix socket 凭据（`PeerCredentials { pid, uid, gid }`；Linux `SO_PEERCRED` + `SO_PASSCRED`/`SCM_CREDENTIALS` 同步与异步消息凭据，macOS 等 BSD `getpeereid` 返回 uid/gid 且 pid=0；同步/异步 socket 的 `peer_credentials` 与 `set_passcred`/`recv_with_credentials`/`recv_from_with_credentials`）；
+- 阶段 9：Unix socket 同步/异步 `SCM_RIGHTS` 文件描述符传递（最小 `core::file::File`，同步 `UnixStream`/`UnixDatagram` 与异步 `AsyncUnixStream`/`AsyncUnixDatagram` 的 `send_with_fd`/`send_to_with_fd`/`recv_with_fd`/`recv_from_with_fd`）；
 - 对应运行时内建、codegen 返回类型、教程、回归测试与示例。
 
 **明确不做（留待后续）：**
 
 - UDP 组播（`IP_ADD_MEMBERSHIP` / IPv6 multicast）与广播开关（`SO_BROADCAST`）已由后续《流星语言 UDP 组播与广播设计 v1》落地；`SO_REUSEADDR`/`SO_REUSEPORT` 可配仍留后续；
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
-- 传递 fd（`SCM_RIGHTS`，需先有公开的 `OwnedFd`/文件句柄抽象，避免裸 fd 公共 API）；`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地，同步/异步消息凭据见 §4.10；
+- `SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地，同步/异步消息凭据见 §4.10，同步/异步 `SCM_RIGHTS` 见 §4.11；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；
 - 新增 `SocketAddr` 通用地址类型（见 §3.2，首版返回元组）。
 
@@ -515,8 +516,7 @@ impl AsyncUnixDatagram {
   `Err("UnixSocket: 凭据控制消息被截断")`；Linux `recv_with_credentials` 的 `max` 上限 64 MiB
   （`UnixSocket: max 超过 64 MiB 上限`）。
 - 范围：本阶段落地同步与异步 SCM_CREDENTIALS 消息凭据，以及同步/异步 `peer_credentials`；
-  仅 `SCM_RIGHTS` fd 传递留待后续（需要先定公开的 `OwnedFd`/文件句柄抽象，遵守系统接口分层 v2
-  “不提供裸 fd 公共 API”约束）。
+  `SCM_RIGHTS` fd 传递见 §4.11（基于 `core::file::File`，遵守系统接口分层 v2 “不提供裸 fd 公共 API”约束）。
 
 验证：`tests/core/net_unix_credentials.lx`（离线校验同步/异步逐行断言）、`crates/lx/tests/net_udp_unix.rs`
 的 `unix_credentials_linux_roundtrip`（Linux 同步 stream/datagram 真实回环）、
@@ -524,6 +524,59 @@ impl AsyncUnixDatagram {
 `unix_credentials_non_linux_unsupported`（macOS 等 getpeereid 与不支持错误）、
 `unix_credentials_example_runs`/`unix_async_credentials_example_runs` 与
 `examples/std/unix_credentials.lx`/`examples/async/async_unix_credentials.lx`。
+
+### 4.11 Unix socket 传递文件描述符（阶段 9，同步与异步）
+
+公开 API（`core::net`，使用 `core::file::File` 句柄，不暴露裸 fd）：
+
+```text
+impl UnixStream {
+    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str>
+    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str>
+}
+impl UnixDatagram {
+    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str>
+    fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str>
+    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str>
+    fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str>
+}
+impl AsyncUnixStream {
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str>
+    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str>
+}
+impl AsyncUnixDatagram {
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str>
+    async fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str>
+    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str>
+    async fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str>
+}
+```
+
+语义边界：
+
+- 发送端保留 `File` 所有权（内核复制描述符给接收端）；接收端得到新 `File`，独立 `close()`。
+- 附带数据不能为空：`Err("UnixSocket: 发送文件描述符时数据不能为空")`；已关闭 `File` 返回
+  `Err("UnixSocket: 文件描述符已关闭")`。stream 首次 `sendmsg` 携带 `SCM_RIGHTS` 控制消息，剩余数据
+  循环 `send` 补齐；datagram 单次 `sendmsg` 发送完整数据报（`send_to_with_fd` 复用
+  `lx_net_unix_path`，支持 Linux 抽象命名空间）。
+- 接收端 `recvmsg` 解析 `SOL_SOCKET`/`SCM_RIGHTS`：未收到 fd 返回 `Err("UnixSocket: 未收到文件描述符")`，
+  控制消息截断返回 `Err("UnixSocket: 文件描述符控制消息被截断")`，一次收到多个 fd 返回
+  `Err("UnixSocket: 一次只能接收一个文件描述符")` 并关闭多余 fd；datagram 超过 `max` 先关闭随包 fd
+  再返回 `Err("UnixDatagram: 数据报超过 max 字节")`。
+- 状态/TLS 守卫：`UnixStream: 已关闭`、`UnixDatagram: 已关闭`、`UnixDatagram: 未 connect`，
+  `UnixStream: TLS 流不支持 send_with_fd` / `UnixStream: TLS 流不支持 recv_with_fd`；异步对应
+  `AsyncUnixStream: 已关闭`、`AsyncUnixDatagram: 已关闭`、`AsyncUnixDatagram: 未 connect` 与
+  `AsyncUnixStream: TLS 流不支持 send_with_fd` / `AsyncUnixStream: TLS 流不支持 recv_with_fd`。
+- 异步运行时复用 fd waiter poller：stream 首包 `sendmsg` 携带 cmsg 并记录 `off/fd_sent`，写等待后
+  继续 `send` 补齐；datagram 单次 `sendmsg`；接收在 fd 可读后调用非阻塞 `recvmsg(MSG_DONTWAIT)`。
+  取消只注销 waiter，未发起写系统调用前不消费数据/fd；流式部分写后取消不能回滚（同普通异步 send）。
+- Windows：首版统一返回 `Err("UnixSocket: 当前平台不支持")`。
+- 范围：本阶段落地同步与异步版本（stream + datagram）。
+
+验证：`tests/core/file_fd.lx`（`File` 最小集离线回归）与 `crates/lx/tests/net_udp_unix.rs`
+的 `unix_scm_rights_sync_roundtrip_and_errors` / `unix_scm_rights_async_roundtrip_and_errors`
+（POSIX 真实 datagram/stream 回环与错误路径）、`examples/std/unix_scm_rights.lx` /
+`examples/async/async_unix_scm_rights.lx`。
 
 ## 5. 运行时与 codegen 实现方案
 
@@ -570,8 +623,18 @@ impl AsyncUnixDatagram {
 | `net_unix_set_passcred_fd(fd, on)` | `Result<(), str>` | Linux 设置/清除 `SO_PASSCRED`；非 Linux 明确不支持 |
 | `net_unix_recv_cred_fd(fd, max)` | `Result<(Vec<u8>, i32, i64, i64), str>` | stream 接收数据并解析 `SCM_CREDENTIALS` |
 | `net_unix_dgram_recv_cred_fd(fd, max, with_from)` | `Result<(Vec<u8>, str, i32, i64, i64), str>` | datagram 接收数据报、来源路径与 `SCM_CREDENTIALS` |
+| `net_unix_send_with_fd(fd, data, pass_fd)` | `Result<(), str>` | stream `sendmsg` 附带 `SCM_RIGHTS`（空数据/已关闭 fd 拒绝） |
+| `net_unix_recv_with_fd(fd, max)` | `Result<(Vec<u8>, i64), str>` | stream `recvmsg` 收数据与新 fd |
+| `net_unix_dgram_send_with_fd(fd, data, pass_fd)` | `Result<(), str>` | datagram 已 connect `sendmsg` 附带 `SCM_RIGHTS` |
+| `net_unix_dgram_send_to_with_fd(fd, data, pass_fd, path)` | `Result<(), str>` | datagram 向目标路径 `sendmsg` 附带 `SCM_RIGHTS` |
+| `net_unix_dgram_recv_with_fd(fd, max, with_from)` | `Result<(Vec<u8>, str, i64), str>` | datagram `recvmsg` 收数据报、来源路径与新 fd |
 | `net_async_unix_recv_cred(fd, max)` | `Future<Result<(Vec<u8>, i32, i64, i64), str>>` | 异步读等待 + 非阻塞 `recvmsg`，解析 stream `SCM_CREDENTIALS`（取消不消费数据） |
 | `net_async_unix_dgram_recv_cred(fd, max, with_from)` | `Future<Result<(Vec<u8>, str, i32, i64, i64), str>>` | 异步读等待 + 非阻塞 `recvmsg`，解析 datagram 来源路径与 `SCM_CREDENTIALS` |
+| `net_async_unix_send_with_fd(fd, data, pass_fd)` | `Future<Result<(), str>>` | 异步写等待 + `sendmsg` 附带 `SCM_RIGHTS`（stream 首包含 cmsg，剩余 `send` 补齐） |
+| `net_async_unix_recv_with_fd(fd, max)` | `Future<Result<(Vec<u8>, i64), str>>` | 异步读等待 + 非阻塞 `recvmsg` 收数据与新 fd |
+| `net_async_unix_dgram_send_with_fd(fd, data, pass_fd)` | `Future<Result<(), str>>` | 异步写等待 + datagram `sendmsg` 附带 `SCM_RIGHTS` |
+| `net_async_unix_dgram_send_to_with_fd(fd, data, pass_fd, path)` | `Future<Result<(), str>>` | 异步写等待 + datagram 向目标路径 `sendmsg` 附带 `SCM_RIGHTS` |
+| `net_async_unix_dgram_recv_with_fd(fd, max, with_from)` | `Future<Result<(Vec<u8>, str, i64), str>>` | 异步读等待 + 非阻塞 `recvmsg` 收数据报、来源路径与新 fd |
 
 收发与流式读写复用现有 `net_send_fd`/`net_recv_fd`/`net_shutdown_fd`/`net_close_fd`/
 `net_set_timeout_fd`/`net_local_port_fd`；异步 `send`/`recv`/`quiesce` 复用现有
@@ -594,6 +657,14 @@ impl AsyncUnixDatagram {
     BSD 走 `getpeereid`，非 Linux SCM 消息凭据明确不支持（§4.10）；异步凭据复用同一套
     `lx_anet_unix_recv_cred_env/poll/cancel` 与 `lx_anet_unix_dgram_recv_cred_env/poll/cancel`，
     `poll` 在 fd 可读后调用非阻塞 `recvmsg`；
+  - `SCM_RIGHTS` 运行时：`lx_net_unix_take_fd` 统一解析并校验 cmsg 中的 fd（截断/多 fd/缺失），
+    `lx_net_unix_send_with_fd`/`lx_net_unix_recv_with_fd` 处理 stream，`lx_net_unix_dgram_send_with_fd`/
+    `lx_net_unix_dgram_recv_with_fd` 处理 datagram（复用 `lx_net_unix_path` 与来源路径格式化）。
+    异步 `SCM_RIGHTS` 复用同一 `lx_net_unix_take_fd`，新增 `lx_anet_unix_{send,recv,dgram_send,dgram_recv}_fd_env/poll/cancel`
+    与固定布局结果结构 `lx_anet_res_vec_fd`/`lx_anet_res_tup2_fd`；`poll` 内 cmsg 控制缓冲区声明在
+    循环外（避免 `msg_control` 指向已结束作用域的栈变量）。codegen 侧新增
+    `gen_net_unix_fd_async_builtin` 与 `async_unix_fd_ret_ty`，把新分支从
+    `gen_net_unix_dgram_async_builtin`/`peek_ty` 拆出，避免扩大递归栈帧（守住 1MB worker 栈）。
   - Windows：UDP 走 Winsock 同名 API（`sendto`/`recvfrom`、`WSASocket` 兼容），超时用
     `select` 预等待 + `WSAETIMEDOUT`/`WSAEWOULDBLOCK` 映射；Unix 系列统一走平台 stub
     返回 `"UnixSocket: 当前平台不支持"`（§3.4）。
@@ -801,22 +872,27 @@ async fn main(): Result<(), str> {
   `unix_credentials_offline_paths`/`unix_credentials_linux_roundtrip`/`unix_async_credentials_linux_roundtrip`/
   `unix_credentials_non_linux_unsupported`/`unix_credentials_example_runs`/`unix_async_credentials_example_runs`
   与 `examples/std/unix_credentials.lx`/`examples/async/async_unix_credentials.lx`。
+- **阶段 9 同步/异步 SCM_RIGHTS**：`tests/core/file_fd.lx`、`crates/lx/tests/net_udp_unix.rs` 的
+  `unix_scm_rights_sync_roundtrip_and_errors` / `unix_scm_rights_async_roundtrip_and_errors` 与
+  `examples/std/unix_scm_rights.lx` / `examples/async/async_unix_scm_rights.lx`。
 - **回归** `tests/core/net_udp_unix.lx`：UDP 本地回环与参数错误离线断言（跨平台可跑）；
   Unix 只断言不存在路径/超长路径/空路径报错，真实回环放 Rust 集成测试按平台执行。
   `tests/core/net_unix_dgram.lx`：Unix datagram 空路径/超长路径/未 connect/关闭后拒绝/
   `recv_from(0)` 的离线逐行断言（`unix_dgram_offline_paths`）；`tests/core/net_udp_options.lx` 覆盖 UDP 选项。
 - **示例**：`examples/std/net_udp.lx`、`examples/std/unix_socket.lx`、`examples/std/net_unix_dgram.lx`、
-  `examples/async/async_udp.lx`、`examples/async/async_unix_socket.lx`、`examples/async/async_unix_dgram.lx`、`examples/async/async_unix_credentials.lx`（按 examples 目录规范，
+  `examples/async/async_udp.lx`、`examples/async/async_unix_socket.lx`、`examples/async/async_unix_dgram.lx`、`examples/async/async_unix_credentials.lx`、`examples/async/async_unix_scm_rights.lx`（按 examples 目录规范，
   顶部注释写明演示内容与运行方式；Unix socket 示例在 Windows 上会返回平台不支持错误，需在注释标注）。
 - **文档**：教程 `17.resources.md` 增 17.16.4（UDP）与 17.16.5（Unix socket）；
   `19.concurrency.md` 19.9 增异步 UDP/Unix socket 小节与边界；
   `docs/design/流星语言系统接口分层设计-v2.md` §6.3 登记落地状态与剩余边界（TLS 服务端/mTLS、
-  UDP 组播、Windows AF_UNIX、SCM_RIGHTS 等）；`docs/design/SPEC-CORE.md` 升 v1.29；
+  UDP 组播、Windows AF_UNIX 等）；`docs/design/SPEC-CORE.md` 升 v1.31；
   `docs/tutorial/22.reference.md` 用 `lx reference` 重生成；README 状态表/示例列表同步；
   `.agents/TASKS.md` 归档并回写新的待认领项（如 Windows AF_UNIX、UDP 组播/广播）。
 
 ## 8. 分阶段落地与验收
 
+- **阶段 9（同步 SCM_RIGHTS + File 最小集）**：内建 + 同步 `UnixStream`/`UnixDatagram` 包装 + 测试 +
+  示例 + 文档同步；异步版本另列阶段 9b；六条门禁全绿。
 - **阶段 1（UDP 同步 + 异步）**：内建 + `UdpSocket`/`AsyncUdpSocket` + 集成测试 1–4 + 示例 +
   教程/参考手册/设计 §6.3 同步；六条门禁全绿。
 - **阶段 2（Unix socket POSIX + Windows stub）**：内建 + `Unix*`/`AsyncUnix*` + 测试 5–7 +

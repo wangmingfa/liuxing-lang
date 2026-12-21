@@ -1,0 +1,47 @@
+// 文件句柄最小集离线回归：File create/open/read/write/close/is_closed 与固定错误输出。
+use core::file::File
+
+fn main(): Result<(), str> {
+    let p = "/tmp/lx_core_file_fd_test.txt"
+    let mut w = File::create(p)?
+    let data = "hello".to_bytes()
+    w.write(&data[..])?
+    println("write_closed=" + to_string(w.is_closed()))
+    let _ = w.close()?
+    println("after_close=" + to_string(w.is_closed()))
+    let _ = w.close()?
+    println("idempotent=true")
+    match w.read(4) {
+        Result::Err(e1) => println("closed_read " + e1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match w.write(&data[..]) {
+        Result::Err(e2) => println("closed_write " + e2),
+        Result::Ok(_) => println("unexpected"),
+    }
+
+    let mut r = File::open(p)?
+    let part = r.read(2)?
+    println("part_len=" + to_string(part.len() as i64))
+    let rest = r.read(16)?
+    println("rest_len=" + to_string(rest.len() as i64))
+    let eof = r.read(16)?
+    println("eof_len=" + to_string(eof.len() as i64))
+    let zero = r.read(0)?
+    println("zero_len=" + to_string(zero.len() as i64))
+    let _ = r.close()?
+    match r.read(4) {
+        Result::Err(e3) => println("closed_read " + e3),
+        Result::Ok(_) => println("unexpected"),
+    }
+
+    match File::open("") {
+        Result::Err(e4) => println("empty_path " + e4),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match File::open("/tmp/lx_core_file_fd_missing_987654.txt") {
+        Result::Err(_) => println("missing_err=true"),
+        Result::Ok(_) => println("unexpected"),
+    }
+    Result::Ok(())
+}

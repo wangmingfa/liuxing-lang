@@ -1889,3 +1889,283 @@ dgram len=5 peer_ok=true cred_matches_stream=true
     };
     assert_eq!(stdout, want);
 }
+
+/// 同步 Unix socket SCM_RIGHTS 文件描述符传递：datagram + stream 回环与错误路径（POSIX）。
+#[test]
+#[cfg(unix)]
+fn unix_scm_rights_sync_roundtrip_and_errors() {
+    let dir = std::env::temp_dir();
+    let tag = format!("{:?}", std::process::id());
+    let dgram = dir.join(format!("lx-scm-sync-d-{tag}.sock"));
+    let listener = dir.join(format!("lx-scm-sync-l-{tag}.sock"));
+    let data_file = dir.join(format!("lx-scm-sync-data-{tag}.txt"));
+    let _ = std::fs::remove_file(&dgram);
+    let _ = std::fs::remove_file(&listener);
+    let _ = std::fs::remove_file(&data_file);
+    let src = r#"use core::file::File
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn sender(path: str, fp: str): Result<i64, str> {
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let mut f = File::open(fp)?
+    let msg = "s".to_bytes()
+    s.send_with_fd(&msg[..], &f)?
+    let _ = f.close()?
+    let _ = s.close()
+    Result::Ok(1)
+}
+
+fn main(): Result<(), str> {
+    let fp = "__DATA__"
+    let mut w = File::create(fp)?
+    let bytes = "abcdef".to_bytes()
+    w.write(&bytes[..])?
+    let _ = w.close()?
+    let mut srcf = File::open(fp)?
+    defer srcf.close()
+
+    let mut closed_file = File::open(fp)?
+    let _ = closed_file.close()?
+    let mut dcli = UnixDatagram::unbound()?
+    let send = "d".to_bytes()
+    match dcli.send_to_with_fd(&send[..], "__DGRAM__", &closed_file) {
+        Result::Err(e1) => println("closed_err=" + e1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let empty = "".to_bytes()
+    match dcli.send_to_with_fd(&empty[..], "__DGRAM__", &srcf) {
+        Result::Err(e2) => println("empty_err=" + e2),
+        Result::Ok(_) => println("unexpected"),
+    }
+
+    let mut dserv = UnixDatagram::bind("__DGRAM__")?
+    defer dserv.close()
+    dcli.send_to_with_fd(&send[..], "__DGRAM__", &srcf)?
+    let r = dserv.recv_from_with_fd(64)?
+    let mut rf = r.2
+    let rd = rf.read(64)?
+    println("dgram_data=" + to_string(r.0.len() as i64) + " read=" + to_string(rd.len() as i64))
+    let _ = rf.close()?
+
+    let pm = "p".to_bytes()
+    dcli.send_to(&pm[..], "__DGRAM__")?
+    match dserv.recv_from_with_fd(64) {
+        Result::Err(e3) => println("nofd_err=" + e3),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = dcli.close()
+
+    let mut listener = UnixListener::bind("__LISTENER__")?
+    let t = spawn_thread { sender("__LISTENER__", "__DATA__") }
+    let mut conn = listener.accept()?
+    let sr = conn.recv_with_fd(8)?
+    let mut sf = sr.1
+    let sd = sf.read(64)?
+    println("stream_data=" + to_string(sr.0.len() as i64) + " read=" + to_string(sd.len() as i64))
+    let _ = sf.close()?
+    let _ = conn.close()
+    let _ = listener.close()
+    let jr = t.await
+    let _ = jr?
+    Result::Ok(())
+}
+"#
+    .replace("__DATA__", data_file.to_str().unwrap())
+    .replace("__DGRAM__", dgram.to_str().unwrap())
+    .replace("__LISTENER__", listener.to_str().unwrap());
+    let (out, err, code) = run_script("scm-sync", &src, &[]);
+    let _ = std::fs::remove_file(&dgram);
+    let _ = std::fs::remove_file(&listener);
+    let _ = std::fs::remove_file(&data_file);
+    let want = "\
+closed_err=UnixSocket: 文件描述符已关闭
+empty_err=UnixSocket: 发送文件描述符时数据不能为空
+dgram_data=1 read=6
+nofd_err=UnixSocket: 未收到文件描述符
+stream_data=1 read=6
+";
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, want);
+}
+
+/// 异步 Unix socket SCM_RIGHTS：AsyncUnixStream / AsyncUnixDatagram 发送与接收文件描述符（POSIX）。
+#[test]
+#[cfg(unix)]
+fn unix_scm_rights_async_roundtrip_and_errors() {
+    let dir = std::env::temp_dir();
+    let tag = format!("{:?}", std::process::id());
+    let dgram = dir.join(format!("lx-scm-async-d-{tag}.sock"));
+    let listener = dir.join(format!("lx-scm-async-l-{tag}.sock"));
+    let data_file = dir.join(format!("lx-scm-async-data-{tag}.txt"));
+    let _ = std::fs::remove_file(&dgram);
+    let _ = std::fs::remove_file(&listener);
+    let _ = std::fs::remove_file(&data_file);
+    let src = r#"use core::file::File
+use core::net::AsyncUnixDatagram
+use core::net::AsyncUnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str, fp: str): Result<i64, str> {
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let rr = s.recv_with_fd(64)
+    let pair = rr?
+    let mut f = pair.1
+    let rd = f.read(64)?
+    let mut f2 = File::open(fp)?
+    let back = "ok".to_bytes()
+    s.send_with_fd(&back[..], &f2)?
+    let _ = f.close()?
+    let _ = f2.close()?
+    let _ = s.close()
+    Result::Ok(rd.len() as i64)
+}
+
+fn startClient(path: str, fp: str): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(path, fp) }
+}
+
+async fn main(): Result<(), str> {
+    let fp = "__DATA__"
+    let mut w = File::create(fp)?
+    let bytes = "abcdef".to_bytes()
+    w.write(&bytes[..])?
+    let _ = w.close()?
+
+    let mut closed_file = File::open(fp)?
+    let _ = closed_file.close()?
+    let mut valid_file = File::open(fp)?
+
+    let mut dcli = AsyncUnixDatagram::unbound()?
+    let dp = "__DGRAM__"
+    let sb = AsyncUnixDatagram::bind(dp).await
+    let mut dserv = sb?
+
+    let send = "d".to_bytes()
+    let r1 = dcli.send_to_with_fd(&send[..], dp, &closed_file).await
+    match r1 {
+        Result::Err(e1) => println("closed_err=" + e1),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let empty = "".to_bytes()
+    let r2 = dcli.send_to_with_fd(&empty[..], dp, &valid_file).await
+    match r2 {
+        Result::Err(e2) => println("empty_err=" + e2),
+        Result::Ok(_) => println("unexpected"),
+    }
+
+    let send1 = dcli.send_to_with_fd(&send[..], dp, &valid_file).await
+    send1?
+    let dr = dserv.recv_from_with_fd(64).await
+    let dpair = dr?
+    let mut dfr = dpair.2
+    let drd = dfr.read(64)?
+    println("dgram_recv len=" + to_string(dpair.0.len() as i64) + " read=" + to_string(drd.len() as i64))
+    let _ = dfr.close()?
+
+    let plain = "p".to_bytes()
+    let ps = dcli.send_to(&plain[..], dp).await
+    ps?
+    let er = dserv.recv_from_with_fd(64).await
+    match er {
+        Result::Err(e3) => println("nofd_err=" + e3),
+        Result::Ok(_) => println("unexpected"),
+    }
+
+    let co = AsyncUnixDatagram::connect(dp).await
+    let mut dconn = co?
+    let mut cfile = File::open(fp)?
+    let ctag = "c".to_bytes()
+    let cs = dconn.send_with_fd(&ctag[..], &cfile).await
+    cs?
+    let _ = cfile.close()?
+    let cr = dserv.recv_from_with_fd(64).await
+    let cpair = cr?
+    let mut cfr = cpair.2
+    let crd = cfr.read(64)?
+    println("dgram_conn_send len=" + to_string(cpair.0.len() as i64) + " read=" + to_string(crd.len() as i64))
+    let _ = cfr.close()?
+    let rz = dconn.recv_with_fd(0).await
+    match rz {
+        Result::Err(e4) => println("dgram_conn_recv_err=" + e4),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = dconn.close()
+    let _ = dcli.close()
+    let _ = dserv.close()
+    let _ = valid_file.close()?
+
+    let lp = "__LISTENER__"
+    let lb = AsyncUnixListener::bind(lp).await
+    let mut listener = lb?
+    let t = startClient(lp, fp)
+    let ar = listener.accept().await
+    let mut conn = ar?
+    let mut sf = File::open(fp)?
+    let stag = "up".to_bytes()
+    let s1 = conn.send_with_fd(&stag[..], &sf).await
+    s1?
+    let _ = sf.close()?
+    let rr = conn.recv_with_fd(64).await
+    let pair = rr?
+    let mut rf = pair.1
+    let rd = rf.read(64)?
+    println("stream_recv len=" + to_string(pair.0.len() as i64) + " read=" + to_string(rd.len() as i64))
+    let _ = rf.close()?
+    let q = conn.quiesce().await
+    q?
+    let _ = conn.close()
+    let _ = listener.close()
+    let jr = t.await
+    let ck = jr?
+    println("client_read=" + to_string(ck))
+    Result::Ok(())
+}
+"#
+    .replace("__DATA__", data_file.to_str().unwrap())
+    .replace("__DGRAM__", dgram.to_str().unwrap())
+    .replace("__LISTENER__", listener.to_str().unwrap());
+    let (out, err, code) = run_script("scm-async", &src, &[]);
+    let _ = std::fs::remove_file(&dgram);
+    let _ = std::fs::remove_file(&listener);
+    let _ = std::fs::remove_file(&data_file);
+    let want = "\
+closed_err=UnixSocket: 文件描述符已关闭
+empty_err=UnixSocket: 发送文件描述符时数据不能为空
+dgram_recv len=1 read=6
+nofd_err=UnixSocket: 未收到文件描述符
+dgram_conn_send len=1 read=6
+dgram_conn_recv_err=UnixDatagram: max 必须大于 0
+stream_recv len=2 read=6
+client_read=6
+";
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert_eq!(out, want);
+}
+
+/// Windows 首版：Unix socket SCM_RIGHTS 相关内建包装返回平台不支持。
+#[test]
+#[cfg(windows)]
+fn unix_scm_rights_windows_unsupported() {
+    let src = r#"use core::file::File
+use core::net::UnixDatagram
+
+fn main(): Result<(), str> {
+    let mut f = File::open("C:/Windows/win.ini")
+    match UnixDatagram::bind("C:/Temp/lx-scm-windows.sock") {
+        Result::Err(e) => println("unsupported=" + e),
+        Result::Ok(_) => println("unexpected"),
+    }
+    Result::Ok(())
+}
+"#;
+    let (out, err, code) = run_script("scm-win", src, &[]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    assert!(out.contains("unsupported="), "output:\n{out}");
+}

@@ -87,6 +87,11 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_unix_dgram_recv_from"
             | "net_async_unix_recv_cred"
             | "net_async_unix_dgram_recv_cred"
+            | "net_async_unix_send_with_fd"
+            | "net_async_unix_recv_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd"
+            | "net_async_unix_dgram_recv_with_fd"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -6049,6 +6054,9 @@ impl Codegen {
              #include <winsock2.h>\n\
              #include <ws2tcpip.h>\n\
              #include <windows.h>\n\
+             #include <io.h>\n\
+             #include <fcntl.h>\n\
+             #include <sys/stat.h>\n\
              #endif\n\n\
              /* 稳定帧零分配观测（f32/RawBuf 设计 P8=B）：LX_ALLOC_STATS=1 时对运行期\n\
                 分配计数；默认关闭，热路径只多一次惰性开关判断，不做原子计数。\n\
@@ -6930,6 +6938,75 @@ static lx_str lx_net_err_win(const char *what, int code) {
     p[n] = '\0';
     return (lx_str){ p, (int64_t)n };
 }
+
+static int32_t lx_file_open(lx_str path, int32_t create, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    if (path.len <= 0) { *msg = lx_net_lit("File: 路径不能为空"); return 1; }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_net_lit("File: 路径包含 NUL 字节"); return 1; }
+    char *p = (char *)malloc((size_t)path.len + 1);
+    if (!p) { *msg = lx_net_lit("File: 内存不足"); return 3; }
+    memcpy(p, path.data, (size_t)path.len);
+    p[path.len] = '\0';
+    int flags = create ? (_O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY) : (_O_RDONLY | _O_BINARY);
+    int fd = _open(p, flags, _S_IREAD | _S_IWRITE);
+    int e = errno;
+    free(p);
+    if (fd < 0) { *msg = lx_net_detail(create ? "File create" : "File open", strerror(e)); return 2; }
+    *out_fd = (int64_t)fd;
+    return 0;
+}
+static int32_t lx_file_read(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (max < 0) { *msg = lx_net_lit("File: max 不能为负"); return 1; }
+    if (max == 0) return 0;
+    if (max > 67108864) { *msg = lx_net_lit("File: max 超过 64 MiB 上限"); return 1; }
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("File: 内存不足"); return 3; }
+    for (;;) {
+        int n = _read((int)fd, buf, (unsigned int)max);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(buf);
+            *msg = lx_net_detail("File read", strerror(e));
+            return 2;
+        }
+        if (n == 0) { free(buf); return 0; }
+        *out = buf; *outlen = (int64_t)n;
+        return 0;
+    }
+}
+static int32_t lx_file_write(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("File: 参数非法"); return 1; }
+    int64_t off = 0;
+    while (off < len) {
+        int64_t chunk = len - off;
+        if (chunk > 1073741824) chunk = 1073741824;
+        int n = _write((int)fd, data + off, (unsigned int)chunk);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            *msg = lx_net_detail("File write", strerror(e));
+            return 2;
+        }
+        if (n == 0) { *msg = lx_net_lit("File write: 写入 0 字节"); return 2; }
+        off += (int64_t)n;
+    }
+    return 0;
+}
+static int32_t lx_file_close(int64_t fd, lx_str *msg) {
+    if (fd < 0) return 0;
+    if (_close((int)fd) != 0) {
+        int e = errno;
+        if (e == EINTR) return 0;
+        *msg = lx_net_detail("File close", strerror(e));
+        return 2;
+    }
+    return 0;
+}
+
 static int32_t lx_net_wsa(void) {
     static int ready = 0;
     if (!ready) {
@@ -7567,6 +7644,29 @@ static int32_t lx_net_unix_dgram_recv_cred(int64_t fd, int64_t max, int32_t with
     *msg = lx_net_lit("UnixSocket: 当前平台不支持");
     return 1;
 }
+
+static int32_t lx_net_unix_send_with_fd(int64_t fd, const char *data, int64_t len, int64_t pass_fd, lx_str *msg) {
+    (void)fd; (void)data; (void)len; (void)pass_fd;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+}
+static int32_t lx_net_unix_recv_with_fd(int64_t fd, int64_t max, char **out, int64_t *outlen, int64_t *out_pass_fd, lx_str *msg) {
+    (void)fd; (void)max;
+    *out = NULL; *outlen = 0; *out_pass_fd = -1;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+}
+static int32_t lx_net_unix_dgram_send_with_fd(int64_t fd, const char *data, int64_t len, int64_t pass_fd, lx_str path, int32_t with_path, lx_str *msg) {
+    (void)fd; (void)data; (void)len; (void)pass_fd; (void)path; (void)with_path;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+}
+static int32_t lx_net_unix_dgram_recv_with_fd(int64_t fd, int64_t max, int32_t with_from, char **out, int64_t *outlen, lx_str *out_path, int64_t *out_pass_fd, lx_str *msg) {
+    (void)fd; (void)max; (void)with_from;
+    *out = NULL; *outlen = 0; *out_path = (lx_str){ NULL, 0 }; *out_pass_fd = -1;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+}
 "#,
             );
         } else {
@@ -7613,6 +7713,76 @@ static lx_str lx_net_detail(const char *what, const char *d) {
     p[wn + 2 + dn] = '\0';
     return (lx_str){ p, wn + 2 + dn };
 }
+
+static int32_t lx_file_open(lx_str path, int32_t create, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    if (path.len <= 0) { *msg = lx_net_lit("File: 路径不能为空"); return 1; }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_net_lit("File: 路径包含 NUL 字节"); return 1; }
+    char *p = (char *)malloc((size_t)path.len + 1);
+    if (!p) { *msg = lx_net_lit("File: 内存不足"); return 3; }
+    memcpy(p, path.data, (size_t)path.len);
+    p[path.len] = '\0';
+    int flags = create ? (O_WRONLY | O_CREAT | O_TRUNC) : O_RDONLY;
+    int fd;
+    do { fd = open(p, flags, 0644); } while (fd < 0 && errno == EINTR);
+    int e = errno;
+    free(p);
+    if (fd < 0) { *msg = lx_net_detail(create ? "File create" : "File open", strerror(e)); return 2; }
+    *out_fd = (int64_t)fd;
+    return 0;
+}
+static int32_t lx_file_read(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (max < 0) { *msg = lx_net_lit("File: max 不能为负"); return 1; }
+    if (max == 0) return 0;
+    if (max > 67108864) { *msg = lx_net_lit("File: max 超过 64 MiB 上限"); return 1; }
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("File: 内存不足"); return 3; }
+    for (;;) {
+        ssize_t n = read((int)fd, buf, (size_t)max);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(buf);
+            *msg = lx_net_detail("File read", strerror(e));
+            return 2;
+        }
+        if (n == 0) { free(buf); return 0; }
+        *out = buf; *outlen = (int64_t)n;
+        return 0;
+    }
+}
+static int32_t lx_file_write(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("File: 参数非法"); return 1; }
+    int64_t off = 0;
+    while (off < len) {
+        int64_t chunk = len - off;
+        if (chunk > 1073741824) chunk = 1073741824;
+        ssize_t n = write((int)fd, data + off, (size_t)chunk);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            *msg = lx_net_detail("File write", strerror(e));
+            return 2;
+        }
+        if (n == 0) { *msg = lx_net_lit("File write: 写入 0 字节"); return 2; }
+        off += (int64_t)n;
+    }
+    return 0;
+}
+static int32_t lx_file_close(int64_t fd, lx_str *msg) {
+    if (fd < 0) return 0;
+    if (close((int)fd) != 0) {
+        int e = errno;
+        if (e == EINTR) return 0;
+        *msg = lx_net_detail("File close", strerror(e));
+        return 2;
+    }
+    return 0;
+}
+
 static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
     if (port <= 0 || port > 65535) { *msg = lx_net_lit("connect: 端口必须在 1..65535"); return 1; }
     if (host.len <= 0) { *msg = lx_net_lit("connect: 主机为空"); return 1; }
@@ -8638,6 +8808,246 @@ static int32_t lx_net_unix_dgram_recv_cred(int64_t fd, int64_t max, int32_t with
         return 0;
     }
 #endif
+}
+
+/* Unix socket SCM_RIGHTS：发送/接收单个文件描述符（POSIX；Windows 走平台 stub）。
+   协议要求附带至少 1 字节数据；接收端检测截断与多 fd，并返回新 fd 由 File 接管。 */
+static int32_t lx_net_unix_take_fd(struct msghdr *mh, int *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    int got = -1;
+    int extra = 0;
+    struct cmsghdr *cm;
+    for (cm = CMSG_FIRSTHDR(mh); cm != NULL; cm = CMSG_NXTHDR(mh, cm)) {
+        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
+            cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            size_t nfds = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            int *fdp = (int *)CMSG_DATA(cm);
+            for (size_t i = 0; i < nfds; i++) {
+                if (got < 0) got = fdp[i];
+                else { if (fdp[i] >= 0) close(fdp[i]); extra = 1; }
+            }
+        }
+    }
+    if (mh->msg_flags & MSG_CTRUNC) {
+        if (got >= 0) close(got);
+        *msg = lx_net_lit("UnixSocket: 文件描述符控制消息被截断");
+        return 2;
+    }
+    if (extra) {
+        if (got >= 0) close(got);
+        *msg = lx_net_lit("UnixSocket: 一次只能接收一个文件描述符");
+        return 2;
+    }
+    if (got < 0) {
+        *msg = lx_net_lit("UnixSocket: 未收到文件描述符");
+        return 2;
+    }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_unix_send_with_fd(int64_t fd, const char *data, int64_t len, int64_t pass_fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("UnixSocket: 无效句柄"); return 1; }
+    if (pass_fd < 0) { *msg = lx_net_lit("UnixSocket: 文件描述符已关闭"); return 1; }
+    if (len <= 0 || !data) { *msg = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); return 1; }
+    struct iovec iov;
+    iov.iov_base = (void *)data;
+    iov.iov_len = (size_t)len;
+    union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int))]; } ctrl;
+    memset(&ctrl, 0, sizeof ctrl);
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctrl.buf;
+    mh.msg_controllen = sizeof ctrl.buf;
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    int raw = (int)pass_fd;
+    memcpy(CMSG_DATA(cm), &raw, sizeof raw);
+    for (;;) {
+        ssize_t n = sendmsg((int)fd, &mh, __NET_SEND_FLAGS__);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixSocket send_with_fd", e);
+            return 2;
+        }
+        if (n == 0) { *msg = lx_net_lit("UnixSocket: 对端已关闭"); return 3; }
+        int64_t off = (int64_t)n;
+        while (off < len) {
+            int64_t chunk = len - off;
+            if (chunk > 1073741824) chunk = 1073741824;
+            ssize_t m = send((int)fd, data + off, (size_t)chunk, __NET_SEND_FLAGS__);
+            if (m < 0) {
+                int e = errno;
+                if (e == EINTR) continue;
+                if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+                *msg = lx_net_err("UnixSocket send_with_fd", e);
+                return 2;
+            }
+            if (m == 0) { *msg = lx_net_lit("UnixSocket: 对端已关闭"); return 3; }
+            off += (int64_t)m;
+        }
+        return 0;
+    }
+}
+static int32_t lx_net_unix_recv_with_fd(int64_t fd, int64_t max, char **out, int64_t *outlen, int64_t *out_pass_fd, lx_str *msg) {
+    *out = NULL; *outlen = 0; *out_pass_fd = -1;
+    if (fd < 0) { *msg = lx_net_lit("UnixSocket: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UnixSocket: max 必须大于 0"); return 1; }
+    if (max > 67108864) { *msg = lx_net_lit("UnixSocket: max 超过 64 MiB 上限"); return 1; }
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("UnixSocket: 内存不足"); return 3; }
+    for (;;) {
+        struct iovec iov;
+        iov.iov_base = buf;
+        iov.iov_len = (size_t)max;
+        union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * 4)]; } ctrl;
+        memset(&ctrl, 0, sizeof ctrl);
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctrl.buf;
+        mh.msg_controllen = sizeof ctrl.buf;
+        ssize_t n = recvmsg((int)fd, &mh, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(buf);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixSocket recv_with_fd", e);
+            return 2;
+        }
+        int got_fd = -1;
+        if (lx_net_unix_take_fd(&mh, &got_fd, msg) != 0) { free(buf); return 2; }
+        *out = buf;
+        *outlen = (int64_t)n;
+        *out_pass_fd = (int64_t)got_fd;
+        return 0;
+    }
+}
+static int32_t lx_net_unix_dgram_send_with_fd(int64_t fd, const char *data, int64_t len, int64_t pass_fd, lx_str path, int32_t with_path, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("UnixDatagram: 无效句柄"); return 1; }
+    if (pass_fd < 0) { *msg = lx_net_lit("UnixSocket: 文件描述符已关闭"); return 1; }
+    if (len <= 0 || !data) { *msg = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); return 1; }
+    struct sockaddr_un su;
+    socklen_t sulen = 0;
+    if (with_path) {
+        if (lx_net_unix_path(path, &su, &sulen, msg) != 0) return 1;
+    }
+    struct iovec iov;
+    iov.iov_base = (void *)data;
+    iov.iov_len = (size_t)len;
+    union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int))]; } ctrl;
+    memset(&ctrl, 0, sizeof ctrl);
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctrl.buf;
+    mh.msg_controllen = sizeof ctrl.buf;
+    mh.msg_name = with_path ? (void *)&su : NULL;
+    mh.msg_namelen = with_path ? sulen : 0;
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    int raw = (int)pass_fd;
+    memcpy(CMSG_DATA(cm), &raw, sizeof raw);
+    for (;;) {
+        ssize_t n = sendmsg((int)fd, &mh, __NET_SEND_FLAGS__);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixDatagram send_with_fd", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("UnixDatagram: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+}
+static int32_t lx_net_unix_dgram_recv_with_fd(int64_t fd, int64_t max, int32_t with_from, char **out, int64_t *outlen, lx_str *out_path, int64_t *out_pass_fd, lx_str *msg) {
+    *out = NULL; *outlen = 0; *out_path = (lx_str){ NULL, 0 }; *out_pass_fd = -1;
+    if (fd < 0) { *msg = lx_net_lit("UnixDatagram: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UnixDatagram: max 必须大于 0"); return 1; }
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    if (max < 0 || (uint64_t)max > (uint64_t)((size_t)-1) - 1) { *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+    char *tmp = (char *)malloc((size_t)max + 1);
+    if (!tmp) { *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+    for (;;) {
+        struct sockaddr_un from;
+        socklen_t fromlen = (socklen_t)sizeof from;
+        memset(&from, 0, sizeof from);
+        struct iovec iov;
+        iov.iov_base = tmp;
+        iov.iov_len = (size_t)max + 1;
+        union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * 4)]; } ctrl;
+        memset(&ctrl, 0, sizeof ctrl);
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctrl.buf;
+        mh.msg_controllen = sizeof ctrl.buf;
+        mh.msg_name = with_from ? (void *)&from : NULL;
+        mh.msg_namelen = with_from ? fromlen : 0;
+        ssize_t n = recvmsg((int)fd, &mh, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(tmp);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixDatagram recv_with_fd", e);
+            return 2;
+        }
+        if (n > max) {
+            int got_fd = -1;
+            lx_str ignored = (lx_str){ NULL, 0 };
+            if (lx_net_unix_take_fd(&mh, &got_fd, &ignored) == 0 && got_fd >= 0) close(got_fd);
+            free(tmp);
+            *msg = lx_net_lit("UnixDatagram: 数据报超过 max 字节");
+            return 2;
+        }
+        int got_fd = -1;
+        if (lx_net_unix_take_fd(&mh, &got_fd, msg) != 0) { free(tmp); return 2; }
+        if (with_from) {
+            fromlen = mh.msg_namelen;
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
+            if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
+                size_t avail = (size_t)fromlen - off;
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    *out_path = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) *out_path = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
+            }
+        }
+        if (n > 0) {
+            char *buf = (char *)malloc((size_t)n);
+            if (!buf) { close(got_fd); free(tmp); *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+            memcpy(buf, tmp, (size_t)n);
+            *out = buf;
+            *outlen = (int64_t)n;
+        }
+        *out_pass_fd = (int64_t)got_fd;
+        free(tmp);
+        return 0;
+    }
 }
 "#
             .replace("__NET_NOSIGPIPE__", nosigpipe)
@@ -11415,6 +11825,20 @@ typedef struct lx_anet_res_tup2_cred {
         struct { lx_str f0; } Err;
     } u;
 } lx_anet_res_tup2_cred;
+typedef struct lx_anet_res_vec_fd {
+    int32_t tag;
+    union {
+        struct { struct { lx_anet_vec_u8 f0; int64_t f1; } f0; } Ok;
+        struct { lx_str f0; } Err;
+    } u;
+} lx_anet_res_vec_fd;
+typedef struct lx_anet_res_tup2_fd {
+    int32_t tag;
+    union {
+        struct { struct { lx_anet_vec_u8 f0; lx_str f1; int64_t f2; } f0; } Ok;
+        struct { lx_str f0; } Err;
+    } u;
+} lx_anet_res_tup2_fd;
 /* ===== 异步 DNS：固定 resolver 线程池 =====
    getaddrinfo 是阻塞 API，放进固定大小线程池避免卡住 poll/任务线程；
    job 用 malloc 管理（worker 线程不碰 GC 堆），结果由 poll 线程取走后释放。
@@ -12916,11 +13340,11 @@ static int lx_anet_unix_recv_cred_poll(void *envv, void *ret, void *w) {
         }
         ssize_t n;
         struct msghdr mh;
+        char ctrl[CMSG_SPACE(sizeof(struct ucred))];
         for (;;) {
             struct iovec iov;
             iov.iov_base = buf;
             iov.iov_len = (size_t)e->max;
-            char ctrl[CMSG_SPACE(sizeof(struct ucred))];
             memset(ctrl, 0, sizeof ctrl);
             memset(&mh, 0, sizeof mh);
             mh.msg_iov = &iov;
@@ -13057,13 +13481,13 @@ static int lx_anet_unix_dgram_recv_cred_poll(void *envv, void *ret, void *w) {
         struct sockaddr_un from;
         socklen_t fromlen = (socklen_t)sizeof from;
         struct msghdr mh;
+        char ctrl[CMSG_SPACE(sizeof(struct ucred))];
         for (;;) {
             memset(&from, 0, sizeof from);
             fromlen = (socklen_t)sizeof from;
             struct iovec iov;
             iov.iov_base = tmp;
             iov.iov_len = (size_t)e->max + 1;
-            char ctrl[CMSG_SPACE(sizeof(struct ucred))];
             memset(ctrl, 0, sizeof ctrl);
             memset(&mh, 0, sizeof mh);
             mh.msg_iov = &iov;
@@ -13152,6 +13576,512 @@ static int lx_anet_unix_dgram_recv_cred_poll(void *envv, void *ret, void *w) {
             r->u.Ok.f0.f3 = uid;
             r->u.Ok.f0.f4 = gid;
         } else {
+            free(buf);
+        }
+        return 0;
+    }
+#endif
+}
+
+/* ===== L2 异步 Unix socket SCM_RIGHTS（文件描述符传递） ===== */
+typedef struct lx_anet_unix_send_fd_env {
+    int64_t fd;
+    const char *data;
+    int64_t len;
+    int64_t pass_fd;
+    int64_t off;
+    int64_t wid;
+    int32_t st;
+    int32_t have_result;
+    int32_t fd_sent;
+} lx_anet_unix_send_fd_env;
+static void lx_anet_unix_send_fd_cancel(void *envv) {
+    lx_anet_unix_send_fd_env *e = (lx_anet_unix_send_fd_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_send_fd_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_send_fd_env *e = (lx_anet_unix_send_fd_env *)envv;
+    lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); }
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    return 0;
+#else
+    if (e->pass_fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); }
+        return 0;
+    }
+    if (e->len <= 0 || !e->data) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); }
+        return 0;
+    }
+    int sflags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    sflags |= MSG_NOSIGNAL;
+#endif
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        if (e->off >= e->len) { e->st = 2; e->have_result = 1; if (r) { r->tag = 0; } return 0; }
+        ssize_t n;
+        if (!e->fd_sent) {
+            struct iovec iov;
+            iov.iov_base = (void *)(e->data + e->off);
+            iov.iov_len = (size_t)(e->len - e->off);
+            union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int))]; } ctrl;
+            memset(&ctrl, 0, sizeof ctrl);
+            struct msghdr mh;
+            memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = ctrl.buf;
+            mh.msg_controllen = sizeof ctrl.buf;
+            struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+            cm->cmsg_level = SOL_SOCKET;
+            cm->cmsg_type = SCM_RIGHTS;
+            cm->cmsg_len = CMSG_LEN(sizeof(int));
+            int rawf = (int)e->pass_fd;
+            memcpy(CMSG_DATA(cm), &rawf, sizeof rawf);
+            do { n = sendmsg((int)e->fd, &mh, sflags); } while (n < 0 && errno == EINTR);
+        } else {
+            int64_t rem = e->len - e->off;
+            if (rem > 1073741824) rem = 1073741824;
+            do { n = send((int)e->fd, e->data + e->off, (size_t)rem, sflags); } while (n < 0 && errno == EINTR);
+        }
+        if (n < 0) {
+            int err = errno;
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 2); continue; }
+                e->wid = lx_fdw_register(e->fd, 2, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket send_with_fd", err); }
+            return 0;
+        }
+        if (n == 0) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 对端已关闭"); }
+            return 0;
+        }
+        if (!e->fd_sent) e->fd_sent = 1;
+        e->off += (int64_t)n;
+    }
+#endif
+}
+typedef struct lx_anet_unix_dgram_send_fd_env {
+    int64_t fd;
+    const char *data;
+    int64_t len;
+    int64_t pass_fd;
+    lx_str path;
+    int64_t wid;
+    int32_t st;
+    int32_t have_result;
+} lx_anet_unix_dgram_send_fd_env;
+static void lx_anet_unix_dgram_send_fd_cancel(void *envv) {
+    lx_anet_unix_dgram_send_fd_env *e = (lx_anet_unix_dgram_send_fd_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_dgram_send_fd_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_dgram_send_fd_env *e = (lx_anet_unix_dgram_send_fd_env *)envv;
+    lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    return 0;
+#else
+    if (e->pass_fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); }
+        return 0;
+    }
+    if (e->len <= 0 || !e->data) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); }
+        return 0;
+    }
+    int sflags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+    sflags |= MSG_NOSIGNAL;
+#endif
+    struct sockaddr_un su;
+    socklen_t sulen = 0;
+    lx_str em = (lx_str){ NULL, 0 };
+    if (e->path.len > 0 || (e->path.len == 0 && e->path.data != NULL)) {
+        if (lx_net_unix_path(e->path, &su, &sulen, &em) != 0) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            return 0;
+        }
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        struct iovec iov;
+        iov.iov_base = (void *)e->data;
+        iov.iov_len = (size_t)e->len;
+        union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int))]; } ctrl;
+        memset(&ctrl, 0, sizeof ctrl);
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctrl.buf;
+        mh.msg_controllen = sizeof ctrl.buf;
+        mh.msg_name = (sulen > 0) ? (void *)&su : NULL;
+        mh.msg_namelen = (sulen > 0) ? sulen : 0;
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(sizeof(int));
+        int rawf = (int)e->pass_fd;
+        memcpy(CMSG_DATA(cm), &rawf, sizeof rawf);
+        ssize_t n;
+        do { n = sendmsg((int)e->fd, &mh, sflags); } while (n < 0 && errno == EINTR);
+        if (n < 0) {
+            int err = errno;
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 2); continue; }
+                e->wid = lx_fdw_register(e->fd, 2, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send_with_fd", err); }
+            return 0;
+        }
+        e->st = 2; e->have_result = 1;
+        if (n != e->len) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); }
+            return 0;
+        }
+        if (r) { r->tag = 0; }
+        return 0;
+    }
+#endif
+}
+typedef struct lx_anet_unix_recv_fd_env {
+    int64_t fd;
+    int64_t max;
+    int64_t wid;
+    int32_t st;
+    int32_t have_result;
+} lx_anet_unix_recv_fd_env;
+static void lx_anet_unix_recv_fd_cancel(void *envv) {
+    lx_anet_unix_recv_fd_env *e = (lx_anet_unix_recv_fd_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_recv_fd_env *e = (lx_anet_unix_recv_fd_env *)envv;
+    lx_anet_res_vec_fd *r = (lx_anet_res_vec_fd *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); }
+        return 0;
+    }
+    if (e->max <= 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 必须大于 0"); }
+        return 0;
+    }
+    if (e->max > 67108864) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 超过 64 MiB 上限"); }
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    return 0;
+#else
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        char *buf = (char *)malloc((size_t)e->max);
+        if (!buf) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 内存不足"); }
+            return 0;
+        }
+        ssize_t n;
+        struct msghdr mh;
+        union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * 4)]; } ctrl;
+        for (;;) {
+            struct iovec iov;
+            iov.iov_base = buf;
+            iov.iov_len = (size_t)e->max;
+            memset(&ctrl, 0, sizeof ctrl);
+            memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = ctrl.buf;
+            mh.msg_controllen = sizeof ctrl.buf;
+            n = recvmsg((int)e->fd, &mh, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (n < 0) {
+            int err = errno;
+            free(buf);
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 1); continue; }
+                e->wid = lx_fdw_register(e->fd, 1, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket recv_with_fd", err); }
+            return 0;
+        }
+        int got_fd = -1;
+        lx_str em = (lx_str){ NULL, 0 };
+        if (lx_net_unix_take_fd(&mh, &got_fd, &em) != 0) {
+            free(buf);
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            return 0;
+        }
+        e->st = 2; e->have_result = 1;
+        if (r) {
+            r->tag = 0;
+            r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, e->max };
+            r->u.Ok.f0.f1 = (int64_t)got_fd;
+        } else {
+            close(got_fd);
+            free(buf);
+        }
+        return 0;
+    }
+#endif
+}
+typedef struct lx_anet_unix_dgram_recv_fd_env {
+    int64_t fd;
+    int64_t max;
+    int64_t wid;
+    int32_t with_from;
+    int32_t st;
+    int32_t have_result;
+} lx_anet_unix_dgram_recv_fd_env;
+static void lx_anet_unix_dgram_recv_fd_cancel(void *envv) {
+    lx_anet_unix_dgram_recv_fd_env *e = (lx_anet_unix_dgram_recv_fd_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_dgram_recv_fd_env *e = (lx_anet_unix_dgram_recv_fd_env *)envv;
+    lx_anet_res_tup2_fd *r = (lx_anet_res_tup2_fd *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->fd < 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        return 0;
+    }
+    if (e->max <= 0) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: max 必须大于 0"); }
+        return 0;
+    }
+#ifdef _WIN32
+    e->st = 2; e->have_result = 1;
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    return 0;
+#else
+    if (e->max < 0 || (uint64_t)e->max > (uint64_t)((size_t)-1) - 1) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        char *tmp = (char *)malloc((size_t)e->max + 1);
+        if (!tmp) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+            return 0;
+        }
+        ssize_t n;
+        struct sockaddr_un from;
+        socklen_t fromlen = (socklen_t)sizeof from;
+        struct msghdr mh;
+        union { struct cmsghdr align; char buf[CMSG_SPACE(sizeof(int) * 4)]; } ctrl;
+        for (;;) {
+            memset(&from, 0, sizeof from);
+            fromlen = (socklen_t)sizeof from;
+            struct iovec iov;
+            iov.iov_base = tmp;
+            iov.iov_len = (size_t)e->max + 1;
+            memset(&ctrl, 0, sizeof ctrl);
+            memset(&mh, 0, sizeof mh);
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            mh.msg_control = ctrl.buf;
+            mh.msg_controllen = sizeof ctrl.buf;
+            mh.msg_name = e->with_from ? (void *)&from : NULL;
+            mh.msg_namelen = e->with_from ? fromlen : 0;
+            n = recvmsg((int)e->fd, &mh, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (n < 0) {
+            int err = errno;
+            free(tmp);
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (!w) { lx_fdw_block(e->fd, 1); continue; }
+                e->wid = lx_fdw_register(e->fd, 1, w);
+                e->st = 1;
+                return 1;
+            }
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram recv_with_fd", err); }
+            return 0;
+        }
+        if (n > e->max) {
+            int got_fd = -1;
+            lx_str ignored = (lx_str){ NULL, 0 };
+            if (lx_net_unix_take_fd(&mh, &got_fd, &ignored) == 0 && got_fd >= 0) close(got_fd);
+            free(tmp);
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报超过 max 字节"); }
+            return 0;
+        }
+        int got_fd = -1;
+        lx_str em = (lx_str){ NULL, 0 };
+        if (lx_net_unix_take_fd(&mh, &got_fd, &em) != 0) {
+            free(tmp);
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            return 0;
+        }
+        char *buf = NULL;
+        if (n > 0) {
+            buf = (char *)malloc((size_t)n);
+            if (!buf) {
+                close(got_fd);
+                free(tmp);
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+                return 0;
+            }
+            memcpy(buf, tmp, (size_t)n);
+        }
+        free(tmp);
+        lx_str peer = (lx_str){ NULL, 0 };
+        if (e->with_from) {
+            fromlen = mh.msg_namelen;
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
+            if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
+                size_t avail = (size_t)fromlen - off;
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    peer = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) peer = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
+            }
+        }
+        e->st = 2; e->have_result = 1;
+        if (r) {
+            r->tag = 0;
+            r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, (int64_t)n };
+            r->u.Ok.f0.f1 = peer;
+            r->u.Ok.f0.f2 = (int64_t)got_fd;
+        } else {
+            close(got_fd);
             free(buf);
         }
         return 0;
@@ -19997,6 +20927,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             | "net_async_unix_dgram_recv_cred" => {
                 return self.gen_net_unix_dgram_async_builtin(name, args, span);
             }
+            "net_async_unix_send_with_fd"
+            | "net_async_unix_recv_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd"
+            | "net_async_unix_dgram_recv_with_fd" => {
+                return self.gen_net_unix_fd_async_builtin(name, args, span);
+            }
             "net_async_connect" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
@@ -20818,6 +21755,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_unix_dgram_recv_from"
                 | "net_async_unix_recv_cred"
                 | "net_async_unix_dgram_recv_cred"
+                | "net_async_unix_send_with_fd"
+                | "net_async_unix_recv_with_fd"
+                | "net_async_unix_dgram_send_with_fd"
+                | "net_async_unix_dgram_send_to_with_fd"
+                | "net_async_unix_dgram_recv_with_fd"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -28378,6 +29320,15 @@ static void __N___clear(__N__ *m) {
                         | "net_tls_accept_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(CTy::Named),
+                        "file_open_fd" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
+                        "file_read_fd" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(CTy::Named),
+                        "file_write_fd" | "file_close_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
                         "net_tls_ctx_add_alpn" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
                             .map(CTy::Named),
@@ -28385,6 +29336,25 @@ static void __N___clear(__N__ *m) {
                             .instantiate_enum("Result", &[CTy::Str, CTy::Str])
                             .map(CTy::Named),
                         "net_tls_alpn_selected" => Some(CTy::Str),
+                        "net_unix_send_with_fd"
+                        | "net_unix_dgram_send_with_fd"
+                        | "net_unix_dgram_send_to_with_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "net_unix_recv_with_fd" => {
+                            let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I64];
+                            self.ensure_vec(&CTy::U8);
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
+                        "net_unix_dgram_recv_with_fd" => {
+                            let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I64];
+                            self.ensure_vec(&CTy::U8);
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
                         "net_unix_set_passcred_fd" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
                             .map(CTy::Named),
@@ -28537,6 +29507,11 @@ static void __N___clear(__N__ *m) {
                             self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
                                 .map(|n| CTy::Future(Box::new(CTy::Named(n))))
                         }
+                        "net_async_unix_send_with_fd"
+                        | "net_async_unix_recv_with_fd"
+                        | "net_async_unix_dgram_send_with_fd"
+                        | "net_async_unix_dgram_send_to_with_fd"
+                        | "net_async_unix_dgram_recv_with_fd" => self.async_unix_fd_ret_ty(n),
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -33514,7 +34489,12 @@ static void __N___clear(__N__ *m) {
             | "net_async_unix_dgram_recv"
             | "net_async_unix_dgram_recv_from"
             | "net_async_unix_recv_cred"
-            | "net_async_unix_dgram_recv_cred" => {
+            | "net_async_unix_dgram_recv_cred"
+            | "net_async_unix_send_with_fd"
+            | "net_async_unix_recv_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd"
+            | "net_async_unix_dgram_recv_with_fd" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
@@ -33540,6 +34520,13 @@ static void __N___clear(__N__ *m) {
                     ),
                     Some(CTy::Named(rname)),
                 )
+            }
+            "net_unix_send_with_fd"
+            | "net_unix_recv_with_fd"
+            | "net_unix_dgram_send_with_fd"
+            | "net_unix_dgram_send_to_with_fd"
+            | "net_unix_dgram_recv_with_fd" => {
+                return self.gen_net_unix_fd_sync_builtin(&name, args, span);
             }
             "net_unix_dgram_bind_fd"
             | "net_unix_dgram_connect_fd"
@@ -33623,6 +34610,9 @@ static void __N___clear(__N__ *m) {
                     ),
                     Some(CTy::Named(rname)),
                 )
+            }
+            "file_open_fd" | "file_read_fd" | "file_write_fd" | "file_close_fd" => {
+                return self.gen_file_builtin(&name, args, span);
             }
             "net_send_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
@@ -34593,6 +35583,216 @@ static void __N___clear(__N__ *m) {
             _ => return self.call_user_fn(name.clone(), callee, args, span),
         }
     }
+    fn gen_net_unix_fd_sync_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let i64_arg = |this: &mut Self, idx: usize| -> String {
+            let (v, ty) = match args.get(idx) {
+                Some(a) => this.expr_expect(a, Some(CTy::I64)),
+                None => ("0".to_string(), Some(CTy::I64)),
+            };
+            this.coerce(&ty, &CTy::I64, v)
+        };
+        match name {
+            "net_unix_send_with_fd"
+            | "net_unix_dgram_send_with_fd"
+            | "net_unix_dgram_send_to_with_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 Unix 传 fd 结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                let pf = i64_arg(self, 2);
+                if name == "net_unix_dgram_send_to_with_fd" {
+                    let (p, pt) = match args.get(3) {
+                        Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                        None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                    };
+                    let p = self.coerce(&pt, &CTy::Str, p);
+                    (
+                        format!(
+                            "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; int64_t _npf = {pf}; lx_str _np = {p}; \
+                             lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_unix_dgram_send_with_fd(_nf, (const char *)_nd.data, _nd.len, _npf, _np, 1, &_nm); {rname} _nr; \
+                             if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                        ),
+                        Some(CTy::Named(rname)),
+                    )
+                } else if name == "net_unix_dgram_send_with_fd" {
+                    (
+                        format!(
+                            "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; int64_t _npf = {pf}; lx_str _np = (lx_str){{ NULL, 0 }}; \
+                             lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_unix_dgram_send_with_fd(_nf, (const char *)_nd.data, _nd.len, _npf, _np, 0, &_nm); {rname} _nr; \
+                             if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                        ),
+                        Some(CTy::Named(rname)),
+                    )
+                } else {
+                    (
+                        format!(
+                            "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; int64_t _npf = {pf}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                             int32_t _nc = lx_net_unix_send_with_fd(_nf, (const char *)_nd.data, _nd.len, _npf, &_nm); {rname} _nr; \
+                             if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                        ),
+                        Some(CTy::Named(rname)),
+                    )
+                }
+            }
+            "net_unix_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 Unix 收 fd 结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let m = i64_arg(self, 1);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; int64_t _nfd = -1; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_unix_recv_with_fd(_nf, _nmx, &_nb, &_nl, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); _nr.u.Ok.f0.f1 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_dgram_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 UnixDatagram 收 fd 结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let m = i64_arg(self, 1);
+                let (wf, wft) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let wf = self.coerce(&wft, &CTy::I32, wf);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; int32_t _nwf = {wf}; \
+                         char *_nb = NULL; int64_t _nl = 0; lx_str _np = (lx_str){{ NULL, 0 }}; int64_t _nfd = -1; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_unix_dgram_recv_with_fd(_nf, _nmx, _nwf, &_nb, &_nl, &_np, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); _nr.u.Ok.f0.f1 = _np; _nr.u.Ok.f0.f2 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            _ => ("0".to_string(), Some(CTy::Unit)),
+        }
+    }
+    fn gen_file_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        let i64_arg = |this: &mut Self, idx: usize| -> String {
+            let (v, ty) = match args.get(idx) {
+                Some(a) => this.expr_expect(a, Some(CTy::I64)),
+                None => ("0".to_string(), Some(CTy::I64)),
+            };
+            this.coerce(&ty, &CTy::I64, v)
+        };
+        match name {
+            "file_open_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建文件打开结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (p, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let p = self.coerce(&pt, &CTy::Str, p);
+                let (c, ct) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let c = self.coerce(&ct, &CTy::I32, c);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {p}; int32_t _ncr = {c}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_file_open(_np, _ncr, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_read_fd" => {
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建文件读取结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let m = i64_arg(self, 1);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_file_read(_nf, _nmx, &_nb, &_nl, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_write_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建文件写入结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_file_write(_nf, (const char *)_nd.data, _nd.len, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_close_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建文件关闭结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_file_close(_nf, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            _ => ("0".to_string(), Some(CTy::Unit)),
+        }
+    }
     fn gen_net_udp_option_builtin(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
         let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
             self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
@@ -35131,6 +36331,189 @@ static void __N___clear(__N__ *m) {
                      lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_dgram_recv_cred_poll; \
                      _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
                      _af{id}->cancel = &lx_anet_unix_dgram_recv_cred_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            _ => ("0".into(), None),
+        }
+    }
+    fn async_unix_fd_ret_ty(&mut self, name: &str) -> Option<CTy> {
+        match name {
+            "net_async_unix_send_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd" => self
+                .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+            "net_async_unix_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I64];
+                self.ensure_tuple(&tup);
+                self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                    .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+            }
+            "net_async_unix_dgram_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I64];
+                self.ensure_tuple(&tup);
+                self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                    .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+            }
+            _ => None,
+        }
+    }
+    fn gen_net_unix_fd_async_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        match name {
+            "net_async_unix_send_with_fd"
+            | "net_async_unix_dgram_send_with_fd"
+            | "net_async_unix_dgram_send_to_with_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                let (pf, pft) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let pf = self.coerce(&pft, &CTy::I64, pf);
+                let id = self.block_id;
+                self.block_id += 1;
+                if name == "net_async_unix_dgram_send_to_with_fd" {
+                    let (pth, ptt) = match args.get(3) {
+                        Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                        None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                    };
+                    let pth = self.coerce(&ptt, &CTy::Str, pth);
+                    let code = format!(
+                        "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _ad{id} = {d}; int64_t _apf{id} = {pf}; lx_str _ap{id} = {pth}; \
+                         lx_anet_unix_dgram_send_fd_env *_ae{id} = (lx_anet_unix_dgram_send_fd_env *)lx_gc_alloc(sizeof(lx_anet_unix_dgram_send_fd_env)); \
+                         lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                         _ae{id}->data = (const char *)_ad{id}.data; _ae{id}->len = _ad{id}.len; _ae{id}->pass_fd = _apf{id}; \
+                         _ae{id}->path = _ap{id}; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                         lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                         lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_dgram_send_fd_poll; \
+                         _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                         _af{id}->cancel = &lx_anet_unix_dgram_send_fd_cancel; _af{id}; }})"
+                    );
+                    (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+                } else if name == "net_async_unix_dgram_send_with_fd" {
+                    let code = format!(
+                        "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _ad{id} = {d}; int64_t _apf{id} = {pf}; \
+                         lx_anet_unix_dgram_send_fd_env *_ae{id} = (lx_anet_unix_dgram_send_fd_env *)lx_gc_alloc(sizeof(lx_anet_unix_dgram_send_fd_env)); \
+                         lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                         _ae{id}->data = (const char *)_ad{id}.data; _ae{id}->len = _ad{id}.len; _ae{id}->pass_fd = _apf{id}; \
+                         _ae{id}->path = (lx_str){{ NULL, 0 }}; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                         lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                         lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_dgram_send_fd_poll; \
+                         _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                         _af{id}->cancel = &lx_anet_unix_dgram_send_fd_cancel; _af{id}; }})"
+                    );
+                    (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+                } else {
+                    let code = format!(
+                        "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _ad{id} = {d}; int64_t _apf{id} = {pf}; \
+                         lx_anet_unix_send_fd_env *_ae{id} = (lx_anet_unix_send_fd_env *)lx_gc_alloc(sizeof(lx_anet_unix_send_fd_env)); \
+                         lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                         _ae{id}->data = (const char *)_ad{id}.data; _ae{id}->len = _ad{id}.len; _ae{id}->pass_fd = _apf{id}; \
+                         _ae{id}->off = 0; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; _ae{id}->fd_sent = 0; \
+                         lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                         lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_send_fd_poll; \
+                         _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                         _af{id}->cancel = &lx_anet_unix_send_fd_cancel; _af{id}; }})"
+                    );
+                    (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+                }
+            }
+            "net_async_unix_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err(
+                        "LX0250",
+                        "内建 AsyncUnixStream 收 fd 结果类型实例化失败",
+                        span,
+                    );
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {m}; \
+                     lx_anet_unix_recv_fd_env *_ae{id} = (lx_anet_unix_recv_fd_env *)lx_gc_alloc(sizeof(lx_anet_unix_recv_fd_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->max = _amx{id}; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_recv_fd_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_unix_recv_fd_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_unix_dgram_recv_with_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err(
+                        "LX0250",
+                        "内建 AsyncUnixDatagram 收 fd 结果类型实例化失败",
+                        span,
+                    );
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let (wf, wft) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let wf = self.coerce(&wft, &CTy::I32, wf);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {m}; int32_t _awf{id} = {wf}; \
+                     lx_anet_unix_dgram_recv_fd_env *_ae{id} = (lx_anet_unix_dgram_recv_fd_env *)lx_gc_alloc(sizeof(lx_anet_unix_dgram_recv_fd_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->max = _amx{id}; \
+                     _ae{id}->wid = 0; _ae{id}->with_from = _awf{id}; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_dgram_recv_fd_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_unix_dgram_recv_fd_cancel; _af{id}; }})"
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }

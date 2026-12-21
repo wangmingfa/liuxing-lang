@@ -9,6 +9,8 @@
 // 异步接口由运行时 fd waiter poller 驱动，不阻塞 worker 线程；监听 socket 的
 // `accept` 可被 with_timeout/取消打断且不关闭监听 fd。
 
+use core::file::File
+
 pub struct TcpStream {
     fd: i64,
     tls: i64,
@@ -1170,6 +1172,30 @@ impl UnixStream {
         Result::Ok((t.0, cred))
     }
 
+    // 发送数据并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空；发送端保留 fd 所有权）
+    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("UnixStream: TLS 流不支持 send_with_fd")
+        }
+        let pass_fd = fd.fd
+        net_unix_send_with_fd(self.fd, data, pass_fd)
+    }
+
+    // 接收数据并附带一个文件描述符；返回的新 File 独立拥有该 fd，需要自行 close
+    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("UnixStream: TLS 流不支持 recv_with_fd")
+        }
+        let t = net_unix_recv_with_fd(self.fd, max as i64)?
+        Result::Ok((t.0, File { fd: t.1, closed: false }))
+    }
+
     // 幂等关闭：已关闭直接 Ok；不删除绑定的 socket 文件
     fn close(&mut self): Result<(), str> {
         if self.closed {
@@ -1465,6 +1491,32 @@ impl AsyncUnixStream {
         Result::Ok((t.0, cred))
     }
 
+    // 异步发送数据并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空；取消前未发送则不会消费数据/fd）
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncUnixStream: TLS 流不支持 send_with_fd")
+        }
+        let pass_fd = fd.fd
+        let r = net_async_unix_send_with_fd(self.fd, data, pass_fd).await
+        r
+    }
+
+    // 异步接收数据并附带一个文件描述符；返回的新 File 独立拥有该 fd
+    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.tls != 0 {
+            return Result::Err("AsyncUnixStream: TLS 流不支持 recv_with_fd")
+        }
+        let r = net_async_unix_recv_with_fd(self.fd, max as i64).await
+        let t = r?
+        Result::Ok((t.0, File { fd: t.1, closed: false }))
+    }
+
     // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
     fn peer_credentials(&self): Result<PeerCredentials, str> {
         if self.closed {
@@ -1684,6 +1736,48 @@ impl UnixDatagram {
         Result::Ok((t.0, t.1, cred))
     }
 
+    // 向已 connect 对端发送数据报并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空）
+    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UnixDatagram: 未 connect")
+        }
+        let pass_fd = fd.fd
+        net_unix_dgram_send_with_fd(self.fd, data, pass_fd)
+    }
+
+    // 向目标路径发送数据报并附带一个文件描述符（不要求 connect）
+    fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        let pass_fd = fd.fd
+        net_unix_dgram_send_to_with_fd(self.fd, data, pass_fd, path)
+    }
+
+    // 读取已 connect 对端的数据报并附带一个文件描述符
+    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UnixDatagram: 未 connect")
+        }
+        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 0)?
+        Result::Ok((t.0, File { fd: t.2, closed: false }))
+    }
+
+    // 读取任意来源的数据报、来源路径与一个文件描述符
+    fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 1)?
+        Result::Ok((t.0, t.1, File { fd: t.2, closed: false }))
+    }
+
     // 幂等关闭；不删除绑定的 socket 文件
     fn close(&mut self): Result<(), str> {
         if self.closed {
@@ -1816,6 +1910,52 @@ impl AsyncUnixDatagram {
         let t = r?
         let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
         Result::Ok((t.0, t.1, cred))
+    }
+
+    // 异步向已 connect 对端发送数据报并附带一个文件描述符
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUnixDatagram: 未 connect")
+        }
+        let pass_fd = fd.fd
+        let r = net_async_unix_dgram_send_with_fd(self.fd, data, pass_fd).await
+        r
+    }
+
+    // 异步向目标路径发送数据报并附带一个文件描述符（不要求 connect）
+    async fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let pass_fd = fd.fd
+        let r = net_async_unix_dgram_send_to_with_fd(self.fd, data, pass_fd, path).await
+        r
+    }
+
+    // 异步读取已 connect 对端的数据报并附带一个文件描述符
+    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUnixDatagram: 未 connect")
+        }
+        let r = net_async_unix_dgram_recv_with_fd(self.fd, max as i64, 0).await
+        let t = r?
+        Result::Ok((t.0, File { fd: t.2, closed: false }))
+    }
+
+    // 异步读取任意来源的数据报、来源路径与一个文件描述符
+    async fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let r = net_async_unix_dgram_recv_with_fd(self.fd, max as i64, 1).await
+        let t = r?
+        Result::Ok((t.0, t.1, File { fd: t.2, closed: false }))
     }
 
     fn close(&mut self): Result<(), str> {

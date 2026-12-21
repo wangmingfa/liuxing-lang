@@ -1,0 +1,62 @@
+// 最小文件句柄：File 是不透明结构体（fd 私有），同步打开/读取/写入/关闭。
+// 进入 MustClose 体系：close() 幂等可失败，drop() 兜底释放 fd；
+// 忘记 close 会触发 W0101 告警。底层 fd 由编译器内建 `file_*_fd` 操作。
+
+pub struct File {
+    fd: i64,
+    closed: bool,
+}
+
+impl File {
+    // 只读打开现有文件
+    fn open(path: str): Result<File, str> {
+        let fd = file_open_fd(path, 0)?
+        Result::Ok(File { fd: fd, closed: false })
+    }
+
+    // 创建/截断文件并以只写方式打开（权限 0644）
+    fn create(path: str): Result<File, str> {
+        let fd = file_open_fd(path, 1)?
+        Result::Ok(File { fd: fd, closed: false })
+    }
+
+    // 读取至多 max 字节；EOF 返回空 Vec
+    fn read(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("File: 已关闭")
+        }
+        file_read_fd(self.fd, max as i64)
+    }
+
+    // 写完全部字节（循环处理短写）；空切片直接成功
+    fn write(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("File: 已关闭")
+        }
+        file_write_fd(self.fd, data)
+    }
+
+    // 幂等关闭；已关闭直接 Ok；之后 read/write 返回已关闭错误
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let fd = self.fd
+        self.fd = -1
+        file_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = file_close_fd(fd)
+    }
+}

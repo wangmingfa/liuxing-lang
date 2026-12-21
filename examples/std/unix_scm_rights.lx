@@ -1,0 +1,60 @@
+// Unix domain socket 传递文件描述符（POSIX SCM_RIGHTS）：
+// 同步 UnixStream::send_with_fd / recv_with_fd 与 UnixDatagram::send_to_with_fd /
+// recv_from_with_fd，接收端拿到新的 core::file::File 并读取文件内容。
+// 运行：lx run examples/std/unix_scm_rights.lx
+// 注意：bind 不自动删除已存在路径，首次运行前请清理旧 socket 文件：
+//   rm -f /tmp/lx_unix_scm_rights_demo.sock /tmp/lx_unix_scm_rights_listen.sock
+// Windows 上 Unix socket 返回 UnixSocket: 当前平台不支持。
+use core::file::File
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn streamSender(path: str, filePath: str): Result<i64, str> {
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let mut f = File::open(filePath)?
+    let tag = "stream".to_bytes()
+    s.send_with_fd(&tag[..], &f)?
+    let _ = f.close()?
+    let _ = s.close()
+    Result::Ok(1)
+}
+
+fn main(): Result<(), str> {
+    let fp = "/tmp/lx_unix_scm_rights_demo.txt"
+    let mut w = File::create(fp)?
+    let bytes = "fd content".to_bytes()
+    w.write(&bytes[..])?
+    let _ = w.close()?
+    let mut src = File::open(fp)?
+    defer src.close()
+
+    let dpath = "/tmp/lx_unix_scm_rights_demo.sock"
+    let mut server = UnixDatagram::bind(dpath)?
+    defer server.close()
+    let mut client = UnixDatagram::unbound()?
+    let dm = "datagram".to_bytes()
+    client.send_to_with_fd(&dm[..], dpath, &src)?
+    let got = server.recv_from_with_fd(64)?
+    let mut recvFile = got.2
+    let data = recvFile.read(64)?
+    println("datagram_len=" + to_string(got.0.len() as i64) + " file_len=" + to_string(data.len() as i64))
+    let _ = recvFile.close()?
+    let _ = client.close()
+
+    let lpath = "/tmp/lx_unix_scm_rights_listen.sock"
+    let mut listener = UnixListener::bind(lpath)?
+    let t = spawn_thread { streamSender(lpath, fp) }
+    let mut conn = listener.accept()?
+    let sg = conn.recv_with_fd(64)?
+    let mut sf = sg.1
+    let sdata = sf.read(64)?
+    println("stream_len=" + to_string(sg.0.len() as i64) + " file_len=" + to_string(sdata.len() as i64))
+    let _ = sf.close()?
+    let _ = conn.close()
+    let _ = listener.close()
+    let jr = t.await
+    let _ = jr?
+    Result::Ok(())
+}
