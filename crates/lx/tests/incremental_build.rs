@@ -1371,3 +1371,111 @@ fn split_json_pat_helper_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_ffi_vec_copy_helpers_stay_out_of_public_header() {
+    // 第十三批：C 返回 Vec<T> 的逐元素深拷贝 helper 按引用注入使用方单元，
+    // 公共头只保留 extern 声明及其直接引用的 lx_ffi_vec_view 视图 typedef。
+    let dir = temp_root("split-ffivec");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(p.join("ffi")).expect("建工程目录失败");
+    std::fs::write(
+        p.join("lx.toml"),
+        "[package]\nname = \"split_ffivec\"\n\n[[bin]]\nname = \"app\"\npath = \"main.lx\"\n\n[[ffi]]\nsource = \"ffi/adapter.c\"\n",
+    )
+    .expect("写 lx.toml 失败");
+    std::fs::write(
+        p.join("ffi/adapter.c"),
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef struct { const void *data; int64_t len; } LxVecView;\nstatic int32_t s13_ints[2] = {1, 2};\nstatic double s13_floats[3] = {1.5, 2.5, 3.5};\nLxVecView s13_get_ints(void) { return (LxVecView){ s13_ints, 2 }; }\nLxVecView s13_get_floats(void) { return (LxVecView){ s13_floats, 3 }; }\n",
+    )
+    .expect("写 adapter.c 失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "#[ffi(symbol = \"s13_get_ints\")]\nextern fn get_ints(): Vec<i32>;\n#[ffi(symbol = \"s13_get_floats\")]\nextern fn get_floats(): Vec<f64>;\n\npub fn fa(): usize {\n    let v = get_ints()\n    v.len()\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "FFI Vec 工程首次 split build");
+    assert!(stats(&out1.stderr).1 >= 2);
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 只改 A 的函数体（从调用返回 Vec<i32> 改为调用已声明的返回 Vec<f64>）：
+    // 公共头里的 extern 声明不变，A 单元与链接重编，B/core 单元命中对象缓存。
+    std::fs::write(
+        &a,
+        "#[ffi(symbol = \"s13_get_ints\")]\nextern fn get_ints(): Vec<i32>;\n#[ffi(symbol = \"s13_get_floats\")]\nextern fn get_floats(): Vec<f64>;\n\npub fn fa(): usize {\n    let v = get_floats()\n    v.len()\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "切换 FFI Vec 返回元素类型后 split build");
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 函数体应仅重编 A + 链接，公共头不变"
+    );
+    assert_eq!(run_exe(&exe), "3\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 ffi vec chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        hdr.contains("typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;")
+            && hdr.contains("extern lx_ffi_vec_view s13_get_ints(void);")
+            && hdr.contains("extern lx_ffi_vec_view s13_get_floats(void);"),
+        "公共头应保留视图 typedef 与 extern 声明"
+    );
+    assert!(
+        !hdr.contains("lx_ffi_vec_copy_")
+            && !hdr.contains("lx_vec_i32")
+            && !hdr.contains("lx_vec_f64"),
+        "公共头不应含 FFI Vec 拷贝 helper 及被其引用的 Vec 类型/运行时"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("static lx_vec_f64 lx_ffi_vec_copy_f64(")
+            && ua.contains("typedef struct lx_vec_f64 {"),
+        "A 单元应注入其引用的 f64 拷贝 helper 与 Vec 类型"
+    );
+    assert!(
+        !ua.contains("lx_ffi_vec_copy_i32("),
+        "A 单元已不再调用 i32 返回，不应注入未引用的 i32 拷贝 helper"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("lx_ffi_vec_") && !ub.contains("lx_vec_f64"),
+        "未引用 FFI Vec 返回的 B 单元不应注入 helper 或 Vec 类型"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

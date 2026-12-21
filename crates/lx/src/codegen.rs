@@ -1005,6 +1005,10 @@ pub struct Codegen {
     /// 第十二批：切分模式下 JSON 模式匹配辅助（`lx_json_pat_obj_get/only`）
     /// 按引用注入，只在真正引用它们的单元里出现。
     split_json_pat_chunks: Vec<(Vec<String>, String)>,
+    /// 第十三批：切分模式下 FFI `Vec<T>` 返回视图 typedef 与逐元素深拷贝 helper
+    /// 按引用注入，不再整批留在公共头。
+    split_ffi_vec_view_chunks: Vec<(Vec<String>, String)>,
+    split_ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1748,6 +1752,8 @@ fn generate_inner(
         split_key_helper_chunks: Vec::new(),
         split_map_runtime_chunks: Vec::new(),
         split_json_pat_chunks: Vec::new(),
+        split_ffi_vec_view_chunks: Vec::new(),
+        split_ffi_vec_copy_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1804,6 +1810,8 @@ fn generate_inner(
         key_helper_chunks: std::mem::take(&mut g.split_key_helper_chunks),
         map_runtime_chunks: std::mem::take(&mut g.split_map_runtime_chunks),
         json_pat_chunks: std::mem::take(&mut g.split_json_pat_chunks),
+        ffi_vec_view_chunks: std::mem::take(&mut g.split_ffi_vec_view_chunks),
+        ffi_vec_copy_chunks: std::mem::take(&mut g.split_ffi_vec_copy_chunks),
     }
 }
 
@@ -1957,6 +1965,8 @@ pub fn generate_split(
         key_helper_chunks,
         map_runtime_chunks,
         json_pat_chunks,
+        ffi_vec_view_chunks,
+        ffi_vec_copy_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1996,7 +2006,9 @@ pub fn generate_split(
         .replace("/*__LX_SLICE_HELPERS__*/", "")
         .replace("/*__LX_KEY_HELPERS__*/", "")
         .replace("/*__LX_MAP_RUNTIME__*/", "")
-        .replace("/*__LX_JSON_PAT_HELPERS__*/", "");
+        .replace("/*__LX_JSON_PAT_HELPERS__*/", "")
+        .replace("/*__LX_FFI_VEC_VIEW__*/", "")
+        .replace("/*__LX_FFI_VEC_COPIES__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2025,6 +2037,8 @@ pub fn generate_split(
             &key_helper_chunks[..],
             &map_runtime_chunks[..],
             &json_pat_chunks[..],
+            &ffi_vec_view_chunks[..],
+            &ffi_vec_copy_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2048,7 +2062,9 @@ pub fn generate_split(
         .replace("/*__LX_SLICE_HELPERS__*/", &header_groups[14])
         .replace("/*__LX_KEY_HELPERS__*/", &header_groups[15])
         .replace("/*__LX_MAP_RUNTIME__*/", &header_groups[16])
-        .replace("/*__LX_JSON_PAT_HELPERS__*/", &header_groups[17]);
+        .replace("/*__LX_JSON_PAT_HELPERS__*/", &header_groups[17])
+        .replace("/*__LX_FFI_VEC_VIEW__*/", &header_groups[18])
+        .replace("/*__LX_FFI_VEC_COPIES__*/", &header_groups[19]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2107,6 +2123,8 @@ pub fn generate_split(
                     &key_helper_chunks[..],
                     &map_runtime_chunks[..],
                     &json_pat_chunks[..],
+                    &ffi_vec_view_chunks[..],
+                    &ffi_vec_copy_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2128,6 +2146,8 @@ pub fn generate_split(
             let key_helper_decls = &unit_groups[15];
             let map_runtime_decls = &unit_groups[16];
             let json_pat_decls = &unit_groups[17];
+            let ffi_vec_view_decls = &unit_groups[18];
+            let ffi_vec_copy_decls = &unit_groups[19];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2147,6 +2167,10 @@ pub fn generate_split(
             }
             if !slice_typedef_decls.is_empty() {
                 src.push_str(slice_typedef_decls);
+                src.push('\n');
+            }
+            if !ffi_vec_view_decls.is_empty() {
+                src.push_str(ffi_vec_view_decls);
                 src.push('\n');
             }
             if !type_decls.is_empty() {
@@ -2203,6 +2227,10 @@ pub fn generate_split(
             }
             if !json_pat_decls.is_empty() {
                 src.push_str(json_pat_decls);
+                src.push('\n');
+            }
+            if !ffi_vec_copy_decls.is_empty() {
+                src.push_str(ffi_vec_copy_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2284,6 +2312,9 @@ pub struct SplitOut {
     pub map_runtime_chunks: Vec<(Vec<String>, String)>,
     /// 第十二批：JSON 模式匹配辅助 chunk。
     pub json_pat_chunks: Vec<(Vec<String>, String)>,
+    /// 第十三批：FFI Vec 返回视图 typedef 与拷贝 helper chunk。
+    pub ffi_vec_view_chunks: Vec<(Vec<String>, String)>,
+    pub ffi_vec_copy_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16569,76 +16600,91 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         if !self.ffi_vec_returns.is_empty() {
-            self.out
-                .push_str("typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;\n");
+            let view = "typedef struct { const void *data; int64_t len; } lx_ffi_vec_view;\n";
+            if self.split {
+                self.out.push_str("/*__LX_FFI_VEC_VIEW__*/\n");
+                self.out.push_str("/*__LX_FFI_VEC_COPIES__*/\n");
+                self.split_ffi_vec_view_chunks
+                    .push((vec!["lx_ffi_vec_view".to_string()], view.to_string()));
+            } else {
+                self.out.push_str(view);
+            }
             for ret in self.ffi_vec_returns.clone() {
                 let CTy::Vec(elem) = &ret else { continue };
                 let vname = format!("lx_vec_{}", self.mangle(elem));
                 let copy = format!("lx_ffi_vec_copy_{}", self.mangle(elem));
                 let e = elem.c();
+                let mut code = String::new();
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "static {vname} {copy}(const void *src, int64_t len) {{"
                 );
-                let _ = writeln!(self.out, "    {vname} v = {vname}_new();");
+                let _ = writeln!(code, "    {vname} v = {vname}_new();");
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "    if (len < 0 || (len > 0 && !src)) {{ fprintf(stderr, \"panic: invalid C vec return (data/len)\\n\"); exit(1); }}"
                 );
-                let _ = writeln!(self.out, "    if (len == 0) return v;");
+                let _ = writeln!(code, "    if (len == 0) return v;");
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "    if ((uint64_t)len > (uint64_t)(SIZE_MAX / sizeof({e}))) {{ fprintf(stderr, \"panic: C vec return too large\\n\"); exit(1); }}"
                 );
-                let _ = writeln!(self.out, "    size_t bytes = (size_t)len * sizeof({e});");
-                let _ = writeln!(self.out, "    void *buf;");
+                let _ = writeln!(code, "    size_t bytes = (size_t)len * sizeof({e});");
+                let _ = writeln!(code, "    void *buf;");
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "    if (LX_GC_ON) {{ buf = lx_gc_alloc(bytes); lx_gc_keep(buf); }} else {{ buf = malloc(bytes); }}"
                 );
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "    if (!buf) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
                 );
                 if *elem.as_ref() == CTy::Str {
                     // 阶段 17：逐元素深拷贝字符串内容，避免返回后 C 缓冲失效成悬垂。
-                    let _ = writeln!(self.out, "    const lx_str *_srcs = (const lx_str *)src;");
-                    let _ = writeln!(self.out, "    lx_str *_dsts = (lx_str *)buf;");
-                    let _ = writeln!(self.out, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
+                    let _ = writeln!(code, "    const lx_str *_srcs = (const lx_str *)src;");
+                    let _ = writeln!(code, "    lx_str *_dsts = (lx_str *)buf;");
+                    let _ = writeln!(code, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
                     let _ = writeln!(
-                        self.out,
+                        code,
                         "        if (_srcs[_i].len < 0 || (_srcs[_i].len > 0 && !_srcs[_i].data)) {{ fprintf(stderr, \"panic: invalid C vec return (data/len)\\n\"); exit(1); }}"
                     );
                     let _ = writeln!(
-                        self.out,
+                        code,
                         "        _dsts[_i] = lx_ffi_str_copy(_srcs[_i].len > 0 ? _srcs[_i].data : \"\", _srcs[_i].len);"
                     );
-                    let _ = writeln!(self.out, "    }}");
+                    let _ = writeln!(code, "    }}");
                 } else if let CTy::Vec(inner) = elem.as_ref() {
                     // 阶段 17：嵌套 Vec 逐元素递归深拷贝内层。
                     let inner_copy = format!("lx_ffi_vec_copy_{}", self.mangle(inner));
                     let inner_name = format!("lx_vec_{}", self.mangle(inner));
                     let _ = writeln!(
-                        self.out,
+                        code,
                         "    const {inner_name} *_srcs = (const {inner_name} *)src;"
                     );
-                    let _ = writeln!(self.out, "    {inner_name} *_dsts = ({inner_name} *)buf;");
-                    let _ = writeln!(self.out, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
+                    let _ = writeln!(code, "    {inner_name} *_dsts = ({inner_name} *)buf;");
+                    let _ = writeln!(code, "    for (int64_t _i = 0; _i < len; _i += 1) {{");
                     let _ = writeln!(
-                        self.out,
+                        code,
                         "        _dsts[_i] = {inner_copy}(_srcs[_i].data, _srcs[_i].len);"
                     );
-                    let _ = writeln!(self.out, "    }}");
+                    let _ = writeln!(code, "    }}");
                 } else {
-                    let _ = writeln!(self.out, "    memcpy(buf, src, bytes);");
+                    let _ = writeln!(code, "    memcpy(buf, src, bytes);");
                 }
                 let _ = writeln!(
-                    self.out,
+                    code,
                     "    v.data = buf; v.len = len; v.cap = len; return v;"
                 );
-                let _ = writeln!(self.out, "}}");
+                let _ = writeln!(code, "}}");
+                if self.split {
+                    self.split_ffi_vec_copy_chunks.push((vec![copy], code));
+                } else {
+                    self.out.push_str(&code);
+                }
             }
-            self.out.push('\n');
+            if !self.split {
+                self.out.push('\n');
+            }
         }
         for decl in self.extern_decls.values() {
             self.out.push_str(decl);
