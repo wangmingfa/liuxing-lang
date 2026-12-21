@@ -682,6 +682,9 @@ pub struct Codegen {
     suspending_methods: std::collections::HashSet<String>,
     /// 异步方法声明表：poll 键 -> (impl 键, 方法 AST)，按需生成 poll 用
     async_method_decls: HashMap<String, (String, FnDecl)>,
+    /// 第二批：全部会真挂起的 async 顶层函数声明（按名称索引），供按需
+    /// 递归预生成 poll——调用点所在的函数可能比被调函数更早生成。
+    suspending_fn_decls: HashMap<String, FnDecl>,
     /// trait 默认 async 方法体单态化时的 trait 泛型实参替换表（按 stem 索引）
     async_method_subst: HashMap<String, HashMap<String, CTy>>,
     /// trait 默认 async 方法体单态化时的关联类型绑定（按 stem 索引）
@@ -956,6 +959,13 @@ pub struct Codegen {
     /// 攒在所属单元顶部（与 `split_unit_defs` 定义配套），避免 A 模块增删闭包
     /// 改动公共头文件连带失效其它模块的 `.o` 缓存。
     split_unit_prefixes: Vec<(String, String)>,
+    /// C14 增量第二批：切分模式下的用户函数/方法原型不写公共头，攒在这里
+    /// 由 `generate_split` 按引用扫描注入头/各单元，避免模块新增函数改动
+    /// `lx_prog.h` 让全部 `.o` 失效。
+    split_user_protos: Vec<(String, String)>,
+    /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
+    /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
+    async_starter_params: HashMap<String, Vec<CTy>>,
     /// 当前正在生成的函数体属于哪个切分单元（`unit_key` 的结果；单态化实例
     /// 统一 `*inst`）。闭包 / 任务体 / trampoline 落段看它，而不是看名字。
     cur_unit: String,
@@ -1552,6 +1562,7 @@ fn generate_inner(
         suspending_fns: std::collections::HashSet::new(),
         suspending_methods: std::collections::HashSet::new(),
         async_method_decls: HashMap::new(),
+        suspending_fn_decls: HashMap::new(),
         async_method_subst: HashMap::new(),
         async_method_assoc: HashMap::new(),
         poll_gen_stack: HashSet::new(),
@@ -1676,6 +1687,8 @@ fn generate_inner(
         split,
         split_unit_defs: Vec::new(),
         split_unit_prefixes: Vec::new(),
+        split_user_protos: Vec::new(),
+        async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
         tests,
@@ -1712,7 +1725,30 @@ fn generate_inner(
         diags: g.diags,
         unit_defs: std::mem::take(&mut g.split_unit_defs),
         unit_prefixes: std::mem::take(&mut g.split_unit_prefixes),
+        user_protos: std::mem::take(&mut g.split_user_protos),
     }
+}
+
+/// C14 增量第二批：抽取文本里的 ASCII 标识符集合，供用户原型按引用注入。
+/// 只做词法级匹配（不含字符串/注释过滤），宁可多注入声明也不漏注入导致
+/// C 隐式声明；多注入的原型不影响语义，也只在相关单元自己变化时才变。
+fn ident_refs(text: &str) -> std::collections::HashSet<&str> {
+    let bytes = text.as_bytes();
+    let mut set = std::collections::HashSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            set.insert(&text[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+    set
 }
 
 /// C14：切分模式的产物——一个运行库 + 一个程序头 + 每个模块一个 `.c`。
@@ -1735,13 +1771,38 @@ pub fn generate_split(
         mut diags,
         unit_defs,
         unit_prefixes,
+        user_protos,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
         None => ("", text.as_str()),
     };
     let rt = crate::csplit::externalize_runtime(rt);
-    let prog = crate::csplit::split_program(rest);
+    let mut prog = crate::csplit::split_program(rest);
+    // C14 增量第二批：函数/方法原型从公共头挪到按引用注入表。
+    // 显式原型（fn_order / 方法）之外，再补上各单元定义里的原型（泛型实例
+    // 等只有定义、没有提前发原型）；同名以显式声明优先。先处理公共头自身
+    // （drop glue / dyn vtable 等可能引用用户函数），单元组装完后再各自扫描。
+    let mut all_protos = user_protos;
+    for text in prog.units.values() {
+        for (sym, decl) in crate::csplit::defined_prototype_pairs(text) {
+            if !all_protos.iter().any(|(n, _)| *n == sym) {
+                all_protos.push((sym, decl));
+            }
+        }
+    }
+    let header_without_marker = prog.header.replace("/*__LX_USER_PROTOS__*/", "");
+    let header_ids = ident_refs(&header_without_marker);
+    let mut header_protos = String::new();
+    for (sym, decl) in &all_protos {
+        if header_ids.contains(sym.as_str()) {
+            header_protos.push_str(decl);
+            header_protos.push('\n');
+        }
+    }
+    prog.header = prog
+        .header
+        .replace("/*__LX_USER_PROTOS__*/", &header_protos);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -1768,7 +1829,31 @@ pub fn generate_split(
     let units: Vec<(String, String)> = units
         .into_iter()
         .map(|(k, body)| {
+            let mut decls = String::new();
+            let mut seen: Vec<&str> = Vec::new();
+            // 扫描顺序覆盖 typedef / static 原型 / 函数体 + 单元追加定义；
+            // 按符号名查表，只注入本单元实际引用到的用户函数原型。
+            let mut scan = String::new();
+            if let Some(tds) = unit_typedefs.get(&k) {
+                scan.push_str(tds);
+            }
+            if let Some(ps) = unit_protos.get(&k) {
+                scan.push_str(ps);
+            }
+            scan.push_str(&body);
+            let ids = ident_refs(&scan);
+            for (sym, decl) in &all_protos {
+                if ids.contains(sym.as_str()) && !seen.contains(&sym.as_str()) {
+                    seen.push(sym.as_str());
+                    decls.push_str(decl);
+                    decls.push('\n');
+                }
+            }
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
+            if !decls.is_empty() {
+                src.push_str(&decls);
+                src.push('\n');
+            }
             if let Some(tds) = unit_typedefs.get(&k) {
                 src.push_str(tds);
                 src.push('\n');
@@ -1812,8 +1897,11 @@ pub struct SplitOut {
     /// `--split` 下不进头文件的函数定义：单元键 → 要追加到该单元 `.c` 的内容
     /// （闭包 / 任务体 / trampoline，见 `Codegen::split_unit_defs`）
     pub unit_defs: Vec<(String, String)>,
-    /// 切分模式下单元顶部的私有 typedef（闭包 env / spawn task env）
+    /// 切分模式下单元顶部的私有 typedef（闭包 env / spawn task env / 迭代器状态）
     pub unit_prefixes: Vec<(String, String)>,
+    /// 切分模式下移出公共头的用户函数/方法原型（符号名，声明文本）；由
+    /// `generate_split` 按引用扫描注入公共头和各自单元。
+    pub user_protos: Vec<(String, String)>,
 }
 
 impl SplitOut {
@@ -5014,6 +5102,27 @@ impl Codegen {
         let mut ps = vec!["void *_p".to_string()];
         for (idx, pt) in msig.params.iter().enumerate() {
             ps.push(Self::dyn_param_decl(pt, idx));
+        }
+        // 第二批：切分模式下 shim 在公共头里，但不能摸单元私有的 env typedef
+        // 和 poll 符号；改为调用所属单元的导出 starter（原型按引用注入头文件）。
+        if self.split {
+            let mut vals: Vec<String> = Vec::new();
+            match msig.self_kind {
+                SelfKind::Value => vals.push(format!("(*(({cself} *)_p))")),
+                SelfKind::Ref => vals.push(format!("((const {cself} *)_p)")),
+                SelfKind::RefMut => vals.push(format!("(({cself} *)_p)")),
+                SelfKind::Static => {}
+            }
+            for i in 0..msig.params.len() {
+                vals.push(format!("p{i}"));
+            }
+            if let Some(call) = self.split_async_start_expr(&stem, vals) {
+                let mut body = String::new();
+                let _ = writeln!(body, "static lx_future *{shim}({}) {{", ps.join(", "));
+                let _ = writeln!(body, "    return {call};");
+                body.push_str("}\n");
+                return body;
+            }
         }
         let mut body = String::new();
         let _ = writeln!(body, "static lx_future *{shim}({}) {{", ps.join(", "));
@@ -15280,22 +15389,34 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
 
-        // C14：切分模式下去掉 `static`，这些函数要跨编译单元链接
+        // C14：切分模式下去掉 `static`，这些函数要跨编译单元链接。
+        // 第二批：切分模式下原型不直接写公共头，改攒 `split_user_protos`，
+        // 由 `generate_split` 按引用注入头/各单元；整段模式保持原样。
         let vis = self.vis();
+        if self.split {
+            self.out.push_str("/*__LX_USER_PROTOS__*/\n");
+        }
         for name in self.fn_order.clone() {
             if self.externs.contains_key(&name) {
                 continue;
             }
             let sig = self.fns[&name].clone();
             let retc = self.c_val(&sig.ret);
-            let _ = writeln!(
-                self.out,
-                "{}{} lx_{}({});",
-                vis,
-                retc,
-                name,
-                fn_params(&sig)
-            );
+            if self.split {
+                self.push_split_user_proto(
+                    format!("lx_{name}"),
+                    format!("{} lx_{}({});", retc, name, fn_params(&sig)),
+                );
+            } else {
+                let _ = writeln!(
+                    self.out,
+                    "{}{} lx_{}({});",
+                    vis,
+                    retc,
+                    name,
+                    fn_params(&sig)
+                );
+            }
         }
         if !self.ffi_vec_returns.is_empty() {
             self.out
@@ -15382,15 +15503,28 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             let retc = self.c_val(&sig.ret);
             let sig = &sig;
-            let _ = writeln!(
-                self.out,
-                "{}{} {}_{}({});",
-                vis,
-                retc,
-                sig.sym,
-                m,
-                method_params(sig.self_ty.clone().as_str(), sig)
-            );
+            if self.split {
+                let sym = format!("{}_{}", sig.sym, m);
+                self.push_split_user_proto(
+                    sym.clone(),
+                    format!(
+                        "{} {}({});",
+                        retc,
+                        sym,
+                        method_params(sig.self_ty.clone().as_str(), sig)
+                    ),
+                );
+            } else {
+                let _ = writeln!(
+                    self.out,
+                    "{}{} {}_{}({});",
+                    vis,
+                    retc,
+                    sig.sym,
+                    m,
+                    method_params(sig.self_ty.clone().as_str(), sig)
+                );
+            }
         }
         self.out.push('\n');
 
@@ -15518,9 +15652,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // suspending fn 的 future 需要它的 poll 符号），HashMap 的发射顺序
         // 不保证被引用者在前，因此统一先发前置声明。
         for name in polls.keys() {
-            // 整段模式仍是 static（同一 TU 内可见）；切分模式下 poll 定义落到
-            // 所属模块单元，跨单元构造 future 要取它的地址，因此去 static、
-            // 原型留在公共头，定义进 split_unit_defs。
+            // 整段模式仍是 static（同一 TU 内可见）；切分模式下 poll/cancel 也
+            // 改 static 并随单元定义落 `split_unit_defs`，原型由单元顶部
+            // `static_prototypes` 补齐——不写公共头（第二批）。
+            if self.split {
+                continue;
+            }
             let vis = self.vis();
             let _ = writeln!(
                 self.out,
@@ -15618,7 +15755,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 // 与句柄完成都通过 condvar 唤醒入口线程，主状态机真挂起。
                 // 链接性跟原型一致：切分模式下 `lx_main` 是跨单元导出的（非 static）
                 let vis = self.vis();
-                if main_ret == CTy::Unit {
+                if self.split && self.async_starter_params.contains_key("main") {
+                    // 第二批：切分模式下 env typedef 与 poll 都是 root 单元私有，
+                    // 入口 wrapper（`*entry` 单元）通过 root 导出的 starter 构造 future。
+                    if main_ret == CTy::Unit {
+                        self.out.push_str(&format!(
+                            "{vis}void lx_main(void) {{\n    lx_future *_mf = lx_async_start_main();\n    lx_task_handle *_mw = lx_main_waker_new();\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _mw;\n    lx_task_group_cur = (lx_task_group *)0;\n    while (_mf->fn(_mf->env, (void *)0, (void *)_mw)) {{\n        lx_main_waker_wait(_mw);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_main_waker_release(_mw);\n}}\n"
+                        ));
+                    } else {
+                        let retc = self.c_val(&main_ret);
+                        self.out.push_str(&format!(
+                            "{vis}{retc} lx_main(void) {{\n    lx_future *_mf = lx_async_start_main();\n    lx_task_handle *_mw = lx_main_waker_new();\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _mw;\n    lx_task_group_cur = (lx_task_group *)0;\n    {retc} _rv;\n    memset(&_rv, 0, sizeof _rv);\n    while (_mf->fn(_mf->env, (void *)&_rv, (void *)_mw)) {{\n        lx_main_waker_wait(_mw);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_main_waker_release(_mw);\n    return _rv;\n}}\n"
+                        ));
+                    }
+                } else if main_ret == CTy::Unit {
                     self.out.push_str(&format!(
                         "{vis}void lx_main(void) {{\n    lx_fe_main *e = (lx_fe_main *)lx_gc_alloc(sizeof(lx_fe_main));\n    lx_gc_keep((void *)e);\n    lx_task_handle *_mw = lx_main_waker_new();\n    lx_task_handle *_sc = lx_task_cur;\n    lx_task_group *_sg = lx_task_group_cur;\n    lx_task_cur = _mw;\n    lx_task_group_cur = (lx_task_group *)0;\n    while (lx_main_poll((void *)e, (void *)0, (void *)_mw)) {{\n        lx_main_waker_wait(_mw);\n    }}\n    lx_task_cur = _sc;\n    lx_task_group_cur = _sg;\n    lx_main_waker_release(_mw);\n}}\n"
                     ));
@@ -16081,6 +16231,47 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         format!("u{:016x}_", split_unit_hash(unit))
     }
 
+    /// 切分模式：把一条用户函数原型登记进按引用注入表（同名去重）。
+    fn push_split_user_proto(&mut self, name: String, decl: String) {
+        if self.split_user_protos.iter().any(|(n, _)| *n == name) {
+            return;
+        }
+        self.split_user_protos.push((name, decl));
+    }
+
+    /// 切分模式：把一段定义追加到指定单元（`unit_defs`，顺序追加）。
+    fn push_split_unit_def(&mut self, unit: String, text: &str) {
+        if let Some((_, t)) = self.split_unit_defs.iter_mut().find(|(k, _)| *k == unit) {
+            t.push_str(text);
+        } else {
+            self.split_unit_defs.push((unit, text.to_string()));
+        }
+    }
+
+    /// M8 站点级 poll：整段模式进公共头前的 timer 占位区；切分模式下只在
+    /// 当前单元的构造/site 显式取地址，随单元底部定义 + static 原型，公共头不变。
+    fn push_timer_poll(&mut self, unit_src: String) {
+        if self.split {
+            let unit = self.cur_unit.clone();
+            self.push_split_unit_def(unit, &unit_src);
+        } else {
+            self.timer_polls.push(unit_src);
+        }
+    }
+
+    /// 切分模式：把一段单元顶部声明追加到指定单元（`unit_prefixes`）。
+    fn push_split_unit_prefix(&mut self, unit: String, text: &str) {
+        if let Some((_, t)) = self
+            .split_unit_prefixes
+            .iter_mut()
+            .find(|(k, _)| *k == unit)
+        {
+            t.push_str(text);
+        } else {
+            self.split_unit_prefixes.push((unit, text.to_string()));
+        }
+    }
+
     /// 收集单元私有 typedef（闭包 env / spawn task env）：切分模式落到所属单元
     /// 顶部，整段模式仍进公共区。
     fn push_split_closure_type(&mut self, td: String) {
@@ -16319,6 +16510,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         collect_handle_await_stmts(&body.stmts, &mut callees);
                     }
                     edges.insert(f.name.clone(), callees);
+                    self.suspending_fn_decls.insert(f.name.clone(), f.clone());
                 }
             }
         }
@@ -16372,17 +16564,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             })
             .collect();
         for name in names {
-            let f = prog
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    Item::Fn(x) if x.name == name => Some(x.clone()),
-                    _ => None,
-                })
-                .expect("suspending fn 在 items 里");
-            let src = self.gen_async_poll(&f);
-            let p_slots = self.poll_slots[&name];
-            self.poll_cache.insert(name, (src, p_slots));
+            self.ensure_async_fn_poll(&name);
         }
         // 异步方法：全部确保生成（按需递归触发）。先按键排序，保证
         // poll 环境 typedef 与 `_a*` 临时编号生成顺序稳定（产物逐字节可复现）。
@@ -16391,6 +16573,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for stem in stems {
             self.ensure_async_method_poll(&stem);
         }
+    }
+
+    /// 第二批：按需生成 suspending async 顶层函数的 poll。调用点可能在预生成
+    /// 循环轮到被调函数之前就先生成调用者的 poll 体（顶层函数/模块函数顺序
+    /// 不保证依赖在前），此时递归先落地被调函数的 poll 与启动器元数据。
+    fn ensure_async_fn_poll(&mut self, name: &str) {
+        if self.poll_cache.contains_key(name) {
+            return;
+        }
+        let Some(f) = self.suspending_fn_decls.get(name).cloned() else {
+            return;
+        };
+        if !self.poll_gen_stack.insert(name.to_string()) {
+            self.err(
+                "LX0251",
+                format!("异步函数 `{name}` 存在循环依赖（状态机无限）"),
+                f.span,
+            );
+            return;
+        }
+        let src = self.gen_async_poll(&f);
+        self.poll_gen_stack.remove(name);
+        let p_slots = self.poll_slots.get(name).copied().unwrap_or(0);
+        self.poll_cache.insert(name.to_string(), (src, p_slots));
     }
 
     fn ensure_async_method_poll(&mut self, stem: &str) {
@@ -16589,6 +16795,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 self.var_expr.insert(name.clone(), format!("(e->f{slot})"));
             }
         }
+        // 第二批：启动器（split 导出）只需给接收者 + 形参这前几项赋值；`_state`
+        // / `_pK` / 提升局部量是状态机自己的字段，由启动器单独处理，不能把
+        // 生成过程中追加的 `sm.fields` 全当成参数。
+        let init_fields: Vec<(String, CTy)> = sm.fields.clone();
         sm.fields.push(("_state".into(), CTy::I32));
         self.sm = Some(sm);
         // 语句级切分生成 switch 内容（纯 case 段）。GC 作用域由本函数统一
@@ -16634,9 +16844,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         let _ = writeln!(td, "}} {env_name};\n");
-        self.closure_types.push(td);
+        // 第二批：切分模式下 env typedef 是单元私有（每份 .c 自带）；启动器
+        // 定义也在同一单元，跨单元调用方只拿 `lx_future *`，不碰 env 布局。
+        if self.split {
+            self.push_split_closure_type(td);
+        } else {
+            self.closure_types.push(td);
+        }
         let mut s = String::new();
-        let linkage = if self.split { "" } else { "static " };
+        // poll/cancel 永远 static：切分模式下同单元内 starter 调用它们，
+        // 单元顶部由 static_prototypes 补原型，不再写公共头。
+        let linkage = "static ";
         let _ = writeln!(
             s,
             "{linkage}int {poll_name}(void *_envv, void *_ret, void *_w) {{"
@@ -16733,6 +16951,87 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         s.push_str("}\n\n");
+        // 第二批：切分模式给每个 suspending 函数/方法生成一个导出的启动器
+        // `lx_future *lx_async_start_<key>(接收者?, 参数...)`，定义放所属单元，
+        // 调用点不再内联展开 env 构造（否则需在公共头暴露 env typedef，且引用
+        // 私有 poll 符号）。请求/计算的求值顺序由调用点临时量保证。
+        if self.split {
+            let unit = self
+                .poll_units
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| self.cur_unit.clone());
+            let starter = format!("lx_async_start_{key}");
+            let mut pdecls = Vec::new();
+            let mut pnames = Vec::new();
+            for (fname, t) in &init_fields {
+                let pname = if fname == "f_self" {
+                    "p_self".to_string()
+                } else {
+                    format!("p{}", fname.trim_start_matches('f'))
+                };
+                pnames.push(pname.clone());
+                match t {
+                    CTy::Array(elem, _) => pdecls.push(format!("{} *{}", elem.c(), pname)),
+                    _ => pdecls.push(format!("{} {}", t.c_slot(), pname)),
+                }
+            }
+            let decl_params = if pdecls.is_empty() {
+                "void".to_string()
+            } else {
+                pdecls.join(", ")
+            };
+            let flags = self.poll_flags.get(key).cloned().unwrap_or_default();
+            let ret_size_c = if ret == CTy::Unit {
+                "sizeof(lx_future)".to_string()
+            } else {
+                format!("sizeof(lx_future) + sizeof({})", ret.c())
+            };
+            let mut st = String::new();
+            let _ = writeln!(st, "lx_future *{starter}({decl_params}) {{");
+            let _ = writeln!(
+                st,
+                "    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));"
+            );
+            st.push_str("    lx_gc_keep((void *)_e);\n");
+            for ((fname, t), pname) in init_fields.iter().zip(&pnames) {
+                match t {
+                    CTy::Array(..) => {
+                        let _ =
+                            writeln!(st, "    memcpy(_e->{fname}, {pname}, sizeof(_e->{fname}));");
+                    }
+                    _ => {
+                        let _ = writeln!(st, "    _e->{fname} = {pname};");
+                    }
+                }
+            }
+            st.push_str("    _e->_state = 0;\n");
+            for k in 0..sm.p_slots {
+                let _ = writeln!(st, "    _e->_p{k} = (void *)0;");
+            }
+            for fname in &flags {
+                let _ = writeln!(st, "    _e->{fname} = 0;");
+            }
+            let _ = writeln!(
+                st,
+                "    lx_future *_f = (lx_future *)lx_gc_alloc({ret_size_c});"
+            );
+            st.push_str("    lx_gc_keep((void *)_f);\n");
+            let _ = writeln!(st, "    _f->fn = &{poll_name};");
+            st.push_str("    _f->env = (void *)_e;\n");
+            st.push_str("    _f->cancelled = 0;\n");
+            let _ = writeln!(st, "    _f->cancel = &lx_{key}_cancel;");
+            st.push_str("    return _f;\n}\n\n");
+            self.push_split_unit_def(unit, &st);
+            self.push_split_user_proto(
+                starter.clone(),
+                format!("lx_future *{starter}({decl_params});"),
+            );
+            self.async_starter_params.insert(
+                key.to_string(),
+                init_fields.iter().map(|(_, t)| t.clone()).collect(),
+            );
+        }
         // ③ §9 阶段 5 平移进 poll：恢复外层帧上下文（body 生成期已消费完 cases）
         self.fn_frame = ff;
         self.env = saved_env;
@@ -17239,7 +17538,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             "}}
 "
         );
-        self.timer_polls.push(body);
+        self.push_timer_poll(body);
         let mut code = String::new();
         let _ = writeln!(code, "__extension__ ({{");
         let _ = writeln!(
@@ -17379,7 +17678,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             "}}
 "
         );
-        self.timer_polls.push(body);
+        self.push_timer_poll(body);
         let slot = if is_unit {
             "sizeof(lx_future)".to_string()
         } else {
@@ -18056,6 +18355,54 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// M7：suspending async fn / `yield_now` 调用的 poll 形态构造：
     /// `lx_future{fn=&lx_{name}_poll, env=参数+_state+_pK×N 打包}`，结果槽
     /// 仍内联在 future 之后。typedef 由 gen_async_poll 预生成（文件级）。
+    /// 第二批：切分模式下把 suspending 调用点生成为对导出启动器的调用。
+    /// 按参数类型声明局部临时量、严格按源码顺序初始化（C 实参求值顺序未定义），
+    /// 再调用 `lx_async_start_<key>` 并返回其 `lx_future *`。整段模式返回 None，
+    /// 调用点继续走原内联构造，保持既有生成 C 不变。
+    fn split_async_start_expr(&mut self, key: &str, values: Vec<String>) -> Option<String> {
+        if !self.split {
+            return None;
+        }
+        let params = self.async_starter_params.get(key)?.clone();
+        debug_assert_eq!(
+            params.len(),
+            values.len(),
+            "async 启动器 `{key}` 参数数量不一致：定义 {} 个，调用点 {} 个",
+            params.len(),
+            values.len()
+        );
+        if params.len() != values.len() {
+            return None;
+        }
+        let starter = format!("lx_async_start_{key}");
+        let mut code = String::from("__extension__ ({\n");
+        let mut call_args = Vec::new();
+        for (i, (t, val)) in params.iter().zip(values).enumerate() {
+            let var = format!("_lx_a{i}");
+            match t {
+                CTy::Array(elem, Some(n)) => {
+                    let _ = writeln!(code, "    {} {}[{}];", elem.c(), var, n);
+                    let _ = writeln!(code, "    memcpy({}, {}, sizeof({}));", var, val, var);
+                }
+                CTy::Array(elem, None) => {
+                    let _ = writeln!(code, "    {} *{} = {};", elem.c(), var, val);
+                }
+                _ => {
+                    let _ = writeln!(code, "    {} {} = {};", t.c_slot(), var, val);
+                }
+            }
+            call_args.push(var);
+        }
+        let call = if call_args.is_empty() {
+            format!("{starter}()")
+        } else {
+            format!("{starter}({})", call_args.join(", "))
+        };
+        let _ = writeln!(code, "    lx_future *_lx_f = {call};");
+        code.push_str("    _lx_f;\n})");
+        Some(code)
+    }
+
     fn gen_async_future_expr(&mut self, base: &Expr) -> (String, Option<CTy>) {
         let ExprKind::Call { callee, args, .. } = &base.kind else {
             self.err("LX0251", "挂起 await 的内层必须是 async fn 调用", base.span);
@@ -18179,6 +18526,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.err("LX0250", format!("未知函数 `{name}`"), base.span);
             return ("0".into(), None);
         };
+        // 第二批：被调 async fn 可能排在调用者之后，按需先落地它的 poll。
+        self.ensure_async_fn_poll(&name);
         let Some((_, p_slots)) = self.poll_cache.get(&name).cloned() else {
             self.err(
                 "LX0251",
@@ -18195,6 +18544,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             let x = self.closure_arg(a, x, &at, &want);
             arg_code.push((want, x));
+        }
+        if self.split {
+            let values: Vec<String> = arg_code.iter().map(|(_, x)| x.clone()).collect();
+            if let Some(code) = self.split_async_start_expr(&name, values) {
+                return (code, Some(CTy::Future(Box::new(ret))));
+            }
         }
         let env_name = format!("lx_fe_{name}");
         let mut inits = String::new();
@@ -19095,16 +19450,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let hname = self.ensure_iter(out_elem);
         let o = out_elem.c();
         // 状态结构体要能在函数体里 sizeof，故 typedef 与 next 前置声明进前导区，
-        // 定义本身仍交给 mono_bodies（函数体之后）
-        // C14：切分模式下定义落在 `*inst` 单元、调用点在用户单元，不能带 static
-        let vis = self.vis();
-        self.iter_states.push(format!(
-            "typedef struct {{ {fields} }} {st};\n\
-             {vis}bool {st}_nx(void *p, {o} *out);\n"
-        ));
-        self.mono_bodies.push(format!(
-            "{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
-        ));
+        // 定义本身仍交给 mono_bodies（函数体之后）。
+        // C14 增量第二批：切分模式下状态类型/next 定义都只属于当前单元，typedef
+        // 进单元顶部，next 定义带 static 交单元底部（static_prototypes 自动补
+        // 原型），不再污染公共头或挤进共享 `*inst` 单元。
+        if self.split {
+            let unit = self.cur_unit.clone();
+            self.push_split_unit_prefix(
+                unit.clone(),
+                &format!("typedef struct {{ {fields} }} {st};\n"),
+            );
+            let def = format!(
+                "static bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
+            );
+            self.push_split_unit_def(unit, &def);
+        } else {
+            let vis = self.vis();
+            self.iter_states.push(format!(
+                "typedef struct {{ {fields} }} {st};\n\
+                 {vis}bool {st}_nx(void *p, {o} *out);\n"
+            ));
+            self.mono_bodies.push(format!(
+                "{vis}bool {st}_nx(void *p, {o} *out) {{ {st} *s = ({st} *)p; {body} }}\n"
+            ));
+        }
         format!(
             "__extension__ ({{ {pre} {st} *_sp{id} = ({st} *)lx_gc_alloc(sizeof({st})); \
              lx_gc_keep(_sp{id}); {inits} {hname} _r{id} = {{ (void *)_sp{id}, &{st}_nx }}; \
@@ -20391,18 +20760,29 @@ static void __N___clear(__N__ *m) {
         };
         let env_name = format!("lx_fe_{stem}");
         let ret = sig.ret.clone();
-        let mut inits = String::new();
-        let offset = if let Some(v) = self_val {
-            let _ = writeln!(inits, "    _e->f_self = {v};");
-            1usize
-        } else {
-            0usize
-        };
+        let mut values: Vec<String> = Vec::new();
+        let mut field_names: Vec<String> = Vec::new();
+        let mut arg_offset = 0usize;
+        if let Some(v) = self_val {
+            values.push(v);
+            field_names.push("f_self".to_string());
+            arg_offset = 1;
+        }
         for (i, a) in args.iter().enumerate() {
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             let x = self.closure_arg(a, x, &at, &want);
-            let _ = writeln!(inits, "    _e->f{} = {x};", i + offset);
+            values.push(x);
+            field_names.push(format!("f{}", i + arg_offset));
+        }
+        if self.split {
+            if let Some(code) = self.split_async_start_expr(&stem, values.clone()) {
+                return (code, Some(CTy::Future(Box::new(ret))));
+            }
+        }
+        let mut inits = String::new();
+        for (val, fname) in values.iter().zip(&field_names) {
+            let _ = writeln!(inits, "    _e->{fname} = {val};");
         }
         let mut p_nulls = String::new();
         for k in 0..p_slots {
@@ -20442,11 +20822,20 @@ static void __N___clear(__N__ *m) {
         };
         let env_name = format!("lx_fe_{stem}");
         let ret = sig.ret.clone();
-        let mut inits = String::new();
+        let mut values: Vec<String> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let want = sig.params.get(i).cloned().unwrap_or(CTy::I32);
             let (x, at) = self.expr_expect(a, Some(want.clone()));
             let x = self.closure_arg(a, x, &at, &want);
+            values.push(x);
+        }
+        if self.split {
+            if let Some(code) = self.split_async_start_expr(&stem, values.clone()) {
+                return (code, Some(CTy::Future(Box::new(ret))));
+            }
+        }
+        let mut inits = String::new();
+        for (i, x) in values.iter().enumerate() {
             let _ = writeln!(inits, "    _e->f{i} = {x};");
         }
         let mut p_nulls = String::new();
@@ -35139,6 +35528,28 @@ static void __N___clear(__N__ *m) {
             .collect::<Vec<_>>()
             .join(", ");
         let body = if self.suspending_fns.contains(name) {
+            if self.split && self.async_starter_params.contains_key(name) {
+                // 第二批：切分模式下 env typedef / poll 均是函数所属单元私有，
+                // 适配器（落在调用点所在单元）通过导出 starter 构造并驱动 future。
+                let mut b = format!("    lx_future *_f = lx_async_start_{name}({args});\n");
+                if sig.ret == CTy::Unit {
+                    b.push_str("    while (_f->fn(_f->env, (void *)0, (void *)0) != 0) { }\n");
+                } else {
+                    let retc = sig.ret.c();
+                    b.push_str(&format!("    {retc} _res;\n"));
+                    b.push_str(
+                        "    while (_f->fn(_f->env, (void *)&_res, (void *)0) != 0) { }\n    return _res;\n",
+                    );
+                }
+                self.push_lambda(
+                    helper.clone(),
+                    format!("{} {helper}({cparams})", sig.ret.c()),
+                    b,
+                );
+                self.ffi_async_helpers
+                    .insert(name.to_string(), helper.clone());
+                return helper;
+            }
             let env_name = format!("lx_fe_{name}");
             let mut body = format!(
                 "    {env_name} *_e = ({env_name} *)lx_gc_alloc(sizeof({env_name}));\n    lx_gc_keep((void *)_e);\n"
@@ -36613,12 +37024,24 @@ mod tests {
             !util.contains("static int32_t lx_util__square"),
             "切分后用户函数不能带 static：{util}"
         );
-        // 头文件里有跨单元原型，且不含函数体
+        // C14 增量第二批：用户函数原型不再统一写公共头，改为按引用注入到各自
+        // 单元（util 定义处与 root 调用处各有原型）；头文件只留类型/共享辅助。
         assert!(
-            files.prog_header.contains("lx_util__square("),
+            !files.prog_header.contains("lx_util__square("),
             "{}",
             files.prog_header
         );
+        assert!(
+            util.contains("int32_t lx_util__square(int32_t a0);"),
+            "{util}"
+        );
+        let root = &files
+            .units
+            .iter()
+            .find(|(k, _)| k.is_empty())
+            .expect("root 单元")
+            .1;
+        assert!(root.contains("lx_util__square("), "{root}");
         assert!(
             !files.prog_header.contains("return x * x"),
             "{}",

@@ -197,17 +197,10 @@ pub fn split_program(prog: &str) -> ProgramSplit {
     }
     flush(&mut header, &cur, &mut buf, &mut units);
 
-    // 每个片段里定义的函数都补一条原型：泛型实例只有定义、没有提前发原型
-    let mut protos = String::new();
-    for text in units.values() {
-        for p in defined_prototypes(text) {
-            protos.push_str(&p);
-        }
-    }
-    if !protos.is_empty() {
-        header.push('\n');
-        header.push_str(&protos);
-    }
+    // C14 增量第二批：不再把所有片段里的函数定义原型统一倒进公共头——那样
+    // 任何模块新增/改名一个函数都会改 `lx_prog.h`，令全部 `.o` 缓存失效。
+    // 片段定义的原型改由 `defined_prototype_pairs` 交给 `generate_split`，按
+    // 引用注入到实际调用它的单元（头文件自身引用到的才进头）。
     ProgramSplit { header, units }
 }
 
@@ -432,8 +425,9 @@ pub fn external_definitions(header: &str) -> Vec<String> {
     out
 }
 
-/// 扫一段 `.c` 片段里的顶层函数定义，产出 `ret name(args);`
-fn defined_prototypes(text: &str) -> Vec<String> {
+/// 扫一段 `.c` 片段里的顶层函数定义，产出 `(符号名, "ret name(args);")`。
+/// C14 增量第二批：供按引用注入到各自单元与公共头。
+pub fn defined_prototype_pairs(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     for line in text.lines() {
@@ -454,7 +448,11 @@ fn defined_prototypes(text: &str) -> Vec<String> {
                 None => body.to_string(),
             };
             if let Some(sig) = function_signature(&head) {
-                out.push(sig.trim_end().to_string());
+                let sig = sig.trim_end().to_string();
+                let name_head = sig.trim_end_matches(';');
+                if let Some(name) = function_name(name_head) {
+                    out.push((name.to_string(), sig));
+                }
             }
         }
         let (o, c) = brace_delta(line);
@@ -464,6 +462,14 @@ fn defined_prototypes(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// 扫一段 `.c` 片段里的顶层函数定义，产出 `ret name(args);`
+fn defined_prototypes(text: &str) -> Vec<String> {
+    defined_prototype_pairs(text)
+        .into_iter()
+        .map(|(_, sig)| sig)
+        .collect()
 }
 
 /// 提取 `static` 顶层函数定义的原型（保留 `static` 前缀），给单元顶部前置声明用。
@@ -568,9 +574,17 @@ static lx_task_handle *lx_task_spawn(lx_closure *task, size_t ret_size,
                     int main(void) { return lx_a__f() + lx_b__g(); }\n";
         let s = split_program(prog);
         assert!(s.header.contains("typedef struct P"), "{}", s.header);
-        assert!(s.header.contains("int lx_a__f(void);"), "{}", s.header);
-        assert!(s.header.contains("int lx_b__g(void);"), "{}", s.header);
-        assert!(s.header.contains("int main(void);"), "{}", s.header);
+        // C14 增量第二批：函数原型不再统一倒进公共头（避免模块改动牵连全部
+        // `.o`）；定义的原型改由 `defined_prototype_pairs` 交给按引用注入。
+        assert!(!s.header.contains("int lx_a__f(void);"), "{}", s.header);
+        assert!(!s.header.contains("int lx_b__g(void);"), "{}", s.header);
+        assert!(!s.header.contains("int main(void);"), "{}", s.header);
+        let protos = defined_prototype_pairs(&s.units["a"]);
+        assert!(
+            protos
+                .iter()
+                .any(|(n, d)| n == "lx_a__f" && d == "int lx_a__f(void);")
+        );
         assert!(s.units["a"].contains("int lx_a__f(void)"));
         assert!(s.units["b"].contains("return 2;"));
         assert!(s.units["*entry"].contains("int main(void)"));

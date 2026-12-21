@@ -254,3 +254,153 @@ fn split_async_poll_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// C14 增量第二批：async 函数/方法的 env typedef、poll/cancel、启动器与
+/// 用户函数/方法原型都不再进公共头——模块内修改/新增 async 函数与方法时，
+/// 其它模块（含 B、root、core）的对象缓存保持命中，只重编 A 单元并重新链接。
+#[test]
+fn split_async_and_method_changes_stay_out_of_public_header() {
+    let dir = temp_root("split-async-header");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    std::fs::write(
+        p.join("main.lx"),
+        "use @a::fa\nuse @a::S\nuse @b::fb\n\nasync fn main() {\n    let x = fa(2).await\n    let y = fb(x).await\n    let s = S { v: y }\n    let z = s.aget().await\n    println(z)\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(
+        p.join("a.lx"),
+        "pub async fn fa(n: i32): i32 {\n    yield_now().await\n    n + 1\n}\n\npub struct S { v: i32 }\n\nimpl S {\n    fn get(&self): i32 { self.v }\n    async fn aget(&self): i32 {\n        yield_now().await\n        self.v + 1\n    }\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(
+        p.join("b.lx"),
+        "pub async fn fb(n: i32): i32 {\n    yield_now().await\n    n * 10\n}\n",
+    )
+    .expect("写 b.lx 失败");
+    let main = p.join("main.lx");
+    let a = p.join("a.lx");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 async/method split build");
+    let (_h1, m1) = stats(&out1.stderr);
+    assert!(m1 >= 2, "首次构建应编译多个单元：miss={m1}");
+    assert_eq!(run_exe(&exe), "31\n");
+
+    // 同一模块 A 里：改 async 函数体 + 新增 suspending async fn + 新增普通/async 方法。
+    // 新增的 env typedef / poll / cancel / 启动器与原型都只属于 A 单元，公共头不变；
+    // main / B / core 的单元继续命中，只重编 A 并重新链接。
+    std::fs::write(
+        &a,
+        "pub async fn fa(n: i32): i32 {\n    yield_now().await\n    n + 2\n}\n\npub async fn extra(n: i32): i32 {\n    let k = 7\n    yield_now().await\n    n + k\n}\n\npub struct S { v: i32 }\n\nimpl S {\n    fn get(&self): i32 { self.v }\n    fn get2(&self): i32 { self.v + 2 }\n    async fn aget(&self): i32 {\n        yield_now().await\n        self.v + 1\n    }\n    async fn aget2(&self, k: i32): i32 {\n        yield_now().await\n        self.v + k\n    }\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "改 A async/方法后 split build");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(
+        m2, 2,
+        "A 模块新增/修改 async 与方法应只重编 A 单元并重新链接：hit={h2} miss={m2}"
+    );
+    assert!(h2 >= 2, "其余单元应命中对象缓存：hit={h2}");
+    assert_eq!(run_exe(&exe), "41\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C14 增量第二批：迭代器状态 typedef/next 与 with_timeout/race 站点 poll 都只在
+/// 所属单元内生成。B 预先实例化相同的 Vec<i32> 迭代器与 `Result<i64, Timeout>`
+/// 相关类型/泛型方法后，A 新增迭代器循环或 with_timeout 站点只重编 A 并链接。
+#[test]
+fn split_iterator_and_timer_polls_stay_out_of_public_header() {
+    let dir = temp_root("split-iter-timer");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    std::fs::write(
+        p.join("main.lx"),
+        "use @a::fa\nuse @a::a_wait\nuse @b::sum\nuse @b::b_wait\n\nasync fn main() {\n    println(fa(1))\n    println(sum())\n    let a = a_wait().await\n    let b = b_wait().await\n    println(a)\n    println(b)\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(
+        p.join("a.lx"),
+        "pub fn fa(n: i32): i32 {\n    n + 1\n}\n\npub async fn a_wait(): i64 {\n    yield_now().await\n    1\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(
+        p.join("b.lx"),
+        "pub fn sum(): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(4)\n    v.push(5)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn quick(): i64 { 2 }\n\npub async fn b_wait(): i64 {\n    let r = with_timeout(deadline_in(1000), quick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+    )
+    .expect("写 b.lx 失败");
+    let main = p.join("main.lx");
+    let a = p.join("a.lx");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 iter/timer split build");
+    let (_h1, m1) = stats(&out1.stderr);
+    assert!(m1 >= 2, "首次构建应编译多个单元：miss={m1}");
+    assert_eq!(run_exe(&exe), "2\n9\n1\n2\n");
+
+    // 步骤 1：A 新增迭代器循环（Vec<i32> 的类型与迭代器相关泛型实例 B 已实例化）。
+    std::fs::write(
+        &a,
+        "pub fn fa(n: i32): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(n)\n    v.push(n + 1)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\npub async fn a_wait(): i64 {\n    yield_now().await\n    1\n}\n",
+    )
+    .expect("改 a.lx 迭代器失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "A 新增迭代器后 split build");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(
+        m2, 2,
+        "A 新增迭代器应只重编 A 单元并重新链接：hit={h2} miss={m2}"
+    );
+    assert_eq!(run_exe(&exe), "3\n9\n1\n2\n");
+
+    // 步骤 2：A 的 async 函数（已是挂起形态）新增 with_timeout 站点与辅助 async fn。
+    std::fs::write(
+        &a,
+        "pub fn fa(n: i32): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(n)\n    v.push(n + 1)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn aquick(): i64 { 1 }\n\npub async fn a_wait(): i64 {\n    let r = with_timeout(deadline_in(1000), aquick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+    )
+    .expect("改 a.lx timeout 失败");
+    let mut b3 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b3.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b3, &dir);
+    let out3 = run_ok(&mut b3, "A 新增 with_timeout 后 split build");
+    let (h3, m3) = stats(&out3.stderr);
+    assert_eq!(
+        m3, 2,
+        "A 新增 with_timeout 站点应只重编 A 单元并重新链接：hit={h3} miss={m3}"
+    );
+    assert_eq!(run_exe(&exe), "3\n9\n1\n2\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
