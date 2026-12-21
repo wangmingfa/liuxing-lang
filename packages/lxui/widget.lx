@@ -22,6 +22,14 @@ pub copy enum ImageFit {
     None,
 }
 
+/// 图像采样模式（缩放时的像素插值方式）。
+pub copy enum ImageScale {
+    /// 最近邻采样（默认，保持旧行为）。
+    Nearest,
+    /// 双线性插值（按预乘 RGBA 四邻域加权，缩放更平滑）。
+    Bilinear,
+}
+
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。
 pub enum Content {
     /// 空盒（容器或占位）。
@@ -172,8 +180,8 @@ pub enum Content {
     Scroll { both: bool },
     /// 浮层容器（Overlay）：绝对定位覆盖父节点，无额外装饰。
     Overlay,
-    /// 位图图像：尺寸、来源标识与适配模式。
-    Image { width: f32, height: f32, src: str, fit: ImageFit },
+    /// 位图图像：尺寸、来源标识、适配模式与采样模式。
+    Image { width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
     Custom { key: u64, revision: u64, width: f32, height: f32 },
 }
@@ -256,7 +264,7 @@ impl Content {
             Content::Card => (0.0f32, 0.0f32),
             Content::Scroll { both } => (0.0f32, 0.0f32),
             Content::Overlay => (0.0f32, 0.0f32),
-            Content::Image { width, height, src, fit } => (width, height),
+            Content::Image { width, height, src, fit, sampling } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
     }
@@ -461,20 +469,29 @@ impl Widget {
         )
     }
 
-    /// 图像节点（默认 `ImageFit::Fill` 拉伸填满）。
+    /// 图像节点（默认 `ImageFit::Fill` 拉伸填满、最近邻采样）。
     fn image(style: Style, width: f32, height: f32, src: str): Widget {
         return Widget::new(
             style,
-            Content::Image { width: width, height: height, src: src, fit: ImageFit::Fill },
+            Content::Image { width: width, height: height, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest },
             Vec::new(),
         )
     }
 
-    /// 图像节点（显式指定适配模式）。
+    /// 图像节点（显式指定适配模式，最近邻采样）。
     fn image_fit(style: Style, width: f32, height: f32, src: str, fit: ImageFit): Widget {
         return Widget::new(
             style,
-            Content::Image { width: width, height: height, src: src, fit: fit },
+            Content::Image { width: width, height: height, src: src, fit: fit, sampling: ImageScale::Nearest },
+            Vec::new(),
+        )
+    }
+
+    /// 图像节点（显式指定适配模式与采样模式）。
+    fn image_scaled(style: Style, width: f32, height: f32, src: str, fit: ImageFit, sampling: ImageScale): Widget {
+        return Widget::new(
+            style,
+            Content::Image { width: width, height: height, src: src, fit: fit, sampling: sampling },
             Vec::new(),
         )
     }
@@ -845,13 +862,13 @@ impl Widget {
     /// 图标占位（`icon`），`src` 为字形名或图像路径。
     fn icon(src: str, size: f32): Widget {
         let style = Style::default().w(size).h(size)
-        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill }, Vec::new())
+        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest }, Vec::new())
     }
 
     /// 头像（`avatar`），圆形裁剪。
     fn avatar(src: str, size: f32): Widget {
         let style = Style::default().w(size).h(size).rounded(size / 2.0f32)
-        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill }, Vec::new())
+        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest }, Vec::new())
     }
 
     /// 徽标（`badge`），小号文本标签；paint 画胶囊底 + 居中白字。

@@ -30,6 +30,7 @@ use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Content
 use lxui::widget::ImageFit
+use lxui::widget::ImageScale
 use lxui::widget::Widget
 
 fn px(bmp: &Bitmap, x: i32, y: i32): str {
@@ -770,10 +771,28 @@ fn main() {
     assert_eq(px(&nt_bmp, 20, 19), "255,255,255,255")
     assert_eq(px(&nt_bmp, 19, 20), "128,128,128,255")
     assert_eq(px(&nt_bmp, 20, 20), "64,64,64,255")
+    // 采样模式：双线性在 21×21 矩形中心做 50/50 四邻域加权，最近邻取整像素
+    let bl_w = Widget::image_scaled(Style::default(), 21.0f32, 21.0f32, gray_path, ImageFit::Fill, ImageScale::Bilinear)
+    let bl_root = Widget::container(Style::default().p(10.0f32).bg(white), one(bl_w))
+    let bl_bmp = render_widget(&bl_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&bl_bmp, 20, 20), "112,112,112,255")
+    let nn_w = Widget::image_fit(Style::default(), 21.0f32, 21.0f32, gray_path, ImageFit::Fill)
+    let nn_root = Widget::container(Style::default().p(10.0f32).bg(white), one(nn_w))
+    let nn_bmp = render_widget(&nn_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&nn_bmp, 20, 20), "64,64,64,255")
+    let bp_w = Widget::image_scaled(Style::default(), 21.0f32, 21.0f32, p2_path, ImageFit::Fill, ImageScale::Bilinear)
+    let bp_root = Widget::container(Style::default().p(10.0f32).bg(white), one(bp_w))
+    let bp_bmp = render_widget(&bp_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&bp_bmp, 20, 20), "191,255,191,255")
+    let bn_w = Widget::image_fit(Style::default(), 21.0f32, 21.0f32, p2_path, ImageFit::Fill)
+    let bn_root = Widget::container(Style::default().p(10.0f32).bg(white), one(bn_w))
+    let bn_bmp = render_widget(&bn_root, 41.0f32, 41.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&bn_bmp, 20, 20), "127,255,127,255")
     println(`png_decode=${rgba_img.width},${rgba_img.height}|${px(&rgba_img, 0, 0)}|${px(&rgba_img, 1, 1)}|${px(&rgba_img, 0, 2)}|${px(&rgba_img, 1, 4)}|${px(&rgba_img, 3, 2)}|${px(&gray_img, 0, 0)}|${px(&gray_img, 1, 1)}|${px(&pal_img, 0, 0)}|${px(&pal_img, 1, 0)}`)
     println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
     println(`image_fit=${px(&ct_bmp, 10, 12)}|${px(&ct_bmp, 12, 12)}|${px(&ct_bmp, 28, 12)}|${px(&cv_bmp, 12, 11)}|${px(&cv_bmp, 12, 26)}|${px(&nt_bmp, 18, 19)}|${px(&nt_bmp, 19, 19)}|${px(&nt_bmp, 20, 19)}|${px(&nt_bmp, 19, 20)}|${px(&nt_bmp, 20, 20)}`)
     println(`png_decode2=${px(&rgba16_img, 0, 0)}|${px(&rgba16_img, 1, 0)}|${px(&rgba16_img, 0, 1)}|${px(&rgba16_img, 1, 1)}|${px(&tp_img, 0, 0)}|${px(&tp_img, 1, 0)}|${px(&tr_img, 0, 0)}|${px(&tr_img, 1, 0)}|${px(&tr_img, 0, 1)}|${px(&ad_img, 0, 0)}|${px(&ad_img, 4, 0)}|${px(&ad_img, 0, 4)}|${px(&ad_img, 1, 1)}|${px(&ad_img, 3, 5)}|${px(&ad_img, 7, 7)}|${bad_crc_img.is_none()}`)
     println(`png_decode3=${px(&g4_img, 0, 0)}|${px(&g4_img, 1, 0)}|${px(&g4_img, 2, 0)}|${px(&g4_img, 3, 0)}|${px(&g4_img, 0, 1)}|${px(&g4_img, 3, 1)}|${px(&p2_img, 0, 0)}|${px(&p2_img, 1, 0)}|${px(&p2_img, 2, 0)}|${px(&p2_img, 3, 0)}|${px(&p2_img, 1, 1)}|${px(&p2_img, 2, 1)}|${px(&g1_img, 0, 0)}`)
+    println(`image_scale=${px(&bl_bmp, 20, 20)}|${px(&nn_bmp, 20, 20)}|${px(&bp_bmp, 20, 20)}|${px(&bn_bmp, 20, 20)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }

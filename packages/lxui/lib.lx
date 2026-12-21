@@ -414,6 +414,12 @@
 //!   `row_len`/`filter_bpp`/`valid_depth`/`read_sample`，滤波与 Adam7 pass 按位深算行宽。
 //! - `examples/paint_demo/` 新增三张低位深 PNG fixture 与 `png_decode3=...`/`png_decode3b=...` 断言。
 //!
+//! 绘制通道细化第十八批（设计稿 §7.48）：
+//! - `lxui::widget`：新增 `ImageScale`（Nearest/Bilinear），`Content::Image` 增加 `sampling` 字段，
+//!   新增 `Widget::image_scaled`；`image`/`image_fit`/`icon`/`avatar` 默认 Nearest。
+//! - `lxui::paint`：`paint_decoded_image` 按 `ImageScale` 采样，Bilinear 在预乘 RGBA 上做四邻域双线性插值。
+//! - `examples/paint_demo/` X 段追加 `image_scale=...` 逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

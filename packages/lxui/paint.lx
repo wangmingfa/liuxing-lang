@@ -48,6 +48,7 @@ use @textlayout::line_visual_order
 use @theme::Theme
 use @widget::Content
 use @widget::ImageFit
+use @widget::ImageScale
 use @widget::Widget
 
 fn clamp01(v: f32): f32 {
@@ -895,7 +896,74 @@ fn corner_radius_at(px: f32, py: f32, rect: &Rect, corners: &Corners): f32 {
     return corners.bottom_right
 }
 
-fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, scale: f32) {
+fn lerp_f(a: f32, b: f32, t: f32): f32 {
+    return a + (b - a) * t
+}
+
+fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let mut xa = x0
+    let mut xb = x0 + 1
+    let mut ya = y0
+    let mut yb = y0 + 1
+    if xa < 0 {
+        xa = 0
+    }
+    if xa >= img.width {
+        xa = img.width - 1
+    }
+    if xb < 0 {
+        xb = 0
+    }
+    if xb >= img.width {
+        xb = img.width - 1
+    }
+    if ya < 0 {
+        ya = 0
+    }
+    if ya >= img.height {
+        ya = img.height - 1
+    }
+    if yb < 0 {
+        yb = 0
+    }
+    if yb >= img.height {
+        yb = img.height - 1
+    }
+    let p00 = img.get_raw(xa, ya)
+    let p10 = img.get_raw(xb, ya)
+    let p01 = img.get_raw(xa, yb)
+    let p11 = img.get_raw(xb, yb)
+    let r0 = lerp_f(p00.0 as f32 / 255.0f32, p10.0 as f32 / 255.0f32, tx)
+    let g0 = lerp_f(p00.1 as f32 / 255.0f32, p10.1 as f32 / 255.0f32, tx)
+    let b0 = lerp_f(p00.2 as f32 / 255.0f32, p10.2 as f32 / 255.0f32, tx)
+    let a0 = lerp_f(p00.3 as f32 / 255.0f32, p10.3 as f32 / 255.0f32, tx)
+    let r1 = lerp_f(p01.0 as f32 / 255.0f32, p11.0 as f32 / 255.0f32, tx)
+    let g1 = lerp_f(p01.1 as f32 / 255.0f32, p11.1 as f32 / 255.0f32, tx)
+    let b1 = lerp_f(p01.2 as f32 / 255.0f32, p11.2 as f32 / 255.0f32, tx)
+    let a1 = lerp_f(p01.3 as f32 / 255.0f32, p11.3 as f32 / 255.0f32, tx)
+    let pr = lerp_f(r0, r1, ty)
+    let pg = lerp_f(g0, g1, ty)
+    let pb = lerp_f(b0, b1, ty)
+    let pa = lerp_f(a0, a1, ty)
+    if pa <= 0.0001f32 {
+        return Color::transparent()
+    }
+    let r = clamp01(pr / pa)
+    let g = clamp01(pg / pa)
+    let b = clamp01(pb / pa)
+    return Color::from_u8(
+        (r * 255.0f32 + 0.5f32) as u8,
+        (g * 255.0f32 + 0.5f32) as u8,
+        (b * 255.0f32 + 0.5f32) as u8,
+        (clamp01(pa) * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
+fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, sampling: ImageScale, scale: f32) {
     if rect.is_empty() || img.width <= 0 || img.height <= 0 {
         return
     }
@@ -956,21 +1024,26 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
             if cov > 0.0f32 {
                 let u = (px - dest.x) / dest.width
                 let v = (py - dest.y) / dest.height
-                let mut sx = (sx0 + u * sw).floor() as i32
-                let mut sy = (sy0 + v * sh).floor() as i32
-                if sx < 0 {
-                    sx = 0
+                let c = match sampling {
+                    ImageScale::Nearest => {
+                        let mut sx = (sx0 + u * sw).floor() as i32
+                        let mut sy = (sy0 + v * sh).floor() as i32
+                        if sx < 0 {
+                            sx = 0
+                        }
+                        if sx >= img.width {
+                            sx = img.width - 1
+                        }
+                        if sy < 0 {
+                            sy = 0
+                        }
+                        if sy >= img.height {
+                            sy = img.height - 1
+                        }
+                        img.get_pixel(sx, sy)
+                    }
+                    ImageScale::Bilinear => bilinear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                 }
-                if sx >= img.width {
-                    sx = img.width - 1
-                }
-                if sy < 0 {
-                    sy = 0
-                }
-                if sy >= img.height {
-                    sy = img.height - 1
-                }
-                let c = img.get_pixel(sx, sy)
                 bmp.blend_pixel(x, y, c, cov)
             }
             x = x + 1
@@ -991,14 +1064,14 @@ fn load_image(src: str): Option<Bitmap> {
     return out
 }
 
-fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, theme: &Theme, scale: f32) {
+fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, sampling: ImageScale, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
     let mut drawn = false
     match load_image(src) {
         Option::Some(img) => {
-            paint_decoded_image(&mut * bmp, rect, corners, &img, fit, scale)
+            paint_decoded_image(&mut * bmp, rect, corners, &img, fit, sampling, scale)
             drawn = true
         }
         Option::None => {}
@@ -1978,11 +2051,11 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Scroll { both } => {}
         Content::Overlay => {}
-        Content::Image { width, height, src, fit } => {
+        Content::Image { width, height, src, fit, sampling } => {
             if has_icon(src) {
                 let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)
             } else {
-                paint_image(&mut * bmp, &content, &corners, src, fit, theme, scale)
+                paint_image(&mut * bmp, &content, &corners, src, fit, sampling, theme, scale)
             }
         }
         Content::Custom { key, revision, width, height } => {
