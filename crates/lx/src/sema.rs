@@ -5,7 +5,7 @@
 
 use crate::ast::*;
 use crate::diagnostics::{Diag, Span};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -18596,16 +18596,39 @@ impl Checker {
     }
 
     /// 借用冲突的后置判定：先按“最后一次使用”定区间（NLL），再逐对检查。
+    ///
+    /// 增量第二十批：把原先的 `borrows × accesses` / `borrows × borrows` 全表扫描改成索引：
+    /// - 每个 local 的最高访问点（O(A)）用来算 NLL 结束点；
+    /// - 访问日志按 `(local, region)` 分组，冲突只查同位置同区域的访问；
+    /// - 借用按 local 建“子借用 → 父借用”依赖图，用队列沿载体链传播结束点（固定点）。
     fn resolve_borrows(&mut self) {
-        let access_clone = self.accesses.clone();
-        let ends: Vec<usize> = self
+        let mut max_access_by_local: HashMap<usize, usize> = HashMap::new();
+        let mut accesses_by_site: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (idx, a) in self.accesses.iter().enumerate() {
+            max_access_by_local
+                .entry(a.local)
+                .and_modify(|p| {
+                    if a.point > *p {
+                        *p = a.point;
+                    }
+                })
+                .or_insert(a.point);
+            accesses_by_site
+                .entry((a.local, a.region))
+                .or_default()
+                .push(idx);
+        }
+
+        let mut ends: Vec<usize> = self
             .borrows
             .iter()
             .map(|b| {
                 let mut end = b.start;
-                for a in &access_clone {
-                    if b.carriers.contains(&a.local) && a.point >= b.start {
-                        end = end.max(a.point);
+                for c in &b.carriers {
+                    if let Some(&p) = max_access_by_local.get(c) {
+                        if p >= b.start {
+                            end = end.max(p);
+                        }
                     }
                 }
                 if b.escaped {
@@ -18615,23 +18638,32 @@ impl Checker {
             })
             .collect();
 
-        // 载体上的子借用把父借用一起撑长（reborrow）：`let s = &mut v[..]`
-        // 之后 `s.iter_mut()` 借的是 `s`，此时 `v` 也必须算被独占借用，否则
-        // 循环体里 `v.push(…)` 会漏诊（`s` 的借用本应传递到 `v`）。载体链
-        // 深度一般 ≤ 3，按借用条数收敛即可。
-        let mut ends = ends;
-        for _ in 0..self.borrows.len() {
-            let mut changed = false;
-            for (k, b) in self.borrows.iter().enumerate() {
-                for (j, c) in self.borrows.iter().enumerate() {
-                    if k != j && b.carriers.contains(&c.local) && ends[k] < ends[j] {
-                        ends[k] = ends[j];
-                        changed = true;
+        // 载体上的子借用把父借用一起撑长（reborrow）：建立“子借用 → 父借用”的依赖边，
+        // 用工作队列把结束点沿载体链传播到不动点（原实现是整表反复扫到无变化）。
+        let mut by_local: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (j, b) in self.borrows.iter().enumerate() {
+            by_local.entry(b.local).or_default().push(j);
+        }
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.borrows.len()];
+        for (k, b) in self.borrows.iter().enumerate() {
+            for c in &b.carriers {
+                if let Some(js) = by_local.get(c) {
+                    for &j in js {
+                        if j != k {
+                            dependents[j].push(k);
+                        }
                     }
                 }
             }
-            if !changed {
-                break;
+        }
+        let mut queue: VecDeque<usize> = (0..self.borrows.len()).collect();
+        while let Some(j) = queue.pop_front() {
+            let child_end = ends[j];
+            for &k in &dependents[j] {
+                if ends[k] < child_end {
+                    ends[k] = child_end;
+                    queue.push_back(k);
+                }
             }
         }
 
@@ -18652,7 +18684,7 @@ impl Checker {
                     ends[k]
                 );
             }
-            for a in &access_clone {
+            for a in &self.accesses {
                 eprintln!(
                     "ACCESS local={} path={:?} point={} kind={:?} region={}",
                     a.local, a.path, a.point, a.kind, a.region
@@ -18662,10 +18694,11 @@ impl Checker {
         let mut out: Vec<Diag> = Vec::new();
         for (k, b) in self.borrows.iter().enumerate() {
             let end = ends[k];
-            for a in &access_clone {
-                if a.local != b.local || a.region != b.region {
-                    continue;
-                }
+            let Some(indices) = accesses_by_site.get(&(b.local, b.region)) else {
+                continue;
+            };
+            for &ai in indices {
+                let a = &self.accesses[ai];
                 if !path_overlap(&a.path, &b.path) {
                     continue;
                 }
@@ -20546,7 +20579,7 @@ fn subst_ty(ty: &Ty, bound: &HashMap<String, Ty>) -> Ty {
 #[cfg(test)]
 mod tests {
     use super::check;
-    use super::{Checker, IntTy, Ty};
+    use super::{Access, AccessKind, Borr, Checker, IntTy, Ty};
     use crate::diagnostics::Span;
     use crate::lexer::lex;
     use crate::parser::parse_program;
@@ -20643,6 +20676,52 @@ mod tests {
 
         let ok = "fn main() {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(1)\n    let s = &mut v[..]\n    for x in s.iter_mut() { *x = 1 }\n    println(v[0])\n}";
         assert_eq!(codes(ok), Vec::<&'static str>::new());
+    }
+
+    /// 第二十批：`resolve_borrows` 的索引化实现要保持同 local 同 region 才配对、
+    /// 以及 reborrow 载体链多级传播结束点的语义。
+    #[test]
+    fn resolve_borrows_groups_by_site_and_propagates_carrier_chain() {
+        let mut diags = Vec::new();
+        let toks = lex("fn main() {}", &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty());
+        let mut c = Checker::new(&prog);
+        c.fn_end = 100;
+        let borr = |local: usize, carriers: Vec<usize>, span_start: usize| Borr {
+            local,
+            path: Vec::new(),
+            mutable: true,
+            start: 0,
+            end: 0,
+            escaped: false,
+            escape_on_bind: false,
+            min_end: 0,
+            carriers,
+            span: Span::new(span_start, span_start + 1),
+            region: 0,
+            scope: 0,
+        };
+        let access = |point: usize, local: usize, kind: AccessKind, region: usize| Access {
+            point,
+            local,
+            path: Vec::new(),
+            kind,
+            region,
+            span: Span::new(point, point + 1),
+        };
+        // b0(local1) 的载体链 local1 -> local2 -> local3；只有 local3 在点 50 被写，
+        // 结束点必须沿载体链传播回 b0，才能和点 20 对 local1 的写冲突。
+        c.borrows = vec![borr(1, vec![2], 10), borr(2, vec![3], 30)];
+        c.accesses = vec![
+            access(50, 3, AccessKind::Write, 0),
+            access(20, 1, AccessKind::Write, 0),
+            access(10, 1, AccessKind::Write, 1), // 不同 region：不得与 b0 配对
+        ];
+        c.resolve_borrows();
+        assert_eq!(c.diags.len(), 1, "应只报一条冲突：{:?}", c.diags);
+        assert_eq!(c.diags[0].code, "LX0217");
+        assert_eq!(c.diags[0].span, Span::new(10, 11));
     }
 
     // ---- §17.2 share 能力推导 ----
