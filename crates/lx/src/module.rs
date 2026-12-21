@@ -280,6 +280,7 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("http", include_str!("../../../core/http.lx")),
     ("http_async", include_str!("../../../core/http_async.lx")),
     ("http2", include_str!("../../../core/http2.lx")),
+    ("http_server", include_str!("../../../core/http_server.lx")),
 ];
 
 /// 判断一个输入路径是否指向预置标准库源文件（`core/<name>.lx`，名字在 `CORE_FILES` 里）。
@@ -323,7 +324,7 @@ pub const CORE_BASE: &[&str] = &["str", "vec", "ord", "char", "map", "set", "ffi
 pub const CORE_JSON: &[&str] = &["json", "xml"];
 
 /// 网络层：只有 net/http 章节的示例用到（合计 2556 行，占全量 41%）。
-pub const CORE_NET: &[&str] = &["net", "http", "http_async", "http2"];
+pub const CORE_NET: &[&str] = &["net", "http", "http_async", "http2", "http_server"];
 
 /// 预置标准库的 inline 形式：`mod core { mod str { … } … }`。
 /// `lx check <file.md>` 这种直接走 lexer/parser/sema 的入口拿它拼在源码后面，

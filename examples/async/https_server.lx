@@ -1,0 +1,145 @@
+// 演示 core::http_server::HttpsListener 异步 HTTPS 服务端（复用 TlsServerConfig，ALPN 只允许 http/1.1）。
+// 无参数运行只演示配置校验（离线可跑）：
+//   lx run examples/async/https_server.lx
+// 带证书参数运行会监听临时端口，线程内客户端发起一次 HTTPS 请求，服务端响应后退出：
+//   LX_TLS_CA_FILE=ca.pem lx run examples/async/https_server.lx -- server.crt server.key
+// 再传第三个参数 client-ca.crt 时启用 mTLS（服务端要求客户端证书），示例客户端用同一
+// server.crt/server.key 作为客户端证书，并在服务端打印对端证书主题：
+//   LX_TLS_CA_FILE=ca.pem lx run examples/async/https_server.lx -- server.crt server.key client-ca.crt
+use core::http::get
+use core::http::HttpResponse
+use core::http_server::HttpsListener
+use core::http_server::HttpServerRequest
+use core::http_server::HttpServerResponse
+use core::net::TcpStream
+use core::net::TlsClientAuth
+use core::net::TlsClientConfig
+use core::net::TlsServerConfig
+
+fn clientGet(port: i32): Result<str, str> {
+    let url = "https://localhost:" + to_string(port as i64) + "/secure?q=1"
+    let r = get(url)
+    let resp: HttpResponse = r?
+    println("https client status " + to_string(resp.status))
+    println("https client body " + resp.text())
+    Result::Ok(resp.text())
+}
+
+fn startGet(port: i32): JoinHandle<Result<str, str>> {
+    spawn_thread { clientGet(port) }
+}
+
+fn clientMtls(port: i32, cert_file: str, key_file: str): Result<str, str> {
+    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+    let cr = TcpStream::connect_tls_with("localhost", port, &ccfg)
+    let mut c = cr?
+    defer c.close()
+    let req = "GET /mtls HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".to_bytes()
+    c.send(&req[..])?
+    let got = c.recv(4096)?
+    let txt = core::http::bytes_to_str(&got[..])
+    println("mtls client saw response " + to_string(txt.contains("mutual ok")))
+    Result::Ok(txt)
+}
+
+fn startMtls(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {
+    spawn_thread { clientMtls(port, cert_file, key_file) }
+}
+
+fn offline() {
+    match TlsServerConfig::new("", "server.key") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match TlsServerConfig::new("server.crt", "") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match TlsServerConfig::new("server.crt", "server.key") {
+        Result::Ok(c) => {
+            let mut cfg = c
+            let mut protos: Vec<str> = Vec::new()
+            protos.push("h2")
+            match cfg.set_alpn(protos) {
+                Result::Ok(_) => println("alpn configured"),
+                Result::Err(m) => println(m),
+            }
+        },
+        Result::Err(m) => println(m),
+    }
+}
+
+async fn serve(cert: str, key: str, ca: str): Result<(), str> {
+    if cert.len() <= 0 {
+        offline()
+        return Result::Ok(())
+    }
+    let has_ca = ca.len() > 0
+    let c0 = TlsServerConfig::new(cert, key)?
+    let mut cfg = c0
+    if has_ca {
+        cfg.set_client_auth(TlsClientAuth::Required, ca)?
+    }
+    let mut protos: Vec<str> = Vec::new()
+    protos.push("http/1.1")
+    cfg.set_alpn(protos)?
+    let br = HttpsListener::bind(&cfg, "127.0.0.1", 0).await
+    let mut listener = br?
+    defer listener.close()
+    let pr = listener.local_port()
+    let port = pr?
+    println("listening https " + to_string(port as i64))
+    let mut t = startGet(port)
+    if has_ca {
+        t = startMtls(port, cert, key)
+    }
+    let ar = listener.accept().await
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv_request().await
+    let rv = rr?
+    let req: HttpServerRequest = match rv {
+        Option::Some(x) => x,
+        Option::None => {
+            println("connection closed before request")
+            return Result::Ok(())
+        },
+    }
+    println("https req " + req.method + " " + req.target + " alpn='" + conn.tls_alpn_selected() + "'")
+    if has_ca {
+        match conn.tls_peer_subject() {
+            Result::Ok(sub) => println("peer subject " + sub),
+            Result::Err(em) => println("peer err " + em),
+        }
+    }
+    let mut resp = HttpServerResponse::text(200, "secure ok")
+    if has_ca {
+        resp = HttpServerResponse::text(200, "mutual ok")
+    }
+    let sr = conn.send_response(&resp).await
+    sr?
+    let qr = conn.quiesce().await
+    qr?
+    let cr = conn.close()
+    cr?
+    let tr = t.await
+    let body = tr?
+    println("client body len " + to_string(body.len() as i64))
+    Result::Ok(())
+}
+
+async fn main(): Result<(), str> {
+    let a = args()
+    let mut cert = ""
+    let mut key = ""
+    let mut ca = ""
+    if a.len() >= 2 {
+        cert = a[0]
+        key = a[1]
+    }
+    if a.len() >= 3 {
+        ca = a[2]
+    }
+    let r = serve(cert, key, ca).await
+    r
+}

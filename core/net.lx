@@ -1119,6 +1119,18 @@ impl TlsServerConfig {
         self.alpn = protocols
         Result::Ok(())
     }
+
+    // 读取当前配置的 ALPN 协议列表副本（供上层如 HTTP 服务端做协议约束）
+    fn alpn_protocols(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let n = self.alpn.len()
+        let mut i: usize = 0
+        while i < n {
+            out.push(self.alpn[i])
+            i = i + 1
+        }
+        return out
+    }
 }
 
 // 由服务端配置创建 SSL_CTX（并逐项登记 ALPN）；失败时清理已创建的 ctx

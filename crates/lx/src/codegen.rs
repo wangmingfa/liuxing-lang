@@ -963,6 +963,10 @@ pub struct Codegen {
     /// 由 `generate_split` 按引用扫描注入头/各单元，避免模块新增函数改动
     /// `lx_prog.h` 让全部 `.o` 失效。
     split_user_protos: Vec<(String, String)>,
+    /// 第五批：切分模式下用户全局声明按引用注入的 chunk：(关联标识符, C 声明文本)。
+    /// 每个全局一条（gslot typedef + externs + accessor 原型），公共头留占位符，
+    /// 由 `generate_split` 扫描头文件与各单元注入真正引用到的 chunk。
+    split_header_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1688,6 +1692,7 @@ fn generate_inner(
         split_unit_defs: Vec::new(),
         split_unit_prefixes: Vec::new(),
         split_user_protos: Vec::new(),
+        split_header_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1726,6 +1731,7 @@ fn generate_inner(
         unit_defs: std::mem::take(&mut g.split_unit_defs),
         unit_prefixes: std::mem::take(&mut g.split_unit_prefixes),
         user_protos: std::mem::take(&mut g.split_user_protos),
+        header_chunks: std::mem::take(&mut g.split_header_chunks),
     }
 }
 
@@ -1772,6 +1778,7 @@ pub fn generate_split(
         unit_defs,
         unit_prefixes,
         user_protos,
+        header_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1803,6 +1810,15 @@ pub fn generate_split(
     prog.header = prog
         .header
         .replace("/*__LX_USER_PROTOS__*/", &header_protos);
+    let mut header_chunk_text = String::new();
+    for (idents, text) in &header_chunks {
+        if idents.iter().any(|id| header_ids.contains(id.as_str())) {
+            header_chunk_text.push_str(text);
+        }
+    }
+    prog.header = prog
+        .header
+        .replace("/*__LX_GLOBAL_DECLS__*/", &header_chunk_text);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -1849,9 +1865,19 @@ pub fn generate_split(
                     decls.push('\n');
                 }
             }
+            let mut chunk_decls = String::new();
+            for (chunk_ids, text) in &header_chunks {
+                if chunk_ids.iter().any(|id| ids.contains(id.as_str())) {
+                    chunk_decls.push_str(text);
+                }
+            }
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             if !decls.is_empty() {
                 src.push_str(&decls);
+                src.push('\n');
+            }
+            if !chunk_decls.is_empty() {
+                src.push_str(&chunk_decls);
                 src.push('\n');
             }
             if let Some(tds) = unit_typedefs.get(&k) {
@@ -1902,6 +1928,9 @@ pub struct SplitOut {
     /// 切分模式下移出公共头的用户函数/方法原型（符号名，声明文本）；由
     /// `generate_split` 按引用扫描注入公共头和各自单元。
     pub user_protos: Vec<(String, String)>,
+    /// 切分模式下移出公共头的用户全局声明（关联标识符列表 + 声明文本）；由
+    /// `generate_split` 按引用扫描注入公共头和各自单元。
+    pub header_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -15814,29 +15843,36 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     /// 定义统一在 bodies 段（切分模式落 `*entry` 单元）；这里只发声明，供各 TU 使用。
     fn emit_global_decls(&mut self) {
         let vis = self.vis();
+        if self.split {
+            // 第五批：全局声明不再整体写进公共头（新增/改全局声明会牵动全部单元）；
+            // 每个全局生成一段按引用注入的 chunk，公共头只留稳定占位符与
+            // `lx_init_globals` 原型。
+            self.out.push_str("/*__LX_GLOBAL_DECLS__*/\n");
+        }
         for name in self.global_order.clone() {
             let Some(info) = self.globals.get(&name).cloned() else {
                 continue;
             };
             let m = &name;
+            let mut chunk = String::new();
             if let CTy::Array(elem, Some(n)) = &info.cty {
                 let _ = writeln!(
-                    self.out,
+                    chunk,
                     "typedef union lx_gslot_{m} {{ {} v[{n}]; void *lx_align; }} lx_gslot_{m};",
                     elem.c()
                 );
             } else {
                 let _ = writeln!(
-                    self.out,
+                    chunk,
                     "typedef union lx_gslot_{m} {{ {} v; void *lx_align; }} lx_gslot_{m};",
                     info.cty.c()
                 );
             }
             if self.split {
-                let _ = writeln!(self.out, "extern lx_gslot_{m} lx_glob_{m};");
-                let _ = writeln!(self.out, "extern unsigned char lx_glob_{m}_init;");
+                let _ = writeln!(chunk, "extern lx_gslot_{m} lx_glob_{m};");
+                let _ = writeln!(chunk, "extern unsigned char lx_glob_{m}_init;");
                 if info.mutable {
-                    let _ = writeln!(self.out, "extern pthread_t lx_glob_{m}_owner;");
+                    let _ = writeln!(chunk, "extern pthread_t lx_glob_{m}_owner;");
                 }
             }
             let proto = match &info.cty {
@@ -15845,7 +15881,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
                 _ => format!("{} *lx_glob_{m}_ptr(void)", info.cty.c()),
             };
-            let _ = writeln!(self.out, "{vis}{proto};");
+            let _ = writeln!(chunk, "{vis}{proto};");
+            if self.split {
+                let mut idents = vec![
+                    format!("lx_gslot_{m}"),
+                    format!("lx_glob_{m}"),
+                    format!("lx_glob_{m}_init"),
+                    format!("lx_glob_{m}_ptr"),
+                ];
+                if info.mutable {
+                    idents.push(format!("lx_glob_{m}_owner"));
+                }
+                self.split_header_chunks.push((idents, chunk));
+            } else {
+                self.out.push_str(&chunk);
+            }
         }
         let _ = writeln!(self.out, "{vis}void lx_init_globals(void);");
     }

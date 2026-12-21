@@ -1,0 +1,66 @@
+// 演示 core::http_server 异步明文 HTTP/1.1 服务端与 core::http 客户端互通：
+// HttpListener::bind -> accept -> recv_request -> HttpServerResponse::text -> send_response
+// -> quiesce/close。直接运行会绑定 127.0.0.1 临时端口，线程内客户端请求 /hello?name=lx，
+// 服务端读取请求并回一条 text 响应后退出：
+//   lx run examples/async/http_server.lx
+use core::http::get
+use core::http_server::HttpListener
+use core::http_server::HttpServerRequest
+use core::http_server::HttpServerResponse
+
+fn clientOnce(port: i32): Result<i64, str> {
+    let url = "http://127.0.0.1:" + to_string(port as i64) + "/hello?name=lx"
+    let r = get(url)
+    let resp = r?
+    println("client status " + to_string(resp.status))
+    println("client body " + resp.text())
+    Result::Ok(resp.body.len() as i64)
+}
+
+fn startClient(port: i32): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(port) }
+}
+
+async fn serve(): Result<(), str> {
+    let br = HttpListener::bind("127.0.0.1", 0).await
+    let mut listener = br?
+    defer listener.close()
+    let pr = listener.local_port()
+    let port = pr?
+    println("listening " + to_string(port as i64))
+    let t = startClient(port)
+    let ar = listener.accept().await
+    let mut conn = ar?
+    defer conn.close()
+    let rr = conn.recv_request().await
+    let rv = rr?
+    let req: HttpServerRequest = match rv {
+        Option::Some(x) => x,
+        Option::None => {
+            println("connection closed before request")
+            return Result::Ok(())
+        },
+    }
+    let mut host = ""
+    match req.header("host") {
+        Option::Some(hv) => { host = hv },
+        Option::None => {},
+    }
+    println("server req " + req.method + " " + req.path + " query=" + req.query + " host=" + host)
+    let resp = HttpServerResponse::text(200, "hello from HttpListener")
+    let sr = conn.send_response(&resp).await
+    sr?
+    let qr = conn.quiesce().await
+    qr?
+    let cr = conn.close()
+    cr?
+    let tr = t.await
+    let n = tr?
+    println("client bytes " + to_string(n))
+    Result::Ok(())
+}
+
+async fn main(): Result<(), str> {
+    let r = serve().await
+    r
+}

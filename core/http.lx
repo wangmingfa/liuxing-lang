@@ -45,7 +45,8 @@ pub const HTTP_MAX_HEAD: i64 = 65536
 pub const HTTP_MAX_BODY: i64 = 67108864
 pub const HTTP_DEFAULT_TIMEOUT_MS: i64 = 30000
 
-fn bytes_to_str(data: &[u8]): str {
+// 把字节按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
+pub fn bytes_to_str(data: &[u8]): str {
     let mut cs: Vec<char> = Vec::new()
     let n = data.len() as i64
     let mut i: i64 = 0

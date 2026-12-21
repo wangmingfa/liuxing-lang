@@ -1,0 +1,815 @@
+// 异步 HTTP/1.1 服务端（明文 + HTTPS），设计见《流星语言HTTPS服务端设计-v1.md》。
+//
+// - `HttpListener`：明文监听；`HttpsListener`：TLS 监听（复用 `TlsServerConfig`，ALPN 只允许 http/1.1）
+// - `accept().await` 返回 `HttpServerConn`；连接上按顺序 `recv_request().await` / `send_response().await`
+// - 请求体支持 Content-Length 与 Transfer-Encoding: chunked；头上限 64 KiB、体上限 64 MiB
+// - HTTP/1.1 默认 keep-alive，HTTP/1.0 默认 close；`Connection` 可覆盖
+// - 首版只支持 HTTP/1.1 语义（不实现 HTTP/2 服务端、路由、中间件、WebSocket、响应流式 chunked）
+// - 不支持流水线：请求体之后若多出后续请求字节会返回 `HTTP: 不支持流水线请求` 并断连
+
+/// 服务端收到的 HTTP 请求。`path`/`query` 按原始 target 切分，不做百分号解码。
+pub struct HttpServerRequest {
+    pub method: str,
+    pub target: str,
+    pub path: str,
+    pub query: str,
+    pub version: str,
+    pub headers: Vec<(str, str)>,
+    pub body: Vec<u8>,
+    keep_alive_flag: bool,
+}
+
+impl HttpServerRequest {
+    // 按名称查请求头（ASCII 大小写不敏感），返回第一个匹配的值。
+    fn header(&self, name: str): Option<str> {
+        let n = self.headers.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            let k = self.headers[i as usize].0
+            if k.ascii_case_eq(name) {
+                return Option::Some(self.headers[i as usize].1)
+            }
+            i = i + 1
+        }
+        return Option::None
+    }
+
+    // 请求体按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
+    fn text(&self): str {
+        return core::http::bytes_to_str(&self.body[..])
+    }
+
+    // 本连接在该请求之后是否保持 keep-alive（按版本与 Connection 头判定）。
+    fn keep_alive(&self): bool {
+        return self.keep_alive_flag
+    }
+}
+
+/// 服务端要发送的 HTTP 响应（状态码 + 头列表 + 内存中的响应体）。
+pub struct HttpServerResponse {
+    status: i32,
+    headers: Vec<(str, str)>,
+    body: Vec<u8>,
+}
+
+impl HttpServerResponse {
+    fn new(status: i32): HttpServerResponse {
+        let hs: Vec<(str, str)> = Vec::new()
+        let bs: Vec<u8> = Vec::new()
+        return HttpServerResponse { status: status, headers: hs, body: bs }
+    }
+
+    // 构造 text/plain; charset=utf-8 文本响应
+    fn text(status: i32, text: str): HttpServerResponse {
+        let mut hs: Vec<(str, str)> = Vec::new()
+        hs.push(("Content-Type", "text/plain; charset=utf-8"))
+        return HttpServerResponse { status: status, headers: hs, body: text.to_bytes() }
+    }
+
+    // 构造指定 Content-Type 的字节响应（content_type 为空则不自动加 Content-Type）
+    fn bytes(status: i32, content_type: str, data: &[u8]): HttpServerResponse {
+        let mut hs: Vec<(str, str)> = Vec::new()
+        if content_type.len() > 0 {
+            hs.push(("Content-Type", content_type))
+        }
+        let mut bs: Vec<u8> = Vec::new()
+        let n = data.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            bs.push(data[i as usize])
+            i = i + 1
+        }
+        return HttpServerResponse { status: status, headers: hs, body: bs }
+    }
+
+    // 追加响应头；拒绝非法名称/换行以及由服务端托管的 Content-Length/Transfer-Encoding/Connection
+    fn set_header(&mut self, name: str, value: str): Result<(), str> {
+        if !core::http::valid_header_name(name) {
+            return Result::Err("HTTP: 响应头名称非法")
+        }
+        if core::http::has_crlf(value) {
+            return Result::Err("HTTP: 响应头值包含非法换行")
+        }
+        if name.ascii_case_eq("content-length") || name.ascii_case_eq("transfer-encoding") || name.ascii_case_eq("connection") {
+            return Result::Err("HTTP: 不允许自定义托管响应头 " + name)
+        }
+        self.headers.push((name, value))
+        return Result::Ok(())
+    }
+
+    // 替换响应体；content_type 非空时新增或覆盖 Content-Type
+    fn set_body(&mut self, content_type: str, data: &[u8]) {
+        let mut bs: Vec<u8> = Vec::new()
+        let n = data.len() as i64
+        let mut i: i64 = 0
+        while i < n {
+            bs.push(data[i as usize])
+            i = i + 1
+        }
+        self.body = bs
+        if content_type.len() > 0 {
+            let hn = self.headers.len() as i64
+            let mut j: i64 = 0
+            let mut found = false
+            while j < hn {
+                if self.headers[j as usize].0.ascii_case_eq("content-type") {
+                    self.headers[j as usize] = ("Content-Type", content_type)
+                    found = true
+                    break
+                }
+                j = j + 1
+            }
+            if !found {
+                self.headers.push(("Content-Type", content_type))
+            }
+        }
+    }
+}
+
+// ---------------- 内部解析辅助 ----------------
+
+// 解析请求头（不含结尾空行）：返回 (method, target, version, headers)
+fn parse_request_head(head_bytes: &[u8]): Result<(str, str, str, Vec<(str, str)>), str> {
+    let head_str = core::http::bytes_to_str(head_bytes)
+    let lines = head_str.lines().collect()
+    if lines.len() == 0 {
+        return Result::Err("HTTP: 请求行为空")
+    }
+    let rp = lines[0].split_whitespace()
+    if rp.len() != 3 {
+        return Result::Err("HTTP: 请求行非法")
+    }
+    let method = rp[0]
+    let target = rp[1]
+    let version = rp[2]
+    if version == "HTTP/2.0" || (method == "PRI" && target == "*") {
+        return Result::Err("HTTP: 当前服务端不支持 HTTP/2")
+    }
+    if !core::http::valid_method(method) {
+        return Result::Err("HTTP: 请求方法非法")
+    }
+    if target.len() == 0 {
+        return Result::Err("HTTP: 请求行非法")
+    }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Result::Err("HTTP: 不支持的 HTTP 版本")
+    }
+    let mut headers_out: Vec<(str, str)> = Vec::new()
+    let mut li: i64 = 1
+    while li < lines.len() as i64 {
+        let line = lines[li as usize]
+        if line.len() == 0 {
+            return Result::Err("HTTP: 请求头包含空行")
+        }
+        let idx = line.index_of(":")
+        if idx <= 0 {
+            return Result::Err("HTTP: 请求头格式非法")
+        }
+        let k = line[0..idx]
+        let v = line[(idx + 1) as usize..].trim()
+        if !core::http::valid_header_name(k) {
+            return Result::Err("HTTP: 请求头名称非法")
+        }
+        if core::http::has_crlf(v) {
+            return Result::Err("HTTP: 请求头值包含非法换行")
+        }
+        headers_out.push((k, v))
+        li = li + 1
+    }
+    return Result::Ok((method, target, version, headers_out))
+}
+
+// 校验并提取请求体定界：返回 (chunked, content_length)，无 Content-Length 为 -1
+fn request_framing(headers: &Vec<(str, str)>, version: str): Result<(bool, i64), str> {
+    let mut chunked = false
+    let mut te_seen = false
+    let mut cl_seen = false
+    let mut clen: i64 = -1
+    let mut i: i64 = 0
+    while i < headers.len() as i64 {
+        let k = headers[i as usize].0
+        let v = headers[i as usize].1
+        if k.ascii_case_eq("transfer-encoding") {
+            te_seen = true
+            let vn = v.trim().to_lower()
+            if vn != "chunked" {
+                return Result::Err("HTTP: 不支持的 Transfer-Encoding")
+            }
+            chunked = true
+        }
+        if k.ascii_case_eq("content-length") {
+            let mut n: i64 = 0
+            match v.trim().to_i64() {
+                Option::Some(x) => { n = x },
+                Option::None => { return Result::Err("HTTP: Content-Length 非法") },
+            }
+            if n < 0 {
+                return Result::Err("HTTP: Content-Length 为负")
+            }
+            if n > core::http::HTTP_MAX_BODY {
+                return Result::Err("HTTP: 请求体超过 64 MiB 上限")
+            }
+            if cl_seen && n != clen {
+                return Result::Err("HTTP: Content-Length 重复且不一致")
+            }
+            cl_seen = true
+            clen = n
+        }
+        i = i + 1
+    }
+    if te_seen && cl_seen {
+        return Result::Err("HTTP: 同时包含 Content-Length 和 Transfer-Encoding")
+    }
+    if te_seen && version != "HTTP/1.1" {
+        return Result::Err("HTTP: HTTP/1.0 不支持 Transfer-Encoding: chunked")
+    }
+    return Result::Ok((chunked, clen))
+}
+
+// 逗号分隔的头值里是否含指定 token（ASCII 大小写不敏感）
+fn comma_has_token(value: str, token: str): bool {
+    let mut rest = value
+    loop {
+        let idx = rest.index_of(",")
+        if idx < 0 {
+            return rest.trim().ascii_case_eq(token)
+        }
+        let part = rest[0..idx].trim()
+        if part.ascii_case_eq(token) {
+            return true
+        }
+        rest = rest[(idx + 1) as usize..]
+    }
+}
+
+fn header_has_token(headers: &Vec<(str, str)>, name: str, token: str): bool {
+    let mut i: i64 = 0
+    while i < headers.len() as i64 {
+        if headers[i as usize].0.ascii_case_eq(name) {
+            if comma_has_token(headers[i as usize].1, token) {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn status_reason(code: i32): str {
+    if code == 200 {
+        return "OK"
+    }
+    if code == 201 {
+        return "Created"
+    }
+    if code == 202 {
+        return "Accepted"
+    }
+    if code == 204 {
+        return "No Content"
+    }
+    if code == 301 {
+        return "Moved Permanently"
+    }
+    if code == 302 {
+        return "Found"
+    }
+    if code == 303 {
+        return "See Other"
+    }
+    if code == 304 {
+        return "Not Modified"
+    }
+    if code == 307 {
+        return "Temporary Redirect"
+    }
+    if code == 308 {
+        return "Permanent Redirect"
+    }
+    if code == 400 {
+        return "Bad Request"
+    }
+    if code == 401 {
+        return "Unauthorized"
+    }
+    if code == 403 {
+        return "Forbidden"
+    }
+    if code == 404 {
+        return "Not Found"
+    }
+    if code == 405 {
+        return "Method Not Allowed"
+    }
+    if code == 500 {
+        return "Internal Server Error"
+    }
+    if code == 501 {
+        return "Not Implemented"
+    }
+    if code == 503 {
+        return "Service Unavailable"
+    }
+    return "Status"
+}
+
+// 响应是否带消息体：HEAD 与非 2xx 之外的无体状态（1xx/204/304）都不发 body
+fn response_sends_body(status: i32, method: str): bool {
+    if method == "HEAD" {
+        return false
+    }
+    if status < 200 || status == 204 || status == 304 {
+        return false
+    }
+    return true
+}
+
+// 构造响应头文本，返回 (头文本, 连接是否保持 keep-alive)
+fn build_response_head(resp: &HttpServerResponse, req_method: str, req_keep_alive: bool): Result<(str, bool), str> {
+    let status = resp.status
+    if status < 100 || status > 599 {
+        return Result::Err("HTTP: 响应状态码必须在 100..599")
+    }
+    let mut head = "HTTP/1.1 " + to_string(status as i64) + " " + status_reason(status) + "\r\n"
+    let n = resp.headers.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let k = resp.headers[i as usize].0
+        let v = resp.headers[i as usize].1
+        if !core::http::valid_header_name(k) {
+            return Result::Err("HTTP: 响应头名称非法")
+        }
+        if core::http::has_crlf(v) {
+            return Result::Err("HTTP: 响应头值包含非法换行")
+        }
+        if k.ascii_case_eq("content-length") || k.ascii_case_eq("transfer-encoding") || k.ascii_case_eq("connection") {
+            return Result::Err("HTTP: 不允许自定义托管响应头 " + k)
+        }
+        head = head + k + ": " + v + "\r\n"
+        i = i + 1
+    }
+    let no_body_status = status < 200 || status == 204 || status == 304
+    if !no_body_status {
+        head = head + "Content-Length: " + to_string(resp.body.len() as i64) + "\r\n"
+    }
+    if req_keep_alive {
+        head = head + "Connection: keep-alive\r\n"
+    } else {
+        head = head + "Connection: close\r\n"
+    }
+    head = head + "\r\n"
+    return Result::Ok((head, req_keep_alive))
+}
+
+fn listener_err(prefix: str, e: str): str {
+    if e.starts_with(prefix) {
+        return e
+    }
+    return prefix + " " + e
+}
+
+// HTTPS 监听器只允许 ALPN http/1.1：ALPN 为空表示不启用（客户端可无 ALPN），非空则必须全是 http/1.1
+fn validate_http1_alpn(config: &core::net::TlsServerConfig): Result<(), str> {
+    let protos = config.alpn_protocols()
+    let n = protos.len()
+    let mut i: usize = 0
+    while i < n {
+        if protos[i] != "http/1.1" {
+            return Result::Err("HttpsListener: ALPN 仅支持 http/1.1")
+        }
+        i = i + 1
+    }
+    return Result::Ok(())
+}
+
+// ---------------- 连接 ----------------
+
+/// 服务端连接：按顺序拉取请求、发送响应，支持 HTTP/1.1 keep-alive。
+pub struct HttpServerConn {
+    stream: core::net::AsyncTcpStream,
+    closed: bool,
+    quiesced: bool,
+    done: bool,
+    broken: bool,
+    close_after: bool,
+    pending_response: bool,
+    last_method: str,
+    req_keep_alive: bool,
+}
+
+impl HttpServerConn {
+    // 读取下一条请求；Ok(None) 表示对端正常断开或上一条响应要求关闭连接。
+    async fn recv_request(&mut self): Result<Option<HttpServerRequest>, str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        if self.broken {
+            return Result::Err("HttpServerConn: 连接已损坏")
+        }
+        if self.done || self.close_after {
+            return Result::Ok(Option::None)
+        }
+        if self.pending_response {
+            return Result::Err("HttpServerConn: 上一个请求尚未发送响应")
+        }
+        let hr = self.stream.recv_until("\r\n\r\n", core::http::HTTP_MAX_HEAD).await
+        let mut head_buf: Vec<u8> = Vec::new()
+        match hr {
+            Result::Ok(hv) => { head_buf = hv },
+            Result::Err(he_read) => {
+                self.broken = true
+                if he_read.contains("超过上限") {
+                    return Result::Err("HTTP: 请求头超过 64 KiB 上限")
+                }
+                return Result::Err("HTTP: 读取请求失败: " + he_read)
+            },
+        }
+        if head_buf.len() == 0 {
+            self.done = true
+            return Result::Ok(Option::None)
+        }
+        let he = core::http::find_header_end(&head_buf)
+        if he.0 < 0 {
+            self.broken = true
+            return Result::Err("HTTP: 请求头不完整")
+        }
+        if he.0 > core::http::HTTP_MAX_HEAD {
+            self.broken = true
+            return Result::Err("HTTP: 请求头超过 64 KiB 上限")
+        }
+        let parsed = parse_request_head(&head_buf[0..he.0 as usize])
+        let rq: (str, str, str, Vec<(str, str)>) = match parsed {
+            Result::Ok(pv) => pv,
+            Result::Err(pe) => {
+                self.broken = true
+                return Result::Err(pe)
+            },
+        }
+        let method = rq.0
+        let target = rq.1
+        let version = rq.2
+        let headers = rq.3
+        let fr = request_framing(&headers, version)
+        let mut chunked = false
+        let mut clen: i64 = -1
+        match fr {
+            Result::Ok(fr_v) => {
+                chunked = fr_v.0
+                clen = fr_v.1
+            },
+            Result::Err(fr_e) => {
+                self.broken = true
+                return Result::Err(fr_e)
+            },
+        }
+        let mut mode_len: i64 = 0
+        let mut body_want: i64 = 0
+        if chunked {
+            mode_len = -2
+        } else if clen >= 0 {
+            mode_len = clen
+            body_want = clen
+        }
+        let body_start = he.1
+        // 统一走一次 recv_body：无体传 0、Content-Length 传长度、chunked 传 -2；
+        // prefix 是请求头之后同一批读到的剩余字节。
+        let br = self.stream.recv_body(&head_buf[body_start as usize..], mode_len, core::http::HTTP_MAX_BODY).await
+        let mut body: Vec<u8> = Vec::new()
+        match br {
+            Result::Ok(raw_v) => {
+                if chunked {
+                    let cend = core::http::chunked_end(&raw_v[..])
+                    if cend == -2 {
+                        self.broken = true
+                        return Result::Err("HTTP: chunked 请求体格式错误")
+                    }
+                    if cend < 0 {
+                        self.broken = true
+                        return Result::Err("HTTP: chunked 请求体不完整")
+                    }
+                    if cend != raw_v.len() as i64 {
+                        self.broken = true
+                        return Result::Err("HTTP: 不支持流水线请求")
+                    }
+                    let dec = core::http::decode_chunked(&raw_v[0..cend as usize])
+                    match dec {
+                        Result::Ok(dec_v) => { body = dec_v },
+                        Result::Err(dec_e) => {
+                            self.broken = true
+                            return Result::Err(dec_e)
+                        },
+                    }
+                } else {
+                    let want = body_want
+                    let raw_len = raw_v.len() as i64
+                    if raw_len > want {
+                        self.broken = true
+                        return Result::Err("HTTP: 不支持流水线请求")
+                    }
+                    if raw_len < want {
+                        self.broken = true
+                        return Result::Err("HTTP: 请求体不完整")
+                    }
+                    body = raw_v
+                }
+            },
+            Result::Err(br_e) => {
+                self.broken = true
+                if br_e.contains("超过上限") {
+                    return Result::Err("HTTP: 请求体超过 64 MiB 上限")
+                }
+                return Result::Err("HTTP: 读取请求体失败: " + br_e)
+            },
+        }
+        let mut path = target
+        let mut query = ""
+        let qi = target.index_of("?")
+        if qi >= 0 {
+            path = target[0..qi]
+            query = target[(qi + 1) as usize..]
+        }
+        let mut keep = false
+        if version == "HTTP/1.1" {
+            keep = true
+        }
+        if header_has_token(&headers, "connection", "close") {
+            keep = false
+        }
+        if version == "HTTP/1.0" && header_has_token(&headers, "connection", "keep-alive") {
+            keep = true
+        }
+        self.last_method = method
+        self.req_keep_alive = keep
+        self.close_after = false
+        self.pending_response = true
+        let req = HttpServerRequest {
+            method: method,
+            target: target,
+            path: path,
+            query: query,
+            version: version,
+            headers: headers,
+            body: body,
+            keep_alive_flag: keep,
+        }
+        return Result::Ok(Option::Some(req))
+    }
+
+    // 发送响应（自动补 Content-Length/Connection；HEAD 与 1xx/204/304 不发 body）
+    async fn send_response(&mut self, resp: &HttpServerResponse): Result<(), str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        if !self.pending_response {
+            return Result::Err("HttpServerConn: 当前没有待响应的请求")
+        }
+        let br = build_response_head(resp, self.last_method, self.req_keep_alive)
+        let head_v: (str, bool) = match br {
+            Result::Ok(hv_resp) => hv_resp,
+            Result::Err(he_resp) => { return Result::Err(he_resp) },
+        }
+        let head = head_v.0
+        let keep = head_v.1
+        let mut payload = head.to_bytes()
+        if response_sends_body(resp.status, self.last_method) {
+            let bn = resp.body.len() as i64
+            let mut bi: i64 = 0
+            while bi < bn {
+                payload.push(resp.body[bi as usize])
+                bi = bi + 1
+            }
+        }
+        let sr = self.stream.send(&payload[..]).await
+        match sr {
+            Result::Ok(_) => {},
+            Result::Err(se_resp) => {
+                self.broken = true
+                return Result::Err("HttpServerConn: 发送响应失败: " + se_resp)
+            },
+        }
+        self.pending_response = false
+        self.close_after = !keep
+        return Result::Ok(())
+    }
+
+    // 协议级异步收尾：半关闭写方向并标记完成；已关闭返回 Err；已 quiesce 幂等返回 Ok。
+    async fn quiesce(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        if self.quiesced {
+            return Result::Ok(())
+        }
+        let qr = self.stream.quiesce().await
+        match qr {
+            Result::Ok(_) => {
+                self.quiesced = true
+                return Result::Ok(())
+            },
+            Result::Err(qe_sock) => { return Result::Err(listener_err("HttpServerConn:", qe_sock)) },
+        }
+    }
+
+    // 同步幂等关闭：未完成 quiesce 返回 Err 且不释放（drop 兜底释放）；成功后幂等返回 Ok。
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        if !self.quiesced {
+            return Result::Err("HttpServerConn: 未完成 quiesce")
+        }
+        let cr = self.stream.close()
+        match cr {
+            Result::Ok(_) => {
+                self.closed = true
+                return Result::Ok(())
+            },
+            Result::Err(e) => { return Result::Err(listener_err("HttpServerConn:", e)) },
+        }
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        let r = self.stream.local_port()
+        match r {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => Result::Err(listener_err("HttpServerConn:", e)),
+        }
+    }
+
+    fn peer_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        let r = self.stream.peer_port()
+        match r {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => Result::Err(listener_err("HttpServerConn:", e)),
+        }
+    }
+
+    fn is_closed(&self): bool {
+        return self.closed
+    }
+
+    // 本次连接协商选中的 ALPN（未启用 TLS 或未选中返回空串）
+    fn tls_alpn_selected(&self): str {
+        if self.closed {
+            return ""
+        }
+        return self.stream.tls_alpn_selected()
+    }
+
+    // 查询 TLS 对端证书主题（仅 HTTPS 且对端提供了证书/客户端证书时可用）
+    fn tls_peer_subject(&self): Result<str, str> {
+        if self.closed {
+            return Result::Err("HttpServerConn: 已关闭")
+        }
+        let r = self.stream.tls_peer_subject()
+        match r {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => {
+                if e == "AsyncTcpStream: 未启用 TLS" {
+                    return Result::Err("HttpServerConn: 未启用 TLS")
+                }
+                return Result::Err(e)
+            },
+        }
+    }
+}
+// ---------------- 监听器 ----------------
+
+/// 明文 HTTP 监听器（基于 `AsyncTcpListener`）。
+pub struct HttpListener {
+    inner: core::net::AsyncTcpListener,
+    closed: bool,
+}
+
+impl HttpListener {
+    async fn bind(host: str, port: i32): Result<HttpListener, str> {
+        let r = core::net::AsyncTcpListener::bind(host, port).await
+        match r {
+            Result::Ok(hb_l) => Result::Ok(HttpListener { inner: hb_l, closed: false }),
+            Result::Err(hb_e) => Result::Err(listener_err("HttpListener:", hb_e)),
+        }
+    }
+
+    async fn accept(&mut self): Result<HttpServerConn, str> {
+        if self.closed {
+            return Result::Err("HttpListener: 已关闭")
+        }
+        let r = self.inner.accept().await
+        match r {
+            Result::Ok(hb_s) => Result::Ok(HttpServerConn {
+                stream: hb_s,
+                closed: false,
+                quiesced: false,
+                done: false,
+                broken: false,
+                close_after: false,
+                pending_response: false,
+                last_method: "",
+                req_keep_alive: false,
+            }),
+            Result::Err(hb_ae) => Result::Err(listener_err("HttpListener:", hb_ae)),
+        }
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("HttpListener: 已关闭")
+        }
+        let r = self.inner.local_port()
+        match r {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => Result::Err(listener_err("HttpListener:", e)),
+        }
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let r = self.inner.close()
+        match r {
+            Result::Ok(_) => Result::Ok(()),
+            Result::Err(e) => Result::Err(listener_err("HttpListener:", e)),
+        }
+    }
+
+    fn is_closed(&self): bool {
+        return self.closed
+    }
+}
+
+/// HTTPS 监听器（基于 `AsyncTlsListener`；ALPN 只允许配置 http/1.1）。
+pub struct HttpsListener {
+    inner: core::net::AsyncTlsListener,
+    closed: bool,
+}
+
+impl HttpsListener {
+    async fn bind(config: &core::net::TlsServerConfig, host: str, port: i32): Result<HttpsListener, str> {
+        let v = validate_http1_alpn(config)
+        match v {
+            Result::Ok(_) => {},
+            Result::Err(ve_alpn) => { return Result::Err(ve_alpn) },
+        }
+        let r = core::net::AsyncTlsListener::bind(config, host, port).await
+        match r {
+            Result::Ok(hl_l) => Result::Ok(HttpsListener { inner: hl_l, closed: false }),
+            Result::Err(hl_e) => Result::Err(listener_err("HttpsListener:", hl_e)),
+        }
+    }
+
+    async fn accept(&mut self): Result<HttpServerConn, str> {
+        if self.closed {
+            return Result::Err("HttpsListener: 已关闭")
+        }
+        let r = self.inner.accept().await
+        match r {
+            Result::Ok(hl_s) => Result::Ok(HttpServerConn {
+                stream: hl_s,
+                closed: false,
+                quiesced: false,
+                done: false,
+                broken: false,
+                close_after: false,
+                pending_response: false,
+                last_method: "",
+                req_keep_alive: false,
+            }),
+            Result::Err(hl_ae) => Result::Err(listener_err("HttpsListener:", hl_ae)),
+        }
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("HttpsListener: 已关闭")
+        }
+        let r = self.inner.local_port()
+        match r {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => Result::Err(listener_err("HttpsListener:", e)),
+        }
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let r = self.inner.close()
+        match r {
+            Result::Ok(_) => Result::Ok(()),
+            Result::Err(e) => Result::Err(listener_err("HttpsListener:", e)),
+        }
+    }
+
+    fn is_closed(&self): bool {
+        return self.closed
+    }
+}

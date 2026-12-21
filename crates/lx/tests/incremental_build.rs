@@ -549,3 +549,91 @@ fn multi_file_build_auto_splits_and_opts_out() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_global_decl_change_stays_out_of_public_header() {
+    let dir = temp_root("split-globals");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::bump\nuse @b::fb\n\nfn main() {\n    println(bump())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub let mut g: i32 = 1\n\npub fn bump(): i32 {\n    g = g + 1\n    g\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "全局变量工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 在 A 新增一个全局：全局声明按引用注入，公共头不变；除引用它的 A 单元外，
+    // 只有持有存储/初始化代码的 `*entry` 单元随代码生成重编，其余模块全部命中。
+    std::fs::write(
+        &a,
+        "pub let mut g: i32 = 1\npub let mut h: i32 = 5\n\npub fn bump(): i32 {\n    g = g + 1\n    h = h + 1\n    g + h\n}\n",
+    )
+    .expect("改 a.lx 新增全局失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "新增全局后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        3,
+        "新增全局应只重编 A + *entry + 链接，不应牵动公共头与其余单元"
+    );
+    assert_eq!(run_exe(&exe), "8\n12\n");
+
+    // 导出的公共头不再含任何全局槽/访问器声明；引用方单元顶部拿到 chunk。
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查公共头");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(!hdr.contains("lx_gslot_a__g"), "公共头不应含全局槽 typedef");
+    assert!(
+        !hdr.contains("lx_gslot_a__h"),
+        "公共头不应含新增全局槽 typedef"
+    );
+    assert!(
+        !hdr.contains("lx_glob_a__h_ptr"),
+        "公共头不应含全局访问器原型"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(ua.contains("lx_gslot_a__h"), "A 单元应注入新增全局声明");
+    assert!(
+        ua.contains("lx_glob_a__h_ptr"),
+        "A 单元应注入新增全局访问器原型"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
