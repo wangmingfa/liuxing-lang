@@ -702,7 +702,26 @@ fn main() {
     let rgb_dec = decode(&rgb_enc[..]).expect("decode rgb enc")
     assert_eq(rgb_enc[25] as i32, 2)
     assert_eq(px(&rgb_dec, 1, 1), "200,100,50,255")
-    assert_eq(comp_png[25] as i32, 6)
+    assert_eq(comp_png[25] as i32, 3)
+    // 调色板 + tRNS：两色含半透明，16×16 棋盘选类型 3 并写 tRNS
+    let mut trns_enc_bmp = Bitmap::filled(16, 16, Color::from_u8(200, 40, 60, 255))
+    let mut ty = 0
+    while ty < 16 {
+        let mut tx = 0
+        while tx < 16 {
+            if (tx + ty) % 2 == 0 {
+                trns_enc_bmp.set_pixel(tx, ty, Color::from_u8(10, 20, 30, 128))
+            }
+            tx = tx + 1
+        }
+        ty = ty + 1
+    }
+    let trns_enc = encode(&trns_enc_bmp)
+    let trns_dec = decode(&trns_enc[..]).expect("decode trns enc")
+    assert_eq(trns_enc[25] as i32, 3)
+    assert_eq(trns_enc[55] as i32, 116)
+    assert_eq(px(&trns_dec, 0, 0), "10,20,30,128")
+    assert_eq(px(&trns_dec, 1, 0), "200,40,60,255")
     let bad = decode(&[0u8, 1u8, 2u8][..])
     assert_eq(bad.is_none(), true)
     let mut bad_crc = encode(&rt_bmp)
@@ -857,6 +876,7 @@ fn main() {
     println(`image_scale=${px(&bl_bmp, 20, 20)}|${px(&nn_bmp, 20, 20)}|${px(&bp_bmp, 20, 20)}|${px(&bn_bmp, 20, 20)}`)
     println(`png_encode=${comp_png.len() < 200}|${px(&comp_img, 0, 0)}|${px(&comp_img, 4, 0)}|${px(&comp_img, 31, 15)}`)
     println(`png_color=${gray_enc[25] as i32}|${rgb_enc[25] as i32}|${comp_png[25] as i32}|${px(&gray_dec, 1, 1)}|${px(&rgb_dec, 1, 1)}`)
+    println(`png_palette=${trns_enc[25] as i32}|${trns_enc[55] as i32}|${px(&trns_dec, 0, 0)}|${px(&trns_dec, 1, 0)}`)
     println(`image_bicubic=${px(&bc_bmp, 20, 20)}|${px(&bq_bmp, 20, 20)}|${px(&bp3_bmp, 20, 20)}|${px(&bq_ref_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)

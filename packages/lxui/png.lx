@@ -1,4 +1,4 @@
-// PNG 编解码：编码按内容自动选 8 位灰度/RGB/RGBA（非隔行、逐行自适应滤波 0-4）、DEFLATE dynamic/fixed Huffman + 哈希链 LZ77（lazy matching）；
+// PNG 编解码：编码按内容自动选 8 位调色板/灰度/RGB/RGBA（非隔行、逐行自适应滤波 0-4）、DEFLATE dynamic/fixed Huffman + 哈希链 LZ77（lazy matching）；
 // 解码支持 1/2/4/8/16 位（灰度与调色板支持 1/2/4 位打包样本）、非隔行与 Adam7 隔行、
 // 灰度/RGB/调色板/灰度+alpha/RGBA、tRNS 透明，校验 chunk CRC 与 zlib Adler-32。
 // 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
@@ -212,6 +212,120 @@ fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
         raw.push(best_f as u8)
         let mut j = 0
         while j < stride {
+            raw.push(best_row[j as usize])
+            j = j + 1
+        }
+        prev = row
+        y = y + 1
+    }
+    return raw
+}
+
+/// 把第 i 个像素打包成直线 RGBA 键（`r<<24 | g<<16 | b<<8 | a`；全透明像素键为 0）。
+fn pixel_key(bitmap: &Bitmap, i: i64): u32 {
+    let base = (i * 4) as usize
+    let a = bitmap.pixels[base + 3] as i32
+    if a == 0 {
+        return 0u32
+    }
+    let r = unpremul_u8(bitmap.pixels[base], a) as u32
+    let g = unpremul_u8(bitmap.pixels[base + 1], a) as u32
+    let b = unpremul_u8(bitmap.pixels[base + 2], a) as u32
+    return (r << 24u32) | (g << 16u32) | (b << 8u32) | (a as u32)
+}
+
+/// 收集调色板；唯一颜色超过 256 返回 None。
+fn collect_palette(bitmap: &Bitmap): Option<Vec<u32>> {
+    let n = (bitmap.width as i64) * (bitmap.height as i64)
+    let mut pal: Vec<u32> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let k = pixel_key(bitmap, i)
+        let mut found = false
+        let mut j = 0
+        while j < pal.len() as i32 {
+            if pal[j as usize] == k {
+                found = true
+                j = pal.len() as i32
+            }
+            j = j + 1
+        }
+        if !found {
+            if pal.len() >= 256 {
+                return Option::None
+            }
+            pal.push(k)
+        }
+        i = i + 1
+    }
+    return Option::Some(pal)
+}
+
+fn palette_index(pal: &Vec<u32>, k: u32): u8 {
+    let mut j = 0
+    while j < pal.len() as i32 {
+        if pal[j as usize] == k {
+            return j as u8
+        }
+        j = j + 1
+    }
+    return 0 as u8
+}
+
+/// 调色板索引行数据（每像素 1 字节，逐行自适应滤波 0-4，邻域步长 1）。
+fn make_indexed_scanlines(bitmap: &Bitmap, pal: &Vec<u32>): Vec<u8> {
+    let mut raw: Vec<u8> = Vec::new()
+    let w = bitmap.width
+    let h = bitmap.height
+    let mut prev: Vec<u8> = Vec::new()
+    let mut y = 0
+    while y < h {
+        let mut row: Vec<u8> = Vec::new()
+        let mut x = 0
+        while x < w {
+            let i = (y as i64) * (w as i64) + (x as i64)
+            row.push(palette_index(pal, pixel_key(bitmap, i)))
+            x = x + 1
+        }
+        let mut best_f = 0
+        let mut best_cost = -1
+        let mut best_row: Vec<u8> = Vec::new()
+        let mut f = 0
+        while f < 5 {
+            let mut cand: Vec<u8> = Vec::new()
+            let mut cost = 0
+            let mut i = 0
+            while i < w {
+                let cur = row[i as usize] as i32
+                let left = if i >= 1 { row[(i - 1) as usize] as i32 } else { 0 }
+                let up = if y > 0 { prev[i as usize] as i32 } else { 0 }
+                let upleft = if y > 0 && i >= 1 { prev[(i - 1) as usize] as i32 } else { 0 }
+                let pred = if f == 0 {
+                    0
+                } else if f == 1 {
+                    left
+                } else if f == 2 {
+                    up
+                } else if f == 3 {
+                    (left + up) / 2
+                } else {
+                    paeth(left, up, upleft)
+                }
+                let v = (cur - pred) & 255
+                cand.push(v as u8)
+                cost = cost + (if v > 127 { 256 - v } else { v })
+                i = i + 1
+            }
+            if best_cost < 0 || cost < best_cost {
+                best_cost = cost
+                best_f = f
+                best_row = cand
+            }
+            f = f + 1
+        }
+        raw.push(best_f as u8)
+        let mut j = 0
+        while j < w {
             raw.push(best_row[j as usize])
             j = j + 1
         }
@@ -953,7 +1067,7 @@ fn zlib_fixed(raw: &[u8]): Vec<u8> {
     return out
 }
 
-/// 把位图编码成 PNG 字节流（8 位，非隔行，自适应色彩类型 灰度/RGB/RGBA，自适应行滤波 + dynamic/fixed Huffman）。
+/// 把位图编码成 PNG 字节流（8 位，非隔行，自适应色彩类型 调色板/灰度/RGB/RGBA，自适应行滤波 + dynamic/fixed Huffman）。
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
     let table = make_crc_table()
     let mut out: Vec<u8> = Vec::new()
@@ -978,6 +1092,43 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
             idat = idat6
         }
     }
+    let mut plte: Vec<u8> = Vec::new()
+    let mut trns: Vec<u8> = Vec::new()
+    let pal_opt = collect_palette(bitmap)
+    match pal_opt {
+        Option::Some(pal) => {
+            let rawp = make_indexed_scanlines(bitmap, &pal)
+            let idatp = zlib_best(&rawp[..])
+            let mut last_alpha = -1
+            let mut pi = 0
+            while pi < pal.len() as i32 {
+                if (pal[pi as usize] & 255u32) != 255u32 {
+                    last_alpha = pi
+                }
+                pi = pi + 1
+            }
+            let mut extra = 12 + pal.len() * 3
+            if last_alpha >= 0 {
+                extra = extra + 12 + (last_alpha + 1) as usize
+            }
+            if idatp.len() + extra < idat.len() {
+                ct = 3u8
+                idat = idatp
+                let mut pi2 = 0
+                while pi2 < pal.len() as i32 {
+                    let k = pal[pi2 as usize]
+                    plte.push(((k >> 24u32) & 255u32) as u8)
+                    plte.push(((k >> 16u32) & 255u32) as u8)
+                    plte.push(((k >> 8u32) & 255u32) as u8)
+                    if pi2 <= last_alpha {
+                        trns.push((k & 255u32) as u8)
+                    }
+                    pi2 = pi2 + 1
+                }
+            }
+        }
+        Option::None => {}
+    }
 
     let mut ihdr: Vec<u8> = Vec::new()
     push_u32_be(&mut ihdr, bitmap.width as u32)
@@ -988,6 +1139,12 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     ihdr.push(0 as u8)
     ihdr.push(0 as u8)
     push_chunk(&mut out, "IHDR", &ihdr[..], &table)
+    if ct == 3u8 {
+        push_chunk(&mut out, "PLTE", &plte[..], &table)
+        if trns.len() > 0 {
+            push_chunk(&mut out, "tRNS", &trns[..], &table)
+        }
+    }
 
     push_chunk(&mut out, "IDAT", &idat[..], &table)
 

@@ -450,6 +450,12 @@
 //!   并与 RGBA 编码比较 IDAT 长度取较小者；`make_raw_scanlines` 按通道数生成行数据与滤波。
 //! - `examples/paint_demo/` X 段追加 `png_color=...` 断言。
 //!
+//! 绘制通道细化第二十五批（设计稿 §7.55）：
+//! - `lxui::png::encode` 新增 8 位调色板（类型 3）编码：`collect_palette` 收集 ≤256 色，
+//!   `make_indexed_scanlines` 生成 1 字节索引扫描线，按 `PLTE`/`tRNS` 额外开销与现有
+//!   IDAT 长度比较后决定是否切换；`pixel_key` 全透明像素归一到 0。
+//! - `examples/paint_demo/` X 段追加 `png_palette=...` 断言（调色板 + tRNS）。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

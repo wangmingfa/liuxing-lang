@@ -53,14 +53,14 @@ fn png_demo_renders_and_encodes_valid_png() {
             "diff=1,2,1,1",
             "lxui=0.1.0",
             "frame=160x120",
-            "png_bytes=1704",
+            "png_bytes=971",
             "png_written=lxui_render.png",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 
     let png = std::fs::read(dir.join("lxui_render.png")).unwrap();
-    assert_eq!(png.len(), 1704);
+    assert_eq!(png.len(), 971);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut pos = 8usize;
     let mut tags = Vec::new();
@@ -75,13 +75,13 @@ fn png_demo_renders_and_encodes_valid_png() {
             assert_eq!(u32::from_be_bytes(data[0..4].try_into().unwrap()), 160);
             assert_eq!(u32::from_be_bytes(data[4..8].try_into().unwrap()), 120);
             assert_eq!(data[8], 8, "位深");
-            assert_eq!(data[9], 6, "RGBA");
+            assert_eq!(data[9], 3, "调色板");
         }
         tags.push(String::from_utf8_lossy(tag).into_owned());
         pos += 12 + len;
     }
     assert_eq!(pos, png.len());
-    assert_eq!(tags, vec!["IHDR", "IDAT", "IEND"]);
+    assert_eq!(tags, vec!["IHDR", "PLTE", "IDAT", "IEND"]);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1313,7 +1313,8 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "png_decode3=0,0,0,0|85,85,85,255|170,170,170,255|255,255,255,255|255,255,255,255|0,0,0,0|255,0,0,255|0,255,0,128|0,0,0,0|255,255,255,255|0,0,0,0|0,255,0,128|255,255,255,255",
             "image_scale=112,112,112,255|64,64,64,255|191,255,191,255|127,255,127,255",
             "png_encode=true|200,100,50,255|10,20,30,128|10,20,30,128",
-            "png_color=0|2|6|128,128,128,255|200,100,50,255",
+            "png_color=0|2|3|128,128,128,255|200,100,50,255",
+            "png_palette=3|116|10,20,30,128|200,40,60,255",
             "image_bicubic=112,112,112,255|194,166,116,255|215,255,215,255|197,170,124,255",
             "image_tile=10,20,30,255|10,20,30,255|40,50,60,255|10,20,30,255|255,0,0,255|64,192,128,255|64,192,128,255|255,255,255,255|255,255,255,255",
             "png_decode3b=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|255,255,255,255|0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255",
