@@ -16,6 +16,8 @@ fn text_of(c: &Content): str {
         Content::MenuLabel { label, .. } => label,
         Content::Toast { message, .. } => message,
         Content::Tooltip { text, .. } => text,
+        Content::Dialog { title, .. } => title,
+        Content::AlertDialog { title, .. } => title,
         _ => "(non-text)",
     }
 }
@@ -40,8 +42,12 @@ fn main() {
     println(`popover_children=${po.children.len()}`)
     let dlg = Widget::dialog("Confirm", kids())
     println(`dialog_children=${dlg.children.len()}`)
+    println(`dialog_title=${text_of(&dlg.content)}`)
+    println(`dialog_kind=${content_kind(&dlg.content)}`)
     let ad = Widget::alert_dialog("Warn", kids())
     println(`alert_dialog_children=${ad.children.len()}`)
+    println(`alert_dialog_title=${text_of(&ad.content)}`)
+    println(`alert_dialog_kind=${content_kind(&ad.content)}`)
     let sh = Widget::sheet(kids())
     println(`sheet_children=${sh.children.len()}`)
     let dr = Widget::drawer(kids())

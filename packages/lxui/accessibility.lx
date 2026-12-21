@@ -77,6 +77,9 @@ pub const ROLE_MENUITEM: u32 = 18
 /// 状态提示（toast）。
 pub const ROLE_STATUS: u32 = 19
 
+/// 对话框（dialog / alert-dialog）。
+pub const ROLE_DIALOG: u32 = 20
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -169,6 +172,10 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::MenuSeparator => ROLE_NONE,
             Content::Toast { .. } => ROLE_STATUS,
             Content::Tooltip { .. } => ROLE_TEXT,
+            Content::SidebarItem { .. } => ROLE_LINK,
+            Content::Field { .. } => ROLE_GROUP,
+            Content::Dialog { .. } => ROLE_DIALOG,
+            Content::AlertDialog { .. } => ROLE_DIALOG,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },
@@ -190,6 +197,10 @@ fn label_of(content: &Content): str {
         Content::MenuLabel { label, .. } => label,
         Content::Toast { message, .. } => message,
         Content::Tooltip { text, .. } => text,
+        Content::SidebarItem { label, .. } => label,
+        Content::Field { label, .. } => label,
+        Content::Dialog { title, .. } => title,
+        Content::AlertDialog { title, .. } => title,
         _ => "",
     }
 }
@@ -203,6 +214,7 @@ fn state_of(w: &Widget): A11yState {
         Content::Switch { on, .. } => on,
         Content::Radio { on, .. } => on,
         Content::Toggle { on, .. } => on,
+        Content::SidebarItem { active, .. } => active,
         _ => false,
     }
     return s

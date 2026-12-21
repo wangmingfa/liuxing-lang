@@ -29,6 +29,10 @@ fn text_of(c: &Content): str {
         Content::Alert { text, .. } => text,
         Content::Kbd { key, .. } => key,
         Content::Empty { text, .. } => text,
+        Content::SidebarItem { label, .. } => label,
+        Content::Field { label, .. } => label,
+        Content::Dialog { title, .. } => title,
+        Content::AlertDialog { title, .. } => title,
         _ => "",
     }
 }

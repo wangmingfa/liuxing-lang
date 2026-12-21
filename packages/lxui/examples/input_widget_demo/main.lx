@@ -23,6 +23,8 @@ fn text_of(c: &Content): str {
         Content::Alert { text, .. } => text,
         Content::Kbd { key, .. } => key,
         Content::Empty { text, .. } => text,
+        Content::SidebarItem { label, .. } => label,
+        Content::Field { label, .. } => label,
         _ => "(non-text)",
     }
 }
@@ -95,6 +97,9 @@ fn main() {
     println(`tabs_children=${tabs.children.len()}`)
     let si = Widget::sidebar_item("Home")
     println(`sidebar_item=${text_of(&si.content)}`)
+    println(`sidebar_item_kind=${content_kind(&si.content)}`)
+    let sa = Widget::sidebar_item_active("Home")
+    println(`sidebar_item_active=${text_of(&sa.content)}`)
     let col = Widget::collapsible(kids())
     println(`collapsible_children=${col.children.len()}`)
     let acc = Widget::accordion(kids())
@@ -103,4 +108,6 @@ fn main() {
     println(`form_children=${f.children.len()}`)
     let fld = Widget::field("Name", kids())
     println(`field_children=${fld.children.len()}`)
+    println(`field_label=${text_of(&fld.content)}`)
+    println(`field_kind=${content_kind(&fld.content)}`)
 }

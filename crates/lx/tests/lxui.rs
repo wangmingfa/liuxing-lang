@@ -346,10 +346,14 @@ fn input_widget_demo_control_group_constructors_print_expected_contents() {
             "time_input_kind=23",
             "tabs_children=1",
             "sidebar_item=Home",
+            "sidebar_item_kind=36",
+            "sidebar_item_active=Home",
             "collapsible_children=1",
             "accordion_children=1",
             "form_children=1",
             "field_children=1",
+            "field_label=Name",
+            "field_kind=37",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -383,7 +387,11 @@ fn overlay_widget_demo_menu_group_constructors_print_expected_contents() {
         vec![
             "popover_children=1",
             "dialog_children=1",
+            "dialog_title=Confirm",
+            "dialog_kind=38",
             "alert_dialog_children=1",
+            "alert_dialog_title=Warn",
+            "alert_dialog_kind=39",
             "sheet_children=1",
             "drawer_children=1",
             "dropdown_menu_children=1",
@@ -1211,6 +1219,10 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "menu_separator=228,228,231,255",
             "toast=51,51,56,255|255,255,255,255",
             "tooltip=38,38,46,255|255,255,255,255",
+            "sidebar=255,255,255,255|37,99,235,255|24,24,27,255",
+            "field=182,182,187,255|228,228,231,255|109,109,118,255",
+            "dialog=24,24,27,255|37,99,235,255|37,99,235,255",
+            "alert_dialog=24,24,27,255|244,244,245,255|244,244,245,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

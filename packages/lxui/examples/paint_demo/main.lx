@@ -5,6 +5,7 @@
 // TextInput/Textarea/NumberInput/Select/Combobox/TimeInput 真实绘制、
 // Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制、
 // MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制、
+// SidebarItem/Field/Dialog/AlertDialog 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -380,4 +381,31 @@ fn main() {
     println(`menu_separator=${px(&ov_bmp, 50, 120)}`)
     println(`toast=${px(&ov_bmp, 15, 135)}|${px(&ov_bmp, 22, 146)}`)
     println(`tooltip=${px(&ov_bmp, 15, 175)}|${px(&ov_bmp, 24, 181)}`)
+
+    // R. 表单与容器：侧栏项/字段/对话框/警告对话框（SidebarItem/Field/Dialog/AlertDialog 真实绘制）
+    let rsi = Widget::sidebar_item("Home")
+    let rsa = Widget::sidebar_item_active("Files")
+    let rfd = Widget::field("Name", one(Widget::text_input("Ada")))
+    let rdl = Widget::dialog("Confirm", one(Widget::button("OK", "primary")))
+    let ral = Widget::alert_dialog("Warn", one(Widget::button("Dismiss", "secondary")))
+    let fm_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), four(rsi, rsa, rfd, rdl))
+    let fm_bmp = render_widget(&fm_root, 140.0f32, 254.0f32, white, &theme, 1.0f32)
+    assert(px(&fm_bmp, 15, 15) == "255,255,255,255")
+    assert(px(&fm_bmp, 15, 53) == "37,99,235,255")
+    assert(px(&fm_bmp, 22, 20) == "24,24,27,255")
+    assert(px(&fm_bmp, 15, 90) == "182,182,187,255")
+    assert(px(&fm_bmp, 50, 106) == "228,228,231,255")
+    assert(px(&fm_bmp, 20, 116) == "109,109,118,255")
+    assert(px(&fm_bmp, 34, 164) == "24,24,27,255")
+    assert(px(&fm_bmp, 40, 197) == "37,99,235,255")
+    assert(px(&fm_bmp, 100, 197) == "37,99,235,255")
+    let al_root = Widget::container(Style::default().bg(white), one(ral))
+    let al_bmp = render_widget(&al_root, 100.0f32, 100.0f32, white, &theme, 1.0f32)
+    assert(px(&al_bmp, 22, 24) == "24,24,27,255")
+    assert(px(&al_bmp, 25, 53) == "244,244,245,255")
+    assert(px(&al_bmp, 75, 53) == "244,244,245,255")
+    println(`sidebar=${px(&fm_bmp, 15, 15)}|${px(&fm_bmp, 15, 53)}|${px(&fm_bmp, 22, 20)}`)
+    println(`field=${px(&fm_bmp, 15, 90)}|${px(&fm_bmp, 50, 106)}|${px(&fm_bmp, 20, 116)}`)
+    println(`dialog=${px(&fm_bmp, 34, 164)}|${px(&fm_bmp, 40, 197)}|${px(&fm_bmp, 100, 197)}`)
+    println(`alert_dialog=${px(&al_bmp, 22, 24)}|${px(&al_bmp, 25, 53)}|${px(&al_bmp, 75, 53)}`)
 }

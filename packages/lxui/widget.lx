@@ -80,6 +80,14 @@ pub enum Content {
     Toast { message: str },
     /// 提示气泡：`text` 为文本（paint 画深色圆角底 + 白色 12px 文本）。
     Tooltip { text: str },
+    /// 侧栏项：`label` 为文字，`active` 为选中态（paint 画圆角行底 + 左对齐 14px 文本）。
+    SidebarItem { label: str, active: bool },
+    /// 表单字段容器：`label` 为字段标签（paint 在顶部 20px 标签带画 12px 弱化色文本，子节点下移）。
+    Field { label: str },
+    /// 对话框容器：`title` 为标题（paint 在顶部画 16px 标题，子节点下移）。
+    Dialog { title: str },
+    /// 警告对话框容器：`title` 为标题（paint 同 Dialog，子节点下移）。
+    AlertDialog { title: str },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -124,6 +132,10 @@ impl Content {
             Content::MenuSeparator => (0.0f32, 1.0f32),
             Content::Toast { message } => (0.0f32, 36.0f32),
             Content::Tooltip { text } => (0.0f32, 24.0f32),
+            Content::SidebarItem { label, active } => (0.0f32, 32.0f32),
+            Content::Field { label } => (0.0f32, 20.0f32),
+            Content::Dialog { title } => (0.0f32, 48.0f32),
+            Content::AlertDialog { title } => (0.0f32, 48.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -936,10 +948,16 @@ impl Widget {
         return Widget::new(style, Content::Box, children)
     }
 
-    /// 侧栏项（`sidebar-item`），label 文本。
+    /// 侧栏项（`sidebar-item`），未选中；paint 画左对齐 14px 文本。
     fn sidebar_item(label: str): Widget {
-        let style = Style::default().h(32.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().h(32.0f32).rounded(6.0f32)
+        return Widget::new(style, Content::SidebarItem { label: label, active: false }, Vec::new())
+    }
+
+    /// 选中的侧栏项（`sidebar-item`）；paint 画 accent 圆角行底 + 反色文字。
+    fn sidebar_item_active(label: str): Widget {
+        let style = Style::default().w_fill().h(32.0f32).rounded(6.0f32)
+        return Widget::new(style, Content::SidebarItem { label: label, active: true }, Vec::new())
     }
 
     /// 可折叠容器（`collapsible`），容器。
@@ -960,10 +978,10 @@ impl Widget {
         return Widget::new(style, Content::Box, children)
     }
 
-    /// 表单字段（`field`），label + children。
+    /// 表单字段（`field`），label + children；顶部 20px 标签带画 12px 弱化色标签。
     fn field(label: str, children: Vec<Widget>): Widget {
-        let style = Style::column().gap(4.0f32)
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().gap(4.0f32).pt(20.0f32).w_fill()
+        return Widget::new(style, Content::Field { label: label }, children)
     }
 
     // ---- 阶段 5 第四批：浮层与菜单组 widget 构造函数（17 标签）----
@@ -974,16 +992,16 @@ impl Widget {
         return Widget::new(style, Content::Box, children)
     }
 
-    /// 对话框（`dialog`），标题 + children。
+    /// 对话框（`dialog`），标题 + children；顶部 48px 区域画 16px 标题。
     fn dialog(title: str, children: Vec<Widget>): Widget {
-        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32)
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32).pt(48.0f32)
+        return Widget::new(style, Content::Dialog { title: title }, children)
     }
 
-    /// 警告对话框（`alert-dialog`），标题 + children。
+    /// 警告对话框（`alert-dialog`），标题 + children；顶部 48px 区域画 16px 标题。
     fn alert_dialog(title: str, children: Vec<Widget>): Widget {
-        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32)
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(10.0f32).shadow(20.0f32, 4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32)).p(20.0f32).pt(48.0f32)
+        return Widget::new(style, Content::AlertDialog { title: title }, children)
     }
 
     /// 底部抽屉（`sheet`），容器。

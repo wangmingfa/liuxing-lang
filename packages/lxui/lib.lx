@@ -88,18 +88,18 @@
 //!   滑块用 Slider/RangeSlider（paint 真实绘制，见 §7.31）、颜色/日期/日期范围/日历用
 //!   ColorPicker/DatePicker/DateRangePicker/Calendar（见 §7.33）、文本/数字/多行/下拉/组合/时间输入用
 //!   TextInput/Textarea/NumberInput/Select/Combobox/TimeInput（见 §7.34）、按钮/切换/徽标/警告条/键帽/空状态用
-//!   Button/Toggle/Badge/Alert/Kbd/Empty（见 §7.35）；容器类
-//!   （toggle_group/radio_group/tabs/collapsible/accordion/form/field）带 children。
-//!   `checkbox` 复用 Check 变体；`form`/`field` 为简化容器（column + gap）。
+//!   Button/Toggle/Badge/Alert/Kbd/Empty（见 §7.35）、SidebarItem/Field（见 §7.37）；容器类
+//!   （toggle_group/radio_group/tabs/collapsible/accordion/form）带 children。
+//!   `checkbox` 复用 Check 变体；`form` 为简化容器（column + gap）。
 //!
 //! 浮层与菜单组 widget 构造函数（设计稿阶段 5 第四批）：
 //! - `lxui::widget`：浮层与菜单组 17 标签构造函数：`popover`/`dialog`/`alert_dialog`/
 //!   `sheet`/`drawer`/`dropdown_menu`/`context_menu`/`menu_bar`/`menu`/`menu_item`/
 //!   `submenu`/`menu_label`/`menu_separator`/`toast`/`tooltip`/`hover_card`/`floating_panel`。
-//!   浮层类（popover/dialog/alert_dialog/sheet/drawer/dropdown_menu/context_menu/
-//!   menu/hover_card/floating_panel）为带阴影背景的容器（Content::Box + children）；
-//!   菜单项/子菜单/菜单标签/分隔线/轻提示/提示气泡用 MenuItem/Submenu/MenuLabel/MenuSeparator/
-//!   Toast/Tooltip 变体（paint 真实绘制，见 §7.36）；`menu_bar` 为水平容器。
+//!   浮层类（popover/sheet/drawer/dropdown_menu/context_menu/menu/hover_card/floating_panel）
+//!   为带阴影背景的容器（Content::Box + children）；dialog/alert_dialog 用 Dialog/AlertDialog
+//!   变体绘制标题（见 §7.37）；菜单项/子菜单/菜单标签/分隔线/轻提示/提示气泡用 MenuItem/Submenu/
+//!   MenuLabel/MenuSeparator/Toast/Tooltip 变体（paint 真实绘制，见 §7.36）；`menu_bar` 为水平容器。
 //!
 //! 数据组 widget 构造函数（设计稿阶段 5 第五批）：
 //! - `lxui::widget`：数据组 8 标签构造函数：`list`/`keyed_list`/`table`/`table_column`/
@@ -188,9 +188,9 @@
 //!   Content 绘制：Rule 分隔线、Check/Radio/Switch 主题色、Slider/RangeSlider 轨道/填充/滑块、
 //!   Progress 轨道/填充、Spinner 8 点环、Skeleton 圆角占位/微光、ColorPicker 色块、
 //!   DatePicker 日期框、DateRangePicker 区间条、Calendar 6×7 日期格、TextInput/Textarea 输入框与文本、
-//!   NumberInput 步进箭头、Select 分隔线+下拉箭头、Combobox 下拉箭头、TimeInput 时钟、Image/Drawing/Custom 占位、
-//!   文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–Q 共 17 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//!   NumberInput 步进箭头、Select 分隔线+下拉箭头、Combobox 下拉箭头、TimeInput 时钟、SidebarItem/Field/Dialog/AlertDialog
+//!   行底/标签/标题、Image/Drawing/Custom 占位、文本绘制（内置 8×8 点阵字形，见下一节）。
+//! - `examples/paint_demo/`：A–R 共 18 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -305,6 +305,18 @@
 //! - `lxui::frame::assertions`：`KIND_MENU_ITEM`（30）/`KIND_SUBMENU`（31）/`KIND_MENU_LABEL`（32）/
 //!   `KIND_MENU_SEPARATOR`（33）/`KIND_TOAST`（34）/`KIND_TOOLTIP`（35）；`texts`/`count_text` 收集新变体文本。
 //! - `examples/paint_demo/` 追加 Q 段逐像素断言；`examples/overlay_widget_demo/` 追加种类编码输出。
+//!
+//! 表单与容器控件细化第七批（设计稿 §7.37）：
+//! - `lxui::widget`：`Content` 新增 `SidebarItem { label, active }`/`Field { label }`/`Dialog { title }`/`AlertDialog { title }`；
+//!   `sidebar_item` 未选中 + 新增 `sidebar_item_active`；`field` 改 Field 且 `w_fill().pt(20)`；
+//!   `dialog`/`alert_dialog` 改 Dialog/AlertDialog 且 `w_fill().pt(48)`。
+//! - `lxui::paint`：`paint_sidebar_item` 选中 accent 圆角行底 + 反色文字、未选中透明底 + foreground 文字；
+//!   `paint_field` 顶部 20px 标签带画 12px muted_foreground；`paint_dialog_title` 顶部画 16px foreground 标题；
+//!   三者使用节点原始 rect（不内缩 padding）。
+//! - `lxui::accessibility`：新增 `ROLE_DIALOG`（20，Dialog/AlertDialog），SidebarItem 为 `ROLE_LINK`（active 映射 checked），
+//!   Field 为 `ROLE_GROUP`，标签取 label/title。
+//! - `lxui::frame::assertions`：`KIND_SIDEBAR_ITEM`（36）/`KIND_FIELD`（37）/`KIND_DIALOG`（38）/`KIND_ALERT_DIALOG`（39）。
+//! - `examples/paint_demo/` 追加 R 段逐像素断言；`examples/input_widget_demo/` 与 `examples/overlay_widget_demo/` 追加种类/标签输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
