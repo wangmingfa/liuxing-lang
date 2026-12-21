@@ -53,14 +53,14 @@ fn png_demo_renders_and_encodes_valid_png() {
             "diff=1,2,1,1",
             "lxui=0.1.0",
             "frame=160x120",
-            "png_bytes=2365",
+            "png_bytes=1766",
             "png_written=lxui_render.png",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 
     let png = std::fs::read(dir.join("lxui_render.png")).unwrap();
-    assert_eq!(png.len(), 2365);
+    assert_eq!(png.len(), 1766);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut pos = 8usize;
     let mut tags = Vec::new();

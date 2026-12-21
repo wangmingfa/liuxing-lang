@@ -9,7 +9,7 @@
 //! - `lxui::bitmap`：预乘 RGBA8 `Bitmap`、像素混合、合成与 damage 差分
 //! - `lxui::path`：路径命令与矩形/圆角矩形/圆构造
 //! - `lxui::raster`：抗锯齿矩形、圆角矩形、圆、线段与路径填充
-//! - `lxui::png`：纯 lx PNG 编码（自适应行滤波 + fixed Huffman deflate）
+//! - `lxui::png`：纯 lx PNG 编码（自适应行滤波 + dynamic/fixed Huffman deflate）
 //!
 //! 框架骨架（设计稿阶段 3 第一批）：
 //! - `lxui::style`：`Style` 链式布局/外观配置与 `Sizing`/`Direction`/`Align` 等
@@ -424,6 +424,12 @@
 //! - `lxui::png::encode`：逐行自适应滤波（0-4 按绝对值和最小选择）+ fixed Huffman DEFLATE
 //!   （单候选哈希表 LZ77，窗口 32768、匹配 3–258），新增 `BitWriter`/`deflate_fixed`/`zlib_fixed`。
 //! - `examples/paint_demo/` X 段追加 32×16 棋盘位图压缩往返断言 `png_encode=...`。
+//!
+//! 绘制通道细化第二十批（设计稿 §7.50）：
+//! - `lxui::png::encode`：LZ77 改哈希链（每位置前驱、链深 8），新增 dynamic Huffman 块
+//!   （`build_lengths`/`build_codes`/`rle_lengths`/`deflate_dynamic`），`zlib_best` 在
+//!   fixed/dynamic 间取较小者；32×16 棋盘 207 → 169 字节，png_demo 2365 → 1766 字节。
+//! - `examples/paint_demo/` 压缩断言收紧为 `comp_png.len() < 200`。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

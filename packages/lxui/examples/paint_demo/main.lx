@@ -690,7 +690,7 @@ fn main() {
     assert_eq(px(&comp_img, 0, 0), "200,100,50,255")
     assert_eq(px(&comp_img, 4, 0), "10,20,30,128")
     assert_eq(px(&comp_img, 31, 15), "10,20,30,128")
-    assert_eq(comp_png.len() < 400, true)
+    assert_eq(comp_png.len() < 200, true)
     let bad = decode(&[0u8, 1u8, 2u8][..])
     assert_eq(bad.is_none(), true)
     let mut bad_crc = encode(&rt_bmp)
@@ -814,6 +814,6 @@ fn main() {
     println(`png_decode2=${px(&rgba16_img, 0, 0)}|${px(&rgba16_img, 1, 0)}|${px(&rgba16_img, 0, 1)}|${px(&rgba16_img, 1, 1)}|${px(&tp_img, 0, 0)}|${px(&tp_img, 1, 0)}|${px(&tr_img, 0, 0)}|${px(&tr_img, 1, 0)}|${px(&tr_img, 0, 1)}|${px(&ad_img, 0, 0)}|${px(&ad_img, 4, 0)}|${px(&ad_img, 0, 4)}|${px(&ad_img, 1, 1)}|${px(&ad_img, 3, 5)}|${px(&ad_img, 7, 7)}|${bad_crc_img.is_none()}`)
     println(`png_decode3=${px(&g4_img, 0, 0)}|${px(&g4_img, 1, 0)}|${px(&g4_img, 2, 0)}|${px(&g4_img, 3, 0)}|${px(&g4_img, 0, 1)}|${px(&g4_img, 3, 1)}|${px(&p2_img, 0, 0)}|${px(&p2_img, 1, 0)}|${px(&p2_img, 2, 0)}|${px(&p2_img, 3, 0)}|${px(&p2_img, 1, 1)}|${px(&p2_img, 2, 1)}|${px(&g1_img, 0, 0)}`)
     println(`image_scale=${px(&bl_bmp, 20, 20)}|${px(&nn_bmp, 20, 20)}|${px(&bp_bmp, 20, 20)}|${px(&bn_bmp, 20, 20)}`)
-    println(`png_encode=${comp_png.len() < 400}|${px(&comp_img, 0, 0)}|${px(&comp_img, 4, 0)}|${px(&comp_img, 31, 15)}`)
+    println(`png_encode=${comp_png.len() < 200}|${px(&comp_img, 0, 0)}|${px(&comp_img, 4, 0)}|${px(&comp_img, 31, 15)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }

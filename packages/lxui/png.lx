@@ -1,4 +1,4 @@
-// PNG 编解码：编码输出 RGBA8（非隔行、逐行自适应滤波 0-4）、DEFLATE fixed Huffman + LZ77；
+// PNG 编解码：编码输出 RGBA8（非隔行、逐行自适应滤波 0-4）、DEFLATE dynamic/fixed Huffman + 哈希链 LZ77；
 // 解码支持 1/2/4/8/16 位（灰度与调色板支持 1/2/4 位打包样本）、非隔行与 Adam7 隔行、
 // 灰度/RGB/调色板/灰度+alpha/RGBA、tRNS 透明，校验 chunk CRC 与 zlib Adler-32。
 // 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
@@ -366,6 +366,504 @@ fn deflate_fixed(raw: &[u8]): Vec<u8> {
     return bw.out
 }
 
+struct Token {
+    lit: i32,
+    len: i32,
+    dist: i32,
+}
+
+struct ClSym {
+    sym: u32,
+    extra: u32,
+    nbits: u32,
+}
+
+/// 哈希链 LZ77（4 字节哈希、每链最多 8 候选、窗口 32768、匹配 3–258）。
+fn tokenize(raw: &[u8]): Vec<Token> {
+    let n = raw.len() as i32
+    let mut head: Vec<u32> = Vec::new()
+    let mut hi = 0
+    while hi < 4096 {
+        head.push(0u32)
+        hi = hi + 1
+    }
+    let mut prev: Vec<u32> = Vec::new()
+    let mut pi = 0
+    while pi < n {
+        prev.push(0u32)
+        pi = pi + 1
+    }
+    let mut toks: Vec<Token> = Vec::new()
+    let mut pos = 0
+    while pos < n {
+        let mut best_len = 0
+        let mut best_dist = 0
+        if pos + 2 < n {
+            let h = hash3(raw, pos)
+            let mut cur = head[h]
+            let mut depth = 0
+            while cur != 0u32 && depth < 8 {
+                let cand = (cur - 1u32) as i32
+                let dist = pos - cand
+                if dist > 32768 {
+                    cur = 0u32
+                } else {
+                    let remain = n - pos
+                    let maxl = if remain < 258 { remain } else { 258 }
+                    let mut l = 0
+                    while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
+                        l = l + 1
+                    }
+                    if l > best_len {
+                        best_len = l
+                        best_dist = dist
+                    }
+                    cur = prev[cand as usize]
+                    depth = depth + 1
+                }
+            }
+        }
+        if best_len >= 3 {
+            toks.push(Token { lit: -1, len: best_len, dist: best_dist })
+            let mut k = 0
+            while k < best_len {
+                let p2 = pos + k
+                if p2 + 2 < n {
+                    let h2 = hash3(raw, p2)
+                    prev[p2 as usize] = head[h2]
+                    head[h2] = (p2 + 1) as u32
+                }
+                k = k + 1
+            }
+            pos = pos + best_len
+        } else {
+            toks.push(Token { lit: raw[pos as usize] as i32, len: 0, dist: 0 })
+            if pos + 2 < n {
+                let h = hash3(raw, pos)
+                prev[pos as usize] = head[h]
+                head[h] = (pos + 1) as u32
+            }
+            pos = pos + 1
+        }
+    }
+    return toks
+}
+
+/// 构造长度受限的规范 Huffman 码长（最大深度 maxbits；超限时折半频次重建）。
+fn build_lengths(freq: &Vec<u32>, maxbits: u32): Vec<u32> {
+    let n = freq.len() as i32
+    let mut out: Vec<u32> = Vec::new()
+    let mut i = 0
+    while i < n {
+        out.push(0u32)
+        i = i + 1
+    }
+    let mut count = 0
+    let mut only = 0
+    i = 0
+    while i < n {
+        if freq[i as usize] > 0u32 {
+            count = count + 1
+            only = i
+        }
+        i = i + 1
+    }
+    if count == 0 {
+        return out
+    }
+    if count == 1 {
+        out[only as usize] = 1u32
+        let other = if only == 0 { 1 } else { 0 }
+        if other < n {
+            out[other as usize] = 1u32
+        }
+        return out
+    }
+    let mut f: Vec<u32> = Vec::new()
+    i = 0
+    while i < n {
+        f.push(freq[i as usize])
+        i = i + 1
+    }
+    let mut attempt = 0
+    while attempt < 40 {
+        let maxnodes = 2 * n
+        let mut weight: Vec<u64> = Vec::new()
+        let mut parent: Vec<i32> = Vec::new()
+        let mut leaf_node: Vec<i32> = Vec::new()
+        let mut j = 0
+        while j < maxnodes {
+            weight.push(0u64)
+            parent.push(-1)
+            j = j + 1
+        }
+        j = 0
+        while j < n {
+            leaf_node.push(-1)
+            j = j + 1
+        }
+        let mut active: Vec<i32> = Vec::new()
+        let mut nnodes = 0
+        i = 0
+        while i < n {
+            if f[i as usize] > 0u32 {
+                weight[nnodes as usize] = f[i as usize] as u64
+                leaf_node[i as usize] = nnodes
+                active.push(nnodes)
+                nnodes = nnodes + 1
+            }
+            i = i + 1
+        }
+        while active.len() > 1 {
+            let mut a_idx = 0
+            let mut b_idx = 1
+            if weight[active[1] as usize] < weight[active[0] as usize] {
+                a_idx = 1
+                b_idx = 0
+            }
+            let mut k = 2
+            while k < active.len() as i32 {
+                let w = weight[active[k] as usize]
+                if w < weight[active[a_idx] as usize] {
+                    b_idx = a_idx
+                    a_idx = k
+                } else if w < weight[active[b_idx] as usize] {
+                    b_idx = k
+                }
+                k = k + 1
+            }
+            let na = active[a_idx]
+            let nb = active[b_idx]
+            let hi_i = if a_idx > b_idx { a_idx } else { b_idx }
+            let lo_i = if a_idx > b_idx { b_idx } else { a_idx }
+            let _ = active.remove(hi_i as usize)
+            let _ = active.remove(lo_i as usize)
+            let newnode = nnodes
+            nnodes = nnodes + 1
+            weight[newnode as usize] = weight[na as usize] + weight[nb as usize]
+            parent[na as usize] = newnode
+            parent[nb as usize] = newnode
+            active.push(newnode)
+        }
+        let mut maxd = 0u32
+        i = 0
+        while i < n {
+            if leaf_node[i as usize] >= 0 {
+                let mut d = 0u32
+                let mut cur = leaf_node[i as usize]
+                while parent[cur as usize] >= 0 {
+                    d = d + 1u32
+                    cur = parent[cur as usize]
+                }
+                out[i as usize] = d
+                if d > maxd {
+                    maxd = d
+                }
+            }
+            i = i + 1
+        }
+        if maxd <= maxbits {
+            return out
+        }
+        i = 0
+        while i < n {
+            if f[i as usize] > 0u32 {
+                f[i as usize] = (f[i as usize] + 1u32) / 2u32
+            }
+            i = i + 1
+        }
+        attempt = attempt + 1
+    }
+    return out
+}
+
+/// 由码长生成规范 Huffman 码字（MSB 优先值，写入位流前需 rev_bits）。
+fn build_codes(lengths: &Vec<u32>, maxbits: u32): Vec<u32> {
+    let n = lengths.len() as i32
+    let mut bl: Vec<u32> = Vec::new()
+    let mut j = 0u32
+    while j <= maxbits {
+        bl.push(0u32)
+        j = j + 1
+    }
+    let mut i = 0
+    while i < n {
+        let l = lengths[i as usize]
+        if l > 0u32 {
+            bl[l as usize] = bl[l as usize] + 1u32
+        }
+        i = i + 1
+    }
+    let mut next: Vec<u32> = Vec::new()
+    j = 0u32
+    while j <= maxbits {
+        next.push(0u32)
+        j = j + 1
+    }
+    let mut code = 0u32
+    let mut bits = 1u32
+    while bits <= maxbits {
+        code = (code + bl[(bits - 1u32) as usize]) << 1u32
+        next[bits as usize] = code
+        bits = bits + 1u32
+    }
+    let mut codes: Vec<u32> = Vec::new()
+    i = 0
+    while i < n {
+        codes.push(0u32)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        let l = lengths[i as usize]
+        if l > 0u32 {
+            codes[i as usize] = next[l as usize]
+            next[l as usize] = next[l as usize] + 1u32
+        }
+        i = i + 1
+    }
+    return codes
+}
+
+fn bw_code(bw: &mut BitWriter, codes: &Vec<u32>, lengths: &Vec<u32>, sym: u32) {
+    let l = lengths[sym as usize]
+    if l > 0u32 {
+        bw_write(bw, rev_bits(codes[sym as usize], l), l)
+    }
+}
+
+/// 码长序列 RLE（0 用 17/18，非零重复用 16）。
+fn rle_lengths(all: &Vec<u32>): Vec<ClSym> {
+    let mut out: Vec<ClSym> = Vec::new()
+    let n = all.len() as i32
+    let mut i = 0
+    while i < n {
+        let v = all[i as usize]
+        let mut run = 1
+        while i + run < n && all[(i + run) as usize] == v {
+            run = run + 1
+        }
+        if v == 0u32 {
+            let mut rem = run
+            while rem > 0 {
+                if rem >= 11 {
+                    let take = if rem > 138 { 138 } else { rem }
+                    out.push(ClSym { sym: 18u32, extra: (take - 11) as u32, nbits: 7u32 })
+                    rem = rem - take
+                } else if rem >= 3 {
+                    out.push(ClSym { sym: 17u32, extra: (rem - 3) as u32, nbits: 3u32 })
+                    rem = 0
+                } else {
+                    out.push(ClSym { sym: 0u32, extra: 0u32, nbits: 0u32 })
+                    rem = rem - 1
+                }
+            }
+        } else {
+            out.push(ClSym { sym: v, extra: 0u32, nbits: 0u32 })
+            let mut rem = run - 1
+            while rem > 0 {
+                if rem >= 3 {
+                    let take = if rem > 6 { 6 } else { rem }
+                    out.push(ClSym { sym: 16u32, extra: (take - 3) as u32, nbits: 2u32 })
+                    rem = rem - take
+                } else {
+                    out.push(ClSym { sym: v, extra: 0u32, nbits: 0u32 })
+                    rem = rem - 1
+                }
+            }
+        }
+        i = i + run
+    }
+    return out
+}
+
+/// dynamic Huffman DEFLATE 块（BTYPE=10）。
+fn deflate_dynamic(raw: &[u8]): Vec<u8> {
+    let toks = tokenize(raw)
+    let mut litfreq: Vec<u32> = Vec::new()
+    let mut i = 0
+    while i < 286 {
+        litfreq.push(0u32)
+        i = i + 1
+    }
+    let mut distfreq: Vec<u32> = Vec::new()
+    i = 0
+    while i < 30 {
+        distfreq.push(0u32)
+        i = i + 1
+    }
+    i = 0
+    while i < toks.len() as i32 {
+        let t = &toks[i as usize]
+        if t.lit >= 0 {
+            litfreq[t.lit as usize] = litfreq[t.lit as usize] + 1u32
+        } else {
+            let lc = len_code(t.len)
+            litfreq[lc.0 as usize] = litfreq[lc.0 as usize] + 1u32
+            let dc = dist_code(t.dist)
+            distfreq[dc.0 as usize] = distfreq[dc.0 as usize] + 1u32
+        }
+        i = i + 1
+    }
+    litfreq[256] = litfreq[256] + 1u32
+    let litlens = build_lengths(&litfreq, 15u32)
+    let mut distlens = build_lengths(&distfreq, 7u32)
+    let mut dist_any = false
+    i = 0
+    while i < 30 {
+        if distlens[i as usize] > 0u32 {
+            dist_any = true
+        }
+        i = i + 1
+    }
+    if !dist_any {
+        distlens[0] = 1u32
+    }
+    let mut hlit = 286
+    i = 285
+    while i >= 257 {
+        if litlens[i as usize] > 0u32 {
+            hlit = i + 1
+            i = 0
+        }
+        i = i - 1
+    }
+    let mut hdist = 1
+    i = 29
+    while i >= 1 {
+        if distlens[i as usize] > 0u32 {
+            hdist = i + 1
+            i = 0
+        }
+        i = i - 1
+    }
+    let mut all: Vec<u32> = Vec::new()
+    i = 0
+    while i < hlit {
+        all.push(litlens[i as usize])
+        i = i + 1
+    }
+    i = 0
+    while i < hdist {
+        all.push(distlens[i as usize])
+        i = i + 1
+    }
+    let rle = rle_lengths(&all)
+    let mut clfreq: Vec<u32> = Vec::new()
+    i = 0
+    while i < 19 {
+        clfreq.push(0u32)
+        i = i + 1
+    }
+    i = 0
+    while i < rle.len() as i32 {
+        let s = rle[i as usize].sym as usize
+        clfreq[s] = clfreq[s] + 1u32
+        i = i + 1
+    }
+    let cllens = build_lengths(&clfreq, 7u32)
+    let clcodes = build_codes(&cllens, 7u32)
+    let litcodes = build_codes(&litlens, 15u32)
+    let distcodes = build_codes(&distlens, 7u32)
+    // 19-symbol code-length order (RFC 1951 3.2.7)
+    let mut ord: Vec<u32> = Vec::new()
+    ord.push(16u32)
+    ord.push(17u32)
+    ord.push(18u32)
+    ord.push(0u32)
+    ord.push(8u32)
+    ord.push(7u32)
+    ord.push(9u32)
+    ord.push(6u32)
+    ord.push(10u32)
+    ord.push(5u32)
+    ord.push(11u32)
+    ord.push(4u32)
+    ord.push(12u32)
+    ord.push(3u32)
+    ord.push(13u32)
+    ord.push(2u32)
+    ord.push(14u32)
+    ord.push(1u32)
+    ord.push(15u32)
+    let mut hclen = 4
+    i = 18
+    while i >= 0 {
+        if cllens[ord[i as usize] as usize] > 0u32 {
+            hclen = i + 1
+            i = 0
+        }
+        i = i - 1
+    }
+    if hclen < 4 {
+        hclen = 4
+    }
+    let mut bw = BitWriter { out: Vec::new(), buf: 0u32, nbits: 0u32 }
+    bw_write(&mut bw, 1u32, 1u32)
+    bw_write(&mut bw, 2u32, 2u32)
+    bw_write(&mut bw, (hlit - 257) as u32, 5u32)
+    bw_write(&mut bw, (hdist - 1) as u32, 5u32)
+    bw_write(&mut bw, (hclen - 4) as u32, 4u32)
+    i = 0
+    while i < hclen {
+        bw_write(&mut bw, cllens[ord[i as usize] as usize], 3u32)
+        i = i + 1
+    }
+    i = 0
+    while i < rle.len() as i32 {
+        let cs = &rle[i as usize]
+        bw_code(&mut bw, &clcodes, &cllens, cs.sym)
+        if cs.nbits > 0u32 {
+            bw_write(&mut bw, cs.extra, cs.nbits)
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < toks.len() as i32 {
+        let t = &toks[i as usize]
+        if t.lit >= 0 {
+            bw_code(&mut bw, &litcodes, &litlens, t.lit as u32)
+        } else {
+            let lc = len_code(t.len)
+            bw_code(&mut bw, &litcodes, &litlens, lc.0)
+            if lc.1 > 0u32 {
+                bw_write(&mut bw, lc.2, lc.1)
+            }
+            let dc = dist_code(t.dist)
+            bw_code(&mut bw, &distcodes, &distlens, dc.0)
+            if dc.1 > 0u32 {
+                bw_write(&mut bw, dc.2, dc.1)
+            }
+        }
+        i = i + 1
+    }
+    bw_code(&mut bw, &litcodes, &litlens, 256u32)
+    bw_flush(&mut bw)
+    return bw.out
+}
+
+/// 把 RGBA8 扫描线包成 zlib 流（在 fixed 与 dynamic Huffman 中取较小者）。
+fn zlib_best(raw: &[u8]): Vec<u8> {
+    let fixed = deflate_fixed(raw)
+    let dynamic = deflate_dynamic(raw)
+    let body = if dynamic.len() < fixed.len() { dynamic } else { fixed }
+    let mut out: Vec<u8> = Vec::new()
+    out.push(0x78 as u8)
+    out.push(0x01 as u8)
+    let mut i = 0
+    let nb = body.len() as i32
+    while i < nb {
+        out.push(body[i as usize])
+        i = i + 1
+    }
+    let ad = adler32(raw)
+    out.push(((ad >> 24) & 0xFFu32) as u8)
+    out.push(((ad >> 16) & 0xFFu32) as u8)
+    out.push(((ad >> 8) & 0xFFu32) as u8)
+    out.push((ad & 0xFFu32) as u8)
+    return out
+}
+
 /// 把 RGBA8 扫描线包成 zlib 流（fixed Huffman + LZ77）。
 fn zlib_fixed(raw: &[u8]): Vec<u8> {
     let mut out: Vec<u8> = Vec::new()
@@ -386,7 +884,7 @@ fn zlib_fixed(raw: &[u8]): Vec<u8> {
     return out
 }
 
-/// 把位图编码成 PNG 字节流（8 位 RGBA，非隔行，自适应行滤波 + fixed Huffman）。
+/// 把位图编码成 PNG 字节流（8 位 RGBA，非隔行，自适应行滤波 + dynamic/fixed Huffman）。
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
     let table = make_crc_table()
     let mut out: Vec<u8> = Vec::new()
@@ -410,7 +908,7 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     push_chunk(&mut out, "IHDR", &ihdr[..], &table)
 
     let raw = make_raw_scanlines(bitmap)
-    let idat = zlib_fixed(&raw[..])
+    let idat = zlib_best(&raw[..])
     push_chunk(&mut out, "IDAT", &idat[..], &table)
 
     let empty: Vec<u8> = Vec::new()
