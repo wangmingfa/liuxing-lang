@@ -205,3 +205,593 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     push_chunk(&mut out, "IEND", &empty[..], &table)
     return out
 }
+
+// ---- PNG 解码（非隔行、8 位；DEFLATE stored/fixed/dynamic）----
+
+struct BitReader {
+    data: Vec<u8>,
+    pos: usize,
+    buf: u32,
+    nbits: u32,
+}
+
+impl BitReader {
+    fn new(data: Vec<u8>): BitReader {
+        return BitReader { data: data, pos: 0, buf: 0u32, nbits: 0u32 }
+    }
+
+    fn read_bits(&mut self, n: u32): i32 {
+        if n == 0u32 {
+            return 0
+        }
+        while self.nbits < n {
+            if self.pos < self.data.len() {
+                self.buf = self.buf | ((self.data[self.pos] as u32) << self.nbits)
+                self.pos = self.pos + 1
+            }
+            self.nbits = self.nbits + 8u32
+        }
+        let mask = if n >= 32u32 { 0xFFFFFFFFu32 } else { (1u32 << n) - 1u32 }
+        let v = self.buf & mask
+        self.buf = self.buf >> n
+        self.nbits = self.nbits - n
+        return v as i32
+    }
+
+    fn align_byte(&mut self) {
+        let drop = self.nbits % 8u32
+        if drop > 0u32 {
+            self.buf = self.buf >> drop
+            self.nbits = self.nbits - drop
+        }
+    }
+}
+
+struct Huff {
+    count: Vec<i32>,
+    symbol: Vec<i32>,
+}
+
+fn build_huff(lengths: &[i32], n: usize): Option<Huff> {
+    let mut count: Vec<i32> = Vec::filled(16, 0i32)
+    let mut i: usize = 0
+    while i < n {
+        let l = lengths[i]
+        if l < 0 || l > 15 {
+            return Option::None
+        }
+        count[l as usize] = count[l as usize] + 1
+        i = i + 1
+    }
+    let mut left: i32 = 1
+    let mut len: usize = 1
+    while len <= 15 {
+        left = left * 2 - count[len]
+        if left < 0 {
+            return Option::None
+        }
+        len = len + 1
+    }
+    let mut offs: Vec<i32> = Vec::filled(16, 0i32)
+    len = 1
+    while len < 15 {
+        offs[len + 1] = offs[len] + count[len]
+        len = len + 1
+    }
+    let mut symbol: Vec<i32> = Vec::filled(n, 0i32)
+    let mut sym: usize = 0
+    while sym < n {
+        let l = lengths[sym]
+        if l != 0 {
+            let o = offs[l as usize] as usize
+            if o >= n {
+                return Option::None
+            }
+            symbol[o] = sym as i32
+            offs[l as usize] = offs[l as usize] + 1
+        }
+        sym = sym + 1
+    }
+    return Option::Some(Huff { count: count, symbol: symbol })
+}
+
+fn huff_decode(h: &Huff, br: &mut BitReader): i32 {
+    let mut code: i32 = 0
+    let mut first: i32 = 0
+    let mut index: i32 = 0
+    let mut len: usize = 1
+    while len <= 15 {
+        code = code | br.read_bits(1)
+        let count = h.count[len]
+        if code - count < first {
+            let idx = index + (code - first)
+            if idx < 0 || idx as usize >= h.symbol.len() {
+                return -1
+            }
+            return h.symbol[idx as usize]
+        }
+        index = index + count
+        first = first + count
+        first = first << 1
+        code = code << 1
+        len = len + 1
+    }
+    return -1
+}
+
+fn fixed_tables(): Option<(Huff, Huff)> {
+    let mut lit_lens: Vec<i32> = Vec::filled(288, 8i32)
+    let mut i: usize = 144
+    while i < 256 {
+        lit_lens[i] = 9
+        i = i + 1
+    }
+    i = 256
+    while i < 280 {
+        lit_lens[i] = 7
+        i = i + 1
+    }
+    let dist_lens: Vec<i32> = Vec::filled(32, 5i32)
+    let lit_h = build_huff(&lit_lens[..], 288)?
+    let dist_h = build_huff(&dist_lens[..], 32)?
+    return Option::Some((lit_h, dist_h))
+}
+
+fn cl_order(i: usize): usize {
+    return match i {
+        0 => 16,
+        1 => 17,
+        2 => 18,
+        3 => 0,
+        4 => 8,
+        5 => 7,
+        6 => 9,
+        7 => 6,
+        8 => 10,
+        9 => 5,
+        10 => 11,
+        11 => 4,
+        12 => 12,
+        13 => 3,
+        14 => 13,
+        15 => 2,
+        16 => 14,
+        17 => 1,
+        _ => 15,
+    }
+}
+
+fn read_dynamic_tables(br: &mut BitReader): Option<(Huff, Huff)> {
+    let hlit = br.read_bits(5) + 257
+    let hdist = br.read_bits(5) + 1
+    let hclen = br.read_bits(4) + 4
+    if hlit > 286 || hdist > 30 {
+        return Option::None
+    }
+    let mut cl_lens: Vec<i32> = Vec::filled(19, 0i32)
+    let mut i: usize = 0
+    while i < hclen as usize {
+        cl_lens[cl_order(i)] = br.read_bits(3)
+        i = i + 1
+    }
+    let cl_huff = build_huff(&cl_lens[..], 19)?
+    let total = (hlit + hdist) as usize
+    let mut lens: Vec<i32> = Vec::filled(total, 0i32)
+    let mut k: usize = 0
+    while k < total {
+        let sym = huff_decode(&cl_huff, br)
+        if sym < 0 {
+            return Option::None
+        }
+        if sym < 16 {
+            lens[k] = sym
+            k = k + 1
+        } else if sym == 16 {
+            if k == 0 {
+                return Option::None
+            }
+            let prev = lens[k - 1]
+            let rep = br.read_bits(2) + 3
+            let mut r = 0
+            while r < rep {
+                if k >= total {
+                    return Option::None
+                }
+                lens[k] = prev
+                k = k + 1
+                r = r + 1
+            }
+        } else if sym == 17 {
+            let rep = br.read_bits(3) + 3
+            let mut r = 0
+            while r < rep {
+                if k >= total {
+                    return Option::None
+                }
+                lens[k] = 0
+                k = k + 1
+                r = r + 1
+            }
+        } else if sym == 18 {
+            let rep = br.read_bits(7) + 11
+            let mut r = 0
+            while r < rep {
+                if k >= total {
+                    return Option::None
+                }
+                lens[k] = 0
+                k = k + 1
+                r = r + 1
+            }
+        } else {
+            return Option::None
+        }
+    }
+    let lit_h = build_huff(&lens[0..hlit as usize], hlit as usize)?
+    let dist_h = build_huff(&lens[hlit as usize..total], hdist as usize)?
+    return Option::Some((lit_h, dist_h))
+}
+
+fn len_pair(sym: i32): (i32, i32) {
+    return match sym {
+        257 => (3, 0),
+        258 => (4, 0),
+        259 => (5, 0),
+        260 => (6, 0),
+        261 => (7, 0),
+        262 => (8, 0),
+        263 => (9, 0),
+        264 => (10, 0),
+        265 => (11, 1),
+        266 => (13, 1),
+        267 => (15, 1),
+        268 => (17, 1),
+        269 => (19, 2),
+        270 => (23, 2),
+        271 => (27, 2),
+        272 => (31, 2),
+        273 => (35, 3),
+        274 => (43, 3),
+        275 => (51, 3),
+        276 => (59, 3),
+        277 => (67, 4),
+        278 => (83, 4),
+        279 => (99, 4),
+        280 => (115, 4),
+        281 => (131, 5),
+        282 => (163, 5),
+        283 => (195, 5),
+        284 => (227, 5),
+        285 => (258, 0),
+        _ => (0, 0),
+    }
+}
+
+fn dist_pair(sym: i32): (i32, i32) {
+    return match sym {
+        0 => (1, 0),
+        1 => (2, 0),
+        2 => (3, 0),
+        3 => (4, 0),
+        4 => (5, 1),
+        5 => (7, 1),
+        6 => (9, 2),
+        7 => (13, 2),
+        8 => (17, 3),
+        9 => (25, 3),
+        10 => (33, 4),
+        11 => (49, 4),
+        12 => (65, 5),
+        13 => (97, 5),
+        14 => (129, 6),
+        15 => (193, 6),
+        16 => (257, 7),
+        17 => (385, 7),
+        18 => (513, 8),
+        19 => (769, 8),
+        20 => (1025, 9),
+        21 => (1537, 9),
+        22 => (2049, 10),
+        23 => (3073, 10),
+        24 => (4097, 11),
+        25 => (6145, 11),
+        26 => (8193, 12),
+        27 => (12289, 12),
+        28 => (16385, 13),
+        29 => (24577, 13),
+        _ => (0, 0),
+    }
+}
+
+fn inflate_block(br: &mut BitReader, lit_h: &Huff, dist_h: &Huff, out: &mut Vec<u8>, limit: usize): bool {
+    let mut done = false
+    while !done {
+        let sym = huff_decode(lit_h, &mut * br)
+        if sym < 0 {
+            return false
+        }
+        if sym < 256 {
+            out.push(sym as u8)
+            if out.len() > limit {
+                return false
+            }
+        } else if sym == 256 {
+            done = true
+        } else {
+            let lp = len_pair(sym)
+            if lp.0 == 0 {
+                return false
+            }
+            let length = lp.0 + br.read_bits(lp.1 as u32)
+            let dsym = huff_decode(dist_h, &mut * br)
+            if dsym < 0 || dsym > 29 {
+                return false
+            }
+            let dp = dist_pair(dsym)
+            let dist = dp.0 + br.read_bits(dp.1 as u32)
+            if dist <= 0 || (dist as usize) > out.len() {
+                return false
+            }
+            let mut k = 0
+            while k < length {
+                let idx = out.len() - dist as usize
+                let b = out[idx]
+                out.push(b)
+                k = k + 1
+                if out.len() > limit {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
+fn inflate_zlib(zdata: &[u8], limit: usize): Option<Vec<u8>> {
+    if zdata.len() < 6 {
+        return Option::None
+    }
+    let cmf = zdata[0] as i32
+    let flg = zdata[1] as i32
+    if (cmf & 0x0F) != 8 {
+        return Option::None
+    }
+    if ((cmf * 256 + flg) % 31) != 0 {
+        return Option::None
+    }
+    if (flg & 0x20) != 0 {
+        return Option::None
+    }
+    let end = zdata.len() - 4
+    let mut payload: Vec<u8> = Vec::new()
+    let mut i: usize = 2
+    while i < end {
+        payload.push(zdata[i])
+        i = i + 1
+    }
+    let mut br = BitReader::new(payload)
+    let mut out: Vec<u8> = Vec::new()
+    let mut final_block = false
+    while !final_block {
+        final_block = br.read_bits(1) == 1
+        let btype = br.read_bits(2)
+        if btype == 0 {
+            br.align_byte()
+            let len = br.read_bits(16)
+            let nlen = br.read_bits(16)
+            if ((len ^ 0xFFFF) & 0xFFFF) != nlen {
+                return Option::None
+            }
+            let mut k = 0
+            while k < len {
+                out.push(br.read_bits(8) as u8)
+                k = k + 1
+                if out.len() > limit {
+                    return Option::None
+                }
+            }
+        } else if btype == 1 || btype == 2 {
+            let tables = if btype == 1 { fixed_tables() } else { read_dynamic_tables(&mut br) }
+            let t = tables?
+            let lit_h = t.0
+            let dist_h = t.1
+            if !inflate_block(&mut br, &lit_h, &dist_h, &mut out, limit) {
+                return Option::None
+            }
+        } else {
+            return Option::None
+        }
+    }
+    let want = (((zdata[end] as u32) << 24) | ((zdata[end + 1] as u32) << 16) | ((zdata[end + 2] as u32) << 8) | (zdata[end + 3] as u32))
+    if adler32(&out[..]) != want {
+        return Option::None
+    }
+    return Option::Some(out)
+}
+
+fn paeth(a: i32, b: i32, c: i32): i32 {
+    let p = a + b - c
+    let pa = (p - a).abs()
+    let pb = (p - b).abs()
+    let pc = (p - c).abs()
+    if pa <= pb && pa <= pc {
+        return a
+    }
+    if pb <= pc {
+        return b
+    }
+    return c
+}
+
+fn unfilter_rows(raw: &mut Vec<u8>, width: i32, height: i32, channels: usize): bool {
+    let row_bytes = (width as usize) * channels
+    let stride = row_bytes + 1
+    let mut y: usize = 0
+    while y < height as usize {
+        let f = raw[y * stride]
+        let rs = y * stride + 1
+        let mut i: usize = 0
+        while i < row_bytes {
+            let x = raw[rs + i] as i32
+            let a = if i >= channels { raw[rs + i - channels] as i32 } else { 0 }
+            let b = if y > 0 { raw[(y - 1) * stride + 1 + i] as i32 } else { 0 }
+            let c = if y > 0 && i >= channels { raw[(y - 1) * stride + 1 + i - channels] as i32 } else { 0 }
+            if f > 4 {
+                return false
+            }
+            let v = match f {
+                0 => x,
+                1 => x + a,
+                2 => x + b,
+                3 => x + (a + b) / 2,
+                _ => x + paeth(a, b, c),
+            }
+            raw[rs + i] = (v & 0xFF) as u8
+            i = i + 1
+        }
+        y = y + 1
+    }
+    return true
+}
+
+fn be32(data: &[u8], off: usize): u32 {
+    return ((data[off] as u32) << 24) | ((data[off + 1] as u32) << 16) | ((data[off + 2] as u32) << 8) | (data[off + 3] as u32)
+}
+
+/// 解码 PNG 字节流为预乘 RGBA8 位图（8 位、非隔行；支持灰度/RGB/调色板/灰度+alpha/RGBA）。
+/// 校验签名、IHDR 合法性与 zlib Adler-32；不校验 chunk CRC。
+pub fn decode(data: &[u8]): Option<Bitmap> {
+    if data.len() < 8 {
+        return Option::None
+    }
+    if data[0] != 0x89u8 || data[1] != 0x50u8 || data[2] != 0x4Eu8 || data[3] != 0x47u8 {
+        return Option::None
+    }
+    if data[4] != 0x0Du8 || data[5] != 0x0Au8 || data[6] != 0x1Au8 || data[7] != 0x0Au8 {
+        return Option::None
+    }
+    let mut pos: usize = 8
+    let mut width: i32 = 0
+    let mut height: i32 = 0
+    let mut bit_depth: i32 = 0
+    let mut color_type: i32 = -1
+    let mut interlace: i32 = 0
+    let mut idat: Vec<u8> = Vec::new()
+    let mut palette: Vec<u8> = Vec::new()
+    let mut seen_ihdr = false
+    let mut seen_iend = false
+    while pos + 8 <= data.len() && !seen_iend {
+        let len = be32(data, pos) as usize
+        let tag = be32(data, pos + 4)
+        let dstart = pos + 8
+        if len > data.len() || dstart + len + 4 > data.len() {
+            return Option::None
+        }
+        if tag == 0x49484452u32 {
+            if len < 13 {
+                return Option::None
+            }
+            width = be32(data, dstart) as i32
+            height = be32(data, dstart + 4) as i32
+            bit_depth = data[dstart + 8] as i32
+            color_type = data[dstart + 9] as i32
+            interlace = data[dstart + 12] as i32
+            seen_ihdr = true
+        } else if tag == 0x504C5445u32 {
+            let mut i: usize = 0
+            while i < len {
+                palette.push(data[dstart + i])
+                i = i + 1
+            }
+        } else if tag == 0x49444154u32 {
+            let mut i: usize = 0
+            while i < len {
+                idat.push(data[dstart + i])
+                i = i + 1
+            }
+        } else if tag == 0x49454E44u32 {
+            seen_iend = true
+        }
+        pos = dstart + len + 4
+    }
+    if !seen_ihdr || width <= 0 || height <= 0 || bit_depth != 8 || interlace != 0 {
+        return Option::None
+    }
+    let channels: usize = match color_type {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => 0,
+    }
+    if channels == 0 {
+        return Option::None
+    }
+    if color_type == 3 && palette.len() < 3 {
+        return Option::None
+    }
+    let row_bytes = (width as usize) * channels
+    let expected = (height as usize) * (row_bytes + 1)
+    if expected > 64usize * 1024usize * 1024usize {
+        return Option::None
+    }
+    let mut raw = inflate_zlib(&idat[..], expected)?
+    if raw.len() < expected {
+        return Option::None
+    }
+    if !unfilter_rows(&mut raw, width, height, channels) {
+        return Option::None
+    }
+    let mut bmp = Bitmap::new(width, height)
+    let stride = row_bytes + 1
+    let mut y: i32 = 0
+    while y < height {
+        let rs = (y as usize) * stride + 1
+        let mut x: i32 = 0
+        while x < width {
+            let p = rs + (x as usize) * channels
+            let mut r: i32 = 0
+            let mut g: i32 = 0
+            let mut b: i32 = 0
+            let mut a: i32 = 255
+            if color_type == 0 {
+                let v = raw[p] as i32
+                r = v
+                g = v
+                b = v
+            } else if color_type == 2 {
+                r = raw[p] as i32
+                g = raw[p + 1] as i32
+                b = raw[p + 2] as i32
+            } else if color_type == 3 {
+                let idx = (raw[p] as usize) * 3
+                if idx + 2 >= palette.len() {
+                    return Option::None
+                }
+                r = palette[idx] as i32
+                g = palette[idx + 1] as i32
+                b = palette[idx + 2] as i32
+            } else if color_type == 4 {
+                let v = raw[p] as i32
+                r = v
+                g = v
+                b = v
+                a = raw[p + 1] as i32
+            } else {
+                r = raw[p] as i32
+                g = raw[p + 1] as i32
+                b = raw[p + 2] as i32
+                a = raw[p + 3] as i32
+            }
+            let au = a as u32
+            let pr = (((r as u32) * au + 127u32) / 255u32) as u8
+            let pg = (((g as u32) * au + 127u32) / 255u32) as u8
+            let pb = (((b as u32) * au + 127u32) / 255u32) as u8
+            bmp.set_raw(x, y, pr, pg, pb, a as u8)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return Option::Some(bmp)
+}

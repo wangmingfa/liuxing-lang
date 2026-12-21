@@ -389,6 +389,14 @@
 //!   `KIND_ROW=68`..`KIND_OVERLAY=75`。
 //! - `examples/paint_demo/` 追加 W 段逐像素断言；`examples/widget_demo/` 追加八个 `*_kind` 输出。
 //!
+//! 绘制通道细化第十四批（设计稿 §7.44）：
+//! - `lxui::png`：新增 `decode(data: &[u8]): Option<Bitmap>`，支持 8-bit 非交错 PNG
+//!   （灰度/RGB/调色板/灰度+alpha/RGBA），zlib inflate（stored/fixed/dynamic 块 + Adler-32）
+//!   与 filter 0–4 反滤波，输出预乘 RGBA8 位图。
+//! - `lxui::paint`：`paint_image` 按 `src` 路径 `read_file` + `decode`，成功走
+//!   `paint_decoded_image`（最近邻缩放 + 圆角裁剪），失败回退原占位框。
+//! - `examples/paint_demo/` 新增三张 PNG fixture 与 X 段逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

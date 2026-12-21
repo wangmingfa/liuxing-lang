@@ -10,7 +10,7 @@
 // Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制、
 // Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移、
-// 虚线/点线边框真实绘制、通用布局容器（Card/Grid/Scroll）真实绘制。
+// 虚线/点线边框真实绘制、通用布局容器（Card/Grid/Scroll）真实绘制、PNG 解码与 Image 按路径真实绘制。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
@@ -22,6 +22,8 @@ use lxui::layout::layout_widget
 use lxui::layout::layout_widget_scaled
 use lxui::paint::paint_widget
 use lxui::paint::render_widget
+use lxui::png::decode
+use lxui::png::encode
 use lxui::style::BoxShadow
 use lxui::style::Gradient
 use lxui::style::Style
@@ -636,4 +638,47 @@ fn main() {
     assert_eq(px(&ws2_bmp, 46, 30), "196,196,204,255")
     assert_eq(px(&ws2_bmp, 46, 20), "228,228,231,255")
     println(`layout_widgets=${px(&wc_bmp, 30, 10)}|${px(&wc_bmp, 20, 20)}|${px(&wg_bmp, 30, 15)}|${px(&ws_bmp, 46, 20)}|${px(&ws2_bmp, 46, 30)}`)
+
+    // X. PNG 解码与 Image 控件按路径真实绘制
+    let argv = args()
+    let rgba_path = if argv.len() > 0 { argv[0] } else { "packages/lxui/examples/paint_demo/fixture_rgba.png" }
+    let gray_path = if argv.len() > 1 { argv[1] } else { "packages/lxui/examples/paint_demo/fixture_gray.png" }
+    let pal_path = if argv.len() > 2 { argv[2] } else { "packages/lxui/examples/paint_demo/fixture_palette.png" }
+    let rgba_bytes = read_file_or_panic(rgba_path).to_bytes()
+    let rgba_img = decode(&rgba_bytes[..]).expect("decode rgba")
+    let gray_bytes = read_file_or_panic(gray_path).to_bytes()
+    let gray_img = decode(&gray_bytes[..]).expect("decode gray")
+    let pal_bytes = read_file_or_panic(pal_path).to_bytes()
+    let pal_img = decode(&pal_bytes[..]).expect("decode palette")
+    assert_eq(rgba_img.width, 4)
+    assert_eq(rgba_img.height, 5)
+    let mut rt_bmp = Bitmap::filled(2, 2, Color::from_u8(12, 34, 56, 255))
+    rt_bmp.set_pixel(1, 0, Color::from_u8(200, 100, 50, 255))
+    rt_bmp.set_pixel(0, 1, Color::from_u8(10, 200, 30, 255))
+    rt_bmp.set_pixel(1, 1, Color::from_u8(0, 0, 0, 0))
+    let rt_png = encode(&rt_bmp)
+    let rt_img = decode(&rt_png[..]).expect("decode roundtrip")
+    assert_eq(px(&rt_img, 0, 0), "12,34,56,255")
+    assert_eq(px(&rt_img, 1, 0), "200,100,50,255")
+    assert_eq(px(&rt_img, 0, 1), "10,200,30,255")
+    assert_eq(px(&rt_img, 1, 1), "0,0,0,0")
+    let bad = decode(&[0u8, 1u8, 2u8][..])
+    assert_eq(bad.is_none(), true)
+    let im_w = Widget::image(Style::default(), 20.0f32, 20.0f32, rgba_path)
+    let im_root = Widget::container(Style::default().p(10.0f32).bg(white), one(im_w))
+    let im_bmp = render_widget(&im_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&im_bmp, 12, 12), "10,20,30,255")
+    assert_eq(px(&im_bmp, 17, 12), "40,50,60,255")
+    assert_eq(px(&im_bmp, 12, 17), "255,0,0,255")
+    let av_w = Widget::avatar(rgba_path, 20.0f32)
+    let av_root = Widget::container(Style::default().p(10.0f32).bg(white), one(av_w))
+    let av_bmp = render_widget(&av_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&av_bmp, 10, 10), "255,255,255,255")
+    assert_eq(px(&av_bmp, 25, 25), "10,11,12,255")
+    let fb_w = Widget::image(Style::default(), 20.0f32, 20.0f32, "no_such_file.png")
+    let fb_root = Widget::container(Style::default().p(10.0f32).bg(white), one(fb_w))
+    let fb_bmp = render_widget(&fb_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&fb_bmp, 15, 11), "244,244,245,255")
+    println(`png_decode=${rgba_img.width},${rgba_img.height}|${px(&rgba_img, 0, 0)}|${px(&rgba_img, 1, 1)}|${px(&rgba_img, 0, 2)}|${px(&rgba_img, 1, 4)}|${px(&rgba_img, 3, 2)}|${px(&gray_img, 0, 0)}|${px(&gray_img, 1, 1)}|${px(&pal_img, 0, 0)}|${px(&pal_img, 1, 0)}`)
+    println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
 }

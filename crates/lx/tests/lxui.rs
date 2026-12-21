@@ -1213,6 +1213,10 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
     let out = Command::new(env!("CARGO_BIN_EXE_lx"))
         .arg("run")
         .arg(&demo)
+        .arg("--")
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_rgba.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_gray.png"))
+        .arg(root.join("packages/lxui/examples/paint_demo/fixture_palette.png"))
         .current_dir(&dir)
         .output()
         .expect("启动 lx 失败");
@@ -1295,6 +1299,8 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "form=228,228,231,255|255,255,255,255",
             "border_styles=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|24,24,24,255",
             "layout_widgets=228,228,231,255|255,255,255,255|228,228,231,255|196,196,204,255|196,196,204,255",
+            "png_decode=4,5|10,20,30,255|0,255,0,255|128,64,32,128|255,255,255,255|0,0,0,0|0,0,0,255|64,64,64,255|255,0,0,255|0,255,0,255",
+            "image_paint=10,20,30,255|40,50,60,255|255,0,0,255|255,255,255,255|10,11,12,255|244,244,245,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
