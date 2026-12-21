@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 输入控件细化第四批：`TextInput`/`Textarea`/`NumberInput`/`Select`/`Combobox`/`TimeInput` Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 + 文档 | wangmingfa | `feat/lxui-inputs` | 2026-12-21 | `packages/lxui/widget.lx`、`paint.lx`、`accessibility.lx`、`frame/assertions.lx`、`examples/paint_demo/main.lx`、`examples/input_widget_demo/main.lx`、`crates/lx/tests/lxui.rs`、设计稿、`PROGRESS.md` |
 
 
 

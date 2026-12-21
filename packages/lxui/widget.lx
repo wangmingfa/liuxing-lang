@@ -44,6 +44,18 @@ pub enum Content {
     DateRangePicker { start: i32, end: i32 },
     /// 日历：`selected` 为选中格序号（1..42，按 6 行 × 7 列行主序，`<= 0` 不选中）。
     Calendar { selected: i32 },
+    /// 文本输入：`text` 为空时画 `placeholder`（弱化色），否则画 `text`。
+    TextInput { text: str, placeholder: str },
+    /// 多行文本域：同 TextInput，paint 按宽度折行并顶部对齐。
+    Textarea { text: str, placeholder: str },
+    /// 数字输入：输入框 + 右侧上下步进箭头。
+    NumberInput { text: str, placeholder: str },
+    /// 下拉选择：输入框 + 右侧分隔线 + 下拉箭头。
+    Select { text: str, placeholder: str },
+    /// 组合框：输入框 + 右侧下拉箭头。
+    Combobox { text: str, placeholder: str },
+    /// 时间输入：输入框 + 右侧时钟图形。
+    TimeInput { text: str, placeholder: str },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -70,6 +82,12 @@ impl Content {
             Content::DatePicker { day } => (0.0f32, 0.0f32),
             Content::DateRangePicker { start, end } => (0.0f32, 0.0f32),
             Content::Calendar { selected } => (0.0f32, 0.0f32),
+            Content::TextInput { text, placeholder } => (0.0f32, 32.0f32),
+            Content::Textarea { text, placeholder } => (0.0f32, 64.0f32),
+            Content::NumberInput { text, placeholder } => (0.0f32, 32.0f32),
+            Content::Select { text, placeholder } => (0.0f32, 32.0f32),
+            Content::Combobox { text, placeholder } => (0.0f32, 32.0f32),
+            Content::TimeInput { text, placeholder } => (0.0f32, 32.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -781,34 +799,64 @@ impl Widget {
         return Widget::new(style, Content::ColorPicker { color: color }, Vec::new())
     }
 
-    /// 数字输入（`number-input`），placeholder 文本。
+    /// 数字输入（`number-input`），未填值（显示 placeholder）；paint 画输入框 + 步进箭头。
     fn number_input(placeholder: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::NumberInput { text: "", placeholder: placeholder }, Vec::new())
     }
 
-    /// 文本输入（`text-input`），placeholder 文本。
+    /// 带值的数字输入（`number-input`）。
+    fn number_input_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::NumberInput { text: text, placeholder: placeholder }, Vec::new())
+    }
+
+    /// 文本输入（`text-input`），未填值（显示 placeholder）；paint 画输入框 + 文本。
     fn text_input(placeholder: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::TextInput { text: "", placeholder: placeholder }, Vec::new())
     }
 
-    /// 多行文本域（`textarea`），placeholder 文本。
+    /// 带值的文本输入（`text-input`）。
+    fn text_input_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::TextInput { text: text, placeholder: placeholder }, Vec::new())
+    }
+
+    /// 多行文本域（`textarea`），未填值（显示 placeholder）；paint 画输入框 + 折行文本。
     fn textarea(placeholder: str, h: f32): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(h)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(h)
+        return Widget::new(style, Content::Textarea { text: "", placeholder: placeholder }, Vec::new())
     }
 
-    /// 下拉选择（`select`），placeholder 文本。
+    /// 带值的多行文本域（`textarea`）。
+    fn textarea_value(text: str, placeholder: str, h: f32): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(h)
+        return Widget::new(style, Content::Textarea { text: text, placeholder: placeholder }, Vec::new())
+    }
+
+    /// 下拉选择（`select`），未选值（显示 placeholder）；paint 画输入框 + 分隔线 + 下拉箭头。
     fn select(placeholder: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Select { text: "", placeholder: placeholder }, Vec::new())
     }
 
-    /// 组合框（`combobox`），placeholder 文本。
+    /// 带值的下拉选择（`select`）。
+    fn select_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Select { text: text, placeholder: placeholder }, Vec::new())
+    }
+
+    /// 组合框（`combobox`），未填值（显示 placeholder）；paint 画输入框 + 下拉箭头。
     fn combobox(placeholder: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Combobox { text: "", placeholder: placeholder }, Vec::new())
+    }
+
+    /// 带值的组合框（`combobox`）。
+    fn combobox_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Combobox { text: text, placeholder: placeholder }, Vec::new())
     }
 
     /// 日期选择器（`date-picker`），未选日；paint 画输入框 + 日历图形。
@@ -847,10 +895,16 @@ impl Widget {
         return Widget::new(style, Content::Calendar { selected: selected }, Vec::new())
     }
 
-    /// 时间输入（`time-input`），placeholder 文本。
+    /// 时间输入（`time-input`），未填值（显示 placeholder）；paint 画输入框 + 时钟图形。
     fn time_input(placeholder: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.98f32, 0.98f32, 0.99f32, 1.0f32)).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::TimeInput { text: "", placeholder: placeholder }, Vec::new())
+    }
+
+    /// 带值的时间输入（`time-input`）。
+    fn time_input_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::TimeInput { text: text, placeholder: placeholder }, Vec::new())
     }
 
     /// 标签页容器（`tabs`），容器。

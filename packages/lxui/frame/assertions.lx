@@ -5,7 +5,7 @@ use @layout::LayoutTree
 use @widget::Content
 use @widget::Widget
 
-/// 内容种类编码（`Content` 十八个变体）。
+/// 内容种类编码（`Content` 二十四个变体）。
 pub const KIND_BOX: u32 = 0
 pub const KIND_TEXT: u32 = 1
 pub const KIND_RULE: u32 = 2
@@ -24,6 +24,12 @@ pub const KIND_COLOR_PICKER: u32 = 14
 pub const KIND_DATE_PICKER: u32 = 15
 pub const KIND_DATE_RANGE_PICKER: u32 = 16
 pub const KIND_CALENDAR: u32 = 17
+pub const KIND_TEXT_INPUT: u32 = 18
+pub const KIND_TEXTAREA: u32 = 19
+pub const KIND_NUMBER_INPUT: u32 = 20
+pub const KIND_SELECT: u32 = 21
+pub const KIND_COMBOBOX: u32 = 22
+pub const KIND_TIME_INPUT: u32 = 23
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -44,6 +50,12 @@ pub fn content_kind(c: &Content): u32 {
         Content::DatePicker { .. } => KIND_DATE_PICKER,
         Content::DateRangePicker { .. } => KIND_DATE_RANGE_PICKER,
         Content::Calendar { .. } => KIND_CALENDAR,
+        Content::TextInput { .. } => KIND_TEXT_INPUT,
+        Content::Textarea { .. } => KIND_TEXTAREA,
+        Content::NumberInput { .. } => KIND_NUMBER_INPUT,
+        Content::Select { .. } => KIND_SELECT,
+        Content::Combobox { .. } => KIND_COMBOBOX,
+        Content::TimeInput { .. } => KIND_TIME_INPUT,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }

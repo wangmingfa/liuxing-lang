@@ -62,8 +62,11 @@ pub const ROLE_PROGRESS: u32 = 13
 /// 网格（日历）。
 pub const ROLE_GRID: u32 = 14
 
-/// 文本输入框（日期/日期范围选择器）。
+/// 文本输入框（日期/日期范围选择器、文本/数字/时间输入）。
 pub const ROLE_TEXTBOX: u32 = 15
+
+/// 组合框（下拉选择/组合框）。
+pub const ROLE_COMBOBOX: u32 = 16
 
 // ---- 状态 ----
 
@@ -139,6 +142,12 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::DatePicker { .. } => ROLE_TEXTBOX,
             Content::DateRangePicker { .. } => ROLE_TEXTBOX,
             Content::Calendar { .. } => ROLE_GRID,
+            Content::TextInput { .. } => ROLE_TEXTBOX,
+            Content::Textarea { .. } => ROLE_TEXTBOX,
+            Content::NumberInput { .. } => ROLE_TEXTBOX,
+            Content::Select { .. } => ROLE_COMBOBOX,
+            Content::Combobox { .. } => ROLE_COMBOBOX,
+            Content::TimeInput { .. } => ROLE_TEXTBOX,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },

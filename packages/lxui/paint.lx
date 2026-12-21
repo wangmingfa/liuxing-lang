@@ -1,7 +1,7 @@
 // 绘制通道（paint pass）：把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`。
 //
 // 一帧按先序遍历值树并与布局树逐节点对位，每个节点依次画：阴影 → 背景/渐变 →
-// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/Image/Drawing/Custom）→ 子节点 → 焦点环。
+// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Image/Drawing/Custom）→ 子节点 → 焦点环。
 // `clip`（`overflow_hidden`）与 `opacity < 1` 的节点先画进独立图层，再按图层矩形裁剪、
 // 以 `opacity` 合成回父层（组透明度）；其余节点直接画进当前位图。
 // 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
@@ -825,6 +825,92 @@ fn paint_calendar(bmp: &mut Bitmap, rect: &Rect, selected: i32, theme: &Theme, s
     }
 }
 
+fn paint_input_box(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
+    fill_rounded_rect(&mut * bmp, rect, rad, theme.surface)
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+}
+
+fn paint_input_text(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, wrap: bool, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let shown = if text.len() > 0 { text } else { placeholder }
+    let color = if text.len() > 0 { theme.foreground } else { theme.muted_foreground }
+    paint_text(&mut * bmp, rect, shown, 14.0f32, color, wrap, 0u32, &Align::Start, scale)
+}
+
+fn paint_chevron_down(bmp: &mut Bitmap, cx: f32, cy: f32, s: f32, color: Color) {
+    stroke_line(&mut * bmp, &Point::new(cx - s, cy - s * 0.5f32), &Point::new(cx, cy + s * 0.5f32), 1.5f32, color)
+    stroke_line(&mut * bmp, &Point::new(cx, cy + s * 0.5f32), &Point::new(cx + s, cy - s * 0.5f32), 1.5f32, color)
+}
+
+fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, false, theme, scale)
+}
+
+fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, true, theme, scale)
+}
+
+fn paint_number_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let gw = 18.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, false, theme, scale)
+    let cx = rect.right() - 10.0f32 * scale
+    let cy = rect.y + rect.height / 2.0f32
+    let s = 3.0f32 * scale
+    stroke_line(&mut * bmp, &Point::new(cx - s, cy - 4.0f32 * scale), &Point::new(cx, cy - 7.0f32 * scale), 1.5f32, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx, cy - 7.0f32 * scale), &Point::new(cx + s, cy - 4.0f32 * scale), 1.5f32, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx - s, cy + 4.0f32 * scale), &Point::new(cx, cy + 7.0f32 * scale), 1.5f32, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx, cy + 7.0f32 * scale), &Point::new(cx + s, cy + 4.0f32 * scale), 1.5f32, theme.muted_foreground)
+}
+
+fn paint_select(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let gw = 26.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, false, theme, scale)
+    let dx = rect.right() - gw
+    stroke_line(&mut * bmp, &Point::new(dx, rect.y + 4.0f32 * scale), &Point::new(dx, rect.bottom() - 4.0f32 * scale), 1.0f32 * scale, theme.border)
+    paint_chevron_down(&mut * bmp, rect.right() - 13.0f32 * scale, rect.y + rect.height / 2.0f32, 4.0f32 * scale, theme.muted_foreground)
+}
+
+fn paint_combobox(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let gw = 22.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, false, theme, scale)
+    paint_chevron_down(&mut * bmp, rect.right() - 13.0f32 * scale, rect.y + rect.height / 2.0f32, 4.0f32 * scale, theme.muted_foreground)
+}
+
+fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+    paint_input_box(&mut * bmp, rect, theme, scale)
+    let pad = 8.0f32 * scale
+    let gw = 22.0f32 * scale
+    let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
+    paint_input_text(&mut * bmp, &tr, text, placeholder, false, theme, scale)
+    let cx = rect.right() - 13.0f32 * scale
+    let cy = rect.y + rect.height / 2.0f32
+    let r = 5.0f32 * scale
+    stroke_box(&mut * bmp, &Rect::new(cx - r, cy - r, r * 2.0f32, r * 2.0f32), &Corners::all(r), 1.5f32 * scale, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx, cy), &Point::new(cx, cy - r * 0.6f32), 1.5f32 * scale, theme.muted_foreground)
+    stroke_line(&mut * bmp, &Point::new(cx, cy), &Point::new(cx + r * 0.5f32, cy), 1.5f32 * scale, theme.muted_foreground)
+}
+
 fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32) {
     let pad = st.padding
     let content = Rect::from_ltrb(
@@ -880,6 +966,24 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Calendar { selected } => {
             paint_calendar(&mut * bmp, &content, selected, theme, scale)
+        }
+        Content::TextInput { text, placeholder } => {
+            paint_text_input(&mut * bmp, &content, text, placeholder, theme, scale)
+        }
+        Content::Textarea { text, placeholder } => {
+            paint_textarea(&mut * bmp, &content, text, placeholder, theme, scale)
+        }
+        Content::NumberInput { text, placeholder } => {
+            paint_number_input(&mut * bmp, &content, text, placeholder, theme, scale)
+        }
+        Content::Select { text, placeholder } => {
+            paint_select(&mut * bmp, &content, text, placeholder, theme, scale)
+        }
+        Content::Combobox { text, placeholder } => {
+            paint_combobox(&mut * bmp, &content, text, placeholder, theme, scale)
+        }
+        Content::TimeInput { text, placeholder } => {
+            paint_time_input(&mut * bmp, &content, text, placeholder, theme, scale)
         }
         Content::Image { width, height, src } => {
             if has_icon(src) {

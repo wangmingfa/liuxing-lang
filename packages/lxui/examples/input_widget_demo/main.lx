@@ -11,6 +11,12 @@ use lxui::widget::Widget
 fn text_of(c: &Content): str {
     match c {
         Content::Text { text, .. } => text,
+        Content::TextInput { placeholder, .. } => placeholder,
+        Content::Textarea { placeholder, .. } => placeholder,
+        Content::NumberInput { placeholder, .. } => placeholder,
+        Content::Select { placeholder, .. } => placeholder,
+        Content::Combobox { placeholder, .. } => placeholder,
+        Content::TimeInput { placeholder, .. } => placeholder,
         _ => "(non-text)",
     }
 }
@@ -52,14 +58,19 @@ fn main() {
     println(`color_picker_kind=${content_kind(&cp.content)}`)
     let ni = Widget::number_input("0")
     println(`number_input=${text_of(&ni.content)}`)
+    println(`number_input_kind=${content_kind(&ni.content)}`)
     let ti = Widget::text_input("name")
     println(`text_input=${text_of(&ti.content)}`)
+    println(`text_input_kind=${content_kind(&ti.content)}`)
     let ta = Widget::textarea("body", 80.0f32)
     println(`textarea=${text_of(&ta.content)}`)
+    println(`textarea_kind=${content_kind(&ta.content)}`)
     let se = Widget::select("opt")
     println(`select=${text_of(&se.content)}`)
+    println(`select_kind=${content_kind(&se.content)}`)
     let cb2 = Widget::combobox("pick")
     println(`combobox=${text_of(&cb2.content)}`)
+    println(`combobox_kind=${content_kind(&cb2.content)}`)
     let dp = Widget::date_picker(120.0f32, 32.0f32)
     println(`date_picker_w=${sizing_name(dp.style.width)}`)
     println(`date_picker_kind=${content_kind(&dp.content)}`)
@@ -71,6 +82,7 @@ fn main() {
     println(`calendar_kind=${content_kind(&cal.content)}`)
     let ti2 = Widget::time_input("12:00")
     println(`time_input=${text_of(&ti2.content)}`)
+    println(`time_input_kind=${content_kind(&ti2.content)}`)
     let tabs = Widget::tabs(kids())
     println(`tabs_children=${tabs.children.len()}`)
     let si = Widget::sidebar_item("Home")
