@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxpf 平台字体光栅化（CoreText → 8-bit alpha 位图）：`font_rasterize` FFI + demo/回归 + 文档 | wangmingfa | `feat/lxpf-raster` | 2026-12-21 | `packages/lxpf/ffi/platform.c`、`font.lx`、`lib.lx`、`examples/platform_demo/main.lx`、`crates/lx/tests/platform_ffi.rs`、设计稿、`PROGRESS.md` |
 
 
 
@@ -84,6 +83,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxpf 平台字体光栅化：`font_rasterize` CoreText → 8-bit alpha 位图 + demo/回归 | wangmingfa | `feat/lxpf-raster` | 2026-12-21 | `a821995` |
 | 去掉 `match` 的 `__extension__ ({ … })`：任意子表达式位置统一降为普通语句块 + `_mv{id}` 块级临时量（`Codegen.hoist` 提升缓冲由 `gen_stmt` 前置；`&&`/`||` 右操作数、`while` 条件、else-if、守卫/臂体、块值尾表达式、闭包、catch、defer、async 状态机挂起点、spawn 任务体各自 `hoist_scope` 隔离，defer 体内联块保持退出时求值）；数组返回值走临时数组 + `emit_val_assign`；带守卫 if 链改用块内 `_md{id}` 标志收敛分支，去掉 `m_end_*` goto 避免 defer 双份内联撞标签；嵌套 match 取号改为先自增 `block_id` 修掉 JSON derive/lxui dispatch 回归。新增 `tests/core/match_hoist.lx` + `crates/lx/tests/match_hoist.rs`（运行输出 + `--emit-c` 断言 match 块不在 `__extension__` 内、纯 match 函数零 `__extension__`/无 `m_end_`），更新 codegen 单测期望；TLS 设计 §9.4/§9.6/§9.8、PROGRESS、SPEC-CORE 同步。验证：`test-fast.sh` 98 个测试二进制全绿、docs 77 文件/360 块（154 跳过）、reference、双 fmt、AIGC 全过 | doubao-agent | `feat/match-hoist` | 12-21 | `0d62762` |
 | lxpf macOS 真实现收尾：字体 `font_glyph_info` ABI 修正 + 已加载字体度量 + 剪贴板 UTI 往返 + 无障碍注册/焦点校验 | wangmingfa | `feat/lxpf-macos` | 2026-12-21 | `57f5c7c` |
 | lxui 阶段 2/6 图标几何表：`lxui::icons` 内置 18 图标路径表 + paint 按名描边 `Content::Image` | wangmingfa | `feat/lxui-icons` | 2026-12-21 | `0dc3151` |
