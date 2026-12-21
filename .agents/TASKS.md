@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 阶段 3 第六批：文本排版接入绘制（UAX#14 像素断行 + bidi 重排 + 文本对齐） | wangmingfa | `feat/lxui-textlayout` | 2026-12-21 | `packages/lxui/textlayout.lx`、`paint.lx`、`style.lx`、`examples/textlayout_demo/`、`crates/lx/tests/lxui.rs`、`lib.lx`、设计稿、`PROGRESS.md` |
 
 
 
@@ -85,6 +84,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 3 第六批：文本排版接入绘制（UAX#14 像素断行 + bidi 重排 + 文本对齐） | wangmingfa | `feat/lxui-textlayout` | 2026-12-21 | `162b3bb` |
 | lxui 阶段 8 第一批：测试 harness `lxui::frame`（element 断言 + 位图快照） | wangmingfa | `feat/lxui-frame` | 2026-12-21 | `517447e` |
 | lxui 文本绘制（内置 8×8 点阵字体）：新增 `font.lx`（ASCII 0x20–0x7E 点阵字形表 + `glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`），`paint.lx` 的 `paint_text` 改画真实字形（缩放、换行、折行、line_clamp、非 ASCII 回退占位块）；示例 `examples/font_demo/` 与回归同步 | wangmingfa | `feat/lxui-font` | 12-21 | `e8a3884` |
 | lxui 绘制通道（paint pass）：`paint.lx` 把 `Widget` 值树按 `LayoutTree` 绝对矩形画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放 + Content 形状：Rule/Check/Radio/Switch/Image/Text 占位，Check/Radio/Switch 主题色，`paint_widget`/`render_widget`）；示例 `examples/paint_demo/` 与回归同步 | wangmingfa | `feat/lxui-paint` | 12-21 | `4cf9d03` |
@@ -104,7 +104,6 @@
 | P14=B struct 字段默认值（DSL `ui` struct 字面量目标，设计稿 §5/§10）：`field~: T = default_expr` 声明默认值；struct 字面量缺字段时注入默认值（sema + lower 替换 AST）；DSL `ui` struct 字面量目标缺字段时优先用字段默认值而非常量兜底（P14=C 回退）。改动：ast.rs（FieldDecl 加 label+default）、parser.rs（field_decl 解析 ~/=default）、sema.rs（StructInfo.field_defaults + struct_lit 注入 + self.lowered 存完整字段列表）、lower.rs（Lowered::Fields + StructLit 分支替换）、dsl.rs（StructMeta.fields 三元组 + 展开用默认值）。回归 tests/core/struct_field_defaults.lx + dsl_struct_field_defaults.lx；ffi 69/69、ui_dsl 14/14、单元 742 全过；设计稿 §5/§10 同步 | wangmingfa | `feat/struct-field-defaults` | 12-20 | `0c7532a`（fast-forward 至 main `0c7532a`） |
 | lxui P11 无障碍语义层（纯 lx 先行，设计稿 §7.22）：`accessibility.lx`——`A11yRole` 常量 + `A11yState` + `A11yNode`（扁平树）+ `extract_accessibility` 从 Widget 值树导出语义树。角色从 Content 推断（Box 有子节点→Container，Rule→None 跳过），`Widget::with_a11y_role` 显式覆盖。Widget 加 `a11y_role: Option<u32>` 字段。示例 `examples/accessibility_demo/`，回归 `crates/lx/tests/lxui.rs::accessibility_demo_role_inference_and_tree`；ffi 69/69、ui_dsl 14/14、单元 742 全过；设计稿 §7.22 / P11 行 / lib.lx 同步 | wangmingfa | `feat/lxui-accessibility` | 12-20 | `ada5eef`（fast-forward 至 main `ada5eef`） |
 | 平台 FFI 骨架（`lxpf` 包，L0 薄层接口面，设计稿 §7.23）：`packages/lxpf/`——七类 extern 声明（window/input/present/font/clipboard/dialog/a11y）+ C shim 骨架（ffi/platform.c，函数签名 + TODO，不实调平台 API）。四类原语：拿 surface、收事件、送帧、解码字形/度量。外围：剪贴板、文件对话框、无障碍。示例 `examples/platform_demo/`，回归 `crates/lx/tests/platform_ffi.rs`；ffi 69/69、ui_dsl 14/14、单元 742 全过；设计稿 §7.23 / PROGRESS 58 同步 | wangmingfa | `feat/lxpf-platform-skeleton` | 12-20 | `3f0a639`（fast-forward 至 main `3f0a639`） |
-| lxui 阶段 5 验收 canvas 示例：`examples/canvas/` 画布示例——用自绘组 widget 构造函数搭绘制区域（canvas/painter/custom），layout_widget 求解后打印节点数与根矩形（5 节点、根 320x480）；示例 `examples/canvas`、回归 `crates/lx/tests/lxui.rs` +1；设计稿 §7.13 / PROGRESS / lib.lx 同步 | wangmingfa | `feat/lxui-canvas` | 12-19 | `ded206a`（fast-forward 至 main `ded206a`） |
 
 | P2 trait 剩余缺口第八批：`&dyn A + B` 多 trait object——语法 `&dyn A + B` / `&mut dyn A + B` / 拥有式 `dyn A + B` / `Box<dyn A + B>` / `Vec<dyn A + B>`，成员排序去重与蕴含成员自动省略；每个成员对象安全（`LX0264`）、跨成员关联类型重名 `LX0264`；`&T` 强转、交集到成员/祖先、单 trait object 到交集、交集之间按蕴含转换；方法沿成员解析，跨成员同名歧义 `LX0262`；内建 trait 可作成员（`Display`/`Eq`/`Ord`/`Hash`/`IntoIterator`）；泛型 trait 成员与实参推断、async trait 方法可用；交集 vtable 复用 `{data, vt}` 胖指针布局（只含 `super_*` 与 `drop`），动态源到交集目标强转在 GC 堆构造交集 vtable；新增 `tests/core/multi_dyn_trait.lx`、`crates/lx/tests/multi_dyn_trait.rs`（11 例）、`examples/types/multi_dyn_trait.lx`，设计稿《流星语言多 trait object 设计 v1》、教程 12.5、SPEC v1.12、PROGRESS/README 同步 | trae-agent | `feat/trait-multi-dyn` | 12-18 | `112f0eb`（合并见 main） |
 | f32 阶段 A 真类型：4 字节 C `float` 独立算术/比较/方法/常量折叠/显示/类型名；`f32` 与 `f64` 混合报 `LX0211`，整数混算跟随浮点一侧；`2.5f32`/`1f32`/`1e3f32` 生效，期望 `f32` 处无后缀字面量取 `f32`；方法 `sqrtf/floorf/ceilf/powf` 同型进出；FFI 全链路放开（形参/返回、纯标量 struct、回调/`fn mut`/函数指针、变参 `f32`→double、`Vec<f32>`、`&[f32]`/`&mut [f32]`、C 返回 `Vec<f32>`、`sizeof(float)==4`）；教程 04 与 23、SPEC v1.10、FFI 阶段 8 设计稿同步 | wangmingfa | `feat/f32-stage-a` | 12-18 | `be77383`（合并见 main） |
