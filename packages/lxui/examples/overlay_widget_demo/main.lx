@@ -3,6 +3,7 @@
 // 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
 
 use lxui::color::Color
+use lxui::frame::assertions::content_kind
 use lxui::style::Sizing
 use lxui::widget::Content
 use lxui::widget::Widget
@@ -10,6 +11,11 @@ use lxui::widget::Widget
 fn text_of(c: &Content): str {
     match c {
         Content::Text { text, .. } => text,
+        Content::MenuItem { label, .. } => label,
+        Content::Submenu { label, .. } => label,
+        Content::MenuLabel { label, .. } => label,
+        Content::Toast { message, .. } => message,
+        Content::Tooltip { text, .. } => text,
         _ => "(non-text)",
     }
 }
@@ -50,16 +56,22 @@ fn main() {
     println(`menu_children=${m.children.len()}`)
     let mi = Widget::menu_item("Open")
     println(`menu_item=${text_of(&mi.content)}`)
+    println(`menu_item_kind=${content_kind(&mi.content)}`)
     let sm = Widget::submenu("More")
     println(`submenu=${text_of(&sm.content)}`)
+    println(`submenu_kind=${content_kind(&sm.content)}`)
     let ml = Widget::menu_label("File")
     println(`menu_label=${text_of(&ml.content)}`)
+    println(`menu_label_kind=${content_kind(&ml.content)}`)
     let ms = Widget::menu_separator()
     println(`menu_separator_ok`)
+    println(`menu_separator_kind=${content_kind(&ms.content)}`)
     let t = Widget::toast("Saved")
     println(`toast=${text_of(&t.content)}`)
+    println(`toast_kind=${content_kind(&t.content)}`)
     let tt = Widget::tooltip("Click here")
     println(`tooltip=${text_of(&tt.content)}`)
+    println(`tooltip_kind=${content_kind(&tt.content)}`)
     let hc = Widget::hover_card(kids())
     println(`hover_card_children=${hc.children.len()}`)
     let fp = Widget::floating_panel(kids())

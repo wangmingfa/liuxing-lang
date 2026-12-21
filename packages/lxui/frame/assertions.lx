@@ -5,7 +5,7 @@ use @layout::LayoutTree
 use @widget::Content
 use @widget::Widget
 
-/// 内容种类编码（`Content` 三十个变体）。
+/// 内容种类编码（`Content` 三十六个变体）。
 pub const KIND_BOX: u32 = 0
 pub const KIND_TEXT: u32 = 1
 pub const KIND_RULE: u32 = 2
@@ -36,6 +36,12 @@ pub const KIND_BADGE: u32 = 26
 pub const KIND_ALERT: u32 = 27
 pub const KIND_KBD: u32 = 28
 pub const KIND_EMPTY: u32 = 29
+pub const KIND_MENU_ITEM: u32 = 30
+pub const KIND_SUBMENU: u32 = 31
+pub const KIND_MENU_LABEL: u32 = 32
+pub const KIND_MENU_SEPARATOR: u32 = 33
+pub const KIND_TOAST: u32 = 34
+pub const KIND_TOOLTIP: u32 = 35
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -68,6 +74,12 @@ pub fn content_kind(c: &Content): u32 {
         Content::Alert { .. } => KIND_ALERT,
         Content::Kbd { .. } => KIND_KBD,
         Content::Empty { .. } => KIND_EMPTY,
+        Content::MenuItem { .. } => KIND_MENU_ITEM,
+        Content::Submenu { .. } => KIND_SUBMENU,
+        Content::MenuLabel { .. } => KIND_MENU_LABEL,
+        Content::MenuSeparator => KIND_MENU_SEPARATOR,
+        Content::Toast { .. } => KIND_TOAST,
+        Content::Tooltip { .. } => KIND_TOOLTIP,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }
@@ -119,6 +131,11 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
         Content::Alert { text, .. } => out.push(text),
         Content::Kbd { key, .. } => out.push(key),
         Content::Empty { text, .. } => out.push(text),
+        Content::MenuItem { label, .. } => out.push(label),
+        Content::Submenu { label, .. } => out.push(label),
+        Content::MenuLabel { label, .. } => out.push(label),
+        Content::Toast { message, .. } => out.push(message),
+        Content::Tooltip { text, .. } => out.push(text),
         _ => {}
     }
     let k = w.children.len()
@@ -129,7 +146,7 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
     }
 }
 
-/// 按前序收集所有文本类内容字符串（Text/Button/Toggle/Badge/Alert/Kbd/Empty）。
+/// 按前序收集所有文本类内容字符串（Text/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/Toast/Tooltip）。
 pub fn texts(root: &Widget): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     collect_texts(root, &mut out)
@@ -147,6 +164,11 @@ pub fn count_text(root: &Widget, needle: str): usize {
         Content::Alert { text, .. } => text.contains(needle),
         Content::Kbd { key, .. } => key.contains(needle),
         Content::Empty { text, .. } => text.contains(needle),
+        Content::MenuItem { label, .. } => label.contains(needle),
+        Content::Submenu { label, .. } => label.contains(needle),
+        Content::MenuLabel { label, .. } => label.contains(needle),
+        Content::Toast { message, .. } => message.contains(needle),
+        Content::Tooltip { text, .. } => text.contains(needle),
         _ => false,
     }
     if found {

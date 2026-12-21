@@ -98,8 +98,8 @@
 //!   `submenu`/`menu_label`/`menu_separator`/`toast`/`tooltip`/`hover_card`/`floating_panel`。
 //!   浮层类（popover/dialog/alert_dialog/sheet/drawer/dropdown_menu/context_menu/
 //!   menu/hover_card/floating_panel）为带阴影背景的容器（Content::Box + children）；
-//!   菜单项（menu_item/submenu/menu_label）为 label 文本（Content::Text）；menu_separator
-//!   为 Rule；toast/tooltip 为文本提示。`menu_bar` 为水平容器。
+//!   菜单项/子菜单/菜单标签/分隔线/轻提示/提示气泡用 MenuItem/Submenu/MenuLabel/MenuSeparator/
+//!   Toast/Tooltip 变体（paint 真实绘制，见 §7.36）；`menu_bar` 为水平容器。
 //!
 //! 数据组 widget 构造函数（设计稿阶段 5 第五批）：
 //! - `lxui::widget`：数据组 8 标签构造函数：`list`/`keyed_list`/`table`/`table_column`/
@@ -190,7 +190,7 @@
 //!   DatePicker 日期框、DateRangePicker 区间条、Calendar 6×7 日期格、TextInput/Textarea 输入框与文本、
 //!   NumberInput 步进箭头、Select 分隔线+下拉箭头、Combobox 下拉箭头、TimeInput 时钟、Image/Drawing/Custom 占位、
 //!   文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–P 共 16 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//! - `examples/paint_demo/`：A–Q 共 17 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -292,6 +292,19 @@
 //!   `KIND_ALERT`（27）/`KIND_KBD`（28）/`KIND_EMPTY`（29）。
 //! - `examples/paint_demo/` 追加 P 段按钮/展示逐像素断言；`examples/text_widget_demo/` 与
 //!   `examples/input_widget_demo/` 追加种类编码输出。
+//!
+//! 浮层与菜单控件细化第六批（设计稿 §7.36）：
+//! - `lxui::widget`：`Content` 新增 `MenuItem { label }`/`Submenu { label }`/`MenuLabel { label }`/
+//!   `MenuSeparator`/`Toast { message }`/`Tooltip { text }`；六个构造函数改用新变体并统一 `w_fill()`
+//!   （menu_item/submenu h32、menu_label h28、menu_separator h1、toast h36、tooltip h24）；固有尺寸对应。
+//! - `lxui::paint`：`paint_menu_item` 左对齐 14px foreground 文本（submenu 右侧画折线箭头）；
+//!   `paint_menu_label` 左对齐 12px muted_foreground；`paint_menu_separator` 1px border 横线；
+//!   `paint_toast` 深色圆角底 + 白色折行文本；`paint_tooltip` 深色圆角底 + 白色 12px 文本；文字垂直居中。
+//! - `lxui::accessibility`：新增 `ROLE_MENUITEM`（18，MenuItem/Submenu）与 `ROLE_STATUS`（19，Toast），
+//!   MenuLabel/Tooltip 为 `ROLE_TEXT`，MenuSeparator 为 `ROLE_NONE`。
+//! - `lxui::frame::assertions`：`KIND_MENU_ITEM`（30）/`KIND_SUBMENU`（31）/`KIND_MENU_LABEL`（32）/
+//!   `KIND_MENU_SEPARATOR`（33）/`KIND_TOAST`（34）/`KIND_TOOLTIP`（35）；`texts`/`count_text` 收集新变体文本。
+//! - `examples/paint_demo/` 追加 Q 段逐像素断言；`examples/overlay_widget_demo/` 追加种类编码输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

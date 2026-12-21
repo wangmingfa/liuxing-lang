@@ -4,6 +4,7 @@
 // ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制、
 // TextInput/Textarea/NumberInput/Select/Combobox/TimeInput 真实绘制、
 // Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制、
+// MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -357,4 +358,26 @@ fn main() {
     println(`alert=${px(&btn_bmp, 15, 193)}`)
     println(`kbd=${px(&btn_bmp, 15, 235)}|${px(&btn_bmp, 10, 235)}`)
     println(`empty=${px(&btn_bmp, 15, 266)}|${em_n}`)
+
+    // Q. 浮层与菜单：菜单项/子菜单/菜单标签/分隔线/轻提示/提示气泡（MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制）
+    let qmi = Widget::menu_item("Open")
+    let qsm = Widget::submenu("More")
+    let qml = Widget::menu_label("File")
+    let qms = Widget::menu_separator()
+    let qto = Widget::toast("Saved")
+    let qtt = Widget::tooltip("Click here")
+    let ov_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), six(qmi, qsm, qml, qms, qto, qtt))
+    let ov_bmp = render_widget(&ov_root, 100.0f32, 210.0f32, white, &theme, 1.0f32)
+    assert(px(&ov_bmp, 15, 15) == "255,255,255,255")
+    assert(px(&ov_bmp, 50, 120) == "228,228,231,255")
+    assert(px(&ov_bmp, 15, 135) == "51,51,56,255")
+    assert(px(&ov_bmp, 15, 175) == "38,38,46,255")
+    assert(px(&ov_bmp, 78, 64) == "121,121,129,255")
+    assert(px(&ov_bmp, 24, 181) == "255,255,255,255")
+    println(`menu_item=${px(&ov_bmp, 15, 15)}|${px(&ov_bmp, 22, 24)}`)
+    println(`submenu=${px(&ov_bmp, 78, 64)}|${px(&ov_bmp, 22, 62)}`)
+    println(`menu_label=${px(&ov_bmp, 22, 98)}`)
+    println(`menu_separator=${px(&ov_bmp, 50, 120)}`)
+    println(`toast=${px(&ov_bmp, 15, 135)}|${px(&ov_bmp, 22, 146)}`)
+    println(`tooltip=${px(&ov_bmp, 15, 175)}|${px(&ov_bmp, 24, 181)}`)
 }

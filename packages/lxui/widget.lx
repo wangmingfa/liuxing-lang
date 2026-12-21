@@ -68,6 +68,18 @@ pub enum Content {
     Kbd { key: str },
     /// 空状态：`text` 为提示文字（paint 画弱化色居中文字）。
     Empty { text: str },
+    /// 菜单项：`label` 为文字（paint 画左对齐 14px 文本）。
+    MenuItem { label: str },
+    /// 子菜单项：`label` 为文字（paint 画左对齐文本 + 右侧箭头）。
+    Submenu { label: str },
+    /// 菜单分组标签：`label` 为文字（paint 画左对齐 12px 弱化色文本）。
+    MenuLabel { label: str },
+    /// 菜单分隔线（paint 画 1px border 横线）。
+    MenuSeparator,
+    /// 轻提示：`message` 为文本（paint 画深色圆角底 + 白色折行文本）。
+    Toast { message: str },
+    /// 提示气泡：`text` 为文本（paint 画深色圆角底 + 白色 12px 文本）。
+    Tooltip { text: str },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -106,6 +118,12 @@ impl Content {
             Content::Alert { text, level } => (0.0f32, 36.0f32),
             Content::Kbd { key } => (0.0f32, 20.0f32),
             Content::Empty { text } => (0.0f32, 20.0f32),
+            Content::MenuItem { label } => (0.0f32, 32.0f32),
+            Content::Submenu { label } => (0.0f32, 32.0f32),
+            Content::MenuLabel { label } => (0.0f32, 28.0f32),
+            Content::MenuSeparator => (0.0f32, 1.0f32),
+            Content::Toast { message } => (0.0f32, 36.0f32),
+            Content::Tooltip { text } => (0.0f32, 24.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -1004,40 +1022,40 @@ impl Widget {
         return Widget::new(style, Content::Box, children)
     }
 
-    /// 菜单项（`menu-item`），label 文本。
+    /// 菜单项（`menu-item`），label 文本；paint 画左对齐 14px 文本。
     fn menu_item(label: str): Widget {
-        let style = Style::default().h(32.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().h(32.0f32)
+        return Widget::new(style, Content::MenuItem { label: label }, Vec::new())
     }
 
-    /// 子菜单（`submenu`），label 文本。
+    /// 子菜单（`submenu`），label 文本；paint 画左对齐文本 + 右侧箭头。
     fn submenu(label: str): Widget {
-        let style = Style::default().h(32.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().h(32.0f32)
+        return Widget::new(style, Content::Submenu { label: label }, Vec::new())
     }
 
-    /// 菜单标签（`menu-label`），label 文本。
+    /// 菜单标签（`menu-label`），label 文本；paint 画左对齐 12px 弱化色文本。
     fn menu_label(label: str): Widget {
-        let style = Style::default().h(28.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 12.0f32, color: Color::rgba(0.45f32, 0.45f32, 0.48f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().h(28.0f32)
+        return Widget::new(style, Content::MenuLabel { label: label }, Vec::new())
     }
 
-    /// 菜单分隔线（`menu-separator`）。
+    /// 菜单分隔线（`menu-separator`）；paint 画 1px border 横线。
     fn menu_separator(): Widget {
-        let style = Style::default()
-        return Widget::new(style, Content::Rule { color: Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32), thickness: 1.0f32 }, Vec::new())
+        let style = Style::default().w_fill().h(1.0f32)
+        return Widget::new(style, Content::MenuSeparator, Vec::new())
     }
 
-    /// 轻提示（`toast`），message 文本。
+    /// 轻提示（`toast`），message 文本；paint 画深色圆角底 + 白色折行文本。
     fn toast(message: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.2f32, 0.2f32, 0.22f32, 1.0f32)).rounded(8.0f32).p(10.0f32)
-        return Widget::new(style, Content::Text { text: message, size: 14.0f32, color: Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(8.0f32).h(36.0f32)
+        return Widget::new(style, Content::Toast { message: message }, Vec::new())
     }
 
-    /// 提示气泡（`tooltip`），content 文本。
+    /// 提示气泡（`tooltip`），content 文本；paint 画深色圆角底 + 白色 12px 文本。
     fn tooltip(content: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.15f32, 0.15f32, 0.18f32, 1.0f32)).rounded(6.0f32).p(6.0f32)
-        return Widget::new(style, Content::Text { text: content, size: 12.0f32, color: Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(24.0f32)
+        return Widget::new(style, Content::Tooltip { text: content }, Vec::new())
     }
 
     /// 悬停卡片（`hover-card`），container 容器。
