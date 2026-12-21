@@ -71,10 +71,10 @@
 //! 文本与展示组 widget 构造函数（设计稿阶段 5 第二批）：
 //! - `lxui::widget`：文本与展示组 14 标签中的 12 个新增构造函数（`text`/`image`
 //!   已存在保留）：`heading`/`title`/`icon`/`avatar`/`badge`/`alert`/`kbd`/
-//!   `skeleton`/`spinner`/`progress`/`empty`；差异在 Content（Text/Image/Drawing/
-//!   Rule）与 Style（`w_fill()`/`rounded()`/`bg()`/`p()`）。`alert` 按 level
-//!   （"info"/"warning"/"error"）映射背景色；`progress` 按 value/max 比例生成
-//!   Rule 厚度。`rich-text` 依赖行排版（阶段 2 剩余），本轮不实现。
+//!   `skeleton`/`spinner`/`progress`/`empty`；差异在 Content（Text/Image/Progress/
+//!   Spinner/Skeleton）与 Style（`w_fill()`/`rounded()`/`bg()`/`p()`）。`alert` 按 level
+//!   （"info"/"warning"/"error"）映射背景色；`skeleton`/`spinner`/`progress` 已用专属
+//!   Content 变体并由 paint 真实绘制（见 §7.32）。`rich-text` 依赖行排版（阶段 2 剩余），本轮不实现。
 //!   `icon`/`avatar` 为图像占位（src 为字形名或路径），渲染由平台层接入。
 //!
 //! 输入与控件组 widget 构造函数（设计稿阶段 5 第三批）：
@@ -183,9 +183,10 @@
 //!   按 `LayoutTree` 绝对矩形前序遍历 Widget 值树：背景/圆角/渐变（线性/径向）/边框/焦点环/
 //!   阴影（含 box_shadow 偏移与 spread）/裁剪（`clip` 离屏层 + composite）/组透明度（`opacity`
 //!   离屏层合成）/高 DPI（`scale` 缩放矩形）/滚动偏移（沿用 layout 已平移的 rect）；
-//!   Content 绘制：Rule 分隔线与进度条、Check/Radio/Switch 主题色、Slider/RangeSlider
-//!   轨道/填充/滑块、Image/Drawing/Custom 占位、文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–L 共 12 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//!   Content 绘制：Rule 分隔线、Check/Radio/Switch 主题色、Slider/RangeSlider 轨道/填充/滑块、
+//!   Progress 轨道/填充、Spinner 8 点环、Skeleton 圆角占位/微光、Image/Drawing/Custom 占位、
+//!   文本绘制（内置 8×8 点阵字形，见下一节）。
+//! - `examples/paint_demo/`：A–M 共 13 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -234,6 +235,16 @@
 //! - `lxui::accessibility`：`ROLE_SLIDER`（12），Slider/RangeSlider 推断为该角色。
 //! - `lxui::frame::assertions`：`KIND_SLIDER`（9）/`KIND_RANGE_SLIDER`（10）。
 //! - `examples/paint_demo/` 追加 L 段滑块逐像素断言；`examples/input_widget_demo/` 追加种类编码输出。
+//!
+//! 输入控件细化第二批（设计稿 §7.32）：
+//! - `lxui::widget`：`Content` 新增 `Progress { value, max }`、`Spinner { size, frame }`、
+//!   `Skeleton { width, height, shimmer }`；`Widget::progress`/`spinner`/`skeleton` 改用新变体，
+//!   另加 `spinner_frame`/`skeleton_shimmer`。
+//! - `lxui::paint`：`paint_progress` 画 muted 轨道 + accent 填充；`paint_spinner` 画 8 点环
+//!   （`frame % 8` 高亮 accent，其余 muted）；`paint_skeleton` 画 muted 圆角块 + 可选 30% 宽白色微光带。
+//! - `lxui::accessibility`：`ROLE_PROGRESS`（13）；Progress/Spinner 推断为该角色，Skeleton 为装饰性 ROLE_NONE。
+//! - `lxui::frame::assertions`：`KIND_PROGRESS`（11）/`KIND_SPINNER`（12）/`KIND_SKELETON`（13）。
+//! - `examples/paint_demo/` 追加 L 段进度/指示器/骨架逐像素断言（滑块段改为 M）；`text_widget_demo` 输出种类编码与 progress 值。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

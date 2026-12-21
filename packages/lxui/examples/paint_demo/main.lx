@@ -1,6 +1,7 @@
 // lxui 绘制通道（paint pass）演示：把 Widget 值树按 LayoutTree 画进 Bitmap。
 // 覆盖：背景/圆角/边框/焦点环/阴影、线性与径向渐变、Check/Radio/Switch 主题色、
-// Rule/进度条、Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
+// Rule 分隔线、Progress/Spinner/Skeleton 真实绘制、Slider/RangeSlider 真实绘制、
+// Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
@@ -147,7 +148,8 @@ fn main() {
     let col = Widget::container(col_st, two(sep, prog))
     let e = render_widget(&col, 100.0f32, 50.0f32, white, &theme, 1.0f32)
     assert(px(&e, 10, 10) == "100,100,100,255")
-    assert(px(&e, 20, 21) == "38,115,230,255")
+    assert(px(&e, 20, 21) == "37,99,235,255")
+    assert(px(&e, 70, 21) == "244,244,245,255")
     println(`rule=${px(&e, 10, 10)}|${px(&e, 20, 21)}|${px(&e, 70, 21)}|${px(&e, 10, 12)}`)
 
     // F. clip 裁剪：overflow_hidden 容器截断超宽子节点
@@ -212,7 +214,23 @@ fn main() {
     assert(k_scaled.nodes.len() == k_tree.nodes.len())
     println(`direct=${px(&k_bmp, 20, 20)}|${px(&k_bmp, 5, 5)}|${k_tree.nodes.len()}`)
 
-    // L. 滑块与范围滑块：轨道/填充/滑块（Slider/RangeSlider 真实绘制）
+    // L. 进度条/加载指示器/骨架屏：Progress 轨道+填充、Spinner 8 点环、Skeleton 微光
+    let prog = Widget::progress(50.0f32, 100.0f32, 80.0f32)
+    let spin = Widget::spinner_frame(20.0f32, 2u32)
+    let skel = Widget::skeleton_shimmer(80.0f32, 12.0f32, 0.5f32)
+    let m_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), three(prog, spin, skel))
+    let m = render_widget(&m_root, 100.0f32, 70.0f32, white, &theme, 1.0f32)
+    assert(px(&m, 20, 14) == "37,99,235,255")
+    assert(px(&m, 70, 14) == "244,244,245,255")
+    assert(px(&m, 20, 42) == "37,99,235,255")
+    assert(px(&m, 20, 26) == "244,244,245,255")
+    assert(px(&m, 15, 56) == "244,244,245,255")
+    assert(px(&m, 50, 56) != "244,244,245,255")
+    println(`progress=${px(&m, 20, 14)}|${px(&m, 70, 14)}`)
+    println(`spinner=${px(&m, 20, 42)}|${px(&m, 20, 26)}`)
+    println(`skeleton=${px(&m, 15, 56)}|${px(&m, 50, 56)}`)
+
+    // M. 滑块与范围滑块：轨道/填充/滑块（Slider/RangeSlider 真实绘制）
     let sl = Widget::slider(50.0f32, 100.0f32, 80.0f32)
     let rsl = Widget::range_slider(25.0f32, 75.0f32, 80.0f32)
     let sl_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), two(sl, rsl))

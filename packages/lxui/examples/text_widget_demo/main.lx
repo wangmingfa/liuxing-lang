@@ -3,6 +3,7 @@
 // 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
 
 use lxui::color::Color
+use lxui::frame::assertions::content_kind
 use lxui::style::Sizing
 use lxui::widget::Content
 use lxui::widget::Widget
@@ -30,10 +31,10 @@ fn src_of(c: &Content): str {
     }
 }
 
-fn thick_of(c: &Content): f32 {
+fn progress_of(c: &Content): str {
     match c {
-        Content::Rule { thickness, .. } => thickness,
-        _ => -1.0f32,
+        Content::Progress { value, max } => `${value}/${max}`,
+        _ => "(non-progress)",
     }
 }
 
@@ -53,11 +54,11 @@ fn main() {
     let k = Widget::kbd("Ctrl+C")
     println(`kbd_text=${text_of(&k.content)}`)
     let sk = Widget::skeleton(120.0f32, 16.0f32)
-    println(`skeleton_w=${sizing_name(sk.style.width)} ${sizing_name(sk.style.height)}`)
+    println(`skeleton_w=${sizing_name(sk.style.width)} ${sizing_name(sk.style.height)} kind=${content_kind(&sk.content)}`)
     let sp = Widget::spinner(24.0f32)
-    println(`spinner_size=${sizing_name(sp.style.width)}`)
+    println(`spinner_size=${sizing_name(sp.style.width)} kind=${content_kind(&sp.content)}`)
     let p = Widget::progress(70.0f32, 100.0f32, 200.0f32)
-    println(`progress_thick=${thick_of(&p.content)}`)
+    println(`progress=${progress_of(&p.content)} kind=${content_kind(&p.content)}`)
     let e = Widget::empty("No items")
     println(`empty_text=${text_of(&e.content)}`)
 }

@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 输入控件细化第二批：`Progress`/`Spinner`/`Skeleton` Content 变体 + paint 真实绘制（进度条/点环/骨架微光）+ 无障碍角色 + frame kind + demo/回归 + 文档 | wangmingfa | `feat/lxui-progress` | 2026-12-21 | `packages/lxui/widget.lx`、`paint.lx`、`accessibility.lx`、`frame/assertions.lx`、`examples/paint_demo/main.lx`、`examples/text_widget_demo/main.lx`、`crates/lx/tests/lxui.rs`、设计稿、`PROGRESS.md` |
 
 
 

@@ -30,6 +30,12 @@ pub enum Content {
     Slider { value: f32, max: f32 },
     /// 范围滑块：`min`/`max` 为选中区间端点（轨道域固定 0..100，越界钳制）。
     RangeSlider { min: f32, max: f32 },
+    /// 进度条：`value`/`max` 决定填充比例（`max <= 0` 按 0 处理）。
+    Progress { value: f32, max: f32 },
+    /// 加载指示器：`size` 为外接方边长，`frame` 为动画帧（8 点环高亮 `frame % 8`）。
+    Spinner { size: f32, frame: u32 },
+    /// 骨架屏：`width`/`height` 为占位尺寸，`shimmer` 为高光位置（0..1，`<= 0` 不画高光）。
+    Skeleton { width: f32, height: f32, shimmer: f32 },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -49,6 +55,9 @@ impl Content {
             Content::Drawing { width, height, revision } => (width, height),
             Content::Slider { value, max } => (0.0f32, 6.0f32),
             Content::RangeSlider { min, max } => (0.0f32, 6.0f32),
+            Content::Progress { value, max } => (0.0f32, 8.0f32),
+            Content::Spinner { size, frame } => (size, size),
+            Content::Skeleton { width, height, shimmer } => (width, height),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -661,24 +670,34 @@ impl Widget {
         return Widget::new(style, Content::Text { text: key, size: 12.0f32, color: Color::rgba(0.2f32, 0.2f32, 0.22f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
     }
 
-    /// 骨架屏占位（`skeleton`），尺寸由上层测量。
+    /// 骨架屏占位（`skeleton`），尺寸由上层测量；paint 画 muted 圆角占位块。
     fn skeleton(w: f32, h: f32): Widget {
-        let style = Style::default().w(w).h(h).bg(Color::rgba(0.94f32, 0.94f32, 0.95f32, 1.0f32)).rounded(4.0f32)
-        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+        let style = Style::default().w(w).h(h).rounded(4.0f32)
+        return Widget::new(style, Content::Skeleton { width: w, height: h, shimmer: 0.0f32 }, Vec::new())
     }
 
-    /// 加载指示器（`spinner`），尺寸由上层测量；动画帧由平台层驱动。
+    /// 带微光的骨架屏（`skeleton` + shimmer），`shimmer` 为高光位置（0..1）。
+    fn skeleton_shimmer(w: f32, h: f32, shimmer: f32): Widget {
+        let style = Style::default().w(w).h(h).rounded(4.0f32)
+        return Widget::new(style, Content::Skeleton { width: w, height: h, shimmer: shimmer }, Vec::new())
+    }
+
+    /// 加载指示器（`spinner`），8 点环第 0 帧；尺寸由上层测量。
     fn spinner(size: f32): Widget {
         let style = Style::default().w(size).h(size)
-        return Widget::new(style, Content::Drawing { width: size, height: size, revision: 0 }, Vec::new())
+        return Widget::new(style, Content::Spinner { size: size, frame: 0u32 }, Vec::new())
     }
 
-    /// 进度条（`progress`），`value`/`max` 决定填充比例。
+    /// 加载指示器指定帧（`spinner`），高亮点为 `frame % 8`。
+    fn spinner_frame(size: f32, frame: u32): Widget {
+        let style = Style::default().w(size).h(size)
+        return Widget::new(style, Content::Spinner { size: size, frame: frame }, Vec::new())
+    }
+
+    /// 进度条（`progress`），`value`/`max` 决定填充比例；paint 画 muted 轨道 + accent 填充。
     fn progress(value: f32, max: f32, w: f32): Widget {
-        let ratio = if max > 0.0f32 { value / max } else { 0.0f32 }
-        let filled = w * ratio
-        let style = Style::default().w(w).h(8.0f32).bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(4.0f32)
-        return Widget::new(style, Content::Rule { color: Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32), thickness: filled }, Vec::new())
+        let style = Style::default().w(w).h(8.0f32).rounded(4.0f32)
+        return Widget::new(style, Content::Progress { value: value, max: max }, Vec::new())
     }
 
     /// 空状态（`empty`），弱化色文本。

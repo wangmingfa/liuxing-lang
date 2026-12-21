@@ -5,7 +5,7 @@ use @layout::LayoutTree
 use @widget::Content
 use @widget::Widget
 
-/// 内容种类编码（`Content` 十一个变体）。
+/// 内容种类编码（`Content` 十四个变体）。
 pub const KIND_BOX: u32 = 0
 pub const KIND_TEXT: u32 = 1
 pub const KIND_RULE: u32 = 2
@@ -17,6 +17,9 @@ pub const KIND_IMAGE: u32 = 7
 pub const KIND_CUSTOM: u32 = 8
 pub const KIND_SLIDER: u32 = 9
 pub const KIND_RANGE_SLIDER: u32 = 10
+pub const KIND_PROGRESS: u32 = 11
+pub const KIND_SPINNER: u32 = 12
+pub const KIND_SKELETON: u32 = 13
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -30,6 +33,9 @@ pub fn content_kind(c: &Content): u32 {
         Content::Drawing { .. } => KIND_DRAWING,
         Content::Slider { .. } => KIND_SLIDER,
         Content::RangeSlider { .. } => KIND_RANGE_SLIDER,
+        Content::Progress { .. } => KIND_PROGRESS,
+        Content::Spinner { .. } => KIND_SPINNER,
+        Content::Skeleton { .. } => KIND_SKELETON,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }

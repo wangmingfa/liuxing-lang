@@ -56,6 +56,9 @@ pub const ROLE_HEADING: u32 = 11
 /// 滑块（单值/范围）。
 pub const ROLE_SLIDER: u32 = 12
 
+/// 进度指示（进度条/加载指示器）。
+pub const ROLE_PROGRESS: u32 = 13
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -123,6 +126,9 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Drawing { .. } => ROLE_GRAPHIC,
             Content::Slider { .. } => ROLE_SLIDER,
             Content::RangeSlider { .. } => ROLE_SLIDER,
+            Content::Progress { .. } => ROLE_PROGRESS,
+            Content::Spinner { .. } => ROLE_PROGRESS,
+            Content::Skeleton { .. } => ROLE_NONE,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },
