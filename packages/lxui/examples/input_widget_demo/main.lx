@@ -3,6 +3,7 @@
 // 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
 
 use lxui::color::Color
+use lxui::frame::assertions::content_kind
 use lxui::style::Sizing
 use lxui::widget::Content
 use lxui::widget::Widget
@@ -42,8 +43,10 @@ fn main() {
     println(`radio_group_children=${rg.children.len()}`)
     let sl = Widget::slider(50.0f32, 100.0f32, 200.0f32)
     println(`slider_w=${sizing_name(sl.style.width)}`)
+    println(`slider_kind=${content_kind(&sl.content)}`)
     let rsl = Widget::range_slider(10.0f32, 90.0f32, 200.0f32)
     println(`range_slider_w=${sizing_name(rsl.style.width)}`)
+    println(`range_slider_kind=${content_kind(&rsl.content)}`)
     let cp = Widget::color_picker(120.0f32, 32.0f32)
     println(`color_picker_w=${sizing_name(cp.style.width)}`)
     let ni = Widget::number_input("0")

@@ -53,6 +53,9 @@ pub const ROLE_CUSTOM: u32 = 10
 /// 页头。
 pub const ROLE_HEADING: u32 = 11
 
+/// 滑块（单值/范围）。
+pub const ROLE_SLIDER: u32 = 12
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -118,6 +121,8 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Radio { .. } => ROLE_RADIO,
             Content::Switch { .. } => ROLE_SWITCH,
             Content::Drawing { .. } => ROLE_GRAPHIC,
+            Content::Slider { .. } => ROLE_SLIDER,
+            Content::RangeSlider { .. } => ROLE_SLIDER,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },

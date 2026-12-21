@@ -211,4 +211,16 @@ fn main() {
     let k_scaled = layout_widget_scaled(&k_root, 40.0f32, 40.0f32, 1.0f32)
     assert(k_scaled.nodes.len() == k_tree.nodes.len())
     println(`direct=${px(&k_bmp, 20, 20)}|${px(&k_bmp, 5, 5)}|${k_tree.nodes.len()}`)
+
+    // L. 滑块与范围滑块：轨道/填充/滑块（Slider/RangeSlider 真实绘制）
+    let sl = Widget::slider(50.0f32, 100.0f32, 80.0f32)
+    let rsl = Widget::range_slider(25.0f32, 75.0f32, 80.0f32)
+    let sl_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), two(sl, rsl))
+    let sl_bmp = render_widget(&sl_root, 100.0f32, 50.0f32, white, &theme, 1.0f32)
+    assert(px(&sl_bmp, 20, 13) == "37,99,235,255")
+    assert(px(&sl_bmp, 80, 13) == "244,244,245,255")
+    assert(px(&sl_bmp, 50, 13) == "255,255,255,255")
+    assert(px(&sl_bmp, 50, 25) == "37,99,235,255")
+    assert(px(&sl_bmp, 15, 25) == "244,244,245,255")
+    println(`slider=${px(&sl_bmp, 20, 13)}|${px(&sl_bmp, 80, 13)}|${px(&sl_bmp, 50, 13)}|${px(&sl_bmp, 50, 25)}|${px(&sl_bmp, 15, 25)}|${px(&sl_bmp, 30, 25)}`)
 }

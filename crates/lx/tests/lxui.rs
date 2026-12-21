@@ -315,7 +315,9 @@ fn input_widget_demo_control_group_constructors_print_expected_contents() {
             "checkbox_ok",
             "radio_group_children=1",
             "slider_w=Fixed",
+            "slider_kind=9",
             "range_slider_w=Fixed",
+            "range_slider_kind=10",
             "color_picker_w=Fixed",
             "number_input=0",
             "text_input=name",
@@ -1162,6 +1164,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "scroll=200,40,60,255|0,120,255,255|255,255,255,255",
             "content=162|109,109,118,255|244,244,245,255|244,244,245,255",
             "direct=0,120,255,255|255,255,255,255|2",
+            "slider=37,99,235,255|244,244,245,255|255,255,255,255|37,99,235,255|244,244,245,255|255,255,255,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
