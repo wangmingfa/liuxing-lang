@@ -10,7 +10,7 @@
 // Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制、
 // Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移、
-// 虚线/点线边框真实绘制。
+// 虚线/点线边框真实绘制、通用布局容器（Card/Grid/Scroll）真实绘制。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
@@ -608,4 +608,32 @@ fn main() {
     assert_eq(px(&vr_bmp, 10, 10), "255,255,255,255")
     assert_eq(px(&vr_bmp, 48, 14), "24,24,24,255")
     println(`border_styles=${px(&vd_bmp, 11, 10)}|${px(&vd_bmp, 15, 10)}|${px(&vt_bmp, 11, 10)}|${px(&vt_bmp, 12, 10)}|${px(&vr_bmp, 48, 14)}`)
+
+    // W. 通用布局容器（Card/Grid/Scroll）
+    let muted_bg = Color::from_u8(244, 244, 245, 255)
+    let w_card = Widget::card(0.0f32, 8.0f32, one(Widget::spacer(40.0f32, 24.0f32)))
+    let wc_root = Widget::container(Style::default().p(10.0f32).bg(muted_bg), one(w_card))
+    let wc_bmp = render_widget(&wc_root, 100.0f32, 80.0f32, muted_bg, &theme, 1.0f32)
+    assert_eq(px(&wc_bmp, 30, 10), "228,228,231,255")
+    assert_eq(px(&wc_bmp, 20, 20), "255,255,255,255")
+    assert_eq(px(&wc_bmp, 10, 30), "228,228,231,255")
+    let w_grid = Widget::grid(0.0f32, 0.0f32, 3, three(Widget::spacer(30.0f32, 20.0f32), Widget::spacer(30.0f32, 20.0f32), Widget::spacer(30.0f32, 20.0f32)))
+    let wg_root = Widget::container(Style::default().bg(white), one(w_grid))
+    let wg_bmp = render_widget(&wg_root, 90.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&wg_bmp, 30, 15), "228,228,231,255")
+    assert_eq(px(&wg_bmp, 40, 15), "255,255,255,255")
+    assert_eq(px(&wg_bmp, 60, 15), "228,228,231,255")
+    let w_sc = Widget::scroll(one(Widget::spacer(40.0f32, 40.0f32)))
+    let ws_root = Widget::container(Style::default().p(10.0f32).bg(white), one(w_sc))
+    let ws_bmp = render_widget(&ws_root, 120.0f32, 100.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&ws_bmp, 46, 20), "196,196,204,255")
+    assert_eq(px(&ws_bmp, 46, 40), "228,228,231,255")
+    assert_eq(px(&ws_bmp, 20, 46), "196,196,204,255")
+    assert_eq(px(&ws_bmp, 40, 46), "228,228,231,255")
+    let w_sc2 = Widget::scroll(one(Widget::spacer(40.0f32, 40.0f32))).scroll_to(0, 40)
+    let ws2_root = Widget::container(Style::default().p(10.0f32).bg(white), one(w_sc2))
+    let ws2_bmp = render_widget(&ws2_root, 120.0f32, 100.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&ws2_bmp, 46, 30), "196,196,204,255")
+    assert_eq(px(&ws2_bmp, 46, 20), "228,228,231,255")
+    println(`layout_widgets=${px(&wc_bmp, 30, 10)}|${px(&wc_bmp, 20, 20)}|${px(&wg_bmp, 30, 15)}|${px(&ws_bmp, 46, 20)}|${px(&ws2_bmp, 46, 30)}`)
 }

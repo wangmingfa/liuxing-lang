@@ -144,6 +144,22 @@ pub enum Content {
     Accordion,
     /// 表单容器：paint 画 1px border 圆角外框。
     Form,
+    /// 水平布局容器（Row）：无额外装饰。
+    Row,
+    /// 垂直布局容器（Column）：无额外装饰。
+    Column,
+    /// 自动换行流式容器（Flow）：无额外装饰。
+    Flow,
+    /// 网格容器：`cols` 为列数；paint 在内容区列间画 1px border 竖线。
+    Grid { cols: u32 },
+    /// 层叠容器（Stack）：子节点重叠，无额外装饰。
+    Stack,
+    /// 卡片容器：paint 画圆角 surface 底 + 1px border 外框。
+    Card,
+    /// 可滚动容器：`both` 为真（或 `both_axes` 为真）时另画底部横滚动条；paint 画右侧竖滚动条。
+    Scroll { both: bool },
+    /// 浮层容器（Overlay）：绝对定位覆盖父节点，无额外装饰。
+    Overlay,
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -220,6 +236,14 @@ impl Content {
             Content::Collapsible => (0.0f32, 0.0f32),
             Content::Accordion => (0.0f32, 0.0f32),
             Content::Form => (0.0f32, 0.0f32),
+            Content::Row => (0.0f32, 0.0f32),
+            Content::Column => (0.0f32, 0.0f32),
+            Content::Flow => (0.0f32, 0.0f32),
+            Content::Grid { cols } => (0.0f32, 0.0f32),
+            Content::Stack => (0.0f32, 0.0f32),
+            Content::Card => (0.0f32, 0.0f32),
+            Content::Scroll { both } => (0.0f32, 0.0f32),
+            Content::Overlay => (0.0f32, 0.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -690,55 +714,55 @@ impl Widget {
     /// 水平排列容器（`row`）。
     fn row(gap: f32, p: f32, children: Vec<Widget>): Widget {
         let style = Style::row().gap(gap).p(p)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Row, children)
     }
 
     /// 垂直排列容器（`column`）。
     fn column(gap: f32, p: f32, children: Vec<Widget>): Widget {
         let style = Style::column().gap(gap).p(p)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Column, children)
     }
 
     /// 自动换行流式容器（`flow`）。
     fn flow(gap: f32, p: f32, children: Vec<Widget>): Widget {
         let style = Style::row().flex_wrap().gap(gap).p(p)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Flow, children)
     }
 
-    /// 网格容器（`grid`），`cols` 为列数。
+    /// 网格容器（`grid`），`cols` 为列数；paint 在内容区列间画竖线。
     fn grid(gap: f32, p: f32, cols: u32, children: Vec<Widget>): Widget {
         let style = Style::grid_cols(cols).gap(gap).p(p)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Grid { cols: cols }, children)
     }
 
     /// 网格列数容器（`grid-cols`）。
     fn grid_cols(cols: u32, children: Vec<Widget>): Widget {
         let style = Style::grid_cols(cols)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Grid { cols: cols }, children)
     }
 
     /// 层叠容器（`stack`），子节点重叠。
     fn stack(children: Vec<Widget>): Widget {
         let style = Style::stack()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Stack, children)
     }
 
-    /// 卡片容器（`card`），带圆角与阴影。
+    /// 卡片容器（`card`），带圆角、阴影、surface 底与 1px border 外框。
     fn card(gap: f32, p: f32, children: Vec<Widget>): Widget {
         let style = Style::column().gap(gap).p(p).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.12f32))
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Card, children)
     }
 
-    /// 可滚动容器（`scroll`），两轴都可滚动。
+    /// 可滚动容器（`scroll`），两轴都可滚动；paint 画竖/横滚动条。
     fn scroll(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Box, children).scroll_both(true)
+        return Widget::new(style, Content::Scroll { both: true }, children).scroll_both(true)
     }
 
     /// 浮层容器（`overlay`），绝对定位覆盖父节点。
     fn overlay(children: Vec<Widget>): Widget {
         let style = Style::column().absolute()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Overlay, children)
     }
 
     /// 可调整大小容器（`resizable`），垂直容器；paint 在右下角画调整柄。

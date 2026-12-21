@@ -234,6 +234,14 @@ fn widget_demo_layout_group_constructors_print_expected_styles() {
             "breadcrumb_dir=Row breadcrumb_gap=8 breadcrumb_wrap=false breadcrumb_cols=0 breadcrumb_both=false",
             "sep_ok",
             "spacer_w=Fixed spacer_h=Fixed",
+            "row_kind=68",
+            "column_kind=69",
+            "flow_kind=70",
+            "grid_kind=71",
+            "stack_kind=72",
+            "card_kind=73",
+            "scroll_kind=74",
+            "overlay_kind=75",
             "resizable_kind=57",
             "available_width_kind=58",
             "segmented_kind=59",
@@ -1286,6 +1294,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "accordion=228,228,231,255|242,242,243,255|255,255,255,255",
             "form=228,228,231,255|255,255,255,255",
             "border_styles=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|24,24,24,255",
+            "layout_widgets=228,228,231,255|255,255,255,255|228,228,231,255|196,196,204,255|196,196,204,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -1356,7 +1365,7 @@ fn frame_demo_element_assertions_and_snapshot() {
         stdout.lines().collect::<Vec<_>>(),
         vec![
             "tree=nodes=10|texts=3|hello=1|world=1|missing=0|has=true",
-            "kinds=box=4|text=3|rule=1|check=1|image=1",
+            "kinds=box=2|text=3|rule=1|check=1|image=1",
             "flags=focusable=1|closable=1|clickable=1|depth=3",
             "keys=1:1|2:1|3:1|10:1|99:0|has3=true",
             "layout=nodes=10|root=0,0,160,120|node1=8,8,80,16|oob=none",

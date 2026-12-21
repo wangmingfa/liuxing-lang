@@ -380,6 +380,15 @@
 //!   `cum_lengths`/`point_at`/`strip_offset`/`dash_strip` 辅助。
 //! - `examples/paint_demo/` 追加 V 段虚线/点线边框逐像素断言。
 //!
+//! 通用布局容器细化第十三批（设计稿 §7.43）：
+//! - `lxui::widget::Content`：新增 `Row`/`Column`/`Flow`/`Grid { cols }`/`Stack`/`Card`/`Scroll { both }`/
+//!   `Overlay`，八个布局组构造函数改用新变体。
+//! - `lxui::paint`：Card 画圆角 surface 底 + 1px border；Grid 画列间 1px 竖线；Scroll 在子节点后
+//!   画竖/横滚动条（thumb 位置按 scroll_x/scroll_y 比例）。
+//! - `lxui::accessibility`：八个变体统一 `ROLE_GROUP`；`lxui::frame::assertions`：新增
+//!   `KIND_ROW=68`..`KIND_OVERLAY=75`。
+//! - `examples/paint_demo/` 追加 W 段逐像素断言；`examples/widget_demo/` 追加八个 `*_kind` 输出。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
