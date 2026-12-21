@@ -6455,6 +6455,81 @@ static int32_t lx_net_set_keepalive(int64_t fd, int32_t on, lx_str *msg) {
     }
     return 0;
 }
+
+static int32_t lx_net_udp_option(int64_t fd, int32_t opt, int64_t ival, lx_str s1, lx_str s2, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_option: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("udp_option: 无效句柄"); return 1; }
+    if (opt == 1) {
+        int v = ival ? 1 : 0;
+        if (setsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_BROADCAST, (const char *)&v, (int)sizeof v) != 0) {
+            *msg = lx_net_err_win("set_broadcast", WSAGetLastError()); return 2;
+        }
+        return 0;
+    }
+    if (opt == 2 || opt == 3) {
+        char g[64];
+        if (s1.len <= 0 || s1.len >= (int64_t)sizeof g) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv4 字面量"); return 1; }
+        memcpy(g, s1.data, (size_t)s1.len); g[s1.len] = '\0';
+        struct in_addr ga;
+        if (InetPtonA(AF_INET, g, &ga) != 1) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv4 字面量"); return 1; }
+        struct in_addr ia;
+        memset(&ia, 0, sizeof ia);
+        if (s2.len > 0) {
+            char ib[64];
+            if (s2.len >= (int64_t)sizeof ib) { *msg = lx_net_lit("udp_multicast: 接口地址必须是 IPv4 字面量"); return 1; }
+            memcpy(ib, s2.data, (size_t)s2.len); ib[s2.len] = '\0';
+            if (InetPtonA(AF_INET, ib, &ia) != 1) { *msg = lx_net_lit("udp_multicast: 接口地址必须是 IPv4 字面量"); return 1; }
+        }
+        IP_MREQ m;
+        memset(&m, 0, sizeof m);
+        m.imr_multiaddr = ga;
+        m.imr_interface = ia;
+        int name = (opt == 2) ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP;
+        const char *what = (opt == 2) ? "join_multicast_v4" : "leave_multicast_v4";
+        if (setsockopt((SOCKET)(uintptr_t)fd, IPPROTO_IP, name, (const char *)&m, (int)sizeof m) != 0) {
+            *msg = lx_net_err_win(what, WSAGetLastError()); return 2;
+        }
+        return 0;
+    }
+    if (opt == 4 || opt == 5) {
+        unsigned char v = (unsigned char)(ival & 0xff);
+        int name = (opt == 4) ? IP_MULTICAST_LOOP : IP_MULTICAST_TTL;
+        const char *what = (opt == 4) ? "set_multicast_loop_v4" : "set_multicast_ttl_v4";
+        if (setsockopt((SOCKET)(uintptr_t)fd, IPPROTO_IP, name, (const char *)&v, (int)sizeof v) != 0) {
+            *msg = lx_net_err_win(what, WSAGetLastError()); return 2;
+        }
+        return 0;
+    }
+    if (opt == 6 || opt == 7) {
+        char g[128];
+        if (s1.len <= 0 || s1.len >= (int64_t)sizeof g) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv6 字面量"); return 1; }
+        memcpy(g, s1.data, (size_t)s1.len); g[s1.len] = '\0';
+        struct in6_addr ga;
+        if (InetPtonA(AF_INET6, g, &ga) != 1) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv6 字面量"); return 1; }
+        if (ival < 0 || ival > 4294967295LL) { *msg = lx_net_lit("udp_multicast: 组播接口索引超出范围"); return 1; }
+        IPV6_MREQ m;
+        memset(&m, 0, sizeof m);
+        m.ipv6mr_multiaddr = ga;
+        m.ipv6mr_interface = (ULONG)ival;
+        int name = (opt == 6) ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP;
+        const char *what = (opt == 6) ? "join_multicast_v6" : "leave_multicast_v6";
+        if (setsockopt((SOCKET)(uintptr_t)fd, IPPROTO_IPV6, name, (const char *)&m, (int)sizeof m) != 0) {
+            *msg = lx_net_err_win(what, WSAGetLastError()); return 2;
+        }
+        return 0;
+    }
+    if (opt == 8 || opt == 9) {
+        int v = (int)ival;
+        int name = (opt == 8) ? IPV6_MULTICAST_LOOP : IPV6_MULTICAST_HOPS;
+        const char *what = (opt == 8) ? "set_multicast_loop_v6" : "set_multicast_ttl_v6";
+        if (setsockopt((SOCKET)(uintptr_t)fd, IPPROTO_IPV6, name, (const char *)&v, (int)sizeof v) != 0) {
+            *msg = lx_net_err_win(what, WSAGetLastError()); return 2;
+        }
+        return 0;
+    }
+    *msg = lx_net_lit("udp_option: 未知选项");
+    return 1;
+}
 static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
     if (lx_net_wsa() != 0) { *msg = lx_net_lit("peer_port: 网络初始化失败"); return 2; }
     if (fd < 0) { *msg = lx_net_lit("peer_port: 无效句柄"); return 1; }
@@ -6994,6 +7069,80 @@ static int32_t lx_net_set_keepalive(int64_t fd, int32_t on, lx_str *msg) {
         return 2;
     }
     return 0;
+}
+
+static int32_t lx_net_udp_option(int64_t fd, int32_t opt, int64_t ival, lx_str s1, lx_str s2, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("udp_option: 无效句柄"); return 1; }
+    if (opt == 1) {
+        int v = ival ? 1 : 0;
+        if (setsockopt((int)fd, SOL_SOCKET, SO_BROADCAST, &v, (socklen_t)sizeof v) != 0) {
+            *msg = lx_net_err("set_broadcast", errno); return 2;
+        }
+        return 0;
+    }
+    if (opt == 2 || opt == 3) {
+        char g[64];
+        if (s1.len <= 0 || s1.len >= (int64_t)sizeof g) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv4 字面量"); return 1; }
+        memcpy(g, s1.data, (size_t)s1.len); g[s1.len] = '\0';
+        struct in_addr ga;
+        if (inet_pton(AF_INET, g, &ga) != 1) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv4 字面量"); return 1; }
+        struct in_addr ia;
+        memset(&ia, 0, sizeof ia);
+        if (s2.len > 0) {
+            char ib[64];
+            if (s2.len >= (int64_t)sizeof ib) { *msg = lx_net_lit("udp_multicast: 接口地址必须是 IPv4 字面量"); return 1; }
+            memcpy(ib, s2.data, (size_t)s2.len); ib[s2.len] = '\0';
+            if (inet_pton(AF_INET, ib, &ia) != 1) { *msg = lx_net_lit("udp_multicast: 接口地址必须是 IPv4 字面量"); return 1; }
+        }
+        struct ip_mreq m;
+        memset(&m, 0, sizeof m);
+        m.imr_multiaddr = ga;
+        m.imr_interface = ia;
+        int name = (opt == 2) ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP;
+        const char *what = (opt == 2) ? "join_multicast_v4" : "leave_multicast_v4";
+        if (setsockopt((int)fd, IPPROTO_IP, name, &m, (socklen_t)sizeof m) != 0) {
+            *msg = lx_net_err(what, errno); return 2;
+        }
+        return 0;
+    }
+    if (opt == 4 || opt == 5) {
+        unsigned char v = (unsigned char)(ival & 0xff);
+        int name = (opt == 4) ? IP_MULTICAST_LOOP : IP_MULTICAST_TTL;
+        const char *what = (opt == 4) ? "set_multicast_loop_v4" : "set_multicast_ttl_v4";
+        if (setsockopt((int)fd, IPPROTO_IP, name, &v, (socklen_t)sizeof v) != 0) {
+            *msg = lx_net_err(what, errno); return 2;
+        }
+        return 0;
+    }
+    if (opt == 6 || opt == 7) {
+        char g[128];
+        if (s1.len <= 0 || s1.len >= (int64_t)sizeof g) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv6 字面量"); return 1; }
+        memcpy(g, s1.data, (size_t)s1.len); g[s1.len] = '\0';
+        struct in6_addr ga;
+        if (inet_pton(AF_INET6, g, &ga) != 1) { *msg = lx_net_lit("udp_multicast: 组播地址必须是 IPv6 字面量"); return 1; }
+        if (ival < 0 || ival > 4294967295LL) { *msg = lx_net_lit("udp_multicast: 组播接口索引超出范围"); return 1; }
+        struct ipv6_mreq m;
+        memset(&m, 0, sizeof m);
+        m.ipv6mr_multiaddr = ga;
+        m.ipv6mr_interface = (unsigned int)ival;
+        int name = (opt == 6) ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP;
+        const char *what = (opt == 6) ? "join_multicast_v6" : "leave_multicast_v6";
+        if (setsockopt((int)fd, IPPROTO_IPV6, name, &m, (socklen_t)sizeof m) != 0) {
+            *msg = lx_net_err(what, errno); return 2;
+        }
+        return 0;
+    }
+    if (opt == 8 || opt == 9) {
+        int v = (int)ival;
+        int name = (opt == 8) ? IPV6_MULTICAST_LOOP : IPV6_MULTICAST_HOPS;
+        const char *what = (opt == 8) ? "set_multicast_loop_v6" : "set_multicast_ttl_v6";
+        if (setsockopt((int)fd, IPPROTO_IPV6, name, &v, (socklen_t)sizeof v) != 0) {
+            *msg = lx_net_err(what, errno); return 2;
+        }
+        return 0;
+    }
+    *msg = lx_net_lit("udp_option: 未知选项");
+    return 1;
 }
 static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
     if (fd < 0) { *msg = lx_net_lit("peer_port: 无效句柄"); return 1; }
@@ -26233,7 +26382,7 @@ static void __N___clear(__N__ *m) {
                         "net_udp_bind_fd" | "net_udp_connect_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(CTy::Named),
-                        "net_udp_send_fd" | "net_udp_send_to_fd" => self
+                        "net_udp_option_fd" | "net_udp_send_fd" | "net_udp_send_to_fd" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
                             .map(CTy::Named),
                         "net_udp_recv_fd" => self
@@ -31473,6 +31622,7 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(rname)),
                 )
             }
+            "net_udp_option_fd" => return self.gen_net_udp_option_builtin(args, span),
             "net_udp_bind_fd" | "net_udp_connect_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
@@ -32386,6 +32536,46 @@ static void __N___clear(__N__ *m) {
             }
             _ => return self.call_user_fn(name.clone(), callee, args, span),
         }
+    }
+    fn gen_net_udp_option_builtin(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+            self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+            return ("0".to_string(), Some(CTy::Unit));
+        };
+        let (f, ft) = match args.first() {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let f = self.coerce(&ft, &CTy::I64, f);
+        let (opt, ot) = match args.get(1) {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let opt = self.coerce(&ot, &CTy::I64, opt);
+        let (iv, ivt) = match args.get(2) {
+            Some(a) => self.expr_expect(a, Some(CTy::I64)),
+            None => ("0".to_string(), Some(CTy::I64)),
+        };
+        let iv = self.coerce(&ivt, &CTy::I64, iv);
+        let (s1, s1t) = match args.get(3) {
+            Some(a) => self.expr_expect(a, Some(CTy::Str)),
+            None => ("((lx_str){ NULL, 0 })".to_string(), Some(CTy::Str)),
+        };
+        let s1 = self.coerce(&s1t, &CTy::Str, s1);
+        let (s2, s2t) = match args.get(4) {
+            Some(a) => self.expr_expect(a, Some(CTy::Str)),
+            None => ("((lx_str){ NULL, 0 })".to_string(), Some(CTy::Str)),
+        };
+        let s2 = self.coerce(&s2t, &CTy::Str, s2);
+        (
+            format!(
+                "__extension__ ({{ int64_t _nf = {f}; int32_t _no = (int32_t){opt}; int64_t _ni = {iv}; \
+                 lx_str _ns1 = {s1}; lx_str _ns2 = {s2}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                 int32_t _nc = lx_net_udp_option(_nf, _no, _ni, _ns1, _ns2, &_nm); {rname} _nr; \
+                 if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+            ),
+            Some(CTy::Named(rname)),
+        )
     }
     fn gen_tls_ctx_add_alpn_builtin(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
         let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {

@@ -626,6 +626,102 @@ impl UdpSocket {
         net_set_timeout_fd(self.fd, ms)
     }
 
+    // 开关 UDP 广播（SO_BROADCAST）：true 允许发送广播地址数据报
+    fn set_broadcast(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 1, v, "", "")
+    }
+
+    // 加入 IPv4 组播组（IP_ADD_MEMBERSHIP）；interface 传空串表示 INADDR_ANY
+    fn join_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        net_udp_option_fd(self.fd, 2, 0, group, interface)
+    }
+
+    // 退出 IPv4 组播组（IP_DROP_MEMBERSHIP）
+    fn leave_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        net_udp_option_fd(self.fd, 3, 0, group, interface)
+    }
+
+    // 开关 IPv4 组播回环（IP_MULTICAST_LOOP）
+    fn set_multicast_loop_v4(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 4, v, "", "")
+    }
+
+    // 设置 IPv4 组播 TTL（IP_MULTICAST_TTL，0..255）
+    fn set_multicast_ttl_v4(&mut self, ttl: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if ttl < 0 || ttl > 255 {
+            return Result::Err("UdpSocket: 组播 TTL 必须在 0..255")
+        }
+        net_udp_option_fd(self.fd, 5, ttl as i64, "", "")
+    }
+
+    // 加入 IPv6 组播组（IPV6_JOIN_GROUP）；interface_index=0 表示默认接口
+    fn join_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if interface_index < 0 {
+            return Result::Err("UdpSocket: 组播接口索引不能为负")
+        }
+        net_udp_option_fd(self.fd, 6, interface_index as i64, group, "")
+    }
+
+    // 退出 IPv6 组播组（IPV6_LEAVE_GROUP）
+    fn leave_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if interface_index < 0 {
+            return Result::Err("UdpSocket: 组播接口索引不能为负")
+        }
+        net_udp_option_fd(self.fd, 7, interface_index as i64, group, "")
+    }
+
+    // 开关 IPv6 组播回环（IPV6_MULTICAST_LOOP）
+    fn set_multicast_loop_v6(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 8, v, "", "")
+    }
+
+    // 设置 IPv6 组播跳数上限（IPV6_MULTICAST_HOPS，0..255）
+    fn set_multicast_ttl_v6(&mut self, ttl: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if ttl < 0 || ttl > 255 {
+            return Result::Err("UdpSocket: 组播 TTL 必须在 0..255")
+        }
+        net_udp_option_fd(self.fd, 9, ttl as i64, "", "")
+    }
+
     // 向已 connect 的对端发送一个数据报
     fn send(&mut self, data: &[u8]): Result<(), str> {
         if self.closed {
@@ -724,6 +820,102 @@ impl AsyncUdpSocket {
             return Result::Err("AsyncUdpSocket: 已关闭")
         }
         net_local_port_fd(self.fd)
+    }
+
+    // 开关 UDP 广播（SO_BROADCAST）：true 允许发送广播地址数据报
+    fn set_broadcast(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 1, v, "", "")
+    }
+
+    // 加入 IPv4 组播组（IP_ADD_MEMBERSHIP）；interface 传空串表示 INADDR_ANY
+    fn join_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        net_udp_option_fd(self.fd, 2, 0, group, interface)
+    }
+
+    // 退出 IPv4 组播组（IP_DROP_MEMBERSHIP）
+    fn leave_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        net_udp_option_fd(self.fd, 3, 0, group, interface)
+    }
+
+    // 开关 IPv4 组播回环（IP_MULTICAST_LOOP）
+    fn set_multicast_loop_v4(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 4, v, "", "")
+    }
+
+    // 设置 IPv4 组播 TTL（IP_MULTICAST_TTL，0..255）
+    fn set_multicast_ttl_v4(&mut self, ttl: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if ttl < 0 || ttl > 255 {
+            return Result::Err("AsyncUdpSocket: 组播 TTL 必须在 0..255")
+        }
+        net_udp_option_fd(self.fd, 5, ttl as i64, "", "")
+    }
+
+    // 加入 IPv6 组播组（IPV6_JOIN_GROUP）；interface_index=0 表示默认接口
+    fn join_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if interface_index < 0 {
+            return Result::Err("AsyncUdpSocket: 组播接口索引不能为负")
+        }
+        net_udp_option_fd(self.fd, 6, interface_index as i64, group, "")
+    }
+
+    // 退出 IPv6 组播组（IPV6_LEAVE_GROUP）
+    fn leave_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if interface_index < 0 {
+            return Result::Err("AsyncUdpSocket: 组播接口索引不能为负")
+        }
+        net_udp_option_fd(self.fd, 7, interface_index as i64, group, "")
+    }
+
+    // 开关 IPv6 组播回环（IPV6_MULTICAST_LOOP）
+    fn set_multicast_loop_v6(&mut self, enable: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        let mut v: i64 = 0
+        if enable {
+            v = 1
+        }
+        net_udp_option_fd(self.fd, 8, v, "", "")
+    }
+
+    // 设置 IPv6 组播跳数上限（IPV6_MULTICAST_HOPS，0..255）
+    fn set_multicast_ttl_v6(&mut self, ttl: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if ttl < 0 || ttl > 255 {
+            return Result::Err("AsyncUdpSocket: 组播 TTL 必须在 0..255")
+        }
+        net_udp_option_fd(self.fd, 9, ttl as i64, "", "")
     }
 
     async fn send(&mut self, data: &[u8]): Result<(), str> {

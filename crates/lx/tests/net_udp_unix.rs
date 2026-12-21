@@ -661,3 +661,63 @@ async_connect:UnixSocket: 当前平台不支持
 ";
     assert_eq!(out, want);
 }
+
+/// UDP 广播与组播选项离线回归：`tests/core/net_udp_options.lx`。
+/// IPv4 回环加入/退出允许在无组播接口的平台上返回 Err（只断言不崩溃），
+/// 其余参数校验、关闭后拒绝与异步包装输出逐行断言。
+#[test]
+fn udp_broadcast_and_multicast_options_offline() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../tests/core/net_udp_options.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    for want in [
+        "b1 ok",
+        "b0 ok",
+        "l4 ok",
+        "t4 ok",
+        "t4hibad err UdpSocket: 组播 TTL 必须在 0..255",
+        "t4neg err UdpSocket: 组播 TTL 必须在 0..255",
+        "t6hibad err UdpSocket: 组播 TTL 必须在 0..255",
+        "j4bad err udp_multicast: 组播地址必须是 IPv4 字面量",
+        "j4ifbad err udp_multicast: 接口地址必须是 IPv4 字面量",
+        "j6bad err udp_multicast: 组播地址必须是 IPv6 字面量",
+        "j6neg err UdpSocket: 组播接口索引不能为负",
+        "lv6neg err UdpSocket: 组播接口索引不能为负",
+        "closed err UdpSocket: 已关闭",
+        "closed_mcast err UdpSocket: 已关闭",
+        "ab ok",
+        "al4 ok",
+        "at4 ok",
+        "at4bad err AsyncUdpSocket: 组播 TTL 必须在 0..255",
+        "at6bad err AsyncUdpSocket: 组播 TTL 必须在 0..255",
+        "ajbad err udp_multicast: 组播地址必须是 IPv4 字面量",
+        "ajifbad err udp_multicast: 接口地址必须是 IPv4 字面量",
+        "aj6bad err udp_multicast: 组播地址必须是 IPv6 字面量",
+        "aj6neg err AsyncUdpSocket: 组播接口索引不能为负",
+        "aclosed err AsyncUdpSocket: 已关闭",
+        "aclosed_mcast err AsyncUdpSocket: 已关闭",
+    ] {
+        assert!(
+            stdout.lines().any(|l| l == want),
+            "缺少输出 `{want}`；stdout:\n{stdout}"
+        );
+    }
+    for name in ["j4", "lv4"] {
+        assert!(
+            stdout
+                .lines()
+                .any(|l| l.starts_with(&format!("{name} ok"))
+                    || l.starts_with(&format!("{name} err "))),
+            "缺少 `{name}` 输出；stdout:\n{stdout}"
+        );
+    }
+}

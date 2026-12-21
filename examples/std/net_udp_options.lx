@@ -1,0 +1,29 @@
+// 同步 UDP 广播与组播选项（core::net::UdpSocket）：set_broadcast / join_multicast_v4 /
+// leave_multicast_v4 / set_multicast_loop_v4 / set_multicast_ttl_v4 及参数校验。
+//   lx run examples/std/net_udp_options.lx
+use core::net::UdpSocket
+
+fn main(): Result<(), str> {
+    let mut sock = UdpSocket::bind("127.0.0.1", 0)?
+    defer sock.close()
+
+    // 允许发送广播数据报；默认关闭
+    sock.set_broadcast(true)?
+    // IPv4 组播：加入组播组、设置回环与 TTL、退出组播组
+    sock.set_multicast_loop_v4(true)?
+    sock.set_multicast_ttl_v4(1)?
+    sock.join_multicast_v4("239.255.0.1", "127.0.0.1")?
+    sock.leave_multicast_v4("239.255.0.1", "127.0.0.1")?
+
+    // 参数校验：TTL 必须在 0..255，组播/接口地址必须是 IPv4 字面量
+    match sock.set_multicast_ttl_v4(256) {
+        Result::Ok(_) => println("unexpected"),
+        Result::Err(m) => println(m), // 输出 UdpSocket: 组播 TTL 必须在 0..255
+    }
+    match sock.join_multicast_v4("not-an-ip", "127.0.0.1") {
+        Result::Ok(_) => println("unexpected"),
+        Result::Err(m) => println(m), // 输出 udp_multicast: 组播地址必须是 IPv4 字面量
+    }
+    println("udp options ok")
+    Result::Ok(())
+}

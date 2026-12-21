@@ -1,0 +1,23 @@
+// 异步 UDP 广播与组播选项（core::net::AsyncUdpSocket）：socket 选项都是同步方法，
+// 可在 bind/connect 之后直接调用；IPv6 组播方法同样提供（join_multicast_v6 等）。
+//   lx run examples/async/async_udp_options.lx
+use core::net::AsyncUdpSocket
+
+async fn main(): Result<(), str> {
+    let br = AsyncUdpSocket::bind("127.0.0.1", 0).await
+    let mut sock = br?
+    defer sock.close()
+
+    sock.set_broadcast(true)?
+    sock.set_multicast_loop_v4(true)?
+    sock.set_multicast_ttl_v4(1)?
+    sock.join_multicast_v4("239.255.0.1", "127.0.0.1")?
+    sock.leave_multicast_v4("239.255.0.1", "127.0.0.1")?
+
+    match sock.join_multicast_v6("not-an-ip", 0) {
+        Result::Ok(_) => println("unexpected"),
+        Result::Err(m) => println(m), // 输出 udp_multicast: 组播地址必须是 IPv6 字面量
+    }
+    println("async udp options ok")
+    Result::Ok(())
+}

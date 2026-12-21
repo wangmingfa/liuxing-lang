@@ -11745,6 +11745,22 @@ impl Checker {
                     };
                 }
                 // 同步 UDP 底层原语（core::net::UdpSocket 包装）
+                "net_udp_option_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Str,
+                            Ty::Str,
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
                 "net_udp_bind_fd" | "net_udp_connect_fd" => {
                     return Ty::Fn {
                         is_mut: false,

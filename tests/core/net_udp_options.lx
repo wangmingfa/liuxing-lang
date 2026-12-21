@@ -1,0 +1,48 @@
+// UDP 广播与组播选项离线自测：参数校验、关闭后拒绝、IPv4 回环加入/退出尝试。
+// 不依赖外网；IPv6 组播仅校验参数错误路径，不要求本机有可用组播接口。
+use core::net::AsyncUdpSocket
+use core::net::UdpSocket
+
+fn show(name: str, r: Result<(), str>) {
+    match r {
+        Result::Ok(_) => println(name + " ok"),
+        Result::Err(m) => println(name + " err " + m),
+    }
+}
+
+async fn main(): Result<(), str> {
+    let mut s = UdpSocket::bind("127.0.0.1", 0)?
+    show("b1", s.set_broadcast(true))
+    show("b0", s.set_broadcast(false))
+    show("l4", s.set_multicast_loop_v4(true))
+    show("t4", s.set_multicast_ttl_v4(1))
+    show("t4hibad", s.set_multicast_ttl_v4(256))
+    show("t4neg", s.set_multicast_ttl_v4(-1))
+    show("t6hibad", s.set_multicast_ttl_v6(256))
+    show("j4", s.join_multicast_v4("239.255.0.1", "127.0.0.1"))
+    show("lv4", s.leave_multicast_v4("239.255.0.1", "127.0.0.1"))
+    show("j4bad", s.join_multicast_v4("not-ip", "127.0.0.1"))
+    show("j4ifbad", s.join_multicast_v4("239.255.0.1", "not-ip"))
+    show("j6bad", s.join_multicast_v6("not-ip", 0))
+    show("j6neg", s.join_multicast_v6("ff02::1", -1))
+    show("lv6neg", s.leave_multicast_v6("ff02::1", -1))
+    let _ = s.close()
+    show("closed", s.set_broadcast(true))
+    show("closed_mcast", s.join_multicast_v4("239.255.0.1", "127.0.0.1"))
+
+    let ar = AsyncUdpSocket::bind("127.0.0.1", 0).await
+    let mut a = ar?
+    show("ab", a.set_broadcast(true))
+    show("al4", a.set_multicast_loop_v4(true))
+    show("at4", a.set_multicast_ttl_v4(1))
+    show("at4bad", a.set_multicast_ttl_v4(300))
+    show("at6bad", a.set_multicast_ttl_v6(-2))
+    show("ajbad", a.join_multicast_v4("bad", "127.0.0.1"))
+    show("ajifbad", a.join_multicast_v4("239.255.0.1", "bad"))
+    show("aj6bad", a.join_multicast_v6("bad", 0))
+    show("aj6neg", a.join_multicast_v6("ff02::1", -1))
+    let _ = a.close()
+    show("aclosed", a.set_broadcast(true))
+    show("aclosed_mcast", a.leave_multicast_v4("239.255.0.1", "127.0.0.1"))
+    Result::Ok(())
+}
