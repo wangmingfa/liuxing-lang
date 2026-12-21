@@ -514,6 +514,31 @@ pub fn expand_file_without_core(
     expand_file_with_opts(src, path, res, graph, &[], false)
 }
 
+/// 按显式包根展开包内文件：`root` 是包根目录（`@` 指向它），`rel` 是文件相对包根的
+/// 模块路径（文件就在包根目录时为空）。供 `lx check` 检查包内子模块时使用。
+pub fn expand_file_with_in_package(
+    src: &str,
+    path: &str,
+    root: &str,
+    rel: &[String],
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_at(src, path, root, rel, res, graph, &[], true)
+}
+
+/// 同 [`expand_file_with_in_package`]，但不注入预置标准库（调用方持有冻结基线）。
+pub fn expand_file_without_core_in_package(
+    src: &str,
+    path: &str,
+    root: &str,
+    rel: &[String],
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+) -> Result<(String, SourceMap), ModuleError> {
+    expand_file_at(src, path, root, rel, res, graph, &[], false)
+}
+
 fn expand_file_with_opts(
     src: &str,
     path: &str,
@@ -523,13 +548,35 @@ fn expand_file_with_opts(
     with_core: bool,
 ) -> Result<(String, SourceMap), ModuleError> {
     let dir = parent_dir(path);
+    expand_file_at(src, path, &dir, &[], res, graph, extras, with_core)
+}
+
+fn expand_file_at(
+    src: &str,
+    path: &str,
+    root: &str,
+    rel: &[String],
+    res: &dyn Resolver,
+    graph: &PackageGraph,
+    extras: &[ExtraPart],
+    with_core: bool,
+) -> Result<(String, SourceMap), ModuleError> {
     let mut loaded: BTreeMap<String, LoadedFile> = BTreeMap::new();
     let pkg = Pkg {
         prefix: Vec::new(),
-        root: dir,
+        root: root.to_string(),
         node: 0,
     };
-    load_module(&pkg, &[], path, src, res, graph, &mut loaded, extras, 0)?;
+    // 入口本身是包内子模块时，先补齐祖先占位节点，`emit` 才能把 `rel` 串成嵌套 `mod`。
+    for i in 1..rel.len() {
+        let key = rel[..i].join("::");
+        loaded.entry(key).or_insert_with(|| LoadedFile {
+            path: String::new(),
+            src: Rc::from(""),
+            extra: Vec::new(),
+        });
+    }
+    load_module(&pkg, rel, path, src, res, graph, &mut loaded, extras, 0)?;
     // 注入目标要显式拉进来：模块树是按 `@`/`self::` 引用按需建的，而白盒入口本身
     // 可能一行引用都没有（只有测试函数），没人引用 `X` 就会静默丢掉注入内容。
     for e in extras {

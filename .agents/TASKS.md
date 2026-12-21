@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lx check 包内子模块按包根解析（`lx check packages` 中 `frame/*.lx` 的 `@` 引用） | wangmingfa | `fix/check-pkg-root` | 12-21 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs`、`crates/lx/tests/*`、`docs/tutorial/20.toolchain.md`、`docs/tutorial/02.syntax.md`、`PROGRESS.md` |
 
 
 

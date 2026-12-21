@@ -1494,13 +1494,27 @@ fn check(args: &[String]) -> u8 {
         });
     let dsl_cache: HashMap<String, dslcfg::LoadedConfig> =
         lx_dirs.iter().cloned().zip(dir_dsl).collect();
-    let dir_graphs = parallel_map(lx_dirs.len(), budget.min(lx_dirs.len()), |i| {
-        let d = &lx_dirs[i];
+    // 依赖图按包根去重：包内子模块（如 `frame/assertions.lx`）的 `@` 指向最近的
+    // `lx.toml` 所在目录，清单也从那里读，而不是文件自己的目录。
+    let man_dirs: Vec<String> = {
+        let mut seen = HashSet::new();
+        lx_positions
+            .iter()
+            .map(|&idx| {
+                package_context(&files[idx])
+                    .map(|(root, _)| root)
+                    .unwrap_or_else(|| paths::parent(&files[idx]))
+            })
+            .filter(|d| seen.insert(d.clone()))
+            .collect()
+    };
+    let dir_graphs = parallel_map(man_dirs.len(), budget.min(man_dirs.len()), |i| {
+        let d = &man_dirs[i];
         let probe = paths::join(d, "lx.toml");
         load_manifest_msg(&probe)
     });
     let man_cache: HashMap<String, Result<manifest::PackageGraph, String>> =
-        lx_dirs.into_iter().zip(dir_graphs).collect();
+        man_dirs.into_iter().zip(dir_graphs).collect();
 
     let mut results: Vec<Option<CheckBuf>> = (0..files.len()).map(|_| None).collect();
     // --stream：记录哪些文件的诊断已在完成时即时回放，最后统一回放时跳过它们。
@@ -1677,6 +1691,30 @@ fn fmt_cmd(args: &[String]) -> u8 {
     rc
 }
 
+/// 包内文件定位：从文件所在目录向上找最近的 `lx.toml`，返回（包根目录, 相对包根的
+/// 模块路径）。文件就在包根目录时模块路径为空；不在任何包内返回 `None`。
+fn package_context(path: &str) -> Option<(String, Vec<String>)> {
+    let fname = std::path::Path::new(path).file_name()?.to_string_lossy();
+    let stem = fname.strip_suffix(".lx")?.to_string();
+    let mut segs: Vec<String> = vec![stem];
+    let mut dir = paths::normalize(&paths::parent(path));
+    loop {
+        if paths::is_file(&paths::join(&dir, "lx.toml")) {
+            return Some((dir, segs));
+        }
+        let parent = paths::parent(&dir);
+        if parent == dir || dir == "." {
+            return None;
+        }
+        let name = std::path::Path::new(&dir)
+            .file_name()?
+            .to_string_lossy()
+            .to_string();
+        segs.insert(0, name);
+        dir = parent;
+    }
+}
+
 fn check_file(
     path: &str,
     dump: bool,
@@ -1732,7 +1770,12 @@ fn check_file(
     // `sm` 负责把合并坐标的诊断翻译回原文件与行号。
     // 依赖图按父目录共享（check() 预加载）：同目录文件不必各解析一次 lx.toml。
     let dir = paths::parent(path);
-    let man = match man_cache.get(&dir) {
+    let pkg_ctx = package_context(path);
+    let man_dir = pkg_ctx
+        .as_ref()
+        .map(|(root, _)| root.clone())
+        .unwrap_or_else(|| dir.clone());
+    let man = match man_cache.get(&man_dir) {
         Some(Ok(m)) => std::borrow::Cow::Borrowed(m),
         Some(Err(msg)) => {
             buf.err(msg.clone());
@@ -1765,9 +1808,15 @@ fn check_file(
     } else {
         prelude::baseline()
     };
-    let expanded = match env {
-        Some(_) => module::expand_file_without_core(&raw, path, &rec, &man),
-        None => module::expand_file_with(&raw, path, &rec, &man),
+    let expanded = match (env, &pkg_ctx) {
+        (Some(_), Some((root, rel))) => {
+            module::expand_file_without_core_in_package(&raw, path, root, rel, &rec, &man)
+        }
+        (Some(_), None) => module::expand_file_without_core(&raw, path, &rec, &man),
+        (None, Some((root, rel))) => {
+            module::expand_file_with_in_package(&raw, path, root, rel, &rec, &man)
+        }
+        (None, None) => module::expand_file_with(&raw, path, &rec, &man),
     };
     // 多作用域配置：按展开涉及的每个源文件目录各自解析 `lx.dsl.toml`
     // （入口包、同包子模块、依赖包各自生效，互不泄漏）；配置读取也走 rec 进缓存键。
