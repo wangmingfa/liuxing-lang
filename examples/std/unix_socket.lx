@@ -1,0 +1,53 @@
+// 同步 Unix domain socket（core::net::UnixStream / UnixListener）：
+// 本机流式回环（bind / connect / accept / send / recv / shutdown / close）。
+// 运行：lx run examples/std/unix_socket.lx
+// 注意：bind 不自动删除已存在路径，运行前请先清理旧 socket 文件：
+//   rm -f /tmp/lx_unix_demo.sock
+// Windows 上 Unix socket 方法返回 Err("UnixSocket: 当前平台不支持")。
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let msg = "ping".to_bytes()
+    let sr = s.send(&msg[..])
+    sr?
+    let sh = s.shutdown()
+    sh?
+    let rr = s.recv(64)
+    let got = rr?
+    let cl = s.close()
+    cl?
+    Result::Ok(got.len() as i64)
+}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(path) }
+}
+
+fn main(): Result<(), str> {
+    let path = "/tmp/lx_unix_demo.sock"
+    let b = UnixListener::bind(path)
+    let mut listener = b?
+    defer listener.close()
+
+    let t = startClient(path)
+    let a = listener.accept()
+    let mut conn = a?
+    defer conn.close()
+
+    let rr = conn.recv(64)
+    let data = rr?
+    println("server got " + to_string(data.len() as i64) + " bytes")
+
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..])
+    sr?
+    let sh = conn.shutdown()
+    sh?
+    let res = t.await
+    let n = res?
+    println("client got " + to_string(n) + " bytes")
+    Result::Ok(())
+}

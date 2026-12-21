@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）已落地，阶段 2（Unix socket）待落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）与阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -312,7 +312,7 @@ impl AsyncUnixListener {
   - 异步内建加入 `is_async_builtin` 清单与 Future 构造路径，取消钩子沿用现有 net fd waiter 的注销逻辑；
   - `core/net.lx` 是编译期嵌入的，改完需 `touch crates/lx/src/module.rs && cargo build -p lx`。
 
-## 6. 代码示例（未落地前为示意，语法与现有 API 风格一致）
+## 6. 代码示例（已落地，完整可运行版本见教程与 examples）
 
 > 多行规则：lx 语句无需分号；`.await` 必须写成 `let r = op().await` 这样的独立语句，
 > 不能放进 `while`/`if` 条件或 `match` 分支体内；`?` 放在 await 之后的下一行使用；

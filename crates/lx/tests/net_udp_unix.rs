@@ -288,3 +288,376 @@ fn core_net_udp_unix_offline() {
     assert!(stderr.is_empty(), "不应有诊断：{stderr}");
     let _ = lx(&[]);
 }
+
+#[cfg(unix)]
+fn unix_sock_path(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("lx-unix-{}-{}.sock", tag, std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_unix_roundtrip_timeout_shutdown_and_paths() {
+    let path = unix_sock_path("sync");
+    let path2 = unix_sock_path("sync-timeout");
+    let ps = path.to_string_lossy().replace('\\', "\\\\");
+    let ps2 = path2.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"use core::net::UnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {{
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let msg = "ping".to_bytes()
+    let sr = s.send(&msg[..])
+    sr?
+    let sh = s.shutdown()
+    sh?
+    let rr = s.recv(64)
+    let got = rr?
+    let cl = s.close()
+    cl?
+    Result::Ok(got.len() as i64)
+}}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientOnce(path) }}
+}}
+
+fn main(): Result<(), str> {{
+    let path = "{ps}"
+    match UnixListener::bind("") {{
+        Result::Err(m) => println("empty_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match UnixStream::connect("") {{
+        Result::Err(m) => println("empty_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    match UnixListener::bind(long) {{
+        Result::Err(m) => println("long_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match UnixStream::connect(long) {{
+        Result::Err(m) => println("long_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+
+    let b = UnixListener::bind(path)
+    let mut listener = b?
+    defer listener.close()
+    let t = startClient(path)
+    let a = listener.accept()
+    let mut conn = a?
+    defer conn.close()
+    let rr = conn.recv(64)
+    let data = rr?
+    println("recv " + to_string(data.len() as i64))
+    let pong = "pong".to_bytes()
+    let sr = conn.send(&pong[..])
+    sr?
+    let r2 = conn.recv(64)
+    let eof = r2?
+    println("after_shutdown " + to_string(eof.len() as i64))
+    let sh = conn.shutdown()
+    sh?
+    let res = t.await
+    let n = res?
+    println("client_got " + to_string(n))
+
+    // bind 不自动 unlink：同路径被占用时再次 bind 返回 Err
+    match UnixListener::bind(path) {{
+        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
+        Result::Ok(_) => println("unexpected"),
+    }}
+
+    // 监听器超时后仍可继续 accept
+    let path2 = "{ps2}"
+    let b2 = UnixListener::bind(path2)
+    let mut l2 = b2?
+    defer l2.close()
+    let st = l2.set_timeout(80)
+    st?
+    match l2.accept() {{
+        Result::Err(tm) => println("accept_timeout:" + tm),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let t2 = startClient(path2)
+    let a2 = l2.accept()
+    let mut c2 = a2?
+    let r3 = c2.recv(64)
+    let d3 = r3?
+    println("after_timeout " + to_string(d3.len() as i64))
+    let pong2 = "pong".to_bytes()
+    let s2 = c2.send(&pong2[..])
+    s2?
+    let res2 = t2.await
+    let n2 = res2?
+    println("client2_got " + to_string(n2))
+    let _ = c2.close()
+
+    // 关闭后的错误与幂等
+    let _ = conn.close()?
+    let _ = conn.close()?
+    println("stream_closed " + to_string(conn.is_closed()))
+    match conn.send(&pong[..]) {{
+        Result::Err(m) => println("closed_send:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match conn.recv(16) {{
+        Result::Err(m) => println("closed_recv:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match conn.shutdown() {{
+        Result::Err(m) => println("closed_shutdown:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match conn.set_timeout(10) {{
+        Result::Err(m) => println("closed_timeout:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = listener.close()?
+    println("listener_closed " + to_string(listener.is_closed()))
+    match listener.accept() {{
+        Result::Err(m) => println("closed_accept:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match listener.set_timeout(10) {{
+        Result::Err(m) => println("closed_listener_timeout:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("sync_unix.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+empty_bind:UnixSocket: 路径不能为空
+empty_connect:UnixSocket: 路径不能为空
+long_bind:UnixSocket: 路径过长
+long_connect:UnixSocket: 路径过长
+recv 4
+after_shutdown 0
+client_got 4
+dup_bind true
+accept_timeout:timeout
+after_timeout 4
+client2_got 4
+stream_closed true
+closed_send:UnixStream: 已关闭
+closed_recv:UnixStream: 已关闭
+closed_shutdown:UnixStream: 已关闭
+closed_timeout:UnixStream: 已关闭
+listener_closed true
+closed_accept:UnixListener: 已关闭
+closed_listener_timeout:UnixListener: 已关闭
+";
+    assert_eq!(out, want);
+    // close/drop 不删除 socket 文件：路径由调用方清理
+    assert!(path.exists(), "UnixListener close 不应删除 socket 文件");
+    assert!(path2.exists(), "UnixListener close 不应删除 socket 文件");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&path2);
+}
+
+#[cfg(unix)]
+#[test]
+fn async_unix_roundtrip_quiesce_timeout_and_errors() {
+    let path = unix_sock_path("async");
+    let ps = path.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {{
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let msg = "ping".to_bytes()
+    let sr = s.send(&msg[..])
+    sr?
+    let cl = s.close()
+    cl?
+    Result::Ok(4)
+}}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientOnce(path) }}
+}}
+
+async fn main(): Result<(), str> {{
+    let path = "{ps}"
+    let eb = AsyncUnixListener::bind("").await
+    match eb {{
+        Result::Err(ebm) => println("empty_bind:" + ebm),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let ec = AsyncUnixStream::connect("").await
+    match ec {{
+        Result::Err(ecm) => println("empty_connect:" + ecm),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let mc = AsyncUnixStream::connect("/tmp/lx_no_such_unix_socket_zzz.sock").await
+    match mc {{
+        Result::Err(mce) => println("missing_connect " + to_string(mce.len() as i64 > 0)),
+        Result::Ok(_) => println("unexpected"),
+    }}
+
+    let b = AsyncUnixListener::bind(path).await
+    let mut listener = b?
+    defer listener.close()
+    let db = AsyncUnixListener::bind(path).await
+    match db {{
+        Result::Err(dbe) => println("dup_bind " + to_string(dbe.len() as i64 > 0)),
+        Result::Ok(_) => println("unexpected"),
+    }}
+
+    // accept 超时取消只摘 waiter，不关闭监听 fd，之后可继续 accept
+    let tr = with_timeout(deadline_in(80), listener.accept()).await
+    let timed_out = match tr {{
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }}
+    println("accept_timeout " + to_string(timed_out))
+
+    let t = startClient(path)
+    let a = listener.accept().await
+    let mut conn = a?
+    defer conn.close()
+    let rr = conn.recv(64).await
+    let data = rr?
+    println("recv " + to_string(data.len() as i64))
+
+    // 未 quiesce 不能 close；quiesce 后可 close 且幂等
+    let c1 = conn.close()
+    match c1 {{
+        Result::Err(cbe) => println("close_before_quiesce:" + cbe),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let q = conn.quiesce().await
+    q?
+    let q2 = conn.quiesce().await
+    q2?
+    let c2 = conn.close()
+    c2?
+    let c3 = conn.close()
+    c3?
+    println("closed " + to_string(conn.is_closed()))
+    let sr = conn.send(&data[..]).await
+    match sr {{
+        Result::Err(cse) => println("closed_send:" + cse),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let rr2 = conn.recv(16).await
+    match rr2 {{
+        Result::Err(cre) => println("closed_recv:" + cre),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let res = t.await
+    let _ = res?
+
+    // 异步 connect 对端（服务端再次 accept）
+    let ca = AsyncUnixStream::connect(path).await
+    let mut client = ca?
+    let aa = listener.accept().await
+    let mut server = aa?
+    let msg = "pong".to_bytes()
+    let sr2 = client.send(&msg[..]).await
+    sr2?
+    let gr = server.recv(64).await
+    let got = gr?
+    println("async_connect_recv " + to_string(got.len() as i64))
+    let qc = client.quiesce().await
+    qc?
+    let cc = client.close()
+    cc?
+    let qs = server.quiesce().await
+    qs?
+    let cs = server.close()
+    cs?
+
+    let lc = listener.close()
+    lc?
+    println("listener_closed " + to_string(listener.is_closed()))
+    let la = listener.accept().await
+    match la {{
+        Result::Err(cae) => println("closed_accept:" + cae),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("async_unix.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+empty_bind:UnixSocket: 路径不能为空
+empty_connect:UnixSocket: 路径不能为空
+missing_connect true
+dup_bind true
+accept_timeout true
+recv 4
+close_before_quiesce:AsyncUnixStream: 未完成 quiesce
+closed true
+closed_send:AsyncUnixStream: 已关闭
+closed_recv:AsyncUnixStream: 已关闭
+async_connect_recv 4
+listener_closed true
+closed_accept:AsyncUnixListener: 已关闭
+";
+    assert_eq!(out, want);
+    assert!(
+        path.exists(),
+        "AsyncUnixListener close 不应删除 socket 文件"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn unix_socket_unsupported_on_windows() {
+    let src = r#"use core::net::UnixListener
+use core::net::UnixStream
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+
+async fn main(): Result<(), str> {
+    match UnixListener::bind("x.sock") {
+        Result::Err(m) => println("sync_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixStream::connect("x.sock") {
+        Result::Err(m) => println("sync_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let ab = AsyncUnixListener::bind("x.sock").await
+    match ab {
+        Result::Err(m) => println("async_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let ac = AsyncUnixStream::connect("x.sock").await
+    match ac {
+        Result::Err(m) => println("async_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    Result::Ok(())
+}
+"#;
+    let (out, err, rc) = run_script("win_unix.lx", src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+sync_bind:UnixSocket: 当前平台不支持
+sync_connect:UnixSocket: 当前平台不支持
+async_bind:UnixSocket: 当前平台不支持
+async_connect:UnixSocket: 当前平台不支持
+";
+    assert_eq!(out, want);
+}

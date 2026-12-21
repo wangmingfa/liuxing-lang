@@ -202,6 +202,8 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_udp_send_to"
             | "net_async_udp_recv"
             | "net_async_udp_recv_from"
+            | "net_async_unix_connect"
+            | "net_async_unix_accept"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -11372,6 +11374,27 @@ impl Checker {
                         }))),
                     };
                 }
+                // 异步 Unix domain socket 内建（core::net::AsyncUnixStream/Listener 包装）
+                "net_async_unix_connect" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_unix_accept" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
                 // L2 异步 UDP 内建（core::net::AsyncUdpSocket 包装）
                 "net_async_udp_bind" | "net_async_udp_connect" => {
                     return Ty::Fn {
@@ -11570,6 +11593,27 @@ impl Checker {
                     };
                 }
                 "net_accept_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                // 同步 Unix domain socket 底层原语（core::net::UnixStream/Listener 包装）
+                "net_unix_connect_fd" | "net_unix_listen_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_unix_accept_fd" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],

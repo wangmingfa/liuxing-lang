@@ -76,6 +76,8 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_udp_send_to"
             | "net_async_udp_recv"
             | "net_async_udp_recv_from"
+            | "net_async_unix_connect"
+            | "net_async_unix_accept"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -6418,6 +6420,25 @@ static int32_t lx_net_udp_recv_from(int64_t fd, int64_t max, char **out, int64_t
     free(tmp);
     return 0;
 }
+/* Unix domain socket（Windows 首版平台 stub）：统一返回平台不支持 */
+static int32_t lx_net_unix_connect(lx_str path, int64_t *out_fd, lx_str *msg) {
+    (void)path;
+    *out_fd = -1;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
+static int32_t lx_net_unix_listen(lx_str path, int64_t *out_fd, lx_str *msg) {
+    (void)path;
+    *out_fd = -1;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
+static int32_t lx_net_unix_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
+    (void)fd;
+    *out_fd = -1;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
 "#,
             );
         } else {
@@ -6964,6 +6985,61 @@ static int32_t lx_net_udp_recv_from(int64_t fd, int64_t max, char **out, int64_t
         free(tmp);
         return 0;
     }
+}
+/* Unix domain socket（POSIX）：路径校验 + AF_UNIX/SOCK_STREAM；bind 不自动 unlink */
+static int32_t lx_net_unix_path(lx_str path, struct sockaddr_un *su, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_net_lit("UnixSocket: 路径不能为空"); return 1; }
+    if (path.len >= (int64_t)sizeof(su->sun_path)) { *msg = lx_net_lit("UnixSocket: 路径过长"); return 1; }
+    memset(su, 0, sizeof *su);
+    su->sun_family = AF_UNIX;
+    memcpy(su->sun_path, path.data, (size_t)path.len);
+    su->sun_path[path.len] = '\0';
+    return 0;
+}
+static int32_t lx_net_unix_connect(lx_str path, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    struct sockaddr_un su;
+    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) { *msg = lx_net_err("UnixSocket connect", errno); return 2; }
+#ifdef SO_NOSIGPIPE
+    { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
+#endif
+    if (connect(s, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+        int e = errno;
+        close(s);
+        *msg = lx_net_err("UnixSocket connect", e);
+        return 2;
+    }
+    *out_fd = (int64_t)s;
+    return 0;
+}
+static int32_t lx_net_unix_listen(lx_str path, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+    struct sockaddr_un su;
+    if (lx_net_unix_path(path, &su, msg) != 0) return 1;
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) { *msg = lx_net_err("UnixSocket listen", errno); return 2; }
+#ifdef SO_NOSIGPIPE
+    { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
+#endif
+    if (bind(s, (struct sockaddr *)&su, (socklen_t)sizeof su) != 0) {
+        int e = errno;
+        close(s);
+        *msg = lx_net_err("UnixSocket bind", e);
+        return 2;
+    }
+    if (listen(s, SOMAXCONN) != 0) {
+        int e = errno;
+        close(s);
+        *msg = lx_net_err("UnixSocket listen", e);
+        return 2;
+    }
+    *out_fd = (int64_t)s;
+    return 0;
+}
+static int32_t lx_net_unix_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
+    return lx_net_accept(fd, out_fd, msg);
 }
 "#
             .replace("__NET_NOSIGPIPE__", nosigpipe)
@@ -10655,6 +10731,168 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
         e->st = 1;
         e->wid = lx_fdw_register(e->fd, 1, w);
         return 1;
+    }
+}
+/* ===== 异步 Unix domain socket connect：非阻塞 connect + 可写等待 ===== */
+typedef struct lx_anet_unix_connect_env {
+    lx_str path;
+    int64_t fd;
+    int64_t wid;
+    int32_t st; /* 0=待 connect, 1=等待可写, 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_unix_connect_env;
+static void lx_anet_unix_connect_cancel(void *envv) {
+    lx_anet_unix_connect_env *e = (lx_anet_unix_connect_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st == 1 && e->fd >= 0) {
+        lx_str m = (lx_str){ NULL, 0 };
+        lx_net_close(e->fd, &m);
+        e->fd = -1;
+    }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+/* 0=已连接，1=连接中（*out_fd 有效），2=失败（*msg） */
+static int32_t lx_anet_unix_connect_begin(lx_str path, int64_t *out_fd, lx_str *msg) {
+    *out_fd = -1;
+#ifdef _WIN32
+    (void)path;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+#else
+    if (path.len <= 0) { *msg = lx_net_lit("UnixSocket: 路径不能为空"); return 2; }
+    if (path.len >= (int64_t)sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        *msg = lx_net_lit("UnixSocket: 路径过长");
+        return 2;
+    }
+    struct sockaddr_un su;
+    memset(&su, 0, sizeof su);
+    su.sun_family = AF_UNIX;
+    memcpy(su.sun_path, path.data, (size_t)path.len);
+    su.sun_path[path.len] = '\0';
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) { *msg = lx_net_err("UnixSocket connect", errno); return 2; }
+#ifdef SO_NOSIGPIPE
+    { int _one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &_one, (socklen_t)sizeof _one); }
+#endif
+    int fl = fcntl(s, F_GETFL, 0);
+    if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) != 0) {
+        int e = errno;
+        close(s);
+        *msg = lx_net_err("UnixSocket connect", e);
+        return 2;
+    }
+    if (connect(s, (struct sockaddr *)&su, (socklen_t)sizeof su) == 0) {
+        *out_fd = (int64_t)s;
+        return 0;
+    }
+    int e = errno;
+    if (e == EINPROGRESS || e == EWOULDBLOCK || e == EAGAIN) {
+        *out_fd = (int64_t)s;
+        return 1;
+    }
+    close(s);
+    *msg = lx_net_err("UnixSocket connect", e);
+    return 2;
+#endif
+}
+static int32_t lx_anet_unix_connect_finish(int64_t fd, lx_str *msg) {
+#ifdef _WIN32
+    (void)fd;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 2;
+#else
+    int err = 0;
+    socklen_t len = (socklen_t)sizeof err;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) {
+        *msg = lx_net_err("UnixSocket connect", errno);
+        return 2;
+    }
+    if (err != 0) { *msg = lx_net_err("UnixSocket connect", err); return 2; }
+    return 0;
+#endif
+}
+static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
+    lx_anet_unix_connect_env *e = (lx_anet_unix_connect_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        if (e->st == 1 && e->fd >= 0) {
+            lx_str m = (lx_str){ NULL, 0 };
+            lx_net_close(e->fd, &m);
+            e->fd = -1;
+        }
+        e->st = 2; e->have_result = 1;
+        lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 0) {
+            int64_t fd = -1;
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t rc = lx_anet_unix_connect_begin(e->path, &fd, &msg);
+            if (rc == 0) {
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                return 0;
+            }
+            if (rc != 1) {
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                return 0;
+            }
+            e->fd = fd;
+            if (!w) {
+                lx_fdw_block(fd, 2);
+                lx_str m2 = (lx_str){ NULL, 0 };
+                int32_t rc2 = lx_anet_unix_connect_finish(fd, &m2);
+                if (rc2 == 0) {
+                    e->st = 2; e->have_result = 1;
+                    lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    return 0;
+                }
+                lx_str cm = (lx_str){ NULL, 0 };
+                lx_net_close(fd, &cm);
+                e->fd = -1;
+                e->st = 2; e->have_result = 1;
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 1; r->u.Err.f0 = m2; }
+                return 0;
+            }
+            e->st = 1;
+            e->wid = lx_fdw_register(fd, 2, w);
+            return 1;
+        }
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t rc = lx_anet_unix_connect_finish(e->fd, &msg);
+            e->st = 2; e->have_result = 1;
+            if (rc == 0) {
+                lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; }
+                return 0;
+            }
+            lx_str cm = (lx_str){ NULL, 0 };
+            if (e->fd >= 0) { lx_net_close(e->fd, &cm); e->fd = -1; }
+            lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            return 0;
+        }
+        return 0;
     }
 }
 /* ===== L2 异步 UDP：解析复用线程池 + 事件驱动读写等待 ===== */
@@ -16627,6 +16865,54 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
+            "net_async_unix_connect" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (path, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let path = self.coerce(&pt, &CTy::Str, path);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ lx_str _ap{id} = {path}; \
+                     lx_anet_unix_connect_env *_ae{id} = (lx_anet_unix_connect_env *)lx_gc_alloc(sizeof(lx_anet_unix_connect_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->path = _ap{id}; _ae{id}->fd = -1; _ae{id}->wid = 0; \
+                     _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_unix_connect_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_unix_connect_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_unix_accept" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; \
+                     lx_anet_accept_env *_ae{id} = (lx_anet_accept_env *)lx_gc_alloc(sizeof(lx_anet_accept_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_accept_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_accept_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
             "net_async_udp_bind" | "net_async_udp_connect" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
@@ -17089,6 +17375,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_udp_send_to"
                 | "net_async_udp_recv"
                 | "net_async_udp_recv_from"
+                | "net_async_unix_connect"
+                | "net_async_unix_accept"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -24470,7 +24758,12 @@ static void __N___clear(__N__ *m) {
                         "read_line" => self.instantiate_enum("Option", &[CTy::Str]).map(CTy::Named),
                         "read_file_or_panic" => Some(CTy::Str),
                         // 同步 TCP 底层原语（core::net 包装）：固定结果类型
-                        "net_connect_fd" | "net_listen_fd" | "net_accept_fd"
+                        "net_connect_fd"
+                        | "net_listen_fd"
+                        | "net_accept_fd"
+                        | "net_unix_connect_fd"
+                        | "net_unix_listen_fd"
+                        | "net_unix_accept_fd"
                         | "net_tls_start_fd" => self
                             .instantiate_enum("Result", &[CTy::I64, CTy::Str])
                             .map(CTy::Named),
@@ -24522,9 +24815,10 @@ static void __N___clear(__N__ *m) {
                         "net_async_recv" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
-                        "net_async_accept" => self
-                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
-                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_accept" | "net_async_unix_connect" | "net_async_unix_accept" => {
+                            self.instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                                .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+                        }
                         "net_async_recv_until"
                         | "net_async_recv_exact"
                         | "net_async_recv_all"
@@ -29414,7 +29708,9 @@ static void __N___clear(__N__ *m) {
             | "net_async_udp_send"
             | "net_async_udp_send_to"
             | "net_async_udp_recv"
-            | "net_async_udp_recv_from" => {
+            | "net_async_udp_recv_from"
+            | "net_async_unix_connect"
+            | "net_async_unix_accept" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
@@ -29482,6 +29778,51 @@ static void __N___clear(__N__ *m) {
                     format!(
                         "__extension__ ({{ int64_t _nf = {f}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
                          int32_t _nc = lx_net_accept(_nf, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_connect_fd" | "net_unix_listen_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (pth, ptt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let pth = self.coerce(&ptt, &CTy::Str, pth);
+                let call = if name == "net_unix_connect_fd" {
+                    "lx_net_unix_connect"
+                } else {
+                    "lx_net_unix_listen"
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {pth}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = {call}(_np, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_accept_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_unix_accept(_nf, &_nfd, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
                          else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),

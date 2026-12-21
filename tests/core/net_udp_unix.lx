@@ -53,4 +53,23 @@ fn main() {
         Result::Ok(_) => println("ok?"),
         Result::Err(m) => println(m),
     }
+
+    // Unix domain socket 离线参数校验（不创建文件）
+    match core::net::UnixListener::bind("") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::UnixStream::connect("") {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    match core::net::UnixListener::bind(long) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::UnixStream::connect(long) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
 }

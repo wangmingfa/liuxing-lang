@@ -1,0 +1,58 @@
+// 异步 Unix domain socket（core::net::AsyncUnixStream / AsyncUnixListener）：
+// bind / accept / connect / send / recv / quiesce 为 async，正常流程
+// quiesce().await 后同步 close() 两段收尾；accept 超时取消只摘 waiter。
+// 运行：lx run examples/async/async_unix_socket.lx
+// 注意：bind 不自动删除已存在路径，运行前请先清理旧 socket 文件：
+//   rm -f /tmp/lx_async_unix_demo.sock
+// Windows 上 Unix socket 方法返回 Err("UnixSocket: 当前平台不支持")。
+use core::net::AsyncUnixListener
+use core::net::AsyncUnixStream
+
+async fn main(): Result<(), str> {
+    let path = "/tmp/lx_async_unix_demo.sock"
+    let b = AsyncUnixListener::bind(path).await
+    let mut listener = b?
+    defer listener.close()
+
+    // accept 超时取消：只注销等待项，监听器仍可继续 accept
+    let tr = with_timeout(deadline_in(50), listener.accept()).await
+    let timed_out = match tr {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println("accept timeout cancelled " + to_string(timed_out))
+
+    let ca = AsyncUnixStream::connect(path).await
+    let mut client = ca?
+    defer client.close()
+
+    let aa = listener.accept().await
+    let mut server = aa?
+    defer server.close()
+
+    let msg = "ping".to_bytes()
+    let sr = client.send(&msg[..]).await
+    sr?
+    let rr = server.recv(64).await
+    let got = rr?
+    println("server got " + to_string(got.len() as i64) + " bytes")
+
+    let pong = "pong".to_bytes()
+    let ss = server.send(&pong[..]).await
+    ss?
+    let br = client.recv(64).await
+    let back = br?
+    println("client got " + to_string(back.len() as i64) + " bytes")
+
+    let qc = client.quiesce().await
+    qc?
+    let cc = client.close()
+    cc?
+    let qs = server.quiesce().await
+    qs?
+    let cs = server.close()
+    cs?
+    println("client closed " + to_string(client.is_closed()))
+    println("server closed " + to_string(server.is_closed()))
+    Result::Ok(())
+}

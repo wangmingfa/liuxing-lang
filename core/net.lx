@@ -689,3 +689,252 @@ impl AsyncUdpSocket {
         let _ = net_close_fd(fd)
     }
 }
+
+// L1 同步 Unix domain socket（设计《网络 UDP 与 Unix socket》§4.3）：
+// UnixStream connect/send/recv/shutdown/set_timeout/close；
+// UnixListener bind/accept/set_timeout/close。
+// 路径生命周期：bind 不自动删除已存在路径，close/drop 也不删除 socket 文件；
+// Windows 上全部方法返回 Err("UnixSocket: 当前平台不支持")。
+pub struct UnixStream {
+    fd: i64,
+    closed: bool,
+}
+
+impl UnixStream {
+    // 连接已 bind + listen 的 Unix socket 路径
+    fn connect(path: str): Result<UnixStream, str> {
+        let fd = net_unix_connect_fd(path)?
+        Result::Ok(UnixStream { fd: fd, closed: false })
+    }
+
+    // 发送全部字节（循环写到写完；超时/断开返回 Err）
+    fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        net_send_fd(self.fd, data)
+    }
+
+    // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
+    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        net_recv_fd(self.fd, max as i64)
+    }
+
+    // 关闭写方向（协议级半关闭）；对端读到 EOF
+    fn shutdown(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        net_shutdown_fd(self.fd)
+    }
+
+    // 设置读/写超时（毫秒；0 表示不设超时）
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
+    }
+
+    // 幂等关闭：已关闭直接 Ok；不删除绑定的 socket 文件
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        net_close_fd(self.fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+pub struct UnixListener {
+    fd: i64,
+    closed: bool,
+}
+
+impl UnixListener {
+    // 创建 AF_UNIX/SOCK_STREAM 监听 socket 并 bind+listen；
+    // 路径已存在时直接返回 Err（不自动 unlink），需调用方自行清理陈旧文件。
+    fn bind(path: str): Result<UnixListener, str> {
+        let fd = net_unix_listen_fd(path)?
+        Result::Ok(UnixListener { fd: fd, closed: false })
+    }
+
+    // 阻塞等待一个新连接；返回的 UnixStream 需要显式 close（或 defer）
+    fn accept(&mut self): Result<UnixStream, str> {
+        if self.closed {
+            return Result::Err("UnixListener: 已关闭")
+        }
+        let fd = net_unix_accept_fd(self.fd)?
+        Result::Ok(UnixStream { fd: fd, closed: false })
+    }
+
+    // 设置 accept 等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
+    // 监听器不受影响，之后可继续 accept。
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixListener: 已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
+    }
+
+    // 幂等关闭：不删除 socket 路径
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let fd = self.fd
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// L2 异步 Unix domain socket（设计《网络 UDP 与 Unix socket》§4.4）：
+// connect/send/recv/quiesce 为 async；正常流程 quiesce().await 后同步 close()。
+pub struct AsyncUnixStream {
+    fd: i64,
+    closed: bool,
+    quiesced: bool,
+}
+
+impl AsyncUnixStream {
+    async fn connect(path: str): Result<AsyncUnixStream, str> {
+        let r = net_async_unix_connect(path).await
+        let fd = r?
+        Result::Ok(AsyncUnixStream { fd: fd, closed: false, quiesced: false })
+    }
+
+    async fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        let r = net_async_send_all(self.fd, 0, data).await
+        r
+    }
+
+    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        let r = net_async_recv(self.fd, 0, max as i64).await
+        r
+    }
+
+    async fn quiesce(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        if self.quiesced {
+            return Result::Ok(())
+        }
+        let x = net_shutdown_fd(self.fd)
+        match x {
+            Result::Ok(_) => {
+                self.quiesced = true
+                Result::Ok(())
+            }
+            Result::Err(e) => Result::Err(e),
+        }
+    }
+
+    // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        if !self.quiesced {
+            return Result::Err("AsyncUnixStream: 未完成 quiesce")
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+pub struct AsyncUnixListener {
+    fd: i64,
+    closed: bool,
+}
+
+impl AsyncUnixListener {
+    async fn bind(path: str): Result<AsyncUnixListener, str> {
+        let r = net_unix_listen_fd(path)
+        let fd = r?
+        Result::Ok(AsyncUnixListener { fd: fd, closed: false })
+    }
+
+    async fn accept(&mut self): Result<AsyncUnixStream, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixListener: 已关闭")
+        }
+        let r = net_async_unix_accept(self.fd).await
+        let fd = r?
+        Result::Ok(AsyncUnixStream { fd: fd, closed: false, quiesced: false })
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
