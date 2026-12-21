@@ -36,6 +36,8 @@ pub copy enum ImageScale {
     Bicubic,
     /// Lanczos-3 插值（sinc 窗 6×6 邻域加权，缩放振铃最少）。
     Lanczos,
+    /// 面积平均（盒式）采样：放大等价双线性，缩小按源像素覆盖面积加权（降采样预过滤）。
+    Area,
 }
 
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。

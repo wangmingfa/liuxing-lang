@@ -1047,6 +1047,17 @@ fn main() {
     println(`image_lanczos=${px(&lz_bmp, 20, 20)}|${px(&lq_bmp, 20, 20)}|${px(&lp_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`image_align=${px(&ca_bmp, 10, 12)}|${px(&ca_bmp, 26, 12)}|${px(&cv0_bmp, 10, 10)}|${px(&cv1_bmp, 10, 10)}|${px(&ta_bmp, 10, 10)}|${px(&ta_bmp, 12, 10)}`)
+    // 面积平均采样：4×5 图缩到 3×3 按覆盖面积加权
+    let ar_w = Widget::image_scaled(Style::default(), 3.0f32, 3.0f32, rgba_path, ImageFit::Fill, ImageScale::Area)
+    let ar_root = Widget::container(Style::default().p(10.0f32).bg(white), one(ar_w))
+    let ar_bmp = render_widget(&ar_root, 23.0f32, 23.0f32, white, &theme, 1.0f32)
+    assert_eq(px(&ar_bmp, 10, 10), "87,42,22,255")
+    assert_eq(px(&ar_bmp, 11, 10), "33,90,96,255")
+    assert_eq(px(&ar_bmp, 12, 10), "132,138,93,255")
+    assert_eq(px(&ar_bmp, 10, 11), "155,100,73,255")
+    assert_eq(px(&ar_bmp, 11, 11), "119,129,101,255")
+    assert_eq(px(&ar_bmp, 12, 11), "184,191,159,255")
+    println(`image_area=${px(&ar_bmp, 10, 10)}|${px(&ar_bmp, 11, 10)}|${px(&ar_bmp, 12, 10)}|${px(&ar_bmp, 10, 11)}|${px(&ar_bmp, 11, 11)}|${px(&ar_bmp, 12, 11)}`)
     println(`image_tilemirror=${px(&tm_bmp, 10, 10)}|${px(&tm_bmp, 14, 10)}|${px(&tm_bmp, 15, 10)}|${px(&tm_bmp, 18, 10)}|${px(&tm_bmp, 10, 15)}|${px(&tm_bmp, 10, 16)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }

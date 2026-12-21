@@ -1044,6 +1044,66 @@ fn lanczos_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     )
 }
 
+fn area_sample(img: &Bitmap, cx: f32, cy: f32, kx: f32, ky: f32): Color {
+    let iw = img.width as f32
+    let ih = img.height as f32
+    let hx = if kx > 1.0f32 { kx / 2.0f32 } else { 0.5f32 }
+    let hy = if ky > 1.0f32 { ky / 2.0f32 } else { 0.5f32 }
+    let xa = (cx - hx).max(0.0f32)
+    let xb = (cx + hx).min(iw)
+    let ya = (cy - hy).max(0.0f32)
+    let yb = (cy + hy).min(ih)
+    if xb <= xa || yb <= ya {
+        return Color::transparent()
+    }
+    let mut pr = 0.0f32
+    let mut pg = 0.0f32
+    let mut pb = 0.0f32
+    let mut pa = 0.0f32
+    let mut ws = 0.0f32
+    let mut j = ya.floor() as i32
+    while (j as f32) < yb {
+        let ylo = ya.max(j as f32)
+        let yhi = yb.min((j + 1) as f32)
+        let wy = yhi - ylo
+        if wy > 0.0f32 {
+            let mut i = xa.floor() as i32
+            while (i as f32) < xb {
+                let xlo = xa.max(i as f32)
+                let xhi = xb.min((i + 1) as f32)
+                let wx = xhi - xlo
+                if wx > 0.0f32 {
+                    let p = img.get_raw(i, j)
+                    let w = wx * wy
+                    ws = ws + w
+                    pr = pr + (p.0 as f32 / 255.0f32) * w
+                    pg = pg + (p.1 as f32 / 255.0f32) * w
+                    pb = pb + (p.2 as f32 / 255.0f32) * w
+                    pa = pa + (p.3 as f32 / 255.0f32) * w
+                }
+                i = i + 1
+            }
+        }
+        j = j + 1
+    }
+    if ws <= 0.0f32 {
+        return Color::transparent()
+    }
+    let a = clamp01(pa / ws)
+    if a <= 0.0001f32 {
+        return Color::transparent()
+    }
+    let r = clamp01(pr / pa)
+    let g = clamp01(pg / pa)
+    let b = clamp01(pb / pa)
+    return Color::from_u8(
+        (r * 255.0f32 + 0.5f32) as u8,
+        (g * 255.0f32 + 0.5f32) as u8,
+        (b * 255.0f32 + 0.5f32) as u8,
+        (a * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
 fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     let x0 = fx.floor() as i32
     let y0 = fy.floor() as i32
@@ -1218,6 +1278,11 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                     ImageScale::Bilinear => bilinear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                     ImageScale::Bicubic => bicubic_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                     ImageScale::Lanczos => lanczos_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
+                    ImageScale::Area => {
+                        let kx = if tiled { sw / (iw * scale) } else { sw / dest.width }
+                        let ky = if tiled { sh / (ih * scale) } else { sh / dest.height }
+                        area_sample(img, sx0 + u * sw, sy0 + v * sh, kx, ky)
+                    }
                 }
                 bmp.blend_pixel(x, y, c, cov)
             }
