@@ -440,6 +440,11 @@
 //! - `lxui::png::encode`：哈希链 LZ77 改 lazy matching（`find_match` 抽成辅助，当前位置匹配后
 //!   前瞻 `pos+1`，更长则发字面量让位）；png_demo 1766 → 1704 字节。
 //!
+//! 绘制通道细化第二十三批（设计稿 §7.53）：
+//! - `lxui::widget::ImageFit` 新增 `Tile`；`paint_decoded_image` 按原始像素尺寸（乘绘制倍率）
+//!   从矩形左上角平铺重复，采样坐标取平铺内小数部分。
+//! - `examples/paint_demo/` X 段追加 `image_tile=...` 逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

@@ -1071,6 +1071,13 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                 dh,
             )
         }
+        ImageFit::Tile => {
+            dest = *rect
+        }
+    }
+    let tiled = match fit {
+        ImageFit::Tile => true,
+        _ => false,
     }
     let lx = rect.x.max(dest.x)
     let ty = rect.y.max(dest.y)
@@ -1089,8 +1096,14 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
             let r = corner_radius_at(px, py, rect, corners)
             let cov = rounded_coverage(px, py, rect, r)
             if cov > 0.0f32 {
-                let u = (px - dest.x) / dest.width
-                let v = (py - dest.y) / dest.height
+                let mut u = (px - dest.x) / dest.width
+                let mut v = (py - dest.y) / dest.height
+                if tiled {
+                    let tu = (px - dest.x) / (iw * scale)
+                    let tv = (py - dest.y) / (ih * scale)
+                    u = tu - tu.floor()
+                    v = tv - tv.floor()
+                }
                 let c = match sampling {
                     ImageScale::Nearest => {
                         let mut sx = (sx0 + u * sw).floor() as i32

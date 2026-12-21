@@ -657,6 +657,7 @@ env.sh                非交互 shell 的工具链路径
 - **lxui 绘制通道细化第二十批（PNG 编码 dynamic Huffman + 哈希链 LZ77）**：按设计稿 §7.50，`packages/lxui/png.lx` 新增 `tokenize`（每位置前驱哈希链、链深 8）、`build_lengths`/`build_codes`/`bw_code`/`rle_lengths`/`deflate_dynamic` 实现 dynamic Huffman 块，`zlib_best` 在 fixed/dynamic 间取较小者，`encode` 改调 `zlib_best`；32×16 棋盘 207 → 169 字节、png_demo 160×120 帧 2365 → 1766 字节，`paint_demo` 断言收紧为 `< 200`，回归 `crates/lx/tests/lxui.rs` 同步；设计稿 §7.50/lib.lx 文档同步。
 - **lxui 绘制通道细化第二十一批（Image 双三次缩放 Bicubic）**：按设计稿 §7.51，`packages/lxui/widget.lx` 的 `ImageScale` 新增 `Bicubic`；`paint.lx` 新增 `cubic_w`/`bicubic_sample`（Catmull-Rom 4×4 邻域，预乘 RGBA 累加后反预乘并 clamp），`paint_decoded_image` 增加 Bicubic 分支；`paint_demo` X 段追加 `image_bicubic=...` 逐像素断言，回归 `crates/lx/tests/lxui.rs` 同步；设计稿 §7.51/lib.lx 文档同步。
 - **lxui 绘制通道细化第二十二批（PNG 编码 LZ77 lazy matching）**：按设计稿 §7.52，`packages/lxui/png.lx` 把哈希链搜索抽成 `find_match`（返回 `len*65536+dist`），`tokenize` 在匹配后前瞻 `pos+1`，下一位置更长则发字面量让位；`png_demo` 160×120 帧 1766 → 1704 字节，回归 `crates/lx/tests/lxui.rs` 同步；设计稿 §7.52/lib.lx 文档同步。
+- **lxui 绘制通道细化第二十三批（Image 平铺 Tile 模式）**：按设计稿 §7.53，`packages/lxui/widget.lx` 的 `ImageFit` 新增 `Tile`；`paint.lx` 的 `paint_decoded_image` 增加 Tile 分支（`dest=*rect`，采样坐标取平铺内小数部分），复用 Nearest/Bilinear/Bicubic 采样；`paint_demo` X 段追加 `image_tile=...` 逐像素断言，回归 `crates/lx/tests/lxui.rs` 同步；设计稿 §7.53/lib.lx 文档同步。
 ## 下一步
 
 1. C11.6（性能向，可选）：分代假设的测量验证、GC 安全点、移动/压缩；GC 的分配—回收—阈值—上限—阻塞点链路已齐（C11.1–C11.5）。
