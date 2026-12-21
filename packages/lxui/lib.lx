@@ -456,6 +456,11 @@
 //!   IDAT 长度比较后决定是否切换；`pixel_key` 全透明像素归一到 0。
 //! - `examples/paint_demo/` X 段追加 `png_palette=...` 断言（调色板 + tRNS）。
 //!
+//! 绘制通道细化第二十六批（设计稿 §7.56）：
+//! - `lxui::png::encode` 对灰度与调色板支持 1/2/4 位低位深打包（`pack_row`/`filter_packed`/
+//!   `make_gray_scanlines`/`gray_bits`），调色板在最小深度与 8 位之间取较短者。
+//! - `examples/paint_demo/` X 段追加 `png_bitdepth=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

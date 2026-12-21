@@ -722,6 +722,109 @@ fn main() {
     assert_eq(trns_enc[55] as i32, 116)
     assert_eq(px(&trns_dec, 0, 0), "10,20,30,128")
     assert_eq(px(&trns_dec, 1, 0), "200,40,60,255")
+    // 低位深打包：灰度 1/2/4 位、调色板 1/2 位
+    let mut g1_bmp = Bitmap::new(5, 2)
+    let mut gx = 0
+    while gx < 5 {
+        let v0: u8 = if gx % 2 == 0 { 0 } else { 255 }
+        let v1: u8 = if gx % 2 == 0 { 255 } else { 0 }
+        g1_bmp.set_pixel(gx, 0, Color::from_u8(v0, v0, v0, 255))
+        g1_bmp.set_pixel(gx, 1, Color::from_u8(v1, v1, v1, 255))
+        gx = gx + 1
+    }
+    let g1_enc = encode(&g1_bmp)
+    let g1_dec = decode(&g1_enc[..]).expect("decode gray1")
+    assert_eq(g1_enc[24] as i32, 1)
+    assert_eq(g1_enc[25] as i32, 0)
+    assert_eq(px(&g1_dec, 4, 0), "0,0,0,255")
+    assert_eq(px(&g1_dec, 0, 1), "255,255,255,255")
+    let mut g2_bmp = Bitmap::new(4, 2)
+    let mut g2v: Vec<u8> = Vec::new()
+    g2v.push(0)
+    g2v.push(85)
+    g2v.push(170)
+    g2v.push(255)
+    g2v.push(255)
+    g2v.push(170)
+    g2v.push(85)
+    g2v.push(0)
+    let mut gi = 0
+    while gi < 8 {
+        let v = g2v[gi as usize]
+        g2_bmp.set_pixel(gi % 4, gi / 4, Color::from_u8(v, v, v, 255))
+        gi = gi + 1
+    }
+    let g2_enc = encode(&g2_bmp)
+    let g2_dec = decode(&g2_enc[..]).expect("decode gray2")
+    assert_eq(g2_enc[24] as i32, 2)
+    assert_eq(px(&g2_dec, 1, 0), "85,85,85,255")
+    assert_eq(px(&g2_dec, 2, 1), "85,85,85,255")
+    let mut g4_bmp = Bitmap::new(4, 2)
+    let mut g4v: Vec<u8> = Vec::new()
+    g4v.push(0)
+    g4v.push(17)
+    g4v.push(34)
+    g4v.push(255)
+    g4v.push(51)
+    g4v.push(68)
+    g4v.push(85)
+    g4v.push(102)
+    let mut gj = 0
+    while gj < 8 {
+        let v = g4v[gj as usize]
+        g4_bmp.set_pixel(gj % 4, gj / 4, Color::from_u8(v, v, v, 255))
+        gj = gj + 1
+    }
+    let g4_enc = encode(&g4_bmp)
+    let g4_dec = decode(&g4_enc[..]).expect("decode gray4")
+    assert_eq(g4_enc[24] as i32, 4)
+    assert_eq(px(&g4_dec, 1, 0), "17,17,17,255")
+    assert_eq(px(&g4_dec, 2, 1), "85,85,85,255")
+    // 调色板 1 位：32×32 双色伪随机图案（1 位打包比 8 位调色板更小）
+    let mut p1_bmp = Bitmap::filled(32, 32, Color::from_u8(200, 40, 60, 255))
+    let mut py = 0
+    while py < 32 {
+        let mut px2 = 0
+        while px2 < 32 {
+            if (px2 * 7 + py * 13) % 5 == 0 {
+                p1_bmp.set_pixel(px2, py, Color::from_u8(10, 20, 30, 128))
+            }
+            px2 = px2 + 1
+        }
+        py = py + 1
+    }
+    let p1_enc = encode(&p1_bmp)
+    let p1_dec = decode(&p1_enc[..]).expect("decode pal1")
+    assert_eq(p1_enc[24] as i32, 1)
+    assert_eq(p1_enc[25] as i32, 3)
+    assert_eq(px(&p1_dec, 0, 0), "10,20,30,128")
+    assert_eq(px(&p1_dec, 1, 0), "200,40,60,255")
+    // 调色板 2 位：16×16 四色
+    let mut p2_bmp = Bitmap::new(16, 16)
+    let mut p2y = 0
+    while p2y < 16 {
+        let mut p2x = 0
+        while p2x < 16 {
+            let k = (p2x + p2y) % 4
+            if k == 0 {
+                p2_bmp.set_pixel(p2x, p2y, Color::from_u8(255, 0, 0, 255))
+            } else if k == 1 {
+                p2_bmp.set_pixel(p2x, p2y, Color::from_u8(0, 255, 0, 255))
+            } else if k == 2 {
+                p2_bmp.set_pixel(p2x, p2y, Color::from_u8(0, 0, 255, 255))
+            } else {
+                p2_bmp.set_pixel(p2x, p2y, Color::from_u8(255, 255, 0, 255))
+            }
+            p2x = p2x + 1
+        }
+        p2y = p2y + 1
+    }
+    let p2_enc = encode(&p2_bmp)
+    let p2_dec = decode(&p2_enc[..]).expect("decode pal2")
+    assert_eq(p2_enc[24] as i32, 2)
+    assert_eq(p2_enc[25] as i32, 3)
+    assert_eq(px(&p2_dec, 3, 0), "255,255,0,255")
+    assert_eq(px(&p2_dec, 0, 1), "0,255,0,255")
     let bad = decode(&[0u8, 1u8, 2u8][..])
     assert_eq(bad.is_none(), true)
     let mut bad_crc = encode(&rt_bmp)
@@ -877,6 +980,7 @@ fn main() {
     println(`png_encode=${comp_png.len() < 200}|${px(&comp_img, 0, 0)}|${px(&comp_img, 4, 0)}|${px(&comp_img, 31, 15)}`)
     println(`png_color=${gray_enc[25] as i32}|${rgb_enc[25] as i32}|${comp_png[25] as i32}|${px(&gray_dec, 1, 1)}|${px(&rgb_dec, 1, 1)}`)
     println(`png_palette=${trns_enc[25] as i32}|${trns_enc[55] as i32}|${px(&trns_dec, 0, 0)}|${px(&trns_dec, 1, 0)}`)
+    println(`png_bitdepth=${g1_enc[24] as i32}|${g2_enc[24] as i32}|${g4_enc[24] as i32}|${p1_enc[24] as i32}|${p2_enc[24] as i32}|${px(&p1_dec, 0, 0)}|${px(&p2_dec, 3, 0)}`)
     println(`image_bicubic=${px(&bc_bmp, 20, 20)}|${px(&bq_bmp, 20, 20)}|${px(&bp3_bmp, 20, 20)}|${px(&bq_ref_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
