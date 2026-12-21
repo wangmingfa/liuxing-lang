@@ -10,7 +10,8 @@
 // - 文本用内置 8×8 点阵字体（`font.lx`，ASCII 0x20–0x7E）按字号缩放绘制，非 ASCII 字素
 //   回退为占位圆角块；真实平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 接入；
 // - 虚线/点线边框按实线绘制；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
-// - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 画占位框；
+// - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 的 `src` 命中内置图标名时
+//   按 `icons.lx` 路径表描边，否则画占位框；
 // - 阴影用 4 层扩散圆角矩形近似模糊。
 
 use @bitmap::Bitmap
@@ -23,6 +24,8 @@ use @font::has_glyph
 use @font::line_height
 use @geom::Point
 use @geom::Rect
+use @icons::has_icon
+use @icons::paint_icon
 use @layout::LayoutTree
 use @layout::layout_widget_scaled
 use @path::Path
@@ -627,7 +630,11 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
         }
         Content::Image { width, height, src } => {
-            paint_image(&mut * bmp, &content, &corners, theme, scale)
+            if has_icon(src) {
+                let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)
+            } else {
+                paint_image(&mut * bmp, &content, &corners, theme, scale)
+            }
         }
         Content::Custom { key, revision, width, height } => {
             paint_placeholder(&mut * bmp, &content, &corners, theme, scale)

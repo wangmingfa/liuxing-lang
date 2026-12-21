@@ -1,0 +1,259 @@
+// 图标几何表（设计稿阶段 2/6 图标）：内置 24×24 视图框的线性图标路径表 + 按名绘制。
+//
+// 每个图标由若干子路径组成，路径点是 24×24 视图框内的 x,y 对（扁平 `Vec<f32>`），
+// `closed` 为真时首尾相连。绘制时按目标矩形等比缩放（取宽高较小边 / 24），
+// 用 `raster.lx` 的 `stroke_line`（圆头线段）描边，线宽固定 2 个视图框单位。
+//
+// 本表是常用图标起步集（18 个），完整 cpui-icons 几何表待上游数据源接入后替换。
+
+use @bitmap::Bitmap
+use @color::Color
+use @geom::Point
+use @geom::Rect
+use @raster::stroke_line
+
+/// 一条图标子路径：`points` 为扁平 x,y 对，`closed` 为真时首尾相连。
+pub struct IconPath {
+    pub points: Vec<f32>,
+    pub closed: bool,
+}
+
+fn line(x1: f32, y1: f32, x2: f32, y2: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    return IconPath { points: v, closed: false }
+}
+
+fn poly3(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(x1)
+    v.push(y1)
+    v.push(x2)
+    v.push(y2)
+    v.push(x3)
+    v.push(y3)
+    return IconPath { points: v, closed: false }
+}
+
+fn circle(cx: f32, cy: f32, r: f32): IconPath {
+    let mut v: Vec<f32> = Vec::new()
+    v.push(cx + r * 1.0f32)
+    v.push(cy)
+    v.push(cx + r * 0.866f32)
+    v.push(cy + r * 0.5f32)
+    v.push(cx + r * 0.5f32)
+    v.push(cy + r * 0.866f32)
+    v.push(cx)
+    v.push(cy + r)
+    v.push(cx - r * 0.5f32)
+    v.push(cy + r * 0.866f32)
+    v.push(cx - r * 0.866f32)
+    v.push(cy + r * 0.5f32)
+    v.push(cx - r)
+    v.push(cy)
+    v.push(cx - r * 0.866f32)
+    v.push(cy - r * 0.5f32)
+    v.push(cx - r * 0.5f32)
+    v.push(cy - r * 0.866f32)
+    v.push(cx)
+    v.push(cy - r)
+    v.push(cx + r * 0.5f32)
+    v.push(cy - r * 0.866f32)
+    v.push(cx + r * 0.866f32)
+    v.push(cy - r * 0.5f32)
+    return IconPath { points: v, closed: true }
+}
+
+fn add(paths: &mut Vec<IconPath>, p: IconPath) {
+    paths.push(p)
+}
+
+/// 全部内置图标名（固定顺序）。
+pub fn icon_names(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("check")
+    v.push("close")
+    v.push("plus")
+    v.push("minus")
+    v.push("menu")
+    v.push("search")
+    v.push("home")
+    v.push("user")
+    v.push("settings")
+    v.push("info")
+    v.push("warning")
+    v.push("error")
+    v.push("chevron_left")
+    v.push("chevron_right")
+    v.push("chevron_up")
+    v.push("chevron_down")
+    v.push("arrow_left")
+    v.push("arrow_right")
+    return v
+}
+
+/// 内置图标数量。
+pub fn icon_count(): usize {
+    return icon_names().len()
+}
+
+/// 按名字查找图标下标，找不到返回 -1。
+pub fn find_icon(name: str): i32 {
+    let names = icon_names()
+    let mut i: usize = 0
+    while i < names.len() {
+        if names[i] == name {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 是否内置了该名字的图标。
+pub fn has_icon(name: str): bool {
+    return find_icon(name) >= 0
+}
+
+/// 取图标子路径表；未知名字返回 `None`。
+pub fn icon_paths(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "check" {
+        add(&mut paths, poly3(5.0f32, 12.0f32, 10.0f32, 17.0f32, 19.0f32, 7.0f32))
+    } else if name == "close" {
+        add(&mut paths, line(6.0f32, 6.0f32, 18.0f32, 18.0f32))
+        add(&mut paths, line(18.0f32, 6.0f32, 6.0f32, 18.0f32))
+    } else if name == "plus" {
+        add(&mut paths, line(12.0f32, 5.0f32, 12.0f32, 19.0f32))
+        add(&mut paths, line(5.0f32, 12.0f32, 19.0f32, 12.0f32))
+    } else if name == "minus" {
+        add(&mut paths, line(5.0f32, 12.0f32, 19.0f32, 12.0f32))
+    } else if name == "menu" {
+        add(&mut paths, line(4.0f32, 7.0f32, 20.0f32, 7.0f32))
+        add(&mut paths, line(4.0f32, 12.0f32, 20.0f32, 12.0f32))
+        add(&mut paths, line(4.0f32, 17.0f32, 20.0f32, 17.0f32))
+    } else if name == "search" {
+        add(&mut paths, circle(10.5f32, 10.5f32, 6.0f32))
+        add(&mut paths, line(15.0f32, 15.0f32, 20.0f32, 20.0f32))
+    } else if name == "home" {
+        add(&mut paths, poly3(3.0f32, 11.0f32, 12.0f32, 3.0f32, 21.0f32, 11.0f32))
+        let mut body: Vec<f32> = Vec::new()
+        body.push(6.0f32)
+        body.push(20.0f32)
+        body.push(6.0f32)
+        body.push(11.0f32)
+        body.push(18.0f32)
+        body.push(11.0f32)
+        body.push(18.0f32)
+        body.push(20.0f32)
+        add(&mut paths, IconPath { points: body, closed: true })
+    } else if name == "user" {
+        add(&mut paths, circle(12.0f32, 8.0f32, 4.0f32))
+        let mut sh: Vec<f32> = Vec::new()
+        sh.push(4.0f32)
+        sh.push(20.0f32)
+        sh.push(6.0f32)
+        sh.push(16.0f32)
+        sh.push(9.0f32)
+        sh.push(14.0f32)
+        sh.push(15.0f32)
+        sh.push(14.0f32)
+        sh.push(18.0f32)
+        sh.push(16.0f32)
+        sh.push(20.0f32)
+        sh.push(20.0f32)
+        add(&mut paths, IconPath { points: sh, closed: false })
+    } else if name == "settings" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 5.0f32))
+        add(&mut paths, line(12.0f32, 3.0f32, 12.0f32, 6.0f32))
+        add(&mut paths, line(12.0f32, 18.0f32, 12.0f32, 21.0f32))
+        add(&mut paths, line(3.0f32, 12.0f32, 6.0f32, 12.0f32))
+        add(&mut paths, line(18.0f32, 12.0f32, 21.0f32, 12.0f32))
+        add(&mut paths, line(5.6f32, 5.6f32, 7.8f32, 7.8f32))
+        add(&mut paths, line(16.2f32, 16.2f32, 18.4f32, 18.4f32))
+        add(&mut paths, line(18.4f32, 5.6f32, 16.2f32, 7.8f32))
+        add(&mut paths, line(7.8f32, 16.2f32, 5.6f32, 18.4f32))
+    } else if name == "info" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 8.0f32))
+        add(&mut paths, line(12.0f32, 11.0f32, 12.0f32, 17.0f32))
+        add(&mut paths, line(12.0f32, 7.0f32, 12.0f32, 8.0f32))
+    } else if name == "warning" {
+        let mut tri: Vec<f32> = Vec::new()
+        tri.push(12.0f32)
+        tri.push(3.0f32)
+        tri.push(21.0f32)
+        tri.push(19.0f32)
+        tri.push(3.0f32)
+        tri.push(19.0f32)
+        add(&mut paths, IconPath { points: tri, closed: true })
+        add(&mut paths, line(12.0f32, 9.0f32, 12.0f32, 14.0f32))
+        add(&mut paths, line(12.0f32, 16.0f32, 12.0f32, 17.0f32))
+    } else if name == "error" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 8.0f32))
+        add(&mut paths, line(8.0f32, 8.0f32, 16.0f32, 16.0f32))
+        add(&mut paths, line(16.0f32, 8.0f32, 8.0f32, 16.0f32))
+    } else if name == "chevron_left" {
+        add(&mut paths, poly3(15.0f32, 5.0f32, 8.0f32, 12.0f32, 15.0f32, 19.0f32))
+    } else if name == "chevron_right" {
+        add(&mut paths, poly3(9.0f32, 5.0f32, 16.0f32, 12.0f32, 9.0f32, 19.0f32))
+    } else if name == "chevron_up" {
+        add(&mut paths, poly3(5.0f32, 15.0f32, 12.0f32, 8.0f32, 19.0f32, 15.0f32))
+    } else if name == "chevron_down" {
+        add(&mut paths, poly3(5.0f32, 9.0f32, 12.0f32, 16.0f32, 19.0f32, 9.0f32))
+    } else if name == "arrow_left" {
+        add(&mut paths, line(19.0f32, 12.0f32, 5.0f32, 12.0f32))
+        add(&mut paths, poly3(11.0f32, 6.0f32, 5.0f32, 12.0f32, 11.0f32, 18.0f32))
+    } else if name == "arrow_right" {
+        add(&mut paths, line(5.0f32, 12.0f32, 19.0f32, 12.0f32))
+        add(&mut paths, poly3(13.0f32, 6.0f32, 19.0f32, 12.0f32, 13.0f32, 18.0f32))
+    } else {
+        return Option::None
+    }
+    return Option::Some(paths)
+}
+
+fn stroke_path(bmp: &mut Bitmap, rect: &Rect, pts: &Vec<f32>, closed: bool, s: f32, sw: f32, color: Color) {
+    let n = pts.len() / 2usize
+    let mut i: usize = 0
+    while i + 1 < n {
+        let a = Point::new(rect.x + pts[i * 2] * s, rect.y + pts[i * 2 + 1] * s)
+        let b = Point::new(rect.x + pts[(i + 1) * 2] * s, rect.y + pts[(i + 1) * 2 + 1] * s)
+        stroke_line(&mut * bmp, &a, &b, sw, color)
+        i = i + 1
+    }
+    if closed && n > 2 {
+        let a = Point::new(rect.x + pts[(n - 1) * 2] * s, rect.y + pts[(n - 1) * 2 + 1] * s)
+        let b = Point::new(rect.x + pts[0] * s, rect.y + pts[1] * s)
+        stroke_line(&mut * bmp, &a, &b, sw, color)
+    }
+}
+
+/// 把命名图标按目标矩形等比描边画进位图；未知名字不画并返回 false。
+/// 线宽固定 2 个视图框单位（随图标尺寸缩放），颜色由调用方给出。
+pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool {
+    let mut paths: Vec<IconPath> = Vec::new()
+    let mut found = false
+    match icon_paths(name) {
+        Option::Some(p) => {
+            paths = p
+            found = true
+        }
+        Option::None => {}
+    }
+    if !found {
+        return false
+    }
+    if rect.is_empty() {
+        return true
+    }
+    let m = if rect.width < rect.height { rect.width } else { rect.height }
+    let s = m / 24.0f32
+    let sw = 2.0f32 * s
+    for p in paths {
+        stroke_path(&mut * bmp, rect, &p.points, p.closed, s, sw, color)
+    }
+    return true
+}

@@ -165,6 +165,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `paint.lx` | L2 | 绘制通道（paint pass）：`paint_widget`/`render_widget` 按 `LayoutTree` 矩形把 Widget 值树画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动 + Content 形状） |
 | `font.lx` | L2 | 内置 8×8 ASCII 点阵字形表（0x20–0x7E）与文本度量（`glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`） |
 | `textlayout.lx` | L2 | 文本排版：`layout_lines`（像素宽度贪心折行，UAX #14 断点优先、无断点硬切、换行/空段落）与 `line_visual_order`（UAX #9 L2 行内视觉顺序） |
+| `icons.lx` | L2 | 图标几何表：18 个 24×24 视图框线性图标路径（`icon_names`/`icon_count`/`find_icon`/`has_icon`/`icon_paths`/`paint_icon`），paint 的 `Content::Image` 按名描边 |
 | `frame/assertions.lx` | 测试 | 测试 harness element 断言（`count_nodes`/`texts`/`has_text`/`count_key`/`count_kind`/`count_focusable`/`count_closable`/`count_clickable`/`max_depth`、`LayoutTree` 矩形查询） |
 | `frame/snapshot.lx` | 测试 | 测试 harness 位图快照（`LXSNAP 1` RLE 文本编解码、逐像素 diff、文件读写与 `check_snapshot` 三态） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
@@ -173,7 +174,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `examples/textlayout_demo/` | 示例 | 文本排版：像素折行/硬切/换行空段落/bidi 视觉序/对齐与混排绘制 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架、绘制通道与内置点阵字体文本绘制、阶段 8 第一批测试 harness（`lxui::frame` element 断言 + 位图快照，见 §7.26）、阶段 3 第六批文本排版接入绘制（`textlayout.lx`：UAX #14 像素断行 + bidi 重排 + 文本对齐，见 §7.27）均已落地（见 §7.2–§7.27）；尚未做：`lxpf` 平台 API 真实现（阶段 0/6）、平台字体光栅、108 widget 简化实现细化、阶段 8 其余测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架、绘制通道与内置点阵字体文本绘制、阶段 8 第一批测试 harness（`lxui::frame` element 断言 + 位图快照，见 §7.26）、阶段 3 第六批文本排版接入绘制（`textlayout.lx`：UAX #14 像素断行 + bidi 重排 + 文本对齐，见 §7.27）、图标几何表起步集（`icons.lx` + paint 按名描边，见 §7.28）均已落地（见 §7.2–§7.28）；尚未做：`lxpf` 平台 API 真实现（阶段 0/6）、平台字体光栅、完整 cpui-icons 几何表移植、108 widget 简化实现细化、阶段 8 其余测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 
@@ -527,7 +528,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 按 §10.2「示例移植」建 icons 示例 `packages/lxui/examples/icons/`：图标示例——用图标相关 widget 构造函数搭图标网格（icon/avatar/badge），`layout_widget` 求解后打印节点数与根矩形。
 
-- 示例 `packages/lxui/examples/icons/`（全 ASCII：节点数与根矩形）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects`（2 行断言：9 节点、根 320x120）。
+- 示例 `packages/lxui/examples/icons/`（全 ASCII：节点数与根矩形；2026-12-21 扩展图标表查询/描边/回退断言，见 §7.28）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects`（5 行断言）。
 
 ### 7.15 阶段 5 验收：theme 示例（2026-12-19）
 
@@ -666,6 +667,16 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：平台字体光栅化（仍内置 8×8 点阵 ASCII + 非 ASCII 占位块）；垂直对齐（只做水平对齐）；按段落基础方向推断（`line_visual_order` 固定 `base_level=0`，纯 RTL 段落按 L2 仍整行反转，但数字等弱类型级别未按段落 RTL 基线重算）；断行按字素宽累加而非 shaping 的 x_advance（shaping 宽度接入待平台字体 FFI）；行尾空格不悬挂（空格计入上一行宽度）。
 - **示例** `packages/lxui/examples/textlayout_demo/`（A–G：UAX #14 断点折行与关闭折行、无断点硬切、显式换行/空段落/尾随换行/空文本、纯 LTR/纯 RTL/混排视觉顺序、Start/Center/End 对齐逐像素、bidi 混排绘制、折行绘制）；回归 `crates/lx/tests/lxui.rs::textlayout_demo_pixel_wrap_bidi_and_align`。
 - **踩坑**：`line_visual_order` 里下标循环变量要与 `order.len()`（`usize`）同型，`let mut p = 0` 会推成 i32 报 LX0211；`Style` 加字段必须同步 `default()` 与 `dup()`；`Style` 字段名与链式方法同名（如 `text_align`）合法（同 `padding`/`gap`）；size 10 的 0.6em 字素 cell 宽 6 时点阵抗锯齿会产生部分覆盖灰像素（如 B 首行左缘 `128,128,128,255`），断言要按覆盖率取点。
+
+### 7.28 阶段 2/6 图标：内置图标几何表 `lxui::icons` + paint 按名描边（2026-12-21）
+
+按 §1.1「`cpui-icons` 数据表 lx 可写」与 §4.2 `icons.lx` 落地图标几何表起步集；完整 cpui-icons（3,205 行）数据源当前不可用，先内置 18 个常用线性图标，后续替换/扩充表数据即可。
+
+- **模块**（`packages/lxui/icons.lx`）：`IconPath { points: Vec<f32>, closed: bool }`（24×24 视图框内扁平 x,y 对）；`icon_names(): Vec<str>`（固定顺序 18 个：`check`/`close`/`plus`/`minus`/`menu`/`search`/`home`/`user`/`settings`/`info`/`warning`/`error`/`chevron_left`/`chevron_right`/`chevron_up`/`chevron_down`/`arrow_left`/`arrow_right`）、`icon_count()`、`find_icon(name): i32`（找不到 -1）、`has_icon(name)`、`icon_paths(name): Option<Vec<IconPath>>`（未知名字 `None`）、`paint_icon(bmp, rect, name, color): bool`（按 `min(w,h)/24` 等比缩放，线宽固定 2 个视图框单位，`stroke_line` 圆头描边；未知名字不画返回 false）。
+- **paint 接入**（`packages/lxui/paint.lx`）：`Content::Image` 的 `src` 命中 `has_icon` 时用 `theme.foreground` 画图标（`Widget::icon("home", 24)` 直接生效），否则仍走 `paint_image` 占位框（`avatar("user.png")`、`image("a.png")` 等路径不受影响）。
+- **边界（明确不做）**：完整 cpui-icons 几何表移植（数据源缺失，先 18 个起步集）；填充图标/多色图标（仅单色描边）；SVG 路径语法解析（表内直接存折线点）；图标缓存/图集（每次按路径描边）；旋转/镜像。
+- **示例** `packages/lxui/examples/icons/` 扩展（表查询：数量/下标/存在性/路径数/未知名字；`paint_icon` 与 `render_widget` 逐像素；未知名字回退占位框）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 扩到 5 行断言。
+- **踩坑**：lx codegen 对 `&vec[i].field` 与 `&vec[i].field` 下标/字段嵌套访问推不出类型（LX0251「代码生成找不到字段 / 无法推断字段访问的类型」），改 `for p in paths` 按值迭代或把 `&Vec<f32>` 传进辅助函数；`match` 表达式直接赋给 `let` 再 `for p in paths` 也推不出类型，改成预声明 `let mut paths: Vec<IconPath>` + 语句式 `match` + `found` 标志；`paint_icon` 返回 `bool` 在 `match` 分支里当语句要写 `let _ = paint_icon(...)`，否则分支类型不一致（LX0211）；`Theme::light().foreground` 是 `#18181b` 不是纯黑；线段端点处 4×4 超采样覆盖率可能不是 100%，逐像素断言取线段中段而非顶点。
 
 ## 8. 明确不做（省得下次重复讨论）
 

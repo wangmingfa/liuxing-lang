@@ -633,7 +633,13 @@ fn icons_demo_icon_grid_layouts_and_prints_expected_rects() {
     );
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
-        vec!["icons_nodes=9", "root=320x120"],
+        vec![
+            "icons_nodes=9",
+            "root=320x120",
+            "table=count=18|check=0|arrow=17|nope=-1|home=true|png=false|paths=1|none=true",
+            "paint=0,0,0,255|0,0,0,255|255,255,255,255",
+            "render=24,24,27,255|255,255,255,255|109,109,118,255",
+        ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 

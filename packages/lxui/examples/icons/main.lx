@@ -1,11 +1,26 @@
-// lxui icons 示例（设计稿阶段 5 验收 §10.2）：图标示例——用图标相关 widget
-// 构造函数搭图标网格，layout 求解后打印节点数与根矩形。
+// lxui icons 示例（设计稿阶段 5 验收 §10.2 + 图标几何表）：用图标相关 widget
+// 构造函数搭图标网格并求解布局；再校验内置图标表查询、按名描边绘制与未知名字回退。
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/icons/main.lx
 // 输出为纯 ASCII，便于逐行断言。
 
+use lxui::bitmap::Bitmap
 use lxui::color::Color
+use lxui::geom::Rect
+use lxui::icons::find_icon
+use lxui::icons::has_icon
+use lxui::icons::icon_count
+use lxui::icons::icon_paths
+use lxui::icons::paint_icon
 use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::theme::Theme
 use lxui::widget::Widget
+
+fn px(bmp: &Bitmap, x: i32, y: i32): str {
+    let c = bmp.get_pixel(x, y)
+    let v = c.to_rgba8()
+    return `${v.0},${v.1},${v.2},${v.3}`
+}
 
 fn main() {
     let mut grid: Vec<Widget> = Vec::new()
@@ -22,4 +37,54 @@ fn main() {
     println(`icons_nodes=${tree.len()}`)
     let r = tree.rect_of(0)
     println(`root=${r.width as i32}x${r.height as i32}`)
+
+    // 图标几何表：18 个内置图标、按名查下标/存在性/路径数、未知名字拒绝
+    assert(icon_count() == 18usize)
+    assert(find_icon("check") == 0i32)
+    assert(find_icon("arrow_right") == 17i32)
+    assert(find_icon("nope") == -1i32)
+    assert(has_icon("home"))
+    assert(!has_icon("user.png"))
+    let mut check_paths = 0usize
+    match icon_paths("check") {
+        Option::Some(ps) => {
+            check_paths = ps.len()
+        }
+        Option::None => {}
+    }
+    let mut unknown_none = false
+    match icon_paths("nope") {
+        Option::Some(ps) => {}
+        Option::None => {
+            unknown_none = true
+        }
+    }
+    assert(check_paths == 1usize)
+    assert(unknown_none)
+    println(`table=count=${icon_count()}|check=${find_icon("check")}|arrow=${find_icon("arrow_right")}|nope=${find_icon("nope")}|home=${has_icon("home")}|png=${has_icon("user.png")}|paths=${check_paths}|none=${unknown_none}`)
+
+    // 按名描边：24×24 白底画 check，折线顶点 (10,17) 处黑、角落 (2,2) 白；未知名字返回 false 且不改像素
+    let white = Color::from_u8(255, 255, 255, 255)
+    let black = Color::from_u8(0, 0, 0, 255)
+    let mut bmp = Bitmap::filled(24, 24, white)
+    let rect = Rect::new(0.0f32, 0.0f32, 24.0f32, 24.0f32)
+    assert(paint_icon(&mut bmp, &rect, "check", black))
+    assert(px(&bmp, 9, 16) == "0,0,0,255")
+    assert(px(&bmp, 5, 12) == "0,0,0,255")
+    assert(px(&bmp, 2, 2) == "255,255,255,255")
+    assert(!paint_icon(&mut bmp, &rect, "nope", black))
+    assert(px(&bmp, 9, 16) == "0,0,0,255")
+    println(`paint=${px(&bmp, 9, 16)}|${px(&bmp, 5, 12)}|${px(&bmp, 2, 2)}`)
+
+    // widget 绘制：icon("check", 24) 走图标路径；icon("unknown", 24) 回退占位框（muted 底 + 边框）
+    let theme = Theme::light()
+    let check_root = Widget::icon("check", 24.0f32)
+    let cb = render_widget(&check_root, 24.0f32, 24.0f32, white, &theme, 1.0f32)
+    assert(px(&cb, 9, 16) == "24,24,27,255")
+    assert(px(&cb, 2, 2) == "255,255,255,255")
+    let unk_root = Widget::icon("unknown", 24.0f32)
+    let ub = render_widget(&unk_root, 24.0f32, 24.0f32, white, &theme, 1.0f32)
+    assert(px(&ub, 12, 12) == "109,109,118,255")
+    assert(px(&ub, 0, 0) != "255,255,255,255")
+    println(`render=${px(&cb, 9, 16)}|${px(&cb, 2, 2)}|${px(&ub, 12, 12)}`)
 }

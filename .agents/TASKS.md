@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 阶段 2/6 图标几何表：`icons.lx` 内置图标路径表 + paint 按名绘制 `Content::Image` + icons 示例扩展 | wangmingfa | `feat/lxui-icons` | 2026-12-21 | `packages/lxui/icons.lx`、`paint.lx`、`examples/icons/main.lx`、`crates/lx/tests/lxui.rs`、`lib.lx`、设计稿、`PROGRESS.md` |
 | 网络剩余缺口：`core::net` 补 UDP（`UdpSocket`）与 Unix domain socket（`UnixStream`/`UnixListener` 及异步版），同步 + 异步双口径，含设计稿、运行时内建、集成测试与文档 | doubao-agent | feat/net-udp-unix | 12-21 | `docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`core/net.lx`、`crates/lx/src/codegen.rs`、`crates/lx/tests/net_udp_unix.rs`、`tests/core/net_udp_unix.lx`、`docs/tutorial/17.resources.md`、`docs/tutorial/19.concurrency.md`、`docs/design/流星语言系统接口分层设计-v2.md` |
 
 
