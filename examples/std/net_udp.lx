@@ -1,0 +1,37 @@
+// 同步 UDP（core::net::UdpSocket）：bind / local_port / connect / send /
+// recv_from / send_to / recv / set_timeout / close。单进程回环收发，离线可跑：
+//   lx run examples/std/net_udp.lx
+use core::net::UdpSocket
+
+fn main(): Result<(), str> {
+    let mut server = UdpSocket::bind("127.0.0.1", 0)?
+    defer server.close()
+    let port = server.local_port()?
+    let mut client = UdpSocket::connect("127.0.0.1", port)?
+    defer client.close()
+
+    let msg = "ping".to_bytes()
+    client.send(&msg[..])?
+    server.set_timeout(3000)?
+    let (data, host, from_port) = server.recv_from(64)?
+    println("server got " + to_string(data.len()) + " bytes from " + host)
+
+    let pong = "pong".to_bytes()
+    server.send_to(&pong[..], host, from_port)?
+    client.set_timeout(3000)?
+    let back = client.recv(64)?
+    println("client got " + to_string(back.len()) + " bytes")
+
+    // 超时后 socket 仍可继续使用
+    server.set_timeout(50)?
+    match server.recv_from(64) {
+        Result::Err(m) => println("timeout: " + m),
+        Result::Ok(_) => println("unexpected packet"),
+    }
+    let again = "ok".to_bytes()
+    client.send(&again[..])?
+    server.set_timeout(3000)?
+    let (d2, _, _) = server.recv_from(64)?
+    println("after timeout got " + to_string(d2.len()) + " bytes")
+    Result::Ok(())
+}

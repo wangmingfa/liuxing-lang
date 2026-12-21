@@ -1,0 +1,56 @@
+// UDP / Unix socket 离线自测：参数校验、未 connect、已关闭等不依赖外网的路径。
+fn main() {
+    match core::net::UdpSocket::bind("127.0.0.1", -1) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::UdpSocket::bind("127.0.0.1", 70000) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::UdpSocket::connect("127.0.0.1", 0) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match core::net::UdpSocket::connect("", 80) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    let r = core::net::UdpSocket::bind("127.0.0.1", 0)
+    let mut sock: core::net::UdpSocket = match r {
+        Result::Ok(v) => v,
+        Result::Err(m) => {
+            println(m)
+            return
+        },
+    }
+    let msg = "x".to_bytes()
+    match sock.send(&msg[..]) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match sock.recv(16) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match sock.send_to(&msg[..], "127.0.0.1", 0) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match sock.recv_from(0) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    println("port_ok " + to_string(sock.local_port().is_ok()))
+    let _ = sock.close()
+    let _ = sock.close()
+    println("closed " + to_string(sock.is_closed()))
+    match sock.local_port() {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+    match sock.set_timeout(10) {
+        Result::Ok(_) => println("ok?"),
+        Result::Err(m) => println(m),
+    }
+}

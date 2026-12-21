@@ -70,6 +70,12 @@ fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_all"
             | "net_async_recv_body"
             | "net_async_h2_request"
+            | "net_async_udp_bind"
+            | "net_async_udp_connect"
+            | "net_async_udp_send"
+            | "net_async_udp_send_to"
+            | "net_async_udp_recv"
+            | "net_async_udp_recv_from"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -5035,6 +5041,8 @@ impl Codegen {
              #include <sys/types.h>\n\
              #include <sys/socket.h>\n\
              #include <sys/time.h>\n\
+             #include <sys/un.h>\n\
+             #include <arpa/inet.h>\n\
              #include <netdb.h>\n\
              #include <netinet/tcp.h>\n\
              #include <fcntl.h>\n\
@@ -6180,6 +6188,236 @@ static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
     *msg = lx_net_lit("peer_port: 不支持的地址族");
     return 1;
 }
+
+static lx_str lx_net_strdup(const char *s, int64_t n) {
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (n > 0) memcpy(p, s, (size_t)n);
+    p[n] = '\0';
+    return (lx_str){ p, n };
+}
+static int32_t lx_net_sock_read_wait(SOCKET s, lx_str *msg) {
+    DWORD tv = 0;
+    int tvl = (int)sizeof tv;
+    if (getsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, &tvl) != 0 || tv == 0) return 0;
+    for (;;) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(s, &rfds);
+        struct timeval stv;
+        stv.tv_sec = (long)(tv / 1000);
+        stv.tv_usec = (long)((tv % 1000) * 1000);
+        int sr = select(0, &rfds, NULL, NULL, &stv);
+        if (sr > 0) return 0;
+        if (sr == 0) { *msg = lx_net_lit("timeout"); return 4; }
+        int se = WSAGetLastError();
+        if (se == WSAEINTR) continue;
+        *msg = lx_net_err_win("udp_recv", se);
+        return 2;
+    }
+}
+static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_bind: 网络初始化失败"); return 2; }
+    if (port < 0 || port > 65535) { *msg = lx_net_lit("udp_bind: 端口必须在 0..65535"); return 1; }
+    const char *h = "0.0.0.0";
+    char *hb = NULL;
+    if (host.len > 0) {
+        hb = (char *)malloc((size_t)host.len + 1);
+        if (!hb) { *msg = lx_net_lit("udp_bind: 内存不足"); return 3; }
+        memcpy(hb, host.data, (size_t)host.len);
+        hb[host.len] = '\0';
+        h = hb;
+    }
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(hb);
+    if (gai != 0) { *msg = lx_net_err_win("udp_bind 地址解析", gai); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        if (bind(s, ai->ai_addr, (int)ai->ai_addrlen) == 0) { got = (int64_t)(uintptr_t)s; break; }
+        last = WSAGetLastError();
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err_win("udp_bind", last ? last : WSAEADDRINUSE); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_udp_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_connect: 网络初始化失败"); return 2; }
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("udp_connect: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("udp_connect: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("udp_connect: 内存不足"); return 3; }
+    memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_err_win("udp_connect 地址解析", gai); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        if (connect(s, ai->ai_addr, (int)ai->ai_addrlen) == 0) { got = (int64_t)(uintptr_t)s; break; }
+        last = WSAGetLastError();
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err_win("udp_connect", last ? last : WSAECONNREFUSED); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_udp_send(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_send: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("udp_send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("udp_send: 参数非法"); return 1; }
+    if (len > 65507) { *msg = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); return 1; }
+    const char *p = data ? data : "";
+    int n = send((SOCKET)(uintptr_t)fd, p, (int)len, 0);
+    if (n == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
+        *msg = lx_net_err_win("udp_send", e);
+        return 2;
+    }
+    if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+    return 0;
+}
+static int32_t lx_net_udp_send_to(int64_t fd, const char *data, int64_t len, lx_str host, int32_t port, lx_str *msg) {
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_send: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("udp_send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("udp_send: 参数非法"); return 1; }
+    if (len > 65507) { *msg = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); return 1; }
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("udp_send: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("udp_send: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("udp_send: 内存不足"); return 3; }
+    memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_err_win("udp_send 地址解析", gai); return 2; }
+    const char *p = data ? data : "";
+    int last = 0;
+    int32_t done = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int n = sendto((SOCKET)(uintptr_t)fd, p, (int)len, 0, ai->ai_addr, (int)ai->ai_addrlen);
+        if (n == SOCKET_ERROR) { last = WSAGetLastError(); continue; }
+        if (n != len) { freeaddrinfo(res); *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        done = 1;
+        break;
+    }
+    freeaddrinfo(res);
+    if (!done) { *msg = lx_net_err_win("udp_send", last ? last : WSAEADDRNOTAVAIL); return 2; }
+    return 0;
+}
+static int32_t lx_net_udp_recv(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_recv: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("udp_recv: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UdpSocket: max 必须大于 0"); return 1; }
+    int64_t lim = max > 65535 ? 65535 : max;
+    int32_t w = lx_net_sock_read_wait((SOCKET)(uintptr_t)fd, msg);
+    if (w != 0) return w;
+    char *tmp = (char *)malloc(65536);
+    if (!tmp) { *msg = lx_net_lit("udp_recv: 内存不足"); return 3; }
+    int n = recv((SOCKET)(uintptr_t)fd, tmp, 65536, 0);
+    if (n == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        free(tmp);
+        if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
+        *msg = lx_net_err_win("udp_recv", e);
+        return 2;
+    }
+    if (n > lim) { free(tmp); *msg = lx_net_lit("UdpSocket: 数据报超过 max 字节"); return 2; }
+    if (n > 0) {
+        char *buf = (char *)malloc((size_t)n);
+        if (!buf) { free(tmp); *msg = lx_net_lit("udp_recv: 内存不足"); return 3; }
+        memcpy(buf, tmp, (size_t)n);
+        *out = buf;
+        *outlen = (int64_t)n;
+    }
+    free(tmp);
+    return 0;
+}
+static int32_t lx_net_udp_recv_from(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *out_host, int32_t *out_port, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    *out_host = (lx_str){ NULL, 0 };
+    *out_port = 0;
+    if (lx_net_wsa() != 0) { *msg = lx_net_lit("udp_recv_from: 网络初始化失败"); return 2; }
+    if (fd < 0) { *msg = lx_net_lit("udp_recv_from: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UdpSocket: max 必须大于 0"); return 1; }
+    int64_t lim = max > 65535 ? 65535 : max;
+    int32_t w = lx_net_sock_read_wait((SOCKET)(uintptr_t)fd, msg);
+    if (w != 0) return w;
+    char *tmp = (char *)malloc(65536);
+    if (!tmp) { *msg = lx_net_lit("udp_recv_from: 内存不足"); return 3; }
+    struct sockaddr_storage from;
+    int fromlen = (int)sizeof from;
+    memset(&from, 0, sizeof from);
+    int n = recvfrom((SOCKET)(uintptr_t)fd, tmp, 65536, 0, (struct sockaddr *)&from, &fromlen);
+    if (n == SOCKET_ERROR) {
+        int e = WSAGetLastError();
+        free(tmp);
+        if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
+        *msg = lx_net_err_win("udp_recv_from", e);
+        return 2;
+    }
+    if (n > lim) { free(tmp); *msg = lx_net_lit("UdpSocket: 数据报超过 max 字节"); return 2; }
+    char hbuf[128];
+    hbuf[0] = '\0';
+    int ok = 0;
+    if (from.ss_family == AF_INET) {
+        if (inet_ntop(AF_INET, &((struct sockaddr_in *)&from)->sin_addr, hbuf, (socklen_t)sizeof hbuf)) {
+            *out_port = (int32_t)ntohs(((struct sockaddr_in *)&from)->sin_port);
+            ok = 1;
+        }
+    } else if (from.ss_family == AF_INET6) {
+        if (inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&from)->sin6_addr, hbuf, (socklen_t)sizeof hbuf)) {
+            *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&from)->sin6_port);
+            ok = 1;
+        }
+    }
+    if (!ok) { free(tmp); *msg = lx_net_lit("udp_recv_from: 不支持的地址族"); return 2; }
+    *out_host = lx_net_strdup(hbuf, (int64_t)strlen(hbuf));
+    if (n > 0) {
+        char *buf = (char *)malloc((size_t)n);
+        if (!buf) { free(tmp); *msg = lx_net_lit("udp_recv_from: 内存不足"); return 3; }
+        memcpy(buf, tmp, (size_t)n);
+        *out = buf;
+        *outlen = (int64_t)n;
+    }
+    free(tmp);
+    return 0;
+}
 "#,
             );
         } else {
@@ -6469,6 +6707,263 @@ static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
     }
     *msg = lx_net_lit("peer_port: 不支持的地址族");
     return 1;
+}
+
+static lx_str lx_net_strdup(const char *s, int64_t n) {
+    char *p = lx_gc_new((size_t)n + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (n > 0) memcpy(p, s, (size_t)n);
+    p[n] = '\0';
+    return (lx_str){ p, n };
+}
+/* UDP 同步阻塞等待：监听/接收前按 SO_RCVTIMEO 做 poll 预等待（与 accept 同口径），
+   超时返回 4（msg="timeout"），避免 macOS/BSD 上不同 socket 层超时行为不一致。 */
+static int32_t lx_net_sock_read_wait(int fd, lx_str *msg) {
+    struct timeval tv;
+    socklen_t tvl = (socklen_t)sizeof tv;
+    if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &tvl) != 0) return 0;
+    if (tv.tv_sec <= 0 && tv.tv_usec <= 0) return 0;
+    int64_t budget = (int64_t)tv.tv_sec * 1000 + (int64_t)(tv.tv_usec + 999) / 1000;
+    if (budget < 1) budget = 1;
+    int64_t remain = budget;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, (int)(remain > 2147483647 ? 2147483647 : remain));
+        if (pr > 0) return 0;
+        if (pr == 0) { *msg = lx_net_lit("timeout"); return 4; }
+        if (errno != EINTR) { *msg = lx_net_err("udp_recv", errno); return 2; }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        int64_t el = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
+        remain = budget - el;
+        if (remain <= 0) { *msg = lx_net_lit("timeout"); return 4; }
+    }
+}
+static int32_t lx_net_udp_bind(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (port < 0 || port > 65535) { *msg = lx_net_lit("udp_bind: 端口必须在 0..65535"); return 1; }
+    const char *h = "0.0.0.0";
+    char *hb = NULL;
+    if (host.len > 0) {
+        hb = (char *)malloc((size_t)host.len + 1);
+        if (!hb) { *msg = lx_net_lit("udp_bind: 内存不足"); return 3; }
+        memcpy(hb, host.data, (size_t)host.len);
+        hb[host.len] = '\0';
+        h = hb;
+    }
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(hb);
+    if (gai != 0) { *msg = lx_net_detail("udp_bind 地址解析", gai_strerror(gai)); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s < 0) { last = errno; continue; }
+        if (bind(s, ai->ai_addr, ai->ai_addrlen) == 0) { got = (int64_t)s; break; }
+        last = errno;
+        close(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err("udp_bind", last ? last : EADDRINUSE); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_udp_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str *msg) {
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("udp_connect: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("udp_connect: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("udp_connect: 内存不足"); return 3; }
+    memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_detail("udp_connect 地址解析", gai_strerror(gai)); return 2; }
+    int last = 0;
+    int64_t got = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s < 0) { last = errno; continue; }
+        if (connect(s, ai->ai_addr, ai->ai_addrlen) == 0) { got = (int64_t)s; break; }
+        last = errno;
+        close(s);
+    }
+    freeaddrinfo(res);
+    if (got < 0) { *msg = lx_net_err("udp_connect", last ? last : ECONNREFUSED); return 2; }
+    *out_fd = got;
+    return 0;
+}
+static int32_t lx_net_udp_send(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("udp_send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("udp_send: 参数非法"); return 1; }
+    if (len > 65507) { *msg = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); return 1; }
+    const char *p = data ? data : "";
+    for (;;) {
+        ssize_t n = send((int)fd, p, (size_t)len, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("udp_send", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+}
+static int32_t lx_net_udp_send_to(int64_t fd, const char *data, int64_t len, lx_str host, int32_t port, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("udp_send: 无效句柄"); return 1; }
+    if (len < 0 || (len > 0 && !data)) { *msg = lx_net_lit("udp_send: 参数非法"); return 1; }
+    if (len > 65507) { *msg = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); return 1; }
+    if (port <= 0 || port > 65535) { *msg = lx_net_lit("udp_send: 端口必须在 1..65535"); return 1; }
+    if (host.len <= 0) { *msg = lx_net_lit("udp_send: 主机为空"); return 1; }
+    char *h = (char *)malloc((size_t)host.len + 1);
+    if (!h) { *msg = lx_net_lit("udp_send: 内存不足"); return 3; }
+    memcpy(h, host.data, (size_t)host.len);
+    h[host.len] = '\0';
+    char portbuf[16];
+    snprintf(portbuf, sizeof portbuf, "%d", (int)port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    struct addrinfo *res = NULL;
+    int gai = getaddrinfo(h, portbuf, &hints, &res);
+    free(h);
+    if (gai != 0) { *msg = lx_net_detail("udp_send 地址解析", gai_strerror(gai)); return 2; }
+    const char *p = data ? data : "";
+    int last = 0;
+    int32_t done = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        for (;;) {
+            ssize_t n = sendto((int)fd, p, (size_t)len, 0, ai->ai_addr, ai->ai_addrlen);
+            if (n < 0) {
+                int e = errno;
+                if (e == EINTR) continue;
+                if (e == EAGAIN || e == EWOULDBLOCK) { freeaddrinfo(res); *msg = lx_net_lit("timeout"); return 4; }
+                last = e;
+                break;
+            }
+            if (n != len) { freeaddrinfo(res); *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+            done = 1;
+            break;
+        }
+        if (done) break;
+    }
+    freeaddrinfo(res);
+    if (!done) { *msg = lx_net_err("udp_send", last ? last : EADDRNOTAVAIL); return 2; }
+    return 0;
+}
+static int32_t lx_net_udp_recv(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    if (fd < 0) { *msg = lx_net_lit("udp_recv: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UdpSocket: max 必须大于 0"); return 1; }
+    int64_t lim = max > 65535 ? 65535 : max;
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    char *tmp = (char *)malloc(65536);
+    if (!tmp) { *msg = lx_net_lit("udp_recv: 内存不足"); return 3; }
+    for (;;) {
+        ssize_t n = recv((int)fd, tmp, 65536, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(tmp);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("udp_recv", e);
+            return 2;
+        }
+        if (n > lim) {
+            free(tmp);
+            *msg = lx_net_lit("UdpSocket: 数据报超过 max 字节");
+            return 2;
+        }
+        if (n > 0) {
+            char *buf = (char *)malloc((size_t)n);
+            if (!buf) { free(tmp); *msg = lx_net_lit("udp_recv: 内存不足"); return 3; }
+            memcpy(buf, tmp, (size_t)n);
+            *out = buf;
+            *outlen = (int64_t)n;
+        }
+        free(tmp);
+        return 0;
+    }
+}
+static int32_t lx_net_udp_recv_from(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *out_host, int32_t *out_port, lx_str *msg) {
+    *out = NULL; *outlen = 0;
+    *out_host = (lx_str){ NULL, 0 };
+    *out_port = 0;
+    if (fd < 0) { *msg = lx_net_lit("udp_recv_from: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UdpSocket: max 必须大于 0"); return 1; }
+    int64_t lim = max > 65535 ? 65535 : max;
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    char *tmp = (char *)malloc(65536);
+    if (!tmp) { *msg = lx_net_lit("udp_recv_from: 内存不足"); return 3; }
+    for (;;) {
+        struct sockaddr_storage from;
+        socklen_t fromlen = (socklen_t)sizeof from;
+        memset(&from, 0, sizeof from);
+        ssize_t n = recvfrom((int)fd, tmp, 65536, 0, (struct sockaddr *)&from, &fromlen);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(tmp);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("udp_recv_from", e);
+            return 2;
+        }
+        if (n > lim) {
+            free(tmp);
+            *msg = lx_net_lit("UdpSocket: 数据报超过 max 字节");
+            return 2;
+        }
+        char hbuf[128];
+        hbuf[0] = '\0';
+        int ok = 0;
+        if (from.ss_family == AF_INET) {
+            if (inet_ntop(AF_INET, &((struct sockaddr_in *)&from)->sin_addr, hbuf, (socklen_t)sizeof hbuf)) {
+                *out_port = (int32_t)ntohs(((struct sockaddr_in *)&from)->sin_port);
+                ok = 1;
+            }
+        } else if (from.ss_family == AF_INET6) {
+            if (inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&from)->sin6_addr, hbuf, (socklen_t)sizeof hbuf)) {
+                *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&from)->sin6_port);
+                ok = 1;
+            }
+        }
+        if (!ok) { free(tmp); *msg = lx_net_lit("udp_recv_from: 不支持的地址族"); return 2; }
+        *out_host = lx_net_strdup(hbuf, (int64_t)strlen(hbuf));
+        if (n > 0) {
+            char *buf = (char *)malloc((size_t)n);
+            if (!buf) { free(tmp); *msg = lx_net_lit("udp_recv_from: 内存不足"); return 3; }
+            memcpy(buf, tmp, (size_t)n);
+            *out = buf;
+            *outlen = (int64_t)n;
+        }
+        free(tmp);
+        return 0;
+    }
 }
 "#
             .replace("__NET_NOSIGPIPE__", nosigpipe)
@@ -10156,8 +10651,729 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, 1); continue; }
+
         e->st = 1;
         e->wid = lx_fdw_register(e->fd, 1, w);
+        return 1;
+    }
+}
+/* ===== L2 异步 UDP：解析复用线程池 + 事件驱动读写等待 ===== */
+typedef struct lx_anet_res_tup {
+    int32_t tag;
+    union {
+        struct { struct { lx_anet_vec_u8 f0; lx_str f1; int32_t f2; } f0; } Ok;
+        struct { lx_str f0; } Err;
+    } u;
+} lx_anet_res_tup;
+typedef struct lx_anet_res_env {
+    lx_str host;
+    int32_t port;
+    int32_t resolved; /* 0=未开始 1=解析中 2=完成(成功或失败) 3=失败 */
+    lx_str err;
+    lx_dns_job *job;
+    lx_dns_addr *addrs;
+    int32_t naddrs;
+} lx_anet_res_env;
+static void lx_anet_res_cancel(lx_anet_res_env *r) {
+    if (r->job) { lx_dns_job_detach(r->job); r->job = NULL; }
+    if (r->addrs) { free(r->addrs); r->addrs = NULL; r->naddrs = 0; }
+}
+static void lx_anet_res_fail(lx_anet_res_env *r, lx_str msg) {
+    r->err = msg;
+    r->resolved = 3;
+}
+/* 返回 0=已解析（失败时 resolved==3 且 err 有效），1=已挂 waiter 等待（*waiting=1） */
+static int32_t lx_anet_res_step(lx_anet_res_env *r, void *w, int32_t *waiting) {
+    *waiting = 0;
+    for (;;) {
+        if (r->resolved == 3) return 0;
+        if (r->resolved == 2) return 0;
+        if (r->resolved == 0) {
+            if (r->host.len <= 0) { lx_anet_res_fail(r, lx_net_lit("地址解析: 主机为空")); return 0; }
+            lx_dns_addr *addrs = NULL;
+            int32_t n = 0;
+            int32_t lit = lx_dns_literal(r->host, r->port, &addrs, &n);
+            if (lit == 2) { lx_anet_res_fail(r, lx_net_lit("地址解析: 内存不足")); return 0; }
+            if (lit == 0) { r->addrs = addrs; r->naddrs = n; r->resolved = 2; return 0; }
+            if (w) {
+                lx_dns_job *job = lx_dns_submit(r->host, r->port);
+                if (job) {
+                    r->job = job;
+                    r->resolved = 1;
+                    if (lx_dns_job_attach(job, w)) { *waiting = 1; return 1; }
+                    continue;
+                }
+            }
+            char *h = lx_dns_cstr(r->host);
+            if (!h) { lx_anet_res_fail(r, lx_net_lit("地址解析: 内存不足")); return 0; }
+            char portbuf[16];
+            snprintf(portbuf, sizeof portbuf, "%d", (int)r->port);
+            int32_t gai = 0, oom = 0;
+            int32_t rr = lx_dns_resolve_cstr(h, portbuf, &addrs, &n, &gai, &oom);
+            free(h);
+            if (rr == 2 || oom) { lx_anet_res_fail(r, lx_net_lit("地址解析: 内存不足")); return 0; }
+            if (rr != 0) {
+                lx_str msg;
+#ifdef _WIN32
+                msg = lx_net_err_win("地址解析", gai);
+#else
+                msg = lx_net_detail("地址解析", gai_strerror(gai));
+#endif
+                lx_anet_res_fail(r, msg);
+                return 0;
+            }
+            r->addrs = addrs;
+            r->naddrs = n;
+            r->resolved = 2;
+            return 0;
+        }
+        /* resolved == 1：等待 DNS job 完成 */
+        lx_dns_job *job = r->job;
+        if (!job) { lx_anet_res_fail(r, lx_net_lit("地址解析: 内部状态错误")); return 0; }
+        lx_dns_addr *addrs = NULL;
+        int32_t n = 0, gai = 0, oom = 0;
+        if (!lx_dns_job_take(job, &addrs, &n, &gai, &oom)) {
+            if (w) {
+                if (lx_dns_job_attach(job, w)) { *waiting = 1; return 1; }
+            } else {
+                lx_dns_job_wait(job);
+            }
+            continue;
+        }
+        r->job = NULL;
+        free(job);
+        if (oom) { lx_anet_res_fail(r, lx_net_lit("地址解析: 内存不足")); return 0; }
+        if (gai != 0) {
+            lx_str msg;
+#ifdef _WIN32
+            msg = lx_net_err_win("地址解析", gai);
+#else
+            msg = lx_net_detail("地址解析", gai_strerror(gai));
+#endif
+            lx_anet_res_fail(r, msg);
+            return 0;
+        }
+        r->addrs = addrs;
+        r->naddrs = n;
+        r->resolved = 2;
+        return 0;
+    }
+}
+static int32_t lx_anet_udp_setnb(int64_t fd, lx_str *msg) {
+#ifdef _WIN32
+    u_long nb = 1;
+    if (ioctlsocket((SOCKET)(uintptr_t)fd, FIONBIO, &nb) != 0) {
+        *msg = lx_net_err_win("set_nonblocking", WSAGetLastError());
+        return 2;
+    }
+#else
+    int fl = fcntl((int)fd, F_GETFL, 0);
+    if (fl < 0 || fcntl((int)fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        *msg = lx_net_err("set_nonblocking", errno);
+        return 2;
+    }
+#endif
+    return 0;
+}
+static void lx_anet_udp_close_fd(int64_t fd) {
+#ifdef _WIN32
+    closesocket((SOCKET)(uintptr_t)fd);
+#else
+    close((int)fd);
+#endif
+}
+static int32_t lx_anet_udp_socket(lx_dns_addr *a, int64_t *out_fd, lx_str *msg) {
+    int64_t fd = -1;
+#ifdef _WIN32
+    SOCKET s = socket(a->family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) { *msg = lx_net_err_win("udp socket", WSAGetLastError()); return 2; }
+    fd = (int64_t)(uintptr_t)s;
+#else
+    int s = socket(a->family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) { *msg = lx_net_err("udp socket", errno); return 2; }
+    fd = (int64_t)s;
+#endif
+    if (lx_anet_udp_setnb(fd, msg) != 0) { lx_anet_udp_close_fd(fd); return 2; }
+    *out_fd = fd;
+    return 0;
+}
+/* 非阻塞 UDP 发送一个数据报：0=成功 1=暂时不可写 2=错误 */
+static int32_t lx_anet_udp_send_once(int64_t fd, const char *data, int64_t len, lx_str *msg) {
+    const char *p = data ? data : "";
+#ifdef _WIN32
+    for (;;) {
+        int n = send((SOCKET)(uintptr_t)fd, p, (int)len, 0);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEINTR) continue;
+            if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) return 1;
+            *msg = lx_net_err_win("udp_send", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+#else
+    for (;;) {
+        ssize_t n = send((int)fd, p, (size_t)len, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) return 1;
+            if (e == EPIPE) { *msg = lx_net_lit("udp_send: 连接已关闭"); return 2; }
+            *msg = lx_net_err("udp_send", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+#endif
+}
+static int32_t lx_anet_udp_sendto_once(int64_t fd, const char *data, int64_t len, const struct sockaddr *sa, int32_t salen, lx_str *msg) {
+    const char *p = data ? data : "";
+#ifdef _WIN32
+    for (;;) {
+        int n = sendto((SOCKET)(uintptr_t)fd, p, (int)len, 0, sa, salen);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEINTR) continue;
+            if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) return 1;
+            *msg = lx_net_err_win("udp_send", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+#else
+    for (;;) {
+        ssize_t n = sendto((int)fd, p, (size_t)len, 0, sa, (socklen_t)salen);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) return 1;
+            *msg = lx_net_err("udp_send", e);
+            return 2;
+        }
+        if (n != len) { *msg = lx_net_lit("udp_send: 数据报发送不完整"); return 2; }
+        return 0;
+    }
+#endif
+}
+/* 非阻塞 UDP 收一个数据报并读满整包；0=OK 1=暂时不可读 2=错误/截断 */
+static int32_t lx_anet_udp_recv_once(int64_t fd, int64_t max, char **out, int64_t *out_len, lx_str *out_host, int32_t *out_port, int32_t with_from, lx_str *msg) {
+    *out = NULL; *out_len = 0;
+    if (fd < 0) { *msg = lx_net_lit("UdpSocket: 无效句柄"); return 2; }
+    if (max <= 0) { *msg = lx_net_lit("UdpSocket: max 必须大于 0"); return 2; }
+    int64_t lim = max > 65535 ? 65535 : max;
+    char *tmp = (char *)malloc(65536);
+    if (!tmp) { *msg = lx_net_lit("udp_recv: 内存不足"); return 2; }
+    for (;;) {
+        struct sockaddr_storage from;
+#ifdef _WIN32
+        int fromlen = (int)sizeof from;
+        int n;
+#else
+        socklen_t fromlen = (socklen_t)sizeof from;
+        ssize_t n;
+#endif
+        memset(&from, 0, sizeof from);
+#ifdef _WIN32
+        if (with_from) n = recvfrom((SOCKET)(uintptr_t)fd, tmp, 65536, 0, (struct sockaddr *)&from, &fromlen);
+        else n = recv((SOCKET)(uintptr_t)fd, tmp, 65536, 0);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEINTR) continue;
+            free(tmp);
+            if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) return 1;
+            *msg = lx_net_err_win("udp_recv", e);
+            return 2;
+        }
+#else
+        if (with_from) n = recvfrom((int)fd, tmp, 65536, 0, (struct sockaddr *)&from, &fromlen);
+        else n = recv((int)fd, tmp, 65536, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(tmp);
+            if (e == EAGAIN || e == EWOULDBLOCK) return 1;
+            *msg = lx_net_err("udp_recv", e);
+            return 2;
+        }
+#endif
+        if (n > lim) {
+            free(tmp);
+            *msg = lx_net_lit("UdpSocket: 数据报超过 max 字节");
+            return 2;
+        }
+        if (with_from) {
+            char hbuf[128];
+            hbuf[0] = '\0';
+            int ok = 0;
+            if (from.ss_family == AF_INET) {
+                if (inet_ntop(AF_INET, &((struct sockaddr_in *)&from)->sin_addr, hbuf, (socklen_t)sizeof hbuf)) {
+                    *out_port = (int32_t)ntohs(((struct sockaddr_in *)&from)->sin_port);
+                    ok = 1;
+                }
+            } else if (from.ss_family == AF_INET6) {
+                if (inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&from)->sin6_addr, hbuf, (socklen_t)sizeof hbuf)) {
+                    *out_port = (int32_t)ntohs(((struct sockaddr_in6 *)&from)->sin6_port);
+                    ok = 1;
+                }
+            }
+            if (!ok) { free(tmp); *msg = lx_net_lit("udp_recv_from: 不支持的地址族"); return 2; }
+            *out_host = lx_net_strdup(hbuf, (int64_t)strlen(hbuf));
+        }
+        if (n > 0) {
+            char *buf = (char *)malloc((size_t)n);
+            if (!buf) { free(tmp); *msg = lx_net_lit("udp_recv: 内存不足"); return 2; }
+            memcpy(buf, tmp, (size_t)n);
+            *out = buf;
+            *out_len = (int64_t)n;
+        }
+        free(tmp);
+        return 0;
+    }
+}
+static void lx_anet_udp_fill_recv_err(void *ret, int32_t with_from, lx_str msg) {
+    if (with_from) {
+        lx_anet_res_tup *r = (lx_anet_res_tup *)ret;
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+    } else {
+        lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+    }
+}
+typedef struct lx_anet_udp_bind_env {
+    lx_anet_res_env res;
+    int32_t st; /* 0=进行中 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_udp_bind_env;
+static void lx_anet_udp_bind_cancel(void *envv) {
+    lx_anet_udp_bind_env *e = (lx_anet_udp_bind_env *)envv;
+    lx_anet_res_cancel(&e->res);
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
+    lx_anet_udp_bind_env *e = (lx_anet_udp_bind_env *)envv;
+    lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        lx_anet_res_cancel(&e->res);
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->res.resolved == 0) {
+        if (e->res.port < 0 || e->res.port > 65535) {
+            lx_anet_res_fail(&e->res, lx_net_lit("udp_bind: 端口必须在 0..65535"));
+        } else if (e->res.host.len <= 0) {
+            e->res.host = lx_net_lit("0.0.0.0");
+        }
+    }
+    int32_t waiting = 0;
+    lx_anet_res_step(&e->res, w, &waiting);
+    if (waiting) return 1;
+    if (e->res.resolved == 3) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+        lx_anet_res_cancel(&e->res);
+        return 0;
+    }
+    lx_str last = lx_net_lit("udp_bind: 绑定失败");
+    for (int32_t i = 0; i < e->res.naddrs; i++) {
+        lx_dns_addr *a = &e->res.addrs[i];
+        int64_t fd = -1;
+        lx_str msg = (lx_str){ NULL, 0 };
+        if (lx_anet_udp_socket(a, &fd, &msg) != 0) { last = msg; continue; }
+        int br;
+#ifdef _WIN32
+        br = bind((SOCKET)(uintptr_t)fd, (struct sockaddr *)&a->ss, (int)a->len);
+        if (br != 0) last = lx_net_err_win("udp_bind", WSAGetLastError());
+#else
+        br = bind((int)fd, (struct sockaddr *)&a->ss, a->len);
+        if (br != 0) last = lx_net_err("udp_bind", errno);
+#endif
+        if (br == 0) {
+            lx_anet_res_cancel(&e->res);
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+            return 0;
+        }
+        lx_anet_udp_close_fd(fd);
+    }
+    lx_anet_res_cancel(&e->res);
+    e->st = 2; e->have_result = 1;
+    if (r) { r->tag = 1; r->u.Err.f0 = last; }
+    return 0;
+}
+typedef struct lx_anet_udp_connect_env {
+    lx_anet_res_env res;
+    int64_t fd;
+    int64_t wid;
+    int32_t next_idx;
+    int32_t st; /* 0=解析 4=尝试连接 1=等待可写 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_udp_connect_env;
+static void lx_anet_udp_connect_cancel(void *envv) {
+    lx_anet_udp_connect_env *e = (lx_anet_udp_connect_env *)envv;
+    lx_anet_res_cancel(&e->res);
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st == 1 && e->fd >= 0) { lx_anet_udp_close_fd(e->fd); e->fd = -1; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
+    lx_anet_udp_connect_env *e = (lx_anet_udp_connect_env *)envv;
+    lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        lx_anet_res_cancel(&e->res);
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        if (e->st == 1 && e->fd >= 0) { lx_anet_udp_close_fd(e->fd); e->fd = -1; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->res.resolved == 0) {
+        if (e->res.port <= 0 || e->res.port > 65535) {
+            lx_anet_res_fail(&e->res, lx_net_lit("udp_connect: 端口必须在 1..65535"));
+        }
+    }
+    for (;;) {
+        if (e->st == 0) {
+            int32_t waiting = 0;
+            lx_anet_res_step(&e->res, w, &waiting);
+            if (waiting) return 1;
+            if (e->res.resolved == 3) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+                lx_anet_res_cancel(&e->res);
+                return 0;
+            }
+            e->next_idx = 0;
+            e->st = 4;
+        }
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t fr = lx_anet_connect_finish(e->fd, &msg);
+            if (fr == 0) {
+                int64_t fd = e->fd;
+                e->fd = -1;
+                lx_anet_res_cancel(&e->res);
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                return 0;
+            }
+            lx_anet_udp_close_fd(e->fd);
+            e->fd = -1;
+            e->next_idx++;
+            e->st = 4;
+        }
+        if (e->st == 4) {
+            lx_str last = lx_net_lit("udp_connect: 连接失败");
+            int32_t pending = 0;
+            while (e->next_idx < e->res.naddrs) {
+                lx_dns_addr *a = &e->res.addrs[e->next_idx];
+                int64_t fd = -1;
+                lx_str msg = (lx_str){ NULL, 0 };
+                if (lx_anet_udp_socket(a, &fd, &msg) != 0) { last = msg; e->next_idx++; continue; }
+                int cr;
+#ifdef _WIN32
+                cr = connect((SOCKET)(uintptr_t)fd, (struct sockaddr *)&a->ss, (int)a->len);
+                if (cr == 0) {
+                    lx_anet_res_cancel(&e->res);
+                    e->st = 2; e->have_result = 1;
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    return 0;
+                }
+                {
+                    int ce = WSAGetLastError();
+                    if (ce == WSAEWOULDBLOCK || ce == WSAEINPROGRESS) pending = 1;
+                    else { last = lx_net_err_win("udp_connect", ce); lx_anet_udp_close_fd(fd); e->next_idx++; continue; }
+                }
+#else
+                cr = connect((int)fd, (struct sockaddr *)&a->ss, a->len);
+                if (cr == 0) {
+                    lx_anet_res_cancel(&e->res);
+                    e->st = 2; e->have_result = 1;
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    return 0;
+                }
+                {
+                    int ce = errno;
+                    if (ce == EINPROGRESS || ce == EWOULDBLOCK) pending = 1;
+                    else { last = lx_net_err("udp_connect", ce); lx_anet_udp_close_fd(fd); e->next_idx++; continue; }
+                }
+#endif
+                e->fd = fd;
+                if (!w) {
+                    lx_fdw_block(fd, 2);
+                    lx_str fmsg = (lx_str){ NULL, 0 };
+                    if (lx_anet_connect_finish(fd, &fmsg) == 0) {
+                        int64_t ofd = e->fd;
+                        e->fd = -1;
+                        lx_anet_res_cancel(&e->res);
+                        e->st = 2; e->have_result = 1;
+                        if (r) { r->tag = 0; r->u.Ok.f0 = ofd; }
+                        return 0;
+                    }
+                    last = fmsg;
+                    lx_anet_udp_close_fd(fd);
+                    e->fd = -1;
+                    e->next_idx++;
+                    pending = 0;
+                    continue;
+                }
+                e->wid = lx_fdw_register(fd, 2, w);
+                e->st = 1;
+                return 1;
+            }
+            (void)pending;
+            lx_anet_res_cancel(&e->res);
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = last; }
+            return 0;
+        }
+    }
+}
+typedef struct lx_anet_udp_send_env {
+    int64_t fd;
+    const char *data;
+    int64_t len;
+    int64_t wid;
+    int32_t st; /* 0=尝试发送 1=等待可写 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_udp_send_env;
+static void lx_anet_udp_send_cancel(void *envv) {
+    lx_anet_udp_send_env *e = (lx_anet_udp_send_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_udp_send_poll(void *envv, void *ret, void *w) {
+    lx_anet_udp_send_env *e = (lx_anet_udp_send_env *)envv;
+    lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->len < 0 || e->len > 65507) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); }
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        lx_str msg = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_udp_send_once(e->fd, e->data, e->len, &msg);
+        if (rc == 0) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 0; }
+            return 0;
+        }
+        if (rc == 2) {
+            e->st = 2; e->have_result = 1;
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            return 0;
+        }
+        if (!w) { lx_fdw_block(e->fd, 2); continue; }
+        e->wid = lx_fdw_register(e->fd, 2, w);
+        e->st = 1;
+        return 1;
+    }
+}
+typedef struct lx_anet_udp_send_to_env {
+    int64_t fd;
+    const char *data;
+    int64_t len;
+    lx_anet_res_env res;
+    int32_t next_idx;
+    int64_t wid;
+    int32_t st; /* 0=解析/尝试发送 1=等待可写 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_udp_send_to_env;
+static void lx_anet_udp_send_to_cancel(void *envv) {
+    lx_anet_udp_send_to_env *e = (lx_anet_udp_send_to_env *)envv;
+    lx_anet_res_cancel(&e->res);
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
+    lx_anet_udp_send_to_env *e = (lx_anet_udp_send_to_env *)envv;
+    lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        lx_anet_res_cancel(&e->res);
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        return 0;
+    }
+    if (e->len < 0 || e->len > 65507) {
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); }
+        return 0;
+    }
+    if (e->st == 0 && e->res.resolved == 0) {
+        if (e->res.port <= 0 || e->res.port > 65535) {
+            lx_anet_res_fail(&e->res, lx_net_lit("udp_send: 端口必须在 1..65535"));
+        }
+    }
+    for (;;) {
+        if (e->st == 0 && e->res.resolved != 2) {
+            int32_t waiting = 0;
+            lx_anet_res_step(&e->res, w, &waiting);
+            if (waiting) return 1;
+            if (e->res.resolved == 3) {
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+                lx_anet_res_cancel(&e->res);
+                return 0;
+            }
+        }
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        lx_str last = lx_net_lit("udp_send: 发送失败");
+        while (e->next_idx < e->res.naddrs) {
+            lx_dns_addr *a = &e->res.addrs[e->next_idx];
+            lx_str msg = (lx_str){ NULL, 0 };
+            int32_t rc = lx_anet_udp_sendto_once(e->fd, e->data, e->len, (struct sockaddr *)&a->ss, a->len, &msg);
+            if (rc == 0) {
+                lx_anet_res_cancel(&e->res);
+                e->st = 2; e->have_result = 1;
+                if (r) { r->tag = 0; }
+                return 0;
+            }
+            if (rc == 2) {
+                last = msg;
+                e->next_idx++;
+                continue;
+            }
+            if (!w) { lx_fdw_block(e->fd, 2); continue; }
+            e->wid = lx_fdw_register(e->fd, 2, w);
+            e->st = 1;
+            return 1;
+        }
+        lx_anet_res_cancel(&e->res);
+        e->st = 2; e->have_result = 1;
+        if (r) { r->tag = 1; r->u.Err.f0 = last; }
+        return 0;
+    }
+}
+typedef struct lx_anet_udp_recv_env {
+    int64_t fd;
+    int64_t max;
+    int64_t wid;
+    int32_t with_from;
+    int32_t st; /* 0=尝试读取 1=等待可读 2=完成/取消 */
+    int32_t have_result;
+} lx_anet_udp_recv_env;
+static void lx_anet_udp_recv_cancel(void *envv) {
+    lx_anet_udp_recv_env *e = (lx_anet_udp_recv_env *)envv;
+    if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+    if (e->st != 2) { e->st = 2; e->have_result = 0; }
+}
+static int lx_anet_udp_recv_poll(void *envv, void *ret, void *w) {
+    lx_anet_udp_recv_env *e = (lx_anet_udp_recv_env *)envv;
+    if (e->st == 2) {
+        if (!e->have_result) {
+            lx_anet_udp_fill_recv_err(ret, e->with_from, lx_net_lit("cancelled"));
+            e->have_result = 1;
+        }
+        return 0;
+    }
+    if (lx_check_cancelled()) {
+        if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
+        e->st = 2; e->have_result = 1;
+        lx_anet_udp_fill_recv_err(ret, e->with_from, lx_net_lit("cancelled"));
+        return 0;
+    }
+    if (e->max <= 0) {
+        e->st = 2; e->have_result = 1;
+        lx_anet_udp_fill_recv_err(ret, e->with_from, lx_net_lit("UdpSocket: max 必须大于 0"));
+        return 0;
+    }
+    for (;;) {
+        if (e->st == 1) {
+            if (e->wid) {
+                if (!lx_fdw_consume(e->wid)) return 1;
+                e->wid = 0;
+            }
+            e->st = 0;
+        }
+        char *buf = NULL;
+        int64_t n = 0;
+        lx_str host = (lx_str){ NULL, 0 };
+        int32_t port = 0;
+        lx_str msg = (lx_str){ NULL, 0 };
+        int32_t rc = lx_anet_udp_recv_once(e->fd, e->max, &buf, &n, &host, &port, e->with_from, &msg);
+        if (rc == 0) {
+            e->st = 2; e->have_result = 1;
+            if (e->with_from) {
+                lx_anet_res_tup *r = (lx_anet_res_tup *)ret;
+                if (r) {
+                    r->tag = 0;
+                    r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, n, n };
+                    r->u.Ok.f0.f1 = host;
+                    r->u.Ok.f0.f2 = port;
+                }
+            } else {
+                lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
+                if (r) {
+                    r->tag = 0;
+                    r->u.Ok.f0 = (lx_anet_vec_u8){ buf, n, n };
+                }
+            }
+            return 0;
+        }
+        if (rc == 2) {
+            e->st = 2; e->have_result = 1;
+            lx_anet_udp_fill_recv_err(ret, e->with_from, msg);
+            return 0;
+        }
+        if (!w) { lx_fdw_block(e->fd, 1); continue; }
+        e->wid = lx_fdw_register(e->fd, 1, w);
+        e->st = 1;
         return 1;
     }
 }
@@ -15411,6 +16627,169 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 );
                 (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
             }
+            "net_async_udp_bind" | "net_async_udp_connect" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (h, ht) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                let id = self.block_id;
+                self.block_id += 1;
+                let (envty, pollf, cancelf, extra) = if name == "net_async_udp_bind" {
+                    (
+                        "lx_anet_udp_bind_env",
+                        "lx_anet_udp_bind_poll",
+                        "lx_anet_udp_bind_cancel",
+                        "",
+                    )
+                } else {
+                    (
+                        "lx_anet_udp_connect_env",
+                        "lx_anet_udp_connect_poll",
+                        "lx_anet_udp_connect_cancel",
+                        " _ae{id}->fd = -1; _ae{id}->wid = 0; _ae{id}->next_idx = 0;",
+                    )
+                };
+                let extra = extra.replace("{id}", &id.to_string());
+                let code = format!(
+                    "__extension__ ({{ lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; \
+                     {envty} *_ae{id} = ({envty} *)lx_gc_alloc(sizeof({envty})); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->res.host = _ah{id}; _ae{id}->res.port = _ap{id}; \
+                     _ae{id}->res.resolved = 0; _ae{id}->res.err = (lx_str){{ NULL, 0 }}; \
+                     _ae{id}->res.job = (lx_dns_job *)0; _ae{id}->res.addrs = (lx_dns_addr *)0; _ae{id}->res.naddrs = 0;{extra} \
+                     _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &{pollf}; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &{cancelf}; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_udp_send" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _ad{id} = {d}; \
+                     lx_anet_udp_send_env *_ae{id} = (lx_anet_udp_send_env *)lx_gc_alloc(sizeof(lx_anet_udp_send_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                     _ae{id}->data = (const char *)_ad{id}.data; _ae{id}->len = _ad{id}.len; \
+                     _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_udp_send_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_udp_send_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_udp_send_to" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                let (h, ht) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(3) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; {sname} _ad{id} = {d}; lx_str _ah{id} = {h}; int32_t _ap{id} = {p}; \
+                     lx_anet_udp_send_to_env *_ae{id} = (lx_anet_udp_send_to_env *)lx_gc_alloc(sizeof(lx_anet_udp_send_to_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; \
+                     _ae{id}->data = (const char *)_ad{id}.data; _ae{id}->len = _ad{id}.len; \
+                     _ae{id}->res.host = _ah{id}; _ae{id}->res.port = _ap{id}; \
+                     _ae{id}->res.resolved = 0; _ae{id}->res.err = (lx_str){{ NULL, 0 }}; \
+                     _ae{id}->res.job = (lx_dns_job *)0; _ae{id}->res.addrs = (lx_dns_addr *)0; _ae{id}->res.naddrs = 0; \
+                     _ae{id}->next_idx = 0; _ae{id}->wid = 0; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_udp_send_to_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_udp_send_to_cancel; _af{id}; }})"
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
+            "net_async_udp_recv" | "net_async_udp_recv_from" => {
+                self.ensure_vec(&CTy::U8);
+                let with_from = name == "net_async_udp_recv_from";
+                let ok_ty = if with_from {
+                    let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I32];
+                    self.ensure_tuple(&tup);
+                    CTy::Tuple(tup)
+                } else {
+                    CTy::Vec(Box::new(CTy::U8))
+                };
+                let Some(rname) = self.instantiate_enum("Result", &[ok_ty, CTy::Str]) else {
+                    self.err("LX0250", "内建 UDP 读取结果类型实例化失败", span);
+                    return ("0".into(), None);
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let id = self.block_id;
+                self.block_id += 1;
+                let code = format!(
+                    "__extension__ ({{ int64_t _afd{id} = {f}; int64_t _amx{id} = {m}; \
+                     lx_anet_udp_recv_env *_ae{id} = (lx_anet_udp_recv_env *)lx_gc_alloc(sizeof(lx_anet_udp_recv_env)); \
+                     lx_gc_keep((void *)_ae{id}); _ae{id}->fd = _afd{id}; _ae{id}->max = _amx{id}; \
+                     _ae{id}->wid = 0; _ae{id}->with_from = {wf}; _ae{id}->st = 0; _ae{id}->have_result = 0; \
+                     lx_future *_af{id} = (lx_future *)lx_gc_alloc(sizeof(lx_future) + sizeof({rname})); \
+                     lx_gc_keep((void *)_af{id}); _af{id}->fn = &lx_anet_udp_recv_poll; \
+                     _af{id}->env = (void *)_ae{id}; _af{id}->cancelled = 0; \
+                     _af{id}->cancel = &lx_anet_udp_recv_cancel; _af{id}; }})",
+                    wf = if with_from { 1 } else { 0 }
+                );
+                (code, Some(CTy::Future(Box::new(CTy::Named(rname)))))
+            }
             "net_async_recv_until" => {
                 self.ensure_vec(&CTy::U8);
                 let Some(rname) =
@@ -15704,6 +17083,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 | "net_async_recv_all"
                 | "net_async_recv_body"
                 | "net_async_h2_request"
+                | "net_async_udp_bind"
+                | "net_async_udp_connect"
+                | "net_async_udp_send"
+                | "net_async_udp_send_to"
+                | "net_async_udp_recv"
+                | "net_async_udp_recv_from"
         ) {
             return self.async_net_future_expr(&name, args, base.span);
         }
@@ -23092,6 +24477,21 @@ static void __N___clear(__N__ *m) {
                         "net_local_port_fd" | "net_peer_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
+                        "net_udp_bind_fd" | "net_udp_connect_fd" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
+                        "net_udp_send_fd" | "net_udp_send_to_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "net_udp_recv_fd" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(CTy::Named),
+                        "net_udp_recv_from_fd" => {
+                            let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I32];
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
                         "net_h2_close_all" => Some(CTy::I32),
                         // HTTP/1.1 连接池内建（kind 0=同步 1=异步）
                         "net_http_pool_take" | "net_http_pool_put" | "net_http_pool_fd"
@@ -23132,6 +24532,21 @@ static void __N___clear(__N__ *m) {
                         | "net_async_h2_request" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
                             .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_udp_bind" | "net_async_udp_connect" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_udp_send" | "net_async_udp_send_to" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_udp_recv" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                            .map(|n| CTy::Future(Box::new(CTy::Named(n)))),
+                        "net_async_udp_recv_from" => {
+                            let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I32];
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(|n| CTy::Future(Box::new(CTy::Named(n))))
+                        }
                         "check_cancelled" => Some(CTy::Bool),
                         // 系统接口：环境变量。`env(name)` → `Option<str>`，
                         // `set_env(name, value)` → bool
@@ -27993,7 +29408,13 @@ static void __N___clear(__N__ *m) {
             | "net_async_recv_exact"
             | "net_async_recv_all"
             | "net_async_recv_body"
-            | "net_async_h2_request" => {
+            | "net_async_h2_request"
+            | "net_async_udp_bind"
+            | "net_async_udp_connect"
+            | "net_async_udp_send"
+            | "net_async_udp_send_to"
+            | "net_async_udp_recv"
+            | "net_async_udp_recv_from" => {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
@@ -28141,6 +29562,158 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
                          lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_recv(_nf, _nmx, &_nb, &_nl, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_udp_bind_fd" | "net_udp_connect_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (h, ht) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                let call = if name == "net_udp_bind_fd" {
+                    "lx_net_udp_bind"
+                } else {
+                    "lx_net_udp_connect"
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = {call}(_nh, _np, &_nfd, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_udp_send_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_udp_send(_nf, (const char *)_nd.data, _nd.len, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_udp_send_to_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let st = CTy::Slice(Box::new(CTy::U8));
+                let (d, dt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(st.clone())),
+                    None => ("((lx_slice_u8){ NULL, 0 })".to_string(), Some(st.clone())),
+                };
+                let d = self.coerce(&dt, &st, d);
+                let sname = self.ensure_slice(&CTy::U8);
+                let (h, ht) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let h = self.coerce(&ht, &CTy::Str, h);
+                let (p, pt) = match args.get(3) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let p = self.coerce(&pt, &CTy::I32, p);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; {sname} _nd = {d}; lx_str _nh = {h}; int32_t _np = {p}; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_udp_send_to(_nf, (const char *)_nd.data, _nd.len, _nh, _np, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_udp_recv_fd" => {
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::U8)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 `Result<Vec<u8>, str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_udp_recv(_nf, _nmx, &_nb, &_nl, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_udp_recv_from_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::Str, CTy::I32];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 UDP 读取结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (f, ft) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let f = self.coerce(&ft, &CTy::I64, f);
+                let (m, mt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I64)),
+                    None => ("0".to_string(), Some(CTy::I64)),
+                };
+                let m = self.coerce(&mt, &CTy::I64, m);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
+                         lx_str _nh = (lx_str){{ NULL, 0 }}; int32_t _npt = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_udp_recv_from(_nf, _nmx, &_nb, &_nl, &_nh, &_npt, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); _nr.u.Ok.f0.f1 = _nh; _nr.u.Ok.f0.f2 = _npt; }} \
                          else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),

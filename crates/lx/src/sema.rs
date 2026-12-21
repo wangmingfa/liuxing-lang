@@ -196,6 +196,12 @@ pub(crate) fn is_suspend_origin(name: &str) -> bool {
             | "net_async_recv_body"
             | "net_async_tls_connect"
             | "net_async_h2_request"
+            | "net_async_udp_bind"
+            | "net_async_udp_connect"
+            | "net_async_udp_send"
+            | "net_async_udp_send_to"
+            | "net_async_udp_recv"
+            | "net_async_udp_recv_from"
     ) || name == HANDLE_AWAIT_ORIGIN
         || name == METHOD_AWAIT_ORIGIN
 }
@@ -11366,6 +11372,87 @@ impl Checker {
                         }))),
                     };
                 }
+                // L2 异步 UDP 内建（core::net::AsyncUdpSocket 包装）
+                "net_async_udp_bind" | "net_async_udp_connect" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_udp_send" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_udp_send_to" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }))),
+                    };
+                }
+                "net_async_udp_recv" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
+                "net_async_udp_recv_from" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Future(Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
+                                    Ty::Int(IntTy::I32),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }))),
+                    };
+                }
                 "net_async_recv_until" => {
                     return Ty::Fn {
                         is_mut: false,
@@ -11586,6 +11673,87 @@ impl Checker {
                                     name: "Vec".into(),
                                     args: vec![Ty::Int(IntTy::U8)],
                                 },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                // 同步 UDP 底层原语（core::net::UdpSocket 包装）
+                "net_udp_bind_fd" | "net_udp_connect_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "net_udp_send_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_udp_send_to_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))),
+                            },
+                            Ty::Str,
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_udp_recv_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::U8)],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "net_udp_recv_from_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
+                                    Ty::Int(IntTy::I32),
+                                ]),
                                 Ty::Str,
                             ],
                         }),

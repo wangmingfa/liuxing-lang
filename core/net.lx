@@ -479,3 +479,213 @@ impl AsyncTcpStream {
         let _ = net_close_fd(self.fd)
     }
 }
+
+// L1 同步 UDP（设计《网络 UDP 与 Unix socket》§3）：基础集
+// bind/connect/send/recv/send_to/recv_from + local_port/set_timeout/close。
+// port=0 仅 bind 可用（由系统分配临时端口，用 local_port 读取）；
+// host 为空等价通配 0.0.0.0（仅 bind）。
+pub struct UdpSocket {
+    fd: i64,
+    closed: bool,
+    connected: bool,
+}
+
+impl UdpSocket {
+    fn bind(host: str, port: i32): Result<UdpSocket, str> {
+        if port < 0 || port > 65535 {
+            return Result::Err("UdpSocket: 端口超出范围")
+        }
+        let r = net_udp_bind_fd(host, port)
+        let fd = r?
+        Result::Ok(UdpSocket { fd: fd, closed: false, connected: false })
+    }
+
+    fn connect(host: str, port: i32): Result<UdpSocket, str> {
+        if port <= 0 || port > 65535 {
+            return Result::Err("UdpSocket: 端口超出范围")
+        }
+        let r = net_udp_connect_fd(host, port)
+        let fd = r?
+        Result::Ok(UdpSocket { fd: fd, closed: false, connected: true })
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        net_local_port_fd(self.fd)
+    }
+
+    // 设置读/写等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
+    // socket 不受影响，之后仍可继续收发。
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
+    }
+
+    // 向已 connect 的对端发送一个数据报
+    fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UdpSocket: 未 connect")
+        }
+        net_udp_send_fd(self.fd, data)
+    }
+
+    fn send_to(&mut self, data: &[u8], host: str, port: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if port <= 0 || port > 65535 {
+            return Result::Err("UdpSocket: 端口超出范围")
+        }
+        net_udp_send_to_fd(self.fd, data, host, port)
+    }
+
+    // 在已 connect 的 socket 上接收一个数据报；max 为允许的最大字节数，
+    // 数据报超过 max 时整包丢弃并返回 Err("UdpSocket: 数据报超过 max 字节")。
+    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UdpSocket: 未 connect")
+        }
+        net_udp_recv_fd(self.fd, max as i64)
+    }
+
+    // 接收一个数据报并返回 (数据, 来源地址字符串, 来源端口)
+    fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str, i32), str> {
+        if self.closed {
+            return Result::Err("UdpSocket: 已关闭")
+        }
+        net_udp_recv_from_fd(self.fd, max as i64)
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// L2 异步 UDP（设计§4）：bind/connect/send/send_to/recv/recv_from 为 async，
+// local_port/close/is_closed/drop 为同步；无半关闭与协议缓冲，不提供 quiesce。
+// 取消/超时只注销 waiter 并返回 Err("cancelled")，不关闭 socket、不消费数据报。
+pub struct AsyncUdpSocket {
+    fd: i64,
+    closed: bool,
+    connected: bool,
+}
+
+impl AsyncUdpSocket {
+    async fn bind(host: str, port: i32): Result<AsyncUdpSocket, str> {
+        if port < 0 || port > 65535 {
+            return Result::Err("AsyncUdpSocket: 端口超出范围")
+        }
+        let r = net_async_udp_bind(host, port).await
+        let fd = r?
+        Result::Ok(AsyncUdpSocket { fd: fd, closed: false, connected: false })
+    }
+
+    async fn connect(host: str, port: i32): Result<AsyncUdpSocket, str> {
+        if port <= 0 || port > 65535 {
+            return Result::Err("AsyncUdpSocket: 端口超出范围")
+        }
+        let r = net_async_udp_connect(host, port).await
+        let fd = r?
+        Result::Ok(AsyncUdpSocket { fd: fd, closed: false, connected: true })
+    }
+
+    fn local_port(&self): Result<i32, str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        net_local_port_fd(self.fd)
+    }
+
+    async fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUdpSocket: 未 connect")
+        }
+        let r = net_async_udp_send(self.fd, data).await
+        r
+    }
+
+    async fn send_to(&mut self, data: &[u8], host: str, port: i32): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if port <= 0 || port > 65535 {
+            return Result::Err("AsyncUdpSocket: 端口超出范围")
+        }
+        let r = net_async_udp_send_to(self.fd, data, host, port).await
+        r
+    }
+
+    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUdpSocket: 未 connect")
+        }
+        let r = net_async_udp_recv(self.fd, max as i64).await
+        r
+    }
+
+    async fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str, i32), str> {
+        if self.closed {
+            return Result::Err("AsyncUdpSocket: 已关闭")
+        }
+        let r = net_async_udp_recv_from(self.fd, max as i64).await
+        r
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}

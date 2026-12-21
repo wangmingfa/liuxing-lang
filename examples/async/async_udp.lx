@@ -1,0 +1,37 @@
+// 异步 UDP（core::net::AsyncUdpSocket）：bind / connect / send / send_to /
+// recv / recv_from 为 async，等待由运行时事件驱动；可配合 with_timeout 取消。
+//   lx run examples/async/async_udp.lx
+use core::net::AsyncUdpSocket
+
+async fn main(): Result<(), str> {
+    let b = AsyncUdpSocket::bind("127.0.0.1", 0).await
+    let mut server = b?
+    defer server.close()
+    let port = server.local_port()?
+    let c = AsyncUdpSocket::connect("127.0.0.1", port).await
+    let mut client = c?
+    defer client.close()
+
+    let msg = "ping".to_bytes()
+    let sr = client.send(&msg[..]).await
+    sr?
+    let gr = server.recv_from(64).await
+    let (data, host, from_port) = gr?
+    println("server got " + to_string(data.len()) + " bytes from " + host)
+
+    let pong = "pong".to_bytes()
+    let rr = server.send_to(&pong[..], host, from_port).await
+    rr?
+    let br = client.recv(64).await
+    let back = br?
+    println("client got " + to_string(back.len()) + " bytes")
+
+    // 取消等待：超时返回 Err，不关闭 socket，也不消费数据报
+    let tr = with_timeout(deadline_in(50), server.recv_from(64)).await
+    let timed_out = match tr {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println("timeout cancelled " + to_string(timed_out))
+    Result::Ok(())
+}
