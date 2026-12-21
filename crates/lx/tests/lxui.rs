@@ -1120,3 +1120,45 @@ fn accessibility_demo_role_inference_and_tree() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-paint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/paint_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "paint demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 绘制通道：背景/圆角/边框/焦点环/阴影/渐变/控件主题色/Rule/占位/clip/opacity/scale/scroll 逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "box=200,40,60,255|20,20,20,255|0,120,255,255|255,255,255,255|200,40,60,255",
+            "shadow=80,80,80,255|255,255,255,255|80,80,80,255",
+            "gradient=196,42,64,255|99,80,159,255|4,118,251,255|249,252,255,255|19,130,255,255",
+            "controls=207,221,251,255|255,255,255,255|201,216,250,255|255,255,255,255|255,255,255,255|37,99,235,255",
+            "rule=100,100,100,255|38,115,230,255|235,235,240,255|255,255,255,255",
+            "clip=200,40,60,255|200,40,60,255|255,255,255,255|255,255,255,255",
+            "opacity=228,148,158,255|128,128,128,255|255,255,255,255",
+            "scale=100x60|200,40,60,255|255,255,255,255",
+            "scroll=200,40,60,255|0,120,255,255|255,255,255,255",
+            "content=210|109,109,118,255|244,244,245,255|244,244,245,255",
+            "direct=0,120,255,255|255,255,255,255|2",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -177,6 +177,15 @@
 //!   fi/office/hello shaping，打印 chars/glyphs/合字/宽度/cluster 单调 + 缺字体降级；
 //!   按 macOS 字体 + brew 库探测，缺则回归跳过。
 //!
+//! 绘制通道（设计稿阶段 3 第四批，paint pass）：
+//! - `lxui::paint`：`paint_widget(bmp, root, tree, theme, scale)` / `render_widget(root, w, h, bg, theme, scale)`。
+//!   按 `LayoutTree` 绝对矩形前序遍历 Widget 值树：背景/圆角/渐变（线性/径向）/边框/焦点环/
+//!   阴影（含 box_shadow 偏移与 spread）/裁剪（`clip` 离屏层 + composite）/组透明度（`opacity`
+//!   离屏层合成）/高 DPI（`scale` 缩放矩形）/滚动偏移（沿用 layout 已平移的 rect）；
+//!   Content 绘制：Rule 分隔线与进度条、Check/Radio/Switch 主题色、Image/Drawing/Custom 占位、
+//!   文本占位块（按字素簇画圆角块，真实字形渲染待接 shaping）。
+//! - `examples/paint_demo/`：A–K 共 11 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

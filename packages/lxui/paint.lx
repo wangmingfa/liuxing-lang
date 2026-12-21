@@ -1,0 +1,688 @@
+// 绘制通道（paint pass）：把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`。
+//
+// 一帧按先序遍历值树并与布局树逐节点对位，每个节点依次画：阴影 → 背景/渐变 →
+// 边框 → 内容（Text/Rule/Check/Radio/Switch/Image/Drawing/Custom）→ 子节点 → 焦点环。
+// `clip`（`overflow_hidden`）与 `opacity < 1` 的节点先画进独立图层，再按图层矩形裁剪、
+// 以 `opacity` 合成回父层（组透明度）；其余节点直接画进当前位图。
+// 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
+//
+// 本批边界：
+// - 文本用占位色块（每个字素一个块，按字号排布）绘制，真实字形光栅待 `lxpf` 字体 FFI 接入；
+// - 虚线/点线边框按实线绘制；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
+// - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 画占位框；
+// - 阴影用 4 层扩散圆角矩形近似模糊。
+
+use @bitmap::Bitmap
+use @color::Color
+use @geom::Point
+use @geom::Rect
+use @layout::LayoutTree
+use @layout::layout_widget_scaled
+use @path::Path
+use @raster::fill_circle
+use @raster::fill_path
+use @raster::fill_rect
+use @raster::fill_rounded_rect
+use @raster::stroke_line
+use @style::Corners
+use @style::Gradient
+use @style::Shadow
+use @style::Style
+use @text::graphemes
+use @theme::Theme
+use @widget::Content
+use @widget::Widget
+
+fn clamp01(v: f32): f32 {
+    if v < 0.0f32 {
+        return 0.0f32
+    }
+    if v > 1.0f32 {
+        return 1.0f32
+    }
+    return v
+}
+
+fn fade(c: Color, k: f32): Color {
+    return Color::rgba(c.r, c.g, c.b, c.a * clamp01(k))
+}
+
+/// 逻辑矩形 → 当前位图局部物理坐标。
+fn srect(r: &Rect, scale: f32, ox: f32, oy: f32): Rect {
+    return Rect::new(r.x * scale - ox, r.y * scale - oy, r.width * scale, r.height * scale)
+}
+
+fn scorners(c: &Corners, scale: f32): Corners {
+    return Corners {
+        top_left: c.top_left * scale,
+        top_right: c.top_right * scale,
+        bottom_right: c.bottom_right * scale,
+        bottom_left: c.bottom_left * scale,
+    }
+}
+
+fn corners_uniform(c: &Corners): bool {
+    return c.top_left == c.top_right && c.top_right == c.bottom_right && c.bottom_right == c.bottom_left
+}
+
+fn corners_max(c: &Corners): f32 {
+    let mut m = c.top_left
+    if c.top_right > m {
+        m = c.top_right
+    }
+    if c.bottom_right > m {
+        m = c.bottom_right
+    }
+    if c.bottom_left > m {
+        m = c.bottom_left
+    }
+    return m
+}
+
+fn shrink_corners(c: &Corners, d: f32): Corners {
+    return Corners {
+        top_left: (c.top_left - d).max(0.0f32),
+        top_right: (c.top_right - d).max(0.0f32),
+        bottom_right: (c.bottom_right - d).max(0.0f32),
+        bottom_left: (c.bottom_left - d).max(0.0f32),
+    }
+}
+
+/// 追加顺时针圆角矩形子路径（四角可不同半径，三次贝塞尔近似）。
+fn append_rounded_cw(path: &mut Path, rect: &Rect, c: &Corners) {
+    let l = rect.x
+    let t = rect.y
+    let rr = rect.right()
+    let b = rect.bottom()
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let tl = c.top_left.max(0.0f32).min(max_r)
+    let tr = c.top_right.max(0.0f32).min(max_r)
+    let br = c.bottom_right.max(0.0f32).min(max_r)
+    let bl = c.bottom_left.max(0.0f32).min(max_r)
+    path.move_to(l + tl, t)
+    path.line_to(rr - tr, t)
+    if tr > 0.0f32 {
+        let k = 0.55228475f32 * tr
+        path.cubic_to(rr - tr + k, t, rr, t + tr - k, rr, t + tr)
+    }
+    path.line_to(rr, b - br)
+    if br > 0.0f32 {
+        let k = 0.55228475f32 * br
+        path.cubic_to(rr, b - br + k, rr - br + k, b, rr - br, b)
+    }
+    path.line_to(l + bl, b)
+    if bl > 0.0f32 {
+        let k = 0.55228475f32 * bl
+        path.cubic_to(l + bl - k, b, l, b - bl + k, l, b - bl)
+    }
+    path.line_to(l, t + tl)
+    if tl > 0.0f32 {
+        let k = 0.55228475f32 * tl
+        path.cubic_to(l, t + tl - k, l + tl - k, t, l + tl, t)
+    }
+    path.close()
+}
+
+/// 追加逆时针圆角矩形子路径（用于边框/焦点环的内孔，非零环绕挖空）。
+fn append_rounded_ccw(path: &mut Path, rect: &Rect, c: &Corners) {
+    let l = rect.x
+    let t = rect.y
+    let rr = rect.right()
+    let b = rect.bottom()
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let tl = c.top_left.max(0.0f32).min(max_r)
+    let tr = c.top_right.max(0.0f32).min(max_r)
+    let br = c.bottom_right.max(0.0f32).min(max_r)
+    let bl = c.bottom_left.max(0.0f32).min(max_r)
+    path.move_to(l + tl, t)
+    if tl > 0.0f32 {
+        let k = 0.55228475f32 * tl
+        path.cubic_to(l + tl - k, t, l, t + tl - k, l, t + tl)
+    }
+    path.line_to(l, b - bl)
+    if bl > 0.0f32 {
+        let k = 0.55228475f32 * bl
+        path.cubic_to(l, b - bl + k, l + bl - k, b, l + bl, b)
+    }
+    path.line_to(rr - br, b)
+    if br > 0.0f32 {
+        let k = 0.55228475f32 * br
+        path.cubic_to(rr - br + k, b, rr, b - br + k, rr, b - br)
+    }
+    path.line_to(rr, t + tr)
+    if tr > 0.0f32 {
+        let k = 0.55228475f32 * tr
+        path.cubic_to(rr, t + tr - k, rr - tr + k, t, rr - tr, t)
+    }
+    path.line_to(l + tl, t)
+    path.close()
+}
+
+/// 填充圆角盒：均匀圆角走 SDF 快路径，四角不同半径走路径填充。
+fn fill_box(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, color: Color) {
+    if rect.is_empty() {
+        return
+    }
+    if corners_uniform(corners) {
+        let r = corners.top_left
+        if r <= 0.0f32 {
+            fill_rect(&mut * bmp, rect, color)
+        } else {
+            fill_rounded_rect(&mut * bmp, rect, r, color)
+        }
+        return
+    }
+    let mut p = Path::new()
+    defer p.close()
+    append_rounded_cw(&mut p, rect, corners)
+    fill_path(&mut * bmp, &p, color)
+}
+
+/// 描边圆角盒：直角走四条矩形带，圆角走外顺内逆的环形路径。
+fn stroke_box(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f32, color: Color) {
+    if width <= 0.0f32 || rect.is_empty() {
+        return
+    }
+    if corners_uniform(corners) && corners.top_left <= 0.0f32 {
+        let top = Rect::new(rect.x, rect.y, rect.width, width)
+        let bot = Rect::new(rect.x, rect.bottom() - width, rect.width, width)
+        let left = Rect::new(rect.x, rect.y, width, rect.height)
+        let right = Rect::new(rect.right() - width, rect.y, width, rect.height)
+        fill_rect(&mut * bmp, &top, color)
+        fill_rect(&mut * bmp, &bot, color)
+        fill_rect(&mut * bmp, &left, color)
+        fill_rect(&mut * bmp, &right, color)
+        return
+    }
+    let mut p = Path::new()
+    defer p.close()
+    append_rounded_cw(&mut p, rect, corners)
+    let inner = rect.inset(width, width)
+    if inner.width > 0.0f32 && inner.height > 0.0f32 {
+        let ic = shrink_corners(corners, width)
+        append_rounded_ccw(&mut p, &inner, &ic)
+    }
+    fill_path(&mut * bmp, &p, color)
+}
+
+/// 阴影：4 层逐层外扩的圆角矩形叠加，近似高斯模糊。
+fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shadow, off_x: f32, spread: f32, scale: f32) {
+    let layers = 4
+    let base_r = corners_max(corners)
+    let mut k = 0
+    while k < layers {
+        let t = ((k + 1) as f32) / (layers as f32)
+        let grow = shadow.blur * scale * t + spread * scale
+        let r = rect.translate(off_x * scale, shadow.offset * scale).inset(-grow, -grow)
+        let c = fade(shadow.color, 1.0f32 / (layers as f32))
+        let cs = Corners::all(base_r + grow)
+        fill_box(&mut * bmp, &r, &cs, c)
+        k = k + 1
+    }
+}
+
+/// 圆角矩形内一点的覆盖率（与 `raster::fill_rounded_rect` 同一 SDF 口径）。
+fn rounded_coverage(px: f32, py: f32, rect: &Rect, r: f32): f32 {
+    let max_r = (if rect.width < rect.height { rect.width } else { rect.height }) / 2.0f32
+    let mut rr = r
+    if rr < 0.0f32 {
+        rr = 0.0f32
+    }
+    if rr > max_r {
+        rr = max_r
+    }
+    if rr <= 0.0f32 {
+        if px >= rect.x && px < rect.right() && py >= rect.y && py < rect.bottom() {
+            return 1.0f32
+        }
+        return 0.0f32
+    }
+    let hx = rect.width / 2.0f32
+    let hy = rect.height / 2.0f32
+    let cx = rect.x + hx
+    let cy = rect.y + hy
+    let qx = (px - cx).abs() - (hx - rr)
+    let qy = (py - cy).abs() - (hy - rr)
+    let ax = if qx > 0.0f32 { qx } else { 0.0f32 }
+    let ay = if qy > 0.0f32 { qy } else { 0.0f32 }
+    let outside = (ax * ax + ay * ay).sqrt()
+    let m = if qx > qy { qx } else { qy }
+    let inside = if m < 0.0f32 { m } else { 0.0f32 }
+    let sd = outside + inside - rr
+    return clamp01(0.5f32 - sd)
+}
+
+const PI_F: f32 = 3.14159265f32
+
+fn wrap_angle(x: f32): f32 {
+    let mut a = x
+    let two_pi = 6.2831853f32
+    while a > PI_F {
+        a = a - two_pi
+    }
+    while a < - PI_F {
+        a = a + two_pi
+    }
+    return a
+}
+
+/// 纯 lx 正弦（泰勒展开到 9 次项，角度先归约到 [-pi, pi]）。
+fn sin_f(x: f32): f32 {
+    let a = wrap_angle(x)
+    let a2 = a * a
+    let mut s = 0.0000027557f32
+    s = s * a2 - 0.0001984127f32
+    s = s * a2 + 0.008333333f32
+    s = s * a2 - 0.16666667f32
+    s = s * a2 + 1.0f32
+    return a * s
+}
+
+fn cos_f(x: f32): f32 {
+    return sin_f(x + PI_F / 2.0f32)
+}
+
+/// 渐变参数 `t`：线性按角度投影（0 朝上、90 左到右、180 上到下），径向按中心到角距离。
+fn gradient_t(g: &Gradient, rect: &Rect, cx: f32, cy: f32, px: f32, py: f32): f32 {
+    if g.kind == 0 {
+        let rad = g.angle * 3.14159265f32 / 180.0f32
+        let dx = sin_f(rad)
+        let dy = -cos_f(rad)
+        let adx = if dx < 0.0f32 { -dx } else { dx }
+        let ady = if dy < 0.0f32 { -dy } else { dy }
+        let len = rect.width * adx + rect.height * ady
+        if len <= 0.0f32 {
+            return 0.0f32
+        }
+        return ((px - cx) * dx + (py - cy) * dy) / len + 0.5f32
+    }
+    let hx = rect.width / 2.0f32
+    let hy = rect.height / 2.0f32
+    let maxd = (hx * hx + hy * hy).sqrt()
+    if maxd <= 0.0f32 {
+        return 0.0f32
+    }
+    let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt()
+    return d / maxd
+}
+
+fn sample_gradient(g: &Gradient, t: f32): Color {
+    let tt = clamp01(t)
+    if g.has_via {
+        if tt <= g.via_at {
+            let span = if g.via_at > g.from_at { g.via_at - g.from_at } else { 1.0f32 }
+            return g.from.mix(&g.via, (tt - g.from_at) / span)
+        }
+        let span2 = if g.to_at > g.via_at { g.to_at - g.via_at } else { 1.0f32 }
+        return g.via.mix(&g.to, (tt - g.via_at) / span2)
+    }
+    let span3 = if g.to_at > g.from_at { g.to_at - g.from_at } else { 1.0f32 }
+    return g.from.mix(&g.to, (tt - g.from_at) / span3)
+}
+
+fn paint_gradient(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, g: &Gradient) {
+    if rect.is_empty() {
+        return
+    }
+    let x0 = (rect.x.floor() as i32).max(0)
+    let y0 = (rect.y.floor() as i32).max(0)
+    let x1 = (rect.right().ceil() as i32).min(bmp.width)
+    let y1 = (rect.bottom().ceil() as i32).min(bmp.height)
+    let cx = rect.x + rect.width / 2.0f32
+    let cy = rect.y + rect.height / 2.0f32
+    let uniform = corners_uniform(corners)
+    let rad = corners.top_left
+    let mut y = y0
+    while y < y1 {
+        let py = (y as f32) + 0.5f32
+        let mut x = x0
+        while x < x1 {
+            let px = (x as f32) + 0.5f32
+            let cov = if uniform { rounded_coverage(px, py, rect, rad) } else { 1.0f32 }
+            if cov > 0.0f32 {
+                let t = gradient_t(g, rect, cx, cy, px, py)
+                let c = sample_gradient(g, t)
+                bmp.blend_pixel(x, y, c, cov)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
+    let corners = scorners(&st.radius, scale)
+    match &st.background {
+        Option::Some(c) => fill_box(&mut * bmp, rect, &corners, c),
+        Option::None => {}
+    }
+    match &st.gradient {
+        Option::Some(g) => paint_gradient(&mut * bmp, rect, &corners, &g),
+        Option::None => {}
+    }
+    match &st.border {
+        Option::Some(b) => stroke_box(&mut * bmp, rect, &corners, b.width * scale, b.color),
+        Option::None => {}
+    }
+}
+
+fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
+    match &st.ring {
+        Option::Some(r) => {
+            let w = r.width * scale
+            if w <= 0.0f32 {
+                return
+            }
+            let outer = rect.inset(-w, -w)
+            let oc = scorners(&st.radius, scale)
+            let ocs = Corners {
+                top_left: oc.top_left + w,
+                top_right: oc.top_right + w,
+                bottom_right: oc.bottom_right + w,
+                bottom_left: oc.bottom_left + w,
+            }
+            let mut p = Path::new()
+            defer p.close()
+            append_rounded_cw(&mut p, &outer, &ocs)
+            append_rounded_ccw(&mut p, rect, &oc)
+            fill_path(&mut * bmp, &p, r.color)
+        }
+        Option::None => {}
+    }
+}
+
+/// 文本占位：每个字素画一个圆角块，按字号排布；`wrap` 时在内容宽处折行。
+fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, scale: f32) {
+    let fs = size * scale
+    if fs <= 0.0f32 || rect.is_empty() {
+        return
+    }
+    let gs = graphemes(text)
+    let adv = fs * 0.6f32
+    let lh = fs * 1.2f32
+    let mut x = rect.x
+    let mut y = rect.y
+    let mut line: u32 = 1
+    let mut i = 0
+    let n = gs.len() as i32
+    while i < n {
+        let g = gs[i as usize]
+        if g == "\n" || g == "\r\n" {
+            x = rect.x
+            y = y + lh
+            line = line + 1
+            i = i + 1
+            continue
+        }
+        if wrap && x + adv > rect.right() && x > rect.x {
+            x = rect.x
+            y = y + lh
+            line = line + 1
+        }
+        if clamp > 0 && line > clamp {
+            return
+        }
+        if y + fs > rect.bottom() {
+            return
+        }
+        let gr = Rect::new(x, y, adv * 0.8f32, fs)
+        let rad = (scale * 1.0f32).min(fs * 0.2f32)
+        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        x = x + adv
+        i = i + 1
+    }
+}
+
+/// 分隔线 / 进度条：高度等于厚度时按横向分隔线铺满宽度，否则把厚度当填充宽度（进度条）。
+fn paint_rule(bmp: &mut Bitmap, rect: &Rect, color: Color, thickness: f32, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let t = thickness * scale
+    if (rect.height - t).abs() <= 0.5f32 {
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y, rect.width, t), color)
+        return
+    }
+    let w = t.min(rect.width)
+    fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y, w, rect.height), color)
+}
+
+fn paint_check(bmp: &mut Bitmap, rect: &Rect, checked: bool, mixed: bool, hover: f32, theme: &Theme, scale: f32) {
+    let mut r = *rect
+    if r.width <= 0.0f32 || r.height <= 0.0f32 {
+        let s = 16.0f32 * scale
+        r = Rect::new(rect.x, rect.y, s, s)
+    }
+    let side = if r.width < r.height { r.width } else { r.height }
+    let box_r = Rect::new(r.x, r.y, side, side)
+    let rad = 3.0f32 * scale
+    let bw = 1.5f32 * scale
+    if checked || mixed {
+        fill_rounded_rect(&mut * bmp, &box_r, rad, theme.accent)
+        let cy = box_r.y + side / 2.0f32
+        if mixed {
+            let a = Point::new(box_r.x + side * 0.25f32, cy)
+            let b = Point::new(box_r.right() - side * 0.25f32, cy)
+            stroke_line(&mut * bmp, &a, &b, bw, theme.accent_foreground)
+        } else {
+            let p1 = Point::new(box_r.x + side * 0.24f32, box_r.y + side * 0.52f32)
+            let p2 = Point::new(box_r.x + side * 0.43f32, box_r.y + side * 0.70f32)
+            let p3 = Point::new(box_r.x + side * 0.76f32, box_r.y + side * 0.30f32)
+            stroke_line(&mut * bmp, &p1, &p2, bw, theme.accent_foreground)
+            stroke_line(&mut * bmp, &p2, &p3, bw, theme.accent_foreground)
+        }
+        return
+    }
+    fill_rounded_rect(&mut * bmp, &box_r, rad, theme.surface)
+    let bc = theme.border.mix(&theme.accent, clamp01(hover))
+    stroke_box(&mut * bmp, &box_r, &Corners::all(rad), bw, bc)
+}
+
+fn paint_radio(bmp: &mut Bitmap, rect: &Rect, on: bool, hover: f32, theme: &Theme, scale: f32) {
+    let mut r = *rect
+    if r.width <= 0.0f32 || r.height <= 0.0f32 {
+        let s = 16.0f32 * scale
+        r = Rect::new(rect.x, rect.y, s, s)
+    }
+    let side = if r.width < r.height { r.width } else { r.height }
+    let cx = r.x + side / 2.0f32
+    let cy = r.y + side / 2.0f32
+    let rad = side / 2.0f32
+    let bw = 1.5f32 * scale
+    if on {
+        fill_circle(&mut * bmp, &Point::new(cx, cy), rad, theme.accent)
+        fill_circle(&mut * bmp, &Point::new(cx, cy), rad * 0.42f32, theme.accent_foreground)
+        return
+    }
+    let bc = theme.border.mix(&theme.accent, clamp01(hover))
+    fill_circle(&mut * bmp, &Point::new(cx, cy), rad, bc)
+    fill_circle(&mut * bmp, &Point::new(cx, cy), (rad - bw).max(0.0f32), theme.surface)
+}
+
+fn paint_switch(bmp: &mut Bitmap, rect: &Rect, on: bool, thumb: f32, theme: &Theme, scale: f32) {
+    let mut r = *rect
+    if r.width <= 0.0f32 || r.height <= 0.0f32 {
+        r = Rect::new(rect.x, rect.y, 36.0f32 * scale, 20.0f32 * scale)
+    }
+    let h = r.height
+    let rad = h / 2.0f32
+    let track = if on { theme.accent } else { theme.muted }
+    fill_rounded_rect(&mut * bmp, &r, rad, track)
+    if !on {
+        stroke_box(&mut * bmp, &r, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    }
+    let pad = 2.0f32 * scale
+    let tr = (rad - pad).max(0.0f32)
+    let progress = if thumb > 0.0f32 {
+        clamp01(thumb)
+    } else if on {
+        1.0f32
+    } else {
+        0.0f32
+    }
+    let tx = r.x + rad + (r.width - 2.0f32 * rad) * progress
+    let tc = if on { theme.accent_foreground } else { theme.switch_thumb_off }
+    fill_circle(&mut * bmp, &Point::new(tx, r.y + h / 2.0f32), tr, tc)
+}
+
+fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    fill_box(&mut * bmp, rect, corners, theme.muted)
+    let bw = 1.0f32 * scale
+    stroke_box(&mut * bmp, rect, corners, bw, theme.border)
+    let a = Point::new(rect.x + bw, rect.y + bw)
+    let b = Point::new(rect.right() - bw, rect.bottom() - bw)
+    let c = Point::new(rect.right() - bw, rect.y + bw)
+    let d = Point::new(rect.x + bw, rect.bottom() - bw)
+    stroke_line(&mut * bmp, &a, &b, bw, theme.muted_foreground)
+    stroke_line(&mut * bmp, &c, &d, bw, theme.muted_foreground)
+}
+
+fn paint_placeholder(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    fill_box(&mut * bmp, rect, corners, theme.muted)
+    stroke_box(&mut * bmp, rect, corners, 1.0f32 * scale, theme.border)
+}
+
+fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32) {
+    let pad = st.padding
+    let content = Rect::from_ltrb(
+        rect.x + pad.left * scale,
+        rect.y + pad.top * scale,
+        rect.right() - pad.right * scale,
+        rect.bottom() - pad.bottom * scale,
+    )
+    let corners = scorners(&st.radius, scale)
+    match &w.content {
+        Content::Box => {}
+        Content::Text { text, size, color, wrap, line_clamp } => {
+            paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, scale)
+        }
+        Content::Rule { color, thickness } => {
+            paint_rule(&mut * bmp, &content, color, thickness, scale)
+        }
+        Content::Check { checked, mixed, hover } => {
+            paint_check(&mut * bmp, &content, checked, mixed, hover, theme, scale)
+        }
+        Content::Radio { on, hover } => {
+            paint_radio(&mut * bmp, &content, on, hover, theme, scale)
+        }
+        Content::Switch { on, hover, press, thumb } => {
+            paint_switch(&mut * bmp, &content, on, thumb, theme, scale)
+        }
+        Content::Drawing { width, height, revision } => {
+            paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
+        }
+        Content::Image { width, height, src } => {
+            paint_image(&mut * bmp, &content, &corners, theme, scale)
+        }
+        Content::Custom { key, revision, width, height } => {
+            paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
+        }
+    }
+}
+
+fn subtree_count(w: &Widget): usize {
+    let mut n: usize = 1
+    let mut k: usize = 0
+    let m = w.children.len()
+    while k < m {
+        n = n + subtree_count(&w.children[k])
+        k = k + 1
+    }
+    return n
+}
+
+/// 子树包围盒（当前位图局部物理坐标）：先序节点在布局树中连续，直接扫 `idx..idx+count`。
+fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32, oy: f32): Rect {
+    let count = subtree_count(w)
+    let mut r = Rect::zero()
+    let mut i = idx
+    let mut end = idx + count
+    if end > tree.nodes.len() {
+        end = tree.nodes.len()
+    }
+    while i < end {
+        let nr = srect(&tree.nodes[i].rect, scale, ox, oy)
+        r = r.union(&nr)
+        i = i + 1
+    }
+    return r
+}
+
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32) {
+    let idx = *cursor
+    *cursor = idx + 1
+    if idx >= tree.nodes.len() {
+        return
+    }
+    let node = &tree.nodes[idx]
+    let st = &node.style
+    let rect = srect(&node.rect, scale, ox, oy)
+    let corners = scorners(&st.radius, scale)
+    match &st.shadow {
+        Option::Some(sh) => {
+            paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
+        }
+        Option::None => {}
+    }
+    if st.clip || st.opacity < 1.0f32 {
+        let bmp_rect = Rect::new(0.0f32, 0.0f32, bmp.width as f32, bmp.height as f32)
+        let mut lr = if st.clip { rect } else { subtree_bounds(w, tree, idx, scale, ox, oy) }
+        lr = lr.intersect(&bmp_rect)
+        let lx = lr.x.floor().max(0.0f32)
+        let ly = lr.y.floor().max(0.0f32)
+        let rx = lr.right().ceil().min(bmp.width as f32)
+        let ry = lr.bottom().ceil().min(bmp.height as f32)
+        let lw = (rx - lx) as i32
+        let lh = (ry - ly) as i32
+        if lw <= 0 || lh <= 0 {
+            *cursor = idx + subtree_count(w)
+            return
+        }
+        let mut layer = Bitmap::new(lw, lh)
+        let lox = ox + lx
+        let loy = oy + ly
+        let lrect = Rect::new(rect.x - lx, rect.y - ly, rect.width, rect.height)
+        paint_box(&mut layer, st, &lrect, scale)
+        paint_content(&mut layer, w, st, &lrect, theme, scale)
+        let mut k: usize = 0
+        let m = w.children.len()
+        while k < m {
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy)
+            k = k + 1
+        }
+        bmp.composite(&layer, lx as i32, ly as i32, st.opacity)
+        paint_ring(&mut * bmp, st, &rect, scale)
+        return
+    }
+    paint_box(&mut * bmp, st, &rect, scale)
+    paint_content(&mut * bmp, w, st, &rect, theme, scale)
+    let mut k: usize = 0
+    let m = w.children.len()
+    while k < m {
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy)
+        k = k + 1
+    }
+    paint_ring(&mut * bmp, st, &rect, scale)
+}
+
+/// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
+pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
+    let mut cursor: usize = 0
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32)
+}
+
+/// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。
+pub fn render_widget(root: &Widget, width: f32, height: f32, background: Color, theme: &Theme, scale: f32): Bitmap {
+    let tree = layout_widget_scaled(root, width, height, scale)
+    let pw = (width * scale).ceil() as i32
+    let ph = (height * scale).ceil() as i32
+    let mut bmp = Bitmap::filled(pw, ph, background)
+    paint_widget(&mut bmp, root, &tree, theme, scale)
+    return bmp
+}

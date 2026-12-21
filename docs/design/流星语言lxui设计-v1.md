@@ -162,11 +162,12 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `id.lx` | L2 | `Id` 稳定节点标识（`root`/`from_raw`/`with_u64`/`with_i64`/`with_u32`/`with_usize`/`with_str`/`eq`/`child`，FxHash 对齐 cpui） |
 | `widget.lx` | L2 | `Content`（Box/Text/Rule/Check/Radio/Switch/Drawing/Image/Custom）与 `Widget` 值树（构造器 + `child`/`key`/`measure`/`float`/`pin`/`pinned`/`line_break`/`pair_list`/`pair_row`/`wrap_leaf`/`baseline`/`scroll`/`scroll_both`/`pan`/`yields`） |
 | `layout.lx` | L2 | `LayoutTree` 与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset、双栏列表、float/pin、滚动偏移与按块平移、基线对齐、`breaks` 行首换行、可收缩文本叶、`float_room`、`layout_widget`/`layout_widget_scaled` 入口） |
+| `paint.lx` | L2 | 绘制通道（paint pass）：`paint_widget`/`render_widget` 按 `LayoutTree` 矩形把 Widget 值树画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动 + Content 形状） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
 | `examples/framework_demo/` | 示例 | `Theme`/`Style`/`Id`/`Widget` 值树 + 布局求解（含双栏/浮层/角标/滚动/基线/换行/收缩叶）→ 校验矩形/像素并输出 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。尚未做：文本栈（阶段 2）、`lxpf` 平台层（阶段 0/6）与 108 widget 全量（阶段 5）。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架均已落地（见 §7.2–§7.23）；尚未做：`lxpf` 平台 API 真实现（阶段 0/6）、文本栈接入绘制通道（真实字形渲染）、108 widget 简化实现细化、阶段 8 测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 
@@ -611,6 +612,22 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **C shim 骨架**：每个函数体 `(void)param; return NULL/0/-1;` + `TODO(macos/linux/windows)` 注释标明平台实现落点。`PlatformWindow`/`PlatformFont`/`PlatformGlyphInfo`/`PlatformA11yNode` C 侧 struct 定义。
 - **踩坑**：lx 跨文件模块按路径自动加载（不需要 `pub mod`）；lx 返回类型用 `:` 非 `->`；lx FFI 字符串形参用 `str` 非 `&str`（`borrow = ["name"]` 标注借用契约）；`Ptr<T>`/`Vec<T>` 形参需 `#[ffi(borrow = [...])]`；`extern fn` 需 `pub` 才能跨模块访问；`*u8` 不可用（改 `Ptr<u8>`）；`A11yNode` 含 `str`/`Vec` 不能跨 FFI 借用（改 `A11yNodeFfi` 纯标量 struct）；demo `lx.toml` 的 `[[ffi]] source` 相对 demo 目录（需 `../../ffi/platform.c`）；`nodes.len()` 返回 `usize` 需 `as i64` 转 `i64`。
 - 示例 `packages/lxpf/examples/platform_demo/`（七类原语各调一遍，打印返回值）；回归 `crates/lx/tests/platform_ffi.rs::platform_ffi_skeleton_link_and_call`（验证 FFI 通路可编译可链接可调用，骨架返回 null/0/-1）。
+
+### 7.24 阶段 3 第四批：绘制通道（paint pass，2026-12-21）
+
+把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`，补齐「布局 → 绘制」链路；纯 lx，不引入平台 FFI。
+
+- **模块**（`packages/lxui/paint.lx`）：`paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32)`（画到已有位图，布局与绘制分离）与 `render_widget(root: &Widget, width: f32, height: f32, background: Color, theme: &Theme, scale: f32): Bitmap`（内部 `layout_widget_scaled` + 填底色 + `paint_widget`，位图尺寸 `ceil(w*scale)×ceil(h*scale)`）。
+- **遍历口径**：按 `LayoutTree.nodes` 前序与 Widget 值树同步走游标（同 `collect_marks`），节点矩形乘 `scale` 换算到物理像素；滚动偏移直接沿用 layout 已平移的 `rect`。
+- **盒模型绘制顺序**：阴影（4 层扩散圆角矩形近似模糊，支持 `shadow_offset_x` 与 `spread`）→ 背景纯色 → 渐变（线性按角度投影、径向按中心到最远角，支持 `from`/`via`/`to`）→ 边框（圆角路径外顺内逆非零环绕）→ 内容（Content）→ 子节点 → 焦点环（`ring`，内缩后外顺内逆路径）。
+- **裁剪与透明度**：`clip`（`overflow_hidden`）或 `opacity < 1.0` 时分配离屏层，先画本节点盒与内容、递归子节点，再 `Bitmap::composite` 合成回父位图（clip 层尺寸取节点矩形，opacity 层取子树包围盒；与位图求交裁剪，空则跳过整棵子树）。
+- **Content 形状**：`Rule`（细线横条；高度大于厚度时按进度条画宽度比例填充）、`Check`（选中/半选 accent 填充 + accent_foreground 勾/横线，未选 surface + 边框按 hover 混 accent）、`Radio`（选中 accent 圆 + 内点，未选边框圆 + surface）、`Switch`（选中 accent 轨道 + 滑块，未选 muted 轨道 + 边框，滑块位置按 `thumb`）、`Image`/`Drawing`/`Custom`（muted 占位 + 边框，Image 画 X 占位线）、`Text`（占位块：按 `graphemes` 逐簇画圆角块，支持 `
+`/`
+`、`wrap` 在 rect 右边界折行、`line_clamp` 与底部裁剪；真实字形渲染待接 shaping）。
+- **高 DPI**：所有逻辑矩形、圆角、边框/环宽、阴影偏移、文本步进均乘 `scale`；位图尺寸 `ceil(w*scale)`。
+- **边界（明确不做）**：真实字体光栅化（文本仍为占位块，待阶段 2 shaping 与字体 FFI 接入）、盒阴影高斯模糊（4 层近似）、渐变抖动/色带优化、图像解码（Image 仅占位）、圆角单角混合半径的解析 SDF（非均匀圆角走路径填充）、子像素排版。
+- **示例** `packages/lxui/examples/paint_demo/`（A–K：盒/圆角/边框/焦点环、阴影与 box_shadow、线性/径向渐变、Check/Radio/Switch 主题色、Rule/进度条、clip、组 opacity、scale=2、scroll_to、文本与 Image/Drawing/Custom 占位、`paint_widget` 直画）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll`。
+- **踩坑**：lx `f32` 无 `sin`/`cos`（paint.lx 内自实现 `sin_f`/`cos_f` 泰勒展开 + 范围归约）；`Path` 实现 `MustClose`，未 `defer p.close()` 会报 W0101；`Style` 非 copy，链式 builder 会 move 字段，分步配置需新绑定或 `Style::dup()`；`scroll_to` 是 `Widget` 方法不是 `Style` 方法；示例目录需 `lx.toml` + `lx.lock` 才能 `use lxui::...`；`graphemes` 形参是 `str` 值；`Bitmap::composite` 的 opacity 为 0..1 直线 alpha。
 
 ## 8. 明确不做（省得下次重复讨论）
 

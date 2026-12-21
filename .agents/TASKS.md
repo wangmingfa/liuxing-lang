@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 绘制通道（paint pass）：`paint.lx` 把 `Widget` 值树按 `LayoutTree` 绝对矩形画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放 + Content 形状：Rule/Check/Radio/Switch/Image/Text 占位，Check/Radio/Switch 主题色，`paint_widget`/`render_widget`）；示例 `examples/paint_demo/` 与回归同步 | wangmingfa | feat/lxui-paint | 12-21 | `packages/lxui/paint.lx`、`packages/lxui/lib.lx`、`packages/lxui/examples/paint_demo/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

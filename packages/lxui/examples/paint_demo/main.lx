@@ -1,0 +1,214 @@
+// lxui 绘制通道（paint pass）演示：把 Widget 值树按 LayoutTree 画进 Bitmap。
+// 覆盖：背景/圆角/边框/焦点环/阴影、线性与径向渐变、Check/Radio/Switch 主题色、
+// Rule/进度条、Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::layout::layout_widget_scaled
+use lxui::paint::paint_widget
+use lxui::paint::render_widget
+use lxui::style::BoxShadow
+use lxui::style::Gradient
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn px(bmp: &Bitmap, x: i32, y: i32): str {
+    let c = bmp.get_pixel(x, y)
+    let v = c.to_rgba8()
+    return `${v.0},${v.1},${v.2},${v.3}`
+}
+
+fn count_non(bmp: &Bitmap, bg: Color): i32 {
+    let b = bg.to_rgba8()
+    let mut n = 0
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let v = bmp.get_pixel(x, y).to_rgba8()
+            if v.0 != b.0 || v.1 != b.1 || v.2 != b.2 || v.3 != b.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn one(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn two(a: Widget, b: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+
+fn three(a: Widget, b: Widget, c: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    return v
+}
+
+fn seven(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget, g: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
+    v.push(g)
+    return v
+}
+
+fn main() {
+    let theme = Theme::light()
+    let white = Color::from_u8(255, 255, 255, 255)
+    let red = Color::from_u8(200, 40, 60, 255)
+    let blue = Color::from_u8(0, 120, 255, 255)
+    let dark = Color::from_u8(20, 20, 20, 255)
+
+    // A. 背景 + 圆角 + 边框 + 焦点环
+    let box_st0 = Style::default().w(60.0f32).h(40.0f32).bg(red).rounded(8.0f32)
+    let box_st1 = box_st0.border(2.0f32, dark)
+    let box_st = box_st1.ring(2.0f32, blue)
+    let box_w = Widget::boxed(box_st)
+    let root_st = Style::default().p(20.0f32).bg(white)
+    let root = Widget::container(root_st, one(box_w))
+    let a = render_widget(&root, 100.0f32, 80.0f32, white, &theme, 1.0f32)
+    assert(px(&a, 50, 40) == "200,40,60,255")
+    assert(px(&a, 21, 40) == "20,20,20,255")
+    assert(px(&a, 18, 40) == "0,120,255,255")
+    assert(px(&a, 20, 20) == "255,255,255,255")
+    println(`box=${px(&a, 50, 40)}|${px(&a, 21, 40)}|${px(&a, 18, 40)}|${px(&a, 20, 20)}|${px(&a, 24, 24)}`)
+
+    // B. 阴影（向下偏移 + 模糊）与 box_shadow 水平偏移
+    let sh_st = Style::default().w(40.0f32).h(20.0f32).bg(white)
+    let sh_st2 = sh_st.shadow(8.0f32, 4.0f32, Color::from_u8(0, 0, 0, 255))
+    let sh_w = Widget::boxed(sh_st2)
+    let sh_root = Widget::container(Style::default().p(20.0f32).bg(white), one(sh_w))
+    let b = render_widget(&sh_root, 80.0f32, 60.0f32, white, &theme, 1.0f32)
+    let b_below = b.get_pixel(40, 43)
+    assert(b_below.r < 1.0f32)
+    let bx = BoxShadow::new(8.0f32, Color::from_u8(0, 0, 0, 255)).offset(4.0f32, 0.0f32).spread(1.0f32)
+    let bsh_st = Style::default().w(40.0f32).h(20.0f32).bg(white).box_shadow(bx)
+    let bsh_root = Widget::container(Style::default().p(20.0f32).bg(white), one(Widget::boxed(bsh_st)))
+    let b2 = render_widget(&bsh_root, 80.0f32, 60.0f32, white, &theme, 1.0f32)
+    println(`shadow=${px(&b, 40, 43)}|${px(&b, 40, 10)}|${px(&b2, 64, 30)}`)
+
+    // C. 线性渐变（90° 左到右，红→蓝）与径向渐变
+    let g1 = Gradient::linear(90.0f32, red, blue)
+    let g_st = Style::default().w(80.0f32).h(20.0f32).bg_gradient(g1)
+    let g_root = Widget::container(Style::default().p(10.0f32).bg(white), one(Widget::boxed(g_st)))
+    let c = render_widget(&g_root, 100.0f32, 40.0f32, white, &theme, 1.0f32)
+    let cl = c.get_pixel(11, 20)
+    let cr = c.get_pixel(88, 20)
+    assert(cl.r > cl.b)
+    assert(cr.b > cr.r)
+    let g2 = Gradient::radial(white, blue)
+    let g_st2 = Style::default().w(40.0f32).h(40.0f32).bg_gradient(g2)
+    let g_root2 = Widget::container(Style::default().p(10.0f32).bg(white), one(Widget::boxed(g_st2)))
+    let c2 = render_widget(&g_root2, 60.0f32, 60.0f32, white, &theme, 1.0f32)
+    println(`gradient=${px(&c, 11, 20)}|${px(&c, 50, 20)}|${px(&c, 88, 20)}|${px(&c2, 30, 30)}|${px(&c2, 11, 11)}`)
+
+    // D. 控件内容：Check/Radio/Switch 使用主题色
+    let ck1 = Widget::new(Style::default().w(16.0f32).h(16.0f32), Content::Check { checked: true, mixed: false, hover: 0.0f32 }, Vec::new())
+    let ck2 = Widget::new(Style::default().w(16.0f32).h(16.0f32), Content::Check { checked: false, mixed: false, hover: 0.0f32 }, Vec::new())
+    let ck3 = Widget::new(Style::default().w(16.0f32).h(16.0f32), Content::Check { checked: false, mixed: true, hover: 0.0f32 }, Vec::new())
+    let rd1 = Widget::new(Style::default().w(16.0f32).h(16.0f32), Content::Radio { on: true, hover: 0.0f32 }, Vec::new())
+    let rd2 = Widget::new(Style::default().w(16.0f32).h(16.0f32), Content::Radio { on: false, hover: 0.0f32 }, Vec::new())
+    let sw1 = Widget::new(Style::default().w(36.0f32).h(20.0f32), Content::Switch { on: true, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 }, Vec::new())
+    let sw2 = Widget::new(Style::default().w(36.0f32).h(20.0f32), Content::Switch { on: false, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 }, Vec::new())
+    let row_st = Style::row().gap(4.0f32).p(4.0f32).bg(white)
+    let row = Widget::container(row_st, seven(ck1, ck2, ck3, rd1, rd2, sw1, sw2))
+    let d = render_widget(&row, 160.0f32, 28.0f32, white, &theme, 1.0f32)
+    // 行内 x：4..20 ck1, 24..40 ck2, 44..60 ck3, 64..80 rd1, 84..100 rd2, 104..140 sw1, 144.. 超出
+    println(`controls=${px(&d, 12, 14)}|${px(&d, 32, 14)}|${px(&d, 52, 14)}|${px(&d, 72, 14)}|${px(&d, 92, 14)}|${px(&d, 108, 14)}`)
+
+    // E. Rule 分隔线与进度条
+    let sep = Widget::rule(Style::default().w(80.0f32), Color::from_u8(100, 100, 100, 255), 1.0f32)
+    let prog = Widget::progress(50.0f32, 100.0f32, 80.0f32)
+    let col_st = Style::column().gap(6.0f32).p(10.0f32).bg(white)
+    let col = Widget::container(col_st, two(sep, prog))
+    let e = render_widget(&col, 100.0f32, 50.0f32, white, &theme, 1.0f32)
+    assert(px(&e, 10, 10) == "100,100,100,255")
+    assert(px(&e, 20, 21) == "38,115,230,255")
+    println(`rule=${px(&e, 10, 10)}|${px(&e, 20, 21)}|${px(&e, 70, 21)}|${px(&e, 10, 12)}`)
+
+    // F. clip 裁剪：overflow_hidden 容器截断超宽子节点
+    let clip_st = Style::default().w(40.0f32).h(20.0f32).bg(Color::from_u8(240, 240, 240, 255)).overflow_hidden()
+    let over_st = Style::default().w(80.0f32).h(20.0f32).bg(red)
+    let clip_w = Widget::container(clip_st, one(Widget::boxed(over_st)))
+    let clip_root = Widget::container(Style::default().p(10.0f32).bg(white), one(clip_w))
+    let f = render_widget(&clip_root, 100.0f32, 60.0f32, white, &theme, 1.0f32)
+    assert(px(&f, 15, 15) == "200,40,60,255")
+    assert(px(&f, 55, 15) == "255,255,255,255")
+    println(`clip=${px(&f, 15, 15)}|${px(&f, 49, 15)}|${px(&f, 51, 15)}|${px(&f, 55, 15)}`)
+
+    // G. 组 opacity：容器整体 0.5 合成
+    let op_st = Style::default().w(60.0f32).h(20.0f32).bg(Color::black()).opacity(0.5f32)
+    let op_child = Widget::boxed(Style::default().w(20.0f32).h(10.0f32).bg(red))
+    let op_w = Widget::container(op_st, one(op_child))
+    let op_root = Widget::container(Style::default().p(10.0f32).bg(white), one(op_w))
+    let g = render_widget(&op_root, 100.0f32, 40.0f32, white, &theme, 1.0f32)
+    assert(px(&g, 15, 15) == "228,148,158,255")
+    assert(px(&g, 55, 15) == "128,128,128,255")
+    println(`opacity=${px(&g, 15, 15)}|${px(&g, 55, 15)}|${px(&g, 55, 35)}`)
+
+    // H. scale=2 高 DPI：物理像素翻倍
+    let hs_st = Style::default().w(20.0f32).h(10.0f32).bg(red)
+    let hs_root = Widget::container(Style::default().p(5.0f32).bg(white), one(Widget::boxed(hs_st)))
+    let h = render_widget(&hs_root, 50.0f32, 30.0f32, white, &theme, 2.0f32)
+    assert(h.width == 100 && h.height == 60)
+    assert(px(&h, 20, 20) == "200,40,60,255")
+    println(`scale=${h.width}x${h.height}|${px(&h, 20, 20)}|${px(&h, 9, 10)}`)
+
+    // I. 滚动偏移：scroll_to 后子节点上移，容器裁剪
+    let sc_st = Style::default().w(60.0f32).h(40.0f32).overflow_hidden()
+    let sc_w0 = Widget::container(sc_st, two(
+            Widget::boxed(Style::default().w(60.0f32).h(20.0f32).bg(red)),
+            Widget::boxed(Style::default().w(60.0f32).h(20.0f32).bg(blue)),
+        ))
+    let sc_w = sc_w0.scroll_to(0, 10)
+    let sc_root = Widget::container(Style::default().bg(white), one(sc_w))
+    let i = render_widget(&sc_root, 60.0f32, 40.0f32, white, &theme, 1.0f32)
+    println(`scroll=${px(&i, 30, 5)}|${px(&i, 30, 15)}|${px(&i, 30, 35)}`)
+
+    // J. 文本占位块、Image/Drawing/Custom 占位
+    let tx = Widget::text(Style::default().w(60.0f32).h(20.0f32), "AB", 14.0f32, Color::black())
+    let tx_root = Widget::container(Style::default().p(4.0f32).bg(white), one(tx))
+    let j = render_widget(&tx_root, 80.0f32, 30.0f32, white, &theme, 1.0f32)
+    let tx_n = count_non(&j, white)
+    assert(tx_n > 0)
+    let img = Widget::image(Style::default().w(20.0f32).h(20.0f32), 20.0f32, 20.0f32, "a.png")
+    let drw = Widget::drawing(Style::default().w(20.0f32).h(20.0f32), 20.0f32, 20.0f32)
+    let cus = Widget::custom(Style::default().w(20.0f32).h(20.0f32), 7, 1, 20.0f32, 20.0f32)
+    let j2_root = Widget::container(Style::row().p(4.0f32).gap(4.0f32).bg(white), three(img, drw, cus))
+    let j2 = render_widget(&j2_root, 80.0f32, 30.0f32, white, &theme, 1.0f32)
+    println(`content=${tx_n}|${px(&j2, 14, 14)}|${px(&j2, 38, 14)}|${px(&j2, 62, 14)}`)
+
+    // K. paint_widget 直接画到已有位图（布局与绘制分离）
+    let k_child = Widget::boxed(Style::default().w(20.0f32).h(20.0f32).bg(blue))
+    let k_root = Widget::container(Style::default().p(10.0f32), one(k_child))
+    let k_tree = layout_widget(&k_root, 40.0f32, 40.0f32)
+    let mut k_bmp = Bitmap::filled(40, 40, white)
+    paint_widget(&mut k_bmp, &k_root, &k_tree, &theme, 1.0f32)
+    let k_scaled = layout_widget_scaled(&k_root, 40.0f32, 40.0f32, 1.0f32)
+    assert(k_scaled.nodes.len() == k_tree.nodes.len())
+    println(`direct=${px(&k_bmp, 20, 20)}|${px(&k_bmp, 5, 5)}|${k_tree.nodes.len()}`)
+}
