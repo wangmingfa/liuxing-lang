@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxpf 平台字体光栅化（CoreText → 8-bit alpha 位图）：`font_rasterize` FFI + demo/回归 + 文档 | wangmingfa | `feat/lxpf-raster` | 2026-12-21 | `packages/lxpf/ffi/platform.c`、`font.lx`、`lib.lx`、`examples/platform_demo/main.lx`、`crates/lx/tests/platform_ffi.rs`、设计稿、`PROGRESS.md` |
 
 
 

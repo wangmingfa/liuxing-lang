@@ -16,6 +16,7 @@ use lxpf::font::font_text_width
 use lxpf::font::font_text_height
 use lxpf::font::font_glyph_count
 use lxpf::font::font_glyph_info
+use lxpf::font::font_rasterize
 use lxpf::font::font_destroy
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
@@ -49,6 +50,28 @@ fn main() {
     let g4 = font_glyph_info(font, "Hello", 4)
     println(`s=font g0=${g0.codepoint},${g0.x_advance},${g0.cluster}`)
     println(`s=font g4=${g4.codepoint},${g4.x_advance},${g4.cluster}`)
+    // 4b. 光栅化："Hi" 32px → 64×48 alpha 位图（统计有墨像素与最大覆盖），短缓冲拒绝
+    let mut buf: Vec<u8> = Vec::new()
+    let mut i = 0
+    while i < 64 * 48 {
+        buf.push(0u8)
+        i = i + 1
+    }
+    let rr = font_rasterize(font, "Hi", 32 * 64, &mut buf[..], 64, 48)
+    let mut ink = 0
+    let mut peak = 0u8
+    for b in buf {
+        if b > 0u8 {
+            ink = ink + 1
+        }
+        if b > peak {
+            peak = b
+        }
+    }
+    println(`s=font raster=${rr} ink=${ink} peak=${peak}`)
+    let mut small: Vec<u8> = Vec::new()
+    small.push(0u8)
+    println(`s=font raster_bad=${font_rasterize(font, "Hi", 32 * 64, &mut small[..], 64, 48)}`)
     println(`s=font destroy=${font_destroy(font)}`)
 
     // 5. 剪贴板往返

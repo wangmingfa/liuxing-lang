@@ -82,6 +82,13 @@ fn platform_ffi_macos_impl() {
     assert_eq!(g4[0], 111);
     assert!(g4[1] > 0, "g4 advance 应 > 0: {g4:?}");
     assert_eq!(g4[2], 4);
+
+    // 光栅化："Hi" 32px 进 64×48 alpha 位图，应有墨且峰值覆盖 255；短缓冲返回 -1
+    assert_eq!(field("font", "raster"), "0");
+    let ink: i32 = field("font", "ink").parse().unwrap();
+    assert!(ink > 0 && ink < 64 * 48, "ink 应在 (0, 3072) 内: {ink}");
+    assert_eq!(field("font", "peak"), "255");
+    assert_eq!(field("font", "raster_bad"), "-1");
     assert_eq!(field("font", "destroy"), "0");
 
     // 剪贴板：写入后读回一致

@@ -462,6 +462,50 @@ PlatformGlyphInfo lxpf_font_glyph_info(void* font, const char* text, int64_t len
     return out;
 }
 
+/* 把文本光栅化成 8-bit alpha 覆盖位图（行主序、自上而下，每像素 0-255）。
+ * size_26_6 <= 0 用字体加载时的字号（12pt），否则按 26.6 定点像素缩放。
+ * 基线放在 (0, height - ascent)，超出位图的部分裁剪；out 先清零。
+ * out_len 必须 >= width * height，否则返回 -1。 */
+int32_t lxpf_font_rasterize(void* font, const char* text, int64_t len,
+                            int32_t size_26_6, uint8_t* out, int64_t out_len,
+                            int32_t width, int32_t height) {
+#ifdef __APPLE__
+    if (!font || !text || !out || width <= 0 || height <= 0) return -1;
+    if (out_len < (int64_t)width * (int64_t)height) return -1;
+    memset(out, 0, (size_t)width * (size_t)height);
+    CTFontRef drawFont = (CTFontRef)font;
+    CTFontRef temp = NULL;
+    if (size_26_6 > 0) {
+        CGFloat sz = (CGFloat)size_26_6 / 64.0;
+        temp = CTFontCreateCopyWithAttributes((CTFontRef)font, sz, NULL, NULL);
+        if (temp) drawFont = temp;
+    }
+    CTLineRef line = lxpf_make_line((void*)drawFont, text, len, NULL);
+    if (temp) CFRelease(temp);
+    if (!line) return -1;
+    CGFloat ascent, descent, leading;
+    CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef ctx = CGBitmapContextCreate(out, (size_t)width, (size_t)height, 8,
+                                             (size_t)width, gray, kCGImageAlphaOnly);
+    CGColorSpaceRelease(gray);
+    if (!ctx) { CFRelease(line); return -1; }
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetTextDrawingMode(ctx, kCGTextFill);
+    CGContextSetGrayFillColor(ctx, 1.0, 1.0);
+    CGContextSetTextPosition(ctx, 0.0, (CGFloat)height - ascent);
+    CTLineDraw(line, ctx);
+    CGContextRelease(ctx);
+    CFRelease(line);
+    return 0;
+#else
+    (void)font; (void)text; (void)len; (void)size_26_6; (void)out; (void)out_len;
+    (void)width; (void)height;
+    return -1;
+#endif
+}
+
 /* ========== 剪贴板 ========== */
 
 #ifdef __APPLE__

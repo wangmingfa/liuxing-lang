@@ -1,4 +1,4 @@
-// 字体引擎（L0 解码字形/度量）——extern 声明 + C shim（macOS CoreText 已实现，其余平台 stub）。
+// 字体引擎（L0 解码字形/度量/光栅化）——extern 声明 + C shim（macOS CoreText 已实现，其余平台 stub）。
 
 /// 字体句柄（不透明，平台管理生命周期）。
 extern type Font;
@@ -43,3 +43,11 @@ pub struct GlyphInfo {
 /// x_offset/y_offset 预留 0（简单横排无定位偏移）。
 #[ffi(symbol = "lxpf_font_glyph_info", borrow = ["font", "text"])]
 pub extern fn font_glyph_info(font: Ptr<Font>, text: str, index: i64): GlyphInfo;
+
+/// 把文本光栅化成 8-bit alpha 覆盖位图（行主序、自上而下，每像素 0-255）。
+/// size 为 26.6 定点像素字号（<=0 用字体加载时的 12pt）；基线在 (0, height - ascent)，
+/// 超出位图的部分裁剪，out 先清零。out 长度须 >= width * height，否则返回 -1。
+/// 返回 0 成功；未实现平台（Linux/Windows）返回 -1。
+/// macOS：CTFontCreateCopyWithAttributes + CTLineDraw 到 kCGImageAlphaOnly 位图上下文。
+#[ffi(symbol = "lxpf_font_rasterize", borrow = ["font", "text", "out"])]
+pub extern fn font_rasterize(font: Ptr<Font>, text: str, size: i32, out: &mut [u8], width: i32, height: i32): i32;
