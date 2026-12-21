@@ -451,6 +451,16 @@ fn data_widget_demo_data_group_constructors_print_expected_contents() {
             "tree_item_children=2",
             "pagination_children=2 pagination_dir=Row",
             "description_list_children=2",
+            "list_kind=40",
+            "keyed_list_kind=41",
+            "table_kind=42",
+            "table_column_kind=43",
+            "tree_kind=44",
+            "tree_item_kind=45",
+            "pagination_kind=46",
+            "description_list_kind=47",
+            "table_column_title=Name",
+            "tree_item_label=Root",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -1223,6 +1233,13 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "field=182,182,187,255|228,228,231,255|109,109,118,255",
             "dialog=24,24,27,255|37,99,235,255|37,99,235,255",
             "alert_dialog=24,24,27,255|244,244,245,255|244,244,245,255",
+            "list=255,255,255,255|242,242,243,255",
+            "keyed_list=242,242,243,255",
+            "table=228,228,231,255|242,242,243,255|255,255,255,255",
+            "table_column=109,109,118,255|255,255,255,255",
+            "tree=242,242,243,255|176,176,181,255|197,197,198,255",
+            "pagination=109,109,118,255",
+            "description_list=255,255,255,255|242,242,243,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

@@ -6,6 +6,7 @@
 // Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制、
 // MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制、
 // SidebarItem/Field/Dialog/AlertDialog 真实绘制、
+// List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -77,6 +78,10 @@ fn four(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
     v.push(c)
     v.push(d)
     return v
+}
+
+fn data_row(): Widget {
+    return Widget::container(Style::default().h(20.0f32).w_fill(), Vec::new())
 }
 
 fn eight(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget, g: Widget, h: Widget): Vec<Widget> {
@@ -408,4 +413,38 @@ fn main() {
     println(`field=${px(&fm_bmp, 15, 90)}|${px(&fm_bmp, 50, 106)}|${px(&fm_bmp, 20, 116)}`)
     println(`dialog=${px(&fm_bmp, 34, 164)}|${px(&fm_bmp, 40, 197)}|${px(&fm_bmp, 100, 197)}`)
     println(`alert_dialog=${px(&al_bmp, 22, 24)}|${px(&al_bmp, 25, 53)}|${px(&al_bmp, 75, 53)}`)
+
+    // S. 数据组：列表/键值列表/表格/表格列/树/树节点/分页/描述列表（List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制）
+    let sl = Widget::list(two(data_row(), data_row()))
+    let skl = Widget::keyed_list(two(data_row(), data_row()))
+    let stb = Widget::table(two(data_row(), data_row()))
+    let stc = Widget::table_column_titled("Name", one(data_row()))
+    let dt1_root = Widget::container(Style::column().gap(8.0f32).p(10.0f32).bg(white), four(sl, skl, stb, stc))
+    let dt1_bmp = render_widget(&dt1_root, 140.0f32, 208.0f32, white, &theme, 1.0f32)
+    assert(px(&dt1_bmp, 70, 20) == "255,255,255,255")
+    assert(px(&dt1_bmp, 70, 30) == "242,242,243,255")
+    assert(px(&dt1_bmp, 70, 78) == "242,242,243,255")
+    assert(px(&dt1_bmp, 10, 116) == "228,228,231,255")
+    assert(px(&dt1_bmp, 70, 126) == "242,242,243,255")
+    assert(px(&dt1_bmp, 70, 136) == "255,255,255,255")
+    assert(px(&dt1_bmp, 19, 164) == "109,109,118,255")
+    assert(px(&dt1_bmp, 70, 188) == "255,255,255,255")
+    let str_ = Widget::tree(one(Widget::tree_item_label("Root", true, 0u32, one(data_row()))))
+    let spg = Widget::pagination_pages(2u32, 5u32, one(data_row()))
+    let sdl = Widget::description_list(two(data_row(), data_row()))
+    let dt2_root = Widget::container(Style::column().gap(8.0f32).p(10.0f32).bg(white), three(str_, spg, sdl))
+    let dt2_bmp = render_widget(&dt2_root, 140.0f32, 140.0f32, white, &theme, 1.0f32)
+    assert(px(&dt2_bmp, 18, 42) == "242,242,243,255")
+    assert(px(&dt2_bmp, 22, 22) == "176,176,181,255")
+    assert(px(&dt2_bmp, 36, 22) == "197,197,198,255")
+    assert(px(&dt2_bmp, 105, 72) == "109,109,118,255")
+    assert(px(&dt2_bmp, 70, 100) == "255,255,255,255")
+    assert(px(&dt2_bmp, 70, 110) == "242,242,243,255")
+    println(`list=${px(&dt1_bmp, 70, 20)}|${px(&dt1_bmp, 70, 30)}`)
+    println(`keyed_list=${px(&dt1_bmp, 70, 78)}`)
+    println(`table=${px(&dt1_bmp, 10, 116)}|${px(&dt1_bmp, 70, 126)}|${px(&dt1_bmp, 70, 136)}`)
+    println(`table_column=${px(&dt1_bmp, 19, 164)}|${px(&dt1_bmp, 70, 188)}`)
+    println(`tree=${px(&dt2_bmp, 18, 42)}|${px(&dt2_bmp, 22, 22)}|${px(&dt2_bmp, 36, 22)}`)
+    println(`pagination=${px(&dt2_bmp, 105, 72)}`)
+    println(`description_list=${px(&dt2_bmp, 70, 100)}|${px(&dt2_bmp, 70, 110)}`)
 }

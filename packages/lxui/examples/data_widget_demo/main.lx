@@ -2,8 +2,18 @@
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/data_widget_demo/main.lx
 // 输出为纯 ASCII：每例打印子节点数与方向，便于逐行断言。
 
+use lxui::frame::assertions::content_kind
 use lxui::style::Direction
+use lxui::widget::Content
 use lxui::widget::Widget
+
+fn text_of(c: &Content): str {
+    match c {
+        Content::TableColumn { title, .. } => title,
+        Content::TreeItem { label, .. } => label,
+        _ => "",
+    }
+}
 
 fn dir_name(d: Direction): str {
     match d {
@@ -37,4 +47,16 @@ fn main() {
     println(`pagination_children=${p.children.len()} pagination_dir=${dir_name(p.style.direction)}`)
     let dl = Widget::description_list(kids())
     println(`description_list_children=${dl.children.len()}`)
+    println(`list_kind=${content_kind(&l.content)}`)
+    println(`keyed_list_kind=${content_kind(&kl.content)}`)
+    println(`table_kind=${content_kind(&t.content)}`)
+    println(`table_column_kind=${content_kind(&tc.content)}`)
+    println(`tree_kind=${content_kind(&tr.content)}`)
+    println(`tree_item_kind=${content_kind(&ti.content)}`)
+    println(`pagination_kind=${content_kind(&p.content)}`)
+    println(`description_list_kind=${content_kind(&dl.content)}`)
+    let tct = Widget::table_column_titled("Name", kids())
+    println(`table_column_title=${text_of(&tct.content)}`)
+    let til = Widget::tree_item_label("Root", false, 1u32, kids())
+    println(`tree_item_label=${text_of(&til.content)}`)
 }

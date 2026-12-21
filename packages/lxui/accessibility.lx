@@ -80,6 +80,18 @@ pub const ROLE_STATUS: u32 = 19
 /// 对话框（dialog / alert-dialog）。
 pub const ROLE_DIALOG: u32 = 20
 
+/// 表格（table）。
+pub const ROLE_TABLE: u32 = 21
+
+/// 树（tree）。
+pub const ROLE_TREE: u32 = 22
+
+/// 树节点（tree-item）。
+pub const ROLE_TREEITEM: u32 = 23
+
+/// 列表（list / keyed-list / description-list）。
+pub const ROLE_LIST: u32 = 24
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -176,6 +188,14 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Field { .. } => ROLE_GROUP,
             Content::Dialog { .. } => ROLE_DIALOG,
             Content::AlertDialog { .. } => ROLE_DIALOG,
+            Content::List { .. } => ROLE_LIST,
+            Content::KeyedList { .. } => ROLE_LIST,
+            Content::Table { .. } => ROLE_TABLE,
+            Content::TableColumn { .. } => ROLE_GROUP,
+            Content::Tree => ROLE_TREE,
+            Content::TreeItem { .. } => ROLE_TREEITEM,
+            Content::Pagination { .. } => ROLE_GROUP,
+            Content::DescriptionList => ROLE_LIST,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },
@@ -201,6 +221,8 @@ fn label_of(content: &Content): str {
         Content::Field { label, .. } => label,
         Content::Dialog { title, .. } => title,
         Content::AlertDialog { title, .. } => title,
+        Content::TableColumn { title, .. } => title,
+        Content::TreeItem { label, .. } => label,
         _ => "",
     }
 }
@@ -215,6 +237,10 @@ fn state_of(w: &Widget): A11yState {
         Content::Radio { on, .. } => on,
         Content::Toggle { on, .. } => on,
         Content::SidebarItem { active, .. } => active,
+        _ => false,
+    }
+    s.expanded = match w.content {
+        Content::TreeItem { expanded, .. } => expanded,
         _ => false,
     }
     return s

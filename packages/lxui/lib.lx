@@ -103,11 +103,13 @@
 //!
 //! 数据组 widget 构造函数（设计稿阶段 5 第五批）：
 //! - `lxui::widget`：数据组 8 标签构造函数：`list`/`keyed_list`/`table`/`table_column`/
-//!   `tree`/`tree_item`/`pagination`/`description_list`。均为容器类（Content::Box +
-//!   children）：list/keyed_list/table/table_column/tree/tree_item/description_list 为
-//!   垂直容器（`Style::column()`），pagination 为水平容器（`Style::row()`）。
+//!   `tree`/`tree_item`/`pagination`/`description_list`。均为容器类（Content::List/KeyedList/
+//!   Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList + children，见 §7.38）：
+//!   list/keyed_list/table/table_column/tree/tree_item/description_list 为垂直容器
+//!   （`Style::column().w_fill()`），pagination 为水平容器（`Style::row()`）。
 //!   `keyed_list` 按 key 复用子节点（key 由上层 Id 派生）；`tree`/`tree_item` 为
-//!   嵌套容器，层级由 children 表达。
+//!   嵌套容器，层级由 children 表达；带标题/文字/页码的变体另有 `table_column_titled`/
+//!   `tree_item_label`/`pagination_pages` 构造函数。
 //!
 //! 自定义绘制组 widget 构造函数（设计稿阶段 5 第六批）：
 //! - `lxui::widget`：自定义绘制组 3 标签中的 2 个新增构造函数（`custom` 已存在保留，
@@ -189,8 +191,9 @@
 //!   Progress 轨道/填充、Spinner 8 点环、Skeleton 圆角占位/微光、ColorPicker 色块、
 //!   DatePicker 日期框、DateRangePicker 区间条、Calendar 6×7 日期格、TextInput/Textarea 输入框与文本、
 //!   NumberInput 步进箭头、Select 分隔线+下拉箭头、Combobox 下拉箭头、TimeInput 时钟、SidebarItem/Field/Dialog/AlertDialog
-//!   行底/标签/标题、Image/Drawing/Custom 占位、文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–R 共 18 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//!   行底/标签/标题、List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 行分隔/边框/标题/引导线/箭头/页码、
+//!   Image/Drawing/Custom 占位、文本绘制（内置 8×8 点阵字形，见下一节）。
+//! - `examples/paint_demo/`：A–S 共 19 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -317,6 +320,21 @@
 //!   Field 为 `ROLE_GROUP`，标签取 label/title。
 //! - `lxui::frame::assertions`：`KIND_SIDEBAR_ITEM`（36）/`KIND_FIELD`（37）/`KIND_DIALOG`（38）/`KIND_ALERT_DIALOG`（39）。
 //! - `examples/paint_demo/` 追加 R 段逐像素断言；`examples/input_widget_demo/` 与 `examples/overlay_widget_demo/` 追加种类/标签输出。
+//!
+//! 数据组控件细化第八批（设计稿 §7.38）：
+//! - `lxui::widget`：`Content` 新增 `List { divided }`/`KeyedList { divided }`/`Table { bordered }`/
+//!   `TableColumn { title }`/`Tree`/`TreeItem { label, expanded, depth }`/`Pagination { page, total }`/`DescriptionList`；
+//!   `list`/`keyed_list`/`table`/`table_column`/`tree`/`tree_item`/`pagination`/`description_list` 改用新变体并加 `w_fill()`；
+//!   新增 `list_plain`/`table_column_titled`/`tree_item_label`/`pagination_pages`（带标题/文字/页码时加 `pt(24)` 或 `w_fill()`）。
+//! - `lxui::paint`：`paint_data_separators` 在 List/KeyedList/Table/DescriptionList 相邻子节点顶边画 1px border 分隔线；
+//!   `paint_table_frame` 画 1px border 外框；`paint_table_column_title` 顶部 24px 标题带画 12px muted_foreground 标题；
+//!   `paint_tree_guide` 左侧画 1px border 竖直引导线；`paint_tree_item` 按 depth×16 缩进画展开/折叠箭头 + 14px 文字；
+//!   `paint_pagination` 右侧右对齐画 `page/total` 12px muted_foreground 文本。
+//! - `lxui::accessibility`：新增 `ROLE_TABLE`（21）/`ROLE_TREE`（22）/`ROLE_TREEITEM`（23）/`ROLE_LIST`（24），
+//!   TreeItem expanded 映射 `expanded`，TableColumn/TreeItem 标签取 title/label。
+//! - `lxui::frame::assertions`：`KIND_LIST`（40）/`KIND_KEYED_LIST`（41）/`KIND_TABLE`（42）/`KIND_TABLE_COLUMN`（43）/
+//!   `KIND_TREE`（44）/`KIND_TREE_ITEM`（45）/`KIND_PAGINATION`（46）/`KIND_DESCRIPTION_LIST`（47）。
+//! - `examples/paint_demo/` 追加 S 段逐像素断言；`examples/data_widget_demo/` 追加种类编码与标题/文字输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

@@ -33,6 +33,8 @@ fn text_of(c: &Content): str {
         Content::Field { label, .. } => label,
         Content::Dialog { title, .. } => title,
         Content::AlertDialog { title, .. } => title,
+        Content::TableColumn { title, .. } => title,
+        Content::TreeItem { label, .. } => label,
         _ => "",
     }
 }

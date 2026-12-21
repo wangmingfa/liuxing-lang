@@ -5,7 +5,7 @@ use @layout::LayoutTree
 use @widget::Content
 use @widget::Widget
 
-/// 内容种类编码（`Content` 四十个变体）。
+/// 内容种类编码（`Content` 四十八个变体）。
 pub const KIND_BOX: u32 = 0
 pub const KIND_TEXT: u32 = 1
 pub const KIND_RULE: u32 = 2
@@ -46,6 +46,14 @@ pub const KIND_SIDEBAR_ITEM: u32 = 36
 pub const KIND_FIELD: u32 = 37
 pub const KIND_DIALOG: u32 = 38
 pub const KIND_ALERT_DIALOG: u32 = 39
+pub const KIND_LIST: u32 = 40
+pub const KIND_KEYED_LIST: u32 = 41
+pub const KIND_TABLE: u32 = 42
+pub const KIND_TABLE_COLUMN: u32 = 43
+pub const KIND_TREE: u32 = 44
+pub const KIND_TREE_ITEM: u32 = 45
+pub const KIND_PAGINATION: u32 = 46
+pub const KIND_DESCRIPTION_LIST: u32 = 47
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -88,6 +96,14 @@ pub fn content_kind(c: &Content): u32 {
         Content::Field { .. } => KIND_FIELD,
         Content::Dialog { .. } => KIND_DIALOG,
         Content::AlertDialog { .. } => KIND_ALERT_DIALOG,
+        Content::List { .. } => KIND_LIST,
+        Content::KeyedList { .. } => KIND_KEYED_LIST,
+        Content::Table { .. } => KIND_TABLE,
+        Content::TableColumn { .. } => KIND_TABLE_COLUMN,
+        Content::Tree => KIND_TREE,
+        Content::TreeItem { .. } => KIND_TREE_ITEM,
+        Content::Pagination { .. } => KIND_PAGINATION,
+        Content::DescriptionList => KIND_DESCRIPTION_LIST,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }
@@ -148,6 +164,8 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
         Content::Field { label, .. } => out.push(label),
         Content::Dialog { title, .. } => out.push(title),
         Content::AlertDialog { title, .. } => out.push(title),
+        Content::TableColumn { title, .. } => out.push(title),
+        Content::TreeItem { label, .. } => out.push(label),
         _ => {}
     }
     let k = w.children.len()
@@ -158,7 +176,7 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
     }
 }
 
-/// 按前序收集所有文本类内容字符串（Text/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog）。
+/// 按前序收集所有文本类内容字符串（Text/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/TableColumn/TreeItem）。
 pub fn texts(root: &Widget): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     collect_texts(root, &mut out)
@@ -185,6 +203,8 @@ pub fn count_text(root: &Widget, needle: str): usize {
         Content::Field { label, .. } => label.contains(needle),
         Content::Dialog { title, .. } => title.contains(needle),
         Content::AlertDialog { title, .. } => title.contains(needle),
+        Content::TableColumn { title, .. } => title.contains(needle),
+        Content::TreeItem { label, .. } => label.contains(needle),
         _ => false,
     }
     if found {

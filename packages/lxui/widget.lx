@@ -88,6 +88,22 @@ pub enum Content {
     Dialog { title: str },
     /// 警告对话框容器：`title` 为标题（paint 同 Dialog，子节点下移）。
     AlertDialog { title: str },
+    /// 列表容器：`divided` 为真时在相邻子节点之间画 1px border 分隔线。
+    List { divided: bool },
+    /// 键值列表容器：`divided` 同 List（按 key 复用子节点）。
+    KeyedList { divided: bool },
+    /// 表格容器：`bordered` 为真时画 1px border 外框与行分隔线。
+    Table { bordered: bool },
+    /// 表格列容器：`title` 为列标题（顶部 24px 标题带画 12px 弱化色文本，子节点下移）。
+    TableColumn { title: str },
+    /// 树容器：paint 画左侧 1px border 竖直引导线。
+    Tree,
+    /// 树节点容器：`label` 为节点文字，`expanded` 为展开态，`depth` 为层级（顶部 24px 行带画缩进 + 箭头 + 14px 文本，子节点下移）。
+    TreeItem { label: str, expanded: bool, depth: u32 },
+    /// 分页容器：`page`/`total` 为当前页与总页数（`total > 0` 时右侧画 `page/total` 12px 弱化色文本）。
+    Pagination { page: u32, total: u32 },
+    /// 描述列表容器：paint 在相邻子节点之间画 1px border 分隔线。
+    DescriptionList,
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -136,6 +152,14 @@ impl Content {
             Content::Field { label } => (0.0f32, 20.0f32),
             Content::Dialog { title } => (0.0f32, 48.0f32),
             Content::AlertDialog { title } => (0.0f32, 48.0f32),
+            Content::List { divided } => (0.0f32, 0.0f32),
+            Content::KeyedList { divided } => (0.0f32, 0.0f32),
+            Content::Table { bordered } => (0.0f32, 0.0f32),
+            Content::TableColumn { title } => if title.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
+            Content::Tree => (0.0f32, 0.0f32),
+            Content::TreeItem { label, expanded, depth } => if label.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
+            Content::Pagination { page, total } => (0.0f32, 0.0f32),
+            Content::DescriptionList => (0.0f32, 0.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -1090,52 +1114,76 @@ impl Widget {
 
     // ---- 阶段 5 第五批：数据组 widget 构造函数（8 标签）----
 
-    /// 列表（`list`），垂直容器。
+    /// 列表（`list`），垂直容器；相邻子节点之间画 1px border 分隔线。
     fn list(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::List { divided: true }, children)
     }
 
-    /// 键值列表（`keyed-list`），垂直容器（按 key 复用子节点）。
+    /// 不分隔的列表（`list`）。
+    fn list_plain(children: Vec<Widget>): Widget {
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::List { divided: false }, children)
+    }
+
+    /// 键值列表（`keyed-list`），垂直容器（按 key 复用子节点）；相邻子节点之间画 1px border 分隔线。
     fn keyed_list(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::KeyedList { divided: true }, children)
     }
 
-    /// 表格（`table`），容器。
+    /// 表格（`table`），容器；画 1px border 外框与行分隔线。
     fn table(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::Table { bordered: true }, children)
     }
 
-    /// 表格列（`table-column`），容器。
+    /// 表格列（`table-column`），容器（无标题）。
     fn table_column(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::TableColumn { title: "" }, children)
     }
 
-    /// 树（`tree`），垂直容器。
+    /// 带标题的表格列（`table-column`）；顶部 24px 标题带画 12px 弱化色标题，子节点下移。
+    fn table_column_titled(title: str, children: Vec<Widget>): Widget {
+        let style = Style::column().w_fill().pt(24.0f32)
+        return Widget::new(style, Content::TableColumn { title: title }, children)
+    }
+
+    /// 树（`tree`），垂直容器；左侧画 1px border 竖直引导线。
     fn tree(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::Tree, children)
     }
 
-    /// 树节点（`tree-item`），垂直容器。
+    /// 树节点（`tree-item`），垂直容器（无节点文字）。
     fn tree_item(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::TreeItem { label: "", expanded: true, depth: 0 }, children)
     }
 
-    /// 分页（`pagination`），水平容器。
+    /// 带文字的树节点（`tree-item`）；顶部 24px 行带画缩进 + 展开/折叠箭头 + 14px 文字，子节点下移。
+    fn tree_item_label(label: str, expanded: bool, depth: u32, children: Vec<Widget>): Widget {
+        let style = Style::column().w_fill().pt(24.0f32)
+        return Widget::new(style, Content::TreeItem { label: label, expanded: expanded, depth: depth }, children)
+    }
+
+    /// 分页（`pagination`），水平容器（无页码指示）。
     fn pagination(children: Vec<Widget>): Widget {
         let style = Style::row()
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Pagination { page: 0, total: 0 }, children)
     }
 
-    /// 描述列表（`description-list`），垂直容器。
+    /// 带页码的分页（`pagination`）；`total > 0` 时右侧画 `page/total` 12px 弱化色文本。
+    fn pagination_pages(page: u32, total: u32, children: Vec<Widget>): Widget {
+        let style = Style::row().w_fill()
+        return Widget::new(style, Content::Pagination { page: page, total: total }, children)
+    }
+
+    /// 描述列表（`description-list`），垂直容器；相邻子节点之间画 1px border 分隔线。
     fn description_list(children: Vec<Widget>): Widget {
-        let style = Style::column()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::column().w_fill()
+        return Widget::new(style, Content::DescriptionList, children)
     }
 
     // ---- 阶段 5 第六批：自定义绘制组 widget 构造函数（3 标签）----
