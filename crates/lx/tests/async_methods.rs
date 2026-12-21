@@ -57,3 +57,11 @@ fn async_main_uses_real_waker_for_timers_and_handles() {
     assert_eq!(code, Some(0), "stderr:\n{stderr}");
     assert!(stderr.is_empty(), "stderr:\n{stderr}");
 }
+
+#[test]
+fn async_match_arms_reuse_binding_names() {
+    let (code, stdout, stderr) = run_case("async_match_bindings.lx");
+    assert_eq!(stdout, "a\nb\nok 7\nd\n2\n", "stderr:\n{stderr}");
+    assert_eq!(code, Some(0), "stderr:\n{stderr}");
+    assert!(stderr.is_empty(), "stderr:\n{stderr}");
+}

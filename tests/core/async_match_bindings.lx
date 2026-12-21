@@ -1,0 +1,32 @@
+// 回归：async fn 状态机里多个 match 臂复用同名模式绑定（如 `e` / `v`）时，
+// 每个绑定必须拿到独立 env 字段，不能生成重复成员 `v_e`。
+async fn pause(): i64 {
+    let ms = sleep(1.ms).await
+    1
+}
+
+async fn main() {
+    let t1 = pause().await
+    let a: Result<i64, str> = Result::Err("a")
+    match a {
+        Result::Err(e) => println(e),
+        Result::Ok(_) => println("ok"),
+    }
+    let t2 = pause().await
+    let b: Result<i64, str> = Result::Err("b")
+    match b {
+        Result::Err(e) => println(e),
+        Result::Ok(_) => println("ok"),
+    }
+    let c: Result<i64, str> = Result::Ok(7)
+    match c {
+        Result::Ok(v) => println("ok " + to_string(v)),
+        Result::Err(e) => println(e),
+    }
+    let d: Result<i64, str> = Result::Err("d")
+    match d {
+        Result::Err(e) => println(e),
+        Result::Ok(v) => println("ok " + to_string(v)),
+    }
+    println(to_string(t1 + t2))
+}

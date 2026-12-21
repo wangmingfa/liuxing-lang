@@ -1458,11 +1458,11 @@ async fn main(): Result<(), str> {{
     let pc = pcr?
     println("peer pid=" + to_string(pc.pid as i64) + " uid=" + to_string(pc.uid) + " gid=" + to_string(pc.gid))
     match conn.set_passcred(true) {{
-        Result::Err(e1) => println("set_passcred " + e1),
+        Result::Err(e) => println("set_passcred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     match conn.recv_with_credentials(16) {{
-        Result::Err(e2) => println("recv_cred " + e2),
+        Result::Err(e) => println("recv_cred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let _ = conn.close()
@@ -1470,7 +1470,7 @@ async fn main(): Result<(), str> {{
     let jr = t.await
     let _ = jr?
     match conn.peer_credentials() {{
-        Result::Err(e3) => println("closed_peer " + e3),
+        Result::Err(e) => println("closed_peer " + e),
         Result::Ok(_) => println("unexpected"),
     }}
 
@@ -1486,12 +1486,12 @@ async fn main(): Result<(), str> {{
     let apc = apcr?
     println("async_peer pid=" + to_string(apc.pid as i64) + " uid=" + to_string(apc.uid) + " gid=" + to_string(apc.gid))
     match acli.set_passcred(true) {{
-        Result::Err(e7) => println("async_set_passcred " + e7),
+        Result::Err(e) => println("async_set_passcred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let acr2 = acli.recv_with_credentials(16).await
     match acr2 {{
-        Result::Err(e8) => println("async_recv_cred " + e8),
+        Result::Err(e) => println("async_recv_cred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let q = acli.quiesce().await
@@ -1505,37 +1505,37 @@ async fn main(): Result<(), str> {{
     let db = UnixDatagram::bind(path3)
     let mut ds = db?
     match ds.recv_with_credentials(16) {{
-        Result::Err(e4) => println("dgram_unconnect " + e4),
+        Result::Err(e) => println("dgram_unconnect " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     match ds.set_passcred(true) {{
-        Result::Err(e5) => println("dgram_passcred " + e5),
+        Result::Err(e) => println("dgram_passcred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     match ds.recv_from_with_credentials(16) {{
-        Result::Err(e6) => println("dgram_recv_cred " + e6),
+        Result::Err(e) => println("dgram_recv_cred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let _ = ds.close()
     let ao = AsyncUnixDatagram::unbound()
     let mut ad = ao?
     match ad.set_passcred(true) {{
-        Result::Err(e9) => println("adgram_passcred " + e9),
+        Result::Err(e) => println("adgram_passcred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let afr = ad.recv_from_with_credentials(16).await
     match afr {{
-        Result::Err(e10) => println("adgram_recv_cred " + e10),
+        Result::Err(e) => println("adgram_recv_cred " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let aur = ad.recv_with_credentials(16).await
     match aur {{
-        Result::Err(e11) => println("adgram_unconnect " + e11),
+        Result::Err(e) => println("adgram_unconnect " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let aor = ad.recv_from_with_credentials(0).await
     match aor {{
-        Result::Err(e12) => println("adgram_zero " + e12),
+        Result::Err(e) => println("adgram_zero " + e),
         Result::Ok(_) => println("unexpected"),
     }}
     let _ = ad.close()

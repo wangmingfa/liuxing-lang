@@ -25157,15 +25157,24 @@ static void __N___clear(__N__ *m) {
         // M7：状态机体——局部量提升进 env 结构，slot 是 `e->v_*` 字段表达式
         //（无 C 声明；GC 保守扫描覆盖 env，无需栈根登记）
         if let Some(sm) = self.sm.as_mut() {
-            let dup = self.env.contains_key(name);
             self.env.insert(name.to_string(), ty.clone());
             self.var_expr.remove(name);
             self.var_cell.remove(name);
-            let field = if dup {
-                format!("v_{name}_r{}", sm.fields.len())
-            } else {
-                format!("v_{name}")
-            };
+            // 状态机把整棵函数体的局部量都挂在一个 env 结构体上：不同词法作用域
+            // 里的同名绑定（例如多个 match 臂都用 `e`）也必须是不同字段，否则
+            // 生成的 C 结构体出现重复成员。按已有全部字段判重，而不是只看当前
+            // env 里是否还活着（前一个作用域退出后 env 已恢复，查不到旧字段）。
+            let mut field = format!("v_{name}");
+            if sm.fields.iter().any(|(n, _)| n == &field) {
+                let mut idx = sm.fields.len();
+                loop {
+                    field = format!("v_{name}_r{idx}");
+                    if !sm.fields.iter().any(|(n, _)| n == &field) {
+                        break;
+                    }
+                    idx += 1;
+                }
+            }
             sm.fields.push((field.clone(), ty.clone()));
             let expr = format!("(e->{field})");
             self.var_expr.insert(name.to_string(), expr.clone());
