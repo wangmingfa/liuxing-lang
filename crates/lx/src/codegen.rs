@@ -1016,6 +1016,9 @@ pub struct Codegen {
     split_ffi_cb_slot_chunks: Vec<(Vec<String>, String)>,
     split_cfn_tramp_chunks: Vec<(Vec<String>, String)>,
     split_ffi_keep_cb_chunks: Vec<(Vec<String>, String)>,
+    /// 第十七批：`impl Ord for P {}` 的 `lx_ord_<P>` 原型按引用注入——
+    /// 定义落在 `*inst` 单元，公共头不再直接保留原型。
+    split_ord_proto_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1765,6 +1768,7 @@ fn generate_inner(
         split_ffi_cb_slot_chunks: Vec::new(),
         split_cfn_tramp_chunks: Vec::new(),
         split_ffi_keep_cb_chunks: Vec::new(),
+        split_ord_proto_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1827,6 +1831,7 @@ fn generate_inner(
         ffi_cb_slot_chunks: std::mem::take(&mut g.split_ffi_cb_slot_chunks),
         cfn_tramp_chunks: std::mem::take(&mut g.split_cfn_tramp_chunks),
         ffi_keep_cb_chunks: std::mem::take(&mut g.split_ffi_keep_cb_chunks),
+        ord_proto_chunks: std::mem::take(&mut g.split_ord_proto_chunks),
     }
 }
 
@@ -1986,6 +1991,7 @@ pub fn generate_split(
         ffi_cb_slot_chunks,
         cfn_tramp_chunks,
         ffi_keep_cb_chunks,
+        ord_proto_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -2031,7 +2037,8 @@ pub fn generate_split(
         .replace("/*__LX_FFI_EXTERNS__*/", "")
         .replace("/*__LX_FFI_CB_SLOTS__*/", "")
         .replace("/*__LX_CFN_TRAMPS__*/", "")
-        .replace("/*__LX_FFI_KEEP_CBS__*/", "");
+        .replace("/*__LX_FFI_KEEP_CBS__*/", "")
+        .replace("/*__LX_ORD_PROTOS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2066,6 +2073,7 @@ pub fn generate_split(
             &ffi_cb_slot_chunks[..],
             &cfn_tramp_chunks[..],
             &ffi_keep_cb_chunks[..],
+            &ord_proto_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2095,7 +2103,8 @@ pub fn generate_split(
         .replace("/*__LX_FFI_EXTERNS__*/", &header_groups[20])
         .replace("/*__LX_FFI_CB_SLOTS__*/", &header_groups[21])
         .replace("/*__LX_CFN_TRAMPS__*/", &header_groups[22])
-        .replace("/*__LX_FFI_KEEP_CBS__*/", &header_groups[23]);
+        .replace("/*__LX_FFI_KEEP_CBS__*/", &header_groups[23])
+        .replace("/*__LX_ORD_PROTOS__*/", &header_groups[24]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2160,6 +2169,7 @@ pub fn generate_split(
                     &ffi_cb_slot_chunks[..],
                     &cfn_tramp_chunks[..],
                     &ffi_keep_cb_chunks[..],
+                    &ord_proto_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2187,6 +2197,7 @@ pub fn generate_split(
             let ffi_cb_slot_decls = &unit_groups[21];
             let cfn_tramp_decls = &unit_groups[22];
             let ffi_keep_cb_decls = &unit_groups[23];
+            let ord_proto_decls = &unit_groups[24];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2214,6 +2225,10 @@ pub fn generate_split(
             }
             if !type_decls.is_empty() {
                 src.push_str(type_decls);
+                src.push('\n');
+            }
+            if !ord_proto_decls.is_empty() {
+                src.push_str(ord_proto_decls);
                 src.push('\n');
             }
             if !iter_typedef_decls.is_empty() {
@@ -2376,6 +2391,8 @@ pub struct SplitOut {
     pub ffi_cb_slot_chunks: Vec<(Vec<String>, String)>,
     pub cfn_tramp_chunks: Vec<(Vec<String>, String)>,
     pub ffi_keep_cb_chunks: Vec<(Vec<String>, String)>,
+    /// 第十七批：`lx_ord_<T>` 原型 chunk（标识符 `lx_ord_<T>`）。
+    pub ord_proto_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16573,11 +16590,22 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             .collect();
         ord_names.sort();
         let vis = self.vis();
-        for n in &ord_names {
-            let _ = writeln!(self.out, "{vis}int lx_ord_{n}(const {n} *a, const {n} *b);");
-        }
-        if !ord_names.is_empty() {
+        if self.split {
+            self.out.push_str("/*__LX_ORD_PROTOS__*/\n");
+            for n in &ord_names {
+                let decl = format!("int lx_ord_{n}(const {n} *a, const {n} *b);\n");
+                self.split_ord_proto_chunks
+                    .push((vec![format!("lx_ord_{n}")], decl));
+            }
+            // 切分模式固定保留空行，避免 Ord 类型出现/消失时公共头行数变化。
             self.out.push('\n');
+        } else {
+            for n in &ord_names {
+                let _ = writeln!(self.out, "{vis}int lx_ord_{n}(const {n} *a, const {n} *b);");
+            }
+            if !ord_names.is_empty() {
+                self.out.push('\n');
+            }
         }
         // C14：`lx_ord_<P>` 的调用点散在各单元（`<`、`sort`、`dedup` 都落它），
         // 所以定义在切分下不能留在头文件里——攒进 `*inst` 单元（与上面那批

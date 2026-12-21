@@ -1808,3 +1808,108 @@ fn split_ffi_callback_helpers_stay_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_ord_prototypes_stay_out_of_public_header() {
+    // 第十七批：`impl Ord for P {}` 的 `lx_ord_<P>` 原型按引用注入各单元，
+    // 定义仍在 `*inst` 单元；删掉 A 的 Ord 类型后公共头不变，只重编 A、`*inst`
+    // 与重新链接，B/core 全部命中。
+    let dir = temp_root("split-ordproto");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    std::fs::write(
+        p.join("lx.toml"),
+        "[package]\nname = \"split_ordproto\"\n\n[[bin]]\nname = \"app\"\npath = \"main.lx\"\n",
+    )
+    .expect("写 lx.toml 失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    let a_ord = "struct Bag {\n    v: i32\n}\n\nimpl Ord for Bag {}\n\npub fn fa(): i64 {\n    let a = Bag { v: 1 }\n    let b = Bag { v: 2 }\n    if a < b {\n        3\n    } else {\n        4\n    }\n}\n";
+    let a_plain = "pub fn fa(): i64 {\n    9\n}\n";
+    std::fs::write(&a, a_ord).expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let cdir1 = dir.join("split-c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "Ord 工程初始 emit-c");
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+    assert!(
+        !hdr1.contains("/*__LX_") && !hdr1.contains("lx_ord_"),
+        "公共头不应含 lx_ord_ 原型或占位符残留"
+    );
+    let ua1 = std::fs::read_to_string(cdir1.join("u_a.c")).expect("读初始 u_a.c 失败");
+    assert!(
+        ua1.contains("int lx_ord_a__Bag(const a__Bag *a, const a__Bag *b);"),
+        "A 单元应注入 lx_ord_a__Bag 原型"
+    );
+    let ub1 = std::fs::read_to_string(cdir1.join("u_b.c")).expect("读初始 u_b.c 失败");
+    assert!(!ub1.contains("lx_ord_"), "B 单元不应注入 Ord 原型");
+    let ui1 = std::fs::read_to_string(cdir1.join("u_inst.c")).expect("读初始 u_inst.c 失败");
+    assert!(
+        ui1.contains("int lx_ord_a__Bag(const a__Bag *a, const a__Bag *b) {"),
+        "Ord 定义应落在 *inst 单元"
+    );
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "Ord 工程首次 split build");
+    assert!(stats(&out1.stderr).1 >= 2);
+    assert_eq!(run_exe(&exe), "3\n12\n");
+
+    std::fs::write(&a, a_plain).expect("改 a.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "删掉 Ord 类型后 split build");
+    assert_eq!(
+        stats(&out2.stderr).1,
+        3,
+        "删除 A 的 Ord 类型应仅重编 A、*inst 与链接，公共头不变"
+    );
+    assert_eq!(run_exe(&exe), "9\n12\n");
+
+    let cdir2 = dir.join("split-c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "删掉 Ord 类型后 emit-c");
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "Ord 类型有无不应改变公共头文本");
+    let ua2 = std::fs::read_to_string(cdir2.join("u_a.c")).expect("读修改后 u_a.c 失败");
+    let ub2 = std::fs::read_to_string(cdir2.join("u_b.c")).expect("读修改后 u_b.c 失败");
+    let ui2 = std::fs::read_to_string(cdir2.join("u_inst.c")).expect("读修改后 u_inst.c 失败");
+    assert!(
+        !ua2.contains("lx_ord_") && !ub2.contains("lx_ord_") && !ui2.contains("lx_ord_"),
+        "删除后各单元不应再出现 Ord 原型或定义"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

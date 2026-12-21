@@ -227,7 +227,8 @@ fn split_build_matches_plain_for_async_main() {
 /// `impl Ord for P {}` 生成的 `lx_ord_<P>` 定义也不能落进头文件。
 ///
 /// 它的调用点散在各单元（`<`、`sort()`、`dedup()` 都落到它），所以定义归 `*inst`
-/// 单元、头里只留原型；这四条用例都带 Ord 结构体，各自跑一整段业务逻辑。
+/// 单元、原型按引用注入各单元（第十七批起不进公共头）；这四条用例都带 Ord 结构体，
+/// 各自跑一整段业务逻辑。
 #[test]
 fn split_build_matches_plain_for_ord_types() {
     let cases: &[(&str, &str)] = &[
