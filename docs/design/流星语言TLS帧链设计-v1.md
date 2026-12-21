@@ -697,7 +697,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 
 **本次排除、保持旧形态的地方**（均按「语义等价优先」取舍）：
 
-- 语句表达式（`gen_block_value` / `gen_loop_value` / `gen_if_value` / `gen_match` 包出来的 `__extension__({ … })`）：生成期 `region > 0` 时整个块退回旧形态（自己 `setjmp` + 压链），不赌「`goto` 跳不进 / 跳不出语句表达式」在 clang 各档下可靠。其中求值根位置的 `match` 已在 §9.6 改为直接语句降低、臂块接入函数级单帧；其余语句表达式位置仍保持旧形态。
+- 语句表达式（`gen_block_value` / `gen_loop_value` / `gen_if_value` 等包出来的 `__extension__({ … })`）：生成期 `region > 0` 时整个块退回旧形态（自己 `setjmp` + 压链），不赌「`goto` 跳不进 / 跳不出语句表达式」在 clang 各档下可靠。其中 `match` 已在 §9.6 改为直接语句降低、并在 §9.8 推广到所有子表达式位置，不再属于语句表达式；其余语句表达式位置仍保持旧形态。
 - `poll` / 任务体 / 线程体 / `LX_GUARD`：自带降落垫，不动。
 - 上游新加的 `expr catch (e) { … }` 边界：自带 `_lx_c{fid}` 降落垫，登记成 `chained`，不进分派表。
 
@@ -758,7 +758,7 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 - `gen_match_inner` / `gen_guarded_match` 支持直接语句模式（direct）：不在语句表达式里生成，结果写调用方给定的临时量；
 - `StmtKind::Expr(match)`、`let x = match`（带标注或从分支体推断均可）、`return match`、简单左值 `x = match` 走直接语句模式，调用方把匹配分派放进普通 `{ ... }` 块；
 - direct 模式下臂体为 `ExprKind::Block` 时用 `gen_block_impl_ctx(..., Some((dest, ty)))` 直接展开，块尾表达式赋给结果临时量，不再走 `gen_block_value` 的语句表达式包装；臂块与块内 `while`/`if` 于是都落在 C 函数体内，`region == 0`，统一走函数入口 `_lx_fn` + `_lx_st` 分派表（C 允许从函数入口 goto 到 switch case 块内的清理标签）；
-- 仍处于任意子表达式位置（如 `println(match ...)`）的 `match` 保持语句表达式旧形态，`region > 0` 回退块级帧；臂体为非块的普通表达式也仍走原 `gen_match_arm_body` 表达式路径。
+- 仍处于任意子表达式位置（如 `println(match ...)`）的 `match` 保持语句表达式旧形态，`region > 0` 回退块级帧；臂体为非块的普通表达式也仍走原 `gen_match_arm_body` 表达式路径。（此条为 12-17 当轮范围；12-21 的 §9.8 已把所有子表达式位置也改为语句块 + 临时量提升，不再发 `__extension__`。）
 
 **回归**：`tests/core/unwind_single_frame.lx` 新增 `match_blocks`（臂块内含 `while`、`if`、局部 `defer`）；`crates/lx/tests/tls_single_frame.rs` 新增 `match_arm_blocks_stay_single_frame`，断言该函数仍只有 1 个 `lx_setjmp(_lx_fn.jb)` 且存在 `switch (_lx_st)` 分派表；三档 `-O0/-O1/-O2` 输出逐字节一致。
 
@@ -774,6 +774,19 @@ fn run_at(fixture: &str, opt: &str) -> (String, i32) { /* CC=<wrapper> lx run */
 - 收益：`main_poll` 2 → 1 个 `lx_setjmp`；poll 与同步函数形态统一。
 
 **回归**：`crates/lx/tests/tls_single_frame.rs` 新增 `poll_functions_are_single_frame`（`async_tcp_stream.lx` 的每个 poll ≤ 1 个 setjmp，带清理报告的状态机 poll 恰好入口一个 `_lx_usm` + `switch (e->_state)`，无块级 `lx_frame_enter`）；`unwind_single_frame.lx` 三档 `-O0/-O1/-O2` 输出逐字节一致；async / net 套件全绿。
+
+### 9.8 阶段 5 补口：`match` 子表达式下降为语句 + 临时量提升（2026-12-21）
+
+**问题**：§9.6 只把求值根位置的 `match` 改成直接语句，任意子表达式位置（函数实参、`&&`/`||` 操作数、`if`/`while` 条件、守卫、臂体、块值尾表达式等）仍包成 `__extension__ ({ … })`。GNU 语句表达式不是标准 C99，MSVC / `-pedantic-errors` 会拒绝；同时它把 `region` 推高到 `> 0`，臂块会退回块级帧。
+
+**改法**：
+
+- `Codegen` 新增提升缓冲 `hoist: Vec<String>`：`gen_match` 不再包 `in_stmt_expr`，先取块级临时量 `_mv{id}`（与既有直接调用点的取号方式一致：先自增 `block_id` 再取号，避免嵌套臂体里的 `match` 撞名），把 `switch`/if 链及结果赋值生成进普通 `{ … }` 块并追加到缓冲，表达式位置返回临时量名；数组返回值声明为临时数组，臂体结果经 `emit_val_assign` 拷入。语句结束时由 `gen_stmt` 把缓冲内容前置到本句之前；函数体、块值、if 值分支、catch、闭包、async 状态机挂起点、spawn 任务体、`defer` 等入口保存并恢复缓冲，保证不漏到错误位置。
+- 改变执行条件/时机的子表达式各自用 `hoist_scope` 把提升限制在本层：`&&`/`||` 右操作数生成 `if` 守卫（左侧惰性短路，右操作数里降级出的语句只在右侧真正求值时执行）；`while` 条件改成 `while (1) { <pre> if (!cond) break; <body> }` 每轮重新求值；`else if` 条件非空时展开成 `} else { <pre> if … }`；`match` 守卫的降级语句落在该臂块内、守卫判断之前；`defer` 体把降级语句内联成 `{ <pre> call; }` 保持在作用域退出时求值；臂体/块尾等把提升语句拼进对应块内。
+- 带守卫的 `match` 不再发 `goto m_end_{id}` 标签，改用块内 `bool _md{id}` 标志收敛「命中后不再尝试后续分支」：`defer` 的清理代码在正常/panic 两条路径会被内联两遍，C 标签是函数作用域，重复会直接编译失败；标志声明在各 `{ … }` 块内没有此问题。
+- 非 `match` 的语句表达式（块表达式作值、`if` 作值、`?`、`catch`、下标、闭包调用、模板插值等）保持原样，不扩大本笔范围。
+
+**回归**：`tests/core/match_hoist.lx` 覆盖枚举/标量/守卫/嵌套 `match`、`if`/`while` 与 else-if 条件、`&&`/`||` 短路与副作用、闭包、`defer`、结构体/数组/元组/字符串拼接/unit 返回值等位置；`crates/lx/tests/match_hoist.rs` 断言运行输出，并从 `--emit-c` 检查用户函数里含 `m_scrut` 的 `__extension__` 为 0、纯 match 函数完全不出现 `__extension__` 与 `m_end_` 标签。全量 `bash scripts/test-fast.sh` 98 个测试二进制全绿（含新增 `match_hoist` 套件）。
 
 ## 附录 A：不依赖本设计、建议先单独修的两笔
 

@@ -842,6 +842,11 @@ pub struct Codegen {
     cell_id: usize,
     lambda_id: usize,
     block_id: usize,
+    /// 待前置到当前语句前的降级语句（`match` 子表达式提升成临时量时产生）。
+    /// 由 `gen_stmt` 在生成完一条语句后取走并拼到该语句之前；分支/循环/函数体/
+    /// 语句表达式等会改变执行条件或时机的生成入口各自用 `hoist_scope` 隔离，
+    /// 保证提升出来的语句落在正确的块与位置。
+    hoist: Vec<String>,
     diags: Vec<Diag>,
     env: HashMap<String, CTy>,
     ret: CTy,
@@ -1590,6 +1595,7 @@ fn generate_inner(
         cell_id: 0,
         lambda_id: 0,
         block_id: 0,
+        hoist: Vec::new(),
         diags: Vec::new(),
         env: HashMap::new(),
         ret: CTy::Unit,
@@ -15487,6 +15493,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             return String::new();
         };
         // 泛型单态化会在生成调用者函数体途中递归进来，必须还原上下文
+        let saved_hoist = std::mem::take(&mut self.hoist);
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
         let saved_fn_ret = self.fn_ret.clone();
@@ -15626,6 +15633,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
         self.site_span.set(saved_site);
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_fn_named 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         s
     }
 
@@ -15832,6 +15845,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         };
         let env_name = format!("lx_fe_{key}");
         let poll_name = format!("lx_{key}_poll");
+        let saved_hoist = std::mem::take(&mut self.hoist);
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
         let saved_fn_ret = self.fn_ret.clone();
@@ -16070,6 +16084,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.seen_byval = saved_seen;
         self.in_defer_body = saved_in_defer;
         self.site_span.set(saved_site);
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_async_poll_key 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         s
     }
 
@@ -16124,7 +16144,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     if is_tail_expr {
                         // 普通尾值：求值写 _ret，随后落出 switch 由统一尾部收尾
                         //（复合表达式不是左值，先落临时再 memcpy）
-                        let (x, t) = self.expr_expect(expr, Some(ret.clone()));
+                        let (pre, (x, t)) =
+                            self.hoist_scope(|cg| cg.expr_expect(expr, Some(ret.clone())));
+                        s.push_str(&pre);
                         let x = self.coerce(&t, &ret, x);
                         let retc = self.c_val(&ret);
                         match &ret {
@@ -16240,13 +16262,20 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         sm.p_slots += 1;
         sm.fields
             .push((format!("_p{k}"), CTy::TaskHandle(Box::new(CTy::Unit))));
-        let (hcode, _) = self.expr(base);
+        let (pre, (hcode, _)) = self.hoist_scope(|cg| cg.expr(base));
         let ret_is_unit = *inner == CTy::Unit;
         let retc = inner.c();
-        let _ = writeln!(
-            s,
-            "    if (!e->_p{k}) {{ e->_p{k} = (lx_task_handle *)({hcode}); }}"
-        );
+        if pre.is_empty() {
+            let _ = writeln!(
+                s,
+                "    if (!e->_p{k}) {{ e->_p{k} = (lx_task_handle *)({hcode}); }}"
+            );
+        } else {
+            let _ = writeln!(s, "    if (!e->_p{k}) {{");
+            s.push_str(&pre);
+            let _ = writeln!(s, "        e->_p{k} = (lx_task_handle *)({hcode});");
+            let _ = writeln!(s, "    }}");
+        }
         let _ = writeln!(
             s,
             "    if (lx_task_await_poll(e->_p{k}, _w)) {{ e->_state = {}; {sus}lx_unwind_top = _lx_usm.prev; lx_gc_scope_pop(); return 1; }}",
@@ -16301,12 +16330,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             Some(CTy::Future(inner)) => (*inner).clone(),
             _ => CTy::Unit,
         };
-        let (construct, _) = self.gen_async_future_expr(base);
+        // 实参表达式里 `match` 降级出的语句放在构造 future 的 if 块内，
+        // 恢复重入时 `_p{k}` 已非空，不会重复执行
+        let (pre, (construct, _)) = self.hoist_scope(|cg| cg.gen_async_future_expr(base));
         let ret_is_unit = inner_ret == CTy::Unit;
-        let _ = writeln!(
-            s,
-            "    if (!e->_p{k}) {{ e->_p{k} = (lx_future *)({construct}); }}"
-        );
+        if pre.is_empty() {
+            let _ = writeln!(
+                s,
+                "    if (!e->_p{k}) {{ e->_p{k} = (lx_future *)({construct}); }}"
+            );
+        } else {
+            let _ = writeln!(s, "    if (!e->_p{k}) {{");
+            s.push_str(&pre);
+            let _ = writeln!(s, "        e->_p{k} = (lx_future *)({construct});");
+            let _ = writeln!(s, "    }}");
+        }
         if ret_is_unit {
             let _ = writeln!(
                 s,
@@ -17515,6 +17553,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             }
         }
+        let saved_hoist = std::mem::take(&mut self.hoist);
         let saved_env = std::mem::take(&mut self.env);
         let saved_caps = self.cap_map.clone();
         let saved_ret = self.ret.clone();
@@ -17598,7 +17637,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 // 表达式体无挂起边界（spawn_body_suspends 只认块体），防御性
                 // 地包进 case 0 保持 switch 结构完整
                 let _ = writeln!(body, "    case 0: {{");
-                let (x, t) = self.expr_expect(e, Some(rty.clone()));
+                let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr_expect(e, Some(rty.clone())));
+                body.push_str(&pre);
                 if rty != CTy::Unit {
                     let x = self.coerce(&t, &rty, x);
                     let retc = self.c_val(&rty);
@@ -17714,6 +17754,12 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_vol = RefCell::new(saved_vol);
         self.seen_byval = saved_seen;
         self.in_defer_body = saved_in_defer;
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_spawn_taskified 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         // 构造端：捕获填充 + state=0 + p 槽 NULL（上下文已恢复，cell 名仍在）
         let mut assigns = String::new();
         for (n, _) in &captures {
@@ -22721,6 +22767,16 @@ static void __N___clear(__N__ *m) {
         r
     }
 
+    /// 隔离一段生成过程攒下的「提升语句」缓冲：进入时换一块新缓冲，结束时取走
+    /// 本段攒下的语句并恢复外层缓冲。用于分支/循环/函数体/语句表达式等会改变
+    /// 执行条件或时机的入口，避免里面的 `match` 降级语句泄漏到外层语句前面。
+    fn hoist_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (String, T) {
+        let outer = std::mem::take(&mut self.hoist);
+        let r = f(self);
+        let inner = std::mem::replace(&mut self.hoist, outer);
+        (inner.concat(), r)
+    }
+
     fn gen_block_impl(&mut self, b: &Block, tail_is_return: bool) -> String {
         self.gen_block_impl_ctx(b, tail_is_return, None)
     }
@@ -22734,6 +22790,9 @@ static void __N___clear(__N__ *m) {
         tail_is_return: bool,
         value_out: Option<(&str, &CTy)>,
     ) -> String {
+        // 块是独立的执行作用域：块内攒下的提升语句都在本块的生成过程里落盘，
+        // 不能带出去泄漏到外层语句
+        let saved_hoist = std::mem::take(&mut self.hoist);
         // ③ §9 阶段 4：空帧裁剪。判据只看块的语法形态（见 `block_needs_frame`），
         // 必须**在生成块体之前**定下来：块体里的 `return` / `break` / `continue` / `?`
         // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
@@ -22810,21 +22869,25 @@ static void __N___clear(__N__ *m) {
                             }
                             _ => {
                                 self.mark_moves_in_expr(expr);
-                                let (v, vt) = self.expr_expect(expr, Some(ty.clone()));
-                                let _ = writeln!(
-                                    s,
-                                    "{}{} = {};",
-                                    self.indent(),
-                                    dest,
-                                    self.coerce(&vt, ty, v)
-                                );
+                                let (pre, (v, vt)) =
+                                    self.hoist_scope(|cg| cg.expr_expect(expr, Some(ty.clone())));
+                                s.push_str(&pre);
+                                let cv = self.coerce(&vt, ty, v);
+                                let indent = self.indent();
+                                self.emit_val_assign(&mut s, &indent, ty, dest, &cv);
                                 continue;
                             }
                         }
                     }
                     if tail_is_return && self.ret != CTy::Unit {
                         if !matches!(expr.kind, ExprKind::Block(_)) {
-                            self.gen_return(Some(expr), &mut s);
+                            let (pre, ret_code) = self.hoist_scope(|cg| {
+                                let mut buf = String::new();
+                                cg.gen_return(Some(expr), &mut buf);
+                                buf
+                            });
+                            s.push_str(&pre);
+                            s.push_str(&ret_code);
                             continue;
                         }
                     }
@@ -23000,6 +23063,12 @@ static void __N___clear(__N__ *m) {
             }
         }
         out.push_str(&clean);
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_block_impl_ctx 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         out
     }
 
@@ -23037,6 +23106,7 @@ static void __N___clear(__N__ *m) {
         block: &Block,
         expected: Option<CTy>,
     ) -> (String, Option<CTy>) {
+        let saved_hoist = std::mem::take(&mut self.hoist);
         // 类型来源三选一：期望类型 → 左值静态类型 → catch 块的尾类型。
         // 最后一档兜的是「左侧发散」`{ return 5 } catch { 0 }`：左值没有值类型，
         // 而 sema 已按「发散时整体取块类型」定过口径（§4.1 规则 2）。
@@ -23096,10 +23166,13 @@ static void __N___clear(__N__ *m) {
             st: 0,
         });
         self.depth += 1;
-        let (x, xt) = self.expr_expect(operand, if unit { None } else { Some(vt.clone()) });
+        let (pre, (x, xt)) = self
+            .hoist_scope(|cg| cg.expr_expect(operand, if unit { None } else { Some(vt.clone()) }));
         self.depth -= 1;
         self.fr_stack.pop();
         self.depth += 1;
+        // 左侧表达式里 `match` 降级出的语句落在 setjmp 的保护区内、赋值之前
+        out.push_str(&pre);
         if unit {
             let _ = writeln!(out, "{inner}    {x};");
         } else if let Some((elem, _)) = &arr {
@@ -23152,6 +23225,12 @@ static void __N___clear(__N__ *m) {
         if arr_wrapped {
             out = format!("({out}).a");
         }
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_catch_value 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         (out, Some(vt))
     }
 
@@ -23172,6 +23251,7 @@ static void __N___clear(__N__ *m) {
         expected: Option<CTy>,
         span: Span,
     ) -> (String, Option<CTy>) {
+        let saved_hoist = std::mem::take(&mut self.hoist);
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
         let saved_var_cell = self.var_cell.clone();
@@ -23209,7 +23289,9 @@ static void __N___clear(__N__ *m) {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
                     self.gc_scope_close(&mut code);
                     gc_closed = true;
-                    let (x, t) = self.expr_expect(expr, ret.clone());
+                    // 尾表达式的 `match` 降级语句落在块值体里、赋值之前
+                    let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr_expect(expr, ret.clone()));
+                    code.push_str(&pre);
                     if let Some(w) = &ret {
                         let w = w.clone();
                         let cx = self.coerce(&t, &w, x);
@@ -23260,15 +23342,29 @@ static void __N___clear(__N__ *m) {
         self.var_expr = saved_var_expr;
         self.var_cell = saved_var_cell;
         let _ = span;
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_block_value_inner 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         (code, val_ty)
     }
 
     fn gen_stmt(&mut self, st: &Stmt) -> String {
         // §9.3：语句内登记的释放站点（let 局部量、临时值）都按语句位置还原
         let saved_span = self.site_span.replace(st.span.start);
-        let s = self.gen_stmt_inner(st);
+        // 表达式里 `match` 降级出的语句先攒在缓冲里，生成完这条语句后前置到
+        // 语句之前：它们只在当前语句执行时求值一次，单帧/裸块结构不受影响
+        let outer = std::mem::take(&mut self.hoist);
+        let body = self.gen_stmt_inner(st);
+        let pre = std::mem::replace(&mut self.hoist, outer).concat();
         self.site_span.set(saved_span);
-        s
+        if pre.is_empty() {
+            body
+        } else {
+            format!("{pre}{body}")
+        }
     }
 
     fn gen_stmt_inner(&mut self, st: &Stmt) -> String {
@@ -23338,7 +23434,12 @@ static void __N___clear(__N__ *m) {
                 // 这里记「真正按值读了谁」，当场跟预扫描结果对账。
                 let saved_in_defer = std::mem::replace(&mut self.in_defer_body, true);
                 let saved_seen = std::mem::take(&mut self.seen_byval);
-                let (mut x, ty) = self.expr(e);
+                let (pre, (mut x, ty)) = self.hoist_scope(|cg| cg.expr(e));
+                if !pre.is_empty() {
+                    // defer 体保存成一段表达式文本在作用域出口发射，提升语句没法
+                    // 前置到原位置；包成块把求值时机留在 defer 执行时
+                    x = format!("{{ {pre}{x}; }}");
+                }
                 self.in_defer_body = saved_in_defer;
                 self.check_defer_reads();
                 self.seen_byval = saved_seen;
@@ -23357,14 +23458,28 @@ static void __N___clear(__N__ *m) {
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
             StmtKind::Expr { .. } => s = self.gen_stmt_expr(st),
             StmtKind::While { cond, body } => {
-                let c = self.cond_string(cond);
-                let _ = writeln!(s, "{}while {} {{", self.indent(), c);
-                self.depth += 1;
-                let (lb, brk_id) = self.gen_loop_body(body);
-                s.push_str(&lb);
-                self.depth -= 1;
-                let _ = writeln!(s, "{}}}", self.indent());
-                let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+                let (pre, c) = self.hoist_scope(|cg| cg.cond_string(cond));
+                if pre.is_empty() {
+                    let _ = writeln!(s, "{}while {} {{", self.indent(), c);
+                    self.depth += 1;
+                    let (lb, brk_id) = self.gen_loop_body(body);
+                    s.push_str(&lb);
+                    self.depth -= 1;
+                    let _ = writeln!(s, "{}}}", self.indent());
+                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+                } else {
+                    // 条件里含 `match` 子表达式：条件语句需要前置到条件求值处，
+                    // 且每次迭代都要重新求值；放到 while 体顶部、真实循环体之前
+                    let _ = writeln!(s, "{}while (1) {{", self.indent());
+                    self.depth += 1;
+                    s.push_str(&pre);
+                    let _ = writeln!(s, "{}if (!{}) break;", self.indent(), c);
+                    let (lb, brk_id) = self.gen_loop_body(body);
+                    s.push_str(&lb);
+                    self.depth -= 1;
+                    let _ = writeln!(s, "{}}}", self.indent());
+                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+                }
             }
             StmtKind::Loop(body) => {
                 let _ = writeln!(s, "{}while (1) {{", self.indent());
@@ -24184,8 +24299,23 @@ static void __N___clear(__N__ *m) {
         else_: Option<&Expr>,
         first: bool,
     ) -> String {
-        let c = self.cond_string(cond);
+        // 条件里的 `match` 子表达式会提升出语句，必须放在条件求值处、`if` 之前
+        let (pre, c) = self.hoist_scope(|cg| cg.cond_string(cond));
+        self.gen_if_chain_with_pre(pre, c, then_block, else_, first)
+    }
+
+    fn gen_if_chain_with_pre(
+        &mut self,
+        pre: String,
+        c: String,
+        then_block: &Block,
+        else_: Option<&Expr>,
+        first: bool,
+    ) -> String {
         let mut s = String::new();
+        if !pre.is_empty() {
+            s.push_str(&pre);
+        }
         if first {
             s.push_str(&self.indent());
         }
@@ -24206,8 +24336,29 @@ static void __N___clear(__N__ *m) {
                     },
                 ..
             }) => {
-                let _ = write!(s, "{}}} else ", self.indent());
-                s.push_str(&self.gen_if_chain(cond, then_block, else_.as_deref(), false));
+                let (pre2, c2) = self.hoist_scope(|cg| cg.cond_string(cond));
+                if pre2.is_empty() {
+                    let _ = write!(s, "{}}} else ", self.indent());
+                    s.push_str(&self.gen_if_chain_with_pre(
+                        String::new(),
+                        c2,
+                        then_block,
+                        else_.as_deref(),
+                        false,
+                    ));
+                } else {
+                    // else-if 的条件需要前置语句：包一层 else 块再放语句与 if
+                    let _ = writeln!(s, "{}}} else {{", self.indent());
+                    s.push_str(&pre2);
+                    s.push_str(&self.gen_if_chain_with_pre(
+                        String::new(),
+                        c2,
+                        then_block,
+                        else_.as_deref(),
+                        true,
+                    ));
+                    let _ = writeln!(s, "{}}}", self.indent());
+                }
             }
             Some(Expr {
                 kind: ExprKind::Block(b),
@@ -24372,7 +24523,9 @@ static void __N___clear(__N__ *m) {
         self.preset_param_slots(&param_info);
         let (inner, bt) = match body {
             ClosureBody::Expr(e) => {
-                let (x, t) = self.expr(e);
+                // 闭包体是独立的 C 函数：表达式体里 `match` 降级出的语句只能落
+                // 在这个函数体内、`return` 之前
+                let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr(e));
                 // 闭包表达式尾也是 unit 函数出口：`println`/`print`/返回 `()` 的用户函数
                 // 不能再生成 `return printf(...)`（void 函数返回值，GCC/Clang 直接报
                 // -Wreturn-mismatch）。与块尾/语句位一致，按语句求值丢弃再 `return;`。
@@ -24391,12 +24544,13 @@ static void __N___clear(__N__ *m) {
                 };
                 if unit {
                     (
-                        format!("    (void)({});\n    return;\n", x),
+                        format!("{pre}    (void)({});\n    return;\n", x),
                         Some(CTy::Unit),
                     )
                 } else {
                     let rt = t.clone().or(ann_ret.clone()).unwrap_or(CTy::Unit);
                     let mut s = String::new();
+                    s.push_str(&pre);
                     if !self.gen_arr_return(&mut s, "    ", &rt, &x) {
                         let _ = writeln!(s, "    return {x};");
                     }
@@ -25595,6 +25749,7 @@ static void __N___clear(__N__ *m) {
         expected: Option<CTy>,
         span: Span,
     ) -> (String, Option<CTy>) {
+        let saved_hoist = std::mem::take(&mut self.hoist);
         let want = match expected.clone() {
             Some(t) if t != CTy::Unit => Some(t),
             Some(_) => None,
@@ -25612,6 +25767,12 @@ static void __N___clear(__N__ *m) {
             code.push_str(&self.gen_if_chain(cond, then_block, else_, true));
             code.push_str("})");
             self.ret = saved_ret;
+            debug_assert!(
+                self.hoist.is_empty(),
+                "gen_if_value_inner 内有未落盘的提升语句：{:?}",
+                self.hoist
+            );
+            self.hoist = saved_hoist;
             return (code, Some(CTy::Unit));
         };
         let var = format!("m_if{}", self.block_id);
@@ -25665,8 +25826,9 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(code, "    }}");
             }
             Some(e) => {
-                let (v, vt) = self.expr_expect(e, Some(want.clone()));
+                let (pre, (v, vt)) = self.hoist_scope(|cg| cg.expr_expect(e, Some(want.clone())));
                 let _ = writeln!(code, "    else {{");
+                code.push_str(&pre);
                 let cv = self.coerce(&vt, &want, v);
                 self.emit_val_assign(&mut code, "        ", &want, &var, &cv);
                 let _ = writeln!(code, "    }}");
@@ -25685,13 +25847,21 @@ static void __N___clear(__N__ *m) {
         if arr_wrapped {
             code = format!("({code}).a");
         }
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_if_value_inner 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         (code, Some(want))
     }
 
     /// 生成 `if (...) { ... }`，块尾赋给 target（None 表示丢弃）
     fn gen_value_branch(&mut self, cond: &Expr, b: &Block, target: Option<(&str, &CTy)>) -> String {
-        let (c, _) = self.expr_expect(cond, Some(CTy::Bool));
+        let (pre, (c, _)) = self.hoist_scope(|cg| cg.expr_expect(cond, Some(CTy::Bool)));
         let mut s = String::new();
+        // 条件里 `match` 降级出的语句放在分支 if 之前（在语句表达式体内）
+        s.push_str(&pre);
         if c.starts_with('(') && c.ends_with(')') {
             let _ = writeln!(s, "    if {} {{", c);
         } else {
@@ -25706,6 +25876,7 @@ static void __N___clear(__N__ *m) {
 
     /// 块内语句 + 块尾赋给 target
     fn gen_value_body(&mut self, b: &Block, target: Option<(&str, &CTy)>) -> String {
+        let saved_hoist = std::mem::take(&mut self.hoist);
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
         let mut s = String::new();
@@ -25716,7 +25887,9 @@ static void __N___clear(__N__ *m) {
                 if let (Some((var, want)), StmtKind::Expr { expr, semi: false }) =
                     (target, &st.kind)
                 {
-                    let (v, vt) = self.expr_expect(expr, Some(want.clone()));
+                    let (pre, (v, vt)) =
+                        self.hoist_scope(|cg| cg.expr_expect(expr, Some(want.clone())));
+                    s.push_str(&pre);
                     let want = want.clone();
                     let indent = self.indent();
                     let cv = self.coerce(&vt, &want, v);
@@ -25735,12 +25908,48 @@ static void __N___clear(__N__ *m) {
             self.err("LX0236", "`if` 分支缺少值", Span::default());
         }
         self.finish_defer_scope(&mut s, None, None);
+        debug_assert!(
+            self.hoist.is_empty(),
+            "gen_value_body 内有未落盘的提升语句：{:?}",
+            self.hoist
+        );
+        self.hoist = saved_hoist;
         s
     }
 
-    /// `match` 降级成 `switch (tag)`；作为值使用时借助 GNU 语句表达式
+    /// `match` 降级成 `switch (tag)` / if 链。子表达式位置不再借助 GNU 语句
+    /// 表达式 `__extension__ ({ ... })`（MSVC / `-pedantic-errors` 会拒）：改为
+    /// 直接生成到块级临时量，把降级出的语句攒进提升缓冲，由所属语句前置到语句前。
     fn gen_match(&mut self, e: &Expr, expected: Option<CTy>, span: Span) -> (String, Option<CTy>) {
-        self.in_stmt_expr(|cg| cg.gen_match_inner(e, expected, span, false, None))
+        // 与既有直接调用点（`let`/`return`/赋值）的取号方式一致：先自增再取号，
+        // 这样嵌套在臂体里的 `match` 会拿到下一个编号（不会撞掉外层临时量名）
+        self.block_id += 1;
+        let id = self.block_id;
+        let tmp = format!("_mv{id}");
+        let (stmts, ret_ty) = self.gen_match_inner(e, expected, span, true, Some(&tmp));
+        let ind = self.indent();
+        if let Some(t) = &ret_ty {
+            if *t != CTy::Unit {
+                match t {
+                    CTy::Array(elem, Some(n)) => {
+                        self.hoist.push(format!("{ind}{} {tmp}[{n}];\n", elem.c()));
+                    }
+                    _ => {
+                        self.hoist.push(format!("{ind}{} {tmp};\n", t.c_slot()));
+                    }
+                }
+            }
+        }
+        let mut piece = String::new();
+        let _ = writeln!(piece, "{ind}{{");
+        piece.push_str(&stmts);
+        let _ = writeln!(piece, "{ind}}}");
+        self.hoist.push(piece);
+        let val = match &ret_ty {
+            Some(t) if *t != CTy::Unit => tmp,
+            _ => "((void)0)".to_string(),
+        };
+        (val, ret_ty)
     }
 
     /// 直接语句模式：不在 GNU 语句表达式里生成，调用方把返回的语句放进普通
@@ -25778,9 +25987,9 @@ static void __N___clear(__N__ *m) {
             }
         }
         self.depth += 1;
-        let (b, bt) = self.expr_expect(body, ret_ty.clone());
+        let (pre, (b, bt)) = self.hoist_scope(|cg| cg.expr_expect(body, ret_ty.clone()));
         self.depth -= 1;
-        let out = match ret_ty {
+        let mut out = match ret_ty {
             Some(r @ CTy::Array(..)) => {
                 let mut s = String::new();
                 let indent = self.indent();
@@ -25790,6 +25999,9 @@ static void __N___clear(__N__ *m) {
             }
             _ => arm_value(val, &b, &bt, ret_ty),
         };
+        if !pre.is_empty() {
+            out = format!("{pre}{out}");
+        }
         self.mark_moves_in_expr(body);
         out
     }
@@ -26214,7 +26426,10 @@ static void __N___clear(__N__ *m) {
             }
         }
         self.block_id += 1;
-        let end_label = format!("m_end_{}", self.block_id);
+        // 用块内局部标志收敛「命中后不再尝试后续分支」：不再发 goto 标签，
+        // 这样同一段生成结果被 defer 等清理路径多处内联时不会撞 C 标签名。
+        let done_var = format!("_md{}", self.block_id);
+        let _ = writeln!(code, "    bool {done_var} = false;");
         // §7.2 所有权：引用是借用；数组/切片/Vec 的元素析构不看 moved 路径（绑定保持
         // 拷贝视图，元素随容器释放）。其余自我持有的类型才做 move 追踪。
         // 只要有一个分支带守卫就整体放弃追踪：守卫失败时绑定只是拷贝，若登记析构会与
@@ -26260,34 +26475,36 @@ static void __N___clear(__N__ *m) {
             } else {
                 conds.join(" && ")
             };
-            let _ = writeln!(code, "    if ({cond}) {{");
+            let _ = writeln!(code, "    if (!{done_var} && ({cond})) {{");
             code.push_str(&bind);
             match &arm.guard {
                 Some(g) => {
-                    let (gx, _gt) = self.expr_expect(g, Some(CTy::Bool));
+                    // 守卫表达式里的 `match` 降级语句落在臂块内、守卫判断之前
+                    let (gpre, (gx, _gt)) =
+                        self.hoist_scope(|cg| cg.expr_expect(g, Some(CTy::Bool)));
+                    code.push_str(&gpre);
                     let gx = Self::unparen(&gx).to_string();
                     let _ = writeln!(code, "        if ({gx}) {{");
                     let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
                     let _ = writeln!(
                         code,
-                        "            {}\n            goto {};",
-                        join_drops(body, &drops),
-                        end_label
+                        "            {}\n            {done_var} = true;",
+                        join_drops(body, &drops)
                     );
-                    let _ = writeln!(code, "        }}");
+                    let _ = writeln!(code, "        }} else {{");
                     // 守卫失败：绑定同样得释放，否则载荷泄漏
-                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
+                    let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "            ");
                     code.push_str(&drops);
+                    let _ = writeln!(code, "        }}");
                 }
                 None => {
                     let body = self.gen_match_arm_body(&arm.body, &ret_ty, val_var, direct);
                     let drops = self.arm_drops(arm_owns, &own_root, &sty, &bound, "        ");
                     let _ = writeln!(
                         code,
-                        "        {}\n        goto {};",
-                        join_drops(body, &drops),
-                        end_label
+                        "        {}\n        {done_var} = true;",
+                        join_drops(body, &drops)
                     );
                 }
             }
@@ -26304,10 +26521,9 @@ static void __N___clear(__N__ *m) {
         {
             let _ = writeln!(
                 code,
-                "    {{ fprintf(stderr, \"panic: `match` 没有匹配的分支\\n\"); exit(1); }}"
+                "    if (!{done_var}) {{ fprintf(stderr, \"panic: `match` 没有匹配的分支\\n\"); exit(1); }}"
             );
         }
-        let _ = writeln!(code, "    {}: ;", end_label);
         if !direct {
             // 数组值走包装结构体交出 + 表达式外 `.a`（见 `arr_unwrap`）
             let mut arr_wrapped = false;
@@ -27711,6 +27927,40 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    /// 短路逻辑运算。右侧表达式若含 `match` 子表达式（会提升出语句），把它包进
+    /// 条件块里求值；否则保持原来的 `(l && r)` 形态不变。
+    fn gen_logical_expr(
+        &mut self,
+        is_or: bool,
+        lhs: &Expr,
+        rhs: &Expr,
+        want: Option<CTy>,
+    ) -> (String, Option<CTy>) {
+        let (l, _) = self.expr_expect(lhs, want.clone());
+        let (rpre, (r, _)) = self.hoist_scope(|cg| cg.expr_expect(rhs, want));
+        if rpre.is_empty() {
+            let o = if is_or { "||" } else { "&&" };
+            return (format!("({l} {o} {r})"), Some(CTy::Bool));
+        }
+        let id = self.block_id;
+        self.block_id += 1;
+        let t = format!("_lg{id}");
+        let ind = self.indent();
+        let mut s = String::new();
+        let _ = writeln!(s, "{ind}bool {t};");
+        let _ = writeln!(s, "{ind}{t} = {l};");
+        if is_or {
+            let _ = writeln!(s, "{ind}if (!{t}) {{");
+        } else {
+            let _ = writeln!(s, "{ind}if ({t}) {{");
+        }
+        s.push_str(&rpre);
+        let _ = writeln!(s, "{ind}    {t} = {r};");
+        let _ = writeln!(s, "{ind}}}");
+        self.hoist.push(s);
+        (t, Some(CTy::Bool))
+    }
+
     fn gen_binary_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
         let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
             return ("0".into(), None);
@@ -27735,6 +27985,11 @@ static void __N___clear(__N__ *m) {
                 _ => None,
             }
         };
+        // `&&` / `||` 的右侧只在左侧满足条件时才求值：不能像普通操作数那样
+        // 把右侧的提升语句无条件前置到语句前，单独走短路感知的生成路径
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return self.gen_logical_expr(matches!(op, BinOp::Or), lhs, rhs, want);
+        }
         let (l, lt) = self.expr_expect(lhs, want.clone());
         let (r, rt) = self.expr_expect(rhs, want);
         // trait object 的比较运算：`==`/`!=` 走 `Eq::eq`，`<`/`<=`/`>`/`>=` 走 `Ord::cmp`。
@@ -35659,7 +35914,11 @@ mod tests {
         );
         assert!(c.contains("(m_scrut).tag == 0"), "应按 tag 判断：{c}");
         assert!(c.contains("if (v_n < 0)"), "应生成守卫条件：{c}");
-        assert!(c.contains("goto m_end_"), "每个分支执行完应跳到末尾：{c}");
+        assert!(
+            c.contains("bool _md") && c.contains(" = true;"),
+            "每个分支执行完应置命中标志：{c}"
+        );
+        assert!(!c.contains("goto m_end_"), "不再发 goto 标签：{c}");
     }
 
     #[test]
@@ -40284,7 +40543,7 @@ fn main() {{}}"
              }}"
         ));
         assert!(d.is_empty(), "实际：{d:?}");
-        let arm = &c[after(&c, "if (1) {")..];
+        let arm = &c[after(&c, "&& (1)) {")..];
         let second = after(arm, "lx_drop_L(&v_second, &_lx_rep);");
         let first = after(arm, "lx_drop_L(&v_first, &_lx_rep);");
         assert!(second < first, "分支内应逆声明序释放：{arm}");

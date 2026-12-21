@@ -1,0 +1,135 @@
+// `match` 子表达式下降验证：语句位置之外不再依赖 GNU 语句表达式
+// （`__extension__ ({ … })`），覆盖临时量提升的各类条件/惰性/嵌套位置。
+
+enum E {
+    A,
+    B(i32),
+    C { x: i32, y: i32 }
+}
+
+struct Pair {
+    a: i32,
+    b: i32
+}
+
+fn mh_sum(e: &E): i32 {
+    match e {
+        E::A => 1,
+        E::B(v) => v + 1,
+        E::C { x, y } => x + y
+    }
+}
+
+fn mh_eval(n: i32): i32 {
+    let a = match n { 0 => 10, _ => 20 }
+    let mut b = 0
+    b = match n { 1 => a + 1, _ => a + 2 }
+    if (match n { 0 => true, _ => false }) {
+        b = b + 100
+    }
+    while (match n { 99 => true, _ => false }) {
+        b = b + 1000
+    }
+    let c = match n { 0 => true, _ => false } && (match n { 1 => true, _ => false })
+    let d = match n { 1 => true, _ => false } || (match n { 2 => true, _ => false })
+    let z = match n {
+        0 => match a { 10 => 1, _ => 2 },
+        _ => match b { 0 => 3, _ => 4 }
+    }
+    let arr: [i32; 2] = match n { 1 => [7, 8], _ => [9, 10] }
+    let r = match n { 2 => arr[0], _ => 7 }
+    if c && d {
+        b = b + z + r
+    }
+    b
+}
+
+fn mh_while_cond(limit: i32): i32 {
+    let mut i = 0
+    let mut total = 0
+    while (match i { 0 => true, 1 => true, _ => false }) && i < limit {
+        total = total + i + 1
+        i = i + 1
+    }
+    total
+}
+
+fn mh_short(): i32 {
+    let mut hits = 0
+    let mut bump = () => {
+        hits = hits + 1
+        true
+    }
+    let a = false && (match bump() { true => true, false => false })
+    let b = true || (match bump() { true => true, false => false })
+    let c = true && (match bump() { true => true, false => false })
+    let d = match a { true => 1, false => 2 } + match b { true => 3, false => 4 } + match c { true => 5, false => 6 }
+    hits * 100 + d
+}
+
+fn mh_guard(n: i32): i32 {
+    match n {
+        x if match x { 1 => false, _ => true } => 10 + x,
+        1 => 20,
+        _ => 30
+    }
+}
+
+fn mh_if(n: i32): i32 {
+    let mut r = 0
+    if (match n { 0 => false, 9 => false, _ => true }) {
+        r = 1
+    } else if (match n { 0 => true, 1 => true, _ => false }) {
+        r = 2
+    } else {
+        r = match n { 9 => 4, _ => 3 }
+    }
+    r
+}
+
+fn mh_defer(n: i32): i32 {
+    defer println(match n { 0 => "defer:zero", _ => "defer:other" })
+    return match n { 0 => 1, _ => 2 }
+}
+
+fn mh_closure(n: i32): i32 {
+    let f = (x: i32): i32 => match x { 0 => 5, _ => x + 2 }
+    f(match n { 0 => 0, _ => n })
+}
+
+fn mh_ctx(n: i32): i32 {
+    let s = 10 + match n { 0 => 1, _ => 2 }
+    let p = Pair {
+        a: match n { 0 => 3, _ => 4 },
+        b: match n { 1 => 5, _ => 6 }
+    }
+    let arr: [i32; 3] = [match n { 0 => 1, _ => 2 }, p.a, match n { 1 => 7, _ => 8 }]
+    let msg = "v=" + to_string(match n { 0 => 100, _ => 200 })
+    println(msg)
+    let t = (match n { 0 => true, _ => false }, match n { 1 => 9, _ => 8 })
+    let q: Pair = match n { 0 => Pair { a: 11, b: 12 }, _ => Pair { a: 13, b: 14 } }
+    let unit_val: () = match n { 0 => (), _ => () }
+    match n { 0 => println("unit0"), _ => println("unit1") }
+    s + arr[0] + p.a + p.b + t.1 + q.a + q.b + match t.0 { true => 1000, false => 0 }
+}
+
+fn main() {
+    println(mh_sum(&E::A))
+    println(mh_sum(&E::B(4)))
+    println(mh_sum(&E::C { x: 3, y: 5 }))
+    println(mh_eval(0))
+    println(mh_eval(1))
+    println(mh_while_cond(5))
+    println(mh_short())
+    println(mh_guard(0))
+    println(mh_guard(1))
+    println(mh_guard(5))
+    println(mh_if(0))
+    println(mh_if(1))
+    println(mh_if(9))
+    println(mh_defer(0))
+    println(mh_closure(0))
+    println(mh_closure(4))
+    println(mh_ctx(0))
+    println(mh_ctx(1))
+}
