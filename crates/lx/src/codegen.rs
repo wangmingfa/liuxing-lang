@@ -998,6 +998,10 @@ pub struct Codegen {
     split_slice_typedef_chunks: Vec<(Vec<String>, String)>,
     split_vec_helper_chunks: Vec<(Vec<String>, String)>,
     split_slice_helper_chunks: Vec<(Vec<String>, String)>,
+    /// 第十一批：切分模式下 Map/Set 的键 helper（hash/eq）与哈希表运行时函数
+    /// 按引用注入，不再整批留在公共头。
+    split_key_helper_chunks: Vec<(Vec<String>, String)>,
+    split_map_runtime_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1738,6 +1742,8 @@ fn generate_inner(
         split_slice_typedef_chunks: Vec::new(),
         split_vec_helper_chunks: Vec::new(),
         split_slice_helper_chunks: Vec::new(),
+        split_key_helper_chunks: Vec::new(),
+        split_map_runtime_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1791,6 +1797,8 @@ fn generate_inner(
         slice_typedef_chunks: std::mem::take(&mut g.split_slice_typedef_chunks),
         vec_helper_chunks: std::mem::take(&mut g.split_vec_helper_chunks),
         slice_helper_chunks: std::mem::take(&mut g.split_slice_helper_chunks),
+        key_helper_chunks: std::mem::take(&mut g.split_key_helper_chunks),
+        map_runtime_chunks: std::mem::take(&mut g.split_map_runtime_chunks),
     }
 }
 
@@ -1941,6 +1949,8 @@ pub fn generate_split(
         slice_typedef_chunks,
         vec_helper_chunks,
         slice_helper_chunks,
+        key_helper_chunks,
+        map_runtime_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1977,7 +1987,9 @@ pub fn generate_split(
         .replace("/*__LX_VEC_TYPEDEFS__*/", "")
         .replace("/*__LX_SLICE_TYPEDEFS__*/", "")
         .replace("/*__LX_VEC_HELPERS__*/", "")
-        .replace("/*__LX_SLICE_HELPERS__*/", "");
+        .replace("/*__LX_SLICE_HELPERS__*/", "")
+        .replace("/*__LX_KEY_HELPERS__*/", "")
+        .replace("/*__LX_MAP_RUNTIME__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -2003,6 +2015,8 @@ pub fn generate_split(
             &slice_typedef_chunks[..],
             &vec_helper_chunks[..],
             &slice_helper_chunks[..],
+            &key_helper_chunks[..],
+            &map_runtime_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -2023,7 +2037,9 @@ pub fn generate_split(
         .replace("/*__LX_VEC_TYPEDEFS__*/", &header_groups[11])
         .replace("/*__LX_SLICE_TYPEDEFS__*/", &header_groups[12])
         .replace("/*__LX_VEC_HELPERS__*/", &header_groups[13])
-        .replace("/*__LX_SLICE_HELPERS__*/", &header_groups[14]);
+        .replace("/*__LX_SLICE_HELPERS__*/", &header_groups[14])
+        .replace("/*__LX_KEY_HELPERS__*/", &header_groups[15])
+        .replace("/*__LX_MAP_RUNTIME__*/", &header_groups[16]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2079,6 +2095,8 @@ pub fn generate_split(
                     &slice_typedef_chunks[..],
                     &vec_helper_chunks[..],
                     &slice_helper_chunks[..],
+                    &key_helper_chunks[..],
+                    &map_runtime_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2097,6 +2115,8 @@ pub fn generate_split(
             let slice_typedef_decls = &unit_groups[12];
             let vec_helper_decls = &unit_groups[13];
             let slice_helper_decls = &unit_groups[14];
+            let key_helper_decls = &unit_groups[15];
+            let map_runtime_decls = &unit_groups[16];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2160,6 +2180,14 @@ pub fn generate_split(
             }
             if !slice_helper_decls.is_empty() {
                 src.push_str(slice_helper_decls);
+                src.push('\n');
+            }
+            if !key_helper_decls.is_empty() {
+                src.push_str(key_helper_decls);
+                src.push('\n');
+            }
+            if !map_runtime_decls.is_empty() {
+                src.push_str(map_runtime_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2236,6 +2264,9 @@ pub struct SplitOut {
     pub slice_typedef_chunks: Vec<(Vec<String>, String)>,
     pub vec_helper_chunks: Vec<(Vec<String>, String)>,
     pub slice_helper_chunks: Vec<(Vec<String>, String)>,
+    /// 第十一批：Map/Set 键 helper 与哈希表运行时 chunk。
+    pub key_helper_chunks: Vec<(Vec<String>, String)>,
+    pub map_runtime_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16392,9 +16423,49 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
         // B8：哈希表句柄（Map 与 Set 共用，Set 的值恒为 bool）。放在 struct/enum
         // typedef 之后，值类型可以是指向已定义结构体的指针。
+        if self.split {
+            self.out.push_str("/*__LX_KEY_HELPERS__*/\n");
+            self.out.push_str("/*__LX_MAP_RUNTIME__*/\n");
+        }
         for (k, v) in self.map_order.clone() {
-            self.emit_key_helpers(&k);
-            self.emit_map_runtime(&k, &v);
+            let mk = mangle_ty(&k);
+            let key_code = self.emit_key_helpers(&k);
+            if self.split {
+                if !key_code.is_empty() {
+                    self.split_key_helper_chunks.push((
+                        vec![format!("lx_hash_{mk}"), format!("lx_eq_{mk}")],
+                        key_code,
+                    ));
+                }
+            } else {
+                self.out.push_str(&key_code);
+            }
+            let rt_code = self.emit_map_runtime(&k, &v);
+            if self.split {
+                if !rt_code.is_empty() {
+                    let mv = mangle_ty(&v);
+                    let name = format!("lx_map_{mk}_{mv}");
+                    let idents = [
+                        "_new",
+                        "_ord_push",
+                        "_ord_remove",
+                        "_slot",
+                        "_grow",
+                        "_insert",
+                        "_get_or",
+                        "_contains",
+                        "_remove",
+                        "_len",
+                        "_clear",
+                    ]
+                    .iter()
+                    .map(|suf| format!("{name}{suf}"))
+                    .collect();
+                    self.split_map_runtime_chunks.push((idents, rt_code));
+                }
+            } else {
+                self.out.push_str(&rt_code);
+            }
         }
 
         // B9.2c：Map/Set 的迭代器状态里直接嵌了哈希表句柄（`{ lx_map_x_y src; int64_t i; }`），
@@ -21273,18 +21344,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// 为某个键类型生成一次性哈希/相等 helper（按 mangle 去重）。
     /// 只覆盖整数 / bool / char / str；其它键类型在语义层前不会走到这里。
-    fn emit_key_helpers(&mut self, k: &CTy) {
+    fn emit_key_helpers(&mut self, k: &CTy) -> String {
         let mk = mangle_ty(k);
         if !self.key_helpers.insert(mk.clone()) {
-            return;
+            return String::new();
         }
         let kc = k.c();
         // 具名键类型（Map/Set 键设计 v1 §3）：哈希与相等都转调用户的方法
         // （`impl Hash` / `impl Eq`）。方法定义在后面的函数体段，这里先发原型——
         // C99 不允许隐式声明。
         if let CTy::Named(n) = k {
-            self.emit_named_key_helpers(n, &mk, &kc);
-            return;
+            return self.emit_named_key_helpers(n, &mk, &kc);
         }
         let tpl: &str = if matches!(k, CTy::Str) {
             r#"
@@ -21316,8 +21386,7 @@ static uint64_t lx_hash___MK__(__KC__ k) {
 static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
 "#
         };
-        let code = tpl.replace("__MK__", &mk).replace("__KC__", &kc);
-        self.out.push_str(&code);
+        tpl.replace("__MK__", &mk).replace("__KC__", &kc)
     }
 
     /// 具名键类型（struct / enum）的哈希与相等 helper。
@@ -21325,7 +21394,7 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
     /// 哈希转调用户的 `impl Hash`（`T_hash`），相等转调 `impl Eq`（`T_eq`）；
     /// 只有 `impl Ord` 时相等走 `lx_ord_<T>` 判零（总序蕴含等价）。
     /// 方法体在后面的函数体段，这里先发原型——C99 不允许隐式声明。
-    fn emit_named_key_helpers(&mut self, n: &str, mk: &str, kc: &str) {
+    fn emit_named_key_helpers(&mut self, n: &str, mk: &str, kc: &str) -> String {
         let Some(hash_sig) = self
             .methods
             .get(&(n.to_string(), "hash".to_string()))
@@ -21337,7 +21406,7 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
                 format!("`{n}` 没有 `hash` 方法，不能当 `Map`/`Set` 的键"),
                 Span::default(),
             );
-            return;
+            return String::new();
         };
         let eq_sig = self
             .methods
@@ -21393,18 +21462,18 @@ static int lx_eq___MK__(__KC__ a, __KC__ b) { return a == b; }
                         format!("`{n}` 没有 `eq` 方法，不能当 `Map`/`Set` 的键"),
                         Span::default(),
                     );
-                    return;
+                    return String::new();
                 }
                 code.push_str(&format!(
                     "static int lx_eq_{mk}({kc} a, {kc} b) {{ return (lx_ord_{n}(&a, &b) == 0); }}\n"
                 ));
             }
         }
-        self.out.push_str(&code);
+        code
     }
 
     /// 生成一个 (K,V) 哈希表的 typedef 与全部运行期函数（Map/Set 共用）。
-    fn emit_map_runtime(&mut self, k: &CTy, v: &CTy) {
+    fn emit_map_runtime(&mut self, k: &CTy, v: &CTy) -> String {
         let mk = mangle_ty(k);
         let mv = mangle_ty(v);
         let name = format!("lx_map_{mk}_{mv}");
@@ -21498,13 +21567,11 @@ static void __N___clear(__N__ *m) {
     m->len = 0; m->filled = 0; m->cap = 0;
 }
 "#;
-        let code = tpl
-            .replace("__N__", &name)
+        tpl.replace("__N__", &name)
             .replace("__KC__", &k.c())
             .replace("__VC__", &v.c())
             .replace("__HH__", &format!("lx_hash_{mk}"))
-            .replace("__EQ__", &format!("lx_eq_{mk}"));
-        self.out.push_str(&code);
+            .replace("__EQ__", &format!("lx_eq_{mk}"))
     }
 
     fn mangle(&self, t: &CTy) -> String {
