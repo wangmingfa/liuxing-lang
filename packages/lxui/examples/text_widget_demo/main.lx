@@ -20,6 +20,12 @@ fn sizing_name(s: Sizing): str {
 fn text_of(c: &Content): str {
     match c {
         Content::Text { text, .. } => text,
+        Content::Button { label, .. } => label,
+        Content::Toggle { label, .. } => label,
+        Content::Badge { text, .. } => text,
+        Content::Alert { text, .. } => text,
+        Content::Kbd { key, .. } => key,
+        Content::Empty { text, .. } => text,
         _ => "(non-text)",
     }
 }
@@ -49,10 +55,13 @@ fn main() {
     println(`avatar_src=${src_of(&av.content)}`)
     let b = Widget::badge("New", Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32))
     println(`badge_text=${text_of(&b.content)}`)
+    println(`badge_kind=${content_kind(&b.content)}`)
     let a = Widget::alert("Disk full", "error")
     println(`alert_text=${text_of(&a.content)}`)
+    println(`alert_kind=${content_kind(&a.content)}`)
     let k = Widget::kbd("Ctrl+C")
     println(`kbd_text=${text_of(&k.content)}`)
+    println(`kbd_kind=${content_kind(&k.content)}`)
     let sk = Widget::skeleton(120.0f32, 16.0f32)
     println(`skeleton_w=${sizing_name(sk.style.width)} ${sizing_name(sk.style.height)} kind=${content_kind(&sk.content)}`)
     let sp = Widget::spinner(24.0f32)
@@ -61,4 +70,5 @@ fn main() {
     println(`progress=${progress_of(&p.content)} kind=${content_kind(&p.content)}`)
     let e = Widget::empty("No items")
     println(`empty_text=${text_of(&e.content)}`)
+    println(`empty_kind=${content_kind(&e.content)}`)
 }

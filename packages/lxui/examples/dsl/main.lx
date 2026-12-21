@@ -23,6 +23,12 @@ use lxui::widget::Widget
 fn text_of(c: &Content): str {
     return match c {
         Content::Text { text, .. } => text,
+        Content::Button { label, .. } => label,
+        Content::Toggle { label, .. } => label,
+        Content::Badge { text, .. } => text,
+        Content::Alert { text, .. } => text,
+        Content::Kbd { key, .. } => key,
+        Content::Empty { text, .. } => text,
         _ => "",
     }
 }

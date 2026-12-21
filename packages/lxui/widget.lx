@@ -56,6 +56,18 @@ pub enum Content {
     Combobox { text: str, placeholder: str },
     /// 时间输入：输入框 + 右侧时钟图形。
     TimeInput { text: str, placeholder: str },
+    /// 按钮：`label` 为按钮文字，`variant` 为 "primary"/"secondary"/"danger"（paint 画圆角底 + 居中文字）。
+    Button { label: str, variant: str },
+    /// 切换按钮：`on` 为选中态，`label` 为文字（paint 画选中/未选中圆角底 + 居中文字）。
+    Toggle { on: bool, label: str },
+    /// 徽标：`text` 为文字，`color` 为胶囊底色（paint 画胶囊底 + 居中白字）。
+    Badge { text: str, color: Color },
+    /// 警告条：`text` 为文字，`level` 为 "info"/"warning"/"error"（paint 画圆角底 + 左对齐白字）。
+    Alert { text: str, level: str },
+    /// 键帽：`key` 为按键文字（paint 画圆角键帽底 + 边框 + 居中文字）。
+    Kbd { key: str },
+    /// 空状态：`text` 为提示文字（paint 画弱化色居中文字）。
+    Empty { text: str },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -88,6 +100,12 @@ impl Content {
             Content::Select { text, placeholder } => (0.0f32, 32.0f32),
             Content::Combobox { text, placeholder } => (0.0f32, 32.0f32),
             Content::TimeInput { text, placeholder } => (0.0f32, 32.0f32),
+            Content::Button { label, variant } => (0.0f32, 32.0f32),
+            Content::Toggle { on, label } => (0.0f32, 32.0f32),
+            Content::Badge { text, color } => (0.0f32, 20.0f32),
+            Content::Alert { text, level } => (0.0f32, 36.0f32),
+            Content::Kbd { key } => (0.0f32, 20.0f32),
+            Content::Empty { text } => (0.0f32, 20.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -677,27 +695,22 @@ impl Widget {
         return Widget::new(style, Content::Image { width: size, height: size, src: src }, Vec::new())
     }
 
-    /// 徽标（`badge`），小号文本标签。
+    /// 徽标（`badge`），小号文本标签；paint 画胶囊底 + 居中白字。
     fn badge(content: str, color: Color): Widget {
-        let style = Style::default().bg(color).rounded(999.0f32)
-        return Widget::new(style, Content::Text { text: content, size: 12.0f32, color: Color::white(), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(999.0f32).h(20.0f32)
+        return Widget::new(style, Content::Badge { text: content, color: color }, Vec::new())
     }
 
-    /// 警告条（`alert`），`level` 为 "info"/"warning"/"error"。
+    /// 警告条（`alert`），`level` 为 "info"/"warning"/"error"；paint 按级别画圆角底 + 白字。
     fn alert(content: str, level: str): Widget {
-        let bg = match level {
-            "warning" => Color::rgba(0.85f32, 0.55f32, 0.02f32, 1.0f32),
-            "error" => Color::rgba(0.86f32, 0.15f32, 0.15f32, 1.0f32),
-            _ => Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32),
-        }
-        let style = Style::default().bg(bg).p(10.0f32).rounded(6.0f32)
-        return Widget::new(style, Content::Text { text: content, size: 14.0f32, color: Color::white(), wrap: true, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(36.0f32)
+        return Widget::new(style, Content::Alert { text: content, level: level }, Vec::new())
     }
 
-    /// 键帽（`kbd`），小号等宽风格文本。
+    /// 键帽（`kbd`），小号等宽风格文本；paint 画圆角键帽底 + 边框。
     fn kbd(key: str): Widget {
-        let style = Style::default().bg(Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32)).rounded(4.0f32).p(2.0f32)
-        return Widget::new(style, Content::Text { text: key, size: 12.0f32, color: Color::rgba(0.2f32, 0.2f32, 0.22f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(4.0f32).h(20.0f32)
+        return Widget::new(style, Content::Kbd { key: key }, Vec::new())
     }
 
     /// 骨架屏占位（`skeleton`），尺寸由上层测量；paint 画 muted 圆角占位块。
@@ -730,32 +743,24 @@ impl Widget {
         return Widget::new(style, Content::Progress { value: value, max: max }, Vec::new())
     }
 
-    /// 空状态（`empty`），弱化色文本。
+    /// 空状态（`empty`），弱化色文本；paint 画居中弱化色文字。
     fn empty(content: str): Widget {
-        let style = Style::default().w_fill()
-        return Widget::new(style, Content::Text { text: content, size: 14.0f32, color: Color::rgba(0.42f32, 0.42f32, 0.46f32, 1.0f32), wrap: true, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().h(20.0f32)
+        return Widget::new(style, Content::Empty { text: content }, Vec::new())
     }
 
     // ---- 阶段 5 第三批：输入与控件组 widget 构造函数（25 标签，check/radio/switch 已存在保留）----
 
-    /// 按钮（`button`），label + variant 风格。
+    /// 按钮（`button`），label + variant 风格；paint 按主题色画圆角底 + 居中文字。
     fn button(label: str, variant: str): Widget {
-        let bg = match variant {
-            "primary" => Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32),
-            "secondary" => Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32),
-            "danger" => Color::rgba(0.86f32, 0.15f32, 0.15f32, 1.0f32),
-            _ => Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32),
-        }
-        let fg = if variant == "primary" || variant == "danger" { Color::white() } else { Color::rgba(0.1f32, 0.1f32, 0.12f32, 1.0f32) }
-        let style = Style::default().bg(bg).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: fg, wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Button { label: label, variant: variant }, Vec::new())
     }
 
-    /// 切换按钮（`toggle`），on/off 样式。
+    /// 切换按钮（`toggle`），on/off 样式；paint 按选中态画圆角底 + 居中文字。
     fn toggle(on: bool, label: str): Widget {
-        let bg = if on { Color::rgba(0.15f32, 0.45f32, 0.9f32, 1.0f32) } else { Color::rgba(0.92f32, 0.92f32, 0.94f32, 1.0f32) }
-        let style = Style::default().bg(bg).rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Text { text: label, size: 14.0f32, color: if on { Color::white() } else { Color::rgba(0.1f32, 0.1f32, 0.12f32, 1.0f32) }, wrap: false, line_clamp: 0 }, Vec::new())
+        let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
+        return Widget::new(style, Content::Toggle { on: on, label: label }, Vec::new())
     }
 
     /// 切换按钮组（`toggle-group`），容器。

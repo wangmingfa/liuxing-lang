@@ -3,6 +3,7 @@
 // Rule 分隔线、Progress/Spinner/Skeleton 真实绘制、Slider/RangeSlider 真实绘制、
 // ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制、
 // TextInput/Textarea/NumberInput/Select/Combobox/TimeInput 真实绘制、
+// Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -73,6 +74,19 @@ fn four(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
     v.push(b)
     v.push(c)
     v.push(d)
+    return v
+}
+
+fn eight(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget, g: Widget, h: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
+    v.push(g)
+    v.push(h)
     return v
 }
 
@@ -310,4 +324,37 @@ fn main() {
     println(`select=${px(&in_bmp, 64, 168)}|${px(&in_bmp, 77, 170)}`)
     println(`combobox=${px(&in_bmp, 77, 208)}`)
     println(`time=${px(&in_bmp, 72, 244)}|${px(&in_bmp, 77, 241)}`)
+
+    // P. 按钮与展示：按钮/切换/徽标/警告条/键帽/空状态（Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制）
+    let bp = Widget::button("Save", "primary")
+    let bs = Widget::button("Cancel", "secondary")
+    let tg1 = Widget::toggle(true, "On")
+    let tg0 = Widget::toggle(false, "Off")
+    let bd = Widget::badge("New", red)
+    let al = Widget::alert("Disk full", "error")
+    let kb = Widget::kbd("Ctrl+C")
+    let em = Widget::empty("No items")
+    let btn_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), eight(bp, bs, tg1, tg0, bd, al, kb, em))
+    let btn_bmp = render_widget(&btn_root, 100.0f32, 290.0f32, white, &theme, 1.0f32)
+    assert(px(&btn_bmp, 15, 15) == "37,99,235,255")
+    assert(px(&btn_bmp, 15, 53) == "244,244,245,255")
+    assert(px(&btn_bmp, 10, 53) == "229,229,232,255")
+    assert(px(&btn_bmp, 15, 91) == "37,99,235,255")
+    assert(px(&btn_bmp, 15, 129) == "244,244,245,255")
+    assert(px(&btn_bmp, 10, 129) == "229,229,232,255")
+    assert(px(&btn_bmp, 15, 172) == "200,40,60,255")
+    assert(px(&btn_bmp, 15, 193) == "220,38,38,255")
+    assert(px(&btn_bmp, 15, 235) == "244,244,245,255")
+    assert(px(&btn_bmp, 10, 235) == "228,228,231,255")
+    assert(px(&btn_bmp, 15, 266) == "255,255,255,255")
+    let em_root = Widget::container(Style::default().bg(white), one(Widget::empty("No items")))
+    let em_bmp = render_widget(&em_root, 100.0f32, 20.0f32, white, &theme, 1.0f32)
+    let em_n = count_non(&em_bmp, white)
+    assert(em_n > 0)
+    println(`button=${px(&btn_bmp, 15, 15)}|${px(&btn_bmp, 15, 53)}|${px(&btn_bmp, 10, 53)}`)
+    println(`toggle=${px(&btn_bmp, 15, 91)}|${px(&btn_bmp, 15, 129)}|${px(&btn_bmp, 10, 129)}`)
+    println(`badge=${px(&btn_bmp, 15, 172)}`)
+    println(`alert=${px(&btn_bmp, 15, 193)}`)
+    println(`kbd=${px(&btn_bmp, 15, 235)}|${px(&btn_bmp, 10, 235)}`)
+    println(`empty=${px(&btn_bmp, 15, 266)}|${em_n}`)
 }

@@ -271,12 +271,16 @@ fn text_widget_demo_display_group_constructors_print_expected_contents() {
             "icon_src=save",
             "avatar_src=me.png",
             "badge_text=New",
+            "badge_kind=26",
             "alert_text=Disk full",
+            "alert_kind=27",
             "kbd_text=Ctrl+C",
+            "kbd_kind=28",
             "skeleton_w=Fixed Fixed kind=13",
             "spinner_size=Fixed kind=12",
             "progress=70/100 kind=11",
             "empty_text=No items",
+            "empty_kind=29",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -310,7 +314,9 @@ fn input_widget_demo_control_group_constructors_print_expected_contents() {
         stdout.lines().collect::<Vec<_>>(),
         vec![
             "button_label=Save",
+            "button_kind=24",
             "toggle_label=On",
+            "toggle_kind=25",
             "toggle_group_children=1",
             "checkbox_ok",
             "radio_group_children=1",
@@ -1187,6 +1193,12 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "select=242,242,243,255|140,140,147,255",
             "combobox=140,140,147,255",
             "time=119,119,127,255|146,146,152,255",
+            "button=37,99,235,255|244,244,245,255|229,229,232,255",
+            "toggle=37,99,235,255|244,244,245,255|229,229,232,255",
+            "badge=200,40,60,255",
+            "alert=220,38,38,255",
+            "kbd=244,244,245,255|228,228,231,255",
+            "empty=255,255,255,255|425",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

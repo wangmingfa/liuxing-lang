@@ -68,6 +68,9 @@ pub const ROLE_TEXTBOX: u32 = 15
 /// 组合框（下拉选择/组合框）。
 pub const ROLE_COMBOBOX: u32 = 16
 
+/// 警告条（alert）。
+pub const ROLE_ALERT: u32 = 17
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -148,6 +151,12 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Select { .. } => ROLE_COMBOBOX,
             Content::Combobox { .. } => ROLE_COMBOBOX,
             Content::TimeInput { .. } => ROLE_TEXTBOX,
+            Content::Button { .. } => ROLE_BUTTON,
+            Content::Toggle { .. } => ROLE_BUTTON,
+            Content::Badge { .. } => ROLE_TEXT,
+            Content::Alert { .. } => ROLE_ALERT,
+            Content::Kbd { .. } => ROLE_TEXT,
+            Content::Empty { .. } => ROLE_TEXT,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },
@@ -158,6 +167,12 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
 fn label_of(content: &Content): str {
     return match content {
         Content::Text { text, .. } => text,
+        Content::Button { label, .. } => label,
+        Content::Toggle { label, .. } => label,
+        Content::Badge { text, .. } => text,
+        Content::Alert { text, .. } => text,
+        Content::Kbd { key, .. } => key,
+        Content::Empty { text, .. } => text,
         _ => "",
     }
 }
@@ -170,6 +185,7 @@ fn state_of(w: &Widget): A11yState {
         Content::Check { checked, .. } => checked,
         Content::Switch { on, .. } => on,
         Content::Radio { on, .. } => on,
+        Content::Toggle { on, .. } => on,
         _ => false,
     }
     return s

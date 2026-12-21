@@ -87,7 +87,8 @@
 //!   `column()`/`gap()`）。`button` 按 variant（primary/secondary/danger）映射背景色与前景色；
 //!   滑块用 Slider/RangeSlider（paint 真实绘制，见 §7.31）、颜色/日期/日期范围/日历用
 //!   ColorPicker/DatePicker/DateRangePicker/Calendar（见 §7.33）、文本/数字/多行/下拉/组合/时间输入用
-//!   TextInput/Textarea/NumberInput/Select/Combobox/TimeInput（见 §7.34）；容器类
+//!   TextInput/Textarea/NumberInput/Select/Combobox/TimeInput（见 §7.34）、按钮/切换/徽标/警告条/键帽/空状态用
+//!   Button/Toggle/Badge/Alert/Kbd/Empty（见 §7.35）；容器类
 //!   （toggle_group/radio_group/tabs/collapsible/accordion/form/field）带 children。
 //!   `checkbox` 复用 Check 变体；`form`/`field` 为简化容器（column + gap）。
 //!
@@ -189,7 +190,7 @@
 //!   DatePicker 日期框、DateRangePicker 区间条、Calendar 6×7 日期格、TextInput/Textarea 输入框与文本、
 //!   NumberInput 步进箭头、Select 分隔线+下拉箭头、Combobox 下拉箭头、TimeInput 时钟、Image/Drawing/Custom 占位、
 //!   文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–O 共 15 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//! - `examples/paint_demo/`：A–P 共 16 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -276,6 +277,21 @@
 //! - `lxui::frame::assertions`：`KIND_TEXT_INPUT`（18）/`KIND_TEXTAREA`（19）/`KIND_NUMBER_INPUT`（20）/
 //!   `KIND_SELECT`（21）/`KIND_COMBOBOX`（22）/`KIND_TIME_INPUT`（23）。
 //! - `examples/paint_demo/` 追加 O 段输入框逐像素断言；`examples/input_widget_demo/` 追加种类编码输出。
+//!
+//! 展示与按钮控件细化第五批（设计稿 §7.35）：
+//! - `lxui::widget`：`Content` 新增 `Button { label, variant }`/`Toggle { on, label }`/`Badge { text, color }`/
+//!   `Alert { text, level }`/`Kbd { key }`/`Empty { text }`；六个构造函数改用新变体并统一 `w_fill()`
+//!   （button/toggle h32、badge h20、alert h36、kbd/empty h20）；固有尺寸对应 (0, 32)/(0, 32)/(0, 20)/(0, 36)/(0, 20)/(0, 20)。
+//! - `lxui::paint`：`paint_button` 按 variant 取 accent/danger/muted 圆角底 + 居中文字（secondary 加 border）；
+//!   `paint_toggle` 按 on 取 accent/muted 底 + 居中文字；`paint_badge` 胶囊底 + 居中白字；
+//!   `paint_alert` 按 level 取 accent/danger/警告橙底 + 左对齐白字；`paint_kbd` muted 底 + border + 居中字；
+//!   `paint_empty` 居中弱化色文字；文字均按矩形高度垂直居中。
+//! - `lxui::accessibility`：新增 `ROLE_ALERT`（17，Alert），Button/Toggle 为 `ROLE_BUTTON`（Toggle on 映射 checked），
+//!   Badge/Kbd/Empty 为 `ROLE_TEXT`，标签取 label/text/key。
+//! - `lxui::frame::assertions`：`KIND_BUTTON`（24）/`KIND_TOGGLE`（25）/`KIND_BADGE`（26）/
+//!   `KIND_ALERT`（27）/`KIND_KBD`（28）/`KIND_EMPTY`（29）。
+//! - `examples/paint_demo/` 追加 P 段按钮/展示逐像素断言；`examples/text_widget_demo/` 与
+//!   `examples/input_widget_demo/` 追加种类编码输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

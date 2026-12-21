@@ -5,7 +5,7 @@ use @layout::LayoutTree
 use @widget::Content
 use @widget::Widget
 
-/// 内容种类编码（`Content` 二十四个变体）。
+/// 内容种类编码（`Content` 三十个变体）。
 pub const KIND_BOX: u32 = 0
 pub const KIND_TEXT: u32 = 1
 pub const KIND_RULE: u32 = 2
@@ -30,6 +30,12 @@ pub const KIND_NUMBER_INPUT: u32 = 20
 pub const KIND_SELECT: u32 = 21
 pub const KIND_COMBOBOX: u32 = 22
 pub const KIND_TIME_INPUT: u32 = 23
+pub const KIND_BUTTON: u32 = 24
+pub const KIND_TOGGLE: u32 = 25
+pub const KIND_BADGE: u32 = 26
+pub const KIND_ALERT: u32 = 27
+pub const KIND_KBD: u32 = 28
+pub const KIND_EMPTY: u32 = 29
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -56,6 +62,12 @@ pub fn content_kind(c: &Content): u32 {
         Content::Select { .. } => KIND_SELECT,
         Content::Combobox { .. } => KIND_COMBOBOX,
         Content::TimeInput { .. } => KIND_TIME_INPUT,
+        Content::Button { .. } => KIND_BUTTON,
+        Content::Toggle { .. } => KIND_TOGGLE,
+        Content::Badge { .. } => KIND_BADGE,
+        Content::Alert { .. } => KIND_ALERT,
+        Content::Kbd { .. } => KIND_KBD,
+        Content::Empty { .. } => KIND_EMPTY,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }
@@ -101,6 +113,12 @@ pub fn has_key(root: &Widget, key: u64): bool {
 fn collect_texts(w: &Widget, out: &mut Vec<str>) {
     match &w.content {
         Content::Text { text, .. } => out.push(text),
+        Content::Button { label, .. } => out.push(label),
+        Content::Toggle { label, .. } => out.push(label),
+        Content::Badge { text, .. } => out.push(text),
+        Content::Alert { text, .. } => out.push(text),
+        Content::Kbd { key, .. } => out.push(key),
+        Content::Empty { text, .. } => out.push(text),
         _ => {}
     }
     let k = w.children.len()
@@ -111,7 +129,7 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
     }
 }
 
-/// 按前序收集所有 Text 内容字符串。
+/// 按前序收集所有文本类内容字符串（Text/Button/Toggle/Badge/Alert/Kbd/Empty）。
 pub fn texts(root: &Widget): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     collect_texts(root, &mut out)
@@ -121,13 +139,18 @@ pub fn texts(root: &Widget): Vec<str> {
 /// 文本内容包含 `needle` 的节点数。
 pub fn count_text(root: &Widget, needle: str): usize {
     let mut n: usize = 0
-    match &root.content {
-        Content::Text { text, .. } => {
-            if text.contains(needle) {
-                n = n + 1
-            }
-        }
-        _ => {}
+    let found = match &root.content {
+        Content::Text { text, .. } => text.contains(needle),
+        Content::Button { label, .. } => label.contains(needle),
+        Content::Toggle { label, .. } => label.contains(needle),
+        Content::Badge { text, .. } => text.contains(needle),
+        Content::Alert { text, .. } => text.contains(needle),
+        Content::Kbd { key, .. } => key.contains(needle),
+        Content::Empty { text, .. } => text.contains(needle),
+        _ => false,
+    }
+    if found {
+        n = n + 1
     }
     let k = root.children.len()
     let mut i: usize = 0

@@ -17,6 +17,12 @@ fn text_of(c: &Content): str {
         Content::Select { placeholder, .. } => placeholder,
         Content::Combobox { placeholder, .. } => placeholder,
         Content::TimeInput { placeholder, .. } => placeholder,
+        Content::Button { label, .. } => label,
+        Content::Toggle { label, .. } => label,
+        Content::Badge { text, .. } => text,
+        Content::Alert { text, .. } => text,
+        Content::Kbd { key, .. } => key,
+        Content::Empty { text, .. } => text,
         _ => "(non-text)",
     }
 }
@@ -39,8 +45,10 @@ fn kids(): Vec<Widget> {
 fn main() {
     let b = Widget::button("Save", "primary")
     println(`button_label=${text_of(&b.content)}`)
+    println(`button_kind=${content_kind(&b.content)}`)
     let tg = Widget::toggle(true, "On")
     println(`toggle_label=${text_of(&tg.content)}`)
+    println(`toggle_kind=${content_kind(&tg.content)}`)
     let tgg = Widget::toggle_group(kids())
     println(`toggle_group_children=${tgg.children.len()}`)
     let cb = Widget::checkbox(true)
