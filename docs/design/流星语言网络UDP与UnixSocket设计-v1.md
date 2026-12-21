@@ -1,6 +1,6 @@
 # 流星语言网络 UDP 与 Unix domain socket 设计 v1
 
-> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）与阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
+> 状态：v1 已确认（2026-12-21）；阶段 1（`UdpSocket` / `AsyncUdpSocket`）、阶段 2（`UnixStream` / `UnixListener` / `AsyncUnixStream` / `AsyncUnixListener`）与阶段 3（`UnixDatagram` / `AsyncUnixDatagram`）均已落地。承接《流星语言系统接口分层设计 v2》§6.2/§6.3，
 > 补全 `core::net` 传输层剩余缺口：UDP（数据报）与 Unix domain socket（本机流式 IPC）。
 > 本稿先定 API 边界与取舍，§9 的待确认项经作者拍板后再落地代码与文档。
 
@@ -26,13 +26,14 @@ socket 选项小项。仍缺：
 
 - 同步 `UdpSocket` + 异步 `AsyncUdpSocket`（bind/connect/send/recv/send_to/recv_from/close/drop）；
 - 同步 `UnixStream` / `UnixListener` + 异步 `AsyncUnixStream` / `AsyncUnixListener`；
+- 阶段 3：同步 `UnixDatagram` + 异步 `AsyncUnixDatagram`（`bind`/`connect`/`unbound`/`send`/`send_to`/`recv`/`recv_from`/`close`）；
 - 对应运行时内建、codegen 返回类型、教程、回归测试与示例。
 
 **明确不做（留待后续）：**
 
 - UDP 组播（`IP_ADD_MEMBERSHIP` / IPv6 multicast）与广播开关（`SO_BROADCAST`）已由后续《流星语言 UDP 组播与广播设计 v1》落地；`SO_REUSEADDR`/`SO_REUSEPORT` 可配仍留后续；
 - UDP 的 `quiesce` 概念（数据报由内核立即排队发送，无应用层缓冲/半关闭）；
-- Unix socket 抽象命名空间（Linux `@name` / `\0` 前缀）、`SOCK_DGRAM` 版 Unix 数据报、传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）；
+- Unix socket 抽象命名空间（Linux `@name` / `\0` 前缀）、传递 fd/凭据（`SCM_RIGHTS`/`SCM_CREDENTIALS`）（`SOCK_DGRAM` 版 Unix 数据报已在阶段 3 落地）；
 - Unix socket 在 Windows 的 `AF_UNIX` 首版实现（见 §3.4）；
 - TLS over Unix socket、HTTP over Unix socket（后续可按需组合）；
 - 新增 `SocketAddr` 通用地址类型（见 §3.2，首版返回元组）。
@@ -100,7 +101,9 @@ socket 选项小项。仍缺：
 
 **结论：采用方案 A。** 文档与示例演示先清理旧路径再 bind；`path` 为空或超过平台
 `sockaddr_un.sun_path` 上限（macOS 104 / Linux 108 字节）在系统调用前返回
-`Err("UnixSocket: 路径过长")` / `Err("UnixSocket: 路径不能为空")`。
+`Err("UnixSocket: 路径过长")` / `Err("UnixSocket: 路径不能为空")`。阶段 3 的
+`UnixDatagram::bind` / `AsyncUnixDatagram::bind` 沿用同一路径生命周期与校验口径；
+`connect` / `send_to` 同样校验路径，但不创建本地路径。
 
 ## 4. 接口签名与语义边界
 
@@ -250,6 +253,58 @@ impl AsyncUnixListener {
   HTTP 客户端集成）；需要时用 `recv` 自行拼接。
 - 取消返回 `Err("cancelled")`、超时 `with_timeout` 返回 `Err("timeout")`，口径与 TCP 异步一致。
 
+### 4.5 同步 `UnixDatagram` 与异步 `AsyncUnixDatagram`
+
+```text
+pub struct UnixDatagram { fd: i64, connected: bool, closed: bool }
+impl UnixDatagram {
+    fn bind(path: str): Result<UnixDatagram, str>
+    fn connect(path: str): Result<UnixDatagram, str>
+    fn unbound(): Result<UnixDatagram, str>
+    fn send(&mut self, data: &[u8]): Result<(), str>
+    fn send_to(&mut self, data: &[u8], path: str): Result<(), str>
+    fn recv(&mut self, max: usize): Result<Vec<u8>, str>
+    fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str>
+    fn set_timeout(&mut self, ms: i64): Result<(), str>
+    fn close(&mut self): Result<(), str>
+    fn is_closed(&self): bool
+    fn drop()
+}
+
+pub struct AsyncUnixDatagram { fd: i64, connected: bool, closed: bool }
+impl AsyncUnixDatagram {
+    async fn bind(path: str): Result<AsyncUnixDatagram, str>
+    async fn connect(path: str): Result<AsyncUnixDatagram, str>
+    fn unbound(): Result<AsyncUnixDatagram, str>
+    async fn send(&mut self, data: &[u8]): Result<(), str>
+    async fn send_to(&mut self, data: &[u8], path: str): Result<(), str>
+    async fn recv(&mut self, max: usize): Result<Vec<u8>, str>
+    async fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str>
+    fn close(&mut self): Result<(), str>
+    fn is_closed(&self): bool
+    fn drop()
+}
+```
+
+语义边界：
+
+- 与 `UdpSocket`/`AsyncUdpSocket` 同口径：`bind` 绑定本地路径，`connect` 设置默认对端后
+  `send`/`recv` 只与该对端通信，`unbound` 创建未绑定 socket（只做 `send_to`；对端
+  `recv_from` 看到的来源路径为空串）。未 `connect` 时 `send`/`recv` 返回
+  `Err("UnixDatagram: 未 connect")`（异步前缀为 `AsyncUnixDatagram`）；已关闭时返回
+  `Err("UnixDatagram: 已关闭")` / `Err("AsyncUnixDatagram: 已关闭")`，`close` 幂等。
+- `recv_from` 返回 `(Vec<u8>, str)`：来源路径字符串，未命名来源为空串（不新增 `SocketAddr` 类型）。
+- 截断策略同 UDP：`max == 0` 返回 `Err("UnixDatagram: max 必须大于 0")`；数据报超过 `max`
+  丢弃并返回 `Err("UnixDatagram: 数据报超过 max 字节")`；空数据报返回空 `Vec<u8>`。
+- 路径规则同 §3.5：空路径 / 过长 / 已存在路径分别返回 `UnixSocket: 路径不能为空` /
+  `UnixSocket: 路径过长` / 系统 `UnixSocket bind` 错误；`close`/`drop` 不删除 socket 文件。
+- 异步构造中 `bind`/`connect` 为 async（`unbound` 为纯本地同步构造）；`send`/`send_to`/`recv`/
+  `recv_from` 走 fd waiter poller 读写等待，`with_timeout` 取消只注销 waiter、不关闭 fd、
+  不消费数据报，之后可继续收发；无 `quiesce`（数据报无半关闭）。同步 `set_timeout` 超时返回
+  `Err("timeout")` 且句柄可继续用；异步同样不提供 `set_timeout`。
+- Windows 上全部构造返回 `Err("UnixSocket: 当前平台不支持")`（与流式 socket 一致）。
+- 句柄进 `MustClose`（有 `close()`），未关闭触发 `W0101`。
+
 ## 5. 运行时与 codegen 实现方案
 
 ### 5.1 新增内建（`core::net` 包装）
@@ -267,6 +322,13 @@ impl AsyncUnixListener {
 | `net_unix_connect_fd(path)` | `Result<i64, str>` | `AF_UNIX`/`SOCK_STREAM` connect |
 | `net_unix_listen_fd(path)` | `Result<i64, str>` | `AF_UNIX`/`SOCK_STREAM` socket+bind+listen |
 | `net_unix_accept_fd(fd)` | `Result<i64, str>` | 接受连接（带 timeout 的 poll/select 预等待，口径同 `net_accept_fd`） |
+| `net_unix_dgram_bind_fd(path, nonblock)` | `Result<i64, str>` | `AF_UNIX`/`SOCK_DGRAM` socket+bind（`nonblock=1` 供异步构造复用） |
+| `net_unix_dgram_connect_fd(path, nonblock)` | `Result<i64, str>` | `AF_UNIX`/`SOCK_DGRAM` socket+connect |
+| `net_unix_dgram_unbound_fd(nonblock)` | `Result<i64, str>` | 未绑定 `SOCK_DGRAM` socket |
+| `net_unix_dgram_send_fd(fd, data)` | `Result<(), str>` | 已 connect 发一个数据报（单次 `send`，不拆包） |
+| `net_unix_dgram_send_to_fd(fd, data, path)` | `Result<(), str>` | 向目标路径发一个数据报 |
+| `net_unix_dgram_recv_fd(fd, max)` | `Result<Vec<u8>, str>` | 收一个数据报（已 connect；截断按 §4.5） |
+| `net_unix_dgram_recv_from_fd(fd, max)` | `Result<(Vec<u8>, str), str>` | 收一个数据报并返回来源路径（未命名为空串） |
 
 异步：
 
@@ -280,6 +342,10 @@ impl AsyncUnixListener {
 | `net_async_udp_recv_from(fd, max)` | `Future<Result<(Vec<u8>, str, i32), str>>` | 读事件等待 + recvfrom，返回来源地址 |
 | `net_async_unix_connect(path)` | `Future<Result<i64, str>>` | 非阻塞 `AF_UNIX` connect（等写事件，处理 `EINPROGRESS`） |
 | `net_async_unix_accept(fd)` | `Future<Result<i64, str>>` | 读事件等待 + accept，接受连接设非阻塞 |
+| `net_async_unix_dgram_send(fd, data)` | `Future<Result<(), str>>` | 写事件等待 + 单次 `send`，取消可重试 |
+| `net_async_unix_dgram_send_to(fd, data, path)` | `Future<Result<(), str>>` | 写事件等待 + 单次 `sendto`，取消可重试 |
+| `net_async_unix_dgram_recv(fd, max)` | `Future<Result<Vec<u8>, str>>` | 读事件等待 + 单次 `recv`，取消不消费数据报 |
+| `net_async_unix_dgram_recv_from(fd, max)` | `Future<Result<(Vec<u8>, str), str>>` | 读事件等待 + 单次 `recvfrom`，返回来源路径 |
 
 收发与流式读写复用现有 `net_send_fd`/`net_recv_fd`/`net_shutdown_fd`/`net_close_fd`/
 `net_set_timeout_fd`/`net_local_port_fd`；异步 `send`/`recv`/`quiesce` 复用现有
@@ -311,6 +377,8 @@ impl AsyncUnixListener {
   - 在 `gen_builtin` 发射对应 C 调用的包装（返回 lx 的 `Result` / `Result<Tuple>` 结构）；
   - 异步内建加入 `is_async_builtin` 清单与 Future 构造路径，取消钩子沿用现有 net fd waiter 的注销逻辑；
   - `core/net.lx` 是编译期嵌入的，改完需 `touch crates/lx/src/module.rs && cargo build -p lx`。
+- Unix datagram 的同步/异步内建发射逻辑分别抽成 `gen_net_unix_dgram_sync_builtin` /
+  `gen_net_unix_dgram_async_builtin` 独立方法，避免在 `call_inner` 内堆叠分支扩大栈帧。
 
 ## 6. 代码示例（已落地，完整可运行版本见教程与 examples）
 
@@ -463,11 +531,18 @@ async fn main(): Result<(), str> {
      超长路径/空路径返回对应 `Err`；
   6. 异步 Unix socket：`AsyncUnixListener::bind.await` + `accept.await` + `recv.await` +
      `quiesce.await` + `close`；`with_timeout` 取消 `accept.await` 后监听器仍可继续 accept；
-  7. Windows：Unix 系列返回 `Err("UnixSocket: 当前平台不支持")`（`#[cfg(windows)]` 分支断言）。
+  7. 同步 Unix datagram：`bind` + `unbound` 的 `send_to`/`recv_from`（来源为空串）、双绑定 socket
+     路径回传、截断/超时/重复 bind、`connect` 后 `send`/`recv`、关闭后拒绝与文件保留；
+  8. 异步 Unix datagram：`bind.await` + `send_to.await`/`recv_from.await`、`with_timeout` 取消后
+     仍可继续收包、`connect.await` + `send.await`、未 connect/关闭后拒绝、重复 bind；
+  9. Windows：Unix 系列（含 datagram 构造）返回 `Err("UnixSocket: 当前平台不支持")`
+     （`#[cfg(windows)]` 分支断言）。
 - **回归** `tests/core/net_udp_unix.lx`：UDP 本地回环与参数错误离线断言（跨平台可跑）；
   Unix 只断言不存在路径/超长路径/空路径报错，真实回环放 Rust 集成测试按平台执行。
-- **示例**：`examples/std/net_udp.lx`、`examples/std/unix_socket.lx`、
-  `examples/async/async_udp.lx`、`examples/async/async_unix_socket.lx`（按 examples 目录规范，
+  `tests/core/net_unix_dgram.lx`：Unix datagram 空路径/超长路径/未 connect/关闭后拒绝/
+  `recv_from(0)` 的离线逐行断言（`unix_dgram_offline_paths`）；`tests/core/net_udp_options.lx` 覆盖 UDP 选项。
+- **示例**：`examples/std/net_udp.lx`、`examples/std/unix_socket.lx`、`examples/std/net_unix_dgram.lx`、
+  `examples/async/async_udp.lx`、`examples/async/async_unix_socket.lx`、`examples/async/async_unix_dgram.lx`（按 examples 目录规范，
   顶部注释写明演示内容与运行方式；Unix socket 示例在 Windows 上会返回平台不支持错误，需在注释标注）。
 - **文档**：教程 `17.resources.md` 增 17.16.4（UDP）与 17.16.5（Unix socket）；
   `19.concurrency.md` 19.9 增异步 UDP/Unix socket 小节与边界；
@@ -482,6 +557,8 @@ async fn main(): Result<(), str> {
   教程/参考手册/设计 §6.3 同步；六条门禁全绿。
 - **阶段 2（Unix socket POSIX + Windows stub）**：内建 + `Unix*`/`AsyncUnix*` + 测试 5–7 +
   示例 + 文档同步；六条门禁全绿。
+- **阶段 3（Unix datagram POSIX + Windows stub）**：内建 + `UnixDatagram`/`AsyncUnixDatagram` +
+  测试 7–9 + 示例 + 文档同步；六条门禁全绿。
 - 两阶段各独立提交并合 main；验收沿用设计 v2 §6.2/§6.3：错误一律 `Result`、超时 `Err("timeout")`、
   取消 `Err("cancelled")` 且不关句柄、`close` 幂等、`MustClose`（W0101）生效、
   异步等待不阻塞 worker 线程。

@@ -1,0 +1,48 @@
+// 异步 Unix domain datagram（core::net::AsyncUnixDatagram）：
+// bind / unbound / send_to / recv_from / connect / send / recv 为 async，
+// close 为同步幂等关闭；with_timeout 取消 recv_from 后 socket 仍可继续收包。
+// 运行：lx run examples/async/async_unix_dgram.lx
+// 注意：bind 不自动删除已存在路径，运行前请先清理旧 socket 文件：
+//   rm -f /tmp/lx_async_unix_dgram_demo.sock
+// Windows 上 Unix socket 方法返回 Err("UnixSocket: 当前平台不支持")。
+use core::net::AsyncUnixDatagram
+
+async fn main(): Result<(), str> {
+    let path = "/tmp/lx_async_unix_dgram_demo.sock"
+    let b = AsyncUnixDatagram::bind(path).await
+    let mut server = b?
+    defer server.close()
+
+    // 超时取消 recv_from：只摘等待项，不关闭 socket
+    let tr = with_timeout(deadline_in(50), server.recv_from(64)).await
+    let timed_out = match tr {
+        Result::Err(_) => true,
+        Result::Ok(_) => false,
+    }
+    println("recv timeout cancelled " + to_string(timed_out))
+
+    let u = AsyncUnixDatagram::unbound()
+    let mut client = u?
+    defer client.close()
+    let ping = "ping".to_bytes()
+    let sr = client.send_to(&ping[..], path).await
+    sr?
+    let rr = server.recv_from(64).await
+    let got = rr?
+    let (data, peer) = got
+    println("unbound recv " + to_string(data.len() as i64) + " peer_empty " + to_string(peer == ""))
+
+    let c = AsyncUnixDatagram::connect(path).await
+    let mut conn = c?
+    let pong = "pong!".to_bytes()
+    let s2 = conn.send(&pong[..]).await
+    s2?
+    let r2 = server.recv_from(64).await
+    let got2 = r2?
+    let (data2, _) = got2
+    println("connected recv " + to_string(data2.len() as i64))
+    let cc = conn.close()
+    cc?
+    println("conn closed " + to_string(conn.is_closed()))
+    Result::Ok(())
+}

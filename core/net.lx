@@ -1232,6 +1232,199 @@ impl AsyncUnixListener {
     }
 }
 
+// L1 同步 Unix domain datagram socket：
+// bind/connect/unbound/send/send_to/recv/recv_from/set_timeout/close；
+// 路径生命周期与 UnixStream 一致（bind 不自动 unlink，close/drop 不删路径）；
+// Windows 上统一返回 Err("UnixSocket: 当前平台不支持")。
+pub struct UnixDatagram {
+    fd: i64,
+    connected: bool,
+    closed: bool,
+}
+
+impl UnixDatagram {
+    // 创建并绑定到 path（路径已存在时返回 Err，不自动 unlink）
+    fn bind(path: str): Result<UnixDatagram, str> {
+        let r = net_unix_dgram_bind_fd(path, 0)
+        let fd = r?
+        Result::Ok(UnixDatagram { fd: fd, connected: false, closed: false })
+    }
+
+    // 创建并连接到对端 path（用于只与固定对端通信的 send/recv）
+    fn connect(path: str): Result<UnixDatagram, str> {
+        let r = net_unix_dgram_connect_fd(path, 0)
+        let fd = r?
+        Result::Ok(UnixDatagram { fd: fd, connected: true, closed: false })
+    }
+
+    // 创建未绑定 socket（只做 send_to；对端 recv_from 看到的来源路径为空串）
+    fn unbound(): Result<UnixDatagram, str> {
+        let r = net_unix_dgram_unbound_fd(0)
+        let fd = r?
+        Result::Ok(UnixDatagram { fd: fd, connected: false, closed: false })
+    }
+
+    // 向 connect 的对端发送一个数据报
+    fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UnixDatagram: 未 connect")
+        }
+        net_unix_dgram_send_fd(self.fd, data)
+    }
+
+    // 向指定 Unix socket 路径发送一个数据报（不要求 connect）
+    fn send_to(&mut self, data: &[u8], path: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        net_unix_dgram_send_to_fd(self.fd, data, path)
+    }
+
+    // 读取 connect 对端发来的一个数据报；空 Vec 表示零字节数据报
+    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UnixDatagram: 未 connect")
+        }
+        net_unix_dgram_recv_fd(self.fd, max as i64)
+    }
+
+    // 读取一个数据报及其来源路径；来源未命名时路径为空串
+    fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        net_unix_dgram_recv_from_fd(self.fd, max as i64)
+    }
+
+    // 设置读/写超时（毫秒；0 表示不设超时）
+    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        net_set_timeout_fd(self.fd, ms)
+    }
+
+    // 幂等关闭；不删除绑定的 socket 文件
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        self.closed = true
+        let fd = self.fd
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
+// L2 异步 Unix domain datagram socket：send/send_to/recv/recv_from 为 async，
+// close 为同步幂等关闭（数据报无半关闭，不需要 quiesce）。
+pub struct AsyncUnixDatagram {
+    fd: i64,
+    connected: bool,
+    closed: bool,
+}
+
+impl AsyncUnixDatagram {
+    async fn bind(path: str): Result<AsyncUnixDatagram, str> {
+        let r = net_unix_dgram_bind_fd(path, 1)
+        let fd = r?
+        Result::Ok(AsyncUnixDatagram { fd: fd, connected: false, closed: false })
+    }
+
+    async fn connect(path: str): Result<AsyncUnixDatagram, str> {
+        let r = net_unix_dgram_connect_fd(path, 1)
+        let fd = r?
+        Result::Ok(AsyncUnixDatagram { fd: fd, connected: true, closed: false })
+    }
+
+    // 创建未绑定 socket（纯本地操作，同步构造）
+    fn unbound(): Result<AsyncUnixDatagram, str> {
+        let r = net_unix_dgram_unbound_fd(1)
+        let fd = r?
+        Result::Ok(AsyncUnixDatagram { fd: fd, connected: false, closed: false })
+    }
+
+    async fn send(&mut self, data: &[u8]): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUnixDatagram: 未 connect")
+        }
+        let r = net_async_unix_dgram_send(self.fd, data).await
+        r
+    }
+
+    async fn send_to(&mut self, data: &[u8], path: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let r = net_async_unix_dgram_send_to(self.fd, data, path).await
+        r
+    }
+
+    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("AsyncUnixDatagram: 未 connect")
+        }
+        let r = net_async_unix_dgram_recv(self.fd, max as i64).await
+        r
+    }
+
+    async fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let r = net_async_unix_dgram_recv_from(self.fd, max as i64).await
+        r
+    }
+
+    fn close(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Ok(())
+        }
+        let fd = self.fd
+        self.closed = true
+        self.fd = -1
+        net_close_fd(fd)
+    }
+
+    fn is_closed(&self): bool {
+        self.closed
+    }
+
+    fn drop() {
+        if self.closed {
+            return
+        }
+        let fd = self.fd
+        self.fd = -1
+        let _ = net_close_fd(fd)
+    }
+}
+
 // ===== TLS 服务端与 mTLS（阶段 1）=====
 
 // 服务端校验客户端证书的模式

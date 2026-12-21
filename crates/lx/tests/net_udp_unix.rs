@@ -627,6 +627,8 @@ fn unix_socket_unsupported_on_windows() {
 use core::net::UnixStream
 use core::net::AsyncUnixListener
 use core::net::AsyncUnixStream
+use core::net::UnixDatagram
+use core::net::AsyncUnixDatagram
 
 async fn main(): Result<(), str> {
     match UnixListener::bind("x.sock") {
@@ -647,6 +649,32 @@ async fn main(): Result<(), str> {
         Result::Err(m) => println("async_connect:" + m),
         Result::Ok(_) => println("unexpected"),
     }
+    match UnixDatagram::bind("x.sock") {
+        Result::Err(m) => println("dgram_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixDatagram::connect("x.sock") {
+        Result::Err(m) => println("dgram_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match UnixDatagram::unbound() {
+        Result::Err(m) => println("dgram_unbound:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let adb = AsyncUnixDatagram::bind("x.sock").await
+    match adb {
+        Result::Err(m) => println("dgram_async_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let adc = AsyncUnixDatagram::connect("x.sock").await
+    match adc {
+        Result::Err(m) => println("dgram_async_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
+    match AsyncUnixDatagram::unbound() {
+        Result::Err(m) => println("dgram_async_unbound:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }
     Result::Ok(())
 }
 "#;
@@ -658,8 +686,326 @@ sync_bind:UnixSocket: 当前平台不支持
 sync_connect:UnixSocket: 当前平台不支持
 async_bind:UnixSocket: 当前平台不支持
 async_connect:UnixSocket: 当前平台不支持
+dgram_bind:UnixSocket: 当前平台不支持
+dgram_connect:UnixSocket: 当前平台不支持
+dgram_unbound:UnixSocket: 当前平台不支持
+dgram_async_bind:UnixSocket: 当前平台不支持
+dgram_async_connect:UnixSocket: 当前平台不支持
+dgram_async_unbound:UnixSocket: 当前平台不支持
 ";
     assert_eq!(out, want);
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_unix_dgram_roundtrip_timeout_truncation_and_errors() {
+    let p1 = unix_sock_path("dgram-sync-a");
+    let p2 = unix_sock_path("dgram-sync-b");
+    let s1 = p1.to_string_lossy().replace('\\', "\\\\");
+    let s2 = p2.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"use core::net::UnixDatagram
+
+fn main(): Result<(), str> {{
+    let path1 = "{s1}"
+    let path2 = "{s2}"
+    match UnixDatagram::bind("") {{
+        Result::Err(m) => println("empty_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match UnixDatagram::connect("") {{
+        Result::Err(m) => println("empty_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    match UnixDatagram::bind(long) {{
+        Result::Err(m) => println("long_bind:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match UnixDatagram::connect(long) {{
+        Result::Err(m) => println("long_connect:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let mut server = UnixDatagram::bind(path1)?
+    defer server.close()
+    let mut unbound = UnixDatagram::unbound()?
+    defer unbound.close()
+    let msg = "hello".to_bytes()
+    match unbound.send(&msg[..]) {{
+        Result::Err(m) => println("unconnect_send:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match unbound.recv(16) {{
+        Result::Err(m) => println("unconnect_recv:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    unbound.send_to(&msg[..], path1)?
+    server.set_timeout(3000)?
+    let (d0, peer0) = server.recv_from(64)?
+    println("unbound_recv " + to_string(d0.len() as i64) + " " + to_string(peer0 == ""))
+
+    let mut client = UnixDatagram::bind(path2)?
+    defer client.close()
+    client.send_to(&msg[..], path1)?
+    let (d1, peer1) = server.recv_from(64)?
+    println("bound_recv " + to_string(d1.len() as i64) + " " + to_string(peer1 == path2))
+
+    client.send_to(&msg[..], path1)?
+    match server.recv_from(2) {{
+        Result::Err(m) => println("trunc:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    server.set_timeout(80)?
+    match server.recv_from(64) {{
+        Result::Err(m) => println("timeout:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match UnixDatagram::bind(path1) {{
+        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let mut conn = UnixDatagram::connect(path1)?
+    let pong = "pong".to_bytes()
+    conn.send(&pong[..])?
+    server.set_timeout(3000)?
+    let (d2, peer2) = server.recv_from(64)?
+    println("connected_recv " + to_string(d2.len() as i64) + " " + to_string(peer2 == ""))
+    let _ = conn.close()
+    let _ = conn.close()
+    println("conn_closed " + to_string(conn.is_closed()))
+    match conn.send(&pong[..]) {{
+        Result::Err(m) => println("closed_send:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = server.close()
+    let _ = server.close()
+    println("closed " + to_string(server.is_closed()))
+    match server.recv_from(8) {{
+        Result::Err(m) => println("closed_recv:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match server.send_to(&msg[..], path2) {{
+        Result::Err(m) => println("closed_send_to:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match server.set_timeout(1) {{
+        Result::Err(m) => println("closed_timeout:" + m),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("sync_unix_dgram.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+empty_bind:UnixSocket: 路径不能为空
+empty_connect:UnixSocket: 路径不能为空
+long_bind:UnixSocket: 路径过长
+long_connect:UnixSocket: 路径过长
+unconnect_send:UnixDatagram: 未 connect
+unconnect_recv:UnixDatagram: 未 connect
+unbound_recv 5 true
+bound_recv 5 true
+trunc:UnixDatagram: 数据报超过 max 字节
+timeout:timeout
+dup_bind true
+connected_recv 4 true
+conn_closed true
+closed_send:UnixDatagram: 已关闭
+closed true
+closed_recv:UnixDatagram: 已关闭
+closed_send_to:UnixDatagram: 已关闭
+closed_timeout:UnixDatagram: 已关闭
+";
+    assert_eq!(out, want);
+    assert!(p1.exists(), "UnixDatagram close 不应删除 socket 文件");
+    assert!(p2.exists(), "UnixDatagram close 不应删除 socket 文件");
+    let _ = std::fs::remove_file(&p1);
+    let _ = std::fs::remove_file(&p2);
+}
+
+#[cfg(unix)]
+#[test]
+fn async_unix_dgram_roundtrip_timeout_truncation_and_errors() {
+    let p1 = unix_sock_path("dgram-async-a");
+    let p2 = unix_sock_path("dgram-async-b");
+    let s1 = p1.to_string_lossy().replace('\\', "\\\\");
+    let s2 = p2.to_string_lossy().replace('\\', "\\\\");
+    let src = format!(
+        r#"use core::net::AsyncUnixDatagram
+
+async fn main(): Result<(), str> {{
+    let path1 = "{s1}"
+    let path2 = "{s2}"
+    let eb = AsyncUnixDatagram::bind("").await
+    match eb {{
+        Result::Err(e1) => println("empty_bind:" + e1),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let ec = AsyncUnixDatagram::connect("").await
+    match ec {{
+        Result::Err(e2) => println("empty_connect:" + e2),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let sr = AsyncUnixDatagram::bind(path1).await
+    let mut server = sr?
+    defer server.close()
+    let cr = AsyncUnixDatagram::bind(path2).await
+    let mut client = cr?
+    defer client.close()
+    let dr = AsyncUnixDatagram::bind(path1).await
+    match dr {{
+        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let msg = "hello".to_bytes()
+    let s1r = client.send_to(&msg[..], path1).await
+    s1r?
+    let r1 = server.recv_from(64).await
+    let (d0, peer0) = r1?
+    println("recv " + to_string(d0.len() as i64) + " " + to_string(peer0 == path2))
+    let s2r = client.send_to(&msg[..], path1).await
+    s2r?
+    let r2 = server.recv_from(2).await
+    match r2 {{
+        Result::Err(e3) => println("trunc:" + e3),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    // with_timeout 取消 recv_from 不关闭 socket，之后仍可继续收包
+    let tr = with_timeout(deadline_in(80), server.recv_from(16)).await
+    match tr {{
+        Result::Err(_) => println("timeout true"),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let s3r = client.send_to(&msg[..], path1).await
+    s3r?
+    let r3 = server.recv_from(64).await
+    let (d1, _) = r3?
+    println("after_timeout " + to_string(d1.len() as i64))
+
+    let uo = AsyncUnixDatagram::unbound()
+    let mut unbound = uo?
+    defer unbound.close()
+    let usr = unbound.send(&msg[..]).await
+    match usr {{
+        Result::Err(e4) => println("unconnect_send:" + e4),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let urr = unbound.recv(16).await
+    match urr {{
+        Result::Err(e5) => println("unconnect_recv:" + e5),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let s4r = unbound.send_to(&msg[..], path1).await
+    s4r?
+    let r4 = server.recv_from(64).await
+    let (d2, peer2) = r4?
+    println("unbound_recv " + to_string(d2.len() as i64) + " " + to_string(peer2 == ""))
+
+    let co = AsyncUnixDatagram::connect(path1).await
+    let mut conn = co?
+    let pong = "pong".to_bytes()
+    let s5r = conn.send(&pong[..]).await
+    s5r?
+    let r5 = server.recv_from(64).await
+    let (d3, peer3) = r5?
+    println("connected_recv " + to_string(d3.len() as i64) + " " + to_string(peer3 == ""))
+    let _ = conn.close()
+    println("conn_closed " + to_string(conn.is_closed()))
+    let s6r = conn.send(&pong[..]).await
+    match s6r {{
+        Result::Err(e6) => println("closed_send:" + e6),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = server.close()
+    println("closed " + to_string(server.is_closed()))
+    let r6 = server.recv_from(8).await
+    match r6 {{
+        Result::Err(e7) => println("closed_recv:" + e7),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let s7r = server.send_to(&msg[..], path2).await
+    match s7r {{
+        Result::Err(e8) => println("closed_send_to:" + e8),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("async_unix_dgram.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = "\
+empty_bind:UnixSocket: 路径不能为空
+empty_connect:UnixSocket: 路径不能为空
+dup_bind true
+recv 5 true
+trunc:UnixDatagram: 数据报超过 max 字节
+timeout true
+after_timeout 5
+unconnect_send:AsyncUnixDatagram: 未 connect
+unconnect_recv:AsyncUnixDatagram: 未 connect
+unbound_recv 5 true
+connected_recv 4 true
+conn_closed true
+closed_send:AsyncUnixDatagram: 已关闭
+closed true
+closed_recv:AsyncUnixDatagram: 已关闭
+closed_send_to:AsyncUnixDatagram: 已关闭
+";
+    assert_eq!(out, want);
+    assert!(p1.exists(), "AsyncUnixDatagram close 不应删除 socket 文件");
+    assert!(p2.exists(), "AsyncUnixDatagram close 不应删除 socket 文件");
+    let _ = std::fs::remove_file(&p1);
+    let _ = std::fs::remove_file(&p2);
+}
+
+/// Unix domain datagram 离线自测：`tests/core/net_unix_dgram.lx`。
+/// 覆盖参数校验、未 connect、关闭后拒绝的逐行输出；真实回环与超时见上面两个测试。
+#[cfg(unix)]
+#[test]
+fn unix_dgram_offline_paths() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../tests/core/net_unix_dgram.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    let want = "\
+empty_bind UnixSocket: 路径不能为空
+empty_connect UnixSocket: 路径不能为空
+long_bind UnixSocket: 路径过长
+long_connect UnixSocket: 路径过长
+send UnixDatagram: 未 connect
+recv UnixDatagram: 未 connect
+send_to_empty UnixSocket: 路径不能为空
+recv_from_zero UnixDatagram: max 必须大于 0
+closed_send UnixDatagram: 已关闭
+closed_recv UnixDatagram: 已关闭
+closed_send_to UnixDatagram: 已关闭
+closed_recv_from UnixDatagram: 已关闭
+closed_timeout UnixDatagram: 已关闭
+a_empty_bind UnixSocket: 路径不能为空
+a_empty_connect UnixSocket: 路径不能为空
+a_send AsyncUnixDatagram: 未 connect
+a_recv AsyncUnixDatagram: 未 connect
+a_send_to_empty UnixSocket: 路径不能为空
+a_recv_from_zero UnixDatagram: max 必须大于 0
+a_closed true
+a_closed_send AsyncUnixDatagram: 已关闭
+a_closed_recv_from AsyncUnixDatagram: 已关闭
+a_closed_send_to AsyncUnixDatagram: 已关闭
+";
+    assert_eq!(stdout, want);
 }
 
 /// UDP 广播与组播选项离线回归：`tests/core/net_udp_options.lx`。
