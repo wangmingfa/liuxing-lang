@@ -825,6 +825,25 @@ fn main() {
     assert_eq(p2_enc[25] as i32, 3)
     assert_eq(px(&p2_dec, 3, 0), "255,255,0,255")
     assert_eq(px(&p2_dec, 0, 1), "0,255,0,255")
+    // 灰度+alpha：16×16 双色半透明灰棋盘选类型 4
+    let mut ga_bmp = Bitmap::filled(16, 16, Color::from_u8(200, 200, 200, 255))
+    let mut gay = 0
+    while gay < 16 {
+        let mut gax = 0
+        while gax < 16 {
+            if (gax + gay) % 2 == 0 {
+                ga_bmp.set_pixel(gax, gay, Color::from_u8(100, 100, 100, 128))
+            }
+            gax = gax + 1
+        }
+        gay = gay + 1
+    }
+    let ga_enc = encode(&ga_bmp)
+    let ga_dec = decode(&ga_enc[..]).expect("decode gray alpha")
+    assert_eq(ga_enc[24] as i32, 8)
+    assert_eq(ga_enc[25] as i32, 4)
+    assert_eq(px(&ga_dec, 0, 0), "100,100,100,128")
+    assert_eq(px(&ga_dec, 1, 0), "200,200,200,255")
     let bad = decode(&[0u8, 1u8, 2u8][..])
     assert_eq(bad.is_none(), true)
     let mut bad_crc = encode(&rt_bmp)
@@ -981,6 +1000,7 @@ fn main() {
     println(`png_color=${gray_enc[25] as i32}|${rgb_enc[25] as i32}|${comp_png[25] as i32}|${px(&gray_dec, 1, 1)}|${px(&rgb_dec, 1, 1)}`)
     println(`png_palette=${trns_enc[25] as i32}|${trns_enc[55] as i32}|${px(&trns_dec, 0, 0)}|${px(&trns_dec, 1, 0)}`)
     println(`png_bitdepth=${g1_enc[24] as i32}|${g2_enc[24] as i32}|${g4_enc[24] as i32}|${p1_enc[24] as i32}|${p2_enc[24] as i32}|${px(&p1_dec, 0, 0)}|${px(&p2_dec, 3, 0)}`)
+    println(`png_grayalpha=${ga_enc[24] as i32}|${ga_enc[25] as i32}|${px(&ga_dec, 0, 0)}|${px(&ga_dec, 1, 0)}`)
     println(`image_bicubic=${px(&bc_bmp, 20, 20)}|${px(&bq_bmp, 20, 20)}|${px(&bp3_bmp, 20, 20)}|${px(&bq_ref_bmp, 20, 20)}`)
     println(`image_tile=${px(&tl_bmp, 10, 10)}|${px(&tl_bmp, 14, 10)}|${px(&tl_bmp, 11, 10)}|${px(&tl_bmp, 10, 15)}|${px(&tl_bmp, 10, 16)}|${px(&tl_bmp, 13, 14)}|${px(&tl_bmp, 29, 29)}|${px(&tl_bmp, 9, 10)}|${px(&tl_bmp, 30, 10)}`)
     println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
