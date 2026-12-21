@@ -993,6 +993,11 @@ pub struct Codegen {
     split_rawbuf_typedef_chunks: Vec<(Vec<String>, String)>,
     split_rawbuf_helper_chunks: Vec<(Vec<String>, String)>,
     split_iter_chunks: Vec<(Vec<String>, String)>,
+    /// 第十批：切分模式下 Vec/slice 的句柄 typedef 与运行时 helper 按引用注入。
+    split_vec_typedef_chunks: Vec<(Vec<String>, String)>,
+    split_slice_typedef_chunks: Vec<(Vec<String>, String)>,
+    split_vec_helper_chunks: Vec<(Vec<String>, String)>,
+    split_slice_helper_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1729,6 +1734,10 @@ fn generate_inner(
         split_rawbuf_typedef_chunks: Vec::new(),
         split_rawbuf_helper_chunks: Vec::new(),
         split_iter_chunks: Vec::new(),
+        split_vec_typedef_chunks: Vec::new(),
+        split_slice_typedef_chunks: Vec::new(),
+        split_vec_helper_chunks: Vec::new(),
+        split_slice_helper_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1778,6 +1787,10 @@ fn generate_inner(
         rawbuf_typedef_chunks: std::mem::take(&mut g.split_rawbuf_typedef_chunks),
         rawbuf_helper_chunks: std::mem::take(&mut g.split_rawbuf_helper_chunks),
         iter_chunks: std::mem::take(&mut g.split_iter_chunks),
+        vec_typedef_chunks: std::mem::take(&mut g.split_vec_typedef_chunks),
+        slice_typedef_chunks: std::mem::take(&mut g.split_slice_typedef_chunks),
+        vec_helper_chunks: std::mem::take(&mut g.split_vec_helper_chunks),
+        slice_helper_chunks: std::mem::take(&mut g.split_slice_helper_chunks),
     }
 }
 
@@ -1924,6 +1937,10 @@ pub fn generate_split(
         rawbuf_typedef_chunks,
         rawbuf_helper_chunks,
         iter_chunks,
+        vec_typedef_chunks,
+        slice_typedef_chunks,
+        vec_helper_chunks,
+        slice_helper_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1956,7 +1973,11 @@ pub fn generate_split(
         .replace("/*__LX_GLUE_DEF_DECLS__*/", "")
         .replace("/*__LX_RAWBUF_TYPEDEFS__*/", "")
         .replace("/*__LX_ITER_TYPEDEFS__*/", "")
-        .replace("/*__LX_RAWBUF_HELPERS__*/", "");
+        .replace("/*__LX_RAWBUF_HELPERS__*/", "")
+        .replace("/*__LX_VEC_TYPEDEFS__*/", "")
+        .replace("/*__LX_SLICE_TYPEDEFS__*/", "")
+        .replace("/*__LX_VEC_HELPERS__*/", "")
+        .replace("/*__LX_SLICE_HELPERS__*/", "");
     // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
     // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
     // 表与被调用原型都留在公共头，其余随所属单元。
@@ -1978,6 +1999,10 @@ pub fn generate_split(
             &rawbuf_typedef_chunks[..],
             &iter_chunks[..],
             &rawbuf_helper_chunks[..],
+            &vec_typedef_chunks[..],
+            &slice_typedef_chunks[..],
+            &vec_helper_chunks[..],
+            &slice_helper_chunks[..],
         ],
         &std::collections::HashSet::new(),
     );
@@ -1994,7 +2019,11 @@ pub fn generate_split(
         .replace("/*__LX_GLUE_DEF_DECLS__*/", &header_groups[3])
         .replace("/*__LX_RAWBUF_TYPEDEFS__*/", &header_groups[8])
         .replace("/*__LX_ITER_TYPEDEFS__*/", &header_groups[9])
-        .replace("/*__LX_RAWBUF_HELPERS__*/", &header_groups[10]);
+        .replace("/*__LX_RAWBUF_HELPERS__*/", &header_groups[10])
+        .replace("/*__LX_VEC_TYPEDEFS__*/", &header_groups[11])
+        .replace("/*__LX_SLICE_TYPEDEFS__*/", &header_groups[12])
+        .replace("/*__LX_VEC_HELPERS__*/", &header_groups[13])
+        .replace("/*__LX_SLICE_HELPERS__*/", &header_groups[14]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -2046,6 +2075,10 @@ pub fn generate_split(
                     &rawbuf_typedef_chunks[..],
                     &iter_chunks[..],
                     &rawbuf_helper_chunks[..],
+                    &vec_typedef_chunks[..],
+                    &slice_typedef_chunks[..],
+                    &vec_helper_chunks[..],
+                    &slice_helper_chunks[..],
                 ],
                 &header_emitted,
             );
@@ -2060,6 +2093,10 @@ pub fn generate_split(
             let rawbuf_typedef_decls = &unit_groups[8];
             let iter_typedef_decls = &unit_groups[9];
             let rawbuf_helper_decls = &unit_groups[10];
+            let vec_typedef_decls = &unit_groups[11];
+            let slice_typedef_decls = &unit_groups[12];
+            let vec_helper_decls = &unit_groups[13];
+            let slice_helper_decls = &unit_groups[14];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
             // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
             // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
@@ -2071,6 +2108,14 @@ pub fn generate_split(
             }
             if !rawbuf_typedef_decls.is_empty() {
                 src.push_str(rawbuf_typedef_decls);
+                src.push('\n');
+            }
+            if !vec_typedef_decls.is_empty() {
+                src.push_str(vec_typedef_decls);
+                src.push('\n');
+            }
+            if !slice_typedef_decls.is_empty() {
+                src.push_str(slice_typedef_decls);
                 src.push('\n');
             }
             if !type_decls.is_empty() {
@@ -2105,8 +2150,16 @@ pub fn generate_split(
                 src.push_str(dyn_async_decls);
                 src.push('\n');
             }
+            if !vec_helper_decls.is_empty() {
+                src.push_str(vec_helper_decls);
+                src.push('\n');
+            }
             if !rawbuf_helper_decls.is_empty() {
                 src.push_str(rawbuf_helper_decls);
+                src.push('\n');
+            }
+            if !slice_helper_decls.is_empty() {
+                src.push_str(slice_helper_decls);
                 src.push('\n');
             }
             if !glue_def_decls.is_empty() {
@@ -2178,6 +2231,11 @@ pub struct SplitOut {
     pub rawbuf_typedef_chunks: Vec<(Vec<String>, String)>,
     pub rawbuf_helper_chunks: Vec<(Vec<String>, String)>,
     pub iter_chunks: Vec<(Vec<String>, String)>,
+    /// 第十批：Vec/slice 句柄 typedef 与 helper chunk。
+    pub vec_typedef_chunks: Vec<(Vec<String>, String)>,
+    pub slice_typedef_chunks: Vec<(Vec<String>, String)>,
+    pub vec_helper_chunks: Vec<(Vec<String>, String)>,
+    pub slice_helper_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -16089,20 +16147,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.ensure_vec(&elem);
         }
         // Vec 句柄只需要 void*，可以放在 struct 之前
-        for elem in self.vec_order.clone() {
-            let name = format!("lx_vec_{}", self.mangle(&elem));
-            let _ = writeln!(
-                self.out,
-                "typedef struct {name} {{ void *data; int64_t len; int64_t cap; }} {name};\n"
-            );
-        }
-        for elem in self.slice_order.clone() {
-            let name = format!("lx_slice_{}", self.mangle(&elem));
-            let _ = writeln!(
-                self.out,
-                "typedef struct {name} {{ void *data; int64_t len; }} {name};\n"
-            );
-        }
+        // 第十批：split 下 Vec/slice typedef 与 helper 都按元素类型拆 chunk。
+        self.emit_vec_slice_typedefs();
         // RawBuf 句柄：`T* data` 指向 64 字节对齐的 malloc 块，不进 GC 堆
         // 第九批：split 下 typedef 按元素类型拆 chunk，公共头留占位符。
         if !self.rawbuf_order.is_empty() && self.split {
@@ -16339,68 +16385,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
 
         // B9.2b：迭代器句柄 typedef 已在 dyn typedef 之前发射（trait 签名可用 `Iter<T>`）。
-        let _ = writeln!(self.out, "");
-
-        for elem in self.vec_order.clone() {
-            let name = format!("lx_vec_{}", self.mangle(&elem));
-            let e = elem.c();
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_new(void) {{ {name} v = {{NULL, 0, 0}}; return v; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
-            );
-            let _ = writeln!(self.out, "static void {name}_push({name} *v, {e} x) {{");
-            let _ = writeln!(self.out, "    if (v->len == v->cap) {{");
-            let _ = writeln!(self.out, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
-            // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
-            // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
-            // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
-            let _ = writeln!(self.out, "        void *nd;");
-            let _ = writeln!(
-                self.out,
-                "        if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
-                if (v->data) memcpy(nd, v->data, (size_t)v->cap * sizeof({e})); \
-                lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
-            );
-            let _ = writeln!(self.out, "        v->data = nd; v->cap = nc;");
-            let _ = writeln!(self.out, "    }}");
-            let _ = writeln!(self.out, "    (({e} *)v->data)[v->len++] = x;");
-            let _ = writeln!(self.out, "}}");
-            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
-                let def = self.enums.get(&opt).cloned();
-                let some = def
-                    .as_ref()
-                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
-                    .unwrap_or(0);
-                let none = def
-                    .as_ref()
-                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
-                    .unwrap_or(1);
-                let _ = writeln!(self.out, "static {opt} {name}_pop({name} *v) {{");
-                let _ = writeln!(self.out, "    {opt} r;");
-                let _ = writeln!(
-                    self.out,
-                    "    if (v->len == 0) {{ r.tag = {none}; return r; }}"
-                );
-                let _ = writeln!(self.out, "    v->len -= 1;");
-                let _ = writeln!(
-                    self.out,
-                    "    r.tag = {some}; r.u.Some.f0 = (({e} *)v->data)[v->len]; return r;"
-                );
-                let _ = writeln!(self.out, "}}\n");
-            }
-        }
+        self.emit_vec_helpers();
 
         // ---- RawBuf 运行时（RawBuf 稿 §4.2/§4.3）：malloc + 64 字节对齐 + 确定性释放 ----
         self.emit_rawbuf_runtime_helpers();
@@ -16417,39 +16402,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for st in self.iter_states.clone() {
             let _ = write!(self.out, "{st}");
         }
-        for elem in self.slice_order.clone() {
-            let name = format!("lx_slice_{}", self.mangle(&elem));
-            let e = elem.c();
-            let _ = writeln!(
-                self.out,
-                "static {name} {name}_range(void *p, int64_t n, int64_t lo, int64_t hi) {{"
-            );
-            let _ = writeln!(
-                self.out,
-                "    if (lo < 0 || hi < lo || hi > n) {{ fprintf(stderr, \"panic: slice out of bounds\\n\"); exit(1); }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;"
-            );
-            let _ = writeln!(self.out, "}}");
-            let _ = writeln!(
-                self.out,
-                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}"
-            );
-            let _ = writeln!(
-                self.out,
-                "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n"
-            );
-        }
+        self.emit_slice_helpers();
+
         // 函数体生成期间会触发泛型单态化，补上实例化出来的函数体。
         // 实例不属于任何源码模块，切分时统一进 `*inst` 单元（避免跟着上一个模块走）。
         for b in self.mono_bodies.drain(..) {
@@ -16838,6 +16792,169 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// 全局存储槽的 typedef、跨单元 extern 声明、accessor 与 `lx_init_globals` 原型。
     /// 定义统一在 bodies 段（切分模式落 `*entry` 单元）；这里只发声明，供各 TU 使用。
+    /// 第十批：Vec/slice 句柄 typedef 的发射（split 下按元素类型拆 chunk）。
+    fn emit_vec_slice_typedefs(&mut self) {
+        if !self.vec_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_VEC_TYPEDEFS__*/\n");
+        }
+        for elem in self.vec_order.clone() {
+            let name = format!("lx_vec_{}", self.mangle(&elem));
+            let line = format!(
+                "typedef struct {name} {{ void *data; int64_t len; int64_t cap; }} {name};\n\n"
+            );
+            if self.split {
+                self.split_vec_typedef_chunks.push((vec![name], line));
+            } else {
+                self.out.push_str(&line);
+            }
+        }
+        if !self.slice_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_SLICE_TYPEDEFS__*/\n");
+        }
+        for elem in self.slice_order.clone() {
+            let name = format!("lx_slice_{}", self.mangle(&elem));
+            let line = format!("typedef struct {name} {{ void *data; int64_t len; }} {name};\n\n");
+            if self.split {
+                self.split_slice_typedef_chunks.push((vec![name], line));
+            } else {
+                self.out.push_str(&line);
+            }
+        }
+    }
+
+    /// 第十批：Vec 运行时 helper（new/len/check/push/pop）按元素类型拆 chunk。
+    fn emit_vec_helpers(&mut self) {
+        let _ = writeln!(self.out, "");
+        if !self.vec_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_VEC_HELPERS__*/\n");
+        }
+        for elem in self.vec_order.clone() {
+            let mut vb = String::new();
+            let name = format!("lx_vec_{}", self.mangle(&elem));
+            let e = elem.c();
+            let _ = writeln!(
+                vb,
+                "static {name} {name}_new(void) {{ {name} v = {{NULL, 0, 0}}; return v; }}"
+            );
+            let _ = writeln!(
+                vb,
+                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
+            );
+            let _ = writeln!(
+                vb,
+                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
+            );
+            let _ = writeln!(vb, "static void {name}_push({name} *v, {e} x) {{");
+            let _ = writeln!(vb, "    if (v->len == v->cap) {{");
+            let _ = writeln!(vb, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
+            // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
+            // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
+            // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
+            let _ = writeln!(vb, "        void *nd;");
+            let _ = writeln!(
+                vb,
+                "        if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
+                if (v->data) memcpy(nd, v->data, (size_t)v->cap * sizeof({e})); \
+                lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
+            );
+            let _ = writeln!(
+                vb,
+                "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+            );
+            let _ = writeln!(vb, "        v->data = nd; v->cap = nc;");
+            let _ = writeln!(vb, "    }}");
+            let _ = writeln!(vb, "    (({e} *)v->data)[v->len++] = x;");
+            let _ = writeln!(vb, "}}");
+            if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
+                let def = self.enums.get(&opt).cloned();
+                let some = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+                    .unwrap_or(0);
+                let none = def
+                    .as_ref()
+                    .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+                    .unwrap_or(1);
+                let _ = writeln!(vb, "static {opt} {name}_pop({name} *v) {{");
+                let _ = writeln!(vb, "    {opt} r;");
+                let _ = writeln!(vb, "    if (v->len == 0) {{ r.tag = {none}; return r; }}");
+                let _ = writeln!(vb, "    v->len -= 1;");
+                let _ = writeln!(
+                    vb,
+                    "    r.tag = {some}; r.u.Some.f0 = (({e} *)v->data)[v->len]; return r;"
+                );
+                let _ = writeln!(vb, "}}\n");
+            }
+
+            if self.split {
+                let idents = vec![
+                    format!("{name}_new"),
+                    format!("{name}_len"),
+                    format!("{name}_check"),
+                    format!("{name}_push"),
+                    format!("{name}_pop"),
+                ];
+                self.split_vec_helper_chunks.push((idents, vb));
+            } else {
+                self.out.push_str(&vb);
+            }
+        }
+    }
+
+    /// 第十批：slice 运行时 helper（range/len/check/fill/swap）按元素类型拆 chunk。
+    fn emit_slice_helpers(&mut self) {
+        if !self.slice_order.is_empty() && self.split {
+            self.out.push_str("/*__LX_SLICE_HELPERS__*/\n");
+        }
+        for elem in self.slice_order.clone() {
+            let mut sb = String::new();
+            let name = format!("lx_slice_{}", self.mangle(&elem));
+            let e = elem.c();
+            let _ = writeln!(
+                sb,
+                "static {name} {name}_range(void *p, int64_t n, int64_t lo, int64_t hi) {{"
+            );
+            let _ = writeln!(
+                sb,
+                "    if (lo < 0 || hi < lo || hi > n) {{ fprintf(stderr, \"panic: slice out of bounds\\n\"); exit(1); }}"
+            );
+            let _ = writeln!(
+                sb,
+                "    {name} s; s.data = (char*)p + lo * sizeof({e}); s.len = hi - lo; return s;"
+            );
+            let _ = writeln!(sb, "}}");
+            let _ = writeln!(
+                sb,
+                "static int64_t {name}_len(const {name} *v) {{ return v->len; }}"
+            );
+            let _ = writeln!(
+                sb,
+                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: slice index out of bounds\\n\"); exit(1); }} }}"
+            );
+            let _ = writeln!(
+                sb,
+                "static void {name}_fill({name} s, {e} x) {{ for (int64_t i = 0; i < s.len; i++) (({e} *)s.data)[i] = x; }}"
+            );
+            let _ = writeln!(
+                sb,
+                "static void {name}_swap({name} s, int64_t i, int64_t j) {{ {name}_check(&s, i); {name}_check(&s, j); {e} t = (({e} *)s.data)[i]; (({e} *)s.data)[i] = (({e} *)s.data)[j]; (({e} *)s.data)[j] = t; }}\n"
+            );
+
+            if self.split {
+                let idents = vec![
+                    format!("{name}_range"),
+                    format!("{name}_len"),
+                    format!("{name}_check"),
+                    format!("{name}_fill"),
+                    format!("{name}_swap"),
+                ];
+                self.split_slice_helper_chunks.push((idents, sb));
+            } else {
+                self.out.push_str(&sb);
+            }
+        }
+    }
+
     /// 第九批：`RawBuf<T>` 运行时与每元素 helper 的发射（split 下拆 chunk）。
     /// 单独成函数，避免把大量字符串/局部量塞进 `emit` 的 1MB 工作线程栈帧。
     fn emit_rawbuf_runtime_helpers(&mut self) {

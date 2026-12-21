@@ -1051,3 +1051,106 @@ fn split_rawbuf_iter_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_vec_slice_change_stays_out_of_public_header() {
+    let dir = temp_root("split-vec");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "fn main() {\n    println(@a::sum_vec())\n    println(@a::slice_val())\n    println(@b::fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub struct Bag { pub v: i32 }\npub fn sum_vec(): i32 {\n    let mut v: Vec<Bag> = Vec::new()\n    v.push(Bag { v: 2 })\n    v.push(Bag { v: 3 })\n    v.len() as i32 + v[0].v\n}\nfn len_slice(s: &[Bag]): i32 {\n    s.len() as i32\n}\npub fn slice_val(): i32 {\n    let arr = [Bag { v: 1 }, Bag { v: 9 }]\n    len_slice(&arr[..])\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "vec/slice 工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "4\n2\n12\n");
+
+    // 只改 A：Vec 与切片元素类型从自定义 Bag 换成 f64（`lx_vec_Ta__Bag` /
+    // `lx_slice_Ta__Bag` 整组 typedef+helper 替换为 f64 版本）；保持行数不变，
+    // 公共头与 B/core 单元都应命中。
+    std::fs::write(
+        &a,
+        "pub struct Bag { pub v: i32 }\npub fn sum_vec(): i32 {\n    let mut v: Vec<f64> = Vec::new()\n    v.push(2.0)\n    v.push(3.0)\n    v.len() as i32 + v[0] as i32\n}\nfn len_slice(s: &[f64]): i32 {\n    s.len() as i32\n}\npub fn slice_val(): i32 {\n    let arr: [f64; 2] = [1.0, 9.0]\n    len_slice(&arr[..])\n}\n",
+    )
+    .expect("改 a.lx 修改 Vec/slice 元素类型失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改 Vec/slice 元素类型后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 内 Vec/slice 应仅重编 A + 链接，不应改动公共头"
+    );
+    assert_eq!(run_exe(&exe), "4\n2\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 vec/slice chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        !hdr.contains("Ta__Bag") && !hdr.contains("lx_vec_f64") && !hdr.contains("lx_slice_f64"),
+        "公共头不应含只在 A 内使用的 Vec/slice typedef/helper"
+    );
+    assert!(
+        !hdr.contains("static lx_vec_") && !hdr.contains("static lx_slice_"),
+        "公共头不应含 Vec/slice 运行时 helper 定义"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("typedef struct lx_vec_f64")
+            && ua.contains("static void lx_vec_f64_push(")
+            && ua.contains("static lx_vec_f64 lx_vec_f64_new("),
+        "A 单元应注入 Vec<f64> typedef 与 helper"
+    );
+    assert!(
+        ua.contains("typedef struct lx_slice_f64")
+            && ua.contains("static lx_slice_f64 lx_slice_f64_range(")
+            && ua.contains("static void lx_slice_f64_swap("),
+        "A 单元应注入 slice<f64> typedef 与 helper"
+    );
+    assert!(
+        !ua.contains("lx_vec_Ta__Bag") && !ua.contains("lx_slice_Ta__Bag"),
+        "修改后旧 Bag 的 Vec/slice 定义不应残留"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("lx_vec_f64") && !ub.contains("lx_slice_f64") && !ub.contains("Ta__Bag"),
+        "未引用 A 的 B 单元不应注入 Vec/slice 定义"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
