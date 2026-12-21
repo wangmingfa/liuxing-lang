@@ -439,7 +439,15 @@ fn defined_prototypes(text: &str) -> Vec<String> {
     for line in text.lines() {
         let t = line.trim();
         if depth == 0 && !t.is_empty() && !t.starts_with('}') {
-            let body = t.strip_prefix("static ").unwrap_or(t);
+            if t.starts_with("static ") {
+                let (o, c) = brace_delta(line);
+                depth += o - c;
+                if depth < 0 {
+                    depth = 0;
+                }
+                continue;
+            }
+            let body = t;
             // 单行函数 `int f(void) { return 1; }` 与多行函数都要认出来
             let head = match body.find('{') {
                 Some(i) => format!("{}{{", body[..i].trim_end()),
@@ -447,6 +455,34 @@ fn defined_prototypes(text: &str) -> Vec<String> {
             };
             if let Some(sig) = function_signature(&head) {
                 out.push(sig.trim_end().to_string());
+            }
+        }
+        let (o, c) = brace_delta(line);
+        depth += o - c;
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+    out
+}
+
+/// 提取 `static` 顶层函数定义的原型（保留 `static` 前缀），给单元顶部前置声明用。
+pub fn static_prototypes(text: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for line in text.lines() {
+        let t = line.trim();
+        if depth == 0 && !t.is_empty() && !t.starts_with('}') {
+            if let Some(body) = t.strip_prefix("static ") {
+                let head = match body.find('{') {
+                    Some(i) => format!("{}{{", body[..i].trim_end()),
+                    None => body.to_string(),
+                };
+                if let Some(sig) = function_signature(&head) {
+                    out.push_str("static ");
+                    out.push_str(sig.trim_end());
+                    out.push_str(";\n");
+                }
             }
         }
         let (o, c) = brace_delta(line);

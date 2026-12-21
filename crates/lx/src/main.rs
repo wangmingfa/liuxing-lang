@@ -230,6 +230,9 @@ lx — Liuxing 编译器（流星）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
+  LX_NO_BUILD_CACHE=1 关闭 build/run 的对象 .o 与链接产物缓存
+  LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 target 下的 lx-build-cache/v1）
+  LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
@@ -769,6 +772,292 @@ impl CodegenCache {
             self.hits.load(Ordering::Relaxed),
             self.misses.load(Ordering::Relaxed)
         );
+    }
+}
+
+/// `lx build` / `lx run` 的编译产物缓存（增量编译第一批）。
+///
+/// 两层：
+/// - **对象缓存**：按「生成的 C 源 + 影响其编译的头文件 + cc/flag/target/编译器指纹」
+///   缓存 `.o`。`lx build` 未改源码时直接复用 `lx_prog.o`，`--split` 时按模块单元
+///   各自复用，改 A 模块只重编 A 的单元 `.o`。
+/// - **链接产物缓存**：按对象键列表 + FFI 源内容摘要 + cc/ldflags/target 缓存最终
+///   可执行文件；键不变时 `lx build`/`lx run` 连链接都不重跑（不调用 cc）。
+///
+/// 默认目录：`$(current_exe)/../lx-build-cache/v1`（target 下，已在 .gitignore）。
+/// `LX_BUILD_CACHE_DIR` 覆盖目录，`LX_NO_BUILD_CACHE=1` 关闭，
+/// `LX_BUILD_CACHE_STATS=1` 在 stderr 打一行 `build-cache: N hit, M miss`。
+/// 编译/链接失败或缓存目录不可写时自动退回现编现链，不改变原有行为。
+struct BuildCache {
+    dir: PathBuf,
+    enabled: bool,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+    tmp_seq: AtomicUsize,
+}
+
+enum BuildStepError {
+    CompilerFailed(Option<i32>),
+    SpawnFailed(String),
+}
+
+impl BuildCache {
+    fn new() -> Self {
+        let enabled = !cache_env_on("LX_NO_BUILD_CACHE");
+        let dir = std::env::var("LX_BUILD_CACHE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("target"))
+                    .join("lx-build-cache")
+                    .join("v1")
+            });
+        BuildCache {
+            dir,
+            enabled,
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+            tmp_seq: AtomicUsize::new(0),
+        }
+    }
+
+    fn tmp_name(&self, prefix: &str, key: &str, ext: &str) -> PathBuf {
+        let seq = self.tmp_seq.fetch_add(1, Ordering::Relaxed);
+        self.dir
+            .join(format!("{prefix}-{key}-{}-{seq}{ext}", std::process::id()))
+    }
+
+    fn obj_path(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("obj-{key}.o"))
+    }
+
+    fn exe_path(&self, key: &str) -> PathBuf {
+        if cfg!(windows) {
+            self.dir.join(format!("bin-{key}.exe"))
+        } else {
+            self.dir.join(format!("bin-{key}"))
+        }
+    }
+
+    /// 查对象缓存；命中返回缓存 `.o` 路径并记 hit，未命中只记 miss。
+    fn get_object(&self, key: &str) -> Option<PathBuf> {
+        if !self.enabled {
+            return None;
+        }
+        let p = self.obj_path(key);
+        if p.is_file() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    /// 编译一个 C 单元到对象缓存（未命中）或返回缓存对象。`extra` 只放编译参数，
+    /// 也进对象键（例如切分单元的 `-Wno-unused-*`）。缓存不可用时退回 `fallback_obj`。
+    fn compile_object(
+        &self,
+        key: &str,
+        src: &std::path::Path,
+        extra: &[&str],
+        spec: &BuildSpec,
+        fallback_obj: &std::path::Path,
+    ) -> Result<PathBuf, BuildStepError> {
+        if let Some(p) = self.get_object(key) {
+            return Ok(p);
+        }
+        let use_cache = self.enabled && std::fs::create_dir_all(&self.dir).is_ok();
+        let out = if use_cache {
+            self.tmp_name("obj", key, ".o")
+        } else {
+            fallback_obj.to_path_buf()
+        };
+        let st = std::process::Command::new(&spec.cc)
+            .args(&spec.cflags)
+            .args(extra)
+            .arg("-c")
+            .arg(src)
+            .arg("-o")
+            .arg(&out)
+            .status();
+        match st {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                if use_cache {
+                    let _ = std::fs::remove_file(&out);
+                }
+                return Err(BuildStepError::CompilerFailed(s.code()));
+            }
+            Err(e) => {
+                if use_cache {
+                    let _ = std::fs::remove_file(&out);
+                }
+                return Err(BuildStepError::SpawnFailed(e.to_string()));
+            }
+        }
+        if !use_cache {
+            if self.enabled {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+            }
+            return Ok(out);
+        }
+        let dst = self.obj_path(key);
+        match std::fs::rename(&out, &dst) {
+            Ok(_) => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                Ok(dst)
+            }
+            Err(_) => {
+                if dst.is_file() {
+                    let _ = std::fs::remove_file(&out);
+                    self.misses.fetch_add(1, Ordering::Relaxed);
+                    Ok(dst)
+                } else {
+                    // rename 失败但临时对象可用：不阻塞当前构建
+                    Ok(out)
+                }
+            }
+        }
+    }
+
+    fn get_exe(&self, key: &str) -> Option<PathBuf> {
+        if !self.enabled {
+            return None;
+        }
+        let p = self.exe_path(key);
+        if p.is_file() { Some(p) } else { None }
+    }
+
+    fn store_exe(&self, key: &str, exe: &std::path::Path) {
+        if !self.enabled || std::fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        let dst = self.exe_path(key);
+        let tmp = self.tmp_name("bin", key, if cfg!(windows) { ".exe" } else { "" });
+        if copy_executable(exe, &tmp).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        if std::fs::rename(&tmp, &dst).is_err() && !dst.is_file() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+impl Drop for BuildCache {
+    fn drop(&mut self) {
+        if cache_env_on("LX_BUILD_CACHE_STATS") {
+            eprintln!(
+                "build-cache: {} hit, {} miss",
+                self.hits.load(Ordering::Relaxed),
+                self.misses.load(Ordering::Relaxed)
+            );
+        }
+    }
+}
+
+/// 复制可执行文件并保证目标可执行（Unix 补 0o111 位）。
+fn copy_executable(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::copy(src, dst)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(md) = std::fs::metadata(src) {
+            let mut perm = md.permissions();
+            let mode = perm.mode() | 0o111;
+            perm.set_mode(mode);
+            let _ = std::fs::set_permissions(dst, perm);
+        }
+    }
+    Ok(())
+}
+
+fn build_object_key(c_src: &str, headers: &[&str], spec: &BuildSpec, extra: &[&str]) -> String {
+    let mut h = Fnv64::new();
+    h.feed_str("lx-build-object-v1");
+    h.feed_str(&compiler_fingerprint());
+    h.feed_str(c_src);
+    for x in headers {
+        h.feed_str(x);
+    }
+    h.feed_str(&spec.cc);
+    for f in &spec.cflags {
+        h.feed_str(f);
+    }
+    for f in extra {
+        h.feed_str(f);
+    }
+    h.feed_str(&spec.target.triple());
+    format!("{:016x}", h.finish())
+}
+
+fn build_exe_key(obj_keys: &[String], ffi_keys: &[String], spec: &BuildSpec) -> String {
+    let mut h = Fnv64::new();
+    h.feed_str("lx-build-exe-v1");
+    h.feed_str(&compiler_fingerprint());
+    for k in obj_keys {
+        h.feed_str(k);
+    }
+    for k in ffi_keys {
+        h.feed_str(k);
+    }
+    h.feed_str(&spec.cc);
+    for f in &spec.ldflags {
+        h.feed_str(f);
+    }
+    h.feed_str(&spec.target.triple());
+    format!("{:016x}", h.finish())
+}
+
+fn ffi_source_keys(spec: &BuildSpec) -> Vec<String> {
+    spec.sources
+        .iter()
+        .map(|src| {
+            let mut h = Fnv64::new();
+            h.feed_str("lx-ffi-src-v1");
+            h.feed_str(src);
+            if let Ok(bytes) = std::fs::read(src) {
+                h.feed(&bytes);
+            }
+            format!("ffi-{src}-{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// 链接（或从链接缓存复制）可执行文件。`obj_keys` 与 `objs` 一一对应。
+fn link_executable_cached(
+    cache: &BuildCache,
+    spec: &BuildSpec,
+    objs: &[std::path::PathBuf],
+    obj_keys: &[String],
+    ffi_keys: &[String],
+    exe_path: &std::path::Path,
+) -> Result<(), BuildStepError> {
+    let exe_key = build_exe_key(obj_keys, ffi_keys, spec);
+    if let Some(cached) = cache.get_exe(&exe_key) {
+        if copy_executable(&cached, exe_path).is_ok() {
+            cache.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+    }
+    if cache.enabled {
+        cache.misses.fetch_add(1, Ordering::Relaxed);
+    }
+    let mut link = std::process::Command::new(&spec.cc);
+    link.arg("-o").arg(exe_path);
+    for o in objs {
+        link.arg(o);
+    }
+    link.args(&spec.ldflags);
+    match link.status() {
+        Ok(s) if s.success() => {
+            cache.store_exe(&exe_key, exe_path);
+            Ok(())
+        }
+        Ok(s) => Err(BuildStepError::CompilerFailed(s.code())),
+        Err(e) => Err(BuildStepError::SpawnFailed(e.to_string())),
     }
 }
 
@@ -1785,7 +2074,7 @@ fn build_split(
     prog_args: &[String],
     c_out: Option<String>,
     sm: &module::SourceMap,
-    cc: &str,
+    _cc: &str,
     target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
@@ -1875,12 +2164,23 @@ fn build_split(
     }
 
     // 逐单元编译，再链接。运行库 lx_rt.c 走缓存编译（与单文件路径同一套键），
-    // 内容不变时不再重编那几千行。
+    // 其余单元走对象缓存（键 = 生成 C + 两个公共头 + cc/flags/target）：
+    // 未改动的模块直接复用 `.o`，改 A 模块只重编 A 的单元；链接产物也按对象键
+    // 缓存，未改源码时整个构建不再调用 cc。
+    let cache = BuildCache::new();
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    let mut obj_keys: Vec<String> = Vec::new();
     let spec = build_spec_for(Some(path), target, cc_override, sysroot);
     if let Some(hint) = spec.cross_toolchain_hint() {
         eprintln!("{hint}");
     }
+    let rt_header_text = std::fs::read_to_string(dir.join("lx_rt.h")).unwrap_or_default();
+    let prog_header_text = std::fs::read_to_string(dir.join("lx_prog.h")).unwrap_or_default();
+    let unit_extra = [
+        "-Wno-unused-function",
+        "-Wno-unused-variable",
+        "-Wno-unused-const-variable",
+    ];
     for (name, _) in &writes {
         if !name.ends_with(".c") {
             continue;
@@ -1888,7 +2188,10 @@ fn build_split(
         if name == "lx_rt.c" {
             let rt_src = dir.join(name);
             match compile_runtime_cached(&rt_src, &spec) {
-                Ok(o) => objs.push(o),
+                Ok((o, key)) => {
+                    objs.push(o);
+                    obj_keys.push(format!("rt-{key:016x}"));
+                }
                 Err(e) => {
                     eprintln!("error: {e}");
                     eprintln!("       中间产物保留在 `{}`", dir.display());
@@ -1898,33 +2201,31 @@ fn build_split(
             continue;
         }
         let src = dir.join(name);
-        let obj = src.with_extension("o");
-        let st = std::process::Command::new(&spec.cc)
-            // cflags 默认含 -std=c99 / <opt> / -pthread（逐单元编译需要 pthread，故保留）
-            .args(&spec.cflags)
-            .args([
-                "-c",
-                "-Wno-unused-function",
-                "-Wno-unused-variable",
-                "-Wno-unused-const-variable",
-            ])
-            .arg(&src)
-            .arg("-o")
-            .arg(&obj)
-            .status();
-        match st {
-            Ok(s) if s.success() => objs.push(obj),
-            Ok(s) => {
+        let c_text = std::fs::read_to_string(&src).unwrap_or_default();
+        let key = build_object_key(
+            &c_text,
+            &[&prog_header_text, &rt_header_text],
+            &spec,
+            &unit_extra,
+        );
+        let fallback = src.with_extension("o");
+        match cache.compile_object(&key, &src, &unit_extra, &spec, &fallback) {
+            Ok(obj) => {
+                objs.push(obj);
+                obj_keys.push(key);
+            }
+            Err(BuildStepError::CompilerFailed(code)) => {
                 eprintln!(
-                    "error: `{cc}` 编译 `{}` 失败（退出码 {:?}）",
+                    "error: `{}` 编译 `{}` 失败（退出码 {:?}）",
+                    spec.cc,
                     src.display(),
-                    s.code()
+                    code
                 );
                 eprintln!("       中间产物保留在 `{}`", dir.display());
                 return 1;
             }
-            Err(e) => {
-                eprintln!("error: 无法执行 `{cc}`: {e}");
+            Err(BuildStepError::SpawnFailed(e)) => {
+                eprintln!("error: 无法执行 `{}`: {e}", spec.cc);
                 return 1;
             }
         }
@@ -1949,6 +2250,7 @@ fn build_split(
         }
     };
     let link_spec = build_spec_for(Some(path), target, cc_override, sysroot);
+    let ffi_keys = ffi_source_keys(&link_spec);
     match compile_ffi_sources(&link_spec) {
         Ok(v) => objs.extend(v),
         Err(e) => {
@@ -1956,25 +2258,15 @@ fn build_split(
             return 1;
         }
     }
-    let mut link = std::process::Command::new(&link_spec.cc);
-    link.arg("-o").arg(&exe_path);
-    for o in &objs {
-        link.arg(o);
-    }
-    // ldflags 默认 = [-pthread, -lm]：libm 供 sqrt/pow/floor/ceil 的符号，
-    // macOS 是空操作、Linux/MinGW 缺它会 undefined reference。
-    // 必须排在对象文件之后：Ubuntu 的 ld 默认 --as-needed，放在前面时还没出现
-    // 未定义符号，-lm 会被丢弃，链接期报 floorf/ceilf/sqrtf undefined reference。
-    link.args(&link_spec.ldflags);
-    match link.status() {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            eprintln!("error: 链接失败（退出码 {:?}）", s.code());
+    match link_executable_cached(&cache, &link_spec, &objs, &obj_keys, &ffi_keys, &exe_path) {
+        Ok(()) => {}
+        Err(BuildStepError::CompilerFailed(code)) => {
+            eprintln!("error: 链接失败（退出码 {:?}）", code);
             eprintln!("       中间产物保留在 `{}`", dir.display());
             return 1;
         }
-        Err(e) => {
-            eprintln!("error: 无法执行 `{cc}`: {e}");
+        Err(BuildStepError::SpawnFailed(e)) => {
+            eprintln!("error: 无法执行 `{}`: {e}", link_spec.cc);
             return 1;
         }
     }
@@ -2332,9 +2624,11 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
 
     // 编译成可执行：中间产物放临时目录，源码树里不留垃圾。
     // 运行库（GC/字符串/panic，几千行）按内容+cc+flags 缓存成 .o，只编一次；
-    // 程序部分（用户代码）每次现编再链接。生成器按 /*@runtime-end*/ 标记切分，
-    // 运行库经 csplit::externalize_runtime 拆成「头文件原型 + .c 定义」，程序 TU
-    // include 头文件即可（切分模式的同一套拆分，保证符号可见）。
+    // 程序对象也走对象缓存（键 = 生成 C + 头文件 + cc/flags/target），未改源码
+    // 时不再重编；链接产物再按对象键缓存，未改时整条 cc 链都不跑。生成器按
+    // /*@runtime-end*/ 标记切分，运行库经 csplit::externalize_runtime 拆成
+    // 「头文件原型 + .c 定义」，程序 TU include 头文件即可（切分模式的同一套拆分，保证符号可见）。
+    let build_cache = BuildCache::new();
     let dir = std::env::temp_dir().join(format!("lx-build-{stem}-{}", std::process::id()));
     note_temp_path(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -2347,15 +2641,18 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let prog_c = dir.join("lx_prog.c");
     let split_at = c_src.find(marker);
     let rt_part = split_at.map(|i| &c_src[..i]);
+    let mut rt_header_text = String::new();
+    let prog_src;
     if let Some(at) = split_at {
         let split = crate::csplit::externalize_runtime(rt_part.unwrap());
         let mut guard_body = String::from("#ifndef LX_RT_H\n#define LX_RT_H\n\n");
         guard_body.push_str(&split.header);
         guard_body.push_str("\n#endif\n");
-        if let Err(e) = std::fs::write(&rt_h, guard_body) {
+        if let Err(e) = std::fs::write(&rt_h, &guard_body) {
             eprintln!("error: 写入 `{}` 失败: {e}", rt_h.display());
             return 1;
         }
+        rt_header_text = guard_body;
         // 站点表是程序相关数据：从运行库搬进程序 TU，运行库文本跨程序稳定，
         // 缓存才能命中（否则每个程序都要重编几千行运行库）。
         let (rt_body, sites) = extract_sites_table(&split.body);
@@ -2365,26 +2662,32 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             eprintln!("error: 写入 `{}` 失败: {e}", rt_c.display());
             return 1;
         }
-        let mut prog_src = String::from("#include \"lx_rt.h\"\n\n");
-        prog_src.push_str(&c_src[at + marker.len()..]);
-        prog_src.push_str("\n");
-        prog_src.push_str(&sites);
-        if let Err(e) = std::fs::write(&prog_c, prog_src) {
+        let mut ps = String::from("#include \"lx_rt.h\"\n\n");
+        ps.push_str(&c_src[at + marker.len()..]);
+        ps.push_str("\n");
+        ps.push_str(&sites);
+        if let Err(e) = std::fs::write(&prog_c, &ps) {
             eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
         }
+        prog_src = ps;
     } else {
         // 兜底：没有切分标记（理论不达）就按旧口径整文件编译
         if let Err(e) = std::fs::write(&prog_c, &c_src) {
             eprintln!("error: 写入 `{}` 失败: {e}", prog_c.display());
             return 1;
         }
+        prog_src = c_src.clone();
     }
 
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
+    let mut obj_keys: Vec<String> = Vec::new();
     if rt_part.is_some() {
         match compile_runtime_cached(&rt_c, &spec) {
-            Ok(o) => objs.push(o),
+            Ok((o, key)) => {
+                objs.push(o);
+                obj_keys.push(format!("rt-{key:016x}"));
+            }
             Err(e) => {
                 eprintln!("error: {e}");
                 eprintln!("       中间产物保留在 `{}`", dir.display());
@@ -2392,44 +2695,38 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             }
         }
     }
+    let headers: Vec<&str> = if rt_part.is_some() {
+        vec![rt_header_text.as_str()]
+    } else {
+        Vec::new()
+    };
+    let prog_key = build_object_key(&prog_src, &headers, &spec, &[]);
     let prog_obj = dir.join("lx_prog.o");
-    let st = std::process::Command::new(&spec.cc)
-        .args(&spec.cflags)
-        .arg("-c")
-        .arg(&prog_c)
-        .arg("-o")
-        .arg(&prog_obj)
-        .status();
-    match st {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", s.code());
+    let prog_obj = match build_cache.compile_object(&prog_key, &prog_c, &[], &spec, &prog_obj) {
+        Ok(o) => o,
+        Err(BuildStepError::CompilerFailed(code)) => {
+            eprintln!("error: `{cc}` 编译失败（退出码 {:?}）", code);
             eprintln!("       中间 C 源码保留在 `{}`，可手动检查", dir.display());
             return 1;
         }
-        Err(e) => {
+        Err(BuildStepError::SpawnFailed(e)) => {
             eprintln!("error: 无法执行 `{cc}`: {e}");
             return 1;
         }
-    }
+    };
     objs.push(prog_obj);
+    obj_keys.push(prog_key);
     objs.extend(ffi_objs);
+    let ffi_keys = ffi_source_keys(&spec);
 
-    let mut link = std::process::Command::new(&spec.cc);
-    link.arg("-o").arg(&exe_path);
-    for o in &objs {
-        link.arg(o);
-    }
-    // ldflags 必须排在对象文件之后（见上：Linux 默认 --as-needed 会丢弃前置的 -lm）
-    link.args(&spec.ldflags);
-    match link.status() {
-        Ok(s) if s.success() => {}
-        Ok(s) => {
-            eprintln!("error: 链接失败（退出码 {:?}）", s.code());
+    match link_executable_cached(&build_cache, &spec, &objs, &obj_keys, &ffi_keys, &exe_path) {
+        Ok(()) => {}
+        Err(BuildStepError::CompilerFailed(code)) => {
+            eprintln!("error: 链接失败（退出码 {:?}）", code);
             eprintln!("       中间产物保留在 `{}`", dir.display());
             return 1;
         }
-        Err(e) => {
+        Err(BuildStepError::SpawnFailed(e)) => {
             eprintln!("error: 无法执行 `{cc}`: {e}");
             return 1;
         }
@@ -2772,17 +3069,7 @@ fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, Stri
 /// 命中直接复用，未命中编一次再原子 rename 进缓存目录。并发进程撞同一个键
 /// 时各编各的临时文件、只 rename 一次，失败的一方回退现编，不互相污染。
 /// 目录可用 `LX_RT_CACHE_DIR` 覆盖（默认 temp_dir/lx-rt-cache）。
-fn compile_runtime_cached(
-    rt_c: &std::path::Path,
-    spec: &BuildSpec,
-) -> Result<std::path::PathBuf, String> {
-    let src = std::fs::read_to_string(rt_c)
-        .map_err(|e| format!("读取运行库 `{}` 失败：{e}", rt_c.display()))?;
-    let root = match std::env::var("LX_RT_CACHE_DIR") {
-        Ok(d) => std::path::PathBuf::from(d),
-        Err(_) => std::env::temp_dir().join("lx-rt-cache"),
-    };
-    let _ = std::fs::create_dir_all(&root);
+fn runtime_cache_key(src: &str, spec: &BuildSpec) -> u64 {
     let mut key = std::collections::hash_map::DefaultHasher::new();
     key.write(src.as_bytes());
     key.write(spec.cc.as_bytes());
@@ -2791,10 +3078,24 @@ fn compile_runtime_cached(
     }
     key.write(spec.target.os.as_bytes());
     key.write(spec.target.arch.as_bytes());
-    let key = key.finish();
+    key.finish()
+}
+
+fn compile_runtime_cached(
+    rt_c: &std::path::Path,
+    spec: &BuildSpec,
+) -> Result<(std::path::PathBuf, u64), String> {
+    let src = std::fs::read_to_string(rt_c)
+        .map_err(|e| format!("读取运行库 `{}` 失败：{e}", rt_c.display()))?;
+    let root = match std::env::var("LX_RT_CACHE_DIR") {
+        Ok(d) => std::path::PathBuf::from(d),
+        Err(_) => std::env::temp_dir().join("lx-rt-cache"),
+    };
+    let _ = std::fs::create_dir_all(&root);
+    let key = runtime_cache_key(&src, spec);
     let cached = root.join(format!("rt-{key:016x}.o"));
     if cached.exists() {
-        return Ok(cached);
+        return Ok((cached, key));
     }
     let tmp = root.join(format!("rt-{key:016x}-{}.o", std::process::id()));
     let st = std::process::Command::new(&spec.cc)
@@ -2832,12 +3133,12 @@ fn compile_runtime_cached(
         Err(e) => {
             // rename 失败（并发撞键/权限）不致命：临时文件还在就用它
             if tmp.exists() {
-                return Ok(tmp);
+                return Ok((tmp, key));
             }
             return Err(format!("缓存运行库失败：{e}"));
         }
     }
-    Ok(cached)
+    Ok((cached, key))
 }
 
 /// 从运行库正文里搬出「站点表」（`lx_sites[]`，§9.3）：它是程序相关数据，

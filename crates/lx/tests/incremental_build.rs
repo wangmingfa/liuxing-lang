@@ -1,0 +1,256 @@
+//! 增量编译第一批回归：
+//! - 对象缓存 + 链接产物缓存：未改源码时第二次 `lx build` / `lx run` 不再调用 cc；
+//! - `--split` 按模块复用 `.o`：改 A 模块只重编 A 的单元，其余单元与未改构建命中；
+//! - async poll 定义落回所属模块单元，改 A 的 async fn 不会牵动公共头与 B 模块；
+//! - `LX_NO_BUILD_CACHE=1` 关闭缓存后统计为 0/0 且构建仍正常。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn with_build_env(cmd: &mut Command, root: &Path) {
+    cmd.env("LX_BUILD_CACHE_DIR", root.join("build-cache"))
+        .env("LX_RT_CACHE_DIR", root.join("rt-cache"))
+        .env("LX_CODEGEN_CACHE_DIR", root.join("codegen-cache"))
+        .env("LX_BUILD_CACHE_STATS", "1");
+}
+
+fn stats(stderr: &[u8]) -> (usize, usize) {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("build-cache: "))
+        .unwrap_or_else(|| panic!("stderr 里没有 build-cache 统计行：\n{text}"));
+    let body = line.trim_start_matches("build-cache: ");
+    let (hits, misses) = body
+        .split_once(", ")
+        .unwrap_or_else(|| panic!("统计行格式不对：{line}"));
+    let hits = hits
+        .strip_suffix(" hit")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("hit 数解析失败：{line}"));
+    let misses = misses
+        .strip_suffix(" miss")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("miss 数解析失败：{line}"));
+    (hits, misses)
+}
+
+fn run_ok(cmd: &mut Command, what: &str) -> Output {
+    let out = cmd.output().expect("启动 lx 失败");
+    assert!(
+        out.status.success(),
+        "{what} 失败：\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn run_exe(exe: &Path) -> String {
+    let out = Command::new(exe).output().expect("运行构建产物失败");
+    assert!(
+        out.status.success(),
+        "产物退出失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn exe_name() -> &'static str {
+    if cfg!(windows) { "app.exe" } else { "app" }
+}
+
+fn temp_root(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lx-inc-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建临时目录失败");
+    dir
+}
+
+#[test]
+fn second_build_hits_object_and_link_cache() {
+    let dir = temp_root("plain");
+    let src = dir.join("main.lx");
+    std::fs::write(&src, "fn main() {\n    println(\"hi\")\n}\n").expect("写 main.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 build");
+    let (h1, m1) = stats(&out1.stderr);
+    assert!(m1 >= 1, "首次构建应有未命中，实际 hit={h1} miss={m1}");
+    assert_eq!(run_exe(&exe), "hi\n");
+
+    // 删掉输出再构建：应直接从缓存复制可执行文件，对象与链接都不重算
+    std::fs::remove_file(&exe).expect("删输出失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "热 build");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(m2, 0, "未改源码不应有未命中：hit={h2} miss={m2}");
+    assert!(h2 >= 1, "应命中对象/链接缓存：hit={h2} miss={m2}");
+    assert_eq!(run_exe(&exe), "hi\n");
+
+    // `lx run` 同样走缓存（输出仍是 hi）
+    let mut r = Command::new(env!("CARGO_BIN_EXE_lx"));
+    r.arg("run").arg(&src);
+    with_build_env(&mut r, &dir);
+    let out3 = run_ok(&mut r, "热 run");
+    let (_h3, m3) = stats(&out3.stderr);
+    assert_eq!(m3, 0, "热 run 不应重新编译或链接");
+    assert_eq!(
+        String::from_utf8_lossy(&out3.stdout).replace("\r\n", "\n"),
+        "hi\n"
+    );
+
+    // 关闭缓存：不读不写缓存，统计为 0/0
+    let mut off = Command::new(env!("CARGO_BIN_EXE_lx"));
+    off.arg("build").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut off, &dir);
+    off.env("LX_NO_BUILD_CACHE", "1");
+    let out4 = run_ok(&mut off, "关闭缓存 build");
+    assert_eq!(
+        stats(&out4.stderr),
+        (0, 0),
+        "关闭缓存时统计应为 0 hit, 0 miss"
+    );
+    assert_eq!(run_exe(&exe), "hi\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn write_split_project(root: &Path) {
+    let p = root.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    std::fs::write(
+        p.join("main.lx"),
+        "use @a::fa\nuse @b::fb\n\nfn main() {\n    println(fa(1))\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(p.join("a.lx"), "pub fn fa(n: i32): i32 {\n    n + 1\n}\n")
+        .expect("写 a.lx 失败");
+    std::fs::write(
+        p.join("b.lx"),
+        "pub fn fb(n: i32): i32 {\n    let k = 10\n    let g = (x: i32) => x + k\n    g(n)\n}\n",
+    )
+    .expect("写 b.lx 失败");
+}
+
+#[test]
+fn split_edit_module_only_recompiles_changed_unit() {
+    let dir = temp_root("split");
+    write_split_project(&dir);
+    let src = dir.join("proj").join("main.lx");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 split build");
+    let (_h1, m1) = stats(&out1.stderr);
+    assert!(m1 >= 2, "首次 split 构建应编译多个单元：miss={m1}");
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 未改源码：整轮零未命中（不改输出也能重建）
+    std::fs::remove_file(&exe).expect("删输出失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "热 split build");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(m2, 0, "未改源码的 split 构建应全命中：hit={h2} miss={m2}");
+    assert!(h2 >= 2);
+    assert_eq!(run_exe(&exe), "2\n12\n");
+
+    // 只改 A：新增闭包 + match（检验闭包编号不漂移、头文件不变）
+    let a = dir.join("proj").join("a.lx");
+    std::fs::write(
+        &a,
+        "pub fn fa(n: i32): i32 {\n    let k = 5\n    let g = (x: i32) => x + k\n    match g(n) {\n        6 => 6\n        other => other\n    }\n}\n",
+    )
+    .expect("改 a.lx 失败");
+    let mut b3 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b3.arg("build").arg("--split").arg(&src).arg("-o").arg(&exe);
+    with_build_env(&mut b3, &dir);
+    let out3 = run_ok(&mut b3, "改 A 后 split build");
+    let (h3, m3) = stats(&out3.stderr);
+    // 只应重编 A 单元（1）并重新链接（1）；B / root / core 单元复用
+    assert_eq!(
+        m3, 2,
+        "改 A 模块应只重编 A 的单元并重新链接：hit={h3} miss={m3}"
+    );
+    assert!(h3 >= 2, "其余单元应命中对象缓存：hit={h3}");
+    assert_eq!(run_exe(&exe), "6\n12\n");
+
+    // 改完后 `lx run --split` 应直接复用构建缓存
+    let mut r = Command::new(env!("CARGO_BIN_EXE_lx"));
+    r.arg("run").arg("--split").arg(&src);
+    with_build_env(&mut r, &dir);
+    let out4 = run_ok(&mut r, "改 A 后 run --split");
+    let (_h4, m4) = stats(&out4.stderr);
+    assert_eq!(m4, 0, "run --split 未改源码不应再调用 cc");
+    assert_eq!(
+        String::from_utf8_lossy(&out4.stdout).replace("\r\n", "\n"),
+        "6\n12\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_async_poll_change_stays_out_of_public_header() {
+    // async main 的状态机 / 闭包 env typedef 在整段模式下都进公共区；切分模式
+    // 下状态机定义必须落进所属单元（这里只有 root / b 两个用户单元）。只改
+    // async 函数体里的表达式（不新增 env 字段）时，公共头不变，只应重编 root
+    // 单元并重新链接，b 单元继续命中对象缓存。
+    let dir = temp_root("split-async");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    std::fs::write(
+        p.join("main.lx"),
+        "use @b::fb\n\nasync fn main() {\n    yield_now().await\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n * 10\n}\n")
+        .expect("写 b.lx 失败");
+    let main = p.join("main.lx");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 async split build");
+    let (_h1, m1) = stats(&out1.stderr);
+    assert!(m1 >= 2, "首次 async split 构建应编译多个单元：miss={m1}");
+    assert_eq!(run_exe(&exe), "20\n");
+
+    // 只改 async main 里的表达式（签名、局部量与 env 字段都不变）
+    std::fs::write(
+        &main,
+        "use @b::fb\n\nasync fn main() {\n    yield_now().await\n    println(fb(2) + 1)\n}\n",
+    )
+    .expect("改 main.lx 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "改 async main 后 split build");
+    let (h2, m2) = stats(&out2.stderr);
+    assert_eq!(
+        m2, 2,
+        "只改 async 函数体应只重编 root 单元并重新链接：hit={h2} miss={m2}"
+    );
+    assert!(h2 >= 2);
+    assert_eq!(run_exe(&exe), "21\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

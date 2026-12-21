@@ -696,11 +696,17 @@ pub struct Codegen {
     /// BTreeMap：发射顺序按键字典序，保证同一份源码两次生成的 C 产物逐字节一致
     /// （HashMap 迭代序随随机种子变化，是此前产物 md5 不稳定的根因）。
     poll_cache: BTreeMap<String, (String, usize)>,
+    /// poll_cache 里每个状态机所属的切分单元键（`""` = 包根）：切分模式下
+    /// 状态机定义落回所属模块单元，公共头只留原型，避免改 A 模块的 async fn
+    /// 把整份 lx_prog.h 改掉、连带所有模块失效。
+    poll_units: HashMap<String, String>,
     /// M8：`with_timeout` / `race` 的站点级 poll 函数——每个调用点一份（结果
     /// 类型不同，不能共用），生成后攒在这里，与 poll_cache 同一段发射。
     timer_polls: Vec<String>,
     /// `with_timeout` 站点的自增序号（`lx_wtpoll_N` / `lx_racepoll_N`）
     wt_seq: u32,
+    /// split 模式下按单元独立编号的 `with_timeout` / `race` 站点序号
+    wt_unit_seq: HashMap<String, u32>,
     /// 函数式更新 `T { ..base, f: v }` 的临时变量序号（`_r{n}` / `_b{n}`）
     rest_seq: usize,
     /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
@@ -841,6 +847,12 @@ pub struct Codegen {
     capture_depth: usize,
     cell_id: usize,
     lambda_id: usize,
+    /// split 模式下按所属编译单元分开编号的全局辅助符号序号（`lx_lambda_N` 等）。
+    /// 单元内独立递增 + 名称带单元哈希前缀：A 模块增删闭包不会让 B 模块的
+    /// 闭包/任务体符号改名，模块级 `.o` 缓存才能复用。
+    lambda_unit_seq: HashMap<String, usize>,
+    /// 切分模式下各单元迭代器状态类型（`lx_is_*`）的独立递增编号。
+    iter_unit_seq: HashMap<String, usize>,
     block_id: usize,
     /// 待前置到当前语句前的降级语句（`match` 子表达式提升成临时量时产生）。
     /// 由 `gen_stmt` 在生成完一条语句后取走并拼到该语句之前；分支/循环/函数体/
@@ -938,6 +950,10 @@ pub struct Codegen {
     /// `static declaration follows non-static declaration`。定义按所属模块攒在
     /// 这里，由 `generate_split` 追加进各自的 `.c`（§6.19.6）。
     split_unit_defs: Vec<(String, String)>,
+    /// C14 增量：切分模式下闭包环境 / spawn 任务体 env 的 typedef 属于单元私有，
+    /// 攒在所属单元顶部（与 `split_unit_defs` 定义配套），避免 A 模块增删闭包
+    /// 改动公共头文件连带失效其它模块的 `.o` 缓存。
+    split_unit_prefixes: Vec<(String, String)>,
     /// 当前正在生成的函数体属于哪个切分单元（`unit_key` 的结果；单态化实例
     /// 统一 `*inst`）。闭包 / 任务体 / trampoline 落段看它，而不是看名字。
     cur_unit: String,
@@ -1220,6 +1236,33 @@ struct FnFrame {
     next_st: u32,
     /// 已登记的分派表：(分派号, 块编号, 本块带不带 `errdefer`)
     cases: Vec<(u32, usize, bool)>,
+}
+
+/// split 模式下每个单元生成稳定符号前缀用的 FNV-1a 哈希。
+fn split_unit_hash(unit: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in unit.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// 函数级生成计数器快照：每个顶层 C 函数（普通函数、方法、async poll、
+/// spawn 任务体）入口清零、出口还原。这些计数器只给**函数内部**的临时变量、
+/// 标签、局部清理编号；按函数隔离后，改动模块 A 的函数不会让模块 B 生成 C
+/// 的编号整体漂移，模块级 `.o` 缓存才能命中（C14 增量编译）。
+#[derive(Clone, Copy)]
+struct LocalGenCounters {
+    active: bool,
+    block_id: usize,
+    fr_seq: usize,
+    label_seq: usize,
+    cell_id: usize,
+    init_id: usize,
+    rest_seq: usize,
+    gc_id: usize,
+    flat_group_seq: usize,
 }
 
 /// ③ §9 阶段 5：函数出口「弹出函数级帧」的占位符。生成函数体时还定不下来本函数
@@ -1513,8 +1556,10 @@ fn generate_inner(
         dyn_async_shims: Vec::new(),
         sm: None,
         poll_cache: BTreeMap::new(),
+        poll_units: HashMap::new(),
         timer_polls: Vec::new(),
         wt_seq: 0,
+        wt_unit_seq: HashMap::new(),
         rest_seq: 0,
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
@@ -1594,6 +1639,8 @@ fn generate_inner(
         capture_depth: 0,
         cell_id: 0,
         lambda_id: 0,
+        lambda_unit_seq: HashMap::new(),
+        iter_unit_seq: HashMap::new(),
         block_id: 0,
         hoist: Vec::new(),
         diags: Vec::new(),
@@ -1626,6 +1673,7 @@ fn generate_inner(
         depth: 1,
         split,
         split_unit_defs: Vec::new(),
+        split_unit_prefixes: Vec::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
         tests,
@@ -1661,6 +1709,7 @@ fn generate_inner(
         text: g.out,
         diags: g.diags,
         unit_defs: std::mem::take(&mut g.split_unit_defs),
+        unit_prefixes: std::mem::take(&mut g.split_unit_prefixes),
     }
 }
 
@@ -1683,6 +1732,7 @@ pub fn generate_split(
         text,
         mut diags,
         unit_defs,
+        unit_prefixes,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1690,27 +1740,45 @@ pub fn generate_split(
     };
     let rt = crate::csplit::externalize_runtime(rt);
     let prog = crate::csplit::split_program(rest);
-    let mut units: Vec<(String, String)> = prog
-        .units
+    let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
+    // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
+    // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
+    let mut unit_protos: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut unit_typedefs: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for (unit, defs) in unit_prefixes {
+        unit_typedefs.entry(unit).or_default().push_str(&defs);
+    }
+    for (unit, defs) in unit_defs {
+        let proto_text = crate::csplit::static_prototypes(&defs);
+        if !proto_text.is_empty() {
+            unit_protos
+                .entry(unit.clone())
+                .or_default()
+                .push_str(&proto_text);
+        }
+        match units.iter_mut().find(|(k, _)| *k == unit) {
+            Some((_, src)) => src.push_str(&defs),
+            None => units.push((unit, defs)),
+        }
+    }
+    let units: Vec<(String, String)> = units
         .into_iter()
         .map(|(k, body)| {
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
+            if let Some(tds) = unit_typedefs.get(&k) {
+                src.push_str(tds);
+                src.push('\n');
+            }
+            if let Some(ps) = unit_protos.get(&k) {
+                src.push_str(ps);
+                src.push('\n');
+            }
             src.push_str(&body);
             (k, src)
         })
         .collect();
-    // 闭包 / 任务体 / trampoline 的定义：落进所属模块的 `.c`，头文件里只留原型。
-    // 单元不存在（空模块、泛型实例）就新建一个，否则定义没地方放。
-    for (unit, defs) in unit_defs {
-        match units.iter_mut().find(|(k, _)| *k == unit) {
-            Some((_, src)) => src.push_str(&defs),
-            None => {
-                let mut src = String::from("#include \"lx_prog.h\"\n\n");
-                src.push_str(&defs);
-                units.push((unit, src));
-            }
-        }
-    }
     // 自检：头文件里不该出现跨单元函数（非 `static`）的定义。出现了就是某个
     // 函数体被错放进了头文件——同类问题在生成阶段就报，不留给 C 编译器。
     let stray = crate::csplit::external_definitions(&prog.header);
@@ -1742,6 +1810,8 @@ pub struct SplitOut {
     /// `--split` 下不进头文件的函数定义：单元键 → 要追加到该单元 `.c` 的内容
     /// （闭包 / 任务体 / trampoline，见 `Codegen::split_unit_defs`）
     pub unit_defs: Vec<(String, String)>,
+    /// 切分模式下单元顶部的私有 typedef（闭包 env / spawn task env）
+    pub unit_prefixes: Vec<(String, String)>,
 }
 
 impl SplitOut {
@@ -14992,8 +15062,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // suspending fn 的 poll 符号；poll 自身只引用 closure_types 的 typedef
         // 与运行时区的 lx_yieldnow_poll——以及 M6 trampoline，后者定义在
         // lambdas 段，因此在 poll 前先 emit lambdas 的前置声明）
-        for (_, sig, _) in self.lambdas.clone() {
-            // sig 不含 static（如 `int lx_x(...)`），链接性由 vis() 给出
+        for (name, sig, _) in self.lambdas.clone() {
+            // sig 不含 static（如 `int lx_x(...)`），链接性由 vis() 给出。
+            // 切分模式下普通闭包/任务体辅助函数是该单元私有的 static 函数，
+            // 原型随定义落在所属单元顶部，不发进公共头文件——否则 A 模块
+            // 增删一个闭包就会改动 lx_prog.h，导致所有模块的 .o 缓存失效
+            // （C14 增量编译）。cfn tramp 由 FFI 回调表跨单元共享，仍留头文件。
+            if self.split && !name.starts_with("lx_cfn_tramp_") {
+                continue;
+            }
             let _ = writeln!(self.out, "{}{sig};", self.vis());
         }
         if !self.lambdas.is_empty() {
@@ -15007,17 +15084,30 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // suspending fn 的 future 需要它的 poll 符号），HashMap 的发射顺序
         // 不保证被引用者在前，因此统一先发前置声明。
         for name in polls.keys() {
+            // 整段模式仍是 static（同一 TU 内可见）；切分模式下 poll 定义落到
+            // 所属模块单元，跨单元构造 future 要取它的地址，因此去 static、
+            // 原型留在公共头，定义进 split_unit_defs。
+            let vis = self.vis();
             let _ = writeln!(
                 self.out,
-                "static int lx_{name}_poll(void *_envv, void *_ret, void *_w);"
+                "{vis}int lx_{name}_poll(void *_envv, void *_ret, void *_w);"
             );
-            let _ = writeln!(self.out, "static void lx_{name}_cancel(void *_envv);");
+            let _ = writeln!(self.out, "{vis}void lx_{name}_cancel(void *_envv);");
         }
         if !polls.is_empty() {
             self.out.push('\n');
         }
-        for (src, _) in polls.values() {
-            self.out.push_str(src);
+        for (name, (src, _)) in &polls {
+            if self.split {
+                let unit = self.poll_units.get(name).cloned().unwrap_or_default();
+                if let Some((_, text)) = self.split_unit_defs.iter_mut().find(|(k, _)| *k == unit) {
+                    text.push_str(src);
+                } else {
+                    self.split_unit_defs.push((unit, src.clone()));
+                }
+            } else {
+                self.out.push_str(src);
+            }
         }
         self.poll_cache = polls;
         // dyn trait object 的 async shim 依赖上面的 poll 函数与 env typedef，
@@ -15045,7 +15135,13 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             } else {
                 "    lx_unreachable_end();\n"
             };
-            let def = format!("{}{sig} {{\n{body}{tail}}}\n", self.vis());
+            let private_helper = self.split && !name.starts_with("lx_cfn_tramp_");
+            let linkage = if private_helper {
+                "static "
+            } else {
+                self.vis()
+            };
+            let def = format!("{}{sig} {{\n{body}{tail}}}\n", linkage);
             let _ = name;
             if self.split {
                 let mut found = false;
@@ -15475,6 +15571,136 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
     }
 
+    fn enter_local_counters(&mut self) -> LocalGenCounters {
+        // 整段编译不需要按函数隔离：沿用全局递增编号，产物逐字节保持旧样，
+        // 也避免文件级符号（如迭代器状态类型 `lx_isN`）跨函数撞名。
+        if !self.split {
+            return LocalGenCounters {
+                active: false,
+                block_id: 0,
+                fr_seq: 0,
+                label_seq: 0,
+                cell_id: 0,
+                init_id: 0,
+                rest_seq: 0,
+                gc_id: 0,
+                flat_group_seq: 0,
+            };
+        }
+        LocalGenCounters {
+            active: true,
+            block_id: std::mem::replace(&mut self.block_id, 0),
+            fr_seq: std::mem::replace(&mut self.fr_seq, 0),
+            label_seq: std::mem::replace(&mut self.label_seq, 0),
+            cell_id: std::mem::replace(&mut self.cell_id, 0),
+            init_id: std::mem::replace(&mut self.init_id, 0),
+            rest_seq: std::mem::replace(&mut self.rest_seq, 0),
+            gc_id: std::mem::replace(&mut self.gc_id, 0),
+            flat_group_seq: std::mem::replace(&mut self.flat_group_seq, 0),
+        }
+    }
+
+    fn leave_local_counters(&mut self, saved: LocalGenCounters) {
+        if !saved.active {
+            return;
+        }
+        self.block_id = saved.block_id;
+        self.fr_seq = saved.fr_seq;
+        self.label_seq = saved.label_seq;
+        self.cell_id = saved.cell_id;
+        self.init_id = saved.init_id;
+        self.rest_seq = saved.rest_seq;
+        self.gc_id = saved.gc_id;
+        self.flat_group_seq = saved.flat_group_seq;
+    }
+
+    /// 切分模式下迭代器状态类型的名字：类型定义 + 原型在公共头 / `*inst`，
+    /// 属于文件级符号，不能跟函数内局部编号一起按函数清零。这里按单元独立
+    /// 递增并带单元前缀，既避免跨单元撞名，也保证改别的模块不牵动本单元编号。
+    fn iter_state_type_name(&mut self, id: usize) -> String {
+        if !self.split {
+            return format!("lx_is{id}");
+        }
+        let unit = if self.cur_unit.is_empty() {
+            "root".to_string()
+        } else {
+            self.cur_unit.clone()
+        };
+        let seq = {
+            let c = self.iter_unit_seq.entry(unit).or_insert(0);
+            *c += 1;
+            *c
+        };
+        format!("lx_is_{}{seq}", self.split_scope_prefix())
+    }
+
+    /// split 模式下的单元符号前缀（`u<16位哈希>_`）；整段模式返回空串保持旧命名。
+    fn split_scope_prefix(&self) -> String {
+        if !self.split {
+            return String::new();
+        }
+        let unit = if self.cur_unit.is_empty() {
+            "root"
+        } else {
+            self.cur_unit.as_str()
+        };
+        format!("u{:016x}_", split_unit_hash(unit))
+    }
+
+    /// 收集单元私有 typedef（闭包 env / spawn task env）：切分模式落到所属单元
+    /// 顶部，整段模式仍进公共区。
+    fn push_split_closure_type(&mut self, td: String) {
+        if self.split {
+            // 这里必须用各单元在 `/*@u KEY*/` 里的原始键：包根是空串，
+            // 不能写成 "root"——`generate_split` 按原始键拼 typedef，写错
+            // 会让根单元（含 main / async main 里生成的闭包）拿不到 typedef。
+            let unit = self.cur_unit.clone();
+            if let Some((_, text)) = self
+                .split_unit_prefixes
+                .iter_mut()
+                .find(|(k, _)| *k == unit)
+            {
+                text.push_str(&td);
+            } else {
+                self.split_unit_prefixes.push((unit, td));
+            }
+        } else {
+            self.closure_types.push(td);
+        }
+    }
+
+    fn next_lambda_id(&mut self) -> usize {
+        if self.split {
+            let unit = if self.cur_unit.is_empty() {
+                "root".to_string()
+            } else {
+                self.cur_unit.clone()
+            };
+            let c = self.lambda_unit_seq.entry(unit).or_insert(0);
+            *c += 1;
+            *c
+        } else {
+            self.lambda_id += 1;
+            self.lambda_id
+        }
+    }
+
+    fn next_wt_id(&mut self) -> u32 {
+        if self.split {
+            let unit = if self.cur_unit.is_empty() {
+                "root".to_string()
+            } else {
+                self.cur_unit.clone()
+            };
+            let c = self.wt_unit_seq.entry(unit).or_insert(0);
+            *c += 1;
+            *c
+        } else {
+            self.wt_seq += 1;
+            self.wt_seq
+        }
+    }
+
     fn gen_fn(&mut self, f: &FnDecl) -> String {
         // M7：suspending async fn 按 poll 状态机形态编译——poll 函数体保留在
         // poll_cache，统一在 lambdas 段之后输出（bodies 里的调用点可能在其前）
@@ -15520,6 +15746,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.fn_ret = sig.ret.clone();
         self.depth = 1;
         self.unwind_depth = 0;
+        let saved_local_ids = self.enter_local_counters();
         // ③ §5.1：进函数体先预扫描（defer 按值读 / 取地址两个集合），生成期间只查表。
         // 递归进来的单态化与闭包会覆盖这几项，退出时还原。
         let saved_byval = std::mem::take(&mut self.unwind_byval);
@@ -15633,6 +15860,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
         self.site_span.set(saved_site);
+        self.leave_local_counters(saved_local_ids);
         debug_assert!(
             self.hoist.is_empty(),
             "gen_fn_named 内有未落盘的提升语句：{:?}",
@@ -15811,7 +16039,14 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     fn gen_async_poll(&mut self, f: &FnDecl) -> String {
         let sig = self.fns[&f.name].clone();
         let pnames: Vec<Option<String>> = f.params.iter().map(|p| p.name.clone()).collect();
-        self.gen_async_poll_key(f, &f.name, sig.ret, &sig.params, pnames, None)
+        // poll 预生成发生在函数体循环之前，`cur_unit` 还是初值；这里按被生成
+        // 函数的模块键挂上，poll 内部生成的闭包 / 任务体 / typedef 才能归到
+        // 正确的切分单元，而不是全部落进包根。
+        let saved_unit = self.cur_unit.clone();
+        self.cur_unit = unit_key(&f.name).to_string();
+        let out = self.gen_async_poll_key(f, &f.name, sig.ret, &sig.params, pnames, None);
+        self.cur_unit = saved_unit;
+        out
     }
 
     fn gen_async_poll_method(&mut self, m: &FnDecl, stem: &str, key: &str) -> String {
@@ -15826,7 +16061,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             .filter(|p| p.self_kind.is_none())
             .map(|p| p.name.clone())
             .collect();
-        self.gen_async_poll_key(m, stem, sig.ret, &sig.params, pnames, recv)
+        let saved_unit = self.cur_unit.clone();
+        self.cur_unit = unit_key(key).to_string();
+        let out = self.gen_async_poll_key(m, stem, sig.ret, &sig.params, pnames, recv);
+        self.cur_unit = saved_unit;
+        out
     }
 
     fn gen_async_poll_key(
@@ -15845,6 +16084,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         };
         let env_name = format!("lx_fe_{key}");
         let poll_name = format!("lx_{key}_poll");
+        self.poll_units
+            .insert(key.to_string(), self.cur_unit.clone());
         let saved_hoist = std::mem::take(&mut self.hoist);
         let saved_env = std::mem::take(&mut self.env);
         let saved_ret = self.ret.clone();
@@ -15874,6 +16115,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_depth = 1;
         self.captured_now = HashSet::new();
         self.cleanups.push(Vec::new());
+        let saved_local_ids = self.enter_local_counters();
         // ③ §5.1：状态机路径同样要预扫描。`gen_sm_block` 里的 defer 语句在发射时
         // 会拿 `unwind_byval` 对账（`check_defer_reads`），缺了这一步整段对账是对着
         // 一组陈旧集合做的：debug 二进制断言 panic，release 二进制静默漏标记。
@@ -15960,9 +16202,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let _ = writeln!(td, "}} {env_name};\n");
         self.closure_types.push(td);
         let mut s = String::new();
+        let linkage = if self.split { "" } else { "static " };
         let _ = writeln!(
             s,
-            "static int {poll_name}(void *_envv, void *_ret, void *_w) {{"
+            "{linkage}int {poll_name}(void *_envv, void *_ret, void *_w) {{"
         );
         let _ = writeln!(s, "    {env_name} *e = ({env_name} *)_envv;");
         s.push_str("    lx_cleanup_report _lx_rep = {0};\n");
@@ -16035,7 +16278,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 状态机 future 的取消钩子：取消时向下取消当前挂起在 `_pK` 槽里的
         // 内层 future（sleep 计时器 / net fd waiter / 嵌套状态机递归生效）；
         // 句柄槽只摘当前任务的等待登记，不取消子任务（§19.8 v0 边界）。
-        let _ = writeln!(s, "static void lx_{key}_cancel(void *_envv) {{");
+        let _ = writeln!(s, "{linkage}void lx_{key}_cancel(void *_envv) {{");
         let _ = writeln!(s, "    {env_name} *e = ({env_name} *)_envv;");
         if sm.p_slots == 0 {
             s.push_str("    (void)e;\n");
@@ -16084,6 +16327,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.seen_byval = saved_seen;
         self.in_defer_body = saved_in_defer;
         self.site_span.set(saved_site);
+        self.leave_local_counters(saved_local_ids);
         debug_assert!(
             self.hoist.is_empty(),
             "gen_async_poll_key 内有未落盘的提升语句：{:?}",
@@ -16470,9 +16714,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let res = CTy::Named(res_name);
         let ret_c = res.c();
         let inner_c = out.c();
-        self.wt_seq += 1;
-        let id = self.wt_seq;
-        let poll = format!("lx_wtpoll_{id}");
+        let id = self.next_wt_id();
+        let scope = self.split_scope_prefix();
+        let poll = format!("lx_wtpoll_{scope}{id}");
         let mut body = String::new();
         let _ = writeln!(
             body,
@@ -16614,9 +16858,9 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         let (fb, _) = self.expr(&args[1]);
         let out_c = out.c();
         let is_unit = out == CTy::Unit;
-        self.wt_seq += 1;
-        let id = self.wt_seq;
-        let poll = format!("lx_racepoll_{id}");
+        let id = self.next_wt_id();
+        let scope = self.split_scope_prefix();
+        let poll = format!("lx_racepoll_{scope}{id}");
         let copy = |which: &str| -> String {
             if is_unit {
                 format!("        if (_ret) *(unsigned char *)_ret = 0;")
@@ -17523,10 +17767,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         ann: &Option<Type>,
         span: Span,
     ) -> (String, Option<CTy>) {
-        self.lambda_id += 1;
-        let id = self.lambda_id;
-        let name = format!("lx_tsm_{id}");
-        let env_name = format!("lx_tenv_{id}");
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let name = format!("lx_tsm_{scope}{id}");
+        let env_name = format!("lx_tenv_{scope}{id}");
         let rty = match (ann, cb) {
             (Some(t), _) => match self.cty_of(t) {
                 Some(x) => x,
@@ -17580,6 +17824,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.depth = 1;
         self.unwind_depth = 1;
         self.cleanups.push(Vec::new());
+        let saved_local_ids = self.enter_local_counters();
         // ③ §5.1：任务体自己那一层也要预扫描（同 `gen_async_poll`：`gen_sm_block`
         // 里的 defer 在发射时与 `unwind_byval` 对账，缺了就是拿陈旧集合比）。
         // 任务体局部量同样提升进 env 字段，不受 C11 7.13.2.1 约束。
@@ -17683,7 +17928,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         let _ = writeln!(td, "}} {env_name};\n");
-        self.closure_types.push(td);
+        self.push_split_closure_type(td);
         let err_decl = if sm_has_err {
             "    volatile unsigned char _lx_esm = 0;\n"
         } else {
@@ -17754,6 +17999,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_vol = RefCell::new(saved_vol);
         self.seen_byval = saved_seen;
         self.in_defer_body = saved_in_defer;
+        self.leave_local_counters(saved_local_ids);
         debug_assert!(
             self.hoist.is_empty(),
             "gen_spawn_taskified 内有未落盘的提升语句：{:?}",
@@ -17957,6 +18203,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // `gen_block_impl` 累加，这里若继承调用者（例如上一个函数体里递归生成
         // 出来时的 1）就会多退一层 `lx_unwind_top`，在 `return` 上直接踩空。
         self.unwind_depth = 0;
+        let saved_local_ids = self.enter_local_counters();
         // ③ §5.1：进函数体先预扫描（defer 按值读 / 取地址两个集合），生成期间只查表。
         // 递归进来的单态化与闭包会覆盖这几项，退出时还原。
         let saved_byval = std::mem::take(&mut self.unwind_byval);
@@ -18078,6 +18325,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.unwind_depth = saved_unwind;
         self.fr_stack = saved_fr;
         self.site_span.set(saved_site);
+        self.leave_local_counters(saved_local_ids);
         s
     }
 
@@ -18324,7 +18572,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         out_elem: &CTy,
         body: &str,
     ) -> String {
-        let st = format!("lx_is{id}");
+        let st = self.iter_state_type_name(id);
         // 成员列表必须以分号收尾，否则 C 报 "expected ';' at end of declaration list"
         let fields = if fields.trim_end().ends_with(';') {
             fields.to_string()
@@ -19162,8 +19410,14 @@ static void __N___clear(__N__ *m) {
     /// 把普通函数（签名不带 `void*`）包成 `lx_closure` 可调用的 thunk
     fn fn_closure_thunk(&mut self, name: &str) -> Option<String> {
         let sig = self.fns.get(name)?.clone();
-        let id = format!("lx_fnwrap{}", self.lambda_id);
-        self.lambda_id += 1;
+        let scope = self.split_scope_prefix();
+        let id = if self.split {
+            format!("lx_fnwrap_{scope}{}", self.next_lambda_id())
+        } else {
+            let id = self.lambda_id;
+            self.lambda_id += 1;
+            format!("lx_fnwrap{id}")
+        };
         let mut params = vec!["void *_env".to_string()];
         let mut args = Vec::new();
         for (i, t) in sig.params.iter().enumerate() {
@@ -24428,10 +24682,10 @@ static void __N___clear(__N__ *m) {
             }
         }
 
-        self.lambda_id += 1;
-        let id = self.lambda_id;
-        let name = format!("lx_lambda_{id}");
-        let env_name = format!("lx_env_{id}");
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let name = format!("lx_lambda_{scope}{id}");
+        let env_name = format!("lx_env_{scope}{id}");
         let captured_closure = self.captured_in_closure(params, body);
         if !captures.is_empty() {
             let mut def = String::new();
@@ -24440,7 +24694,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(def, "    {}", self.capture_field_decl(t, n));
             }
             let _ = writeln!(def, "}} {env_name};\n");
-            self.closure_types.push(def);
+            self.push_split_closure_type(def);
         }
 
         let saved_env = self.env.clone();
@@ -29037,9 +29291,9 @@ static void __N___clear(__N__ *m) {
             Some(CTy::Closure { ret, .. }) => (**ret).clone(),
             _ => CTy::Unit,
         };
-        self.lambda_id += 1;
-        let id = self.lambda_id;
-        let name = format!("lx_thread_body_{id}");
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let name = format!("lx_thread_body_{scope}{id}");
         let retc = self.c_val(&ret);
         let work = if ret == CTy::Unit {
             "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
@@ -29102,9 +29356,9 @@ static void __N___clear(__N__ *m) {
             };
             (cc, ret)
         };
-        self.lambda_id += 1;
-        let id = self.lambda_id;
-        let name = format!("lx_task_body_{id}");
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let name = format!("lx_task_body_{scope}{id}");
         let retc = self.c_val(&ret);
         let work = if taskified {
             // 任务体状态机 poll 循环：Ready 走完成路径；Pending 让出
@@ -29178,9 +29432,9 @@ static void __N___clear(__N__ *m) {
                 (cc, ret, false)
             }
         };
-        self.lambda_id += 1;
-        let id = self.lambda_id;
-        let name = format!("lx_task_body_{id}");
+        let id = self.next_lambda_id();
+        let scope = self.split_scope_prefix();
+        let name = format!("lx_task_body_{scope}{id}");
         let retc = self.c_val(&ret);
         let work = if taskified {
             /* 与 spawn 同一份 poll 循环：Pending 让出线程（登记持久根），
@@ -31011,9 +31265,9 @@ static void __N___clear(__N__ *m) {
                 };
                 return self.gen_async_future_expr(&call);
             }
-            self.lambda_id += 1;
-            let id = self.lambda_id;
-            let tramp = format!("lx_async_tramp_{id}");
+            let id = self.next_lambda_id();
+            let scope = self.split_scope_prefix();
+            let tramp = format!("lx_async_tramp_{scope}{id}");
             let ret = sig.ret.clone();
             let ret_is_unit = ret == CTy::Unit;
             // 参数类型先定，实参按它求值（字面量宽度/闭包推断依赖期望类型）
@@ -33794,8 +34048,8 @@ static void __N___clear(__N__ *m) {
         let CTy::Closure { params, ret } = want else {
             return "NULL".to_string();
         };
-        self.lambda_id += 1;
-        let cname = format!("lx_ffi_cbclo_{}", self.lambda_id);
+        let scope = self.split_scope_prefix();
+        let cname = format!("lx_ffi_cbclo_{scope}{}", self.next_lambda_id());
         let mut cps: Vec<String> = Vec::new();
         let mut locals = String::new();
         let mut callargs: Vec<String> = Vec::new();
