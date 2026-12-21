@@ -1241,3 +1241,41 @@ fn frame_demo_element_assertions_and_snapshot() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn textlayout_demo_pixel_wrap_bidi_and_align() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-textlayout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/textlayout_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "textlayout demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 文本排版接入绘制：UAX#14 像素折行 / 硬切 / 换行空段落 / bidi 视觉顺序 / 对齐与混排绘制逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "wrap=2|3|18|3|12|1|30",
+            "hard=2|2|12|2|12",
+            "newline=3|6|0|6|2|0",
+            "bidi=0,1,2|2,1,0|0,2,1,3",
+            "align=0,0,0,255|0,0,0,255|0,0,0,255",
+            "bidi_paint=0,0,0,255|0,0,0,255|255,255,255,255|0,0,0,255",
+            "wrap_paint=0,0,0,255|128,128,128,255|255,255,255,255",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

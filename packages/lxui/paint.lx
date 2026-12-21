@@ -31,11 +31,14 @@ use @raster::fill_path
 use @raster::fill_rect
 use @raster::fill_rounded_rect
 use @raster::stroke_line
+use @style::Align
 use @style::Corners
 use @style::Gradient
 use @style::Shadow
 use @style::Style
 use @text::graphemes
+use @textlayout::layout_lines
+use @textlayout::line_visual_order
 use @theme::Theme
 use @widget::Content
 use @widget::Widget
@@ -435,49 +438,48 @@ fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows:
     }
 }
 
-fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, scale: f32) {
+fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, align: &Align, scale: f32) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
     }
     let gs = graphemes(text)
     let lh = line_height(size, scale)
-    let mut x = rect.x
+    let lines = layout_lines(&gs, size, scale, rect.width, wrap)
     let mut y = rect.y
-    let mut line: u32 = 1
-    let mut i = 0
-    let n = gs.len() as i32
-    while i < n {
-        let g = gs[i as usize]
-        if g == "\n" || g == "\r\n" {
-            x = rect.x
-            y = y + lh
-            line = line + 1
-            i = i + 1
-            continue
-        }
-        let adv = grapheme_advance(g, size, scale)
-        if wrap && x + adv > rect.right() && x > rect.x {
-            x = rect.x
-            y = y + lh
-            line = line + 1
-        }
-        if clamp > 0 && line > clamp {
+    let mut li: usize = 0
+    while li < lines.len() {
+        let line = lines[li]
+        if clamp > 0 && (li as u32) + 1u32 > clamp {
             return
         }
         if y + fs > rect.bottom() {
             return
         }
-        let cp = first_codepoint(g)
-        if has_glyph(cp) {
-            paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
-        } else {
-            let gr = Rect::new(x, y, adv * 0.8f32, fs)
-            let rad = (scale * 1.0f32).min(fs * 0.2f32)
-            fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        let lx = match align {
+            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
+            Align::End => rect.right() - line.width,
+            _ => rect.x,
         }
-        x = x + adv
-        i = i + 1
+        let order = line_visual_order(&gs, line.start, line.end)
+        let mut x = lx
+        let mut k: usize = 0
+        while k < order.len() {
+            let g = gs[order[k]]
+            let adv = grapheme_advance(g, size, scale)
+            let cp = first_codepoint(g)
+            if has_glyph(cp) {
+                paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
+            } else {
+                let gr = Rect::new(x, y, adv * 0.8f32, fs)
+                let rad = (scale * 1.0f32).min(fs * 0.2f32)
+                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+            }
+            x = x + adv
+            k = k + 1
+        }
+        y = y + lh
+        li = li + 1
     }
 }
 
@@ -607,7 +609,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
     match &w.content {
         Content::Box => {}
         Content::Text { text, size, color, wrap, line_clamp } => {
-            paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, scale)
+            paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)

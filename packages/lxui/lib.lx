@@ -195,6 +195,15 @@
 //!   `line_clamp`），非 ASCII 字素回退为占位圆角块。
 //! - `examples/font_demo/`：字形位/度量/paint 渲染/换行折行/行数裁剪/非 ASCII 回退/scale=2。
 //!
+//! 文本排版接入绘制（设计稿阶段 3 第六批）：
+//! - `lxui::textlayout`：`TextLine { start, end, width }`、`layout_lines(gs, size, scale, max_width, wrap)`
+//!   （像素宽度贪心折行，优先在 UAX #14 合法断点切分，无断点硬切；`\n`/`\r\n` 强制换行，
+//!   空段落产出一行宽 0 的空行）与 `line_visual_order(gs, start, end)`（UAX #9 L2 视觉顺序）。
+//! - `lxui::style`：`Style.text_align: Align`（默认 `Start`）与链式 `text_align(a)`。
+//! - `lxui::paint`：`paint_text` 改用 `layout_lines` 折行并按 `line_visual_order` 逐行重排，
+//!   按 `Style.text_align` 做 Start/Center/End 行对齐。
+//! - `examples/textlayout_demo/`：折行/硬切/换行空段落/bidi 视觉序/对齐与混排绘制逐行断言。
+//!
 //! 测试 harness（设计稿阶段 8 第一批，对应 §4.2 的 `packages/frame`）：
 //! - `lxui::frame::assertions`：Widget 值树 element 断言（`count_nodes`/`texts`/`has_text`/
 //!   `count_text`/`count_key`/`has_key`/`count_kind`/`count_focusable`/`count_closable`/

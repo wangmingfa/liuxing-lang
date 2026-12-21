@@ -1,0 +1,135 @@
+// 文本排版（设计稿阶段 3 第六批）：像素宽度折行（UAX #14 断点）+ 双向重排（UAX #9 L2）+ 行宽。
+// 纯 lx，复用 `font.lx` 的字素前进宽度、`linebreak.lx` 的断点规则与 `bidi.lx` 的级别求解。
+
+use @bidi::bidi_levels
+use @font::first_codepoint
+use @font::grapheme_advance
+use @linebreak::break_between
+use @linebreak::line_break_class
+
+/// 一行文本的字素簇区间 `[start, end)` 与像素宽度（物理像素，已乘 scale）。
+pub copy struct TextLine {
+    pub start: usize,
+    pub end: usize,
+    pub width: f32,
+}
+
+fn is_newline(g: str): bool {
+    return g == "\n" || g == "\r\n"
+}
+
+fn layout_paragraph(gs: &Vec<str>, pstart: usize, pend: usize, size: f32, scale: f32, max_width: f32, wrap: bool, out: &mut Vec<TextLine>) {
+    if pstart == pend {
+        out.push(TextLine { start: pstart, end: pend, width: 0.0f32 })
+        return
+    }
+    let mut start = pstart
+    while start < pend {
+        let mut end = start
+        let mut w = 0.0f32
+        let mut last_break = start
+        let mut last_break_w = 0.0f32
+        while end < pend {
+            let adv = grapheme_advance(gs[end], size, scale)
+            if wrap && max_width > 0.0f32 && w + adv > max_width && end > start {
+                break
+            }
+            w = w + adv
+            end = end + 1
+            if end < pend && break_between(line_break_class(first_codepoint(gs[end - 1])), line_break_class(first_codepoint(gs[end]))) {
+                last_break = end
+                last_break_w = w
+            }
+        }
+        if end < pend && last_break > start {
+            out.push(TextLine { start: start, end: last_break, width: last_break_w })
+            start = last_break
+        } else {
+            out.push(TextLine { start: start, end: end, width: w })
+            start = end
+        }
+    }
+}
+
+/// 把字素簇序列排成若干行：`\n` / `\r\n` 强制换行；`wrap` 为真且 `max_width > 0` 时按
+/// 像素宽度贪心折行，优先在最近一个 UAX #14 合法断点处切分（无合法断点时硬切）。
+/// 空段落（含连续换行）产出一行宽 0 的空行；空文本返回空表。
+pub fn layout_lines(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wrap: bool): Vec<TextLine> {
+    let mut out: Vec<TextLine> = Vec::new()
+    let n = gs.len()
+    if n == 0 {
+        return out
+    }
+    let mut pstart: usize = 0
+    let mut i: usize = 0
+    while i < n {
+        if is_newline(gs[i]) {
+            layout_paragraph(gs, pstart, i, size, scale, max_width, wrap, &mut out)
+            i = i + 1
+            pstart = i
+        } else {
+            i = i + 1
+        }
+    }
+    layout_paragraph(gs, pstart, n, size, scale, max_width, wrap, &mut out)
+    return out
+}
+
+/// 行内字素簇的视觉顺序（返回 `[start, end)` 内的下标序列）。
+/// 纯 LTR 行原样返回；含 RTL 时按 UAX #9 L2 规则从最高级别降到级别 1 逐级反转连续段。
+pub fn line_visual_order(gs: &Vec<str>, start: usize, end: usize): Vec<usize> {
+    let mut order: Vec<usize> = Vec::new()
+    let mut i = start
+    while i < end {
+        order.push(i)
+        i = i + 1
+    }
+    let n = order.len()
+    if n <= 1 {
+        return order
+    }
+    let mut cps: Vec<u32> = Vec::new()
+    let mut k = start
+    while k < end {
+        cps.push(first_codepoint(gs[k]))
+        k = k + 1
+    }
+    let levels = bidi_levels(&cps, 0)
+    let mut max_level: i32 = 0
+    let mut j: usize = 0
+    while j < n {
+        if levels[j] > max_level {
+            max_level = levels[j]
+        }
+        j = j + 1
+    }
+    if max_level == 0 {
+        return order
+    }
+    let mut lvl = max_level
+    while lvl >= 1 {
+        let mut p: usize = 0
+        while p < n {
+            if levels[p] >= lvl {
+                let mut q: usize = p
+                while q < n && levels[q] >= lvl {
+                    q = q + 1
+                }
+                let mut a: usize = p
+                let mut b: usize = q - 1
+                while a < b {
+                    let tmp = order[a]
+                    order[a] = order[b]
+                    order[b] = tmp
+                    a = a + 1
+                    b = b - 1
+                }
+                p = q
+            } else {
+                p = p + 1
+            }
+        }
+        lvl = lvl - 1
+    }
+    return order
+}

@@ -1,0 +1,129 @@
+// lxui 文本排版演示：像素宽度折行（UAX #14 断点）+ 双向重排（UAX #9 L2）+ 文本对齐绘制。
+// 覆盖：layout_lines 在合法断点折行 / 无断点硬切 / 显式换行与空段落 / 关闭折行；
+// line_visual_order 纯 LTR、纯 RTL、混排；paint 的 Start/Center/End 对齐与 bidi 混排渲染。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/textlayout_demo/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Align
+use lxui::style::Style
+use lxui::text::graphemes
+use lxui::textlayout::layout_lines
+use lxui::textlayout::line_visual_order
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn px(bmp: &Bitmap, x: i32, y: i32): str {
+    let c = bmp.get_pixel(x, y)
+    let v = c.to_rgba8()
+    return `${v.0},${v.1},${v.2},${v.3}`
+}
+
+fn one(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn text_widget(text: str, size: f32, wrap: bool, w: f32, h: f32, align: Align): Widget {
+    let st = Style::default().w(w).h(h).text_align(align)
+    return Widget::new(st, Content::Text { text: text, size: size, color: Color::black(), wrap: wrap, line_clamp: 0u32 }, Vec::new())
+}
+
+fn render_text(text: str, size: f32, wrap: bool, w: f32, h: f32, align: Align, cw: f32, ch: f32): Bitmap {
+    let theme = Theme::light()
+    let white = Color::from_u8(255, 255, 255, 255)
+    let root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget(text, size, wrap, w, h, align)))
+    return render_widget(&root, cw, ch, white, &theme, 1.0f32)
+}
+
+fn order_str(gs: &Vec<str>, start: usize, end: usize): str {
+    let o = line_visual_order(gs, start, end)
+    let mut s = ""
+    let mut i: usize = 0
+    while i < o.len() {
+        if i > 0 {
+            s = s + ","
+        }
+        s = s + `${o[i]}`
+        i = i + 1
+    }
+    return s
+}
+
+fn main() {
+    // A. UAX #14 断点折行：size 10 每个 ASCII 字素宽 6；"AA BB" 宽 30，限宽 24 在空格后折行
+    let gs = graphemes("AA BB")
+    let l1 = layout_lines(&gs, 10.0f32, 1.0f32, 24.0f32, true)
+    assert(l1.len() == 2usize)
+    assert(l1[0].start == 0usize && l1[0].end == 3usize && l1[0].width == 18.0f32)
+    assert(l1[1].start == 3usize && l1[1].end == 5usize && l1[1].width == 12.0f32)
+    let l2 = layout_lines(&gs, 10.0f32, 1.0f32, 24.0f32, false)
+    assert(l2.len() == 1usize && l2[0].width == 30.0f32)
+    println(`wrap=${l1.len()}|${l1[0].end}|${l1[0].width}|${l1[1].start}|${l1[1].width}|${l2.len()}|${l2[0].width}`)
+
+    // B. 无合法断点硬切："AAAA" 限宽 12 切成两行各 12
+    let gs2 = graphemes("AAAA")
+    let h = layout_lines(&gs2, 10.0f32, 1.0f32, 12.0f32, true)
+    assert(h.len() == 2usize)
+    assert(h[0].start == 0usize && h[0].end == 2usize && h[0].width == 12.0f32)
+    assert(h[1].start == 2usize && h[1].end == 4usize && h[1].width == 12.0f32)
+    println(`hard=${h.len()}|${h[0].end}|${h[0].width}|${h[1].start}|${h[1].width}`)
+
+    // C. 显式换行 / 空段落 / 尾随换行 / 空文本
+    let gs3 = graphemes("A\n\nB")
+    let n = layout_lines(&gs3, 10.0f32, 1.0f32, 0.0f32, true)
+    assert(n.len() == 3usize)
+    assert(n[0].start == 0usize && n[0].end == 1usize && n[0].width == 6.0f32)
+    assert(n[1].start == 2usize && n[1].end == 2usize && n[1].width == 0.0f32)
+    assert(n[2].start == 3usize && n[2].end == 4usize && n[2].width == 6.0f32)
+    let gs4 = graphemes("A\n")
+    let t = layout_lines(&gs4, 10.0f32, 1.0f32, 0.0f32, true)
+    assert(t.len() == 2usize && t[1].width == 0.0f32)
+    let gs5 = graphemes("")
+    let e = layout_lines(&gs5, 10.0f32, 1.0f32, 0.0f32, true)
+    assert(e.len() == 0usize)
+    println(`newline=${n.len()}|${n[0].width}|${n[1].width}|${n[2].width}|${t.len()}|${e.len()}`)
+
+    // D. bidi 视觉顺序：纯 LTR 不变；纯 RTL 整行反转；混排只反转 RTL 段
+    let ltr = graphemes("abc")
+    let rtl = graphemes("אבג")
+    let mix = graphemes("aאבb")
+    assert(order_str(&ltr, 0usize, 3usize) == "0,1,2")
+    assert(order_str(&rtl, 0usize, 3usize) == "2,1,0")
+    assert(order_str(&mix, 0usize, 4usize) == "0,2,1,3")
+    println(`bidi=${order_str(&ltr, 0usize, 3usize)}|${order_str(&rtl, 0usize, 3usize)}|${order_str(&mix, 0usize, 4usize)}`)
+
+    // E. 对齐绘制：size 20（cell 宽 12），"AB" 行宽 24，文本盒宽 100（容器 padding 4）
+    // A 行 0 亮列 4,5 → 字素内偏移 6..9；Start x=4 → 黑在 11，Center x=42 → 黑在 49，End x=80 → 黑在 87
+    let s1 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::Start, 120.0f32, 60.0f32)
+    let s2 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::Center, 120.0f32, 60.0f32)
+    let s3 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::End, 120.0f32, 60.0f32)
+    assert(px(&s1, 11, 6) == "0,0,0,255")
+    assert(px(&s1, 49, 6) == "255,255,255,255")
+    assert(px(&s2, 11, 6) == "255,255,255,255")
+    assert(px(&s2, 49, 6) == "0,0,0,255")
+    assert(px(&s3, 49, 6) == "255,255,255,255")
+    assert(px(&s3, 87, 6) == "0,0,0,255")
+    println(`align=${px(&s1, 11, 6)}|${px(&s2, 49, 6)}|${px(&s3, 87, 6)}`)
+
+    // F. bidi 混排绘制："aאבb" 视觉序 a,ב,א,b：a 占 4..16，两个希伯来回退块占 16..32、32..48，b 占 48..60
+    let bm = render_text("aאבb", 20.0f32, false, 100.0f32, 48.0f32, Align::Start, 120.0f32, 60.0f32)
+    assert(px(&bm, 24, 10) == "0,0,0,255")
+    assert(px(&bm, 40, 10) == "0,0,0,255")
+    assert(px(&bm, 15, 10) == "255,255,255,255")
+    assert(px(&bm, 50, 6) == "0,0,0,255")
+    println(`bidi_paint=${px(&bm, 24, 10)}|${px(&bm, 40, 10)}|${px(&bm, 15, 10)}|${px(&bm, 50, 6)}`)
+
+    // G. 折行绘制："AA BB" size 10，盒宽 24 → 第一行 "AA "（y=4），第二行 "BB"（y=16）
+    let wm = render_text("AA BB", 10.0f32, true, 24.0f32, 48.0f32, Align::Start, 80.0f32, 60.0f32)
+    assert(px(&wm, 7, 4) == "0,0,0,255")
+    assert(px(&wm, 4, 16) == "255,255,255,255")
+    assert(px(&wm, 5, 16) == "128,128,128,255")
+    println(`wrap_paint=${px(&wm, 7, 4)}|${px(&wm, 5, 16)}|${px(&wm, 4, 16)}`)
+}

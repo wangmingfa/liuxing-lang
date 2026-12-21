@@ -441,6 +441,8 @@ pub struct Style {
     pub gap: f32,
     pub main: Align,
     pub cross: Align,
+    /// 文本水平对齐（Start/Center/End；其余值按 Start 处理）。
+    pub text_align: Align,
     pub background: Option<Color>,
     pub gradient: Option<Gradient>,
     pub radius: Corners,
@@ -483,6 +485,7 @@ impl Style {
             gap: 0.0f32,
             main: Align::Start,
             cross: Align::Start,
+            text_align: Align::Start,
             background: Option::None,
             gradient: Option::None,
             radius: Corners::all(0.0f32),
@@ -565,6 +568,7 @@ impl Style {
             gap: self.gap,
             main: self.main.dup(),
             cross: self.cross.dup(),
+            text_align: self.text_align.dup(),
             background: bg,
             gradient: grad,
             radius: self.radius,
@@ -591,6 +595,13 @@ impl Style {
             absolute: self.absolute,
             inset: self.inset.dup(),
         }
+    }
+
+    /// 文本水平对齐（Start/Center/End；其余值按 Start 处理）。
+    fn text_align(self, a: Align): Style {
+        let mut s = self
+        s.text_align = a
+        return s
     }
 
     /// 横排容器，子节点纵向居中。

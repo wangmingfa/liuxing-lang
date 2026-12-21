@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 阶段 3 第六批：文本排版接入绘制（UAX#14 像素断行 + bidi 重排 + 文本对齐） | wangmingfa | `feat/lxui-textlayout` | 2026-12-21 | `packages/lxui/textlayout.lx`、`paint.lx`、`style.lx`、`examples/textlayout_demo/`、`crates/lx/tests/lxui.rs`、`lib.lx`、设计稿、`PROGRESS.md` |
 
 
 
