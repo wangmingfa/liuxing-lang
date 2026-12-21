@@ -1104,6 +1104,160 @@ fn area_sample(img: &Bitmap, cx: f32, cy: f32, kx: f32, ky: f32): Color {
     )
 }
 
+/// 自然对数（归一化到 [1,2) 后用 atanh 级数）。
+fn ln_f(x: f32): f32 {
+    let mut m = x
+    let mut e = 0.0f32
+    while m > 2.0f32 {
+        m = m / 2.0f32
+        e = e + 1.0f32
+    }
+    while m < 1.0f32 {
+        m = m * 2.0f32
+        e = e - 1.0f32
+    }
+    let z = (m - 1.0f32) / (m + 1.0f32)
+    let z2 = z * z
+    let mut t = z
+    let mut s = 0.0f32
+    let mut k = 1.0f32
+    while k <= 11.0f32 {
+        s = s + t / k
+        t = t * z2
+        k = k + 2.0f32
+    }
+    return 2.0f32 * s + e * 0.6931472f32
+}
+
+/// 自然指数（范围归约到 [-ln2/2, ln2/2] 后泰勒展开到 12 次项）。
+fn exp_f(x: f32): f32 {
+    let k = (x / 0.6931472f32).floor()
+    let r = x - k * 0.6931472f32
+    let mut s = 1.0f32
+    let mut term = 1.0f32
+    let mut i = 1.0f32
+    while i <= 12.0f32 {
+        term = term * r / i
+        s = s + term
+        i = i + 1.0f32
+    }
+    let mut scale = 1.0f32
+    if k < 0.0f32 {
+        let mut n = -k
+        while n > 0.0f32 {
+            scale = scale / 2.0f32
+            n = n - 1.0f32
+        }
+    } else {
+        let mut n = k
+        while n > 0.0f32 {
+            scale = scale * 2.0f32
+            n = n - 1.0f32
+        }
+    }
+    return s * scale
+}
+
+fn pow_f(x: f32, p: f32): f32 {
+    if x <= 0.0f32 {
+        return 0.0f32
+    }
+    return exp_f(p * ln_f(x))
+}
+
+/// sRGB 编码值（0..1）解码到线性光。
+fn srgb_to_linear(c: f32): f32 {
+    let v = clamp01(c)
+    if v <= 0.04045f32 {
+        return v / 12.92f32
+    }
+    return pow_f((v + 0.055f32) / 1.055f32, 2.4f32)
+}
+
+/// 线性光编码回 sRGB（0..1）。
+fn linear_to_srgb(c: f32): f32 {
+    let v = clamp01(c)
+    if v <= 0.0031308f32 {
+        return v * 12.92f32
+    }
+    return 1.055f32 * pow_f(v, 1.0f32 / 2.4f32) - 0.055f32
+}
+
+/// 预乘 sRGB 像素 → 预乘线性光四通道。
+fn premul_linear(p: (u8, u8, u8, u8)): (f32, f32, f32, f32) {
+    let a = p.3 as f32 / 255.0f32
+    if a <= 0.0001f32 {
+        return (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let r = srgb_to_linear(p.0 as f32 / 255.0f32 / a) * a
+    let g = srgb_to_linear(p.1 as f32 / 255.0f32 / a) * a
+    let b = srgb_to_linear(p.2 as f32 / 255.0f32 / a) * a
+    return (r, g, b, a)
+}
+
+fn bilinear_linear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let mut xa = x0
+    let mut xb = x0 + 1
+    let mut ya = y0
+    let mut yb = y0 + 1
+    if xa < 0 {
+        xa = 0
+    }
+    if xa >= img.width {
+        xa = img.width - 1
+    }
+    if xb < 0 {
+        xb = 0
+    }
+    if xb >= img.width {
+        xb = img.width - 1
+    }
+    if ya < 0 {
+        ya = 0
+    }
+    if ya >= img.height {
+        ya = img.height - 1
+    }
+    if yb < 0 {
+        yb = 0
+    }
+    if yb >= img.height {
+        yb = img.height - 1
+    }
+    let p00 = premul_linear(img.get_raw(xa, ya))
+    let p10 = premul_linear(img.get_raw(xb, ya))
+    let p01 = premul_linear(img.get_raw(xa, yb))
+    let p11 = premul_linear(img.get_raw(xb, yb))
+    let r0 = lerp_f(p00.0, p10.0, tx)
+    let g0 = lerp_f(p00.1, p10.1, tx)
+    let b0 = lerp_f(p00.2, p10.2, tx)
+    let a0 = lerp_f(p00.3, p10.3, tx)
+    let r1 = lerp_f(p01.0, p11.0, tx)
+    let g1 = lerp_f(p01.1, p11.1, tx)
+    let b1 = lerp_f(p01.2, p11.2, tx)
+    let a1 = lerp_f(p01.3, p11.3, tx)
+    let pr = lerp_f(r0, r1, ty)
+    let pg = lerp_f(g0, g1, ty)
+    let pb = lerp_f(b0, b1, ty)
+    let pa = lerp_f(a0, a1, ty)
+    if pa <= 0.0001f32 {
+        return Color::transparent()
+    }
+    let r = linear_to_srgb(pr / pa)
+    let g = linear_to_srgb(pg / pa)
+    let b = linear_to_srgb(pb / pa)
+    return Color::from_u8(
+        (r * 255.0f32 + 0.5f32) as u8,
+        (g * 255.0f32 + 0.5f32) as u8,
+        (b * 255.0f32 + 0.5f32) as u8,
+        (clamp01(pa) * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
 fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     let x0 = fx.floor() as i32
     let y0 = fy.floor() as i32
@@ -1283,6 +1437,7 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                         let ky = if tiled { sh / (ih * scale) } else { sh / dest.height }
                         area_sample(img, sx0 + u * sw, sy0 + v * sh, kx, ky)
                     }
+                    ImageScale::BilinearLinear => bilinear_linear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                 }
                 bmp.blend_pixel(x, y, c, cov)
             }

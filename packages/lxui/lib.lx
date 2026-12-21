@@ -484,6 +484,10 @@
 //! - `ImageScale` 新增 `Area`：面积平均（盒式）降采样预过滤，按目标像素对应源矩形覆盖面积加权平均，
 //!   预乘 RGBA 累加后反预乘；`examples/paint_demo/` X 段追加 `image_area=...` 断言。
 //!
+//! 绘制通道细化第三十二批（设计稿 §7.62）：
+//! - `ImageScale` 新增 `BilinearLinear`：sRGB 线性空间双线性插值，先解码到线性光再加权再编码回 sRGB；
+//!   `examples/paint_demo/` X 段追加 `image_linear=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

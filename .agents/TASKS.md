@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 绘制通道细化第三十二批（Image sRGB 线性空间插值） | wangmingfa | `feat/lxui-image-linear` | 2026-12-21 | `packages/lxui/paint.lx`、`widget.lx`、`examples/paint_demo`、tests、docs |
 
 
 

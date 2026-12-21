@@ -699,3 +699,5 @@ env.sh                非交互 shell 的工具链路径
 46. **lxui 绘制通道细化第三十批：Image 平铺镜像重复（设计稿 §7.60）**：`ImageFit` 新增 `TileMirror`，`image_fit`/`image_scaled` 默认对齐 `0.0/0.0`；`paint_decoded_image` 的 `tiled`/`mirrored` 标志按奇偶列/行翻转 `u = 1 - u` / `v = 1 - v`。paint_demo X 段追加 `image_tilemirror=...` 断言（4×5 RGBA 图 20×20 镜像平铺 6 个采样点），`lxui.rs` 同步；边界：mipmap/降采样预过滤、sRGB 线性空间插值、图像解码缓存不做。
 
 80. **lxui 绘制通道细化第三十一批：Image 面积平均降采样（设计稿 §7.61）**：`packages/lxui/widget.lx` 的 `ImageScale` 新增 `Area`；`packages/lxui/paint.lx` 新增 `area_sample`（源矩形覆盖面积加权、预乘 RGBA 累加后反预乘），`paint_decoded_image` 增加 Area 分支（平铺按 `iw*scale` 归一化）。4×5 RGBA 图缩到 3×3 的 6 个采样点断言写入 `paint_demo` X 段与 `lxui.rs`；边界：mipmap 链、sRGB 线性空间插值、图像解码缓存不做。
+
+81. **lxui 绘制通道细化第三十二批：Image sRGB 线性空间插值（设计稿 §7.62）**：`ImageScale` 新增 `BilinearLinear`；`paint.lx` 新增 `ln_f`/`exp_f`/`pow_f`/`srgb_to_linear`/`linear_to_srgb`/`premul_linear`/`bilinear_linear_sample`，`paint_decoded_image` 增加分支。4×5 RGBA 图放大 21×21 中心像素 `209,175,124,255` 对照编码空间双线性 `197,170,124,255`，`paint_demo` X 段与 `lxui.rs` 同步；边界：mipmap 链、图像解码缓存不做。

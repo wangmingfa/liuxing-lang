@@ -38,6 +38,8 @@ pub copy enum ImageScale {
     Lanczos,
     /// 面积平均（盒式）采样：放大等价双线性，缩小按源像素覆盖面积加权（降采样预过滤）。
     Area,
+    /// sRGB 线性空间双线性插值：先解码到线性光再加权，暗部过渡更自然。
+    BilinearLinear,
 }
 
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。
