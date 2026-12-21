@@ -11824,6 +11824,81 @@ impl Checker {
                         }),
                     };
                 }
+                // Unix socket 凭据内建（core::net UnixStream/UnixDatagram/Async* 包装）
+                "net_unix_peer_credentials" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Int(IntTy::I32),
+                                    Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "net_unix_set_passcred_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I32)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "net_unix_recv_cred_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Int(IntTy::I32),
+                                    Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "net_unix_dgram_recv_cred_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I32),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Tuple(vec![
+                                    Ty::Named {
+                                        name: "Vec".into(),
+                                        args: vec![Ty::Int(IntTy::U8)],
+                                    },
+                                    Ty::Str,
+                                    Ty::Int(IntTy::I32),
+                                    Ty::Int(IntTy::I64),
+                                    Ty::Int(IntTy::I64),
+                                ]),
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
                 "net_local_port_fd" | "net_peer_port_fd" => {
                     return Ty::Fn {
                         is_mut: false,

@@ -5975,6 +5975,9 @@ impl Codegen {
              /* glibc 在 -std=c99 下默认隐藏 POSIX 声明，clock_gettime / nanosleep\n\
                 会变成隐式声明（Linux 上整份产物编不过）；macOS 的 libc 不要求。\n\
                 必须写在所有 #include 之前。 */\n\
+             #if defined(__linux__) && !defined(_GNU_SOURCE)\n\
+             #define _GNU_SOURCE\n\
+             #endif\n\
              #if defined(__linux__) && !defined(_POSIX_C_SOURCE)\n\
              #define _POSIX_C_SOURCE 200809L\n\
              #endif\n\
@@ -7507,6 +7510,30 @@ static int32_t lx_net_unix_dgram_recv_from(int64_t fd, int64_t max, char **out, 
     *msg = lx_net_lit("UnixSocket: 当前平台不支持");
     return 2;
 }
+static int32_t lx_net_unix_peer_credentials(int64_t fd, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    (void)fd;
+    *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
+static int32_t lx_net_unix_set_passcred(int64_t fd, int32_t on, lx_str *msg) {
+    (void)fd; (void)on;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
+static int32_t lx_net_unix_recv_cred(int64_t fd, int64_t max, char **out, int64_t *outlen, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    (void)fd; (void)max;
+    *out = NULL; *outlen = 0; *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
+static int32_t lx_net_unix_dgram_recv_cred(int64_t fd, int64_t max, int32_t with_from, char **out, int64_t *outlen, lx_str *out_path, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    (void)fd; (void)max; (void)with_from;
+    *out = NULL; *outlen = 0; *out_path = (lx_str){ NULL, 0 };
+    *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持");
+    return 1;
+}
 "#,
             );
         } else {
@@ -8365,6 +8392,219 @@ static int32_t lx_net_unix_dgram_recv(int64_t fd, int64_t max, char **out, int64
 }
 static int32_t lx_net_unix_dgram_recv_from(int64_t fd, int64_t max, char **out, int64_t *outlen, lx_str *out_path, lx_str *msg) {
     return lx_net_unix_dgram_recv_core(fd, max, 1, out, outlen, out_path, msg);
+}
+/* Unix socket 凭据：Linux 提供 SO_PEERCRED 与 SO_PASSCRED/SCM_CREDENTIALS；
+   macOS 等 BSD 仅 getpeereid（uid/gid，pid 固定 0）；其他 POSIX 不支持 SCM_CREDENTIALS。 */
+static int32_t lx_net_unix_peer_credentials(int64_t fd, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    if (fd < 0) { *msg = lx_net_lit("UnixSocket: 无效句柄"); return 1; }
+#ifdef __linux__
+    struct ucred cr;
+    socklen_t clen = (socklen_t)sizeof cr;
+    memset(&cr, 0, sizeof cr);
+    if (getsockopt((int)fd, SOL_SOCKET, SO_PEERCRED, &cr, &clen) != 0) {
+        *msg = lx_net_err("UnixSocket peer_credentials", errno);
+        return 2;
+    }
+    *out_pid = (int32_t)cr.pid;
+    *out_uid = (int64_t)cr.uid;
+    *out_gid = (int64_t)cr.gid;
+    return 0;
+#else
+    uid_t uid = 0;
+    gid_t gid = 0;
+    if (getpeereid((int)fd, &uid, &gid) != 0) {
+        *msg = lx_net_err("UnixSocket peer_credentials", errno);
+        return 2;
+    }
+    *out_pid = 0;
+    *out_uid = (int64_t)uid;
+    *out_gid = (int64_t)gid;
+    return 0;
+#endif
+}
+static int32_t lx_net_unix_set_passcred(int64_t fd, int32_t on, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("UnixSocket: 无效句柄"); return 1; }
+#ifdef __linux__
+    int v = on ? 1 : 0;
+    if (setsockopt((int)fd, SOL_SOCKET, SO_PASSCRED, &v, (socklen_t)sizeof v) != 0) {
+        *msg = lx_net_err("UnixSocket set_passcred", errno);
+        return 2;
+    }
+    return 0;
+#else
+    (void)on;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持 SCM_CREDENTIALS");
+    return 2;
+#endif
+}
+static int32_t lx_net_unix_recv_cred(int64_t fd, int64_t max, char **out, int64_t *outlen, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    *out = NULL; *outlen = 0; *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    if (fd < 0) { *msg = lx_net_lit("UnixSocket: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UnixSocket: max 必须大于 0"); return 1; }
+    if (max > 67108864) { *msg = lx_net_lit("UnixSocket: max 超过 64 MiB 上限"); return 1; }
+#ifndef __linux__
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持 SCM_CREDENTIALS");
+    return 2;
+#else
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    char *buf = (char *)malloc((size_t)max);
+    if (!buf) { *msg = lx_net_lit("UnixSocket: 内存不足"); return 3; }
+    for (;;) {
+        struct iovec iov;
+        iov.iov_base = buf;
+        iov.iov_len = (size_t)max;
+        char ctrl[CMSG_SPACE(sizeof(struct ucred))];
+        memset(ctrl, 0, sizeof ctrl);
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctrl;
+        mh.msg_controllen = sizeof ctrl;
+        ssize_t n = recvmsg((int)fd, &mh, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(buf);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixSocket recv_with_credentials", e);
+            return 2;
+        }
+        if (n == 0) { free(buf); return 0; }
+        if (mh.msg_flags & MSG_CTRUNC) {
+            free(buf);
+            *msg = lx_net_lit("UnixSocket: 凭据控制消息被截断");
+            return 2;
+        }
+        int got = 0;
+        struct ucred cr;
+        memset(&cr, 0, sizeof cr);
+        struct cmsghdr *cm;
+        for (cm = CMSG_FIRSTHDR(&mh); cm != NULL; cm = CMSG_NXTHDR(&mh, cm)) {
+            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS &&
+                cm->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+                memcpy(&cr, CMSG_DATA(cm), sizeof cr);
+                got = 1;
+                break;
+            }
+        }
+        if (!got) {
+            free(buf);
+            *msg = lx_net_lit("UnixSocket: 未收到凭据");
+            return 2;
+        }
+        *out = buf;
+        *outlen = (int64_t)n;
+        *out_pid = (int32_t)cr.pid;
+        *out_uid = (int64_t)cr.uid;
+        *out_gid = (int64_t)cr.gid;
+        return 0;
+    }
+#endif
+}
+static int32_t lx_net_unix_dgram_recv_cred(int64_t fd, int64_t max, int32_t with_from, char **out, int64_t *outlen, lx_str *out_path, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid, lx_str *msg) {
+    *out = NULL; *outlen = 0; *out_path = (lx_str){ NULL, 0 };
+    *out_pid = 0; *out_uid = 0; *out_gid = 0;
+    if (fd < 0) { *msg = lx_net_lit("UnixDatagram: 无效句柄"); return 1; }
+    if (max <= 0) { *msg = lx_net_lit("UnixDatagram: max 必须大于 0"); return 1; }
+#ifndef __linux__
+    (void)with_from;
+    *msg = lx_net_lit("UnixSocket: 当前平台不支持 SCM_CREDENTIALS");
+    return 2;
+#else
+    int32_t w = lx_net_sock_read_wait((int)fd, msg);
+    if (w != 0) return w;
+    if (max < 0 || (uint64_t)max > (uint64_t)((size_t)-1) - 1) { *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+    char *tmp = (char *)malloc((size_t)max + 1);
+    if (!tmp) { *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+    for (;;) {
+        struct sockaddr_un from;
+        socklen_t fromlen = (socklen_t)sizeof from;
+        memset(&from, 0, sizeof from);
+        struct iovec iov;
+        iov.iov_base = tmp;
+        iov.iov_len = (size_t)max + 1;
+        char ctrl[CMSG_SPACE(sizeof(struct ucred))];
+        memset(ctrl, 0, sizeof ctrl);
+        struct msghdr mh;
+        memset(&mh, 0, sizeof mh);
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctrl;
+        mh.msg_controllen = sizeof ctrl;
+        mh.msg_name = with_from ? (void *)&from : NULL;
+        mh.msg_namelen = with_from ? fromlen : 0;
+        ssize_t n = recvmsg((int)fd, &mh, 0);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            free(tmp);
+            if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
+            *msg = lx_net_err("UnixDatagram recv_with_credentials", e);
+            return 2;
+        }
+        if (n > max) {
+            free(tmp);
+            *msg = lx_net_lit("UnixDatagram: 数据报超过 max 字节");
+            return 2;
+        }
+        if (mh.msg_flags & MSG_CTRUNC) {
+            free(tmp);
+            *msg = lx_net_lit("UnixSocket: 凭据控制消息被截断");
+            return 2;
+        }
+        int got = 0;
+        struct ucred cr;
+        memset(&cr, 0, sizeof cr);
+        struct cmsghdr *cm;
+        for (cm = CMSG_FIRSTHDR(&mh); cm != NULL; cm = CMSG_NXTHDR(&mh, cm)) {
+            if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS &&
+                cm->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+                memcpy(&cr, CMSG_DATA(cm), sizeof cr);
+                got = 1;
+                break;
+            }
+        }
+        if (!got) {
+            free(tmp);
+            *msg = lx_net_lit("UnixSocket: 未收到凭据");
+            return 2;
+        }
+        if (with_from) {
+            fromlen = mh.msg_namelen;
+            size_t off = (size_t)offsetof(struct sockaddr_un, sun_path);
+            if (from.sun_family == AF_UNIX && (size_t)fromlen > off) {
+                size_t avail = (size_t)fromlen - off;
+                if (avail > sizeof(from.sun_path)) avail = sizeof(from.sun_path);
+                if (avail > 0 && from.sun_path[0] == '\0') {
+                    size_t nlen = avail > 1 ? avail - 1 : 0;
+                    char pb[sizeof(from.sun_path) + 1];
+                    pb[0] = '@';
+                    if (nlen > 0) memcpy(pb + 1, from.sun_path + 1, nlen);
+                    *out_path = lx_net_strdup(pb, (int64_t)(nlen + 1));
+                } else {
+                    size_t plen = 0;
+                    while (plen < avail && from.sun_path[plen] != '\0') plen++;
+                    if (plen > 0) *out_path = lx_net_strdup(from.sun_path, (int64_t)plen);
+                }
+            }
+        }
+        if (n > 0) {
+            char *buf = (char *)malloc((size_t)n);
+            if (!buf) { free(tmp); *msg = lx_net_lit("UnixDatagram: 内存不足"); return 3; }
+            memcpy(buf, tmp, (size_t)n);
+            *out = buf;
+            *outlen = (int64_t)n;
+        }
+        *out_pid = (int32_t)cr.pid;
+        *out_uid = (int64_t)cr.uid;
+        *out_gid = (int64_t)cr.gid;
+        free(tmp);
+        return 0;
+    }
+#endif
 }
 "#
             .replace("__NET_NOSIGPIPE__", nosigpipe)
@@ -27760,6 +28000,36 @@ static void __N___clear(__N__ *m) {
                             .instantiate_enum("Result", &[CTy::Str, CTy::Str])
                             .map(CTy::Named),
                         "net_tls_alpn_selected" => Some(CTy::Str),
+                        "net_unix_set_passcred_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "net_unix_peer_credentials" => {
+                            let tup = vec![CTy::I32, CTy::I64, CTy::I64];
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
+                        "net_unix_recv_cred_fd" => {
+                            let tup =
+                                vec![CTy::Vec(Box::new(CTy::U8)), CTy::I32, CTy::I64, CTy::I64];
+                            self.ensure_vec(&CTy::U8);
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
+                        "net_unix_dgram_recv_cred_fd" => {
+                            let tup = vec![
+                                CTy::Vec(Box::new(CTy::U8)),
+                                CTy::Str,
+                                CTy::I32,
+                                CTy::I64,
+                                CTy::I64,
+                            ];
+                            self.ensure_vec(&CTy::U8);
+                            self.ensure_tuple(&tup);
+                            self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                                .map(CTy::Named)
+                        }
                         "net_local_port_fd" | "net_peer_port_fd" => self
                             .instantiate_enum("Result", &[CTy::I32, CTy::Str])
                             .map(CTy::Named),
@@ -32842,55 +33112,8 @@ static void __N___clear(__N__ *m) {
                 return self.async_net_future_expr(&name, args, span);
             }
             // 同步 TCP 底层原语（core::net::TcpStream 包装）
-            "net_connect_fd" => {
-                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
-                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
-                    return ("0".to_string(), Some(CTy::Unit));
-                };
-                let (h, ht) = match args.first() {
-                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
-                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
-                };
-                let h = self.coerce(&ht, &CTy::Str, h);
-                let (p, pt) = match args.get(1) {
-                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
-                    None => ("0".to_string(), Some(CTy::I32)),
-                };
-                let p = self.coerce(&pt, &CTy::I32, p);
-                (
-                    format!(
-                        "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
-                         int32_t _nc = lx_net_connect(_nh, _np, &_nfd, &_nm); {rname} _nr; \
-                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
-                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
-                    ),
-                    Some(CTy::Named(rname)),
-                )
-            }
-            "net_listen_fd" => {
-                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
-                    self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
-                    return ("0".to_string(), Some(CTy::Unit));
-                };
-                let (h, ht) = match args.first() {
-                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
-                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
-                };
-                let h = self.coerce(&ht, &CTy::Str, h);
-                let (p, pt) = match args.get(1) {
-                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
-                    None => ("0".to_string(), Some(CTy::I32)),
-                };
-                let p = self.coerce(&pt, &CTy::I32, p);
-                (
-                    format!(
-                        "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
-                         int32_t _nc = lx_net_listen(_nh, _np, &_nfd, &_nm); {rname} _nr; \
-                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
-                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
-                    ),
-                    Some(CTy::Named(rname)),
-                )
+            "net_connect_fd" | "net_listen_fd" => {
+                return self.gen_net_connect_listen_builtin(&name, args, span);
             }
             "net_accept_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
@@ -32918,7 +33141,11 @@ static void __N___clear(__N__ *m) {
             | "net_unix_dgram_send_fd"
             | "net_unix_dgram_send_to_fd"
             | "net_unix_dgram_recv_fd"
-            | "net_unix_dgram_recv_from_fd" => {
+            | "net_unix_dgram_recv_from_fd"
+            | "net_unix_peer_credentials"
+            | "net_unix_set_passcred_fd"
+            | "net_unix_recv_cred_fd"
+            | "net_unix_dgram_recv_cred_fd" => {
                 return self.gen_net_unix_dgram_sync_builtin(&name, args, span);
             }
             "net_unix_connect_fd" | "net_unix_listen_fd" => {
@@ -34000,13 +34227,158 @@ static void __N___clear(__N__ *m) {
             Some(CTy::Named(rname)),
         )
     }
+    fn gen_net_connect_listen_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> (String, Option<CTy>) {
+        let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+            self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);
+            return ("0".to_string(), Some(CTy::Unit));
+        };
+        let (h, ht) = match args.first() {
+            Some(a) => self.expr_expect(a, Some(CTy::Str)),
+            None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+        };
+        let h = self.coerce(&ht, &CTy::Str, h);
+        let (p, pt) = match args.get(1) {
+            Some(a) => self.expr_expect(a, Some(CTy::I32)),
+            None => ("0".to_string(), Some(CTy::I32)),
+        };
+        let p = self.coerce(&pt, &CTy::I32, p);
+        let call = if name == "net_connect_fd" {
+            "lx_net_connect"
+        } else {
+            "lx_net_listen"
+        };
+        (
+            format!(
+                "__extension__ ({{ lx_str _nh = {h}; int32_t _np = {p}; int64_t _nfd = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                 int32_t _nc = {call}(_nh, _np, &_nfd, &_nm); {rname} _nr; \
+                 if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nfd; }} \
+                 else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+            ),
+            Some(CTy::Named(rname)),
+        )
+    }
     fn gen_net_unix_dgram_sync_builtin(
         &mut self,
         name: &str,
         args: &[Expr],
         span: Span,
     ) -> (String, Option<CTy>) {
+        let i64_arg = |this: &mut Self, idx: usize| -> String {
+            let (v, ty) = match args.get(idx) {
+                Some(a) => this.expr_expect(a, Some(CTy::I64)),
+                None => ("0".to_string(), Some(CTy::I64)),
+            };
+            this.coerce(&ty, &CTy::I64, v)
+        };
         match name {
+            "net_unix_peer_credentials" => {
+                let tup = vec![CTy::I32, CTy::I64, CTy::I64];
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 Unix 凭据结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int32_t _npid = 0; int64_t _nuid = 0; int64_t _ngid = 0; \
+                         lx_str _nm = (lx_str){{ NULL, 0 }}; int32_t _nc = lx_net_unix_peer_credentials(_nf, &_npid, &_nuid, &_ngid, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = _npid; _nr.u.Ok.f0.f1 = _nuid; _nr.u.Ok.f0.f2 = _ngid; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_set_passcred_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建 `Result<(), str>` 实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let (on, ont) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let on = self.coerce(&ont, &CTy::I32, on);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int32_t _non = {on}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_unix_set_passcred(_nf, _non, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_recv_cred_fd" => {
+                let tup = vec![CTy::Vec(Box::new(CTy::U8)), CTy::I32, CTy::I64, CTy::I64];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err("LX0250", "内建 Unix 凭据读取结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let m = i64_arg(self, 1);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; char *_nb = NULL; int64_t _nl = 0; \
+                         int32_t _npid = 0; int64_t _nuid = 0; int64_t _ngid = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_unix_recv_cred(_nf, _nmx, &_nb, &_nl, &_npid, &_nuid, &_ngid, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); \
+                         _nr.u.Ok.f0.f1 = _npid; _nr.u.Ok.f0.f2 = _nuid; _nr.u.Ok.f0.f3 = _ngid; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "net_unix_dgram_recv_cred_fd" => {
+                let tup = vec![
+                    CTy::Vec(Box::new(CTy::U8)),
+                    CTy::Str,
+                    CTy::I32,
+                    CTy::I64,
+                    CTy::I64,
+                ];
+                self.ensure_vec(&CTy::U8);
+                self.ensure_tuple(&tup);
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Tuple(tup), CTy::Str])
+                else {
+                    self.err(
+                        "LX0250",
+                        "内建 UnixDatagram 凭据读取结果类型实例化失败",
+                        span,
+                    );
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let m = i64_arg(self, 1);
+                let (wf, wft) = match args.get(2) {
+                    Some(a) => self.expr_expect(a, Some(CTy::I32)),
+                    None => ("0".to_string(), Some(CTy::I32)),
+                };
+                let wf = self.coerce(&wft, &CTy::I32, wf);
+                let vname = self.ensure_vec(&CTy::U8);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _nmx = {m}; int32_t _nwf = {wf}; \
+                         char *_nb = NULL; int64_t _nl = 0; lx_str _np = (lx_str){{ NULL, 0 }}; \
+                         int32_t _npid = 0; int64_t _nuid = 0; int64_t _ngid = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_net_unix_dgram_recv_cred(_nf, _nmx, _nwf, &_nb, &_nl, &_np, &_npid, &_nuid, &_ngid, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0.f0 = (({vname}){{ (void *)_nb, _nl, _nl }}); _nr.u.Ok.f0.f1 = _np; \
+                         _nr.u.Ok.f0.f2 = _npid; _nr.u.Ok.f0.f3 = _nuid; _nr.u.Ok.f0.f4 = _ngid; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
             "net_unix_dgram_bind_fd" | "net_unix_dgram_connect_fd" => {
                 let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
                     self.err("LX0250", "内建 `Result<i64, str>` 实例化失败", span);

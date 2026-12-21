@@ -990,6 +990,14 @@ impl AsyncUdpSocket {
 // Linux 上路径以 '@'（或 '\0'）开头表示抽象命名空间（无文件系统项），其余 POSIX 返回
 // Err("UnixSocket: 当前平台不支持抽象命名空间")；Windows 上全部方法返回
 // Err("UnixSocket: 当前平台不支持")。
+// Unix domain socket 对端凭据（Linux SO_PEERCRED / SCM_CREDENTIALS；macOS getpeereid）：
+// pid 为 0 表示该平台不提供进程号（macOS/BSD 仅 uid/gid）。
+pub struct PeerCredentials {
+    pub pid: i32,
+    pub uid: i64,
+    pub gid: i64,
+}
+
 pub struct UnixStream {
     fd: i64,
     tls: i64,
@@ -1129,6 +1137,34 @@ impl UnixStream {
             return Result::Err("UnixStream: 已关闭")
         }
         net_set_timeout_fd(self.fd, ms)
+    }
+
+    // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
+    fn peer_credentials(&self): Result<PeerCredentials, str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        let t = net_unix_peer_credentials(self.fd)?
+        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+    }
+
+    // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
+    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        let v: i32 = if enabled { 1 } else { 0 }
+        net_unix_set_passcred_fd(self.fd, v)
+    }
+
+    // 接收数据并附带内核 SCM_CREDENTIALS（需先 set_passcred(true)；EOF 返回空数据 + 零凭据）
+    fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("UnixStream: 已关闭")
+        }
+        let t = net_unix_recv_cred_fd(self.fd, max as i64)?
+        let cred = PeerCredentials { pid: t.1, uid: t.2, gid: t.3 }
+        Result::Ok((t.0, cred))
     }
 
     // 幂等关闭：已关闭直接 Ok；不删除绑定的 socket 文件
@@ -1403,6 +1439,15 @@ impl AsyncUnixStream {
         r
     }
 
+    // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
+    fn peer_credentials(&self): Result<PeerCredentials, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixStream: 已关闭")
+        }
+        let t = net_unix_peer_credentials(self.fd)?
+        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+    }
+
     async fn quiesce(&mut self): Result<(), str> {
         if self.closed {
             return Result::Err("AsyncUnixStream: 已关闭")
@@ -1572,6 +1617,47 @@ impl UnixDatagram {
         net_set_timeout_fd(self.fd, ms)
     }
 
+    // 查询连接对端凭据（未 connect 时由系统返回 Err）
+    fn peer_credentials(&self): Result<PeerCredentials, str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        let t = net_unix_peer_credentials(self.fd)?
+        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+    }
+
+    // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
+    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        let v: i32 = if enabled { 1 } else { 0 }
+        net_unix_set_passcred_fd(self.fd, v)
+    }
+
+    // 读取已 connect 对端的数据报并附带 SCM_CREDENTIALS（需先 set_passcred(true)）
+    fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        if !self.connected {
+            return Result::Err("UnixDatagram: 未 connect")
+        }
+        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 0)?
+        let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
+        Result::Ok((t.0, cred))
+    }
+
+    // 读取任意来源的数据报、来源路径与 SCM_CREDENTIALS（需先 set_passcred(true)）
+    fn recv_from_with_credentials(&mut self, max: usize): Result<(Vec<u8>, str, PeerCredentials), str> {
+        if self.closed {
+            return Result::Err("UnixDatagram: 已关闭")
+        }
+        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 1)?
+        let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
+        Result::Ok((t.0, t.1, cred))
+    }
+
     // 幂等关闭；不删除绑定的 socket 文件
     fn close(&mut self): Result<(), str> {
         if self.closed {
@@ -1642,6 +1728,15 @@ impl AsyncUnixDatagram {
         }
         let r = net_async_unix_dgram_send_to(self.fd, data, path).await
         r
+    }
+
+    // 查询连接对端凭据（未 connect 时由系统返回 Err；不阻塞、无需 await）
+    fn peer_credentials(&self): Result<PeerCredentials, str> {
+        if self.closed {
+            return Result::Err("AsyncUnixDatagram: 已关闭")
+        }
+        let t = net_unix_peer_credentials(self.fd)?
+        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
     }
 
     async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {

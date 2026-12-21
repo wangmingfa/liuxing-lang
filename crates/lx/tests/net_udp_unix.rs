@@ -1374,3 +1374,301 @@ fn udp_broadcast_and_multicast_options_offline() {
         );
     }
 }
+
+/// Unix socket 凭据离线回归：`tests/core/net_unix_credentials.lx`。
+#[cfg(unix)]
+#[test]
+fn unix_credentials_offline_paths() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../tests/core/net_unix_credentials.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    let want = "\
+recv_from_zero UnixDatagram: max 必须大于 0
+recv_unconnect UnixDatagram: 未 connect
+closed_peer UnixDatagram: 已关闭
+closed_passcred UnixDatagram: 已关闭
+closed_recv UnixDatagram: 已关闭
+closed_recv_from UnixDatagram: 已关闭
+a_closed_peer AsyncUnixDatagram: 已关闭
+";
+    assert_eq!(stdout, want);
+}
+
+#[cfg(unix)]
+fn id_number(flag: &str) -> String {
+    let out = Command::new("id").arg(flag).output().expect("执行 id");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// 非 Linux POSIX：peer_credentials 走 getpeereid（pid=0），
+/// SCM_CREDENTIALS 消息凭据统一返回明确不支持错误。
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn unix_credentials_non_linux_unsupported() {
+    let p1 = unix_sock_path("cred-a");
+    let p2 = unix_sock_path("cred-b");
+    let p3 = unix_sock_path("cred-c");
+    let s1 = p1.to_string_lossy().replace('\\', "\\\\");
+    let s2 = p2.to_string_lossy().replace('\\', "\\\\");
+    let s3 = p3.to_string_lossy().replace('\\', "\\\\");
+    let uid = id_number("-u");
+    let gid = id_number("-g");
+    let src = format!(
+        r#"use core::net::AsyncUnixStream
+use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {{
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let msg = "ping".to_bytes()
+    s.send(&msg[..])?
+    let _ = s.close()
+    Result::Ok(4)
+}}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {{
+    spawn_thread {{ clientOnce(path) }}
+}}
+
+async fn main(): Result<(), str> {{
+    let path = "{s1}"
+    let b = UnixListener::bind(path)
+    let mut listener = b?
+    let t = startClient(path)
+    let a = listener.accept()
+    let mut conn = a?
+    let pcr = conn.peer_credentials()
+    let pc = pcr?
+    println("peer pid=" + to_string(pc.pid as i64) + " uid=" + to_string(pc.uid) + " gid=" + to_string(pc.gid))
+    match conn.set_passcred(true) {{
+        Result::Err(e1) => println("set_passcred " + e1),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match conn.recv_with_credentials(16) {{
+        Result::Err(e2) => println("recv_cred " + e2),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = conn.close()
+    let _ = listener.close()
+    let jr = t.await
+    let _ = jr?
+    match conn.peer_credentials() {{
+        Result::Err(e3) => println("closed_peer " + e3),
+        Result::Ok(_) => println("unexpected"),
+    }}
+
+    // 异步客户端 peer_credentials 同步查询，无需 await
+    let path2 = "{s2}"
+    let b2 = UnixListener::bind(path2)
+    let mut l2 = b2?
+    let acr = AsyncUnixStream::connect(path2).await
+    let mut acli = acr?
+    let ar = l2.accept()
+    let mut asrv = ar?
+    let apcr = acli.peer_credentials()
+    let apc = apcr?
+    println("async_peer pid=" + to_string(apc.pid as i64) + " uid=" + to_string(apc.uid) + " gid=" + to_string(apc.gid))
+    let q = acli.quiesce().await
+    q?
+    let _ = acli.close()
+    let _ = asrv.close()
+    let _ = l2.close()
+
+    // datagram：连接后 max=0 校验先于平台检查；未连接 recv_with_credentials 先报未 connect
+    let path3 = "{s3}"
+    let db = UnixDatagram::bind(path3)
+    let mut ds = db?
+    match ds.recv_with_credentials(16) {{
+        Result::Err(e4) => println("dgram_unconnect " + e4),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match ds.set_passcred(true) {{
+        Result::Err(e5) => println("dgram_passcred " + e5),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    match ds.recv_from_with_credentials(16) {{
+        Result::Err(e6) => println("dgram_recv_cred " + e6),
+        Result::Ok(_) => println("unexpected"),
+    }}
+    let _ = ds.close()
+    Result::Ok(())
+}}
+"#
+    );
+    let (out, err, rc) = run_script("unix_creds_nonlinux.lx", &src, &[]);
+    let _ = std::fs::remove_file(&p1);
+    let _ = std::fs::remove_file(&p2);
+    let _ = std::fs::remove_file(&p3);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = format!(
+        "\
+peer pid=0 uid={uid} gid={gid}
+set_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+closed_peer UnixStream: 已关闭
+async_peer pid=0 uid={uid} gid={gid}
+dgram_unconnect UnixDatagram: 未 connect
+dgram_passcred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+dgram_recv_cred UnixSocket: 当前平台不支持 SCM_CREDENTIALS
+"
+    );
+    assert_eq!(out, want);
+}
+
+/// Linux 真实凭据回环：SO_PEERCRED 与 SO_PASSCRED/SCM_CREDENTIALS（stream + datagram）。
+#[cfg(target_os = "linux")]
+#[test]
+fn unix_credentials_linux_roundtrip() {
+    let pid = std::process::id().to_string();
+    let uid = id_number("-u");
+    let gid = id_number("-g");
+    let src = LINUX_CRED_SRC.replace("__PID__", &pid);
+    let (out, err, rc) = run_script("unix_creds_linux.lx", &src, &[]);
+    assert_eq!(rc, 0, "stderr: {err}\nstdout: {out}");
+    assert!(err.is_empty(), "不应有诊断：{err}");
+    let want = format!(
+        "\
+stream_zero UnixSocket: max 必须大于 0
+client_peer pid_pos=true uid={uid} gid={gid}
+stream_recv len=4 same_uid=true same_gid=true same_pid=true pid_pos=true uid={uid} gid={gid}
+dgram_no_cred UnixSocket: 未收到凭据
+dgram_recv len=5 peer_ok=true same_uid=true same_gid=true same_pid=true pid_pos=true uid={uid} gid={gid}
+dgram_conn_zero UnixDatagram: max 必须大于 0
+"
+    );
+    assert_eq!(out, want);
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_CRED_SRC: &str = r#"use core::net::UnixDatagram
+use core::net::UnixListener
+use core::net::UnixStream
+
+fn clientOnce(path: str): Result<i64, str> {
+    let c = UnixStream::connect(path)
+    let mut s = c?
+    let gr = s.recv(8)
+    let g = gr?
+    let msg = "ping".to_bytes()
+    s.send(&msg[..])?
+    let pr = s.peer_credentials()
+    let pc = pr?
+    println("client_peer pid_pos=" + to_string(pc.pid > 0) + " uid=" + to_string(pc.uid) + " gid=" + to_string(pc.gid))
+    let _ = s.close()
+    Result::Ok(g.len() as i64)
+}
+
+fn startClient(path: str): JoinHandle<Result<i64, str>> {
+    spawn_thread { clientOnce(path) }
+}
+
+fn main(): Result<(), str> {
+    let spath = "@lx-cred-stream-__PID__"
+    let b = UnixListener::bind(spath)
+    let mut listener = b?
+    let t = startClient(spath)
+    let a = listener.accept()
+    let mut conn = a?
+    let pcr = conn.peer_credentials()
+    let pc = pcr?
+    let sp = conn.set_passcred(true)
+    sp?
+    match conn.recv_with_credentials(0) {
+        Result::Err(e7) => println("stream_zero " + e7),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let go = "go".to_bytes()
+    conn.send(&go[..])?
+    let dr = conn.recv_with_credentials(64)
+    let pair = dr?
+    let rc = pair.1
+    println("stream_recv len=" + to_string(pair.0.len() as i64) + " same_uid=" + to_string(rc.uid == pc.uid) + " same_gid=" + to_string(rc.gid == pc.gid) + " same_pid=" + to_string(rc.pid == pc.pid) + " pid_pos=" + to_string(rc.pid > 0) + " uid=" + to_string(rc.uid) + " gid=" + to_string(rc.gid))
+    let _ = conn.close()
+    let _ = listener.close()
+    let res = t.await
+    let _ = res?
+
+    let dpath = "@lx-cred-dgram-__PID__-srv"
+    let cpath = "@lx-cred-dgram-__PID__-cli"
+    let sb = UnixDatagram::bind(dpath)
+    let mut server = sb?
+    let cb = UnixDatagram::bind(cpath)
+    let mut client = cb?
+    // 未启用 SO_PASSCRED 时收到普通数据报没有凭据
+    let raw = "a".to_bytes()
+    client.send_to(&raw[..], dpath)?
+    match server.recv_from_with_credentials(64) {
+        Result::Err(e8) => println("dgram_no_cred " + e8),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let ssp = server.set_passcred(true)
+    ssp?
+    let msg = "hello".to_bytes()
+    client.send_to(&msg[..], dpath)?
+    let rr = server.recv_from_with_credentials(64)
+    let dt = rr?
+    let dc = dt.2
+    println("dgram_recv len=" + to_string(dt.0.len() as i64) + " peer_ok=" + to_string(dt.1 == cpath) + " same_uid=" + to_string(dc.uid == pc.uid) + " same_gid=" + to_string(dc.gid == pc.gid) + " same_pid=" + to_string(dc.pid == pc.pid) + " pid_pos=" + to_string(dc.pid > 0) + " uid=" + to_string(dc.uid) + " gid=" + to_string(dc.gid))
+    let conr = UnixDatagram::connect(dpath)
+    let mut conn_d = conr?
+    match conn_d.recv_with_credentials(0) {
+        Result::Err(e9) => println("dgram_conn_zero " + e9),
+        Result::Ok(_) => println("unexpected"),
+    }
+    let _ = conn_d.close()
+    let _ = client.close()
+    let _ = server.close()
+    Result::Ok(())
+}
+"#;
+
+/// 示例离线运行：Linux 走真实凭据回环，其余 POSIX 输出 SCM_CREDENTIALS 不支持。
+#[cfg(unix)]
+#[test]
+fn unix_credentials_example_runs() {
+    let cleanup = || {
+        for p in [
+            "/tmp/lx_unix_cred_demo.sock",
+            "/tmp/lx_unix_cred_dgram_demo.sock",
+            "/tmp/lx_unix_cred_dgram_client.sock",
+        ] {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+    cleanup();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(format!(
+            "{}/../../examples/std/unix_credentials.lx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .output()
+        .expect("启动 lx");
+    cleanup();
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stderr.is_empty(), "不应有诊断：{stderr}");
+    let want = if cfg!(target_os = "linux") {
+        "\
+client peer pid_positive=true
+stream len=4 same_uid=true same_gid=true same_pid=true pid_positive=true
+dgram len=5 peer_ok=true cred_matches_stream=true
+"
+    } else {
+        "credentials unavailable: UnixSocket: 当前平台不支持 SCM_CREDENTIALS\n"
+    };
+    assert_eq!(stdout, want);
+}
