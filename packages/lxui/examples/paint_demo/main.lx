@@ -7,6 +7,7 @@
 // MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制、
 // SidebarItem/Field/Dialog/AlertDialog 真实绘制、
 // List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制、
+// Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -117,6 +118,20 @@ fn seven(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget, g: Wi
     v.push(e)
     v.push(f)
     v.push(g)
+    return v
+}
+
+fn nine(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget, f: Widget, g: Widget, h: Widget, i: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v.push(f)
+    v.push(g)
+    v.push(h)
+    v.push(i)
     return v
 }
 
@@ -447,4 +462,50 @@ fn main() {
     println(`tree=${px(&dt2_bmp, 18, 42)}|${px(&dt2_bmp, 22, 22)}|${px(&dt2_bmp, 36, 22)}`)
     println(`pagination=${px(&dt2_bmp, 105, 72)}`)
     println(`description_list=${px(&dt2_bmp, 70, 100)}|${px(&dt2_bmp, 70, 110)}`)
+
+    // T. 浮层容器：弹出气泡/底部抽屉/侧边抽屉/下拉菜单/右键菜单/菜单栏/菜单/悬停卡片/浮动面板（Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制）
+    let t_po = Widget::popover_arrow(one(Widget::spacer(60.0f32, 20.0f32)))
+    let po_root = Widget::container(Style::default().p(10.0f32).bg(white), one(t_po))
+    let po_bmp = render_widget(&po_root, 100.0f32, 50.0f32, white, &theme, 1.0f32)
+    let t_sh = Widget::sheet(one(Widget::spacer(60.0f32, 40.0f32)))
+    let t_dr = Widget::drawer_side("left", one(Widget::spacer(50.0f32, 40.0f32)))
+    let t_dm = Widget::dropdown_menu(one(Widget::spacer(60.0f32, 20.0f32)))
+    let t_cm = Widget::context_menu(one(Widget::spacer(60.0f32, 20.0f32)))
+    let t_mn = Widget::menu(one(Widget::spacer(60.0f32, 20.0f32)))
+    let t_hc = Widget::hover_card(one(Widget::spacer(40.0f32, 20.0f32)))
+    let t_fp = Widget::floating_panel_title("Panel", one(Widget::spacer(60.0f32, 20.0f32)))
+    let ovc_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), seven(t_sh, t_dr, t_dm, t_cm, t_mn, t_hc, t_fp))
+    let ovc_bmp = render_widget(&ovc_root, 140.0f32, 320.0f32, white, &theme, 1.0f32)
+    let t_mb = Widget::menu_bar(one(Widget::spacer(20.0f32, 20.0f32)))
+    let mb_root = Widget::container(Style::default().p(10.0f32).bg(white), one(t_mb))
+    let mb_bmp = render_widget(&mb_root, 140.0f32, 52.0f32, white, &theme, 1.0f32)
+    assert(px(&po_bmp, 40, 10) == "228,228,231,255")
+    assert(px(&po_bmp, 40, 29) == "196,196,204,255")
+    assert(px(&ovc_bmp, 40, 10) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 19) == "196,196,204,255")
+    assert(px(&ovc_bmp, 10, 74) == "196,196,204,255")
+    assert(px(&ovc_bmp, 40, 56) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 102) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 114) == "255,255,255,255")
+    assert(px(&ovc_bmp, 40, 136) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 148) == "255,255,255,255")
+    assert(px(&ovc_bmp, 40, 170) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 182) == "255,255,255,255")
+    assert(px(&ovc_bmp, 40, 204) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 220) == "255,255,255,255")
+    assert(px(&ovc_bmp, 40, 254) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 286) == "228,228,231,255")
+    assert(px(&ovc_bmp, 40, 295) == "255,255,255,255")
+    assert(px(&ovc_bmp, 24, 264) == "24,24,27,255")
+    assert(px(&mb_bmp, 40, 41) == "228,228,231,255")
+    assert(px(&mb_bmp, 40, 20) == "255,255,255,255")
+    println(`popover=${px(&po_bmp, 40, 10)}|${px(&po_bmp, 40, 29)}`)
+    println(`sheet=${px(&ovc_bmp, 40, 10)}|${px(&ovc_bmp, 40, 19)}`)
+    println(`drawer=${px(&ovc_bmp, 10, 74)}|${px(&ovc_bmp, 40, 56)}`)
+    println(`dropdown_menu=${px(&ovc_bmp, 40, 102)}|${px(&ovc_bmp, 40, 114)}`)
+    println(`context_menu=${px(&ovc_bmp, 40, 136)}|${px(&ovc_bmp, 40, 148)}`)
+    println(`menu_bar=${px(&mb_bmp, 40, 41)}|${px(&mb_bmp, 40, 20)}`)
+    println(`menu=${px(&ovc_bmp, 40, 170)}|${px(&ovc_bmp, 40, 182)}`)
+    println(`hover_card=${px(&ovc_bmp, 40, 204)}|${px(&ovc_bmp, 40, 220)}`)
+    println(`floating_panel=${px(&ovc_bmp, 40, 254)}|${px(&ovc_bmp, 40, 286)}|${px(&ovc_bmp, 24, 264)}|${px(&ovc_bmp, 40, 295)}`)
 }

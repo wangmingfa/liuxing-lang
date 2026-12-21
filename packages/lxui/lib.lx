@@ -97,9 +97,11 @@
 //!   `sheet`/`drawer`/`dropdown_menu`/`context_menu`/`menu_bar`/`menu`/`menu_item`/
 //!   `submenu`/`menu_label`/`menu_separator`/`toast`/`tooltip`/`hover_card`/`floating_panel`。
 //!   浮层类（popover/sheet/drawer/dropdown_menu/context_menu/menu/hover_card/floating_panel）
-//!   为带阴影背景的容器（Content::Box + children）；dialog/alert_dialog 用 Dialog/AlertDialog
+//!   用专属 Content 变体（Popover/Sheet/Drawer/DropdownMenu/ContextMenu/Menu/HoverCard/
+//!   FloatingPanel，paint 绘制外框/抓取柄/侧边/标题栏，见 §7.39）；dialog/alert_dialog 用 Dialog/AlertDialog
 //!   变体绘制标题（见 §7.37）；菜单项/子菜单/菜单标签/分隔线/轻提示/提示气泡用 MenuItem/Submenu/
-//!   MenuLabel/MenuSeparator/Toast/Tooltip 变体（paint 真实绘制，见 §7.36）；`menu_bar` 为水平容器。
+//!   MenuLabel/MenuSeparator/Toast/Tooltip 变体（paint 真实绘制，见 §7.36）；`menu_bar` 为
+//!   水平容器（Content::MenuBar，paint 绘制底边分隔线，见 §7.39）。
 //!
 //! 数据组 widget 构造函数（设计稿阶段 5 第五批）：
 //! - `lxui::widget`：数据组 8 标签构造函数：`list`/`keyed_list`/`table`/`table_column`/
@@ -335,6 +337,19 @@
 //! - `lxui::frame::assertions`：`KIND_LIST`（40）/`KIND_KEYED_LIST`（41）/`KIND_TABLE`（42）/`KIND_TABLE_COLUMN`（43）/
 //!   `KIND_TREE`（44）/`KIND_TREE_ITEM`（45）/`KIND_PAGINATION`（46）/`KIND_DESCRIPTION_LIST`（47）。
 //! - `examples/paint_demo/` 追加 S 段逐像素断言；`examples/data_widget_demo/` 追加种类编码与标题/文字输出。
+//!
+//! 浮层容器控件细化第九批（设计稿 §7.39）：
+//! - `lxui::widget`：`Content` 新增 `Popover { arrow }`/`Sheet`/`Drawer { side }`/`DropdownMenu`/`ContextMenu`/
+//!   `MenuBar`/`Menu`/`HoverCard`/`FloatingPanel { title }`；九个原构造函数改用新变体，新增
+//!   `popover_arrow`/`drawer_side`/`floating_panel_title`，`menu_bar` 加 `.w_fill().h(32)`。
+//! - `lxui::paint`：`paint_overlay_surface` 画 1px border 圆角外框；`paint_popover` 底边居中画渐窄三角箭头；
+//!   `paint_sheet` 顶部画 36×4 圆角抓取柄；Drawer 对应侧画 2px 强调边；`paint_menu_bar` 底边画 1px 分隔线；
+//!   `paint_floating_panel` 顶部 32px 标题带画 14px 标题 + 分隔线。
+//! - `lxui::accessibility`：新增 `ROLE_MENU`（25）/`ROLE_MENUBAR`（26），FloatingPanel 标签取 title。
+//! - `lxui::frame::assertions`：`KIND_POPOVER`（48）/`KIND_SHEET`（49）/`KIND_DRAWER`（50）/
+//!   `KIND_DROPDOWN_MENU`（51）/`KIND_CONTEXT_MENU`（52）/`KIND_MENU_BAR`（53）/`KIND_MENU`（54）/
+//!   `KIND_HOVER_CARD`（55）/`KIND_FLOATING_PANEL`（56）。
+//! - `examples/paint_demo/` 追加 T 段逐像素断言；`examples/overlay_widget_demo/` 追加种类编码与标题/侧边输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

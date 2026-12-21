@@ -54,6 +54,15 @@ pub const KIND_TREE: u32 = 44
 pub const KIND_TREE_ITEM: u32 = 45
 pub const KIND_PAGINATION: u32 = 46
 pub const KIND_DESCRIPTION_LIST: u32 = 47
+pub const KIND_POPOVER: u32 = 48
+pub const KIND_SHEET: u32 = 49
+pub const KIND_DRAWER: u32 = 50
+pub const KIND_DROPDOWN_MENU: u32 = 51
+pub const KIND_CONTEXT_MENU: u32 = 52
+pub const KIND_MENU_BAR: u32 = 53
+pub const KIND_MENU: u32 = 54
+pub const KIND_HOVER_CARD: u32 = 55
+pub const KIND_FLOATING_PANEL: u32 = 56
 
 /// 取内容种类编码。
 pub fn content_kind(c: &Content): u32 {
@@ -104,6 +113,15 @@ pub fn content_kind(c: &Content): u32 {
         Content::TreeItem { .. } => KIND_TREE_ITEM,
         Content::Pagination { .. } => KIND_PAGINATION,
         Content::DescriptionList => KIND_DESCRIPTION_LIST,
+        Content::Popover { .. } => KIND_POPOVER,
+        Content::Sheet => KIND_SHEET,
+        Content::Drawer { .. } => KIND_DRAWER,
+        Content::DropdownMenu => KIND_DROPDOWN_MENU,
+        Content::ContextMenu => KIND_CONTEXT_MENU,
+        Content::MenuBar => KIND_MENU_BAR,
+        Content::Menu => KIND_MENU,
+        Content::HoverCard => KIND_HOVER_CARD,
+        Content::FloatingPanel { .. } => KIND_FLOATING_PANEL,
         Content::Image { .. } => KIND_IMAGE,
         Content::Custom { .. } => KIND_CUSTOM,
     }
@@ -166,6 +184,7 @@ fn collect_texts(w: &Widget, out: &mut Vec<str>) {
         Content::AlertDialog { title, .. } => out.push(title),
         Content::TableColumn { title, .. } => out.push(title),
         Content::TreeItem { label, .. } => out.push(label),
+        Content::FloatingPanel { title, .. } => out.push(title),
         _ => {}
     }
     let k = w.children.len()
@@ -205,6 +224,7 @@ pub fn count_text(root: &Widget, needle: str): usize {
         Content::AlertDialog { title, .. } => title.contains(needle),
         Content::TableColumn { title, .. } => title.contains(needle),
         Content::TreeItem { label, .. } => label.contains(needle),
+        Content::FloatingPanel { title, .. } => title.contains(needle),
         _ => false,
     }
     if found {

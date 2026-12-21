@@ -104,6 +104,24 @@ pub enum Content {
     Pagination { page: u32, total: u32 },
     /// 描述列表容器：paint 在相邻子节点之间画 1px border 分隔线。
     DescriptionList,
+    /// 弹出气泡容器：paint 画 1px border 外框，`arrow` 为真时底边居中画向下三角箭头。
+    Popover { arrow: bool },
+    /// 底部抽屉容器：paint 画 1px border 外框 + 顶部居中抓取柄（36×4 圆角条）。
+    Sheet,
+    /// 侧边抽屉容器：`side` 为 "left"/"right"；paint 画 1px border 外框 + 对应侧 2px 强调边。
+    Drawer { side: str },
+    /// 下拉菜单容器：paint 画 1px border 外框。
+    DropdownMenu,
+    /// 右键菜单容器：paint 画 1px border 外框。
+    ContextMenu,
+    /// 菜单栏容器：paint 在底边画 1px border 横线。
+    MenuBar,
+    /// 菜单容器：paint 画 1px border 外框。
+    Menu,
+    /// 悬停卡片容器：paint 画 1px border 外框。
+    HoverCard,
+    /// 浮动面板容器：`title` 非空时顶部 32px 标题带画 14px 标题 + 底部分隔线，子节点下移。
+    FloatingPanel { title: str },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -160,6 +178,15 @@ impl Content {
             Content::TreeItem { label, expanded, depth } => if label.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
             Content::Pagination { page, total } => (0.0f32, 0.0f32),
             Content::DescriptionList => (0.0f32, 0.0f32),
+            Content::Popover { arrow } => (0.0f32, 0.0f32),
+            Content::Sheet => (0.0f32, 0.0f32),
+            Content::Drawer { side } => (0.0f32, 0.0f32),
+            Content::DropdownMenu => (0.0f32, 0.0f32),
+            Content::ContextMenu => (0.0f32, 0.0f32),
+            Content::MenuBar => (0.0f32, 0.0f32),
+            Content::Menu => (0.0f32, 0.0f32),
+            Content::HoverCard => (0.0f32, 0.0f32),
+            Content::FloatingPanel { title } => (0.0f32, 0.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -1010,10 +1037,16 @@ impl Widget {
 
     // ---- 阶段 5 第四批：浮层与菜单组 widget 构造函数（17 标签）----
 
-    /// 弹出气泡（`popover`），容器。
+    /// 弹出气泡（`popover`），容器；paint 画 1px border 外框。
     fn popover(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Popover { arrow: false }, children)
+    }
+
+    /// 带箭头的弹出气泡（`popover`）；paint 在底边居中画向下三角箭头。
+    fn popover_arrow(children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
+        return Widget::new(style, Content::Popover { arrow: true }, children)
     }
 
     /// 对话框（`dialog`），标题 + children；顶部 48px 区域画 16px 标题。
@@ -1028,40 +1061,46 @@ impl Widget {
         return Widget::new(style, Content::AlertDialog { title: title }, children)
     }
 
-    /// 底部抽屉（`sheet`），容器。
+    /// 底部抽屉（`sheet`），容器；paint 画 1px border 外框 + 顶部居中抓取柄。
     fn sheet(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(12.0f32).shadow(20.0f32, -4.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.2f32))
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Sheet, children)
     }
 
-    /// 侧边抽屉（`drawer`），容器。
+    /// 侧边抽屉（`drawer`），右侧默认；容器，paint 画 1px border 外框 + 右侧 2px 强调边。
     fn drawer(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(16.0f32, 0.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Drawer { side: "right" }, children)
     }
 
-    /// 下拉菜单（`dropdown-menu`），容器。
+    /// 指定侧的侧边抽屉（`drawer`），`side` 为 "left"/"right"。
+    fn drawer_side(side: str, children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(16.0f32, 0.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
+        return Widget::new(style, Content::Drawer { side: side }, children)
+    }
+
+    /// 下拉菜单（`dropdown-menu`），容器；paint 画 1px border 外框。
     fn dropdown_menu(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::DropdownMenu, children)
     }
 
-    /// 右键菜单（`context-menu`），容器。
+    /// 右键菜单（`context-menu`），容器；paint 画 1px border 外框。
     fn context_menu(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::ContextMenu, children)
     }
 
-    /// 菜单栏（`menu-bar`），水平容器。
+    /// 菜单栏（`menu-bar`），水平容器；paint 在底边画 1px border 横线。
     fn menu_bar(children: Vec<Widget>): Widget {
-        let style = Style::row()
-        return Widget::new(style, Content::Box, children)
+        let style = Style::row().w_fill().h(32.0f32)
+        return Widget::new(style, Content::MenuBar, children)
     }
 
-    /// 菜单（`menu`），垂直容器。
+    /// 菜单（`menu`），垂直容器；paint 画 1px border 外框。
     fn menu(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::Menu, children)
     }
 
     /// 菜单项（`menu-item`），label 文本；paint 画左对齐 14px 文本。
@@ -1100,16 +1139,22 @@ impl Widget {
         return Widget::new(style, Content::Tooltip { text: content }, Vec::new())
     }
 
-    /// 悬停卡片（`hover-card`），container 容器。
+    /// 悬停卡片（`hover-card`），容器；paint 画 1px border 外框。
     fn hover_card(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(12.0f32)
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::HoverCard, children)
     }
 
-    /// 浮动面板（`floating-panel`），容器。
+    /// 浮动面板（`floating-panel`），容器；paint 画 1px border 外框。
     fn floating_panel(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32))
-        return Widget::new(style, Content::Box, children)
+        return Widget::new(style, Content::FloatingPanel { title: "" }, children)
+    }
+
+    /// 带标题的浮动面板（`floating-panel`）；顶部 32px 标题带画 14px 标题 + 底部分隔线。
+    fn floating_panel_title(title: str, children: Vec<Widget>): Widget {
+        let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).pt(32.0f32)
+        return Widget::new(style, Content::FloatingPanel { title: title }, children)
     }
 
     // ---- 阶段 5 第五批：数据组 widget 构造函数（8 标签）----

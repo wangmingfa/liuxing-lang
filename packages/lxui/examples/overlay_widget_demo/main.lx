@@ -18,6 +18,8 @@ fn text_of(c: &Content): str {
         Content::Tooltip { text, .. } => text,
         Content::Dialog { title, .. } => title,
         Content::AlertDialog { title, .. } => title,
+        Content::FloatingPanel { title, .. } => title,
+        Content::Drawer { side, .. } => side,
         _ => "(non-text)",
     }
 }
@@ -40,6 +42,9 @@ fn kids(): Vec<Widget> {
 fn main() {
     let po = Widget::popover(kids())
     println(`popover_children=${po.children.len()}`)
+    println(`popover_kind=${content_kind(&po.content)}`)
+    let poa = Widget::popover_arrow(kids())
+    println(`popover_arrow_kind=${content_kind(&poa.content)}`)
     let dlg = Widget::dialog("Confirm", kids())
     println(`dialog_children=${dlg.children.len()}`)
     println(`dialog_title=${text_of(&dlg.content)}`)
@@ -50,16 +55,24 @@ fn main() {
     println(`alert_dialog_kind=${content_kind(&ad.content)}`)
     let sh = Widget::sheet(kids())
     println(`sheet_children=${sh.children.len()}`)
+    println(`sheet_kind=${content_kind(&sh.content)}`)
     let dr = Widget::drawer(kids())
     println(`drawer_children=${dr.children.len()}`)
+    println(`drawer_kind=${content_kind(&dr.content)}`)
+    let drl = Widget::drawer_side("left", kids())
+    println(`drawer_side=${text_of(&drl.content)}`)
     let dm = Widget::dropdown_menu(kids())
     println(`dropdown_menu_children=${dm.children.len()}`)
+    println(`dropdown_menu_kind=${content_kind(&dm.content)}`)
     let cm = Widget::context_menu(kids())
     println(`context_menu_children=${cm.children.len()}`)
+    println(`context_menu_kind=${content_kind(&cm.content)}`)
     let mb = Widget::menu_bar(kids())
     println(`menu_bar_children=${mb.children.len()}`)
+    println(`menu_bar_kind=${content_kind(&mb.content)}`)
     let m = Widget::menu(kids())
     println(`menu_children=${m.children.len()}`)
+    println(`menu_kind=${content_kind(&m.content)}`)
     let mi = Widget::menu_item("Open")
     println(`menu_item=${text_of(&mi.content)}`)
     println(`menu_item_kind=${content_kind(&mi.content)}`)
@@ -80,7 +93,12 @@ fn main() {
     println(`tooltip_kind=${content_kind(&tt.content)}`)
     let hc = Widget::hover_card(kids())
     println(`hover_card_children=${hc.children.len()}`)
+    println(`hover_card_kind=${content_kind(&hc.content)}`)
     let fp = Widget::floating_panel(kids())
     println(`floating_panel_children=${fp.children.len()}`)
+    println(`floating_panel_kind=${content_kind(&fp.content)}`)
+    let fpt = Widget::floating_panel_title("Panel", kids())
+    println(`floating_panel_title=${text_of(&fpt.content)}`)
+    println(`floating_panel_title_kind=${content_kind(&fpt.content)}`)
     // 占位：验证 shadow 字段存在
 }

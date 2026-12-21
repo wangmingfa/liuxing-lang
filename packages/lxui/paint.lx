@@ -1,7 +1,7 @@
 // 绘制通道（paint pass）：把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`。
 //
 // 一帧按先序遍历值树并与布局树逐节点对位，每个节点依次画：阴影 → 背景/渐变 →
-// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Image/Drawing/Custom）→ 子节点 → 数据容器行分隔线 → 焦点环。
+// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel/Image/Drawing/Custom）→ 子节点 → 数据容器行分隔线 → 焦点环。
 // `clip`（`overflow_hidden`）与 `opacity < 1` 的节点先画进独立图层，再按图层矩形裁剪、
 // 以 `opacity` 合成回父层（组透明度）；其余节点直接画进当前位图。
 // 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
@@ -1096,6 +1096,72 @@ fn paint_dialog_title(bmp: &mut Bitmap, rect: &Rect, title: str, theme: &Theme, 
     paint_text(&mut * bmp, &tr, title, 16.0f32, theme.foreground, false, 0u32, &Align::Start, scale)
 }
 
+fn paint_overlay_surface(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    stroke_box(&mut * bmp, rect, corners, 1.0f32 * scale, theme.border)
+}
+
+fn paint_popover(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, arrow: bool, theme: &Theme, scale: f32) {
+    paint_overlay_surface(&mut * bmp, rect, corners, theme, scale)
+    if !arrow || rect.width < 12.0f32 * scale || rect.height < 6.0f32 * scale {
+        return
+    }
+    let cx = rect.x + rect.width / 2.0f32
+    let s = scale
+    fill_rect(&mut * bmp, &Rect::new(cx - 4.0f32 * s, rect.bottom() - 4.0f32 * s, 8.0f32 * s, 1.0f32 * s), theme.border_strong)
+    fill_rect(&mut * bmp, &Rect::new(cx - 3.0f32 * s, rect.bottom() - 3.0f32 * s, 6.0f32 * s, 1.0f32 * s), theme.border_strong)
+    fill_rect(&mut * bmp, &Rect::new(cx - 2.0f32 * s, rect.bottom() - 2.0f32 * s, 4.0f32 * s, 1.0f32 * s), theme.border_strong)
+    fill_rect(&mut * bmp, &Rect::new(cx - 1.0f32 * s, rect.bottom() - 1.0f32 * s, 2.0f32 * s, 1.0f32 * s), theme.border_strong)
+}
+
+fn paint_sheet(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
+    paint_overlay_surface(&mut * bmp, rect, corners, theme, scale)
+    let hw = 36.0f32 * scale
+    if rect.width < hw + 8.0f32 * scale || rect.height < 16.0f32 * scale {
+        return
+    }
+    let hx = rect.x + (rect.width - hw) / 2.0f32
+    let hy = rect.y + 8.0f32 * scale
+    fill_rounded_rect(&mut * bmp, &Rect::new(hx, hy, hw, 4.0f32 * scale), 2.0f32 * scale, theme.border_strong)
+}
+
+fn paint_drawer(bmp: &mut Bitmap, rect: &Rect, side: str, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let ew = 2.0f32 * scale
+    let r = 8.0f32 * scale
+    if rect.height <= r * 2.0f32 + 2.0f32 * scale || rect.width < ew * 2.0f32 {
+        return
+    }
+    let x = if side == "left" { rect.x } else { rect.right() - ew }
+    fill_rect(&mut * bmp, &Rect::new(x, rect.y + r, ew, rect.height - r * 2.0f32), theme.border_strong)
+}
+
+fn paint_menu_bar(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let h = 1.0f32 * scale
+    fill_rect(&mut * bmp, &Rect::new(rect.x, rect.bottom() - h, rect.width, h), theme.border)
+}
+
+fn paint_floating_panel(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, title: str, theme: &Theme, scale: f32) {
+    paint_overlay_surface(&mut * bmp, rect, corners, theme, scale)
+    if title.len() == 0 || rect.is_empty() {
+        return
+    }
+    let bar_h = 32.0f32 * scale
+    let ty = rect.y + 9.0f32 * scale
+    let tr = Rect::new(rect.x + 12.0f32 * scale, ty, rect.width - 24.0f32 * scale, 14.0f32 * scale)
+    paint_text(&mut * bmp, &tr, title, 14.0f32, theme.foreground, false, 0u32, &Align::Start, scale)
+    if rect.height > bar_h {
+        fill_rect(&mut * bmp, &Rect::new(rect.x, rect.y + bar_h, rect.width, 1.0f32 * scale), theme.border)
+    }
+}
+
 fn paint_table_frame(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
@@ -1319,6 +1385,34 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_pagination(&mut * bmp, &content, page, total, theme, scale)
         }
         Content::DescriptionList => {}
+        Content::Popover { arrow } => {
+            paint_popover(&mut * bmp, rect, &corners, arrow, theme, scale)
+        }
+        Content::Sheet => {
+            paint_sheet(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::Drawer { side } => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+            paint_drawer(&mut * bmp, rect, side, theme, scale)
+        }
+        Content::DropdownMenu => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::ContextMenu => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::MenuBar => {
+            paint_menu_bar(&mut * bmp, rect, theme, scale)
+        }
+        Content::Menu => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::HoverCard => {
+            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        }
+        Content::FloatingPanel { title } => {
+            paint_floating_panel(&mut * bmp, rect, &corners, title, theme, scale)
+        }
         Content::Image { width, height, src } => {
             if has_icon(src) {
                 let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)

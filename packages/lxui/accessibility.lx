@@ -91,6 +91,10 @@ pub const ROLE_TREEITEM: u32 = 23
 
 /// 列表（list / keyed-list / description-list）。
 pub const ROLE_LIST: u32 = 24
+/// 菜单容器（Menu/DropdownMenu/ContextMenu）。
+pub const ROLE_MENU: u32 = 25
+/// 菜单栏（MenuBar）。
+pub const ROLE_MENUBAR: u32 = 26
 
 // ---- 状态 ----
 
@@ -196,6 +200,15 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::TreeItem { .. } => ROLE_TREEITEM,
             Content::Pagination { .. } => ROLE_GROUP,
             Content::DescriptionList => ROLE_LIST,
+            Content::Popover { .. } => ROLE_GROUP,
+            Content::Sheet => ROLE_GROUP,
+            Content::Drawer { .. } => ROLE_GROUP,
+            Content::DropdownMenu => ROLE_MENU,
+            Content::ContextMenu => ROLE_MENU,
+            Content::MenuBar => ROLE_MENUBAR,
+            Content::Menu => ROLE_MENU,
+            Content::HoverCard => ROLE_GROUP,
+            Content::FloatingPanel { .. } => ROLE_GROUP,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },
@@ -223,6 +236,7 @@ fn label_of(content: &Content): str {
         Content::AlertDialog { title, .. } => title,
         Content::TableColumn { title, .. } => title,
         Content::TreeItem { label, .. } => label,
+        Content::FloatingPanel { title, .. } => title,
         _ => "",
     }
 }

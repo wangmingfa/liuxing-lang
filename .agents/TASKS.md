@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 
+| lxui 浮层容器控件细化第九批（Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel） | wangmingfa | `feat/lxui-overlay-containers` | 2026-12-21 | `packages/lxui/widget.lx`、`paint.lx`、`accessibility.lx`、`frame/assertions.lx`、examples、tests、docs |
 
 
 
