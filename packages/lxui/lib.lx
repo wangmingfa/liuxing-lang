@@ -409,6 +409,11 @@
 //!   tRNS 透明（灰度/RGB 色键、调色板 alpha）与 Adam7 隔行（7 pass 独立反滤波后散回）。
 //! - `examples/paint_demo/` 新增四张 PNG fixture 与 `png_decode2=...` 逐像素断言。
 //!
+//! 绘制通道细化第十七批（设计稿 §7.47）：
+//! - `lxui::png::decode`：支持 1/2/4-bit 低位深（灰度与调色板）行内位打包样本，新增
+//!   `row_len`/`filter_bpp`/`valid_depth`/`read_sample`，滤波与 Adam7 pass 按位深算行宽。
+//! - `examples/paint_demo/` 新增三张低位深 PNG fixture 与 `png_decode3=...`/`png_decode3b=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

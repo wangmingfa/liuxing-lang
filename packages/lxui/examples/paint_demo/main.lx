@@ -649,6 +649,9 @@ fn main() {
     let tp_path = if argv.len() > 4 { argv[4] } else { "packages/lxui/examples/paint_demo/fixture_trns_palette.png" }
     let tr_path = if argv.len() > 5 { argv[5] } else { "packages/lxui/examples/paint_demo/fixture_trns_rgb.png" }
     let ad_path = if argv.len() > 6 { argv[6] } else { "packages/lxui/examples/paint_demo/fixture_adam7.png" }
+    let g4_path = if argv.len() > 7 { argv[7] } else { "packages/lxui/examples/paint_demo/fixture_gray4.png" }
+    let p2_path = if argv.len() > 8 { argv[8] } else { "packages/lxui/examples/paint_demo/fixture_palette2.png" }
+    let g1_path = if argv.len() > 9 { argv[9] } else { "packages/lxui/examples/paint_demo/fixture_gray1_adam7.png" }
     let rgba_bytes = read_file_or_panic(rgba_path).to_bytes()
     let rgba_img = decode(&rgba_bytes[..]).expect("decode rgba")
     let gray_bytes = read_file_or_panic(gray_path).to_bytes()
@@ -701,6 +704,36 @@ fn main() {
     assert_eq(px(&ad_img, 1, 1), "30,30,20,255")
     assert_eq(px(&ad_img, 3, 5), "90,150,80,255")
     assert_eq(px(&ad_img, 7, 7), "210,210,140,255")
+    let g4_bytes = read_file_or_panic(g4_path).to_bytes()
+    let g4_img = decode(&g4_bytes[..]).expect("decode gray4")
+    assert_eq(px(&g4_img, 0, 0), "0,0,0,0")
+    assert_eq(px(&g4_img, 1, 0), "85,85,85,255")
+    assert_eq(px(&g4_img, 2, 0), "170,170,170,255")
+    assert_eq(px(&g4_img, 3, 0), "255,255,255,255")
+    assert_eq(px(&g4_img, 0, 1), "255,255,255,255")
+    assert_eq(px(&g4_img, 3, 1), "0,0,0,0")
+    let p2_bytes = read_file_or_panic(p2_path).to_bytes()
+    let p2_img = decode(&p2_bytes[..]).expect("decode palette2")
+    assert_eq(px(&p2_img, 0, 0), "255,0,0,255")
+    assert_eq(px(&p2_img, 1, 0), "0,255,0,128")
+    assert_eq(px(&p2_img, 2, 0), "0,0,0,0")
+    assert_eq(px(&p2_img, 3, 0), "255,255,255,255")
+    assert_eq(px(&p2_img, 1, 1), "0,0,0,0")
+    assert_eq(px(&p2_img, 2, 1), "0,255,0,128")
+    let g1_bytes = read_file_or_panic(g1_path).to_bytes()
+    let g1_img = decode(&g1_bytes[..]).expect("decode gray1 adam7")
+    assert_eq(g1_img.width, 8)
+    assert_eq(g1_img.height, 8)
+    assert_eq(px(&g1_img, 0, 0), "255,255,255,255")
+    assert_eq(px(&g1_img, 1, 0), "0,0,0,255")
+    assert_eq(px(&g1_img, 3, 0), "255,255,255,255")
+    assert_eq(px(&g1_img, 7, 0), "0,0,0,255")
+    assert_eq(px(&g1_img, 1, 1), "255,255,255,255")
+    assert_eq(px(&g1_img, 2, 2), "255,255,255,255")
+    assert_eq(px(&g1_img, 4, 3), "0,0,0,255")
+    assert_eq(px(&g1_img, 5, 5), "255,255,255,255")
+    assert_eq(px(&g1_img, 0, 7), "0,0,0,255")
+    assert_eq(px(&g1_img, 7, 7), "255,255,255,255")
     let im_w = Widget::image(Style::default(), 20.0f32, 20.0f32, rgba_path)
     let im_root = Widget::container(Style::default().p(10.0f32).bg(white), one(im_w))
     let im_bmp = render_widget(&im_root, 40.0f32, 40.0f32, white, &theme, 1.0f32)
@@ -741,4 +774,6 @@ fn main() {
     println(`image_paint=${px(&im_bmp, 12, 12)}|${px(&im_bmp, 17, 12)}|${px(&im_bmp, 12, 17)}|${px(&av_bmp, 10, 10)}|${px(&av_bmp, 25, 25)}|${px(&fb_bmp, 15, 11)}`)
     println(`image_fit=${px(&ct_bmp, 10, 12)}|${px(&ct_bmp, 12, 12)}|${px(&ct_bmp, 28, 12)}|${px(&cv_bmp, 12, 11)}|${px(&cv_bmp, 12, 26)}|${px(&nt_bmp, 18, 19)}|${px(&nt_bmp, 19, 19)}|${px(&nt_bmp, 20, 19)}|${px(&nt_bmp, 19, 20)}|${px(&nt_bmp, 20, 20)}`)
     println(`png_decode2=${px(&rgba16_img, 0, 0)}|${px(&rgba16_img, 1, 0)}|${px(&rgba16_img, 0, 1)}|${px(&rgba16_img, 1, 1)}|${px(&tp_img, 0, 0)}|${px(&tp_img, 1, 0)}|${px(&tr_img, 0, 0)}|${px(&tr_img, 1, 0)}|${px(&tr_img, 0, 1)}|${px(&ad_img, 0, 0)}|${px(&ad_img, 4, 0)}|${px(&ad_img, 0, 4)}|${px(&ad_img, 1, 1)}|${px(&ad_img, 3, 5)}|${px(&ad_img, 7, 7)}|${bad_crc_img.is_none()}`)
+    println(`png_decode3=${px(&g4_img, 0, 0)}|${px(&g4_img, 1, 0)}|${px(&g4_img, 2, 0)}|${px(&g4_img, 3, 0)}|${px(&g4_img, 0, 1)}|${px(&g4_img, 3, 1)}|${px(&p2_img, 0, 0)}|${px(&p2_img, 1, 0)}|${px(&p2_img, 2, 0)}|${px(&p2_img, 3, 0)}|${px(&p2_img, 1, 1)}|${px(&p2_img, 2, 1)}|${px(&g1_img, 0, 0)}`)
+    println(`png_decode3b=${px(&g1_img, 1, 0)}|${px(&g1_img, 3, 0)}|${px(&g1_img, 7, 0)}|${px(&g1_img, 1, 1)}|${px(&g1_img, 2, 2)}|${px(&g1_img, 4, 3)}|${px(&g1_img, 5, 5)}|${px(&g1_img, 0, 7)}|${px(&g1_img, 7, 7)}`)
 }
