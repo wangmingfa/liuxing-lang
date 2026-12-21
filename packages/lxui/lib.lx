@@ -431,6 +431,11 @@
 //!   fixed/dynamic 间取较小者；32×16 棋盘 207 → 169 字节，png_demo 2365 → 1766 字节。
 //! - `examples/paint_demo/` 压缩断言收紧为 `comp_png.len() < 200`。
 //!
+//! 绘制通道细化第二十一批（设计稿 §7.51）：
+//! - `lxui::widget::ImageScale` 新增 `Bicubic`；`paint.lx` 新增 `cubic_w`/`bicubic_sample`
+//!   （Catmull-Rom 4×4 邻域，预乘 RGBA 累加后反预乘），`paint_decoded_image` 增加 Bicubic 分支。
+//! - `examples/paint_demo/` X 段追加 `image_bicubic=...` 逐像素断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

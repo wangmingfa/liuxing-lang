@@ -28,6 +28,8 @@ pub copy enum ImageScale {
     Nearest,
     /// 双线性插值（按预乘 RGBA 四邻域加权，缩放更平滑）。
     Bilinear,
+    /// 双三次插值（Catmull-Rom 4×4 邻域加权，边缘更锐利）。
+    Bicubic,
 }
 
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。

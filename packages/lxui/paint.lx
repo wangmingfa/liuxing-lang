@@ -900,6 +900,73 @@ fn lerp_f(a: f32, b: f32, t: f32): f32 {
     return a + (b - a) * t
 }
 
+fn cubic_w(t: f32): f32 {
+    let d = if t < 0.0f32 { -t } else { t }
+    if d <= 1.0f32 {
+        return 1.5f32 * d * d * d - 2.5f32 * d * d + 1.0f32
+    }
+    if d < 2.0f32 {
+        return -0.5f32 * d * d * d + 2.5f32 * d * d - 4.0f32 * d + 2.0f32
+    }
+    return 0.0f32
+}
+
+fn bicubic_sample(img: &Bitmap, fx: f32, fy: f32): Color {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let mut pr = 0.0f32
+    let mut pg = 0.0f32
+    let mut pb = 0.0f32
+    let mut pa = 0.0f32
+    let mut j = 0
+    while j < 4 {
+        let oy = j - 1
+        let wy = cubic_w(ty - (oy as f32))
+        let mut sy = y0 + oy
+        if sy < 0 {
+            sy = 0
+        }
+        if sy >= img.height {
+            sy = img.height - 1
+        }
+        let mut i = 0
+        while i < 4 {
+            let ox = i - 1
+            let wx = cubic_w(tx - (ox as f32))
+            let mut sx = x0 + ox
+            if sx < 0 {
+                sx = 0
+            }
+            if sx >= img.width {
+                sx = img.width - 1
+            }
+            let p = img.get_raw(sx, sy)
+            let w = wx * wy
+            pr = pr + (p.0 as f32 / 255.0f32) * w
+            pg = pg + (p.1 as f32 / 255.0f32) * w
+            pb = pb + (p.2 as f32 / 255.0f32) * w
+            pa = pa + (p.3 as f32 / 255.0f32) * w
+            i = i + 1
+        }
+        j = j + 1
+    }
+    let a = clamp01(pa)
+    if a <= 0.0001f32 {
+        return Color::transparent()
+    }
+    let r = clamp01(pr / a)
+    let g = clamp01(pg / a)
+    let b = clamp01(pb / a)
+    return Color::from_u8(
+        (r * 255.0f32 + 0.5f32) as u8,
+        (g * 255.0f32 + 0.5f32) as u8,
+        (b * 255.0f32 + 0.5f32) as u8,
+        (a * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
 fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     let x0 = fx.floor() as i32
     let y0 = fy.floor() as i32
@@ -1043,6 +1110,7 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                         img.get_pixel(sx, sy)
                     }
                     ImageScale::Bilinear => bilinear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
+                    ImageScale::Bicubic => bicubic_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
                 }
                 bmp.blend_pixel(x, y, c, cov)
             }
