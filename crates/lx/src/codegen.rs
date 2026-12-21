@@ -967,6 +967,10 @@ pub struct Codegen {
     /// 每个全局一条（gslot typedef + externs + accessor 原型），公共头留占位符，
     /// 由 `generate_split` 扫描头文件与各单元注入真正引用到的 chunk。
     split_header_chunks: Vec<(Vec<String>, String)>,
+    /// 第六批：切分模式下用户 struct / enum / 元组 / Map / 数组返回 typedef
+    /// 按引用注入的 chunk：(关联标识符, C 定义文本)。公共头留占位符，由
+    /// `generate_split` 按头文件与各单元引用（含 chunk 间传递依赖）注入。
+    split_type_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1693,6 +1697,7 @@ fn generate_inner(
         split_unit_prefixes: Vec::new(),
         split_user_protos: Vec::new(),
         split_header_chunks: Vec::new(),
+        split_type_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1732,6 +1737,7 @@ fn generate_inner(
         unit_prefixes: std::mem::take(&mut g.split_unit_prefixes),
         user_protos: std::mem::take(&mut g.split_user_protos),
         header_chunks: std::mem::take(&mut g.split_header_chunks),
+        type_chunks: std::mem::take(&mut g.split_type_chunks),
     }
 }
 
@@ -1757,6 +1763,49 @@ fn ident_refs(text: &str) -> std::collections::HashSet<&str> {
     set
 }
 
+/// 切分模式 chunk 依赖闭包：从初始引用集合出发，把文本中出现的关联标识符
+/// 继续并入，直到没有新 chunk 被选中。类型 typedef 与全局声明共用，
+/// 让「结构体字段引用另一类型」「全局类型引用用户 struct」都能带齐依赖。
+fn chunk_closure(
+    initial: &std::collections::HashSet<&str>,
+    groups: &[&[(Vec<String>, String)]],
+) -> std::collections::HashSet<String> {
+    let mut needed: std::collections::HashSet<String> =
+        initial.iter().map(|s| (*s).to_string()).collect();
+    loop {
+        let mut changed = false;
+        for group in groups {
+            for (idents, text) in *group {
+                if idents.iter().any(|id| needed.contains(id)) {
+                    for r in ident_refs(text) {
+                        if needed.insert(r.to_string()) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    needed
+}
+
+/// 按 chunk 原始顺序收集闭包里选中的文本。
+fn chunks_text(
+    needed: &std::collections::HashSet<String>,
+    chunks: &[(Vec<String>, String)],
+) -> String {
+    let mut out = String::new();
+    for (idents, text) in chunks {
+        if idents.iter().any(|id| needed.contains(id)) {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
 /// C14：切分模式的产物——一个运行库 + 一个程序头 + 每个模块一个 `.c`。
 pub struct SplitFiles {
     pub rt_header: String,
@@ -1779,6 +1828,7 @@ pub fn generate_split(
         unit_prefixes,
         user_protos,
         header_chunks,
+        type_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1798,7 +1848,11 @@ pub fn generate_split(
             }
         }
     }
-    let header_without_marker = prog.header.replace("/*__LX_USER_PROTOS__*/", "");
+    let header_without_marker = prog
+        .header
+        .replace("/*__LX_USER_PROTOS__*/", "")
+        .replace("/*__LX_TYPE_DEFS__*/", "")
+        .replace("/*__LX_GLOBAL_DECLS__*/", "");
     let header_ids = ident_refs(&header_without_marker);
     let mut header_protos = String::new();
     for (sym, decl) in &all_protos {
@@ -1807,17 +1861,19 @@ pub fn generate_split(
             header_protos.push('\n');
         }
     }
+    // 公共头注入的用户函数原型签名里引用的类型也要算进头文件引用集合。
+    let mut header_scan = header_without_marker;
+    header_scan.push_str(&header_protos);
+    let header_chunk_ids = ident_refs(&header_scan);
+    // 第六批：类型 typedef 与第五批全局声明共用依赖闭包——公共头保留的
+    // dyn vtable / iter / drop glue 等引用到的类型才留在公共头，其余随所属单元。
+    let header_needed = chunk_closure(&header_chunk_ids, &[&type_chunks[..], &header_chunks[..]]);
+    let header_type_text = chunks_text(&header_needed, &type_chunks);
+    let header_chunk_text = chunks_text(&header_needed, &header_chunks);
     prog.header = prog
         .header
-        .replace("/*__LX_USER_PROTOS__*/", &header_protos);
-    let mut header_chunk_text = String::new();
-    for (idents, text) in &header_chunks {
-        if idents.iter().any(|id| header_ids.contains(id.as_str())) {
-            header_chunk_text.push_str(text);
-        }
-    }
-    prog.header = prog
-        .header
+        .replace("/*__LX_USER_PROTOS__*/", &header_protos)
+        .replace("/*__LX_TYPE_DEFS__*/", &header_type_text)
         .replace("/*__LX_GLOBAL_DECLS__*/", &header_chunk_text);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
@@ -1857,21 +1913,33 @@ pub fn generate_split(
                 scan.push_str(ps);
             }
             scan.push_str(&body);
+            {
+                let ids = ident_refs(&scan);
+                for (sym, decl) in &all_protos {
+                    if ids.contains(sym.as_str()) && !seen.contains(&sym.as_str()) {
+                        seen.push(sym.as_str());
+                        decls.push_str(decl);
+                        decls.push('\n');
+                    }
+                }
+            }
+            // 注入本单元的用户函数原型也可能只用类型名（签名里出现、函数体不再引用），
+            // 必须把原型签名并入扫描文本，否则该类型的 chunk 不会被选中。
+            scan.push_str(&decls);
             let ids = ident_refs(&scan);
-            for (sym, decl) in &all_protos {
-                if ids.contains(sym.as_str()) && !seen.contains(&sym.as_str()) {
-                    seen.push(sym.as_str());
-                    decls.push_str(decl);
-                    decls.push('\n');
-                }
-            }
-            let mut chunk_decls = String::new();
-            for (chunk_ids, text) in &header_chunks {
-                if chunk_ids.iter().any(|id| ids.contains(id.as_str())) {
-                    chunk_decls.push_str(text);
-                }
-            }
+            let needed = chunk_closure(&ids, &[&type_chunks[..], &header_chunks[..]]);
+            // 已放进公共头的 chunk 每个 TU 经 `#include "lx_prog.h"` 已可见，
+            // 单元里不能再注入一遍（会重定义）。
+            let unit_needed: std::collections::HashSet<String> =
+                needed.difference(&header_needed).cloned().collect();
+            let type_decls = chunks_text(&unit_needed, &type_chunks);
+            let chunk_decls = chunks_text(&unit_needed, &header_chunks);
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
+            // 类型定义必须先于引用它的原型与全局声明。
+            if !type_decls.is_empty() {
+                src.push_str(&type_decls);
+                src.push('\n');
+            }
             if !decls.is_empty() {
                 src.push_str(&decls);
                 src.push('\n');
@@ -1931,6 +1999,8 @@ pub struct SplitOut {
     /// 切分模式下移出公共头的用户全局声明（关联标识符列表 + 声明文本）；由
     /// `generate_split` 按引用扫描注入公共头和各自单元。
     pub header_chunks: Vec<(Vec<String>, String)>,
+    /// 切分模式下移出公共头的用户类型 typedef（关联标识符列表 + 定义文本）。
+    pub type_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -15012,26 +15082,39 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         }
         // struct / 元组 / 枚举的 typedef 互相引用时按依赖排序（元组可含 struct 或枚举，
         // struct 与枚举载荷也可含元组）
+        // 第六批：切分模式下这些 typedef 也不整体进公共头——按类型生成 chunk，
+        // 由 `generate_split` 按引用注入头文件或各单元，避免新增/改动只在某单元
+        // 使用的类型时改动 `lx_prog.h` 让全部 `.o` 失效。
+        if self.split {
+            self.out.push_str("/*__LX_TYPE_DEFS__*/\n");
+        }
         for item in self.typedef_order() {
+            let ident = match &item {
+                TdItem::Enum(name) | TdItem::Struct(name) => name.clone(),
+                TdItem::Tuple(items) => tuple_name(items),
+                TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
+                TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
+            };
+            let mut chunk = String::new();
             match item {
-                TdItem::Enum(name) => self.emit_enum_tag(&name),
+                TdItem::Enum(name) => chunk = self.enum_tag_text(&name),
                 TdItem::Tuple(items) => {
                     let name = tuple_name(&items);
-                    let _ = write!(self.out, "typedef struct {name} {{");
+                    let _ = write!(chunk, "typedef struct {name} {{");
                     for (i, t) in items.iter().enumerate() {
                         let f = format!("f{i}");
-                        let _ = write!(self.out, " {};", payload_field_decl(t, &f));
+                        let _ = write!(chunk, " {};", payload_field_decl(t, &f));
                     }
-                    let _ = writeln!(self.out, " }} {name};\n");
+                    let _ = writeln!(chunk, " }} {name};\n");
                 }
                 // 泛型实例化可能在生成函数体时新增 struct，typedef 放到这里统一吐
                 TdItem::Struct(name) => {
                     let fields = self.structs[&name].clone();
-                    let _ = writeln!(self.out, "typedef struct {name} {{");
+                    let _ = writeln!(chunk, "typedef struct {name} {{");
                     for (fname, fty) in fields {
-                        let _ = writeln!(self.out, "    {};", payload_field_decl(&fty, &fname));
+                        let _ = writeln!(chunk, "    {};", payload_field_decl(&fty, &fname));
                     }
-                    let _ = writeln!(self.out, "}} {name};\n");
+                    let _ = writeln!(chunk, "}} {name};\n");
                 }
                 TdItem::RetArr(t) => {
                     let CTy::Array(elem, Some(n)) = &t else {
@@ -15039,7 +15122,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     };
                     let name = retarr_name(&t).unwrap_or_default();
                     let _ = writeln!(
-                        self.out,
+                        chunk,
                         "typedef struct {name} {{ {} a[{n}]; }} {name};\n",
                         elem.c()
                     );
@@ -15050,13 +15133,18 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                     let mv = mangle_ty(&v);
                     let name = format!("lx_map_{mk}_{mv}");
                     let _ = writeln!(
-                        self.out,
+                        chunk,
                         "typedef struct {name} {{ {} *keys; {} *vals; unsigned char *st; {} *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; }} {name};",
                         k.c(),
                         v.c(),
                         k.c()
                     );
                 }
+            }
+            if self.split {
+                self.split_type_chunks.push((vec![ident], chunk));
+            } else {
+                self.out.push_str(&chunk);
             }
         }
 
@@ -16054,25 +16142,26 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
 
     /// struct / 元组 typedef 的依赖顺序：被引用的类型先定义
     /// 枚举的 C typedef：无载荷变体只带 tag；带载荷的按 union 布局
-    fn emit_enum_tag(&mut self, name: &str) {
-        let Some(def) = self.enums.get(name).cloned() else {
-            return;
+    fn enum_tag_text(&self, name: &str) -> String {
+        let Some(def) = self.enums.get(name) else {
+            return String::new();
         };
+        let mut out = String::new();
         if def
             .variants
             .iter()
             .all(|v| v.tuple.is_empty() && v.named.is_empty())
         {
             let _ = writeln!(
-                self.out,
+                out,
                 "typedef struct {} {{ int32_t tag; }} {};\n",
                 name, name
             );
-            return;
+            return out;
         }
-        let _ = writeln!(self.out, "typedef struct {} {{", name);
-        let _ = writeln!(self.out, "    int32_t tag;");
-        let _ = writeln!(self.out, "    union {{");
+        let _ = writeln!(out, "typedef struct {} {{", name);
+        let _ = writeln!(out, "    int32_t tag;");
+        let _ = writeln!(out, "    union {{");
         for v in &def.variants {
             let fields: Vec<(String, CTy)> = if !v.named.is_empty() {
                 v.named.clone()
@@ -16091,10 +16180,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 .map(|(f, t)| format!("{};", payload_field_decl(t, f)))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let _ = writeln!(self.out, "        struct {{ {} }} {};", body, v.name);
+            let _ = writeln!(out, "        struct {{ {} }} {};", body, v.name);
         }
-        let _ = writeln!(self.out, "    }} u;");
-        let _ = writeln!(self.out, "}} {};\n", name);
+        let _ = writeln!(out, "    }} u;");
+        let _ = writeln!(out, "}} {};\n", name);
+        out
     }
 
     fn typedef_order(&self) -> Vec<TdItem> {

@@ -637,3 +637,88 @@ fn split_global_decl_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_type_def_change_stays_out_of_public_header() {
+    let dir = temp_root("split-types");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::bump\nuse @b::fb\n\nfn main() {\n    println(bump())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub struct Inner { pub v: i32 }\npub struct Pt { pub x: i32, pub inner: Inner }\n\npub fn bump(): i32 {\n    let p = Pt { x: 2, inner: Inner { v: 3 } }\n    p.x + p.inner.v\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "类型定义工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "5\n12\n");
+
+    // 只改 A 模块内部的普通 struct（嵌套引用另一 struct）：类型 typedef 按引用
+    // 注入到 A 单元，公共头不变，其余模块与 `*entry` 均命中，仅 A + 链接重来。
+    std::fs::write(
+        &a,
+        "pub struct Inner { pub v: i32 }\npub struct Pt { pub x: i32, pub z: i32, pub inner: Inner }\n\npub fn bump(): i32 {\n    let p = Pt { x: 2, z: 4, inner: Inner { v: 3 } }\n    p.x + p.z + p.inner.v\n}\n",
+    )
+    .expect("改 a.lx 修改 struct 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改 struct 后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 内部普通 struct 应仅重编 A + 链接，不应牵动公共头与其余单元"
+    );
+    assert_eq!(run_exe(&exe), "9\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查类型 chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(!hdr.contains("a__Pt"), "公共头不应含只在 A 内使用的 struct");
+    assert!(!hdr.contains("a__Inner"), "公共头不应含 A 的嵌套 struct");
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(ua.contains("typedef struct a__Pt"), "A 单元应注入 Pt 定义");
+    assert!(
+        ua.contains("typedef struct a__Inner"),
+        "A 单元应通过依赖闭包注入 Inner 定义"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("a__Pt"),
+        "未引用 A 类型的 B 单元不应注入其定义"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
