@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 输入控件细化第三批：`ColorPicker`/`DatePicker`/`DateRangePicker`/`Calendar` Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 + 文档 | wangmingfa | `feat/lxui-pickers` | 2026-12-21 | `packages/lxui/widget.lx`、`paint.lx`、`accessibility.lx`、`frame/assertions.lx`、`examples/paint_demo/main.lx`、`examples/input_widget_demo/main.lx`、`crates/lx/tests/lxui.rs`、设计稿、`PROGRESS.md` |
 
 
 
@@ -84,6 +83,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 输入控件细化第三批：ColorPicker/DatePicker/DateRangePicker/Calendar Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-pickers` | 2026-12-21 | `6d5a332` |
 | lxui 输入控件细化第二批：Progress/Spinner/Skeleton Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-progress` | 2026-12-21 | `456de1c` |
 | lxui 输入控件细化第一批：Slider/RangeSlider Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-slider` | 2026-12-21 | `c4e8e82` |
 | lxpf 平台字体光栅化：`font_rasterize` CoreText → 8-bit alpha 位图 + demo/回归 | wangmingfa | `feat/lxpf-raster` | 2026-12-21 | `a821995` |
@@ -103,7 +103,6 @@
 | `.lx` 检查复用 prelude 基线 + 缓存失效粒度收窄（条目 54）：新增 `crates/lx/src/prelude.rs`（进程级 `PreludeEnv`，阈值 `MIN_UNITS=8` = md 可查块数 + 非 `core/*.lx` 的 `.lx` 文件数，开关 `LX_PRELUDE_REUSE`/`LX_FULL_PRELUDE`，旧 `LX_DOC_*` 仍兼容）与 `crates/lx/build.rs`（编译期算 `src/**/*.rs` 除 `main.rs` 的 FNV-1a 哈希 → `LX_FRONTEND_HASH`）；`module.rs` 拆 `reject_core_names`/`expand_file_with_opts` 并新增 `expand_file_without_core`/`expand_core_only`；`check_file` 在 `dump`/`syntax_only`/`core` 源之外走 `expand_file_without_core` + `sema::check_after`；`docmd` 删本地复用设施改用 `crate::prelude::*`；`main.rs` 缓存指纹改 `compiler_fingerprint()`（版本 + `CACHE_RULES_VERSION` + 前端哈希 + 内嵌 core 哈希，`LX_CHECK_CACHE_STRICT=1` 退回整份 exe）；踩坑 `--verbose` 记号数差 12（`emit` 每模块多一行来源注释）再差 +1（`Tok::Eof`，`core_token_count()` 过滤）。实测（debug、`--no-cache`）`check docs examples core tests` 107.98→4.85 s、`check --verbose examples` 31.36→1.07 s；release 31.18→1.89 s、examples 8.74→0.44 s；`LX_FULL_PRELUDE=1` 全量对拍逐字节一致（examples/tests/docs+core+tests、`-j 1`、`--stream` 排序后、`--dump-ast`、`--syntax-only`、`mod core;` rc=1）；缓存实验只改 `main.rs` 仍 36 hit、改 `sema.rs` 36 miss；`tests/lx_prelude_reuse.rs` 4 例；设计稿《流星语言检查prelude复用推广到-lx-设计-v1》、PROGRESS 条目 54、教程 §20 同步 | doubao | `perf/lx-prelude-and-cache` | 12-19 | `76ec5df`（fast-forward 至 main `76ec5df`） |
 | 清理 `cargo build -p lx` 两条旧警告：`main.rs` `emit_c` 分支删除未使用的 `let marker = "/*@runtime-end*/"`（替换用字面量已内联）；`extract_sites_table` 的 `lines` 去掉多余 `mut`；编译警告 0 条，六条门禁全过（测试快轮仅既有 tls 2 + http2 7 环境性失败） | doubao | `fix/main-warnings` | 12-19 | 见本分支（已合 main） |
 | 文档块检查 prelude 复用（条目 53）：`sema` 新增 `pub(crate) PreludeEnv`（`Mutex<Checker>` 冻结基线）+ `check_after`（clone 基线 + 复位每程序态 + `run`），`Checker::new = thaw(empty_env(), prog)`；后置阶段按基线键集过滤（`check_rawbuf_unsafe_share`/`check_trait_supertrait_impls`/`drop_analysis`/`suspend_analysis` 存 `suspending`）；`reset_program_state` 摘软内建 `Option`/`Result`/`Timeout`（块重定义不撞 LX0231）；`docmd` `prelude_env()` 进程级一次 + `attempt_block_reuse` + 块数阈值 8（`main.rs` 汇总 `count_checkable_blocks` 调 `configure_prelude_reuse`），`mod core` 块与基线失败回退分层子集；开关 `LX_DOC_FULL_PRELUDE=1` > `LX_DOC_PRELUDE_REUSE=1/0` > 阈值。实测 `check docs --no-cache` 3.3→0.77–0.87 s、块级 sema 136→0.3–0.4 ms；85 md/516 块复用/子集/全量三模式 `--verbose` 逐字节一致，`-j 1`/`--stream` 与边界夹具一致；`tests/doc_core_subset.rs` +2 例（共 5 例）；设计稿 §10、PROGRESS 条目 53、教程 §20 同步 | doubao | `perf/prelude-reuse` | 12-19 | 实现见 `perf/prelude-reuse`（已合 main） |
-| lxui 阶段 5 验收 icons/theme/windows/overlay 示例（一次性做）：`examples/icons/` 图标网格（icon/avatar/badge，9 节点、根 320x120）、`examples/theme/` 亮暗色板（heading/button/badge/card，9 节点、根 320x200）、`examples/windows/` 对话框/抽屉/底部表单（dialog/alert_dialog/sheet/drawer，10 节点、根 320x240）、`examples/overlay/` 气泡/提示/悬停卡（popover/tooltip/hover_card，6 节点、根 320x160）；各示例回归 `crates/lx/tests/lxui.rs` +1（共 +4）；设计稿 §7.14–§7.17 / PROGRESS / lib.lx 同步；i18n 示例依赖 P12 待落地（12-20 已落地，见下条） | wangmingfa | `feat/lxui-examples-rest` | 12-19 | `8c2eeaa`（merge 至 main `8c2eeaa`） |
 
 
 
