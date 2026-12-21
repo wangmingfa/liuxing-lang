@@ -1,0 +1,112 @@
+// lxui 文本绘制演示：内置 8×8 点阵字体（ASCII 0x20–0x7E）+ paint_text 真实字形渲染。
+// 覆盖：字形位查询、文本度量（宽/高/行数/非 ASCII 全角）、paint 渲染逐像素、
+// 换行/折行/line_clamp、非 ASCII 回退占位块、scale=2 高 DPI。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/font_demo/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::font::first_codepoint
+use lxui::font::glyph_pixel
+use lxui::font::glyph_rows
+use lxui::font::grapheme_advance
+use lxui::font::has_glyph
+use lxui::font::line_height
+use lxui::font::text_height
+use lxui::font::text_line_count
+use lxui::font::text_width
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn px(bmp: &Bitmap, x: i32, y: i32): str {
+    let c = bmp.get_pixel(x, y)
+    let v = c.to_rgba8()
+    return `${v.0},${v.1},${v.2},${v.3}`
+}
+
+fn one(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn text_widget(text: str, size: f32, wrap: bool, clamp: u32, w: f32, h: f32): Widget {
+    let st = Style::default().w(w).h(h)
+    return Widget::new(st, Content::Text { text: text, size: size, color: Color::black(), wrap: wrap, line_clamp: clamp }, Vec::new())
+}
+
+fn main() {
+    let theme = Theme::light()
+    let white = Color::from_u8(255, 255, 255, 255)
+
+    // A. 字形表与位查询
+    let a_rows = glyph_rows(0x41u32)
+    assert(has_glyph(0x41u32))
+    assert(has_glyph(0x20u32))
+    assert(!has_glyph(0x4E2Du32))
+    assert(glyph_pixel(a_rows, 4, 0))
+    assert(!glyph_pixel(a_rows, 0, 0))
+    assert(glyph_pixel(glyph_rows(0x21u32), 3, 0))
+    assert(!glyph_pixel(glyph_rows(0x21u32), 0, 0))
+    assert(glyph_rows(0x4E2Du32) == 0u64)
+    println(`glyph=${a_rows}|${glyph_rows(0x21u32)}|${has_glyph(0x41u32)}|${has_glyph(0x4E2Du32)}`)
+
+    // B. 度量：ASCII 0.6em、非 ASCII 1.0em、行高 1.2em
+    assert(first_codepoint("A") == 0x41u32)
+    assert(grapheme_advance("A", 40.0f32, 1.0f32) == 24.0f32)
+    assert(grapheme_advance("中", 40.0f32, 1.0f32) == 40.0f32)
+    assert(line_height(40.0f32, 1.0f32) == 48.0f32)
+    assert(text_width("AB", 40.0f32, 1.0f32) == 48.0f32)
+    assert(text_width("A\nB", 40.0f32, 1.0f32) == 24.0f32)
+    assert(text_width("中", 40.0f32, 1.0f32) == 40.0f32)
+    assert(text_line_count("A\nB\n") == 3u32)
+    assert(text_height("A\nB", 40.0f32, 1.0f32) == 96.0f32)
+    println(`metrics=${text_width("AB", 40.0f32, 1.0f32)}|${text_width("A\nB", 40.0f32, 1.0f32)}|${text_height("A\nB", 40.0f32, 1.0f32)}|${text_line_count("A\nB\n")}`)
+
+    // C. paint_text 真实字形：'H' 40px（cell 24×40，sx=3, sy=5）
+    // H 行 0 = 0x33 = 列 2,3,6,7 亮；行 3 = 0x3F = 列 0..5 亮
+    let h_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("H", 40.0f32, false, 0, 40.0f32, 48.0f32)))
+    let h = render_widget(&h_root, 80.0f32, 60.0f32, white, &theme, 1.0f32)
+    assert(px(&h, 11, 6) == "0,0,0,255")
+    assert(px(&h, 5, 6) == "255,255,255,255")
+    assert(px(&h, 11, 21) == "0,0,0,255")
+    assert(px(&h, 26, 6) == "0,0,0,255")
+    println(`render=${px(&h, 11, 6)}|${px(&h, 5, 6)}|${px(&h, 11, 21)}|${px(&h, 26, 6)}`)
+
+    // D. 换行 + 折行：宽 30 放不下第二个字（24+24>30），'B' 折到第二行 y=48
+    let w_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("AB", 40.0f32, true, 0, 30.0f32, 100.0f32)))
+    let w = render_widget(&w_root, 80.0f32, 120.0f32, white, &theme, 1.0f32)
+    // A 行 0 = 0x0C = 列 4,5 亮；B 行 0 = 0x3F = 列 0..5 亮
+    assert(px(&w, 5, 6) == "255,255,255,255")
+    assert(px(&w, 17, 6) == "0,0,0,255")
+    assert(px(&w, 5, 54) == "255,255,255,255")
+    assert(px(&w, 11, 54) == "0,0,0,255")
+    println(`wrap=${px(&w, 5, 6)}|${px(&w, 17, 6)}|${px(&w, 5, 54)}|${px(&w, 11, 54)}`)
+
+    // E. line_clamp：三行只画前两行，第三行 y=96 起全白
+    let c_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("A\nB\nC", 40.0f32, false, 2, 40.0f32, 200.0f32)))
+    let c = render_widget(&c_root, 80.0f32, 200.0f32, white, &theme, 1.0f32)
+    assert(px(&c, 17, 6) == "0,0,0,255")
+    assert(px(&c, 5, 102) == "255,255,255,255")
+    println(`clamp=${px(&c, 17, 6)}|${px(&c, 5, 102)}|${px(&c, 11, 102)}`)
+
+    // F. 非 ASCII 回退占位块：全角 40px，块宽 32
+    let n_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("中", 40.0f32, false, 0, 48.0f32, 48.0f32)))
+    let n = render_widget(&n_root, 80.0f32, 60.0f32, white, &theme, 1.0f32)
+    assert(px(&n, 14, 14) == "0,0,0,255")
+    assert(px(&n, 40, 14) == "255,255,255,255")
+    println(`fallback=${px(&n, 14, 14)}|${px(&n, 40, 14)}`)
+
+    // G. scale=2：size 20 × scale 2 与 size 40 × scale 1 像素一致
+    let s_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("H", 20.0f32, false, 0, 40.0f32, 48.0f32)))
+    let s = render_widget(&s_root, 80.0f32, 60.0f32, white, &theme, 2.0f32)
+    assert(s.width == 160 && s.height == 120)
+    assert(px(&s, 16, 12) == "0,0,0,255")
+    assert(px(&s, 10, 12) == "255,255,255,255")
+    println(`scale=${s.width}x${s.height}|${px(&s, 16, 12)}|${px(&s, 10, 12)}`)
+}

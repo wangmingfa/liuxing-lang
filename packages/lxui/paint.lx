@@ -7,13 +7,20 @@
 // 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
 //
 // 本批边界：
-// - 文本用占位色块（每个字素一个块，按字号排布）绘制，真实字形光栅待 `lxpf` 字体 FFI 接入；
+// - 文本用内置 8×8 点阵字体（`font.lx`，ASCII 0x20–0x7E）按字号缩放绘制，非 ASCII 字素
+//   回退为占位圆角块；真实平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 接入；
 // - 虚线/点线边框按实线绘制；渐变按矩形铺满（圆角只对均匀圆角做 SDF 裁剪）；
 // - `Drawing` / `Custom` 只画样式占位盒，不执行自绘命令；`Image` 画占位框；
 // - 阴影用 4 层扩散圆角矩形近似模糊。
 
 use @bitmap::Bitmap
 use @color::Color
+use @font::first_codepoint
+use @font::glyph_pixel
+use @font::glyph_rows
+use @font::grapheme_advance
+use @font::has_glyph
+use @font::line_height
 use @geom::Point
 use @geom::Rect
 use @layout::LayoutTree
@@ -392,14 +399,49 @@ fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
 }
 
 /// 文本占位：每个字素画一个圆角块，按字号排布；`wrap` 时在内容宽处折行。
+fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows: u64, color: Color) {
+    let ix0 = x.floor() as i32
+    let iy0 = y.floor() as i32
+    let ix1 = (x + cell_w).ceil() as i32
+    let iy1 = (y + cell_h).ceil() as i32
+    let mut iy = iy0
+    while iy < iy1 {
+        let mut ix = ix0
+        while ix < ix1 {
+            let mut hits = 0
+            let mut sy = 0
+            while sy < 4 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+                let gy = ((py - y) / cell_h * 8.0f32).floor() as i32
+                if gy >= 0 && gy < 8 {
+                    let mut sx = 0
+                    while sx < 4 {
+                        let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                        let gx = ((px - x) / cell_w * 8.0f32).floor() as i32
+                        if gx >= 0 && gx < 8 && glyph_pixel(rows, gx, gy) {
+                            hits = hits + 1
+                        }
+                        sx = sx + 1
+                    }
+                }
+                sy = sy + 1
+            }
+            if hits > 0 {
+                bmp.blend_pixel(ix, iy, color, (hits as f32) / 16.0f32)
+            }
+            ix = ix + 1
+        }
+        iy = iy + 1
+    }
+}
+
 fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, scale: f32) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
     }
     let gs = graphemes(text)
-    let adv = fs * 0.6f32
-    let lh = fs * 1.2f32
+    let lh = line_height(size, scale)
     let mut x = rect.x
     let mut y = rect.y
     let mut line: u32 = 1
@@ -414,6 +456,7 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
             i = i + 1
             continue
         }
+        let adv = grapheme_advance(g, size, scale)
         if wrap && x + adv > rect.right() && x > rect.x {
             x = rect.x
             y = y + lh
@@ -425,15 +468,19 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
         if y + fs > rect.bottom() {
             return
         }
-        let gr = Rect::new(x, y, adv * 0.8f32, fs)
-        let rad = (scale * 1.0f32).min(fs * 0.2f32)
-        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        let cp = first_codepoint(g)
+        if has_glyph(cp) {
+            paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
+        } else {
+            let gr = Rect::new(x, y, adv * 0.8f32, fs)
+            let rad = (scale * 1.0f32).min(fs * 0.2f32)
+            fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        }
         x = x + adv
         i = i + 1
     }
 }
 
-/// 分隔线 / 进度条：高度等于厚度时按横向分隔线铺满宽度，否则把厚度当填充宽度（进度条）。
 fn paint_rule(bmp: &mut Bitmap, rect: &Rect, color: Color, thickness: f32, scale: f32) {
     if rect.is_empty() {
         return

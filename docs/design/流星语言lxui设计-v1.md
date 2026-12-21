@@ -163,6 +163,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `widget.lx` | L2 | `Content`（Box/Text/Rule/Check/Radio/Switch/Drawing/Image/Custom）与 `Widget` 值树（构造器 + `child`/`key`/`measure`/`float`/`pin`/`pinned`/`line_break`/`pair_list`/`pair_row`/`wrap_leaf`/`baseline`/`scroll`/`scroll_both`/`pan`/`yields`） |
 | `layout.lx` | L2 | `LayoutTree` 与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset、双栏列表、float/pin、滚动偏移与按块平移、基线对齐、`breaks` 行首换行、可收缩文本叶、`float_room`、`layout_widget`/`layout_widget_scaled` 入口） |
 | `paint.lx` | L2 | 绘制通道（paint pass）：`paint_widget`/`render_widget` 按 `LayoutTree` 矩形把 Widget 值树画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动 + Content 形状） |
+| `font.lx` | L2 | 内置 8×8 ASCII 点阵字形表（0x20–0x7E）与文本度量（`glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
 | `examples/framework_demo/` | 示例 | `Theme`/`Style`/`Id`/`Widget` 值树 + 布局求解（含双栏/浮层/角标/滚动/基线/换行/收缩叶）→ 校验矩形/像素并输出 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
@@ -625,9 +626,20 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 `/`
 `、`wrap` 在 rect 右边界折行、`line_clamp` 与底部裁剪；真实字形渲染待接 shaping）。
 - **高 DPI**：所有逻辑矩形、圆角、边框/环宽、阴影偏移、文本步进均乘 `scale`；位图尺寸 `ceil(w*scale)`。
-- **边界（明确不做）**：真实字体光栅化（文本仍为占位块，待阶段 2 shaping 与字体 FFI 接入）、盒阴影高斯模糊（4 层近似）、渐变抖动/色带优化、图像解码（Image 仅占位）、圆角单角混合半径的解析 SDF（非均匀圆角走路径填充）、子像素排版。
+- **边界（明确不做）**：真实字体光栅化（本批文本仍为占位块，阶段 3 第五批已改内置 8×8 点阵字体，见 §7.25；平台字体 FFI 待接）、盒阴影高斯模糊（4 层近似）、渐变抖动/色带优化、图像解码（Image 仅占位）、圆角单角混合半径的解析 SDF（非均匀圆角走路径填充）、子像素排版。
 - **示例** `packages/lxui/examples/paint_demo/`（A–K：盒/圆角/边框/焦点环、阴影与 box_shadow、线性/径向渐变、Check/Radio/Switch 主题色、Rule/进度条、clip、组 opacity、scale=2、scroll_to、文本与 Image/Drawing/Custom 占位、`paint_widget` 直画）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll`。
 - **踩坑**：lx `f32` 无 `sin`/`cos`（paint.lx 内自实现 `sin_f`/`cos_f` 泰勒展开 + 范围归约）；`Path` 实现 `MustClose`，未 `defer p.close()` 会报 W0101；`Style` 非 copy，链式 builder 会 move 字段，分步配置需新绑定或 `Style::dup()`；`scroll_to` 是 `Widget` 方法不是 `Style` 方法；示例目录需 `lx.toml` + `lx.lock` 才能 `use lxui::...`；`graphemes` 形参是 `str` 值；`Bitmap::composite` 的 opacity 为 0..1 直线 alpha。
+
+### 7.25 阶段 3 第五批：文本绘制接入内置 8×8 点阵字体（2026-12-21）
+
+把 `paint_text` 从占位色块升级为真实字形渲染；不引入平台 FFI，跨平台逐像素确定，平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 落地后替换取字形入口。
+
+- **模块**（`packages/lxui/font.lx`）：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，数据源 font8x8_basic，Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），每个字形 8 行 × 8 列打包为 `u64`（第 r 行位于 bits [8r, 8r+8)，每行 bit7 为最左像素）。API：`GLYPH_W`/`GLYPH_H`、`has_glyph(c)`、`glyph_rows(c)`、`glyph_pixel(rows, gx, gy)`、`first_codepoint(g)`、`line_height(size, scale)`、`grapheme_advance(g, size, scale)`、`text_line_count(text)`、`text_width(text, size, scale)`、`text_height(text, size, scale)`。
+- **度量口径**：ASCII 可打印字符每簇前进 `size*0.6*scale`（8 列压进 0.6em 宽）；非 ASCII 字素簇无点阵字形，前进 `size*1.0*scale`（全角宽度）；行高 `size*1.2*scale`；`\n` / `\r\n` 换行。
+- **paint 接入**（`packages/lxui/paint.lx`）：`paint_text` 用 `font.lx` 的度量做换行/折行/`line_clamp`/底部裁剪；ASCII 字形经 `paint_glyph` 按 cell 尺寸缩放绘制，每输出像素 4×4 超采样求覆盖率后 `blend_pixel`（避免分数边界相邻像素块重复混合）；非 ASCII 字素回退为占位圆角块（宽 `adv*0.8`）。
+- **边界（明确不做）**：平台字体光栅化与 TrueType/OpenType 轮廓（仅内置点阵 ASCII；非 ASCII 仍占位）、字距调整/连字（等宽点阵无 kerning）、子像素定位、文本对齐属性（Content::Text 无 align 字段，当前左对齐）、bidi/行断行规则接入 paint（`text.lx`/`bidi.lx`/`linebreak.lx` 已有纯函数，后续接）。
+- **示例** `packages/lxui/examples/font_demo/`（A–G：字形表与位查询、度量、paint 渲染 'H' 逐像素、换行折行、`line_clamp`、非 ASCII 回退、scale=2）；回归 `crates/lx/tests/lxui.rs::font_demo_bitmap_glyphs_metrics_and_paint_text`。
+- **踩坑**：font8x8 每行 bit7 为最左像素（`0x3F` 是右 6 列亮，不是左 6 列）；`fill_rect` 对分数边界逐块混合会在相邻像素块共享像素上叠加两次覆盖率，改单次 `blend_pixel` + 超采样；`u64` 字面量带 `u64` 后缀可用，`match` 模式用 `0x41` 等十六进制；`glyph_rows` 返回 `u64` 与 `0u64` 比较；示例目录仍需 `lx.toml` + `lx.lock`。
 
 ## 8. 明确不做（省得下次重复讨论）
 

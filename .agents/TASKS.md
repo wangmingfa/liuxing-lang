@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 文本绘制（内置 8×8 点阵字体）：新增 `font.lx`（ASCII 0x20–0x7E 点阵字形表 + `glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`），`paint.lx` 的 `paint_text` 改画真实字形（缩放、换行、折行、line_clamp、非 ASCII 回退占位块）；示例 `examples/font_demo/` 与回归同步 | wangmingfa | feat/lxui-font | 12-21 | `packages/lxui/font.lx`、`packages/lxui/paint.lx`、`packages/lxui/lib.lx`、`packages/lxui/examples/font_demo/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

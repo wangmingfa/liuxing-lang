@@ -1,0 +1,203 @@
+// 内置点阵字体：8×8 单色 ASCII 字形表（0x20–0x7E）与文本度量。
+//
+// 设计稿《流星语言 lxui 设计 v1》阶段 3 第五批：文本绘制接入真实字形。本模块是纯 lx
+// 的等宽点阵字体，不依赖任何平台字体 FFI，跨平台结果逐像素确定；平台字体光栅
+// （CoreText / FreeType / DirectWrite）待 `lxpf` 字体 FFI 落地后替换本模块的取字形入口。
+//
+// 字形数据来源：font8x8_basic（Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），
+// 每个字形 8 行 × 8 列，行 0 在低字节、每行 bit7 为最左像素。`glyph_rows(c)` 把 8 行
+// 打包成一个 u64（第 r 行位于 bits [8r, 8r+8)），`glyph_pixel` 按 (gx, gy) 取位。
+//
+// 度量口径：
+// - ASCII 可打印字符（0x20–0x7E）每簇前进 `size * 0.6 * scale`（8 列压进 0.6em 宽）；
+// - 非 ASCII 字素簇（CJK/emoji 等）无点阵字形，前进 `size * 1.0 * scale`（全角宽度），
+//   绘制时由 paint 回退成占位圆角块；
+// - 行高 `size * 1.2 * scale`；`\n` / `\r\n` 换行。
+
+use @text::graphemes
+
+/// 点阵字形列数。
+pub const GLYPH_W: i32 = 8
+/// 点阵字形行数。
+pub const GLYPH_H: i32 = 8
+
+/// 码点是否有内置点阵字形（ASCII 0x20–0x7E，含空格）。
+pub fn has_glyph(c: u32): bool {
+    return c >= 0x20u32 && c <= 0x7Eu32
+}
+
+/// 取码点的 8×8 点阵（第 r 行位于 bits [8r, 8r+8)，每行 bit7 为最左像素）。
+/// 无字形返回 0。
+pub fn glyph_rows(c: u32): u64 {
+    return match c {
+        0x20 => 0x0000000000000000u64,
+        0x21 => 0x00180018183C3C18u64,
+        0x22 => 0x0000000000003636u64,
+        0x23 => 0x0036367F367F3636u64,
+        0x24 => 0x000C1F301E033E0Cu64,
+        0x25 => 0x0063660C18336300u64,
+        0x26 => 0x006E333B6E1C361Cu64,
+        0x27 => 0x0000000000030606u64,
+        0x28 => 0x00180C0606060C18u64,
+        0x29 => 0x00060C1818180C06u64,
+        0x2A => 0x0000663CFF3C6600u64,
+        0x2B => 0x00000C0C3F0C0C00u64,
+        0x2C => 0x060C0C0000000000u64,
+        0x2D => 0x000000003F000000u64,
+        0x2E => 0x000C0C0000000000u64,
+        0x2F => 0x000103060C183060u64,
+        0x30 => 0x003E676F7B73633Eu64,
+        0x31 => 0x003F0C0C0C0C0E0Cu64,
+        0x32 => 0x003F33061C30331Eu64,
+        0x33 => 0x001E33301C30331Eu64,
+        0x34 => 0x0078307F33363C38u64,
+        0x35 => 0x001E3330301F033Fu64,
+        0x36 => 0x001E33331F03061Cu64,
+        0x37 => 0x000C0C0C1830333Fu64,
+        0x38 => 0x001E33331E33331Eu64,
+        0x39 => 0x000E18303E33331Eu64,
+        0x3A => 0x000C0C00000C0C00u64,
+        0x3B => 0x060C0C00000C0C00u64,
+        0x3C => 0x00180C0603060C18u64,
+        0x3D => 0x00003F00003F0000u64,
+        0x3E => 0x00060C1830180C06u64,
+        0x3F => 0x000C000C1830331Eu64,
+        0x40 => 0x001E037B7B7B633Eu64,
+        0x41 => 0x0033333F33331E0Cu64,
+        0x42 => 0x003F66663E66663Fu64,
+        0x43 => 0x003C66030303663Cu64,
+        0x44 => 0x001F36666666361Fu64,
+        0x45 => 0x007F46161E16467Fu64,
+        0x46 => 0x000F06161E16467Fu64,
+        0x47 => 0x007C66730303663Cu64,
+        0x48 => 0x003333333F333333u64,
+        0x49 => 0x001E0C0C0C0C0C1Eu64,
+        0x4A => 0x001E333330303078u64,
+        0x4B => 0x006766361E366667u64,
+        0x4C => 0x007F66460606060Fu64,
+        0x4D => 0x0063636B7F7F7763u64,
+        0x4E => 0x006363737B6F6763u64,
+        0x4F => 0x001C36636363361Cu64,
+        0x50 => 0x000F06063E66663Fu64,
+        0x51 => 0x00381E3B3333331Eu64,
+        0x52 => 0x006766363E66663Fu64,
+        0x53 => 0x001E33380E07331Eu64,
+        0x54 => 0x001E0C0C0C0C2D3Fu64,
+        0x55 => 0x003F333333333333u64,
+        0x56 => 0x000C1E3333333333u64,
+        0x57 => 0x0063777F6B636363u64,
+        0x58 => 0x0063361C1C366363u64,
+        0x59 => 0x001E0C0C1E333333u64,
+        0x5A => 0x007F664C1831637Fu64,
+        0x5B => 0x001E06060606061Eu64,
+        0x5C => 0x00406030180C0603u64,
+        0x5D => 0x001E18181818181Eu64,
+        0x5E => 0x0000000063361C08u64,
+        0x5F => 0xFF00000000000000u64,
+        0x60 => 0x0000000000180C0Cu64,
+        0x61 => 0x006E333E301E0000u64,
+        0x62 => 0x003B66663E060607u64,
+        0x63 => 0x001E3303331E0000u64,
+        0x64 => 0x006E33333E303038u64,
+        0x65 => 0x001E033F331E0000u64,
+        0x66 => 0x000F06060F06361Cu64,
+        0x67 => 0x1F303E33336E0000u64,
+        0x68 => 0x006766666E360607u64,
+        0x69 => 0x001E0C0C0C0E000Cu64,
+        0x6A => 0x1E33333030300030u64,
+        0x6B => 0x0067361E36660607u64,
+        0x6C => 0x001E0C0C0C0C0C0Eu64,
+        0x6D => 0x00636B7F7F330000u64,
+        0x6E => 0x00333333331F0000u64,
+        0x6F => 0x001E3333331E0000u64,
+        0x70 => 0x0F063E66663B0000u64,
+        0x71 => 0x78303E33336E0000u64,
+        0x72 => 0x000F06666E3B0000u64,
+        0x73 => 0x001F301E033E0000u64,
+        0x74 => 0x00182C0C0C3E0C08u64,
+        0x75 => 0x006E333333330000u64,
+        0x76 => 0x000C1E3333330000u64,
+        0x77 => 0x00367F7F6B630000u64,
+        0x78 => 0x0063361C36630000u64,
+        0x79 => 0x1F303E3333330000u64,
+        0x7A => 0x003F260C193F0000u64,
+        0x7B => 0x00380C0C070C0C38u64,
+        0x7C => 0x0018181800181818u64,
+        0x7D => 0x00070C0C380C0C07u64,
+        0x7E => 0x0000000000003B6Eu64,
+        _ => 0u64,
+    }
+}
+
+/// 取点阵 (gx, gy) 处是否有像素（gx 从左 0..7，gy 从上 0..7）。
+pub fn glyph_pixel(rows: u64, gx: i32, gy: i32): bool {
+    if gx < 0 || gx >= GLYPH_W || gy < 0 || gy >= GLYPH_H {
+        return false
+    }
+    let shift = (gy * 8 + (7 - gx)) as u64
+    return ((rows >> shift) & 1u64) != 0u64
+}
+
+/// 字素簇首码点（空簇返回 0）。
+pub fn first_codepoint(g: str): u32 {
+    let mut cp: u32 = 0
+    for c in g.chars() {
+        cp = c as u32
+        break
+    }
+    return cp
+}
+
+/// 单行行高（物理像素）。
+pub fn line_height(size: f32, scale: f32): f32 {
+    return size * scale * 1.2f32
+}
+
+/// 单个字素簇的前进宽度（物理像素）。
+pub fn grapheme_advance(g: str, size: f32, scale: f32): f32 {
+    let cp = first_codepoint(g)
+    if has_glyph(cp) {
+        return size * scale * 0.6f32
+    }
+    return size * scale * 1.0f32
+}
+
+/// 文本行数（按 `\n` / `\r\n` 切分，空串算 1 行）。
+pub fn text_line_count(text: str): u32 {
+    let gs = graphemes(text)
+    let mut lines: u32 = 1
+    for i in 0..gs.len() {
+        let g = gs[i]
+        if g == "\n" || g == "\r\n" {
+            lines = lines + 1
+        }
+    }
+    return lines
+}
+
+/// 文本宽度（物理像素）：最长一行的前进宽度之和。
+pub fn text_width(text: str, size: f32, scale: f32): f32 {
+    let gs = graphemes(text)
+    let mut max_w: f32 = 0.0f32
+    let mut cur: f32 = 0.0f32
+    for i in 0..gs.len() {
+        let g = gs[i]
+        if g == "\n" || g == "\r\n" {
+            if cur > max_w {
+                max_w = cur
+            }
+            cur = 0.0f32
+        } else {
+            cur = cur + grapheme_advance(g, size, scale)
+        }
+    }
+    if cur > max_w {
+        max_w = cur
+    }
+    return max_w
+}
+
+/// 文本高度（物理像素）：行数 × 行高。
+pub fn text_height(text: str, size: f32, scale: f32): f32 {
+    return (text_line_count(text) as f32) * line_height(size, scale)
+}

@@ -186,6 +186,15 @@
 //!   文本占位块（按字素簇画圆角块，真实字形渲染待接 shaping）。
 //! - `examples/paint_demo/`：A–K 共 11 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
+//! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
+//! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
+//!   与文本度量：`has_glyph`/`glyph_rows`/`glyph_pixel`/`first_codepoint`/
+//!   `grapheme_advance`/`line_height`/`text_line_count`/`text_width`/`text_height`。
+//!   ASCII 每簇前进 `size*0.6*scale`，非 ASCII 全角 `size*1.0*scale`，行高 `size*1.2*scale`。
+//! - `lxui::paint`：`paint_text` 改画真实点阵字形（4×4 超采样覆盖率抗锯齿、缩放、换行/折行/
+//!   `line_clamp`），非 ASCII 字素回退为占位圆角块。
+//! - `examples/font_demo/`：字形位/度量/paint 渲染/换行折行/行数裁剪/非 ASCII 回退/scale=2。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

@@ -1154,8 +1154,46 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "opacity=228,148,158,255|128,128,128,255|255,255,255,255",
             "scale=100x60|200,40,60,255|255,255,255,255",
             "scroll=200,40,60,255|0,120,255,255|255,255,255,255",
-            "content=210|109,109,118,255|244,244,245,255|244,244,245,255",
+            "content=162|109,109,118,255|244,244,245,255|244,244,245,255",
             "direct=0,120,255,255|255,255,255,255|2",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn font_demo_bitmap_glyphs_metrics_and_paint_text() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-font-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/font_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "font demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 内置 8×8 点阵字体：字形位/度量/paint 真实字形/换行折行/line_clamp/非 ASCII 回退/scale=2 逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "glyph=14411570347187724|6755502926871576|true|false",
+            "metrics=48|24|96|3",
+            "render=0,0,0,255|255,255,255,255|0,0,0,255|0,0,0,255",
+            "wrap=255,255,255,255|0,0,0,255|255,255,255,255|0,0,0,255",
+            "clamp=0,0,0,255|255,255,255,255|255,255,255,255",
+            "fallback=0,0,0,255|255,255,255,255",
+            "scale=160x120|0,0,0,255|255,255,255,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
