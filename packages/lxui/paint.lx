@@ -1,7 +1,7 @@
 // 绘制通道（paint pass）：把 `Widget` 值树按 `LayoutTree` 的绝对矩形画进 `Bitmap`。
 //
 // 一帧按先序遍历值树并与布局树逐节点对位，每个节点依次画：阴影 → 背景/渐变 →
-// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/Image/Drawing/Custom）→ 子节点 → 焦点环。
+// 边框 → 内容（Text/Rule/Check/Radio/Switch/Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/Image/Drawing/Custom）→ 子节点 → 焦点环。
 // `clip`（`overflow_hidden`）与 `opacity < 1` 的节点先画进独立图层，再按图层矩形裁剪、
 // 以 `opacity` 合成回父层（组透明度）；其余节点直接画进当前位图。
 // 坐标：布局矩形为逻辑像素，绘制时乘以 `scale` 得到物理像素（配合 `layout_widget_scaled`）。
@@ -717,6 +717,114 @@ fn paint_skeleton(bmp: &mut Bitmap, rect: &Rect, shimmer: f32, theme: &Theme, sc
     }
 }
 
+fn paint_color_picker(bmp: &mut Bitmap, rect: &Rect, color: Color, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let side = if rect.width < rect.height { rect.width } else { rect.height }
+    let rad = (6.0f32 * scale).min(side / 2.0f32)
+    fill_rounded_rect(&mut * bmp, rect, rad, color)
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+}
+
+fn paint_calendar_glyph(bmp: &mut Bitmap, gx: f32, gy: f32, gs: f32, theme: &Theme, scale: f32) {
+    if gs <= 0.0f32 {
+        return
+    }
+    let gr = (2.0f32 * scale).min(gs / 4.0f32)
+    stroke_box(&mut * bmp, &Rect::new(gx, gy, gs, gs), &Corners::all(gr), 1.5f32 * scale, theme.border_strong)
+    let line_y = gy + gs * 0.35f32
+    stroke_line(&mut * bmp, &Point::new(gx, line_y), &Point::new(gx + gs, line_y), 1.0f32 * scale, theme.border_strong)
+    let dot = (gs * 0.12f32).max(1.0f32 * scale)
+    fill_circle(&mut * bmp, &Point::new(gx + gs * 0.32f32, gy + gs * 0.58f32), dot, theme.muted_foreground)
+    fill_circle(&mut * bmp, &Point::new(gx + gs * 0.68f32, gy + gs * 0.58f32), dot, theme.muted_foreground)
+    fill_circle(&mut * bmp, &Point::new(gx + gs * 0.32f32, gy + gs * 0.80f32), dot, theme.muted_foreground)
+    fill_circle(&mut * bmp, &Point::new(gx + gs * 0.68f32, gy + gs * 0.80f32), dot, theme.muted_foreground)
+}
+
+fn paint_date_picker(bmp: &mut Bitmap, rect: &Rect, day: i32, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
+    fill_rounded_rect(&mut * bmp, rect, rad, theme.surface)
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    let gs = ((rect.height - 12.0f32 * scale).min(16.0f32 * scale)).max(0.0f32)
+    let gx = rect.x + 8.0f32 * scale
+    let gy = rect.y + (rect.height - gs) / 2.0f32
+    paint_calendar_glyph(&mut * bmp, gx, gy, gs, theme, scale)
+    if day > 0 {
+        let dr = 3.0f32 * scale
+        fill_circle(&mut * bmp, &Point::new(rect.right() - 10.0f32 * scale, rect.y + rect.height / 2.0f32), dr, theme.accent)
+    }
+}
+
+fn paint_date_range_picker(bmp: &mut Bitmap, rect: &Rect, start: i32, end: i32, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
+    fill_rounded_rect(&mut * bmp, rect, rad, theme.surface)
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    let gs = ((rect.height - 12.0f32 * scale).min(16.0f32 * scale)).max(0.0f32)
+    let gx = rect.x + 8.0f32 * scale
+    let gy = rect.y + (rect.height - gs) / 2.0f32
+    paint_calendar_glyph(&mut * bmp, gx, gy, gs, theme, scale)
+    let tx = gx + gs + 8.0f32 * scale
+    let tw = rect.right() - 8.0f32 * scale - tx
+    if tw > 0.0f32 {
+        let th = 4.0f32 * scale
+        let ty = rect.y + (rect.height - th) / 2.0f32
+        let tr = th / 2.0f32
+        fill_rounded_rect(&mut * bmp, &Rect::new(tx, ty, tw, th), tr, theme.muted)
+        let r0 = clamp01((start as f32) / 31.0f32)
+        let r1 = clamp01((end as f32) / 31.0f32)
+        let lo = if r0 < r1 { r0 } else { r1 }
+        let hi = if r0 < r1 { r1 } else { r0 }
+        let x0 = tx + tw * lo
+        let x1 = tx + tw * hi
+        if x1 > x0 {
+            fill_rounded_rect(&mut * bmp, &Rect::new(x0, ty, x1 - x0, th), tr, theme.accent)
+        }
+        let dr = 3.0f32 * scale
+        fill_circle(&mut * bmp, &Point::new(x0, ty + tr), dr, theme.accent)
+        fill_circle(&mut * bmp, &Point::new(x1, ty + tr), dr, theme.accent)
+    }
+}
+
+fn paint_calendar(bmp: &mut Bitmap, rect: &Rect, selected: i32, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    let rad = (6.0f32 * scale).min(rect.width.min(rect.height) / 2.0f32)
+    fill_rounded_rect(&mut * bmp, rect, rad, theme.surface)
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    let pad = 6.0f32 * scale
+    let iw = rect.width - pad * 2.0f32
+    let ih = rect.height - pad * 2.0f32
+    if iw <= 0.0f32 || ih <= 0.0f32 {
+        return
+    }
+    let cw = iw / 7.0f32
+    let ch = ih / 6.0f32
+    let cell = (if cw < ch { cw } else { ch }) * 0.55f32
+    let cr = (2.0f32 * scale).min(cell / 2.0f32)
+    let mut idx = 1
+    let mut row = 0
+    while row < 6 {
+        let mut col = 0
+        while col < 7 {
+            let cx = rect.x + pad + cw * (col as f32) + cw / 2.0f32
+            let cy = rect.y + pad + ch * (row as f32) + ch / 2.0f32
+            let c = if idx == selected { theme.accent } else { theme.muted }
+            fill_rounded_rect(&mut * bmp, &Rect::new(cx - cell / 2.0f32, cy - cell / 2.0f32, cell, cell), cr, c)
+            idx = idx + 1
+            col = col + 1
+        }
+        row = row + 1
+    }
+}
+
 fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32) {
     let pad = st.padding
     let content = Rect::from_ltrb(
@@ -760,6 +868,18 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Skeleton { width, height, shimmer } => {
             paint_skeleton(&mut * bmp, &content, shimmer, theme, scale)
+        }
+        Content::ColorPicker { color } => {
+            paint_color_picker(&mut * bmp, &content, color, theme, scale)
+        }
+        Content::DatePicker { day } => {
+            paint_date_picker(&mut * bmp, &content, day, theme, scale)
+        }
+        Content::DateRangePicker { start, end } => {
+            paint_date_range_picker(&mut * bmp, &content, start, end, theme, scale)
+        }
+        Content::Calendar { selected } => {
+            paint_calendar(&mut * bmp, &content, selected, theme, scale)
         }
         Content::Image { width, height, src } => {
             if has_icon(src) {

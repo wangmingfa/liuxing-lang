@@ -85,8 +85,8 @@
 //!   `tabs`/`sidebar_item`/`collapsible`/`accordion`/`form`/`field`。差异在 Content
 //!   （Text/Check/Slider/RangeSlider/Drawing/Box）与 Style（`bg()`/`rounded()`/`h()`/`row()`/
 //!   `column()`/`gap()`）。`button` 按 variant（primary/secondary/danger）映射背景色与前景色；
-//!   input 类用 Text 占位（placeholder）、日期/颜色用 Drawing 占位、滑块用
-//!   Slider/RangeSlider（paint 真实绘制，见 §7.31）；容器类
+//!   input 类用 Text 占位（placeholder）、滑块用 Slider/RangeSlider（paint 真实绘制，见 §7.31）、
+//!   颜色/日期/日期范围/日历用 ColorPicker/DatePicker/DateRangePicker/Calendar（paint 真实绘制，见 §7.33）；容器类
 //!   （toggle_group/radio_group/tabs/collapsible/accordion/form/field）带 children。
 //!   `checkbox` 复用 Check 变体；`form`/`field` 为简化容器（column + gap）。
 //!
@@ -184,9 +184,10 @@
 //!   阴影（含 box_shadow 偏移与 spread）/裁剪（`clip` 离屏层 + composite）/组透明度（`opacity`
 //!   离屏层合成）/高 DPI（`scale` 缩放矩形）/滚动偏移（沿用 layout 已平移的 rect）；
 //!   Content 绘制：Rule 分隔线、Check/Radio/Switch 主题色、Slider/RangeSlider 轨道/填充/滑块、
-//!   Progress 轨道/填充、Spinner 8 点环、Skeleton 圆角占位/微光、Image/Drawing/Custom 占位、
+//!   Progress 轨道/填充、Spinner 8 点环、Skeleton 圆角占位/微光、ColorPicker 色块、
+//!   DatePicker 日期框、DateRangePicker 区间条、Calendar 6×7 日期格、Image/Drawing/Custom 占位、
 //!   文本绘制（内置 8×8 点阵字形，见下一节）。
-//! - `examples/paint_demo/`：A–M 共 13 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
+//! - `examples/paint_demo/`：A–N 共 14 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
 //! - `lxui::font`：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，font8x8_basic，Public Domain）
@@ -245,6 +246,20 @@
 //! - `lxui::accessibility`：`ROLE_PROGRESS`（13）；Progress/Spinner 推断为该角色，Skeleton 为装饰性 ROLE_NONE。
 //! - `lxui::frame::assertions`：`KIND_PROGRESS`（11）/`KIND_SPINNER`（12）/`KIND_SKELETON`（13）。
 //! - `examples/paint_demo/` 追加 L 段进度/指示器/骨架逐像素断言（滑块段改为 M）；`text_widget_demo` 输出种类编码与 progress 值。
+//!
+//! 输入控件细化第三批（设计稿 §7.33）：
+//! - `lxui::widget`：`Content` 新增 `ColorPicker { color }`、`DatePicker { day }`、
+//!   `DateRangePicker { start, end }`、`Calendar { selected }`；`Widget::color_picker`/`date_picker`/
+//!   `date_range_picker`/`calendar` 改用新变体，另加 `color_picker_color`/`date_picker_day`/
+//!   `date_range_picker_range`/`calendar_selected`；固有尺寸均为 (0, 0)。
+//! - `lxui::paint`：`paint_color_picker` 画圆角色块 + 边框；`paint_date_picker` 画 surface 圆角框 +
+//!   日历图形 + 选中日 accent 指示点；`paint_date_range_picker` 画日历图形 + muted 轨道 +
+//!   accent 区间条与两端点；`paint_calendar` 画 surface 圆角框 + 6×7 日期格（选中格 accent，其余 muted）。
+//! - `lxui::accessibility`：`ROLE_GRID`（14，Calendar）、`ROLE_TEXTBOX`（15，DatePicker/DateRangePicker），
+//!   ColorPicker 推断为 `ROLE_GRAPHIC`。
+//! - `lxui::frame::assertions`：`KIND_COLOR_PICKER`（14）/`KIND_DATE_PICKER`（15）/
+//!   `KIND_DATE_RANGE_PICKER`（16）/`KIND_CALENDAR`（17）。
+//! - `examples/paint_demo/` 追加 N 段选择器/日历逐像素断言；`examples/input_widget_demo/` 追加种类编码输出。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

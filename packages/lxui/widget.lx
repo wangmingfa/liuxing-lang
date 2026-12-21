@@ -36,6 +36,14 @@ pub enum Content {
     Spinner { size: f32, frame: u32 },
     /// 骨架屏：`width`/`height` 为占位尺寸，`shimmer` 为高光位置（0..1，`<= 0` 不画高光）。
     Skeleton { width: f32, height: f32, shimmer: f32 },
+    /// 颜色选择器：`color` 为当前色块颜色（paint 画圆角色块 + 边框）。
+    ColorPicker { color: Color },
+    /// 日期选择器：`day` 为选中日（1..31，`<= 0` 表示未选，右侧画 accent 指示点）。
+    DatePicker { day: i32 },
+    /// 日期范围选择器：`start`/`end` 为起止日（1..31，paint 画区间条，越界钳制并自动交换）。
+    DateRangePicker { start: i32, end: i32 },
+    /// 日历：`selected` 为选中格序号（1..42，按 6 行 × 7 列行主序，`<= 0` 不选中）。
+    Calendar { selected: i32 },
     /// 位图图像占位：尺寸与来源标识。
     Image { width: f32, height: f32, src: str },
     /// 第三方自定义控件逃生舱：key + 修订号 + 固有尺寸。
@@ -58,6 +66,10 @@ impl Content {
             Content::Progress { value, max } => (0.0f32, 8.0f32),
             Content::Spinner { size, frame } => (size, size),
             Content::Skeleton { width, height, shimmer } => (width, height),
+            Content::ColorPicker { color } => (0.0f32, 0.0f32),
+            Content::DatePicker { day } => (0.0f32, 0.0f32),
+            Content::DateRangePicker { start, end } => (0.0f32, 0.0f32),
+            Content::Calendar { selected } => (0.0f32, 0.0f32),
             Content::Image { width, height, src } => (width, height),
             Content::Custom { key, revision, width, height } => (width, height),
         }
@@ -757,10 +769,16 @@ impl Widget {
         return Widget::new(style, Content::RangeSlider { min: min, max: max }, Vec::new())
     }
 
-    /// 颜色选择器（`color-picker`），尺寸占位。
+    /// 颜色选择器（`color-picker`），默认白色色块；paint 画圆角色块 + 边框。
     fn color_picker(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+        return Widget::new(style, Content::ColorPicker { color: Color::white() }, Vec::new())
+    }
+
+    /// 指定颜色的颜色选择器（`color-picker`）。
+    fn color_picker_color(w: f32, h: f32, color: Color): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::ColorPicker { color: color }, Vec::new())
     }
 
     /// 数字输入（`number-input`），placeholder 文本。
@@ -793,22 +811,40 @@ impl Widget {
         return Widget::new(style, Content::Text { text: placeholder, size: 14.0f32, color: Color::rgba(0.6f32, 0.6f32, 0.64f32, 1.0f32), wrap: false, line_clamp: 0 }, Vec::new())
     }
 
-    /// 日期选择器（`date-picker`），尺寸占位。
+    /// 日期选择器（`date-picker`），未选日；paint 画输入框 + 日历图形。
     fn date_picker(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+        return Widget::new(style, Content::DatePicker { day: 0 }, Vec::new())
     }
 
-    /// 日期范围选择器（`date-range-picker`），尺寸占位。
+    /// 指定选中日的日期选择器（`date-picker`），`day` 1..31。
+    fn date_picker_day(w: f32, h: f32, day: i32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::DatePicker { day: day }, Vec::new())
+    }
+
+    /// 日期范围选择器（`date-range-picker`），未选区间；paint 画输入框 + 日历图形 + 区间条。
     fn date_range_picker(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+        return Widget::new(style, Content::DateRangePicker { start: 0, end: 0 }, Vec::new())
     }
 
-    /// 日历（`calendar`），尺寸占位。
+    /// 指定起止日的日期范围选择器（`date-range-picker`），`start`/`end` 1..31。
+    fn date_range_picker_range(w: f32, h: f32, start: i32, end: i32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::DateRangePicker { start: start, end: end }, Vec::new())
+    }
+
+    /// 日历（`calendar`），未选中；paint 画 6×7 日期格。
     fn calendar(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Drawing { width: w, height: h, revision: 0 }, Vec::new())
+        return Widget::new(style, Content::Calendar { selected: 0 }, Vec::new())
+    }
+
+    /// 指定选中格的日历（`calendar`），`selected` 1..42（行主序）。
+    fn calendar_selected(w: f32, h: f32, selected: i32): Widget {
+        let style = Style::default().w(w).h(h).rounded(6.0f32)
+        return Widget::new(style, Content::Calendar { selected: selected }, Vec::new())
     }
 
     /// 时间输入（`time-input`），placeholder 文本。

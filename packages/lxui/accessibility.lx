@@ -59,6 +59,12 @@ pub const ROLE_SLIDER: u32 = 12
 /// 进度指示（进度条/加载指示器）。
 pub const ROLE_PROGRESS: u32 = 13
 
+/// 网格（日历）。
+pub const ROLE_GRID: u32 = 14
+
+/// 文本输入框（日期/日期范围选择器）。
+pub const ROLE_TEXTBOX: u32 = 15
+
 // ---- 状态 ----
 
 /// 无障碍状态（从 Widget 现有字段推断，不维护独立状态机）。
@@ -129,6 +135,10 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::Progress { .. } => ROLE_PROGRESS,
             Content::Spinner { .. } => ROLE_PROGRESS,
             Content::Skeleton { .. } => ROLE_NONE,
+            Content::ColorPicker { .. } => ROLE_GRAPHIC,
+            Content::DatePicker { .. } => ROLE_TEXTBOX,
+            Content::DateRangePicker { .. } => ROLE_TEXTBOX,
+            Content::Calendar { .. } => ROLE_GRID,
             Content::Image { .. } => ROLE_IMAGE,
             Content::Custom { .. } => ROLE_CUSTOM,
         },

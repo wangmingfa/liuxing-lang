@@ -1,6 +1,7 @@
 // lxui 绘制通道（paint pass）演示：把 Widget 值树按 LayoutTree 画进 Bitmap。
 // 覆盖：背景/圆角/边框/焦点环/阴影、线性与径向渐变、Check/Radio/Switch 主题色、
 // Rule 分隔线、Progress/Spinner/Skeleton 真实绘制、Slider/RangeSlider 真实绘制、
+// ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制、
 // Image/Drawing/Custom 占位、文本占位块、clip 裁剪、组 opacity、scale 高 DPI、滚动偏移。
 //
 // 运行方式（在仓库根目录）：
@@ -62,6 +63,15 @@ fn three(a: Widget, b: Widget, c: Widget): Vec<Widget> {
     v.push(a)
     v.push(b)
     v.push(c)
+    return v
+}
+
+fn four(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
     return v
 }
 
@@ -241,4 +251,26 @@ fn main() {
     assert(px(&sl_bmp, 50, 25) == "37,99,235,255")
     assert(px(&sl_bmp, 15, 25) == "244,244,245,255")
     println(`slider=${px(&sl_bmp, 20, 13)}|${px(&sl_bmp, 80, 13)}|${px(&sl_bmp, 50, 13)}|${px(&sl_bmp, 50, 25)}|${px(&sl_bmp, 15, 25)}|${px(&sl_bmp, 30, 25)}`)
+
+    // N. 选择器与日历：色块/日期框/区间条/日期格（ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制）
+    let cpw = Widget::color_picker_color(30.0f32, 20.0f32, red)
+    let dtw = Widget::date_picker_day(80.0f32, 24.0f32, 15)
+    let drw = Widget::date_range_picker_range(80.0f32, 24.0f32, 10, 20)
+    let calw = Widget::calendar_selected(70.0f32, 60.0f32, 10)
+    let pk_root = Widget::container(Style::column().gap(6.0f32).p(10.0f32).bg(white), four(cpw, dtw, drw, calw))
+    let pk_bmp = render_widget(&pk_root, 100.0f32, 170.0f32, white, &theme, 1.0f32)
+    assert(px(&pk_bmp, 25, 20) == "200,40,60,255")
+    assert(px(&pk_bmp, 10, 20) == "228,228,231,255")
+    assert(px(&pk_bmp, 25, 48) == "109,109,118,255")
+    assert(px(&pk_bmp, 24, 46) == "214,214,219,255")
+    assert(px(&pk_bmp, 80, 48) == "37,99,235,255")
+    assert(px(&pk_bmp, 60, 78) == "37,99,235,255")
+    assert(px(&pk_bmp, 42, 78) == "244,244,245,255")
+    assert(px(&pk_bmp, 36, 114) == "37,99,235,255")
+    assert(px(&pk_bmp, 20, 106) == "244,244,245,255")
+    assert(px(&pk_bmp, 25, 106) == "255,255,255,255")
+    println(`picker=${px(&pk_bmp, 25, 20)}|${px(&pk_bmp, 10, 20)}`)
+    println(`date=${px(&pk_bmp, 25, 48)}|${px(&pk_bmp, 24, 46)}|${px(&pk_bmp, 80, 48)}`)
+    println(`range=${px(&pk_bmp, 60, 78)}|${px(&pk_bmp, 42, 78)}`)
+    println(`calendar=${px(&pk_bmp, 36, 114)}|${px(&pk_bmp, 20, 106)}|${px(&pk_bmp, 25, 106)}`)
 }
