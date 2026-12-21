@@ -183,7 +183,7 @@
 //!   阴影（含 box_shadow 偏移与 spread）/裁剪（`clip` 离屏层 + composite）/组透明度（`opacity`
 //!   离屏层合成）/高 DPI（`scale` 缩放矩形）/滚动偏移（沿用 layout 已平移的 rect）；
 //!   Content 绘制：Rule 分隔线与进度条、Check/Radio/Switch 主题色、Image/Drawing/Custom 占位、
-//!   文本占位块（按字素簇画圆角块，真实字形渲染待接 shaping）。
+//!   文本绘制（内置 8×8 点阵字形，见下一节）。
 //! - `examples/paint_demo/`：A–K 共 11 段覆盖上述通道，逐像素断言并打印 ASCII 输出。
 //!
 //! 文本绘制（设计稿阶段 3 第五批，内置点阵字体）：
@@ -194,6 +194,19 @@
 //! - `lxui::paint`：`paint_text` 改画真实点阵字形（4×4 超采样覆盖率抗锯齿、缩放、换行/折行/
 //!   `line_clamp`），非 ASCII 字素回退为占位圆角块。
 //! - `examples/font_demo/`：字形位/度量/paint 渲染/换行折行/行数裁剪/非 ASCII 回退/scale=2。
+//!
+//! 测试 harness（设计稿阶段 8 第一批，对应 §4.2 的 `packages/frame`）：
+//! - `lxui::frame::assertions`：Widget 值树 element 断言（`count_nodes`/`texts`/`has_text`/
+//!   `count_text`/`count_key`/`has_key`/`count_kind`/`count_focusable`/`count_closable`/
+//!   `count_clickable`/`max_depth` 与 `KIND_*` 内容种类编码）及 `LayoutTree` 矩形查询
+//!   （`count_layout_nodes`/`node_rect`/`root_rect`）。
+//! - `lxui::frame::snapshot`：位图快照确定性 RLE 文本编码 `LXSNAP 1`、`encode_snapshot`/
+//!   `decode_snapshot`、`diff_bitmaps`（差异像素数/最大通道差/首个差异坐标）、
+//!   `write_snapshot`/`read_snapshot`/`snapshot_matches` 与 `check_snapshot` 三态
+//!   （`Match`/`Missing`/`Mismatch { diff }`）。
+//!   并入 `lxui` 包而非独立 `packages/frame`：frame API 吃 `lxui::Widget`/`Bitmap`，
+//!   跨包类型身份会让入口包同时声明 frame 与 lxui 时得到两份不兼容类型。
+//! - `examples/frame_demo/`：element 断言 + 快照编解码/diff/文件三态逐行断言。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

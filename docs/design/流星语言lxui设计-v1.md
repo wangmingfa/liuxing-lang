@@ -164,11 +164,14 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `layout.lx` | L2 | `LayoutTree` 与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset、双栏列表、float/pin、滚动偏移与按块平移、基线对齐、`breaks` 行首换行、可收缩文本叶、`float_room`、`layout_widget`/`layout_widget_scaled` 入口） |
 | `paint.lx` | L2 | 绘制通道（paint pass）：`paint_widget`/`render_widget` 按 `LayoutTree` 矩形把 Widget 值树画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动 + Content 形状） |
 | `font.lx` | L2 | 内置 8×8 ASCII 点阵字形表（0x20–0x7E）与文本度量（`glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`） |
+| `frame/assertions.lx` | 测试 | 测试 harness element 断言（`count_nodes`/`texts`/`has_text`/`count_key`/`count_kind`/`count_focusable`/`count_closable`/`count_clickable`/`max_depth`、`LayoutTree` 矩形查询） |
+| `frame/snapshot.lx` | 测试 | 测试 harness 位图快照（`LXSNAP 1` RLE 文本编解码、逐像素 diff、文件读写与 `check_snapshot` 三态） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
 | `examples/framework_demo/` | 示例 | `Theme`/`Style`/`Id`/`Widget` 值树 + 布局求解（含双栏/浮层/角标/滚动/基线/换行/收缩叶）→ 校验矩形/像素并输出 |
+| `examples/frame_demo/` | 示例 | 测试 harness：element 断言（节点/文本/key/种类/交互标记/深度/布局矩形）+ 快照编解码/diff/文件三态 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架均已落地（见 §7.2–§7.23）；尚未做：`lxpf` 平台 API 真实现（阶段 0/6）、文本栈接入绘制通道（真实字形渲染）、108 widget 简化实现细化、阶段 8 测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架、绘制通道与内置点阵字体文本绘制、阶段 8 第一批测试 harness（`lxui::frame` element 断言 + 位图快照，见 §7.26）均已落地（见 §7.2–§7.26）；尚未做：`lxpf` 平台 API 真实现（阶段 0/6）、平台字体光栅与文本对齐/bidi/断行接入绘制、108 widget 简化实现细化、阶段 8 其余测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 
@@ -641,6 +644,16 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **示例** `packages/lxui/examples/font_demo/`（A–G：字形表与位查询、度量、paint 渲染 'H' 逐像素、换行折行、`line_clamp`、非 ASCII 回退、scale=2）；回归 `crates/lx/tests/lxui.rs::font_demo_bitmap_glyphs_metrics_and_paint_text`。
 - **踩坑**：font8x8 每行 bit7 为最左像素（`0x3F` 是右 6 列亮，不是左 6 列）；`fill_rect` 对分数边界逐块混合会在相邻像素块共享像素上叠加两次覆盖率，改单次 `blend_pixel` + 超采样；`u64` 字面量带 `u64` 后缀可用，`match` 模式用 `0x41` 等十六进制；`glyph_rows` 返回 `u64` 与 `0u64` 比较；示例目录仍需 `lx.toml` + `lx.lock`。
 
+### 7.26 阶段 8 第一批：测试 harness `lxui::frame`（element 断言 + 位图快照，2026-12-21）
+
+对应上游 `cpui-test`（§1.1 crate 表、§10.3 测试移植）。**并入 `lxui` 包**（`packages/lxui/frame/`，模块键 `lxui::frame::*`）而非独立 `packages/frame`：frame API 吃 `lxui::Widget`/`Bitmap`，而 lx 的跨包类型身份按模块键区分，入口包若同时声明 `frame` 与 `lxui` 两个依赖会得到 `frame::lxui::widget::Widget` 与 `lxui::widget::Widget` 两份不兼容类型（实测 `LX0211`）。
+
+- **element 断言**（`frame/assertions.lx`）：`content_kind` + `KIND_BOX`/`KIND_TEXT`/`KIND_RULE`/`KIND_CHECK`/`KIND_RADIO`/`KIND_SWITCH`/`KIND_DRAWING`/`KIND_IMAGE`/`KIND_CUSTOM`；`count_nodes`、`count_key`/`has_key`、`texts`/`count_text`/`has_text`（子串匹配）、`count_kind`、`count_focusable`/`count_closable`/`count_clickable`、`max_depth`（单节点为 1）；布局侧 `count_layout_nodes`/`node_rect`/`root_rect`。
+- **位图快照**（`frame/snapshot.lx`）：确定性 RLE 文本编码 `LXSNAP 1`（头两行 `LXSNAP 1` + `<w> <h>`，第三行 `<count>x<rrggbbaa>,...`，预乘 RGBA8 行主序、小写十六进制）；`encode_snapshot`/`decode_snapshot`（格式不符给 `None`）；`diff_bitmaps` 返回 `SnapshotDiff { same, diff_pixels, total_pixels, max_channel_delta, first_x, first_y }`（尺寸不同按全图差异、`max_channel_delta=255`、首差坐标 -1）；`write_snapshot`/`read_snapshot`/`snapshot_matches`；`check_snapshot` 三态 `SnapshotCheck::Match`/`Missing`/`Mismatch { diff }`（坏文件按全图差异报告）。
+- **边界（明确不做）**：快照文件存文本 RLE 不存 PNG（纯 ASCII、无二进制 I/O 依赖）；不做自动更新（`--update`）与目录式批量快照管理（由调用方用 `write_snapshot` 写基线）；不做像素容差阈值（`diff_bitmaps` 给原始差值，由测试自行判定）；element 断言暂不支持按路径/选择器定位（只给计数与存在性查询）。
+- **示例** `packages/lxui/examples/frame_demo/`（10 节点树：节点/文本/key/种类/交互标记/深度/布局矩形断言 + 编码解码往返、坏输入拒绝、文件 Missing→写→Match→改 1 像素→Mismatch 三态）；回归 `crates/lx/tests/lxui.rs::frame_demo_element_assertions_and_snapshot`。
+- **踩坑**：`match` 分支内不能直接 `return`（要包 `{ ... }` 块，且块内 `return` 合法）；`str::split` 返回惰性 `Iter<str>`，要 `.collect()` 成 `Vec<str>` 才能下标/取长度；`to_i64()` 返回 `Option<i64>` 不是 `i64`；`match` 表达式直接赋给 `let` 且分支含提前 `return` 时 codegen 推不出类型，改成语句式 `match` 给外部 `let mut` 赋值；`lx check` 单给文件时包根是文件所在目录，检查包内子模块要经由入口包文件（如示例）走 `lx.toml` 依赖解析。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
@@ -682,7 +695,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 1. **API 覆盖清单**：从 `lib.rs` 的 108 个导出类型 + 165 个 `Ui` 方法 + 93 个 `Style` 方法生成 checklist（脚本可复用 `tools/` 的取值方式），逐项标「已移植 / 已改写 / 不做 + 理由」。**A 档验收 = 清单里没有未标注项**。
 2. **示例移植**：`hello` `gallery` `catalog` `list` `canvas` `icons` `theme` `windows` `overlay` `i18n` 十个逐个跑通（10 个里 `i18n` 依赖 P12，已于 2026-12-20 按 P12=A 落地，见 §7.18）。
-3. **测试移植**：72 个集成测试 + `cpui-test` 的 element 断言与 snapshot 机制；`tests/zero_alloc.rs` 归 C 档验收（P1=C：稳定帧零分配必须达标）。
+3. **测试移植**：72 个集成测试 + `cpui-test` 的 element 断言与 snapshot 机制（element 断言与快照编解码/diff/文件三态已于 2026-12-21 落地 `lxui::frame`，见 §7.26；其余 72 个集成测试移植待做）；`tests/zero_alloc.rs` 归 C 档验收（P1=C：稳定帧零分配必须达标）。
 4. **视觉对拍**：同分辨率同 DPI 同主题截图，逐图 diff（±1px 容差），先做 B 档基线集（文本排版、表格、日历、色彩选择器）。阶段 1 的离屏对拍入口已落地：`packages/lxui/tools/parity/`（口径：参考帧 3×3 纯色非边界像素逐字节一致，边界差异 ≤2% 且最大通道差 ≤32）。
 5. **性能读数**：移植 `tools/cpui-bench`，输出与 cpui 官方数字并排列在文档里，**如实标注差距**，不许只挑好看的项；P1=C 下五项指标均为验收项。
 6. **门禁**：本仓库规矩照走——worktree 分支 → 只改 `docs/design/` → AGENTS.md 六条门禁 → 合 main → 拆 worktree。本稿不含 `lx` 围栏，`lx check docs/**/*.md --verify-output` 会跳过；后续若把示例改成 `lx` 围栏，必须同步保证可编可跑。

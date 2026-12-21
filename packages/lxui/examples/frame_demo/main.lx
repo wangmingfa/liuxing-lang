@@ -1,0 +1,159 @@
+// frame 测试 harness 演示：element 断言 + 位图快照。
+// 覆盖：节点/文本/key/内容种类/交互标记/深度计数、LayoutTree 矩形查询、
+// 快照编码与解码往返、逐像素 diff、快照文件写入/匹配/失配三态。
+//
+// 运行方式（在仓库根目录，于临时目录运行以免留下 frame_demo.snap）：
+//   ./target/debug/lx run packages/frame/examples/frame_demo/main.lx
+// 输出为纯 ASCII，便于逐行断言。
+
+use lxui::frame::assertions::count_clickable
+use lxui::frame::assertions::count_closable
+use lxui::frame::assertions::count_focusable
+use lxui::frame::assertions::count_key
+use lxui::frame::assertions::count_kind
+use lxui::frame::assertions::count_layout_nodes
+use lxui::frame::assertions::count_nodes
+use lxui::frame::assertions::count_text
+use lxui::frame::assertions::has_key
+use lxui::frame::assertions::has_text
+use lxui::frame::assertions::max_depth
+use lxui::frame::assertions::node_rect
+use lxui::frame::assertions::root_rect
+use lxui::frame::assertions::texts
+use lxui::frame::assertions::KIND_BOX
+use lxui::frame::assertions::KIND_CHECK
+use lxui::frame::assertions::KIND_IMAGE
+use lxui::frame::assertions::KIND_RULE
+use lxui::frame::assertions::KIND_TEXT
+use lxui::frame::snapshot::check_snapshot
+use lxui::frame::snapshot::decode_snapshot
+use lxui::frame::snapshot::diff_bitmaps
+use lxui::frame::snapshot::encode_snapshot
+use lxui::frame::snapshot::read_snapshot
+use lxui::frame::snapshot::snapshot_matches
+use lxui::frame::snapshot::write_snapshot
+use lxui::frame::snapshot::SnapshotCheck
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn noop() {}
+
+fn one(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn two(a: Widget, b: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+
+fn five(a: Widget, b: Widget, c: Widget, d: Widget, e: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    return v
+}
+
+fn build_tree(): Widget {
+    let t1 = Widget::text(Style::default().w(80.0f32).h(16.0f32), "Hello", 12.0f32, Color::black()).key(1)
+    let t2 = Widget::text(Style::default().w(40.0f32).h(16.0f32), "OK", 12.0f32, Color::black())
+    let btn = Widget::container(Style::default().w(60.0f32).h(24.0f32).p(4.0f32), one(t2)).key(2).focusable(true).closable(true).on_click(noop)
+    let rule = Widget::rule(Style::default().w(100.0f32).h(2.0f32), Color::black(), 1.0f32)
+    let inner_text = Widget::text(Style::default().w(50.0f32).h(16.0f32), "World", 12.0f32, Color::black())
+    let inner = Widget::container(Style::default().w(80.0f32).h(20.0f32), one(inner_text)).key(3)
+    let check = Widget::check(Style::default().w(16.0f32).h(16.0f32), true)
+    let img = Widget::image(Style::default().w(16.0f32).h(16.0f32), 16.0f32, 16.0f32, "img")
+    let row = Widget::row(4.0f32, 0.0f32, two(check, img))
+    return Widget::column(4.0f32, 8.0f32, five(t1, btn, rule, inner, row)).key(10)
+}
+
+fn main() {
+    let root = build_tree()
+    let ts = texts(&root)
+    println(`tree=nodes=${count_nodes(&root)}|texts=${ts.len()}|hello=${count_text(&root, "Hello")}|world=${count_text(&root, "World")}|missing=${count_text(&root, "Nope")}|has=${has_text(&root, "Wor")}`)
+    println(`kinds=box=${count_kind(&root, KIND_BOX)}|text=${count_kind(&root, KIND_TEXT)}|rule=${count_kind(&root, KIND_RULE)}|check=${count_kind(&root, KIND_CHECK)}|image=${count_kind(&root, KIND_IMAGE)}`)
+    println(`flags=focusable=${count_focusable(&root)}|closable=${count_closable(&root)}|clickable=${count_clickable(&root)}|depth=${max_depth(&root)}`)
+    println(`keys=1:${count_key(&root, 1)}|2:${count_key(&root, 2)}|3:${count_key(&root, 3)}|10:${count_key(&root, 10)}|99:${count_key(&root, 99)}|has3=${has_key(&root, 3)}`)
+
+    let tree = layout_widget(&root, 160.0f32, 120.0f32)
+    let rr = match root_rect(&tree) {
+        Option::Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
+        Option::None => "none",
+    }
+    let nr = match node_rect(&tree, 1) {
+        Option::Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
+        Option::None => "none",
+    }
+    let oor = match node_rect(&tree, 99) {
+        Option::Some(_) => "some",
+        Option::None => "none",
+    }
+    println(`layout=nodes=${count_layout_nodes(&tree)}|root=${rr}|node1=${nr}|oob=${oor}`)
+
+    let bmp = render_widget(&root, 160.0f32, 120.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let enc = encode_snapshot(&bmp)
+    let lines = enc.split("\n").collect()
+    println(`snap=header=${lines[0]}|size=${lines[1]}`)
+    let mut roundtrip = false
+    let mut same = false
+    let mut diff0 = -1
+    match decode_snapshot(enc) {
+        Option::Some(old) => {
+            roundtrip = true
+            let d = diff_bitmaps(&bmp, &old)
+            same = d.same
+            diff0 = d.diff_pixels as i32
+        }
+        Option::None => {}
+    }
+    let bad_ok = match decode_snapshot("not a snapshot") {
+        Option::Some(_) => false,
+        Option::None => true,
+    }
+    println(`roundtrip=ok=${roundtrip}|same=${same}|diff=${diff0}|bad=${bad_ok}`)
+
+    let path = "frame_demo.snap"
+    let missing_ok = match check_snapshot(path, &bmp) {
+        SnapshotCheck::Missing => true,
+        _ => false,
+    }
+    let wrote = write_snapshot(path, &bmp)
+    let match_ok = match check_snapshot(path, &bmp) {
+        SnapshotCheck::Match => true,
+        _ => false,
+    }
+    let matches_ok = snapshot_matches(path, &bmp)
+    let read_ok = match read_snapshot(path) {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+    println(`file=missing=${missing_ok}|wrote=${wrote}|match=${match_ok}|matches=${matches_ok}|read=${read_ok}`)
+
+    let mut bmp2 = bmp
+    bmp2.set_raw(5, 5, 0 as u8, 0 as u8, 0 as u8, 255 as u8)
+    let mut changed = -1
+    let mut maxd = -1
+    let mut fx = -1
+    let mut fy = -1
+    match check_snapshot(path, &bmp2) {
+        SnapshotCheck::Mismatch { diff } => {
+            changed = diff.diff_pixels as i32
+            maxd = diff.max_channel_delta as i32
+            fx = diff.first_x
+            fy = diff.first_y
+        }
+        _ => {}
+    }
+    println(`mismatch=changed=${changed}|maxd=${maxd}|first=${fx},${fy}`)
+}

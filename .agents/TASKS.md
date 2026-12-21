@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 阶段 8 第一批：`packages/frame` 测试 harness（element 断言 + 位图快照） | wangmingfa | `feat/lxui-frame` | 2026-12-21 | `packages/frame/`、`crates/lx/tests/lxui.rs`、`packages/lxui/lib.lx`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

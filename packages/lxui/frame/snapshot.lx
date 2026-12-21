@@ -1,0 +1,369 @@
+// 位图快照：确定性 RLE 文本编码（`LXSNAP 1`）、编解码、逐像素 diff 与文件读写。
+//
+// 文件格式（纯 ASCII，行尾 LF）：
+//   LXSNAP 1
+//   <width> <height>
+//   <count>x<rrggbbaa>,<count>x<rrggbbaa>,...
+// 像素为预乘 RGBA8，按行主序；`count` 为十进制连续同色像素数，颜色为 8 位小写十六进制。
+
+use @bitmap::Bitmap
+
+/// 快照比对结果（`same` 为真时其余差异字段为 0 / -1）。
+pub struct SnapshotDiff {
+    pub same: bool,
+    pub diff_pixels: usize,
+    pub total_pixels: usize,
+    pub max_channel_delta: u32,
+    pub first_x: i32,
+    pub first_y: i32,
+}
+
+/// 快照检查三态。
+pub enum SnapshotCheck {
+    Match,
+    Missing,
+    Mismatch { diff: SnapshotDiff },
+}
+
+fn push_str(out: &mut Vec<u32>, s: str) {
+    for ch in s.chars() {
+        out.push(ch as u32)
+    }
+}
+
+fn nibble_char(v: u32): u32 {
+    if v < 10u32 {
+        return 48u32 + v
+    }
+    return 87u32 + v
+}
+
+fn push_byte_hex(out: &mut Vec<u32>, b: u8) {
+    let v = b as u32
+    out.push(nibble_char((v >> 4u32) & 0xFu32))
+    out.push(nibble_char(v & 0xFu32))
+}
+
+fn pack_raw(c: (u8, u8, u8, u8)): u32 {
+    return ((c.0 as u32) << 24u32) | ((c.1 as u32) << 16u32) | ((c.2 as u32) << 8u32) | (c.3 as u32)
+}
+
+fn push_decimal(out: &mut Vec<u32>, n: i32) {
+    let mut digits: Vec<u32> = Vec::new()
+    let mut v = n
+    if v == 0 {
+        digits.push(48u32)
+    }
+    while v > 0 {
+        digits.push(48u32 + (v % 10) as u32)
+        v = v / 10
+    }
+    let mut k = digits.len()
+    while k > 0 {
+        k = k - 1
+        out.push(digits[k])
+    }
+}
+
+/// 把位图编码成确定性快照文本。
+pub fn encode_snapshot(bmp: &Bitmap): str {
+    let mut out: Vec<u32> = Vec::new()
+    push_str(&mut out, "LXSNAP 1\n")
+    push_decimal(&mut out, bmp.width)
+    out.push(32u32)
+    push_decimal(&mut out, bmp.height)
+    out.push(10u32)
+    let total = bmp.width * bmp.height
+    let mut i = 0
+    let mut first = true
+    while i < total {
+        let x = i % bmp.width
+        let y = i / bmp.width
+        let c = bmp.get_raw(x, y)
+        let key = pack_raw(c)
+        let mut run = 1
+        let mut j = i + 1
+        while j < total {
+            let x2 = j % bmp.width
+            let y2 = j / bmp.width
+            if pack_raw(bmp.get_raw(x2, y2)) != key {
+                break
+            }
+            run = run + 1
+            j = j + 1
+        }
+        if !first {
+            out.push(44u32)
+        }
+        first = false
+        push_decimal(&mut out, run)
+        out.push(120u32)
+        push_byte_hex(&mut out, c.0)
+        push_byte_hex(&mut out, c.1)
+        push_byte_hex(&mut out, c.2)
+        push_byte_hex(&mut out, c.3)
+        i = j
+    }
+    out.push(10u32)
+    return str::from_chars(out)
+}
+
+fn hex_nibble(b: u8): i32 {
+    if b >= 48u8 && b <= 57u8 {
+        return (b - 48u8) as i32
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return (b - 87u8) as i32
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return (b - 55u8) as i32
+    }
+    return -1
+}
+
+fn hex_pair(hi: u8, lo: u8): i32 {
+    let a = hex_nibble(hi)
+    let b = hex_nibble(lo)
+    if a < 0 || b < 0 {
+        return -1
+    }
+    return a * 16 + b
+}
+
+/// 从快照文本解码位图；格式不符给 `None`。
+pub fn decode_snapshot(text: str): Option<Bitmap> {
+    let lines = text.split("\n").collect()
+    if lines.len() < 3 {
+        return Option::None
+    }
+    if lines[0] != "LXSNAP 1" {
+        return Option::None
+    }
+    let dims = lines[1].split(" ").collect()
+    if dims.len() != 2 {
+        return Option::None
+    }
+    let ws = dims[0]
+    let hs = dims[1]
+    let mut w: i32 = -1
+    let mut h: i32 = -1
+    match ws.to_i64() {
+        Option::Some(v) => {
+            w = v as i32
+        }
+        Option::None => {
+            return Option::None
+        }
+    }
+    match hs.to_i64() {
+        Option::Some(v) => {
+            h = v as i32
+        }
+        Option::None => {
+            return Option::None
+        }
+    }
+    if w < 0 || h < 0 {
+        return Option::None
+    }
+    let mut bmp = Bitmap::new(w, h)
+    let total = (w as i64) * (h as i64)
+    if total == 0 {
+        return Option::Some(bmp)
+    }
+    let runs = lines[2].split(",").collect()
+    let mut idx: i64 = 0
+    let mut i: usize = 0
+    while i < runs.len() {
+        let r = runs[i]
+        let mut cnt_s = ""
+        let mut hex_s = ""
+        let mut split_ok = false
+        match r.split_once("x") {
+            Option::Some(p) => {
+                cnt_s = p.0
+                hex_s = p.1
+                split_ok = true
+            }
+            Option::None => {}
+        }
+        if !split_ok {
+            return Option::None
+        }
+        let mut count: i64 = 0
+        match cnt_s.to_i64() {
+            Option::Some(v) => {
+                count = v
+            }
+            Option::None => {
+                return Option::None
+            }
+        }
+        if count <= 0 {
+            return Option::None
+        }
+        if hex_s.len() != 8 {
+            return Option::None
+        }
+        let bs = hex_s.to_bytes()
+        let rv = hex_pair(bs[0], bs[1])
+        let gv = hex_pair(bs[2], bs[3])
+        let bv = hex_pair(bs[4], bs[5])
+        let av = hex_pair(bs[6], bs[7])
+        if rv < 0 || gv < 0 || bv < 0 || av < 0 {
+            return Option::None
+        }
+        let mut k: i64 = 0
+        while k < count {
+            if idx >= total {
+                return Option::None
+            }
+            let x = (idx % (w as i64)) as i32
+            let y = (idx / (w as i64)) as i32
+            bmp.set_raw(x, y, rv as u8, gv as u8, bv as u8, av as u8)
+            idx = idx + 1
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if idx != total {
+        return Option::None
+    }
+    return Option::Some(bmp)
+}
+
+fn channel_delta(a: u8, b: u8): u32 {
+    let d = (a as i32) - (b as i32)
+    if d < 0 {
+        return (-d) as u32
+    }
+    return d as u32
+}
+
+/// 逐像素比较两张位图（尺寸不同按全图差异报告）。
+pub fn diff_bitmaps(a: &Bitmap, b: &Bitmap): SnapshotDiff {
+    if a.width != b.width || a.height != b.height {
+        let n = if a.width * a.height > 0 { (a.width * a.height) as usize } else { 0 }
+        return SnapshotDiff {
+            same: false,
+            diff_pixels: n,
+            total_pixels: n,
+            max_channel_delta: 255u32,
+            first_x: -1,
+            first_y: -1,
+        }
+    }
+    let mut diff: usize = 0
+    let mut maxd: u32 = 0
+    let mut fx: i32 = -1
+    let mut fy: i32 = -1
+    let mut y = 0
+    while y < a.height {
+        let mut x = 0
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            let mut d = channel_delta(pa.0, pb.0)
+            let d1 = channel_delta(pa.1, pb.1)
+            let d2 = channel_delta(pa.2, pb.2)
+            let d3 = channel_delta(pa.3, pb.3)
+            if d1 > d {
+                d = d1
+            }
+            if d2 > d {
+                d = d2
+            }
+            if d3 > d {
+                d = d3
+            }
+            if d > 0 {
+                if fx < 0 {
+                    fx = x
+                    fy = y
+                }
+                diff = diff + 1
+                if d > maxd {
+                    maxd = d
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return SnapshotDiff {
+        same: diff == 0,
+        diff_pixels: diff,
+        total_pixels: (a.width * a.height) as usize,
+        max_channel_delta: maxd,
+        first_x: fx,
+        first_y: fy,
+    }
+}
+
+/// 把位图写成快照文件（覆盖写）；失败给 `false`。
+pub fn write_snapshot(path: str, bmp: &Bitmap): bool {
+    match write_file(path, encode_snapshot(bmp)) {
+        Result::Ok(_) => {
+            return true
+        }
+        Result::Err(_) => {
+            return false
+        }
+    }
+}
+
+/// 读快照文件并解码；文件缺失或格式不符给 `None`。
+pub fn read_snapshot(path: str): Option<Bitmap> {
+    match read_file(path) {
+        Result::Ok(text) => {
+            return decode_snapshot(text)
+        }
+        Result::Err(_) => {
+            return Option::None
+        }
+    }
+}
+
+/// 快照文件与当前位图是否逐字节一致（文本编码相等）。
+pub fn snapshot_matches(path: str, bmp: &Bitmap): bool {
+    match read_file(path) {
+        Result::Ok(text) => {
+            return text == encode_snapshot(bmp)
+        }
+        Result::Err(_) => {
+            return false
+        }
+    }
+}
+
+/// 检查快照文件：`Match` / `Missing` / `Mismatch { diff }`。
+pub fn check_snapshot(path: str, bmp: &Bitmap): SnapshotCheck {
+    match read_file(path) {
+        Result::Ok(text) => {
+            match decode_snapshot(text) {
+                Option::Some(old) => {
+                    let d = diff_bitmaps(&old, bmp)
+                    if d.same {
+                        return SnapshotCheck::Match
+                    }
+                    return SnapshotCheck::Mismatch { diff: d }
+                }
+                Option::None => {
+                    let n = if bmp.width * bmp.height > 0 { (bmp.width * bmp.height) as usize } else { 0 }
+                    let d = SnapshotDiff {
+                        same: false,
+                        diff_pixels: n,
+                        total_pixels: n,
+                        max_channel_delta: 255u32,
+                        first_x: -1,
+                        first_y: -1,
+                    }
+                    return SnapshotCheck::Mismatch { diff: d }
+                }
+            }
+        }
+        Result::Err(_) => {
+            return SnapshotCheck::Missing
+        }
+    }
+}

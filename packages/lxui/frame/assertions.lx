@@ -1,0 +1,213 @@
+// element 断言：对 Widget 值树做结构化查询，供集成测试断言（对齐 cpui-test 的 element 断言）。
+
+use @geom::Rect
+use @layout::LayoutTree
+use @widget::Content
+use @widget::Widget
+
+/// 内容种类编码（`Content` 九个变体）。
+pub const KIND_BOX: u32 = 0
+pub const KIND_TEXT: u32 = 1
+pub const KIND_RULE: u32 = 2
+pub const KIND_CHECK: u32 = 3
+pub const KIND_RADIO: u32 = 4
+pub const KIND_SWITCH: u32 = 5
+pub const KIND_DRAWING: u32 = 6
+pub const KIND_IMAGE: u32 = 7
+pub const KIND_CUSTOM: u32 = 8
+
+/// 取内容种类编码。
+pub fn content_kind(c: &Content): u32 {
+    return match c {
+        Content::Box => KIND_BOX,
+        Content::Text { .. } => KIND_TEXT,
+        Content::Rule { .. } => KIND_RULE,
+        Content::Check { .. } => KIND_CHECK,
+        Content::Radio { .. } => KIND_RADIO,
+        Content::Switch { .. } => KIND_SWITCH,
+        Content::Drawing { .. } => KIND_DRAWING,
+        Content::Image { .. } => KIND_IMAGE,
+        Content::Custom { .. } => KIND_CUSTOM,
+    }
+}
+
+/// 子树节点总数（含根）。
+pub fn count_nodes(root: &Widget): usize {
+    let mut n: usize = 1
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_nodes(&root.children[i])
+        i = i + 1
+    }
+    return n
+}
+
+/// 带指定显式 key 的节点数。
+pub fn count_key(root: &Widget, key: u64): usize {
+    let mut n: usize = 0
+    match root.key {
+        Option::Some(k) => {
+            if k == key {
+                n = n + 1
+            }
+        }
+        Option::None => {}
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_key(&root.children[i], key)
+        i = i + 1
+    }
+    return n
+}
+
+/// 是否存在带指定 key 的节点。
+pub fn has_key(root: &Widget, key: u64): bool {
+    return count_key(root, key) > 0
+}
+
+fn collect_texts(w: &Widget, out: &mut Vec<str>) {
+    match &w.content {
+        Content::Text { text, .. } => out.push(text),
+        _ => {}
+    }
+    let k = w.children.len()
+    let mut i: usize = 0
+    while i < k {
+        collect_texts(&w.children[i], out)
+        i = i + 1
+    }
+}
+
+/// 按前序收集所有 Text 内容字符串。
+pub fn texts(root: &Widget): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    collect_texts(root, &mut out)
+    return out
+}
+
+/// 文本内容包含 `needle` 的节点数。
+pub fn count_text(root: &Widget, needle: str): usize {
+    let mut n: usize = 0
+    match &root.content {
+        Content::Text { text, .. } => {
+            if text.contains(needle) {
+                n = n + 1
+            }
+        }
+        _ => {}
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_text(&root.children[i], needle)
+        i = i + 1
+    }
+    return n
+}
+
+/// 是否存在文本内容包含 `needle` 的节点。
+pub fn has_text(root: &Widget, needle: str): bool {
+    return count_text(root, needle) > 0
+}
+
+/// 指定种类编码的节点数。
+pub fn count_kind(root: &Widget, kind: u32): usize {
+    let mut n: usize = 0
+    if content_kind(&root.content) == kind {
+        n = n + 1
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_kind(&root.children[i], kind)
+        i = i + 1
+    }
+    return n
+}
+
+/// 可聚焦节点数。
+pub fn count_focusable(root: &Widget): usize {
+    let mut n: usize = 0
+    if root.focusable {
+        n = n + 1
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_focusable(&root.children[i])
+        i = i + 1
+    }
+    return n
+}
+
+/// 可关闭节点数。
+pub fn count_closable(root: &Widget): usize {
+    let mut n: usize = 0
+    if root.closable {
+        n = n + 1
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_closable(&root.children[i])
+        i = i + 1
+    }
+    return n
+}
+
+/// 挂了主键点击回调的节点数。
+pub fn count_clickable(root: &Widget): usize {
+    let mut n: usize = 0
+    match root.on_click {
+        Option::Some(_) => {
+            n = n + 1
+        }
+        Option::None => {}
+    }
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        n = n + count_clickable(&root.children[i])
+        i = i + 1
+    }
+    return n
+}
+
+/// 子树最大深度（单节点为 1）。
+pub fn max_depth(root: &Widget): usize {
+    let mut best: usize = 0
+    let k = root.children.len()
+    let mut i: usize = 0
+    while i < k {
+        let d = max_depth(&root.children[i])
+        if d > best {
+            best = d
+        }
+        i = i + 1
+    }
+    return best + 1
+}
+
+/// 布局树节点数。
+pub fn count_layout_nodes(tree: &LayoutTree): usize {
+    return tree.nodes.len()
+}
+
+/// 布局树第 `index` 个节点（前序）的矩形；越界给 `None`。
+pub fn node_rect(tree: &LayoutTree, index: usize): Option<Rect> {
+    if index >= tree.nodes.len() {
+        return Option::None
+    }
+    return Option::Some(tree.nodes[index].rect)
+}
+
+/// 布局树根矩形；空树给 `None`。
+pub fn root_rect(tree: &LayoutTree): Option<Rect> {
+    if tree.nodes.is_empty() {
+        return Option::None
+    }
+    return Option::Some(tree.nodes[0].rect)
+}

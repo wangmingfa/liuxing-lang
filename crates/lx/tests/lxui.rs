@@ -1200,3 +1200,44 @@ fn font_demo_bitmap_glyphs_metrics_and_paint_text() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn frame_demo_element_assertions_and_snapshot() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-frame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/frame_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "frame demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 测试 harness：element 断言（节点/文本/key/种类/交互标记/深度/布局矩形）+ 快照编解码/diff/文件三态逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "tree=nodes=10|texts=3|hello=1|world=1|missing=0|has=true",
+            "kinds=box=4|text=3|rule=1|check=1|image=1",
+            "flags=focusable=1|closable=1|clickable=1|depth=3",
+            "keys=1:1|2:1|3:1|10:1|99:0|has3=true",
+            "layout=nodes=10|root=0,0,160,120|node1=8,8,80,16|oob=none",
+            "snap=header=LXSNAP 1|size=160 120",
+            "roundtrip=ok=true|same=true|diff=0|bad=true",
+            "file=missing=true|wrote=true|match=true|matches=true|read=true",
+            "mismatch=changed=1|maxd=255|first=5,5",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+    assert!(dir.join("frame_demo.snap").exists(), "快照文件未写出");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
