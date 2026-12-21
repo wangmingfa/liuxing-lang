@@ -691,9 +691,9 @@ pub struct Codegen {
     async_method_assoc: HashMap<String, HashMap<String, CTy>>,
     /// 正在生成 poll 的异步方法（防递归）
     poll_gen_stack: HashSet<String>,
-    /// dyn trait object 异步方法 shim 定义：依赖 poll env typedef 与 poll 函数，
-    /// 延后到 poll 状态机之后发射（vtable 先用前置声明引用）
-    dyn_async_shims: Vec<String>,
+    /// dyn trait object 异步方法 shim 定义：(C 符号名, 定义文本)。依赖 poll env
+    /// typedef 与 poll 函数，延后到 poll 状态机之后发射（vtable 先用前置声明引用）
+    dyn_async_shims: Vec<(String, String)>,
     /// M7：状态机生成上下文（Some = 当前函数按 poll 状态机编译，let 提升
     /// 进 env 结构；None = 普通栈形态）
     sm: Option<SmCtx>,
@@ -972,9 +972,17 @@ pub struct Codegen {
     /// `generate_split` 按头文件与各单元引用（含 chunk 间传递依赖）注入。
     split_type_chunks: Vec<(Vec<String>, String)>,
     /// 第七批：切分模式下 drop glue（struct/enum/vec/map 的 static 原型与定义）
-    /// 按引用注入的 chunk；同一函数的原型 chunk 排在定义 chunk 之前，注入后
-    /// 仍是「全部原型先于全部定义」，互相引用无需排序。
-    split_glue_chunks: Vec<(Vec<String>, String)>,
+    /// 按引用注入的 chunk；原型与定义分开存，注入顺序固定为「原型 → dyn 表 →
+    /// 定义」，保证互相引用与 dyn drop shim 都能看到原型。
+    split_glue_proto_chunks: Vec<(Vec<String>, String)>,
+    split_glue_def_chunks: Vec<(Vec<String>, String)>,
+    /// 第八批：切分模式下 dyn 声明/表也按引用注入——前置胖指针 typedef（须在
+    /// 用户类型定义之前）、vtable 结构体定义（须在用户类型之后）、具体
+    /// vtable/shim/async shim（须在看到 glue 原型之后）。各是一条 chunk。
+    split_dyn_forward_chunks: Vec<(Vec<String>, String)>,
+    split_dyn_typedef_chunks: Vec<(Vec<String>, String)>,
+    split_dyn_chunks: Vec<(Vec<String>, String)>,
+    split_dyn_async_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下每个 suspending 函数/方法对应的 exported 启动器参数列表
     /// （顺序与 `async_start` 实参一致），调用点用它生成参数临时量并按序求值。
     async_starter_params: HashMap<String, Vec<CTy>>,
@@ -1702,7 +1710,12 @@ fn generate_inner(
         split_user_protos: Vec::new(),
         split_header_chunks: Vec::new(),
         split_type_chunks: Vec::new(),
-        split_glue_chunks: Vec::new(),
+        split_glue_proto_chunks: Vec::new(),
+        split_glue_def_chunks: Vec::new(),
+        split_dyn_forward_chunks: Vec::new(),
+        split_dyn_typedef_chunks: Vec::new(),
+        split_dyn_chunks: Vec::new(),
+        split_dyn_async_chunks: Vec::new(),
         async_starter_params: HashMap::new(),
         cur_unit: String::new(),
         lambda_units: Vec::new(),
@@ -1743,7 +1756,12 @@ fn generate_inner(
         user_protos: std::mem::take(&mut g.split_user_protos),
         header_chunks: std::mem::take(&mut g.split_header_chunks),
         type_chunks: std::mem::take(&mut g.split_type_chunks),
-        glue_chunks: std::mem::take(&mut g.split_glue_chunks),
+        glue_proto_chunks: std::mem::take(&mut g.split_glue_proto_chunks),
+        glue_def_chunks: std::mem::take(&mut g.split_glue_def_chunks),
+        dyn_forward_chunks: std::mem::take(&mut g.split_dyn_forward_chunks),
+        dyn_typedef_chunks: std::mem::take(&mut g.split_dyn_typedef_chunks),
+        dyn_chunks: std::mem::take(&mut g.split_dyn_chunks),
+        dyn_async_chunks: std::mem::take(&mut g.split_dyn_async_chunks),
     }
 }
 
@@ -1881,7 +1899,12 @@ pub fn generate_split(
         user_protos,
         header_chunks,
         type_chunks,
-        glue_chunks,
+        glue_proto_chunks,
+        glue_def_chunks,
+        dyn_forward_chunks,
+        dyn_typedef_chunks,
+        dyn_chunks,
+        dyn_async_chunks,
     } = generate_inner(prog, tests, true, loc);
     let (rt, rest) = match text.find("/*@runtime-end*/") {
         Some(i) => (&text[..i], &text[i + "/*@runtime-end*/".len()..]),
@@ -1903,25 +1926,47 @@ pub fn generate_split(
     }
     let header_without_marker = prog
         .header
+        .replace("/*__LX_DYN_FORWARD__*/", "")
         .replace("/*__LX_USER_PROTOS__*/", "")
         .replace("/*__LX_TYPE_DEFS__*/", "")
+        .replace("/*__LX_DYN_TYPEDEFS__*/", "")
         .replace("/*__LX_GLOBAL_DECLS__*/", "")
-        .replace("/*__LX_GLUE_DECLS__*/", "");
-    // 公共头保留文本（含 dyn vtable / drop shim 等）与注入的原型、类型/全局/
-    // glue chunk 做固定点解析：头里用到的类型、全局、drop glue 与被 glue 调用
-    // 的用户析构原型都留在公共头，其余随所属单元。
+        .replace("/*__LX_GLUE_PROTO_DECLS__*/", "")
+        .replace("/*__LX_DYN_TABLES__*/", "")
+        .replace("/*__LX_DYN_ASYNC__*/", "")
+        .replace("/*__LX_GLUE_DEF_DECLS__*/", "");
+    // 公共头保留文本（如 iter/rawbuf typedef 等）与注入的原型、类型/全局/
+    // glue/dyn chunk 做固定点解析：头里用到的类型、全局、drop glue、dyn 声明/
+    // 表与被调用原型都留在公共头，其余随所属单元。
+    //
+    // 组顺序固定：0 type / 1 global / 2 glue_proto / 3 glue_def /
+    // 4 dyn_forward / 5 dyn_typedef / 6 dyn 表与 shim / 7 dyn async shim。
     let (header_protos, header_groups, header_emitted) = resolve_split_parts(
         &header_without_marker,
         &all_protos,
-        &[&type_chunks[..], &header_chunks[..], &glue_chunks[..]],
+        &[
+            &type_chunks[..],
+            &header_chunks[..],
+            &glue_proto_chunks[..],
+            &glue_def_chunks[..],
+            &dyn_forward_chunks[..],
+            &dyn_typedef_chunks[..],
+            &dyn_chunks[..],
+            &dyn_async_chunks[..],
+        ],
         &std::collections::HashSet::new(),
     );
     prog.header = prog
         .header
-        .replace("/*__LX_USER_PROTOS__*/", &header_protos)
+        .replace("/*__LX_DYN_FORWARD__*/", &header_groups[4])
         .replace("/*__LX_TYPE_DEFS__*/", &header_groups[0])
+        .replace("/*__LX_DYN_TYPEDEFS__*/", &header_groups[5])
         .replace("/*__LX_GLOBAL_DECLS__*/", &header_groups[1])
-        .replace("/*__LX_GLUE_DECLS__*/", &header_groups[2]);
+        .replace("/*__LX_USER_PROTOS__*/", &header_protos)
+        .replace("/*__LX_GLUE_PROTO_DECLS__*/", &header_groups[2])
+        .replace("/*__LX_DYN_TABLES__*/", &header_groups[6])
+        .replace("/*__LX_DYN_ASYNC__*/", &header_groups[7])
+        .replace("/*__LX_GLUE_DEF_DECLS__*/", &header_groups[3]);
     let mut units: Vec<(String, String)> = prog.units.into_iter().collect();
     // 单元私有 static 辅助函数（闭包 / 任务体 / trampoline）的原型：插在
     // `#include "lx_prog.h"` 之后、函数体之前，只影响所属单元。
@@ -1961,14 +2006,35 @@ pub fn generate_split(
             let (decls, unit_groups, _) = resolve_split_parts(
                 &scan,
                 &all_protos,
-                &[&type_chunks[..], &header_chunks[..], &glue_chunks[..]],
+                &[
+                    &type_chunks[..],
+                    &header_chunks[..],
+                    &glue_proto_chunks[..],
+                    &glue_def_chunks[..],
+                    &dyn_forward_chunks[..],
+                    &dyn_typedef_chunks[..],
+                    &dyn_chunks[..],
+                    &dyn_async_chunks[..],
+                ],
                 &header_emitted,
             );
             let type_decls = &unit_groups[0];
             let chunk_decls = &unit_groups[1];
-            let glue_decls = &unit_groups[2];
+            let glue_proto_decls = &unit_groups[2];
+            let glue_def_decls = &unit_groups[3];
+            let dyn_forward_decls = &unit_groups[4];
+            let dyn_typedef_decls = &unit_groups[5];
+            let dyn_table_decls = &unit_groups[6];
+            let dyn_async_decls = &unit_groups[7];
             let mut src = String::from("#include \"lx_prog.h\"\n\n");
-            // 类型定义必须先于引用它的原型、全局声明与 drop glue。
+            // 注入顺序：dyn 胖指针 typedef → 类型 → 用户原型 → 全局声明 →
+            // glue 原型 → vtable 结构体/调用 helper → dyn 表/shim → async shim
+            // 定义 → glue 定义。glue 定义可能调 `lx_dyn_drop_*`，dyn drop shim
+            // 又要看 glue 原型，所以原型、dyn 表、定义三段不能颠倒。
+            if !dyn_forward_decls.is_empty() {
+                src.push_str(dyn_forward_decls);
+                src.push('\n');
+            }
             if !type_decls.is_empty() {
                 src.push_str(type_decls);
                 src.push('\n');
@@ -1981,8 +2047,24 @@ pub fn generate_split(
                 src.push_str(chunk_decls);
                 src.push('\n');
             }
-            if !glue_decls.is_empty() {
-                src.push_str(glue_decls);
+            if !glue_proto_decls.is_empty() {
+                src.push_str(glue_proto_decls);
+                src.push('\n');
+            }
+            if !dyn_typedef_decls.is_empty() {
+                src.push_str(dyn_typedef_decls);
+                src.push('\n');
+            }
+            if !dyn_table_decls.is_empty() {
+                src.push_str(dyn_table_decls);
+                src.push('\n');
+            }
+            if !dyn_async_decls.is_empty() {
+                src.push_str(dyn_async_decls);
+                src.push('\n');
+            }
+            if !glue_def_decls.is_empty() {
+                src.push_str(glue_def_decls);
                 src.push('\n');
             }
             if let Some(tds) = unit_typedefs.get(&k) {
@@ -2039,7 +2121,13 @@ pub struct SplitOut {
     /// 切分模式下移出公共头的用户类型 typedef（关联标识符列表 + 定义文本）。
     pub type_chunks: Vec<(Vec<String>, String)>,
     /// 切分模式下移出公共头的 drop glue 原型/定义 chunk（关联标识符 + 文本）。
-    pub glue_chunks: Vec<(Vec<String>, String)>,
+    pub glue_proto_chunks: Vec<(Vec<String>, String)>,
+    pub glue_def_chunks: Vec<(Vec<String>, String)>,
+    /// 第八批：dyn 前置 typedef / vtable 定义 / 表与 shim / async shim 定义。
+    pub dyn_forward_chunks: Vec<(Vec<String>, String)>,
+    pub dyn_typedef_chunks: Vec<(Vec<String>, String)>,
+    pub dyn_chunks: Vec<(Vec<String>, String)>,
+    pub dyn_async_chunks: Vec<(Vec<String>, String)>,
 }
 
 impl SplitOut {
@@ -4626,7 +4714,26 @@ impl Codegen {
     /// vtable（不完整结构）的指针，所以必须赶在普通 struct typedef 之前，
     /// 否则 `struct Holder { s: &dyn Shape }` 里 `lx_dyn_Shape` 还未定义。
     fn emit_dyn_forward(&mut self) {
-        for key in self.dyn_trait_typedef_order() {
+        let order = self.dyn_trait_typedef_order();
+        if self.split {
+            if !order.is_empty() {
+                self.out.push_str("/*__LX_DYN_FORWARD__*/\n");
+            }
+            for key in order {
+                let mut chunk = String::new();
+                let _ = writeln!(chunk, "typedef struct lx_vtable_{key} lx_vtable_{key};");
+                let _ = writeln!(
+                    chunk,
+                    "typedef struct {{ void *data; const lx_vtable_{key} *vt; }} lx_dyn_{key};"
+                );
+                self.split_dyn_forward_chunks.push((
+                    vec![format!("lx_vtable_{key}"), format!("lx_dyn_{key}")],
+                    chunk,
+                ));
+            }
+            return;
+        }
+        for key in order {
             let _ = writeln!(self.out, "typedef struct lx_vtable_{key} lx_vtable_{key};");
             let _ = writeln!(
                 self.out,
@@ -4648,7 +4755,13 @@ impl Codegen {
     /// vtable 结构体定义（放在普通 struct typedef 之后：方法形参/返回可以先用到
     /// 任意已定义的用户类型）。
     fn emit_dyn_typedefs(&mut self) {
-        for key in self.dyn_trait_typedef_order() {
+        let order = self.dyn_trait_typedef_order();
+        if self.split {
+            if !order.is_empty() {
+                self.out.push_str("/*__LX_DYN_TYPEDEFS__*/\n");
+            }
+        }
+        for key in order {
             let (tr, bindings) = self.dyn_meta_of(&key);
             let ancs_trait = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
             let ancs: Vec<String> = ancs_trait
@@ -4656,11 +4769,12 @@ impl Codegen {
                 .map(|a| self.dyn_ancestor_key(a, &bindings))
                 .collect();
             let sigs = self.dyn_sigs_for(&key);
-            let _ = writeln!(self.out, "struct lx_vtable_{key} {{");
+            let mut chunk = String::new();
+            let _ = writeln!(chunk, "struct lx_vtable_{key} {{");
             for a in &ancs {
-                let _ = writeln!(self.out, "    const lx_vtable_{a} *super_{a};");
+                let _ = writeln!(chunk, "    const lx_vtable_{a} *super_{a};");
             }
-            let _ = writeln!(self.out, "    void (*drop)(void *, lx_cleanup_report *);");
+            let _ = writeln!(chunk, "    void (*drop)(void *, lx_cleanup_report *);");
             let mut parts = Vec::new();
             for (mname, ret_c, params, _sk, is_async) in &sigs {
                 let ret = if *is_async {
@@ -4685,9 +4799,17 @@ impl Codegen {
                 parts.push("    int _dummy;".into());
             }
             for line in parts {
-                let _ = writeln!(self.out, "{line}");
+                let _ = writeln!(chunk, "{line}");
             }
-            let _ = writeln!(self.out, "}};\n");
+            let _ = writeln!(chunk, "}};\n");
+            if self.split {
+                self.split_dyn_typedef_chunks.push((
+                    vec![format!("lx_vtable_{key}"), format!("lx_dyn_{key}")],
+                    chunk,
+                ));
+            } else {
+                self.out.push_str(&chunk);
+            }
         }
     }
 
@@ -4889,7 +5011,7 @@ impl Codegen {
         // chunk，原型全部排在定义之前），公共头留占位符；只在用到的头文件/单元
         // 里出现，避免普通用户带托管字段的 struct 仅因 glue 变化就牵动整份头。
         if self.split {
-            self.out.push_str("/*__LX_GLUE_DECLS__*/\n");
+            self.out.push_str("/*__LX_GLUE_PROTO_DECLS__*/\n");
         }
         for t in &glue_types {
             let mut chunk = String::new();
@@ -4904,7 +5026,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_proto_chunks,
                 chunk,
                 vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
             );
@@ -4922,7 +5044,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_proto_chunks,
                 chunk,
                 vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
             );
@@ -4932,7 +5054,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_proto_chunks,
                 format!("static void lx_drop_vec_{m}(lx_vec_{m} v, lx_cleanup_report *r);\n"),
                 vec![format!("lx_drop_vec_{m}")],
             );
@@ -4942,20 +5064,23 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_proto_chunks,
                 format!("static void lx_drop_{n}({n} m, lx_cleanup_report *r);\n"),
                 vec![format!("lx_drop_{n}")],
             );
         }
         // dyn vtable drop shim 可能调用上面的 lx_drop_* 原型，故排在原型之后
         self.emit_dyn_tables();
+        if self.split {
+            self.out.push_str("/*__LX_GLUE_DEF_DECLS__*/\n");
+        }
         for e in &vec_drops {
             let m = self.mangle(e);
             let g = self.vec_drop_helper(e);
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_def_chunks,
                 g,
                 vec![format!("lx_drop_vec_{m}")],
             );
@@ -4966,7 +5091,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_def_chunks,
                 g,
                 vec![format!("lx_drop_{n}")],
             );
@@ -4976,7 +5101,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_def_chunks,
                 g,
                 vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
             );
@@ -4986,7 +5111,7 @@ impl Codegen {
             push_split_chunk(
                 self.split,
                 &mut self.out,
-                &mut self.split_glue_chunks,
+                &mut self.split_glue_def_chunks,
                 g,
                 vec![format!("lx_drop_{t}"), format!("lx_drop_{t}_skip")],
             );
@@ -4995,8 +5120,23 @@ impl Codegen {
 
     fn emit_dyn_tables(&mut self) {
         let order = self.dyn_trait_typedef_order();
-        for (key, m) in self.dyn_vtables.clone() {
-            let _ = writeln!(self.out, "static const lx_vtable_{key} lx_vt_{key}_{m};");
+        let split = self.split;
+        let mut chunks: Vec<(Vec<String>, String)> = Vec::new();
+        let mut plain = String::new();
+        let push_piece = |plain: &mut String,
+                          chunks: &mut Vec<(Vec<String>, String)>,
+                          ids: Vec<String>,
+                          text: String| {
+            if split {
+                chunks.push((ids, text));
+            } else {
+                plain.push_str(&text);
+            }
+        };
+        if !split {
+            for (key, m) in self.dyn_vtables.clone() {
+                let _ = writeln!(plain, "static const lx_vtable_{key} lx_vt_{key}_{m};");
+            }
         }
         // inline 调用 helper（按 trait 方法声明顺序）
         for key in &order {
@@ -5022,24 +5162,26 @@ impl Codegen {
                 } else {
                     format!("    return {call};")
                 };
-                let _ = writeln!(
-                    self.out,
-                    "static inline {ret} lx_dyn_call_{key}_{}({}) {{\n{body}\n}}",
-                    sanitize(mname),
+                let name = format!("lx_dyn_call_{key}_{}", sanitize(mname));
+                let text = format!(
+                    "static inline {ret} {name}({}) {{\n{body}\n}}\n",
                     ps.join(", ")
                 );
+                push_piece(&mut plain, &mut chunks, vec![name], text);
             }
         }
         for (child, parent) in self.dyn_upcasts.clone() {
             let helper = self.emit_dyn_upcast_helper(&child, &parent);
-            let _ = writeln!(self.out, "{helper}");
+            let id = format!("lx_dyn_upcast_{child}_{parent}");
+            push_piece(&mut plain, &mut chunks, vec![id], format!("{helper}\n"));
         }
         // 拥有式 trait object 析构 helper：按 vtable 的 drop 槽析构堆上具体值
         for key in &order {
-            let _ = writeln!(
-                self.out,
-                "static inline void lx_dyn_drop_{key}(lx_dyn_{key} *_d, lx_cleanup_report *_r) {{\n    if (_d->vt) _d->vt->drop(_d->data, _r);\n}}"
+            let name = format!("lx_dyn_drop_{key}");
+            let text = format!(
+                "static inline void {name}(lx_dyn_{key} *_d, lx_cleanup_report *_r) {{\n    if (_d->vt) _d->vt->drop(_d->data, _r);\n}}\n"
             );
+            push_piece(&mut plain, &mut chunks, vec![name], text);
         }
         // 每个具体类型一份 vtable drop shim（按 mangle 去重）
         let mut drop_helpers: BTreeMap<String, CTy> = BTreeMap::new();
@@ -5061,17 +5203,21 @@ impl Codegen {
                 .iter()
                 .map(|l| format!("    {}\n", Self::guard_call("(*_r)", l.site, &l.text)))
                 .collect();
-            if body.is_empty() {
-                let _ = writeln!(
-                    self.out,
-                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n    (void)_p;\n    (void)_r;\n}}"
-                );
+            let piece = if body.is_empty() {
+                format!(
+                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n    (void)_p;\n    (void)_r;\n}}\n"
+                )
             } else {
-                let _ = writeln!(
-                    self.out,
-                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n{body}}}"
-                );
-            }
+                format!(
+                    "static void lx_vt_drop_{m}(void *_p, lx_cleanup_report *_r) {{\n{body}}}\n"
+                )
+            };
+            push_piece(
+                &mut plain,
+                &mut chunks,
+                vec![format!("lx_vt_drop_{m}")],
+                piece,
+            );
         }
         self.site_span.set(saved_site);
         // 按 trait 拓扑序输出 vtable：父 vtable 先定义，子 vtable 可直接取地址
@@ -5089,13 +5235,19 @@ impl Codegen {
                 let Some(cty) = self.dyn_vtable_cty.get(&(key.clone(), m.clone())).cloned() else {
                     continue;
                 };
+                let mut piece = String::new();
+                if split {
+                    // 同一 chunk 自带前置声明：vtable 静态初始化与 Eq/Ord shim
+                    // 会自引用 `lx_vt_<key>_<m>`，chunk 被注入到任意单元都自洽。
+                    let _ = writeln!(piece, "static const lx_vtable_{key} lx_vt_{key}_{m};");
+                }
                 if matches!(tr.as_str(), "Display" | "Hash" | "Eq" | "Ord") {
                     match tr.as_str() {
                         "Display" => {
                             let val = format!("(*((const {} *)_p))", cty.c());
                             let expr = self.dyn_builtin_display_expr(&cty, &val);
                             let _ = writeln!(
-                                self.out,
+                                piece,
                                 "static lx_str lx_vt_shim_{key}_{m}_to_string(void *_p) {{\n    return {expr};\n}}"
                             );
                         }
@@ -5104,14 +5256,14 @@ impl Codegen {
                             let val = format!("(*((const {c} *)_p))");
                             let expr = self.dyn_builtin_hash_expr(&cty, &val, "p0");
                             let _ = writeln!(
-                                self.out,
+                                piece,
                                 "static uint64_t lx_vt_shim_{key}_{m}_hash(void *_p, uint64_t p0) {{\n    return {expr};\n}}"
                             );
                         }
                         "Eq" => {
                             let expr = self.dyn_builtin_eq_expr(&cty, "_p", "_o.data");
                             let _ = writeln!(
-                                self.out,
+                                piece,
                                 "static bool lx_vt_shim_{key}_{m}_eq(void *_p, lx_dyn_Eq _o) {{\n    if (_o.vt != &lx_vt_{key}_{m}) return false;\n    return {expr};\n}}"
                             );
                         }
@@ -5123,14 +5275,15 @@ impl Codegen {
                                 .map(|n| CTy::Named(n).c())
                                 .unwrap_or_else(|| "int".to_string());
                             let _ = writeln!(
-                                self.out,
+                                piece,
                                 "static {ret_c} lx_vt_shim_{key}_{m}_cmp(void *_p, lx_dyn_Ord _o) {{\n    if (_o.vt != &lx_vt_{key}_{m}) lx_panic_raise({});\n    return {res};\n}}",
                                 lx_str_lit("dyn Ord: 不能比较不同的具体类型")
                             );
                         }
                         _ => {}
                     }
-                } else if !(tr == "IntoIterator" && self.emit_builtin_intoiter_shim(&key, &m, &cty))
+                } else if !(tr == "IntoIterator"
+                    && self.emit_builtin_intoiter_shim(&mut piece, &key, &m, &cty))
                 {
                     // 每个 trait 方法生成薄 shim
                     let base_tr = self
@@ -5155,10 +5308,9 @@ impl Codegen {
                             for (idx, pt) in msig.params.iter().enumerate() {
                                 ps.push(Self::dyn_param_decl(pt, idx));
                             }
-                            let _ =
-                                writeln!(self.out, "static lx_future *{shim}({});", ps.join(", "));
+                            let _ = writeln!(piece, "static lx_future *{shim}({});", ps.join(", "));
                             let def = self.emit_dyn_async_shim(&shim, &cty, &msig, &sig.name);
-                            self.dyn_async_shims.push(def);
+                            self.dyn_async_shims.push((shim.clone(), def));
                             continue;
                         }
                         let ret = self.c_val(&msig.ret);
@@ -5182,7 +5334,7 @@ impl Codegen {
                             format!("    return {call};")
                         };
                         let _ = writeln!(
-                            self.out,
+                            piece,
                             "static {ret} {shim}({}) {{\n{body}\n}}",
                             ps.join(", ")
                         );
@@ -5190,29 +5342,46 @@ impl Codegen {
                 }
                 // 静态 vtable 实例
                 let ancs_trait = self.trait_ancestors.get(&tr).cloned().unwrap_or_default();
-                let _ = writeln!(
-                    self.out,
-                    "static const lx_vtable_{key} lx_vt_{key}_{m} = {{"
-                );
+                let _ = writeln!(piece, "static const lx_vtable_{key} lx_vt_{key}_{m} = {{");
                 for a in &ancs_trait {
                     let ak = self.dyn_ancestor_key(a, &bindings);
-                    let _ = writeln!(self.out, "    .super_{ak} = &lx_vt_{ak}_{m},");
+                    let _ = writeln!(piece, "    .super_{ak} = &lx_vt_{ak}_{m},");
                 }
-                let _ = writeln!(self.out, "    .drop = lx_vt_drop_{m},");
+                let _ = writeln!(piece, "    .drop = lx_vt_drop_{m},");
                 if ancs_trait.is_empty() && sigs_meta.is_empty() {
-                    let _ = writeln!(self.out, "    ._dummy = 0,");
+                    let _ = writeln!(piece, "    ._dummy = 0,");
                 }
                 for (mname, _, _, _, _) in &sigs_meta {
                     let _ = writeln!(
-                        self.out,
+                        piece,
                         "    .{} = lx_vt_shim_{key}_{m}_{},",
                         mname,
                         sanitize(mname)
                     );
                 }
-                let _ = writeln!(self.out, "}};");
+                let _ = writeln!(piece, "}};");
+                push_piece(
+                    &mut plain,
+                    &mut chunks,
+                    vec![format!("lx_vt_{key}_{m}")],
+                    piece,
+                );
             }
-            self.out.push('\n');
+            if split {
+                if let Some((_, text)) = chunks.last_mut() {
+                    text.push('\n');
+                }
+            } else {
+                plain.push('\n');
+            }
+        }
+        if split {
+            if !chunks.is_empty() {
+                self.out.push_str("/*__LX_DYN_TABLES__*/\n");
+            }
+            self.split_dyn_chunks.extend(chunks);
+        } else {
+            self.out.push_str(&plain);
         }
     }
 
@@ -5274,7 +5443,13 @@ impl Codegen {
     /// 内建 `IntoIterator` 对具体容器/迭代器句柄的 vtable shim：生成一个
     /// `lx_iter_<T>` 句柄。用户类型（有 impl IntoIterator）返回 `false`，
     /// 走通用 shim 调它的 `into_iter` 方法。
-    fn emit_builtin_intoiter_shim(&mut self, key: &str, m: &str, cty: &CTy) -> bool {
+    fn emit_builtin_intoiter_shim(
+        &mut self,
+        out: &mut String,
+        key: &str,
+        m: &str,
+        cty: &CTy,
+    ) -> bool {
         let elem = match cty {
             CTy::Vec(e) | CTy::Slice(e) => (**e).clone(),
             CTy::Array(e, Some(_)) => (**e).clone(),
@@ -5289,15 +5464,15 @@ impl Codegen {
         match cty {
             CTy::Vec(_) => {
                 let vty = cty.c();
-                let _ = writeln!(self.out, "typedef struct {{ {vty} src; int64_t i; }} {st};");
+                let _ = writeln!(out, "typedef struct {{ {vty} src; int64_t i; }} {st};");
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
                      if (s->i >= s->src.len) return false; \
                      *out = (({e} *)s->src.data)[s->i]; s->i += 1; return true; }}"
                 );
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
                      {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
                      s->src = *((const {vty} *)_p); s->i = 0; \
@@ -5306,15 +5481,15 @@ impl Codegen {
             }
             CTy::Slice(_) => {
                 let sty = cty.c();
-                let _ = writeln!(self.out, "typedef struct {{ {sty} src; int64_t i; }} {st};");
+                let _ = writeln!(out, "typedef struct {{ {sty} src; int64_t i; }} {st};");
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
                      if (s->i >= s->src.len) return false; \
                      *out = (({e} *)s->src.data)[s->i]; s->i += 1; return true; }}"
                 );
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
                      {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
                      s->src = *((const {sty} *)_p); s->i = 0; \
@@ -5323,17 +5498,17 @@ impl Codegen {
             }
             CTy::Array(_, Some(n)) => {
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "typedef struct {{ const {e} *data; int64_t i; }} {st};"
                 );
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static bool {nx}(void *p, {e} *out) {{ {st} *s = ({st} *)p; \
                      if (s->i >= {n}) return false; \
                      *out = s->data[s->i]; s->i += 1; return true; }}"
                 );
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
                      {st} *s = ({st} *)lx_gc_alloc(sizeof({st})); lx_gc_keep((void *)s); \
                      s->data = (const {e} *)_p; s->i = 0; \
@@ -5342,7 +5517,7 @@ impl Codegen {
             }
             CTy::Named(_) => {
                 let _ = writeln!(
-                    self.out,
+                    out,
                     "static {hname} lx_vt_shim_{key}_{m}_into_iter(void *_p) {{ \
                      return *((const {hname} *)_p); }}"
                 );
@@ -16050,10 +16225,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         // 在 poll 之后、函数体之前发射。
         let shims = std::mem::take(&mut self.dyn_async_shims);
         if !shims.is_empty() {
-            for s in shims {
-                self.out.push_str(&s);
+            if self.split {
+                self.out.push_str("/*__LX_DYN_ASYNC__*/\n");
+                for (sym, s) in shims {
+                    self.split_dyn_async_chunks.push((vec![sym], s));
+                }
+            } else {
+                for (_, s) in shims {
+                    self.out.push_str(&s);
+                }
+                self.out.push('\n');
             }
-            self.out.push('\n');
         }
         // C14：闭包 / 任务体 / trampoline 的定义按所属模块落段。整段编译时就地
         // 输出（原型已在上面，位置不影响 C 语义）；`--split` 下原型在头文件里是

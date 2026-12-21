@@ -820,3 +820,121 @@ fn split_drop_glue_change_stays_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_dyn_table_change_stays_out_of_public_header() {
+    let dir = temp_root("split-dyn");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::count\nuse @a::owned\nuse @b::fb\n\nfn main() {\n    println(count())\n    println(owned())\n    println(fb(2))\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub trait Shape {\n    fn area(&self): i64\n}\n\npub trait Labeled: Shape {\n    fn label(&self): i64\n}\n\npub struct Rect { w: i64 }\n\nimpl Shape for Rect {\n    fn area(&self): i64 { self.w }\n}\n\nimpl Labeled for Rect {\n    fn label(&self): i64 { 1 }\n}\n\npub fn count(): i64 {\n    let r = Rect { w: 4 }\n    let l: &dyn Labeled = &r\n    let s: &dyn Shape = l\n    s.area() + l.label()\n}\n\npub fn owned(): i64 {\n    let r = Rect { w: 3 }\n    let s: dyn Shape = r\n    s.area()\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(n: i32): i32 {\n    n + 10\n}\n")
+        .expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    b1.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out1 = run_ok(&mut b1, "dyn 工程首次 split build");
+    assert_eq!(codegen_stats(&out1.stderr), (0, 1));
+    assert_eq!(run_exe(&exe), "5\n3\n12\n");
+
+    // 只改 A 内 trait 签名与 impl（`Shape::area` 返回 i64→i32，impl 改输出
+    // 值；保持行数不变避免全局站点表所在 `*entry` 单元因行号变化重编）：
+    // vtable 布局、shim、调用 helper 都按引用注入 A 单元，公共头不变，其余
+    // 单元与链接缓存全命中。
+    std::fs::write(
+        &a,
+        "pub trait Shape {\n    fn area(&self): i32\n}\n\npub trait Labeled: Shape {\n    fn label(&self): i64\n}\n\npub struct Rect { w: i64 }\n\nimpl Shape for Rect {\n    fn area(&self): i32 { self.w as i32 }\n}\n\nimpl Labeled for Rect {\n    fn label(&self): i64 { 2 }\n}\n\npub fn count(): i64 {\n    let r = Rect { w: 4 }\n    let l: &dyn Labeled = &r\n    let s: &dyn Shape = l\n    s.area() as i64 + l.label()\n}\n\npub fn owned(): i64 {\n    let r = Rect { w: 3 }\n    let s: dyn Shape = r\n    s.area() as i64\n}\n",
+    )
+    .expect("改 a.lx 修改 trait impl 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    b2.env("LX_CODEGEN_CACHE_STATS", "1");
+    let out2 = run_ok(&mut b2, "修改 dyn trait impl 后 split build");
+    assert_eq!(codegen_stats(&out2.stderr), (0, 1));
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "只改 A 内 dyn trait/vtable 应仅重编 A + 链接，不应改动公共头"
+    );
+    assert_eq!(run_exe(&exe), "6\n3\n12\n");
+
+    let cdir = dir.join("split-c");
+    let mut e = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut e, &dir);
+    run_ok(&mut e, "emit-c 检查 dyn chunk");
+    let hdr = std::fs::read_to_string(cdir.join("lx_prog.h")).expect("读 lx_prog.h 失败");
+    assert!(
+        !hdr.contains("lx_vtable_a__"),
+        "公共头不应含只在 A 内使用的 dyn vtable 结构体"
+    );
+    assert!(
+        !hdr.contains("lx_dyn_a__"),
+        "公共头不应含只在 A 内使用的 dyn 胖指针 typedef"
+    );
+    assert!(
+        !hdr.contains("lx_vt_a__") && !hdr.contains("lx_vt_drop_Ta__Rect"),
+        "公共头不应含 A 的 vtable 实例或 drop shim"
+    );
+    assert!(
+        !hdr.contains("a__Rect"),
+        "公共头不应含只在 A 内使用的具体类型"
+    );
+    let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
+    assert!(
+        ua.contains("typedef struct lx_vtable_a__Labeled") && ua.contains("} lx_dyn_a__Shape"),
+        "A 单元应注入 dyn 前置 typedef 与 vtable 结构体"
+    );
+    assert!(
+        ua.contains("lx_dyn_upcast_a__Labeled_a__Shape("),
+        "A 单元应通过引用注入向上强转 helper"
+    );
+    assert!(
+        ua.contains("lx_dyn_call_a__Labeled_label(")
+            && ua.contains("lx_dyn_call_a__Shape_area(")
+            && ua.contains("lx_dyn_drop_a__Shape("),
+        "A 单元应注入 dyn 调用/析构 helper"
+    );
+    assert!(
+        ua.contains("lx_vt_a__Labeled_Ta__Rect") && ua.contains("lx_vt_a__Shape_Ta__Rect"),
+        "A 单元应注入具体 trait 的 vtable 实例"
+    );
+    assert!(
+        ua.contains("lx_vt_drop_Ta__Rect("),
+        "A 单元应注入对应具体类型的 vtable drop shim"
+    );
+    let ub = std::fs::read_to_string(cdir.join("u_b.c")).expect("读 u_b.c 失败");
+    assert!(
+        !ub.contains("lx_vtable_a__") && !ub.contains("lx_dyn_a__") && !ub.contains("a__Rect"),
+        "未引用 A 的 B 单元不应注入其 dyn 声明与表"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
