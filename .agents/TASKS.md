@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lx check 包内子模块按包根解析（`lx check packages` 中 `frame/*.lx` 的 `@` 引用） | wangmingfa | `fix/check-pkg-root` | 12-21 | `crates/lx/src/main.rs`、`crates/lx/src/module.rs`、`crates/lx/tests/*`、`docs/tutorial/20.toolchain.md`、`docs/tutorial/02.syntax.md`、`PROGRESS.md` |
 
 
 
@@ -85,6 +84,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lx check 包内子模块按包根解析：从文件目录向上找最近 `lx.toml` 作包根，`@` 指向包根、文件按相对模块路径展开，依赖清单也从包根读；`lx check packages` 66 文件全过；新增 `crates/lx/tests/check_pkg.rs`、教程 2.8/20.1、PROGRESS 同步 | wangmingfa | `fix/check-pkg-root` | 2026-12-21 | `ae919ec` |
 | 增量编译第六批（用户类型 typedef 按引用注入）：split 下 typedef 段按 `TdItem` 生成 `SplitOut.type_chunks`（主类型名 + 定义），公共头留 `/*__LX_TYPE_DEFS__*/` 占位；`generate_split` 新增 `chunk_closure`/`chunks_text`，在公共头保留文本（含注入的用户原型）与各单元文本（含私有 typedef、静态原型、注入的用户原型）上对类型/全局 chunk 求传递依赖闭包，按原序注入公共头或单元顶部，已进公共头的 chunk 不重复注入；`emit_enum_tag` 改纯文本 `enum_tag_text`，整段输出不变；`incremental_build.rs` 新增 1 例（共 9 例）：改 A 内嵌套普通 struct 仅 2 miss（A + 链接），其余全命中，`lx_prog.h` 不含 `a__Pt`/`a__Inner`，`u_a.c` 带齐依赖定义；设计稿/教程 24.3-24.4/PROGRESS 64 同步；验证 101 测试二进制全绿、docs 80 文件/361 块（157 跳过）、reference/双 fmt/AIGC 全过 | doubao-agent | `feat/incremental-types` | 12-21 | `133ca8d` |
 | lxui 数据组控件细化第八批：List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList Content 变体 + paint 真实绘制 + 无障碍角色 + frame kind + demo/回归 | wangmingfa | `feat/lxui-data` | 2026-12-21 | `5be9807` |
 | HTTPS 服务端设计 v1 实现：`core::http_server` 新增 `HttpListener`/`HttpsListener`/`HttpServerConn`/`HttpServerRequest`/`HttpServerResponse`，拉取式异步 HTTP/1.1 明文+HTTPS 服务端（keep-alive、Content-Length/chunked、ALPN 仅 `http/1.1`、mTLS 对端证书查询、托管响应头；因 LX0215 采用 `quiesce().await` + 同步 `close()` 两段式）；`TlsServerConfig::alpn_protocols`、`core::http::bytes_to_str` 公开；示例 `examples/async/http_server.lx`/`https_server.lx`、离线回归 `tests/core/http_server.lx`、集成测试 `crates/lx/tests/http_server.rs`；教程 17.16.7/19.9、SPEC v1.21、设计 v2 §6.3、设计稿 v1 与 22.reference 同步；边界：不支持流水线请求与 HTTP/2 服务端 | doubao-agent | `feat/http-server` | 2026-12-21 | `5b9b058` |
