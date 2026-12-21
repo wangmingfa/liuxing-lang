@@ -537,6 +537,26 @@ struct Local {
     captured_span: Option<Span>,
 }
 
+impl Local {
+    /// 前端缓存命中时占位：保证后续函数分配到新的局部下标，不会与缓存借用日志里的
+    /// 旧局部下标撞号；缓存局部本身不再参与后续检查。
+    fn placeholder() -> Local {
+        Local {
+            ty: Ty::Error,
+            mutable: false,
+            borrowed: false,
+            moved: Vec::new(),
+            moved_span: Span::default(),
+            decl_depth: 0,
+            decl_span: Span::default(),
+            must_close: false,
+            closed_span: None,
+            deferred_span: None,
+            captured_span: None,
+        }
+    }
+}
+
 /// 一次位置访问（用于借用冲突的后置判定）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AccessKind {
@@ -1351,6 +1371,21 @@ fn dedup_diags(diags: Vec<Diag>) -> Vec<Diag> {
 pub fn check_and_lower(prog: &Program) -> (Program, Vec<Diag>) {
     let mut c = Checker::new(prog);
     c.run(prog);
+    finish_lower(prog, c)
+}
+
+/// 带前端模块缓存的 `check_and_lower`：构建路径用。未改模块命中缓存时跳过其
+/// `bodies` 检查，复用诊断/归一表/推断类型/await 站点/借用日志。
+pub fn check_and_lower_cached(
+    prog: &Program,
+    cache: &mut crate::fcache::Session,
+) -> (Program, Vec<Diag>) {
+    let mut c = Checker::new(prog);
+    c.run_impl(prog, Some(cache));
+    finish_lower(prog, c)
+}
+
+fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
     let diags = std::mem::take(&mut c.diags);
     if diags.iter().any(|d| !d.is_warning()) {
         return (prog.clone(), diags);
@@ -1628,6 +1663,10 @@ impl Checker {
 
     /// 检查流水线：声明 → 内建类型 → 签名 → 析构分析 → 函数体 → 借用后置判定
     fn run(&mut self, prog: &Program) {
+        self.run_impl(prog, None);
+    }
+
+    fn run_impl(&mut self, prog: &Program, mut cache: Option<&mut crate::fcache::Session>) {
         // S0 插桩（LX_SEMA_PROFILE=1）：逐阶段计时 + 表规模，零开销时可整体删掉
         let prof = profiling_enabled();
         let t_all = std::time::Instant::now();
@@ -1671,7 +1710,10 @@ impl Checker {
         lap!("drop_analysis");
         self.infer_globals(prog);
         lap!("infer_globals");
-        self.bodies(prog);
+        match cache.as_deref_mut() {
+            Some(fc) => self.bodies_cached(prog, fc),
+            None => self.bodies(prog),
+        }
         lap!("bodies");
         self.check_dyn_traits();
         lap!("check_dyn_traits");
@@ -3853,98 +3895,320 @@ impl Checker {
 
     fn bodies(&mut self, prog: &Program) {
         for item in &prog.items {
-            match item {
-                Item::Fn(f) => self.check_fn(f, None, &[], &[]),
-                Item::Impl(b) => {
-                    let tgens = impl_block_generics(b);
-                    let tbounds = self.resolve_bounds(&b.generics, b.target_span());
-                    let saved_bounds = std::mem::replace(&mut self.cur_bounds, tbounds.clone());
-                    let target = self.lower_ty(&b.target, &tgens, b.target_span());
-                    let derived_eq = b.derived
-                        && b.trait_path
-                            .as_ref()
-                            .and_then(|p| self.resolve_trait_path(&p.path))
-                            .is_some_and(|s| s == "Eq");
-                    let saved = self.in_derived_eq_body;
-                    if derived_eq {
-                        self.in_derived_eq_body = true;
-                    }
-                    let tr_name = match &b.trait_path {
-                        Some(tr) => self.resolve_trait_ref(tr, &tgens, b.target_span()),
-                        None => None,
-                    };
-                    let expected = tr_name
+            self.body_item(item, prog);
+        }
+    }
+
+    fn body_item(&mut self, item: &Item, prog: &Program) {
+        match item {
+            Item::Fn(f) => self.check_fn(f, None, &[], &[]),
+            Item::Impl(b) => {
+                let tgens = impl_block_generics(b);
+                let tbounds = self.resolve_bounds(&b.generics, b.target_span());
+                let saved_bounds = std::mem::replace(&mut self.cur_bounds, tbounds.clone());
+                let target = self.lower_ty(&b.target, &tgens, b.target_span());
+                let derived_eq = b.derived
+                    && b.trait_path
                         .as_ref()
-                        .and_then(|n| self.trait_assocs.get(n))
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut assoc_map: HashMap<String, Ty> = HashMap::new();
-                    for ab in &b.assocs {
-                        assoc_map.insert(
-                            ab.name.clone(),
-                            self.lower_ty(&ab.ty, &tgens, b.target_span()),
+                        .and_then(|p| self.resolve_trait_path(&p.path))
+                        .is_some_and(|s| s == "Eq");
+                let saved = self.in_derived_eq_body;
+                if derived_eq {
+                    self.in_derived_eq_body = true;
+                }
+                let tr_name = match &b.trait_path {
+                    Some(tr) => self.resolve_trait_ref(tr, &tgens, b.target_span()),
+                    None => None,
+                };
+                let expected = tr_name
+                    .as_ref()
+                    .and_then(|n| self.trait_assocs.get(n))
+                    .cloned()
+                    .unwrap_or_default();
+                let mut assoc_map: HashMap<String, Ty> = HashMap::new();
+                for ab in &b.assocs {
+                    assoc_map.insert(
+                        ab.name.clone(),
+                        self.lower_ty(&ab.ty, &tgens, b.target_span()),
+                    );
+                }
+                for exp in &expected {
+                    if assoc_map.contains_key(exp) {
+                        continue;
+                    }
+                    if let Some(d) = tr_name
+                        .as_ref()
+                        .and_then(|n| self.trait_assoc_defaults.get(n))
+                        .and_then(|m| m.get(exp))
+                    {
+                        let d = d.clone();
+                        assoc_map.insert(exp.clone(), self.lower_ty(&d, &tgens, b.target_span()));
+                    }
+                }
+                if let Some(en) = &tr_name {
+                    if self.trait_method_sigs.contains_key(en) {
+                        let impl_k = impl_key(&target).unwrap_or_else(|| target.render());
+                        self.merge_inherited_assocs(
+                            &mut assoc_map,
+                            prog,
+                            &impl_k,
+                            en,
+                            &target,
+                            b.target_span(),
                         );
                     }
-                    for exp in &expected {
-                        if assoc_map.contains_key(exp) {
-                            continue;
-                        }
-                        if let Some(d) = tr_name
-                            .as_ref()
-                            .and_then(|n| self.trait_assoc_defaults.get(n))
-                            .and_then(|m| m.get(exp))
-                        {
-                            let d = d.clone();
-                            assoc_map
-                                .insert(exp.clone(), self.lower_ty(&d, &tgens, b.target_span()));
-                        }
-                    }
-                    if let Some(en) = &tr_name {
-                        if self.trait_method_sigs.contains_key(en) {
-                            let impl_k = impl_key(&target).unwrap_or_else(|| target.render());
-                            self.merge_inherited_assocs(
-                                &mut assoc_map,
-                                prog,
-                                &impl_k,
-                                en,
-                                &target,
-                                b.target_span(),
-                            );
-                        }
-                    }
-                    let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
-                    for m in &b.methods {
-                        self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
-                    }
-                    self.cur_assoc = saved_assoc;
-                    self.cur_bounds = saved_bounds;
-                    self.in_derived_eq_body = saved;
                 }
-                Item::Const(c) => {
-                    self.cur_span = Span::default();
-                    // 键是模块内的绝对路径（`a::b::K`），不能拿裸名直接查
-                    let want = self
-                        .consts
-                        .get(&self.key_of(&c.name))
-                        .cloned()
-                        .unwrap_or(Ty::Error);
-                    let got = self.expr(&c.value, Some(&want));
-                    self.eq_or_report(&got, &want, "常量初值类型与标注不符");
+                let saved_assoc = std::mem::replace(&mut self.cur_assoc, assoc_map);
+                for m in &b.methods {
+                    self.check_fn(m, Some(target.clone()), &tgens, &tbounds);
                 }
-                Item::Mod(m) => {
-                    let dummy = Program {
-                        items: m.items.clone().unwrap_or_default(),
-                        pkg_deps: Vec::new(),
-                        pkg_prefixes: Vec::new(),
-                    };
-                    self.mod_path.push(m.name.clone());
-                    self.bodies(&dummy);
-                    self.mod_path.pop();
-                }
-                Item::Use(u) => self.check_use(u),
-                _ => {}
+                self.cur_assoc = saved_assoc;
+                self.cur_bounds = saved_bounds;
+                self.in_derived_eq_body = saved;
+            }
+            Item::Const(c) => {
+                self.cur_span = Span::default();
+                // 键是模块内的绝对路径（`a::b::K`），不能拿裸名直接查
+                let want = self
+                    .consts
+                    .get(&self.key_of(&c.name))
+                    .cloned()
+                    .unwrap_or(Ty::Error);
+                let got = self.expr(&c.value, Some(&want));
+                self.eq_or_report(&got, &want, "常量初值类型与标注不符");
+            }
+            Item::Mod(m) => {
+                let dummy = Program {
+                    items: m.items.clone().unwrap_or_default(),
+                    pkg_deps: Vec::new(),
+                    pkg_prefixes: Vec::new(),
+                };
+                self.mod_path.push(m.name.clone());
+                self.bodies(&dummy);
+                self.mod_path.pop();
+            }
+            Item::Use(u) => self.check_use(u),
+            _ => {}
+        }
+    }
+
+    fn check_mod_subtree(&mut self, m: &ModDecl) {
+        self.mod_path.push(m.name.clone());
+        if let Some(items) = &m.items {
+            let dummy = Program {
+                items: items.clone(),
+                pkg_deps: Vec::new(),
+                pkg_prefixes: Vec::new(),
+            };
+            self.bodies(&dummy);
+        }
+        self.mod_path.pop();
+    }
+
+    fn bodies_cached(&mut self, prog: &Program, cache: &mut crate::fcache::Session) {
+        for item in &prog.items {
+            let Item::Mod(m) = item else {
+                self.body_item(item, prog);
+                continue;
+            };
+            let Some(key) = cache.key_for(&m.name) else {
+                self.check_mod_subtree(m);
+                continue;
+            };
+            if let Some(unit) = cache.get(&key) {
+                self.apply_unit_cache(unit);
+                continue;
+            }
+            self.check_mod_with_cache(m, &key, cache);
+        }
+    }
+
+    fn check_mod_with_cache(&mut self, m: &ModDecl, key: &str, cache: &mut crate::fcache::Session) {
+        let local_base = self.locals.len();
+        let point_base = self.point;
+        let borrows_start = self.borrows.len();
+        let accesses_start = self.accesses.len();
+        let diags_start = self.diags.len();
+        let dyn_start = self.dyn_refs.len();
+        let joins_before: std::collections::HashSet<String> =
+            self.dyn_join_members.keys().cloned().collect();
+        let saved_lowered = std::mem::take(&mut self.lowered);
+        let saved_let_types = std::mem::take(&mut self.inferred_let_types);
+        let saved_edges = std::mem::take(&mut self.suspend_edges);
+        let saved_sites = std::mem::take(&mut self.await_sites);
+
+        self.check_mod_subtree(m);
+
+        let unit_lowered_map = std::mem::replace(&mut self.lowered, saved_lowered);
+        let unit_let_map = std::mem::replace(&mut self.inferred_let_types, saved_let_types);
+        let unit_edges_map = std::mem::replace(&mut self.suspend_edges, saved_edges);
+        let unit_sites = std::mem::replace(&mut self.await_sites, saved_sites);
+
+        let unit_lowered: Vec<(usize, crate::lower::Lowered)> = unit_lowered_map
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        self.lowered.extend(unit_lowered_map);
+        let unit_let_types: Vec<(usize, Type)> =
+            unit_let_map.iter().map(|(k, v)| (*k, v.clone())).collect();
+        self.inferred_let_types.extend(unit_let_map);
+        let unit_edges: Vec<(String, Vec<String>)> = unit_edges_map.into_iter().collect();
+        for (k, v) in &unit_edges {
+            self.suspend_edges
+                .entry(k.clone())
+                .or_default()
+                .extend(v.iter().cloned());
+        }
+        let unit_sites_data: Vec<crate::fcache::AwaitSiteData> = unit_sites
+            .iter()
+            .map(|s| crate::fcache::AwaitSiteData {
+                callee: s.callee.clone(),
+                stmt_site: s.stmt_site,
+                nested: s.nested,
+                task_kind: s.task_kind,
+                span: s.span,
+            })
+            .collect();
+        self.await_sites.extend(unit_sites);
+
+        let unit_diags: Vec<crate::fcache::CacheDiag> = self.diags[diags_start..]
+            .iter()
+            .map(|d| crate::fcache::CacheDiag {
+                code: d.code.to_string(),
+                msg: d.msg.clone(),
+                span: d.span,
+            })
+            .collect();
+        let unit_borrows: Vec<crate::fcache::BorrowData> = self.borrows[borrows_start..]
+            .iter()
+            .map(|b| crate::fcache::BorrowData {
+                local: b.local - local_base,
+                path: b.path.clone(),
+                mutable: b.mutable,
+                start: b.start.saturating_sub(point_base),
+                end: b.end.saturating_sub(point_base),
+                escaped: b.escaped,
+                escape_on_bind: b.escape_on_bind,
+                min_end: b.min_end.saturating_sub(point_base),
+                carriers: b.carriers.iter().map(|x| x - local_base).collect(),
+                span: b.span,
+                region: b.region,
+                scope: b.scope,
+            })
+            .collect();
+        let unit_accesses: Vec<crate::fcache::AccessData> = self.accesses[accesses_start..]
+            .iter()
+            .map(|a| crate::fcache::AccessData {
+                point: a.point.saturating_sub(point_base),
+                local: a.local - local_base,
+                path: a.path.clone(),
+                kind: match a.kind {
+                    AccessKind::Read => 0,
+                    AccessKind::Write => 1,
+                    AccessKind::Move => 2,
+                },
+                region: a.region,
+                span: a.span,
+            })
+            .collect();
+        let unit = crate::fcache::UnitCache {
+            diags: unit_diags,
+            lowered: unit_lowered,
+            let_types: unit_let_types,
+            suspend_edges: unit_edges,
+            await_sites: unit_sites_data,
+            borrows: unit_borrows,
+            accesses: unit_accesses,
+            dyn_refs: self.dyn_refs[dyn_start..].to_vec(),
+            dyn_joins: self
+                .dyn_join_members
+                .iter()
+                .filter(|(k, _)| !joins_before.contains(*k))
+                .map(|(k, members)| {
+                    (
+                        k.clone(),
+                        members.clone(),
+                        self.trait_ancestors.get(k).cloned().unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            locals_count: self.locals.len() - local_base,
+            point_len: self.point - point_base,
+            fn_end_rel: self.fn_end.saturating_sub(point_base),
+        };
+        cache.put(key, &unit);
+    }
+
+    fn apply_unit_cache(&mut self, unit: crate::fcache::UnitCache) {
+        let local_base = self.locals.len();
+        let point_base = self.point;
+        for _ in 0..unit.locals_count {
+            self.locals.push(Local::placeholder());
+            self.local_syms.defs.push(LocalSym {
+                name: String::new(),
+                decl_span: Span::default(),
+                ty: String::new(),
+            });
+        }
+        for d in unit.diags {
+            let code: &'static str = Box::leak(d.code.into_boxed_str());
+            self.diags.push(Diag::new(code, d.msg, d.span));
+        }
+        self.lowered.extend(unit.lowered);
+        self.inferred_let_types.extend(unit.let_types);
+        for (k, xs) in unit.suspend_edges {
+            self.suspend_edges.entry(k).or_default().extend(xs);
+        }
+        for s in unit.await_sites {
+            self.await_sites.push(AwaitSite {
+                callee: s.callee,
+                stmt_site: s.stmt_site,
+                nested: s.nested,
+                task_kind: s.task_kind,
+                span: s.span,
+            });
+        }
+        for b in unit.borrows {
+            self.borrows.push(Borr {
+                local: b.local + local_base,
+                path: b.path,
+                mutable: b.mutable,
+                start: b.start + point_base,
+                end: b.end + point_base,
+                escaped: b.escaped,
+                escape_on_bind: b.escape_on_bind,
+                min_end: b.min_end + point_base,
+                carriers: b.carriers.into_iter().map(|x| x + local_base).collect(),
+                span: b.span,
+                region: b.region,
+                scope: b.scope,
+            });
+        }
+        for a in unit.accesses {
+            let kind = match a.kind {
+                0 => AccessKind::Read,
+                1 => AccessKind::Write,
+                _ => AccessKind::Move,
+            };
+            self.accesses.push(Access {
+                point: a.point + point_base,
+                local: a.local + local_base,
+                path: a.path,
+                kind,
+                region: a.region,
+                span: a.span,
+            });
+        }
+        self.dyn_refs.extend(unit.dyn_refs);
+        for (k, members, union) in unit.dyn_joins {
+            if !self.dyn_join_members.contains_key(&k) {
+                self.dyn_join_members.insert(k.clone(), members.clone());
+                self.trait_ancestors.insert(k.clone(), union);
+                self.trait_supers.insert(k, members);
             }
         }
+        self.point += unit.point_len;
+        self.fn_end = self.fn_end.max(point_base + unit.fn_end_rel);
     }
 
     /// 顶层 `const` 的初值必须是编译期可求值的纯表达式（SPEC-CORE §7.1）。

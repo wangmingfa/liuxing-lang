@@ -163,6 +163,57 @@ impl SourceMap {
         }
     }
 
+    /// 前端缓存用：把合并源码坐标的 span 转成（原文件路径，文件内局部 span）。
+    /// 落在 `mod` 包裹行/来源注释行上的 span 用空路径标记为「绝对偏移」，避免被误映射。
+    pub fn cache_span(&self, span: Span) -> (&str, Span) {
+        match self.lookup(span.start) {
+            Some(c) => {
+                let s = span.start.saturating_sub(c.exp_start) + c.local_start;
+                let e = span.end.saturating_sub(c.exp_start) + c.local_start;
+                let s = s.min(c.src.len());
+                let e = e.min(c.src.len()).max(s);
+                (&c.path, Span::new(s, e))
+            }
+            None => ("", span),
+        }
+    }
+
+    /// 前端缓存用：把缓存的（原文件路径，文件内局部 span）还原成当前展开坐标。
+    pub fn restore_span(&self, path: &str, local: Span) -> Span {
+        if path.is_empty() {
+            return local;
+        }
+        for c in &self.chunks {
+            if c.path != path {
+                continue;
+            }
+            let base = c.local_start;
+            let len = c.src.len();
+            if local.start >= base && local.start <= base + len {
+                let s = c.exp_start + (local.start - base);
+                let e = c.exp_start + (local.end.clamp(base, base + len) - base);
+                return Span::new(s, e.max(s));
+            }
+        }
+        local
+    }
+
+    /// 模块子树覆盖的源文件片段（按展开顺序，去重 path+src）。
+    pub fn chunks_in_span(&self, span: Span) -> Vec<(String, Rc<str>)> {
+        let mut out: Vec<(String, Rc<str>)> = Vec::new();
+        for c in &self.chunks {
+            if c.exp_start < span.end && c.exp_end > span.start {
+                if !out
+                    .iter()
+                    .any(|(p, s)| p == &c.path && s.as_ref() == c.src.as_ref())
+                {
+                    out.push((c.path.clone(), c.src.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// 某个展开坐标所在的原文件：路径 + 原文。
     /// 落在 `mod NAME {` 包裹行上的偏移归到根文件。
     pub fn origin(&self, offset: usize) -> (&str, &str) {

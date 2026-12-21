@@ -1,0 +1,1214 @@
+//! 前端缓存用的 AST 二进制编解码（无外部依赖）。
+//!
+//! 只覆盖 sema 缓存需要落盘的表达式/类型子树（`Lowered`、`inferred_let_types`），
+//! 以及接口指纹需要序列化的声明签名。`span` 会经 `SourceMap` 转成（原路径，局部
+//! 偏移），所以其它模块改动导致展开偏移变化后，缓存结果仍能还原到正确位置。
+//! 接口指纹模式（`spans = None`）完全不写 span，也不受空白/注释移动影响。
+
+use crate::ast::*;
+use crate::diagnostics::Span;
+use crate::lower::Lowered;
+use crate::module::SourceMap;
+
+pub struct Enc<'a> {
+    pub buf: Vec<u8>,
+    spans: Option<&'a SourceMap>,
+}
+
+impl<'a> Enc<'a> {
+    pub fn new(spans: Option<&'a SourceMap>) -> Self {
+        Enc {
+            buf: Vec::new(),
+            spans,
+        }
+    }
+
+    pub fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+
+    pub fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub fn usize(&mut self, v: usize) {
+        self.u64(v as u64);
+    }
+
+    pub fn bool(&mut self, v: bool) {
+        self.u8(v as u8);
+    }
+
+    pub fn char(&mut self, c: char) {
+        self.u64(c as u64);
+    }
+
+    pub fn str(&mut self, s: &str) {
+        self.usize(s.len());
+        self.buf.extend_from_slice(s.as_bytes());
+    }
+
+    pub fn opt_str(&mut self, s: &Option<String>) {
+        match s {
+            Some(v) => {
+                self.u8(1);
+                self.str(v);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    pub fn vec<T>(&mut self, xs: &[T], mut f: impl FnMut(&mut Self, &T)) {
+        self.usize(xs.len());
+        for x in xs {
+            f(self, x);
+        }
+    }
+
+    pub fn span(&mut self, sp: Span) {
+        let Some(sm) = self.spans else { return };
+        let (path, local) = sm.cache_span(sp);
+        self.str(path);
+        self.usize(local.start);
+        self.usize(local.end);
+    }
+
+    pub fn path(&mut self, p: &[String]) {
+        self.vec(p, |e, s| e.str(s));
+    }
+
+    pub fn opt<T>(&mut self, x: &Option<T>, mut f: impl FnMut(&mut Self, &T)) {
+        match x {
+            Some(v) => {
+                self.u8(1);
+                f(self, v);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    pub fn span_vec(&mut self, v: &[(String, Vec<String>)]) {
+        self.vec(v, |e, (k, xs)| {
+            e.str(k);
+            e.vec(xs, |e, s| e.str(s));
+        });
+    }
+
+    pub fn lowered(&mut self, l: &Lowered) {
+        match l {
+            Lowered::Args(xs) => {
+                self.u8(0);
+                self.vec(xs, |e, x| e.expr(x));
+            }
+            Lowered::Block(b) => {
+                self.u8(1);
+                self.expr(b);
+            }
+            Lowered::Fields(fs) => {
+                self.u8(2);
+                self.vec(fs, |e, f| e.field_init(f));
+            }
+        }
+    }
+
+    pub fn field_init(&mut self, f: &FieldInit) {
+        self.str(&f.name);
+        self.opt(&f.value, |e, v| e.expr(v));
+    }
+
+    pub fn tm_ty(&mut self, t: &crate::sema::Ty) {
+        use crate::sema::{FloatTy as F, IntTy as I, Ty as T};
+        match t {
+            T::Unit => self.u8(0),
+            T::Never => self.u8(1),
+            T::Bool => self.u8(2),
+            T::Char => self.u8(3),
+            T::Int(k) => {
+                self.u8(4);
+                self.u8(match k {
+                    I::I8 => 0,
+                    I::I16 => 1,
+                    I::I32 => 2,
+                    I::I64 => 3,
+                    I::Isize => 4,
+                    I::U8 => 5,
+                    I::U16 => 6,
+                    I::U32 => 7,
+                    I::U64 => 8,
+                    I::Usize => 9,
+                });
+            }
+            T::Float(k) => {
+                self.u8(5);
+                self.u8(match k {
+                    F::F32 => 0,
+                    F::F64 => 1,
+                });
+            }
+            T::Str => self.u8(6),
+            T::Named { name, args } => {
+                self.u8(7);
+                self.str(name);
+                self.vec(args, |e, t| e.tm_ty(t));
+            }
+            T::Ref { mutable, inner } => {
+                self.u8(8);
+                self.bool(*mutable);
+                self.tm_ty(inner);
+            }
+            T::Ptr(inner) => {
+                self.u8(9);
+                self.tm_ty(inner);
+            }
+            T::Array(inner, n) => {
+                self.u8(10);
+                self.tm_ty(inner);
+                self.usize(*n);
+            }
+            T::Slice(inner) => {
+                self.u8(11);
+                self.tm_ty(inner);
+            }
+            T::Tuple(xs) => {
+                self.u8(12);
+                self.vec(xs, |e, t| e.tm_ty(t));
+            }
+            T::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
+                self.u8(13);
+                self.bool(*is_mut);
+                self.vec(params, |e, t| e.tm_ty(t));
+                self.tm_ty(ret);
+            }
+            T::Param(name) => {
+                self.u8(14);
+                self.str(name);
+            }
+            T::Projection {
+                param,
+                trait_name,
+                assoc,
+            } => {
+                self.u8(15);
+                self.tm_ty(param);
+                self.str(trait_name);
+                self.str(assoc);
+            }
+            T::Future(inner) => {
+                self.u8(16);
+                self.tm_ty(inner);
+            }
+            T::Dyn {
+                trait_name,
+                trait_args,
+                bindings,
+                parts,
+            } => {
+                self.u8(17);
+                self.str(trait_name);
+                self.vec(trait_args, |e, t| e.tm_ty(t));
+                self.vec(bindings, |e, (k, t)| {
+                    e.str(k);
+                    e.tm_ty(t);
+                });
+                self.vec(parts, |e, (k, ts)| {
+                    e.str(k);
+                    e.vec(ts, |e, t| e.tm_ty(t));
+                });
+            }
+            T::Error => self.u8(18),
+        }
+    }
+
+    pub fn opt_expr(&mut self, x: &Option<Box<Expr>>) {
+        match x {
+            Some(v) => {
+                self.u8(1);
+                self.expr(v);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    pub fn opt_expr_plain(&mut self, x: &Option<Expr>) {
+        match x {
+            Some(v) => {
+                self.u8(1);
+                self.expr(v);
+            }
+            None => self.u8(0),
+        }
+    }
+
+    pub fn block(&mut self, b: &Block) {
+        self.vec(&b.stmts, |e, s| e.stmt(s));
+    }
+
+    pub fn stmt(&mut self, s: &Stmt) {
+        self.span(s.span);
+        match &s.kind {
+            StmtKind::Let {
+                pat,
+                ty,
+                init,
+                is_mut,
+            } => {
+                self.u8(0);
+                self.pat(pat);
+                self.opt(ty, |e, t| e.ty(t));
+                self.expr(init);
+                self.bool(*is_mut);
+            }
+            StmtKind::Defer(x) => {
+                self.u8(1);
+                self.expr(x);
+            }
+            StmtKind::ErrDefer(x) => {
+                self.u8(2);
+                self.expr(x);
+            }
+            StmtKind::Assign { place, op, value } => {
+                self.u8(3);
+                self.expr(place);
+                self.u8(match op {
+                    AssignOp::Assign => 0,
+                    AssignOp::Add => 1,
+                    AssignOp::Sub => 2,
+                    AssignOp::Mul => 3,
+                    AssignOp::Div => 4,
+                });
+                self.expr(value);
+            }
+            StmtKind::Return(x) => {
+                self.u8(4);
+                self.opt_expr_plain(x);
+            }
+            StmtKind::Break(x) => {
+                self.u8(5);
+                self.opt_expr_plain(x);
+            }
+            StmtKind::Continue => self.u8(6),
+            StmtKind::While { cond, body } => {
+                self.u8(7);
+                self.expr(cond);
+                self.block(body);
+            }
+            StmtKind::Loop(b) => {
+                self.u8(8);
+                self.block(b);
+            }
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
+                self.u8(9);
+                self.pat(pat);
+                self.opt(index_pat, |e, p| e.pat(p));
+                self.expr(iter);
+                self.block(body);
+            }
+            StmtKind::Expr { expr, semi } => {
+                self.u8(10);
+                self.expr(expr);
+                self.bool(*semi);
+            }
+        }
+    }
+
+    pub fn pat(&mut self, p: &Pat) {
+        match p {
+            Pat::Wild => self.u8(0),
+            Pat::Binding(n, sp) => {
+                self.u8(1);
+                self.str(n);
+                self.span(*sp);
+            }
+            Pat::Literal(x) => {
+                self.u8(2);
+                self.expr(x);
+            }
+            Pat::Tuple(ps) => {
+                self.u8(3);
+                self.vec(ps, |e, p| e.pat(p));
+            }
+            Pat::Struct { path, fields, rest } => {
+                self.u8(4);
+                self.path(path);
+                self.vec(fields, |e, (n, p)| {
+                    e.str(n);
+                    e.pat(p);
+                });
+                self.bool(*rest);
+            }
+            Pat::Variant { path, fields, rest } => {
+                self.u8(5);
+                self.path(path);
+                self.opt(fields, |e, ps| e.vec(ps, |e, p| e.pat(p)));
+                self.bool(*rest);
+            }
+            Pat::Or(ps) => {
+                self.u8(6);
+                self.vec(ps, |e, p| e.pat(p));
+            }
+            Pat::Array {
+                items,
+                rest,
+                rest_name,
+            } => {
+                self.u8(7);
+                self.vec(items, |e, p| e.pat(p));
+                self.opt(rest, |e, n| e.usize(*n));
+                self.opt(rest_name, |e, (n, sp)| {
+                    e.str(n);
+                    e.span(*sp);
+                });
+            }
+            Pat::JsonObject { fields, rest } => {
+                self.u8(8);
+                self.vec(fields, |e, (k, opt, p)| {
+                    match k {
+                        JsonPatKey::Str(s) => {
+                            e.u8(0);
+                            e.str(s);
+                        }
+                        JsonPatKey::Path(path, sp) => {
+                            e.u8(1);
+                            e.path(path);
+                            e.span(*sp);
+                        }
+                    }
+                    e.bool(*opt);
+                    e.pat(p);
+                });
+                self.bool(*rest);
+            }
+            Pat::As { pat, name, span } => {
+                self.u8(9);
+                self.pat(pat);
+                self.str(name);
+                self.span(*span);
+            }
+            Pat::With { pat, defaults } => {
+                self.u8(10);
+                self.pat(pat);
+                self.vec(defaults, |e, (n, x, sp)| {
+                    e.str(n);
+                    e.expr(x);
+                    e.span(*sp);
+                });
+            }
+        }
+    }
+
+    pub fn ty(&mut self, t: &Type) {
+        match t {
+            Type::Path { path, args } => {
+                self.u8(0);
+                self.path(path);
+                self.vec(args, |e, t| e.ty(t));
+            }
+            Type::Ref { mutable, inner } => {
+                self.u8(1);
+                self.bool(*mutable);
+                self.ty(inner);
+            }
+            Type::Array { elem, len } => {
+                self.u8(2);
+                self.ty(elem);
+                self.expr(len);
+            }
+            Type::Slice(x) => {
+                self.u8(3);
+                self.ty(x);
+            }
+            Type::Tuple(xs) => {
+                self.u8(4);
+                self.vec(xs, |e, t| e.ty(t));
+            }
+            Type::Fn {
+                is_mut,
+                params,
+                ret,
+            } => {
+                self.u8(5);
+                self.bool(*is_mut);
+                self.vec(params, |e, t| e.ty(t));
+                self.opt(ret, |e, t| e.ty(t));
+            }
+            Type::Dyn(xs) => {
+                self.u8(6);
+                self.vec(xs, |e, d| {
+                    e.path(&d.path);
+                    e.vec(&d.args, |e, t| e.ty(t));
+                    e.vec(&d.bindings, |e, (n, t)| {
+                        e.str(n);
+                        e.ty(t);
+                    });
+                });
+            }
+            Type::Never => self.u8(7),
+        }
+    }
+
+    pub fn param(&mut self, p: &Param) {
+        self.opt_str(&p.name);
+        self.opt(&p.self_kind, |e, k| e.u8(*k as u8));
+        self.bool(p.is_mut);
+        self.opt(&p.ty, |e, t| e.ty(t));
+        self.span(p.span);
+        self.bool(p.label);
+        self.opt(&p.default, |e, x| e.expr(x));
+    }
+
+    pub fn match_arm(&mut self, a: &MatchArm) {
+        self.pat(&a.pat);
+        self.opt(&a.guard, |e, x| e.expr(x));
+        self.expr(&a.body);
+        self.span(a.span);
+    }
+
+    pub fn expr(&mut self, e: &Expr) {
+        self.span(e.span);
+        match &e.kind {
+            ExprKind::Int { raw, suffix } => {
+                self.u8(0);
+                self.str(raw);
+                self.opt_str(suffix);
+            }
+            ExprKind::Float { raw, suffix } => {
+                self.u8(1);
+                self.str(raw);
+                self.opt_str(suffix);
+            }
+            ExprKind::Str(s) => {
+                self.u8(2);
+                self.str(s);
+            }
+            ExprKind::Char(c) => {
+                self.u8(3);
+                self.char(*c);
+            }
+            ExprKind::Byte(b) => {
+                self.u8(4);
+                self.u8(*b);
+            }
+            ExprKind::Bool(b) => {
+                self.u8(5);
+                self.bool(*b);
+            }
+            ExprKind::Path(p) => {
+                self.u8(6);
+                self.path(p);
+            }
+            ExprKind::GenericPath { path, args } => {
+                self.u8(7);
+                self.path(path);
+                self.vec(args, |e, t| e.ty(t));
+            }
+            ExprKind::SelfExpr => self.u8(8),
+            ExprKind::Unary { op, expr } => {
+                self.u8(9);
+                self.u8(match op {
+                    UnOp::Neg => 0,
+                    UnOp::Not => 1,
+                    UnOp::Ref => 2,
+                    UnOp::RefMut => 3,
+                    UnOp::Deref => 4,
+                });
+                self.expr(expr);
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                self.u8(10);
+                self.u8(match op {
+                    BinOp::Add => 0,
+                    BinOp::Sub => 1,
+                    BinOp::Mul => 2,
+                    BinOp::Div => 3,
+                    BinOp::Rem => 4,
+                    BinOp::Eq => 5,
+                    BinOp::Ne => 6,
+                    BinOp::Lt => 7,
+                    BinOp::Le => 8,
+                    BinOp::Gt => 9,
+                    BinOp::Ge => 10,
+                    BinOp::And => 11,
+                    BinOp::Or => 12,
+                    BinOp::BitOr => 13,
+                    BinOp::BitXor => 14,
+                    BinOp::BitAnd => 15,
+                    BinOp::Shl => 16,
+                    BinOp::Shr => 17,
+                });
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                labels,
+            } => {
+                self.u8(11);
+                self.expr(callee);
+                self.vec(args, |e, x| e.expr(x));
+                self.vec(labels, |e, l| e.opt_str(l));
+            }
+            ExprKind::Index { base, index } => {
+                self.u8(12);
+                self.expr(base);
+                self.expr(index);
+            }
+            ExprKind::Slice {
+                base,
+                lo,
+                hi,
+                inclusive,
+            } => {
+                self.u8(13);
+                self.expr(base);
+                self.opt_expr(lo);
+                self.opt_expr(hi);
+                self.bool(*inclusive);
+            }
+            ExprKind::Field { base, name } => {
+                self.u8(14);
+                self.expr(base);
+                self.str(name);
+            }
+            ExprKind::Try(x) => {
+                self.u8(15);
+                self.expr(x);
+            }
+            ExprKind::OrElse { operand, block } => {
+                self.u8(16);
+                self.expr(operand);
+                self.block(block);
+            }
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                self.u8(17);
+                self.expr(operand);
+                self.opt_str(bind);
+                self.block(block);
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.u8(18);
+                self.expr(expr);
+                self.ty(ty);
+            }
+            ExprKind::Tuple(xs) => {
+                self.u8(19);
+                self.vec(xs, |e, x| e.expr(x));
+            }
+            ExprKind::Array(xs) => {
+                self.u8(20);
+                self.vec(xs, |e, x| e.expr(x));
+            }
+            ExprKind::JsonObject(xs) => {
+                self.u8(21);
+                self.vec(xs, |e, (k, v)| {
+                    e.str(k);
+                    e.expr(v);
+                });
+            }
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.u8(22);
+                self.expr(elem);
+                self.expr(count);
+            }
+            ExprKind::Block(b) => {
+                self.u8(23);
+                self.block(b);
+            }
+            ExprKind::Loop(b) => {
+                self.u8(24);
+                self.block(b);
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                self.u8(25);
+                self.expr(cond);
+                self.block(then_block);
+                self.opt_expr(else_);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.u8(26);
+                self.expr(scrutinee);
+                self.vec(arms, |e, a| e.match_arm(a));
+            }
+            ExprKind::Closure { params, ret, body } => {
+                self.u8(27);
+                self.vec(params, |e, p| e.param(p));
+                self.opt(ret, |e, t| e.ty(t));
+                match body {
+                    ClosureBody::Expr(x) => {
+                        self.u8(0);
+                        self.expr(x);
+                    }
+                    ClosureBody::Block(b) => {
+                        self.u8(1);
+                        self.block(b);
+                    }
+                }
+            }
+            ExprKind::SpawnThread { body } => {
+                self.u8(28);
+                self.expr(body);
+            }
+            ExprKind::Spawn { body } => {
+                self.u8(29);
+                self.expr(body);
+            }
+            ExprKind::SpawnBlocking { body } => {
+                self.u8(30);
+                self.expr(body);
+            }
+            ExprKind::TaskGroup { body } => {
+                self.u8(31);
+                self.block(body);
+            }
+            ExprKind::Await { base } => {
+                self.u8(32);
+                self.expr(base);
+            }
+            ExprKind::StructLit { path, fields, rest } => {
+                self.u8(33);
+                self.path(path);
+                self.vec(fields, |e, f| e.field_init(f));
+                self.opt_expr(rest);
+            }
+            ExprKind::Range { lo, hi, inclusive } => {
+                self.u8(34);
+                self.opt_expr(lo);
+                self.opt_expr(hi);
+                self.bool(*inclusive);
+            }
+            ExprKind::Group(x) => {
+                self.u8(35);
+                self.expr(x);
+            }
+            ExprKind::Dsl {
+                prefix,
+                raw,
+                content_start,
+            } => {
+                self.u8(36);
+                self.str(prefix);
+                self.str(raw);
+                self.usize(*content_start);
+            }
+        }
+    }
+}
+
+pub struct Dec<'a> {
+    data: &'a [u8],
+    pos: usize,
+    sm: &'a SourceMap,
+}
+
+impl<'a> Dec<'a> {
+    pub fn new(data: &'a [u8], sm: &'a SourceMap) -> Self {
+        Dec { data, pos: 0, sm }
+    }
+
+    pub fn done(&self) -> bool {
+        self.pos == self.data.len()
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    pub fn u64(&mut self) -> Option<u64> {
+        let bytes = self.data.get(self.pos..self.pos.checked_add(8)?)?;
+        self.pos += 8;
+        Some(u64::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    pub fn usize(&mut self) -> Option<usize> {
+        usize::try_from(self.u64()?).ok()
+    }
+
+    pub fn bool(&mut self) -> Option<bool> {
+        Some(self.u8()? != 0)
+    }
+
+    pub fn char(&mut self) -> Option<char> {
+        char::from_u32(u32::try_from(self.u64()?).ok()?)
+    }
+
+    pub fn str(&mut self) -> Option<String> {
+        let n = self.usize()?;
+        let bytes = self.data.get(self.pos..self.pos.checked_add(n)?)?;
+        self.pos += n;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    pub fn tm_ty(&mut self) -> Option<crate::sema::Ty> {
+        use crate::sema::{FloatTy as F, IntTy as I, Ty as T};
+        let tag = self.u8()?;
+        Some(match tag {
+            0 => T::Unit,
+            1 => T::Never,
+            2 => T::Bool,
+            3 => T::Char,
+            4 => T::Int(match self.u8()? {
+                0 => I::I8,
+                1 => I::I16,
+                2 => I::I32,
+                3 => I::I64,
+                4 => I::Isize,
+                5 => I::U8,
+                6 => I::U16,
+                7 => I::U32,
+                8 => I::U64,
+                9 => I::Usize,
+                _ => return None,
+            }),
+            5 => T::Float(match self.u8()? {
+                0 => F::F32,
+                1 => F::F64,
+                _ => return None,
+            }),
+            6 => T::Str,
+            7 => T::Named {
+                name: self.str()?,
+                args: self.vec(|d| d.tm_ty())?,
+            },
+            8 => T::Ref {
+                mutable: self.bool()?,
+                inner: Box::new(self.tm_ty()?),
+            },
+            9 => T::Ptr(Box::new(self.tm_ty()?)),
+            10 => T::Array(Box::new(self.tm_ty()?), self.usize()?),
+            11 => T::Slice(Box::new(self.tm_ty()?)),
+            12 => T::Tuple(self.vec(|d| d.tm_ty())?),
+            13 => T::Fn {
+                is_mut: self.bool()?,
+                params: self.vec(|d| d.tm_ty())?,
+                ret: Box::new(self.tm_ty()?),
+            },
+            14 => T::Param(self.str()?),
+            15 => T::Projection {
+                param: Box::new(self.tm_ty()?),
+                trait_name: self.str()?,
+                assoc: self.str()?,
+            },
+            16 => T::Future(Box::new(self.tm_ty()?)),
+            17 => T::Dyn {
+                trait_name: self.str()?,
+                trait_args: self.vec(|d| d.tm_ty())?,
+                bindings: self.vec(|d| Some((d.str()?, d.tm_ty()?)))?,
+                parts: self.vec(|d| Some((d.str()?, d.vec(|d| d.tm_ty())?)))?,
+            },
+            18 => T::Error,
+            _ => return None,
+        })
+    }
+
+    pub fn opt_str(&mut self) -> Option<Option<String>> {
+        Some(match self.u8()? {
+            0 => None,
+            1 => Some(self.str()?),
+            _ => return None,
+        })
+    }
+
+    pub fn span(&mut self) -> Option<Span> {
+        let path = self.str()?;
+        let s = self.usize()?;
+        let e = self.usize()?;
+        Some(self.sm.restore_span(&path, Span::new(s, e)))
+    }
+
+    pub fn path(&mut self) -> Option<Vec<String>> {
+        let n = self.usize()?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(self.str()?);
+        }
+        Some(out)
+    }
+
+    pub fn opt<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> Option<Option<T>> {
+        Some(match self.u8()? {
+            0 => None,
+            1 => Some(f(self)?),
+            _ => return None,
+        })
+    }
+
+    pub fn vec<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let n = self.usize()?;
+        let mut out = Vec::with_capacity(n.min(1 << 20));
+        for _ in 0..n {
+            out.push(f(self)?);
+        }
+        Some(out)
+    }
+
+    pub fn lowered(&mut self) -> Option<Lowered> {
+        Some(match self.u8()? {
+            0 => Lowered::Args(self.vec(|d| d.expr())?),
+            1 => Lowered::Block(Box::new(self.expr()?)),
+            2 => Lowered::Fields(self.vec(|d| d.field_init())?),
+            _ => return None,
+        })
+    }
+
+    pub fn field_init(&mut self) -> Option<FieldInit> {
+        let name = self.str()?;
+        let value = self.opt(|d| d.expr())?;
+        Some(FieldInit { name, value })
+    }
+
+    pub fn opt_expr(&mut self) -> Option<Option<Box<Expr>>> {
+        Some(match self.u8()? {
+            0 => None,
+            1 => Some(Box::new(self.expr()?)),
+            _ => return None,
+        })
+    }
+
+    pub fn block(&mut self) -> Option<Block> {
+        Some(Block {
+            stmts: self.vec(|d| d.stmt())?,
+        })
+    }
+
+    pub fn stmt(&mut self) -> Option<Stmt> {
+        let span = self.span()?;
+        let kind = match self.u8()? {
+            0 => {
+                let pat = self.pat()?;
+                let ty = self.opt(|d| d.ty())?;
+                let init = self.expr()?;
+                let is_mut = self.bool()?;
+                StmtKind::Let {
+                    pat,
+                    ty,
+                    init,
+                    is_mut,
+                }
+            }
+            1 => StmtKind::Defer(self.expr()?),
+            2 => StmtKind::ErrDefer(self.expr()?),
+            3 => {
+                let place = self.expr()?;
+                let op = match self.u8()? {
+                    0 => AssignOp::Assign,
+                    1 => AssignOp::Add,
+                    2 => AssignOp::Sub,
+                    3 => AssignOp::Mul,
+                    4 => AssignOp::Div,
+                    _ => return None,
+                };
+                let value = self.expr()?;
+                StmtKind::Assign { place, op, value }
+            }
+            4 => StmtKind::Return(self.opt(|d| d.expr())?),
+            5 => StmtKind::Break(self.opt(|d| d.expr())?),
+            6 => StmtKind::Continue,
+            7 => StmtKind::While {
+                cond: self.expr()?,
+                body: self.block()?,
+            },
+            8 => StmtKind::Loop(self.block()?),
+            9 => StmtKind::For {
+                pat: self.pat()?,
+                index_pat: self.opt(|d| d.pat())?,
+                iter: self.expr()?,
+                body: self.block()?,
+            },
+            10 => StmtKind::Expr {
+                expr: self.expr()?,
+                semi: self.bool()?,
+            },
+            _ => return None,
+        };
+        Some(Stmt { kind, span })
+    }
+
+    pub fn pat(&mut self) -> Option<Pat> {
+        Some(match self.u8()? {
+            0 => Pat::Wild,
+            1 => Pat::Binding(self.str()?, self.span()?),
+            2 => Pat::Literal(Box::new(self.expr()?)),
+            3 => Pat::Tuple(self.vec(|d| d.pat())?),
+            4 => Pat::Struct {
+                path: self.path()?,
+                fields: self.vec(|d| Some((d.str()?, d.pat()?)))?,
+                rest: self.bool()?,
+            },
+            5 => Pat::Variant {
+                path: self.path()?,
+                fields: self.opt(|d| d.vec(|d| d.pat()))?,
+                rest: self.bool()?,
+            },
+            6 => Pat::Or(self.vec(|d| d.pat())?),
+            7 => Pat::Array {
+                items: self.vec(|d| d.pat())?,
+                rest: self.opt(|d| d.usize())?,
+                rest_name: self.opt(|d| Some((d.str()?, d.span()?)))?,
+            },
+            8 => Pat::JsonObject {
+                fields: self.vec(|d| {
+                    let key = match d.u8()? {
+                        0 => JsonPatKey::Str(d.str()?),
+                        1 => JsonPatKey::Path(d.path()?, d.span()?),
+                        _ => return None,
+                    };
+                    let opt = d.bool()?;
+                    let p = d.pat()?;
+                    Some((key, opt, p))
+                })?,
+                rest: self.bool()?,
+            },
+            9 => Pat::As {
+                pat: Box::new(self.pat()?),
+                name: self.str()?,
+                span: self.span()?,
+            },
+            10 => Pat::With {
+                pat: Box::new(self.pat()?),
+                defaults: self.vec(|d| Some((d.str()?, d.expr()?, d.span()?)))?,
+            },
+            _ => return None,
+        })
+    }
+
+    pub fn ty(&mut self) -> Option<Type> {
+        Some(match self.u8()? {
+            0 => Type::Path {
+                path: self.path()?,
+                args: self.vec(|d| d.ty())?,
+            },
+            1 => Type::Ref {
+                mutable: self.bool()?,
+                inner: Box::new(self.ty()?),
+            },
+            2 => Type::Array {
+                elem: Box::new(self.ty()?),
+                len: Box::new(self.expr()?),
+            },
+            3 => Type::Slice(Box::new(self.ty()?)),
+            4 => Type::Tuple(self.vec(|d| d.ty())?),
+            5 => Type::Fn {
+                is_mut: self.bool()?,
+                params: self.vec(|d| d.ty())?,
+                ret: self.opt(|d| Some(Box::new(d.ty()?)))?,
+            },
+            6 => Type::Dyn(self.vec(|d| {
+                Some(DynTrait {
+                    path: d.path()?,
+                    args: d.vec(|d| d.ty())?,
+                    bindings: d.vec(|d| Some((d.str()?, d.ty()?)))?,
+                })
+            })?),
+            7 => Type::Never,
+            _ => return None,
+        })
+    }
+
+    pub fn param(&mut self) -> Option<Param> {
+        let name = self.opt_str()?;
+        let self_kind = self.opt(|d| {
+            Some(match d.u8()? {
+                0 => SelfKind::Value,
+                1 => SelfKind::Ref,
+                2 => SelfKind::RefMut,
+                3 => SelfKind::Static,
+                _ => return None,
+            })
+        })?;
+        let is_mut = self.bool()?;
+        let ty = self.opt(|d| d.ty())?;
+        let span = self.span()?;
+        let label = self.bool()?;
+        let default = self.opt(|d| Some(Box::new(d.expr()?)))?;
+        Some(Param {
+            name,
+            self_kind,
+            is_mut,
+            ty,
+            span,
+            label,
+            default,
+        })
+    }
+
+    pub fn match_arm(&mut self) -> Option<MatchArm> {
+        Some(MatchArm {
+            pat: self.pat()?,
+            guard: self.opt(|d| d.expr())?,
+            body: self.expr()?,
+            span: self.span()?,
+        })
+    }
+
+    pub fn expr(&mut self) -> Option<Expr> {
+        let span = self.span()?;
+        let kind = match self.u8()? {
+            0 => ExprKind::Int {
+                raw: self.str()?,
+                suffix: self.opt_str()?,
+            },
+            1 => ExprKind::Float {
+                raw: self.str()?,
+                suffix: self.opt_str()?,
+            },
+            2 => ExprKind::Str(self.str()?),
+            3 => ExprKind::Char(self.char()?),
+            4 => ExprKind::Byte(self.u8()?),
+            5 => ExprKind::Bool(self.bool()?),
+            6 => ExprKind::Path(self.path()?),
+            7 => ExprKind::GenericPath {
+                path: self.path()?,
+                args: self.vec(|d| d.ty())?,
+            },
+            8 => ExprKind::SelfExpr,
+            9 => ExprKind::Unary {
+                op: match self.u8()? {
+                    0 => UnOp::Neg,
+                    1 => UnOp::Not,
+                    2 => UnOp::Ref,
+                    3 => UnOp::RefMut,
+                    4 => UnOp::Deref,
+                    _ => return None,
+                },
+                expr: Box::new(self.expr()?),
+            },
+            10 => ExprKind::Binary {
+                op: match self.u8()? {
+                    0 => BinOp::Add,
+                    1 => BinOp::Sub,
+                    2 => BinOp::Mul,
+                    3 => BinOp::Div,
+                    4 => BinOp::Rem,
+                    5 => BinOp::Eq,
+                    6 => BinOp::Ne,
+                    7 => BinOp::Lt,
+                    8 => BinOp::Le,
+                    9 => BinOp::Gt,
+                    10 => BinOp::Ge,
+                    11 => BinOp::And,
+                    12 => BinOp::Or,
+                    13 => BinOp::BitOr,
+                    14 => BinOp::BitXor,
+                    15 => BinOp::BitAnd,
+                    16 => BinOp::Shl,
+                    17 => BinOp::Shr,
+                    _ => return None,
+                },
+                lhs: Box::new(self.expr()?),
+                rhs: Box::new(self.expr()?),
+            },
+            11 => ExprKind::Call {
+                callee: Box::new(self.expr()?),
+                args: self.vec(|d| d.expr())?,
+                labels: self.vec(|d| d.opt_str())?,
+            },
+            12 => ExprKind::Index {
+                base: Box::new(self.expr()?),
+                index: Box::new(self.expr()?),
+            },
+            13 => ExprKind::Slice {
+                base: Box::new(self.expr()?),
+                lo: self.opt_expr()?,
+                hi: self.opt_expr()?,
+                inclusive: self.bool()?,
+            },
+            14 => ExprKind::Field {
+                base: Box::new(self.expr()?),
+                name: self.str()?,
+            },
+            15 => ExprKind::Try(Box::new(self.expr()?)),
+            16 => ExprKind::OrElse {
+                operand: Box::new(self.expr()?),
+                block: self.block()?,
+            },
+            17 => ExprKind::Catch {
+                operand: Box::new(self.expr()?),
+                bind: self.opt_str()?,
+                block: self.block()?,
+            },
+            18 => ExprKind::Cast {
+                expr: Box::new(self.expr()?),
+                ty: self.ty()?,
+            },
+            19 => ExprKind::Tuple(self.vec(|d| d.expr())?),
+            20 => ExprKind::Array(self.vec(|d| d.expr())?),
+            21 => ExprKind::JsonObject(self.vec(|d| Some((d.str()?, d.expr()?)))?),
+            22 => ExprKind::ArrayRepeat {
+                elem: Box::new(self.expr()?),
+                count: Box::new(self.expr()?),
+            },
+            23 => ExprKind::Block(self.block()?),
+            24 => ExprKind::Loop(self.block()?),
+            25 => ExprKind::If {
+                cond: Box::new(self.expr()?),
+                then_block: self.block()?,
+                else_: self.opt_expr()?,
+            },
+            26 => ExprKind::Match {
+                scrutinee: Box::new(self.expr()?),
+                arms: self.vec(|d| d.match_arm())?,
+            },
+            27 => ExprKind::Closure {
+                params: self.vec(|d| d.param())?,
+                ret: self.opt(|d| d.ty())?,
+                body: match self.u8()? {
+                    0 => ClosureBody::Expr(Box::new(self.expr()?)),
+                    1 => ClosureBody::Block(self.block()?),
+                    _ => return None,
+                },
+            },
+            28 => ExprKind::SpawnThread {
+                body: Box::new(self.expr()?),
+            },
+            29 => ExprKind::Spawn {
+                body: Box::new(self.expr()?),
+            },
+            30 => ExprKind::SpawnBlocking {
+                body: Box::new(self.expr()?),
+            },
+            31 => ExprKind::TaskGroup {
+                body: self.block()?,
+            },
+            32 => ExprKind::Await {
+                base: Box::new(self.expr()?),
+            },
+            33 => ExprKind::StructLit {
+                path: self.path()?,
+                fields: self.vec(|d| d.field_init())?,
+                rest: self.opt_expr()?,
+            },
+            34 => ExprKind::Range {
+                lo: self.opt_expr()?,
+                hi: self.opt_expr()?,
+                inclusive: self.bool()?,
+            },
+            35 => ExprKind::Group(Box::new(self.expr()?)),
+            36 => ExprKind::Dsl {
+                prefix: self.str()?,
+                raw: self.str()?,
+                content_start: self.usize()?,
+            },
+            _ => return None,
+        };
+        Some(Expr { kind, span })
+    }
+}

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod ast;
+mod astcodec;
 mod buildcfg;
 mod codegen;
 mod constint;
@@ -14,6 +15,7 @@ mod docgen;
 mod docmd;
 mod dsl;
 mod dslcfg;
+mod fcache;
 mod fmt;
 mod gitdep;
 mod globals;
@@ -230,6 +232,9 @@ lx — Liuxing 编译器（流星）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
+  LX_NO_FRONTEND_CACHE=1 关闭 build/run 的前端模块级 sema 缓存（增量编译）
+  LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 target 下的 lx-frontend-cache/v1）
+  LX_FRONTEND_CACHE_STATS=1 在 stderr 打一行 `frontend-cache: N hit, M miss`（调试用）
   LX_NO_BUILD_CACHE=1 关闭 build/run 的对象 .o 与链接产物缓存
   LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 target 下的 lx-build-cache/v1）
   LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
@@ -2693,8 +2698,16 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
             eprintln!("{} 个错误", diagnostics::error_count(&diags));
             return 1;
         }
-        // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序
-        let (program, sema_diags) = sema::check_and_lower(&program);
+        // 构建路径：检查 + 归一命名实参/默认值（设计稿 P1=B），codegen 只看归一后的程序。
+        // 前端按顶层模块缓存（增量第十九批）：未改模块跳过 sema 体检查。
+        let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
+        let mut fc = fcache::Session::new(&program, &sm, &compiler_fingerprint(), fe_enabled);
+        let (program, sema_diags) = if fe_enabled {
+            sema::check_and_lower_cached(&program, &mut fc)
+        } else {
+            sema::check_and_lower(&program)
+        };
+        fc.report();
         diags.extend(sema_diags);
         // 丢弃豁免审计（设计稿 §7.3）
         lint::audit_expanded(&mut diags, &sm);

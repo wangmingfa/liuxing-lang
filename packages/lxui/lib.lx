@@ -445,6 +445,11 @@
 //!   从矩形左上角平铺重复，采样坐标取平铺内小数部分。
 //! - `examples/paint_demo/` X 段追加 `image_tile=...` 逐像素断言。
 //!
+//! 绘制通道细化第二十四批（设计稿 §7.54）：
+//! - `lxui::png::encode` 按内容自动选择 8 位色彩类型（灰度 0 / RGB 2 / RGBA 6），
+//!   并与 RGBA 编码比较 IDAT 长度取较小者；`make_raw_scanlines` 按通道数生成行数据与滤波。
+//! - `examples/paint_demo/` X 段追加 `png_color=...` 断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
