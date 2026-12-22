@@ -216,12 +216,64 @@ pub fn grapheme_advance_spaced(g: str, size: f32, scale: f32, spacing: f32): f32
     return grapheme_advance(g, size, scale) + spacing * scale
 }
 
-/// 文本宽度（含字距，物理像素）：每行字素前进宽度之和 + 字距 ×（字素数 - 1）。
+/// 全角标点是否可能参与挤压（对齐 cpui `squeeze::candidate`：CJK 标点、全角标点与弯引号）。
+pub fn squeezable(c: u32): bool {
+    return (c >= 0x2018u32 && c <= 0x201Fu32) || (c >= 0x3001u32 && c <= 0x303Fu32) || (c >= 0xFF01u32 && c <= 0xFF0Fu32) || (c >= 0xFF1Au32 && c <= 0xFF1Fu32) || (c >= 0xFF3Bu32 && c <= 0xFF3Du32) || (c >= 0xFF5Bu32 && c <= 0xFF65u32)
+}
+
+/// 全角标点的空白半边：1 = 左侧空白（开括号/开引号），2 = 右侧空白（闭括号/句读），
+/// 0 = 居中或非标点（与 cpui `Blank` 的分类口径一致，点阵占位块按码点类别判定）。
+fn punct_blank(c: u32): i32 {
+    if c == 0x2018u32 || c == 0x201Cu32 || c == 0xFF08u32 || c == 0x3008u32 || c == 0x300Au32 || c == 0x300Cu32 || c == 0x300Eu32 || c == 0x3010u32 || c == 0x3014u32 || c == 0x3016u32 || c == 0x3018u32 || c == 0x301Au32 || c == 0xFF3Bu32 || c == 0xFF5Bu32 {
+        return 1
+    }
+    if c == 0x2019u32 || c == 0x201Du32 || c == 0x3001u32 || c == 0x3002u32 || c == 0x3009u32 || c == 0x300Bu32 || c == 0x300Du32 || c == 0x300Fu32 || c == 0x3011u32 || c == 0x3015u32 || c == 0x3017u32 || c == 0x3019u32 || c == 0x301Bu32 || c == 0xFF01u32 || c == 0xFF09u32 || c == 0xFF0Cu32 || c == 0xFF0Eu32 || c == 0xFF1Au32 || c == 0xFF1Bu32 || c == 0xFF1Fu32 || c == 0xFF3Du32 || c == 0xFF5Du32 {
+        return 2
+    }
+    return 0
+}
+
+/// 相邻两个字素簇的挤压量（负数，物理像素，对齐 cpui `wrap.rs::joint`）：
+/// 前一个右侧空白且后一个有左/右空白，或两者都左侧空白时，挤掉半个字宽；否则 0。
+pub fn squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
+    let ca = first_codepoint(a)
+    let cb = first_codepoint(b)
+    if !squeezable(ca) || !squeezable(cb) {
+        return 0.0f32
+    }
+    let ba = punct_blank(ca)
+    let bb = punct_blank(cb)
+    if ba == 2 && (bb == 1 || bb == 2) {
+        return -0.5f32 * size * scale
+    }
+    if ba == 1 && bb == 1 {
+        return -0.5f32 * size * scale
+    }
+    return 0.0f32
+}
+
+/// `gs[start..end]` 一行的宽度（物理像素，含字距与标点挤压）。
+pub fn graphemes_width(gs: &Vec<str>, start: usize, end: usize, size: f32, scale: f32, spacing: f32): f32 {
+    let mut w = 0.0f32
+    let mut k = start
+    while k < end {
+        if k > start {
+            w = w + spacing * scale + squeeze_between(gs[k - 1], gs[k], size, scale)
+        }
+        w = w + grapheme_advance(gs[k], size, scale)
+        k = k + 1
+    }
+    return w
+}
+
+/// 文本宽度（含字距与标点挤压，物理像素）：每行字素前进宽度之和 + 字距 ×（字素数 - 1）
+/// + 相邻全角标点挤压。
 pub fn text_width_spaced(text: str, size: f32, scale: f32, spacing: f32): f32 {
     let gs = graphemes(text)
     let mut max_w: f32 = 0.0f32
     let mut cur: f32 = 0.0f32
     let mut count: u32 = 0u32
+    let mut prev = ""
     for i in 0..gs.len() {
         let g = gs[i]
         if g == "\n" || g == "\r\n" {
@@ -230,12 +282,14 @@ pub fn text_width_spaced(text: str, size: f32, scale: f32, spacing: f32): f32 {
             }
             cur = 0.0f32
             count = 0u32
+            prev = ""
         } else {
             if count > 0u32 {
-                cur = cur + spacing * scale
+                cur = cur + spacing * scale + squeeze_between(prev, g, size, scale)
             }
             cur = cur + grapheme_advance(g, size, scale)
             count = count + 1u32
+            prev = g
         }
     }
     if cur > max_w {

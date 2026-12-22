@@ -1,0 +1,75 @@
+// lxui 阶段 8 测试移植第十八批：截断省略号边界（RTL 末行省略号换侧 + 全角标点挤压，
+// 对齐 cpui wrap.rs::joint 与 paint.rs 的 RTL 省略号位置）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_ellipsis_edge/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::geom::Rect
+use lxui::paint::render_widget
+use lxui::style::Align
+use lxui::style::Style
+use lxui::text::graphemes
+use lxui::textlayout::layout_lines
+use lxui::textlayout::layout_lines_ex
+use lxui::textlayout::line_offsets
+use lxui::textlayout::line_x
+use lxui::textlayout::paragraph_rtl
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.01f32
+    }
+    return d < 0.01f32
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn main() {
+    // ---- 1. 段落方向：首个强方向字符决定 RTL ----
+    let rtl_gs = graphemes("שלום עולם")
+    let ltr_gs = graphemes("abc")
+    println(`ellipsis_edge rtl dir=${paragraph_rtl(&rtl_gs, 0)},${paragraph_rtl(&ltr_gs, 0)}`)
+
+    // ---- 2. 全角标点挤压：。」/「「 挤半个字宽，「」不挤；挤压后宽度 15/15/20 ----
+    let g1 = graphemes("。」")
+    let g2 = graphemes("「「")
+    let g3 = graphemes("「」")
+    let (l1, _) = layout_lines_ex(&g1, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let (l2, _) = layout_lines_ex(&g2, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let (l3, _) = layout_lines_ex(&g3, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let offs = line_offsets(&g1, 0, 2, 10.0f32, 1.0f32, 0.0f32, false)
+    let wrapped = layout_lines(&g1, 10.0f32, 1.0f32, 16.0f32, true)
+    let w1 = near(l1[0].width, 15.0f32)
+    let w2 = near(l2[0].width, 15.0f32)
+    let w3 = near(l3[0].width, 20.0f32)
+    let off_ok = near(offs[0], 0.0f32) && near(offs[1], 5.0f32)
+    println(`ellipsis_edge squeeze width=${w1},${w2},${w3} offsets=${off_ok} wrap=${wrapped.len()}`)
+
+    // ---- 3. RTL 截断：末行省略号画在行首（左侧），文本靠右 ----
+    let (clamped, trunc) = layout_lines_ex(&rtl_gs, 10.0f32, 1.0f32, 80.0f32, true, 0.0f32, 1u32)
+    let cl = clamped[0]
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_wrap(Style::default().w(80.0f32), "שלום עולם", 10.0f32, Color::black(), 1u32))
+    let root = Widget::container(Style::column().w(80.0f32), kids)
+    let bmp = render_widget(&root, 80.0f32, 12.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let ell_left = px(&bmp, 26, 5) == 0u32
+    let text_right = px(&bmp, 74, 5) == 0u32
+    let outside_white = px(&bmp, 10, 5) == 16777215u32
+    println(`ellipsis_edge rtl_clamp lines=${clamped.len()} trunc=${trunc} width=${near(cl.width, 56.0f32)} ell_left=${ell_left} text_right=${text_right} outside_white=${outside_white}`)
+
+    // ---- 4. 行对齐随方向翻转：RTL Start 靠右、End 靠左；LTR 相反 ----
+    let r = Rect::new(0.0f32, 0.0f32, 100.0f32, 12.0f32)
+    let rs = line_x(&r, 50.0f32, &Align::Start, true)
+    let re = line_x(&r, 50.0f32, &Align::End, true)
+    let ls = line_x(&r, 50.0f32, &Align::Start, false)
+    let le = line_x(&r, 50.0f32, &Align::End, false)
+    println(`ellipsis_edge align start=${near(rs, 50.0f32)} end=${near(re, 0.0f32)} ltr_start=${near(ls, 0.0f32)} ltr_end=${near(le, 50.0f32)}`)
+}

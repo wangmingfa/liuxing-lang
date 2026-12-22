@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 截断省略号边界剩余（RTL 末行省略号换侧 + 标点/连字挤压） | wangmingfa | `feat/lxui-ellipsis-edge` | 12-22 | `packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询、编辑行改用 `ui` DSL `<span>` 片段 + `rich_spans` 自由函数、lxpf 键盘 UTF-8 文本/修饰键位图/`EVENT_MODIFIER` 与 Winc `keymap.lx` 快捷键接线、触摸板精确滚动、系统剪贴板桥接与 damage 帧缓存重绘已落地；下一步补完整 IME 与独立 resize 事件，再推进 M2/M3） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
 
 

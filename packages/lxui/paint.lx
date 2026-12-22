@@ -24,6 +24,7 @@ use @font::grapheme_advance
 use @font::has_glyph
 use @font::line_height
 use @font::line_height_with
+use @font::squeeze_between
 use @font::text_width
 use @geom::Point
 use @geom::Rect
@@ -50,7 +51,10 @@ use @style::Style
 use @text::graphemes
 use @textlayout::layout_lines
 use @textlayout::layout_lines_ex
+use @textlayout::line_offsets
 use @textlayout::line_visual_order
+use @textlayout::line_x
+use @textlayout::paragraph_rtl
 use @theme::Theme
 use @widget::Content
 use @widget::ImageFit
@@ -870,6 +874,7 @@ fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wra
     starts.push(acc)
     let lh = line_height_with(size, scale, line_h)
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
+    let ell = grapheme_advance("…", size, scale)
     let mut y = rect.y
     let mut li: usize = 0
     while li < lines.len() {
@@ -877,13 +882,19 @@ fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wra
         if y + fs > rect.bottom() {
             return
         }
-        let lx = match align {
-            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
-            Align::End => rect.right() - line.width,
-            _ => rect.x,
+        let rtl = paragraph_rtl(&gs, line.start)
+        let lx = line_x(rect, line.width, align, rtl)
+        let last_trunc = truncated && li + 1usize == lines.len()
+        let mut text_lx = lx
+        if last_trunc && rtl {
+            let mut gap = 0.0f32
+            if line.end > line.start {
+                gap = spacing * scale
+            }
+            text_lx = lx + ell + gap
         }
+        let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
-        let mut x = lx
         let mut k: usize = 0
         while k < order.len() {
             let idx = order[k]
@@ -891,10 +902,9 @@ fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wra
             let gs0 = starts[idx]
             let gs1 = starts[idx + 1]
             if gs1 > sel_start && gs0 < sel_end {
-                let hr = Rect::new(x, y, adv, lh)
+                let hr = Rect::new(text_lx + offs[idx - line.start], y, adv, lh)
                 fill_rounded_rect(&mut * bmp, &hr, 0.0f32, color)
             }
-            x = x + adv + spacing * scale
             k = k + 1
         }
         y = y + lh
@@ -910,6 +920,7 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
     let gs = graphemes(text)
     let lh = line_height_with(size, scale, line_h)
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
+    let ell = grapheme_advance("…", size, scale)
     let mut y = rect.y
     let mut li: usize = 0
     while li < lines.len() {
@@ -917,16 +928,24 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
         if y + fs > rect.bottom() {
             return
         }
-        let lx = match align {
-            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
-            Align::End => rect.right() - line.width,
-            _ => rect.x,
+        let rtl = paragraph_rtl(&gs, line.start)
+        let lx = line_x(rect, line.width, align, rtl)
+        let last_trunc = truncated && li + 1usize == lines.len()
+        let mut text_lx = lx
+        if last_trunc && rtl {
+            let mut gap = 0.0f32
+            if line.end > line.start {
+                gap = spacing * scale
+            }
+            text_lx = lx + ell + gap
         }
+        let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
-        let mut x = lx
         let mut k: usize = 0
         while k < order.len() {
-            let g = gs[order[k]]
+            let idx = order[k]
+            let g = gs[idx]
+            let x = text_lx + offs[idx - line.start]
             let adv = grapheme_advance(g, size, scale)
             let cp = first_codepoint(g)
             let gi = find_glyph(cp as i32)
@@ -941,11 +960,14 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
                 let rad = (scale * 1.0f32).min(fs * 0.2f32)
                 fill_rounded_rect(&mut * bmp, &gr, rad, color)
             }
-            x = x + adv + spacing * scale
             k = k + 1
         }
-        if truncated && li + 1usize == lines.len() {
-            paint_ellipsis(&mut * bmp, x, y, size, scale, color)
+        if last_trunc {
+            if rtl {
+                paint_ellipsis(&mut * bmp, lx, y, size, scale, color)
+            } else {
+                paint_ellipsis(&mut * bmp, lx + line.width - ell, y, size, scale, color)
+            }
         }
         y = y + lh
         li = li + 1
@@ -1006,6 +1028,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     }
     let lh = line_height_with(size, scale, line_h)
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
+    let ell = grapheme_advance("…", size, scale)
     let mut y = rect.y
     let mut li: usize = 0
     while li < lines.len() {
@@ -1013,23 +1036,33 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         if y + fs > rect.bottom() {
             return
         }
-        let lx = match align {
-            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
-            Align::End => rect.right() - line.width,
-            _ => rect.x,
+        let rtl = paragraph_rtl(&gs, line.start)
+        let lx = line_x(rect, line.width, align, rtl)
+        let last_trunc = truncated && li + 1usize == lines.len()
+        let mut text_lx = lx
+        if last_trunc && rtl {
+            let mut gap = 0.0f32
+            if line.end > line.start {
+                gap = spacing * scale
+            }
+            text_lx = lx + ell + gap
         }
+        let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
-        let mut x = lx
         let mut k: usize = 0
         while k < order.len() {
             let idx = order[k]
             let g = gs[idx]
             let color = colors[idx]
+            let x = text_lx + offs[idx - line.start]
             let adv = grapheme_advance(g, size, scale)
             if has_bgs[idx] {
                 let mut bw = adv
                 if !span_lasts[idx] {
                     bw = adv + spacing * scale
+                    if idx + 1usize < gs.len() {
+                        bw = bw + squeeze_between(gs[idx], gs[idx + 1usize], size, scale)
+                    }
                 }
                 fill_rect(&mut * bmp, &Rect::new(x, y, bw, lh), bg_colors[idx])
             }
@@ -1047,17 +1080,20 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 }
                 fill_rect(&mut * bmp, &Rect::new(x, uy, adv, thick), color)
             }
-            x = x + adv + spacing * scale
             k = k + 1
         }
-        if truncated && li + 1usize == lines.len() {
+        if last_trunc {
             let mut ec = Color::black()
             if line.end > line.start {
                 ec = colors[line.end - 1usize]
             } else if colors.len() > 0 {
                 ec = colors[0]
             }
-            paint_ellipsis(&mut * bmp, x, y, size, scale, ec)
+            if rtl {
+                paint_ellipsis(&mut * bmp, lx, y, size, scale, ec)
+            } else {
+                paint_ellipsis(&mut * bmp, lx + line.width - ell, y, size, scale, ec)
+            }
         }
         y = y + lh
         li = li + 1

@@ -4,8 +4,12 @@
 use @bidi::bidi_levels
 use @font::first_codepoint
 use @font::grapheme_advance
+use @font::graphemes_width
+use @font::squeeze_between
+use @geom::Rect
 use @linebreak::break_between
 use @linebreak::line_break_class
+use @style::Align
 
 /// 一行文本的字素簇区间 `[start, end)` 与像素宽度（物理像素，已乘 scale）。
 pub copy struct TextLine {
@@ -33,7 +37,7 @@ fn layout_paragraph_spaced(gs: &Vec<str>, pstart: usize, pend: usize, size: f32,
             let adv = grapheme_advance(gs[end], size, scale)
             let mut gap = 0.0f32
             if end > start {
-                gap = spacing * scale
+                gap = spacing * scale + squeeze_between(gs[end - 1], gs[end], size, scale)
             }
             if wrap && max_width > 0.0f32 && w + gap + adv > max_width && end > start {
                 break
@@ -86,16 +90,7 @@ pub fn layout_lines_spaced(gs: &Vec<str>, size: f32, scale: f32, max_width: f32,
 }
 
 fn line_width_of(gs: &Vec<str>, start: usize, end: usize, size: f32, scale: f32, spacing: f32): f32 {
-    let mut w = 0.0f32
-    let mut k = start
-    while k < end {
-        if k > start {
-            w = w + spacing * scale
-        }
-        w = w + grapheme_advance(gs[k], size, scale)
-        k = k + 1
-    }
-    return w
+    return graphemes_width(gs, start, end, size, scale, spacing)
 }
 
 /// 折行 + 行数截断 + 末行省略号排版（对齐 cpui `line_clamp` / `truncate`）：
@@ -134,6 +129,81 @@ pub fn layout_lines_ex(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wra
     }
     out.push(TextLine { start: last.start, end: end, width: w + gap + ell })
     return (out, true)
+}
+
+fn is_rtl_cp(c: u32): bool {
+    return (c >= 0x0590u32 && c <= 0x05FFu32) || (c >= 0x0600u32 && c <= 0x06FFu32) || (c >= 0x0750u32 && c <= 0x077Fu32) || (c >= 0x08A0u32 && c <= 0x08FFu32) || (c >= 0xFB1Du32 && c <= 0xFDFFu32) || (c >= 0xFE70u32 && c <= 0xFEFFu32)
+}
+
+fn is_ltr_cp(c: u32): bool {
+    return (c >= 0x41u32 && c <= 0x5Au32) || (c >= 0x61u32 && c <= 0x7Au32) || (c >= 0xC0u32 && c <= 0x2B8u32) || (c >= 0x370u32 && c <= 0x3FFu32) || (c >= 0x400u32 && c <= 0x4FFu32) || (c >= 0x4E00u32 && c <= 0x9FFFu32) || (c >= 0xAC00u32 && c <= 0xD7AFu32) || (c >= 0x3040u32 && c <= 0x30FFu32)
+}
+
+/// 下标 `at` 所在段落是否 RTL（对齐 cpui `wrap::paragraph_dir`：取段落内首个强方向字符）。
+pub fn paragraph_rtl(gs: &Vec<str>, at: usize): bool {
+    if at >= gs.len() {
+        return false
+    }
+    let mut start = at
+    while start > 0 && !is_newline(gs[start - 1]) {
+        start = start - 1
+    }
+    let mut i = start
+    while i < gs.len() && !is_newline(gs[i]) {
+        let cp = first_codepoint(gs[i])
+        if is_rtl_cp(cp) {
+            return true
+        }
+        if is_ltr_cp(cp) {
+            return false
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 行在 `rect` 内的左起点（对齐 cpui `wrap::align_offset`）：RTL 段落的 Start 靠右、
+/// End 靠左，Center 居中。
+pub fn line_x(rect: &Rect, width: f32, align: &Align, rtl: bool): f32 {
+    match align {
+        Align::Center => {
+            return rect.x + (rect.width - width) / 2.0f32
+        }
+        Align::End => {
+            if rtl {
+                return rect.x
+            }
+            return rect.right() - width
+        }
+        _ => {}
+    }
+    if rtl {
+        return rect.right() - width
+    }
+    return rect.x
+}
+
+/// 行内每个字素簇相对行文本块左缘的 x 偏移（含标点挤压）；RTL 行按逻辑起点在右映射。
+pub fn line_offsets(gs: &Vec<str>, start: usize, end: usize, size: f32, scale: f32, spacing: f32, rtl: bool): Vec<f32> {
+    let mut out: Vec<f32> = Vec::new()
+    let w = graphemes_width(gs, start, end, size, scale, spacing)
+    let mut off = 0.0f32
+    let mut k = start
+    while k < end {
+        let adv = grapheme_advance(gs[k], size, scale)
+        if rtl {
+            out.push(w - off - adv)
+        } else {
+            out.push(off)
+        }
+        if k + 1usize < end {
+            off = off + adv + spacing * scale + squeeze_between(gs[k], gs[k + 1usize], size, scale)
+        } else {
+            off = off + adv
+        }
+        k = k + 1
+    }
+    return out
 }
 
 /// 行内字素簇的视觉顺序（返回 `[start, end)` 内的下标序列）。

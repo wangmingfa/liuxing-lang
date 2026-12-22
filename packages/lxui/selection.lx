@@ -11,6 +11,9 @@ use @style::Align
 use @text::graphemes
 use @textlayout::layout_lines
 use @textlayout::layout_lines_ex
+use @textlayout::line_offsets
+use @textlayout::line_x
+use @textlayout::paragraph_rtl
 
 /// 一段文本选择：`anchor` 为起点、`caret` 为游标端（字节偏移，均落在字素边界）。
 pub copy struct TextSelection {
@@ -285,22 +288,35 @@ pub fn text_offset_ex(rect: &Rect, text: str, size: f32, wrap: bool, align: &Ali
         li = last
     }
     let line = lines[li as usize]
-    let lx = match align {
-        Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
-        Align::End => rect.right() - line.width,
-        _ => rect.x,
+    let rtl = paragraph_rtl(&gs, line.start)
+    let lx = line_x(rect, line.width, align, rtl)
+    let last_trunc = truncated && (li as usize) + 1usize == lines.len()
+    let mut text_lx = lx
+    if last_trunc && rtl {
+        let ell = grapheme_advance("…", size, scale)
+        let mut gap = 0.0f32
+        if line.end > line.start {
+            gap = spacing * scale
+        }
+        text_lx = lx + ell + gap
     }
-    let mut cx = lx
+    let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
     let mut k = line.start
     while k < line.end {
         let adv = grapheme_advance(gs[k], size, scale)
-        if x < cx + adv * 0.5f32 {
-            return starts[k]
+        let gx = text_lx + offs[k - line.start]
+        if !rtl {
+            if x < gx + adv * 0.5f32 {
+                return starts[k]
+            }
+        } else {
+            if x > gx + adv * 0.5f32 {
+                return starts[k]
+            }
         }
-        cx = cx + adv + spacing * scale
         k = k + 1
     }
-    if truncated && (li as usize) + 1usize == lines.len() {
+    if last_trunc {
         return starts[line.end]
     }
     return starts[line.end]

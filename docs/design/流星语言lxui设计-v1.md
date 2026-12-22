@@ -1315,8 +1315,8 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
   折行与截断 intrinsic 高度（含 RichText）、截断标签可见行拖选复制 `AA`、省略号像素）与
   `crates/lx/tests/lxui.rs::stage8_text_metrics_ports_cpui_text_metrics_assertions`。
 
-边界：点阵字体下省略号以全角占位块绘制；`line_clamp` 仅按 `max_width` 截断末行，不做
-RTL 省略号换侧与连字挤压；布局仍为固有尺寸求解，折行高度只在样式宽度为 `Fixed` 时自动测量。
+边界：点阵字体下省略号以全角占位块绘制；`line_clamp` 仅按 `max_width` 截断末行，RTL
+省略号换侧与全角标点挤压见 §7.91；布局仍为固有尺寸求解，折行高度只在样式宽度为 `Fixed` 时自动测量。
 
 ### 7.88 阶段 8 测试移植第十五批：富文本多样式 span（2026-12-22）
 
@@ -1352,6 +1352,17 @@ RTL 省略号换侧与连字挤压；布局仍为固有尺寸求解，折行高�
 - `dispatch.lx`：新增 `run_stable_themed(ctx, state, app, rt, events, build)`，在 `run_stable` 的 build → layout → dispatch 循环上接入 `ThemeRuntime`，主题变化由 `build_frame_themed` 同帧重建重排，回调触发（`state.fired`）或主题仍脏时继续重跑。
 - 新增 `packages/lxui/examples/stage8_theme_rebuild/`（5 行断言：构建闭包内 `set_appearance` 同帧重建并绘制暗色背景/强调色、目标未变不重建、`set_theme` 改字号同帧重排按钮下移、`advance` 置脏并混合主题、`run_stable_themed` 派发接线）与 `crates/lx/tests/lxui.rs::stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions`。
 - 边界：渐入仍由宿主持有 `ThemeRuntime` 并显式 `advance(dt)`；`build_frame_themed` 构建闭包不捕获环境（状态经 `&mut T` 传入）；同帧重建只重跑 build/layout（不重跑输入路由）。
+
+### 7.91 阶段 8 测试移植第十八批：截断省略号边界（2026-12-22）
+
+对照 cpui `wrap.rs::joint`、`wrap::paragraph_dir`/`align_offset` 与 `paint.rs` 的 RTL 省略号位置，补齐截断省略号边界：
+
+- `font.lx`：新增 `squeezable(c)`（CJK/全角标点与弯引号候选范围，对齐 cpui `squeeze::candidate`）、`squeeze_between(a, b, size, scale)`（全角标点空白半边分类：前一个右侧空白且后一个有左/右空白，或两者都左侧空白时挤半个字宽 `-0.5 * size * scale`；点阵占位块按码点类别判定）与 `graphemes_width(gs, start, end, size, scale, spacing)`；`text_width_spaced` 计入相邻标点挤压。
+- `textlayout.lx`：`layout_paragraph_spaced` 折行与 `line_width_of` 计入挤压；新增 `paragraph_rtl(gs, at)`（段落内首个强方向字符决定 RTL）、`line_x(rect, width, align, rtl)`（RTL 段落 Start 靠右、End 靠左、Center 居中，对齐 cpui `align_offset`）与 `line_offsets(gs, start, end, size, scale, spacing, rtl)`（行内每字素簇相对文本块左缘的 x 偏移，计入挤压；RTL 按逻辑起点在右映射）。
+- `paint.lx`：`paint_text`/`paint_rich_text`/`paint_text_selection` 按 `line_offsets` 定位字素簇（含挤压），并按 `paragraph_rtl` 翻转对齐；截断末行在 RTL 段落把省略号画在行首左侧、文本右起（LTR 仍画在行尾右侧）；富文本背景带宽度计入挤压。
+- `selection.lx`：`text_offset_ex` 按 `line_x`/`line_offsets` 与 RTL 视觉位置做命中映射（RTL 右半字素落到逻辑前边界）。
+- 新增 `packages/lxui/examples/stage8_ellipsis_edge/`（4 行断言：段落方向、标点挤压宽度/偏移/折行、RTL 截断省略号左侧像素与文本靠右、对齐随方向翻转）与 `crates/lx/tests/lxui.rs::stage8_ellipsis_edge_ports_cpui_wrap_edge_assertions`。
+- 边界：挤压按码点类别而非字形墨迹范围判定（点阵占位块无墨迹轮廓）；省略号仍为全角占位块；未做连字/字距微调（kerning）与逐字形 RTL 镜像。
 
 ## 8. 明确不做（省得下次重复讨论）
 

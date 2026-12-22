@@ -689,6 +689,17 @@
 //! - `dispatch.lx` 新增 `run_stable_themed`：把主题同帧重建接入稳定帧（build → layout →
 //!   dispatch，回调触发继续重跑）；
 //! - 新增 `examples/stage8_theme_rebuild/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十八批（设计稿 §7.91）：
+//! - `font.lx` 新增 `squeezable`/`squeeze_between`/`graphemes_width`：相邻全角标点按
+//!   cpui `squeeze` 口径挤半个字宽（右侧空白+有空白、双左侧空白），`text_width_spaced`
+//!   与行宽计入挤压；
+//! - `textlayout.lx` 新增 `paragraph_rtl`/`line_x`/`line_offsets`：按段落首个强方向字符
+//!   判定 RTL，对齐随方向翻转（RTL Start 靠右、End 靠左），行内偏移计入挤压并按逻辑
+//!   起点映射 RTL 视觉位置；折行与截断宽度计入挤压；
+//! - `paint.lx`/`selection.lx` 接入挤压偏移与 RTL 末行省略号换侧（省略号画在行首左侧、
+//!   文本右起），命中测试同步；
+//! - 新增 `examples/stage8_ellipsis_edge/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
