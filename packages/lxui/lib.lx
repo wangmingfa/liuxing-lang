@@ -216,7 +216,7 @@
 //! - `examples/textlayout_demo/`：折行/硬切/换行空段落/bidi 视觉序/对齐与混排绘制逐行断言。
 //!
 //! 图标几何表（设计稿阶段 2/6 图标）：
-//! - `lxui::icons`：内置 24×24 视图框线性图标路径表（60 个：起步 18 个 + 第十一批扩充 42 个，
+//! - `lxui::icons`：内置 24×24 视图框线性图标路径表（100 个：起步 18 个 + 第十一批扩充 42 个 + 第三十八批扩充 40 个，
 //!   见 §7.41），`icon_names`/`icon_count`/`find_icon`/`has_icon`/
 //!   `icon_paths`/`paint_icon`（等比缩放 + 2 视图框单位线宽 `stroke_line` 描边）。
 //! - `lxui::paint`：`Content::Image` 的 `src` 命中内置图标名时按 `paint_icon` 描边，
@@ -487,6 +487,39 @@
 //! 绘制通道细化第三十二批（设计稿 §7.62）：
 //! - `ImageScale` 新增 `BilinearLinear`：sRGB 线性空间双线性插值，先解码到线性光再加权再编码回 sRGB；
 //!   `examples/paint_demo/` X 段追加 `image_linear=...` 断言。
+//!
+//! 绘制通道细化第三十三批（设计稿 §7.63）：
+//! - `paint.lx` 新增进程内图像解码缓存（按路径、上限 16 条 FIFO），公开
+//!   `clear_image_cache`/`image_cache_len`/`image_cache_hits`；`examples/paint_demo/` 末尾追加
+//!   `image_cache=...` 断言。
+//!
+//! 绘制通道细化第三十四批（设计稿 §7.64）：
+//! - `png.lx` 的 `encode` 把 zlib 流按 `IDAT_CHUNK_MAX = 8192` 拆成多个 IDAT chunk；
+//!   `examples/paint_demo/` 末尾追加 `png_idat=...` 断言。
+//!
+//! 绘制通道细化第三十五批（设计稿 §7.65）：
+//! - `png.lx` 新增 `encode_quantized`（中位切分量化到 `max_colors` 色并强制写调色板 PNG）；
+//!   `examples/paint_demo/` 末尾追加 `png_quantize=...` 断言。
+//!
+//! 绘制通道细化第三十六批（设计稿 §7.66）：
+//! - `ImageScale` 新增 `Mipmap`：`paint.lx` 新增 `build_mip_chain`/`mix_premul`/`mipmap_sample`
+//!   （2×2 预乘均值建链 + 按缩放比三线性插值）；`examples/paint_demo/` 末尾追加 `image_mipmap=...` 断言。
+//!
+//! 绘制通道细化第三十七批（设计稿 §7.67）：
+//! - `png.lx` 新增 `tokenize_optimal`/`deflate_optimal`（代价搜索 DP 最优 LZ77 解析），
+//!   `zlib_best` 在 fixed/dynamic/optimal 中取最小；`png_demo` 帧 971 → 913 字节。
+//!
+//! 图标几何表扩充第三十八批（设计稿 §7.68）：
+//! - `icons.lx` 新增 40 个常用图标（下标 60..99，总数 100），`icon_paths_extra5`/`icon_paths_extra6` 串联回退；
+//!   `examples/icons/` 更新数量与 `code` 图标描边断言。
+//!
+//! 绘制通道细化第三十九批（设计稿 §7.69）：
+//! - `png.lx` 新增 `encode_16bit`（位深 16，每通道 8 位值复制为 `v*257` 高/低字节，自动选 0/2/4/6 色彩类型）；
+//!   `make_raw_scanlines`/`encode_impl` 增加 `sixteen` 参数；`paint_demo` 追加 `png_16bit=...` 断言。
+//!
+//! 绘制通道细化第四十批（设计稿 §7.70）：
+//! - `paint.lx` 新增 `register_glyph`/`clear_glyph_cache`/`glyph_cache_len`（平台 8-bit alpha 字形注册缓存），
+//!   `paint_text` 优先取注册字形、未注册回退内置点阵；`paint_demo` 追加 `glyph_raster=...` 断言。
 //!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 

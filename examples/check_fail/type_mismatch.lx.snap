@@ -1,0 +1,13 @@
+# lx check 诊断快照：由 `LX_UPDATE_CHECKS=1 cargo test -p lx --test check_snapshots` 生成，别手工改。
+# 诊断中的源文件路径已规范化为 <FILE>；stdout 汇总与耗时不纳入。
+# 退出码：1
+
+<<< type_mismatch.lx >>>
+error[LX0211]: 变量初值类型与标注不符：期望 i32，实际 str
+ --> <FILE>:3:22
+  |
+3 |     let count: i32 = "three"
+  |                      ^^^^^^^
+
+
+1 个错误

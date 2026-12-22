@@ -1,0 +1,4 @@
+// check 反例：引用未定义的名字（LX0206）。预期 `lx check` 非零退出。
+fn main() {
+    let value = missing_value
+}

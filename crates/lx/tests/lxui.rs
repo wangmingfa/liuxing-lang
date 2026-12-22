@@ -53,14 +53,14 @@ fn png_demo_renders_and_encodes_valid_png() {
             "diff=1,2,1,1",
             "lxui=0.1.0",
             "frame=160x120",
-            "png_bytes=971",
+            "png_bytes=913",
             "png_written=lxui_render.png",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
 
     let png = std::fs::read(dir.join("lxui_render.png")).unwrap();
-    assert_eq!(png.len(), 971);
+    assert_eq!(png.len(), 913);
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     let mut pos = 8usize;
     let mut tags = Vec::new();
@@ -710,9 +710,10 @@ fn icons_demo_icon_grid_layouts_and_prints_expected_rects() {
         vec![
             "icons_nodes=9",
             "root=320x120",
-            "table=count=60|check=0|arrow=17|shield=59|nope=-1|home=true|png=false|paths=1|none=true",
+            "table=count=100|check=0|arrow=17|shield=59|log_in=60|code=99|nope=-1|home=true|png=false|paths=1|none=true",
             "paint=0,0,0,255|0,0,0,255|255,255,255,255",
             "paint_new=0,0,0,255|255,255,255,255",
+            "paint_x=19,19,19,255|255,255,255,255",
             "render=24,24,27,255|255,255,255,255|109,109,118,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
@@ -1325,6 +1326,12 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
             "image_area=87,42,22,255|33,90,96,255|132,138,93,255|155,100,73,255|119,129,101,255|184,191,159,255",
             "image_tilemirror=10,20,30,255|100,110,120,255|70,80,90,255|10,20,30,255|0,0,0,255|1,2,3,255",
             "png_decode3b=0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255|255,255,255,255|0,0,0,255|255,255,255,255|0,0,0,255|255,255,255,255",
+            "png_idat=true|true|5,57,28,255|40,180,192,255",
+            "png_quantize=3|16|28,28,28,255|220,220,220,255",
+            "png_16bit=16|2|10,20,30,255|200,100,50,255|4|100,100,100,128",
+            "glyph_raster=true|1|false|false|0,0,0,255|255,255,255,255|0",
+            "image_mipmap=84,86,41,255|104,106,103,255|99,77,59,255|111,118,105,255|100,97,77,255",
+            "image_cache=1|1|10,20,30,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

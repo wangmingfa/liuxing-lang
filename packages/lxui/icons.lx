@@ -4,7 +4,7 @@
 // `closed` 为真时首尾相连。绘制时按目标矩形等比缩放（取宽高较小边 / 24），
 // 用 `raster.lx` 的 `stroke_line`（圆头线段）描边，线宽固定 2 个视图框单位。
 //
-// 本表是常用图标集（60 个：起步 18 个 + 第十一批扩充 42 个），完整 cpui-icons 几何表待上游数据源接入后替换。
+// 本表是常用图标集（100 个：起步 18 个 + 第十一批扩充 42 个 + 第三十八批扩充 40 个），完整 cpui-icons 几何表待上游数据源接入后替换。
 
 use @bitmap::Bitmap
 use @color::Color
@@ -223,6 +223,46 @@ pub fn icon_names(): Vec<str> {
     v.push("moon")
     v.push("globe")
     v.push("shield")
+    v.push("log_in")
+    v.push("log_out")
+    v.push("user_plus")
+    v.push("user_check")
+    v.push("users")
+    v.push("key")
+    v.push("tag")
+    v.push("flag")
+    v.push("pin")
+    v.push("gift")
+    v.push("cart")
+    v.push("credit_card")
+    v.push("printer")
+    v.push("paperclip")
+    v.push("send")
+    v.push("inbox")
+    v.push("archive")
+    v.push("undo")
+    v.push("redo")
+    v.push("cut")
+    v.push("paste")
+    v.push("sort_asc")
+    v.push("sort_desc")
+    v.push("sliders")
+    v.push("palette")
+    v.push("brush")
+    v.push("type")
+    v.push("bold")
+    v.push("italic")
+    v.push("underline")
+    v.push("align_left")
+    v.push("align_center")
+    v.push("align_right")
+    v.push("zoom_in")
+    v.push("zoom_out")
+    v.push("rotate_cw")
+    v.push("maximize")
+    v.push("minimize")
+    v.push("terminal")
+    v.push("code")
     return v
 }
 
@@ -550,6 +590,196 @@ fn icon_paths_extra4(name: str): Option<Vec<IconPath>> {
     } else if name == "shield" {
         add(&mut paths, closed_path(poly6(12.0f32, 3.0f32, 20.0f32, 6.0f32, 20.0f32, 12.0f32, 12.0f32, 21.0f32, 4.0f32, 12.0f32, 4.0f32, 6.0f32)))
         add(&mut paths, poly3(8.0f32, 12.0f32, 11.0f32, 15.0f32, 16.0f32, 9.0f32))
+    } else {
+        return icon_paths_extra5(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra5(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "log_in" {
+        add(&mut paths, poly4(4.0f32, 4.0f32, 4.0f32, 20.0f32, 10.0f32, 20.0f32, 10.0f32, 4.0f32))
+        add(&mut paths, line(13.0f32, 12.0f32, 20.0f32, 12.0f32))
+        add(&mut paths, poly3(17.0f32, 9.0f32, 20.0f32, 12.0f32, 17.0f32, 15.0f32))
+    } else if name == "log_out" {
+        add(&mut paths, poly4(13.0f32, 4.0f32, 20.0f32, 4.0f32, 20.0f32, 20.0f32, 13.0f32, 20.0f32))
+        add(&mut paths, line(11.0f32, 12.0f32, 4.0f32, 12.0f32))
+        add(&mut paths, poly3(7.0f32, 9.0f32, 4.0f32, 12.0f32, 7.0f32, 15.0f32))
+    } else if name == "user_plus" {
+        add(&mut paths, circle(10.0f32, 8.0f32, 4.0f32))
+        add(&mut paths, poly4(3.0f32, 20.0f32, 5.0f32, 16.0f32, 10.0f32, 14.0f32, 15.0f32, 16.0f32))
+        add(&mut paths, line(18.0f32, 8.0f32, 18.0f32, 14.0f32))
+        add(&mut paths, line(15.0f32, 11.0f32, 21.0f32, 11.0f32))
+    } else if name == "user_check" {
+        add(&mut paths, circle(10.0f32, 8.0f32, 4.0f32))
+        add(&mut paths, poly4(3.0f32, 20.0f32, 5.0f32, 16.0f32, 10.0f32, 14.0f32, 15.0f32, 16.0f32))
+        add(&mut paths, poly3(15.0f32, 12.0f32, 17.0f32, 14.0f32, 21.0f32, 9.0f32))
+    } else if name == "users" {
+        add(&mut paths, circle(8.0f32, 8.0f32, 3.5f32))
+        add(&mut paths, poly4(2.0f32, 20.0f32, 4.0f32, 16.0f32, 8.0f32, 14.0f32, 12.0f32, 16.0f32))
+        add(&mut paths, circle(17.0f32, 9.0f32, 3.0f32))
+        add(&mut paths, poly4(14.0f32, 20.0f32, 15.0f32, 17.0f32, 18.0f32, 16.0f32, 22.0f32, 18.0f32))
+    } else if name == "key" {
+        add(&mut paths, circle(8.0f32, 15.0f32, 4.0f32))
+        add(&mut paths, line(11.0f32, 12.0f32, 19.0f32, 4.0f32))
+        add(&mut paths, line(16.0f32, 7.0f32, 19.0f32, 10.0f32))
+    } else if name == "tag" {
+        add(&mut paths, closed_path(poly5(3.0f32, 12.0f32, 12.0f32, 3.0f32, 21.0f32, 12.0f32, 12.0f32, 21.0f32, 3.0f32, 12.0f32)))
+        add(&mut paths, circle(12.0f32, 12.0f32, 2.0f32))
+    } else if name == "flag" {
+        add(&mut paths, line(5.0f32, 3.0f32, 5.0f32, 21.0f32))
+        add(&mut paths, closed_path(poly5(5.0f32, 4.0f32, 19.0f32, 4.0f32, 17.0f32, 9.0f32, 19.0f32, 14.0f32, 5.0f32, 14.0f32)))
+    } else if name == "pin" {
+        add(&mut paths, circle(12.0f32, 10.0f32, 4.0f32))
+        add(&mut paths, line(12.0f32, 14.0f32, 12.0f32, 21.0f32))
+        add(&mut paths, poly3(8.0f32, 17.0f32, 12.0f32, 21.0f32, 16.0f32, 17.0f32))
+    } else if name == "gift" {
+        add(&mut paths, rect_path(3.0f32, 9.0f32, 21.0f32, 21.0f32))
+        add(&mut paths, line(3.0f32, 13.0f32, 21.0f32, 13.0f32))
+        add(&mut paths, line(12.0f32, 9.0f32, 12.0f32, 21.0f32))
+        add(&mut paths, poly4(12.0f32, 9.0f32, 8.0f32, 5.0f32, 6.0f32, 7.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, poly4(12.0f32, 9.0f32, 16.0f32, 5.0f32, 18.0f32, 7.0f32, 12.0f32, 9.0f32))
+    } else if name == "cart" {
+        add(&mut paths, poly4(3.0f32, 4.0f32, 5.0f32, 4.0f32, 7.0f32, 16.0f32, 19.0f32, 16.0f32))
+        add(&mut paths, poly3(7.0f32, 16.0f32, 21.0f32, 16.0f32, 21.0f32, 8.0f32))
+        add(&mut paths, circle(9.0f32, 20.0f32, 1.5f32))
+        add(&mut paths, circle(17.0f32, 20.0f32, 1.5f32))
+    } else if name == "credit_card" {
+        add(&mut paths, rect_path(3.0f32, 5.0f32, 21.0f32, 19.0f32))
+        add(&mut paths, line(3.0f32, 10.0f32, 21.0f32, 10.0f32))
+        add(&mut paths, line(6.0f32, 15.0f32, 10.0f32, 15.0f32))
+    } else if name == "printer" {
+        add(&mut paths, rect_path(6.0f32, 4.0f32, 18.0f32, 9.0f32))
+        add(&mut paths, rect_path(3.0f32, 9.0f32, 21.0f32, 17.0f32))
+        add(&mut paths, rect_path(7.0f32, 14.0f32, 17.0f32, 20.0f32))
+    } else if name == "paperclip" {
+        add(&mut paths, poly6(17.0f32, 7.0f32, 9.0f32, 15.0f32, 7.0f32, 17.0f32, 8.0f32, 19.0f32, 10.0f32, 20.0f32, 12.0f32, 19.0f32))
+        add(&mut paths, line(9.0f32, 15.0f32, 16.0f32, 8.0f32))
+    } else if name == "send" {
+        add(&mut paths, closed_path(poly4(21.0f32, 3.0f32, 3.0f32, 10.0f32, 10.0f32, 13.0f32, 21.0f32, 3.0f32)))
+        add(&mut paths, poly3(21.0f32, 3.0f32, 10.0f32, 13.0f32, 14.0f32, 17.0f32))
+    } else if name == "inbox" {
+        add(&mut paths, poly5(3.0f32, 13.0f32, 7.0f32, 5.0f32, 17.0f32, 5.0f32, 21.0f32, 13.0f32, 21.0f32, 20.0f32))
+        add(&mut paths, line(3.0f32, 13.0f32, 3.0f32, 20.0f32))
+        add(&mut paths, line(3.0f32, 20.0f32, 21.0f32, 20.0f32))
+        add(&mut paths, line(8.0f32, 16.0f32, 16.0f32, 16.0f32))
+    } else if name == "archive" {
+        add(&mut paths, rect_path(3.0f32, 4.0f32, 21.0f32, 8.0f32))
+        add(&mut paths, rect_path(4.0f32, 8.0f32, 20.0f32, 20.0f32))
+        add(&mut paths, line(9.0f32, 12.0f32, 15.0f32, 12.0f32))
+    } else if name == "undo" {
+        add(&mut paths, poly5(5.0f32, 11.0f32, 10.0f32, 8.0f32, 16.0f32, 9.0f32, 19.0f32, 13.0f32, 18.0f32, 17.0f32))
+        add(&mut paths, poly3(9.0f32, 7.0f32, 5.0f32, 11.0f32, 9.0f32, 15.0f32))
+    } else if name == "redo" {
+        add(&mut paths, poly5(19.0f32, 11.0f32, 14.0f32, 8.0f32, 8.0f32, 9.0f32, 5.0f32, 13.0f32, 6.0f32, 17.0f32))
+        add(&mut paths, poly3(15.0f32, 7.0f32, 19.0f32, 11.0f32, 15.0f32, 15.0f32))
+    } else if name == "cut" {
+        add(&mut paths, circle(6.0f32, 18.0f32, 3.0f32))
+        add(&mut paths, circle(18.0f32, 18.0f32, 3.0f32))
+        add(&mut paths, line(8.0f32, 16.0f32, 18.0f32, 4.0f32))
+        add(&mut paths, line(16.0f32, 16.0f32, 6.0f32, 4.0f32))
+    } else if name == "paste" {
+        add(&mut paths, rect_path(5.0f32, 6.0f32, 19.0f32, 21.0f32))
+        add(&mut paths, rect_path(8.0f32, 3.0f32, 16.0f32, 8.0f32))
+    } else {
+        return icon_paths_extra6(name)
+    }
+    return Option::Some(paths)
+}
+
+fn icon_paths_extra6(name: str): Option<Vec<IconPath>> {
+    let mut paths: Vec<IconPath> = Vec::new()
+    if name == "sort_asc" {
+        add(&mut paths, line(4.0f32, 6.0f32, 14.0f32, 6.0f32))
+        add(&mut paths, line(4.0f32, 12.0f32, 11.0f32, 12.0f32))
+        add(&mut paths, line(4.0f32, 18.0f32, 8.0f32, 18.0f32))
+        add(&mut paths, line(17.0f32, 6.0f32, 17.0f32, 18.0f32))
+        add(&mut paths, poly3(14.0f32, 15.0f32, 17.0f32, 18.0f32, 20.0f32, 15.0f32))
+    } else if name == "sort_desc" {
+        add(&mut paths, line(4.0f32, 6.0f32, 14.0f32, 6.0f32))
+        add(&mut paths, line(4.0f32, 12.0f32, 11.0f32, 12.0f32))
+        add(&mut paths, line(4.0f32, 18.0f32, 8.0f32, 18.0f32))
+        add(&mut paths, line(17.0f32, 18.0f32, 17.0f32, 6.0f32))
+        add(&mut paths, poly3(14.0f32, 9.0f32, 17.0f32, 6.0f32, 20.0f32, 9.0f32))
+    } else if name == "sliders" {
+        add(&mut paths, line(4.0f32, 7.0f32, 20.0f32, 7.0f32))
+        add(&mut paths, line(4.0f32, 12.0f32, 20.0f32, 12.0f32))
+        add(&mut paths, line(4.0f32, 17.0f32, 20.0f32, 17.0f32))
+        add(&mut paths, circle(9.0f32, 7.0f32, 2.0f32))
+        add(&mut paths, circle(15.0f32, 12.0f32, 2.0f32))
+        add(&mut paths, circle(7.0f32, 17.0f32, 2.0f32))
+    } else if name == "palette" {
+        add(&mut paths, circle(12.0f32, 12.0f32, 9.0f32))
+        add(&mut paths, circle(8.0f32, 10.0f32, 1.2f32))
+        add(&mut paths, circle(12.0f32, 7.0f32, 1.2f32))
+        add(&mut paths, circle(16.0f32, 10.0f32, 1.2f32))
+        add(&mut paths, circle(14.0f32, 15.0f32, 1.2f32))
+    } else if name == "brush" {
+        add(&mut paths, closed_path(poly6(4.0f32, 20.0f32, 5.0f32, 15.0f32, 14.0f32, 6.0f32, 18.0f32, 10.0f32, 9.0f32, 19.0f32, 4.0f32, 20.0f32)))
+        add(&mut paths, line(14.0f32, 6.0f32, 18.0f32, 10.0f32))
+    } else if name == "type" {
+        add(&mut paths, line(5.0f32, 5.0f32, 19.0f32, 5.0f32))
+        add(&mut paths, line(12.0f32, 5.0f32, 12.0f32, 19.0f32))
+        add(&mut paths, line(9.0f32, 19.0f32, 15.0f32, 19.0f32))
+    } else if name == "bold" {
+        add(&mut paths, line(7.0f32, 4.0f32, 7.0f32, 20.0f32))
+        add(&mut paths, poly5(7.0f32, 4.0f32, 15.0f32, 4.0f32, 18.0f32, 7.0f32, 15.0f32, 11.0f32, 7.0f32, 11.0f32))
+        add(&mut paths, poly5(7.0f32, 11.0f32, 16.0f32, 11.0f32, 19.0f32, 15.0f32, 16.0f32, 20.0f32, 7.0f32, 20.0f32))
+    } else if name == "italic" {
+        add(&mut paths, line(10.0f32, 4.0f32, 18.0f32, 4.0f32))
+        add(&mut paths, line(6.0f32, 20.0f32, 14.0f32, 20.0f32))
+        add(&mut paths, line(14.0f32, 4.0f32, 10.0f32, 20.0f32))
+    } else if name == "underline" {
+        add(&mut paths, line(7.0f32, 4.0f32, 7.0f32, 13.0f32))
+        add(&mut paths, poly4(7.0f32, 13.0f32, 9.0f32, 18.0f32, 15.0f32, 18.0f32, 17.0f32, 13.0f32))
+        add(&mut paths, line(17.0f32, 4.0f32, 17.0f32, 13.0f32))
+        add(&mut paths, line(5.0f32, 21.0f32, 19.0f32, 21.0f32))
+    } else if name == "align_left" {
+        add(&mut paths, line(4.0f32, 6.0f32, 20.0f32, 6.0f32))
+        add(&mut paths, line(4.0f32, 10.0f32, 14.0f32, 10.0f32))
+        add(&mut paths, line(4.0f32, 14.0f32, 20.0f32, 14.0f32))
+        add(&mut paths, line(4.0f32, 18.0f32, 14.0f32, 18.0f32))
+    } else if name == "align_center" {
+        add(&mut paths, line(4.0f32, 6.0f32, 20.0f32, 6.0f32))
+        add(&mut paths, line(7.0f32, 10.0f32, 17.0f32, 10.0f32))
+        add(&mut paths, line(4.0f32, 14.0f32, 20.0f32, 14.0f32))
+        add(&mut paths, line(7.0f32, 18.0f32, 17.0f32, 18.0f32))
+    } else if name == "align_right" {
+        add(&mut paths, line(4.0f32, 6.0f32, 20.0f32, 6.0f32))
+        add(&mut paths, line(10.0f32, 10.0f32, 20.0f32, 10.0f32))
+        add(&mut paths, line(4.0f32, 14.0f32, 20.0f32, 14.0f32))
+        add(&mut paths, line(10.0f32, 18.0f32, 20.0f32, 18.0f32))
+    } else if name == "zoom_in" {
+        add(&mut paths, circle(10.0f32, 10.0f32, 6.0f32))
+        add(&mut paths, line(14.5f32, 14.5f32, 20.0f32, 20.0f32))
+        add(&mut paths, line(7.0f32, 10.0f32, 13.0f32, 10.0f32))
+        add(&mut paths, line(10.0f32, 7.0f32, 10.0f32, 13.0f32))
+    } else if name == "zoom_out" {
+        add(&mut paths, circle(10.0f32, 10.0f32, 6.0f32))
+        add(&mut paths, line(14.5f32, 14.5f32, 20.0f32, 20.0f32))
+        add(&mut paths, line(7.0f32, 10.0f32, 13.0f32, 10.0f32))
+    } else if name == "rotate_cw" {
+        add(&mut paths, poly6(18.0f32, 8.0f32, 15.0f32, 4.0f32, 10.0f32, 3.0f32, 6.0f32, 6.0f32, 4.0f32, 11.0f32, 5.0f32, 16.0f32))
+        add(&mut paths, poly3(18.0f32, 4.0f32, 18.0f32, 8.0f32, 14.0f32, 8.0f32))
+    } else if name == "maximize" {
+        add(&mut paths, poly3(4.0f32, 9.0f32, 4.0f32, 4.0f32, 9.0f32, 4.0f32))
+        add(&mut paths, poly3(15.0f32, 4.0f32, 20.0f32, 4.0f32, 20.0f32, 9.0f32))
+        add(&mut paths, poly3(20.0f32, 15.0f32, 20.0f32, 20.0f32, 15.0f32, 20.0f32))
+        add(&mut paths, poly3(9.0f32, 20.0f32, 4.0f32, 20.0f32, 4.0f32, 15.0f32))
+    } else if name == "minimize" {
+        add(&mut paths, poly3(4.0f32, 9.0f32, 9.0f32, 9.0f32, 9.0f32, 4.0f32))
+        add(&mut paths, poly3(15.0f32, 4.0f32, 15.0f32, 9.0f32, 20.0f32, 9.0f32))
+        add(&mut paths, poly3(20.0f32, 15.0f32, 15.0f32, 15.0f32, 15.0f32, 20.0f32))
+        add(&mut paths, poly3(9.0f32, 20.0f32, 9.0f32, 15.0f32, 4.0f32, 15.0f32))
+    } else if name == "terminal" {
+        add(&mut paths, rect_path(3.0f32, 4.0f32, 21.0f32, 20.0f32))
+        add(&mut paths, poly3(7.0f32, 9.0f32, 11.0f32, 12.0f32, 7.0f32, 15.0f32))
+        add(&mut paths, line(13.0f32, 15.0f32, 17.0f32, 15.0f32))
+    } else if name == "code" {
+        add(&mut paths, poly3(8.0f32, 8.0f32, 4.0f32, 12.0f32, 8.0f32, 16.0f32))
+        add(&mut paths, poly3(16.0f32, 8.0f32, 20.0f32, 12.0f32, 16.0f32, 16.0f32))
+        add(&mut paths, line(13.0f32, 6.0f32, 11.0f32, 18.0f32))
     } else {
         return Option::None
     }

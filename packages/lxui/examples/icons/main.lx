@@ -38,12 +38,14 @@ fn main() {
     let r = tree.rect_of(0)
     println(`root=${r.width as i32}x${r.height as i32}`)
 
-    // 图标几何表：60 个内置图标、按名查下标/存在性/路径数、未知名字拒绝
-    assert(icon_count() == 60usize)
+    // 图标几何表：100 个内置图标、按名查下标/存在性/路径数、未知名字拒绝
+    assert(icon_count() == 100usize)
     assert(find_icon("check") == 0i32)
     assert(find_icon("arrow_right") == 17i32)
     assert(find_icon("arrow_up") == 18i32)
     assert(find_icon("shield") == 59i32)
+    assert(find_icon("log_in") == 60i32)
+    assert(find_icon("code") == 99i32)
     assert(find_icon("nope") == -1i32)
     assert(has_icon("home"))
     assert(!has_icon("user.png"))
@@ -63,7 +65,7 @@ fn main() {
     }
     assert(check_paths == 1usize)
     assert(unknown_none)
-    println(`table=count=${icon_count()}|check=${find_icon("check")}|arrow=${find_icon("arrow_right")}|shield=${find_icon("shield")}|nope=${find_icon("nope")}|home=${has_icon("home")}|png=${has_icon("user.png")}|paths=${check_paths}|none=${unknown_none}`)
+    println(`table=count=${icon_count()}|check=${find_icon("check")}|arrow=${find_icon("arrow_right")}|shield=${find_icon("shield")}|log_in=${find_icon("log_in")}|code=${find_icon("code")}|nope=${find_icon("nope")}|home=${has_icon("home")}|png=${has_icon("user.png")}|paths=${check_paths}|none=${unknown_none}`)
 
     // 按名描边：24×24 白底画 check，折线顶点 (10,17) 处黑、角落 (2,2) 白；未知名字返回 false 且不改像素
     let white = Color::from_u8(255, 255, 255, 255)
@@ -84,6 +86,13 @@ fn main() {
     assert(px(&bmp2, 2, 2) == "255,255,255,255")
     assert(px(&bmp2, 7, 12) == "0,0,0,255")
     println(`paint_new=${px(&bmp2, 7, 12)}|${px(&bmp2, 2, 2)}`)
+
+    // 第三十八批新增图标描边：24×24 白底画 code，斜线经过 (12,12) 黑、角落 (2,2) 白
+    let mut bmp3 = Bitmap::filled(24, 24, white)
+    assert(paint_icon(&mut bmp3, &rect, "code", black))
+    assert(px(&bmp3, 12, 12) == "19,19,19,255")
+    assert(px(&bmp3, 2, 2) == "255,255,255,255")
+    println(`paint_x=${px(&bmp3, 12, 12)}|${px(&bmp3, 2, 2)}`)
 
     // widget 绘制：icon("check", 24) 走图标路径；icon("unknown", 24) 回退占位框（muted 底 + 边框）
     let theme = Theme::light()

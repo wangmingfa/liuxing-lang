@@ -1,0 +1,5 @@
+// check 反例：两个诊断按源码行序输出，验证顺序与多条汇总。
+fn main() {
+    let a: i32 = "x"
+    let b: bool = nowhere
+}

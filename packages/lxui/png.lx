@@ -4,6 +4,7 @@
 // 位图内部是预乘 RGBA8，写 PNG 前转回直线 alpha。
 
 use @bitmap::Bitmap
+use @color::Color
 
 fn push_u32_be(out: &mut Vec<u8>, v: u32) {
     out.push(((v >> 24) & 0xFFu32) as u8)
@@ -149,7 +150,7 @@ fn is_gray(bitmap: &Bitmap): bool {
     return true
 }
 
-fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
+fn make_raw_scanlines(bitmap: &Bitmap, ct: u8, sixteen: bool): Vec<u8> {
     let mut raw: Vec<u8> = Vec::new()
     let w = bitmap.width
     let h = bitmap.height
@@ -162,7 +163,12 @@ fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
     } else {
         4
     }
-    let stride = w * ch
+    let bpc = if sixteen {
+        2
+    } else {
+        1
+    }
+    let stride = w * ch * bpc
     let mut prev: Vec<u8> = Vec::new()
     let mut y = 0
     while y < h {
@@ -173,7 +179,7 @@ fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
             let a = bitmap.pixels[i + 3] as i32
             if a == 0 {
                 let mut z = 0
-                while z < ch {
+                while z < ch * bpc {
                     row.push(0 as u8)
                     z = z + 1
                 }
@@ -183,18 +189,48 @@ fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
                 let b = unpremul_u8(bitmap.pixels[i + 2], a)
                 if ct == 0u8 {
                     row.push(r)
+                    if sixteen {
+                        row.push(r)
+                    }
                 } else if ct == 2u8 {
                     row.push(r)
+                    if sixteen {
+                        row.push(r)
+                    }
                     row.push(g)
+                    if sixteen {
+                        row.push(g)
+                    }
                     row.push(b)
+                    if sixteen {
+                        row.push(b)
+                    }
                 } else if ct == 4u8 {
                     row.push(r)
+                    if sixteen {
+                        row.push(r)
+                    }
                     row.push(a as u8)
+                    if sixteen {
+                        row.push(a as u8)
+                    }
                 } else {
                     row.push(r)
+                    if sixteen {
+                        row.push(r)
+                    }
                     row.push(g)
+                    if sixteen {
+                        row.push(g)
+                    }
                     row.push(b)
+                    if sixteen {
+                        row.push(b)
+                    }
                     row.push(a as u8)
+                    if sixteen {
+                        row.push(a as u8)
+                    }
                 }
             }
             x = x + 1
@@ -209,9 +245,9 @@ fn make_raw_scanlines(bitmap: &Bitmap, ct: u8): Vec<u8> {
             let mut i = 0
             while i < stride {
                 let cur = row[i as usize] as i32
-                let left = if i >= ch { row[(i - ch) as usize] as i32 } else { 0 }
+                let left = if i >= ch * bpc { row[(i - ch * bpc) as usize] as i32 } else { 0 }
                 let up = if y > 0 { prev[i as usize] as i32 } else { 0 }
-                let upleft = if y > 0 && i >= ch { prev[(i - ch) as usize] as i32 } else { 0 }
+                let upleft = if y > 0 && i >= ch * bpc { prev[(i - ch * bpc) as usize] as i32 } else { 0 }
                 let pred = if f == 0 {
                     0
                 } else if f == 1 {
@@ -753,6 +789,124 @@ fn tokenize(raw: &[u8]): Vec<Token> {
     return toks
 }
 
+fn sym_cost(lens: &Vec<u32>, sym: u32): i32 {
+    let l = lens[sym as usize]
+    if l == 0u32 {
+        return 8
+    }
+    return l as i32
+}
+
+/// 代价搜索（DP）最优 LZ77 解析：以给定 Huffman 码长模型为代价，逐位置比较字面量与
+/// 各长度匹配的总位数，回溯得到全局最小代价的 token 序列。
+fn tokenize_optimal(raw: &[u8], model: &HuffModel): Vec<Token> {
+    let n = raw.len() as i32
+    let inf = 1000000000
+    let mut head: Vec<u32> = Vec::new()
+    let mut hi = 0
+    while hi < 4096 {
+        head.push(0u32)
+        hi = hi + 1
+    }
+    let mut prev: Vec<u32> = Vec::new()
+    let mut pi = 0
+    while pi < n {
+        prev.push(0u32)
+        pi = pi + 1
+    }
+    let mut dp: Vec<i32> = Vec::new()
+    let mut ppos: Vec<i32> = Vec::new()
+    let mut clen: Vec<i32> = Vec::new()
+    let mut cdist: Vec<i32> = Vec::new()
+    let mut k = 0
+    while k <= n {
+        dp.push(inf)
+        ppos.push(0)
+        clen.push(0)
+        cdist.push(0)
+        k = k + 1
+    }
+    dp[0] = 0
+    let mut pos = 0
+    while pos < n {
+        let base = dp[pos as usize]
+        let lit = raw[pos as usize] as u32
+        let lcost = base + sym_cost(&model.litlens, lit)
+        if lcost < dp[(pos + 1) as usize] {
+            dp[(pos + 1) as usize] = lcost
+            ppos[(pos + 1) as usize] = pos
+            clen[(pos + 1) as usize] = 0
+            cdist[(pos + 1) as usize] = 0
+        }
+        if pos + 2 < n {
+            let h = hash3(raw, pos)
+            let mut cur = head[h]
+            let mut depth = 0
+            let mut best_len = 0
+            let mut best_dist = 0
+            while cur != 0u32 && depth < 8 {
+                let cand = (cur - 1u32) as i32
+                let dist = pos - cand
+                if dist > 32768 {
+                    cur = 0u32
+                } else {
+                    let remain = n - pos
+                    let maxl = if remain < 258 { remain } else { 258 }
+                    let mut l = 0
+                    while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
+                        l = l + 1
+                    }
+                    if l > best_len {
+                        best_len = l
+                        best_dist = dist
+                    }
+                    cur = prev[cand as usize]
+                    depth = depth + 1
+                }
+            }
+            if best_len >= 3 {
+                let dc = dist_code(best_dist)
+                let dcost = sym_cost(&model.distlens, dc.0) + (dc.1 as i32)
+                let mut ll = 3
+                while ll <= best_len {
+                    let lc = len_code(ll)
+                    let cost = base + sym_cost(&model.litlens, lc.0) + (lc.1 as i32) + dcost
+                    if cost < dp[(pos + ll) as usize] {
+                        dp[(pos + ll) as usize] = cost
+                        ppos[(pos + ll) as usize] = pos
+                        clen[(pos + ll) as usize] = ll
+                        cdist[(pos + ll) as usize] = best_dist
+                    }
+                    ll = ll + 1
+                }
+            }
+            prev[pos as usize] = head[h]
+            head[h] = (pos + 1) as u32
+        }
+        pos = pos + 1
+    }
+    let mut rev: Vec<Token> = Vec::new()
+    let mut p = n
+    while p > 0 {
+        let st = ppos[p as usize]
+        let l = clen[p as usize]
+        if l > 0 {
+            rev.push(Token { lit: -1, len: l, dist: cdist[p as usize] })
+        } else {
+            rev.push(Token { lit: raw[st as usize] as i32, len: 0, dist: 0 })
+        }
+        p = st
+    }
+    let mut toks: Vec<Token> = Vec::new()
+    let mut ri = rev.len() as i32 - 1
+    while ri >= 0 {
+        let t = &rev[ri as usize]
+        toks.push(Token { lit: t.lit, len: t.len, dist: t.dist })
+        ri = ri - 1
+    }
+    return toks
+}
+
 /// 构造长度受限的规范 Huffman 码长（最大深度 maxbits；超限时折半频次重建）。
 fn build_lengths(freq: &Vec<u32>, maxbits: u32): Vec<u32> {
     let n = freq.len() as i32
@@ -982,8 +1136,12 @@ fn rle_lengths(all: &Vec<u32>): Vec<ClSym> {
 }
 
 /// dynamic Huffman DEFLATE 块（BTYPE=10）。
-fn deflate_dynamic(raw: &[u8]): Vec<u8> {
-    let toks = tokenize(raw)
+struct HuffModel {
+    litlens: Vec<u32>,
+    distlens: Vec<u32>,
+}
+
+fn model_for(toks: &Vec<Token>): HuffModel {
     let mut litfreq: Vec<u32> = Vec::new()
     let mut i = 0
     while i < 286 {
@@ -1023,6 +1181,11 @@ fn deflate_dynamic(raw: &[u8]): Vec<u8> {
     if !dist_any {
         distlens[0] = 1u32
     }
+    return HuffModel { litlens: litlens, distlens: distlens }
+}
+
+fn emit_dynamic(toks: &Vec<Token>, litlens: &Vec<u32>, distlens: &Vec<u32>): Vec<u8> {
+    let mut i = 0
     let mut hlit = 286
     i = 285
     while i >= 257 {
@@ -1067,8 +1230,8 @@ fn deflate_dynamic(raw: &[u8]): Vec<u8> {
     }
     let cllens = build_lengths(&clfreq, 7u32)
     let clcodes = build_codes(&cllens, 7u32)
-    let litcodes = build_codes(&litlens, 15u32)
-    let distcodes = build_codes(&distlens, 7u32)
+    let litcodes = build_codes(litlens, 15u32)
+    let distcodes = build_codes(distlens, 7u32)
     // 19-symbol code-length order (RFC 1951 3.2.7)
     let mut ord: Vec<u32> = Vec::new()
     ord.push(16u32)
@@ -1126,31 +1289,53 @@ fn deflate_dynamic(raw: &[u8]): Vec<u8> {
     while i < toks.len() as i32 {
         let t = &toks[i as usize]
         if t.lit >= 0 {
-            bw_code(&mut bw, &litcodes, &litlens, t.lit as u32)
+            bw_code(&mut bw, &litcodes, litlens, t.lit as u32)
         } else {
             let lc = len_code(t.len)
-            bw_code(&mut bw, &litcodes, &litlens, lc.0)
+            bw_code(&mut bw, &litcodes, litlens, lc.0)
             if lc.1 > 0u32 {
                 bw_write(&mut bw, lc.2, lc.1)
             }
             let dc = dist_code(t.dist)
-            bw_code(&mut bw, &distcodes, &distlens, dc.0)
+            bw_code(&mut bw, &distcodes, distlens, dc.0)
             if dc.1 > 0u32 {
                 bw_write(&mut bw, dc.2, dc.1)
             }
         }
         i = i + 1
     }
-    bw_code(&mut bw, &litcodes, &litlens, 256u32)
+    bw_code(&mut bw, &litcodes, litlens, 256u32)
     bw_flush(&mut bw)
     return bw.out
+}
+
+fn deflate_dynamic(raw: &[u8]): Vec<u8> {
+    let toks = tokenize(raw)
+    let model = model_for(&toks)
+    return emit_dynamic(&toks, &model.litlens, &model.distlens)
+}
+
+/// 两遍：先按 lazy token 建 Huffman 码长模型，再用代价搜索 DP 重新解析并重建模型编码。
+fn deflate_optimal(raw: &[u8]): Vec<u8> {
+    let t0 = tokenize(raw)
+    let m0 = model_for(&t0)
+    let t1 = tokenize_optimal(raw, &m0)
+    let m1 = model_for(&t1)
+    return emit_dynamic(&t1, &m1.litlens, &m1.distlens)
 }
 
 /// 把 RGBA8 扫描线包成 zlib 流（在 fixed 与 dynamic Huffman 中取较小者）。
 fn zlib_best(raw: &[u8]): Vec<u8> {
     let fixed = deflate_fixed(raw)
     let dynamic = deflate_dynamic(raw)
-    let body = if dynamic.len() < fixed.len() { dynamic } else { fixed }
+    let optimal = deflate_optimal(raw)
+    let mut body = dynamic
+    if fixed.len() < body.len() {
+        body = fixed
+    }
+    if optimal.len() < body.len() {
+        body = optimal
+    }
     let mut out: Vec<u8> = Vec::new()
     out.push(0x78 as u8)
     out.push(0x01 as u8)
@@ -1189,7 +1374,220 @@ fn zlib_fixed(raw: &[u8]): Vec<u8> {
 }
 
 /// 把位图编码成 PNG 字节流（非隔行，自适应色彩类型 调色板/灰度/RGB/RGBA 与低位深 1/2/4 位打包，自适应行滤波 + dynamic/fixed Huffman）。
+fn color_channel(k: u32, ch: i32): i32 {
+    if ch == 0 {
+        return ((k >> 24u32) & 255u32) as i32
+    }
+    if ch == 1 {
+        return ((k >> 16u32) & 255u32) as i32
+    }
+    if ch == 2 {
+        return ((k >> 8u32) & 255u32) as i32
+    }
+    return (k & 255u32) as i32
+}
+
+fn make_key(r: i32, g: i32, b: i32, a: i32): u32 {
+    return ((r as u32) << 24u32) | ((g as u32) << 16u32) | ((b as u32) << 8u32) | (a as u32)
+}
+
+/// 中位切分量化：把位图颜色数压到 `max_colors`（1..256），再以调色板 PNG 编码。
+pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
+    let k = if max_colors < 1 {
+        1
+    } else if max_colors > 256 {
+        256
+    } else {
+        max_colors
+    }
+    let n = (bitmap.width as i64) * (bitmap.height as i64)
+    let mut colors: Vec<u32> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let key = pixel_key(bitmap, i)
+        let mut found = false
+        let mut j = 0
+        while j < colors.len() as i32 {
+            if colors[j as usize] == key {
+                found = true
+                j = colors.len() as i32
+            }
+            j = j + 1
+        }
+        if !found {
+            colors.push(key)
+        }
+        i = i + 1
+    }
+    if colors.len() <= k as usize {
+        return encode(bitmap)
+    }
+    let mut boxes: Vec<Vec<u32>> = Vec::new()
+    boxes.push(colors)
+    while boxes.len() < k as usize {
+        let mut best: i32 = -1
+        let mut best_range: i32 = -1
+        let mut best_ch: i32 = 0
+        let mut bi = 0
+        while bi < boxes.len() as i32 {
+            if boxes[bi as usize].len() > 1 {
+                let mut c0 = 255
+                let mut c1 = 0
+                let mut c2 = 255
+                let mut c3 = 0
+                let mut c4 = 255
+                let mut c5 = 0
+                let mut c6 = 255
+                let mut c7 = 0
+                let mut ci = 0
+                while ci < boxes[bi as usize].len() as i32 {
+                    let key = boxes[bi as usize][ci as usize]
+                    let r = color_channel(key, 0)
+                    let g = color_channel(key, 1)
+                    let b = color_channel(key, 2)
+                    let a = color_channel(key, 3)
+                    if r < c0 {
+                        c0 = r
+                    }
+                    if r > c1 {
+                        c1 = r
+                    }
+                    if g < c2 {
+                        c2 = g
+                    }
+                    if g > c3 {
+                        c3 = g
+                    }
+                    if b < c4 {
+                        c4 = b
+                    }
+                    if b > c5 {
+                        c5 = b
+                    }
+                    if a < c6 {
+                        c6 = a
+                    }
+                    if a > c7 {
+                        c7 = a
+                    }
+                    ci = ci + 1
+                }
+                let mut range = c1 - c0
+                let mut ch = 0
+                if c3 - c2 > range {
+                    range = c3 - c2
+                    ch = 1
+                }
+                if c5 - c4 > range {
+                    range = c5 - c4
+                    ch = 2
+                }
+                if c7 - c6 > range {
+                    range = c7 - c6
+                    ch = 3
+                }
+                if range > best_range {
+                    best_range = range
+                    best = bi
+                    best_ch = ch
+                }
+            }
+            bi = bi + 1
+        }
+        if best < 0 {
+            break
+        }
+        let opt = boxes.swap_remove(best as usize)
+        match opt {
+            Option::Some(bx0) => {
+                let mut bx = bx0
+                bx.sort_by((a, b) => color_channel(*a, best_ch) < color_channel(*b, best_ch))
+                let mid = (bx.len() / 2) as usize
+                let mut hi: Vec<u32> = Vec::new()
+                let mut ri = mid
+                while ri < bx.len() {
+                    hi.push(bx[ri])
+                    ri = ri + 1
+                }
+                bx.truncate(mid)
+                boxes.push(bx)
+                boxes.push(hi)
+            }
+            Option::None => {}
+        }
+    }
+    let mut pal: Vec<u32> = Vec::new()
+    let mut bi2 = 0
+    while bi2 < boxes.len() as i32 {
+        let mut sr = 0
+        let mut sg = 0
+        let mut sb = 0
+        let mut sa = 0
+        let mut ci2 = 0
+        while ci2 < boxes[bi2 as usize].len() as i32 {
+            let key = boxes[bi2 as usize][ci2 as usize]
+            sr = sr + color_channel(key, 0)
+            sg = sg + color_channel(key, 1)
+            sb = sb + color_channel(key, 2)
+            sa = sa + color_channel(key, 3)
+            ci2 = ci2 + 1
+        }
+        let cnt = boxes[bi2 as usize].len() as i32
+        if cnt > 0 {
+            pal.push(make_key(sr / cnt, sg / cnt, sb / cnt, sa / cnt))
+        }
+        bi2 = bi2 + 1
+    }
+    let mut out = Bitmap::new(bitmap.width, bitmap.height)
+    let mut pi: i64 = 0
+    while pi < n {
+        let key = pixel_key(bitmap, pi)
+        let r = color_channel(key, 0)
+        let g = color_channel(key, 1)
+        let b = color_channel(key, 2)
+        let a = color_channel(key, 3)
+        let mut best_i = 0
+        let mut best_d = 0x7FFFFFFFi32
+        let mut pj = 0
+        while pj < pal.len() as i32 {
+            let pk = pal[pj as usize]
+            let dr = r - color_channel(pk, 0)
+            let dg = g - color_channel(pk, 1)
+            let db = b - color_channel(pk, 2)
+            let da = a - color_channel(pk, 3)
+            let d = dr * dr + dg * dg + db * db + da * da
+            if d < best_d {
+                best_d = d
+                best_i = pj
+            }
+            pj = pj + 1
+        }
+        let bk = pal[best_i as usize]
+        let qr = color_channel(bk, 0) as u8
+        let qg = color_channel(bk, 1) as u8
+        let qb = color_channel(bk, 2) as u8
+        let qa = color_channel(bk, 3) as u8
+        let col = Color::from_u8(qr, qg, qb, qa)
+        let qx = (pi % (bitmap.width as i64)) as i32
+        let qy = (pi / (bitmap.width as i64)) as i32
+        out.set_pixel(qx, qy, col)
+        pi = pi + 1
+    }
+    return encode_impl(&out, true, false)
+}
+
+const IDAT_CHUNK_MAX: usize = 8192
+
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
+    return encode_impl(bitmap, false, false)
+}
+
+/// 把位图编码成 16 位 PNG（每通道 8 位值复制为高/低字节即 v*257，位深 16，自动选择灰度/RGB/灰度+alpha/RGBA，不用调色板与低位深）。
+pub fn encode_16bit(bitmap: &Bitmap): Vec<u8> {
+    return encode_impl(bitmap, false, true)
+}
+
+fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
     let table = make_crc_table()
     let mut out: Vec<u8> = Vec::new()
     out.push(0x89 as u8)
@@ -1203,11 +1601,15 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
 
     let ct0 = choose_color_type(bitmap)
     let mut ct = ct0
-    let mut bits: u8 = 8u8
-    let mut raw = make_raw_scanlines(bitmap, ct)
+    let mut bits: u8 = if sixteen {
+        16u8
+    } else {
+        8u8
+    }
+    let mut raw = make_raw_scanlines(bitmap, ct, sixteen)
     let mut idat = zlib_best(&raw[..])
     if ct0 != 6u8 {
-        let raw6 = make_raw_scanlines(bitmap, 6u8)
+        let raw6 = make_raw_scanlines(bitmap, 6u8, sixteen)
         let idat6 = zlib_best(&raw6[..])
         if idat6.len() < idat.len() {
             ct = 6u8
@@ -1216,7 +1618,7 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     }
     // 灰度+alpha 候选（类型 4，2 字节/像素）
     if ct0 == 6u8 && is_gray(bitmap) {
-        let raw4 = make_raw_scanlines(bitmap, 4u8)
+        let raw4 = make_raw_scanlines(bitmap, 4u8, sixteen)
         let idat4 = zlib_best(&raw4[..])
         if idat4.len() < idat.len() {
             ct = 4u8
@@ -1224,7 +1626,7 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
         }
     }
     // 灰度低位深候选（1/2/4 位，仅当所有灰度值可整除对应步长）
-    if ct0 == 0u8 {
+    if !sixteen && ct0 == 0u8 {
         let gb = gray_bits(bitmap)
         if gb < 8 {
             let rawg = make_gray_scanlines(bitmap, gb)
@@ -1238,7 +1640,10 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
     }
     let mut plte: Vec<u8> = Vec::new()
     let mut trns: Vec<u8> = Vec::new()
-    let pal_opt = collect_palette(bitmap)
+    let mut pal_opt: Option<Vec<u32>> = Option::None
+    if !sixteen {
+        pal_opt = collect_palette(bitmap)
+    }
     match pal_opt {
         Option::Some(pal) => {
             let pb = if pal.len() <= 2 {
@@ -1273,7 +1678,7 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
             if last_alpha >= 0 {
                 extra = extra + 12 + (last_alpha + 1) as usize
             }
-            if idatp.len() + extra < idat.len() {
+            if force_palette || idatp.len() + extra < idat.len() {
                 ct = 3u8
                 bits = pbits as u8
                 idat = idatp
@@ -1309,7 +1714,18 @@ pub fn encode(bitmap: &Bitmap): Vec<u8> {
         }
     }
 
-    push_chunk(&mut out, "IDAT", &idat[..], &table)
+    let mut idat_off: usize = 0
+    if idat.len() == 0 {
+        push_chunk(&mut out, "IDAT", &idat[..], &table)
+    }
+    while idat_off < idat.len() {
+        let mut idat_end = idat_off + IDAT_CHUNK_MAX
+        if idat_end > idat.len() {
+            idat_end = idat.len()
+        }
+        push_chunk(&mut out, "IDAT", &idat[idat_off..idat_end], &table)
+        idat_off = idat_end
+    }
 
     let empty: Vec<u8> = Vec::new()
     push_chunk(&mut out, "IEND", &empty[..], &table)

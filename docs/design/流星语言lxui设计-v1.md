@@ -156,7 +156,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `bitmap.lx` | L1 | `Bitmap`（预乘 RGBA8 `Vec<u8>`）、像素读写、source-over、`composite`、`changed_rect` |
 | `path.lx` | L1 | `Path` 与 `PathOp`（MoveTo/LineTo/QuadTo/CubicTo/Close）、矩形/圆角矩形/圆/椭圆 |
 | `raster.lx` | L1 | 抗锯齿光栅：`fill_rect`、`fill_rounded_rect`、`fill_circle`、`stroke_line`、`fill_path`（非零环绕扫描线） |
-| `png.lx` | L1 | RGBA8 PNG 编码（CRC32 / Adler32 / 自适应滤波 + dynamic/fixed Huffman DEFLATE）与 1–16 位解码，纯 lx |
+| `png.lx` | L1 | RGBA8 PNG 编码（CRC32 / Adler32 / 自适应滤波 + dynamic/fixed Huffman DEFLATE，含 16 位输出）与 1–16 位解码，纯 lx |
 | `style.lx` | L2 | `Style` 链式布局/外观配置（`Sizing`/`Direction`/`Align`/`BorderStyle`/`Edges`/`Corners`/`Shadow`/`Border`/`Gradient`/`Inset`、布局类型 `Place`/`Side`/`Pin`/`PairLayout` 与 `dup`、`gaps`/`main_gap`/`grid_cols`/`grid`/`item`/`focus_ring`/`dimmed`） |
 | `theme.lx` | L2 | `Theme` 亮/暗色板与尺寸（`light`/`dark`/`is_dark`/`with_accent`/`with_font_size`） |
 | `id.lx` | L2 | `Id` 稳定节点标识（`root`/`from_raw`/`with_u64`/`with_i64`/`with_u32`/`with_usize`/`with_str`/`eq`/`child`，FxHash 对齐 cpui） |
@@ -165,7 +165,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `paint.lx` | L2 | 绘制通道（paint pass）：`paint_widget`/`render_widget` 按 `LayoutTree` 矩形把 Widget 值树画进 `Bitmap`（背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动 + Content 形状） |
 | `font.lx` | L2 | 内置 8×8 ASCII 点阵字形表（0x20–0x7E）与文本度量（`glyph_rows`/`glyph_pixel`/`text_width`/`text_height`/`grapheme_advance`） |
 | `textlayout.lx` | L2 | 文本排版：`layout_lines`（像素宽度贪心折行，UAX #14 断点优先、无断点硬切、换行/空段落）与 `line_visual_order`（UAX #9 L2 行内视觉顺序） |
-| `icons.lx` | L2 | 图标几何表：60 个 24×24 视图框线性图标路径（`icon_names`/`icon_count`/`find_icon`/`has_icon`/`icon_paths`/`paint_icon`），paint 的 `Content::Image` 按名描边 |
+| `icons.lx` | L2 | 图标几何表：100 个 24×24 视图框线性图标路径（`icon_names`/`icon_count`/`find_icon`/`has_icon`/`icon_paths`/`paint_icon`），paint 的 `Content::Image` 按名描边 |
 | `frame/assertions.lx` | 测试 | 测试 harness element 断言（`count_nodes`/`texts`/`has_text`/`count_key`/`count_kind`/`count_focusable`/`count_closable`/`count_clickable`/`max_depth`、`LayoutTree` 矩形查询） |
 | `frame/snapshot.lx` | 测试 | 测试 harness 位图快照（`LXSNAP 1` RLE 文本编解码、逐像素 diff、文件读写与 `check_snapshot` 三态） |
 | `examples/png_demo/` | 示例 | 离屏绘制 160×120 帧 → `encode` → PNG；仅示例用本地 `[[ffi]]` C shim 写二进制文件 |
@@ -174,7 +174,7 @@ frame = "packages/frame"   # 测试 harness（对上游 `cpui-test`）
 | `examples/textlayout_demo/` | 示例 | 文本排版：像素折行/硬切/换行空段落/bidi 视觉序/对齐与混排绘制 |
 | `tools/parity/` | 验收 | 与 cpui-render 同图对拍：`scene.rs` 参考场景、`check.py` ±1px 边界容差校验、`parity.sh` 一键运行 |
 
-阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架、绘制通道与内置点阵字体文本绘制、阶段 8 第一批测试 harness（`lxui::frame` element 断言 + 位图快照，见 §7.26）、阶段 3 第六批文本排版接入绘制（`textlayout.lx`：UAX #14 像素断行 + bidi 重排 + 文本对齐，见 §7.27）、图标几何表起步集（`icons.lx` + paint 按名描边，见 §7.28）、`lxpf` macOS 真实现收尾（字体度量/字形信息/剪贴板/无障碍注册与焦点，见 §7.29）、`lxpf` 平台字体光栅化（CoreText → 8-bit alpha 位图，见 §7.30）、输入控件细化第一批（Slider/RangeSlider 真实绘制，见 §7.31）、输入控件细化第二批（Progress/Spinner/Skeleton 真实绘制，见 §7.32）、输入控件细化第三批（ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制，见 §7.33）、输入控件细化第四批（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput 真实绘制，见 §7.34）、展示与按钮控件细化第五批（Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制，见 §7.35）、浮层与菜单控件细化第六批（MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制，见 §7.36）、表单与容器控件细化第七批（SidebarItem/Field/Dialog/AlertDialog 真实绘制，见 §7.37）、数据组控件细化第八批（List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制，见 §7.38）、浮层容器控件细化第九批（Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制，见 §7.39）、布局与输入容器控件细化第十批（Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 真实绘制，见 §7.40）、图标几何表扩充第十一批（42 个常用图标，总数 60，见 §7.41）、绘制通道细化第十二批（虚线/点线边框真实绘制，见 §7.42）、通用布局容器细化第十三批（Row/Column/Flow/Grid/Stack/Card/Scroll/Overlay 真实绘制，见 §7.43）、绘制通道细化第十四批（PNG 解码与 Image 控件按路径真实绘制，见 §7.44）、绘制通道细化第十五批（Image 适配模式 Fill/Contain/Cover/None，见 §7.45）、绘制通道细化第十六批（PNG 解码补强：16-bit/tRNS/Adam7/CRC，见 §7.46）、绘制通道细化第十七批（PNG 低位深 1/2/4-bit 打包解码，见 §7.47）、绘制通道细化第十八批（Image 双线性缩放 Nearest/Bilinear，见 §7.48）、绘制通道细化第十九批（PNG 编码补强：自适应行滤波 + fixed Huffman 压缩，见 §7.49）、绘制通道细化第二十批（PNG 编码 dynamic Huffman + 哈希链 LZ77，见 §7.50）、绘制通道细化第二十一批（Image 双三次缩放 Bicubic，见 §7.51）、绘制通道细化第二十二批（PNG 编码 LZ77 lazy matching，见 §7.52）、绘制通道细化第二十三批（Image 平铺 Tile 模式，见 §7.53）、绘制通道细化第二十四批（PNG 编码自动色彩类型 灰度/RGB/RGBA，见 §7.54）、绘制通道细化第二十五批（PNG 编码调色板类型 3，见 §7.55）、绘制通道细化第二十六批（PNG 编码低位深 1/2/4 位打包，见 §7.56）、绘制通道细化第二十七批（PNG 编码灰度+alpha 类型 4，见 §7.57）、绘制通道细化第二十八批（Image Lanczos-3 采样，见 §7.58）、绘制通道细化第二十九批（Image object-position 对齐与平铺偏移，见 §7.59）、绘制通道细化第三十批（Image 平铺镜像重复，见 §7.60）、绘制通道细化第三十一批（Image 面积平均降采样，见 §7.61）、绘制通道细化第三十二批（Image sRGB 线性空间插值，见 §7.62）均已落地（见 §7.2–§7.62）；尚未做：`lxpf` Linux/Windows 平台实现与平台 API 绑定（阶段 0/6）、lxui 绘制接入平台字体光栅（`lxpf::font::font_rasterize` 已落地，见 §7.30）、完整 cpui-icons 几何表移植（当前 60 个常用图标，见 §7.41）、108 widget 简化实现细化（Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel/Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 已细化，见 §7.40；通用布局容器 row/column/flow/grid/stack/card/scroll/overlay 已细化，见 §7.43）、阶段 8 其余测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
+阶段 1 的几何/颜色/位图/合成/抗锯齿光栅/路径填充/离屏 PNG 已可跑通，端到端回归见 `crates/lx/tests/lxui.rs`。**对拍基线（2026-12-18）**：`packages/lxui/tools/parity/parity.sh` 用 cpui-render 画同一张 `png_demo` 160×120 帧并比较，19200 像素中 249 个差异（1.30%）、最大通道差 22、非边界像素 0 差异；差异全部落在圆角矩形、圆、圆头线段、三角形路径的抗锯齿边缘，矩形/半透明叠加/合成块及所有内部像素逐字节一致。**框架骨架第一批（2026-12-18）**：`style.lx`/`theme.lx`/`id.lx`/`widget.lx`/`layout.lx` 落地，覆盖 `Style` 链式配置、`Theme` 亮/暗色板、`Id` 稳定派生、`Content`/`Widget` 值树与 flex/stack/grid 布局求解（fit/grow/place、wrap/span、绝对定位 inset），演示与集成回归见 `examples/framework_demo/` 与 `crates/lx/tests/lxui.rs`。**布局求解收尾（2026-12-18，阶段 3 第二批）**：在 `style.lx`/`widget.lx`/`layout.lx` 补齐 `PairLayout` 双栏（按比例分栏 + min/max 约束回退堆叠）、浮层 `Place`（Below/Anchored/At/Center/Fill/Edge 与 `float_room`）、`Pin` 角标、滚动偏移与按块平移（`layout_widget_scaled`）、基线对齐、`breaks` 行首换行与 `wrap_leaf` 可收缩文本叶；`examples/framework_demo/` 与 `crates/lx/tests/lxui.rs` 覆盖输出对齐。**交互骨架（2026-12-18，阶段 3 第三批）**：新增 `event.lx`（`Event`/`Key`/`MouseButton` 与跨帧 `InputState`：指针、按键、hover 链、焦点、连击计数、滚轮/键盘边沿）、`response.lx`（对齐 cpui `Response` 的 18 个结果方法 + `mark_changed`）、`dispatch.lx`（`LayoutTree::hit_test` 命中测试、`dispatch` 帧内派发：`on_*` 一次性回调、点击/Enter 取焦、Tab 焦点循环、滚轮冒泡、`run_stable` 稳定帧重建 P13=A），`widget.lx` 补 `focusable`/`closable` 与 16 个 `on_*` 构建方法；`examples/framework_demo/` 追加 8 行交互输出、`crates/lx/tests/lxui.rs` 断言同步。**绘制通道（2026-12-21，阶段 3 第四批）**：新增 `paint.lx`（`paint_widget`/`render_widget`，覆盖背景/圆角/渐变/边框/焦点环/阴影/裁剪/透明度/缩放/滚动与 Content 形状），示例 `examples/paint_demo/` 与回归同步，见 §7.24。阶段 2 文本栈（字素簇/bidi/行排版/shaping/无障碍语义）、阶段 5 六组 widget 构造函数与示例验收、`lxpf` 平台 FFI 骨架、绘制通道与内置点阵字体文本绘制、阶段 8 第一批测试 harness（`lxui::frame` element 断言 + 位图快照，见 §7.26）、阶段 3 第六批文本排版接入绘制（`textlayout.lx`：UAX #14 像素断行 + bidi 重排 + 文本对齐，见 §7.27）、图标几何表起步集（`icons.lx` + paint 按名描边，见 §7.28）、`lxpf` macOS 真实现收尾（字体度量/字形信息/剪贴板/无障碍注册与焦点，见 §7.29）、`lxpf` 平台字体光栅化（CoreText → 8-bit alpha 位图，见 §7.30）、输入控件细化第一批（Slider/RangeSlider 真实绘制，见 §7.31）、输入控件细化第二批（Progress/Spinner/Skeleton 真实绘制，见 §7.32）、输入控件细化第三批（ColorPicker/DatePicker/DateRangePicker/Calendar 真实绘制，见 §7.33）、输入控件细化第四批（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput 真实绘制，见 §7.34）、展示与按钮控件细化第五批（Button/Toggle/Badge/Alert/Kbd/Empty 真实绘制，见 §7.35）、浮层与菜单控件细化第六批（MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip 真实绘制，见 §7.36）、表单与容器控件细化第七批（SidebarItem/Field/Dialog/AlertDialog 真实绘制，见 §7.37）、数据组控件细化第八批（List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList 真实绘制，见 §7.38）、浮层容器控件细化第九批（Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel 真实绘制，见 §7.39）、布局与输入容器控件细化第十批（Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 真实绘制，见 §7.40）、图标几何表扩充第十一批（42 个常用图标，总数 60，见 §7.41）、绘制通道细化第十二批（虚线/点线边框真实绘制，见 §7.42）、通用布局容器细化第十三批（Row/Column/Flow/Grid/Stack/Card/Scroll/Overlay 真实绘制，见 §7.43）、绘制通道细化第十四批（PNG 解码与 Image 控件按路径真实绘制，见 §7.44）、绘制通道细化第十五批（Image 适配模式 Fill/Contain/Cover/None，见 §7.45）、绘制通道细化第十六批（PNG 解码补强：16-bit/tRNS/Adam7/CRC，见 §7.46）、绘制通道细化第十七批（PNG 低位深 1/2/4-bit 打包解码，见 §7.47）、绘制通道细化第十八批（Image 双线性缩放 Nearest/Bilinear，见 §7.48）、绘制通道细化第十九批（PNG 编码补强：自适应行滤波 + fixed Huffman 压缩，见 §7.49）、绘制通道细化第二十批（PNG 编码 dynamic Huffman + 哈希链 LZ77，见 §7.50）、绘制通道细化第二十一批（Image 双三次缩放 Bicubic，见 §7.51）、绘制通道细化第二十二批（PNG 编码 LZ77 lazy matching，见 §7.52）、绘制通道细化第二十三批（Image 平铺 Tile 模式，见 §7.53）、绘制通道细化第二十四批（PNG 编码自动色彩类型 灰度/RGB/RGBA，见 §7.54）、绘制通道细化第二十五批（PNG 编码调色板类型 3，见 §7.55）、绘制通道细化第二十六批（PNG 编码低位深 1/2/4 位打包，见 §7.56）、绘制通道细化第二十七批（PNG 编码灰度+alpha 类型 4，见 §7.57）、绘制通道细化第二十八批（Image Lanczos-3 采样，见 §7.58）、绘制通道细化第二十九批（Image object-position 对齐与平铺偏移，见 §7.59）、绘制通道细化第三十批（Image 平铺镜像重复，见 §7.60）、绘制通道细化第三十一批（Image 面积平均降采样，见 §7.61）、绘制通道细化第三十二批（Image sRGB 线性空间插值，见 §7.62）、绘制通道细化第三十三批（Image 解码缓存，见 §7.63）、绘制通道细化第三十四批（PNG 编码多 IDAT 分块，见 §7.64）、绘制通道细化第三十五批（PNG 编码调色板量化，见 §7.65）、绘制通道细化第三十六批（Image mipmap 三线性采样，见 §7.66）、绘制通道细化第三十七批（PNG 编码代价搜索/最优 LZ77 解析，见 §7.67）、图标几何表扩充第三十八批（新增 40 个常用图标，总数 100，见 §7.68）、绘制通道细化第三十九批（PNG 编码 16 位输出，见 §7.69）、绘制通道细化第四十批（lxui 绘制接入平台字形光栅接口，见 §7.70）均已落地（见 §7.2–§7.70）；尚未做：`lxpf` Linux/Windows 平台实现与平台 API 绑定（阶段 0/6）、完整 cpui-icons 几何表移植（当前 100 个常用图标，见 §7.41/§7.68）、108 widget 简化实现细化（Slider/RangeSlider/Progress/Spinner/Skeleton/ColorPicker/DatePicker/DateRangePicker/Calendar/TextInput/Textarea/NumberInput/Select/Combobox/TimeInput/Button/Toggle/Badge/Alert/Kbd/Empty/MenuItem/Submenu/MenuLabel/MenuSeparator/Toast/Tooltip/SidebarItem/Field/Dialog/AlertDialog/List/KeyedList/Table/TableColumn/Tree/TreeItem/Pagination/DescriptionList/Popover/Sheet/Drawer/DropdownMenu/ContextMenu/MenuBar/Menu/HoverCard/FloatingPanel/Resizable/AvailableWidth/Segmented/Steps/Breadcrumb/ToggleGroup/RadioGroup/Tabs/Collapsible/Accordion/Form 已细化，见 §7.40；通用布局容器 row/column/flow/grid/stack/card/scroll/overlay 已细化，见 §7.43）、阶段 8 其余测试移植与视觉对拍。包自身保持纯 lx，平台 FFI 等后续按 P9 的合并包分层再引入。
 
 ### 4.3 帧模型映射
 
@@ -644,7 +644,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **模块**（`packages/lxui/font.lx`）：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，数据源 font8x8_basic，Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），每个字形 8 行 × 8 列打包为 `u64`（第 r 行位于 bits [8r, 8r+8)，每行 bit7 为最左像素）。API：`GLYPH_W`/`GLYPH_H`、`has_glyph(c)`、`glyph_rows(c)`、`glyph_pixel(rows, gx, gy)`、`first_codepoint(g)`、`line_height(size, scale)`、`grapheme_advance(g, size, scale)`、`text_line_count(text)`、`text_width(text, size, scale)`、`text_height(text, size, scale)`。
 - **度量口径**：ASCII 可打印字符每簇前进 `size*0.6*scale`（8 列压进 0.6em 宽）；非 ASCII 字素簇无点阵字形，前进 `size*1.0*scale`（全角宽度）；行高 `size*1.2*scale`；`\n` / `\r\n` 换行。
 - **paint 接入**（`packages/lxui/paint.lx`）：`paint_text` 用 `font.lx` 的度量做换行/折行/`line_clamp`/底部裁剪；ASCII 字形经 `paint_glyph` 按 cell 尺寸缩放绘制，每输出像素 4×4 超采样求覆盖率后 `blend_pixel`（避免分数边界相邻像素块重复混合）；非 ASCII 字素回退为占位圆角块（宽 `adv*0.8`）。
-- **边界（明确不做）**：平台字体光栅化与 TrueType/OpenType 轮廓（仅内置点阵 ASCII；非 ASCII 仍占位；`lxpf::font::font_rasterize` 已于 §7.30 落地，lxui paint 接入待做）、字距调整/连字（等宽点阵无 kerning）、子像素定位、文本对齐属性与 bidi/行断行规则接入 paint（已于 §7.27 接入 `Style.text_align` 与 `textlayout.lx`）。
+- **边界（明确不做）**：平台字体光栅化与 TrueType/OpenType 轮廓（仅内置点阵 ASCII；非 ASCII 仍占位；`lxpf::font::font_rasterize` 已于 §7.30 落地，lxui paint 通过 `register_glyph` 接入平台字形已于 §7.70 支持）、字距调整/连字（等宽点阵无 kerning）、子像素定位、文本对齐属性与 bidi/行断行规则接入 paint（已于 §7.27 接入 `Style.text_align` 与 `textlayout.lx`）。
 - **示例** `packages/lxui/examples/font_demo/`（A–G：字形表与位查询、度量、paint 渲染 'H' 逐像素、换行折行、`line_clamp`、非 ASCII 回退、scale=2）；回归 `crates/lx/tests/lxui.rs::font_demo_bitmap_glyphs_metrics_and_paint_text`。
 - **踩坑**：font8x8 每行 bit7 为最左像素（`0x3F` 是右 6 列亮，不是左 6 列）；`fill_rect` 对分数边界逐块混合会在相邻像素块共享像素上叠加两次覆盖率，改单次 `blend_pixel` + 超采样；`u64` 字面量带 `u64` 后缀可用，`match` 模式用 `0x41` 等十六进制；`glyph_rows` 返回 `u64` 与 `0u64` 比较；示例目录仍需 `lx.toml` + `lx.lock`。
 
@@ -675,7 +675,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **模块**（`packages/lxui/icons.lx`）：`IconPath { points: Vec<f32>, closed: bool }`（24×24 视图框内扁平 x,y 对）；`icon_names(): Vec<str>`（固定顺序 18 个：`check`/`close`/`plus`/`minus`/`menu`/`search`/`home`/`user`/`settings`/`info`/`warning`/`error`/`chevron_left`/`chevron_right`/`chevron_up`/`chevron_down`/`arrow_left`/`arrow_right`）、`icon_count()`、`find_icon(name): i32`（找不到 -1）、`has_icon(name)`、`icon_paths(name): Option<Vec<IconPath>>`（未知名字 `None`）、`paint_icon(bmp, rect, name, color): bool`（按 `min(w,h)/24` 等比缩放，线宽固定 2 个视图框单位，`stroke_line` 圆头描边；未知名字不画返回 false）。
 - **paint 接入**（`packages/lxui/paint.lx`）：`Content::Image` 的 `src` 命中 `has_icon` 时用 `theme.foreground` 画图标（`Widget::icon("home", 24)` 直接生效），否则仍走 `paint_image`（`avatar("user.png")`、`image("a.png")` 等路径在 §7.44 起按路径读 PNG 解码绘制，读取/解码失败回退占位框）。
-- **边界（明确不做）**：完整 cpui-icons 几何表移植（数据源缺失，先 18 个起步集，2026-12-21 第十一批扩充 42 个共 60 个，见 §7.41）；填充图标/多色图标（仅单色描边）；SVG 路径语法解析（表内直接存折线点）；图标缓存/图集（每次按路径描边）；旋转/镜像。
+- **边界（明确不做）**：完整 cpui-icons 几何表移植（数据源缺失，先 18 个起步集，2026-12-21 第十一批扩充 42 个共 60 个、第三十八批扩充 40 个共 100 个，见 §7.41/§7.68）；填充图标/多色图标（仅单色描边）；SVG 路径语法解析（表内直接存折线点）；图标缓存/图集（每次按路径描边）；旋转/镜像。
 - **示例** `packages/lxui/examples/icons/` 扩展（表查询：数量/下标/存在性/路径数/未知名字；`paint_icon` 与 `render_widget` 逐像素；未知名字回退占位框）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 扩到 5 行断言。
 - **踩坑**：lx codegen 对 `&vec[i].field` 与 `&vec[i].field` 下标/字段嵌套访问推不出类型（LX0251「代码生成找不到字段 / 无法推断字段访问的类型」），改 `for p in paths` 按值迭代或把 `&Vec<f32>` 传进辅助函数；`match` 表达式直接赋给 `let` 再 `for p in paths` 也推不出类型，改成预声明 `let mut paths: Vec<IconPath>` + 语句式 `match` + `found` 标志；`paint_icon` 返回 `bool` 在 `match` 分支里当语句要写 `let _ = paint_icon(...)`，否则分支类型不一致（LX0211）；`Theme::light().foreground` 是 `#18181b` 不是纯黑；线段端点处 4×4 超采样覆盖率可能不是 100%，逐像素断言取线段中段而非顶点。
 
@@ -818,7 +818,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **新增图标**（`packages/lxui/icons.lx`，下标 18..59）：`arrow_up`/`arrow_down`/`edit`/`trash`/`copy`/`save`/`download`/`upload`/`refresh`/`share`/`link`/`external_link`/`filter`/`more_horizontal`/`more_vertical`/`success`/`help`/`lock`/`unlock`/`eye`/`eye_off`/`star`/`heart`/`bookmark`/`bell`/`grid`/`list`/`folder`/`file`/`image`/`calendar`/`clock`/`mail`/`message`/`phone`/`camera`/`play`/`pause`/`sun`/`moon`/`globe`/`shield`；原 0..17 名字与下标保持不变。
 - **辅助构造**：新增 `poly4`/`poly5`/`poly6`/`poly10`（开折线）、`rect_path`（闭合矩形）、`closed_path`（把开路径标记为闭合），避免逐图标手写 `Vec::push`。
 - **拆分与回归**：`icon_paths` 新增 42 个分支拆成 `icon_paths_extra1`..`icon_paths_extra4` 四个辅助函数依次回退，避免单个 `if/else if` 链过长触发 lx codegen 栈溢出；`examples/icons/` 更新 `icon_count() == 60`、`arrow_up=18`/`shield=59` 断言并追加 `play` 图标描边逐像素断言（`paint_new=0,0,0,255|255,255,255,255`）；`crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 同步 6 行输出。
-- **边界（明确不做）**：完整 cpui-icons 几何表（当前 60 个常用图标）；填充/多色图标；SVG 路径语法；图标缓存/图集；旋转/镜像。
+- **边界（明确不做）**：完整 cpui-icons 几何表（当前 100 个常用图标，见 §7.68）；填充/多色图标；SVG 路径语法；图标缓存/图集；旋转/镜像。
 - **踩坑**：单个 `icon_paths` 函数塞入 60 个 `else if` 分支会让 lx codegen 在 debug 下栈溢出（编译 `icons` 示例时 `thread '<unknown>' has overflowed its stack`），拆成 4 个辅助函数并串联回退即可；拆分时每个辅助函数首分支要写成 `if` 而非 `} else if`，且最后一个辅助函数的 `else` 才返回 `Option::None`；图标是纯描边不填充，逐像素断言要取线段上的点（如 `play` 左边线 `(7,12)`）而非三角形内部。
 
 ### 7.42 绘制通道细化第十二批：虚线/点线边框真实绘制（2026-12-21）
@@ -859,7 +859,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：新增 `pub copy enum ImageFit { Fill, Contain, Cover, None }`；`Content::Image` 增加 `fit: ImageFit` 字段；`Widget::image(style, width, height, src)` 默认 `Fill`（保持旧行为），新增 `Widget::image_fit(style, width, height, src, fit)` 显式指定；`icon`/`avatar` 仍默认 `Fill`。
 - **paint**（`packages/lxui/paint.lx`）：`paint_decoded_image` 增加 `fit`/`scale` 参数，先按模式求目标矩形与源窗口：`Fill` 拉伸填满 rect；`Contain` 取 `min(rect.w/img.w, rect.h/img.h)` 等比缩放并居中，留白处透明；`Cover` 取 `max(...)` 等比铺满，源窗口居中裁剪；`None` 按图像原始像素乘 `scale` 居中显示（超出 rect 裁剪）；绘制循环取 rect 与目标矩形交集，圆角裁剪仍按 `rect` 的 `Corners`，像素采样仍为最近邻；`paint_image` 透传 `fit`。
-- **边界（明确不做）**：`object-position` 自定义对齐已于 §7.59 以 `align_x`/`align_y` 支持；双线性/双三次缩放（双线性已于 §7.48、双三次已于 §7.51 支持）；图像解码缓存；平铺已于 §7.53 以 `ImageFit::Tile` 支持；`style` 上的全局 fit 配置（只在 `Content::Image` 上）；`icon`/`avatar` 的默认 fit 变更（保持 Fill 兼容旧像素断言）。
+- **边界（明确不做）**：`object-position` 自定义对齐已于 §7.59 以 `align_x`/`align_y` 支持；双线性/双三次缩放（双线性已于 §7.48、双三次已于 §7.51 支持）；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）；平铺已于 §7.53 以 `ImageFit::Tile` 支持；`style` 上的全局 fit 配置（只在 `Content::Image` 上）；`icon`/`avatar` 的默认 fit 变更（保持 Fill 兼容旧像素断言）。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加适配模式断言（Contain 左右留白与居中像素、Cover 顶部/底部源行与 Fill 对比、None 用 2×2 灰度图居中逐像素，输出 `image_fit=...`）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步。
 - **踩坑**：`ImageFit` 需声明为 `copy enum`，否则 `match` 解构借用的 `Content` 时把 `fit` 移出会报 LX0217「不能从借用里移出值」；Cover 居中裁剪的源偏移可能落在半像素（如 4×5 图裁到 4×4 时 `sy0=0.5`），最近邻采样 `floor(sy0 + v*sh)` 在像素中心恰好跨整数边界，断言要避开 `0.5+0.5` 这类精确边界（取 y=11 而非 y=12）。
 
@@ -871,7 +871,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **16-bit 通道**：`bit_depth` 接受 8 或 16（调色板仍限 8 位）；`bps = bit_depth / 8`，`bpp = channels * bps`，反滤波按字节步长工作；`sample_at` 按大端取样本，`to8` 用 `(v*255+32767)/65535` 四舍五入降到 8 位。
 - **tRNS 透明**：收集 `tRNS` chunk；颜色类型 0 用 2 字节灰度色键、2 用 6 字节 RGB 色键（按原始位深样本值比较，命中 alpha=0）、3 用调色板逐项 alpha（缺省 255）。
 - **Adam7 隔行**：`interlace == 1` 时按 7 个 pass 的 `(x0, y0, dx, dy)` 计算各 pass 尺寸与总解压字节数（`interlaced_expected`），每个 pass 独立反滤波（`unfilter_pass` 带起始偏移）后按 `x0+px*dx`/`y0+py*dy` 散回最终位图（`decode_adam7`）；非隔行走 `decode_plain`。
-- **边界（明确不做）**：1/2/4-bit 低位深与调色板低位深（2026-12-21 已支持，见 §7.47）、16-bit 调色板（非法）、sBIT/gAMA/iCCP 等色彩管理 chunk、APNG、JPEG/WebP/SVG 等其它格式、图像解码缓存与双线性缩放。
+- **边界（明确不做）**：1/2/4-bit 低位深与调色板低位深（2026-12-21 已支持，见 §7.47）、16-bit 调色板（非法）、sBIT/gAMA/iCCP 等色彩管理 chunk、APNG、JPEG/WebP/SVG 等其它格式、图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）与双线性缩放。
 - **示例** `packages/lxui/examples/paint_demo/` 新增四张 fixture（`fixture_rgba16.png` 2×2 16-bit RGBA、`fixture_trns_palette.png` 2×2 调色板 + tRNS alpha、`fixture_trns_rgb.png` 2×2 RGB + tRNS 色键、`fixture_adam7.png` 8×8 Adam7 隔行），X 段追加解码断言（含翻转 IHDR CRC 字节后返回 `None`，输出 `png_decode2=...`）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步（测试追加四个 fixture 参数）。
 - **踩坑**：`decode_adam7` 需要改 `raw` 做逐 pass 反滤波，形参必须是 `&mut Vec<u8>`（传 `&raw` 会报 LX0204 不能通过共享引用修改）；`put_pixel` 接收局部 `Bitmap` 值传 `&mut bmp`，不要写 `&mut * bmp`（LX0228 `*` 只能作用于引用）；调色板下标越界用 `read_pixel` 返回 `a=-1` 哨兵，调用方检查后返回 `None`；16-bit 样本 `0x8000` 按四舍五入公式落到 127 而非 128（`(32768*255+32767)/65535 = 127`），断言前先用公式算一遍。
 
@@ -885,7 +885,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **缩放到 8 位**：`to8(v, bits)` 对 16 位仍四舍五入 `(v*255+32767)/65535`；对低位深取 `maxv = (1<<bits)-1`，`(v*255 + maxv/2)/maxv`（1-bit → 0/255，2-bit → 0/85/170/255，4-bit → v*17）。
 - **tRNS 兼容**：灰度低位深色键仍按 `trns_key` 的 16 位大端值与原始位深样本比较（如 1-bit 键 0/1）；调色板低位深样本值即调色板下标，`trns` 按下标取 alpha。
 - **Adam7 低位深**：各 pass 的 `pw` 决定打包行宽（如 8×8 1-bit 的 pass 7 行宽 1 字节），`decode_adam7` 按 `row_len(pw, channels, bits)+1` 推进偏移并逐像素散回。
-- **边界（明确不做）**：16-bit 调色板（非法）、sBIT/gAMA/iCCP 等色彩管理 chunk、APNG、JPEG/WebP/SVG 等其它格式、图像解码缓存与双线性缩放。
+- **边界（明确不做）**：16-bit 调色板（非法）、sBIT/gAMA/iCCP 等色彩管理 chunk、APNG、JPEG/WebP/SVG 等其它格式、图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）与双线性缩放。
 - **示例** `packages/lxui/examples/paint_demo/` 新增三张 fixture（`fixture_gray4.png` 4×2 4-bit 灰度 + tRNS 色键 0、`fixture_palette2.png` 4×2 2-bit 调色板 + tRNS alpha、`fixture_gray1_adam7.png` 8×8 1-bit 灰度 Adam7 隔行），X 段追加逐像素断言并输出 `png_decode3=...` 与 `png_decode3b=...` 两行；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步（测试追加三个 fixture 参数）。
 - **踩坑**：单个模板字符串插值过多（本批 22 处 `${...}`）会让 `lx build` 代码生成栈溢出（`thread '<unknown>' has overflowed its stack`），拆成两行 `println` 即可绕开（已回写看板待修）；低位深调色板断言要按行内打包顺序核对下标（如 2-bit 行 `0xE4` 是 `[3,2,1,0]`，`(1,1)` 为下标 2 而非 1）；1-bit 灰度 `to8` 的 `maxv=1` 时 `(v*255+0)/1` 直接得到 0/255。
 
@@ -895,7 +895,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：新增 `pub copy enum ImageScale { Nearest, Bilinear }`；`Content::Image` 增加 `sampling: ImageScale` 字段；`image`/`image_fit`/`icon`/`avatar` 默认 `Nearest`（旧行为不变），新增 `Widget::image_scaled(style, width, height, src, fit, sampling)` 显式指定适配与采样模式。
 - **paint**（`packages/lxui/paint.lx`）：`paint_decoded_image`/`paint_image` 增加 `sampling` 参数；`Nearest` 保持原 `floor(sx0 + u*sw)` 取整；`Bilinear` 走新增 `bilinear_sample(img, fx, fy)`——先把目标像素中心映射到源像素中心坐标系 `fx = sx0 + u*sw - 0.5`、`fy = sy0 + v*sh - 0.5`，取 `floor` 得四邻域 `(x0/y0, x1/y1)` 并各自钳制到图像范围，按 `tx/ty` 做双线性加权；插值在预乘 RGBA 上做（`get_raw` 读预乘字节、`lerp_f` 逐通道），再按 `p/a` 反预乘成直线 alpha `Color` 交给 `blend_pixel`，透明邻域不会把颜色拉黑。
-- **边界（明确不做）**：双三次已于 §7.51 以 `ImageScale::Bicubic` 支持；Lanczos-3 已于 §7.58 以 `ImageScale::Lanczos` 支持；mipmap 与降采样预过滤（缩小仍直接插值，可能出现轻微锯齿；降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（按编码值直接插值；线性光插值已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐已于 §7.59 支持；平铺模式。
+- **边界（明确不做）**：双三次已于 §7.51 以 `ImageScale::Bicubic` 支持；Lanczos-3 已于 §7.58 以 `ImageScale::Lanczos` 支持；mipmap 已于 §7.66 以 `ImageScale::Mipmap` 支持；降采样预过滤（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（按编码值直接插值；线性光插值已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐已于 §7.59 支持；平铺模式。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加采样模式断言：2×2 灰度图与 2×2 调色板图各画入 21×21 矩形（中心像素 `u=v=0.5` 时 `fx=fy=0.5` 恰为 50/50 加权），断言双线性中心像素与最近邻对比（灰度 `112,112,112,255` vs `64,64,64,255`；调色板含半透明/透明像素时白底合成 `191,255,191,255` vs `127,255,127,255`），输出 `image_scale=...`；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步。
 - **踩坑**：`render_widget` 最终位图是合成到指定背景色上的结果（本示例白底），半透明/透明源像素断言要按 source-over 合成后的值算（alpha 64 的纯绿叠白底得 `191,255,191,255`），不能直接写源像素的直线 alpha；要得到精确 50/50 插值权重，目标矩形宽高取奇数（21）使中心像素中心落在 `u=0.5`，偶数宽时中心落在像素边界上只能取到 `0.45/0.55` 这类近似权重。
 
@@ -905,7 +905,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **自适应行滤波**（`packages/lxui/png.lx`）：`make_raw_scanlines` 对每行 RGBA8 扫描线分别计算 filter 0（None）/1（Sub）/2（Up）/3（Average）/4（Paeth）候选，按「滤波后字节视为有符号 i8 的绝对值之和」选最小者，写入 filter 字节与滤波行；上一行保留未滤波原始字节供 Up/Average/Paeth 预测。
 - **fixed Huffman + LZ77**（`packages/lxui/png.lx`）：新增 `BitWriter`/`bw_write`/`bw_flush`/`rev_bits`/`bw_fixed_lit`/`len_code`/`dist_code`/`hash3`/`deflate_fixed`/`zlib_fixed`；单个 BFINAL=1、BTYPE=01 的 fixed Huffman 块，Huffman 码按 MSB 优先写（`rev_bits` 反转后进 LSB 优先位流），长度/距离额外位按 LSB 优先写；LZ77 用 4096 槽哈希表记录 3 字节序列最近位置（单候选、窗口 32768、最短匹配 3、最长 258），匹配后补写跳过的位置哈希；`encode` 改调 `zlib_fixed`。
-- **边界（明确不做）**：dynamic Huffman 块与哈希链 LZ77 已于 §7.50 支持；最优解析（lazy matching/代价搜索）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块与调色板量化；编码器参数配置。
+- **边界（明确不做）**：dynamic Huffman 块与哈希链 LZ77 已于 §7.50 支持；最优解析（lazy matching 已于 §7.52 支持；代价搜索/最优 LZ77 解析已于 §7.67 支持）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持）；编码器参数配置。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 32×16 双色半透明棋盘位图编码断言（`decode` 往返像素正确且编码后长度 `< 400`，原扫描线 2064 字节，输出 `png_encode=...`）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步。
 - **踩坑**：DEFLATE 的 Huffman 码在字节内按 MSB 优先排列，而位流按 LSB 优先装填，`bw_fixed_lit` 必须先 `rev_bits` 再 `bw_write`，否则解压会得到乱码；长度/距离额外位是普通整数，不能反转。用 Python `zlib.decompress` 与 CRC 校验交叉验证编码输出（32×16 棋盘 PNG 207 字节、IDAT 150 字节、filter 选到 1/2/3，200×100 纯色 PNG 834 字节 vs 原始 80100 字节）；`png_demo` 160×120 帧编码体积从 76993 字节降到 2365 字节，回归期望同步。
 
@@ -915,7 +915,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **LZ77**（`packages/lxui/png.lx`）：新增 `tokenize` 与 `Token`，哈希表改为每位置 `prev` 链（4096 槽头表 + 每位置前驱），每链最多 8 候选、窗口 32768、匹配 3–258；匹配后把跳过位置一并插入哈希链，literal 也插入。
 - **dynamic Huffman**：新增 `build_lengths`（O(n²) 建树 + 最大深度超限时频次折半重建，lit/len 限 15 位、dist 限 7 位、code-length 限 7 位；单符号时补一个长度 1 的哑符号保证完整树）、`build_codes`（规范码字）、`bw_code`、`rle_lengths`（0 用 17/18、非零重复用 16）、`deflate_dynamic`（统计 lit/len 与 dist 频次 → 码长 → 码长序列 RLE → 19 符号码长树 → HLIT/HDIST/HCLEN 头与数据）；dist 树无匹配时设 `distlens[0]=1`，HLIT/HDIST 裁掉尾部零；`zlib_best` 同时生成 fixed 与 dynamic 块取较短者，`encode` 改调 `zlib_best`。
-- **边界（明确不做）**：代价搜索/最优解析（lazy matching 已于 §7.52 支持，仍非全局最优）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块与调色板量化；编码器参数配置。
+- **边界（明确不做）**：代价搜索/最优 LZ77 解析（lazy matching 已于 §7.52 支持；全局最优解析已于 §7.67 支持）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持）；编码器参数配置。
 - **示例** `packages/lxui/examples/paint_demo/` X 段压缩断言收紧为 `comp_png.len() < 200`（32×16 棋盘 207 → 169 字节，IDAT 112 字节）；`png_demo` 160×120 帧 2365 → 1766 字节，回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`build_lengths` 的树节点数组按 `2*n` 预分配，叶子按符号顺序记录 `leaf_node` 才能回溯深度；`active.remove` 要先删大下标再删小下标；`build_codes` 的 `bl_count`/`next_code` 循环变量用 `u32` 与 `maxbits` 对齐（否则 LX0211）；单符号树需补哑符号，否则 `build_huff` 虽接受不完整码但 canonical 码字会退化。用 Python `zlib.decompress` + CRC 交叉验证：32×16 棋盘 169 字节、200×100 纯色 344 字节（raw 80100）、64×64 渐变 211 字节（raw 16448）、48×32 伪随机 3483 字节（raw 6176）、1×1 回退 fixed 70 字节，均解压成功。
 
@@ -925,7 +925,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageScale` 新增 `Bicubic` 变体（Nearest 仍为默认）。
 - **paint**（`packages/lxui/paint.lx`）：新增 `cubic_w(t)`（Catmull-Rom 核：`d<=1` 时 `1.5d³-2.5d²+1`，`1<d<2` 时 `-0.5d³+2.5d²-4d+2`，否则 0）与 `bicubic_sample(img, fx, fy)`——对 `floor(fx)/floor(fy)` 周围 4×4 邻域按 `cubic_w(tx-offset)*cubic_w(ty-offset)` 加权，坐标钳制到图像范围，在预乘 RGBA 上累加，`pa<=0.0001` 返回透明，否则按 `p/a` 反预乘并 clamp 到 0..1；`paint_decoded_image` 的 `match sampling` 增加 `Bicubic` 分支，与 Bilinear 同样用目标像素中心映射 `sx0+u*sw-0.5`、`sy0+v*sh-0.5`。
-- **边界（明确不做）**：Lanczos-3 已于 §7.58 以 `ImageScale::Lanczos` 支持；mipmap 与降采样预过滤（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐已于 §7.59 支持；平铺模式。
+- **边界（明确不做）**：Lanczos-3 已于 §7.58 以 `ImageScale::Lanczos` 支持；mipmap 已于 §7.66 以 `ImageScale::Mipmap` 支持；降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐已于 §7.59 支持；平铺模式。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加三组 Bicubic 断言（2×2 灰度中心 `112,112,112,255` 与双线性一致；4×5 RGBA 中心 `194,166,116,255` 对比双线性 `197,170,124,255`；2×2 调色板中心 `215,255,215,255` 对比双线性 `191,255,191,255`），输出 `image_bicubic=...`；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：Catmull-Rom 有负权重，边缘坐标钳制后权重和可能偏离 1，累加前后都要 clamp（`a=clamp01(pa)`、`r/g/b=clamp01(pr/a)`）否则 `as u8` 溢出/回绕；2×2 图中心处四个核权重为 `[-0.0625,0.5625,0.5625,-0.0625]`，钳制后与双线性等价，区分 Bicubic 要用 ≥4 邻域的 fixture。
 
@@ -934,7 +934,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.50 的哈希链 LZ77 之上补 lazy matching：当前位置找到匹配后先看下一位置是否有更长匹配，有则当前位置发字面量、把匹配让给下一位置。
 
 - **png**（`packages/lxui/png.lx`）：把原 `tokenize` 内的候选搜索抽成 `find_match(raw, pos, head, prev, n): i64`（返回 `len * 65536 + dist`，无匹配 len=0）；`tokenize` 在 `best_len >= 3` 时先把当前位置插入哈希链，再对 `pos + 1` 调 `find_match`，若下一位置匹配更长（`len2 > best_len`）则输出当前位置字面量并 `pos += 1`（下一轮重新评估），否则输出当前匹配并把 `pos..pos+best_len` 全部插入哈希链；无匹配分支不变。
-- **边界（明确不做）**：代价搜索/最优解析（仅一步前瞻）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块与调色板量化；编码器参数配置。
+- **边界（明确不做）**：代价搜索/最优 LZ77 解析（lazy matching 仅一步前瞻，已于 §7.52 支持；全局最优解析已于 §7.67 支持）；PNG 其它色彩类型/位深编码（8 位灰度/RGB/RGBA 自动选择已于 §7.54 支持，调色板类型 3 已于 §7.55 支持，低位深 1/2/4 位打包已于 §7.56 支持，灰度+alpha 类型 4 已于 §7.57 支持）；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持）；编码器参数配置。
 - **体积**：`png_demo` 160×120 帧 1766 → 1704 字节；同脚本对比 main（贪心）与 lazy：64×64 渐变 182 → 168 字节、200×100 纯色 343 → 327 字节、32×16 棋盘 114 → 114、48×32 伪随机 5513 → 5513（无更长前瞻匹配时与原贪心一致）。用 Python `zlib.decompress` + CRC 交叉验证四张输出均解压成功。
 - **踩坑**：lazy 前瞻前必须先把当前位置插入哈希链，否则 `pos+1` 的匹配看不到 `pos`（距离 1 的重叠匹配会丢）；决定发匹配后只需补插 `pos+1..pos+best_len-1`，`pos` 已在链上不能重复插入（否则 `prev` 成环）；`find_match` 用 `i64` 打包 `len*65536+dist` 返回，避免 lx 多返回值/元组的额外开销。
 
@@ -944,7 +944,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageFit` 新增 `Tile` 变体（默认仍为 `Fill`）。
 - **paint**（`packages/lxui/paint.lx`）：`paint_decoded_image` 的 `match fit` 增加 `Tile` 分支（`dest = *rect`），并以 `tiled` 标志在采样循环里把 `u/v` 改为 `(px-dest.x)/(iw*scale)`、`(py-dest.y)/(ih*scale)` 的小数部分（`t - t.floor()`），再交给现有 Nearest/Bilinear/Bicubic 采样；圆角裁剪与 rect 交集逻辑不变。
-- **边界（明确不做）**：平铺对齐偏移已于 §7.59 支持；平铺镜像重复已于 §7.60 以 `ImageFit::TileMirror` 支持；`object-position` 自定义对齐已于 §7.59 支持；双线性/双三次/Lanczos 缩放已在 §7.48/§7.51/§7.58 支持；mipmap/sRGB 线性插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）/图像解码缓存（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）。
+- **边界（明确不做）**：平铺对齐偏移已于 §7.59 支持；平铺镜像重复已于 §7.60 以 `ImageFit::TileMirror` 支持；`object-position` 自定义对齐已于 §7.59 支持；双线性/双三次/Lanczos 缩放已在 §7.48/§7.51/§7.58 支持；mipmap（已于 §7.66 以 `ImageScale::Mipmap` 支持）/sRGB 线性插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）/图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 4×5 RGBA 图在 20×20 矩形内平铺的逐像素断言（`(10,10)` 与 `(14,10)` 回到源 `(0,0)`、`(11,10)` 为源 `(1,0)`、`(10,15)` 回到源 `(0,0)`、`(10,16)` 为源 `(0,1)`、`(13,14)` 与 `(29,29)` 为源 `(3,4)`、矩形外 `(9,10)`/`(30,10)` 为白底），输出 `image_tile=...`；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：Tile 分支必须让 `dest = *rect` 且 `sw/sh` 保持 `iw/ih`，否则现有 `u=(px-dest.x)/dest.width` 会把整张图拉伸进矩形；小数部分用 `t - t.floor()`（lx 无 `fract` 方法），`px = x + 0.5` 在整数倍偏移处 `tu` 恰为 `1 + 0.5/iw`，取小数后仍落在源 `(0,0)`，断言才能按整数偏移算。
 
@@ -953,7 +953,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.49–§7.52 的编码管线之上按像素内容自动选择 8 位 PNG 色彩类型，并保留 RGBA 回退比较。
 
 - **png**（`packages/lxui/png.lx`）：新增 `choose_color_type(bitmap)` 扫描预乘像素——任一像素 `a != 255` 返回 6（RGBA）；全不透明且存在 `r != g || g != b` 返回 2（RGB）；否则返回 0（灰度）；`make_raw_scanlines(bitmap, ct)` 按 `ch = 1/3/4` 生成行数据与行滤波（`stride = w * ch`、左/左上邻域步长 `ch`），灰度只写 `r`、RGB 写 `r,g,b`、RGBA 写 `r,g,b,a`；`encode` 先按 `choose_color_type` 编码，若结果非 6 再与 RGBA 编码比较 IDAT 长度，RGBA 更短则回退 6（避免压缩后反而变大）。
-- **边界（明确不做）**：16 位通道编码；调色板类型 3 已于 §7.55 支持；灰度+alpha（类型 4）编码已于 §7.57 支持；低位深 1/2/4 位编码已于 §7.56 支持；多 IDAT 分块与调色板量化；编码器参数配置。
+- **边界（明确不做）**：16 位通道编码；调色板类型 3 已于 §7.55 支持；灰度+alpha（类型 4）编码已于 §7.57 支持；低位深 1/2/4 位编码已于 §7.56 支持；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持）；编码器参数配置。
 - **体积与验证**：2×2 纯灰 71 字节（ct=0，raw 6）、2×2 纯彩 76 字节（ct=2，raw 14）；64×64 灰度渐变 168 → 106 字节（raw 16448 → 4160）；200×100 纯色 327 → 324 字节（ct=2，raw 80100 → 60100）；32×16 棋盘因 RGBA 压缩更短回退 ct=6 仍 114 字节；`png_demo` 160×120 帧回退 ct=6 保持 1704 字节。Python `zlib.decompress` + CRC 交叉验证五张输出均解压成功，`decode` 往返像素一致。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 `png_color=...` 断言（2×2 灰 → 0、2×2 彩 → 2、含 alpha 棋盘 → 6，并解码校验像素）；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：仅按「不透明/灰度」选类型会让某些图压缩后反而更大（`png_demo` 帧 RGB 1728 > RGBA 1704、32×16 棋盘同理），必须与 RGBA 编码比较 IDAT 长度再回退；行滤波的左/左上邻域步长要用通道数 `ch` 而不是写死 4，否则灰度/RGB 行滤波会错位。
@@ -963,7 +963,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.49–§7.54 的编码管线之上补 8 位调色板（类型 3）编码与 PLTE/tRNS 写出，按体积与既有候选比较。
 
 - **png**（`packages/lxui/png.lx`）：新增 `pixel_key(bitmap, i): u32`（直线 RGBA 键 `r<<24|g<<16|b<<8|a`，`a == 0` 归一到 0）、`collect_palette(bitmap): Option<Vec<u32>>`（按首次出现顺序收集唯一颜色，超过 256 返回 `Option::None`）、`palette_index(pal, k): u8`（线性查表）、`make_indexed_scanlines(bitmap, pal)`（每像素 1 字节索引，逐行自适应滤波 0–4，邻域步长 1）；`encode` 在 RGBA 回退比较之后计算调色板候选：`rawp`/`idatp`，`last_alpha` 为最后一个 `a != 255` 的调色板下标，`extra = 12 + pal.len()*3`，若 `last_alpha >= 0` 再 `+ 12 + (last_alpha + 1) as usize`，仅当 `idatp.len() + extra < idat.len()` 时切到 `ct = 3` 并填 `plte`（每色 3 字节 RGB）与 `trns`（`0..=last_alpha` 的 alpha 字节，全不透明为空）；IHDR 之后 `ct == 3` 先写 `PLTE`，`trns` 非空再写 `tRNS`，然后 `IDAT`。解码侧 `read_pixel` 已支持类型 3 的 `palette`/`trns`，往返一致。
-- **边界（明确不做）**：16 位通道编码；灰度+alpha（类型 4）编码已于 §7.57 支持；低位深 1/2/4 位编码已于 §7.56 支持；多 IDAT 分块与调色板量化（颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
+- **边界（明确不做）**：16 位通道编码；灰度+alpha（类型 4）编码已于 §7.57 支持；低位深 1/2/4 位编码已于 §7.56 支持；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持；颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
 - **体积与验证**：`png_demo` 160×120 帧 1704 → 971 字节（IHDR ct=3、PLTE 46 色 138 字节、IDAT 764 字节、无 tRNS）；200×100 纯色 324 → 113 字节（ct=3，1 色）；16×16 两色含半透明棋盘 103 字节（ct=3、PLTE 2 色、tRNS `[128]`）；32×16 三色半透明棋盘仍回退 ct=6 145 字节（调色板额外开销 > IDAT 节省）；64×64 灰度渐变仍 ct=0 106 字节。Python `zlib.decompress` + CRC 交叉验证五张输出均解压成功，`decode` 往返像素一致。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 `png_palette=...` 断言（16×16 双色半透明棋盘 ct=3、偏移 55 为 `tRNS` 类型字节 `116`、解码像素 `10,20,30,128`/`200,40,60,255`），`comp_png` 断言 ct 改为 3；`png_demo` 帧断言 ct=3 与 chunk 序列 `IHDR/PLTE/IDAT/IEND`；回归 `crates/lx/tests/lxui.rs` 同步（`png_bytes=971`）。
 - **踩坑**：`last_alpha + 1` 是 `i32`，与 `usize` 相加报 LX0211，必须 `(last_alpha + 1) as usize`；`PLTE`/`tRNS` 的额外开销要按 chunk 头尾各 12 字节计入比较，否则小图会选到反而更大的调色板；`tRNS` 只写到最后一个非不透明色（尾部全不透明省略），解码侧按缺失项默认 255；全透明像素的 `pixel_key` 归一到 0，避免不同 RGB 的透明像素撑爆调色板。
@@ -973,7 +973,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.54/§7.55 的自适应色彩类型之上，对灰度（类型 0）与调色板（类型 3）按内容打包 1/2/4 位样本。
 
 - **png**（`packages/lxui/png.lx`）：新增 `pack_row(vals, bits)`（MSB 优先打包、行尾补零到整字节）、`filter_packed(rows, stride)`（对已打包行做自适应滤波 0–4，邻域步长 1，替代原 `make_indexed_scanlines` 内联滤波）；`make_indexed_scanlines(bitmap, pal, bits)` 按 `bits` 打包索引，`gray_bits(bitmap)` 按所有灰度值能否被 255/85/17 整除选 1/2/4/8 位，`make_gray_scanlines(bitmap, bits)` 以 `r >> (8-bits)` 打包；`encode` 新增 `bits` 写入 IHDR：灰度候选在 `ct0 == 0` 且 `gray_bits < 8` 时与当前 IDAT 比较，调色板候选按调色板大小取 `pb = 1/2/4/8` 并同时生成 8 位调色板候选，取较短者再与当前 IDAT 加 `PLTE`/`tRNS` 开销比较。
-- **边界（明确不做）**：16 位通道编码；灰度+alpha（类型 4）编码已于 §7.57 支持；多 IDAT 分块与调色板量化（颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
+- **边界（明确不做）**：16 位通道编码；灰度+alpha（类型 4）编码已于 §7.57 支持；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持；颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
 - **体积与验证**：5×2 灰度 1 位 69 字节（raw 4）；4×2 灰度 2 位 69 字节（raw 4）；4×2 灰度 4 位 71 字节（raw 6）；32×32 双色伪随机 1 位调色板 126 字节（ct=3、bd=1）；16×16 四色 2 位调色板 105 字节（ct=3、bd=2）；16×16 双色半透明棋盘 1 位调色板压缩后 19 字节大于 8 位调色板 15 字节，回退 8 位调色板 103 字节；16×16 十六色 4 位调色板候选不敌 RGB 150 字节；`png_demo` 帧与 200×100 纯色维持 971/113 字节。Python `zlib.decompress` + CRC 交叉验证全部输出解压成功，`decode` 往返像素一致。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 `png_bitdepth=...` 断言（灰度 1/2/4 位、调色板 1/2 位与解码像素）；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：低位深打包后行滤波的 stride 是 `ceil(w*bits/8)` 而不是像素数，邻域步长固定 1（PNG 规范 bpp=1）；`unpremul_u8` 返回 `u8`，与 `0` 的 if 分支需 `as i32` 对齐（否则 LX0211）；`stride` 是 `usize`，循环变量比较要 `as i32`；打包后不一定比 8 位更小（16×16 双色棋盘 1 位 raw 48 压缩 19 字节，8 位 raw 272 压缩 15 字节），调色板必须在「最小深度」与 8 位之间取较短者。
@@ -983,7 +983,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.54/§7.56 的自适应色彩类型之上补灰度+alpha（类型 4，每像素 2 字节 `r,a`）编码候选。
 
 - **png**（`packages/lxui/png.lx`）：新增 `is_gray(bitmap)`（按直线 `r==g==b` 判定，全透明像素视为灰度）；`make_raw_scanlines` 支持 `ct=4`（`ch=2`，写 `r,a`，全透明像素按 `ch` 补零）；`encode` 在 RGBA 回退比较后，若 `ct0 == 6` 且 `is_gray` 则生成类型 4 候选并与当前 IDAT 长度比较，更短则切 `ct=4`。
-- **边界（明确不做）**：16 位通道编码；多 IDAT 分块与调色板量化（颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
+- **边界（明确不做）**：16 位通道编码；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持；颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
 - **体积与验证**：64×64 灰度+alpha 渐变 1591 字节（ct=4、raw 8256）；16×16 双色半透明灰棋盘 91 字节（ct=4、raw 528）；`png_demo` 帧与既有用例体积不变。Python `zlib.decompress` + CRC 交叉验证两张输出均解压成功，`decode` 往返像素一致。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 `png_grayalpha=...` 断言（16×16 双色半透明灰棋盘 ct=4、bd=8 与解码像素）；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`make_raw_scanlines` 的 `a == 0` 分支原先固定写 4 个零字节，类型 4 下会撑破 `stride`，必须按通道数 `ch` 补零；`is_gray` 必须先反预乘再比较 RGB，否则半透明灰在预乘存储里三通道相等但反预乘后可能不同（反之亦然）。
@@ -994,7 +994,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageScale` 新增 `Lanczos`。
 - **paint**（`packages/lxui/paint.lx`）：新增 `sinc_f`（`sin_f` 复用，`x==0` 返回 1）、`lanczos_w`（`|d|<3` 时 `sinc(d)*sinc(d/3)`，否则 0）、`lanczos_sample`（6×6 邻域加权，权重和归一化后按预乘 RGBA 累加再反预乘，`ws <= 0` 返回透明）；`paint_decoded_image` 增加 Lanczos 分支。
-- **边界（明确不做）**：mipmap 与降采样预过滤（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐与平铺对齐偏移已于 §7.59 支持；平铺镜像重复已于 §7.60 支持；图像解码缓存。
+- **边界（明确不做）**：mipmap 已于 §7.66 以 `ImageScale::Mipmap` 支持；降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；`object-position` 自定义对齐与平铺对齐偏移已于 §7.59 支持；平铺镜像重复已于 §7.60 支持；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）。
 - **验证**：21×21 灰度/RGBA/调色板三组图在 41×41 画布中心像素 `112,112,112,255` / `190,162,108,255` / `234,255,234,255`（双三次对照 `112,112,112,255` / `194,166,116,255` / `215,255,215,255`）；`paint_demo` X 段追加 `image_lanczos=...` 断言，`crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`sin_f` 是纯 lx 泰勒展开，参数先经 `wrap_angle` 归约到 `[-pi, pi]`，`sinc_f` 传 `PI_F * x` 时 `|x|<=3` 对应 `|px|<=3π`，归约循环能正确收敛；权重和必须归一化（边缘 clamp 会重复采样同一像素，不归一化会放大 1.5–2 倍）；`ws` 为负（极端振铃）时直接返回透明，避免反预乘除负权重。
 
@@ -1004,7 +1004,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`Content::Image` 增加 `align_x`/`align_y` 字段；新增 `Widget::image_aligned(style, width, height, src, fit, sampling, align_x, align_y)`；`image`/`image_fit`/`image_scaled`/`icon`/`avatar` 默认 `0.5/0.5`，其中 `image_fit`/`image_scaled` 在 `ImageFit::Tile` 下默认 `0.0/0.0`（保持旧平铺左上角起点）。
 - **paint**（`packages/lxui/paint.lx`）：`paint_decoded_image`/`paint_image` 增加 `ax`/`ay` 参数；Contain 与 None 的目标矩形改为 `rect.x + (rect.width - dw) * ax`、`rect.y + (rect.height - dh) * ay`；Cover 的源窗口偏移改为 `(iw - sw) * ax`、`(ih - sh) * ay`；Tile 的平铺坐标加 `ax`/`ay` 偏移（`tu = (px - dest.x)/(iw*scale) + ax` 后取小数）；Fill 不受影响。
-- **边界（明确不做）**：mipmap 与降采样预过滤（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；平铺镜像重复已于 §7.60 支持；图像解码缓存。
+- **边界（明确不做）**：mipmap 已于 §7.66 以 `ImageScale::Mipmap` 支持；降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；平铺镜像重复已于 §7.60 支持；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加对齐断言（Contain 左对齐 `(10,12)` 命中源 `(0,0)`、右侧留白 `(26,12)` 为白底；Cover 顶对齐 `(10,10)` 命中源 `(0,0)`、底对齐命中源 `(0,1)`；Tile 偏移 `(10,10)`/`(12,10)` 分别命中源 `(2,0)`/`(0,0)`），输出 `image_align=...`；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`Tile` 的 `u/v` 是归一化小数后再乘 `sw/sh`（`iw/ih`），因此 `ax=0.5` 在 `(10,10)` 得到 `u=0.625`、`sx=floor(0.625*4)=2`（源 `(2,0)`）而不是 `0`，断言要按 `floor((frac+ax)*iw)` 算；`ImageFit::Tile` 默认对齐必须是 `0.0` 而不是 `0.5`，否则旧 `image_tile` 断言整体偏移半张图；`Content::Image` 新增字段后 `widget.lx` 的 `destructure` 与 `paint.lx` 的分派都要同步解构（`accessibility`/`frame` 用 `..` 不受影响）。
 
@@ -1014,7 +1014,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageFit` 新增 `TileMirror`；`image_fit`/`image_scaled` 对 `TileMirror` 同样默认 `align_x/align_y = 0.0/0.0`（左上角起点）。
 - **paint**（`packages/lxui/paint.lx`）：`paint_decoded_image` 的 `match fit` 增加 `TileMirror`（`dest = *rect`），`tiled` 与 `mirrored` 标志同时为真；平铺坐标取小数后，若 `tu.floor()` 为奇数则 `u = 1 - u`，`tv.floor()` 为奇数则 `v = 1 - v`。
-- **边界（明确不做）**：mipmap 与降采样预过滤（降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持）；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；图像解码缓存。
+- **边界（明确不做）**：mipmap 已于 §7.66 以 `ImageScale::Mipmap` 支持；降采样面积平均已于 §7.61 以 `ImageScale::Area` 支持；sRGB 线性空间插值（已于 §7.62 以 `ImageScale::BilinearLinear` 支持）；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 4×5 RGBA 图在 20×20 矩形内镜像平铺断言（`(10,10)` 源 `(0,0)`、`(14,10)` 奇列翻转命中源 `(3,0)`、`(15,10)` 命中源 `(2,0)`、`(18,10)` 偶列回到源 `(0,0)`、`(10,15)` 奇行翻转命中源 `(0,4)`、`(10,16)` 命中源 `(0,3)`），输出 `image_tilemirror=...`；回归 `crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：镜像必须在归一化小数 `u/v` 上做 `1 - frac`（再乘 `sw/sh`），不能对源像素坐标取反（源坐标是 `floor(u*iw)`，翻转后应落在 `iw-1 - floor((1-u)*iw)` 的镜像位置）；`tu.floor() as i32` 在 `tu >= 0` 时安全，`(i32) % 2 != 0` 判断奇偶；`tiled`/`mirrored` 两个 `match fit` 都要加 `TileMirror` 分支，漏掉一个会退化成普通平铺或 `Fill`。
 
@@ -1024,7 +1024,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageScale` 新增 `Area`。
 - **paint**（`packages/lxui/paint.lx`）：新增 `area_sample(img, cx, cy, kx, ky)`——以 `(cx, cy)` 为中心、源像素覆盖宽高 `(max(kx,1), max(ky,1))` 的源矩形，按各源像素与矩形的重叠面积加权，预乘 RGBA 累加后反预乘并 clamp；`paint_decoded_image` 增加 `ImageScale::Area` 分支，非平铺 `kx = sw/dest.width`、`ky = sh/dest.height`，平铺 `kx = sw/(iw*scale)`、`ky = sh/(ih*scale)`。
-- **边界（明确不做）**：mipmap 链；图像解码缓存。
+- **边界（明确不做）**：mipmap 链已于 §7.66 以 `ImageScale::Mipmap` 支持；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）。
 - **验证**：4×5 RGBA 图缩到 3×3，`paint_demo` X 段追加 `image_area=87,42,22,255|33,90,96,255|132,138,93,255|155,100,73,255|119,129,101,255|184,191,159,255` 断言（前两行 2×3 采样点），`crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`kx/ky < 1`（放大）时覆盖宽高必须夹到 `1`，否则面积小于一个源像素会漏权重；平铺模式 `dest.width` 是整块矩形宽而非单块平铺宽，`kx` 必须用 `iw*scale` 归一化，否则平铺缩小会按整块矩形误算；重叠面积加权以像素中心坐标系 `[i, i+1]` 计算，与 `bilinear_sample` 的 `-0.5` 中心偏移口径一致（`cx = sx0 + u*sw` 已对应像素边界坐标）。
 
@@ -1034,9 +1034,82 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **widget**（`packages/lxui/widget.lx`）：`ImageScale` 新增 `BilinearLinear`。
 - **paint**（`packages/lxui/paint.lx`）：新增 `ln_f`（归一化 [1,2) + atanh 级数）、`exp_f`（范围归约 + 12 次泰勒）、`pow_f`、`srgb_to_linear`/`linear_to_srgb`（sRGB 分段传递函数）、`premul_linear`（预乘 sRGB → 预乘线性光）、`bilinear_linear_sample`（四邻域线性光加权、反预乘后再编码）；`paint_decoded_image` 增加 `BilinearLinear` 分支。
-- **边界（明确不做）**：mipmap 链；图像解码缓存。
+- **边界（明确不做）**：mipmap 链已于 §7.66 以 `ImageScale::Mipmap` 支持；图像解码缓存（已于 §7.63 以 LRU 路径缓存支持）。
 - **验证**：4×5 RGBA 图放大到 21×21，中心像素线性光插值 `209,175,124,255` 对照编码空间双线性 `197,170,124,255`；`paint_demo` X 段追加 `image_linear=...` 断言，`crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：线性光插值必须先把预乘 sRGB 反预乘成直通色再解码（`srgb_to_linear(r/a)*a`），不能直接 `srgb_to_linear(r)`——预乘后的编码值不是线性光，直接解码会偏暗；lx 无内建 `powf/ln/exp`，用纯 lx 级数实现；`pow_f` 对 `x<=0` 返回 0 避免 `ln(0)` 死循环；`exp_f` 的 `k` 用 `floor` 后循环乘/除 2，负指数也能正确缩放。
+
+### 7.63 绘制通道细化第三十三批：Image 解码缓存（2026-12-21）
+
+在 §7.44 的 `load_image`（每次 `read_file` + `decode`）之上加进程内解码缓存，同一路径跨帧/跨控件复用已解码位图。
+
+- **paint**（`packages/lxui/paint.lx`）：新增 `ImageCacheEntry { path, bmp }`、全局 `image_cache: Vec<ImageCacheEntry>`（上限 16 条，满时 `remove(0)` FIFO 淘汰）与命中计数；`load_image` 先按路径查缓存，命中返回 `clone_bitmap` 副本，未命中解码后写入缓存；公开 `clear_image_cache()`、`image_cache_len()`、`image_cache_hits()`。
+- **边界（明确不做）**：mipmap 链已于 §7.66 以 `ImageScale::Mipmap` 支持；按文件 mtime/大小自动失效（文件变更后需手动 `clear_image_cache()`）；线程安全（`let mut` 全局归属初始化线程）。
+- **验证**：`paint_demo` 末尾清空缓存后同一路径渲染两次，`image_cache_len() == 1`、命中数增量 1、两次像素一致（`10,20,30,255`），输出 `image_cache=1|1|10,20,30,255`，清空后长度回到 0；`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：lx 顶层 `let mut` 可存 `Vec<非 Copy>`，但不能按值移出（LX0374），缓存命中必须克隆（手写 `clone_bitmap` 逐字节拷贝）；全局变量与同名函数冲突（`use` 导入会解析到变量而非函数），全局计数改名 `image_cache_hit_total`；`Vec::remove` 返回 `Option`，作为语句要 `let _ = ...` 消费，否则报 `if` 分支类型不匹配；循环下标与 `len()` 比较必须 `usize`（LX0211）。
+
+### 7.64 绘制通道细化第三十四批：PNG 编码多 IDAT 分块（2026-12-21）
+
+在 §7.49–§7.52 的 DEFLATE 压缩之上，把编码后的 zlib 流按固定上限拆成多个 IDAT chunk（PNG 规范允许任意多个连续 IDAT，解码端拼接即可）。
+
+- **png**（`packages/lxui/png.lx`）：新增 `IDAT_CHUNK_MAX = 8192`；`encode` 把 `idat` 按 8192 字节切片逐块 `push_chunk("IDAT", ...)`，空流仍写一个空 IDAT；解码端原本就累加所有 IDAT，无需改动。
+- **边界（明确不做）**：代价搜索/最优 LZ77 解析已于 §7.67 支持；16 位编码已于 §7.69 支持；调色板量化已于 §7.65 支持。
+- **验证**：64×64 伪随机 RGBA 图（LCG 生成）编码后 IDAT 数 ≥ 2、总长 > 8192，解码往返首尾像素一致（`5,57,28,255` / `40,180,192,255`），`paint_demo` 末尾追加 `png_idat=true|true|5,57,28,255|40,180,192,255` 断言，`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：`idat.len() == 0` 要单独写一个空 IDAT（PNG 解码器要求至少一个 IDAT），否则 `while off < len` 一个 chunk 都不发；切片 `&idat[off..end]` 的 `off/end` 必须是 `usize`；IDAT 分块不影响 zlib 流本身，adler32 与 CRC 仍按各自块计算，解码端 `decode` 已按 chunk 逐个拼接 idat。
+
+### 7.65 绘制通道细化第三十五批：PNG 编码调色板量化（2026-12-21）
+
+在 §7.55 的调色板类型 3 之上补中位切分量化：颜色数超过上限时先归并为 `max_colors` 个代表色再写调色板 PNG。
+
+- **png**（`packages/lxui/png.lx`）：新增 `use @color::Color`、`color_channel(k, ch)`（取 RGBA 键的 8 位通道）、`make_key(r, g, b, a)`、`pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8>`。唯一色 ≤ `max_colors` 直接 `encode`；否则按首次出现收集唯一色，中位切分（每轮取通道范围最大的盒，按该通道排序后对半切，直到盒数达到 `max_colors` 或无法再切），每盒取均值色作调色板，逐像素按 RGBA 四通道平方距离找最近色重写位图，最后强制走调色板编码（`encode_impl(&out, true)`，IHDR `ct=3`）。`encode` 拆为 `encode`（`force_palette=false`）与 `encode_impl(bitmap, force_palette)`，调色板候选在 `force_palette` 时无条件胜出。
+- **边界（明确不做）**：代价搜索/最优 LZ77 解析已于 §7.67 支持；16 位编码已于 §7.69 支持；抖动（dithering）与感知色差（仅 RGBA 欧氏距离）；编码器参数配置。
+- **验证**：32×32 渐变图（`(qx*8, qy*8, (qx+qy)*4, 255)`）`encode_quantized(&bmp, 16)` 输出 IHDR `ct=3`、解码后唯一色数 16、左上/右下像素 `28,28,28,255` / `220,220,220,255`；`paint_demo` 末尾追加 `png_quantize=3|16|28,28,28,255|220,220,220,255` 断言，`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：`encode` 的调色板候选按 `idatp.len() + extra < idat.len()` 与 RGB/RGBA 比大小，量化后的渐变图 RGB 压缩反而更小会回退 `ct=2`，所以必须用 `force_palette` 强制 `ct=3`；`Color::from_u8(color_channel(...))` 嵌套调用报 LX0250，要先存局部变量；`match` 里不能写 `Option::Some(mut bx)`（LX1010），要 `Option::Some(bx0) => { let mut bx = bx0 ... }`；`Color.r` 是 `f32`，demo 统计唯一色要用 `to_rgba8()` 而不是 `c.r as u32`。
+
+### 7.66 绘制通道细化第三十六批：Image mipmap 三线性采样（2026-12-21）
+
+在 §7.48 的双线性之上补 mipmap 链与三线性插值：缩小图像时按缩放比选层，避免直接插值的锯齿与闪烁。
+
+- **widget**（`packages/lxui/widget.lx`）：`ImageScale` 新增 `Mipmap`。
+- **paint**（`packages/lxui/paint.lx`）：新增 `build_mip_chain`（第 0 级为原图克隆，逐级 `max(1, w/2) × max(1, h/2)`，每像素取 2×2 源像素预乘 RGBA 均值四舍五入）、`mix_premul`（预乘 RGBA 线性混合后反预乘）、`mipmap_sample`（`ratio = max(kx, ky)`，循环除 2 得整数层 `lvl` 与余数 `r`，`frac = ln_f(r)/ln2`；层号夹到链尾；在 `lvl` 与 `lvl+1` 层分别按归一化 `u/v` 做双线性采样并按 `frac` 混合）；`paint_decoded_image` 仅在 `Mipmap` 时建链，采样分支用 `kx/ky`（平铺按 `iw*scale` 归一化）。
+- **边界（明确不做）**：代价搜索/最优 LZ77 解析已于 §7.67 支持；16 位编码已于 §7.69 支持；按文件 mtime/大小自动失效；线程安全。
+- **验证**：4×5 RGBA 图缩到 2×2（ratio 2.5 → 第 1 层 + frac 0.322 与第 2 层混合）四像素 `84,86,41,255` / `104,106,103,255` / `99,77,59,255` / `111,118,105,255`，缩到 1×1 取链尾 `100,97,77,255`；`paint_demo` 末尾追加 `image_mipmap=...` 断言，`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：`lvl` 与 `frac` 用 `while r >= 2.0f32 { r /= 2; lvl += 1 }` 求整数层，余数 `r ∈ [1,2)` 再 `ln_f(r)/ln2`（`ln_f` 只在该区间收敛），不能直接对 `ratio` 取整；层号超过链尾要夹到 `len-1` 且 `frac=0`，否则 `&chain[i0+1]` 越界；降采样均值必须在预乘 RGBA 上做，否则半透明边缘会偏亮。
+
+### 7.67 绘制通道细化第三十七批：PNG 编码代价搜索/最优 LZ77 解析（2026-12-21）
+
+在 §7.52 的 lazy matching 之上补两遍代价搜索（DP）最优解析：先按 lazy token 建 Huffman 码长模型，再用该模型作为位代价做全局最优 LZ77 解析。
+
+- **png**（`packages/lxui/png.lx`）：`deflate_dynamic` 拆出 `HuffModel`、`model_for(toks)`（频次统计 + 码长构造，含 dist 非空兜底）与 `emit_dynamic(toks, litlens, distlens)`；新增 `sym_cost`（未出现符号按 8 位计）、`tokenize_optimal(raw, model)`（DP：`dp[pos]` 最小代价，字面量边 `pos→pos+1`，匹配边 `pos→pos+len`（`len=3..best_len`，最长匹配距离），回溯 `ppos/clen/cdist` 重建 token 序列）、`deflate_optimal(raw)`（lazy token → 模型 → DP 重解析 → 重建模型编码）；`zlib_best` 在 fixed / dynamic / optimal 三者中取最小。
+- **边界（明确不做）**：16 位编码；编码器参数配置。
+- **验证**：`png_demo` 160×120 帧 971 → 913 字节（IHDR ct=3，IDAT 压缩更小 58 字节），Python `zlib.decompress` + CRC 交叉验证解压出 19320 字节原始扫描线、`decode` 往返一致；`paint_demo` 其余输出不变；`crates/lx/tests/lxui.rs` 的 `png_bytes=913` 与 `png.len()==913` 同步。
+- **踩坑**：`emit_dynamic` 形参 `litlens/distlens` 已是 `&Vec<u32>`，函数体内再写 `&litlens` 会变成 `&&Vec<u32>`（LX0211），要直接传 `litlens`；DP 的决策要按「目标位置」存 `ppos/clen/cdist`（多个起点可能更新同一个 `pos+len`），不能按起点存；`Token` 不是 Copy，回溯重建时用 `let t = &rev[i]` 逐字段拷贝，不能直接 `rev[i]` 移出；`sym_cost` 对码长 0 的符号给 8 位兜底，否则未出现字面量会被算成 0 代价导致 DP 偏向拆成字面量。
+
+### 7.68 图标几何表扩充第三十八批：新增 40 个常用图标（总数 100，2026-12-21）
+
+在 §7.41 的 60 个图标基础上再扩充 40 个常用线性图标（下标 60..99），覆盖登录登出、用户管理、标签收藏、购物与打印、编辑排版、对齐、缩放与窗口控制、终端代码等场景。
+
+- **新增图标**（`packages/lxui/icons.lx`）：`log_in`/`log_out`/`user_plus`/`user_check`/`users`/`key`/`tag`/`flag`/`pin`/`gift`/`cart`/`credit_card`/`printer`/`paperclip`/`send`/`inbox`/`archive`/`undo`/`redo`/`cut`/`paste`/`sort_asc`/`sort_desc`/`sliders`/`palette`/`brush`/`type`/`bold`/`italic`/`underline`/`align_left`/`align_center`/`align_right`/`zoom_in`/`zoom_out`/`rotate_cw`/`maximize`/`minimize`/`terminal`/`code`；原 0..59 名字与下标保持不变。
+- **拆分与回归**：`icon_paths_extra4` 末尾回退到新增的 `icon_paths_extra5`（60..79）与 `icon_paths_extra6`（80..99），避免单函数分支过长；`examples/icons/` 更新 `icon_count() == 100`、`log_in=60`/`code=99` 断言，追加 `code` 图标描边逐像素断言（`paint_x=19,19,19,255|255,255,255,255`）；`crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 同步 7 行输出。
+- **边界（明确不做）**：完整 cpui-icons 几何表（当前 100 个常用图标）；填充/多色图标；SVG 路径语法；图标缓存/图集；旋转/镜像。
+- **踩坑**：新图标同样要拆到独立辅助函数（`extra5`/`extra6`）并串联回退，否则分支过多会触发 lx codegen 栈溢出；描边抗锯齿下斜线经过像素中心也可能得到 `19,19,19,255` 而非纯黑 `0,0,0,255`，逐像素断言要按实际合成值写；`paint_icon` 的线宽是 2 个视图框单位（24×24 时 2px），细线图标在 24×24 下覆盖较窄，断言点要取在线段上。
+
+### 7.69 绘制通道细化第三十九批：PNG 编码 16 位输出（2026-12-21）
+
+在 §7.54–§7.57 的 8 位自动色彩类型编码之上补 16 位位深输出：`encode_16bit` 把 8 位通道值复制为高/低字节（`v*257`），写出 IHDR 位深 16 的 PNG，供需要 16 位样本的消费端使用。
+
+- **png**（`packages/lxui/png.lx`）：新增 `pub fn encode_16bit(bitmap: &Bitmap): Vec<u8>`；`make_raw_scanlines(bitmap, ct, sixteen)` 增加 `sixteen` 参数，每通道写两个相同字节、`bpc = 2`、滤波左邻步长 `ch * bpc`；`encode_impl(bitmap, force_palette, sixteen)` 在 16 位模式下初始 `bits = 16`、跳过灰度低位深与调色板候选，仍自动在灰度(0)/RGB(2)/灰度+alpha(4)/RGBA(6) 间按 IDAT 长度取较小者；`encode`/`encode_quantized` 传 `sixteen = false`。
+- **边界（明确不做）**：16 位调色板（非法）；16 位源数据（`Bitmap` 仅 8 位通道，16 位样本为 8 位值的 `v*257` 复制）；sBIT/gAMA/iCCP 等色彩管理 chunk；编码器参数配置。
+- **验证**：2×1 RGB 图（`10,20,30,255` / `200,100,50,255`）编码 IHDR 位深 16、ct=2，解码往返一致；16×16 灰度+alpha 棋盘图编码位深 16、ct=4，解码 `100,100,100,128`；Python `zlib.decompress` 与 CRC 交叉验证扫描线为 Sub 滤波后的 `10,10,20,20,30,30,190,190,80,80,20,20`；`examples/paint_demo/` 追加 `png_16bit=16|2|10,20,30,255|200,100,50,255|4|100,100,100,128`，`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：`if sixteen { Option::None } else { collect_palette(bitmap) }` 会报 LX0252（`if` 分支不能产生 `Option` 值），改成先声明 `let mut pal_opt: Option<Vec<u32>> = Option::None` 再 `if !sixteen { pal_opt = collect_palette(bitmap) }`；1×1 灰度+alpha 图因 ct=4 与 ct=6 的 IDAT 等长（严格 `<` 比较）会保留 ct=6，断言 ct=4 要用 16×16 棋盘图让类型 4 明显更小；16 位滤波的 `left`/`upleft` 偏移必须用 `ch * bpc`（每像素字节数），仍用 `ch` 会把高字节当左邻算错预测值。
+
+### 7.70 绘制通道细化第四十批：lxui 绘制接入平台字形光栅接口（2026-12-21）
+
+在 §7.25 内置 8×8 点阵字体与 §7.30 `lxpf::font::font_rasterize` 之上，为 lxui 提供纯 lx 的平台字形注册入口：调用方（如 lxpf 接入层）先把平台光栅化得到的 8-bit alpha 位图注册到 paint 的字形缓存，paint 绘制文本时优先取注册字形，未注册的码点回退内置点阵/占位块。lxui 仍不直接依赖平台 FFI，保持纯 lx 分层。
+
+- **paint**（`packages/lxui/paint.lx`）：新增 `GlyphEntry { cp, width, height, alpha }` 与全局 `glyph_cache`（上限 256，超出淘汰最旧条目）；`pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool`（`width/height <= 0` 或缓冲长度不足返回 `false`，同码点覆盖旧条目）、`pub fn clear_glyph_cache()`、`pub fn glyph_cache_len(): i32`；新增 `find_glyph` 与 `paint_glyph_bitmap`（4×4 超采样把 8-bit 覆盖位图缩放到目标字素格，`blend_pixel` 按 alpha 混合）；`paint_text` 每字素先查 `find_glyph(cp)`，命中走平台字形，否则走内置 `has_glyph`/`paint_glyph` 或占位块。
+- **边界（明确不做）**：字形度量/前进宽度替换（布局仍用 `grapheme_advance` 等宽前进，注册位图仅缩放填充字素格）；子像素定位；连字/shaping；lxui 内直接调平台 FFI（由调用方注册）；字形磁盘缓存。
+- **验证**：`examples/paint_demo/` 注册 'C'（码点 67）的 2×2 全 255 位图后渲染 `Widget::text("C", 14.0f32)`，`(8,10)` 像素为 `0,0,0,255`，`clear_glyph_cache()` 后恢复内置点阵同像素为 `255,255,255,255`；短缓冲/零宽注册返回 `false`；输出 `glyph_raster=true|1|false|false|0,0,0,255|255,255,255,255|0`，`crates/lx/tests/lxui.rs` 同步。
+- **踩坑**：`register_glyph` 覆盖同码点条目时在遍历中 `remove(i)` 后不能自增下标（否则跳过下一项），用 `else { i = i + 1 }` 写法；`paint_text` 中 `&glyph_cache[gi as usize].alpha` 与 `&mut * bmp` 属于不同全局/参数，借用不冲突；注册字形只替换取字形入口，不改 `grapheme_advance`，所以测试字素格宽度仍为 `size * 0.6`。
 
 ## 8. 明确不做（省得下次重复讨论）
 

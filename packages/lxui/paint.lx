@@ -656,6 +656,106 @@ fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
     }
 }
 
+struct GlyphEntry {
+    cp: i32,
+    width: i32,
+    height: i32,
+    alpha: Vec<u8>,
+}
+
+const GLYPH_CACHE_MAX: usize = 256
+
+let mut glyph_cache: Vec<GlyphEntry> = Vec::new()
+
+/// 清空已注册的平台字形位图（恢复内置 8×8 点阵字形）。
+pub fn clear_glyph_cache() {
+    glyph_cache.truncate(0)
+}
+
+/// 当前已注册的平台字形数量。
+pub fn glyph_cache_len(): i32 {
+    return glyph_cache.len() as i32
+}
+
+/// 注册平台光栅化字形：`alpha` 为行主序、自上而下的 8-bit 覆盖位图（长度至少 `width * height`），
+/// 绘制时按目标字素格缩放并作为取字形入口替换内置点阵；同码点覆盖旧条目，超出上限淘汰最旧条目。
+pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
+    if width <= 0 || height <= 0 {
+        return false
+    }
+    let need = (width as i64) * (height as i64)
+    if (alpha.len() as i64) < need {
+        return false
+    }
+    let mut i: usize = 0
+    while i < glyph_cache.len() {
+        if glyph_cache[i].cp == cp {
+            let _ = glyph_cache.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    if glyph_cache.len() >= GLYPH_CACHE_MAX {
+        let _ = glyph_cache.remove(0)
+    }
+    let mut data: Vec<u8> = Vec::new()
+    let mut j: i64 = 0
+    while j < need {
+        data.push(alpha[j as usize])
+        j = j + 1
+    }
+    glyph_cache.push(GlyphEntry { cp: cp, width: width, height: height, alpha: data })
+    return true
+}
+
+fn find_glyph(cp: i32): i32 {
+    let mut i = 0
+    while i < glyph_cache.len() as i32 {
+        if glyph_cache[i as usize].cp == cp {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 用已注册的 8-bit alpha 字形位图绘制一个字形格（4×4 超采样）。
+fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color) {
+    let ix0 = x.floor() as i32
+    let iy0 = y.floor() as i32
+    let ix1 = (x + cell_w).ceil() as i32
+    let iy1 = (y + cell_h).ceil() as i32
+    let mut iy = iy0
+    while iy < iy1 {
+        let mut ix = ix0
+        while ix < ix1 {
+            let mut hits = 0
+            let mut sy = 0
+            while sy < 4 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+                let gy = ((py - y) / cell_h * (gh as f32)).floor() as i32
+                if gy >= 0 && gy < gh {
+                    let mut sx = 0
+                    while sx < 4 {
+                        let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                        let gx = ((px - x) / cell_w * (gw as f32)).floor() as i32
+                        if gx >= 0 && gx < gw {
+                            hits = hits + (alpha[(gy * gw + gx) as usize] as i32)
+                        }
+                        sx = sx + 1
+                    }
+                }
+                sy = sy + 1
+            }
+            if hits > 0 {
+                bmp.blend_pixel(ix, iy, color, (hits as f32) / (16.0f32 * 255.0f32))
+            }
+            ix = ix + 1
+        }
+        iy = iy + 1
+    }
+}
+
 /// 文本占位：每个字素画一个圆角块，按字号排布；`wrap` 时在内容宽处折行。
 fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows: u64, color: Color) {
     let ix0 = x.floor() as i32
@@ -723,7 +823,12 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
             let g = gs[order[k]]
             let adv = grapheme_advance(g, size, scale)
             let cp = first_codepoint(g)
-            if has_glyph(cp) {
+            let gi = find_glyph(cp as i32)
+            if gi >= 0 {
+                let gw = glyph_cache[gi as usize].width
+                let gh = glyph_cache[gi as usize].height
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color)
+            } else if has_glyph(cp) {
                 paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
             } else {
                 let gr = Rect::new(x, y, adv * 0.8f32, fs)
@@ -1321,6 +1426,88 @@ fn bilinear_sample(img: &Bitmap, fx: f32, fy: f32): Color {
     )
 }
 
+fn build_mip_chain(img: &Bitmap): Vec<Bitmap> {
+    let mut chain: Vec<Bitmap> = Vec::new()
+    chain.push(clone_bitmap(img))
+    let mut cur_w = img.width
+    let mut cur_h = img.height
+    while cur_w > 1 || cur_h > 1 {
+        let nw = if cur_w > 1 { cur_w / 2 } else { 1 }
+        let nh = if cur_h > 1 { cur_h / 2 } else { 1 }
+        let src = &chain[chain.len() - 1]
+        let mut nxt = Bitmap::new(nw, nh)
+        let mut y = 0
+        while y < nh {
+            let mut x = 0
+            while x < nw {
+                let sx = x * 2
+                let sy = y * 2
+                let p00 = src.get_raw(sx, sy)
+                let p10 = src.get_raw(sx + 1, sy)
+                let p01 = src.get_raw(sx, sy + 1)
+                let p11 = src.get_raw(sx + 1, sy + 1)
+                let r = ((p00.0 as i32) + (p10.0 as i32) + (p01.0 as i32) + (p11.0 as i32) + 2) / 4
+                let g = ((p00.1 as i32) + (p10.1 as i32) + (p01.1 as i32) + (p11.1 as i32) + 2) / 4
+                let b = ((p00.2 as i32) + (p10.2 as i32) + (p01.2 as i32) + (p11.2 as i32) + 2) / 4
+                let a = ((p00.3 as i32) + (p10.3 as i32) + (p01.3 as i32) + (p11.3 as i32) + 2) / 4
+                nxt.set_raw(x, y, r as u8, g as u8, b as u8, a as u8)
+                x = x + 1
+            }
+            y = y + 1
+        }
+        chain.push(nxt)
+        cur_w = nw
+        cur_h = nh
+    }
+    return chain
+}
+
+fn mix_premul(a: Color, b: Color, t: f32): Color {
+    let pa = a.premultiplied()
+    let pb = b.premultiplied()
+    let r = lerp_f(pa.0, pb.0, t)
+    let g = lerp_f(pa.1, pb.1, t)
+    let bl = lerp_f(pa.2, pb.2, t)
+    let al = lerp_f(pa.3, pb.3, t)
+    if al <= 0.0001f32 {
+        return Color::transparent()
+    }
+    return Color::from_u8(
+        (clamp01(r / al) * 255.0f32 + 0.5f32) as u8,
+        (clamp01(g / al) * 255.0f32 + 0.5f32) as u8,
+        (clamp01(bl / al) * 255.0f32 + 0.5f32) as u8,
+        (clamp01(al) * 255.0f32 + 0.5f32) as u8,
+    )
+}
+
+fn mipmap_sample(chain: &Vec<Bitmap>, u: f32, v: f32, kx: f32, ky: f32): Color {
+    let ratio = kx.max(ky)
+    let mut lvl = 0.0f32
+    let mut r = ratio
+    while r >= 2.0f32 {
+        r = r / 2.0f32
+        lvl = lvl + 1.0f32
+    }
+    let mut frac = 0.0f32
+    if r > 1.0f32 {
+        frac = ln_f(r) / 0.69314718f32
+    }
+    let max_lvl = (chain.len() - 1) as f32
+    if lvl > max_lvl {
+        lvl = max_lvl
+        frac = 0.0f32
+    }
+    let i0 = lvl as i32
+    let l0 = &chain[i0 as usize]
+    let c0 = bilinear_sample(l0, u * (l0.width as f32) - 0.5f32, v * (l0.height as f32) - 0.5f32)
+    if frac <= 0.0001f32 || i0 >= (chain.len() as i32) - 1 {
+        return c0
+    }
+    let l1 = &chain[(i0 + 1) as usize]
+    let c1 = bilinear_sample(l1, u * (l1.width as f32) - 0.5f32, v * (l1.height as f32) - 0.5f32)
+    return mix_premul(c0, c1, frac)
+}
+
 fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &Bitmap, fit: ImageFit, sampling: ImageScale, scale: f32, ax: f32, ay: f32) {
     if rect.is_empty() || img.width <= 0 || img.height <= 0 {
         return
@@ -1386,6 +1573,14 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
     let y0 = (ty.floor() as i32).max(0)
     let x1 = (rx.ceil() as i32).min(bmp.width)
     let y1 = (by.ceil() as i32).min(bmp.height)
+    let use_mip = match sampling {
+        ImageScale::Mipmap => true,
+        _ => false,
+    }
+    let mut mips: Vec<Bitmap> = Vec::new()
+    if use_mip {
+        mips = build_mip_chain(img)
+    }
     let mut y = y0
     while y < y1 {
         let mut x = x0
@@ -1438,6 +1633,11 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
                         area_sample(img, sx0 + u * sw, sy0 + v * sh, kx, ky)
                     }
                     ImageScale::BilinearLinear => bilinear_linear_sample(img, sx0 + u * sw - 0.5f32, sy0 + v * sh - 0.5f32),
+                    ImageScale::Mipmap => {
+                        let kx = if tiled { sw / (iw * scale) } else { sw / dest.width }
+                        let ky = if tiled { sh / (ih * scale) } else { sh / dest.height }
+                        mipmap_sample(&mips, u, v, kx, ky)
+                    }
                 }
                 bmp.blend_pixel(x, y, c, cov)
             }
@@ -1447,7 +1647,50 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
     }
 }
 
+struct ImageCacheEntry {
+    path: str,
+    bmp: Bitmap,
+}
+
+const IMAGE_CACHE_MAX: usize = 16
+
+let mut image_cache: Vec<ImageCacheEntry> = Vec::new()
+let mut image_cache_hit_total: i32 = 0
+
+/// 清空图像解码缓存（文件内容变更后调用）。
+pub fn clear_image_cache() {
+    image_cache.truncate(0)
+}
+
+/// 当前缓存条目数。
+pub fn image_cache_len(): i32 {
+    return image_cache.len() as i32
+}
+
+/// 累计缓存命中次数。
+pub fn image_cache_hits(): i32 {
+    return image_cache_hit_total
+}
+
+fn clone_bitmap(src: &Bitmap): Bitmap {
+    let mut out = Bitmap::new(src.width, src.height)
+    let mut i: usize = 0
+    while i < src.pixels.len() {
+        out.pixels[i] = src.pixels[i]
+        i = i + 1
+    }
+    return out
+}
+
 fn load_image(src: str): Option<Bitmap> {
+    let mut i: usize = 0
+    while i < image_cache.len() {
+        if image_cache[i].path == src {
+            image_cache_hit_total = image_cache_hit_total + 1
+            return Option::Some(clone_bitmap(&image_cache[i].bmp))
+        }
+        i = i + 1
+    }
     let mut out: Option<Bitmap> = Option::None
     match read_file(src) {
         Result::Ok(data) => {
@@ -1456,7 +1699,17 @@ fn load_image(src: str): Option<Bitmap> {
         }
         Result::Err(_) => {}
     }
-    return out
+    match out {
+        Option::Some(b) => {
+            if image_cache.len() >= IMAGE_CACHE_MAX {
+                let _ = image_cache.remove(0)
+            }
+            image_cache.push(ImageCacheEntry { path: src, bmp: clone_bitmap(&b) })
+            return Option::Some(b)
+        }
+        Option::None => {}
+    }
+    return Option::None
 }
 
 fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, sampling: ImageScale, theme: &Theme, scale: f32, ax: f32, ay: f32) {
