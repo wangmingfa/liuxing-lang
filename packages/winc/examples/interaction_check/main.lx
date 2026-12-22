@@ -33,7 +33,9 @@ use winc::palette::fuzzy_score
 use winc::palette::join_path
 use winc::palette::rank_commands
 use winc::palette::rank_paths
+use winc::palette::PALETTE_CODE_ACTIONS
 use winc::palette::PALETTE_COMMANDS
+use winc::palette::PALETTE_DIAGNOSTICS
 use winc::palette::PALETTE_NONE
 use winc::palette::PALETTE_PROJECT_REPLACE
 use winc::palette::PALETTE_PROJECT_SEARCH
@@ -445,7 +447,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 21usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 24usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -849,7 +851,15 @@ fn check_theme_config() {
 
     // 配置解析：默认值、合法字段、忽略未知键、错误类别。
     let def = default_config()
-    assert(def.theme == THEME_DARK && def.show_sidebar && def.lsp == "")
+    assert(def.theme == THEME_DARK && def.show_sidebar && def.lsp == "" && !def.format_on_save)
+    match parse_config("{\"format_on_save\":true,\"lsp\":\"lx lsp\"}") {
+        Result::Ok(c) => { assert(c.format_on_save && c.lsp == "lx lsp") },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"format_on_save\":\"yes\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("format_on_save must be a boolean")) },
+    }
     match parse_config("{\"lsp\":\"lx lsp --stdio\"}") {
         Result::Ok(c) => { assert(c.lsp == "lx lsp --stdio") },
         Result::Err(_) => { assert(false) },
@@ -903,9 +913,9 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", keymap: Vec::new() }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap: Vec::new() }
     assert(ed.apply_config(&cfg))
-    assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar)
+    assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
     assert(ed.theme_name == THEME_CONTRAST)
     assert(ed.cycle_theme())
@@ -919,7 +929,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", keymap: Vec::new() }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new() }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -933,7 +943,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", keymap: Vec::new() }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new() }
     assert(ed2.apply_config(&cfg2))
     let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
     let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -1030,9 +1040,10 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 30usize)
+    assert(action_ids().len() == 33usize)
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
     assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
+    assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
     let km = default_keymap()
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
@@ -1041,6 +1052,9 @@ fn check_keymap_table() {
     assert(action_hint(&km, "lsp_completion") == "⌥Space")
     assert(action_hint(&km, "lsp_format") == "⌥⇧F")
     assert(action_hint(&km, "lsp_cancel") == "⌥\\")
+    assert(action_hint(&km, "lsp_next_diagnostic") == "⌥]")
+    assert(action_hint(&km, "lsp_prev_diagnostic") == "⌥[")
+    assert(action_hint(&km, "lsp_diagnostics") == "⌥E")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
     assert(find_action(&km, &c_ps, false) == "command_palette")
@@ -1062,6 +1076,11 @@ fn check_keymap_table() {
         Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
     }
     assert(find_action(&km, &c_alt_n, false) == "lsp_rename")
+    let c_alt_rb = match parse_chord("alt+]") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_rb, false) == "lsp_next_diagnostic")
 
     // 覆盖：改绑、解绑、给未绑定 action 加键、释放冲突键后复用。
     let mut ov: Vec<(str, str)> = Vec::new()
@@ -1146,7 +1165,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", keymap: ov_ed }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: ov_ed }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -1162,7 +1181,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", keymap: Vec::new() }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new() }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -1945,21 +1964,47 @@ fn check_lsp_editor_integration() {
     assert(ed.diagnostic_severity_at(0usize) == 2i64)
     assert(ed.diagnostic_severity_at(1usize) == 0i64)
 
-    // 编辑后同步 didChange 全文（版本递增），服务端随后推送新诊断。
+    // 编辑后同步 didChange 全文（版本递增），服务端随后推送两条诊断。
     let _ = ed.insert_text("X")
     let _ = ed.lsp_tick()
     assert(ed.lsp_docs[0].version == 2i64)
     let _ = ed.lsp_pump(500i64)
     let ds1 = ed.active_diagnostics()
+    assert(ds1.len() == 2usize)
     assert(ds1[0].message == "changed" && ds1[0].severity == 1i64)
+    assert(ds1[1].message == "changed-later" && ds1[1].severity == 2i64)
+
+    // 诊断跳转：从光标位置找下一条 / 上一条，回绕并更新状态栏。
+    assert(ed.dispatch_action("lsp_next_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.docs[ed.workspace.active].selection.cursor.col == 0usize)
+    assert(ed.status == "Diagnostic 2/2: changed-later")
+    assert(ed.dispatch_action("lsp_next_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 0usize)
+    assert(ed.status == "Diagnostic 1/2: changed")
+    assert(ed.dispatch_action("lsp_prev_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status == "Diagnostic 2/2: changed-later")
+
+    // 诊断面板：打开列表、按文本过滤、选中后跳转到对应诊断。
+    assert(ed.dispatch_action("lsp_diagnostics"))
+    assert(ed.palette_kind == PALETTE_DIAGNOSTICS && ed.palette_items.len() == 2usize)
+    let diag_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(diag_bmp.width == 480i32)
+    assert(ed.palette_type_text("later"))
+    assert(ed.palette_items.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status.contains("Diagnostic 2/2: changed-later"))
 
     // 保存触发 didSave。
     assert(ed.save_active())
     let _ = ed.lsp_pump(500i64)
     let ds2 = ed.active_diagnostics()
-    assert(ds2[0].message == "saved" && ds2[0].severity == 2i64)
+    assert(ds2.len() == 1usize && ds2[0].message == "saved" && ds2[0].severity == 2i64)
 
-    // 补全：快捷键请求、上下键选择第二项、Enter 接受插入。
+    // 补全：快捷键请求、上下键选择第二项、Enter 接受。
     ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
     assert(ed.shortcut_ex(false, false, true, false, ' '))
     let _ = ed.lsp_wait_for_pending(2000i64)
@@ -1980,22 +2025,54 @@ fn check_lsp_editor_integration() {
     assert(ed.key_escape())
     assert(ed.lsp_hover == "")
 
-    // 补全弹层打开时输入字符：先关闭弹层再正常插入。
+    // 补全前缀过滤：弹层打开时键入字符只过滤候选，不回退到普通输入。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
     assert(ed.shortcut_ex(false, false, true, false, ' '))
     let _ = ed.lsp_wait_for_pending(2000i64)
-    assert(ed.lsp_completion_open)
-    assert(ed.key_char('Z'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('p'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('r'))
+    assert(ed.key_char('i'))
+    assert(ed.key_char('n'))
+    assert(ed.key_char('t'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('l'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.lsp_completions[0].label == "println")
+    assert(ed.key_enter())
     assert(!ed.lsp_completion_open)
-    assert(ed.docs[ed.workspace.active].text().starts_with("printZXabc"))
+    assert(ed.docs[ed.workspace.active].text().starts_with("printlnprintXabc"))
+    assert(ed.status == "Completion: println")
+
+    // 补全退格：缩短前缀时重新过滤，前缀为空则关闭弹层。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 7usize))
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.key_backspace())
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.key_backspace())
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_escape())
+    assert(!ed.lsp_completion_open)
+    assert(ed.docs[ed.workspace.active].text().starts_with("printprintXabc"))
 
     // 格式化：快捷键触发全文编辑。
     assert(ed.shortcut_ex(false, false, true, true, 'f'))
     let _ = ed.lsp_wait_for_pending(2000i64)
-    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintZXabc"))
+    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintprintXabc"))
 
-    // 代码动作：快捷键应用第一个带 edit 的 action。
+    // 代码动作：多个候选打开选择器，过滤后选中第二项应用。
     assert(ed.shortcut_ex(false, false, true, false, '.'))
     let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.palette_kind == PALETTE_CODE_ACTIONS && ed.palette_items.len() == 2usize)
+    let actions_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(actions_bmp.width == 480i32)
+    assert(ed.palette_type_text("fix"))
+    assert(ed.palette_items.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
     assert(ed.docs[ed.workspace.active].text().starts_with("FIX// fmt\n"))
     assert(ed.status.contains("Insert FIX"))
 
@@ -2042,6 +2119,22 @@ fn check_lsp_editor_integration() {
     // 关闭目标标签：同步表移除并发送 didClose。
     let _ = ed.close_active()
     assert(ed.lsp_docs.len() == 1usize)
+
+    // 保存时格式化：开启 format_on_save 后保存触发 formatting，结果先写回文档再落盘。
+    ed.format_on_save = true
+    let before_fos = ed.docs[ed.workspace.active].text()
+    assert(before_fos.starts_with("renamed// fmt\n"))
+    assert(ed.save_active())
+    let _ = ed.lsp_wait_for_pending(3000i64)
+    let _ = ed.lsp_pump(300i64)
+    let after_fos = ed.docs[ed.workspace.active].text()
+    assert(after_fos.starts_with("// fmt\nrenamed// fmt\n"))
+    assert(ed.status.contains("Saved (formatted)"))
+    match read_text(main_path) {
+        Result::Ok(disk_text) => { assert(disk_text.starts_with("// fmt\nrenamed// fmt\n")) },
+        Result::Err(_) => { assert(false) },
+    }
+    ed.format_on_save = false
 
     ed.lsp_stop(true)
     assert(!ed.lsp_enabled && ed.lsp.closed)

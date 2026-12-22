@@ -294,6 +294,12 @@ fn main() {
                 let _ = ed.lsp_accept_completion()
             } else if k == "LspClosePopup" {
                 let _ = ed.lsp_close_completion()
+            } else if k == "LspNextDiagnostic" {
+                let _ = ed.lsp_next_diagnostic()
+            } else if k == "LspPrevDiagnostic" {
+                let _ = ed.lsp_prev_diagnostic()
+            } else if k == "LspDiagnostics" {
+                let _ = ed.open_diagnostics_panel()
             } else if k == "LspTick" {
                 let _ = ed.lsp_tick()
             } else if k == "LspWait" {
@@ -369,6 +375,8 @@ fn main() {
     println("sidebar=" + side)
     let lsp_state = if ed.lsp_enabled { "on" } else { "off" }
     println("lsp=" + lsp_state)
+    let fos = if ed.format_on_save { "on" } else { "off" }
+    println("format_on_save=" + fos)
     let diag_count = ed.active_diagnostics().len()
     println("diagnostics=" + to_string(diag_count as i64))
     println("lsp_error=" + ed.lsp_last_error)

@@ -42,28 +42,31 @@ def send(obj):
     sys.stdout.buffer.flush()
 
 
-def publish(uri, message, severity=2):
+def diagnostic(line, character, message, severity=2):
+    return {
+        "range": {
+            "start": {"line": line, "character": character},
+            "end": {"line": line, "character": character + 1},
+        },
+        "severity": severity,
+        "code": "fake",
+        "source": "fake-lsp",
+        "message": message,
+    }
+
+
+def publish_items(uri, diagnostics):
     send(
         {
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
-            "params": {
-                "uri": uri,
-                "diagnostics": [
-                    {
-                        "range": {
-                            "start": {"line": 0, "character": 0},
-                            "end": {"line": 0, "character": 1},
-                        },
-                        "severity": severity,
-                        "code": "fake",
-                        "source": "fake-lsp",
-                        "message": message,
-                    }
-                ],
-            },
+            "params": {"uri": uri, "diagnostics": diagnostics},
         }
     )
+
+
+def publish(uri, message, severity=2):
+    publish_items(uri, [diagnostic(0, 0, message, severity)])
 
 
 def main():
@@ -100,7 +103,13 @@ def main():
             publish(uri, "unused", 2)
         elif method == "textDocument/didChange":
             uri = params["textDocument"]["uri"]
-            publish(uri, "changed", 1)
+            publish_items(
+                uri,
+                [
+                    diagnostic(0, 0, "changed", 1),
+                    diagnostic(2, 0, "changed-later", 2),
+                ],
+            )
         elif method == "textDocument/didSave":
             uri = params["textDocument"]["uri"]
             publish(uri, "saved", 2)
@@ -196,6 +205,23 @@ def main():
                     "id": mid,
                     "result": [
                         {
+                            "title": "Insert TODO",
+                            "kind": "quickfix",
+                            "edit": {
+                                "changes": {
+                                    uri: [
+                                        {
+                                            "range": {
+                                                "start": {"line": 0, "character": 0},
+                                                "end": {"line": 0, "character": 0},
+                                            },
+                                            "newText": "TODO",
+                                        }
+                                    ]
+                                }
+                            },
+                        },
+                        {
                             "title": "Insert FIX",
                             "kind": "quickfix",
                             "edit": {
@@ -211,7 +237,7 @@ def main():
                                     ]
                                 }
                             },
-                        }
+                        },
                     ],
                 }
             )

@@ -309,6 +309,26 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   点击也会关闭 LSP 浮层；`view.lx` 适配重命名浮层标题/提示/前缀/高度；`interaction_check`
   改为通过真实快捷键和浮层完成补全/悬浮/格式化/代码动作/重命名/取消/跳转并同步命令与
   action 计数断言。
+- 进展（12-22 第四批）：诊断跳转/面板、补全前缀过滤、多代码动作选择器与保存时格式化。
+  `keys.lx` 新增 `lsp_next_diagnostic`/`lsp_prev_diagnostic`/`lsp_diagnostics`（默认
+  `Alt+]`/`Alt+[`/`Alt+E`，action 共 33 个）；`palette.lx` 新增对应 3 个命令与
+  `PALETTE_DIAGNOSTICS`/`PALETTE_CODE_ACTIONS`（命令共 24 个）；`Editor` 新增
+  `lsp_goto_diagnostic`/`lsp_next_diagnostic`/`lsp_prev_diagnostic`（按当前光标
+  line+UTF-16 col 查找并回绕，状态栏 `Diagnostic i/N: msg`）与 `open_diagnostics_panel`
+  （汇总所有缓存诊断、按文本过滤、回车跳转并显示原始序号）；补全请求保存完整候选
+  `lsp_completion_all`，按光标前标识符前缀做大小写无关的 label/insertText 过滤
+  （`lsp_completion_type_char`/`lsp_completion_backspace`，前缀为空或候选用尽关闭弹层，
+  接受时选中并替换已输入前缀）；代码动作响应含多个带 edits 动作时保持顺序放入
+  `lsp_code_actions` 并打开 `PALETTE_CODE_ACTIONS` 选择器（过滤/回车应用），仅 1 个直接
+  应用，0 个保持列出标题；`config.lx` 新增 `format_on_save` 布尔字段（默认 `false`，
+  类型错误说明），`save_active` 保存后对支持格式化的服务器发起 `lsp_request_formatting_mode(true)`，
+  响应经 `lsp_apply_formatting(msg, save_after)` 应用并再次落盘/`didSave`（0 edits 提示
+  `Saved (format on save: no changes)`，有改动提示 `Saved (formatted) <path>`）；
+  `view.lx` 为诊断面板/代码动作选择器提供标题与高度；`main.lx` 新增
+  `LspNextDiagnostic`/`LspPrevDiagnostic`/`LspDiagnostics` 按键脚本与 `format_on_save=`
+  摘要；`fake_lsp_server.py` 的 `didChange` 推两条诊断、`codeAction` 返回两个动作；
+  `interaction_check` 覆盖诊断翻页/回绕/面板过滤跳转、补全前缀过滤与退格、多动作
+  选择器、`format_on_save` 落盘，并同步 33 action/24 命令/配置断言。
 
 ### M5：Git 集成
 

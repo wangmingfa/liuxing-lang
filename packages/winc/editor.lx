@@ -21,7 +21,9 @@ use @palette::command_title
 use @palette::join_path
 use @palette::rank_commands
 use @palette::rank_paths
+use @palette::PALETTE_CODE_ACTIONS
 use @palette::PALETTE_COMMANDS
+use @palette::PALETTE_DIAGNOSTICS
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
@@ -104,6 +106,37 @@ pub struct LspPendingRequest {
     pub deadline_ms: i64,
 }
 
+/// 诊断面板/导航条目（跨文件汇总，供面板与跳转共用）。
+pub copy struct LspDiagnosticEntry {
+    pub path: str,
+    pub line: i64,
+    pub character: i64,
+    pub severity: i64,
+    pub message: str,
+}
+
+fn is_word_char(c: char): bool {
+    let u = c as u32
+    return (u >= 48u32 && u <= 57u32) || (u >= 65u32 && u <= 90u32) || (u >= 97u32 && u <= 122u32) || u == 95u32
+}
+
+fn lsp_diagnostic_tag(severity: i64): str {
+    if severity == 1i64 {
+        return "E"
+    }
+    if severity == 2i64 {
+        return "W"
+    }
+    if severity == 3i64 {
+        return "I"
+    }
+    return "H"
+}
+
+fn lsp_diagnostic_label(path: str, line: i64, character: i64, severity: i64, message: str): str {
+    return "[" + lsp_diagnostic_tag(severity) + "] " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(character + 1i64) + "  " + message
+}
+
 pub struct Editor {
     pub workspace: Workspace,
     pub docs: Vec<Document>,
@@ -136,6 +169,8 @@ pub struct Editor {
     pub theme_name: str,
     /// 当前键位表（默认表 + 配置覆盖）。
     pub keymap: Keymap,
+    /// 保存成功后是否自动请求 LSP 格式化（配置 `format_on_save`）。
+    pub format_on_save: bool,
     /// 文件监视：工作区根目录签名与打开文档的元数据快照。
     pub watcher: Watcher,
     /// LSP 会话（未启用时为 `lsp_disabled()` 占位客户端）。
@@ -148,8 +183,16 @@ pub struct Editor {
     /// 最近一次 hover 结果与补全弹层状态。
     pub lsp_hover: str,
     pub lsp_completions: Vec<LspCompletionItem>,
+    pub lsp_completion_all: Vec<LspCompletionItem>,
+    pub lsp_completion_prefix: str,
     pub lsp_completion_index: usize,
     pub lsp_completion_open: bool,
+    /// 诊断面板：全量条目与当前过滤后的视图（与 palette_items 等长并行）。
+    pub lsp_diagnostic_all: Vec<LspDiagnosticEntry>,
+    pub lsp_diagnostic_entries: Vec<LspDiagnosticEntry>,
+    /// 代码动作选择器：带编辑的候选与视图中对应的原始下标。
+    pub lsp_code_actions: Vec<LspCodeAction>,
+    pub lsp_code_action_view: Vec<usize>,
 }
 
 impl Editor {
@@ -179,6 +222,7 @@ impl Editor {
             search_regex: false,
             theme_name: THEME_DARK,
             keymap: default_keymap(),
+            format_on_save: false,
             watcher: watcher_new(root),
             lsp: lsp_disabled(),
             lsp_enabled: false,
@@ -188,8 +232,14 @@ impl Editor {
             lsp_last_error: "",
             lsp_hover: "",
             lsp_completions: Vec::new(),
+            lsp_completion_all: Vec::new(),
+            lsp_completion_prefix: "",
             lsp_completion_index: 0usize,
             lsp_completion_open: false,
+            lsp_diagnostic_all: Vec::new(),
+            lsp_diagnostic_entries: Vec::new(),
+            lsp_code_actions: Vec::new(),
+            lsp_code_action_view: Vec::new(),
         }
     }
 
@@ -423,6 +473,7 @@ impl Editor {
     /// 应用配置：侧栏立即生效；主题与键位表非法时保留旧值并写入错误状态，返回是否全部合法。
     fn apply_config(&mut self, cfg: &Config): bool {
         self.show_sidebar = cfg.show_sidebar
+        self.format_on_save = cfg.format_on_save
         let mut ok = true
         let n = normalize_theme_name(cfg.theme)
         if n.len() == 0 {
@@ -489,6 +540,35 @@ impl Editor {
                 hi = hi + 1usize
             }
             self.search_hits = hits
+        } else if self.palette_kind == PALETTE_DIAGNOSTICS {
+            let ql = q.to_lower()
+            let mut view: Vec<LspDiagnosticEntry> = Vec::new()
+            let mut di = 0usize
+            while di < self.lsp_diagnostic_all.len() {
+                let e = self.lsp_diagnostic_all[di]
+                let label = lsp_diagnostic_label(e.path, e.line, e.character, e.severity, e.message)
+                if ql.len() == 0 || label.to_lower().contains(ql) {
+                    view.push(e)
+                    items.push(label)
+                }
+                di = di + 1usize
+            }
+            self.lsp_diagnostic_entries = view
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_CODE_ACTIONS {
+            let ql = q.to_lower()
+            let mut view: Vec<usize> = Vec::new()
+            let mut ci = 0usize
+            while ci < self.lsp_code_actions.len() {
+                let title = self.lsp_code_actions[ci].title
+                if ql.len() == 0 || title.to_lower().contains(ql) {
+                    view.push(ci)
+                    items.push(title)
+                }
+                ci = ci + 1usize
+            }
+            self.lsp_code_action_view = view
+            self.search_hits = Vec::new()
         } else {
             self.search_hits = Vec::new()
         }
@@ -532,6 +612,48 @@ impl Editor {
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
         self.status = "Rename symbol: type new name and press Enter"
+        return true
+    }
+
+    /// 打开诊断列表面板（汇总所有已缓存诊断，可按文本过滤并回车跳转）。
+    fn open_diagnostics_panel(&mut self): bool {
+        if !self.lsp_enabled {
+            self.status = "LSP not running"
+            return false
+        }
+        let mut all: Vec<LspDiagnosticEntry> = Vec::new()
+        let mut ri = 0usize
+        while ri < self.lsp.diagnostics.len() {
+            let path = path_from_uri(self.lsp.diagnostics[ri].uri)
+            let mut di = 0usize
+            while di < self.lsp.diagnostics[ri].diagnostics.len() {
+                let d = self.lsp.diagnostics[ri].diagnostics[di]
+                all.push(LspDiagnosticEntry {
+                    path: path,
+                    line: d.range.start.line,
+                    character: d.range.start.character,
+                    severity: d.severity,
+                    message: d.message,
+                })
+                di = di + 1usize
+            }
+            ri = ri + 1usize
+        }
+        self.lsp_diagnostic_all = all
+        if self.lsp_diagnostic_all.len() == 0usize {
+            self.status = "No diagnostics"
+            return true
+        }
+        let _ = self.lsp_close_completion()
+        self.palette_kind = PALETTE_DIAGNOSTICS
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.lsp_diagnostic_entries = Vec::new()
+        self.palette_refresh()
+        self.status = "Diagnostics: " + to_string(self.lsp_diagnostic_all.len() as i64)
         return true
     }
 
@@ -771,6 +893,50 @@ impl Editor {
             }
             return self.lsp_request_rename(name)
         }
+        if kind == PALETTE_DIAGNOSTICS {
+            let idx = self.palette_selected
+            if idx >= self.lsp_diagnostic_entries.len() {
+                let _ = self.close_palette()
+                self.status = "No matching item"
+                return true
+            }
+            let e = self.lsp_diagnostic_entries[idx]
+            let total = self.lsp_diagnostic_all.len() as i64
+            let mut orig = 0usize
+            let mut oi = 0usize
+            while oi < self.lsp_diagnostic_all.len() {
+                let a = self.lsp_diagnostic_all[oi]
+                if a.path == e.path && a.line == e.line && a.character == e.character && a.severity == e.severity && a.message == e.message {
+                    orig = oi
+                    oi = self.lsp_diagnostic_all.len()
+                } else {
+                    oi = oi + 1usize
+                }
+            }
+            let _ = self.close_palette()
+            return self.lsp_goto_diagnostic(e.path, e.line, e.character, e.message, orig as i64 + 1i64, total)
+        }
+        if kind == PALETTE_CODE_ACTIONS {
+            let idx = self.palette_selected
+            if idx >= self.lsp_code_action_view.len() {
+                let _ = self.close_palette()
+                self.status = "No matching item"
+                return true
+            }
+            let action_idx = self.lsp_code_action_view[idx]
+            let removed = self.lsp_code_actions.remove(action_idx)
+            let _ = self.close_palette()
+            match removed {
+                Option::Some(action) => {
+                    let title = action.title
+                    return self.lsp_apply_code_action_edits(title, &action.edits)
+                },
+                Option::None => {
+                    self.status = "Code action unavailable"
+                    return true
+                },
+            }
+        }
         if kind == PALETTE_PROJECT_REPLACE && self.replace_field {
             return self.replace_project_all()
         }
@@ -858,10 +1024,13 @@ impl Editor {
         let res: Result<(), str> = self.docs[idx].save()
         match res {
             Result::Ok(_) => {
-                self.status = "Saved " + self.docs[idx].path
+                let saved_path = self.docs[idx].path
+                self.status = "Saved " + saved_path
                 if self.lsp_enabled {
-                    let path = self.docs[idx].path
-                    self.lsp_notify_save(path)
+                    self.lsp_notify_save(saved_path)
+                    if self.format_on_save && self.lsp.caps.formatting {
+                        let _ = self.lsp_request_formatting_mode(true)
+                    }
                 }
                 return true
             },
@@ -1196,12 +1365,18 @@ impl Editor {
         }
         if self.lsp_completion_open {
             let mut lsp_key = 0i32
+            let mut lsp_char = '\0'
             match key {
                 Key::Up => { lsp_key = 1i32 },
                 Key::Down => { lsp_key = 2i32 },
                 Key::Enter | Key::Tab => { lsp_key = 3i32 },
                 Key::Escape => { lsp_key = 4i32 },
-                _ => { lsp_key = 5i32 },
+                Key::Ch { c } => {
+                    lsp_key = 5i32
+                    lsp_char = c
+                },
+                Key::Backspace => { lsp_key = 6i32 },
+                _ => { lsp_key = 7i32 },
             }
             let mut handled = false
             if lsp_key == 1i32 {
@@ -1212,10 +1387,14 @@ impl Editor {
                 handled = self.lsp_accept_completion()
             } else if lsp_key == 4i32 {
                 handled = self.lsp_close_completion()
+            } else if lsp_key == 5i32 {
+                handled = self.lsp_completion_type_char(lsp_char)
+            } else if lsp_key == 6i32 {
+                handled = self.lsp_completion_backspace()
             } else {
                 let _ = self.lsp_close_completion()
             }
-            if lsp_key != 5i32 {
+            if lsp_key != 7i32 {
                 return handled
             }
         } else if self.lsp_hover.len() > 0 {
@@ -1423,6 +1602,15 @@ impl Editor {
             self.lsp_cancel_pending()
             return true
         }
+        if action == "lsp_next_diagnostic" {
+            return self.lsp_next_diagnostic()
+        }
+        if action == "lsp_prev_diagnostic" {
+            return self.lsp_prev_diagnostic()
+        }
+        if action == "lsp_diagnostics" {
+            return self.open_diagnostics_panel()
+        }
         return false
     }
 
@@ -1529,9 +1717,15 @@ impl Editor {
                 self.lsp_docs = Vec::new()
                 self.lsp_pending = Vec::new()
                 self.lsp_completions = Vec::new()
+                self.lsp_completion_all = Vec::new()
+                self.lsp_completion_prefix = ""
                 self.lsp_completion_open = false
                 self.lsp_completion_index = 0usize
                 self.lsp_hover = ""
+                self.lsp_diagnostic_all = Vec::new()
+                self.lsp_diagnostic_entries = Vec::new()
+                self.lsp_code_actions = Vec::new()
+                self.lsp_code_action_view = Vec::new()
                 self.lsp_last_error = ""
                 let mut label = "LSP ready"
                 if caps.server_name.len() > 0 {
@@ -1572,9 +1766,15 @@ impl Editor {
         self.lsp_docs = Vec::new()
         self.lsp_pending = Vec::new()
         self.lsp_completions = Vec::new()
+        self.lsp_completion_all = Vec::new()
+        self.lsp_completion_prefix = ""
         self.lsp_completion_open = false
         self.lsp_completion_index = 0usize
         self.lsp_hover = ""
+        self.lsp_diagnostic_all = Vec::new()
+        self.lsp_diagnostic_entries = Vec::new()
+        self.lsp_code_actions = Vec::new()
+        self.lsp_code_action_view = Vec::new()
     }
 
     fn lsp_active_uri(&self): str {
@@ -1828,6 +2028,10 @@ impl Editor {
     }
 
     fn lsp_request_formatting(&mut self): bool {
+        return self.lsp_request_formatting_mode(false)
+    }
+
+    fn lsp_request_formatting_mode(&mut self, save_after: bool): bool {
         let cap_ok = self.lsp.caps.formatting
         if !self.lsp_require(cap_ok, "formatting") {
             return false
@@ -1838,8 +2042,13 @@ impl Editor {
         let res = self.lsp.send_request("textDocument/formatting", params)
         match res {
             Result::Ok(id) => {
-                self.lsp_push_pending(id, "formatting", uri, "")
-                self.status = "LSP formatting…"
+                let extra = if save_after { "save" } else { "" }
+                self.lsp_push_pending(id, "formatting", uri, extra)
+                if save_after {
+                    self.status = "LSP format on save…"
+                } else {
+                    self.status = "LSP formatting…"
+                }
                 return true
             },
             Result::Err(e) => {
@@ -1923,7 +2132,90 @@ impl Editor {
         return was
     }
 
-    /// 接受当前选中的补全项：把 `insert_text` 插入光标处并关闭弹层。
+    /// 光标前的标识符前缀（用于补全过滤与接受时替换已输入前缀）。
+    fn lsp_completion_word_before_cursor(&self): str {
+        if !self.has_active() {
+            return ""
+        }
+        let doc = &self.docs[self.workspace.active]
+        if !doc.selection.is_empty() {
+            return ""
+        }
+        let cur = doc.selection.cursor
+        let line = doc.buffer.line(cur.line)
+        let cs: Vec<char> = line.chars().collect()
+        let mut n = cur.col
+        if n > cs.len() {
+            n = cs.len()
+        }
+        let mut start = n
+        while start > 0usize && is_word_char(cs[start - 1usize]) {
+            start = start - 1usize
+        }
+        let mut out: Vec<char> = Vec::new()
+        let mut i = start
+        while i < n {
+            out.push(cs[i])
+            i = i + 1usize
+        }
+        return str::from_chars(out)
+    }
+
+    /// 按当前前缀过滤服务端补全候选；过滤后为空则关闭弹层。
+    fn lsp_completion_refilter(&mut self) {
+        let prefix = self.lsp_completion_word_before_cursor()
+        let pl = prefix.to_lower()
+        self.lsp_completion_prefix = prefix
+        let mut view: Vec<LspCompletionItem> = Vec::new()
+        let mut i = 0usize
+        while i < self.lsp_completion_all.len() {
+            let item = self.lsp_completion_all[i]
+            let ll = item.label.to_lower()
+            let il = item.insert_text.to_lower()
+            if pl.len() == 0 || ll.starts_with(pl) || il.starts_with(pl) {
+                view.push(item)
+            }
+            i = i + 1usize
+        }
+        self.lsp_completions = view
+        let n = self.lsp_completions.len()
+        if n == 0usize {
+            self.lsp_completion_open = false
+            self.lsp_completion_index = 0usize
+        } else {
+            if self.lsp_completion_index >= n {
+                self.lsp_completion_index = 0usize
+            }
+            self.lsp_completion_open = true
+        }
+        self.status = "LSP completions: " + to_string(n as i64)
+    }
+
+    fn lsp_completion_type_char(&mut self, c: char): bool {
+        let mut cs: Vec<char> = Vec::new()
+        cs.push(c)
+        let s = str::from_chars(cs)
+        let inserted = self.insert_text(s)
+        if inserted {
+            self.lsp_completion_refilter()
+        }
+        return inserted
+    }
+
+    fn lsp_completion_backspace(&mut self): bool {
+        let prefix = self.lsp_completion_word_before_cursor()
+        if prefix.len_chars() == 0usize {
+            let _ = self.lsp_close_completion()
+            return true
+        }
+        let deleted = self.backspace()
+        if deleted {
+            self.lsp_completion_refilter()
+        }
+        return deleted
+    }
+
+    /// 接受当前选中的补全项：替换已输入的前缀为 `insert_text` 并关闭弹层。
     fn lsp_accept_completion(&mut self): bool {
         if !self.lsp_completion_open || self.lsp_completions.len() == 0usize {
             return false
@@ -1933,9 +2225,20 @@ impl Editor {
             return false
         }
         let item = self.lsp_completions[idx]
+        let prefix_len = self.lsp_completion_word_before_cursor().len_chars()
         self.lsp_completion_open = false
+        self.lsp_completion_prefix = ""
         self.lsp_hover = ""
-        let inserted = self.insert_text(item.insert_text)
+        let mut inserted = false
+        if prefix_len > 0usize && self.has_active() && self.docs[self.workspace.active].selection.is_empty() {
+            let doc_idx = self.workspace.active
+            let cur = self.docs[doc_idx].selection.cursor
+            let start = Position::new(cur.line, cur.col - prefix_len)
+            self.docs[doc_idx].select_range(start, cur)
+            inserted = self.insert_text(item.insert_text)
+        } else {
+            inserted = self.insert_text(item.insert_text)
+        }
         if inserted {
             self.status = "Completion: " + item.label
             let _ = self.lsp_sync_documents()
@@ -2005,24 +2308,47 @@ impl Editor {
         }
     }
 
-    fn lsp_apply_formatting(&mut self, msg: &Json): bool {
+    fn lsp_apply_formatting(&mut self, msg: &Json, save_after: bool): bool {
         let parsed = parse_formatting_response(msg)
         match parsed {
             Result::Ok(edits) => {
                 if edits.len() == 0usize {
-                    self.status = "LSP formatting: no changes"
+                    if save_after {
+                        self.status = "Saved (format on save: no changes)"
+                    } else {
+                        self.status = "LSP formatting: no changes"
+                    }
                     return true
                 }
                 let idx = self.workspace.active
                 let old = self.docs[idx].text()
                 let next = lsp_apply_text_edits(old, &edits)
-                if self.docs[idx].set_text(next) {
-                    self.status = "LSP formatting applied"
+                let changed = self.docs[idx].set_text(next)
+                if changed {
                     let _ = self.lsp_sync_documents()
                     self.ensure_cursor_visible()
+                    if save_after {
+                        let save_res: Result<(), str> = self.docs[idx].save()
+                        match save_res {
+                            Result::Ok(_) => {
+                                let saved_path = self.docs[idx].path
+                                self.status = "Saved (formatted) " + saved_path
+                                self.lsp_notify_save(saved_path)
+                            },
+                            Result::Err(e) => {
+                                self.lsp_record_error("Save formatted", e)
+                            },
+                        }
+                    } else {
+                        self.status = "LSP formatting applied"
+                    }
                     return true
                 }
-                self.status = "LSP formatting: no changes"
+                if save_after {
+                    self.status = "Saved (format on save: no changes)"
+                } else {
+                    self.status = "LSP formatting: no changes"
+                }
                 return true
             },
             Result::Err(e) => {
@@ -2032,42 +2358,84 @@ impl Editor {
         }
     }
 
+    fn lsp_apply_code_action_edits(&mut self, title: str, edits: &Vec<LspFileEdit>): bool {
+        let applied = self.lsp_apply_workspace_edits(edits)
+        match applied {
+            Result::Ok(count) => {
+                self.status = "Code action: " + title + " (" + to_string(count) + " file(s))"
+                return true
+            },
+            Result::Err(e) => {
+                self.lsp_record_error("LSP code action apply", e)
+                return false
+            },
+        }
+    }
+
     fn lsp_apply_code_actions(&mut self, msg: &Json): bool {
         let parsed = parse_code_actions_response(msg)
         match parsed {
-            Result::Ok(actions) => {
+            Result::Ok(raw_actions) => {
+                let mut actions = raw_actions
                 if actions.len() == 0usize {
                     self.status = "LSP code actions: none"
                     return true
                 }
+                let mut actionable = 0usize
+                let mut first_idx = -1i64
                 let mut ai = 0usize
                 while ai < actions.len() {
                     if actions[ai].edits.len() > 0usize {
-                        let title = actions[ai].title
-                        let applied = self.lsp_apply_workspace_edits(&actions[ai].edits)
-                        match applied {
-                            Result::Ok(count) => {
-                                self.status = "Code action: " + title + " (" + to_string(count) + " file(s))"
-                                return true
-                            },
-                            Result::Err(e) => {
-                                self.lsp_record_error("LSP code action apply", e)
-                                return false
-                            },
+                        if first_idx < 0i64 {
+                            first_idx = ai as i64
                         }
+                        actionable = actionable + 1usize
                     }
                     ai = ai + 1usize
                 }
-                let mut names = ""
-                let mut k = 0usize
-                while k < actions.len() {
-                    if k > 0usize {
-                        names = names + ", "
+                if actionable == 0usize {
+                    let mut names = ""
+                    let mut k = 0usize
+                    while k < actions.len() {
+                        if k > 0usize {
+                            names = names + ", "
+                        }
+                        names = names + actions[k].title
+                        k = k + 1usize
                     }
-                    names = names + actions[k].title
-                    k = k + 1usize
+                    self.status = "Code actions: " + names
+                    return true
                 }
-                self.status = "Code actions: " + names
+                if actionable == 1usize {
+                    let fi = first_idx as usize
+                    let title = actions[fi].title
+                    return self.lsp_apply_code_action_edits(title, &actions[fi].edits)
+                }
+                // 多个可执行动作：取出带 edits 的候选，用浮层让用户选择。
+                let mut chosen: Vec<LspCodeAction> = Vec::new()
+                let mut ri = actions.len()
+                while ri > 0usize {
+                    ri = ri - 1usize
+                    if actions[ri].edits.len() > 0usize {
+                        let removed = actions.remove(ri)
+                        match removed {
+                            Option::Some(a) => { chosen.push(a) },
+                            Option::None => {},
+                        }
+                    }
+                }
+                chosen.reverse()
+                self.lsp_code_actions = chosen
+                self.lsp_code_action_view = Vec::new()
+                let _ = self.lsp_close_completion()
+                self.palette_kind = PALETTE_CODE_ACTIONS
+                self.palette_query = ""
+                self.palette_selected = 0usize
+                self.palette_all = Vec::new()
+                self.palette_items = Vec::new()
+                self.search_hits = Vec::new()
+                self.palette_refresh()
+                self.status = "Code actions: " + to_string(actionable as i64)
                 return true
             },
             Result::Err(e) => {
@@ -2124,6 +2492,128 @@ impl Editor {
         }
     }
 
+    fn lsp_goto_diagnostic(&mut self, path: str, line: i64, character: i64, message: str, index: i64, total: i64): bool {
+        if path.len() == 0 {
+            self.status = "Diagnostic: invalid uri"
+            return true
+        }
+        let mut idx = self.find_tab(path)
+        if idx < 0i64 {
+            let opened = self.open_file(path)
+            match opened {
+                Result::Ok(v) => { idx = v as i64 },
+                Result::Err(e) => {
+                    self.status = "Diagnostic open failed: " + e
+                    return true
+                },
+            }
+        }
+        if idx >= 0i64 {
+            let di = idx as usize
+            self.workspace.active = di
+            let mut line_idx = if line < 0i64 { 0usize } else { line as usize }
+            let lc = self.docs[di].line_count()
+            if lc > 0usize && line_idx >= lc {
+                line_idx = lc - 1usize
+            }
+            let line_text = self.docs[di].buffer.line(line_idx)
+            let cp = cp_col_from_utf16(line_text, character)
+            self.docs[di].set_caret(Position::new(line_idx, cp))
+            self.viewport_top = 0usize
+            self.ensure_cursor_visible()
+            self.status = "Diagnostic " + to_string(index) + "/" + to_string(total) + ": " + message
+        }
+        return true
+    }
+
+    fn lsp_next_diagnostic(&mut self): bool {
+        if !self.lsp_enabled {
+            self.status = "LSP not running"
+            return false
+        }
+        if !self.has_active() {
+            self.status = "No active editor"
+            return false
+        }
+        let ds = self.active_diagnostics()
+        if ds.len() == 0usize {
+            self.status = "No diagnostics"
+            return true
+        }
+        let aidx = self.workspace.active
+        let cur = self.docs[aidx].selection.cursor
+        let cur_line = self.docs[aidx].buffer.line(cur.line)
+        let cur_ch = utf16_col_from_cp(cur_line, cur.col)
+        let mut chosen = -1i64
+        let mut i = 0usize
+        while i < ds.len() {
+            let s = ds[i].range.start
+            if s.line > cur.line as i64 || (s.line == cur.line as i64 && s.character > cur_ch) {
+                chosen = i as i64
+                break
+            }
+            i = i + 1usize
+        }
+        if chosen < 0i64 {
+            chosen = 0i64
+        }
+        let di = chosen as usize
+        let d = ds[di]
+        let path = self.docs[self.workspace.active].path
+        return self.lsp_goto_diagnostic(
+            path,
+            d.range.start.line,
+            d.range.start.character,
+            d.message,
+            chosen + 1i64,
+            ds.len() as i64,
+        )
+    }
+
+    fn lsp_prev_diagnostic(&mut self): bool {
+        if !self.lsp_enabled {
+            self.status = "LSP not running"
+            return false
+        }
+        if !self.has_active() {
+            self.status = "No active editor"
+            return false
+        }
+        let ds = self.active_diagnostics()
+        if ds.len() == 0usize {
+            self.status = "No diagnostics"
+            return true
+        }
+        let aidx = self.workspace.active
+        let cur = self.docs[aidx].selection.cursor
+        let cur_line = self.docs[aidx].buffer.line(cur.line)
+        let cur_ch = utf16_col_from_cp(cur_line, cur.col)
+        let mut chosen = -1i64
+        let mut i = ds.len()
+        while i > 0usize {
+            i = i - 1usize
+            let s = ds[i].range.start
+            if s.line < cur.line as i64 || (s.line == cur.line as i64 && s.character < cur_ch) {
+                chosen = i as i64
+                break
+            }
+        }
+        if chosen < 0i64 {
+            chosen = (ds.len() - 1usize) as i64
+        }
+        let di = chosen as usize
+        let d = ds[di]
+        let path = self.docs[self.workspace.active].path
+        return self.lsp_goto_diagnostic(
+            path,
+            d.range.start.line,
+            d.range.start.character,
+            d.message,
+            chosen + 1i64,
+            ds.len() as i64,
+        )
+    }
+
     fn lsp_dispatch_response(&mut self, id: i64, msg: &Json): bool {
         let mut idx = -1i64
         let mut i = 0usize
@@ -2139,15 +2629,15 @@ impl Editor {
         }
         let pi = idx as usize
         let kind = self.lsp_pending[pi].kind
+        let extra = self.lsp_pending[pi].extra
         let _ = self.lsp_pending.remove(pi)
         if kind == "completion" {
             let parsed = parse_completion_response(msg)
             match parsed {
                 Result::Ok(items) => {
-                    self.lsp_completions = items
+                    self.lsp_completion_all = items
                     self.lsp_completion_index = 0usize
-                    self.lsp_completion_open = self.lsp_completions.len() > 0usize
-                    self.status = "LSP completions: " + to_string(self.lsp_completions.len() as i64)
+                    self.lsp_completion_refilter()
                     return true
                 },
                 Result::Err(e) => {
@@ -2181,7 +2671,7 @@ impl Editor {
             return self.lsp_apply_rename(msg)
         }
         if kind == "formatting" {
-            return self.lsp_apply_formatting(msg)
+            return self.lsp_apply_formatting(msg, extra == "save")
         }
         if kind == "codeAction" {
             return self.lsp_apply_code_actions(msg)

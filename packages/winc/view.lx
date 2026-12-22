@@ -12,6 +12,8 @@ use @palette::PALETTE_COMMANDS
 use @palette::PALETTE_NONE
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
+use @palette::PALETTE_CODE_ACTIONS
+use @palette::PALETTE_DIAGNOSTICS
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @search::count_matches
@@ -252,6 +254,12 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ed.palette_kind == PALETTE_RENAME {
         ph = 150.0f32
     }
+    if ed.palette_kind == PALETTE_DIAGNOSTICS {
+        ph = 300.0f32
+    }
+    if ed.palette_kind == PALETTE_CODE_ACTIONS {
+        ph = 240.0f32
+    }
     if height - 96.0f32 < ph {
         ph = height - 96.0f32
     }
@@ -266,6 +274,10 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         "Project Replace"
     } else if ed.palette_kind == PALETTE_RENAME {
         "Rename Symbol"
+    } else if ed.palette_kind == PALETTE_DIAGNOSTICS {
+        "Diagnostics"
+    } else if ed.palette_kind == PALETTE_CODE_ACTIONS {
+        "Code Actions"
     } else {
         "Command Palette"
     }
