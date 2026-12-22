@@ -187,10 +187,13 @@ fn main() {
         println("status=" + done.status)
         return
     }
-    let bmp = @view::render_frame(&ed, width, height, 1.0)
-    let png = encode(&bmp)
-
+    // 只有请求 `--out` 时才渲染并编码 PNG：默认命令行摘要不需要位图；`png::encode`
+    // 在 960×600 上仍受已知性能缺口影响（看板 P2），避免无谓等待。
+    let mut png_bytes: usize = 0usize
     if out_path.len() > 0 {
+        let bmp = @view::render_frame(&ed, width, height, 1.0)
+        let png = encode(&bmp)
+        png_bytes = png.len()
         match write_bytes(out_path, &png[..]) {
             Result::Ok(_) => println("snapshot=" + out_path),
             Result::Err(e) => println("snapshot_error=" + e),
@@ -221,5 +224,5 @@ fn main() {
         println("clipboard=")
     }
     println("status=" + ed.status)
-    println("png_bytes=" + to_string(png.len() as i64))
+    println("png_bytes=" + to_string(png_bytes as i64))
 }

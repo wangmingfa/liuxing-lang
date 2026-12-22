@@ -98,6 +98,15 @@ fn winc_headless_snapshot_outputs_png() {
 }
 
 #[test]
+fn winc_summary_without_out_skips_png_encoding() {
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx"]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("winc=0.1.0\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("png_bytes=0\n"), "stdout:\n{stdout}");
+    assert!(!stdout.contains("snapshot="), "stdout:\n{stdout}");
+}
+
+#[test]
 fn winc_opens_utf8_file_and_reports_status() {
     let dir = temp_dir("open");
     let src = dir.join("sample.lx");
