@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 键盘消费与快捷键（聚焦控件吞编辑键、未聚焦按键上报、对话框保留 Escape、focus replay） | wangmingfa | `feat/lxui-keys` | 2026-12-22 | `packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx`、`packages/lxui/examples/stage8_keys/` |
 | 复刻 Winc 桌面编辑器（设计先行 + 第一阶段垂直切片：文档/编辑/撤销/搜索/语法高亮/`ui` DSL 壳 + 缺口 TODO 与看板登记） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（缺口 TODO）、`.agents/TASKS.md` |
 
 

@@ -9,10 +9,16 @@
 
 use @event::Anim
 use @event::copy_opt
+use @event::copy_keys
+use @event::copy_shortcuts
 use @event::Event
 use @event::InputState
+use @event::Key
+use @event::KeyHolder
 use @event::MouseButton
 use @event::call
+use @event::key_equals
+use @event::keys_contain
 use @event::take
 use @geom::Point
 use @geom::Rect
@@ -241,6 +247,9 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
                     }
                 }
             }
+            Event::KeyDown { key } => {
+                state.keys.push(key)
+            }
             _ => {}
         }
         k = k + 1
@@ -383,6 +392,29 @@ fn response_for(state: &InputState, id: u64, rect: Rect, focusable: bool, wheel_
 /// 返回后 `state.fired` 标记本帧是否有回调触发（P13 稳定帧重建的重跑信号）。
 pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, events: &Vec<Event>): Vec<Response> {
     state.begin_frame()
+    state.keys = copy_keys(&state.pending_keys)
+    state.pending_keys = Vec::new()
+    state.shortcuts = copy_shortcuts(&state.pending_shortcuts)
+    state.pending_shortcuts = Vec::new()
+    if state.replay_active && state.replay_frame <= state.frame {
+        state.replay_focus = Option::None
+        state.replay_active = false
+    }
+    let kn = state.keys.len()
+    let mut ki: usize = 0
+    while ki < kn {
+        state.last_key = Option::Some(state.keys[ki])
+        state.key_down = true
+        ki = ki + 1
+    }
+    let sn = state.shortcuts.len()
+    let mut si: usize = 0
+    while si < sn {
+        if state.shortcuts[si].pastes() {
+            state.pasted = true
+        }
+        si = si + 1
+    }
 
     // 模态对话框：打开时保存先前焦点并清空焦点，关闭后恢复先前焦点。
     let modal_now = find_modal(& * root, Id::root())
@@ -403,6 +435,9 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
                 state.modal_prev_focus = Option::None
             }
         }
+    }
+    if state.modal_active {
+        claim_key(&mut * state, Key::Escape)
     }
 
     let a11y_fired = apply_a11y_requests(&mut * state, &mut * root, Id::root())
@@ -501,6 +536,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt)
     state.focus_order = focusables
     state.fired = fired
+    state.frame = state.frame + 1u64
     return out
 }
 
@@ -745,6 +781,65 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
     }
 
+    if !w.widget_keys.is_empty() {
+        state.key_holders.push(KeyHolder { id: id, keys: copy_keys(&w.widget_keys) })
+    }
+    if r.foc {
+        if is_text_editing(& * w) {
+            state.editing_focus = true
+            claim_editing(&mut * state)
+            let kn2 = state.keys.len()
+            let mut ki2: usize = 0
+            while ki2 < kn2 {
+                let kk = state.keys[ki2]
+                match &kk {
+                    Key::Ch { .. } => {
+                        claim_key(&mut * state, kk)
+                    }
+                    _ => {}
+                }
+                ki2 = ki2 + 1
+            }
+            let back = keys_contain(&state.keys, &Key::Backspace)
+            let paste = state.pasted
+            let mut append = ""
+            if paste {
+                append = state.text
+            }
+            match &state.last_char {
+                Option::Some(c) => {
+                    if append.len() > 0 {
+                        append = append + char_str(c)
+                    } else {
+                        append = char_str(c)
+                    }
+                }
+                Option::None => {}
+            }
+            if back || append.len() > 0 {
+                if apply_text_edit(&mut * w, back, append) {
+                    r.chg = true
+                }
+            }
+        }
+        if is_activation(& * w) {
+            claim_key(&mut * state, Key::Space)
+            claim_key(&mut * state, Key::Enter)
+            if keys_contain(&state.keys, &Key::Space) {
+                r.clk = true
+                r.clks = 1
+            }
+        }
+        if !w.widget_keys.is_empty() {
+            let nk = w.widget_keys.len()
+            let mut wi: usize = 0
+            while wi < nk {
+                claim_key(&mut * state, w.widget_keys[wi])
+                wi = wi + 1
+            }
+        }
+    }
+
     fire(&mut w.on_click, r.clk, &mut * fired)
     fire(&mut w.on_dblclick, r.double_clicked(), &mut * fired)
     fire(&mut w.on_secondary_click, r.sec, &mut * fired)
@@ -769,6 +864,151 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         k = k + 1
     }
     out.push(r)
+}
+
+fn claim_key(state: &mut InputState, key: Key) {
+    let mut found = false
+    let n = state.claimed_keys.len()
+    let mut i: usize = 0
+    while i < n {
+        if key_equals(&state.claimed_keys[i], &key) {
+            found = true
+        }
+        i = i + 1
+    }
+    if !found {
+        state.claimed_keys.push(key)
+    }
+}
+
+fn claim_editing(state: &mut InputState) {
+    claim_key(&mut * state, Key::Backspace)
+    claim_key(&mut * state, Key::Delete)
+    claim_key(&mut * state, Key::Left)
+    claim_key(&mut * state, Key::Right)
+    claim_key(&mut * state, Key::Up)
+    claim_key(&mut * state, Key::Down)
+    claim_key(&mut * state, Key::Home)
+    claim_key(&mut * state, Key::End)
+    claim_key(&mut * state, Key::Enter)
+    claim_key(&mut * state, Key::Space)
+}
+
+fn is_text_editing(w: &Widget): bool {
+    return match &w.content {
+        Content::TextInput { .. } => true,
+        Content::Textarea { .. } => true,
+        Content::NumberInput { .. } => true,
+        Content::Select { .. } => true,
+        Content::Combobox { .. } => true,
+        Content::TimeInput { .. } => true,
+        _ => false,
+    }
+}
+
+fn is_activation(w: &Widget): bool {
+    return match &w.content {
+        Content::Button { .. } => true,
+        Content::Toggle { .. } => true,
+        Content::Check { .. } => true,
+        Content::Radio { .. } => true,
+        Content::Switch { .. } => true,
+        Content::SidebarItem { .. } => true,
+        Content::MenuItem { .. } => true,
+        Content::Submenu { .. } => true,
+        Content::TreeItem { .. } => true,
+        _ => false,
+    }
+}
+
+fn char_str(c: char): str {
+    let mut out: Vec<u32> = Vec::new()
+    out.push(c as u32)
+    return str::from_chars(out)
+}
+
+fn backspace_str(s: str): str {
+    let n = s.len()
+    if n == 0 {
+        return s
+    }
+    let bytes = s.to_bytes()
+    let mut end = n - 1
+    while end > 0 && (bytes[end] & 192u8) == 128u8 {
+        end = end - 1
+    }
+    return s[0..end]
+}
+
+fn apply_text_edit(w: &mut Widget, back: bool, append: str): bool {
+    let mut cur = ""
+    let mut editable = false
+    match &w.content {
+        Content::TextInput { text, .. } => {
+            cur = text
+            editable = true
+        }
+        Content::Textarea { text, .. } => {
+            cur = text
+            editable = true
+        }
+        Content::NumberInput { text, .. } => {
+            cur = text
+            editable = true
+        }
+        Content::Select { text, .. } => {
+            cur = text
+            editable = true
+        }
+        Content::Combobox { text, .. } => {
+            cur = text
+            editable = true
+        }
+        Content::TimeInput { text, .. } => {
+            cur = text
+            editable = true
+        }
+        _ => {}
+    }
+    if !editable {
+        return false
+    }
+    let mut next = cur
+    if back {
+        next = backspace_str(next)
+    }
+    if append.len() > 0 {
+        next = next + append
+    }
+    let mut next_content: Option<Content> = Option::None
+    match &w.content {
+        Content::TextInput { placeholder, .. } => {
+            next_content = Option::Some(Content::TextInput { text: next, placeholder: placeholder })
+        }
+        Content::Textarea { placeholder, .. } => {
+            next_content = Option::Some(Content::Textarea { text: next, placeholder: placeholder })
+        }
+        Content::NumberInput { placeholder, .. } => {
+            next_content = Option::Some(Content::NumberInput { text: next, placeholder: placeholder })
+        }
+        Content::Select { placeholder, .. } => {
+            next_content = Option::Some(Content::Select { text: next, placeholder: placeholder })
+        }
+        Content::Combobox { placeholder, .. } => {
+            next_content = Option::Some(Content::Combobox { text: next, placeholder: placeholder })
+        }
+        Content::TimeInput { placeholder, .. } => {
+            next_content = Option::Some(Content::TimeInput { text: next, placeholder: placeholder })
+        }
+        _ => {}
+    }
+    match next_content {
+        Option::Some(c) => {
+            w.content = c
+        }
+        Option::None => {}
+    }
+    return true
 }
 
 fn node_index(tree: &LayoutTree, id: u64): i64 {

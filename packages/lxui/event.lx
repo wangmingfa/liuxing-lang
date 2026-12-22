@@ -43,6 +43,33 @@ pub copy enum Key {
     Ch { c: char },
 }
 
+/// 带修饰键的快捷键（对齐 cpui `Shortcut` 的交互子集）。
+pub copy struct Shortcut {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: char,
+}
+
+impl Shortcut {
+    /// 主修饰键（macOS 为 Command，其余平台为 Ctrl；本包统一按 `cmd` 标记）加字符键。
+    fn command(c: char): Shortcut {
+        return Shortcut { cmd: true, ctrl: false, alt: false, shift: false, key: c }
+    }
+
+    /// 是否为粘贴快捷键（Command/Ctrl + V）。
+    fn pastes(&self): bool {
+        return (self.cmd || self.ctrl) && self.key == 'v'
+    }
+}
+
+/// 声明了专属按键的控件条目（`key_pressed_on` 查询用）。
+pub struct KeyHolder {
+    pub id: u64,
+    pub keys: Vec<Key>,
+}
+
 /// 一条输入事件。`time` 为秒（来自平台时钟），只用于双击窗口判定；测试可注入任一时序。
 pub enum Event {
     Move { x: f32, y: f32, time: f64 },
@@ -178,6 +205,30 @@ pub struct InputState {
     pub a11y_text: Option<PendingText>,
     /// 待应用的辅助技术 Increment/Decrement 动作。
     pub a11y_step: Option<PendingStep>,
+    /// 本帧原始按键（`KeyDown` 事件或 `push_key` 注入；未消费查询用）。
+    pub keys: Vec<Key>,
+    /// 下一帧待注入的按键（`push_key` 写入，`dispatch` 开头搬入 `keys`）。
+    pub pending_keys: Vec<Key>,
+    /// 本帧快捷键（`push_shortcut` 注入）。
+    pub shortcuts: Vec<Shortcut>,
+    /// 下一帧待注入的快捷键。
+    pub pending_shortcuts: Vec<Shortcut>,
+    /// 本帧被聚焦控件/模态对话框消费的按键（`key_pressed` 排除）。
+    pub claimed_keys: Vec<Key>,
+    /// 本帧声明了专属按键的控件（`key_pressed_on` 查询）。
+    pub key_holders: Vec<KeyHolder>,
+    /// 本帧焦点重放目标（`request_focus` 写入；同帧 `key_pressed_on`/`pasted_on` 用）。
+    pub replay_focus: Option<u64>,
+    /// 焦点重放是否待下一帧清除（跨帧保持一帧）。
+    pub replay_active: bool,
+    /// 已完成的派发帧计数（`request_focus` 用帧号决定重放何时清除）。
+    pub frame: u64,
+    /// 本次焦点重放所属帧号。
+    pub replay_frame: u64,
+    /// 本帧待粘贴/输入文本（平台层或测试注入）。
+    pub text: str,
+    /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
+    pub editing_focus: bool,
 }
 
 /// 待写入的文本值（辅助技术 SetValue）。
@@ -248,6 +299,18 @@ impl InputState {
             a11y_focus: Option::None,
             a11y_text: Option::None,
             a11y_step: Option::None,
+            keys: Vec::new(),
+            pending_keys: Vec::new(),
+            shortcuts: Vec::new(),
+            pending_shortcuts: Vec::new(),
+            claimed_keys: Vec::new(),
+            key_holders: Vec::new(),
+            replay_focus: Option::None,
+            replay_active: false,
+            frame: 0u64,
+            replay_frame: 0u64,
+            text: "",
+            editing_focus: false,
         }
     }
 
@@ -332,6 +395,9 @@ impl InputState {
         self.focus_gained = false
         self.prev_hover = copy_ids(&self.hover)
         self.prev_focus = copy_opt(&self.focus)
+        self.claimed_keys = Vec::new()
+        self.key_holders = Vec::new()
+        self.editing_focus = false
     }
 
     /// 摄入一条事件的几何无关部分（指针位置、按键位图、点击计数、滚轮/键盘边沿）。
@@ -477,6 +543,165 @@ pub fn call(f: Option<fn()>) {
         Option::Some(g) => { g() }
         Option::None => {}
     }
+}
+
+/// 入队一个按键（下一帧 `dispatch` 开头搬入 `keys`）。
+pub fn push_key(state: &mut InputState, key: Key) {
+    state.pending_keys.push(key)
+}
+
+/// 入队一个快捷键（下一帧 `dispatch` 开头搬入 `shortcuts`）。
+pub fn push_shortcut(state: &mut InputState, shortcut: Shortcut) {
+    state.pending_shortcuts.push(shortcut)
+}
+
+/// 两个按键是否相同（`Key` 无 `==`，逐变体比较）。
+pub fn key_equals(a: &Key, b: &Key): bool {
+    return match a {
+        Key::Enter => match b { Key::Enter => true, _ => false },
+        Key::Escape => match b { Key::Escape => true, _ => false },
+        Key::Tab => match b { Key::Tab => true, _ => false },
+        Key::Backtab => match b { Key::Backtab => true, _ => false },
+        Key::Space => match b { Key::Space => true, _ => false },
+        Key::Backspace => match b { Key::Backspace => true, _ => false },
+        Key::Delete => match b { Key::Delete => true, _ => false },
+        Key::Left => match b { Key::Left => true, _ => false },
+        Key::Right => match b { Key::Right => true, _ => false },
+        Key::Up => match b { Key::Up => true, _ => false },
+        Key::Down => match b { Key::Down => true, _ => false },
+        Key::Home => match b { Key::Home => true, _ => false },
+        Key::End => match b { Key::End => true, _ => false },
+        Key::PageUp => match b { Key::PageUp => true, _ => false },
+        Key::PageDown => match b { Key::PageDown => true, _ => false },
+        Key::Ch { c } => match b { Key::Ch { c: d } => c == d, _ => false },
+    }
+}
+
+/// 按键序列是否包含 `key`。
+pub fn keys_contain(keys: &Vec<Key>, key: &Key): bool {
+    let n = keys.len()
+    let mut i: usize = 0
+    while i < n {
+        if key_equals(&keys[i], key) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 两个快捷键是否相同。
+pub fn shortcut_equals(a: &Shortcut, b: &Shortcut): bool {
+    return a.cmd == b.cmd && a.ctrl == b.ctrl && a.alt == b.alt && a.shift == b.shift && a.key == b.key
+}
+
+/// 快捷键序列是否包含 `s`。
+pub fn shortcuts_contain(list: &Vec<Shortcut>, s: &Shortcut): bool {
+    let n = list.len()
+    let mut i: usize = 0
+    while i < n {
+        if shortcut_equals(&list[i], s) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 复制按键序列。
+pub fn copy_keys(src: &Vec<Key>): Vec<Key> {
+    let mut out: Vec<Key> = Vec::new()
+    let n = src.len()
+    let mut i: usize = 0
+    while i < n {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+/// 复制快捷键序列。
+pub fn copy_shortcuts(src: &Vec<Shortcut>): Vec<Shortcut> {
+    let mut out: Vec<Shortcut> = Vec::new()
+    let n = src.len()
+    let mut i: usize = 0
+    while i < n {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+/// `key` 本帧是否按下且未被聚焦控件/模态对话框消费（对齐 cpui `Ui::key_pressed`）。
+pub fn key_pressed(state: &InputState, key: Key): bool {
+    return keys_contain(&state.keys, &key) && !keys_contain(&state.claimed_keys, &key)
+}
+
+/// `shortcut` 本帧是否按下且未被文本编辑控件消费（对齐 cpui `Ui::shortcut_pressed`）。
+pub fn shortcut_pressed(state: &InputState, shortcut: Shortcut): bool {
+    if !shortcuts_contain(&state.shortcuts, &shortcut) {
+        return false
+    }
+    if state.editing_focus && (shortcut.cmd || shortcut.ctrl) && shortcut.key == 'a' {
+        return false
+    }
+    return true
+}
+
+fn holder_has_key(holders: &Vec<KeyHolder>, id: u64, key: &Key): bool {
+    let n = holders.len()
+    let mut i: usize = 0
+    while i < n {
+        if holders[i].id == id && keys_contain(&holders[i].keys, key) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// `key` 是否在拥有焦点的控件 `target` 上按下（该控件声明了此键，对齐 cpui `Ui::key_pressed_on`）。
+pub fn key_pressed_on(state: &InputState, target: u64, key: Key): bool {
+    if !keys_contain(&state.keys, &key) {
+        return false
+    }
+    let focused = match &state.focus {
+        Option::Some(v) => v == target,
+        Option::None => false,
+    }
+    let replay = match &state.replay_focus {
+        Option::Some(v) => v == target,
+        Option::None => false,
+    }
+    if !focused && !replay {
+        return false
+    }
+    return holder_has_key(&state.key_holders, target, &key)
+}
+
+/// `target` 本帧是否收到粘贴（焦点重放目标也算）。
+pub fn pasted_on(state: &InputState, target: u64): bool {
+    if !state.pasted {
+        return false
+    }
+    let focused = match &state.focus {
+        Option::Some(v) => v == target,
+        Option::None => false,
+    }
+    let replay = match &state.replay_focus {
+        Option::Some(v) => v == target,
+        Option::None => false,
+    }
+    return focused || replay
+}
+
+/// 请求把焦点移到 `id`（本帧生效并重放当前输入，对齐 cpui `Ui::focus`）。
+pub fn request_focus(state: &mut InputState, id: u64) {
+    state.focus = Option::Some(id)
+    state.replay_focus = Option::Some(id)
+    state.replay_active = true
+    state.replay_frame = state.frame + 1u64
+    state.repaint = true
 }
 
 impl Key {

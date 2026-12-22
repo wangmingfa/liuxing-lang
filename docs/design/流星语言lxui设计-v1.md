@@ -1233,6 +1233,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：平台无障碍 API 绑定（AT-SPI / UIA / NSAccessibility）与屏幕阅读器冒烟；ARIA live region；键盘导航树；`text_inside_a_widget_is_not_listed_twice` 的 Label 去重与 `keys_and_alerts_are_read_once` 的 Kbd/Alert 合并口径；辅助技术动作一次只排队一个目标（同帧多次调用后者覆盖前者）。
 - **踩坑**：`Option<fn(str)>` / `Option<fn(f32)>` 字段解构后调用会生成 `lx_closure` 调用签名（`too many arguments to function call, expected 1, have 2`），`take<T>` 泛型同样受影响；回调改为无参 `fn()`（示例通过无障碍树回读新值断言），缺陷已回写待认领池；`accessibility_action` 的 Click 会覆盖 Focus，同帧排队时示例分两帧派发；`Widget::heading` 原映射 `Content::Text`，需显式标 `a11y_role` 才能导出 `ROLE_HEADING`。
 
+### 7.82 阶段 8 测试移植第十批：键盘消费与快捷键（focus replay / 模态 Escape）（2026-12-22）
+
+对照 cpui `tests/integration/keys.rs` 与 `src/context/focus.rs` / `src/input.rs`，给 lxui 补上按键消费、上报与焦点重放模型。
+
+- **快捷键与按键状态（`event.lx`）**：新增 `Shortcut { cmd, ctrl, alt, shift, key }`（`command(c)`、`pastes()`）与 `KeyHolder { id, keys }`；`InputState` 新增 `keys`/`pending_keys`/`shortcuts`/`pending_shortcuts`/`claimed_keys`/`key_holders`/`replay_focus`/`replay_active`/`frame`/`replay_frame`/`text`/`editing_focus`；新增 `push_key`/`push_shortcut`/`key_equals`/`keys_contain`/`shortcut_equals`/`shortcuts_contain`/`copy_keys`/`copy_shortcuts`/`key_pressed`/`shortcut_pressed`/`key_pressed_on`/`pasted_on`/`request_focus`；`begin_frame` 清空 `claimed_keys`/`key_holders`/`editing_focus`，`dispatch` 开头把 pending 队列搬入本帧并清空，帧末递增 `frame`。
+- **控件专属按键（`widget.lx`）**：`Widget` 新增 `widget_keys: Vec<Key>` 与链式方法 `keys(&[Key])`（声明控件聚焦时处理的按键并同时置 `focusable = true`，对齐 cpui `Canvas::keys`）。
+- **派发消费（`dispatch.lx`）**：`Event::KeyDown` 也推入 `state.keys`；模态打开时 `claimed_keys` 加入 Escape；聚焦文本编辑控件（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput）消费编辑键（Backspace/Delete/方向/Home/End/Enter/Space/字符键）但不吞 Escape，Backspace 按 UTF-8 字符边界删除前一个字符，`Char` 追加字符、粘贴快捷键把 `state.text` 追加到文本；聚焦可激活控件（Button/Toggle/Check/Radio/Switch/SidebarItem/MenuItem/Submenu/TreeItem）消费 Space/Enter 并触发点击；声明 `widget_keys` 的控件消费其声明的键；`request_focus` 的焦点重放跨一帧保持（`key_pressed_on`/`pasted_on` 可命中，应用级 `key_pressed` 因已消费不重复触发）。
+- **验证**：新增 `examples/stage8_keys/`（`lx.toml` + `main.lx`），输出 7 行：`keys_unfocused backspace=true enter=true text=张三`、`keys_input backspace=false text=张 left=false escape=true`、`keys_button clicks=1 enter=false space=false after=3 backspace=true`、`keys_move first=false second=true text=张`、`keys_modal escape=false closed=true after=true`、`replay_key actions=1 raw=true received=true app=false`、`replay_paste actions=1 raw=true received=true text=abc`；`crates/lx/tests/lxui.rs::stage8_keys_ports_cpui_keys_assertions` 逐行断言。
+- **边界（明确不做）**：完整 `KeySet`（WordLeft/WordRight/SelectAll/Cut/Undo/Redo 等编辑动作与文本选区/剪贴板）、IME 组合输入、按键重复与长按、平台键码映射；文本编辑仅支持尾部追加与尾字符删除，光标移动键只消费不移动插入点。
+- **踩坑**：lx 里 `&mut Widget` 传给 `&Widget`/`&mut Widget` 形参前必须显式重借用（`& *w` / `&mut *w`），否则整体被移动（`LX0201`）；`match &w.content` 分支内直接给 `w.content` 赋值会与共享借用冲突（`LX0217`），需先构造 `Option<Content>` 再在 match 外赋值；`claimed_keys` 的 `keys_contain` 判断与 `push` 相邻会触发共享借用冲突，改为手写循环；`Widget` 的 `on_*` 回调是每帧一次性 `take` 消费，示例复用值树时需每帧重建控件树（对齐 cpui 每帧重建 UI）才能重复触发回调。
+
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

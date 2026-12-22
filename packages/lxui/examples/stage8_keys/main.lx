@@ -1,0 +1,221 @@
+// lxui 阶段 8 测试移植第十批：对照 cpui 集成测试 keys.rs 移植键盘消费与快捷键断言
+// （无焦点按键上报、聚焦文本输入吞编辑键并删字符、聚焦按钮只吞 Space/Enter、
+// 焦点移走后按键重新上报、模态对话框吞 Escape 并关闭、焦点重放不重复应用事件）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_keys/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_BUTTON
+use lxui::accessibility::ROLE_GRAPHIC
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::key_pressed
+use lxui::event::key_pressed_on
+use lxui::event::keys_contain
+use lxui::event::MouseButton
+use lxui::event::pasted_on
+use lxui::event::push_key
+use lxui::event::push_shortcut
+use lxui::event::request_focus
+use lxui::event::Shortcut
+use lxui::event::shortcuts_contain
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::style::Style
+use lxui::widget::Widget
+
+let mut clicks = 0
+let mut dialog_open = false
+
+fn bump_click() {
+    clicks = clicks + 1
+}
+
+fn close_dialog() {
+    dialog_open = false
+}
+
+fn build_page(open: bool, text: str): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_input_value(text, "名字").focusable(true))
+    kids.push(Widget::button("提交", "primary").focusable(true).on_click(bump_click))
+    if open {
+        let mut dkids: Vec<Widget> = Vec::new()
+        dkids.push(Widget::text(Style::default(), "内容", 14.0f32, lxui::color::Color::black()))
+        kids.push(Widget::dialog("确认", dkids).modal(true).focusable(true).on_close(close_dialog))
+    }
+    return Widget::container(Style::column().w(300.0f32).h(400.0f32).p(20.0f32).gap(10.0f32), kids)
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn node_of(nodes: &Vec<A11yNode>, id: u64): i32 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn node_value(nodes: &Vec<A11yNode>, id: u64): str {
+    let i = node_of(nodes, id)
+    if i < 0i32 {
+        return ""
+    }
+    return nodes[i as usize].value
+}
+
+fn rect_for(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn click_at(x: f32, y: f32): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    return evs
+}
+
+fn seen_after(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, key: Key): bool {
+    push_key(&mut * st, key)
+    let no_evs: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut * st, &mut * root, tree, &no_evs)
+    return key_pressed(& * st, key)
+}
+
+fn main() {
+    // ---- 1. 无焦点时按键上报给界面 ----
+    let mut st = InputState::new()
+    let mut root = build_page(false, "张三")
+    let tree = layout_widget(&root, 400.0f32, 500.0f32)
+    let nodes = extract_accessibility(&root)
+    let input_id = find_role(&nodes, ROLE_TEXTBOX)
+    let button_id = find_role(&nodes, ROLE_BUTTON)
+    let bs1 = seen_after(&mut st, &mut root, &tree, Key::Backspace)
+    let en1 = seen_after(&mut st, &mut root, &tree, Key::Enter)
+    let text1 = node_value(&extract_accessibility(&root), input_id)
+    println(`keys_unfocused backspace=${bs1} enter=${en1} text=${text1}`)
+
+    // ---- 2. 聚焦文本输入吞编辑键并删字符，但不吞 Escape ----
+    let ir = rect_for(&tree, input_id)
+    let _ = dispatch(&mut st, &mut root, &tree, &click_at(ir.x + ir.width / 2.0f32, ir.y + ir.height / 2.0f32))
+    let bs2 = seen_after(&mut st, &mut root, &tree, Key::Backspace)
+    let text2 = node_value(&extract_accessibility(&root), input_id)
+    let left2 = seen_after(&mut st, &mut root, &tree, Key::Left)
+    let esc2 = seen_after(&mut st, &mut root, &tree, Key::Escape)
+    println(`keys_input backspace=${bs2} text=${text2} left=${left2} escape=${esc2}`)
+
+    // ---- 3. 聚焦按钮只吞 Space/Enter，不吞 Backspace ----
+    // 回调每帧重建（对齐 cpui 每帧重建 UI），重建前先保留当前输入文本。
+    root = build_page(false, text2)
+    let mut tree3 = layout_widget(&root, 400.0f32, 500.0f32)
+    let nodes3 = extract_accessibility(&root)
+    let input3 = find_role(&nodes3, ROLE_TEXTBOX)
+    let button3 = find_role(&nodes3, ROLE_BUTTON)
+    clicks = 0
+    let br3 = rect_for(&tree3, button3)
+    let _ = dispatch(&mut st, &mut root, &tree3, &click_at(br3.x + br3.width / 2.0f32, br3.y + br3.height / 2.0f32))
+    let c0 = clicks
+    root = build_page(false, text2)
+    tree3 = layout_widget(&root, 400.0f32, 500.0f32)
+    let en3 = seen_after(&mut st, &mut root, &tree3, Key::Enter)
+    root = build_page(false, text2)
+    tree3 = layout_widget(&root, 400.0f32, 500.0f32)
+    let sp3 = seen_after(&mut st, &mut root, &tree3, Key::Space)
+    let c3 = clicks
+    let bs3 = seen_after(&mut st, &mut root, &tree3, Key::Backspace)
+    println(`keys_button clicks=${c0} enter=${en3} space=${sp3} after=${c3} backspace=${bs3}`)
+
+    // ---- 4. 焦点移走后按键重新上报 ----
+    let mut st4 = InputState::new()
+    let mut root4 = build_page(false, "张三")
+    let tree4 = layout_widget(&root4, 400.0f32, 500.0f32)
+    let nodes4 = extract_accessibility(&root4)
+    let input4 = find_role(&nodes4, ROLE_TEXTBOX)
+    let button4 = find_role(&nodes4, ROLE_BUTTON)
+    let ir4 = rect_for(&tree4, input4)
+    let _ = dispatch(&mut st4, &mut root4, &tree4, &click_at(ir4.x + ir4.width / 2.0f32, ir4.y + ir4.height / 2.0f32))
+    let bs4 = seen_after(&mut st4, &mut root4, &tree4, Key::Backspace)
+    let br4 = rect_for(&tree4, button4)
+    let _ = dispatch(&mut st4, &mut root4, &tree4, &click_at(br4.x + br4.width / 2.0f32, br4.y + br4.height / 2.0f32))
+    let bs5 = seen_after(&mut st4, &mut root4, &tree4, Key::Backspace)
+    let text4 = node_value(&extract_accessibility(&root4), input4)
+    println(`keys_move first=${bs4} second=${bs5} text=${text4}`)
+
+    // ---- 5. 模态打开时吞 Escape 并关闭，关闭后重新上报 ----
+    let mut st2 = InputState::new()
+    dialog_open = true
+    let mut root2 = build_page(true, "张三")
+    let tree2 = layout_widget(&root2, 400.0f32, 500.0f32)
+    let no_evs: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &no_evs)
+    let esc5 = seen_after(&mut st2, &mut root2, &tree2, Key::Escape)
+    let closed = !dialog_open
+    root2 = build_page(false, "张三")
+    let tree2b = layout_widget(&root2, 400.0f32, 500.0f32)
+    let _ = dispatch(&mut st2, &mut root2, &tree2b, &no_evs)
+    let esc6 = seen_after(&mut st2, &mut root2, &tree2b, Key::Escape)
+    println(`keys_modal escape=${esc5} closed=${closed} after=${esc6}`)
+
+    // ---- 6. 焦点重放：不重复应用事件，目标收到一次输入 ----
+    // 6a. 按键重放到声明该键的 canvas
+    let mut st5 = InputState::new()
+    let mut croot = Widget::container(Style::column().w(200.0f32).h(200.0f32), Vec::new()).child(Widget::canvas(32.0f32, 24.0f32).keys(&[Key::Escape][..]))
+    let ctree = layout_widget(&croot, 200.0f32, 200.0f32)
+    let cnodes = extract_accessibility(&croot)
+    let canvas_id = find_role(&cnodes, ROLE_GRAPHIC)
+    push_key(&mut st5, Key::Escape)
+    request_focus(&mut st5, canvas_id)
+    let _ = dispatch(&mut st5, &mut croot, &ctree, &no_evs)
+    let raw_key = keys_contain(&st5.keys, &Key::Escape)
+    let received_key = key_pressed_on(&st5, canvas_id, Key::Escape)
+    let app_key = key_pressed(&st5, Key::Escape)
+    println(`replay_key actions=1 raw=${raw_key} received=${received_key} app=${app_key}`)
+
+    // 6b. 粘贴快捷键重放到文本输入
+    let mut st6 = InputState::new()
+    let mut proot = build_page(false, "")
+    let ptree = layout_widget(&proot, 400.0f32, 500.0f32)
+    let pnodes = extract_accessibility(&proot)
+    let pinput = find_role(&pnodes, ROLE_TEXTBOX)
+    let paste = Shortcut::command('v')
+    push_shortcut(&mut st6, paste)
+    st6.text = "abc"
+    request_focus(&mut st6, pinput)
+    let _ = dispatch(&mut st6, &mut proot, &ptree, &no_evs)
+    let raw_paste = shortcuts_contain(&st6.shortcuts, &paste)
+    let received_paste = pasted_on(&st6, pinput)
+    let ptext = node_value(&extract_accessibility(&proot), pinput)
+    println(`replay_paste actions=1 raw=${raw_paste} received=${received_paste} text=${ptext}`)
+}

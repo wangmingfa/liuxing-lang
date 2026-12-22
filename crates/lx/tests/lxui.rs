@@ -1772,3 +1772,40 @@ fn stage8_a11y_ports_cpui_access_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_keys_ports_cpui_keys_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_keys/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 keys demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "keys_unfocused backspace=true enter=true text=张三",
+            "keys_input backspace=false text=张 left=false escape=true",
+            "keys_button clicks=1 enter=false space=false after=3 backspace=true",
+            "keys_move first=false second=true text=张",
+            "keys_modal escape=false closed=true after=true",
+            "replay_key actions=1 raw=true received=true app=false",
+            "replay_paste actions=1 raw=true received=true text=abc",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

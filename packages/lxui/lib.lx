@@ -588,6 +588,14 @@
 //! - `accessibility.lx` 新增 `extract_accessibility_state`、`A11yAction`、`accessibility_action`；
 //! - `event.lx` 新增模态状态与辅助技术待办槽；`dispatch.lx` 新增模态阻止、Escape 关闭与焦点恢复；
 //! - 新增 `examples/stage8_a11y/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十批（设计稿 §7.82）：
+//! - `event.lx` 新增 `Shortcut`、`KeyHolder`、按键/快捷键队列与 `claimed_keys`、`key_pressed`/
+//!   `key_pressed_on`/`shortcut_pressed`/`pasted_on`/`request_focus`；
+//! - `widget.lx` 新增 `widget_keys` 与 `.keys(&[Key])`（同时置可聚焦）；
+//! - `dispatch.lx` 接入按键消费（聚焦文本输入吞编辑键并删字符、按钮吞 Space/Enter、模态吞 Escape）、
+//!   焦点重放与粘贴文本写入；
+//! - 新增 `examples/stage8_keys/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

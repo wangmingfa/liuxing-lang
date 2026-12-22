@@ -4,6 +4,7 @@
 // 回调按值 move 出即调（见 `event.lx` 的 `take`/`call`），值树每帧重建，天然符合即时模式（设计稿 §5.4）。
 
 use @color::Color
+use @event::Key
 use @font::text_height
 use @font::text_width
 use @geom::Rect
@@ -414,6 +415,8 @@ pub struct Widget {
     pub active_look: Option<Look>,
     /// 焦点在本节点或子节点内时的外观差异。
     pub focus_look: Option<Look>,
+    /// 控件聚焦时自行处理的按键（对齐 cpui `Canvas::keys`）。
+    pub widget_keys: Vec<Key>,
 }
 
 impl Widget {
@@ -473,6 +476,7 @@ impl Widget {
             hover_look: Option::None,
             active_look: Option::None,
             focus_look: Option::None,
+            widget_keys: Vec::new(),
         }
     }
 
@@ -540,6 +544,21 @@ impl Widget {
     fn on_value(self, f: fn()): Widget {
         let mut w = self
         w.on_value = Option::Some(f)
+        return w
+    }
+
+    /// 声明控件聚焦时处理的按键（同时使其可聚焦，对齐 cpui `Canvas::keys`）。
+    fn keys(self, keys: &[Key]): Widget {
+        let mut w = self
+        let mut out: Vec<Key> = Vec::new()
+        let n = keys.len()
+        let mut i: usize = 0
+        while i < n {
+            out.push(keys[i])
+            i = i + 1
+        }
+        w.widget_keys = out
+        w.focusable = true
         return w
     }
 
