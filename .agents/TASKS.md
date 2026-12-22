@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
-| lxui 文本选择与剪贴板（可选中标签拖选/双击选词/三击全选/Escape 折叠/Cmd-Ctrl+C 复制、文本输入双击选词、选区高亮绘制） | wangmingfa | `feat/lxui-selection` | 2026-12-22 | `packages/lxui/selection.lx`、`packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`packages/lxui/examples/stage8_selection/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -43,7 +42,8 @@
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
 | P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
 | P1 | `Option<fn(str)>` / `Option<fn(f32)>` 字段或泛型 `take<T>` 取出的带参函数指针调用生成 `lx_closure` 调用签名错误（`too many arguments to function call, expected 1, have 2`；无参 `Option<fn()>` 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 无障碍回调踩坑发现（`on_change`/`on_value` 改为无参 `fn()` 绕行）；验收：带参函数指针经 `Option`/泛型调用与直接调用一致，最小回归通过 |
-| P2 | lxui 文本选择与剪贴板：`selectable` 文本拖选复制、双击选词、三击全选、文本输入双击选词 | 大 | `packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `selection.rs`）；验收：选择区间与复制内容可断言 |
+| P2 | lxui 文本排版测量剩余：`letter_spacing`/`line_height` 定制与 `line_clamp` 省略号排版；`Content::Text`/`RichText` 的 `intrinsic_size` 按折行宽度计算高度（当前恒按单行），使折行/截断标签高度可自动测量 | 中 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 文本选择批次发现（cpui `selection.rs::tracked_labels_wrap_and_copy_from_the_visible_line` 的 24/48 高度与省略号边界未移植）；验收：折行/截断标签高度与可见行文本偏移可断言，示例补回该测试 |
+| P2 | lxui 文本选择剩余：Shift+点击扩展选区、拖拽自动滚动、选区替换/剪切/删除编辑、`Content::RichText` 选区高亮、密码框选区显示、无障碍导出选区、系统剪贴板桥接 | 中 | `packages/lxui/selection.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx` | 12-22 文本选择批次边界；验收：各子项按 cpui 行为补断言与示例 |
 | P2 | lxui 主题运行时与控件高度接线：appearance 切换 light/dark 渐入动画、控件高度取自主题（按钮/输入框/select/tabs 当前硬编码 32，`compact()` 不改变控件布局）、scoped theme（`with_theme`）、`painter_reports_the_interaction_state`、系统 `text_scale` 接入（token 派生/`with_radius`/`compact`/`with_text_scale` 已由 §7.74 落地） | 中 | `packages/lxui/theme.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/dispatch.lx` | 12-22 阶段 8 测试移植第二批更新（cpui `theme.rs`）；验收：主题切换动画与控件高度随主题/compact 变化可断言 |
 | P2 | lxui 其余 cpui 集成测试主题缺口：IME、JPEG/WebP 解码、字体继承、pointer DnD、transform、rounded clip、smooth scroll、popup/submenu、rich text、form/combobox/calendar/tree 等（73 个测试文件剩余主题） | 大 | `packages/lxui/*.lx`、`crates/lx/tests/lxui.rs` | 12-22 阶段 8 测试移植第一批盘点；验收：按主题分批移植，每批把可跑通断言落为示例/回归并把剩余缺口拆行回写 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |
@@ -97,6 +97,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第十二批：文本选择与剪贴板（`selection.lx`、`selectable` 拖选/双击选词/三击全选/Escape 折叠/Cmd-Ctrl+C 复制、文本输入双击选词、选区高亮绘制）（§7.84） | wangmingfa | `feat/lxui-selection` | 2026-12-22 | `302dc99` |
 | lxui 阶段 8 测试移植第十一批：表格排序（`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction`、方向箭头绘制、`InputState.sorts` 跨帧状态）（§7.83） | wangmingfa | `feat/lxui-table-sort` | 2026-12-22 | `5f37bc9` |
 | lxui 阶段 8 测试移植第十批：键盘消费与快捷键（聚焦控件吞编辑键、未聚焦按键上报、模态 Escape、focus replay、Shortcut/KeyHolder、`Widget::keys`）（§7.82） | wangmingfa | `feat/lxui-keys` | 2026-12-22 | `fdd897f` |
 | lxui 阶段 8 测试移植第九批：无障碍运行时（`extract_accessibility_state` 动态焦点/zoom/模态子树过滤、`A11yAction`/`accessibility_action` Click/Focus/SetValue/Increment/Decrement、模态阻止背景输入与无障碍导出、Escape 关闭恢复焦点、`a11y_label`/`alt`/`heading` 角色）（§7.81） | wangmingfa | `feat/lxui-a11y` | 2026-12-22 | `d0c134d` |
