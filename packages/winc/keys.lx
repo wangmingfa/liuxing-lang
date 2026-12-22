@@ -50,12 +50,19 @@ pub fn action_ids(): Vec<str> {
     out.push("panel_case")
     out.push("panel_word")
     out.push("panel_regex")
+    out.push("lsp_completion")
+    out.push("lsp_hover")
+    out.push("lsp_definition")
+    out.push("lsp_rename")
+    out.push("lsp_format")
+    out.push("lsp_code_action")
+    out.push("lsp_cancel")
     return out
 }
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" => true,
+        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" => true,
         _ => false,
     }
 }
@@ -100,6 +107,13 @@ pub fn default_keymap(): Keymap {
     b.push(mk("panel_case", false, true, false, "c"))
     b.push(mk("panel_word", false, true, false, "w"))
     b.push(mk("panel_regex", false, true, false, "r"))
+    b.push(mk("lsp_completion", false, true, false, " "))
+    b.push(mk("lsp_hover", false, true, false, "h"))
+    b.push(mk("lsp_definition", false, true, false, "d"))
+    b.push(mk("lsp_rename", false, true, false, "n"))
+    b.push(mk("lsp_format", false, true, true, "f"))
+    b.push(mk("lsp_code_action", false, true, false, "."))
+    b.push(mk("lsp_cancel", false, true, false, "\\"))
     return Keymap { bindings: b }
 }
 

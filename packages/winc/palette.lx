@@ -9,6 +9,7 @@ pub const PALETTE_QUICK_OPEN: i32 = 1
 pub const PALETTE_COMMANDS: i32 = 2
 pub const PALETTE_PROJECT_SEARCH: i32 = 3
 pub const PALETTE_PROJECT_REPLACE: i32 = 4
+pub const PALETTE_RENAME: i32 = 5
 
 pub const CMD_SAVE: str = "save"
 pub const CMD_CLOSE: str = "close"
@@ -24,6 +25,13 @@ pub const CMD_PROJECT_REPLACE: str = "project_replace"
 pub const CMD_THEME_DARK: str = "theme_dark"
 pub const CMD_THEME_LIGHT: str = "theme_light"
 pub const CMD_THEME_CONTRAST: str = "theme_contrast"
+pub const CMD_LSP_COMPLETION: str = "lsp_completion"
+pub const CMD_LSP_HOVER: str = "lsp_hover"
+pub const CMD_LSP_DEFINITION: str = "lsp_definition"
+pub const CMD_LSP_RENAME: str = "lsp_rename"
+pub const CMD_LSP_FORMAT: str = "lsp_format"
+pub const CMD_LSP_CODE_ACTION: str = "lsp_code_action"
+pub const CMD_LSP_CANCEL: str = "lsp_cancel"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -41,6 +49,13 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_THEME_DARK)
     out.push(CMD_THEME_LIGHT)
     out.push(CMD_THEME_CONTRAST)
+    out.push(CMD_LSP_COMPLETION)
+    out.push(CMD_LSP_HOVER)
+    out.push(CMD_LSP_DEFINITION)
+    out.push(CMD_LSP_RENAME)
+    out.push(CMD_LSP_FORMAT)
+    out.push(CMD_LSP_CODE_ACTION)
+    out.push(CMD_LSP_CANCEL)
     return out
 }
 
@@ -60,6 +75,13 @@ pub fn command_title(id: str): str {
         "theme_dark" => "Theme: Dark",
         "theme_light" => "Theme: Light",
         "theme_contrast" => "Theme: High Contrast",
+        "lsp_completion" => "LSP: Completion",
+        "lsp_hover" => "LSP: Hover",
+        "lsp_definition" => "LSP: Go to Definition",
+        "lsp_rename" => "LSP: Rename Symbol…",
+        "lsp_format" => "LSP: Format Document",
+        "lsp_code_action" => "LSP: Code Action",
+        "lsp_cancel" => "LSP: Cancel Requests",
         _ => id,
     }
 }
@@ -76,6 +98,13 @@ pub fn command_hint(id: str): str {
         "command_palette" => "⇧⌘P",
         "project_search" => "⇧⌘F",
         "project_replace" => "⇧⌘H",
+        "lsp_completion" => "⌥Space",
+        "lsp_hover" => "⌥H",
+        "lsp_definition" => "⌥D",
+        "lsp_rename" => "⌥N",
+        "lsp_format" => "⌥⇧F",
+        "lsp_code_action" => "⌥.",
+        "lsp_cancel" => "⌥\\",
         _ => "",
     }
 }

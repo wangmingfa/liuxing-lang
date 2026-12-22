@@ -38,6 +38,7 @@ use winc::palette::PALETTE_NONE
 use winc::palette::PALETTE_PROJECT_REPLACE
 use winc::palette::PALETTE_PROJECT_SEARCH
 use winc::palette::PALETTE_QUICK_OPEN
+use winc::palette::PALETTE_RENAME
 use winc::scroll::discrete_scroll_lines
 use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
@@ -444,7 +445,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 14usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 21usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -1029,13 +1030,17 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 23usize)
+    assert(action_ids().len() == 30usize)
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
+    assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
     let km = default_keymap()
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
     assert(action_hint(&km, "cycle_theme") == "⌥⌘T")
     assert(action_hint(&km, "panel_case") == "⌥C")
+    assert(action_hint(&km, "lsp_completion") == "⌥Space")
+    assert(action_hint(&km, "lsp_format") == "⌥⇧F")
+    assert(action_hint(&km, "lsp_cancel") == "⌥\\")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
     assert(find_action(&km, &c_ps, false) == "command_palette")
@@ -1047,6 +1052,16 @@ fn check_keymap_table() {
         Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
     }
     assert(find_action(&km, &c_y, false) == "redo")
+    let c_alt_space = match parse_chord("alt+space") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_space, false) == "lsp_completion")
+    let c_alt_n = match parse_chord("alt+n") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_n, false) == "lsp_rename")
 
     // 覆盖：改绑、解绑、给未绑定 action 加键、释放冲突键后复用。
     let mut ov: Vec<(str, str)> = Vec::new()
@@ -1944,39 +1959,54 @@ fn check_lsp_editor_integration() {
     let ds2 = ed.active_diagnostics()
     assert(ds2[0].message == "saved" && ds2[0].severity == 2i64)
 
-    // 补全：请求、选择第二项、接受插入。
+    // 补全：快捷键请求、上下键选择第二项、Enter 接受插入。
     ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
-    assert(ed.lsp_request_completion())
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
     let popup_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
     assert(popup_bmp.width == 320i32)
-    assert(ed.lsp_move_completion(1i64))
-    assert(ed.lsp_accept_completion())
+    assert(ed.key_down(false))
+    assert(ed.lsp_completion_index == 1usize)
+    assert(ed.key_enter())
     assert(ed.docs[ed.workspace.active].text().starts_with("printXabc"))
 
-    // 悬浮显示。
-    assert(ed.lsp_request_hover())
+    // 悬浮显示：快捷键请求、Escape 关闭。
+    assert(ed.shortcut_ex(false, false, true, false, 'h'))
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.lsp_hover.contains("fake") && ed.lsp_hover.contains("hover"))
     let hover_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
     assert(hover_bmp.width == 320i32)
-    let _ = ed.lsp_close_completion()
+    assert(ed.key_escape())
     assert(ed.lsp_hover == "")
 
-    // 格式化：插入全文编辑。
-    assert(ed.lsp_request_formatting())
+    // 补全弹层打开时输入字符：先关闭弹层再正常插入。
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
     let _ = ed.lsp_wait_for_pending(2000i64)
-    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintXabc"))
+    assert(ed.lsp_completion_open)
+    assert(ed.key_char('Z'))
+    assert(!ed.lsp_completion_open)
+    assert(ed.docs[ed.workspace.active].text().starts_with("printZXabc"))
 
-    // 代码动作：应用第一个带 edit 的 action。
-    assert(ed.lsp_request_code_action())
+    // 格式化：快捷键触发全文编辑。
+    assert(ed.shortcut_ex(false, false, true, true, 'f'))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintZXabc"))
+
+    // 代码动作：快捷键应用第一个带 edit 的 action。
+    assert(ed.shortcut_ex(false, false, true, false, '.'))
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.docs[ed.workspace.active].text().starts_with("FIX// fmt\n"))
     assert(ed.status.contains("Insert FIX"))
 
-    // 重命名：跨文件 WorkspaceEdit（当前打开文档 + 未打开的磁盘文件）。
-    assert(ed.lsp_request_rename("renamed"))
+    // 重命名：action 打开输入浮层，输入新名字后 Enter 提交跨文件 WorkspaceEdit。
+    assert(ed.dispatch_action("lsp_rename"))
+    assert(ed.palette_kind == PALETTE_RENAME && ed.palette_items.len() == 0usize)
+    assert(ed.palette_type_text("renamed"))
+    let rename_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(rename_bmp.width == 480i32)
+    assert(ed.key_enter())
+    assert(ed.palette_kind == PALETTE_NONE)
     let _ = ed.lsp_wait_for_pending(2000i64)
     assert(ed.docs[ed.workspace.active].text().starts_with("renamed// fmt\n"))
     match read_text(target_path) {
@@ -1984,10 +2014,10 @@ fn check_lsp_editor_integration() {
         Result::Err(_) => { assert(false) },
     }
 
-    // 主动取消在途请求。
-    assert(ed.lsp_request_hover())
+    // 主动取消在途请求：快捷键触发。
+    assert(ed.dispatch_action("lsp_hover"))
     assert(ed.lsp_pending.len() == 1usize)
-    ed.lsp_cancel_pending()
+    assert(ed.shortcut_ex(false, false, true, false, '\\'))
     assert(ed.lsp_pending.len() == 0usize && ed.status.contains("cancelled"))
     let _ = ed.lsp_pump(500i64)
 
@@ -2001,8 +2031,8 @@ fn check_lsp_editor_integration() {
     assert(ed.lsp_pending.len() == 0usize && ed.status.contains("LSP timeout: hover"))
     ed.lsp_request_timeout_ms = 5000i64
 
-    // 跳转定义：自动打开未加载的目标文件并定位到 UTF-16 位置（0 基 line1/char2）。
-    assert(ed.lsp_request_definition())
+    // 跳转定义：快捷键自动打开未加载的目标文件并定位到 UTF-16 位置（0 基 line1/char2）。
+    assert(ed.shortcut_ex(false, false, true, false, 'd'))
     let _ = ed.lsp_wait_for_pending(3000i64)
     assert(ed.docs[ed.workspace.active].path == target_path)
     let cur = ed.docs[ed.workspace.active].selection.cursor

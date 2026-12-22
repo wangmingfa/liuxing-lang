@@ -298,6 +298,17 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   退出时优雅关闭；`view.lx` 用 `ui` DSL 叠放补全/悬浮浮层、gutter 诊断标记与状态栏诊断摘要；
   `interaction_check` 用 `fake_lsp_server.py` 覆盖文档同步版本与诊断/保存通知、补全接受、
   悬浮、格式化、代码动作、跨文件重命名、跳转、主动取消与超时；`winc.rs` 覆盖 `--lsp` CLI。
+- 进展（12-22 第三批）：补齐用户侧交互入口。`keys.lx` 新增 7 个 LSP action
+  （`lsp_completion`/`lsp_hover`/`lsp_definition`/`lsp_rename`/`lsp_format`/
+  `lsp_code_action`/`lsp_cancel`，默认 `Alt+Space`、`Alt+H`、`Alt+D`、`Alt+N`、
+  `Alt+Shift+F`、`Alt+.`、`Alt+\\`，可通过配置 `keymap` 改绑）；`palette.lx` 注册对应 7 个
+  命令（命令面板共 21 个）；`Editor.dispatch_action` 按 action 触发请求或打开重命名输入
+  浮层（新增 `PALETTE_RENAME` 与 `open_rename_prompt`，输入新名字 Enter 提交、Esc 取消，
+  空名校验）；`Editor.handle_key` 在补全浮层打开时用 Up/Down 切换候选、Enter/Tab 接受、
+  Escape/其它输入关闭（输入字符继续正常落字），hover 浮层任一键/Escape 关闭；`app.lx`
+  点击也会关闭 LSP 浮层；`view.lx` 适配重命名浮层标题/提示/前缀/高度；`interaction_check`
+  改为通过真实快捷键和浮层完成补全/悬浮/格式化/代码动作/重命名/取消/跳转并同步命令与
+  action 计数断言。
 
 ### M5：Git 集成
 

@@ -26,6 +26,7 @@ use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
 use @palette::PALETTE_QUICK_OPEN
+use @palette::PALETTE_RENAME
 use @search::ProjectHit
 use @search::replace_in_file_opts
 use @search::search_files_opts
@@ -510,6 +511,30 @@ impl Editor {
         return true
     }
 
+    fn open_rename_prompt(&mut self): bool {
+        if !self.lsp_enabled {
+            self.status = "LSP not running"
+            return false
+        }
+        if !self.has_active() {
+            self.status = "No active editor"
+            return false
+        }
+        if !self.lsp.caps.rename {
+            self.status = "LSP server does not support rename"
+            return false
+        }
+        let _ = self.lsp_close_completion()
+        self.palette_kind = PALETTE_RENAME
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.status = "Rename symbol: type new name and press Enter"
+        return true
+    }
+
     fn open_command_palette(&mut self): bool {
         self.palette_kind = PALETTE_COMMANDS
         self.palette_query = ""
@@ -737,6 +762,15 @@ impl Editor {
             return false
         }
         let kind = self.palette_kind
+        if kind == PALETTE_RENAME {
+            let name = self.palette_query.trim()
+            let _ = self.close_palette()
+            if name.len() == 0 {
+                self.status = "Rename requires a non-empty name"
+                return true
+            }
+            return self.lsp_request_rename(name)
+        }
         if kind == PALETTE_PROJECT_REPLACE && self.replace_field {
             return self.replace_project_all()
         }
@@ -1160,6 +1194,36 @@ impl Editor {
                 _ => { return false },
             }
         }
+        if self.lsp_completion_open {
+            let mut lsp_key = 0i32
+            match key {
+                Key::Up => { lsp_key = 1i32 },
+                Key::Down => { lsp_key = 2i32 },
+                Key::Enter | Key::Tab => { lsp_key = 3i32 },
+                Key::Escape => { lsp_key = 4i32 },
+                _ => { lsp_key = 5i32 },
+            }
+            let mut handled = false
+            if lsp_key == 1i32 {
+                handled = self.lsp_move_completion(-1i64)
+            } else if lsp_key == 2i32 {
+                handled = self.lsp_move_completion(1i64)
+            } else if lsp_key == 3i32 {
+                handled = self.lsp_accept_completion()
+            } else if lsp_key == 4i32 {
+                handled = self.lsp_close_completion()
+            } else {
+                let _ = self.lsp_close_completion()
+            }
+            if lsp_key != 5i32 {
+                return handled
+            }
+        } else if self.lsp_hover.len() > 0 {
+            let closed = self.lsp_close_completion()
+            if closed {
+                return true
+            }
+        }
         if !self.has_active() {
             return false
         }
@@ -1336,6 +1400,28 @@ impl Editor {
         }
         if action == "replace_all" {
             return self.replace_all("") > 0
+        }
+        if action == "lsp_completion" {
+            return self.lsp_request_completion()
+        }
+        if action == "lsp_hover" {
+            return self.lsp_request_hover()
+        }
+        if action == "lsp_definition" {
+            return self.lsp_request_definition()
+        }
+        if action == "lsp_rename" {
+            return self.open_rename_prompt()
+        }
+        if action == "lsp_format" {
+            return self.lsp_request_formatting()
+        }
+        if action == "lsp_code_action" {
+            return self.lsp_request_code_action()
+        }
+        if action == "lsp_cancel" {
+            self.lsp_cancel_pending()
+            return true
         }
         return false
     }
