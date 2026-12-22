@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui password reveal：password().revealable() 显示/隐藏按钮与无障碍 PasswordInput/MultilineTextInput 角色 | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/examples/stage8_password/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -95,6 +94,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第四批：password reveal（password().revealable() 明文/密文切换、eye/eye_off 按钮、掩码绘制、无障碍 PasswordInput/MultilineTextInput 角色与 value/Show-Hide password 按钮）+ textarea 默认 3 行（§7.76） | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `26d7949` |
 | lxui 阶段 8 测试移植第三批：图标 widget 与字体耦合（icon_size/text_color/hover/点击穿透/icon-only 名称与 tooltip）+ 直线整像素 placement（§7.75） | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `cf1b530` |
 | 增量编译第二十三批（根级 Use/Impl 按绑定/目标粒度失效、首次 Timeout 公共头稳定性）：`fcache` 升 `LXFEC004`/键 v4，根级 `Use` 按绑定名分组不进 `global-root`、模块/根项按绑定与闭包按需喂接口，`core` 不扫描用户根项/根 use/局部 impl；目标可追到模块来源的未归属根级 `Impl` 按目标类型名与提供模块分组失效，内建/预置类型 impl 仍留 `global-root`；`Timeout` 由 `builtin_timeout_enum` 走类型 chunk，新增回归锁定全工程首次 `with_timeout` 时 `u_a.c` 注入 `Timeout`/`Result__i64__TTimeout`、`lx_prog.h` 逐字节不变且仅 2 miss；`frontend_cache.rs` 8 例、`incremental_build.rs` 26 例；设计稿 §3–§6、教程 24.3/24.4、PROGRESS 同步；六条门禁全绿（108 测试二进制、docs 81 文件/369 通过/164 跳过） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `d53ee6c` |
 | lxui 阶段 8 测试移植第二批：theme token 派生（with_accent/with_font_size/with_radius/compact/with_text_scale）+ icons 绘制边界与前景色（§7.74） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `6a14bd8` |
