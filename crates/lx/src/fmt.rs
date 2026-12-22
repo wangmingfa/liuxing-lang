@@ -16,10 +16,13 @@ use crate::diagnostics::Diag;
 use crate::lexer::{Tok, Token, lex};
 
 /// 格式化源码。返回 `None` 表示源码有词法错误（无法安全重排），调用方应原样保留文件。
+///
+/// LX0275（标识符含 `__`）是命名规范约束而非结构错误：lexer 仍产出完整的标识符 token，
+/// 空白重排是安全的，因此这种诊断不阻断格式化。其余词法错误 span 不可信，仍拒绝。
 pub fn format(src: &str) -> Option<String> {
     let mut diags: Vec<Diag> = Vec::new();
     let toks = lex(src, &mut diags);
-    if !diags.is_empty() {
+    if diags.iter().any(|d| d.code != "LX0275") {
         return None;
     }
 
@@ -651,6 +654,20 @@ mod tests {
     #[test]
     fn lex_error_returns_none() {
         assert!(format("fn main() {\n    let s = \"未闭合\n}\n").is_none());
+    }
+
+    #[test]
+    fn lx0275_double_underscore_still_formats() {
+        // LX0275 是命名规范约束，token 流完整：仍可重排空白且幂等。
+        let src = "fn main() {\n   let a__b=1\n}\n";
+        let want = "fn main() {\n    let a__b = 1\n}\n";
+        let once = f(src);
+        assert_eq!(once, want);
+        assert_eq!(f(&once), once, "LX0275 源码格式化需幂等");
+        // 诊断本身仍然存在：fmt 容忍不等于 check 放过。
+        let mut d: Vec<Diag> = Vec::new();
+        lex(&once, &mut d);
+        assert!(d.iter().any(|x| x.code == "LX0275"));
     }
 
     #[test]

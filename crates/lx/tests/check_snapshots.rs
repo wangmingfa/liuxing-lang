@@ -56,19 +56,16 @@ fn snapshot_count(dir: &std::path::Path) -> usize {
 #[test]
 fn repo_fixtures_match() {
     let root = repo_root();
-    // 反例分两处：examples/check_fail 是语法合法、仅语义/类型错的用例（受 fmt 门禁约束）；
-    // tests/check_fail 放故意写非法词法、过不了 lx fmt 的用例（如 LX0275 双下划线）。
-    for dir in ["examples/check_fail", "tests/check_fail"] {
-        let (code, out, err) = run(&root, &["check", dir]);
-        assert_eq!(code, 0, "dir={dir}\nstdout:\n{out}\nstderr:\n{err}");
-        // 快照数量随反例增减自动变化，不硬编码具体数字。
-        let fixture_count = snapshot_count(&root.join(dir));
-        assert!(fixture_count > 0, "{dir} 下没有找到任何反例快照");
-        assert!(
-            out.contains(&format!("Snapshots  {fixture_count} matched")),
-            "dir={dir}\nstdout:\n{out}\n期望 Snapshots  {fixture_count} matched"
-        );
-    }
+    let dir = "examples/check_fail";
+    let (code, out, err) = run(&root, &["check", dir]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    // 快照数量随反例增减自动变化，不硬编码具体数字。
+    let fixture_count = snapshot_count(&root.join(dir));
+    assert!(fixture_count > 0, "没有找到任何反例快照");
+    assert!(
+        out.contains(&format!("Snapshots  {fixture_count} matched")),
+        "stdout:\n{out}\n期望 Snapshots  {fixture_count} matched"
+    );
 }
 
 const BAD_SRC: &str = "fn main() {\n    let x: i32 = \"a\"\n}\n";
