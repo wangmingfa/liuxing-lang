@@ -1,13 +1,15 @@
 // Winc 桌面窗口壳（M2）：用 lxpf 的最小窗口/事件/呈现原语跑真实窗口循环。
 //
 // 已知平台缺口（见 `.agents/TASKS.md` 与 `packages/lxpf/input.lx` 的 TODO）：
-// - 只有 keyCode，没有字符文本/修饰键/IME；这里按 macOS 虚拟键码映射编辑键与
-//   基础 ASCII 字符（无 Shift/Ctrl/Command 组合，非 macOS 平台当前为 stub）。
-// - 触摸板精确滚动/多键修饰组合仍待 lxpf 补事件；窗口 resize 通过每帧查询
+// - 键盘已接入 `event_key` + `event_text`（UTF-8）+ `event_modifiers` 位图，
+//   通过 `keymap.handle_key_event` 走 Shift/Ctrl/Alt/Cmd 修饰与快捷键；
+//   完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
+// - 触摸板精确滚动仍待 lxpf 补事件；窗口 resize 通过每帧查询
 //   `window_width`/`window_height` 兜底。
 // - 每帧全量重绘；增量 damage 呈现留待后续。
 
 use @editor::Editor
+use @keymap::handle_key_event
 use @selection::Position
 use @view::editor_pos_at
 use @view::hit_test
@@ -15,17 +17,24 @@ use @view::render_frame
 use @view::viewport_lines_for
 use @view::HitTarget
 use lxpf::input::event_key
+use lxpf::input::event_modifiers
 use lxpf::input::event_mouse_button
 use lxpf::input::event_mouse_kind
 use lxpf::input::event_mouse_x
 use lxpf::input::event_mouse_y
 use lxpf::input::event_scroll_delta
+use lxpf::input::event_text
 use lxpf::input::wait_event
 use lxpf::input::EVENT_KEY
+use lxpf::input::EVENT_MODIFIER
 use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_NONE
 use lxpf::input::EVENT_QUIT
 use lxpf::input::EVENT_SCROLL
+use lxpf::input::MOD_ALT
+use lxpf::input::MOD_CMD
+use lxpf::input::MOD_CTRL
+use lxpf::input::MOD_SHIFT
 use lxpf::input::MOUSE_BUTTON_LEFT
 use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
@@ -36,71 +45,6 @@ use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_width
 use lxui::bitmap::Bitmap
-
-fn mac_char(code: i32): str {
-    // macOS 虚拟键码 → 未加 Shift 的基础 ASCII（覆盖常用字母/数字/符号）。
-    return match code {
-        0 => "a", 1 => "s", 2 => "d", 3 => "f", 4 => "h", 5 => "g", 6 => "z", 7 => "x",
-        8 => "c", 9 => "v", 11 => "b", 12 => "q", 13 => "w", 14 => "e", 15 => "r",
-        16 => "y", 17 => "t", 18 => "1", 19 => "2", 20 => "3", 21 => "4", 22 => "6",
-        23 => "5", 24 => "=", 25 => "9", 26 => "7", 27 => "-", 28 => "8", 29 => "0",
-        30 => "]", 31 => "o", 32 => "u", 33 => "[", 34 => "i", 35 => "p", 37 => "l",
-        38 => "j", 39 => "'", 40 => "k", 41 => ";", 42 => "\\", 43 => ",", 44 => "/",
-        45 => "n", 46 => "m", 47 => ".", 49 => " ",
-        _ => "",
-    }
-}
-
-fn handle_code(ed: &mut Editor, code: i32): bool {
-    if code == 36 || code == 76 {
-        return ed.key_enter()
-    }
-    if code == 53 {
-        return ed.key_escape()
-    }
-    if code == 51 {
-        return ed.key_backspace()
-    }
-    if code == 117 {
-        return ed.key_delete()
-    }
-    if code == 123 {
-        return ed.key_left(false)
-    }
-    if code == 124 {
-        return ed.key_right(false)
-    }
-    if code == 125 {
-        return ed.key_down(false)
-    }
-    if code == 126 {
-        return ed.key_up(false)
-    }
-    if code == 115 {
-        return ed.key_home(false)
-    }
-    if code == 119 {
-        return ed.key_end(false)
-    }
-    if code == 116 {
-        return ed.key_page_up(false)
-    }
-    if code == 121 {
-        return ed.key_page_down(false)
-    }
-    if code == 48 {
-        // Tab 在无修饰键时切换下一个标签（编辑区制表符另待键位表）。
-        let cur = ed.workspace.active
-        let n = ed.docs.len()
-        let next = if n > 0 { (cur + 1usize) % n } else { 0usize }
-        return ed.switch_to(next)
-    }
-    let s = mac_char(code)
-    if s.len() > 0 {
-        return ed.insert_text(s)
-    }
-    return false
-}
 
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
@@ -143,10 +87,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             running = false
         } else if ev == EVENT_KEY {
             let code = event_key(window)
-            // TODO(winc-m2): lxpf 按键尚未携带修饰键/文本与 IME；先按虚拟键码驱动基础编辑。
-            if handle_code(&mut ed, code) {
+            let mods = event_modifiers(window)
+            let shift = (mods & MOD_SHIFT) != 0
+            let ctrl = (mods & MOD_CTRL) != 0
+            let alt = (mods & MOD_ALT) != 0
+            let cmd = (mods & MOD_CMD) != 0
+            let text = event_text(window)
+            // TODO(winc-m2): 完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
+            if handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text) {
                 bmp = refresh(&ed)
             }
+        } else if ev == EVENT_MODIFIER {
+            // 仅修饰键变化，无编辑状态变化，不重绘。
         } else if ev == EVENT_MOUSE {
             let kind = event_mouse_kind(window)
             let button = event_mouse_button(window)

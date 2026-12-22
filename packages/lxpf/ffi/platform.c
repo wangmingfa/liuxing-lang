@@ -37,6 +37,7 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #define NSTitledWindowMask         1
 #define NSBackingStoreBuffered   2
 #define NSAnyEventMask           (~0UL)
+#define NSFlagsChanged           12
 #define NSKeyDown                10
 #define NSLeftMouseDown          1
 #define NSLeftMouseUp            2
@@ -59,6 +60,8 @@ typedef unsigned long NSUInteger;
 static void* g_last_event = NULL;
 static int32_t g_window_w = 0;
 static int32_t g_window_h = 0;
+/* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
+static char g_event_text[1024];
 
 #endif /* __APPLE__ */
 
@@ -82,6 +85,15 @@ typedef struct PlatformGlyphInfo {
 #define PLATFORM_EVENT_MOUSE   3
 #define PLATFORM_EVENT_FOCUS   4
 #define PLATFORM_EVENT_SCROLL  5
+#define PLATFORM_EVENT_MODIFIER 6
+
+/* 修饰键位：与 `packages/lxpf/input.lx` 的 MOD_* 常量保持一致。 */
+#define PLATFORM_MOD_SHIFT   1
+#define PLATFORM_MOD_CTRL    2
+#define PLATFORM_MOD_ALT     4
+#define PLATFORM_MOD_CMD     8
+#define PLATFORM_MOD_CAPS   16
+#define PLATFORM_MOD_FN     32
 
 /* ========== 窗口 ========== */
 
@@ -208,6 +220,7 @@ int32_t lxpf_poll_event(void* window) {
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
     if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
+    if (type == NSFlagsChanged) return PLATFORM_EVENT_MODIFIER;
     if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
         type == NSRightMouseDown || type == NSRightMouseUp ||
         type == NSOtherMouseDown || type == NSOtherMouseUp ||
@@ -259,6 +272,7 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
     if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
+    if (type == NSFlagsChanged) return PLATFORM_EVENT_MODIFIER;
     if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
         type == NSRightMouseDown || type == NSRightMouseUp ||
         type == NSOtherMouseDown || type == NSOtherMouseUp ||
@@ -286,6 +300,57 @@ int32_t lxpf_event_key(void* window) {
 #else
     (void)window;
     return 0;
+#endif
+}
+
+/* 上一次事件的修饰键位图（MOD_*，非修饰事件也返回当前 flags）。 */
+int32_t lxpf_event_modifiers(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    if (!g_last_event) return 0;
+    SEL sel_flags = sel_registerName("modifierFlags");
+    unsigned long flags = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_flags);
+    int32_t out = 0;
+    if (flags & (1UL << 17)) out |= PLATFORM_MOD_SHIFT;
+    if (flags & (1UL << 18)) out |= PLATFORM_MOD_CTRL;
+    if (flags & (1UL << 19)) out |= PLATFORM_MOD_ALT;
+    if (flags & (1UL << 20)) out |= PLATFORM_MOD_CMD;
+    if (flags & (1UL << 16)) out |= PLATFORM_MOD_CAPS;
+    if (flags & (1UL << 23)) out |= PLATFORM_MOD_FN;
+    return out;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+/* 上一次键盘事件的 UTF-8 文本（无文本/控制专用键/功能键返回空串）。 */
+const char* lxpf_event_text(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    g_event_text[0] = '\0';
+    if (!g_last_event) return g_event_text;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (type != NSKeyDown) return g_event_text;
+    SEL sel_chars = sel_registerName("characters");
+    id chars = ((id(*)(id, SEL))objc_msgSend)(g_last_event, sel_chars);
+    if (!chars) return g_event_text;
+    NSUInteger n = ((NSUInteger(*)(id, SEL))objc_msgSend)(chars, sel_registerName("length"));
+    if (n == 0) return g_event_text;
+    /* 方向键/功能键等落在 Unicode 私用区 F700..F8FF，不作为文本插入。 */
+    unsigned short first = ((unsigned short(*)(id, SEL, NSUInteger))objc_msgSend)(
+        chars, sel_registerName("characterAtIndex:"), (NSUInteger)0);
+    if (first >= 0xF700 && first <= 0xF8FF) return g_event_text;
+    const char* utf8 = ((const char*(*)(id, SEL))objc_msgSend)(chars, sel_registerName("UTF8String"));
+    if (!utf8) return g_event_text;
+    size_t len = strlen(utf8);
+    if (len >= sizeof(g_event_text)) len = sizeof(g_event_text) - 1;
+    memcpy(g_event_text, utf8, len);
+    g_event_text[len] = '\0';
+    return g_event_text;
+#else
+    (void)window;
+    return "";
 #endif
 }
 

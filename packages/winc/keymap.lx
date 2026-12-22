@@ -1,0 +1,101 @@
+// Winc 键盘事件映射（M2）：把 lxpf 的 macOS 虚拟键码 + 修饰键位 + UTF-8 文本
+// 翻成 Editor 的编辑命令与快捷键。纯 lx、不依赖平台 FFI，便于无头回归。
+
+use @editor::Editor
+
+/// macOS 虚拟键码 → 未加 Shift 的小写字母/基础字符（快捷键绑定用）。
+fn mac_char(code: i32): str {
+    return match code {
+        0 => "a", 1 => "s", 2 => "d", 3 => "f", 4 => "h", 5 => "g", 6 => "z", 7 => "x",
+        8 => "c", 9 => "v", 11 => "b", 12 => "q", 13 => "w", 14 => "e", 15 => "r",
+        16 => "y", 17 => "t", 18 => "1", 19 => "2", 20 => "3", 21 => "4", 22 => "6",
+        23 => "5", 24 => "=", 25 => "9", 26 => "7", 27 => "-", 28 => "8", 29 => "0",
+        30 => "]", 31 => "o", 32 => "u", 33 => "[", 34 => "i", 35 => "p", 37 => "l",
+        38 => "j", 39 => "'", 40 => "k", 41 => ";", 42 => "\\", 43 => ",", 44 => "/",
+        45 => "n", 46 => "m", 47 => ".", 49 => " ",
+        _ => "",
+    }
+}
+
+fn shortcut_key(code: i32): char {
+    let s = mac_char(code)
+    let mut out: char = '\0'
+    for c in s.chars() {
+        out = c
+        break
+    }
+    return out
+}
+
+/// 处理一次按键事件：返回是否改动了编辑状态（需要重绘）。
+/// `shift`/`ctrl`/`alt`/`cmd` 来自 `lxpf::input::event_modifiers` 的位图；
+/// `text` 是 `lxpf::input::event_text` 给出的实际 UTF-8 输入（含 Shift/Option 结果）。
+pub fn handle_key_event(
+    ed: &mut Editor,
+    code: i32,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    cmd: bool,
+    text: str,
+): bool {
+    // 快捷键优先：Cmd（macOS）或 Ctrl 组合，不把控制字符当文本插入。
+    if (cmd || ctrl) && !alt {
+        let sc_key = shortcut_key(code)
+        if sc_key != '\0' && ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
+            return true
+        }
+        return false
+    }
+    if cmd || ctrl {
+        return false
+    }
+
+    if code == 36 || code == 76 {
+        return ed.key_enter()
+    }
+    if code == 53 {
+        return ed.key_escape()
+    }
+    if code == 51 {
+        return ed.key_backspace()
+    }
+    if code == 117 {
+        return ed.key_delete()
+    }
+    if code == 123 {
+        return ed.key_left(shift)
+    }
+    if code == 124 {
+        return ed.key_right(shift)
+    }
+    if code == 125 {
+        return ed.key_down(shift)
+    }
+    if code == 126 {
+        return ed.key_up(shift)
+    }
+    if code == 115 {
+        return ed.key_home(shift)
+    }
+    if code == 119 {
+        return ed.key_end(shift)
+    }
+    if code == 116 {
+        return ed.key_page_up(shift)
+    }
+    if code == 121 {
+        return ed.key_page_down(shift)
+    }
+    if code == 48 {
+        // Tab：无修饰切换下一个标签，Shift+Tab 切回上一个。
+        if shift {
+            return ed.prev_tab()
+        }
+        return ed.next_tab()
+    }
+    if text.len() > 0 {
+        return ed.insert_text(text)
+    }
+    return false
+}

@@ -2,6 +2,7 @@
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
 use winc::editor::Editor
+use winc::keymap::handle_key_event
 use winc::selection::Position
 use winc::view::editor_pos_at
 use winc::view::hit_test
@@ -167,6 +168,48 @@ fn check_click_and_scroll_edges() {
     assert(ed.docs[0].selected_text() == "hello world")
 }
 
+fn check_keymap_text_modifiers() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/key_a.lx", "abc")
+    let _ = ed.open_text("/tmp/key_b.lx", "xyz")
+    assert(ed.switch_to(0))
+
+    // Shift+Right 扩展选区；Cmd+C 复制且不把 "c" 当文本插入。
+    assert(handle_key_event(&mut ed, 124, true, false, false, false, ""))
+    assert(ed.docs[0].selection.start().col == 0 && ed.docs[0].selection.end().col == 1)
+    assert(handle_key_event(&mut ed, 8, false, false, false, true, "c"))
+    assert(ed.clipboard == "a" && ed.docs[0].text() == "abc")
+
+    // Cmd+A 全选，随后 UTF-8 文本替换选区（含中文与空格）。
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(ed.docs[0].selected_text() == "abc")
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "你好 Winc"))
+    assert(ed.docs[0].text() == "你好 Winc")
+
+    // Cmd+Z 撤销 / Cmd+Shift+Z 重做。
+    assert(handle_key_event(&mut ed, 6, false, false, false, true, "z"))
+    assert(ed.docs[0].text() == "abc")
+    assert(handle_key_event(&mut ed, 6, true, false, false, true, "z"))
+    assert(ed.docs[0].text() == "你好 Winc")
+
+    // Cmd+B 切侧栏；未绑定 Cmd 组合不插入字符。
+    let before_sidebar = ed.show_sidebar
+    assert(handle_key_event(&mut ed, 11, false, false, false, true, "b"))
+    assert(ed.show_sidebar != before_sidebar)
+    assert(!handle_key_event(&mut ed, 12, false, false, false, true, "q"))
+    assert(ed.docs[0].text() == "你好 Winc")
+
+    // Shift+Tab / Tab 在标签间前后切换。
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.workspace.active == 1)
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.workspace.active == 0)
+
+    // Option 组合产生的实际文本按 UTF-8 插入。
+    assert(handle_key_event(&mut ed, 0, false, false, true, false, "å"))
+    assert(ed.docs[0].text() == "你好 Wincå")
+}
+
 fn check_mouse_hit_test() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
@@ -279,5 +322,6 @@ fn main() {
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
     check_mouse_hit_test()
+    check_keymap_text_modifiers()
     println("interaction_check=ok")
 }

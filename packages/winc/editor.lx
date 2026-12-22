@@ -1,9 +1,8 @@
 // Winc 交互控制器（M2）：多标签、视口滚动、键盘编辑、选区与剪贴板。
 //
-// 本文件不直接依赖窗口平台：`lxpf` 的真实键鼠/IME 事件循环仍是缺口（见看板与
-// `packages/lxpf/input.lx` 的 TODO），因此这里先以纯模型提供可注入按键/快捷键的
-// 控制器，`view.lx` 只读其状态绘制。窗口层补齐后可直接把平台事件翻成这里的
-// `handle_key` / `handle_shortcut` 调用。
+// 本文件不直接依赖窗口平台：这里以纯模型提供可注入按键/快捷键的控制器，
+// `view.lx` 只读其状态绘制；真实窗口层（`app.lx` + `keymap.lx`）把 lxpf 的
+// 键码/修饰键/UTF-8 文本事件翻成这里的 `handle_key` / `shortcut_ex` 调用。
 
 use @document::Document
 use @selection::Position
@@ -565,7 +564,12 @@ impl Editor {
     }
 
     fn shortcut(&mut self, cmd: bool, shift: bool, key: char): bool {
-        let sc = Shortcut { cmd: cmd, ctrl: false, alt: false, shift: shift, key: key }
+        return self.shortcut_ex(cmd, false, false, shift, key)
+    }
+
+    /// 完整修饰键快捷键：`cmd`/`ctrl`/`alt`/`shift` + 字符键。
+    fn shortcut_ex(&mut self, cmd: bool, ctrl: bool, alt: bool, shift: bool, key: char): bool {
+        let sc = Shortcut { cmd: cmd, ctrl: ctrl, alt: alt, shift: shift, key: key }
         return self.handle_shortcut(&sc)
     }
 

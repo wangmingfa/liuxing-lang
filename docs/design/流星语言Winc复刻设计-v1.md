@@ -114,7 +114,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `lxui::dsl::rich_spans(children = spans, ...)` 自由函数，不再直接调用 `Widget::rich_spans`。
   模板 `...${spans}` 动态 spread 目前会生成临时拷贝并在渲染时悬垂访问（已登记看板 P2 与
   `view.lx` TODO），待修复后切回 `<rich-spans>` 标签。
-- 仍待补：真实键位的修饰键/文本输入/IME、独立窗口 resize 事件、触摸板精确滚动与
+- 已落地键盘文本与修饰键（M2 第四批）：`lxpf::input` 新增 `event_text`（macOS NSEvent
+  `characters` → 过滤功能键私用区 → UTF-8 拷贝缓冲，FFI 返回 `str` 深拷贝）、
+  `event_modifiers`（`modifierFlags` 映射稳定 `MOD_SHIFT/CTRL/ALT/CMD/CAPS/FN` 位图）与
+  `EVENT_MODIFIER`（`flagsChanged`）；Winc 新增纯 lx `keymap.lx`（键码+修饰键+文本 → 编辑命令/
+  快捷键），`app.lx` 按键分支改为读取 `event_key/event_modifiers/event_text` 并调用
+  `keymap.handle_key_event`，接通 Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键
+  （保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换）与 UTF-8 文本输入；`editor.lx`
+  新增完整修饰键入口 `shortcut_ex`；`interaction_check` 新增键盘文本/修饰键/快捷键断言。
+- 仍待补：完整 IME 候选/提交（NSTextInputClient）、独立窗口 resize 事件、触摸板精确滚动与
   damage 增量重绘。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
   `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
@@ -179,7 +187,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2 第二批已补 `list_dir`/`DirEntry`/`is_dir`/`is_file`/`read_to_string`/`write_string`；Winc 文件树与文本读写已切换 |
 | `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx`、`packages/lxui/dsl.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；lxui 阶段 8 第十五批补 `<rich-spans>/<span>` 标签，Winc 编辑行已改用 `ui` DSL |
 | `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
-| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba`；第三批补鼠标按下/抬起/拖动/移动、滚轮与窗口尺寸实时查询（resize 轮询兜底）；字符/修饰键/IME 与独立 resize 事件仍待补 |
+| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba`；第三批补鼠标按下/抬起/拖动/移动、滚轮与窗口尺寸实时查询（resize 轮询兜底）；第四批补键盘 UTF-8 文本/修饰键位图/独立修饰键事件，Winc 已接入快捷键与文本输入；完整 IME 与独立 resize 事件仍待补 |
 | 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
 | `let x = match ...` 无类型标注时 struct 分支推断为空；`panic()` 在非 void match 分支按 `fn_ret` 生成 `(void)0` 导致 C 编译失败 | M1 的 `Document::/File` 包装被迫写类型标注、避开 panic 分支表达式 | `crates/lx/src/codegen.rs`（`gen_let` 与 `"panic"` 分支） | 编译器修复后清理绕开写法 |
 | `lxui::png::encode` 在 960×600 大图上耗时约 40s（320×200 约 2.4s，随像素数超线性增长） | Winc 默认快照演示与测试很慢 | `packages/lxui/png.lx`（`encode` 顶部） | 后续性能任务：分析 optimal LZ77/动态 Huffman 或滤波热点；M1 测试用小视口 320×200 规避 |

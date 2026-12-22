@@ -1,9 +1,10 @@
 // 事件（L0 收事件）——extern 声明 + C shim（macOS NSEvent 轮询已实现，其余平台 stub）。
 //
 // TODO(winc-m2): 已补带超时等待的 `wait_event`、鼠标按下/抬起/拖动/移动与滚轮
-// 事件；仍缺文本输入/IME、修饰键（Shift/Ctrl/Cmd）与窗口 resize 事件（Winc 每帧
-// 轮询 `window_width`/`window_height` 兜底）。见 `.agents/TASKS.md` 的 lxpf 窗口
-// 事件模型剩余条目。
+// 事件、键盘 UTF-8 文本 `event_text` 与修饰键位图 `event_modifiers`（及独立修饰键
+// 变化事件 `EVENT_MODIFIER`）；仍缺完整 IME 候选/提交（NSTextInputClient）、独立窗口
+// resize 事件与触摸板精确滚动（Winc 每帧轮询 `window_width`/`window_height` 兜底）。
+// 见 `.agents/TASKS.md` 的 lxpf 窗口事件模型剩余条目。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0
@@ -12,6 +13,16 @@ pub const EVENT_KEY: i32 = 2
 pub const EVENT_MOUSE: i32 = 3
 pub const EVENT_FOCUS: i32 = 4
 pub const EVENT_SCROLL: i32 = 5
+/// 仅修饰键状态变化（Shift/Ctrl/Alt/Cmd 按下或抬起，不携带文本）。
+pub const EVENT_MODIFIER: i32 = 6
+
+/// 修饰键位图（`event_modifiers` 返回值，按位与判断）。
+pub const MOD_SHIFT: i32 = 1
+pub const MOD_CTRL: i32 = 2
+pub const MOD_ALT: i32 = 4
+pub const MOD_CMD: i32 = 8
+pub const MOD_CAPS: i32 = 16
+pub const MOD_FN: i32 = 32
 
 /// 鼠标事件细分（`event_mouse_kind` 返回值；0 表示非鼠标事件）。
 pub const MOUSE_NONE: i32 = 0
@@ -42,6 +53,16 @@ pub extern fn wait_event(window: Ptr<()>, timeout_ms: i32): i32;
 /// 键盘事件：返回键码（0=无键事件）。
 #[ffi(symbol = "lxpf_event_key", borrow = ["window"])]
 pub extern fn event_key(window: Ptr<()>): i32;
+
+/// 上一次键盘事件的 UTF-8 文本（无文本、方向键/功能键等返回空串）。
+/// macOS：NSEvent `characters`（UTF8String）；C 侧过滤私用区功能键并复制到静态缓冲。
+#[ffi(symbol = "lxpf_event_text", borrow = ["window"])]
+pub extern fn event_text(window: Ptr<()>): str;
+
+/// 上一次事件的修饰键位图（`MOD_*`；鼠标/滚轮事件也返回当前 flags）。
+/// macOS：NSEvent `modifierFlags` 映射到稳定的 `MOD_*` 位。
+#[ffi(symbol = "lxpf_event_modifiers", borrow = ["window"])]
+pub extern fn event_modifiers(window: Ptr<()>): i32;
 
 /// 鼠标事件细分：`MOUSE_DOWN`/`MOUSE_UP`/`MOUSE_DRAG`/`MOUSE_MOVE`，非鼠标返回 `MOUSE_NONE`。
 #[ffi(symbol = "lxpf_event_mouse_kind", borrow = ["window"])]
