@@ -430,9 +430,9 @@ let d = "dedent";
     push_frame(&mut stack, "bar", 2);
     stack[stack.len() as i64 - 1].value = 99;
     println(`frame lookup x: ${frame_lookup(&stack, "x")}`);
-    pop_frame(&mut stack);
+    let _ = pop_frame(&mut stack);
     println(`after pop: top is ${stack[stack.len() as i64 - 1].name}`);
-    pop_frame(&mut stack);
+    let _ = pop_frame(&mut stack);
     println(`after pop2: top is ${stack[stack.len() as i64 - 1].name}`);
 
     // 7. Stats 压力
