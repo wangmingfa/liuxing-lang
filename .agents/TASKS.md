@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 图标 widget 与字体耦合 + 直线整像素对齐：图标尺寸随字号（`font_size + 2`）、取 `text_color`、hover 上报、按钮内图标点击穿透、`icon_only` 按钮保留名称与 tooltip；Minus 等直线描边整像素 placement 对齐 | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/icons.lx`、`packages/lxui/theme.lx`、`packages/lxui/layout.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/examples/stage8_icons/main.lx`、`crates/lx/tests/lxui.rs` |
 
 
 
@@ -96,6 +95,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第三批：图标 widget 与字体耦合（icon_size/text_color/hover/点击穿透/icon-only 名称与 tooltip）+ 直线整像素 placement（§7.75） | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `cf1b530` |
 | 增量编译第二十三批（根级 Use/Impl 按绑定/目标粒度失效、首次 Timeout 公共头稳定性）：`fcache` 升 `LXFEC004`/键 v4，根级 `Use` 按绑定名分组不进 `global-root`、模块/根项按绑定与闭包按需喂接口，`core` 不扫描用户根项/根 use/局部 impl；目标可追到模块来源的未归属根级 `Impl` 按目标类型名与提供模块分组失效，内建/预置类型 impl 仍留 `global-root`；`Timeout` 由 `builtin_timeout_enum` 走类型 chunk，新增回归锁定全工程首次 `with_timeout` 时 `u_a.c` 注入 `Timeout`/`Result__i64__TTimeout`、`lx_prog.h` 逐字节不变且仅 2 miss；`frontend_cache.rs` 8 例、`incremental_build.rs` 26 例；设计稿 §3–§6、教程 24.3/24.4、PROGRESS 同步；六条门禁全绿（108 测试二进制、docs 81 文件/369 通过/164 跳过） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `d53ee6c` |
 | lxui 阶段 8 测试移植第二批：theme token 派生（with_accent/with_font_size/with_radius/compact/with_text_scale）+ icons 绘制边界与前景色（§7.74） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `6a14bd8` |
 | P3 手写极长二元链 sema 递归栈溢出：`Checker::binary` 改按左脊拆步骤迭代求值（逐级转发类型，保持字面量跟随/比较只读/null 特殊比较/逻辑与位运算/字符串拼接及访问事件、错误 span 一致），`lint_deep_await` 对 Binary 节点改显式工作栈；新增 2000 项加法+逻辑或冷编译运行回归（`crates/lx/tests/many_binary_chain.rs`）；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC），3000 项 `x + x + ...`、2000 项 `||` 与混合 `x + x * 1` 冷编译运行通过 | doubao-agent | `fix/sema-binary-chain-stack` | 12-22 | `e1d9e6a` |
