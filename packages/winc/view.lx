@@ -1,8 +1,8 @@
 // Winc 应用壳视图（M2）：用 `ui` DSL 声明菜单栏、侧栏文件树、多标签、视口裁剪后的
 // 编辑区与状态栏。
 //
-// 视图只读 `Editor` 状态；编辑行按词法 token 使用 lxui::widget::TextSpan 着色
-// （`ui` DSL 暂无多 span 标签，按设计稿 §4.2 直接构造 Widget 并在此说明原因）。
+// 视图只读 `Editor` 状态；编辑行按词法 token 用 `ui` DSL 的 `<rich-spans>/<span>`
+// 标签着色，不再直接调用 Widget::rich_spans。
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
@@ -16,10 +16,12 @@ use lxui::color::Color
 use lxui::dsl::column
 use lxui::dsl::menu_bar
 use lxui::dsl::menu_item
+use lxui::dsl::rich_spans
 use lxui::dsl::row
 use lxui::dsl::scroll
 use lxui::dsl::separator
 use lxui::dsl::sidebar_item
+use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::paint::render_widget
@@ -255,19 +257,33 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             let prefix = line_label(li + 1)
             let mark = if li == cursor_line { "› " } else { "  " }
             let mut spans: Vec<TextSpan> = Vec::new()
-            spans.push(TextSpan { text: mark + prefix + "  ", color: theme.muted_foreground, bold: false, underline: false, background: Option::None })
+            let prefix_text = mark + prefix + "  "
+            let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
+            for g in gutter {
+                spans.push(g)
+            }
             if src.len() == 0 {
-                spans.push(TextSpan { text: " ", color: theme.foreground, bold: false, underline: false, background: Option::None })
+                let blank = ui`<span text=" " color="${theme.foreground}"/>`
+                for b in blank {
+                    spans.push(b)
+                }
             } else {
                 let toks = tokenize_line(src)
                 let mut tk = 0usize
                 while tk < toks.len() {
                     let t = toks[tk]
-                    spans.push(TextSpan { text: t.text, color: token_color(t.kind, &theme), bold: false, underline: false, background: Option::None })
+                    let tc = token_color(t.kind, &theme)
+                    let frag = ui`<span text="${t.text}" color="${tc}"/>`
+                    for sp in frag {
+                        spans.push(sp)
+                    }
                     tk = tk + 1
                 }
             }
-            line_nodes.push(Widget::rich_spans(spans, 13.0f32, false, 0u32))
+            // TODO(winc-m2): `<rich-spans>...${spans}</rich-spans>` 的动态 spread 会对
+            // Vec<TextSpan> 生成临时拷贝，渲染阶段出现悬垂访问（见看板 P2）；先直接走
+            // DSL 自由函数消耗同一 Vec，待 spread/GC 根问题修复后切回模板标签。
+            line_nodes.push(rich_spans(children = spans, size = 13.0f32, wrap = false, line_clamp = 0u32))
             li = li + 1
         }
         if line_nodes.len() == 0 {

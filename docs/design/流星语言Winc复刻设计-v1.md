@@ -109,8 +109,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   并提供 `hit_test`/`editor_pos_at`/`viewport_lines_for`；`editor.lx` 补 `click_at`/`set_viewport_lines`；
   `app.lx` 支持点击侧栏文件打开、点击标签切换、编辑区点击与拖拽选区、滚轮滚动、每帧轮询窗口
   resize 并重排视口。`interaction_check` 新增命中测试/点击拖拽/resize 断言。
-- 仍待补：`ui` DSL 多 span 标签；真实键位的
-  修饰键/文本输入/IME、独立窗口 resize 事件、触摸板精确滚动与 damage 增量重绘。
+- 已切回 `ui` DSL 富文本（同批后续）：主分支 lxui 阶段 8 第十五批已补
+  `<rich-spans>/<span>` 标签，`view.lx` 用 `<span>` 标签构造 gutter/token 片段，再调
+  `lxui::dsl::rich_spans(children = spans, ...)` 自由函数，不再直接调用 `Widget::rich_spans`。
+  模板 `...${spans}` 动态 spread 目前会生成临时拷贝并在渲染时悬垂访问（已登记看板 P2 与
+  `view.lx` TODO），待修复后切回 `<rich-spans>` 标签。
+- 仍待补：真实键位的修饰键/文本输入/IME、独立窗口 resize 事件、触摸板精确滚动与
+  damage 增量重绘。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
   `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
   开始渲染、渲染完成、PNG 编码百分比/阶段（每 ≥5% 一条，最终 100%）与写入提示。进度来自
@@ -172,7 +177,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | 缺口 | 影响 | 代码位置 TODO | 处理阶段 |
 | --- | --- | --- | --- |
 | `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2 第二批已补 `list_dir`/`DirEntry`/`is_dir`/`is_file`/`read_to_string`/`write_string`；Winc 文件树与文本读写已切换 |
-| `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；`ui` DSL 多 span 标签仍待补 |
+| `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx`、`packages/lxui/dsl.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；lxui 阶段 8 第十五批补 `<rich-spans>/<span>` 标签，Winc 编辑行已改用 `ui` DSL |
 | `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
 | `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba`；第三批补鼠标按下/抬起/拖动/移动、滚轮与窗口尺寸实时查询（resize 轮询兜底）；字符/修饰键/IME 与独立 resize 事件仍待补 |
 | 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
