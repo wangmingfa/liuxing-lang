@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui PNG 编码大图性能（png::encode 960×600 约 40s） | wangmingfa | `feat/lxui-png-perf` | 12-22 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询、编辑行改用 `ui` DSL `<span>` 片段 + `rich_spans` 自由函数、lxpf 键盘 UTF-8 文本/修饰键位图/`EVENT_MODIFIER` 与 Winc `keymap.lx` 快捷键接线、触摸板精确滚动、系统剪贴板桥接、damage 帧缓存重绘、独立窗口 resize 事件与完整 IME 候选/提交已落地，M2 交互编辑器壳完成；下一步推进 M3 工作区与命令） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
 
 
@@ -46,7 +45,6 @@
 | P2 | lxpf 窗口事件模型剩余：macOS `wait_event`、`present_frame_rgba`、鼠标按下/抬起/拖动/移动、滚轮事件、`event_mouse_kind/button/x/y` + `event_scroll_delta` + 未取整 `event_scroll_dy/dx`/`event_scroll_precise`、`window_width/height` 实时查询 contentView bounds、键盘 UTF-8 `event_text` 与修饰键位图 `event_modifiers` + `EVENT_MODIFIER` 已落地，Winc `--window` 已支持侧栏/标签/编辑区鼠标操作、离散滚轮与触摸板精确滚动、系统剪贴板 C/X/V 桥接、resize 轮询、Shift/Ctrl/Alt/Cmd 快捷键与 UTF-8 文本输入；Winc 窗口渲染已接入 `lxui::damage` 帧缓存（`FrameState` + 上帧 Bitmap，`redrawn=false` 不送帧，首帧/尺寸/主题变化全量重绘）；已补独立窗口 resize 事件（`EVENT_RESIZE`，NSWindow delegate `windowDidResize:`，窗口可拖拽调整大小，Winc 改为事件驱动重排）与完整 IME 候选/提交（`EVENT_IME` + `event_ime_preedit/commit/cursor` + `ime_cancel`，macOS 动态 `LxpfContentView` 实现 `NSTextInputClient`，Winc 内联显示预编辑并提交落字/取消组合）；lxpf macOS 事件模型本轮剩余缺口清零 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第八批收尾：验收通过（C 探针模拟 setMarkedText/insertText、interaction_check 覆盖预编辑/提交/取消；真实窗口启动正常） |
 | P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
-| P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
 | P1 | `Option<fn(str)>` / `Option<fn(f32)>` 字段或泛型 `take<T>` 取出的带参函数指针调用生成 `lx_closure` 调用签名错误（`too many arguments to function call, expected 1, have 2`；无参 `Option<fn()>` 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 无障碍回调踩坑发现（`on_change`/`on_value` 改为无参 `fn()` 绕行）；验收：带参函数指针经 `Option`/泛型调用与直接调用一致，最小回归通过 |
 | P2 | lxui 其余 cpui 集成测试主题缺口：IME、JPEG/WebP 解码、字体继承、pointer DnD、transform、rounded clip、smooth scroll、popup/submenu、form/combobox/calendar/tree 等（73 个测试文件剩余主题） | 大 | `packages/lxui/*.lx`、`crates/lx/tests/lxui.rs` | 12-22 阶段 8 测试移植第一批盘点；验收：按主题分批移植，每批把可跑通断言落为示例/回归并把剩余缺口拆行回写 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |
@@ -100,6 +98,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui PNG 编码大图性能（`tokenize_optimal` 匹配预计算 + 分段单调队列 DP、调色板哈希、大图候选快速评估后只对胜出候选跑 optimal Huffman；960×600 约 65s → 2.6s，输出字节不变；`examples/stage8_png_perf` 回归）（§7.93） | wangmingfa | `feat/lxui-png-perf` | 2026-12-22 | `9c53c28` |
 | lxui 阶段 8 测试移植第十九批：富文本样式剩余（`SpanKind` `Text`/`Code`/`Link`/`Tag`、`TextSpan` `italic`/`strike`/`kind`、斜体切变/删除线/行内代码/链接/标签绘制、`damage` 哈希、无障碍 `ROLE_LINK` 子节点、DSL `<span>` 新属性）（§7.92） | wangmingfa | `feat/lxui-richtext-style` | 2026-12-22 | `891ff06` |
 | lxui 阶段 8 测试移植第十八批：截断省略号边界（RTL 末行省略号换侧、全角标点挤压 `squeezable`/`squeeze_between`/`graphemes_width`、`paragraph_rtl`/`line_x`/`line_offsets`、paint/selection 接入、`stage8_ellipsis_edge` 示例与回归）（§7.91） | wangmingfa | `feat/lxui-ellipsis-edge` | 2026-12-22 | `43da0b5` |
 | lxui 阶段 8 测试移植第十七批：主题同帧重建（`theme_eq`、`ThemeRuntime.dirty`/`take_dirty`/`is_dirty`、目标未变不重建、`advance` 渐进置脏、`build_frame_themed` 构建期改主题同帧重建值树并按新主题重排、`run_stable_themed` 接入稳定帧）（§7.90） | wangmingfa | `feat/lxui-theme-rebuild` | 2026-12-22 | `c4216f8` |
@@ -119,9 +118,6 @@
 | lxui 阶段 8 测试移植第五批：布局构建期 API（网格 col_weights/row_weights 含 NaN/缺省回退 1.0、col_span 按权重求和、确定高度行权重拉伸、内容高度忽略行权重）+ available_width 构建期读容器内宽（同帧重建至多 8 轮）+ 表格高度上限 240（§7.77） | wangmingfa | `feat/lxui-layout-api` | 2026-12-22 | `622e52b` |
 | lxui 阶段 8 测试移植第四批：password reveal（password().revealable() 明文/密文切换、eye/eye_off 按钮、掩码绘制、无障碍 PasswordInput/MultilineTextInput 角色与 value/Show-Hide password 按钮）+ textarea 默认 3 行（§7.76） | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `26d7949` |
 | lxui 阶段 8 测试移植第三批：图标 widget 与字体耦合（icon_size/text_color/hover/点击穿透/icon-only 名称与 tooltip）+ 直线整像素 placement（§7.75） | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `cf1b530` |
-| 增量编译第二十三批（根级 Use/Impl 按绑定/目标粒度失效、首次 Timeout 公共头稳定性）：`fcache` 升 `LXFEC004`/键 v4，根级 `Use` 按绑定名分组不进 `global-root`、模块/根项按绑定与闭包按需喂接口，`core` 不扫描用户根项/根 use/局部 impl；目标可追到模块来源的未归属根级 `Impl` 按目标类型名与提供模块分组失效，内建/预置类型 impl 仍留 `global-root`；`Timeout` 由 `builtin_timeout_enum` 走类型 chunk，新增回归锁定全工程首次 `with_timeout` 时 `u_a.c` 注入 `Timeout`/`Result__i64__TTimeout`、`lx_prog.h` 逐字节不变且仅 2 miss；`frontend_cache.rs` 8 例、`incremental_build.rs` 26 例；设计稿 §3–§6、教程 24.3/24.4、PROGRESS 同步；六条门禁全绿（108 测试二进制、docs 81 文件/369 通过/164 跳过） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `d53ee6c` |
-| lxui 阶段 8 测试移植第二批：theme token 派生（with_accent/with_font_size/with_radius/compact/with_text_scale）+ icons 绘制边界与前景色（§7.74） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `6a14bd8` |
-| P3 手写极长二元链 sema 递归栈溢出：`Checker::binary` 改按左脊拆步骤迭代求值（逐级转发类型，保持字面量跟随/比较只读/null 特殊比较/逻辑与位运算/字符串拼接及访问事件、错误 span 一致），`lint_deep_await` 对 Binary 节点改显式工作栈；新增 2000 项加法+逻辑或冷编译运行回归（`crates/lx/tests/many_binary_chain.rs`）；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC），3000 项 `x + x + ...`、2000 项 `||` 与混合 `x + x * 1` 冷编译运行通过 | doubao-agent | `fix/sema-binary-chain-stack` | 12-22 | `e1d9e6a` |
 
 
 
