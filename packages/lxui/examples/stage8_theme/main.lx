@@ -1,0 +1,150 @@
+// lxui 阶段 8 测试移植第二批：对照 cpui 集成测试 theme.rs 移植可在现有 API 上跑通的
+// 断言（with_accent 派生 token / with_font_size 跨平台字号与控件高度 / with_radius /
+// compact / danger 与 accent 按压方向 / text_scale 替换不叠加 / switch 拇指颜色）。
+// 仍依赖运行时动画与控件主题高度的断言（appearance 渐入、控件高度取自主题、scoped
+// theme 等）回写 .agents/TASKS.md 待认领池。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_theme/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn same_color(a: &Color, b: &Color): bool {
+    let x = a.to_rgba8()
+    let y = b.to_rgba8()
+    return x.0 == y.0 && x.1 == y.1 && x.2 == y.2 && x.3 == y.3
+}
+
+fn same_theme(a: &Theme, b: &Theme): bool {
+    if !same_color(&a.background, &b.background) { return false }
+    if !same_color(&a.foreground, &b.foreground) { return false }
+    if !same_color(&a.accent, &b.accent) { return false }
+    if !same_color(&a.accent_hover, &b.accent_hover) { return false }
+    if !same_color(&a.accent_active, &b.accent_active) { return false }
+    if !same_color(&a.accent_foreground, &b.accent_foreground) { return false }
+    if !same_color(&a.ring, &b.ring) { return false }
+    if !same_color(&a.selection, &b.selection) { return false }
+    if !same_color(&a.switch_thumb_off, &b.switch_thumb_off) { return false }
+    if a.font_size != b.font_size { return false }
+    if a.font_size_sm != b.font_size_sm { return false }
+    if a.font_size_heading != b.font_size_heading { return false }
+    if a.font_size_title != b.font_size_title { return false }
+    if a.text_scale != b.text_scale { return false }
+    if a.radius_sm != b.radius_sm { return false }
+    if a.radius != b.radius { return false }
+    if a.radius_lg != b.radius_lg { return false }
+    if a.control_height_sm != b.control_height_sm { return false }
+    if a.control_height != b.control_height { return false }
+    if a.control_height_lg != b.control_height_lg { return false }
+    if a.row_height != b.row_height { return false }
+    if a.spacing != b.spacing { return false }
+    return true
+}
+
+fn csum(c: &Color): f32 {
+    return c.r + c.g + c.b
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn main() {
+    // ---- 1. with_accent 派生 hover/active/foreground/ring ----
+    let light = Theme::light()
+    let yellow = light.with_accent(Color::hex(0xfacc15))
+    let ring_ok = same_color(&yellow.ring, &Color::hex(0xfacc15).alpha(light.ring.a))
+    println(`accent_derived fg=${same_color(&yellow.accent_foreground, &Color::hex(0x000000))} ring=${ring_ok} hover=${!same_color(&yellow.accent_hover, &yellow.accent)}`)
+    let blue = Theme::dark().with_accent(Color::hex(0x2563eb))
+    println(`accent_dark fg=${same_color(&blue.accent_foreground, &Color::hex(0xffffff))}`)
+
+    // ---- 2. with_font_size 跨平台字号与控件高度 ----
+    let standard = Theme::light().with_font_size(14.0f32)
+    let mac = Theme::dark().with_font_size(13.0f32)
+    let big = Theme::light().with_font_size(16.0f32)
+    println(`font_standard ${standard.font_size},${standard.font_size_sm},${standard.font_size_heading},${standard.font_size_title}|${standard.control_height_sm},${standard.control_height},${standard.control_height_lg},${standard.row_height}`)
+    println(`font_mac ${mac.font_size},${mac.font_size_sm},${mac.font_size_heading},${mac.font_size_title}|${mac.control_height_sm},${mac.control_height},${mac.control_height_lg},${mac.row_height}`)
+    println(`font_big ${big.font_size},${big.font_size_sm},${big.font_size_heading},${big.font_size_title}|${big.control_height_sm},${big.control_height},${big.control_height_lg},${big.row_height}`)
+
+    // ---- 3. with_radius 派生小/大圆角 ----
+    let soft = Theme::light().with_radius(9.0f32)
+    let square = Theme::light().with_radius(0.0f32)
+    let custom = Theme::light().with_radius(12.0f32)
+    println(`radius soft=${soft.radius_sm},${soft.radius},${soft.radius_lg} square=${square.radius_lg} custom=${custom.radius}`)
+
+    // ---- 4. compact 控件/行高/间距 ----
+    let dense = Theme::light().compact()
+    println(`compact ${dense.control_height_sm},${dense.control_height},${dense.control_height_lg},${dense.row_height},${dense.spacing},${dense.font_size}`)
+
+    // ---- 5. danger 与 accent 按压方向一致 ----
+    let dl = Theme::light()
+    let dd = Theme::dark()
+    let light_dir = csum(&dl.danger_active) < csum(&dl.danger)
+    let light_accent = csum(&dl.accent_active) < csum(&dl.accent)
+    let dark_dir = csum(&dd.danger_active) < csum(&dd.danger)
+    let dark_accent = csum(&dd.accent_active) < csum(&dd.accent)
+    println(`danger light=${light_dir == light_accent} dark=${dark_dir == dark_accent} order=${csum(&dl.danger_active) < csum(&dl.danger_hover)} distinct=${!same_color(&dl.danger_active, &dl.danger_hover) && !same_color(&dl.danger_active, &dl.danger)}`)
+
+    // ---- 6. text_scale 替换不叠加 ----
+    let base = Theme::light().with_font_size(14.0f32)
+    let scaled = base.with_text_scale(1.5f32)
+    println(`text_scale font=${scaled.font_size} h=${scaled.control_height} size20=${scaled.text_size(20.0f32)} size12=${scaled.text_size(12.0f32)} back=${scaled.with_text_scale(1.0f32).font_size}`)
+    let compact_scaled = base.compact().with_text_scale(1.5f32)
+    println(`text_scale_compact font=${compact_scaled.font_size} h=${compact_scaled.control_height}`)
+    let clamped = base.with_text_scale(0.1f32)
+    let high = base.with_text_scale(9.0f32)
+    println(`text_scale_clamp lo=${clamped.text_scale} hi=${high.text_scale}`)
+
+    let scales = [0.85f32, 1.0f32, 1.25f32, 1.5f32, 2.25f32]
+    let bases = [base, Theme::light().with_font_size(13.0f32), Theme::dark().compact()]
+    let mut all_ok = true
+    let mut bi: usize = 0
+    while bi < bases.len() {
+        let b = bases[bi]
+        let mut fi: usize = 0
+        while fi < scales.len() {
+            let from = scales[fi]
+            let s = b.with_text_scale(from)
+            if !same_theme(&s.with_text_scale(1.0f32), &b) {
+                all_ok = false
+            }
+            let mut ti: usize = 0
+            while ti < scales.len() {
+                let to = scales[ti]
+                if !same_theme(&s.with_text_scale(to), &b.with_text_scale(to)) {
+                    all_ok = false
+                }
+                ti = ti + 1
+            }
+            let built_font = b.with_font_size(16.0f32)
+            let built_compact = b.compact()
+            if !same_theme(&s.with_font_size(16.0f32), &built_font.with_text_scale(from)) {
+                all_ok = false
+            }
+            if !same_theme(&s.compact(), &built_compact.with_text_scale(from)) {
+                all_ok = false
+            }
+            fi = fi + 1
+        }
+        bi = bi + 1
+    }
+    println(`text_scale_replace=${all_ok}`)
+
+    // ---- 7. switch 拇指颜色：关闭取 switch_thumb_off，打开取 accent_foreground ----
+    let mut themed = Theme::dark()
+    let pale = Color::hex(0xd8dfeb)
+    themed.switch_thumb_off = pale
+    let off = Widget::new(Style::default().w(36.0f32).h(20.0f32), Content::Switch { on: false, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 }, Vec::new())
+    let bmp = render_widget(&off, 36.0f32, 20.0f32, Color::white(), &themed, 1.0f32)
+    println(`switch_off=${px(&bmp, 10, 10) == 0xd8dfebu32}`)
+    let on = Widget::new(Style::default().w(36.0f32).h(20.0f32), Content::Switch { on: true, hover: 0.0f32, press: 0.0f32, thumb: 0.0f32 }, Vec::new())
+    let bmp2 = render_widget(&on, 36.0f32, 20.0f32, Color::white(), &themed, 1.0f32)
+    println(`switch_on=${px(&bmp2, 26, 10) == 0x000000u32}`)
+}

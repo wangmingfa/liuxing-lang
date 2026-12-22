@@ -1,0 +1,93 @@
+// lxui 阶段 8 测试移植第二批：对照 cpui 集成测试 icons.rs 移植绘制几何断言
+// （每个图标在 12/14/16/24 与 ×1/×2 下都画在自身方框内且有墨；图标取主题前景色）。
+// 图标尺寸随字号、hover 上报、按钮内点击穿透、icon-only 按钮名称，以及 Minus 直线
+// 整像素对齐（当前两行各 85 灰）等缺口回写 .agents/TASKS.md 待认领池。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_icons/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::geom::Rect
+use lxui::icons::icon_count
+use lxui::icons::icon_names
+use lxui::icons::paint_icon
+use lxui::paint::render_widget
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn main() {
+    // ---- 1. 每个图标在自己的方框内绘制且至少有墨 ----
+    let names = icon_names()
+    let sizes = [12.0f32, 14.0f32, 16.0f32, 24.0f32]
+    let scales = [1.0f32, 1.0f32, 2.0f32, 2.0f32]
+    let black = Color::hex(0x000000)
+    let mut bad_ink = 0
+    let mut bad_outside = 0
+    let mut ni: usize = 0
+    while ni < names.len() {
+        let name = names[ni]
+        let mut ci = 0
+        while ci < 4 {
+            let size = sizes[ci]
+            let scale = scales[ci]
+            let dim = 40.0f32 * scale
+            let mut bmp = Bitmap::filled(dim as i32, dim as i32, Color::white())
+            let rect = Rect::new(4.0f32 * scale, 4.0f32 * scale, size * scale, size * scale)
+            let _ = paint_icon(&mut bmp, &rect, name, black)
+            let x0 = (4.0f32 * scale) as i32
+            let y0 = (4.0f32 * scale) as i32
+            let x1 = ((4.0f32 + size) * scale) as i32
+            let y1 = ((4.0f32 + size) * scale) as i32
+            let mut inked = 0
+            let mut outside = 0
+            let mut y = 0
+            while y < bmp.height {
+                let mut x = 0
+                while x < bmp.width {
+                    let p = bmp.get_raw(x, y)
+                    inked = inked + (255 - p.0 as i32)
+                    if !(x >= x0 && x < x1 && y >= y0 && y < y1) && p.0 < 255 {
+                        outside = outside + 1
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            if inked <= 255 {
+                bad_ink = bad_ink + 1
+            }
+            if outside != 0 {
+                bad_outside = bad_outside + 1
+            }
+            ci = ci + 1
+        }
+        ni = ni + 1
+    }
+    println(`icons_count=${icon_count()} bad_ink=${bad_ink} bad_outside=${bad_outside}`)
+
+    // ---- 2. 图标取主题前景色 ----
+    let mut theme = Theme::light()
+    theme.foreground = Color::hex(0xff0000)
+    let icon = Widget::icon("folder", 16.0f32)
+    let bmp = render_widget(&icon, 16.0f32, 16.0f32, Color::white(), &theme, 1.0f32)
+    let mut red = 0
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let p = bmp.get_raw(x, y)
+            if p.0 > 100 && p.1 < 120 && p.2 < 120 {
+                red = red + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    println(`icons_color red=${red > 20}`)
+}

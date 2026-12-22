@@ -154,21 +154,291 @@ impl Theme {
         return lum < 0.5f32
     }
 
-    /// 替换主题强调色。
+    /// 替换主题强调色，并派生 hover/active、ring/selection 与强调色上的前景色
+    /// （白/黑取对比度更高者，对齐 cpui `Theme::with_accent`）。
     fn with_accent(self, color: Color): Theme {
+        let white = Color::hex(0xffffff)
+        let black = Color::hex(0x000000)
+        let mut hover = color.mix(&black, 0.14f32)
+        let mut active = color.mix(&black, 0.28f32)
+        if self.is_dark() {
+            hover = color.mix(&white, 0.16f32)
+            active = color.mix(&black, 0.16f32)
+        }
+        let mut accent_foreground = black
+        if contrast_color(color, white) >= contrast_color(color, black) {
+            accent_foreground = white
+        }
         let mut t = self
         t.accent = color
+        t.accent_hover = hover
+        t.accent_active = active
+        t.accent_foreground = accent_foreground
+        t.ring = color.alpha(self.ring.a)
+        t.selection = color.alpha(self.selection.a)
         return t
     }
 
-    /// 统一设置正文字号（其余字号按同比例缩放）。
+    /// 统一设置正文字号：其余字号按同比例缩放并取整到整像素；控件与行高按 14px 基准
+    /// 随更大字号增长（更小字号保持不变），保留当前 text_scale（对齐 cpui）。
     fn with_font_size(self, size: f32): Theme {
-        let k = size / self.font_size
-        let mut t = self
+        let base = self.with_text_scale(1.0f32)
+        let ratio = size / base.font_size
+        let grow = fmax(size, 14.0f32) / fmax(base.font_size, 14.0f32)
+        let mut t = base
         t.font_size = size
-        t.font_size_sm = self.font_size_sm * k
-        t.font_size_heading = self.font_size_heading * k
-        t.font_size_title = self.font_size_title * k
+        t.font_size_sm = round_f(base.font_size_sm * ratio)
+        t.font_size_heading = round_f(base.font_size_heading * ratio)
+        t.font_size_title = round_f(base.font_size_title * ratio)
+        t.control_height_sm = even(base.control_height_sm * grow)
+        t.control_height = even(base.control_height * grow)
+        t.control_height_lg = even(base.control_height_lg * grow)
+        t.row_height = even(base.row_height * grow)
+        return t.with_text_scale(self.text_scale)
+    }
+
+    /// 按系统文字缩放比例（0.5..3，NaN → 1.0）替换主题的 text_scale，不叠加；
+    /// 正文字号及更小字号按比例缩放，更大字号按正文增量增长，控件/行高同步增高
+    /// （对齐 cpui `Theme::with_text_scale`）。
+    fn with_text_scale(self, scale: f32): Theme {
+        let mut s = scale
+        if s != s {
+            s = 1.0f32
+        }
+        if s < 0.5f32 {
+            s = 0.5f32
+        }
+        if s > 3.0f32 {
+            s = 3.0f32
+        }
+        if s == self.text_scale {
+            return self
+        }
+        return self.unscaled().scaled(s)
+    }
+
+    /// 主题在 text_scale=1 基础上放大到 `scale`。
+    fn scaled(self, scale: f32): Theme {
+        if scale == 1.0f32 {
+            return self
+        }
+        let base = self.font_size
+        let body = snap(self.font_size * scale, 1024.0f32)
+        let more = taller_by(base, body)
+        let mut t = self
+        t.font_size = body
+        t.font_size_sm = scale_size(self.font_size_sm, base, body, scale)
+        t.font_size_heading = scale_size(self.font_size_heading, base, body, scale)
+        t.font_size_title = scale_size(self.font_size_title, base, body, scale)
+        t.text_scale = scale
+        if more != 0.0f32 {
+            t.control_height_sm = even(self.control_height_sm + more)
+            t.control_height = even(self.control_height + more)
+            t.control_height_lg = even(self.control_height_lg + more)
+            t.row_height = even(self.row_height + more)
+        }
         return t
     }
+
+    /// 撤销 text_scale，回到 text_scale=1 的主题。
+    fn unscaled(self): Theme {
+        let scale = self.text_scale
+        if scale == 1.0f32 {
+            return self
+        }
+        let body = self.font_size
+        let base = self.base_font_size()
+        let mut t = self
+        t.font_size = base
+        t.font_size_sm = unscaled_size(self.font_size_sm, body, base, scale)
+        t.font_size_heading = unscaled_size(self.font_size_heading, body, base, scale)
+        t.font_size_title = unscaled_size(self.font_size_title, body, base, scale)
+        t.text_scale = 1.0f32
+        t.control_height_sm = self.base_height(self.control_height_sm)
+        t.control_height = self.base_height(self.control_height)
+        t.control_height_lg = self.base_height(self.control_height_lg)
+        t.row_height = self.base_height(self.row_height)
+        return t
+    }
+
+    /// text_scale=1 时的正文字号（比缩放后更粗的取整，便于还原）。
+    fn base_font_size(&self): f32 {
+        return snap(self.font_size / self.text_scale, 64.0f32)
+    }
+
+    /// text_scale=1 时增高到 `height` 的控件/行高。
+    fn base_height(&self, height: f32): f32 {
+        let more = taller_by(self.base_font_size(), self.font_size)
+        if more == 0.0f32 {
+            return height
+        }
+        let below = ((height - more) / 2.0f32).floor() * 2.0f32
+        if even(below + more) == height {
+            return below
+        }
+        if even(below + 2.0f32 + more) == height {
+            return below + 2.0f32
+        }
+        return snap(height - more, 64.0f32)
+    }
+
+    /// 把 text_scale=1 的字号 `size` 按当前缩放换算成实际字号。
+    fn text_size(&self, size: f32): f32 {
+        if self.text_scale == 1.0f32 {
+            return size
+        }
+        return scale_size(size, self.base_font_size(), self.font_size, self.text_scale)
+    }
+
+    /// 设置控件圆角，并按比例派生小/大圆角（对齐 cpui `Theme::with_radius`）。
+    fn with_radius(self, radius: f32): Theme {
+        let r = fmax(radius, 0.0f32)
+        let mut t = self
+        t.radius_sm = round_f(r * 2.0f32 / 3.0f32)
+        t.radius = r
+        t.radius_lg = round_f(r * 5.0f32 / 3.0f32)
+        return t
+    }
+
+    /// 更紧凑的主题：控件与行高约低 1/8，间距小 1/4，字号不变（对齐 cpui `Theme::compact`）。
+    fn compact(self): Theme {
+        let base = self.with_text_scale(1.0f32)
+        let mut t = base
+        t.spacing = round_f(self.spacing * 0.75f32)
+        t.control_height_sm = even(base.control_height_sm * 0.875f32)
+        t.control_height = even(base.control_height * 0.875f32)
+        t.control_height_lg = even(base.control_height_lg * 0.875f32)
+        t.row_height = even(base.row_height * 0.875f32)
+        return t.with_text_scale(self.text_scale)
+    }
+}
+
+/// 四舍五入到整像素（非负）。
+fn round_f(v: f32): f32 {
+    return (v + 0.5f32).floor()
+}
+
+/// 偶数高度，避免居中文本落在半像素上。
+fn even(v: f32): f32 {
+    return ((v / 2.0f32) + 0.5f32).floor() * 2.0f32
+}
+
+/// 取较大值。
+fn fmax(a: f32, b: f32): f32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// 取整到 1/steps 像素，保证缩放与还原精确。
+fn snap(v: f32, steps: f32): f32 {
+    return ((v * steps) + 0.5f32).floor() / steps
+}
+
+/// 正文字号从 base 到 body 时控件高度增量（不超过 14px 基准）。
+fn taller_by(base: f32, body: f32): f32 {
+    let d = fmax(body, 14.0f32) - fmax(base, 14.0f32)
+    if d < 0.0f32 {
+        return 0.0f32
+    }
+    return d
+}
+
+/// 按缩放比例换算字号：不超过正文的字号按比例，更大的按正文增量。
+fn scale_size(size: f32, base: f32, body: f32, scale: f32): f32 {
+    if size <= base {
+        return snap(size * scale, 1024.0f32)
+    }
+    return snap(size + (body - base), 1024.0f32)
+}
+
+/// 撤销 scale_size 的换算。
+fn unscaled_size(size: f32, body: f32, base: f32, scale: f32): f32 {
+    if size <= body {
+        return snap(size / scale, 64.0f32)
+    }
+    return snap(size - (body - base), 64.0f32)
+}
+
+/// 自然对数（范围归约 + 奇级数）。
+fn ln_f(x: f32): f32 {
+    let mut m = x
+    let mut e = 0.0f32
+    while m > 2.0f32 {
+        m = m / 2.0f32
+        e = e + 1.0f32
+    }
+    while m < 1.0f32 {
+        m = m * 2.0f32
+        e = e - 1.0f32
+    }
+    let z = (m - 1.0f32) / (m + 1.0f32)
+    let z2 = z * z
+    let mut t = z
+    let mut s = 0.0f32
+    let mut k = 1.0f32
+    while k <= 11.0f32 {
+        s = s + t / k
+        t = t * z2
+        k = k + 2.0f32
+    }
+    return 2.0f32 * s + e * 0.6931472f32
+}
+
+/// 自然指数（范围归约 + 泰勒展开）。
+fn exp_f(x: f32): f32 {
+    let k = (x / 0.6931472f32).floor()
+    let r = x - k * 0.6931472f32
+    let mut s = 1.0f32
+    let mut term = 1.0f32
+    let mut i = 1.0f32
+    while i <= 12.0f32 {
+        term = term * r / i
+        s = s + term
+        i = i + 1.0f32
+    }
+    let mut scale = 1.0f32
+    if k < 0.0f32 {
+        let mut n = -k
+        while n > 0.0f32 {
+            scale = scale / 2.0f32
+            n = n - 1.0f32
+        }
+    } else {
+        let mut n = k
+        while n > 0.0f32 {
+            scale = scale * 2.0f32
+            n = n - 1.0f32
+        }
+    }
+    return s * scale
+}
+
+/// x 的 p 次幂（x <= 0 返回 0）。
+fn pow_f(x: f32, p: f32): f32 {
+    if x <= 0.0f32 {
+        return 0.0f32
+    }
+    return exp_f(p * ln_f(x))
+}
+
+/// sRGB 分量解码到线性光。
+fn srgb_linear(v: f32): f32 {
+    if v <= 0.04045f32 {
+        return v / 12.92f32
+    }
+    return pow_f((v + 0.055f32) / 1.055f32, 2.4f32)
+}
+
+/// WCAG 对比度（1..21）。
+fn contrast_color(a: Color, b: Color): f32 {
+    let la = 0.2126f32 * srgb_linear(a.r) + 0.7152f32 * srgb_linear(a.g) + 0.0722f32 * srgb_linear(a.b)
+    let lb = 0.2126f32 * srgb_linear(b.r) + 0.7152f32 * srgb_linear(b.g) + 0.0722f32 * srgb_linear(b.b)
+    let hi = fmax(la, lb)
+    let mut lo = la
+    if lb < lo {
+        lo = lb
+    }
+    return (hi + 0.05f32) / (lo + 0.05f32)
 }

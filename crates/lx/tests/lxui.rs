@@ -1501,3 +1501,82 @@ fn stage8_demo_ports_cpui_layout_model_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_theme_ports_cpui_theme_token_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-theme-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_theme/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 theme demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 8 测试移植第二批：cpui theme.rs 的 token 派生/字号/圆角/compact/text_scale/
+    // switch 拇指颜色断言逐行核对。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "accent_derived fg=true ring=true hover=true",
+            "accent_dark fg=true",
+            "font_standard 14,12,18,24|24,32,40,28",
+            "font_mac 13,11,17,22|24,32,40,28",
+            "font_big 16,14,21,27|28,36,46,32",
+            "radius soft=6,9,15 square=0 custom=12",
+            "compact 22,28,36,24,6,14",
+            "danger light=true dark=true order=true distinct=true",
+            "text_scale font=21 h=40 size20=27 size12=18 back=14",
+            "text_scale_compact font=21 h=36",
+            "text_scale_clamp lo=0.5 hi=3",
+            "text_scale_replace=true",
+            "switch_off=true",
+            "switch_on=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stage8_icons_ports_cpui_icon_geometry_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_icons/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 icons demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 8 测试移植第二批：cpui icons.rs 的图标方框内绘制/有墨与前景色断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "icons_count=326 bad_ink=0 bad_outside=0",
+            "icons_color red=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

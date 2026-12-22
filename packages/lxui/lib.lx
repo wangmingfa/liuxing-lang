@@ -535,6 +535,11 @@
 //! - `paint.lx::paint_shadow` 改为逐像素解析覆盖率（spread 缩放 core、blur 4 层平均、扣除盒体覆盖率、负 spread 塌缩）；
 //!   `style.lx::shadow` 复位 `shadow_offset_x`/`shadow_spread`；`stage8_demo` 补回 6 条阴影断言。
 //!
+//! 阶段 8 测试移植第二批（设计稿 §7.74）：
+//! - `theme.lx` 对齐 cpui `Theme` 派生：`with_accent` 派生 hover/active/foreground/ring/selection，
+//!   `with_font_size` 整像素取整与控件高度偶数增高，新增 `with_radius`/`compact`/`with_text_scale`/`text_size`；
+//! - 新增 `examples/stage8_theme/`（14 行断言）与 `examples/stage8_icons/`（326 图标绘制边界 + 前景色）。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
