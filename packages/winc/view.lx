@@ -120,15 +120,15 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             let prefix = line_label(li + 1)
             let mark = if li == cursor_line { "› " } else { "  " }
             let mut spans: Vec<TextSpan> = Vec::new()
-            spans.push(TextSpan { text: mark + prefix + "  ", color: theme.muted_foreground })
+            spans.push(TextSpan { text: mark + prefix + "  ", color: theme.muted_foreground, bold: false, underline: false, background: Option::None })
             if src.len() == 0 {
-                spans.push(TextSpan { text: " ", color: theme.foreground })
+                spans.push(TextSpan { text: " ", color: theme.foreground, bold: false, underline: false, background: Option::None })
             } else {
                 let toks = tokenize_line(src)
                 let mut tk = 0usize
                 while tk < toks.len() {
                     let t = toks[tk]
-                    spans.push(TextSpan { text: t.text, color: token_color(t.kind, &theme) })
+                    spans.push(TextSpan { text: t.text, color: token_color(t.kind, &theme), bold: false, underline: false, background: Option::None })
                     tk = tk + 1
                 }
             }

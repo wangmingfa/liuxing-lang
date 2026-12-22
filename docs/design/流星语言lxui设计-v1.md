@@ -1318,6 +1318,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 边界：点阵字体下省略号以全角占位块绘制；`line_clamp` 仅按 `max_width` 截断末行，不做
 RTL 省略号换侧与连字挤压；布局仍为固有尺寸求解，折行高度只在样式宽度为 `Fixed` 时自动测量。
 
+### 7.88 阶段 8 测试移植第十五批：富文本多样式 span（2026-12-22）
+
+对照 cpui `rich_text.rs` / `rich.rs` 的多样式文本能力，补齐 `TextSpan` 样式与 `ui` DSL 入口：
+
+- `widget.lx`：`TextSpan` 新增 `bold: bool`、`underline: bool`、`background: Option<Color>` 字段；因 `Option<Color>` 是 Move 类型，`TextSpan` 从 `pub copy struct` 改为 `pub struct`（现有构造点 `packages/winc/view.lx`、`examples/stage8_text_metrics/main.lx` 同步补默认字段）。
+- `paint.lx`：新增 `paint_codepoint` 统一字形分派；`paint_rich_text` 逐字素按 span 绘制背景色（span 内包含字距，末字素不越界）、粗体（水平偏移 `max(scale, 1)` 重复绘制）与下划线（行高内底部 `max(scale, 1)` 粗线）；截断省略号仍取末行最后一个字素颜色。
+- `damage.lx`：`hash_content` 对 `RichText` 每个 span 追加 `bold`/`underline`/`background` 哈希，样式变化会触发重绘。
+- `dsl.lx`：新增扩展标签 `<rich-spans>`（`rich_spans(children~: Vec<TextSpan>, size~, wrap~, line_clamp~)`）与 `<span>`（`span(text~, color~, bold~, underline~, background~: Option<Color>)`）；DSL 属性绑定对 `Option<T>` 自动包 `Some`，因此写 `background="${color}"` 即可。标签总数 84 → 86（原 84 个设计稿标签不变，新增 2 个富文本扩展标签）。
+- 跨 span 折行与纯文本共用同一套字素簇排版（`layout_lines_ex`），同文本不同切分与纯文本高度一致。
+- 新增 `packages/lxui/examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs::stage8_rich_text_ports_cpui_rich_text_assertions`。
+- 边界：粗体是偏移重绘而非独立字重字形；未做斜体、删除线、行内代码/链接/标签样式（cpui `RunKind`）、RichText 选区高亮与无障碍链接角色。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

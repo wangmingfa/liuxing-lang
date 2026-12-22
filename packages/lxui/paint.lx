@@ -951,6 +951,21 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
     }
 }
 
+fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32, color: Color, scale: f32) {
+    let gi = find_glyph(cp as i32)
+    if gi >= 0 {
+        let gw = glyph_cache[gi as usize].width
+        let gh = glyph_cache[gi as usize].height
+        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color)
+    } else if has_glyph(cp) {
+        paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
+    } else {
+        let gr = Rect::new(x, y, adv * 0.8f32, fs)
+        let rad = (scale * 1.0f32).min(fs * 0.2f32)
+        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+    }
+}
+
 fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, scale: f32, spacing: f32, line_h: f32) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
@@ -958,13 +973,32 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     }
     let mut gs: Vec<str> = Vec::new()
     let mut colors: Vec<Color> = Vec::new()
+    let mut bolds: Vec<bool> = Vec::new()
+    let mut underlines: Vec<bool> = Vec::new()
+    let mut has_bgs: Vec<bool> = Vec::new()
+    let mut bg_colors: Vec<Color> = Vec::new()
+    let mut span_lasts: Vec<bool> = Vec::new()
     let mut si = 0usize
     while si < spans.len() {
         let sg = graphemes(spans[si].text)
+        let mut bgc = Color::black()
+        let mut hb = false
+        match &spans[si].background {
+            Option::Some(c) => {
+                bgc = c
+                hb = true
+            }
+            Option::None => {}
+        }
         let mut gi = 0usize
         while gi < sg.len() {
             gs.push(sg[gi])
             colors.push(spans[si].color)
+            bolds.push(spans[si].bold)
+            underlines.push(spans[si].underline)
+            has_bgs.push(hb)
+            bg_colors.push(bgc)
+            span_lasts.push(gi + 1usize == sg.len())
             gi = gi + 1
         }
         si = si + 1
@@ -991,18 +1025,26 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             let g = gs[idx]
             let color = colors[idx]
             let adv = grapheme_advance(g, size, scale)
+            if has_bgs[idx] {
+                let mut bw = adv
+                if !span_lasts[idx] {
+                    bw = adv + spacing * scale
+                }
+                fill_rect(&mut * bmp, &Rect::new(x, y, bw, lh), bg_colors[idx])
+            }
             let cp = first_codepoint(g)
-            let gi2 = find_glyph(cp as i32)
-            if gi2 >= 0 {
-                let gw = glyph_cache[gi2 as usize].width
-                let gh = glyph_cache[gi2 as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi2 as usize].alpha, color)
-            } else if has_glyph(cp) {
-                paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
-            } else {
-                let gr = Rect::new(x, y, adv * 0.8f32, fs)
-                let rad = (scale * 1.0f32).min(fs * 0.2f32)
-                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+            paint_codepoint(&mut * bmp, x, y, adv, fs, cp, color, scale)
+            if bolds[idx] {
+                let boff = scale.max(1.0f32)
+                paint_codepoint(&mut * bmp, x + boff, y, adv, fs, cp, color, scale)
+            }
+            if underlines[idx] {
+                let thick = scale.max(1.0f32)
+                let mut uy = y + fs + scale
+                if uy + thick > y + lh {
+                    uy = y + lh - thick
+                }
+                fill_rect(&mut * bmp, &Rect::new(x, uy, adv, thick), color)
             }
             x = x + adv + spacing * scale
             k = k + 1

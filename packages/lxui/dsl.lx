@@ -1,4 +1,4 @@
-// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签暴露成 snake_case
+// lxui 的 `ui` DSL 标签绑定层：把设计稿 §5.1 的 84 个标签与 2 个富文本扩展标签暴露成 snake_case
 // 自由函数，`ui` 前缀的标签在编译期映射到这些函数（全小写 → 同名自由函数，
 // kebab-case → snake_case），再由它们转发到 `Widget::xxx` 关联函数。
 //
@@ -12,12 +12,13 @@
 //   use lxui::dsl::text
 //   let page = ui`<column gap="12"><text>hi</text></column>`
 //
-// 边界：`rich-text` 依赖行排版（阶段 2 剩余），本层不提供；其余 83 个标签齐备。
+// 边界：`rich-spans` 与 `span` 为富文本多样式扩展标签（86 个标签齐备）。
 // 设计口径见 docs/design/流星语言lxui设计-v1.md §5.2、§7.19。
 
 use @color::Color
 use @style::Style
 use @widget::Widget
+use @widget::TextSpan
 
 // ---- 布局组（17 标签）----
 
@@ -107,11 +108,21 @@ pub fn breadcrumb(children~: Vec<Widget> = Vec::new()): Widget {
     return Widget::breadcrumb(children)
 }
 
-// ---- 文本与展示组（14 标签，rich-text 已随阶段 2 第三批落地）----
+// ---- 文本与展示组（16 标签，rich-text 随阶段 2 第三批、rich-spans/span 随富文本样式批次落地）----
 
 /// 富文本（`rich-text`）：按 UAX #14 断行，`max_chars` 为每行字素簇上限。
 pub fn rich_text(content~: str = "", size~: f32 = 14.0f32, max_chars~: usize = 40): Widget {
     return Widget::rich_text(content, size, Color::black(), max_chars)
+}
+
+/// 富文本样式片段（`span`）：`rich-spans` 的子标签，支持颜色/粗体/下划线/背景色。
+pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false, underline~: bool = false, background~: Option<Color> = Option::None): TextSpan {
+    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: background }
+}
+
+/// 多样式富文本（`rich-spans`）：子节点为 `span`，跨 span 按字素簇统一折行。
+pub fn rich_spans(children~: Vec<TextSpan> = Vec::new(), size~: f32 = 14.0f32, wrap~: bool = true, line_clamp~: u32 = 0): Widget {
+    return Widget::rich_spans(children, size, wrap, line_clamp)
 }
 
 /// 正文文本。

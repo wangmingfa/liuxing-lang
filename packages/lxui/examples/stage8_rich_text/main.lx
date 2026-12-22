@@ -1,0 +1,131 @@
+// lxui 阶段 8 测试移植第十五批：富文本多样式 span（对照 cpui rich_text.rs / rich.rs）
+// 覆盖：ui DSL <rich-spans>/<span> 标签、字重/下划线/背景色绘制、跨 span 折行布局断言。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_rich_text/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dsl::rich_spans
+use lxui::dsl::span
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+use lxui::widget::spans_text
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.01f32
+    }
+    return d < 0.01f32
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): str {
+    let p = b.get_raw(x, y)
+    return `${p.0},${p.1},${p.2},${p.3}`
+}
+
+fn dark_count(b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < b.height {
+        let mut x = 0i32
+        while x < b.width {
+            let p = b.get_raw(x, y)
+            if (p.0 as i32) < 128 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn plain_span(text: str, color: Color, bold: bool, underline: bool, bg: Option<Color>): TextSpan {
+    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg }
+}
+
+fn main() {
+    let yellow = Color::rgb(1.0f32, 1.0f32, 0.0f32)
+    let red = Color::rgb(1.0f32, 0.0f32, 0.0f32)
+
+    // ---- 1. DSL <rich-spans>/<span> 标签 ----
+    let dsl = ui`<rich-spans size="18" wrap="true">
+      <span text="AA" color="${Color::black()}"/>
+      <span text=" AA" color="${red}" bold underline background="${yellow}"/>
+    </rich-spans>`
+    let mut n = 0usize
+    let mut txt = ""
+    let mut bold = false
+    let mut underline = false
+    let mut bg = false
+    match &dsl[0].content {
+        Content::RichText { spans, .. } => {
+            n = spans.len()
+            txt = spans_text(&spans)
+            if n == 2usize {
+                bold = spans[1].bold
+                underline = spans[1].underline
+                match &spans[1].background {
+                    Option::Some(c) => {
+                        bg = true
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    println(`dsl n=${n} text=${txt} bold=${bold} underline=${underline} bg=${bg}`)
+
+    // ---- 2. 跨 span 折行布局与纯文本一致（"AA AA" 宽 40 折成两行）----
+    let mut pkids: Vec<Widget> = Vec::new()
+    pkids.push(Widget::new(Style::default().w(40.0f32), Content::Text { text: "AA AA", size: 18.0f32, color: Color::black(), wrap: true, line_clamp: 0u32 }, Vec::new()))
+    let proot = Widget::container(Style::column().w(200.0f32), pkids)
+    let ptree = layout_widget(&proot, 200.0f32, 400.0f32)
+    let h_plain = ptree.nodes[1].rect.height
+
+    let mut rspans: Vec<TextSpan> = Vec::new()
+    rspans.push(plain_span("A", Color::black(), false, false, Option::None))
+    rspans.push(plain_span("A A", red, true, false, Option::Some(yellow)))
+    rspans.push(plain_span("A", Color::black(), false, true, Option::None))
+    let mut rkids: Vec<Widget> = Vec::new()
+    rkids.push(Widget::new(Style::default().w(40.0f32), Content::RichText { spans: rspans, size: 18.0f32, wrap: true, line_clamp: 0u32 }, Vec::new()))
+    let rroot = Widget::container(Style::column().w(200.0f32), rkids)
+    let rtree = layout_widget(&rroot, 200.0f32, 400.0f32)
+    let h_rich = rtree.nodes[1].rect.height
+    println(`wrap plain=${near(h_plain, 43.2f32)} rich=${near(h_rich, 43.2f32)} same=${near(h_plain, h_rich)}`)
+
+    // ---- 3. 背景色 / 下划线绘制 ----
+    let theme = Theme::light()
+    let mut bgspans: Vec<TextSpan> = Vec::new()
+    bgspans.push(plain_span("BB", Color::black(), false, false, Option::Some(yellow)))
+    let bgw = Widget::new(Style::default().w(100.0f32), Content::RichText { spans: bgspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    let bgbmp = render_widget(&bgw, 100.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
+    let bgpx = px(&bgbmp, 15, 20)
+
+    let mut ulspans: Vec<TextSpan> = Vec::new()
+    ulspans.push(plain_span("AA", Color::black(), false, true, Option::None))
+    let ulw = Widget::new(Style::default().w(100.0f32), Content::RichText { spans: ulspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    let ulbmp = render_widget(&ulw, 100.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
+    let ulpx = px(&ulbmp, 5, 19)
+    let plainpx = px(&ulbmp, 5, 22)
+    println(`paint bg=${bgpx} underline=${ulpx} plain=${plainpx}`)
+
+    // ---- 4. 粗体加粗绘制（重复偏移一像素，暗像素更多）----
+    let mut pspans: Vec<TextSpan> = Vec::new()
+    pspans.push(plain_span("A", Color::black(), false, false, Option::None))
+    let pw = Widget::new(Style::default().w(40.0f32), Content::RichText { spans: pspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    let pbmp = render_widget(&pw, 40.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
+    let mut bspans: Vec<TextSpan> = Vec::new()
+    bspans.push(plain_span("A", Color::black(), true, false, Option::None))
+    let bw = Widget::new(Style::default().w(40.0f32), Content::RichText { spans: bspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    let bbmp = render_widget(&bw, 40.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
+    println(`bold=${dark_count(&bbmp) > dark_count(&pbmp)}`)
+}

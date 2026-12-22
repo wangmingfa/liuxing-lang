@@ -78,10 +78,13 @@ pub copy enum ImageScale {
     Mipmap,
 }
 
-/// 富文本样式片段：一段同色文本（Winc 语法高亮等按 token 着色用）。
-pub copy struct TextSpan {
+/// 富文本样式片段：一段同色文本，可带粗体、下划线与背景色（Winc 语法高亮等按 token 着色用）。
+pub struct TextSpan {
     pub text: str,
     pub color: Color,
+    pub bold: bool,
+    pub underline: bool,
+    pub background: Option<Color>,
 }
 
 /// 拼接富文本片段为纯文本（度量、无障碍标签与测试断言用）。
@@ -1878,19 +1881,15 @@ impl Widget {
 
     /// 富文本（`rich-text`）：按 UAX #14 断点规则与给定宽度预断行（字素簇单位），
     /// 断行结果以 `\n` 存入文本节点；`max_chars` 为每行字素簇上限。
-    /// 真正的多样式 span 与像素宽度依赖 shaping（阶段 2 剩余 FFI），本轮先落断行能力。
-    // M2 已新增 Content::RichText / rich_spans 承载按 span 着色；旧的 rich_text 保留
-    // 断行语义以兼容既有测试。剩余缺口：`ui` DSL 多 span 标签与字重/背景等样式
-    // （见 `.agents/TASKS.md` 的富文本剩余条目）。
+    /// 真正的多样式 span 走 `rich_spans`；旧的 `rich_text` 保留断行语义以兼容既有测试。
     fn rich_text(content: str, size: f32, color: Color, max_chars: usize): Widget {
         let wrapped = wrap_to_string(content, max_chars)
         let style = Style::default().w_fill()
         return Widget::new(style, Content::Text { text: wrapped, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
     }
 
-    /// 多样式富文本节点（按 span 着色；Winc 等代码视图用）。
-    /// TODO(winc-m2): `ui` DSL 还没有多 span 富文本标签，先用直接构造 API；后续补 DSL 时
-    /// 把调用点迁回 `ui` 模板（见 `.agents/TASKS.md` 富文本着色条目）。
+    /// 多样式富文本节点（按 span 着色/字重/下划线/背景；Winc 等代码视图用）。
+    /// `ui` DSL 对应 `<rich-spans>` + `<span>` 标签（见 `dsl.lx`）。
     fn rich_spans(spans: Vec<TextSpan>, size: f32, wrap: bool, line_clamp: u32): Widget {
         let style = Style::default().w_fill()
         return Widget::new(style, Content::RichText { spans: spans, size: size, wrap: wrap, line_clamp: line_clamp }, Vec::new())

@@ -352,6 +352,9 @@ fn hash_content(h0: u64, c: &Content): u64 {
             while si < spans.len() {
                 hs = hash_str(hs, &spans[si].text)
                 hs = hash_color(hs, &spans[si].color)
+                hs = hash_bool(hs, spans[si].bold)
+                hs = hash_bool(hs, spans[si].underline)
+                hs = hash_opt_color(hs, &spans[si].background)
                 si = si + 1
             }
             hs = hash_f32(hs, size)

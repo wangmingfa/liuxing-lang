@@ -652,6 +652,16 @@
 //!   `dispatch.lx` 可选中标签选区改用它；
 //! - 新增 `examples/stage8_text_metrics/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
+//!
+//! 阶段 8 测试移植第十五批（设计稿 §7.88）：
+//! - `widget.lx` 的 `TextSpan` 新增 `bold`/`underline`/`background: Option<Color>` 样式字段
+//!   （改为非 `copy` 结构体以承载 `Option`），`Content::RichText` 保留按 span 样式绘制；
+//! - `paint.lx` 新增 `paint_codepoint`，`paint_rich_text` 按 span 绘制背景色（含 span 内字距）、
+//!   粗体（偏移一像素重复绘制）与下划线；
+//! - `damage.lx` 的 `hash_content` 把 `TextSpan` 的 `bold`/`underline`/`background` 纳入哈希；
+//! - `dsl.lx` 新增 `<rich-spans>`（`rich_spans`）与 `<span>`（`span`）标签，`background`
+//!   属性按 `Option<Color>` 自动包 `Some`；
+//! - 新增 `examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
