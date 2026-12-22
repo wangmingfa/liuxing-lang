@@ -25,7 +25,9 @@ use @event::take
 use @geom::Point
 use @geom::Rect
 use @id::Id
+use @layout::BuildCtx
 use @layout::LayoutTree
+use @layout::build_frame_themed
 use @layout::layout_widget
 use @response::Response
 use @selection::TextSelection
@@ -45,6 +47,7 @@ use @sort::SortDirection
 use @sort::copy_sort
 use @theme::MotionEffect
 use @theme::Theme
+use @theme::ThemeRuntime
 use @widget::Content
 use @widget::Widget
 use @widget::reveal_button_rect
@@ -1947,6 +1950,27 @@ pub fn run_stable(mut build: fn mut(): Widget, state: &mut InputState, width: f3
         root = build()
         tree = layout_widget(&root, width, height)
         out = dispatch(&mut * state, &mut root, &tree, &empty)
+        pass = pass + 1
+    }
+    state.passes = pass
+    return out
+}
+
+/// 主题感知的稳定帧：在 `run_stable` 的 build → layout → dispatch 循环上接入
+/// `ThemeRuntime`，构建闭包可读当前主题并调用主题设置方法；主题变化由
+/// `build_frame_themed` 同帧重建重排，回调触发（`state.fired`）继续重跑直到稳定。
+pub fn run_stable_themed<T>(ctx: &mut BuildCtx, state: &mut InputState, app: &mut T, rt: &mut ThemeRuntime, events: &Vec<Event>, build: fn(&mut BuildCtx, &mut T, &mut ThemeRuntime): Widget): Vec<Response> {
+    let pair = build_frame_themed(&mut * ctx, &mut * app, &mut * rt, build)
+    let mut root = pair.0
+    let tree = pair.1
+    let mut out = dispatch(&mut * state, &mut root, &tree, events)
+    let mut pass = 1
+    let empty: Vec<Event> = Vec::new()
+    while (state.fired || rt.is_dirty()) && pass < MAX_STABLE_PASSES {
+        let pair2 = build_frame_themed(&mut * ctx, &mut * app, &mut * rt, build)
+        let mut r2 = pair2.0
+        let t2 = pair2.1
+        out = dispatch(&mut * state, &mut r2, &t2, &empty)
         pass = pass + 1
     }
     state.passes = pass

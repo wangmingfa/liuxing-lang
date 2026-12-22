@@ -1634,6 +1634,44 @@ fn stage8_theme_runtime_ports_cpui_theme_runtime_assertions() {
 }
 
 #[test]
+fn stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-theme-rebuild-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_theme_rebuild/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 theme rebuild demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "theme_rebuild appearance first=true same_frame=true passes=1,2 builds=1,2",
+            "theme_rebuild stable passes=1 builds=4 dark=true",
+            "theme_rebuild font_size y=16->33 grew=true passes=1,2",
+            "theme_rebuild anim dirty=true mid=true animating=true",
+            "theme_rebuild dispatch dark=true passes=2 builds=3",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_icons_ports_cpui_icon_geometry_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-icons-{}", std::process::id()));

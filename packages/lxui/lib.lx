@@ -678,6 +678,17 @@
 //!   `extract_accessibility_state` 导出当前选区（密码隐藏时不导出明文与偏移）；
 //! - `winc/editor.lx` 接入 `WordLeft`/`WordRight`；
 //! - 新增 `examples/stage8_selection_remaining/`（11 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十七批（设计稿 §7.90）：
+//! - `theme.lx` 新增 `theme_eq` 与 `ThemeRuntime.dirty`（`take_dirty`/`is_dirty`）：
+//!   `set_theme`/`set_themes`/`set_appearance`/`set_system_dark`/文字缩放仅在生效目标变化时
+//!   置脏，`advance(dt)` 渐入推进也置脏；目标未变不重复重建；
+//! - `layout.lx` 新增 `build_frame_themed(ctx, state, rt, build)`：构建闭包接收
+//!   `&mut ThemeRuntime`，构建期间改主题后同帧重建值树并按新主题重排（与容器内宽收敛共用
+//!   8 轮上限）；
+//! - `dispatch.lx` 新增 `run_stable_themed`：把主题同帧重建接入稳定帧（build → layout →
+//!   dispatch，回调触发继续重跑）；
+//! - 新增 `examples/stage8_theme_rebuild/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {

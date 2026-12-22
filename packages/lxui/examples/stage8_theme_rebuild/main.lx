@@ -1,0 +1,150 @@
+// lxui 阶段 8 测试移植第十七批：对照 cpui 集成测试 theme.rs 的同帧主题重建断言
+// （构建闭包内 set_appearance / set_theme 后同帧重建值树并按新主题重排与绘制）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_theme_rebuild/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::run_stable_themed
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::layout::BuildCtx
+use lxui::layout::build_frame_themed
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Appearance
+use lxui::theme::Theme
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+
+struct RebuildApp {
+    flip: bool,
+    dark_at_top: bool,
+    builds: i32,
+}
+
+struct FontApp {
+    flip: bool,
+    builds: i32,
+}
+
+fn build_toggle(c: &mut BuildCtx, app: &mut RebuildApp, rt: &mut ThemeRuntime): Widget {
+    app.builds = app.builds + 1
+    let t = rt.theme()
+    app.dark_at_top = t.is_dark()
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::button("深色", "primary"))
+    if app.flip {
+        rt.set_appearance(Appearance::Dark)
+    }
+    return Widget::container(Style::column().w(300.0f32).h(200.0f32), kids)
+}
+
+fn build_font(c: &mut BuildCtx, app: &mut FontApp, rt: &mut ThemeRuntime): Widget {
+    app.builds = app.builds + 1
+    if app.flip {
+        rt.set_theme(Theme::light().with_font_size(28.0f32))
+    }
+    let t = rt.theme()
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text(Style::default(), "文字", t.font_size, Color::black()))
+    kids.push(Widget::button("确定", "primary"))
+    return Widget::container(Style::column().w(300.0f32).h(200.0f32), kids)
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn rgba_key(c: &Color): u32 {
+    let v = c.to_rgba8()
+    return (v.0 as u32) * 65536u32 + (v.1 as u32) * 256u32 + (v.2 as u32)
+}
+
+fn main() {
+    // ---- 1. 构建闭包里切外观：同帧重建并重排，绘制反映暗色主题 ----
+    let still_light = Theme::light().with_motion(0.0f32)
+    let still_dark = Theme::dark().with_motion(0.0f32)
+    let mut rt = ThemeRuntime::new(Theme::light())
+    rt.set_themes(still_light, still_dark)
+    let mut app = RebuildApp { flip: false, dark_at_top: false, builds: 0 }
+    let mut ctx = BuildCtx::new(300.0f32, 200.0f32)
+    let pair1 = build_frame_themed(&mut ctx, &mut app, &mut rt, build_toggle)
+    let root1 = pair1.0
+    let tree1 = pair1.1
+    let p1 = ctx.passes
+    let b1 = app.builds
+    let top1 = app.dark_at_top
+    let theme1 = rt.theme()
+    let bg1 = theme1.background
+    let bmp1 = render_widget(&root1, 300.0f32, 200.0f32, bg1, &theme1, 1.0f32)
+    let corner1 = px(&bmp1, 0, 199)
+    let light_bg = rgba_key(&still_light.background)
+    let first_light = top1 == false && corner1 == light_bg && p1 == 1
+
+    app.flip = true
+    let pair2 = build_frame_themed(&mut ctx, &mut app, &mut rt, build_toggle)
+    let root2 = pair2.0
+    let tree2 = pair2.1
+    let p2 = ctx.passes
+    let b2 = app.builds
+    let top2 = app.dark_at_top
+    let theme2 = rt.theme()
+    let bg2 = theme2.background
+    let bmp2 = render_widget(&root2, 300.0f32, 200.0f32, bg2, &theme2, 1.0f32)
+    let corner2 = px(&bmp2, 0, 199)
+    let dark_bg = rgba_key(&still_dark.background)
+    let btn = tree2.rect_of(1)
+    let accent_px = px(&bmp2, (btn.x + 10.0f32) as i32, (btn.y + btn.height / 2.0f32) as i32)
+    let dark_accent = rgba_key(&still_dark.accent)
+    let same_frame = top2 && corner2 == dark_bg && accent_px == dark_accent && p2 == 2 && b2 == 3
+    println(`theme_rebuild appearance first=${first_light} same_frame=${same_frame} passes=${p1},${p2} builds=${b1},${b2 - b1}`)
+
+    // 目标未变时不重复重建
+    let pair3 = build_frame_themed(&mut ctx, &mut app, &mut rt, build_toggle)
+    let p3 = ctx.passes
+    let b3 = app.builds
+    println(`theme_rebuild stable passes=${p3} builds=${b3} dark=${app.dark_at_top}`)
+
+    // ---- 2. 构建闭包里改字号：同帧重排（按钮 y 下移） ----
+    let mut rt2 = ThemeRuntime::new(Theme::light())
+    let mut app2 = FontApp { flip: false, builds: 0 }
+    let mut ctx2 = BuildCtx::new(300.0f32, 200.0f32)
+    let fpair1 = build_frame_themed(&mut ctx2, &mut app2, &mut rt2, build_font)
+    let ftree1 = fpair1.1
+    let y1 = ftree1.rect_of(2).y
+    let fp1 = ctx2.passes
+    app2.flip = true
+    let fpair2 = build_frame_themed(&mut ctx2, &mut app2, &mut rt2, build_font)
+    let ftree2 = fpair2.1
+    let y2 = ftree2.rect_of(2).y
+    let fp2 = ctx2.passes
+    println(`theme_rebuild font_size y=${y1 as i32}->${y2 as i32} grew=${y2 > y1} passes=${fp1},${fp2}`)
+
+    // ---- 3. 渐入动画推进标记 dirty 并反映混合主题 ----
+    let mut rt3 = ThemeRuntime::new(Theme::light())
+    rt3.set_themes(Theme::light(), Theme::dark())
+    rt3.set_appearance(Appearance::Dark)
+    rt3.advance(0.06f32)
+    let mid_dirty = rt3.is_dirty()
+    let mid_theme = rt3.theme()
+    let mid_key = rgba_key(&mid_theme.background)
+    let base_light = Theme::light()
+    let base_dark = Theme::dark()
+    let mid_diff = mid_key != rgba_key(&base_light.background) && mid_key != rgba_key(&base_dark.background)
+    println(`theme_rebuild anim dirty=${mid_dirty} mid=${mid_diff} animating=${rt3.is_animating()}`)
+
+    // ---- 4. 稳定帧（dispatch）接线：主题变化同帧重建后派发 ----
+    let mut rt4 = ThemeRuntime::new(Theme::light())
+    rt4.set_themes(still_light, still_dark)
+    let mut app4 = RebuildApp { flip: false, dark_at_top: false, builds: 0 }
+    let mut ctx4 = BuildCtx::new(300.0f32, 200.0f32)
+    let mut istate = InputState::new()
+    let evs: Vec<Event> = Vec::new()
+    let _ = run_stable_themed(&mut ctx4, &mut istate, &mut app4, &mut rt4, &evs, build_toggle)
+    app4.flip = true
+    let _ = run_stable_themed(&mut ctx4, &mut istate, &mut app4, &mut rt4, &evs, build_toggle)
+    println(`theme_rebuild dispatch dark=${app4.dark_at_top} passes=${ctx4.passes} builds=${app4.builds}`)
+}

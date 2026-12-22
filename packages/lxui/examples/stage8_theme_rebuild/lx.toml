@@ -1,0 +1,10 @@
+[package]
+name = "stage8_theme_rebuild"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_theme_rebuild"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

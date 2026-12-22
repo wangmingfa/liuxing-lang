@@ -1289,7 +1289,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **局部主题（scoped theme）**：`Widget` 新增 `theme_override: Option<Theme>` 与 `.with_theme(theme)`；布局 `add_widget_themed` 与绘制 `paint_node` 进入节点时切换当前主题并传给子树（子节点可再覆盖），不影响兄弟/祖先。
 - **painter hover 状态**：`Widget` 新增 `hovered: bool`（`dispatch.lx` 每帧把 `Response.hov` 写回）与 `on_paint: Option<fn()>`（`.on_paint(f)`）；`paint.lx` 新增 `painter_hovered()`，绘制 `Content::Drawing` 时把 `w.hovered` 写入全局并在回调期间暴露，回调结束后复位。
 - **验证**：新增 `examples/stage8_theme_runtime/`（`lx.toml` + `main.lx`），输出 14 行：appearance 选择 6 行（`sys_dark=true dark=true`、`light=true`、`dark=true`、`system=dark`、`sys_dark=false light=true`、`ignores=true`）、`appearance_anim start_light=true mid=true end_dark=true animating=false`、`controls_theme 24,32,40,32,24,32,32,32`、`controls_compact 22,28,36,28,22,28,28,28`、`system_scale font=21 h=40 controls=32,40,48,40,32,40,40,40`、`fixed_scale font=14 h=32`、`system_again font=21`、`scoped_theme h=32,28 colors=true,true`、`painter_hover inside=true outside=false`；`crates/lx/tests/lxui.rs::stage8_theme_runtime_ports_cpui_theme_runtime_assertions` 逐行断言。
-- **边界（明确不做）**：不做同帧重建/重排管线（`theme_set_without_input_rebuilds_within_the_frame` 依赖即时模式整帧重建，lxui 仍由调用方每帧重建值树并显式 `advance(dt)`）；不做控件高度过渡动画、主题切换跨帧持久化上下文（`ThemeRuntime` 由宿主持有）、`Painter` 完整绘制命令集与 `response()` 其余字段（只暴露 `hovered`）。
+- **边界（明确不做）**：同帧重建/重排管线见 §7.90（`build_frame_themed`/`run_stable_themed`）；不做控件高度过渡动画、主题切换跨帧持久化上下文（`ThemeRuntime` 由宿主持有）、`Painter` 完整绘制命令集与 `response()` 其余字段（只暴露 `hovered`）。
 - **踩坑**：`ThemeRuntime` 的 `impl` 方法不能写 `pub`（`LX1002`）；`Appearance` 无 `Eq`，比较用 `match`；`match &Option<Theme>` 分支里 `t` 已解引用，不能再写 `*t`（`LX0228`）；`match &Option<fn()>` 分支里 `f` 已是 `fn()`，直接 `f()`；示例里 `Theme::light().background` 等临时字段取 `&` 会被 C 后端拒绝（rvalue 取址），需先落到局部变量再传 `&`；scoped button 中心像素会命中文字字形，采样点取 `x + 10`。
 
 ### 7.87 阶段 8 测试移植第十四批：文本排版测量（2026-12-22）
@@ -1342,6 +1342,16 @@ RTL 省略号换侧与连字挤压；布局仍为固有尺寸求解，折行高�
 - `winc/editor.lx`：`handle_key` 接入 `WordLeft`/`WordRight`。
 - 新增 `packages/lxui/examples/stage8_selection_remaining/`（11 行断言：全选替换、Shift+Word/字符选择与替换、复制/剪切/无选区不复制/单行粘贴折叠换行、多行 Enter/Home/End/Up/Down、密码框禁复制剪切与双击全选、Shift+点击扩展选区、富文本选区高亮与纯文本复制、拖拽自动滚动、无障碍导出选区、系统剪贴板桥写读与卸载）与 `crates/lx/tests/lxui.rs::stage8_selection_remaining_ports_cpui_editing_assertions`。
 - 边界：未做 `read_only`/`max_length` 字段与粘贴空文本时 `Response.changed` 口径；拖拽自动滚动为每帧固定步长而非按时间速度；无障碍选区仅导出当前单节点选区；`state.text` 不按帧清空（由平台/测试在粘贴时注入）。
+
+### 7.90 阶段 8 测试移植第十七批：主题同帧重建（2026-12-22）
+
+对照 cpui `theme_set_without_input_rebuilds_within_the_frame` 与 `appearance_set_by_a_click_applies_to_the_same_frame`，补齐主题运行时变化后的同帧重建与重排：
+
+- `theme.lx`：新增 `theme_eq(a, b)`（逐字段比较主题）；`ThemeRuntime` 新增 `dirty` 字段、`take_dirty()`/`is_dirty()`；`retarget` 在目标主题与当前目标相等时直接返回（不置脏、不重复重建），否则置脏并立即切换或开始渐入；`advance(dt)` 推进渐入时置脏（`dt <= 0` 不动）。
+- `layout.lx`：新增 `build_frame_themed(ctx, state, rt, build)`，构建闭包签名 `fn(&mut BuildCtx, &mut T, &mut ThemeRuntime): Widget`（用非 `fn mut` 以便稳定帧重复传入）；每轮清脏 → `build` → 按 `rt.theme()` 调 `layout_widget_themed` → 若构建期间主题置脏则置 `relayout` 同帧重建，与 `available_width` 容器内宽收敛共用 `MAX_BUILD_PASSES = 8` 轮上限；轮数写 `ctx.passes`。
+- `dispatch.lx`：新增 `run_stable_themed(ctx, state, app, rt, events, build)`，在 `run_stable` 的 build → layout → dispatch 循环上接入 `ThemeRuntime`，主题变化由 `build_frame_themed` 同帧重建重排，回调触发（`state.fired`）或主题仍脏时继续重跑。
+- 新增 `packages/lxui/examples/stage8_theme_rebuild/`（5 行断言：构建闭包内 `set_appearance` 同帧重建并绘制暗色背景/强调色、目标未变不重建、`set_theme` 改字号同帧重排按钮下移、`advance` 置脏并混合主题、`run_stable_themed` 派发接线）与 `crates/lx/tests/lxui.rs::stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions`。
+- 边界：渐入仍由宿主持有 `ThemeRuntime` 并显式 `advance(dt)`；`build_frame_themed` 构建闭包不捕获环境（状态经 `&mut T` 传入）；同帧重建只重跑 build/layout（不重跑输入路由）。
 
 ## 8. 明确不做（省得下次重复讨论）
 

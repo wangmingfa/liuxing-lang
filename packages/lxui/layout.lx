@@ -20,6 +20,7 @@ use @style::Side
 use @style::Sizing
 use @style::Style
 use @theme::Theme
+use @theme::ThemeRuntime
 use @widget::Content
 use @widget::Widget
 
@@ -2056,6 +2057,76 @@ pub fn build_frame<T>(ctx: &mut BuildCtx, state: &mut T, mut build: fn mut(&mut 
             j = j + 1
         }
         // 清理本帧未查询到的条目（对齐 cpui `widths.retain(seen == frame)`）
+        let mut kept: Vec<WidthEntry> = Vec::new()
+        let mut q: usize = 0
+        while q < ctx.widths.len() {
+            if ctx.widths[q].seen == ctx.frame {
+                kept.push(ctx.widths[q])
+            }
+            q = q + 1
+        }
+        ctx.widths = kept
+        passes = passes + 1
+        if !ctx.relayout {
+            done = true
+        }
+    }
+    ctx.passes = passes
+    return (root, tree)
+}
+
+/// 主题感知的同帧重建：与 `build_frame` 相同地反复 build → layout → 量容器内宽，
+/// 同时把 `ThemeRuntime` 传入构建闭包；构建期间调用 `set_theme`/`set_themes`/
+/// `set_appearance`/`set_system_dark`/文字缩放等改变生效主题时，同帧重建值树并按新主题
+/// 重排（对齐 cpui `theme_set_without_input_rebuilds_within_the_frame`）。
+/// 返回最终值树与布局树，轮数写在 `ctx.passes`。
+pub fn build_frame_themed<T>(ctx: &mut BuildCtx, state: &mut T, rt: &mut ThemeRuntime, build: fn(&mut BuildCtx, &mut T, &mut ThemeRuntime): Widget): (Widget, LayoutTree) {
+    ctx.frame = ctx.frame + 1u64
+    let mut passes: i32 = 0
+    let mut root = Widget::boxed(Style::column())
+    let mut tree = LayoutTree { nodes: Vec::new() }
+    let mut done = false
+    while !done && passes < MAX_BUILD_PASSES {
+        ctx.stack = Vec::new()
+        ctx.measured = Vec::new()
+        ctx.relayout = false
+        let _ = rt.take_dirty()
+        root = build(&mut * ctx, &mut * state, &mut * rt)
+        let theme = rt.theme()
+        tree = layout_widget_themed(&root, ctx.width, ctx.height, 1.0f32, &theme)
+        if rt.take_dirty() {
+            ctx.relayout = true
+        }
+        let mut j: usize = 0
+        while j < ctx.measured.len() {
+            let key = ctx.measured[j]
+            let mut cursor: usize = 0
+            let idx = find_key_index(&root, key, &mut cursor)
+            if idx >= 0 {
+                let node = &tree.nodes[idx as usize]
+                let inner = (node.rect.width - node.style.padding.left - node.style.padding.right).max(0.0f32)
+                let mut known = ctx.width
+                let mut found = false
+                let mut k: usize = 0
+                while k < ctx.widths.len() {
+                    if ctx.widths[k].key == key {
+                        known = ctx.widths[k].width
+                        ctx.widths[k].width = inner
+                        ctx.widths[k].seen = ctx.frame
+                        found = true
+                        break
+                    }
+                    k = k + 1
+                }
+                if !found {
+                    ctx.widths.push(WidthEntry { key: key, width: inner, seen: ctx.frame })
+                }
+                if (known - inner).abs() > 0.5f32 {
+                    ctx.relayout = true
+                }
+            }
+            j = j + 1
+        }
         let mut kept: Vec<WidthEntry> = Vec::new()
         let mut q: usize = 0
         while q < ctx.widths.len() {
