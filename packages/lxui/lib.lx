@@ -525,6 +525,10 @@
 //! - `paint.lx` 新增 `register_glyph`/`clear_glyph_cache`/`glyph_cache_len`（平台 8-bit alpha 字形注册缓存），
 //!   `paint_text` 优先取注册字形、未注册回退内置点阵；`paint_demo` 追加 `glyph_raster=...` 断言。
 //!
+//! 阶段 8 测试移植第一批（设计稿 §7.72）：
+//! - 对照 cpui `layout_model.rs` 移植 8 条可跑通断言到 `examples/stage8_demo/`（stack 角对齐/aspect_ratio/
+//!   baseline/self_end/layout_priority/grid col_span/offset/stack 遮挡），缺口回写 `.agents/TASKS.md` 待认领池。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

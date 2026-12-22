@@ -1,0 +1,123 @@
+// lxui 阶段 8 测试移植第一批：对照 cpui 集成测试 layout_model.rs 移植可在现有
+// API 上跑通的断言（stack 角对齐 / aspect_ratio / baseline / self_end /
+// layout_priority / grid col_span / offset / box_shadow 几何 / stack 遮挡），
+// 跑不通的缺口（available_width 构建期读值、col_weights/row_weights、表格高度上限、
+// 损坏帧 tracking 等）回写 .agents/TASKS.md 待认领池。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_demo/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::font::text_height
+use lxui::font::text_width
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn main() {
+    let theme = Theme::light()
+    let red = Color::hex(0xdc3d3d)
+    let blue = Color::hex(0x337aeb)
+
+    // ---- 1. stack 内 badge 角对齐（self_start + justify_self_end）----
+    let avatar = Widget::boxed(Style::default().w(40.0f32).h(40.0f32).bg(red))
+    let badge = Widget::new(Style::default().w(16.0f32).h(16.0f32).self_start().justify_self_end(), Content::Badge { text: "3", color: blue }, Vec::new())
+    let stack = Widget::container(Style::stack().w(40.0f32).h(40.0f32), Vec::new()).child(avatar).child(badge)
+    let root = Widget::container(Style::column().w(320.0f32).gap(8.0f32), Vec::new()).child(stack)
+    let t = layout_widget(&root, 320.0f32, 400.0f32)
+    let av = t.rect_of(2)
+    let bd = t.rect_of(3)
+    println(`stack_corner avatar=${av.x as i32},${av.y as i32},${av.width as i32},${av.height as i32} badge=${bd.x as i32},${bd.y as i32},${bd.width as i32},${bd.height as i32}`)
+
+    // ---- 2. aspect_ratio 跟随宽度（16/9 → 320×180）----
+    let video = Widget::boxed(Style::row().w_fill().aspect_ratio(16.0f32 / 9.0f32))
+    let root = Widget::container(Style::column().w(320.0f32).gap(8.0f32), Vec::new()).child(video)
+    let t = layout_widget(&root, 320.0f32, 400.0f32)
+    let v = t.rect_of(1)
+    println(`aspect=${v.width as i32},${v.height as i32}`)
+
+    // ---- 3. 不同字号文本共享基线（items_baseline）----
+    let title = Widget::text(Style::default(), "Total", 20.0f32, Color::black()).measure(text_width("Total", 20.0f32, 1.0f32), text_height("Total", 20.0f32, 1.0f32)).baseline(19.0f32)
+    let note = Widget::text(Style::default(), "items", 12.0f32, Color::black()).measure(text_width("items", 12.0f32, 1.0f32), text_height("items", 12.0f32, 1.0f32)).baseline(11.4f32)
+    let row = Widget::container(Style::row().items_baseline().gap(8.0f32), Vec::new()).child(title).child(note)
+    let root = Widget::container(Style::column().w(320.0f32), Vec::new()).child(row)
+    let t = layout_widget(&root, 320.0f32, 400.0f32)
+    let tr = t.rect_of(2)
+    let nr = t.rect_of(3)
+    println(`baseline title=${tr.x as i32},${tr.y as i32},${tr.width as i32},${tr.height as i32} note=${nr.x as i32},${nr.y as i32},${nr.width as i32},${nr.height as i32}`)
+
+    // ---- 4. 列内 self_end 右对齐 ----
+    let left = Widget::boxed(Style::default().w(60.0f32).h(24.0f32))
+    let right = Widget::boxed(Style::default().w(60.0f32).h(24.0f32).self_end())
+    let root = Widget::container(Style::column().w(320.0f32).gap(8.0f32), Vec::new()).child(left).child(right)
+    let t = layout_widget(&root, 320.0f32, 400.0f32)
+    let l = t.rect_of(1)
+    let r = t.rect_of(2)
+    println(`self_end left=${l.x as i32} right=${r.x as i32},${r.right() as i32}`)
+
+    // ---- 5. layout_priority 高优先级文本保留宽度 ----
+    let name = Widget::text(Style::default().layout_priority(1.0f32), "report-final-version.pdf", 14.0f32, Color::black()).measure(text_width("report-final-version.pdf", 14.0f32, 1.0f32), text_height("report-final-version.pdf", 14.0f32, 1.0f32)).wrap_leaf(0.0f32)
+    let path = Widget::text(Style::default(), "/Users/ada/Documents/work/2026/reports", 14.0f32, Color::black()).measure(text_width("/Users/ada/Documents/work/2026/reports", 14.0f32, 1.0f32), text_height("/Users/ada/Documents/work/2026/reports", 14.0f32, 1.0f32)).wrap_leaf(0.0f32)
+    let row = Widget::container(Style::row().w(200.0f32).gap(8.0f32), Vec::new()).child(name).child(path)
+    let root = Widget::container(Style::column().w(300.0f32), Vec::new()).child(row)
+    let t = layout_widget(&root, 300.0f32, 400.0f32)
+    let nm = t.rect_of(2)
+    let pt = t.rect_of(3)
+    println(`priority name=${nm.width} path=${pt.width} sum=${nm.width + 8.0f32 + pt.width}`)
+
+    // ---- 6. grid_cols(3) 的 col_span 跨列 ----
+    let wide = Widget::boxed(Style::default().h(20.0f32).col_span(2u32))
+    let one = Widget::boxed(Style::default().h(20.0f32))
+    let last = Widget::boxed(Style::default().h(20.0f32).col_span(3u32))
+    let grid = Widget::container(Style::grid_cols(3u32).w(300.0f32).gap(10.0f32), Vec::new()).child(wide).child(one).child(last)
+    let root = Widget::container(Style::column(), Vec::new()).child(grid)
+    let t = layout_widget(&root, 300.0f32, 400.0f32)
+    let w = t.rect_of(2)
+    let o = t.rect_of(3)
+    let la = t.rect_of(4)
+    println(`grid_span wide=${w.x as i32},${w.y as i32},${w.width as i32} one=${o.x as i32},${o.width as i32} last=${la.x as i32},${la.y as i32},${la.width as i32}`)
+
+    // ---- 7. offset 把角标推离角 ----
+    let avatar = Widget::boxed(Style::default().w(40.0f32).h(40.0f32))
+    let badge = Widget::new(Style::default().w(16.0f32).h(16.0f32).self_start().justify_self_end().offset(6.0f32, -6.0f32), Content::Badge { text: "3", color: blue }, Vec::new())
+    let stack = Widget::container(Style::stack().w(40.0f32).h(40.0f32), Vec::new()).child(avatar).child(badge)
+    let root = Widget::container(Style::column().w(300.0f32), Vec::new()).child(stack)
+    let t = layout_widget(&root, 300.0f32, 400.0f32)
+    let av = t.rect_of(2)
+    let bd = t.rect_of(3)
+    println(`offset avatar=${av.x as i32},${av.y as i32},${av.right() as i32} badge=${bd.x as i32},${bd.y as i32},${bd.right() as i32}`)
+
+    // ---- 8. stack 后画纯色盒盖住前画内容 ----
+    let r1 = Widget::boxed(Style::default().w(100.0f32).h(100.0f32).rounded(12.0f32).bg(red))
+    let b1 = Widget::boxed(Style::default().w(80.0f32).h(80.0f32).offset(20.0f32, 20.0f32).bg(blue))
+    let s1 = Widget::container(Style::stack().w(120.0f32).h(120.0f32), Vec::new()).child(r1).child(b1)
+    let txt = Widget::text(Style::default(), "Covered", 14.0f32, Color::black())
+    let r2 = Widget::container(Style::column().w(120.0f32).h(60.0f32).bg(red), Vec::new()).child(txt)
+    let b2 = Widget::boxed(Style::default().w(120.0f32).h(60.0f32).bg(blue))
+    let s2 = Widget::container(Style::stack().w(120.0f32).h(60.0f32), Vec::new()).child(r2).child(b2)
+    let root = Widget::container(Style::column(), Vec::new()).child(s1).child(s2)
+    let bmp = render_widget(&root, 200.0f32, 200.0f32, Color::white(), &theme, 1.0f32)
+    let mut all_blue = true
+    let mut y = 120
+    while y < 180 {
+        let mut x = 0
+        while x < 120 {
+            if px(&bmp, x, y) != 0x337aebu32 {
+                all_blue = false
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    println(`occlude corner=${px(&bmp, 50, 50) == 0x337aebu32} cover=${all_blue}`)
+}

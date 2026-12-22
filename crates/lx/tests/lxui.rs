@@ -1455,3 +1455,43 @@ fn textlayout_demo_pixel_wrap_bidi_and_align() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_demo_ports_cpui_layout_model_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 8 测试移植第一批：cpui layout_model.rs 断言（stack 角对齐/aspect_ratio/
+    // baseline/self_end/layout_priority/grid col_span/offset/stack 遮挡）逐行断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "stack_corner avatar=0,0,40,40 badge=24,0,16,16",
+            "aspect=320,180",
+            "baseline title=0,0,60,24 note=68,7,36,14",
+            "self_end left=0 right=260,320",
+            "priority name=192 path=0 sum=200",
+            "grid_span wide=0,0,196 one=206,93 last=0,30,300",
+            "offset avatar=0,0,40 badge=30,-6,46",
+            "occlude corner=true cover=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
