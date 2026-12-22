@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 布局构建期 API 缺口：available_width 构建期读容器内宽、网格 col_weights/row_weights、表格高度上限 240 | wangmingfa | `feat/lxui-layout-api` | 2026-12-22 | `packages/lxui/layout.lx`、`packages/lxui/widget.lx`、`packages/lxui/style.lx`、`packages/lxui/examples/stage8_layout/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -34,8 +33,8 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
+| P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
 | P2 | lxui 阴影/绘制 damaged 帧 tracking：透明色与负 spread 塌缩（无墨）时记录 0 damaged 并跳过重绘，对齐 cpui `an_outer_shadow_follows_its_own_geometry` 的 `damaged == 0.0` 断言 | 中 | `packages/lxui/paint.lx`、`packages/lxui/response.lx`、`packages/lxui/examples/stage8_demo/main.lx` | 12-22 §7.73 已对齐阴影几何与覆盖率口径，仅剩 damaged tracking；验收：无墨帧 `damaged == 0.0` 且不重绘 |
-| P2 | lxui 布局构建期 API 缺口：`available_width` 构建期读容器内宽（首帧即 `width - p*2`）、网格 `col_weights`/`row_weights`（含 NaN/缺省回退 1.0）、表格高度上限 240 | 中 | `packages/lxui/layout.lx`、`packages/lxui/widget.lx`、`packages/lxui/style.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `layout_model.rs::the_available_width_is_that_of_the_container_in_the_frame_shown`/`grid_col_and_row_weights_size_widgets`/`a_table_is_as_tall_as_its_rows_up_to_a_limit`）；验收：对应断言可移植为 lxui 测试 |
 | P2 | lxui 状态样式与动画：`hover`/`active`/`focus_within` 状态样式与过渡动画时长（当前 `Style` 无状态样式，paint 只对 Check/Radio/Switch 有 hover 参数） | 大 | `packages/lxui/style.lx`、`packages/lxui/paint.lx`、`packages/lxui/theme.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `states.rs`）；验收：状态样式按 hover/active/focus-within 生效并可按帧推进动画 |
 | P2 | lxui 无障碍运行时：assistive actions（Click/SetValue/StepSlider）、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪（当前 `accessibility.lx` 仅静态语义树，无动作/模态/焦点跟踪） | 大 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `access.rs`）；验收：模态打开时背景不可交互且无障碍树只含对话框，关闭后焦点恢复 |
 | P2 | lxui 键盘消费与快捷键：聚焦控件吞编辑键（文本输入吞 Backspace/Left 放 Escape；按钮只吞 Space/Enter）、未聚焦按键上报 UI（`ui.key_pressed`）、对话框保留 Escape、focus replay（当前 `dispatch` 只做焦点与 Enter 点击，无按键消费/上报模型） | 大 | `packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `keys.rs`）；验收：对应 6 条键盘测试可移植 |
@@ -96,6 +95,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第五批：布局构建期 API（网格 col_weights/row_weights 含 NaN/缺省回退 1.0、col_span 按权重求和、确定高度行权重拉伸、内容高度忽略行权重）+ available_width 构建期读容器内宽（同帧重建至多 8 轮）+ 表格高度上限 240（§7.77） | wangmingfa | `feat/lxui-layout-api` | 2026-12-22 | `622e52b` |
 | lxui 阶段 8 测试移植第四批：password reveal（password().revealable() 明文/密文切换、eye/eye_off 按钮、掩码绘制、无障碍 PasswordInput/MultilineTextInput 角色与 value/Show-Hide password 按钮）+ textarea 默认 3 行（§7.76） | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `26d7949` |
 | lxui 阶段 8 测试移植第三批：图标 widget 与字体耦合（icon_size/text_color/hover/点击穿透/icon-only 名称与 tooltip）+ 直线整像素 placement（§7.75） | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `cf1b530` |
 | 增量编译第二十三批（根级 Use/Impl 按绑定/目标粒度失效、首次 Timeout 公共头稳定性）：`fcache` 升 `LXFEC004`/键 v4，根级 `Use` 按绑定名分组不进 `global-root`、模块/根项按绑定与闭包按需喂接口，`core` 不扫描用户根项/根 use/局部 impl；目标可追到模块来源的未归属根级 `Impl` 按目标类型名与提供模块分组失效，内建/预置类型 impl 仍留 `global-root`；`Timeout` 由 `builtin_timeout_enum` 走类型 chunk，新增回归锁定全工程首次 `with_timeout` 时 `u_a.c` 注入 `Timeout`/`Result__i64__TTimeout`、`lx_prog.h` 逐字节不变且仅 2 miss；`frontend_cache.rs` 8 例、`incremental_build.rs` 26 例；设计稿 §3–§6、教程 24.3/24.4、PROGRESS 同步；六条门禁全绿（108 测试二进制、docs 81 文件/369 通过/164 跳过） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `d53ee6c` |
