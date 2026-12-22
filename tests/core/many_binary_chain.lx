@@ -1,0 +1,10 @@
+// 手写左结合二元表达式链：80 项加法与 80 项逻辑或都必须能编译运行，
+// 不能在 lowering / codegen 递归遍历时把 1MB 工作线程栈打爆。
+fn main() {
+    let x = 1
+    let y = x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x + x
+    println(y)
+    let a = true
+    let b = a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a || a
+    println(b)
+}

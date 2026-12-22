@@ -1098,6 +1098,19 @@ struct UnwindReads {
 /// 必须穷举 `ExprKind`：漏一个变体就等于给这类表达式开了天窗。这里故意不写
 /// `_` 兜底，新增变体时编译期就会报错，逼着在这里表态。
 fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
+    // 深 Binary 链用显式栈前序遍历，避免 1MB 工作线程递归溢出。
+    let mut stack: Vec<&Expr> = vec![e];
+    while let Some(cur) = stack.pop() {
+        if let ExprKind::Binary { lhs, rhs, .. } = &cur.kind {
+            stack.push(rhs);
+            stack.push(lhs);
+        } else {
+            unwind_reads_node(cur, in_defer, out);
+        }
+    }
+}
+
+fn unwind_reads_node(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
     match &e.kind {
         ExprKind::Path(p) if p.len() == 1 => {
             if in_defer {
@@ -1130,10 +1143,8 @@ fn unwind_reads(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
         ExprKind::Dsl { .. } => {}
         ExprKind::Await { base } => unwind_reads(base, in_defer, out),
         ExprKind::Cast { expr, .. } => unwind_reads(expr, in_defer, out),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            unwind_reads(lhs, in_defer, out);
-            unwind_reads(rhs, in_defer, out);
-        }
+        // Binary 由 unwind_reads 的显式栈处理
+        ExprKind::Binary { .. } => {}
         ExprKind::Call { callee, args, .. } => {
             unwind_reads(callee, in_defer, out);
             for a in args {
@@ -1419,25 +1430,40 @@ fn stmt_is_cleanup_free(st: &Stmt) -> bool {
 }
 
 fn expr_is_cleanup_free(e: &Expr) -> bool {
-    match &e.kind {
-        // 字面量里只有 `Str` 要分配（堆上的字符串），其余是纯值
-        ExprKind::Int { .. }
-        | ExprKind::Float { .. }
-        | ExprKind::Char(_)
-        | ExprKind::Byte(_)
-        | ExprKind::Bool(_) => true,
-        // 单段路径 = 读一个局部量或形参：不分配、不登记根
-        ExprKind::Path(p) => p.len() == 1,
-        // 取址会生成指向槽位的指针，借用语义先不碰
-        ExprKind::Unary { op, expr } => {
-            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_cleanup_free(expr)
+    // 显式栈遍历，避免深 Binary 链递归溢出；任一子表达式不是纯值即返回 false。
+    let mut stack: Vec<&Expr> = vec![e];
+    while let Some(cur) = stack.pop() {
+        match &cur.kind {
+            // 字面量里只有 `Str` 要分配（堆上的字符串），其余是纯值
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_) => {}
+            // 单段路径 = 读一个局部量或形参：不分配、不登记根
+            ExprKind::Path(p) => {
+                if p.len() != 1 {
+                    return false;
+                }
+            }
+            // 取址会生成指向槽位的指针，借用语义先不碰
+            ExprKind::Unary { op, expr } => {
+                if !matches!(op, UnOp::Neg | UnOp::Not) {
+                    return false;
+                }
+                stack.push(expr);
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                stack.push(rhs);
+                stack.push(lhs);
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => stack.push(expr),
+            // 读字段不分配；下标 / 切片可能越界（要 `lx_panic_raise`），不收
+            ExprKind::Field { base, .. } => stack.push(base),
+            _ => return false,
         }
-        ExprKind::Binary { lhs, rhs, .. } => expr_is_cleanup_free(lhs) && expr_is_cleanup_free(rhs),
-        ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => expr_is_cleanup_free(expr),
-        // 读字段不分配；下标 / 切片可能越界（要 `lx_panic_raise`），不收
-        ExprKind::Field { base, .. } => expr_is_cleanup_free(base),
-        _ => false,
     }
+    true
 }
 
 /// 槽位名 → 源码名：`v_k` 和遮蔽重命名后的 `v_k_r37` 都还原成 `k`。
@@ -25866,6 +25892,31 @@ static void __N___clear(__N__ *m) {
     /// 值位置的表达式里，若把某个局部量（或它的字段）整体搬走，就记为已移出（§7.2）。
     /// 保守方向：宁可少 drop 一次，也不重复 drop。
     fn mark_moves_in_expr(&mut self, e: &Expr) {
+        // 左结合二元链用显式栈遍历，避免 80+ 项 `x + x + ...` 的深递归。
+        let mut stack: Vec<&Expr> = vec![e];
+        while let Some(cur) = stack.pop() {
+            if let ExprKind::Binary { op, lhs, rhs, .. } = &cur.kind {
+                let consumes = matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                );
+                if consumes {
+                    stack.push(rhs);
+                    stack.push(lhs);
+                } else {
+                    // 比较/逻辑运算的操作数按值读（生成代码先落临时量再取址），
+                    // 不消费原变量，不能记移出，否则拥有式 trait object / 带 drop
+                    // 的结构体参与 `==`/`<` 后会漏掉析构
+                    self.mark_moves_in_expr_read(lhs);
+                    self.mark_moves_in_expr_read(rhs);
+                }
+            } else {
+                self.mark_moves_in_expr_node(cur);
+            }
+        }
+    }
+
+    fn mark_moves_in_expr_node(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Path(_) | ExprKind::Field { .. } => {
                 if let Some((root, path)) = place_root(e) {
@@ -25883,22 +25934,8 @@ static void __N___clear(__N__ *m) {
             // 必须记为已移出，否则作用域退出时源副本的 drop 会再析构一次载荷（带
             // fd 的 MustClose 句柄会被 close 两次，误关掉刚复用的 fd 号）
             ExprKind::Try(x) => self.mark_moves_in_expr(x),
-            ExprKind::Binary { op, lhs, rhs, .. } => {
-                let consumes = matches!(
-                    op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                );
-                if consumes {
-                    self.mark_moves_in_expr(lhs);
-                    self.mark_moves_in_expr(rhs);
-                } else {
-                    // 比较/逻辑运算的操作数按值读（生成代码先落临时量再取址），
-                    // 不消费原变量，不能记移出，否则拥有式 trait object / 带 drop
-                    // 的结构体参与 `==`/`<` 后会漏掉析构
-                    self.mark_moves_in_expr_read(lhs);
-                    self.mark_moves_in_expr_read(rhs);
-                }
-            }
+            // Binary 由 mark_moves_in_expr 的显式栈处理
+            ExprKind::Binary { .. } => {}
             ExprKind::Call { callee, args, .. } => {
                 if !matches!(callee.kind, ExprKind::Field { .. }) {
                     self.mark_moves_in_expr(callee);
@@ -29334,14 +29371,51 @@ static void __N___clear(__N__ *m) {
                 if cmp {
                     return Some(CTy::Bool);
                 }
-                let l = self.peek_ty(lhs);
-                let r = self.peek_ty(rhs);
-                match (l, r) {
-                    (Some(a), Some(b)) if a == CTy::F64 || b == CTy::F64 => Some(CTy::F64),
-                    (Some(a), _) => Some(a),
-                    (_, Some(b)) => Some(b),
-                    _ => None,
+                // 左结合二元链（`x + x + ...`）用显式栈前序遍历，避免深递归；
+                // 结果口径同递归版：任一子结果 F64 则整体 F64，否则取第一个 Some。
+                let mut stack: Vec<&Expr> = vec![rhs, lhs];
+                let mut acc: Option<CTy> = None;
+                let mut has_f64 = false;
+                while let Some(cur) = stack.pop() {
+                    match &cur.kind {
+                        ExprKind::Binary {
+                            op: cop,
+                            lhs: cl,
+                            rhs: cr,
+                        } => {
+                            let ccmp = matches!(
+                                cop,
+                                BinOp::Eq
+                                    | BinOp::Ne
+                                    | BinOp::Lt
+                                    | BinOp::Le
+                                    | BinOp::Gt
+                                    | BinOp::Ge
+                                    | BinOp::And
+                                    | BinOp::Or
+                            );
+                            if ccmp {
+                                if acc.is_none() {
+                                    acc = Some(CTy::Bool);
+                                }
+                            } else {
+                                stack.push(cr);
+                                stack.push(cl);
+                            }
+                        }
+                        _ => {
+                            if let Some(t) = self.peek_ty(cur) {
+                                if t == CTy::F64 {
+                                    has_f64 = true;
+                                }
+                                if acc.is_none() {
+                                    acc = Some(t);
+                                }
+                            }
+                        }
+                    }
                 }
+                if has_f64 { Some(CTy::F64) } else { acc }
             }
             // 无载荷 enum 变体（`Ordering::Less`）：块尾表达式是它时，闭包/
             // 块的类型要能算出来，否则被当成 `()`，值在 C 里被 `(void)` 丢掉
@@ -32672,13 +32746,55 @@ static void __N___clear(__N__ *m) {
         (t, Some(CTy::Bool))
     }
 
-    fn gen_binary_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+    /// 迭代生成较长的 `&&` / `||` 同优先级链：把左结合链摊平成
+    /// `(a && b && c)` 单层表达式，避免 cc 括号嵌套上限和递归栈压力；
+    /// 每个操作数仍按短路顺序求值，需要前置提升语句的操作数用 GNU 语句表达式包住。
+    fn gen_logical_chain(&mut self, e: &Expr) -> Option<(String, Option<CTy>)> {
         let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
-            return ("0".into(), None);
+            return None;
         };
-        // 字面量跟随对面（与 sema 的 `num_pair` 同一口径）：`u8 + 1` 的 `1`
-        // 落成 `u8`，`1 + 2.5` 的 `1` 落成 `f64`。剩下两侧都是实值的情形
-        // 直接按共同类型落地。
+        let is_or = matches!(op, BinOp::Or);
+        let mut operands: Vec<&Expr> = vec![rhs];
+        let mut cur = lhs;
+        loop {
+            if let ExprKind::Binary {
+                op: inner,
+                lhs: il,
+                rhs: ir,
+            } = &cur.kind
+            {
+                let same = matches!(
+                    (op, inner),
+                    (BinOp::Or, BinOp::Or) | (BinOp::And, BinOp::And)
+                );
+                if same {
+                    operands.push(ir);
+                    cur = il;
+                    continue;
+                }
+            }
+            operands.push(cur);
+            break;
+        }
+        if operands.len() < 16 {
+            return None;
+        }
+        operands.reverse();
+        let want = self.binary_want(lhs, rhs);
+        let mut parts = Vec::with_capacity(operands.len());
+        for operand in operands {
+            let (pre, (code, _)) = self.hoist_scope(|cg| cg.expr_expect(operand, want.clone()));
+            if pre.is_empty() {
+                parts.push(format!("({code})"));
+            } else {
+                parts.push(format!("__extension__ ({{ {pre} {code}; }})"));
+            }
+        }
+        let joined = parts.join(if is_or { " || " } else { " && " });
+        Some((format!("({joined})"), Some(CTy::Bool)))
+    }
+
+    fn binary_want(&mut self, lhs: &Expr, rhs: &Expr) -> Option<CTy> {
         let (la, ra) = (self.peek_ty(lhs), self.peek_ty(rhs));
         let want = if is_bare_int_lit(lhs) && is_bare_int_lit(rhs) {
             Some(CTy::I32)
@@ -32696,13 +32812,80 @@ static void __N___clear(__N__ *m) {
                 _ => None,
             }
         };
-        // `&&` / `||` 的右侧只在左侧满足条件时才求值：不能像普通操作数那样
-        // 把右侧的提升语句无条件前置到语句前，单独走短路感知的生成路径
-        if matches!(op, BinOp::And | BinOp::Or) {
-            return self.gen_logical_expr(matches!(op, BinOp::Or), lhs, rhs, want);
+        want
+    }
+
+    /// 迭代生成较长的非短路二元链：把最左结合链拆成顺序步骤，每步结果落到
+    /// GNU 语句表达式的临时量里。这样既不用递归 `gen_binary_expr`（1MB 工作
+    /// 线程栈会被深链打爆），也不会让生成的 C 括号嵌套超过 cc 上限。
+    /// 短链仍走原路径，保持既有 C 输出形态稳定。
+    fn gen_binary_chain(&mut self, e: &Expr) -> Option<(String, Option<CTy>)> {
+        let mut nodes: Vec<(&BinOp, Span, &Expr, &Expr)> = Vec::new();
+        let mut cur = e;
+        loop {
+            let ExprKind::Binary { op, lhs, rhs } = &cur.kind else {
+                return None;
+            };
+            if matches!(op, BinOp::And | BinOp::Or) {
+                return None;
+            }
+            nodes.push((op, cur.span, lhs.as_ref(), rhs.as_ref()));
+            match &lhs.kind {
+                ExprKind::Binary { op: lop, .. } => {
+                    if matches!(lop, BinOp::And | BinOp::Or) {
+                        return None;
+                    }
+                    cur = lhs;
+                }
+                _ => break,
+            }
         }
-        let (l, lt) = self.expr_expect(lhs, want.clone());
-        let (r, rt) = self.expr_expect(rhs, want);
+        if nodes.len() < 16 {
+            return None;
+        }
+        nodes.reverse();
+        let id = self.block_id;
+        self.block_id += 1;
+        let mut pre = String::new();
+        let mut prev_code = String::new();
+        let mut prev_ty: Option<CTy> = None;
+        let mut last_expr = String::new();
+        let mut last_ty: Option<CTy> = None;
+        let n = nodes.len();
+        for (i, (op, span, lhs_ast, rhs_ast)) in nodes.into_iter().enumerate() {
+            let want = self.binary_want(lhs_ast, rhs_ast);
+            let (l, lt) = if i == 0 {
+                self.expr_expect(lhs_ast, want.clone())
+            } else {
+                (prev_code.clone(), prev_ty.clone())
+            };
+            let (r, rt) = self.expr_expect(rhs_ast, want);
+            let (step, ty) = self.gen_binary_apply(op, span, l, lt, r, rt);
+            if i + 1 == n {
+                last_expr = step;
+                last_ty = ty;
+            } else {
+                let tmp = format!("_bc{id}_{i}");
+                pre.push_str(&format!("__typeof__({step}) {tmp} = {step}; "));
+                prev_code = tmp;
+                prev_ty = ty;
+            }
+        }
+        Some((
+            format!("__extension__ ({{ {pre}({last_expr}); }})"),
+            last_ty,
+        ))
+    }
+
+    fn gen_binary_apply(
+        &mut self,
+        op: &BinOp,
+        span: Span,
+        l: String,
+        lt: Option<CTy>,
+        r: String,
+        rt: Option<CTy>,
+    ) -> (String, Option<CTy>) {
         // trait object 的比较运算：`==`/`!=` 走 `Eq::eq`，`<`/`<=`/`>`/`>=` 走 `Ord::cmp`。
         if let (
             Some(CTy::DynRef(ltr, lbind, _) | CTy::DynOwned(ltr, lbind)),
@@ -32878,7 +33061,7 @@ static void __N___clear(__N__ *m) {
                 BinOp::Gt => (format!("(lx_str_cmp({l}, {r}) > 0)"), Some(CTy::Bool)),
                 BinOp::Ge => (format!("(lx_str_cmp({l}, {r}) >= 0)"), Some(CTy::Bool)),
                 _ => {
-                    self.err("LX0251", "字符串只支持 `+` 拼接与比较", e.span);
+                    self.err("LX0251", "字符串只支持 `+` 拼接与比较", span);
                     ("0".into(), Some(CTy::Bool))
                 }
             };
@@ -32929,6 +33112,28 @@ static void __N___clear(__N__ *m) {
         }
     }
 
+    fn gen_binary_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
+        let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
+            return ("0".into(), None);
+        };
+        if !matches!(op, BinOp::And | BinOp::Or) {
+            if let Some(r) = self.gen_binary_chain(e) {
+                return r;
+            }
+        }
+        let want = self.binary_want(lhs, rhs);
+        // `&&` / `||` 的右侧只在左侧满足条件时才求值：不能像普通操作数那样
+        // 把右侧的提升语句无条件前置到语句前，单独走短路感知的生成路径
+        if matches!(op, BinOp::And | BinOp::Or) {
+            if let Some(r) = self.gen_logical_chain(e) {
+                return r;
+            }
+            return self.gen_logical_expr(matches!(op, BinOp::Or), lhs, rhs, want);
+        }
+        let (l, lt) = self.expr_expect(lhs, want.clone());
+        let (r, rt) = self.expr_expect(rhs, want);
+        self.gen_binary_apply(op, e.span, l, lt, r, rt)
+    }
     fn gen_cast_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
         let ExprKind::Cast { expr, ty } = &e.kind else {
             return ("0".into(), None);

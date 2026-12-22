@@ -575,6 +575,28 @@ fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashM
 }
 
 fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+    // 左结合二元链（`x + x + ...`）会叠出很深的 AST；用显式工作栈按前序
+    // （先左后右）走 Binary 节点，避免递归 `lower_expr` 在 1MB 工作线程栈上
+    // 溢出。非 Binary 节点仍复用 lower_expr_node，保持原有语义与遍历顺序。
+    let mut stack: Vec<&mut Expr> = vec![e];
+    while let Some(cur) = stack.pop() {
+        if matches!(cur.kind, ExprKind::Binary { .. }) {
+            let ExprKind::Binary { lhs, rhs, .. } = &mut cur.kind else {
+                unreachable!()
+            };
+            stack.push(rhs);
+            stack.push(lhs);
+        } else {
+            lower_expr_node(cur, table, let_types);
+        }
+    }
+}
+
+fn lower_expr_node(
+    e: &mut Expr,
+    table: &mut HashMap<usize, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     let key = e.span.start;
     match &mut e.kind {
         ExprKind::Int { .. }
@@ -592,10 +614,8 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
         | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            lower_expr(lhs, table, let_types);
-            lower_expr(rhs, table, let_types);
-        }
+        // Binary 节点由 lower_expr 的工作栈处理；这里保留空分支以防直接调用。
+        ExprKind::Binary { .. } => {}
         ExprKind::Index { base, index } => {
             lower_expr(base, table, let_types);
             lower_expr(index, table, let_types);
