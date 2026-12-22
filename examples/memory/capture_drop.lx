@@ -1,6 +1,7 @@
 // §17.7 / §17.9 闭包捕获与确定性析构的边界（W0111）
-// 被闭包捕获的绑定会被提升到托管堆：存储归 GC，作用域退出不执行 drop()。
-// 要确定性收尾就用 defer 注册；只捕获所需字段则保住原本的析构。
+// 反模式：整个值被闭包捕获时，存储提升到托管堆，作用域退出不执行 drop()
+//（编译期 W0111 告警；该反例的诊断演示见 examples/check_snapshots/w0111_res_capture_drop）。
+// 两种正确写法见下：只捕获所需字段保住析构；被捕获也拦不住 defer 的确定性收尾。
 
 struct Res { tag: str }
 
@@ -29,14 +30,6 @@ impl Sink {
     }
 }
 
-fn capture_whole(): i32 {
-    // 整个值被闭包捕获：函数出口不跑 drop()，由 GC 回收存储
-    let r = Res { tag: "captured" }
-    let g = () => r.tag
-    println(g())
-    1
-}
-
 fn copy_field(): i32 {
     // 只捕获需要的字段：r 留在栈上，出口照常析构
     let r = Res { tag: "field" }
@@ -56,7 +49,6 @@ fn defer_close(): i32 {
 }
 
 fn main() {
-    println(capture_whole())
     println(copy_field())
     println(defer_close())
     println("pending")
