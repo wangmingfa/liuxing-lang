@@ -4,6 +4,7 @@
 // `view.lx` 只读其状态绘制；真实窗口层（`app.lx` + `keymap.lx`）把 lxpf 的
 // 键码/修饰键/UTF-8 文本事件翻成这里的 `handle_key` / `shortcut_ex` 调用。
 
+use @config::Config
 use @document::Document
 use @palette::collect_files
 use @palette::command_ids
@@ -21,6 +22,12 @@ use @search::replace_in_file_opts
 use @search::search_files_opts
 use @search::SearchOptions
 use @selection::Position
+use @theme::next_theme_name
+use @theme::normalize_theme_name
+use @theme::theme_label
+use @theme::THEME_CONTRAST
+use @theme::THEME_DARK
+use @theme::THEME_LIGHT
 use @workspace::Workspace
 use lxui::event::Key
 use lxui::event::Shortcut
@@ -58,6 +65,8 @@ pub struct Editor {
     pub search_case_sensitive: bool,
     pub search_whole_word: bool,
     pub search_regex: bool,
+    /// 当前主题名（`@theme` 的 `THEME_*`；由配置 / 命令 / 快捷键切换）。
+    pub theme_name: str,
 }
 
 impl Editor {
@@ -85,6 +94,7 @@ impl Editor {
             search_case_sensitive: false,
             search_whole_word: false,
             search_regex: false,
+            theme_name: THEME_DARK,
         }
     }
 
@@ -224,6 +234,36 @@ impl Editor {
 
     fn toggle_sidebar(&mut self) {
         self.show_sidebar = !self.show_sidebar
+    }
+
+    /// 应用配置（主题非法时保留旧主题但仍应用侧栏设置；返回主题是否合法）。
+    fn apply_config(&mut self, cfg: Config): bool {
+        self.show_sidebar = cfg.show_sidebar
+        let n = normalize_theme_name(cfg.theme)
+        if n.len() == 0 {
+            self.status = "Unknown theme: " + cfg.theme
+            return false
+        }
+        self.theme_name = n
+        return true
+    }
+
+    /// 切换主题；未知名称不改状态并写入错误提示。
+    fn set_theme(&mut self, name: str): bool {
+        let n = normalize_theme_name(name)
+        if n.len() == 0 {
+            self.status = "Unknown theme: " + name
+            return false
+        }
+        self.theme_name = n
+        self.status = "Theme: " + theme_label(n)
+        return true
+    }
+
+    /// 按暗色 → 亮色 → 高对比度循环切换主题。
+    fn cycle_theme(&mut self): bool {
+        let next = next_theme_name(self.theme_name)
+        return self.set_theme(next)
     }
 
     fn is_palette_open(&self): bool {
@@ -608,6 +648,15 @@ impl Editor {
         }
         if id == "project_replace" {
             return self.open_project_replace()
+        }
+        if id == "theme_dark" {
+            return self.set_theme(THEME_DARK)
+        }
+        if id == "theme_light" {
+            return self.set_theme(THEME_LIGHT)
+        }
+        if id == "theme_contrast" {
+            return self.set_theme(THEME_CONTRAST)
         }
         return false
     }
@@ -1038,6 +1087,9 @@ impl Editor {
         }
         if !(sc.cmd || sc.ctrl) {
             return false
+        }
+        if sc.alt && sc.key == 't' {
+            return self.cycle_theme()
         }
         if self.palette_kind != PALETTE_NONE {
             if sc.key == 'p' {

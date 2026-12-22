@@ -250,3 +250,89 @@ fn winc_tree_lists_directory_and_tracks_root() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn winc_workspace_config_and_cli_overrides() {
+    let dir = temp_dir("config");
+    let winc_dir = dir.join(".winc");
+    fs::create_dir_all(&winc_dir).unwrap();
+    fs::write(
+        winc_dir.join("config.json"),
+        "{\"theme\":\"light\",\"show_sidebar\":false}",
+    )
+    .unwrap();
+    let src = dir.join("cfg.lx");
+    fs::write(&src, "fn main() {}\n").unwrap();
+    let src_arg = src.to_string_lossy().into_owned();
+
+    // 工作区 `.winc/config.json`：亮色主题 + 隐藏侧栏。
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx", "--", &src_arg]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("theme=light\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("sidebar=off\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("status=Opened "), "stdout:\n{stdout}");
+
+    // CLI `--theme` 覆盖配置文件中的主题，侧栏设置保留。
+    let (ok2, stdout2, stderr2) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--theme",
+        "High Contrast",
+    ]);
+    assert!(ok2, "stdout:\n{stdout2}\nstderr:\n{stderr2}");
+    assert!(stdout2.contains("theme=contrast\n"), "stdout:\n{stdout2}");
+    assert!(stdout2.contains("sidebar=off\n"), "stdout:\n{stdout2}");
+
+    // 显式 `--config` 优先于工作区配置，`--theme` 再覆盖主题。
+    let explicit = dir.join("explicit.json");
+    fs::write(&explicit, "{\"theme\":\"contrast\",\"show_sidebar\":true}").unwrap();
+    let explicit_arg = explicit.to_string_lossy().into_owned();
+    let (ok3, stdout3, stderr3) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &explicit_arg,
+        "--theme",
+        "dark",
+    ]);
+    assert!(ok3, "stdout:\n{stdout3}\nstderr:\n{stderr3}");
+    assert!(stdout3.contains("theme=dark\n"), "stdout:\n{stdout3}");
+    assert!(stdout3.contains("sidebar=on\n"), "stdout:\n{stdout3}");
+
+    // 非法配置：回退默认值，状态栏给出 Config error。
+    let bad = dir.join("bad.json");
+    fs::write(&bad, "{not-json").unwrap();
+    let bad_arg = bad.to_string_lossy().into_owned();
+    let (ok4, stdout4, stderr4) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &bad_arg,
+    ]);
+    assert!(ok4, "stdout:\n{stdout4}\nstderr:\n{stderr4}");
+    assert!(stdout4.contains("theme=dark\n"), "stdout:\n{stdout4}");
+    assert!(stdout4.contains("sidebar=on\n"), "stdout:\n{stdout4}");
+    assert!(
+        stdout4.contains("status=Config error: "),
+        "stdout:\n{stdout4}"
+    );
+
+    // `--keys` 脚本可切换/循环主题。
+    let (ok5, stdout5, stderr5) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--keys",
+        "ThemeLight,CycleTheme",
+    ]);
+    assert!(ok5, "stdout:\n{stdout5}\nstderr:\n{stderr5}");
+    assert!(stdout5.contains("theme=contrast\n"), "stdout:\n{stdout5}");
+    let _ = fs::remove_dir_all(&dir);
+}

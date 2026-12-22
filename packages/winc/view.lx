@@ -17,6 +17,7 @@ use @search::count_matches
 use @syntax::tokenize_line
 use @syntax::TokenKind
 use @selection::Position
+use @theme::theme_for
 use @workspace::short_name
 use lxui::bitmap::Bitmap
 use lxui::color::Color
@@ -60,8 +61,11 @@ pub const SEP_WIDTH: f32 = 1.0f32
 pub const LINE_TEXT_OFFSET: f32 = 54.6f32
 pub const CHAR_WIDTH: f32 = 7.8f32
 
-fn editor_origin_x(): f32 {
-    return SIDEBAR_WIDTH + SEP_WIDTH
+fn editor_origin_x(ed: &Editor): f32 {
+    if ed.show_sidebar {
+        return SIDEBAR_WIDTH + SEP_WIDTH
+    }
+    return 0.0f32
 }
 
 fn tabs_top(): f32 {
@@ -76,8 +80,8 @@ fn sidebar_items_top(): f32 {
     return MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP
 }
 
-fn line_text_x(): f32 {
-    return editor_origin_x() + EDITOR_PAD + LINE_TEXT_OFFSET
+fn line_text_x(ed: &Editor): f32 {
+    return editor_origin_x(ed) + EDITOR_PAD + LINE_TEXT_OFFSET
 }
 
 /// 按窗口高度计算编辑区可见行数（窗口 resize 后同步到 `Editor.viewport_lines`）。
@@ -99,7 +103,7 @@ pub copy enum HitTarget {
 
 /// 坐标换算：侧栏行（文件树直接子项）。
 pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
-    if x < 0.0f32 || x >= SIDEBAR_WIDTH || y < sidebar_items_top() {
+    if !ed.show_sidebar || x < 0.0f32 || x >= SIDEBAR_WIDTH || y < sidebar_items_top() {
         return -1i64
     }
     let idx = ((y - sidebar_items_top()) / SIDEBAR_ITEM_H) as i64
@@ -111,10 +115,10 @@ pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
 
 /// 坐标换算：标签栏第几个标签（每个固定 `TAB_WIDTH`）。
 pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
-    if x < editor_origin_x() + EDITOR_PAD || y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
+    if x < editor_origin_x(ed) + EDITOR_PAD || y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
         return -1i64
     }
-    let idx = ((x - editor_origin_x() - EDITOR_PAD) / TAB_WIDTH) as i64
+    let idx = ((x - editor_origin_x(ed) - EDITOR_PAD) / TAB_WIDTH) as i64
     if idx < 0i64 || idx >= ed.docs.len() as i64 {
         return -1i64
     }
@@ -123,7 +127,7 @@ pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
 
 /// 坐标换算：编辑区文本位置（视口内行 + 粗略按等宽字符估算列；Document 会再钳制）。
 pub fn editor_pos_at(ed: &Editor, x: f32, y: f32): Option<Position> {
-    if !ed.has_active() || x < editor_origin_x() + EDITOR_PAD || y < lines_top() {
+    if !ed.has_active() || x < editor_origin_x(ed) + EDITOR_PAD || y < lines_top() {
         return Option::None
     }
     let row = ((y - lines_top()) / LINE_HEIGHT) as i64
@@ -132,8 +136,8 @@ pub fn editor_pos_at(ed: &Editor, x: f32, y: f32): Option<Position> {
     }
     let line = ed.viewport_top + row as usize
     let mut col = 0usize
-    if x > line_text_x() {
-        col = ((x - line_text_x()) / CHAR_WIDTH) as usize
+    if x > line_text_x(ed) {
+        col = ((x - line_text_x(ed)) / CHAR_WIDTH) as usize
     }
     return Option::Some(Position::new(line, col))
 }
@@ -339,7 +343,7 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
 }
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
-    let theme = Theme::dark()
+    let theme = theme_for(ed.theme_name)
     let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
 
     let mut file_nodes: Vec<Widget> = Vec::new()
@@ -491,7 +495,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             let e = doc.selection.end()
             sel_part = "  Sel " + to_string(s.line as i64 + 1) + ":" + to_string(s.col as i64 + 1) + "-" + to_string(e.line as i64 + 1) + ":" + to_string(e.col as i64 + 1)
         }
-        status = "Ln " + to_string(cur.line as i64 + 1) + ", Col " + to_string(cur.col as i64 + 1) + sel_part + "  " + doc.language + "  UTF-8  " + to_string(total as i64) + " lines  tokens " + to_string(token_total as i64) + "  find \"" + ed.query + "\" " + to_string(hits as i64) + "  " + dirty
+        status = "Ln " + to_string(cur.line as i64 + 1) + ", Col " + to_string(cur.col as i64 + 1) + sel_part + "  " + doc.language + "  UTF-8  " + to_string(total as i64) + " lines  tokens " + to_string(token_total as i64) + "  find \"" + ed.query + "\" " + to_string(hits as i64) + "  " + dirty + "  theme " + ed.theme_name
         if ed.status.len() > 0 {
             status = status + "  | " + ed.status
         }
@@ -514,8 +518,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         Vec::new(),
     )
     let mut main_children: Vec<Widget> = Vec::new()
-    main_children.push(sidebar)
-    main_children.push(vsep)
+    if ed.show_sidebar {
+        main_children.push(sidebar)
+        main_children.push(vsep)
+    }
     main_children.push(editor)
     let main_row = Widget::container(
         Style::row().gap(0.0f32).p(0.0f32).w_fill().h_fill(),
@@ -560,7 +566,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
 
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
     let root = build_shell(ed, width, height)
-    let theme = Theme::dark()
+    let theme = theme_for(ed.theme_name)
     let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
     return bmp
 }
@@ -578,7 +584,7 @@ pub fn frame_bitmap_new(): Bitmap {
 /// 带 damage 跟踪的渲染：只有存在变化面积时才重新绘制位图（`redrawn=true`）；
 /// 尺寸/主题变化自动全量重绘。调用方根据 `FrameOutput.redrawn` 决定是否送帧。
 pub fn render_frame_cached(ed: &Editor, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
-    let theme = Theme::dark()
+    let theme = theme_for(ed.theme_name)
     let pw = (width * scale).ceil() as i32
     let ph = (height * scale).ceil() as i32
     // 先分配/调整位图，再构建 Shell 与布局树：避免位图扩容触发 GC 时

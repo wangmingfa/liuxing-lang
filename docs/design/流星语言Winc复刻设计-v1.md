@@ -202,7 +202,25 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   切换并立即刷新结果（关闭面板重置）；`keymap.lx` 将 Alt-only 组合送入 `shortcut_ex`
   并保留未命中时回落到普通文本输入；`view.lx` 搜索/替换面板显示选项行；`interaction_check`
   新增大小写/整词/正则匹配与回溯、选项替换、换行保留、面板快捷键切换与正则写回断言。
-- 待做：主题与配置、键位表、文件监视。
+- 进展（12-22 第五批）：主题与配置已落地。新增 `theme.lx`：内置 `dark`/`light`/
+  `contrast`（高对比度：纯黑底、纯白字、黄色强调）三套主题，`normalize_theme_name`
+  支持去空白、小写与别名（`high-contrast`/`high_contrast`/`hc`/`default`），
+  `theme_for`/`theme_label`/`next_theme_name`/`theme_names` 供视图与编辑器共用；
+  `config.lx` 加载工作区 `<root>/.winc/config.json`，支持 `theme` 与 `show_sidebar`
+  两个字段，未知键忽略，类型错误/未知主题/JSON 语法错误返回中文错误并回退默认配置
+  （`Config`/`ConfigRead`/`parse_config`/`load_config_file`/`load_workspace_config`/
+  `config_path`）；`Editor` 新增 `theme_name` 字段与 `apply_config`/`set_theme`/
+  `cycle_theme`，命令面板扩到 14 个命令（`theme_dark`/`theme_light`/`theme_contrast`），
+  `Cmd/Ctrl+Alt+T` 循环切换主题；`view.lx` 所有渲染/布局/damage 读取当前主题，状态栏
+  显示主题名，并修复隐藏侧栏时编辑区仍占位的旧问题（原点、标签/编辑区命中与坐标换算
+  跟随 `show_sidebar`）；`main.lx` 新增 `--theme`、`--config`（优先级 `--theme` >
+  `--config` > 工作区配置 > 默认）、`--keys` 新增 `ThemeDark`/`ThemeLight`/
+  `ThemeContrast`/`CycleTheme`，摘要输出新增 `theme=`/`sidebar=`；主题切换会因
+  `damage` 的主题哈希变化触发整帧重绘；`interaction_check` 与 `crates/lx/tests/winc.rs`
+  覆盖主题归一化/配色、配置解析与错误、CLI 覆盖与回退、隐藏侧栏坐标/命中、主题像素差异
+  与整帧重绘。边界：配置目前只有 `theme` 与 `show_sidebar`，暂不支持自定义色表、
+  逐项键位覆盖与运行时重载（改配置后重开生效）。
+- 待做：键位表、文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

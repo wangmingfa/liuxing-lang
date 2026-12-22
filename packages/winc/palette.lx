@@ -21,6 +21,9 @@ pub const CMD_QUICK_OPEN: str = "quick_open"
 pub const CMD_COMMAND_PALETTE: str = "command_palette"
 pub const CMD_PROJECT_SEARCH: str = "project_search"
 pub const CMD_PROJECT_REPLACE: str = "project_replace"
+pub const CMD_THEME_DARK: str = "theme_dark"
+pub const CMD_THEME_LIGHT: str = "theme_light"
+pub const CMD_THEME_CONTRAST: str = "theme_contrast"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -35,6 +38,9 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_COMMAND_PALETTE)
     out.push(CMD_PROJECT_SEARCH)
     out.push(CMD_PROJECT_REPLACE)
+    out.push(CMD_THEME_DARK)
+    out.push(CMD_THEME_LIGHT)
+    out.push(CMD_THEME_CONTRAST)
     return out
 }
 
@@ -51,6 +57,9 @@ pub fn command_title(id: str): str {
         "command_palette" => "Command Palette…",
         "project_search" => "Search in Project…",
         "project_replace" => "Replace in Project…",
+        "theme_dark" => "Theme: Dark",
+        "theme_light" => "Theme: Light",
+        "theme_contrast" => "Theme: High Contrast",
         _ => id,
     }
 }

@@ -1,6 +1,13 @@
 // Winc M2 交互控制器回归示例：多标签、选区/剪贴板、跨行选择、垂直移动保留目标列、
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
+use winc::config::config_path
+use winc::config::default_config
+use winc::config::load_config_file
+use winc::config::load_workspace_config
+use winc::config::parse_config
+use winc::config::Config
+use winc::config::CONFIG_REL_PATH
 use winc::editor::Editor
 use winc::fileio::read_text
 use winc::fileio::write_text
@@ -28,9 +35,18 @@ use winc::search::search_text
 use winc::search::search_text_opts
 use winc::search::SearchOptions
 use winc::selection::Position
+use winc::theme::next_theme_name
+use winc::theme::normalize_theme_name
+use winc::theme::theme_for
+use winc::theme::theme_label
+use winc::theme::theme_names
+use winc::theme::THEME_CONTRAST
+use winc::theme::THEME_DARK
+use winc::theme::THEME_LIGHT
 use winc::view::editor_pos_at
 use winc::view::frame_bitmap_new
 use winc::view::frame_state_new
+use winc::view::render_frame
 use winc::view::render_frame_cached
 use winc::view::hit_test
 use winc::view::viewport_lines_for
@@ -359,7 +375,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 11usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 14usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -738,6 +754,140 @@ fn check_mouse_hit_test() {
     assert(STATUS_HEIGHT == 24.0f32)
 }
 
+fn check_theme_config() {
+    // 主题注册表：名称归一化、别名与非法值。
+    assert(theme_names().len() == 3usize)
+    assert(normalize_theme_name(" Dark ") == THEME_DARK)
+    assert(normalize_theme_name("DEFAULT") == THEME_DARK)
+    assert(normalize_theme_name("Light") == THEME_LIGHT)
+    assert(normalize_theme_name("high contrast") == THEME_CONTRAST)
+    assert(normalize_theme_name("high_contrast") == THEME_CONTRAST)
+    assert(normalize_theme_name("HC") == THEME_CONTRAST)
+    assert(normalize_theme_name("solarized").len() == 0)
+    assert(theme_label("dark") == "Dark" && theme_label("light") == "Light")
+    assert(theme_label("high-contrast") == "High Contrast")
+    assert(next_theme_name(THEME_DARK) == THEME_LIGHT)
+    assert(next_theme_name(THEME_LIGHT) == THEME_CONTRAST)
+    assert(next_theme_name(THEME_CONTRAST) == THEME_DARK)
+    let t_dark = theme_for("dark")
+    let t_light = theme_for("light")
+    let t_hc = theme_for("contrast")
+    assert(t_dark.background.r < 0.5f32 && t_light.background.r > 0.5f32)
+    assert(t_light.foreground.r < 0.5f32)
+    assert(t_hc.background.r == 0.0f32 && t_hc.foreground.r == 1.0f32)
+    assert(theme_for("bogus").background.r == t_dark.background.r)
+
+    // 配置解析：默认值、合法字段、忽略未知键、错误类别。
+    let def = default_config()
+    assert(def.theme == THEME_DARK && def.show_sidebar)
+    match parse_config("{\"theme\":\"Light\",\"show_sidebar\":false,\"future_key\":123}") {
+        Result::Ok(c) => { assert(c.theme == THEME_LIGHT && !c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"theme\":\"high contrast\"}") {
+        Result::Ok(c) => { assert(c.theme == THEME_CONTRAST && c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"theme\":\"nope\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("unknown theme: nope")) },
+    }
+    match parse_config("{\"theme\":7}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("theme must be a string")) },
+    }
+    match parse_config("{\"show_sidebar\":\"yes\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("show_sidebar must be a boolean")) },
+    }
+    match parse_config("[1, 2]") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("config root must be a JSON object")) },
+    }
+    match parse_config("{bad") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("invalid JSON")) },
+    }
+    assert(CONFIG_REL_PATH == ".winc/config.json")
+    assert(config_path(".") == ".winc/config.json")
+    assert(config_path("") == ".winc/config.json")
+    assert(config_path("/tmp/proj") == "/tmp/proj/.winc/config.json")
+    assert(config_path("/tmp/proj/") == "/tmp/proj/.winc/config.json")
+    let missing = load_workspace_config("/tmp/winc_no_such_cfg_dir_xyz")
+    assert(!missing.found && missing.error.len() == 0 && missing.config.theme == THEME_DARK)
+
+    // 配置文件读取（临时 JSON 文件）。
+    let _ = write_text("/tmp/winc_cfg_test.json", "{\"theme\":\"contrast\",\"show_sidebar\":false}")
+    match load_config_file("/tmp/winc_cfg_test.json") {
+        Result::Ok(c) => { assert(c.theme == THEME_CONTRAST && !c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
+    let mut ed = Editor::new(".")
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false }
+    assert(ed.apply_config(cfg))
+    assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_CONTRAST)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_DARK)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_LIGHT && ed.status == "Theme: Light")
+    assert(!ed.set_theme("bogus"))
+    assert(ed.theme_name == THEME_LIGHT && ed.status.contains("Unknown theme"))
+    assert(ed.shortcut_ex(true, false, true, false, 't'))
+    assert(ed.theme_name == THEME_CONTRAST && ed.status == "Theme: High Contrast")
+    assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
+    assert(ed.theme_name == THEME_DARK)
+    // 非法配置：应用侧栏但主题保持旧值，并记录错误。
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true }
+    assert(!ed.apply_config(bad_cfg))
+    assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
+
+    // 命令面板包含主题命令并可直接执行。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_type_text("Theme: High Contrast"))
+    assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "theme_contrast")
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.theme_name == THEME_CONTRAST)
+
+    // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
+    let mut ed2 = Editor::new(".")
+    let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
+    assert(ed2.apply_config(Config { theme: THEME_LIGHT, show_sidebar: false }))
+    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    match editor_pos_at(&ed2, line_x, line_y) {
+        Option::Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
+        Option::None => { assert(false) },
+    }
+    match hit_test(&ed2, line_x, line_y) {
+        HitTarget::Editor(pos) => { assert(pos.col == 2usize) },
+        _ => { assert(false) },
+    }
+    // 隐藏侧栏时原侧栏区域不再产生 Sidebar 命中。
+    assert(winc::view::sidebar_index_at(&ed2, 10.0f32, MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + 4.0f32) == -1i64)
+
+    // 主题渲染：亮/暗背景像素不同；切换主题触发整帧重绘。
+    let bmp_light = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
+    assert(bmp_light.pixels.len() > 4usize && bmp_light.pixels[0] > 200u8)
+    assert(ed2.set_theme(THEME_DARK))
+    let bmp_dark = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
+    assert(bmp_dark.pixels[0] < 64u8)
+
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    let idle = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!idle.redrawn && idle.damaged == 0.0f32)
+    assert(ed2.set_theme(THEME_LIGHT))
+    let themed = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(themed.redrawn && themed.damaged == 64000.0f32)
+    assert(bmp.pixels[0] > 200u8)
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -749,5 +899,6 @@ fn main() {
     check_damage_redraw()
     check_ime_composition()
     check_palette()
+    check_theme_config()
     println("interaction_check=ok")
 }
