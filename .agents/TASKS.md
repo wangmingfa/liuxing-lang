@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 图标 widget 与字体耦合 + 直线整像素对齐：图标尺寸随字号（`font_size + 2`）、取 `text_color`、hover 上报、按钮内图标点击穿透、`icon_only` 按钮保留名称与 tooltip；Minus 等直线描边整像素 placement 对齐 | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/icons.lx`、`packages/lxui/theme.lx`、`packages/lxui/layout.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/examples/stage8_icons/main.lx`、`crates/lx/tests/lxui.rs` |
 
 
 
@@ -42,7 +43,6 @@
 | P2 | lxui password reveal：`password().revealable()` 显示/隐藏按钮与无障碍 PasswordInput/MultilineTextInput 角色 | 小 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `password.rs`）；验收：可切换明文/密文并上报对应无障碍角色 |
 | P2 | lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `sorting.rs`）；验收：排序状态循环与无障碍方向可断言 |
 | P2 | lxui 文本选择与剪贴板：`selectable` 文本拖选复制、双击选词、三击全选、文本输入双击选词 | 大 | `packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `selection.rs`）；验收：选择区间与复制内容可断言 |
-| P2 | lxui 图标 widget 与字体耦合 + 直线整像素对齐：图标尺寸随字号（`font_size + 2`）、取 `text_color`、hover 上报、按钮内图标点击触发按钮、`icon_only` 按钮保留名称与 tooltip（当前 `Widget::icon` 固定尺寸且无字体/颜色耦合）；Minus 等直线描边需整像素 placement 对齐（当前 16px 中列两行各 85 灰，cpui 要求含纯黑且最多 2 像素） | 中 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/icons.lx` | 12-22 阶段 8 测试移植第二批更新（cpui `icons.rs`；绘制边界/前景色已由 §7.74 覆盖）；验收：图标尺寸/颜色/点击穿透、icon-only 无障碍名称与 `a_straight_line_of_an_icon_falls_on_whole_pixels` 对齐 cpui |
 | P2 | lxui 主题运行时与控件高度接线：appearance 切换 light/dark 渐入动画、控件高度取自主题（按钮/输入框/select/tabs 当前硬编码 32，`compact()` 不改变控件布局）、scoped theme（`with_theme`）、`painter_reports_the_interaction_state`、系统 `text_scale` 接入（token 派生/`with_radius`/`compact`/`with_text_scale` 已由 §7.74 落地） | 中 | `packages/lxui/theme.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/dispatch.lx` | 12-22 阶段 8 测试移植第二批更新（cpui `theme.rs`）；验收：主题切换动画与控件高度随主题/compact 变化可断言 |
 | P2 | lxui 其余 cpui 集成测试主题缺口：IME、JPEG/WebP 解码、字体继承、pointer DnD、transform、rounded clip、smooth scroll、popup/submenu、rich text、form/combobox/calendar/tree 等（73 个测试文件剩余主题） | 大 | `packages/lxui/*.lx`、`crates/lx/tests/lxui.rs` | 12-22 阶段 8 测试移植第一批盘点；验收：按主题分批移植，每批把可跑通断言落为示例/回归并把剩余缺口拆行回写 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |

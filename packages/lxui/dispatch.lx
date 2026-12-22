@@ -51,6 +51,36 @@ impl LayoutTree {
         return self.hit_at(0u32, x, y)
     }
 
+    /// 指针命中：与 `hit_at` 相同但跳过 `ignores_pointer` 节点（图标不吞按钮点击）。
+    fn hit_test_pointer(&self, x: f32, y: f32): Option<u32> {
+        if self.nodes.len() == 0 {
+            return Option::None
+        }
+        return self.hit_at_pointer(0u32, x, y)
+    }
+
+    fn hit_at_pointer(&self, idx: u32, x: f32, y: f32): Option<u32> {
+        let node = &self.nodes[idx as usize]
+        let p = Point::new(x, y)
+        if !node.rect.contains(&p) {
+            return Option::None
+        }
+        let n = node.children.len()
+        let mut k: usize = n
+        while k > 0 {
+            k = k - 1
+            let c = node.children[k]
+            let h = self.hit_at_pointer(c, x, y)
+            if h.is_some() {
+                return h
+            }
+        }
+        if node.ignores_pointer {
+            return Option::None
+        }
+        return Option::Some(idx)
+    }
+
     fn hit_at(&self, idx: u32, x: f32, y: f32): Option<u32> {
         let node = &self.nodes[idx as usize]
         let p = Point::new(x, y)
@@ -90,7 +120,7 @@ impl LayoutTree {
 }
 
 fn hit_id(tree: &LayoutTree, x: f32, y: f32): Option<u64> {
-    let hit = tree.hit_test(x, y)
+    let hit = tree.hit_test_pointer(x, y)
     return match hit {
         Option::Some(i) => Option::Some(tree.nodes[i as usize].id.raw),
         Option::None => Option::None,

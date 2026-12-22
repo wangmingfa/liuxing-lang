@@ -1568,12 +1568,17 @@ fn stage8_icons_ports_cpui_icon_geometry_assertions() {
         out.status.success(),
         "stage8 icons demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    // 阶段 8 测试移植第二批：cpui icons.rs 的图标方框内绘制/有墨与前景色断言。
+    // 阶段 8 测试移植第三批：cpui icons.rs 全部图标断言（几何、颜色、尺寸随字号、
+    // hover、按钮内点击穿透、icon-only 名称与 tooltip、Minus 直线整像素对齐）。
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
         vec![
             "icons_count=326 bad_ink=0 bad_outside=0",
             "icons_color red=true",
+            "icon_size ok=true red=true",
+            "icon_hover=true",
+            "button_icon square=true names=true tooltip=true clicks=1",
+            "line_whole x1=true x125=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

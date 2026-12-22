@@ -10,7 +10,9 @@ use @linebreak::wrap_to_string
 use @style::PairLayout
 use @style::Pin
 use @style::Place
+use @style::Sizing
 use @style::Style
+use @theme::Theme
 
 /// 图像适配模式（对齐 CSS object-fit 的四种常见形态）。
 pub copy enum ImageFit {
@@ -322,6 +324,16 @@ pub struct Widget {
     pub focusable: bool,
     /// 可关闭标记（`closed()` / `on_close` 生效，告警、徽标类控件）。
     pub closable: bool,
+    /// 覆盖内容颜色（图标取 `text_color`，对齐 cpui `Element::text_color`）。
+    pub text_color: Option<Color>,
+    /// 指针穿透：命中测试跳过本节点（图标不吞按钮点击，对齐 cpui `icon_leaf`）。
+    pub ignores_pointer: bool,
+    /// 按钮前置图标名（对齐 cpui `Button::icon`）。
+    pub icon: str,
+    /// 只显示图标，文字保留为无障碍名称（对齐 cpui `Button::icon_only`）。
+    pub icon_only: bool,
+    /// 提示文案（无障碍描述 / tooltip，对齐 cpui `Element::tooltip`）。
+    pub tooltip: str,
     /// 主键点击完成。
     pub on_click: Option<fn()>,
     /// 右键点击完成。
@@ -381,6 +393,11 @@ impl Widget {
             yields: false,
             focusable: false,
             closable: false,
+            text_color: Option::None,
+            ignores_pointer: false,
+            icon: "",
+            icon_only: false,
+            tooltip: "",
             on_click: Option::None,
             on_secondary_click: Option::None,
             on_middle_click: Option::None,
@@ -658,6 +675,46 @@ impl Widget {
         return w
     }
 
+    /// 覆盖内容颜色（图标取 `text_color`，对齐 cpui `Element::text_color`）。
+    fn text_color(self, color: Color): Widget {
+        let mut w = self
+        w.text_color = Option::Some(color)
+        return w
+    }
+
+    /// 指针穿透：命中测试跳过本节点，点击落到父节点（对齐 cpui `icon_leaf`）。
+    fn ignores_pointer(self, on: bool): Widget {
+        let mut w = self
+        w.ignores_pointer = on
+        return w
+    }
+
+    /// 按钮前置图标（图标名，对齐 cpui `Button::icon`）。
+    fn with_icon(self, src: str): Widget {
+        let mut w = self
+        w.icon = src
+        return w
+    }
+
+    /// 只显示图标：方形（宽 = 高）、零内边距，文字保留为无障碍名称（对齐 cpui `Button::icon_only`）。
+    fn icon_only(self): Widget {
+        let mut w = self
+        w.icon_only = true
+        let h = match w.style.height {
+            Sizing::Fixed(v) => v,
+            _ => 32.0f32,
+        }
+        w.style = w.style.dup().w(h).p(0.0f32)
+        return w
+    }
+
+    /// 提示文案（无障碍描述 / tooltip，对齐 cpui `Element::tooltip`）。
+    fn with_tooltip(self, text: str): Widget {
+        let mut w = self
+        w.tooltip = text
+        return w
+    }
+
     fn on_click(self, f: fn()): Widget {
         let mut w = self
         w.on_click = Option::Some(f)
@@ -913,7 +970,18 @@ impl Widget {
     /// 图标占位（`icon`），`src` 为字形名或图像路径。
     fn icon(src: str, size: f32): Widget {
         let style = Style::default().w(size).h(size)
-        return Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest, align_x: 0.5f32, align_y: 0.5f32 }, Vec::new())
+        let mut w = Widget::new(style, Content::Image { width: size, height: size, src: src, fit: ImageFit::Fill, sampling: ImageScale::Nearest, align_x: 0.5f32, align_y: 0.5f32 }, Vec::new())
+        w.ignores_pointer = true
+        return w
+    }
+
+    /// 默认尺寸图标：边长取主题 `icon_size()`（字号 + 2），颜色取主题前景色，
+    /// 指针穿透（对齐 cpui `Ui::icon`）。
+    fn icon_themed(src: str, theme: &Theme): Widget {
+        let size = theme.icon_size()
+        let mut w = Widget::icon(src, size)
+        w.text_color = Option::Some(theme.foreground)
+        return w
     }
 
     /// 头像（`avatar`），圆形裁剪。

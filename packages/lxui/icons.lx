@@ -2852,6 +2852,207 @@ fn stroke_path(bmp: &mut Bitmap, rect: &Rect, pts: &Vec<f32>, closed: bool, s: f
     }
 }
 
+/// 图标描边放置：边长与偏移（物理像素），让直线边落在整像素上（对齐 cpui-icons `Placement`）。
+struct IconPlacement {
+    side: f32,
+    ox: f32,
+    oy: f32,
+}
+
+/// 一条可对齐的直线段：`at` 为线中心坐标，`length` 为线段长度（视图框单位）。
+struct IconStem {
+    at: f32,
+    length: f32,
+}
+
+/// 路径中可对齐的直线集合与图形包围盒（视图框单位）。
+struct IconStems {
+    across: Vec<IconStem>,
+    down: Vec<IconStem>,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+fn floor_px(v: f32): f32 {
+    let whole = (v as i32) as f32
+    if whole > v {
+        return whole - 1.0f32
+    }
+    return whole
+}
+
+fn ceil_px(v: f32): f32 {
+    let whole = (v as i32) as f32
+    if whole < v {
+        return whole + 1.0f32
+    }
+    return whole
+}
+
+fn round_px(v: f32): f32 {
+    if v < 0.0f32 {
+        return ceil_px(v - 0.5f32)
+    }
+    return floor_px(v + 0.5f32)
+}
+
+fn collect_stems(paths: &Vec<IconPath>): IconStems {
+    let mut across: Vec<IconStem> = Vec::new()
+    let mut down: Vec<IconStem> = Vec::new()
+    let mut min_x = 1.0e30f32
+    let mut max_x = -1.0e30f32
+    let mut min_y = 1.0e30f32
+    let mut max_y = -1.0e30f32
+    let mut pi: usize = 0
+    while pi < paths.len() {
+        let p = &paths[pi]
+        let n = p.points.len() / 2usize
+        let mut i: usize = 0
+        while i < n {
+            let x = p.points[i * 2]
+            let y = p.points[i * 2 + 1]
+            if x < min_x {
+                min_x = x
+            }
+            if x > max_x {
+                max_x = x
+            }
+            if y < min_y {
+                min_y = y
+            }
+            if y > max_y {
+                max_y = y
+            }
+            i = i + 1
+        }
+        let mut j: usize = 0
+        while j + 1 < n {
+            let x0 = p.points[j * 2]
+            let y0 = p.points[j * 2 + 1]
+            let x1 = p.points[(j + 1) * 2]
+            let y1 = p.points[(j + 1) * 2 + 1]
+            if x0 == x1 {
+                across.push(IconStem { at: x0, length: (y1 - y0).abs() })
+            }
+            if y0 == y1 {
+                down.push(IconStem { at: y0, length: (x1 - x0).abs() })
+            }
+            j = j + 1
+        }
+        if p.closed && n > 2 {
+            let x0 = p.points[(n - 1) * 2]
+            let y0 = p.points[(n - 1) * 2 + 1]
+            let x1 = p.points[0]
+            let y1 = p.points[1]
+            if x0 == x1 {
+                across.push(IconStem { at: x0, length: (y1 - y0).abs() })
+            }
+            if y0 == y1 {
+                down.push(IconStem { at: y0, length: (x1 - x0).abs() })
+            }
+        }
+        pi = pi + 1
+    }
+    return IconStems { across: across, down: down, min_x: min_x, max_x: max_x, min_y: min_y, max_y: max_y }
+}
+
+fn stem_blur(at: f32, unit: f32, width: f32, by: f32): f32 {
+    let e0 = (at * unit + by) - width / 2.0f32
+    let e1 = (at * unit + by) + width / 2.0f32
+    let p0 = (e0 - floor_px(e0)) * (ceil_px(e0) - e0)
+    let p1 = (e1 - floor_px(e1)) * (ceil_px(e1) - e1)
+    return p0 + p1
+}
+
+fn stems_blur(stems: &Vec<IconStem>, unit: f32, width: f32, by: f32): f32 {
+    let mut total = 0.0f32
+    let mut i: usize = 0
+    while i < stems.len() {
+        total = total + stems[i].length * stem_blur(stems[i].at, unit, width, by)
+        i = i + 1
+    }
+    return total
+}
+
+fn place_stems(stems: &Vec<IconStem>, unit: f32, width: f32, room_lo: f32, room_hi: f32): (f32, f32) {
+    let mut best_by = 0.0f32
+    let mut best_blur = stems_blur(stems, unit, width, 0.0f32)
+    let mut i: usize = 0
+    while i < stems.len() {
+        let center = stems[i].at * unit
+        let edges = [center - width / 2.0f32, center + width / 2.0f32]
+        let mut e: usize = 0
+        while e < 2 {
+            let edge = edges[e]
+            let by = round_px(edge) - edge
+            if by >= room_lo && by <= room_hi {
+                let blurred = stems_blur(stems, unit, width, by)
+                let better = blurred < best_blur - 1.0e-3f32
+                let tie = blurred < best_blur + 1.0e-3f32 && by.abs() < best_by.abs()
+                if better || tie {
+                    best_by = by
+                    best_blur = blurred
+                }
+            }
+            e = e + 1
+        }
+        i = i + 1
+    }
+    return (best_by, best_blur)
+}
+
+/// 计算图标放置：在 1.0±0.02 的尺寸里挑直线边最贴整像素者，并把图形夹在方框内
+/// （对齐 cpui-icons `placement` / `fit`）。
+fn icon_placement(paths: &Vec<IconPath>, side: f32, width: f32): IconPlacement {
+    let stems = collect_stems(paths)
+    let sizes = [1.0f32, 0.99f32, 1.01f32, 0.98f32, 1.02f32]
+    let mut best_size = 1.0f32
+    let mut best_ox = 0.0f32
+    let mut best_oy = 0.0f32
+    let mut best_blur = 1.0e30f32
+    let mut si: usize = 0
+    while si < 5 {
+        let size = sizes[si]
+        si = si + 1
+        if ((size - 1.0f32).abs() * side) <= 1.0f32 {
+            let unit = size * side / 24.0f32
+            let inset = (1.0f32 - size) * side / 2.0f32
+            let half = width * 24.0f32 / side / 2.0f32
+            let low_x = -((stems.min_x - half) * unit + inset)
+            let high_x = side - ((stems.max_x + half) * unit + inset)
+            let room_x_lo = if low_x < 0.0f32 { low_x } else { 0.0f32 }
+            let room_x_hi = if high_x > 0.0f32 { high_x } else { 0.0f32 }
+            let mut moved_across: Vec<IconStem> = Vec::new()
+            let mut i: usize = 0
+            while i < stems.across.len() {
+                moved_across.push(IconStem { at: stems.across[i].at + inset / unit, length: stems.across[i].length })
+                i = i + 1
+            }
+            let (x, bx) = place_stems(&moved_across, unit, width, room_x_lo, room_x_hi)
+            let low_y = -((stems.min_y - half) * unit + inset)
+            let high_y = side - ((stems.max_y + half) * unit + inset)
+            let room_y_lo = if low_y < 0.0f32 { low_y } else { 0.0f32 }
+            let room_y_hi = if high_y > 0.0f32 { high_y } else { 0.0f32 }
+            let mut moved_down: Vec<IconStem> = Vec::new()
+            let mut j: usize = 0
+            while j < stems.down.len() {
+                moved_down.push(IconStem { at: stems.down[j].at + inset / unit, length: stems.down[j].length })
+                j = j + 1
+            }
+            let (y, by) = place_stems(&moved_down, unit, width, room_y_lo, room_y_hi)
+            if bx + by < best_blur * 0.9f32 {
+                best_size = size
+                best_ox = x + inset
+                best_oy = y + inset
+                best_blur = bx + by
+            }
+        }
+    }
+    return IconPlacement { side: best_size * side, ox: best_ox, oy: best_oy }
+}
+
 /// 把命名图标按目标矩形等比描边画进位图；未知名字不画并返回 false。
 /// 线宽固定 2 个视图框单位（随图标尺寸缩放），颜色由调用方给出。
 pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool {
@@ -2871,10 +3072,12 @@ pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool 
         return true
     }
     let m = if rect.width < rect.height { rect.width } else { rect.height }
-    let s = m / 24.0f32
-    let sw = 2.0f32 * s
+    let sw = 2.0f32 * m / 24.0f32
+    let place = icon_placement(&paths, m, sw)
+    let s = place.side / 24.0f32
+    let placed = Rect::new(rect.x + place.ox, rect.y + place.oy, place.side, place.side)
     for p in paths {
-        stroke_path(&mut * bmp, rect, &p.points, p.closed, s, sw, color)
+        stroke_path(&mut * bmp, &placed, &p.points, p.closed, s, sw, color)
     }
     return true
 }

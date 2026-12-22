@@ -300,6 +300,11 @@ impl Theme {
         return t
     }
 
+    /// 图标默认边长：比正文字号大 2 逻辑像素（对齐 cpui `Ui::icon`）。
+    fn icon_size(&self): f32 {
+        return self.font_size + 2.0f32
+    }
+
     /// 更紧凑的主题：控件与行高约低 1/8，间距小 1/4，字号不变（对齐 cpui `Theme::compact`）。
     fn compact(self): Theme {
         let base = self.with_text_scale(1.0f32)

@@ -1,20 +1,70 @@
-// lxui 阶段 8 测试移植第二批：对照 cpui 集成测试 icons.rs 移植绘制几何断言
-// （每个图标在 12/14/16/24 与 ×1/×2 下都画在自身方框内且有墨；图标取主题前景色）。
-// 图标尺寸随字号、hover 上报、按钮内点击穿透、icon-only 按钮名称，以及 Minus 直线
-// 整像素对齐（当前两行各 85 灰）等缺口回写 .agents/TASKS.md 待认领池。
+// lxui 阶段 8 测试移植第三批：对照 cpui 集成测试 icons.rs 移植全部图标断言
+// （图标方框内绘制/有墨、主题前景色、随字号定尺寸、hover 上报、按钮内点击穿透、
+// icon-only 按钮方形且保留无障碍名称与 tooltip、Minus 直线整像素对齐）。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/stage8_icons/main.lx
 
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::ROLE_BUTTON
 use lxui::bitmap::Bitmap
 use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::dispatch::find_response
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
 use lxui::geom::Rect
 use lxui::icons::icon_count
 use lxui::icons::icon_names
 use lxui::icons::paint_icon
+use lxui::layout::layout_widget
 use lxui::paint::render_widget
 use lxui::theme::Theme
 use lxui::widget::Widget
+
+let mut icon_clicks = 0
+
+fn on_icon_click() {
+    icon_clicks = icon_clicks + 1
+}
+
+fn one(a: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn four(a: Widget, b: Widget, c: Widget, d: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    return v
+}
+
+fn line_aligned(scale: f32): bool {
+    let theme = Theme::light()
+    let icon = Widget::column(0.0f32, 0.0f32, one(Widget::icon("minus", 16.0f32).text_color(Color::hex(0x000000))))
+    let bmp = render_widget(&icon, 24.0f32, 24.0f32, Color::white(), &theme, scale)
+    let col = (8.0f32 * scale) as i32
+    let mut has_zero = false
+    let mut dark = 0
+    let mut y = 0
+    while y < bmp.height {
+        let p = bmp.get_raw(col, y)
+        let v = p.0 as u32
+        if v < 0xf0u32 {
+            dark = dark + 1
+            if v == 0u32 {
+                has_zero = true
+            }
+        }
+        y = y + 1
+    }
+    return has_zero && dark <= 2
+}
 
 fn px(b: &Bitmap, x: i32, y: i32): u32 {
     let p = b.get_raw(x, y)
@@ -90,4 +140,99 @@ fn main() {
         y = y + 1
     }
     println(`icons_color red=${red > 20}`)
+
+    // ---- 3. 图标尺寸随字号（font_size + 2）且取 text_color ----
+    let theme2 = Theme::light()
+    let themed = Widget::icon_themed("folder", &theme2).text_color(Color::hex(0xff0000))
+    let wrap = Widget::column(0.0f32, 0.0f32, one(themed))
+    let wtree = layout_widget(&wrap, 100.0f32, 100.0f32)
+    let ir = wtree.rect_of(1)
+    let size_ok = ir.width == theme2.font_size + 2.0f32 && ir.height == theme2.font_size + 2.0f32
+    let tbmp = render_widget(&wrap, 100.0f32, 100.0f32, Color::white(), &theme2, 1.0f32)
+    let mut tred = 0
+    let mut ty = 0
+    while ty < tbmp.height {
+        let mut tx = 0
+        while tx < tbmp.width {
+            let p = tbmp.get_raw(tx, ty)
+            if p.0 > 100 && p.1 < 120 && p.2 < 120 {
+                tred = tred + 1
+            }
+            tx = tx + 1
+        }
+        ty = ty + 1
+    }
+    println(`icon_size ok=${size_ok} red=${tred > 20}`)
+
+    // ---- 4. 图标 hover 上报 ----
+    let mut hroot = Widget::column(0.0f32, 0.0f32, one(Widget::icon_themed("folder", &theme2)))
+    let htree = layout_widget(&hroot, 100.0f32, 100.0f32)
+    let hid = htree.nodes[1].id.raw
+    let mut hst = InputState::new()
+    let mut hev: Vec<Event> = Vec::new()
+    hev.push(Event::Move { x: 8.0f32, y: 8.0f32, time: 0.0f64 })
+    let hres = dispatch(&mut hst, &mut hroot, &htree, &hev)
+    let mut hovered = false
+    match find_response(&hres, hid) {
+        Option::Some(r) => {
+            hovered = r.hov
+        }
+        Option::None => {}
+    }
+    println(`icon_hover=${hovered}`)
+
+    // ---- 5. 按钮内图标不吞点击 + icon-only 方形按钮保留名称与 tooltip ----
+    let mut root = Widget::row(
+        8.0f32,
+        8.0f32,
+        four(
+            Widget::icon_themed("folder", &theme2),
+            Widget::button("新建", "default").with_icon("plus").focusable(true).on_click(on_icon_click),
+            Widget::button("文字", "default"),
+            Widget::button("刷新", "default").with_icon("refresh").icon_only().with_tooltip("刷新"),
+        ),
+    )
+    let tree = layout_widget(&root, 400.0f32, 48.0f32)
+    let br = tree.rect_of(2)
+    let tr = tree.rect_of(3)
+    let sr = tree.rect_of(4)
+    let square_ok = sr.width == sr.height && sr.height == tr.height
+    let nodes = extract_accessibility(&root)
+    let mut btn_count = 0
+    let mut l0 = ""
+    let mut l1 = ""
+    let mut l2 = ""
+    let mut tip_ok = false
+    let mut ai: usize = 0
+    while ai < nodes.len() {
+        if nodes[ai].role == ROLE_BUTTON {
+            if btn_count == 0 {
+                l0 = nodes[ai].label
+            }
+            if btn_count == 1 {
+                l1 = nodes[ai].label
+            }
+            if btn_count == 2 {
+                l2 = nodes[ai].label
+                tip_ok = nodes[ai].description == "刷新"
+            }
+            btn_count = btn_count + 1
+        }
+        ai = ai + 1
+    }
+    let names_ok = btn_count == 3 && l0 == "新建" && l1 == "文字" && l2 == "刷新"
+    let mut ist = InputState::new()
+    let mut cev: Vec<Event> = Vec::new()
+    let cx = br.x + 14.0f32 + 8.0f32
+    let cy = br.y + br.height / 2.0f32
+    cev.push(Event::Move { x: cx, y: cy, time: 0.1f64 })
+    cev.push(Event::Press { button: MouseButton::Left, x: cx, y: cy, time: 0.2f64 })
+    cev.push(Event::Release { button: MouseButton::Left, x: cx, y: cy, time: 0.3f64 })
+    let _cres = dispatch(&mut ist, &mut root, &tree, &cev)
+    println(`button_icon square=${square_ok} names=${names_ok} tooltip=${tip_ok} clicks=${icon_clicks}`)
+
+    // ---- 6. 直线图标整像素对齐（Minus 16px，×1 / ×1.25）----
+    let line1 = line_aligned(1.0f32)
+    let line125 = line_aligned(1.25f32)
+    println(`line_whole x1=${line1} x125=${line125}`)
 }

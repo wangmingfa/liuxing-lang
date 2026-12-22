@@ -540,6 +540,13 @@
 //!   `with_font_size` 整像素取整与控件高度偶数增高，新增 `with_radius`/`compact`/`with_text_scale`/`text_size`；
 //! - 新增 `examples/stage8_theme/`（14 行断言）与 `examples/stage8_icons/`（326 图标绘制边界 + 前景色）。
 //!
+//! 阶段 8 测试移植第三批（设计稿 §7.75）：
+//! - `theme.lx` 新增 `icon_size()`；`widget.lx` 新增 `text_color`/`ignores_pointer`/`icon`/`icon_only`/`tooltip`
+//!   与 `icon_themed`；`layout.lx`/`dispatch.lx` 支持指针穿透（hover 仍上报图标、点击落到父按钮）；
+//!   `paint.lx` 图标取 `text_color`、按钮支持前置图标与 icon-only；`accessibility.lx` tooltip 写入描述；
+//! - `icons.lx` 移植 cpui-icons 整像素 placement（Minus 16px 在 ×1/×1.25 下含纯黑且最多 2 像素）；
+//!   `examples/stage8_icons/` 扩为 6 行断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

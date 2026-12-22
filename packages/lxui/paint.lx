@@ -23,6 +23,7 @@ use @font::glyph_rows
 use @font::grapheme_advance
 use @font::has_glyph
 use @font::line_height
+use @font::text_width
 use @geom::Point
 use @geom::Rect
 use @icons::has_icon
@@ -2038,7 +2039,7 @@ fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
     stroke_line(&mut * bmp, &Point::new(cx, cy), &Point::new(cx + r * 0.5f32, cy), 1.5f32 * scale, theme.muted_foreground)
 }
 
-fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, theme: &Theme, scale: f32) {
+fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, icon: str, icon_only: bool, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
@@ -2057,7 +2058,35 @@ fn paint_button(bmp: &mut Bitmap, rect: &Rect, label: str, variant: str, theme: 
     if variant != "primary" && variant != "danger" {
         stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
     }
+    let mut has_glyph = false
+    if icon.len() > 0 {
+        has_glyph = has_icon(icon)
+    }
+    let side = 16.0f32 * scale
+    if icon_only && has_glyph {
+        let ix = rect.x + (rect.width - side) / 2.0f32
+        let iy = rect.y + (rect.height - side) / 2.0f32
+        let ir = Rect::new(ix, iy, side, side)
+        let _ = paint_icon(&mut * bmp, &ir, icon, fg)
+        return
+    }
     let ty = rect.y + (rect.height - 14.0f32 * scale) / 2.0f32
+    if has_glyph {
+        let gap = 6.0f32 * scale
+        let tw = text_width(label, 14.0f32, scale)
+        let total = side + gap + tw
+        let mut start = rect.x + (rect.width - total) / 2.0f32
+        let min_start = rect.x + 14.0f32 * scale
+        if start < min_start {
+            start = min_start
+        }
+        let iy = rect.y + (rect.height - side) / 2.0f32
+        let ir = Rect::new(start, iy, side, side)
+        let _ = paint_icon(&mut * bmp, &ir, icon, fg)
+        let tr = Rect::new(start + side + gap, ty, tw, 14.0f32 * scale)
+        paint_text(&mut * bmp, &tr, label, 14.0f32, fg, false, 0u32, &Align::Start, scale)
+        return
+    }
     let tr = Rect::new(rect.x, ty, rect.width, 14.0f32 * scale)
     paint_text(&mut * bmp, &tr, label, 14.0f32, fg, false, 0u32, &Align::Center, scale)
 }
@@ -2594,7 +2623,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_time_input(&mut * bmp, &content, text, placeholder, theme, scale)
         }
         Content::Button { label, variant } => {
-            paint_button(&mut * bmp, &content, label, variant, theme, scale)
+            paint_button(&mut * bmp, &content, label, variant, w.icon, w.icon_only, theme, scale)
         }
         Content::Toggle { on, label } => {
             paint_toggle(&mut * bmp, &content, on, label, theme, scale)
@@ -2734,7 +2763,14 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         Content::Overlay => {}
         Content::Image { width, height, src, fit, sampling, align_x, align_y } => {
             if has_icon(src) {
-                let _ = paint_icon(&mut * bmp, &content, src, theme.foreground)
+                let mut color = theme.foreground
+                match &w.text_color {
+                    Option::Some(c) => {
+                        color = c
+                    }
+                    Option::None => {}
+                }
+                let _ = paint_icon(&mut * bmp, &content, src, color)
             } else {
                 paint_image(&mut * bmp, &content, &corners, src, fit, sampling, theme, scale, align_x, align_y)
             }

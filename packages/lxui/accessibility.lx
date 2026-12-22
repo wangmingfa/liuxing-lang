@@ -324,6 +324,9 @@ fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
     let label = label_of(&w.content)
     let states = state_of(w)
     let mut my_node = A11yNode::leaf(role, label, states)
+    if w.tooltip.len() > 0 {
+        my_node.description = w.tooltip
+    }
     // 递归子节点，追加到 result 后回填 children 索引
     let mut result: Vec<A11yNode> = Vec::new()
     result.push(my_node)

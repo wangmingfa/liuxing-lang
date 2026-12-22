@@ -69,6 +69,8 @@ pub struct LayoutNode {
     pub breaks: bool,
     /// 空间不足时允许比内容窄。
     pub yields: bool,
+    /// 指针穿透：命中测试跳过本节点（图标不吞点击）。
+    pub ignores_pointer: bool,
     /// 滚动偏移（物理像素）。
     pub scroll_x: i32,
     pub scroll_y: i32,
@@ -462,6 +464,7 @@ impl LayoutTree {
             pairs: w.pairs.dup(),
             breaks: w.breaks,
             yields: w.yields,
+            ignores_pointer: w.ignores_pointer,
             scroll_x: w.scroll_x,
             scroll_y: w.scroll_y,
             both_axes: w.both_axes,
