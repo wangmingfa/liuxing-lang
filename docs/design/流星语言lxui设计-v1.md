@@ -1174,6 +1174,17 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：不做文本编辑/IME/光标与选区（密码掩码只影响绘制与无障碍值）；reveal 按钮只支持指针点击，未加键盘快捷键与独立焦点遍历；无密码强度/自动填充；掩码固定 `•` 每字素一个，不按字符宽度；eye 图标固定 16px，未随字号缩放；未新增 DSL 属性绑定；`textarea_default` 仅提供 3 行默认高度，不改 `Content::Textarea` 的固有高度 64。
 - **踩坑**：lx 的 `impl` 内方法不能写 `pub`（报 `LX1002`），只有顶层自由函数可 `pub`；`A11yNode` 新增字段后所有构造点（`leaf`）需同步初始化；`dispatch` 里切 reveal 要同时清 `r.clk`，否则输入框的 `on_click` 会被同一次点击误触发。
 
+### 7.77 阶段 8 测试移植第五批：布局构建期 API（网格权重 / available_width / 表格高度上限）（2026-12-22）
+
+对照 cpui `tests/integration/layout_model.rs`（`grid_col_and_row_weights_size_widgets`、`the_available_width_is_that_of_the_container_in_the_frame_shown`、`a_table_is_as_tall_as_its_rows_up_to_a_limit`）与 `layout.rs`/`ui/container.rs` 的权重与帧内重建实现，补齐构建期布局 API。
+
+- **网格权重（`style.lx` / `layout.lx`）**：`Style` 新增 `col_weights: Vec<f32>`、`row_weights: Vec<f32>` 字段与链式方法 `col_weights(&[f32])`/`row_weights(&[f32])`（仅 `columns > 0 || column_min > 0` 的网格容器生效）；权重清洗 `sanitize_weight`：非有限或 `<= 0` 回退 `1.0`，缺省列/行按 `1.0`（对齐 cpui `sanitize_weight`/`grid_weight`/`weight_sum`）。`break_lines` 网格分支按 `avail = max(0, inner - gap*(columns-1))`、`unit = avail / weight_sum(0..columns)` 分配列宽，跨列子节点宽 `unit * weight_sum(col..col+span) + gap*(span-1)`。确定高度的网格按 `row_unit`/`row_height` 分配行高：`avail = max(0, inner - gap_y*(lines-1))`、`per_unit = avail / weight_sum(0..lines)`、行高 `max(natural, per_unit * weight)`；`height == Fit` 且 `inner <= natural + 0.5`（内容高度）时忽略行权重。`stretch_lines(i, inner)` 在行权重生效且交叉轴为 `Start` 时按 `Stretch` 拉伸 `Fit` 子节点；`place_lines` 用同一行高定位，`col_span` 行与行权重一致。
+- **表格高度上限（`layout.lx`）**：`LayoutNode` 新增 `table: bool`（`Content::Table` 为真）；`fit` 在 Y 轴且未显式设高时把表格目标高度夹到 `TABLE_MAX_HEIGHT = 240.0`；`grow` 交叉轴拉伸跳过表格，避免父容器把表格拉过上限。lxui 表格子节点是行本身（无隐式表头/边框加高），3 行 × 28 = 84，100 行夹到 240。
+- **构建期 `available_width`（`layout.lx`）**：新增 `WidthEntry`、`BuildCtx`（`width`/`height`/`frame`/`passes`/`relayout` 与私有 `widths`/`stack`/`measured`）、`MAX_BUILD_PASSES = 8`、`build_frame(ctx, state, build)`。用法：`ctx.container(key, style, state, (c, s, out) => { ... c.available_width() ... })` 压入/弹出当前容器 key，`available_width()` 读取该 key 上一轮量到的内容宽度（未记录时回退窗口宽度），并登记本帧查询；`build_frame` 每轮 build → `layout_widget` → 按先序 `find_key_index` 定位每个已查询 key 的节点，取 `rect.width - padding.left - padding.right` 更新 `widths`（`seen = frame`），若与旧值差 > 0.5 则置 `relayout` 同帧重建，直到稳定或 8 轮；帧末清理本帧未查询条目（对齐 cpui `widths.retain(seen == frame)`）。首帧 200 宽容器 `p(10)` 内 `available_width()` 即 180（2 轮 build），下一帧只 build 1 次，宽度改 360 后下一帧收敛到 340 并按 `>= 300` 切为横向布局。
+- **验证**：新增 `examples/stage8_layout/`（`lx.toml` + `main.lx`），输出 5 行：`grid_fixed w=100,200,100 h=100,30 y=110 span=310,200`、`grid_fit w=100,200,100 h=20,25`、`avail first=180 passes=2 builds=2,3 col=true,true`、`avail resize=340 row=true,true`、`table rows3=84 rows100=240`；`crates/lx/tests/lxui.rs::stage8_layout_ports_cpui_build_time_layout_assertions` 逐行断言；`stage8_demo` 文件头注释同步缺口状态。
+- **边界（明确不做）**：`available_width` 需要调用方给容器稳定 key（lxui 值树无隐式 Ui 栈），不自动推断；`build_frame` 只重建值树与布局，不接事件派发/绘制/无障碍；网格权重只支持显式 `columns` 网格，`column_min` 自动列数仍按等宽；表格不新增隐式表头与边框高度；行权重不做跨行 `row_span`。
+- **踩坑**：lx 的 `impl` 内方法不能写 `pub`（报 `LX1002`）；闭包通过函数指针返回 `Vec<T>` 会得到垃圾值（实测长度异常），`BuildCtx::container` 的回调改为追加参数 `&mut Vec<Widget>` 由调用方 push；闭包不能捕获 `&mut` 引用（`LX0303`），状态通过显式 `&mut T` 形参传递；`&mut fn mut(...)` 不是可调用类型（`LX0245`），`build_frame` 用泛型状态参数 + `fn mut(&mut BuildCtx, &mut T): Widget`；`grow` 里 `&mut` 借用存续期间不能在条件里读同一字段（`LX0216`），需先读入局部变量。
+
 
 ## 8. 明确不做（省得下次重复讨论）
 

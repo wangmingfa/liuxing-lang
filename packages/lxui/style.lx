@@ -464,10 +464,44 @@ pub struct Style {
     pub layout_priority: f32,
     pub columns: u32,
     pub col_span: u32,
+    /// 网格列权重（非正/NaN 在设置时回退 1.0，缺省列按 1.0）。
+    pub col_weights: Vec<f32>,
+    /// 网格行权重（非正/NaN 在设置时回退 1.0，缺省行按 1.0）。
+    pub row_weights: Vec<f32>,
     pub offset: (f32, f32),
     pub margin: Edges,
     pub absolute: bool,
     pub inset: Inset,
+}
+
+/// 权重清洗：非正或非有限值回退 1.0（对齐 cpui `sanitize_weight`）。
+fn sanitize_weight(w: f32): f32 {
+    if w == w && w > 0.0f32 && w <= 3.0e38f32 && w >= -3.0e38f32 {
+        return w
+    }
+    return 1.0f32
+}
+
+fn sanitize_weights(weights: &[f32]): Vec<f32> {
+    let mut out: Vec<f32> = Vec::new()
+    let n = weights.len()
+    let mut i: usize = 0
+    while i < n {
+        out.push(sanitize_weight(weights[i]))
+        i = i + 1
+    }
+    return out
+}
+
+fn copy_weights(src: &Vec<f32>): Vec<f32> {
+    let mut out: Vec<f32> = Vec::new()
+    let n = src.len()
+    let mut i: usize = 0
+    while i < n {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
 }
 
 impl Style {
@@ -507,6 +541,8 @@ impl Style {
             layout_priority: 0.0f32,
             columns: 0,
             col_span: 1,
+            col_weights: Vec::new(),
+            row_weights: Vec::new(),
             offset: (0.0f32, 0.0f32),
             margin: Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 },
             absolute: false,
@@ -590,6 +626,8 @@ impl Style {
             layout_priority: self.layout_priority,
             columns: self.columns,
             col_span: self.col_span,
+            col_weights: copy_weights(&self.col_weights),
+            row_weights: copy_weights(&self.row_weights),
             offset: self.offset,
             margin: self.margin,
             absolute: self.absolute,
@@ -985,6 +1023,26 @@ impl Style {
     fn col_span(self, columns: u32): Style {
         let mut s = self
         s.col_span = columns
+        return s
+    }
+
+    /// 网格列权重（列宽按权重分配；非正/NaN 回退 1.0，缺省列按 1.0）。
+    /// 仅对网格容器（`columns > 0` 或 `column_min > 0`）生效，其它容器忽略。
+    fn col_weights(self, weights: &[f32]): Style {
+        let mut s = self
+        if s.columns > 0 || s.column_min > 0.0f32 {
+            s.col_weights = sanitize_weights(weights)
+        }
+        return s
+    }
+
+    /// 网格行权重（确定高度的网格里各行按权重分配高度并至少保留内容高度；
+    /// 非正/NaN 回退 1.0，缺省行按 1.0）。内容高度或非网格容器忽略。
+    fn row_weights(self, weights: &[f32]): Style {
+        let mut s = self
+        if s.columns > 0 || s.column_min > 0.0f32 {
+            s.row_weights = sanitize_weights(weights)
+        }
         return s
     }
 

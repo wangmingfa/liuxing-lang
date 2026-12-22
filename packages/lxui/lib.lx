@@ -555,6 +555,13 @@
 //!   `ROLE_PASSWORD_INPUT`/`ROLE_MULTILINE_TEXT_INPUT` 与 `A11yNode.value`，并导出 Show/Hide password 按钮；
 //! - 新增 `examples/stage8_password/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //!
+//! 阶段 8 测试移植第五批（设计稿 §7.77）：
+//! - `style.lx` 新增 `col_weights`/`row_weights` 字段与链式方法（非正/NaN 回退 1.0）；
+//! - `layout.lx` 网格按列权重分配列宽（`col_span` 按权重求和）、确定高度按行权重分配并拉伸 Fit 子节点、
+//!   内容高度忽略行权重；表格内容高度上限 240 且不随父拉伸；新增 `BuildCtx`/`build_frame`
+//!   （构建期 `available_width()` 首帧即容器内宽、宽度变化下一帧生效，同帧重建至多 8 轮）；
+//! - 新增 `examples/stage8_layout/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

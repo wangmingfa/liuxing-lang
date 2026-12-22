@@ -1,8 +1,8 @@
 // lxui 阶段 8 测试移植第一批：对照 cpui 集成测试 layout_model.rs 移植可在现有
 // API 上跑通的断言（stack 角对齐 / aspect_ratio / baseline / self_end /
 // layout_priority / grid col_span / offset / box_shadow 几何 / stack 遮挡），
-// 跑不通的缺口（available_width 构建期读值、col_weights/row_weights、表格高度上限、
-// 损坏帧 tracking 等）回写 .agents/TASKS.md 待认领池。
+// 后续批次补齐了 available_width 构建期读值、col_weights/row_weights、表格高度上限
+// （见 examples/stage8_layout/）；损坏帧 tracking 等其余缺口回写 .agents/TASKS.md 待认领池。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/stage8_demo/main.lx

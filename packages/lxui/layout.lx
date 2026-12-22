@@ -41,6 +41,10 @@ const ALIGN_EVENLY: i32 = 7
 
 const FLOAT_GAP: f32 = 4.0f32
 const SCROLL_BLOCK: i32 = 65536
+/// 表格内容高度上限（对齐 cpui `table.rs` `MAX_HEIGHT`）。
+const TABLE_MAX_HEIGHT: f32 = 240.0f32
+/// 构建期同帧重建上限（对齐 cpui `MAX_PASSES`）。
+pub const MAX_BUILD_PASSES: i32 = 8
 
 /// 布局节点：先序展平的树节点，求解完成后带绝对坐标 `rect`。
 pub struct LayoutNode {
@@ -78,6 +82,8 @@ pub struct LayoutNode {
     pub both_axes: bool,
     /// 表格式横向平移标记。
     pub pans: bool,
+    /// 表格容器（`Content::Table`）：内容高度上限 240，且不随父拉伸。
+    pub table: bool,
     /// 绘制左上角（未滚动坐标）与整物理像素平移。
     pub drawn_x: f32,
     pub drawn_y: f32,
@@ -92,6 +98,41 @@ pub struct LayoutTree {
 
 fn finite_f32(v: f32): bool {
     return v == v && v <= 3.0e38f32 && v >= -3.0e38f32
+}
+
+fn is_table(c: &Content): bool {
+    return match c {
+        Content::Table { .. } => true,
+        _ => false,
+    }
+}
+
+/// 权重清洗：非正或非有限值回退 1.0（对齐 cpui `sanitize_weight`）。
+fn sanitize_weight(w: f32): f32 {
+    if finite_f32(w) && w > 0.0f32 {
+        return w
+    }
+    return 1.0f32
+}
+
+/// 第 `index` 个网格权重：超出权重表或缺省时按 1.0。
+fn grid_weight(weights: &Vec<f32>, index: u32): f32 {
+    let idx = index as usize
+    if idx < weights.len() {
+        return sanitize_weight(weights[idx])
+    }
+    return 1.0f32
+}
+
+/// `start..start+count` 的权重和（权重表为空时每个按 1.0，即 `count`）。
+fn weight_sum(weights: &Vec<f32>, start: u32, count: u32): f32 {
+    let mut sum = 0.0f32
+    let mut k: u32 = 0
+    while k < count {
+        sum += grid_weight(weights, start + k)
+        k += 1
+    }
+    return sum
 }
 
 fn align_code(a: &Align): i32 {
@@ -469,6 +510,7 @@ impl LayoutTree {
             scroll_y: w.scroll_y,
             both_axes: w.both_axes,
             pans: w.pans,
+            table: is_table(&w.content),
             drawn_x: 0.0f32,
             drawn_y: 0.0f32,
             shift_x: 0,
@@ -806,7 +848,10 @@ impl LayoutTree {
                     fixed_v = sizing_value(&st, AXIS_Y) * ratio
                 }
             }
-            let target = if has_fixed { fixed_v } else { inner_val + pad }
+            let mut target = if has_fixed { fixed_v } else { inner_val + pad }
+            if axis == AXIS_Y && !has_fixed && self.nodes[i].table && target > TABLE_MAX_HEIGHT {
+                target = TABLE_MAX_HEIGHT
+            }
             let size = clamp_style(&st, axis, target)
             self.set_axis(i as u32, axis, size)
             if axis == AXIS_X {
@@ -998,6 +1043,7 @@ impl LayoutTree {
                 let sval = sizing_value(&cst, axis)
                 self.nodes[ch as usize].frozen = false
                 let shrinks = axis == AXIS_X && self.nodes[ch as usize].shrink
+                let is_tbl = self.nodes[ch as usize].table
                 let cm = margins_of(&cst, axis)
                 let room = inner - cm.0 - cm.1
                 if scode == SIZING_PERCENT {
@@ -1006,7 +1052,7 @@ impl LayoutTree {
                 } else if scode == SIZING_GROW && !along && !wraps {
                     let v = clamp_style(&cst, axis, room)
                     self.set_axis(ch, axis, v)
-                } else if scode == SIZING_FIT && !along && !wraps && grow_align_code(&st, &cst, stacked, axis) == ALIGN_STRETCH {
+                } else if scode == SIZING_FIT && !along && !wraps && !is_tbl && grow_align_code(&st, &cst, stacked, axis) == ALIGN_STRETCH {
                     let v = clamp_style(&cst, axis, room)
                     self.set_axis(ch, axis, v)
                 } else if scode == SIZING_GROW && along && sval > 0.0f32 {
@@ -1029,7 +1075,7 @@ impl LayoutTree {
                 if axis == AXIS_X {
                     self.break_lines(i, inner)
                 } else {
-                    self.stretch_lines(i)
+                    self.stretch_lines(i, inner)
                 }
                 i = i + 1
                 continue
@@ -1196,7 +1242,8 @@ impl LayoutTree {
                     columns = 1
                 }
             }
-            let width = ((inner - gap * ((columns - 1) as f32)) / (columns as f32)).max(0.0f32)
+            let avail = (inner - gap * ((columns - 1) as f32)).max(0.0f32)
+            let unit = avail / weight_sum(&st.col_weights, 0, columns)
             let mut col: u32 = 0
             let mut line: u32 = 0
             let mut k: usize = 0
@@ -1215,7 +1262,7 @@ impl LayoutTree {
                         col = 0
                         line += 1
                     }
-                    let spanned = width * (span as f32) + gap * ((span - 1) as f32)
+                    let spanned = unit * weight_sum(&st.col_weights, col, span) + gap * ((span - 1) as f32)
                     let cm = margins_of(&cst, AXIS_X)
                     let w = clamp_style(&cst, AXIS_X, spanned - cm.0 - cm.1)
                     self.nodes[ch as usize].rect.width = w
@@ -1299,14 +1346,71 @@ impl LayoutTree {
         }
     }
 
-    fn stretch_lines(&mut self, i: usize) {
+    /// 网格行权重：返回 `(是否按权重分配, 每单位高度)`。权重表为空、非网格、
+    /// 无行，或内容高度（`height == Fit` 且容器内高不大于自然高度）时不分配。
+    fn row_unit(&self, i: usize, inner: f32): (bool, f32) {
+        let st = self.nodes[i].style.dup()
+        if st.row_weights.len() == 0 || (st.column_min <= 0.0f32 && st.columns == 0) {
+            return (false, 0.0f32)
+        }
+        let gap_y = st.gaps().1
+        let m = self.nodes[i].children.len()
+        let mut line_count: u32 = 0
+        let mut natural = 0.0f32
+        let mut start_pos: usize = 0
+        while start_pos < m {
+            let r = self.line_from(i, start_pos)
+            if r.3 > 0 {
+                if line_count > 0 {
+                    natural += gap_y
+                }
+                natural += r.2
+                line_count += 1
+            }
+            start_pos = r.0
+        }
+        if line_count == 0 {
+            return (false, 0.0f32)
+        }
+        let mut is_fit = false
+        match &st.height {
+            Sizing::Fit => { is_fit = true }
+            _ => {}
+        }
+        if is_fit && inner <= natural + 0.5f32 {
+            return (false, 0.0f32)
+        }
+        let avail = (inner - gap_y * ((line_count - 1) as f32)).max(0.0f32)
+        return (true, avail / weight_sum(&st.row_weights, 0, line_count))
+    }
+
+    /// 行高：有行权重时取自然高度与权重高度较大者。
+    fn row_height(&self, has_unit: bool, per_unit: f32, weights: &Vec<f32>, row: u32, natural: f32): f32 {
+        if has_unit {
+            return natural.max(per_unit * grid_weight(weights, row))
+        }
+        return natural
+    }
+
+    fn stretch_lines(&mut self, i: usize, inner: f32) {
         let st = self.nodes[i].style.dup()
         let m = self.nodes[i].children.len()
+        let (has_unit, per_unit) = self.row_unit(i, inner)
+        let mut cross = align_code(&st.cross)
+        if has_unit && cross == ALIGN_START {
+            cross = ALIGN_STRETCH
+        }
+        let mut row: u32 = 0
         let mut start_pos: usize = 0
         while start_pos < m {
             let r = self.line_from(i, start_pos)
             let end_pos = r.0
-            let height = r.2
+            let count = r.3
+            let mut height = r.2
+            if count > 0 {
+                height = self.row_height(has_unit, per_unit, &st.row_weights, row, height)
+                row += 1
+            }
             let mut p = start_pos
             while p < end_pos {
                 let ch = self.nodes[i].children[p]
@@ -1316,8 +1420,11 @@ impl LayoutTree {
                     let mut stretched = false
                     if hcode == SIZING_GROW {
                         stretched = true
-                    } else if hcode == SIZING_FIT && cross_align_code(&st, &cst) == ALIGN_STRETCH {
-                        stretched = true
+                    } else if hcode == SIZING_FIT {
+                        let a = opt_align_code(&cst.align_self, cross)
+                        if a == ALIGN_STRETCH {
+                            stretched = true
+                        }
                     }
                     if stretched {
                         let cm = margins_of(&cst, AXIS_Y)
@@ -1676,6 +1783,9 @@ impl LayoutTree {
         let sy = sc.3
         let x0 = rect.x + st.padding.left - bx
         let inner = (rect.width - st.padding.left - st.padding.right).max(0.0f32)
+        let inner_h = (rect.height - st.padding.top - st.padding.bottom).max(0.0f32)
+        let (has_unit, per_unit) = self.row_unit(i, inner_h)
+        let mut row: u32 = 0
         let window = self.nodes[0].rect
         let g = st.gaps()
         let gap_x = g.0
@@ -1689,8 +1799,12 @@ impl LayoutTree {
             let r = self.line_from(i, start_pos)
             let end_pos = r.0
             let width = r.1
-            let height = r.2
+            let mut height = r.2
             let count = r.3
+            if count > 0 {
+                height = self.row_height(has_unit, per_unit, &st.row_weights, row, height)
+                row += 1
+            }
             let free = (inner - width).max(0.0f32)
             let extra = spread_code(align_code(&st.main), free, count)
             let mut x = x0 + offset_code(align_code(&st.main), free, count)
@@ -1757,4 +1871,158 @@ pub fn layout_widget_scaled(root: &Widget, width: f32, height: f32, scale: f32):
     let mut tree = LayoutTree::build(root)
     tree.layout_scaled(width, height, scale)
     return tree
+}
+
+/// 构建期容器宽度记录（对齐 cpui `Context::widths`）。
+copy struct WidthEntry {
+    key: u64,
+    width: f32,
+    seen: u64,
+}
+
+/// 构建期上下文（对齐 cpui `Ui::available_width`）：按容器 key 记住上一轮量到的
+/// 内容宽度，构建闭包内 `available_width()` 读取当前容器（`container` 压栈）的
+/// 可用宽度；首帧通过同帧重建收敛到容器内宽，宽度变化在下一帧重建生效。
+pub struct BuildCtx {
+    pub width: f32,
+    pub height: f32,
+    pub frame: u64,
+    pub passes: i32,
+    pub relayout: bool,
+    widths: Vec<WidthEntry>,
+    stack: Vec<u64>,
+    measured: Vec<u64>,
+}
+
+impl BuildCtx {
+    /// 新建构建上下文（窗口逻辑尺寸 `width`×`height`）。
+    fn new(width: f32, height: f32): BuildCtx {
+        return BuildCtx {
+            width: width,
+            height: height,
+            frame: 0u64,
+            passes: 0,
+            relayout: false,
+            widths: Vec::new(),
+            stack: Vec::new(),
+            measured: Vec::new(),
+        }
+    }
+
+    /// 当前容器的可用宽度（内容区宽度）；不在 `container` 内时返回窗口宽度。
+    fn available_width(&mut self): f32 {
+        let n = self.stack.len()
+        if n == 0 {
+            return self.width
+        }
+        let key = self.stack[n - 1]
+        self.measured.push(key)
+        let mut i: usize = 0
+        while i < self.widths.len() {
+            if self.widths[i].key == key {
+                return self.widths[i].width
+            }
+            i = i + 1
+        }
+        return self.width
+    }
+
+    /// 声明一个带稳定 key 的容器：构建闭包内查询到的 `available_width()` 即本容器内宽。
+    /// key 需在整棵树内唯一。
+    fn container<T>(&mut self, key: u64, style: Style, state: &mut T, mut build: fn mut(&mut BuildCtx, &mut T, &mut Vec<Widget>)): Widget {
+        self.stack.push(key)
+        let mut kids: Vec<Widget> = Vec::new()
+        build(&mut * self, &mut * state, &mut kids)
+        let _ = self.stack.pop()
+        return Widget::new(style, Content::Box, kids).key(key)
+    }
+}
+
+fn widget_has_key(w: &Widget, key: u64): bool {
+    return match &w.key {
+        Option::Some(k) => k == key,
+        Option::None => false,
+    }
+}
+
+/// 按先序查找带 `key` 的节点下标（与 `LayoutTree::build` 的先序展平顺序一致）。
+fn find_key_index(w: &Widget, key: u64, cursor: &mut usize): i32 {
+    let idx = *cursor
+    *cursor = idx + 1
+    if widget_has_key(w, key) {
+        return idx as i32
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let r = find_key_index(&w.children[i], key, &mut * cursor)
+        if r >= 0 {
+            return r
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 构建并布局一帧（对齐 cpui 帧内重建）：反复 build → layout → 量容器内宽，
+/// 直到宽度稳定或达到 `MAX_BUILD_PASSES`；返回最终值树与布局树，轮数写在 `ctx.passes`。
+pub fn build_frame<T>(ctx: &mut BuildCtx, state: &mut T, mut build: fn mut(&mut BuildCtx, &mut T): Widget): (Widget, LayoutTree) {
+    ctx.frame = ctx.frame + 1u64
+    let mut passes: i32 = 0
+    let mut root = Widget::boxed(Style::column())
+    let mut tree = LayoutTree { nodes: Vec::new() }
+    let mut done = false
+    while !done && passes < MAX_BUILD_PASSES {
+        ctx.stack = Vec::new()
+        ctx.measured = Vec::new()
+        ctx.relayout = false
+        root = build(&mut * ctx, &mut * state)
+        tree = layout_widget(&root, ctx.width, ctx.height)
+        let mut j: usize = 0
+        while j < ctx.measured.len() {
+            let key = ctx.measured[j]
+            let mut cursor: usize = 0
+            let idx = find_key_index(&root, key, &mut cursor)
+            if idx >= 0 {
+                let node = &tree.nodes[idx as usize]
+                let inner = (node.rect.width - node.style.padding.left - node.style.padding.right).max(0.0f32)
+                let mut known = ctx.width
+                let mut found = false
+                let mut k: usize = 0
+                while k < ctx.widths.len() {
+                    if ctx.widths[k].key == key {
+                        known = ctx.widths[k].width
+                        ctx.widths[k].width = inner
+                        ctx.widths[k].seen = ctx.frame
+                        found = true
+                        break
+                    }
+                    k = k + 1
+                }
+                if !found {
+                    ctx.widths.push(WidthEntry { key: key, width: inner, seen: ctx.frame })
+                }
+                if (known - inner).abs() > 0.5f32 {
+                    ctx.relayout = true
+                }
+            }
+            j = j + 1
+        }
+        // 清理本帧未查询到的条目（对齐 cpui `widths.retain(seen == frame)`）
+        let mut kept: Vec<WidthEntry> = Vec::new()
+        let mut q: usize = 0
+        while q < ctx.widths.len() {
+            if ctx.widths[q].seen == ctx.frame {
+                kept.push(ctx.widths[q])
+            }
+            q = q + 1
+        }
+        ctx.widths = kept
+        passes = passes + 1
+        if !ctx.relayout {
+            done = true
+        }
+    }
+    ctx.passes = passes
+    return (root, tree)
 }

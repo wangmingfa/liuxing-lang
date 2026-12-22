@@ -1,0 +1,119 @@
+// lxui 阶段 8 测试移植第五批：布局构建期 API（对照 cpui layout_model.rs）
+// - 网格 col_weights / row_weights：0.0/NaN/缺省回退 1.0、col_span 按权重求和、
+//   确定高度按行权重分配并拉伸 Fit 子节点、内容高度忽略行权重
+// - available_width：构建期读容器内宽（首帧即 width - p*2，宽度变化下一帧生效）
+// - 表格高度上限 240
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_layout/main.lx
+
+use lxui::color::Color
+use lxui::layout::BuildCtx
+use lxui::layout::build_frame
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+struct Adaptive {
+    width: f32,
+    seen: f32,
+    builds: i32,
+}
+
+fn build_adaptive(c: &mut BuildCtx, app: &mut Adaptive): Widget {
+    app.builds = app.builds + 1
+    let w = app.width
+    let boxed = c.container(1u64, Style::column().w(w).p(10.0f32), app, (c2: &mut BuildCtx, app2: &mut Adaptive, out: &mut Vec<Widget>) => {
+        let aw = c2.available_width()
+        app2.seen = aw
+        let style = if aw >= 300.0f32 { Style::row() } else { Style::column() }
+        let inner = c2.container(2u64, style.gap(8.0f32), app2, (c3: &mut BuildCtx, _app3: &mut Adaptive, kids: &mut Vec<Widget>) => {
+            kids.push(Widget::text(Style::default(), "First", 14.0f32, Color::black()).measure(40.0f32, 16.0f32).key(10u64))
+            kids.push(Widget::text(Style::default(), "Second", 14.0f32, Color::black()).measure(40.0f32, 16.0f32).key(11u64))
+        })
+        out.push(inner)
+    })
+    Widget::container(Style::column(), Vec::new()).child(boxed)
+}
+
+fn main() {
+    // ---- 1. 网格列/行权重（确定高度 420×310，gap 10）----
+    // col_weights [1,2,0] → 0.0 回退 1.0 → 列宽 [100,200,100]；行权重 [1,2] → 行高 [100,200]。
+    let mut fixed: Vec<Widget> = Vec::new()
+    fixed.push(Widget::boxed(Style::column()))
+    fixed.push(Widget::boxed(Style::column().h(30.0f32)))
+    fixed.push(Widget::boxed(Style::column()))
+    fixed.push(Widget::boxed(Style::column()))
+    fixed.push(Widget::boxed(Style::column().col_span(2u32)))
+    let grid = Widget::container(Style::grid_cols(3u32).w(420.0f32).h(310.0f32).gap(10.0f32).col_weights(&[1.0f32, 2.0f32, 0.0f32][..]).row_weights(&[1.0f32, 2.0f32][..]), fixed)
+    let root = Widget::container(Style::column(), Vec::new()).child(grid)
+    let t = layout_widget(&root, 420.0f32, 400.0f32)
+    let f0 = t.rect_of(2)
+    let f1 = t.rect_of(3)
+    let f2 = t.rect_of(4)
+    let f3 = t.rect_of(5)
+    let f4 = t.rect_of(6)
+    println(`grid_fixed w=${f0.width as i32},${f1.width as i32},${f2.width as i32} h=${f0.height as i32},${f1.height as i32} y=${f3.y as i32} span=${f4.width as i32},${f4.height as i32}`)
+
+    // ---- 2. 内容高度忽略 row_weights；NaN 与缺省列权重回退 1.0 ----
+    let nan = 0.0f32 / 0.0f32
+    let mut fit: Vec<Widget> = Vec::new()
+    fit.push(Widget::boxed(Style::column().h(20.0f32)))
+    fit.push(Widget::boxed(Style::column().h(20.0f32)))
+    fit.push(Widget::boxed(Style::column().h(20.0f32)))
+    fit.push(Widget::boxed(Style::column().h(25.0f32)))
+    let grid = Widget::container(Style::grid_cols(3u32).w(420.0f32).gap(10.0f32).col_weights(&[nan, 2.0f32][..]).row_weights(&[1.0f32, 5.0f32][..]), fit)
+    let root = Widget::container(Style::column(), Vec::new()).child(grid)
+    let t = layout_widget(&root, 420.0f32, 400.0f32)
+    let g0 = t.rect_of(2)
+    let g1 = t.rect_of(3)
+    let g2 = t.rect_of(4)
+    let g3 = t.rect_of(5)
+    println(`grid_fit w=${g0.width as i32},${g1.width as i32},${g2.width as i32} h=${g0.height as i32},${g3.height as i32}`)
+
+    // ---- 3. available_width 构建期读容器内宽（首帧即 width - p*2）----
+    let mut app = Adaptive { width: 200.0f32, seen: 0.0f32, builds: 0 }
+    let mut ctx = BuildCtx::new(400.0f32, 300.0f32)
+    let (root1, tree1) = build_frame(&mut ctx, &mut app, build_adaptive)
+    let seen1 = app.seen
+    let p1 = ctx.passes
+    let b1 = app.builds
+    let a1 = tree1.rect_of(3)
+    let b1r = tree1.rect_of(4)
+    let col_same_x = a1.x == b1r.x
+    let col_down = b1r.y > a1.y
+    let (root2, tree2) = build_frame(&mut ctx, &mut app, build_adaptive)
+    let b2 = app.builds
+    app.width = 360.0f32
+    let (root3, tree3) = build_frame(&mut ctx, &mut app, build_adaptive)
+    let seen3 = app.seen
+    let a3 = tree3.rect_of(3)
+    let b3 = tree3.rect_of(4)
+    let row_same_y = a3.y == b3.y
+    let row_right = b3.x > a3.x
+    println(`avail first=${seen1 as i32} passes=${p1} builds=${b1},${b2} col=${col_same_x},${col_down}`)
+    println(`avail resize=${seen3 as i32} row=${row_same_y},${row_right}`)
+
+    // ---- 4. 表格高度随行高增长，上限 240 ----
+    let mut rows3: Vec<Widget> = Vec::new()
+    let mut i = 0
+    while i < 3 {
+        rows3.push(Widget::boxed(Style::default().h(28.0f32)))
+        i = i + 1
+    }
+    let table3 = Widget::table(rows3)
+    let root = Widget::container(Style::column().w(300.0f32), Vec::new()).child(table3)
+    let t = layout_widget(&root, 300.0f32, 400.0f32)
+    let h3 = t.rect_of(1).height
+    let mut rows100: Vec<Widget> = Vec::new()
+    let mut j = 0
+    while j < 100 {
+        rows100.push(Widget::boxed(Style::default().h(28.0f32)))
+        j = j + 1
+    }
+    let table100 = Widget::table(rows100)
+    let root = Widget::container(Style::column().w(300.0f32), Vec::new()).child(table100)
+    let t = layout_widget(&root, 300.0f32, 400.0f32)
+    let h100 = t.rect_of(1).height
+    println(`table rows3=${h3 as i32} rows100=${h100 as i32}`)
+}

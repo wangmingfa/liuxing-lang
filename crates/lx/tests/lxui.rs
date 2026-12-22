@@ -1503,6 +1503,42 @@ fn stage8_demo_ports_cpui_layout_model_assertions() {
 }
 
 #[test]
+fn stage8_layout_ports_cpui_build_time_layout_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_layout/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 layout demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 8 测试移植第五批：cpui layout_model.rs 的网格权重/available_width/表格高度上限断言。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "grid_fixed w=100,200,100 h=100,30 y=110 span=310,200",
+            "grid_fit w=100,200,100 h=20,25",
+            "avail first=180 passes=2 builds=2,3 col=true,true",
+            "avail resize=340 row=true,true",
+            "table rows3=84 rows100=240",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_theme_ports_cpui_theme_token_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-theme-{}", std::process::id()));

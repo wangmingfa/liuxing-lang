@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 布局构建期 API 缺口：available_width 构建期读容器内宽、网格 col_weights/row_weights、表格高度上限 240 | wangmingfa | `feat/lxui-layout-api` | 2026-12-22 | `packages/lxui/layout.lx`、`packages/lxui/widget.lx`、`packages/lxui/style.lx`、`packages/lxui/examples/stage8_layout/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
