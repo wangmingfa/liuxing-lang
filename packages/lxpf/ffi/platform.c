@@ -68,6 +68,289 @@ static int32_t g_resize_pending = 0;
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
 
+/* IME / NSTextInputClient 状态：marked（预编辑）与 commit（提交）UTF-8 缓冲。 */
+typedef struct { unsigned long location; unsigned long length; } LxpfNSRange;
+static void* g_content_view = NULL;
+static void* g_deferred_event = NULL;
+static int32_t g_ime_in_interpret = 0;
+static int32_t g_ime_changed = 0;
+static char g_ime_marked[1024];
+static int32_t g_ime_marked_len = 0;
+static int32_t g_ime_marked_utf16 = 0;
+static int32_t g_ime_cursor_bytes = 0;
+static char g_ime_commit[1024];
+static int32_t g_ime_commit_len = 0;
+
+static void lxpf_clear_marked(void) {
+    g_ime_marked[0] = '\0';
+    g_ime_marked_len = 0;
+    g_ime_marked_utf16 = 0;
+    g_ime_cursor_bytes = 0;
+}
+
+static int lxpf_u8_width(unsigned char c) {
+    if (c < 0x80) return 1;
+    if (c < 0xE0) return 2;
+    if (c < 0xF0) return 3;
+    return 4;
+}
+
+/* UTF-16 位置（NSTextInputClient 的 selectedRange.location）→ UTF-8 字节偏移。 */
+static int32_t lxpf_utf8_bytes_for_utf16(const char* s, int32_t bytes, unsigned long units) {
+    int32_t i = 0;
+    unsigned long u = 0;
+    while (i < bytes && u < units) {
+        unsigned char c = (unsigned char)s[i];
+        int w = lxpf_u8_width(c);
+        if (i + w > bytes) w = 1;
+        unsigned long nu = (c >= 0xF0) ? 2UL : 1UL;
+        if (u + nu > units) break;
+        i += w;
+        u += nu;
+    }
+    return i;
+}
+
+/* NSString / NSAttributedString → UTF-8 拷贝；返回字节数并写 UTF-16 长度。 */
+static int32_t lxpf_ns_text_copy(void* obj, char* out, size_t cap, int32_t* out_u16) {
+    out[0] = '\0';
+    if (out_u16) *out_u16 = 0;
+    if (!obj) return 0;
+    SEL sel_isKind = sel_registerName("isKindOfClass:");
+    Class asc = objc_getClass("NSAttributedString");
+    if (asc && ((BOOL(*)(id, SEL, Class))objc_msgSend)((id)obj, sel_isKind, asc)) {
+        obj = ((id(*)(id, SEL))objc_msgSend)((id)obj, sel_registerName("string"));
+        if (!obj) return 0;
+    }
+    NSUInteger n = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)obj, sel_registerName("length"));
+    if (out_u16) *out_u16 = (int32_t)n;
+    const char* u = ((const char*(*)(id, SEL))objc_msgSend)((id)obj, sel_registerName("UTF8String"));
+    if (!u) return 0;
+    size_t len = strlen(u);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, u, len);
+    out[len] = '\0';
+    return (int32_t)len;
+}
+
+static void lxpf_ime_set_marked(void* self, void* cmd, void* string,
+                                LxpfNSRange selected, LxpfNSRange replacement) {
+    (void)self; (void)cmd; (void)replacement;
+    int32_t u16 = 0;
+    int32_t len = lxpf_ns_text_copy(string, g_ime_marked, sizeof(g_ime_marked), &u16);
+    if (len <= 0) {
+        lxpf_clear_marked();
+    } else {
+        g_ime_marked_len = len;
+        g_ime_marked_utf16 = u16;
+        unsigned long loc = selected.location;
+        if (loc > (unsigned long)u16) loc = (unsigned long)u16;
+        g_ime_cursor_bytes = lxpf_utf8_bytes_for_utf16(g_ime_marked, len, loc);
+    }
+    g_ime_changed = 1;
+}
+
+static void lxpf_ime_insert_text(void* self, void* cmd, void* string, LxpfNSRange replacement) {
+    (void)self; (void)cmd; (void)replacement;
+    char tmp[1024];
+    int32_t len = lxpf_ns_text_copy(string, tmp, sizeof(tmp), NULL);
+    if (len > 0) {
+        int32_t room = (int32_t)sizeof(g_ime_commit) - 1 - g_ime_commit_len;
+        if (room > 0) {
+            int32_t take = len < room ? len : room;
+            memcpy(g_ime_commit + g_ime_commit_len, tmp, (size_t)take);
+            g_ime_commit_len += take;
+            g_ime_commit[g_ime_commit_len] = '\0';
+        }
+    }
+    lxpf_clear_marked();
+    g_ime_changed = 1;
+}
+
+static void lxpf_ime_unmark_text(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    lxpf_clear_marked();
+    g_ime_changed = 1;
+}
+
+static int32_t lxpf_ime_has_marked(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    return g_ime_marked_len > 0 ? 1 : 0;
+}
+
+static LxpfNSRange lxpf_ime_marked_range(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    LxpfNSRange r;
+    if (g_ime_marked_len > 0) {
+        r.location = 0;
+        r.length = (unsigned long)g_ime_marked_utf16;
+    } else {
+        r.location = 0x7fffffffffffffffUL;
+        r.length = 0;
+    }
+    return r;
+}
+
+static LxpfNSRange lxpf_ime_selected_range(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    LxpfNSRange r;
+    r.location = 0;
+    r.length = 0;
+    return r;
+}
+
+static void* lxpf_ime_attributed_substring(void* self, void* cmd, LxpfNSRange range, LxpfNSRange* actual) {
+    (void)self; (void)cmd; (void)range;
+    if (actual) {
+        actual->location = 0;
+        actual->length = 0;
+    }
+    return NULL;
+}
+
+static void* lxpf_ime_valid_attributes(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    Class arr = objc_getClass("NSArray");
+    return ((id(*)(Class, SEL))objc_msgSend)(arr, sel_registerName("array"));
+}
+
+static CGRect lxpf_ime_first_rect(void* self, void* cmd, LxpfNSRange range, LxpfNSRange* actual) {
+    (void)cmd;
+    if (actual) *actual = range;
+    CGRect r;
+    r.origin.x = 24.0;
+    r.origin.y = 24.0;
+    r.size.width = 2.0;
+    r.size.height = 20.0;
+    id window = ((id(*)(id, SEL))objc_msgSend)((id)self, sel_registerName("window"));
+    if (!window) return r;
+    CGRect wf = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    /* 候选窗放在窗口左上附近（屏幕坐标）；内容区原点翻转不影响候选窗大致位置。 */
+    r.origin.x = wf.origin.x + 40.0;
+    r.origin.y = wf.origin.y + wf.size.height - 64.0;
+    return r;
+}
+
+static NSUInteger lxpf_ime_char_index(void* self, void* cmd, NSPoint point) {
+    (void)self; (void)cmd; (void)point;
+    return 0;
+}
+
+static double lxpf_ime_fraction(void* self, void* cmd, NSPoint point) {
+    (void)self; (void)cmd; (void)point;
+    return 0.0;
+}
+
+static double lxpf_ime_baseline(void* self, void* cmd, NSUInteger index) {
+    (void)self; (void)cmd; (void)index;
+    return 0.0;
+}
+
+static long lxpf_ime_window_level(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    return 0;
+}
+
+static int32_t lxpf_ime_draws_vertically(void* self, void* cmd, NSUInteger index) {
+    (void)self; (void)cmd; (void)index;
+    return 0;
+}
+
+static void lxpf_ime_do_command(void* self, void* cmd, void* selector) {
+    (void)self; (void)cmd;
+    if (selector && sel_isEqual((SEL)selector, sel_registerName("cancelOperation:"))) {
+        if (g_ime_marked_len > 0) {
+            lxpf_clear_marked();
+            g_ime_changed = 1;
+        }
+    }
+}
+
+static int32_t lxpf_accepts_first_responder(void* self, void* cmd) {
+    (void)self; (void)cmd;
+    return 1;
+}
+
+static void lxpf_install_content_view(void* window, int32_t w, int32_t h) {
+    Class base = objc_getClass("NSView");
+    Class cls = objc_getClass("LxpfContentView");
+    if (!cls && base) {
+        cls = objc_allocateClassPair(base, "LxpfContentView", 0);
+        if (cls) {
+            class_addProtocol(cls, objc_getProtocol("NSTextInputClient"));
+            class_addMethod(cls, sel_registerName("acceptsFirstResponder"),
+                            (IMP)lxpf_accepts_first_responder, "B@:");
+            class_addMethod(cls, sel_registerName("insertText:replacementRange:"),
+                            (IMP)lxpf_ime_insert_text, "v@:@{_NSRange=QQ}");
+            class_addMethod(cls, sel_registerName("setMarkedText:selectedRange:replacementRange:"),
+                            (IMP)lxpf_ime_set_marked, "v@:@{_NSRange=QQ}{_NSRange=QQ}");
+            class_addMethod(cls, sel_registerName("unmarkText"),
+                            (IMP)lxpf_ime_unmark_text, "v@:");
+            class_addMethod(cls, sel_registerName("hasMarkedText"),
+                            (IMP)lxpf_ime_has_marked, "B@:");
+            class_addMethod(cls, sel_registerName("markedRange"),
+                            (IMP)lxpf_ime_marked_range, "{_NSRange=QQ}@:");
+            class_addMethod(cls, sel_registerName("selectedRange"),
+                            (IMP)lxpf_ime_selected_range, "{_NSRange=QQ}@:");
+            class_addMethod(cls, sel_registerName("attributedSubstringForProposedRange:actualRange:"),
+                            (IMP)lxpf_ime_attributed_substring, "@@:{_NSRange=QQ}^{_NSRange=QQ}");
+            class_addMethod(cls, sel_registerName("validAttributesForMarkedText"),
+                            (IMP)lxpf_ime_valid_attributes, "@@:");
+            class_addMethod(cls, sel_registerName("firstRectForCharacterRange:actualRange:"),
+                            (IMP)lxpf_ime_first_rect,
+                            "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}");
+            class_addMethod(cls, sel_registerName("characterIndexForPoint:"),
+                            (IMP)lxpf_ime_char_index, "Q@:{CGPoint=dd}");
+            class_addMethod(cls, sel_registerName("fractionOfDistanceThroughGlyphForPoint:"),
+                            (IMP)lxpf_ime_fraction, "d@:{CGPoint=dd}");
+            class_addMethod(cls, sel_registerName("baselineDeltaForCharacterAtIndex:"),
+                            (IMP)lxpf_ime_baseline, "d@:Q");
+            class_addMethod(cls, sel_registerName("windowLevel"),
+                            (IMP)lxpf_ime_window_level, "q@:");
+            class_addMethod(cls, sel_registerName("drawsVerticallyForCharacterAtIndex:"),
+                            (IMP)lxpf_ime_draws_vertically, "B@:Q");
+            class_addMethod(cls, sel_registerName("doCommandBySelector:"),
+                            (IMP)lxpf_ime_do_command, "v@::");
+            objc_registerClassPair(cls);
+        }
+    }
+    if (!cls) return;
+    SEL sel_alloc = sel_registerName("alloc");
+    SEL sel_initFrame = sel_registerName("initWithFrame:");
+    SEL sel_setContentView = sel_registerName("setContentView:");
+    SEL sel_setMask = sel_registerName("setAutoresizingMask:");
+    SEL sel_makeFirst = sel_registerName("makeFirstResponder:");
+    SEL sel_release = sel_registerName("release");
+    id cv = ((id(*)(Class, SEL))objc_msgSend)(cls, sel_alloc);
+    CGRect frame;
+    frame.origin.x = 0.0; frame.origin.y = 0.0;
+    frame.size.width = (double)w; frame.size.height = (double)h;
+    cv = ((id(*)(id, SEL, CGRect))objc_msgSend)(cv, sel_initFrame, frame);
+    if (!cv) return;
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_setContentView, cv);
+    /* NSViewWidthSizable(2) | NSViewHeightSizable(16) */
+    ((void(*)(id, SEL, NSUInteger))objc_msgSend)(cv, sel_setMask, 18UL);
+    ((BOOL(*)(id, SEL, id))objc_msgSend)((id)window, sel_makeFirst, cv);
+    g_content_view = cv;
+    ((void(*)(id, SEL))objc_msgSend)(cv, sel_release);
+}
+
+static void lxpf_ime_interpret_key(void* event) {
+    if (!g_content_view || !event) return;
+    SEL sel_flags = sel_registerName("modifierFlags");
+    unsigned long flags = ((unsigned long(*)(id, SEL))objc_msgSend)((id)event, sel_flags);
+    /* Cmd/Ctrl 组合留给快捷键原样走 EVENT_KEY，不交给输入法。 */
+    if (flags & ((1UL << 20) | (1UL << 18))) return;
+    g_ime_commit[0] = '\0';
+    g_ime_commit_len = 0;
+    g_ime_changed = 0;
+    Class arrCls = objc_getClass("NSArray");
+    id arr = ((id(*)(Class, SEL, id))objc_msgSend)(arrCls, sel_registerName("arrayWithObject:"), (id)event);
+    g_ime_in_interpret = 1;
+    ((void(*)(id, SEL, id))objc_msgSend)((id)g_content_view, sel_registerName("interpretKeyEvents:"), arr);
+    g_ime_in_interpret = 0;
+}
+
 static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
@@ -124,6 +407,7 @@ typedef struct PlatformGlyphInfo {
 #define PLATFORM_EVENT_SCROLL  5
 #define PLATFORM_EVENT_MODIFIER 6
 #define PLATFORM_EVENT_RESIZE   7
+#define PLATFORM_EVENT_IME      8
 
 /* 修饰键位：与 `packages/lxpf/input.lx` 的 MOD_* 常量保持一致。 */
 #define PLATFORM_MOD_SHIFT   1
@@ -171,6 +455,9 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     SEL sel_accepts = sel_registerName("setAcceptsMouseMovedEvents:");
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
+    lxpf_install_content_view(windowInit, w, h);
+    ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
     lxpf_install_resize_delegate(windowInit);
     g_resize_pending = 0;
     g_window_w = w;
@@ -193,6 +480,16 @@ int32_t lxpf_window_destroy(void* window) {
         ((void(*)(id, SEL))objc_msgSend)((id)g_window_delegate, sel_release);
         g_window_delegate = NULL;
     }
+    if (g_deferred_event) {
+        SEL sel_release = sel_registerName("release");
+        ((void(*)(id, SEL))objc_msgSend)((id)g_deferred_event, sel_release);
+        g_deferred_event = NULL;
+    }
+    g_content_view = NULL;
+    lxpf_clear_marked();
+    g_ime_commit[0] = '\0';
+    g_ime_commit_len = 0;
+    g_ime_changed = 0;
     g_resize_pending = 0;
     return 0;
 #else
@@ -246,22 +543,41 @@ int32_t lxpf_poll_event(void* window) {
         g_resize_pending = 0;
         return PLATFORM_EVENT_RESIZE;
     }
-    Class appClass = objc_getClass("NSApplication");
-    SEL sel_sharedApp = sel_registerName("sharedApplication");
-    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
+    g_ime_commit[0] = '\0';
+    g_ime_commit_len = 0;
+    id event = NULL;
+    if (g_deferred_event) {
+        event = g_deferred_event;
+        g_deferred_event = NULL;
+    } else {
+        Class appClass = objc_getClass("NSApplication");
+        SEL sel_sharedApp = sel_registerName("sharedApplication");
+        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
 
-    SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
-    NSUInteger mask = NSAnyEventMask;
-    Class dateClass = objc_getClass("NSDate");
-    SEL sel_distantPast = sel_registerName("distantPast");
-    id untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantPast);
-    Class strClass = objc_getClass("NSString");
-    SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-    id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
+        SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+        NSUInteger mask = NSAnyEventMask;
+        Class dateClass = objc_getClass("NSDate");
+        SEL sel_distantPast = sel_registerName("distantPast");
+        id untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantPast);
+        Class strClass = objc_getClass("NSString");
+        SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
+        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
 
-    id event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
-        app, sel_nextEvent, mask, untilDate, mode, 1);
-    if (!event) return PLATFORM_EVENT_NONE;
+        event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
+            app, sel_nextEvent, mask, untilDate, mode, 1);
+    }
+    if (!event) {
+        if (g_ime_changed && !g_ime_in_interpret) {
+            g_ime_changed = 0;
+            return PLATFORM_EVENT_IME;
+        }
+        return PLATFORM_EVENT_NONE;
+    }
+    if (g_ime_changed && !g_ime_in_interpret) {
+        g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+        g_ime_changed = 0;
+        return PLATFORM_EVENT_IME;
+    }
 
     if (g_last_event) {
         SEL sel_release = sel_registerName("release");
@@ -270,7 +586,14 @@ int32_t lxpf_poll_event(void* window) {
     g_last_event = event;
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
-    if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
+    if (type == NSKeyDown) {
+        lxpf_ime_interpret_key(event);
+        if (g_ime_commit_len > 0 || g_ime_changed || g_ime_marked_len > 0) {
+            g_ime_changed = 0;
+            return PLATFORM_EVENT_IME;
+        }
+        return PLATFORM_EVENT_KEY;
+    }
     if (type == NSFlagsChanged) return PLATFORM_EVENT_MODIFIER;
     if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
         type == NSRightMouseDown || type == NSRightMouseUp ||
@@ -295,34 +618,51 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
         g_resize_pending = 0;
         return PLATFORM_EVENT_RESIZE;
     }
-    Class appClass = objc_getClass("NSApplication");
-    SEL sel_sharedApp = sel_registerName("sharedApplication");
-    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
-
-    SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
-    NSUInteger mask = NSAnyEventMask;
-    Class dateClass = objc_getClass("NSDate");
-    id untilDate;
-    if (timeout_ms < 0) {
-        SEL sel_distantFuture = sel_registerName("distantFuture");
-        untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantFuture);
+    g_ime_commit[0] = '\0';
+    g_ime_commit_len = 0;
+    id event = NULL;
+    if (g_deferred_event) {
+        event = g_deferred_event;
+        g_deferred_event = NULL;
     } else {
-        SEL sel_dateWithInterval = sel_registerName("dateWithTimeIntervalSinceNow:");
-        double seconds = (double)timeout_ms / 1000.0;
-        untilDate = ((id(*)(Class, SEL, double))objc_msgSend)(dateClass, sel_dateWithInterval, seconds);
-    }
-    Class strClass = objc_getClass("NSString");
-    SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
-    id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
+        Class appClass = objc_getClass("NSApplication");
+        SEL sel_sharedApp = sel_registerName("sharedApplication");
+        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
 
-    id event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
-        app, sel_nextEvent, mask, untilDate, mode, 1);
+        SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+        NSUInteger mask = NSAnyEventMask;
+        Class dateClass = objc_getClass("NSDate");
+        id untilDate;
+        if (timeout_ms < 0) {
+            SEL sel_distantFuture = sel_registerName("distantFuture");
+            untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantFuture);
+        } else {
+            SEL sel_dateWithInterval = sel_registerName("dateWithTimeIntervalSinceNow:");
+            double seconds = (double)timeout_ms / 1000.0;
+            untilDate = ((id(*)(Class, SEL, double))objc_msgSend)(dateClass, sel_dateWithInterval, seconds);
+        }
+        Class strClass = objc_getClass("NSString");
+        SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
+        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
+
+        event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
+            app, sel_nextEvent, mask, untilDate, mode, 1);
+    }
     if (!event) {
         if (g_resize_pending) {
             g_resize_pending = 0;
             return PLATFORM_EVENT_RESIZE;
         }
+        if (g_ime_changed && !g_ime_in_interpret) {
+            g_ime_changed = 0;
+            return PLATFORM_EVENT_IME;
+        }
         return PLATFORM_EVENT_NONE;
+    }
+    if (g_ime_changed && !g_ime_in_interpret) {
+        g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+        g_ime_changed = 0;
+        return PLATFORM_EVENT_IME;
     }
 
     if (g_last_event) {
@@ -332,7 +672,14 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     g_last_event = event;
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
-    if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
+    if (type == NSKeyDown) {
+        lxpf_ime_interpret_key(event);
+        if (g_ime_commit_len > 0 || g_ime_changed || g_ime_marked_len > 0) {
+            g_ime_changed = 0;
+            return PLATFORM_EVENT_IME;
+        }
+        return PLATFORM_EVENT_KEY;
+    }
     if (type == NSFlagsChanged) return PLATFORM_EVENT_MODIFIER;
     if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
         type == NSRightMouseDown || type == NSRightMouseUp ||
@@ -348,6 +695,51 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     (void)window;
     (void)timeout_ms;
     return PLATFORM_EVENT_NONE;
+#endif
+}
+
+const char* lxpf_event_ime_preedit(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    return g_ime_marked;
+#else
+    (void)window;
+    return "";
+#endif
+}
+
+const char* lxpf_event_ime_commit(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    return g_ime_commit;
+#else
+    (void)window;
+    return "";
+#endif
+}
+
+int32_t lxpf_event_ime_cursor(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    return g_ime_cursor_bytes;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_ime_cancel(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    if (g_content_view && g_ime_marked_len > 0) {
+        ((void(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("unmarkText"));
+    }
+    lxpf_clear_marked();
+    g_ime_changed = 0;
+    return 0;
+#else
+    (void)window;
+    return -1;
 #endif
 }
 

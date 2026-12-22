@@ -25,6 +25,9 @@ pub struct Editor {
     pub closed: Vec<ClosedTab>,
     pub show_sidebar: bool,
     pub query: str,
+    /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
+    pub ime_preedit: str,
+    pub ime_cursor: usize,
 }
 
 impl Editor {
@@ -39,6 +42,8 @@ impl Editor {
             closed: Vec::new(),
             show_sidebar: true,
             query: "",
+            ime_preedit: "",
+            ime_cursor: 0usize,
         }
     }
 
@@ -206,6 +211,44 @@ impl Editor {
         let ok = self.docs[idx].insert_text(text)
         self.ensure_cursor_visible()
         return ok
+    }
+
+    /// 应用一次 IME 事件：先提交落字（若有），再更新预编辑文本与光标（UTF-8 字节偏移）。
+    fn apply_ime(&mut self, preedit: str, commit: str, cursor: i32): bool {
+        let mut changed = false
+        if commit.len() > 0 {
+            if self.insert_text(commit) {
+                changed = true
+            }
+        }
+        let mut cur = if cursor > 0 { cursor as usize } else { 0usize }
+        if cur > preedit.len() {
+            cur = preedit.len()
+        }
+        while cur > 0usize && cur < preedit.len() {
+            let b = preedit[cur]
+            if b >= 128u8 && b < 192u8 {
+                cur = cur - 1usize
+            } else {
+                break
+            }
+        }
+        if self.ime_preedit != preedit || self.ime_cursor != cur {
+            self.ime_preedit = preedit
+            self.ime_cursor = cur
+            changed = true
+        }
+        return changed
+    }
+
+    /// 清空 IME 预编辑状态（取消组合/切换焦点时调用）。
+    fn clear_ime(&mut self): bool {
+        if self.ime_preedit.len() == 0 && self.ime_cursor == 0usize {
+            return false
+        }
+        self.ime_preedit = ""
+        self.ime_cursor = 0usize
+        return true
     }
 
     fn insert_newline(&mut self): bool {

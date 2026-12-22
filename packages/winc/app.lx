@@ -3,7 +3,7 @@
 // 已知平台缺口（见 `.agents/TASKS.md` 与 `packages/lxpf/input.lx` 的 TODO）：
 // - 键盘已接入 `event_key` + `event_text`（UTF-8）+ `event_modifiers` 位图，
 //   通过 `keymap.handle_key_event` 走 Shift/Ctrl/Alt/Cmd 修饰与快捷键；
-//   完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
+//   IME 预编辑/提交走 `EVENT_IME`（lxpf 的 NSTextInputClient），预编辑在编辑行内联显示。
 // - 触摸板/滚轮已区分精确滚动（累积像素增量）与离散滚轮；窗口 resize 由
 //   lxpf 的 `EVENT_RESIZE`（NSWindow delegate）驱动，不再每帧轮询尺寸。
 // - 系统剪贴板经 lxpf::clipboard 桥接 Cmd/Ctrl+C/X/V；窗口渲染接入
@@ -27,6 +27,9 @@ use @view::viewport_lines_for
 use @view::HitTarget
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
+use lxpf::input::event_ime_commit
+use lxpf::input::event_ime_cursor
+use lxpf::input::event_ime_preedit
 use lxpf::input::event_key
 use lxpf::input::event_modifiers
 use lxpf::input::event_mouse_button
@@ -37,7 +40,9 @@ use lxpf::input::event_scroll_delta
 use lxpf::input::event_scroll_dy
 use lxpf::input::event_scroll_precise
 use lxpf::input::event_text
+use lxpf::input::ime_cancel
 use lxpf::input::wait_event
+use lxpf::input::EVENT_IME
 use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MODIFIER
 use lxpf::input::EVENT_MOUSE
@@ -100,6 +105,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                     let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
                 }
             }
+        } else if ev == EVENT_IME {
+            let preedit = event_ime_preedit(window)
+            let commit = event_ime_commit(window)
+            let cursor = event_ime_cursor(window)
+            if ed.apply_ime(preedit, commit, cursor) {
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                if out.redrawn {
+                    let bw = fbmp.width
+                    let bh = fbmp.height
+                    let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                }
+            }
         } else if ev == EVENT_KEY {
             let code = event_key(window)
             let mods = event_modifiers(window)
@@ -115,9 +132,13 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                     ed.set_clipboard(sys)
                 }
             }
-            // TODO(winc-m2): 完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
+            // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
+            let ime_was = ed.clear_ime()
+            if ime_was {
+                let _ = ime_cancel(window)
+            }
             let key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
-            if key_changed {
+            if key_changed || ime_was {
                 if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && ed.clipboard.len() > 0 {
                     let _ = clipboard_write(ed.clipboard)
                 }
@@ -137,6 +158,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let my = event_mouse_y(window) as f32
             let mut changed = false
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                if ed.clear_ime() {
+                    let _ = ime_cancel(window)
+                    changed = true
+                }
                 let target = hit_test(&ed, mx, my)
                 match target {
                     HitTarget::Sidebar(idx) => {

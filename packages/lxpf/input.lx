@@ -1,10 +1,10 @@
 // 事件（L0 收事件）——extern 声明 + C shim（macOS NSEvent 轮询已实现，其余平台 stub）。
 //
-// TODO(winc-m2): 已补带超时等待的 `wait_event`、鼠标按下/抬起/拖动/移动与滚轮
-// 事件、键盘 UTF-8 文本 `event_text` 与修饰键位图 `event_modifiers`（及独立修饰键
-// 变化事件 `EVENT_MODIFIER`）、触摸板/滚轮未取整增量与 `event_scroll_precise`；仍缺
-// 完整的 IME 候选/提交（NSTextInputClient）与独立窗口 resize 事件（EVENT_RESIZE）。
-// 见 `.agents/TASKS.md` 的剩余条目。
+// 已落地：带超时等待的 `wait_event`、鼠标按下/抬起/拖动/移动与滚轮事件、键盘 UTF-8
+// 文本 `event_text` 与修饰键位图 `event_modifiers`（及独立修饰键变化事件
+// `EVENT_MODIFIER`）、触摸板/滚轮未取整增量与 `event_scroll_precise`、完整 IME
+// 候选/提交（NSTextInputClient，`EVENT_IME` + 预编辑/提交/光标查询）与独立窗口
+// resize 事件（`EVENT_RESIZE`）。见 `.agents/TASKS.md`。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0
@@ -18,6 +18,9 @@ pub const EVENT_MODIFIER: i32 = 6
 /// 窗口内容区尺寸变化（macOS NSWindow delegate `windowDidResize:`；随后用
 /// `window_width`/`window_height` 读取新尺寸并重排）。
 pub const EVENT_RESIZE: i32 = 7
+/// 输入法组合/提交事件（macOS NSTextInputClient）：`event_ime_preedit` 为当前预编辑
+/// （marked）文本，`event_ime_commit` 为本次提交的文本（提交后预编辑为空）。
+pub const EVENT_IME: i32 = 8
 
 /// 修饰键位图（`event_modifiers` 返回值，按位与判断）。
 pub const MOD_SHIFT: i32 = 1
@@ -98,3 +101,19 @@ pub extern fn event_scroll_dx(window: Ptr<()>): f32;
 /// 当前滚轮是否来自触摸板/精确滚动设备（`hasPreciseScrollingDeltas`，1=是）。
 #[ffi(symbol = "lxpf_event_scroll_precise", borrow = ["window"])]
 pub extern fn event_scroll_precise(window: Ptr<()>): i32;
+
+/// 上一次 `EVENT_IME` 的预编辑（marked）UTF-8 文本；无组合或提交后返回空串。
+#[ffi(symbol = "lxpf_event_ime_preedit", borrow = ["window"])]
+pub extern fn event_ime_preedit(window: Ptr<()>): str;
+
+/// 上一次 `EVENT_IME` 的提交 UTF-8 文本（candidate/直接输入落字）；纯组合更新时为空串。
+#[ffi(symbol = "lxpf_event_ime_commit", borrow = ["window"])]
+pub extern fn event_ime_commit(window: Ptr<()>): str;
+
+/// 预编辑文本内的光标位置（UTF-8 字节偏移，来自 NSTextInputClient selectedRange）。
+#[ffi(symbol = "lxpf_event_ime_cursor", borrow = ["window"])]
+pub extern fn event_ime_cursor(window: Ptr<()>): i32;
+
+/// 取消当前 IME 组合（通知输入法取消 marked text，并清空客户端 IME 状态）。
+#[ffi(symbol = "lxpf_ime_cancel", borrow = ["window"])]
+pub extern fn ime_cancel(window: Ptr<()>): i32;

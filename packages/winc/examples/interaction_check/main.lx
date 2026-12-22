@@ -276,6 +276,46 @@ fn check_damage_redraw() {
     assert(bmp.width == 400 && bmp.height == 220)
 }
 
+fn check_ime_composition() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/ime_a.lx", "abc")
+    assert(ed.click_at(0usize, 1usize))
+
+    // 开始组合：只更新预编辑，不改文档。
+    assert(ed.apply_ime("ni", "", 2))
+    assert(ed.ime_preedit == "ni" && ed.ime_cursor == 2usize)
+    assert(ed.docs[0].text() == "abc")
+    // 相同状态重复应用不触发重绘。
+    assert(!ed.apply_ime("ni", "", 2))
+
+    // 非 ASCII 预编辑：光标按 UTF-8 字节偏移（n=1 + ǐ=2 → 3），越界会钳制。
+    assert(ed.apply_ime("nǐ", "", 3))
+    assert(ed.ime_preedit == "nǐ" && ed.ime_cursor == 3usize)
+    assert(!ed.apply_ime("nǐ", "", 99))
+
+    // 预编辑变化会触发局部 damage 重绘。
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    let settled = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!settled.redrawn && settled.damaged == 0.0f32)
+    assert(ed.apply_ime("n", "", 1))
+    let composed = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(composed.redrawn && composed.damaged > 0.0f32 && composed.damaged < 64000.0f32)
+
+    // 候选提交：文本落到光标处并清空预编辑。
+    assert(ed.apply_ime("", "你", 0))
+    assert(ed.ime_preedit == "" && ed.ime_cursor == 0usize)
+    assert(ed.docs[0].text() == "a你bc")
+    assert(!ed.clear_ime())
+
+    // 取消组合路径（unmarkText → 空预编辑）会清空预编辑并触发重绘。
+    assert(ed.apply_ime("xyz", "", 2))
+    assert(ed.clear_ime())
+    assert(ed.ime_preedit == "" && ed.ime_cursor == 0usize)
+}
+
 fn check_mouse_hit_test() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
@@ -391,5 +431,6 @@ fn main() {
     check_keymap_text_modifiers()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()
+    check_ime_composition()
     println("interaction_check=ok")
 }

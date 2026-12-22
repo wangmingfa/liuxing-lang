@@ -171,6 +171,20 @@ fn token_color(kind: TokenKind, theme: &Theme): Color {
     }
 }
 
+fn append_token_spans(spans: &mut Vec<TextSpan>, src: str, theme: &Theme) {
+    let toks = tokenize_line(src)
+    let mut tk = 0usize
+    while tk < toks.len() {
+        let t = toks[tk]
+        let tc = token_color(t.kind, theme)
+        let frag = ui`<span text="${t.text}" color="${tc}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+        tk = tk + 1
+    }
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     let theme = Theme::dark()
     let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
@@ -267,23 +281,41 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             for g in gutter {
                 spans.push(g)
             }
-            if src.len() == 0 {
+            let show_ime = li == cursor_line && ed.ime_preedit.len() > 0
+            if src.len() == 0 && !show_ime {
                 let blank = ui`<span text=" " color="${theme.foreground}"/>`
                 for b in blank {
                     spans.push(b)
                 }
-            } else {
-                let toks = tokenize_line(src)
-                let mut tk = 0usize
-                while tk < toks.len() {
-                    let t = toks[tk]
-                    let tc = token_color(t.kind, &theme)
-                    let frag = ui`<span text="${t.text}" color="${tc}"/>`
-                    for sp in frag {
+            } else if show_ime {
+                let mut b = doc.buffer.byte_col(li, doc.selection.cursor.col)
+                if b > src.len() {
+                    b = src.len()
+                }
+                append_token_spans(&mut spans, src[..b], &theme)
+                let pre = ed.ime_preedit
+                let mut c = ed.ime_cursor
+                if c > pre.len() {
+                    c = pre.len()
+                }
+                let left = pre[..c]
+                let right = pre[c..]
+                if left.len() > 0 {
+                    // 光标左侧预编辑带选区底色；右侧仅下划线，构成组合中的光标位置。
+                    let lf = ui`<span text="${left}" color="${theme.accent}" underline background="${theme.selection}"/>`
+                    for sp in lf {
                         spans.push(sp)
                     }
-                    tk = tk + 1
                 }
+                if right.len() > 0 {
+                    let rf = ui`<span text="${right}" color="${theme.accent}" underline/>`
+                    for sp in rf {
+                        spans.push(sp)
+                    }
+                }
+                append_token_spans(&mut spans, src[b..], &theme)
+            } else {
+                append_token_spans(&mut spans, src, &theme)
             }
             // TODO(winc-m2): `<rich-spans>...${spans}</rich-spans>` 的动态 spread 会对
             // Vec<TextSpan> 生成临时拷贝，渲染阶段出现悬垂访问（见看板 P2）；先直接走
