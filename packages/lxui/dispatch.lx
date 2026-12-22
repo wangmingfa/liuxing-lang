@@ -3,6 +3,7 @@
 // 最后与 `Widget` 值树按先序对位走一遍，逐节点生成 `Response` 并触发 `on_*` 回调。
 // 回调 move 出即调、不回填：值树帧末重建，每帧每个回调至多触发一次（§5.4 一次性动作）。
 
+use @event::Anim
 use @event::copy_opt
 use @event::Event
 use @event::InputState
@@ -14,6 +15,8 @@ use @geom::Rect
 use @layout::LayoutTree
 use @layout::layout_widget
 use @response::Response
+use @theme::MotionEffect
+use @theme::Theme
 use @widget::Widget
 use @widget::reveal_button_rect
 
@@ -450,6 +453,231 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         k = k + 1
     }
     out.push(r)
+}
+
+fn node_index(tree: &LayoutTree, id: u64): i64 {
+    let n = tree.nodes.len()
+    let mut k: usize = 0
+    while k < n {
+        if tree.nodes[k].id.raw == id {
+            return k as i64
+        }
+        k = k + 1
+    }
+    return -1i64
+}
+
+fn is_within(tree: &LayoutTree, ancestor: u64, target: u64): bool {
+    let mut at = node_index(tree, target)
+    if at < 0i64 {
+        return false
+    }
+    let mut guard: i32 = 0
+    while at >= 0i64 && guard < 4096 {
+        let node = &tree.nodes[at as usize]
+        if node.id.raw == ancestor {
+            return true
+        }
+        let p = node.parent
+        if p == NO_PARENT {
+            return false
+        }
+        at = p as i64
+        guard = guard + 1
+    }
+    return false
+}
+
+fn abs_f(v: f32): f32 {
+    if v < 0.0f32 {
+        return -v
+    }
+    return v
+}
+
+/// 按 `(id, slot)` 推进一个过渡值：跨整个 0..1 区间耗时 `seconds`（EaseOut），
+/// 新节点直接落在目标值（对齐 cpui `animate_seconds` / `Transition::step_with`）。
+fn anim_step(state: &mut InputState, id: u64, slot: u8, target: f32, seconds: f32): f32 {
+    let mut at: i64 = -1i64
+    let n = state.anims.len()
+    let mut k: usize = 0
+    while k < n {
+        if state.anims[k].id == id && state.anims[k].slot == slot {
+            at = k as i64
+        }
+        k = k + 1
+    }
+    if at < 0i64 {
+        state.anims.push(Anim {
+            id: id,
+            slot: slot,
+            from: target,
+            to: target,
+            progress: 1.0f32,
+            shown: target,
+        })
+        return target
+    }
+    let idx = at as usize
+    let cur_to = state.anims[idx].to
+    if target != cur_to {
+        let shown = state.anims[idx].shown
+        state.anims[idx].from = shown
+        state.anims[idx].to = target
+        state.anims[idx].progress = 0.0f32
+    }
+    let from = state.anims[idx].from
+    let to = state.anims[idx].to
+    let mut progress = state.anims[idx].progress
+    let length = seconds * abs_f(to - from)
+    if length > 0.0f32 {
+        progress = progress + state.dt / length
+        if progress > 1.0f32 {
+            progress = 1.0f32
+        }
+    } else {
+        progress = 1.0f32
+    }
+    state.anims[idx].progress = progress
+    let mut shown = to
+    if progress < 1.0f32 {
+        let inv = 1.0f32 - progress
+        let eased = 1.0f32 - inv * inv
+        shown = from + (to - from) * eased
+    }
+    state.anims[idx].shown = shown
+    if shown != target {
+        state.repaint = true
+    }
+    return shown
+}
+
+fn walk_states(state: &mut InputState, w: &Widget, tree: &mut LayoutTree, cursor: &mut u32, seconds: f32) {
+    let i = *cursor
+    *cursor = i + 1u32
+    if i >= tree.nodes.len() as u32 {
+        return
+    }
+    let id = tree.nodes[i as usize].id.raw
+    let mut has_hover = false
+    match &w.hover_look {
+        Option::Some(l) => {
+            has_hover = !l.is_empty()
+        }
+        Option::None => {}
+    }
+    let mut has_active = false
+    match &w.active_look {
+        Option::Some(l) => {
+            has_active = !l.is_empty()
+        }
+        Option::None => {}
+    }
+    let mut has_focus = false
+    match &w.focus_look {
+        Option::Some(l) => {
+            has_focus = !l.is_empty()
+        }
+        Option::None => {}
+    }
+    if has_hover || has_active || has_focus {
+        let mut st = w.style.dup()
+        if has_hover {
+            let mut on = false
+            if state.is_hovered(id) {
+                on = true
+            }
+            let mut target = 0.0f32
+            if on {
+                target = 1.0f32
+            }
+            let t = anim_step(&mut * state, id, 0u8, target, seconds)
+            match &w.hover_look {
+                Option::Some(l) => {
+                    let next = l.blend(&st, t)
+                    st = next
+                }
+                Option::None => {}
+            }
+        }
+        if has_active {
+            let mut on = false
+            match &state.press {
+                Option::Some(v) => {
+                    if is_within(& * tree, id, v) {
+                        on = true
+                    }
+                }
+                Option::None => {}
+            }
+            let mut target = 0.0f32
+            if on {
+                target = 1.0f32
+            }
+            let t = anim_step(&mut * state, id, 1u8, target, seconds)
+            match &w.active_look {
+                Option::Some(l) => {
+                    let next = l.blend(&st, t)
+                    st = next
+                }
+                Option::None => {}
+            }
+        }
+        if has_focus {
+            let mut on = false
+            match &state.focus {
+                Option::Some(f) => {
+                    if is_within(& * tree, id, f) {
+                        on = true
+                    }
+                }
+                Option::None => {}
+            }
+            let mut target = 0.0f32
+            if on {
+                target = 1.0f32
+            }
+            let t = anim_step(&mut * state, id, 2u8, target, seconds)
+            match &w.focus_look {
+                Option::Some(l) => {
+                    let next = l.blend(&st, t)
+                    st = next
+                }
+                Option::None => {}
+            }
+        }
+        tree.nodes[i as usize].style = st
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        walk_states(&mut * state, &w.children[k], tree, &mut * cursor, seconds)
+        k = k + 1
+    }
+}
+
+/// 应用状态样式与过渡动画：按帧间隔推进 hover/active/focus_within 过渡，把混合后的样式
+/// 写回布局树节点（供 `paint_widget` / `render_frame` 使用）。调用顺序：
+/// `layout_widget` → `dispatch` → `apply_states` → 绘制；`state.repaint` 表示仍有动画在途。
+/// 主题关闭 `MotionEffect::Feedback` 或 `motion <= 0` 时状态立即到位。
+pub fn apply_states(state: &mut InputState, root: &Widget, tree: &mut LayoutTree, theme: &Theme) {
+    let mut dt = 0.0f32
+    if state.has_time {
+        let d = state.time - state.last_time
+        if d > 0.0 {
+            dt = d as f32
+        }
+    }
+    state.dt = dt
+    state.last_time = state.time
+    state.has_time = true
+    state.repaint = false
+    let mut seconds = 0.0f32
+    if theme.motion_enabled(MotionEffect::Feedback) {
+        seconds = theme.motion
+    }
+    let mut cursor: u32 = 0u32
+    walk_states(&mut * state, root, tree, &mut cursor, seconds)
 }
 
 /// 稳定帧（P13 拍板 A）：build → layout → dispatch；若本帧有回调触发（`state.fired`），

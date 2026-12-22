@@ -1,0 +1,208 @@
+// lxui 阶段 8 测试移植第七批：对照 cpui 集成测试 states.rs 移植状态样式与过渡动画断言
+// （hover / active / focus_within 改色并波及祖先、按下/抬起/移出切换、点击控件聚焦
+// 卡片 focus_within 边框、过渡动画按帧推进在 16ms 处于中间色、关闭 Scroll 动效仍淡入、
+// 关闭 Feedback 动效立即稳定且不再请求重绘）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_states/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::apply_states
+use lxui::dispatch::dispatch
+use lxui::event::advance
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::paint_widget
+use lxui::style::Style
+use lxui::theme::MotionEffect
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+const BASE: u32 = 0xffffffu32
+const HOVER: u32 = 0x102030u32
+const ACTIVE: u32 = 0x405060u32
+const FOCUS_EDGE: u32 = 0xff0000u32
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn hover_style(s: Style): Style {
+    return s.bg(Color::hex(HOVER))
+}
+
+fn active_style(s: Style): Style {
+    return s.bg(Color::hex(ACTIVE))
+}
+
+fn focus_style(s: Style): Style {
+    return s.border(4.0f32, Color::hex(FOCUS_EDGE))
+}
+
+fn card_widget(): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::button("Go", "primary").focusable(true))
+    kids.push(Widget::text_input("Search").focusable(true))
+    let card = Widget::container(Style::column().w(200.0f32).h(120.0f32).p(10.0f32).gap(10.0f32).bg(Color::hex(BASE)), kids).hover(hover_style).active(active_style).focus_within(focus_style)
+    return Widget::container(Style::column().w(300.0f32).h(200.0f32), Vec::new()).child(card)
+}
+
+fn empty_events(): Vec<Event> {
+    return Vec::new()
+}
+
+fn move_to(x: f32, y: f32): Vec<Event> {
+    let mut v: Vec<Event> = Vec::new()
+    v.push(Event::Move { x: x, y: y, time: 0.0 })
+    return v
+}
+
+fn press_at(x: f32, y: f32): Vec<Event> {
+    let mut v: Vec<Event> = Vec::new()
+    v.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    return v
+}
+
+fn release_at(x: f32, y: f32): Vec<Event> {
+    let mut v: Vec<Event> = Vec::new()
+    v.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    return v
+}
+
+fn click_at(x: f32, y: f32): Vec<Event> {
+    let mut v: Vec<Event> = Vec::new()
+    v.push(Event::Move { x: x, y: y, time: 0.0 })
+    v.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    v.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    return v
+}
+
+fn frame(root: &mut Widget, st: &mut InputState, tree: &mut LayoutTree, theme: &Theme, events: &Vec<Event>): Bitmap {
+    let _ = dispatch(&mut * st, &mut * root, & * tree, events)
+    apply_states(&mut * st, & * root, &mut * tree, theme)
+    let mut bmp = Bitmap::filled(300, 200, Color::hex(0xffffff))
+    paint_widget(&mut bmp, & * root, & * tree, theme, 1.0f32)
+    return bmp
+}
+
+fn main() {
+    let still = Theme::light().with_motion(0.0f32)
+
+    // ---- 1. hover / press / release / leave 切换卡片底色 ----
+    let mut root = card_widget()
+    let mut st = InputState::new()
+    let mut tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b0 = frame(&mut root, &mut st, &mut tree, &still, &move_to(290.0f32, 190.0f32))
+    let base = px(&b0, 190, 110)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b1 = frame(&mut root, &mut st, &mut tree, &still, &move_to(190.0f32, 110.0f32))
+    let hover = px(&b1, 190, 110)
+    println(`state_hover base=${base}`)
+    println(`state_hover hover=${hover}`)
+    // 指针移到按钮上（卡片内部），卡片仍然 hover。
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b2 = frame(&mut root, &mut st, &mut tree, &still, &move_to(100.0f32, 26.0f32))
+    let child_hover = px(&b2, 190, 110)
+    println(`state_child_hover card=${child_hover}`)
+    // 在按钮上按下：卡片进入 active。
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b3 = frame(&mut root, &mut st, &mut tree, &still, &press_at(100.0f32, 26.0f32))
+    let active = px(&b3, 190, 110)
+    println(`state_press active=${active}`)
+    // 抬起：回到 hover。
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b4 = frame(&mut root, &mut st, &mut tree, &still, &release_at(100.0f32, 26.0f32))
+    let released = px(&b4, 190, 110)
+    println(`state_release hover=${released}`)
+    // 移出卡片：回到 base。
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let b5 = frame(&mut root, &mut st, &mut tree, &still, &move_to(290.0f32, 190.0f32))
+    let left = px(&b5, 190, 110)
+    println(`state_leave base=${left}`)
+
+    // ---- 2. 点击输入框聚焦后卡片 focus_within 画出红边框 ----
+    let mut root = card_widget()
+    let mut st = InputState::new()
+    let mut tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &still, &move_to(290.0f32, 190.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &still, &click_at(100.0f32, 68.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bf = frame(&mut root, &mut st, &mut tree, &still, &move_to(290.0f32, 190.0f32))
+    let edge = px(&bf, 1, 1)
+    println(`state_focus_within edge=${edge}`)
+
+    // ---- 3. 过渡动画按帧推进：16ms 处于中间色，200ms 到位 ----
+    let motion = Theme::light()
+    let mut root = card_widget()
+    let mut st = InputState::new()
+    let mut tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &motion, &move_to(290.0f32, 190.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &motion, &move_to(190.0f32, 110.0f32))
+    advance(&mut st, 0.016f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bm = frame(&mut root, &mut st, &mut tree, &motion, &empty_events())
+    let midway = px(&bm, 190, 110)
+    let in_flight = st.repaint
+    advance(&mut st, 0.2f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bs = frame(&mut root, &mut st, &mut tree, &motion, &empty_events())
+    let settled = px(&bs, 190, 110)
+    let mid_ok = midway != BASE && midway != HOVER
+    println(`state_motion midway=${mid_ok} in_flight=${in_flight} settled=${settled}`)
+
+    // ---- 4. 关闭 Scroll 动效：hover 与 focus 仍淡入 ----
+    let no_scroll = Theme::light().with_motion_effect(MotionEffect::Scroll, false)
+    let mut root = card_widget()
+    let mut st = InputState::new()
+    let mut tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &no_scroll, &move_to(290.0f32, 190.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &no_scroll, &move_to(190.0f32, 110.0f32))
+    advance(&mut st, 0.016f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bm2 = frame(&mut root, &mut st, &mut tree, &no_scroll, &empty_events())
+    let hover_mid = px(&bm2, 190, 110)
+    advance(&mut st, 0.2f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bs2 = frame(&mut root, &mut st, &mut tree, &no_scroll, &empty_events())
+    let hover_end = px(&bs2, 190, 110)
+    // 点击输入框聚焦后移出，focus_within 边框同样淡入。
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &no_scroll, &click_at(100.0f32, 68.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &no_scroll, &move_to(290.0f32, 190.0f32))
+    advance(&mut st, 0.016f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bm3 = frame(&mut root, &mut st, &mut tree, &no_scroll, &empty_events())
+    let focus_mid = px(&bm3, 1, 1)
+    advance(&mut st, 0.2f64)
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bs3 = frame(&mut root, &mut st, &mut tree, &no_scroll, &empty_events())
+    let focus_end = px(&bs3, 1, 1)
+    let hmid_ok = hover_mid != BASE && hover_mid != HOVER
+    let fmid_ok = focus_mid != BASE && focus_mid != FOCUS_EDGE
+    println(`state_scroll_off hover_mid=${hmid_ok} hover_end=${hover_end} focus_mid=${fmid_ok} focus_end=${focus_end}`)
+
+    // ---- 5. 关闭 Feedback 动效：立即到位且不再请求重绘；重新开启后离开会淡出并请求重绘 ----
+    let no_feedback = Theme::light().with_motion_effect(MotionEffect::Feedback, false)
+    let mut root = card_widget()
+    let mut st = InputState::new()
+    let mut tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &no_feedback, &move_to(290.0f32, 190.0f32))
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let bi = frame(&mut root, &mut st, &mut tree, &no_feedback, &move_to(190.0f32, 110.0f32))
+    let immediate = px(&bi, 190, 110)
+    let repaint_off = st.repaint
+    tree = layout_widget(&root, 300.0f32, 200.0f32)
+    let _ = frame(&mut root, &mut st, &mut tree, &motion, &move_to(290.0f32, 190.0f32))
+    let repaint_on = st.repaint
+    println(`state_feedback_off immediate=${immediate} repaint=${repaint_off}`)
+    println(`state_feedback_on repaint=${repaint_on}`)
+}

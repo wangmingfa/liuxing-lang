@@ -8,6 +8,7 @@ use @font::text_height
 use @font::text_width
 use @geom::Rect
 use @linebreak::wrap_to_string
+use @style::Look
 use @style::PairLayout
 use @style::Pin
 use @style::Place
@@ -397,6 +398,12 @@ pub struct Widget {
     pub on_reveal: Option<fn()>,
     /// 无障碍角色（None=从 Content 自动推断；Some(r)=显式角色，见 accessibility.lx）。
     pub a11y_role: Option<u32>,
+    /// 指针悬停（含子节点）时的外观差异。
+    pub hover_look: Option<Look>,
+    /// 主键按在本节点或子节点上时的外观差异。
+    pub active_look: Option<Look>,
+    /// 焦点在本节点或子节点内时的外观差异。
+    pub focus_look: Option<Look>,
 }
 
 impl Widget {
@@ -448,7 +455,35 @@ impl Widget {
             on_close: Option::None,
             on_reveal: Option::None,
             a11y_role: Option::None,
+            hover_look: Option::None,
+            active_look: Option::None,
+            focus_look: Option::None,
         }
+    }
+
+    /// 悬停（含子节点）时的外观样式：`f` 接收基础样式副本并返回改后的样式
+    /// （对齐 cpui `Container::hover`，只记录外观字段差异）。
+    fn hover(self, f: fn(Style): Style): Widget {
+        let mut w = self
+        let changed = f(w.style.dup())
+        w.hover_look = Option::Some(Look::diff(&w.style, &changed))
+        return w
+    }
+
+    /// 主键按在本节点或子节点上时的外观样式（对齐 cpui `Container::active`）。
+    fn active(self, f: fn(Style): Style): Widget {
+        let mut w = self
+        let changed = f(w.style.dup())
+        w.active_look = Option::Some(Look::diff(&w.style, &changed))
+        return w
+    }
+
+    /// 焦点在本节点或子节点内时的外观样式（对齐 cpui `Container::focus_within`）。
+    fn focus_within(self, f: fn(Style): Style): Widget {
+        let mut w = self
+        let changed = f(w.style.dup())
+        w.focus_look = Option::Some(Look::diff(&w.style, &changed))
+        return w
     }
 
     /// 设无障碍角色（覆盖 Content 自动推断）。

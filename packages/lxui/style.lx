@@ -504,6 +504,406 @@ fn copy_weights(src: &Vec<f32>): Vec<f32> {
     return out
 }
 
+/// 交互状态相对基础样式变化的外观字段（对齐 cpui `Look`）：只记录 hover/active/focus_within
+/// 改动过的外观字段，可按进度 `t`（0..1）从基础样式平滑混合。
+pub struct Look {
+    has_background: bool,
+    background: Option<Color>,
+    has_gradient: bool,
+    gradient: Option<Gradient>,
+    has_border: bool,
+    border: Option<Border>,
+    border_style: Option<BorderStyle>,
+    has_radius: bool,
+    radius: Corners,
+    has_shadow: bool,
+    shadow: Option<Shadow>,
+    shadow_offset_x: Option<f32>,
+    shadow_spread: Option<f32>,
+    has_ring: bool,
+    ring: Option<Border>,
+    opacity: Option<f32>,
+}
+
+fn color_eq(a: &Color, b: &Color): bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+fn opt_color_eq(a: &Option<Color>, b: &Option<Color>): bool {
+    return match a {
+        Option::Some(x) => match b {
+            Option::Some(y) => color_eq(&x, &y),
+            Option::None => false,
+        },
+        Option::None => match b {
+            Option::Some(_) => false,
+            Option::None => true,
+        },
+    }
+}
+
+fn gradient_eq(a: &Gradient, b: &Gradient): bool {
+    return a.kind == b.kind && a.angle == b.angle && color_eq(&a.from, &b.from) && color_eq(&a.via, &b.via) && color_eq(&a.to, &b.to) && a.has_via == b.has_via && a.from_at == b.from_at && a.via_at == b.via_at && a.to_at == b.to_at
+}
+
+fn opt_gradient_eq(a: &Option<Gradient>, b: &Option<Gradient>): bool {
+    return match a {
+        Option::Some(x) => match b {
+            Option::Some(y) => gradient_eq(&x, &y),
+            Option::None => false,
+        },
+        Option::None => match b {
+            Option::Some(_) => false,
+            Option::None => true,
+        },
+    }
+}
+
+fn border_eq(a: &Border, b: &Border): bool {
+    return a.width == b.width && color_eq(&a.color, &b.color)
+}
+
+fn opt_border_eq(a: &Option<Border>, b: &Option<Border>): bool {
+    return match a {
+        Option::Some(x) => match b {
+            Option::Some(y) => border_eq(&x, &y),
+            Option::None => false,
+        },
+        Option::None => match b {
+            Option::Some(_) => false,
+            Option::None => true,
+        },
+    }
+}
+
+fn shadow_eq(a: &Shadow, b: &Shadow): bool {
+    return a.blur == b.blur && a.offset == b.offset && color_eq(&a.color, &b.color)
+}
+
+fn opt_shadow_eq(a: &Option<Shadow>, b: &Option<Shadow>): bool {
+    return match a {
+        Option::Some(x) => match b {
+            Option::Some(y) => shadow_eq(&x, &y),
+            Option::None => false,
+        },
+        Option::None => match b {
+            Option::Some(_) => false,
+            Option::None => true,
+        },
+    }
+}
+
+fn corners_eq(a: &Corners, b: &Corners): bool {
+    return a.top_left == b.top_left && a.top_right == b.top_right && a.bottom_right == b.bottom_right && a.bottom_left == b.bottom_left
+}
+
+fn border_style_tag(s: &BorderStyle): i32 {
+    return match s {
+        BorderStyle::Solid => 0,
+        BorderStyle::Dashed => 1,
+        BorderStyle::Dotted => 2,
+    }
+}
+
+fn copy_opt_color(src: &Option<Color>): Option<Color> {
+    return match src {
+        Option::Some(c) => Option::Some(c),
+        Option::None => Option::None,
+    }
+}
+
+fn copy_opt_gradient(src: &Option<Gradient>): Option<Gradient> {
+    return match src {
+        Option::Some(g) => Option::Some(g),
+        Option::None => Option::None,
+    }
+}
+
+fn copy_opt_border(src: &Option<Border>): Option<Border> {
+    return match src {
+        Option::Some(b) => Option::Some(b),
+        Option::None => Option::None,
+    }
+}
+
+fn copy_opt_shadow(src: &Option<Shadow>): Option<Shadow> {
+    return match src {
+        Option::Some(s) => Option::Some(s),
+        Option::None => Option::None,
+    }
+}
+
+fn copy_gradient(g: &Gradient): Gradient {
+    return Gradient {
+        kind: g.kind,
+        angle: g.angle,
+        from: g.from,
+        via: g.via,
+        to: g.to,
+        has_via: g.has_via,
+        from_at: g.from_at,
+        via_at: g.via_at,
+        to_at: g.to_at,
+    }
+}
+
+fn blend_color(from: &Option<Color>, to: &Option<Color>, t: f32): Option<Color> {
+    return match from {
+        Option::Some(a) => match to {
+            Option::Some(b) => Option::Some(a.mix(&b, t)),
+            Option::None => Option::Some(a.alpha(a.a * (1.0f32 - t))),
+        },
+        Option::None => match to {
+            Option::Some(b) => Option::Some(b.alpha(b.a * t)),
+            Option::None => Option::None,
+        },
+    }
+}
+
+fn blend_line(from: &Option<Border>, to: &Option<Border>, t: f32): Option<Border> {
+    let mut a = 0.0f32
+    let mut ca: Option<Color> = Option::None
+    match from {
+        Option::Some(x) => {
+            a = x.width
+            ca = Option::Some(x.color)
+        }
+        Option::None => match to {
+            Option::Some(y) => {
+                a = y.width
+            }
+            Option::None => {}
+        },
+    }
+    let mut b = a
+    let mut cb: Option<Color> = Option::None
+    match to {
+        Option::Some(y) => {
+            b = y.width
+            cb = Option::Some(y.color)
+        }
+        Option::None => {}
+    }
+    let c = blend_color(&ca, &cb, t)
+    return match c {
+        Option::Some(col) => Option::Some(Border { width: a + (b - a) * t, color: col }),
+        Option::None => Option::None,
+    }
+}
+
+fn blend_shadow(from: &Option<Shadow>, to: &Option<Shadow>, t: f32): Option<Shadow> {
+    if t >= 1.0f32 {
+        return copy_opt_shadow(to)
+    }
+    return match from {
+        Option::Some(a) => match to {
+            Option::Some(b) => Option::Some(Shadow {
+                blur: a.blur + (b.blur - a.blur) * t,
+                offset: a.offset + (b.offset - a.offset) * t,
+                color: a.color.mix(&b.color, t),
+            }),
+            Option::None => Option::Some(Shadow {
+                blur: a.blur,
+                offset: a.offset,
+                color: a.color.alpha(a.color.a * (1.0f32 - t)),
+            }),
+        },
+        Option::None => match to {
+            Option::Some(b) => Option::Some(Shadow {
+                blur: b.blur,
+                offset: b.offset,
+                color: b.color.alpha(b.color.a * t),
+            }),
+            Option::None => Option::None,
+        },
+    }
+}
+
+fn blend_gradient(from: &Option<Gradient>, to: &Option<Gradient>, t: f32): Option<Gradient> {
+    if t >= 1.0f32 {
+        return copy_opt_gradient(to)
+    }
+    return match from {
+        Option::Some(a) => match to {
+            Option::Some(b) => {
+                if a.kind != b.kind {
+                    if t < 0.5f32 {
+                        Option::Some(copy_gradient(&a))
+                    } else {
+                        Option::Some(copy_gradient(&b))
+                    }
+                } else {
+                    let mut via = a.via
+                    let mut has_via = a.has_via
+                    if t >= 0.5f32 {
+                        via = b.via
+                        has_via = b.has_via
+                    }
+                    Option::Some(Gradient {
+                        kind: a.kind,
+                        angle: a.angle + (b.angle - a.angle) * t,
+                        from: a.from.mix(&b.from, t),
+                        via: via,
+                        to: a.to.mix(&b.to, t),
+                        has_via: has_via,
+                        from_at: a.from_at + (b.from_at - a.from_at) * t,
+                        via_at: a.via_at + (b.via_at - a.via_at) * t,
+                        to_at: a.to_at + (b.to_at - a.to_at) * t,
+                    })
+                }
+            }
+            Option::None => {
+                let g = copy_gradient(&a)
+                Option::Some(Gradient {
+                    kind: g.kind,
+                    angle: g.angle,
+                    from: g.from.alpha(g.from.a * (1.0f32 - t)),
+                    via: g.via.alpha(g.via.a * (1.0f32 - t)),
+                    to: g.to.alpha(g.to.a * (1.0f32 - t)),
+                    has_via: g.has_via,
+                    from_at: g.from_at,
+                    via_at: g.via_at,
+                    to_at: g.to_at,
+                })
+            }
+        },
+        Option::None => match to {
+            Option::Some(b) => {
+                let g = copy_gradient(&b)
+                Option::Some(Gradient {
+                    kind: g.kind,
+                    angle: g.angle,
+                    from: g.from.alpha(g.from.a * t),
+                    via: g.via.alpha(g.via.a * t),
+                    to: g.to.alpha(g.to.a * t),
+                    has_via: g.has_via,
+                    from_at: g.from_at,
+                    via_at: g.via_at,
+                    to_at: g.to_at,
+                })
+            }
+            Option::None => Option::None,
+        },
+    }
+}
+
+impl Look {
+    /// 比较基础样式与状态样式，只记录外观字段差异。
+    fn diff(base: &Style, changed: &Style): Look {
+        let bg_changed = !opt_color_eq(&base.background, &changed.background)
+        let grad_changed = !opt_gradient_eq(&base.gradient, &changed.gradient)
+        let border_changed = !opt_border_eq(&base.border, &changed.border)
+        let mut bs: Option<BorderStyle> = Option::None
+        if border_style_tag(&base.border_style) != border_style_tag(&changed.border_style) {
+            bs = Option::Some(changed.border_style.dup())
+        }
+        let radius_changed = !corners_eq(&base.radius, &changed.radius)
+        let shadow_changed = !opt_shadow_eq(&base.shadow, &changed.shadow)
+        let mut ox: Option<f32> = Option::None
+        if base.shadow_offset_x != changed.shadow_offset_x {
+            ox = Option::Some(changed.shadow_offset_x)
+        }
+        let mut sp: Option<f32> = Option::None
+        if base.shadow_spread != changed.shadow_spread {
+            sp = Option::Some(changed.shadow_spread)
+        }
+        let ring_changed = !opt_border_eq(&base.ring, &changed.ring)
+        let mut op: Option<f32> = Option::None
+        if base.opacity != changed.opacity {
+            op = Option::Some(changed.opacity)
+        }
+        return Look {
+            has_background: bg_changed,
+            background: copy_opt_color(&changed.background),
+            has_gradient: grad_changed,
+            gradient: copy_opt_gradient(&changed.gradient),
+            has_border: border_changed,
+            border: copy_opt_border(&changed.border),
+            border_style: bs,
+            has_radius: radius_changed,
+            radius: changed.radius,
+            has_shadow: shadow_changed,
+            shadow: copy_opt_shadow(&changed.shadow),
+            shadow_offset_x: ox,
+            shadow_spread: sp,
+            has_ring: ring_changed,
+            ring: copy_opt_border(&changed.ring),
+            opacity: op,
+        }
+    }
+
+    fn is_empty(&self): bool {
+        if self.has_background || self.has_gradient || self.has_border || self.has_radius || self.has_shadow || self.has_ring {
+            return false
+        }
+        if self.border_style.is_some() || self.opacity.is_some() {
+            return false
+        }
+        return true
+    }
+
+    /// 从 `base` 向本状态外观按 `t`（0..1）混合（颜色/渐变/边框/阴影线性混合，
+    /// 线型在 t>=0.5 切换，圆角逐角插值，透明度线性插值；对齐 cpui `Look::blend`）。
+    fn blend(&self, base: &Style, t: f32): Style {
+        if t <= 0.0f32 {
+            return base.dup()
+        }
+        let mut s = base.dup()
+        if self.has_background {
+            s.background = blend_color(&base.background, &self.background, t)
+        }
+        if self.has_gradient {
+            s.gradient = blend_gradient(&base.gradient, &self.gradient, t)
+        }
+        if self.has_border {
+            s.border = blend_line(&base.border, &self.border, t)
+        }
+        match &self.border_style {
+            Option::Some(bs) => {
+                if t >= 0.5f32 {
+                    s.border_style = bs.dup()
+                }
+            }
+            Option::None => {}
+        }
+        if self.has_radius {
+            let from = base.radius
+            let to = self.radius
+            s.radius = Corners {
+                top_left: from.top_left + (to.top_left - from.top_left) * t,
+                top_right: from.top_right + (to.top_right - from.top_right) * t,
+                bottom_right: from.bottom_right + (to.bottom_right - from.bottom_right) * t,
+                bottom_left: from.bottom_left + (to.bottom_left - from.bottom_left) * t,
+            }
+        }
+        if self.has_shadow {
+            s.shadow = blend_shadow(&base.shadow, &self.shadow, t)
+        }
+        match &self.shadow_offset_x {
+            Option::Some(v) => {
+                s.shadow_offset_x = base.shadow_offset_x + (v - base.shadow_offset_x) * t
+            }
+            Option::None => {}
+        }
+        match &self.shadow_spread {
+            Option::Some(v) => {
+                s.shadow_spread = base.shadow_spread + (v - base.shadow_spread) * t
+            }
+            Option::None => {}
+        }
+        if self.has_ring {
+            s.ring = blend_line(&base.ring, &self.ring, t)
+        }
+        match &self.opacity {
+            Option::Some(v) => {
+                s.opacity = base.opacity + (v - base.opacity) * t
+            }
+            Option::None => {}
+        }
+        return s
+    }
+}
+
 impl Style {
     /// 默认样式：竖排、贴内容、左上对齐。
     fn default(): Style {

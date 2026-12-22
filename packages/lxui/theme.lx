@@ -2,6 +2,18 @@
 
 use @color::Color
 
+/// 动效类别（对齐 cpui `MotionEffect`）：主题可按类别单独关闭过渡动画。
+pub copy enum MotionEffect {
+    /// 滚动。
+    Scroll,
+    /// 列表重排。
+    Reorder,
+    /// 弹层出现/消失。
+    Popup,
+    /// 控件反馈（hover/active/focus 渐变等）。
+    Feedback,
+}
+
 /// 设计令牌：色彩 + 字号 + 圆角/控件尺寸 + 间距/动画。
 pub copy struct Theme {
     pub background: Color,
@@ -46,6 +58,11 @@ pub copy struct Theme {
     pub row_height: f32,
     pub spacing: f32,
     pub motion: f32,
+    /// 各类动效开关（`motion > 0` 时按类别生效）。
+    pub motion_scroll: bool,
+    pub motion_reorder: bool,
+    pub motion_popup: bool,
+    pub motion_feedback: bool,
     pub disabled_opacity: f32,
 }
 
@@ -95,6 +112,10 @@ impl Theme {
             row_height: 28.0f32,
             spacing: 8.0f32,
             motion: 0.12f32,
+            motion_scroll: true,
+            motion_reorder: true,
+            motion_popup: true,
+            motion_feedback: true,
             disabled_opacity: 0.5f32,
         }
     }
@@ -144,8 +165,52 @@ impl Theme {
             row_height: 28.0f32,
             spacing: 8.0f32,
             motion: 0.12f32,
+            motion_scroll: true,
+            motion_reorder: true,
+            motion_popup: true,
+            motion_feedback: true,
             disabled_opacity: 0.5f32,
         }
+    }
+
+    /// 某类动效是否开启（`motion > 0` 且该类别开关为真；对齐 cpui `Theme::motion_enabled`）。
+    fn motion_enabled(&self, effect: MotionEffect): bool {
+        if self.motion <= 0.0f32 {
+            return false
+        }
+        return match effect {
+            MotionEffect::Scroll => self.motion_scroll,
+            MotionEffect::Reorder => self.motion_reorder,
+            MotionEffect::Popup => self.motion_popup,
+            MotionEffect::Feedback => self.motion_feedback,
+        }
+    }
+
+    /// 开关某类动效（对齐 cpui `Theme::with_motion_effect`）。
+    fn with_motion_effect(self, effect: MotionEffect, on: bool): Theme {
+        let mut t = self
+        match effect {
+            MotionEffect::Scroll => {
+                t.motion_scroll = on
+            }
+            MotionEffect::Reorder => {
+                t.motion_reorder = on
+            }
+            MotionEffect::Popup => {
+                t.motion_popup = on
+            }
+            MotionEffect::Feedback => {
+                t.motion_feedback = on
+            }
+        }
+        return t
+    }
+
+    /// 设置过渡时长（秒；0 关闭所有过渡动画）。
+    fn with_motion(self, motion: f32): Theme {
+        let mut t = self
+        t.motion = motion
+        return t
     }
 
     /// 背景亮度低于 0.5 视为暗色主题。

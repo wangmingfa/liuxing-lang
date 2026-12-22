@@ -568,6 +568,13 @@
 //!   且不改变哈希，`damaged == 0` 时跳过重绘；`response.lx` 新增 `FrameOutput { damaged, redrawn }`；
 //! - `examples/stage8_demo/main.lx` 追加第 10 节 damaged 断言（15 行输出）。
 //!
+//!
+//! 阶段 8 测试移植第七批（设计稿 §7.79）：
+//! - `style.lx` 新增 `Look`（`diff`/`is_empty`/`blend`）与颜色/线/阴影/渐变混合辅助；
+//! - `widget.lx` 新增 `hover_look`/`active_look`/`focus_look` 与 `hover`/`active`/`focus_within`；
+//! - `theme.lx` 新增 `MotionEffect` 与 4 个动效开关、`motion_enabled`/`with_motion_effect`/`with_motion`；
+//! - `event.lx` 新增 `Anim`、动画时钟字段与 `advance`；`dispatch.lx` 新增 `apply_states` 按帧推进；
+//! - 新增 `examples/stage8_states/`（11 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

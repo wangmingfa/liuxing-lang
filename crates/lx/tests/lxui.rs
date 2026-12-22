@@ -1658,3 +1658,45 @@ fn stage8_password_ports_cpui_password_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阶段 8 测试移植第七批：cpui states.rs 状态样式与过渡动画断言。
+#[test]
+fn stage8_states_ports_cpui_state_style_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-states-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_states/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 states demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "state_hover base=16777215",
+            "state_hover hover=1056816",
+            "state_child_hover card=1056816",
+            "state_press active=4214880",
+            "state_release hover=1056816",
+            "state_leave base=16777215",
+            "state_focus_within edge=16711680",
+            "state_motion midway=true in_flight=true settled=1056816",
+            "state_scroll_off hover_mid=true hover_end=1056816 focus_mid=true focus_end=16711680",
+            "state_feedback_off immediate=1056816 repaint=false",
+            "state_feedback_on repaint=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

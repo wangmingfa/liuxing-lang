@@ -70,6 +70,16 @@ impl Event {
 /// 双击时间窗口（秒），对齐 cpui 默认 0.3s。
 pub const DOUBLE_CLICK_GAP: f64 = 0.3
 
+/// 状态样式过渡动画条目（按 `(id, slot)` 记录：slot 0 hover / 1 active / 2 focus_within）。
+pub struct Anim {
+    pub id: u64,
+    pub slot: u8,
+    pub from: f32,
+    pub to: f32,
+    pub progress: f32,
+    pub shown: f32,
+}
+
 /// 跨帧输入状态：指针、按键、命中链、焦点与点击计数。
 /// 每帧开头由 `dispatch` 调 `begin_frame` 清掉「本帧边沿」，跨帧字段（按键按住、焦点、hover 链）保留。
 pub struct InputState {
@@ -141,6 +151,16 @@ pub struct InputState {
     pub focus_order: Vec<u64>,
     /// 跨帧切换状态（开启态的节点 id，如 password reveal；默认关闭不登记）。
     pub toggles: Vec<u64>,
+    /// 状态样式过渡动画条目（由 `apply_states` 按帧推进）。
+    pub anims: Vec<Anim>,
+    /// 上一帧时间（秒，`apply_states` 计算帧间隔用）。
+    pub last_time: f64,
+    /// 是否已有上一帧时间。
+    pub has_time: bool,
+    /// 最近一帧的帧间隔（秒）。
+    pub dt: f32,
+    /// 最近一帧是否仍有过渡动画在途（宿主据此继续请求下一帧）。
+    pub repaint: bool,
 }
 
 impl InputState {
@@ -186,6 +206,11 @@ impl InputState {
             time: 0.0,
             focus_order: Vec::new(),
             toggles: Vec::new(),
+            anims: Vec::new(),
+            last_time: 0.0,
+            has_time: false,
+            dt: 0.0f32,
+            repaint: false,
         }
     }
 
@@ -355,6 +380,11 @@ impl InputState {
         self.click_id = copy_opt(id)
         self.click_time = self.time
     }
+}
+
+/// 推进状态时钟（秒）：下一次 `apply_states` 按帧间隔推进过渡动画。
+pub fn advance(state: &mut InputState, seconds: f64) {
+    state.time = state.time + seconds
 }
 
 /// 复制一个 `Option<u64>`（lx 里 `Option<T>` 不按 Copy 处理，跨字段赋值要显式拷）。

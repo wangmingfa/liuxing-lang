@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 状态样式与动画：`hover`/`active`/`focus_within` 状态样式与过渡动画时长 | wangmingfa | `feat/lxui-state-styles` | 2026-12-22 | `packages/lxui/style.lx`、`packages/lxui/widget.lx`、`packages/lxui/theme.lx`、`packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx`、`packages/lxui/examples/stage8_states/main.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

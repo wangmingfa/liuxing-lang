@@ -547,6 +547,10 @@ fn theme_hash(t: &Theme): u64 {
         h = hash_f32(h, fs[j])
         j = j + 1
     }
+    h = hash_bool(h, t.motion_scroll)
+    h = hash_bool(h, t.motion_reorder)
+    h = hash_bool(h, t.motion_popup)
+    h = hash_bool(h, t.motion_feedback)
     return h
 }
 
