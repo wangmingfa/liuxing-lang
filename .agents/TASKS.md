@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui password reveal：password().revealable() 显示/隐藏按钮与无障碍 PasswordInput/MultilineTextInput 角色 | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/examples/stage8_password/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -39,7 +40,6 @@
 | P2 | lxui 无障碍运行时：assistive actions（Click/SetValue/StepSlider）、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪（当前 `accessibility.lx` 仅静态语义树，无动作/模态/焦点跟踪） | 大 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `access.rs`）；验收：模态打开时背景不可交互且无障碍树只含对话框，关闭后焦点恢复 |
 | P2 | lxui 键盘消费与快捷键：聚焦控件吞编辑键（文本输入吞 Backspace/Left 放 Escape；按钮只吞 Space/Enter）、未聚焦按键上报 UI（`ui.key_pressed`）、对话框保留 Escape、focus replay（当前 `dispatch` 只做焦点与 Enter 点击，无按键消费/上报模型） | 大 | `packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `keys.rs`）；验收：对应 6 条键盘测试可移植 |
 | P2 | lxui zoom：`set_zoom` 缩放布局/指针/无障碍，缩放范围 [0.5, 3.0]，NaN→1.0 | 中 | `packages/lxui/layout.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `zoom.rs`）；验收：zoom 后窗口逻辑尺寸、命中点与无障碍边界同步缩放 |
-| P2 | lxui password reveal：`password().revealable()` 显示/隐藏按钮与无障碍 PasswordInput/MultilineTextInput 角色 | 小 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `password.rs`）；验收：可切换明文/密文并上报对应无障碍角色 |
 | P2 | lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `sorting.rs`）；验收：排序状态循环与无障碍方向可断言 |
 | P2 | lxui 文本选择与剪贴板：`selectable` 文本拖选复制、双击选词、三击全选、文本输入双击选词 | 大 | `packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `selection.rs`）；验收：选择区间与复制内容可断言 |
 | P2 | lxui 主题运行时与控件高度接线：appearance 切换 light/dark 渐入动画、控件高度取自主题（按钮/输入框/select/tabs 当前硬编码 32，`compact()` 不改变控件布局）、scoped theme（`with_theme`）、`painter_reports_the_interaction_state`、系统 `text_scale` 接入（token 派生/`with_radius`/`compact`/`with_text_scale` 已由 §7.74 落地） | 中 | `packages/lxui/theme.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/dispatch.lx` | 12-22 阶段 8 测试移植第二批更新（cpui `theme.rs`）；验收：主题切换动画与控件高度随主题/compact 变化可断言 |

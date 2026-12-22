@@ -6,13 +6,34 @@
 use @color::Color
 use @font::text_height
 use @font::text_width
+use @geom::Rect
 use @linebreak::wrap_to_string
 use @style::PairLayout
 use @style::Pin
 use @style::Place
 use @style::Sizing
 use @style::Style
+use @text::graphemes
 use @theme::Theme
+
+/// 密码掩码文本：每个字素簇一个 `•`（对齐 cpui `editor.rs::masked`）。
+pub fn mask_text(text: str): str {
+    let gs = graphemes(text)
+    let mut out = ""
+    let n = gs.len()
+    let mut i: usize = 0
+    while i < n {
+        out = out + "•"
+        i = i + 1
+    }
+    return out
+}
+
+/// 密码显示/隐藏按钮的命中与绘制矩形（输入框右侧 28 逻辑像素，按 `scale` 缩放）。
+pub fn reveal_button_rect(rect: &Rect, scale: f32): Rect {
+    let bw = 28.0f32 * scale
+    return Rect::new(rect.right() - bw, rect.y, bw, rect.height)
+}
 
 /// 图像适配模式（对齐 CSS object-fit 的四种常见形态）。
 pub copy enum ImageFit {
@@ -334,6 +355,12 @@ pub struct Widget {
     pub icon_only: bool,
     /// 提示文案（无障碍描述 / tooltip，对齐 cpui `Element::tooltip`）。
     pub tooltip: str,
+    /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
+    pub password: bool,
+    /// 密码可切换明文/密文：右侧显示 eye/eye_off 按钮（对齐 cpui `TextInput::revealable`）。
+    pub revealable: bool,
+    /// 当前是否已显示明文（由 dispatch 按跨帧切换状态写入）。
+    pub revealed: bool,
     /// 主键点击完成。
     pub on_click: Option<fn()>,
     /// 右键点击完成。
@@ -366,6 +393,8 @@ pub struct Widget {
     pub on_paste: Option<fn()>,
     /// 可关闭控件的关闭按钮被点击。
     pub on_close: Option<fn()>,
+    /// 明文/密文切换按钮被点击。
+    pub on_reveal: Option<fn()>,
     /// 无障碍角色（None=从 Content 自动推断；Some(r)=显式角色，见 accessibility.lx）。
     pub a11y_role: Option<u32>,
 }
@@ -398,6 +427,9 @@ impl Widget {
             icon: "",
             icon_only: false,
             tooltip: "",
+            password: false,
+            revealable: false,
+            revealed: false,
             on_click: Option::None,
             on_secondary_click: Option::None,
             on_middle_click: Option::None,
@@ -414,6 +446,7 @@ impl Widget {
             on_submit: Option::None,
             on_paste: Option::None,
             on_close: Option::None,
+            on_reveal: Option::None,
             a11y_role: Option::None,
         }
     }
@@ -713,6 +746,38 @@ impl Widget {
         let mut w = self
         w.tooltip = text
         return w
+    }
+
+    /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
+    fn password(self): Widget {
+        let mut w = self
+        w.password = true
+        return w
+    }
+
+    /// 密码可切换明文/密文（对齐 cpui `TextInput::revealable`；需配合 `password()`）。
+    fn revealable(self): Widget {
+        let mut w = self
+        w.revealable = true
+        return w
+    }
+
+    /// 明文/密文切换按钮点击回调。
+    fn on_reveal(self, f: fn()): Widget {
+        let mut w = self
+        w.on_reveal = Option::Some(f)
+        return w
+    }
+
+    /// 是否显示明文/密文切换按钮（仅密码输入且 `revealable` 为真）。
+    fn shows_reveal(&self): bool {
+        if !self.password || !self.revealable {
+            return false
+        }
+        return match &self.content {
+            Content::TextInput { .. } => true,
+            _ => false,
+        }
     }
 
     fn on_click(self, f: fn()): Widget {
@@ -1133,6 +1198,11 @@ impl Widget {
     fn textarea_value(text: str, placeholder: str, h: f32): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(h)
         return Widget::new(style, Content::Textarea { text: text, placeholder: placeholder }, Vec::new())
+    }
+
+    /// 默认 3 行多行文本域（`textarea`，高 96，对齐 cpui `textarea` 默认 3 行）。
+    fn textarea_default(placeholder: str): Widget {
+        return Widget::textarea(placeholder, 96.0f32)
     }
 
     /// 下拉选择（`select`），未选值（显示 placeholder）；paint 画输入框 + 分隔线 + 下拉箭头。

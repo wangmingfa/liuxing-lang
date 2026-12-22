@@ -1585,3 +1585,39 @@ fn stage8_icons_ports_cpui_icon_geometry_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 阶段 8 测试移植第四批：cpui password.rs 密码显示/隐藏与 textarea 默认 3 行。
+#[test]
+fn stage8_password_ports_cpui_password_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-password-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_password/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 password demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "password_hidden role=30 masked=true show_button=true",
+            "password_show plain=true hide_button=true",
+            "password_hide masked=true show_button=true",
+            "password_secret unchanged=true",
+            "textarea_rows line=32 area=96 ok=true role=31 multiline=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

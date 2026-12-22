@@ -139,6 +139,8 @@ pub struct InputState {
     pub time: f64,
     /// 本帧焦点候选序列（dispatch 按先序重建，Tab 循环用）。
     pub focus_order: Vec<u64>,
+    /// 跨帧切换状态（开启态的节点 id，如 password reveal；默认关闭不登记）。
+    pub toggles: Vec<u64>,
 }
 
 impl InputState {
@@ -183,6 +185,39 @@ impl InputState {
             pasted: false,
             time: 0.0,
             focus_order: Vec::new(),
+            toggles: Vec::new(),
+        }
+    }
+
+    /// 切换状态是否开启。
+    fn is_toggled(&self, id: u64): bool {
+        let n = self.toggles.len()
+        let mut k: usize = 0
+        while k < n {
+            if self.toggles[k] == id {
+                return true
+            }
+            k = k + 1
+        }
+        return false
+    }
+
+    /// 设置切换状态（开启则登记 id，关闭则移除）。
+    fn set_toggled(&mut self, id: u64, on: bool) {
+        let n = self.toggles.len()
+        let mut at: i64 = -1i64
+        let mut k: usize = 0
+        while k < n {
+            if self.toggles[k] == id {
+                at = k as i64
+            }
+            k = k + 1
+        }
+        if on && at < 0i64 {
+            self.toggles.push(id)
+        }
+        if !on && at >= 0i64 {
+            let _ = self.toggles.remove(at as usize)
         }
     }
 

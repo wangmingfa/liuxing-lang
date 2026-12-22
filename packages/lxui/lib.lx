@@ -547,6 +547,14 @@
 //! - `icons.lx` 移植 cpui-icons 整像素 placement（Minus 16px 在 ×1/×1.25 下含纯黑且最多 2 像素）；
 //!   `examples/stage8_icons/` 扩为 6 行断言。
 //!
+//! 阶段 8 测试移植第四批（设计稿 §7.76）：
+//! - `widget.lx` 新增 `password`/`revealable`/`revealed`/`on_reveal` 与 `password()`/`revealable()`/`on_reveal()`，
+//!   新增 `mask_text`/`reveal_button_rect` 与 `textarea_default`（默认 3 行高 96）；
+//! - `event.lx` 新增跨帧 `toggles` 与 `is_toggled`/`set_toggled`；`dispatch.lx` 点击右侧 28px 切换明文/密文；
+//! - `paint.lx` 隐藏时按 `•` 掩码绘制并画 `eye`/`eye_off` 按钮；`accessibility.lx` 新增
+//!   `ROLE_PASSWORD_INPUT`/`ROLE_MULTILINE_TEXT_INPUT` 与 `A11yNode.value`，并导出 Show/Hide password 按钮；
+//! - 新增 `examples/stage8_password/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

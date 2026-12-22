@@ -1,0 +1,141 @@
+// lxui 阶段 8 测试移植第四批：对照 cpui 集成测试 password.rs 移植密码显示/隐藏与
+// textarea 默认 3 行断言（无障碍 PasswordInput/MultilineTextInput 角色、value 掩码/明文切换、
+// Show/Hide password 按钮标签与 toggled 状态、textarea 高度 > 2 × 单行高度）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_password/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_BUTTON
+use lxui::accessibility::ROLE_MULTILINE_TEXT_INPUT
+use lxui::accessibility::ROLE_PASSWORD_INPUT
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
+use lxui::layout::layout_widget
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn two(a: Widget, b: Widget): Vec<Widget> {
+    let mut v: Vec<Widget> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+
+fn click_events(x: f32, y: f32, t: f64): Vec<Event> {
+    let mut v: Vec<Event> = Vec::new()
+    v.push(Event::Move { x: x, y: y, time: t })
+    v.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: t + 0.1f64 })
+    v.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: t + 0.2f64 })
+    return v
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): i32 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn find_button(nodes: &Vec<A11yNode>, label: str): i32 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_BUTTON && nodes[i].label == label {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn secret_of(w: &Widget): str {
+    return match &w.content {
+        Content::TextInput { text, .. } => text,
+        _ => "",
+    }
+}
+
+fn main() {
+    let mut root = Widget::column(
+        20.0f32,
+        12.0f32,
+        two(
+            Widget::text_input_value("hunter2", "Password").password().revealable(),
+            Widget::textarea_default("Notes"),
+        ),
+    )
+    let tree = layout_widget(&root, 340.0f32, 300.0f32)
+    let ir = tree.rect_of(1)
+    let ar = tree.rect_of(2)
+    let line_h = ir.height
+    let area_h = ar.height
+    let rows_ok = area_h > 2.0f32 * line_h
+
+    // ---- 1. 初始隐藏：PasswordInput 的 value 不是明文，Show password 按钮未 toggled ----
+    let nodes0 = extract_accessibility(&root)
+    let pi0 = find_role(&nodes0, ROLE_PASSWORD_INPUT)
+    let mut hidden_val = ""
+    if pi0 >= 0 {
+        hidden_val = nodes0[pi0 as usize].value
+    }
+    let bi0 = find_button(&nodes0, "Show password")
+    let mut show_ok = false
+    if bi0 >= 0 {
+        show_ok = nodes0[bi0 as usize].states.checked == false
+    }
+    let masked = hidden_val != "hunter2" && hidden_val != ""
+    println(`password_hidden role=${ROLE_PASSWORD_INPUT} masked=${masked} show_button=${show_ok}`)
+
+    // ---- 2. 点击 Show password：value 变明文，按钮变 Hide password 且 toggled ----
+    let cx = ir.x + ir.width - 14.0f32
+    let cy = ir.y + ir.height / 2.0f32
+    let mut st = InputState::new()
+    let ev1 = click_events(cx, cy, 0.1f64)
+    let _r1 = dispatch(&mut st, &mut root, &tree, &ev1)
+    let nodes1 = extract_accessibility(&root)
+    let pi1 = find_role(&nodes1, ROLE_PASSWORD_INPUT)
+    let mut shown_val = ""
+    if pi1 >= 0 {
+        shown_val = nodes1[pi1 as usize].value
+    }
+    let bi1 = find_button(&nodes1, "Hide password")
+    let mut hide_ok = false
+    if bi1 >= 0 {
+        hide_ok = nodes1[bi1 as usize].states.checked == true
+    }
+    println(`password_show plain=${shown_val == "hunter2"} hide_button=${hide_ok}`)
+
+    // ---- 3. 再点 Hide password：value 回到掩码，按钮回到 Show password ----
+    let ev2 = click_events(cx, cy, 0.5f64)
+    let _r2 = dispatch(&mut st, &mut root, &tree, &ev2)
+    let nodes2 = extract_accessibility(&root)
+    let pi2 = find_role(&nodes2, ROLE_PASSWORD_INPUT)
+    let mut hidden_val2 = ""
+    if pi2 >= 0 {
+        hidden_val2 = nodes2[pi2 as usize].value
+    }
+    let bi2 = find_button(&nodes2, "Show password")
+    let mut show_ok2 = false
+    if bi2 >= 0 {
+        show_ok2 = nodes2[bi2 as usize].states.checked == false
+    }
+    let masked2 = hidden_val2 != "hunter2" && hidden_val2 != ""
+    println(`password_hide masked=${masked2} show_button=${show_ok2}`)
+
+    // ---- 4. 应用侧 secret 始终不变 ----
+    println(`password_secret unchanged=${secret_of(&root.children[0]) == "hunter2"}`)
+
+    // ---- 5. textarea 默认 3 行：高度 > 2 × 单行高度，且角色为 MultilineTextInput ----
+    let ta_role = find_role(&nodes2, ROLE_MULTILINE_TEXT_INPUT)
+    let ta_ok = ta_role >= 0 && ROLE_MULTILINE_TEXT_INPUT == 31u32
+    println(`textarea_rows line=${line_h as i32} area=${area_h as i32} ok=${rows_ok} role=${ROLE_MULTILINE_TEXT_INPUT} multiline=${ta_ok}`)
+}

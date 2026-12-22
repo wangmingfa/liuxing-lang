@@ -15,6 +15,7 @@ use @layout::LayoutTree
 use @layout::layout_widget
 use @response::Response
 use @widget::Widget
+use @widget::reveal_button_rect
 
 /// 稳定帧重建上限（P13 拍板 A：派发后状态变了就重跑 build，直到无触发或到上限）。
 pub const MAX_STABLE_PASSES: i32 = 8
@@ -404,10 +405,25 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     let focusable = w.focusable
     let closable = w.closable
     let wheel_on = opt_eq(&wt, id)
+    let reveal = w.shows_reveal()
+    if reveal {
+        w.revealed = state.is_toggled(id)
+    }
 
     let mut r = response_for(& * state, id, rect, focusable, wheel_on)
     if closable && r.clk {
         r.cls = true
+    }
+    if reveal && r.clk {
+        let p = Point::new(state.px, state.py)
+        let br = reveal_button_rect(&rect, 1.0f32)
+        if br.contains(&p) {
+            let next = !w.revealed
+            state.set_toggled(id, next)
+            w.revealed = next
+            r.clk = false
+            fire(&mut w.on_reveal, true, &mut * fired)
+        }
     }
 
     fire(&mut w.on_click, r.clk, &mut * fired)

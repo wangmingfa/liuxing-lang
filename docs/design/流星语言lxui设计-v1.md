@@ -1162,6 +1162,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：placement 只对轴对齐直线段计 stem，离散曲线只参与包围盒夹取；tooltip 只进无障碍描述、不画浮层；icon-only 按钮高度仍取样式固定高度（32），未接 `Theme::control_height`；未加 cpui 的「icon-only 需 tooltip」debug 断言；按钮图标尺寸固定 16，不随字号缩放。
 - **踩坑**：`let mut has_icon` 与函数 `has_icon` 同名会遮蔽函数（改名 `has_glyph`）；`paint_button` 的 `icon` 形参写 `&str` 会与调用处 `w.icon`（`str`）冲突，统一用 `str`；lx 没有 `vec!` 宏，示例里用 `Vec::new()` + `push` 辅助函数；`match &Option<Color>` 的 `Some(c)` 中 `c` 已是 `Color`，写 `*c` 报 LX0228；cpui 直线测试显式 `text_color(0x000000)`，用主题前景色 `0x18181b` 时满覆盖像素是 24 而非 0，断言会误判。
 
+### 7.76 阶段 8 测试移植第四批：password reveal 与 Textarea 角色（2026-12-22）
+
+对照 cpui `tests/integration/password.rs`（`the_button_shows_the_password_and_hides_it_again`、`a_text_area_has_three_rows`）与 `ui/text_input.rs`，补齐密码显示/隐藏按钮、掩码绘制与无障碍 `PasswordInput`/`MultilineTextInput` 角色。
+
+- **`widget.lx`**：`Widget` 新增字段 `password: bool`、`revealable: bool`、`revealed: bool`、`on_reveal: Option<fn()>`，链式方法 `password()`、`revealable()`、`on_reveal(f)`；新增 `shows_reveal()`（仅 `password && revealable` 且内容为 `TextInput` 时为真）、顶层 `mask_text(text)`（按字素簇每个输出一个 `•`，对齐 cpui `editor.rs::masked`）、`reveal_button_rect(rect, scale)`（输入框右侧 28 逻辑像素）、`Widget::textarea_default(placeholder)`（高 96 = 3 行，对齐 cpui `textarea` 默认 3 行；原 `textarea(placeholder, h)` 签名不变）。
+- **跨帧切换状态（`event.lx` / `dispatch.lx`）**：`InputState` 新增 `toggles: Vec<u64>`（开启态节点 id，默认关闭不登记）与 `is_toggled`/`set_toggled`；`walk_dispatch` 每帧把 `w.revealed` 同步为 `state.is_toggled(id)`；当 `shows_reveal()` 且本帧点击落在 `reveal_button_rect(rect, 1.0)` 内时翻转状态、写回 `w.revealed`、清掉输入框自身的 `r.clk`（不触发 `on_click`）并触发 `on_reveal`。`revealed` 不持久化在值树里，宿主每帧重建仍由 `InputState` 保持。
+- **绘制（`paint.lx`）**：`paint_text_input` 增加 `w: &Widget` 参数；`shows_reveal()` 时右侧留出 28px 按钮区并画 16px `eye`/`eye_off` 图标（取 `theme.muted_foreground`）；`password && !revealed` 时用 `mask_text(text)` 作为绘制文本，空文本仍显示 placeholder。
+- **无障碍（`accessibility.lx`）**：新增角色常量 `ROLE_PASSWORD_INPUT = 30`、`ROLE_MULTILINE_TEXT_INPUT = 31`；`infer_role` 改为接 `&Widget`：`TextInput` 按 `w.password` 分流 `PasswordInput`/`TextBox`，`Textarea` 固定 `MultilineTextInput`；`A11yNode` 新增 `value: str`（文本类控件取 `text`，密码隐藏时取 `mask_text(text)`）；`shows_reveal()` 的输入节点额外导出一个 `ROLE_BUTTON` 子节点，标签 `"Show password"`/`"Hide password"`，`states.checked = w.revealed`（对应 cpui `toggled`），`focusable = true`。
+- **验证**：新增 `examples/stage8_password/`（`lx.toml` + `main.lx`），输出 5 行：`password_hidden role=30 masked=true show_button=true`、`password_show plain=true hide_button=true`、`password_hide masked=true show_button=true`、`password_secret unchanged=true`、`textarea_rows line=32 area=96 ok=true role=31 multiline=true`；`crates/lx/tests/lxui.rs::stage8_password_ports_cpui_password_assertions` 逐行断言。
+- **边界（明确不做）**：不做文本编辑/IME/光标与选区（密码掩码只影响绘制与无障碍值）；reveal 按钮只支持指针点击，未加键盘快捷键与独立焦点遍历；无密码强度/自动填充；掩码固定 `•` 每字素一个，不按字符宽度；eye 图标固定 16px，未随字号缩放；未新增 DSL 属性绑定；`textarea_default` 仅提供 3 行默认高度，不改 `Content::Textarea` 的固有高度 64。
+- **踩坑**：lx 的 `impl` 内方法不能写 `pub`（报 `LX1002`），只有顶层自由函数可 `pub`；`A11yNode` 新增字段后所有构造点（`leaf`）需同步初始化；`dispatch` 里切 reveal 要同时清 `r.clk`，否则输入框的 `on_click` 会被同一次点击误触发。
+
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

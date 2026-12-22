@@ -11,6 +11,7 @@
 
 use @widget::Widget
 use @widget::Content
+use @widget::mask_text
 
 // ---- 角色常量（对齐 ARIA role 口径）----
 
@@ -101,6 +102,10 @@ pub const ROLE_NAVIGATION: u32 = 27
 pub const ROLE_TABLIST: u32 = 28
 /// 表单（Form）。
 pub const ROLE_FORM: u32 = 29
+/// 密码输入（password 输入框）。
+pub const ROLE_PASSWORD_INPUT: u32 = 30
+/// 多行文本输入（textarea）。
+pub const ROLE_MULTILINE_TEXT_INPUT: u32 = 31
 
 // ---- 状态 ----
 
@@ -137,6 +142,8 @@ pub struct A11yNode {
     pub role: u32,
     pub label: str,
     pub description: str,
+    /// 输入值（文本类控件；密码隐藏时为掩码串）。
+    pub value: str,
     pub states: A11yState,
     pub children: Vec<usize>,
 }
@@ -147,6 +154,7 @@ impl A11yNode {
             role: role,
             label: label,
             description: "",
+            value: "",
             states: states,
             children: Vec::new(),
         }
@@ -156,10 +164,10 @@ impl A11yNode {
 // ---- 角色推断 ----
 
 /// 从 Content 推断无障碍角色；显式 a11y_role 优先。
-fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
-    match explicit {
+fn infer_role(w: &Widget): u32 {
+    match &w.a11y_role {
         Option::Some(r) => r,
-        Option::None => match content {
+        Option::None => match &w.content {
             Content::Box => ROLE_NONE,
             Content::Text { .. } => ROLE_TEXT,
             Content::Rule { .. } => ROLE_NONE,
@@ -176,8 +184,8 @@ fn infer_role(content: &Content, explicit: &Option<u32>): u32 {
             Content::DatePicker { .. } => ROLE_TEXTBOX,
             Content::DateRangePicker { .. } => ROLE_TEXTBOX,
             Content::Calendar { .. } => ROLE_GRID,
-            Content::TextInput { .. } => ROLE_TEXTBOX,
-            Content::Textarea { .. } => ROLE_TEXTBOX,
+            Content::TextInput { .. } => if w.password { ROLE_PASSWORD_INPUT } else { ROLE_TEXTBOX },
+            Content::Textarea { .. } => ROLE_MULTILINE_TEXT_INPUT,
             Content::NumberInput { .. } => ROLE_TEXTBOX,
             Content::Select { .. } => ROLE_COMBOBOX,
             Content::Combobox { .. } => ROLE_COMBOBOX,
@@ -266,6 +274,19 @@ fn label_of(content: &Content): str {
     }
 }
 
+/// 从 Widget 取输入值（文本类控件；密码隐藏时返回掩码串）。
+fn value_of(w: &Widget): str {
+    return match &w.content {
+        Content::TextInput { text, .. } => if w.password && !w.revealed { mask_text(text) } else { text },
+        Content::Textarea { text, .. } => text,
+        Content::NumberInput { text, .. } => text,
+        Content::Select { text, .. } => text,
+        Content::Combobox { text, .. } => text,
+        Content::TimeInput { text, .. } => text,
+        _ => "",
+    }
+}
+
 /// 从 Widget 推断状态。
 fn state_of(w: &Widget): A11yState {
     let mut s = A11yState::empty()
@@ -297,7 +318,7 @@ pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
 /// 递归导出：返回当前子树的扁平节点列表，children 索引在拼接后回填。
 /// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
 fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
-    let role = infer_role(&w.content, &w.a11y_role)
+    let role = infer_role(w)
     // Box 有子节点 → Container（不是装饰性）
     let role = if role == ROLE_NONE && !w.children.is_empty() {
         ROLE_CONTAINER
@@ -324,6 +345,7 @@ fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
     let label = label_of(&w.content)
     let states = state_of(w)
     let mut my_node = A11yNode::leaf(role, label, states)
+    my_node.value = value_of(w)
     if w.tooltip.len() > 0 {
         my_node.description = w.tooltip
     }
@@ -331,6 +353,16 @@ fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
     let mut result: Vec<A11yNode> = Vec::new()
     result.push(my_node)
     let my_idx = 0
+    if w.shows_reveal() {
+        let mut bs = A11yState::empty()
+        bs.focusable = true
+        bs.checked = w.revealed
+        let blabel = if w.revealed { "Hide password" } else { "Show password" }
+        let btn = A11yNode::leaf(ROLE_BUTTON, blabel, bs)
+        let bidx = result.len()
+        result.push(btn)
+        result[my_idx].children.push(child_base + bidx)
+    }
     let n = w.children.len()
     for i in 0..n {
         let child_start = result.len()
