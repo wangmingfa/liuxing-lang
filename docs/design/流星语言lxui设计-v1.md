@@ -1387,6 +1387,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 新增 `packages/lxui/examples/stage8_png_perf/`（3 行断言：960×600 编码解码往返一致、量化 PNG 可解码、16 位 PNG 往返一致）与 `crates/lx/tests/lxui.rs::stage8_png_perf_encodes_large_bitmap_with_roundtrip`。
 - 边界：仍为单线程逐候选评估；大图按固定 256KB 阈值切换快速评估，小图仍跑全部候选的 optimal 解析；`encode_quantized` 的颜色收集与中位切分保持原实现。
 
+### 7.94 阶段 8 测试移植第二十一批：主题同帧重建剩余（2026-12-22）
+
+对照 cpui `theme.rs::appearance_set_by_a_click_applies_to_the_same_frame` 与渐入动画断言，补齐主题同帧重建剩余验证：
+
+- `theme.lx`：新增 `ThemeRuntime.needs_repaint()`（渐入动画中返回真，宿主据此请求下一帧，对齐 cpui `FrameOutput.repaint`）。
+- `examples/stage8_theme_rebuild/` 新增 5 行断言：点击按钮触发回调置位 → 构建闭包调用 `set_appearance(Dark)` → `run_stable_themed` 同帧重建重排（`click same_frame=true passes=2 builds=4`）；外观渐入逐帧推进（`fade mid=true end=true frames=8 ok=true`，中间色存在、8 帧内结束落到暗色）；每帧重复 `set_appearance(Dark)` 不重启动画（`repeat dark=true animating=false`）；`advance(1s)` 直接落定（`settle dark=true animating=false`）。
+- `crates/lx/tests/lxui.rs::stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions` 同步逐行断言（共 10 行）。
+- 边界：渐入仍由宿主持有 `ThemeRuntime` 并显式 `advance(dt)`；构建闭包为普通 `fn` 不捕获环境（状态经 `&mut T` 传入）；同帧重建只重跑 build/layout 与空事件派发，不重放原始输入事件；不做控件高度过渡动画（与 cpui 一致，控件高度随主题直接切换）。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

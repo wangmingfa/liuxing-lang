@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 主题同帧重建剩余（输入重跑与渐入过渡断言） | wangmingfa | `feat/lxui-theme-rebuild-rest` | 12-22 | `packages/lxui/theme.lx`、`packages/lxui/examples/stage8_theme_rebuild/`、`crates/lx/tests/lxui.rs` |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询、编辑行改用 `ui` DSL `<span>` 片段 + `rich_spans` 自由函数、lxpf 键盘 UTF-8 文本/修饰键位图/`EVENT_MODIFIER` 与 Winc `keymap.lx` 快捷键接线、触摸板精确滚动、系统剪贴板桥接、damage 帧缓存重绘、独立窗口 resize 事件与完整 IME 候选/提交已落地，M2 交互编辑器壳完成；下一步推进 M3 工作区与命令） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
 
 

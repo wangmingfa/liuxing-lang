@@ -1664,6 +1664,10 @@ fn stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions() {
             "theme_rebuild font_size y=16->33 grew=true passes=1,2",
             "theme_rebuild anim dirty=true mid=true animating=true",
             "theme_rebuild dispatch dark=true passes=2 builds=3",
+            "theme_rebuild click same_frame=true passes=2 builds=4",
+            "theme_rebuild fade mid=true end=true frames=8 ok=true",
+            "theme_rebuild repeat dark=true animating=false",
+            "theme_rebuild settle dark=true animating=false",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

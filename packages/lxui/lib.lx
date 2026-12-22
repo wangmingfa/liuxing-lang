@@ -721,6 +721,13 @@
 //! - 新增 `examples/stage8_png_perf/`（3 行断言：大图往返一致、量化可解码、16 位往返）
 //!   与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 阶段 8 测试移植第二十一批（设计稿 §7.94）：
+//! - `theme.lx` 新增 `ThemeRuntime.needs_repaint()`（渐入动画中为真，宿主据此请求下一帧，
+//!   对齐 cpui `FrameOutput.repaint`）；
+//! - `examples/stage8_theme_rebuild/` 补齐输入触发的同帧重建（点击按钮回调置位 → 构建闭包
+//!   切外观 → 同帧重建重排）与外观渐入逐帧断言（中间色、结束落到目标、每帧重复设置
+//!   不重启动画、`advance(1s)` 直接落定），共 10 行断言。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

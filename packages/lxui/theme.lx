@@ -798,4 +798,9 @@ impl ThemeRuntime {
     fn is_animating(&self): bool {
         return self.animating
     }
+
+    /// 是否需要下一帧继续推进渐入（宿主据此请求重绘，对齐 cpui `FrameOutput.repaint`）。
+    fn needs_repaint(&self): bool {
+        return self.animating
+    }
 }

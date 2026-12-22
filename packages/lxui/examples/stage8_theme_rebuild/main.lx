@@ -9,6 +9,7 @@ use lxui::color::Color
 use lxui::dispatch::run_stable_themed
 use lxui::event::Event
 use lxui::event::InputState
+use lxui::event::MouseButton
 use lxui::layout::BuildCtx
 use lxui::layout::build_frame_themed
 use lxui::paint::render_widget
@@ -27,6 +28,28 @@ struct RebuildApp {
 struct FontApp {
     flip: bool,
     builds: i32,
+}
+
+struct ClickApp {
+    dark_at_top: bool,
+    builds: i32,
+}
+
+let mut g_clicked = false
+
+fn on_click_toggle() {
+    g_clicked = true
+}
+
+fn build_click(c: &mut BuildCtx, app: &mut ClickApp, rt: &mut ThemeRuntime): Widget {
+    app.builds = app.builds + 1
+    if g_clicked {
+        rt.set_appearance(Appearance::Dark)
+    }
+    app.dark_at_top = rt.theme().is_dark()
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::button("深色", "primary").on_click(on_click_toggle))
+    return Widget::container(Style::column().w(300.0f32).h(200.0f32), kids)
 }
 
 fn build_toggle(c: &mut BuildCtx, app: &mut RebuildApp, rt: &mut ThemeRuntime): Widget {
@@ -147,4 +170,60 @@ fn main() {
     app4.flip = true
     let _ = run_stable_themed(&mut ctx4, &mut istate, &mut app4, &mut rt4, &evs, build_toggle)
     println(`theme_rebuild dispatch dark=${app4.dark_at_top} passes=${ctx4.passes} builds=${app4.builds}`)
+
+    // ---- 5. 点击触发外观切换：输入派发 → 回调置位 → 同帧重建重排 ----
+    g_clicked = false
+    let mut rt5 = ThemeRuntime::new(Theme::light())
+    rt5.set_themes(still_light, still_dark)
+    let mut app5 = ClickApp { dark_at_top: false, builds: 0 }
+    let mut ctx5 = BuildCtx::new(300.0f32, 200.0f32)
+    let mut istate5 = InputState::new()
+    let evs0: Vec<Event> = Vec::new()
+    let _ = run_stable_themed(&mut ctx5, &mut istate5, &mut app5, &mut rt5, &evs0, build_click)
+    let before_dark = app5.dark_at_top
+    let mut evc: Vec<Event> = Vec::new()
+    evc.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 1.0f64 })
+    evc.push(Event::Press { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 1.1f64 })
+    evc.push(Event::Release { button: MouseButton::Left, x: 10.0f32, y: 10.0f32, time: 1.2f64 })
+    let _ = run_stable_themed(&mut ctx5, &mut istate5, &mut app5, &mut rt5, &evc, build_click)
+    let click_dark = app5.dark_at_top && rt5.theme().is_dark() && !before_dark
+    println(`theme_rebuild click same_frame=${click_dark} passes=${ctx5.passes} builds=${app5.builds}`)
+
+    // ---- 6. 外观渐入逐帧推进：中间色、结束落到目标、每帧重复设置不重启动画 ----
+    let mut rt6 = ThemeRuntime::new(Theme::light())
+    rt6.set_themes(Theme::light(), Theme::dark())
+    rt6.set_appearance(Appearance::Dark)
+    let mut frames = 0
+    let mut mid_seen = false
+    let mut last_key = 0u32
+    while rt6.needs_repaint() && frames < 60 {
+        rt6.advance(0.016f32)
+        let cur = rt6.theme()
+        let k = rgba_key(&cur.background)
+        if k != rgba_key(&base_light.background) && k != rgba_key(&base_dark.background) {
+            mid_seen = true
+        }
+        last_key = k
+        frames = frames + 1
+    }
+    let end_dark = last_key == rgba_key(&base_dark.background) && !rt6.is_animating()
+    let frames_ok = frames > 1 && frames < 60
+    println(`theme_rebuild fade mid=${mid_seen} end=${end_dark} frames=${frames} ok=${frames_ok}`)
+
+    let mut rt7 = ThemeRuntime::new(Theme::light())
+    rt7.set_themes(Theme::light(), Theme::dark())
+    rt7.set_appearance(Appearance::Dark)
+    let mut f7 = 0
+    while f7 < 8 {
+        rt7.set_appearance(Appearance::Dark)
+        rt7.advance(0.016f32)
+        f7 = f7 + 1
+    }
+    println(`theme_rebuild repeat dark=${rt7.theme().is_dark()} animating=${rt7.is_animating()}`)
+
+    let mut rt8 = ThemeRuntime::new(Theme::light())
+    rt8.set_themes(Theme::light(), Theme::dark())
+    rt8.set_appearance(Appearance::Dark)
+    rt8.advance(1.0f32)
+    println(`theme_rebuild settle dark=${rt8.theme().is_dark()} animating=${rt8.is_animating()}`)
 }
