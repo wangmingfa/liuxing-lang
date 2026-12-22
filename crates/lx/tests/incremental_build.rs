@@ -405,6 +405,102 @@ fn split_iterator_and_timer_polls_stay_out_of_public_header() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 第二十三批：此前未预热过 `Timeout` 的工程第一次使用 `with_timeout` 时，
+/// `Timeout` 枚举 typedef 也按引用注入到实际使用它的单元，不改动公共头。
+#[test]
+fn split_first_timeout_use_keeps_public_header_stable() {
+    let dir = temp_root("split-first-timeout");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::aw\nuse @b::fb\n\nasync fn main() {\n    let x = aw().await\n    println(x)\n    println(fb())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let a = p.join("a.lx");
+    std::fs::write(
+        &a,
+        "pub async fn aw(): i64 {\n    yield_now().await\n    1\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), "pub fn fb(): i32 {\n    2\n}\n").expect("写 b.lx 失败");
+    let exe = dir.join(exe_name());
+
+    let cdir1 = dir.join("split-c1");
+    let mut e1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e1.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir1)
+        .arg(&main);
+    with_build_env(&mut e1, &dir);
+    run_ok(&mut e1, "首次 timeout 工程 emit-c");
+    let hdr1 = std::fs::read_to_string(cdir1.join("lx_prog.h")).expect("读初始 lx_prog.h 失败");
+    assert!(
+        !hdr1.contains("Timeout"),
+        "未用 with_timeout 时公共头不应出现 Timeout：\n{hdr1}"
+    );
+
+    let mut b1 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b1.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b1, &dir);
+    let out1 = run_ok(&mut b1, "首次 timeout 工程 split build");
+    assert!(stats(&out1.stderr).1 >= 2);
+    assert_eq!(run_exe(&exe), "1\n2\n");
+
+    // 第一步首次使用 with_timeout（此前全工程没有任何 Timeout 实例）。
+    std::fs::write(
+        &a,
+        "async fn quick(): i64 { 3 }\n\npub async fn aw(): i64 {\n    let r = with_timeout(deadline_in(1000), quick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+    )
+    .expect("改 a.lx 加入 with_timeout 失败");
+    let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b2.arg("build")
+        .arg("--split")
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe);
+    with_build_env(&mut b2, &dir);
+    let out2 = run_ok(&mut b2, "首次使用 with_timeout 后 split build");
+    assert_eq!(
+        stats(&out2.stderr).1,
+        2,
+        "首次使用 with_timeout 应只重编 A 与链接，公共头不变"
+    );
+    assert_eq!(run_exe(&exe), "3\n2\n");
+
+    let cdir2 = dir.join("split-c2");
+    let mut e2 = Command::new(env!("CARGO_BIN_EXE_lx"));
+    e2.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir2)
+        .arg(&main);
+    with_build_env(&mut e2, &dir);
+    run_ok(&mut e2, "首次使用 with_timeout 后 emit-c");
+    let hdr2 = std::fs::read_to_string(cdir2.join("lx_prog.h")).expect("读修改后 lx_prog.h 失败");
+    assert_eq!(hdr1, hdr2, "首次引入 Timeout 前后公共头应逐字节一致");
+    let ua2 = std::fs::read_to_string(cdir2.join("u_a.c")).expect("读修改后 u_a.c 失败");
+    let ub2 = std::fs::read_to_string(cdir2.join("u_b.c")).expect("读修改后 u_b.c 失败");
+    assert!(
+        ua2.contains("typedef struct Timeout") && ua2.contains("Result__i64__TTimeout"),
+        "A 单元应注入 Timeout 与 Result<i64, Timeout> 定义"
+    );
+    assert!(
+        !ub2.contains("Timeout"),
+        "未使用 with_timeout 的 B 单元不应注入 Timeout 类型"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn codegen_stats(stderr: &[u8]) -> (usize, usize) {
     let text = String::from_utf8_lossy(stderr);
     let line = text

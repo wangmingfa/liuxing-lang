@@ -496,3 +496,149 @@ fn frontend_cache_replays_borrow_conflicts_after_point_base_shifts() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn frontend_cache_root_use_binding_invalidates_only_consumers() {
+    // 第二十三批：根级 `use` 按绑定名分组，不再进 global-root。改一个根 `use`
+    // 只应重查该 Use 项本身与真正用到该绑定的模块/根声明；无关模块与根项命中。
+    let dir = temp_root("root-use");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    std::fs::write(
+        &src,
+        "use @a::pick as p\nuse @b::tag as t\nuse @m::use_p\n\nfn two(): i32 { t() }\n\nfn main() {\n    println(use_p() + two())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(p.join("a.lx"), "pub fn pick(): i32 { 10 }\n").expect("写 a.lx 失败");
+    std::fs::write(
+        p.join("b.lx"),
+        "pub fn pick(): i32 { 20 }\npub fn tag(): i32 { 1 }\n",
+    )
+    .expect("写 b.lx 失败");
+    std::fs::write(p.join("m.lx"), "pub fn use_p(): i32 { p() }\n").expect("写 m.lx 失败");
+
+    let mut c1 = build_cmd(&src);
+    with_fe_env(&mut c1, &dir);
+    let out1 = emit_c(&mut c1, "首次 build");
+    assert_eq!(fe_stats(&out1.stderr), (0, 9), "首次应全 miss");
+
+    let mut c2 = build_cmd(&src);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "热 build");
+    assert_eq!(fe_stats(&out2.stderr), (9, 0), "未改源码应全命中");
+
+    // 把绑定 p 的来源从 a::pick 换成 b::pick（同名同签名，调用方源码不变）：
+    // 根 Use p 项与使用 p 的模块 m 重查，a 不再被加载，其他根项/模块/core 全部命中。
+    std::fs::write(
+        &src,
+        "use @b::pick as p\nuse @b::tag as t\nuse @m::use_p\n\nfn two(): i32 { t() }\n\nfn main() {\n    println(use_p() + two())\n}\n",
+    )
+    .expect("改 main.lx 失败");
+    let mut c3 = build_cmd(&src);
+    with_fe_env(&mut c3, &dir);
+    let out3 = emit_c(&mut c3, "改根 use 目标后 build");
+    let (h3, m3) = fe_stats(&out3.stderr);
+    assert_eq!(m3, 2, "只应重查根 Use p 与使用 p 的模块 m：{h3}/{m3}");
+    assert_eq!(
+        h3, 6,
+        "root two/main、Use t/use_p、b 与 core 应命中：{h3}/{m3}"
+    );
+    let cached_c = read_c(&src);
+
+    let mut full = build_cmd(&src);
+    with_fe_env(&mut full, &dir);
+    full.env("LX_NO_FRONTEND_CACHE", "1");
+    emit_c(&mut full, "改根 use 后关闭缓存 build");
+    assert_eq!(read_c(&src), cached_c, "根 use 局部失效产物应与全量一致");
+
+    // 新增一条完全没人引用的根 `use`（以及它引用的新模块 c）：只重查新增
+    // Use 项与模块 c，其余 8 个缓存项（旧根项/Use/模块与 core）继续命中，
+    // 不再牵动无关项。
+    std::fs::write(p.join("c.lx"), "pub fn cfn(): i32 { 3 }\n").expect("写 c.lx 失败");
+    std::fs::write(
+        &src,
+        "use @b::pick as p\nuse @b::tag as t\nuse @m::use_p\nuse @c::cfn as extra\n\nfn two(): i32 { t() }\n\nfn main() {\n    println(use_p() + two())\n}\n",
+    )
+    .expect("新增根 use 失败");
+    let mut c4 = build_cmd(&src);
+    with_fe_env(&mut c4, &dir);
+    let out4 = emit_c(&mut c4, "新增无关根 use 后 build");
+    let (h4, m4) = fe_stats(&out4.stderr);
+    assert_eq!(m4, 2, "只应重查新增 Use extra 与模块 c：{h4}/{m4}");
+    assert_eq!(h4, 8, "旧根项、Use、模块与 core 应继续命中：{h4}/{m4}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frontend_cache_root_impl_group_invalidates_only_referencing_consumers() {
+    // 第二十三批：根级未归属根声明的 Impl 按目标类型名分组并关联定义模块，
+    // 不再进 global-root；新增/修改一个 impl 只应重查引用对应类型/模块的项。
+    let dir = temp_root("root-impl");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    let base = "use @p::P\nuse @q::Q\nuse @s::Show\nuse @u::u\n\nimpl Show for P {\n    fn show(&self): i32 { self.v + 1 }\n}\n\nfn useP(): i32 {\n    let p = P { v: 3 }\n    p.show()\n}\n\nfn useQ(): i32 {\n    let q = Q { v: 4 }\n    q.v\n}\n\nfn other(): i32 { u() }\n\nfn main() {\n    println(useP() + useQ() + other())\n}\n";
+    std::fs::write(&src, base).expect("写 main.lx 失败");
+    std::fs::write(p.join("p.lx"), "pub struct P { pub v: i32 }\n").expect("写 p.lx 失败");
+    std::fs::write(p.join("q.lx"), "pub struct Q { pub v: i32 }\n").expect("写 q.lx 失败");
+    std::fs::write(
+        p.join("s.lx"),
+        "pub trait Show {\n    fn show(&self): i32\n}\n",
+    )
+    .expect("写 s.lx 失败");
+    std::fs::write(p.join("u.lx"), "pub fn u(): i32 { 9 }\n").expect("写 u.lx 失败");
+
+    let mut c1 = build_cmd(&src);
+    with_fe_env(&mut c1, &dir);
+    let out1 = emit_c(&mut c1, "首次 build");
+    assert_eq!(fe_stats(&out1.stderr), (0, 14), "首次应全 miss");
+
+    let mut c2 = build_cmd(&src);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "热 build");
+    assert_eq!(fe_stats(&out2.stderr), (14, 0), "未改源码应全命中");
+
+    // 新增 `impl Show for Q`：新增 Impl 项、使用 Q 的 useQ/main、定义 Q 的模块 q
+    // 重查；impl P、useP、other、各 Use 项、模块 p/s/u 与 core 继续命中。
+    let with_q = base.replacen(
+        "fn useP(): i32 {",
+        "impl Show for Q {\n    fn show(&self): i32 { self.v + 2 }\n}\n\nfn useP(): i32 {",
+        1,
+    );
+    assert_ne!(with_q, base);
+    std::fs::write(&src, &with_q).expect("新增 impl Q 失败");
+    let mut c3 = build_cmd(&src);
+    with_fe_env(&mut c3, &dir);
+    let out3 = emit_c(&mut c3, "新增 impl Q 后 build");
+    let (h3, m3) = fe_stats(&out3.stderr);
+    assert_eq!(m3, 4, "只应重查新 impl Q、useQ、main 与模块 q：{h3}/{m3}");
+    assert_eq!(h3, 11, "其余根项与模块应命中：{h3}/{m3}");
+    let cached_c = read_c(&src);
+
+    let mut full = build_cmd(&src);
+    with_fe_env(&mut full, &dir);
+    full.env("LX_NO_FRONTEND_CACHE", "1");
+    emit_c(&mut full, "新增 impl Q 后关闭缓存 build");
+    assert_eq!(read_c(&src), cached_c, "impl 局部失效产物应与全量一致");
+
+    // 只改 impl P 方法体（接口不变）：仅 impl P 自身根项 miss，其余全部命中。
+    let edited = with_q.replacen("self.v + 1", "self.v + 5", 1);
+    assert_ne!(edited, with_q);
+    std::fs::write(&src, &edited).expect("改 impl P 方法体失败");
+    let mut c4 = build_cmd(&src);
+    with_fe_env(&mut c4, &dir);
+    let out4 = emit_c(&mut c4, "改 impl P 方法体后 build");
+    let (h4, m4) = fe_stats(&out4.stderr);
+    assert_eq!(m4, 1, "只改 impl 方法体应只重查该 impl 根项：{h4}/{m4}");
+    assert_eq!(h4, 14, "其余缓存项应全部命中：{h4}/{m4}");
+    let cached_c = read_c(&src);
+    let mut full2 = build_cmd(&src);
+    with_fe_env(&mut full2, &dir);
+    full2.env("LX_NO_FRONTEND_CACHE", "1");
+    emit_c(&mut full2, "改 impl 后关闭缓存 build");
+    assert_eq!(read_c(&src), cached_c, "改 impl 方法体后产物应与全量一致");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

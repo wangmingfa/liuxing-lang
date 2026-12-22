@@ -14,6 +14,11 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+<<<<<<< HEAD
+=======
+| lxui 阶段 8 测试移植第二批（theme token 派生/with_radius/compact/text_scale + icons 绘制边界与整像素） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `packages/lxui/theme.lx`、`packages/lxui/examples/stage8_*`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md` |
+| 增量编译第二十三批（根级 Use/Impl 按目标/绑定粒度失效、`Timeout` 等公共头保留定义 chunk 化） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `crates/lx/src/fcache.rs`、`codegen.rs`、`csplit.rs`、`crates/lx/tests/frontend_cache.rs`、`crates/lx/tests/incremental_build.rs`、`docs/design/流星语言增量编译设计-v1.md` |
+>>>>>>> feat/incremental-boundaries
 
 
 

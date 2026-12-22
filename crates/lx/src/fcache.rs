@@ -19,7 +19,7 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC003";
+const MAGIC: &[u8; 8] = b"LXFEC004";
 
 struct Fnv64(u64);
 
@@ -276,6 +276,14 @@ fn hash_enc(enc: &Enc<'_>) -> u64 {
     h.finish()
 }
 
+fn interface_hash_item(item: &Item) -> u64 {
+    let mut enc = Enc::new(None);
+    enc_items(&mut enc, std::slice::from_ref(item));
+    let mut h = Fnv64::new();
+    h.feed(&enc.buf);
+    h.finish()
+}
+
 fn expand_root_seeds(
     seeds: &BTreeSet<String>,
     root_closures: &HashMap<String, BTreeSet<String>>,
@@ -289,14 +297,19 @@ fn expand_root_seeds(
     out
 }
 
-/// 写入一组根声明的接口闭包 + 这些声明引用到的顶层模块接口，并把模块依赖
-/// 并入 `mods`（供调用方随后写模块接口）。返回展开后的根声明名集合。
+/// 写入一组根声明的接口闭包 + 这些声明引用到的顶层模块接口/根 use 绑定/局部 impl
+/// 组接口，并把模块依赖并入 `mods`（供调用方随后写模块接口）。返回展开后的根声明名集合。
+#[allow(clippy::too_many_arguments)]
 fn feed_root_deps(
     h: &mut Fnv64,
     seeds: &BTreeSet<String>,
     root_closures: &HashMap<String, BTreeSet<String>>,
     root_ifaces: &HashMap<String, u64>,
     root_dep_mods: &HashMap<String, BTreeSet<String>>,
+    root_dep_uses: &HashMap<String, BTreeSet<String>>,
+    root_dep_impls: &HashMap<String, BTreeSet<String>>,
+    use_bind_ifaces: &HashMap<String, u64>,
+    impl_group_ifaces: &HashMap<String, u64>,
     mods: &mut BTreeSet<String>,
 ) -> BTreeSet<String> {
     let expanded = expand_root_seeds(seeds, root_closures);
@@ -306,19 +319,29 @@ fn feed_root_deps(
             h.feed_str(n);
             h.feed_str(&format!("{v:016x}"));
         }
+        if let Some(us) = root_dep_uses.get(n) {
+            for b in us {
+                if let Some(v) = use_bind_ifaces.get(b) {
+                    h.feed_str("root-use");
+                    h.feed_str(b);
+                    h.feed_str(&format!("{v:016x}"));
+                }
+            }
+        }
+        if let Some(ims) = root_dep_impls.get(n) {
+            for im in ims {
+                if let Some(v) = impl_group_ifaces.get(im) {
+                    h.feed_str("root-impl");
+                    h.feed_str(im);
+                    h.feed_str(&format!("{v:016x}"));
+                }
+            }
+        }
         if let Some(ms) = root_dep_mods.get(n) {
             mods.extend(ms.iter().cloned());
         }
     }
     expanded
-}
-
-fn interface_hash_item(item: &Item) -> u64 {
-    let mut enc = Enc::new(None);
-    enc_items(&mut enc, std::slice::from_ref(item));
-    let mut h = Fnv64::new();
-    h.feed(&enc.buf);
-    h.finish()
 }
 
 impl Session {
@@ -413,10 +436,37 @@ impl Session {
                     .max(start);
                 root_texts.insert(idx, root_src[start..end].to_string());
             }
+            // 根级 `use` 的符号绑定 → 它引用的模块，以及每个绑定对应的 Use 项。
+            let mut import_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut use_bind_idxs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for &i in &root_idxs {
+                if let Item::Use(u) = &program.items[i] {
+                    let last = u.path.last().cloned().unwrap_or_default();
+                    let bind = u.alias.clone().unwrap_or(last);
+                    if !bind.is_empty() {
+                        let mods = scan_module_refs(&root_texts[&i], &known);
+                        import_refs.entry(bind.clone()).or_default().extend(mods);
+                        use_bind_idxs.entry(bind).or_default().push(i);
+                    }
+                }
+            }
+            let import_names: HashSet<String> = import_refs.keys().cloned().collect();
+
+            // 根文件直接声明按「声明的公开名字」分组：
+            // - Fn/Struct/Enum/Trait/TypeAlias/ExternType/Const/GlobalLet 归到自身名字；
+            // - Impl 归到目标类型名（以及 trait 名，若它们是根声明）；
+            // - 根 `Use` 按绑定名分组（不再进 global-root，只有用到该绑定的消费者失效）；
+            // - 未归属到根声明的 Impl 按目标类型名分组；目标能追到模块来源时只让
+            //   引用该模块/目标名的消费者失效，否则（内建/预置类型）保守进 global-root。
             let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             let mut global_idxs: Vec<usize> = Vec::new();
             let mut names_by_idx: HashMap<usize, Vec<String>> = HashMap::new();
+            let mut impl_group_idxs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut impl_group_providers: HashMap<String, BTreeSet<String>> = HashMap::new();
             for &i in &root_idxs {
+                if matches!(program.items[i], Item::Use(_)) {
+                    continue;
+                }
                 let mut names: Vec<String> = match &program.items[i] {
                     Item::Impl(b) => {
                         let mut v = Vec::new();
@@ -439,7 +489,34 @@ impl Session {
                 names.sort();
                 names.dedup();
                 if names.is_empty() {
-                    global_idxs.push(i);
+                    if let Item::Impl(b) = &program.items[i] {
+                        let tname = type_head_name(&b.target);
+                        let mut providers = BTreeSet::new();
+                        if let Type::Path { path, .. } = &b.target {
+                            if let Some(first) = path
+                                .iter()
+                                .find(|s| s.as_str() != "@" && s.as_str() != "self")
+                                && known.contains(first)
+                            {
+                                providers.insert(first.clone());
+                            }
+                        }
+                        if let Some(n) = &tname
+                            && let Some(ms) = import_refs.get(n)
+                        {
+                            providers.extend(ms.iter().cloned());
+                        }
+                        if let Some(n) = tname
+                            && !providers.is_empty()
+                        {
+                            impl_group_idxs.entry(n.clone()).or_default().push(i);
+                            impl_group_providers.entry(n).or_default().extend(providers);
+                        } else {
+                            global_idxs.push(i);
+                        }
+                    } else {
+                        global_idxs.push(i);
+                    }
                 } else {
                     for n in &names {
                         groups.entry(n.clone()).or_default().push(i);
@@ -448,15 +525,27 @@ impl Session {
                 }
             }
 
-            // 每个根声明组的接口指纹（只含声明签名/字段，不含函数体）。
-            let mut root_ifaces: HashMap<String, u64> = HashMap::new();
-            for (name, idxs) in &groups {
+            // 每个根声明组 / 根 `use` 绑定 / 局部 impl 组的接口指纹
+            // （只含声明签名/字段/impl 签名，不含函数体）。
+            let hash_items = |idxs: &[usize]| -> u64 {
                 let mut enc = Enc::new(None);
                 enc.usize(idxs.len());
                 for &i in idxs {
                     enc_item(&mut enc, &program.items[i]);
                 }
-                root_ifaces.insert(name.clone(), hash_enc(&enc));
+                hash_enc(&enc)
+            };
+            let mut root_ifaces: HashMap<String, u64> = HashMap::new();
+            for (name, idxs) in &groups {
+                root_ifaces.insert(name.clone(), hash_items(idxs));
+            }
+            let mut use_bind_ifaces: HashMap<String, u64> = HashMap::new();
+            for (bind, idxs) in &use_bind_idxs {
+                use_bind_ifaces.insert(bind.clone(), hash_items(idxs));
+            }
+            let mut impl_group_ifaces: HashMap<String, u64> = HashMap::new();
+            for (name, idxs) in &impl_group_idxs {
+                impl_group_ifaces.insert(name.clone(), hash_items(idxs));
             }
             let mut global_enc = Enc::new(None);
             global_enc.usize(global_idxs.len());
@@ -464,13 +553,28 @@ impl Session {
                 enc_item(&mut global_enc, &program.items[i]);
             }
             let global_iface = hash_enc(&global_enc);
+            let impl_group_names: HashSet<String> = impl_group_ifaces.keys().cloned().collect();
+            // 模块 → 以该模块类型为目标的根级 impl 组名（用于按模块引用喂接口）。
+            let mut impl_groups_by_provider: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for (name, mods) in &impl_group_providers {
+                for m in mods {
+                    impl_groups_by_provider
+                        .entry(m.clone())
+                        .or_default()
+                        .insert(name.clone());
+                }
+            }
 
             // 根声明之间的名字依赖（词法扫描，保守但不会漏）。
             let mut root_deps: HashMap<String, BTreeSet<String>> = HashMap::new();
             let mut root_mod_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut root_use_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut root_impl_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
             for (name, idxs) in &groups {
                 let mut deps = BTreeSet::new();
                 let mut mods = BTreeSet::new();
+                let mut uses = BTreeSet::new();
+                let mut impls = BTreeSet::new();
                 for &i in idxs {
                     let text = &root_texts[&i];
                     for r in scan_ident_refs(text, &declared_names) {
@@ -479,9 +583,18 @@ impl Session {
                         }
                     }
                     mods.extend(scan_module_refs(text, &known));
+                    for b in scan_ident_refs(text, &import_names) {
+                        uses.insert(b.clone());
+                        if let Some(ms) = import_refs.get(&b) {
+                            mods.extend(ms.iter().cloned());
+                        }
+                    }
+                    impls.extend(scan_ident_refs(text, &impl_group_names));
                 }
                 root_deps.insert(name.clone(), deps);
                 root_mod_refs.insert(name.clone(), mods);
+                root_use_refs.insert(name.clone(), uses);
+                root_impl_refs.insert(name.clone(), impls);
             }
             let mut root_closures: HashMap<String, BTreeSet<String>> = HashMap::new();
             for name in groups.keys() {
@@ -501,34 +614,28 @@ impl Session {
                 }
                 root_closures.insert(name.clone(), seen);
             }
-            let root_dep_mods: HashMap<String, BTreeSet<String>> = root_closures
-                .iter()
-                .map(|(name, cl)| {
-                    let mut mods = BTreeSet::new();
-                    for n in cl {
-                        if let Some(ms) = root_mod_refs.get(n) {
-                            mods.extend(ms.iter().cloned());
-                        }
+            let mut root_dep_mods: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut root_dep_uses: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut root_dep_impls: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for (name, cl) in &root_closures {
+                let mut mods = BTreeSet::new();
+                let mut uses = BTreeSet::new();
+                let mut impls = BTreeSet::new();
+                for n in cl {
+                    if let Some(ms) = root_mod_refs.get(n) {
+                        mods.extend(ms.iter().cloned());
                     }
-                    (name.clone(), mods)
-                })
-                .collect();
-
-            // 根级 `use` 的符号绑定 → 它引用的模块：根声明/模块源码里用到这个
-            // 绑定名时只带上对应模块接口，而不是把所有 `use` 的模块依赖塞进
-            // 公共部分（否则改任一被根 `use` 的模块会让 core/无关声明全失效）。
-            let mut import_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
-            for &i in &root_idxs {
-                if let Item::Use(u) = &program.items[i] {
-                    let last = u.path.last().cloned().unwrap_or_default();
-                    let bind = u.alias.clone().unwrap_or(last);
-                    if !bind.is_empty() {
-                        let mods = scan_module_refs(&root_texts[&i], &known);
-                        import_refs.entry(bind).or_default().extend(mods);
+                    if let Some(us) = root_use_refs.get(n) {
+                        uses.extend(us.iter().cloned());
+                    }
+                    if let Some(ims) = root_impl_refs.get(n) {
+                        impls.extend(ims.iter().cloned());
                     }
                 }
+                root_dep_mods.insert(name.clone(), mods);
+                root_dep_uses.insert(name.clone(), uses);
+                root_dep_impls.insert(name.clone(), impls);
             }
-            let import_names: HashSet<String> = import_refs.keys().cloned().collect();
 
             let feed_common = |h: &mut Fnv64| {
                 h.feed_str("pkg");
@@ -540,50 +647,91 @@ impl Session {
                     h.feed_str(&format!("{v:016x}"));
                 }
             };
+            let feed_use_bind = |h: &mut Fnv64, bind: &str| {
+                if let Some(v) = use_bind_ifaces.get(bind) {
+                    h.feed_str("root-use");
+                    h.feed_str(bind);
+                    h.feed_str(&format!("{v:016x}"));
+                }
+            };
+            let feed_impl_group = |h: &mut Fnv64, name: &str| {
+                if let Some(v) = impl_group_ifaces.get(name) {
+                    h.feed_str("root-impl");
+                    h.feed_str(name);
+                    h.feed_str(&format!("{v:016x}"));
+                }
+            };
+            let feed_impl_providers = |h: &mut Fnv64, mods: &BTreeSet<String>| {
+                for m in mods {
+                    if let Some(names) = impl_groups_by_provider.get(m) {
+                        for n in names {
+                            feed_impl_group(h, n);
+                        }
+                    }
+                }
+            };
 
             // 模块键：自身源内容 + 自身接口 + 引用到的模块接口 + 引用到的根声明
             // 接口闭包（不再把所有根声明聚合指纹塞进每个模块键）。
             for item in &program.items {
                 let Item::Mod(m) = item else { continue };
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-unit-v3");
+                h.feed_str("lx-frontend-unit-v4");
                 h.feed_str(binary_id);
                 h.feed_str(&m.name);
                 feed_common(&mut h);
                 feed_iface(&mut h, &m.name);
                 let mut refs = BTreeSet::new();
                 let mut root_seeds = BTreeSet::new();
-                let mut import_mods = BTreeSet::new();
+                let mut use_hits = BTreeSet::new();
+                let mut impl_hits = BTreeSet::new();
                 let mut chunks = sm.chunks_in_span(m.span);
                 chunks.sort_by(|a, b| a.0.cmp(&b.0));
                 chunks.dedup_by(|a, b| a.0 == b.0 && a.1.as_ref() == b.1.as_ref());
+                // `core` 是预置模块，不依赖用户根声明/根 `use`；否则短别名在
+                // core 源码里的同名标识符会让改根 `use` 也拖累 core 失效。
+                let is_core = m.name == "core";
                 let mut seen = HashSet::new();
                 for (path, src) in &chunks {
                     h.feed_str(path);
                     h.feed_str(src);
                     if seen.insert((path.clone(), src.as_ref().to_string())) {
                         refs.extend(scan_module_refs(src, &known));
-                        root_seeds.extend(scan_ident_refs(src, &declared_names));
-                        for id in scan_ident_refs(src, &import_names) {
-                            if let Some(ms) = import_refs.get(&id) {
-                                import_mods.extend(ms.iter().cloned());
+                        if !is_core {
+                            root_seeds.extend(scan_ident_refs(src, &declared_names));
+                            for id in scan_ident_refs(src, &import_names) {
+                                use_hits.insert(id.clone());
+                                if let Some(ms) = import_refs.get(&id) {
+                                    refs.extend(ms.iter().cloned());
+                                }
                             }
+                            impl_hits.extend(scan_ident_refs(src, &impl_group_names));
                         }
                     }
                 }
                 refs.remove(&m.name);
-                refs.extend(import_mods);
+                for b in &use_hits {
+                    feed_use_bind(&mut h, b);
+                }
+                for n in &impl_hits {
+                    feed_impl_group(&mut h, n);
+                }
                 feed_root_deps(
                     &mut h,
                     &root_seeds,
                     &root_closures,
                     &root_ifaces,
                     &root_dep_mods,
+                    &root_dep_uses,
+                    &root_dep_impls,
+                    &use_bind_ifaces,
+                    &impl_group_ifaces,
                     &mut refs,
                 );
                 for dep in &refs {
                     feed_iface(&mut h, dep);
                 }
+                feed_impl_providers(&mut h, &refs);
                 unit_keys.insert(
                     m.name.clone(),
                     (m.span.start, format!("{:016x}", h.finish())),
@@ -595,15 +743,28 @@ impl Session {
             for &idx in &root_idxs {
                 let item = &program.items[idx];
                 let text = &root_texts[&idx];
+                let is_use = matches!(item, Item::Use(_));
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-root-v3");
+                h.feed_str("lx-frontend-root-v4");
                 h.feed_str(binary_id);
                 feed_common(&mut h);
                 let mut refs = scan_module_refs(text, &known);
-                for id in scan_ident_refs(text, &import_names) {
-                    if let Some(ms) = import_refs.get(&id) {
+                let use_hits = scan_ident_refs(text, &import_names);
+                for id in &use_hits {
+                    if let Some(ms) = import_refs.get(id) {
                         refs.extend(ms.iter().cloned());
                     }
+                }
+                for b in &use_hits {
+                    feed_use_bind(&mut h, b);
+                }
+                let impl_hits = if is_use {
+                    BTreeSet::new()
+                } else {
+                    scan_ident_refs(text, &impl_group_names)
+                };
+                for n in &impl_hits {
+                    feed_impl_group(&mut h, n);
                 }
                 let mut root_seeds = scan_ident_refs(text, &declared_names);
                 if let Some(ns) = names_by_idx.get(&idx) {
@@ -615,10 +776,17 @@ impl Session {
                     &root_closures,
                     &root_ifaces,
                     &root_dep_mods,
+                    &root_dep_uses,
+                    &root_dep_impls,
+                    &use_bind_ifaces,
+                    &impl_group_ifaces,
                     &mut refs,
                 );
                 for dep in &refs {
                     feed_iface(&mut h, dep);
+                }
+                if !is_use {
+                    feed_impl_providers(&mut h, &refs);
                 }
                 let mut ie = Enc::new(None);
                 ie.item(item);
