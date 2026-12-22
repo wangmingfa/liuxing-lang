@@ -36,6 +36,10 @@ pub copy enum Key {
     Delete,
     Left,
     Right,
+    /// 按词左移（对齐 cpui `Key::WordLeft`）。
+    WordLeft,
+    /// 按词右移（对齐 cpui `Key::WordRight`）。
+    WordRight,
     Up,
     Down,
     Home,
@@ -70,6 +74,25 @@ impl Shortcut {
     fn copies(&self): bool {
         return (self.cmd || self.ctrl) && self.key == 'c'
     }
+
+    /// 是否为剪切快捷键（Command/Ctrl + X）。
+    fn cuts(&self): bool {
+        return (self.cmd || self.ctrl) && self.key == 'x'
+    }
+
+    /// 是否为全选快捷键（Command/Ctrl + A）。
+    fn select_all(&self): bool {
+        return (self.cmd || self.ctrl) && self.key == 'a'
+    }
+}
+
+/// 剪贴板桥默认读钩子（未安装宿主桥时返回空串）。
+fn clipboard_noop_read(): str {
+    return ""
+}
+
+/// 剪贴板桥默认写钩子（未安装宿主桥时丢弃）。
+fn clipboard_noop_write(text: str) {
 }
 
 /// 声明了专属按键的控件条目（`key_pressed_on` 查询用）。
@@ -247,6 +270,14 @@ pub struct InputState {
     pub copied: bool,
     /// 本帧被控件消费的快捷键（`shortcut_pressed` 排除）。
     pub claimed_shortcuts: Vec<Shortcut>,
+    /// Shift 修饰键按住状态（跨帧；Shift+点击扩展选区用，宿主/测试经 `set_shift` 设置）。
+    pub shift: bool,
+    /// 是否已安装宿主剪贴板桥（`set_clipboard_hooks` 置真）。
+    pub clipboard_bridged: bool,
+    /// 宿主剪贴板读钩子（粘贴且无注入文本时调用）。
+    pub clipboard_read: fn(): str,
+    /// 宿主剪贴板写钩子（复制/剪切后调用）。
+    pub clipboard_write: fn(str),
 }
 
 /// 跨帧表格排序条目（`InputState.sorts` 用）。
@@ -340,6 +371,10 @@ impl InputState {
             clipboard: "",
             copied: false,
             claimed_shortcuts: Vec::new(),
+            shift: false,
+            clipboard_bridged: false,
+            clipboard_read: clipboard_noop_read,
+            clipboard_write: clipboard_noop_write,
         }
     }
 
@@ -632,6 +667,27 @@ pub fn push_shortcut(state: &mut InputState, shortcut: Shortcut) {
     state.pending_shortcuts.push(shortcut)
 }
 
+/// 设置 Shift 修饰键按住状态（跨帧；Shift+点击扩展选区）。
+pub fn set_shift(state: &mut InputState, on: bool) {
+    state.shift = on
+}
+
+/// 安装宿主剪贴板桥：复制/剪切时调 `write` 写系统剪贴板，粘贴且无注入文本时调 `read` 读取。
+/// 宿主（如 winc 用 lxpf 剪贴板）把 `lxpf::clipboard::clipboard_read`/`clipboard_write`
+/// 包成 `fn(): str` / `fn(str)` 传入；未安装时只读写 `InputState.clipboard`（纯内存模式）。
+pub fn set_clipboard_hooks(state: &mut InputState, read: fn(): str, write: fn(str)) {
+    state.clipboard_read = read
+    state.clipboard_write = write
+    state.clipboard_bridged = true
+}
+
+/// 卸载宿主剪贴板桥（回到纯内存剪贴板模式）。
+pub fn clear_clipboard_hooks(state: &mut InputState) {
+    state.clipboard_read = clipboard_noop_read
+    state.clipboard_write = clipboard_noop_write
+    state.clipboard_bridged = false
+}
+
 /// 两个按键是否相同（`Key` 无 `==`，逐变体比较）。
 pub fn key_equals(a: &Key, b: &Key): bool {
     return match a {
@@ -644,6 +700,8 @@ pub fn key_equals(a: &Key, b: &Key): bool {
         Key::Delete => match b { Key::Delete => true, _ => false },
         Key::Left => match b { Key::Left => true, _ => false },
         Key::Right => match b { Key::Right => true, _ => false },
+        Key::WordLeft => match b { Key::WordLeft => true, _ => false },
+        Key::WordRight => match b { Key::WordRight => true, _ => false },
         Key::Up => match b { Key::Up => true, _ => false },
         Key::Down => match b { Key::Down => true, _ => false },
         Key::Home => match b { Key::Home => true, _ => false },

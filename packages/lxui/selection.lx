@@ -105,6 +105,146 @@ pub fn word_range(text: str, pos: usize): (usize, usize) {
     return (starts[a], starts[b])
 }
 
+/// 字素簇边界字节偏移表（长度 = 字素数 + 1，首项 0、末项 `text.len()`）。
+fn grapheme_starts(text: str): Vec<usize> {
+    let gs = graphemes(text)
+    let mut starts: Vec<usize> = Vec::new()
+    let mut acc = 0usize
+    let mut i: usize = 0
+    while i < gs.len() {
+        starts.push(acc)
+        acc = acc + gs[i].len()
+        i = i + 1
+    }
+    starts.push(acc)
+    return starts
+}
+
+/// `pos` 之后的下一个字素边界（夹到 `text.len()`）。
+pub fn next_boundary(text: str, pos: usize): usize {
+    let starts = grapheme_starts(text)
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let mut i: usize = 0
+    while i < starts.len() {
+        if starts[i] > p {
+            return starts[i]
+        }
+        i = i + 1
+    }
+    return len
+}
+
+/// `pos` 之前的上一个字素边界（夹到 0）。
+pub fn prev_boundary(text: str, pos: usize): usize {
+    let starts = grapheme_starts(text)
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let mut best = 0usize
+    let mut i: usize = 0
+    while i < starts.len() {
+        if starts[i] < p {
+            best = starts[i]
+        } else {
+            break
+        }
+        i = i + 1
+    }
+    return best
+}
+
+/// 从 `pos` 向左按词移动的落点（跳过空白/标点后跳过词字符）。
+pub fn word_left(text: str, pos: usize): usize {
+    let gs = graphemes(text)
+    let n = gs.len()
+    if n == 0 {
+        return 0
+    }
+    let starts = grapheme_starts(text)
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let mut idx: usize = 0
+    while idx < n && starts[idx + 1] <= p {
+        idx = idx + 1
+    }
+    if idx == 0 {
+        return 0
+    }
+    while idx > 0 && !is_word_cp(first_codepoint(gs[idx - 1])) {
+        idx = idx - 1
+    }
+    while idx > 0 && is_word_cp(first_codepoint(gs[idx - 1])) {
+        idx = idx - 1
+    }
+    return starts[idx]
+}
+
+/// 从 `pos` 向右按词移动的落点（跳过词字符后跳过空白/标点）。
+pub fn word_right(text: str, pos: usize): usize {
+    let gs = graphemes(text)
+    let n = gs.len()
+    if n == 0 {
+        return 0
+    }
+    let starts = grapheme_starts(text)
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let mut idx: usize = 0
+    while idx < n && starts[idx + 1] <= p {
+        idx = idx + 1
+    }
+    if idx >= n {
+        return len
+    }
+    while idx < n && is_word_cp(first_codepoint(gs[idx])) {
+        idx = idx + 1
+    }
+    while idx < n && !is_word_cp(first_codepoint(gs[idx])) {
+        idx = idx + 1
+    }
+    return starts[idx]
+}
+
+/// `pos` 所在逻辑行行首（多行文本按 `\n` 分行；单行返回 0）。
+pub fn line_start(text: str, pos: usize): usize {
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let bytes = text.to_bytes()
+    while p > 0 && bytes[p - 1] != 10u8 {
+        p = p - 1
+    }
+    return p
+}
+
+/// `pos` 所在逻辑行行尾（`\n` 之前；无换行时为 `text.len()`）。
+pub fn line_end(text: str, pos: usize): usize {
+    let len = text.len()
+    let mut p = pos
+    if p > len {
+        p = len
+    }
+    let bytes = text.to_bytes()
+    while p < len && bytes[p] != 10u8 {
+        p = p + 1
+    }
+    return p
+}
+
 /// 指针 `(x, y)` 在文本内容框 `rect` 内最近的字素边界（字节偏移）。
 /// `wrap` 为真时按 `rect.width` 折行；`align` 决定每行起点（与 `paint_text` 口径一致）。
 pub fn text_offset(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align, x: f32, y: f32, scale: f32): usize {

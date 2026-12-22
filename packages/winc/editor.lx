@@ -477,6 +477,16 @@ impl Editor {
                 self.ensure_cursor_visible()
                 return true
             },
+            Key::WordLeft => {
+                self.docs[idx].move_left(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::WordRight => {
+                self.docs[idx].move_right(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
             Key::Up => {
                 self.docs[idx].move_vertical(-1i64, shift)
                 self.ensure_cursor_visible()

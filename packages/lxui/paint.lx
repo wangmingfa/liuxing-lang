@@ -58,6 +58,7 @@ use @widget::ImageScale
 use @widget::Widget
 use @widget::mask_text
 use @widget::reveal_button_rect
+use @widget::spans_text
 
 let mut painter_hover_value: bool = false
 
@@ -2809,6 +2810,10 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale, w.letter_spacing, w.line_height)
         }
         Content::RichText { spans, size, wrap, line_clamp } => {
+            if w.sel_start < w.sel_end {
+                let plain = spans_text(&spans)
+                paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
+            }
             paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, scale, w.letter_spacing, w.line_height)
         }
         Content::Rule { color, thickness } => {

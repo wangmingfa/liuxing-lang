@@ -1,0 +1,439 @@
+// lxui 阶段 8 测试移植第十六批：对照 cpui 集成测试 editing.rs / selection.rs / rich_text.rs
+// 移植文本选择剩余能力断言（全选替换、Shift+方向/按词选择、选区替换/剪切/删除、
+// 单行粘贴折叠换行、多行 Enter/Home/End/Up/Down、密码框禁复制剪切与双击全选、
+// Shift+点击扩展选区、富文本选区高亮、拖拽自动滚动、无障碍导出选区、系统剪贴板桥）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_selection_remaining/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_MULTILINE_TEXT_INPUT
+use lxui::accessibility::ROLE_PASSWORD_INPUT
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::clear_clipboard_hooks
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::event::push_shortcut
+use lxui::event::request_focus
+use lxui::event::set_clipboard_hooks
+use lxui::event::set_shift
+use lxui::event::Shortcut
+use lxui::event::shortcut_pressed
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+let mut g_sys_clip: str = ""
+let mut g_sys_writes: Vec<str> = Vec::new()
+
+fn sys_read(): str {
+    return g_sys_clip
+}
+
+fn sys_write(t: str) {
+    g_sys_clip = t
+    g_sys_writes.push(t)
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn rect_for(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn node_value(nodes: &Vec<A11yNode>, id: u64): str {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].value
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn node_sel_text(nodes: &Vec<A11yNode>, id: u64): str {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selected_text
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn node_sel_start(nodes: &Vec<A11yNode>, id: u64): usize {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selection_start
+        }
+        i = i + 1
+    }
+    return 0usize
+}
+
+fn node_sel_end(nodes: &Vec<A11yNode>, id: u64): usize {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selection_end
+        }
+        i = i + 1
+    }
+    return 0usize
+}
+
+fn step(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, evs)
+}
+
+fn press_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn release(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    press_at(&mut * st, &mut * root, tree, x, y)
+    release(&mut * st, &mut * root, tree, x, y)
+}
+
+fn click_at_time(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32, t: f64) {
+    let mut evp: Vec<Event> = Vec::new()
+    evp.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: t })
+    step(&mut * st, &mut * root, tree, &evp)
+    let mut evr: Vec<Event> = Vec::new()
+    evr.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: t + 0.1f64 })
+    step(&mut * st, &mut * root, tree, &evr)
+}
+
+fn single_input(value: str): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_input_value(value, "输入").focusable(true))
+    return Widget::column(0.0f32, 0.0f32, kids)
+}
+
+fn widget_text(w: &Widget): str {
+    return match &w.content {
+        Content::TextInput { text, .. } => text,
+        Content::Textarea { text, .. } => text,
+        _ => "",
+    }
+}
+
+fn input_value(root: &Widget): str {
+    return widget_text(&root.children[0])
+}
+
+fn diff_pixels(a: &Bitmap, b: &Bitmap): i32 {
+    let n = a.pixels.len()
+    let mut i: usize = 0
+    let mut cnt: i32 = 0
+    while i < n {
+        if a.pixels[i] != b.pixels[i] {
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    return cnt
+}
+
+fn main() {
+    // ---- 1. 全选后输入替换全部文本 ----
+    let mut st1 = InputState::new()
+    let mut root1 = single_input("hello world")
+    let tree1 = layout_widget(&root1, 300.0f32, 80.0f32)
+    let id1 = find_role(&extract_accessibility(&root1), ROLE_TEXTBOX)
+    request_focus(&mut st1, id1)
+    push_shortcut(&mut st1, Shortcut::command('a'))
+    let mut ev1: Vec<Event> = Vec::new()
+    ev1.push(Event::Char { c: 'x' })
+    step(&mut st1, &mut root1, &tree1, &ev1)
+    let v1 = input_value(&root1)
+    println(`edit_select_all text=${v1}`)
+
+    // ---- 2. Shift+WordLeft 选末词并输入替换；Shift+Left 选字符后 Backspace 删除 ----
+    let mut st2 = InputState::new()
+    let mut root2 = single_input("hello world")
+    let tree2 = layout_widget(&root2, 300.0f32, 80.0f32)
+    let id2 = find_role(&extract_accessibility(&root2), ROLE_TEXTBOX)
+    request_focus(&mut st2, id2)
+    set_shift(&mut st2, true)
+    push_key(&mut st2, Key::WordLeft)
+    let no_evs: Vec<Event> = Vec::new()
+    step(&mut st2, &mut root2, &tree2, &no_evs)
+    let sel2 = node_sel_text(&extract_accessibility_state(&root2, &st2), id2)
+    set_shift(&mut st2, false)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Char { c: 'x' })
+    step(&mut st2, &mut root2, &tree2, &ev2)
+    let v2 = input_value(&root2)
+    println(`edit_shift_word selected=${sel2} text=${v2}`)
+
+    let mut st2b = InputState::new()
+    let mut root2b = single_input("abc")
+    let tree2b = layout_widget(&root2b, 300.0f32, 80.0f32)
+    let id2b = find_role(&extract_accessibility(&root2b), ROLE_TEXTBOX)
+    request_focus(&mut st2b, id2b)
+    set_shift(&mut st2b, true)
+    push_key(&mut st2b, Key::Left)
+    step(&mut st2b, &mut root2b, &tree2b, &no_evs)
+    set_shift(&mut st2b, false)
+    push_key(&mut st2b, Key::Backspace)
+    step(&mut st2b, &mut root2b, &tree2b, &no_evs)
+    let v2b = input_value(&root2b)
+    println(`edit_shift_char text=${v2b}`)
+
+    // ---- 3. 复制/剪切/无选区不复制；单行粘贴折叠换行 ----
+    let mut st3 = InputState::new()
+    let mut root3 = single_input("剪切这几个字")
+    let tree3 = layout_widget(&root3, 300.0f32, 80.0f32)
+    let id3 = find_role(&extract_accessibility(&root3), ROLE_TEXTBOX)
+    request_focus(&mut st3, id3)
+    set_shift(&mut st3, true)
+    push_key(&mut st3, Key::Left)
+    push_key(&mut st3, Key::Left)
+    push_key(&mut st3, Key::Left)
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    set_shift(&mut st3, false)
+    let cp = Shortcut::command('c')
+    push_shortcut(&mut st3, cp)
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    let copied3 = "" + st3.clipboard
+    let consumed_copy = !shortcut_pressed(&st3, cp)
+    let v3_copy = input_value(&root3)
+    let cut = Shortcut::command('x')
+    push_shortcut(&mut st3, cut)
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    let cut3 = "" + st3.clipboard
+    let consumed_cut = !shortcut_pressed(&st3, cut)
+    let v3_cut = input_value(&root3)
+    let cp2 = Shortcut::command('c')
+    push_shortcut(&mut st3, cp2)
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    let no_sel_copy = st3.clipboard.len() == 0 && shortcut_pressed(&st3, cp2)
+    push_shortcut(&mut st3, Shortcut::command('v'))
+    st3.text = "第一行\n第二行"
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    let v3_paste = input_value(&root3)
+    println(`edit_clipboard copied=${copied3} consumed=${consumed_copy} unchanged=${v3_copy == "剪切这几个字"} cut=${cut3} cut_consumed=${consumed_cut} after=${v3_cut} nosel=${no_sel_copy} paste=${v3_paste}`)
+
+    // ---- 4. 多行输入：Enter 换行、Home/End/Up/Down 移动 ----
+    let mut st4 = InputState::new()
+    let mut kids4: Vec<Widget> = Vec::new()
+    kids4.push(Widget::textarea_value("ab\ncd", "多行", 96.0f32).focusable(true))
+    let mut root4 = Widget::column(0.0f32, 0.0f32, kids4)
+    let tree4 = layout_widget(&root4, 300.0f32, 140.0f32)
+    let id4 = find_role(&extract_accessibility(&root4), ROLE_MULTILINE_TEXT_INPUT)
+    request_focus(&mut st4, id4)
+    push_key(&mut st4, Key::Home)
+    push_key(&mut st4, Key::Up)
+    let mut ev4: Vec<Event> = Vec::new()
+    ev4.push(Event::Char { c: 'X' })
+    step(&mut st4, &mut root4, &tree4, &ev4)
+    push_key(&mut st4, Key::End)
+    let mut ev4b: Vec<Event> = Vec::new()
+    ev4b.push(Event::Char { c: 'Y' })
+    step(&mut st4, &mut root4, &tree4, &ev4b)
+    push_key(&mut st4, Key::Down)
+    let mut ev4c: Vec<Event> = Vec::new()
+    ev4c.push(Event::Char { c: 'Z' })
+    step(&mut st4, &mut root4, &tree4, &ev4c)
+    push_key(&mut st4, Key::Enter)
+    step(&mut st4, &mut root4, &tree4, &no_evs)
+    let v4 = input_value(&root4)
+    println(`edit_multiline text=${v4 == "XabY\ncdZ\n"} len=${v4.len()}`)
+
+    // ---- 5. 密码框：全选后复制/剪切无效，双击全选，方向键按字符移动 ----
+    let mut st5 = InputState::new()
+    let mut kids5: Vec<Widget> = Vec::new()
+    kids5.push(Widget::text_input_value("密码abc", "密码").password().focusable(true))
+    let mut root5 = Widget::column(0.0f32, 0.0f32, kids5)
+    let tree5 = layout_widget(&root5, 300.0f32, 80.0f32)
+    let id5 = find_role(&extract_accessibility(&root5), ROLE_PASSWORD_INPUT)
+    request_focus(&mut st5, id5)
+    push_shortcut(&mut st5, Shortcut::command('a'))
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let a11y_pw = extract_accessibility_state(&root5, &st5)
+    let pw_sel_hidden = node_sel_text(&a11y_pw, id5).len() == 0 && node_sel_start(&a11y_pw, id5) == 0usize
+    push_shortcut(&mut st5, Shortcut::command('c'))
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let pw_copy = st5.clipboard.len() == 0 && !st5.copied
+    push_shortcut(&mut st5, Shortcut::command('x'))
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let pw_cut = st5.clipboard.len() == 0 && input_value(&root5) == "密码abc"
+    push_key(&mut st5, Key::End)
+    push_key(&mut st5, Key::Left)
+    push_key(&mut st5, Key::Left)
+    push_key(&mut st5, Key::Left)
+    push_key(&mut st5, Key::Backspace)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let pw_after = input_value(&root5)
+    // 密码框双击全选（不是选词），输入替换全部。
+    let mut st5b = InputState::new()
+    let mut kids5b: Vec<Widget> = Vec::new()
+    kids5b.push(Widget::text_input_value("one two", "密码").password().focusable(true))
+    let mut root5b = Widget::column(0.0f32, 0.0f32, kids5b)
+    let tree5b = layout_widget(&root5b, 300.0f32, 80.0f32)
+    let ir5b = rect_for(&tree5b, find_role(&extract_accessibility(&root5b), ROLE_PASSWORD_INPUT))
+    click_at_time(&mut st5b, &mut root5b, &tree5b, ir5b.x + 14.0f32, ir5b.y + 12.0f32, 0.0f64)
+    click_at_time(&mut st5b, &mut root5b, &tree5b, ir5b.x + 14.0f32, ir5b.y + 12.0f32, 0.2f64)
+    let mut ev5b: Vec<Event> = Vec::new()
+    ev5b.push(Event::Char { c: 'x' })
+    step(&mut st5b, &mut root5b, &tree5b, &ev5b)
+    let pw_dbl = input_value(&root5b) == "x"
+    println(`edit_password copy=${pw_copy} cut=${pw_cut} after=${pw_after} hidden=${pw_sel_hidden} dbl=${pw_dbl}`)
+
+    // ---- 6. Shift+点击扩展选区 ----
+    let mut st6 = InputState::new()
+    let mut kids6: Vec<Widget> = Vec::new()
+    kids6.push(Widget::text(Style::default(), "hello world", 14.0f32, Color::black()).selectable())
+    let mut root6 = Widget::column(0.0f32, 10.0f32, kids6)
+    let tree6 = layout_widget(&root6, 300.0f32, 80.0f32)
+    let lr6 = tree6.nodes[1].rect
+    click_at_time(&mut st6, &mut root6, &tree6, lr6.x + 1.0f32, lr6.y + lr6.height / 2.0f32, 0.0f64)
+    set_shift(&mut st6, true)
+    click_at_time(&mut st6, &mut root6, &tree6, lr6.right() - 1.0f32, lr6.y + lr6.height / 2.0f32, 1.0f64)
+    set_shift(&mut st6, false)
+    push_shortcut(&mut st6, Shortcut::command('c'))
+    step(&mut st6, &mut root6, &tree6, &no_evs)
+    let shift_click = "" + st6.clipboard
+    println(`edit_shift_click copied=${shift_click}`)
+
+    // ---- 7. 富文本选区高亮 + 纯文本复制 ----
+    let mut st7 = InputState::new()
+    let mut spans7: Vec<TextSpan> = Vec::new()
+    spans7.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: Option::None })
+    spans7.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: Option::None })
+    let mut kids7: Vec<Widget> = Vec::new()
+    kids7.push(Widget::rich_spans(spans7, 14.0f32, false, 0u32).selectable())
+    let mut root7 = Widget::column(0.0f32, 10.0f32, kids7)
+    let tree7 = layout_widget(&root7, 300.0f32, 80.0f32)
+    let bmp0 = render_widget(&root7, 300.0f32, 80.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let lr7 = tree7.nodes[1].rect
+    press_at(&mut st7, &mut root7, &tree7, lr7.x + 1.0f32, lr7.y + lr7.height / 2.0f32)
+    move_to(&mut st7, &mut root7, &tree7, lr7.right() - 1.0f32, lr7.y + lr7.height / 2.0f32)
+    release(&mut st7, &mut root7, &tree7, lr7.right() - 1.0f32, lr7.y + lr7.height / 2.0f32)
+    let bmp1 = render_widget(&root7, 300.0f32, 80.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let highlight_diff = diff_pixels(&bmp0, &bmp1)
+    push_shortcut(&mut st7, Shortcut::command('c'))
+    step(&mut st7, &mut root7, &tree7, &no_evs)
+    let rich_copy = "" + st7.clipboard
+    let a11y_rich = extract_accessibility_state(&root7, &st7)
+    let rich_sel = node_sel_text(&a11y_rich, tree7.nodes[1].id.raw)
+    println(`edit_rich highlight=${highlight_diff > 0} copied=${rich_copy} a11y=${rich_sel}`)
+
+    // ---- 8. 拖拽自动滚动（滚动容器内按住拖到边缘） ----
+    let mut st8 = InputState::new()
+    let mut kids8: Vec<Widget> = Vec::new()
+    let mut ri: usize = 0
+    while ri < 10usize {
+        kids8.push(Widget::text(Style::default().w_fill().h(40.0f32), "row", 14.0f32, Color::black()))
+        ri = ri + 1
+    }
+    let mut root8 = Widget::scroll(kids8)
+    let tree8 = layout_widget(&root8, 200.0f32, 100.0f32)
+    press_at(&mut st8, &mut root8, &tree8, 50.0f32, 50.0f32)
+    let after_press = root8.scroll_y
+    move_to(&mut st8, &mut root8, &tree8, 195.0f32, 95.0f32)
+    println(`edit_autoscroll before=${after_press} y=${root8.scroll_y} x=${root8.scroll_x}`)
+
+    // ---- 9. 无障碍导出选区（输入框与标签） ----
+    let mut st9 = InputState::new()
+    let mut root9 = single_input("alpha beta")
+    let tree9 = layout_widget(&root9, 300.0f32, 80.0f32)
+    let id9 = find_role(&extract_accessibility(&root9), ROLE_TEXTBOX)
+    request_focus(&mut st9, id9)
+    set_shift(&mut st9, true)
+    push_key(&mut st9, Key::Left)
+    push_key(&mut st9, Key::Left)
+    push_key(&mut st9, Key::Left)
+    push_key(&mut st9, Key::Left)
+    step(&mut st9, &mut root9, &tree9, &no_evs)
+    set_shift(&mut st9, false)
+    let a11y9 = extract_accessibility_state(&root9, &st9)
+    println(`edit_a11y text=${node_sel_text(&a11y9, id9)} span=${node_sel_start(&a11y9, id9)}:${node_sel_end(&a11y9, id9)}`)
+
+    // ---- 10. 系统剪贴板桥：复制写入宿主、粘贴读取宿主、卸载后不读 ----
+    let mut st10 = InputState::new()
+    set_clipboard_hooks(&mut st10, sys_read, sys_write)
+    g_sys_clip = ""
+    g_sys_writes = Vec::new()
+    let mut root10 = single_input("bridge")
+    let tree10 = layout_widget(&root10, 300.0f32, 80.0f32)
+    let id10 = find_role(&extract_accessibility(&root10), ROLE_TEXTBOX)
+    request_focus(&mut st10, id10)
+    push_shortcut(&mut st10, Shortcut::command('a'))
+    step(&mut st10, &mut root10, &tree10, &no_evs)
+    push_shortcut(&mut st10, Shortcut::command('c'))
+    step(&mut st10, &mut root10, &tree10, &no_evs)
+    let wrote = g_sys_clip == "bridge" && g_sys_writes.len() == 1usize
+    g_sys_clip = "系统粘贴"
+    let mut root10b = single_input("")
+    let tree10b = layout_widget(&root10b, 300.0f32, 80.0f32)
+    let id10b = find_role(&extract_accessibility(&root10b), ROLE_TEXTBOX)
+    request_focus(&mut st10, id10b)
+    push_shortcut(&mut st10, Shortcut::command('v'))
+    step(&mut st10, &mut root10b, &tree10b, &no_evs)
+    let read_ok = input_value(&root10b) == "系统粘贴"
+    clear_clipboard_hooks(&mut st10)
+    g_sys_clip = "不应读取"
+    let mut root10c = single_input("")
+    let tree10c = layout_widget(&root10c, 300.0f32, 80.0f32)
+    let id10c = find_role(&extract_accessibility(&root10c), ROLE_TEXTBOX)
+    request_focus(&mut st10, id10c)
+    push_shortcut(&mut st10, Shortcut::command('v'))
+    step(&mut st10, &mut root10c, &tree10c, &no_evs)
+    let cleared = input_value(&root10c).len() == 0
+    println(`edit_bridge wrote=${wrote} read=${read_ok} cleared=${cleared}`)
+}

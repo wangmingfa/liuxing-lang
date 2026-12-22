@@ -1930,6 +1930,50 @@ fn stage8_selection_ports_cpui_selection_assertions() {
 }
 
 #[test]
+fn stage8_selection_remaining_ports_cpui_editing_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-selection-remaining-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_selection_remaining/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 selection remaining demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "edit_select_all text=x",
+            "edit_shift_word selected=world text=hello x",
+            "edit_shift_char text=ab",
+            "edit_clipboard copied=几个字 consumed=true unchanged=true cut=几个字 cut_consumed=true after=剪切这 nosel=true paste=剪切这第一行 第二行",
+            "edit_multiline text=true len=9",
+            "edit_password copy=true cut=true after=密abc hidden=true dbl=true",
+            "edit_shift_click copied=hello world",
+            "edit_rich highlight=true copied=Hello world a11y=Hello world",
+            "edit_autoscroll before=0 y=16 x=16",
+            "edit_a11y text=beta span=6:10",
+            "edit_bridge wrote=true read=true cleared=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_text_metrics_ports_cpui_text_metrics_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!(

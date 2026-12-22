@@ -180,6 +180,12 @@ pub struct A11yNode {
     pub numeric_max: f32,
     /// 列标题排序方向编码（SORT_NONE / SORT_ASCENDING / SORT_DESCENDING）。
     pub sort_direction: u32,
+    /// 文本选区起点（字节偏移；无选区或密码隐藏时为 0）。
+    pub selection_start: usize,
+    /// 文本选区终点（字节偏移；无选区或密码隐藏时为 0）。
+    pub selection_end: usize,
+    /// 选区纯文本（密码隐藏时空串）。
+    pub selected_text: str,
 }
 
 impl A11yNode {
@@ -200,6 +206,9 @@ impl A11yNode {
             numeric_min: 0.0f32,
             numeric_max: 0.0f32,
             sort_direction: SORT_NONE,
+            selection_start: 0usize,
+            selection_end: 0usize,
+            selected_text: "",
         }
     }
 }
@@ -403,7 +412,82 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
     for i in 0..n {
         nodes[i].transform_scale = z
     }
+    // 导出当前文本选区（密码隐藏时不导出明文与偏移）。
+    match &state.selection {
+        Option::Some(sel) => {
+            let mut s = sel.anchor
+            let mut e = sel.caret
+            if s > e {
+                let t = s
+                s = e
+                e = t
+            }
+            if s < e {
+                let picked = find_selection_text(widget, Id::root(), sel.id, s, e)
+                if picked.len() > 0 {
+                    let mut i: usize = 0
+                    while i < n {
+                        if nodes[i].id == sel.id {
+                            nodes[i].selection_start = s
+                            nodes[i].selection_end = e
+                            nodes[i].selected_text = picked
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+        }
+        Option::None => {}
+    }
     return nodes
+}
+
+/// 节点可选中纯文本（文本标签/富文本/文本输入）。
+fn selectable_text_of(w: &Widget): str {
+    return match &w.content {
+        Content::Text { text, .. } => text,
+        Content::RichText { spans, .. } => @widget::spans_text(&spans),
+        Content::TextInput { text, .. } => text,
+        Content::Textarea { text, .. } => text,
+        Content::NumberInput { text, .. } => text,
+        Content::Select { text, .. } => text,
+        Content::Combobox { text, .. } => text,
+        Content::TimeInput { text, .. } => text,
+        _ => "",
+    }
+}
+
+/// 在值树里按节点 id 取选区纯文本；密码隐藏（`password && !revealed`）返回空串。
+fn find_selection_text(w: &Widget, id: Id, target: u64, start: usize, end: usize): str {
+    if id.raw == target {
+        if w.password && !w.revealed {
+            return ""
+        }
+        let text = selectable_text_of(w)
+        let mut s = start
+        let mut e = end
+        if s > text.len() {
+            s = text.len()
+        }
+        if e > text.len() {
+            e = text.len()
+        }
+        if s < e {
+            return text[s..e]
+        }
+        return ""
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        let found = find_selection_text(&w.children[i], cid, target, start, end)
+        if found.len() > 0 {
+            return found
+        }
+        i = i + 1
+    }
+    return ""
 }
 
 fn copy_opt(o: &Option<u64>): Option<u64> {

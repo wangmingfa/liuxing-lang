@@ -662,6 +662,22 @@
 //! - `dsl.lx` 新增 `<rich-spans>`（`rich_spans`）与 `<span>`（`span`）标签，`background`
 //!   属性按 `Option<Color>` 自动包 `Some`；
 //! - 新增 `examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十六批（设计稿 §7.89）：
+//! - `event.lx` 新增 `Shortcut::cuts()`/`Shortcut::select_all()`、`Key::WordLeft`/`Key::WordRight`、
+//!   `InputState.shift` 与 `set_shift`、宿主剪贴板桥 `clipboard_bridged`/`clipboard_read`/
+//!   `clipboard_write` 与 `set_clipboard_hooks`/`clear_clipboard_hooks`；
+//! - `selection.lx` 新增 `next_boundary`/`prev_boundary`/`word_left`/`word_right`/`line_start`/
+//!   `line_end`（字素边界、按词与按行移动）；
+//! - `dispatch.lx` 新增 `handle_text_editing`：聚焦文本编辑控件按顺序处理方向/Home/End/Word、
+//!   Shift 扩展选区、Backspace/Delete/Enter/Space/字符输入、粘贴（单行折叠换行）、全选/剪切
+//!   与选区替换；复制/剪切写宿主剪贴板桥；Shift+点击扩展选区、密码框双击全选且禁复制剪切、
+//!   富文本可选中、滚动容器内按住拖到边缘自动滚动；
+//! - `paint.lx` 为 `Content::RichText` 绘制选区高亮（`paint_text_selection`）；
+//! - `accessibility.lx` 的 `A11yNode` 新增 `selection_start`/`selection_end`/`selected_text`，
+//!   `extract_accessibility_state` 导出当前选区（密码隐藏时不导出明文与偏移）；
+//! - `winc/editor.lx` 接入 `WordLeft`/`WordRight`；
+//! - 新增 `examples/stage8_selection_remaining/`（11 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {

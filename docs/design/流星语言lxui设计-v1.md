@@ -1330,6 +1330,19 @@ RTL 省略号换侧与连字挤压；布局仍为固有尺寸求解，折行高�
 - 新增 `packages/lxui/examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs::stage8_rich_text_ports_cpui_rich_text_assertions`。
 - 边界：粗体是偏移重绘而非独立字重字形；未做斜体、删除线、行内代码/链接/标签样式（cpui `RunKind`）、RichText 选区高亮与无障碍链接角色。
 
+### 7.89 阶段 8 测试移植第十六批：文本选择剩余（2026-12-22）
+
+对照 cpui `editing.rs` / `selection.rs` / `rich_text.rs` 的编辑与选区行为，补齐文本选择剩余能力：
+
+- `event.lx`：`Shortcut` 新增 `cuts()`/`select_all()`；`Key` 新增 `WordLeft`/`WordRight`（`key_equals` 同步）；`InputState` 新增跨帧 `shift`（`set_shift`）与宿主剪贴板桥 `clipboard_bridged`/`clipboard_read`/`clipboard_write`（`set_clipboard_hooks`/`clear_clipboard_hooks`，默认 noop 钩子；未安装时只读写内存 `InputState.clipboard`）。
+- `selection.lx`：新增 `next_boundary`/`prev_boundary`（字素簇边界）、`word_left`/`word_right`（按词移动）、`line_start`/`line_end`（按 `\n` 逻辑行）。
+- `dispatch.lx`：新增 `handle_text_editing` 处理聚焦文本编辑控件的按键序列——方向/Home/End/Word 移动（Shift 保留 anchor 扩展，非 Shift 折叠；有选区时 Left/Right 折叠到选区边缘；密码框 Word 跳 0/len；单行 Up/Down 跳 0/len；多行 Up/Down 按列、Home/End 行首尾）、Backspace/Delete（有选区删选区，否则删前/后字素）、Enter（多行插 `\n`，单行不插入仅触发 submit）、Space/字符输入与粘贴（替换选区；单行把 `\r`/`\n` 折叠为空格；未注入 `state.text` 且装了桥时读宿主剪贴板）、全选/剪切（密码框禁复制剪切）与选区替换；复制由末尾统一按 `SelCtx.text` 写 `state.clipboard` 与宿主桥；`claim_editing` 增加 `WordLeft`/`WordRight`；`update_selection` 支持 Shift+点击扩展选区、密码框双击全选（不选词）且 `copyable=false`；`Content::RichText` 可选中；滚动容器内按住拖到边缘按固定步长 16 自动滚动 `scroll_y`/`scroll_x`。
+- `paint.lx`：`Content::RichText` 在 `sel_start < sel_end` 时用 `spans_text` 调 `paint_text_selection` 绘制选区高亮；密码框隐藏时不画选区高亮。
+- `accessibility.lx`：`A11yNode` 新增 `selection_start`/`selection_end`/`selected_text`；`extract_accessibility_state` 按 `state.selection` 导出当前选区纯文本与字节偏移，密码隐藏时不导出明文与偏移。
+- `winc/editor.lx`：`handle_key` 接入 `WordLeft`/`WordRight`。
+- 新增 `packages/lxui/examples/stage8_selection_remaining/`（11 行断言：全选替换、Shift+Word/字符选择与替换、复制/剪切/无选区不复制/单行粘贴折叠换行、多行 Enter/Home/End/Up/Down、密码框禁复制剪切与双击全选、Shift+点击扩展选区、富文本选区高亮与纯文本复制、拖拽自动滚动、无障碍导出选区、系统剪贴板桥写读与卸载）与 `crates/lx/tests/lxui.rs::stage8_selection_remaining_ports_cpui_editing_assertions`。
+- 边界：未做 `read_only`/`max_length` 字段与粘贴空文本时 `Response.changed` 口径；拖拽自动滚动为每帧固定步长而非按时间速度；无障碍选区仅导出当前单节点选区；`state.text` 不按帧清空（由平台/测试在粘贴时注入）。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
