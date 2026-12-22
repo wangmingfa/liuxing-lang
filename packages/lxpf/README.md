@@ -1,0 +1,76 @@
+# lxpf
+
+`lxpf` 是流星语言的**平台原语薄层（L0）**：把操作系统的窗口、输入事件、送帧、字体、剪贴板、文件对话框和无障碍能力封装成 lx 可调用的 FFI 接口。它不提供控件、布局或编辑器逻辑，只负责“和系统打交道”。
+
+## 在架构中的位置
+
+```text
+应用 / 编辑器（packages/winc）
+        │  用 lxui 描述界面、用 lxpf 开窗口收事件
+        ▼
+packages/lxui（纯 lx UI 框架：Widget / 布局 / 事件分发 / 绘制 / ui DSL）
+        │
+        ▼
+packages/lxpf（平台薄层：FFI 声明 + C shim）
+        │  macOS: Cocoa / CoreText / FileManager
+        ▼
+操作系统
+```
+
+- `core/` 是语言标准库（与 GUI 无关），不放窗口和驱动代码。
+- `lxui` 保持纯 lx，由宿主或上层把 `lxpf` 的事件和窗口传进来。
+- `winc` 同时依赖 `lxui` 和 `lxpf`；入口包还会在自己的 `lx.toml` 里声明 `../lxpf/ffi/platform.c` 与 macOS 链接 flags。
+
+## 模块
+
+| 文件 | 职责 |
+| --- | --- |
+| `window.lx` | 创建/销毁窗口，查询内容区宽高 |
+| `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
+| `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），清屏 |
+| `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图 |
+| `clipboard.lx` | 剪贴板读写（macOS 为 `public.utf8-plain-text`） |
+| `dialog.lx` | 文件打开/保存对话框 |
+| `a11y.lx` | 无障碍节点注册与焦点校验 |
+| `log.lx` | 即时写 stderr 的日志（`fwrite + fflush`），用于耗时操作进度提示 |
+| `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub |
+| `examples/platform_demo/` | 平台原语冒烟示例 |
+
+FFI 约定：字符串和 `Vec<T>` 返回值由 C 侧给出视图或 C 字符串，lx 侧按 FFI 阶段 10/22 口径立即深拷贝；窗口、字体等资源句柄用 `Ptr<()>` 表示，生命周期由平台管理。
+
+## 快速开始
+
+在仓库根目录（先按需 `source env.sh`）：
+
+```sh
+# 运行平台原语冒烟示例（macOS 会短暂创建窗口）
+./target/debug/lx run packages/lxpf/examples/platform_demo/main.lx
+
+# 相关回归测试
+cargo test -p lx --test platform_ffi --test winc
+```
+
+在业务包中使用：
+
+```lx
+use lxpf::window::window_create
+use lxpf::window::window_destroy
+use lxpf::input::wait_event
+use lxpf::input::EVENT_QUIT
+use lxpf::present::present_frame_rgba
+
+let window = window_create("Demo", 320, 200)
+let ev = wait_event(window, 16)
+// ... 渲染得到 RGBA 位图后：
+// present_frame_rgba(window, &pixels[..], width, height, width * 4)
+let _ = window_destroy(window)
+```
+
+## 当前状态与边界
+
+- **macOS**：窗口、事件（键盘/文本/修饰键/鼠标/滚轮）、送帧、字体度量与字形光栅、剪贴板、文件对话框、无障碍注册均已实现。
+- **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做。
+- 尚未完成：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件（当前由上层轮询宽高兜底）、触摸板精确滚动；`a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA。
+- 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
+
+相关文档：`../../docs/design/流星语言lxui设计-v1.md`（§7.23、§7.29、§7.30 等平台层设计）、`../../docs/design/流星语言Winc复刻设计-v1.md`（§6 缺口表）。

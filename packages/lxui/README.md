@@ -1,0 +1,82 @@
+# lxui
+
+`lxui` 是用流星语言实现的**纯 lx UI 框架**（对齐上游 cpui 的交互模型）：提供值树组件模型、布局求解、跨帧输入与事件派发、绘制/位图/PNG、文本栈、主题、图标、无障碍语义层，以及 `ui` DSL 的标签绑定层。它不直接打开系统窗口，也不依赖具体平台窗口 API。
+
+## 架构分层
+
+```text
+ui`<column>...` —— packages/lxui/dsl.lx（标签 → 自由函数 → Widget）
+        │
+        ▼
+Widget 值树（widget.lx / style.lx / theme.lx / id.lx）
+        │
+        ├─ layout.lx      布局求解（flex / stack / grid / 浮层 / 滚动 / 缩放）
+        ├─ dispatch.lx    命中测试、事件派发、焦点、快捷键、选区（配合 event.lx / response.lx）
+        ├─ paint.lx       把布局树和样式画到 Bitmap（含文本、图标、图片、阴影、透明/裁剪）
+        └─ damage.lx      逐帧变化面积统计与增量重绘判定
+        │
+        ▼
+Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口、Winc）取走
+```
+
+平台事件循环与窗口呈现由上层负责：例如 `packages/winc/app.lx` 通过 `lxpf` 读事件、调用 `lxui` 的布局/绘制，再把 `Bitmap` 交给 `lxpf::present::present_frame_rgba`。
+
+## 模块一览
+
+| 分组 | 模块 | 说明 |
+| --- | --- | --- |
+| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等） |
+| 框架骨架 | `style.lx`、`theme.lx`、`id.lx`、`widget.lx`、`layout.lx` | `Style` 链式配置、亮/暗主题与运行时主题、稳定 `Id`、`Widget`/`Content`/`TextSpan` 值树、flex/stack/grid/浮层/滚动布局 |
+| 交互 | `event.lx`、`response.lx`、`dispatch.lx`、`selection.lx`、`sort.lx` | 事件与跨帧 `InputState`、`Response` 结果、命中测试/派发/键盘与快捷键/焦点/选区/表格排序 |
+| 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存 |
+| 文本栈 | `text.lx`、`bidi.lx`、`linebreak.lx`、`shaping.lx`、`textlayout.lx` | 字素簇、UAX #9 双向重排、UAX #14 断行、HarfBuzz 可选 shaping、折行/对齐排版 |
+| 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
+| DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`） |
+| 测试工具 | `frame/`、`tools/` | 帧断言/快照辅助与对拍脚本 |
+| 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`stage8_*` 等 40 余个可运行示例 |
+
+说明：`shaping.lx` 只做 FFI 声明与纯 lx 便利层，HarfBuzz 的 `[[ffi]]` 链接由调用方提供；lxui 自身保持纯 lx。平台字体光栅结果可以通过 `paint.lx` 的字形注册接口接入。
+
+## 快速开始
+
+在仓库根目录（先按需 `source env.sh`）：
+
+```sh
+# 最小布局示例
+./target/debug/lx run packages/lxui/examples/hello/main.lx
+
+# ui DSL 声明式界面示例
+./target/debug/lx run packages/lxui/examples/dsl/main.lx
+
+# 绘制 / PNG / 主题 / 图标 / 阶段 8 测试移植等示例
+./target/debug/lx run packages/lxui/examples/paint_demo/main.lx
+./target/debug/lx run packages/lxui/examples/gallery/main.lx
+
+# lxui 回归
+cargo test -p lx --test lxui
+```
+
+### `ui` DSL 用法
+
+lx 没有 glob import，需要逐个 `use` 用到的标签函数：
+
+```lx
+use lxui::dsl::column
+use lxui::dsl::heading
+use lxui::dsl::text
+use lxui::layout::layout_widget
+
+let page = ui`<column gap="12">
+  <heading size="20">Hello</heading>
+  <text>Welcome to lxui.</text>
+</column>`
+let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
+```
+
+属性名全小写映射同名自由函数，`kebab-case` 映射 `snake_case`；动态子节点可用 `...${vec}` spread（注意：`<rich-spans>...${spans}</rich-spans>` 目前有已知悬垂访问 P2，见 `.agents/TASKS.md`）。
+
+## 当前状态与边界
+
+- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`。
+- 已知缺口：完整 IME、部分 cpui 集成测试主题（JPEG/WebP、字体继承、pointer DnD、popup/submenu 等）、RichText 选区高亮、主题同帧重建、部分截断/标点挤压边界；完整列表在 `.agents/TASKS.md`。
+- 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。

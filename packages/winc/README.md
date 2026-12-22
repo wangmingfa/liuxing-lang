@@ -1,0 +1,80 @@
+# winc
+
+`winc` 是在 `packages/winc/` 中用流星语言复刻 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 桌面代码编辑器的包。界面尽量使用 `ui` DSL 编写，输入/窗口/呈现走 `lxpf`，渲染与布局走 `lxui`。上游基线为 `dev` 分支 `835384e`。
+
+## 架构与数据流
+
+```text
+命令行入口 main.lx
+   │ 解析文件、--root、--query、--out、--keys、--window
+   ▼
+Editor（editor.lx）───────────────┐
+   │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找状态
+   ├─ document.lx / text.lx / selection.lx / editing.lx
+   ├─ search.lx / syntax.lx / workspace.lx / fileio.lx
+   │
+   ├─ 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
+   └─ --window 模式：app.lx 通过 lxpf 开窗口、等事件
+         │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键）→ keymap.lx → Editor
+         │ 鼠标：hit_test / editor_pos_at / 拖拽选区 / 滚轮滚动 / resize 轮询
+         │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
+```
+
+- `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装后用 `lxui::dsl::rich_spans` 构造。
+- `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
+- 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
+
+## 模块
+
+| 文件 | 职责 |
+| --- | --- |
+| `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`，摘要输出与进度日志 |
+| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、鼠标点击/拖拽、滚轮、resize 轮询、呈现重绘 |
+| `view.lx` | `ui` DSL 壳布局、主题/语法着色、命中测试、坐标换算、`render_frame` |
+| `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex` |
+| `keymap.lx` | 键码 + 修饰键 + 文本 → `Editor` 编辑命令/快捷键 |
+| `document.lx` | 文档状态：选区替换、撤销/重做、查找、脏标记与保存 |
+| `text.lx` | UTF-8 文本缓冲、CRLF 归一、码点列与字节偏移换算、插入/删除 |
+| `selection.lx` | 锚点/光标 `Selection` 与 `Position` |
+| `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
+| `search.lx` | 非重叠子串查找、计数与区间 |
+| `syntax.lx` | 单行词法 token（关键字/标识符/数字/字符串/字符/注释/标点/空白） |
+| `workspace.lx` | 工作区根、目录文件树 `tree`、活动文件列表 |
+| `fileio.lx` | 基于 `core::file` 严格 UTF-8 API 的文本读写 |
+| `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写） |
+| `examples/interaction_check/` | M2 交互回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键） |
+
+## 快速开始
+
+在仓库根目录（先按需 `source env.sh`）：
+
+```sh
+# 默认无头摘要（不渲染 PNG，很快）
+./lx.sh run packages/winc
+# 或 ./target/debug/lx run packages/winc
+
+# 打开指定文件并设置查找词
+./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx --query fn
+
+# 输出 320×200 快照 PNG（会打印渲染/PNG 编码进度；大图 PNG 编码较慢）
+./target/debug/lx run packages/winc/main.lx -- --width 320 --height 200 --out /tmp/winc.png
+
+# 真实窗口模式（macOS，通过 lxpf 开窗口收键鼠事件）
+./target/debug/lx run packages/winc/main.lx -- --window --width 960 --height 600
+
+# 回归测试
+cargo test -p lx --test winc
+./target/debug/lx run packages/winc/examples/model_check/main.lx
+./target/debug/lx run packages/winc/examples/interaction_check/main.lx
+```
+
+真实窗口下已接通：侧栏文件/标签/编辑区鼠标点击、拖拽选区、滚轮滚动、resize 轮询更新视口；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换）与 UTF-8 文本输入。
+
+## 当前状态与路线
+
+- **M1 无头垂直切片**：已完成（文本/选区/编辑事务/撤销、查找、单行词法、文件树、无头 `ui` DSL 视图与 PNG 快照、模型测试）。
+- **M2 交互编辑器壳**：已完成多批——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮/resize、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键与 Winc 快捷键接线。
+- **M2 剩余缺口**：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件、触摸板精确滚动、damage 增量重绘、系统剪贴板桥接；另有多项语言/lxui/`lxpf` 缺口记录在看板。
+- **M3+**：项目搜索/替换、快速打开、命令面板、主题与设置、键位表、文件监视、LSP、外部格式化、Git 集成等（见设计稿分阶段计划）。
+
+设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
