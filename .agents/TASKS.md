@@ -14,11 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-<<<<<<< HEAD
-=======
-| lxui 阶段 8 测试移植第二批（theme token 派生/with_radius/compact/text_scale + icons 绘制边界与整像素） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `packages/lxui/theme.lx`、`packages/lxui/examples/stage8_*`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md` |
-| 增量编译第二十三批（根级 Use/Impl 按目标/绑定粒度失效、`Timeout` 等公共头保留定义 chunk 化） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `crates/lx/src/fcache.rs`、`codegen.rs`、`csplit.rs`、`crates/lx/tests/frontend_cache.rs`、`crates/lx/tests/incremental_build.rs`、`docs/design/流星语言增量编译设计-v1.md` |
->>>>>>> feat/incremental-boundaries
 
 
 
@@ -57,7 +52,7 @@
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 
-| P2 | DSL `ui` 剩余边界（阶段 2 扩展形态与 `LX0346`–`LX0352` 专属码已落地）：P14=B struct 字段默认值依赖语言层默认值（当前仍 P14=C 常量兜底）；Fn/Ctor 目标属性 spread 不支持；空 `ui` 片段仍报 `LX0365`、混合根/返回类型不一致交 sema `LX0211`；验收锚点见 `docs/design/流星语言DSL设计-v1.md` §11.1/§11.4 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`docs/design/流星语言DSL设计-v1.md`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md` | 12-19 专属码已由 `feat/dsl-ui-codes` 拆出（§8.2.1），剩 P14=B 需语言层默认字段设计先行；认领前先 grep `convert_struct`/`spread` |
+| P2 | DSL `ui` 剩余边界（阶段 2 扩展形态与 `LX0346`–`LX0352` 专属码已落地）：P14=B struct 字段默认值已落地（12-20，见 PROGRESS 56、设计稿 §10）；剩余 Fn/Ctor 目标属性 spread 不支持；空 `ui` 片段仍报 `LX0365`、混合根/返回类型不一致交 sema `LX0211`；验收锚点见 `docs/design/流星语言DSL设计-v1.md` §11.1/§11.4 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`docs/design/流星语言DSL设计-v1.md`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md` | 12-22 核对：P14=B 已落地，待认领池只保留 Fn/Ctor spread、空 `ui` 片段 `LX0365`、混合根/返回类型 `LX0211`；认领前先 grep `convert_struct`/`spread` |
 
 > 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
@@ -101,6 +96,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| 增量编译第二十三批（根级 Use/Impl 按绑定/目标粒度失效、首次 Timeout 公共头稳定性）：`fcache` 升 `LXFEC004`/键 v4，根级 `Use` 按绑定名分组不进 `global-root`、模块/根项按绑定与闭包按需喂接口，`core` 不扫描用户根项/根 use/局部 impl；目标可追到模块来源的未归属根级 `Impl` 按目标类型名与提供模块分组失效，内建/预置类型 impl 仍留 `global-root`；`Timeout` 由 `builtin_timeout_enum` 走类型 chunk，新增回归锁定全工程首次 `with_timeout` 时 `u_a.c` 注入 `Timeout`/`Result__i64__TTimeout`、`lx_prog.h` 逐字节不变且仅 2 miss；`frontend_cache.rs` 8 例、`incremental_build.rs` 26 例；设计稿 §3–§6、教程 24.3/24.4、PROGRESS 同步；六条门禁全绿（108 测试二进制、docs 81 文件/369 通过/164 跳过） | doubao-agent | `feat/incremental-boundaries` | 12-22 | `d53ee6c` |
 | lxui 阶段 8 测试移植第二批：theme token 派生（with_accent/with_font_size/with_radius/compact/with_text_scale）+ icons 绘制边界与前景色（§7.74） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `6a14bd8` |
 | P3 手写极长二元链 sema 递归栈溢出：`Checker::binary` 改按左脊拆步骤迭代求值（逐级转发类型，保持字面量跟随/比较只读/null 特殊比较/逻辑与位运算/字符串拼接及访问事件、错误 span 一致），`lint_deep_await` 对 Binary 节点改显式工作栈；新增 2000 项加法+逻辑或冷编译运行回归（`crates/lx/tests/many_binary_chain.rs`）；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC），3000 项 `x + x + ...`、2000 项 `||` 与混合 `x + x * 1` 冷编译运行通过 | doubao-agent | `fix/sema-binary-chain-stack` | 12-22 | `e1d9e6a` |
 | lxui 文本自动测量与基线 + box_shadow 绘制口径对齐 cpui（§7.73） | wangmingfa | `feat/lxui-text-shadow` | 2026-12-22 | `f69e585` |
