@@ -1,0 +1,57 @@
+// core::file 目录枚举/文件类型/整文件文本读写回归：list_dir、is_dir、is_file、
+// read_to_string（严格 UTF-8 拒绝非法字节）、write_string。目录由外层 Rust 测试准备，
+// 程序接收目录路径作为唯一参数。
+use core::file::DirEntry
+use core::file::is_dir
+use core::file::is_file
+use core::file::list_dir
+use core::file::read_to_string
+use core::file::write_string
+
+fn main() {
+    let argv = args()
+    let base = argv[0]
+    println("base_dir=" + to_string(is_dir(base)) + " base_file=" + to_string(is_file(base)))
+    let w1: Result<(), str> = write_string(base + "/b.lx", "fn b() {}\n")
+    match w1 {
+        Result::Ok(_) => println("write_b=ok"),
+        Result::Err(e) => println("write_b=" + e),
+    }
+    let w2: Result<(), str> = write_string(base + "/a.txt", "你好")
+    match w2 {
+        Result::Ok(_) => println("write_a=ok"),
+        Result::Err(e) => println("write_a=" + e),
+    }
+    let back: Result<str, str> = read_to_string(base + "/a.txt")
+    match back {
+        Result::Ok(s) => println("read=" + s),
+        Result::Err(e) => println("read_err=" + e),
+    }
+    let bad: Result<str, str> = read_to_string(base + "/z_bad.bin")
+    match bad {
+        Result::Ok(_) => println("bad=unexpected"),
+        Result::Err(_) => println("bad=rejected"),
+    }
+    let missing = read_to_string(base + "/no_such_file.txt")
+    match missing {
+        Result::Ok(_) => println("missing=unexpected"),
+        Result::Err(_) => println("missing=rejected"),
+    }
+    let listed: Result<Vec<DirEntry>, str> = list_dir(base)
+    match listed {
+        Result::Ok(items) => {
+            let mut i = 0usize
+            while i < items.len() {
+                let it = &items[i]
+                println(it.name + ":" + to_string(it.is_dir) + ":" + to_string(it.is_file))
+                i = i + 1usize
+            }
+        },
+        Result::Err(e) => println("list_err=" + e),
+    }
+    let files: Result<Vec<DirEntry>, str> = list_dir(base + "/no_such_dir")
+    match files {
+        Result::Ok(_) => println("list_missing=unexpected"),
+        Result::Err(_) => println("list_missing=rejected"),
+    }
+}

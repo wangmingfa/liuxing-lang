@@ -57,10 +57,18 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
 
     let mut file_nodes: Vec<Widget> = Vec::new()
     let mut fi = 0usize
-    while fi < ed.workspace.file_count() {
-        let name = short_name(ed.workspace.files[fi])
-        let marker = if fi == ed.workspace.active { "● " } else { "  " }
-        let frag = ui`<sidebar-item label="${marker}${name}"/>`
+    while fi < ed.workspace.tree.len() {
+        let ent = &ed.workspace.tree[fi]
+        let active = ed.has_active() && ed.workspace.active_path() == ent.path
+        let marker = if active {
+            "● "
+        } else if ent.is_dir {
+            "▸ "
+        } else {
+            "  "
+        }
+        let label = marker + ent.name
+        let frag = ui`<sidebar-item label="${label}"/>`
         for w in frag {
             file_nodes.push(w)
         }

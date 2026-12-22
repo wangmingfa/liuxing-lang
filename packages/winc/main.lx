@@ -4,6 +4,7 @@
 //   ./target/debug/lx run packages/winc/main.lx -- --out /tmp/winc.png
 //   ./target/debug/lx run packages/winc/main.lx -- <file.lx> --query fn --out /tmp/winc.png
 //   ./target/debug/lx run packages/winc/main.lx -- <a.lx> --open <b.lx> --keys Right,Right --out /tmp/winc.png
+//   ./target/debug/lx run packages/winc/main.lx -- --root packages/lxui
 //
 // 当前先以无头快照 + 可注入按键脚本驱动多标签编辑器控制器；真实窗口事件循环仍
 // 依赖 `lxpf` 平台缺口（见看板 P2）。
@@ -11,7 +12,10 @@
 use @editor::Editor
 use @fileio::write_bytes
 use @search::count_matches
+use @workspace::parent_dir
 use @workspace::short_name
+use core::file::is_dir
+use core::file::is_file
 use lxpf::log::log_stderr
 use lxui::event::Key
 use lxui::png::encode_with_progress
@@ -70,6 +74,7 @@ fn parse_step(s: str): i64 {
 fn main() {
     let argv = args()
     let mut path = ""
+    let mut root_arg = ""
     let mut query = "fn"
     let mut out_path = ""
     let mut script = ""
@@ -92,6 +97,9 @@ fn main() {
         } else if a == "--open" && i + 1 < argv.len() {
             open_extra.push(argv[i + 1])
             i = i + 1
+        } else if a == "--root" && i + 1 < argv.len() {
+            root_arg = argv[i + 1]
+            i = i + 1
         } else if a == "--window" {
             window_mode = true
         } else if a == "--width" && i + 1 < argv.len() {
@@ -108,7 +116,21 @@ fn main() {
         i = i + 1
     }
 
-    let mut ed = Editor::new(".")
+    let mut root = "."
+    if root_arg.len() > 0 {
+        root = root_arg
+    } else if path.len() > 0 {
+        let parent = parent_dir(path)
+        if is_dir(parent) && is_file(path) {
+            root = parent
+        }
+    }
+    if path.len() > 0 && is_dir(path) {
+        root = path
+        path = ""
+    }
+    let mut ed = Editor::new(root)
+    ed.refresh_tree()
     if path.len() > 0 {
         match ed.open_file(path) {
             Result::Ok(_) => {},
@@ -230,6 +252,7 @@ fn main() {
         println("dirty=" + to_string(doc.is_dirty()))
         println("matches=" + to_string(count_matches(doc.text(), ed.query) as i64))
         println("viewport=" + to_string(ed.viewport_top as i64) + "+" + to_string(ed.viewport_lines as i64))
+        println("tree=" + to_string(ed.workspace.tree.len() as i64))
         println("clipboard=" + ed.clipboard)
     } else {
         println("file=")
@@ -239,6 +262,7 @@ fn main() {
         println("dirty=false")
         println("matches=0")
         println("viewport=0+24")
+        println("tree=" + to_string(ed.workspace.tree.len() as i64))
         println("clipboard=")
     }
     println("status=" + ed.status)

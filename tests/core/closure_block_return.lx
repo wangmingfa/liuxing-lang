@@ -1,0 +1,36 @@
+// 闭包块体用显式 return 返回布尔（由期望 `fn(...): bool` 推断）：
+// 曾因返回类型落到 unit 把闭包生成成 void 并丢掉 return，`sort_by` 收到垃圾布尔值、
+// 且清理路径多弹一次 GC 作用域，导致外层根提前失效、后续字符串变乱码。
+struct Item {
+    name: str,
+    dir: bool,
+}
+
+fn main() {
+    let mut v: Vec<Item> = Vec::new()
+    v.push(Item { name: "b", dir: false })
+    v.push(Item { name: "a", dir: false })
+    v.push(Item { name: "z", dir: true })
+    v.sort_by((a, b) => {
+        if a.dir != b.dir {
+            return a.dir
+        }
+        return a.name < b.name
+    })
+    let mut i = 0usize
+    while i < v.len() {
+        println(v[i].name + ":" + to_string(v[i].dir))
+        i = i + 1usize
+    }
+    let mut parts: Vec<str> = Vec::new()
+    parts.push("bb")
+    parts.push("ccc")
+    parts.push("a")
+    parts.sort_by((a, b) => {
+        if a.len() == b.len() {
+            return false
+        }
+        return a.len() < b.len()
+    })
+    println(parts[0] + "," + parts[1] + "," + parts[2])
+}

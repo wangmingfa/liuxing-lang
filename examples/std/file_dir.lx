@@ -1,0 +1,20 @@
+// core::file 目录/文件类型/整文件文本便捷 API 演示：write_string、read_to_string、
+// is_file、is_dir、list_dir。
+use core::file::is_dir
+use core::file::is_file
+use core::file::list_dir
+use core::file::read_to_string
+use core::file::write_string
+
+fn main(): Result<(), str> {
+    let p = "/tmp/lx_example_file_dir.txt"
+    write_string(p, "你好，Winc")?
+    println("is_file=" + to_string(is_file(p)))
+    println("is_dir=" + to_string(is_dir(p)))
+    println("text=" + read_to_string(p)?)
+    match list_dir("/tmp") {
+        Result::Ok(items) => println("listed=" + to_string(items.len() > 0usize)),
+        Result::Err(e) => println("list_err=" + e),
+    }
+    Result::Ok(())
+}

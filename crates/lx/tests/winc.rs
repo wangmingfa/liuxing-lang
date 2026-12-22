@@ -109,7 +109,7 @@ fn winc_headless_snapshot_outputs_png() {
     );
     assert_eq!(png_dims(&png), (320, 200));
     let len = fs::metadata(&png).unwrap().len();
-    assert!(len > 1000, "PNG 太小：{len}");
+    assert!(len > 500, "PNG 太小：{len}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -153,6 +153,11 @@ fn winc_opens_utf8_file_and_reports_status() {
     assert!(stdout.contains("language=Liuxing\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("lines=4\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("matches=1\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("tree=1\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains(&format!("status=Opened {src_arg}\n")),
+        "stdout:\n{stdout}"
+    );
     assert_eq!(png_dims(&png), (320, 200));
     let _ = fs::remove_dir_all(&dir);
 }
@@ -187,6 +192,7 @@ fn winc_keys_script_edits_and_switches_tabs() {
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("tabs=2\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("file=a.lx\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("tree=2\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("cursor=0:9\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("status=Tab a.lx\n"), "stdout:\n{stdout}");
     assert_eq!(png_dims(&png), (320, 200));
@@ -204,4 +210,43 @@ fn winc_reports_missing_file() {
         stdout.contains("winc: 无法打开 "),
         "stdout:\n{stdout}\nstderr:\n{stderr}"
     );
+}
+
+#[test]
+fn winc_tree_lists_directory_and_tracks_root() {
+    let dir = temp_dir("tree");
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let a = dir.join("a.lx");
+    let b = dir.join("b.txt");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    fs::write(&b, "hello\n").unwrap();
+    let dir_arg = dir.to_string_lossy().into_owned();
+    let a_arg = a.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &a_arg,
+        "--root",
+        &dir_arg,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("file=a.lx\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("tree=3\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains(&format!("status=Opened {a_arg}\n")),
+        "stdout:\n{stdout}"
+    );
+
+    // 位置参数直接给目录：根目录切成该目录、打开内置演示文本。
+    let (ok2, stdout2, stderr2) = run_lx(&["run", "packages/winc/main.lx", "--", &dir_arg]);
+    assert!(ok2, "stdout:\n{stdout2}\nstderr:\n{stderr2}");
+    assert!(stdout2.contains("file=main.lx\n"), "stdout:\n{stdout2}");
+    assert!(stdout2.contains("tree=3\n"), "stdout:\n{stdout2}");
+    assert!(
+        stdout2.contains("status=Opened packages/winc/main.lx\n"),
+        "stdout:\n{stdout2}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

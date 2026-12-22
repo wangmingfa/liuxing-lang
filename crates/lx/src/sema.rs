@@ -12271,6 +12271,33 @@ impl Checker {
                         }),
                     };
                 }
+                // 路径元数据/目录枚举底层原语（core::file::is_dir/is_file/list_dir 包装）
+                "file_kind" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "file_list_dir_names" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Str],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
                 // 同步 Unix domain socket 底层原语（core::net::UnixStream/Listener 包装）
                 "net_unix_connect_fd" | "net_unix_listen_fd" => {
                     return Ty::Fn {

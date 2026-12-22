@@ -43,6 +43,10 @@ impl Editor {
         }
     }
 
+    fn refresh_tree(&mut self) {
+        self.workspace.refresh_tree()
+    }
+
     fn has_active(&self): bool {
         return self.docs.len() > 0 && self.workspace.active < self.docs.len()
     }

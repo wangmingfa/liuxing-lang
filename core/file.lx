@@ -1,11 +1,153 @@
-// 最小文件句柄：File 是不透明结构体（fd 私有），同步打开/读取/写入/关闭。
+// 最小文件句柄与路径工具：File 是不透明结构体（fd 私有），同步打开/读取/写入/关闭。
 // 进入 MustClose 体系：close() 幂等可失败，drop() 兜底释放 fd；
 // 忘记 close 会触发 W0101 告警。底层 fd 由编译器内建 `file_*_fd` 操作。
 //
-// TODO(winc-m1): Winc 文件树与整文件打开/保存需要目录枚举（read_dir/list_dir）、
-// 文件类型判断（is_dir/is_file）以及 UTF-8 文本读写便捷 API（read_to_string/
-// write_string）；当前只有 File 句柄，`packages/winc/fileio.lx` 暂用 read 循环 +
-// 本地 UTF-8 解码兜底。见 `.agents/TASKS.md` 的 core::file 缺口条目。
+// 另提供目录/路径便捷 API：`list_dir`/`is_dir`/`is_file` 与整文件文本读写
+// `read_to_string`/`write_string`（底层分别走内建 `file_kind`/`file_list_dir_names`
+// 与 `read_file`/`write_file`）。
+
+/// 目录项：名字、拼接后的路径与类型标记。
+pub struct DirEntry {
+    pub name: str,
+    pub path: str,
+    pub is_dir: bool,
+    pub is_file: bool,
+}
+
+fn join_path(base: str, name: str): str {
+    if base.len() == 0 || base == "." {
+        return name
+    }
+    let n = base.len() as usize
+    if base[n - 1usize] == 47u8 {
+        return base + name
+    }
+    return base + "/" + name
+}
+
+fn valid_utf8_cont(b: u8): bool {
+    return b >= 128u8 && b <= 191u8
+}
+
+fn valid_utf8(bytes: &[u8]): bool {
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let c = bytes[i]
+        if c < 128u8 {
+            i = i + 1
+        } else if c >= 194u8 && c <= 223u8 {
+            if i + 1usize >= n || !valid_utf8_cont(bytes[i + 1usize]) {
+                return false
+            }
+            i = i + 2usize
+        } else if c == 224u8 {
+            if i + 2usize >= n || bytes[i + 1usize] < 160u8 || bytes[i + 1usize] > 191u8 || !valid_utf8_cont(bytes[i + 2usize]) {
+                return false
+            }
+            i = i + 3usize
+        } else if (c >= 225u8 && c <= 236u8) || (c >= 238u8 && c <= 239u8) {
+            if i + 2usize >= n || !valid_utf8_cont(bytes[i + 1usize]) || !valid_utf8_cont(bytes[i + 2usize]) {
+                return false
+            }
+            i = i + 3usize
+        } else if c == 237u8 {
+            if i + 2usize >= n || bytes[i + 1usize] < 128u8 || bytes[i + 1usize] > 159u8 || !valid_utf8_cont(bytes[i + 2usize]) {
+                return false
+            }
+            i = i + 3usize
+        } else if c == 240u8 {
+            if i + 3usize >= n || bytes[i + 1usize] < 144u8 || bytes[i + 1usize] > 191u8 || !valid_utf8_cont(bytes[i + 2usize]) || !valid_utf8_cont(bytes[i + 3usize]) {
+                return false
+            }
+            i = i + 4usize
+        } else if c >= 241u8 && c <= 243u8 {
+            if i + 3usize >= n || !valid_utf8_cont(bytes[i + 1usize]) || !valid_utf8_cont(bytes[i + 2usize]) || !valid_utf8_cont(bytes[i + 3usize]) {
+                return false
+            }
+            i = i + 4usize
+        } else if c == 244u8 {
+            if i + 3usize >= n || bytes[i + 1usize] < 128u8 || bytes[i + 1usize] > 143u8 || !valid_utf8_cont(bytes[i + 2usize]) || !valid_utf8_cont(bytes[i + 3usize]) {
+                return false
+            }
+            i = i + 4usize
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+/// 列出目录的直接子项（跳过 `.`/`..`，按名字排序）；目录枚举失败返回 `Err(消息)`。
+pub fn list_dir(path: str): Result<Vec<DirEntry>, str> {
+    let names_res: Result<Vec<str>, str> = file_list_dir_names(path)
+    let mut names: Vec<str> = match names_res {
+        Result::Ok(v) => v,
+        Result::Err(e) => { return Result::Err(e) }
+    }
+    names.sort()
+    let mut out: Vec<DirEntry> = Vec::new()
+    let mut i = 0usize
+    while i < names.len() {
+        let name = names[i]
+        let full = join_path(path, name)
+        let mut dir_flag = false
+        let mut file_flag = false
+        match file_kind(full) {
+            Result::Ok(k) => {
+                if k == 1 {
+                    dir_flag = true
+                } else if k == 0 {
+                    file_flag = true
+                }
+            },
+            Result::Err(_) => {},
+        }
+        out.push(DirEntry { name: name, path: full, is_dir: dir_flag, is_file: file_flag })
+        i = i + 1usize
+    }
+    return Result::Ok(out)
+}
+
+/// 判断路径是否为目录（不存在或无权访问返回 `false`）。
+pub fn is_dir(path: str): bool {
+    match file_kind(path) {
+        Result::Ok(k) => { return k == 1 },
+        Result::Err(_) => { return false },
+    }
+}
+
+/// 判断路径是否为普通文件（不存在、目录或其它类型返回 `false`）。
+pub fn is_file(path: str): bool {
+    match file_kind(path) {
+        Result::Ok(k) => { return k == 0 },
+        Result::Err(_) => { return false },
+    }
+}
+
+/// 读取整个文件为 UTF-8 文本；非法 UTF-8 返回 `Err`（不做替换）。
+pub fn read_to_string(path: str): Result<str, str> {
+    let data: Result<str, str> = read_file(path)
+    match data {
+        Result::Ok(s) => {
+            let bytes = s.to_bytes()
+            if !valid_utf8(&bytes[..]) {
+                return Result::Err("read_to_string: 不是有效的 UTF-8: " + path)
+            }
+            return Result::Ok(s)
+        },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+/// 以 UTF-8 文本覆盖写入整个文件；成功返回 `Ok(())`，失败返回 `Err(消息)`。
+pub fn write_string(path: str, text: str): Result<(), str> {
+    let res: Result<i64, str> = write_file(path, text)
+    match res {
+        Result::Ok(_) => { return Result::Ok(()) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
 
 pub struct File {
     fd: i64,

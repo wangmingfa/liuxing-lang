@@ -6239,7 +6239,9 @@ impl Codegen {
              #include <netinet/tcp.h>\n\
              #include <fcntl.h>\n\
              #include <poll.h>\n\
-             #include <dlfcn.h>\n\n\
+             #include <dlfcn.h>\n\
+             #include <dirent.h>\n\
+             #include <sys/stat.h>\n\n\
              #endif\n\
              /* 浮点方法 sqrt/pow/floor/ceil 走 libm；-lm 在链接期补 */\n\
              #include <math.h>\n\
@@ -6840,6 +6842,128 @@ static lx_str lx_io_msg(const char *what, lx_str path, int32_t e) {
     p[wn + 2 + dn] = ':'; p[wn + 2 + dn + 1] = ' ';
     p[n] = '\0';
     return (lx_str){ p, n };
+}
+
+/* 路径类型：0 普通文件 / 1 目录 / 2 其它（符号链接跟随目标）；失败写 *msg 并返回非 0。 */
+static int32_t lx_io_file_kind(lx_str path, int64_t *out_kind, lx_str *msg) {
+    *out_kind = 2;
+    if (path.len <= 0) { *msg = lx_io_msg("stat", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) {
+        *msg = lx_io_msg("stat", path, EINVAL);
+        return lx_io_class(EINVAL);
+    }
+#ifdef _WIN32
+    char *p = lx_io_cstr(path);
+    DWORD a = GetFileAttributesA(p);
+    if (a == INVALID_FILE_ATTRIBUTES) {
+        DWORD le = GetLastError();
+        int e = (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) ? ENOENT
+              : (le == ERROR_ACCESS_DENIED ? EACCES : EIO);
+        *msg = lx_io_msg("stat", path, e);
+        return lx_io_class(e);
+    }
+    *out_kind = (a & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    return 0;
+#else
+    char *p = lx_io_cstr(path);
+    struct stat st;
+    if (stat(p, &st) != 0) {
+        int e = errno;
+        *msg = lx_io_msg("stat", path, e);
+        return lx_io_class(e);
+    }
+    {
+        unsigned int mode_kind = (unsigned int)(st.st_mode & S_IFMT);
+        if (mode_kind == S_IFDIR) *out_kind = 1;
+        else if (mode_kind == S_IFREG) *out_kind = 0;
+        else *out_kind = 2;
+    }
+    return 0;
+#endif
+}
+
+/* 目录项名字打包成 NUL 分隔的字节串（跳过 . 与 ..；名字本身不含 NUL）。 */
+static int32_t lx_io_list_dir(lx_str path, lx_str *out, lx_str *msg) {
+    *out = (lx_str){ NULL, 0 };
+    if (path.len <= 0) { *msg = lx_io_msg("read_dir", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) {
+        *msg = lx_io_msg("read_dir", path, EINVAL);
+        return lx_io_class(EINVAL);
+    }
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+#ifdef _WIN32
+    char *p = lx_io_cstr(path);
+    size_t pl = strlen(p);
+    size_t need = pl + 3;
+    char *pat = (char *)malloc(need);
+    if (!pat) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    memcpy(pat, p, pl);
+    if (pl == 0 || (pat[pl - 1] != '/' && pat[pl - 1] != '\\')) pat[pl++] = '\\';
+    pat[pl++] = '*';
+    pat[pl] = '\0';
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    free(pat);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD le = GetLastError();
+        int e = (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) ? ENOENT
+              : (le == ERROR_ACCESS_DENIED ? EACCES : EIO);
+        free(buf);
+        *msg = lx_io_msg("read_dir", path, e);
+        return lx_io_class(e);
+    }
+    do {
+        const char *nm = fd.cFileName;
+        if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+        size_t nl = strlen(nm);
+        if (len + nl + 1 > cap) {
+            while (len + nl + 1 > cap) cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) { FindClose(h); free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+            buf = nb;
+        }
+        memcpy(buf + len, nm, nl);
+        len += nl;
+        buf[len++] = '\0';
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    char *p = lx_io_cstr(path);
+    DIR *d = opendir(p);
+    if (!d) {
+        int e = errno;
+        free(buf);
+        *msg = lx_io_msg("read_dir", path, e);
+        return lx_io_class(e);
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *nm = ent->d_name;
+        if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+        size_t nl = strlen(nm);
+        if (len + nl + 1 > cap) {
+            while (len + nl + 1 > cap) cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) { closedir(d); free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+            buf = nb;
+        }
+        memcpy(buf + len, nm, nl);
+        len += nl;
+        buf[len++] = '\0';
+    }
+    closedir(d);
+#endif
+    {
+        char *g = lx_gc_new(len + 1);
+        if (!g) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        if (len > 0) memcpy(g, buf, len);
+        g[len] = '\0';
+        free(buf);
+        *out = (lx_str){ g, (int64_t)len };
+    }
+    return 0;
 }
 
 static int32_t lx_io_read_file(lx_str path, lx_str *out, lx_str *msg) {
@@ -29152,6 +29276,13 @@ static void __N___clear(__N__ *m) {
             }
         }
         let ann_ret = ret.as_ref().and_then(|t| self.cty_of(t));
+        // 闭包没有显式返回标注时，从期望的 `fn(...): R` 类型取返回类型兜底：
+        // 块体以 `return expr` 结尾（没有块尾表达式）时 `peek_block_tail` 拿不到类型，
+        // 否则会把返回类型误判成 unit（生成 `void` 闭包并在返回分支里丢掉 return）。
+        let expected_ret = match &expected {
+            Some(CTy::Closure { ret, .. }) => Some((**ret).clone()),
+            _ => None,
+        };
         // 闭包体同样是一个函数出口：`?` 需要闭包自身的返回类型（§4.2）
         if let Some(t) = &ann_ret {
             self.fn_ret = t.clone();
@@ -29198,7 +29329,10 @@ static void __N___clear(__N__ *m) {
             }
             ClosureBody::Block(b) => {
                 self.depth = 1;
-                let tail = ann_ret.clone().or_else(|| self.peek_block_tail(b));
+                let tail = ann_ret
+                    .clone()
+                    .or_else(|| self.peek_block_tail(b))
+                    .or_else(|| expected_ret.clone());
                 self.ret = tail.clone().unwrap_or(CTy::Unit);
                 self.fn_ret = tail.clone().unwrap_or(CTy::Unit);
                 (self.gen_block(b), tail)
@@ -29210,7 +29344,7 @@ static void __N___clear(__N__ *m) {
         }
         let param_decls = self.emit_param_decls(&param_info, one_frame);
         let body_src = format!("{prologue}{}", self.fn_frame_finish(ff, inner, param_decls));
-        let rty = ann_ret.or(bt).unwrap_or(CTy::Unit);
+        let rty = ann_ret.or(bt).or(expected_ret).unwrap_or(CTy::Unit);
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);
@@ -29611,6 +29745,12 @@ static void __N___clear(__N__ *m) {
                             .map(CTy::Named),
                         "file_write_fd" | "file_close_fd" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "file_kind" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
+                        "file_list_dir_names" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::Str)), CTy::Str])
                             .map(CTy::Named),
                         "net_tls_ctx_add_alpn" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
@@ -35025,7 +35165,12 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Named(rname)),
                 )
             }
-            "file_open_fd" | "file_read_fd" | "file_write_fd" | "file_close_fd" => {
+            "file_open_fd"
+            | "file_read_fd"
+            | "file_write_fd"
+            | "file_close_fd"
+            | "file_kind"
+            | "file_list_dir_names" => {
                 return self.gen_file_builtin(&name, args, span);
             }
             "net_send_fd" => {
@@ -36205,6 +36350,52 @@ static void __N___clear(__N__ *m) {
                         "__extension__ ({{ int64_t _nf = {f}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
                          int32_t _nc = lx_file_close(_nf, &_nm); {rname} _nr; \
                          if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_kind" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建文件类型结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (p, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let p = self.coerce(&pt, &CTy::Str, p);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {p}; int64_t _nk = 2; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_io_file_kind(_np, &_nk, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _nk; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_list_dir_names" => {
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::Str)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建目录枚举结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (p, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let p = self.coerce(&pt, &CTy::Str, p);
+                let vname = self.ensure_vec(&CTy::Str);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {p}; lx_str _nb = (lx_str){{ NULL, 0 }}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_io_list_dir(_np, &_nb, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ lx_gc_keep((void *)_nb.data); {vname} _nv = {vname}_new(); int64_t _ni = 0; \
+                         while (_ni < _nb.len) {{ int64_t _ns = _ni; \
+                         while (_ni < _nb.len && _nb.data[_ni] != '\\0') _ni += 1; \
+                         lx_str _ne = (lx_str){{ _nb.data + _ns, _ni - _ns }}; {vname}_push(&_nv, _ne); \
+                         _ni += 1; }} _nr.tag = 0; _nr.u.Ok.f0 = _nv; }} \
+                         else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),
                 )

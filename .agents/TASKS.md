@@ -14,7 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
+| 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
 
 
 
@@ -35,7 +35,7 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
-| P2 | `core::file` 缺目录枚举/文件类型判断与整文件文本读写：补 `list_dir`（或 `read_dir`）、`is_dir`/`is_file`、`read_to_string`/`write_string`（UTF-8 校验或明确替换策略） | 中 | `core/file.lx`、`tests/core/file_fd.lx`（或新用例）、`crates/lx/tests/winc.rs` | 12-22 Winc M1 文件打开/保存与文件树发现；TODO 在 `core/file.lx` 顶部；当前 `packages/winc/fileio.lx` 用 `File::read` 循环 + 本地 UTF-8 解码兜底；验收：目录列表/类型/文本读写用例全绿并替换 Winc 兜底实现 |
+| P2 | 块体闭包显式 `return` 且没有期望返回类型时 sema 推成 `()`（如 `let f = (x: i32) => { return x > 0 }` 报 LX0211；有 `fn(...): bool` 期望类型位置已正常，见 `tests/core/closure_block_return.lx`） | 小 | `crates/lx/src/sema.rs` | 12-22 Winc 文件树 `sort_by` 闭包发现；验收：无期望类型的块体闭包按 `return` 表达式推断返回类型，补最小回归 |
 | P2 | lxui 富文本多样式 span 剩余：`Content::RichText`/`TextSpan`/`Widget::rich_spans` 与按 span 绘制已落地并接入 Winc token 着色；剩余 `ui` DSL 多 span 标签（`rich-spans`）、字重/背景/下划线等样式、跨 span 断行布局断言与 `lxui` 回归 | 中 | `packages/lxui/widget.lx`、`packages/lxui/dsl.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M2 第一批：`rich_spans` 直接 API 已用（TODO 在 `widget.lx` 注释）；验收：DSL 可直接声明多 span 富文本且富文本示例测试通过 |
 | P2 | lxpf 窗口事件模型剩余：macOS `wait_event`（带超时等待，避免忙等）与 `present_frame_rgba`（切片传像素）已落地、Winc `--window` 可用虚拟键码驱动最小编辑；仍缺文本/字符与 IME、修饰键（Shift/Ctrl/Cmd）、鼠标按下/移动/抬起/滚轮与窗口 resize 事件、damage 增量重绘 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第一批：TODO 保留在 `packages/lxpf/input.lx` 与 `packages/winc/app.lx`；验收：事件携带字符/修饰键/鼠标完整序列，Winc 可完成点击定位、快捷键与滚轮 |
 | P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
@@ -97,6 +97,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| Winc M2 第三批：`core::file` 目录/类型/严格 UTF-8 文本 API（`DirEntry`/`list_dir`/`is_dir`/`is_file`/`read_to_string`/`write_string`，内建 `file_kind`/`file_list_dir_names`）+ Winc 真实目录文件树（`workspace.tree`/`refresh_tree`、侧栏 `▸`/`●`、`--root`、摘要 `tree=N`）+ 修复块体闭包按期望 `fn(...): R` 推断返回类型（void 闭包丢 return/多弹 GC 根导致 Winc `status` 乱码）；教程 17.13.2/Winc 设计稿/`22.reference.md`/PROGRESS 109 同步 | doubao-agent | `feat/winc-replica` | 2026-12-22 | `6f17e18` |
 | lxui 阶段 8 测试移植第十三批：主题运行时与控件高度接线（`Appearance`/`ThemeRuntime` 亮暗选择与 EaseOutCubic 渐入、系统 `text_scale` 替换、控件高度取自主题 `.small()`/`.large()`、`with_theme` 局部主题、`painter_hovered()` 与 `on_paint`、`Widget.hovered` 写回）（§7.86） | wangmingfa | `feat/lxui-theme-runtime` | 2026-12-22 | `a573e47` |
 | lxui 阶段 8 测试移植第十四批：文本排版测量（`letter_spacing`/`line_height` 定制、`layout_lines_ex` 折行+`line_clamp` 末行省略号、折行/截断 intrinsic 高度自动测量、`text_offset_ex` 可见行选区、`paint_ellipsis`）（§7.87） | wangmingfa | `feat/lxui-text-metrics` | 2026-12-22 | `fecd928` |
 | lxui 阶段 8 测试移植第十二批：文本选择与剪贴板（`selection.lx`、`selectable` 拖选/双击选词/三击全选/Escape 折叠/Cmd-Ctrl+C 复制、文本输入双击选词、选区高亮绘制）（§7.84） | wangmingfa | `feat/lxui-selection` | 2026-12-22 | `302dc99` |

@@ -66,7 +66,7 @@
 - `search.lx`：非重叠子串查找、替换全部计数。
 - `syntax.lx`：单行词法（关键字/字符串/注释/数字/标识符/标点/空白），为后续高亮着色提供
   稳定的 token 流与字节区间。
-- `workspace.lx`：已打开文件集合与活动文件（目录枚举依赖待补的 `core::file` 能力）。
+- `workspace.lx`：已打开文件集合、活动文件与根目录直接子项 `tree`（M2 起由 `core::file::list_dir` 扫描）。
 - `view.lx`：用 `ui` DSL 声明应用壳（菜单栏、侧栏、标签、编辑行、状态栏），
   经 `lxui` 布局/绘制输出位图；PNG 快照可落盘。
 - `main.lx`：CLI 演示入口：`[<file>] [--query <str>] [--out <png>] [--width <px>] [--height <px>]`；
@@ -97,7 +97,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/winc/app.lx`
   通过 `--window` 运行真实窗口循环（macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
   resize 等仍受 lxpf 缺口限制，见 §6 与看板）。
-- 仍待补：目录枚举（`core::file` 缺口）以直接构建项目树；`ui` DSL 多 span 标签；真实键位的
+- 已落地真实文件树（M2 第二批）：`core::file` 新增 `DirEntry`/`list_dir`/`is_dir`/`is_file`/
+  `read_to_string`/`write_string`（底层内建 `file_kind`/`file_list_dir_names`）；`workspace.lx`
+  扫描根目录生成 `tree`（目录在前、同类按名升序），`view.lx` 侧栏显示 `▸` 目录与 `●` 活动文件，
+  `main.lx` 支持 `--root <dir>`（未指定时按文件父目录或位置目录参数解析）并在摘要输出 `tree=N`；
+  `fileio.lx` 文本读写改用严格 UTF-8 便捷 API。
+- 仍待补：`ui` DSL 多 span 标签；真实键位的
   修饰键/文本输入/IME、鼠标点击定位、滚轮滚动与窗口 resize。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
   `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
@@ -159,7 +164,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 | 缺口 | 影响 | 代码位置 TODO | 处理阶段 |
 | --- | --- | --- | --- |
-| `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2；M1 用 `File::read` + 本地 UTF-8 解码兜底 |
+| `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2 第二批已补 `list_dir`/`DirEntry`/`is_dir`/`is_file`/`read_to_string`/`write_string`；Winc 文件树与文本读写已切换 |
 | `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；`ui` DSL 多 span 标签仍待补 |
 | `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
 | `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba` 与最小窗口循环；字符/修饰键/IME/鼠标完整序列/resize 仍待补 |
