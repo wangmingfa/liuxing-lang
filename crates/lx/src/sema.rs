@@ -7904,6 +7904,20 @@ impl Checker {
     /// 出现 `.await`（如 `encode(wrap(normalize(load().await)))`）。
     /// `depth` = 从表达式根到当前节点的调用层数。
     fn lint_deep_await(&mut self, e: &Expr, depth: usize) {
+        // 左结合二元链的 AST 很深，Binary 节点用显式工作栈遍历，避免 1MB
+        // 工作线程栈在 lint 阶段递归溢出。
+        let mut stack: Vec<(&Expr, usize)> = vec![(e, depth)];
+        while let Some((cur, d)) = stack.pop() {
+            if let ExprKind::Binary { lhs, rhs, .. } = &cur.kind {
+                stack.push((rhs, d));
+                stack.push((lhs, d));
+            } else {
+                self.lint_deep_await_node(cur, d);
+            }
+        }
+    }
+
+    fn lint_deep_await_node(&mut self, e: &Expr, depth: usize) {
         match &e.kind {
             ExprKind::Call { callee, args, .. } => {
                 self.lint_deep_await(callee, depth);
@@ -7927,10 +7941,8 @@ impl Checker {
             }
             ExprKind::Try(inner) => self.lint_deep_await(inner, depth),
             ExprKind::Unary { expr, .. } => self.lint_deep_await(expr, depth),
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.lint_deep_await(lhs, depth);
-                self.lint_deep_await(rhs, depth);
-            }
+            // Binary 由 lint_deep_await 的显式工作栈处理
+            ExprKind::Binary { .. } => {}
             ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => {
                 self.lint_deep_await(inner, depth)
             }
@@ -10627,7 +10639,7 @@ impl Checker {
                 }
             }
             ExprKind::Unary { op, expr } => self.unary(*op, expr, expected),
-            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs),
+            ExprKind::Binary { .. } => self.binary(e),
             ExprKind::Call {
                 callee,
                 args,
@@ -13229,113 +13241,207 @@ impl Checker {
         }
     }
 
-    fn binary(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr) -> Ty {
-        use BinOp::*;
-        match op {
-            And | Or => {
-                let l = self.expr(lhs, Some(&Ty::Bool));
-                let r = self.expr(rhs, Some(&Ty::Bool));
-                self.expect(&l, &Ty::Bool, "逻辑运算的操作数必须是 bool");
-                self.expect(&r, &Ty::Bool, "逻辑运算的操作数必须是 bool");
-                Ty::Bool
-            }
-            Eq | Ne => {
-                // FFI 阶段 4：`p == null` / `null == p`（`null` 只作为 Ptr 空值哨兵）
-                let l_is_null =
-                    matches!(&lhs.kind, ExprKind::Path(p) if self.is_null_path(p, lhs.span));
-                let r_is_null =
-                    matches!(&rhs.kind, ExprKind::Path(p) if self.is_null_path(p, rhs.span));
-                if l_is_null || r_is_null {
-                    if l_is_null && r_is_null {
-                        self.err(
-                            "LX0329",
-                            "`null == null` 无法推断指针类型，请写 `Ptr<T>` 变量比较",
-                        );
-                        return Ty::Bool;
-                    }
-                    let other = if l_is_null { rhs } else { lhs };
-                    let t = self.read_arg_expect(other, None);
-                    if !matches!(t, Ty::Ptr(_) | Ty::Error) {
-                        self.err(
-                            "LX0221",
-                            format!("`null` 只能与 `Ptr<T>` 比较，这里得到 {}", t.render()),
-                        );
-                    }
-                    return Ty::Bool;
-                }
-                // 比较是借比较：结构体（`impl Eq`/`impl Ord`）比较后仍然可用
-                let (l, r) = self.num_pair_read(lhs, rhs);
-                // P8：Ptr 允许相等比较（同标记或任一侧 `Ptr<()>`，C 侧裸指针比较）
-                if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
-                    if !self.compatible(&l, &r) {
-                        self.err(
-                            "LX0221",
-                            format!("比较两边的类型不一致：{} 与 {}", l.render(), r.render()),
-                        );
-                    }
-                    return Ty::Bool;
-                }
-                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
-                if !self.comparable(&t) && !self.in_derived_eq_body {
-                    self.cur_span = lhs.span;
-                    self.err(
-                        "LX0244",
-                        format!("{} 没有实现 Eq，不能直接用 `==` 比较", t.render()),
-                    );
-                }
-                Ty::Bool
-            }
-            Lt | Le | Gt | Ge => {
-                // 同上：`a < b` 不该把 `a` 移走（codegen 里只是取了两份临时副本）
-                let (l, r) = self.num_pair_read(lhs, rhs);
-                let t = self.promote_or_report(&l, &r, rhs.span, "比较两边的类型不一致");
-                if !(self.is_numeric(&t)
-                    || matches!(t, Ty::Char | Ty::Str)
-                    || self.satisfies(&t, "Ord"))
-                {
-                    self.err(
-                        "LX0221",
-                        format!(
-                            "{} 不能做大小比较{}",
-                            t.render(),
-                            if matches!(t, Ty::Param(_)) {
-                                "（泛型参数需要写 `T: Ord` 界限）"
-                            } else {
-                                ""
-                            }
-                        ),
-                    );
-                }
-                Ty::Bool
-            }
-            BitAnd | BitOr | BitXor | Shl | Shr => {
-                let l = self.expr(lhs, None);
-                let r = self.expr(rhs, None);
-                if !self.is_int(&l) || !self.is_int(&r) {
-                    self.err("LX0221", "位运算只能作用于整数");
-                    return Ty::Error;
-                }
-                l
-            }
-            Add | Sub | Mul | Div | Rem => {
-                let (l, r) = self.num_pair(lhs, rhs);
-                if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
-                    self.err(
-                        "LX0327",
-                        "`Ptr<T>` 是不透明句柄，不能做指针算术（P8：v1 只支持持有/传递，不解引用也不偏移）",
-                    );
-                    return Ty::Error;
-                }
-                if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
-                    return Ty::Str;
-                }
-                if !self.is_numeric(&l) && !self.is_numeric(&r) {
-                    self.err("LX0221", format!("算术运算符不能作用于 {}", l.render()));
-                    return Ty::Error;
-                }
-                self.promote_or_report(&l, &r, rhs.span, "算术运算两边的类型不一致")
-            }
+    /// 左结合二元链的迭代求值：把 `((a op b) op c) ...` 的左脊拆成顺序步骤，
+    /// 逐级求值并转发结果类型，避免 2000+ 项手写链在 `expr -> binary ->
+    /// num_pair` 递归中打爆 1MB CLI 工作线程栈。每步仍按原顺序求值左右操作数
+    /// （含字面量跟随、比较只读、逻辑短路前的类型检查与移动/借用访问事件）。
+    fn binary(&mut self, root: &Expr) -> Ty {
+        struct Step<'a> {
+            op: BinOp,
+            span: Span,
+            lhs_span: Span,
+            rhs: &'a Expr,
         }
+        let mut steps: Vec<Step> = Vec::new();
+        let mut cur = root;
+        while let ExprKind::Binary { op, lhs, rhs } = &cur.kind {
+            steps.push(Step {
+                op: *op,
+                span: cur.span,
+                lhs_span: lhs.span,
+                rhs,
+            });
+            cur = lhs;
+        }
+        steps.reverse();
+        let base = cur;
+        let saved_span = self.cur_span;
+        let mut acc: Option<Ty> = None;
+        for (i, st) in steps.iter().enumerate() {
+            let first = i == 0;
+            self.cur_span = st.span;
+            let op = st.op;
+            use BinOp::*;
+            let result: Ty = match op {
+                And | Or => {
+                    let l = if first {
+                        self.expr(base, Some(&Ty::Bool))
+                    } else {
+                        acc.take().unwrap()
+                    };
+                    let r = self.expr(st.rhs, Some(&Ty::Bool));
+                    self.cur_span = st.span;
+                    self.expect(&l, &Ty::Bool, "逻辑运算的操作数必须是 bool");
+                    self.expect(&r, &Ty::Bool, "逻辑运算的操作数必须是 bool");
+                    Ty::Bool
+                }
+                Eq | Ne => {
+                    let l_is_null = first
+                        && matches!(&base.kind, ExprKind::Path(p) if self.is_null_path(p, base.span));
+                    let r_is_null = matches!(
+                        &st.rhs.kind,
+                        ExprKind::Path(p) if self.is_null_path(p, st.rhs.span)
+                    );
+                    if l_is_null || r_is_null {
+                        if l_is_null && r_is_null {
+                            self.err(
+                                "LX0329",
+                                "`null == null` 无法推断指针类型，请写 `Ptr<T>` 变量比较",
+                            );
+                            Ty::Bool
+                        } else {
+                            let t = if l_is_null {
+                                self.read_arg_expect(st.rhs, None)
+                            } else if first {
+                                self.read_arg_expect(base, None)
+                            } else {
+                                acc.take().unwrap()
+                            };
+                            self.cur_span = st.span;
+                            if !matches!(t, Ty::Ptr(_) | Ty::Error) {
+                                self.err(
+                                    "LX0221",
+                                    format!("`null` 只能与 `Ptr<T>` 比较，这里得到 {}", t.render()),
+                                );
+                            }
+                            Ty::Bool
+                        }
+                    } else {
+                        let (l, r) = if first && is_int_literal(Some(base)) {
+                            let r = self.read_arg_expect(st.rhs, None);
+                            let l = self.read_arg_expect(base, Some(&r));
+                            (l, r)
+                        } else {
+                            let l = if first {
+                                self.read_arg_expect(base, None)
+                            } else {
+                                acc.take().unwrap()
+                            };
+                            let r = self.read_arg_expect(st.rhs, Some(&l));
+                            (l, r)
+                        };
+                        self.cur_span = st.span;
+                        if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
+                            if !self.compatible(&l, &r) {
+                                self.err(
+                                    "LX0221",
+                                    format!(
+                                        "比较两边的类型不一致：{} 与 {}",
+                                        l.render(),
+                                        r.render()
+                                    ),
+                                );
+                            }
+                            Ty::Bool
+                        } else {
+                            let t =
+                                self.promote_or_report(&l, &r, st.rhs.span, "比较两边的类型不一致");
+                            if !self.comparable(&t) && !self.in_derived_eq_body {
+                                self.cur_span = st.lhs_span;
+                                self.err(
+                                    "LX0244",
+                                    format!("{} 没有实现 Eq，不能直接用 `==` 比较", t.render()),
+                                );
+                            }
+                            Ty::Bool
+                        }
+                    }
+                }
+                Lt | Le | Gt | Ge => {
+                    let (l, r) = if first && is_int_literal(Some(base)) {
+                        let r = self.read_arg_expect(st.rhs, None);
+                        let l = self.read_arg_expect(base, Some(&r));
+                        (l, r)
+                    } else {
+                        let l = if first {
+                            self.read_arg_expect(base, None)
+                        } else {
+                            acc.take().unwrap()
+                        };
+                        let r = self.read_arg_expect(st.rhs, Some(&l));
+                        (l, r)
+                    };
+                    self.cur_span = st.span;
+                    let t = self.promote_or_report(&l, &r, st.rhs.span, "比较两边的类型不一致");
+                    if !(self.is_numeric(&t)
+                        || matches!(t, Ty::Char | Ty::Str)
+                        || self.satisfies(&t, "Ord"))
+                    {
+                        self.err(
+                            "LX0221",
+                            format!(
+                                "{} 不能做大小比较{}",
+                                t.render(),
+                                if matches!(t, Ty::Param(_)) {
+                                    "（泛型参数需要写 `T: Ord` 界限）"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        );
+                    }
+                    Ty::Bool
+                }
+                BitAnd | BitOr | BitXor | Shl | Shr => {
+                    let l = if first {
+                        self.expr(base, None)
+                    } else {
+                        acc.take().unwrap()
+                    };
+                    let r = self.expr(st.rhs, None);
+                    self.cur_span = st.span;
+                    if !self.is_int(&l) || !self.is_int(&r) {
+                        self.err("LX0221", "位运算只能作用于整数");
+                        Ty::Error
+                    } else {
+                        l
+                    }
+                }
+                Add | Sub | Mul | Div | Rem => {
+                    let (l, r) = if first && is_int_literal(Some(base)) {
+                        let r = self.expr(st.rhs, None);
+                        let l = self.expr(base, Some(&r));
+                        (l, r)
+                    } else {
+                        let l = if first {
+                            self.expr(base, None)
+                        } else {
+                            acc.take().unwrap()
+                        };
+                        let r = self.expr(st.rhs, Some(&l));
+                        (l, r)
+                    };
+                    self.cur_span = st.span;
+                    if matches!(l, Ty::Ptr(_)) || matches!(r, Ty::Ptr(_)) {
+                        self.err(
+                            "LX0327",
+                            "`Ptr<T>` 是不透明句柄，不能做指针算术（P8：v1 只支持持有/传递，不解引用也不偏移）",
+                        );
+                        Ty::Error
+                    } else if op == Add && matches!(l, Ty::Str) && matches!(r, Ty::Str) {
+                        Ty::Str
+                    } else if !self.is_numeric(&l) && !self.is_numeric(&r) {
+                        self.err("LX0221", format!("算术运算符不能作用于 {}", l.render()));
+                        Ty::Error
+                    } else {
+                        self.promote_or_report(&l, &r, st.rhs.span, "算术运算两边的类型不一致")
+                    }
+                }
+            };
+            acc = Some(result);
+        }
+        self.cur_span = saved_span;
+        acc.unwrap_or(Ty::Error)
     }
 
     fn call(

@@ -33,7 +33,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | 手写极长二元链（2000+ 项左右）仍在 sema 的 `Checker` 递归检查阶段触发 1MB 工作线程栈溢出（lowering/codegen 已迭代化，1000 项可冷编译运行） | 中 | `crates/lx/src/sema.rs` | 12-22 二元链修复时验证 `lx build /tmp/chain2000.lx --emit-c` 仍溢出；验收：极长链 `lx build` 不再栈溢出且保持求值顺序，复用 `tests/core/many_binary_chain.lx` 的生成方式 |
 | P2 | lxui 阴影/绘制 damaged 帧 tracking：透明色与负 spread 塌缩（无墨）时记录 0 damaged 并跳过重绘，对齐 cpui `an_outer_shadow_follows_its_own_geometry` 的 `damaged == 0.0` 断言 | 中 | `packages/lxui/paint.lx`、`packages/lxui/response.lx`、`packages/lxui/examples/stage8_demo/main.lx` | 12-22 §7.73 已对齐阴影几何与覆盖率口径，仅剩 damaged tracking；验收：无墨帧 `damaged == 0.0` 且不重绘 |
 | P2 | lxui 布局构建期 API 缺口：`available_width` 构建期读容器内宽（首帧即 `width - p*2`）、网格 `col_weights`/`row_weights`（含 NaN/缺省回退 1.0）、表格高度上限 240 | 中 | `packages/lxui/layout.lx`、`packages/lxui/widget.lx`、`packages/lxui/style.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `layout_model.rs::the_available_width_is_that_of_the_container_in_the_frame_shown`/`grid_col_and_row_weights_size_widgets`/`a_table_is_as_tall_as_its_rows_up_to_a_limit`）；验收：对应断言可移植为 lxui 测试 |
 | P2 | lxui 状态样式与动画：`hover`/`active`/`focus_within` 状态样式与过渡动画时长（当前 `Style` 无状态样式，paint 只对 Check/Radio/Switch 有 hover 参数） | 大 | `packages/lxui/style.lx`、`packages/lxui/paint.lx`、`packages/lxui/theme.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `states.rs`）；验收：状态样式按 hover/active/focus-within 生效并可按帧推进动画 |
@@ -97,6 +96,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| P3 手写极长二元链 sema 递归栈溢出：`Checker::binary` 改按左脊拆步骤迭代求值（逐级转发类型，保持字面量跟随/比较只读/null 特殊比较/逻辑与位运算/字符串拼接及访问事件、错误 span 一致），`lint_deep_await` 对 Binary 节点改显式工作栈；新增 2000 项加法+逻辑或冷编译运行回归（`crates/lx/tests/many_binary_chain.rs`）；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC），3000 项 `x + x + ...`、2000 项 `||` 与混合 `x + x * 1` 冷编译运行通过 | doubao-agent | `fix/sema-binary-chain-stack` | 12-22 | `e1d9e6a` |
 | lxui 文本自动测量与基线 + box_shadow 绘制口径对齐 cpui（§7.73） | wangmingfa | `feat/lxui-text-shadow` | 2026-12-22 | `f69e585` |
 | P2 手写超长左结合二元表达式链栈溢出：`lower_expr`、`peek_ty`、`mark_moves_in_expr`、`expr_is_cleanup_free`、`unwind_reads` 对 Binary 节点改显式工作栈；`gen_binary_expr` 拆出 `binary_want`/`gen_binary_apply`/`gen_binary_chain`，16+ 项非短路链生成 GNU 语句表达式顺序临时量，长 `&&`/`||` 链摊平成单层短路表达式；新增 `tests/core/many_binary_chain.lx`（80 项加法/逻辑或）与 `crates/lx/tests/many_binary_chain.rs`（80 项 fixture + 300 项副作用左到右冷编译），教程 4.7 同步；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC）；1000 项冷编译通过，2000+ 项仍卡在 sema 递归检查（已回写待认领） | doubao-agent | `fix/long-binary-chain-stack` | 12-22 | `da8cedf` |
 | lxui 阶段 8 测试移植第一批（cpui layout_model 可移植断言 + 缺口盘点） | wangmingfa | `feat/lxui-stage8-tests` | 2026-12-22 | `2d5712f` |

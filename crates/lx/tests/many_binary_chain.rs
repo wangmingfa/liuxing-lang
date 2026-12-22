@@ -62,3 +62,28 @@ fn long_binary_chain_300_terms_keeps_left_to_right_order() {
     let order: String = (1..=300).map(|i| i.to_string()).collect();
     assert_eq!(stdout, format!("{order}\n300\n"), "stderr:\n{stderr}");
 }
+
+#[test]
+fn very_long_binary_chain_2000_terms_survives_sema() {
+    let dir = std::env::temp_dir().join(format!("lx-sema-bin-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sum: String = (0..2000).map(|_| "x").collect::<Vec<_>>().join(" + ");
+    let ors: String = (0..2000).map(|_| "a").collect::<Vec<_>>().join(" || ");
+    let src = format!(
+        "fn main() {{\n    let x = 1\n    let y = {sum}\n    println(y)\n    let a = true\n    let b = {ors}\n    println(b)\n}}\n"
+    );
+    let file = dir.join("main.lx");
+    std::fs::write(&file, src).unwrap();
+
+    let out = run_cold(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "2000 项二元链运行失败（sema 递归栈溢出回归）\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout, "2000\ntrue\n", "stderr:\n{stderr}");
+}
