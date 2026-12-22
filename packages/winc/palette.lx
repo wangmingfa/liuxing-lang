@@ -13,6 +13,10 @@ pub const PALETTE_RENAME: i32 = 5
 pub const PALETTE_DIAGNOSTICS: i32 = 6
 pub const PALETTE_CODE_ACTIONS: i32 = 7
 pub const PALETTE_SYMBOLS: i32 = 8
+pub const PALETTE_GIT_STATUS: i32 = 9
+pub const PALETTE_GIT_DIFF: i32 = 10
+pub const PALETTE_COMMIT: i32 = 11
+pub const PALETTE_GIT_HISTORY: i32 = 12
 
 pub const CMD_SAVE: str = "save"
 pub const CMD_CLOSE: str = "close"
@@ -42,6 +46,12 @@ pub const CMD_LSP_SIGNATURE: str = "lsp_signature"
 pub const CMD_LSP_DOCUMENT_SYMBOLS: str = "lsp_document_symbols"
 pub const CMD_LSP_WORKSPACE_SYMBOLS: str = "lsp_workspace_symbols"
 pub const CMD_LSP_INLAY_HINTS: str = "lsp_inlay_hints"
+pub const CMD_GIT_STATUS: str = "git_status"
+pub const CMD_GIT_DIFF: str = "git_diff"
+pub const CMD_GIT_STAGE: str = "git_stage"
+pub const CMD_GIT_COMMIT: str = "git_commit"
+pub const CMD_GIT_HISTORY: str = "git_history"
+pub const CMD_GIT_REFRESH: str = "git_refresh"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -73,6 +83,12 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_LSP_DOCUMENT_SYMBOLS)
     out.push(CMD_LSP_WORKSPACE_SYMBOLS)
     out.push(CMD_LSP_INLAY_HINTS)
+    out.push(CMD_GIT_STATUS)
+    out.push(CMD_GIT_DIFF)
+    out.push(CMD_GIT_STAGE)
+    out.push(CMD_GIT_COMMIT)
+    out.push(CMD_GIT_HISTORY)
+    out.push(CMD_GIT_REFRESH)
     return out
 }
 
@@ -106,6 +122,12 @@ pub fn command_title(id: str): str {
         "lsp_document_symbols" => "LSP: Document Symbols",
         "lsp_workspace_symbols" => "LSP: Workspace Symbols",
         "lsp_inlay_hints" => "LSP: Toggle Inlay Hints",
+        "git_status" => "Git: Source Control",
+        "git_diff" => "Git: Show Diff",
+        "git_stage" => "Git: Stage / Unstage File",
+        "git_commit" => "Git: Commit Staged…",
+        "git_history" => "Git: File History",
+        "git_refresh" => "Git: Refresh Status",
         _ => id,
     }
 }
@@ -136,6 +158,11 @@ pub fn command_hint(id: str): str {
         "lsp_document_symbols" => "⇧⌘O",
         "lsp_workspace_symbols" => "⌘T",
         "lsp_inlay_hints" => "⌥I",
+        "git_status" => "⇧⌘G",
+        "git_diff" => "⌥G",
+        "git_stage" => "⌥S",
+        "git_commit" => "⌥M",
+        "git_history" => "⌥L",
         _ => "",
     }
 }

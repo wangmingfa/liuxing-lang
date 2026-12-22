@@ -22,8 +22,12 @@ use @palette::join_path
 use @palette::rank_commands
 use @palette::rank_paths
 use @palette::PALETTE_CODE_ACTIONS
+use @palette::PALETTE_COMMIT
 use @palette::PALETTE_COMMANDS
 use @palette::PALETTE_DIAGNOSTICS
+use @palette::PALETTE_GIT_DIFF
+use @palette::PALETTE_GIT_HISTORY
+use @palette::PALETTE_GIT_STATUS
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
@@ -51,6 +55,24 @@ use @watcher::tree_signature
 use @watcher::watcher_new
 use @watcher::Watcher
 use @workspace::Workspace
+use @git::empty_git_status
+use @git::find_git_file
+use @git::git_abs_path
+use @git::git_commit
+use @git::git_commit_label
+use @git::git_diff_lines
+use @git::git_diff_text
+use @git::git_file_label
+use @git::git_log
+use @git::git_repo_detect
+use @git::git_stage
+use @git::git_status
+use @git::git_status_summary
+use @git::git_unstage
+use @git::rel_to_root
+use @git::GitCommit
+use @git::GitFile
+use @git::GitStatus
 use @lsp::code_action_params
 use @lsp::completion_params
 use @lsp::cp_col_from_utf16
@@ -264,10 +286,22 @@ pub struct Editor {
     /// inlay hints（近似渲染在行尾）与开关状态。
     pub lsp_inlay_hints: Vec<LspInlayHint>,
     pub lsp_inlays_enabled: bool,
+    /// Git 工作区状态与面板数据。
+    pub git: GitStatus,
+    pub git_status_entries: Vec<GitFile>,
+    pub git_diff_path: str,
+    pub git_diff_staged: bool,
+    pub git_diff_lines: Vec<str>,
+    pub git_history: Vec<GitCommit>,
+    pub git_history_path: str,
 }
 
 impl Editor {
     fn new(root: str): Editor {
+        let mut initial_git = empty_git_status()
+        if git_repo_detect(root) {
+            initial_git = git_status(root)
+        }
         return Editor {
             workspace: Workspace::new(root),
             docs: Vec::new(),
@@ -317,6 +351,13 @@ impl Editor {
             lsp_symbol_workspace: false,
             lsp_inlay_hints: Vec::new(),
             lsp_inlays_enabled: false,
+            git: initial_git,
+            git_status_entries: Vec::new(),
+            git_diff_path: "",
+            git_diff_staged: false,
+            git_diff_lines: Vec::new(),
+            git_history: Vec::new(),
+            git_history_path: "",
         }
     }
 
@@ -645,6 +686,41 @@ impl Editor {
                 ci = ci + 1usize
             }
             self.lsp_code_action_view = view
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_GIT_STATUS {
+            let ql = q.to_lower()
+            let mut view: Vec<GitFile> = Vec::new()
+            let mut fi = 0usize
+            while fi < self.git.files.len() {
+                let f = self.git.files[fi]
+                let label = git_file_label(&f)
+                if ql.len() == 0 || label.to_lower().contains(ql) || f.path.to_lower().contains(ql) {
+                    view.push(f)
+                    items.push(label)
+                }
+                fi = fi + 1usize
+            }
+            self.git_status_entries = view
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_GIT_DIFF {
+            let mut di = 0usize
+            while di < self.git_diff_lines.len() {
+                items.push(self.git_diff_lines[di])
+                di = di + 1usize
+            }
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_COMMIT {
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_GIT_HISTORY {
+            let ql = q.to_lower()
+            let mut hi = 0usize
+            while hi < self.palette_all.len() {
+                let label = self.palette_all[hi]
+                if ql.len() == 0 || label.to_lower().contains(ql) {
+                    items.push(label)
+                }
+                hi = hi + 1usize
+            }
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_SYMBOLS {
             let ql = q.to_lower()
@@ -1030,6 +1106,36 @@ impl Editor {
                 },
             }
         }
+        if kind == PALETTE_GIT_STATUS {
+            let idx = self.palette_selected
+            if idx >= self.git_status_entries.len() {
+                let _ = self.close_palette()
+                self.status = "No matching item"
+                return true
+            }
+            let f = self.git_status_entries[idx]
+            let abs = git_abs_path(self.workspace.root, f.path)
+            let _ = self.close_palette()
+            return self.git_open_file(abs)
+        }
+        if kind == PALETTE_GIT_DIFF {
+            let _ = self.close_palette()
+            return true
+        }
+        if kind == PALETTE_COMMIT {
+            return self.git_commit_prompt_apply()
+        }
+        if kind == PALETTE_GIT_HISTORY {
+            let idx = self.palette_selected
+            if idx >= self.palette_items.len() {
+                let _ = self.close_palette()
+                return true
+            }
+            let label = self.palette_items[idx]
+            let _ = self.close_palette()
+            self.status = "Commit: " + label
+            return true
+        }
         if kind == PALETTE_SYMBOLS {
             let idx = self.palette_selected
             if idx >= self.lsp_symbol_entries.len() {
@@ -1130,6 +1236,9 @@ impl Editor {
             Result::Ok(_) => {
                 let saved_path = self.docs[idx].path
                 self.status = "Saved " + saved_path
+                if self.git.available {
+                    self.refresh_git()
+                }
                 if self.lsp_enabled {
                     self.lsp_notify_save(saved_path)
                     if self.format_on_save && self.lsp.caps.formatting {
@@ -1594,6 +1703,251 @@ impl Editor {
     }
 
     /// 执行 action：面板打开时只允许关闭面板/主题切换/面板选项，其余忽略。
+    fn refresh_git(&mut self) {
+        if git_repo_detect(self.workspace.root) {
+            self.git = git_status(self.workspace.root)
+        } else {
+            self.git = empty_git_status()
+        }
+    }
+
+    fn git_open_file(&mut self, abs_path: str): bool {
+        let mut idx = self.find_tab(abs_path)
+        if idx < 0i64 {
+            let opened = self.open_file(abs_path)
+            match opened {
+                Result::Ok(v) => { idx = v as i64 },
+                Result::Err(e) => {
+                    self.status = "Open failed: " + e
+                    return false
+                },
+            }
+        }
+        if idx >= 0i64 {
+            self.workspace.active = idx as usize
+            self.ensure_cursor_visible()
+            self.status = "Opened: " + @workspace::short_name(abs_path)
+            return true
+        }
+        return false
+    }
+
+    fn open_git_status(&mut self): bool {
+        self.refresh_git()
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return false
+        }
+        let _ = self.lsp_close_completion()
+        self.palette_kind = PALETTE_GIT_STATUS
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.git_status_entries = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "Source Control: " + git_status_summary(&self.git)
+        return true
+    }
+
+    fn open_git_diff_for(&mut self, rel: str, staged: bool): bool {
+        let text = git_diff_text(self.workspace.root, rel, staged)
+        let lines = git_diff_lines(text)
+        if lines.len() == 0usize {
+            self.status = "No diff for " + rel
+            return true
+        }
+        let _ = self.lsp_close_completion()
+        self.git_diff_path = rel
+        self.git_diff_staged = staged
+        self.git_diff_lines = lines
+        self.palette_kind = PALETTE_GIT_DIFF
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "Diff: " + rel
+        return true
+    }
+
+    fn open_git_active_diff(&mut self): bool {
+        if !self.has_active() {
+            self.status = "No active editor"
+            return false
+        }
+        let root = self.workspace.root
+        let path = self.docs[self.workspace.active].path
+        let rel = rel_to_root(root, path)
+        let mut staged = false
+        let fi = find_git_file(&self.git, rel)
+        if fi >= 0i64 {
+            let f = self.git.files[fi as usize]
+            staged = f.staged && !f.unstaged
+        }
+        return self.open_git_diff_for(rel, staged)
+    }
+
+    fn open_commit_prompt(&mut self): bool {
+        self.refresh_git()
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return false
+        }
+        let staged = @git::git_staged_count(&self.git)
+        if staged == 0i64 {
+            self.status = "Nothing staged to commit"
+            return false
+        }
+        let _ = self.lsp_close_completion()
+        self.palette_kind = PALETTE_COMMIT
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "Commit message…"
+        return true
+    }
+
+    fn git_commit_prompt_apply(&mut self): bool {
+        let msg = self.palette_query.trim()
+        if msg.len() == 0 {
+            self.status = "Commit message is empty"
+            return true
+        }
+        let root = self.workspace.root
+        let res = git_commit(root, msg)
+        match res {
+            Result::Ok(_) => {
+                let _ = self.close_palette()
+                self.refresh_git()
+                self.status = "Committed: " + msg
+                return true
+            },
+            Result::Err(e) => {
+                self.status = "Commit failed: " + e
+                return true
+            },
+        }
+    }
+
+    fn git_stage_selected(&mut self): bool {
+        if !self.git.available {
+            self.refresh_git()
+        }
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return false
+        }
+        let mut rel = ""
+        let mut make_staged = true
+        let mut found = false
+        if self.palette_kind == PALETTE_GIT_STATUS && self.palette_selected < self.git_status_entries.len() {
+            let f = self.git_status_entries[self.palette_selected]
+            rel = f.path
+            make_staged = !(f.staged && !f.unstaged)
+            found = true
+        } else if self.has_active() {
+            let root = self.workspace.root
+            let path = self.docs[self.workspace.active].path
+            rel = rel_to_root(root, path)
+            let fi = find_git_file(&self.git, rel)
+            if fi >= 0i64 {
+                let f = self.git.files[fi as usize]
+                make_staged = !(f.staged && !f.unstaged)
+                found = true
+            }
+        }
+        if !found {
+            self.status = "No changes for " + rel
+            return true
+        }
+        let root = self.workspace.root
+        if make_staged {
+            match git_stage(root, rel) {
+                Result::Ok(_) => {
+                    self.refresh_git()
+                    if self.palette_kind == PALETTE_GIT_STATUS {
+                        self.palette_refresh()
+                    }
+                    self.status = "Staged: " + rel
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "Stage failed: " + e
+                    return true
+                },
+            }
+        } else {
+            match git_unstage(root, rel) {
+                Result::Ok(_) => {
+                    self.refresh_git()
+                    if self.palette_kind == PALETTE_GIT_STATUS {
+                        self.palette_refresh()
+                    }
+                    self.status = "Unstaged: " + rel
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "Unstage failed: " + e
+                    return true
+                },
+            }
+        }
+    }
+
+    fn open_git_history(&mut self): bool {
+        self.refresh_git()
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return false
+        }
+        let mut rel = ""
+        if self.has_active() {
+            rel = rel_to_root(self.workspace.root, self.docs[self.workspace.active].path)
+        }
+        let commits = git_log(self.workspace.root, rel)
+        if commits.len() == 0usize {
+            self.status = "No history for " + rel
+            return true
+        }
+        let mut labels: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < commits.len() {
+            labels.push(git_commit_label(commits[i]))
+            i = i + 1usize
+        }
+        let _ = self.lsp_close_completion();
+        self.git_history = commits
+        self.git_history_path = rel
+        self.palette_kind = PALETTE_GIT_HISTORY
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = labels
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "History: " + to_string(self.git_history.len() as i64) + " commits"
+        return true
+    }
+
+    fn git_refresh_action(&mut self): bool {
+        self.refresh_git()
+        if !self.git.available {
+            self.status = "Not a git repository"
+            return false
+        }
+        if self.palette_kind == PALETTE_GIT_STATUS {
+            self.palette_refresh()
+        }
+        self.status = "Git: " + git_status_summary(&self.git)
+        return true
+    }
+
     fn dispatch_action(&mut self, action: str): bool {
         if self.palette_kind != PALETTE_NONE {
             if action == "quick_open" || action == "command_palette" {
@@ -1726,6 +2080,24 @@ impl Editor {
         }
         if action == "lsp_inlay_hints" {
             return self.lsp_toggle_inlay_hints()
+        }
+        if action == "git_status" {
+            return self.open_git_status()
+        }
+        if action == "git_diff" {
+            return self.open_git_active_diff()
+        }
+        if action == "git_stage" {
+            return self.git_stage_selected()
+        }
+        if action == "git_commit" {
+            return self.open_commit_prompt()
+        }
+        if action == "git_history" {
+            return self.open_git_history()
+        }
+        if action == "git_refresh" {
+            return self.git_refresh_action()
         }
         return false
     }

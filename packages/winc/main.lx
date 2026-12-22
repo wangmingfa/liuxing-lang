@@ -315,6 +315,23 @@ fn main() {
             } else if k.starts_with("LspRename:") {
                 let rest = k[10..]
                 let _ = ed.lsp_request_rename(rest)
+            } else if k == "GitStatus" {
+                let _ = ed.dispatch_action("git_status")
+            } else if k == "GitDiff" {
+                let _ = ed.dispatch_action("git_diff")
+            } else if k == "GitStage" {
+                let _ = ed.dispatch_action("git_stage")
+            } else if k == "GitCommitPrompt" {
+                let _ = ed.dispatch_action("git_commit")
+            } else if k == "GitHistory" {
+                let _ = ed.dispatch_action("git_history")
+            } else if k == "GitRefresh" {
+                let _ = ed.dispatch_action("git_refresh")
+            } else if k.starts_with("GitCommit:") {
+                let rest = k[10..]
+                let _ = ed.dispatch_action("git_commit")
+                let _ = ed.palette_type_text(rest)
+                let _ = ed.palette_accept()
             } else if k == "Escape" {
                 let _ = ed.key_escape()
             } else if k.starts_with("Char:") {
@@ -389,6 +406,9 @@ fn main() {
     println("diagnostics=" + to_string(diag_count as i64))
     println("lsp_error=" + ed.lsp_last_error)
     println("status=" + ed.status)
+    if ed.git.available {
+        println("git=" + @git::git_status_summary(&ed.git))
+    }
     println("png_bytes=" + to_string(png_bytes as i64))
     if ed.lsp_enabled {
         ed.lsp_stop(true)

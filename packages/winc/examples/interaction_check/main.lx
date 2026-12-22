@@ -33,9 +33,20 @@ use winc::palette::fuzzy_score
 use winc::palette::join_path
 use winc::palette::rank_commands
 use winc::palette::rank_paths
+use winc::git::count_conflict_markers
+use winc::git::git_diff_lines
+use winc::git::git_staged_count
+use winc::git::git_status_summary
+use winc::git::is_conflict_marker_line
+use winc::git::parse_git_status
+use winc::git::run_shell
 use winc::palette::PALETTE_CODE_ACTIONS
 use winc::palette::PALETTE_COMMANDS
+use winc::palette::PALETTE_COMMIT
 use winc::palette::PALETTE_DIAGNOSTICS
+use winc::palette::PALETTE_GIT_DIFF
+use winc::palette::PALETTE_GIT_HISTORY
+use winc::palette::PALETTE_GIT_STATUS
 use winc::palette::PALETTE_SYMBOLS
 use winc::palette::PALETTE_NONE
 use winc::palette::PALETTE_PROJECT_REPLACE
@@ -448,7 +459,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 28usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 34usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -1041,12 +1052,14 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 37usize)
+    assert(action_ids().len() == 42usize)
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
     assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
     assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
     assert(is_known_action("lsp_signature") && is_known_action("lsp_document_symbols"))
     assert(is_known_action("lsp_workspace_symbols") && is_known_action("lsp_inlay_hints"))
+    assert(is_known_action("git_status") && is_known_action("git_diff") && is_known_action("git_stage"))
+    assert(is_known_action("git_commit") && is_known_action("git_history"))
     let km = default_keymap()
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
@@ -1062,6 +1075,11 @@ fn check_keymap_table() {
     assert(action_hint(&km, "lsp_document_symbols") == "⇧⌘O")
     assert(action_hint(&km, "lsp_workspace_symbols") == "⌘T")
     assert(action_hint(&km, "lsp_inlay_hints") == "⌥I")
+    assert(action_hint(&km, "git_status") == "⇧⌘G")
+    assert(action_hint(&km, "git_diff") == "⌥G")
+    assert(action_hint(&km, "git_stage") == "⌥S")
+    assert(action_hint(&km, "git_commit") == "⌥M")
+    assert(action_hint(&km, "git_history") == "⌥L")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
     assert(find_action(&km, &c_ps, false) == "command_palette")
@@ -2202,6 +2220,83 @@ fn check_lsp_editor_integration() {
     assert(!ed.lsp_enabled && ed.lsp.closed)
 }
 
+fn check_git_integration() {
+    // 纯解析：分支/ahead/behind、暂存/未暂存/冲突/未跟踪/重命名与摘要。
+    let sample = "## main...origin/main [ahead 2, behind 1]\nM  a.lx\n M b.lx\nMM c.lx\n?? d.lx\nUU e.lx\nR  old.lx -> new.lx\n"
+    let st = parse_git_status(sample)
+    assert(st.available && st.branch == "main" && st.ahead == 2i64 && st.behind == 1i64)
+    assert(st.files.len() == 6usize)
+    assert(st.files[0].staged && !st.files[0].unstaged && !st.files[0].conflicted)
+    assert(!st.files[1].staged && st.files[1].unstaged)
+    assert(st.files[2].staged && st.files[2].unstaged)
+    assert(!st.files[3].staged && st.files[3].unstaged && st.files[3].path == "d.lx")
+    assert(st.files[4].conflicted && !st.files[4].staged)
+    assert(st.files[5].path == "new.lx" && st.files[5].staged)
+    assert(git_staged_count(&st) == 3i64)
+    assert(git_status_summary(&st) == "git main +3 ~3 !1 ↑2 ↓1")
+
+    // 差异行与冲突标记辅助函数。
+    let dl = git_diff_lines("\n@@ -1 +1 @@\n-old\n+new\n")
+    assert(dl.len() == 3usize && dl[0] == "@@ -1 +1 @@" && dl[1] == "-old" && dl[2] == "+new")
+    assert(is_conflict_marker_line("<<<<<<< HEAD"))
+    assert(is_conflict_marker_line("======="))
+    assert(!is_conflict_marker_line("======= 文本"))
+    assert(count_conflict_markers("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n") == 3i64)
+
+    // 真实临时仓库：状态、差异、暂存、提交、历史与冲突渲染。
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/winc_git_check_" + stamp
+    match run_shell("mkdir -p '" + tmp + "'; echo __WINC_EXIT__$?") {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let _ = write_text(tmp + "/a.lx", "one\ntwo\n")
+    let init_cmd = "cd '" + tmp + "' && git init -q && git config user.name winc && git config user.email winc@example.com && git add a.lx && git commit -q -m init; echo __WINC_EXIT__$?"
+    match run_shell(init_cmd) {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let mut ed = Editor::new(tmp)
+    assert(ed.git.available && ed.git.branch.len() > 0usize)
+    assert(ed.open_file(tmp + "/a.lx").is_ok())
+    let _ = write_text(tmp + "/a.lx", "one\ntwo\nthree\n")
+    assert(ed.dispatch_action("git_status"))
+    assert(ed.palette_kind == PALETTE_GIT_STATUS && ed.palette_items.len() == 1usize)
+    assert(ed.git_status_entries[0].path == "a.lx")
+    let _ = ed.key_escape()
+    assert(ed.dispatch_action("git_diff"))
+    assert(ed.palette_kind == PALETTE_GIT_DIFF && ed.git_diff_lines.len() > 0usize)
+    let mut has_added = false
+    let mut i = 0usize
+    while i < ed.git_diff_lines.len() {
+        if ed.git_diff_lines[i].contains("three") {
+            has_added = true
+        }
+        i = i + 1usize
+    }
+    assert(has_added)
+    let _ = ed.key_escape()
+    assert(ed.dispatch_action("git_stage"))
+    assert(git_staged_count(&ed.git) == 1i64)
+    assert(ed.dispatch_action("git_commit"))
+    assert(ed.palette_kind == PALETTE_COMMIT)
+    assert(ed.palette_type_text("second"))
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && git_staged_count(&ed.git) == 0i64)
+    assert(ed.status == "Committed: second")
+    assert(ed.dispatch_action("git_history"))
+    assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
+    let _ = ed.key_escape()
+    let conflict_text = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n"
+    let _ = ed.open_text(tmp + "/conf.lx", conflict_text)
+    let cbmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(cbmp.width == 480i32)
+    match run_shell("rm -rf '" + tmp + "'") {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -2219,5 +2314,6 @@ fn main() {
     check_lsp_protocol()
     check_lsp_stdio_transport()
     check_lsp_editor_integration()
+    check_git_integration()
     println("interaction_check=ok")
 }

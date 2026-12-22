@@ -6,6 +6,8 @@
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
+use @git::git_status_summary
+use @git::is_conflict_marker_line
 use @lsp::format_diagnostic
 use @palette::command_title
 use @palette::PALETTE_COMMANDS
@@ -13,7 +15,11 @@ use @palette::PALETTE_NONE
 use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_CODE_ACTIONS
+use @palette::PALETTE_COMMIT
 use @palette::PALETTE_DIAGNOSTICS
+use @palette::PALETTE_GIT_DIFF
+use @palette::PALETTE_GIT_HISTORY
+use @palette::PALETTE_GIT_STATUS
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
 use @palette::PALETTE_SYMBOLS
@@ -237,6 +243,36 @@ fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme:
     )
 }
 
+fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme): Widget {
+    let mut color = theme.foreground
+    if (line.starts_with("+") && !line.starts_with("+++")) || line.starts_with("@@") {
+        color = theme.success
+    } else if line.starts_with("-") && !line.starts_with("---") {
+        color = theme.warning
+    } else if line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("+++") || line.starts_with("---") {
+        color = theme.muted_foreground
+    }
+    let mut spans: Vec<TextSpan> = Vec::new()
+    if selected {
+        let frag = ui`<span text="${prefix + line}" color="${color}" background="${theme.selection}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+    } else {
+        let frag = ui`<span text="${prefix + line}" color="${color}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+    }
+    let body = rich_spans(children = spans, size = 12.0f32, wrap = false, line_clamp = 0u32)
+    let mut row_kids: Vec<Widget> = Vec::new()
+    row_kids.push(body)
+    return Widget::container(
+        Style::row().w_fill().h(20.0f32).p(3.0f32),
+        row_kids,
+    )
+}
+
 fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
     let mut pw = width - 32.0f32
     if pw > 520.0f32 {
@@ -264,6 +300,18 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ed.palette_kind == PALETTE_SYMBOLS {
         ph = 300.0f32
     }
+    if ed.palette_kind == PALETTE_GIT_STATUS {
+        ph = 320.0f32
+    }
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        ph = 380.0f32
+    }
+    if ed.palette_kind == PALETTE_COMMIT {
+        ph = 150.0f32
+    }
+    if ed.palette_kind == PALETTE_GIT_HISTORY {
+        ph = 300.0f32
+    }
     if height - 96.0f32 < ph {
         ph = height - 96.0f32
     }
@@ -288,6 +336,14 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         } else {
             "Document Symbols"
         }
+    } else if ed.palette_kind == PALETTE_GIT_STATUS {
+        "Source Control"
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        "Diff"
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        "Commit Changes"
+    } else if ed.palette_kind == PALETTE_GIT_HISTORY {
+        "File History"
     } else {
         "Command Palette"
     }
@@ -295,11 +351,32 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ed.palette_kind == PALETTE_RENAME {
         header = "Rename Symbol  ·  type new name and press Enter"
     }
+    if ed.palette_kind == PALETTE_GIT_STATUS {
+        header = "Git  ·  " + git_status_summary(&ed.git) + "  ·  " + to_string(ed.palette_items.len() as i64) + " results"
+    }
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        let mut mode = "unstaged"
+        if ed.git_diff_staged {
+            mode = "staged"
+        }
+        header = "Diff  ·  " + ed.git_diff_path + " (" + mode + ")  ·  " + to_string(ed.palette_items.len() as i64) + " lines"
+    }
+    if ed.palette_kind == PALETTE_COMMIT {
+        let staged = @git::git_staged_count(&ed.git)
+        header = "Commit  ·  " + to_string(staged) + " staged change(s)"
+    }
+    if ed.palette_kind == PALETTE_GIT_HISTORY {
+        header = "History  ·  " + ed.git_history_path + "  ·  " + to_string(ed.palette_items.len() as i64) + " commits"
+    }
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
 
     let qprefix = if ed.palette_kind == PALETTE_RENAME {
         "Rename: "
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        "Message: "
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        "Diff  "
     } else if ed.palette_kind == PALETTE_PROJECT_REPLACE && ed.replace_field {
         "  "
     } else {
@@ -340,10 +417,24 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         kids.push(plain_span_widget(opt_line, theme.muted_foreground, 12.0f32))
     }
 
-    let max_rows = 8usize
+    let mut max_rows = 8usize
+    if ed.palette_kind == PALETTE_GIT_DIFF {
+        max_rows = 14usize
+    }
     let n = ed.palette_items.len()
     if ed.palette_kind == PALETTE_RENAME {
         kids.push(plain_span_widget("Enter: apply rename · Esc: cancel", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_COMMIT {
+        kids.push(plain_span_widget("Enter: commit · Esc: cancel", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_DIFF {
+        kids.push(plain_span_widget("↑/↓ scroll diff · Esc: close", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_HISTORY {
+        kids.push(plain_span_widget("Enter: select commit · Esc: close", theme.muted_foreground, 12.0f32))
+    } else if ed.palette_kind == PALETTE_GIT_STATUS {
+        kids.push(plain_span_widget("Enter: open · Alt+S stage/unstage · Alt+G diff · Esc: close", theme.muted_foreground, 12.0f32))
+    }
+    if ed.palette_kind == PALETTE_RENAME || ed.palette_kind == PALETTE_COMMIT {
+        // 输入型浮层不显示候选列表
     } else if n == 0usize {
         kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))
     } else {
@@ -356,9 +447,13 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             let item = ed.palette_items[i]
             let selected = i == ed.palette_selected
             let prefix = if selected { "› " } else { "  " }
-            let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
-            let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
-            kids.push(palette_row_widget(prefix, label, hint, selected, theme))
+            if ed.palette_kind == PALETTE_GIT_DIFF {
+                kids.push(git_diff_row_widget(prefix, item, selected, theme))
+            } else {
+                let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+                let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
+                kids.push(palette_row_widget(prefix, label, hint, selected, theme))
+            }
             i = i + 1usize
         }
     }
@@ -598,6 +693,14 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
                     hi = hi + 1usize
                 }
             }
+            if is_conflict_marker_line(src.trim_end()) {
+                let mut ms: Vec<TextSpan> = Vec::new()
+                let mf = ui`<span text="${"⚠ " + src}" color="${theme.warning}" background="${theme.selection}"/>`
+                for sp in mf {
+                    ms.push(sp)
+                }
+                spans = ms
+            }
             // TODO(winc-m2): `<rich-spans>...${spans}</rich-spans>` 的动态 spread 会对
             // Vec<TextSpan> 生成临时拷贝，渲染阶段出现悬垂访问（见看板 P2）；先直接走
             // DSL 自由函数消耗同一 Vec，待 spread/GC 根问题修复后切回模板标签。
@@ -626,6 +729,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
                 let first = diags[0]
                 status = status + "  |  LSP " + to_string(diags.len() as i64) + " diag: " + format_diagnostic(&first)
             }
+        }
+        if ed.git.available {
+            status = status + "  |  " + git_status_summary(&ed.git)
         }
         if ed.status.len() > 0 {
             status = status + "  | " + ed.status

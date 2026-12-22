@@ -360,6 +360,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 状态栏分支/改动计数、差异视图、暂存与提交、冲突标记、文件历史入口。
 
+进展（12-22 第一批，M5 计划项落地）：新增 `packages/winc/git.lx`，经 `lxpf::process` 同步执行 git CLI，解析 `git status --porcelain=v1 -b`（分支/ahead/behind/暂存/未暂存/冲突/重命名）、差异行、暂存/取消暂存/提交、最近 30 条文件历史与冲突标记检测；`keys.lx`/`palette.lx` 增加 5 个 Git action 与 6 个命令（42 action/34 命令，默认 `⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L`）；`Editor` 自动探测仓库、保存后刷新，提供源码管理（过滤/回车跳转）、差异视图（`+`/`-`/`@@` 配色）、提交输入（仅存在暂存改动时）、文件历史面板与整文件暂存/取消暂存；`view.lx` 状态栏追加 `git <branch> +N ~N !N ↑N ↓N`、冲突标记行高亮提示与 Git 面板 UI；`main.lx --keys` 增加 Git 脚本入口并输出 `git=` 摘要；`interaction_check` 覆盖纯解析与真实临时仓库的状态→差异→暂存→提交→历史闭环及冲突渲染。边界：Git CLI 同步调用可能阻塞 UI；Windows `lxpf::process` 目前为 stub；未做逐 hunk 暂存、三方合并 UI 与远程操作。
+
 ### M6：预览
 
 - Markdown/图片/SVG/PDF/Office/表格预览；预览分栏与刷新；HTML 渲染安全边界。
