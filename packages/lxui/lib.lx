@@ -700,6 +700,17 @@
 //! - `paint.lx`/`selection.lx` 接入挤压偏移与 RTL 末行省略号换侧（省略号画在行首左侧、
 //!   文本右起），命中测试同步；
 //! - 新增 `examples/stage8_ellipsis_edge/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十九批（设计稿 §7.92）：
+//! - `widget.lx` 新增 `SpanKind`（`Text`/`Code`/`Link`/`Tag`，对齐 cpui `RunKind`）与
+//!   `span_kind_code`，`TextSpan` 新增 `italic`/`strike`/`kind` 字段；
+//! - `paint.lx` 字形采样支持斜体切变（`paint_glyph`/`paint_glyph_bitmap`/`paint_codepoint`
+//!   的 `italic`），`paint_rich_text` 绘制删除线与片段类别样式：`Code` 用主题 `muted`
+//!   底色、`Link` 用主题 `accent` 色并强制下划线、`Tag` 用 `secondary` 胶囊底色；
+//! - `damage.lx` 哈希纳入 `italic`/`strike`/`kind`；
+//! - `accessibility.lx` 把富文本里的 `Link`/`Tag` 片段导出为 `ROLE_LINK` 子节点；
+//! - `dsl.lx` 的 `<span>` 新增 `italic`/`strike`/`kind` 属性；
+//! - 新增 `examples/stage8_rich_text_style/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {

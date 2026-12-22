@@ -19,6 +19,7 @@ use @color::Color
 use @style::Style
 use @widget::Widget
 use @widget::TextSpan
+use @widget::SpanKind
 
 // ---- 布局组（17 标签）----
 
@@ -115,9 +116,18 @@ pub fn rich_text(content~: str = "", size~: f32 = 14.0f32, max_chars~: usize = 4
     return Widget::rich_text(content, size, Color::black(), max_chars)
 }
 
-/// 富文本样式片段（`span`）：`rich-spans` 的子标签，支持颜色/粗体/下划线/背景色。
-pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false, underline~: bool = false, background~: Option<Color> = Option::None): TextSpan {
-    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: background }
+/// 富文本样式片段（`span`）：`rich-spans` 的子标签，支持颜色/粗体/下划线/斜体/删除线/背景色
+/// 与片段类别（`kind`：`code` / `link` / `tag`，其余按普通文本）。
+pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false, underline~: bool = false, background~: Option<Color> = Option::None, italic~: bool = false, strike~: bool = false, kind~: str = ""): TextSpan {
+    let mut k = SpanKind::Text
+    if kind == "code" {
+        k = SpanKind::Code
+    } else if kind == "link" {
+        k = SpanKind::Link
+    } else if kind == "tag" {
+        k = SpanKind::Tag
+    }
+    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: background, italic: italic, strike: strike, kind: k }
 }
 
 /// 多样式富文本（`rich-spans`）：子节点为 `span`，跨 span 按字素簇统一折行。

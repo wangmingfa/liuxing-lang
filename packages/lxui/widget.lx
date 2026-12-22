@@ -78,13 +78,39 @@ pub copy enum ImageScale {
     Mipmap,
 }
 
-/// 富文本样式片段：一段同色文本，可带粗体、下划线与背景色（Winc 语法高亮等按 token 着色用）。
+/// 富文本片段类别（对齐 cpui `RunKind`）：普通文本、行内代码、链接、标签。
+pub enum SpanKind {
+    /// 普通文本。
+    Text,
+    /// 行内代码：等宽 + 主题 muted 底色。
+    Code,
+    /// 链接：主题 accent 色 + 下划线。
+    Link,
+    /// 标签：中性胶囊底色（圆角）。
+    Tag,
+}
+
+/// 片段类别的稳定编号（damage 哈希与跨模块比较用）。
+pub fn span_kind_code(k: &SpanKind): u64 {
+    return match k {
+        SpanKind::Text => 0u64,
+        SpanKind::Code => 1u64,
+        SpanKind::Link => 2u64,
+        SpanKind::Tag => 3u64,
+    }
+}
+
+/// 富文本样式片段：一段同色文本，可带粗体、下划线、斜体、删除线、背景色与片段类别
+/// （Winc 语法高亮等按 token 着色用）。
 pub struct TextSpan {
     pub text: str,
     pub color: Color,
     pub bold: bool,
     pub underline: bool,
     pub background: Option<Color>,
+    pub italic: bool,
+    pub strike: bool,
+    pub kind: SpanKind,
 }
 
 /// 拼接富文本片段为纯文本（度量、无障碍标签与测试断言用）。

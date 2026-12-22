@@ -20,7 +20,9 @@ use @theme::Theme
 use @widget::Content
 use @widget::ImageFit
 use @widget::ImageScale
+use @widget::SpanKind
 use @widget::Widget
+use @widget::span_kind_code
 
 /// FxHash 乘法常数。
 const FX_K: u64 = 5871781006564002453
@@ -355,6 +357,9 @@ fn hash_content(h0: u64, c: &Content): u64 {
                 hs = hash_bool(hs, spans[si].bold)
                 hs = hash_bool(hs, spans[si].underline)
                 hs = hash_opt_color(hs, &spans[si].background)
+                hs = hash_bool(hs, spans[si].italic)
+                hs = hash_bool(hs, spans[si].strike)
+                hs = mix(hs, span_kind_code(&spans[si].kind))
                 si = si + 1
             }
             hs = hash_f32(hs, size)

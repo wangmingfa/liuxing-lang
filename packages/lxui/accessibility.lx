@@ -14,6 +14,7 @@
 
 use @widget::Widget
 use @widget::Content
+use @widget::SpanKind
 use @widget::mask_text
 use @geom::zoom_within
 use @id::Id
@@ -633,6 +634,34 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
     let mut result: Vec<A11yNode> = Vec::new()
     result.push(my_node)
     let my_idx = 0
+    // 富文本里的链接/标签片段各自导出为 ROLE_LINK 子节点（对齐 cpui 每个 link/tag run 一个链接节点）。
+    match &w.content {
+        Content::RichText { spans, .. } => {
+            let mut si: usize = 0
+            while si < spans.len() {
+                let mut is_link = false
+                match &spans[si].kind {
+                    SpanKind::Link => {
+                        is_link = true
+                    }
+                    SpanKind::Tag => {
+                        is_link = true
+                    }
+                    _ => {}
+                }
+                if is_link {
+                    let mut ls = A11yState::empty()
+                    ls.focusable = true
+                    let link_node = A11yNode::leaf(id.with_str("span").with_usize(si).raw, ROLE_LINK, spans[si].text, ls)
+                    let lidx = result.len()
+                    result.push(link_node)
+                    result[my_idx].children.push(child_base + lidx)
+                }
+                si = si + 1
+            }
+        }
+        _ => {}
+    }
     if w.shows_reveal() {
         let mut bs = A11yState::empty()
         bs.focusable = true

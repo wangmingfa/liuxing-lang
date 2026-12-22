@@ -1709,6 +1709,44 @@ fn stage8_ellipsis_edge_ports_cpui_wrap_edge_assertions() {
 }
 
 #[test]
+fn stage8_rich_text_style_ports_cpui_run_kind_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-rich-text-style-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_rich_text_style/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 rich text style demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "dsl code=true italic=true strike=true",
+            "italic diff=true",
+            "strike dark=true",
+            "kind code=244,244,245,255 link=37,99,235,255 tag=233,233,235,255",
+            "a11y links=2 plan=true alice=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_icons_ports_cpui_icon_geometry_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-icons-{}", std::process::id()));

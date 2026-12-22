@@ -1328,7 +1328,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `dsl.lx`：新增扩展标签 `<rich-spans>`（`rich_spans(children~: Vec<TextSpan>, size~, wrap~, line_clamp~)`）与 `<span>`（`span(text~, color~, bold~, underline~, background~: Option<Color>)`）；DSL 属性绑定对 `Option<T>` 自动包 `Some`，因此写 `background="${color}"` 即可。标签总数 84 → 86（原 84 个设计稿标签不变，新增 2 个富文本扩展标签）。
 - 跨 span 折行与纯文本共用同一套字素簇排版（`layout_lines_ex`），同文本不同切分与纯文本高度一致。
 - 新增 `packages/lxui/examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs::stage8_rich_text_ports_cpui_rich_text_assertions`。
-- 边界：粗体是偏移重绘而非独立字重字形；未做斜体、删除线、行内代码/链接/标签样式（cpui `RunKind`）、RichText 选区高亮与无障碍链接角色。
+- 边界：粗体是偏移重绘而非独立字重字形；斜体、删除线、行内代码/链接/标签样式与无障碍链接角色见 §7.92。
 
 ### 7.89 阶段 8 测试移植第十六批：文本选择剩余（2026-12-22）
 
@@ -1363,6 +1363,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `selection.lx`：`text_offset_ex` 按 `line_x`/`line_offsets` 与 RTL 视觉位置做命中映射（RTL 右半字素落到逻辑前边界）。
 - 新增 `packages/lxui/examples/stage8_ellipsis_edge/`（4 行断言：段落方向、标点挤压宽度/偏移/折行、RTL 截断省略号左侧像素与文本靠右、对齐随方向翻转）与 `crates/lx/tests/lxui.rs::stage8_ellipsis_edge_ports_cpui_wrap_edge_assertions`。
 - 边界：挤压按码点类别而非字形墨迹范围判定（点阵占位块无墨迹轮廓）；省略号仍为全角占位块；未做连字/字距微调（kerning）与逐字形 RTL 镜像。
+
+### 7.92 阶段 8 测试移植第十九批：富文本样式剩余（2026-12-22）
+
+对照 cpui `rich.rs::RunKind` 与 `ui/rich_text.rs::look`，补齐富文本样式剩余能力：
+
+- `widget.lx`：新增 `SpanKind` 枚举（`Text`/`Code`/`Link`/`Tag`）与 `span_kind_code`；`TextSpan` 新增 `italic: bool`、`strike: bool`、`kind: SpanKind` 字段（现有构造点同步补默认值）。
+- `paint.lx`：`paint_glyph`/`paint_glyph_bitmap` 采样支持斜体切变（顶部每行右移一列点阵宽度），`paint_codepoint` 增加 `italic` 参数；`paint_rich_text` 新增 `theme` 参数，按 span 绘制删除线（字高中线横线）与片段类别样式：`Code` 默认主题 `muted` 底色、`Link` 默认主题 `accent` 色并强制下划线、`Tag` 默认 `secondary` 胶囊底色（圆角 `line_height/2`）；显式非黑 `color` 仍覆盖链接/标签默认色。
+- `damage.lx`：`hash_content` 对 `RichText` 每个 span 追加 `italic`/`strike`/`kind` 哈希。
+- `accessibility.lx`：`Content::RichText` 中 `Link`/`Tag` 片段各导出一个 `ROLE_LINK` 子节点（id 为 `id.with_str("span").with_usize(i)`，label 为片段文本，focusable）。
+- `dsl.lx`：`span` 新增 `italic~`/`strike~`/`kind~`（`code`/`link`/`tag`，其余按普通文本）。
+- 新增 `packages/lxui/examples/stage8_rich_text_style/`（5 行断言：DSL 新属性、斜体像素差、删除线暗像素、Code/Link/Tag 背景与强调色、无障碍两个链接节点）与 `crates/lx/tests/lxui.rs::stage8_rich_text_style_ports_cpui_run_kind_assertions`。
+- 边界：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`，宽度与纯文本一致）；链接/标签无 hover/pressed/焦点环交互态；点阵字体无独立斜体字形（切变近似）。
 
 ## 8. 明确不做（省得下次重复讨论）
 

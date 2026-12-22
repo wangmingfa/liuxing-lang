@@ -1,0 +1,128 @@
+// lxui 阶段 8 测试移植第十九批：富文本样式剩余（对照 cpui rich.rs / rich_text.rs）
+// 覆盖：斜体、删除线、行内代码/链接/标签样式（RunKind）、无障碍链接角色。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_rich_text_style/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_LINK
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dsl::rich_spans
+use lxui::dsl::span
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+fn px(b: &Bitmap, x: i32, y: i32): str {
+    let p = b.get_raw(x, y)
+    return `${p.0},${p.1},${p.2},${p.3}`
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn make_span(text: str, color: Color, bold: bool, underline: bool, bg: Option<Color>, italic: bool, strike: bool, kind: SpanKind): TextSpan {
+    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg, italic: italic, strike: strike, kind: kind }
+}
+
+fn render_one(sp: TextSpan, w: f32, h: f32, theme: &Theme): Bitmap {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(sp)
+    let wd = Widget::new(Style::default().w(w), Content::RichText { spans: spans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    return render_widget(&wd, w, h, Color::white(), theme, 1.0f32)
+}
+
+fn main() {
+    let theme = Theme::light()
+
+    // ---- 1. DSL <span> 新属性：italic / strike / kind ----
+    let dsl = ui`<rich-spans size="18" wrap="false">
+      <span text="code" kind="code" italic strike/>
+    </rich-spans>`
+    let mut is_code = false
+    let mut is_italic = false
+    let mut is_strike = false
+    match &dsl[0].content {
+        Content::RichText { spans, .. } => {
+            match &spans[0].kind {
+                SpanKind::Code => {
+                    is_code = true
+                }
+                _ => {}
+            }
+            is_italic = spans[0].italic
+            is_strike = spans[0].strike
+        }
+        _ => {}
+    }
+    println(`dsl code=${is_code} italic=${is_italic} strike=${is_strike}`)
+
+    // ---- 2. 斜体：字形逐行右倾，与正体像素不同 ----
+    let upright = render_one(make_span("A", Color::black(), false, false, Option::None, false, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
+    let slanted = render_one(make_span("A", Color::black(), false, false, Option::None, true, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
+    println(`italic diff=${diff_count(&upright, &slanted) > 0}`)
+
+    // ---- 3. 删除线：字高中线处画横线 ----
+    let struck = render_one(make_span("AA", Color::black(), false, false, Option::None, false, true, SpanKind::Text), 60.0f32, 30.0f32, &theme)
+    let sp = struck.get_raw(5, 9)
+    println(`strike dark=${(sp.0 as i32) < 128 && (sp.1 as i32) < 128 && (sp.2 as i32) < 128}`)
+
+    // ---- 4. 行内代码 / 链接 / 标签样式 ----
+    let code_bmp = render_one(make_span("  ", Color::black(), false, false, Option::None, false, false, SpanKind::Code), 60.0f32, 30.0f32, &theme)
+    let link_bmp = render_one(make_span("AA", Color::black(), false, false, Option::None, false, false, SpanKind::Link), 60.0f32, 30.0f32, &theme)
+    let tag_bmp = render_one(make_span("  ", Color::black(), false, false, Option::None, false, false, SpanKind::Tag), 60.0f32, 30.0f32, &theme)
+    let code_bg = px(&code_bmp, 5, 10)
+    let link_ul = px(&link_bmp, 5, 19)
+    let tag_bg = px(&tag_bmp, 5, 10)
+    println(`kind code=${code_bg} link=${link_ul} tag=${tag_bg}`)
+
+    // ---- 5. 无障碍：链接与标签片段导出为 ROLE_LINK 子节点 ----
+    let mut aspans: Vec<TextSpan> = Vec::new()
+    aspans.push(make_span("see ", Color::black(), false, false, Option::None, false, false, SpanKind::Text))
+    aspans.push(make_span("the plan", Color::black(), false, false, Option::None, false, false, SpanKind::Link))
+    aspans.push(make_span(" @alice", Color::black(), false, false, Option::None, false, false, SpanKind::Tag))
+    let arich = Widget::new(Style::default().w(200.0f32), Content::RichText { spans: aspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    let mut aroot_kids: Vec<Widget> = Vec::new()
+    aroot_kids.push(arich)
+    let aroot = Widget::container(Style::column().w(200.0f32), aroot_kids)
+    let tree = extract_accessibility(&aroot)
+    let mut links = 0usize
+    let mut has_plan = false
+    let mut has_alice = false
+    let mut i: usize = 0
+    while i < tree.len() {
+        if tree[i].role == ROLE_LINK {
+            links = links + 1
+            if tree[i].label == "the plan" {
+                has_plan = true
+            }
+            if tree[i].label == " @alice" {
+                has_alice = true
+            }
+        }
+        i = i + 1
+    }
+    println(`a11y links=${links} plan=${has_plan} alice=${has_alice}`)
+}

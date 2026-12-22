@@ -13,6 +13,7 @@ use lxui::paint::render_widget
 use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::Content
+use lxui::widget::SpanKind
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 use lxui::widget::spans_text
@@ -48,7 +49,7 @@ fn dark_count(b: &Bitmap): i32 {
 }
 
 fn plain_span(text: str, color: Color, bold: bool, underline: bool, bg: Option<Color>): TextSpan {
-    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg }
+    return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg, italic: false, strike: false, kind: SpanKind::Text }
 }
 
 fn main() {
