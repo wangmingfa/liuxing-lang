@@ -18,8 +18,9 @@
 借用与所有权（LX0214–0217）、运算与模式（LX0220–0247）、trait 与泛型（LX0256–0263）、
 属性（LX0280–0299）、字面量与 catch（LX0304–0314）、具名参数（LX0340–0345）、
 全局与常量（LX0370–0374）、RawBuf（LX0390–0392）、parser 语法码（LX1001–1009）等；
-另有 7 个 warning 用例：`w0101_must_close`、`w0111_capture_drop`、`w0121_drop_result`、
-`w0121_drop_option`、`w0122_errdefer_no_exit`、`w0123_bad_exemption`、`w0127_unreachable_json`。
+另有 9 个 warning 用例：`w0101_must_close`、`w0111_capture_drop`、`w0111_res_capture_drop`、
+`w0121_drop_result`、`w0121_drop_option`、`w0121_drop_option_from_fn`、`w0122_errdefer_no_exit`、
+`w0123_bad_exemption`、`w0127_unreachable_json`。
 
 文件名约定 `lx<码>_<场景>.lx`（warning 用 `w<码>_` 前缀）：码是该文件实际触发的主要诊断（有的场景会连带触发多个码，
 快照会一并锁定）。少数码只在代码生成阶段出现（`lx run` 才能看到）、或需要多文件/包配置

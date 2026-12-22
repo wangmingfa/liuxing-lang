@@ -1,0 +1,23 @@
+// warning 反例：返回 Option 的函数被语句位置裸丢弃 → W0121（只告警不阻断，退出码 0）。
+// 场景来自 examples/bench/bench_stress.lx 的 pop_frame 调用。期望诊断见同名 .snap。
+struct Frame {
+    name: str,
+    depth: i32,
+}
+
+fn push_frame(stack: &mut Vec<Frame>, name: str, depth: i32) {
+    stack.push(Frame { name, depth })
+}
+
+fn pop_frame(stack: &mut Vec<Frame>): Option<Frame> {
+    stack.pop()
+}
+
+fn main() {
+    let mut stack: Vec<Frame> = Vec::new();
+    push_frame(&mut stack, "main", 0);
+    push_frame(&mut stack, "foo", 1);
+    pop_frame(&mut stack);
+    pop_frame(&mut stack);
+    println("done")
+}

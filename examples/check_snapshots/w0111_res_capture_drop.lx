@@ -1,0 +1,20 @@
+// warning 反例：带 drop() 的结构体被闭包整体捕获提升到托管堆 → W0111。
+// 场景来自 examples/memory/capture_drop.lx。期望诊断见同名 .snap。
+struct Res { tag: str }
+
+impl Res {
+    fn drop() {
+        println(`drop-${self.tag}`)
+    }
+}
+
+fn capture_whole(): i32 {
+    let r = Res { tag: "captured" }
+    let g = () => r.tag
+    println(g())
+    1
+}
+
+fn main() {
+    println(capture_whole())
+}

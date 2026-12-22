@@ -1,0 +1,11 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/w0111_res_capture_drop.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：0
+<<< w0111_res_capture_drop.lx >>>
+warning[W0111]: `Res` 被闭包捕获后提升到托管堆（¦17.7），作用域退出时不执行 `drop()`；需要确定性析构时只捕获所需字段，或用 `defer` 注册收尾
+  --> <FILE>:12:9
+   |
+12 |     let r = Res { tag: "captured" }
+   |         ^
