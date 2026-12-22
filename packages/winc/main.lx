@@ -155,7 +155,8 @@ fn main() {
     }
     ed.query = query
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
-    // 以及 TabNext/TabPrev/Close/Undo/Redo/Copy/Paste/Find。用于无窗口回归。
+    // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
+    // QuickOpen/CommandPalette 与 Char:<文本>。用于无窗口回归。
     if script.len() > 0 {
         let parts: Vec<str> = script.split(",").collect()
         let mut si = 0usize
@@ -207,6 +208,12 @@ fn main() {
                 let _ = ed.scroll_by(-3i64)
             } else if k == "Sidebar" {
                 ed.toggle_sidebar()
+            } else if k == "QuickOpen" {
+                let _ = ed.open_quick_open()
+            } else if k == "CommandPalette" {
+                let _ = ed.open_command_palette()
+            } else if k == "Escape" {
+                let _ = ed.key_escape()
             } else if k.starts_with("Char:") {
                 let rest = k[5..]
                 let _ = ed.insert_text(rest)

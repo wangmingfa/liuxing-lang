@@ -8,6 +8,13 @@ use winc::keymap::CLIPBOARD_COPY
 use winc::keymap::CLIPBOARD_CUT
 use winc::keymap::CLIPBOARD_NONE
 use winc::keymap::CLIPBOARD_PASTE
+use winc::palette::fuzzy_score
+use winc::palette::join_path
+use winc::palette::rank_commands
+use winc::palette::rank_paths
+use winc::palette::PALETTE_COMMANDS
+use winc::palette::PALETTE_NONE
+use winc::palette::PALETTE_QUICK_OPEN
 use winc::scroll::discrete_scroll_lines
 use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
@@ -316,6 +323,88 @@ fn check_ime_composition() {
     assert(ed.ime_preedit == "" && ed.ime_cursor == 0usize)
 }
 
+fn check_palette() {
+    // 模糊匹配：子序列命中、大小写无关、未命中返回 -1。
+    assert(fuzzy_score("wne", "packages/winc/editor.lx") > 0)
+    assert(fuzzy_score("WE", "packages/winc/editor.lx") > 0)
+    assert(fuzzy_score("xyz", "packages/winc/editor.lx") < 0)
+    assert(fuzzy_score("", "anything") == 0)
+    assert(join_path(".", "a/b.lx") == "a/b.lx" && join_path(".", "") == ".")
+    assert(join_path("/tmp", "a.lx") == "/tmp/a.lx")
+    assert(join_path("/tmp/", "a.lx") == "/tmp/a.lx")
+
+    // 排序：连续/路径分隔符后的命中更靠前。
+    let mut files: Vec<str> = Vec::new()
+    files.push("docs/notes.md")
+    files.push("packages/winc/main.lx")
+    files.push("src/main.rs")
+    let ranked = rank_paths(&files, "sm", 10usize)
+    assert(ranked.len() == 3usize)
+    let mut cmds: Vec<str> = Vec::new()
+    cmds.push("save")
+    cmds.push("toggle_sidebar")
+    let cr = rank_commands(&cmds, "sidebar", 10usize)
+    assert(cr.len() == 1usize && cr[0] == "toggle_sidebar")
+
+    // 命令面板：输入过滤、上下移动、Enter 执行并关闭。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 9usize)
+    assert(ed.palette_type_text("sidebar"))
+    assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
+    let before_side = ed.show_sidebar
+    assert(ed.key_enter())
+    assert(ed.palette_kind == PALETTE_NONE && ed.show_sidebar != before_side)
+    assert(ed.docs[0].text() == "abc")
+
+    // Escape 取消、Backspace 改查询、Cmd+P 再次按下关闭面板。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_type_text("abc"))
+    assert(ed.key_backspace())
+    assert(ed.palette_query == "ab")
+    assert(ed.key_escape())
+    assert(ed.palette_kind == PALETTE_NONE)
+    // 面板打开时普通文本只进查询框，不改文档。
+    assert(ed.shortcut(true, false, 'p'))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "palette"))
+    assert(ed.palette_query == "palette" && ed.docs[0].text() == "abc")
+    assert(ed.shortcut(true, false, 'p'))
+    assert(ed.palette_kind == PALETTE_NONE)
+
+    // 快速打开：遍历工作区文件，过滤后 Enter 打开真实文件。
+    let mut qed = Editor::new(".")
+    assert(qed.open_quick_open())
+    assert(qed.palette_kind == PALETTE_QUICK_OPEN && qed.palette_items.len() > 0usize)
+    assert(qed.palette_type_text("wincpalette"))
+    assert(qed.palette_items.len() > 0usize)
+    assert(qed.palette_items[0].ends_with("packages/winc/palette.lx"))
+    assert(qed.key_enter())
+    assert(qed.palette_kind == PALETTE_NONE && qed.has_active())
+    assert(qed.docs[0].path.ends_with("packages/winc/palette.lx"))
+
+    // 面板浮层渲染与 damage：打开/输入/关闭都会重绘，静止不重绘。
+    let mut red = Editor::new(".")
+    let _ = red.open_text("/tmp/palette_view.lx", "abc")
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let base = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(base.redrawn)
+    let base_idle = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!base_idle.redrawn && base_idle.damaged == 0.0f32)
+    assert(red.open_quick_open())
+    let opened = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(opened.redrawn && opened.damaged > 0.0f32)
+    let opened_idle = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!opened_idle.redrawn && opened_idle.damaged == 0.0f32)
+    assert(red.palette_type_text("pa"))
+    let typed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(typed.redrawn && typed.damaged > 0.0f32)
+    assert(red.close_palette())
+    let closed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(closed.redrawn && closed.damaged > 0.0f32)
+}
+
 fn check_mouse_hit_test() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
@@ -432,5 +521,6 @@ fn main() {
     check_scroll_and_clipboard_classification()
     check_damage_redraw()
     check_ime_composition()
+    check_palette()
     println("interaction_check=ok")
 }

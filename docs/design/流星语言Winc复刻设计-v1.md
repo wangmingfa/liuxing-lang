@@ -36,7 +36,7 @@
 | --- | --- | --- | --- |
 | `winc-core` | 文本缓冲、选区、编辑事务、撤销/重做、基础搜索 | `text.lx`、`selection.lx`、`editing.lx`、`document.lx`、`search.lx` | M1 |
 | `winc-syntax` | 词法切分、语法高亮、语言配置 | `syntax.lx`（先做单行词法）；后续接增量解析 | M1 / M3 |
-| `winc-search` | 文件内/项目内搜索替换 | `search.lx` + `workspace.lx` | M1 / M3 |
+| `winc-search` | 文件内/项目内搜索替换、快速打开与命令面板 | `search.lx` + `workspace.lx` + `palette.lx` | M1 / M3 |
 | `winc-config` / `winc-theme` / `winc-keymap` | 配置、主题、键位 | `config.lx`、`theme.lx`、`keymap.lx` | M3 |
 | `winc-editor` | 文档状态、编辑器协调、命令与缓冲区管理 | `document.lx`、`workspace.lx`、`editor.lx` | M1 / M2 |
 | `winc-app` | 桌面应用壳、菜单、面板、命令面板、状态栏 | `view.lx`（`ui` DSL）、`app.lx`、`main.lx` | M1 / M2 |
@@ -152,8 +152,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `clear_ime`，`view.lx` 在当前编辑行光标处内联渲染下划线预编辑（光标左侧带选区底色），
   `app.lx` 接 `EVENT_IME` 并提交落字/重绘，点击或原始按键时取消组合；`interaction_check`
   新增预编辑、UTF-8 光标钳制、局部 damage、候选提交与取消断言。
-- M2 交互编辑器壳能力已全部落地，下一步进入 M3（工作区与命令：项目搜索/替换、快速打开、
-  命令面板等）。
+- M2 交互编辑器壳能力已全部落地；M3 第一批已落地快速打开与命令面板，下一步做项目搜索/替换。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
   `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
   开始渲染、渲染完成、PNG 编码百分比/阶段（每 ≥5% 一条，最终 100%）与写入提示。进度来自
@@ -162,7 +161,19 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 ### M3：工作区与命令
 
-- 项目搜索/替换、快速打开（fuzzy）、命令面板、主题与配置、键位表、文件监视。
+- 进展（12-22 第一批）：快速打开（`Cmd/Ctrl+P`，基于工作区文件遍历与 ASCII 大小写无关
+  子序列模糊匹配）与命令面板（`Cmd/Ctrl+Shift+P`，9 个命令：保存/关闭/重开/撤销/重做/查找下一个/
+  切换侧栏/快速打开/命令面板）已落地；`packages/winc/palette.lx` 提供工作区文件遍历
+  （跳过隐藏目录与 `target`/`node_modules`/`dist`/`build`）、模糊打分排序与命令注册表；
+  `Editor` 新增浮层状态（`palette_kind`/`palette_query`/`palette_all`/`palette_items`/
+  `palette_selected`）与 `open_quick_open`/`open_command_palette`/`close_palette`/
+  `palette_type_text`/`palette_backspace`/`palette_move`/`palette_accept`/`run_command`；
+  `view.lx` 在窗口壳上以 `Style::stack` 叠放居中浮层面板（标题/结果计数、查询行、
+  最多 8 条候选、选中高亮与命令快捷键提示），并接入 damage 帧缓存；键盘方向/Enter/Escape/
+  Backspace/文本在浮层打开时路由到查询框，点击窗口关闭浮层；`main.lx --keys` 新增
+  `QuickOpen`/`CommandPalette`；`interaction_check` 新增模糊匹配、排序、命令执行、面板取消、
+  文本不进文档、快速打开真实文件与浮层 damage 断言。
+- 待做：项目搜索/替换（多文件结果面板）、主题与配置、键位表、文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

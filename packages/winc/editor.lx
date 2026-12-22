@@ -5,6 +5,15 @@
 // 键码/修饰键/UTF-8 文本事件翻成这里的 `handle_key` / `shortcut_ex` 调用。
 
 use @document::Document
+use @palette::collect_files
+use @palette::command_ids
+use @palette::command_title
+use @palette::join_path
+use @palette::rank_commands
+use @palette::rank_paths
+use @palette::PALETTE_COMMANDS
+use @palette::PALETTE_NONE
+use @palette::PALETTE_QUICK_OPEN
 use @selection::Position
 use @workspace::Workspace
 use lxui::event::Key
@@ -28,6 +37,12 @@ pub struct Editor {
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
     pub ime_cursor: usize,
+    /// 命令面板/快速打开浮层状态（`palette.lx` 的 `PALETTE_*`）。
+    pub palette_kind: i32,
+    pub palette_query: str,
+    pub palette_all: Vec<str>,
+    pub palette_items: Vec<str>,
+    pub palette_selected: usize,
 }
 
 impl Editor {
@@ -44,6 +59,11 @@ impl Editor {
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
+            palette_kind: PALETTE_NONE,
+            palette_query: "",
+            palette_all: Vec::new(),
+            palette_items: Vec::new(),
+            palette_selected: 0usize,
         }
     }
 
@@ -185,6 +205,183 @@ impl Editor {
         self.show_sidebar = !self.show_sidebar
     }
 
+    fn is_palette_open(&self): bool {
+        return self.palette_kind != PALETTE_NONE
+    }
+
+    fn palette_refresh(&mut self) {
+        let q = self.palette_query
+        let items = if self.palette_kind == PALETTE_QUICK_OPEN {
+            rank_paths(&self.palette_all, q, 200usize)
+        } else if self.palette_kind == PALETTE_COMMANDS {
+            rank_commands(&self.palette_all, q, 200usize)
+        } else {
+            Vec::new()
+        }
+        self.palette_items = items
+        let n = self.palette_items.len()
+        if n == 0usize {
+            self.palette_selected = 0usize
+        } else if self.palette_selected >= n {
+            self.palette_selected = n - 1usize
+        }
+    }
+
+    fn open_quick_open(&mut self): bool {
+        self.palette_kind = PALETTE_QUICK_OPEN
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = collect_files(self.workspace.root, 1000usize)
+        self.palette_refresh()
+        self.status = "Quick Open: " + to_string(self.palette_items.len() as i64) + " files"
+        return true
+    }
+
+    fn open_command_palette(&mut self): bool {
+        self.palette_kind = PALETTE_COMMANDS
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = command_ids()
+        self.palette_refresh()
+        self.status = "Commands: " + to_string(self.palette_items.len() as i64)
+        return true
+    }
+
+    fn close_palette(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE {
+            return false
+        }
+        self.palette_kind = PALETTE_NONE
+        self.palette_query = ""
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.palette_selected = 0usize
+        return true
+    }
+
+    fn palette_type_text(&mut self, text: str): bool {
+        if self.palette_kind == PALETTE_NONE {
+            return false
+        }
+        self.palette_query = self.palette_query + text
+        self.palette_selected = 0usize
+        self.palette_refresh()
+        return true
+    }
+
+    fn palette_backspace(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE || self.palette_query.len() == 0 {
+            return false
+        }
+        let q = self.palette_query
+        let mut start = q.len() - 1usize
+        while start > 0usize && (q[start] & 192u8) == 128u8 {
+            start = start - 1usize
+        }
+        self.palette_query = q[..start]
+        self.palette_selected = 0usize
+        self.palette_refresh()
+        return true
+    }
+
+    fn palette_move(&mut self, delta: i64): bool {
+        if self.palette_kind == PALETTE_NONE || self.palette_items.len() == 0 {
+            return false
+        }
+        let n = self.palette_items.len() as i64
+        let mut next = (self.palette_selected as i64) + delta
+        if next < 0i64 {
+            next = 0i64
+        }
+        if next >= n {
+            next = n - 1i64
+        }
+        let ni = next as usize
+        if ni == self.palette_selected {
+            return false
+        }
+        self.palette_selected = ni
+        return true
+    }
+
+    fn palette_accept(&mut self): bool {
+        if self.palette_kind == PALETTE_NONE {
+            return false
+        }
+        let kind = self.palette_kind
+        let mut chosen = ""
+        if self.palette_selected < self.palette_items.len() {
+            chosen = self.palette_items[self.palette_selected] + ""
+        }
+        if chosen.len() == 0 {
+            let _ = self.close_palette()
+            self.status = "No matching item"
+            return true
+        }
+        if kind == PALETTE_QUICK_OPEN {
+            let full = join_path(self.workspace.root, chosen)
+            let existing = self.find_tab(full)
+            if existing >= 0i64 {
+                let idx = existing as usize
+                let _ = self.close_palette()
+                let _ = self.switch_to(idx)
+                return true
+            }
+            match Document::from_file(full) {
+                Result::Ok(doc) => {
+                    let path_copy = doc.path
+                    let _ = self.close_palette()
+                    let _ = self.add_loaded(doc)
+                    self.status = "Opened " + path_copy
+                    return true
+                },
+                Result::Err(e) => {
+                    let _ = self.close_palette()
+                    self.status = "Open failed: " + e
+                    return true
+                },
+            }
+        }
+        let _ = self.close_palette()
+        if kind == PALETTE_COMMANDS {
+            return self.run_command(chosen)
+        }
+        return true
+    }
+
+    fn run_command(&mut self, id: str): bool {
+        if id == "save" {
+            return self.save_active()
+        }
+        if id == "close" {
+            return self.close_active()
+        }
+        if id == "reopen" {
+            return self.reopen_closed()
+        }
+        if id == "undo" {
+            return self.undo()
+        }
+        if id == "redo" {
+            return self.redo()
+        }
+        if id == "find_next" {
+            return self.find_next()
+        }
+        if id == "toggle_sidebar" {
+            self.toggle_sidebar()
+            self.status = if self.show_sidebar { "Sidebar shown" } else { "Sidebar hidden" }
+            return true
+        }
+        if id == "quick_open" {
+            return self.open_quick_open()
+        }
+        if id == "command_palette" {
+            return self.open_command_palette()
+        }
+        return false
+    }
+
     fn save_active(&mut self): bool {
         if !self.has_active() {
             return false
@@ -204,6 +401,9 @@ impl Editor {
     }
 
     fn insert_text(&mut self, text: str): bool {
+        if self.palette_kind != PALETTE_NONE {
+            return self.palette_type_text(text)
+        }
         if !self.has_active() {
             return false
         }
@@ -505,6 +705,22 @@ impl Editor {
     }
 
     fn handle_key(&mut self, key: &Key, shift: bool): bool {
+        if self.palette_kind != PALETTE_NONE {
+            match key {
+                Key::Enter => { return self.palette_accept() },
+                Key::Escape => { return self.close_palette() },
+                Key::Backspace => { return self.palette_backspace() },
+                Key::Up => { return self.palette_move(-1i64) },
+                Key::Down => { return self.palette_move(1i64) },
+                Key::Ch { c } => {
+                    let mut cs: Vec<char> = Vec::new()
+                    cs.push(c)
+                    let s = str::from_chars(cs)
+                    return self.palette_type_text(s)
+                },
+                _ => { return false },
+            }
+        }
         if !self.has_active() {
             return false
         }
@@ -580,6 +796,18 @@ impl Editor {
     fn handle_shortcut(&mut self, sc: &Shortcut): bool {
         if !(sc.cmd || sc.ctrl) {
             return false
+        }
+        if self.palette_kind != PALETTE_NONE {
+            if sc.key == 'p' {
+                return self.close_palette()
+            }
+            return false
+        }
+        if sc.key == 'p' {
+            if sc.shift {
+                return self.open_command_palette()
+            }
+            return self.open_quick_open()
         }
         if sc.key == 's' {
             return self.save_active()

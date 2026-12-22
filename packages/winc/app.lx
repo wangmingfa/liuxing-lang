@@ -158,49 +158,55 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let my = event_mouse_y(window) as f32
             let mut changed = false
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                if ed.clear_ime() {
-                    let _ = ime_cancel(window)
+                if ed.is_palette_open() {
+                    let _ = ed.close_palette()
+                    dragging = false
                     changed = true
-                }
-                let target = hit_test(&ed, mx, my)
-                match target {
-                    HitTarget::Sidebar(idx) => {
-                        dragging = false
-                        if idx < ed.workspace.tree.len() {
-                            let ent_path = ed.workspace.tree[idx].path
-                            let ent_is_dir = ed.workspace.tree[idx].is_dir
-                            if ent_is_dir {
-                                ed.refresh_tree()
-                                ed.status = "Dir " + ent_path
-                                changed = true
-                            } else {
-                                let opened = ed.open_file(ent_path)
-                                match opened {
-                                    Result::Ok(_) => {
-                                        changed = true
-                                    }
-                                    Result::Err(msg) => {
-                                        ed.status = msg
-                                        changed = true
+                } else {
+                    if ed.clear_ime() {
+                        let _ = ime_cancel(window)
+                        changed = true
+                    }
+                    let target = hit_test(&ed, mx, my)
+                    match target {
+                        HitTarget::Sidebar(idx) => {
+                            dragging = false
+                            if idx < ed.workspace.tree.len() {
+                                let ent_path = ed.workspace.tree[idx].path
+                                let ent_is_dir = ed.workspace.tree[idx].is_dir
+                                if ent_is_dir {
+                                    ed.refresh_tree()
+                                    ed.status = "Dir " + ent_path
+                                    changed = true
+                                } else {
+                                    let opened = ed.open_file(ent_path)
+                                    match opened {
+                                        Result::Ok(_) => {
+                                            changed = true
+                                        }
+                                        Result::Err(msg) => {
+                                            ed.status = msg
+                                            changed = true
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    HitTarget::Tab(idx) => {
-                        dragging = false
-                        if ed.switch_to(idx) {
-                            changed = true
+                        HitTarget::Tab(idx) => {
+                            dragging = false
+                            if ed.switch_to(idx) {
+                                changed = true
+                            }
                         }
-                    }
-                    HitTarget::Editor(pos) => {
-                        if ed.click_at(pos.line, pos.col) {
-                            dragging = true
-                            changed = true
+                        HitTarget::Editor(pos) => {
+                            if ed.click_at(pos.line, pos.col) {
+                                dragging = true
+                                changed = true
+                            }
                         }
-                    }
-                    HitTarget::None => {
-                        dragging = false
+                        HitTarget::None => {
+                            dragging = false
+                        }
                     }
                 }
             } else if kind == MOUSE_DRAG && dragging {

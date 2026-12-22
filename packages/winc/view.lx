@@ -6,6 +6,11 @@
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
+use @palette::command_hint
+use @palette::command_title
+use @palette::PALETTE_COMMANDS
+use @palette::PALETTE_NONE
+use @palette::PALETTE_QUICK_OPEN
 use @search::count_matches
 use @syntax::tokenize_line
 use @syntax::TokenKind
@@ -183,6 +188,111 @@ fn append_token_spans(spans: &mut Vec<TextSpan>, src: str, theme: &Theme) {
         }
         tk = tk + 1
     }
+}
+
+fn plain_span_widget(text: str, color: Color, size: f32): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return rich_spans(children = spans, size = size, wrap = false, line_clamp = 0u32)
+}
+
+fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    if selected {
+        let frag = ui`<span text="${prefix + label}" color="${theme.foreground}" background="${theme.selection}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+    } else {
+        let frag = ui`<span text="${prefix + label}" color="${theme.foreground}"/>`
+        for sp in frag {
+            spans.push(sp)
+        }
+    }
+    if hint.len() > 0 {
+        let hf = ui`<span text="${"  " + hint}" color="${theme.muted_foreground}"/>`
+        for sp in hf {
+            spans.push(sp)
+        }
+    }
+    let body = rich_spans(children = spans, size = 13.0f32, wrap = false, line_clamp = 0u32)
+    let mut row_kids: Vec<Widget> = Vec::new()
+    row_kids.push(body)
+    return Widget::container(
+        Style::row().w_fill().h(22.0f32).p(3.0f32),
+        row_kids,
+    )
+}
+
+fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut pw = width - 32.0f32
+    if pw > 520.0f32 {
+        pw = 520.0f32
+    }
+    if pw < 240.0f32 {
+        pw = 240.0f32
+    }
+    let mut ph = 280.0f32
+    if height - 96.0f32 < ph {
+        ph = height - 96.0f32
+    }
+    if ph < 140.0f32 {
+        ph = 140.0f32
+    }
+    let title = if ed.palette_kind == PALETTE_QUICK_OPEN { "Quick Open" } else { "Command Palette" }
+    let header = title + "  ·  " + to_string(ed.palette_items.len() as i64) + " results"
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+
+    let mut qspans: Vec<TextSpan> = Vec::new()
+    let qfrag = ui`<span text="${"> " + ed.palette_query}" color="${theme.foreground}"/>`
+    for sp in qfrag {
+        qspans.push(sp)
+    }
+    let qw = rich_spans(children = qspans, size = 14.0f32, wrap = false, line_clamp = 0u32)
+    let mut qkids: Vec<Widget> = Vec::new()
+    qkids.push(qw)
+    kids.push(Widget::container(
+            Style::row().w_fill().h(30.0f32).p(6.0f32).bg(theme.muted).rounded(4.0f32),
+            qkids,
+        ))
+
+    let max_rows = 8usize
+    let n = ed.palette_items.len()
+    if n == 0usize {
+        kids.push(plain_span_widget("No matches", theme.muted_foreground, 13.0f32))
+    } else {
+        let mut start = 0usize
+        if ed.palette_selected >= max_rows {
+            start = ed.palette_selected + 1usize - max_rows
+        }
+        let mut i = start
+        while i < n && i < start + max_rows {
+            let item = ed.palette_items[i]
+            let selected = i == ed.palette_selected
+            let prefix = if selected { "› " } else { "  " }
+            let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
+            let hint = if ed.palette_kind == PALETTE_COMMANDS { command_hint(item) } else { "" }
+            kids.push(palette_row_widget(prefix, label, hint, selected, theme))
+            i = i + 1usize
+        }
+    }
+    return Widget::container(
+        Style::column()
+        .absolute()
+        .w(pw)
+        .h(ph)
+        .p(12.0f32)
+        .gap(6.0f32)
+        .bg(theme.surface)
+        .rounded(8.0f32)
+        .justify_self_center()
+        .offset(0.0f32, 64.0f32),
+        kids,
+    )
 }
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
@@ -393,6 +503,15 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background),
         shell_children,
     )
+    if ed.palette_kind != PALETTE_NONE {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_palette_panel(ed, width, height, &theme))
+        return Widget::container(
+            Style::stack().w(width).h(height),
+            stack_kids,
+        )
+    }
     return root
 }
 

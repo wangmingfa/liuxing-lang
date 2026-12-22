@@ -1,0 +1,232 @@
+// Winc M3 命令面板与快速打开的数据层：工作区文件遍历、ASCII 大小写无关的
+// 子序列模糊匹配与命令注册表。纯 lx，不依赖窗口平台。
+
+use core::file::DirEntry
+use core::file::list_dir
+
+pub const PALETTE_NONE: i32 = 0
+pub const PALETTE_QUICK_OPEN: i32 = 1
+pub const PALETTE_COMMANDS: i32 = 2
+
+pub const CMD_SAVE: str = "save"
+pub const CMD_CLOSE: str = "close"
+pub const CMD_REOPEN: str = "reopen"
+pub const CMD_UNDO: str = "undo"
+pub const CMD_REDO: str = "redo"
+pub const CMD_FIND_NEXT: str = "find_next"
+pub const CMD_TOGGLE_SIDEBAR: str = "toggle_sidebar"
+pub const CMD_QUICK_OPEN: str = "quick_open"
+pub const CMD_COMMAND_PALETTE: str = "command_palette"
+
+pub fn command_ids(): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    out.push(CMD_SAVE)
+    out.push(CMD_CLOSE)
+    out.push(CMD_REOPEN)
+    out.push(CMD_UNDO)
+    out.push(CMD_REDO)
+    out.push(CMD_FIND_NEXT)
+    out.push(CMD_TOGGLE_SIDEBAR)
+    out.push(CMD_QUICK_OPEN)
+    out.push(CMD_COMMAND_PALETTE)
+    return out
+}
+
+pub fn command_title(id: str): str {
+    return match id {
+        "save" => "Save File",
+        "close" => "Close Tab",
+        "reopen" => "Reopen Closed Tab",
+        "undo" => "Undo",
+        "redo" => "Redo",
+        "find_next" => "Find Next",
+        "toggle_sidebar" => "Toggle Sidebar",
+        "quick_open" => "Quick Open…",
+        "command_palette" => "Command Palette…",
+        _ => id,
+    }
+}
+
+pub fn command_hint(id: str): str {
+    return match id {
+        "save" => "⌘S",
+        "close" => "⌘W",
+        "undo" => "⌘Z",
+        "redo" => "⇧⌘Z",
+        "find_next" => "⌘F",
+        "toggle_sidebar" => "⌘B",
+        "quick_open" => "⌘P",
+        "command_palette" => "⇧⌘P",
+        _ => "",
+    }
+}
+
+fn lower_byte(b: u8): u8 {
+    if b >= 65u8 && b <= 90u8 {
+        return b + 32u8
+    }
+    return b
+}
+
+/// 子序列模糊匹配：query 的字节按顺序出现在 candidate 中即命中；返回分数，未命中 -1。
+/// 连续命中、词首/路径分隔符后的命中加分更多，便于排序。
+pub fn fuzzy_score(query: str, candidate: str): i32 {
+    if query.len() == 0 {
+        return 0
+    }
+    let mut score: i32 = 0
+    let mut pos: usize = 0
+    let mut qi: usize = 0
+    let mut last_hit: i64 = -2i64
+    while qi < query.len() {
+        let qb = lower_byte(query[qi])
+        let mut found = false
+        let mut ci = pos
+        while ci < candidate.len() {
+            if lower_byte(candidate[ci]) == qb {
+                found = true
+                score = score + 1
+                if (ci as i64) == last_hit + 1i64 {
+                    score = score + 4
+                }
+                if ci == 0usize {
+                    score = score + 3
+                } else {
+                    let prev = candidate[ci - 1usize]
+                    if prev == 47u8 || prev == 95u8 || prev == 45u8 || prev == 46u8 {
+                        score = score + 3
+                    }
+                }
+                last_hit = ci as i64
+                pos = ci + 1usize
+                break
+            }
+            ci = ci + 1usize
+        }
+        if !found {
+            return -1
+        }
+        qi = qi + 1usize
+    }
+    return score
+}
+
+fn str_less(a: str, b: str): bool {
+    let mut i: usize = 0
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i = i + 1usize
+    }
+    return a.len() < b.len()
+}
+
+fn join_rel(base: str, name: str): str {
+    if base.len() == 0 {
+        return name
+    }
+    if base.ends_with("/") {
+        return base + name
+    }
+    return base + "/" + name
+}
+
+pub fn join_path(base: str, rel: str): str {
+    if rel.len() == 0 {
+        if base.len() == 0 {
+            return "."
+        }
+        return base
+    }
+    if base.len() == 0 || base == "." {
+        return rel
+    }
+    if base.ends_with("/") {
+        return base + rel
+    }
+    return base + "/" + rel
+}
+
+fn skip_dir(name: str): bool {
+    if name.starts_with(".") {
+        return true
+    }
+    return name == "target" || name == "node_modules" || name == "dist" || name == "build"
+}
+
+/// 迭代遍历工作区文件（跳过隐藏目录与 target/node_modules 等构建产物），最多 `max` 个。
+pub fn collect_files(root: str, max: usize): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut queue: Vec<str> = Vec::new()
+    queue.push("")
+    let mut qi: usize = 0
+    while qi < queue.len() && out.len() < max {
+        let rel_dir = queue[qi]
+        qi = qi + 1usize
+        let abs_dir = join_path(root, rel_dir)
+        let listed = list_dir(abs_dir)
+        let items: Vec<DirEntry> = match listed {
+            Result::Ok(v) => v,
+            Result::Err(_) => Vec::new(),
+        }
+        let mut i: usize = 0
+        while i < items.len() && out.len() < max {
+            let it = &items[i]
+            if it.is_dir {
+                if !skip_dir(it.name) {
+                    queue.push(join_rel(rel_dir, it.name))
+                }
+            } else if it.is_file {
+                out.push(join_rel(rel_dir, it.name))
+            }
+            i = i + 1usize
+        }
+    }
+    out.sort_by((a, b) => {
+        return str_less(*a, *b)
+    })
+    return out
+}
+
+pub copy struct Ranked {
+    pub value: str,
+    pub score: i32,
+}
+
+fn rank_by_text(all: &Vec<str>, query: str, max: usize, commands: bool): Vec<str> {
+    let mut ranked: Vec<Ranked> = Vec::new()
+    let mut i: usize = 0
+    while i < all.len() {
+        let id = all[i]
+        let text = if commands { command_title(id) + " " + id } else { id }
+        let sc = fuzzy_score(query, text)
+        if sc >= 0 {
+            ranked.push(Ranked { value: id, score: sc })
+        }
+        i = i + 1usize
+    }
+    ranked.sort_by((a, b) => {
+        if a.score != b.score {
+            return a.score > b.score
+        }
+        return str_less(a.value, b.value)
+    })
+    let mut out: Vec<str> = Vec::new()
+    let mut j: usize = 0
+    while j < ranked.len() && j < max {
+        out.push(ranked[j].value)
+        j = j + 1usize
+    }
+    return out
+}
+
+/// 快速打开候选排序（fuzzy，最多返回 200 条）。
+pub fn rank_paths(all: &Vec<str>, query: str, max: usize): Vec<str> {
+    return rank_by_text(all, query, max, false)
+}
+
+/// 命令面板候选排序（按命令标题与 id 匹配，最多返回 200 条）。
+pub fn rank_commands(all: &Vec<str>, query: str, max: usize): Vec<str> {
+    return rank_by_text(all, query, max, true)
+}
