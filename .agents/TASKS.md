@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
-| lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | wangmingfa | `feat/lxui-table-sort` | 2026-12-22 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/event.lx`、`packages/lxui/paint.lx`、`packages/lxui/examples/stage8_sorting/`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 
@@ -43,7 +42,6 @@
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
 | P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
 | P1 | `Option<fn(str)>` / `Option<fn(f32)>` 字段或泛型 `take<T>` 取出的带参函数指针调用生成 `lx_closure` 调用签名错误（`too many arguments to function call, expected 1, have 2`；无参 `Option<fn()>` 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 无障碍回调踩坑发现（`on_change`/`on_value` 改为无参 `fn()` 绕行）；验收：带参函数指针经 `Option`/泛型调用与直接调用一致，最小回归通过 |
-| P2 | lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `sorting.rs`）；验收：排序状态循环与无障碍方向可断言 |
 | P2 | lxui 文本选择与剪贴板：`selectable` 文本拖选复制、双击选词、三击全选、文本输入双击选词 | 大 | `packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `selection.rs`）；验收：选择区间与复制内容可断言 |
 | P2 | lxui 主题运行时与控件高度接线：appearance 切换 light/dark 渐入动画、控件高度取自主题（按钮/输入框/select/tabs 当前硬编码 32，`compact()` 不改变控件布局）、scoped theme（`with_theme`）、`painter_reports_the_interaction_state`、系统 `text_scale` 接入（token 派生/`with_radius`/`compact`/`with_text_scale` 已由 §7.74 落地） | 中 | `packages/lxui/theme.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/dispatch.lx` | 12-22 阶段 8 测试移植第二批更新（cpui `theme.rs`）；验收：主题切换动画与控件高度随主题/compact 变化可断言 |
 | P2 | lxui 其余 cpui 集成测试主题缺口：IME、JPEG/WebP 解码、字体继承、pointer DnD、transform、rounded clip、smooth scroll、popup/submenu、rich text、form/combobox/calendar/tree 等（73 个测试文件剩余主题） | 大 | `packages/lxui/*.lx`、`crates/lx/tests/lxui.rs` | 12-22 阶段 8 测试移植第一批盘点；验收：按主题分批移植，每批把可跑通断言落为示例/回归并把剩余缺口拆行回写 |
@@ -98,6 +96,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第十一批：表格排序（`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction`、方向箭头绘制、`InputState.sorts` 跨帧状态）（§7.83） | wangmingfa | `feat/lxui-table-sort` | 2026-12-22 | `5f37bc9` |
 | lxui 阶段 8 测试移植第十批：键盘消费与快捷键（聚焦控件吞编辑键、未聚焦按键上报、模态 Escape、focus replay、Shortcut/KeyHolder、`Widget::keys`）（§7.82） | wangmingfa | `feat/lxui-keys` | 2026-12-22 | `fdd897f` |
 | lxui 阶段 8 测试移植第九批：无障碍运行时（`extract_accessibility_state` 动态焦点/zoom/模态子树过滤、`A11yAction`/`accessibility_action` Click/Focus/SetValue/Increment/Decrement、模态阻止背景输入与无障碍导出、Escape 关闭恢复焦点、`a11y_label`/`alt`/`heading` 角色）（§7.81） | wangmingfa | `feat/lxui-a11y` | 2026-12-22 | `d0c134d` |
 | lxui 阶段 8 测试移植第八批：界面缩放 zoom（`zoom_within` 钳制 [0.5, 3.0]/NaN→1.0、`window_size`/`layout_widget_zoomed`、`render_widget_zoomed`、`InputState` zoom 与指针坐标换算、无障碍 `transform_scale`）（§7.80） | wangmingfa | `feat/lxui-zoom` | 2026-12-22 | `125aa07` |
