@@ -1,4 +1,8 @@
 // 事件（L0 收事件）——extern 声明 + C shim（macOS NSEvent 轮询已实现，其余平台 stub）。
+//
+// TODO(winc-m1): Winc 交互编辑需要完整窗口事件模型：文本输入/IME、修饰键、
+// 鼠标按键与滚轮、窗口尺寸变化/重绘触发与事件循环；当前只有最小 key/mouse 坐标
+// 轮询，不足以承载编辑区交互。见 `.agents/TASKS.md` 的 lxpf 窗口事件模型条目。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0

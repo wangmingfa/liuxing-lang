@@ -1,6 +1,11 @@
 // 最小文件句柄：File 是不透明结构体（fd 私有），同步打开/读取/写入/关闭。
 // 进入 MustClose 体系：close() 幂等可失败，drop() 兜底释放 fd；
 // 忘记 close 会触发 W0101 告警。底层 fd 由编译器内建 `file_*_fd` 操作。
+//
+// TODO(winc-m1): Winc 文件树与整文件打开/保存需要目录枚举（read_dir/list_dir）、
+// 文件类型判断（is_dir/is_file）以及 UTF-8 文本读写便捷 API（read_to_string/
+// write_string）；当前只有 File 句柄，`packages/winc/fileio.lx` 暂用 read 循环 +
+// 本地 UTF-8 解码兜底。见 `.agents/TASKS.md` 的 core::file 缺口条目。
 
 pub struct File {
     fd: i64,

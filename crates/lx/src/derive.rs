@@ -176,6 +176,10 @@ fn type_path(name: &str) -> Type {
     }
 }
 
+// TODO(winc-m1): 下游包消费经 `#[derive(Eq)]` 的公开枚举时，sema 报
+// `LX0249 未定义的 trait Eq`（本包内比较正常）；需确认派生 impl 是否进入依赖
+// 模块接口 / trait 实现表，并补跨包回归。Winc `syntax::TokenKind` 暂用
+// `kind_code/same_kind` 绕开，见 `.agents/TASKS.md`。
 fn impl_block(name: &str, trait_name: &str, methods: Vec<FnDecl>) -> Item {
     Item::Impl(ImplBlock {
         span: Span::default(),

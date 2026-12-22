@@ -1,0 +1,104 @@
+// Winc 复刻 M1 无头演示入口。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/winc/main.lx -- --out /tmp/winc.png
+//   ./target/debug/lx run packages/winc/main.lx -- <file.lx> --query fn --out /tmp/winc.png
+//
+// 当前只渲染一帧静态界面快照；真实窗口与交互在 M2 接入。
+
+use @document::Document
+use @fileio::write_bytes
+use @search::count_matches
+use @workspace::short_name
+use @workspace::Workspace
+use lxui::png::encode
+
+fn demo_text(): str {
+    return "// Winc 复刻 M1 演示\nfn main() {\n    let name = \"Winc\"\n    println(\"hello, \" + name)\n}\n"
+}
+
+fn demo_path(): str {
+    return "packages/winc/main.lx"
+}
+
+fn parse_dim(s: str, fallback: f32): f32 {
+    let mut n: i64 = 0
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return fallback
+        }
+        n = n * 10 + (b as i64 - 48)
+        i = i + 1
+    }
+    if n <= 0 {
+        return fallback
+    }
+    return n as f32
+}
+
+fn main() {
+    let argv = args()
+    let mut path = ""
+    let mut query = "fn"
+    let mut out_path = ""
+    let mut width = 960.0f32
+    let mut height = 600.0f32
+    let mut i = 0usize
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--query" && i + 1 < argv.len() {
+            query = argv[i + 1]
+            i = i + 1
+        } else if a == "--out" && i + 1 < argv.len() {
+            out_path = argv[i + 1]
+            i = i + 1
+        } else if a == "--width" && i + 1 < argv.len() {
+            width = parse_dim(argv[i + 1], 960.0f32)
+            i = i + 1
+        } else if a == "--height" && i + 1 < argv.len() {
+            height = parse_dim(argv[i + 1], 600.0f32)
+            i = i + 1
+        } else if a.starts_with("--") {
+            // 暂未支持的选项忽略，M1 CLI 仅保留快照演示参数
+        } else if path.len() == 0 {
+            path = a
+        }
+        i = i + 1
+    }
+
+    let mut doc: Document = if path.len() > 0 {
+        match Document::from_file(path) {
+            Result::Ok(d) => d,
+            Result::Err(e) => {
+                println("winc: 无法打开 " + path + ": " + e)
+                return
+            }
+        }
+    } else {
+        Document::new(demo_path(), demo_text())
+    }
+
+    let mut ws: Workspace = Workspace::new(".")
+    let _ = ws.add_file(doc.path)
+    let bmp = @view::render_frame(&doc, &ws, query, width, height, 1.0)
+    let png = encode(&bmp)
+
+    if out_path.len() > 0 {
+        match write_bytes(out_path, &png[..]) {
+            Result::Ok(_) => println("snapshot=" + out_path),
+            Result::Err(e) => println("snapshot_error=" + e),
+        }
+    }
+
+    let cursor = doc.selection.cursor
+    println("winc=" + @lib::version())
+    println("file=" + short_name(doc.path))
+    println("language=" + doc.language)
+    println("lines=" + to_string(doc.line_count() as i64))
+    println("cursor=" + to_string(cursor.line as i64) + ":" + to_string(cursor.col as i64))
+    println("dirty=" + to_string(doc.is_dirty()))
+    println("matches=" + to_string(count_matches(doc.text(), query) as i64))
+    println("png_bytes=" + to_string(png.len() as i64))
+}

@@ -1,0 +1,10 @@
+[package]
+name = "winc_model_check"
+version = "0.1.0"
+
+[[bin]]
+name = "model_check"
+path = "main.lx"
+
+[deps]
+winc = { path = "../.." }

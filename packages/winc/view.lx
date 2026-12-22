@@ -1,0 +1,110 @@
+// Winc 应用壳视图（M1）：用 `ui` DSL 声明菜单栏、侧栏、标签、编辑区与状态栏。
+//
+// 当前为无头快照阶段：渲染到 `lxui` 位图，由 `main.lx` 输出 PNG。真实窗口事件循环、
+// 编辑区选区/滚动和按 token 着色依赖 lxpf/lxui 缺口（见设计稿 §6 与看板）。
+
+use @document::Document
+use @search::count_matches
+use @workspace::short_name
+use @workspace::Workspace
+use lxui::dsl::column
+use lxui::dsl::menu_bar
+use lxui::dsl::menu_item
+use lxui::dsl::row
+use lxui::dsl::scroll
+use lxui::dsl::separator
+use lxui::dsl::sidebar_item
+use lxui::dsl::tabs
+use lxui::dsl::text
+use lxui::bitmap::Bitmap
+use lxui::paint::render_widget
+use lxui::png::encode
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn line_label(line_no: usize): str {
+    if line_no < 10 {
+        return "  " + to_string(line_no as i64)
+    }
+    if line_no < 100 {
+        return " " + to_string(line_no as i64)
+    }
+    return to_string(line_no as i64)
+}
+
+pub fn build_shell(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32): Widget {
+    let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
+
+    let mut file_nodes: Vec<Widget> = Vec::new()
+    let mut fi = 0usize
+    while fi < workspace.file_count() {
+        let name = short_name(workspace.files[fi])
+        let marker = if fi == workspace.active { "● " } else { "  " }
+        let frag = ui`<sidebar-item label="${marker}${name}"/>`
+        for w in frag {
+            file_nodes.push(w)
+        }
+        fi = fi + 1
+    }
+    if file_nodes.len() == 0 {
+        let empty = ui`<text size="12">No files</text>`
+        for w in empty {
+            file_nodes.push(w)
+        }
+    }
+
+    let mut line_nodes: Vec<Widget> = Vec::new()
+    let mut li = 0usize
+    let mut token_total = 0usize
+    while li < doc.line_count() {
+        let src = doc.buffer.line(li)
+        token_total = token_total + @syntax::code_token_count(src)
+        let shown = if src.len() == 0 { " " } else { src }
+        let prefix = line_label(li + 1)
+        let frag = ui`<text size="13">${prefix}  ${shown}</text>`
+        for w in frag {
+            line_nodes.push(w)
+        }
+        li = li + 1
+    }
+
+    let cursor = doc.selection.cursor
+    let dirty = if doc.is_dirty() { "●" } else { "saved" }
+    let hits = count_matches(doc.text(), query)
+    let tab_name = short_name(doc.path)
+    let status = `${doc.language}  Ln ${cursor.line + 1}, Col ${cursor.col + 1}  ${doc.line_count()} lines  tokens ${token_total}  find "${query}" ${hits}  ${dirty}`
+
+    let shell = ui`<column gap="0" p="0">
+      <menu-bar>...${menus}</menu-bar>
+      <row gap="0" p="0">
+        <column gap="2" p="8">
+          <text size="12">EXPLORER</text>
+          <scroll>...${file_nodes}</scroll>
+        </column>
+        <separator/>
+        <column gap="4" p="8">
+          <tabs><text size="13">${tab_name}</text></tabs>
+          <scroll>...${line_nodes}</scroll>
+        </column>
+      </row>
+      <separator/>
+      <row gap="8" p="4"><text size="12">${status}</text></row>
+    </column>`
+
+    let theme = Theme::dark()
+    let root = Widget::container(Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background), shell)
+    return root
+}
+
+pub fn render_frame(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32, scale: f32): Bitmap {
+    let root = build_shell(doc, workspace, query, width, height)
+    let theme = Theme::dark()
+    let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
+    return bmp
+}
+
+pub fn render_png(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32): Vec<u8> {
+    let bmp = render_frame(doc, workspace, query, width, height, 1.0f32)
+    return encode(&bmp)
+}

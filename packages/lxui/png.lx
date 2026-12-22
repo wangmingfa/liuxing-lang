@@ -1578,6 +1578,9 @@ pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
 
 const IDAT_CHUNK_MAX: usize = 8192
 
+// TODO(winc-m1): 大图编码明显偏慢（960×600 约 40s，320×200 约 2.4s），
+// Winc 默认快照演示受影响；需排查 encode_impl 的 optimal LZ77/动态 Huffman/滤波
+// 热点并做回归基准。见 `.agents/TASKS.md` 的 lxui PNG 编码性能条目。
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
     return encode_impl(bitmap, false, false)
 }

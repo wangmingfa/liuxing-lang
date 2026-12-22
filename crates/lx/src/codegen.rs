@@ -28230,6 +28230,10 @@ static void __N___clear(__N__ *m) {
             e
         };
         let want = annotated.or(inferred);
+        // TODO(winc-m1): `let x = match ... { Ok(v) => v, Err(e) => ... }` 未显式写
+        // 类型标注时，`gen_match_direct` 对 struct 分支给出的 `inf` 为空，落此错；
+        // Winc `Document::from_file`/`File` 包装被迫写 `let x: T = match ...`。
+        // 应从分支表达式汇总或利用标注/上下文反推类型，并补回归。
         let Some(t) = want else {
             self.err("LX0251", "代码生成无法推断变量类型", st.span);
             return s;
@@ -35665,6 +35669,11 @@ static void __N___clear(__N__ *m) {
                 )
             }
             "panic" => {
+                // TODO(winc-m1): 哑值当前按 `self.fn_ret` 取型；当 panic 出现在非 void
+                // match 分支表达式（如 `let doc = match ... { Err(e) => panic(...) }`）
+                // 时 fn_ret 是 Unit，会生成 `(lx_panic_raise(...), (void)0)` 赋给
+                // 结构体槽位，C 编译报 incompatible type；应按期望分支类型生成占位或
+                // 让发散表达式不参与赋值。见 `.agents/TASKS.md`。
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
                     None => (

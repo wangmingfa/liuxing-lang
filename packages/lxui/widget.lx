@@ -1569,6 +1569,9 @@ impl Widget {
     /// 富文本（`rich-text`）：按 UAX #14 断点规则与给定宽度预断行（字素簇单位），
     /// 断行结果以 `\n` 存入文本节点；`max_chars` 为每行字素簇上限。
     /// 真正的多样式 span 与像素宽度依赖 shaping（阶段 2 剩余 FFI），本轮先落断行能力。
+    // TODO(winc-m1): Winc 编辑区需要按语法 token 的多样式 span（颜色/字重等）而不是
+    // 单色 Content::Text；当前 rich_text 只保留换行。见 `.agents/TASKS.md` 的
+    // lxui 富文本多样式 span / 代码 token 着色缺口条目。
     fn rich_text(content: str, size: f32, color: Color, max_chars: usize): Widget {
         let wrapped = wrap_to_string(content, max_chars)
         let style = Style::default().w_fill()

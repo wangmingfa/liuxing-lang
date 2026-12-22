@@ -1,0 +1,315 @@
+// Winc 编辑器核心：文档状态（M1）。
+//
+// 负责把文本缓冲、选区、编辑事务历史、查找替换和保存/脏标记串起来；UI 层只读
+// 状态并调用这里的高层编辑动作，不直接改缓冲行。
+
+use @editing::Change
+use @editing::History
+use @editing::Transaction
+use @fileio::read_text
+use @fileio::write_text
+use @selection::Position
+use @selection::Selection
+use @text::normalize_text
+use @text::position_after
+use @text::TextBuffer
+
+pub struct Document {
+    pub path: str,
+    pub language: str,
+    pub buffer: TextBuffer,
+    pub selection: Selection,
+    pub history: History,
+    saved_text: str,
+}
+
+impl Document {
+    fn new(path: str, text: str): Document {
+        let norm = normalize_text(text)
+        let buffer = TextBuffer::from_text(norm)
+        return Document {
+            path: path,
+            language: language_for_path(path),
+            buffer: buffer,
+            selection: Selection::caret(Position::zero()),
+            history: History::new(),
+            saved_text: norm,
+        }
+    }
+
+    fn from_file(path: str): Result<Document, str> {
+        match read_text(path) {
+            Result::Ok(text) => { return Result::Ok(Document::new(path, text)) }
+            Result::Err(e) => { return Result::Err(e) }
+        }
+    }
+
+    fn text(&self): str {
+        return self.buffer.text()
+    }
+
+    fn line_count(&self): usize {
+        return self.buffer.line_count()
+    }
+
+    fn current_line(&self): str {
+        return self.buffer.line(self.selection.cursor.line)
+    }
+
+    fn is_dirty(&self): bool {
+        return self.buffer.text() != self.saved_text
+    }
+
+    fn save(&mut self): Result<(), str> {
+        let text = self.buffer.text()
+        match write_text(self.path, text) {
+            Result::Ok(_) => {
+                self.saved_text = text
+                return Result::Ok(())
+            },
+            Result::Err(e) => { return Result::Err(e) }
+        }
+    }
+
+    fn set_caret(&mut self, pos: Position) {
+        let p = self.buffer.clamp_position(pos)
+        self.selection = Selection::caret(p)
+    }
+
+    fn select_range(&mut self, anchor: Position, cursor: Position) {
+        let a = self.buffer.clamp_position(anchor)
+        let c = self.buffer.clamp_position(cursor)
+        self.selection = Selection::between(a, c)
+    }
+
+    fn select_all(&mut self) {
+        let end = self.buffer.end_position()
+        self.selection = Selection::between(Position::zero(), end)
+    }
+
+    fn insert_text(&mut self, text: str): bool {
+        let norm = normalize_text(text)
+        if norm.len() == 0 {
+            return false
+        }
+        let start = self.selection.start()
+        let end = self.selection.end()
+        let before = self.selection
+        let mut changes: Vec<Change> = Vec::new()
+        if !start.same(&end) {
+            let removed = self.buffer.delete_raw(start, end)
+            changes.push(Change { at: start, removed: removed, inserted: "" })
+        }
+        let end_pos = self.buffer.insert_raw(start, norm)
+        changes.push(Change { at: start, removed: "", inserted: norm })
+        let after = Selection::caret(end_pos)
+        self.selection = after
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return true
+    }
+
+    fn delete_selection(&mut self): bool {
+        if self.selection.is_empty() {
+            return false
+        }
+        let start = self.selection.start()
+        let end = self.selection.end()
+        let before = self.selection
+        let removed = self.buffer.delete_raw(start, end)
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: start, removed: removed, inserted: "" })
+        let after = Selection::caret(start)
+        self.selection = after
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return true
+    }
+
+    fn delete_backward(&mut self): bool {
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let pos = self.selection.cursor
+        let prev = self.buffer.prev_position(pos)
+        if prev.same(&pos) {
+            return false
+        }
+        let before = self.selection
+        let removed = self.buffer.delete_raw(prev, pos)
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: prev, removed: removed, inserted: "" })
+        let after = Selection::caret(prev)
+        self.selection = after
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return true
+    }
+
+    fn delete_forward(&mut self): bool {
+        if !self.selection.is_empty() {
+            return self.delete_selection()
+        }
+        let pos = self.selection.cursor
+        let next = self.buffer.next_position(pos)
+        if next.same(&pos) {
+            return false
+        }
+        let before = self.selection
+        let removed = self.buffer.delete_raw(pos, next)
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: pos, removed: removed, inserted: "" })
+        let after = Selection::caret(pos)
+        self.selection = after
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return true
+    }
+
+    fn cursor_left(&mut self) {
+        if !self.selection.is_empty() {
+            self.selection.collapse_to_start()
+            return
+        }
+        let p = self.buffer.prev_position(self.selection.cursor)
+        self.selection = Selection::caret(p)
+    }
+
+    fn cursor_right(&mut self) {
+        if !self.selection.is_empty() {
+            self.selection.collapse_to_end()
+            return
+        }
+        let p = self.buffer.next_position(self.selection.cursor)
+        self.selection = Selection::caret(p)
+    }
+
+    fn cursor_vertical(&mut self, delta: i64) {
+        let cur = self.selection.cursor
+        let target_i = (cur.line as i64) + delta
+        if target_i < 0 {
+            self.selection = Selection::caret(Position::new(0usize, cur.col))
+            return
+        }
+        let last = (self.buffer.line_count() - 1) as i64
+        let line_i = if target_i > last { last } else { target_i }
+        let line = line_i as usize
+        let max_col = self.buffer.line_char_count(line)
+        let col = if cur.col > max_col { max_col } else { cur.col }
+        self.selection = Selection::caret(Position::new(line, col))
+    }
+
+    fn apply_inverse(&mut self, c: &Change) {
+        if c.inserted.len() > 0 {
+            let end = position_after(c.at, c.inserted)
+            let _ = self.buffer.delete_raw(c.at, end)
+        }
+        if c.removed.len() > 0 {
+            let _ = self.buffer.insert_raw(c.at, c.removed)
+        }
+    }
+
+    fn apply_forward(&mut self, c: &Change) {
+        if c.removed.len() > 0 {
+            let end = position_after(c.at, c.removed)
+            let _ = self.buffer.delete_raw(c.at, end)
+        }
+        if c.inserted.len() > 0 {
+            let _ = self.buffer.insert_raw(c.at, c.inserted)
+        }
+    }
+
+    fn undo(&mut self): bool {
+        match self.history.pop_undo() {
+            Option::Some(tx) => {
+                let mut k = tx.changes.len()
+                while k > 0 {
+                    k = k - 1
+                    self.apply_inverse(&tx.changes[k])
+                }
+                self.selection = tx.before
+                self.history.push_redo(tx)
+                return true
+            },
+            Option::None => { return false }
+        }
+    }
+
+    fn redo(&mut self): bool {
+        match self.history.pop_redo() {
+            Option::Some(tx) => {
+                let mut k = 0usize
+                let n = tx.changes.len()
+                while k < n {
+                    self.apply_forward(&tx.changes[k])
+                    k = k + 1
+                }
+                self.selection = tx.after
+                self.history.push_undone(tx)
+                return true
+            },
+            Option::None => { return false }
+        }
+    }
+
+    fn find_next(&self, query: str, from: Position): Option<Selection> {
+        if query.len() == 0 {
+            return Option::None
+        }
+        let count = self.buffer.line_count()
+        if from.line >= count {
+            return Option::None
+        }
+        let mut li = from.line
+        while li < count {
+            let line = self.buffer.line(li)
+            let start_byte = if li == from.line { self.buffer.byte_col(li, from.col) } else { 0usize }
+            let hay = line[start_byte..]
+            let found = hay.index_of(query)
+            if found >= 0 {
+                let b = start_byte + (found as usize)
+                let c0 = self.buffer.col_at_byte(li, b)
+                let c1 = self.buffer.col_at_byte(li, b + query.len())
+                return Option::Some(Selection::between(Position::new(li, c0), Position::new(li, c1)))
+            }
+            li = li + 1
+        }
+        return Option::None
+    }
+
+    fn replace_all(&mut self, query: str, replacement: str): usize {
+        if query.len() == 0 {
+            return 0usize
+        }
+        let old = self.buffer.text()
+        let count = old.count(query)
+        if count == 0 {
+            return 0usize
+        }
+        let new_text = old.replace(query, replacement)
+        let before = self.selection
+        let zero = Position::zero()
+        let mut changes: Vec<Change> = Vec::new()
+        changes.push(Change { at: zero, removed: old, inserted: new_text })
+        self.buffer = TextBuffer::from_text(new_text)
+        let after = Selection::caret(zero)
+        self.selection = after
+        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        return count
+    }
+}
+
+fn language_for_path(path: str): str {
+    if path.ends_with(".lx") {
+        return "Liuxing"
+    }
+    if path.ends_with(".rs") {
+        return "Rust"
+    }
+    if path.ends_with(".md") {
+        return "Markdown"
+    }
+    if path.ends_with(".json") {
+        return "JSON"
+    }
+    if path.ends_with(".toml") {
+        return "TOML"
+    }
+    return "Plain Text"
+}

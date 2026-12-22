@@ -1,0 +1,67 @@
+// Winc 编辑器核心：编辑事务与撤销/重做历史（M1）。
+//
+// 一次编辑动作对应一个 `Transaction`，内部记录按顺序执行的 `Change`：
+// `at` 处先删除 `removed`，再插入 `inserted`。撤销逆序应用，重做正序应用。
+
+use @selection::Position
+use @selection::Selection
+
+pub struct Change {
+    pub at: Position,
+    pub removed: str,
+    pub inserted: str,
+}
+
+pub struct Transaction {
+    pub changes: Vec<Change>,
+    pub before: Selection,
+    pub after: Selection,
+}
+
+pub struct History {
+    undo_stack: Vec<Transaction>,
+    redo_stack: Vec<Transaction>,
+}
+
+impl History {
+    fn new(): History {
+        return History { undo_stack: Vec::new(), redo_stack: Vec::new() }
+    }
+
+    fn push_undo(&mut self, tx: Transaction) {
+        self.undo_stack.push(tx)
+        self.redo_stack.clear()
+    }
+
+    fn pop_undo(&mut self): Option<Transaction> {
+        return self.undo_stack.pop()
+    }
+
+    fn push_redo(&mut self, tx: Transaction) {
+        self.redo_stack.push(tx)
+    }
+
+    fn pop_redo(&mut self): Option<Transaction> {
+        return self.redo_stack.pop()
+    }
+
+    fn push_undone(&mut self, tx: Transaction) {
+        self.undo_stack.push(tx)
+    }
+
+    fn can_undo(&self): bool {
+        return self.undo_stack.len() > 0
+    }
+
+    fn can_redo(&self): bool {
+        return self.redo_stack.len() > 0
+    }
+
+    fn undo_len(&self): usize {
+        return self.undo_stack.len()
+    }
+
+    fn redo_len(&self): usize {
+        return self.redo_stack.len()
+    }
+}

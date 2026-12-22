@@ -2,6 +2,10 @@
 // 一帧的入口是 `dispatch`：先按布局树摄入事件更新 `InputState`，再做命中与焦点转移，
 // 最后与 `Widget` 值树按先序对位走一遍，逐节点生成 `Response` 并触发 `on_*` 回调。
 // 回调 move 出即调、不回填：值树帧末重建，每帧每个回调至多触发一次（§5.4 一次性动作）。
+//
+// TODO(winc-m1): Winc 编辑区需要可编辑多行文本视图（光标/选区/剪贴板/IME/滚动/
+// 键盘消费）；当前 dispatch 只有焦点与点击/Enter 基础派发。见 `.agents/TASKS.md`
+// 的 lxui 键盘消费与快捷键、文本选择与剪贴板、其余 cpui 集成测试缺口条目。
 
 use @event::Anim
 use @event::copy_opt

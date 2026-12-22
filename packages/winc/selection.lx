@@ -1,0 +1,84 @@
+// Winc 编辑器核心：位置与选区模型（M1）。
+//
+// `Position.col` 按 Unicode 码点计数（不是字节偏移）；文本缓冲层的字节换算在
+// `text.lx` 内完成。选区保留锚点与光标两端，便于后续支持反向选择与扩展选区。
+
+pub copy struct Position {
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Position {
+    fn new(line: usize, col: usize): Position {
+        Position { line: line, col: col }
+    }
+
+    fn zero(): Position {
+        Position { line: 0usize, col: 0usize }
+    }
+
+    fn same(&self, other: &Position): bool {
+        return self.line == other.line && self.col == other.col
+    }
+
+    fn before(&self, other: &Position): bool {
+        return self.line < other.line || (self.line == other.line && self.col < other.col)
+    }
+
+    fn after(&self, other: &Position): bool {
+        return other.before(self)
+    }
+
+    fn min(&self, other: &Position): Position {
+        if self.before(other) {
+            return *self
+        }
+        return *other
+    }
+
+    fn max(&self, other: &Position): Position {
+        if self.after(other) {
+            return *self
+        }
+        return *other
+    }
+}
+
+pub copy struct Selection {
+    pub anchor: Position,
+    pub cursor: Position,
+}
+
+impl Selection {
+    fn caret(pos: Position): Selection {
+        Selection { anchor: pos, cursor: pos }
+    }
+
+    fn between(anchor: Position, cursor: Position): Selection {
+        Selection { anchor: anchor, cursor: cursor }
+    }
+
+    fn is_empty(&self): bool {
+        return self.anchor.same(&self.cursor)
+    }
+
+    fn start(&self): Position {
+        return self.anchor.min(&self.cursor)
+    }
+
+    fn end(&self): Position {
+        return self.anchor.max(&self.cursor)
+    }
+
+    fn collapse_to_start(&mut self) {
+        let p = self.anchor.min(&self.cursor)
+        self.cursor = p
+        self.anchor = p
+    }
+
+    fn collapse_to_end(&mut self) {
+        let p = self.anchor.max(&self.cursor)
+        self.cursor = p
+        self.anchor = p
+    }
+}

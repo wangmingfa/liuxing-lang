@@ -1,0 +1,169 @@
+# 流星语言 Winc 复刻设计-v1
+
+> 状态：第一阶段（垂直切片）启动中，2026-12-22。
+> 上游基线：<https://github.com/DEEIX-AI/Winc> `dev` 分支 `835384e`（2026-12-21
+> `Merge pull request #2461 ... font-menu-preview`），此时 `crates/` 下 21 个 crate、
+> 1584 个 `.rs` 文件、约 54.5 万行 Rust。
+> 目标：在 `packages/winc/` 中用流星语言 + `lxui` 分阶段复刻 Winc 桌面编辑器的核心体验；
+> **界面尽可能使用 `ui` DSL 编写**，只有 DSL 当前覆盖不到的能力才直接落到 `lxui` 的
+> Widget/Style/布局 API，并在本文档与 `.agents/TASKS.md` 记录缺口、在对应代码位置留 `TODO`。
+
+上游体量远大于单个里程碑，不可能一次照搬。本文档采用「先垂直切片打通数据流，再按
+上游 crate 职责逐层补齐」的策略：每一阶段都必须有可运行示例、回归测试与明确的边界说明，
+不把「能编译」当成「功能完成」。
+
+## 1. 复刻范围与非目标
+
+### 1.1 目标形态
+
+- 一个用流星语言实现的桌面代码编辑器（包名 `winc`），具备多文件工作区、标签页、文件树、
+  编辑区、状态栏、命令面板、主题与设置。
+- 核心编辑能力优先对齐 Winc：文本缓冲、字符/选区模型、插入/删除、撤销/重做、查找替换、
+  语法高亮、项目搜索、快速打开。
+- 后续逐步补齐：LSP、外部格式化、Git 集成、预览（Markdown/图片/SVG/PDF/Office/表格）、
+  内置终端、SSH remote、Vim 模式、插件系统。
+
+### 1.2 非目标（第一阶段）
+
+- 不直接搬运上游 Rust 代码或依赖 Rust 运行时；按职责在 lx 中重写，参考上游语义与交互。
+- 不在第一阶段追求像素级像素复刻、完整键位表、插件兼容或全语言语法。
+- 不阻塞在平台窗口宿主上：`lxpf`/`lxui` 目前缺少完整桌面事件循环与输入法能力，第一阶段
+  提供无头渲染（headless snapshot）与模型/视图测试；交互窗口作为后续阶段接入。
+
+## 2. 上游 crate 与流星模块映射
+
+| 上游 crate | 职责 | 流星模块（`packages/winc/`） | 阶段 |
+| --- | --- | --- | --- |
+| `winc-core` | 文本缓冲、选区、编辑事务、撤销/重做、基础搜索 | `text.lx`、`selection.lx`、`editing.lx`、`document.lx`、`search.lx` | M1 |
+| `winc-syntax` | 词法切分、语法高亮、语言配置 | `syntax.lx`（先做单行词法）；后续接增量解析 | M1 / M3 |
+| `winc-search` | 文件内/项目内搜索替换 | `search.lx` + `workspace.lx` | M1 / M3 |
+| `winc-config` / `winc-theme` / `winc-keymap` | 配置、主题、键位 | `config.lx`、`theme.lx`、`keymap.lx` | M3 |
+| `winc-editor` | 文档状态、编辑器协调、命令与缓冲区管理 | `document.lx`、`workspace.lx`、`editor.lx` | M1 / M2 |
+| `winc-app` | 桌面应用壳、菜单、面板、命令面板、状态栏 | `view.lx`（`ui` DSL）、`app.lx`、`main.lx` | M1 / M2 |
+| `winc-layout` / `winc-typeset` | 分屏布局、文本排版 | 复用 `lxui` 布局与文本度量；缺口回写 lxui | M2 |
+| `winc-lsp` | 语言服务器客户端 | `lsp.lx` | M4 |
+| `winc-backend` / `winc-server` | 远程/SSH 后端 | `remote.lx` | M7 |
+| `winc-preview` | Markdown/图片/SVG/PDF/Office/表格预览 | `preview.lx` | M6 |
+| `winc-pty` | 内置终端 PTY | `terminal.lx` | M7 |
+| `winc-vim` | Vim 模式 | `vim.lx` | M7 |
+| `winc-emoji` / `winc-i18n` / `winc-watch` / `winc-version` | emoji、国际化、文件监视、版本信息 | 按需拆小模块 | M3+ |
+
+模块命名以职责为准，不要求与上游 crate 一一同构；上游仅作语义与交互参照。
+
+## 3. 分阶段计划
+
+### M1：无头垂直切片（本批）
+
+目标：用纯 lx 模块打通「打开文件 → 文本缓冲/选区/编辑事务/撤销重做/搜索/词法着色 →
+`ui` DSL 视图 → 布局/渲染/PNG 快照 → 回归测试」的端到端链路。
+
+- `packages/winc/` 包：`lx.toml`、`lib.lx`、`main.lx`。
+- `text.lx`：`Position`（行/字符列）、`TextBuffer`（行数组、UTF-8 按码点列转换、插入/删除、
+  位置前后移动、全文导出）。
+- `selection.lx`：`Selection`（锚点/光标、归一化、比较、选区范围）。
+- `editing.lx`：`Change`/`Transaction`/`History`，撤销/重做栈，新编辑清空 redo。
+- `document.lx`：文档状态、插入/删除、选区替换、撤销/重做、保存/脏标记、查找替换入口。
+- `search.lx`：非重叠子串查找、替换全部计数。
+- `syntax.lx`：单行词法（关键字/字符串/注释/数字/标识符/标点/空白），为后续高亮着色提供
+  稳定的 token 流与字节区间。
+- `workspace.lx`：已打开文件集合与活动文件（目录枚举依赖待补的 `core::file` 能力）。
+- `view.lx`：用 `ui` DSL 声明应用壳（菜单栏、侧栏、标签、编辑行、状态栏），
+  经 `lxui` 布局/绘制输出位图；PNG 快照可落盘。
+- `main.lx`：CLI 演示入口：`[<file>] [--query <str>] [--out <png>] [--width <px>] [--height <px>]`；
+  默认打开内置演示文本（或给定文件）并渲染一帧 960×600 快照，可调视口尺寸；
+  打印文档状态摘要（版本、文件名、语言、行数、光标、dirty、搜索命中数与 PNG 字节数）。
+- 测试：`crates/lx/tests/winc.rs` 运行模型与快照断言；核心纯函数也可在包内提供 `winc`
+  可执行入口供测试驱动。
+
+M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫描、多标签、LSP、终端。
+
+### M2：可交互编辑器壳
+
+- 接入真实窗口与事件循环（依赖 lxpf/lxui 平台缺口补齐）。
+- 文件目录枚举、打开/保存快捷键、多标签、活动标签切换、关闭/重开。
+- 编辑区光标移动、选区、复制/粘贴、撤销/重做、滚动与视口裁剪。
+- 编辑区按 token 着色（依赖 lxui 富文本/按 span 着色能力）。
+- 侧栏文件树与活动文件高亮、状态栏行/列/语言/编码。
+
+### M3：工作区与命令
+
+- 项目搜索/替换、快速打开（fuzzy）、命令面板、主题与配置、键位表、文件监视。
+- 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
+- 外部格式化调用与保存时格式化。
+
+### M4：LSP
+
+- JSON-RPC over stdio、初始化/能力协商、文档同步、诊断、补全、跳转、悬浮、重命名、
+  格式化与代码动作；异步任务/取消/超时。
+
+### M5：Git 集成
+
+- 状态栏分支/改动计数、差异视图、暂存与提交、冲突标记、文件历史入口。
+
+### M6：预览
+
+- Markdown/图片/SVG/PDF/Office/表格预览；预览分栏与刷新；HTML 渲染安全边界。
+
+### M7：终端、远程、Vim 与插件
+
+- PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
+- 该阶段需先补平台/网络/沙箱能力，单独立项设计，不在早期承诺时间表。
+
+## 4. `ui` DSL 使用原则
+
+1. **默认用 `ui` DSL 声明界面结构**：`view.lx` 中优先用 `ui` 模板描述菜单栏、侧栏、标签、
+   编辑行与状态栏；动态列表用 `ui` 多根片段 + `...${items}` spread 组装。
+2. **只有 DSL 暂不支持的能力才落到 lxui 直接 API**：例如需要精确控制 `Style` 扩展属性、
+   自定义绘制回调、动态子节点容器或事件绑定而 DSL 无法表达时，可调用 `Widget`/`Style`
+   关联函数；必须在代码处写明原因并回写本文档 §6 与看板。
+3. **能力缺口补回 DSL**：若某类直接 API 用法反复出现，应把缺口拆成任务补进 `ui` DSL，
+   而不是长期绕开。
+4. **验证方式**：视图测试既断言 `ui` 生成的 Widget 树/文本内容，也至少有一个经
+   `layout_widget` + `render_widget` 的位图快照，避免只测结构不测渲染。
+
+## 5. 第一阶段实现约定
+
+- **位置模型**：`Position { line, col }` 的 `col` 按 Unicode 码点计；`TextBuffer` 内部行文本
+  为 `str`，读写时通过 `chars()`/字节宽度换算，避免直接按字节下标切开多字节 UTF-8。
+- **换行**：入口统一把 `\r\n`/`\r` 归一为 `\n`；行数组至少保留一个空行。
+- **编辑事务**：一次用户编辑（含替换选区）只产生一个 `Transaction`，内部按顺序记录
+  `Change { at, removed, inserted }`；撤销逆序应用，重做正序应用，同时恢复选区。
+- **撤销策略**：M1 用变更记录而非全文快照；同一位置连续输入暂不合并（合并策略留到 M2）。
+- **搜索**：M1 文件内查找按单行非重叠子串；替换全部走全文替换并记一条事务。
+- **词法高亮**：M1 只做逐行 token 分类，不跨行解析；token 字节区间仅在单行内有效。
+- **状态栏/标题**：显示文件名、行列、行数、语言、dirty 标记与搜索命中数，便于测试断言。
+
+## 6. 已发现的语言 / lxui / 平台缺口
+
+按用户要求：遇到缺失能力时，登记到 `.agents/TASKS.md`，并在对应代码位置加 `TODO`。
+
+| 缺口 | 影响 | 代码位置 TODO | 处理阶段 |
+| --- | --- | --- | --- |
+| `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2；M1 用 `File::read` + 本地 UTF-8 解码兜底 |
+| `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2；M1 只保留 token 流与纯文本渲染 |
+| `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
+| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 |
+| 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
+| `let x = match ...` 无类型标注时 struct 分支推断为空；`panic()` 在非 void match 分支按 `fn_ret` 生成 `(void)0` 导致 C 编译失败 | M1 的 `Document::/File` 包装被迫写类型标注、避开 panic 分支表达式 | `crates/lx/src/codegen.rs`（`gen_let` 与 `"panic"` 分支） | 编译器修复后清理绕开写法 |
+| `lxui::png::encode` 在 960×600 大图上耗时约 40s（320×200 约 2.4s，随像素数超线性增长） | Winc 默认快照演示与测试很慢 | `packages/lxui/png.lx`（`encode` 顶部） | 后续性能任务：分析 optimal LZ77/动态 Huffman 或滤波热点；M1 测试用小视口 320×200 规避 |
+
+> 上述缺口在实现到对应步骤时逐项复核；已由别人/别的分支补上的条目要从看板删除，TODO
+> 也要同步移除，避免陈旧指针。
+
+## 7. M1 验收清单
+
+- `packages/winc` 可被 `lx check` 检查、`lx run packages/winc/main.lx` 可运行。
+- 模型测试覆盖：多行插入/删除/换行、UTF-8 多字节列位置、选区替换、连续编辑后的撤销重做、
+  撤销后新编辑清空 redo、查找与替换全部、词法 token 分类。
+- 视图测试覆盖：`ui` DSL 壳生成菜单/侧栏/标签/编辑行/状态栏；可布局并渲染为非空位图；
+  `--out` 能输出合法 PNG 签名（测试用 `--width 320 --height 200` 控制耗时，默认 960×600）。
+- `crates/lx/tests/winc.rs` 接入并通过；文档、示例与看板同笔提交。
+
+## 8. 风险与明确限制
+
+- 上游 21 crate / 54 万行 Rust，M1 只覆盖编辑器核心子集；不得在文档或提交说明中宣称
+  「Winc 已复刻完成」。
+- 平台窗口与输入法、富文本着色、项目文件树在缺口补齐前只做模型/无头快照，避免把不可用
+  的交互壳伪装成成品。
+- 编辑器性能（大文件、增量高亮、全文撤销内存）在 M1 不设性能门槛；后续阶段单独建立
+  基准并记录瓶颈。

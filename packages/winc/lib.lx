@@ -1,0 +1,6 @@
+// Winc 编辑器复刻包入口（M1）。
+// 子模块按路径加载：`winc::document`、`winc::text`、`winc::view` 等。
+
+pub fn version(): str {
+    return "0.1.0"
+}

@@ -1,0 +1,222 @@
+// Winc 编辑器核心：多行文本缓冲（M1）。
+//
+// 行文本以 UTF-8 `str` 保存；对外位置使用 `Position` 的码点列，内部做码点列 ↔
+// 字节偏移换算，避免按字节下标切开多字节字符。入口统一把 CRLF/CR 归一为 LF。
+
+use @selection::Position
+
+pub fn normalize_text(text: str): str {
+    let lf = text.replace("\r\n", "\n")
+    return lf.replace("\r", "\n")
+}
+
+fn utf8_width(b: u8): usize {
+    if b < 128u8 {
+        return 1usize
+    }
+    if b < 224u8 {
+        return 2usize
+    }
+    if b < 240u8 {
+        return 3usize
+    }
+    return 4usize
+}
+
+pub fn position_after(start: Position, text: str): Position {
+    let norm = normalize_text(text)
+    let parts: Vec<str> = norm.split("\n").collect()
+    if parts.len() == 1 {
+        return Position::new(start.line, start.col + parts[0].len_chars())
+    }
+    let last = parts.len() - 1
+    return Position::new(start.line + last, parts[last].len_chars())
+}
+
+pub struct TextBuffer {
+    pub lines: Vec<str>,
+}
+
+impl TextBuffer {
+    fn from_text(text: str): TextBuffer {
+        let norm = normalize_text(text)
+        let mut lines: Vec<str> = Vec::new()
+        for part in norm.split("\n") {
+            lines.push(part)
+        }
+        if lines.len() == 0 {
+            lines.push("")
+        }
+        return TextBuffer { lines: lines }
+    }
+
+    fn text(&self): str {
+        return self.lines.join("\n")
+    }
+
+    fn line_count(&self): usize {
+        return self.lines.len()
+    }
+
+    fn line(&self, line_idx: usize): str {
+        if line_idx >= self.lines.len() {
+            return ""
+        }
+        return self.lines[line_idx]
+    }
+
+    fn line_char_count(&self, line_idx: usize): usize {
+        if line_idx >= self.lines.len() {
+            return 0usize
+        }
+        return self.lines[line_idx].len_chars()
+    }
+
+    fn byte_col(&self, line_idx: usize, col: usize): usize {
+        if line_idx >= self.lines.len() {
+            return 0usize
+        }
+        let line = self.lines[line_idx]
+        let mut i = 0usize
+        let mut c = 0usize
+        while i < line.len() && c < col {
+            let w = utf8_width(line[i])
+            if i + w > line.len() {
+                i = i + 1
+            } else {
+                i = i + w
+            }
+            c = c + 1
+        }
+        return i
+    }
+
+    fn col_at_byte(&self, line_idx: usize, byte: usize): usize {
+        if line_idx >= self.lines.len() {
+            return 0usize
+        }
+        let line = self.lines[line_idx]
+        let mut i = 0usize
+        let mut c = 0usize
+        while i < byte && i < line.len() {
+            let w = utf8_width(line[i])
+            if i + w > line.len() {
+                i = i + 1
+            } else {
+                i = i + w
+            }
+            c = c + 1
+        }
+        return c
+    }
+
+    fn end_position(&self): Position {
+        let last = self.lines.len() - 1
+        return Position::new(last, self.lines[last].len_chars())
+    }
+
+    fn clamp_position(&self, pos: Position): Position {
+        let last = self.lines.len() - 1
+        if pos.line > last {
+            return Position::new(last, self.lines[last].len_chars())
+        }
+        let max_col = self.lines[pos.line].len_chars()
+        if pos.col > max_col {
+            return Position::new(pos.line, max_col)
+        }
+        return pos
+    }
+
+    fn prev_position(&self, pos: Position): Position {
+        let p = self.clamp_position(pos)
+        if p.col > 0 {
+            return Position::new(p.line, p.col - 1)
+        }
+        if p.line > 0 {
+            let prev = p.line - 1
+            return Position::new(prev, self.lines[prev].len_chars())
+        }
+        return Position::zero()
+    }
+
+    fn next_position(&self, pos: Position): Position {
+        let p = self.clamp_position(pos)
+        let len = self.lines[p.line].len_chars()
+        if p.col < len {
+            return Position::new(p.line, p.col + 1)
+        }
+        if p.line + 1 < self.lines.len() {
+            return Position::new(p.line + 1, 0usize)
+        }
+        return p
+    }
+
+    fn insert_raw(&mut self, at: Position, text: str): Position {
+        let norm = normalize_text(text)
+        if norm.len() == 0 {
+            return at
+        }
+        let p = self.clamp_position(at)
+        let parts: Vec<str> = norm.split("\n").collect()
+        if parts.len() == 1 {
+            let old = self.lines[p.line]
+            let b = self.byte_col(p.line, p.col)
+            let prefix = old[..b]
+            let suffix = old[b..]
+            self.lines[p.line] = prefix + parts[0] + suffix
+            return Position::new(p.line, p.col + parts[0].len_chars())
+        }
+
+        let old = self.lines[p.line]
+        let b = self.byte_col(p.line, p.col)
+        let prefix = old[..b]
+        let suffix = old[b..]
+        self.lines[p.line] = prefix + parts[0]
+
+        let mut insert_at = p.line + 1
+        let mut k = 1usize
+        let last_idx = parts.len() - 1
+        while k < last_idx {
+            self.lines.insert(insert_at, parts[k])
+            insert_at = insert_at + 1
+            k = k + 1
+        }
+        let tail_part = parts[last_idx]
+        self.lines.insert(insert_at, tail_part + suffix)
+        return Position::new(insert_at, tail_part.len_chars())
+    }
+
+    fn delete_raw(&mut self, start: Position, end: Position): str {
+        let s = self.clamp_position(start)
+        let e = self.clamp_position(end)
+        if !s.before(&e) {
+            return ""
+        }
+        let sb = self.byte_col(s.line, s.col)
+        let eb = self.byte_col(e.line, e.col)
+        if s.line == e.line {
+            let line = self.lines[s.line]
+            let removed = line[sb..eb]
+            self.lines[s.line] = line[..sb] + line[eb..]
+            return removed
+        }
+
+        let mut removed = self.lines[s.line][sb..] + "\n"
+        let mut i = s.line + 1
+        while i < e.line {
+            removed = removed + self.lines[i] + "\n"
+            i = i + 1
+        }
+        removed = removed + self.lines[e.line][..eb]
+        let suffix = self.lines[e.line][eb..]
+        self.lines[s.line] = self.lines[s.line][..sb] + suffix
+
+        let remove_count = e.line - s.line
+        let mut k = 0usize
+        while k < remove_count {
+            let _ = self.lines.remove(s.line + 1)
+            k = k + 1
+        }
+        return removed
+    }
+}

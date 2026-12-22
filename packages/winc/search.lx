@@ -1,0 +1,31 @@
+// Winc 文件内搜索基础（M1）：非重叠子串查找，区间为整段文本的字节偏移。
+// 项目级搜索、正则/大小写选项与多文件结果面板留到 M3。
+
+pub copy struct MatchRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+pub fn find_all(text: str, query: str): Vec<MatchRange> {
+    let mut out: Vec<MatchRange> = Vec::new()
+    if query.len() == 0 {
+        return out
+    }
+    let mut cursor = 0usize
+    let total = text.len()
+    while cursor <= total {
+        let found = text[cursor..].index_of(query)
+        if found < 0 {
+            break
+        }
+        let start = cursor + (found as usize)
+        let end = start + query.len()
+        out.push(MatchRange { start: start, end: end })
+        cursor = end
+    }
+    return out
+}
+
+pub fn count_matches(text: str, query: str): usize {
+    return find_all(text, query).len()
+}

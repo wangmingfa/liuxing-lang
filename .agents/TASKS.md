@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 复刻 Winc 桌面编辑器（设计先行 + 第一阶段垂直切片：文档/编辑/撤销/搜索/语法高亮/`ui` DSL 壳 + 缺口 TODO 与看板登记） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（缺口 TODO）、`.agents/TASKS.md` |
 
 
 
@@ -34,6 +35,12 @@
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
 | P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
+| P2 | `core::file` 缺目录枚举/文件类型判断与整文件文本读写：补 `list_dir`（或 `read_dir`）、`is_dir`/`is_file`、`read_to_string`/`write_string`（UTF-8 校验或明确替换策略） | 中 | `core/file.lx`、`tests/core/file_fd.lx`（或新用例）、`crates/lx/tests/winc.rs` | 12-22 Winc M1 文件打开/保存与文件树发现；TODO 在 `core/file.lx` 顶部；当前 `packages/winc/fileio.lx` 用 `File::read` 循环 + 本地 UTF-8 解码兜底；验收：目录列表/类型/文本读写用例全绿并替换 Winc 兜底实现 |
+| P2 | lxui 富文本多样式 span 与代码 token 着色：`rich_text` 目前只做断行、落到单色 `Content::Text`，需支持 span（文本区间 + 颜色/字重等）及布局/绘制，供 Winc 编辑区语法高亮 | 大 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/layout.lx`、`packages/lxui/textlayout.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 视图发现；TODO 在 `packages/lxui/widget.lx` 的 `rich_text` 处；验收：多 span 文本按区间着色且布局宽度/换行可断言，Winc `syntax` token 可直接映射 |
+| P2 | lxpf 窗口事件模型缺口：现有 `input.lx` 只有最小 key 码与鼠标坐标轮询，缺文本输入/IME、修饰键、鼠标按键与滚轮、窗口尺寸变化/重绘触发与事件循环 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M1 无头快照发现；TODO 在 `packages/lxpf/input.lx`；验收：macOS 上可驱动一个最小可交互窗口（键入/点击/滚轮/重绘），Winc M2 可直接接入 |
+| P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
+| P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
+| P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
 | P2 | lxui 无障碍运行时：assistive actions（Click/SetValue/StepSlider）、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪（当前 `accessibility.lx` 仅静态语义树，无动作/模态/焦点跟踪） | 大 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `access.rs`）；验收：模态打开时背景不可交互且无障碍树只含对话框，关闭后焦点恢复 |
 | P2 | lxui 键盘消费与快捷键：聚焦控件吞编辑键（文本输入吞 Backspace/Left 放 Escape；按钮只吞 Space/Enter）、未聚焦按键上报 UI（`ui.key_pressed`）、对话框保留 Escape、focus replay（当前 `dispatch` 只做焦点与 Enter 点击，无按键消费/上报模型） | 大 | `packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `keys.rs`）；验收：对应 6 条键盘测试可移植 |
 | P2 | lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `sorting.rs`）；验收：排序状态循环与无障碍方向可断言 |
@@ -46,7 +53,6 @@
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | GC 无分代、无压缩/移动、无真正 safepoint，根是词法作用域式（教程 18.runtime.md:65、DESIGN §13–20） | 大 | `crates/lx/src/codegen.rs`（内嵌 runtime）、`docs/design/DESIGN.md` | 12-13 全局差距盘点新增；当前自适应阈值已缓解存活堆大的场景，先确认是否真需要，别为「完整」二字过度设计；要动先出设计稿 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
-| P3 | 复刻 Winc 桌面编辑器（基于 cpui 的 Rust 编辑器，https://github.com/DEEIX-AI/Winc）：先出设计稿分阶段复刻——核心编辑（多光标、查找替换、分屏、撤销/重做、大文件流畅滚动）、语法高亮、项目文件树/快速打开/项目搜索、命令面板与主题，再推进 LSP、外部格式化、Git、Markdown/图片/SVG/PDF/Office/表格预览、内置终端、SSH remote、Vim 模式、插件系统；按上游 crate 拆分职责（winc-core/syntax/search/lsp/editor/vim/backend/server/preview/typeset/pty）并优先复用 lxui；界面尽可能使用 lx 的 `ui` DSL 构建 | 大 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`examples/winc/`、`.agents/TASKS.md` | 12-22 用户指定新增；设计先行，认领前先核对 Winc `dev` 分支与 lxui 现状并拆分阶段验收；依赖 lxui 待认领的文本选择/剪贴板、键盘消费、IME、rich text、popup/submenu、tree 等底层缺口；硬性要求：界面尽可能用 `ui` DSL（`docs/design/流星语言DSL设计-v1.md`）编写，只有 DSL 当前覆盖不到的能力才落到 lxui 直接 API，并在设计稿中记录缺口与补齐计划；验收：设计稿给出阶段清单与每阶段可运行示例/回归，核心编辑与性能对标上游 |
 
 | P2 | DSL `ui` 剩余边界（阶段 2 扩展形态与 `LX0346`–`LX0352` 专属码已落地）：P14=B struct 字段默认值已落地（12-20，见 PROGRESS 56、设计稿 §10）；剩余 Fn/Ctor 目标属性 spread 不支持；空 `ui` 片段仍报 `LX0365`、混合根/返回类型不一致交 sema `LX0211`；验收锚点见 `docs/design/流星语言DSL设计-v1.md` §11.1/§11.4 | 中 | `crates/lx/src/dsl.rs`、`crates/lx/src/sema.rs`、`docs/design/流星语言DSL设计-v1.md`、`docs/tutorial/05.strings.md`、`docs/tutorial/21.appendix.md` | 12-22 核对：P14=B 已落地，待认领池只保留 Fn/Ctor spread、空 `ui` 片段 `LX0365`、混合根/返回类型 `LX0211`；认领前先 grep `convert_struct`/`spread` |
 

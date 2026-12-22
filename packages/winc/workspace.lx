@@ -1,0 +1,48 @@
+// Winc 工作区状态（M1）：先维护显式打开的文件列表与活动下标。
+//
+// 目录枚举需要 `core::file` 提供 `read_dir`/文件类型判断（缺口已登记看板，
+// TODO 在 `core/file.lx`），M1 不做真实目录扫描。
+
+pub struct Workspace {
+    pub root: str,
+    pub files: Vec<str>,
+    pub active: usize,
+}
+
+impl Workspace {
+    fn new(root: str): Workspace {
+        return Workspace { root: root, files: Vec::new(), active: 0usize }
+    }
+
+    fn add_file(&mut self, path: str): usize {
+        let mut i = 0usize
+        while i < self.files.len() {
+            if self.files[i] == path {
+                self.active = i
+                return i
+            }
+            i = i + 1
+        }
+        self.files.push(path)
+        self.active = self.files.len() - 1
+        return self.active
+    }
+
+    fn active_path(&self): str {
+        if self.active < self.files.len() {
+            return self.files[self.active]
+        }
+        return ""
+    }
+
+    fn file_count(&self): usize {
+        return self.files.len()
+    }
+}
+
+pub fn short_name(path: str): str {
+    match path.rsplit_once("/") {
+        Option::Some(pair) => { return pair.1 }
+        Option::None => { return path }
+    }
+}
