@@ -1,0 +1,8 @@
+// check 反例：catch (e) 绑定与外层重名（LX0312）。期望诊断见同名 .snap。
+fn boom(): i32 {
+    panic("x")
+}
+fn main() {
+    let e = 1
+    let a = boom() catch (e) { 0 }
+}

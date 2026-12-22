@@ -1,0 +1,4 @@
+// check 反例：全局变量用引用类型（LX0372）。期望诊断见同名 .snap。
+let X: i32 = 1
+let G: &i32 = &X
+fn main() {}

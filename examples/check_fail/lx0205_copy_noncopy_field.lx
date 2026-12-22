@@ -1,0 +1,3 @@
+// check 反例：copy 类型含不可复制字段（Vec）。期望诊断见同名 .snap。
+copy struct S { v: Vec<i32> }
+fn main() {}

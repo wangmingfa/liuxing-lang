@@ -1,0 +1,4 @@
+// check 反例：属性用错位置（LX0281）。期望诊断见同名 .snap。
+#[test]
+struct S { a: i32 }
+fn main() {}

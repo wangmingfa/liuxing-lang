@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0274_mod_deprecated.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0274_mod_deprecated.lx >>>
+error[LX0274]: 不再支持 `mod foo;`：跨文件模块按路径自动加载，直接用 `use @foo::…` 或 `@foo::…` 引用即可（`mod foo { … }` 这种文件内分组仍然可用）
+ --> <FILE>:2:8
+  |
+2 | mod foo;
+  |        ^
+
+
+1 个错误

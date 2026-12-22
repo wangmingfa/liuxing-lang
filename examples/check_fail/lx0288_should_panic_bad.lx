@@ -1,0 +1,4 @@
+// check 反例：#[should_panic] 用在非 test 函数（LX0288）。期望诊断见同名 .snap。
+#[should_panic]
+fn f() {}
+fn main() {}

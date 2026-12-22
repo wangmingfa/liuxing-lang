@@ -1,0 +1,4 @@
+// check 反例：#[snapshot] 用在非 test 函数（LX0289）。期望诊断见同名 .snap。
+#[snapshot]
+fn f() {}
+fn main() {}

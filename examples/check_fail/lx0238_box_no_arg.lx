@@ -1,0 +1,4 @@
+// check 反例：Box 缺少类型实参（LX0238）。期望诊断见同名 .snap。
+fn main() {
+    let x: Box = 1
+}

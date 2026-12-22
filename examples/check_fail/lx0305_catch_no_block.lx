@@ -1,0 +1,4 @@
+// check 反例：catch 后不是块（LX0305）。期望诊断见同名 .snap。
+fn main() {
+    let a = 1 catch 2
+}

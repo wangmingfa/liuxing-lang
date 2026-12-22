@@ -1,0 +1,5 @@
+// check 反例：普通函数里访问 self 字段（LX0243）。期望诊断见同名 .snap。
+fn f() {
+    println(self.a)
+}
+fn main() {}

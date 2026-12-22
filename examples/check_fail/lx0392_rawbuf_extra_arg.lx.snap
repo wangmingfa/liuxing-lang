@@ -1,0 +1,20 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0392_rawbuf_extra_arg.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0392_rawbuf_extra_arg.lx >>>
+error[LX0392]: `RawBuf<T>` 需要正好 1 个类型实参（如 `RawBuf<f32>`）
+ --> <FILE>:3:5
+  |
+3 |     let b: RawBuf<i32, i32> = RawBuf::new()
+  |     ^^^
+
+error[LX0392]: `RawBuf::new` 需要泛型实参（如 `RawBuf<f32>::new`）
+ --> <FILE>:3:31
+  |
+3 |     let b: RawBuf<i32, i32> = RawBuf::new()
+  |                               ^^^^^^^^^^^^^
+
+
+2 个错误

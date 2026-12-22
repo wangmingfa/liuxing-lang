@@ -1,0 +1,4 @@
+// check 反例：无符号整数 unsupported 方法连带诊断。期望诊断见同名 .snap。
+fn main() {
+    let x = 1.unwrap()
+}

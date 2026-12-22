@@ -1,0 +1,3 @@
+// check 反例：带标签函数用位置实参（LX0341）。期望诊断见同名 .snap。
+fn f(a~: i32, b~: i32): i32 { a + b }
+fn main() { println(f(1, 2)) }

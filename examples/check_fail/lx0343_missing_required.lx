@@ -1,0 +1,5 @@
+// check 反例：非标签函数误带默认值（LX0343）。期望诊断见同名 .snap。
+fn f(x: i32, y: i32 = 2): i32 { x + y }
+fn main() {
+    let r = f()
+}

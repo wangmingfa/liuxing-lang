@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0342_dup_label.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0342_dup_label.lx >>>
+error[LX0342]: 形参 `a` 被重复提供（函数 `f`）
+ --> <FILE>:3:34
+  |
+3 | fn main() { println(f(a = 1, a = 2)) }
+  |                                  ^
+
+
+1 个错误

@@ -1,0 +1,7 @@
+// check 反例：共享借用期间修改数据。期望诊断见同名 .snap。
+fn main() {
+    let mut x = 1
+    let r = &x
+    x = 2
+    println(r)
+}

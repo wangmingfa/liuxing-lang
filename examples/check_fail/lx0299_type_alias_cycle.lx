@@ -1,0 +1,4 @@
+// check 反例：类型别名循环引用（LX0299）。期望诊断见同名 .snap。
+type A = fn(): B
+type B = fn(): A
+fn main() {}

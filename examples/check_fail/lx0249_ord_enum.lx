@@ -1,0 +1,4 @@
+// check 反例：枚举派生 Ord 不被支持（LX0249）。期望诊断见同名 .snap。
+#[derive(Eq, Ord)]
+enum E { A(i32), B(f64) }
+fn main() {}

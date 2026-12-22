@@ -1,0 +1,10 @@
+// check 反例：impl 多出 trait 未声明的方法（LX0258）。期望诊断见同名 .snap。
+trait M {
+    fn m(&self): i64
+}
+struct A { v: i64 }
+impl M for A {
+    fn m(&self): i64 { self.v }
+    fn extra(&self): i64 { 1 }
+}
+fn main() {}

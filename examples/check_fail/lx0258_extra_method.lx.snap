@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0258_extra_method.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0258_extra_method.lx >>>
+error[LX0258]: trait `M` 没有声明方法 `extra`，impl 里不能额外定义
+ --> <FILE>:8:5
+  |
+8 |     fn extra(&self): i64 { 1 }
+  |     ^^
+
+
+1 个错误

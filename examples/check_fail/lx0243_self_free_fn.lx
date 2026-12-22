@@ -1,0 +1,3 @@
+// check 反例：自由函数里使用 self（LX0243）。期望诊断见同名 .snap。
+fn foo() { println(self.x) }
+fn main() {}

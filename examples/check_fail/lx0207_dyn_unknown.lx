@@ -1,0 +1,5 @@
+// check 反例：dyn 后未知 trait（连带未知类型）。期望诊断见同名 .snap。
+trait T { fn f(&self) }
+fn main() {
+    let x: &dyn Nope = 1 as &T
+}

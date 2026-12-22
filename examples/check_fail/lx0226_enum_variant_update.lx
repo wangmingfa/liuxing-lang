@@ -1,0 +1,7 @@
+// check 反例：枚举变体函数式更新暂不支持（LX0226）。期望诊断见同名 .snap。
+struct P { x: i32 }
+enum E { V { p: P, y: i32 } }
+fn main() {
+    let a = E::V { p: P { x: 1 }, y: 2 }
+    let b = E::V { ..a }
+}

@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0229_index_non_int.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0229_index_non_int.lx >>>
+error[LX0229]: 下标必须是整数
+ --> <FILE>:4:13
+  |
+4 |     let x = a["k"]
+  |             ^
+
+
+1 个错误

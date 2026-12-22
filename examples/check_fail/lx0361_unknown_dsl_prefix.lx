@@ -1,0 +1,4 @@
+// check 反例：未注册的 DSL 前缀（LX0361）。期望诊断见同名 .snap。
+fn main() {
+    let x = foo`<div></div>`
+}

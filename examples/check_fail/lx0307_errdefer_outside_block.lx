@@ -1,0 +1,3 @@
+// check 反例：errdefer 用在块外（LX0307）。期望诊断见同名 .snap。
+errdefer foo()
+fn main() {}

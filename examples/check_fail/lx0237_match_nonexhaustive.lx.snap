@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0237_match_nonexhaustive.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0237_match_nonexhaustive.lx >>>
+error[LX0237]: `match` 没有覆盖所有情况，缺少 `E::B`；不需要处理的分支可以写 `_ => { }`
+ --> <FILE>:5:11
+  |
+5 |     match e {
+  |           ^
+
+
+1 个错误

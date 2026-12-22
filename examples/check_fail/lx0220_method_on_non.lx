@@ -1,0 +1,5 @@
+// check 反例：整数上调用不存在的方法。期望诊断见同名 .snap。
+fn main() {
+    let x = 1
+    let y = x.nope()
+}

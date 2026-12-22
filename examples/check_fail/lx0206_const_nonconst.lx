@@ -1,0 +1,3 @@
+// check 反例：常量初值引用未定义名字（顺带诊断）。期望诊断见同名 .snap。
+const X: i32 = foo()
+fn main() {}

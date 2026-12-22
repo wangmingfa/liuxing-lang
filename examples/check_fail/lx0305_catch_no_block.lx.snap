@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0305_catch_no_block.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0305_catch_no_block.lx >>>
+error[LX0305]: `catch` 后面必须是块，实际是整数 `2`（写成 `catch { … }`）
+ --> <FILE>:3:21
+  |
+3 |     let a = 1 catch 2
+  |                     ^
+
+
+1 个错误

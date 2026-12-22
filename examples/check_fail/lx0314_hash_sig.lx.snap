@@ -1,0 +1,20 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0314_hash_sig.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0314_hash_sig.lx >>>
+error[LX0314]: `hash` 方法只接受一个 seed 参数（实际 0 个）
+ --> <FILE>:4:5
+  |
+4 |     fn hash(&self): i32 { self.x }
+  |     ^^
+
+error[LX0314]: `hash` 的返回类型必须是 `u64`（实际 `i32`）
+ --> <FILE>:4:5
+  |
+4 |     fn hash(&self): i32 { self.x }
+  |     ^^
+
+
+2 个错误

@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0391_rawbuf_in_container.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0391_rawbuf_in_container.lx >>>
+error[LX0391]: 含 `RawBuf` 的类型不能放进 GC 容器 `Vec<T>`：容器回收时机不确定，不会执行确定性释放；请用 `.to_vec()` 拷贝或显式 `.free()`
+ --> <FILE>:3:5
+  |
+3 |     let v: Vec<RawBuf<i32>> = Vec::new()
+  |     ^^^
+
+
+1 个错误

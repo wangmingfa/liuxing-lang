@@ -1,0 +1,20 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0206_const_nonconst.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0206_const_nonconst.lx >>>
+error[LX0206]: 未定义的名字 `foo`
+ --> <FILE>:2:16
+  |
+2 | const X: i32 = foo()
+  |                ^^^^^
+
+error[LX0370]: 常量 `X` 的初值无法在编译期求出：常量初值不能调用函数
+ --> <FILE>:2:16
+  |
+2 | const X: i32 = foo()
+  |                ^^^^^
+
+
+2 个错误

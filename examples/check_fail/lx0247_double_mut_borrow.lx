@@ -1,0 +1,8 @@
+// check 反例：双重可变借用（诊断去重后口径）。期望诊断见同名 .snap。
+fn main() {
+    let mut x = 1
+    let a = &mut x
+    let b = &mut x
+    println(a)
+    println(b)
+}

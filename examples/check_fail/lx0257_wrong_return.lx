@@ -1,0 +1,9 @@
+// check 反例：impl 方法返回类型不符（LX0257）。期望诊断见同名 .snap。
+trait M {
+    fn m(&self): i64
+}
+struct A { v: i64 }
+impl M for A {
+    fn m(&self): str { "x" }
+}
+fn main() {}

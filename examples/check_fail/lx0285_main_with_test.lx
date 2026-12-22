@@ -1,0 +1,3 @@
+// check 反例：main 标了 #[test]（LX0285）。期望诊断见同名 .snap。
+#[test]
+fn main() {}

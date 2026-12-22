@@ -1,0 +1,3 @@
+// check 反例：未知属性（LX0280）。期望诊断见同名 .snap。
+#[bogus]
+fn main() {}

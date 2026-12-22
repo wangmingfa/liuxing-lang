@@ -1,0 +1,4 @@
+// check 反例：main 里使用 self（LX0243）。期望诊断见同名 .snap。
+fn main() {
+    let x = self
+}

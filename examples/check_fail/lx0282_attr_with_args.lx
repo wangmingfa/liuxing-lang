@@ -1,0 +1,3 @@
+// check 反例：属性带非法参数（LX0282）。期望诊断见同名 .snap。
+#[test(foo)]
+fn main() {}

@@ -1,0 +1,5 @@
+// check 反例：用非整数下标访问（LX0229）。期望诊断见同名 .snap。
+fn main() {
+    let a = [1, 2]
+    let x = a["k"]
+}

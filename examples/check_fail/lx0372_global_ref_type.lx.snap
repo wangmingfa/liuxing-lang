@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0372_global_ref_type.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0372_global_ref_type.lx >>>
+error[LX0372]: 全局变量 `G` 的类型不能是 &i32（借用 / 切片 / 空类型 / Future / 拥有式 trait object 不能作为静态全局存储）
+ --> <FILE>:3:1
+  |
+3 | let G: &i32 = &X
+  | ^^^^^^^^^^^^^^^^
+
+
+1 个错误

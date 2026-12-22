@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0213_extra_field.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0213_extra_field.lx >>>
+error[LX0213]: 结构体 `S` 没有字段 `b`
+ --> <FILE>:4:28
+  |
+4 |     let s = S { a: 1, b: 2 }
+  |                            ^
+
+
+1 个错误

@@ -1,0 +1,5 @@
+// check 反例：无符号整数调用 abs（LX0251）。期望诊断见同名 .snap。
+fn main() {
+    let a: u64 = 1
+    println(a.abs())
+}

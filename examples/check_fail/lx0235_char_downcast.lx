@@ -1,0 +1,5 @@
+// check 反例：char 窄化为 u8 不允许（LX0235）。期望诊断见同名 .snap。
+fn main() {
+    let ch = 'A'
+    let x = ch as u8
+}

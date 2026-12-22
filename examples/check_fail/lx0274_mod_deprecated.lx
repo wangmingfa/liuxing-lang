@@ -1,0 +1,3 @@
+// check 反例：已废弃的 mod NAME; 语法（LX0274）。期望诊断见同名 .snap。
+mod foo;
+fn main() {}

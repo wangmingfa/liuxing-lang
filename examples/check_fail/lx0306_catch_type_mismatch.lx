@@ -1,0 +1,7 @@
+// check 反例：catch 块值类型与左侧不符（LX0306）。期望诊断见同名 .snap。
+fn boom(): i32 {
+    panic("x")
+}
+fn main() {
+    let a = boom() catch { "x" }
+}

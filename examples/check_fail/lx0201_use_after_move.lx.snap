@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0201_use_after_move.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0201_use_after_move.lx >>>
+error[LX0201]: 值已有字段被移动（`整体`），不能再整体使用
+ --> <FILE>:6:13
+  |
+6 |     let u = s
+  |             ^
+
+
+1 个错误

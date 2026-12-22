@@ -1,0 +1,4 @@
+// check 反例：未知运算符（parser 连带诊断）。期望诊断见同名 .snap。
+fn main() {
+    let x = 1?? 2
+}

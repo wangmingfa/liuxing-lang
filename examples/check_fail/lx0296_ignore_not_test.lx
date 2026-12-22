@@ -1,0 +1,4 @@
+// check 反例：#[ignore] 用在非 test 函数（LX0296）。期望诊断见同名 .snap。
+#[ignore]
+fn f() {}
+fn main() {}

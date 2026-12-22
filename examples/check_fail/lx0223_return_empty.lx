@@ -1,0 +1,5 @@
+// check 反例：函数声明返回值却返回空（LX0223）。期望诊断见同名 .snap。
+fn f(): i32 {
+    return
+}
+fn main() {}

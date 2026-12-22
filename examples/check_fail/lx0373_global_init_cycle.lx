@@ -1,0 +1,4 @@
+// check 反例：全局变量初始化循环（LX0373）。期望诊断见同名 .snap。
+let A: i32 = B
+let B: i32 = A
+fn main() {}

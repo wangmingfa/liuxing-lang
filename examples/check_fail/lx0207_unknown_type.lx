@@ -1,0 +1,4 @@
+// check 反例：标注了未知类型（LX0207）。期望诊断见同名 .snap。
+fn main() {
+    let x: NoSuchType = 1
+}

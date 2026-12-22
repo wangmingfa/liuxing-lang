@@ -1,0 +1,4 @@
+// check 反例：await 用错对象（LX0286）。期望诊断见同名 .snap。
+fn main() {
+    let x = 1.await
+}

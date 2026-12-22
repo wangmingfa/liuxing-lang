@@ -1,0 +1,4 @@
+// check 反例：循环外使用 break（LX0240）。期望诊断见同名 .snap。
+fn main() {
+    break
+}

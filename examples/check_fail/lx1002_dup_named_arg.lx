@@ -1,0 +1,5 @@
+// check 反例：非标签函数用命名实参（parser LX1002）。期望诊断见同名 .snap。
+fn f(x: i32, y: i32): i32 { x + y }
+fn main() {
+    let r = f(x: 1, x: 2)
+}

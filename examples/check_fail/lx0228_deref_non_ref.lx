@@ -1,0 +1,5 @@
+// check 反例：对非引用解引用（LX0228）。期望诊断见同名 .snap。
+fn main() {
+    let x = 1
+    let y = *x
+}

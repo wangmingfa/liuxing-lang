@@ -1,0 +1,4 @@
+// check 反例：derive 未知 trait（LX0310）。期望诊断见同名 .snap。
+#[derive(NoSuch)]
+struct S { a: i32 }
+fn main() {}

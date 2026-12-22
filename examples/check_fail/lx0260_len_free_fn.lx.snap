@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0260_len_free_fn.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0260_len_free_fn.lx >>>
+error[LX0260]: 不支持 `len(x)` 语法，请改用 `x.len()`
+ --> <FILE>:4:13
+  |
+4 |     let n = len(v)
+  |             ^^^^^^
+
+
+1 个错误

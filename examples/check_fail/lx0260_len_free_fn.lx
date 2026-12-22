@@ -1,0 +1,5 @@
+// check 反例：使用 len(x) 自由函数（LX0260）。期望诊断见同名 .snap。
+fn main() {
+    let v: Vec<i32> = Vec::new()
+    let n = len(v)
+}

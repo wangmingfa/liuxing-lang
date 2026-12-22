@@ -1,0 +1,4 @@
+// check 反例：未知 trait 连带类型不符。期望诊断见同名 .snap。
+fn main() {
+    let x: dyn NoSuchTrait = 1
+}

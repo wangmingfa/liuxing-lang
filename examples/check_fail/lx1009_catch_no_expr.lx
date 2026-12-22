@@ -1,0 +1,4 @@
+// check 反例：catch 缺表达式（parser LX1009）。期望诊断见同名 .snap。
+fn main() {
+    let x = catch foo()
+}

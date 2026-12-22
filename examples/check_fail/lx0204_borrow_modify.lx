@@ -1,0 +1,6 @@
+// check 反例：借用的数据被修改（复合赋值路径）。期望诊断见同名 .snap。
+fn main() {
+    let mut x = 1
+    let r = &x
+    *r = 2
+}

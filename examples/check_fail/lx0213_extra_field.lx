@@ -1,0 +1,5 @@
+// check 反例：结构体构造多写字段（LX0213）。期望诊断见同名 .snap。
+struct S { a: i32 }
+fn main() {
+    let s = S { a: 1, b: 2 }
+}

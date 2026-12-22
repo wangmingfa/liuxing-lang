@@ -1,0 +1,9 @@
+// check 反例：模式元组元素个数不符（LX0242）。期望诊断见同名 .snap。
+enum E { A(i32), B }
+fn main() {
+    let e = E::A(1)
+    match e {
+        E::A(x, y) => {}
+        E::B => {}
+    }
+}

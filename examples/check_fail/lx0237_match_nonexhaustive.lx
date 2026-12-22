@@ -1,0 +1,8 @@
+// check 反例：match 未覆盖所有变体（LX0237）。期望诊断见同名 .snap。
+enum E { A, B }
+fn main() {
+    let e = E::A
+    match e {
+        E::A => {}
+    }
+}

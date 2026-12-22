@@ -1,0 +1,8 @@
+// check 反例：模式缺少结构体字段（LX0241）。期望诊断见同名 .snap。
+struct S { a: i32, b: i32 }
+fn main() {
+    let s = S { a: 1, b: 2 }
+    match s {
+        S { a: x } => {}
+    }
+}

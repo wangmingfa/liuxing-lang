@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0221_neg_unsigned.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0221_neg_unsigned.lx >>>
+error[LX0221]: `-` 只能作用于有符号整数或浮点数，实际是 u8
+ --> <FILE>:3:17
+  |
+3 |     let c: u8 = -1
+  |                 ^^
+
+
+1 个错误

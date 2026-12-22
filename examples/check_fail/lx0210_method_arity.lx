@@ -1,0 +1,7 @@
+// check 反例：方法调用参数个数不符（LX0210）。期望诊断见同名 .snap。
+struct S { a: i32 }
+impl S { fn f(&self, x: i32): i32 { self.a + x } }
+fn main() {
+    let s = S { a: 1 }
+    let r = s.f()
+}

@@ -1,0 +1,6 @@
+// check 反例：impl Hash 的 hash 签名不对（LX0314）。期望诊断见同名 .snap。
+struct K { x: i32 }
+impl Hash for K {
+    fn hash(&self): i32 { self.x }
+}
+fn main() {}

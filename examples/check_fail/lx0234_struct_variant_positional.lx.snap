@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0234_struct_variant_positional.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0234_struct_variant_positional.lx >>>
+error[LX0234]: 结构体变体必须用 `Enum::Variant { .. }` 构造
+ --> <FILE>:4:13
+  |
+4 |     let e = E::S(1)
+  |             ^^^^^^^
+
+
+1 个错误

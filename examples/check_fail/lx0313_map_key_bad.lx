@@ -1,0 +1,5 @@
+// check 反例：Map 的键类型不合格（LX0313）。期望诊断见同名 .snap。
+struct K { x: i32 }
+fn main() {
+    let m: Map<K, i32> = Map::new()
+}

@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update tests/check_fail/lx0275_ident_dunder.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0275_ident_dunder.lx >>>
+error[LX0275]: 标识符不能包含 `__`（双下划线留给编译器拼接模块路径）
+ --> <FILE>:3:9
+  |
+3 |     let a__b = 1
+  |         ^^^^
+
+
+1 个错误

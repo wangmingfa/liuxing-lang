@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0242_pattern_shape.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0242_pattern_shape.lx >>>
+error[LX0242]: 变体 `A` 有 1 个字段，模式里有 2 个
+ --> <FILE>:5:11
+  |
+5 |     match e {
+  |           ^
+
+
+1 个错误

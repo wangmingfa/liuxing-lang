@@ -1,0 +1,4 @@
+// check 反例：函数值上用具名参数（LX0345）。期望诊断见同名 .snap。
+fn f(a~: i32 = 1): i32 { a }
+fn main() { println(f(a = 2)) }
+fn g(h: fn(i32): i32) { let _ = h(a = 1) }

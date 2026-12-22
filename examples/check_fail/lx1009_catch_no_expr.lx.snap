@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx1009_catch_no_expr.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx1009_catch_no_expr.lx >>>
+error[LX1009]: 这里需要一个表达式，实际是`catch`
+ --> <FILE>:3:13
+  |
+3 |     let x = catch foo()
+  |             ^^^^^
+
+
+1 个错误

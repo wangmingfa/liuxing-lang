@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0313_map_key_bad.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0313_map_key_bad.lx >>>
+error[LX0313]: `Map`/`Set` 的键类型 `K` 不能作键：`K` 不是 `copy` 类型：键按值存进表、插入序账本里再存一份，带 `drop` 会双重析构
+ --> <FILE>:4:5
+  |
+4 |     let m: Map<K, i32> = Map::new()
+  |     ^^^
+
+
+1 个错误

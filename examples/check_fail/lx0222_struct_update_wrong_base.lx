@@ -1,0 +1,7 @@
+// check 反例：函数式更新的基值类型不符（LX0222）。期望诊断见同名 .snap。
+struct A { x: i32 }
+struct B { x: i32, y: i32 }
+fn main() {
+    let a = A { x: 1 }
+    let b = B { x: 2, y: 3, ..a }
+}

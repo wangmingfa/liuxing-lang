@@ -1,0 +1,4 @@
+// check 反例：#[test] 函数带参数（LX0283）。期望诊断见同名 .snap。
+#[test]
+fn t(x: i32) {}
+fn main() {}

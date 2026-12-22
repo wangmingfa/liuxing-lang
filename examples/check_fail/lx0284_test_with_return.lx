@@ -1,0 +1,4 @@
+// check 反例：#[test] 函数带返回类型（LX0284）。期望诊断见同名 .snap。
+#[test]
+fn t(): i32 { 1 }
+fn main() {}

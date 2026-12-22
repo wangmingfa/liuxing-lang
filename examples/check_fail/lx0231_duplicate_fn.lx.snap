@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/lx0231_duplicate_fn.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0231_duplicate_fn.lx >>>
+error[LX0231]: 函数 `f` 重复定义
+ --> <FILE>:3:1
+  |
+3 | fn f() {}
+  | ^^
+
+
+1 个错误

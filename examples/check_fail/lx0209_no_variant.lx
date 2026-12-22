@@ -1,0 +1,5 @@
+// check 反例：引用枚举不存在的变体（LX0209）。期望诊断见同名 .snap。
+enum E { A, B }
+fn main() {
+    let e = E::C
+}

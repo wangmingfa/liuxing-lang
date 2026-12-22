@@ -1,0 +1,4 @@
+// check 反例：RawBuf 元素类型不支持（LX0390）。期望诊断见同名 .snap。
+fn main() {
+    let b: RawBuf<str> = RawBuf::new()
+}

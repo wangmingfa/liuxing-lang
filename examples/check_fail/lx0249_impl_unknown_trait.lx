@@ -1,0 +1,6 @@
+// check 反例：impl 未知 trait 的连带诊断。期望诊断见同名 .snap。
+struct A { v: i32 }
+impl NoSuchTrait for A {
+    fn f(&self) {}
+}
+fn main() {}

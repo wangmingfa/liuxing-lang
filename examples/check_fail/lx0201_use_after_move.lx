@@ -1,0 +1,7 @@
+// check 反例：移动后再次使用值（LX0201）。期望诊断见同名 .snap。
+struct S { a: i32 }
+fn main() {
+    let s = S { a: 1 }
+    let t = s
+    let u = s
+}

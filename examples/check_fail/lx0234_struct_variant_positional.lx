@@ -1,0 +1,5 @@
+// check 反例：结构体变体用位置参数构造（LX0234）。期望诊断见同名 .snap。
+enum E { S { a: i32 } }
+fn main() {
+    let e = E::S(1)
+}
