@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0210_wrong_arity.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0210_wrong_arity.lx >>>
+error[LX0210]: 需要 0 个参数，实际给了 1
+ --> <FILE>:4:5
+  |
+4 |     f(1)
+  |     ^^^^
+
+
+1 个错误

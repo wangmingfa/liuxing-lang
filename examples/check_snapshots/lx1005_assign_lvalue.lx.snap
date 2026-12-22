@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx1005_assign_lvalue.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx1005_assign_lvalue.lx >>>
+error[LX1005]: 赋值号左边必须是变量、字段、下标或解引用
+ --> <FILE>:3:7
+  |
+3 |     1 = 2
+  |       ^
+
+
+1 个错误

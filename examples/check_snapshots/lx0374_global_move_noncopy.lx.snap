@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0374_global_move_noncopy.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0374_global_move_noncopy.lx >>>
+error[LX0374]: 不能从全局变量 `V` 按值移出 Vec<i32> 类型的值；请用字段/下标/方法访问，或先借用 `&`/`&mut`
+ --> <FILE>:3:21
+  |
+3 | fn main() { let w = V }
+  |                     ^
+
+
+1 个错误

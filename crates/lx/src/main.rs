@@ -166,8 +166,9 @@ lx — Liuxing 编译器（流星）
         --no-cache       关闭检查结果缓存（.lx 源文件与 .md 代码块），本次全部重新检查
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
-        --update         刷新反例诊断快照：源文件旁带专属标记的 `<文件>.snap` 会把
-                         `lx check` 变成反例判定——期望报错且诊断与快照逐字节一致，
+        --update         刷新诊断快照：源文件旁带专属标记的 `<文件>.snap` 会把
+                         `lx check` 变成快照判定——期望产生诊断且诊断与快照逐字节一致，
+                         error 用例退出码 1、warning 用例退出码 0（快照里声明），
                          符合算通过（汇总显示 `Snapshots N matched`）。
                          首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
   build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
@@ -1440,7 +1441,7 @@ fn check(args: &[String]) -> u8 {
     let mut verify = false;
     let mut no_cache = false;
     let mut stream = false;
-    // `--update`：刷新反例诊断快照（`examples/check_fail/*.lx.snap` 之类带标记的快照）
+    // `--update`：刷新反例诊断快照（`examples/check_snapshots/*.lx.snap` 之类带标记的快照）
     let mut update_snaps = false;
     let mut jobs: Option<usize> = None;
     let mut inputs: Vec<&String> = Vec::new();
@@ -1655,8 +1656,9 @@ fn check(args: &[String]) -> u8 {
             let diag = check_snap::normalize_diag(&buf.err_text(), path);
 
             if update_snaps {
-                // 刷新快照：反例必须真的报错，拒绝把"意外通过"写成空诊断快照
-                if frc != 0 {
+                // 刷新快照：反例必须产生诊断（error 或 warning 都算），拒绝把
+                // "意外干净"写成空诊断快照。退出码按实际写入，error 为 1、纯 warning 为 0。
+                if !diag.is_empty() {
                     let content = check_snap::render_snapshot(path, frc, &diag);
                     let sp = check_snap::snap_path(path);
                     match std::fs::write(&sp, content) {
@@ -1669,7 +1671,7 @@ fn check(args: &[String]) -> u8 {
                         }
                     }
                 } else {
-                    eprintln!("error: 反例 {path} 通过了 check（期望报错），不刷新为空诊断快照");
+                    eprintln!("error: 反例 {path} 没有产生任何诊断，不刷新为空诊断快照");
                     rc = rc.max(1);
                     files_failed += 1;
                     continue;
@@ -1679,9 +1681,14 @@ fn check(args: &[String]) -> u8 {
                 continue;
             }
 
-            // 正常判定：期望 check 报错，且诊断与快照逐字节一致。
+            // 正常判定：按快照声明的退出码（error=1 / 纯 warning=0）比对，
+            // 且诊断非空、逐字节一致。旧快照没有声明时沿用「必须报错」语义。
             let snap = snap_for[idx].as_ref().expect("反例必有快照");
-            let matched = frc != 0 && diag == snap.expected_diag;
+            let exit_matches = match snap.declared_exit {
+                Some(expected) => frc == expected,
+                None => frc != 0,
+            };
+            let matched = exit_matches && !diag.is_empty() && diag == snap.expected_diag;
             if matched {
                 if verbose {
                     println!("{path}: 反例诊断符合快照");
@@ -1690,8 +1697,17 @@ fn check(args: &[String]) -> u8 {
                 snaps_matched += 1;
             } else {
                 eprintln!("反例诊断不符: {path}");
-                if frc == 0 {
-                    eprintln!("  反例意外通过了 check（期望报错）");
+                match snap.declared_exit {
+                    Some(expected) if frc != expected => {
+                        eprintln!("  退出码不符：期望 {expected}，实际 {frc}");
+                    }
+                    None if frc == 0 => {
+                        eprintln!("  反例意外通过了 check（期望报错）");
+                    }
+                    _ => {}
+                }
+                if diag.is_empty() {
+                    eprintln!("  没有产生任何诊断（期望有 error 或 warning）");
                 }
                 eprintln!(
                     "--- 快照（期望） ---\n{}\n--- 实际（check） ---\n{}",

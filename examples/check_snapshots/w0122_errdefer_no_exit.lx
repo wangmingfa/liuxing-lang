@@ -1,0 +1,4 @@
+// warning 反例：errdefer 所在作用域没有错误退出路径 → W0122。期望诊断见同名 .snap。
+fn main() {
+    errdefer println("清理")
+}

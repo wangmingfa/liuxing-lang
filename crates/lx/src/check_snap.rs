@@ -1,8 +1,11 @@
 //! `lx check` 编译期反例的诊断快照（golden file）。
 //!
 //! 源文件旁边放了带专属标记的 `<file>.snap` 时，`lx check` 会自动进入「反例判定」：
-//! 期望 check 报错，且规范化后的诊断与快照逐字节一致。这样错误码、文案、行号、
-//! 代码高亮任何一处漂移都会让检查变红；反例本身被「修好」也算失败。
+//! 期望产生诊断（error 或 warning），且规范化后的诊断与快照逐字节一致。这样错误码、
+//! 文案、行号、代码高亮任何一处漂移都会让检查变红；反例本身被「修好」也算失败。
+//!
+//! 快照里声明的退出码是判定依据之一：error 反例期望 1，纯 warning 反例期望 0
+//! （warning 不阻断构建）。旧快照没有退出码声明时按「必须报错」处理。
 //!
 //! 标记让 `lx test --update` 的输出快照（首行 `# lx test 快照文件`）不被误认。
 
@@ -24,7 +27,7 @@ pub(crate) fn snapshot_file_exists(path: &str) -> bool {
 pub(crate) struct DiagnosticSnapshot {
     /// 期望诊断（已规范化、去尾部空白）。
     pub(crate) expected_diag: String,
-    /// 快照里声明的退出码，仅作说明；判定以诊断为主。
+    /// 快照里声明的退出码（error=1 / 纯 warning=0），参与判定；None 表示旧快照。
     pub(crate) declared_exit: Option<u8>,
 }
 
@@ -112,14 +115,15 @@ mod tests {
 
     #[test]
     fn normalize_strips_ansi_and_path() {
-        let colored = "error[LX0211]: x\n --> examples/check_fail/x.lx:1:1\n\x1b[31mRED\x1b[0m\n";
-        let got = normalize_diag(colored, "examples/check_fail/x.lx");
+        let colored =
+            "error[LX0211]: x\n --> examples/check_snapshots/x.lx:1:1\n\x1b[31mRED\x1b[0m\n";
+        let got = normalize_diag(colored, "examples/check_snapshots/x.lx");
         assert_eq!(got, "error[LX0211]: x\n --> <FILE>:1:1\nRED");
     }
 
     #[test]
     fn render_then_load_roundtrip() {
-        let path = "examples/check_fail/x.lx";
+        let path = "examples/check_snapshots/x.lx";
         let diag = "error[LX0211]: bad\n --> <FILE>:1:1\n\n1 个错误";
         let snap = render_snapshot(path, 1, diag);
         assert!(snap.starts_with(SNAP_MARKER));

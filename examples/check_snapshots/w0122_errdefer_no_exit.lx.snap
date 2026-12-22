@@ -1,0 +1,11 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/w0122_errdefer_no_exit.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：0
+<<< w0122_errdefer_no_exit.lx >>>
+warning[W0122]: `errdefer` 在本作用域没有错误退出路径（返回类型不是 Result/Option 且块内没有 `?`，panic 展开仍会触发）
+ --> <FILE>:3:5
+  |
+3 |     errdefer println("清理")
+  |     ^^^^^^^^

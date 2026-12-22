@@ -1,0 +1,10 @@
+// warning 反例：闭包捕获带 drop() 的结构体 → W0111（提升到托管堆，失去析构）。期望诊断见同名 .snap。
+struct Res { id: i32 }
+impl Res {
+    fn drop() { println(self.id) }
+}
+fn main() {
+    let r = Res { id: 1 }
+    let g = () => r.id
+    println(g())
+}

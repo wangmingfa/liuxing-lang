@@ -1,0 +1,11 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/w0101_must_close.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：0
+<<< w0101_must_close.lx >>>
+warning[W0101]: `core::net::TcpStream` 实现了 `MustClose`，但离开作用域前没有 `close()`（§6.7）；用 `defer` 注册收尾可消除本告警
+ --> <FILE>:5:9
+  |
+5 |     let s = TcpStream::connect("127.0.0.1", 0)?
+  |         ^

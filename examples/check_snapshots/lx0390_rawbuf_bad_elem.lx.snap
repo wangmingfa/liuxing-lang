@@ -1,0 +1,20 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0390_rawbuf_bad_elem.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0390_rawbuf_bad_elem.lx >>>
+error[LX0390]: `RawBuf<T>` 的元素类型必须是标量 Copy 类型（i8/i16/i32/i64/isize、u8/u16/u32/u64/usize、f32/f64、bool、char），实际是 str；不支持嵌套 `RawBuf<RawBuf<T>>`、`str`、引用、`Ptr<T>`、struct/enum
+ --> <FILE>:3:5
+  |
+3 |     let b: RawBuf<str> = RawBuf::new()
+  |     ^^^
+
+error[LX0392]: `RawBuf::new` 需要泛型实参（如 `RawBuf<f32>::new`）
+ --> <FILE>:3:26
+  |
+3 |     let b: RawBuf<str> = RawBuf::new()
+  |                          ^^^^^^^^^^^^^
+
+
+2 个错误

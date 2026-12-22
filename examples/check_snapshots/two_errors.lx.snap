@@ -1,0 +1,20 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/two_errors.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< two_errors.lx >>>
+error[LX0211]: 变量初值类型与标注不符：期望 i32，实际 str
+ --> <FILE>:3:18
+  |
+3 |     let a: i32 = "x"
+  |                  ^^^
+
+error[LX0206]: 未定义的名字 `nowhere`
+ --> <FILE>:4:19
+  |
+4 |     let b: bool = nowhere
+  |                   ^^^^^^^
+
+
+2 个错误

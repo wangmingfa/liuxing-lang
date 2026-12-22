@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0257_wrong_return.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0257_wrong_return.lx >>>
+error[LX0257]: trait `M` 的方法 `m` 签名不一致：返回类型不一致（trait 要求 `i64`，impl 写了 `str`）
+ --> <FILE>:7:5
+  |
+7 |     fn m(&self): str { "x" }
+  |     ^^
+
+
+1 个错误

@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0232_param_no_type.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0232_param_no_type.lx >>>
+error[LX0232]: 函数参数必须标注类型
+ --> <FILE>:2:1
+  |
+2 | fn f(x) {}
+  | ^^
+
+
+1 个错误

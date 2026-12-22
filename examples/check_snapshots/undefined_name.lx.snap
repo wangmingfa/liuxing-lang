@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/undefined_name.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< undefined_name.lx >>>
+error[LX0206]: 未定义的名字 `missing_value`
+ --> <FILE>:3:17
+  |
+3 |     let value = missing_value
+  |                 ^^^^^^^^^^^^^
+
+
+1 个错误

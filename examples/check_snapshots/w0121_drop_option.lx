@@ -1,0 +1,8 @@
+// warning 反例：语句位置裸丢弃 Option → W0121（只告警不阻断，退出码 0）。期望诊断见同名 .snap。
+fn maybe(): Option<i32> {
+    Option::Some(1)
+}
+fn main() {
+    maybe()
+    println("ok")
+}

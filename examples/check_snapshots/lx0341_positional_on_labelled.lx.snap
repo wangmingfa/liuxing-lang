@@ -1,0 +1,32 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0341_positional_on_labelled.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0341_positional_on_labelled.lx >>>
+error[LX0344]: 函数 `f` 的形参带 `~`，实参必须全部命名（P2=B）：写成 `a = 值`
+ --> <FILE>:3:23
+  |
+3 | fn main() { println(f(1, 2)) }
+  |                       ^
+
+error[LX0344]: 函数 `f` 的形参带 `~`，实参必须全部命名（P2=B）：写成 `b = 值`
+ --> <FILE>:3:26
+  |
+3 | fn main() { println(f(1, 2)) }
+  |                          ^
+
+error[LX0341]: 缺少必给实参 `a`（函数 `f`）
+ --> <FILE>:3:21
+  |
+3 | fn main() { println(f(1, 2)) }
+  |                     ^^^^^^^
+
+error[LX0341]: 缺少必给实参 `b`（函数 `f`）
+ --> <FILE>:3:21
+  |
+3 | fn main() { println(f(1, 2)) }
+  |                     ^^^^^^^
+
+
+4 个错误

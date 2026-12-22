@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_wrong_closure.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_wrong_closure.lx >>>
+error[LX0211]: `filter` 需要一个 `fn(T): bool` 闭包
+ --> <FILE>:4:13
+  |
+4 |     let r = v.filter(1)
+  |             ^
+
+
+1 个错误

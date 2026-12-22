@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0210_method_arity.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0210_method_arity.lx >>>
+error[LX0210]: 方法 `f` 需要 1 个参数，实际给了 0
+ --> <FILE>:6:13
+  |
+6 |     let r = s.f()
+  |             ^
+
+
+1 个错误

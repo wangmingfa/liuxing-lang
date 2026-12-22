@@ -1,0 +1,8 @@
+// warning 反例：ok-to-drop 行内豁免原因不合法 → W0123（并保留 W0121）。期望诊断见同名 .snap。
+fn may_fail(): Result<i32, str> {
+    Result::Ok(1)
+}
+fn main() {
+    may_fail() // ok-to-drop: whatever
+    println("ok")
+}

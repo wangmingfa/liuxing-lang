@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0361_unknown_dsl_prefix.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0361_unknown_dsl_prefix.lx >>>
+error[LX0361]: 未注册的 DSL 前缀 `foo`；内置前缀目前只有 `xml` 与 `ui`，自定义前缀请在 `lx.dsl.toml` 里用 `[[dsl]]` + `prefix = "foo"` 注册（若想要运行时 DSL，请直接调用函数并传字符串）
+ --> <FILE>:3:13
+  |
+3 |     let x = foo`<div></div>`
+  |             ^^^^^^^^^^^^^^^^
+
+
+1 个错误

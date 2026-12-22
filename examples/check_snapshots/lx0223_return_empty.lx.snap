@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0223_return_empty.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0223_return_empty.lx >>>
+error[LX0223]: 函数返回 i32，但这里返回空
+ --> <FILE>:3:5
+  |
+3 |     return
+  |     ^^^^^^
+
+
+1 个错误

@@ -1,0 +1,17 @@
+// warning 反例：match Json 的分支被前面的模式完全覆盖 → W0127（不可达）。期望诊断见同名 .snap。
+use core::json::Json
+fn main() {
+    let j: core::json::Json = 1
+    let s = match j {
+        Str("a") => "a",
+        Str(_) => "str",
+        1 => "one",
+        Number(..) => "num",
+        true | false => "bool",
+        Null => "null",
+        [..] => "arr",
+        { .. } => "obj",
+        _ => "dead",
+    }
+    println(s)
+}

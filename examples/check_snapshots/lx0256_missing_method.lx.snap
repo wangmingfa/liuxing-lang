@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0256_missing_method.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0256_missing_method.lx >>>
+error[LX0256]: impl 缺少 trait `M` 要求的方法 `m`（签名见 trait 声明处）
+ --> <FILE>:6:1
+  |
+6 | impl M for A {}
+  | ^^^^^^^^^^^^^^^
+
+
+1 个错误

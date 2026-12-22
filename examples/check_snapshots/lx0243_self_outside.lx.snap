@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0243_self_outside.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0243_self_outside.lx >>>
+error[LX0243]: `self` 只能出现在方法内
+ --> <FILE>:3:13
+  |
+3 |     let x = self
+  |             ^^^^
+
+
+1 个错误

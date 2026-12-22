@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0373_global_init_cycle.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0373_global_init_cycle.lx >>>
+error[LX0373]: 全局变量初始化形成循环依赖：A -> B -> A
+ --> <FILE>:2:1
+  |
+2 | let A: i32 = B
+  | ^^^^^^^^^^^^^^
+
+
+1 个错误

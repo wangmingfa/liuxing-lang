@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0251_abs_unsigned.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0251_abs_unsigned.lx >>>
+error[LX0251]: `u64` 不可能为负，没有 `abs`；直接用它自己即可
+ --> <FILE>:4:13
+  |
+4 |     println(a.abs())
+  |             ^
+
+
+1 个错误

@@ -1,0 +1,11 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/w0121_drop_option.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：0
+<<< w0121_drop_option.lx >>>
+warning[W0121]: 丢弃了 `Option`：用 `?` 传播、`or { … }` 就地兜底，或 `let _ = …` 显式丢弃
+ --> <FILE>:6:5
+  |
+6 |     maybe()
+  |     ^^^^^

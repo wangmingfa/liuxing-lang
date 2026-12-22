@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0343_bad_default.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0343_bad_default.lx >>>
+error[LX0343]: 只有命名形参（`name~: T`）才能带默认值；请写成 `name~: T = 默认值`
+ --> <FILE>:2:6
+  |
+2 | fn f(x: i32 = "bad"): i32 { x }
+  |      ^
+
+
+1 个错误

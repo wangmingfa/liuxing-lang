@@ -1,0 +1,8 @@
+// warning 反例：MustClose 类型离开作用域前没 close() → W0101。期望诊断见同名 .snap。
+use core::net::TcpStream
+
+fn main(): Result<(), str> {
+    let s = TcpStream::connect("127.0.0.1", 0)?
+    println(s.is_closed())
+    Result::Ok(())
+}

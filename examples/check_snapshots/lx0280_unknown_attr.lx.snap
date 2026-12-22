@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0280_unknown_attr.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0280_unknown_attr.lx >>>
+error[LX0280]: 未知属性 `#[bogus]`；目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]` 与 `#[derive(...)]`
+ --> <FILE>:2:1
+  |
+2 | #[bogus]
+  | ^
+
+
+1 个错误

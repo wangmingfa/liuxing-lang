@@ -56,7 +56,7 @@ fn snapshot_count(dir: &std::path::Path) -> usize {
 #[test]
 fn repo_fixtures_match() {
     let root = repo_root();
-    let dir = "examples/check_fail";
+    let dir = "examples/check_snapshots";
     let (code, out, err) = run(&root, &["check", dir]);
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
     // 快照数量随反例增减自动变化，不硬编码具体数字。
@@ -107,7 +107,45 @@ fn negative_that_now_passes_fails() {
     std::fs::write(Path::new(&src), "fn main() {\n    let x: i32 = 3\n}\n").unwrap();
     let (code, out, err) = run(&dir, &["check", &src]);
     assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("反例意外通过了 check"), "{err}");
+    assert!(err.contains("退出码不符：期望 1，实际 0"), "{err}");
+    assert!(err.contains("没有产生任何诊断"), "{err}");
+}
+
+/// 纯 warning 反例：check 退出码 0，但 diagnostic 快照仍应匹配通过。
+const WARN_SRC: &str = "struct Res { id: i32 }\n\
+impl Res {\n\
+    fn drop() { println(self.id) }\n\
+}\n\
+fn main() {\n\
+    let r = Res { id: 1 }\n\
+    let g = () => r.id\n\
+    println(g())\n\
+}\n";
+
+#[test]
+fn warning_negative_matches_with_exit_zero() {
+    let dir = tmp_dir("warn");
+    let src = make_negative(&dir, WARN_SRC);
+    // --update 应写入退出码 0 的快照
+    let snap_text = std::fs::read_to_string(dir.join("case.lx.snap")).unwrap();
+    assert!(snap_text.contains("# 退出码：0"), "{snap_text}");
+    assert!(snap_text.contains("W0111"), "{snap_text}");
+    // 正常 check：warning 反例退出码 0 且诊断匹配 → 通过
+    let (code, out, err) = run(&dir, &["check", &src]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("Snapshots  1 matched"), "{out}");
+}
+
+#[test]
+fn warning_that_disappears_fails() {
+    let dir = tmp_dir("warn-gone");
+    let src = make_negative(&dir, WARN_SRC);
+    // 源码改成不触发 warning → 没有诊断 → 反例失效
+    std::fs::write(Path::new(&src), "fn main() { println(1) }\n").unwrap();
+    let (code, out, err) = run(&dir, &["check", &src]);
+    assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("反例诊断不符"), "{err}");
+    assert!(err.contains("没有产生任何诊断"), "{err}");
 }
 
 #[test]
