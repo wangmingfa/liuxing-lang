@@ -233,7 +233,7 @@ lx — Liuxing 编译器（流星）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
-  LX_NO_FRONTEND_CACHE=1 关闭 build/run 的前端缓存（lex/parse 按文件与 sema 模块/根项）
+  LX_NO_FRONTEND_CACHE=1 关闭前端缓存（build/run 的 lex/parse + sema 模块/根声明；check 与文档块的 lex/parse）
   LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 target 下的 lx-frontend-cache/v1）
   LX_FRONTEND_CACHE_STATS=1 在 stderr 打 frontend-cache 与 frontend-parse-cache 命中统计（调试用）
   LX_NO_BUILD_CACHE=1 关闭 build/run 的对象 .o 与链接产物缓存
@@ -1149,6 +1149,22 @@ const CACHE_RULES_VERSION: &str = "1";
 /// 换 worktree 重建二进制都不该让 508 条缓存整体失效（debug 冷检查 55 s 白跑）。
 /// 保险阀：`LX_CHECK_CACHE_STRICT=1` 退回「整份 exe 字节」口径（怀疑缓存串味时用）。
 fn compiler_fingerprint() -> String {
+    // 常规口径只取决于二进制内嵌内容，进程内结果恒定；`lx check docs` 每个文档块
+    // 都要建一次 parse Session，缓存后不再重复哈希整份 core prelude。
+    static PLAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let strict = cache_env_on("LX_CHECK_CACHE_STRICT");
+    if !strict {
+        return PLAIN
+            .get_or_init(|| {
+                let mut h = Fnv64::new();
+                h.feed_str(env!("CARGO_PKG_VERSION"));
+                h.feed_str(CACHE_RULES_VERSION);
+                h.feed_str(env!("LX_FRONTEND_HASH"));
+                h.feed_str(&module::core_prelude());
+                format!("{:016x}", h.finish())
+            })
+            .clone();
+    }
     let mut h = Fnv64::new();
     h.feed_str(env!("CARGO_PKG_VERSION"));
     h.feed_str(CACHE_RULES_VERSION);
@@ -1156,9 +1172,7 @@ fn compiler_fingerprint() -> String {
     // core 是 include_str! 进二进制的：内容变了二进制必然重建，这里按内容哈希
     // 让缓存跟着失效（CRLF 归一由 core_prelude 负责，跨平台一致）。
     h.feed_str(&module::core_prelude());
-    if cache_env_on("LX_CHECK_CACHE_STRICT")
-        && let Ok(exe) = std::env::current_exe()
-    {
+    if let Ok(exe) = std::env::current_exe() {
         h.feed_str(&exe.to_string_lossy());
         if let Ok(bytes) = std::fs::read(&exe) {
             h.feed(&bytes);
@@ -1858,14 +1872,25 @@ fn check_file(
         // 配置本身有错：仍继续检查源码（前缀未注册会再报 LX0361，便于一次看全），
         // 配置错误的计数在下面汇总时单独合并。
     }
-    let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes_and_prefixes(
-        &tokens,
-        &mut diags,
-        &scopes,
-        &sm,
-        man.prefixes.clone(),
-    );
+    let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
+    let mut pc = pcache::Session::new(&sm, &compiler_fingerprint(), fe_enabled);
+    let tokens = if fe_enabled {
+        Vec::new()
+    } else {
+        lexer::lex(&src, &mut diags)
+    };
+    let mut program = if fe_enabled {
+        pc.parse(&scopes, man.prefixes.clone(), &mut diags)
+    } else {
+        parser::parse_program_with_scopes_and_prefixes(
+            &tokens,
+            &mut diags,
+            &scopes,
+            &sm,
+            man.prefixes.clone(),
+        )
+    };
+    pc.report();
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     // 语法有错就不再跑语义，避免级联噪声
@@ -1905,13 +1930,17 @@ fn check_file(
         } else {
             String::new()
         };
-        // 复用路径下 `tokens` 只含本文件：把 core 的记号数加回来，输出与拼接路径一致
-        let token_count = tokens.len()
-            + if env.is_some() {
-                prelude::core_token_count()
-            } else {
-                0
-            };
+        // 复用路径下 `tokens` / parse 缓存只覆盖展开后的源文件片段：把 core 的
+        // 记号数加回来，输出与拼接路径一致。
+        let token_count = if fe_enabled {
+            pc.last_token_count
+        } else {
+            tokens.len()
+        } + if env.is_some() {
+            prelude::core_token_count()
+        } else {
+            0
+        };
         buf.voutln(format!(
             "{}: {stage}检查通过（{} 个记号{}）",
             path, token_count, tail
@@ -4471,14 +4500,25 @@ fn prepare_file(
     // 文档示例块属于宿主 `.lx` 文件本身，用该文件作用域的配置（不跨依赖合并）。
     let entry_dsl = scopes.config_at(path).clone();
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_scopes_and_prefixes(
-        &tokens,
-        &mut diags,
-        &scopes,
-        &sm,
-        man.prefixes.clone(),
-    );
+    let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
+    let mut pc = pcache::Session::new(&sm, &compiler_fingerprint(), fe_enabled);
+    let tokens = if fe_enabled {
+        Vec::new()
+    } else {
+        lexer::lex(&src, &mut diags)
+    };
+    let mut program = if fe_enabled {
+        pc.parse(&scopes, man.prefixes.clone(), &mut diags)
+    } else {
+        parser::parse_program_with_scopes_and_prefixes(
+            &tokens,
+            &mut diags,
+            &scopes,
+            &sm,
+            man.prefixes.clone(),
+        )
+    };
+    pc.report();
     program.pkg_deps = man.root_aliases();
     program.pkg_prefixes = man.prefixes.clone();
     if diagnostics::error_count(&diags) > 0 {
@@ -4800,8 +4840,7 @@ fn run_doc_test(
     // 与 `lx check` 一致：块是独立编译单元，得把 core 预置拼上
     let src = format!("{}{}", unit, module::core_prelude());
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&src, &mut diags);
-    let mut program = parser::parse_program_with_dsl(&tokens, &mut diags, dsl);
+    let mut program = pcache::parse_block_cached(&src, dsl, &mut diags);
     if diagnostics::error_count(&diags) == 0 {
         // 构建路径：归一命名实参/默认值（设计稿 P1=B）
         let (lowered, sema_diags) = sema::check_and_lower(&program);

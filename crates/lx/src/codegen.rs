@@ -631,7 +631,7 @@ struct Site {
 /// 一条 defer 清理动作：待发射的 C 语句 + 登记时的站点编号（§6.5、§9.3）。
 #[derive(Clone)]
 struct DeferItem {
-    site: u16,
+    site: u32,
     text: String,
     /// `errdefer`（错误路径设计稿 §5）：只在 `?` 早退与 panic 展开时执行，
     /// 正常块尾 / `return` / `break` / `continue` 一律跳过
@@ -640,7 +640,7 @@ struct DeferItem {
 
 /// 一条已带站点编号的清理语句：编号由发射点决定，外层只负责套保护边界
 struct DropLine {
-    site: u16,
+    site: u32,
     text: String,
 }
 
@@ -1043,7 +1043,7 @@ pub struct Codegen {
     /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
     sites: RefCell<Vec<Site>>,
     /// 站点去重键（位置 + 类型 + 路径 + 动作）→ 编号，避免同一处重复占格
-    site_keys: RefCell<HashMap<String, u16>>,
+    site_keys: RefCell<HashMap<String, u32>>,
     /// 当前发射点所在源码偏移，站点表靠它还原文件与行号
     site_span: Cell<usize>,
     /// 类型声明位置：glue 里的释放站点归到类型声明那一行
@@ -1880,12 +1880,72 @@ fn generate_inner(
 
 /// 把一段生成文本里 `LX_GUARD(rep, N, ...)` 与
 /// `lx_cleanup_push(&_lx_rep, N, ...)` 的数字站点编号按 map 重写。
-fn rewrite_site_ids(text: &str, map: &[u16]) -> String {
+/// 清理站点稳定编号：按站点归属源文件分块（块大小取 2 的幂并留最少 4 格），
+/// 同一文件内相对顺序不变；32 位编号空间下不再有超过 u16::MAX 的整体退回分支。
+fn allocate_site_layout(
+    old: &[Site],
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (Vec<u32>, Vec<Site>) {
+    let n = old.len();
+    let mut map = vec![0u32; n];
+    if n <= 1 {
+        return (map, old.to_vec());
+    }
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for i in 1..n {
+        let key = if old[i].span == 0 {
+            format!("*span0:{}", old[i].ty)
+        } else {
+            loc(old[i].span).0
+        };
+        if let Some(g) = groups.iter_mut().find(|(k, _)| *k == key) {
+            g.1.push(i);
+        } else {
+            groups.push((key, vec![i]));
+        }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut total = 1usize;
+    let mut blocks = Vec::new();
+    for (_, idxs) in &groups {
+        let want = idxs.len().max(1);
+        let block = want.next_power_of_two().max(4);
+        blocks.push(block);
+        total += block;
+    }
+    assert!(
+        total <= u32::MAX as usize,
+        "清理站点表容量超过 u32 上限（{total} 项）"
+    );
+    let placeholder = Site {
+        span: 0,
+        ty: "-".into(),
+        path: String::new(),
+        note: "unknown",
+    };
+    let mut new = Vec::with_capacity(total);
+    new.push(old[0].clone());
+    let mut base = 1usize;
+    for ((_, idxs), block) in groups.iter().zip(blocks.iter()) {
+        for (k, &old_idx) in idxs.iter().enumerate() {
+            let id = base + k;
+            map[old_idx] = id as u32;
+            new.push(old[old_idx].clone());
+        }
+        for _ in idxs.len()..*block {
+            new.push(placeholder.clone());
+        }
+        base += *block;
+    }
+    (map, new)
+}
+
+fn rewrite_site_ids(text: &str, map: &[u32]) -> String {
     fn rewrite_at(
         text: &str,
         marker: &str,
         commas_before_num: usize,
-        map: &[u16],
+        map: &[u32],
         out: &mut String,
     ) {
         let bytes = text.as_bytes();
@@ -1940,14 +2000,14 @@ fn rewrite_site_ids(text: &str, map: &[u16]) -> String {
     out2
 }
 
-fn rewrite_splitout_site_ids(out: &mut SplitOut, map: &[u16]) {
+fn rewrite_splitout_site_ids(out: &mut SplitOut, map: &[u32]) {
     out.text = rewrite_site_ids(&out.text, map);
-    fn pair_str(v: &mut [(String, String)], map: &[u16]) {
+    fn pair_str(v: &mut [(String, String)], map: &[u32]) {
         for (_, s) in v {
             *s = rewrite_site_ids(s, map);
         }
     }
-    fn chunks(v: &mut [(Vec<String>, String)], map: &[u16]) {
+    fn chunks(v: &mut [(Vec<String>, String)], map: &[u32]) {
         for (_, s) in v {
             *s = rewrite_site_ids(s, map);
         }
@@ -6235,7 +6295,7 @@ impl Codegen {
              typedef struct lx_str { const char *data; int64_t len; } lx_str;\n\
              /* §9 清理报告：定长、不分配、槽位满后只计数 */\n\
              enum { LX_CK_RELEASE = 1, LX_CK_CLOSE = 2, LX_CK_PANIC = 3, LX_CK_STALL = 4 };\n\
-             typedef struct lx_cleanup_rec { uint16_t site; uint8_t kind; int32_t code; } lx_cleanup_rec;\n\
+             typedef struct lx_cleanup_rec { uint32_t site; uint8_t kind; int32_t code; } lx_cleanup_rec;\n\
              #define LX_CLEANUP_SLOTS 8\n\
              typedef struct lx_cleanup_report {\n\
                  lx_cleanup_rec slot[LX_CLEANUP_SLOTS];\n\
@@ -6245,7 +6305,7 @@ impl Codegen {
                  uint8_t has_panic;\n\
                  uint8_t cancelled;  /* §10.1/§10.4：取消不是失败，不计入 total() */\n\
              } lx_cleanup_report;\n\
-             static void lx_cleanup_push(lx_cleanup_report *r, uint16_t site, uint8_t kind, int32_t code) {\n\
+             static void lx_cleanup_push(lx_cleanup_report *r, uint32_t site, uint8_t kind, int32_t code) {\n\
                  if (r->len < LX_CLEANUP_SLOTS) {\n\
                      r->slot[r->len].site = site;\n\
                      r->slot[r->len].kind = kind;\n\
@@ -6280,7 +6340,7 @@ impl Codegen {
 static void *lx_gc_new(size_t n);\n\
              /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
              /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
-                越界返回空串；site 编号越界（表满退化）落到 0 号「未知」条目。 */\n\
+                越界返回空串；site 编号越界（0 或超出当前表）落到 0 号「未知」条目。 */\n\
              static int lx_cleanup_fmt_rec(const lx_cleanup_rec *rec, char *buf, int cap) {\n\
                  const lx_site *st = (rec->site < lx_site_count) ? &lx_sites[rec->site] : &lx_sites[0];\n\
                  int n;\n\
@@ -6532,7 +6592,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  lx_panic_rethrow();\n\
              }\n\
              /* 保护边界捕获到 Panic：写一条 DropPanicked，首个载荷存进报告（§5.2、§9.2） */\n\
-             static void lx_cleanup_caught(lx_cleanup_report *r, uint16_t site) {\n\
+             static void lx_cleanup_caught(lx_cleanup_report *r, uint32_t site) {\n\
                  if (!r->has_panic) {\n\
                      lx_cleanup_push(r, site, LX_CK_PANIC, 0);\n\
                      r->has_panic = 1;\n\
@@ -26170,30 +26230,27 @@ static void __N___clear(__N__ *m) {
         }
     }
 
-    fn guard_call(rep: &str, site: u16, line: &str) -> String {
+    fn guard_call(rep: &str, site: u32, line: &str) -> String {
         let l = line.trim();
         let l = l.strip_suffix(';').unwrap_or(l);
         format!("LX_GUARD({rep}, {site}, {l};);")
     }
 
     /// §9.3：登记一个释放站点，返回静态表编号。同一位置 + 类型 + 路径 + 动作只占一格；
-    /// 编号 0 保留给「未知站点」，表满（>65534 处）也退回 0——只丢诊断精度，不影响计数。
-    fn site(&self, ty: &CTy, path: &str, note: &'static str) -> u16 {
+    /// 编号 0 保留给「未知站点」；编号为 32 位，不再在 65534 处饱和退回 0。
+    fn site(&self, ty: &CTy, path: &str, note: &'static str) -> u32 {
         let label = self.ty_label(ty);
         self.site_label(self.site_span.get(), &label, path, note)
     }
 
     /// 同上，直接给定源码偏移与类型列；defer / close 这类动作没有「类型」可填。
-    fn site_label(&self, span: usize, ty: &str, path: &str, note: &'static str) -> u16 {
+    fn site_label(&self, span: usize, ty: &str, path: &str, note: &'static str) -> u32 {
         let key = format!("{span}|{ty}|{path}|{note}");
         if let Some(id) = self.site_keys.borrow().get(&key) {
             return *id;
         }
         let mut sites = self.sites.borrow_mut();
-        if sites.len() >= usize::from(u16::MAX) {
-            return 0;
-        }
-        let id = sites.len() as u16;
+        let id = sites.len() as u32;
         sites.push(Site {
             span,
             ty: ty.to_string(),
@@ -26223,67 +26280,10 @@ static void __N___clear(__N__ *m) {
 
     /// 站点编号按所属单元分块稳定分配：单元内站点相对顺序不变，块大小取
     /// 2 的幂并留最小 4 格余量；改动某单元的站点数量只重写该单元（块内），
-    /// 不改变其他单元代码里的数字编号。多余槽位填占位项（unknown），
-    /// 运行时记录只会引用真实分配到的槽位。
-    fn allocate_stable_site_ids(&self, loc: &dyn Fn(usize) -> (String, usize)) -> Vec<u16> {
+    /// 不改变其他单元代码里的数字编号。多余槽位填占位项（unknown）。
+    fn allocate_stable_site_ids(&self, loc: &dyn Fn(usize) -> (String, usize)) -> Vec<u32> {
         let old = self.sites.borrow().clone();
-        let n = old.len();
-        let mut map = vec![0u16; n];
-        if n <= 1 {
-            return map;
-        }
-        // 按站点归属的源文件分组：同一文件的站点相对顺序不变，块大小取
-        // 2 的幂并留最小 4 格余量；增删一个站点只在所属文件块内重编号，
-        // 不会把其他文件单元的站点编号整体挪位。
-        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-        for i in 1..n {
-            let key = if old[i].span == 0 {
-                format!("*span0:{}", old[i].ty)
-            } else {
-                loc(old[i].span).0
-            };
-            if let Some(g) = groups.iter_mut().find(|(k, _)| *k == key) {
-                g.1.push(i);
-            } else {
-                groups.push((key, vec![i]));
-            }
-        }
-        groups.sort_by(|a, b| a.0.cmp(&b.0));
-        // 先估算总容量；超过 u16::MAX 则退回原顺序（保持旧行为）。
-        let mut total = 1usize;
-        let mut blocks = Vec::new();
-        for (_, idxs) in &groups {
-            let want = idxs.len().max(1);
-            let block = want.next_power_of_two().max(4);
-            blocks.push(block);
-            total += block;
-        }
-        if total > usize::from(u16::MAX) {
-            for i in 0..n {
-                map[i] = i as u16;
-            }
-            return map;
-        }
-        let placeholder = Site {
-            span: 0,
-            ty: "-".into(),
-            path: String::new(),
-            note: "unknown",
-        };
-        let mut new = Vec::with_capacity(total);
-        new.push(old[0].clone());
-        let mut base = 1usize;
-        for ((_, idxs), block) in groups.iter().zip(blocks.iter()) {
-            for (k, &old_idx) in idxs.iter().enumerate() {
-                let id = base + k;
-                map[old_idx] = id as u16;
-                new.push(old[old_idx].clone());
-            }
-            for _ in idxs.len()..*block {
-                new.push(placeholder.clone());
-            }
-            base += *block;
-        }
+        let (map, new) = allocate_site_layout(&old, loc);
         *self.sites.borrow_mut() = new;
         map
     }
@@ -41663,7 +41663,7 @@ mod tests {
 
     /// 站点编号由发射顺序决定，断言不应当耦合具体编号——这里按「语句内容」找
     /// 包着它的 `LX_GUARD(rep, <site>, ...)`，返回站点编号（§9.3）
-    fn guard_site(c: &str, rep: &str, needle: &str) -> Option<u16> {
+    fn guard_site(c: &str, rep: &str, needle: &str) -> Option<u32> {
         let pfx = format!("LX_GUARD({rep}, ");
         for line in c.lines() {
             let line = line.trim();
@@ -47027,6 +47027,63 @@ fn main() {{}}"
         assert!(!c.contains("void v_"), "env 字段成了 void：{c}");
         assert!(c.contains("unsigned char v_v;"), "{c}");
         assert!(c.contains("(e->v_v) = 0;"), "{c}");
+    }
+
+    #[test]
+    fn cleanup_site_runtime_fields_are_32bit() {
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(c.contains("uint32_t site;"), "{c}");
+        assert!(
+            c.contains("lx_cleanup_push(lx_cleanup_report *r, uint32_t site"),
+            "{c}"
+        );
+        assert!(
+            c.contains("lx_cleanup_caught(lx_cleanup_report *r, uint32_t site)"),
+            "{c}"
+        );
+        assert!(!c.contains("uint16_t site"), "{c}");
+    }
+
+    #[test]
+    fn stable_site_layout_has_no_u16_fallback() {
+        // 35000 + 35000 个站点：旧实现总容量超过 u16::MAX 会退回 1..n 顺序编号，
+        // 让 B 文件前一半站点落进低 16 位；32 位分块后 B 整块在 A 块（65536 格）之后。
+        let mut sites = vec![Site {
+            span: 0,
+            ty: "-".into(),
+            path: String::new(),
+            note: "unknown",
+        }];
+        for i in 0..70000usize {
+            sites.push(Site {
+                span: i + 1,
+                ty: "i32".into(),
+                path: String::new(),
+                note: "drop",
+            });
+        }
+        let loc = |span: usize| -> (String, usize) {
+            let file = if (span - 1) % 2 == 0 { "a.lx" } else { "b.lx" };
+            (file.to_string(), 1)
+        };
+        let (map, new_sites) = allocate_site_layout(&sites, &loc);
+        assert!(new_sites.len() > usize::from(u16::MAX));
+        // old 下标 i 的 span = i：i 偶数 -> span 偶数 -> b.lx，i 奇数 -> a.lx。
+        // a.lx 块从 1 开始占 65536 格，b.lx 从 65537 开始。
+        for (i, &id) in map.iter().enumerate().skip(1) {
+            if i % 2 == 0 {
+                assert!(
+                    id > u32::from(u16::MAX),
+                    "b.lx 的站点不应落回 16 位区段：old={i} new={id}"
+                );
+            } else {
+                assert!(
+                    id >= 1 && id <= u32::from(u16::MAX),
+                    "a.lx 站点应在自己的块内：{id}"
+                );
+            }
+        }
     }
 }
 

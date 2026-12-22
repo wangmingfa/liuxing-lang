@@ -134,6 +134,24 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
+    /// 单文件来源映射：直接把整段 `src` 挂成包根 chunk（文档块/单块检查用）。
+    pub fn single(path: &str, src: &str) -> SourceMap {
+        let rc: Rc<str> = Rc::from(src);
+        SourceMap {
+            chunks: vec![Chunk {
+                exp_start: 0,
+                exp_end: src.len(),
+                path: path.to_string(),
+                src: rc,
+                local_start: 0,
+                module: Vec::new(),
+            }],
+            root_path: path.to_string(),
+            root_src: src.to_string(),
+            mod_spans: std::collections::HashMap::new(),
+        }
+    }
+
     /// 找包含 `offset` 的最内层块（嵌套 mod 时取跨度最小的一段）。
     fn lookup(&self, offset: usize) -> Option<&Chunk> {
         let mut best: Option<&Chunk> = None;

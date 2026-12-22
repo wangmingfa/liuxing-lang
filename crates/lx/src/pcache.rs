@@ -17,13 +17,13 @@ use std::path::PathBuf;
 use crate::ast::{Item, ModDecl, Program};
 use crate::astcodec::{Dec, Enc};
 use crate::diagnostics::Diag;
-use crate::dslcfg::DslScopes;
+use crate::dslcfg::{DslConfig, DslScopes};
 use crate::fcache::frontend_cache_root;
 use crate::lexer;
 use crate::module::SourceMap;
 use crate::parser;
 
-const MAGIC: &[u8; 8] = b"LXFEP001";
+const MAGIC: &[u8; 8] = b"LXFEP002";
 
 struct Fnv64(u64);
 impl Fnv64 {
@@ -52,6 +52,9 @@ pub struct Session {
     sm: SourceMap,
     pub hits: usize,
     pub misses: usize,
+    /// 最近一次 `parse` 展开后所有源文件片段的总记号数（check 路径的
+    /// `--verbose` 输出复用；缓存命中时直接读缓存里的计数）。
+    pub last_token_count: usize,
 }
 
 impl Session {
@@ -63,6 +66,7 @@ impl Session {
             sm: sm.clone(),
             hits: 0,
             misses: 0,
+            last_token_count: 0,
         }
     }
 
@@ -75,7 +79,7 @@ impl Session {
         format!("{:016x}", h.finish())
     }
 
-    fn get_file(&mut self, key: &str) -> Option<(Vec<Item>, Vec<Diag>)> {
+    fn get_file(&mut self, key: &str) -> Option<(Vec<Item>, Vec<Diag>, usize)> {
         if !self.enabled {
             return None;
         }
@@ -85,6 +89,7 @@ impl Session {
         }
         let mut dec = Dec::new(&data[24..], &self.sm);
         let items = dec.items()?;
+        let token_count = dec.usize()?;
         let nd = dec.usize()?;
         let mut diags = Vec::with_capacity(nd.min(1 << 16));
         for _ in 0..nd {
@@ -98,10 +103,10 @@ impl Session {
             return None;
         }
         self.hits += 1;
-        Some((items, diags))
+        Some((items, diags, token_count))
     }
 
-    fn put_file(&mut self, key: &str, items: &[Item], diags: &[Diag]) {
+    fn put_file(&mut self, key: &str, items: &[Item], diags: &[Diag], token_count: usize) {
         if !self.enabled {
             return;
         }
@@ -111,6 +116,7 @@ impl Session {
         }
         let mut enc = Enc::new(Some(&self.sm));
         enc.items(items);
+        enc.usize(token_count);
         enc.vec(diags, |e, d| {
             e.str(d.code);
             e.str(&d.msg);
@@ -120,7 +126,11 @@ impl Session {
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(key.as_bytes());
         buf.extend_from_slice(&enc.buf);
-        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
+        static TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self
+            .dir
+            .join(format!("{key}.{}.{}.tmp", std::process::id(), seq));
         if std::fs::write(&tmp, &buf).is_err() {
             return;
         }
@@ -129,13 +139,9 @@ impl Session {
         let _ = std::fs::rename(&tmp, &dst);
     }
 
-    /// 按源文件片段缓存拼出原始 Item，再统一跑语法变换链。
-    pub fn parse(
-        &mut self,
-        scopes: &DslScopes,
-        pkg_prefixes: Vec<String>,
-        diags: &mut Vec<Diag>,
-    ) -> Program {
+    /// 按源文件片段缓存拼出原始 Item（未跑 finish 变换），供多作用域与单配置
+    /// 两种解析出口共用。
+    fn parse_raw(&mut self, diags: &mut Vec<Diag>) -> Program {
         let chunks = self.sm.parse_chunks();
         // module path -> 自己的原始项；children 按首次出现顺序（与展开文件 DFS
         // 顺序一致：core 在前，用户模块按字典序）保留。
@@ -152,21 +158,61 @@ impl Session {
             }
         }
         children.entry(Vec::new()).or_default();
+        let mut token_count = 0usize;
         for (module, path, src, exp_start, _exp_end) in &chunks {
             ensure_path(module, &mut children);
             let key = self.file_key(path, src);
-            let (items, file_diags) = if let Some(v) = self.get_file(&key) {
-                v
+            let (items, file_diags) = if let Some((items, file_diags, tc)) = self.get_file(&key) {
+                token_count += tc;
+                (items, file_diags)
             } else {
                 let mut local = Vec::new();
                 let tokens = lexer::lex_at(src, *exp_start, &mut local);
+                let tc = tokens.len();
+                token_count += tc;
                 let items = parser::parse_program_items_raw(&tokens, &mut local);
-                self.put_file(&key, &items, &local);
+                self.put_file(&key, &items, &local, tc);
                 (items, local)
             };
             diags.extend(file_diags);
             own.entry(module.clone()).or_default().extend(items);
         }
+        // 展开文本比各源文件片段多了合成的 `mod NAME {` 包裹、模块文件注释行与
+        // 白盒追加段注释：按同一结构生成一份不含源码的「骨架」再词法计数，
+        // 让 check --verbose 的记号数与全量 lex 路径逐字一致。
+        let mut by_mod: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+        for (module, path, _src, _s, _e) in &chunks {
+            by_mod.entry(module.clone()).or_default().push(path.clone());
+        }
+        let mut skeleton = String::new();
+        let mut seen_mods: std::collections::HashSet<Vec<String>> =
+            std::collections::HashSet::new();
+        for cs in children.values() {
+            for c in cs {
+                if c.is_empty() || !seen_mods.insert(c.clone()) {
+                    continue;
+                }
+                skeleton.push_str("mod x {\n");
+                if let Some(paths) = by_mod.get(c)
+                    && let Some(p) = paths.first()
+                    && !p.is_empty()
+                {
+                    skeleton.push_str(&format!("// # {p}\n"));
+                }
+                skeleton.push_str("\n}\n");
+            }
+        }
+        for paths in by_mod.values() {
+            // 每个模块的首块是模块文件本体（非根模块的注释已在包裹里计过）；
+            // 其后的白盒追加段才各带一段 `\n// # path\n` 注释（两个换行记号）。
+            for p in paths.iter().skip(1) {
+                skeleton.push_str(&format!("\n// # {p}\n"));
+            }
+        }
+        let mut sk_diags = Vec::new();
+        let skel_tokens = lexer::lex(&skeleton, &mut sk_diags).len();
+        let expanded_tokens = token_count + skel_tokens - chunks.len();
+        self.last_token_count = expanded_tokens;
 
         fn build_child(
             child: &[String],
@@ -213,12 +259,32 @@ impl Session {
             }
             out
         }
-        let raw = Program {
+        Program {
             items: build_items(&[], &mut own, &children, &self.sm),
             pkg_deps: Vec::new(),
             pkg_prefixes: Vec::new(),
-        };
+        }
+    }
+
+    /// 按源文件片段缓存拼出原始 Item，再统一跑语法变换链。
+    pub fn parse(
+        &mut self,
+        scopes: &DslScopes,
+        pkg_prefixes: Vec<String>,
+        diags: &mut Vec<Diag>,
+    ) -> Program {
+        let raw = self.parse_raw(diags);
         parser::finish_parsed_program(raw, diags, scopes, &self.sm, pkg_prefixes)
+    }
+
+    /// 单配置解析出口（文档块用）：与 `parse_program_with_dsl` 同一条语法变换链，
+    /// 但 raw items 经按文件 chunk 的 parse 缓存复用。
+    pub fn parse_cfg(&mut self, cfg: &DslConfig, diags: &mut Vec<Diag>) -> Program {
+        let raw = self.parse_raw(diags);
+        let p = crate::ast::lower_struct_methods(raw);
+        let p = crate::ast::normalize_lifecycle_methods(p);
+        let p = crate::dsl::expand_with_cfg(p, diags, cfg);
+        crate::derive::expand(p, diags)
     }
 
     pub fn report(&self) {
@@ -230,4 +296,16 @@ impl Session {
             self.hits, self.misses
         );
     }
+}
+
+/// 文档块解析入口：单文件 SourceMap + 配置进缓存键，复用按文件 chunk 的 raw
+/// items 缓存；关闭开关与 build/check 一致（`LX_NO_FRONTEND_CACHE=1`）。
+pub fn parse_block_cached(src: &str, cfg: &DslConfig, diags: &mut Vec<Diag>) -> Program {
+    let sm = SourceMap::single("<doc-block>", src);
+    let enabled = !crate::cache_env_on("LX_NO_FRONTEND_CACHE");
+    let id = format!("{}|doc-block|{:?}", crate::compiler_fingerprint(), cfg);
+    let mut session = Session::new(&sm, &id, enabled);
+    let program = session.parse_cfg(cfg, diags);
+    session.report();
+    program
 }

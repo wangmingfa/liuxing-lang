@@ -240,3 +240,134 @@ fn markdown_verify_output_is_cached_and_keeps_output_checks() {
     // 不带 --verify-output 是另一把键：不能拿「只检查」的结果冒充「执行过」。
     assert_eq!(stats(&check(&cache, &[], &refs)), (0, 1));
 }
+
+fn check_with_fe(cache: &PathBuf, fe: &PathBuf, extra: &[&str], files: &[&PathBuf]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_lx"));
+    c.arg("check");
+    c.args(extra);
+    c.args(files);
+    c.env("LX_CHECK_CACHE_DIR", cache)
+        .env("LX_CHECK_CACHE_STATS", "1")
+        .env("LX_FRONTEND_CACHE_DIR", fe)
+        .env("LX_FRONTEND_CACHE_STATS", "1");
+    c.output().expect("启动 lx 失败")
+}
+
+fn parse_stats(out: &Output) -> Option<(usize, usize)> {
+    let s = String::from_utf8_lossy(&out.stderr);
+    let mut total: Option<(usize, usize)> = None;
+    for line in s
+        .lines()
+        .filter(|l| l.starts_with("frontend-parse-cache: "))
+    {
+        let body = line.trim_start_matches("frontend-parse-cache: ");
+        let (hits, misses) = body.split_once(", ")?;
+        let h: usize = hits.strip_suffix(" hit")?.parse().ok()?;
+        let m: usize = misses.strip_suffix(" miss")?.parse().ok()?;
+        let acc = total.get_or_insert((0, 0));
+        acc.0 += h;
+        acc.1 += m;
+    }
+    total
+}
+
+fn parse_cache_files(fe: &PathBuf) -> Vec<String> {
+    let dir = fe.join("parse");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".bin"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn check_files_use_parse_cache_and_keep_verbose_token_count() {
+    let dir = fixture("parse-cache", &[("a.lx", OK), ("b.lx", OK)]);
+    let cache = dir.join("cache");
+    let fe = dir.join("fe");
+    let files = [dir.join("a.lx"), dir.join("b.lx")];
+    let refs: Vec<&PathBuf> = files.iter().collect();
+
+    let first = check_with_fe(&cache, &fe, &["--verbose"], &refs);
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(stats(&first), (0, 2));
+    let (ph1, pm1) = parse_stats(&first).expect("首次 check 应走 parse 缓存并输出统计");
+    assert!(pm1 >= 2, "两个源文件各自解析应 miss：{ph1}/{pm1}");
+
+    // 改 a 函数体：check 只重查 a，b 命中检查缓存；parse 只重析 a 片段，
+    // core 等重复片段命中 parse 缓存。
+    std::fs::write(&files[0], "fn main() { println(2) }\n").unwrap();
+    let second = check_with_fe(&cache, &fe, &["--verbose"], &refs);
+    assert_eq!(second.status.code(), Some(0));
+    assert_eq!(stats(&second), (1, 1), "只有改过的 a.lx 重查");
+    let (ph2, pm2) = parse_stats(&second).expect("改源后应走 parse 缓存并输出统计");
+    assert_eq!(pm2, 1, "只应重析 a.lx：{ph2}/{pm2}");
+    assert!(ph2 >= 1, "重复的 core 片段应命中 parse 缓存：{ph2}/{pm2}");
+
+    // --verbose 的记号数走 parse 缓存计数后必须与全量 lex 完全一致。
+    let fe2 = dir.join("fe2");
+    let cached = check_with_fe(&cache, &fe2, &["--no-cache", "--verbose"], &refs);
+    assert_eq!(cached.status.code(), Some(0));
+    let mut off = Command::new(env!("CARGO_BIN_EXE_lx"));
+    off.arg("check")
+        .args(["--no-cache", "--verbose"])
+        .args(&refs)
+        .env("LX_CHECK_CACHE_DIR", &cache)
+        .env("LX_NO_FRONTEND_CACHE", "1");
+    let full = off.output().expect("启动 lx 失败");
+    assert_eq!(full.status.code(), Some(0));
+    assert_eq!(
+        cached.stdout, full.stdout,
+        "parse 缓存路径的 --verbose 输出应与全量一致"
+    );
+    let out_text = String::from_utf8_lossy(&cached.stdout);
+    assert!(
+        out_text.contains("个记号"),
+        "verbose 应打印记号数：{out_text}"
+    );
+}
+
+#[test]
+fn markdown_blocks_use_parse_cache_and_reparse_only_edited_block() {
+    let doc = "# 标题\n\n```lx\nlet a = 1 + 1\nprintln(a)   // 输出 2\n```\n\n```lx\nlet b = 3 + 3\nprintln(b)   // 输出 6\n```\n";
+    let dir = fixture("md-parse-cache", &[("t.md", doc)]);
+    let cache = dir.join("cache");
+    let fe = dir.join("fe");
+    let md = dir.join("t.md");
+    let refs = [&md];
+
+    let first = check_with_fe(&cache, &fe, &[], &refs);
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(stats(&first), (0, 1));
+    let (_ph1, pm1) = parse_stats(&first).expect("文档块应走 parse 缓存并输出统计");
+    assert!(pm1 >= 2, "两个文档块都应解析：{pm1}");
+    let before = parse_cache_files(&fe);
+    assert!(
+        before.len() >= 2,
+        "两个文档块应各有 parse 缓存文件：{before:?}"
+    );
+
+    // 只改第一个代码块：文档检查键变化后两块重跑，但 parse 缓存只新增
+    // 第一块的新条目，第二块直接命中。
+    let edited_doc = doc.replace("let a = 1 + 1", "let a = 2 + 2");
+    std::fs::write(&md, edited_doc).unwrap();
+    let second = check_with_fe(&cache, &fe, &[], &refs);
+    assert_eq!(second.status.code(), Some(0));
+    assert_eq!(stats(&second), (0, 1), "文档内容变化应重查整份文档");
+    let (ph2, pm2) = parse_stats(&second).expect("改块后应走 parse 缓存并输出统计");
+    assert_eq!(pm2, 1, "只应重析改过的块：{ph2}/{pm2}");
+    assert!(ph2 >= 1, "未改的块应命中 parse 缓存：{ph2}/{pm2}");
+    let after = parse_cache_files(&fe);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "只新增一个块缓存文件：before={before:?} after={after:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

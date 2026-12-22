@@ -2300,3 +2300,75 @@ fn split_tuple_to_string_helpers_stay_out_of_public_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_iterator_next_symbols_stay_in_owning_unit() {
+    let dir = temp_root("split-iter-nx");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let main = p.join("main.lx");
+    std::fs::write(
+        &main,
+        "use @a::fa\nuse @b::sum\n\nfn main() {\n    println(fa())\n    println(sum())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    let iter_body = |name: &str, pre: &str| -> String {
+        format!(
+            "pub fn {name}(): i32 {{\n    let mut v: Vec<i32> = Vec::new()\n    v.push({pre})\n    v.push({pre} + 1)\n    let mut s: i32 = 0\n    for x in v.iter() {{\n        s += x\n    }}\n    s\n}}\n"
+        )
+    };
+    std::fs::write(p.join("a.lx"), iter_body("fa", "1")).expect("写 a.lx 失败");
+    std::fs::write(p.join("b.lx"), iter_body("sum", "4")).expect("写 b.lx 失败");
+
+    let cdir = dir.join("split-c");
+    let mut b = Command::new(env!("CARGO_BIN_EXE_lx"));
+    b.arg("build")
+        .arg("--split")
+        .arg("--emit-c")
+        .arg("--c")
+        .arg(&cdir)
+        .arg(&main);
+    with_build_env(&mut b, &dir);
+    run_ok(&mut b, "split iter emit-c");
+
+    let read = |name: &str| std::fs::read_to_string(cdir.join(name)).expect("读切分 C 文件失败");
+    let a_c = read("u_a.c");
+    let b_c = read("u_b.c");
+    let header = read("lx_prog.h");
+    let nx_name = |c: &str, what: &str| -> String {
+        let line = c
+            .lines()
+            .find(|l| l.contains("static bool lx_is_") && l.contains("_nx(void *p"))
+            .unwrap_or_else(|| panic!("{what} 缺少单元内 static _nx 定义:\n{c}"));
+        line.split("static bool ")
+            .nth(1)
+            .and_then(|x| x.split('(').next())
+            .unwrap_or_else(|| panic!("解析 _nx 符号失败：{line}"))
+            .to_string()
+    };
+    let nx_a = nx_name(&a_c, "u_a.c");
+    let nx_b = nx_name(&b_c, "u_b.c");
+    assert!(nx_a.ends_with("_nx"), "A 迭代器 next 符号异常：{nx_a}");
+    assert!(nx_b.ends_with("_nx"), "B 迭代器 next 符号异常：{nx_b}");
+    assert_ne!(
+        nx_a, nx_b,
+        "两个单元各自实例化 Vec<i32> 迭代器应为各自单元内的独立 static 符号"
+    );
+    assert!(
+        !header.contains("_nx(") && !header.contains("lx_is_"),
+        "公共头不应出现迭代器状态/next：\n{header}"
+    );
+    for entry in std::fs::read_dir(&cdir).expect("列切分目录失败") {
+        let path = entry.expect("读目录项失败").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("u_inst") {
+            let text = std::fs::read_to_string(&path).expect("读 inst C 文件失败");
+            assert!(
+                !text.contains("_nx(") && !text.contains("lx_is_"),
+                "共享 inst 单元不应承载泛型迭代器 {name}"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

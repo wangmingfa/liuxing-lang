@@ -716,6 +716,9 @@ pub struct Checker {
     fn_end: usize,
     accesses: Vec<Access>,
     borrows: Vec<Borr>,
+    /// 已按单元局部解析出的借用冲突（缓存命中/局部解析路径用，不再回放整份
+    /// borrow/access 日志）。
+    pending_borrow_conflicts: Vec<crate::fcache::BorrowConflictData>,
     /// 局部变量 -> 它持有的借用
     carriers: HashMap<usize, Vec<usize>>,
     /// 最近一次 `&` / `&mut` 产生的借用，供 let 绑定
@@ -1539,6 +1542,7 @@ impl Checker {
             fn_end: 0,
             accesses: Vec::new(),
             borrows: Vec::new(),
+            pending_borrow_conflicts: Vec::new(),
             carriers: HashMap::new(),
             pending_borrows: Vec::new(),
             pending_captures: Vec::new(),
@@ -1669,6 +1673,7 @@ impl Checker {
         self.fn_end = 0;
         self.accesses = Vec::new();
         self.borrows = Vec::new();
+        self.pending_borrow_conflicts = Vec::new();
         self.carriers = HashMap::new();
         self.pending_borrows = Vec::new();
         self.pending_captures = Vec::new();
@@ -4048,7 +4053,7 @@ impl Checker {
         for (idx, item) in prog.items.iter().enumerate() {
             if let Item::Mod(m) = item {
                 let Some(key) = cache.key_for(&m.name) else {
-                    self.check_mod_subtree(m);
+                    self.check_body_local(|s| s.check_mod_subtree(m));
                     continue;
                 };
                 if let Some(unit) = cache.get(&key) {
@@ -4059,7 +4064,7 @@ impl Checker {
                 continue;
             }
             let Some(key) = cache.key_for_root(idx) else {
-                self.body_item(item, prog);
+                self.check_body_local(|s| s.body_item(item, prog));
                 continue;
             };
             if let Some(unit) = cache.get(&key) {
@@ -4068,6 +4073,22 @@ impl Checker {
             }
             self.check_body_with_cache(&key, cache, |s| s.body_item(item, prog));
         }
+    }
+
+    /// 无键可缓存的体（或回退路径）也按单元局部解析借用冲突并裁掉日志，
+    /// 让 `resolve_borrows` 不再扫描整份全局 borrow/access 数组。
+    fn check_body_local(&mut self, check: impl FnOnce(&mut Self)) {
+        let borrows_start = self.borrows.len();
+        let accesses_start = self.accesses.len();
+        check(self);
+        let conflicts = collect_borrow_conflicts(
+            &self.borrows[borrows_start..],
+            &self.accesses[accesses_start..],
+            self.fn_end,
+        );
+        self.pending_borrow_conflicts.extend(conflicts);
+        self.borrows.truncate(borrows_start);
+        self.accesses.truncate(accesses_start);
     }
 
     fn check_body_with_cache(
@@ -4153,46 +4174,31 @@ impl Checker {
                 span: d.span,
             })
             .collect();
-        let unit_borrows: Vec<crate::fcache::BorrowData> = self.borrows[borrows_start..]
+        let abs_conflicts = collect_borrow_conflicts(
+            &self.borrows[borrows_start..],
+            &self.accesses[accesses_start..],
+            self.fn_end,
+        );
+        let unit_borrows: Vec<crate::fcache::BorrowConflictData> = abs_conflicts
             .iter()
-            .map(|b| crate::fcache::BorrowData {
-                local: b.local - local_base,
-                path: b.path.clone(),
-                mutable: b.mutable,
-                start: b.start.saturating_sub(point_base),
-                end: b.end.saturating_sub(point_base),
-                escaped: b.escaped,
-                escape_on_bind: b.escape_on_bind,
-                min_end: b.min_end.saturating_sub(point_base),
-                carriers: b.carriers.iter().map(|x| x - local_base).collect(),
-                span: b.span,
-                region: b.region,
-                scope: b.scope,
+            .map(|c| crate::fcache::BorrowConflictData {
+                start: c.start.saturating_sub(point_base),
+                path: c.path.clone(),
+                mutable: c.mutable,
+                kind: c.kind,
+                span: c.span,
             })
             .collect();
-        let unit_accesses: Vec<crate::fcache::AccessData> = self.accesses[accesses_start..]
-            .iter()
-            .map(|a| crate::fcache::AccessData {
-                point: a.point.saturating_sub(point_base),
-                local: a.local - local_base,
-                path: a.path.clone(),
-                kind: match a.kind {
-                    AccessKind::Read => 0,
-                    AccessKind::Write => 1,
-                    AccessKind::Move => 2,
-                },
-                region: a.region,
-                span: a.span,
-            })
-            .collect();
+        self.pending_borrow_conflicts.extend(abs_conflicts);
+        self.borrows.truncate(borrows_start);
+        self.accesses.truncate(accesses_start);
         let unit = crate::fcache::UnitCache {
             diags: unit_diags,
             lowered: unit_lowered,
             let_types: unit_let_types,
             suspend_edges: unit_edges,
             await_sites: unit_sites_data,
-            borrows: unit_borrows,
-            accesses: unit_accesses,
+            borrow_conflicts: unit_borrows,
             dyn_refs: self.dyn_refs[dyn_start..].to_vec(),
             dyn_joins: self
                 .dyn_join_members
@@ -4215,7 +4221,6 @@ impl Checker {
     }
 
     fn apply_unit_cache(&mut self, unit: crate::fcache::UnitCache) {
-        let local_base = self.locals.len();
         let point_base = self.point;
         // 体检查时懒注册的泛型 trait 实例在缓存命中路径被跳过；这里重放注册
         // （方法签名/默认体/关联类型/父 trait 实例化），否则后续 `check_dyn_traits`
@@ -4255,36 +4260,15 @@ impl Checker {
                 span: s.span,
             });
         }
-        for b in unit.borrows {
-            self.borrows.push(Borr {
-                local: b.local + local_base,
-                path: b.path,
-                mutable: b.mutable,
-                start: b.start + point_base,
-                end: b.end + point_base,
-                escaped: b.escaped,
-                escape_on_bind: b.escape_on_bind,
-                min_end: b.min_end + point_base,
-                carriers: b.carriers.into_iter().map(|x| x + local_base).collect(),
-                span: b.span,
-                region: b.region,
-                scope: b.scope,
-            });
-        }
-        for a in unit.accesses {
-            let kind = match a.kind {
-                0 => AccessKind::Read,
-                1 => AccessKind::Write,
-                _ => AccessKind::Move,
-            };
-            self.accesses.push(Access {
-                point: a.point + point_base,
-                local: a.local + local_base,
-                path: a.path,
-                kind,
-                region: a.region,
-                span: a.span,
-            });
+        for c in unit.borrow_conflicts {
+            self.pending_borrow_conflicts
+                .push(crate::fcache::BorrowConflictData {
+                    start: c.start + point_base,
+                    path: c.path,
+                    mutable: c.mutable,
+                    kind: c.kind,
+                    span: c.span,
+                });
         }
         self.dyn_refs.extend(unit.dyn_refs);
         for (k, members, union) in unit.dyn_joins {
@@ -18933,132 +18917,9 @@ impl Checker {
     /// - 访问日志按 `(local, region)` 分组，冲突只查同位置同区域的访问；
     /// - 借用按 local 建“子借用 → 父借用”依赖图，用队列沿载体链传播结束点（固定点）。
     fn resolve_borrows(&mut self) {
-        let mut max_access_by_local: HashMap<usize, usize> = HashMap::new();
-        let mut accesses_by_site: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for (idx, a) in self.accesses.iter().enumerate() {
-            max_access_by_local
-                .entry(a.local)
-                .and_modify(|p| {
-                    if a.point > *p {
-                        *p = a.point;
-                    }
-                })
-                .or_insert(a.point);
-            accesses_by_site
-                .entry((a.local, a.region))
-                .or_default()
-                .push(idx);
-        }
-
-        let mut ends: Vec<usize> = self
-            .borrows
-            .iter()
-            .map(|b| {
-                let mut end = b.start;
-                for c in &b.carriers {
-                    if let Some(&p) = max_access_by_local.get(c) {
-                        if p >= b.start {
-                            end = end.max(p);
-                        }
-                    }
-                }
-                if b.escaped {
-                    end = self.fn_end.max(end);
-                }
-                end.max(b.min_end)
-            })
-            .collect();
-
-        // 载体上的子借用把父借用一起撑长（reborrow）：建立“子借用 → 父借用”的依赖边，
-        // 用工作队列把结束点沿载体链传播到不动点（原实现是整表反复扫到无变化）。
-        let mut by_local: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (j, b) in self.borrows.iter().enumerate() {
-            by_local.entry(b.local).or_default().push(j);
-        }
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.borrows.len()];
-        for (k, b) in self.borrows.iter().enumerate() {
-            for c in &b.carriers {
-                if let Some(js) = by_local.get(c) {
-                    for &j in js {
-                        if j != k {
-                            dependents[j].push(k);
-                        }
-                    }
-                }
-            }
-        }
-        let mut queue: VecDeque<usize> = (0..self.borrows.len()).collect();
-        while let Some(j) = queue.pop_front() {
-            let child_end = ends[j];
-            for &k in &dependents[j] {
-                if ends[k] < child_end {
-                    ends[k] = child_end;
-                    queue.push_back(k);
-                }
-            }
-        }
-
-        if std::env::var("LX_BORROW_DEBUG").is_ok() {
-            for (k, b) in self.borrows.iter().enumerate() {
-                eprintln!(
-                    "BORROW #{k} local={} path={:?} mut={} start={} min_end={} end={} escaped={} carriers={:?} region={} -> 区间 [{},{}]",
-                    b.local,
-                    b.path,
-                    b.mutable,
-                    b.start,
-                    b.min_end,
-                    b.end,
-                    b.escaped,
-                    b.carriers,
-                    b.region,
-                    b.start,
-                    ends[k]
-                );
-            }
-            for a in &self.accesses {
-                eprintln!(
-                    "ACCESS local={} path={:?} point={} kind={:?} region={}",
-                    a.local, a.path, a.point, a.kind, a.region
-                );
-            }
-        }
-        let mut out: Vec<Diag> = Vec::new();
-        for (k, b) in self.borrows.iter().enumerate() {
-            let end = ends[k];
-            let Some(indices) = accesses_by_site.get(&(b.local, b.region)) else {
-                continue;
-            };
-            for &ai in indices {
-                let a = &self.accesses[ai];
-                if !path_overlap(&a.path, &b.path) {
-                    continue;
-                }
-                if a.point < b.start || a.point > end {
-                    continue;
-                }
-                let path_text = if b.path.is_empty() {
-                    String::new()
-                } else {
-                    format!(" 的字段 `{}`", b.path.join("."))
-                };
-                let msg = match (b.mutable, a.kind) {
-                    (true, AccessKind::Read) => format!(
-                        "`&mut` 借用存续期间读取了同一位置{}（借用开始于第 {} 个顺序点）",
-                        path_text, b.start
-                    ),
-                    (true, _) => format!("`&mut` 借用存续期间移动或改写了同一位置{}", path_text),
-                    (false, AccessKind::Read) => continue,
-                    (false, _) => format!("共享借用存续期间移动或改写了同一位置{}", path_text),
-                };
-                let code: &'static str =
-                    if a.kind == AccessKind::Move || a.kind == AccessKind::Write {
-                        "LX0217"
-                    } else {
-                        "LX0216"
-                    };
-                out.push(Diag::new(code, msg, b.span));
-            }
-        }
+        let mut conflicts = collect_borrow_conflicts(&self.borrows, &self.accesses, self.fn_end);
+        conflicts.extend(std::mem::take(&mut self.pending_borrow_conflicts));
+        let mut out: Vec<Diag> = conflicts.iter().filter_map(borrow_conflict_diag).collect();
         // 同一个借用若同时有读冲突和写冲突，只保留更严重的 LX0217
         let writes: Vec<usize> = out
             .iter()
@@ -19252,6 +19113,160 @@ fn direct_ref(e: &Expr) -> bool {
         ExprKind::Group(inner) => direct_ref(inner),
         _ => false,
     }
+}
+
+/// 对一组借用/访问日志做区间传播与路径重叠检查，输出冲突记录（点号为传入
+/// 日志内的绝对点号）。缓存单元用局部切片调用，非缓存路径用整份日志调用，
+/// 两者共用同一套判定，避免缓存路径漏报或重复实现。
+fn collect_borrow_conflicts(
+    borrows: &[Borr],
+    accesses: &[Access],
+    fn_end: usize,
+) -> Vec<crate::fcache::BorrowConflictData> {
+    let mut max_access_by_local: HashMap<usize, usize> = HashMap::new();
+    let mut accesses_by_site: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (idx, a) in accesses.iter().enumerate() {
+        max_access_by_local
+            .entry(a.local)
+            .and_modify(|p| {
+                if a.point > *p {
+                    *p = a.point;
+                }
+            })
+            .or_insert(a.point);
+        accesses_by_site
+            .entry((a.local, a.region))
+            .or_default()
+            .push(idx);
+    }
+    let mut ends: Vec<usize> = borrows
+        .iter()
+        .map(|b| {
+            let mut end = b.start;
+            for c in &b.carriers {
+                if let Some(&p) = max_access_by_local.get(c) {
+                    if p >= b.start {
+                        end = end.max(p);
+                    }
+                }
+            }
+            if b.escaped {
+                end = fn_end.max(end);
+            }
+            end.max(b.min_end)
+        })
+        .collect();
+    // 载体上的子借用把父借用一起撑长（reborrow）：建立“子借用 → 父借用”的依赖边，
+    // 用工作队列把结束点沿载体链传播到不动点。
+    let mut by_local: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (j, b) in borrows.iter().enumerate() {
+        by_local.entry(b.local).or_default().push(j);
+    }
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); borrows.len()];
+    for (k, b) in borrows.iter().enumerate() {
+        for c in &b.carriers {
+            if let Some(js) = by_local.get(c) {
+                for &j in js {
+                    if j != k {
+                        dependents[j].push(k);
+                    }
+                }
+            }
+        }
+    }
+    let mut queue: VecDeque<usize> = (0..borrows.len()).collect();
+    while let Some(j) = queue.pop_front() {
+        let child_end = ends[j];
+        for &k in &dependents[j] {
+            if ends[k] < child_end {
+                ends[k] = child_end;
+                queue.push_back(k);
+            }
+        }
+    }
+    if std::env::var("LX_BORROW_DEBUG").is_ok() {
+        for (k, b) in borrows.iter().enumerate() {
+            eprintln!(
+                "BORROW #{k} local={} path={:?} mut={} start={} min_end={} end={} escaped={} carriers={:?} region={} -> 区间 [{},{}]",
+                b.local,
+                b.path,
+                b.mutable,
+                b.start,
+                b.min_end,
+                b.end,
+                b.escaped,
+                b.carriers,
+                b.region,
+                b.start,
+                ends[k]
+            );
+        }
+        for a in accesses {
+            eprintln!(
+                "ACCESS local={} path={:?} point={} kind={:?} region={}",
+                a.local, a.path, a.point, a.kind, a.region
+            );
+        }
+    }
+    let mut out = Vec::new();
+    for (k, b) in borrows.iter().enumerate() {
+        let end = ends[k];
+        let Some(indices) = accesses_by_site.get(&(b.local, b.region)) else {
+            continue;
+        };
+        for &ai in indices {
+            let a = &accesses[ai];
+            if !path_overlap(&a.path, &b.path) {
+                continue;
+            }
+            if a.point < b.start || a.point > end {
+                continue;
+            }
+            if !b.mutable && a.kind == AccessKind::Read {
+                continue;
+            }
+            out.push(crate::fcache::BorrowConflictData {
+                start: b.start,
+                path: b.path.clone(),
+                mutable: b.mutable,
+                kind: match a.kind {
+                    AccessKind::Read => 0,
+                    AccessKind::Write => 1,
+                    AccessKind::Move => 2,
+                },
+                span: b.span,
+            });
+        }
+    }
+    out
+}
+
+fn borrow_conflict_diag(c: &crate::fcache::BorrowConflictData) -> Option<Diag> {
+    let kind = match c.kind {
+        0 => AccessKind::Read,
+        1 => AccessKind::Write,
+        _ => AccessKind::Move,
+    };
+    let path_text = if c.path.is_empty() {
+        String::new()
+    } else {
+        format!(" 的字段 `{}`", c.path.join("."))
+    };
+    let msg = match (c.mutable, kind) {
+        (true, AccessKind::Read) => format!(
+            "`&mut` 借用存续期间读取了同一位置{}（借用开始于第 {} 个顺序点）",
+            path_text, c.start
+        ),
+        (true, _) => format!("`&mut` 借用存续期间移动或改写了同一位置{}", path_text),
+        (false, AccessKind::Read) => return None,
+        (false, _) => format!("共享借用存续期间移动或改写了同一位置{}", path_text),
+    };
+    let code: &'static str = if c.kind == 1 || c.kind == 2 {
+        "LX0217"
+    } else {
+        "LX0216"
+    };
+    Some(Diag::new(code, msg, c.span))
 }
 
 /// 两个字段路径是否重叠：一方是另一方的前缀即视为重叠（`[]` 与任意路径重叠）。

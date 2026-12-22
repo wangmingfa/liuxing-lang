@@ -13,7 +13,7 @@
 //!
 //! 诊断的行号会映射回 `.md` 的真实行号（在单元源码前补空行实现）。
 
-use crate::{codegen, diagnostics, dslcfg, lexer, parser, sema};
+use crate::{codegen, diagnostics, dslcfg, sema};
 
 /// 文档中的一个围栏代码块。
 struct Block {
@@ -354,8 +354,7 @@ fn attempt_block_reuse(
     let want_fail = b.has_flag("should-fail");
 
     let mut diags = Vec::new();
-    let tokens = lexer::lex(src, &mut diags);
-    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
+    let program = crate::pcache::parse_block_cached(src, cfg, &mut diags);
     let mut warned = tolerate_warnings(b, &mut diags);
 
     if !diags.is_empty() {
@@ -416,8 +415,7 @@ fn attempt_block(
     let want_fail = b.has_flag("should-fail");
 
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&text, &mut diags);
-    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
+    let program = crate::pcache::parse_block_cached(&text, cfg, &mut diags);
     let mut warned = tolerate_warnings(b, &mut diags);
 
     if !diags.is_empty() {
@@ -1090,9 +1088,7 @@ fn exec_block(b: &Block, path: &str, idx: usize, cfg: &dslcfg::DslConfig) -> Run
     let src = format!("{}{}", unit_source(b), crate::module::core_prelude());
 
     let mut diags = Vec::new();
-    let tokens = lexer::lex(&src, &mut diags);
-    let program = parser::parse_program_with_dsl(&tokens, &mut diags, cfg);
-    let mut program = program;
+    let mut program = crate::pcache::parse_block_cached(&src, cfg, &mut diags);
     if diags.is_empty() {
         // 构建路径：归一命名实参/默认值，codegen 只看位置实参
         let (lowered, sema_diags) = sema::check_and_lower(&program);

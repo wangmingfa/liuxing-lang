@@ -322,3 +322,177 @@ fn frontend_cache_replays_generic_trait_instances() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn frontend_cache_root_declarations_invalidate_independently() {
+    let dir = temp_root("root-granular");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    std::fs::write(
+        &src,
+        "use @a::go\n\nfn helper(x~: i32, y~: i32 = 5): i32 {\n    x + y\n}\n\nfn other(): i32 {\n    9\n}\n\nfn main() {\n    println(go() + helper(x = 2) + other())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(p.join("a.lx"), "pub fn go(): i32 {\n    helper(x = 1)\n}\n")
+        .expect("写 a.lx 失败");
+
+    let mut c1 = build_cmd(&src);
+    with_fe_env(&mut c1, &dir);
+    let out1 = emit_c(&mut c1, "首次 build");
+    let (h1, m1) = fe_stats(&out1.stderr);
+    assert_eq!(h1, 0, "首次不应命中：{h1}/{m1}");
+    assert!(m1 >= 6, "core + a + 根声明项应分别 miss：{h1}/{m1}");
+    let total = h1 + m1;
+    let first_c = read_c(&src);
+
+    // 只改 `other` 函数体：只有它一个根声明 key miss，`helper` / `main` / a / core 都命中。
+    std::fs::write(
+        &src,
+        "use @a::go\n\nfn helper(x~: i32, y~: i32 = 5): i32 {\n    x + y\n}\n\nfn other(): i32 {\n    10\n}\n\nfn main() {\n    println(go() + helper(x = 2) + other())\n}\n",
+    )
+    .expect("改 other 失败");
+    let mut c2 = build_cmd(&src);
+    with_fe_env(&mut c2, &dir);
+    let out2 = emit_c(&mut c2, "只改 other 后 build");
+    let (h2, m2) = fe_stats(&out2.stderr);
+    assert_eq!(m2, 1, "改 other 函数体只应让 other 根声明 miss：{h2}/{m2}");
+    assert_eq!(h2 + 1, total, "其他根声明 / a / core 应命中：{h2}/{m2}");
+    assert_ne!(read_c(&src), first_c, "产物应体现 other 改动");
+
+    // 改 `helper` 默认值（接口指纹变化）：helper 自身、引用它的根声明 main、
+    // 以及引用它的模块 a 重查；无关根声明 other 与 core 继续命中。
+    std::fs::write(
+        &src,
+        "use @a::go\n\nfn helper(x~: i32, y~: i32 = 10): i32 {\n    x + y\n}\n\nfn other(): i32 {\n    10\n}\n\nfn main() {\n    println(go() + helper(x = 2) + other())\n}\n",
+    )
+    .expect("改 helper 默认值失败");
+    let mut c3 = build_cmd(&src);
+    with_fe_env(&mut c3, &dir);
+    let out3 = emit_c(&mut c3, "改 helper 接口后 build");
+    let (h3, m3) = fe_stats(&out3.stderr);
+    assert_eq!(
+        m3, 3,
+        "应只重查 helper / main 根声明与引用它的模块 a：{h3}/{m3}"
+    );
+    assert_eq!(h3 + 3, total, "other 与 core 应命中：{h3}/{m3}");
+    let (ph3, pm3) = parse_stats(&out3.stderr).expect("改根文件后应有 parse 统计行");
+    assert_eq!(pm3, 1, "根文件源码变化只重析根片段：{ph3}/{pm3}");
+
+    // 只改模块 a 的实现（接口不变）：只有 a 重查，根文件 main 继续命中。
+    std::fs::write(
+        p.join("a.lx"),
+        "pub fn go(): i32 {\n    helper(x = 1) + 1\n}\n",
+    )
+    .expect("改 a 实现失败");
+    let mut c4 = build_cmd(&src);
+    with_fe_env(&mut c4, &dir);
+    let out4 = emit_c(&mut c4, "改 a 实现后 build");
+    let (h4, m4) = fe_stats(&out4.stderr);
+    assert_eq!(m4, 1, "模块实现变更只应重查 a：{h4}/{m4}");
+    assert_eq!(h4 + 1, total, "根声明与 core 应继续命中：{h4}/{m4}");
+
+    // 改模块 a 的接口（新增带默认值的形参，调用方源码不变）：a、根级
+    // `use @a::go` 与引用 `go` 的根声明 main 重查；helper/other/core 仍命中。
+    std::fs::write(
+        p.join("a.lx"),
+        "pub fn go(z~: i32 = 0): i32 {\n    helper(x = 1) + z\n}\n",
+    )
+    .expect("改 a 接口失败");
+    let mut c5 = build_cmd(&src);
+    with_fe_env(&mut c5, &dir);
+    let out5 = emit_c(&mut c5, "改 a 接口后 build");
+    let (h5, m5) = fe_stats(&out5.stderr);
+    assert_eq!(
+        m5, 3,
+        "a、根 use 与引用其接口的根声明 main 应重查：{h5}/{m5}"
+    );
+    assert_eq!(h5 + 3, total, "helper/other/core 应继续命中：{h5}/{m5}");
+    let (ph5, pm5) = parse_stats(&out5.stderr).expect("改 a 接口后应有 parse 统计行");
+    assert_eq!(pm5, 1, "只改 a 源文件应只重析 a 片段：{ph5}/{pm5}");
+    let cached_c = read_c(&src);
+
+    let mut full = build_cmd(&src);
+    with_fe_env(&mut full, &dir);
+    full.env("LX_NO_FRONTEND_CACHE", "1");
+    emit_c(&mut full, "关闭缓存 build");
+    assert_eq!(read_c(&src), cached_c, "根声明局部失效产物应与全量一致");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frontend_cache_replays_borrow_conflicts_after_point_base_shifts() {
+    let dir = temp_root("borrow-shift");
+    let p = dir.join("proj");
+    std::fs::create_dir_all(&p).expect("建工程目录失败");
+    let src = p.join("main.lx");
+    let pad = p.join("aa.lx");
+    std::fs::write(
+        &src,
+        "use @aa::pad\nuse @bad::oops\n\nfn main() {\n    println(pad() + oops())\n}\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(&pad, "pub fn pad(): i32 {\n    1\n}\n").expect("写 aa.lx 失败");
+    std::fs::write(
+        p.join("bad.lx"),
+        "pub fn oops(): i32 {\n    let mut x = 1\n    let r = &x\n    x = 2\n    *r\n}\n",
+    )
+    .expect("写 bad.lx 失败");
+
+    let run = |fe_off: bool| {
+        let mut c = build_cmd(&src);
+        with_fe_env(&mut c, &dir);
+        if fe_off {
+            c.env("LX_NO_FRONTEND_CACHE", "1");
+        }
+        let out = c.output().expect("启动 lx 失败");
+        let text = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.success(), text)
+    };
+    let body = |s: &str| {
+        s.lines()
+            .filter(|l| {
+                !l.starts_with("frontend-cache: ") && !l.starts_with("frontend-parse-cache: ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let (ok1, err1) = run(false);
+    assert!(
+        !ok1 && err1.contains("bad.lx:3:13"),
+        "首次应报借用冲突：\n{err1}"
+    );
+
+    // 在前面的模块 aa 里增加会占用 sema 点的借用访问：bad 的 borrow 日志
+    // 在全局点空间里的起点随之后移。bad 源文件未改应命中缓存，但冲突重放
+    // 必须按新的 point_base 平移并保持原始 span。
+    std::fs::write(
+        &pad,
+        "pub fn pad(): i32 {\n    let mut a = 1\n    let ra = &a\n    println(*ra)\n    let mut b = 2\n    let rb = &mut b\n    *rb = 3\n    println(b)\n    let mut c = 4\n    let rc = &c\n    println(*rc)\n    a + b + c\n}\n",
+    )
+    .expect("改 aa.lx 失败");
+    let (ok2, err2) = run(false);
+    assert!(!ok2, "改 aa 后仍应失败：\n{err2}");
+    let (h2, _m2) = fe_stats(err2.as_bytes());
+    assert!(h2 >= 1, "bad 模块应命中前端缓存：{h2}");
+    assert!(
+        err2.contains("bad.lx:3:13"),
+        "重放 span 应指回原位置：\n{err2}"
+    );
+    let (ok_full, err_full) = run(true);
+    assert!(!ok_full);
+    assert_eq!(
+        body(&err1),
+        body(&err_full),
+        "改 aa 前后 bad 的完整诊断文本应一致"
+    );
+    assert_eq!(
+        body(&err2),
+        body(&err_full),
+        "命中缓存重放的诊断应与关闭缓存全量一致"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

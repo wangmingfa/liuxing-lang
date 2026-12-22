@@ -9,7 +9,7 @@
 //! 体），任一签名变化会让全部模块缓存失效并退回完整检查，保证跨模块语义不漂移。
 //! span 落盘时经 `SourceMap` 转成（原路径，局部偏移），不受其它模块改长改短影响。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::ast::*;
@@ -19,7 +19,7 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC002";
+const MAGIC: &[u8; 8] = b"LXFEC003";
 
 struct Fnv64(u64);
 
@@ -110,6 +110,19 @@ pub struct AccessData {
     pub span: Span,
 }
 
+/// 单元内借用冲突的唯一产物：只存相对单元起点的点号与路径/类型信息，
+/// 回放时按当前 `point_base` 重建诊断文案（点号不能跨运行冻结）。
+#[derive(Clone, Debug)]
+pub struct BorrowConflictData {
+    /// 相对该单元起始 `point_base` 的借用开始点。
+    pub start: usize,
+    pub path: Vec<String>,
+    pub mutable: bool,
+    /// 0=Read, 1=Write, 2=Move
+    pub kind: u8,
+    pub span: Span,
+}
+
 /// 一个顶层模块的 sema 体检查产物（span 已还原到当前展开坐标）。
 #[derive(Clone, Debug, Default)]
 pub struct UnitCache {
@@ -118,8 +131,7 @@ pub struct UnitCache {
     pub let_types: Vec<(usize, Type)>,
     pub suspend_edges: Vec<(String, Vec<String>)>,
     pub await_sites: Vec<AwaitSiteData>,
-    pub borrows: Vec<BorrowData>,
-    pub accesses: Vec<AccessData>,
+    pub borrow_conflicts: Vec<BorrowConflictData>,
     pub dyn_refs: Vec<(String, Vec<(String, crate::sema::Ty)>, Span)>,
     /// 本模块体里合成的多 trait object 交集元数据（key, members, ancestors union）。
     pub dyn_joins: Vec<(String, Vec<String>, Vec<String>)>,
@@ -218,29 +230,92 @@ fn scan_module_refs(src: &str, known: &HashSet<String>) -> BTreeSet<String> {
     out
 }
 
-fn interface_hash_item(item: &Item) -> u64 {
-    let mut enc = Enc::new(None);
-    enc_items(&mut enc, std::slice::from_ref(item));
+/// 扫描一段源码里出现的指定标识符集合（根声明名依赖用；按词法 token，
+/// 不做名字解析——局部同名只会保守多带一个接口，不会漏依赖）。
+fn scan_ident_refs(src: &str, candidates: &HashSet<String>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if candidates.is_empty() {
+        return out;
+    }
+    let mut diags = Vec::new();
+    for t in lex(src, &mut diags) {
+        if let Tok::Ident(n) = &t.tok
+            && candidates.contains(n)
+        {
+            out.insert(n.clone());
+        }
+    }
+    out
+}
+
+fn type_head_name(t: &Type) -> Option<String> {
+    match t {
+        Type::Path { path, .. } => path.last().cloned(),
+        Type::Ref { inner, .. } => type_head_name(inner),
+        _ => None,
+    }
+}
+
+fn item_decl_name(item: &Item) -> Option<String> {
+    match item {
+        Item::Fn(f) => Some(f.name.clone()),
+        Item::Struct(s) => Some(s.name.clone()),
+        Item::Enum(e) => Some(e.name.clone()),
+        Item::Trait(t) => Some(t.name.clone()),
+        Item::TypeAlias(t) => Some(t.name.clone()),
+        Item::ExternType(t) => Some(t.name.clone()),
+        Item::Const(c) => Some(c.name.clone()),
+        Item::GlobalLet(g) => Some(g.name.clone()),
+        Item::Impl(_) | Item::Mod(_) | Item::Use(_) => None,
+    }
+}
+
+fn hash_enc(enc: &Enc<'_>) -> u64 {
     let mut h = Fnv64::new();
     h.feed(&enc.buf);
     h.finish()
 }
 
-fn interface_hash_root(program: &Program) -> u64 {
-    let mut enc = Enc::new(None);
-    let n = program
-        .items
-        .iter()
-        .filter(|i| !matches!(i, Item::Mod(_)))
-        .count();
-    enc.usize(n);
-    for item in &program.items {
-        if !matches!(item, Item::Mod(_)) {
-            enc_item(&mut enc, item);
+fn expand_root_seeds(
+    seeds: &BTreeSet<String>,
+    root_closures: &HashMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for s in seeds {
+        if let Some(c) = root_closures.get(s) {
+            out.extend(c.iter().cloned());
         }
     }
-    enc.vec(&program.pkg_deps, |e, s| e.str(s));
-    enc.vec(&program.pkg_prefixes, |e, s| e.str(s));
+    out
+}
+
+/// 写入一组根声明的接口闭包 + 这些声明引用到的顶层模块接口，并把模块依赖
+/// 并入 `mods`（供调用方随后写模块接口）。返回展开后的根声明名集合。
+fn feed_root_deps(
+    h: &mut Fnv64,
+    seeds: &BTreeSet<String>,
+    root_closures: &HashMap<String, BTreeSet<String>>,
+    root_ifaces: &HashMap<String, u64>,
+    root_dep_mods: &HashMap<String, BTreeSet<String>>,
+    mods: &mut BTreeSet<String>,
+) -> BTreeSet<String> {
+    let expanded = expand_root_seeds(seeds, root_closures);
+    for n in &expanded {
+        if let Some(v) = root_ifaces.get(n) {
+            h.feed_str("root-decl");
+            h.feed_str(n);
+            h.feed_str(&format!("{v:016x}"));
+        }
+        if let Some(ms) = root_dep_mods.get(n) {
+            mods.extend(ms.iter().cloned());
+        }
+    }
+    expanded
+}
+
+fn interface_hash_item(item: &Item) -> u64 {
+    let mut enc = Enc::new(None);
+    enc_items(&mut enc, std::slice::from_ref(item));
     let mut h = Fnv64::new();
     h.feed(&enc.buf);
     h.finish()
@@ -265,7 +340,6 @@ impl Session {
                     _ => None,
                 })
                 .collect();
-            // 每个顶层模块自己的接口指纹；根文件直接声明单独一份 aggregate。
             let mut mod_iface: HashMap<String, u64> = HashMap::new();
             for item in &program.items {
                 if let Item::Mod(m) = item {
@@ -273,8 +347,6 @@ impl Session {
                 }
             }
             let core_iface = mod_iface.get("core").copied();
-            let root_iface = interface_hash_root(program);
-
             let feed_iface = |h: &mut Fnv64, name: &str| {
                 if let Some(v) = mod_iface.get(name) {
                     h.feed_str(name);
@@ -282,22 +354,206 @@ impl Session {
                 }
             };
 
-            // 模块键：自身源内容 + 自身接口 + 只包含它引用到的模块接口（外加
-            // core 与根声明），不再把全程序接口指纹揉进每个模块键。
-            for item in &program.items {
-                let Item::Mod(m) = item else { continue };
-                let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-unit-v2");
-                h.feed_str(binary_id);
-                h.feed_str(&m.name);
-                feed_iface(&mut h, &m.name);
+            // 包级依赖/前缀进每个键（旧版揉在根声明聚合指纹里）。
+            let pkg_iface = {
+                let mut enc = Enc::new(None);
+                enc.vec(&program.pkg_deps, |e, s| e.str(s));
+                enc.vec(&program.pkg_prefixes, |e, s| e.str(s));
+                hash_enc(&enc)
+            };
+
+            // 根文件直接声明按「声明的公开名字」分组：
+            // - Fn/Struct/Enum/Trait/TypeAlias/ExternType/Const/GlobalLet 归到自身名字；
+            // - Impl 归到目标类型名（以及 trait 名，若它们是根声明）；
+            // - 归不到根名字的 Use / Impl 进全局根接口（保守地进每个模块键）。
+            let declared_names: HashSet<String> = program
+                .items
+                .iter()
+                .filter(|i| !matches!(i, Item::Mod(_) | Item::Impl(_)))
+                .filter_map(item_decl_name)
+                .collect();
+            let root_idxs: Vec<usize> = program
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| !matches!(i, Item::Mod(_)))
+                .map(|(i, _)| i)
+                .collect();
+            // 根文件的声明 span 只标到起始关键字（`fn` / `struct` / …），
+            // 依赖扫描需要整段声明：按根文件内的起始偏移排序，每项取到下一项
+            // 起点（最后一项取到根文件末尾）的原文。属性可能在关键字之前，起点
+            // 一并纳入属性 span，避免漏掉 derive/ffi 里的名字。
+            let mut root_starts: Vec<(usize, usize)> = root_idxs
+                .iter()
+                .map(|&i| {
+                    let item = &program.items[i];
+                    let mut start = sm.map_span(item_span(item)).1.start;
+                    let attrs: &[Attr] = match item {
+                        Item::Fn(f) => &f.attrs,
+                        Item::Struct(x) => &x.attrs,
+                        Item::Enum(x) => &x.attrs,
+                        _ => &[],
+                    };
+                    for a in attrs {
+                        start = start.min(sm.map_span(a.span).1.start);
+                    }
+                    (start, i)
+                })
+                .collect();
+            root_starts.sort();
+            let root_src = sm.root_source();
+            let mut root_texts: HashMap<usize, String> = HashMap::new();
+            for pos in 0..root_starts.len() {
+                let (start, idx) = root_starts[pos];
+                let start = start.min(root_src.len());
+                let end = root_starts
+                    .get(pos + 1)
+                    .map(|&(s, _)| s.min(root_src.len()))
+                    .unwrap_or(root_src.len())
+                    .max(start);
+                root_texts.insert(idx, root_src[start..end].to_string());
+            }
+            let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut global_idxs: Vec<usize> = Vec::new();
+            let mut names_by_idx: HashMap<usize, Vec<String>> = HashMap::new();
+            for &i in &root_idxs {
+                let mut names: Vec<String> = match &program.items[i] {
+                    Item::Impl(b) => {
+                        let mut v = Vec::new();
+                        if let Some(n) = type_head_name(&b.target)
+                            && declared_names.contains(&n)
+                        {
+                            v.push(n);
+                        }
+                        if let Some(tr) = &b.trait_path
+                            && let Some(n) = tr.path.last()
+                            && declared_names.contains(n)
+                            && !v.contains(n)
+                        {
+                            v.push(n.clone());
+                        }
+                        v
+                    }
+                    other => item_decl_name(other).into_iter().collect(),
+                };
+                names.sort();
+                names.dedup();
+                if names.is_empty() {
+                    global_idxs.push(i);
+                } else {
+                    for n in &names {
+                        groups.entry(n.clone()).or_default().push(i);
+                    }
+                    names_by_idx.insert(i, names);
+                }
+            }
+
+            // 每个根声明组的接口指纹（只含声明签名/字段，不含函数体）。
+            let mut root_ifaces: HashMap<String, u64> = HashMap::new();
+            for (name, idxs) in &groups {
+                let mut enc = Enc::new(None);
+                enc.usize(idxs.len());
+                for &i in idxs {
+                    enc_item(&mut enc, &program.items[i]);
+                }
+                root_ifaces.insert(name.clone(), hash_enc(&enc));
+            }
+            let mut global_enc = Enc::new(None);
+            global_enc.usize(global_idxs.len());
+            for &i in &global_idxs {
+                enc_item(&mut global_enc, &program.items[i]);
+            }
+            let global_iface = hash_enc(&global_enc);
+
+            // 根声明之间的名字依赖（词法扫描，保守但不会漏）。
+            let mut root_deps: HashMap<String, BTreeSet<String>> = HashMap::new();
+            let mut root_mod_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for (name, idxs) in &groups {
+                let mut deps = BTreeSet::new();
+                let mut mods = BTreeSet::new();
+                for &i in idxs {
+                    let text = &root_texts[&i];
+                    for r in scan_ident_refs(text, &declared_names) {
+                        if &r != name {
+                            deps.insert(r);
+                        }
+                    }
+                    mods.extend(scan_module_refs(text, &known));
+                }
+                root_deps.insert(name.clone(), deps);
+                root_mod_refs.insert(name.clone(), mods);
+            }
+            let mut root_closures: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for name in groups.keys() {
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![name.clone()];
+                while let Some(n) = stack.pop() {
+                    if !seen.insert(n.clone()) {
+                        continue;
+                    }
+                    if let Some(ds) = root_deps.get(&n) {
+                        for d in ds {
+                            if !seen.contains(d) {
+                                stack.push(d.clone());
+                            }
+                        }
+                    }
+                }
+                root_closures.insert(name.clone(), seen);
+            }
+            let root_dep_mods: HashMap<String, BTreeSet<String>> = root_closures
+                .iter()
+                .map(|(name, cl)| {
+                    let mut mods = BTreeSet::new();
+                    for n in cl {
+                        if let Some(ms) = root_mod_refs.get(n) {
+                            mods.extend(ms.iter().cloned());
+                        }
+                    }
+                    (name.clone(), mods)
+                })
+                .collect();
+
+            // 根级 `use` 的符号绑定 → 它引用的模块：根声明/模块源码里用到这个
+            // 绑定名时只带上对应模块接口，而不是把所有 `use` 的模块依赖塞进
+            // 公共部分（否则改任一被根 `use` 的模块会让 core/无关声明全失效）。
+            let mut import_refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+            for &i in &root_idxs {
+                if let Item::Use(u) = &program.items[i] {
+                    let last = u.path.last().cloned().unwrap_or_default();
+                    let bind = u.alias.clone().unwrap_or(last);
+                    if !bind.is_empty() {
+                        let mods = scan_module_refs(&root_texts[&i], &known);
+                        import_refs.entry(bind).or_default().extend(mods);
+                    }
+                }
+            }
+            let import_names: HashSet<String> = import_refs.keys().cloned().collect();
+
+            let feed_common = |h: &mut Fnv64| {
+                h.feed_str("pkg");
+                h.feed_str(&format!("{pkg_iface:016x}"));
+                h.feed_str("global-root");
+                h.feed_str(&format!("{global_iface:016x}"));
                 if let Some(v) = core_iface {
                     h.feed_str("core");
                     h.feed_str(&format!("{v:016x}"));
                 }
-                h.feed_str("root");
-                h.feed_str(&format!("{root_iface:016x}"));
+            };
+
+            // 模块键：自身源内容 + 自身接口 + 引用到的模块接口 + 引用到的根声明
+            // 接口闭包（不再把所有根声明聚合指纹塞进每个模块键）。
+            for item in &program.items {
+                let Item::Mod(m) = item else { continue };
+                let mut h = Fnv64::new();
+                h.feed_str("lx-frontend-unit-v3");
+                h.feed_str(binary_id);
+                h.feed_str(&m.name);
+                feed_common(&mut h);
+                feed_iface(&mut h, &m.name);
                 let mut refs = BTreeSet::new();
+                let mut root_seeds = BTreeSet::new();
+                let mut import_mods = BTreeSet::new();
                 let mut chunks = sm.chunks_in_span(m.span);
                 chunks.sort_by(|a, b| a.0.cmp(&b.0));
                 chunks.dedup_by(|a, b| a.0 == b.0 && a.1.as_ref() == b.1.as_ref());
@@ -307,9 +563,24 @@ impl Session {
                     h.feed_str(src);
                     if seen.insert((path.clone(), src.as_ref().to_string())) {
                         refs.extend(scan_module_refs(src, &known));
+                        root_seeds.extend(scan_ident_refs(src, &declared_names));
+                        for id in scan_ident_refs(src, &import_names) {
+                            if let Some(ms) = import_refs.get(&id) {
+                                import_mods.extend(ms.iter().cloned());
+                            }
+                        }
                     }
                 }
                 refs.remove(&m.name);
+                refs.extend(import_mods);
+                feed_root_deps(
+                    &mut h,
+                    &root_seeds,
+                    &root_closures,
+                    &root_ifaces,
+                    &root_dep_mods,
+                    &mut refs,
+                );
                 for dep in &refs {
                     feed_iface(&mut h, dep);
                 }
@@ -319,22 +590,34 @@ impl Session {
                 );
             }
 
-            // 根文件直接项：按项文本缓存，各自只依赖根声明 aggregate 与根文件里
-            // 引用到的顶层模块接口；改一个根函数的函数体只让这一项 miss。
-            let root_refs = scan_module_refs(sm.root_source(), &known);
-            for (idx, item) in program.items.iter().enumerate() {
-                if matches!(item, Item::Mod(_)) {
-                    continue;
-                }
+            // 根文件直接项：按项文本缓存，各自只依赖该项引用到的根声明接口
+            // 闭包、根文件/全局根接口与引用到的顶层模块接口。
+            for &idx in &root_idxs {
+                let item = &program.items[idx];
+                let text = &root_texts[&idx];
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-root-v2");
+                h.feed_str("lx-frontend-root-v3");
                 h.feed_str(binary_id);
-                h.feed_str(&format!("{root_iface:016x}"));
-                if let Some(v) = core_iface {
-                    h.feed_str("core");
-                    h.feed_str(&format!("{v:016x}"));
+                feed_common(&mut h);
+                let mut refs = scan_module_refs(text, &known);
+                for id in scan_ident_refs(text, &import_names) {
+                    if let Some(ms) = import_refs.get(&id) {
+                        refs.extend(ms.iter().cloned());
+                    }
                 }
-                for dep in &root_refs {
+                let mut root_seeds = scan_ident_refs(text, &declared_names);
+                if let Some(ns) = names_by_idx.get(&idx) {
+                    root_seeds.extend(ns.iter().cloned());
+                }
+                feed_root_deps(
+                    &mut h,
+                    &root_seeds,
+                    &root_closures,
+                    &root_ifaces,
+                    &root_dep_mods,
+                    &mut refs,
+                );
+                for dep in &refs {
                     feed_iface(&mut h, dep);
                 }
                 let mut ie = Enc::new(None);
@@ -453,27 +736,12 @@ fn encode_unit(enc: &mut Enc<'_>, u: &UnitCache) {
         e.opt(&a.task_kind, |e, k| e.u8(*k));
         e.span(a.span);
     });
-    enc.vec(&u.borrows, |e, b| {
-        e.usize(b.local);
-        e.path(&b.path);
-        e.bool(b.mutable);
-        e.usize(b.start);
-        e.usize(b.end);
-        e.bool(b.escaped);
-        e.bool(b.escape_on_bind);
-        e.usize(b.min_end);
-        e.vec(&b.carriers, |e, x| e.usize(*x));
-        e.span(b.span);
-        e.usize(b.region);
-        e.usize(b.scope);
-    });
-    enc.vec(&u.accesses, |e, a| {
-        e.usize(a.point);
-        e.usize(a.local);
-        e.path(&a.path);
-        e.u8(a.kind);
-        e.usize(a.region);
-        e.span(a.span);
+    enc.vec(&u.borrow_conflicts, |e, c| {
+        e.usize(c.start);
+        e.path(&c.path);
+        e.bool(c.mutable);
+        e.u8(c.kind);
+        e.span(c.span);
     });
     enc.vec(&u.dyn_refs, |e, (name, bindings, span)| {
         e.str(name);
@@ -541,29 +809,12 @@ fn decode_unit(dec: &mut Dec<'_>) -> Option<UnitCache> {
             span: d.span()?,
         })
     })?;
-    let borrows = dec.vec(|d| {
-        Some(BorrowData {
-            local: d.usize()?,
+    let borrow_conflicts = dec.vec(|d| {
+        Some(BorrowConflictData {
+            start: d.usize()?,
             path: d.path()?,
             mutable: d.bool()?,
-            start: d.usize()?,
-            end: d.usize()?,
-            escaped: d.bool()?,
-            escape_on_bind: d.bool()?,
-            min_end: d.usize()?,
-            carriers: d.vec(|d| d.usize())?,
-            span: d.span()?,
-            region: d.usize()?,
-            scope: d.usize()?,
-        })
-    })?;
-    let accesses = dec.vec(|d| {
-        Some(AccessData {
-            point: d.usize()?,
-            local: d.usize()?,
-            path: d.path()?,
             kind: d.u8()?,
-            region: d.usize()?,
             span: d.span()?,
         })
     })?;
@@ -592,8 +843,7 @@ fn decode_unit(dec: &mut Dec<'_>) -> Option<UnitCache> {
         let_types,
         suspend_edges,
         await_sites,
-        borrows,
-        accesses,
+        borrow_conflicts,
         dyn_refs,
         dyn_joins,
         trait_insts,
