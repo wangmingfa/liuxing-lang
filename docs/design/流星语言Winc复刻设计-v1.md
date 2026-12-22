@@ -330,6 +330,32 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `interaction_check` 覆盖诊断翻页/回绕/面板过滤跳转、补全前缀过滤与退格、多动作
   选择器、`format_on_save` 落盘，并同步 33 action/24 命令/配置断言。
 
+- 进展（12-22 第五批，M4 收尾）：签名帮助、文档/工作区符号与 inlay hints。
+  `keys.lx` 新增 `lsp_signature`/`lsp_document_symbols`/`lsp_workspace_symbols`/
+  `lsp_inlay_hints`（默认 `Alt+K`/`Cmd/Ctrl+Shift+O`/`Cmd/Ctrl+T`/`Alt+I`，action 共 37 个）；
+  `palette.lx` 新增对应 4 个命令（共 28 个）与 `PALETTE_SYMBOLS`；`lsp.lx` 的
+  `ServerCapabilities` 扩展 `signature_help`/`document_symbols`/`workspace_symbols`/
+  `inlay_hints`，initialize 客户端能力补充 `signatureHelp`/`documentSymbol`/`inlayHint`，
+  新增 `LspSignatureHelp`/`LspSignature`/`LspParameter`/`LspSymbol`/`LspInlayHint` 类型、
+  `signature_help_params`/`document_symbol_params`/`workspace_symbol_params`/
+  `inlay_hint_params` 以及 `parse_signature_help_response`（签名、文档、参数与活动索引）、
+  `parse_document_symbols_response`（`DocumentSymbol.children` 递归展平并保留 depth，
+  兼容 `SymbolInformation.location`）、`parse_workspace_symbols_response`（location 与
+  containerName）和 `parse_inlay_hints_response`（字符串/分段 label 拼接）；`editor.lx`
+  新增签名浮层 `lsp_signature`（请求-响应解析后格式化为 `label + 文档 + ▸ 活动参数`
+  多行文本，`lsp_close_completion`/任意键关闭），文档符号响应打开 `PALETTE_SYMBOLS`
+  过滤面板、工作区符号先打开面板再异步填充刷新，符号面板支持层级缩进/详情/路径位置
+  展示、无匹配或子串过滤、回车跨文件跳转（`lsp_goto_symbol`，状态栏 `Symbol: <name>`），
+  inlay hints `lsp_toggle_inlay_hints` 首次开启请求整文档范围并缓存、再次触发关闭清空；
+  `view.lx` 新增签名帮助浮层分支、符号面板标题/高度与编辑行尾灰字 inlay hints 渲染；
+  `app.lx` 点击关闭纳入 `lsp_signature`；`main.lx` 新增 `LspSignature`/
+  `LspDocumentSymbols`/`LspWorkspaceSymbols`/`LspInlayHints` 按键脚本；
+  `fake_lsp_server.py` 声明四项能力并返回签名、三层文档符号、工作区符号与分段 label
+  inlay hints；`interaction_check` 覆盖签名浮层打开/关闭、文档符号过滤跳转、工作区符号
+  跨文件跳转、inlay hints 开关与视图渲染，并同步 37 action/28 命令/键位提示断言。
+  M4 计划项（协议层、编辑器接入、交互入口、诊断/补全/动作/保存格式化、签名/符号/inlay）
+  全部完成。
+
 ### M5：Git 集成
 
 - 状态栏分支/改动计数、差异视图、暂存与提交、冲突标记、文件历史入口。

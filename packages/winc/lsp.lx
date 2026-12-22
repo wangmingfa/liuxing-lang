@@ -586,6 +586,42 @@ pub struct LspCodeAction {
     pub edits: Vec<LspFileEdit>,
 }
 
+pub copy struct LspParameter {
+    pub label: str,
+    pub documentation: str,
+}
+
+pub struct LspSignature {
+    pub label: str,
+    pub documentation: str,
+    pub parameters: Vec<LspParameter>,
+}
+
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignature>,
+    pub active_signature: i64,
+    pub active_parameter: i64,
+}
+
+/// 文档/工作区符号（扁平化后供面板过滤与跳转；depth 保留层级缩进）。
+pub copy struct LspSymbol {
+    pub name: str,
+    pub detail: str,
+    pub uri: str,
+    pub path: str,
+    pub line: i64,
+    pub character: i64,
+    pub kind: i64,
+    pub depth: i64,
+}
+
+pub copy struct LspInlayHint {
+    pub line: i64,
+    pub character: i64,
+    pub label: str,
+    pub kind: i64,
+}
+
 pub copy struct ServerCapabilities {
     pub server_name: str,
     pub completion: bool,
@@ -594,6 +630,10 @@ pub copy struct ServerCapabilities {
     pub rename: bool,
     pub formatting: bool,
     pub code_action: bool,
+    pub signature_help: bool,
+    pub document_symbols: bool,
+    pub workspace_symbols: bool,
+    pub inlay_hints: bool,
     /// textDocumentSync.change：0 无 / 1 全文 / 2 增量。
     pub sync_kind: i64,
     pub open_close: bool,
@@ -608,6 +648,10 @@ pub fn default_server_capabilities(): ServerCapabilities {
         rename: false,
         formatting: false,
         code_action: false,
+        signature_help: false,
+        document_symbols: false,
+        workspace_symbols: false,
+        inlay_hints: false,
         sync_kind: 0i64,
         open_close: false,
     }
@@ -796,6 +840,13 @@ pub fn initialize_params(root_path: str): Json {
     caps.push(("renameProvider", json_bool(true)))
     caps.push(("documentFormattingProvider", json_bool(true)))
     caps.push(("codeActionProvider", json_bool(true)))
+    let mut sig_caps: Vec<(str, Json)> = Vec::new()
+    sig_caps.push(("dynamicRegistration", json_bool(false)))
+    caps.push(("signatureHelp", Json::Object(sig_caps)))
+    caps.push(("documentSymbol", Json::Object(Vec::new())))
+    let mut inlay_caps: Vec<(str, Json)> = Vec::new()
+    inlay_caps.push(("dynamicRegistration", json_bool(false)))
+    caps.push(("inlayHint", Json::Object(inlay_caps)))
     let mut ci: Vec<(str, Json)> = Vec::new()
     ci.push(("name", json_str("winc")))
     ci.push(("version", json_str("0.1")))
@@ -883,6 +934,25 @@ pub fn code_action_params(uri: str, range: LspRange): Json {
     return Json::Object(p)
 }
 
+pub fn signature_help_params(uri: str, line: i64, character: i64): Json {
+    return text_document_position(uri, line, character)
+}
+
+pub fn document_symbol_params(uri: str): Json {
+    return json_obj1("textDocument", text_document_uri(uri))
+}
+
+pub fn workspace_symbol_params(query: str): Json {
+    return json_obj1("query", json_str(query))
+}
+
+pub fn inlay_hint_params(uri: str, range: LspRange): Json {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", text_document_uri(uri)))
+    p.push(("range", range_json(&range)))
+    return Json::Object(p)
+}
+
 // ============================================================================
 // 响应解析：initialize / completion / hover / definition / rename /
 // formatting / codeAction / publishDiagnostics
@@ -910,6 +980,10 @@ pub fn parse_initialize_response(msg: &Json): Result<ServerCapabilities, str> {
                     caps_out.rename = json_cap_enabled(caps, "renameProvider")
                     caps_out.formatting = json_cap_enabled(caps, "documentFormattingProvider")
                     caps_out.code_action = json_cap_enabled(caps, "codeActionProvider")
+                    caps_out.signature_help = json_cap_enabled(caps, "signatureHelpProvider")
+                    caps_out.document_symbols = json_cap_enabled(caps, "documentSymbolProvider")
+                    caps_out.workspace_symbols = json_cap_enabled(caps, "workspaceSymbolProvider")
+                    caps_out.inlay_hints = json_cap_enabled(caps, "inlayHintProvider")
                     let sync_opt = caps.get("textDocumentSync")
                     match sync_opt {
                         Option::Some(sync) => {
@@ -1292,6 +1366,342 @@ pub fn parse_code_actions_response(msg: &Json): Result<Vec<LspCodeAction>, str> 
             return Result::Ok(out)
         },
         Option::None => { return Result::Err("codeAction 响应缺少 result") },
+    }
+}
+
+fn lsp_doc_value(v: &Json): str {
+    match v {
+        Json::Str(s) => { return s },
+        Json::Object(_) => { return json_field_str(v, "value") },
+        _ => { return "" },
+    }
+}
+
+fn parse_signature_parameter(v: &Json): LspParameter {
+    let label = json_field_str(v, "label")
+    let doc = json_field_str(v, "documentation")
+    return LspParameter { label: label, documentation: doc }
+}
+
+fn parse_signature_item(v: &Json): LspSignature {
+    let label = json_field_str(v, "label")
+    let doc = json_field_str(v, "documentation")
+    let mut params: Vec<LspParameter> = Vec::new()
+    let p_opt = v.get("parameters")
+    match p_opt {
+        Option::Some(pv) => {
+            match pv {
+                Json::Array(arr) => {
+                    let mut i = 0usize
+                    while i < arr.len() {
+                        match &arr[i] {
+                            Json::Object(_) => { params.push(parse_signature_parameter(&arr[i])) },
+                            _ => {},
+                        }
+                        i = i + 1usize
+                    }
+                },
+                _ => {},
+            }
+        },
+        Option::None => {},
+    }
+    return LspSignature { label: label, documentation: doc, parameters: params }
+}
+
+pub fn parse_signature_help_response(msg: &Json): Result<LspSignatureHelp, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            match result {
+                Json::Null => { return Result::Err("signatureHelp 不可用：服务端返回 null") },
+                Json::Object(_) => {
+                    let mut sigs: Vec<LspSignature> = Vec::new()
+                    let arr_opt = result.get("signatures")
+                    match arr_opt {
+                        Option::Some(sv) => {
+                            match sv {
+                                Json::Array(arr) => {
+                                    let mut i = 0usize
+                                    while i < arr.len() {
+                                        match &arr[i] {
+                                            Json::Object(_) => { sigs.push(parse_signature_item(&arr[i])) },
+                                            _ => {},
+                                        }
+                                        i = i + 1usize
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                        Option::None => {},
+                    }
+                    if sigs.len() == 0usize {
+                        return Result::Err("signatureHelp 响应缺少 signatures")
+                    }
+                    return Result::Ok(LspSignatureHelp {
+                        signatures: sigs,
+                        active_signature: json_field_i64(result, "activeSignature", 0i64),
+                        active_parameter: json_field_i64(result, "activeParameter", 0i64),
+                    })
+                },
+                _ => { return Result::Err("signatureHelp 响应应为对象") },
+            }
+        },
+        Option::None => { return Result::Err("signatureHelp 响应缺少 result") },
+    }
+}
+
+fn collect_document_symbols(arr: &Json, fallback_uri: str, depth: i64, out: &mut Vec<LspSymbol>) {
+    match arr {
+        Json::Array(items) => {
+            let mut i = 0usize
+            while i < items.len() {
+                let item = &items[i]
+                match item {
+                    Json::Object(_) => {
+                        let name = json_field_str(item, "name")
+                        if name.len() > 0 {
+                            let detail = json_field_str(item, "detail")
+                            let kind = json_field_i64(item, "kind", 0i64)
+                            let loc_opt = item.get("location")
+                            let mut sym_uri = fallback_uri
+                            let mut line = 0i64
+                            let mut character = 0i64
+                            match loc_opt {
+                                Option::Some(loc) => {
+                                    match loc {
+                                        Json::Object(_) => {
+                                            let u = json_field_str(loc, "uri")
+                                            if u.len() > 0 {
+                                                sym_uri = u
+                                            }
+                                            let r_opt = loc.get("range")
+                                            match r_opt {
+                                                Option::Some(rv) => {
+                                                    let range = parse_range(rv)
+                                                    line = range.start.line
+                                                    character = range.start.character
+                                                },
+                                                Option::None => {},
+                                            }
+                                        },
+                                        _ => {},
+                                    }
+                                },
+                                Option::None => {
+                                    let mut r_opt = item.get("selectionRange")
+                                    if !json_has_non_null(item, "selectionRange") {
+                                        r_opt = item.get("range")
+                                    }
+                                    match r_opt {
+                                        Option::Some(rv) => {
+                                            let range = parse_range(rv)
+                                            line = range.start.line
+                                            character = range.start.character
+                                        },
+                                        Option::None => {},
+                                    }
+                                },
+                            }
+                            out.push(LspSymbol {
+                                name: name,
+                                detail: detail,
+                                uri: sym_uri,
+                                path: path_from_uri(sym_uri),
+                                line: line,
+                                character: character,
+                                kind: kind,
+                                depth: depth,
+                            })
+                        }
+                        let ch_opt = item.get("children")
+                        match ch_opt {
+                            Option::Some(ch) => { collect_document_symbols(ch, fallback_uri, depth + 1i64, out) },
+                            Option::None => {},
+                        }
+                    },
+                    _ => {},
+                }
+                i = i + 1usize
+            }
+        },
+        _ => {},
+    }
+}
+
+pub fn parse_document_symbols_response(msg: &Json, fallback_uri: str): Result<Vec<LspSymbol>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            match result {
+                Json::Null => { return Result::Ok(Vec::new()) },
+                Json::Array(_) => {
+                    let mut out: Vec<LspSymbol> = Vec::new()
+                    collect_document_symbols(result, fallback_uri, 0i64, &mut out)
+                    return Result::Ok(out)
+                },
+                _ => { return Result::Err("documentSymbol 响应应为数组") },
+            }
+        },
+        Option::None => { return Result::Err("documentSymbol 响应缺少 result") },
+    }
+}
+
+pub fn parse_workspace_symbols_response(msg: &Json): Result<Vec<LspSymbol>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let mut out: Vec<LspSymbol> = Vec::new()
+            match result {
+                Json::Null => {},
+                Json::Array(arr) => {
+                    let mut i = 0usize
+                    while i < arr.len() {
+                        let item = &arr[i]
+                        match item {
+                            Json::Object(_) => {
+                                let name = json_field_str(item, "name")
+                                if name.len() > 0 {
+                                    let detail = json_field_str(item, "detail")
+                                    let kind = json_field_i64(item, "kind", 0i64)
+                                    let container = json_field_str(item, "containerName")
+                                    let mut det = detail
+                                    if det.len() == 0 {
+                                        det = container
+                                    }
+                                    let mut sym_uri = ""
+                                    let mut line = 0i64
+                                    let mut character = 0i64
+                                    let loc_opt = item.get("location")
+                                    match loc_opt {
+                                        Option::Some(loc) => {
+                                            match loc {
+                                                Json::Object(_) => {
+                                                    sym_uri = json_field_str(loc, "uri")
+                                                    let r_opt = loc.get("range")
+                                                    match r_opt {
+                                                        Option::Some(rv) => {
+                                                            let range = parse_range(rv)
+                                                            line = range.start.line
+                                                            character = range.start.character
+                                                        },
+                                                        Option::None => {},
+                                                    }
+                                                },
+                                                _ => {},
+                                            }
+                                        },
+                                        Option::None => {},
+                                    }
+                                    out.push(LspSymbol {
+                                        name: name,
+                                        detail: det,
+                                        uri: sym_uri,
+                                        path: path_from_uri(sym_uri),
+                                        line: line,
+                                        character: character,
+                                        kind: kind,
+                                        depth: 0i64,
+                                    })
+                                }
+                            },
+                            _ => {},
+                        }
+                        i = i + 1usize
+                    }
+                },
+                _ => { return Result::Err("workspace/symbol 响应应为数组") },
+            }
+            return Result::Ok(out)
+        },
+        Option::None => { return Result::Err("workspace/symbol 响应缺少 result") },
+    }
+}
+
+fn inlay_label_text(v: &Json): str {
+    match v {
+        Json::Str(s) => { return s },
+        Json::Array(arr) => {
+            let mut out = ""
+            let mut i = 0usize
+            while i < arr.len() {
+                let part = lsp_doc_value(&arr[i])
+                out = out + part
+                i = i + 1usize
+            }
+            return out
+        },
+        Json::Object(_) => { return lsp_doc_value(v) },
+        _ => { return "" },
+    }
+}
+
+pub fn parse_inlay_hints_response(msg: &Json): Result<Vec<LspInlayHint>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let mut out: Vec<LspInlayHint> = Vec::new()
+            match result {
+                Json::Null => {},
+                Json::Array(arr) => {
+                    let mut i = 0usize
+                    while i < arr.len() {
+                        let item = &arr[i]
+                        match item {
+                            Json::Object(_) => {
+                                let mut line = 0i64
+                                let mut character = 0i64
+                                let p_opt = item.get("position")
+                                match p_opt {
+                                    Option::Some(pos) => {
+                                        match pos {
+                                            Json::Object(_) => {
+                                                line = json_field_i64(pos, "line", 0i64)
+                                                character = json_field_i64(pos, "character", 0i64)
+                                            },
+                                            _ => {},
+                                        }
+                                    },
+                                    Option::None => {},
+                                }
+                                let mut label = ""
+                                let l_opt = item.get("label")
+                                match l_opt {
+                                    Option::Some(lv) => { label = inlay_label_text(lv) },
+                                    Option::None => {},
+                                }
+                                if label.len() > 0 {
+                                    out.push(LspInlayHint {
+                                        line: line,
+                                        character: character,
+                                        label: label,
+                                        kind: json_field_i64(item, "kind", 0i64),
+                                    })
+                                }
+                            },
+                            _ => {},
+                        }
+                        i = i + 1usize
+                    }
+                },
+                _ => { return Result::Err("inlayHint 响应应为数组") },
+            }
+            return Result::Ok(out)
+        },
+        Option::None => { return Result::Err("inlayHint 响应缺少 result") },
     }
 }
 

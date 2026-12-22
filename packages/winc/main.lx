@@ -300,6 +300,14 @@ fn main() {
                 let _ = ed.lsp_prev_diagnostic()
             } else if k == "LspDiagnostics" {
                 let _ = ed.open_diagnostics_panel()
+            } else if k == "LspSignature" {
+                let _ = ed.lsp_request_signature_help()
+            } else if k == "LspDocumentSymbols" {
+                let _ = ed.lsp_request_document_symbols()
+            } else if k == "LspWorkspaceSymbols" {
+                let _ = ed.open_workspace_symbols()
+            } else if k == "LspInlayHints" {
+                let _ = ed.lsp_toggle_inlay_hints()
             } else if k == "LspTick" {
                 let _ = ed.lsp_tick()
             } else if k == "LspWait" {

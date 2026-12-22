@@ -164,7 +164,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                     let _ = ed.close_palette()
                     dragging = false
                     changed = true
-                } else if ed.lsp_completion_open || ed.lsp_hover.len() > 0 {
+                } else if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
                     let _ = ed.lsp_close_completion()
                     dragging = false
                     changed = true

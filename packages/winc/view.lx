@@ -16,6 +16,7 @@ use @palette::PALETTE_CODE_ACTIONS
 use @palette::PALETTE_DIAGNOSTICS
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
+use @palette::PALETTE_SYMBOLS
 use @search::count_matches
 use @syntax::tokenize_line
 use @syntax::TokenKind
@@ -260,6 +261,9 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ed.palette_kind == PALETTE_CODE_ACTIONS {
         ph = 240.0f32
     }
+    if ed.palette_kind == PALETTE_SYMBOLS {
+        ph = 300.0f32
+    }
     if height - 96.0f32 < ph {
         ph = height - 96.0f32
     }
@@ -278,6 +282,12 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         "Diagnostics"
     } else if ed.palette_kind == PALETTE_CODE_ACTIONS {
         "Code Actions"
+    } else if ed.palette_kind == PALETTE_SYMBOLS {
+        if ed.lsp_symbol_workspace {
+            "Workspace Symbols"
+        } else {
+            "Document Symbols"
+        }
     } else {
         "Command Palette"
     }
@@ -397,6 +407,17 @@ fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget 
             i = i + 1usize
         }
         ph = 46.0f32 + (shown as f32) * 22.0f32
+    } else if ed.lsp_signature.len() > 0 {
+        kids.push(plain_span_widget("Signature Help", theme.muted_foreground, 12.0f32))
+        let parts: Vec<str> = ed.lsp_signature.split("\n").collect()
+        let mut i = 0usize
+        while i < parts.len() && i < 8usize {
+            if parts[i].len() > 0 {
+                kids.push(plain_span_widget(parts[i], theme.foreground, 13.0f32))
+            }
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (parts.len() as f32) * 18.0f32
     } else {
         kids.push(plain_span_widget("Hover", theme.muted_foreground, 12.0f32))
         let parts: Vec<str> = ed.lsp_hover.split("\n").collect()
@@ -564,6 +585,19 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             } else {
                 append_token_spans(&mut spans, src, &theme)
             }
+            if ed.lsp_inlay_hints.len() > 0usize {
+                let mut hi = 0usize
+                while hi < ed.lsp_inlay_hints.len() {
+                    let hint = ed.lsp_inlay_hints[hi]
+                    if hint.line == li as i64 {
+                        let hf = ui`<span text="${"  " + hint.label}" color="${theme.muted_foreground}"/>`
+                        for sp in hf {
+                            spans.push(sp)
+                        }
+                    }
+                    hi = hi + 1usize
+                }
+            }
             // TODO(winc-m2): `<rich-spans>...${spans}</rich-spans>` 的动态 spread 会对
             // Vec<TextSpan> 生成临时拷贝，渲染阶段出现悬垂访问（见看板 P2）；先直接走
             // DSL 自由函数消耗同一 Vec，待 spread/GC 根问题修复后切回模板标签。
@@ -658,7 +692,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             stack_kids,
         )
     }
-    if ed.lsp_completion_open || ed.lsp_hover.len() > 0 {
+    if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_lsp_panel(ed, width, height, &theme))

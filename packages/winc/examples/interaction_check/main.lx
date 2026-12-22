@@ -36,6 +36,7 @@ use winc::palette::rank_paths
 use winc::palette::PALETTE_CODE_ACTIONS
 use winc::palette::PALETTE_COMMANDS
 use winc::palette::PALETTE_DIAGNOSTICS
+use winc::palette::PALETTE_SYMBOLS
 use winc::palette::PALETTE_NONE
 use winc::palette::PALETTE_PROJECT_REPLACE
 use winc::palette::PALETTE_PROJECT_SEARCH
@@ -447,7 +448,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 24usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 28usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -1040,10 +1041,12 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 33usize)
+    assert(action_ids().len() == 37usize)
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
     assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
     assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
+    assert(is_known_action("lsp_signature") && is_known_action("lsp_document_symbols"))
+    assert(is_known_action("lsp_workspace_symbols") && is_known_action("lsp_inlay_hints"))
     let km = default_keymap()
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
@@ -1055,6 +1058,10 @@ fn check_keymap_table() {
     assert(action_hint(&km, "lsp_next_diagnostic") == "⌥]")
     assert(action_hint(&km, "lsp_prev_diagnostic") == "⌥[")
     assert(action_hint(&km, "lsp_diagnostics") == "⌥E")
+    assert(action_hint(&km, "lsp_signature") == "⌥K")
+    assert(action_hint(&km, "lsp_document_symbols") == "⇧⌘O")
+    assert(action_hint(&km, "lsp_workspace_symbols") == "⌘T")
+    assert(action_hint(&km, "lsp_inlay_hints") == "⌥I")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
     assert(find_action(&km, &c_ps, false) == "command_palette")
@@ -2135,6 +2142,61 @@ fn check_lsp_editor_integration() {
         Result::Err(_) => { assert(false) },
     }
     ed.format_on_save = false
+
+    // 签名帮助：浮层展示签名/文档与活动参数，任意键关闭。
+    ed.docs[ed.workspace.active].set_caret(Position::new(1usize, 0usize))
+    assert(ed.dispatch_action("lsp_signature"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_signature.contains("fn greet(name: string, count: int)"))
+    assert(ed.lsp_signature.contains("▸ count: int — times"))
+    assert(ed.status == "LSP signature")
+    let sig_bmp = render_frame(&ed, 360.0f32, 220.0f32, 1.0f32)
+    assert(sig_bmp.width == 360i32)
+    assert(ed.key_escape())
+    assert(ed.lsp_signature == "")
+
+    // 文档符号：层级展平、面板过滤后跳转。
+    assert(ed.dispatch_action("lsp_document_symbols"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.palette_kind == PALETTE_SYMBOLS && !ed.lsp_symbol_workspace)
+    assert(ed.lsp_symbol_all.len() == 3usize && ed.palette_items.len() == 3usize)
+    let sym_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(sym_bmp.width == 480i32)
+    assert(ed.palette_type_text("beta"))
+    assert(ed.palette_items.len() == 1usize && ed.lsp_symbol_entries.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].path == main_path)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status == "Symbol: Beta")
+
+    // 工作区符号：请求后填充面板，过滤后跨文件跳转到目标文件。
+    assert(ed.dispatch_action("lsp_workspace_symbols"))
+    assert(ed.palette_kind == PALETTE_SYMBOLS && ed.lsp_symbol_workspace)
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_symbol_all.len() == 2usize && ed.palette_items.len() == 2usize)
+    assert(ed.palette_type_text("target"))
+    assert(ed.palette_items.len() == 1usize && ed.lsp_symbol_entries.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].path == target_path)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 1usize)
+    assert(ed.docs[ed.workspace.active].selection.cursor.col == 2usize)
+    assert(ed.status == "Symbol: target_symbol")
+    let _ = ed.close_active()
+    assert(ed.docs[ed.workspace.active].path == main_path)
+
+    // inlay hints：请求缓存并在视图渲染，再切换一次关闭清空。
+    assert(ed.dispatch_action("lsp_inlay_hints"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_inlays_enabled && ed.lsp_inlay_hints.len() == 2usize)
+    assert(ed.lsp_inlay_hints[0].label == " : str" && ed.lsp_inlay_hints[1].label == "n=int")
+    assert(ed.status == "Inlay hints: 2")
+    let inlay_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(inlay_bmp.width == 480i32)
+    assert(ed.dispatch_action("lsp_inlay_hints"))
+    assert(!ed.lsp_inlays_enabled && ed.lsp_inlay_hints.len() == 0usize)
+    assert(ed.status == "Inlay hints: off")
 
     ed.lsp_stop(true)
     assert(!ed.lsp_enabled && ed.lsp.closed)

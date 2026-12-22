@@ -29,6 +29,7 @@ use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
 use @palette::PALETTE_QUICK_OPEN
 use @palette::PALETTE_RENAME
+use @palette::PALETTE_SYMBOLS
 use @search::ProjectHit
 use @search::replace_in_file_opts
 use @search::search_files_opts
@@ -54,18 +55,22 @@ use @lsp::code_action_params
 use @lsp::completion_params
 use @lsp::cp_col_from_utf16
 use @lsp::definition_params
+use @lsp::document_symbol_params
 use @lsp::did_change_full_params
 use @lsp::did_close_params
 use @lsp::did_open_params
 use @lsp::did_save_params
 use @lsp::formatting_params
 use @lsp::hover_params
+use @lsp::inlay_hint_params
 use @lsp::lsp_apply_text_edits
 use @lsp::lsp_disabled
 use @lsp::lsp_range
 use @lsp::lsp_spawn
 use @lsp::path_from_uri
 use @lsp::rename_params
+use @lsp::signature_help_params
+use @lsp::workspace_symbol_params
 use @lsp::rpc_id
 use @lsp::utf16_col_from_cp
 use @lsp::LspClient
@@ -74,12 +79,20 @@ use @lsp::LspCompletionItem
 use @lsp::LspDiagnostic
 use @lsp::LspFileEdit
 use @lsp::LspLocation
+use @lsp::LspInlayHint
+use @lsp::LspSignatureHelp
+use @lsp::LspSymbol
 use @lsp::parse_code_actions_response
 use @lsp::parse_completion_response
 use @lsp::parse_definition_response
+use @lsp::parse_document_symbols_response
 use @lsp::parse_formatting_response
 use @lsp::parse_hover_response
+use @lsp::parse_inlay_hints_response
 use @lsp::parse_rename_response
+use @lsp::parse_signature_help_response
+use @lsp::parse_workspace_symbols_response
+use @lsp::rename_params
 use @lsp::uri_from_path
 use lxui::event::Key
 use lxui::event::Shortcut
@@ -135,6 +148,55 @@ fn lsp_diagnostic_tag(severity: i64): str {
 
 fn lsp_diagnostic_label(path: str, line: i64, character: i64, severity: i64, message: str): str {
     return "[" + lsp_diagnostic_tag(severity) + "] " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(character + 1i64) + "  " + message
+}
+
+fn lsp_format_signature(help: &LspSignatureHelp): str {
+    let n = help.signatures.len()
+    if n == 0usize {
+        return ""
+    }
+    let mut idx = 0usize
+    if help.active_signature >= 0i64 && help.active_signature < n as i64 {
+        idx = help.active_signature as usize
+    }
+    let sig_label = help.signatures[idx].label
+    let sig_doc = help.signatures[idx].documentation
+    let param_count = help.signatures[idx].parameters.len()
+    let mut out = sig_label
+    if sig_doc.len() > 0 {
+        if out.len() > 0 {
+            out = out + "\n" + sig_doc
+        } else {
+            out = sig_doc
+        }
+    }
+    if help.active_parameter >= 0i64 && help.active_parameter < param_count as i64 {
+        let pi = help.active_parameter as usize
+        let p_label = help.signatures[idx].parameters[pi].label
+        let p_doc = help.signatures[idx].parameters[pi].documentation
+        out = out + "\n▸ " + p_label
+        if p_doc.len() > 0 {
+            out = out + " — " + p_doc
+        }
+    }
+    return out
+}
+
+fn lsp_symbol_label(sym: LspSymbol, workspace: bool): str {
+    let mut ind = ""
+    let mut d = 0i64
+    while d < sym.depth && d < 8i64 {
+        ind = ind + "  "
+        d = d + 1i64
+    }
+    let mut out = ind + sym.name
+    if sym.detail.len() > 0 {
+        out = out + "  " + sym.detail
+    }
+    if workspace {
+        out = @workspace::short_name(sym.path) + ":" + to_string(sym.line + 1i64) + ":" + to_string(sym.character + 1i64) + "  " + out
+    }
+    return out
 }
 
 pub struct Editor {
@@ -193,6 +255,15 @@ pub struct Editor {
     /// 代码动作选择器：带编辑的候选与视图中对应的原始下标。
     pub lsp_code_actions: Vec<LspCodeAction>,
     pub lsp_code_action_view: Vec<usize>,
+    /// 签名帮助浮层文本。
+    pub lsp_signature: str,
+    /// 文档/工作区符号面板（全量与过滤视图）。
+    pub lsp_symbol_all: Vec<LspSymbol>,
+    pub lsp_symbol_entries: Vec<LspSymbol>,
+    pub lsp_symbol_workspace: bool,
+    /// inlay hints（近似渲染在行尾）与开关状态。
+    pub lsp_inlay_hints: Vec<LspInlayHint>,
+    pub lsp_inlays_enabled: bool,
 }
 
 impl Editor {
@@ -240,6 +311,12 @@ impl Editor {
             lsp_diagnostic_entries: Vec::new(),
             lsp_code_actions: Vec::new(),
             lsp_code_action_view: Vec::new(),
+            lsp_signature: "",
+            lsp_symbol_all: Vec::new(),
+            lsp_symbol_entries: Vec::new(),
+            lsp_symbol_workspace: false,
+            lsp_inlay_hints: Vec::new(),
+            lsp_inlays_enabled: false,
         }
     }
 
@@ -568,6 +645,22 @@ impl Editor {
                 ci = ci + 1usize
             }
             self.lsp_code_action_view = view
+            self.search_hits = Vec::new()
+        } else if self.palette_kind == PALETTE_SYMBOLS {
+            let ql = q.to_lower()
+            let ws = self.lsp_symbol_workspace
+            let mut view: Vec<LspSymbol> = Vec::new()
+            let mut si = 0usize
+            while si < self.lsp_symbol_all.len() {
+                let sym = self.lsp_symbol_all[si]
+                let label = lsp_symbol_label(sym, ws)
+                if ql.len() == 0 || label.to_lower().contains(ql) || sym.name.to_lower().contains(ql) {
+                    view.push(sym)
+                    items.push(label)
+                }
+                si = si + 1usize
+            }
+            self.lsp_symbol_entries = view
             self.search_hits = Vec::new()
         } else {
             self.search_hits = Vec::new()
@@ -936,6 +1029,17 @@ impl Editor {
                     return true
                 },
             }
+        }
+        if kind == PALETTE_SYMBOLS {
+            let idx = self.palette_selected
+            if idx >= self.lsp_symbol_entries.len() {
+                let _ = self.close_palette()
+                self.status = "No matching item"
+                return true
+            }
+            let sym = self.lsp_symbol_entries[idx]
+            let _ = self.close_palette()
+            return self.lsp_goto_symbol(sym)
         }
         if kind == PALETTE_PROJECT_REPLACE && self.replace_field {
             return self.replace_project_all()
@@ -1397,7 +1501,7 @@ impl Editor {
             if lsp_key != 7i32 {
                 return handled
             }
-        } else if self.lsp_hover.len() > 0 {
+        } else if self.lsp_hover.len() > 0 || self.lsp_signature.len() > 0 {
             let closed = self.lsp_close_completion()
             if closed {
                 return true
@@ -1611,6 +1715,18 @@ impl Editor {
         if action == "lsp_diagnostics" {
             return self.open_diagnostics_panel()
         }
+        if action == "lsp_signature" {
+            return self.lsp_request_signature_help()
+        }
+        if action == "lsp_document_symbols" {
+            return self.lsp_request_document_symbols()
+        }
+        if action == "lsp_workspace_symbols" {
+            return self.open_workspace_symbols()
+        }
+        if action == "lsp_inlay_hints" {
+            return self.lsp_toggle_inlay_hints()
+        }
         return false
     }
 
@@ -1726,6 +1842,12 @@ impl Editor {
                 self.lsp_diagnostic_entries = Vec::new()
                 self.lsp_code_actions = Vec::new()
                 self.lsp_code_action_view = Vec::new()
+                self.lsp_signature = ""
+                self.lsp_symbol_all = Vec::new()
+                self.lsp_symbol_entries = Vec::new()
+                self.lsp_symbol_workspace = false
+                self.lsp_inlay_hints = Vec::new()
+                self.lsp_inlays_enabled = false
                 self.lsp_last_error = ""
                 let mut label = "LSP ready"
                 if caps.server_name.len() > 0 {
@@ -1775,6 +1897,12 @@ impl Editor {
         self.lsp_diagnostic_entries = Vec::new()
         self.lsp_code_actions = Vec::new()
         self.lsp_code_action_view = Vec::new()
+        self.lsp_signature = ""
+        self.lsp_symbol_all = Vec::new()
+        self.lsp_symbol_entries = Vec::new()
+        self.lsp_symbol_workspace = false
+        self.lsp_inlay_hints = Vec::new()
+        self.lsp_inlays_enabled = false
     }
 
     fn lsp_active_uri(&self): str {
@@ -2058,6 +2186,125 @@ impl Editor {
         }
     }
 
+    fn lsp_request_signature_help(&mut self): bool {
+        let cap_ok = self.lsp.caps.signature_help
+        if !self.lsp_require(cap_ok, "signatureHelp") {
+            return false
+        }
+        let _ = self.lsp_sync_documents()
+        let uri = self.lsp_active_uri()
+        let line = self.lsp_cursor_line()
+        let character = self.lsp_cursor_character()
+        let params = signature_help_params(uri, line, character)
+        let res = self.lsp.send_request("textDocument/signatureHelp", params)
+        match res {
+            Result::Ok(id) => {
+                self.lsp_push_pending(id, "signature", uri, "")
+                self.status = "LSP signature…"
+                return true
+            },
+            Result::Err(e) => {
+                self.lsp_record_error("LSP signature", e)
+                return false
+            },
+        }
+    }
+
+    fn lsp_request_document_symbols(&mut self): bool {
+        let cap_ok = self.lsp.caps.document_symbols
+        if !self.lsp_require(cap_ok, "documentSymbol") {
+            return false
+        }
+        let _ = self.lsp_sync_documents()
+        let uri = self.lsp_active_uri()
+        let params = document_symbol_params(uri)
+        let res = self.lsp.send_request("textDocument/documentSymbol", params)
+        match res {
+            Result::Ok(id) => {
+                self.lsp_push_pending(id, "documentSymbols", uri, uri)
+                self.status = "LSP document symbols…"
+                return true
+            },
+            Result::Err(e) => {
+                self.lsp_record_error("LSP documentSymbol", e)
+                return false
+            },
+        }
+    }
+
+    fn open_workspace_symbols(&mut self): bool {
+        let cap_ok = self.lsp.caps.workspace_symbols
+        if !self.lsp_require(cap_ok, "workspaceSymbol") {
+            return false
+        }
+        let _ = self.lsp_close_completion()
+        self.lsp_symbol_workspace = true
+        self.lsp_symbol_entries = Vec::new()
+        self.palette_kind = PALETTE_SYMBOLS
+        self.palette_query = ""
+        self.palette_selected = 0usize
+        self.palette_all = Vec::new()
+        self.palette_items = Vec::new()
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        let params = workspace_symbol_params("")
+        let res = self.lsp.send_request("workspace/symbol", params)
+        match res {
+            Result::Ok(id) => {
+                self.lsp_push_pending(id, "workspaceSymbols", "", "")
+                self.status = "LSP workspace symbols…"
+                return true
+            },
+            Result::Err(e) => {
+                let _ = self.close_palette()
+                self.lsp_record_error("LSP workspace/symbol", e)
+                return false
+            },
+        }
+    }
+
+    fn lsp_toggle_inlay_hints(&mut self): bool {
+        if !self.lsp_enabled {
+            self.status = "LSP not running"
+            return false
+        }
+        if self.lsp_inlays_enabled {
+            self.lsp_inlays_enabled = false
+            self.lsp_inlay_hints = Vec::new()
+            self.status = "Inlay hints: off"
+            return true
+        }
+        let cap_ok = self.lsp.caps.inlay_hints
+        if !self.lsp_require(cap_ok, "inlayHint") {
+            return false
+        }
+        let _ = self.lsp_sync_documents()
+        let uri = self.lsp_active_uri()
+        let idx = self.workspace.active
+        let lc = self.docs[idx].line_count()
+        let mut last_line = 0usize
+        if lc > 0usize {
+            last_line = lc - 1usize
+        }
+        let last_text = self.docs[idx].buffer.line(last_line)
+        let end_ch = utf16_col_from_cp(last_text, last_text.len_chars())
+        let range = lsp_range(0i64, 0i64, last_line as i64, end_ch)
+        let params = inlay_hint_params(uri, range)
+        let res = self.lsp.send_request("textDocument/inlayHint", params)
+        match res {
+            Result::Ok(id) => {
+                self.lsp_inlays_enabled = true
+                self.lsp_push_pending(id, "inlayHints", uri, "")
+                self.status = "LSP inlay hints…"
+                return true
+            },
+            Result::Err(e) => {
+                self.lsp_record_error("LSP inlayHint", e)
+                return false
+            },
+        }
+    }
+
     fn lsp_request_code_action(&mut self): bool {
         let cap_ok = self.lsp.caps.code_action
         if !self.lsp_require(cap_ok, "codeAction") {
@@ -2126,9 +2373,10 @@ impl Editor {
     }
 
     fn lsp_close_completion(&mut self): bool {
-        let was = self.lsp_completion_open || self.lsp_hover.len() > 0
+        let was = self.lsp_completion_open || self.lsp_hover.len() > 0 || self.lsp_signature.len() > 0
         self.lsp_completion_open = false
         self.lsp_hover = ""
+        self.lsp_signature = ""
         return was
     }
 
@@ -2229,6 +2477,7 @@ impl Editor {
         self.lsp_completion_open = false
         self.lsp_completion_prefix = ""
         self.lsp_hover = ""
+        self.lsp_signature = ""
         let mut inserted = false
         if prefix_len > 0usize && self.has_active() && self.docs[self.workspace.active].selection.is_empty() {
             let doc_idx = self.workspace.active
@@ -2614,6 +2863,44 @@ impl Editor {
         )
     }
 
+    fn lsp_goto_symbol(&mut self, sym: LspSymbol): bool {
+        let path = sym.path
+        if path.len() == 0 {
+            self.status = "Symbol: missing location"
+            return true
+        }
+        let mut idx = self.find_tab(path)
+        if idx < 0i64 {
+            let opened = self.open_file(path)
+            match opened {
+                Result::Ok(v) => { idx = v as i64 },
+                Result::Err(e) => {
+                    self.status = "Symbol open failed: " + e
+                    return true
+                },
+            }
+        }
+        if idx >= 0i64 {
+            let di = idx as usize
+            self.workspace.active = di
+            let mut line_idx = 0usize
+            if sym.line > 0i64 {
+                line_idx = sym.line as usize
+            }
+            let lc = self.docs[di].line_count()
+            if lc > 0usize && line_idx >= lc {
+                line_idx = lc - 1usize
+            }
+            let line_text = self.docs[di].buffer.line(line_idx)
+            let cp = cp_col_from_utf16(line_text, sym.character)
+            self.docs[di].set_caret(Position::new(line_idx, cp))
+            self.viewport_top = 0usize
+            self.ensure_cursor_visible()
+            self.status = "Symbol: " + sym.name
+        }
+        return true
+    }
+
     fn lsp_dispatch_response(&mut self, id: i64, msg: &Json): bool {
         let mut idx = -1i64
         let mut i = 0usize
@@ -2660,6 +2947,82 @@ impl Editor {
                 },
                 Result::Err(e) => {
                     self.status = "LSP hover: " + e
+                    return true
+                },
+            }
+        }
+        if kind == "signature" {
+            let parsed = parse_signature_help_response(msg)
+            match parsed {
+                Result::Ok(help) => {
+                    self.lsp_signature = lsp_format_signature(&help)
+                    self.status = "LSP signature"
+                    return true
+                },
+                Result::Err(e) => {
+                    self.lsp_signature = ""
+                    self.status = "LSP signature: " + e
+                    return true
+                },
+            }
+        }
+        if kind == "documentSymbols" {
+            let parsed = parse_document_symbols_response(msg, extra)
+            match parsed {
+                Result::Ok(syms) => {
+                    self.lsp_symbol_all = syms
+                    self.lsp_symbol_workspace = false
+                    if self.lsp_symbol_all.len() == 0usize {
+                        self.status = "No document symbols"
+                        return true
+                    }
+                    let _ = self.lsp_close_completion()
+                    self.palette_kind = PALETTE_SYMBOLS
+                    self.palette_query = ""
+                    self.palette_selected = 0usize
+                    self.palette_all = Vec::new()
+                    self.palette_items = Vec::new()
+                    self.search_hits = Vec::new()
+                    self.lsp_symbol_entries = Vec::new()
+                    self.palette_refresh()
+                    self.status = "Symbols: " + to_string(self.lsp_symbol_all.len() as i64)
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "LSP documentSymbol: " + e
+                    return true
+                },
+            }
+        }
+        if kind == "workspaceSymbols" {
+            let parsed = parse_workspace_symbols_response(msg)
+            match parsed {
+                Result::Ok(syms) => {
+                    self.lsp_symbol_all = syms
+                    self.lsp_symbol_workspace = true
+                    if self.palette_kind == PALETTE_SYMBOLS && self.lsp_symbol_workspace {
+                        self.palette_selected = 0usize
+                        self.palette_refresh()
+                    }
+                    self.status = "Workspace symbols: " + to_string(self.lsp_symbol_all.len() as i64)
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "LSP workspace/symbol: " + e
+                    return true
+                },
+            }
+        }
+        if kind == "inlayHints" {
+            let parsed = parse_inlay_hints_response(msg)
+            match parsed {
+                Result::Ok(hints) => {
+                    self.lsp_inlay_hints = hints
+                    self.status = "Inlay hints: " + to_string(self.lsp_inlay_hints.len() as i64)
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "LSP inlayHint: " + e
                     return true
                 },
             }

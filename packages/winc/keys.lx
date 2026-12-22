@@ -60,12 +60,16 @@ pub fn action_ids(): Vec<str> {
     out.push("lsp_next_diagnostic")
     out.push("lsp_prev_diagnostic")
     out.push("lsp_diagnostics")
+    out.push("lsp_signature")
+    out.push("lsp_document_symbols")
+    out.push("lsp_workspace_symbols")
+    out.push("lsp_inlay_hints")
     return out
 }
 
 pub fn is_known_action(action: str): bool {
     return match action {
-        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" => true,
+        "save" | "close" | "reopen" | "undo" | "redo" | "find_next" | "toggle_sidebar" | "quick_open" | "command_palette" | "project_search" | "project_replace" | "theme_dark" | "theme_light" | "theme_contrast" | "copy" | "cut" | "paste" | "select_all" | "cycle_theme" | "replace_all" | "panel_case" | "panel_word" | "panel_regex" | "lsp_completion" | "lsp_hover" | "lsp_definition" | "lsp_rename" | "lsp_format" | "lsp_code_action" | "lsp_cancel" | "lsp_next_diagnostic" | "lsp_prev_diagnostic" | "lsp_diagnostics" | "lsp_signature" | "lsp_document_symbols" | "lsp_workspace_symbols" | "lsp_inlay_hints" => true,
         _ => false,
     }
 }
@@ -120,6 +124,10 @@ pub fn default_keymap(): Keymap {
     b.push(mk("lsp_next_diagnostic", false, true, false, "]"))
     b.push(mk("lsp_prev_diagnostic", false, true, false, "["))
     b.push(mk("lsp_diagnostics", false, true, false, "e"))
+    b.push(mk("lsp_signature", false, true, false, "k"))
+    b.push(mk("lsp_document_symbols", true, false, true, "o"))
+    b.push(mk("lsp_workspace_symbols", true, false, false, "t"))
+    b.push(mk("lsp_inlay_hints", false, true, false, "i"))
     return Keymap { bindings: b }
 }
 

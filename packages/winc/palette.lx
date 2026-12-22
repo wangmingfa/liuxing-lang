@@ -12,6 +12,7 @@ pub const PALETTE_PROJECT_REPLACE: i32 = 4
 pub const PALETTE_RENAME: i32 = 5
 pub const PALETTE_DIAGNOSTICS: i32 = 6
 pub const PALETTE_CODE_ACTIONS: i32 = 7
+pub const PALETTE_SYMBOLS: i32 = 8
 
 pub const CMD_SAVE: str = "save"
 pub const CMD_CLOSE: str = "close"
@@ -37,6 +38,10 @@ pub const CMD_LSP_CANCEL: str = "lsp_cancel"
 pub const CMD_LSP_NEXT_DIAGNOSTIC: str = "lsp_next_diagnostic"
 pub const CMD_LSP_PREV_DIAGNOSTIC: str = "lsp_prev_diagnostic"
 pub const CMD_LSP_DIAGNOSTICS: str = "lsp_diagnostics"
+pub const CMD_LSP_SIGNATURE: str = "lsp_signature"
+pub const CMD_LSP_DOCUMENT_SYMBOLS: str = "lsp_document_symbols"
+pub const CMD_LSP_WORKSPACE_SYMBOLS: str = "lsp_workspace_symbols"
+pub const CMD_LSP_INLAY_HINTS: str = "lsp_inlay_hints"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -64,6 +69,10 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_LSP_NEXT_DIAGNOSTIC)
     out.push(CMD_LSP_PREV_DIAGNOSTIC)
     out.push(CMD_LSP_DIAGNOSTICS)
+    out.push(CMD_LSP_SIGNATURE)
+    out.push(CMD_LSP_DOCUMENT_SYMBOLS)
+    out.push(CMD_LSP_WORKSPACE_SYMBOLS)
+    out.push(CMD_LSP_INLAY_HINTS)
     return out
 }
 
@@ -93,6 +102,10 @@ pub fn command_title(id: str): str {
         "lsp_next_diagnostic" => "LSP: Next Diagnostic",
         "lsp_prev_diagnostic" => "LSP: Previous Diagnostic",
         "lsp_diagnostics" => "LSP: Diagnostics Panel",
+        "lsp_signature" => "LSP: Signature Help",
+        "lsp_document_symbols" => "LSP: Document Symbols",
+        "lsp_workspace_symbols" => "LSP: Workspace Symbols",
+        "lsp_inlay_hints" => "LSP: Toggle Inlay Hints",
         _ => id,
     }
 }
@@ -119,6 +132,10 @@ pub fn command_hint(id: str): str {
         "lsp_next_diagnostic" => "⌥]",
         "lsp_prev_diagnostic" => "⌥[",
         "lsp_diagnostics" => "⌥E",
+        "lsp_signature" => "⌥K",
+        "lsp_document_symbols" => "⇧⌘O",
+        "lsp_workspace_symbols" => "⌘T",
+        "lsp_inlay_hints" => "⌥I",
         _ => "",
     }
 }

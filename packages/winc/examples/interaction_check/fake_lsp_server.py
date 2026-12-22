@@ -4,8 +4,9 @@
 Usage: python3 fake_lsp_server.py <definition-target-path>
 
 Implements just enough JSON-RPC/LSP over stdio to exercise Winc's editor
-integration: initialize, diagnostics, completion, hover, definition, rename,
-formatting, code actions and shutdown.
+integration: initialize, diagnostics, completion, hover, signature help,
+document/workspace symbols, inlay hints, definition, rename, formatting,
+code actions and shutdown.
 """
 
 import json
@@ -13,6 +14,7 @@ import sys
 import time
 
 TARGET_PATH = sys.argv[1] if len(sys.argv) > 1 else "/tmp/winc_fake_target.lx"
+OPENED_URIS = []
 
 
 def read_message():
@@ -92,6 +94,10 @@ def main():
                             "renameProvider": True,
                             "documentFormattingProvider": True,
                             "codeActionProvider": True,
+                            "signatureHelpProvider": {},
+                            "documentSymbolProvider": True,
+                            "workspaceSymbolProvider": True,
+                            "inlayHintProvider": True,
                         },
                     },
                 }
@@ -100,6 +106,8 @@ def main():
             pass
         elif method == "textDocument/didOpen":
             uri = params["textDocument"]["uri"]
+            if uri not in OPENED_URIS:
+                OPENED_URIS.append(uri)
             publish(uri, "unused", 2)
         elif method == "textDocument/didChange":
             uri = params["textDocument"]["uri"]
@@ -148,6 +156,133 @@ def main():
                             "end": {"line": 1, "character": 8},
                         },
                     },
+                }
+            )
+        elif method == "textDocument/signatureHelp":
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "result": {
+                        "signatures": [
+                            {
+                                "label": "fn greet(name: string, count: int)",
+                                "documentation": "Greets a value",
+                                "parameters": [
+                                    {
+                                        "label": "name: string",
+                                        "documentation": "who",
+                                    },
+                                    {"label": "count: int", "documentation": "times"},
+                                ],
+                            }
+                        ],
+                        "activeSignature": 0,
+                        "activeParameter": 1,
+                    },
+                }
+            )
+        elif method == "textDocument/documentSymbol":
+            uri = params["textDocument"]["uri"]
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "result": [
+                        {
+                            "name": "greet",
+                            "detail": "fn",
+                            "kind": 12,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 1, "character": 5},
+                            },
+                            "selectionRange": {
+                                "start": {"line": 1, "character": 0},
+                                "end": {"line": 1, "character": 5},
+                            },
+                            "children": [
+                                {
+                                    "name": "count",
+                                    "detail": "param",
+                                    "kind": 13,
+                                    "range": {
+                                        "start": {"line": 1, "character": 2},
+                                        "end": {"line": 1, "character": 7},
+                                    },
+                                    "selectionRange": {
+                                        "start": {"line": 1, "character": 2},
+                                        "end": {"line": 1, "character": 7},
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "name": "Beta",
+                            "detail": "struct",
+                            "kind": 23,
+                            "range": {
+                                "start": {"line": 2, "character": 0},
+                                "end": {"line": 2, "character": 4},
+                            },
+                            "selectionRange": {
+                                "start": {"line": 2, "character": 0},
+                                "end": {"line": 2, "character": 4},
+                            },
+                        },
+                    ],
+                }
+            )
+        elif method == "workspace/symbol":
+            main_uri = OPENED_URIS[0] if OPENED_URIS else "file:///tmp/winc_fake_main.lx"
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "result": [
+                        {
+                            "name": "main_symbol",
+                            "kind": 12,
+                            "location": {
+                                "uri": main_uri,
+                                "range": {
+                                    "start": {"line": 0, "character": 1},
+                                    "end": {"line": 0, "character": 3},
+                                },
+                            },
+                        },
+                        {
+                            "name": "target_symbol",
+                            "kind": 12,
+                            "containerName": "Fake",
+                            "location": {
+                                "uri": "file://" + TARGET_PATH,
+                                "range": {
+                                    "start": {"line": 1, "character": 2},
+                                    "end": {"line": 1, "character": 8},
+                                },
+                            },
+                        },
+                    ],
+                }
+            )
+        elif method == "textDocument/inlayHint":
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": mid,
+                    "result": [
+                        {
+                            "position": {"line": 0, "character": 1},
+                            "label": " : str",
+                            "kind": 1,
+                        },
+                        {
+                            "position": {"line": 1, "character": 2},
+                            "label": [{"value": "n="}, {"value": "int"}],
+                            "kind": 2,
+                        },
+                    ],
                 }
             )
         elif method == "textDocument/rename":
