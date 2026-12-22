@@ -14,7 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 复刻 Winc 桌面编辑器（设计先行 + 第一阶段垂直切片：文档/编辑/撤销/搜索/语法高亮/`ui` DSL 壳 + 缺口 TODO 与看板登记） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（缺口 TODO）、`.agents/TASKS.md` |
+| 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
 
 
 
@@ -36,8 +36,8 @@
 | --- | --- | --- | --- | --- |
 | P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
 | P2 | `core::file` 缺目录枚举/文件类型判断与整文件文本读写：补 `list_dir`（或 `read_dir`）、`is_dir`/`is_file`、`read_to_string`/`write_string`（UTF-8 校验或明确替换策略） | 中 | `core/file.lx`、`tests/core/file_fd.lx`（或新用例）、`crates/lx/tests/winc.rs` | 12-22 Winc M1 文件打开/保存与文件树发现；TODO 在 `core/file.lx` 顶部；当前 `packages/winc/fileio.lx` 用 `File::read` 循环 + 本地 UTF-8 解码兜底；验收：目录列表/类型/文本读写用例全绿并替换 Winc 兜底实现 |
-| P2 | lxui 富文本多样式 span 与代码 token 着色：`rich_text` 目前只做断行、落到单色 `Content::Text`，需支持 span（文本区间 + 颜色/字重等）及布局/绘制，供 Winc 编辑区语法高亮 | 大 | `packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`packages/lxui/layout.lx`、`packages/lxui/textlayout.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 视图发现；TODO 在 `packages/lxui/widget.lx` 的 `rich_text` 处；验收：多 span 文本按区间着色且布局宽度/换行可断言，Winc `syntax` token 可直接映射 |
-| P2 | lxpf 窗口事件模型缺口：现有 `input.lx` 只有最小 key 码与鼠标坐标轮询，缺文本输入/IME、修饰键、鼠标按键与滚轮、窗口尺寸变化/重绘触发与事件循环 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M1 无头快照发现；TODO 在 `packages/lxpf/input.lx`；验收：macOS 上可驱动一个最小可交互窗口（键入/点击/滚轮/重绘），Winc M2 可直接接入 |
+| P2 | lxui 富文本多样式 span 剩余：`Content::RichText`/`TextSpan`/`Widget::rich_spans` 与按 span 绘制已落地并接入 Winc token 着色；剩余 `ui` DSL 多 span 标签（`rich-spans`）、字重/背景/下划线等样式、跨 span 断行布局断言与 `lxui` 回归 | 中 | `packages/lxui/widget.lx`、`packages/lxui/dsl.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M2 第一批：`rich_spans` 直接 API 已用（TODO 在 `widget.lx` 注释）；验收：DSL 可直接声明多 span 富文本且富文本示例测试通过 |
+| P2 | lxpf 窗口事件模型剩余：macOS `wait_event`（带超时等待，避免忙等）与 `present_frame_rgba`（切片传像素）已落地、Winc `--window` 可用虚拟键码驱动最小编辑；仍缺文本/字符与 IME、修饰键（Shift/Ctrl/Cmd）、鼠标按下/移动/抬起/滚轮与窗口 resize 事件、damage 增量重绘 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第一批：TODO 保留在 `packages/lxpf/input.lx` 与 `packages/winc/app.lx`；验收：事件携带字符/修饰键/鼠标完整序列，Winc 可完成点击定位、快捷键与滚轮 |
 | P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
 | P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |

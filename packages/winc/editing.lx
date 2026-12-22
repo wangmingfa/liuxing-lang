@@ -33,6 +33,40 @@ impl History {
         self.redo_stack.clear()
     }
 
+    /// 输入事务入栈；若与栈顶是同一光标处的连续纯插入，则合并为一条撤销记录。
+    fn push_typing(&mut self, tx: Transaction, allow_merge: bool) {
+        let popped = self.undo_stack.pop()
+        match popped {
+            Option::Some(top) => {
+                let top_n = top.changes.len()
+                let tx_n = tx.changes.len()
+                let mut merged = false
+                if allow_merge && top_n == 1 && tx_n == 1 && top.after.is_empty() && tx.before.is_empty() {
+                    let c0_removed = top.changes[0].removed.len()
+                    let c1_removed = tx.changes[0].removed.len()
+                    let c0_ins = top.changes[0].inserted
+                    let c1_ins = tx.changes[0].inserted
+                    let c0_at = top.changes[0].at
+                    let c1_at = tx.changes[0].at
+                    let top_after = top.after
+                    let tx_before = tx.before
+                    if c0_removed == 0 && c1_removed == 0 && c0_ins.len() > 0 && c1_ins.len() > 0 && top_after.cursor.same(&c1_at) && top_after.cursor.same(&tx_before.cursor) {
+                        let mut changes: Vec<Change> = Vec::new()
+                        changes.push(Change { at: c0_at, removed: "", inserted: c0_ins + c1_ins })
+                        let merged_tx = Transaction { changes: changes, before: top.before, after: tx.after }
+                        self.push_undo(merged_tx)
+                        merged = true
+                    }
+                }
+                if !merged {
+                    self.undo_stack.push(top)
+                    self.push_undo(tx)
+                }
+            },
+            Option::None => { self.push_undo(tx) }
+        }
+    }
+
     fn pop_undo(&mut self): Option<Transaction> {
         return self.undo_stack.pop()
     }

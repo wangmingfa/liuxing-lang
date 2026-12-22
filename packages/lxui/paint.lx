@@ -880,6 +880,70 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
     }
 }
 
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, scale: f32) {
+    let fs = size * scale
+    if fs <= 0.0f32 || rect.is_empty() {
+        return
+    }
+    let mut gs: Vec<str> = Vec::new()
+    let mut colors: Vec<Color> = Vec::new()
+    let mut si = 0usize
+    while si < spans.len() {
+        let sg = graphemes(spans[si].text)
+        let mut gi = 0usize
+        while gi < sg.len() {
+            gs.push(sg[gi])
+            colors.push(spans[si].color)
+            gi = gi + 1
+        }
+        si = si + 1
+    }
+    let lh = line_height(size, scale)
+    let lines = layout_lines(&gs, size, scale, rect.width, wrap)
+    let mut y = rect.y
+    let mut li: usize = 0
+    while li < lines.len() {
+        let line = lines[li]
+        if clamp > 0 && (li as u32) + 1u32 > clamp {
+            return
+        }
+        if y + fs > rect.bottom() {
+            return
+        }
+        let lx = match align {
+            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
+            Align::End => rect.right() - line.width,
+            _ => rect.x,
+        }
+        let order = line_visual_order(&gs, line.start, line.end)
+        let mut x = lx
+        let mut k: usize = 0
+        while k < order.len() {
+            let idx = order[k]
+            let g = gs[idx]
+            let color = colors[idx]
+            let adv = grapheme_advance(g, size, scale)
+            let cp = first_codepoint(g)
+            let gi2 = find_glyph(cp as i32)
+            if gi2 >= 0 {
+                let gw = glyph_cache[gi2 as usize].width
+                let gh = glyph_cache[gi2 as usize].height
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi2 as usize].alpha, color)
+            } else if has_glyph(cp) {
+                paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color)
+            } else {
+                let gr = Rect::new(x, y, adv * 0.8f32, fs)
+                let rad = (scale * 1.0f32).min(fs * 0.2f32)
+                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+            }
+            x = x + adv
+            k = k + 1
+        }
+        y = y + lh
+        li = li + 1
+    }
+}
+
 fn paint_rule(bmp: &mut Bitmap, rect: &Rect, color: Color, thickness: f32, scale: f32) {
     if rect.is_empty() {
         return
@@ -2573,6 +2637,9 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         Content::Box => {}
         Content::Text { text, size, color, wrap, line_clamp } => {
             paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale)
+        }
+        Content::RichText { spans, size, wrap, line_clamp } => {
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, scale)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)

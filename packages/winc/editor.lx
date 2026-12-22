@@ -1,0 +1,597 @@
+// Winc 交互控制器（M2）：多标签、视口滚动、键盘编辑、选区与剪贴板。
+//
+// 本文件不直接依赖窗口平台：`lxpf` 的真实键鼠/IME 事件循环仍是缺口（见看板与
+// `packages/lxpf/input.lx` 的 TODO），因此这里先以纯模型提供可注入按键/快捷键的
+// 控制器，`view.lx` 只读其状态绘制。窗口层补齐后可直接把平台事件翻成这里的
+// `handle_key` / `handle_shortcut` 调用。
+
+use @document::Document
+use @selection::Position
+use @workspace::Workspace
+use lxui::event::Key
+use lxui::event::Shortcut
+
+pub copy struct ClosedTab {
+    pub path: str,
+    pub text: str,
+}
+
+pub struct Editor {
+    pub workspace: Workspace,
+    pub docs: Vec<Document>,
+    pub viewport_top: usize,
+    pub viewport_lines: usize,
+    pub clipboard: str,
+    pub status: str,
+    pub closed: Vec<ClosedTab>,
+    pub show_sidebar: bool,
+    pub query: str,
+}
+
+impl Editor {
+    fn new(root: str): Editor {
+        return Editor {
+            workspace: Workspace::new(root),
+            docs: Vec::new(),
+            viewport_top: 0usize,
+            viewport_lines: 24usize,
+            clipboard: "",
+            status: "",
+            closed: Vec::new(),
+            show_sidebar: true,
+            query: "",
+        }
+    }
+
+    fn has_active(&self): bool {
+        return self.docs.len() > 0 && self.workspace.active < self.docs.len()
+    }
+
+    fn find_tab(&self, path: str): i64 {
+        let mut i = 0usize
+        while i < self.docs.len() {
+            if self.docs[i].path == path {
+                return i as i64
+            }
+            i = i + 1
+        }
+        return -1i64
+    }
+
+    fn add_loaded(&mut self, doc: Document): usize {
+        let path = doc.path
+        self.docs.push(doc)
+        let idx = self.workspace.add_file(path)
+        self.viewport_top = 0usize
+        self.ensure_cursor_visible()
+        return idx
+    }
+
+    fn open_file(&mut self, path: str): Result<usize, str> {
+        let existing = self.find_tab(path)
+        if existing >= 0 {
+            let idx = existing as usize
+            self.switch_to(idx)
+            return Result::Ok(idx)
+        }
+        match Document::from_file(path) {
+            Result::Ok(doc) => {
+                let idx = self.add_loaded(doc)
+                self.status = "Opened " + path
+                return Result::Ok(idx)
+            },
+            Result::Err(e) => {
+                self.status = "Open failed: " + e
+                return Result::Err(e)
+            },
+        }
+    }
+
+    fn open_text(&mut self, path: str, text: str): usize {
+        let existing = self.find_tab(path)
+        if existing >= 0 {
+            let idx = existing as usize
+            self.switch_to(idx)
+            return idx
+        }
+        let doc = Document::new(path, text)
+        let idx = self.add_loaded(doc)
+        self.status = "Opened " + path
+        return idx
+    }
+
+    fn switch_to(&mut self, index: usize): bool {
+        if index >= self.docs.len() {
+            return false
+        }
+        self.workspace.active = index
+        self.viewport_top = 0usize
+        self.ensure_cursor_visible()
+        self.status = "Tab " + @workspace::short_name(self.docs[index].path)
+        return true
+    }
+
+    fn next_tab(&mut self): bool {
+        let n = self.docs.len()
+        if n == 0 {
+            return false
+        }
+        let next = (self.workspace.active + 1usize) % n
+        return self.switch_to(next)
+    }
+
+    fn prev_tab(&mut self): bool {
+        let n = self.docs.len()
+        if n == 0 {
+            return false
+        }
+        let cur = self.workspace.active
+        let prev = if cur == 0usize { n - 1usize } else { cur - 1usize }
+        return self.switch_to(prev)
+    }
+
+    fn close_active(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let path = self.docs[idx].path
+        let text = self.docs[idx].text()
+        self.closed.push(ClosedTab { path: path, text: text })
+        let _ = self.docs.remove(idx)
+        let _ = self.workspace.files.remove(idx)
+        let n = self.docs.len()
+        if n == 0 {
+            self.workspace.active = 0usize
+        } else if idx >= n {
+            self.workspace.active = n - 1usize
+        } else {
+            self.workspace.active = idx
+        }
+        self.viewport_top = 0usize
+        self.ensure_cursor_visible()
+        self.status = "Closed " + @workspace::short_name(path)
+        return true
+    }
+
+    fn reopen_closed(&mut self): bool {
+        let n = self.closed.len()
+        if n == 0 {
+            return false
+        }
+        let tab = self.closed[n - 1]
+        let _ = self.closed.remove(n - 1)
+        let existing = self.find_tab(tab.path)
+        if existing >= 0 {
+            let idx = existing as usize
+            let _ = self.switch_to(idx)
+            return true
+        }
+        let doc = Document::new(tab.path, tab.text)
+        let _ = self.add_loaded(doc)
+        self.status = "Reopened " + @workspace::short_name(tab.path)
+        return true
+    }
+
+    fn toggle_sidebar(&mut self) {
+        self.show_sidebar = !self.show_sidebar
+    }
+
+    fn save_active(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let res: Result<(), str> = self.docs[idx].save()
+        match res {
+            Result::Ok(_) => {
+                self.status = "Saved " + self.docs[idx].path
+                return true
+            },
+            Result::Err(e) => {
+                self.status = "Save failed: " + e
+                return false
+            },
+        }
+    }
+
+    fn insert_text(&mut self, text: str): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].insert_text(text)
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn insert_newline(&mut self): bool {
+        return self.insert_text("\n")
+    }
+
+    fn backspace(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_backward()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn delete_forward(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].delete_forward()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn undo(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].undo()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn redo(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let ok = self.docs[idx].redo()
+        self.ensure_cursor_visible()
+        return ok
+    }
+
+    fn select_all(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].select_all()
+        return true
+    }
+
+    fn select_range(&mut self, anchor: Position, cursor: Position): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].select_range(anchor, cursor)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn extend_selection_to(&mut self, cursor: Position): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let anchor = self.docs[idx].selection.anchor
+        self.docs[idx].select_range(anchor, cursor)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    fn copy_selection(&mut self): str {
+        if !self.has_active() {
+            return ""
+        }
+        let idx = self.workspace.active
+        let text = self.docs[idx].selected_text()
+        if text.len() > 0 {
+            self.clipboard = text
+            self.status = "Copied " + to_string(text.len() as i64) + " bytes"
+        }
+        return text
+    }
+
+    fn cut_selection(&mut self): str {
+        if !self.has_active() {
+            return ""
+        }
+        let idx = self.workspace.active
+        let text = self.docs[idx].selected_text()
+        if text.len() == 0 {
+            return ""
+        }
+        self.clipboard = text
+        let _ = self.docs[idx].delete_selection()
+        self.ensure_cursor_visible()
+        self.status = "Cut " + to_string(text.len() as i64) + " bytes"
+        return text
+    }
+
+    fn paste(&mut self, text: str): bool {
+        if text.len() == 0 {
+            return false
+        }
+        return self.insert_text(text)
+    }
+
+    fn paste_clipboard(&mut self): bool {
+        let text = self.clipboard
+        return self.paste(text)
+    }
+
+    fn find_next(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let q = self.query
+        if q.len() == 0 {
+            return false
+        }
+        let idx = self.workspace.active
+        let cur = self.docs[idx].selection
+        let from = if cur.is_empty() { cur.cursor } else { cur.end() }
+        match self.docs[idx].find_next(q, from) {
+            Option::Some(sel) => {
+                self.docs[idx].selection = sel
+                self.docs[idx].clear_preferred()
+                self.ensure_cursor_visible()
+                self.status = "Match at " + to_string(sel.start().line as i64 + 1) + ":" + to_string(sel.start().col as i64 + 1)
+                return true
+            },
+            Option::None => {
+                // 从文首回绕再找一次。
+                match self.docs[idx].find_next(q, Position::zero()) {
+                    Option::Some(sel) => {
+                        self.docs[idx].selection = sel
+                        self.docs[idx].clear_preferred()
+                        self.ensure_cursor_visible()
+                        self.status = "Match (wrapped) at " + to_string(sel.start().line as i64 + 1) + ":" + to_string(sel.start().col as i64 + 1)
+                        return true
+                    },
+                    Option::None => {
+                        self.status = "Not found: " + q
+                        return false
+                    },
+                }
+            },
+        }
+    }
+
+    fn replace_all(&mut self, replacement: str): usize {
+        if !self.has_active() {
+            return 0usize
+        }
+        let idx = self.workspace.active
+        let q = self.query
+        let count = self.docs[idx].replace_all(q, replacement)
+        if count > 0 {
+            self.status = "Replaced " + to_string(count as i64)
+            self.ensure_cursor_visible()
+        }
+        return count
+    }
+
+    fn ensure_cursor_visible(&mut self) {
+        if !self.has_active() {
+            self.viewport_top = 0usize
+            return
+        }
+        let idx = self.workspace.active
+        let cur_line = self.docs[idx].selection.cursor.line
+        let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
+        let lines = self.docs[idx].line_count()
+        if cur_line < self.viewport_top {
+            self.viewport_top = cur_line
+        } else if cur_line >= self.viewport_top + h {
+            self.viewport_top = cur_line - h + 1usize
+        }
+        let max_top = if lines > h { lines - h } else { 0usize }
+        if self.viewport_top > max_top {
+            self.viewport_top = max_top
+        }
+    }
+
+    fn scroll_by(&mut self, delta: i64): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        let h = if self.viewport_lines == 0usize { 1usize } else { self.viewport_lines }
+        let lines = self.docs[idx].line_count()
+        let max_top = if lines > h { lines - h } else { 0usize }
+        let target = (self.viewport_top as i64) + delta
+        let next = if target < 0i64 {
+            0usize
+        } else if target > max_top as i64 {
+            max_top
+        } else {
+            target as usize
+        }
+        if next == self.viewport_top {
+            return false
+        }
+        self.viewport_top = next
+        return true
+    }
+
+    fn page_lines(&self): i64 {
+        if self.viewport_lines > 1usize {
+            return (self.viewport_lines - 1usize) as i64
+        }
+        return 1i64
+    }
+
+    fn collapse_selection(&mut self): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].collapse_selection()
+        return true
+    }
+
+    fn handle_key(&mut self, key: &Key, shift: bool): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        match key {
+            Key::Enter => { return self.insert_newline() },
+            Key::Escape => { return self.collapse_selection() },
+            Key::Space => { return self.insert_text(" ") },
+            Key::Backspace => { return self.backspace() },
+            Key::Delete => { return self.delete_forward() },
+            Key::Left => {
+                self.docs[idx].move_left(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::Right => {
+                self.docs[idx].move_right(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::Up => {
+                self.docs[idx].move_vertical(-1i64, shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::Down => {
+                self.docs[idx].move_vertical(1i64, shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::Home => {
+                self.docs[idx].move_home(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::End => {
+                self.docs[idx].move_end(shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::PageUp => {
+                let d = self.page_lines()
+                self.docs[idx].move_vertical(-d, shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::PageDown => {
+                let d = self.page_lines()
+                self.docs[idx].move_vertical(d, shift)
+                self.ensure_cursor_visible()
+                return true
+            },
+            Key::Ch { c } => {
+                let mut cs: Vec<char> = Vec::new()
+                cs.push(c)
+                let s = str::from_chars(cs)
+                return self.insert_text(s)
+            },
+            Key::Tab | Key::Backtab => { return false },
+        }
+    }
+
+    fn handle_shortcut(&mut self, sc: &Shortcut): bool {
+        if !(sc.cmd || sc.ctrl) {
+            return false
+        }
+        if sc.key == 's' {
+            return self.save_active()
+        }
+        if sc.key == 'w' {
+            return self.close_active()
+        }
+        if sc.key == 'z' {
+            if sc.shift {
+                return self.redo()
+            }
+            return self.undo()
+        }
+        if sc.key == 'y' {
+            return self.redo()
+        }
+        if sc.key == 'c' {
+            return self.copy_selection().len() > 0
+        }
+        if sc.key == 'x' {
+            return self.cut_selection().len() > 0
+        }
+        if sc.key == 'v' {
+            return self.paste_clipboard()
+        }
+        if sc.key == 'a' {
+            return self.select_all()
+        }
+        if sc.key == 'b' {
+            self.toggle_sidebar()
+            return true
+        }
+        if sc.key == 'f' {
+            return self.find_next()
+        }
+        if sc.key == 'r' && sc.shift {
+            return self.replace_all("") > 0
+        }
+        return false
+    }
+
+    fn shortcut(&mut self, cmd: bool, shift: bool, key: char): bool {
+        let sc = Shortcut { cmd: cmd, ctrl: false, alt: false, shift: shift, key: key }
+        return self.handle_shortcut(&sc)
+    }
+
+    fn key_left(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::Left, shift)
+    }
+
+    fn key_right(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::Right, shift)
+    }
+
+    fn key_up(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::Up, shift)
+    }
+
+    fn key_down(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::Down, shift)
+    }
+
+    fn key_home(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::Home, shift)
+    }
+
+    fn key_end(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::End, shift)
+    }
+
+    fn key_page_up(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::PageUp, shift)
+    }
+
+    fn key_page_down(&mut self, shift: bool): bool {
+        return self.handle_key(&Key::PageDown, shift)
+    }
+
+    fn key_enter(&mut self): bool {
+        return self.handle_key(&Key::Enter, false)
+    }
+
+    fn key_backspace(&mut self): bool {
+        return self.handle_key(&Key::Backspace, false)
+    }
+
+    fn key_delete(&mut self): bool {
+        return self.handle_key(&Key::Delete, false)
+    }
+
+    fn key_escape(&mut self): bool {
+        return self.handle_key(&Key::Escape, false)
+    }
+
+    fn key_char(&mut self, c: char): bool {
+        return self.handle_key(&Key::Ch { c: c }, false)
+    }
+}

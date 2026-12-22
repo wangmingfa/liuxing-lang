@@ -1,4 +1,5 @@
-//! Winc 复刻 M1 回归：模型示例子进程 + 无头界面快照 PNG + 文件打开/状态输出。
+//! Winc 复刻回归：M1 模型示例、无头界面快照 PNG、文件打开/状态输出；
+//! M2 交互控制器示例、按键脚本驱动的多标签编辑会话。
 //!
 //! 入口是仓库内的 `packages/winc/main.lx` 与 `packages/winc/examples/model_check/main.lx`，
 //! 走用户日常路径 `lx run`。
@@ -50,6 +51,13 @@ fn winc_model_check_example_matches_expectation() {
 }
 
 #[test]
+fn winc_interaction_check_example_matches_expectation() {
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/examples/interaction_check/main.lx"]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "interaction_check=ok\n", "stderr:\n{stderr}");
+}
+
+#[test]
 fn winc_headless_snapshot_outputs_png() {
     let dir = temp_dir("snapshot");
     let png = dir.join("winc.png");
@@ -69,6 +77,7 @@ fn winc_headless_snapshot_outputs_png() {
     let want = format!(
         "snapshot={}\n\
          winc=0.1.0\n\
+         tabs=1\n\
          file=main.lx\n\
          language=Liuxing\n\
          lines=6\n\
@@ -115,6 +124,42 @@ fn winc_opens_utf8_file_and_reports_status() {
     assert!(stdout.contains("language=Liuxing\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("lines=4\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("matches=1\n"), "stdout:\n{stdout}");
+    assert_eq!(png_dims(&png), (320, 200));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn winc_keys_script_edits_and_switches_tabs() {
+    let dir = temp_dir("keys");
+    let a = dir.join("a.lx");
+    let b = dir.join("b.lx");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    fs::write(&b, "fn b() {}\n").unwrap();
+    let png = dir.join("keys.png");
+    let a_arg = a.to_string_lossy().into_owned();
+    let b_arg = b.to_string_lossy().into_owned();
+    let png_arg = png.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &a_arg,
+        "--open",
+        &b_arg,
+        "--keys",
+        "Right,Right,End,TabPrev,Right,End",
+        "--width",
+        "320",
+        "--height",
+        "200",
+        "--out",
+        &png_arg,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("tabs=2\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("file=a.lx\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("cursor=0:9\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("status=Tab a.lx\n"), "stdout:\n{stdout}");
     assert_eq!(png_dims(&png), (320, 200));
     let _ = fs::remove_dir_all(&dir);
 }

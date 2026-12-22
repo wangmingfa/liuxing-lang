@@ -1,0 +1,10 @@
+[package]
+name = "winc_interaction_check"
+version = "0.1.0"
+
+[[bin]]
+name = "interaction_check"
+path = "main.lx"
+
+[deps]
+winc = { path = "../.." }

@@ -199,6 +199,7 @@ fn infer_role(w: &Widget): u32 {
         Option::None => match &w.content {
             Content::Box => ROLE_NONE,
             Content::Text { .. } => ROLE_TEXT,
+            Content::RichText { .. } => ROLE_TEXT,
             Content::Rule { .. } => ROLE_NONE,
             Content::Check { .. } => ROLE_CHECKBOX,
             Content::Radio { .. } => ROLE_RADIO,
@@ -285,6 +286,7 @@ fn label_of(w: &Widget): str {
     return match &w.content {
         Content::Image { src, .. } => if w.alt.len() > 0 { w.alt } else { src },
         Content::Text { text, .. } => text,
+        Content::RichText { spans, .. } => @widget::spans_text(&spans),
         Content::Button { label, .. } => label,
         Content::Toggle { label, .. } => label,
         Content::Badge { text, .. } => text,

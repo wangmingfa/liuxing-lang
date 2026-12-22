@@ -177,6 +177,53 @@ int32_t lxpf_poll_event(void* window) {
 #endif
 }
 
+int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
+#ifdef __APPLE__
+    (void)window;
+    Class appClass = objc_getClass("NSApplication");
+    SEL sel_sharedApp = sel_registerName("sharedApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
+
+    SEL sel_nextEvent = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+    NSUInteger mask = NSAnyEventMask;
+    Class dateClass = objc_getClass("NSDate");
+    id untilDate;
+    if (timeout_ms < 0) {
+        SEL sel_distantFuture = sel_registerName("distantFuture");
+        untilDate = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_distantFuture);
+    } else {
+        SEL sel_dateWithInterval = sel_registerName("dateWithTimeIntervalSinceNow:");
+        double seconds = (double)timeout_ms / 1000.0;
+        untilDate = ((id(*)(Class, SEL, double))objc_msgSend)(dateClass, sel_dateWithInterval, seconds);
+    }
+    Class strClass = objc_getClass("NSString");
+    SEL sel_strUTF8 = sel_registerName("stringWithUTF8String:");
+    id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_strUTF8, "kCFRunLoopDefaultMode");
+
+    id event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
+        app, sel_nextEvent, mask, untilDate, mode, 1);
+    if (!event) return PLATFORM_EVENT_NONE;
+
+    if (g_last_event) {
+        SEL sel_release = sel_registerName("release");
+        ((void(*)(id, SEL))objc_msgSend)(g_last_event, sel_release);
+    }
+    g_last_event = event;
+
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
+    if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
+    if (type == NSLeftMouseDown || type == NSRightMouseDown || type == NSOtherMouseDown)
+        return PLATFORM_EVENT_MOUSE;
+    if (type == NSWindowBecomingKey) return PLATFORM_EVENT_FOCUS;
+    if (type == NSApplicationDefined) return PLATFORM_EVENT_QUIT;
+    return PLATFORM_EVENT_NONE;
+#else
+    (void)window;
+    (void)timeout_ms;
+    return PLATFORM_EVENT_NONE;
+#endif
+}
+
 int32_t lxpf_event_key(void* window) {
 #ifdef __APPLE__
     (void)window;
@@ -258,6 +305,14 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     return -1;
 #endif
 }
+
+int32_t lxpf_present_frame_rgba(void* window, const uint8_t* data, int64_t data_len,
+                                int32_t width, int32_t height, int32_t stride) {
+    if (!data || width <= 0 || height <= 0 || stride < width * 4) return -1;
+    if (data_len < (int64_t)stride * (int64_t)height) return -1;
+    return lxpf_present_frame(window, data, width, height, stride);
+}
+
 
 int32_t lxpf_clear_frame(void* window, int32_t r, int32_t g, int32_t b) {
 #ifdef __APPLE__

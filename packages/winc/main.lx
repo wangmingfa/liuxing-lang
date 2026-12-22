@@ -1,16 +1,18 @@
-// Winc 复刻 M1 无头演示入口。
+// Winc 复刻 M2 无头演示入口。
 //
 // 运行方式（仓库根目录）：
 //   ./target/debug/lx run packages/winc/main.lx -- --out /tmp/winc.png
 //   ./target/debug/lx run packages/winc/main.lx -- <file.lx> --query fn --out /tmp/winc.png
+//   ./target/debug/lx run packages/winc/main.lx -- <a.lx> --open <b.lx> --keys Right,Right --out /tmp/winc.png
 //
-// 当前只渲染一帧静态界面快照；真实窗口与交互在 M2 接入。
+// 当前先以无头快照 + 可注入按键脚本驱动多标签编辑器控制器；真实窗口事件循环仍
+// 依赖 `lxpf` 平台缺口（见看板 P2）。
 
-use @document::Document
+use @editor::Editor
 use @fileio::write_bytes
 use @search::count_matches
 use @workspace::short_name
-use @workspace::Workspace
+use lxui::event::Key
 use lxui::png::encode
 
 fn demo_text(): str {
@@ -38,11 +40,28 @@ fn parse_dim(s: str, fallback: f32): f32 {
     return n as f32
 }
 
+fn parse_step(s: str): i64 {
+    let mut n: i64 = 0
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return 0i64
+        }
+        n = n * 10 + (b as i64 - 48)
+        i = i + 1
+    }
+    return n
+}
+
 fn main() {
     let argv = args()
     let mut path = ""
     let mut query = "fn"
     let mut out_path = ""
+    let mut script = ""
+    let mut window_mode = false
+    let mut open_extra: Vec<str> = Vec::new()
     let mut width = 960.0f32
     let mut height = 600.0f32
     let mut i = 0usize
@@ -54,6 +73,14 @@ fn main() {
         } else if a == "--out" && i + 1 < argv.len() {
             out_path = argv[i + 1]
             i = i + 1
+        } else if a == "--keys" && i + 1 < argv.len() {
+            script = argv[i + 1]
+            i = i + 1
+        } else if a == "--open" && i + 1 < argv.len() {
+            open_extra.push(argv[i + 1])
+            i = i + 1
+        } else if a == "--window" {
+            window_mode = true
         } else if a == "--width" && i + 1 < argv.len() {
             width = parse_dim(argv[i + 1], 960.0f32)
             i = i + 1
@@ -61,28 +88,106 @@ fn main() {
             height = parse_dim(argv[i + 1], 600.0f32)
             i = i + 1
         } else if a.starts_with("--") {
-            // 暂未支持的选项忽略，M1 CLI 仅保留快照演示参数
+            // 暂未支持的选项忽略
         } else if path.len() == 0 {
             path = a
         }
         i = i + 1
     }
 
-    let mut doc: Document = if path.len() > 0 {
-        match Document::from_file(path) {
-            Result::Ok(d) => d,
+    let mut ed = Editor::new(".")
+    if path.len() > 0 {
+        match ed.open_file(path) {
+            Result::Ok(_) => {},
             Result::Err(e) => {
                 println("winc: 无法打开 " + path + ": " + e)
                 return
-            }
+            },
         }
     } else {
-        Document::new(demo_path(), demo_text())
+        let _ = ed.open_text(demo_path(), demo_text())
+    }
+    let mut oi = 0usize
+    while oi < open_extra.len() {
+        match ed.open_file(open_extra[oi]) {
+            Result::Ok(_) => {},
+            Result::Err(e) => {
+                println("winc: 无法打开 " + open_extra[oi] + ": " + e)
+                return
+            },
+        }
+        oi = oi + 1
+    }
+    ed.query = query
+    // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
+    // 以及 TabNext/TabPrev/Close/Undo/Redo/Copy/Paste/Find。用于无窗口回归。
+    if script.len() > 0 {
+        let parts: Vec<str> = script.split(",").collect()
+        let mut si = 0usize
+        while si < parts.len() {
+            let k = parts[si]
+            if k == "Right" {
+                let _ = ed.handle_key(&Key::Right, false)
+            } else if k == "Left" {
+                let _ = ed.handle_key(&Key::Left, false)
+            } else if k == "Up" {
+                let _ = ed.handle_key(&Key::Up, false)
+            } else if k == "Down" {
+                let _ = ed.handle_key(&Key::Down, false)
+            } else if k == "Home" {
+                let _ = ed.handle_key(&Key::Home, false)
+            } else if k == "End" {
+                let _ = ed.handle_key(&Key::End, false)
+            } else if k == "Enter" {
+                let _ = ed.handle_key(&Key::Enter, false)
+            } else if k == "Backspace" {
+                let _ = ed.handle_key(&Key::Backspace, false)
+            } else if k == "Delete" {
+                let _ = ed.handle_key(&Key::Delete, false)
+            } else if k == "PageUp" {
+                let _ = ed.handle_key(&Key::PageUp, false)
+            } else if k == "PageDown" {
+                let _ = ed.handle_key(&Key::PageDown, false)
+            } else if k == "TabNext" {
+                let _ = ed.next_tab()
+            } else if k == "TabPrev" {
+                let _ = ed.prev_tab()
+            } else if k == "Close" {
+                let _ = ed.close_active()
+            } else if k == "Reopen" {
+                let _ = ed.reopen_closed()
+            } else if k == "Undo" {
+                let _ = ed.undo()
+            } else if k == "Redo" {
+                let _ = ed.redo()
+            } else if k == "Copy" {
+                let _ = ed.copy_selection()
+            } else if k == "Paste" {
+                let _ = ed.paste_clipboard()
+            } else if k == "Find" {
+                let _ = ed.find_next()
+            } else if k == "ScrollDown" {
+                let _ = ed.scroll_by(3i64)
+            } else if k == "ScrollUp" {
+                let _ = ed.scroll_by(-3i64)
+            } else if k == "Sidebar" {
+                ed.toggle_sidebar()
+            } else if k.starts_with("Char:") {
+                let rest = k[5..]
+                let _ = ed.insert_text(rest)
+            }
+            si = si + 1
+        }
     }
 
-    let mut ws: Workspace = Workspace::new(".")
-    let _ = ws.add_file(doc.path)
-    let bmp = @view::render_frame(&doc, &ws, query, width, height, 1.0)
+    if window_mode {
+        let done = @app::run_window(ed, width as i32, height as i32)
+        println("winc=" + @lib::version())
+        println("window=closed")
+        println("status=" + done.status)
+        return
+    }
+    let bmp = @view::render_frame(&ed, width, height, 1.0)
     let png = encode(&bmp)
 
     if out_path.len() > 0 {
@@ -92,13 +197,29 @@ fn main() {
         }
     }
 
-    let cursor = doc.selection.cursor
     println("winc=" + @lib::version())
-    println("file=" + short_name(doc.path))
-    println("language=" + doc.language)
-    println("lines=" + to_string(doc.line_count() as i64))
-    println("cursor=" + to_string(cursor.line as i64) + ":" + to_string(cursor.col as i64))
-    println("dirty=" + to_string(doc.is_dirty()))
-    println("matches=" + to_string(count_matches(doc.text(), query) as i64))
+    println("tabs=" + to_string(ed.docs.len() as i64))
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        let cursor = doc.selection.cursor
+        println("file=" + short_name(doc.path))
+        println("language=" + doc.language)
+        println("lines=" + to_string(doc.line_count() as i64))
+        println("cursor=" + to_string(cursor.line as i64) + ":" + to_string(cursor.col as i64))
+        println("dirty=" + to_string(doc.is_dirty()))
+        println("matches=" + to_string(count_matches(doc.text(), ed.query) as i64))
+        println("viewport=" + to_string(ed.viewport_top as i64) + "+" + to_string(ed.viewport_lines as i64))
+        println("clipboard=" + ed.clipboard)
+    } else {
+        println("file=")
+        println("language=")
+        println("lines=0")
+        println("cursor=0:0")
+        println("dirty=false")
+        println("matches=0")
+        println("viewport=0+24")
+        println("clipboard=")
+    }
+    println("status=" + ed.status)
     println("png_bytes=" + to_string(png.len() as i64))
 }

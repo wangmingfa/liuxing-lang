@@ -85,6 +85,21 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 编辑区按 token 着色（依赖 lxui 富文本/按 span 着色能力）。
 - 侧栏文件树与活动文件高亮、状态栏行/列/语言/编码。
 
+**M2 进展（12-22 第一批）**：
+
+- 已落地 `packages/winc/editor.lx`：`Editor` 控制器（多标签打开/切换/关闭/重开栈、视口滚动与
+  光标跟随、基础光标/Shift 选区/跨行文本提取/目标列垂直移动、剪贴板 copy/cut/paste、
+  查找回绕与替换、`handle_key`/`handle_shortcut`）；`editing.lx` 合并连续同位置输入为一条
+  撤销记录；`view.lx` 用 `Editor` 绘制多标签/侧栏/视口裁剪编辑行/状态栏（行号列号、选区、
+  语言、UTF-8、dirty、查找命中、tokens 数、状态消息）。
+- 已补 `lxui::widget::TextSpan` 与 `Content::RichText` + `Widget::rich_spans`，`paint.lx`
+  按 span 着色，Winc 编辑行按 `syntax::tokenize_line` 映射主题色。
+- 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/winc/app.lx`
+  通过 `--window` 运行真实窗口循环（macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
+  resize 等仍受 lxpf 缺口限制，见 §6 与看板）。
+- 仍待补：目录枚举（`core::file` 缺口）以直接构建项目树；`ui` DSL 多 span 标签；真实键位的
+  修饰键/文本输入/IME、鼠标点击定位、滚轮滚动与窗口 resize。
+
 ### M3：工作区与命令
 
 - 项目搜索/替换、快速打开（fuzzy）、命令面板、主题与配置、键位表、文件监视。
@@ -128,7 +143,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **换行**：入口统一把 `\r\n`/`\r` 归一为 `\n`；行数组至少保留一个空行。
 - **编辑事务**：一次用户编辑（含替换选区）只产生一个 `Transaction`，内部按顺序记录
   `Change { at, removed, inserted }`；撤销逆序应用，重做正序应用，同时恢复选区。
-- **撤销策略**：M1 用变更记录而非全文快照；同一位置连续输入暂不合并（合并策略留到 M2）。
+- **撤销策略**：用变更记录而非全文快照；同一光标处的连续纯插入合并为一条撤销记录（M2 已落地），替换/删除等仍各自成事务。
 - **搜索**：M1 文件内查找按单行非重叠子串；替换全部走全文替换并记一条事务。
 - **词法高亮**：M1 只做逐行 token 分类，不跨行解析；token 字节区间仅在单行内有效。
 - **状态栏/标题**：显示文件名、行列、行数、语言、dirty 标记与搜索命中数，便于测试断言。
@@ -140,9 +155,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | 缺口 | 影响 | 代码位置 TODO | 处理阶段 |
 | --- | --- | --- | --- |
 | `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2；M1 用 `File::read` + 本地 UTF-8 解码兜底 |
-| `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2；M1 只保留 token 流与纯文本渲染 |
+| `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；`ui` DSL 多 span 标签仍待补 |
 | `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
-| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 |
+| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba` 与最小窗口循环；字符/修饰键/IME/鼠标完整序列/resize 仍待补 |
 | 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
 | `let x = match ...` 无类型标注时 struct 分支推断为空；`panic()` 在非 void match 分支按 `fn_ret` 生成 `(void)0` 导致 C 编译失败 | M1 的 `Document::/File` 包装被迫写类型标注、避开 panic 分支表达式 | `crates/lx/src/codegen.rs`（`gen_let` 与 `"panic"` 分支） | 编译器修复后清理绕开写法 |
 | `lxui::png::encode` 在 960×600 大图上耗时约 40s（320×200 约 2.4s，随像素数超线性增长） | Winc 默认快照演示与测试很慢 | `packages/lxui/png.lx`（`encode` 顶部） | 后续性能任务：分析 optimal LZ77/动态 Huffman 或滤波热点；M1 测试用小视口 320×200 规避 |

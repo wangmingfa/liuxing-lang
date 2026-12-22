@@ -21,6 +21,8 @@ pub struct Document {
     pub selection: Selection,
     pub history: History,
     saved_text: str,
+    preferred_col: usize,
+    preferred_active: bool,
 }
 
 impl Document {
@@ -34,6 +36,8 @@ impl Document {
             selection: Selection::caret(Position::zero()),
             history: History::new(),
             saved_text: norm,
+            preferred_col: 0usize,
+            preferred_active: false,
         }
     }
 
@@ -71,20 +75,123 @@ impl Document {
         }
     }
 
+    fn clear_preferred(&mut self) {
+        self.preferred_active = false
+    }
+
     fn set_caret(&mut self, pos: Position) {
         let p = self.buffer.clamp_position(pos)
         self.selection = Selection::caret(p)
+        self.preferred_active = false
     }
 
     fn select_range(&mut self, anchor: Position, cursor: Position) {
         let a = self.buffer.clamp_position(anchor)
         let c = self.buffer.clamp_position(cursor)
         self.selection = Selection::between(a, c)
+        self.preferred_active = false
+    }
+
+    fn selected_text(&self): str {
+        let start = self.selection.start()
+        let end = self.selection.end()
+        if start.same(&end) {
+            return ""
+        }
+        if start.line == end.line {
+            let line = self.buffer.line(start.line)
+            let sb = self.buffer.byte_col(start.line, start.col)
+            let eb = self.buffer.byte_col(end.line, end.col)
+            return line[sb..eb]
+        }
+        let mut out = self.buffer.line(start.line)[self.buffer.byte_col(start.line, start.col)..] + "\n"
+        let mut li = start.line + 1
+        while li < end.line {
+            out = out + self.buffer.line(li) + "\n"
+            li = li + 1
+        }
+        out = out + self.buffer.line(end.line)[..self.buffer.byte_col(end.line, end.col)]
+        return out
+    }
+
+    fn collapse_selection(&mut self) {
+        let c = self.buffer.clamp_position(self.selection.cursor)
+        self.selection = Selection::caret(c)
+        self.preferred_active = false
+    }
+
+    fn move_to(&mut self, pos: Position, extend: bool) {
+        let p = self.buffer.clamp_position(pos)
+        if extend {
+            let anchor = self.selection.anchor
+            self.selection = Selection::between(anchor, p)
+        } else {
+            self.selection = Selection::caret(p)
+        }
+        self.preferred_active = false
+    }
+
+    fn move_left(&mut self, extend: bool) {
+        if !extend && !self.selection.is_empty() {
+            let start = self.selection.start()
+            self.move_to(start, false)
+            return
+        }
+        let prev = self.buffer.prev_position(self.selection.cursor)
+        self.move_to(prev, extend)
+    }
+
+    fn move_right(&mut self, extend: bool) {
+        if !extend && !self.selection.is_empty() {
+            let end = self.selection.end()
+            self.move_to(end, false)
+            return
+        }
+        let next = self.buffer.next_position(self.selection.cursor)
+        self.move_to(next, extend)
+    }
+
+    fn move_home(&mut self, extend: bool) {
+        let line = self.selection.cursor.line
+        self.move_to(Position::new(line, 0usize), extend)
+    }
+
+    fn move_end(&mut self, extend: bool) {
+        let line = self.selection.cursor.line
+        let col = self.buffer.line_char_count(line)
+        self.move_to(Position::new(line, col), extend)
+    }
+
+    fn move_vertical(&mut self, delta: i64, extend: bool) {
+        let cur = self.selection.cursor
+        let goal = if self.preferred_active { self.preferred_col } else { cur.col }
+        let target = (cur.line as i64) + delta
+        let last = (self.buffer.line_count() - 1) as i64
+        let line_i = if target < 0 {
+            0i64
+        } else if target > last {
+            last
+        } else {
+            target
+        }
+        let line = line_i as usize
+        let max_col = self.buffer.line_char_count(line)
+        let col = if goal > max_col { max_col } else { goal }
+        let p = Position::new(line, col)
+        if extend {
+            let anchor = self.selection.anchor
+            self.selection = Selection::between(anchor, p)
+        } else {
+            self.selection = Selection::caret(p)
+        }
+        self.preferred_col = goal
+        self.preferred_active = true
     }
 
     fn select_all(&mut self) {
         let end = self.buffer.end_position()
         self.selection = Selection::between(Position::zero(), end)
+        self.preferred_active = false
     }
 
     fn insert_text(&mut self, text: str): bool {
@@ -104,7 +211,8 @@ impl Document {
         changes.push(Change { at: start, removed: "", inserted: norm })
         let after = Selection::caret(end_pos)
         self.selection = after
-        self.history.push_undo(Transaction { changes: changes, before: before, after: after })
+        self.preferred_active = false
+        self.history.push_typing(Transaction { changes: changes, before: before, after: after }, start.same(&end))
         return true
     }
 
@@ -120,6 +228,7 @@ impl Document {
         changes.push(Change { at: start, removed: removed, inserted: "" })
         let after = Selection::caret(start)
         self.selection = after
+        self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
         return true
     }
@@ -139,6 +248,7 @@ impl Document {
         changes.push(Change { at: prev, removed: removed, inserted: "" })
         let after = Selection::caret(prev)
         self.selection = after
+        self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
         return true
     }
@@ -158,6 +268,7 @@ impl Document {
         changes.push(Change { at: pos, removed: removed, inserted: "" })
         let after = Selection::caret(pos)
         self.selection = after
+        self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
         return true
     }
@@ -224,6 +335,7 @@ impl Document {
                     self.apply_inverse(&tx.changes[k])
                 }
                 self.selection = tx.before
+                self.preferred_active = false
                 self.history.push_redo(tx)
                 return true
             },
@@ -241,6 +353,7 @@ impl Document {
                     k = k + 1
                 }
                 self.selection = tx.after
+                self.preferred_active = false
                 self.history.push_undone(tx)
                 return true
             },
@@ -290,6 +403,7 @@ impl Document {
         self.buffer = TextBuffer::from_text(new_text)
         let after = Selection::caret(zero)
         self.selection = after
+        self.preferred_active = false
         self.history.push_undo(Transaction { changes: changes, before: before, after: after })
         return count
     }

@@ -470,6 +470,7 @@ fn default_baseline(w: &Widget): f32 {
     }
     return match &w.content {
         Content::Text { size, .. } => baseline_offset(size, 1.0f32),
+        Content::RichText { size, .. } => baseline_offset(size, 1.0f32),
         _ => -1.0f32,
     }
 }

@@ -1,0 +1,156 @@
+// Winc M2 交互控制器回归示例：多标签、选区/剪贴板、跨行选择、垂直移动保留目标列、
+// 查找回绕、视口滚动、快捷键、关闭/重开标签。
+
+use winc::editor::Editor
+use winc::selection::Position
+
+fn check_tabs() {
+    let mut ed = Editor::new(".")
+    assert(ed.docs.len() == 0 && !ed.has_active())
+    let a = ed.open_text("/tmp/a.lx", "aaa")
+    let b = ed.open_text("/tmp/b.lx", "bbb")
+    assert(a == 0 && b == 1 && ed.docs.len() == 2 && ed.workspace.file_count() == 2)
+    assert(ed.workspace.active == 1)
+    assert(ed.next_tab())
+    assert(ed.workspace.active == 0)
+    assert(ed.prev_tab())
+    assert(ed.workspace.active == 1)
+    assert(!ed.switch_to(9))
+    assert(ed.switch_to(0))
+    assert(ed.close_active())
+    assert(ed.docs.len() == 1 && ed.workspace.active == 0)
+    assert(ed.close_active())
+    assert(ed.docs.len() == 0 && ed.workspace.file_count() == 0)
+    assert(ed.reopen_closed())
+    assert(ed.docs.len() == 1 && ed.docs[0].text() == "bbb")
+    assert(ed.reopen_closed())
+    assert(ed.docs.len() == 2)
+}
+
+fn check_editing_selection_clipboard() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/edit.lx", "ab\ncd\nef")
+    assert(ed.key_right(false))
+    assert(ed.docs[0].selection.cursor.col == 1)
+    assert(ed.key_end(true))
+    assert(ed.docs[0].selection.start().col == 1 && ed.docs[0].selection.end().col == 2)
+    assert(ed.copy_selection() == "b")
+    assert(ed.clipboard == "b")
+    assert(ed.cut_selection() == "b")
+    assert(ed.docs[0].text() == "a\ncd\nef")
+    assert(ed.paste_clipboard())
+    assert(ed.docs[0].text() == "ab\ncd\nef")
+    assert(ed.select_range(Position::new(0, 1), Position::new(1, 1)))
+    assert(ed.docs[0].selected_text() == "b\nc")
+    assert(ed.key_escape())
+    assert(ed.docs[0].selection.is_empty())
+
+    // 垂直移动在短行保留目标列
+    let _ = ed.open_text("/tmp/goal.lx", "abcdef\nx\nabcdef")
+    let _ = ed.switch_to(1)
+    ed.docs[1].set_caret(Position::new(0, 4))
+    assert(ed.key_down(false))
+    assert(ed.docs[1].selection.cursor.line == 1 && ed.docs[1].selection.cursor.col == 1)
+    assert(ed.key_down(false))
+    assert(ed.docs[1].selection.cursor.line == 2 && ed.docs[1].selection.cursor.col == 4)
+    assert(ed.key_up(false))
+    assert(ed.docs[1].selection.cursor.col == 1)
+
+    // 撤销 / 重做
+    let _ = ed.switch_to(0)
+    let _ = ed.select_range(Position::new(0, 0), Position::new(0, 0))
+    assert(ed.key_char('Z'))
+    assert(ed.docs[0].text() == "Zab\ncd\nef")
+    assert(ed.shortcut(true, false, 'z'))
+    assert(ed.docs[0].text() == "ab\ncd\nef")
+    assert(ed.shortcut(true, true, 'z'))
+    assert(ed.docs[0].text() == "Zab\ncd\nef")
+    assert(ed.shortcut(true, false, 'z'))
+
+    // 连续同位置输入合并为一条撤销记录
+    let _ = ed.open_text("/tmp/typing.lx", "x")
+    let tidx = ed.find_tab("/tmp/typing.lx") as usize
+    let _ = ed.switch_to(tidx)
+    assert(ed.key_char('A'))
+    assert(ed.key_char('B'))
+    assert(ed.key_char('C'))
+    assert(ed.docs[tidx].text() == "ABCx")
+    assert(ed.undo())
+    assert(ed.docs[tidx].text() == "x")
+    assert(ed.redo())
+    assert(ed.docs[tidx].text() == "ABCx")
+    assert(ed.undo())
+}
+
+fn check_find_scroll_sidebar() {
+    let mut ed = Editor::new(".")
+    let mut text = ""
+    let mut i = 0usize
+    while i < 30usize {
+        text = text + "line " + to_string(i as i64) + "\n"
+        i = i + 1
+    }
+    let _ = ed.open_text("/tmp/long.txt", text)
+    ed.viewport_lines = 5usize
+    ed.ensure_cursor_visible()
+    assert(ed.viewport_top == 0)
+    assert(ed.scroll_by(10i64))
+    assert(ed.viewport_top == 10)
+    assert(ed.scroll_by(100i64))
+    assert(ed.viewport_top == 26)
+    assert(ed.scroll_by(-100i64))
+    assert(ed.viewport_top == 0)
+    // 光标移到底部时视口跟随
+    ed.docs[0].set_caret(Position::new(29, 0))
+    ed.ensure_cursor_visible()
+    assert(ed.viewport_top == 25)
+
+    // 查找：先向后找到，再回绕
+    let _ = ed.open_text("/tmp/find.txt", "alpha fn one\nbeta fn two\n")
+    let idx = ed.find_tab("/tmp/find.txt") as usize
+    let _ = ed.switch_to(idx)
+    ed.query = "fn"
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 0 && ed.docs[idx].selection.start().col == 6)
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 1 && ed.docs[idx].selection.start().col == 5)
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 0 && ed.docs[idx].selection.start().col == 6)
+    assert(ed.shortcut(true, false, 'a'))
+    assert(!ed.docs[idx].selection.is_empty())
+    ed.query = "zzz"
+    assert(ed.replace_all("X") == 0)
+    ed.query = "fn"
+    // 替换前先重新选中一个匹配
+    assert(ed.find_next())
+    assert(ed.replace_all("function") == 2)
+    assert(ed.docs[idx].text() == "alpha function one\nbeta function two\n")
+
+    let before = ed.show_sidebar
+    assert(ed.shortcut(true, false, 'b'))
+    assert(ed.show_sidebar != before)
+}
+
+fn check_click_and_scroll_edges() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/click.lx", "hello world")
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    assert(ed.extend_selection_to(Position::new(0, 9)))
+    assert(ed.docs[0].selected_text() == "llo wor")
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    let _ = ed.key_left(false)
+    assert(ed.docs[0].selection.cursor.col == 2 && ed.docs[0].selection.is_empty())
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    let _ = ed.key_right(false)
+    assert(ed.docs[0].selection.cursor.col == 5 && ed.docs[0].selection.is_empty())
+    assert(ed.select_all())
+    assert(ed.docs[0].selected_text() == "hello world")
+}
+
+fn main() {
+    check_tabs()
+    check_editing_selection_clipboard()
+    check_find_scroll_sidebar()
+    check_click_and_scroll_edges()
+    println("interaction_check=ok")
+}

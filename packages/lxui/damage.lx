@@ -257,6 +257,7 @@ fn content_tag(c: &Content): u64 {
     return match c {
         Content::Box => 1u64
         Content::Text { .. } => 2u64
+        Content::RichText { .. } => 77u64
         Content::Rule { .. } => 3u64
         Content::Check { .. } => 4u64
         Content::Radio { .. } => 5u64
@@ -343,6 +344,18 @@ fn hash_content(h0: u64, c: &Content): u64 {
             let h3 = hash_color(h2, &color)
             let h4 = hash_bool(h3, wrap)
             mix(h4, line_clamp as u64)
+        }
+        Content::RichText { spans, size, wrap, line_clamp } => {
+            let mut hs = h
+            let mut si = 0usize
+            while si < spans.len() {
+                hs = hash_str(hs, &spans[si].text)
+                hs = hash_color(hs, &spans[si].color)
+                si = si + 1
+            }
+            hs = hash_f32(hs, size)
+            hs = hash_bool(hs, wrap)
+            mix(hs, line_clamp as u64)
         }
         Content::Rule { color, thickness } => {
             let h1 = hash_color(h, &color)
@@ -563,7 +576,7 @@ fn node_ink(w: &Widget, node: &LayoutNode, scale: f32, window: &Rect): Rect {
     let pad = ring_w + 2.0f32
     let mut r = node.rect
     match &w.content {
-        Content::Text { .. } => {
+        Content::Text { .. } | Content::RichText { .. } => {
             if node.content_w > r.width {
                 r.width = node.content_w
             }

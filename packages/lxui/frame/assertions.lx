@@ -88,6 +88,7 @@ pub fn content_kind(c: &Content): u32 {
     return match c {
         Content::Box => KIND_BOX,
         Content::Text { .. } => KIND_TEXT,
+        Content::RichText { .. } => KIND_TEXT,
         Content::Rule { .. } => KIND_RULE,
         Content::Check { .. } => KIND_CHECK,
         Content::Radio { .. } => KIND_RADIO,
@@ -205,6 +206,7 @@ pub fn has_key(root: &Widget, key: u64): bool {
 fn collect_texts(w: &Widget, out: &mut Vec<str>) {
     match &w.content {
         Content::Text { text, .. } => out.push(text),
+        Content::RichText { spans, .. } => out.push(@widget::spans_text(&spans)),
         Content::Button { label, .. } => out.push(label),
         Content::Toggle { label, .. } => out.push(label),
         Content::Badge { text, .. } => out.push(text),
@@ -245,6 +247,7 @@ pub fn count_text(root: &Widget, needle: str): usize {
     let mut n: usize = 0
     let found = match &root.content {
         Content::Text { text, .. } => text.contains(needle),
+        Content::RichText { spans, .. } => @widget::spans_text(&spans).contains(needle),
         Content::Button { label, .. } => label.contains(needle),
         Content::Toggle { label, .. } => label.contains(needle),
         Content::Badge { text, .. } => text.contains(needle),

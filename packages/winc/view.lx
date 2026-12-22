@@ -1,12 +1,17 @@
-// Winc 应用壳视图（M1）：用 `ui` DSL 声明菜单栏、侧栏、标签、编辑区与状态栏。
+// Winc 应用壳视图（M2）：用 `ui` DSL 声明菜单栏、侧栏文件树、多标签、视口裁剪后的
+// 编辑区与状态栏。
 //
-// 当前为无头快照阶段：渲染到 `lxui` 位图，由 `main.lx` 输出 PNG。真实窗口事件循环、
-// 编辑区选区/滚动和按 token 着色依赖 lxpf/lxui 缺口（见设计稿 §6 与看板）。
+// 视图只读 `Editor` 状态；编辑行按词法 token 使用 lxui::widget::TextSpan 着色
+// （`ui` DSL 暂无多 span 标签，按设计稿 §4.2 直接构造 Widget 并在此说明原因）。
+// 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
-use @document::Document
+use @editor::Editor
 use @search::count_matches
+use @syntax::tokenize_line
+use @syntax::TokenKind
 use @workspace::short_name
-use @workspace::Workspace
+use lxui::bitmap::Bitmap
+use lxui::color::Color
 use lxui::dsl::column
 use lxui::dsl::menu_bar
 use lxui::dsl::menu_item
@@ -16,11 +21,11 @@ use lxui::dsl::separator
 use lxui::dsl::sidebar_item
 use lxui::dsl::tabs
 use lxui::dsl::text
-use lxui::bitmap::Bitmap
 use lxui::paint::render_widget
 use lxui::png::encode
 use lxui::style::Style
 use lxui::theme::Theme
+use lxui::widget::TextSpan
 use lxui::widget::Widget
 
 fn line_label(line_no: usize): str {
@@ -33,14 +38,28 @@ fn line_label(line_no: usize): str {
     return to_string(line_no as i64)
 }
 
-pub fn build_shell(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32): Widget {
+fn token_color(kind: TokenKind, theme: &Theme): Color {
+    return match kind {
+        TokenKind::Keyword => theme.accent,
+        TokenKind::Identifier => theme.foreground,
+        TokenKind::Number => theme.warning,
+        TokenKind::StringLit => theme.success,
+        TokenKind::CharLit => theme.success,
+        TokenKind::Comment => theme.muted_foreground,
+        TokenKind::Punctuation => theme.foreground,
+        TokenKind::Whitespace => theme.foreground,
+    }
+}
+
+pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
+    let theme = Theme::dark()
     let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
 
     let mut file_nodes: Vec<Widget> = Vec::new()
     let mut fi = 0usize
-    while fi < workspace.file_count() {
-        let name = short_name(workspace.files[fi])
-        let marker = if fi == workspace.active { "● " } else { "  " }
+    while fi < ed.workspace.file_count() {
+        let name = short_name(ed.workspace.files[fi])
+        let marker = if fi == ed.workspace.active { "● " } else { "  " }
         let frag = ui`<sidebar-item label="${marker}${name}"/>`
         for w in frag {
             file_nodes.push(w)
@@ -54,26 +73,85 @@ pub fn build_shell(doc: &Document, workspace: &Workspace, query: str, width: f32
         }
     }
 
-    let mut line_nodes: Vec<Widget> = Vec::new()
-    let mut li = 0usize
-    let mut token_total = 0usize
-    while li < doc.line_count() {
-        let src = doc.buffer.line(li)
-        token_total = token_total + @syntax::code_token_count(src)
-        let shown = if src.len() == 0 { " " } else { src }
-        let prefix = line_label(li + 1)
-        let frag = ui`<text size="13">${prefix}  ${shown}</text>`
+    let mut tab_nodes: Vec<Widget> = Vec::new()
+    let mut ti = 0usize
+    while ti < ed.docs.len() {
+        let name = short_name(ed.docs[ti].path)
+        let marker = if ti == ed.workspace.active { "● " } else { "  " }
+        let dirty = if ed.docs[ti].is_dirty() { " *" } else { "" }
+        let frag = ui`<text size="13">${marker}${name}${dirty}</text>`
         for w in frag {
-            line_nodes.push(w)
+            tab_nodes.push(w)
         }
-        li = li + 1
+        ti = ti + 1
+    }
+    if tab_nodes.len() == 0 {
+        let none = ui`<text size="13">No tabs</text>`
+        for w in none {
+            tab_nodes.push(w)
+        }
     }
 
-    let cursor = doc.selection.cursor
-    let dirty = if doc.is_dirty() { "●" } else { "saved" }
-    let hits = count_matches(doc.text(), query)
-    let tab_name = short_name(doc.path)
-    let status = `${doc.language}  Ln ${cursor.line + 1}, Col ${cursor.col + 1}  ${doc.line_count()} lines  tokens ${token_total}  find "${query}" ${hits}  ${dirty}`
+    let mut line_nodes: Vec<Widget> = Vec::new()
+    let mut status = "Ln 0, Col 0  UTF-8"
+    let mut cursor_line: usize = 0usize
+    let mut token_total: usize = 0usize
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        cursor_line = doc.selection.cursor.line
+        let total = doc.line_count()
+        let first = ed.viewport_top
+        let mut last = first + ed.viewport_lines
+        if last > total {
+            last = total
+        }
+        let mut li = first
+        while li < last {
+            let src = doc.buffer.line(li)
+            token_total = token_total + @syntax::code_token_count(src)
+            let prefix = line_label(li + 1)
+            let mark = if li == cursor_line { "› " } else { "  " }
+            let mut spans: Vec<TextSpan> = Vec::new()
+            spans.push(TextSpan { text: mark + prefix + "  ", color: theme.muted_foreground })
+            if src.len() == 0 {
+                spans.push(TextSpan { text: " ", color: theme.foreground })
+            } else {
+                let toks = tokenize_line(src)
+                let mut tk = 0usize
+                while tk < toks.len() {
+                    let t = toks[tk]
+                    spans.push(TextSpan { text: t.text, color: token_color(t.kind, &theme) })
+                    tk = tk + 1
+                }
+            }
+            line_nodes.push(Widget::rich_spans(spans, 13.0f32, false, 0u32))
+            li = li + 1
+        }
+        if line_nodes.len() == 0 {
+            let empty_doc = ui`<text size="13"> </text>`
+            for w in empty_doc {
+                line_nodes.push(w)
+            }
+        }
+        let cur = doc.selection.cursor
+        let dirty = if doc.is_dirty() { "●" } else { "saved" }
+        let hits = count_matches(doc.text(), ed.query)
+        let mut sel_part = ""
+        if !doc.selection.is_empty() {
+            let s = doc.selection.start()
+            let e = doc.selection.end()
+            sel_part = "  Sel " + to_string(s.line as i64 + 1) + ":" + to_string(s.col as i64 + 1) + "-" + to_string(e.line as i64 + 1) + ":" + to_string(e.col as i64 + 1)
+        }
+        status = "Ln " + to_string(cur.line as i64 + 1) + ", Col " + to_string(cur.col as i64 + 1) + sel_part + "  " + doc.language + "  UTF-8  " + to_string(total as i64) + " lines  tokens " + to_string(token_total as i64) + "  find \"" + ed.query + "\" " + to_string(hits as i64) + "  " + dirty
+        if ed.status.len() > 0 {
+            status = status + "  | " + ed.status
+        }
+    } else {
+        let none = ui`<text size="13">No open editor</text>`
+        for w in none {
+            line_nodes.push(w)
+        }
+    }
 
     let shell = ui`<column gap="0" p="0">
       <menu-bar>...${menus}</menu-bar>
@@ -84,7 +162,7 @@ pub fn build_shell(doc: &Document, workspace: &Workspace, query: str, width: f32
         </column>
         <separator/>
         <column gap="4" p="8">
-          <tabs><text size="13">${tab_name}</text></tabs>
+          <tabs>...${tab_nodes}</tabs>
           <scroll>...${line_nodes}</scroll>
         </column>
       </row>
@@ -92,19 +170,18 @@ pub fn build_shell(doc: &Document, workspace: &Workspace, query: str, width: f32
       <row gap="8" p="4"><text size="12">${status}</text></row>
     </column>`
 
-    let theme = Theme::dark()
     let root = Widget::container(Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background), shell)
     return root
 }
 
-pub fn render_frame(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32, scale: f32): Bitmap {
-    let root = build_shell(doc, workspace, query, width, height)
+pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
+    let root = build_shell(ed, width, height)
     let theme = Theme::dark()
     let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
     return bmp
 }
 
-pub fn render_png(doc: &Document, workspace: &Workspace, query: str, width: f32, height: f32): Vec<u8> {
-    let bmp = render_frame(doc, workspace, query, width, height, 1.0f32)
+pub fn render_png(ed: &Editor, width: f32, height: f32): Vec<u8> {
+    let bmp = render_frame(ed, width, height, 1.0f32)
     return encode(&bmp)
 }
