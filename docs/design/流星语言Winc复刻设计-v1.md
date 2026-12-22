@@ -269,6 +269,22 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - JSON-RPC over stdio、初始化/能力协商、文档同步、诊断、补全、跳转、悬浮、重命名、
   格式化与代码动作；异步任务/取消/超时。
+- 进展（12-22 第一批）：协议层与 stdio 传输基础已落地。`lxpf` 新增 `process.lx` +
+  `platform.c` 双向管道子进程（`lxpf_proc_spawn` 经 `/bin/sh -c` 启动、stdin/stdout
+  管道、stderr 继承；`write`/`read(timeout)`/`is_alive`/`terminate`/`close`；POSIX 实现，
+  Windows stub；lx 导出名用 `proc_terminate` 避开内建 `proc_kill`）；新增 `packages/winc/lsp.lx`：
+  `FrameBuffer` 按字节增量解析 `Content-Length` 帧（半包/粘包/UTF-8 多字节/非法头），
+  `encode_message`；JSON-RPC 请求/通知/响应/错误/`$/cancelRequest` 构造与 `rpc_*` 读取；
+  `uri_from_path`/`path_from_uri` 百分号编解码；`utf16_col_from_cp`/`cp_col_from_utf16`
+  换算；`LspPosition`/`LspRange`/`LspDiagnostic`/`LspCompletionItem`/`LspLocation`/
+  `LspTextEdit`/`LspFileEdit`/`LspCodeAction`/`ServerCapabilities`；initialize 参数与
+  能力解析（bool 或对象 sync、provider false 视为禁用）；文档同步通知参数；诊断/补全
+  （数组或 items/textEdit 回退）/悬浮（string/MarkedString/数组）/跳转（Location/
+  LocationLink）/重命名（changes/documentChanges）/格式化/代码动作响应解析；`LspClient`
+  子进程传输、自增 id、消息轮询、诊断缓存、阻塞等待与完整 `initialize_blocking` 握手、
+  `shutdown_blocking`/`close`。`interaction_check` 新增协议与 stdio 传输/预写响应握手断言，
+  `platform_demo`/`platform_ffi.rs` 覆盖 `lxpf::process`；当前未接编辑器主循环与 UI 展示，
+  重命名/格式化/代码动作尚未应用编辑。
 
 ### M5：Git 集成
 

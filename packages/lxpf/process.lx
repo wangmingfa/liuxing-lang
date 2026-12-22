@@ -1,0 +1,33 @@
+// 子进程双向管道（L0 平台薄层）——FFI 声明 + C shim。
+//
+// 面向 LSP over stdio 等需要持续双向通信的子进程：stdin/stdout 接管道、stderr 继承，
+// 命令经 `/bin/sh -c` 启动。v1 仅 POSIX（macOS/Linux）；Windows 上 spawn 返回 null，
+// 其它操作返回 -1。句柄生命周期由调用方管理：结束时调用 proc_close（或 proc_terminate）。
+
+/// 启动子进程；失败返回 null，错误文本经 proc_last_error 读取。
+#[ffi(symbol = "lxpf_proc_spawn", borrow = ["command"])]
+pub extern fn proc_spawn(command: str): Ptr<()>;
+
+/// 最近一次 spawn 失败原因（成功启动后为空串）。
+#[ffi(symbol = "lxpf_proc_last_error")]
+pub extern fn proc_last_error(): str;
+
+/// 向子进程 stdin 写入全部字节；成功返回写入字节数，失败 -1。
+#[ffi(symbol = "lxpf_proc_write", borrow = ["proc", "data"])]
+pub extern fn proc_write(proc: Ptr<()>, data: &[u8]): i64;
+
+/// 从子进程 stdout 读取至多 out 长度字节：>0 读到的字节数，0 超时无数据，-1 EOF/错误。
+#[ffi(symbol = "lxpf_proc_read", borrow = ["proc", "out"])]
+pub extern fn proc_read(proc: Ptr<()>, out: &mut [u8], timeout_ms: i32): i64;
+
+/// 子进程是否仍存活（非阻塞 waitpid 检测）。
+#[ffi(symbol = "lxpf_proc_is_alive", borrow = ["proc"])]
+pub extern fn proc_is_alive(proc: Ptr<()>): i32;
+
+/// 杀掉子进程并关闭管道（句柄仍由调用方 close）。
+#[ffi(symbol = "lxpf_proc_kill", borrow = ["proc"])]
+pub extern fn proc_terminate(proc: Ptr<()>): i32;
+
+/// 关闭管道、回收子进程并释放句柄（调用后句柄失效）。
+#[ffi(symbol = "lxpf_proc_close", borrow = ["proc"])]
+pub extern fn proc_close(proc: Ptr<()>): i32;

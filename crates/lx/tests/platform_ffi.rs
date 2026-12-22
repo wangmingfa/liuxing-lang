@@ -106,5 +106,22 @@ fn platform_ffi_macos_impl() {
     assert_eq!(field("watch", "size"), "3");
     assert_eq!(field("watch", "missing"), "-1");
 
+    // 子进程双向管道：cat 回显 ping，字节数与内容正确，坏命令返回 null
+    assert_eq!(field("process", "spawned"), "true");
+    assert_eq!(field("process", "write"), "5");
+    assert_eq!(field("process", "read"), "5");
+    assert_eq!(field("process", "alive"), "1");
+    let proc_line = lines
+        .iter()
+        .find(|l| l.starts_with("s=process read="))
+        .unwrap();
+    assert!(proc_line.contains("ok=true"), "{proc_line}");
+    assert_eq!(field("process", "close"), "0");
+    let bad_line = lines
+        .iter()
+        .find(|l| l.starts_with("s=process bad="))
+        .unwrap();
+    assert!(bad_line.contains("err=true"), "{bad_line}");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

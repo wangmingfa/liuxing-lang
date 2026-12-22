@@ -15,6 +15,13 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <signal.h>
+#include <errno.h>
+#endif
 
 /* 文件监视元数据：mtime 纳秒 + 大小，供上层轮询判断外部改动（跨平台 stat）。
  * 路径来自 lx str（data,len，不保证 NUL 结尾），这里复制到栈上补 NUL。
@@ -54,6 +61,196 @@ int64_t lxpf_file_size(const char* path, int64_t path_len) {
     int64_t sz = 0;
     if (lxpf_stat_path(path, path_len, NULL, &sz) != 0) return -1;
     return sz;
+}
+
+/* ========== 子进程双向管道（LSP over stdio 等需要持续通信的场景） ========== */
+/* 用 /bin/sh -c 启动命令，stdin/stdout 接管道、stderr 继承；read 以 poll 等待
+ * 超时，写循环处理短写；close/kill 回收子进程并关闭管道。v1 仅 POSIX，
+ * Windows 返回空句柄/错误（后续可用 CreateProcess 补）。 */
+static char g_proc_err[256] = { 0 };
+
+#ifndef _WIN32
+typedef struct LxpfProc {
+    pid_t pid;
+    int in_fd;
+    int out_fd;
+    int reaped;
+    int exit_code;
+} LxpfProc;
+#endif
+
+const char* lxpf_proc_last_error(void) {
+    return g_proc_err;
+}
+
+void* lxpf_proc_spawn(const char* command, int64_t command_len) {
+#ifdef _WIN32
+    (void)command; (void)command_len;
+    snprintf(g_proc_err, sizeof(g_proc_err), "spawn: Windows 暂不支持子进程双向管道");
+    return NULL;
+#else
+    if (!command || command_len <= 0 || command_len >= 65536) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn: 命令为空或过长");
+        return NULL;
+    }
+    char cmd[65536];
+    if (command_len > 0) memcpy(cmd, command, (size_t)command_len);
+    cmd[command_len] = '\0';
+    signal(SIGPIPE, SIG_IGN);
+    int in_pipe[2] = { -1, -1 };
+    int out_pipe[2] = { -1, -1 };
+    if (pipe(in_pipe) != 0) {
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn: 无法创建 stdin 管道");
+        return NULL;
+    }
+    if (pipe(out_pipe) != 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn: 无法创建 stdout 管道");
+        return NULL;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn: fork 失败");
+        return NULL;
+    }
+    if (pid == 0) {
+        if (dup2(in_pipe[0], STDIN_FILENO) < 0) _exit(127);
+        if (dup2(out_pipe[1], STDOUT_FILENO) < 0) _exit(127);
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    LxpfProc* p = (LxpfProc*)calloc(1, sizeof(LxpfProc));
+    if (!p) {
+        close(in_pipe[1]); close(out_pipe[0]);
+        kill(pid, SIGKILL);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn: 句柄分配失败");
+        return NULL;
+    }
+    p->pid = pid;
+    p->in_fd = in_pipe[1];
+    p->out_fd = out_pipe[0];
+    p->reaped = 0;
+    p->exit_code = 0;
+    g_proc_err[0] = '\0';
+    return p;
+#endif
+}
+
+int64_t lxpf_proc_write(void* handle, const uint8_t* data, int64_t len) {
+#ifdef _WIN32
+    (void)handle; (void)data; (void)len;
+    return -1;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p || p->in_fd < 0 || !data || len < 0) return -1;
+    int64_t off = 0;
+    while (off < len) {
+        ssize_t n = write(p->in_fd, data + off, (size_t)(len - off));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (int64_t)n;
+    }
+    return off;
+#endif
+}
+
+/* 读 stdout：>0 实际字节数；0 超时无数据；-1 EOF/错误。 */
+int64_t lxpf_proc_read(void* handle, uint8_t* out, int64_t out_len, int32_t timeout_ms) {
+#ifdef _WIN32
+    (void)handle; (void)out; (void)out_len; (void)timeout_ms;
+    return -1;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p || p->out_fd < 0 || !out || out_len <= 0) return -1;
+    struct pollfd pfd;
+    pfd.fd = p->out_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int timeout = timeout_ms < 0 ? -1 : timeout_ms;
+    int pr = poll(&pfd, 1, timeout);
+    if (pr < 0) {
+        if (errno == EINTR) return 0;
+        return -1;
+    }
+    if (pr == 0) return 0;
+    if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+        ssize_t n = read(p->out_fd, out, (size_t)out_len);
+        if (n > 0) return (int64_t)n;
+        if (n == 0) return -1;
+        if (errno == EINTR || errno == EAGAIN) return 0;
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+int32_t lxpf_proc_is_alive(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return 0;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p || p->reaped) return 0;
+    int st = 0;
+    pid_t r = waitpid(p->pid, &st, WNOHANG);
+    if (r == 0) return 1;
+    p->reaped = 1;
+    if (WIFEXITED(st)) p->exit_code = WEXITSTATUS(st);
+    else if (WIFSIGNALED(st)) p->exit_code = 128 + WTERMSIG(st);
+    else p->exit_code = -1;
+    return 0;
+#endif
+}
+
+int32_t lxpf_proc_kill(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return -1;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p) return -1;
+    if (!p->reaped) {
+        kill(p->pid, SIGKILL);
+        int st = 0;
+        waitpid(p->pid, &st, 0);
+        p->reaped = 1;
+        p->exit_code = -1;
+    }
+    if (p->in_fd >= 0) { close(p->in_fd); p->in_fd = -1; }
+    if (p->out_fd >= 0) { close(p->out_fd); p->out_fd = -1; }
+    return 0;
+#endif
+}
+
+int32_t lxpf_proc_close(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return 0;
+#else
+    LxpfProc* p = (LxpfProc*)handle;
+    if (!p) return 0;
+    if (p->in_fd >= 0) { close(p->in_fd); p->in_fd = -1; }
+    if (p->out_fd >= 0) { close(p->out_fd); p->out_fd = -1; }
+    if (!p->reaped) {
+        kill(p->pid, SIGKILL);
+        int st = 0;
+        waitpid(p->pid, &st, 0);
+        p->reaped = 1;
+    }
+    free(p);
+    return 0;
+#endif
 }
 
 /* 跨平台即时日志：写一行到 stderr 并立刻 flush，避免长耗时任务看起来卡死。 */

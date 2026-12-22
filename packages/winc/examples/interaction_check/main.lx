@@ -55,6 +55,56 @@ use winc::theme::theme_names
 use winc::theme::THEME_CONTRAST
 use winc::theme::THEME_DARK
 use winc::theme::THEME_LIGHT
+use winc::lsp::cancel_notification
+use winc::lsp::code_action_params
+use winc::lsp::completion_params
+use winc::lsp::cp_col_from_utf16
+use winc::lsp::definition_params
+use winc::lsp::did_change_full_params
+use winc::lsp::did_close_params
+use winc::lsp::did_open_params
+use winc::lsp::did_save_params
+use winc::lsp::encode_message
+use winc::lsp::error_response_message
+use winc::lsp::format_diagnostic
+use winc::lsp::formatting_params
+use winc::lsp::frame_buffer_new
+use winc::lsp::hover_params
+use winc::lsp::initialize_params
+use winc::lsp::json_field_str
+use winc::lsp::lsp_range
+use winc::lsp::lsp_spawn
+use winc::lsp::notification_message
+use winc::lsp::parse_code_actions_response
+use winc::lsp::parse_completion_response
+use winc::lsp::parse_definition_response
+use winc::lsp::parse_diagnostics_notification
+use winc::lsp::parse_formatting_response
+use winc::lsp::parse_frame
+use winc::lsp::parse_hover_response
+use winc::lsp::parse_initialize_response
+use winc::lsp::parse_rename_response
+use winc::lsp::path_from_uri
+use winc::lsp::rename_params
+use winc::lsp::request_message
+use winc::lsp::response_message
+use winc::lsp::rpc_error_text
+use winc::lsp::rpc_has_error
+use winc::lsp::rpc_id
+use winc::lsp::rpc_method
+use winc::lsp::uri_from_path
+use winc::lsp::utf16_col_from_cp
+use winc::lsp::FrameBuffer
+use winc::lsp::LspClient
+use winc::lsp::LspCompletionItem
+use winc::lsp::LspDiagnostic
+use winc::lsp::LspFileEdit
+use winc::lsp::LspLocation
+use winc::lsp::LspRange
+use winc::lsp::LspTextEdit
+use winc::lsp::ServerCapabilities
+use core::json::parse
+use core::json::Json
 use winc::view::editor_pos_at
 use winc::view::frame_bitmap_new
 use winc::view::frame_state_new
@@ -1174,6 +1224,634 @@ fn check_file_watch() {
     assert(!ed2.poll_watch())
 }
 
+fn lsp_test_json_i64(v: &Json, key: str): i64 {
+    let opt = v.get(key)
+    match opt {
+        Option::Some(x) => {
+            let nopt = x.as_i64()
+            match nopt {
+                Option::Some(n) => { return n },
+                Option::None => { return -999999i64 },
+            }
+        },
+        Option::None => { return -999999i64 },
+    }
+}
+
+fn lsp_test_take(res: Result<Option<str>, str>): str {
+    match res {
+        Result::Ok(Option::Some(s)) => { return s },
+        Result::Ok(Option::None) => { return "<none>" },
+        Result::Err(e) => { return "<err:" + e + ">" },
+    }
+}
+
+fn check_lsp_protocol() {
+    // 1. Content-Length framing：UTF-8 多字节按字节计数，逐字节半包不丢失。
+    let payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"你好😀\"}}"
+    let framed = encode_message(payload)
+    assert(framed.starts_with("Content-Length: "))
+    let prefix_len = "Content-Length: ".len()
+    let crlf = framed.index_of("\r\n\r\n")
+    assert(crlf > prefix_len as i64)
+    let num_text = framed[prefix_len..crlf]
+    let mut expect_bytes = 0i64
+    let mut pi = 0usize
+    while pi < payload.len() {
+        expect_bytes = expect_bytes + 1i64
+        pi = pi + 1usize
+    }
+    assert(num_text.trim().to_i64().unwrap_or(-1i64) == expect_bytes)
+    let mut fb = frame_buffer_new()
+    let bs = framed.to_bytes()
+    let mut bi = 0usize
+    let mut got: Option<str> = Option::None
+    while bi < bs.len() {
+        let mut one: Vec<u8> = Vec::new()
+        one.push(bs[bi])
+        fb.push_bytes(&one[..])
+        match fb.take_message() {
+            Result::Ok(Option::Some(m)) => { got = Option::Some(m) },
+            Result::Ok(Option::None) => {},
+            Result::Err(_) => { assert(false) },
+        }
+        bi = bi + 1usize
+    }
+    match got {
+        Option::Some(m) => { assert(m == payload) },
+        Option::None => { assert(false) },
+    }
+    // 两帧粘包一次取完；空缓存返回 None。
+    let frame1 = encode_message(payload)
+    let frame2 = encode_message("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}")
+    fb.push_str(frame1 + frame2)
+    assert(lsp_test_take(fb.take_message()) == payload)
+    assert(lsp_test_take(fb.take_message()) == "{\"jsonrpc\":\"2.0\",\"method\":\"x\"}")
+    match fb.take_message() {
+        Result::Ok(Option::None) => {},
+        _ => { assert(false) },
+    }
+    // 非法头：缺 Content-Length、非数字、非法头部行。
+    let mut bad1 = frame_buffer_new()
+    bad1.push_str("Content-Type: application/vscode-jsonrpc\r\n\r\n{}")
+    match bad1.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    let mut bad2 = frame_buffer_new()
+    bad2.push_str("Content-Length: abc\r\n\r\n{}")
+    match bad2.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    let mut bad3 = frame_buffer_new()
+    bad3.push_str("garbage\r\n\r\n")
+    match bad3.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    // 头部大小写不敏感 + 多余头忽略。
+    let mut mixed = frame_buffer_new()
+    mixed.push_str("content-length: 2\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{}")
+    match mixed.take_message() {
+        Result::Ok(Option::Some(m)) => { assert(m == "{}") },
+        _ => { assert(false) },
+    }
+    // parse_frame 校验 jsonrpc 2.0 与对象形态。
+    let mut pf = frame_buffer_new()
+    pf.push_str(encode_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":null}"))
+    match parse_frame(&mut pf) {
+        Result::Ok(Option::Some(msg)) => {
+            assert(rpc_id(&msg).unwrap_or(-1i64) == 5i64)
+            assert(!rpc_has_error(&msg))
+        },
+        _ => { assert(false) },
+    }
+    let mut bad_pf = frame_buffer_new()
+    bad_pf.push_str(encode_message("{\"jsonrpc\":\"1.0\",\"id\":1}"))
+    match parse_frame(&mut bad_pf) {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+
+    // 2. URI 与 UTF-16 坐标换算。
+    let uri = uri_from_path("/tmp/a b/流星.lx")
+    assert(uri == "file:///tmp/a%20b/%E6%B5%81%E6%98%9F.lx")
+    assert(path_from_uri(uri) == "/tmp/a b/流星.lx")
+    assert(path_from_uri("file:///tmp/plain_-.~") == "/tmp/plain_-.~")
+    let line = "a😀b"
+    assert(utf16_col_from_cp(line, 0usize) == 0i64)
+    assert(utf16_col_from_cp(line, 1usize) == 1i64)
+    assert(utf16_col_from_cp(line, 2usize) == 3i64)
+    assert(utf16_col_from_cp(line, 3usize) == 4i64)
+    assert(cp_col_from_utf16(line, 0i64) == 0usize)
+    assert(cp_col_from_utf16(line, 1i64) == 1usize)
+    assert(cp_col_from_utf16(line, 2i64) == 1usize)
+    assert(cp_col_from_utf16(line, 3i64) == 2usize)
+    assert(cp_col_from_utf16(line, 4i64) == 3usize)
+    assert(cp_col_from_utf16(line, 99i64) == 3usize)
+
+    // 3. JSON-RPC 构造/错误读取/取消通知。
+    let req = request_message(7i64, "textDocument/hover", hover_params("file:///tmp/a.lx", 2i64, 4i64))
+    match parse(req) {
+        Result::Ok(msg) => {
+            assert(json_field_str(&msg, "jsonrpc") == "2.0")
+            assert(rpc_id(&msg).unwrap_or(-1i64) == 7i64)
+            assert(rpc_method(&msg) == "textDocument/hover")
+            match msg.get("params") {
+                Option::Some(p) => {
+                    match p.get("position") {
+                        Option::Some(pos) => {
+                            assert(json_field_str(p, "textDocument").len() == 0)
+                            let mut line_ok = false
+                            match pos.get("line") {
+                                Option::Some(n) => { line_ok = n.as_i64().unwrap_or(-999999i64) == 2i64 },
+                                Option::None => {},
+                            }
+                            assert(line_ok)
+                        },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let note = notification_message("initialized", Json::Object(Vec::new()))
+    match parse(note) {
+        Result::Ok(msg) => { assert(rpc_id(&msg).is_none() && rpc_method(&msg) == "initialized") },
+        Result::Err(_) => { assert(false) },
+    }
+    let err = error_response_message(9i64, -32601i64, "boom")
+    match parse(err) {
+        Result::Ok(msg) => {
+            assert(rpc_has_error(&msg))
+            let t = rpc_error_text(&msg)
+            assert(t == "boom (code -32601)")
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let cancel = cancel_notification(12i64)
+    match parse(cancel) {
+        Result::Ok(msg) => {
+            assert(rpc_method(&msg) == "$/cancelRequest")
+            match msg.get("params") {
+                Option::Some(p) => { assert(lsp_test_json_i64(p, "id") == 12i64) },
+                Option::None => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 4. initialize 参数与能力协商。
+    let init_params = initialize_params("/tmp/ws")
+    match init_params.get("rootUri") {
+        Option::Some(v) => { assert(v.as_str().unwrap_or("") == "file:///tmp/ws") },
+        Option::None => { assert(false) },
+    }
+    match init_params.get("capabilities") {
+        Option::Some(caps) => {
+            assert(json_field_str(caps, "hoverProvider").len() == 0)
+            assert(caps.get("completionProvider").is_some())
+            match caps.get("textDocumentSync") {
+                Option::Some(sync) => {
+                    match sync.get("change") {
+                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 1i64) },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let open_params = did_open_params("file:///tmp/a.lx", "lx", 3i64, "let x = 1")
+    match open_params.get("textDocument") {
+        Option::Some(td) => {
+            assert(json_field_str(td, "languageId") == "lx")
+            match td.get("version") {
+                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                Option::None => { assert(false) },
+            }
+            assert(json_field_str(td, "text") == "let x = 1")
+        },
+        Option::None => { assert(false) },
+    }
+    let change_params = did_change_full_params("file:///tmp/a.lx", 4i64, "hello")
+    match change_params.get("contentChanges") {
+        Option::Some(arr) => {
+            assert(arr.len().unwrap_or(999999usize) == 1usize)
+            match arr.at(0usize) {
+                Option::Some(c) => { assert(json_field_str(c, "text") == "hello") },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let save_params = did_save_params("file:///tmp/a.lx")
+    match save_params.get("textDocument") {
+        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        Option::None => { assert(false) },
+    }
+    let close_params = did_close_params("file:///tmp/a.lx")
+    match close_params.get("textDocument") {
+        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        Option::None => { assert(false) },
+    }
+    let ren_params = rename_params("file:///tmp/a.lx", 1i64, 2i64, "bar")
+    assert(json_field_str(&ren_params, "newName") == "bar")
+    let fmt_params = formatting_params("file:///tmp/a.lx", 4i64, true)
+    match fmt_params.get("options") {
+        Option::Some(o) => {
+            assert(json_field_str(o, "tabSize").len() == 0)
+            match o.get("tabSize") {
+                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 4i64) },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let ca_params = code_action_params("file:///tmp/a.lx", lsp_range(0i64, 0i64, 0i64, 3i64))
+    match ca_params.get("range") {
+        Option::Some(r) => {
+            match r.get("end") {
+                Option::Some(e) => {
+                    match e.get("character") {
+                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+
+    // 5. initialize 响应解析（对象形态 sync / bool 形态 sync）。
+    let init_json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"fake-lsp\",\"version\":\"1.0\"},\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"completionProvider\":{},\"hoverProvider\":true,\"definitionProvider\":true,\"renameProvider\":true,\"documentFormattingProvider\":true,\"codeActionProvider\":true}}}"
+    match parse(init_json) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Ok(caps) => {
+                    assert(caps.server_name == "fake-lsp")
+                    assert(caps.completion)
+                    assert(caps.hover)
+                    assert(caps.definition)
+                    assert(caps.rename)
+                    assert(caps.formatting)
+                    assert(caps.code_action)
+                    assert(caps.sync_kind == 2i64)
+                    assert(caps.open_close)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let caps_bool = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":false}}}"
+    match parse(caps_bool) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Ok(caps) => {
+                    assert(caps.sync_kind == 1i64 && caps.open_close)
+                    assert(!caps.hover)
+                    assert(!caps.completion)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let init_err = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"init failed\"}}"
+    match parse(init_err) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Err(e) => { assert(e == "init failed (code -32603)") },
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 6. completion（数组 / {items} / textEdit 回退）。
+    let comp1 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"label\":\"println\",\"kind\":3,\"detail\":\"fn\",\"insertText\":\"println\"},{\"label\":\"push\",\"textEdit\":{\"newText\":\"push(1)\"}}]}"
+    match parse(comp1) {
+        Result::Ok(resp) => {
+            match parse_completion_response(&resp) {
+                Result::Ok(items) => {
+                    assert(items.len() == 2usize)
+                    assert(items[0usize].label == "println")
+                    assert(items[0usize].detail == "fn")
+                    assert(items[0usize].kind == 3i64)
+                    assert(items[1usize].insert_text == "push(1)")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let comp2 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"var\",\"kind\":6}]}}"
+    match parse(comp2) {
+        Result::Ok(resp) => {
+            match parse_completion_response(&resp) {
+                Result::Ok(items) => {
+                    assert(items.len() == 1usize)
+                    assert(items[0usize].label == "var")
+                    assert(items[0usize].insert_text == "var")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 7. hover：字符串 / {value} / 数组。
+    let hov1 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":\"fn main()\"}"
+    let hov2 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"contents\":[{\"kind\":\"markdown\",\"value\":\"aaa\"},\"bbb\"]}}"
+    let hov3 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null}"
+    match parse(hov1) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t == "fn main()") },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse(hov2) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t == "aaa\nbbb") },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse(hov3) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t.len() == 0) },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 8. definition：单 Location 与 LocationLink 数组，URI 解码为路径。
+    let def1 = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"uri\":\"file:///tmp/a%20b.lx\",\"range\":{\"start\":{\"line\":3,\"character\":2},\"end\":{\"line\":3,\"character\":8}}}}"
+    match parse(def1) {
+        Result::Ok(resp) => {
+            match parse_definition_response(&resp) {
+                Result::Ok(locs) => {
+                    assert(locs.len() == 1usize)
+                    assert(locs[0usize].path == "/tmp/a b.lx")
+                    assert(locs[0usize].range.start.line == 3i64)
+                    assert(locs[0usize].range.end.character == 8i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let def2 = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[{\"targetUri\":\"file:///tmp/lib.lx\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":9}}}]}"
+    match parse(def2) {
+        Result::Ok(resp) => {
+            match parse_definition_response(&resp) {
+                Result::Ok(locs) => {
+                    assert(locs.len() == 1usize)
+                    assert(locs[0usize].path == "/tmp/lib.lx")
+                    assert(locs[0usize].range.start.character == 5i64)
+                    assert(locs[0usize].range.end.character == 9i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 9. rename：changes 与 documentChanges 两种 WorkspaceEdit 形态。
+    let ren1 = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"changes\":{\"file:///tmp/a%20b.lx\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"bar\"}]}}}"
+    match parse(ren1) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Ok(files) => {
+                    assert(files.len() == 1usize)
+                    assert(files[0usize].path == "/tmp/a b.lx")
+                    assert(files[0usize].edits.len() == 1usize)
+                    assert(files[0usize].edits[0usize].new_text == "bar")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let ren2 = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///tmp/b.lx\",\"version\":2},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":1},\"end\":{\"line\":1,\"character\":2}},\"newText\":\"x\"},{\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":1}},\"newText\":\"y\"}]}]}}"
+    match parse(ren2) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Ok(files) => {
+                    assert(files.len() == 1usize)
+                    assert(files[0usize].path == "/tmp/b.lx")
+                    assert(files[0usize].edits.len() == 2usize)
+                    assert(files[0usize].edits[1usize].new_text == "y")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let ren_null = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":null}"
+    match parse(ren_null) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 10. formatting：TextEdit 数组 / null / 非法类型。
+    let fmt1 = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":4}},\"newText\":\"    \"}]}"
+    match parse(fmt1) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Ok(edits) => {
+                    assert(edits.len() == 1usize)
+                    assert(edits[0usize].new_text == "    ")
+                    assert(edits[0usize].range.end.character == 4i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let fmt_null = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":null}"
+    match parse(fmt_null) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Ok(edits) => { assert(edits.len() == 0usize) },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let fmt_bad = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":\"oops\"}"
+    match parse(fmt_bad) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 11. codeAction：标题/kind/edit。
+    let ca1 = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":[{\"title\":\"Fix name\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\"file:///tmp/a.lx\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"v\"}]}}}]}"
+    match parse(ca1) {
+        Result::Ok(resp) => {
+            match parse_code_actions_response(&resp) {
+                Result::Ok(actions) => {
+                    assert(actions.len() == 1usize)
+                    assert(actions[0usize].title == "Fix name")
+                    assert(actions[0usize].kind == "quickfix")
+                    assert(actions[0usize].edits.len() == 1usize)
+                    assert(actions[0usize].edits[0usize].path == "/tmp/a.lx")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 12. publishDiagnostics 通知：code 数字/字符串、severity 缺省、格式化文本。
+    let diag_json = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///tmp/a.lx\",\"version\":5,\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":4}},\"severity\":2,\"code\":\"E1\",\"source\":\"lx\",\"message\":\"unused\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"code\":2339,\"message\":\"cannot find\"}]}}"
+    match parse(diag_json) {
+        Result::Ok(msg) => {
+            match parse_diagnostics_notification(&msg) {
+                Result::Ok(report) => {
+                    assert(report.uri == "file:///tmp/a.lx")
+                    assert(report.version == 5i64)
+                    assert(report.diagnostics.len() == 2usize)
+                    let d0 = report.diagnostics[0usize]
+                    let d1 = report.diagnostics[1usize]
+                    assert(d0.severity == 2i64)
+                    assert(d0.code == "E1")
+                    assert(d0.source == "lx")
+                    assert(d1.severity == 1i64)
+                    assert(d1.code == "2339")
+                    let text = format_diagnostic(&d0)
+                    assert(text.index_of("Warning") >= 0i64)
+                    assert(text.index_of("2:3") >= 0i64)
+                    assert(text.index_of("[lx] unused") >= 0i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let wrong_note = "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{}}"
+    match parse(wrong_note) {
+        Result::Ok(msg) => {
+            match parse_diagnostics_notification(&msg) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+}
+
+fn check_lsp_stdio_transport() {
+    // `cat` 回显作为最简 stdio LSP 服务端：验证写入/读取/帧解析/关闭。
+    let spawned = lsp_spawn("cat")
+    match spawned {
+        Result::Ok(c0) => {
+            let mut client = c0
+            assert(!client.closed && !client.initialized)
+            let id = match client.send_request("textDocument/hover", hover_params("file:///tmp/a.lx", 0i64, 1i64)) {
+                Result::Ok(v) => { v },
+                Result::Err(_) => { assert(false); -1i64 },
+            }
+            assert(id == 1i64)
+            assert(client.next_id == 2i64)
+            match client.send_notification("custom/ping", Json::Object(Vec::new())) {
+                Result::Ok(_) => {},
+                Result::Err(_) => { assert(false) },
+            }
+            // 第一帧是请求回显，第二帧是通知回显。
+            let mut seen_req = false
+            let mut seen_note = false
+            let mut guard = 0usize
+            while guard < 8usize && (!seen_req || !seen_note) {
+                match client.poll_message(1000i32) {
+                    Result::Ok(Option::Some(msg)) => {
+                        if rpc_method(&msg) == "textDocument/hover" {
+                            assert(rpc_id(&msg).unwrap_or(-1i64) == 1i64)
+                            seen_req = true
+                        } else if rpc_method(&msg) == "custom/ping" {
+                            assert(rpc_id(&msg).is_none())
+                            seen_note = true
+                        }
+                    },
+                    Result::Ok(Option::None) => {},
+                    Result::Err(_) => {
+                        assert(false)
+                        break
+                    },
+                }
+                guard = guard + 1usize
+            }
+            assert(seen_req && seen_note)
+            client.close()
+            assert(client.closed && client.proc == null)
+            client.close()
+            match client.poll_message(1i32) {
+                Result::Err(_) => {},
+                _ => { assert(false) },
+            }
+        },
+        Result::Err(_) => {
+            // Windows 等无 POSIX 管道的平台：仅协议层测试，传输层跳过。
+        },
+    }
+
+    // 预写一帧 initialize 响应，客户端完成握手并读取能力。
+    let resp_payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"},\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{},\"hoverProvider\":true}}}"
+    let resp_frame = encode_message(resp_payload)
+    let init_file = "/tmp/winc_lsp_init_" + to_string(monotonic_ms() as i64) + ".dat"
+    match write_text(init_file, resp_frame) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let cmd = "cat \"" + init_file + "\"; exec sleep 5"
+    let init_spawned = lsp_spawn(cmd)
+    match init_spawned {
+        Result::Ok(c1) => {
+            let mut client = c1
+            let init_res = client.initialize_blocking("/tmp/ws", 2000i32)
+            match init_res {
+                Result::Ok(caps) => {
+                    assert(client.initialized)
+                    assert(caps.server_name == "fake")
+                    assert(caps.completion)
+                    assert(caps.hover)
+                    assert(!caps.definition)
+                    assert(caps.sync_kind == 1i64)
+                    assert(caps.open_close)
+                    assert(client.caps.server_name == "fake")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+            client.close()
+            assert(client.closed)
+        },
+        Result::Err(_) => {},
+    }
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -1188,5 +1866,7 @@ fn main() {
     check_theme_config()
     check_keymap_table()
     check_file_watch()
+    check_lsp_protocol()
+    check_lsp_stdio_transport()
     println("interaction_check=ok")
 }

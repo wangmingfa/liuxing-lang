@@ -1,0 +1,1542 @@
+// Winc LSP 客户端基础（M4 第一批）：JSON-RPC framing、stdio 传输、初始化/能力协商、
+// 文档同步通知、诊断/补全/跳转/悬浮/重命名/格式化/代码动作的消息构造与响应解析。
+//
+// 坐标口径：LSP position 的 line 与 character 均为 0 起始，character 按 UTF-16
+// 码元计数；Winc 内部 `Position.col` 按 Unicode 码点计，本模块提供
+// `utf16_col_from_cp` / `cp_col_from_utf16` 做双向换算（代理对占 2 个 UTF-16 码元）。
+// JSON-RPC id 由客户端自增生成（正 i64），服务端通知与响应通过 `poll_message` 增量读取。
+// 边界：stdio 传输经 `lxpf::process`（`/bin/sh -c` 启动命令，v1 仅 POSIX）；异步调度/
+// 超时取消待后续批接入编辑器主循环；重命名/格式化/代码动作目前解析协议结果，应用编辑待后续。
+// TODO(lx-codegen): 当前 codegen 对 `match expr.get(...)` 直接归约、`let x = match ...` 推断
+// 仍有边界（看板 P2），本文件统一先用局部变量承接 Option/结果再 match；待 codegen 支持后简化。
+
+use core::json::Json
+use core::json::number_i64
+use core::json::parse
+use core::json::stringify
+use lxpf::process::proc_close
+use lxpf::process::proc_last_error
+use lxpf::process::proc_terminate
+use lxpf::process::proc_read
+use lxpf::process::proc_spawn
+use lxpf::process::proc_write
+
+// ============================================================================
+// 字节/UTF-8 与 Content-Length framing
+// ============================================================================
+
+fn decode_utf8(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            cs.push((b0 as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut len = 0usize
+        if b0 >= 240u8 {
+            len = 4usize
+        } else if b0 >= 224u8 {
+            len = 3usize
+        } else if b0 >= 192u8 {
+            len = 2usize
+        }
+        if len == 0usize || i + len > n {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut mask = 31u32
+        if len == 3usize {
+            mask = 15u32
+        } else if len == 4usize {
+            mask = 7u32
+        }
+        let mut cp = (b0 as u32) & mask
+        let mut ok = true
+        let mut k = 1usize
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | ((cc as u32) & 0x3F)
+            k = k + 1usize
+        }
+        if !ok || (len == 2usize && cp < 0x80) || (len == 3usize && cp < 0x800) || (len == 4usize && cp < 0x10000) || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        cs.push(cp as char)
+        i = i + len
+    }
+    return str::from_chars(cs)
+}
+
+fn ascii_to_i64(s: &str): i64 {
+    let t = s.trim()
+    if t.len() == 0 {
+        return -1i64
+    }
+    let mut i = 0usize
+    let mut v = 0i64
+    while i < t.len() {
+        let b = t[i]
+        if b < 48u8 || b > 57u8 {
+            return -1i64
+        }
+        v = v * 10i64 + (b - 48u8) as i64
+        i = i + 1usize
+    }
+    return v
+}
+
+/// 增量 LSP 帧缓存：push 任意字节块，`take_message` 取出完整 JSON 负载文本。
+/// 半包留在缓存；头部缺失/非法或 Content-Length 非数字返回 Err。
+pub struct FrameBuffer {
+    pub buf: Vec<u8>,
+}
+
+pub fn frame_buffer_new(): FrameBuffer {
+    return FrameBuffer { buf: Vec::new() }
+}
+
+impl FrameBuffer {
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        let mut i = 0usize
+        while i < bytes.len() {
+            self.buf.push(bytes[i])
+            i = i + 1usize
+        }
+    }
+
+    fn push_str(&mut self, text: str) {
+        let bs = text.to_bytes()
+        self.push_bytes(&bs[..])
+    }
+
+    fn clear(&mut self) {
+        self.buf = Vec::new()
+    }
+
+    /// 取出下一条完整消息的 JSON 文本；半包返回 Ok(None)；协议头错误返回 Err。
+    fn take_message(&mut self): Result<Option<str>, str> {
+        let n = self.buf.len()
+        if n < 4usize {
+            return Result::Ok(Option::None)
+        }
+        // 找 \r\n\r\n（字节 13 10 13 10）
+        let mut header_end = -1i64
+        let mut i = 0usize
+        while i + 3usize < n {
+            if self.buf[i] == 13u8 && self.buf[i + 1usize] == 10u8 && self.buf[i + 2usize] == 13u8 && self.buf[i + 3usize] == 10u8 {
+                header_end = i as i64
+                break
+            }
+            i = i + 1usize
+        }
+        if header_end < 0 {
+            return Result::Ok(Option::None)
+        }
+        let he = header_end as usize
+        let header_bytes = &self.buf[0..he]
+        let header = decode_utf8(header_bytes)
+        let lines: Vec<str> = header.split("\r\n").collect()
+        let mut content_length = -1i64
+        let mut li = 0usize
+        while li < lines.len() {
+            let line = lines[li].trim()
+            if line.len() > 0 {
+                match line.split_once(":") {
+                    Option::Some(pair) => {
+                        let name = pair.0.trim()
+                        if name.ascii_case_eq("content-length") {
+                            content_length = ascii_to_i64(&pair.1)
+                        }
+                    },
+                    Option::None => {
+                        return Result::Err("LSP framing: 非法头部行: " + line)
+                    },
+                }
+            }
+            li = li + 1usize
+        }
+        if content_length < 0i64 {
+            return Result::Err("LSP framing: 缺少合法 Content-Length")
+        }
+        let body_start = he + 4usize
+        let body_len = content_length as usize
+        if self.buf.len() < body_start + body_len {
+            return Result::Ok(Option::None)
+        }
+        let body_bytes = &self.buf[body_start..body_start + body_len]
+        let body = decode_utf8(body_bytes)
+        let mut rest: Vec<u8> = Vec::new()
+        let mut ri = body_start + body_len
+        while ri < self.buf.len() {
+            rest.push(self.buf[ri])
+            ri = ri + 1usize
+        }
+        self.buf = rest
+        return Result::Ok(Option::Some(body))
+    }
+}
+
+/// 给 JSON 负载加上 `Content-Length: <字节数>\r\n\r\n` 头（LSP base protocol）。
+pub fn encode_message(payload: str): str {
+    return "Content-Length: " + to_string(payload.len() as i64) + "\r\n\r\n" + payload
+}
+
+/// 从帧缓存中解析出下一条 JSON-RPC 消息；无完整帧时 Ok(None)。
+pub fn parse_frame(frames: &mut FrameBuffer): Result<Option<Json>, str> {
+    match frames.take_message() {
+        Result::Ok(Option::Some(payload)) => {
+            match parse(payload) {
+                Result::Ok(v) => {
+                    match v {
+                        Json::Object(_) => {
+                            if json_field_str(&v, "jsonrpc") != "2.0" {
+                                return Result::Err("JSON-RPC: jsonrpc 必须为 2.0")
+                            }
+                            return Result::Ok(Option::Some(v))
+                        },
+                        _ => { return Result::Err("JSON-RPC: 消息必须是对象") },
+                    }
+                },
+                Result::Err(e) => { return Result::Err("JSON-RPC parse: " + e.describe()) },
+            }
+        },
+        Result::Ok(Option::None) => { return Result::Ok(Option::None) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+// ============================================================================
+// URI / 坐标换算
+// ============================================================================
+
+fn uri_hex_char(v: u8): char {
+    let x = v as u32
+    if x < 10u32 {
+        return (48u32 + x) as char
+    }
+    return (55u32 + x) as char
+}
+
+/// 绝对路径 → `file://` URI（非 unreserved 字节按 UTF-8 百分号编码，保留 `/`）。
+pub fn uri_from_path(path: str): str {
+    let bs = path.to_bytes()
+    let mut cs: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < bs.len() {
+        let b = bs[i]
+        let alnum = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        if alnum || b == 47u8 || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8 {
+            cs.push((b as u32) as char)
+        } else {
+            cs.push(37u32 as char)
+            cs.push(uri_hex_char(b >> 4u8))
+            cs.push(uri_hex_char(b & 15u8))
+        }
+        i = i + 1usize
+    }
+    return "file://" + str::from_chars(cs)
+}
+
+fn hex_val(b: u8): i64 {
+    if b >= 48u8 && b <= 57u8 {
+        return (b - 48u8) as i64
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return (b - 55u8) as i64
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return (b - 87u8) as i64
+    }
+    return -1i64
+}
+
+/// `file://` URI → 本地路径（百分号解码 UTF-8）。
+pub fn path_from_uri(uri: str): str {
+    match uri.strip_prefix("file://") {
+        Option::Some(rest) => {
+            let bs = rest.to_bytes()
+            let mut out: Vec<u8> = Vec::new()
+            let mut i = 0usize
+            while i < bs.len() {
+                if bs[i] == 37u8 && i + 2usize < bs.len() {
+                    let hi = hex_val(bs[i + 1usize])
+                    let lo = hex_val(bs[i + 2usize])
+                    if hi >= 0i64 && lo >= 0i64 {
+                        out.push(((hi * 16i64 + lo) as u32) as u8)
+                        i = i + 3usize
+                        continue
+                    }
+                }
+                out.push(bs[i])
+                i = i + 1usize
+            }
+            return decode_utf8(&out[..])
+        },
+        Option::None => { return uri },
+    }
+}
+
+/// Winc 码点列（0 起始）→ LSP UTF-16 码元列（0 起始）。
+pub fn utf16_col_from_cp(line: str, cp_col: usize): i64 {
+    let cs: Vec<char> = line.chars().collect()
+    let mut u = 0i64
+    let mut i = 0usize
+    while i < cs.len() && i < cp_col {
+        let v = cs[i] as u32
+        if v > 0xFFFF {
+            u = u + 2i64
+        } else {
+            u = u + 1i64
+        }
+        i = i + 1usize
+    }
+    return u
+}
+
+/// LSP UTF-16 码元列（0 起始）→ Winc 码点列（0 起始，超出则夹到行尾，代理对中间落到该字符前）。
+pub fn cp_col_from_utf16(line: str, utf16_col: i64): usize {
+    if utf16_col <= 0i64 {
+        return 0usize
+    }
+    let cs: Vec<char> = line.chars().collect()
+    let mut u = 0i64
+    let mut i = 0usize
+    while i < cs.len() {
+        let v = cs[i] as u32
+        let w = if v > 0xFFFF { 2i64 } else { 1i64 }
+        if u + w > utf16_col {
+            return i
+        }
+        u = u + w
+        i = i + 1usize
+    }
+    return cs.len()
+}
+
+// ============================================================================
+// JSON 取值小工具
+// ============================================================================
+
+pub fn json_field_str(value: &Json, key: str): str {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(v) => {
+            match v {
+                Json::Str(s) => { return s },
+                _ => { return "" },
+            }
+        },
+        Option::None => { return "" },
+    }
+}
+
+fn json_field_i64(value: &Json, key: str, fallback: i64): i64 {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(n) => {
+            let nopt = n.as_i64()
+            match nopt {
+                Option::Some(v) => { return v },
+                Option::None => { return fallback },
+            }
+        },
+        Option::None => { return fallback },
+    }
+}
+
+fn json_field_bool(value: &Json, key: str, fallback: bool): bool {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(b) => {
+            let bopt = b.as_bool()
+            match bopt {
+                Option::Some(v) => { return v },
+                Option::None => { return fallback },
+            }
+        },
+        Option::None => { return fallback },
+    }
+}
+
+fn json_has_non_null(value: &Json, key: str): bool {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(v) => {
+            match v {
+                Json::Null => { return false },
+                _ => { return true },
+            }
+        },
+        Option::None => { return false },
+    }
+}
+
+fn json_cap_enabled(value: &Json, key: str): bool {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(v) => {
+            match v {
+                Json::Bool(b) => { return b },
+                Json::Null => { return false },
+                _ => { return true },
+            }
+        },
+        Option::None => { return false },
+    }
+}
+
+fn json_code_text(value: &Json, key: str): str {
+    let opt = value.get(key)
+    match opt {
+        Option::Some(v) => {
+            match v {
+                Json::Str(s) => { return s },
+                Json::Number(_, raw) => { return raw },
+                _ => { return "" },
+            }
+        },
+        Option::None => { return "" },
+    }
+}
+
+fn json_num(v: i64): Json {
+    return number_i64(v)
+}
+
+fn json_str(v: str): Json {
+    return Json::Str(v)
+}
+
+fn json_bool(v: bool): Json {
+    return Json::Bool(v)
+}
+
+fn json_obj1(key: str, value: Json): Json {
+    let mut pairs: Vec<(str, Json)> = Vec::new()
+    pairs.push((key, value))
+    return Json::Object(pairs)
+}
+
+// ============================================================================
+// LSP 数据模型（小标量聚合用 copy struct）
+// ============================================================================
+
+pub copy struct LspPosition {
+    pub line: i64,
+    pub character: i64,
+}
+
+pub copy struct LspRange {
+    pub start: LspPosition,
+    pub end: LspPosition,
+}
+
+pub copy struct LspDiagnostic {
+    pub range: LspRange,
+    /// 1=Error 2=Warning 3=Information 4=Hint（缺省按 Error）。
+    pub severity: i64,
+    pub code: str,
+    pub source: str,
+    pub message: str,
+}
+
+pub struct DiagnosticReport {
+    pub uri: str,
+    pub version: i64,
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+
+pub copy struct LspCompletionItem {
+    pub label: str,
+    pub detail: str,
+    pub insert_text: str,
+    pub kind: i64,
+}
+
+pub copy struct LspLocation {
+    pub uri: str,
+    pub path: str,
+    pub range: LspRange,
+}
+
+pub copy struct LspTextEdit {
+    pub range: LspRange,
+    pub new_text: str,
+}
+
+pub struct LspFileEdit {
+    pub uri: str,
+    pub path: str,
+    pub edits: Vec<LspTextEdit>,
+}
+
+pub struct LspCodeAction {
+    pub title: str,
+    pub kind: str,
+    pub edits: Vec<LspFileEdit>,
+}
+
+pub copy struct ServerCapabilities {
+    pub server_name: str,
+    pub completion: bool,
+    pub hover: bool,
+    pub definition: bool,
+    pub rename: bool,
+    pub formatting: bool,
+    pub code_action: bool,
+    /// textDocumentSync.change：0 无 / 1 全文 / 2 增量。
+    pub sync_kind: i64,
+    pub open_close: bool,
+}
+
+pub fn default_server_capabilities(): ServerCapabilities {
+    return ServerCapabilities {
+        server_name: "",
+        completion: false,
+        hover: false,
+        definition: false,
+        rename: false,
+        formatting: false,
+        code_action: false,
+        sync_kind: 0i64,
+        open_close: false,
+    }
+}
+
+fn parse_position(v: &Json): LspPosition {
+    return LspPosition {
+        line: json_field_i64(v, "line", 0i64),
+        character: json_field_i64(v, "character", 0i64),
+    }
+}
+
+fn parse_range(v: &Json): LspRange {
+    let mut start = LspPosition { line: 0i64, character: 0i64 }
+    let mut finish = LspPosition { line: 0i64, character: 0i64 }
+    let start_opt = v.get("start")
+    match start_opt {
+        Option::Some(s) => { start = parse_position(s) },
+        Option::None => {},
+    }
+    let end_opt = v.get("end")
+    match end_opt {
+        Option::Some(e) => { finish = parse_position(e) },
+        Option::None => {},
+    }
+    return LspRange { start: start, end: finish }
+}
+
+pub fn position_json(line: i64, character: i64): Json {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("line", json_num(line)))
+    p.push(("character", json_num(character)))
+    return Json::Object(p)
+}
+
+pub fn range_json(r: &LspRange): Json {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("start", position_json(r.start.line, r.start.character)))
+    p.push(("end", position_json(r.end.line, r.end.character)))
+    return Json::Object(p)
+}
+
+pub fn format_diagnostic(d: &LspDiagnostic): str {
+    let mut sev = "Error"
+    if d.severity == 2i64 {
+        sev = "Warning"
+    } else if d.severity == 3i64 {
+        sev = "Info"
+    } else if d.severity == 4i64 {
+        sev = "Hint"
+    }
+    let mut loc = " " + sev + " " + to_string(d.range.start.line + 1i64) + ":" + to_string(d.range.start.character + 1i64) + " "
+    if d.source.len() > 0 {
+        loc = loc + "[" + d.source + "] "
+    }
+    return loc + d.message
+}
+
+// ============================================================================
+// JSON-RPC 消息构造与字段读取
+// ============================================================================
+
+pub fn request_message(id: i64, method: str, params: Json): str {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("jsonrpc", json_str("2.0")))
+    p.push(("id", json_num(id)))
+    p.push(("method", json_str(method)))
+    p.push(("params", params))
+    return stringify(&Json::Object(p))
+}
+
+pub fn notification_message(method: str, params: Json): str {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("jsonrpc", json_str("2.0")))
+    p.push(("method", json_str(method)))
+    p.push(("params", params))
+    return stringify(&Json::Object(p))
+}
+
+pub fn response_message(id: i64, result: Json): str {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("jsonrpc", json_str("2.0")))
+    p.push(("id", json_num(id)))
+    p.push(("result", result))
+    return stringify(&Json::Object(p))
+}
+
+pub fn error_response_message(id: i64, code: i64, message: str): str {
+    let mut ep: Vec<(str, Json)> = Vec::new()
+    ep.push(("code", json_num(code)))
+    ep.push(("message", json_str(message)))
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("jsonrpc", json_str("2.0")))
+    p.push(("id", json_num(id)))
+    p.push(("error", Json::Object(ep)))
+    return stringify(&Json::Object(p))
+}
+
+pub fn cancel_notification(id: i64): str {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("id", json_num(id)))
+    return notification_message("$/cancelRequest", Json::Object(p))
+}
+
+pub fn rpc_id(msg: &Json): Option<i64> {
+    let opt = msg.get("id")
+    match opt {
+        Option::Some(v) => {
+            let iopt = v.as_i64()
+            match iopt {
+                Option::Some(id) => { return Option::Some(id) },
+                Option::None => { return Option::None },
+            }
+        },
+        Option::None => { return Option::None },
+    }
+}
+
+pub fn rpc_method(msg: &Json): str {
+    return json_field_str(msg, "method")
+}
+
+pub fn rpc_has_error(msg: &Json): bool {
+    return json_has_non_null(msg, "error")
+}
+
+pub fn rpc_error_text(msg: &Json): str {
+    let opt = msg.get("error")
+    match opt {
+        Option::Some(err) => {
+            match err {
+                Json::Str(s) => { return s },
+                Json::Object(_) => {
+                    let code = json_field_i64(err, "code", 0i64)
+                    let message = json_field_str(err, "message")
+                    if message.len() > 0 {
+                        return message + " (code " + to_string(code) + ")"
+                    }
+                    return "JSON-RPC 错误 code " + to_string(code)
+                },
+                _ => { return "未知 JSON-RPC 错误" },
+            }
+        },
+        Option::None => { return "" },
+    }
+}
+
+// ============================================================================
+// 请求/通知参数构造
+// ============================================================================
+
+pub fn lsp_range(start_line: i64, start_char: i64, end_line: i64, end_char: i64): LspRange {
+    return LspRange {
+        start: LspPosition { line: start_line, character: start_char },
+        end: LspPosition { line: end_line, character: end_char },
+    }
+}
+
+fn text_document_uri(uri: str): Json {
+    return json_obj1("uri", json_str(uri))
+}
+
+fn text_document_position(uri: str, line: i64, character: i64): Json {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", text_document_uri(uri)))
+    p.push(("position", position_json(line, character)))
+    return Json::Object(p)
+}
+
+pub fn initialize_params(root_path: str): Json {
+    let mut root_uri = root_path
+    if !root_path.starts_with("file://") {
+        root_uri = uri_from_path(root_path)
+    }
+    let mut sync: Vec<(str, Json)> = Vec::new()
+    sync.push(("openClose", json_bool(true)))
+    sync.push(("change", json_num(1i64)))
+    sync.push(("didSave", json_bool(true)))
+    let mut comp: Vec<(str, Json)> = Vec::new()
+    comp.push(("resolveProvider", json_bool(false)))
+    let mut caps: Vec<(str, Json)> = Vec::new()
+    caps.push(("textDocumentSync", Json::Object(sync)))
+    caps.push(("completionProvider", Json::Object(comp)))
+    caps.push(("hoverProvider", json_bool(true)))
+    caps.push(("definitionProvider", json_bool(true)))
+    caps.push(("renameProvider", json_bool(true)))
+    caps.push(("documentFormattingProvider", json_bool(true)))
+    caps.push(("codeActionProvider", json_bool(true)))
+    let mut ci: Vec<(str, Json)> = Vec::new()
+    ci.push(("name", json_str("winc")))
+    ci.push(("version", json_str("0.1")))
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("processId", Json::Null))
+    p.push(("rootUri", json_str(root_uri)))
+    p.push(("rootPath", json_str(root_path)))
+    p.push(("clientInfo", Json::Object(ci)))
+    p.push(("capabilities", Json::Object(caps)))
+    return Json::Object(p)
+}
+
+pub fn initialized_params(): Json {
+    return Json::Object(Vec::new())
+}
+
+pub fn did_open_params(uri: str, language_id: str, version: i64, text: str): Json {
+    let mut td: Vec<(str, Json)> = Vec::new()
+    td.push(("uri", json_str(uri)))
+    td.push(("languageId", json_str(language_id)))
+    td.push(("version", json_num(version)))
+    td.push(("text", json_str(text)))
+    return json_obj1("textDocument", Json::Object(td))
+}
+
+pub fn did_change_full_params(uri: str, version: i64, text: str): Json {
+    let mut td: Vec<(str, Json)> = Vec::new()
+    td.push(("uri", json_str(uri)))
+    td.push(("version", json_num(version)))
+    let mut change: Vec<(str, Json)> = Vec::new()
+    change.push(("text", json_str(text)))
+    let mut changes: Vec<Json> = Vec::new()
+    changes.push(Json::Object(change))
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", Json::Object(td)))
+    p.push(("contentChanges", Json::Array(changes)))
+    return Json::Object(p)
+}
+
+pub fn did_save_params(uri: str): Json {
+    return json_obj1("textDocument", text_document_uri(uri))
+}
+
+pub fn did_close_params(uri: str): Json {
+    return json_obj1("textDocument", text_document_uri(uri))
+}
+
+pub fn completion_params(uri: str, line: i64, character: i64): Json {
+    return text_document_position(uri, line, character)
+}
+
+pub fn hover_params(uri: str, line: i64, character: i64): Json {
+    return text_document_position(uri, line, character)
+}
+
+pub fn definition_params(uri: str, line: i64, character: i64): Json {
+    return text_document_position(uri, line, character)
+}
+
+pub fn rename_params(uri: str, line: i64, character: i64, new_name: str): Json {
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", text_document_uri(uri)))
+    p.push(("position", position_json(line, character)))
+    p.push(("newName", json_str(new_name)))
+    return Json::Object(p)
+}
+
+pub fn formatting_params(uri: str, tab_size: i64, insert_spaces: bool): Json {
+    let mut opts: Vec<(str, Json)> = Vec::new()
+    opts.push(("tabSize", json_num(tab_size)))
+    opts.push(("insertSpaces", json_bool(insert_spaces)))
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", text_document_uri(uri)))
+    p.push(("options", Json::Object(opts)))
+    return Json::Object(p)
+}
+
+pub fn code_action_params(uri: str, range: LspRange): Json {
+    let mut ctx: Vec<(str, Json)> = Vec::new()
+    ctx.push(("diagnostics", Json::Array(Vec::new())))
+    let mut p: Vec<(str, Json)> = Vec::new()
+    p.push(("textDocument", text_document_uri(uri)))
+    p.push(("range", range_json(&range)))
+    p.push(("context", Json::Object(ctx)))
+    return Json::Object(p)
+}
+
+// ============================================================================
+// 响应解析：initialize / completion / hover / definition / rename /
+// formatting / codeAction / publishDiagnostics
+// ============================================================================
+
+pub fn parse_initialize_response(msg: &Json): Result<ServerCapabilities, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let caps_opt = result.get("capabilities")
+            match caps_opt {
+                Option::Some(caps) => {
+                    let mut caps_out = default_server_capabilities()
+                    let si_opt = result.get("serverInfo")
+                    match si_opt {
+                        Option::Some(info) => { caps_out.server_name = json_field_str(info, "name") },
+                        Option::None => {},
+                    }
+                    caps_out.completion = json_cap_enabled(caps, "completionProvider")
+                    caps_out.hover = json_cap_enabled(caps, "hoverProvider")
+                    caps_out.definition = json_cap_enabled(caps, "definitionProvider")
+                    caps_out.rename = json_cap_enabled(caps, "renameProvider")
+                    caps_out.formatting = json_cap_enabled(caps, "documentFormattingProvider")
+                    caps_out.code_action = json_cap_enabled(caps, "codeActionProvider")
+                    let sync_opt = caps.get("textDocumentSync")
+                    match sync_opt {
+                        Option::Some(sync) => {
+                            match sync {
+                                Json::Number(_, _) => {
+                                    caps_out.sync_kind = json_field_i64(caps, "textDocumentSync", 0i64)
+                                    caps_out.open_close = caps_out.sync_kind > 0i64
+                                },
+                                Json::Object(_) => {
+                                    caps_out.sync_kind = json_field_i64(sync, "change", 1i64)
+                                    caps_out.open_close = json_field_bool(sync, "openClose", true)
+                                },
+                                _ => {},
+                            }
+                        },
+                        Option::None => {},
+                    }
+                    return Result::Ok(caps_out)
+                },
+                Option::None => { return Result::Err("initialize 响应缺少 capabilities") },
+            }
+        },
+        Option::None => { return Result::Err("initialize 响应缺少 result") },
+    }
+}
+
+fn parse_completion_item(v: &Json): LspCompletionItem {
+    let label = json_field_str(v, "label")
+    let detail = json_field_str(v, "detail")
+    let mut insert_text = json_field_str(v, "insertText")
+    if insert_text.len() == 0 {
+        let te_opt = v.get("textEdit")
+        match te_opt {
+            Option::Some(te) => {
+                match te {
+                    Json::Object(_) => { insert_text = json_field_str(te, "newText") },
+                    _ => {},
+                }
+            },
+            Option::None => {},
+        }
+    }
+    if insert_text.len() == 0 {
+        insert_text = label
+    }
+    return LspCompletionItem {
+        label: label,
+        detail: detail,
+        insert_text: insert_text,
+        kind: json_field_i64(v, "kind", 0i64),
+    }
+}
+
+fn parse_completion_list(v: &Json): Result<Vec<LspCompletionItem>, str> {
+    let mut items: Vec<LspCompletionItem> = Vec::new()
+    match v {
+        Json::Array(arr) => {
+            let mut i = 0usize
+            while i < arr.len() {
+                let item = &arr[i]
+                match item {
+                    Json::Object(_) => { items.push(parse_completion_item(item)) },
+                    _ => {},
+                }
+                i = i + 1usize
+            }
+        },
+        Json::Null => {},
+        _ => { return Result::Err("completion 响应应为数组或 {items:[...]}") },
+    }
+    return Result::Ok(items)
+}
+
+pub fn parse_completion_response(msg: &Json): Result<Vec<LspCompletionItem>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let items_opt = result.get("items")
+            match items_opt {
+                Option::Some(it) => { return parse_completion_list(it) },
+                Option::None => { return parse_completion_list(result) },
+            }
+        },
+        Option::None => { return Result::Err("completion 响应缺少 result") },
+    }
+}
+
+fn hover_contents_text(v: &Json): str {
+    match v {
+        Json::Str(s) => { return s },
+        Json::Array(arr) => {
+            let mut out = ""
+            let mut i = 0usize
+            while i < arr.len() {
+                let part = hover_contents_text(&arr[i])
+                if part.len() > 0 && out.len() > 0 {
+                    out = out + "\n" + part
+                } else if part.len() > 0 {
+                    out = part
+                }
+                i = i + 1usize
+            }
+            return out
+        },
+        Json::Object(_) => {
+            let value = json_field_str(v, "value")
+            if value.len() > 0 {
+                return value
+            }
+            let contents_opt = v.get("contents")
+            match contents_opt {
+                Option::Some(c) => { return hover_contents_text(c) },
+                Option::None => { return "" },
+            }
+        },
+        _ => { return "" },
+    }
+}
+
+pub fn parse_hover_response(msg: &Json): Result<str, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            match result {
+                Json::Null => { return Result::Ok("") },
+                _ => { return Result::Ok(hover_contents_text(result)) },
+            }
+        },
+        Option::None => { return Result::Err("hover 响应缺少 result") },
+    }
+}
+
+fn parse_location(v: &Json): Option<LspLocation> {
+    match v {
+        Json::Object(_) => {},
+        _ => { return Option::None },
+    }
+    let mut uri = json_field_str(v, "uri")
+    if uri.len() == 0 {
+        uri = json_field_str(v, "targetUri")
+    }
+    if uri.len() == 0 {
+        return Option::None
+    }
+    let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
+    let mut found = false
+    let range_opt = v.get("range")
+    match range_opt {
+        Option::Some(r) => {
+            range = parse_range(r)
+            found = true
+        },
+        Option::None => {},
+    }
+    if !found {
+        let sel_opt = v.get("targetSelectionRange")
+        match sel_opt {
+            Option::Some(r) => {
+                range = parse_range(r)
+                found = true
+            },
+            Option::None => {},
+        }
+    }
+    if !found {
+        let tr_opt = v.get("targetRange")
+        match tr_opt {
+            Option::Some(r) => { range = parse_range(r) },
+            Option::None => {},
+        }
+    }
+    return Option::Some(LspLocation { uri: uri, path: path_from_uri(uri), range: range })
+}
+
+pub fn parse_definition_response(msg: &Json): Result<Vec<LspLocation>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let mut out: Vec<LspLocation> = Vec::new()
+            match result {
+                Json::Null => {},
+                Json::Array(arr) => {
+                    let mut i = 0usize
+                    while i < arr.len() {
+                        let loc_opt = parse_location(&arr[i])
+                        match loc_opt {
+                            Option::Some(loc) => { out.push(loc) },
+                            Option::None => {},
+                        }
+                        i = i + 1usize
+                    }
+                },
+                Json::Object(_) => {
+                    let loc_opt = parse_location(result)
+                    match loc_opt {
+                        Option::Some(loc) => { out.push(loc) },
+                        Option::None => { return Result::Err("definition 响应缺少 uri") },
+                    }
+                },
+                _ => { return Result::Err("definition 响应格式非法") },
+            }
+            return Result::Ok(out)
+        },
+        Option::None => { return Result::Err("definition 响应缺少 result") },
+    }
+}
+
+fn parse_text_edit(v: &Json): LspTextEdit {
+    let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
+    let r_opt = v.get("range")
+    match r_opt {
+        Option::Some(r) => { range = parse_range(r) },
+        Option::None => {},
+    }
+    return LspTextEdit { range: range, new_text: json_field_str(v, "newText") }
+}
+
+fn parse_edits_array(v: &Json): Vec<LspTextEdit> {
+    let mut out: Vec<LspTextEdit> = Vec::new()
+    match v {
+        Json::Array(arr) => {
+            let mut i = 0usize
+            while i < arr.len() {
+                let item = &arr[i]
+                match item {
+                    Json::Object(_) => { out.push(parse_text_edit(item)) },
+                    _ => {},
+                }
+                i = i + 1usize
+            }
+        },
+        _ => {},
+    }
+    return out
+}
+
+fn push_file_edit(out: &mut Vec<LspFileEdit>, uri: str, edits_json: &Json) {
+    let edits = parse_edits_array(edits_json)
+    out.push(LspFileEdit { uri: uri, path: path_from_uri(uri), edits: edits })
+}
+
+fn parse_workspace_edit(result: &Json): Vec<LspFileEdit> {
+    let mut out: Vec<LspFileEdit> = Vec::new()
+    match result {
+        Json::Object(_) => {
+            let ch_opt = result.get("changes")
+            match ch_opt {
+                Option::Some(changes) => {
+                    match changes {
+                        Json::Object(pairs) => {
+                            let mut i = 0usize
+                            while i < pairs.len() {
+                                let uri = pairs[i].0
+                                push_file_edit(&mut out, uri, &pairs[i].1)
+                                i = i + 1usize
+                            }
+                        },
+                        _ => {},
+                    }
+                },
+                Option::None => {},
+            }
+            let dc_opt = result.get("documentChanges")
+            match dc_opt {
+                Option::Some(changes) => {
+                    match changes {
+                        Json::Array(arr) => {
+                            let mut i = 0usize
+                            while i < arr.len() {
+                                let item = &arr[i]
+                                match item {
+                                    Json::Object(_) => {
+                                        let td_opt = item.get("textDocument")
+                                        match td_opt {
+                                            Option::Some(td) => {
+                                                let uri = json_field_str(td, "uri")
+                                                let ed_opt = item.get("edits")
+                                                match ed_opt {
+                                                    Option::Some(ed) => { push_file_edit(&mut out, uri, ed) },
+                                                    Option::None => {},
+                                                }
+                                            },
+                                            Option::None => {},
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                                i = i + 1usize
+                            }
+                        },
+                        _ => {},
+                    }
+                },
+                Option::None => {},
+            }
+        },
+        _ => {},
+    }
+    return out
+}
+
+pub fn parse_rename_response(msg: &Json): Result<Vec<LspFileEdit>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            match result {
+                Json::Null => { return Result::Err("重命名不可用：服务端返回 null") },
+                Json::Object(_) => { return Result::Ok(parse_workspace_edit(result)) },
+                _ => { return Result::Err("rename 响应应为 WorkspaceEdit") },
+            }
+        },
+        Option::None => { return Result::Err("rename 响应缺少 result") },
+    }
+}
+
+pub fn parse_formatting_response(msg: &Json): Result<Vec<LspTextEdit>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            match result {
+                Json::Null => { return Result::Ok(Vec::new()) },
+                Json::Array(_) => { return Result::Ok(parse_edits_array(result)) },
+                _ => { return Result::Err("formatting 响应应为 TextEdit 数组") },
+            }
+        },
+        Option::None => { return Result::Err("formatting 响应缺少 result") },
+    }
+}
+
+pub fn parse_code_actions_response(msg: &Json): Result<Vec<LspCodeAction>, str> {
+    if rpc_has_error(msg) {
+        return Result::Err(rpc_error_text(msg))
+    }
+    let res_opt = msg.get("result")
+    match res_opt {
+        Option::Some(result) => {
+            let mut out: Vec<LspCodeAction> = Vec::new()
+            match result {
+                Json::Null => {},
+                Json::Array(arr) => {
+                    let mut i = 0usize
+                    while i < arr.len() {
+                        let item = &arr[i]
+                        match item {
+                            Json::Object(_) => {
+                                let title = json_field_str(item, "title")
+                                if title.len() > 0 {
+                                    let kind = json_field_str(item, "kind")
+                                    let mut edits: Vec<LspFileEdit> = Vec::new()
+                                    let ed_opt = item.get("edit")
+                                    match ed_opt {
+                                        Option::Some(ed) => { edits = parse_workspace_edit(ed) },
+                                        Option::None => {},
+                                    }
+                                    out.push(LspCodeAction { title: title, kind: kind, edits: edits })
+                                }
+                            },
+                            _ => {},
+                        }
+                        i = i + 1usize
+                    }
+                },
+                _ => { return Result::Err("codeAction 响应应为数组") },
+            }
+            return Result::Ok(out)
+        },
+        Option::None => { return Result::Err("codeAction 响应缺少 result") },
+    }
+}
+
+pub fn parse_diagnostics_notification(msg: &Json): Result<DiagnosticReport, str> {
+    if rpc_method(msg) != "textDocument/publishDiagnostics" {
+        return Result::Err("不是 publishDiagnostics 通知")
+    }
+    let params_opt = msg.get("params")
+    match params_opt {
+        Option::Some(params) => {
+            let uri = json_field_str(params, "uri")
+            if uri.len() == 0 {
+                return Result::Err("publishDiagnostics 缺少 uri")
+            }
+            let version = json_field_i64(params, "version", -1i64)
+            let mut out: Vec<LspDiagnostic> = Vec::new()
+            let diags_opt = params.get("diagnostics")
+            match diags_opt {
+                Option::Some(diags) => {
+                    match diags {
+                        Json::Array(arr) => {
+                            let mut i = 0usize
+                            while i < arr.len() {
+                                let d = &arr[i]
+                                match d {
+                                    Json::Object(_) => {
+                                        let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
+                                        let r_opt = d.get("range")
+                                        match r_opt {
+                                            Option::Some(r) => { range = parse_range(r) },
+                                            Option::None => {},
+                                        }
+                                        out.push(LspDiagnostic {
+                                            range: range,
+                                            severity: json_field_i64(d, "severity", 1i64),
+                                            code: json_code_text(d, "code"),
+                                            source: json_field_str(d, "source"),
+                                            message: json_field_str(d, "message"),
+                                        })
+                                    },
+                                    _ => {},
+                                }
+                                i = i + 1usize
+                            }
+                        },
+                        _ => {},
+                    }
+                },
+                Option::None => {},
+            }
+            return Result::Ok(DiagnosticReport { uri: uri, version: version, diagnostics: out })
+        },
+        Option::None => { return Result::Err("publishDiagnostics 缺少 params") },
+    }
+}
+
+// ============================================================================
+// LspClient：stdio 子进程 + 帧缓存 + 请求 id 管理 + 阻塞初始化
+// ============================================================================
+
+pub struct LspClient {
+    pub proc: Ptr<()>,
+    pub frames: FrameBuffer,
+    pub next_id: i64,
+    read_buf: Vec<u8>,
+    pub closed: bool,
+    pub initialized: bool,
+    pub caps: ServerCapabilities,
+    pub diagnostics: Vec<DiagnosticReport>,
+    pub error: str,
+}
+
+/// 启动 LSP 服务子进程（命令经 `/bin/sh -c` 执行）。失败返回错误文本。
+pub fn lsp_spawn(command: str): Result<LspClient, str> {
+    let p = proc_spawn(command)
+    if p == null {
+        let reason = proc_last_error()
+        if reason.len() == 0 {
+            return Result::Err("无法启动 LSP 服务子进程")
+        }
+        return Result::Err("无法启动 LSP 服务子进程: " + reason)
+    }
+    let mut rb: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < 8192usize {
+        rb.push(0u8)
+        i = i + 1usize
+    }
+    return Result::Ok(LspClient {
+        proc: p,
+        frames: frame_buffer_new(),
+        next_id: 1i64,
+        read_buf: rb,
+        closed: false,
+        initialized: false,
+        caps: default_server_capabilities(),
+        diagnostics: Vec::new(),
+        error: "",
+    })
+}
+
+impl LspClient {
+    fn send_payload(&mut self, payload: str): Result<(), str> {
+        if self.closed {
+            return Result::Err("LSP 连接已关闭")
+        }
+        let framed = encode_message(payload)
+        let bs = framed.to_bytes()
+        let expected = bs.len() as i64
+        let wrote = proc_write(self.proc, &bs[..])
+        if wrote != expected {
+            let msg = "LSP 写入失败（写入 " + to_string(wrote) + "/" + to_string(expected) + " 字节）"
+            self.error = msg
+            return Result::Err(msg)
+        }
+        return Result::Ok(())
+    }
+
+    /// 发送请求并分配自增 id。
+    fn send_request(&mut self, method: str, params: Json): Result<i64, str> {
+        if self.closed {
+            return Result::Err("LSP 连接已关闭")
+        }
+        let id = self.next_id
+        self.next_id = self.next_id + 1i64
+        let payload = request_message(id, method, params)
+        match self.send_payload(payload) {
+            Result::Ok(_) => { return Result::Ok(id) },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
+
+    fn send_notification(&mut self, method: str, params: Json): Result<(), str> {
+        let payload = notification_message(method, params)
+        return self.send_payload(payload)
+    }
+
+    /// 非阻塞/限时读取一条消息：无消息返回 Ok(None)；连接 EOF 或帧格式错误返回 Err。
+    fn poll_message(&mut self, timeout_ms: i32): Result<Option<Json>, str> {
+        match parse_frame(&mut self.frames) {
+            Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+            Result::Err(e) => {
+                self.error = e
+                return Result::Err(e)
+            },
+            Result::Ok(Option::None) => {},
+        }
+        if self.closed {
+            return Result::Err("LSP 连接已关闭")
+        }
+        let n = proc_read(self.proc, &mut self.read_buf[..], timeout_ms)
+        if n == 0i64 {
+            return Result::Ok(Option::None)
+        }
+        if n < 0i64 {
+            self.closed = true
+            let _ = proc_close(self.proc)
+            self.proc = null
+            let msg = "LSP 服务端已关闭输出"
+            self.error = msg
+            return Result::Err(msg)
+        }
+        let k = n as usize
+        let mut chunk: Vec<u8> = Vec::new()
+        let mut i = 0usize
+        while i < k && i < self.read_buf.len() {
+            chunk.push(self.read_buf[i])
+            i = i + 1usize
+        }
+        self.frames.push_bytes(&chunk[..])
+        match parse_frame(&mut self.frames) {
+            Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+            Result::Ok(Option::None) => { return Result::Ok(Option::None) },
+            Result::Err(e) => {
+                self.error = e
+                return Result::Err(e)
+            },
+        }
+    }
+
+    fn ingest_notification(&mut self, msg: &Json) {
+        if rpc_method(msg) == "textDocument/publishDiagnostics" {
+            match parse_diagnostics_notification(msg) {
+                Result::Ok(report) => {
+                    let mut idx = -1i64
+                    let mut i = 0usize
+                    while i < self.diagnostics.len() {
+                        if self.diagnostics[i].uri == report.uri {
+                            idx = i as i64
+                            break
+                        }
+                        i = i + 1usize
+                    }
+                    if idx >= 0i64 {
+                        self.diagnostics[idx as usize] = report
+                    } else {
+                        self.diagnostics.push(report)
+                    }
+                },
+                Result::Err(e) => { self.error = e },
+            }
+        }
+    }
+
+    /// 阻塞等待指定 id 的响应（期间收到的诊断通知会缓存到 `diagnostics`）。
+    fn wait_response(&mut self, id: i64, timeout_ms: i32): Result<Json, str> {
+        let deadline = (monotonic_ms() as i64) + (timeout_ms as i64)
+        loop {
+            let now = monotonic_ms() as i64
+            let rem = deadline - now
+            if rem <= 0i64 {
+                let msg = "等待 LSP 响应超时（id=" + to_string(id) + "）"
+                self.error = msg
+                return Result::Err(msg)
+            }
+            let wait = if rem > 50i64 { 50i32 } else { rem as i32 }
+            let poll_res = self.poll_message(wait)
+            match poll_res {
+                Result::Ok(next) => {
+                    match next {
+                        Option::Some(msg) => {
+                            let msg_id = rpc_id(&msg)
+                            match msg_id {
+                                Option::Some(mid) => {
+                                    if mid == id {
+                                        if rpc_has_error(&msg) {
+                                            let err = rpc_error_text(&msg)
+                                            self.error = err
+                                            return Result::Err(err)
+                                        }
+                                        return Result::Ok(msg)
+                                    }
+                                },
+                                Option::None => { self.ingest_notification(&msg) },
+                            }
+                        },
+                        Option::None => {},
+                    }
+                },
+                Result::Err(e) => { return Result::Err(e) },
+            }
+        }
+    }
+
+    /// 完整初始化握手：initialize 请求 → 解析能力 → 发送 initialized 通知。
+    fn initialize_blocking(&mut self, root_path: str, timeout_ms: i32): Result<ServerCapabilities, str> {
+        let params = initialize_params(root_path)
+        let send_res = self.send_request("initialize", params)
+        let mut id = -1i64
+        match send_res {
+            Result::Ok(v) => { id = v },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+        let wait_res = self.wait_response(id, timeout_ms)
+        match wait_res {
+            Result::Ok(resp) => {
+                let caps_res = parse_initialize_response(&resp)
+                match caps_res {
+                    Result::Ok(caps) => {
+                        let note_res = self.send_notification("initialized", initialized_params())
+                        match note_res {
+                            Result::Ok(_) => {},
+                            Result::Err(e) => { return Result::Err(e) },
+                        }
+                        self.caps = caps
+                        self.initialized = true
+                        return Result::Ok(caps)
+                    },
+                    Result::Err(e) => {
+                        self.error = e
+                        return Result::Err(e)
+                    },
+                }
+            },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
+
+    fn diagnostics_for(&self, uri: str): Vec<LspDiagnostic> {
+        let mut out: Vec<LspDiagnostic> = Vec::new()
+        let mut i = 0usize
+        while i < self.diagnostics.len() {
+            if self.diagnostics[i].uri == uri {
+                let mut j = 0usize
+                while j < self.diagnostics[i].diagnostics.len() {
+                    let d = self.diagnostics[i].diagnostics[j]
+                    out.push(LspDiagnostic {
+                        range: d.range,
+                        severity: d.severity,
+                        code: d.code,
+                        source: d.source,
+                        message: d.message,
+                    })
+                    j = j + 1usize
+                }
+                break
+            }
+            i = i + 1usize
+        }
+        return out
+    }
+
+    /// 结束连接：尽力发送 `shutdown` 请求并等待响应，再发 `exit`，最后关闭管道。
+    fn shutdown_blocking(&mut self, timeout_ms: i32): bool {
+        if self.closed {
+            return false
+        }
+        let mut ok = true
+        let send_res = self.send_request("shutdown", Json::Null)
+        let mut req_id = -1i64
+        match send_res {
+            Result::Ok(v) => { req_id = v },
+            Result::Err(e) => {
+                self.error = e
+                ok = false
+            },
+        }
+        if req_id >= 0i64 {
+            let resp = self.wait_response(req_id, timeout_ms)
+            match resp {
+                Result::Ok(_) => {},
+                Result::Err(e) => {
+                    self.error = e
+                    ok = false
+                },
+            }
+        }
+        if !self.closed {
+            let _ = self.send_notification("exit", Json::Null)
+        }
+        self.close()
+        return ok
+    }
+
+    /// 立即关闭：杀掉子进程、关闭管道并标记连接关闭（句柄置空，可重复调用）。
+    fn close(&mut self) {
+        if self.closed && self.proc == null {
+            return
+        }
+        if self.proc != null {
+            let _ = proc_terminate(self.proc)
+            let _ = proc_close(self.proc)
+            self.proc = null
+        }
+        self.closed = true
+    }
+}

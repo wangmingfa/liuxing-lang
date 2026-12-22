@@ -25,6 +25,12 @@ use lxpf::a11y::a11y_focus
 use lxpf::a11y::A11yNodeFfi
 use lxpf::watch::file_mtime_ns
 use lxpf::watch::file_size
+use lxpf::process::proc_spawn
+use lxpf::process::proc_last_error
+use lxpf::process::proc_write
+use lxpf::process::proc_read
+use lxpf::process::proc_is_alive
+use lxpf::process::proc_close
 use core::file::write_string
 
 fn main() {
@@ -95,4 +101,31 @@ fn main() {
     let _ = write_string("watch_probe.txt", "abc")
     println(`s=watch mtime=${file_mtime_ns("watch_probe.txt") > 0i64} size=${file_size("watch_probe.txt")}`)
     println(`s=watch missing=${file_mtime_ns("lxpf_watch_missing_probe.txt")}`)
+
+    // 8. 子进程双向管道：cat 回显写入的字节，读超时/关闭正常
+    let proc = proc_spawn("cat")
+    println(`s=process spawned=${proc != null}`)
+    if proc != null {
+        let msg = "ping\n".to_bytes()
+        println(`s=process write=${proc_write(proc, &msg[..])}`)
+        let mut buf: Vec<u8> = Vec::new()
+        let mut zi = 0usize
+        while zi < 64usize {
+            buf.push(0u8)
+            zi = zi + 1usize
+        }
+        let mut got = 0i64
+        while got < 5i64 {
+            let n = proc_read(proc, &mut buf[..], 500)
+            if n <= 0i64 {
+                break
+            }
+            got = got + n
+        }
+        let ok = got == 5i64 && buf[0] == 112u8 && buf[1] == 105u8 && buf[4] == 10u8
+        println(`s=process read=${got} ok=${ok} alive=${proc_is_alive(proc)}`)
+        println(`s=process close=${proc_close(proc)}`)
+    }
+    let bad = proc_spawn("")
+    println(`s=process bad=${bad == null} err=${proc_last_error().len() > 0}`)
 }
