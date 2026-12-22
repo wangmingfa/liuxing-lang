@@ -1208,6 +1208,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **踩坑**：`blend_line` 用元组 `match` 返回 `Option<Color>` 在代码生成期报 `LX0250`（泛型 enum 无载荷变体无法推断实参），改为显式标注类型的可变变量与 `match` 语句；`dispatch`/`apply_states`/`paint_widget` 在辅助函数里传 `&mut`/`&` 形参后不能再次整体使用，需 `&mut *st`、`& *root` 重借用；`InputState::new()` 指针默认在 `(0,0)`，若卡片位于原点首帧就会 hover，示例首帧需先把指针移到卡片外。
 
 
+### 7.80 阶段 8 测试移植第八批：界面缩放 zoom（2026-12-22）
+
+对照 cpui `tests/integration/zoom.rs`、`context/settings.rs`（`zoom_within`/`TEXT_SCALES`）、`ui.rs`（`Ui::zoom`/`set_zoom`/`window_size`）与无障碍根节点 transform，补齐界面缩放能力。
+
+- **缩放钳制（`geom.lx`）**：新增 `pub fn zoom_within(zoom: f32): f32`，范围 `[0.5, 3.0]`（与文字缩放一致），非有限值（NaN/±inf）回退 `1.0`。
+- **布局与窗口尺寸（`layout.lx`）**：新增 `window_size(width, height, zoom): (f32, f32)` 返回缩放后的逻辑窗口尺寸 `(width/zoom, height/zoom)`（对齐 cpui `Ui::window_size`）；新增 `layout_widget_zoomed(root, width, height, zoom)` 以 `width/zoom`×`height/zoom` 求解布局。
+- **渲染（`paint.lx`）**：新增 `render_widget_zoomed(root, width, height, background, theme, scale, zoom)`，布局按 `(width/zoom, height/zoom)`、绘制按 `scale*zoom` 放大到同一物理位图（`width*scale`×`height*scale`）。
+- **事件与指针（`event.lx`）**：`InputState` 新增 `zoom: f32`（默认 1.0）；`apply_event` 中 `Move`/`Press`/`Release` 的物理坐标除以 `zoom` 换算为缩放后逻辑坐标；新增 `zoom(state)` 与 `set_zoom(state, value)`（钳制后写入，改变时把已记录指针位置从旧逻辑坐标换算到新逻辑坐标并置 `repaint = true`）。
+- **无障碍（`accessibility.lx`）**：`A11yNode` 新增 `transform_scale: f32`（默认 1.0）；新增 `extract_accessibility_zoomed(widget, zoom)`，所有节点 `transform_scale` 设为钳制后的缩放因子（对齐 cpui 无障碍根节点 transform scale）。
+- **验证**：新增 `examples/stage8_zoom/`（`lx.toml` + `main.lx`），输出 5 行：`zoom_clamp low=0.5 high=3 nan=1`、`zoom_window width=200 height=150`、`zoom_click clicks=1 px=20 py=20`、`zoom_a11y nodes=2 scale_ok=true`、`zoom_render painted=true bg=true`；`crates/lx/tests/lxui.rs::stage8_zoom_ports_cpui_zoom_assertions` 逐行断言。
+- **边界（明确不做）**：不做宿主侧缩放动画/平滑过渡；不做 `window_size` 的物理 DPI 换算（`scale` 仍由调用方传入）；无障碍只记录缩放因子，不生成完整 2D 变换矩阵；不做键盘/滚轮事件的坐标换算（滚轮量仍按逻辑像素计）。
+- **踩坑**：lx 无 `f32::NAN`/`is_nan`，示例用运行期 `zero / zero` 构造 NaN；缩放后按钮圆角随之放大，采样像素需取按钮中心而非左上角。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

@@ -8,6 +8,7 @@
 
 use @font::baseline_offset
 use @geom::Rect
+use @geom::zoom_within
 use @id::Id
 use @style::Align
 use @style::Direction
@@ -1871,6 +1872,18 @@ pub fn layout_widget_scaled(root: &Widget, width: f32, height: f32, scale: f32):
     let mut tree = LayoutTree::build(root)
     tree.layout_scaled(width, height, scale)
     return tree
+}
+
+/// 界面缩放后的逻辑窗口尺寸：物理窗口 `width`×`height` 除以缩放因子（对齐 cpui `Ui::window_size`）。
+pub fn window_size(width: f32, height: f32, zoom: f32): (f32, f32) {
+    let z = zoom_within(zoom)
+    return (width / z, height / z)
+}
+
+/// 按界面缩放求解布局：窗口保持 `width`×`height`，界面逻辑尺寸缩为 `width/zoom`×`height/zoom`。
+pub fn layout_widget_zoomed(root: &Widget, width: f32, height: f32, zoom: f32): LayoutTree {
+    let z = zoom_within(zoom)
+    return layout_widget(root, width / z, height / z)
 }
 
 /// 构建期容器宽度记录（对齐 cpui `Context::widths`）。

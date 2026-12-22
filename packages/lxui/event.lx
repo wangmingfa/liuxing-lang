@@ -2,6 +2,7 @@
 // 平台层（阶段 0/6）负责把系统事件翻成 `Event` 序列；本模块纯 lx，可在测试里直接注入合成事件。
 
 use @geom::Point
+use @geom::zoom_within
 
 /// 鼠标按键（对齐 cpui `MouseButton`）。
 pub copy enum MouseButton {
@@ -161,6 +162,8 @@ pub struct InputState {
     pub dt: f32,
     /// 最近一帧是否仍有过渡动画在途（宿主据此继续请求下一帧）。
     pub repaint: bool,
+    /// 界面缩放因子（1.0 为原始大小；范围 [0.5, 3.0]）。
+    pub zoom: f32,
 }
 
 impl InputState {
@@ -211,6 +214,7 @@ impl InputState {
             has_time: false,
             dt: 0.0f32,
             repaint: false,
+            zoom: 1.0f32,
         }
     }
 
@@ -302,14 +306,14 @@ impl InputState {
     fn apply_event(&mut self, ev: &Event) {
         match ev {
             Event::Move { x, y, time } => {
-                self.px = x
-                self.py = y
+                self.px = x / self.zoom
+                self.py = y / self.zoom
                 self.time = time
                 self.moved = true
             }
             Event::Press { button, x, y, time } => {
-                self.px = x
-                self.py = y
+                self.px = x / self.zoom
+                self.py = y / self.zoom
                 self.time = time
                 self.buttons = self.buttons | button.bit()
                 match button {
@@ -325,8 +329,8 @@ impl InputState {
                 }
             }
             Event::Release { button, x, y, time } => {
-                self.px = x
-                self.py = y
+                self.px = x / self.zoom
+                self.py = y / self.zoom
                 self.time = time
                 self.buttons = self.buttons & (!button.bit())
                 match button {
@@ -385,6 +389,25 @@ impl InputState {
 /// 推进状态时钟（秒）：下一次 `apply_states` 按帧间隔推进过渡动画。
 pub fn advance(state: &mut InputState, seconds: f64) {
     state.time = state.time + seconds
+}
+
+/// 当前界面缩放因子（1.0 为原始大小）。
+pub fn zoom(state: &InputState): f32 {
+    return state.zoom
+}
+
+/// 设置界面缩放因子（钳制到 [0.5, 3.0]，NaN/±inf → 1.0）。
+/// 缩放改变时把已记录的指针位置从旧逻辑坐标换算到新逻辑坐标，并请求重绘。
+pub fn set_zoom(state: &mut InputState, value: f32) {
+    let z = zoom_within(value)
+    if z == state.zoom {
+        return
+    }
+    let old = state.zoom
+    state.zoom = z
+    state.px = state.px * old / z
+    state.py = state.py * old / z
+    state.repaint = true
 }
 
 /// 复制一个 `Option<u64>`（lx 里 `Option<T>` 不按 Copy 处理，跨字段赋值要显式拷）。

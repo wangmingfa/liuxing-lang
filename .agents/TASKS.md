@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui zoom：`set_zoom` 缩放布局/指针/无障碍，缩放范围 [0.5, 3.0]，NaN→1.0 | wangmingfa | `feat/lxui-zoom` | 2026-12-22 | `packages/lxui/geom.lx`、`packages/lxui/event.lx`、`packages/lxui/layout.lx`、`packages/lxui/paint.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/examples/stage8_zoom/main.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

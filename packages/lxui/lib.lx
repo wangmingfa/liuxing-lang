@@ -575,6 +575,13 @@
 //! - `theme.lx` 新增 `MotionEffect` 与 4 个动效开关、`motion_enabled`/`with_motion_effect`/`with_motion`；
 //! - `event.lx` 新增 `Anim`、动画时钟字段与 `advance`；`dispatch.lx` 新增 `apply_states` 按帧推进；
 //! - 新增 `examples/stage8_states/`（11 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第八批（设计稿 §7.80）：
+//! - `geom.lx` 新增 `zoom_within`（[0.5, 3.0]，NaN/±inf → 1.0）；
+//! - `layout.lx` 新增 `window_size`/`layout_widget_zoomed`；`paint.lx` 新增 `render_widget_zoomed`；
+//! - `event.lx` 的 `InputState` 新增 `zoom`、`zoom`/`set_zoom` 与指针坐标按 zoom 换算；
+//! - `accessibility.lx` 新增 `A11yNode.transform_scale` 与 `extract_accessibility_zoomed`；
+//! - 新增 `examples/stage8_zoom/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

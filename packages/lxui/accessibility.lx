@@ -12,6 +12,7 @@
 use @widget::Widget
 use @widget::Content
 use @widget::mask_text
+use @geom::zoom_within
 
 // ---- 角色常量（对齐 ARIA role 口径）----
 
@@ -146,6 +147,8 @@ pub struct A11yNode {
     pub value: str,
     pub states: A11yState,
     pub children: Vec<usize>,
+    /// 无障碍节点坐标的缩放因子（1.0 为未缩放；界面 zoom 时等于缩放因子）。
+    pub transform_scale: f32,
 }
 
 impl A11yNode {
@@ -157,6 +160,7 @@ impl A11yNode {
             value: "",
             states: states,
             children: Vec::new(),
+            transform_scale: 1.0f32,
         }
     }
 }
@@ -313,6 +317,18 @@ fn state_of(w: &Widget): A11yState {
 /// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
 pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
     return extract_rec(widget, 0)
+}
+
+/// 带界面缩放的无障碍导出：所有节点的 `transform_scale` 设为钳制后的缩放因子
+/// （对齐 cpui 无障碍根节点 transform 的 scale 分量）。
+pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
+    let z = zoom_within(zoom)
+    let mut nodes = extract_rec(widget, 0)
+    let n = nodes.len()
+    for i in 0..n {
+        nodes[i].transform_scale = z
+    }
+    return nodes
 }
 
 /// 递归导出：返回当前子树的扁平节点列表，children 索引在拼接后回填。

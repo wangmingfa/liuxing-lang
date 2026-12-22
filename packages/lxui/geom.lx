@@ -120,3 +120,17 @@ impl Rect {
         Rect::from_ltrb(self.x.floor(), self.y.floor(), self.right().ceil(), self.bottom().ceil())
     }
 }
+
+/// 界面缩放钳制：范围 [0.5, 3.0]（与文字缩放一致），非有限值（NaN/±inf）回退 1.0。
+pub fn zoom_within(zoom: f32): f32 {
+    if zoom != zoom {
+        return 1.0f32
+    }
+    if zoom < 0.5f32 {
+        return 0.5f32
+    }
+    if zoom > 3.0f32 {
+        return 3.0f32
+    }
+    return zoom
+}
