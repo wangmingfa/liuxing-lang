@@ -13,6 +13,9 @@ use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
 use winc::selection::Position
 use winc::view::editor_pos_at
+use winc::view::frame_bitmap_new
+use winc::view::frame_state_new
+use winc::view::render_frame_cached
 use winc::view::hit_test
 use winc::view::viewport_lines_for
 use winc::view::HitTarget
@@ -251,6 +254,28 @@ fn check_scroll_and_clipboard_classification() {
     assert(ed.docs[0].text() == "外部ab")
 }
 
+fn check_damage_redraw() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/damage_a.lx", "fn main() {\n  let x = 1\n}\n")
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    assert(first.damaged == 64000.0f32)
+    assert(bmp.width == 320 && bmp.height == 200)
+    // 同一状态重复渲染：damage=0，不重绘、不送帧。
+    let settled = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!settled.redrawn && settled.damaged == 0.0f32)
+    // 编辑一行：只重绘变化面积，不是全窗口。
+    let _ = ed.insert_text("x")
+    let edited = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(edited.redrawn && edited.damaged > 0.0f32 && edited.damaged < 64000.0f32)
+    // 尺寸变化触发全量重绘。
+    let resized = render_frame_cached(&ed, 400.0f32, 220.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(resized.redrawn && resized.damaged == 88000.0f32)
+    assert(bmp.width == 400 && bmp.height == 220)
+}
+
 fn check_mouse_hit_test() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
@@ -365,5 +390,6 @@ fn main() {
     check_mouse_hit_test()
     check_keymap_text_modifiers()
     check_scroll_and_clipboard_classification()
+    check_damage_redraw()
     println("interaction_check=ok")
 }

@@ -13,6 +13,11 @@ use @selection::Position
 use @workspace::short_name
 use lxui::bitmap::Bitmap
 use lxui::color::Color
+use lxui::damage::frame_state
+use lxui::damage::render_frame as lxui_render_frame
+use lxui::damage::FrameState
+use lxui::layout::layout_widget_themed
+use lxui::response::FrameOutput
 use lxui::dsl::column
 use lxui::dsl::menu_bar
 use lxui::dsl::menu_item
@@ -364,6 +369,32 @@ pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
     let theme = Theme::dark()
     let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
     return bmp
+}
+
+/// 新建跨帧 damage 状态（首帧全量重绘）。
+pub fn frame_state_new(): FrameState {
+    return frame_state()
+}
+
+/// 新建空帧位图（首次 render_frame_cached 会按窗口尺寸分配并全量重绘）。
+pub fn frame_bitmap_new(): Bitmap {
+    return Bitmap::filled(0, 0, Theme::dark().background)
+}
+
+/// 带 damage 跟踪的渲染：只有存在变化面积时才重新绘制位图（`redrawn=true`）；
+/// 尺寸/主题变化自动全量重绘。调用方根据 `FrameOutput.redrawn` 决定是否送帧。
+pub fn render_frame_cached(ed: &Editor, width: f32, height: f32, scale: f32, state: &mut FrameState, bmp: &mut Bitmap): FrameOutput {
+    let theme = Theme::dark()
+    let pw = (width * scale).ceil() as i32
+    let ph = (height * scale).ceil() as i32
+    // 先分配/调整位图，再构建 Shell 与布局树：避免位图扩容触发 GC 时
+    // 刚构建的临时树处于未稳定根作用域（曾在此处出现悬垂 LayoutNode 访问）。
+    if bmp.width != pw || bmp.height != ph {
+        *bmp = Bitmap::filled(pw, ph, theme.background)
+    }
+    let root = build_shell(ed, width, height)
+    let tree = layout_widget_themed(&root, width, height, scale, &theme)
+    return lxui_render_frame(state, bmp, &root, &tree, width, height, &theme, scale)
 }
 
 pub fn render_png(ed: &Editor, width: f32, height: f32): Vec<u8> {
