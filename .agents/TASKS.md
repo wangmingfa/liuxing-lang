@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 主题同帧重建剩余（输入重跑与渐入过渡断言） | wangmingfa | `feat/lxui-theme-rebuild-rest` | 12-22 | `packages/lxui/theme.lx`、`packages/lxui/examples/stage8_theme_rebuild/`、`crates/lx/tests/lxui.rs` |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询、编辑行改用 `ui` DSL `<span>` 片段 + `rich_spans` 自由函数、lxpf 键盘 UTF-8 文本/修饰键位图/`EVENT_MODIFIER` 与 Winc `keymap.lx` 快捷键接线、触摸板精确滚动、系统剪贴板桥接、damage 帧缓存重绘、独立窗口 resize 事件与完整 IME 候选/提交已落地，M2 交互编辑器壳完成；下一步推进 M3 工作区与命令） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
 
 
@@ -35,7 +34,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | lxui 主题同帧重建剩余：同帧重建只重跑 build/layout 不重跑输入路由；`build_frame_themed`/`run_stable_themed` 构建闭包为普通 `fn` 不捕获环境（状态经 `&mut T`）；`ThemeRuntime` 仍由宿主持有并显式 `advance(dt)`，未做控件高度过渡动画 | 小 | `packages/lxui/layout.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/theme.lx`、`crates/lx/tests/lxui.rs` | 12-22 主题同帧重建批次边界（§7.90）；验收：按 cpui 主题集成测试补输入重跑与过渡动画断言 |
 | P3 | lxui 文本输入剩余：`read_only` / `max_length` 字段与行为（只读可复制不可改、上限截断输入与粘贴、只读不报 `pasted`）、粘贴空文本时 `Response.changed` 口径、单行长文本水平滚动跟随光标、多行垂直移动首选列保持、拖拽自动滚动按时间速度而非固定 16px/帧、多节点无障碍选区导出 | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`crates/lx/tests/lxui.rs` | 12-22 文本选择剩余批次边界（§7.89）；验收：按 cpui `editing.rs` 对应断言补示例与回归 |
 | P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |
@@ -99,6 +97,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 主题同帧重建剩余（`ThemeRuntime.needs_repaint`、点击输入触发同帧重建、外观渐入逐帧/重复设置/落定断言）（§7.94） | wangmingfa | `feat/lxui-theme-rebuild-rest` | 2026-12-22 | `956059e` |
 | lxui PNG 编码大图性能（`tokenize_optimal` 匹配预计算 + 分段单调队列 DP、调色板哈希、大图候选快速评估后只对胜出候选跑 optimal Huffman；960×600 约 65s → 2.6s，输出字节不变；`examples/stage8_png_perf` 回归）（§7.93） | wangmingfa | `feat/lxui-png-perf` | 2026-12-22 | `9c53c28` |
 | lxui 阶段 8 测试移植第十九批：富文本样式剩余（`SpanKind` `Text`/`Code`/`Link`/`Tag`、`TextSpan` `italic`/`strike`/`kind`、斜体切变/删除线/行内代码/链接/标签绘制、`damage` 哈希、无障碍 `ROLE_LINK` 子节点、DSL `<span>` 新属性）（§7.92） | wangmingfa | `feat/lxui-richtext-style` | 2026-12-22 | `891ff06` |
 | lxui 阶段 8 测试移植第十八批：截断省略号边界（RTL 末行省略号换侧、全角标点挤压 `squeezable`/`squeeze_between`/`graphemes_width`、`paragraph_rtl`/`line_x`/`line_offsets`、paint/selection 接入、`stage8_ellipsis_edge` 示例与回归）（§7.91） | wangmingfa | `feat/lxui-ellipsis-edge` | 2026-12-22 | `43da0b5` |
@@ -118,7 +117,6 @@
 | lxui 阶段 8 测试移植第六批：damaged 帧 tracking（FrameState/render_frame 逐节点 ink+哈希比较、无墨阴影不计 ink 不改哈希、damaged==0 跳过重绘并返回 redrawn=false、首帧/主题/窗口/倍率全量重绘）（§7.78） | wangmingfa | `feat/lxui-damaged-tracking` | 2026-12-22 | `860034f` |
 | lxui 阶段 8 测试移植第五批：布局构建期 API（网格 col_weights/row_weights 含 NaN/缺省回退 1.0、col_span 按权重求和、确定高度行权重拉伸、内容高度忽略行权重）+ available_width 构建期读容器内宽（同帧重建至多 8 轮）+ 表格高度上限 240（§7.77） | wangmingfa | `feat/lxui-layout-api` | 2026-12-22 | `622e52b` |
 | lxui 阶段 8 测试移植第四批：password reveal（password().revealable() 明文/密文切换、eye/eye_off 按钮、掩码绘制、无障碍 PasswordInput/MultilineTextInput 角色与 value/Show-Hide password 按钮）+ textarea 默认 3 行（§7.76） | wangmingfa | `feat/lxui-password-reveal` | 2026-12-22 | `26d7949` |
-| lxui 阶段 8 测试移植第三批：图标 widget 与字体耦合（icon_size/text_color/hover/点击穿透/icon-only 名称与 tooltip）+ 直线整像素 placement（§7.75） | wangmingfa | `feat/lxui-stage8-tests3` | 2026-12-22 | `cf1b530` |
 
 
 
