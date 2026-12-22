@@ -27061,11 +27061,19 @@ static void __N___clear(__N__ *m) {
                 Some(e) if self.fn_ret != CTy::Unit => {
                     let r = self.fn_ret.clone();
                     let (v, vt) = self.expr_expect(e, Some(r.clone()));
-                    if gc > 0 {
-                        self.gc_pops_for_return(out);
-                    }
                     let x = self.coerce(&vt, &r, v);
-                    if !self.gen_arr_return(out, &self.indent(), &r, &x) {
+                    if gc > 0 {
+                        // 返回表达式可能分配并触发 GC，必须在弹出函数作用域根之前
+                        // 求值完成（否则表达式里引用的局部 GC 对象会被误回收）。
+                        let tmp = format!("_ret{}", self.block_id);
+                        self.block_id += 1;
+                        let ind = self.indent();
+                        self.decl_ret_tmp(out, &ind, &r, &tmp, &x);
+                        self.gc_pops_for_return(out);
+                        if !self.gen_arr_return(out, &ind, &r, &tmp) {
+                            let _ = writeln!(out, "{ind}return {tmp};");
+                        }
+                    } else if !self.gen_arr_return(out, &self.indent(), &r, &x) {
                         let _ = writeln!(out, "{}return {};", self.indent(), x);
                     }
                 }
@@ -27074,6 +27082,9 @@ static void __N___clear(__N__ *m) {
                     // 否则 C 侧会报 -Wunused-value（`v_v;`）
                     let (v, _) = self.expr(e);
                     let _ = writeln!(out, "{}(void)({});", self.indent(), v);
+                    if gc > 0 {
+                        self.gc_pops_for_return(out);
+                    }
                 }
                 None => {
                     if gc > 0 {
@@ -43118,7 +43129,11 @@ b"""
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("m_if"), "if 值应借用语句表达式承接");
-        assert!(c.contains("return __extension__"), "块尾 if 应作为返回值");
+        assert!(
+            c.contains("_ret") && c.contains("__extension__"),
+            "块尾 if 应作为返回值（先落临时量再弹 GC 根）"
+        );
+        assert!(c.contains("return _ret"), "块尾 if 应作为返回值");
     }
 
     #[test]
@@ -43198,7 +43213,26 @@ b"""
             !c.contains("return lx_vec_i32_push"),
             "循环体不应把 push 当返回值"
         );
-        assert!(c.contains("return v_v;"), "块尾 Vec 应作为返回值");
+        assert!(c.contains("= v_v;"), "块尾 Vec 应作为返回值");
+        assert!(c.contains("return _ret"), "块尾 Vec 应作为返回值");
+    }
+
+    #[test]
+    fn return_expr_evaluated_before_gc_scope_pop() {
+        let (c, d) = gen_c(
+            "fn grow(v: Vec<i32>): Vec<i32> { v }\n\
+             fn build(n: i32): Vec<i32> {\n\
+                 let mut v: Vec<i32> = Vec::new()\n\
+                 v.push(n)\n\
+                 return grow(v)\n\
+             }\n\
+             fn main() { println(build(1).len()) }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        let i = c.find("lx_vec_i32 _ret").expect("返回值应先落临时量");
+        let j = c[i..].find("lx_gc_scope_pop();").expect("应弹 GC 作用域根");
+        let k = c[i..].find("return _ret").expect("应返回临时量");
+        assert!(j < k, "返回表达式必须在弹 GC 根之前求值：{c}");
     }
 
     #[test]
