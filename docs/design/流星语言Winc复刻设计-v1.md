@@ -191,7 +191,18 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `Project Replace`；`main.lx --keys` 新增 `ProjectReplace`；`interaction_check` 新增替换
   计数/UTF-8、Tab 切换、磁盘写回、打开标签重载与 dirty 跳过断言。边界：当前始终以磁盘
   文本为准，暂不做逐条确认/单条替换、正则与大小写选项。
-- 待做：正则/大小写选项、主题与配置、键位表、文件监视。
+- 进展（12-22 第四批）：项目搜索/替换选项已落地。`search.lx` 新增 `SearchOptions`
+  （`case_sensitive`/`whole_word`/`regex`）与 `search_text_opts`/`search_files_opts`/
+  `search_workspace_opts`/`replace_all_text_opts`/`replace_in_file_opts`；默认大小写无关
+  （ASCII 折叠，可通过 `Alt+C` 切为大小写敏感）；整词边界按 `[A-Za-z0-9_]` 与非 ASCII
+  视为词字符；正则实现实用子集（字面量、`.`、`^`/`$`、字符类与范围/反向类、`\d`/`\w`/`\s`
+  及其大写反向、`*`/`+`/`?` 贪婪量词、`|` 顶层选择、量词回溯；不支持分组/捕获组/反向
+  引用/环视，惰性后缀按贪婪处理，替换文本始终按字面插入）。`Editor` 新增 `search_case_sensitive`/
+  `search_whole_word`/`search_regex` 与 `toggle_*` 方法，面板内 `Alt+C`/`Alt+W`/`Alt+R`
+  切换并立即刷新结果（关闭面板重置）；`keymap.lx` 将 Alt-only 组合送入 `shortcut_ex`
+  并保留未命中时回落到普通文本输入；`view.lx` 搜索/替换面板显示选项行；`interaction_check`
+  新增大小写/整词/正则匹配与回溯、选项替换、换行保留、面板快捷键切换与正则写回断言。
+- 待做：主题与配置、键位表、文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

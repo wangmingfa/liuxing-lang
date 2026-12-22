@@ -23,7 +23,10 @@ use winc::scroll::discrete_scroll_lines
 use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
 use winc::search::replace_all_text
+use winc::search::replace_all_text_opts
 use winc::search::search_text
+use winc::search::search_text_opts
+use winc::search::SearchOptions
 use winc::selection::Position
 use winc::view::editor_pos_at
 use winc::view::frame_bitmap_new
@@ -431,7 +434,7 @@ fn check_palette() {
     let mut ped = Editor::new("packages/winc")
     assert(ped.shortcut_ex(true, false, false, true, 'f'))
     assert(ped.palette_kind == PALETTE_PROJECT_SEARCH && ped.palette_items.len() == 0usize)
-    let pq = "pub fn search_" + "workspace"
+    let pq = "pub fn search_" + "workspace("
     assert(ped.palette_type_text(pq))
     assert(ped.search_hits.len() == 1usize && ped.palette_items.len() == 1usize)
     let hit0 = ped.search_hits[0]
@@ -526,6 +529,105 @@ fn check_palette() {
         },
         Result::Err(e) => {
             panic("read b failed: " + e)
+        },
+    }
+
+    // 搜索/替换选项：大小写、整词。
+    let opt_ci = SearchOptions { case_sensitive: false, whole_word: false, regex: false }
+    let opt_cs = SearchOptions { case_sensitive: true, whole_word: false, regex: false }
+    let opt_ww = SearchOptions { case_sensitive: true, whole_word: true, regex: false }
+    let opt_rx = SearchOptions { case_sensitive: false, whole_word: false, regex: true }
+    let mixed = "Alpha alpha ALPHA\nbeta Alpha\n"
+    let ci_hits = search_text_opts(mixed, "alpha", "d.lx", 20usize, opt_ci)
+    assert(ci_hits.len() == 4usize && ci_hits[0].line == 0usize && ci_hits[0].col == 0usize && ci_hits[0].length == 5usize)
+    let cs_hits = search_text_opts(mixed, "alpha", "d.lx", 20usize, opt_cs)
+    assert(cs_hits.len() == 1usize && cs_hits[0].line == 0usize && cs_hits[0].col == 6usize)
+    let ww_hits = search_text_opts("cat scatter cat_ cat\n", "cat", "d.lx", 20usize, opt_ww)
+    assert(ww_hits.len() == 2usize && ww_hits[0].col == 0usize && ww_hits[1].col == 17usize)
+
+    // 正则子集：\d+/\w+/类/锚点/选择/量词回溯。
+    let regex_text = "a12 b345 c6\nfn main()\nfoo bar baz bar\nA1 A22"
+    let d_hits = search_text_opts(regex_text, "\\d+", "d.lx", 20usize, opt_rx)
+    assert(d_hits.len() == 5usize)
+    assert(d_hits[0].line == 0usize && d_hits[0].col == 1usize && d_hits[0].length == 2usize)
+    assert(d_hits[1].col == 5usize && d_hits[1].length == 3usize)
+    assert(d_hits[2].col == 10usize && d_hits[2].length == 1usize)
+    let alt_hits = search_text_opts("foo bar baz bar", "foo|bar", "d.lx", 20usize, opt_rx)
+    assert(alt_hits.len() == 3usize)
+    let cls_hits = search_text_opts("A1 B22 C333 x9", "[A-C][0-9]+", "d.lx", 20usize, opt_rx)
+    assert(cls_hits.len() == 3usize && cls_hits[2].col == 7usize && cls_hits[2].length == 4usize)
+    let anc_hits = search_text_opts("fn a\nfn b\nx fn c", "^fn\\s+\\w+", "d.lx", 20usize, opt_rx)
+    assert(anc_hits.len() == 2usize && anc_hits[0].line == 0usize && anc_hits[0].length == 4usize)
+    let end_hits = search_text_opts("a1 b22\nc333", "\\d+$", "d.lx", 20usize, opt_rx)
+    assert(end_hits.len() == 2usize && end_hits[0].length == 2usize && end_hits[1].length == 3usize)
+    let dot_hits = search_text_opts("abc123", "a.*3", "d.lx", 20usize, opt_rx)
+    assert(dot_hits.len() == 1usize && dot_hits[0].length == 6usize)
+    let back_hits = search_text_opts("aaab", "a+ab", "d.lx", 20usize, opt_rx)
+    assert(back_hits.len() == 1usize && back_hits[0].length == 4usize)
+    let ci_rx = search_text_opts("FOO bar", "foo", "d.lx", 20usize, opt_rx)
+    assert(ci_rx.len() == 1usize)
+
+    // 带选项替换：正则/大小写/整词与行尾换行保留。
+    let (rr1, rc1) = replace_all_text_opts("a12 b3\nc45", "\\d+", "#", opt_rx)
+    assert(rc1 == 3usize && rr1 == "a# b#\nc#")
+    let (rr2, rc2) = replace_all_text_opts(mixed, "alpha", "x", opt_ci)
+    assert(rc2 == 4usize && rr2 == "x x x\nbeta x\n")
+    let (rr3, rc3) = replace_all_text_opts(mixed, "alpha", "x", opt_cs)
+    assert(rc3 == 1usize && rr3 == "Alpha x ALPHA\nbeta Alpha\n")
+    let (rr4, rc4) = replace_all_text_opts("cat scatter cat_ cat", "cat", "dog", opt_ww)
+    assert(rc4 == 2usize && rr4 == "dog scatter cat_ dog")
+    let (rr5, rc5) = replace_all_text_opts("foo\nbar\n", "foo", "x", opt_ci)
+    assert(rc5 == 1usize && rr5 == "x\nbar\n")
+
+    // 面板选项切换：Alt+C / Alt+W / Alt+R。
+    let fc = "/tmp/winc_opts_a.lx"
+    match write_text(fc, "Alpha alpha ALPHA\ncat scatter cat_ cat\n") {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write c failed: " + e),
+    }
+    let mut oed = Editor::new(".")
+    assert(oed.open_project_search())
+    let mut ofiles: Vec<str> = Vec::new()
+    ofiles.push(fc)
+    oed.palette_all = ofiles
+    assert(oed.palette_type_text("alpha"))
+    assert(oed.search_hits.len() == 3usize)
+    assert(handle_key_event(&mut oed, 8, false, false, true, false, ""))
+    assert(oed.search_case_sensitive && oed.search_hits.len() == 1usize)
+    assert(handle_key_event(&mut oed, 13, false, false, true, false, ""))
+    assert(oed.search_whole_word && oed.search_hits.len() == 1usize)
+    assert(handle_key_event(&mut oed, 15, false, false, true, false, ""))
+    assert(oed.search_regex && oed.search_hits.len() == 1usize)
+    assert(oed.key_escape())
+    assert(!oed.search_case_sensitive && !oed.search_whole_word && !oed.search_regex)
+
+    // 面板正则替换：Alt+R 开启正则、Tab 到替换框、Enter 写回并重载。
+    let fd = "/tmp/winc_opts_b.lx"
+    match write_text(fd, "foo1 foo2 bar\n") {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write d failed: " + e),
+    }
+    let mut red3 = Editor::new(".")
+    let _ = red3.open_text(fd, "foo1 foo2 bar\n")
+    assert(red3.shortcut_ex(true, false, false, true, 'h'))
+    let mut rfiles: Vec<str> = Vec::new()
+    rfiles.push(fd)
+    red3.palette_all = rfiles
+    assert(handle_key_event(&mut red3, 15, false, false, true, false, ""))
+    assert(red3.search_regex)
+    assert(red3.palette_type_text("foo[0-9]"))
+    assert(red3.search_hits.len() == 2usize)
+    assert(red3.palette_toggle_field())
+    assert(red3.palette_type_text("X"))
+    assert(red3.key_enter())
+    assert(red3.status == "Replaced 2 in 1 files")
+    assert(red3.docs[0].text() == "X X bar\n")
+    match read_text(fd) {
+        Result::Ok(t) => {
+            assert(t == "X X bar\n")
+        },
+        Result::Err(e) => {
+            panic("read d failed: " + e)
         },
     }
 }

@@ -17,8 +17,9 @@ use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
 use @palette::PALETTE_QUICK_OPEN
 use @search::ProjectHit
-use @search::replace_in_file
-use @search::search_files
+use @search::replace_in_file_opts
+use @search::search_files_opts
+use @search::SearchOptions
 use @selection::Position
 use @workspace::Workspace
 use lxui::event::Key
@@ -53,6 +54,10 @@ pub struct Editor {
     /// 项目替换的替换文本与焦点（false=查询框，true=替换框）。
     pub replace_text: str,
     pub replace_field: bool,
+    /// 项目搜索/替换选项：大小写敏感、整词匹配、正则。
+    pub search_case_sensitive: bool,
+    pub search_whole_word: bool,
+    pub search_regex: bool,
 }
 
 impl Editor {
@@ -77,6 +82,9 @@ impl Editor {
             search_hits: Vec::new(),
             replace_text: "",
             replace_field: false,
+            search_case_sensitive: false,
+            search_whole_word: false,
+            search_regex: false,
         }
     }
 
@@ -232,7 +240,7 @@ impl Editor {
             items = rank_commands(&self.palette_all, q, 200usize)
             self.search_hits = Vec::new()
         } else if self.palette_kind == PALETTE_PROJECT_SEARCH || self.palette_kind == PALETTE_PROJECT_REPLACE {
-            let hits = search_files(self.workspace.root, &self.palette_all, q, 200usize)
+            let hits = search_files_opts(self.workspace.root, &self.palette_all, q, 200usize, self.search_options())
             let mut hi = 0usize
             while hi < hits.len() {
                 let h = hits[hi]
@@ -273,9 +281,55 @@ impl Editor {
         return true
     }
 
+    fn reset_search_options(&mut self) {
+        self.search_case_sensitive = false
+        self.search_whole_word = false
+        self.search_regex = false
+    }
+
+    fn search_options(&self): SearchOptions {
+        return SearchOptions {
+            case_sensitive: self.search_case_sensitive,
+            whole_word: self.search_whole_word,
+            regex: self.search_regex,
+        }
+    }
+
+    fn is_project_panel(&self): bool {
+        return self.palette_kind == PALETTE_PROJECT_SEARCH || self.palette_kind == PALETTE_PROJECT_REPLACE
+    }
+
+    fn toggle_case_sensitive(&mut self): bool {
+        if !self.is_project_panel() {
+            return false
+        }
+        self.search_case_sensitive = !self.search_case_sensitive
+        self.palette_refresh()
+        return true
+    }
+
+    fn toggle_whole_word(&mut self): bool {
+        if !self.is_project_panel() {
+            return false
+        }
+        self.search_whole_word = !self.search_whole_word
+        self.palette_refresh()
+        return true
+    }
+
+    fn toggle_regex(&mut self): bool {
+        if !self.is_project_panel() {
+            return false
+        }
+        self.search_regex = !self.search_regex
+        self.palette_refresh()
+        return true
+    }
+
     fn open_project_search(&mut self): bool {
         self.palette_kind = PALETTE_PROJECT_SEARCH
         self.palette_query = ""
+        self.reset_search_options()
         self.palette_selected = 0usize
         self.palette_all = collect_files(self.workspace.root, 1000usize)
         self.search_hits = Vec::new()
@@ -289,6 +343,7 @@ impl Editor {
         self.palette_query = ""
         self.replace_text = ""
         self.replace_field = false
+        self.reset_search_options()
         self.palette_selected = 0usize
         self.palette_all = collect_files(self.workspace.root, 1000usize)
         self.search_hits = Vec::new()
@@ -305,6 +360,7 @@ impl Editor {
         self.palette_query = ""
         self.replace_text = ""
         self.replace_field = false
+        self.reset_search_options()
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
@@ -396,6 +452,7 @@ impl Editor {
             return false
         }
         let root = self.workspace.root
+        let opts = self.search_options()
         let nfiles = self.palette_all.len()
         let mut changed = 0usize
         let mut total = 0usize
@@ -410,7 +467,7 @@ impl Editor {
                 // 有未保存改动的打开标签跳过，避免磁盘替换与缓冲互相覆盖。
                 skipped = skipped + 1usize
             } else {
-                match replace_in_file(full, q, repl) {
+                match replace_in_file_opts(full, q, repl, opts) {
                     Result::Ok(count) => {
                         if count > 0usize {
                             changed = changed + 1usize
@@ -968,6 +1025,17 @@ impl Editor {
     }
 
     fn handle_shortcut(&mut self, sc: &Shortcut): bool {
+        if self.is_project_panel() && sc.alt && !sc.cmd && !sc.ctrl && !sc.shift {
+            if sc.key == 'c' {
+                return self.toggle_case_sensitive()
+            }
+            if sc.key == 'w' {
+                return self.toggle_whole_word()
+            }
+            if sc.key == 'r' {
+                return self.toggle_regex()
+            }
+        }
         if !(sc.cmd || sc.ctrl) {
             return false
         }

@@ -1,7 +1,7 @@
 // Winc 搜索数据层：文件内非重叠子串查找（M1）与工作区多文件搜索（M3）。
 // 项目级搜索返回命中所在文件、行/列（0 起始码点）、命中长度与行预览；
 // 项目替换（`replace_all_text`/`replace_in_file`）按磁盘文本做非重叠子串替换；
-// 正则/大小写选项留到后续批次。
+// 带选项的搜索/替换（`*_opts`）支持大小写敏感、整词与正则子集（见文件下半部）。
 
 use @fileio::read_text
 use @fileio::write_text
@@ -156,6 +156,562 @@ pub fn replace_in_file(path: str, query: str, replacement: str): Result<usize, s
     match read_text(path) {
         Result::Ok(text) => {
             let (next, count) = replace_all_text(text, query, replacement)
+            if count == 0usize {
+                return Result::Ok(0usize)
+            }
+            match write_text(path, next) {
+                Result::Ok(_) => { return Result::Ok(count) },
+                Result::Err(e) => { return Result::Err(e) },
+            }
+        },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M3 第四批：搜索/替换选项（大小写、整词、正则子集）。
+// 正则支持：字面量、`.`、`^`/`$`、`[abc]`/`[^a-z]`、`\d`/`\w`/`\s` 及其大写反向、
+// `*`/`+`/`?`（贪婪，后缀 `?` 作为惰性标记被忽略为贪婪）。不分组、不支持捕获组/
+// 反向引用/环视；替换文本始终按字面插入。大小写无关当前按 ASCII 折叠。
+// ---------------------------------------------------------------------------
+
+pub copy struct SearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+const RK_LIT: i32 = 0
+const RK_ANY: i32 = 1
+const RK_DIGIT: i32 = 2
+const RK_NDIGIT: i32 = 3
+const RK_WORD: i32 = 4
+const RK_NWORD: i32 = 5
+const RK_SPACE: i32 = 6
+const RK_NSPACE: i32 = 7
+const RK_CLASS: i32 = 8
+const RK_ANCHOR_START: i32 = 9
+const RK_ANCHOR_END: i32 = 10
+const RK_ALT: i32 = 11
+
+const Q_ONE: i32 = 0
+const Q_OPT: i32 = 1
+const Q_STAR: i32 = 2
+const Q_PLUS: i32 = 3
+
+copy struct ReTok {
+    kind: i32,
+    quant: i32,
+    ch: char,
+    text: str,
+    negate: bool,
+}
+
+fn ch_str(c: char): str {
+    let mut cs: Vec<char> = Vec::new()
+    cs.push(c)
+    return str::from_chars(cs)
+}
+
+fn lower_cp(c: char): char {
+    let v = c as u32
+    if v >= 65u32 && v <= 90u32 {
+        return (v + 32u32) as char
+    }
+    return c
+}
+
+fn chars_equal(a: char, b: char, case_sensitive: bool): bool {
+    if case_sensitive {
+        return a == b
+    }
+    return lower_cp(a) == lower_cp(b)
+}
+
+fn is_word_c(c: char): bool {
+    let v = c as u32
+    if (v >= 48u32 && v <= 57u32) || (v >= 65u32 && v <= 90u32) || (v >= 97u32 && v <= 122u32) {
+        return true
+    }
+    if v == 95u32 || v >= 128u32 {
+        return true
+    }
+    return false
+}
+
+fn is_digit_c(c: char): bool {
+    let v = c as u32
+    return v >= 48u32 && v <= 57u32
+}
+
+fn is_space_c(c: char): bool {
+    let v = c as u32
+    return v == 32u32 || v == 9u32 || v == 10u32 || v == 13u32 || v == 11u32 || v == 12u32
+}
+
+fn word_bounded(line: &Vec<char>, start: usize, end: usize): bool {
+    if start > 0usize && is_word_c(line[start - 1usize]) {
+        return false
+    }
+    if end < line.len() && is_word_c(line[end]) {
+        return false
+    }
+    return true
+}
+
+fn literal_matches_line(line: &Vec<char>, q: &Vec<char>, opts: &SearchOptions): Vec<MatchRange> {
+    let mut out: Vec<MatchRange> = Vec::new()
+    let qn = q.len()
+    if qn == 0usize || qn > line.len() {
+        return out
+    }
+    let mut i = 0usize
+    while i + qn <= line.len() {
+        let mut ok = true
+        let mut k = 0usize
+        while k < qn {
+            if !chars_equal(q[k], line[i + k], opts.case_sensitive) {
+                ok = false
+                break
+            }
+            k = k + 1usize
+        }
+        if ok && (!opts.whole_word || word_bounded(line, i, i + qn)) {
+            out.push(MatchRange { start: i, end: i + qn })
+            i = i + qn
+        } else {
+            i = i + 1usize
+        }
+    }
+    return out
+}
+
+fn class_escape_match(e: char, c: char, case_sensitive: bool): bool {
+    if e == 'd' {
+        return is_digit_c(c)
+    }
+    if e == 'D' {
+        return !is_digit_c(c)
+    }
+    if e == 'w' {
+        return is_word_c(c)
+    }
+    if e == 'W' {
+        return !is_word_c(c)
+    }
+    if e == 's' {
+        return is_space_c(c)
+    }
+    if e == 'S' {
+        return !is_space_c(c)
+    }
+    return chars_equal(e, c, case_sensitive)
+}
+
+fn class_match(spec: str, negate: bool, c: char, case_sensitive: bool): bool {
+    let cs: Vec<char> = spec.chars().collect()
+    let mut i = 0usize
+    let mut hit = false
+    while i < cs.len() {
+        if cs[i] == '\\' && i + 1usize < cs.len() {
+            if class_escape_match(cs[i + 1usize], c, case_sensitive) {
+                hit = true
+            }
+            i = i + 2usize
+            continue
+        }
+        if i + 2usize < cs.len() && cs[i + 1usize] == '-' {
+            let lo = if case_sensitive { cs[i] } else { lower_cp(cs[i]) }
+            let hi = if case_sensitive { cs[i + 2usize] } else { lower_cp(cs[i + 2usize]) }
+            let cc = if case_sensitive { c } else { lower_cp(c) }
+            let lv = lo as u32
+            let hv = hi as u32
+            let cv = cc as u32
+            if cv >= lv && cv <= hv {
+                hit = true
+            }
+            i = i + 3usize
+            continue
+        }
+        if chars_equal(cs[i], c, case_sensitive) {
+            hit = true
+        }
+        i = i + 1usize
+    }
+    if negate {
+        return !hit
+    }
+    return hit
+}
+
+fn parse_regex(pattern: str): Vec<ReTok> {
+    let cs: Vec<char> = pattern.chars().collect()
+    let mut toks: Vec<ReTok> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() {
+        let c = cs[i]
+        if c == '|' {
+            toks.push(ReTok { kind: RK_ALT, quant: Q_ONE, ch: '|', text: "", negate: false })
+            i = i + 1usize
+            continue
+        }
+        let mut tok = ReTok { kind: RK_LIT, quant: Q_ONE, ch: c, text: "", negate: false }
+        if c == '^' {
+            tok.kind = RK_ANCHOR_START
+            i = i + 1usize
+        } else if c == '$' {
+            tok.kind = RK_ANCHOR_END
+            i = i + 1usize
+        } else if c == '.' {
+            tok.kind = RK_ANY
+            i = i + 1usize
+        } else if c == '\\' {
+            if i + 1usize >= cs.len() {
+                tok.kind = RK_LIT
+                tok.ch = '\\'
+                i = i + 1usize
+            } else {
+                let e = cs[i + 1usize]
+                if e == 'd' {
+                    tok.kind = RK_DIGIT
+                } else if e == 'D' {
+                    tok.kind = RK_NDIGIT
+                } else if e == 'w' {
+                    tok.kind = RK_WORD
+                } else if e == 'W' {
+                    tok.kind = RK_NWORD
+                } else if e == 's' {
+                    tok.kind = RK_SPACE
+                } else if e == 'S' {
+                    tok.kind = RK_NSPACE
+                } else {
+                    tok.kind = RK_LIT
+                    tok.ch = e
+                }
+                i = i + 2usize
+            }
+        } else if c == '[' {
+            i = i + 1usize
+            if i < cs.len() && cs[i] == '^' {
+                tok.negate = true
+                i = i + 1usize
+            }
+            let mut spec = ""
+            while i < cs.len() && cs[i] != ']' {
+                if cs[i] == '\\' && i + 1usize < cs.len() {
+                    spec = spec + ch_str(cs[i]) + ch_str(cs[i + 1usize])
+                    i = i + 2usize
+                } else {
+                    spec = spec + ch_str(cs[i])
+                    i = i + 1usize
+                }
+            }
+            if i < cs.len() && cs[i] == ']' {
+                i = i + 1usize
+            }
+            tok.kind = RK_CLASS
+            tok.text = spec
+        } else {
+            tok.kind = RK_LIT
+            tok.ch = c
+            i = i + 1usize
+        }
+        if tok.kind != RK_ANCHOR_START && tok.kind != RK_ANCHOR_END && i < cs.len() {
+            if cs[i] == '*' {
+                tok.quant = Q_STAR
+                i = i + 1usize
+                if i < cs.len() && cs[i] == '?' {
+                    i = i + 1usize
+                }
+            } else if cs[i] == '+' {
+                tok.quant = Q_PLUS
+                i = i + 1usize
+                if i < cs.len() && cs[i] == '?' {
+                    i = i + 1usize
+                }
+            } else if cs[i] == '?' {
+                tok.quant = Q_OPT
+                i = i + 1usize
+                if i < cs.len() && cs[i] == '?' {
+                    i = i + 1usize
+                }
+            }
+        }
+        toks.push(tok)
+    }
+    return toks
+}
+
+fn regex_atom_matches(tok: ReTok, c: char, case_sensitive: bool): bool {
+    if tok.kind == RK_LIT {
+        return chars_equal(tok.ch, c, case_sensitive)
+    }
+    if tok.kind == RK_ANY {
+        return true
+    }
+    if tok.kind == RK_DIGIT {
+        return is_digit_c(c)
+    }
+    if tok.kind == RK_NDIGIT {
+        return !is_digit_c(c)
+    }
+    if tok.kind == RK_WORD {
+        return is_word_c(c)
+    }
+    if tok.kind == RK_NWORD {
+        return !is_word_c(c)
+    }
+    if tok.kind == RK_SPACE {
+        return is_space_c(c)
+    }
+    if tok.kind == RK_NSPACE {
+        return !is_space_c(c)
+    }
+    if tok.kind == RK_CLASS {
+        return class_match(tok.text, tok.negate, c, case_sensitive)
+    }
+    return false
+}
+
+fn regex_seq_match(toks: &Vec<ReTok>, ti: usize, end_ti: usize, line: &Vec<char>, si: usize, case_sensitive: bool): i64 {
+    if ti >= end_ti {
+        return si as i64
+    }
+    let tok = toks[ti]
+    if tok.kind == RK_ANCHOR_START {
+        if si == 0usize {
+            return regex_seq_match(toks, ti + 1usize, end_ti, line, si, case_sensitive)
+        }
+        return -1i64
+    }
+    if tok.kind == RK_ANCHOR_END {
+        if si == line.len() {
+            return regex_seq_match(toks, ti + 1usize, end_ti, line, si, case_sensitive)
+        }
+        return -1i64
+    }
+    if tok.quant == Q_ONE {
+        if si < line.len() && regex_atom_matches(tok, line[si], case_sensitive) {
+            return regex_seq_match(toks, ti + 1usize, end_ti, line, si + 1usize, case_sensitive)
+        }
+        return -1i64
+    }
+    if tok.quant == Q_OPT {
+        if si < line.len() && regex_atom_matches(tok, line[si], case_sensitive) {
+            let r = regex_seq_match(toks, ti + 1usize, end_ti, line, si + 1usize, case_sensitive)
+            if r >= 0i64 {
+                return r
+            }
+        }
+        return regex_seq_match(toks, ti + 1usize, end_ti, line, si, case_sensitive)
+    }
+    let mut run = 0usize
+    while si + run < line.len() && regex_atom_matches(tok, line[si + run], case_sensitive) {
+        run = run + 1usize
+    }
+    if tok.quant == Q_PLUS && run == 0usize {
+        return -1i64
+    }
+    let mut min: i64 = 0i64
+    if tok.quant == Q_PLUS {
+        min = 1i64
+    }
+    let mut k = run as i64
+    while k >= min {
+        let r = regex_seq_match(toks, ti + 1usize, end_ti, line, si + (k as usize), case_sensitive)
+        if r >= 0i64 {
+            return r
+        }
+        k = k - 1i64
+    }
+    return -1i64
+}
+
+fn regex_find_from(toks: &Vec<ReTok>, line: &Vec<char>, from: usize, opts: &SearchOptions): Option<MatchRange> {
+    let mut s = from
+    while s <= line.len() {
+        let mut bs = 0usize
+        while bs <= toks.len() {
+            let mut be = bs
+            while be < toks.len() && toks[be].kind != RK_ALT {
+                be = be + 1usize
+            }
+            let end = regex_seq_match(toks, bs, be, line, s, opts.case_sensitive)
+            if end > (s as i64) {
+                let e = end as usize
+                if !opts.whole_word || word_bounded(line, s, e) {
+                    return Option::Some(MatchRange { start: s, end: e })
+                }
+            }
+            if be >= toks.len() {
+                break
+            }
+            bs = be + 1usize
+        }
+        s = s + 1usize
+    }
+    return Option::None
+}
+
+fn regex_matches_line(toks: &Vec<ReTok>, line: &Vec<char>, opts: &SearchOptions): Vec<MatchRange> {
+    let mut out: Vec<MatchRange> = Vec::new()
+    let mut from = 0usize
+    while from <= line.len() {
+        match regex_find_from(toks, line, from, opts) {
+            Option::Some(r) => {
+                out.push(r)
+                let next = r.end
+                if next <= from {
+                    from = from + 1usize
+                } else {
+                    from = next
+                }
+            },
+            Option::None => {
+                break
+            },
+        }
+    }
+    return out
+}
+
+fn line_matches(line: &Vec<char>, q: &Vec<char>, toks: &Vec<ReTok>, opts: &SearchOptions): Vec<MatchRange> {
+    if opts.regex {
+        return regex_matches_line(toks, line, opts)
+    }
+    return literal_matches_line(line, q, opts)
+}
+
+/// 带选项的单段文本搜索（大小写/整词/正则）。
+pub fn search_text_opts(text: str, query: str, path: str, limit: usize, opts: SearchOptions): Vec<ProjectHit> {
+    let mut out: Vec<ProjectHit> = Vec::new()
+    if query.len() == 0 || limit == 0usize {
+        return out
+    }
+    let qchars: Vec<char> = query.chars().collect()
+    let mut toks: Vec<ReTok> = Vec::new()
+    if opts.regex {
+        toks = parse_regex(query)
+    }
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut li = 0usize
+    while li < lines.len() && out.len() < limit {
+        let line = lines[li]
+        let line_chars: Vec<char> = line.chars().collect()
+        let ranges = line_matches(&line_chars, &qchars, &toks, &opts)
+        let mut ri = 0usize
+        while ri < ranges.len() && out.len() < limit {
+            let r = ranges[ri]
+            out.push(ProjectHit {
+                path: path,
+                line: li,
+                col: r.start,
+                length: r.end - r.start,
+                preview: clip_chars(line.trim(), 120usize),
+            })
+            ri = ri + 1usize
+        }
+        li = li + 1usize
+    }
+    return out
+}
+
+/// 带选项的工作区文件列表搜索。
+pub fn search_files_opts(root: str, files: &Vec<str>, query: str, max_hits: usize, opts: SearchOptions): Vec<ProjectHit> {
+    let mut out: Vec<ProjectHit> = Vec::new()
+    if query.len() == 0 || max_hits == 0usize {
+        return out
+    }
+    let mut fi = 0usize
+    while fi < files.len() && out.len() < max_hits {
+        let rel = files[fi] + ""
+        let full = @palette::join_path(root, rel)
+        match read_text(full) {
+            Result::Ok(text) => {
+                let remaining = max_hits - out.len()
+                let hits = search_text_opts(text, query, rel, remaining, opts)
+                for h in hits {
+                    out.push(h)
+                }
+            },
+            Result::Err(_) => {},
+        }
+        fi = fi + 1usize
+    }
+    return out
+}
+
+pub fn search_workspace_opts(root: str, query: str, max_files: usize, max_hits: usize, opts: SearchOptions): Vec<ProjectHit> {
+    if query.len() == 0 || max_hits == 0usize {
+        return Vec::new()
+    }
+    let files = collect_files(root, max_files)
+    return search_files_opts(root, &files, query, max_hits, opts)
+}
+
+/// 带选项的整段文本替换；匹配规则与搜索一致，替换文本按字面插入。
+pub fn replace_all_text_opts(text: str, query: str, replacement: str, opts: SearchOptions): (str, usize) {
+    if query.len() == 0 {
+        return (text, 0usize)
+    }
+    let qchars: Vec<char> = query.chars().collect()
+    let repl_chars: Vec<char> = replacement.chars().collect()
+    let mut toks: Vec<ReTok> = Vec::new()
+    if opts.regex {
+        toks = parse_regex(query)
+    }
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut parts: Vec<str> = Vec::new()
+    let mut total = 0usize
+    let mut li = 0usize
+    while li < lines.len() {
+        let line = lines[li]
+        let line_chars: Vec<char> = line.chars().collect()
+        let ranges = line_matches(&line_chars, &qchars, &toks, &opts)
+        if ranges.len() == 0usize {
+            parts.push(line + "")
+        } else {
+            let mut next: Vec<char> = Vec::new()
+            let mut cursor = 0usize
+            let mut ri = 0usize
+            while ri < ranges.len() {
+                let r = ranges[ri]
+                let mut ci = cursor
+                while ci < r.start {
+                    next.push(line_chars[ci])
+                    ci = ci + 1usize
+                }
+                let mut pi = 0usize
+                while pi < repl_chars.len() {
+                    next.push(repl_chars[pi])
+                    pi = pi + 1usize
+                }
+                cursor = r.end
+                total = total + 1usize
+                ri = ri + 1usize
+            }
+            while cursor < line_chars.len() {
+                next.push(line_chars[cursor])
+                cursor = cursor + 1usize
+            }
+            parts.push(str::from_chars(next))
+        }
+        li = li + 1usize
+    }
+    if total == 0usize {
+        return (text, 0usize)
+    }
+    return (parts.join("\n"), total)
+}
+
+/// 带选项的单文件替换；无命中不写回。
+pub fn replace_in_file_opts(path: str, query: str, replacement: str, opts: SearchOptions): Result<usize, str> {
+    if query.len() == 0 {
+        return Result::Ok(0usize)
+    }
+    match read_text(path) {
+        Result::Ok(text) => {
+            let (next, count) = replace_all_text_opts(text, query, replacement, opts)
             if count == 0usize {
                 return Result::Ok(0usize)
             }

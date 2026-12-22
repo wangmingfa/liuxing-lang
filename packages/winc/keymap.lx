@@ -63,15 +63,19 @@ pub fn handle_key_event(
     text: str,
 ): bool {
     // 快捷键优先：Cmd（macOS）或 Ctrl 组合，不把控制字符当文本插入。
-    if (cmd || ctrl) && !alt {
+    if cmd || ctrl {
         let sc_key = shortcut_key(code)
         if sc_key != '\0' && ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
             return true
         }
         return false
     }
-    if cmd || ctrl {
-        return false
+    // 面板内的 Alt+C/W/R 选项切换；未命中时回落到普通文本输入（macOS Option 字符）。
+    if alt {
+        let sc_key = shortcut_key(code)
+        if sc_key != '\0' && ed.shortcut_ex(false, false, true, shift, sc_key) {
+            return true
+        }
     }
 
     if code == 36 || code == 76 {
