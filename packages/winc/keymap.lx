@@ -3,6 +3,12 @@
 
 use @editor::Editor
 
+/// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
+pub const CLIPBOARD_NONE: i32 = 0
+pub const CLIPBOARD_COPY: i32 = 1
+pub const CLIPBOARD_CUT: i32 = 2
+pub const CLIPBOARD_PASTE: i32 = 3
+
 /// macOS 虚拟键码 → 未加 Shift 的小写字母/基础字符（快捷键绑定用）。
 fn mac_char(code: i32): str {
     return match code {
@@ -15,6 +21,23 @@ fn mac_char(code: i32): str {
         45 => "n", 46 => "m", 47 => ".", 49 => " ",
         _ => "",
     }
+}
+
+/// 判断本次按键是否是 Cmd/Ctrl+C/X/V（不含 Alt 组合）。
+pub fn clipboard_action(code: i32, ctrl: bool, alt: bool, cmd: bool): i32 {
+    if alt || !(cmd || ctrl) {
+        return CLIPBOARD_NONE
+    }
+    if code == 8 {
+        return CLIPBOARD_COPY
+    }
+    if code == 7 {
+        return CLIPBOARD_CUT
+    }
+    if code == 9 {
+        return CLIPBOARD_PASTE
+    }
+    return CLIPBOARD_NONE
 }
 
 fn shortcut_key(code: i32): char {

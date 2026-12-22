@@ -68,9 +68,9 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口、事件（键盘/文本/修饰键/鼠标/滚轮）、送帧、字体度量与字形光栅、剪贴板、文件对话框、无障碍注册均已实现。
+- **macOS**：窗口、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做。
-- 尚未完成：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件（当前由上层轮询宽高兜底）、触摸板精确滚动；`a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA。
+- 尚未完成：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件（当前由上层轮询宽高兜底）；`a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
 
 相关文档：`../../docs/design/流星语言lxui设计-v1.md`（§7.23、§7.29、§7.30 等平台层设计）、`../../docs/design/流星语言Winc复刻设计-v1.md`（§6 缺口表）。

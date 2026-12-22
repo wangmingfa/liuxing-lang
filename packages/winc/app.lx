@@ -4,18 +4,27 @@
 // - 键盘已接入 `event_key` + `event_text`（UTF-8）+ `event_modifiers` 位图，
 //   通过 `keymap.handle_key_event` 走 Shift/Ctrl/Alt/Cmd 修饰与快捷键；
 //   完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
-// - 触摸板精确滚动仍待 lxpf 补事件；窗口 resize 通过每帧查询
-//   `window_width`/`window_height` 兜底。
-// - 每帧全量重绘；增量 damage 呈现留待后续。
+// - 触摸板/滚轮已区分精确滚动（累积像素增量）与离散滚轮；窗口 resize 通过
+//   每帧查询 `window_width`/`window_height` 兜底（仍缺独立 resize 事件）。
+// - 系统剪贴板经 lxpf::clipboard 桥接 Cmd/Ctrl+C/X/V；每帧全量重绘，增量
+//   damage 呈现留待后续。
 
 use @editor::Editor
+use @keymap::clipboard_action
 use @keymap::handle_key_event
+use @keymap::CLIPBOARD_COPY
+use @keymap::CLIPBOARD_CUT
+use @keymap::CLIPBOARD_PASTE
+use @scroll::discrete_scroll_lines
+use @scroll::ScrollAccumulator
 use @selection::Position
 use @view::editor_pos_at
 use @view::hit_test
 use @view::render_frame
 use @view::viewport_lines_for
 use @view::HitTarget
+use lxpf::clipboard::clipboard_read
+use lxpf::clipboard::clipboard_write
 use lxpf::input::event_key
 use lxpf::input::event_modifiers
 use lxpf::input::event_mouse_button
@@ -23,6 +32,8 @@ use lxpf::input::event_mouse_kind
 use lxpf::input::event_mouse_x
 use lxpf::input::event_mouse_y
 use lxpf::input::event_scroll_delta
+use lxpf::input::event_scroll_dy
+use lxpf::input::event_scroll_precise
 use lxpf::input::event_text
 use lxpf::input::wait_event
 use lxpf::input::EVENT_KEY
@@ -67,6 +78,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
     }
     let mut bmp = refresh(&ed)
     let mut dragging = false
+    let mut scroll_acc = ScrollAccumulator::new()
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
@@ -93,8 +105,19 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let alt = (mods & MOD_ALT) != 0
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
+            let clip = clipboard_action(code, ctrl, alt, cmd)
+            if clip == CLIPBOARD_PASTE {
+                let sys = clipboard_read()
+                if sys.len() > 0 {
+                    ed.set_clipboard(sys)
+                }
+            }
             // TODO(winc-m2): 完整 IME 候选/提交仍待 lxpf 接 NSTextInputClient。
-            if handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text) {
+            let key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
+            if key_changed {
+                if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && ed.clipboard.len() > 0 {
+                    let _ = clipboard_write(ed.clipboard)
+                }
                 bmp = refresh(&ed)
             }
         } else if ev == EVENT_MODIFIER {
@@ -163,13 +186,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 bmp = refresh(&ed)
             }
         } else if ev == EVENT_SCROLL {
-            let delta = event_scroll_delta(window)
-            if delta != 0 {
-                let steps = if delta > 0 { delta / 12 + 1 } else { (-delta) / 12 + 1 }
-                let lines = if delta > 0 { -(steps as i64) } else { steps as i64 }
-                if ed.scroll_by(lines) {
-                    bmp = refresh(&ed)
-                }
+            let lines = if event_scroll_precise(window) != 0 {
+                scroll_acc.push_precise(event_scroll_dy(window))
+            } else {
+                scroll_acc.reset()
+                discrete_scroll_lines(event_scroll_delta(window))
+            }
+            if lines != 0 && ed.scroll_by(lines) {
+                bmp = refresh(&ed)
             }
         } else if ev == EVENT_NONE {
             // wait_event 超时：无事件时不重绘，继续等待（上面的 resize 检查已处理）。

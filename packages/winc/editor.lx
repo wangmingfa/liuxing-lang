@@ -340,6 +340,11 @@ impl Editor {
         return self.insert_text(text)
     }
 
+    /// 若外部（系统剪贴板）有文本则写入内部剪贴板，供 Cmd/Ctrl+V 粘贴使用。
+    fn set_clipboard(&mut self, text: str) {
+        self.clipboard = text
+    }
+
     fn paste_clipboard(&mut self): bool {
         let text = self.clipboard
         return self.paste(text)

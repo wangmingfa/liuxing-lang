@@ -2,7 +2,15 @@
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
 use winc::editor::Editor
+use winc::keymap::clipboard_action
 use winc::keymap::handle_key_event
+use winc::keymap::CLIPBOARD_COPY
+use winc::keymap::CLIPBOARD_CUT
+use winc::keymap::CLIPBOARD_NONE
+use winc::keymap::CLIPBOARD_PASTE
+use winc::scroll::discrete_scroll_lines
+use winc::scroll::ScrollAccumulator
+use winc::scroll::PRECISE_LINE_PX
 use winc::selection::Position
 use winc::view::editor_pos_at
 use winc::view::hit_test
@@ -210,6 +218,39 @@ fn check_keymap_text_modifiers() {
     assert(ed.docs[0].text() == "你好 Wincå")
 }
 
+fn check_scroll_and_clipboard_classification() {
+    let mut acc = ScrollAccumulator::new()
+    assert(PRECISE_LINE_PX == 12.0f32)
+    // 触摸板小像素增量累积：5 + 5 不足一行，再 +2 恰好一行（向上 = -1 行）。
+    assert(acc.push_precise(5.0f32) == 0i64)
+    assert(acc.push_precise(5.0f32) == 0i64)
+    assert(acc.push_precise(2.0f32) == -1i64)
+    assert(acc.acc == 0.0f32)
+    // 向下大增量一次多行并保留余量。
+    assert(acc.push_precise(-30.0f32) == 2i64)
+    assert(acc.acc == -6.0f32)
+    assert(acc.push_precise(0.0f32) == 0i64)
+    acc.reset()
+    assert(acc.acc == 0.0f32)
+    // 离散滚轮保持原灵敏度。
+    assert(discrete_scroll_lines(0) == 0i64)
+    assert(discrete_scroll_lines(1) == -1i64)
+    assert(discrete_scroll_lines(12) == -2i64)
+    assert(discrete_scroll_lines(-12) == 2i64)
+    // Cmd/Ctrl + C/X/V 分类，Alt 组合不触发。
+    assert(clipboard_action(8, false, false, true) == CLIPBOARD_COPY)
+    assert(clipboard_action(7, true, false, false) == CLIPBOARD_CUT)
+    assert(clipboard_action(9, false, false, true) == CLIPBOARD_PASTE)
+    assert(clipboard_action(8, false, true, true) == CLIPBOARD_NONE)
+    assert(clipboard_action(8, false, false, false) == CLIPBOARD_NONE)
+    // 外部剪贴板文本写入内部剪贴板后可正常粘贴。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/clipboard_ext.lx", "ab")
+    ed.clipboard = "外部"
+    assert(ed.paste_clipboard())
+    assert(ed.docs[0].text() == "外部ab")
+}
+
 fn check_mouse_hit_test() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
@@ -323,5 +364,6 @@ fn main() {
     check_click_and_scroll_edges()
     check_mouse_hit_test()
     check_keymap_text_modifiers()
+    check_scroll_and_clipboard_classification()
     println("interaction_check=ok")
 }

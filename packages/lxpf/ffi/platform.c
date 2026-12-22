@@ -447,6 +447,54 @@ int32_t lxpf_event_scroll_delta(void* window) {
 #endif
 }
 
+/* 滚轮/触摸板纵向增量（未取整，正数向上、负数向下；单位随设备：像素或行）。 */
+float lxpf_event_scroll_dy(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    if (!g_last_event) return 0.0f;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (type != NSScrollWheel) return 0.0f;
+    SEL sel_delta = sel_registerName("scrollingDeltaY");
+    double dy = ((double(*)(id, SEL))objc_msgSend)(g_last_event, sel_delta);
+    return (float)dy;
+#else
+    (void)window;
+    return 0.0f;
+#endif
+}
+
+/* 滚轮/触摸板横向增量（未取整；当前 Winc 仅用纵向，保留给横向滚动/预览）。 */
+float lxpf_event_scroll_dx(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    if (!g_last_event) return 0.0f;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (type != NSScrollWheel) return 0.0f;
+    SEL sel_delta = sel_registerName("scrollingDeltaX");
+    double dx = ((double(*)(id, SEL))objc_msgSend)(g_last_event, sel_delta);
+    return (float)dx;
+#else
+    (void)window;
+    return 0.0f;
+#endif
+}
+
+/* 当前滚轮事件是否来自触摸板/精确滚动设备（hasPreciseScrollingDeltas）。 */
+int32_t lxpf_event_scroll_precise(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    if (!g_last_event) return 0;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (type != NSScrollWheel) return 0;
+    SEL sel_precise = sel_registerName("hasPreciseScrollingDeltas");
+    BOOL precise = ((BOOL(*)(id, SEL))objc_msgSend)(g_last_event, sel_precise);
+    return precise ? 1 : 0;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
 /* ========== 呈现 ========== */
 
 int32_t lxpf_present_frame(void* window, const uint8_t* data,
@@ -742,8 +790,29 @@ int32_t lxpf_font_rasterize(void* font, const char* text, int64_t len,
 /* ========== 剪贴板 ========== */
 
 #ifdef __APPLE__
-/* 静态缓冲：lx 侧 lx_ffi_str_cstr 会立刻深拷贝，调用方不 free（下次读覆盖）。 */
-static char g_clip_buf[4096];
+/* 动态缓冲：lx 侧 lx_ffi_str_cstr 会立刻深拷贝，调用方不 free（下次读覆盖）。 */
+static char* g_clip_buf = NULL;
+static size_t g_clip_cap = 0;
+#define LXPF_CLIP_MAX (16u * 1024u * 1024u)
+
+static const char* lxpf_clip_store(const char* src, size_t len) {
+    if (len > LXPF_CLIP_MAX) len = LXPF_CLIP_MAX;
+    if (len + 1 > g_clip_cap) {
+        size_t cap = 4096;
+        while (cap < len + 1) cap *= 2;
+        char* next = (char*)realloc(g_clip_buf, cap);
+        if (!next) {
+            if (!g_clip_buf || g_clip_cap == 0) return NULL;
+            len = g_clip_cap - 1;
+        } else {
+            g_clip_buf = next;
+            g_clip_cap = cap;
+        }
+    }
+    if (len > 0) memcpy(g_clip_buf, src, len);
+    g_clip_buf[len] = 0;
+    return g_clip_buf;
+}
 #endif
 
 const char* lxpf_clipboard_read(void) {
@@ -761,11 +830,7 @@ const char* lxpf_clipboard_read(void) {
     SEL sel_utf8 = sel_registerName("UTF8String");
     const char* result = ((const char*(*)(id, SEL))objc_msgSend)(str, sel_utf8);
     if (!result) return NULL;
-    size_t len = strlen(result);
-    if (len >= sizeof(g_clip_buf)) len = sizeof(g_clip_buf) - 1;
-    memcpy(g_clip_buf, result, len);
-    g_clip_buf[len] = 0;
-    return g_clip_buf;
+    return lxpf_clip_store(result, strlen(result));
 #else
     return NULL;
 #endif
