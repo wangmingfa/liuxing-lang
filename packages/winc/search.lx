@@ -1,9 +1,21 @@
-// Winc 文件内搜索基础（M1）：非重叠子串查找，区间为整段文本的字节偏移。
-// 项目级搜索、正则/大小写选项与多文件结果面板留到 M3。
+// Winc 搜索数据层：文件内非重叠子串查找（M1）与工作区多文件搜索（M3）。
+// 项目级搜索返回命中所在文件、行/列（0 起始码点）、命中长度与行预览；
+// 正则/大小写选项留到后续批次。
+
+use @fileio::read_text
+use @palette::collect_files
 
 pub copy struct MatchRange {
     pub start: usize,
     pub end: usize,
+}
+
+pub copy struct ProjectHit {
+    pub path: str,
+    pub line: usize,
+    pub col: usize,
+    pub length: usize,
+    pub preview: str,
 }
 
 pub fn find_all(text: str, query: str): Vec<MatchRange> {
@@ -28,4 +40,83 @@ pub fn find_all(text: str, query: str): Vec<MatchRange> {
 
 pub fn count_matches(text: str, query: str): usize {
     return find_all(text, query).len()
+}
+
+fn clip_chars(s: str, max_chars: usize): str {
+    if s.len_chars() <= max_chars {
+        return s
+    }
+    let cs: Vec<char> = s.chars().collect()
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() && i < max_chars {
+        out.push(cs[i])
+        i = i + 1usize
+    }
+    return str::from_chars(out)
+}
+
+/// 在一段文本中查找 query 的所有非重叠命中（按行报告码点列与预览）。
+pub fn search_text(text: str, query: str, path: str, limit: usize): Vec<ProjectHit> {
+    let mut out: Vec<ProjectHit> = Vec::new()
+    if query.len() == 0 || limit == 0usize {
+        return out
+    }
+    let lines: Vec<str> = text.split("\n").collect()
+    let qchars = query.len_chars()
+    let mut li = 0usize
+    while li < lines.len() && out.len() < limit {
+        let line = lines[li]
+        let ranges = find_all(line, query)
+        let mut ri = 0usize
+        while ri < ranges.len() && out.len() < limit {
+            let r = ranges[ri]
+            let col = line[..r.start].len_chars()
+            out.push(ProjectHit {
+                path: path,
+                line: li,
+                col: col,
+                length: qchars,
+                preview: clip_chars(line.trim(), 120usize),
+            })
+            ri = ri + 1usize
+        }
+        li = li + 1usize
+    }
+    return out
+}
+
+/// 在给定相对路径列表里搜索文本文件；读失败（如二进制）的文件跳过。
+/// 面板打开时缓存文件列表，输入查询只重复这一步，不再遍历磁盘。
+pub fn search_files(root: str, files: &Vec<str>, query: str, max_hits: usize): Vec<ProjectHit> {
+    let mut out: Vec<ProjectHit> = Vec::new()
+    if query.len() == 0 || max_hits == 0usize {
+        return out
+    }
+    let mut fi = 0usize
+    while fi < files.len() && out.len() < max_hits {
+        let rel = files[fi] + ""
+        let full = @palette::join_path(root, rel)
+        match read_text(full) {
+            Result::Ok(text) => {
+                let remaining = max_hits - out.len()
+                let hits = search_text(text, query, rel, remaining)
+                for h in hits {
+                    out.push(h)
+                }
+            },
+            Result::Err(_) => {},
+        }
+        fi = fi + 1usize
+    }
+    return out
+}
+
+/// 遍历工作区文本文件并按文件名顺序搜索（供无界面调用）。
+pub fn search_workspace(root: str, query: str, max_files: usize, max_hits: usize): Vec<ProjectHit> {
+    if query.len() == 0 || max_hits == 0usize {
+        return Vec::new()
+    }
+    let files = collect_files(root, max_files)
+    return search_files(root, &files, query, max_hits)
 }

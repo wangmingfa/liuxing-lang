@@ -173,7 +173,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   Backspace/文本在浮层打开时路由到查询框，点击窗口关闭浮层；`main.lx --keys` 新增
   `QuickOpen`/`CommandPalette`；`interaction_check` 新增模糊匹配、排序、命令执行、面板取消、
   文本不进文档、快速打开真实文件与浮层 damage 断言。
-- 待做：项目搜索/替换（多文件结果面板）、主题与配置、键位表、文件监视。
+- 进展（12-22 第二批）：项目搜索（`Cmd/Ctrl+Shift+F`）已落地。`search.lx` 新增
+  `ProjectHit`、`search_text`（按行报告 0 起始码点列、命中码点长度与裁剪到 120 字符的行预览）、
+  `search_files`（在缓存的工作区相对路径列表里逐个读文本文件，读失败跳过，`max_hits` 截断）与
+  `search_workspace`；`palette.lx` 新增 `PALETTE_PROJECT_SEARCH` 与命令 `project_search`
+  （命令注册表扩到 10 个）；`Editor` 打开面板时缓存 `collect_files(root, 1000)`，输入查询
+  只重跑文件搜索（最多 200 条命中），浮层结果行显示 `路径:行:列  预览`，回车打开（或切换
+  已有标签）并选中命中区间；`view.lx` 面板标题区分 `Project Search`，`main.lx --keys` 新增
+  `ProjectSearch`；`interaction_check` 新增多行/UTF-8 列号、预览、面板打开/查询/跳转选中断言。
+- 待做：项目替换（多文件替换面板与写回）、正则/大小写选项、主题与配置、键位表、文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

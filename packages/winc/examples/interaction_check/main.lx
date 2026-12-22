@@ -14,10 +14,12 @@ use winc::palette::rank_commands
 use winc::palette::rank_paths
 use winc::palette::PALETTE_COMMANDS
 use winc::palette::PALETTE_NONE
+use winc::palette::PALETTE_PROJECT_SEARCH
 use winc::palette::PALETTE_QUICK_OPEN
 use winc::scroll::discrete_scroll_lines
 use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
+use winc::search::search_text
 use winc::selection::Position
 use winc::view::editor_pos_at
 use winc::view::frame_bitmap_new
@@ -350,7 +352,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 9usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 10usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -403,6 +405,30 @@ fn check_palette() {
     assert(red.close_palette())
     let closed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
     assert(closed.redrawn && closed.damaged > 0.0f32)
+
+    // 项目搜索：多行/UTF-8 列号（码点）与行预览。
+    let text = "abc你好xyz\nfn search_workspace() {}\n"
+    let hits = search_text(text, "你", "demo.lx", 10usize)
+    assert(hits.len() == 1usize)
+    assert(hits[0].path == "demo.lx" && hits[0].line == 0usize && hits[0].col == 3usize && hits[0].length == 1usize)
+    assert(hits[0].preview == "abc你好xyz")
+    let hits2 = search_text(text, "search_workspace", "demo.lx", 10usize)
+    assert(hits2.len() == 1usize && hits2[0].line == 1usize && hits2[0].col == 3usize)
+
+    // 项目搜索面板：Cmd/Ctrl+Shift+F 打开、输入查询、回车跳转并选中命中。
+    let mut ped = Editor::new("packages/winc")
+    assert(ped.shortcut_ex(true, false, false, true, 'f'))
+    assert(ped.palette_kind == PALETTE_PROJECT_SEARCH && ped.palette_items.len() == 0usize)
+    let pq = "pub fn search_" + "workspace"
+    assert(ped.palette_type_text(pq))
+    assert(ped.search_hits.len() == 1usize && ped.palette_items.len() == 1usize)
+    let hit0 = ped.search_hits[0]
+    assert(hit0.path == "search.lx" && hit0.line > 0usize)
+    assert(ped.key_enter())
+    assert(ped.palette_kind == PALETTE_NONE && ped.has_active())
+    assert(ped.docs[0].path == "packages/winc/search.lx")
+    assert(ped.docs[0].selected_text() == pq)
+    assert(ped.docs[0].selection.cursor.line == hit0.line)
 }
 
 fn check_mouse_hit_test() {

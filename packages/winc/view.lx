@@ -10,6 +10,7 @@ use @palette::command_hint
 use @palette::command_title
 use @palette::PALETTE_COMMANDS
 use @palette::PALETTE_NONE
+use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_QUICK_OPEN
 use @search::count_matches
 use @syntax::tokenize_line
@@ -242,7 +243,13 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if ph < 140.0f32 {
         ph = 140.0f32
     }
-    let title = if ed.palette_kind == PALETTE_QUICK_OPEN { "Quick Open" } else { "Command Palette" }
+    let title = if ed.palette_kind == PALETTE_QUICK_OPEN {
+        "Quick Open"
+    } else if ed.palette_kind == PALETTE_PROJECT_SEARCH {
+        "Project Search"
+    } else {
+        "Command Palette"
+    }
     let header = title + "  ·  " + to_string(ed.palette_items.len() as i64) + " results"
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
