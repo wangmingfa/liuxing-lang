@@ -1,7 +1,8 @@
-# lx check 诊断快照：由 `LX_UPDATE_CHECKS=1 cargo test -p lx --test check_snapshots` 生成，别手工改。
-# 诊断中的源文件路径已规范化为 <FILE>；stdout 汇总与耗时不纳入。
-# 退出码：1
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_fail/undefined_name.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
 
+# 退出码：1
 <<< undefined_name.lx >>>
 error[LX0206]: 未定义的名字 `missing_value`
  --> <FILE>:3:17

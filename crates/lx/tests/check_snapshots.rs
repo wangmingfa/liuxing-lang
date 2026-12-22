@@ -1,17 +1,13 @@
-//! `lx check` 编译期反例的诊断快照（golden file）。
+//! `lx check` 反例诊断快照的端到端回归：直接驱动 CLI，不另写判定逻辑。
 //!
-//! `examples/check_fail/*.lx` 里的每个反例都必须让 check 非零退出；其规范化后的
-//! stderr 诊断与退出码锁在同名 `.snap` 里逐字节比对。错误码、文案、行号、代码高亮
-//! 任何一处漂移都会让门禁变红。
-//!
-//! 刷新快照（诊断有意变更时）：
-//!   LX_UPDATE_CHECKS=1 cargo test -p lx --test check_snapshots
-//!
-//! 规范化：源文件路径统一替换成 `<FILE>`，消除相对/绝对路径差异；尾部空白去掉。
-//! stdout 汇总是诊断的派生信息，不纳入快照；Duration / 进度条只在 TTY 出现，
-//! 测试用 Command::output() 管道捕获，天然没有。
+//! 判定本身在 `lx check` 里（见 `src/check_snap.rs`）：源文件旁带专属标记的 `.snap`
+//! 让 check 期望报错并逐字节比对诊断。这里只验证 CLI 的行为：
+//! - 匹配 → 退出码 0、汇总 `Snapshots N matched`
+//! - 诊断漂移 → 退出码 1、报「反例诊断不符」并打印期望/实际 diff
+//! - 反例意外通过 → 退出码 1、报「期望报错」
+//! - `--update` 刷新快照；首次可先 touch 空快照再刷新
+//! - `lx test` 的输出快照（首行不是专属标记）不会被误认成反例
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -27,113 +23,126 @@ fn repo_root() -> PathBuf {
         .expect("定位仓库根失败")
 }
 
-fn fixtures_dir() -> PathBuf {
-    repo_root().join("examples/check_fail")
-}
-
-fn snap_path(src: &Path) -> PathBuf {
-    let mut name: OsString = src.as_os_str().to_owned();
-    name.push(".snap");
-    PathBuf::from(name)
-}
-
-/// 把诊断里的源文件路径换成占位符，消除调用方式差异。
-fn normalize(diag: &str, src: &Path) -> String {
-    let rel = src.strip_prefix(repo_root()).unwrap_or(src);
-    let rel_s = rel.to_str().expect("非 UTF-8 路径");
-    let abs_s = src.to_str().expect("非 UTF-8 路径");
-    diag.replace(abs_s, "<FILE>")
-        .replace(rel_s, "<FILE>")
-        .trim_end()
-        .to_string()
-}
-
-fn render_snap(file_name: &str, exit_code: Option<i32>, diag: &str) -> String {
-    let code = exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "?".into());
-    format!(
-        "# lx check 诊断快照：由 `LX_UPDATE_CHECKS=1 cargo test -p lx --test check_snapshots` 生成，别手工改。\n\
-# 诊断中的源文件路径已规范化为 <FILE>；stdout 汇总与耗时不纳入。\n\
-# 退出码：{code}\n\
-\n\
-<<< {file_name} >>>\n\
-{diag}\n"
+fn run(cwd: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(bin())
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .expect("启动 lx 失败");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
     )
 }
 
-fn collect_fixtures() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(fixtures_dir())
-        .expect("读 examples/check_fail 失败")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "lx"))
-        .collect();
-    files.sort();
-    files
+/// 进程专属临时目录，避免并行测试互相踩。
+fn tmp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lx-checksnap-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 #[test]
-fn check_diagnostic_snapshots() {
-    let update = std::env::var_os("LX_UPDATE_CHECKS").is_some();
-    let files = collect_fixtures();
-    assert!(!files.is_empty(), "examples/check_fail 下没有反例文件");
-
-    let mut failures = Vec::new();
-    let mut updated = 0;
+fn repo_fixtures_match() {
     let root = repo_root();
+    let (code, out, err) = run(&root, &["check", "examples/check_fail"]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("Snapshots  3 matched"), "{out}");
+}
 
-    for src in &files {
-        let rel = src.strip_prefix(&root).unwrap_or(src);
-        let out = Command::new(bin())
-            .current_dir(&root)
-            .arg("check")
-            .arg(rel)
-            .output()
-            .expect("启动 lx 失败");
+const BAD_SRC: &str = "fn main() {\n    let x: i32 = \"a\"\n}\n";
 
-        assert!(
-            out.status.code() != Some(0),
-            "反例 {} 竟然 check 通过，失去反例意义",
-            src.display()
-        );
+/// 在临时目录造一个反例源码，用 `lx check --update` 生成正确快照，返回源码路径。
+fn make_negative(dir: &Path, src_body: &str) -> String {
+    let src = dir.join("case.lx");
+    std::fs::write(&src, src_body).unwrap();
+    std::fs::write(dir.join("case.lx.snap"), "").unwrap();
+    let src_s = src.to_string_lossy().into_owned();
+    let (code, out, err) = run(dir, &["check", "--update", &src_s]);
+    assert_eq!(code, 0, "生成快照失败:\n{out}\n{err}");
+    src_s
+}
 
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let diag = normalize(&stderr, src);
-        let snap = snap_path(src);
-        let name = src.file_name().unwrap().to_string_lossy();
-        let expected = render_snap(&name, out.status.code(), &diag);
+#[test]
+fn diagnostic_drift_fails_with_diff() {
+    let dir = tmp_dir("drift");
+    let src = make_negative(&dir, BAD_SRC);
+    // 把快照里的诊断码改坏：LX0211 → LX9999，实际诊断不变 → 不符
+    let snap = dir.join("case.lx.snap");
+    let text = std::fs::read_to_string(&snap).unwrap();
+    assert_eq!(text.matches("LX0211").count(), 1);
+    std::fs::write(&snap, text.replace("LX0211", "LX9999")).unwrap();
 
-        if update {
-            std::fs::write(&snap, &expected).unwrap();
-            updated += 1;
-            continue;
-        }
+    let (code, out, err) = run(&dir, &["check", &src]);
+    assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("反例诊断不符"), "{err}");
+    assert!(err.contains("--- 快照（期望） ---"), "{err}");
+    assert!(err.contains("--- 实际（check） ---"), "{err}");
+    assert!(err.contains("LX9999"), "{err}");
+}
 
-        let actual = std::fs::read_to_string(&snap).unwrap_or_else(|_| {
-            panic!(
-                "缺少快照 {}，用 LX_UPDATE_CHECKS=1 cargo test -p lx --test check_snapshots 生成",
-                snap.display()
-            )
-        });
-        if actual != expected {
-            failures.push(format!(
-                "---- {} 快照不符 ----\n期望（快照）：\n{}\n实际（check）：\n{}",
-                snap.display(),
-                actual,
-                expected
-            ));
-        }
-    }
+#[test]
+fn negative_that_now_passes_fails() {
+    let dir = tmp_dir("fixed");
+    let src = make_negative(&dir, BAD_SRC);
+    // 快照期望报错，但源码改成合法 → 反例意外通过
+    std::fs::write(Path::new(&src), "fn main() {\n    let x: i32 = 3\n}\n").unwrap();
+    let (code, out, err) = run(&dir, &["check", &src]);
+    assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("反例意外通过了 check"), "{err}");
+}
 
-    if update {
-        println!("已更新 {updated} 个 check 诊断快照");
-        return;
-    }
+#[test]
+fn update_refreshes_and_initializes() {
+    let dir = tmp_dir("update");
+    let src = dir.join("bad.lx");
+    let snap = dir.join("bad.lx.snap");
+    std::fs::write(&src, "fn main() {\n    let x: i32 = \"a\"\n}\n").unwrap();
+    let src_s = src.to_string_lossy().into_owned();
 
+    // 首次：touch 空快照 → --update 写入带标记内容
+    std::fs::write(&snap, "").unwrap();
+    let (code, out, err) = run(&dir, &["check", "--update", &src_s]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    let snap_text = std::fs::read_to_string(&snap).unwrap();
     assert!(
-        failures.is_empty(),
-        "{} 个反例诊断快照不符：\n{}",
-        failures.len(),
-        failures.join("\n")
+        snap_text.starts_with("# @lx-check-diagnostic-snapshot v1"),
+        "{snap_text}"
     );
+    assert!(snap_text.contains("LX0211"), "{snap_text}");
+
+    // 刷新后再正常 check → 匹配
+    let (code, out, err) = run(&dir, &["check", &src_s]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(out.contains("Snapshots  1 matched"), "{out}");
+}
+
+#[test]
+fn plain_lx_without_marker_is_normal_check() {
+    // 没有专属标记的 .snap（哪怕存在）不会被当反例：普通 check 照常报错即退出 1。
+    let dir = tmp_dir("plain");
+    let src = dir.join("plain.lx");
+    std::fs::write(&src, "fn main() {\n    let x: i32 = \"a\"\n}\n").unwrap();
+    let (code, out, err) = run(&dir, &["check", "plain.lx"]);
+    assert_eq!(code, 1, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(err.contains("LX0211"), "{err}");
+    assert!(!out.contains("Snapshots"), "{out}");
+}
+
+#[test]
+fn test_snapshot_header_not_treated_as_negative() {
+    // `lx test` 的输出快照首行不是专属标记，check 不能把它当反例。
+    let dir = tmp_dir("testsnap");
+    let src = dir.join("tool.lx");
+    std::fs::write(&src, "fn main() { println(1) }\n").unwrap();
+    std::fs::write(
+        dir.join("tool.lx.snap"),
+        "# lx test 快照文件：由 `lx test --update` 生成，别手工改。\n\n<<< t >>>\n1\n",
+    )
+    .unwrap();
+    let (code, out, err) = run(&dir, &["check", "tool.lx"]);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+    assert!(!out.contains("Snapshots"), "{out}");
 }

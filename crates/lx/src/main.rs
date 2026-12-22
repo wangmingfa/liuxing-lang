@@ -6,6 +6,7 @@
 mod ast;
 mod astcodec;
 mod buildcfg;
+mod check_snap;
 mod codegen;
 mod constint;
 mod csplit;
@@ -149,7 +150,7 @@ lx — Liuxing 编译器（流星）
   lx <子命令> [参数...]
 
 子命令：
-  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream]
+  check <文件|目录>... [-j N] [--verbose] [--dump-ast] [--syntax-only] [--verify-output] [--no-cache] [--stream] [--update]
         只做词法/语法/语义检查，不生成代码。
         文件可以是 .lx，也可以是 .md（抽取其中所有 ```lx 代码块逐块检查）
         给目录时递归查找其中的 .lx / .md / .markdown，跳过以 `.` 开头的隐藏项和符号链接
@@ -165,6 +166,10 @@ lx — Liuxing 编译器（流星）
         --no-cache       关闭检查结果缓存（.lx 源文件与 .md 代码块），本次全部重新检查
         --stream         边检查边输出：每个文件查完立刻打印它的诊断，不等全部完成
                          （输出按完成顺序，不再保证与串行逐字节一致；汇总仍在末尾）
+        --update         刷新反例诊断快照：源文件旁带专属标记的 `<文件>.snap` 会把
+                         `lx check` 变成反例判定——期望报错且诊断与快照逐字节一致，
+                         符合算通过（汇总显示 `Snapshots N matched`）。
+                         首次：先 touch `<文件>.lx.snap` 再 `lx check --update <文件>.lx`。
   build [<文件.lx|包目录>] [-o <可执行>] [--emit-c] [--c <输出.c>] [--split] [--locked] [--bin <名字>] [--target <os-arch>] [--sysroot <路径>] [--cc <编译器>]
         生成可执行文件，默认放在源文件同目录、与源文件同名（Windows 上补 .exe）
         给目录（含 lx.toml）或什么都不给时按该目录的 [[bin]] 选入口（只有一个直接用，多个要 --bin）
@@ -413,6 +418,18 @@ impl CheckBuf {
 
     fn rc(&self) -> u8 {
         self.rc
+    }
+
+    /// 该文件写到 stderr 的诊断文本（不含 stdout 汇总、不含 verbose 明细）。
+    /// 反例判定用它跟快照比对。
+    fn err_text(&self) -> String {
+        let mut out = String::new();
+        for (is_err, verbose_only, text) in &self.chunks {
+            if *is_err && !*verbose_only {
+                out.push_str(text);
+            }
+        }
+        out
     }
 
     fn emit(&self, verbose: bool) {
@@ -1236,6 +1253,7 @@ fn check_summary_counts(
 fn print_check_summary(
     files_passed: usize,
     files_failed: usize,
+    snaps_matched: usize,
     md_seen: bool,
     blocks_pass: usize,
     blocks_skip: usize,
@@ -1253,6 +1271,12 @@ fn print_check_summary(
         "Check Files  {}",
         check_summary_counts(color, files_failed, 0, files_passed, 0, files_total)
     ));
+    if snaps_matched > 0 {
+        lines.push(format!(
+            "  Snapshots  {}",
+            check_paint(color, "32", &format!("{snaps_matched} matched"))
+        ));
+    }
     if md_seen {
         let total = blocks_pass + blocks_skip + blocks_fail + blocks_mismatch;
         if total > 0 {
@@ -1416,6 +1440,8 @@ fn check(args: &[String]) -> u8 {
     let mut verify = false;
     let mut no_cache = false;
     let mut stream = false;
+    // `--update`：刷新反例诊断快照（`examples/check_fail/*.lx.snap` 之类带标记的快照）
+    let mut update_snaps = false;
     let mut jobs: Option<usize> = None;
     let mut inputs: Vec<&String> = Vec::new();
     let mut i = 0;
@@ -1425,6 +1451,7 @@ fn check(args: &[String]) -> u8 {
             "--dump-ast" | "--dump" => dump = true,
             "--syntax-only" => syntax_only = true,
             "--verify-output" | "--verify" => verify = true,
+            "--update" => update_snaps = true,
             "--no-cache" => no_cache = true,
             // 流式诊断：每检查完一个文件就立刻回放它的诊断，不等全部完成
             "--stream" => stream = true,
@@ -1475,6 +1502,25 @@ fn check(args: &[String]) -> u8 {
         eprintln!("error: 没有找到可检查的文件（目录会递归查找 .lx / .md）");
         return 2;
     }
+
+    // 反例快照：带专属标记的 `.snap` 才会触发反例判定。先按文件读一次（并行前的
+    // 串行 I/O 只读小文件），结果按下标存好，汇总阶段逐文件比对/刷新。
+    // `.md` 不参与反例判定（那是 `--verify-output` 的领域）。
+    // `snap_file_for` 供 `--update` 首次初始化：先 touch xxx.lx.snap 再刷新。
+    let snap_for: Vec<Option<check_snap::DiagnosticSnapshot>> = files
+        .iter()
+        .map(|p| {
+            if is_markdown(p) {
+                None
+            } else {
+                check_snap::load_snapshot(p)
+            }
+        })
+        .collect();
+    let snap_file_for: Vec<bool> = files
+        .iter()
+        .map(|p| !is_markdown(p) && check_snap::snapshot_file_exists(p))
+        .collect();
 
     // 并行度方案：`-j N` > `LX_JOBS` > CPU 核数，统一 clamp 到 1..=MAX_JOBS。
     // `.lx` 与 `.md` 按文件统一并行；多文件时每份 md 内串行查块，单份 md 保留块级并行，
@@ -1572,9 +1618,10 @@ fn check(args: &[String]) -> u8 {
         },
         |ev| match ev {
             Some((idx, buf)) => {
-                if stream {
+                if stream && snap_for[idx].is_none() {
                     // 流式：先清掉进度行，立刻回放这个文件的诊断并标记，
                     // 最后统一回放时跳过它。回调在主线程执行，不与 worker 抢输出。
+                    // 反例文件的诊断要交给汇总阶段做快照判定，不能在这里当普通错误回放。
                     progress.finish();
                     buf.emit(verbose);
                     streamed[idx] = true;
@@ -1592,11 +1639,72 @@ fn check(args: &[String]) -> u8 {
     let mut rc = 0u8;
     let mut files_passed = 0usize;
     let mut files_failed = 0usize;
+    let mut snaps_matched = 0usize;
     let mut md_seen = false;
     let (mut blocks_pass, mut blocks_skip, mut blocks_fail, mut blocks_mismatch) = (0, 0, 0, 0);
     let (mut warnings, mut errors) = (0, 0);
     for (idx, buf) in results.into_iter().enumerate() {
         let Some(buf) = buf else { continue };
+
+        // 反例文件：带专属标记的快照，或 `--update` 下旁边已有 .snap（首次初始化）。
+        let has_marked_snap = snap_for[idx].is_some();
+        let is_negative = has_marked_snap || (update_snaps && snap_file_for[idx]);
+        if is_negative {
+            let path = &files[idx];
+            let frc = buf.rc();
+            let diag = check_snap::normalize_diag(&buf.err_text(), path);
+
+            if update_snaps {
+                // 刷新快照：反例必须真的报错，拒绝把"意外通过"写成空诊断快照
+                if frc != 0 {
+                    let content = check_snap::render_snapshot(path, frc, &diag);
+                    let sp = check_snap::snap_path(path);
+                    match std::fs::write(&sp, content) {
+                        Ok(()) => println!("已更新反例快照: {sp}"),
+                        Err(e) => {
+                            eprintln!("error: 无法写反例快照 {sp}: {e}");
+                            rc = rc.max(2);
+                            files_failed += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    eprintln!("error: 反例 {path} 通过了 check（期望报错），不刷新为空诊断快照");
+                    rc = rc.max(1);
+                    files_failed += 1;
+                    continue;
+                }
+                files_passed += 1;
+                snaps_matched += 1;
+                continue;
+            }
+
+            // 正常判定：期望 check 报错，且诊断与快照逐字节一致。
+            let snap = snap_for[idx].as_ref().expect("反例必有快照");
+            let matched = frc != 0 && diag == snap.expected_diag;
+            if matched {
+                if verbose {
+                    println!("{path}: 反例诊断符合快照");
+                }
+                files_passed += 1;
+                snaps_matched += 1;
+            } else {
+                eprintln!("反例诊断不符: {path}");
+                if frc == 0 {
+                    eprintln!("  反例意外通过了 check（期望报错）");
+                }
+                eprintln!(
+                    "--- 快照（期望） ---\n{}\n--- 实际（check） ---\n{}",
+                    snap.expected_diag, diag
+                );
+                // 不 emit 原始诊断：diff 的「实际」段已含同一份文本，避免重复刷屏
+                rc = rc.max(1);
+                files_failed += 1;
+            }
+            // 反例的诊断是预期输出，不计入 errors/warnings 汇总
+            continue;
+        }
+
         if !streamed[idx] {
             buf.emit(verbose);
         }
@@ -1621,6 +1729,7 @@ fn check(args: &[String]) -> u8 {
     print_check_summary(
         files_passed,
         files_failed,
+        snaps_matched,
         md_seen,
         blocks_pass,
         blocks_skip,
