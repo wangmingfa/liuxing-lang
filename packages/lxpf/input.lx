@@ -3,8 +3,8 @@
 // TODO(winc-m2): 已补带超时等待的 `wait_event`、鼠标按下/抬起/拖动/移动与滚轮
 // 事件、键盘 UTF-8 文本 `event_text` 与修饰键位图 `event_modifiers`（及独立修饰键
 // 变化事件 `EVENT_MODIFIER`）、触摸板/滚轮未取整增量与 `event_scroll_precise`；仍缺
-// 完整 IME 候选/提交（NSTextInputClient）与独立窗口 resize 事件（Winc 每帧轮询
-// `window_width`/`window_height` 兜底）。见 `.agents/TASKS.md` 的剩余条目。
+// 完整的 IME 候选/提交（NSTextInputClient）与独立窗口 resize 事件（EVENT_RESIZE）。
+// 见 `.agents/TASKS.md` 的剩余条目。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0
@@ -15,6 +15,9 @@ pub const EVENT_FOCUS: i32 = 4
 pub const EVENT_SCROLL: i32 = 5
 /// 仅修饰键状态变化（Shift/Ctrl/Alt/Cmd 按下或抬起，不携带文本）。
 pub const EVENT_MODIFIER: i32 = 6
+/// 窗口内容区尺寸变化（macOS NSWindow delegate `windowDidResize:`；随后用
+/// `window_width`/`window_height` 读取新尺寸并重排）。
+pub const EVENT_RESIZE: i32 = 7
 
 /// 修饰键位图（`event_modifiers` 返回值，按位与判断）。
 pub const MOD_SHIFT: i32 = 1

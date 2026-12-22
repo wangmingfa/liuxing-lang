@@ -26,7 +26,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | 文件 | 职责 |
 | --- | --- |
 | `window.lx` | 创建/销毁窗口，查询内容区宽高 |
-| `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
+| `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮、窗口 resize；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
 | `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），清屏 |
 | `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图 |
 | `clipboard.lx` | 剪贴板读写（macOS 为 `public.utf8-plain-text`） |
@@ -68,9 +68,9 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册均已实现。
+- **macOS**：窗口（可拖拽调整尺寸）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做。
-- 尚未完成：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件（当前由上层轮询宽高兜底）；`a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA。
+- 尚未完成：完整 IME 候选/提交（`NSTextInputClient`）；`a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
 
 相关文档：`../../docs/design/流星语言lxui设计-v1.md`（§7.23、§7.29、§7.30 等平台层设计）、`../../docs/design/流星语言Winc复刻设计-v1.md`（§6 缺口表）。

@@ -31,10 +31,12 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #ifdef __APPLE__
 #include <objc/objc.h>
 #include <objc/message.h>
+#include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 
 #define NSTitledWindowMask         1
+#define NSResizableWindowMask      8
 #define NSBackingStoreBuffered   2
 #define NSAnyEventMask           (~0UL)
 #define NSFlagsChanged           12
@@ -60,8 +62,43 @@ typedef unsigned long NSUInteger;
 static void* g_last_event = NULL;
 static int32_t g_window_w = 0;
 static int32_t g_window_h = 0;
+/* 窗口 delegate：监听 NSWindowDidResizeNotification，避免上层每帧轮询尺寸。 */
+static void* g_window_delegate = NULL;
+static int32_t g_resize_pending = 0;
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
+
+static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    g_resize_pending = 1;
+}
+
+static void lxpf_install_resize_delegate(void* window) {
+    Class base = objc_getClass("NSObject");
+    Class cls = objc_getClass("LxpfWindowDelegate");
+    if (!cls && base) {
+        cls = objc_allocateClassPair(base, "LxpfWindowDelegate", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("windowDidResize:"),
+                            (IMP)lxpf_window_did_resize, "v@:@");
+            objc_registerClassPair(cls);
+        }
+    }
+    if (!cls) return;
+    SEL sel_alloc = sel_registerName("alloc");
+    SEL sel_init = sel_registerName("init");
+    SEL sel_setDelegate = sel_registerName("setDelegate:");
+    id delegate = ((id(*)(Class, SEL))objc_msgSend)(cls, sel_alloc);
+    delegate = ((id(*)(id, SEL))objc_msgSend)(delegate, sel_init);
+    if (!delegate) return;
+    if (g_window_delegate) {
+        ((void(*)(id, SEL))objc_msgSend)((id)g_window_delegate, sel_registerName("release"));
+    }
+    g_window_delegate = delegate;
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_setDelegate, delegate);
+}
 
 #endif /* __APPLE__ */
 
@@ -86,6 +123,7 @@ typedef struct PlatformGlyphInfo {
 #define PLATFORM_EVENT_FOCUS   4
 #define PLATFORM_EVENT_SCROLL  5
 #define PLATFORM_EVENT_MODIFIER 6
+#define PLATFORM_EVENT_RESIZE   7
 
 /* 修饰键位：与 `packages/lxpf/input.lx` 的 MOD_* 常量保持一致。 */
 #define PLATFORM_MOD_SHIFT   1
@@ -116,7 +154,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     rect.size.height = (double)h;
     SEL sel_init = sel_registerName("initWithContentRect:styleMask:backing:defer:");
     id windowInit = ((id(*)(id, SEL, CGRect, NSUInteger, NSUInteger, BOOL))objc_msgSend)(
-        window, sel_init, rect, NSTitledWindowMask, NSBackingStoreBuffered, 0);
+        window, sel_init, rect, NSTitledWindowMask | NSResizableWindowMask,
+        NSBackingStoreBuffered, 0);
 
     if (title) {
         Class strClass = objc_getClass("NSString");
@@ -132,6 +171,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     SEL sel_accepts = sel_registerName("setAcceptsMouseMovedEvents:");
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
+    lxpf_install_resize_delegate(windowInit);
+    g_resize_pending = 0;
     g_window_w = w;
     g_window_h = h;
     return windowInit;
@@ -147,6 +188,12 @@ int32_t lxpf_window_destroy(void* window) {
         SEL sel_release = sel_registerName("release");
         ((void(*)(id, SEL))objc_msgSend)((id)window, sel_release);
     }
+    if (g_window_delegate) {
+        SEL sel_release = sel_registerName("release");
+        ((void(*)(id, SEL))objc_msgSend)((id)g_window_delegate, sel_release);
+        g_window_delegate = NULL;
+    }
+    g_resize_pending = 0;
     return 0;
 #else
     (void)window;
@@ -195,6 +242,10 @@ int32_t lxpf_window_height(void* window) {
 int32_t lxpf_poll_event(void* window) {
 #ifdef __APPLE__
     (void)window;
+    if (g_resize_pending) {
+        g_resize_pending = 0;
+        return PLATFORM_EVENT_RESIZE;
+    }
     Class appClass = objc_getClass("NSApplication");
     SEL sel_sharedApp = sel_registerName("sharedApplication");
     id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
@@ -240,6 +291,10 @@ int32_t lxpf_poll_event(void* window) {
 int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 #ifdef __APPLE__
     (void)window;
+    if (g_resize_pending) {
+        g_resize_pending = 0;
+        return PLATFORM_EVENT_RESIZE;
+    }
     Class appClass = objc_getClass("NSApplication");
     SEL sel_sharedApp = sel_registerName("sharedApplication");
     id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
@@ -262,7 +317,13 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 
     id event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
         app, sel_nextEvent, mask, untilDate, mode, 1);
-    if (!event) return PLATFORM_EVENT_NONE;
+    if (!event) {
+        if (g_resize_pending) {
+            g_resize_pending = 0;
+            return PLATFORM_EVENT_RESIZE;
+        }
+        return PLATFORM_EVENT_NONE;
+    }
 
     if (g_last_event) {
         SEL sel_release = sel_registerName("release");

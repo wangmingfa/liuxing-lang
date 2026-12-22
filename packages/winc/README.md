@@ -16,7 +16,7 @@ Editor（editor.lx）───────────────┐
    ├─ 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
    └─ --window 模式：app.lx 通过 lxpf 开窗口、等事件
          │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键）→ keymap.lx → Editor
-         │ 鼠标：hit_test / editor_pos_at / 拖拽选区 / 滚轮滚动 / resize 轮询
+         │ 鼠标：hit_test / editor_pos_at / 拖拽选区 / 滚轮滚动 / resize 事件
          │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
 ```
 
@@ -29,7 +29,7 @@ Editor（editor.lx）───────────────┐
 | 文件 | 职责 |
 | --- | --- |
 | `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`，摘要输出与进度日志 |
-| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、鼠标点击/拖拽、滚轮、resize 轮询、呈现重绘 |
+| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、呈现重绘 |
 | `view.lx` | `ui` DSL 壳布局、主题/语法着色、命中测试、坐标换算、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
 | `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex` |
 | `keymap.lx` | 键码 + 修饰键 + 文本 → `Editor` 编辑命令/快捷键；剪贴板快捷键分类 |
@@ -69,13 +69,13 @@ cargo test -p lx --test winc
 ./target/debug/lx run packages/winc/examples/interaction_check/main.lx
 ```
 
-真实窗口下已接通：侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动、resize 轮询更新视口；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换）、UTF-8 文本输入、系统剪贴板 C/X/V 桥接，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
+真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换）、UTF-8 文本输入、系统剪贴板 C/X/V 桥接，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
 
 ## 当前状态与路线
 
 - **M1 无头垂直切片**：已完成（文本/选区/编辑事务/撤销、查找、单行词法、文件树、无头 `ui` DSL 视图与 PNG 快照、模型测试）。
-- **M2 交互编辑器壳**：已完成多批——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮/resize、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键与 Winc 快捷键接线。
-- **M2 剩余缺口**：完整 IME 候选/提交（`NSTextInputClient`）、独立窗口 resize 事件；另有多项语言/lxui/`lxpf` 缺口记录在看板。
+- **M2 交互编辑器壳**：已完成多批——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮、独立 resize 事件、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键与 Winc 快捷键接线。
+- **M2 剩余缺口**：完整 IME 候选/提交（`NSTextInputClient`）；另有多项语言/lxui/`lxpf` 缺口记录在看板。
 - **M3+**：项目搜索/替换、快速打开、命令面板、主题与设置、键位表、文件监视、LSP、外部格式化、Git 集成等（见设计稿分阶段计划）。
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
