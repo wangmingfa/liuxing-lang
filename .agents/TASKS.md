@@ -14,6 +14,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 阴影/绘制 damaged 帧 tracking：无墨帧记录 0 damaged 并跳过重绘 | wangmingfa | `feat/lxui-damaged-tracking` | 2026-12-22 | `packages/lxui/paint.lx`、`packages/lxui/response.lx`、`packages/lxui/examples/stage8_demo/main.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

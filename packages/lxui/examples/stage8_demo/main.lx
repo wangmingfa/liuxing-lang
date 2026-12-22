@@ -2,13 +2,16 @@
 // API 上跑通的断言（stack 角对齐 / aspect_ratio / baseline / self_end /
 // layout_priority / grid col_span / offset / box_shadow 几何 / stack 遮挡），
 // 后续批次补齐了 available_width 构建期读值、col_weights/row_weights、表格高度上限
-// （见 examples/stage8_layout/）；损坏帧 tracking 等其余缺口回写 .agents/TASKS.md 待认领池。
+// （见 examples/stage8_layout/）以及 damaged 帧 tracking（第 10 节）；其余缺口回写
+// .agents/TASKS.md 待认领池。
 //
 // 运行方式（在仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/stage8_demo/main.lx
 
 use lxui::bitmap::Bitmap
 use lxui::color::Color
+use lxui::damage::frame_state
+use lxui::damage::render_frame
 use lxui::geom::Rect
 use lxui::layout::layout_widget
 use lxui::paint::render_widget
@@ -153,4 +156,28 @@ fn main() {
         y = y + 1
     }
     println(`occlude corner=${px(&bmp, 50, 50) == 0x337aebu32} cover=${all_blue}`)
+
+    // ---- 10. 无墨阴影不产生 damage（damaged tracking）----
+    let base = Style::row().w(80.0f32).h(40.0f32)
+    let black = Color::hex(0)
+    let mut state = frame_state()
+    let mut bmp = Bitmap::filled(200, 200, Color::white())
+    let root = Widget::container(Style::column().p(40.0f32), Vec::new()).child(Widget::boxed(base.dup()))
+    let tree = layout_widget(&root, 200.0f32, 200.0f32)
+    let first = render_frame(&mut state, &mut bmp, &root, &tree, 200.0f32, 200.0f32, &theme, 1.0f32)
+    let tree = layout_widget(&root, 200.0f32, 200.0f32)
+    let settled = render_frame(&mut state, &mut bmp, &root, &tree, 200.0f32, 200.0f32, &theme, 1.0f32)
+    let clear = Widget::boxed(base.dup().box_shadow(BoxShadow::new(6.0f32, black.alpha(0.0f32))))
+    let root_alpha = Widget::container(Style::column().p(40.0f32), Vec::new()).child(clear)
+    let tree_alpha = layout_widget(&root_alpha, 200.0f32, 200.0f32)
+    let alpha_out = render_frame(&mut state, &mut bmp, &root_alpha, &tree_alpha, 200.0f32, 200.0f32, &theme, 1.0f32)
+    let thin = Widget::boxed(base.dup().box_shadow(BoxShadow::new(0.0f32, black).spread(-2.0f32)))
+    let root_thin = Widget::container(Style::column().p(40.0f32), Vec::new()).child(thin)
+    let tree_thin = layout_widget(&root_thin, 200.0f32, 200.0f32)
+    let spread_out = render_frame(&mut state, &mut bmp, &root_thin, &tree_thin, 200.0f32, 200.0f32, &theme, 1.0f32)
+    let visible = Widget::boxed(base.dup().box_shadow(BoxShadow::new(0.0f32, black).offset(8.0f32, 6.0f32).spread(4.0f32)))
+    let root_visible = Widget::container(Style::column().p(40.0f32), Vec::new()).child(visible)
+    let tree_visible = layout_widget(&root_visible, 200.0f32, 200.0f32)
+    let visible_out = render_frame(&mut state, &mut bmp, &root_visible, &tree_visible, 200.0f32, 200.0f32, &theme, 1.0f32)
+    println(`damaged first=${first.damaged > 0.0f32} settled=${settled.damaged} repaint=${settled.redrawn} alpha=${alpha_out.damaged} spread=${spread_out.damaged} visible=${visible_out.damaged > 0.0f32}`)
 }

@@ -1495,6 +1495,7 @@ fn stage8_demo_ports_cpui_layout_model_assertions() {
             "shadow_clear alpha=true",
             "shadow_clear spread=true",
             "occlude corner=true cover=true",
+            "damaged first=true settled=0 repaint=false alpha=0 spread=0 visible=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

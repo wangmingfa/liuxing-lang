@@ -562,6 +562,12 @@
 //!   （构建期 `available_width()` 首帧即容器内宽、宽度变化下一帧生效，同帧重建至多 8 轮）；
 //! - 新增 `examples/stage8_layout/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //!
+//! 阶段 8 测试移植第六批（设计稿 §7.78）：
+//! - 新增 `damage.lx`：`FrameState`/`frame_state()`/`render_frame()` 帧间 damaged 跟踪，
+//!   逐节点比较 ink 与样式/内容哈希，变化累加面积；无墨阴影（全透明或负 spread 塌缩）不计 ink
+//!   且不改变哈希，`damaged == 0` 时跳过重绘；`response.lx` 新增 `FrameOutput { damaged, redrawn }`；
+//! - `examples/stage8_demo/main.lx` 追加第 10 节 damaged 断言（15 行输出）。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

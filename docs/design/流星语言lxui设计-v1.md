@@ -1185,6 +1185,16 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：`available_width` 需要调用方给容器稳定 key（lxui 值树无隐式 Ui 栈），不自动推断；`build_frame` 只重建值树与布局，不接事件派发/绘制/无障碍；网格权重只支持显式 `columns` 网格，`column_min` 自动列数仍按等宽；表格不新增隐式表头与边框高度；行权重不做跨行 `row_span`。
 - **踩坑**：lx 的 `impl` 内方法不能写 `pub`（报 `LX1002`）；闭包通过函数指针返回 `Vec<T>` 会得到垃圾值（实测长度异常），`BuildCtx::container` 的回调改为追加参数 `&mut Vec<Widget>` 由调用方 push；闭包不能捕获 `&mut` 引用（`LX0303`），状态通过显式 `&mut T` 形参传递；`&mut fn mut(...)` 不是可调用类型（`LX0245`），`build_frame` 用泛型状态参数 + `fn mut(&mut BuildCtx, &mut T): Widget`；`grow` 里 `&mut` 借用存续期间不能在条件里读同一字段（`LX0216`），需先读入局部变量。
 
+### 7.78 阶段 8 测试移植第六批：damaged 帧 tracking（无墨帧记 0 并跳过重绘）（2026-12-22）
+
+对照 cpui `context/damage.rs`（`Paint`/`declare_damage`/`keep_paints`）、`style.rs`（`visible_shadow`/`outer_shadow`/`caster`/`shadow_ink`）与 `layout_model.rs::an_outer_shadow_follows_its_own_geometry` 末尾的 `damaged == 0.0` 断言，补齐 lxui 帧间 damaged 跟踪。
+
+- **新模块 `damage.lx`**：`FrameState`（上一帧 `painted: Vec<PaintRecord>`、`theme_key`/`width`/`height`/`scale`/`has_frame`）、`frame_state()`、`render_frame(state, bmp, root, tree, width, height, theme, scale): FrameOutput`（`FrameOutput { damaged, redrawn }` 定义在 `response.lx`）。每帧按先序与布局树并行遍历值树，计算每节点 `ink` 与 `hash`：`ink = node_ink`（对齐 cpui `reach(i, 2.0)`：rect 外扩焦点环宽度 + 2px，文本按 `content_w/content_h` 撑开，并入可见阴影 ink，再与窗口矩形相交）；`hash` 含节点宽高、样式（背景/渐变/圆角/边框/边框样式/clip/可见阴影/焦点环/透明度/padding/文本对齐）、`text_color`/`icon`/`icon_only`/`password`/`revealed`、完整 `Content` 字段、`ink` 位置、`drawn_x/drawn_y/shift_x/shift_y/scroll_x/scroll_y`。与上一帧逐节点比较：哈希不同则累加本帧 ink 面积，ink 位置变化时再累加上一帧 ink 面积（未移动只计一次）；节点增删按存在侧计面积；首帧、主题哈希（全部主题色与尺寸）、窗口逻辑宽高或倍率变化时返回 `width * height` 全量重绘。`damaged == 0` 时跳过 `paint_widget` 并返回 `redrawn = false`，否则绘制并交换 `painted = paints`。
+- **阴影可见性口径**：`visible_shadow` 要求 `blur >= 0`、`blur/offset_x/offset_y/spread` 全有限、`color.a > 0` 且 `blur > 0 || offset_x != 0 || offset_y != 0 || spread > 0`；`shadow_caster` 要求 `rect.inset(-spread,-spread).translate(offset_x, offset_y)` 宽高均 > 0 且四条 `x-blur/y-blur/right+blur/bottom+blur` 有限；`shadow_ink` 在 caster 外扩 `blur + 2/scale`。不可见阴影（全透明或负 spread 塌缩）既不改变 `ink` 也不进入哈希，因此样式切换无墨阴影时 `damaged == 0`。
+- **验证**：`examples/stage8_demo/main.lx` 追加第 10 节，输出 `damaged first=true settled=0 repaint=false alpha=0 spread=0 visible=true`（首帧重绘；静止帧 `damaged = 0` 且 `redrawn = false`；透明色阴影与 `spread(-2)` 塌缩阴影 `damaged = 0`；换成可见阴影后 `damaged > 0`），`crates/lx/tests/lxui.rs::stage8_demo_ports_cpui_layout_model_assertions` 期望输出同步。
+- **边界（明确不做）**：不接滚动区域局部像素搬移（`moved_area`）与渲染层 damage 矩形列表（`FrameOutput` 只给总面积与是否重绘）；未实现 `is_invalidated`/焦点检查器全量重绘；样式过渡中的中间帧按每帧样式哈希自然产生 damage；哈希中 f32 量化到 1/1024 精度（lx 无 `to_bits`）；`node_ink` 不做 cpui `boxed` 的带边框像素吸附。
+- **踩坑**：lx 无 `f32::to_bits`，哈希用 `(clamp(v)*1024.0) as i64` 量化并单独处理 NaN；`match` 分支无逗号分隔；`&Option<T>` 解构出的 copy 值可直接传 `&`。
+
 
 ## 8. 明确不做（省得下次重复讨论）
 

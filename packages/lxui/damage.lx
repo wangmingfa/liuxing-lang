@@ -1,0 +1,684 @@
+// 帧间 damaged 跟踪（对齐 cpui `context/damage.rs` 的 `Paint`/`declare_damage`）：
+// 逐节点记录 ink（矩形 + 焦点环 + 阴影 + 2px 抗锯齿余量）与 look 哈希，
+// 与上一帧比较，变化节点累加 ink 面积；无墨帧（如透明色或负 spread 塌缩阴影）
+// 记为 0 并跳过重绘。
+
+use @bitmap::Bitmap
+use @color::Color
+use @geom::Rect
+use @layout::LayoutNode
+use @layout::LayoutTree
+use @paint::paint_widget
+use @response::FrameOutput
+use @style::Align
+use @style::Border
+use @style::BorderStyle
+use @style::Shadow
+use @style::Style
+use @theme::Theme
+use @widget::Content
+use @widget::ImageFit
+use @widget::ImageScale
+use @widget::Widget
+
+/// FxHash 乘法常数。
+const FX_K: u64 = 5871781006564002453
+
+/// 单节点上一帧/本帧的绘制记录。
+copy struct PaintRecord {
+    ink: Rect,
+    hash: u64,
+}
+
+/// 跨帧渲染状态：保存上一帧每节点的 ink 与哈希。
+pub struct FrameState {
+    painted: Vec<PaintRecord>,
+    theme_key: u64,
+    width: f32,
+    height: f32,
+    scale: f32,
+    has_frame: bool,
+}
+
+/// 新建空渲染状态（首帧全量重绘）。
+pub fn frame_state(): FrameState {
+    return FrameState {
+        painted: Vec::new(),
+        theme_key: 0u64,
+        width: 0.0f32,
+        height: 0.0f32,
+        scale: 0.0f32,
+        has_frame: false,
+    }
+}
+
+fn finite(v: f32): bool {
+    return v == v && v <= 3.0e38f32 && v >= -3.0e38f32
+}
+
+fn mix(h: u64, v: u64): u64 {
+    let rotated = (h << 5) | (h >> 59)
+    return (rotated ^ v) * FX_K
+}
+
+fn hash_f32(h: u64, v: f32): u64 {
+    let mut x = v
+    if x != x {
+        return mix(h, 0x7ff8000000000000u64)
+    }
+    if x > 1.0e9f32 {
+        x = 1.0e9f32
+    }
+    if x < - 1.0e9f32 {
+        x = -1.0e9f32
+    }
+    let scaled = (x * 1024.0f32) as i64
+    return mix(h, scaled as u64)
+}
+
+fn hash_bool(h: u64, v: bool): u64 {
+    if v {
+        return mix(h, 1u64)
+    }
+    return mix(h, 0u64)
+}
+
+fn hash_color(h: u64, c: &Color): u64 {
+    let h1 = hash_f32(h, c.r)
+    let h2 = hash_f32(h1, c.g)
+    let h3 = hash_f32(h2, c.b)
+    return hash_f32(h3, c.a)
+}
+
+fn hash_opt_color(h: u64, c: &Option<Color>): u64 {
+    return match c {
+        Option::Some(v) => hash_color(mix(h, 1u64), &v)
+        Option::None => mix(h, 0u64)
+    }
+}
+
+fn hash_str(h0: u64, s: &str): u64 {
+    let bytes = s.to_bytes()
+    let n = bytes.len()
+    let mut h = mix(h0, n as u64)
+    let mut i: usize = 0
+    while i < n {
+        h = mix(h, bytes[i] as u64)
+        i = i + 1
+    }
+    return h
+}
+
+fn border_style_tag(v: &BorderStyle): u64 {
+    return match v {
+        BorderStyle::Solid => 1u64
+        BorderStyle::Dashed => 2u64
+        BorderStyle::Dotted => 3u64
+    }
+}
+
+fn align_tag(v: &Align): u64 {
+    return match v {
+        Align::Start => 1u64
+        Align::Center => 2u64
+        Align::End => 3u64
+        Align::Between => 4u64
+        Align::Stretch => 5u64
+        Align::Baseline => 6u64
+        Align::Around => 7u64
+        Align::Evenly => 8u64
+    }
+}
+
+fn fit_tag(v: &ImageFit): u64 {
+    return match v {
+        ImageFit::Fill => 1u64
+        ImageFit::Contain => 2u64
+        ImageFit::Cover => 3u64
+        ImageFit::None => 4u64
+        ImageFit::Tile => 5u64
+        ImageFit::TileMirror => 6u64
+    }
+}
+
+fn sampling_tag(v: &ImageScale): u64 {
+    return match v {
+        ImageScale::Nearest => 1u64
+        ImageScale::Bilinear => 2u64
+        ImageScale::Bicubic => 3u64
+        ImageScale::Lanczos => 4u64
+        ImageScale::Area => 5u64
+        ImageScale::BilinearLinear => 6u64
+        ImageScale::Mipmap => 7u64
+    }
+}
+
+/// 可见阴影（对齐 cpui `Style::outer_shadow` + `visible_shadow`）：
+/// 有限参数、`blur >= 0`、颜色非全透明且确实向外扩散/偏移。
+fn visible_shadow(st: &Style): Option<Shadow> {
+    return match &st.shadow {
+        Option::Some(sh) => {
+            let blur = sh.blur
+            let ox = st.shadow_offset_x
+            let oy = sh.offset
+            let spread = st.shadow_spread
+            if blur >= 0.0f32 && finite(blur) && finite(ox) && finite(oy) && finite(spread) && sh.color.a > 0.0f32 && (blur > 0.0f32 || ox != 0.0f32 || oy != 0.0f32 || spread > 0.0f32) {
+                Option::Some(Shadow { blur: blur, offset: oy, color: sh.color })
+            } else {
+                Option::None
+            }
+        }
+        Option::None => Option::None
+    }
+}
+
+/// 阴影投射盒（对齐 cpui `BoxShadow::caster`）。
+fn shadow_caster(rect: &Rect, sh: &Shadow, ox: f32, spread: f32): Option<Rect> {
+    let caster = rect.inset(-spread, -spread).translate(ox, sh.offset)
+    let edges_ok = finite(caster.x - sh.blur) && finite(caster.y - sh.blur) && finite(caster.right() + sh.blur) && finite(caster.bottom() + sh.blur)
+    if caster.width > 0.0f32 && caster.height > 0.0f32 && edges_ok {
+        return Option::Some(caster)
+    }
+    return Option::None
+}
+
+/// 阴影 ink（对齐 cpui `shadow_ink`）：投射盒外扩 `blur + 2/scale`。
+fn shadow_ink(rect: &Rect, st: &Style, scale: f32): Option<Rect> {
+    return match visible_shadow(st) {
+        Option::Some(sh) => {
+            match shadow_caster(rect, &sh, st.shadow_offset_x, st.shadow_spread) {
+                Option::Some(caster) => {
+                    let blur = sh.blur + 2.0f32 / scale
+                    Option::Some(caster.inset(-blur, -blur))
+                }
+                Option::None => Option::None
+            }
+        }
+        Option::None => Option::None
+    }
+}
+
+fn hash_border(h0: u64, b: &Border): u64 {
+    let h1 = hash_f32(h0, b.width)
+    return hash_color(h1, &b.color)
+}
+
+fn hash_style(h0: u64, st: &Style): u64 {
+    let mut h = h0
+    h = hash_opt_color(h, &st.background)
+    h = match &st.gradient {
+        Option::Some(g) => {
+            let g1 = mix(h, g.kind as u64)
+            let g2 = hash_f32(g1, g.angle)
+            let g3 = hash_color(g2, &g.from)
+            let g4 = hash_color(g3, &g.via)
+            let g5 = hash_color(g4, &g.to)
+            let g6 = hash_bool(g5, g.has_via)
+            let g7 = hash_f32(g6, g.from_at)
+            let g8 = hash_f32(g7, g.via_at)
+            hash_f32(g8, g.to_at)
+        }
+        Option::None => mix(h, 0u64)
+    }
+    h = hash_f32(h, st.radius.top_left)
+    h = hash_f32(h, st.radius.top_right)
+    h = hash_f32(h, st.radius.bottom_right)
+    h = hash_f32(h, st.radius.bottom_left)
+    h = match &st.border {
+        Option::Some(b) => hash_border(mix(h, 1u64), &b)
+        Option::None => mix(h, 0u64)
+    }
+    h = mix(h, border_style_tag(&st.border_style))
+    h = hash_bool(h, st.clip)
+    h = match visible_shadow(st) {
+        Option::Some(s) => {
+            let s1 = hash_f32(h, s.blur)
+            let s2 = hash_f32(s1, st.shadow_offset_x)
+            let s3 = hash_f32(s2, s.offset)
+            let s4 = hash_f32(s3, st.shadow_spread)
+            hash_color(s4, &s.color)
+        }
+        Option::None => mix(h, 0u64)
+    }
+    h = match &st.ring {
+        Option::Some(r) => hash_border(mix(h, 1u64), &r)
+        Option::None => mix(h, 0u64)
+    }
+    h = hash_f32(h, st.opacity)
+    h = hash_f32(h, st.padding.left)
+    h = hash_f32(h, st.padding.right)
+    h = hash_f32(h, st.padding.top)
+    h = hash_f32(h, st.padding.bottom)
+    h = mix(h, align_tag(&st.text_align))
+    return h
+}
+
+fn content_tag(c: &Content): u64 {
+    return match c {
+        Content::Box => 1u64
+        Content::Text { .. } => 2u64
+        Content::Rule { .. } => 3u64
+        Content::Check { .. } => 4u64
+        Content::Radio { .. } => 5u64
+        Content::Switch { .. } => 6u64
+        Content::Drawing { .. } => 7u64
+        Content::Slider { .. } => 8u64
+        Content::RangeSlider { .. } => 9u64
+        Content::Progress { .. } => 10u64
+        Content::Spinner { .. } => 11u64
+        Content::Skeleton { .. } => 12u64
+        Content::ColorPicker { .. } => 13u64
+        Content::DatePicker { .. } => 14u64
+        Content::DateRangePicker { .. } => 15u64
+        Content::Calendar { .. } => 16u64
+        Content::TextInput { .. } => 17u64
+        Content::Textarea { .. } => 18u64
+        Content::NumberInput { .. } => 19u64
+        Content::Select { .. } => 20u64
+        Content::Combobox { .. } => 21u64
+        Content::TimeInput { .. } => 22u64
+        Content::Button { .. } => 23u64
+        Content::Toggle { .. } => 24u64
+        Content::Badge { .. } => 25u64
+        Content::Alert { .. } => 26u64
+        Content::Kbd { .. } => 27u64
+        Content::Empty { .. } => 28u64
+        Content::MenuItem { .. } => 29u64
+        Content::Submenu { .. } => 30u64
+        Content::MenuLabel { .. } => 31u64
+        Content::MenuSeparator => 32u64
+        Content::Toast { .. } => 33u64
+        Content::Tooltip { .. } => 34u64
+        Content::SidebarItem { .. } => 35u64
+        Content::Field { .. } => 36u64
+        Content::Dialog { .. } => 37u64
+        Content::AlertDialog { .. } => 38u64
+        Content::List { .. } => 39u64
+        Content::KeyedList { .. } => 40u64
+        Content::Table { .. } => 41u64
+        Content::TableColumn { .. } => 42u64
+        Content::Tree => 43u64
+        Content::TreeItem { .. } => 44u64
+        Content::Pagination { .. } => 45u64
+        Content::DescriptionList => 46u64
+        Content::Popover { .. } => 47u64
+        Content::Sheet => 48u64
+        Content::Drawer { .. } => 49u64
+        Content::DropdownMenu => 50u64
+        Content::ContextMenu => 51u64
+        Content::MenuBar => 52u64
+        Content::Menu => 53u64
+        Content::HoverCard => 54u64
+        Content::FloatingPanel { .. } => 55u64
+        Content::Resizable => 56u64
+        Content::AvailableWidth => 57u64
+        Content::Segmented => 58u64
+        Content::Steps => 59u64
+        Content::Breadcrumb => 60u64
+        Content::ToggleGroup => 61u64
+        Content::RadioGroup => 62u64
+        Content::Tabs => 63u64
+        Content::Collapsible => 64u64
+        Content::Accordion => 65u64
+        Content::Form => 66u64
+        Content::Row => 67u64
+        Content::Column => 68u64
+        Content::Flow => 69u64
+        Content::Grid { .. } => 70u64
+        Content::Stack => 71u64
+        Content::Card => 72u64
+        Content::Scroll { .. } => 73u64
+        Content::Overlay => 74u64
+        Content::Image { .. } => 75u64
+        Content::Custom { .. } => 76u64
+    }
+}
+
+fn hash_content(h0: u64, c: &Content): u64 {
+    let h = mix(h0, content_tag(c))
+    return match c {
+        Content::Text { text, size, color, wrap, line_clamp } => {
+            let h1 = hash_str(h, &text)
+            let h2 = hash_f32(h1, size)
+            let h3 = hash_color(h2, &color)
+            let h4 = hash_bool(h3, wrap)
+            mix(h4, line_clamp as u64)
+        }
+        Content::Rule { color, thickness } => {
+            let h1 = hash_color(h, &color)
+            hash_f32(h1, thickness)
+        }
+        Content::Check { checked, mixed, hover } => {
+            let h1 = hash_bool(h, checked)
+            let h2 = hash_bool(h1, mixed)
+            hash_f32(h2, hover)
+        }
+        Content::Radio { on, hover } => {
+            let h1 = hash_bool(h, on)
+            hash_f32(h1, hover)
+        }
+        Content::Switch { on, hover, press, thumb } => {
+            let h1 = hash_bool(h, on)
+            let h2 = hash_f32(h1, hover)
+            let h3 = hash_f32(h2, press)
+            hash_f32(h3, thumb)
+        }
+        Content::Drawing { width, height, revision } => {
+            let h1 = hash_f32(h, width)
+            let h2 = hash_f32(h1, height)
+            mix(h2, revision)
+        }
+        Content::Slider { value, max } => {
+            let h1 = hash_f32(h, value)
+            hash_f32(h1, max)
+        }
+        Content::RangeSlider { min, max } => {
+            let h1 = hash_f32(h, min)
+            hash_f32(h1, max)
+        }
+        Content::Progress { value, max } => {
+            let h1 = hash_f32(h, value)
+            hash_f32(h1, max)
+        }
+        Content::Spinner { size, frame } => {
+            let h1 = hash_f32(h, size)
+            mix(h1, frame as u64)
+        }
+        Content::Skeleton { width, height, shimmer } => {
+            let h1 = hash_f32(h, width)
+            let h2 = hash_f32(h1, height)
+            hash_f32(h2, shimmer)
+        }
+        Content::ColorPicker { color } => hash_color(h, &color)
+        Content::DatePicker { day } => mix(h, day as u64)
+        Content::DateRangePicker { start, end } => {
+            let h1 = mix(h, start as u64)
+            mix(h1, end as u64)
+        }
+        Content::Calendar { selected } => mix(h, selected as u64)
+        Content::TextInput { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::Textarea { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::NumberInput { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::Select { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::Combobox { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::TimeInput { text, placeholder } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &placeholder)
+        }
+        Content::Button { label, variant } => {
+            let h1 = hash_str(h, &label)
+            hash_str(h1, &variant)
+        }
+        Content::Toggle { on, label } => {
+            let h1 = hash_bool(h, on)
+            hash_str(h1, &label)
+        }
+        Content::Badge { text, color } => {
+            let h1 = hash_str(h, &text)
+            hash_color(h1, &color)
+        }
+        Content::Alert { text, level } => {
+            let h1 = hash_str(h, &text)
+            hash_str(h1, &level)
+        }
+        Content::Kbd { key } => hash_str(h, &key)
+        Content::Empty { text } => hash_str(h, &text)
+        Content::MenuItem { label } => hash_str(h, &label)
+        Content::Submenu { label } => hash_str(h, &label)
+        Content::MenuLabel { label } => hash_str(h, &label)
+        Content::Toast { message } => hash_str(h, &message)
+        Content::Tooltip { text } => hash_str(h, &text)
+        Content::SidebarItem { label, active } => {
+            let h1 = hash_str(h, &label)
+            hash_bool(h1, active)
+        }
+        Content::Field { label } => hash_str(h, &label)
+        Content::Dialog { title } => hash_str(h, &title)
+        Content::AlertDialog { title } => hash_str(h, &title)
+        Content::List { divided } => hash_bool(h, divided)
+        Content::KeyedList { divided } => hash_bool(h, divided)
+        Content::Table { bordered } => hash_bool(h, bordered)
+        Content::TableColumn { title } => hash_str(h, &title)
+        Content::TreeItem { label, expanded, depth } => {
+            let h1 = hash_str(h, &label)
+            let h2 = hash_bool(h1, expanded)
+            mix(h2, depth as u64)
+        }
+        Content::Pagination { page, total } => {
+            let h1 = mix(h, page as u64)
+            mix(h1, total as u64)
+        }
+        Content::Popover { arrow } => hash_bool(h, arrow)
+        Content::Drawer { side } => hash_str(h, &side)
+        Content::FloatingPanel { title } => hash_str(h, &title)
+        Content::Grid { cols } => mix(h, cols as u64)
+        Content::Scroll { both } => hash_bool(h, both)
+        Content::Image { width, height, src, fit, sampling, align_x, align_y } => {
+            let h1 = hash_f32(h, width)
+            let h2 = hash_f32(h1, height)
+            let h3 = hash_str(h2, &src)
+            let h4 = mix(h3, fit_tag(&fit))
+            let h5 = mix(h4, sampling_tag(&sampling))
+            let h6 = hash_f32(h5, align_x)
+            hash_f32(h6, align_y)
+        }
+        Content::Custom { key, revision, width, height } => {
+            let h1 = mix(h, key)
+            let h2 = mix(h1, revision)
+            let h3 = hash_f32(h2, width)
+            hash_f32(h3, height)
+        }
+        _ => h
+    }
+}
+
+fn theme_hash(t: &Theme): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    let cs = [
+        t.background,
+        t.foreground,
+        t.surface,
+        t.muted,
+        t.muted_foreground,
+        t.border,
+        t.border_strong,
+        t.accent,
+        t.accent_hover,
+        t.accent_active,
+        t.accent_foreground,
+        t.switch_thumb_off,
+        t.secondary,
+        t.secondary_foreground,
+        t.danger,
+        t.danger_hover,
+        t.danger_active,
+        t.danger_foreground,
+        t.success,
+        t.success_foreground,
+        t.warning,
+        t.warning_foreground,
+        t.ring,
+        t.shadow,
+        t.scrim,
+        t.tooltip,
+        t.tooltip_foreground,
+        t.selection,
+    ]
+    let mut i: usize = 0
+    while i < cs.len() {
+        let c = cs[i]
+        h = hash_color(h, &c)
+        i = i + 1
+    }
+    let fs = [
+        t.font_size,
+        t.font_size_sm,
+        t.font_size_heading,
+        t.font_size_title,
+        t.text_scale,
+        t.radius_sm,
+        t.radius,
+        t.radius_lg,
+        t.control_height_sm,
+        t.control_height,
+        t.control_height_lg,
+        t.row_height,
+        t.spacing,
+        t.motion,
+        t.disabled_opacity,
+    ]
+    let mut j: usize = 0
+    while j < fs.len() {
+        h = hash_f32(h, fs[j])
+        j = j + 1
+    }
+    return h
+}
+
+/// 节点 ink（对齐 cpui `reach(i, 2.0)`）：rect 外扩焦点环 + 2px，并并入可见阴影 ink。
+fn node_ink(w: &Widget, node: &LayoutNode, scale: f32, window: &Rect): Rect {
+    let ring_w = match &node.style.ring {
+        Option::Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
+        Option::None => 0.0f32
+    }
+    let pad = ring_w + 2.0f32
+    let mut r = node.rect
+    match &w.content {
+        Content::Text { .. } => {
+            if node.content_w > r.width {
+                r.width = node.content_w
+            }
+            if node.content_h > r.height {
+                r.height = node.content_h
+            }
+        }
+        _ => {}
+    }
+    r = r.inset(-pad, -pad)
+    match shadow_ink(&node.rect, &node.style, scale) {
+        Option::Some(ink) => {
+            r = r.union(&ink)
+        }
+        Option::None => {}
+    }
+    r = r.intersect(window)
+    if r.width > 0.0f32 && r.height > 0.0f32 {
+        return r
+    }
+    return Rect::zero()
+}
+
+fn node_look(w: &Widget, node: &LayoutNode): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    h = hash_f32(h, node.rect.width)
+    h = hash_f32(h, node.rect.height)
+    h = hash_style(h, &node.style)
+    h = hash_opt_color(h, &w.text_color)
+    h = hash_str(h, &w.icon)
+    h = hash_bool(h, w.icon_only)
+    h = hash_bool(h, w.password)
+    h = hash_bool(h, w.revealed)
+    h = hash_content(h, &w.content)
+    return h
+}
+
+fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32, window: &Rect, out: &mut Vec<PaintRecord>) {
+    let idx = *cursor
+    *cursor = idx + 1
+    if idx >= tree.nodes.len() {
+        return
+    }
+    let node = &tree.nodes[idx]
+    let ink = node_ink(w, node, scale, window)
+    let mut hash = node_look(w, node)
+    hash = hash_f32(hash, ink.x)
+    hash = hash_f32(hash, ink.y)
+    hash = hash_f32(hash, ink.width)
+    hash = hash_f32(hash, ink.height)
+    hash = hash_f32(hash, node.drawn_x)
+    hash = hash_f32(hash, node.drawn_y)
+    hash = mix(hash, node.shift_x as i64 as u64)
+    hash = mix(hash, node.shift_y as i64 as u64)
+    hash = mix(hash, node.scroll_x as i64 as u64)
+    hash = mix(hash, node.scroll_y as i64 as u64)
+    out.push(PaintRecord { ink: ink, hash: hash })
+    let mut k: usize = 0
+    let m = w.children.len()
+    while k < m {
+        collect_paints(&w.children[k], tree, cursor, scale, window, out)
+        k = k + 1
+    }
+}
+
+fn rect_eq(a: &Rect, b: &Rect): bool {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fn rect_area(r: &Rect): f32 {
+    if r.width > 0.0f32 && r.height > 0.0f32 {
+        return r.width * r.height
+    }
+    return 0.0f32
+}
+
+/// 渲染一帧并做 damaged 跟踪：与上一帧比较节点 ink/哈希，累加变化面积；
+/// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘。
+pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32): FrameOutput {
+    let theme_key = theme_hash(theme)
+    let window = Rect::new(0.0f32, 0.0f32, width, height)
+    let mut paints: Vec<PaintRecord> = Vec::new()
+    let mut cursor: usize = 0
+    collect_paints(root, tree, &mut cursor, scale, &window, &mut paints)
+    let mut damaged = 0.0f32
+    let full = !state.has_frame || state.theme_key != theme_key || state.width != width || state.height != height || state.scale != scale
+    if full {
+        damaged = width * height
+    } else {
+        let n = if paints.len() > state.painted.len() { paints.len() } else { state.painted.len() }
+        let mut i: usize = 0
+        while i < n {
+            let has_now = i < paints.len()
+            let has_before = i < state.painted.len()
+            if has_now && has_before {
+                let same = paints[i].hash == state.painted[i].hash
+                if !same {
+                    damaged = damaged + rect_area(&paints[i].ink)
+                    if !rect_eq(&paints[i].ink, &state.painted[i].ink) {
+                        damaged = damaged + rect_area(&state.painted[i].ink)
+                    }
+                }
+            } else if has_now {
+                damaged = damaged + rect_area(&paints[i].ink)
+            } else if has_before {
+                damaged = damaged + rect_area(&state.painted[i].ink)
+            }
+            i = i + 1
+        }
+    }
+    let redrawn = damaged > 0.0f32
+    if redrawn {
+        paint_widget(&mut * bmp, root, tree, theme, scale)
+        state.painted = paints
+    }
+    state.theme_key = theme_key
+    state.width = width
+    state.height = height
+    state.scale = scale
+    state.has_frame = true
+    return FrameOutput { damaged: damaged, redrawn: redrawn }
+}

@@ -5,6 +5,13 @@
 use @geom::Rect
 use @id::Id
 
+/// 一帧渲染结果（对齐 cpui `Harness::frame()` 的 `damaged`）：相对上一帧需要重绘的
+/// 逻辑像素面积；`0` 表示无可见变化、已跳过重绘。
+pub copy struct FrameOutput {
+    pub damaged: f32,
+    pub redrawn: bool,
+}
+
 /// 一个 widget 本帧的交互结果。字段公开便于框架内构造；对外的稳定面是 cpui 同名方法。
 pub copy struct Response {
     /// 节点标识原始值（`Id::from_raw` 可还原）。
