@@ -15,7 +15,6 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（设计先行 + 第一阶段垂直切片：文档/编辑/撤销/搜索/语法高亮/`ui` DSL 壳 + 缺口 TODO 与看板登记） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（缺口 TODO）、`.agents/TASKS.md` |
-| lxui 无障碍运行时（assistive actions、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪） | wangmingfa | `feat/lxui-a11y` | 2026-12-22 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx`、`packages/lxui/examples/stage8_a11y/` |
 
 
 
@@ -42,7 +41,7 @@
 | P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
 | P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
-| P2 | lxui 无障碍运行时：assistive actions（Click/SetValue/StepSlider）、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪（当前 `accessibility.lx` 仅静态语义树，无动作/模态/焦点跟踪） | 大 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `access.rs`）；验收：模态打开时背景不可交互且无障碍树只含对话框，关闭后焦点恢复 |
+| P1 | `Option<fn(str)>` / `Option<fn(f32)>` 字段或泛型 `take<T>` 取出的带参函数指针调用生成 `lx_closure` 调用签名错误（`too many arguments to function call, expected 1, have 2`；无参 `Option<fn()>` 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 无障碍回调踩坑发现（`on_change`/`on_value` 改为无参 `fn()` 绕行）；验收：带参函数指针经 `Option`/泛型调用与直接调用一致，最小回归通过 |
 | P2 | lxui 键盘消费与快捷键：聚焦控件吞编辑键（文本输入吞 Backspace/Left 放 Escape；按钮只吞 Space/Enter）、未聚焦按键上报 UI（`ui.key_pressed`）、对话框保留 Escape、focus replay（当前 `dispatch` 只做焦点与 Enter 点击，无按键消费/上报模型） | 大 | `packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `keys.rs`）；验收：对应 6 条键盘测试可移植 |
 | P2 | lxui 表格排序：`TableColumn sortable`、点击表头循环升/降/关、键盘 Tab+Enter/Space、无障碍 ColumnHeader `sort_direction` | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `sorting.rs`）；验收：排序状态循环与无障碍方向可断言 |
 | P2 | lxui 文本选择与剪贴板：`selectable` 文本拖选复制、双击选词、三击全选、文本输入双击选词 | 大 | `packages/lxui/event.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/paint.lx` | 12-22 阶段 8 测试移植第一批发现（cpui `selection.rs`）；验收：选择区间与复制内容可断言 |
@@ -99,6 +98,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第九批：无障碍运行时（`extract_accessibility_state` 动态焦点/zoom/模态子树过滤、`A11yAction`/`accessibility_action` Click/Focus/SetValue/Increment/Decrement、模态阻止背景输入与无障碍导出、Escape 关闭恢复焦点、`a11y_label`/`alt`/`heading` 角色）（§7.81） | wangmingfa | `feat/lxui-a11y` | 2026-12-22 | `d0c134d` |
 | lxui 阶段 8 测试移植第八批：界面缩放 zoom（`zoom_within` 钳制 [0.5, 3.0]/NaN→1.0、`window_size`/`layout_widget_zoomed`、`render_widget_zoomed`、`InputState` zoom 与指针坐标换算、无障碍 `transform_scale`）（§7.80） | wangmingfa | `feat/lxui-zoom` | 2026-12-22 | `125aa07` |
 | lxui 阶段 8 测试移植第七批：状态样式与过渡动画（`hover`/`active`/`focus_within` 状态样式与 `Look` 差异混合、主题 `MotionEffect` 分类开关、`apply_states` 按帧推进过渡并设置 `repaint`）（§7.79）；顺带修复 `gen_return` 快速路径在弹 GC 作用域根之后才求值返回表达式导致的存活对象误回收（`fix/gc-return-root`，`a3bc428`） | wangmingfa | `feat/lxui-state-styles` | 2026-12-22 | `65a0434` |
 | lxui 阶段 8 测试移植第六批：damaged 帧 tracking（FrameState/render_frame 逐节点 ink+哈希比较、无墨阴影不计 ink 不改哈希、damaged==0 跳过重绘并返回 redrawn=false、首帧/主题/窗口/倍率全量重绘）（§7.78） | wangmingfa | `feat/lxui-damaged-tracking` | 2026-12-22 | `860034f` |
