@@ -91,6 +91,22 @@ fn winc_headless_snapshot_outputs_png() {
         "输出头部不符\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(stdout.contains("png_bytes="), "stdout:\n{stdout}");
+    assert!(
+        stderr.contains("winc: 开始渲染 320x200 快照"),
+        "缺少渲染开始提示\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("winc: 渲染完成，开始编码 PNG"),
+        "缺少编码开始提示\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("winc: PNG 编码 100% — PNG 编码完成"),
+        "缺少编码完成进度\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("winc: PNG 编码完成，写入 {}", png.display())),
+        "缺少写入提示\nstderr:\n{stderr}"
+    );
     assert_eq!(png_dims(&png), (320, 200));
     let len = fs::metadata(&png).unwrap().len();
     assert!(len > 1000, "PNG 太小：{len}");
@@ -104,6 +120,10 @@ fn winc_summary_without_out_skips_png_encoding() {
     assert!(stdout.contains("winc=0.1.0\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("png_bytes=0\n"), "stdout:\n{stdout}");
     assert!(!stdout.contains("snapshot="), "stdout:\n{stdout}");
+    assert!(
+        !stderr.contains("winc: PNG 编码"),
+        "无 --out 不应输出编码进度\nstderr:\n{stderr}"
+    );
 }
 
 #[test]

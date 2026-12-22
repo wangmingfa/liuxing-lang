@@ -1271,6 +1271,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **踩坑**：`match &state.selection` 分支内直接给 `state.selection` 赋值触发 `LX0217`，改为先算布尔标志再在 match 外赋值；示例里 `copy` 是关键字，变量改名 `cp`；示例辅助函数形参是 `&mut InputState`/`&mut Widget`，转调其他辅助函数必须 `&mut *st`/`&mut *root` 重借用；`str` 字段从 `&mut` 借用上直接返回需拼接新串（`"" + st.clipboard`）；`paint_textarea` 原签名不含 `Widget`，为选区高亮补 `w: &Widget` 形参并同步调用点。
 
 
+### 7.85 PNG 编码进度回调（2026-12-22）
+
+`png::encode` 在 960×600 等大图上耗时数十秒（已知 P2 性能缺口），调用方此前无法向用户展示进展。
+
+- **新 API（`packages/lxui/png.lx`）**：新增 `pub fn encode_with_progress(bitmap: &Bitmap, progress: fn(i32, str)): Vec<u8>`；与原 `encode` 共享 `encode_impl`，`encode`/`encode_16bit`/`encode_quantized` 传空回调 `noop_progress`，不改变既有行为与调用方。
+- **进度点**：`encode_impl` 在分析图像、生成各候选扫描线、收集调色板、写入 zlib/IDAT 时回报 0..100 百分比与中文阶段说明；`zlib_best` 及其 `deflate_fixed`/`deflate_dynamic`/`deflate_optimal` 链路细分候选压缩阶段，`tokenize` 每 25% 子阶段、`tokenize_optimal` 每 10% 子阶段回报，长耗时 DP 搜索期间也能持续看到进展。回调为同步调用，不引入后台线程或平台依赖。
+- **验证**：`crates/lx/tests/winc.rs::winc_headless_snapshot_outputs_png` 断言 stderr 含开始渲染、开始编码、100% 完成与写入提示，且 stdout 摘要与 PNG 尺寸不变；`winc_summary_without_out_skips_png_encoding` 断言无 `--out` 时不输出编码进度。Winc 侧每 ≥5% 节流打印到 stderr。
+- **边界（明确不做）**：不改变 PNG 编码算法与耗时（优化另见看板 P2 PNG 编码性能条目）；不提供取消/中断或异步回调；不承诺固定刷新间隔（回调次数随图像尺寸/候选路径变化）。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

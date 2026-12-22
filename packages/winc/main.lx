@@ -12,8 +12,9 @@ use @editor::Editor
 use @fileio::write_bytes
 use @search::count_matches
 use @workspace::short_name
+use lxpf::log::log_stderr
 use lxui::event::Key
-use lxui::png::encode
+use lxui::png::encode_with_progress
 
 fn demo_text(): str {
     return "// Winc 复刻 M1 演示\nfn main() {\n    let name = \"Winc\"\n    println(\"hello, \" + name)\n}\n"
@@ -21,6 +22,18 @@ fn demo_text(): str {
 
 fn demo_path(): str {
     return "packages/winc/main.lx"
+}
+
+let mut PNG_LAST_PCT: i32 = -1
+
+fn log_png_progress(pct: i32, msg: str) {
+    if pct < PNG_LAST_PCT {
+        PNG_LAST_PCT = -1
+    }
+    if pct == 100 || PNG_LAST_PCT < 0 || pct - PNG_LAST_PCT >= 5 {
+        PNG_LAST_PCT = pct
+        let _ = log_stderr("winc: PNG 编码 " + to_string(pct as i64) + "% — " + msg)
+    }
 }
 
 fn parse_dim(s: str, fallback: f32): f32 {
@@ -191,9 +204,14 @@ fn main() {
     // 在 960×600 上仍受已知性能缺口影响（看板 P2），避免无谓等待。
     let mut png_bytes: usize = 0usize
     if out_path.len() > 0 {
+        let _ = log_stderr(
+            "winc: 开始渲染 " + to_string(width as i64) + "x" + to_string(height as i64) + " 快照…",
+        )
         let bmp = @view::render_frame(&ed, width, height, 1.0)
-        let png = encode(&bmp)
+        let _ = log_stderr("winc: 渲染完成，开始编码 PNG（大图较慢，下面输出进度）…")
+        let png = encode_with_progress(&bmp, log_png_progress)
         png_bytes = png.len()
+        let _ = log_stderr("winc: PNG 编码完成，写入 " + out_path + "…")
         match write_bytes(out_path, &png[..]) {
             Result::Ok(_) => println("snapshot=" + out_path),
             Result::Err(e) => println("snapshot_error=" + e),

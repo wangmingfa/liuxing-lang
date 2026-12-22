@@ -13,6 +13,20 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
+
+/* 跨平台即时日志：写一行到 stderr 并立刻 flush，避免长耗时任务看起来卡死。 */
+int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
+    if (msg == NULL || msg_len < 0) {
+        return -1;
+    }
+    if (msg_len > 0) {
+        fwrite(msg, 1, (size_t)msg_len, stderr);
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    return 0;
+}
 
 #ifdef __APPLE__
 #include <objc/objc.h>

@@ -1,0 +1,6 @@
+// 日志输出（L0 平台无关）——FFI 声明 + C shim。
+
+/// 向 stderr 写一行日志并立即 flush（不缓冲，适合长耗时操作前的即时提示与进度）。
+/// 返回 0 成功，-1 参数无效。
+#[ffi(symbol = "lxpf_log_stderr", borrow = ["msg"])]
+pub extern fn log_stderr(msg: str): i32;

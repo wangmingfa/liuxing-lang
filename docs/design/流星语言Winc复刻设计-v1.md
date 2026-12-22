@@ -100,7 +100,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 仍待补：目录枚举（`core::file` 缺口）以直接构建项目树；`ui` DSL 多 span 标签；真实键位的
   修饰键/文本输入/IME、鼠标点击定位、滚轮滚动与窗口 resize。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
-  `lxui::png::encode` 大图慢的已知 P2 缺口影响。
+  `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
+  开始渲染、渲染完成、PNG 编码百分比/阶段（每 ≥5% 一条，最终 100%）与写入提示。进度来自
+  `lxui::png::encode_with_progress`；stderr 写入走 `lxpf::log::log_stderr`（C 侧 `fwrite + fflush`），
+  不污染 stdout 摘要，也避免长耗时期间看起来卡死。
 
 ### M3：工作区与命令
 

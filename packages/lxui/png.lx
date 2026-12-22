@@ -727,7 +727,14 @@ fn find_match(raw: &[u8], pos: i32, head: &Vec<u32>, prev: &Vec<u32>, n: i32): i
 
 /// 哈希链 LZ77 带 lazy matching（4 字节哈希、每链最多 8 候选、窗口 32768、匹配 3–258）：
 /// 当前位置找到匹配后先看下一位置是否有更长匹配，有则当前位置发字面量、把匹配让给下一位置。
-fn tokenize(raw: &[u8]): Vec<Token> {
+fn lerp_pct(from: i32, to: i32, pos: i32, total: i32): i32 {
+    if total <= 0 {
+        return to
+    }
+    return from + ((to - from) as i64 * pos as i64 / total as i64) as i32
+}
+
+fn tokenize(raw: &[u8], progress: fn(i32, str), pct_from: i32, pct_to: i32, label: str): Vec<Token> {
     let n = raw.len() as i32
     let mut head: Vec<u32> = Vec::new()
     let mut hi = 0
@@ -743,7 +750,12 @@ fn tokenize(raw: &[u8]): Vec<Token> {
     }
     let mut toks: Vec<Token> = Vec::new()
     let mut pos = 0
+    let mut next_pct = pct_from + 25
     while pos < n {
+        if next_pct < pct_to && lerp_pct(pct_from, pct_to, pos, n) >= next_pct {
+            progress(next_pct, label)
+            next_pct = next_pct + 25
+        }
         let m = find_match(raw, pos, &head, &prev, n)
         let best_len = (m >> 16i64) as i32
         let best_dist = (m & 65535i64) as i32
@@ -799,7 +811,14 @@ fn sym_cost(lens: &Vec<u32>, sym: u32): i32 {
 
 /// 代价搜索（DP）最优 LZ77 解析：以给定 Huffman 码长模型为代价，逐位置比较字面量与
 /// 各长度匹配的总位数，回溯得到全局最小代价的 token 序列。
-fn tokenize_optimal(raw: &[u8], model: &HuffModel): Vec<Token> {
+fn tokenize_optimal(
+    raw: &[u8],
+    model: &HuffModel,
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<Token> {
     let n = raw.len() as i32
     let inf = 1000000000
     let mut head: Vec<u32> = Vec::new()
@@ -828,7 +847,12 @@ fn tokenize_optimal(raw: &[u8], model: &HuffModel): Vec<Token> {
     }
     dp[0] = 0
     let mut pos = 0
+    let mut next_pct = pct_from + 10
     while pos < n {
+        if next_pct <= pct_to && lerp_pct(pct_from, pct_to, pos, n) >= next_pct {
+            progress(next_pct, label)
+            next_pct = next_pct + 10
+        }
         let base = dp[pos as usize]
         let lit = raw[pos as usize] as u32
         let lcost = base + sym_cost(&model.litlens, lit)
@@ -1309,26 +1333,66 @@ fn emit_dynamic(toks: &Vec<Token>, litlens: &Vec<u32>, distlens: &Vec<u32>): Vec
     return bw.out
 }
 
-fn deflate_dynamic(raw: &[u8]): Vec<u8> {
-    let toks = tokenize(raw)
+fn deflate_dynamic(
+    raw: &[u8],
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<u8> {
+    let pct_model = pct_from + (pct_to - pct_from) * 45 / 100
+    let pct_emit = pct_from + (pct_to - pct_from) * 75 / 100
+    progress(pct_from, label + "：单遍 LZ77")
+    let toks = tokenize(raw, progress, pct_from, pct_model, label + "：单遍 LZ77")
+    progress(pct_model, label + "：构建动态 Huffman 模型")
     let model = model_for(&toks)
+    progress(pct_emit, label + "：写出动态 Huffman 流")
     return emit_dynamic(&toks, &model.litlens, &model.distlens)
 }
 
 /// 两遍：先按 lazy token 建 Huffman 码长模型，再用代价搜索 DP 重新解析并重建模型编码。
-fn deflate_optimal(raw: &[u8]): Vec<u8> {
-    let t0 = tokenize(raw)
+fn deflate_optimal(
+    raw: &[u8],
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<u8> {
+    let pct_model0 = pct_from + (pct_to - pct_from) * 25 / 100
+    let pct_dp0 = pct_from + (pct_to - pct_from) * 35 / 100
+    let pct_dp1 = pct_from + (pct_to - pct_from) * 90 / 100
+    let pct_model1 = pct_from + (pct_to - pct_from) * 95 / 100
+    progress(pct_from, label + "：首遍 LZ77")
+    let t0 = tokenize(raw, progress, pct_from, pct_model0, label + "：首遍 LZ77")
+    progress(pct_model0, label + "：构建初始 Huffman 模型")
     let m0 = model_for(&t0)
-    let t1 = tokenize_optimal(raw, &m0)
+    progress(pct_dp0, label + "：代价搜索最优 LZ77")
+    let t1 = tokenize_optimal(raw, &m0, progress, pct_dp0, pct_dp1, label + "：最优 LZ77")
+    progress(pct_dp1, label + "：重建 Huffman 模型")
     let m1 = model_for(&t1)
+    progress(pct_model1, label + "：写出最优 Huffman 流")
     return emit_dynamic(&t1, &m1.litlens, &m1.distlens)
 }
 
-/// 把 RGBA8 扫描线包成 zlib 流（在 fixed 与 dynamic Huffman 中取较小者）。
-fn zlib_best(raw: &[u8]): Vec<u8> {
+/// 把 RGBA8 扫描线包成 zlib 流（在 fixed 与 optimal Huffman 中取较小者）；各阶段回报编码进度。
+fn zlib_best(
+    raw: &[u8],
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<u8> {
+    let span = pct_to - pct_from
+    let pct_dyn = pct_from + span * 10 / 100
+    let pct_opt = pct_from + span * 45 / 100
+    let pct_pack = pct_to - 2
+    progress(pct_from, label + "：固定 Huffman")
     let fixed = deflate_fixed(raw)
-    let dynamic = deflate_dynamic(raw)
-    let optimal = deflate_optimal(raw)
+    progress(pct_dyn, label + "：单遍动态 Huffman")
+    let dynamic = deflate_dynamic(raw, progress, pct_dyn, pct_opt, label)
+    progress(pct_opt, label + "：最优动态 Huffman")
+    let optimal = deflate_optimal(raw, progress, pct_opt, pct_pack, label)
+    progress(pct_pack, label + "：打包 zlib 流")
     let mut body = dynamic
     if fixed.len() < body.len() {
         body = fixed
@@ -1573,24 +1637,39 @@ pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
         out.set_pixel(qx, qy, col)
         pi = pi + 1
     }
-    return encode_impl(&out, true, false)
+    return encode_impl(&out, true, false, noop_progress)
 }
 
 const IDAT_CHUNK_MAX: usize = 8192
 
-// TODO(winc-m1): 大图编码明显偏慢（960×600 约 40s，320×200 约 2.4s），
+// TODO(winc-m1): 大图编码明显偏慢（960×600 约 60s，320×200 约 5s），
 // Winc 默认快照演示受影响；需排查 encode_impl 的 optimal LZ77/动态 Huffman/滤波
 // 热点并做回归基准。见 `.agents/TASKS.md` 的 lxui PNG 编码性能条目。
+fn noop_progress(pct: i32, msg: str) {
+}
+
 pub fn encode(bitmap: &Bitmap): Vec<u8> {
-    return encode_impl(bitmap, false, false)
+    return encode_impl(bitmap, false, false, noop_progress)
+}
+
+/// 与 `encode` 相同，但每个耗时阶段调用 `progress(百分比 0..100, 阶段说明)`，
+/// 供命令行/交互前端输出可见进度（例如 Winc 的大图快照编码）。
+pub fn encode_with_progress(bitmap: &Bitmap, progress: fn(i32, str)): Vec<u8> {
+    return encode_impl(bitmap, false, false, progress)
 }
 
 /// 把位图编码成 16 位 PNG（每通道 8 位值复制为高/低字节即 v*257，位深 16，自动选择灰度/RGB/灰度+alpha/RGBA，不用调色板与低位深）。
 pub fn encode_16bit(bitmap: &Bitmap): Vec<u8> {
-    return encode_impl(bitmap, false, true)
+    return encode_impl(bitmap, false, true, noop_progress)
 }
 
-fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
+fn encode_impl(
+    bitmap: &Bitmap,
+    force_palette: bool,
+    sixteen: bool,
+    progress: fn(i32, str),
+): Vec<u8> {
+    progress(1, "分析图像与颜色类型")
     let table = make_crc_table()
     let mut out: Vec<u8> = Vec::new()
     out.push(0x89 as u8)
@@ -1609,11 +1688,14 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
     } else {
         8u8
     }
+    progress(3, "生成主扫描线")
     let mut raw = make_raw_scanlines(bitmap, ct, sixteen)
-    let mut idat = zlib_best(&raw[..])
+    progress(5, "压缩主色彩候选")
+    let mut idat = zlib_best(&raw[..], progress, 5, 45, "主色彩候选")
     if ct0 != 6u8 {
+        progress(45, "生成 RGBA 候选扫描线")
         let raw6 = make_raw_scanlines(bitmap, 6u8, sixteen)
-        let idat6 = zlib_best(&raw6[..])
+        let idat6 = zlib_best(&raw6[..], progress, 47, 65, "RGBA 候选")
         if idat6.len() < idat.len() {
             ct = 6u8
             idat = idat6
@@ -1621,8 +1703,9 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
     }
     // 灰度+alpha 候选（类型 4，2 字节/像素）
     if ct0 == 6u8 && is_gray(bitmap) {
+        progress(65, "生成灰度+alpha 候选扫描线")
         let raw4 = make_raw_scanlines(bitmap, 4u8, sixteen)
-        let idat4 = zlib_best(&raw4[..])
+        let idat4 = zlib_best(&raw4[..], progress, 67, 76, "灰度+alpha 候选")
         if idat4.len() < idat.len() {
             ct = 4u8
             idat = idat4
@@ -1632,8 +1715,9 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
     if !sixteen && ct0 == 0u8 {
         let gb = gray_bits(bitmap)
         if gb < 8 {
+            progress(76, "生成灰度低位深候选扫描线")
             let rawg = make_gray_scanlines(bitmap, gb)
-            let idatg = zlib_best(&rawg[..])
+            let idatg = zlib_best(&rawg[..], progress, 78, 86, "灰度低位深候选")
             if idatg.len() < idat.len() {
                 ct = 0u8
                 bits = gb as u8
@@ -1645,6 +1729,7 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
     let mut trns: Vec<u8> = Vec::new()
     let mut pal_opt: Option<Vec<u32>> = Option::None
     if !sixteen {
+        progress(86, "收集调色板候选")
         pal_opt = collect_palette(bitmap)
     }
     match pal_opt {
@@ -1658,12 +1743,14 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
             } else {
                 8
             }
+            progress(88, "生成调色板候选扫描线")
             let rawp = make_indexed_scanlines(bitmap, &pal, pb)
-            let mut idatp = zlib_best(&rawp[..])
+            let mut idatp = zlib_best(&rawp[..], progress, 89, 95, "调色板候选")
             let mut pbits = pb
             if pb < 8 {
+                progress(95, "生成 8 位调色板候选扫描线")
                 let rawp8 = make_indexed_scanlines(bitmap, &pal, 8)
-                let idatp8 = zlib_best(&rawp8[..])
+                let idatp8 = zlib_best(&rawp8[..], progress, 96, 99, "8 位调色板候选")
                 if idatp8.len() < idatp.len() {
                     idatp = idatp8
                     pbits = 8
@@ -1732,6 +1819,7 @@ fn encode_impl(bitmap: &Bitmap, force_palette: bool, sixteen: bool): Vec<u8> {
 
     let empty: Vec<u8> = Vec::new()
     push_chunk(&mut out, "IEND", &empty[..], &table)
+    progress(100, "PNG 编码完成")
     return out
 }
 
