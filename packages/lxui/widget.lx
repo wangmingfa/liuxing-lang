@@ -398,6 +398,11 @@ pub struct Widget {
     pub revealable: bool,
     /// 当前是否已显示明文（由 dispatch 按跨帧切换状态写入）。
     pub revealed: bool,
+    /// 文本可选中（对齐 cpui `Text::selectable`）：拖选/双击选词/三击全选并支持复制。
+    pub selectable: bool,
+    /// 本帧选区起止字节偏移（dispatch 按 `InputState.selection` 写入，绘制高亮用）。
+    pub sel_start: usize,
+    pub sel_end: usize,
     /// 表格排序绑定：为真时 sortable 列的表头可点击/键盘排序（对齐 cpui `Table::sort` 绑定）。
     pub sort_bound: bool,
     /// 表格当前排序状态（绑定后由 dispatch 更新；应用据此排序行）。
@@ -494,6 +499,9 @@ impl Widget {
             password: false,
             revealable: false,
             revealed: false,
+            selectable: false,
+            sel_start: 0usize,
+            sel_end: 0usize,
             sort_bound: false,
             sort: Option::None,
             sort_changed: false,
@@ -591,6 +599,13 @@ impl Widget {
     fn on_value(self, f: fn()): Widget {
         let mut w = self
         w.on_value = Option::Some(f)
+        return w
+    }
+
+    /// 文本可选中（对齐 cpui `Text::selectable`）：拖选/双击选词/三击全选，复制走 Command/Ctrl+C。
+    fn selectable(self): Widget {
+        let mut w = self
+        w.selectable = true
         return w
     }
 

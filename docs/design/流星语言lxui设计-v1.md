@@ -1258,6 +1258,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **踩坑**：`Ordering` 不在包文件预置作用域，`sort.lx` 需显式 `use core::ord::Ordering`；`u64` 没有 `.cmp()`（`core/ord.lx` 只给 i32/u32/i64/f64/str/char/bool），示例按大小比较用 `<`/`>`；示例 `main.lx` 的局部 `Widget` 直接传 `&mut root`（不是 `&mut *root`）；`cycle_focus` 无焦点时正向 Tab 原实现从 `step=1` 起算会跳过第一个可聚焦节点，改为无焦点时正向从 0、反向从 `n-1` 开始；表头点击/键盘在 `walk_dispatch` 子节点先于父节点处理的顺序下，用 `sort_changed_table` 记录触发源，父表格节点在子节点之后回填响应与 `on_sort_change`。
 
 
+### 7.84 阶段 8 测试移植第十二批：文本选择与剪贴板（2026-12-22）
+
+对照 cpui `tests/integration/selection.rs`、`context/text.rs::select_text`、`edit.rs::Cursor/word_at` 与 `ui/text_input/editor.rs::pointer`，给 lxui 补上可选中文本标签与文本输入的选区、复制与高亮。
+
+- **选择辅助（新增 `selection.lx`）**：`TextSelection { id, anchor, caret }`（节点 id + 字节偏移锚点/游标）、`selection_start`/`selection_end`/`has_selection`；`word_range(text, pos)` 按字素边界与词字符（ASCII 字母/数字/下划线、全部非 ASCII）取 `pos` 所在词，末尾取最后一个词（对齐 cpui `edit::word_at`）；`text_offset(rect, text, size, wrap, align, x, y, scale)` 按 `layout_lines` + `line_height` 定位行、按 `Align` 求行起点、逐字素 `grapheme_advance` 取最近边界（对齐 `context/text.rs::text_offset`）。独立模块避免 `event.lx` ↔ `dispatch.lx` 循环依赖。
+- **跨帧状态与快捷键（`event.lx`）**：`Shortcut::copies()`（Cmd/Ctrl+C）；`InputState` 新增 `selection: Option<TextSelection>`、`clipboard: str`、`copied: bool`、`claimed_shortcuts: Vec<Shortcut>`；`begin_frame` 清空本帧 `clipboard`/`copied`/`claimed_shortcuts`；`shortcut_pressed` 排除已消费快捷键（应用层复制后不再重复处理）。
+- **值树与绘制（`widget.lx` / `paint.lx`）**：`Widget` 新增 `selectable: bool`、`sel_start`/`sel_end`（每帧由派发写回本节点选区字节区间）与链式 `.selectable()`；`paint_text_selection` 按行与视觉顺序逐字素画 `theme.selection` 高亮，`paint_content` 的 `Content::Text`、`paint_text_input` 与 `paint_textarea` 在 `sel_start < sel_end` 时先画高亮再画文字（密码未显示时不画）。
+- **派发（`dispatch.lx`）**：`walk_dispatch` 对 `selectable` 的 `Content::Text` 与 `is_text_editing` 的输入框（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput）共用 `update_selection`：按下命中节点起选（`anchor = caret = text_offset`），按住左键拖动扩展 `caret`，双击按 `word_range` 选词，三击全选，Escape 折叠选区并消费按键；选区写回 `w.sel_start`/`w.sel_end` 并收集到 `SelCtx`（可复制文本）；帧尾若选区目标消失或按下非可选区域则清空 `state.selection`；有非空选区且收到 Cmd/Ctrl+C 时写 `state.clipboard`、`state.copied = true` 并 `claim_shortcut`。
+- **验证**：新增 `examples/stage8_selection/`（`lx.toml` + `main.lx`），输出 6 行：`selection_drag copied=hello world 你好 consumed=true empty=true empty_consumed=false`、`selection_clicks word=hello all=hello world 你好 span=0:5 all_span=0:18`、`selection_plain copied=true consumed=false`、`selection_input word=alpha consumed=true`、`selection_wrap copied=AA`、`selection_escape collapsed=true`；`crates/lx/tests/lxui.rs::stage8_selection_ports_cpui_selection_assertions` 逐行断言。
+- **边界（明确不做）**：不实现 `letter_spacing`/`line_height` 定制与 `line_clamp` 省略号排版，`Content::Text` 的 `intrinsic_size` 仍按单行计算（折行高度需显式 `.h(...)`，cpui `tracked_labels_wrap_and_copy_from_the_visible_line` 的 24/48 高度与省略号边界未逐一移植，改用显式高度折行标签验证可见行复制）；不做 Shift+点击扩展、拖拽自动滚动、选区替换/剪切/删除编辑、富文本（`RichText`）选区高亮、密码框选区显示与无障碍选区导出；剪贴板只写入 `InputState.clipboard` 供宿主读取，不接系统剪贴板。
+- **踩坑**：`match &state.selection` 分支内直接给 `state.selection` 赋值触发 `LX0217`，改为先算布尔标志再在 match 外赋值；示例里 `copy` 是关键字，变量改名 `cp`；示例辅助函数形参是 `&mut InputState`/`&mut Widget`，转调其他辅助函数必须 `&mut *st`/`&mut *root` 重借用；`str` 字段从 `&mut` 借用上直接返回需拼接新串（`"" + st.clipboard`）；`paint_textarea` 原签名不含 `Widget`，为选区高亮补 `w: &Widget` 形参并同步调用点。
+
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

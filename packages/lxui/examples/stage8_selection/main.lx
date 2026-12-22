@@ -1,0 +1,173 @@
+// lxui 阶段 8 测试移植第十二批：对照 cpui 集成测试 selection.rs 移植文本选择与剪贴板断言
+// （可选中标签拖选复制、双击选词、三击全选、Escape 折叠、普通标签不可选、
+// 文本输入双击选词、折行标签从可见行复制）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_selection/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::event::push_shortcut
+use lxui::event::Shortcut
+use lxui::event::shortcut_pressed
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn build_page(name: str): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text(Style::default(), "hello world 你好", 14.0f32, Color::black()).selectable())
+    kids.push(Widget::text(Style::default(), "不可选中的文字", 14.0f32, Color::black()))
+    kids.push(Widget::text_input_value(name, "名字").focusable(true))
+    return Widget::container(Style::column().w(360.0f32).p(20.0f32).gap(10.0f32), kids)
+}
+
+fn find_role(nodes: &Vec<lxui::accessibility::A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn rect_for(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn step(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, evs)
+}
+
+fn press_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn release(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    press_at(&mut * st, &mut * root, tree, x, y)
+    release(&mut * st, &mut * root, tree, x, y)
+}
+
+fn copy_now(st: &mut InputState, root: &mut Widget, tree: &LayoutTree): (str, bool) {
+    let cp = Shortcut::command('c')
+    push_shortcut(&mut * st, cp)
+    let no_evs: Vec<Event> = Vec::new()
+    step(&mut * st, &mut * root, tree, &no_evs)
+    let consumed = !shortcut_pressed(& * st, cp)
+    let out = "" + st.clipboard
+    return (out, consumed)
+}
+
+fn main() {
+    // ---- 1. 拖选可选中标签并复制；点空白清空选区 ----
+    let mut st = InputState::new()
+    let mut root = build_page("alpha beta")
+    let tree = layout_widget(&root, 400.0f32, 500.0f32)
+    press_at(&mut st, &mut root, &tree, 20.0f32, 28.0f32)
+    move_to(&mut st, &mut root, &tree, 370.0f32, 28.0f32)
+    release(&mut st, &mut root, &tree, 370.0f32, 28.0f32)
+    let (drag_text, drag_consumed) = copy_now(&mut st, &mut root, &tree)
+    press_at(&mut st, &mut root, &tree, 200.0f32, 250.0f32)
+    release(&mut st, &mut root, &tree, 200.0f32, 250.0f32)
+    let (empty_text, empty_consumed) = copy_now(&mut st, &mut root, &tree)
+    println(`selection_drag copied=${drag_text} consumed=${drag_consumed} empty=${empty_text.len() == 0} empty_consumed=${empty_consumed}`)
+
+    // ---- 2. 双击选词、三击全选 ----
+    let mut st2 = InputState::new()
+    let mut root2 = build_page("alpha beta")
+    let tree2 = layout_widget(&root2, 400.0f32, 500.0f32)
+    click_at(&mut st2, &mut root2, &tree2, 30.0f32, 28.0f32)
+    click_at(&mut st2, &mut root2, &tree2, 30.0f32, 28.0f32)
+    let (word_text, _) = copy_now(&mut st2, &mut root2, &tree2)
+    let ws = root2.children[0].sel_start
+    let we = root2.children[0].sel_end
+    click_at(&mut st2, &mut root2, &tree2, 30.0f32, 28.0f32)
+    let (all_text, _) = copy_now(&mut st2, &mut root2, &tree2)
+    let as0 = root2.children[0].sel_start
+    let ae = root2.children[0].sel_end
+    println(`selection_clicks word=${word_text} all=${all_text} span=${ws}:${we} all_span=${as0}:${ae}`)
+
+    // ---- 3. 普通标签不可选中，拖选后复制为空 ----
+    let mut st3 = InputState::new()
+    let mut root3 = build_page("alpha beta")
+    let tree3 = layout_widget(&root3, 400.0f32, 500.0f32)
+    press_at(&mut st3, &mut root3, &tree3, 20.0f32, 55.0f32)
+    move_to(&mut st3, &mut root3, &tree3, 200.0f32, 55.0f32)
+    release(&mut st3, &mut root3, &tree3, 200.0f32, 55.0f32)
+    let (plain_text, plain_consumed) = copy_now(&mut st3, &mut root3, &tree3)
+    println(`selection_plain copied=${plain_text.len() == 0} consumed=${plain_consumed}`)
+
+    // ---- 4. 文本输入双击选词 ----
+    let mut st4 = InputState::new()
+    let mut root4 = build_page("alpha beta")
+    let tree4 = layout_widget(&root4, 400.0f32, 500.0f32)
+    let nodes4 = extract_accessibility(&root4)
+    let input_id = find_role(&nodes4, ROLE_TEXTBOX)
+    let ir = rect_for(&tree4, input_id)
+    let ix = ir.x + 16.0f32
+    let iy = ir.y + ir.height / 2.0f32
+    click_at(&mut st4, &mut root4, &tree4, ix, iy)
+    click_at(&mut st4, &mut root4, &tree4, ix, iy)
+    let (input_word, input_consumed) = copy_now(&mut st4, &mut root4, &tree4)
+    println(`selection_input word=${input_word} consumed=${input_consumed}`)
+
+    // ---- 5. 折行标签从可见行复制（无 letter_spacing 定制，按宽度折行） ----
+    let mut st5 = InputState::new()
+    let mut kids5: Vec<Widget> = Vec::new()
+    kids5.push(Widget::text_wrap(Style::default().w(24.0f32).h(48.0f32), "AA AA", 18.0f32, Color::black(), 0u32).selectable())
+    let mut root5 = Widget::container(Style::column().w(360.0f32).p(20.0f32), kids5)
+    let tree5 = layout_widget(&root5, 400.0f32, 500.0f32)
+    let lr = tree5.nodes[1].rect
+    press_at(&mut st5, &mut root5, &tree5, lr.x + 1.0f32, lr.y + 5.0f32)
+    move_to(&mut st5, &mut root5, &tree5, lr.right() - 1.0f32, lr.y + 5.0f32)
+    release(&mut st5, &mut root5, &tree5, lr.right() - 1.0f32, lr.y + 5.0f32)
+    let (wrap_text, _) = copy_now(&mut st5, &mut root5, &tree5)
+    println(`selection_wrap copied=${wrap_text}`)
+
+    // ---- 6. Escape 折叠选区 ----
+    let mut st6 = InputState::new()
+    let mut root6 = build_page("alpha beta")
+    let tree6 = layout_widget(&root6, 400.0f32, 500.0f32)
+    press_at(&mut st6, &mut root6, &tree6, 20.0f32, 28.0f32)
+    move_to(&mut st6, &mut root6, &tree6, 370.0f32, 28.0f32)
+    release(&mut st6, &mut root6, &tree6, 370.0f32, 28.0f32)
+    push_key(&mut st6, Key::Escape)
+    let no_evs: Vec<Event> = Vec::new()
+    step(&mut st6, &mut root6, &tree6, &no_evs)
+    let (esc_text, _) = copy_now(&mut st6, &mut root6, &tree6)
+    println(`selection_escape collapsed=${esc_text.len() == 0}`)
+}

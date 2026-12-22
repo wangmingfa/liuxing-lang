@@ -1844,3 +1844,39 @@ fn stage8_sorting_ports_cpui_sorting_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_selection_ports_cpui_selection_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-selection-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_selection/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 selection demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "selection_drag copied=hello world 你好 consumed=true empty=true empty_consumed=false",
+            "selection_clicks word=hello all=hello world 你好 span=0:5 all_span=0:18",
+            "selection_plain copied=true consumed=false",
+            "selection_input word=alpha consumed=true",
+            "selection_wrap copied=AA",
+            "selection_escape collapsed=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

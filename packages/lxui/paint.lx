@@ -831,6 +831,62 @@ fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows:
     }
 }
 
+fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wrap: bool, clamp: u32, align: &Align, scale: f32, sel_start: usize, sel_end: usize, color: Color) {
+    if sel_start >= sel_end || rect.is_empty() {
+        return
+    }
+    let fs = size * scale
+    if fs <= 0.0f32 {
+        return
+    }
+    let gs = graphemes(text)
+    let n = gs.len()
+    let mut starts: Vec<usize> = Vec::new()
+    let mut acc = 0usize
+    let mut i: usize = 0
+    while i < n {
+        starts.push(acc)
+        acc = acc + gs[i].len()
+        i = i + 1
+    }
+    starts.push(acc)
+    let lh = line_height(size, scale)
+    let lines = layout_lines(&gs, size, scale, rect.width, wrap)
+    let mut y = rect.y
+    let mut li: usize = 0
+    while li < lines.len() {
+        let line = lines[li]
+        if clamp > 0 && (li as u32) + 1u32 > clamp {
+            return
+        }
+        if y + fs > rect.bottom() {
+            return
+        }
+        let lx = match align {
+            Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
+            Align::End => rect.right() - line.width,
+            _ => rect.x,
+        }
+        let order = line_visual_order(&gs, line.start, line.end)
+        let mut x = lx
+        let mut k: usize = 0
+        while k < order.len() {
+            let idx = order[k]
+            let adv = grapheme_advance(gs[idx], size, scale)
+            let gs0 = starts[idx]
+            let gs1 = starts[idx + 1]
+            if gs1 > sel_start && gs0 < sel_end {
+                let hr = Rect::new(x, y, adv, lh)
+                fill_rounded_rect(&mut * bmp, &hr, 0.0f32, color)
+            }
+            x = x + adv
+            k = k + 1
+        }
+        y = y + lh
+        li = li + 1
+    }
+}
+
 fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, align: &Align, scale: f32) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
@@ -2057,13 +2113,19 @@ fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
         let _ = paint_icon(&mut * bmp, &ir, icon, theme.muted_foreground)
     }
     let shown = if w.password && !w.revealed { mask_text(text) } else { text }
+    if !(w.password && !w.revealed) && w.sel_start < w.sel_end {
+        paint_text_selection(&mut * bmp, &tr, shown, 14.0f32, false, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection)
+    }
     paint_input_text(&mut * bmp, &tr, shown, placeholder, false, theme, scale)
 }
 
-fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
+fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w: &Widget, theme: &Theme, scale: f32) {
     paint_input_box(&mut * bmp, rect, theme, scale)
     let pad = 8.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
+    if w.sel_start < w.sel_end {
+        paint_text_selection(&mut * bmp, &tr, text, 14.0f32, true, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection)
+    }
     paint_input_text(&mut * bmp, &tr, text, placeholder, true, theme, scale)
 }
 
@@ -2679,6 +2741,9 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
     match &w.content {
         Content::Box => {}
         Content::Text { text, size, color, wrap, line_clamp } => {
+            if w.sel_start < w.sel_end {
+                paint_text_selection(&mut * bmp, &content, text, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection)
+            }
             paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale)
         }
         Content::RichText { spans, size, wrap, line_clamp } => {
@@ -2730,7 +2795,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_text_input(&mut * bmp, &content, text, placeholder, w, theme, scale)
         }
         Content::Textarea { text, placeholder } => {
-            paint_textarea(&mut * bmp, &content, text, placeholder, theme, scale)
+            paint_textarea(&mut * bmp, &content, text, placeholder, w, theme, scale)
         }
         Content::NumberInput { text, placeholder } => {
             paint_number_input(&mut * bmp, &content, text, placeholder, theme, scale)

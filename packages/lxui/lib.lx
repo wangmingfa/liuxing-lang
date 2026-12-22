@@ -610,6 +610,17 @@
 //! - `accessibility.lx` 新增 `ROLE_COLUMN_HEADER`/`SORT_NONE`/`SORT_ASCENDING`/`SORT_DESCENDING`
 //!   与 `A11yNode.sort_direction`；`paint.lx` 可排序表头绘制方向箭头；`damage.lx` 哈希纳入排序状态；
 //! - 新增 `examples/stage8_sorting/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十二批（设计稿 §7.84）：
+//! - 新增 `selection.lx`：`TextSelection { id, anchor, caret }`、`selection_start`/`selection_end`/
+//!   `has_selection`、`word_range`（词边界）与 `text_offset`（按折行/对齐把指针映射到字素边界）；
+//! - `event.lx` 新增 `Shortcut::copies()`、`InputState.selection`/`clipboard`/`copied`/
+//!   `claimed_shortcuts`，`begin_frame` 清空本帧剪贴板与已消费快捷键，`shortcut_pressed` 排除已消费项；
+//! - `widget.lx` 新增 `selectable`/`sel_start`/`sel_end` 与 `.selectable()`；
+//! - `dispatch.lx` 接入可选中标签与文本输入的按下起选、拖动扩展、双击选词、三击全选、Escape 折叠、
+//!   Cmd/Ctrl+C 复制（写 `state.clipboard` 并消费快捷键），点空白清空选区；
+//! - `paint.lx` 新增 `paint_text_selection`，在文本标签与文本输入/多行输入上按 `theme.selection` 绘制高亮；
+//! - 新增 `examples/stage8_selection/`（6 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

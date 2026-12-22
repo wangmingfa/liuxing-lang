@@ -16,6 +16,8 @@ use @event::InputState
 use @event::Key
 use @event::KeyHolder
 use @event::MouseButton
+use @event::Shortcut
+use @event::shortcut_equals
 use @event::call
 use @event::key_equals
 use @event::keys_contain
@@ -26,6 +28,11 @@ use @id::Id
 use @layout::LayoutTree
 use @layout::layout_widget
 use @response::Response
+use @selection::TextSelection
+use @selection::text_offset
+use @selection::word_range
+use @style::Align
+use @style::Style
 use @sort::Sort
 use @sort::SortDirection
 use @sort::copy_sort
@@ -573,7 +580,34 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let root_sw = SortWalk { bound: false, table_id: 0u64, sort: Option::None }
     let mut sort_changed = false
     let mut sort_changed_table: Option<u64> = Option::None
-    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table)
+    let mut sc = SelCtx { text: "", copyable: false, seen: false, touched: false }
+    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc)
+    // 选区目标节点已不在树里则清除；本帧按在非可选区域则清除旧选区。
+    let mut sel_keep = true
+    match &state.selection {
+        Option::Some(sel) => if !sc.seen {
+            sel_keep = false
+        },
+        Option::None => {}
+    }
+    if !sel_keep {
+        state.selection = Option::None
+    }
+    if state.pressed_left && !sc.touched {
+        state.selection = Option::None
+    }
+    // 复制快捷键：有非空选区时写入本帧剪贴板并消费快捷键（对齐 cpui `Key::Copy`）。
+    let sn2 = state.shortcuts.len()
+    let mut ci: usize = 0
+    while ci < sn2 {
+        let sh = state.shortcuts[ci]
+        if sh.copies() && sc.copyable && sc.text.len() > 0 {
+            state.clipboard = sc.text
+            state.copied = true
+            claim_shortcut(&mut * state, sh)
+        }
+        ci = ci + 1
+    }
     state.focus_order = focusables
     state.fired = fired
     state.frame = state.frame + 1u64
@@ -782,6 +816,14 @@ fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
     return false
 }
 
+/// 文本选择遍历上下文（一帧内收集选区文本与是否可复制）。
+struct SelCtx {
+    text: str,
+    copyable: bool,
+    seen: bool,
+    touched: bool,
+}
+
 /// 表格排序遍历上下文（沿值树下行：外层表格绑定与当前排序）。
 struct SortWalk {
     bound: bool,
@@ -799,7 +841,7 @@ fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
     call(take(slot))
 }
 
-fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>) {
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>, sc: &mut SelCtx) {
     let i = *cursor
     *cursor = i + 1u32
     let id = tree.nodes[i as usize].id.raw
@@ -822,6 +864,8 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     }
     w.sort_header = false
     w.sort_dir = Option::None
+    w.sel_start = 0usize
+    w.sel_end = 0usize
     if !is_table {
         let mut sortable = false
         match &w.content {
@@ -863,6 +907,48 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             r.clk = false
             fire(&mut w.on_reveal, true, &mut * fired)
         }
+    }
+    // 文本选择：可选中标签与文本输入共用 InputState.selection（拖选/双击选词/三击全选）。
+    let is_label = match &w.content {
+        Content::Text { .. } => w.selectable,
+        _ => false,
+    }
+    if is_label {
+        let mut text = ""
+        let mut size = 14.0f32
+        let mut wrap = false
+        match &w.content {
+            Content::Text { text: t, size: s, wrap: wr, .. } => {
+                text = t
+                size = s
+                wrap = wr
+            }
+            _ => {}
+        }
+        let acode: u8 = match &w.style.text_align {
+            Align::Center => 1u8,
+            Align::End => 2u8,
+            _ => 0u8,
+        }
+        let cr = content_box(&rect, &w.style)
+        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc)
+    } else if is_text_editing(& * w) {
+        let mut text = ""
+        let mut wrap = false
+        match &w.content {
+            Content::TextInput { text: t, .. } => { text = t }
+            Content::Textarea { text: t, .. } => {
+                text = t
+                wrap = true
+            }
+            Content::NumberInput { text: t, .. } => { text = t }
+            Content::Select { text: t, .. } => { text = t }
+            Content::Combobox { text: t, .. } => { text = t }
+            Content::TimeInput { text: t, .. } => { text = t }
+            _ => {}
+        }
+        let tr = input_text_box(&rect)
+        update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc)
     }
 
     if !w.widget_keys.is_empty() {
@@ -964,7 +1050,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             Content::TableColumn { .. } => true,
             _ => false,
         }
-        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table)
+        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table, &mut * sc)
         if is_table && is_col {
             next_col = next_col + 1usize
         }
@@ -980,6 +1066,123 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
     }
     out.push(r)
+}
+
+/// 节点内容框（去掉逻辑内边距；文本偏移映射与 paint 内容框口径一致）。
+fn content_box(rect: &Rect, st: &Style): Rect {
+    let p = st.padding
+    return Rect::new(rect.x + p.left, rect.y + p.top, rect.width - p.left - p.right, rect.height - p.top - p.bottom)
+}
+
+/// 单行/多行输入框内文本绘制区（与 `paint_text_input`/`paint_textarea` 的 pad/上下留白一致）。
+fn input_text_box(rect: &Rect): Rect {
+    let pad = 8.0f32
+    return Rect::new(rect.x + pad, rect.y + 6.0f32, rect.width - pad * 2.0f32, rect.height - 12.0f32)
+}
+
+/// 更新节点上的文本选择状态（按下起选、拖动扩展、双击选词、三击全选、Escape 折叠），
+/// 并把本帧选区范围写回 `Widget.sel_start/sel_end` 供绘制高亮与复制。
+fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, rect: &Rect, size: f32, wrap: bool, acode: u8, sc: &mut SelCtx) {
+    let align = match acode {
+        1u8 => Align::Center,
+        2u8 => Align::End,
+        _ => Align::Start,
+    }
+    let mut pressed_here = false
+    if state.pressed_left && opt_eq(&state.press_started_id, id) {
+        pressed_here = true
+        sc.touched = true
+        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        state.selection = Option::Some(TextSelection { id: id, anchor: pos, caret: pos })
+    }
+    if state.clicked && opt_eq(&state.click_id, id) && state.clicks >= 2 {
+        sc.touched = true
+        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        if state.clicks == 2 {
+            let (ws, we) = word_range(text, pos)
+            state.selection = Option::Some(TextSelection { id: id, anchor: ws, caret: we })
+        } else {
+            state.selection = Option::Some(TextSelection { id: id, anchor: 0usize, caret: text.len() })
+        }
+    }
+    if !pressed_here && opt_eq(&state.press, id) && (state.buttons & 1) != 0 {
+        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        let mut anchor = pos
+        match &state.selection {
+            Option::Some(sel) => if sel.id == id {
+                anchor = sel.anchor
+            },
+            Option::None => {}
+        }
+        state.selection = Option::Some(TextSelection { id: id, anchor: anchor, caret: pos })
+    }
+    // Escape 折叠选区（保留游标端）。
+    if keys_contain(&state.keys, &Key::Escape) {
+        let mut collapse = false
+        let mut caret = 0usize
+        match &state.selection {
+            Option::Some(sel) => if sel.id == id && sel.anchor != sel.caret {
+                collapse = true
+                caret = sel.caret
+            },
+            Option::None => {}
+        }
+        if collapse {
+            state.selection = Option::Some(TextSelection { id: id, anchor: caret, caret: caret })
+            claim_key(&mut * state, Key::Escape)
+        }
+    }
+    // 夹到文本长度并写回节点与遍历上下文。
+    let mut has = false
+    let mut a = 0usize
+    let mut c = 0usize
+    match &state.selection {
+        Option::Some(sel) => if sel.id == id {
+            has = true
+            a = sel.anchor
+            c = sel.caret
+        },
+        Option::None => {}
+    }
+    if !has {
+        return
+    }
+    if a > text.len() {
+        a = text.len()
+    }
+    if c > text.len() {
+        c = text.len()
+    }
+    state.selection = Option::Some(TextSelection { id: id, anchor: a, caret: c })
+    let mut s = a
+    let mut e = c
+    if s > e {
+        s = c
+        e = a
+    }
+    w.sel_start = s
+    w.sel_end = e
+    sc.seen = true
+    if e > s {
+        sc.text = text[s..e]
+        sc.copyable = true
+    }
+}
+
+/// 消费一个快捷键（避免应用层重复处理）。
+fn claim_shortcut(state: &mut InputState, s: Shortcut) {
+    let mut found = false
+    let n = state.claimed_shortcuts.len()
+    let mut i: usize = 0
+    while i < n {
+        if shortcut_equals(&state.claimed_shortcuts[i], &s) {
+            found = true
+        }
+        i = i + 1
+    }
+    if !found {
+        state.claimed_shortcuts.push(s)
+    }
 }
 
 fn claim_key(state: &mut InputState, key: Key) {

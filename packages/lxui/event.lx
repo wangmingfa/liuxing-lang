@@ -3,6 +3,7 @@
 
 use @geom::Point
 use @geom::zoom_within
+use @selection::TextSelection
 use @sort::Sort
 use @sort::copy_sort
 
@@ -63,6 +64,11 @@ impl Shortcut {
     /// 是否为粘贴快捷键（Command/Ctrl + V）。
     fn pastes(&self): bool {
         return (self.cmd || self.ctrl) && self.key == 'v'
+    }
+
+    /// 是否为复制快捷键（Command/Ctrl + C）。
+    fn copies(&self): bool {
+        return (self.cmd || self.ctrl) && self.key == 'c'
     }
 }
 
@@ -233,6 +239,14 @@ pub struct InputState {
     pub text: str,
     /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
     pub editing_focus: bool,
+    /// 当前文本选择（可选中标签或文本输入，按节点 id 归属；无选区为 None）。
+    pub selection: Option<TextSelection>,
+    /// 本帧复制到剪贴板的文本（帧首清空；复制时写入，对齐 cpui 帧输出 `ctx.clipboard`）。
+    pub clipboard: str,
+    /// 本帧是否发生过复制。
+    pub copied: bool,
+    /// 本帧被控件消费的快捷键（`shortcut_pressed` 排除）。
+    pub claimed_shortcuts: Vec<Shortcut>,
 }
 
 /// 跨帧表格排序条目（`InputState.sorts` 用）。
@@ -322,6 +336,10 @@ impl InputState {
             replay_frame: 0u64,
             text: "",
             editing_focus: false,
+            selection: Option::None,
+            clipboard: "",
+            copied: false,
+            claimed_shortcuts: Vec::new(),
         }
     }
 
@@ -454,6 +472,9 @@ impl InputState {
         self.claimed_keys = Vec::new()
         self.key_holders = Vec::new()
         self.editing_focus = false
+        self.clipboard = ""
+        self.copied = false
+        self.claimed_shortcuts = Vec::new()
     }
 
     /// 摄入一条事件的几何无关部分（指针位置、按键位图、点击计数、滚轮/键盘边沿）。
@@ -696,6 +717,9 @@ pub fn key_pressed(state: &InputState, key: Key): bool {
 /// `shortcut` 本帧是否按下且未被文本编辑控件消费（对齐 cpui `Ui::shortcut_pressed`）。
 pub fn shortcut_pressed(state: &InputState, shortcut: Shortcut): bool {
     if !shortcuts_contain(&state.shortcuts, &shortcut) {
+        return false
+    }
+    if shortcuts_contain(&state.claimed_shortcuts, &shortcut) {
         return false
     }
     if state.editing_focus && (shortcut.cmd || shortcut.ctrl) && shortcut.key == 'a' {

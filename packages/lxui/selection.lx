@@ -1,0 +1,156 @@
+// 文本选择（对齐 cpui `edit::Cursor`、`context/text.rs::select_text` 与 `edit::word_at`）：
+// 选择区间以字节偏移记录在 `InputState.selection`（按节点 id 归属），供可选中文本标签与
+// 文本输入共用；本模块只放纯几何/分词辅助，不依赖事件与派发。
+
+use @font::first_codepoint
+use @font::grapheme_advance
+use @font::line_height
+use @geom::Rect
+use @style::Align
+use @text::graphemes
+use @textlayout::layout_lines
+
+/// 一段文本选择：`anchor` 为起点、`caret` 为游标端（字节偏移，均落在字素边界）。
+pub copy struct TextSelection {
+    pub id: u64,
+    pub anchor: usize,
+    pub caret: usize,
+}
+
+/// 选择区间左端（`min(anchor, caret)`）。
+pub fn selection_start(sel: &TextSelection): usize {
+    if sel.anchor < sel.caret {
+        return sel.anchor
+    }
+    return sel.caret
+}
+
+/// 选择区间右端（`max(anchor, caret)`）。
+pub fn selection_end(sel: &TextSelection): usize {
+    if sel.anchor > sel.caret {
+        return sel.anchor
+    }
+    return sel.caret
+}
+
+/// 是否有非空选区。
+pub fn has_selection(sel: &TextSelection): bool {
+    return sel.anchor != sel.caret
+}
+
+/// 词字符判定：ASCII 字母/数字/下划线与全部非 ASCII 字素（CJK 等按词处理）。
+fn is_word_cp(cp: u32): bool {
+    if cp >= 48u32 && cp <= 57u32 {
+        return true
+    }
+    if cp >= 65u32 && cp <= 90u32 {
+        return true
+    }
+    if cp >= 97u32 && cp <= 122u32 {
+        return true
+    }
+    if cp == 95u32 {
+        return true
+    }
+    if cp >= 128u32 {
+        return true
+    }
+    return false
+}
+
+/// `pos` 所在的词区间（字节偏移，对齐 cpui `edit::word_at`）；`pos` 在文本末尾时取最后一个词。
+pub fn word_range(text: str, pos: usize): (usize, usize) {
+    let gs = graphemes(text)
+    let n = gs.len()
+    if n == 0 {
+        return (0usize, 0usize)
+    }
+    let mut starts: Vec<usize> = Vec::new()
+    let mut acc = 0usize
+    let mut i: usize = 0
+    while i < n {
+        starts.push(acc)
+        acc = acc + gs[i].len()
+        i = i + 1
+    }
+    starts.push(acc)
+    let mut idx: usize = n - 1
+    let mut k: usize = 0
+    while k < n {
+        if pos < starts[k + 1] {
+            idx = k
+            break
+        }
+        k = k + 1
+    }
+    let word = is_word_cp(first_codepoint(gs[idx]))
+    let mut a = idx
+    while a > 0 {
+        if is_word_cp(first_codepoint(gs[a - 1])) == word {
+            a = a - 1
+        } else {
+            break
+        }
+    }
+    let mut b = idx + 1
+    while b < n {
+        if is_word_cp(first_codepoint(gs[b])) == word {
+            b = b + 1
+        } else {
+            break
+        }
+    }
+    return (starts[a], starts[b])
+}
+
+/// 指针 `(x, y)` 在文本内容框 `rect` 内最近的字素边界（字节偏移）。
+/// `wrap` 为真时按 `rect.width` 折行；`align` 决定每行起点（与 `paint_text` 口径一致）。
+pub fn text_offset(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align, x: f32, y: f32, scale: f32): usize {
+    let gs = graphemes(text)
+    let n = gs.len()
+    if n == 0 {
+        return 0
+    }
+    let mut starts: Vec<usize> = Vec::new()
+    let mut acc = 0usize
+    let mut i: usize = 0
+    while i < n {
+        starts.push(acc)
+        acc = acc + gs[i].len()
+        i = i + 1
+    }
+    starts.push(acc)
+    let lines = layout_lines(&gs, size, scale, rect.width, wrap)
+    if lines.len() == 0 {
+        return 0
+    }
+    let lh = line_height(size, scale)
+    let mut li: i64 = 0i64
+    if lh > 0.0f32 {
+        li = ((y - rect.y) / lh).floor() as i64
+    }
+    if li < 0i64 {
+        li = 0i64
+    }
+    let last = (lines.len() as i64) - 1i64
+    if li > last {
+        li = last
+    }
+    let line = lines[li as usize]
+    let lx = match align {
+        Align::Center => rect.x + (rect.width - line.width) / 2.0f32,
+        Align::End => rect.right() - line.width,
+        _ => rect.x,
+    }
+    let mut cx = lx
+    let mut k = line.start
+    while k < line.end {
+        let adv = grapheme_advance(gs[k], size, scale)
+        if x < cx + adv * 0.5f32 {
+            return starts[k]
+        }
+        cx = cx + adv
+        k = k + 1
+    }
+    return starts[line.end]
+}
