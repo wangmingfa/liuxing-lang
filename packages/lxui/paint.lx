@@ -2269,6 +2269,24 @@ fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
         let _ = paint_icon(&mut * bmp, &ir, icon, theme.muted_foreground)
     }
     let shown = if w.password && !w.revealed { mask_text(text) } else { text }
+    let sx = w.scroll_x as f32
+    if sx != 0.0f32 {
+        // 单行水平滚动：在输入框图层内左移文本与选区，再裁剪合成回原位。
+        let lx = tr.x.floor() as i32
+        let ly = tr.y.floor() as i32
+        let lw = tr.width.ceil() as i32
+        let lh = tr.height.ceil() as i32
+        if lw > 0 && lh > 0 {
+            let mut layer = Bitmap::new(lw, lh)
+            let lrect = Rect::new(tr.x - lx as f32 - sx * scale, tr.y - ly as f32, tr.width, tr.height)
+            if !(w.password && !w.revealed) && w.sel_start < w.sel_end {
+                paint_text_selection(&mut layer, &lrect, shown, 14.0f32, false, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection, 0.0f32, 0.0f32)
+            }
+            paint_input_text(&mut layer, &lrect, shown, placeholder, false, theme, scale)
+            bmp.composite(&layer, lx, ly, 1.0f32)
+        }
+        return
+    }
     if !(w.password && !w.revealed) && w.sel_start < w.sel_end {
         paint_text_selection(&mut * bmp, &tr, shown, 14.0f32, false, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection, 0.0f32, 0.0f32)
     }

@@ -1396,6 +1396,24 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `crates/lx/tests/lxui.rs::stage8_theme_rebuild_ports_cpui_theme_rebuild_assertions` 同步逐行断言（共 10 行）。
 - 边界：渐入仍由宿主持有 `ThemeRuntime` 并显式 `advance(dt)`；构建闭包为普通 `fn` 不捕获环境（状态经 `&mut T` 传入）；同帧重建只重跑 build/layout 与空事件派发，不重放原始输入事件；不做控件高度过渡动画（与 cpui 一致，控件高度随主题直接切换）。
 
+### 7.95 阶段 8 测试移植第二十二批：文本输入剩余（2026-12-22）
+
+对照 cpui `editing.rs` 剩余断言，补齐文本输入剩余能力：
+
+- `widget.lx`：`Widget` 新增 `read_only: bool` 与 `max_length: Option<usize>` 字段及链式方法 `read_only()`/`max_length(n)`。
+- `event.lx`：`InputState` 新增 `goal_col: Option<usize>`/`goal_id: u64`，跨帧保持多行垂直移动的首选列，横向移动/编辑/指针按下时清空。
+- `dispatch.lx`：
+  - 只读输入可聚焦、选中、复制、单行 Enter 提交，但键入/删除/粘贴/剪切不改内容，`on_change` 不触发，粘贴事件不被消费；
+  - `max_length` 按 Unicode 字符计数：键入/粘贴/替换选区时截断超出部分，无空位时拒绝（选区非空则删除选区）；`apply_states` 路径同样受 `read_only`/`max_length` 约束；
+  - 粘贴空文本或内容无实际变化时 `changed=false`；换行规范化（`\r\n`/`\r`→`\n`，单行换行→空格）；
+  - 多行 Up/Down 使用并保持首选列（按字素列计数），单行 Up/Down 到首尾；多行 Enter 插入换行，单行 Enter 触发提交；多行禁用提交事件；
+  - 单行输入按光标位置计算水平滚动 `scroll_x`（密码按掩码宽度），`paint.lx` 在 `scroll_x != 0` 时用裁剪层平移绘制，`scroll_x == 0` 保持原像素路径；
+  - 拖拽自动滚动按事件时间差 `dt` 与 960px/s 速度推进（纵向/横向，边缘带按高度 1/6 夹在 32–96 且不超过高度 1/4）。
+- `accessibility.lx`：`A11yState` 新增 `read_only`；只读控件拒绝 `SetValue`；富文本 `Link`/`Tag` 子节点按父选区导出 `selection_start`/`selection_end`/`selected_text`。
+- `examples/stage8_text_input_remaining/` 新增 10 行断言（粘贴空文本/文本、只读复制与提交、`max_length` 键入/粘贴/替换/超长/Backspace、多行 Enter 提交口径、垂直首选列、水平滚动与绘制、拖拽自动滚动、无障碍只读与 `SetValue` 换行折叠/截断/同值不触发、富文本多节点选区导出），`examples/stage8_selection_remaining/` 的 `edit_autoscroll` 期望同步为按时间推进（`y=12 x=13`）。
+- `crates/lx/tests/lxui.rs::stage8_text_input_remaining_ports_cpui_editing_assertions` 同步逐行断言（共 10 行）。
+- 边界：不做 IME 预编辑/提交、undo/redo、软折行下的 Home/End、`max_rows` 自动增高、多行滚轮滚动与光标跟随纵向滚动；拖拽自动滚动只按事件时间推进，不设速度上限；`max_length` 按 Unicode 字符（标量值）计数而非字素簇。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

@@ -431,6 +431,10 @@ pub struct Widget {
     pub revealable: bool,
     /// 当前是否已显示明文（由 dispatch 按跨帧切换状态写入）。
     pub revealed: bool,
+    /// 只读输入：可聚焦、可选中、可复制，但键入/删除/粘贴/剪切不改内容（对齐 cpui `TextInput::read_only`）。
+    pub read_only: bool,
+    /// 最大字符数限制（按 Unicode 字符计数；`Option::None` 为不限，对齐 cpui `TextInput::max_length`）。
+    pub max_length: Option<usize>,
     /// 文本可选中（对齐 cpui `Text::selectable`）：拖选/双击选词/三击全选并支持复制。
     pub selectable: bool,
     /// 本帧选区起止字节偏移（dispatch 按 `InputState.selection` 写入，绘制高亮用）。
@@ -575,6 +579,8 @@ impl Widget {
             password: false,
             revealable: false,
             revealed: false,
+            read_only: false,
+            max_length: Option::None,
             selectable: false,
             sel_start: 0usize,
             sel_end: 0usize,
@@ -1062,6 +1068,20 @@ impl Widget {
     fn revealable(self): Widget {
         let mut w = self
         w.revealable = true
+        return w
+    }
+
+    /// 只读输入：可聚焦、可选中、可复制，但不可编辑（对齐 cpui `TextInput::read_only`）。
+    fn read_only(self): Widget {
+        let mut w = self
+        w.read_only = true
+        return w
+    }
+
+    /// 最大字符数限制（按 Unicode 字符计数，对齐 cpui `TextInput::max_length`）。
+    fn max_length(self, n: usize): Widget {
+        let mut w = self
+        w.max_length = Option::Some(n)
         return w
     }
 

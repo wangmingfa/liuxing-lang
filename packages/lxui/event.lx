@@ -264,6 +264,10 @@ pub struct InputState {
     pub editing_focus: bool,
     /// 当前文本选择（可选中标签或文本输入，按节点 id 归属；无选区为 None）。
     pub selection: Option<TextSelection>,
+    /// 多行垂直移动的首选列（按字素列计数；跨帧保持，直到横向移动/编辑/指针按下清空）。
+    pub goal_col: Option<usize>,
+    /// 首选列所属的编辑控件 id。
+    pub goal_id: u64,
     /// 本帧复制到剪贴板的文本（帧首清空；复制时写入，对齐 cpui 帧输出 `ctx.clipboard`）。
     pub clipboard: str,
     /// 本帧是否发生过复制。
@@ -368,6 +372,8 @@ impl InputState {
             text: "",
             editing_focus: false,
             selection: Option::None,
+            goal_col: Option::None,
+            goal_id: 0u64,
             clipboard: "",
             copied: false,
             claimed_shortcuts: Vec::new(),

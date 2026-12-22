@@ -22,6 +22,7 @@ use @event::call
 use @event::key_equals
 use @event::keys_contain
 use @event::take
+use @font::text_width
 use @geom::Point
 use @geom::Rect
 use @id::Id
@@ -47,9 +48,11 @@ use @sort::SortDirection
 use @sort::copy_sort
 use @theme::MotionEffect
 use @theme::Theme
+use @text::graphemes
 use @theme::ThemeRuntime
 use @widget::Content
 use @widget::Widget
+use @widget::mask_text
 use @widget::reveal_button_rect
 use @widget::spans_text
 
@@ -58,6 +61,13 @@ pub const MAX_STABLE_PASSES: i32 = 8
 
 /// 节点父链哨兵（`LayoutTree` 用 `0xFFFFFFFF` 表示无父）。
 const NO_PARENT: u32 = 4294967295u32
+
+fn copy_opt_usize(o: &Option<usize>): Option<usize> {
+    return match o {
+        Option::Some(v) => Option::Some(v),
+        Option::None => Option::None,
+    }
+}
 
 fn opt_eq(a: &Option<u64>, b: u64): bool {
     return match a {
@@ -734,25 +744,49 @@ fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
 
 fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str): bool {
     if id.raw == target {
+        if w.read_only {
+            return false
+        }
+        let multi = is_multiline(& * w)
+        let mut next_text = normalize_newlines(text, multi)
+        match &w.max_length {
+            Option::Some(lim) => {
+                next_text = take_chars(next_text, lim)
+            }
+            Option::None => {}
+        }
+        let mut cur_text = ""
+        match &w.content {
+            Content::TextInput { text: t, .. } => { cur_text = t }
+            Content::Textarea { text: t, .. } => { cur_text = t }
+            Content::NumberInput { text: t, .. } => { cur_text = t }
+            Content::Select { text: t, .. } => { cur_text = t }
+            Content::Combobox { text: t, .. } => { cur_text = t }
+            Content::TimeInput { text: t, .. } => { cur_text = t }
+            _ => { return false }
+        }
+        if next_text == cur_text {
+            return false
+        }
         let mut next: Option<Content> = Option::None
         match &w.content {
             Content::TextInput { placeholder, .. } => {
-                next = Option::Some(Content::TextInput { text: text, placeholder: placeholder })
+                next = Option::Some(Content::TextInput { text: next_text, placeholder: placeholder })
             }
             Content::Textarea { placeholder, .. } => {
-                next = Option::Some(Content::Textarea { text: text, placeholder: placeholder })
+                next = Option::Some(Content::Textarea { text: next_text, placeholder: placeholder })
             }
             Content::NumberInput { placeholder, .. } => {
-                next = Option::Some(Content::NumberInput { text: text, placeholder: placeholder })
+                next = Option::Some(Content::NumberInput { text: next_text, placeholder: placeholder })
             }
             Content::Select { placeholder, .. } => {
-                next = Option::Some(Content::Select { text: text, placeholder: placeholder })
+                next = Option::Some(Content::Select { text: next_text, placeholder: placeholder })
             }
             Content::Combobox { placeholder, .. } => {
-                next = Option::Some(Content::Combobox { text: text, placeholder: placeholder })
+                next = Option::Some(Content::Combobox { text: next_text, placeholder: placeholder })
             }
             Content::TimeInput { placeholder, .. } => {
-                next = Option::Some(Content::TimeInput { text: text, placeholder: placeholder })
+                next = Option::Some(Content::TimeInput { text: next_text, placeholder: placeholder })
             }
             _ => {}
         }
@@ -780,7 +814,6 @@ fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str): bool {
     }
     return false
 }
-
 fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
     if id.raw == target {
         let mut next: Option<Content> = Option::None
@@ -906,6 +939,17 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     }
 
     let mut r = response_for(& * state, id, rect, focusable, wheel_on)
+    let editing = is_text_editing(& * w)
+    if editing {
+        // 文本编辑的变化/粘贴/提交按实际动作上报（只读不报粘贴，多行 Enter 不提交）。
+        r.chg = false
+        if w.read_only {
+            r.pst = false
+        }
+        if is_multiline(& * w) {
+            r.sub = false
+        }
+    }
     w.hovered = r.hov
     if closable && r.clk {
         r.cls = true
@@ -953,7 +997,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             _ => 0u8,
         }
         let cr = content_box(&rect, &w.style)
-        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, w.letter_spacing, w.line_height, clamp, false)
+        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, w.letter_spacing, w.line_height, clamp, false, 0.0f32)
     } else if is_text_editing(& * w) {
         let mut text = ""
         let mut wrap = false
@@ -971,7 +1015,11 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
         let tr = input_text_box(&rect)
         let pw = w.password && !w.revealed
-        update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc, 0.0f32, 0.0f32, 0u32, pw)
+        let mut sx = 0.0f32
+        if !wrap {
+            sx = w.scroll_x as f32
+        }
+        update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc, 0.0f32, 0.0f32, 0u32, pw, sx)
     }
 
     if !w.widget_keys.is_empty() {
@@ -1007,8 +1055,53 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             }
             let pw = w.password && !w.revealed
             let multi = is_multiline(& * w)
-            if handle_text_editing(&mut * state, &mut * w, id, etext, pw, multi, &mut * sc) {
+            let ro = w.read_only
+            let max_len = copy_opt_usize(&w.max_length)
+            if handle_text_editing(&mut * state, &mut * w, id, etext, pw, multi, ro, &max_len, &mut * sc) {
                 r.chg = true
+            }
+            // 单行输入框水平滚动跟随光标（对齐 cpui `scroll_to`）。
+            let is_single_input = match &w.content {
+                Content::TextInput { .. } => true,
+                _ => false,
+            }
+            if is_single_input && !multi {
+                let mut final_text = ""
+                match &w.content {
+                    Content::TextInput { text: t, .. } => { final_text = t }
+                    _ => {}
+                }
+                let mut shown = final_text
+                if pw {
+                    shown = mask_text(final_text)
+                }
+                let mut caret_pos = shown.len()
+                match &state.selection {
+                    Option::Some(sel) => if sel.id == id {
+                        let mut c = sel.caret
+                        if c > final_text.len() {
+                            c = final_text.len()
+                        }
+                        if pw {
+                            caret_pos = masked_offset(final_text, c)
+                        } else {
+                            caret_pos = c
+                        }
+                    },
+                    Option::None => {}
+                }
+                if caret_pos > shown.len() {
+                    caret_pos = shown.len()
+                }
+                let mut tr = input_text_box(&rect)
+                if w.shows_reveal() {
+                    let br = reveal_button_rect(&rect, 1.0f32)
+                    tr = Rect::new(tr.x, tr.y, tr.width - br.width, tr.height)
+                }
+                let caret_x = text_width(shown[0..caret_pos], 14.0f32, 1.0f32)
+                let extent_x = text_width(shown, 14.0f32, 1.0f32) + 2.0f32
+                let s = fit_scroll(caret_x, 2.0f32, w.scroll_x as f32, extent_x, tr.width)
+                w.scroll_x = s as i32
             }
         }
         if is_activation(& * w) {
@@ -1080,38 +1173,67 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             Option::None => {}
         }
         if dragging {
-            let step = 16i32
-            if rect.height > 0.0f32 {
-                let edge = ((rect.height / 6.0f32).max(32.0f32).min(96.0f32)).min(rect.height / 4.0f32)
-                if state.py > rect.bottom() - edge {
-                    w.scroll_y = w.scroll_y + step
-                } else if state.py < rect.y + edge {
-                    let ny = w.scroll_y - step
-                    if ny < 0i32 {
-                        w.scroll_y = 0
-                    } else {
-                        w.scroll_y = ny
-                    }
+            let mut dt = state.dt
+            if state.has_time {
+                let d = state.time - state.last_time
+                if d > 0.0 {
+                    dt = d as f32
                 }
             }
-            if scroll_both || w.both_axes {
-                if rect.width > 0.0f32 {
-                    let edge_x = ((rect.width / 6.0f32).max(32.0f32).min(96.0f32)).min(rect.width / 4.0f32)
-                    if state.px > rect.right() - edge_x {
-                        w.scroll_x = w.scroll_x + step
-                    } else if state.px < rect.x + edge_x {
-                        let nx = w.scroll_x - step
-                        if nx < 0i32 {
-                            w.scroll_x = 0
-                        } else {
-                            w.scroll_x = nx
+            if dt > 0.0f32 {
+                if rect.height > 0.0f32 {
+                    let band = ((rect.height / 6.0f32).max(32.0f32).min(96.0f32)).min(rect.height / 4.0f32)
+                    if band > 0.0f32 {
+                        let mut toward = 0.0f32
+                        let mut active = false
+                        if state.py > rect.bottom() - band {
+                            let t = 1.0f32 - (rect.bottom() - state.py) / band
+                            toward = if t > 1.0f32 { 1.0f32 } else { t }
+                            active = true
+                        } else if state.py < rect.y + band {
+                            let t = (state.py - rect.y) / band - 1.0f32
+                            toward = if t < - 1.0f32 { -1.0f32 } else { t }
+                            active = true
+                        }
+                        if active {
+                            let ny = w.scroll_y as f32 + toward * 960.0f32 * dt
+                            if ny < 0.0f32 {
+                                w.scroll_y = 0
+                            } else {
+                                w.scroll_y = ny as i32
+                            }
+                        }
+                    }
+                }
+                if scroll_both || w.both_axes {
+                    if rect.width > 0.0f32 {
+                        let band_x = ((rect.width / 6.0f32).max(32.0f32).min(96.0f32)).min(rect.width / 4.0f32)
+                        if band_x > 0.0f32 {
+                            let mut toward = 0.0f32
+                            let mut active = false
+                            if state.px > rect.right() - band_x {
+                                let t = 1.0f32 - (rect.right() - state.px) / band_x
+                                toward = if t > 1.0f32 { 1.0f32 } else { t }
+                                active = true
+                            } else if state.px < rect.x + band_x {
+                                let t = (state.px - rect.x) / band_x - 1.0f32
+                                toward = if t < - 1.0f32 { -1.0f32 } else { t }
+                                active = true
+                            }
+                            if active {
+                                let nx = w.scroll_x as f32 + toward * 960.0f32 * dt
+                                if nx < 0.0f32 {
+                                    w.scroll_x = 0
+                                } else {
+                                    w.scroll_x = nx as i32
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
-
     let n = w.children.len()
     let mut k: usize = 0
     let mut next_col = col_local
@@ -1153,7 +1275,7 @@ fn input_text_box(rect: &Rect): Rect {
 
 /// 更新节点上的文本选择状态（按下起选、拖动扩展、双击选词、三击全选、Escape 折叠），
 /// 并把本帧选区范围写回 `Widget.sel_start/sel_end` 供绘制高亮与复制。
-fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, rect: &Rect, size: f32, wrap: bool, acode: u8, sc: &mut SelCtx, spacing: f32, line_h: f32, clamp: u32, password: bool) {
+fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, rect: &Rect, size: f32, wrap: bool, acode: u8, sc: &mut SelCtx, spacing: f32, line_h: f32, clamp: u32, password: bool, scroll_x: f32) {
     let align = match acode {
         1u8 => Align::Center,
         2u8 => Align::End,
@@ -1163,7 +1285,8 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     if state.pressed_left && opt_eq(&state.press_started_id, id) {
         pressed_here = true
         sc.touched = true
-        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
+        state.goal_col = Option::None
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         let mut anchor = pos
         if state.shift {
             match &state.selection {
@@ -1177,7 +1300,8 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     }
     if state.clicked && opt_eq(&state.click_id, id) && state.clicks >= 2 {
         sc.touched = true
-        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
+        state.goal_col = Option::None
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         if state.clicks == 2 && !password {
             let (ws, we) = word_range(text, pos)
             state.selection = Option::Some(TextSelection { id: id, anchor: ws, caret: we })
@@ -1186,7 +1310,7 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
         }
     }
     if !pressed_here && opt_eq(&state.press, id) && (state.buttons & 1) != 0 {
-        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         let mut anchor = pos
         match &state.selection {
             Option::Some(sel) => if sel.id == id {
@@ -1355,18 +1479,139 @@ fn replace_range(text: str, start: usize, end: usize, insert: str): str {
     return out
 }
 
-/// 单行输入把粘贴文本中的换行折叠为空格（对齐 cpui `flatten(text, false)`）。
-fn flatten_newlines(s: str): str {
+/// 换行归一化（对齐 cpui `flatten(text, multiline)`）：`\r\n`/`\r` 归一为 `\n`；
+/// 单行输入把换行折叠为空格。
+fn normalize_newlines(s: str, multiline: bool): str {
     let mut out = ""
+    let mut prev_cr = false
     for ch in s.chars() {
         let cp = ch as u32
-        if cp == 10u32 || cp == 13u32 {
-            out = out + " "
+        if cp == 13u32 {
+            if multiline {
+                out = out + "\n"
+            } else {
+                out = out + " "
+            }
+            prev_cr = true
+        } else if cp == 10u32 {
+            if !prev_cr {
+                if multiline {
+                    out = out + "\n"
+                } else {
+                    out = out + " "
+                }
+            }
+            prev_cr = false
         } else {
             out = out + char_str(ch)
+            prev_cr = false
         }
     }
     return out
+}
+
+/// 按 Unicode 字符计数（max_length 口径）。
+fn char_count(s: str): usize {
+    let mut n = 0usize
+    for ch in s.chars() {
+        n = n + 1
+    }
+    return n
+}
+
+/// 取前 `limit` 个字符。
+fn take_chars(s: str, limit: usize): str {
+    let mut out = ""
+    let mut n = 0usize
+    for ch in s.chars() {
+        if n < limit {
+            out = out + char_str(ch)
+            n = n + 1
+        }
+    }
+    return out
+}
+
+/// 计算一次插入在 `max_length` 下的可用结果：返回 (是否执行替换, 截断后的插入文本)。
+/// 已超长且无选区时拒绝增长；替换选区会释放空间；选区非空时即使截断为空也删除选区（对齐 cpui）。
+fn cap_insert(cur: str, s: usize, e: usize, ins: str, limit: &Option<usize>): (bool, str) {
+    let mut ok = true
+    let mut out = ins
+    match limit {
+        Option::Some(lim) => {
+            let total = char_count(cur)
+            let selected = char_count(cur[s..e])
+            let kept = total - selected
+            let mut room = 0usize
+            if lim > kept {
+                room = lim - kept
+            }
+            if room == 0usize {
+                out = ""
+                if e > s {
+                    ok = true
+                } else {
+                    ok = false
+                }
+            } else {
+                ok = true
+                out = take_chars(ins, room)
+            }
+        }
+        Option::None => {}
+    }
+    return (ok, out)
+}
+
+/// 行内第 `goal` 个字素列对应的字节偏移（超过行尾夹到 `le`）。
+fn line_col_pos(text: str, ls: usize, le: usize, goal: usize): usize {
+    if le <= ls {
+        return le
+    }
+    let gs = graphemes(text[ls..le])
+    if goal >= gs.len() {
+        return le
+    }
+    let mut off = ls
+    let mut i: usize = 0
+    while i < goal {
+        off = off + gs[i].len()
+        i = i + 1
+    }
+    return off
+}
+
+/// 密码掩码文本中，原文字节偏移 `pos` 对应的掩码字节偏移（每字素一个 `•`）。
+fn masked_offset(text: str, pos: usize): usize {
+    let mut p = pos
+    if p > text.len() {
+        p = text.len()
+    }
+    let gs = graphemes(text[0..p])
+    return gs.len() * "•".len()
+}
+
+/// 单行输入水平滚动跟随光标（对齐 cpui `scroll_to`/`fit`）。
+fn fit_scroll(pos: f32, len: f32, scroll: f32, extent: f32, view: f32): f32 {
+    let mut s = scroll
+    if s > pos {
+        s = pos
+    }
+    let right = pos + len - view
+    if s < right {
+        s = right
+    }
+    let mut max_s = extent - view
+    if max_s < 0.0f32 {
+        max_s = 0.0f32
+    }
+    if s > max_s {
+        s = max_s
+    }
+    if s < 0.0f32 {
+        s = 0.0f32
+    }
+    return s
 }
 
 fn set_content_text(w: &mut Widget, next: str): bool {
@@ -1413,7 +1658,7 @@ fn is_multiline(w: &Widget): bool {
 /// 处理聚焦文本编辑控件的键盘编辑：方向/Home/End/Word 移动、Shift 扩展选区、
 /// Backspace/Delete/Enter/Space/字符输入、粘贴（单行折叠换行）、全选/复制/剪切。
 /// 返回文本是否变化；选区写回 `state.selection` 与 `Widget.sel_start/sel_end`。
-fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, sc: &mut SelCtx): bool {
+fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, read_only: bool, max_len: &Option<usize>, sc: &mut SelCtx): bool {
     let mut changed = false
     let mut cur = text
     let mut anchor = cur.len()
@@ -1447,14 +1692,12 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     }
     // 粘贴文本（快捷键或 Event::Paste；未注入文本且装了宿主桥时读系统剪贴板）。
     let mut paste_text = ""
-    if state.pasted {
+    if state.pasted && !read_only {
         paste_text = state.text
         if paste_text.len() == 0 && state.clipboard_bridged {
             paste_text = state.clipboard_read()
         }
-        if !multiline {
-            paste_text = flatten_newlines(paste_text)
-        }
+        paste_text = normalize_newlines(paste_text, multiline)
     }
     // 按键按到达顺序处理。
     let shift = state.shift
@@ -1466,6 +1709,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         let mut do_insert = false
         match &kk {
             Key::Left => {
+                state.goal_col = Option::None
                 let s = min_usize(anchor, caret)
                 if anchor != caret && !shift {
                     caret = s
@@ -1478,6 +1722,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::Right => {
+                state.goal_col = Option::None
                 let e = max_usize(anchor, caret)
                 if anchor != caret && !shift {
                     caret = e
@@ -1490,6 +1735,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::WordLeft => {
+                state.goal_col = Option::None
                 if password {
                     caret = 0usize
                 } else {
@@ -1500,6 +1746,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::WordRight => {
+                state.goal_col = Option::None
                 if password {
                     caret = cur.len()
                 } else {
@@ -1510,6 +1757,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::Home => {
+                state.goal_col = Option::None
                 if multiline {
                     caret = line_start(cur, caret)
                 } else {
@@ -1520,6 +1768,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::End => {
+                state.goal_col = Option::None
                 if multiline {
                     caret = line_end(cur, caret)
                 } else {
@@ -1532,20 +1781,31 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             Key::Up => {
                 if multiline {
                     let ls = line_start(cur, caret)
+                    let mut goal = 0usize
+                    let mut has_goal = false
+                    if state.goal_id == id {
+                        match &state.goal_col {
+                            Option::Some(g) => {
+                                goal = g
+                                has_goal = true
+                            }
+                            Option::None => {}
+                        }
+                    }
+                    if !has_goal {
+                        goal = graphemes(cur[ls..caret]).len()
+                        state.goal_id = id
+                        state.goal_col = Option::Some(goal)
+                    }
                     if ls == 0usize {
                         caret = 0usize
                     } else {
-                        let col = caret - ls
                         let pe = ls - 1usize
                         let ps = line_start(cur, pe)
-                        let target = ps + col
-                        if target > pe {
-                            caret = pe
-                        } else {
-                            caret = target
-                        }
+                        caret = line_col_pos(cur, ps, pe, goal)
                     }
                 } else {
+                    state.goal_col = Option::None
                     caret = 0usize
                 }
                 if !shift {
@@ -1555,21 +1815,32 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             Key::Down => {
                 if multiline {
                     let le = line_end(cur, caret)
+                    let ls = line_start(cur, caret)
+                    let mut goal = 0usize
+                    let mut has_goal = false
+                    if state.goal_id == id {
+                        match &state.goal_col {
+                            Option::Some(g) => {
+                                goal = g
+                                has_goal = true
+                            }
+                            Option::None => {}
+                        }
+                    }
+                    if !has_goal {
+                        goal = graphemes(cur[ls..caret]).len()
+                        state.goal_id = id
+                        state.goal_col = Option::Some(goal)
+                    }
                     if le >= cur.len() {
                         caret = cur.len()
                     } else {
-                        let ls = line_start(cur, caret)
-                        let col = caret - ls
                         let ns = le + 1usize
                         let ne = line_end(cur, ns)
-                        let target = ns + col
-                        if target > ne {
-                            caret = ne
-                        } else {
-                            caret = target
-                        }
+                        caret = line_col_pos(cur, ns, ne, goal)
                     }
                 } else {
+                    state.goal_col = Option::None
                     caret = cur.len()
                 }
                 if !shift {
@@ -1577,99 +1848,130 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::Backspace => {
-                let s = min_usize(anchor, caret)
-                let e = max_usize(anchor, caret)
-                if e > s {
-                    cur = replace_range(cur, s, e, "")
-                    caret = s
-                    anchor = s
-                    changed = true
-                } else if caret > 0usize {
-                    let p = prev_boundary(cur, caret)
-                    if p < caret {
-                        cur = replace_range(cur, p, caret, "")
-                        caret = p
-                        anchor = p
+                if !read_only {
+                    state.goal_col = Option::None
+                    let s = min_usize(anchor, caret)
+                    let e = max_usize(anchor, caret)
+                    if e > s {
+                        cur = replace_range(cur, s, e, "")
+                        caret = s
+                        anchor = s
                         changed = true
+                    } else if caret > 0usize {
+                        let p = prev_boundary(cur, caret)
+                        if p < caret {
+                            cur = replace_range(cur, p, caret, "")
+                            caret = p
+                            anchor = p
+                            changed = true
+                        }
                     }
                 }
             }
             Key::Delete => {
-                let s = min_usize(anchor, caret)
-                let e = max_usize(anchor, caret)
-                if e > s {
-                    cur = replace_range(cur, s, e, "")
-                    caret = s
-                    anchor = s
-                    changed = true
-                } else {
-                    let nx = next_boundary(cur, caret)
-                    if nx > caret {
-                        cur = replace_range(cur, caret, nx, "")
-                        anchor = caret
+                if !read_only {
+                    state.goal_col = Option::None
+                    let s = min_usize(anchor, caret)
+                    let e = max_usize(anchor, caret)
+                    if e > s {
+                        cur = replace_range(cur, s, e, "")
+                        caret = s
+                        anchor = s
                         changed = true
+                    } else {
+                        let nx = next_boundary(cur, caret)
+                        if nx > caret {
+                            cur = replace_range(cur, caret, nx, "")
+                            anchor = caret
+                            changed = true
+                        }
                     }
                 }
             }
             Key::Enter => {
-                if multiline {
+                if multiline && !read_only {
                     insert = "\n"
                     do_insert = true
                 }
             }
             Key::Space => {
-                insert = " "
-                do_insert = true
+                if !read_only {
+                    insert = " "
+                    do_insert = true
+                }
             }
             Key::Ch { c } => {
-                insert = char_str(c)
-                do_insert = true
+                if !read_only {
+                    insert = char_str(c)
+                    do_insert = true
+                }
             }
             _ => {}
         }
         if do_insert {
+            state.goal_col = Option::None
             let s = min_usize(anchor, caret)
             let e = max_usize(anchor, caret)
-            cur = replace_range(cur, s, e, insert)
-            caret = s + insert.len()
-            anchor = caret
-            changed = true
+            let pair = cap_insert(cur, s, e, insert, max_len)
+            if pair.0 {
+                cur = replace_range(cur, s, e, pair.1)
+                caret = s + pair.1.len()
+                anchor = caret
+                if pair.1.len() > 0 || e > s {
+                    changed = true
+                }
+            }
         }
         ki = ki + 1
     }
     // 粘贴文本替换选区/插入。
     if paste_text.len() > 0 {
+        state.goal_col = Option::None
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
-        cur = replace_range(cur, s, e, paste_text)
-        caret = s + paste_text.len()
-        anchor = caret
-        changed = true
+        let pair = cap_insert(cur, s, e, paste_text, max_len)
+        if pair.0 {
+            cur = replace_range(cur, s, e, pair.1)
+            caret = s + pair.1.len()
+            anchor = caret
+            if pair.1.len() > 0 || e > s {
+                changed = true
+            }
+        }
     }
     // 本帧字符输入（Event::Char）。
-    match &state.last_char {
-        Option::Some(c) => {
-            let ins = char_str(c)
-            let s = min_usize(anchor, caret)
-            let e = max_usize(anchor, caret)
-            cur = replace_range(cur, s, e, ins)
-            caret = s + ins.len()
-            anchor = caret
-            changed = true
+    if !read_only {
+        match &state.last_char {
+            Option::Some(c) => {
+                state.goal_col = Option::None
+                let ins = char_str(c)
+                let s = min_usize(anchor, caret)
+                let e = max_usize(anchor, caret)
+                let pair = cap_insert(cur, s, e, ins, max_len)
+                if pair.0 {
+                    cur = replace_range(cur, s, e, pair.1)
+                    caret = s + pair.1.len()
+                    anchor = caret
+                    if pair.1.len() > 0 || e > s {
+                        changed = true
+                    }
+                }
+            }
+            Option::None => {}
         }
-        Option::None => {}
     }
-    // 剪切快捷键（有选区且非密码框）；复制由 dispatch 末尾按 sc.text 统一处理。
+    // 剪切快捷键（有选区且非密码框、非只读）；复制由 dispatch 末尾按 sc.text 统一处理。
     let sn2 = state.shortcuts.len()
     let mut ci: usize = 0
     while ci < sn2 {
         let sh = state.shortcuts[ci]
-        if sh.pastes() {
+        if sh.pastes() && !read_only {
             claim_shortcut(&mut * state, sh)
         }
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
-        if sh.cuts() && e > s && !password {
+        if sh.cuts() && e > s && !password && !read_only {
+            state.goal_col = Option::None
             let picked = cur[s..e]
             state.clipboard = picked
             state.copied = true
@@ -1711,7 +2013,6 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     }
     return changed
 }
-
 fn node_index(tree: &LayoutTree, id: u64): i64 {
     let n = tree.nodes.len()
     let mut k: usize = 0

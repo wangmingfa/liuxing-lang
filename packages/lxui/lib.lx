@@ -728,6 +728,19 @@
 //!   切外观 → 同帧重建重排）与外观渐入逐帧断言（中间色、结束落到目标、每帧重复设置
 //!   不重启动画、`advance(1s)` 直接落定），共 10 行断言。
 
+//! 阶段 8 测试移植第二十二批（设计稿 §7.95）：
+//! - `widget.lx` 新增 `read_only`/`max_length` 字段与链式方法（`Widget::read_only()`/
+//!   `Widget::max_length(n)`）；`accessibility.lx` 导出 `A11yState.read_only` 并拒绝只读控件的
+//!   `SetValue`；
+//! - `dispatch.lx` 文本编辑：只读控件可聚焦/选中/复制/提交但不可改；`max_length` 按 Unicode 字符
+//!   计数在键入/粘贴/替换选区时截断或拒绝；粘贴空文本与无实际变化不触发 `on_change`；多行 Enter
+//!   仅多行可编辑控件插入换行（单行触发提交）；多行上下移动跨帧保持首选列（`InputState.goal_col`）；
+//!   单行输入按光标位置水平滚动（`Widget.scroll_x`）并在 `paint.lx` 裁剪绘制；拖拽自动滚动按
+//!   事件时间差与 960px/s 速度推进；
+//! - `accessibility.lx` 对富文本 `Link`/`Tag` 子节点按选区导出 `selection_start`/`selection_end`/
+//!   `selected_text`；
+//! - 新增 `examples/stage8_text_input_remaining/`（10 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

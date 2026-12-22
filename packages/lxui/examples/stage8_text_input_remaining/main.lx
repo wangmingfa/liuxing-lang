@@ -1,0 +1,543 @@
+// lxui 阶段 8 测试移植第二十二批：对照 cpui 集成测试 editing.rs 移植文本输入剩余能力
+// （只读可复制不可改、max_length 输入/粘贴/替换选区/超长保持、粘贴空文本 changed 口径、
+// 单行水平滚动跟随光标、多行垂直移动首选列、拖拽自动滚动按时间速度、无障碍只读状态与
+// SetValue 限制、多节点富文本选区导出）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_text_input_remaining/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_LINK
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::apply_states
+use lxui::dispatch::dispatch
+use lxui::dispatch::find_response
+use lxui::event::advance
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::event::push_shortcut
+use lxui::event::request_focus
+use lxui::event::set_shift
+use lxui::event::Shortcut
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+let mut g_changes: i32 = 0
+
+fn on_ch() {
+    g_changes = g_changes + 1
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn find_label(nodes: &Vec<A11yNode>, role: u32, label: str): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role && nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn node_sel_text(nodes: &Vec<A11yNode>, id: u64): str {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selected_text
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn node_sel_start(nodes: &Vec<A11yNode>, id: u64): usize {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selection_start
+        }
+        i = i + 1
+    }
+    return 0usize
+}
+
+fn node_sel_end(nodes: &Vec<A11yNode>, id: u64): usize {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].selection_end
+        }
+        i = i + 1
+    }
+    return 0usize
+}
+
+fn node_read_only(nodes: &Vec<A11yNode>, id: u64): bool {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].states.read_only
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn node_value(nodes: &Vec<A11yNode>, id: u64): str {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].value
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn rect_for(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn step(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, evs)
+}
+
+fn step_resp(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>, id: u64): (bool, bool, bool) {
+    let rs = dispatch(&mut * st, &mut * root, tree, evs)
+    let mut chg = false
+    let mut pst = false
+    let mut sub = false
+    match find_response(&rs, id) {
+        Option::Some(r) => {
+            chg = r.changed()
+            pst = r.pasted()
+            sub = r.submitted()
+        }
+        Option::None => {}
+    }
+    return (chg, pst, sub)
+}
+
+fn paste_event(st: &mut InputState, text: str): Vec<Event> {
+    st.text = text
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Paste)
+    return evs
+}
+
+fn char_event(c: char): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Char { c: c })
+    return evs
+}
+
+fn press_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn release(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    step(st, root, tree, &evs)
+}
+
+fn single_input(value: str): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_input_value(value, "输入").focusable(true))
+    return Widget::column(0.0f32, 0.0f32, kids)
+}
+
+fn input_value(root: &Widget): str {
+    return match &root.children[0].content {
+        Content::TextInput { text, .. } => text,
+        Content::Textarea { text, .. } => text,
+        _ => "",
+    }
+}
+
+fn sel_caret(st: &InputState): usize {
+    return match &st.selection {
+        Option::Some(sel) => sel.caret,
+        Option::None => 0usize,
+    }
+}
+
+fn sel_anchor(st: &InputState): usize {
+    return match &st.selection {
+        Option::Some(sel) => sel.anchor,
+        Option::None => 0usize,
+    }
+}
+
+fn diff_pixels(a: &Bitmap, b: &Bitmap): i32 {
+    let n = a.pixels.len()
+    let mut i: usize = 0
+    let mut cnt: i32 = 0
+    while i < n {
+        if a.pixels[i] != b.pixels[i] {
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    return cnt
+}
+
+fn main() {
+    let no_evs: Vec<Event> = Vec::new()
+
+    // ---- 1. 粘贴空文本：pasted=true 但 changed=false ----
+    let mut st1 = InputState::new()
+    let mut root1 = single_input("keep")
+    let tree1 = layout_widget(&root1, 300.0f32, 80.0f32)
+    let id1 = find_role(&extract_accessibility(&root1), ROLE_TEXTBOX)
+    request_focus(&mut st1, id1)
+    let ev1 = paste_event(&mut st1, "")
+    let r1 = step_resp(&mut st1, &mut root1, &tree1, &ev1, id1)
+    println(`input_paste_empty pasted=${r1.1} changed=${r1.0} text=${input_value(&root1)}`)
+    let mut st1b = InputState::new()
+    let mut root1b = single_input("")
+    let tree1b = layout_widget(&root1b, 300.0f32, 80.0f32)
+    let id1b = find_role(&extract_accessibility(&root1b), ROLE_TEXTBOX)
+    request_focus(&mut st1b, id1b)
+    let ev1b = paste_event(&mut st1b, "粘贴")
+    let r1b = step_resp(&mut st1b, &mut root1b, &tree1b, &ev1b, id1b)
+    println(`input_paste_text pasted=${r1b.1} changed=${r1b.0} text=${input_value(&root1b)}`)
+
+    // ---- 2. 只读输入：可聚焦/全选/复制/单行 Enter 提交，但键入/删除/粘贴/剪切不改内容 ----
+    let mut st2 = InputState::new()
+    let mut kids2: Vec<Widget> = Vec::new()
+    kids2.push(Widget::text_input_value("只读的内容", "输入").read_only().focusable(true))
+    let mut root2 = Widget::column(0.0f32, 0.0f32, kids2)
+    let tree2 = layout_widget(&root2, 300.0f32, 80.0f32)
+    let id2 = find_role(&extract_accessibility(&root2), ROLE_TEXTBOX)
+    request_focus(&mut st2, id2)
+    let a11y2 = extract_accessibility_state(&root2, &st2)
+    let ro_state = node_read_only(&a11y2, id2)
+    let ev2p = paste_event(&mut st2, "x")
+    let r2p = step_resp(&mut st2, &mut root2, &tree2, &ev2p, id2)
+    let ev2c = char_event('z')
+    let r2c = step_resp(&mut st2, &mut root2, &tree2, &ev2c, id2)
+    push_key(&mut st2, Key::Backspace)
+    push_key(&mut st2, Key::Delete)
+    step(&mut st2, &mut root2, &tree2, &no_evs)
+    push_shortcut(&mut st2, Shortcut::command('a'))
+    step(&mut st2, &mut root2, &tree2, &no_evs)
+    push_shortcut(&mut st2, Shortcut::command('c'))
+    step(&mut st2, &mut root2, &tree2, &no_evs)
+    let copy2 = "" + st2.clipboard
+    push_shortcut(&mut st2, Shortcut::command('x'))
+    step(&mut st2, &mut root2, &tree2, &no_evs)
+    let cut2 = st2.clipboard.len()
+    push_key(&mut st2, Key::Enter)
+    let r2e = step_resp(&mut st2, &mut root2, &tree2, &no_evs, id2)
+    println(`input_readonly read_only=${ro_state} pasted=${r2p.1} changed=${r2p.0} text=${input_value(&root2)} copy=${copy2} cut=${cut2} submit=${r2e.2}`)
+
+    // ---- 3. max_length：键入/粘贴截断、替换选区释放空间、已超长保持 ----
+    let mut st3 = InputState::new()
+    let mut kids3: Vec<Widget> = Vec::new()
+    kids3.push(Widget::text_input_value("中文", "输入").max_length(4usize).focusable(true))
+    let mut root3 = Widget::column(0.0f32, 0.0f32, kids3)
+    let tree3 = layout_widget(&root3, 300.0f32, 80.0f32)
+    let id3 = find_role(&extract_accessibility(&root3), ROLE_TEXTBOX)
+    request_focus(&mut st3, id3)
+    let ev3a = char_event('a')
+    step(&mut st3, &mut root3, &tree3, &ev3a)
+    let ev3b = char_event('b')
+    step(&mut st3, &mut root3, &tree3, &ev3b)
+    let ev3c = char_event('c')
+    step(&mut st3, &mut root3, &tree3, &ev3c)
+    let typed3 = input_value(&root3)
+    let ev3x = char_event('x')
+    let r3x = step_resp(&mut st3, &mut root3, &tree3, &ev3x, id3)
+    let full3 = input_value(&root3)
+    set_shift(&mut st3, true)
+    push_key(&mut st3, Key::Left)
+    push_key(&mut st3, Key::Left)
+    step(&mut st3, &mut root3, &tree3, &no_evs)
+    set_shift(&mut st3, false)
+    let ev3y = char_event('x')
+    step(&mut st3, &mut root3, &tree3, &ev3y)
+    let ev3z = char_event('y')
+    step(&mut st3, &mut root3, &tree3, &ev3z)
+    let ev3w = char_event('z')
+    step(&mut st3, &mut root3, &tree3, &ev3w)
+    let replaced3 = input_value(&root3)
+
+    let mut st3b = InputState::new()
+    let mut kids3b: Vec<Widget> = Vec::new()
+    kids3b.push(Widget::text_input_value("已经超过四个字", "输入").max_length(4usize).focusable(true))
+    let mut root3b = Widget::column(0.0f32, 0.0f32, kids3b)
+    let tree3b = layout_widget(&root3b, 300.0f32, 80.0f32)
+    let id3b = find_role(&extract_accessibility(&root3b), ROLE_TEXTBOX)
+    request_focus(&mut st3b, id3b)
+    push_key(&mut st3b, Key::End)
+    let ev3e = char_event('!')
+    step(&mut st3b, &mut root3b, &tree3b, &ev3e)
+    let overlong3 = input_value(&root3b)
+    push_key(&mut st3b, Key::Backspace)
+    step(&mut st3b, &mut root3b, &tree3b, &no_evs)
+    let back3 = input_value(&root3b)
+
+    let mut st3c = InputState::new()
+    let mut kids3c: Vec<Widget> = Vec::new()
+    kids3c.push(Widget::text_input_value("中文", "输入").max_length(4usize).focusable(true))
+    let mut root3c = Widget::column(0.0f32, 0.0f32, kids3c)
+    let tree3c = layout_widget(&root3c, 300.0f32, 80.0f32)
+    let id3c = find_role(&extract_accessibility(&root3c), ROLE_TEXTBOX)
+    request_focus(&mut st3c, id3c)
+    let ev3p = paste_event(&mut st3c, "abcdef")
+    step(&mut st3c, &mut root3c, &tree3c, &ev3p)
+    let paste3 = input_value(&root3c)
+    println(`input_max_length typed=${typed3} full=${full3} rejected=${!r3x.0} replaced=${replaced3} overlong=${overlong3} backspace=${back3} paste=${paste3}`)
+
+    // ---- 4. 多行 Enter 提交口径：只读/已满不插入也不提交，单行只读仍提交 ----
+    let mut st4a = InputState::new()
+    let mut kids4a: Vec<Widget> = Vec::new()
+    kids4a.push(Widget::textarea_value("ab", "多行", 96.0f32).read_only().focusable(true))
+    let mut root4a = Widget::column(0.0f32, 0.0f32, kids4a)
+    let tree4a = layout_widget(&root4a, 300.0f32, 120.0f32)
+    let id4a = find_role(&extract_accessibility(&root4a), 31u32)
+    request_focus(&mut st4a, id4a)
+    push_key(&mut st4a, Key::End)
+    push_key(&mut st4a, Key::Enter)
+    let r4a = step_resp(&mut st4a, &mut root4a, &tree4a, &no_evs, id4a)
+
+    let mut st4b = InputState::new()
+    let mut kids4b: Vec<Widget> = Vec::new()
+    kids4b.push(Widget::textarea_value("ab", "多行", 96.0f32).max_length(2usize).focusable(true))
+    let mut root4b = Widget::column(0.0f32, 0.0f32, kids4b)
+    let tree4b = layout_widget(&root4b, 300.0f32, 120.0f32)
+    let id4b = find_role(&extract_accessibility(&root4b), 31u32)
+    request_focus(&mut st4b, id4b)
+    push_key(&mut st4b, Key::End)
+    push_key(&mut st4b, Key::Enter)
+    let r4b = step_resp(&mut st4b, &mut root4b, &tree4b, &no_evs, id4b)
+    println(`input_enter multiline_ro_sub=${r4a.2} multiline_max_sub=${r4b.2} multiline_max_text=${input_value(&root4b)} single_ro_sub=${r2e.2}`)
+
+    // ---- 5. 多行垂直移动首选列：短行夹住但不改首选列，横向移动/编辑清空 ----
+    let mut st5 = InputState::new()
+    let mut kids5: Vec<Widget> = Vec::new()
+    kids5.push(Widget::textarea_value("12345678\nx\n12345678", "多行", 96.0f32).focusable(true))
+    let mut root5 = Widget::column(0.0f32, 0.0f32, kids5)
+    let tree5 = layout_widget(&root5, 300.0f32, 120.0f32)
+    let id5 = find_role(&extract_accessibility(&root5), 31u32)
+    request_focus(&mut st5, id5)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    push_key(&mut st5, Key::Up)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let up1 = sel_caret(&st5)
+    push_key(&mut st5, Key::Up)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let up2 = sel_caret(&st5)
+    push_key(&mut st5, Key::Down)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let down1 = sel_caret(&st5)
+    push_key(&mut st5, Key::Down)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let down2 = sel_caret(&st5)
+    push_key(&mut st5, Key::Up)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    set_shift(&mut st5, true)
+    push_key(&mut st5, Key::Up)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    set_shift(&mut st5, false)
+    let sh_anchor = sel_anchor(&st5)
+    let sh_caret = sel_caret(&st5)
+    push_key(&mut st5, Key::Right)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    push_key(&mut st5, Key::Up)
+    step(&mut st5, &mut root5, &tree5, &no_evs)
+    let horiz = sel_caret(&st5)
+
+    let mut st5b = InputState::new()
+    let mut kids5b: Vec<Widget> = Vec::new()
+    kids5b.push(Widget::textarea_value("12345678\nx\n12345678", "多行", 96.0f32).focusable(true))
+    let mut root5b = Widget::column(0.0f32, 0.0f32, kids5b)
+    let tree5b = layout_widget(&root5b, 300.0f32, 120.0f32)
+    let id5b = find_role(&extract_accessibility(&root5b), 31u32)
+    request_focus(&mut st5b, id5b)
+    step(&mut st5b, &mut root5b, &tree5b, &no_evs)
+    push_key(&mut st5b, Key::Up)
+    step(&mut st5b, &mut root5b, &tree5b, &no_evs)
+    let ev5y = char_event('y')
+    step(&mut st5b, &mut root5b, &tree5b, &ev5y)
+    push_key(&mut st5b, Key::Up)
+    step(&mut st5b, &mut root5b, &tree5b, &no_evs)
+    let edit5 = sel_caret(&st5b)
+    println(`input_vertical up1=${up1} up2=${up2} down1=${down1} down2=${down2} shift=${sh_anchor}:${sh_caret} horiz=${horiz} edit=${edit5}`)
+
+    // ---- 6. 单行水平滚动跟随光标与绘制裁剪 ----
+    let mut st6 = InputState::new()
+    let mut kids6: Vec<Widget> = Vec::new()
+    kids6.push(Widget::text_input_value("abcdefghijklmnopqrstuvwxyz", "输入").focusable(true))
+    let mut root6 = Widget::column(0.0f32, 0.0f32, kids6)
+    let tree6 = layout_widget(&root6, 100.0f32, 60.0f32)
+    let id6 = find_role(&extract_accessibility(&root6), ROLE_TEXTBOX)
+    request_focus(&mut st6, id6)
+    push_key(&mut st6, Key::Home)
+    step(&mut st6, &mut root6, &tree6, &no_evs)
+    let bmp_home = render_widget(&root6, 100.0f32, 60.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let scroll_home = root6.children[0].scroll_x
+    push_key(&mut st6, Key::End)
+    step(&mut st6, &mut root6, &tree6, &no_evs)
+    let scroll_end = root6.children[0].scroll_x
+    let bmp_end = render_widget(&root6, 100.0f32, 60.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let paint_diff = diff_pixels(&bmp_home, &bmp_end)
+    push_key(&mut st6, Key::Home)
+    step(&mut st6, &mut root6, &tree6, &no_evs)
+    let scroll_back = root6.children[0].scroll_x
+    println(`input_scroll home=${scroll_home} end=${scroll_end} back=${scroll_back} paint=${paint_diff > 0}`)
+
+    // ---- 7. 拖拽自动滚动按时间速度（dt=0 不动；dt 加倍位移加倍） ----
+    let mut st7a = InputState::new()
+    let mut kids7a: Vec<Widget> = Vec::new()
+    let mut ri: usize = 0
+    while ri < 10usize {
+        kids7a.push(Widget::text(Style::default().w_fill().h(40.0f32), "row", 14.0f32, Color::black()))
+        ri = ri + 1
+    }
+    let mut root7a = Widget::scroll(kids7a)
+    let tree7a = layout_widget(&root7a, 200.0f32, 100.0f32)
+    press_at(&mut st7a, &mut root7a, &tree7a, 50.0f32, 50.0f32)
+    move_to(&mut st7a, &mut root7a, &tree7a, 195.0f32, 95.0f32)
+    let y_dt0 = root7a.scroll_y
+
+    let mut st7b = InputState::new()
+    let mut kids7b: Vec<Widget> = Vec::new()
+    let mut rj: usize = 0
+    while rj < 10usize {
+        kids7b.push(Widget::text(Style::default().w_fill().h(40.0f32), "row", 14.0f32, Color::black()))
+        rj = rj + 1
+    }
+    let mut root7b = Widget::scroll(kids7b)
+    let mut tree7b = layout_widget(&root7b, 200.0f32, 100.0f32)
+    press_at(&mut st7b, &mut root7b, &tree7b, 50.0f32, 50.0f32)
+    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    advance(&mut st7b, 1.0f64 / 60.0f64)
+    let mut evm1: Vec<Event> = Vec::new()
+    evm1.push(Event::Move { x: 195.0f32, y: 95.0f32, time: 1.0f64 / 60.0f64 })
+    step(&mut st7b, &mut root7b, &tree7b, &evm1)
+    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    let y_frame1 = root7b.scroll_y
+    advance(&mut st7b, 2.0f64 / 60.0f64)
+    let mut evm2: Vec<Event> = Vec::new()
+    evm2.push(Event::Move { x: 195.0f32, y: 95.0f32, time: 3.0f64 / 60.0f64 })
+    step(&mut st7b, &mut root7b, &tree7b, &evm2)
+    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    let y_frame2 = root7b.scroll_y
+    println(`input_autoscroll dt0=${y_dt0} y1=${y_frame1} y2=${y_frame2}`)
+
+    // ---- 8. 无障碍只读状态与 SetValue 限制（换行折叠/截断/同值不触发 on_change） ----
+    let mut st8 = InputState::new()
+    g_changes = 0
+    let mut kids8: Vec<Widget> = Vec::new()
+    kids8.push(Widget::text_input_value("", "输入").max_length(5usize).on_change(on_ch).focusable(true))
+    let mut root8 = Widget::column(0.0f32, 0.0f32, kids8)
+    let tree8 = layout_widget(&root8, 300.0f32, 80.0f32)
+    let id8 = find_role(&extract_accessibility(&root8), ROLE_TEXTBOX)
+    let ok8 = accessibility_action(&mut st8, &root8, id8, A11yAction::SetValue { text: "a\r\nb\ncdefg" })
+    step(&mut st8, &mut root8, &tree8, &no_evs)
+    let max_text = input_value(&root8)
+    let ch1 = g_changes
+    let ok8b = accessibility_action(&mut st8, &root8, id8, A11yAction::SetValue { text: "a b c" })
+    step(&mut st8, &mut root8, &tree8, &no_evs)
+    let ch2 = g_changes
+
+    let mut st8b = InputState::new()
+    let mut kids8b: Vec<Widget> = Vec::new()
+    kids8b.push(Widget::textarea_value("", "多行", 96.0f32).focusable(true))
+    let mut root8b = Widget::column(0.0f32, 0.0f32, kids8b)
+    let tree8b = layout_widget(&root8b, 300.0f32, 120.0f32)
+    let id8b = find_role(&extract_accessibility(&root8b), 31u32)
+    let ok8m = accessibility_action(&mut st8b, &root8b, id8b, A11yAction::SetValue { text: "a\r\nb" })
+    step(&mut st8b, &mut root8b, &tree8b, &no_evs)
+    let multi8 = input_value(&root8b) == "a\nb"
+
+    let mut st8c = InputState::new()
+    let mut kids8c: Vec<Widget> = Vec::new()
+    kids8c.push(Widget::text_input_value("只读", "输入").read_only().focusable(true))
+    let mut root8c = Widget::column(0.0f32, 0.0f32, kids8c)
+    let tree8c = layout_widget(&root8c, 300.0f32, 80.0f32)
+    let id8c = find_role(&extract_accessibility(&root8c), ROLE_TEXTBOX)
+    let ok8c = accessibility_action(&mut st8c, &root8c, id8c, A11yAction::SetValue { text: "改" })
+    step(&mut st8c, &mut root8c, &tree8c, &no_evs)
+    println(`input_a11y set=${ok8} text=${max_text} ch1=${ch1} same=${ok8b} ch2=${ch2} multi=${ok8m && multi8} ro_set=${ok8c} ro_text=${input_value(&root8c)}`)
+
+    // ---- 9. 富文本多节点无障碍选区导出（链接/标签子节点按交集导出局部偏移） ----
+    let mut st9 = InputState::new()
+    let mut spans9: Vec<TextSpan> = Vec::new()
+    spans9.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    spans9.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Link })
+    spans9.push(TextSpan { text: " ", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    spans9.push(TextSpan { text: "tag", color: Color::black(), bold: false, underline: false, background: Option::Some(Color::hex(0xeeeeee)), italic: false, strike: false, kind: SpanKind::Tag })
+    let mut kids9: Vec<Widget> = Vec::new()
+    kids9.push(Widget::rich_spans(spans9, 14.0f32, false, 0u32).selectable())
+    let mut root9 = Widget::column(0.0f32, 10.0f32, kids9)
+    let tree9 = layout_widget(&root9, 300.0f32, 80.0f32)
+    let lr9 = tree9.nodes[1].rect
+    press_at(&mut st9, &mut root9, &tree9, lr9.x + 1.0f32, lr9.y + lr9.height / 2.0f32)
+    move_to(&mut st9, &mut root9, &tree9, lr9.right() - 1.0f32, lr9.y + lr9.height / 2.0f32)
+    release(&mut st9, &mut root9, &tree9, lr9.right() - 1.0f32, lr9.y + lr9.height / 2.0f32)
+    let a11y9 = extract_accessibility_state(&root9, &st9)
+    let parent9 = node_sel_text(&a11y9, tree9.nodes[1].id.raw)
+    let link_id = find_label(&a11y9, ROLE_LINK, "world")
+    let tag_id = find_label(&a11y9, ROLE_LINK, "tag")
+    let link_sel = node_sel_text(&a11y9, link_id)
+    let link_s = node_sel_start(&a11y9, link_id)
+    let link_e = node_sel_end(&a11y9, link_id)
+    let tag_sel = node_sel_text(&a11y9, tag_id)
+    let tag_s = node_sel_start(&a11y9, tag_id)
+    let tag_e = node_sel_end(&a11y9, tag_id)
+    println(`input_span_sel parent=${parent9} link=${link_sel}:${link_s}:${link_e} tag=${tag_sel}:${tag_s}:${tag_e}`)
+}

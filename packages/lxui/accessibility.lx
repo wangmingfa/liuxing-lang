@@ -141,6 +141,8 @@ pub struct A11yState {
     pub expanded: bool,
     /// 隐藏（当前 Widget 无 hidden 字段，留 false）。
     pub hidden: bool,
+    /// 只读输入（对齐 cpui `Access.read_only`；只读节点拒绝 SetValue 动作）。
+    pub read_only: bool,
 }
 
 impl A11yState {
@@ -151,6 +153,7 @@ impl A11yState {
             disabled: false,
             expanded: false,
             hidden: false,
+            read_only: false,
         }
     }
 }
@@ -362,6 +365,7 @@ fn state_of(w: &Widget): A11yState {
         Content::TreeItem { expanded, .. } => expanded,
         _ => false,
     }
+    s.read_only = w.read_only
     return s
 }
 
@@ -435,6 +439,7 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
                         }
                         i = i + 1
                     }
+                    export_span_selections(widget, Id::root(), sel.id, s, e, &mut nodes)
                 }
             }
         }
@@ -489,6 +494,66 @@ fn find_selection_text(w: &Widget, id: Id, target: u64, start: usize, end: usize
         i = i + 1
     }
     return ""
+}
+
+/// 富文本选区跨多个 span 时，把交集导出到对应的 ROLE_LINK 子节点（局部偏移与片段文本）。
+fn export_span_selections(w: &Widget, id: Id, target: u64, s: usize, e: usize, nodes: &mut Vec<A11yNode>) {
+    if id.raw == target {
+        match &w.content {
+            Content::RichText { spans, .. } => {
+                let mut off = 0usize
+                let mut si: usize = 0
+                while si < spans.len() {
+                    let st = spans[si].text
+                    let sp_s = off
+                    let sp_e = off + st.len()
+                    let mut is_link = false
+                    match &spans[si].kind {
+                        SpanKind::Link => {
+                            is_link = true
+                        }
+                        SpanKind::Tag => {
+                            is_link = true
+                        }
+                        _ => {}
+                    }
+                    if is_link {
+                        let mut ls = s
+                        if ls < sp_s {
+                            ls = sp_s
+                        }
+                        let mut le = e
+                        if le > sp_e {
+                            le = sp_e
+                        }
+                        if ls < le {
+                            let lid = id.with_str("span").with_usize(si).raw
+                            let mut k: usize = 0
+                            while k < nodes.len() {
+                                if nodes[k].id == lid {
+                                    nodes[k].selection_start = ls - sp_s
+                                    nodes[k].selection_end = le - sp_s
+                                    nodes[k].selected_text = st[ls - sp_s..le - sp_s]
+                                }
+                                k = k + 1
+                            }
+                        }
+                    }
+                    off = sp_e
+                    si = si + 1
+                }
+            }
+            _ => {}
+        }
+        return
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        export_span_selections(&w.children[i], cid, target, s, e, &mut * nodes)
+        i = i + 1
+    }
 }
 
 fn copy_opt(o: &Option<u64>): Option<u64> {
@@ -739,6 +804,7 @@ pub fn accessibility_action(state: &mut InputState, root: &Widget, target: u64, 
     let mut role = 0u32
     let mut focusable = false
     let mut disabled = false
+    let mut read_only = false
     let n = nodes.len()
     let mut i: usize = 0
     while i < n {
@@ -747,6 +813,7 @@ pub fn accessibility_action(state: &mut InputState, root: &Widget, target: u64, 
             role = nodes[i].role
             focusable = nodes[i].states.focusable
             disabled = nodes[i].states.disabled
+            read_only = nodes[i].states.read_only
         }
         i = i + 1
     }
@@ -754,6 +821,13 @@ pub fn accessibility_action(state: &mut InputState, root: &Widget, target: u64, 
         return false
     }
     if !action_supported(role, focusable, &action) {
+        return false
+    }
+    let is_set_value = match &action {
+        A11yAction::SetValue { .. } => true,
+        _ => false,
+    }
+    if read_only && is_set_value {
         return false
     }
     match action {

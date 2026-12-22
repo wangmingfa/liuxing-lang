@@ -2113,9 +2113,52 @@ fn stage8_selection_remaining_ports_cpui_editing_assertions() {
             "edit_password copy=true cut=true after=密abc hidden=true dbl=true",
             "edit_shift_click copied=hello world",
             "edit_rich highlight=true copied=Hello world a11y=Hello world",
-            "edit_autoscroll before=0 y=16 x=16",
+            "edit_autoscroll before=0 y=12 x=13",
             "edit_a11y text=beta span=6:10",
             "edit_bridge wrote=true read=true cleared=true",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stage8_text_input_remaining_ports_cpui_editing_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-text-input-remaining-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_text_input_remaining/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 text input remaining demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "input_paste_empty pasted=true changed=false text=keep",
+            "input_paste_text pasted=true changed=true text=粘贴",
+            "input_readonly read_only=true pasted=false changed=false text=只读的内容 copy=只读的内容 cut=0 submit=true",
+            "input_max_length typed=中文ab full=中文ab rejected=true replaced=中文xy overlong=已经超过四个字 backspace=已经超过四个 paste=中文ab",
+            "input_enter multiline_ro_sub=false multiline_max_sub=false multiline_max_text=ab single_ro_sub=true",
+            "input_vertical up1=10 up2=8 down1=10 down2=19 shift=10:8 horiz=1 edit=2",
+            "input_scroll home=0 end=136 back=0 paint=true",
+            "input_autoscroll dt0=0 y1=12 y2=37",
+            "input_a11y set=true text=a b c ch1=1 same=true ch2=1 multi=true ro_set=false ro_text=只读",
+            "input_span_sel parent=Hello world tag link=world:0:5 tag=tag:0:3",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

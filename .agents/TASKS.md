@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询、编辑行改用 `ui` DSL `<span>` 片段 + `rich_spans` 自由函数、lxpf 键盘 UTF-8 文本/修饰键位图/`EVENT_MODIFIER` 与 Winc `keymap.lx` 快捷键接线、触摸板精确滚动、系统剪贴板桥接、damage 帧缓存重绘、独立窗口 resize 事件与完整 IME 候选/提交已落地，M2 交互编辑器壳完成；M3 第一批已落地快速打开（Cmd/Ctrl+P）与命令面板（Cmd/Ctrl+Shift+P）；下一步项目搜索/替换） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
+| lxui 文本输入剩余（`read_only`/`max_length`、粘贴空文本 changed 口径、单行水平滚动跟随光标、多行垂直移动首选列、拖拽自动滚动按时间速度、多节点无障碍选区导出） | wangmingfa | `feat/lxui-text-input-rest` | 12-22 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` |
 
 
 
@@ -34,7 +35,6 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P3 | lxui 文本输入剩余：`read_only` / `max_length` 字段与行为（只读可复制不可改、上限截断输入与粘贴、只读不报 `pasted`）、粘贴空文本时 `Response.changed` 口径、单行长文本水平滚动跟随光标、多行垂直移动首选列保持、拖拽自动滚动按时间速度而非固定 16px/帧、多节点无障碍选区导出 | 中 | `packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/accessibility.lx`、`crates/lx/tests/lxui.rs` | 12-22 文本选择剩余批次边界（§7.89）；验收：按 cpui `editing.rs` 对应断言补示例与回归 |
 | P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |
 | P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
