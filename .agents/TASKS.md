@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
+| lxui 文本排版测量剩余（letter_spacing/line_height/line_clamp 省略号、折行 intrinsic 高度） | wangmingfa | `feat/lxui-text-metrics` | 12-22 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/widget.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md`、`PROGRESS.md` |
 
 
 

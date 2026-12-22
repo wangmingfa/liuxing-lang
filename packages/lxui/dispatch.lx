@@ -30,6 +30,7 @@ use @layout::layout_widget
 use @response::Response
 use @selection::TextSelection
 use @selection::text_offset
+use @selection::text_offset_ex
 use @selection::word_range
 use @style::Align
 use @style::Style
@@ -918,11 +919,13 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         let mut text = ""
         let mut size = 14.0f32
         let mut wrap = false
+        let mut clamp = 0u32
         match &w.content {
-            Content::Text { text: t, size: s, wrap: wr, .. } => {
+            Content::Text { text: t, size: s, wrap: wr, line_clamp: lc, .. } => {
                 text = t
                 size = s
                 wrap = wr
+                clamp = lc
             }
             _ => {}
         }
@@ -932,7 +935,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             _ => 0u8,
         }
         let cr = content_box(&rect, &w.style)
-        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc)
+        update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, w.letter_spacing, w.line_height, clamp)
     } else if is_text_editing(& * w) {
         let mut text = ""
         let mut wrap = false
@@ -949,7 +952,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             _ => {}
         }
         let tr = input_text_box(&rect)
-        update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc)
+        update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc, 0.0f32, 0.0f32, 0u32)
     }
 
     if !w.widget_keys.is_empty() {
@@ -1083,7 +1086,7 @@ fn input_text_box(rect: &Rect): Rect {
 
 /// 更新节点上的文本选择状态（按下起选、拖动扩展、双击选词、三击全选、Escape 折叠），
 /// 并把本帧选区范围写回 `Widget.sel_start/sel_end` 供绘制高亮与复制。
-fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, rect: &Rect, size: f32, wrap: bool, acode: u8, sc: &mut SelCtx) {
+fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, rect: &Rect, size: f32, wrap: bool, acode: u8, sc: &mut SelCtx, spacing: f32, line_h: f32, clamp: u32) {
     let align = match acode {
         1u8 => Align::Center,
         2u8 => Align::End,
@@ -1093,12 +1096,12 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     if state.pressed_left && opt_eq(&state.press_started_id, id) {
         pressed_here = true
         sc.touched = true
-        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
         state.selection = Option::Some(TextSelection { id: id, anchor: pos, caret: pos })
     }
     if state.clicked && opt_eq(&state.click_id, id) && state.clicks >= 2 {
         sc.touched = true
-        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
         if state.clicks == 2 {
             let (ws, we) = word_range(text, pos)
             state.selection = Option::Some(TextSelection { id: id, anchor: ws, caret: we })
@@ -1107,7 +1110,7 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
         }
     }
     if !pressed_here && opt_eq(&state.press, id) && (state.buttons & 1) != 0 {
-        let pos = text_offset(rect, text, size, wrap, &align, state.px, state.py, 1.0f32)
+        let pos = text_offset_ex(rect, text, size, wrap, &align, state.px, state.py, 1.0f32, spacing, line_h, clamp)
         let mut anchor = pos
         match &state.selection {
             Option::Some(sel) => if sel.id == id {

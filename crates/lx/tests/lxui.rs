@@ -1928,3 +1928,41 @@ fn stage8_selection_ports_cpui_selection_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_text_metrics_ports_cpui_text_metrics_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-text-metrics-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_text_metrics/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 text metrics demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "metrics ab=true single=true lh=true h2=true def=true",
+            "wrap plain=1:false spaced=2:false clamped=1:true keep=0:2 width=true",
+            "heights plain=true wrap=true clamp=true default=true rich=true",
+            "clamp_select copied=AA span=0:2",
+            "ellipsis clamped=0,0,0,255 plain=255,255,255,255",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

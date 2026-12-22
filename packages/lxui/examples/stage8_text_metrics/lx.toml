@@ -1,0 +1,10 @@
+[package]
+name = "stage8_text_metrics"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_text_metrics"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

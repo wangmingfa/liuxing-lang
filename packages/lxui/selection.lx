@@ -5,10 +5,12 @@
 use @font::first_codepoint
 use @font::grapheme_advance
 use @font::line_height
+use @font::line_height_with
 use @geom::Rect
 use @style::Align
 use @text::graphemes
 use @textlayout::layout_lines
+use @textlayout::layout_lines_ex
 
 /// 一段文本选择：`anchor` 为起点、`caret` 为游标端（字节偏移，均落在字素边界）。
 pub copy struct TextSelection {
@@ -106,6 +108,12 @@ pub fn word_range(text: str, pos: usize): (usize, usize) {
 /// 指针 `(x, y)` 在文本内容框 `rect` 内最近的字素边界（字节偏移）。
 /// `wrap` 为真时按 `rect.width` 折行；`align` 决定每行起点（与 `paint_text` 口径一致）。
 pub fn text_offset(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align, x: f32, y: f32, scale: f32): usize {
+    return text_offset_ex(rect, text, size, wrap, align, x, y, scale, 0.0f32, 0.0f32, 0u32)
+}
+
+/// 同 `text_offset`，另按字距 `spacing`、定制行高 `line_h`（逻辑像素，`<= 0` 默认）与
+/// 行数截断 `clamp`（`0` 不截断）映射；截断时末行只命中可见字素簇（省略号区域落到可见末尾）。
+pub fn text_offset_ex(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align, x: f32, y: f32, scale: f32, spacing: f32, line_h: f32, clamp: u32): usize {
     let gs = graphemes(text)
     let n = gs.len()
     if n == 0 {
@@ -120,11 +128,11 @@ pub fn text_offset(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align,
         i = i + 1
     }
     starts.push(acc)
-    let lines = layout_lines(&gs, size, scale, rect.width, wrap)
+    let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
     if lines.len() == 0 {
         return 0
     }
-    let lh = line_height(size, scale)
+    let lh = line_height_with(size, scale, line_h)
     let mut li: i64 = 0i64
     if lh > 0.0f32 {
         li = ((y - rect.y) / lh).floor() as i64
@@ -149,8 +157,11 @@ pub fn text_offset(rect: &Rect, text: str, size: f32, wrap: bool, align: &Align,
         if x < cx + adv * 0.5f32 {
             return starts[k]
         }
-        cx = cx + adv
+        cx = cx + adv + spacing * scale
         k = k + 1
+    }
+    if truncated && (li as usize) + 1usize == lines.len() {
+        return starts[line.end]
     }
     return starts[line.end]
 }

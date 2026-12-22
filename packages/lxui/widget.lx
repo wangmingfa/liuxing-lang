@@ -8,8 +8,11 @@ use @event::Key
 use @sort::Sort
 use @sort::SortDirection
 use @sort::copy_sort
+use @font::line_height_with
 use @font::text_height
+use @font::text_height_with
 use @font::text_width
+use @font::text_width_spaced
 use @geom::Rect
 use @linebreak::wrap_to_string
 use @style::Look
@@ -19,6 +22,7 @@ use @style::Place
 use @style::Sizing
 use @style::Style
 use @text::graphemes
+use @textlayout::layout_lines_ex
 use @theme::Theme
 
 /// 密码掩码文本：每个字素簇一个 `•`（对齐 cpui `editor.rs::masked`）。
@@ -403,6 +407,10 @@ pub struct Widget {
     /// 本帧选区起止字节偏移（dispatch 按 `InputState.selection` 写入，绘制高亮用）。
     pub sel_start: usize,
     pub sel_end: usize,
+    /// 额外字距（逻辑像素，相邻字素簇之间；0 为默认，对齐 cpui `Text::letter_spacing`）。
+    pub letter_spacing: f32,
+    /// 定制行高（逻辑像素，`<= 0` 用默认 `size * 1.2`；对齐 cpui `Text::line_height`）。
+    pub line_height: f32,
     /// 表格排序绑定：为真时 sortable 列的表头可点击/键盘排序（对齐 cpui `Table::sort` 绑定）。
     pub sort_bound: bool,
     /// 表格当前排序状态（绑定后由 dispatch 更新；应用据此排序行）。
@@ -473,6 +481,37 @@ pub struct Widget {
     pub on_paint: Option<fn()>,
 }
 
+/// 文本节点固有尺寸：`wrap` 且样式宽度为 `Fixed` 时按内容区宽度折行（含 `line_clamp`
+/// 截断）计算最大行宽与高度；否则按单行/显式换行测量（含字距与定制行高）。
+fn text_intrinsic(text: str, size: f32, wrap: bool, clamp: u32, spacing: f32, line_h: f32, style: &Style): (f32, f32) {
+    let lh = line_height_with(size, 1.0f32, line_h)
+    let mut max_w = 0.0f32
+    match &style.width {
+        Sizing::Fixed(w) => {
+            max_w = w - style.padding.left - style.padding.right
+        }
+        _ => {}
+    }
+    if wrap && max_w > 0.0f32 {
+        let gs = graphemes(text)
+        let (lines, truncated) = layout_lines_ex(&gs, size, 1.0f32, max_w, true, spacing, clamp)
+        let mut wmax = 0.0f32
+        let mut i: usize = 0
+        while i < lines.len() {
+            if lines[i].width > wmax {
+                wmax = lines[i].width
+            }
+            i = i + 1
+        }
+        let mut n = lines.len()
+        if n == 0 {
+            n = 1
+        }
+        return (wmax, (n as f32) * lh)
+    }
+    return (text_width_spaced(text, size, 1.0f32, spacing), text_height_with(text, size, 1.0f32, line_h))
+}
+
 impl Widget {
     /// 组合完整节点。
     fn new(style: Style, content: Content, children: Vec<Widget>): Widget {
@@ -510,6 +549,8 @@ impl Widget {
             selectable: false,
             sel_start: 0usize,
             sel_end: 0usize,
+            letter_spacing: 0.0f32,
+            line_height: 0.0f32,
             sort_bound: false,
             sort: Option::None,
             sort_changed: false,
@@ -618,6 +659,20 @@ impl Widget {
     fn selectable(self): Widget {
         let mut w = self
         w.selectable = true
+        return w
+    }
+
+    /// 额外字距（逻辑像素，相邻字素簇之间；对齐 cpui `Text::letter_spacing`）。
+    fn letter_spacing(self, spacing: f32): Widget {
+        let mut w = self
+        w.letter_spacing = spacing
+        return w
+    }
+
+    /// 定制行高（逻辑像素，`<= 0` 回退默认；对齐 cpui `Text::line_height`）。
+    fn line_height(self, height: f32): Widget {
+        let mut w = self
+        w.line_height = height
         return w
     }
 
@@ -1155,7 +1210,9 @@ impl Widget {
         return w
     }
 
-    /// 内容固有尺寸：优先用 `measured`，否则由内容类型给出。
+    /// 内容固有尺寸：优先用 `measured`，否则由内容类型给出。文本节点按 `letter_spacing`/
+    /// `line_height` 测量；`wrap` 且样式宽度为 `Fixed` 时按内容区宽度折行（含 `line_clamp`
+    /// 截断）计算高度与最大行宽。
     fn content_size(&self): (f32, f32) {
         let m: Option<(f32, f32)> = match &self.measured {
             Option::Some(v) => Option::Some(v),
@@ -1163,8 +1220,22 @@ impl Widget {
         }
         return match m {
             Option::Some(v) => v,
-            Option::None => self.content.intrinsic_size(),
+            Option::None => self.intrinsic_content_size(),
         }
+    }
+
+    fn intrinsic_content_size(&self): (f32, f32) {
+        match &self.content {
+            Content::Text { text, size, wrap, line_clamp, .. } => {
+                return text_intrinsic(text, size, wrap, line_clamp, self.letter_spacing, self.line_height, &self.style)
+            }
+            Content::RichText { spans, size, wrap, line_clamp } => {
+                let plain = spans_text(&spans)
+                return text_intrinsic(plain, size, wrap, line_clamp, self.letter_spacing, self.line_height, &self.style)
+            }
+            _ => {}
+        }
+        return self.content.intrinsic_size()
     }
 
     // ---- 阶段 5 布局组 widget 构造函数（17 标签，`container` 已存在保留）----

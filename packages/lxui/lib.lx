@@ -622,7 +622,7 @@
 //! - `paint.lx` 新增 `paint_text_selection`，在文本标签与文本输入/多行输入上按 `theme.selection` 绘制高亮；
 //! - 新增 `examples/stage8_selection/`（6 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //!
-//! 阶段 8 测试移植第十三批（设计稿 §7.85）：
+//! 阶段 8 测试移植第十三批（设计稿 §7.86）：
 //! - `theme.lx` 新增 `Appearance { System, Light, Dark }`、`blend_theme` 与 `ThemeRuntime`
 //!   （`set_themes`/`set_theme`/`set_appearance`/`set_system_dark`/`set_system_text_scale`/
 //!   `set_text_scale_fixed`/`use_system_text_scale`/`advance`/`theme`/`target`/`is_dark`/
@@ -637,6 +637,20 @@
 //!   回调并调用 `on_paint`；`paint_node` 按节点 `theme_override` 切换子树主题；
 //! - `dispatch.lx` 每帧把 `Response.hov` 写回 `Widget.hovered`；
 //! - 新增 `examples/stage8_theme_runtime/`（14 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十四批（设计稿 §7.87）：
+//! - `font.lx` 新增 `line_height_with`（定制行高 `<= 0` 回退默认）、`grapheme_advance_spaced`、
+//!   `text_width_spaced`（字距只加在相邻字素簇之间）与 `text_height_with`；
+//! - `textlayout.lx` 新增 `layout_lines_spaced`（带字距折行）与 `layout_lines_ex`（折行 +
+//!   `line_clamp` 行数截断 + 末行省略号 `…` 排版，返回 `(lines, truncated)`，末行宽度含省略号）；
+//! - `widget.lx` 的 `Widget` 新增 `letter_spacing`/`line_height` 字段与链式 `.letter_spacing()`/
+//!   `.line_height()`；`content_size` 对文本节点按字距/行高测量，`wrap` 且样式宽度为 `Fixed`
+//!   时按内容区宽度折行（含 `line_clamp` 截断）自动计算高度与最大行宽（`Text`/`RichText` 共用）；
+//! - `paint.lx` 的 `paint_text`/`paint_rich_text`/`paint_text_selection` 接入字距、定制行高与
+//!   截断省略号绘制（`paint_ellipsis`），行数截断由 `layout_lines_ex` 统一处理；
+//! - `selection.lx` 新增 `text_offset_ex`（字距/行高/截断映射，省略号区域落到可见末尾），
+//!   `dispatch.lx` 可选中标签选区改用它；
+//! - 新增 `examples/stage8_text_metrics/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

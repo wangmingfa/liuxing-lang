@@ -1,0 +1,123 @@
+// lxui 阶段 8 测试移植第十四批：对照 cpui 集成测试 selection.rs
+// `tracked_labels_wrap_and_copy_from_the_visible_line` 与 wrap.rs 排版断言移植
+// 文本排版测量：letter_spacing / line_height 定制、line_clamp 末行省略号排版、
+// 折行/截断 intrinsic 高度自动测量与可见行选区映射。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_text_metrics/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
+use lxui::event::push_shortcut
+use lxui::event::Shortcut
+use lxui::font::line_height_with
+use lxui::font::text_height_with
+use lxui::font::text_width_spaced
+use lxui::layout::layout_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::text::graphemes
+use lxui::textlayout::layout_lines_ex
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.01f32
+    }
+    return d < 0.01f32
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): str {
+    let p = b.get_raw(x, y)
+    return `${p.0},${p.1},${p.2},${p.3}`
+}
+
+fn label_height(spacing: f32, line_h: f32, clamp: u32, width: f32): f32 {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_wrap(Style::default().w(width), "AA AA", 18.0f32, Color::black(), clamp).letter_spacing(spacing).line_height(line_h))
+    let root = Widget::container(Style::column().w(200.0f32), kids)
+    let tree = layout_widget(&root, 200.0f32, 400.0f32)
+    return tree.nodes[1].rect.height
+}
+
+fn step(st: &mut InputState, root: &mut Widget, tree: &lxui::layout::LayoutTree, evs: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, evs)
+}
+
+fn main() {
+    // ---- 1. font 度量：字距与定制行高 ----
+    let w_ab = text_width_spaced("AB", 10.0f32, 1.0f32, 2.0f32)
+    let w_a = text_width_spaced("A", 10.0f32, 1.0f32, 2.0f32)
+    let lh = line_height_with(10.0f32, 1.0f32, 24.0f32)
+    let h2 = text_height_with("A\nB", 10.0f32, 1.0f32, 24.0f32)
+    let lh_def = line_height_with(10.0f32, 1.0f32, 0.0f32)
+    println(`metrics ab=${near(w_ab, 14.0f32)} single=${near(w_a, 6.0f32)} lh=${near(lh, 24.0f32)} h2=${near(h2, 48.0f32)} def=${near(lh_def, 12.0f32)}`)
+
+    // ---- 2. 折行与截断排版（"AA AA"：字距 14 使第二词折到下一行）----
+    let gs = graphemes("AA AA")
+    let (plain_lines, plain_trunc) = layout_lines_ex(&gs, 18.0f32, 1.0f32, 70.0f32, true, 0.0f32, 0u32)
+    let (spaced_lines, spaced_trunc) = layout_lines_ex(&gs, 18.0f32, 1.0f32, 70.0f32, true, 14.0f32, 0u32)
+    let (clamped_lines, clamped_trunc) = layout_lines_ex(&gs, 18.0f32, 1.0f32, 70.0f32, true, 14.0f32, 1u32)
+    let cl = clamped_lines[0]
+    println(`wrap plain=${plain_lines.len()}:${plain_trunc} spaced=${spaced_lines.len()}:${spaced_trunc} clamped=${clamped_lines.len()}:${clamped_trunc} keep=${cl.start}:${cl.end} width=${near(cl.width, 67.6f32)}`)
+
+    // ---- 3. 折行/截断 intrinsic 高度（widget content_size 按 Fixed 宽度折行）----
+    let h_plain = label_height(0.0f32, 24.0f32, 0u32, 70.0f32)
+    let h_wrap = label_height(14.0f32, 24.0f32, 0u32, 70.0f32)
+    let h_clamp = label_height(14.0f32, 24.0f32, 1u32, 70.0f32)
+    let h_default = label_height(14.0f32, 0.0f32, 0u32, 70.0f32)
+    // 富文本同样按折行宽度测量高度。
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(TextSpan { text: "AA AA", color: Color::black() })
+    let mut rkids: Vec<Widget> = Vec::new()
+    rkids.push(Widget::new(Style::default().w(70.0f32), Content::RichText { spans: spans, size: 18.0f32, wrap: true, line_clamp: 0u32 }, Vec::new()).letter_spacing(14.0f32).line_height(24.0f32))
+    let rroot = Widget::container(Style::column().w(200.0f32), rkids)
+    let rtree = layout_widget(&rroot, 200.0f32, 400.0f32)
+    let h_rich = rtree.nodes[1].rect.height
+    println(`heights plain=${near(h_plain, 24.0f32)} wrap=${near(h_wrap, 48.0f32)} clamp=${near(h_clamp, 24.0f32)} default=${near(h_default, 43.2f32)} rich=${near(h_rich, 48.0f32)}`)
+
+    // ---- 4. 截断标签从可见行拖选复制（末行省略号边界）----
+    let mut st = InputState::new()
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_wrap(Style::default().w(70.0f32).text_align(lxui::style::Align::Center), "AA AA", 18.0f32, Color::black(), 1u32).letter_spacing(14.0f32).line_height(24.0f32).selectable())
+    let mut root = Widget::container(Style::column().w(200.0f32), kids)
+    let tree = layout_widget(&root, 200.0f32, 400.0f32)
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Press { button: MouseButton::Left, x: 2.0f32, y: 12.0f32, time: 0.0 })
+    step(&mut st, &mut root, &tree, &evs)
+    let mut mv: Vec<Event> = Vec::new()
+    mv.push(Event::Move { x: 69.0f32, y: 12.0f32, time: 0.0 })
+    step(&mut st, &mut root, &tree, &mv)
+    let mut rel: Vec<Event> = Vec::new()
+    rel.push(Event::Release { button: MouseButton::Left, x: 69.0f32, y: 12.0f32, time: 0.0 })
+    step(&mut st, &mut root, &tree, &rel)
+    let cp = Shortcut::command('c')
+    push_shortcut(&mut st, cp)
+    let no_evs: Vec<Event> = Vec::new()
+    step(&mut st, &mut root, &tree, &no_evs)
+    let copied = "" + st.clipboard
+    let s0 = root.children[0].sel_start
+    let s1 = root.children[0].sel_end
+    println(`clamp_select copied=${copied} span=${s0}:${s1}`)
+
+    // ---- 5. 省略号绘制：截断时末行右侧画省略号，未截断不画 ----
+    let theme = Theme::light()
+    let white = Color::white()
+    let mut ckids: Vec<Widget> = Vec::new()
+    ckids.push(Widget::text_wrap(Style::default().w(70.0f32), "AA AA", 18.0f32, Color::black(), 1u32).letter_spacing(14.0f32).line_height(24.0f32))
+    let croot = Widget::container(Style::column().w(200.0f32), ckids)
+    let bmp = render_widget(&croot, 200.0f32, 24.0f32, white, &theme, 1.0f32)
+    let mut nkids: Vec<Widget> = Vec::new()
+    nkids.push(Widget::text_wrap(Style::default().w(70.0f32), "AA AA", 18.0f32, Color::black(), 0u32).letter_spacing(14.0f32).line_height(24.0f32))
+    let nroot = Widget::container(Style::column().w(200.0f32), nkids)
+    let bmp2 = render_widget(&nroot, 200.0f32, 48.0f32, white, &theme, 1.0f32)
+    println(`ellipsis clamped=${px(&bmp, 55, 9)} plain=${px(&bmp2, 55, 9)}`)
+}

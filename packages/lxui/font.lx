@@ -202,6 +202,53 @@ pub fn text_height(text: str, size: f32, scale: f32): f32 {
     return (text_line_count(text) as f32) * line_height(size, scale)
 }
 
+/// 单行行高（含定制行高，物理像素）：`custom > 0`（逻辑像素）时取 `custom * scale`，
+/// 否则回退默认 `line_height(size, scale)`。
+pub fn line_height_with(size: f32, scale: f32, custom: f32): f32 {
+    if custom > 0.0f32 {
+        return custom * scale
+    }
+    return line_height(size, scale)
+}
+
+/// 单字素簇前进宽度（含额外字距，物理像素）。
+pub fn grapheme_advance_spaced(g: str, size: f32, scale: f32, spacing: f32): f32 {
+    return grapheme_advance(g, size, scale) + spacing * scale
+}
+
+/// 文本宽度（含字距，物理像素）：每行字素前进宽度之和 + 字距 ×（字素数 - 1）。
+pub fn text_width_spaced(text: str, size: f32, scale: f32, spacing: f32): f32 {
+    let gs = graphemes(text)
+    let mut max_w: f32 = 0.0f32
+    let mut cur: f32 = 0.0f32
+    let mut count: u32 = 0u32
+    for i in 0..gs.len() {
+        let g = gs[i]
+        if g == "\n" || g == "\r\n" {
+            if cur > max_w {
+                max_w = cur
+            }
+            cur = 0.0f32
+            count = 0u32
+        } else {
+            if count > 0u32 {
+                cur = cur + spacing * scale
+            }
+            cur = cur + grapheme_advance(g, size, scale)
+            count = count + 1u32
+        }
+    }
+    if cur > max_w {
+        max_w = cur
+    }
+    return max_w
+}
+
+/// 文本高度（含定制行高，物理像素）：行数 × 定制行高。
+pub fn text_height_with(text: str, size: f32, scale: f32, custom_lh: f32): f32 {
+    return (text_line_count(text) as f32) * line_height_with(size, scale, custom_lh)
+}
+
 /// 首基线距离（物理像素）：行高的 0.8 倍（点阵字形占行高上部 1.0×size）。
 pub fn baseline_offset(size: f32, scale: f32): f32 {
     return line_height(size, scale) * 0.8f32

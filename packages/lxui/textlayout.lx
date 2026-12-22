@@ -18,7 +18,7 @@ fn is_newline(g: str): bool {
     return g == "\n" || g == "\r\n"
 }
 
-fn layout_paragraph(gs: &Vec<str>, pstart: usize, pend: usize, size: f32, scale: f32, max_width: f32, wrap: bool, out: &mut Vec<TextLine>) {
+fn layout_paragraph_spaced(gs: &Vec<str>, pstart: usize, pend: usize, size: f32, scale: f32, max_width: f32, wrap: bool, spacing: f32, out: &mut Vec<TextLine>) {
     if pstart == pend {
         out.push(TextLine { start: pstart, end: pend, width: 0.0f32 })
         return
@@ -31,10 +31,14 @@ fn layout_paragraph(gs: &Vec<str>, pstart: usize, pend: usize, size: f32, scale:
         let mut last_break_w = 0.0f32
         while end < pend {
             let adv = grapheme_advance(gs[end], size, scale)
-            if wrap && max_width > 0.0f32 && w + adv > max_width && end > start {
+            let mut gap = 0.0f32
+            if end > start {
+                gap = spacing * scale
+            }
+            if wrap && max_width > 0.0f32 && w + gap + adv > max_width && end > start {
                 break
             }
-            w = w + adv
+            w = w + gap + adv
             end = end + 1
             if end < pend && break_between(line_break_class(first_codepoint(gs[end - 1])), line_break_class(first_codepoint(gs[end]))) {
                 last_break = end
@@ -55,6 +59,12 @@ fn layout_paragraph(gs: &Vec<str>, pstart: usize, pend: usize, size: f32, scale:
 /// 像素宽度贪心折行，优先在最近一个 UAX #14 合法断点处切分（无合法断点时硬切）。
 /// 空段落（含连续换行）产出一行宽 0 的空行；空文本返回空表。
 pub fn layout_lines(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wrap: bool): Vec<TextLine> {
+    return layout_lines_spaced(gs, size, scale, max_width, wrap, 0.0f32)
+}
+
+/// 同 `layout_lines`，另按逻辑像素 `spacing` 给相邻字素簇之间加字距（行宽 = 前进宽度之和
+/// + 字距 ×（字素数 - 1））。
+pub fn layout_lines_spaced(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wrap: bool, spacing: f32): Vec<TextLine> {
     let mut out: Vec<TextLine> = Vec::new()
     let n = gs.len()
     if n == 0 {
@@ -64,15 +74,66 @@ pub fn layout_lines(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wrap: 
     let mut i: usize = 0
     while i < n {
         if is_newline(gs[i]) {
-            layout_paragraph(gs, pstart, i, size, scale, max_width, wrap, &mut out)
+            layout_paragraph_spaced(gs, pstart, i, size, scale, max_width, wrap, spacing, &mut out)
             i = i + 1
             pstart = i
         } else {
             i = i + 1
         }
     }
-    layout_paragraph(gs, pstart, n, size, scale, max_width, wrap, &mut out)
+    layout_paragraph_spaced(gs, pstart, n, size, scale, max_width, wrap, spacing, &mut out)
     return out
+}
+
+fn line_width_of(gs: &Vec<str>, start: usize, end: usize, size: f32, scale: f32, spacing: f32): f32 {
+    let mut w = 0.0f32
+    let mut k = start
+    while k < end {
+        if k > start {
+            w = w + spacing * scale
+        }
+        w = w + grapheme_advance(gs[k], size, scale)
+        k = k + 1
+    }
+    return w
+}
+
+/// 折行 + 行数截断 + 末行省略号排版（对齐 cpui `line_clamp` / `truncate`）：
+/// 返回 `(lines, truncated)`。`clamp > 0` 且总行数超过 `clamp` 时只保留前 `clamp` 行，
+/// 末行从尾部删字素簇直到「末行宽度 + 字距 + 省略号宽度」不超过 `max_width`（`max_width > 0`
+/// 时），并把省略号宽度计入末行 `width`（供对齐使用）；`truncated` 为真表示末行需画 `…`。
+pub fn layout_lines_ex(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wrap: bool, spacing: f32, clamp: u32): (Vec<TextLine>, bool) {
+    let all = layout_lines_spaced(gs, size, scale, max_width, wrap, spacing)
+    if clamp == 0u32 || all.len() <= (clamp as usize) {
+        return (all, false)
+    }
+    let mut out: Vec<TextLine> = Vec::new()
+    let keep = clamp as usize
+    let ell = grapheme_advance("…", size, scale)
+    let mut i: usize = 0
+    while i + 1usize < keep {
+        out.push(all[i])
+        i = i + 1
+    }
+    let last = all[keep - 1usize]
+    let mut end = last.end
+    if max_width > 0.0f32 {
+        while end > last.start {
+            let w = line_width_of(gs, last.start, end, size, scale, spacing)
+            let gap = if end > last.start { spacing * scale } else { 0.0f32 }
+            if w + gap + ell <= max_width {
+                break
+            }
+            end = end - 1usize
+        }
+    }
+    let w = line_width_of(gs, last.start, end, size, scale, spacing)
+    let mut gap = 0.0f32
+    if end > last.start {
+        gap = spacing * scale
+    }
+    out.push(TextLine { start: last.start, end: end, width: w + gap + ell })
+    return (out, true)
 }
 
 /// 行内字素簇的视觉顺序（返回 `[start, end)` 内的下标序列）。
