@@ -356,6 +356,12 @@ pub struct Widget {
     pub icon_only: bool,
     /// 提示文案（无障碍描述 / tooltip，对齐 cpui `Element::tooltip`）。
     pub tooltip: str,
+    /// 显式无障碍名称（aria-label，非空时覆盖内容推导的标签）。
+    pub a11y_label: str,
+    /// 图片替代文本（alt text，Image 节点无障碍标签；空则回退 src）。
+    pub alt: str,
+    /// 模态对话框：存在时阻止背景输入与无障碍导出，关闭后恢复先前焦点。
+    pub modal: bool,
     /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
     pub password: bool,
     /// 密码可切换明文/密文：右侧显示 eye/eye_off 按钮（对齐 cpui `TextInput::revealable`）。
@@ -396,6 +402,10 @@ pub struct Widget {
     pub on_close: Option<fn()>,
     /// 明文/密文切换按钮被点击。
     pub on_reveal: Option<fn()>,
+    /// 无障碍 SetValue 动作写入新文本后的回调。
+    pub on_change: Option<fn()>,
+    /// 无障碍 Increment/Decrement 步进后的回调。
+    pub on_value: Option<fn()>,
     /// 无障碍角色（None=从 Content 自动推断；Some(r)=显式角色，见 accessibility.lx）。
     pub a11y_role: Option<u32>,
     /// 指针悬停（含子节点）时的外观差异。
@@ -434,6 +444,9 @@ impl Widget {
             icon: "",
             icon_only: false,
             tooltip: "",
+            a11y_label: "",
+            alt: "",
+            modal: false,
             password: false,
             revealable: false,
             revealed: false,
@@ -454,6 +467,8 @@ impl Widget {
             on_paste: Option::None,
             on_close: Option::None,
             on_reveal: Option::None,
+            on_change: Option::None,
+            on_value: Option::None,
             a11y_role: Option::None,
             hover_look: Option::None,
             active_look: Option::None,
@@ -490,6 +505,41 @@ impl Widget {
     fn with_a11y_role(self, role: u32): Widget {
         let mut w = self
         w.a11y_role = Option::Some(role)
+        return w
+    }
+
+    /// 显式无障碍名称（aria-label）：非空时覆盖内容推导的标签。
+    fn with_a11y_label(self, text: str): Widget {
+        let mut w = self
+        w.a11y_label = text
+        return w
+    }
+
+    /// 图片替代文本（alt text）。
+    fn with_alt(self, text: str): Widget {
+        let mut w = self
+        w.alt = text
+        return w
+    }
+
+    /// 模态标记：对话框设为 true 后阻止背景输入与无障碍导出，关闭后恢复先前焦点。
+    fn modal(self, on: bool): Widget {
+        let mut w = self
+        w.modal = on
+        return w
+    }
+
+    /// 无障碍 SetValue 动作写入新文本后的回调。
+    fn on_change(self, f: fn()): Widget {
+        let mut w = self
+        w.on_change = Option::Some(f)
+        return w
+    }
+
+    /// 无障碍 Increment/Decrement 步进后的回调。
+    fn on_value(self, f: fn()): Widget {
+        let mut w = self
+        w.on_value = Option::Some(f)
         return w
     }
 
@@ -1058,7 +1108,8 @@ impl Widget {
     /// 标题文本（`heading`），比正文大的字号。
     fn heading(content: str, size: f32, color: Color): Widget {
         let style = Style::default().w_fill()
-        return Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
+        let w = Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
+        return w.with_a11y_role(11)
     }
 
     /// 大标题文本（`title`），最大字号。

@@ -582,6 +582,12 @@
 //! - `event.lx` 的 `InputState` 新增 `zoom`、`zoom`/`set_zoom` 与指针坐标按 zoom 换算；
 //! - `accessibility.lx` 新增 `A11yNode.transform_scale` 与 `extract_accessibility_zoomed`；
 //! - 新增 `examples/stage8_zoom/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第九批（设计稿 §7.81）：
+//! - `widget.lx` 新增 `a11y_label`/`alt`/`modal`/`on_change`/`on_value` 与链式方法；
+//! - `accessibility.lx` 新增 `extract_accessibility_state`、`A11yAction`、`accessibility_action`；
+//! - `event.lx` 新增模态状态与辅助技术待办槽；`dispatch.lx` 新增模态阻止、Escape 关闭与焦点恢复；
+//! - 新增 `examples/stage8_a11y/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

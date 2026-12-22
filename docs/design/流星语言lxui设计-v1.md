@@ -1221,6 +1221,18 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：不做宿主侧缩放动画/平滑过渡；不做 `window_size` 的物理 DPI 换算（`scale` 仍由调用方传入）；无障碍只记录缩放因子，不生成完整 2D 变换矩阵；不做键盘/滚轮事件的坐标换算（滚轮量仍按逻辑像素计）。
 - **踩坑**：lx 无 `f32::NAN`/`is_nan`，示例用运行期 `zero / zero` 构造 NaN；缩放后按钮圆角随之放大，采样像素需取按钮中心而非左上角。
 
+### 7.81 阶段 8 测试移植第九批：无障碍运行时（assistive actions / 模态 / aria-label / 动态焦点）（2026-12-22）
+
+对照 cpui `tests/integration/access.rs`、`tests/integration/modal_focus.rs` 与 `src/access.rs`，把无障碍语义层从静态导出扩展到运行时动作、模态隔离与动态焦点。
+
+- **Widget 语义字段（`widget.lx`）**：`Widget` 新增 `a11y_label: str`（显式 aria-label，优先于内容文本）、`alt: str`（图片替代文本）、`modal: bool`（模态对话框标记）、`on_change: Option<fn()>` / `on_value: Option<fn()>`（辅助技术 SetValue / 步进回调）；链式方法 `with_a11y_label`、`with_alt`、`modal(on)`、`on_change(f)`、`on_value(f)`；`heading()` 自动标 `a11y_role = 11`（`ROLE_HEADING`）。
+- **无障碍节点与导出（`accessibility.lx`）**：`A11yNode` 新增 `id: u64`（与布局节点 id 一致）、`focused: bool`、`modal: bool`、`has_numeric`/`numeric_value`/`numeric_min`/`numeric_max`；`label_of` 改为按 `Widget` 取标签（aria-label → Image alt/src → 各 Content 文本）；新增 `numeric_of` 提取滑块/进度条数值范围；新增 `extract_accessibility_state(widget, state)`：按 `state.focus` 标 `focused`、按 `state.zoom` 设 `transform_scale`，模态打开时用 `extract_modal_rec` 只导出模态子树；`extract_rec` 用 `child_id` 派生节点 id（与 `dispatch` 一致）。
+- **辅助技术动作（`accessibility.lx`）**：新增 `A11yAction { Click, Focus, SetValue { text }, Increment, Decrement }`、`action_supported(role, focusable, action)`（对齐 cpui `actions(role)` 口径）与 `accessibility_action(state, root, target, action): bool`：目标必须在当前无障碍树中（模态打开时只含模态子树）且未禁用、角色支持该动作；通过则排队到 `state.a11y_click`/`a11y_focus`/`a11y_text`/`a11y_step`，下一帧 `dispatch` 应用。
+- **模态与焦点（`event.lx` / `dispatch.lx`）**：`InputState` 新增 `modal_active`、`modal_id`、`modal_prev_focus` 与 4 个 a11y 待办槽；`dispatch` 开头用 `find_modal` 维护模态状态（打开时保存先前焦点并清空焦点，关闭后恢复）；`modal_blocked` 在模态打开时阻止命中不在模态子树或空白处的 Press/Release（清空 press 状态）；`focusables` 过滤为模态子树内；模态打开时 Escape 调 `fire_modal_close` 触发模态 `on_close`；`apply_a11y_requests` 应用 Focus/SetValue/Increment/Decrement（写文本并调 `on_change`、按 `max/10` 步进并调 `on_value`），Click 在焦点转移后置 `click_id`/`clicked`/`focus`。
+- **验证**：新增 `examples/stage8_a11y/`（`lx.toml` + `main.lx`），输出 7 行：`a11y_static heading=设置 text=说明文字 input=original button=提交表单`、`a11y_numeric slider=4 min=0 max=10`、`a11y_alt image=公司标志`、`a11y_actions click=1 value=张三 change=1 slider=5 values=1 focus=true`、`a11y_action_ok click=true set=true step=true focus=true`、`a11y_modal dialog=1 buttons=1 inputs=0 bg_click=1 bg_chars=0 bg_action=false`、`a11y_modal_close escaped=true restored=true modal_off=true value=original`；`crates/lx/tests/lxui.rs::stage8_a11y_ports_cpui_access_assertions` 逐行断言。
+- **边界（明确不做）**：平台无障碍 API 绑定（AT-SPI / UIA / NSAccessibility）与屏幕阅读器冒烟；ARIA live region；键盘导航树；`text_inside_a_widget_is_not_listed_twice` 的 Label 去重与 `keys_and_alerts_are_read_once` 的 Kbd/Alert 合并口径；辅助技术动作一次只排队一个目标（同帧多次调用后者覆盖前者）。
+- **踩坑**：`Option<fn(str)>` / `Option<fn(f32)>` 字段解构后调用会生成 `lx_closure` 调用签名（`too many arguments to function call, expected 1, have 2`），`take<T>` 泛型同样受影响；回调改为无参 `fn()`（示例通过无障碍树回读新值断言），缺陷已回写待认领池；`accessibility_action` 的 Click 会覆盖 Focus，同帧排队时示例分两帧派发；`Widget::heading` 原映射 `Content::Text`，需显式标 `a11y_role` 才能导出 `ROLE_HEADING`。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

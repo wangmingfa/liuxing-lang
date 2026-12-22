@@ -16,11 +16,13 @@ use @event::call
 use @event::take
 use @geom::Point
 use @geom::Rect
+use @id::Id
 use @layout::LayoutTree
 use @layout::layout_widget
 use @response::Response
 use @theme::MotionEffect
 use @theme::Theme
+use @widget::Content
 use @widget::Widget
 use @widget::reveal_button_rect
 
@@ -145,6 +147,29 @@ fn same_opt(a: &Option<u64>, b: &Option<u64>): bool {
     }
 }
 
+/// 模态打开时，命中不属于模态子树（或落在空白处）则视为被背景遮罩挡住。
+fn modal_blocked(state: &InputState, tree: &LayoutTree, hit: &Option<u64>): bool {
+    if !state.modal_active {
+        return false
+    }
+    let mut mid = 0u64
+    let mut has = false
+    match &state.modal_id {
+        Option::Some(v) => {
+            mid = v
+            has = true
+        }
+        Option::None => {}
+    }
+    if !has {
+        return false
+    }
+    return match hit {
+        Option::Some(h) => !is_within(tree, mid, h),
+        Option::None => true,
+    }
+}
+
 /// 按事件序列更新输入状态（指针、按键、按压目标、点击计数）。需要已求解的布局树做命中。
 pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Event>) {
     let n = events.len()
@@ -156,51 +181,63 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
         let py = state.py
         match ev {
             Event::Press { button, x, y, time } => {
-                let hit = hit_id(tree, px, py)
-                match button {
-                    MouseButton::Left => {
-                        if state.press.is_none() {
-                            state.press_started_id = copy_opt(&hit)
-                            state.press = hit
+                let raw_hit = hit_id(tree, px, py)
+                let blocked = modal_blocked(& * state, tree, &raw_hit)
+                let hit: Option<u64> = if blocked { Option::None } else { raw_hit }
+                if !blocked {
+                    match button {
+                        MouseButton::Left => {
+                            if state.press.is_none() {
+                                state.press_started_id = copy_opt(&hit)
+                                state.press = hit
+                            }
                         }
-                    }
-                    MouseButton::Right => {
-                        if state.press_secondary.is_none() {
-                            state.press_secondary = hit
+                        MouseButton::Right => {
+                            if state.press_secondary.is_none() {
+                                state.press_secondary = hit
+                            }
                         }
-                    }
-                    MouseButton::Middle => {
-                        if state.press_middle.is_none() {
-                            state.press_middle = hit
+                        MouseButton::Middle => {
+                            if state.press_middle.is_none() {
+                                state.press_middle = hit
+                            }
                         }
                     }
                 }
             }
             Event::Release { button, x, y, time } => {
-                let hit = hit_id(tree, px, py)
-                match button {
-                    MouseButton::Left => {
-                        state.released_id = copy_opt(&state.press)
-                        if same_opt(&state.press, &hit) {
-                            state.clicked = true
-                            state.register_click(&state.press)
-                        } else {
-                            state.clicks = 0
-                            state.click_id = Option::None
+                let raw_hit = hit_id(tree, px, py)
+                let blocked = modal_blocked(& * state, tree, &raw_hit)
+                let hit: Option<u64> = if blocked { Option::None } else { raw_hit }
+                if blocked {
+                    state.press = Option::None
+                    state.press_secondary = Option::None
+                    state.press_middle = Option::None
+                } else {
+                    match button {
+                        MouseButton::Left => {
+                            state.released_id = copy_opt(&state.press)
+                            if same_opt(&state.press, &hit) {
+                                state.clicked = true
+                                state.register_click(&state.press)
+                            } else {
+                                state.clicks = 0
+                                state.click_id = Option::None
+                            }
+                            state.press = Option::None
                         }
-                        state.press = Option::None
-                    }
-                    MouseButton::Right => {
-                        if same_opt(&state.press_secondary, &hit) {
-                            state.sec_target = copy_opt(&state.press_secondary)
+                        MouseButton::Right => {
+                            if same_opt(&state.press_secondary, &hit) {
+                                state.sec_target = copy_opt(&state.press_secondary)
+                            }
+                            state.press_secondary = Option::None
                         }
-                        state.press_secondary = Option::None
-                    }
-                    MouseButton::Middle => {
-                        if same_opt(&state.press_middle, &hit) {
-                            state.mid_target = copy_opt(&state.press_middle)
+                        MouseButton::Middle => {
+                            if same_opt(&state.press_middle, &hit) {
+                                state.mid_target = copy_opt(&state.press_middle)
+                            }
+                            state.press_middle = Option::None
                         }
-                        state.press_middle = Option::None
                     }
                 }
             }
@@ -346,6 +383,29 @@ fn response_for(state: &InputState, id: u64, rect: Rect, focusable: bool, wheel_
 /// 返回后 `state.fired` 标记本帧是否有回调触发（P13 稳定帧重建的重跑信号）。
 pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, events: &Vec<Event>): Vec<Response> {
     state.begin_frame()
+
+    // 模态对话框：打开时保存先前焦点并清空焦点，关闭后恢复先前焦点。
+    let modal_now = find_modal(& * root, Id::root())
+    match &modal_now {
+        Option::Some(mid) => {
+            if !state.modal_active {
+                state.modal_active = true
+                state.modal_prev_focus = copy_opt(&state.focus)
+                state.focus = Option::None
+            }
+            state.modal_id = Option::Some(mid)
+        }
+        Option::None => {
+            if state.modal_active {
+                state.modal_active = false
+                state.modal_id = Option::None
+                state.focus = copy_opt(&state.modal_prev_focus)
+                state.modal_prev_focus = Option::None
+            }
+        }
+    }
+
+    let a11y_fired = apply_a11y_requests(&mut * state, &mut * root, Id::root())
     process_events(&mut * state, tree, events)
     update_hover(&mut * state, tree)
 
@@ -353,6 +413,23 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut holders: Vec<u64> = Vec::new()
     let mut mark_cursor: u32 = 0u32
     collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders)
+    if state.modal_active {
+        let mut filtered: Vec<u64> = Vec::new()
+        match &state.modal_id {
+            Option::Some(mid) => {
+                let n = focusables.len()
+                let mut i: usize = 0
+                while i < n {
+                    if is_within(tree, mid, focusables[i]) {
+                        filtered.push(focusables[i])
+                    }
+                    i = i + 1
+                }
+            }
+            Option::None => {}
+        }
+        focusables = filtered
+    }
 
     // 焦点转移：点击落在可聚焦节点（或其可聚焦祖先）上则取焦，点空处移焦；Tab 沿上一帧序列循环。
     if state.clicked {
@@ -365,6 +442,39 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
             }
         }
         Option::None => {}
+    }
+    // 辅助技术 Click：等效一次目标节点点击并取焦。
+    let mut a11y_click: Option<u64> = Option::None
+    match &state.a11y_click {
+        Option::Some(v) => {
+            a11y_click = Option::Some(v)
+        }
+        Option::None => {}
+    }
+    state.a11y_click = Option::None
+    match &a11y_click {
+        Option::Some(v) => {
+            state.click_id = Option::Some(v)
+            state.clicked = true
+            state.focus = Option::Some(v)
+        }
+        Option::None => {}
+    }
+    // 模态打开时 Escape 触发模态对话框的 on_close（应用据此关闭）。
+    if state.modal_active {
+        let esc = match &state.last_key {
+            Option::Some(k) => state.key_down && k.is_escape(),
+            Option::None => false,
+        }
+        if esc {
+            match &state.modal_id {
+                Option::Some(mid) => {
+                    let mut mfired = false
+                    let mut found = fire_modal_close(&mut * root, Id::root(), mid, &mut mfired)
+                }
+                Option::None => {}
+            }
+        }
     }
     // Enter 在焦点节点上等效一次点击（对齐 cpui `Response::clicked` 的键盘口径）。
     if entered(& * state) {
@@ -387,11 +497,213 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
 
     let mut out: Vec<Response> = Vec::new()
     let mut cursor: u32 = 0u32
-    let mut fired = false
+    let mut fired = a11y_fired
     walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt)
     state.focus_order = focusables
     state.fired = fired
     return out
+}
+
+fn child_id(parent: Id, w: &Widget, index: usize): Id {
+    return match &w.key {
+        Option::Some(key) => parent.with_u64(key),
+        Option::None => parent.with_usize(index),
+    }
+}
+
+/// 在值树里查找模态对话框节点 id（`modal == true` 的 Dialog/AlertDialog）。
+fn find_modal(w: &Widget, id: Id): Option<u64> {
+    if w.modal {
+        let is_dialog = match &w.content {
+            Content::Dialog { .. } => true,
+            Content::AlertDialog { .. } => true,
+            _ => false,
+        }
+        if is_dialog {
+            return Option::Some(id.raw)
+        }
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        let found = find_modal(&w.children[i], cid)
+        if found.is_some() {
+            return found
+        }
+        i = i + 1
+    }
+    return Option::None
+}
+
+/// 触发模态对话框节点的 `on_close` 回调。
+fn fire_modal_close(w: &mut Widget, id: Id, modal_id: u64, fired: &mut bool): bool {
+    if id.raw == modal_id {
+        let cb = take(&mut w.on_close)
+        match cb {
+            Option::Some(g) => {
+                g()
+                *fired = true
+            }
+            Option::None => {}
+        }
+        return true
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        if fire_modal_close(&mut w.children[i], cid, modal_id, fired) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 应用辅助技术排队请求（Focus/SetValue/Step）；Click 在焦点转移后应用。
+fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
+    let mut fired = false
+    match &state.a11y_focus {
+        Option::Some(v) => {
+            state.focus = Option::Some(v)
+        }
+        Option::None => {}
+    }
+    state.a11y_focus = Option::None
+
+    let mut has_text = false
+    let mut text_id = 0u64
+    let mut text_val = ""
+    match &state.a11y_text {
+        Option::Some(p) => {
+            has_text = true
+            text_id = p.id
+            text_val = p.text
+        }
+        Option::None => {}
+    }
+    state.a11y_text = Option::None
+    if has_text {
+        if apply_text_rec(&mut * w, id, text_id, text_val) {
+            fired = true
+        }
+    }
+
+    let mut has_step = false
+    let mut step_id = 0u64
+    let mut step_delta = 0.0f32
+    match &state.a11y_step {
+        Option::Some(p) => {
+            has_step = true
+            step_id = p.id
+            step_delta = p.delta
+        }
+        Option::None => {}
+    }
+    state.a11y_step = Option::None
+    if has_step {
+        if apply_step_rec(&mut * w, id, step_id, step_delta) {
+            fired = true
+        }
+    }
+    return fired
+}
+
+fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str): bool {
+    if id.raw == target {
+        let mut next: Option<Content> = Option::None
+        match &w.content {
+            Content::TextInput { placeholder, .. } => {
+                next = Option::Some(Content::TextInput { text: text, placeholder: placeholder })
+            }
+            Content::Textarea { placeholder, .. } => {
+                next = Option::Some(Content::Textarea { text: text, placeholder: placeholder })
+            }
+            Content::NumberInput { placeholder, .. } => {
+                next = Option::Some(Content::NumberInput { text: text, placeholder: placeholder })
+            }
+            Content::Select { placeholder, .. } => {
+                next = Option::Some(Content::Select { text: text, placeholder: placeholder })
+            }
+            Content::Combobox { placeholder, .. } => {
+                next = Option::Some(Content::Combobox { text: text, placeholder: placeholder })
+            }
+            Content::TimeInput { placeholder, .. } => {
+                next = Option::Some(Content::TimeInput { text: text, placeholder: placeholder })
+            }
+            _ => {}
+        }
+        let mut ok = false
+        match next {
+            Option::Some(c) => {
+                w.content = c
+                ok = true
+            }
+            Option::None => {}
+        }
+        if ok {
+            call(take(&mut w.on_change))
+        }
+        return ok
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        if apply_text_rec(&mut w.children[i], cid, target, text) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
+    if id.raw == target {
+        let mut next: Option<Content> = Option::None
+        let mut new_value = 0.0f32
+        match &w.content {
+            Content::Slider { value, max } => {
+                let mut step = 1.0f32
+                if max > 0.0f32 {
+                    step = max / 10.0f32
+                }
+                let mut nv = value + delta * step
+                if nv < 0.0f32 {
+                    nv = 0.0f32
+                }
+                if max > 0.0f32 && nv > max {
+                    nv = max
+                }
+                new_value = nv
+                next = Option::Some(Content::Slider { value: nv, max: max })
+            }
+            _ => {}
+        }
+        let mut ok = false
+        match next {
+            Option::Some(c) => {
+                w.content = c
+                ok = true
+            }
+            Option::None => {}
+        }
+        if ok {
+            call(take(&mut w.on_value))
+        }
+        return ok
+    }
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        if apply_step_rec(&mut w.children[i], cid, target, delta) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
 }
 
 fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {

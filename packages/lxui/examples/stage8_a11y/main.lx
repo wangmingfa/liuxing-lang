@@ -1,0 +1,223 @@
+// lxui 阶段 8 测试移植第九批：对照 cpui 集成测试 access.rs / modal_focus.rs 移植无障碍运行时断言
+// （静态角色/名称/值/数值范围、aria-label 与 alt text、辅助技术 Click/SetValue/Increment/Focus
+// 动作、模态对话框阻止背景输入与无障碍导出、Escape 关闭后恢复先前焦点与动态焦点跟踪）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_a11y/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_BUTTON
+use lxui::accessibility::ROLE_DIALOG
+use lxui::accessibility::ROLE_HEADING
+use lxui::accessibility::ROLE_IMAGE
+use lxui::accessibility::ROLE_SLIDER
+use lxui::accessibility::ROLE_TEXT
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+let mut clicks = 0
+let mut changes = 0
+let mut values = 0
+let mut chars = 0
+let mut dialog_open = false
+
+fn bump_click() {
+    clicks = clicks + 1
+}
+
+fn on_change() {
+    changes = changes + 1
+}
+
+fn on_value() {
+    values = values + 1
+}
+
+fn on_char() {
+    chars = chars + 1
+}
+
+fn close_dialog() {
+    dialog_open = false
+}
+
+fn build_form(open: bool): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::heading("设置", 18.0f32, Color::hex(0x000000)))
+    kids.push(Widget::text(Style::default(), "说明文字", 14.0f32, Color::hex(0x000000)))
+    kids.push(Widget::text_input_value("original", "名字").focusable(true).on_change(on_change).on_char(on_char))
+    kids.push(Widget::button("提交", "primary").focusable(true).with_a11y_label("提交表单").on_click(bump_click))
+    kids.push(Widget::slider(4.0f32, 10.0f32, 200.0f32).focusable(true).on_value(on_value))
+    kids.push(Widget::image(Style::default(), 20.0f32, 20.0f32, "logo.png").with_alt("公司标志"))
+    if open {
+        let mut dkids: Vec<Widget> = Vec::new()
+        dkids.push(Widget::text(Style::default(), "删除后无法恢复", 14.0f32, Color::hex(0x000000)))
+        dkids.push(Widget::button("取消", "default").focusable(true))
+        kids.push(Widget::dialog("确认删除", dkids).modal(true).focusable(true).on_close(close_dialog))
+    }
+    return Widget::container(Style::column().w(300.0f32).h(400.0f32).p(20.0f32).gap(10.0f32), kids)
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn find_label(nodes: &Vec<A11yNode>, label: str): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn count_role(nodes: &Vec<A11yNode>, role: u32): i32 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    let mut c = 0
+    while i < n {
+        if nodes[i].role == role {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}
+
+fn node_of(nodes: &Vec<A11yNode>, id: u64): i32 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn node_label(nodes: &Vec<A11yNode>, id: u64): str {
+    let i = node_of(nodes, id)
+    if i < 0i32 {
+        return ""
+    }
+    return nodes[i as usize].label
+}
+
+fn node_value(nodes: &Vec<A11yNode>, id: u64): str {
+    let i = node_of(nodes, id)
+    if i < 0i32 {
+        return ""
+    }
+    return nodes[i as usize].value
+}
+
+fn node_focused(nodes: &Vec<A11yNode>, id: u64): bool {
+    let i = node_of(nodes, id)
+    if i < 0i32 {
+        return false
+    }
+    return nodes[i as usize].focused
+}
+
+fn node_num(nodes: &Vec<A11yNode>, id: u64, which: i32): f32 {
+    let i = node_of(nodes, id)
+    if i < 0i32 {
+        return 0.0f32
+    }
+    if which == 0 {
+        return nodes[i as usize].numeric_value
+    }
+    if which == 1 {
+        return nodes[i as usize].numeric_min
+    }
+    return nodes[i as usize].numeric_max
+}
+
+fn main() {
+    let mut st = InputState::new()
+    let mut root = build_form(false)
+    let tree = layout_widget(&root, 400.0f32, 500.0f32)
+    let no_evs: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut st, &mut root, &tree, &no_evs)
+
+    // ---- 1. 静态语义树：角色 / 名称 / 值 / 数值范围 / aria-label / alt ----
+    let nodes = extract_accessibility(&root)
+    let heading_id = find_role(&nodes, ROLE_HEADING)
+    let text_id = find_role(&nodes, ROLE_TEXT)
+    let input_id = find_role(&nodes, ROLE_TEXTBOX)
+    let button_id = find_role(&nodes, ROLE_BUTTON)
+    let slider_id = find_role(&nodes, ROLE_SLIDER)
+    let image_id = find_role(&nodes, ROLE_IMAGE)
+    println(`a11y_static heading=${node_label(&nodes, heading_id)} text=${node_label(&nodes, text_id)} input=${node_value(&nodes, input_id)} button=${node_label(&nodes, button_id)}`)
+    println(`a11y_numeric slider=${node_num(&nodes, slider_id, 0)} min=${node_num(&nodes, slider_id, 1)} max=${node_num(&nodes, slider_id, 2)}`)
+    println(`a11y_alt image=${node_label(&nodes, image_id)}`)
+
+    // ---- 2. 辅助技术动作：Click / SetValue / Increment / Focus ----
+    let ok_click = accessibility_action(&mut st, &root, button_id, A11yAction::Click)
+    let _ = dispatch(&mut st, &mut root, &tree, &no_evs)
+    let ok_set = accessibility_action(&mut st, &root, input_id, A11yAction::SetValue { text: "张三" })
+    let ok_step = accessibility_action(&mut st, &root, slider_id, A11yAction::Increment)
+    let ok_focus = accessibility_action(&mut st, &root, input_id, A11yAction::Focus)
+    let _ = dispatch(&mut st, &mut root, &tree, &no_evs)
+    let nodes2 = extract_accessibility_state(&root, &st)
+    let focused_flag = node_focused(&nodes2, input_id)
+    let focused_label = node_value(&nodes2, input_id)
+    let slider_now = node_num(&nodes2, slider_id, 0)
+    println(`a11y_actions click=${clicks} value=${focused_label} change=${changes} slider=${slider_now} values=${values} focus=${focused_flag}`)
+    println(`a11y_action_ok click=${ok_click} set=${ok_set} step=${ok_step} focus=${ok_focus}`)
+
+    // ---- 3. 模态对话框：背景不可见、不可点击、不可输入、动作被拒 ----
+    dialog_open = true
+    root = build_form(true)
+    let tree3 = layout_widget(&root, 400.0f32, 500.0f32)
+    let _ = dispatch(&mut st, &mut root, &tree3, &no_evs)
+    let modal_nodes = extract_accessibility_state(&root, &st)
+    let dialogs = count_role(&modal_nodes, ROLE_DIALOG)
+    let bg_buttons = count_role(&modal_nodes, ROLE_BUTTON)
+    let bg_inputs = count_role(&modal_nodes, ROLE_TEXTBOX)
+    let bg_action = accessibility_action(&mut st, &root, button_id, A11yAction::Click)
+    let mut click_evs: Vec<Event> = Vec::new()
+    click_evs.push(Event::Move { x: 40.0f32, y: 120.0f32, time: 0.0 })
+    click_evs.push(Event::Press { button: MouseButton::Left, x: 40.0f32, y: 120.0f32, time: 0.0 })
+    click_evs.push(Event::Release { button: MouseButton::Left, x: 40.0f32, y: 120.0f32, time: 0.0 })
+    let _ = dispatch(&mut st, &mut root, &tree3, &click_evs)
+    let mut esc_evs: Vec<Event> = Vec::new()
+    esc_evs.push(Event::KeyDown { key: Key::Escape })
+    let _ = dispatch(&mut st, &mut root, &tree3, &esc_evs)
+    let _ = dispatch(&mut st, &mut root, &tree3, &no_evs)
+    println(`a11y_modal dialog=${dialogs} buttons=${bg_buttons} inputs=${bg_inputs} bg_click=${clicks} bg_chars=${chars} bg_action=${bg_action}`)
+
+    // ---- 4. Escape 关闭模态：on_close 触发、树移除对话框后恢复先前焦点 ----
+    let escaped = !dialog_open
+    root = build_form(false)
+    let tree4 = layout_widget(&root, 400.0f32, 500.0f32)
+    let _ = dispatch(&mut st, &mut root, &tree4, &no_evs)
+    let after = extract_accessibility_state(&root, &st)
+    let restored = node_focused(&after, input_id)
+    let modal_off = !st.modal_active
+    println(`a11y_modal_close escaped=${escaped} restored=${restored} modal_off=${modal_off} value=${node_value(&after, input_id)}`)
+}

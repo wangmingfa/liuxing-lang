@@ -164,6 +164,32 @@ pub struct InputState {
     pub repaint: bool,
     /// 界面缩放因子（1.0 为原始大小；范围 [0.5, 3.0]）。
     pub zoom: f32,
+    /// 当前是否有模态对话框打开（由 `dispatch` 按值树维护）。
+    pub modal_active: bool,
+    /// 当前模态对话框节点 id。
+    pub modal_id: Option<u64>,
+    /// 模态打开前的焦点（关闭后恢复）。
+    pub modal_prev_focus: Option<u64>,
+    /// 待应用的辅助技术 Click 动作目标。
+    pub a11y_click: Option<u64>,
+    /// 待应用的辅助技术 Focus 动作目标。
+    pub a11y_focus: Option<u64>,
+    /// 待应用的辅助技术 SetValue 动作。
+    pub a11y_text: Option<PendingText>,
+    /// 待应用的辅助技术 Increment/Decrement 动作。
+    pub a11y_step: Option<PendingStep>,
+}
+
+/// 待写入的文本值（辅助技术 SetValue）。
+pub struct PendingText {
+    pub id: u64,
+    pub text: str,
+}
+
+/// 待步进的滑块/数值（辅助技术 Increment/Decrement，delta 为 +1/-1 步）。
+pub struct PendingStep {
+    pub id: u64,
+    pub delta: f32,
 }
 
 impl InputState {
@@ -215,6 +241,13 @@ impl InputState {
             dt: 0.0f32,
             repaint: false,
             zoom: 1.0f32,
+            modal_active: false,
+            modal_id: Option::None,
+            modal_prev_focus: Option::None,
+            a11y_click: Option::None,
+            a11y_focus: Option::None,
+            a11y_text: Option::None,
+            a11y_step: Option::None,
         }
     }
 

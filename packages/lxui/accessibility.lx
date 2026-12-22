@@ -5,14 +5,21 @@
 // 角色从 Content 变体推断（或 Widget 上的显式 a11y_role 覆盖），标签从文本内容取，
 // 状态从 focusable / checked / on 推断。FFI 绑平台 API 时消费这棵树即可。
 //
+// 运行时能力（§7.81）：`extract_accessibility_state` 按 `InputState` 导出动态焦点
+// （`focused`）并在模态对话框打开时只导出对话框子树；`accessibility_action` 支持
+// 辅助技术 Click/Focus/SetValue/Increment/Decrement 动作（下一帧由 `dispatch` 应用）。
+//
 // 边界（明确不做）：平台 API 绑定（AT-SPI / UIA / NSAccessibility）、屏幕阅读器冒烟、
-// 实时焦点跟踪（focused 状态是静态推断，非运行时事件）、ARIA live region、
-// 键盘导航树（只导出语义，不导出导航顺序）。
+// ARIA live region、键盘导航树（只导出语义，不导出导航顺序）。
 
 use @widget::Widget
 use @widget::Content
 use @widget::mask_text
 use @geom::zoom_within
+use @id::Id
+use @event::InputState
+use @event::PendingText
+use @event::PendingStep
 
 // ---- 角色常量（对齐 ARIA role 口径）----
 
@@ -140,6 +147,8 @@ impl A11yState {
 
 /// 一个无障碍语义节点。children 是索引（指向同一 Vec 中的后续节点）。
 pub struct A11yNode {
+    /// 对应布局节点的稳定 id（与 `LayoutTree` 节点 id 一致）。
+    pub id: u64,
     pub role: u32,
     pub label: str,
     pub description: str,
@@ -149,11 +158,21 @@ pub struct A11yNode {
     pub children: Vec<usize>,
     /// 无障碍节点坐标的缩放因子（1.0 为未缩放；界面 zoom 时等于缩放因子）。
     pub transform_scale: f32,
+    /// 当前是否持有键盘焦点（仅 `extract_accessibility_state` 动态导出时为真）。
+    pub focused: bool,
+    /// 是否为模态对话框节点。
+    pub modal: bool,
+    /// 是否带数值范围（滑块/进度条）。
+    pub has_numeric: bool,
+    pub numeric_value: f32,
+    pub numeric_min: f32,
+    pub numeric_max: f32,
 }
 
 impl A11yNode {
-    fn leaf(role: u32, label: str, states: A11yState): A11yNode {
+    fn leaf(id: u64, role: u32, label: str, states: A11yState): A11yNode {
         return A11yNode {
+            id: id,
             role: role,
             label: label,
             description: "",
@@ -161,6 +180,12 @@ impl A11yNode {
             states: states,
             children: Vec::new(),
             transform_scale: 1.0f32,
+            focused: false,
+            modal: false,
+            has_numeric: false,
+            numeric_value: 0.0f32,
+            numeric_min: 0.0f32,
+            numeric_max: 0.0f32,
         }
     }
 }
@@ -252,9 +277,13 @@ fn infer_role(w: &Widget): u32 {
     }
 }
 
-/// 从 Content 取可读标签（文本内容）。
-fn label_of(content: &Content): str {
-    return match content {
+/// 从 Widget 取可读标签：显式 aria-label 优先，其次 Image 的 alt/src，再按 Content 文本内容。
+fn label_of(w: &Widget): str {
+    if w.a11y_label.len() > 0 {
+        return w.a11y_label
+    }
+    return match &w.content {
+        Content::Image { src, .. } => if w.alt.len() > 0 { w.alt } else { src },
         Content::Text { text, .. } => text,
         Content::Button { label, .. } => label,
         Content::Toggle { label, .. } => label,
@@ -310,20 +339,30 @@ fn state_of(w: &Widget): A11yState {
     return s
 }
 
+/// 数值范围（滑块/进度条）：返回 (has_numeric, value, min, max)。
+fn numeric_of(w: &Widget): (bool, f32, f32, f32) {
+    return match &w.content {
+        Content::Slider { value, max } => (true, value, 0.0f32, max),
+        Content::RangeSlider { min, max } => (true, min, 0.0f32, max),
+        Content::Progress { value, max } => (true, value, 0.0f32, max),
+        _ => (false, 0.0f32, 0.0f32, 0.0f32),
+    }
+}
+
 // ---- 导出 ----
 
-/// 从 Widget 值树导出扁平无障碍语义树。
+/// 从 Widget 值树导出扁平无障碍语义树（静态：无焦点、无模态过滤）。
 /// 返回 Vec<A11yNode>，children 存索引（指向同一 Vec 的后续节点）。
 /// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
 pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
-    return extract_rec(widget, 0)
+    return extract_rec(widget, 0, Id::root(), Option::None)
 }
 
 /// 带界面缩放的无障碍导出：所有节点的 `transform_scale` 设为钳制后的缩放因子
 /// （对齐 cpui 无障碍根节点 transform 的 scale 分量）。
 pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
     let z = zoom_within(zoom)
-    let mut nodes = extract_rec(widget, 0)
+    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None)
     let n = nodes.len()
     for i in 0..n {
         nodes[i].transform_scale = z
@@ -331,9 +370,65 @@ pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
     return nodes
 }
 
+/// 带运行时状态的无障碍导出：按 `state.focus` 标记 `focused`，按 `state.zoom` 设置
+/// `transform_scale`；模态对话框打开时只导出模态子树（背景节点不可见）。
+pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11yNode> {
+    let focus = copy_opt(&state.focus)
+    let z = zoom_within(state.zoom)
+    let mut nodes = match &state.modal_id {
+        Option::Some(mid) => if state.modal_active {
+            extract_modal_rec(widget, Id::root(), mid, 0, focus)
+        } else {
+            extract_rec(widget, 0, Id::root(), focus)
+        },
+        Option::None => extract_rec(widget, 0, Id::root(), focus),
+    }
+    let n = nodes.len()
+    for i in 0..n {
+        nodes[i].transform_scale = z
+    }
+    return nodes
+}
+
+fn copy_opt(o: &Option<u64>): Option<u64> {
+    return match o {
+        Option::Some(v) => Option::Some(v),
+        Option::None => Option::None,
+    }
+}
+
+fn child_id(parent: Id, w: &Widget, index: usize): Id {
+    return match &w.key {
+        Option::Some(key) => parent.with_u64(key),
+        Option::None => parent.with_usize(index),
+    }
+}
+
+/// 在值树里定位模态对话框节点，只导出该子树（child_base 偏移在找到后生效）。
+fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: Option<u64>): Vec<A11yNode> {
+    if id.raw == modal_id {
+        return extract_rec(w, child_base, id, focus)
+    }
+    let mut result: Vec<A11yNode> = Vec::new()
+    let n = w.children.len()
+    let mut i: usize = 0
+    while i < n {
+        let cid = child_id(id, &w.children[i], i)
+        let child_nodes = extract_modal_rec(&w.children[i], cid, modal_id, child_base + result.len(), focus)
+        let cnt = child_nodes.len()
+        let mut j: usize = 0
+        while j < cnt {
+            result.push(child_nodes[j])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return result
+}
+
 /// 递归导出：返回当前子树的扁平节点列表，children 索引在拼接后回填。
 /// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
-fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
+fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A11yNode> {
     let role = infer_role(w)
     // Box 有子节点 → Container（不是装饰性）
     let role = if role == ROLE_NONE && !w.children.is_empty() {
@@ -349,19 +444,34 @@ fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
         // 装饰性容器：只递归子节点，不入树
         let mut result: Vec<A11yNode> = Vec::new()
         let n = w.children.len()
-        for i in 0..n {
-            let child_nodes = extract_rec(&w.children[i], result.len())
+        let mut i: usize = 0
+        while i < n {
+            let cid = child_id(id, &w.children[i], i)
+            let child_nodes = extract_rec(&w.children[i], child_base + result.len(), cid, focus)
             let cnt = child_nodes.len()
-            for j in 0..cnt {
+            let mut j: usize = 0
+            while j < cnt {
                 result.push(child_nodes[j])
+                j = j + 1
             }
+            i = i + 1
         }
         return result
     }
-    let label = label_of(&w.content)
+    let label = label_of(w)
     let states = state_of(w)
-    let mut my_node = A11yNode::leaf(role, label, states)
+    let mut my_node = A11yNode::leaf(id.raw, role, label, states)
     my_node.value = value_of(w)
+    my_node.modal = w.modal
+    let num = numeric_of(w)
+    my_node.has_numeric = num.0
+    my_node.numeric_value = num.1
+    my_node.numeric_min = num.2
+    my_node.numeric_max = num.3
+    my_node.focused = match &focus {
+        Option::Some(v) => v == id.raw,
+        Option::None => false,
+    }
     if w.tooltip.len() > 0 {
         my_node.description = w.tooltip
     }
@@ -374,21 +484,102 @@ fn extract_rec(w: &Widget, child_base: usize): Vec<A11yNode> {
         bs.focusable = true
         bs.checked = w.revealed
         let blabel = if w.revealed { "Hide password" } else { "Show password" }
-        let btn = A11yNode::leaf(ROLE_BUTTON, blabel, bs)
+        let btn = A11yNode::leaf(id.with_str("reveal").raw, ROLE_BUTTON, blabel, bs)
         let bidx = result.len()
         result.push(btn)
         result[my_idx].children.push(child_base + bidx)
     }
     let n = w.children.len()
-    for i in 0..n {
+    let mut i: usize = 0
+    while i < n {
         let child_start = result.len()
-        let child_nodes = extract_rec(&w.children[i], child_base + child_start)
+        let cid = child_id(id, &w.children[i], i)
+        let child_nodes = extract_rec(&w.children[i], child_base + child_start, cid, focus)
         let cnt = child_nodes.len()
-        for j in 0..cnt {
+        let mut j: usize = 0
+        while j < cnt {
             result.push(child_nodes[j])
+            j = j + 1
         }
         // 只记录直接子节点的首节点索引（非全部后代）
         result[my_idx].children.push(child_base + child_start)
+        i = i + 1
     }
     return result
+}
+
+// ---- 辅助技术动作（assistive actions）----
+
+/// 辅助技术请求的动作（对齐 cpui `accessibility_action` 的 Click/Focus/SetValue/Step）。
+pub enum A11yAction {
+    Click,
+    Focus,
+    SetValue { text: str },
+    Increment,
+    Decrement,
+}
+
+fn supports_click(role: u32): bool {
+    return role == ROLE_BUTTON || role == ROLE_CHECKBOX || role == ROLE_RADIO || role == ROLE_SWITCH || role == ROLE_LINK || role == ROLE_MENUITEM || role == ROLE_TREEITEM || role == ROLE_COMBOBOX
+}
+
+fn supports_set_value(role: u32): bool {
+    return role == ROLE_TEXTBOX || role == ROLE_PASSWORD_INPUT || role == ROLE_MULTILINE_TEXT_INPUT || role == ROLE_COMBOBOX
+}
+
+/// 角色是否支持该动作（对齐 cpui `actions(role)` 口径）。
+pub fn action_supported(role: u32, focusable: bool, action: &A11yAction): bool {
+    return match action {
+        A11yAction::Click => supports_click(role),
+        A11yAction::Focus => focusable || supports_click(role) || supports_set_value(role) || role == ROLE_SLIDER || role == ROLE_TABLIST || role == ROLE_TABLE,
+        A11yAction::SetValue { .. } => supports_set_value(role),
+        A11yAction::Increment => role == ROLE_SLIDER,
+        A11yAction::Decrement => role == ROLE_SLIDER,
+    }
+}
+
+/// 接受辅助技术请求：目标必须在当前无障碍树中（模态打开时只含模态子树）且角色支持该动作。
+/// 返回 true 表示已排队，下一次 `dispatch` 应用（Click 触发 on_click、Focus 改焦点、
+/// SetValue 写文本并触发 on_change、Increment/Decrement 步进滑块并触发 on_value）。
+pub fn accessibility_action(state: &mut InputState, root: &Widget, target: u64, action: A11yAction): bool {
+    let nodes = extract_accessibility_state(root, & * state)
+    let mut found = false
+    let mut role = 0u32
+    let mut focusable = false
+    let mut disabled = false
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == target {
+            found = true
+            role = nodes[i].role
+            focusable = nodes[i].states.focusable
+            disabled = nodes[i].states.disabled
+        }
+        i = i + 1
+    }
+    if !found || disabled {
+        return false
+    }
+    if !action_supported(role, focusable, &action) {
+        return false
+    }
+    match action {
+        A11yAction::Click => {
+            state.a11y_click = Option::Some(target)
+        }
+        A11yAction::Focus => {
+            state.a11y_focus = Option::Some(target)
+        }
+        A11yAction::SetValue { text } => {
+            state.a11y_text = Option::Some(PendingText { id: target, text: text })
+        }
+        A11yAction::Increment => {
+            state.a11y_step = Option::Some(PendingStep { id: target, delta: 1.0f32 })
+        }
+        A11yAction::Decrement => {
+            state.a11y_step = Option::Some(PendingStep { id: target, delta: -1.0f32 })
+        }
+    }
+    return true
 }

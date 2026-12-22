@@ -1735,3 +1735,40 @@ fn stage8_zoom_ports_cpui_zoom_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_a11y_ports_cpui_access_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-a11y-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_a11y/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 a11y demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "a11y_static heading=设置 text=说明文字 input=original button=提交表单",
+            "a11y_numeric slider=4 min=0 max=10",
+            "a11y_alt image=公司标志",
+            "a11y_actions click=1 value=张三 change=1 slider=5 values=1 focus=true",
+            "a11y_action_ok click=true set=true step=true focus=true",
+            "a11y_modal dialog=1 buttons=1 inputs=0 bg_click=1 bg_chars=0 bg_action=false",
+            "a11y_modal_close escaped=true restored=true modal_off=true value=original",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -15,6 +15,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | 复刻 Winc 桌面编辑器（设计先行 + 第一阶段垂直切片：文档/编辑/撤销/搜索/语法高亮/`ui` DSL 壳 + 缺口 TODO 与看板登记） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（缺口 TODO）、`.agents/TASKS.md` |
+| lxui 无障碍运行时（assistive actions、模态对话框阻止背景输入与无障碍并恢复焦点、aria-label/alt text、动态焦点跟踪） | wangmingfa | `feat/lxui-a11y` | 2026-12-22 | `packages/lxui/accessibility.lx`、`packages/lxui/dispatch.lx`、`packages/lxui/event.lx`、`packages/lxui/widget.lx`、`packages/lxui/examples/stage8_a11y/` |
 
 
 
