@@ -14,7 +14,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 阶段 8 测试移植第二批（theme token 派生/with_radius/compact/text_scale + icons 绘制边界与整像素） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `packages/lxui/theme.lx`、`packages/lxui/examples/stage8_*`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md` |
 
 
 
@@ -97,6 +96,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| lxui 阶段 8 测试移植第二批：theme token 派生（with_accent/with_font_size/with_radius/compact/with_text_scale）+ icons 绘制边界与前景色（§7.74） | wangmingfa | `feat/lxui-stage8-tests2` | 2026-12-22 | `6a14bd8` |
 | P3 手写极长二元链 sema 递归栈溢出：`Checker::binary` 改按左脊拆步骤迭代求值（逐级转发类型，保持字面量跟随/比较只读/null 特殊比较/逻辑与位运算/字符串拼接及访问事件、错误 span 一致），`lint_deep_await` 对 Binary 节点改显式工作栈；新增 2000 项加法+逻辑或冷编译运行回归（`crates/lx/tests/many_binary_chain.rs`）；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC），3000 项 `x + x + ...`、2000 项 `||` 与混合 `x + x * 1` 冷编译运行通过 | doubao-agent | `fix/sema-binary-chain-stack` | 12-22 | `e1d9e6a` |
 | lxui 文本自动测量与基线 + box_shadow 绘制口径对齐 cpui（§7.73） | wangmingfa | `feat/lxui-text-shadow` | 2026-12-22 | `f69e585` |
 | P2 手写超长左结合二元表达式链栈溢出：`lower_expr`、`peek_ty`、`mark_moves_in_expr`、`expr_is_cleanup_free`、`unwind_reads` 对 Binary 节点改显式工作栈；`gen_binary_expr` 拆出 `binary_want`/`gen_binary_apply`/`gen_binary_chain`，16+ 项非短路链生成 GNU 语句表达式顺序临时量，长 `&&`/`||` 链摊平成单层短路表达式；新增 `tests/core/many_binary_chain.lx`（80 项加法/逻辑或）与 `crates/lx/tests/many_binary_chain.rs`（80 项 fixture + 300 项副作用左到右冷编译），教程 4.7 同步；六条门禁全绿（test-fast 108 二进制、docs 81 文件/369 块、reference/双 fmt/AIGC）；1000 项冷编译通过，2000+ 项仍卡在 sema 递归检查（已回写待认领） | doubao-agent | `fix/long-binary-chain-stack` | 12-22 | `da8cedf` |
