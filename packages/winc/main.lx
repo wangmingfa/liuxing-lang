@@ -156,7 +156,7 @@ fn main() {
     ed.query = query
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
     // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
-    // QuickOpen/CommandPalette/ProjectSearch 与 Char:<文本>。用于无窗口回归。
+    // QuickOpen/CommandPalette/ProjectSearch/ProjectReplace 与 Char:<文本>。用于无窗口回归。
     if script.len() > 0 {
         let parts: Vec<str> = script.split(",").collect()
         let mut si = 0usize
@@ -214,6 +214,8 @@ fn main() {
                 let _ = ed.open_command_palette()
             } else if k == "ProjectSearch" {
                 let _ = ed.open_project_search()
+            } else if k == "ProjectReplace" {
+                let _ = ed.open_project_replace()
             } else if k == "Escape" {
                 let _ = ed.key_escape()
             } else if k.starts_with("Char:") {

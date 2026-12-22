@@ -12,10 +12,12 @@ use @palette::join_path
 use @palette::rank_commands
 use @palette::rank_paths
 use @palette::PALETTE_COMMANDS
+use @palette::PALETTE_PROJECT_REPLACE
 use @palette::PALETTE_PROJECT_SEARCH
 use @palette::PALETTE_NONE
 use @palette::PALETTE_QUICK_OPEN
 use @search::ProjectHit
+use @search::replace_in_file
 use @search::search_files
 use @selection::Position
 use @workspace::Workspace
@@ -48,6 +50,9 @@ pub struct Editor {
     pub palette_selected: usize,
     /// 项目搜索命中（与 `palette_items` 等长并行）。
     pub search_hits: Vec<ProjectHit>,
+    /// 项目替换的替换文本与焦点（false=查询框，true=替换框）。
+    pub replace_text: str,
+    pub replace_field: bool,
 }
 
 impl Editor {
@@ -70,6 +75,8 @@ impl Editor {
             palette_items: Vec::new(),
             palette_selected: 0usize,
             search_hits: Vec::new(),
+            replace_text: "",
+            replace_field: false,
         }
     }
 
@@ -224,7 +231,7 @@ impl Editor {
         } else if self.palette_kind == PALETTE_COMMANDS {
             items = rank_commands(&self.palette_all, q, 200usize)
             self.search_hits = Vec::new()
-        } else if self.palette_kind == PALETTE_PROJECT_SEARCH {
+        } else if self.palette_kind == PALETTE_PROJECT_SEARCH || self.palette_kind == PALETTE_PROJECT_REPLACE {
             let hits = search_files(self.workspace.root, &self.palette_all, q, 200usize)
             let mut hi = 0usize
             while hi < hits.len() {
@@ -277,12 +284,27 @@ impl Editor {
         return true
     }
 
+    fn open_project_replace(&mut self): bool {
+        self.palette_kind = PALETTE_PROJECT_REPLACE
+        self.palette_query = ""
+        self.replace_text = ""
+        self.replace_field = false
+        self.palette_selected = 0usize
+        self.palette_all = collect_files(self.workspace.root, 1000usize)
+        self.search_hits = Vec::new()
+        self.palette_refresh()
+        self.status = "Project Replace: type a query"
+        return true
+    }
+
     fn close_palette(&mut self): bool {
         if self.palette_kind == PALETTE_NONE {
             return false
         }
         self.palette_kind = PALETTE_NONE
         self.palette_query = ""
+        self.replace_text = ""
+        self.replace_field = false
         self.palette_all = Vec::new()
         self.palette_items = Vec::new()
         self.search_hits = Vec::new()
@@ -290,9 +312,25 @@ impl Editor {
         return true
     }
 
+    fn is_replace_field_active(&self): bool {
+        return self.palette_kind == PALETTE_PROJECT_REPLACE && self.replace_field
+    }
+
+    fn palette_toggle_field(&mut self): bool {
+        if self.palette_kind != PALETTE_PROJECT_REPLACE {
+            return false
+        }
+        self.replace_field = !self.replace_field
+        return true
+    }
+
     fn palette_type_text(&mut self, text: str): bool {
         if self.palette_kind == PALETTE_NONE {
             return false
+        }
+        if self.is_replace_field_active() {
+            self.replace_text = self.replace_text + text
+            return true
         }
         self.palette_query = self.palette_query + text
         self.palette_selected = 0usize
@@ -301,7 +339,22 @@ impl Editor {
     }
 
     fn palette_backspace(&mut self): bool {
-        if self.palette_kind == PALETTE_NONE || self.palette_query.len() == 0 {
+        if self.palette_kind == PALETTE_NONE {
+            return false
+        }
+        if self.is_replace_field_active() {
+            if self.replace_text.len() == 0 {
+                return false
+            }
+            let r = self.replace_text
+            let mut start = r.len() - 1usize
+            while start > 0usize && (r[start] & 192u8) == 128u8 {
+                start = start - 1usize
+            }
+            self.replace_text = r[..start]
+            return true
+        }
+        if self.palette_query.len() == 0 {
             return false
         }
         let q = self.palette_query
@@ -335,11 +388,62 @@ impl Editor {
         return true
     }
 
+    fn replace_project_all(&mut self): bool {
+        let q = self.palette_query
+        let repl = self.replace_text
+        if q.len() == 0 {
+            self.status = "Project Replace: empty query"
+            return false
+        }
+        let root = self.workspace.root
+        let nfiles = self.palette_all.len()
+        let mut changed = 0usize
+        let mut total = 0usize
+        let mut skipped = 0usize
+        let mut failed = 0usize
+        let mut fi = 0usize
+        while fi < nfiles {
+            let rel = self.palette_all[fi] + ""
+            let full = join_path(root, rel)
+            let existing = self.find_tab(full)
+            if existing >= 0i64 && self.docs[existing as usize].is_dirty() {
+                // 有未保存改动的打开标签跳过，避免磁盘替换与缓冲互相覆盖。
+                skipped = skipped + 1usize
+            } else {
+                match replace_in_file(full, q, repl) {
+                    Result::Ok(count) => {
+                        if count > 0usize {
+                            changed = changed + 1usize
+                            total = total + count
+                            if existing >= 0i64 {
+                                let _ = self.docs[existing as usize].reload_from_disk()
+                            }
+                        }
+                    },
+                    Result::Err(_) => { failed = failed + 1usize },
+                }
+            }
+            fi = fi + 1usize
+        }
+        self.palette_refresh()
+        self.status = "Replaced " + to_string(total as i64) + " in " + to_string(changed as i64) + " files"
+        if skipped > 0usize {
+            self.status = self.status + " (" + to_string(skipped as i64) + " dirty skipped)"
+        }
+        if failed > 0usize {
+            self.status = self.status + " (" + to_string(failed as i64) + " failed)"
+        }
+        return changed > 0usize
+    }
+
     fn palette_accept(&mut self): bool {
         if self.palette_kind == PALETTE_NONE {
             return false
         }
         let kind = self.palette_kind
+        if kind == PALETTE_PROJECT_REPLACE && self.replace_field {
+            return self.replace_project_all()
+        }
         let mut chosen = ""
         if self.palette_selected < self.palette_items.len() {
             chosen = self.palette_items[self.palette_selected] + ""
@@ -373,7 +477,7 @@ impl Editor {
                 },
             }
         }
-        if kind == PALETTE_PROJECT_SEARCH {
+        if kind == PALETTE_PROJECT_SEARCH || kind == PALETTE_PROJECT_REPLACE {
             if self.palette_selected >= self.search_hits.len() {
                 let _ = self.close_palette()
                 return true
@@ -444,6 +548,9 @@ impl Editor {
         }
         if id == "project_search" {
             return self.open_project_search()
+        }
+        if id == "project_replace" {
+            return self.open_project_replace()
         }
         return false
     }
@@ -778,6 +885,7 @@ impl Editor {
                 Key::Backspace => { return self.palette_backspace() },
                 Key::Up => { return self.palette_move(-1i64) },
                 Key::Down => { return self.palette_move(1i64) },
+                Key::Tab => { return self.palette_toggle_field() },
                 Key::Ch { c } => {
                     let mut cs: Vec<char> = Vec::new()
                     cs.push(c)
@@ -877,6 +985,9 @@ impl Editor {
         }
         if sc.key == 'f' && sc.shift {
             return self.open_project_search()
+        }
+        if sc.key == 'h' && sc.shift {
+            return self.open_project_replace()
         }
         if sc.key == 's' {
             return self.save_active()

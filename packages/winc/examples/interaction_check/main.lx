@@ -2,6 +2,8 @@
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
 use winc::editor::Editor
+use winc::fileio::read_text
+use winc::fileio::write_text
 use winc::keymap::clipboard_action
 use winc::keymap::handle_key_event
 use winc::keymap::CLIPBOARD_COPY
@@ -14,11 +16,13 @@ use winc::palette::rank_commands
 use winc::palette::rank_paths
 use winc::palette::PALETTE_COMMANDS
 use winc::palette::PALETTE_NONE
+use winc::palette::PALETTE_PROJECT_REPLACE
 use winc::palette::PALETTE_PROJECT_SEARCH
 use winc::palette::PALETTE_QUICK_OPEN
 use winc::scroll::discrete_scroll_lines
 use winc::scroll::ScrollAccumulator
 use winc::scroll::PRECISE_LINE_PX
+use winc::search::replace_all_text
 use winc::search::search_text
 use winc::selection::Position
 use winc::view::editor_pos_at
@@ -352,7 +356,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 10usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 11usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -405,6 +409,14 @@ fn check_palette() {
     assert(red.close_palette())
     let closed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
     assert(closed.redrawn && closed.damaged > 0.0f32)
+    assert(red.open_project_replace())
+    let rep_open = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(rep_open.redrawn && rep_open.damaged > 0.0f32)
+    assert(red.palette_toggle_field())
+    assert(red.palette_type_text("x"))
+    let rep_typed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(rep_typed.redrawn && rep_typed.damaged > 0.0f32)
+    assert(red.close_palette())
 
     // 项目搜索：多行/UTF-8 列号（码点）与行预览。
     let text = "abc你好xyz\nfn search_workspace() {}\n"
@@ -429,6 +441,93 @@ fn check_palette() {
     assert(ped.docs[0].path == "packages/winc/search.lx")
     assert(ped.docs[0].selected_text() == pq)
     assert(ped.docs[0].selection.cursor.line == hit0.line)
+
+    // 项目替换：纯文本替换计数与 UTF-8 保留。
+    let (rt, rc) = replace_all_text("foo foo 你好foo", "foo", "bar")
+    assert(rc == 3usize && rt == "bar bar 你好bar")
+    let (rt0, rc0) = replace_all_text("foo", "foo", "foobar")
+    assert(rc0 == 1usize && rt0 == "foobar")
+    let (rte, rce) = replace_all_text("abc", "", "x")
+    assert(rce == 0usize && rte == "abc")
+
+    // 项目替换面板：Cmd/Ctrl+Shift+H 打开、查询、Tab 切到替换框、Enter 写回磁盘并重载干净标签。
+    let fa = "/tmp/winc_replace_a.lx"
+    let fb = "/tmp/winc_replace_b.lx"
+    let old_a = "alpha beta\nalpha\n"
+    let old_b = "beta alpha\n"
+    match write_text(fa, old_a) {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write a failed: " + e),
+    }
+    match write_text(fb, old_b) {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write b failed: " + e),
+    }
+    let mut red2 = Editor::new(".")
+    let _ = red2.open_text(fa, old_a)
+    assert(red2.shortcut_ex(true, false, false, true, 'h'))
+    assert(red2.palette_kind == PALETTE_PROJECT_REPLACE && red2.palette_items.len() == 0usize)
+    let mut pfiles: Vec<str> = Vec::new()
+    pfiles.push(fa)
+    pfiles.push(fb)
+    red2.palette_all = pfiles
+    assert(red2.palette_type_text("alpha"))
+    assert(red2.search_hits.len() == 3usize)
+    assert(red2.palette_toggle_field())
+    assert(red2.palette_type_text("bar"))
+    assert(red2.palette_backspace())
+    assert(red2.replace_text == "ba")
+    assert(red2.palette_type_text("r"))
+    assert(red2.replace_text == "bar")
+    assert(red2.key_enter())
+    assert(red2.status == "Replaced 3 in 2 files")
+    assert(red2.docs[0].text() == "bar beta\nbar\n")
+    match read_text(fa) {
+        Result::Ok(t) => {
+            assert(t == "bar beta\nbar\n")
+        },
+        Result::Err(e) => {
+            panic("read a failed: " + e)
+        },
+    }
+    match read_text(fb) {
+        Result::Ok(t) => {
+            assert(t == "beta bar\n")
+        },
+        Result::Err(e) => {
+            panic("read b failed: " + e)
+        },
+    }
+    // 有未保存改动的打开标签跳过磁盘替换，避免覆盖缓冲。
+    assert(red2.key_escape())
+    assert(red2.insert_text("!"))
+    assert(red2.open_project_replace())
+    let mut pfiles2: Vec<str> = Vec::new()
+    pfiles2.push(fa)
+    pfiles2.push(fb)
+    red2.palette_all = pfiles2
+    assert(red2.palette_type_text("bar"))
+    assert(red2.palette_toggle_field())
+    assert(red2.palette_type_text("baz"))
+    assert(red2.key_enter())
+    assert(red2.status.contains("dirty skipped"))
+    assert(red2.docs[0].text() == "!bar beta\nbar\n")
+    match read_text(fa) {
+        Result::Ok(t) => {
+            assert(t == "bar beta\nbar\n")
+        },
+        Result::Err(e) => {
+            panic("read a failed: " + e)
+        },
+    }
+    match read_text(fb) {
+        Result::Ok(t) => {
+            assert(t == "beta baz\n")
+        },
+        Result::Err(e) => {
+            panic("read b failed: " + e)
+        },
+    }
 }
 
 fn check_mouse_hit_test() {

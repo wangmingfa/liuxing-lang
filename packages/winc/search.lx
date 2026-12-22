@@ -1,8 +1,10 @@
 // Winc 搜索数据层：文件内非重叠子串查找（M1）与工作区多文件搜索（M3）。
 // 项目级搜索返回命中所在文件、行/列（0 起始码点）、命中长度与行预览；
+// 项目替换（`replace_all_text`/`replace_in_file`）按磁盘文本做非重叠子串替换；
 // 正则/大小写选项留到后续批次。
 
 use @fileio::read_text
+use @fileio::write_text
 use @palette::collect_files
 
 pub copy struct MatchRange {
@@ -119,4 +121,49 @@ pub fn search_workspace(root: str, query: str, max_files: usize, max_hits: usize
     }
     let files = collect_files(root, max_files)
     return search_files(root, &files, query, max_hits)
+}
+
+/// 在文本中把 query 的全部非重叠出现替换为 replacement，返回新文本与替换次数。
+pub fn replace_all_text(text: str, query: str, replacement: str): (str, usize) {
+    if query.len() == 0 {
+        return (text, 0usize)
+    }
+    let mut out = ""
+    let mut cursor = 0usize
+    let total = text.len()
+    let mut count = 0usize
+    while cursor <= total {
+        let found = text[cursor..].index_of(query)
+        if found < 0 {
+            break
+        }
+        let start = cursor + (found as usize)
+        out = out + text[cursor..start] + replacement
+        cursor = start + query.len()
+        count = count + 1usize
+    }
+    if cursor <= total {
+        out = out + text[cursor..]
+    }
+    return (out, count)
+}
+
+/// 对磁盘上的单个文件做替换；无命中不写回，读/写失败返回错误。
+pub fn replace_in_file(path: str, query: str, replacement: str): Result<usize, str> {
+    if query.len() == 0 {
+        return Result::Ok(0usize)
+    }
+    match read_text(path) {
+        Result::Ok(text) => {
+            let (next, count) = replace_all_text(text, query, replacement)
+            if count == 0usize {
+                return Result::Ok(0usize)
+            }
+            match write_text(path, next) {
+                Result::Ok(_) => { return Result::Ok(count) },
+                Result::Err(e) => { return Result::Err(e) },
+            }
+        },
+        Result::Err(e) => { return Result::Err(e) },
+    }
 }

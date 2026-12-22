@@ -8,6 +8,7 @@ pub const PALETTE_NONE: i32 = 0
 pub const PALETTE_QUICK_OPEN: i32 = 1
 pub const PALETTE_COMMANDS: i32 = 2
 pub const PALETTE_PROJECT_SEARCH: i32 = 3
+pub const PALETTE_PROJECT_REPLACE: i32 = 4
 
 pub const CMD_SAVE: str = "save"
 pub const CMD_CLOSE: str = "close"
@@ -19,6 +20,7 @@ pub const CMD_TOGGLE_SIDEBAR: str = "toggle_sidebar"
 pub const CMD_QUICK_OPEN: str = "quick_open"
 pub const CMD_COMMAND_PALETTE: str = "command_palette"
 pub const CMD_PROJECT_SEARCH: str = "project_search"
+pub const CMD_PROJECT_REPLACE: str = "project_replace"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -32,6 +34,7 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_QUICK_OPEN)
     out.push(CMD_COMMAND_PALETTE)
     out.push(CMD_PROJECT_SEARCH)
+    out.push(CMD_PROJECT_REPLACE)
     return out
 }
 
@@ -47,6 +50,7 @@ pub fn command_title(id: str): str {
         "quick_open" => "Quick Open…",
         "command_palette" => "Command Palette…",
         "project_search" => "Search in Project…",
+        "project_replace" => "Replace in Project…",
         _ => id,
     }
 }
@@ -62,6 +66,7 @@ pub fn command_hint(id: str): str {
         "quick_open" => "⌘P",
         "command_palette" => "⇧⌘P",
         "project_search" => "⇧⌘F",
+        "project_replace" => "⇧⌘H",
         _ => "",
     }
 }

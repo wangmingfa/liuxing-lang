@@ -181,7 +181,17 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   只重跑文件搜索（最多 200 条命中），浮层结果行显示 `路径:行:列  预览`，回车打开（或切换
   已有标签）并选中命中区间；`view.lx` 面板标题区分 `Project Search`，`main.lx --keys` 新增
   `ProjectSearch`；`interaction_check` 新增多行/UTF-8 列号、预览、面板打开/查询/跳转选中断言。
-- 待做：项目替换（多文件替换面板与写回）、正则/大小写选项、主题与配置、键位表、文件监视。
+- 进展（12-22 第三批）：项目替换（`Cmd/Ctrl+Shift+H`）已落地。`search.lx` 新增
+  `replace_all_text`（非重叠替换，返回新文本与次数）与 `replace_in_file`（无命中不写回）；
+  `palette.lx` 新增 `PALETTE_PROJECT_REPLACE` 与第 11 个命令 `project_replace`；`Editor`
+  新增 `replace_text`/`replace_field`，面板内 Tab 在查询框与替换框间切换，输入/退格按焦点
+  路由，替换框回车执行 `replace_project_all`（逐文件写回磁盘、统计替换次数与文件数；
+  有未保存改动的已打开标签跳过并在状态栏标注 `dirty skipped`，干净标签写回后从磁盘重载
+  并清空撤销历史）；`view.lx` 为替换面板绘制第二行输入框并区分焦点前缀，面板标题为
+  `Project Replace`；`main.lx --keys` 新增 `ProjectReplace`；`interaction_check` 新增替换
+  计数/UTF-8、Tab 切换、磁盘写回、打开标签重载与 dirty 跳过断言。边界：当前始终以磁盘
+  文本为准，暂不做逐条确认/单条替换、正则与大小写选项。
+- 待做：正则/大小写选项、主题与配置、键位表、文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 
