@@ -14,6 +14,47 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <sys/stat.h>
+
+/* 文件监视元数据：mtime 纳秒 + 大小，供上层轮询判断外部改动（跨平台 stat）。
+ * 路径来自 lx str（data,len，不保证 NUL 结尾），这里复制到栈上补 NUL。
+ * 返回 -1 表示不存在/无法 stat。 */
+static int lxpf_stat_path(const char* path, int64_t path_len,
+                          int64_t* out_mtime_ns, int64_t* out_size) {
+    if (!path || path_len < 0 || path_len >= 4096) return -1;
+    char buf[4096];
+    memcpy(buf, path, (size_t)path_len);
+    buf[path_len] = '\0';
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(buf, &st) != 0) return -1;
+    if (out_mtime_ns) *out_mtime_ns = (int64_t)st.st_mtime * 1000000000LL;
+    if (out_size) *out_size = (int64_t)st.st_size;
+    return 0;
+#else
+    struct stat st;
+    if (stat(buf, &st) != 0) return -1;
+#if defined(__APPLE__)
+    if (out_mtime_ns) *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    if (out_mtime_ns) *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+#endif
+    if (out_size) *out_size = (int64_t)st.st_size;
+    return 0;
+#endif
+}
+
+int64_t lxpf_file_mtime_ns(const char* path, int64_t path_len) {
+    int64_t mt = 0;
+    if (lxpf_stat_path(path, path_len, &mt, NULL) != 0) return -1;
+    return mt;
+}
+
+int64_t lxpf_file_size(const char* path, int64_t path_len) {
+    int64_t sz = 0;
+    if (lxpf_stat_path(path, path_len, NULL, &sz) != 0) return -1;
+    return sz;
+}
 
 /* 跨平台即时日志：写一行到 stderr 并立刻 flush，避免长耗时任务看起来卡死。 */
 int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {

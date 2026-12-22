@@ -1,0 +1,13 @@
+// 文件监视元数据（L0 平台薄层）——FFI 声明 + C shim。
+//
+// 供上层（如 Winc watcher）轮询判断文件是否被外部修改：mtime 纳秒 + 字节大小。
+// macOS/Linux 走 stat（纳秒精度）；Windows 走 _stat64（秒级 mtime，靠 size 兜底）。
+// 缺失/无权限返回 -1。跨平台实现均在 platform.c（非 Apple 平台也可编译）。
+
+/// 文件最后修改时间（自 Unix epoch 起的纳秒；不存在/无法 stat 返回 -1）。
+#[ffi(symbol = "lxpf_file_mtime_ns", borrow = ["path"])]
+pub extern fn file_mtime_ns(path: str): i64;
+
+/// 文件字节大小（不存在/无法 stat 返回 -1）。
+#[ffi(symbol = "lxpf_file_size", borrow = ["path"])]
+pub extern fn file_size(path: str): i64;

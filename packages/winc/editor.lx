@@ -6,6 +6,7 @@
 
 use @config::Config
 use @document::Document
+use @fileio::read_text
 use @keys::action_hint
 use @keys::apply_keymap_overrides
 use @keys::chord_from_shortcut
@@ -34,6 +35,15 @@ use @theme::theme_label
 use @theme::THEME_CONTRAST
 use @theme::THEME_DARK
 use @theme::THEME_LIGHT
+use @text::normalize_text
+use @watcher::file_stamp
+use @watcher::remember_doc
+use @watcher::reset_watcher
+use @watcher::same_stamp
+use @watcher::same_tree_signature
+use @watcher::tree_signature
+use @watcher::watcher_new
+use @watcher::Watcher
 use @workspace::Workspace
 use lxui::event::Key
 use lxui::event::Shortcut
@@ -75,6 +85,8 @@ pub struct Editor {
     pub theme_name: str,
     /// 当前键位表（默认表 + 配置覆盖）。
     pub keymap: Keymap,
+    /// 文件监视：工作区根目录签名与打开文档的元数据快照。
+    pub watcher: Watcher,
 }
 
 impl Editor {
@@ -104,11 +116,94 @@ impl Editor {
             search_regex: false,
             theme_name: THEME_DARK,
             keymap: default_keymap(),
+            watcher: watcher_new(root),
         }
     }
 
     fn refresh_tree(&mut self) {
         self.workspace.refresh_tree()
+        self.watcher.tree_sig = tree_signature(self.workspace.root)
+    }
+
+    /// 重置文件监视基线（启动加载完成后调用，避免把初始加载当成外部改动）。
+    fn init_watcher(&mut self) {
+        let mut paths: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.docs.len() {
+            paths.push(self.docs[i].path)
+            i = i + 1usize
+        }
+        reset_watcher(&mut self.watcher, self.workspace.root, &paths)
+    }
+
+    /// 轮询工作区树与打开文档的外部改动：树变化刷新侧栏，干净文档自动重载，
+    /// 脏文档保留缓冲并提示 External change，删除的文档保留缓冲并提示；
+    /// 无变化返回 false（调用方无需重绘）。
+    fn poll_watch(&mut self): bool {
+        let mut changed = false
+        let cur_sig = tree_signature(self.workspace.root)
+        let tree_changed = !same_tree_signature(&cur_sig, &self.watcher.tree_sig)
+        if tree_changed {
+            self.watcher.tree_sig = cur_sig
+            self.workspace.refresh_tree()
+            self.status = "Workspace updated"
+            changed = true
+        }
+        let ndocs = self.docs.len()
+        let mut di = 0usize
+        while di < ndocs {
+            let path = self.docs[di].path
+            let cur = file_stamp(path)
+            let mut wi = -1i64
+            let mut k = 0usize
+            while k < self.watcher.docs.len() {
+                if self.watcher.docs[k].path == path {
+                    wi = k as i64
+                    break
+                }
+                k = k + 1usize
+            }
+            if wi < 0 {
+                self.watcher.docs.push(cur)
+                di = di + 1usize
+                continue
+            }
+            let ui = wi as usize
+            if same_stamp(&self.watcher.docs[ui], &cur) {
+                di = di + 1usize
+                continue
+            }
+            let now_exists = cur.exists
+            self.watcher.docs[ui] = cur
+            if !now_exists {
+                self.status = "Deleted on disk: " + @workspace::short_name(path)
+                changed = true
+            } else {
+                match read_text(path) {
+                    Result::Ok(text) => {
+                        let norm = normalize_text(text)
+                        if norm == self.docs[di].text() {
+                            // 内容与缓冲一致（例如自己刚保存），只更新快照。
+                        } else if self.docs[di].is_dirty() {
+                            self.status = "External change: " + @workspace::short_name(path)
+                            changed = true
+                        } else if self.docs[di].reload_from_disk() {
+                            self.status = "Reloaded " + path
+                            changed = true
+                        } else {
+                            self.status = "Watch error: " + @workspace::short_name(path)
+                            changed = true
+                        }
+                    },
+                    Result::Err(_) => {
+                        self.status = "Watch error: " + @workspace::short_name(path)
+                        changed = true
+                    },
+                }
+            }
+            di = di + 1usize
+        }
+        return changed
     }
 
     fn has_active(&self): bool {
@@ -129,6 +224,7 @@ impl Editor {
     fn add_loaded(&mut self, doc: Document): usize {
         let path = doc.path
         self.docs.push(doc)
+        remember_doc(&mut self.watcher, path)
         let idx = self.workspace.add_file(path)
         self.viewport_top = 0usize
         self.ensure_cursor_visible()

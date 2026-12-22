@@ -195,6 +195,7 @@ fn main() {
     if cfg_note.len() > 0 {
         ed.status = cfg_note
     }
+    ed.init_watcher()
     ed.query = query
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
     // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、

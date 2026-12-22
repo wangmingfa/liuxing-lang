@@ -63,6 +63,10 @@ use winc::view::render_frame_cached
 use winc::view::hit_test
 use winc::view::viewport_lines_for
 use winc::view::HitTarget
+use winc::watcher::file_stamp
+use winc::watcher::same_tree_signature
+use winc::watcher::tree_signature
+use winc::watcher::WATCH_INTERVAL_MS
 use winc::view::CHAR_WIDTH
 use winc::view::EDITOR_GAP
 use winc::view::EDITOR_PAD
@@ -1089,6 +1093,87 @@ fn check_keymap_table() {
     assert(ed.action_hint("save") == "⌥⌘S")
 }
 
+fn check_file_watch() {
+    assert(WATCH_INTERVAL_MS == 500i64)
+    let missing = file_stamp("/tmp/winc_watch_missing_xyz.lx")
+    assert(!missing.exists && missing.mtime_ns == 0i64 && missing.size == 0i64)
+    let sig = tree_signature("/tmp/winc_watch_missing_root")
+    assert(sig.len() == 0usize)
+    assert(same_tree_signature(&sig, &tree_signature("/tmp/winc_watch_missing_root")))
+
+    // 外部改写干净文档：轮询自动重载并触发重绘；静止时 poll_watch 返回 false。
+    let doc = "/tmp/winc_watch_doc.lx"
+    match write_text(doc, "one\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let mut ed = Editor::new("/tmp/winc_watch_missing_root")
+    match ed.open_file(doc) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    ed.init_watcher()
+    assert(!ed.poll_watch())
+    let mut fstate = frame_state_new()
+    let mut fbmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(first.redrawn)
+    let idle = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(!idle.redrawn)
+    match write_text(doc, "one\ntwo\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed.poll_watch())
+    assert(ed.docs[0].text() == "one\ntwo\n")
+    assert(ed.status == "Reloaded " + doc)
+    assert(!ed.poll_watch())
+    let redrawn = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(redrawn.redrawn && redrawn.damaged > 0.0f32)
+
+    // 脏文档被外部改写：保留缓冲、只提示 External change，再次轮询不重复提示。
+    assert(ed.insert_text("X"))
+    assert(ed.docs[0].is_dirty())
+    match write_text(doc, "external content longer\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed.poll_watch())
+    assert(ed.docs[0].text() == "Xone\ntwo\n")
+    assert(ed.docs[0].is_dirty())
+    assert(ed.status == "External change: winc_watch_doc.lx")
+    assert(!ed.poll_watch())
+
+    // 编辑器保存后磁盘内容与缓冲一致：轮询只更新快照，不重载/不覆盖状态。
+    assert(ed.save_active())
+    assert(ed.status == "Saved " + doc)
+    assert(!ed.poll_watch())
+    assert(ed.status == "Saved " + doc)
+    assert(ed.docs[0].text() == "Xone\ntwo\n")
+
+    // 工作区根新增文件：轮询刷新侧栏树并返回变化。
+    let mut ed2 = Editor::new("/tmp")
+    ed2.refresh_tree()
+    ed2.init_watcher()
+    let probe = "/tmp/winc_watch_probe_" + to_string(monotonic_ms() as i64) + ".lx"
+    match write_text(probe, "probe\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed2.poll_watch())
+    assert(ed2.status == "Workspace updated")
+    let mut found = false
+    let mut ti = 0usize
+    while ti < ed2.workspace.tree.len() {
+        if ed2.workspace.tree[ti].path == probe {
+            found = true
+        }
+        ti = ti + 1usize
+    }
+    assert(found)
+    assert(!ed2.poll_watch())
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -1102,5 +1187,6 @@ fn main() {
     check_palette()
     check_theme_config()
     check_keymap_table()
+    check_file_watch()
     println("interaction_check=ok")
 }

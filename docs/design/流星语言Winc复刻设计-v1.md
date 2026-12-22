@@ -46,7 +46,7 @@
 | `winc-preview` | Markdown/图片/SVG/PDF/Office/表格预览 | `preview.lx` | M6 |
 | `winc-pty` | 内置终端 PTY | `terminal.lx` | M7 |
 | `winc-vim` | Vim 模式 | `vim.lx` | M7 |
-| `winc-emoji` / `winc-i18n` / `winc-watch` / `winc-version` | emoji、国际化、文件监视、版本信息 | 按需拆小模块 | M3+ |
+| `winc-emoji` / `winc-i18n` / `winc-watch` / `winc-version` | emoji、国际化、文件监视、版本信息 | emoji/i18n/version 按需拆小模块；`winc-watch` → `watcher.lx` + `lxpf::watch` | M3+（文件监视 M3 第七批已落地） |
 
 模块命名以职责为准，不要求与上游 crate 一一同构；上游仅作语义与交互参照。
 
@@ -218,8 +218,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `ThemeContrast`/`CycleTheme`，摘要输出新增 `theme=`/`sidebar=`；主题切换会因
   `damage` 的主题哈希变化触发整帧重绘；`interaction_check` 与 `crates/lx/tests/winc.rs`
   覆盖主题归一化/配色、配置解析与错误、CLI 覆盖与回退、隐藏侧栏坐标/命中、主题像素差异
-  与整帧重绘。边界：配置目前只有 `theme` 与 `show_sidebar`，暂不支持自定义色表、
-  逐项键位覆盖与运行时重载（改配置后重开生效）。
+  与整帧重绘。边界：配置目前只有 `theme`/`show_sidebar`/`keymap`，暂不支持自定义色表
+  与运行时重载（改配置后重开生效）。
 - 进展（12-22 第六批）：键位表已落地。新增 `keys.lx` 数据层：`KeyChord`（`mod`/
   `alt`/`shift`/`key`）与 `KeyBinding`（`action`/上下文 `context` 为空或 `panel`）/
   `Keymap`；`parse_chord` 支持 `mod`/`cmd`/`ctrl`（统一表示 Cmd（macOS）或 Ctrl）、
@@ -247,7 +247,21 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   默认表/上下文/覆盖与冲突/配置校验/关后重开/改绑生效与剪贴板桥接/非法配置保留旧值。
   边界：功能键/方向键/回车等非字符键仍由 `keymap.lx` 固定路由，暂不支持改绑；配置
   修改后重开生效；运行时按键文本仍依赖布局。
-- 待做：文件监视。
+- 进展（12-22 第七批）：文件监视已落地。新增 `lxpf::watch`（`file_mtime_ns`/`file_size`；
+  `platform.c` 用跨平台 `stat`：macOS/Linux 纳秒 mtime、Windows `_stat64`（秒级 + size
+  兜底），路径按 lx `str` 的 data/len 复制补 NUL，缺失/无权限返回 -1）；新增 `watcher.lx`
+  （`WATCH_INTERVAL_MS=500`、`FileStamp`、`Watcher`、`file_stamp`/`same_stamp`、
+  `tree_signature`/`same_tree_signature`、`watcher_new`/`find_doc_stamp`/`remember_doc`/
+  `reset_watcher`，树签名记录根目录直接子项 `d:`/`f:`/`o:` 名字）；`Editor` 持有
+  `watcher`，`init_watcher` 在启动加载后建基线，`poll_watch` 检测根目录树变化刷新侧栏
+  （状态 `Workspace updated`）、干净文档自动重载（`Reloaded <path>`）、脏文档保留缓冲并
+  提示 `External change: <name>`、删除提示 `Deleted on disk: <name>`、内容一致（含自身
+  保存）只更新快照不覆盖状态；`app.lx` 在 `EVENT_NONE` 按 500ms 节流轮询，有变化才走
+  damage 缓存重绘并送帧；`main.lx` 加载文件/配置后调用 `init_watcher`；`interaction_check`
+  覆盖元数据/树签名/干净文档自动重载与 damage/脏文档保留与去重/保存不覆盖状态/根新增文件
+  刷新，`platform_demo` + `platform_ffi.rs` 覆盖 FFI 元数据读写。边界：只监视根目录直接
+  子项与已打开文档，不递归子目录；配置运行时重载仍待后续任务。
+- M3 计划项已全部落地（下一阶段 M4 LSP）。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

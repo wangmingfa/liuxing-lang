@@ -22,7 +22,7 @@ Editor（editor.lx）───────────────┐
 
 - `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装后用 `lxui::dsl::rich_spans` 构造。
 - `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
-- `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`view.lx` 以叠放浮层渲染查询框与候选/命中列表，项目替换面板额外显示替换输入行。
+- `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`view.lx` 以叠放浮层渲染查询框与候选/命中列表，项目替换面板额外显示替换输入行。
 - 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
 
 ## 模块
@@ -30,9 +30,9 @@ Editor（editor.lx）───────────────┐
 | 文件 | 职责 |
 | --- | --- |
 | `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`/`--theme`/`--config`，摘要输出（含 `theme=`/`sidebar=`）与进度日志 |
-| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、呈现重绘 |
+| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、每 500ms 轮询文件监视并只在有变化时 damage 重绘送帧 |
 | `view.lx` | `ui` DSL 壳布局、主题/语法着色（跟随 `Editor.theme_name`）、隐藏侧栏的几何/命中自适应、快速打开/命令面板浮层、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
-| `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint` |
+| `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint`、文件监视基线 `init_watcher` 与轮询 `poll_watch` |
 | `keymap.lx` | 键码 + 修饰键 + 文本 → `shortcut_ex` 查表分发与剪贴板动作分类（`clipboard_action_for` 跟随键位改绑；含面板内 Alt+C/W/R 选项切换） |
 | `scroll.lx` | 离散滚轮与触摸板精确滚动增量换算（`ScrollAccumulator`） |
 | `document.lx` | 文档状态：选区替换、撤销/重做、查找、脏标记与保存 |
@@ -46,9 +46,10 @@ Editor（editor.lx）───────────────┐
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、23 个 action、默认键位（含 `mod+shift+t` 重开）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖
 | `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name` |
 | `config.lx` | 工作区 `.winc/config.json` 加载：`Config { theme, show_sidebar, keymap }`、`ConfigRead`、JSON 解析与错误说明、`config_path` |
+| `watcher.lx` | 文件监视：`WATCH_INTERVAL_MS`、`FileStamp`/`Watcher`、元数据快照、根目录树签名 `tree_signature` 与文档快照基线 |
 | `fileio.lx` | 基于 `core::file` 严格 UTF-8 API 的文本读写 |
 | `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写） |
-| `examples/interaction_check/` | M2 交互回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类） |
+| `examples/interaction_check/` | M2/M3 交互回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视） |
 
 ## 快速开始
 
@@ -81,13 +82,13 @@ cargo test -p lx --test winc
 ./target/debug/lx run packages/winc/examples/interaction_check/main.lx
 ```
 
-真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
+真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
 
 ## 当前状态与路线
 
 - **M1 无头垂直切片**：已完成（文本/选区/编辑事务/撤销、查找、单行词法、文件树、无头 `ui` DSL 视图与 PNG 快照、模型测试）。
 - **M2 交互编辑器壳**：已完成（八批）——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮、独立 resize 事件、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键/完整 IME 与 Winc 快捷键接线、damage 帧缓存。
-- **M3 工作区与命令**：第一批已完成快速打开（fuzzy）与命令面板；第二批已完成项目搜索（多文件结果面板、回车跳转并选中命中）；第三批已完成项目替换（查询/替换双输入框、磁盘写回、干净标签重载、dirty 标签跳过）；第四批已完成搜索/替换选项（默认大小写无关、Alt+C 大小写敏感、Alt+W 整词、Alt+R 正则子集，选项行展示与替换共用规则）；第五批已完成主题与配置（`dark`/`light`/`contrast` 三套主题、命令面板主题命令与 `Cmd/Ctrl+Alt+T` 循环、`<root>/.winc/config.json` 的 `theme`/`show_sidebar`、CLI `--theme`/`--config`、隐藏侧栏几何/命中自适应与主题切换整帧重绘）；第六批已完成键位表（`keys.lx`、配置 `keymap` 逐项改绑/`none` 解绑、重复键位与未知 action 校验、命令面板动态提示、默认新增 `Cmd/Ctrl+Shift+T` 重开、剪贴板桥接跟随改绑）；下一步文件监视等（见设计稿分阶段计划）。
+- **M3 工作区与命令**：第一批已完成快速打开（fuzzy）与命令面板；第二批已完成项目搜索（多文件结果面板、回车跳转并选中命中）；第三批已完成项目替换（查询/替换双输入框、磁盘写回、干净标签重载、dirty 标签跳过）；第四批已完成搜索/替换选项（默认大小写无关、Alt+C 大小写敏感、Alt+W 整词、Alt+R 正则子集，选项行展示与替换共用规则）；第五批已完成主题与配置（`dark`/`light`/`contrast` 三套主题、命令面板主题命令与 `Cmd/Ctrl+Alt+T` 循环、`<root>/.winc/config.json` 的 `theme`/`show_sidebar`、CLI `--theme`/`--config`、隐藏侧栏几何/命中自适应与主题切换整帧重绘）；第六批已完成键位表（`keys.lx`、配置 `keymap` 逐项改绑/`none` 解绑、重复键位与未知 action 校验、命令面板动态提示、默认新增 `Cmd/Ctrl+Shift+T` 重开、剪贴板桥接跟随改绑）；第七批已完成文件监视（`lxpf::watch` 跨平台 mtime/size 元数据、`watcher.lx` 根目录树签名与打开文档快照、窗口循环每 500ms 轮询：树变化刷新侧栏、干净文档自动重载、脏文档保留缓冲并提示 `External change`、删除提示 `Deleted on disk`、自身保存只更新快照不重载，变化时触发 damage 重绘）；M3 计划项已全部落地，下一阶段 M4 LSP 等待设计/认领。
 
 ## 配置
 

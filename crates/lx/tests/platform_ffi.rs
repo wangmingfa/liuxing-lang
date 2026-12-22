@@ -101,5 +101,10 @@ fn platform_ffi_macos_impl() {
     assert_eq!(field("a11y", "focus"), "0");
     assert_eq!(field("a11y", "invalid"), "-1");
 
+    // 文件监视元数据：存在文件 mtime>0、size=3；不存在返回 -1
+    assert_eq!(field("watch", "mtime"), "true");
+    assert_eq!(field("watch", "size"), "3");
+    assert_eq!(field("watch", "missing"), "-1");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

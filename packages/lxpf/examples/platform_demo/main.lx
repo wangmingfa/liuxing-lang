@@ -23,6 +23,9 @@ use lxpf::clipboard::clipboard_write
 use lxpf::a11y::a11y_register
 use lxpf::a11y::a11y_focus
 use lxpf::a11y::A11yNodeFfi
+use lxpf::watch::file_mtime_ns
+use lxpf::watch::file_size
+use core::file::write_string
 
 fn main() {
     // 1. 窗口
@@ -87,4 +90,9 @@ fn main() {
     println(`s=a11y register=${a11y_register(nodes, nodes.len() as i64)}`)
     println(`s=a11y focus=${a11y_focus(0)}`)
     println(`s=a11y invalid=${a11y_focus(5)}`)
+
+    // 7. 文件监视元数据：写入临时文件后 mtime>0/size=3，不存在路径返回 -1
+    let _ = write_string("watch_probe.txt", "abc")
+    println(`s=watch mtime=${file_mtime_ns("watch_probe.txt") > 0i64} size=${file_size("watch_probe.txt")}`)
+    println(`s=watch missing=${file_mtime_ns("lxpf_watch_missing_probe.txt")}`)
 }

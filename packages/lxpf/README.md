@@ -33,7 +33,8 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | `dialog.lx` | 文件打开/保存对话框 |
 | `a11y.lx` | 无障碍节点注册与焦点校验 |
 | `log.lx` | 即时写 stderr 的日志（`fwrite + fflush`），用于耗时操作进度提示 |
-| `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub |
+| `watch.lx` | 文件监视元数据（`file_mtime_ns`/`file_size`，缺失返回 -1），走 `platform.c` 跨平台 `stat` |
+| `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub（`log`/`watch` 元数据等无平台依赖的小工具跨平台可用） |
 | `examples/platform_demo/` | 平台原语冒烟示例 |
 
 FFI 约定：字符串和 `Vec<T>` 返回值由 C 侧给出视图或 C 字符串，lx 侧按 FFI 阶段 10/22 口径立即深拷贝；窗口、字体等资源句柄用 `Ptr<()>` 表示，生命周期由平台管理。
@@ -68,7 +69,7 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口（可拖拽调整尺寸）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册均已实现。
+- **macOS**：窗口（可拖拽调整尺寸）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做。
 - `a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA；其余 macOS 平台事件/窗口/IME 能力已齐备。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。

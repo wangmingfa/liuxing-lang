@@ -25,6 +25,7 @@ use @view::hit_test
 use @view::render_frame_cached
 use @view::viewport_lines_for
 use @view::HitTarget
+use @watcher::WATCH_INTERVAL_MS
 use lxpf::clipboard::clipboard_read
 use lxpf::clipboard::clipboard_write
 use lxpf::input::event_ime_commit
@@ -83,6 +84,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
     }
     let mut dragging = false
     let mut scroll_acc = ScrollAccumulator::new()
+    let mut last_watch_ms = monotonic_ms()
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
@@ -245,7 +247,19 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 }
             }
         } else if ev == EVENT_NONE {
-            // wait_event 超时：无事件时不重绘，继续等待。
+            // wait_event 超时：每 WATCH_INTERVAL_MS 轮询一次文件监视，无变化不重绘。
+            let now = monotonic_ms()
+            if now - last_watch_ms >= WATCH_INTERVAL_MS {
+                last_watch_ms = now
+                if ed.poll_watch() {
+                    let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                    if out.redrawn {
+                        let bw = fbmp.width
+                        let bh = fbmp.height
+                        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                    }
+                }
+            }
         }
     }
     let _ = window_destroy(window)
