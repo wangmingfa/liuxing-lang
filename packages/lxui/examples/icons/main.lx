@@ -38,14 +38,14 @@ fn main() {
     let r = tree.rect_of(0)
     println(`root=${r.width as i32}x${r.height as i32}`)
 
-    // 图标几何表：100 个内置图标、按名查下标/存在性/路径数、未知名字拒绝
-    assert(icon_count() == 100usize)
-    assert(find_icon("check") == 0i32)
-    assert(find_icon("arrow_right") == 17i32)
-    assert(find_icon("arrow_up") == 18i32)
-    assert(find_icon("shield") == 59i32)
-    assert(find_icon("log_in") == 60i32)
-    assert(find_icon("code") == 99i32)
+    // 图标几何表：326 个内置图标（cpui-icons 313 个 + 13 个兼容名）、按名查下标/存在性/路径数、未知名字拒绝
+    assert(icon_count() == 326usize)
+    assert(find_icon("check") == 36i32)
+    assert(find_icon("arrow_right") == 12i32)
+    assert(find_icon("arrow_up") == 13i32)
+    assert(find_icon("shield") == 243i32)
+    assert(find_icon("log_in") == 175i32)
+    assert(find_icon("code") == 54i32)
     assert(find_icon("nope") == -1i32)
     assert(has_icon("home"))
     assert(!has_icon("user.png"))
@@ -80,19 +80,19 @@ fn main() {
     assert(px(&bmp, 9, 16) == "0,0,0,255")
     println(`paint=${px(&bmp, 9, 16)}|${px(&bmp, 5, 12)}|${px(&bmp, 2, 2)}`)
 
-    // 新增图标描边：24×24 白底画 play，三角形内部 (9,12) 黑、角落 (2,2) 白
+    // 新增图标描边：24×24 白底画 play，三角形左边 (6,12) 黑、角落 (2,2) 白
     let mut bmp2 = Bitmap::filled(24, 24, white)
     assert(paint_icon(&mut bmp2, &rect, "play", black))
     assert(px(&bmp2, 2, 2) == "255,255,255,255")
-    assert(px(&bmp2, 7, 12) == "0,0,0,255")
-    println(`paint_new=${px(&bmp2, 7, 12)}|${px(&bmp2, 2, 2)}`)
+    assert(px(&bmp2, 6, 12) == "0,0,0,255")
+    println(`paint_new=${px(&bmp2, 6, 12)}|${px(&bmp2, 2, 2)}`)
 
-    // 第三十八批新增图标描边：24×24 白底画 code，斜线经过 (12,12) 黑、角落 (2,2) 白
+    // cpui 几何移植：24×24 白底画 code，斜线经过 (11,12) 黑、角落 (2,2) 白
     let mut bmp3 = Bitmap::filled(24, 24, white)
     assert(paint_icon(&mut bmp3, &rect, "code", black))
-    assert(px(&bmp3, 12, 12) == "19,19,19,255")
+    assert(px(&bmp3, 11, 12) == "0,0,0,255")
     assert(px(&bmp3, 2, 2) == "255,255,255,255")
-    println(`paint_x=${px(&bmp3, 12, 12)}|${px(&bmp3, 2, 2)}`)
+    println(`paint_x=${px(&bmp3, 11, 12)}|${px(&bmp3, 2, 2)}`)
 
     // widget 绘制：icon("check", 24) 走图标路径；icon("unknown", 24) 回退占位框（muted 底 + 边框）
     let theme = Theme::light()
