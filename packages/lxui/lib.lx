@@ -596,6 +596,20 @@
 //! - `dispatch.lx` 接入按键消费（聚焦文本输入吞编辑键并删字符、按钮吞 Space/Enter、模态吞 Escape）、
 //!   焦点重放与粘贴文本写入；
 //! - 新增 `examples/stage8_keys/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十一批（设计稿 §7.83）：
+//! - 新增 `sort.lx`：`SortDirection`（Ascending/Descending）、`Sort { column, direction }`、
+//!   `copy_sort`/`sort_eq`，`Sort::toggled` 同列升→降→关、其他列/未排序→升序；
+//! - `widget.lx` 的 `Content::TableColumn` 新增 `sortable`，`Widget` 新增 `sort_bound`/`sort`/
+//!   `sort_changed`/`sort_header`/`sort_dir`/`on_sort_change` 与 `.sort(initial)`/`.sortable()`/
+//!   `.sort_state()`/`.on_sort_change(f)`；
+//! - `event.lx` 新增跨帧 `sorts`、`SortEntry` 与 `has_sort`/`sort_of`/`set_sort`；
+//!   `response.lx` 新增 `Response.srt` 与 `sort_changed()`；
+//! - `dispatch.lx` 表头可聚焦（仅已绑定排序的 sortable 列）、点击/键盘 Space+Enter 循环排序、
+//!   修正无焦点 Tab 从第一个可聚焦节点开始；
+//! - `accessibility.lx` 新增 `ROLE_COLUMN_HEADER`/`SORT_NONE`/`SORT_ASCENDING`/`SORT_DESCENDING`
+//!   与 `A11yNode.sort_direction`；`paint.lx` 可排序表头绘制方向箭头；`damage.lx` 哈希纳入排序状态；
+//! - 新增 `examples/stage8_sorting/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

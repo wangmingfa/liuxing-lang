@@ -26,6 +26,9 @@ use @id::Id
 use @layout::LayoutTree
 use @layout::layout_widget
 use @response::Response
+use @sort::Sort
+use @sort::SortDirection
+use @sort::copy_sort
 use @theme::MotionEffect
 use @theme::Theme
 use @widget::Content
@@ -270,12 +273,34 @@ pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
 }
 
 /// 只读收集可聚焦与带滚轮回调的节点（先序），供 Tab 循环、点击取焦与滚轮冒泡。
-fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &mut Vec<u64>, holders: &mut Vec<u64>) {
+/// `sort_bound`/`col` 跟踪外层表格排序绑定与列下标：仅已绑定表格的 sortable 列标题可聚焦。
+fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &mut Vec<u64>, holders: &mut Vec<u64>, sort_bound: bool, col: usize) {
     let i = *cursor
     *cursor = i + 1u32
+    let mut bound = sort_bound
+    let mut my_col = col
+    let is_table = match &w.content {
+        Content::Table { .. } => true,
+        _ => false,
+    }
+    if is_table && w.sort_bound {
+        bound = true
+        my_col = 0usize
+    }
+    let mut active_header = false
+    if !is_table {
+        match &w.content {
+            Content::TableColumn { sortable, .. } => {
+                if bound && sortable {
+                    active_header = true
+                }
+            }
+            _ => {}
+        }
+    }
     if i < tree.nodes.len() as u32 {
         let id = tree.nodes[i as usize].id.raw
-        if w.focusable {
+        if w.focusable || active_header {
             focusables.push(id)
         }
         if w.on_wheel.is_some() {
@@ -284,8 +309,17 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
     }
     let n = w.children.len()
     let mut k: usize = 0
+    let mut next_col = my_col
     while k < n {
-        collect_marks(&w.children[k], tree, cursor, focusables, holders)
+        let child_col = next_col
+        let is_col = match &w.children[k].content {
+            Content::TableColumn { .. } => true,
+            _ => false,
+        }
+        collect_marks(&w.children[k], tree, cursor, focusables, holders, bound, child_col)
+        if is_table && is_col {
+            next_col = next_col + 1usize
+        }
         k = k + 1
     }
 }
@@ -342,11 +376,14 @@ pub fn cycle_focus(state: &mut InputState, back: bool) {
     if back == false {
         step = 1i64
     }
-    let mut next: i64 = step
+    let nn = n as i64
+    let mut next: i64 = 0i64
+    if back {
+        next = nn - 1i64
+    }
     if at >= 0i64 {
         next = at + step
     }
-    let nn = n as i64
     next = (next % nn + nn) % nn
     state.focus = Option::Some(state.focus_order[next as usize])
 }
@@ -447,7 +484,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut focusables: Vec<u64> = Vec::new()
     let mut holders: Vec<u64> = Vec::new()
     let mut mark_cursor: u32 = 0u32
-    collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders)
+    collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders, false, 0usize)
     if state.modal_active {
         let mut filtered: Vec<u64> = Vec::new()
         match &state.modal_id {
@@ -533,7 +570,10 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut out: Vec<Response> = Vec::new()
     let mut cursor: u32 = 0u32
     let mut fired = a11y_fired
-    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt)
+    let root_sw = SortWalk { bound: false, table_id: 0u64, sort: Option::None }
+    let mut sort_changed = false
+    let mut sort_changed_table: Option<u64> = Option::None
+    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table)
     state.focus_order = focusables
     state.fired = fired
     state.frame = state.frame + 1u64
@@ -742,6 +782,13 @@ fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
     return false
 }
 
+/// 表格排序遍历上下文（沿值树下行：外层表格绑定与当前排序）。
+struct SortWalk {
+    bound: bool,
+    table_id: u64,
+    sort: Option<Sort>,
+}
+
 fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
     if !on {
         return
@@ -752,11 +799,48 @@ fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
     call(take(slot))
 }
 
-fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>) {
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>) {
     let i = *cursor
     *cursor = i + 1u32
     let id = tree.nodes[i as usize].id.raw
     let rect = tree.nodes[i as usize].rect
+    let is_table = match &w.content {
+        Content::Table { .. } => true,
+        _ => false,
+    }
+    let mut sw_local = SortWalk { bound: sw.bound, table_id: sw.table_id, sort: copy_sort(&sw.sort) }
+    let mut col_local = col
+    if is_table && w.sort_bound {
+        if !state.has_sort(id) {
+            state.set_sort(id, copy_sort(&w.sort))
+        }
+        let cur = state.sort_of(id)
+        w.sort = copy_sort(&cur)
+        w.sort_changed = false
+        sw_local = SortWalk { bound: true, table_id: id, sort: cur }
+        col_local = 0usize
+    }
+    w.sort_header = false
+    w.sort_dir = Option::None
+    if !is_table {
+        let mut sortable = false
+        match &w.content {
+            Content::TableColumn { sortable: s, .. } => {
+                sortable = s
+            }
+            _ => {}
+        }
+        if sortable && sw_local.bound {
+            w.sort_header = true
+            w.focusable = true
+            match &sw_local.sort {
+                Option::Some(s) => if s.column == col_local {
+                    w.sort_dir = Option::Some(s.direction)
+                },
+                Option::None => {}
+            }
+        }
+    }
     let focusable = w.focusable
     let closable = w.closable
     let wheel_on = opt_eq(&wt, id)
@@ -840,6 +924,20 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
     }
 
+    if w.sort_header && r.clk {
+        let cur = state.sort_of(sw_local.table_id)
+        let next = Sort::toggled(&cur, col_local)
+        state.set_sort(sw_local.table_id, next)
+        match &next {
+            Option::Some(s) => if s.column == col_local {
+                w.sort_dir = Option::Some(s.direction)
+            },
+            Option::None => {}
+        }
+        *sort_changed = true
+        *sort_changed_table = Option::Some(sw_local.table_id)
+    }
+
     fire(&mut w.on_click, r.clk, &mut * fired)
     fire(&mut w.on_dblclick, r.double_clicked(), &mut * fired)
     fire(&mut w.on_secondary_click, r.sec, &mut * fired)
@@ -859,9 +957,27 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
 
     let n = w.children.len()
     let mut k: usize = 0
+    let mut next_col = col_local
     while k < n {
-        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt)
+        let child_col = next_col
+        let is_col = match &w.children[k].content {
+            Content::TableColumn { .. } => true,
+            _ => false,
+        }
+        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table)
+        if is_table && is_col {
+            next_col = next_col + 1usize
+        }
         k = k + 1
+    }
+    if is_table && w.sort_bound {
+        let cur = state.sort_of(id)
+        w.sort = copy_sort(&cur)
+        if *sort_changed && opt_eq(sort_changed_table, id) {
+            w.sort_changed = true
+            r.srt = true
+            fire(&mut w.on_sort_change, true, &mut * fired)
+        }
     }
     out.push(r)
 }
@@ -907,6 +1023,9 @@ fn is_text_editing(w: &Widget): bool {
 }
 
 fn is_activation(w: &Widget): bool {
+    if w.sort_header {
+        return true
+    }
     return match &w.content {
         Content::Button { .. } => true,
         Content::Toggle { .. } => true,

@@ -1,0 +1,340 @@
+// lxui 阶段 8 测试移植第十一批：对照 cpui 集成测试 sorting.rs 移植表格排序断言
+// （点击表头循环升/降/关、另一列从升序开始、仅 sortable 列为 ColumnHeader 并报告方向、
+// 键盘 Tab+Enter/Space 排序、未绑定 sort 时表头保持普通文本）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_sorting/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_COLUMN_HEADER
+use lxui::accessibility::ROLE_TABLE
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::dispatch::find_response
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::response::Response
+use lxui::sort::copy_sort
+use lxui::sort::Sort
+use lxui::sort::SortDirection
+use lxui::style::Style
+use lxui::widget::Widget
+
+struct Row {
+    name: str,
+    size: u64,
+}
+
+struct Step {
+    root: Widget,
+    tree: LayoutTree,
+    responses: Vec<Response>,
+}
+
+let mut rows: Vec<Row> = Vec::new()
+let mut sort: Option<Sort> = Option::None
+let mut sort_changes: u32 = 0
+
+fn reset_files() {
+    rows = Vec::new()
+    rows.push(Row { name: "b.txt", size: 20u64 })
+    rows.push(Row { name: "c.txt", size: 5u64 })
+    rows.push(Row { name: "a.txt", size: 10u64 })
+    sort = Option::None
+    sort_changes = 0
+}
+
+fn build_page(rs: &Vec<Row>, s: Option<Sort>): Widget {
+    let mut name_kids: Vec<Widget> = Vec::new()
+    let mut size_kids: Vec<Widget> = Vec::new()
+    let mut notes_kids: Vec<Widget> = Vec::new()
+    let n = rs.len()
+    let mut i: usize = 0
+    while i < n {
+        name_kids.push(Widget::text(Style::default(), rs[i].name, 14.0f32, Color::black()))
+        size_kids.push(Widget::text(Style::default(), `${rs[i].size}`, 14.0f32, Color::black()))
+        notes_kids.push(Widget::text(Style::default(), "", 14.0f32, Color::black()))
+        i = i + 1
+    }
+    let mut cols: Vec<Widget> = Vec::new()
+    cols.push(Widget::table_column_titled("Name", name_kids).sortable())
+    cols.push(Widget::table_column_titled("Size", size_kids).sortable())
+    cols.push(Widget::table_column_titled("Notes", notes_kids))
+    let table = Widget::table(cols).sort(s)
+    let mut page_kids: Vec<Widget> = Vec::new()
+    page_kids.push(table)
+    return Widget::container(Style::column().p(10.0f32).w(400.0f32), page_kids)
+}
+
+fn build_plain(): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text(Style::default(), "a", 14.0f32, Color::black()))
+    let mut cols: Vec<Widget> = Vec::new()
+    cols.push(Widget::table_column_titled("Name", kids).sortable())
+    let table = Widget::table(cols)
+    let mut page_kids: Vec<Widget> = Vec::new()
+    page_kids.push(table)
+    return Widget::container(Style::column().p(10.0f32).w(300.0f32), page_kids)
+}
+
+fn apply_sort(s: Option<Sort>) {
+    match &s {
+        Option::Some(v) => {
+            if v.column == 0usize {
+                match v.direction {
+                    SortDirection::Ascending => {
+                        rows.sort_by((a, b) => a.name.cmp(&b.name).is_lt())
+                    }
+                    SortDirection::Descending => {
+                        rows.sort_by((a, b) => a.name.cmp(&b.name).is_gt())
+                    }
+                }
+            } else {
+                match v.direction {
+                    SortDirection::Ascending => {
+                        rows.sort_by((a, b) => a.size < b.size)
+                    }
+                    SortDirection::Descending => {
+                        rows.sort_by((a, b) => a.size > b.size)
+                    }
+                }
+            }
+        }
+        Option::None => {}
+    }
+}
+
+fn sort_text(s: &Option<Sort>): str {
+    match s {
+        Option::Some(v) => {
+            let d = match v.direction {
+                SortDirection::Ascending => "asc",
+                SortDirection::Descending => "desc",
+            }
+            return `${v.column}:${d}`
+        }
+        Option::None => {
+            return "none"
+        }
+    }
+}
+
+fn dir_text(code: u32): str {
+    if code == 1u32 {
+        return "asc"
+    }
+    if code == 2u32 {
+        return "desc"
+    }
+    return "none"
+}
+
+fn names_text(): str {
+    let mut out = ""
+    let n = rows.len()
+    let mut i: usize = 0
+    while i < n {
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + rows[i].name
+        i = i + 1
+    }
+    return out
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn find_header(nodes: &Vec<A11yNode>, label: str): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_COLUMN_HEADER && nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn header_labels(nodes: &Vec<A11yNode>): str {
+    let mut out = ""
+    let mut count: u32 = 0
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_COLUMN_HEADER {
+            if count > 0 {
+                out = out + ","
+            }
+            out = out + nodes[i].label
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn header_dir(nodes: &Vec<A11yNode>, label: str): str {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_COLUMN_HEADER && nodes[i].label == label {
+            return dir_text(nodes[i].sort_direction)
+        }
+        i = i + 1
+    }
+    return "missing"
+}
+
+fn rect_for(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn click_at(x: f32, y: f32): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    evs.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    evs.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    return evs
+}
+
+fn sync_after(st: &InputState, root: &Widget, responses: &Vec<Response>) {
+    let nodes = extract_accessibility(root)
+    let table_id = find_role(&nodes, ROLE_TABLE)
+    let mut changed = false
+    match find_response(responses, table_id) {
+        Option::Some(r) => {
+            if r.sort_changed() {
+                changed = true
+            }
+        }
+        Option::None => {}
+    }
+    if changed {
+        sort_changes = sort_changes + 1u32
+        sort = st.sort_of(table_id)
+        apply_sort(copy_sort(&sort))
+    }
+}
+
+fn frame(st: &mut InputState, events: &Vec<Event>) {
+    let mut root = build_page(&rows, copy_sort(&sort))
+    let tree = layout_widget(&root, 500.0f32, 300.0f32)
+    let responses = dispatch(&mut * st, &mut root, &tree, events)
+    sync_after(& * st, &root, &responses)
+}
+
+fn click_header(st: &mut InputState, label: str) {
+    let mut root = build_page(&rows, copy_sort(&sort))
+    let tree = layout_widget(&root, 500.0f32, 300.0f32)
+    let nodes = extract_accessibility(&root)
+    let hid = find_header(&nodes, label)
+    let r = rect_for(&tree, hid)
+    let evs = click_at(r.x + r.width / 2.0f32, r.y + r.height / 2.0f32)
+    let responses = dispatch(&mut * st, &mut root, &tree, &evs)
+    sync_after(& * st, &root, &responses)
+}
+
+fn main() {
+    // ---- 1. 点击表头循环：升序 → 降序 → 关闭 ----
+    reset_files()
+    let mut st = InputState::new()
+    click_header(&mut st, "Name")
+    let s1 = sort_text(&sort)
+    let n1 = names_text()
+    click_header(&mut st, "Name")
+    let s2 = sort_text(&sort)
+    let n2 = names_text()
+    click_header(&mut st, "Name")
+    let s3 = sort_text(&sort)
+    let n3 = names_text()
+    println(`sorting_cycle asc=${s1} names=${n1} desc=${s2} names=${n2} off=${s3} names=${n3} changes=${sort_changes}`)
+
+    // ---- 2. 切换到另一列从升序开始 ----
+    reset_files()
+    let mut st2 = InputState::new()
+    click_header(&mut st2, "Name")
+    click_header(&mut st2, "Name")
+    click_header(&mut st2, "Size")
+    println(`sorting_other sort=${sort_text(&sort)} names=${names_text()}`)
+
+    // ---- 3. 仅 sortable 列是 ColumnHeader，并报告方向 ----
+    reset_files()
+    let mut st3 = InputState::new()
+    let mut root3 = build_page(&rows, copy_sort(&sort))
+    let tree3 = layout_widget(&root3, 500.0f32, 300.0f32)
+    let no_evs: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut st3, &mut root3, &tree3, &no_evs)
+    let nodes3 = extract_accessibility(&root3)
+    let labels = header_labels(&nodes3)
+    let name_dir0 = header_dir(&nodes3, "Name")
+    click_header(&mut st3, "Size")
+    let mut root3b = build_page(&rows, copy_sort(&sort))
+    let nodes3b = extract_accessibility(&root3b)
+    let size_dir1 = header_dir(&nodes3b, "Size")
+    click_header(&mut st3, "Size")
+    let mut root3c = build_page(&rows, copy_sort(&sort))
+    let nodes3c = extract_accessibility(&root3c)
+    let size_dir2 = header_dir(&nodes3c, "Size")
+    println(`sorting_headers headers=${labels} name=${name_dir0} size=${size_dir1} size2=${size_dir2}`)
+
+    // ---- 4. 键盘排序：Tab 聚焦表头，Enter/Space 触发 ----
+    reset_files()
+    let mut st4 = InputState::new()
+    let no_evs4: Vec<Event> = Vec::new()
+    frame(&mut st4, &no_evs4)
+    push_key(&mut st4, Key::Tab)
+    frame(&mut st4, &no_evs4)
+    push_key(&mut st4, Key::Enter)
+    frame(&mut st4, &no_evs4)
+    let k1 = sort_text(&sort)
+    push_key(&mut st4, Key::Space)
+    frame(&mut st4, &no_evs4)
+    let k2 = sort_text(&sort)
+    println(`sorting_keys enter=${k1} space=${k2}`)
+
+    // ---- 5. 未绑定 sort 时表头保持普通文本（无 ColumnHeader） ----
+    let mut root5 = build_plain()
+    let tree5 = layout_widget(&root5, 300.0f32, 200.0f32)
+    let mut st5 = InputState::new()
+    let no_evs5: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &no_evs5)
+    let nodes5 = extract_accessibility(&root5)
+    let plain = header_labels(&nodes5)
+    let mut plain_count: u32 = 0
+    let n5 = nodes5.len()
+    let mut i5: usize = 0
+    while i5 < n5 {
+        if nodes5[i5].role == ROLE_COLUMN_HEADER {
+            plain_count = plain_count + 1u32
+        }
+        i5 = i5 + 1
+    }
+    println(`sorting_plain headers=${plain_count} labels=${plain}`)
+}

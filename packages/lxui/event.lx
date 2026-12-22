@@ -3,6 +3,8 @@
 
 use @geom::Point
 use @geom::zoom_within
+use @sort::Sort
+use @sort::copy_sort
 
 /// 鼠标按键（对齐 cpui `MouseButton`）。
 pub copy enum MouseButton {
@@ -179,6 +181,8 @@ pub struct InputState {
     pub focus_order: Vec<u64>,
     /// 跨帧切换状态（开启态的节点 id，如 password reveal；默认关闭不登记）。
     pub toggles: Vec<u64>,
+    /// 跨帧表格排序状态（按表格节点 id 登记；首次遇到绑定排序的表格时用其初始值建立）。
+    pub sorts: Vec<SortEntry>,
     /// 状态样式过渡动画条目（由 `apply_states` 按帧推进）。
     pub anims: Vec<Anim>,
     /// 上一帧时间（秒，`apply_states` 计算帧间隔用）。
@@ -229,6 +233,12 @@ pub struct InputState {
     pub text: str,
     /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
     pub editing_focus: bool,
+}
+
+/// 跨帧表格排序条目（`InputState.sorts` 用）。
+pub struct SortEntry {
+    pub id: u64,
+    pub sort: Option<Sort>,
 }
 
 /// 待写入的文本值（辅助技术 SetValue）。
@@ -286,6 +296,7 @@ impl InputState {
             time: 0.0,
             focus_order: Vec::new(),
             toggles: Vec::new(),
+            sorts: Vec::new(),
             anims: Vec::new(),
             last_time: 0.0,
             has_time: false,
@@ -343,6 +354,51 @@ impl InputState {
         }
         if !on && at >= 0i64 {
             let _ = self.toggles.remove(at as usize)
+        }
+    }
+
+    /// 表格是否已登记排序状态。
+    fn has_sort(&self, id: u64): bool {
+        let n = self.sorts.len()
+        let mut k: usize = 0
+        while k < n {
+            if self.sorts[k].id == id {
+                return true
+            }
+            k = k + 1
+        }
+        return false
+    }
+
+    /// 读取表格当前排序状态（未登记返回 None）。
+    fn sort_of(&self, id: u64): Option<Sort> {
+        let n = self.sorts.len()
+        let mut k: usize = 0
+        while k < n {
+            if self.sorts[k].id == id {
+                return copy_sort(&self.sorts[k].sort)
+            }
+            k = k + 1
+        }
+        return Option::None
+    }
+
+    /// 写入表格排序状态（未登记则新建条目）。
+    fn set_sort(&mut self, id: u64, sort: Option<Sort>) {
+        let n = self.sorts.len()
+        let mut at: i64 = -1i64
+        let mut k: usize = 0
+        while k < n {
+            if self.sorts[k].id == id {
+                at = k as i64
+            }
+            k = k + 1
+        }
+        if at >= 0i64 {
+            let idx = at as usize
+            self.sorts[idx].sort = copy_sort(&sort)
+        } else {
+            self.sorts.push(SortEntry { id: id, sort: copy_sort(&sort) })
         }
     }
 

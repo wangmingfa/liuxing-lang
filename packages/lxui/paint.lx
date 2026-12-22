@@ -38,6 +38,7 @@ use @raster::fill_path
 use @raster::fill_rect
 use @raster::fill_rounded_rect
 use @raster::stroke_line
+use @sort::SortDirection
 use @style::Align
 use @style::BorderStyle
 use @style::Corners
@@ -2459,13 +2460,55 @@ fn paint_table_frame(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &T
     stroke_box(&mut * bmp, rect, corners, 1.0f32 * scale, theme.border)
 }
 
-fn paint_table_column_title(bmp: &mut Bitmap, rect: &Rect, title: str, theme: &Theme, scale: f32) {
+fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &Option<SortDirection>, theme: &Theme, scale: f32) {
+    let cx = rect.right() - 12.0f32 * scale
+    let cy = rect.y + 12.0f32 * scale
+    let aw = 4.0f32 * scale
+    let ah = 2.0f32 * scale
+    let mut up = true
+    let mut strong = false
+    match dir {
+        Option::Some(d) => {
+            strong = true
+            match d {
+                SortDirection::Ascending => {
+                    up = true
+                }
+                SortDirection::Descending => {
+                    up = false
+                }
+            }
+        }
+        Option::None => {}
+    }
+    let mut color = theme.muted_foreground
+    if strong {
+        color = theme.foreground
+    }
+    let cw = 1.5f32 * scale
+    if up {
+        stroke_line(&mut * bmp, &Point::new(cx - aw, cy + ah), &Point::new(cx, cy - ah), cw, color)
+        stroke_line(&mut * bmp, &Point::new(cx, cy - ah), &Point::new(cx + aw, cy + ah), cw, color)
+    } else {
+        stroke_line(&mut * bmp, &Point::new(cx - aw, cy - ah), &Point::new(cx, cy + ah), cw, color)
+        stroke_line(&mut * bmp, &Point::new(cx, cy + ah), &Point::new(cx + aw, cy - ah), cw, color)
+    }
+}
+
+fn paint_table_column_title(bmp: &mut Bitmap, rect: &Rect, title: str, active_header: bool, dir: &Option<SortDirection>, theme: &Theme, scale: f32) {
     if title.len() == 0 || rect.is_empty() {
         return
     }
     let ty = rect.y + (24.0f32 * scale - 12.0f32 * scale) / 2.0f32
-    let tr = Rect::new(rect.x + 8.0f32 * scale, ty, rect.width - 16.0f32 * scale, 12.0f32 * scale)
+    let mut text_w = rect.width - 16.0f32 * scale
+    if active_header {
+        text_w = text_w - 18.0f32 * scale
+    }
+    let tr = Rect::new(rect.x + 8.0f32 * scale, ty, text_w, 12.0f32 * scale)
     paint_text(&mut * bmp, &tr, title, 12.0f32, theme.muted_foreground, false, 0u32, &Align::Start, scale)
+    if active_header {
+        paint_sort_arrow(&mut * bmp, rect, dir, theme, scale)
+    }
 }
 
 fn paint_tree_guide(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
@@ -2756,8 +2799,8 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 paint_table_frame(&mut * bmp, rect, &corners, theme, scale)
             }
         }
-        Content::TableColumn { title } => {
-            paint_table_column_title(&mut * bmp, rect, title, theme, scale)
+        Content::TableColumn { title, .. } => {
+            paint_table_column_title(&mut * bmp, rect, title, w.sort_header, &w.sort_dir, theme, scale)
         }
         Content::Tree => {
             paint_tree_guide(&mut * bmp, rect, theme, scale)

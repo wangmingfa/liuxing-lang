@@ -10,6 +10,7 @@ use @layout::LayoutNode
 use @layout::LayoutTree
 use @paint::paint_widget
 use @response::FrameOutput
+use @sort::SortDirection
 use @style::Align
 use @style::Border
 use @style::BorderStyle
@@ -466,7 +467,7 @@ fn hash_content(h0: u64, c: &Content): u64 {
         Content::List { divided } => hash_bool(h, divided)
         Content::KeyedList { divided } => hash_bool(h, divided)
         Content::Table { bordered } => hash_bool(h, bordered)
-        Content::TableColumn { title } => hash_str(h, &title)
+        Content::TableColumn { title, sortable } => hash_bool(hash_str(h, &title), sortable)
         Content::TreeItem { label, expanded, depth } => {
             let h1 = hash_str(h, &label)
             let h2 = hash_bool(h1, expanded)
@@ -610,6 +611,13 @@ fn node_look(w: &Widget, node: &LayoutNode): u64 {
     h = hash_bool(h, w.icon_only)
     h = hash_bool(h, w.password)
     h = hash_bool(h, w.revealed)
+    h = hash_bool(h, w.sort_header)
+    match &w.sort_dir {
+        Option::Some(d) => {
+            h = mix(h, d.code() as u64)
+        }
+        Option::None => {}
+    }
     h = hash_content(h, &w.content)
     return h
 }

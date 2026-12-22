@@ -1244,6 +1244,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **边界（明确不做）**：完整 `KeySet`（WordLeft/WordRight/SelectAll/Cut/Undo/Redo 等编辑动作与文本选区/剪贴板）、IME 组合输入、按键重复与长按、平台键码映射；文本编辑仅支持尾部追加与尾字符删除，光标移动键只消费不移动插入点。
 - **踩坑**：lx 里 `&mut Widget` 传给 `&Widget`/`&mut Widget` 形参前必须显式重借用（`& *w` / `&mut *w`），否则整体被移动（`LX0201`）；`match &w.content` 分支内直接给 `w.content` 赋值会与共享借用冲突（`LX0217`），需先构造 `Option<Content>` 再在 match 外赋值；`claimed_keys` 的 `keys_contain` 判断与 `push` 相邻会触发共享借用冲突，改为手写循环；`Widget` 的 `on_*` 回调是每帧一次性 `take` 消费，示例复用值树时需每帧重建控件树（对齐 cpui 每帧重建 UI）才能重复触发回调。
 
+### 7.83 阶段 8 测试移植第十一批：表格排序（2026-12-22）
+
+对照 cpui `tests/integration/sorting.rs` 与 `src/table.rs`，给 lxui 补上表格列排序：表头点击/键盘循环升序、降序、关闭，方向箭头与无障碍 ColumnHeader。
+
+- **排序类型（新增 `sort.lx`）**：`SortDirection { Ascending, Descending }`（`is_ascending`/`is_descending`/`code`）、`Sort { column: usize, direction: SortDirection }`（`ascending`/`descending`/`order`/`toggled`）、`copy_sort`/`sort_eq`；`toggled` 对齐 cpui：同列升→降→关，其他列或未排序→升序。独立模块避免 `widget.lx` ↔ `event.lx` 循环依赖。
+- **值树与绑定（`widget.lx`）**：`Content::TableColumn` 新增 `sortable: bool`；`Widget` 新增 `sort_bound`/`sort`/`sort_changed`/`sort_header`/`sort_dir`/`on_sort_change` 字段，链式方法 `.sort(initial)`（绑定排序，等价 cpui `Table::sort`）、`.sortable()`（标记列可排序，等价 `TableColumn::sortable`）、`.sort_state()`、`.on_sort_change(f)`；`Widget::table_column`/`table_column_titled` 默认 `sortable: false`。
+- **跨帧状态与响应（`event.lx` / `response.lx`）**：`InputState` 新增 `sorts: Vec<SortEntry>` 与 `has_sort`/`sort_of`/`set_sort`（首次遇到绑定表格时用 `.sort(initial)` 建立，之后以状态为准，应用通过 `state.sort_of(table_id)` 回读）；`Response` 新增 `srt: bool` 与 `sort_changed()`（对齐 cpui `TableResponse::sort_changed`）。
+- **派发（`dispatch.lx`）**：`collect_marks` 与 `walk_dispatch` 沿值树跟踪外层表格绑定与列下标；仅已绑定排序的 sortable 列标题置 `sort_header`/`focusable` 并进入 Tab 序列，写入 `sort_dir`；点击（含 Enter 等效点击）或聚焦时 Space/Enter 触发 `Sort::toggled`，更新跨帧状态并置表格响应 `srt`/`w.sort_changed`、触发 `on_sort_change`；未绑定排序的 sortable 列保持普通文本（不可聚焦、无 ColumnHeader）；修正无焦点时 Tab 从第一个可聚焦节点开始（原先跳到下标 1）。
+- **无障碍与绘制（`accessibility.lx` / `paint.lx` / `damage.lx`）**：新增 `ROLE_COLUMN_HEADER = 32`、`SORT_NONE/SORT_ASCENDING/SORT_DESCENDING` 与 `A11yNode.sort_direction`；`extract_rec` 跟踪表格绑定/列下标，仅生效表头导出 `ROLE_COLUMN_HEADER` 并报告方向，`supports_click` 纳入 ColumnHeader；`paint_table_column_title` 为生效表头绘制方向箭头（升序向上、降序向下、未排序弱化向上），标题宽度为箭头留位；`damage.lx` 的 `node_look` 哈希 `sort_header`/`sort_dir`，`hash_content` 纳入 `sortable`。
+- **验证**：新增 `examples/stage8_sorting/`（`lx.toml` + `main.lx`），输出 5 行：`sorting_cycle asc=0:asc names=a.txt,b.txt,c.txt desc=0:desc names=c.txt,b.txt,a.txt off=none names=c.txt,b.txt,a.txt changes=3`、`sorting_other sort=1:asc names=c.txt,a.txt,b.txt`、`sorting_headers headers=Name,Size name=none size=asc size2=desc`、`sorting_keys enter=0:asc space=0:desc`、`sorting_plain headers=0 labels=`；`crates/lx/tests/lxui.rs::stage8_sorting_ports_cpui_sorting_assertions` 逐行断言。
+- **边界（明确不做）**：不自动排序行（应用按 `state.sort_of(table_id)` 自行排序，对齐 cpui 回调口径）；不做多列排序/自定义比较器/排序稳定性配置；表头不画 hover/active 背景；不做列宽拖拽/调整；`Table` 布局方向沿用 lxui 现有纵向列容器。
+- **踩坑**：`Ordering` 不在包文件预置作用域，`sort.lx` 需显式 `use core::ord::Ordering`；`u64` 没有 `.cmp()`（`core/ord.lx` 只给 i32/u32/i64/f64/str/char/bool），示例按大小比较用 `<`/`>`；示例 `main.lx` 的局部 `Widget` 直接传 `&mut root`（不是 `&mut *root`）；`cycle_focus` 无焦点时正向 Tab 原实现从 `step=1` 起算会跳过第一个可聚焦节点，改为无焦点时正向从 0、反向从 `n-1` 开始；表头点击/键盘在 `walk_dispatch` 子节点先于父节点处理的顺序下，用 `sort_changed_table` 记录触发源，父表格节点在子节点之后回填响应与 `on_sort_change`。
+
 
 ## 8. 明确不做（省得下次重复讨论）
 

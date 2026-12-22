@@ -48,6 +48,8 @@ pub copy struct Response {
     pub pst: bool,
     /// 关闭按钮被按下（可关闭控件）。
     pub cls: bool,
+    /// 表格排序状态本帧变化（表头点击或键盘排序）。
+    pub srt: bool,
 }
 
 impl Response {
@@ -71,6 +73,7 @@ impl Response {
             sub: false,
             pst: false,
             cls: false,
+            srt: false,
         }
     }
 
@@ -162,6 +165,11 @@ impl Response {
     /// 可关闭控件（告警、徽标）的关闭按钮被按下。
     fn closed(&self): bool {
         return self.cls
+    }
+
+    /// 表格排序状态本帧变化（对齐 cpui `TableResponse::sort_changed`）。
+    fn sort_changed(&self): bool {
+        return self.srt
     }
 
     /// 手动标记一次变化（自绘控件写入后调用），对齐 cpui `mark_changed`。

@@ -1,0 +1,101 @@
+// 表格排序状态（对齐 cpui `table.rs` 的 `SortDirection` / `Sort`）。
+//
+// 独立模块避免 `widget.lx` ↔ `event.lx` 的循环依赖：值树、跨帧输入状态、
+// 派发、无障碍与绘制共用同一份排序类型。
+
+use core::ord::Ordering
+
+/// 排序方向（对齐 cpui `SortDirection`）。
+pub copy enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+impl SortDirection {
+    /// 升序为真。
+    fn is_ascending(&self): bool {
+        return match self {
+            SortDirection::Ascending => true,
+            SortDirection::Descending => false,
+        }
+    }
+
+    /// 降序为真。
+    fn is_descending(&self): bool {
+        return match self {
+            SortDirection::Ascending => false,
+            SortDirection::Descending => true,
+        }
+    }
+
+    /// 方向编码：1=升序，2=降序（损坏哈希与输出断言用）。
+    fn code(&self): u32 {
+        return match self {
+            SortDirection::Ascending => 1u32,
+            SortDirection::Descending => 2u32,
+        }
+    }
+}
+
+/// 表格排序状态：列下标 + 方向（对齐 cpui `Sort`）。
+pub copy struct Sort {
+    pub column: usize,
+    pub direction: SortDirection,
+}
+
+impl Sort {
+    /// 第 `column` 列升序。
+    fn ascending(column: usize): Sort {
+        return Sort { column: column, direction: SortDirection::Ascending }
+    }
+
+    /// 第 `column` 列降序。
+    fn descending(column: usize): Sort {
+        return Sort { column: column, direction: SortDirection::Descending }
+    }
+
+    /// 按排序方向反转比较结果（对齐 cpui `Sort::order`）。
+    fn order(&self, ordering: Ordering): Ordering {
+        return match self.direction {
+            SortDirection::Ascending => ordering,
+            SortDirection::Descending => ordering.reverse(),
+        }
+    }
+
+    /// 点击表头后的下一状态：同列升→降→关闭，其他列或未排序→升序（对齐 cpui `Sort::toggled`）。
+    fn toggled(current: &Option<Sort>, column: usize): Option<Sort> {
+        return match current {
+            Option::Some(s) => if s.column == column {
+                match s.direction {
+                    SortDirection::Ascending => Option::Some(Sort::descending(column)),
+                    SortDirection::Descending => Option::None,
+                }
+            } else {
+                Option::Some(Sort::ascending(column))
+            },
+            Option::None => Option::Some(Sort::ascending(column)),
+        }
+    }
+}
+
+/// 复制排序状态（`Option<Sort>` 的字段拷贝辅助）。
+pub fn copy_sort(o: &Option<Sort>): Option<Sort> {
+    return match o {
+        Option::Some(s) => Option::Some(Sort { column: s.column, direction: s.direction }),
+        Option::None => Option::None,
+    }
+}
+
+/// 排序方向比较（None 不参与；用于测试断言）。
+pub fn sort_eq(a: &Option<Sort>, b: &Option<Sort>): bool {
+    return match a {
+        Option::Some(x) => match b {
+            Option::Some(y) => x.column == y.column && x.direction.code() == y.direction.code(),
+            Option::None => false,
+        },
+        Option::None => match b {
+            Option::Some(_) => false,
+            Option::None => true,
+        },
+    }
+}

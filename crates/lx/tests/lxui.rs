@@ -1809,3 +1809,38 @@ fn stage8_keys_ports_cpui_keys_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage8_sorting_ports_cpui_sorting_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-sorting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_sorting/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 sorting demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "sorting_cycle asc=0:asc names=a.txt,b.txt,c.txt desc=0:desc names=c.txt,b.txt,a.txt off=none names=c.txt,b.txt,a.txt changes=3",
+            "sorting_other sort=1:asc names=c.txt,a.txt,b.txt",
+            "sorting_headers headers=Name,Size name=none size=asc size2=desc",
+            "sorting_keys enter=0:asc space=0:desc",
+            "sorting_plain headers=0 labels=",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

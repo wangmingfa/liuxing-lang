@@ -5,6 +5,9 @@
 
 use @color::Color
 use @event::Key
+use @sort::Sort
+use @sort::SortDirection
+use @sort::copy_sort
 use @font::text_height
 use @font::text_width
 use @geom::Rect
@@ -87,6 +90,9 @@ pub fn spans_text(spans: &Vec<TextSpan>): str {
     }
     return out
 }
+
+/// 表格列标题带高度（逻辑像素；布局、派发、绘制共用）。
+pub const TABLE_HEADER_HEIGHT: f32 = 24.0f32
 
 /// 节点内容：封闭枚举，覆盖 cpui `Content` 的主要形态（文本指标等由上层测量提供）。
 pub enum Content {
@@ -174,8 +180,8 @@ pub enum Content {
     KeyedList { divided: bool },
     /// 表格容器：`bordered` 为真时画 1px border 外框与行分隔线。
     Table { bordered: bool },
-    /// 表格列容器：`title` 为列标题（顶部 24px 标题带画 12px 弱化色文本，子节点下移）。
-    TableColumn { title: str },
+    /// 表格列容器：`title` 为列标题（顶部 24px 标题带画 12px 弱化色文本，子节点下移）；`sortable` 标记可排序表头。
+    TableColumn { title: str, sortable: bool },
     /// 树容器：paint 画左侧 1px border 竖直引导线。
     Tree,
     /// 树节点容器：`label` 为节点文字，`expanded` 为展开态，`depth` 为层级（顶部 24px 行带画缩进 + 箭头 + 14px 文本，子节点下移）。
@@ -295,7 +301,7 @@ impl Content {
             Content::List { divided } => (0.0f32, 0.0f32),
             Content::KeyedList { divided } => (0.0f32, 0.0f32),
             Content::Table { bordered } => (0.0f32, 0.0f32),
-            Content::TableColumn { title } => if title.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
+            Content::TableColumn { title, .. } => if title.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
             Content::Tree => (0.0f32, 0.0f32),
             Content::TreeItem { label, expanded, depth } => if label.len() > 0 { (0.0f32, 24.0f32) } else { (0.0f32, 0.0f32) },
             Content::Pagination { page, total } => (0.0f32, 0.0f32),
@@ -392,6 +398,16 @@ pub struct Widget {
     pub revealable: bool,
     /// 当前是否已显示明文（由 dispatch 按跨帧切换状态写入）。
     pub revealed: bool,
+    /// 表格排序绑定：为真时 sortable 列的表头可点击/键盘排序（对齐 cpui `Table::sort` 绑定）。
+    pub sort_bound: bool,
+    /// 表格当前排序状态（绑定后由 dispatch 更新；应用据此排序行）。
+    pub sort: Option<Sort>,
+    /// 本帧表格排序是否变化（dispatch 每帧重置，表头触发时置真）。
+    pub sort_changed: bool,
+    /// 本节点是生效的可排序表头（所属表格已绑定排序且列标记 sortable；dispatch 写入）。
+    pub sort_header: bool,
+    /// 本表头当前排序方向（仅当前排序列为 Some；dispatch 写入，绘制箭头/无障碍导出用）。
+    pub sort_dir: Option<SortDirection>,
     /// 主键点击完成。
     pub on_click: Option<fn()>,
     /// 右键点击完成。
@@ -428,6 +444,8 @@ pub struct Widget {
     pub on_reveal: Option<fn()>,
     /// 无障碍 SetValue 动作写入新文本后的回调。
     pub on_change: Option<fn()>,
+    /// 表格排序状态变化回调（表头点击/键盘排序触发）。
+    pub on_sort_change: Option<fn()>,
     /// 无障碍 Increment/Decrement 步进后的回调。
     pub on_value: Option<fn()>,
     /// 无障碍角色（None=从 Content 自动推断；Some(r)=显式角色，见 accessibility.lx）。
@@ -476,6 +494,11 @@ impl Widget {
             password: false,
             revealable: false,
             revealed: false,
+            sort_bound: false,
+            sort: Option::None,
+            sort_changed: false,
+            sort_header: false,
+            sort_dir: Option::None,
             on_click: Option::None,
             on_secondary_click: Option::None,
             on_middle_click: Option::None,
@@ -494,6 +517,7 @@ impl Widget {
             on_close: Option::None,
             on_reveal: Option::None,
             on_change: Option::None,
+            on_sort_change: Option::None,
             on_value: Option::None,
             a11y_role: Option::None,
             hover_look: Option::None,
@@ -582,6 +606,47 @@ impl Widget {
         }
         w.widget_keys = out
         w.focusable = true
+        return w
+    }
+
+    /// 绑定表格排序状态（对齐 cpui `Table::sort`）：`initial` 为当前排序状态；
+    /// 绑定后 sortable 列的表头可点击/键盘排序，并在无障碍树中导出 ColumnHeader。
+    fn sort(self, initial: Option<Sort>): Widget {
+        let mut w = self
+        w.sort_bound = true
+        w.sort = initial
+        w.sort_changed = false
+        return w
+    }
+
+    /// 当前排序状态副本（绑定排序的表格用）。
+    fn sort_state(&self): Option<Sort> {
+        return copy_sort(&self.sort)
+    }
+
+    /// 表格排序状态变化回调（表头点击/键盘排序触发）。
+    fn on_sort_change(self, f: fn()): Widget {
+        let mut w = self
+        w.on_sort_change = Option::Some(f)
+        return w
+    }
+
+    /// 标记表格列可排序（对齐 cpui `TableColumn::sortable`）；仅在所属表格绑定排序状态时生效。
+    fn sortable(self): Widget {
+        let mut w = self
+        let mut next: Option<Content> = Option::None
+        match &w.content {
+            Content::TableColumn { title, .. } => {
+                next = Option::Some(Content::TableColumn { title: title, sortable: true })
+            }
+            _ => {}
+        }
+        match next {
+            Option::Some(c) => {
+                w.content = c
+            }
+            Option::None => {}
+        }
         return w
     }
 
@@ -1598,13 +1663,13 @@ impl Widget {
     /// 表格列（`table-column`），容器（无标题）。
     fn table_column(children: Vec<Widget>): Widget {
         let style = Style::column().w_fill()
-        return Widget::new(style, Content::TableColumn { title: "" }, children)
+        return Widget::new(style, Content::TableColumn { title: "", sortable: false }, children)
     }
 
     /// 带标题的表格列（`table-column`）；顶部 24px 标题带画 12px 弱化色标题，子节点下移。
     fn table_column_titled(title: str, children: Vec<Widget>): Widget {
         let style = Style::column().w_fill().pt(24.0f32)
-        return Widget::new(style, Content::TableColumn { title: title }, children)
+        return Widget::new(style, Content::TableColumn { title: title, sortable: false }, children)
     }
 
     /// 树（`tree`），垂直容器；左侧画 1px border 竖直引导线。

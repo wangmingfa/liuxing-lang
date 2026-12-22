@@ -20,6 +20,8 @@ use @id::Id
 use @event::InputState
 use @event::PendingText
 use @event::PendingStep
+use @sort::Sort
+use @sort::copy_sort
 
 // ---- 角色常量（对齐 ARIA role 口径）----
 
@@ -114,6 +116,15 @@ pub const ROLE_FORM: u32 = 29
 pub const ROLE_PASSWORD_INPUT: u32 = 30
 /// 多行文本输入（textarea）。
 pub const ROLE_MULTILINE_TEXT_INPUT: u32 = 31
+/// 表格列标题（仅已绑定排序的表格里的 sortable 列；对齐 accesskit `Role::ColumnHeader`）。
+pub const ROLE_COLUMN_HEADER: u32 = 32
+
+/// 排序方向编码（对齐 accesskit `SortDirection`）：无排序。
+pub const SORT_NONE: u32 = 0
+/// 升序。
+pub const SORT_ASCENDING: u32 = 1
+/// 降序。
+pub const SORT_DESCENDING: u32 = 2
 
 // ---- 状态 ----
 
@@ -167,6 +178,8 @@ pub struct A11yNode {
     pub numeric_value: f32,
     pub numeric_min: f32,
     pub numeric_max: f32,
+    /// 列标题排序方向编码（SORT_NONE / SORT_ASCENDING / SORT_DESCENDING）。
+    pub sort_direction: u32,
 }
 
 impl A11yNode {
@@ -186,6 +199,7 @@ impl A11yNode {
             numeric_value: 0.0f32,
             numeric_min: 0.0f32,
             numeric_max: 0.0f32,
+            sort_direction: SORT_NONE,
         }
     }
 }
@@ -239,7 +253,7 @@ fn infer_role(w: &Widget): u32 {
             Content::List { .. } => ROLE_LIST,
             Content::KeyedList { .. } => ROLE_LIST,
             Content::Table { .. } => ROLE_TABLE,
-            Content::TableColumn { .. } => ROLE_GROUP,
+            Content::TableColumn { .. } => if w.sort_header { ROLE_COLUMN_HEADER } else { ROLE_GROUP },
             Content::Tree => ROLE_TREE,
             Content::TreeItem { .. } => ROLE_TREEITEM,
             Content::Pagination { .. } => ROLE_GROUP,
@@ -357,14 +371,14 @@ fn numeric_of(w: &Widget): (bool, f32, f32, f32) {
 /// 返回 Vec<A11yNode>，children 存索引（指向同一 Vec 的后续节点）。
 /// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
 pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
-    return extract_rec(widget, 0, Id::root(), Option::None)
+    return extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize)
 }
 
 /// 带界面缩放的无障碍导出：所有节点的 `transform_scale` 设为钳制后的缩放因子
 /// （对齐 cpui 无障碍根节点 transform 的 scale 分量）。
 pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
     let z = zoom_within(zoom)
-    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None)
+    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize)
     let n = nodes.len()
     for i in 0..n {
         nodes[i].transform_scale = z
@@ -381,9 +395,9 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
         Option::Some(mid) => if state.modal_active {
             extract_modal_rec(widget, Id::root(), mid, 0, focus)
         } else {
-            extract_rec(widget, 0, Id::root(), focus)
+            extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize)
         },
-        Option::None => extract_rec(widget, 0, Id::root(), focus),
+        Option::None => extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize),
     }
     let n = nodes.len()
     for i in 0..n {
@@ -409,7 +423,7 @@ fn child_id(parent: Id, w: &Widget, index: usize): Id {
 /// 在值树里定位模态对话框节点，只导出该子树（child_base 偏移在找到后生效）。
 fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: Option<u64>): Vec<A11yNode> {
     if id.raw == modal_id {
-        return extract_rec(w, child_base, id, focus)
+        return extract_rec(w, child_base, id, focus, false, 0usize, Option::None, 0usize)
     }
     let mut result: Vec<A11yNode> = Vec::new()
     let n = w.children.len()
@@ -430,7 +444,42 @@ fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus
 
 /// 递归导出：返回当前子树的扁平节点列表，children 索引在拼接后回填。
 /// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
-fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A11yNode> {
+/// `sort_bound`/`sort_col`/`sort_dir`/`col` 跟踪外层表格排序绑定与列下标：
+/// 仅已绑定表格的 sortable 列标题导出为 ROLE_COLUMN_HEADER 并带排序方向。
+fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_bound: bool, sort_col: usize, sort_dir: Option<u32>, col: usize): Vec<A11yNode> {
+    let is_table = match &w.content {
+        Content::Table { .. } => true,
+        _ => false,
+    }
+    let mut bound = sort_bound
+    let mut my_col = col
+    let mut cur_sort_col = sort_col
+    let mut cur_dir = sort_dir
+    if is_table && w.sort_bound {
+        bound = true
+        my_col = 0usize
+        match &w.sort {
+            Option::Some(s) => {
+                cur_sort_col = s.column
+                cur_dir = Option::Some(s.direction.code())
+            }
+            Option::None => {
+                cur_sort_col = 0usize
+                cur_dir = Option::None
+            }
+        }
+    }
+    let mut active_header = false
+    if !is_table {
+        match &w.content {
+            Content::TableColumn { sortable, .. } => {
+                if bound && sortable {
+                    active_header = true
+                }
+            }
+            _ => {}
+        }
+    }
     let role = infer_role(w)
     // Box 有子节点 → Container（不是装饰性）
     let role = if role == ROLE_NONE && !w.children.is_empty() {
@@ -447,14 +496,23 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A
         let mut result: Vec<A11yNode> = Vec::new()
         let n = w.children.len()
         let mut i: usize = 0
+        let mut next_col = my_col
         while i < n {
+            let child_col = next_col
+            let is_col = match &w.children[i].content {
+                Content::TableColumn { .. } => true,
+                _ => false,
+            }
             let cid = child_id(id, &w.children[i], i)
-            let child_nodes = extract_rec(&w.children[i], child_base + result.len(), cid, focus)
+            let child_nodes = extract_rec(&w.children[i], child_base + result.len(), cid, focus, bound, cur_sort_col, cur_dir, child_col)
             let cnt = child_nodes.len()
             let mut j: usize = 0
             while j < cnt {
                 result.push(child_nodes[j])
                 j = j + 1
+            }
+            if is_table && is_col {
+                next_col = next_col + 1usize
             }
             i = i + 1
         }
@@ -463,6 +521,16 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A
     let label = label_of(w)
     let states = state_of(w)
     let mut my_node = A11yNode::leaf(id.raw, role, label, states)
+    if active_header {
+        my_node.role = ROLE_COLUMN_HEADER
+        my_node.states.focusable = true
+        match cur_dir {
+            Option::Some(d) => if cur_sort_col == my_col {
+                my_node.sort_direction = d
+            },
+            Option::None => {}
+        }
+    }
     my_node.value = value_of(w)
     my_node.modal = w.modal
     let num = numeric_of(w)
@@ -493,10 +561,16 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A
     }
     let n = w.children.len()
     let mut i: usize = 0
+    let mut next_col = my_col
     while i < n {
+        let child_col = next_col
+        let is_col = match &w.children[i].content {
+            Content::TableColumn { .. } => true,
+            _ => false,
+        }
         let child_start = result.len()
         let cid = child_id(id, &w.children[i], i)
-        let child_nodes = extract_rec(&w.children[i], child_base + child_start, cid, focus)
+        let child_nodes = extract_rec(&w.children[i], child_base + child_start, cid, focus, bound, cur_sort_col, cur_dir, child_col)
         let cnt = child_nodes.len()
         let mut j: usize = 0
         while j < cnt {
@@ -505,6 +579,9 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>): Vec<A
         }
         // 只记录直接子节点的首节点索引（非全部后代）
         result[my_idx].children.push(child_base + child_start)
+        if is_table && is_col {
+            next_col = next_col + 1usize
+        }
         i = i + 1
     }
     return result
@@ -522,7 +599,7 @@ pub enum A11yAction {
 }
 
 fn supports_click(role: u32): bool {
-    return role == ROLE_BUTTON || role == ROLE_CHECKBOX || role == ROLE_RADIO || role == ROLE_SWITCH || role == ROLE_LINK || role == ROLE_MENUITEM || role == ROLE_TREEITEM || role == ROLE_COMBOBOX
+    return role == ROLE_BUTTON || role == ROLE_CHECKBOX || role == ROLE_RADIO || role == ROLE_SWITCH || role == ROLE_LINK || role == ROLE_MENUITEM || role == ROLE_TREEITEM || role == ROLE_COMBOBOX || role == ROLE_COLUMN_HEADER
 }
 
 fn supports_set_value(role: u32): bool {
