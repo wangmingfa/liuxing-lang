@@ -1586,6 +1586,54 @@ fn stage8_theme_ports_cpui_theme_token_assertions() {
 }
 
 #[test]
+fn stage8_theme_runtime_ports_cpui_theme_runtime_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-theme-runtime-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_theme_runtime/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 theme runtime demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // 阶段 8 测试移植第十三批：cpui theme.rs 的运行时主题断言逐行核对。
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "appearance_selects sys_dark=true dark=true",
+            "appearance_selects light=true",
+            "appearance_selects dark=true",
+            "appearance_selects system=dark",
+            "appearance_selects sys_dark=false light=true",
+            "appearance_single ignores=true",
+            "appearance_anim start_light=true mid=true end_dark=true animating=false",
+            "controls_theme 24,32,40,32,24,32,32,32",
+            "controls_compact 22,28,36,28,22,28,28,28",
+            "system_scale font=21 h=40 controls=32,40,48,40,32,40,40,40",
+            "fixed_scale font=14 h=32",
+            "system_again font=21",
+            "scoped_theme h=32,28 colors=true,true",
+            "painter_hover inside=true outside=false",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_icons_ports_cpui_icon_geometry_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-icons-{}", std::process::id()));

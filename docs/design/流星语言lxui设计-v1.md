@@ -1271,6 +1271,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **踩坑**：`match &state.selection` 分支内直接给 `state.selection` 赋值触发 `LX0217`，改为先算布尔标志再在 match 外赋值；示例里 `copy` 是关键字，变量改名 `cp`；示例辅助函数形参是 `&mut InputState`/`&mut Widget`，转调其他辅助函数必须 `&mut *st`/`&mut *root` 重借用；`str` 字段从 `&mut` 借用上直接返回需拼接新串（`"" + st.clipboard`）；`paint_textarea` 原签名不含 `Widget`，为选区高亮补 `w: &Widget` 形参并同步调用点。
 
 
+<<<<<<< HEAD
 ### 7.85 PNG 编码进度回调（2026-12-22）
 
 `png::encode` 在 960×600 等大图上耗时数十秒（已知 P2 性能缺口），调用方此前无法向用户展示进展。
@@ -1279,6 +1280,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **进度点**：`encode_impl` 在分析图像、生成各候选扫描线、收集调色板、写入 zlib/IDAT 时回报 0..100 百分比与中文阶段说明；`zlib_best` 及其 `deflate_fixed`/`deflate_dynamic`/`deflate_optimal` 链路细分候选压缩阶段，`tokenize` 每 25% 子阶段、`tokenize_optimal` 每 10% 子阶段回报，长耗时 DP 搜索期间也能持续看到进展。回调为同步调用，不引入后台线程或平台依赖。
 - **验证**：`crates/lx/tests/winc.rs::winc_headless_snapshot_outputs_png` 断言 stderr 含开始渲染、开始编码、100% 完成与写入提示，且 stdout 摘要与 PNG 尺寸不变；`winc_summary_without_out_skips_png_encoding` 断言无 `--out` 时不输出编码进度。Winc 侧每 ≥5% 节流打印到 stderr。
 - **边界（明确不做）**：不改变 PNG 编码算法与耗时（优化另见看板 P2 PNG 编码性能条目）；不提供取消/中断或异步回调；不承诺固定刷新间隔（回调次数随图像尺寸/候选路径变化）。
+=======
+### 7.85 阶段 8 测试移植第十三批：主题运行时与控件高度接线（2026-12-22）
+
+对照 cpui `tests/integration/theme.rs` 剩余断言（appearance 选择/渐入、控件高度取自主题、scoped theme、painter hover、系统 `text_scale`），补齐 lxui 主题运行时。
+
+- **主题运行时（`theme.lx`）**：新增 `Appearance { System, Light, Dark }`、`blend_theme(a, b, t)`（按进度混合全部颜色与尺寸令牌）与 `ThemeRuntime`：`new(theme)`（单主题，忽略外观模式）、`set_themes(light, dark)`、`set_theme(theme)`、`set_appearance(app)`、`set_system_dark(dark)`（仅 `System` 时影响选择）、`set_system_text_scale(scale)`、`set_text_scale_fixed(scale)`、`use_system_text_scale()`、`advance(dt)`（按目标主题 `motion` 时长 EaseOutCubic 渐入，结束精确落到目标主题）、`theme()`/`target()`/`is_dark()`/`is_animating()`。系统文字缩放经 `with_text_scale` 替换主题缩放（不叠加），固定缩放覆盖系统缩放。
+- **控件尺寸档位（`widget.lx` / `layout.lx`）**：`Widget` 新增 `control_size: u8`（0=非控件，1=small，2=medium，3=large）与链式 `.small()`/`.large()`；`button`/`toggle`/`text_input`/`number_input`/`select`/`combobox`/`time_input`/`tabs` 默认标为 `2`。`layout.lx` 新增 `layout_widget_themed(root, w, h, scale, theme)`，按当前主题把控件节点高度覆写为 `control_height_sm`/`control_height`/`control_height_lg`；`layout_widget_scaled` 以 `Theme::light()` 为默认主题，`render_widget`/`render_widget_zoomed` 改用传入主题求解布局。
+- **局部主题（scoped theme）**：`Widget` 新增 `theme_override: Option<Theme>` 与 `.with_theme(theme)`；布局 `add_widget_themed` 与绘制 `paint_node` 进入节点时切换当前主题并传给子树（子节点可再覆盖），不影响兄弟/祖先。
+- **painter hover 状态**：`Widget` 新增 `hovered: bool`（`dispatch.lx` 每帧把 `Response.hov` 写回）与 `on_paint: Option<fn()>`（`.on_paint(f)`）；`paint.lx` 新增 `painter_hovered()`，绘制 `Content::Drawing` 时把 `w.hovered` 写入全局并在回调期间暴露，回调结束后复位。
+- **验证**：新增 `examples/stage8_theme_runtime/`（`lx.toml` + `main.lx`），输出 14 行：appearance 选择 6 行（`sys_dark=true dark=true`、`light=true`、`dark=true`、`system=dark`、`sys_dark=false light=true`、`ignores=true`）、`appearance_anim start_light=true mid=true end_dark=true animating=false`、`controls_theme 24,32,40,32,24,32,32,32`、`controls_compact 22,28,36,28,22,28,28,28`、`system_scale font=21 h=40 controls=32,40,48,40,32,40,40,40`、`fixed_scale font=14 h=32`、`system_again font=21`、`scoped_theme h=32,28 colors=true,true`、`painter_hover inside=true outside=false`；`crates/lx/tests/lxui.rs::stage8_theme_runtime_ports_cpui_theme_runtime_assertions` 逐行断言。
+- **边界（明确不做）**：不做同帧重建/重排管线（`theme_set_without_input_rebuilds_within_the_frame` 依赖即时模式整帧重建，lxui 仍由调用方每帧重建值树并显式 `advance(dt)`）；不做控件高度过渡动画、主题切换跨帧持久化上下文（`ThemeRuntime` 由宿主持有）、`Painter` 完整绘制命令集与 `response()` 其余字段（只暴露 `hovered`）。
+- **踩坑**：`ThemeRuntime` 的 `impl` 方法不能写 `pub`（`LX1002`）；`Appearance` 无 `Eq`，比较用 `match`；`match &Option<Theme>` 分支里 `t` 已解引用，不能再写 `*t`（`LX0228`）；`match &Option<fn()>` 分支里 `f` 已是 `fn()`，直接 `f()`；示例里 `Theme::light().background` 等临时字段取 `&` 会被 C 后端拒绝（rvalue 取址），需先落到局部变量再传 `&`；scoped button 中心像素会命中文字字形，采样点取 `x + 10`。
+>>>>>>> feat/lxui-theme-runtime
 
 ## 8. 明确不做（省得下次重复讨论）
 

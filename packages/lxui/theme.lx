@@ -512,3 +512,256 @@ fn contrast_color(a: Color, b: Color): f32 {
     }
     return (hi + 0.05f32) / (lo + 0.05f32)
 }
+
+/// 外观模式（对齐 cpui `Appearance`）：跟随系统、强制亮色、强制暗色。
+pub copy enum Appearance {
+    System,
+    Light,
+    Dark,
+}
+
+fn lerp_f(a: f32, b: f32, t: f32): f32 {
+    return a + (b - a) * t
+}
+
+/// 按进度 `t`（0..1）混合两套主题的全部令牌（appearance 渐入动画用）。
+pub fn blend_theme(a: &Theme, b: &Theme, t: f32): Theme {
+    let mut p = t
+    if p < 0.0f32 {
+        p = 0.0f32
+    }
+    if p > 1.0f32 {
+        p = 1.0f32
+    }
+    let mut r = *a
+    r.background = a.background.mix(&b.background, p)
+    r.foreground = a.foreground.mix(&b.foreground, p)
+    r.surface = a.surface.mix(&b.surface, p)
+    r.muted = a.muted.mix(&b.muted, p)
+    r.muted_foreground = a.muted_foreground.mix(&b.muted_foreground, p)
+    r.border = a.border.mix(&b.border, p)
+    r.border_strong = a.border_strong.mix(&b.border_strong, p)
+    r.accent = a.accent.mix(&b.accent, p)
+    r.accent_hover = a.accent_hover.mix(&b.accent_hover, p)
+    r.accent_active = a.accent_active.mix(&b.accent_active, p)
+    r.accent_foreground = a.accent_foreground.mix(&b.accent_foreground, p)
+    r.switch_thumb_off = a.switch_thumb_off.mix(&b.switch_thumb_off, p)
+    r.secondary = a.secondary.mix(&b.secondary, p)
+    r.secondary_foreground = a.secondary_foreground.mix(&b.secondary_foreground, p)
+    r.danger = a.danger.mix(&b.danger, p)
+    r.danger_hover = a.danger_hover.mix(&b.danger_hover, p)
+    r.danger_active = a.danger_active.mix(&b.danger_active, p)
+    r.danger_foreground = a.danger_foreground.mix(&b.danger_foreground, p)
+    r.success = a.success.mix(&b.success, p)
+    r.success_foreground = a.success_foreground.mix(&b.success_foreground, p)
+    r.warning = a.warning.mix(&b.warning, p)
+    r.warning_foreground = a.warning_foreground.mix(&b.warning_foreground, p)
+    r.ring = a.ring.mix(&b.ring, p)
+    r.shadow = a.shadow.mix(&b.shadow, p)
+    r.scrim = a.scrim.mix(&b.scrim, p)
+    r.tooltip = a.tooltip.mix(&b.tooltip, p)
+    r.tooltip_foreground = a.tooltip_foreground.mix(&b.tooltip_foreground, p)
+    r.selection = a.selection.mix(&b.selection, p)
+    r.font_size = lerp_f(a.font_size, b.font_size, p)
+    r.font_size_sm = lerp_f(a.font_size_sm, b.font_size_sm, p)
+    r.font_size_heading = lerp_f(a.font_size_heading, b.font_size_heading, p)
+    r.font_size_title = lerp_f(a.font_size_title, b.font_size_title, p)
+    r.text_scale = lerp_f(a.text_scale, b.text_scale, p)
+    r.radius_sm = lerp_f(a.radius_sm, b.radius_sm, p)
+    r.radius = lerp_f(a.radius, b.radius, p)
+    r.radius_lg = lerp_f(a.radius_lg, b.radius_lg, p)
+    r.control_height_sm = lerp_f(a.control_height_sm, b.control_height_sm, p)
+    r.control_height = lerp_f(a.control_height, b.control_height, p)
+    r.control_height_lg = lerp_f(a.control_height_lg, b.control_height_lg, p)
+    r.row_height = lerp_f(a.row_height, b.row_height, p)
+    r.spacing = lerp_f(a.spacing, b.spacing, p)
+    r.motion = lerp_f(a.motion, b.motion, p)
+    r.disabled_opacity = lerp_f(a.disabled_opacity, b.disabled_opacity, p)
+    return r
+}
+
+/// 主题运行时（对齐 cpui `Context` 的主题选择与系统文字缩放）：
+/// 维护亮/暗两套主题、外观模式（System/Light/Dark）、单主题覆盖、外观切换渐入动画，
+/// 以及系统 `text_scale` 与固定缩放替换（不叠加）。
+pub struct ThemeRuntime {
+    pub light: Theme,
+    pub dark: Theme,
+    pub single: bool,
+    pub appearance: Appearance,
+    pub system_dark: bool,
+    pub theme: Theme,
+    pub from: Theme,
+    pub to: Theme,
+    pub progress: f32,
+    pub animating: bool,
+    pub system_scale: f32,
+    pub fixed_scale: bool,
+    pub fixed_value: f32,
+}
+
+impl ThemeRuntime {
+    /// 以单套主题创建运行时（忽略外观模式，对齐 cpui `Context::new`）。
+    fn new(theme: Theme): ThemeRuntime {
+        return ThemeRuntime {
+            light: theme,
+            dark: theme,
+            single: true,
+            appearance: Appearance::System,
+            system_dark: false,
+            theme: theme,
+            from: theme,
+            to: theme,
+            progress: 1.0f32,
+            animating: false,
+            system_scale: 1.0f32,
+            fixed_scale: false,
+            fixed_value: 1.0f32,
+        }
+    }
+
+    fn effective_scale(&self): f32 {
+        if self.fixed_scale {
+            return self.fixed_value
+        }
+        return self.system_scale
+    }
+
+    fn chosen(&self): Theme {
+        let mut base = self.light
+        if !self.single {
+            match self.appearance {
+                Appearance::Light => {
+                    base = self.light
+                }
+                Appearance::Dark => {
+                    base = self.dark
+                }
+                Appearance::System => if self.system_dark {
+                    base = self.dark
+                },
+            }
+        }
+        return base.with_text_scale(self.effective_scale())
+    }
+
+    fn retarget(&mut self, animate: bool) {
+        let target = self.chosen()
+        let cur = self.theme
+        if !animate || target.motion <= 0.0f32 {
+            self.theme = target
+            self.from = target
+            self.to = target
+            self.progress = 1.0f32
+            self.animating = false
+            return
+        }
+        self.from = cur
+        self.to = target
+        self.progress = 0.0f32
+        self.animating = true
+    }
+
+    /// 设置亮/暗两套主题（之后外观模式生效；单主题状态解除）。
+    fn set_themes(&mut self, light: Theme, dark: Theme) {
+        self.light = light
+        self.dark = dark
+        self.single = false
+        self.retarget(false)
+    }
+
+    /// 设置单套主题（忽略外观模式，立即生效）。
+    fn set_theme(&mut self, theme: Theme) {
+        self.light = theme
+        self.dark = theme
+        self.single = true
+        self.retarget(false)
+    }
+
+    /// 设置外观模式；亮/暗切换按目标主题的 `motion` 时长渐入（0 立即生效）。
+    fn set_appearance(&mut self, app: Appearance) {
+        self.appearance = app
+        if !self.single {
+            self.retarget(true)
+        }
+    }
+
+    /// 设置系统是否为暗色（仅 `Appearance::System` 时影响选择）。
+    fn set_system_dark(&mut self, dark: bool) {
+        self.system_dark = dark
+        let mut is_system = false
+        match self.appearance {
+            Appearance::System => {
+                is_system = true
+            }
+            _ => {}
+        }
+        if !self.single && is_system {
+            self.retarget(true)
+        }
+    }
+
+    /// 设置系统文字缩放（0.5..3，NaN → 1.0）；固定缩放生效时忽略。
+    fn set_system_text_scale(&mut self, scale: f32) {
+        self.system_scale = scale
+        self.retarget(false)
+    }
+
+    /// 设置固定文字缩放（覆盖系统缩放）。
+    fn set_text_scale_fixed(&mut self, scale: f32) {
+        self.fixed_scale = true
+        self.fixed_value = scale
+        self.retarget(false)
+    }
+
+    /// 恢复跟随系统文字缩放。
+    fn use_system_text_scale(&mut self) {
+        self.fixed_scale = false
+        self.retarget(false)
+    }
+
+    /// 推进外观渐入动画 `dt` 秒（EaseOutCubic；完成后精确落到目标主题）。
+    fn advance(&mut self, dt: f32) {
+        if !self.animating {
+            return
+        }
+        let dur = self.to.motion
+        if dur <= 0.0f32 {
+            self.theme = self.to
+            self.from = self.to
+            self.progress = 1.0f32
+            self.animating = false
+            return
+        }
+        self.progress = self.progress + dt / dur
+        if self.progress >= 1.0f32 {
+            self.theme = self.to
+            self.from = self.to
+            self.progress = 1.0f32
+            self.animating = false
+            return
+        }
+        let inv = 1.0f32 - self.progress
+        let ease = 1.0f32 - inv * inv * inv
+        self.theme = blend_theme(&self.from, &self.to, ease)
+    }
+
+    /// 当前生效主题（动画中为混合结果）。
+    fn theme(&self): Theme {
+        return self.theme
+    }
+
+    /// 目标主题（动画结束后的主题）。
+    fn target(&self): Theme {
+        return self.to
+    }
+
+    /// 当前主题是否为暗色。
+    fn is_dark(&self): bool {
+        return self.theme.is_dark()
+    }
+
+    /// 是否正在外观渐入动画中。
+    fn is_animating(&self): bool {
+        return self.animating
+    }
+}

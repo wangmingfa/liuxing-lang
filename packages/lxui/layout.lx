@@ -19,6 +19,7 @@ use @style::Place
 use @style::Side
 use @style::Sizing
 use @style::Style
+use @theme::Theme
 use @widget::Content
 use @widget::Widget
 
@@ -478,16 +479,42 @@ fn default_baseline(w: &Widget): f32 {
 impl LayoutTree {
     /// 从值树构建布局树：先序展平，`Id` 由父 id + 显式 key 或兄弟位置派生。
     fn build(root: &Widget): LayoutTree {
+        return LayoutTree::build_themed(root, Theme::light())
+    }
+
+    fn build_themed(root: &Widget, theme: Theme): LayoutTree {
         let mut t = LayoutTree { nodes: Vec::new() }
-        t.add_widget(root, 0xFFFFFFFFu32, Id::root())
+        t.add_widget_themed(root, 0xFFFFFFFFu32, Id::root(), theme)
         return t
     }
 
     fn add_widget(&mut self, w: &Widget, parent: u32, id: Id): u32 {
+        return self.add_widget_themed(w, parent, id, Theme::light())
+    }
+
+    fn add_widget_themed(&mut self, w: &Widget, parent: u32, id: Id, theme: Theme): u32 {
         let idx = self.nodes.len() as u32
         let sz = w.content_size()
+        let mut cur_theme = theme
+        match &w.theme_override {
+            Option::Some(t) => {
+                cur_theme = t
+            }
+            Option::None => {}
+        }
+        let mut st = w.style.dup()
+        if w.control_size > 0u8 {
+            let mut ch = cur_theme.control_height
+            if w.control_size == 1u8 {
+                ch = cur_theme.control_height_sm
+            }
+            if w.control_size == 3u8 {
+                ch = cur_theme.control_height_lg
+            }
+            st.height = Sizing::Fixed(ch)
+        }
         self.nodes.push(LayoutNode {
-            style: w.style.dup(),
+            style: st,
             content_w: sz.0,
             content_h: sz.1,
             parent: parent,
@@ -526,7 +553,7 @@ impl LayoutTree {
                 Option::Some(key) => id.with_u64(key),
                 Option::None => id.with_usize(k),
             }
-            let ci = self.add_widget(child, idx, child_id)
+            let ci = self.add_widget_themed(child, idx, child_id, cur_theme)
             self.nodes[idx as usize].children.push(ci)
             k = k + 1
         }
@@ -1868,11 +1895,17 @@ pub fn layout_widget(root: &Widget, width: f32, height: f32): LayoutTree {
     return tree
 }
 
-/// 按整物理像素 `scale` 求解布局（滚动偏移按块拆分，用于高 DPI 下保持滚动内容精度）。
-pub fn layout_widget_scaled(root: &Widget, width: f32, height: f32, scale: f32): LayoutTree {
-    let mut tree = LayoutTree::build(root)
+/// 按主题求解布局：控件高度取主题 `control_height_sm/control_height/control_height_lg`，
+/// 子树内 `with_theme` 局部主题覆盖按节点生效。
+pub fn layout_widget_themed(root: &Widget, width: f32, height: f32, scale: f32, theme: &Theme): LayoutTree {
+    let mut tree = LayoutTree::build_themed(root, *theme)
     tree.layout_scaled(width, height, scale)
     return tree
+}
+
+/// 按整物理像素 `scale` 求解布局（滚动偏移按块拆分，用于高 DPI 下保持滚动内容精度）。
+pub fn layout_widget_scaled(root: &Widget, width: f32, height: f32, scale: f32): LayoutTree {
+    return layout_widget_themed(root, width, height, scale, &Theme::light())
 }
 
 /// 界面缩放后的逻辑窗口尺寸：物理窗口 `width`×`height` 除以缩放因子（对齐 cpui `Ui::window_size`）。

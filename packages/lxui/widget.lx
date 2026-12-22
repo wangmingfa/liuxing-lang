@@ -463,6 +463,14 @@ pub struct Widget {
     pub focus_look: Option<Look>,
     /// 控件聚焦时自行处理的按键（对齐 cpui `Canvas::keys`）。
     pub widget_keys: Vec<Key>,
+    /// 控件尺寸档位（0=非控件，1=small，2=medium，3=large；高度取自主题 control_height_*）。
+    pub control_size: u8,
+    /// 局部主题覆盖（scoped theme）：非空时本节点及子树按该主题布局/绘制。
+    pub theme_override: Option<Theme>,
+    /// 本帧指针是否悬停在本节点（dispatch 写入；绘制回调读取）。
+    pub hovered: bool,
+    /// 绘制回调（canvas/painter 自绘入口；绘制时调用，可读取 `painter_hovered()`）。
+    pub on_paint: Option<fn()>,
 }
 
 impl Widget {
@@ -532,6 +540,10 @@ impl Widget {
             active_look: Option::None,
             focus_look: Option::None,
             widget_keys: Vec::new(),
+            control_size: 0u8,
+            theme_override: Option::None,
+            hovered: false,
+            on_paint: Option::None,
         }
     }
 
@@ -1083,6 +1095,34 @@ impl Widget {
         return w
     }
 
+    /// 小号控件（高度取主题 `control_height_sm`）。
+    fn small(self): Widget {
+        let mut w = self
+        w.control_size = 1u8
+        return w
+    }
+
+    /// 大号控件（高度取主题 `control_height_lg`）。
+    fn large(self): Widget {
+        let mut w = self
+        w.control_size = 3u8
+        return w
+    }
+
+    /// 局部主题覆盖（对齐 cpui `ui.with_theme`）：本节点及子树按该主题布局与绘制。
+    fn with_theme(self, theme: Theme): Widget {
+        let mut w = self
+        w.theme_override = Option::Some(theme)
+        return w
+    }
+
+    /// 挂绘制回调（canvas / painter 自绘入口，对齐 cpui `Canvas::paint`）。
+    fn on_paint(self, f: fn()): Widget {
+        let mut w = self
+        w.on_paint = Option::Some(f)
+        return w
+    }
+
     /// 追加一个子节点。
     fn child(self, child: Widget): Widget {
         let mut w = self
@@ -1322,13 +1362,17 @@ impl Widget {
     /// 按钮（`button`），label + variant 风格；paint 按主题色画圆角底 + 居中文字。
     fn button(label: str, variant: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Button { label: label, variant: variant }, Vec::new())
+        let mut w = Widget::new(style, Content::Button { label: label, variant: variant }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 切换按钮（`toggle`），on/off 样式；paint 按选中态画圆角底 + 居中文字。
     fn toggle(on: bool, label: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Toggle { on: on, label: label }, Vec::new())
+        let mut w = Widget::new(style, Content::Toggle { on: on, label: label }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 切换按钮组（`toggle-group`），水平容器；paint 画圆角外框与竖分隔线。
@@ -1375,25 +1419,33 @@ impl Widget {
     /// 数字输入（`number-input`），未填值（显示 placeholder）；paint 画输入框 + 步进箭头。
     fn number_input(placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::NumberInput { text: "", placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::NumberInput { text: "", placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 带值的数字输入（`number-input`）。
     fn number_input_value(text: str, placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::NumberInput { text: text, placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::NumberInput { text: text, placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 文本输入（`text-input`），未填值（显示 placeholder）；paint 画输入框 + 文本。
     fn text_input(placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::TextInput { text: "", placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::TextInput { text: "", placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 带值的文本输入（`text-input`）。
     fn text_input_value(text: str, placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::TextInput { text: text, placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::TextInput { text: text, placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 多行文本域（`textarea`），未填值（显示 placeholder）；paint 画输入框 + 折行文本。
@@ -1416,25 +1468,33 @@ impl Widget {
     /// 下拉选择（`select`），未选值（显示 placeholder）；paint 画输入框 + 分隔线 + 下拉箭头。
     fn select(placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Select { text: "", placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::Select { text: "", placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 带值的下拉选择（`select`）。
     fn select_value(text: str, placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Select { text: text, placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::Select { text: text, placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 组合框（`combobox`），未填值（显示 placeholder）；paint 画输入框 + 下拉箭头。
     fn combobox(placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Combobox { text: "", placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::Combobox { text: "", placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 带值的组合框（`combobox`）。
     fn combobox_value(text: str, placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::Combobox { text: text, placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::Combobox { text: text, placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 日期选择器（`date-picker`），未选日；paint 画输入框 + 日历图形。
@@ -1476,19 +1536,25 @@ impl Widget {
     /// 时间输入（`time-input`），未填值（显示 placeholder）；paint 画输入框 + 时钟图形。
     fn time_input(placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::TimeInput { text: "", placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::TimeInput { text: "", placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 带值的时间输入（`time-input`）。
     fn time_input_value(text: str, placeholder: str): Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
-        return Widget::new(style, Content::TimeInput { text: text, placeholder: placeholder }, Vec::new())
+        let mut w = Widget::new(style, Content::TimeInput { text: text, placeholder: placeholder }, Vec::new())
+        w.control_size = 2u8
+        return w
     }
 
     /// 标签页容器（`tabs`），垂直容器；paint 在底边画 1px 分隔线。
     fn tabs(children: Vec<Widget>): Widget {
         let style = Style::column()
-        return Widget::new(style, Content::Tabs, children)
+        let mut w = Widget::new(style, Content::Tabs, children)
+        w.control_size = 2u8
+        return w
     }
 
     /// 侧栏项（`sidebar-item`），未选中；paint 画左对齐 14px 文本。

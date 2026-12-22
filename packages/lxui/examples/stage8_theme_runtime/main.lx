@@ -1,0 +1,163 @@
+// lxui 阶段 8 测试移植第十三批：对照 cpui 集成测试 theme.rs 的运行时主题断言
+// （appearance 选择与渐入动画、控件高度取自主题、scoped theme、painter hover 状态、
+// 系统 text_scale 接入）。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_theme_runtime/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::layout::layout_widget_themed
+use lxui::paint::painter_hovered
+use lxui::paint::paint_widget
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Appearance
+use lxui::theme::Theme
+use lxui::theme::ThemeRuntime
+use lxui::widget::Widget
+
+let mut hover_seen: bool = false
+
+fn probe_hover() {
+    hover_seen = painter_hovered()
+}
+
+fn same_color(a: &Color, b: &Color): bool {
+    let x = a.to_rgba8()
+    let y = b.to_rgba8()
+    return x.0 == y.0 && x.1 == y.1 && x.2 == y.2 && x.3 == y.3
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn control_heights(theme: &Theme): str {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::button("S", "primary").small())
+    kids.push(Widget::button("M", "primary"))
+    kids.push(Widget::button("L", "primary").large())
+    kids.push(Widget::text_input("x"))
+    kids.push(Widget::text_input("x").small())
+    kids.push(Widget::select("x"))
+    kids.push(Widget::number_input("x"))
+    kids.push(Widget::tabs(Vec::new()))
+    let root = Widget::container(Style::column().w(200.0f32), kids)
+    let tree = layout_widget_themed(&root, 200.0f32, 400.0f32, 1.0f32, theme)
+    let mut out = ""
+    let mut i: usize = 1
+    while i < tree.nodes.len() {
+        if i > 1 {
+            out = out + ","
+        }
+        out = out + `${tree.nodes[i].rect.height as i32}`
+        i = i + 1
+    }
+    return out
+}
+
+fn main() {
+    // ---- 1. appearance 在亮/暗两套主题间选择 ----
+    let lb = Theme::light().background
+    let db = Theme::dark().background
+    let mut rt = ThemeRuntime::new(Theme::light())
+    rt.set_themes(Theme::light(), Theme::dark())
+    rt.set_system_dark(true)
+    rt.advance(1.0f32)
+    let t1 = rt.theme()
+    println(`appearance_selects sys_dark=true dark=${same_color(&t1.background, &db)}`)
+    rt.set_appearance(Appearance::Light)
+    rt.advance(1.0f32)
+    let t2 = rt.theme()
+    println(`appearance_selects light=${same_color(&t2.background, &lb)}`)
+    rt.set_appearance(Appearance::Dark)
+    rt.advance(1.0f32)
+    let t3 = rt.theme()
+    println(`appearance_selects dark=${same_color(&t3.background, &db)}`)
+    rt.set_appearance(Appearance::System)
+    rt.set_system_dark(true)
+    rt.advance(1.0f32)
+    println(`appearance_selects system=dark`)
+    rt.set_system_dark(false)
+    rt.advance(1.0f32)
+    let t4 = rt.theme()
+    println(`appearance_selects sys_dark=false light=${same_color(&t4.background, &lb)}`)
+    let mut single = ThemeRuntime::new(Theme::light())
+    single.set_appearance(Appearance::Dark)
+    single.advance(1.0f32)
+    let t5 = single.theme()
+    println(`appearance_single ignores=${same_color(&t5.background, &lb)}`)
+
+    // ---- 2. appearance 切换渐入动画（motion 时长内混合，结束精确落目标） ----
+    let mut anim = ThemeRuntime::new(Theme::light())
+    anim.set_themes(Theme::light(), Theme::dark())
+    anim.set_appearance(Appearance::Dark)
+    let a0 = anim.theme()
+    let start_light = same_color(&a0.background, &lb)
+    anim.advance(0.06f32)
+    let a1 = anim.theme()
+    let mid = a1.background
+    let mid_diff = !same_color(&mid, &lb) && !same_color(&mid, &db)
+    anim.advance(0.06f32)
+    let a2 = anim.theme()
+    let end_dark = same_color(&a2.background, &db)
+    println(`appearance_anim start_light=${start_light} mid=${mid_diff} end_dark=${end_dark} animating=${anim.is_animating()}`)
+
+    // ---- 3. 控件高度取自主题（标准 / compact / 系统 text_scale） ----
+    let light = Theme::light()
+    println(`controls_theme ${control_heights(&light)}`)
+    println(`controls_compact ${control_heights(&light.compact())}`)
+    let mut scaled = ThemeRuntime::new(Theme::light())
+    scaled.set_themes(Theme::light(), Theme::dark())
+    scaled.set_system_text_scale(1.5f32)
+    let st = scaled.theme()
+    println(`system_scale font=${st.font_size as i32} h=${st.control_height as i32} controls=${control_heights(&st)}`)
+    scaled.set_text_scale_fixed(1.0f32)
+    println(`fixed_scale font=${scaled.theme().font_size as i32} h=${scaled.theme().control_height as i32}`)
+    scaled.use_system_text_scale()
+    println(`system_again font=${scaled.theme().font_size as i32}`)
+
+    // ---- 4. scoped theme：局部主题只影响该子树（布局高度与绘制色） ----
+    let scoped = Theme::light().compact().with_accent(Color::hex(0xff0000))
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::button("A", "primary"))
+    kids.push(Widget::button("B", "primary").with_theme(scoped))
+    let root = Widget::container(Style::column().w(200.0f32), kids)
+    let tree = layout_widget_themed(&root, 200.0f32, 100.0f32, 1.0f32, &light)
+    let h0 = tree.nodes[1].rect.height
+    let h1 = tree.nodes[2].rect.height
+    let bmp = render_widget(&root, 200.0f32, 100.0f32, Color::white(), &light, 1.0f32)
+    let r0 = tree.nodes[1].rect
+    let r1 = tree.nodes[2].rect
+    let c0 = px(&bmp, (r0.x + 10.0f32) as i32, (r0.y + r0.height / 2.0f32) as i32)
+    let c1 = px(&bmp, (r1.x + 10.0f32) as i32, (r1.y + r1.height / 2.0f32) as i32)
+    let accent0 = light.accent.to_rgba8()
+    let accent1 = scoped.accent.to_rgba8()
+    let want0 = (accent0.0 as u32) * 65536u32 + (accent0.1 as u32) * 256u32 + (accent0.2 as u32)
+    let want1 = (accent1.0 as u32) * 65536u32 + (accent1.1 as u32) * 256u32 + (accent1.2 as u32)
+    println(`scoped_theme h=${h0 as i32},${h1 as i32} colors=${c0 == want0},${c1 == want1}`)
+
+    // ---- 5. painter hover 状态（dispatch 写入 hovered，绘制回调读取） ----
+    let mut ck: Vec<Widget> = Vec::new()
+    ck.push(Widget::canvas(100.0f32, 40.0f32).on_paint(probe_hover))
+    let mut croot = Widget::container(Style::column().w(100.0f32), ck)
+    let ctree = layout_widget_themed(&croot, 100.0f32, 100.0f32, 1.0f32, &light)
+    let mut state = InputState::new()
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 0.0 })
+    let _ = dispatch(&mut state, &mut croot, &ctree, &evs)
+    let mut bmp = Bitmap::filled(100, 100, Color::white())
+    paint_widget(&mut bmp, &croot, &ctree, &light, 1.0f32)
+    let inside = hover_seen
+    let mut evs2: Vec<Event> = Vec::new()
+    evs2.push(Event::Move { x: 200.0f32, y: 200.0f32, time: 0.0 })
+    let _ = dispatch(&mut state, &mut croot, &ctree, &evs2)
+    let mut bmp2 = Bitmap::filled(100, 100, Color::white())
+    paint_widget(&mut bmp2, &croot, &ctree, &light, 1.0f32)
+    println(`painter_hover inside=${inside} outside=${hover_seen}`)
+}

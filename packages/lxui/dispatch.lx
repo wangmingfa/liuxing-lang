@@ -894,6 +894,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     }
 
     let mut r = response_for(& * state, id, rect, focusable, wheel_on)
+    w.hovered = r.hov
     if closable && r.clk {
         r.cls = true
     }

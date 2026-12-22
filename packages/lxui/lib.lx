@@ -621,6 +621,22 @@
 //!   Cmd/Ctrl+C 复制（写 `state.clipboard` 并消费快捷键），点空白清空选区；
 //! - `paint.lx` 新增 `paint_text_selection`，在文本标签与文本输入/多行输入上按 `theme.selection` 绘制高亮；
 //! - 新增 `examples/stage8_selection/`（6 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+//!
+//! 阶段 8 测试移植第十三批（设计稿 §7.85）：
+//! - `theme.lx` 新增 `Appearance { System, Light, Dark }`、`blend_theme` 与 `ThemeRuntime`
+//!   （`set_themes`/`set_theme`/`set_appearance`/`set_system_dark`/`set_system_text_scale`/
+//!   `set_text_scale_fixed`/`use_system_text_scale`/`advance`/`theme`/`target`/`is_dark`/
+//!   `is_animating`）：亮/暗两套主题按外观模式选择，切换按目标主题 `motion` 时长 EaseOutCubic
+//!   渐入，系统文字缩放替换不叠加；
+//! - `widget.lx` 的 `Widget` 新增 `control_size`（`.small()`/`.large()`）、`theme_override`
+//!   （`.with_theme(theme)` 局部主题）、`hovered` 与 `on_paint`（`.on_paint(f)` 自绘回调）；
+//!   按钮/切换/输入框/数字输入/下拉/组合框/时间输入/标签页默认标为中等控件档位；
+//! - `layout.lx` 新增 `layout_widget_themed`，控件高度取主题 `control_height_sm/control_height/
+//!   control_height_lg`，子树内局部主题覆盖按节点生效；
+//! - `paint.lx` 新增 `painter_hovered()`，绘制 `Content::Drawing` 时把节点 `hovered` 暴露给
+//!   回调并调用 `on_paint`；`paint_node` 按节点 `theme_override` 切换子树主题；
+//! - `dispatch.lx` 每帧把 `Response.hov` 写回 `Widget.hovered`；
+//! - 新增 `examples/stage8_theme_runtime/`（14 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。
