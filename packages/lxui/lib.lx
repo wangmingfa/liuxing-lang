@@ -712,6 +712,15 @@
 //! - `dsl.lx` 的 `<span>` 新增 `italic`/`strike`/`kind` 属性；
 //! - 新增 `examples/stage8_rich_text_style/`（5 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 阶段 8 测试移植第二十批（设计稿 §7.93）：
+//! - `png.lx` 大图编码性能：`tokenize_optimal` 改为预计算匹配 + 按长度码分段单调队列
+//!   滑动窗口 DP，去掉每位置全长度遍历；调色板收集/索引改为 1024 槽开放寻址哈希；
+//!   大图（原始扫描线 >256KB）先用 `zlib_quick`（fixed + 单遍 dynamic）评估各候选，
+//!   只对胜出候选补跑一次 optimal Huffman 解析；960×600 编码约 65s → 约 2.6s，
+//!   输出字节与旧实现一致（1776 字节）；
+//! - 新增 `examples/stage8_png_perf/`（3 行断言：大图往返一致、量化可解码、16 位往返）
+//!   与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

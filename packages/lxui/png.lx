@@ -296,27 +296,37 @@ fn pixel_key(bitmap: &Bitmap, i: i64): u32 {
     return (r << 24u32) | (g << 16u32) | (b << 8u32) | (a as u32)
 }
 
+/// 调色板颜色键的哈希（1024 槽开放寻址，唯一色 <=256 时负载 <=25%）。
+fn pal_hash(k: u32): usize {
+    let h = (k ^ (k >> 16u32)) * 2654435761u32
+    return ((h >> 22u32) & 1023u32) as usize
+}
+
 /// 收集调色板；唯一颜色超过 256 返回 None。
 fn collect_palette(bitmap: &Bitmap): Option<Vec<u32>> {
     let n = (bitmap.width as i64) * (bitmap.height as i64)
     let mut pal: Vec<u32> = Vec::new()
+    let mut hkeys: Vec<u32> = Vec::filled(1024usize, 0u32)
+    let mut hvals: Vec<i32> = Vec::filled(1024usize, 0)
     let mut i: i64 = 0
     while i < n {
         let k = pixel_key(bitmap, i)
+        let mut h = pal_hash(k)
         let mut found = false
-        let mut j = 0
-        while j < pal.len() as i32 {
-            if pal[j as usize] == k {
+        while hvals[h] != 0 {
+            if hkeys[h] == k {
                 found = true
-                j = pal.len() as i32
+                break
             }
-            j = j + 1
+            h = (h + 1) & 1023
         }
         if !found {
             if pal.len() >= 256 {
                 return Option::None
             }
             pal.push(k)
+            hkeys[h] = k
+            hvals[h] = pal.len() as i32
         }
         i = i + 1
     }
@@ -417,6 +427,19 @@ fn filter_packed(rows: &Vec<Vec<u8>>, stride: usize): Vec<u8> {
 fn make_indexed_scanlines(bitmap: &Bitmap, pal: &Vec<u32>, bits: i32): Vec<u8> {
     let w = bitmap.width
     let h = bitmap.height
+    let mut hkeys: Vec<u32> = Vec::filled(1024usize, 0u32)
+    let mut hvals: Vec<i32> = Vec::filled(1024usize, 0)
+    let mut pi = 0
+    while pi < pal.len() as i32 {
+        let k = pal[pi as usize]
+        let mut hh = pal_hash(k)
+        while hvals[hh] != 0 {
+            hh = (hh + 1) & 1023
+        }
+        hkeys[hh] = k
+        hvals[hh] = pi + 1
+        pi = pi + 1
+    }
     let mut rows: Vec<Vec<u8>> = Vec::new()
     let mut y = 0
     while y < h {
@@ -424,7 +447,16 @@ fn make_indexed_scanlines(bitmap: &Bitmap, pal: &Vec<u32>, bits: i32): Vec<u8> {
         let mut x = 0
         while x < w {
             let i = (y as i64) * (w as i64) + (x as i64)
-            vals.push(palette_index(pal, pixel_key(bitmap, i)))
+            let key = pixel_key(bitmap, i)
+            let mut hh = pal_hash(key)
+            while hvals[hh] != 0 && hkeys[hh] != key {
+                hh = (hh + 1) & 1023
+            }
+            if hvals[hh] != 0 {
+                vals.push((hvals[hh] - 1) as u8)
+            } else {
+                vals.push(0 as u8)
+            }
             x = x + 1
         }
         rows.push(pack_row(&vals, bits))
@@ -821,47 +853,69 @@ fn tokenize_optimal(
 ): Vec<Token> {
     let n = raw.len() as i32
     let inf = 1000000000
-    let mut head: Vec<u32> = Vec::new()
-    let mut hi = 0
-    while hi < 4096 {
-        head.push(0u32)
-        hi = hi + 1
+    let pct_mid = pct_from + (pct_to - pct_from) * 20 / 100
+    progress(pct_from, label)
+    // 预计算字面量/距离/长度码代价，避免 DP 内层反复查表
+    let mut lit_cost: Vec<i32> = Vec::new()
+    let mut li = 0
+    while li < 286 {
+        lit_cost.push(sym_cost(&model.litlens, li as u32))
+        li = li + 1
     }
-    let mut prev: Vec<u32> = Vec::new()
-    let mut pi = 0
-    while pi < n {
-        prev.push(0u32)
-        pi = pi + 1
+    let mut dist_cost: Vec<i32> = Vec::new()
+    dist_cost.push(0)
+    let mut di = 1
+    while di <= 32768 {
+        let dc = dist_code(di)
+        dist_cost.push(sym_cost(&model.distlens, dc.0) + (dc.1 as i32))
+        di = di + 1
     }
-    let mut dp: Vec<i32> = Vec::new()
-    let mut ppos: Vec<i32> = Vec::new()
-    let mut clen: Vec<i32> = Vec::new()
-    let mut cdist: Vec<i32> = Vec::new()
-    let mut k = 0
-    while k <= n {
-        dp.push(inf)
-        ppos.push(0)
-        clen.push(0)
-        cdist.push(0)
-        k = k + 1
+    // 长度码分段：同一段内长度符号与额外位相同，码长代价为常数
+    let mut blo: Vec<i32> = Vec::new()
+    let mut bhi: Vec<i32> = Vec::new()
+    let mut bcost: Vec<i32> = Vec::new()
+    let mut ll0 = 3
+    while ll0 <= 258 {
+        let lc0 = len_code(ll0)
+        let c0 = sym_cost(&model.litlens, lc0.0) + (lc0.1 as i32)
+        let mut end = ll0
+        while end + 1 <= 258 {
+            let lc1 = len_code(end + 1)
+            if lc1.0 != lc0.0 || lc1.1 != lc0.1 {
+                break
+            }
+            end = end + 1
+        }
+        blo.push(ll0)
+        bhi.push(end)
+        bcost.push(c0)
+        ll0 = end + 1
     }
-    dp[0] = 0
+    let nb = blo.len() as i32
+    let mut maxw = 1
+    let mut bi = 0
+    while bi < nb {
+        let w = bhi[bi as usize] - blo[bi as usize] + 1
+        if w > maxw {
+            maxw = w
+        }
+        bi = bi + 1
+    }
+    let cap = maxw + 2
+    let mut dq: Vec<i32> = Vec::filled((nb * cap) as usize, 0)
+    let mut dq_head: Vec<i32> = Vec::filled(nb as usize, 0)
+    let mut dq_tail: Vec<i32> = Vec::filled(nb as usize, 0)
+    let mut dq_cnt: Vec<i32> = Vec::filled(nb as usize, 0)
+
+    // 第一遍：为每个位置找最长匹配与距离（与旧内联逻辑一致）
+    let mut head: Vec<u32> = Vec::filled(4096usize, 0u32)
+    let mut prev: Vec<u32> = Vec::filled(n as usize, 0u32)
+    let mut mlen: Vec<i32> = Vec::filled(n as usize, 0)
+    let mut mdist: Vec<i32> = Vec::filled(n as usize, 0)
     let mut pos = 0
-    let mut next_pct = pct_from + 10
+    let mut prev_len = 0
+    let mut prev_dist = 0
     while pos < n {
-        if next_pct <= pct_to && lerp_pct(pct_from, pct_to, pos, n) >= next_pct {
-            progress(next_pct, label)
-            next_pct = next_pct + 10
-        }
-        let base = dp[pos as usize]
-        let lit = raw[pos as usize] as u32
-        let lcost = base + sym_cost(&model.litlens, lit)
-        if lcost < dp[(pos + 1) as usize] {
-            dp[(pos + 1) as usize] = lcost
-            ppos[(pos + 1) as usize] = pos
-            clen[(pos + 1) as usize] = 0
-            cdist[(pos + 1) as usize] = 0
-        }
         if pos + 2 < n {
             let h = hash3(raw, pos)
             let mut cur = head[h]
@@ -877,6 +931,13 @@ fn tokenize_optimal(
                     let remain = n - pos
                     let maxl = if remain < 258 { remain } else { 258 }
                     let mut l = 0
+                    // 与上一位置同一距离的匹配至少长 prev_len-1，直接从该处续比
+                    if dist == prev_dist && prev_len >= 2 {
+                        l = prev_len - 1
+                        if l > maxl {
+                            l = maxl
+                        }
+                    }
                     while l < maxl && raw[(cand + l) as usize] == raw[(pos + l) as usize] {
                         l = l + 1
                     }
@@ -884,30 +945,116 @@ fn tokenize_optimal(
                         best_len = l
                         best_dist = dist
                     }
+                    if best_len >= maxl {
+                        break
+                    }
                     cur = prev[cand as usize]
                     depth = depth + 1
                 }
             }
-            if best_len >= 3 {
-                let dc = dist_code(best_dist)
-                let dcost = sym_cost(&model.distlens, dc.0) + (dc.1 as i32)
-                let mut ll = 3
-                while ll <= best_len {
-                    let lc = len_code(ll)
-                    let cost = base + sym_cost(&model.litlens, lc.0) + (lc.1 as i32) + dcost
-                    if cost < dp[(pos + ll) as usize] {
-                        dp[(pos + ll) as usize] = cost
-                        ppos[(pos + ll) as usize] = pos
-                        clen[(pos + ll) as usize] = ll
-                        cdist[(pos + ll) as usize] = best_dist
-                    }
-                    ll = ll + 1
-                }
-            }
+            mlen[pos as usize] = best_len
+            mdist[pos as usize] = best_dist
             prev[pos as usize] = head[h]
             head[h] = (pos + 1) as u32
+            prev_len = best_len
+            prev_dist = best_dist
+        } else {
+            prev_len = 0
+            prev_dist = 0
         }
         pos = pos + 1
+    }
+    progress(pct_mid, label)
+
+    // 第二遍：按长度码分段维护滑动窗口最小代价（单调队列），逐字节 DP。
+    // 每段 [lo, hi] 的码长代价为常数，段内候选 s 的代价 dp[s]+dist_cost(s) 随 t 滑动；
+    // 平手时保留更小的 s（与旧版按 pos 递增、严格小于的更新顺序一致）。
+    let mut dp: Vec<i32> = Vec::filled((n + 1) as usize, inf)
+    let mut ppos: Vec<i32> = Vec::filled((n + 1) as usize, 0)
+    let mut clen: Vec<i32> = Vec::filled((n + 1) as usize, 0)
+    let mut cdist: Vec<i32> = Vec::filled((n + 1) as usize, 0)
+    dp[0] = 0
+    let mut t = 1
+    let mut next_q = 1
+    while t <= n {
+        if next_q <= 4 && t as i64 >= (n as i64) * (next_q as i64) / 4i64 {
+            progress(pct_mid + (pct_to - pct_mid) * next_q / 4, label)
+            next_q = next_q + 1
+        }
+        let mut best = dp[(t - 1) as usize] + lit_cost[raw[(t - 1) as usize] as usize]
+        let mut best_s = t - 1
+        let mut best_l = 0
+        let mut best_d = 0
+        let mut b = nb - 1
+        while b >= 0 {
+            let lo = blo[b as usize]
+            let hi = bhi[b as usize]
+            let s_new = t - lo
+            if s_new >= 0 && mlen[s_new as usize] >= lo {
+                let newval = dp[s_new as usize] + dist_cost[mdist[s_new as usize] as usize]
+                let mut cnt = dq_cnt[b as usize]
+                let mut tail = dq_tail[b as usize]
+                while cnt > 0 {
+                    let mut bi2 = tail - 1
+                    if bi2 < 0 {
+                        bi2 = cap - 1
+                    }
+                    let bs = dq[(b * cap + bi2) as usize]
+                    let bval = dp[bs as usize] + dist_cost[mdist[bs as usize] as usize]
+                    if bval > newval {
+                        tail = bi2
+                        cnt = cnt - 1
+                    } else {
+                        break
+                    }
+                }
+                dq[(b * cap + tail) as usize] = s_new
+                tail = tail + 1
+                if tail >= cap {
+                    tail = 0
+                }
+                cnt = cnt + 1
+                dq_tail[b as usize] = tail
+                dq_cnt[b as usize] = cnt
+            }
+            let mut cnt2 = dq_cnt[b as usize]
+            let mut head_i = dq_head[b as usize]
+            while cnt2 > 0 {
+                let fs = dq[(b * cap + head_i) as usize]
+                let mut lim = hi
+                let fl = mlen[fs as usize]
+                if fl < lim {
+                    lim = fl
+                }
+                if fs + lim < t {
+                    head_i = head_i + 1
+                    if head_i >= cap {
+                        head_i = 0
+                    }
+                    cnt2 = cnt2 - 1
+                } else {
+                    break
+                }
+            }
+            dq_head[b as usize] = head_i
+            dq_cnt[b as usize] = cnt2
+            if cnt2 > 0 {
+                let fs = dq[(b * cap + head_i) as usize]
+                let cand = dp[fs as usize] + dist_cost[mdist[fs as usize] as usize] + bcost[b as usize]
+                if cand < best {
+                    best = cand
+                    best_s = fs
+                    best_l = t - fs
+                    best_d = mdist[fs as usize]
+                }
+            }
+            b = b - 1
+        }
+        dp[t as usize] = best
+        ppos[t as usize] = best_s
+        clen[t as usize] = best_l
+        cdist[t as usize] = best_d
+        t = t + 1
     }
     let mut rev: Vec<Token> = Vec::new()
     let mut p = n
@@ -1374,7 +1521,25 @@ fn deflate_optimal(
     return emit_dynamic(&t1, &m1.litlens, &m1.distlens)
 }
 
-/// 把 RGBA8 扫描线包成 zlib 流（在 fixed 与 optimal Huffman 中取较小者）；各阶段回报编码进度。
+fn zlib_wrap(body: Vec<u8>, raw: &[u8]): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    out.push(0x78 as u8)
+    out.push(0x01 as u8)
+    let mut i = 0
+    let nb = body.len() as i32
+    while i < nb {
+        out.push(body[i as usize])
+        i = i + 1
+    }
+    let ad = adler32(raw)
+    out.push(((ad >> 24) & 0xFFu32) as u8)
+    out.push(((ad >> 16) & 0xFFu32) as u8)
+    out.push(((ad >> 8) & 0xFFu32) as u8)
+    out.push((ad & 0xFFu32) as u8)
+    return out
+}
+
+/// 把 RGBA8 扫描线包成 zlib 流（在 fixed、单遍 dynamic 与 optimal Huffman 中取较小者）。
 fn zlib_best(
     raw: &[u8],
     progress: fn(i32, str),
@@ -1400,44 +1565,49 @@ fn zlib_best(
     if optimal.len() < body.len() {
         body = optimal
     }
-    let mut out: Vec<u8> = Vec::new()
-    out.push(0x78 as u8)
-    out.push(0x01 as u8)
-    let mut i = 0
-    let nb = body.len() as i32
-    while i < nb {
-        out.push(body[i as usize])
-        i = i + 1
+    return zlib_wrap(body, raw)
+}
+
+/// 快速评估用：只跑 fixed 与单遍 dynamic Huffman（不跑 optimal DP）。
+fn zlib_quick(
+    raw: &[u8],
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<u8> {
+    let span = pct_to - pct_from
+    let pct_dyn = pct_from + span * 15 / 100
+    progress(pct_from, label + "：固定 Huffman")
+    let fixed = deflate_fixed(raw)
+    progress(pct_dyn, label + "：单遍动态 Huffman")
+    let dynamic = deflate_dynamic(raw, progress, pct_dyn, pct_to, label)
+    let mut body = dynamic
+    if fixed.len() < body.len() {
+        body = fixed
     }
-    let ad = adler32(raw)
-    out.push(((ad >> 24) & 0xFFu32) as u8)
-    out.push(((ad >> 16) & 0xFFu32) as u8)
-    out.push(((ad >> 8) & 0xFFu32) as u8)
-    out.push((ad & 0xFFu32) as u8)
-    return out
+    return zlib_wrap(body, raw)
+}
+
+/// 只跑 optimal 解析并包成 zlib 流（大图在快速评估选出最优候选后调用）。
+fn zlib_optimal_only(
+    raw: &[u8],
+    progress: fn(i32, str),
+    pct_from: i32,
+    pct_to: i32,
+    label: str,
+): Vec<u8> {
+    let body = deflate_optimal(raw, progress, pct_from, pct_to, label)
+    return zlib_wrap(body, raw)
 }
 
 /// 把 RGBA8 扫描线包成 zlib 流（fixed Huffman + LZ77）。
 fn zlib_fixed(raw: &[u8]): Vec<u8> {
-    let mut out: Vec<u8> = Vec::new()
-    out.push(0x78 as u8)
-    out.push(0x01 as u8)
     let body = deflate_fixed(raw)
-    let mut i = 0
-    let nb = body.len() as i32
-    while i < nb {
-        out.push(body[i as usize])
-        i = i + 1
-    }
-    let ad = adler32(raw)
-    out.push(((ad >> 24) & 0xFFu32) as u8)
-    out.push(((ad >> 16) & 0xFFu32) as u8)
-    out.push(((ad >> 8) & 0xFFu32) as u8)
-    out.push((ad & 0xFFu32) as u8)
-    return out
+    return zlib_wrap(body, raw)
 }
 
-/// 把位图编码成 PNG 字节流（非隔行，自适应色彩类型 调色板/灰度/RGB/RGBA 与低位深 1/2/4 位打包，自适应行滤波 + dynamic/fixed Huffman）。
+/// 把位图编码成 PNG 字节流（非隔行，自适应色彩类型 调色板/灰度/RGB/RGBA 与低位深 1/2/4 位打包，自适应行滤波 + dynamic/fixed/optimal Huffman）。
 fn color_channel(k: u32, ch: i32): i32 {
     if ch == 0 {
         return ((k >> 24u32) & 255u32) as i32
@@ -1640,11 +1810,188 @@ pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
     return encode_impl(&out, true, false, noop_progress)
 }
 
+struct EncChoice {
+    ct: u8,
+    bits: u8,
+    idat: Vec<u8>,
+    plte: Vec<u8>,
+    trns: Vec<u8>,
+}
+
+fn choose_encoding(
+    bitmap: &Bitmap,
+    ct0: u8,
+    force_palette: bool,
+    sixteen: bool,
+    progress: fn(i32, str),
+    prune: bool,
+    main_raw: &[u8],
+): EncChoice {
+    let mut ct = ct0
+    let mut bits: u8 = if sixteen {
+        16u8
+    } else {
+        8u8
+    }
+    let mut best_kind: i32 = 0
+    let mut best_pbits: i32 = 8
+    let mut idat: Vec<u8> = Vec::new()
+    progress(5, "压缩主色彩候选")
+    if prune {
+        idat = zlib_quick(main_raw, progress, 5, 28, "主色彩候选")
+    } else {
+        idat = zlib_best(main_raw, progress, 5, 45, "主色彩候选")
+    }
+    if ct0 != 6u8 {
+        progress(45, "生成 RGBA 候选扫描线")
+        let raw6 = make_raw_scanlines(bitmap, 6u8, sixteen)
+        let idat6 = if prune {
+            zlib_quick(&raw6[..], progress, 47, 54, "RGBA 候选")
+        } else {
+            zlib_best(&raw6[..], progress, 47, 65, "RGBA 候选")
+        }
+        if idat6.len() < idat.len() {
+            ct = 6u8
+            idat = idat6
+            best_kind = 1
+        }
+    }
+    // 灰度+alpha 候选（类型 4，2 字节/像素）
+    if ct0 == 6u8 && is_gray(bitmap) {
+        progress(65, "生成灰度+alpha 候选扫描线")
+        let raw4 = make_raw_scanlines(bitmap, 4u8, sixteen)
+        let idat4 = if prune {
+            zlib_quick(&raw4[..], progress, 67, 72, "灰度+alpha 候选")
+        } else {
+            zlib_best(&raw4[..], progress, 67, 76, "灰度+alpha 候选")
+        }
+        if idat4.len() < idat.len() {
+            ct = 4u8
+            idat = idat4
+            best_kind = 2
+        }
+    }
+    // 灰度低位深候选（1/2/4 位，仅当所有灰度值可整除对应步长）
+    if !sixteen && ct0 == 0u8 {
+        let gb = gray_bits(bitmap)
+        if gb < 8 {
+            progress(76, "生成灰度低位深候选扫描线")
+            let rawg = make_gray_scanlines(bitmap, gb)
+            let idatg = if prune {
+                zlib_quick(&rawg[..], progress, 78, 82, "灰度低位深候选")
+            } else {
+                zlib_best(&rawg[..], progress, 78, 86, "灰度低位深候选")
+            }
+            if idatg.len() < idat.len() {
+                ct = 0u8
+                bits = gb as u8
+                idat = idatg
+                best_kind = 3
+                best_pbits = gb
+            }
+        }
+    }
+    let mut plte: Vec<u8> = Vec::new()
+    let mut trns: Vec<u8> = Vec::new()
+    let mut pal_opt: Option<Vec<u32>> = Option::None
+    if !sixteen {
+        progress(86, "收集调色板候选")
+        pal_opt = collect_palette(bitmap)
+    }
+    match &pal_opt {
+        Option::Some(pal) => {
+            let pb = if pal.len() <= 2 {
+                1
+            } else if pal.len() <= 4 {
+                2
+            } else if pal.len() <= 16 {
+                4
+            } else {
+                8
+            }
+            progress(88, "生成调色板候选扫描线")
+            let rawp = make_indexed_scanlines(bitmap, &pal, pb)
+            let mut idatp = if prune {
+                zlib_quick(&rawp[..], progress, 89, 92, "调色板候选")
+            } else {
+                zlib_best(&rawp[..], progress, 89, 95, "调色板候选")
+            }
+            let mut pbits = pb
+            if pb < 8 {
+                progress(95, "生成 8 位调色板候选扫描线")
+                let rawp8 = make_indexed_scanlines(bitmap, &pal, 8)
+                let idatp8 = if prune {
+                    zlib_quick(&rawp8[..], progress, 96, 98, "8 位调色板候选")
+                } else {
+                    zlib_best(&rawp8[..], progress, 96, 99, "8 位调色板候选")
+                }
+                if idatp8.len() < idatp.len() {
+                    idatp = idatp8
+                    pbits = 8
+                }
+            }
+            let mut last_alpha = -1
+            let mut pi = 0
+            while pi < pal.len() as i32 {
+                if (pal[pi as usize] & 255u32) != 255u32 {
+                    last_alpha = pi
+                }
+                pi = pi + 1
+            }
+            let mut extra = 12 + pal.len() * 3
+            if last_alpha >= 0 {
+                extra = extra + 12 + (last_alpha + 1) as usize
+            }
+            if force_palette || idatp.len() + extra < idat.len() {
+                ct = 3u8
+                bits = pbits as u8
+                idat = idatp
+                best_kind = 4
+                best_pbits = pbits
+                let mut pi2 = 0
+                while pi2 < pal.len() as i32 {
+                    let k = pal[pi2 as usize]
+                    plte.push(((k >> 24u32) & 255u32) as u8)
+                    plte.push(((k >> 16u32) & 255u32) as u8)
+                    plte.push(((k >> 8u32) & 255u32) as u8)
+                    if pi2 <= last_alpha {
+                        trns.push((k & 255u32) as u8)
+                    }
+                    pi2 = pi2 + 1
+                }
+            }
+        }
+        Option::None => {}
+    }
+    if prune {
+        let mut best_raw: Vec<u8> = Vec::new()
+        if best_kind == 0 {
+            best_raw = make_raw_scanlines(bitmap, ct0, sixteen)
+        } else if best_kind == 1 {
+            best_raw = make_raw_scanlines(bitmap, 6u8, sixteen)
+        } else if best_kind == 2 {
+            best_raw = make_raw_scanlines(bitmap, 4u8, sixteen)
+        } else if best_kind == 3 {
+            best_raw = make_gray_scanlines(bitmap, best_pbits)
+        } else {
+            match &pal_opt {
+                Option::Some(pal) => {
+                    best_raw = make_indexed_scanlines(bitmap, &pal, best_pbits)
+                }
+                Option::None => {}
+            }
+        }
+        progress(70, "最优 Huffman 解析")
+        let opt = zlib_optimal_only(&best_raw[..], progress, 70, 99, "最优 Huffman")
+        if opt.len() < idat.len() {
+            idat = opt
+        }
+    }
+    return EncChoice { ct: ct, bits: bits, idat: idat, plte: plte, trns: trns }
+}
+
 const IDAT_CHUNK_MAX: usize = 8192
 
-// TODO(winc-m1): 大图编码明显偏慢（960×600 约 60s，320×200 约 5s），
-// Winc 默认快照演示受影响；需排查 encode_impl 的 optimal LZ77/动态 Huffman/滤波
-// 热点并做回归基准。见 `.agents/TASKS.md` 的 lxui PNG 编码性能条目。
 fn noop_progress(pct: i32, msg: str) {
 }
 
@@ -1682,111 +2029,16 @@ fn encode_impl(
     out.push(0x0A as u8)
 
     let ct0 = choose_color_type(bitmap)
-    let mut ct = ct0
-    let mut bits: u8 = if sixteen {
-        16u8
-    } else {
-        8u8
-    }
     progress(3, "生成主扫描线")
-    let mut raw = make_raw_scanlines(bitmap, ct, sixteen)
-    progress(5, "压缩主色彩候选")
-    let mut idat = zlib_best(&raw[..], progress, 5, 45, "主色彩候选")
-    if ct0 != 6u8 {
-        progress(45, "生成 RGBA 候选扫描线")
-        let raw6 = make_raw_scanlines(bitmap, 6u8, sixteen)
-        let idat6 = zlib_best(&raw6[..], progress, 47, 65, "RGBA 候选")
-        if idat6.len() < idat.len() {
-            ct = 6u8
-            idat = idat6
-        }
-    }
-    // 灰度+alpha 候选（类型 4，2 字节/像素）
-    if ct0 == 6u8 && is_gray(bitmap) {
-        progress(65, "生成灰度+alpha 候选扫描线")
-        let raw4 = make_raw_scanlines(bitmap, 4u8, sixteen)
-        let idat4 = zlib_best(&raw4[..], progress, 67, 76, "灰度+alpha 候选")
-        if idat4.len() < idat.len() {
-            ct = 4u8
-            idat = idat4
-        }
-    }
-    // 灰度低位深候选（1/2/4 位，仅当所有灰度值可整除对应步长）
-    if !sixteen && ct0 == 0u8 {
-        let gb = gray_bits(bitmap)
-        if gb < 8 {
-            progress(76, "生成灰度低位深候选扫描线")
-            let rawg = make_gray_scanlines(bitmap, gb)
-            let idatg = zlib_best(&rawg[..], progress, 78, 86, "灰度低位深候选")
-            if idatg.len() < idat.len() {
-                ct = 0u8
-                bits = gb as u8
-                idat = idatg
-            }
-        }
-    }
-    let mut plte: Vec<u8> = Vec::new()
-    let mut trns: Vec<u8> = Vec::new()
-    let mut pal_opt: Option<Vec<u32>> = Option::None
-    if !sixteen {
-        progress(86, "收集调色板候选")
-        pal_opt = collect_palette(bitmap)
-    }
-    match pal_opt {
-        Option::Some(pal) => {
-            let pb = if pal.len() <= 2 {
-                1
-            } else if pal.len() <= 4 {
-                2
-            } else if pal.len() <= 16 {
-                4
-            } else {
-                8
-            }
-            progress(88, "生成调色板候选扫描线")
-            let rawp = make_indexed_scanlines(bitmap, &pal, pb)
-            let mut idatp = zlib_best(&rawp[..], progress, 89, 95, "调色板候选")
-            let mut pbits = pb
-            if pb < 8 {
-                progress(95, "生成 8 位调色板候选扫描线")
-                let rawp8 = make_indexed_scanlines(bitmap, &pal, 8)
-                let idatp8 = zlib_best(&rawp8[..], progress, 96, 99, "8 位调色板候选")
-                if idatp8.len() < idatp.len() {
-                    idatp = idatp8
-                    pbits = 8
-                }
-            }
-            let mut last_alpha = -1
-            let mut pi = 0
-            while pi < pal.len() as i32 {
-                if (pal[pi as usize] & 255u32) != 255u32 {
-                    last_alpha = pi
-                }
-                pi = pi + 1
-            }
-            let mut extra = 12 + pal.len() * 3
-            if last_alpha >= 0 {
-                extra = extra + 12 + (last_alpha + 1) as usize
-            }
-            if force_palette || idatp.len() + extra < idat.len() {
-                ct = 3u8
-                bits = pbits as u8
-                idat = idatp
-                let mut pi2 = 0
-                while pi2 < pal.len() as i32 {
-                    let k = pal[pi2 as usize]
-                    plte.push(((k >> 24u32) & 255u32) as u8)
-                    plte.push(((k >> 16u32) & 255u32) as u8)
-                    plte.push(((k >> 8u32) & 255u32) as u8)
-                    if pi2 <= last_alpha {
-                        trns.push((k & 255u32) as u8)
-                    }
-                    pi2 = pi2 + 1
-                }
-            }
-        }
-        Option::None => {}
-    }
+    let raw = make_raw_scanlines(bitmap, ct0, sixteen)
+    // 大图先快速评估候选，再只对最优候选跑 optimal 解析，避免每个候选都做一遍 DP
+    let prune = raw.len() > 262144usize
+    let choice = choose_encoding(bitmap, ct0, force_palette, sixteen, progress, prune, &raw[..])
+    let ct = choice.ct
+    let bits = choice.bits
+    let idat = choice.idat
+    let plte = choice.plte
+    let trns = choice.trns
 
     let mut ihdr: Vec<u8> = Vec::new()
     push_u32_be(&mut ihdr, bitmap.width as u32)

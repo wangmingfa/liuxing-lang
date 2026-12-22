@@ -1747,6 +1747,39 @@ fn stage8_rich_text_style_ports_cpui_run_kind_assertions() {
 }
 
 #[test]
+fn stage8_png_perf_encodes_large_bitmap_with_roundtrip() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-png-perf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_png_perf/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 png perf demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "big roundtrip=true size=1871",
+            "quantized ok=true size=1478",
+            "bit16 roundtrip=true size=4946",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_icons_ports_cpui_icon_geometry_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-stage8-icons-{}", std::process::id()));

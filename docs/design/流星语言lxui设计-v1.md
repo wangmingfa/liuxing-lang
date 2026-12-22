@@ -1376,6 +1376,17 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 新增 `packages/lxui/examples/stage8_rich_text_style/`（5 行断言：DSL 新属性、斜体像素差、删除线暗像素、Code/Link/Tag 背景与强调色、无障碍两个链接节点）与 `crates/lx/tests/lxui.rs::stage8_rich_text_style_ports_cpui_run_kind_assertions`。
 - 边界：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`，宽度与纯文本一致）；链接/标签无 hover/pressed/焦点环交互态；点阵字体无独立斜体字形（切变近似）。
 
+### 7.93 PNG 编码大图性能（2026-12-22）
+
+针对 Winc M1 大图快照编码慢（960×600 约 60s、320×200 约 5s）的优化，保持输出字节不变：
+
+- `tokenize_optimal`：由「每个位置遍历所有匹配长度做 DP」改为两遍：首遍用哈希链预计算每个位置的 `mlen`/`mdist`（带上一位置续比与最长匹配提前退出），第二遍按长度码分段（29 段）维护单调队列滑动窗口做代价 DP，`lit_cost`/`dist_cost` 预计算；单次 optimal 解析约 4–6× 提速。
+- 调色板：`collect_palette` 与 `make_indexed_scanlines` 改用 1024 槽开放寻址哈希表定色/定索引（`pal_hash`），去掉逐像素线性扫描。
+- 候选评估：新增 `zlib_wrap`/`zlib_quick`（fixed + 单遍 dynamic）/`zlib_optimal_only` 与 `EncChoice`/`choose_encoding`；原始扫描线 >256KB 时各色彩候选先用 `zlib_quick` 比较，胜出候选再补跑一次 optimal Huffman 解析并取较小者；小图仍走 `zlib_best` 全量评估。
+- 实测（M4 Max，debug 构建）：960×600 约 64.9s → 约 2.6s，320×200 约 6.6s → 约 1.6s，160×120 约 1.7s → 约 0.5s；三档输出字节仍为 1776 / 333 / 210。
+- 新增 `packages/lxui/examples/stage8_png_perf/`（3 行断言：960×600 编码解码往返一致、量化 PNG 可解码、16 位 PNG 往返一致）与 `crates/lx/tests/lxui.rs::stage8_png_perf_encodes_large_bitmap_with_roundtrip`。
+- 边界：仍为单线程逐候选评估；大图按固定 256KB 阈值切换快速评估，小图仍跑全部候选的 optimal 解析；`encode_quantized` 的颜色收集与中位切分保持原实现。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

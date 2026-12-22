@@ -1,0 +1,91 @@
+// lxui PNG 编码大图性能回归：960×600 大图编码（候选先快速评估，再只对胜出候选跑
+// optimal Huffman 解析）输出与解码往返一致，调色板量化与 16 位编码同样可解码。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_png_perf/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::png::decode
+use lxui::png::encode
+use lxui::png::encode_16bit
+use lxui::png::encode_quantized
+
+fn fill_rect(b: &mut Bitmap, x0: i32, y0: i32, w: i32, h: i32, c: Color) {
+    let mut y = y0
+    while y < y0 + h {
+        let mut x = x0
+        while x < x0 + w {
+            if b.in_bounds(x, y) {
+                b.set_pixel(x, y, c)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn same_pixels(a: &Bitmap, b: &Bitmap): bool {
+    if a.width != b.width || a.height != b.height {
+        return false
+    }
+    let mut y = 0
+    while y < a.height {
+        let mut x = 0
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                return false
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return true
+}
+
+fn make_window(w: i32, h: i32): Bitmap {
+    let mut b = Bitmap::filled(w, h, Color::from_u8(248, 249, 251, 255))
+    fill_rect(&mut b, 0, 0, w, 36, Color::from_u8(32, 34, 40, 255))
+    fill_rect(&mut b, 80, 90, 240, 150, Color::from_u8(37, 99, 235, 255))
+    fill_rect(&mut b, 420, 280, 360, 220, Color::from_u8(220, 224, 232, 255))
+    let mut i = 0
+    while i < 24 {
+        let v = (40 + i * 8) as u8
+        fill_rect(&mut b, 80 + i * 10, 260, 10, 60, Color::from_u8(v, (255 - v) as u8, 128, 255))
+        i = i + 1
+    }
+    return b
+}
+
+fn main() {
+    let bmp = make_window(960, 600)
+    let png = encode(&bmp)
+    let mut roundtrip = false
+    match decode(&png[..]) {
+        Option::Some(dec) => {
+            roundtrip = same_pixels(&bmp, &dec)
+        }
+        Option::None => {}
+    }
+    println(`big roundtrip=${roundtrip} size=${png.len()}`)
+    let q = encode_quantized(&bmp, 16)
+    let mut q_ok = false
+    match decode(&q[..]) {
+        Option::Some(qd) => {
+            q_ok = qd.width == 960 && qd.height == 600
+        }
+        Option::None => {}
+    }
+    println(`quantized ok=${q_ok} size=${q.len()}`)
+    let p16 = encode_16bit(&bmp)
+    let mut p16_ok = false
+    match decode(&p16[..]) {
+        Option::Some(d16) => {
+            p16_ok = same_pixels(&bmp, &d16)
+        }
+        Option::None => {}
+    }
+    println(`bit16 roundtrip=${p16_ok} size=${p16.len()}`)
+}
