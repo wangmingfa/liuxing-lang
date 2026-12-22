@@ -366,6 +366,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - Markdown/图片/SVG/PDF/Office/表格预览；预览分栏与刷新；HTML 渲染安全边界。
 
+进展（12-22 第一批，M6 计划项落地）：新增 `packages/winc/preview.lx` 数据层（`PreviewDoc`/`PreviewLine`、类型常量与 `preview_kind_for_path`；Markdown 标题/列表/引用/代码/表格解析与行内 `**`/反引号清洗；CSV/TSV 引号转义表格行；HTML 危险标签/事件属性检测与 `html_strip_to_lines` 去标签/跳过 script/style/实体解码并保留 UTF-8，`html_preview_lines` 不安全时先输出 `WARNING` 且永不注入原始 HTML；SVG `svg_is_safe` 与尺寸/元素计数安全摘要；PNG 签名与 IHDR 宽高解析；PDF 版本/页数近似/标题元数据；Office 容器/大小元数据与限制提示；`build_preview` 产出 `PreviewDoc`）；`fileio.lx` 新增 `read_bytes`（`File::open` + 64KiB 循环读取）；`Editor` 新增 `preview_visible`/`preview_doc`/`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`，打开/切换标签/保存/外部重载自动刷新，图片/PDF/Office 以 `Document.binary_preview` 只读占位文档打开并拒绝编辑/替换/保存；`keys.lx`/`palette.lx` 增加 `preview_toggle`/`preview_refresh` 2 个 action/命令（默认 `⇧⌘V`/`⌥⇧V`，同步为 44 action/36 命令）；`view.lx` 在编辑区右侧增加预览分栏（`preview_pane_width` 约 42% 钳制 180–360 并保留编辑区至少 260px；Markdown 行样式按标题/代码/引用/列表/表头/警告/元信息着色；PNG 用 `Widget::image_scaled(..., ImageFit::Contain, ImageScale::Bilinear)` 渲染并注明 DSL `<image>` 仅 Fill/Nearest 的原因；状态栏追加 `Preview <kind>`；`hit_test_in`/`editor_pos_at_in` 带窗口宽排除预览区点击以兼容旧 `hit_test`/`editor_pos_at`）；`app.lx` 改用带窗口宽命中与拖拽定位；`main.lx --keys` 增加 `PreviewToggle`/`PreviewRefresh`，摘要新增 `preview=`/`preview_kind=`；`interaction_check` 覆盖预览纯解析、HTML/SVG 安全边界、PNG/PDF/Office 元数据、`read_bytes`、二进制只读与预览切换/刷新/命中/视图渲染，`crates/lx/tests/winc.rs` 新增 CLI 预览摘要回归。边界：PDF 仅元数据、SVG 仅安全摘要不栅格化、Office 仅容器/大小元数据、非 PNG 图片缺解码器；`ui` DSL `<image>` 缺 fit/sampling 属性，已分别登记 `.agents/TASKS.md` 待认领与 §6 缺口表。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
@@ -408,6 +410,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
 | `let x = match ...` 无类型标注时 struct 分支推断为空；`panic()` 在非 void match 分支按 `fn_ret` 生成 `(void)0` 导致 C 编译失败 | M1 的 `Document::/File` 包装被迫写类型标注、避开 panic 分支表达式 | `crates/lx/src/codegen.rs`（`gen_let` 与 `"panic"` 分支） | 编译器修复后清理绕开写法 |
 | `lxui::png::encode` 在 960×600 大图上耗时约 40s（320×200 约 2.4s，随像素数超线性增长） | Winc 默认快照演示与测试很慢 | `packages/lxui/png.lx`（`encode` 顶部） | 后续性能任务：分析 optimal LZ77/动态 Huffman 或滤波热点；M1 测试用小视口 320×200 规避 |
+| `ui` DSL `<image>` 只支持 `Fill` + `Nearest`，缺 `fit`（Contain/Cover 等）与 `sampling`（Bilinear 等）属性 | Winc M6 PNG 预览无法用 DSL 保持宽高比并平滑缩放，只能直接调用 `Widget::image_scaled` | `packages/winc/view.lx`（`build_preview_panel` 图像构造处注释） | 已登记 `.agents/TASKS.md` 待认领；补 DSL 属性后切回模板 |
 
 > 上述缺口在实现到对应步骤时逐项复核；已由别人/别的分支补上的条目要从看板删除，TODO
 > 也要同步移除，避免陈旧指针。

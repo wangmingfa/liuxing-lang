@@ -332,6 +332,10 @@ fn main() {
                 let _ = ed.dispatch_action("git_commit")
                 let _ = ed.palette_type_text(rest)
                 let _ = ed.palette_accept()
+            } else if k == "PreviewToggle" {
+                let _ = ed.dispatch_action("preview_toggle")
+            } else if k == "PreviewRefresh" {
+                let _ = ed.dispatch_action("preview_refresh")
             } else if k == "Escape" {
                 let _ = ed.key_escape()
             } else if k.starts_with("Char:") {
@@ -409,6 +413,9 @@ fn main() {
     if ed.git.available {
         println("git=" + @git::git_status_summary(&ed.git))
     }
+    let pv = if ed.preview_visible { "on" } else { "off" }
+    println("preview=" + pv)
+    println("preview_kind=" + @preview::preview_kind_name(ed.preview_doc.kind))
     println("png_bytes=" + to_string(png_bytes as i64))
     if ed.lsp_enabled {
         ed.lsp_stop(true)

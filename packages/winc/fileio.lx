@@ -24,3 +24,24 @@ pub fn write_bytes(path: str, data: &[u8]): Result<(), str> {
         Result::Err(e) => { return Result::Err(e) },
     }
 }
+
+pub fn read_bytes(path: str): Result<Vec<u8>, str> {
+    let mut f: File = match File::open(path) {
+        Result::Ok(file) => file,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    defer f.close()
+    let mut out: Vec<u8> = Vec::new()
+    loop {
+        match f.read(65536usize) {
+            Result::Ok(chunk) => {
+                if chunk.len() == 0usize {
+                    break
+                }
+                out.extend(chunk)
+            },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
+    return Result::Ok(out)
+}

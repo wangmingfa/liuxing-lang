@@ -455,3 +455,30 @@ fn winc_lsp_cli_connects_editor_and_shows_diagnostics() {
     assert!(stdout.contains("lsp_error=\n"), "stdout:\n{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn winc_preview_toggle_cli_reports_kind() {
+    let dir = temp_dir("preview");
+    let md = dir.join("notes.md");
+    fs::write(&md, "# Preview\n\n- item\n").unwrap();
+    let md_arg = md.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &md_arg,
+        "--keys",
+        "PreviewToggle",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("preview=on\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("preview_kind=Markdown\n"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("status=Preview: Markdown\n"),
+        "stdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

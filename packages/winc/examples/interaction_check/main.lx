@@ -9,7 +9,9 @@ use winc::config::parse_config
 use winc::config::Config
 use winc::config::CONFIG_REL_PATH
 use winc::editor::Editor
+use winc::fileio::read_bytes
 use winc::fileio::read_text
+use winc::fileio::write_bytes
 use winc::fileio::write_text
 use winc::keymap::clipboard_action
 use winc::keymap::clipboard_action_for
@@ -124,11 +126,14 @@ use winc::lsp::ServerCapabilities
 use core::json::parse
 use core::json::Json
 use winc::view::editor_pos_at
+use winc::view::editor_pos_at_in
 use winc::view::frame_bitmap_new
 use winc::view::frame_state_new
 use winc::view::render_frame
 use winc::view::render_frame_cached
 use winc::view::hit_test
+use winc::view::hit_test_in
+use winc::view::preview_pane_width
 use winc::view::viewport_lines_for
 use winc::view::HitTarget
 use winc::watcher::file_stamp
@@ -151,6 +156,35 @@ use winc::view::STATUS_HEIGHT
 use winc::view::TAB_BAR_HEIGHT
 use winc::view::TAB_WIDTH
 use winc::workspace::TreeEntry
+use winc::preview::build_preview
+use winc::preview::html_preview_lines
+use winc::preview::html_strip_to_lines
+use winc::preview::html_unsafe_reasons
+use winc::preview::parse_csv_rows
+use winc::preview::parse_markdown
+use winc::preview::pdf_preview_lines
+use winc::preview::png_dimensions
+use winc::preview::png_is_valid
+use winc::preview::preview_kind_for_path
+use winc::preview::spreadsheet_preview_lines
+use winc::preview::svg_is_safe
+use winc::preview::svg_preview_lines
+use winc::preview::PREVIEW_HTML
+use winc::preview::PREVIEW_IMAGE
+use winc::preview::PREVIEW_LINE_CODE
+use winc::preview::PREVIEW_LINE_H1
+use winc::preview::PREVIEW_LINE_H2
+use winc::preview::PREVIEW_LINE_LIST
+use winc::preview::PREVIEW_LINE_META
+use winc::preview::PREVIEW_LINE_NORMAL
+use winc::preview::PREVIEW_LINE_QUOTE
+use winc::preview::PREVIEW_LINE_TABLE_HEADER
+use winc::preview::PREVIEW_LINE_WARNING
+use winc::preview::PREVIEW_MARKDOWN
+use winc::preview::PREVIEW_OFFICE
+use winc::preview::PREVIEW_PDF
+use winc::preview::PREVIEW_SPREADSHEET
+use winc::preview::PREVIEW_SVG
 
 fn check_tabs() {
     let mut ed = Editor::new(".")
@@ -459,7 +493,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 34usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 36usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -1052,7 +1086,7 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 42usize)
+    assert(action_ids().len() == 44usize)
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
     assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
     assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
@@ -1060,6 +1094,7 @@ fn check_keymap_table() {
     assert(is_known_action("lsp_workspace_symbols") && is_known_action("lsp_inlay_hints"))
     assert(is_known_action("git_status") && is_known_action("git_diff") && is_known_action("git_stage"))
     assert(is_known_action("git_commit") && is_known_action("git_history"))
+    assert(is_known_action("preview_toggle") && is_known_action("preview_refresh"))
     let km = default_keymap()
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
@@ -1080,6 +1115,8 @@ fn check_keymap_table() {
     assert(action_hint(&km, "git_stage") == "⌥S")
     assert(action_hint(&km, "git_commit") == "⌥M")
     assert(action_hint(&km, "git_history") == "⌥L")
+    assert(action_hint(&km, "preview_toggle") == "⇧⌘V")
+    assert(action_hint(&km, "preview_refresh") == "⌥⇧V")
     assert(action_hint(&km, "theme_light").len() == 0)
     assert(find_action(&km, &c_mod, false) == "quick_open")
     assert(find_action(&km, &c_ps, false) == "command_palette")
@@ -2297,6 +2334,196 @@ fn check_git_integration() {
     }
 }
 
+fn check_preview_integration() {
+    // 纯解析：Markdown 标题/列表/引用/代码/表格与行内标记去除。
+    let md = "# Title **one**\n\n## Sub\n\n- item **bold**\n\n> quote `code`\n\n```lx\nlet x = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
+    let lines = parse_markdown(md)
+    let mut saw_h1 = false
+    let mut saw_h2 = false
+    let mut saw_list = false
+    let mut saw_quote = false
+    let mut saw_code = false
+    let mut saw_table = false
+    let mut i = 0usize
+    while i < lines.len() {
+        let ln = lines[i]
+        if ln.kind == PREVIEW_LINE_H1 {
+            saw_h1 = true
+            assert(ln.text == "Title one")
+        }
+        if ln.kind == PREVIEW_LINE_H2 {
+            saw_h2 = true
+            assert(ln.text == "Sub")
+        }
+        if ln.kind == PREVIEW_LINE_LIST {
+            saw_list = true
+            assert(ln.text.contains("item bold") && !ln.text.contains("**"))
+        }
+        if ln.kind == PREVIEW_LINE_QUOTE {
+            saw_quote = true
+            assert(ln.text.contains("quote code") && !ln.text.contains("`"))
+        }
+        if ln.kind == PREVIEW_LINE_CODE {
+            saw_code = true
+            assert(ln.text == "let x = 1")
+        }
+        if ln.kind == PREVIEW_LINE_TABLE_HEADER {
+            saw_table = true
+            assert(ln.text.contains("A") && ln.text.contains("B"))
+        }
+        i = i + 1usize
+    }
+    assert(saw_h1 && saw_h2 && saw_list && saw_quote && saw_code && saw_table)
+
+    // CSV 引号转义与表格预览行。
+    let rows = parse_csv_rows("name,note\n\"a,b\",\"he said \"\"hi\"\"\"\n", ',')
+    assert(rows.len() == 2usize)
+    assert(rows[0].len() == 2usize && rows[0][0] == "name")
+    assert(rows[1].len() == 2usize && rows[1][0] == "a,b")
+    assert(rows[1][1] == "he said \"hi\"")
+    let srows = spreadsheet_preview_lines("a\tb\n1\t2\n", '\t')
+    assert(srows.len() == 2usize && srows[0].kind == PREVIEW_LINE_TABLE_HEADER)
+
+    // HTML 安全边界：危险标签被识别并降级为纯文本摘要；实体与 UTF-8 保留。
+    let bad_html = "<html><body><p onclick=\"x\">Hi &amp; 世界</p><script>alert(1)</script></body></html>"
+    let reasons = html_unsafe_reasons(bad_html)
+    assert(reasons.len() >= 2usize)
+    let plain = html_strip_to_lines(bad_html)
+    assert(plain.len() == 1usize && plain[0] == "Hi & 世界")
+    let hlines = html_preview_lines(bad_html)
+    assert(hlines.len() >= 2usize && hlines[0].kind == PREVIEW_LINE_WARNING)
+    assert(html_unsafe_reasons("<p>safe</p>").len() == 0usize)
+
+    // SVG 安全性：静态图形通过，script/事件属性拒绝并输出警告。
+    assert(svg_is_safe("<svg width=\"10\" height=\"20\"><rect/></svg>"))
+    assert(!svg_is_safe("<svg onload=\"x\"><script>1</script></svg>"))
+    let svg_lines = svg_preview_lines("<svg width=\"10\" height=\"20\" onclick=\"x\"><rect/></svg>")
+    let mut has_warn = false
+    let mut j = 0usize
+    while j < svg_lines.len() {
+        if svg_lines[j].kind == PREVIEW_LINE_WARNING {
+            has_warn = true
+        }
+        j = j + 1usize
+    }
+    assert(has_warn)
+
+    // PDF/Office 元数据与 PNG 头解析。
+    let pdf_text = "%PDF-1.7\n1 0 obj /Type /Page 2 0 obj /Type /Pages /Count 2\n"
+    let pdf_data: Vec<u8> = pdf_text.to_bytes()
+    let plines = pdf_preview_lines(&pdf_data[..])
+    assert(plines.len() >= 2usize && plines[0].text.contains("PDF 1.7"))
+    let office = build_preview("/tmp/doc.docx", "", &pdf_data[..])
+    assert(office.kind == PREVIEW_OFFICE && office.lines.len() >= 2usize && office.warnings.len() > 0usize)
+    let mut png: Vec<u8> = Vec::new()
+    png.push(137u8)
+    png.push(80u8)
+    png.push(78u8)
+    png.push(71u8)
+    png.push(13u8)
+    png.push(10u8)
+    png.push(26u8)
+    png.push(10u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(13u8)
+    png.push(73u8)
+    png.push(72u8)
+    png.push(68u8)
+    png.push(82u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(3u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(2u8)
+    assert(png_is_valid(&png[..]))
+    assert(png_dimensions(&png[..]).0 == 3i64 && png_dimensions(&png[..]).1 == 2i64)
+    let pdoc = build_preview("/tmp/x.png", "", &png[..])
+    assert(pdoc.kind == PREVIEW_IMAGE && pdoc.safe && pdoc.image_width == 3i64 && pdoc.image_height == 2i64)
+    assert(preview_kind_for_path("a.md") == PREVIEW_MARKDOWN && preview_kind_for_path("a.svg") == PREVIEW_SVG)
+    assert(preview_kind_for_path("a.pdf") == PREVIEW_PDF && preview_kind_for_path("a.csv") == PREVIEW_SPREADSHEET)
+    assert(preview_kind_for_path("a.html") == PREVIEW_HTML)
+
+    // fileio::read_bytes 读取二进制。
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/winc_preview_check_" + stamp
+    match run_shell("mkdir -p '" + tmp + "'; echo __WINC_EXIT__$?") {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let png_path = tmp + "/dot.png"
+    match write_bytes(png_path, &png[..]) {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+    match read_bytes(png_path) {
+        Result::Ok(b) => assert(b.len() == png.len() && b[0] == 137u8),
+        Result::Err(_) => assert(false),
+    }
+    let md_path = tmp + "/notes.md"
+    let _ = write_text(md_path, md)
+
+    // Editor 预览开关/刷新/切换与视图分栏命中边界。
+    let mut ed = Editor::new(tmp)
+    assert(ed.open_file(md_path).is_ok())
+    assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 0usize)
+    assert(ed.status.contains("Preview"))
+    assert(preview_pane_width(&ed, 960.0f32) >= 180.0f32 && preview_pane_width(&ed, 960.0f32) <= 360.0f32)
+    let vp_top = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 4.0f32
+    let right_x = 960.0f32 - 8.0f32
+    assert(preview_pane_width(&ed, 960.0f32) > 0.0f32)
+    match hit_test_in(&ed, right_x, vp_top, 960.0f32) {
+        HitTarget::None => assert(true),
+        _ => assert(false),
+    }
+    match editor_pos_at_in(&ed, right_x, vp_top, 960.0f32) {
+        Option::None => assert(true),
+        Option::Some(_) => assert(false),
+    }
+    let vbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(vbmp.width == 960i32 && vbmp.height == 600i32)
+    // 编辑后刷新预览。
+    assert(ed.insert_text("\n# Added\n"))
+    assert(ed.dispatch_action("preview_refresh"))
+    let mut has_added = false
+    let mut k = 0usize
+    while k < ed.preview_doc.lines.len() {
+        if ed.preview_doc.lines[k].text == "Added" {
+            has_added = true
+        }
+        k = k + 1usize
+    }
+    assert(has_added)
+
+    // PNG 文件预览（含图像组件渲染路径）与 HTML 不安全降级。
+    assert(ed.open_file(png_path).is_ok())
+    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_IMAGE && ed.preview_doc.image_width == 3i64)
+    assert(ed.docs[ed.workspace.active].binary_preview)
+    assert(!ed.insert_text("x"))
+    assert(!ed.dispatch_action("save"))
+    let ibmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(ibmp.width == 960i32)
+    let html_path = tmp + "/bad.html"
+    let _ = write_text(html_path, bad_html)
+    assert(ed.open_file(html_path).is_ok())
+    assert(ed.preview_doc.kind == PREVIEW_HTML && !ed.preview_doc.safe && ed.preview_doc.warnings.len() >= 2usize)
+    let hbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(hbmp.width == 960i32)
+    // 关闭预览并清理。
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    match run_shell("rm -rf '" + tmp + "'") {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -2315,5 +2542,6 @@ fn main() {
     check_lsp_stdio_transport()
     check_lsp_editor_integration()
     check_git_integration()
+    check_preview_integration()
     println("interaction_check=ok")
 }

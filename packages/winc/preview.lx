@@ -1,0 +1,862 @@
+// Winc M6 预览数据层：文件类型识别、Markdown/表格/HTML/SVG 文本化预览、
+// PNG/PDF/Office 元数据预览与 HTML/SVG 安全边界。
+//
+// 安全约定：HTML 预览永不把原始标记当富文本/HTML 注入，只输出转义后的纯文本行；
+// SVG 遇到 script/foreignObject/事件属性时禁用矢量呈现，只展示安全摘要。
+//
+// TODO(winc-m6): 当前 PDF 仅元数据、SVG 仅安全摘要不栅格化、Office 仅容器/大小元数据、
+// 非 PNG 图片缺解码器；完整富渲染/解码需后续任务（见 .agents/TASKS.md 待认领）。
+
+pub const PREVIEW_NONE: i32 = 0
+pub const PREVIEW_MARKDOWN: i32 = 1
+pub const PREVIEW_IMAGE: i32 = 2
+pub const PREVIEW_SVG: i32 = 3
+pub const PREVIEW_PDF: i32 = 4
+pub const PREVIEW_OFFICE: i32 = 5
+pub const PREVIEW_SPREADSHEET: i32 = 6
+pub const PREVIEW_HTML: i32 = 7
+
+pub const PREVIEW_LINE_NORMAL: i32 = 0
+pub const PREVIEW_LINE_H1: i32 = 1
+pub const PREVIEW_LINE_H2: i32 = 2
+pub const PREVIEW_LINE_H3: i32 = 3
+pub const PREVIEW_LINE_CODE: i32 = 4
+pub const PREVIEW_LINE_QUOTE: i32 = 5
+pub const PREVIEW_LINE_LIST: i32 = 6
+pub const PREVIEW_LINE_TABLE_HEADER: i32 = 7
+pub const PREVIEW_LINE_WARNING: i32 = 8
+pub const PREVIEW_LINE_META: i32 = 9
+
+pub copy struct PreviewLine {
+    pub kind: i32,
+    pub text: str,
+}
+
+pub struct PreviewDoc {
+    pub kind: i32,
+    pub title: str,
+    pub subtitle: str,
+    pub lines: Vec<PreviewLine>,
+    pub image_path: str,
+    pub image_width: i64,
+    pub image_height: i64,
+    pub safe: bool,
+    pub warnings: Vec<str>,
+}
+
+fn preview_line(kind: i32, text: str): PreviewLine {
+    return PreviewLine { kind: kind, text: text }
+}
+
+pub fn empty_preview(): PreviewDoc {
+    return PreviewDoc {
+        kind: PREVIEW_NONE,
+        title: "",
+        subtitle: "",
+        lines: Vec::new(),
+        image_path: "",
+        image_width: 0i64,
+        image_height: 0i64,
+        safe: true,
+        warnings: Vec::new(),
+    }
+}
+
+pub fn preview_kind_name(kind: i32): str {
+    if kind == PREVIEW_MARKDOWN {
+        return "Markdown"
+    }
+    if kind == PREVIEW_IMAGE {
+        return "Image"
+    }
+    if kind == PREVIEW_SVG {
+        return "SVG"
+    }
+    if kind == PREVIEW_PDF {
+        return "PDF"
+    }
+    if kind == PREVIEW_OFFICE {
+        return "Office"
+    }
+    if kind == PREVIEW_SPREADSHEET {
+        return "Spreadsheet"
+    }
+    if kind == PREVIEW_HTML {
+        return "HTML (safe text)"
+    }
+    return "None"
+}
+
+fn base_name(path: str): str {
+    let mut slash: i64 = -1i64
+    let mut i = 0usize
+    while i < path.len() {
+        if path[i] == 47u8 {
+            slash = i as i64
+        }
+        i = i + 1usize
+    }
+    if slash >= 0i64 {
+        return path[(slash as usize + 1usize)..]
+    }
+    return path
+}
+
+pub fn preview_extension(path: str): str {
+    let low = path.to_lower()
+    let mut dot: i64 = -1i64
+    let mut i = 0usize
+    while i < low.len() {
+        if low[i] == 46u8 || low[i] == 47u8 {
+            if low[i] == 46u8 {
+                dot = i as i64
+            } else {
+                dot = -1i64
+            }
+        }
+        i = i + 1usize
+    }
+    if dot < 0i64 {
+        return ""
+    }
+    return low[(dot as usize + 1usize)..]
+}
+
+pub fn preview_kind_for_path(path: str): i32 {
+    let ext = preview_extension(path)
+    if ext == "md" || ext == "markdown" || ext == "mdown" {
+        return PREVIEW_MARKDOWN
+    }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" || ext == "bmp" {
+        return PREVIEW_IMAGE
+    }
+    if ext == "svg" {
+        return PREVIEW_SVG
+    }
+    if ext == "pdf" {
+        return PREVIEW_PDF
+    }
+    if ext == "docx" || ext == "xlsx" || ext == "pptx" || ext == "odt" || ext == "ods" || ext == "odp" || ext == "doc" || ext == "xls" || ext == "ppt" {
+        return PREVIEW_OFFICE
+    }
+    if ext == "csv" || ext == "tsv" {
+        return PREVIEW_SPREADSHEET
+    }
+    if ext == "html" || ext == "htm" {
+        return PREVIEW_HTML
+    }
+    return PREVIEW_NONE
+}
+
+fn chars_to_str(cs: &Vec<char>): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < cs.len() {
+        let mut one: Vec<char> = Vec::new()
+        one.push(cs[i])
+        out = out + str::from_chars(one)
+        i = i + 1usize
+    }
+    return out
+}
+
+fn strip_md_inline(text: str): str {
+    let cs: Vec<char> = text.chars().collect()
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() {
+        let c = cs[i]
+        if c == '*' && i + 1usize < cs.len() && cs[i + 1usize] == '*' {
+            i = i + 2usize
+        } else if c == '`' {
+            i = i + 1usize
+        } else if c == '_' && i + 1usize < cs.len() && cs[i + 1usize] == '_' {
+            i = i + 2usize
+        } else {
+            out.push(c)
+            i = i + 1usize
+        }
+    }
+    return str::from_chars(out)
+}
+
+fn is_ordered_item(raw: str): bool {
+    let mut i = 0usize
+    while i < raw.len() && raw[i] >= 48u8 && raw[i] <= 57u8 {
+        i = i + 1usize
+    }
+    if i == 0usize || i + 1usize >= raw.len() {
+        return false
+    }
+    return raw[i] == 46u8 && raw[i + 1usize] == 32u8
+}
+
+fn heading_text(raw: str, level: i32): str {
+    let mut start = 0usize
+    let mut n = 0i32
+    while n < level && start < raw.len() && raw[start] == 35u8 {
+        start = start + 1usize
+        n = n + 1i32
+    }
+    if start < raw.len() && raw[start] == 32u8 {
+        start = start + 1usize
+    }
+    return strip_md_inline(raw[start..].trim())
+}
+
+fn is_table_sep_line(raw: str): bool {
+    if !raw.starts_with("|") || !raw.ends_with("|") || raw.len() <= 1usize {
+        return false
+    }
+    let inner = raw[1..raw.len() - 1usize].trim()
+    if inner.len() == 0usize {
+        return false
+    }
+    let mut k = 0usize
+    let mut has_dash = false
+    while k < inner.len() {
+        let b = inner[k]
+        if b == 45u8 {
+            has_dash = true
+        } else if b != 124u8 && b != 58u8 && b != 32u8 {
+            return false
+        }
+        k = k + 1usize
+    }
+    return has_dash
+}
+
+pub fn parse_markdown(text: str): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut in_code = false
+    let mut i = 0usize
+    while i < lines.len() {
+        let raw = lines[i].trim_end()
+        if raw.starts_with("```") {
+            if in_code {
+                in_code = false
+                out.push(preview_line(PREVIEW_LINE_META, "```"))
+            } else {
+                in_code = true
+                let lang = raw[3..].trim()
+                if lang.len() > 0 {
+                    out.push(preview_line(PREVIEW_LINE_META, "```" + lang))
+                } else {
+                    out.push(preview_line(PREVIEW_LINE_META, "```"))
+                }
+            }
+            i = i + 1usize
+            continue
+        }
+        if in_code {
+            out.push(preview_line(PREVIEW_LINE_CODE, raw))
+            i = i + 1usize
+            continue
+        }
+        if raw.trim().len() == 0 {
+            i = i + 1usize
+            continue
+        }
+        if raw.starts_with("### ") {
+            out.push(preview_line(PREVIEW_LINE_H3, heading_text(raw, 3i32)))
+        } else if raw.starts_with("## ") {
+            out.push(preview_line(PREVIEW_LINE_H2, heading_text(raw, 2i32)))
+        } else if raw.starts_with("# ") {
+            out.push(preview_line(PREVIEW_LINE_H1, heading_text(raw, 1i32)))
+        } else if raw.starts_with("> ") {
+            out.push(preview_line(PREVIEW_LINE_QUOTE, "▎ " + strip_md_inline(raw[2..].trim())))
+        } else if raw.starts_with("- ") || raw.starts_with("* ") || raw.starts_with("+ ") {
+            out.push(preview_line(PREVIEW_LINE_LIST, "• " + strip_md_inline(raw[2..].trim())))
+        } else if is_ordered_item(raw) {
+            out.push(preview_line(PREVIEW_LINE_LIST, strip_md_inline(raw)))
+        } else if raw == "---" || raw == "***" || raw == "___" {
+            out.push(preview_line(PREVIEW_LINE_META, "────────────────"))
+        } else if raw.starts_with("|") && raw.ends_with("|") && raw.len() > 1usize {
+            let inner = raw[1..raw.len() - 1usize].trim()
+            if !is_table_sep_line(raw) {
+                let mut row = ""
+                let cells: Vec<str> = inner.split("|").collect()
+                let mut ci = 0usize
+                while ci < cells.len() {
+                    if ci > 0usize {
+                        row = row + "  │  "
+                    }
+                    row = row + strip_md_inline(cells[ci].trim())
+                    ci = ci + 1usize
+                }
+                let mut is_header = false
+                if i + 1usize < lines.len() {
+                    if is_table_sep_line(lines[i + 1usize].trim_end()) {
+                        is_header = true
+                    }
+                }
+                if is_header {
+                    out.push(preview_line(PREVIEW_LINE_TABLE_HEADER, row))
+                } else {
+                    out.push(preview_line(PREVIEW_LINE_NORMAL, row))
+                }
+            }
+        } else {
+            out.push(preview_line(PREVIEW_LINE_NORMAL, strip_md_inline(raw)))
+        }
+        i = i + 1usize
+    }
+    if out.len() == 0usize {
+        out.push(preview_line(PREVIEW_LINE_META, "(empty Markdown document)"))
+    }
+    return out
+}
+
+fn join_cells(row: &Vec<str>): str {
+    let mut s = ""
+    let mut i = 0usize
+    while i < row.len() {
+        if i > 0usize {
+            s = s + "  │  "
+        }
+        s = s + row[i]
+        i = i + 1usize
+    }
+    return s
+}
+
+pub fn parse_csv_rows(text: str, delim: char): Vec<Vec<str>> {
+    let mut rows: Vec<Vec<str>> = Vec::new()
+    let lines: Vec<str> = text.split("\n").collect()
+    let mut li = 0usize
+    while li < lines.len() {
+        let line = lines[li].trim_end()
+        if line.len() == 0usize {
+            li = li + 1usize
+            continue
+        }
+        let cs: Vec<char> = line.chars().collect()
+        let mut row: Vec<str> = Vec::new()
+        let mut cell: Vec<char> = Vec::new()
+        let mut in_quotes = false
+        let mut i = 0usize
+        while i < cs.len() {
+            let c = cs[i]
+            if in_quotes {
+                if c == '"' {
+                    if i + 1usize < cs.len() && cs[i + 1usize] == '"' {
+                        cell.push('"')
+                        i = i + 2usize
+                        continue
+                    }
+                    in_quotes = false
+                    i = i + 1usize
+                    continue
+                }
+                cell.push(c)
+                i = i + 1usize
+                continue
+            }
+            if c == '"' && cell.len() == 0usize {
+                in_quotes = true
+                i = i + 1usize
+                continue
+            }
+            if c == delim {
+                row.push(chars_to_str(&cell))
+                cell = Vec::new()
+                i = i + 1usize
+                continue
+            }
+            if c != '\r' {
+                cell.push(c)
+            }
+            i = i + 1usize
+        }
+        row.push(chars_to_str(&cell))
+        rows.push(row)
+        li = li + 1usize
+    }
+    return rows
+}
+
+pub fn spreadsheet_preview_lines(text: str, delim: char): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let rows = parse_csv_rows(text, delim)
+    let mut i = 0usize
+    while i < rows.len() && i < 200usize {
+        if i == 0usize {
+            out.push(preview_line(PREVIEW_LINE_TABLE_HEADER, join_cells(&rows[i])))
+        } else {
+            out.push(preview_line(PREVIEW_LINE_NORMAL, join_cells(&rows[i])))
+        }
+        i = i + 1usize
+    }
+    if rows.len() == 0usize {
+        out.push(preview_line(PREVIEW_LINE_META, "(empty table)"))
+    }
+    return out
+}
+
+pub fn html_unsafe_reasons(text: str): Vec<str> {
+    let low = text.to_lower()
+    let mut out: Vec<str> = Vec::new()
+    if low.contains("<script") {
+        out.push("script tag")
+    }
+    if low.contains("<iframe") {
+        out.push("iframe tag")
+    }
+    if low.contains("<object") {
+        out.push("object tag")
+    }
+    if low.contains("<embed") {
+        out.push("embed tag")
+    }
+    if low.contains("<style") {
+        out.push("style tag")
+    }
+    if low.contains("javascript:") {
+        out.push("javascript: URL")
+    }
+    if low.contains(" onload=") || low.contains(" onclick=") || low.contains(" onerror=") || low.contains(" onmouseover=") || low.contains(" onfocus=") {
+        out.push("inline event handler")
+    }
+    return out
+}
+
+fn starts_ignore_case(text: str, at: usize, pat: str): bool {
+    if at + pat.len() > text.len() {
+        return false
+    }
+    let mut i = 0usize
+    while i < pat.len() {
+        let a = text[at + i]
+        let b = pat[i]
+        if a >= 65u8 && a <= 90u8 {
+            if a + 32u8 != b {
+                return false
+            }
+        } else if a != b {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+fn html_tag_is_script_style(raw: str): bool {
+    let low = raw.to_lower().trim()
+    return low == "script" || low.starts_with("script ") || low == "/script" || low == "style" || low.starts_with("style ") || low == "/style"
+}
+
+fn html_tag_breaks_line(raw: str): bool {
+    let low = raw.to_lower().trim()
+    return low == "br" || low.starts_with("br ") || low == "p" || low.starts_with("p ") || low == "/p" || low == "div" || low.starts_with("div ") || low == "/div" || low == "li" || low.starts_with("li ") || low == "/li" || low == "tr" || low == "/tr" || low == "pre" || low == "/pre" || low == "h1" || low == "/h1" || low == "h2" || low == "/h2" || low == "h3" || low == "/h3"
+}
+
+pub fn html_strip_to_lines(text: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut cur: Vec<char> = Vec::new()
+    let mut i = 0usize
+    let mut skip_until = ""
+    while i < text.len() {
+        if skip_until.len() > 0usize {
+            if text[i] == 60u8 && i + 1usize < text.len() && text[i + 1usize] == 47u8 {
+                let rest = text[i..]
+                if starts_ignore_case(rest, 0usize, skip_until) {
+                    skip_until = ""
+                    let mut k = i + 1usize
+                    while k < text.len() && text[k] != 62u8 {
+                        k = k + 1usize
+                    }
+                    i = k + 1usize
+                    continue
+                }
+            }
+            i = i + 1usize
+            continue
+        }
+        let b = text[i]
+        if b == 60u8 {
+            let start = i
+            let mut j = i + 1usize
+            while j < text.len() && text[j] != 62u8 {
+                j = j + 1usize
+            }
+            let tag_end = j
+            let mut inner = ""
+            if j > start + 1usize {
+                inner = text[start + 1usize..j]
+                if inner.starts_with("/") {
+                    inner = inner[1..]
+                }
+            }
+            let tag = inner.trim()
+            if html_tag_is_script_style(tag) {
+                if !tag.starts_with("/") {
+                    if tag.starts_with("script") {
+                        skip_until = "</script"
+                    } else if tag.starts_with("style") {
+                        skip_until = "</style"
+                    }
+                }
+            }
+            if html_tag_breaks_line(tag) {
+                if cur.len() > 0usize {
+                    out.push(chars_to_str(&cur).trim())
+                    cur = Vec::new()
+                }
+            }
+            i = tag_end + 1usize
+            continue
+        }
+        if b == 38u8 && i + 1usize < text.len() {
+            if starts_ignore_case(text, i, "&amp;") {
+                cur.push('&')
+                i = i + 5usize
+                continue
+            }
+            if starts_ignore_case(text, i, "&lt;") {
+                cur.push('<')
+                i = i + 4usize
+                continue
+            }
+            if starts_ignore_case(text, i, "&gt;") {
+                cur.push('>')
+                i = i + 4usize
+                continue
+            }
+            if starts_ignore_case(text, i, "&quot;") {
+                cur.push('"')
+                i = i + 6usize
+                continue
+            }
+            if starts_ignore_case(text, i, "&#39;") {
+                cur.push('\'')
+                i = i + 5usize
+                continue
+            }
+            if starts_ignore_case(text, i, "&nbsp;") {
+                cur.push(' ')
+                i = i + 6usize
+                continue
+            }
+        }
+        // 保留 UTF-8 多字节字符：按首字节推进，其余续字节照常压入。
+        if b < 128u8 {
+            cur.push(b as char)
+            i = i + 1usize
+        } else {
+            // 解码一个 UTF-8 标量：先收集完整字节再转 char。
+            let mut n = 1usize
+            if b >= 224u8 && b < 240u8 {
+                n = 3usize
+            } else if b >= 240u8 {
+                n = 4usize
+            } else if b >= 192u8 {
+                n = 2usize
+            }
+            if i + n > text.len() {
+                n = text.len() - i
+            }
+            let mut chunk = ""
+            let cs: Vec<char> = text[i..i + n].chars().collect()
+            if cs.len() > 0usize {
+                chunk = str::from_chars(cs)
+            }
+            let chs: Vec<char> = chunk.chars().collect()
+            let mut k = 0usize
+            while k < chs.len() {
+                cur.push(chs[k])
+                k = k + 1usize
+            }
+            i = i + n
+        }
+    }
+    if cur.len() > 0usize {
+        let line = chars_to_str(&cur).trim()
+        if line.len() > 0usize {
+            out.push(line)
+        }
+    }
+    return out
+}
+
+pub fn html_preview_lines(text: str): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let reasons = html_unsafe_reasons(text)
+    if reasons.len() > 0usize {
+        let mut joined = ""
+        let mut i = 0usize
+        while i < reasons.len() {
+            if i > 0usize {
+                joined = joined + ", "
+            }
+            joined = joined + reasons[i]
+            i = i + 1usize
+        }
+        out.push(preview_line(PREVIEW_LINE_WARNING, "Unsafe HTML blocked: " + joined))
+        out.push(preview_line(PREVIEW_LINE_META, "Raw HTML is never injected; showing escaped plain text only."))
+    }
+    let plain = html_strip_to_lines(text)
+    let mut i = 0usize
+    while i < plain.len() {
+        out.push(preview_line(PREVIEW_LINE_NORMAL, plain[i]))
+        i = i + 1usize
+    }
+    if plain.len() == 0usize {
+        out.push(preview_line(PREVIEW_LINE_META, "(no text content)"))
+    }
+    return out
+}
+
+pub fn svg_is_safe(text: str): bool {
+    let low = text.to_lower()
+    if low.contains("<script") || low.contains("<foreignobject") || low.contains("<iframe") || low.contains("<object") || low.contains("<embed") || low.contains("javascript:") {
+        return false
+    }
+    if low.contains(" onload=") || low.contains(" onclick=") || low.contains(" onerror=") || low.contains(" onmouseover=") || low.contains(" onfocus=") {
+        return false
+    }
+    return true
+}
+
+fn find_attr(low: str, text: str, name: str): str {
+    let mut pat = name + "=\""
+    let pos = low.index_of(pat)
+    if pos < 0i64 {
+        pat = name + "='"
+        let p2 = low.index_of(pat)
+        if p2 < 0i64 {
+            return ""
+        }
+        let start = p2 as usize + pat.len()
+        let mut end = start
+        while end < text.len() && text[end] != 39u8 {
+            end = end + 1usize
+        }
+        if end > start {
+            return text[start..end]
+        }
+        return ""
+    }
+    let start = pos as usize + pat.len()
+    let mut end = start
+    while end < text.len() && text[end] != 34u8 {
+        end = end + 1usize
+    }
+    if end > start {
+        return text[start..end]
+    }
+    return ""
+}
+
+fn count_occurrences(low: str, pat: str): i64 {
+    let mut n = 0i64
+    let mut from = 0usize
+    while from <= low.len() {
+        let rest = low[from..]
+        let pos = rest.index_of(pat)
+        if pos < 0i64 {
+            break
+        }
+        n = n + 1i64
+        from = from + pos as usize + pat.len()
+    }
+    return n
+}
+
+fn html_title_text(text: str): str {
+    let low = text.to_lower()
+    let open = low.index_of("<title>")
+    let close = low.index_of("</title>")
+    if open >= 0i64 && close > open + 7i64 {
+        return html_strip_to_lines(text[(open as usize + 7usize)..(close as usize)]).join(" ")
+    }
+    return ""
+}
+
+pub fn svg_preview_lines(text: str): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let safe = svg_is_safe(text)
+    let low = text.to_lower()
+    let title = html_title_text(text)
+    if title.len() > 0usize {
+        out.push(preview_line(PREVIEW_LINE_H3, title))
+    }
+    let w = find_attr(low, text, "width")
+    let h = find_attr(low, text, "height")
+    let vb = find_attr(low, text, "viewbox")
+    if w.len() > 0usize || h.len() > 0usize {
+        out.push(preview_line(PREVIEW_LINE_META, "SVG · " + w + " × " + h))
+    } else if vb.len() > 0usize {
+        out.push(preview_line(PREVIEW_LINE_META, "SVG viewBox " + vb))
+    } else {
+        out.push(preview_line(PREVIEW_LINE_META, "SVG document"))
+    }
+    let rects = count_occurrences(low, "<rect")
+    let circles = count_occurrences(low, "<circle")
+    let paths = count_occurrences(low, "<path")
+    let texts = count_occurrences(low, "<text")
+    out.push(preview_line(PREVIEW_LINE_NORMAL, "Elements: " + to_string(rects) + " rect · " + to_string(circles) + " circle · " + to_string(paths) + " path · " + to_string(texts) + " text"))
+    if safe {
+        out.push(preview_line(PREVIEW_LINE_NORMAL, "Safe static SVG summary (rasterization not available in this build)"))
+    } else {
+        out.push(preview_line(PREVIEW_LINE_WARNING, "Unsafe SVG markup blocked (script/foreignObject/event handler)"))
+        out.push(preview_line(PREVIEW_LINE_META, "Vector rendering disabled for safety."))
+    }
+    return out
+}
+
+pub fn png_is_valid(data: &[u8]): bool {
+    if data.len() < 24usize {
+        return false
+    }
+    return data[0] == 137u8 && data[1] == 80u8 && data[2] == 78u8 && data[3] == 71u8 && data[4] == 13u8 && data[5] == 10u8 && data[6] == 26u8 && data[7] == 10u8 && data[12] == 73u8 && data[13] == 72u8 && data[14] == 68u8 && data[15] == 82u8
+}
+
+fn be_i64(data: &[u8], at: usize): i64 {
+    let mut n = 0i64
+    let mut i = 0usize
+    while i < 4usize {
+        n = n * 256i64 + (data[at + i] as i64)
+        i = i + 1usize
+    }
+    return n
+}
+
+/// 解析 PNG 签名与 IHDR 宽高；无效返回 (-1,-1)。
+pub fn png_dimensions(data: &[u8]): (i64, i64) {
+    if !png_is_valid(data) {
+        return (-1i64, -1i64)
+    }
+    let w = be_i64(data, 16usize)
+    let h = be_i64(data, 20usize)
+    if w <= 0i64 || h <= 0i64 {
+        return (-1i64, -1i64)
+    }
+    return (w, h)
+}
+
+pub fn decode_bytes_ascii(data: &[u8], max_len: usize): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < data.len() && i < max_len {
+        let b = data[i]
+        if b == 10u8 || b == 13u8 || b == 9u8 || (b >= 32u8 && b < 127u8) {
+            let mut v: Vec<char> = Vec::new()
+            v.push(b as char)
+            out = out + str::from_chars(v)
+        } else if b >= 128u8 {
+            out = out + "?"
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+pub fn pdf_preview_lines(data: &[u8]): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    if data.len() < 5usize || data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 || data[4] != 45u8 {
+        out.push(preview_line(PREVIEW_LINE_WARNING, "Invalid PDF signature"))
+        return out
+    }
+    let head = decode_bytes_ascii(data, 4096usize).to_lower()
+    let mut ver = ""
+    let mut i = 5usize
+    while i < data.len() && data[i] != 10u8 && data[i] != 13u8 && i < 12usize {
+        let mut v: Vec<char> = Vec::new()
+        v.push(data[i] as char)
+        ver = ver + str::from_chars(v)
+        i = i + 1usize
+    }
+    let total = count_occurrences(head, "/type /page")
+    let pages_nodes = count_occurrences(head, "/type /pages")
+    let mut pages = total - pages_nodes
+    if pages < 0i64 {
+        pages = 0i64
+    }
+    out.push(preview_line(PREVIEW_LINE_META, "PDF " + ver + " · " + to_string(pages) + " page(s)"))
+    let title = find_attr(head, decode_bytes_ascii(data, 4096usize), "/title")
+    if title.len() > 0usize {
+        let mut t = title
+        let mut end = t.len()
+        if end > 2usize && t[end - 2usize] == 41u8 && t[end - 1usize] == 41u8 {
+            end = end - 2usize
+        }
+        t = t[..end].trim()
+        if t.len() > 0usize {
+            out.push(preview_line(PREVIEW_LINE_H3, t))
+        }
+    }
+    out.push(preview_line(PREVIEW_LINE_NORMAL, "PDF rendering/text extraction is not available in this build; metadata preview only."))
+    return out
+}
+
+pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
+    let kind = preview_kind_for_path(path)
+    let ext = preview_extension(path)
+    let mut doc = empty_preview()
+    doc.kind = kind
+    doc.title = base_name(path)
+    doc.subtitle = preview_kind_name(kind) + " · " + ext
+    if kind == PREVIEW_MARKDOWN {
+        doc.lines = parse_markdown(text)
+        doc.safe = true
+    } else if kind == PREVIEW_IMAGE {
+        let dims = png_dimensions(data)
+        doc.image_path = path
+        doc.image_width = dims.0
+        doc.image_height = dims.1
+        if ext != "png" {
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; only PNG is rendered in this build."))
+            doc.warnings.push("unsupported image decoder")
+            doc.safe = false
+        } else if dims.0 > 0i64 && dims.1 > 0i64 {
+            doc.subtitle = "PNG · " + to_string(dims.0) + " × " + to_string(dims.1)
+            doc.lines.push(preview_line(PREVIEW_LINE_META, "PNG " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
+        } else {
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Invalid PNG header"))
+            doc.warnings.push("invalid PNG header")
+            doc.safe = false
+        }
+    } else if kind == PREVIEW_SVG {
+        doc.lines = svg_preview_lines(text)
+        doc.safe = svg_is_safe(text)
+        if !doc.safe {
+            doc.warnings.push("unsafe SVG markup")
+        }
+    } else if kind == PREVIEW_PDF {
+        doc.lines = pdf_preview_lines(data)
+        doc.safe = true
+    } else if kind == PREVIEW_OFFICE {
+        let size = data.len()
+        doc.subtitle = "Office ." + ext + " · " + to_string(size as i64) + " bytes"
+        if size >= 4usize && data[0] == 80u8 && data[1] == 75u8 {
+            doc.lines.push(preview_line(PREVIEW_LINE_META, "ZIP-based Office document (. " + ext + ")"))
+        } else {
+            doc.lines.push(preview_line(PREVIEW_LINE_META, "Office document (. " + ext + "), " + to_string(size as i64) + " bytes"))
+        }
+        doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "OOXML/ODF rich rendering is not available in this build; metadata preview only."))
+        doc.safe = true
+        doc.warnings.push("office rendering limited")
+    } else if kind == PREVIEW_SPREADSHEET {
+        let mut delim = ','
+        if ext == "tsv" {
+            delim = '\t'
+        }
+        doc.lines = spreadsheet_preview_lines(text, delim)
+        doc.safe = true
+    } else if kind == PREVIEW_HTML {
+        let reasons = html_unsafe_reasons(text)
+        doc.lines = html_preview_lines(text)
+        doc.safe = reasons.len() == 0usize
+        let mut wi = 0usize
+        while wi < reasons.len() {
+            doc.warnings.push(reasons[wi])
+            wi = wi + 1usize
+        }
+    } else {
+        doc.subtitle = "No preview for ." + ext
+        doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "No preview available for ." + ext))
+        doc.safe = true
+    }
+    return doc
+}

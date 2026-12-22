@@ -7,6 +7,7 @@
 use @config::Config
 use core::json::Json
 use @document::Document
+use @fileio::read_bytes
 use @fileio::read_text
 use @fileio::write_text
 use @keys::action_hint
@@ -55,6 +56,14 @@ use @watcher::tree_signature
 use @watcher::watcher_new
 use @watcher::Watcher
 use @workspace::Workspace
+use @preview::build_preview
+use @preview::empty_preview
+use @preview::preview_kind_for_path
+use @preview::preview_kind_name
+use @preview::PreviewDoc
+use @preview::PREVIEW_IMAGE
+use @preview::PREVIEW_OFFICE
+use @preview::PREVIEW_PDF
 use @git::empty_git_status
 use @git::find_git_file
 use @git::git_abs_path
@@ -221,6 +230,10 @@ fn lsp_symbol_label(sym: LspSymbol, workspace: bool): str {
     return out
 }
 
+fn is_binary_preview_kind(kind: i32): bool {
+    return kind == PREVIEW_IMAGE || kind == PREVIEW_PDF || kind == PREVIEW_OFFICE
+}
+
 pub struct Editor {
     pub workspace: Workspace,
     pub docs: Vec<Document>,
@@ -294,6 +307,9 @@ pub struct Editor {
     pub git_diff_lines: Vec<str>,
     pub git_history: Vec<GitCommit>,
     pub git_history_path: str,
+    /// M6 预览分栏：开关状态与当前文档的派生预览数据。
+    pub preview_visible: bool,
+    pub preview_doc: PreviewDoc,
 }
 
 impl Editor {
@@ -358,6 +374,8 @@ impl Editor {
             git_diff_lines: Vec::new(),
             git_history: Vec::new(),
             git_history_path: "",
+            preview_visible: false,
+            preview_doc: empty_preview(),
         }
     }
 
@@ -431,6 +449,9 @@ impl Editor {
                         } else if self.docs[di].reload_from_disk() {
                             self.status = "Reloaded " + path
                             changed = true
+                            if self.preview_visible {
+                                self.refresh_preview()
+                            }
                         } else {
                             self.status = "Watch error: " + @workspace::short_name(path)
                             changed = true
@@ -472,6 +493,9 @@ impl Editor {
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
         }
+        if self.preview_visible {
+            self.refresh_preview()
+        }
         return idx
     }
 
@@ -489,6 +513,17 @@ impl Editor {
                 return Result::Ok(idx)
             },
             Result::Err(e) => {
+                if is_binary_preview_kind(preview_kind_for_path(path)) {
+                    match read_bytes(path) {
+                        Result::Ok(_) => {
+                            let doc = Document::new_binary_preview(path)
+                            let idx = self.add_loaded(doc)
+                            self.status = "Preview only " + path
+                            return Result::Ok(idx)
+                        },
+                        Result::Err(_) => {},
+                    }
+                }
                 self.status = "Open failed: " + e
                 return Result::Err(e)
             },
@@ -516,6 +551,9 @@ impl Editor {
         self.viewport_top = 0usize
         self.ensure_cursor_visible()
         self.status = "Tab " + @workspace::short_name(self.docs[index].path)
+        if self.preview_visible {
+            self.refresh_preview()
+        }
         return true
     }
 
@@ -561,6 +599,9 @@ impl Editor {
         self.status = "Closed " + @workspace::short_name(path)
         if self.lsp_enabled {
             let _ = self.lsp_sync_documents()
+        }
+        if self.preview_visible {
+            self.refresh_preview()
         }
         return true
     }
@@ -1244,6 +1285,9 @@ impl Editor {
                     if self.format_on_save && self.lsp.caps.formatting {
                         let _ = self.lsp_request_formatting_mode(true)
                     }
+                }
+                if self.preview_visible {
+                    self.refresh_preview()
                 }
                 return true
             },
@@ -1935,6 +1979,52 @@ impl Editor {
         return true
     }
 
+    fn refresh_preview(&mut self) {
+        if !self.has_active() {
+            self.preview_doc = empty_preview()
+            return
+        }
+        let idx = self.workspace.active
+        let path = self.docs[idx].path
+        let text = self.docs[idx].text()
+        let mut data: Vec<u8> = Vec::new()
+        match read_bytes(path) {
+            Result::Ok(bytes) => {
+                data = bytes
+            },
+            Result::Err(_) => {},
+        }
+        self.preview_doc = build_preview(path, text, &data[..])
+    }
+
+    fn preview_toggle_action(&mut self): bool {
+        if !self.has_active() {
+            self.status = "No active document"
+            return false
+        }
+        self.preview_visible = !self.preview_visible
+        if self.preview_visible {
+            self.refresh_preview()
+            let k = preview_kind_name(self.preview_doc.kind)
+            self.status = "Preview: " + k
+        } else {
+            self.status = "Preview hidden"
+        }
+        return true
+    }
+
+    fn preview_refresh_action(&mut self): bool {
+        if !self.has_active() {
+            self.status = "No active document"
+            return false
+        }
+        self.preview_visible = true
+        self.refresh_preview()
+        let k = preview_kind_name(self.preview_doc.kind)
+        self.status = "Preview refreshed: " + k
+        return true
+    }
+
     fn git_refresh_action(&mut self): bool {
         self.refresh_git()
         if !self.git.available {
@@ -2098,6 +2188,12 @@ impl Editor {
         }
         if action == "git_refresh" {
             return self.git_refresh_action()
+        }
+        if action == "preview_toggle" {
+            return self.preview_toggle_action()
+        }
+        if action == "preview_refresh" {
+            return self.preview_refresh_action()
         }
         return false
     }

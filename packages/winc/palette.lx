@@ -52,6 +52,8 @@ pub const CMD_GIT_STAGE: str = "git_stage"
 pub const CMD_GIT_COMMIT: str = "git_commit"
 pub const CMD_GIT_HISTORY: str = "git_history"
 pub const CMD_GIT_REFRESH: str = "git_refresh"
+pub const CMD_PREVIEW_TOGGLE: str = "preview_toggle"
+pub const CMD_PREVIEW_REFRESH: str = "preview_refresh"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -89,6 +91,8 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_GIT_COMMIT)
     out.push(CMD_GIT_HISTORY)
     out.push(CMD_GIT_REFRESH)
+    out.push(CMD_PREVIEW_TOGGLE)
+    out.push(CMD_PREVIEW_REFRESH)
     return out
 }
 
@@ -128,6 +132,8 @@ pub fn command_title(id: str): str {
         "git_commit" => "Git: Commit Staged…",
         "git_history" => "Git: File History",
         "git_refresh" => "Git: Refresh Status",
+        "preview_toggle" => "Preview: Toggle Split",
+        "preview_refresh" => "Preview: Refresh",
         _ => id,
     }
 }
@@ -163,6 +169,8 @@ pub fn command_hint(id: str): str {
         "git_stage" => "⌥S",
         "git_commit" => "⌥M",
         "git_history" => "⌥L",
+        "preview_toggle" => "⇧⌘V",
+        "preview_refresh" => "⌥⇧V",
         _ => "",
     }
 }

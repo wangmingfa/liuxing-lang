@@ -21,6 +21,8 @@ pub struct Document {
     pub selection: Selection,
     pub history: History,
     saved_text: str,
+    /// 二进制预览占位文档：只读，不允许编辑/保存（真实内容由 `preview.lx` 读取）。
+    pub binary_preview: bool,
     preferred_col: usize,
     preferred_active: bool,
 }
@@ -36,9 +38,16 @@ impl Document {
             selection: Selection::caret(Position::zero()),
             history: History::new(),
             saved_text: norm,
+            binary_preview: false,
             preferred_col: 0usize,
             preferred_active: false,
         }
+    }
+
+    fn new_binary_preview(path: str): Document {
+        let mut doc = Document::new(path, "")
+        doc.binary_preview = true
+        return doc
     }
 
     fn from_file(path: str): Result<Document, str> {
@@ -65,6 +74,9 @@ impl Document {
     }
 
     fn save(&mut self): Result<(), str> {
+        if self.binary_preview {
+            return Result::Err("read-only preview document")
+        }
         let text = self.buffer.text()
         match write_text(self.path, text) {
             Result::Ok(_) => {
@@ -77,6 +89,9 @@ impl Document {
 
     /// 用外部/服务端返回的全文替换缓冲（格式化、重命名等），保留脏标记语义。
     fn set_text(&mut self, text: str): bool {
+        if self.binary_preview {
+            return false
+        }
         let norm = normalize_text(text)
         if norm == self.buffer.text() {
             return false
@@ -91,6 +106,9 @@ impl Document {
 
     /// 磁盘内容被外部（项目替换）改写后重载缓冲，丢弃撤销历史并清空选区。
     fn reload_from_disk(&mut self): bool {
+        if self.binary_preview {
+            return false
+        }
         match read_text(self.path) {
             Result::Ok(text) => {
                 let norm = normalize_text(text)
@@ -225,6 +243,9 @@ impl Document {
     }
 
     fn insert_text(&mut self, text: str): bool {
+        if self.binary_preview {
+            return false
+        }
         let norm = normalize_text(text)
         if norm.len() == 0 {
             return false
@@ -247,6 +268,9 @@ impl Document {
     }
 
     fn delete_selection(&mut self): bool {
+        if self.binary_preview {
+            return false
+        }
         if self.selection.is_empty() {
             return false
         }
@@ -417,6 +441,9 @@ impl Document {
     }
 
     fn replace_all(&mut self, query: str, replacement: str): usize {
+        if self.binary_preview {
+            return 0usize
+        }
         if query.len() == 0 {
             return 0usize
         }

@@ -18,10 +18,10 @@ use @keymap::CLIPBOARD_PASTE
 use @scroll::discrete_scroll_lines
 use @scroll::ScrollAccumulator
 use @selection::Position
-use @view::editor_pos_at
+use @view::editor_pos_at_in
 use @view::frame_bitmap_new
 use @view::frame_state_new
-use @view::hit_test
+use @view::hit_test_in
 use @view::render_frame_cached
 use @view::viewport_lines_for
 use @view::HitTarget
@@ -173,7 +173,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                         let _ = ime_cancel(window)
                         changed = true
                     }
-                    let target = hit_test(&ed, mx, my)
+                    let target = hit_test_in(&ed, mx, my, cur_w as f32)
                     match target {
                         HitTarget::Sidebar(idx) => {
                             dragging = false
@@ -216,7 +216,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                     }
                 }
             } else if kind == MOUSE_DRAG && dragging {
-                match editor_pos_at(&ed, mx, my) {
+                match editor_pos_at_in(&ed, mx, my, cur_w as f32) {
                     Option::Some(pos) => {
                         if ed.extend_selection_to(pos) {
                             changed = true
