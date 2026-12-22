@@ -12,11 +12,23 @@ use winc::editor::Editor
 use winc::fileio::read_text
 use winc::fileio::write_text
 use winc::keymap::clipboard_action
+use winc::keymap::clipboard_action_for
 use winc::keymap::handle_key_event
 use winc::keymap::CLIPBOARD_COPY
 use winc::keymap::CLIPBOARD_CUT
 use winc::keymap::CLIPBOARD_NONE
 use winc::keymap::CLIPBOARD_PASTE
+use winc::keys::action_hint
+use winc::keys::action_ids
+use winc::keys::apply_keymap_overrides
+use winc::keys::chord_equal
+use winc::keys::chord_label
+use winc::keys::chord_text
+use winc::keys::default_keymap
+use winc::keys::find_action
+use winc::keys::is_known_action
+use winc::keys::parse_chord
+use winc::keys::KeyChord
 use winc::palette::fuzzy_score
 use winc::palette::join_path
 use winc::palette::rank_commands
@@ -825,8 +837,8 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false }
-    assert(ed.apply_config(cfg))
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, keymap: Vec::new() }
+    assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar)
     assert(ed.cycle_theme())
     assert(ed.theme_name == THEME_CONTRAST)
@@ -841,8 +853,8 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true }
-    assert(!ed.apply_config(bad_cfg))
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, keymap: Vec::new() }
+    assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
     // 命令面板包含主题命令并可直接执行。
@@ -855,7 +867,8 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    assert(ed2.apply_config(Config { theme: THEME_LIGHT, show_sidebar: false }))
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, keymap: Vec::new() }
+    assert(ed2.apply_config(&cfg2))
     let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
     let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     match editor_pos_at(&ed2, line_x, line_y) {
@@ -888,6 +901,194 @@ fn check_theme_config() {
     assert(bmp.pixels[0] > 200u8)
 }
 
+fn check_keymap_table() {
+    // 键位字符串解析：大小写/空白/别名与错误类别。
+    let c_ps = match parse_chord(" MOD + Shift + P ") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_ps.mod_key && c_ps.shift && !c_ps.alt && c_ps.key == "p")
+    assert(chord_text(&c_ps) == "mod+shift+p" && chord_label(&c_ps) == "⇧⌘P")
+    let c_cmd = match parse_chord("cmd+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    let c_ctrl = match parse_chord("ctrl+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    let c_mod = match parse_chord("mod+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(chord_equal(&c_cmd, &c_ctrl) && chord_equal(&c_cmd, &c_mod))
+    let c_alt_c = match parse_chord("Option+C") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_alt_c.alt && !c_alt_c.mod_key && !c_alt_c.shift && c_alt_c.key == "c")
+    assert(chord_text(&c_alt_c) == "alt+c" && chord_label(&c_alt_c) == "⌥C")
+    let c_space = match parse_chord("mod+space") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_space.key == " " && chord_text(&c_space) == "mod+space" && chord_label(&c_space) == "⌘Space")
+    let c_theme = match parse_chord("mod+alt+t") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(chord_label(&c_theme) == "⌥⌘T")
+    match parse_chord("") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("empty shortcut")),
+    }
+    match parse_chord("s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("needs a modifier")),
+    }
+    match parse_chord("hyper+s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown modifier")),
+    }
+    match parse_chord("mod+") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("missing key")),
+    }
+    match parse_chord("mod+shift") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("key")),
+    }
+    match parse_chord("mod+mod+s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate modifier")),
+    }
+
+    // 默认键位表：action 列表、提示与面板上下文。
+    assert(action_ids().len() == 23usize)
+    assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
+    let km = default_keymap()
+    assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
+    assert(action_hint(&km, "command_palette") == "⇧⌘P")
+    assert(action_hint(&km, "cycle_theme") == "⌥⌘T")
+    assert(action_hint(&km, "panel_case") == "⌥C")
+    assert(action_hint(&km, "theme_light").len() == 0)
+    assert(find_action(&km, &c_mod, false) == "quick_open")
+    assert(find_action(&km, &c_ps, false) == "command_palette")
+    assert(find_action(&km, &c_alt_c, false).len() == 0)
+    assert(find_action(&km, &c_alt_c, true) == "panel_case")
+    assert(find_action(&km, &c_theme, false) == "cycle_theme")
+    let c_y = match parse_chord("mod+y") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_y, false) == "redo")
+
+    // 覆盖：改绑、解绑、给未绑定 action 加键、释放冲突键后复用。
+    let mut ov: Vec<(str, str)> = Vec::new()
+    ov.push(("save", "mod+alt+s"))
+    ov.push(("close", "none"))
+    ov.push(("theme_light", "mod+1"))
+    match apply_keymap_overrides(default_keymap(), &ov) {
+        Result::Ok(km2) => {
+            assert(action_hint(&km2, "save") == "⌥⌘S")
+            assert(action_hint(&km2, "close").len() == 0)
+            assert(action_hint(&km2, "theme_light") == "⌘1")
+            assert(find_action(&km2, &c_alt_c, true) == "panel_case")
+        },
+        Result::Err(_) => assert(false),
+    }
+    let mut ov_free: Vec<(str, str)> = Vec::new()
+    ov_free.push(("quick_open", "none"))
+    ov_free.push(("save", "mod+p"))
+    match apply_keymap_overrides(default_keymap(), &ov_free) {
+        Result::Ok(km3) => {
+            assert(find_action(&km3, &c_mod, false) == "save")
+        },
+        Result::Err(_) => assert(false),
+    }
+    let mut ov_dup: Vec<(str, str)> = Vec::new()
+    ov_dup.push(("save", "mod+p"))
+    match apply_keymap_overrides(default_keymap(), &ov_dup) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate shortcut: mod+p")),
+    }
+    let mut ov_unknown: Vec<(str, str)> = Vec::new()
+    ov_unknown.push(("bogus", "mod+x"))
+    match apply_keymap_overrides(default_keymap(), &ov_unknown) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown keymap action: bogus")),
+    }
+    let mut ov_badchord: Vec<(str, str)> = Vec::new()
+    ov_badchord.push(("save", "s"))
+    match apply_keymap_overrides(default_keymap(), &ov_badchord) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap save:")),
+    }
+
+    // 配置 JSON 中的 keymap 字段校验。
+    match parse_config("{\"keymap\":{\"save\":\"mod+alt+s\",\"close\":\"none\",\"theme_light\":\"mod+1\"}}") {
+        Result::Ok(c) => {
+            assert(c.theme == THEME_DARK && c.keymap.len() == 3usize)
+            assert(c.keymap[0].0 == "save" && c.keymap[0].1 == "mod+alt+s")
+        },
+        Result::Err(_) => assert(false),
+    }
+    match parse_config("{\"keymap\":[]}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap must be an object")),
+    }
+    match parse_config("{\"keymap\":{\"save\":1}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap value must be a string")),
+    }
+    match parse_config("{\"keymap\":{\"bogus\":\"mod+x\"}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown keymap action")),
+    }
+    match parse_config("{\"keymap\":{\"save\":\"mod+p\"}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate shortcut")),
+    }
+
+    // 默认关闭后可用 Cmd/Ctrl+Shift+T 重开（新加入键位表的默认绑定）。
+    let mut re = Editor::new(".")
+    let _ = re.open_text("/tmp/winc_reopen_key.lx", "abc")
+    assert(re.shortcut(true, false, 'w'))
+    assert(re.docs.len() == 0usize)
+    assert(re.shortcut_ex(true, false, false, true, 't'))
+    assert(re.docs.len() == 1usize && re.docs[0].text() == "abc")
+
+    // Editor 应用键位覆盖：提示、旧键失效、新键生效、剪贴板桥接跟随。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/winc_keymap_a.lx", "keep")
+    let mut ov_ed: Vec<(str, str)> = Vec::new()
+    ov_ed.push(("save", "mod+alt+s"))
+    ov_ed.push(("close", "none"))
+    ov_ed.push(("copy", "mod+shift+c"))
+    ov_ed.push(("theme_light", "mod+1"))
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, keymap: ov_ed }
+    assert(ed.apply_config(&kcfg))
+    assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
+    assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
+    assert(!ed.shortcut(true, false, 'w'))
+    assert(ed.docs.len() == 1usize)
+    assert(ed.shortcut(true, false, 'a'))
+    assert(clipboard_action_for(&ed, 8, false, false, false, true) == CLIPBOARD_NONE)
+    assert(clipboard_action_for(&ed, 8, true, false, false, true) == CLIPBOARD_COPY)
+    assert(handle_key_event(&mut ed, 8, true, false, false, true, ""))
+    assert(ed.clipboard == "keep")
+    assert(ed.shortcut_ex(true, false, true, false, 's'))
+    assert(ed.status.contains("Saved "))
+    assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
+    assert(ed.theme_name == THEME_LIGHT)
+    // 非法覆盖不修改已有键位表。
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, keymap: Vec::new() }
+    bad_kcfg.keymap.push(("save", "mod+p"))
+    assert(!ed.apply_config(&bad_kcfg))
+    assert(ed.status.contains("Keymap error"))
+    assert(ed.action_hint("save") == "⌥⌘S")
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -900,5 +1101,6 @@ fn main() {
     check_ime_composition()
     check_palette()
     check_theme_config()
+    check_keymap_table()
     println("interaction_check=ok")
 }

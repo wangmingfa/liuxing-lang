@@ -10,7 +10,7 @@
 //   `lxui::damage` 帧缓存：无变化不重绘/不送帧，相关变化才重绘并送帧。
 
 use @editor::Editor
-use @keymap::clipboard_action
+use @keymap::clipboard_action_for
 use @keymap::handle_key_event
 use @keymap::CLIPBOARD_COPY
 use @keymap::CLIPBOARD_CUT
@@ -125,7 +125,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let alt = (mods & MOD_ALT) != 0
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
-            let clip = clipboard_action(code, ctrl, alt, cmd)
+            let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
             if clip == CLIPBOARD_PASTE {
                 let sys = clipboard_read()
                 if sys.len() > 0 {

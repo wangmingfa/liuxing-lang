@@ -1,11 +1,17 @@
 // Winc 配置（M3 第五批）：工作区 `<root>/.winc/config.json` 的加载与校验。
 //
 // 当前支持键：
-//   { "theme": "dark" | "light" | "contrast", "show_sidebar": true | false }
+//   {
+//     "theme": "dark" | "light" | "contrast",
+//     "show_sidebar": true | false,
+//     "keymap": { "save": "mod+alt+s", "close": "none", ... }
+//   }
 // 未知键忽略（向前兼容）；类型错误、未知主题或 JSON 语法错误返回中文错误说明。
 // 加载失败时调用方保留默认配置，并把错误放到状态栏。
 
 use @fileio::read_text
+use @keys::apply_keymap_overrides
+use @keys::default_keymap
 use @theme::normalize_theme_name
 use @theme::THEME_DARK
 use core::file::is_file
@@ -14,14 +20,16 @@ use core::json::parse
 
 pub const CONFIG_REL_PATH: str = ".winc/config.json"
 
-/// 解析后的配置（默认：暗色主题 + 显示侧栏）。
-pub copy struct Config {
+/// 解析后的配置（默认：暗色主题 + 显示侧栏 + 默认键位表）。
+pub struct Config {
     pub theme: str,
     pub show_sidebar: bool,
+    /// 键位覆盖（action id → 键位字符串，按出现顺序应用）。
+    pub keymap: Vec<(str, str)>,
 }
 
 /// 工作区配置加载结果：保留是否找到文件、实际路径与错误信息。
-pub copy struct ConfigRead {
+pub struct ConfigRead {
     pub config: Config,
     pub found: bool,
     pub error: str,
@@ -29,7 +37,8 @@ pub copy struct ConfigRead {
 }
 
 pub fn default_config(): Config {
-    return Config { theme: THEME_DARK, show_sidebar: true }
+    let mut km: Vec<(str, str)> = Vec::new()
+    return Config { theme: THEME_DARK, show_sidebar: true, keymap: km }
 }
 
 /// 工作区根的配置文件路径。
@@ -66,8 +75,30 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                 Json::Bool(b) => { cfg.show_sidebar = b },
                 _ => { return Result::Err("show_sidebar must be a boolean") },
             }
+        } else if key == "keymap" {
+            match val {
+                Json::Object(pairs) => {
+                    let mut ki = 0usize
+                    while ki < pairs.len() {
+                        let kp = &pairs[ki]
+                        let act = kp.0
+                        match &kp.1 {
+                            Json::Str(chord_text) => {
+                                cfg.keymap.push((act, chord_text))
+                            },
+                            _ => { return Result::Err("keymap value must be a string") },
+                        }
+                        ki = ki + 1usize
+                    }
+                },
+                _ => { return Result::Err("keymap must be an object") },
+            }
         }
         i = i + 1usize
+    }
+    match apply_keymap_overrides(default_keymap(), &cfg.keymap) {
+        Result::Ok(_) => {},
+        Result::Err(e) => { return Result::Err(e) },
     }
     return Result::Ok(cfg)
 }

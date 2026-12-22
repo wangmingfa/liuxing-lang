@@ -6,6 +6,12 @@
 
 use @config::Config
 use @document::Document
+use @keys::action_hint
+use @keys::apply_keymap_overrides
+use @keys::chord_from_shortcut
+use @keys::default_keymap
+use @keys::find_action
+use @keys::Keymap
 use @palette::collect_files
 use @palette::command_ids
 use @palette::command_title
@@ -67,6 +73,8 @@ pub struct Editor {
     pub search_regex: bool,
     /// 当前主题名（`@theme` 的 `THEME_*`；由配置 / 命令 / 快捷键切换）。
     pub theme_name: str,
+    /// 当前键位表（默认表 + 配置覆盖）。
+    pub keymap: Keymap,
 }
 
 impl Editor {
@@ -95,6 +103,7 @@ impl Editor {
             search_whole_word: false,
             search_regex: false,
             theme_name: THEME_DARK,
+            keymap: default_keymap(),
         }
     }
 
@@ -236,16 +245,32 @@ impl Editor {
         self.show_sidebar = !self.show_sidebar
     }
 
-    /// 应用配置（主题非法时保留旧主题但仍应用侧栏设置；返回主题是否合法）。
-    fn apply_config(&mut self, cfg: Config): bool {
+    /// 应用配置：侧栏立即生效；主题与键位表非法时保留旧值并写入错误状态，返回是否全部合法。
+    fn apply_config(&mut self, cfg: &Config): bool {
         self.show_sidebar = cfg.show_sidebar
+        let mut ok = true
         let n = normalize_theme_name(cfg.theme)
         if n.len() == 0 {
             self.status = "Unknown theme: " + cfg.theme
-            return false
+            ok = false
+        } else {
+            self.theme_name = n
         }
-        self.theme_name = n
-        return true
+        match apply_keymap_overrides(default_keymap(), &cfg.keymap) {
+            Result::Ok(km) => {
+                self.keymap = km
+            },
+            Result::Err(e) => {
+                self.status = "Keymap error: " + e
+                ok = false
+            },
+        }
+        return ok
+    }
+
+    /// 某 action 当前键位的展示标签（用于命令面板提示）。
+    fn action_hint(&self, action: str): str {
+        return action_hint(&self.keymap, action)
     }
 
     /// 切换主题；未知名称不改状态并写入错误提示。
@@ -614,51 +639,7 @@ impl Editor {
     }
 
     fn run_command(&mut self, id: str): bool {
-        if id == "save" {
-            return self.save_active()
-        }
-        if id == "close" {
-            return self.close_active()
-        }
-        if id == "reopen" {
-            return self.reopen_closed()
-        }
-        if id == "undo" {
-            return self.undo()
-        }
-        if id == "redo" {
-            return self.redo()
-        }
-        if id == "find_next" {
-            return self.find_next()
-        }
-        if id == "toggle_sidebar" {
-            self.toggle_sidebar()
-            self.status = if self.show_sidebar { "Sidebar shown" } else { "Sidebar hidden" }
-            return true
-        }
-        if id == "quick_open" {
-            return self.open_quick_open()
-        }
-        if id == "command_palette" {
-            return self.open_command_palette()
-        }
-        if id == "project_search" {
-            return self.open_project_search()
-        }
-        if id == "project_replace" {
-            return self.open_project_replace()
-        }
-        if id == "theme_dark" {
-            return self.set_theme(THEME_DARK)
-        }
-        if id == "theme_light" {
-            return self.set_theme(THEME_LIGHT)
-        }
-        if id == "theme_contrast" {
-            return self.set_theme(THEME_CONTRAST)
-        }
-        return false
+        return self.dispatch_action(id)
     }
 
     fn save_active(&mut self): bool {
@@ -1073,77 +1054,109 @@ impl Editor {
         }
     }
 
+    /// 按当前键位表解析并执行一次快捷键（面板选项/全局快捷键均在此分发）。
     fn handle_shortcut(&mut self, sc: &Shortcut): bool {
-        if self.is_project_panel() && sc.alt && !sc.cmd && !sc.ctrl && !sc.shift {
-            if sc.key == 'c' {
-                return self.toggle_case_sensitive()
-            }
-            if sc.key == 'w' {
-                return self.toggle_whole_word()
-            }
-            if sc.key == 'r' {
-                return self.toggle_regex()
-            }
-        }
-        if !(sc.cmd || sc.ctrl) {
+        let chord = chord_from_shortcut(sc.cmd, sc.ctrl, sc.alt, sc.shift, sc.key)
+        if chord.key.len() == 0 {
             return false
         }
-        if sc.alt && sc.key == 't' {
-            return self.cycle_theme()
+        let panel_open = self.is_project_panel()
+        let action = find_action(&self.keymap, &chord, panel_open)
+        if action.len() == 0 {
+            return false
         }
+        return self.dispatch_action(action)
+    }
+
+    /// 执行 action：面板打开时只允许关闭面板/主题切换/面板选项，其余忽略。
+    fn dispatch_action(&mut self, action: str): bool {
         if self.palette_kind != PALETTE_NONE {
-            if sc.key == 'p' {
+            if action == "quick_open" || action == "command_palette" {
                 return self.close_palette()
             }
+            if action == "theme_dark" {
+                return self.set_theme(THEME_DARK)
+            }
+            if action == "theme_light" {
+                return self.set_theme(THEME_LIGHT)
+            }
+            if action == "theme_contrast" {
+                return self.set_theme(THEME_CONTRAST)
+            }
+            if action == "cycle_theme" {
+                return self.cycle_theme()
+            }
+            if action == "panel_case" {
+                return self.toggle_case_sensitive()
+            }
+            if action == "panel_word" {
+                return self.toggle_whole_word()
+            }
+            if action == "panel_regex" {
+                return self.toggle_regex()
+            }
             return false
         }
-        if sc.key == 'p' {
-            if sc.shift {
-                return self.open_command_palette()
-            }
-            return self.open_quick_open()
-        }
-        if sc.key == 'f' && sc.shift {
-            return self.open_project_search()
-        }
-        if sc.key == 'h' && sc.shift {
-            return self.open_project_replace()
-        }
-        if sc.key == 's' {
+        if action == "save" {
             return self.save_active()
         }
-        if sc.key == 'w' {
+        if action == "close" {
             return self.close_active()
         }
-        if sc.key == 'z' {
-            if sc.shift {
-                return self.redo()
-            }
+        if action == "reopen" {
+            return self.reopen_closed()
+        }
+        if action == "undo" {
             return self.undo()
         }
-        if sc.key == 'y' {
+        if action == "redo" {
             return self.redo()
         }
-        if sc.key == 'c' {
-            return self.copy_selection().len() > 0
-        }
-        if sc.key == 'x' {
-            return self.cut_selection().len() > 0
-        }
-        if sc.key == 'v' {
-            return self.paste_clipboard()
-        }
-        if sc.key == 'a' {
-            return self.select_all()
-        }
-        if sc.key == 'b' {
-            self.toggle_sidebar()
-            return true
-        }
-        if sc.key == 'f' {
+        if action == "find_next" {
             return self.find_next()
         }
-        if sc.key == 'r' && sc.shift {
+        if action == "toggle_sidebar" {
+            self.toggle_sidebar()
+            self.status = if self.show_sidebar { "Sidebar shown" } else { "Sidebar hidden" }
+            return true
+        }
+        if action == "quick_open" {
+            return self.open_quick_open()
+        }
+        if action == "command_palette" {
+            return self.open_command_palette()
+        }
+        if action == "project_search" {
+            return self.open_project_search()
+        }
+        if action == "project_replace" {
+            return self.open_project_replace()
+        }
+        if action == "theme_dark" {
+            return self.set_theme(THEME_DARK)
+        }
+        if action == "theme_light" {
+            return self.set_theme(THEME_LIGHT)
+        }
+        if action == "theme_contrast" {
+            return self.set_theme(THEME_CONTRAST)
+        }
+        if action == "copy" {
+            return self.copy_selection().len() > 0
+        }
+        if action == "cut" {
+            return self.cut_selection().len() > 0
+        }
+        if action == "paste" {
+            return self.paste_clipboard()
+        }
+        if action == "select_all" {
+            return self.select_all()
+        }
+        if action == "cycle_theme" {
+            return self.cycle_theme()
+        }
+        if action == "replace_all" {
             return self.replace_all("") > 0
         }
         return false

@@ -336,3 +336,87 @@ fn winc_workspace_config_and_cli_overrides() {
     assert!(stdout5.contains("theme=contrast\n"), "stdout:\n{stdout5}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn winc_keymap_config_and_validation() {
+    let dir = temp_dir("keymap");
+    let src = dir.join("keys.lx");
+    fs::write(&src, "fn main() {}\n").unwrap();
+    let src_arg = src.to_string_lossy().into_owned();
+
+    // 合法 keymap：改绑 save、解绑 close、给 theme_light 加键；其余字段照常生效。
+    let good = dir.join("keymap.json");
+    fs::write(
+        &good,
+        "{\"theme\":\"light\",\"keymap\":{\"save\":\"mod+alt+s\",\"close\":\"none\",\"theme_light\":\"mod+1\"}}",
+    )
+    .unwrap();
+    let good_arg = good.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &good_arg,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("theme=light\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("sidebar=on\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("status=Opened "), "stdout:\n{stdout}");
+
+    // 重复键位：回退默认配置，状态栏给出 Config error。
+    let dup = dir.join("dup.json");
+    fs::write(&dup, "{\"keymap\":{\"save\":\"mod+p\"}}").unwrap();
+    let dup_arg = dup.to_string_lossy().into_owned();
+    let (ok2, stdout2, stderr2) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &dup_arg,
+    ]);
+    assert!(ok2, "stdout:\n{stdout2}\nstderr:\n{stderr2}");
+    assert!(stdout2.contains("theme=dark\n"), "stdout:\n{stdout2}");
+    assert!(
+        stdout2.contains("status=Config error: duplicate shortcut: mod+p"),
+        "stdout:\n{stdout2}"
+    );
+
+    // 未知 action / 非对象 keymap 同样报配置错误。
+    let unknown = dir.join("unknown.json");
+    fs::write(&unknown, "{\"keymap\":{\"bogus\":\"mod+x\"}}").unwrap();
+    let unknown_arg = unknown.to_string_lossy().into_owned();
+    let (ok3, stdout3, stderr3) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &unknown_arg,
+    ]);
+    assert!(ok3, "stdout:\n{stdout3}\nstderr:\n{stderr3}");
+    assert!(
+        stdout3.contains("status=Config error: unknown keymap action: bogus"),
+        "stdout:\n{stdout3}"
+    );
+
+    let bad_shape = dir.join("shape.json");
+    fs::write(&bad_shape, "{\"keymap\":[]}").unwrap();
+    let bad_shape_arg = bad_shape.to_string_lossy().into_owned();
+    let (ok4, stdout4, stderr4) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &src_arg,
+        "--config",
+        &bad_shape_arg,
+    ]);
+    assert!(ok4, "stdout:\n{stdout4}\nstderr:\n{stderr4}");
+    assert!(
+        stdout4.contains("status=Config error: keymap must be an object"),
+        "stdout:\n{stdout4}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

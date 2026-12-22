@@ -168,7 +168,7 @@ fn main() {
         }
     }
     let mut ed = Editor::new(root)
-    let _ = ed.apply_config(cfg)
+    let _ = ed.apply_config(&cfg)
     ed.refresh_tree()
     if path.len() > 0 {
         match ed.open_file(path) {

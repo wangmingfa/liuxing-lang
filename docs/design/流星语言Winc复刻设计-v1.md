@@ -220,7 +220,34 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   覆盖主题归一化/配色、配置解析与错误、CLI 覆盖与回退、隐藏侧栏坐标/命中、主题像素差异
   与整帧重绘。边界：配置目前只有 `theme` 与 `show_sidebar`，暂不支持自定义色表、
   逐项键位覆盖与运行时重载（改配置后重开生效）。
-- 待做：键位表、文件监视。
+- 进展（12-22 第六批）：键位表已落地。新增 `keys.lx` 数据层：`KeyChord`（`mod`/
+  `alt`/`shift`/`key`）与 `KeyBinding`（`action`/上下文 `context` 为空或 `panel`）/
+  `Keymap`；`parse_chord` 支持 `mod`/`cmd`/`ctrl`（统一表示 Cmd（macOS）或 Ctrl）、
+  `alt`/`option`/`opt`、`shift`，大小写与空白无关，字符键支持单字符与 `space`/`minus`/
+  `equal`/`slash`/`backslash`/`semicolon`/`quote`/`comma`/`period`/`leftbracket`/
+  `rightbracket`，报错含 `empty shortcut`、`shortcut needs a modifier`、
+  `duplicate modifier`、`unknown modifier`、`missing key`、`unknown key`；
+  `chord_label` 输出展示符号（`⌥⌘T`、`⇧⌘Z`、`⌥C`），`chord_text` 输出规范文本；
+  23 个 action（`save`/`close`/`reopen`/`undo`/`redo`/`find_next`/`toggle_sidebar`/
+  `quick_open`/`command_palette`/`project_search`/`project_replace`/`theme_dark`/
+  `theme_light`/`theme_contrast`/`copy`/`cut`/`paste`/`select_all`/`cycle_theme`/
+  `replace_all`/`panel_case`/`panel_word`/`panel_regex`），默认表新增 `reopen`
+  （`mod+shift+t`，重开上次关闭的文档）与 `theme_*`（默认未绑定），`panel_*` 仅在
+  项目搜索/替换面板打开时匹配（`find_action(..., panel_open)`）；`apply_keymap_overrides`
+  支持逐项改绑、`none`/空串解绑、给未绑定 action 加键、释放冲突键后复用，校验未知
+  action、非法 chord 与重复键位（`duplicate shortcut: <chord>`）；`config.lx` 新增
+  `keymap` 对象字段（值必须字符串，解析后即做覆盖校验，`Config`/`ConfigRead` 因含
+  `Vec` 改为普通 struct）；`Editor` 持有 `keymap`，`apply_config(&Config)` 校验失败时
+  保留旧主题/侧栏/键位并写状态 `Keymap error: …`，`handle_shortcut` 经
+  `find_action`+`dispatch_action` 按表分发，`action_hint` 提供动态提示；`view.lx`
+  命令面板提示改为读取 `ed.action_hint`；`keymap.lx` 新增
+  `clipboard_action_for` 让复制/剪切/粘贴的系统剪贴板桥接跟随改绑，`app.lx` 改用该
+  函数，所有修饰键组合先送入 `shortcut_ex` 再按 Cmd/Ctrl 未命中不插入文本、Alt/Shift
+  未命中回落文本输入；`interaction_check` 与 `crates/lx/tests/winc.rs` 覆盖解析/提示/
+  默认表/上下文/覆盖与冲突/配置校验/关后重开/改绑生效与剪贴板桥接/非法配置保留旧值。
+  边界：功能键/方向键/回车等非字符键仍由 `keymap.lx` 固定路由，暂不支持改绑；配置
+  修改后重开生效；运行时按键文本仍依赖布局。
+- 待做：文件监视。
 - 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 

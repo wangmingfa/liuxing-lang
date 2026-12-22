@@ -6,7 +6,6 @@
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
-use @palette::command_hint
 use @palette::command_title
 use @palette::PALETTE_COMMANDS
 use @palette::PALETTE_NONE
@@ -322,7 +321,7 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             let selected = i == ed.palette_selected
             let prefix = if selected { "› " } else { "  " }
             let label = if ed.palette_kind == PALETTE_COMMANDS { command_title(item) } else { item }
-            let hint = if ed.palette_kind == PALETTE_COMMANDS { command_hint(item) } else { "" }
+            let hint = if ed.palette_kind == PALETTE_COMMANDS { ed.action_hint(item) } else { "" }
             kids.push(palette_row_widget(prefix, label, hint, selected, theme))
             i = i + 1usize
         }

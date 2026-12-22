@@ -2,6 +2,8 @@
 // 翻成 Editor 的编辑命令与快捷键。纯 lx、不依赖平台 FFI，便于无头回归。
 
 use @editor::Editor
+use @keys::chord_from_shortcut
+use @keys::find_action
 
 /// 剪贴板快捷键分类（供窗口层在编辑命令前后桥接系统剪贴板）。
 pub const CLIPBOARD_NONE: i32 = 0
@@ -40,6 +42,29 @@ pub fn clipboard_action(code: i32, ctrl: bool, alt: bool, cmd: bool): i32 {
     return CLIPBOARD_NONE
 }
 
+/// 按当前键位表判断本次按键是否触发剪贴板桥接（支持改绑 copy/cut/paste）。
+pub fn clipboard_action_for(ed: &Editor, code: i32, shift: bool, ctrl: bool, alt: bool, cmd: bool): i32 {
+    let sc_key = shortcut_key(code)
+    if sc_key == '\0' {
+        return CLIPBOARD_NONE
+    }
+    if !(cmd || ctrl || alt || shift) {
+        return CLIPBOARD_NONE
+    }
+    let chord = chord_from_shortcut(cmd, ctrl, alt, shift, sc_key)
+    let action = find_action(&ed.keymap, &chord, ed.is_project_panel())
+    if action == "copy" {
+        return CLIPBOARD_COPY
+    }
+    if action == "cut" {
+        return CLIPBOARD_CUT
+    }
+    if action == "paste" {
+        return CLIPBOARD_PASTE
+    }
+    return CLIPBOARD_NONE
+}
+
 fn shortcut_key(code: i32): char {
     let s = mac_char(code)
     let mut out: char = '\0'
@@ -62,19 +87,19 @@ pub fn handle_key_event(
     cmd: bool,
     text: str,
 ): bool {
-    // 快捷键优先：Cmd（macOS）或 Ctrl 组合，不把控制字符当文本插入。
-    if cmd || ctrl {
+    // 快捷键优先：由当前键位表解析（Cmd/Ctrl 未命中不插入控制字符；
+    // Alt/Shift 未命中回落到普通文本输入或方向/Tab 等固定编辑路由）。
+    if cmd || ctrl || alt || shift {
         let sc_key = shortcut_key(code)
-        if sc_key != '\0' && ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
-            return true
-        }
-        return false
-    }
-    // 面板内的 Alt+C/W/R 选项切换；未命中时回落到普通文本输入（macOS Option 字符）。
-    if alt {
-        let sc_key = shortcut_key(code)
-        if sc_key != '\0' && ed.shortcut_ex(false, false, true, shift, sc_key) {
-            return true
+        if sc_key != '\0' {
+            if ed.shortcut_ex(cmd, ctrl, alt, shift, sc_key) {
+                return true
+            }
+            if cmd || ctrl {
+                return false
+            }
+        } else if cmd || ctrl {
+            return false
         }
     }
 
