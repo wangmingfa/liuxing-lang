@@ -1151,6 +1151,8 @@ impl Style {
     fn shadow(self, blur: f32, offset: f32, color: Color): Style {
         let mut s = self
         s.shadow = Option::Some(Shadow { blur: blur, offset: offset, color: color })
+        s.shadow_offset_x = 0.0f32
+        s.shadow_spread = 0.0f32
         return s
     }
 

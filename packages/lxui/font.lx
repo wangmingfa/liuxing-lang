@@ -201,3 +201,8 @@ pub fn text_width(text: str, size: f32, scale: f32): f32 {
 pub fn text_height(text: str, size: f32, scale: f32): f32 {
     return (text_line_count(text) as f32) * line_height(size, scale)
 }
+
+/// 首基线距离（物理像素）：行高的 0.8 倍（点阵字形占行高上部 1.0×size）。
+pub fn baseline_offset(size: f32, scale: f32): f32 {
+    return line_height(size, scale) * 0.8f32
+}

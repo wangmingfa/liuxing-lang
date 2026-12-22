@@ -6,6 +6,7 @@
 // layout_priority 收缩，以及 PairLayout 双栏列表、浮层（float）、固定角标（pin）、
 // 滚动偏移（scroll，按块平移保持精度）、基线对齐与 `breaks` 行首换行控制。
 
+use @font::baseline_offset
 use @geom::Rect
 use @id::Id
 use @style::Align
@@ -17,6 +18,7 @@ use @style::Place
 use @style::Side
 use @style::Sizing
 use @style::Style
+use @widget::Content
 use @widget::Widget
 
 const AXIS_X: i32 = 0
@@ -417,6 +419,17 @@ pub fn float_room(place: &Place, window: &Rect): f32 {
     return above.max(below)
 }
 
+/// 节点首基线：显式 `baseline` 优先，文本叶按字号自动取行高 0.8 倍。
+fn default_baseline(w: &Widget): f32 {
+    if w.baseline >= 0.0f32 {
+        return w.baseline
+    }
+    return match &w.content {
+        Content::Text { size, .. } => baseline_offset(size, 1.0f32),
+        _ => -1.0f32,
+    }
+}
+
 impl LayoutTree {
     /// 从值树构建布局树：先序展平，`Id` 由父 id + 显式 key 或兄弟位置派生。
     fn build(root: &Widget): LayoutTree {
@@ -443,7 +456,7 @@ impl LayoutTree {
             min_content: w.min_content,
             shrink: w.shrink_leaf,
             frozen: false,
-            baseline: w.baseline,
+            baseline: default_baseline(w),
             float_place: place_dup(&w.float_place),
             pin: pin_dup(&w.pin),
             pairs: w.pairs.dup(),

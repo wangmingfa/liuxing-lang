@@ -529,6 +529,12 @@
 //! - 对照 cpui `layout_model.rs` 移植 8 条可跑通断言到 `examples/stage8_demo/`（stack 角对齐/aspect_ratio/
 //!   baseline/self_end/layout_priority/grid col_span/offset/stack 遮挡），缺口回写 `.agents/TASKS.md` 待认领池。
 //!
+//! 文本自动测量与基线 + box_shadow 口径对齐（设计稿 §7.73）：
+//! - `font.lx` 新增 `baseline_offset`（行高 0.8 倍）；`widget.lx` 文本 `intrinsic_size` 按 `font::text_width`/
+//!   `font::text_height` 自动测量；`layout.lx` 文本叶默认基线取 `baseline_offset`（显式 `.baseline()` 优先）。
+//! - `paint.lx::paint_shadow` 改为逐像素解析覆盖率（spread 缩放 core、blur 4 层平均、扣除盒体覆盖率、负 spread 塌缩）；
+//!   `style.lx::shadow` 复位 `shadow_offset_x`/`shadow_spread`；`stage8_demo` 补回 6 条阴影断言。
+//!
 //! 设计口径见仓库 `docs/design/流星语言lxui设计-v1.md`。
 
 /// 包版本（与 `lx.toml` 对齐）。

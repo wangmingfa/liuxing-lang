@@ -225,17 +225,50 @@ fn stroke_box(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f32, colo
 
 /// 阴影：4 层逐层外扩的圆角矩形叠加，近似高斯模糊。
 fn paint_shadow(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, shadow: &Shadow, off_x: f32, spread: f32, scale: f32) {
-    let layers = 4
+    if shadow.color.a <= 0.0f32 {
+        return
+    }
     let base_r = corners_max(corners)
-    let mut k = 0
-    while k < layers {
-        let t = ((k + 1) as f32) / (layers as f32)
-        let grow = shadow.blur * scale * t + spread * scale
-        let r = rect.translate(off_x * scale, shadow.offset * scale).inset(-grow, -grow)
-        let c = fade(shadow.color, 1.0f32 / (layers as f32))
-        let cs = Corners::all(base_r + grow)
-        fill_box(&mut * bmp, &r, &cs, c)
-        k = k + 1
+    let core = rect.translate(off_x * scale, shadow.offset * scale).inset(-spread * scale, -spread * scale)
+    if core.is_empty() {
+        return
+    }
+    let blur = shadow.blur * scale
+    let bounds = if blur > 0.0f32 { core.inset(-blur, -blur) } else { core }
+    let x0 = bounds.x.floor().max(0.0f32) as i32
+    let y0 = bounds.y.floor().max(0.0f32) as i32
+    let x1 = bounds.right().ceil().min(bmp.width as f32) as i32
+    let y1 = bounds.bottom().ceil().min(bmp.height as f32) as i32
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let px = x as f32 + 0.5f32
+            let py = y as f32 + 0.5f32
+            let mut scov = 0.0f32
+            if blur <= 0.0f32 {
+                scov = rounded_coverage(px, py, &core, base_r)
+            } else {
+                let mut k = 0
+                while k < 4 {
+                    let t = ((k + 1) as f32) / 4.0f32
+                    let grow = blur * t
+                    let r = core.inset(-grow, -grow)
+                    scov = scov + rounded_coverage(px, py, &r, base_r + grow)
+                    k = k + 1
+                }
+                scov = scov / 4.0f32
+            }
+            if scov > 0.0f32 {
+                let bcov = rounded_coverage(px, py, rect, base_r)
+                let cov = scov * (1.0f32 - bcov)
+                if cov > 0.0f32 {
+                    bmp.blend_pixel(x, y, shadow.color, cov)
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
     }
 }
 

@@ -1239,7 +1239,7 @@ fn paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll() {
         stdout.lines().collect::<Vec<_>>(),
         vec![
             "box=200,40,60,255|20,20,20,255|0,120,255,255|255,255,255,255|200,40,60,255",
-            "shadow=80,80,80,255|255,255,255,255|80,80,80,255",
+            "shadow=0,0,0,255|255,255,255,255|0,0,0,255",
             "gradient=196,42,64,255|99,80,159,255|4,118,251,255|249,252,255,255|19,130,255,255",
             "controls=207,221,251,255|255,255,255,255|201,216,250,255|255,255,255,255|255,255,255,255|37,99,235,255",
             "rule=100,100,100,255|37,99,235,255|244,244,245,255|255,255,255,255",
@@ -1488,6 +1488,12 @@ fn stage8_demo_ports_cpui_layout_model_assertions() {
             "priority name=192 path=0 sum=200",
             "grid_span wide=0,0,196 one=206,93 last=0,30,300",
             "offset avatar=0,0,40 badge=30,-6,46",
+            "shadow_pos inside=true corner=0 opposite=true",
+            "shadow_neg left=0 up=0 shrink=true",
+            "shadow_legacy down=0 right=true",
+            "shadow_collapsed=true",
+            "shadow_clear alpha=true",
+            "shadow_clear spread=true",
             "occlude corner=true cover=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"

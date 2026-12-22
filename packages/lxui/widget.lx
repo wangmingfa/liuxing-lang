@@ -4,6 +4,8 @@
 // 回调按值 move 出即调（见 `event.lx` 的 `take`/`call`），值树每帧重建，天然符合即时模式（设计稿 §5.4）。
 
 use @color::Color
+use @font::text_height
+use @font::text_width
 use @linebreak::wrap_to_string
 use @style::PairLayout
 use @style::Pin
@@ -205,7 +207,7 @@ impl Content {
     fn intrinsic_size(&self): (f32, f32) {
         return match self {
             Content::Box => (0.0f32, 0.0f32),
-            Content::Text { text, size, color, wrap, line_clamp } => (0.0f32, 0.0f32),
+            Content::Text { text, size, color, wrap, line_clamp } => (text_width(text, size, 1.0f32), text_height(text, size, 1.0f32)),
             Content::Rule { color, thickness } => (0.0f32, thickness),
             Content::Check { checked, mixed, hover } => (0.0f32, 0.0f32),
             Content::Radio { on, hover } => (0.0f32, 0.0f32),
