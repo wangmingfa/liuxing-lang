@@ -19076,6 +19076,15 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             let _ = writeln!(vb, "static void {name}_push({name} *v, {e} x) {{");
             let _ = writeln!(vb, "    if (v->len == v->cap) {{");
             let _ = writeln!(vb, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
+            // 扩容分配可能触发 GC；x 是调用方传进来的值，可能只存在于 C 形参里，
+            // 形参不会被根栈扫描。先把 x 登记为根，避免 x 指向的堆对象在
+            // lx_gc_alloc 回收时被收走（如 `v.push(make_string())`）。这里只
+            // 回退根栈顶，不用 scope_push/pop，避免顺手截断 keepbuf 把 nd 丢掉。
+            let _ = writeln!(vb, "        size_t _root_top = lx_gc_t.top;");
+            let _ = writeln!(
+                vb,
+                "        if (LX_GC_ON) lx_gc_push(&x, sizeof(x) / sizeof(void *));"
+            );
             // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
             // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
             // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
@@ -19091,6 +19100,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
             );
             let _ = writeln!(vb, "        v->data = nd; v->cap = nc;");
+            let _ = writeln!(vb, "        if (LX_GC_ON) lx_gc_pop_to(_root_top);");
             let _ = writeln!(vb, "    }}");
             let _ = writeln!(vb, "    (({e} *)v->data)[v->len++] = x;");
             let _ = writeln!(vb, "}}");
