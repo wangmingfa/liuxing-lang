@@ -283,8 +283,21 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   LocationLink）/重命名（changes/documentChanges）/格式化/代码动作响应解析；`LspClient`
   子进程传输、自增 id、消息轮询、诊断缓存、阻塞等待与完整 `initialize_blocking` 握手、
   `shutdown_blocking`/`close`。`interaction_check` 新增协议与 stdio 传输/预写响应握手断言，
-  `platform_demo`/`platform_ffi.rs` 覆盖 `lxpf::process`；当前未接编辑器主循环与 UI 展示，
-  重命名/格式化/代码动作尚未应用编辑。
+  `platform_demo`/`platform_ffi.rs` 覆盖 `lxpf::process`。
+- 进展（12-22 第二批）：接入编辑器与主循环/UI。`Editor` 持有 `LspClient`、文档同步表
+  （path/uri/version/text）、在途请求表（id/kind/uri/extra/deadline）与补全/悬浮/诊断视图状态；
+  `lsp_start`/`lsp_stop` 管理会话与能力，`lsp_sync_documents` 对比文档快照自动发
+  `didOpen`/`didChange` 全文/`didClose`，保存发 `didSave`；`lsp_tick` 非阻塞轮询消息与诊断，
+  `lsp_wait_for_pending`/`lsp_pump` 用于无头脚本同步等待，`lsp_cancel_pending` 与截止时间
+  驱动 `$/cancelRequest` 超时取消；补全/悬浮/跳转/重命名/格式化/代码动作通过异步 id 匹配，
+  补全可上下选择并接受插入、hover 文本展示、跳转自动打开目标文件并按 UTF-16 位置定位、
+  `TextEdit`/`WorkspaceEdit` 经 `lsp_apply_text_edits` 按原文逆序应用（打开文档走
+  `Document.set_text`，未打开文件读写磁盘），缺失能力或服务端错误写入状态栏；
+  `config.lx` 新增 `lsp` 命令字符串字段，`main.lx` 新增 `--lsp`、`Lsp*` 按键脚本与
+  `lsp=`/`diagnostics=`/`lsp_error=` 摘要；`app.lx` 每轮驱动 `lsp_tick` 并以 damage 重绘，
+  退出时优雅关闭；`view.lx` 用 `ui` DSL 叠放补全/悬浮浮层、gutter 诊断标记与状态栏诊断摘要；
+  `interaction_check` 用 `fake_lsp_server.py` 覆盖文档同步版本与诊断/保存通知、补全接受、
+  悬浮、格式化、代码动作、跨文件重命名、跳转、主动取消与超时；`winc.rs` 覆盖 `--lsp` CLI。
 
 ### M5：Git 集成
 

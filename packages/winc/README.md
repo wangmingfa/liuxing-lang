@@ -6,7 +6,7 @@
 
 ```text
 命令行入口 main.lx
-   │ 解析文件、--root、--query、--out、--keys、--window
+   │ 解析文件、--root、--query、--out、--keys、--window、--theme、--config、--lsp
    ▼
 Editor（editor.lx）───────────────┐
    │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
@@ -22,17 +22,17 @@ Editor（editor.lx）───────────────┐
 
 - `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装后用 `lxui::dsl::rich_spans` 构造。
 - `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
-- `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`view.lx` 以叠放浮层渲染查询框与候选/命中列表，项目替换面板额外显示替换输入行。
+- `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`lsp.lx` 通过 `lxpf::process` 与语言服务器通信并由 `Editor` 驱动同步/诊断/请求；`view.lx` 以叠放浮层渲染查询框与候选/命中列表、LSP 补全/悬浮面板，项目替换面板额外显示替换输入行，编辑区 gutter/状态栏显示诊断。
 - 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
 
 ## 模块
 
 | 文件 | 职责 |
 | --- | --- |
-| `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`/`--theme`/`--config`，摘要输出（含 `theme=`/`sidebar=`）与进度日志 |
-| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、每 500ms 轮询文件监视并只在有变化时 damage 重绘送帧 |
-| `view.lx` | `ui` DSL 壳布局、主题/语法着色（跟随 `Editor.theme_name`）、隐藏侧栏的几何/命中自适应、快速打开/命令面板浮层、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
-| `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint`、文件监视基线 `init_watcher` 与轮询 `poll_watch` |
+| `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`/`--theme`/`--config`/`--lsp`，摘要输出（含 `theme=`/`sidebar=`/`lsp=`/`diagnostics=`）与进度日志 |
+| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、每 500ms 轮询文件监视、每轮驱动 `lsp_tick` 并只在有变化时 damage 重绘送帧 |
+| `view.lx` | `ui` DSL 壳布局、主题/语法着色（跟随 `Editor.theme_name`）、隐藏侧栏的几何/命中自适应、快速打开/命令面板浮层、LSP 补全/悬浮浮层与诊断 gutter/状态栏、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
+| `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint`、文件监视基线 `init_watcher` 与轮询 `poll_watch`、LSP 会话管理 `lsp_start`/`lsp_stop`/`lsp_tick`、文档全文同步、异步请求/取消/超时与诊断/补全/悬浮/跳转/重命名/格式化/代码动作处理 |
 | `keymap.lx` | 键码 + 修饰键 + 文本 → `shortcut_ex` 查表分发与剪贴板动作分类（`clipboard_action_for` 跟随键位改绑；含面板内 Alt+C/W/R 选项切换） |
 | `scroll.lx` | 离散滚轮与触摸板精确滚动增量换算（`ScrollAccumulator`） |
 | `document.lx` | 文档状态：选区替换、撤销/重做、查找、脏标记与保存 |
@@ -45,12 +45,12 @@ Editor（editor.lx）───────────────┐
 | `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（14 个命令，含三套主题切换）与标题/默认快捷键提示
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、23 个 action、默认键位（含 `mod+shift+t` 重开）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖
 | `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name` |
-| `config.lx` | 工作区 `.winc/config.json` 加载：`Config { theme, show_sidebar, keymap }`、`ConfigRead`、JSON 解析与错误说明、`config_path` |
+| `config.lx` | 工作区 `.winc/config.json` 加载：`Config { theme, show_sidebar, lsp, keymap }`、`ConfigRead`、JSON 解析与错误说明、`config_path` |
 | `watcher.lx` | 文件监视：`WATCH_INTERVAL_MS`、`FileStamp`/`Watcher`、元数据快照、根目录树签名 `tree_signature` 与文档快照基线 |
-| `lsp.lx` | LSP 客户端基础：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/跳转/重命名/格式化/代码动作消息构造与响应解析、`LspClient` 子进程传输与阻塞初始化/优雅关闭、`publishDiagnostics` 缓存 |
+| `lsp.lx` | LSP 客户端：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/跳转/重命名/格式化/代码动作消息构造与响应解析、`lsp_byte_offset_of_position`/`lsp_apply_text_edits` 位置换算与编辑应用、`LspClient` 子进程传输/阻塞初始化/优雅关闭/取消请求、`publishDiagnostics` 缓存、`lsp_disabled` 占位客户端 |
 | `fileio.lx` | 基于 `core::file` 严格 UTF-8 API 的文本读写 |
 | `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写） |
-| `examples/interaction_check/` | M2/M3/M4 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手） |
+| `examples/interaction_check/` | M2/M3/M4 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手与 `fake_lsp_server.py` 驱动的编辑器集成） |
 
 ## 快速开始
 
@@ -74,6 +74,10 @@ Editor（editor.lx）───────────────┐
 printf '{"keymap":{"save":"mod+alt+s","close":"none","theme_light":"mod+1"}}' > /tmp/winc-keymap.json
 ./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx --config /tmp/winc-keymap.json
 
+# LSP 接入（命令经 /bin/sh -c 启动；也可写入 .winc/config.json 的 "lsp" 字段）
+./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx \
+  --lsp "python3 packages/winc/examples/interaction_check/fake_lsp_server.py /tmp/target.lx"
+
 # 真实窗口模式（macOS，通过 lxpf 开窗口收键鼠事件）
 ./target/debug/lx run packages/winc/main.lx -- --window --width 960 --height 600
 
@@ -89,7 +93,7 @@ cargo test -p lx --test winc
 
 - **M1 无头垂直切片**：已完成（文本/选区/编辑事务/撤销、查找、单行词法、文件树、无头 `ui` DSL 视图与 PNG 快照、模型测试）。
 - **M2 交互编辑器壳**：已完成（八批）——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮、独立 resize 事件、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键/完整 IME 与 Winc 快捷键接线、damage 帧缓存。
-- **M3 工作区与命令**：第一批已完成快速打开（fuzzy）与命令面板；第二批已完成项目搜索（多文件结果面板、回车跳转并选中命中）；第三批已完成项目替换（查询/替换双输入框、磁盘写回、干净标签重载、dirty 标签跳过）；第四批已完成搜索/替换选项（默认大小写无关、Alt+C 大小写敏感、Alt+W 整词、Alt+R 正则子集，选项行展示与替换共用规则）；第五批已完成主题与配置（`dark`/`light`/`contrast` 三套主题、命令面板主题命令与 `Cmd/Ctrl+Alt+T` 循环、`<root>/.winc/config.json` 的 `theme`/`show_sidebar`、CLI `--theme`/`--config`、隐藏侧栏几何/命中自适应与主题切换整帧重绘）；第六批已完成键位表（`keys.lx`、配置 `keymap` 逐项改绑/`none` 解绑、重复键位与未知 action 校验、命令面板动态提示、默认新增 `Cmd/Ctrl+Shift+T` 重开、剪贴板桥接跟随改绑）；第七批已完成文件监视（`lxpf::watch` 跨平台 mtime/size 元数据、`watcher.lx` 根目录树签名与打开文档快照、窗口循环每 500ms 轮询：树变化刷新侧栏、干净文档自动重载、脏文档保留缓冲并提示 `External change`、删除提示 `Deleted on disk`、自身保存只更新快照不重载，变化时触发 damage 重绘）；M3 计划项已全部落地。**M4 LSP** 第一批已完成：新增 `lxpf::process` 双向管道子进程（POSIX `/bin/sh -c`）与 `lsp.lx` 协议层（`Content-Length` 增量帧缓存、JSON-RPC 请求/通知/响应/错误/取消、initialize 能力协商、`didOpen`/`didChange` 全文/`didSave`/`didClose`、诊断/补全/悬浮/跳转/重命名/格式化/代码动作解析、`LspClient` 阻塞握手与关闭），`interaction_check` 覆盖协议解析、URI/UTF-16 与 `cat` 回显/预写响应握手；后续批接入编辑器主循环、异步请求与编辑应用。
+- **M3 工作区与命令**：第一批已完成快速打开（fuzzy）与命令面板；第二批已完成项目搜索（多文件结果面板、回车跳转并选中命中）；第三批已完成项目替换（查询/替换双输入框、磁盘写回、干净标签重载、dirty 标签跳过）；第四批已完成搜索/替换选项（默认大小写无关、Alt+C 大小写敏感、Alt+W 整词、Alt+R 正则子集，选项行展示与替换共用规则）；第五批已完成主题与配置（`dark`/`light`/`contrast` 三套主题、命令面板主题命令与 `Cmd/Ctrl+Alt+T` 循环、`<root>/.winc/config.json` 的 `theme`/`show_sidebar`、CLI `--theme`/`--config`、隐藏侧栏几何/命中自适应与主题切换整帧重绘）；第六批已完成键位表（`keys.lx`、配置 `keymap` 逐项改绑/`none` 解绑、重复键位与未知 action 校验、命令面板动态提示、默认新增 `Cmd/Ctrl+Shift+T` 重开、剪贴板桥接跟随改绑）；第七批已完成文件监视（`lxpf::watch` 跨平台 mtime/size 元数据、`watcher.lx` 根目录树签名与打开文档快照、窗口循环每 500ms 轮询：树变化刷新侧栏、干净文档自动重载、脏文档保留缓冲并提示 `External change`、删除提示 `Deleted on disk`、自身保存只更新快照不重载，变化时触发 damage 重绘）；M3 计划项已全部落地。**M4 LSP** 第一批已完成：新增 `lxpf::process` 双向管道子进程（POSIX `/bin/sh -c`）与 `lsp.lx` 协议层（`Content-Length` 增量帧缓存、JSON-RPC 请求/通知/响应/错误/取消、initialize 能力协商、`didOpen`/`didChange` 全文/`didSave`/`didClose`、诊断/补全/悬浮/跳转/重命名/格式化/代码动作解析、`LspClient` 阻塞握手与关闭），`interaction_check` 覆盖协议解析、URI/UTF-16 与 `cat` 回显/预写响应握手。**M4 LSP 第二批已完成编辑器接入**：`Editor` 持有 LSP 会话与文档同步表，启动时 `initialize` 后自动对打开文档发 `didOpen`，编辑/关闭/保存按全文同步发 `didChange`/`didClose`/`didSave` 并维护版本号；支持异步补全/悬浮/跳转/重命名/格式化/代码动作请求，响应按 id 匹配，超时自动 `$/cancelRequest` 并支持主动取消；结果应用包括补全插入、hover 文本、跳转自动打开目标文件并定位 UTF-16 位置、格式化与代码动作应用 `TextEdit`、重命名跨打开/磁盘文件应用 `WorkspaceEdit`；`view.lx` 用 `ui` DSL 叠放补全/悬浮浮层并在 gutter/状态栏显示诊断，`app.lx` 每轮驱动 `lsp_tick`，`main.lx` 新增 `--lsp`、LSP 按键脚本与摘要 `lsp=`/`diagnostics=`；`config.lx` 支持 `lsp` 命令字段；`fake_lsp_server.py` 驱动的 `interaction_check` 与 `winc.rs` CLI 回归覆盖上述路径。
 
 ## 配置
 
@@ -99,12 +103,14 @@ cargo test -p lx --test winc
 {
   "theme": "light",
   "show_sidebar": false,
+  "lsp": "lx lsp --stdio",
   "keymap": { "save": "mod+alt+s", "close": "none", "theme_light": "mod+1" }
 }
 ```
 
 - `theme`：`dark`（默认）、`light`、`contrast`（高对比度），也接受 `high-contrast`/`hc` 等别名与大小写。
 - `show_sidebar`：布尔值，默认 `true`；隐藏后编辑区从窗口左侧展开，点击/坐标换算同步。
+- `lsp`：语言服务器启动命令（经 `/bin/sh -c`），字符串或 `null`，默认空串（不启动）；CLI `--lsp <cmd>` 优先于配置。POSIX 管道，Windows 目前为 stub（启动失败写入 `status`/`lsp_error`）。
 - `keymap`：对象，键为 action（如 `save`/`close`/`reopen`/`copy`/`cycle_theme`/`panel_case`），值为键位字符串或 `none`/空串解绑；`mod`/`cmd`/`ctrl` 统一表示 Cmd（macOS）或 Ctrl，可加 `alt`/`shift`，字符键支持单字符与 `space`/`minus`/`equal`/`slash` 等名称；未知 action、非法键位或与其他绑定重复（`duplicate shortcut`）会回退默认配置并显示 `Config error`；`panel_*` 仅在项目搜索/替换面板打开时生效。功能键/方向键/回车等非字符键仍固定路由，暂不支持改绑。
 - 优先级：`--theme` > `--config <path>` > 工作区 `.winc/config.json` > 默认。
 - 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。

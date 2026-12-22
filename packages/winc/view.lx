@@ -6,6 +6,7 @@
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
+use @lsp::format_diagnostic
 use @palette::command_title
 use @palette::PALETTE_COMMANDS
 use @palette::PALETTE_NONE
@@ -341,6 +342,69 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     )
 }
 
+fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
+    let mut pw = width - 32.0f32
+    if pw > 440.0f32 {
+        pw = 440.0f32
+    }
+    if pw < 240.0f32 {
+        pw = 240.0f32
+    }
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut ph = 120.0f32
+    if ed.lsp_completion_open && ed.lsp_completions.len() > 0 {
+        let max_rows = 8usize
+        let n = ed.lsp_completions.len()
+        let mut start = 0usize
+        if ed.lsp_completion_index >= max_rows {
+            start = ed.lsp_completion_index + 1usize - max_rows
+        }
+        let header = "Completions  ·  " + to_string(n as i64) + " items"
+        kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+        let mut shown = 0usize
+        let mut i = start
+        while i < n && i < start + max_rows {
+            let item = ed.lsp_completions[i]
+            let selected = i == ed.lsp_completion_index
+            let prefix = if selected { "› " } else { "  " }
+            kids.push(palette_row_widget(prefix, item.label, item.detail, selected, theme))
+            shown = shown + 1usize
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (shown as f32) * 22.0f32
+    } else {
+        kids.push(plain_span_widget("Hover", theme.muted_foreground, 12.0f32))
+        let parts: Vec<str> = ed.lsp_hover.split("\n").collect()
+        let mut i = 0usize
+        while i < parts.len() && i < 8usize {
+            if parts[i].len() > 0 {
+                kids.push(plain_span_widget(parts[i], theme.foreground, 13.0f32))
+            }
+            i = i + 1usize
+        }
+        ph = 46.0f32 + (parts.len() as f32) * 18.0f32
+    }
+    if ph > height - 140.0f32 {
+        ph = height - 140.0f32
+    }
+    if ph < 80.0f32 {
+        ph = 80.0f32
+    }
+    return Widget::container(
+        Style::column()
+        .absolute()
+        .w(pw)
+        .h(ph)
+        .p(12.0f32)
+        .gap(6.0f32)
+        .bg(theme.surface)
+        .rounded(8.0f32)
+        .justify_self_center()
+        .offset(0.0f32, 96.0f32),
+        kids,
+    )
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     let theme = theme_for(ed.theme_name)
     let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
@@ -431,8 +495,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             token_total = token_total + @syntax::code_token_count(src)
             let prefix = line_label(li + 1)
             let mark = if li == cursor_line { "› " } else { "  " }
+            let sev = ed.diagnostic_severity_at(li)
+            let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
             let mut spans: Vec<TextSpan> = Vec::new()
-            let prefix_text = mark + prefix + "  "
+            let prefix_text = mark + diag_mark + prefix + " "
             let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
             for g in gutter {
                 spans.push(g)
@@ -495,6 +561,13 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             sel_part = "  Sel " + to_string(s.line as i64 + 1) + ":" + to_string(s.col as i64 + 1) + "-" + to_string(e.line as i64 + 1) + ":" + to_string(e.col as i64 + 1)
         }
         status = "Ln " + to_string(cur.line as i64 + 1) + ", Col " + to_string(cur.col as i64 + 1) + sel_part + "  " + doc.language + "  UTF-8  " + to_string(total as i64) + " lines  tokens " + to_string(token_total as i64) + "  find \"" + ed.query + "\" " + to_string(hits as i64) + "  " + dirty + "  theme " + ed.theme_name
+        if ed.lsp_enabled {
+            let diags = ed.active_diagnostics()
+            if diags.len() > 0usize {
+                let first = diags[0]
+                status = status + "  |  LSP " + to_string(diags.len() as i64) + " diag: " + format_diagnostic(&first)
+            }
+        }
         if ed.status.len() > 0 {
             status = status + "  | " + ed.status
         }
@@ -555,6 +628,15 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_palette_panel(ed, width, height, &theme))
+        return Widget::container(
+            Style::stack().w(width).h(height),
+            stack_kids,
+        )
+    }
+    if ed.lsp_completion_open || ed.lsp_hover.len() > 0 {
+        let mut stack_kids: Vec<Widget> = Vec::new()
+        stack_kids.push(root)
+        stack_kids.push(build_lsp_panel(ed, width, height, &theme))
         return Widget::container(
             Style::stack().w(width).h(height),
             stack_kids,

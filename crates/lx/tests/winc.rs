@@ -420,3 +420,38 @@ fn winc_keymap_config_and_validation() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn winc_lsp_cli_connects_editor_and_shows_diagnostics() {
+    let dir = temp_dir("lsp");
+    let main = dir.join("main.lx");
+    let target = dir.join("target.lx");
+    fs::write(&main, "abc\ndef\n").unwrap();
+    fs::write(&target, "line0\n  target\n").unwrap();
+    let main_arg = main.to_string_lossy().into_owned();
+    let target_arg = target.to_string_lossy().into_owned();
+    let lsp_cmd = format!(
+        "python3 packages/winc/examples/interaction_check/fake_lsp_server.py {}",
+        target_arg
+    );
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        &main_arg,
+        "--lsp",
+        &lsp_cmd,
+        "--keys",
+        "LspCompletion,LspWait,LspAccept",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("lsp=on\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("diagnostics=1\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("status=Completion: println\n"),
+        "stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("lsp_error=\n"), "stdout:\n{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}

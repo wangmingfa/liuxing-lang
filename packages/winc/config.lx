@@ -4,6 +4,7 @@
 //   {
 //     "theme": "dark" | "light" | "contrast",
 //     "show_sidebar": true | false,
+//     "lsp": "语言服务器启动命令（空串表示关闭）",
 //     "keymap": { "save": "mod+alt+s", "close": "none", ... }
 //   }
 // 未知键忽略（向前兼容）；类型错误、未知主题或 JSON 语法错误返回中文错误说明。
@@ -24,6 +25,8 @@ pub const CONFIG_REL_PATH: str = ".winc/config.json"
 pub struct Config {
     pub theme: str,
     pub show_sidebar: bool,
+    /// LSP 语言服务器启动命令（经 `/bin/sh -c`）；空串表示不启动。
+    pub lsp: str,
     /// 键位覆盖（action id → 键位字符串，按出现顺序应用）。
     pub keymap: Vec<(str, str)>,
 }
@@ -38,7 +41,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, keymap: km }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", keymap: km }
 }
 
 /// 工作区根的配置文件路径。
@@ -74,6 +77,12 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
             match val {
                 Json::Bool(b) => { cfg.show_sidebar = b },
                 _ => { return Result::Err("show_sidebar must be a boolean") },
+            }
+        } else if key == "lsp" {
+            match val {
+                Json::Str(s) => { cfg.lsp = s },
+                Json::Null => { cfg.lsp = "" },
+                _ => { return Result::Err("lsp must be a string") },
             }
         } else if key == "keymap" {
             match val {

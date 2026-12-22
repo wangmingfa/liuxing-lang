@@ -324,6 +324,105 @@ pub fn cp_col_from_utf16(line: str, utf16_col: i64): usize {
     return cs.len()
 }
 
+/// 把一个 UTF-16 `LspPosition` 转成规范化文本（`\n` 分行）里的字节偏移。
+pub fn lsp_byte_offset_of_position(text: str, pos: LspPosition): usize {
+    if pos.line < 0i64 {
+        return 0usize
+    }
+    let parts: Vec<str> = text.split("\n").collect()
+    let line_idx = pos.line as usize
+    if line_idx >= parts.len() {
+        return text.len()
+    }
+    let mut offset = 0usize
+    let mut i = 0usize
+    while i < line_idx {
+        offset = offset + parts[i].len() + 1usize
+        i = i + 1usize
+    }
+    let line = parts[line_idx]
+    let cp_col = cp_col_from_utf16(line, pos.character)
+    let cs: Vec<char> = line.chars().collect()
+    let mut k = 0usize
+    while k < cp_col && k < cs.len() {
+        let v = cs[k] as u32
+        if v < 128u32 {
+            offset = offset + 1usize
+        } else if v < 2048u32 {
+            offset = offset + 2usize
+        } else if v < 65536u32 {
+            offset = offset + 3usize
+        } else {
+            offset = offset + 4usize
+        }
+        k = k + 1usize
+    }
+    return offset
+}
+
+/// 应用一组 LSP `TextEdit`：所有范围按原始文本计算，从后往前替换，避免偏移漂移。
+pub fn lsp_apply_text_edits(text: str, edits: &Vec<LspTextEdit>): str {
+    let n = edits.len()
+    if n == 0usize {
+        return text
+    }
+    let mut starts: Vec<usize> = Vec::new()
+    let mut ends: Vec<usize> = Vec::new()
+    let mut used: Vec<bool> = Vec::new()
+    let mut i = 0usize
+    while i < n {
+        let edit = edits[i]
+        let mut st = lsp_byte_offset_of_position(text, edit.range.start)
+        let mut en = lsp_byte_offset_of_position(text, edit.range.end)
+        if st > en {
+            let tmp = st
+            st = en
+            en = tmp
+        }
+        starts.push(st)
+        ends.push(en)
+        used.push(false)
+        i = i + 1usize
+    }
+    let mut out = text
+    let mut step = 0usize
+    while step < n {
+        let mut best = -1i64
+        let mut best_pos = 0usize
+        let mut j = 0usize
+        while j < n {
+            if !used[j] {
+                if best < 0i64 || starts[j] > best_pos {
+                    best = j as i64
+                    best_pos = starts[j]
+                }
+            }
+            j = j + 1usize
+        }
+        if best < 0i64 {
+            break
+        }
+        let bj = best as usize
+        used[bj] = true
+        let mut st = starts[bj]
+        let mut en = ends[bj]
+        if st > out.len() {
+            st = out.len()
+        }
+        if en > out.len() {
+            en = out.len()
+        }
+        if st > en {
+            let tmp = st
+            st = en
+            en = tmp
+        }
+        out = out[..st] + edits[bj].new_text + out[en..]
+        step = step + 1usize
+    }
+    return out
+}
+
 // ============================================================================
 // JSON 取值小工具
 // ============================================================================
@@ -1266,6 +1365,31 @@ pub struct LspClient {
 }
 
 /// 启动 LSP 服务子进程（命令经 `/bin/sh -c` 执行）。失败返回错误文本。
+fn zero_read_buf(): Vec<u8> {
+    let mut rb: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < 8192usize {
+        rb.push(0u8)
+        i = i + 1usize
+    }
+    return rb
+}
+
+/// 未启动 LSP 时的占位客户端：`closed=true`、句柄为空，所有写入直接报错。
+pub fn lsp_disabled(): LspClient {
+    return LspClient {
+        proc: null,
+        frames: frame_buffer_new(),
+        next_id: 1i64,
+        read_buf: zero_read_buf(),
+        closed: true,
+        initialized: false,
+        caps: default_server_capabilities(),
+        diagnostics: Vec::new(),
+        error: "",
+    }
+}
+
 pub fn lsp_spawn(command: str): Result<LspClient, str> {
     let p = proc_spawn(command)
     if p == null {
@@ -1275,17 +1399,11 @@ pub fn lsp_spawn(command: str): Result<LspClient, str> {
         }
         return Result::Err("无法启动 LSP 服务子进程: " + reason)
     }
-    let mut rb: Vec<u8> = Vec::new()
-    let mut i = 0usize
-    while i < 8192usize {
-        rb.push(0u8)
-        i = i + 1usize
-    }
     return Result::Ok(LspClient {
         proc: p,
         frames: frame_buffer_new(),
         next_id: 1i64,
-        read_buf: rb,
+        read_buf: zero_read_buf(),
         closed: false,
         initialized: false,
         caps: default_server_capabilities(),
@@ -1493,6 +1611,15 @@ impl LspClient {
             i = i + 1usize
         }
         return out
+    }
+
+    /// 发送 `$/cancelRequest` 通知（超时或用户主动取消时调用），不等待响应。
+    fn cancel_request(&mut self, id: i64): bool {
+        let payload = cancel_notification(id)
+        match self.send_payload(payload) {
+            Result::Ok(_) => { return true },
+            Result::Err(_) => { return false },
+        }
     }
 
     /// 结束连接：尽力发送 `shutdown` 请求并等待响应，再发 `exit`，最后关闭管道。

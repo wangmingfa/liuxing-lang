@@ -84,6 +84,7 @@ fn main() {
     let mut root_arg = ""
     let mut config_arg = ""
     let mut theme_arg = ""
+    let mut lsp_arg = ""
     let mut query = "fn"
     let mut out_path = ""
     let mut script = ""
@@ -114,6 +115,9 @@ fn main() {
             i = i + 1
         } else if a == "--theme" && i + 1 < argv.len() {
             theme_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--lsp" && i + 1 < argv.len() {
+            lsp_arg = argv[i + 1]
             i = i + 1
         } else if a == "--window" {
             window_mode = true
@@ -167,6 +171,9 @@ fn main() {
             cfg_note = "Unknown theme: " + theme_arg
         }
     }
+    if lsp_arg.len() > 0 {
+        cfg.lsp = lsp_arg
+    }
     let mut ed = Editor::new(root)
     let _ = ed.apply_config(&cfg)
     ed.refresh_tree()
@@ -197,6 +204,9 @@ fn main() {
     }
     ed.init_watcher()
     ed.query = query
+    if cfg.lsp.len() > 0 {
+        let _ = ed.lsp_start(cfg.lsp)
+    }
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
     // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
     // QuickOpen/CommandPalette/ProjectSearch/ProjectReplace/ThemeDark/ThemeLight/
@@ -268,6 +278,29 @@ fn main() {
                 let _ = ed.set_theme(THEME_CONTRAST)
             } else if k == "CycleTheme" {
                 let _ = ed.cycle_theme()
+            } else if k == "LspCompletion" {
+                let _ = ed.lsp_request_completion()
+            } else if k == "LspHover" {
+                let _ = ed.lsp_request_hover()
+            } else if k == "LspDefinition" {
+                let _ = ed.lsp_request_definition()
+            } else if k == "LspFormat" {
+                let _ = ed.lsp_request_formatting()
+            } else if k == "LspCodeAction" {
+                let _ = ed.lsp_request_code_action()
+            } else if k == "LspCancel" {
+                ed.lsp_cancel_pending()
+            } else if k == "LspAccept" {
+                let _ = ed.lsp_accept_completion()
+            } else if k == "LspClosePopup" {
+                let _ = ed.lsp_close_completion()
+            } else if k == "LspTick" {
+                let _ = ed.lsp_tick()
+            } else if k == "LspWait" {
+                let _ = ed.lsp_wait_for_pending(2000i64)
+            } else if k.starts_with("LspRename:") {
+                let rest = k[10..]
+                let _ = ed.lsp_request_rename(rest)
             } else if k == "Escape" {
                 let _ = ed.key_escape()
             } else if k.starts_with("Char:") {
@@ -278,6 +311,9 @@ fn main() {
         }
     }
 
+    if ed.lsp_enabled {
+        let _ = ed.lsp_tick()
+    }
     if window_mode {
         let done = @app::run_window(ed, width as i32, height as i32)
         println("winc=" + @lib::version())
@@ -331,6 +367,14 @@ fn main() {
     println("theme=" + ed.theme_name)
     let side = if ed.show_sidebar { "on" } else { "off" }
     println("sidebar=" + side)
+    let lsp_state = if ed.lsp_enabled { "on" } else { "off" }
+    println("lsp=" + lsp_state)
+    let diag_count = ed.active_diagnostics().len()
+    println("diagnostics=" + to_string(diag_count as i64))
+    println("lsp_error=" + ed.lsp_last_error)
     println("status=" + ed.status)
     println("png_bytes=" + to_string(png_bytes as i64))
+    if ed.lsp_enabled {
+        ed.lsp_stop(true)
+    }
 }

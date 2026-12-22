@@ -72,6 +72,8 @@ use winc::lsp::frame_buffer_new
 use winc::lsp::hover_params
 use winc::lsp::initialize_params
 use winc::lsp::json_field_str
+use winc::lsp::lsp_apply_text_edits
+use winc::lsp::lsp_byte_offset_of_position
 use winc::lsp::lsp_range
 use winc::lsp::lsp_spawn
 use winc::lsp::notification_message
@@ -100,6 +102,7 @@ use winc::lsp::LspCompletionItem
 use winc::lsp::LspDiagnostic
 use winc::lsp::LspFileEdit
 use winc::lsp::LspLocation
+use winc::lsp::LspPosition
 use winc::lsp::LspRange
 use winc::lsp::LspTextEdit
 use winc::lsp::ServerCapabilities
@@ -845,7 +848,15 @@ fn check_theme_config() {
 
     // 配置解析：默认值、合法字段、忽略未知键、错误类别。
     let def = default_config()
-    assert(def.theme == THEME_DARK && def.show_sidebar)
+    assert(def.theme == THEME_DARK && def.show_sidebar && def.lsp == "")
+    match parse_config("{\"lsp\":\"lx lsp --stdio\"}") {
+        Result::Ok(c) => { assert(c.lsp == "lx lsp --stdio") },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"lsp\":123}") {
+        Result::Err(e) => { assert(e.contains("lsp must be a string")) },
+        _ => { assert(false) },
+    }
     match parse_config("{\"theme\":\"Light\",\"show_sidebar\":false,\"future_key\":123}") {
         Result::Ok(c) => { assert(c.theme == THEME_LIGHT && !c.show_sidebar) },
         Result::Err(_) => { assert(false) },
@@ -891,7 +902,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, keymap: Vec::new() }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", keymap: Vec::new() }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar)
     assert(ed.cycle_theme())
@@ -907,7 +918,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, keymap: Vec::new() }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", keymap: Vec::new() }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -921,7 +932,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, keymap: Vec::new() }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", keymap: Vec::new() }
     assert(ed2.apply_config(&cfg2))
     let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
     let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -1120,7 +1131,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, keymap: ov_ed }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", keymap: ov_ed }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -1136,7 +1147,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, keymap: Vec::new() }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", keymap: Vec::new() }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))
@@ -1852,6 +1863,160 @@ fn check_lsp_stdio_transport() {
     }
 }
 
+fn check_lsp_editor_integration() {
+    // 文本编辑与 UTF-16 位置换算：代理对占 2 个 UTF-16 码元，范围按原文计算后从后往前应用。
+    let sample = "a😀b\ncd\n"
+    let pos = LspPosition { line: 0i64, character: 3i64 }
+    assert(lsp_byte_offset_of_position(sample, pos) == 5usize)
+    let mut edits: Vec<LspTextEdit> = Vec::new()
+    edits.push(LspTextEdit {
+        range: lsp_range(0i64, 0i64, 0i64, 1i64),
+        new_text: "X",
+    })
+    edits.push(LspTextEdit {
+        range: lsp_range(1i64, 1i64, 1i64, 2i64),
+        new_text: "Y",
+    })
+    let applied = lsp_apply_text_edits(sample, &edits)
+    assert(applied == "X😀b\ncY\n")
+
+    // POSIX 管道不可用（Windows stub）时跳过编辑器集成；协议层仍由前一函数覆盖。
+    let probe = lsp_spawn("cat")
+    match probe {
+        Result::Ok(c0) => {
+            let mut probe_client = c0
+            probe_client.close()
+        },
+        Result::Err(_) => { return },
+    }
+
+    let stamp = to_string(monotonic_ms() as i64)
+    let main_path = "/tmp/winc_lsp_ed_main_" + stamp + ".lx"
+    let target_path = "/tmp/winc_lsp_ed_target_" + stamp + ".lx"
+    match write_text(main_path, "abc\ndef\nghi\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    match write_text(target_path, "line0\n  target\nline2\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let cmd = "python3 packages/winc/examples/interaction_check/fake_lsp_server.py \"" + target_path + "\""
+    let mut ed = Editor::new(".")
+    match ed.open_file(main_path) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let started = ed.lsp_start(cmd)
+    assert(started && ed.lsp_enabled)
+    assert(ed.lsp.caps.completion && ed.lsp.caps.hover && ed.lsp.caps.definition)
+    assert(ed.lsp.caps.rename && ed.lsp.caps.formatting && ed.lsp.caps.code_action)
+    assert(ed.lsp_docs.len() == 1usize && ed.lsp_docs[0].version == 1i64)
+
+    // didOpen 触发的诊断通知。
+    let mut got_diag = false
+    let mut guard = 0usize
+    while guard < 12usize && !got_diag {
+        let _ = ed.lsp_pump(500i64)
+        let ds = ed.active_diagnostics()
+        if ds.len() > 0usize {
+            got_diag = true
+        }
+        guard = guard + 1usize
+    }
+    assert(got_diag)
+    let ds0 = ed.active_diagnostics()
+    assert(ds0[0].message == "unused" && ds0[0].severity == 2i64)
+    assert(ed.diagnostic_severity_at(0usize) == 2i64)
+    assert(ed.diagnostic_severity_at(1usize) == 0i64)
+
+    // 编辑后同步 didChange 全文（版本递增），服务端随后推送新诊断。
+    let _ = ed.insert_text("X")
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_docs[0].version == 2i64)
+    let _ = ed.lsp_pump(500i64)
+    let ds1 = ed.active_diagnostics()
+    assert(ds1[0].message == "changed" && ds1[0].severity == 1i64)
+
+    // 保存触发 didSave。
+    assert(ed.save_active())
+    let _ = ed.lsp_pump(500i64)
+    let ds2 = ed.active_diagnostics()
+    assert(ds2[0].message == "saved" && ds2[0].severity == 2i64)
+
+    // 补全：请求、选择第二项、接受插入。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
+    assert(ed.lsp_request_completion())
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    let popup_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(popup_bmp.width == 320i32)
+    assert(ed.lsp_move_completion(1i64))
+    assert(ed.lsp_accept_completion())
+    assert(ed.docs[ed.workspace.active].text().starts_with("printXabc"))
+
+    // 悬浮显示。
+    assert(ed.lsp_request_hover())
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_hover.contains("fake") && ed.lsp_hover.contains("hover"))
+    let hover_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(hover_bmp.width == 320i32)
+    let _ = ed.lsp_close_completion()
+    assert(ed.lsp_hover == "")
+
+    // 格式化：插入全文编辑。
+    assert(ed.lsp_request_formatting())
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintXabc"))
+
+    // 代码动作：应用第一个带 edit 的 action。
+    assert(ed.lsp_request_code_action())
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("FIX// fmt\n"))
+    assert(ed.status.contains("Insert FIX"))
+
+    // 重命名：跨文件 WorkspaceEdit（当前打开文档 + 未打开的磁盘文件）。
+    assert(ed.lsp_request_rename("renamed"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("renamed// fmt\n"))
+    match read_text(target_path) {
+        Result::Ok(target_text) => { assert(target_text.contains("  renamed")) },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 主动取消在途请求。
+    assert(ed.lsp_request_hover())
+    assert(ed.lsp_pending.len() == 1usize)
+    ed.lsp_cancel_pending()
+    assert(ed.lsp_pending.len() == 0usize && ed.status.contains("cancelled"))
+    let _ = ed.lsp_pump(500i64)
+
+    // 超时取消：服务端对第 3 行 hover 延迟 350ms，客户端 20ms 截止。
+    ed.docs[ed.workspace.active].set_caret(Position::new(2usize, 0usize))
+    ed.lsp_request_timeout_ms = 20i64
+    assert(ed.lsp_request_hover())
+    let wait_start = monotonic_ms() as i64
+    while (monotonic_ms() as i64) - wait_start < 40i64 {}
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_pending.len() == 0usize && ed.status.contains("LSP timeout: hover"))
+    ed.lsp_request_timeout_ms = 5000i64
+
+    // 跳转定义：自动打开未加载的目标文件并定位到 UTF-16 位置（0 基 line1/char2）。
+    assert(ed.lsp_request_definition())
+    let _ = ed.lsp_wait_for_pending(3000i64)
+    assert(ed.docs[ed.workspace.active].path == target_path)
+    let cur = ed.docs[ed.workspace.active].selection.cursor
+    assert(cur.line == 1usize && cur.col == 2usize)
+    assert(ed.status.contains("Definition:"))
+
+    // 关闭目标标签：同步表移除并发送 didClose。
+    let _ = ed.close_active()
+    assert(ed.lsp_docs.len() == 1usize)
+
+    ed.lsp_stop(true)
+    assert(!ed.lsp_enabled && ed.lsp.closed)
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
@@ -1868,5 +2033,6 @@ fn main() {
     check_file_watch()
     check_lsp_protocol()
     check_lsp_stdio_transport()
+    check_lsp_editor_integration()
     println("interaction_check=ok")
 }

@@ -75,6 +75,20 @@ impl Document {
         }
     }
 
+    /// 用外部/服务端返回的全文替换缓冲（格式化、重命名等），保留脏标记语义。
+    fn set_text(&mut self, text: str): bool {
+        let norm = normalize_text(text)
+        if norm == self.buffer.text() {
+            return false
+        }
+        self.buffer = TextBuffer::from_text(norm)
+        let clamped = self.buffer.clamp_position(self.selection.cursor)
+        self.selection = Selection::caret(clamped)
+        self.history = History::new()
+        self.preferred_active = false
+        return true
+    }
+
     /// 磁盘内容被外部（项目替换）改写后重载缓冲，丢弃撤销历史并清空选区。
     fn reload_from_disk(&mut self): bool {
         match read_text(self.path) {
