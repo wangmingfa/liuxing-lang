@@ -9,6 +9,7 @@ use @editor::Editor
 use @search::count_matches
 use @syntax::tokenize_line
 use @syntax::TokenKind
+use @selection::Position
 use @workspace::short_name
 use lxui::bitmap::Bitmap
 use lxui::color::Color
@@ -27,6 +28,118 @@ use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::TextSpan
 use lxui::widget::Widget
+
+// 应用壳几何常量：build_shell 的固定布局与 hit_test/坐标换算共用，避免两套数字漂移。
+pub const MENU_HEIGHT: f32 = 32.0f32
+pub const SIDEBAR_WIDTH: f32 = 200.0f32
+pub const SIDEBAR_PAD: f32 = 8.0f32
+pub const SIDEBAR_GAP: f32 = 2.0f32
+pub const SIDEBAR_HEADER_H: f32 = 14.4f32
+pub const SIDEBAR_ITEM_H: f32 = 32.0f32
+pub const TAB_BAR_HEIGHT: f32 = 32.0f32
+pub const TAB_WIDTH: f32 = 120.0f32
+pub const EDITOR_PAD: f32 = 8.0f32
+pub const EDITOR_GAP: f32 = 4.0f32
+pub const LINE_HEIGHT: f32 = 15.6f32
+pub const STATUS_HEIGHT: f32 = 24.0f32
+pub const SEP_WIDTH: f32 = 1.0f32
+pub const LINE_TEXT_OFFSET: f32 = 54.6f32
+pub const CHAR_WIDTH: f32 = 7.8f32
+
+fn editor_origin_x(): f32 {
+    return SIDEBAR_WIDTH + SEP_WIDTH
+}
+
+fn tabs_top(): f32 {
+    return MENU_HEIGHT + EDITOR_PAD
+}
+
+fn lines_top(): f32 {
+    return MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP
+}
+
+fn sidebar_items_top(): f32 {
+    return MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP
+}
+
+fn line_text_x(): f32 {
+    return editor_origin_x() + EDITOR_PAD + LINE_TEXT_OFFSET
+}
+
+/// 按窗口高度计算编辑区可见行数（窗口 resize 后同步到 `Editor.viewport_lines`）。
+pub fn viewport_lines_for(height: f32): usize {
+    let avail = height - MENU_HEIGHT - SEP_WIDTH - STATUS_HEIGHT - EDITOR_PAD * 2.0f32 - TAB_BAR_HEIGHT - EDITOR_GAP
+    if avail <= LINE_HEIGHT {
+        return 1usize
+    }
+    return (avail / LINE_HEIGHT) as usize
+}
+
+/// 点击命中目标。
+pub copy enum HitTarget {
+    None,
+    Sidebar(usize),
+    Tab(usize),
+    Editor(Position),
+}
+
+/// 坐标换算：侧栏行（文件树直接子项）。
+pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
+    if x < 0.0f32 || x >= SIDEBAR_WIDTH || y < sidebar_items_top() {
+        return -1i64
+    }
+    let idx = ((y - sidebar_items_top()) / SIDEBAR_ITEM_H) as i64
+    if idx < 0i64 || idx >= ed.workspace.tree.len() as i64 {
+        return -1i64
+    }
+    return idx
+}
+
+/// 坐标换算：标签栏第几个标签（每个固定 `TAB_WIDTH`）。
+pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
+    if x < editor_origin_x() + EDITOR_PAD || y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
+        return -1i64
+    }
+    let idx = ((x - editor_origin_x() - EDITOR_PAD) / TAB_WIDTH) as i64
+    if idx < 0i64 || idx >= ed.docs.len() as i64 {
+        return -1i64
+    }
+    return idx
+}
+
+/// 坐标换算：编辑区文本位置（视口内行 + 粗略按等宽字符估算列；Document 会再钳制）。
+pub fn editor_pos_at(ed: &Editor, x: f32, y: f32): Option<Position> {
+    if !ed.has_active() || x < editor_origin_x() + EDITOR_PAD || y < lines_top() {
+        return Option::None
+    }
+    let row = ((y - lines_top()) / LINE_HEIGHT) as i64
+    if row < 0i64 || row >= ed.viewport_lines as i64 {
+        return Option::None
+    }
+    let line = ed.viewport_top + row as usize
+    let mut col = 0usize
+    if x > line_text_x() {
+        col = ((x - line_text_x()) / CHAR_WIDTH) as usize
+    }
+    return Option::Some(Position::new(line, col))
+}
+
+/// 统一命中测试：侧栏文件项 > 标签页 > 编辑区。
+pub fn hit_test(ed: &Editor, x: f32, y: f32): HitTarget {
+    let side = sidebar_index_at(ed, x, y)
+    if side >= 0i64 {
+        return HitTarget::Sidebar(side as usize)
+    }
+    let tab = tab_index_at(ed, x, y)
+    if tab >= 0i64 {
+        return HitTarget::Tab(tab as usize)
+    }
+    let target = match editor_pos_at(ed, x, y) {
+        Option::Some(pos) => HitTarget::Editor(pos),
+        Option::None => HitTarget::None,
+    }
+    return target
+}
 
 fn line_label(line_no: usize): str {
     if line_no < 10 {
@@ -81,6 +194,17 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         }
     }
 
+    let mut side_children: Vec<Widget> = Vec::new()
+    let explorer = ui`<text size="12">EXPLORER</text>`
+    for w in explorer {
+        side_children.push(w)
+    }
+    side_children.push(Widget::scroll(file_nodes))
+    let sidebar = Widget::container(
+        Style::column().gap(SIDEBAR_GAP).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
+        side_children,
+    )
+
     let mut tab_nodes: Vec<Widget> = Vec::new()
     let mut ti = 0usize
     while ti < ed.docs.len() {
@@ -88,17 +212,28 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         let marker = if ti == ed.workspace.active { "● " } else { "  " }
         let dirty = if ed.docs[ti].is_dirty() { " *" } else { "" }
         let frag = ui`<text size="13">${marker}${name}${dirty}</text>`
+        let mut tab_kids: Vec<Widget> = Vec::new()
         for w in frag {
-            tab_nodes.push(w)
+            tab_kids.push(w)
         }
+        tab_nodes.push(Widget::container(
+                Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
+                tab_kids,
+            ))
         ti = ti + 1
     }
     if tab_nodes.len() == 0 {
         let none = ui`<text size="13">No tabs</text>`
+        let mut tab_kids: Vec<Widget> = Vec::new()
         for w in none {
-            tab_nodes.push(w)
+            tab_kids.push(w)
         }
+        tab_nodes.push(Widget::container(
+                Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
+                tab_kids,
+            ))
     }
+    let tabs_widget = Widget::tabs(tab_nodes)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
@@ -161,24 +296,50 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         }
     }
 
-    let shell = ui`<column gap="0" p="0">
-      <menu-bar>...${menus}</menu-bar>
-      <row gap="0" p="0">
-        <column gap="2" p="8">
-          <text size="12">EXPLORER</text>
-          <scroll>...${file_nodes}</scroll>
-        </column>
-        <separator/>
-        <column gap="4" p="8">
-          <tabs>...${tab_nodes}</tabs>
-          <scroll>...${line_nodes}</scroll>
-        </column>
-      </row>
-      <separator/>
-      <row gap="8" p="4"><text size="12">${status}</text></row>
-    </column>`
+    let mut editor_children: Vec<Widget> = Vec::new()
+    editor_children.push(tabs_widget)
+    editor_children.push(Widget::scroll(line_nodes))
+    let editor = Widget::container(
+        Style::column().gap(EDITOR_GAP).p(EDITOR_PAD).w_fill().h_fill(),
+        editor_children,
+    )
+    let vsep = Widget::container(
+        Style::column().w(SEP_WIDTH).h_fill().bg(theme.border),
+        Vec::new(),
+    )
+    let mut main_children: Vec<Widget> = Vec::new()
+    main_children.push(sidebar)
+    main_children.push(vsep)
+    main_children.push(editor)
+    let main_row = Widget::container(
+        Style::row().gap(0.0f32).p(0.0f32).w_fill().h_fill(),
+        main_children,
+    )
 
-    let root = Widget::container(Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background), shell)
+    let mut shell_children: Vec<Widget> = Vec::new()
+    let menu_frag = ui`<menu-bar>...${menus}</menu-bar>`
+    for w in menu_frag {
+        shell_children.push(w)
+    }
+    shell_children.push(main_row)
+    shell_children.push(Widget::container(
+            Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
+            Vec::new(),
+        ))
+    let mut status_kids: Vec<Widget> = Vec::new()
+    let status_frag = ui`<text size="12">${status}</text>`
+    for w in status_frag {
+        status_kids.push(w)
+    }
+    shell_children.push(Widget::container(
+            Style::row().gap(8.0f32).p(4.0f32).w_fill().h(STATUS_HEIGHT),
+            status_kids,
+        ))
+
+    let root = Widget::container(
+        Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background),
+        shell_children,
+    )
     return root
 }
 

@@ -3,22 +3,39 @@
 // 已知平台缺口（见 `.agents/TASKS.md` 与 `packages/lxpf/input.lx` 的 TODO）：
 // - 只有 keyCode，没有字符文本/修饰键/IME；这里按 macOS 虚拟键码映射编辑键与
 //   基础 ASCII 字符（无 Shift/Ctrl/Command 组合，非 macOS 平台当前为 stub）。
-// - 鼠标按键只上报按下坐标，没有移动/抬起/滚轮/窗口 resize；点击选区与滚动条留待补齐。
+// - 触摸板精确滚动/多键修饰组合仍待 lxpf 补事件；窗口 resize 通过每帧查询
+//   `window_width`/`window_height` 兜底。
 // - 每帧全量重绘；增量 damage 呈现留待后续。
 
 use @editor::Editor
+use @selection::Position
+use @view::editor_pos_at
+use @view::hit_test
 use @view::render_frame
+use @view::viewport_lines_for
+use @view::HitTarget
 use lxpf::input::event_key
+use lxpf::input::event_mouse_button
+use lxpf::input::event_mouse_kind
+use lxpf::input::event_mouse_x
+use lxpf::input::event_mouse_y
+use lxpf::input::event_scroll_delta
 use lxpf::input::wait_event
 use lxpf::input::EVENT_KEY
 use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_NONE
 use lxpf::input::EVENT_QUIT
+use lxpf::input::EVENT_SCROLL
+use lxpf::input::MOUSE_BUTTON_LEFT
+use lxpf::input::MOUSE_DOWN
+use lxpf::input::MOUSE_DRAG
+use lxpf::input::MOUSE_UP
 use lxpf::present::present_frame_rgba
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_width
+use lxui::bitmap::Bitmap
 
 fn mac_char(code: i32): str {
     // macOS 虚拟键码 → 未加 Shift 的基础 ASCII（覆盖常用字母/数字/符号）。
@@ -92,28 +109,118 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
         ed.status = "Window creation failed"
         return ed
     }
-    let mut bmp = render_frame(&ed, width as f32, height as f32, 1.0f32)
-    let _ = present_frame_rgba(window, &bmp.pixels[..], bmp.width, bmp.height, bmp.width * 4)
+    let mut cur_w = width
+    let mut cur_h = height
+    let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+    let refresh = (ed: &Editor): Bitmap => {
+        let ww0 = window_width(window)
+        let wh0 = window_height(window)
+        let fw0 = if ww0 > 0 { ww0 } else { width }
+        let fh0 = if wh0 > 0 { wh0 } else { height }
+        let bmp0 = render_frame(ed, fw0 as f32, fh0 as f32, 1.0f32)
+        let _ = present_frame_rgba(window, &bmp0.pixels[..], bmp0.width, bmp0.height, bmp0.width * 4)
+        return bmp0
+    }
+    let mut bmp = refresh(&ed)
+    let mut dragging = false
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
+
+        // 窗口 resize 没有独立事件：每轮（含 16ms 超时）查询内容区尺寸并同步视口。
+        let ww = window_width(window)
+        let wh = window_height(window)
+        let fw = if ww > 0 { ww } else { cur_w }
+        let fh = if wh > 0 { wh } else { cur_h }
+        if fw != cur_w || fh != cur_h {
+            cur_w = fw
+            cur_h = fh
+            let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+            bmp = refresh(&ed)
+        }
+
         if ev == EVENT_QUIT {
             running = false
         } else if ev == EVENT_KEY {
             let code = event_key(window)
             // TODO(winc-m2): lxpf 按键尚未携带修饰键/文本与 IME；先按虚拟键码驱动基础编辑。
             if handle_code(&mut ed, code) {
-                let ww = window_width(window)
-                let wh = window_height(window)
-                let fw = if ww > 0 { ww } else { width }
-                let fh = if wh > 0 { wh } else { height }
-                bmp = render_frame(&ed, fw as f32, fh as f32, 1.0f32)
-                let _ = present_frame_rgba(window, &bmp.pixels[..], bmp.width, bmp.height, bmp.width * 4)
+                bmp = refresh(&ed)
             }
         } else if ev == EVENT_MOUSE {
-            // TODO(winc-m2): 鼠标点击定位光标/标签/文件树需 lxpf 提供按下/抬起/坐标语义与窗口内布局命中。
+            let kind = event_mouse_kind(window)
+            let button = event_mouse_button(window)
+            let mx = event_mouse_x(window) as f32
+            let my = event_mouse_y(window) as f32
+            let mut changed = false
+            if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                let target = hit_test(&ed, mx, my)
+                match target {
+                    HitTarget::Sidebar(idx) => {
+                        dragging = false
+                        if idx < ed.workspace.tree.len() {
+                            let ent_path = ed.workspace.tree[idx].path
+                            let ent_is_dir = ed.workspace.tree[idx].is_dir
+                            if ent_is_dir {
+                                ed.refresh_tree()
+                                ed.status = "Dir " + ent_path
+                                changed = true
+                            } else {
+                                let opened = ed.open_file(ent_path)
+                                match opened {
+                                    Result::Ok(_) => {
+                                        changed = true
+                                    }
+                                    Result::Err(msg) => {
+                                        ed.status = msg
+                                        changed = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HitTarget::Tab(idx) => {
+                        dragging = false
+                        if ed.switch_to(idx) {
+                            changed = true
+                        }
+                    }
+                    HitTarget::Editor(pos) => {
+                        if ed.click_at(pos.line, pos.col) {
+                            dragging = true
+                            changed = true
+                        }
+                    }
+                    HitTarget::None => {
+                        dragging = false
+                    }
+                }
+            } else if kind == MOUSE_DRAG && dragging {
+                match editor_pos_at(&ed, mx, my) {
+                    Option::Some(pos) => {
+                        if ed.extend_selection_to(pos) {
+                            changed = true
+                        }
+                    }
+                    Option::None => {}
+                }
+            } else if kind == MOUSE_UP {
+                dragging = false
+            }
+            if changed {
+                bmp = refresh(&ed)
+            }
+        } else if ev == EVENT_SCROLL {
+            let delta = event_scroll_delta(window)
+            if delta != 0 {
+                let steps = if delta > 0 { delta / 12 + 1 } else { (-delta) / 12 + 1 }
+                let lines = if delta > 0 { -(steps as i64) } else { steps as i64 }
+                if ed.scroll_by(lines) {
+                    bmp = refresh(&ed)
+                }
+            }
         } else if ev == EVENT_NONE {
-            // wait_event 超时：无事件时不重绘，继续等待。
+            // wait_event 超时：无事件时不重绘，继续等待（上面的 resize 检查已处理）。
         }
     }
     let _ = window_destroy(window)

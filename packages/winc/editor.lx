@@ -283,6 +283,28 @@ impl Editor {
         return true
     }
 
+    /// 鼠标点击/拖拽定位：把光标落到 `(line, col)`（超出文档则钳制）。
+    fn click_at(&mut self, line: usize, col: usize): bool {
+        if !self.has_active() {
+            return false
+        }
+        let idx = self.workspace.active
+        self.docs[idx].move_to(Position::new(line, col), false)
+        self.ensure_cursor_visible()
+        return true
+    }
+
+    /// 窗口尺寸变化后更新可见行数并保证光标仍在视口内。
+    fn set_viewport_lines(&mut self, lines: usize): bool {
+        let next = if lines == 0usize { 1usize } else { lines }
+        if next == self.viewport_lines {
+            return false
+        }
+        self.viewport_lines = next
+        self.ensure_cursor_visible()
+        return true
+    }
+
     fn copy_selection(&mut self): str {
         if !self.has_active() {
             return ""

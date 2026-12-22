@@ -102,8 +102,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   扫描根目录生成 `tree`（目录在前、同类按名升序），`view.lx` 侧栏显示 `▸` 目录与 `●` 活动文件，
   `main.lx` 支持 `--root <dir>`（未指定时按文件父目录或位置目录参数解析）并在摘要输出 `tree=N`；
   `fileio.lx` 文本读写改用严格 UTF-8 便捷 API。
+- 已落地鼠标/滚轮/resize（M2 第三批）：`lxpf::input` 补 `event_mouse_kind/button/x/y`、
+  `event_scroll_delta` 与 `EVENT_SCROLL`；`platform.c` 补齐 NSEvent 左右中键按下/抬起/拖动/
+  移动/滚轮事件、内容区坐标转左上原点、`window_width/height` 实时读取 contentView bounds、
+  开启 `setAcceptsMouseMovedEvents`；`view.lx` 固定壳几何常量（侧栏 200 / 标签 120 / 行高 15.6）
+  并提供 `hit_test`/`editor_pos_at`/`viewport_lines_for`；`editor.lx` 补 `click_at`/`set_viewport_lines`；
+  `app.lx` 支持点击侧栏文件打开、点击标签切换、编辑区点击与拖拽选区、滚轮滚动、每帧轮询窗口
+  resize 并重排视口。`interaction_check` 新增命中测试/点击拖拽/resize 断言。
 - 仍待补：`ui` DSL 多 span 标签；真实键位的
-  修饰键/文本输入/IME、鼠标点击定位、滚轮滚动与窗口 resize。
+  修饰键/文本输入/IME、独立窗口 resize 事件、触摸板精确滚动与 damage 增量重绘。
 - 性能：未传 `--out` 时不再渲染/编码 PNG（默认摘要命令约 0.1s）；`--out` 的位图快照仍受
   `lxui::png::encode` 大图慢的已知 P2 缺口影响，因此编码路径改为输出即时进度日志（stderr）：
   开始渲染、渲染完成、PNG 编码百分比/阶段（每 ≥5% 一条，最终 100%）与写入提示。进度来自
@@ -167,7 +174,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 | `core::file` 没有目录枚举/文件类型判断/文本读取便捷 API | 无法列出项目文件树、无法直接读整文件 | `core/file.lx` | M2 第二批已补 `list_dir`/`DirEntry`/`is_dir`/`is_file`/`read_to_string`/`write_string`；Winc 文件树与文本读写已切换 |
 | `lxui` 的 `rich_text` 没有多样式 span / token 着色，只有单色 `Text` | 编辑区无法按语法 token 着色 | `packages/lxui/widget.lx` | M2 第一批已补 `Content::RichText`/`TextSpan`/`rich_spans` 与绘制；`ui` DSL 多 span 标签仍待补 |
 | `lxui` 缺可编辑文本视图（选区/光标/键盘消费/IME/剪贴板/滚动视口） | 无法完成真实编辑区交互 | 见 `.agents/TASKS.md` 已有条目，M2 前补 TODO 到对应 Widget/事件处理点 | M2 |
-| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba` 与最小窗口循环；字符/修饰键/IME/鼠标完整序列/resize 仍待补 |
+| `lxpf` 窗口与事件层仅有 `window_create`/最小按键事件，缺文本输入、修饰键、鼠标按键/滚轮、重绘循环与 IME | 无法启动可用桌面窗口 | `packages/lxpf/input.lx`（以及后续窗口事件绑定） | M2 第一批已补 `wait_event`/`present_frame_rgba`；第三批补鼠标按下/抬起/拖动/移动、滚轮与窗口尺寸实时查询（resize 轮询兜底）；字符/修饰键/IME 与独立 resize 事件仍待补 |
 | 跨包消费 `#[derive(Eq)]` 公开枚举报 `LX0249 未定义 trait Eq` | M1 模型测试不能用 `==` 比较 `TokenKind` | `crates/lx/src/derive.rs`（`impl_block`；临时用 `kind_code/same_kind` 绕开） | 编译器修复后回收绕开代码 |
 | `let x = match ...` 无类型标注时 struct 分支推断为空；`panic()` 在非 void match 分支按 `fn_ret` 生成 `(void)0` 导致 C 编译失败 | M1 的 `Document::/File` 包装被迫写类型标注、避开 panic 分支表达式 | `crates/lx/src/codegen.rs`（`gen_let` 与 `"panic"` 分支） | 编译器修复后清理绕开写法 |
 | `lxui::png::encode` 在 960×600 大图上耗时约 40s（320×200 约 2.4s，随像素数超线性增长） | Winc 默认快照演示与测试很慢 | `packages/lxui/png.lx`（`encode` 顶部） | 后续性能任务：分析 optimal LZ77/动态 Huffman 或滤波热点；M1 测试用小视口 320×200 规避 |

@@ -39,10 +39,18 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #define NSAnyEventMask           (~0UL)
 #define NSKeyDown                10
 #define NSLeftMouseDown          1
-#define NSRightMouseDown         2
-#define NSOtherMouseDown         3
+#define NSLeftMouseUp            2
+#define NSRightMouseDown         3
+#define NSRightMouseUp           4
+#define NSMouseMoved             5
+#define NSLeftMouseDragged       6
+#define NSRightMouseDragged      7
+#define NSScrollWheel           22
+#define NSOtherMouseDown        25
+#define NSOtherMouseUp          26
+#define NSOtherMouseDragged     27
 #define NSWindowBecomingKey     16
-#define NSApplicationDefined    14
+#define NSApplicationDefined    15
 
 typedef CGPoint NSPoint;
 typedef long NSInteger;
@@ -73,6 +81,7 @@ typedef struct PlatformGlyphInfo {
 #define PLATFORM_EVENT_KEY     2
 #define PLATFORM_EVENT_MOUSE   3
 #define PLATFORM_EVENT_FOCUS   4
+#define PLATFORM_EVENT_SCROLL  5
 
 /* ========== 窗口 ========== */
 
@@ -108,6 +117,9 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
     ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_makeKey, app);
 
+    SEL sel_accepts = sel_registerName("setAcceptsMouseMovedEvents:");
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
+
     g_window_w = w;
     g_window_h = h;
     return windowInit;
@@ -130,10 +142,25 @@ int32_t lxpf_window_destroy(void* window) {
 #endif
 }
 
+#ifdef __APPLE__
+/* 读取 NSWindow contentView 的 bounds 尺寸（窗口 resize 后实时生效）。 */
+static int32_t lxpf_content_dim(void* window, int want_width) {
+    if (!window) return 0;
+    SEL sel_contentView = sel_registerName("contentView");
+    id cv = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
+    if (!cv) return 0;
+    SEL sel_bounds = sel_registerName("bounds");
+    CGRect b = ((CGRect(*)(id, SEL))objc_msgSend)(cv, sel_bounds);
+    if (want_width) return (int32_t)b.size.width;
+    return (int32_t)b.size.height;
+}
+#endif
+
 int32_t lxpf_window_width(void* window) {
 #ifdef __APPLE__
-    (void)window;
-    return g_window_w;
+    int32_t w = lxpf_content_dim(window, 1);
+    if (w > 0) g_window_w = w;
+    return w > 0 ? w : g_window_w;
 #else
     (void)window;
     return 0;
@@ -142,8 +169,9 @@ int32_t lxpf_window_width(void* window) {
 
 int32_t lxpf_window_height(void* window) {
 #ifdef __APPLE__
-    (void)window;
-    return g_window_h;
+    int32_t h = lxpf_content_dim(window, 0);
+    if (h > 0) g_window_h = h;
+    return h > 0 ? h : g_window_h;
 #else
     (void)window;
     return 0;
@@ -180,8 +208,13 @@ int32_t lxpf_poll_event(void* window) {
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
     if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
-    if (type == NSLeftMouseDown || type == NSRightMouseDown || type == NSOtherMouseDown)
+    if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
+        type == NSRightMouseDown || type == NSRightMouseUp ||
+        type == NSOtherMouseDown || type == NSOtherMouseUp ||
+        type == NSMouseMoved || type == NSLeftMouseDragged ||
+        type == NSRightMouseDragged || type == NSOtherMouseDragged)
         return PLATFORM_EVENT_MOUSE;
+    if (type == NSScrollWheel) return PLATFORM_EVENT_SCROLL;
     if (type == NSWindowBecomingKey) return PLATFORM_EVENT_FOCUS;
     if (type == NSApplicationDefined) return PLATFORM_EVENT_QUIT;
     return PLATFORM_EVENT_NONE;
@@ -226,8 +259,13 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
     if (type == NSKeyDown) return PLATFORM_EVENT_KEY;
-    if (type == NSLeftMouseDown || type == NSRightMouseDown || type == NSOtherMouseDown)
+    if (type == NSLeftMouseDown || type == NSLeftMouseUp ||
+        type == NSRightMouseDown || type == NSRightMouseUp ||
+        type == NSOtherMouseDown || type == NSOtherMouseUp ||
+        type == NSMouseMoved || type == NSLeftMouseDragged ||
+        type == NSRightMouseDragged || type == NSOtherMouseDragged)
         return PLATFORM_EVENT_MOUSE;
+    if (type == NSScrollWheel) return PLATFORM_EVENT_SCROLL;
     if (type == NSWindowBecomingKey) return PLATFORM_EVENT_FOCUS;
     if (type == NSApplicationDefined) return PLATFORM_EVENT_QUIT;
     return PLATFORM_EVENT_NONE;
@@ -251,16 +289,57 @@ int32_t lxpf_event_key(void* window) {
 #endif
 }
 
-int32_t lxpf_event_mouse_x(void* window) {
 #ifdef __APPLE__
-    (void)window;
+static int lxpf_is_mouse_or_scroll(unsigned long type) {
+    return type == NSLeftMouseDown || type == NSLeftMouseUp ||
+           type == NSRightMouseDown || type == NSRightMouseUp ||
+           type == NSOtherMouseDown || type == NSOtherMouseUp ||
+           type == NSMouseMoved || type == NSLeftMouseDragged ||
+           type == NSRightMouseDragged || type == NSOtherMouseDragged ||
+           type == NSScrollWheel;
+}
+#endif
+
+int32_t lxpf_event_mouse_kind(void* window) {
+#ifdef __APPLE__
     if (!g_last_event) return 0;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
-    if (type != NSLeftMouseDown && type != NSRightMouseDown && type != NSOtherMouseDown)
-        return 0;
+    if (type == NSLeftMouseDown || type == NSRightMouseDown || type == NSOtherMouseDown) return 1;
+    if (type == NSLeftMouseUp || type == NSRightMouseUp || type == NSOtherMouseUp) return 2;
+    if (type == NSLeftMouseDragged || type == NSRightMouseDragged || type == NSOtherMouseDragged) return 3;
+    if (type == NSMouseMoved) return 4;
+    return 0;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_event_mouse_button(void* window) {
+#ifdef __APPLE__
+    if (!g_last_event) return 0;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (type == NSRightMouseDown || type == NSRightMouseUp || type == NSRightMouseDragged) return 1;
+    if (type == NSOtherMouseDown || type == NSOtherMouseUp || type == NSOtherMouseDragged) return 2;
+    return 0;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_event_mouse_x(void* window) {
+#ifdef __APPLE__
+    if (!g_last_event) return 0;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (!lxpf_is_mouse_or_scroll(type)) return 0;
     SEL sel_loc = sel_registerName("locationInWindow");
     NSPoint pt = ((NSPoint(*)(id, SEL))objc_msgSend)(g_last_event, sel_loc);
-    return (int32_t)pt.x;
+    int32_t w = lxpf_window_width(window);
+    int32_t x = (int32_t)pt.x;
+    if (x < 0) x = 0;
+    if (w > 0 && x > w) x = w;
+    return x;
 #else
     (void)window;
     return 0;
@@ -269,14 +348,34 @@ int32_t lxpf_event_mouse_x(void* window) {
 
 int32_t lxpf_event_mouse_y(void* window) {
 #ifdef __APPLE__
+    if (!g_last_event) return 0;
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
+    if (!lxpf_is_mouse_or_scroll(type)) return 0;
+    SEL sel_loc = sel_registerName("locationInWindow");
+    NSPoint pt = ((NSPoint(*)(id, SEL))objc_msgSend)(g_last_event, sel_loc);
+    int32_t h = lxpf_window_height(window);
+    /* NSWindow 坐标原点在左下；Winc/lxui 位图以左上为原点。 */
+    int32_t y = h - (int32_t)pt.y;
+    if (y < 0) y = 0;
+    if (h > 0 && y > h) y = h;
+    return y;
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_event_scroll_delta(void* window) {
+#ifdef __APPLE__
     (void)window;
     if (!g_last_event) return 0;
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(g_last_event, sel_registerName("type"));
-    if (type != NSLeftMouseDown && type != NSRightMouseDown && type != NSOtherMouseDown)
-        return 0;
-    SEL sel_loc = sel_registerName("locationInWindow");
-    NSPoint pt = ((NSPoint(*)(id, SEL))objc_msgSend)(g_last_event, sel_loc);
-    return (int32_t)pt.y;
+    if (type != NSScrollWheel) return 0;
+    SEL sel_delta = sel_registerName("scrollingDeltaY");
+    double dy = ((double(*)(id, SEL))objc_msgSend)(g_last_event, sel_delta);
+    if (dy > 0.0) return (int32_t)(dy + 0.5);
+    if (dy < 0.0) return (int32_t)(dy - 0.5);
+    return 0;
 #else
     (void)window;
     return 0;

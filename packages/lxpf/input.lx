@@ -1,8 +1,9 @@
 // 事件（L0 收事件）——extern 声明 + C shim（macOS NSEvent 轮询已实现，其余平台 stub）。
 //
-// TODO(winc-m2): 已补带超时等待的 `wait_event` 供 Winc 真实窗口循环使用；仍缺
-// 文本输入/IME、修饰键（Shift/Ctrl/Cmd）、鼠标移动/抬起/滚轮、窗口尺寸变化/重绘
-// 触发事件。见 `.agents/TASKS.md` 的 lxpf 窗口事件模型剩余条目。
+// TODO(winc-m2): 已补带超时等待的 `wait_event`、鼠标按下/抬起/拖动/移动与滚轮
+// 事件；仍缺文本输入/IME、修饰键（Shift/Ctrl/Cmd）与窗口 resize 事件（Winc 每帧
+// 轮询 `window_width`/`window_height` 兜底）。见 `.agents/TASKS.md` 的 lxpf 窗口
+// 事件模型剩余条目。
 
 /// 事件类型码。
 pub const EVENT_NONE: i32 = 0
@@ -10,6 +11,19 @@ pub const EVENT_QUIT: i32 = 1
 pub const EVENT_KEY: i32 = 2
 pub const EVENT_MOUSE: i32 = 3
 pub const EVENT_FOCUS: i32 = 4
+pub const EVENT_SCROLL: i32 = 5
+
+/// 鼠标事件细分（`event_mouse_kind` 返回值；0 表示非鼠标事件）。
+pub const MOUSE_NONE: i32 = 0
+pub const MOUSE_DOWN: i32 = 1
+pub const MOUSE_UP: i32 = 2
+pub const MOUSE_DRAG: i32 = 3
+pub const MOUSE_MOVE: i32 = 4
+
+/// 鼠标按键（`event_mouse_button` 返回值）。
+pub const MOUSE_BUTTON_LEFT: i32 = 0
+pub const MOUSE_BUTTON_RIGHT: i32 = 1
+pub const MOUSE_BUTTON_OTHER: i32 = 2
 
 /// 轮询下一事件：返回事件类型码（EVENT_*），无事件返回 EVENT_NONE。
 /// macOS：NSEvent nextEventMatchingMask:untilDate:inMode:dequeue:
@@ -29,10 +43,22 @@ pub extern fn wait_event(window: Ptr<()>, timeout_ms: i32): i32;
 #[ffi(symbol = "lxpf_event_key", borrow = ["window"])]
 pub extern fn event_key(window: Ptr<()>): i32;
 
-/// 鼠标事件：返回 X 坐标（0=无鼠标事件）。
+/// 鼠标事件细分：`MOUSE_DOWN`/`MOUSE_UP`/`MOUSE_DRAG`/`MOUSE_MOVE`，非鼠标返回 `MOUSE_NONE`。
+#[ffi(symbol = "lxpf_event_mouse_kind", borrow = ["window"])]
+pub extern fn event_mouse_kind(window: Ptr<()>): i32;
+
+/// 鼠标按键：`MOUSE_BUTTON_LEFT`/`RIGHT`/`OTHER`。
+#[ffi(symbol = "lxpf_event_mouse_button", borrow = ["window"])]
+pub extern fn event_mouse_button(window: Ptr<()>): i32;
+
+/// 鼠标事件：返回内容区左上角为原点的 X 坐标（像素，0=无鼠标事件）。
 #[ffi(symbol = "lxpf_event_mouse_x", borrow = ["window"])]
 pub extern fn event_mouse_x(window: Ptr<()>): i32;
 
-/// 鼠标事件：返回 Y 坐标。
+/// 鼠标事件：返回内容区左上角为原点的 Y 坐标（像素，已从 macOS 左下原点翻转）。
 #[ffi(symbol = "lxpf_event_mouse_y", borrow = ["window"])]
 pub extern fn event_mouse_y(window: Ptr<()>): i32;
+
+/// 滚轮事件（`EVENT_SCROLL`）：返回纵向滚动增量；正数向上、负数向下（可能为 0）。
+#[ffi(symbol = "lxpf_event_scroll_delta", borrow = ["window"])]
+pub extern fn event_scroll_delta(window: Ptr<()>): i32;

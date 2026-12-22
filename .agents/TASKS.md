@@ -15,7 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮已落地；剩余 M2 缺口见下方 P2 行） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText）、`packages/lxpf/`（wait_event/present_frame_rgba）、`.agents/TASKS.md` |
+| 复刻 Winc 桌面编辑器（M1 无头垂直切片已合入 main；M2 交互编辑器壳第一/二/三/四批：`Editor` 多标签/选区/剪贴板/滚动/查找/连续输入合并、token 富文本着色、lxpf 最小真实窗口循环、真实目录文件树与活动文件高亮、鼠标命中/点击拖拽/滚轮/窗口 resize 轮询已落地；下一步补齐 `ui` DSL 多 span 富文本标签与 lxpf 文本/修饰键/IME 事件，再推进 M2/M3） | doubao-agent | `feat/winc-replica` | 12-22 | `docs/design/流星语言Winc复刻设计-v1.md`、`packages/winc/`、`crates/lx/tests/winc.rs`、`packages/lxui/`（TextSpan/RichText/DSL）、`packages/lxpf/`（事件/呈现/输入）、`.agents/TASKS.md` |
 
 
 
@@ -38,7 +38,7 @@
 | P1 | 闭包经函数指针返回 `Vec<T>` 得到垃圾值（如 `fn(i32): Vec<i32>` 形参传 `(n) => { let mut v = Vec::new(); v.push(n); v }`，调用方读到错误长度/数据；尾表达式与 `return v` 均复现，返回含 `Vec` 字段的 struct 正常） | 中 | `crates/lx/src/codegen.rs`、`crates/lx/src/sema.rs` | 12-22 lxui 布局构建期 API 踩坑发现（`BuildCtx::container` 回调因此改 `&mut Vec<Widget>` 追加参数）；验收：最小回归通过，闭包返回 `Vec` 与命名函数一致 |
 | P2 | 块体闭包显式 `return` 且没有期望返回类型时 sema 推成 `()`（如 `let f = (x: i32) => { return x > 0 }` 报 LX0211；有 `fn(...): bool` 期望类型位置已正常，见 `tests/core/closure_block_return.lx`） | 小 | `crates/lx/src/sema.rs` | 12-22 Winc 文件树 `sort_by` 闭包发现；验收：无期望类型的块体闭包按 `return` 表达式推断返回类型，补最小回归 |
 | P2 | lxui 富文本多样式 span 剩余：`Content::RichText`/`TextSpan`/`Widget::rich_spans` 与按 span 绘制已落地并接入 Winc token 着色；剩余 `ui` DSL 多 span 标签（`rich-spans`）、字重/背景/下划线等样式、跨 span 断行布局断言与 `lxui` 回归 | 中 | `packages/lxui/widget.lx`、`packages/lxui/dsl.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M2 第一批：`rich_spans` 直接 API 已用（TODO 在 `widget.lx` 注释）；验收：DSL 可直接声明多 span 富文本且富文本示例测试通过 |
-| P2 | lxpf 窗口事件模型剩余：macOS `wait_event`（带超时等待，避免忙等）与 `present_frame_rgba`（切片传像素）已落地、Winc `--window` 可用虚拟键码驱动最小编辑；仍缺文本/字符与 IME、修饰键（Shift/Ctrl/Cmd）、鼠标按下/移动/抬起/滚轮与窗口 resize 事件、damage 增量重绘 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第一批：TODO 保留在 `packages/lxpf/input.lx` 与 `packages/winc/app.lx`；验收：事件携带字符/修饰键/鼠标完整序列，Winc 可完成点击定位、快捷键与滚轮 |
+| P2 | lxpf 窗口事件模型剩余：macOS `wait_event`、`present_frame_rgba`、鼠标按下/抬起/拖动/移动、滚轮事件、`event_mouse_kind/button/x/y` + `event_scroll_delta` 已落地，`window_width/height` 实时查询 contentView bounds，Winc `--window` 可点击侧栏/标签、点击拖拽选区、滚轮滚动并按帧轮询 resize；仍缺文本/字符与 IME、修饰键（Shift/Ctrl/Cmd）、独立窗口 resize 事件、触摸板精确滚动、damage 增量重绘 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第三批：TODO 保留在 `packages/lxpf/input.lx` 与 `packages/winc/app.lx`；验收：事件携带字符/修饰键与 resize，Winc 可完成修饰键快捷键与 IME 输入 |
 | P2 | 跨包 `#[derive(Eq)]` 消费失败：公开枚举在定义包内可比较，但下游包 `use` 后使用 `==`/`!=` 报 `LX0249 未定义 trait Eq` | 中 | `crates/lx/src/derive.rs`、`crates/lx/src/sema.rs`、`crates/lx/tests/` | 12-22 Winc M1 模型测试发现；TODO 在 `crates/lx/src/derive.rs::impl_block`；`winc::syntax::TokenKind` 暂用 `kind_code/same_kind` 绕开；验收：跨包 derive Eq 枚举可直接 `==`，并补依赖包回归 |
 | P2 | 代码生成两处边界：① `let x = match ...` 未显式标类型时对 struct 分支落 `LX0251 无法推断变量类型`；② `panic()` 出现在非 void match 分支表达式时按 `fn_ret` 生成 `(void)0`，赋给结构体槽位导致 C incompatible type | 中 | `crates/lx/src/codegen.rs`、`crates/lx/tests/` | 12-22 Winc M1 `Document::from_file`/`fileio` 发现；TODO 分别在 `codegen.rs` `let Some(t) = want` 与 `"panic"` 分支处；当前用显式类型标注和避免 panic 位于非 void 分支绕开；验收：两处最小回归均生成可编译 C |
 | P2 | lxui PNG 编码大图性能：`png::encode` 960×600 约 40s、320×200 约 2.4s，像素数增大时超线性变慢 | 中 | `packages/lxui/png.lx`、`crates/lx/tests/lxui.rs` | 12-22 Winc M1 生成 960×600 快照发现；TODO 在 `png.lx::encode` 顶部；验收：补基准定位 optimal LZ77/动态 Huffman/滤波热点并显著提速，Winc 默认尺寸快照可在数秒内完成 |
@@ -98,6 +98,7 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| Winc M2 第四批：lxpf 鼠标按下/抬起/拖动/移动细分与按键、滚轮事件与增量、内容区左上原点坐标、`window_width/height` 实时读取 contentView bounds、开启鼠标移动事件；Winc 壳固定几何常量 + `HitTarget`/`hit_test`/`editor_pos_at`/`viewport_lines_for`，`Editor.click_at`/`set_viewport_lines`，窗口循环接入侧栏/标签/编辑区点击、拖拽选区、滚轮滚动与每帧 resize 轮询；interaction_check 新增命中/点击拖拽/滚动/resize 断言；设计稿/PROGRESS 110 同步 | doubao-agent | `feat/winc-replica` | 2026-12-22 | `5568778` |
 | Winc M2 第三批：`core::file` 目录/类型/严格 UTF-8 文本 API（`DirEntry`/`list_dir`/`is_dir`/`is_file`/`read_to_string`/`write_string`，内建 `file_kind`/`file_list_dir_names`）+ Winc 真实目录文件树（`workspace.tree`/`refresh_tree`、侧栏 `▸`/`●`、`--root`、摘要 `tree=N`）+ 修复块体闭包按期望 `fn(...): R` 推断返回类型（void 闭包丢 return/多弹 GC 根导致 Winc `status` 乱码）；教程 17.13.2/Winc 设计稿/`22.reference.md`/PROGRESS 109 同步 | doubao-agent | `feat/winc-replica` | 2026-12-22 | `6f17e18` |
 | lxui 阶段 8 测试移植第十三批：主题运行时与控件高度接线（`Appearance`/`ThemeRuntime` 亮暗选择与 EaseOutCubic 渐入、系统 `text_scale` 替换、控件高度取自主题 `.small()`/`.large()`、`with_theme` 局部主题、`painter_hovered()` 与 `on_paint`、`Widget.hovered` 写回）（§7.86） | wangmingfa | `feat/lxui-theme-runtime` | 2026-12-22 | `a573e47` |
 | lxui 阶段 8 测试移植第十四批：文本排版测量（`letter_spacing`/`line_height` 定制、`layout_lines_ex` 折行+`line_clamp` 末行省略号、折行/截断 intrinsic 高度自动测量、`text_offset_ex` 可见行选区、`paint_ellipsis`）（§7.87） | wangmingfa | `feat/lxui-text-metrics` | 2026-12-22 | `fecd928` |

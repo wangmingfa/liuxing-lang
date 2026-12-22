@@ -3,6 +3,26 @@
 
 use winc::editor::Editor
 use winc::selection::Position
+use winc::view::editor_pos_at
+use winc::view::hit_test
+use winc::view::viewport_lines_for
+use winc::view::HitTarget
+use winc::view::CHAR_WIDTH
+use winc::view::EDITOR_GAP
+use winc::view::EDITOR_PAD
+use winc::view::LINE_HEIGHT
+use winc::view::LINE_TEXT_OFFSET
+use winc::view::MENU_HEIGHT
+use winc::view::SEP_WIDTH
+use winc::view::SIDEBAR_GAP
+use winc::view::SIDEBAR_HEADER_H
+use winc::view::SIDEBAR_ITEM_H
+use winc::view::SIDEBAR_PAD
+use winc::view::SIDEBAR_WIDTH
+use winc::view::STATUS_HEIGHT
+use winc::view::TAB_BAR_HEIGHT
+use winc::view::TAB_WIDTH
+use winc::workspace::TreeEntry
 
 fn check_tabs() {
     let mut ed = Editor::new(".")
@@ -147,10 +167,117 @@ fn check_click_and_scroll_edges() {
     assert(ed.docs[0].selected_text() == "hello world")
 }
 
+fn check_mouse_hit_test() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
+    let _ = ed.open_text("/tmp/mouse_b.lx", "second tab")
+    assert(ed.switch_to(0))
+    let mut entries: Vec<TreeEntry> = Vec::new()
+    entries.push(TreeEntry { name: "mouse_a.lx", path: "/tmp/mouse_a.lx", is_dir: false, is_file: true })
+    entries.push(TreeEntry { name: "dir", path: "/tmp/dir", is_dir: true, is_file: false })
+    ed.workspace.tree = entries
+
+    let side_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
+    let side0 = hit_test(&ed, 20.0f32, side_y)
+    match side0 {
+        HitTarget::Sidebar(i) => {
+            assert(i == 0usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    let side1 = hit_test(&ed, 20.0f32, side_y + SIDEBAR_ITEM_H)
+    match side1 {
+        HitTarget::Sidebar(i) => {
+            assert(i == 1usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    let tab_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT * 0.5f32
+    let tab_x0 = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 10.0f32
+    let tab0 = hit_test(&ed, tab_x0, tab_y)
+    match tab0 {
+        HitTarget::Tab(i) => {
+            assert(i == 0usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    let tab1 = hit_test(&ed, tab_x0 + TAB_WIDTH, tab_y)
+    match tab1 {
+        HitTarget::Tab(i) => {
+            assert(i == 1usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let text_x = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    let on_edit = hit_test(&ed, text_x, line_y)
+    match on_edit {
+        HitTarget::Editor(pos) => {
+            assert(pos.line == 0usize && pos.col == 2usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    // 点击 + 拖拽选区（与 app.lx 鼠标事件分支同一套 API）。
+    assert(ed.click_at(0usize, 1usize))
+    assert(ed.docs[0].selection.is_empty())
+    assert(ed.extend_selection_to(Position::new(1usize, 2usize)))
+    assert(ed.docs[0].selected_text() == "bc\nde")
+
+    // 视口滚动后同一屏幕坐标映射到后续行。
+    let mut ed2 = Editor::new(".")
+    let mut text = ""
+    let mut i = 0usize
+    while i < 30usize {
+        text = text + "row" + to_string(i as i64) + "\n"
+        i = i + 1
+    }
+    let _ = ed2.open_text("/tmp/mouse_long.lx", text)
+    ed2.viewport_lines = 5usize
+    assert(ed2.scroll_by(10i64))
+    assert(ed2.viewport_top == 10usize)
+    let scrolled_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 1.5f32
+    match editor_pos_at(&ed2, text_x, scrolled_y) {
+        Option::Some(pos) => {
+            assert(pos.line == 11usize && pos.col == 2usize)
+        }
+        Option::None => {
+            assert(false)
+        }
+    }
+
+    // 窗口高度换算可见行数并更新 Editor 视口。
+    assert(viewport_lines_for(270.0f32) == 10usize)
+    let old_lines = ed2.viewport_lines
+    assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
+    assert(ed2.viewport_lines == 10usize && old_lines == 5usize)
+    // 光标不在视口内时 resize 会把它拉回可见范围。
+    ed2.docs[0].set_caret(Position::new(29usize, 0usize))
+    ed2.viewport_top = 0usize
+    let _ = ed2.set_viewport_lines(6usize)
+    assert(ed2.viewport_lines == 6usize && ed2.viewport_top == 24usize)
+
+    // 状态栏高度常量参与布局换算（避免未使用告警）。
+    assert(STATUS_HEIGHT == 24.0f32)
+}
+
 fn main() {
     check_tabs()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
+    check_mouse_hit_test()
     println("interaction_check=ok")
 }
