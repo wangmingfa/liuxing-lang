@@ -850,3 +850,15 @@ env.sh                非交互 shell 的工具链路径
 171. **PDF 软蒙版 /TR N=2/N=3 指数**：`packages/lxui/pdf.lx` 的 `SoftMaskDef` 增加 `tn`，解析 FunctionType2 标量 `/N`，对 N=2/3 分别平方/立方后再做线性传递；`pdf_demo` 新增 `pdf_softmask_tr_n2=ok`，同步 §7.114、Winc 设计稿与看板边界。
 
 172. PDF CFF `/FontFile3` 简单字体：Type1C index/dict/charset 解析、Differences 映射、Type2 子集与 `pdf_cff=ok` 回归。
+
+173. PDF CFF 增加 OpenType `OTTO` 包装提取 `CFF ` 表，新增 `pdf_cff_otto=ok`。
+
+174. PDF Type0/CIDFontType0 CID-keyed CFF 与 `/DW`，新增 `pdf_cidfonttype0_cff=ok`。
+
+175. CFF Type2 剩余曲线（hh/vv/hv/vh/rcurveline/rlinecurve）与 `pdf_cff_curves=ok`。
+
+176. PDF 软蒙版 `/TR` 支持任意正指数与标量 `/N` 实数解析，新增 `pdf_softmask_tr_n05=ok`。
+
+177. PDF 软蒙版 Form 内图像 XObject 绘制，新增 `pdf_softmask_image=ok`。
+
+178. lxui 圆角 `overflow_hidden` 裁剪子节点，新增 `stage8_rounded_clip` 示例与回归。

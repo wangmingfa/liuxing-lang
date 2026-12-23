@@ -75,6 +75,14 @@ struct CffFont {
     gid_by_code: Vec<i64>,
     widths: Vec<f32>,
     first_char: i64,
+    cid_keyed: bool,
+    cid_by_gid: Vec<i64>,
+    dw: f32,
+}
+
+struct MaskImage {
+    name: str,
+    bmp: Bitmap,
 }
 
 struct SoftMaskDef {
@@ -1290,7 +1298,7 @@ fn type3_glyph_width(font: &Type3Font, code: i64): f32 {
 
 fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
     m0: f32, m1: f32, m2: f32, m3: f32, m4: f32, m5: f32,
-    color: Color, clips: &Vec<ClipRegion>) {
+    color: Color, clips: &Vec<ClipRegion>, images: &Vec<MaskImage>) {
     let mut ca = m0; let mut cb = m1; let mut cc = m2; let mut cd = m3; let mut ce = m4; let mut cf = m5
     let mut fr = color.r as f32 / 255.0f32
     let mut fg = color.g as f32 / 255.0f32
@@ -1303,6 +1311,7 @@ fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
     let mut cur_x = 0.0f32; let mut cur_y = 0.0f32
     let mut start_x = 0.0f32; let mut start_y = 0.0f32
     let mut operands: Vec<f32> = Vec::new()
+    let mut pending_name = ""
     let mut i = 0usize
     while i < content.len() {
         let ch = content[i]
@@ -1324,9 +1333,13 @@ fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
                 while i < content.len() && content[i] != 62u8 { i = i + 1usize }
                 if i < content.len() { i = i + 1usize }
             } else {
-                while i < content.len() && content[i] != 32u8 && content[i] != 10u8 && content[i] != 13u8 && content[i] != 9u8 && content[i] != 47u8 && content[i] != 40u8 && content[i] != 60u8 && content[i] != 91u8 && content[i] != 93u8 && content[i] != 62u8 {
-                    i = i + 1usize
+                let ns = i + 1usize
+                let mut ne = ns
+                while ne < content.len() && content[ne] != 32u8 && content[ne] != 10u8 && content[ne] != 13u8 && content[ne] != 9u8 && content[ne] != 47u8 && content[ne] != 40u8 && content[ne] != 60u8 && content[ne] != 91u8 && content[ne] != 93u8 && content[ne] != 62u8 {
+                    ne = ne + 1usize
                 }
+                pending_name = bytes_to_str(content, ns, ne)
+                i = ne
             }
             continue
         }
@@ -1423,6 +1436,15 @@ fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
                 pts.push(Point { x: q3.0, y: q3.1 })
                 pts.push(Point { x: q0.0, y: q0.1 })
                 cur_x = rx; cur_y = ry; start_x = cur_x; start_y = cur_y
+            } else if op == "Do" {
+                let mut mi = 0usize
+                while mi < images.len() {
+                    if images[mi].name == pending_name {
+                        draw_image_clipped(&mut * bmp, &images[mi].bmp, ca, cb, cc, cd, ce, cf, clips)
+                        break
+                    }
+                    mi = mi + 1usize
+                }
             } else if op == "h" {
                 cur_x = start_x; cur_y = start_y
                 let q = apply_pt(ca, cb, cc, cd, ce, cf, cur_x, cur_y)
@@ -1479,6 +1501,8 @@ fn masked_composite(dst: &mut Bitmap, layer: &Bitmap, mask: &Bitmap, alpha_only:
                 let mut tt_pow = t
                 if tn == 2.0f32 { tt_pow = t * t }
                 else if tn == 3.0f32 { tt_pow = t * t * t }
+                else if tn == 1.0f32 { tt_pow = t }
+                else { tt_pow = pdf_pow_f(t, tn) }
                 let v = t0 + (t1 - t0) * tt_pow
                 let mut vi = (v * 255.0f32 + 0.5f32) as i32
                 if vi < 0 { vi = 0 }
@@ -1496,6 +1520,98 @@ fn masked_composite(dst: &mut Bitmap, layer: &Bitmap, mask: &Bitmap, alpha_only:
         y = y + 1i32
     }
     dst.composite(&masked, 0i32, 0i32, 1.0f32)
+}
+
+fn dict_real(data: &Vec<u8>, start: usize, end: usize, key: str, def: f32): f32 {
+    let mut pat: Vec<u8> = Vec::new()
+    pat.push(47u8)
+    let mut ki = 0usize
+    while ki < key.len() { pat.push(key[ki]); ki = ki + 1usize }
+    let idx = bytes_find(data, &pat, start)
+    if idx < 0i64 || (idx as usize) + pat.len() >= end { return def }
+    let mut i = (idx as usize) + pat.len()
+    while i < end && (data[i] == 32u8 || data[i] == 10u8 || data[i] == 13u8 || data[i] == 9u8) { i = i + 1usize }
+    if i >= end { return def }
+    let ns = i
+    while i < end && data[i] != 32u8 && data[i] != 10u8 && data[i] != 13u8 && data[i] != 9u8 && data[i] != 62u8 && data[i] != 93u8 { i = i + 1usize }
+    if i == ns { return def }
+    return parse_float(data, ns, i)
+}
+
+fn pdf_ln_f(x: f32): f32 {
+    let mut m = x
+    let mut e = 0.0f32
+    while m > 2.0f32 { m = m / 2.0f32; e = e + 1.0f32 }
+    while m < 1.0f32 { m = m * 2.0f32; e = e - 1.0f32 }
+    let z = (m - 1.0f32) / (m + 1.0f32)
+    let z2 = z * z
+    let mut t = z
+    let mut s = 0.0f32
+    let mut k = 1.0f32
+    while k <= 11.0f32 { s = s + t / k; t = t * z2; k = k + 2.0f32 }
+    return 2.0f32 * s + e * 0.6931472f32
+}
+
+fn pdf_exp_f(x: f32): f32 {
+    let k = (x / 0.6931472f32).floor()
+    let r = x - k * 0.6931472f32
+    let mut s = 1.0f32
+    let mut term = 1.0f32
+    let mut i = 1.0f32
+    while i <= 12.0f32 { term = term * r / i; s = s + term; i = i + 1.0f32 }
+    let mut scale = 1.0f32
+    if k < 0.0f32 {
+        let mut n = -k
+        while n > 0.0f32 { scale = scale / 2.0f32; n = n - 1.0f32 }
+    } else {
+        let mut n = k
+        while n > 0.0f32 { scale = scale * 2.0f32; n = n - 1.0f32 }
+    }
+    return s * scale
+}
+
+fn pdf_pow_f(x: f32, p: f32): f32 {
+    if x <= 0.0f32 { return 0.0f32 }
+    return pdf_exp_f(p * pdf_ln_f(x))
+}
+
+fn load_mask_images(data: &Vec<u8>, start: usize, end: usize): Vec<MaskImage> {
+    let mut out: Vec<MaskImage> = Vec::new()
+    let mut xo = bytes_find(data, &str_to_bytes("/XObject"), start)
+    let mut found = false
+    let mut i = 0usize
+    while xo >= 0i64 && (xo as usize) < end {
+        let mut j = (xo as usize) + 8usize
+        while j < end && (data[j] == 32u8 || data[j] == 10u8 || data[j] == 13u8 || data[j] == 9u8) { j = j + 1usize }
+        if j + 1usize < end && data[j] == 60u8 && data[j + 1usize] == 60u8 {
+            i = j + 2usize
+            found = true
+            break
+        }
+        xo = bytes_find(data, &str_to_bytes("/XObject"), j)
+    }
+    if !found { return out }
+    while i < end {
+        while i < end && (data[i] == 32u8 || data[i] == 10u8 || data[i] == 13u8 || data[i] == 9u8) { i = i + 1usize }
+        if i + 1usize < end && data[i] == 62u8 && data[i + 1usize] == 62u8 { break }
+        if i >= end || data[i] != 47u8 { break }
+        let ns = i + 1usize
+        let mut ne = ns
+        while ne < end && data[ne] != 32u8 && data[ne] != 10u8 && data[ne] != 13u8 && data[ne] != 9u8 && data[ne] != 47u8 && data[ne] != 62u8 { ne = ne + 1usize }
+        let name = bytes_to_str(data, ns, ne)
+        let mut k = ne
+        while k < end && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+        if k < end && data[k] >= 48u8 && data[k] <= 57u8 {
+            let obj = parse_int_at(data, k, end)
+            match image_from_obj(data, obj) {
+                Option::Some(im) => out.push(MaskImage { name: name, bmp: im }),
+                Option::None => {}
+            }
+            while k < end && data[k] != 47u8 && data[k] != 62u8 { k = k + 1usize }
+        }
+        i = k
+    }
+    return out
 }
 
 fn render_soft_mask_bitmap(data: &Vec<u8>, mask_obj: i64, w: i32, h: i32,
@@ -1532,7 +1648,8 @@ fn render_soft_mask_bitmap(data: &Vec<u8>, mask_obj: i64, w: i32, h: i32,
             }
             let forms = load_forms(data)
             let expanded = expand_forms(&content, &forms, 0i32)
-            render_glyph_stream(&mut bmp, &expanded, a, b, c2, d, e, f, Color::from_u8(255u8, 255u8, 255u8, 255u8), &clips)
+            let mask_images = load_mask_images(data, sp.0, sp.1)
+            render_glyph_stream(&mut bmp, &expanded, a, b, c2, d, e, f, Color::from_u8(255u8, 255u8, 255u8, 255u8), &clips, &mask_images)
         }
         Option::None => {}
     }
@@ -1576,8 +1693,8 @@ fn load_soft_masks(data: &Vec<u8>, w: i32, h: i32,
                                     else { t0 = 0.0f32 }
                                     if c1.len() > 0usize { t1 = c1[0] }
                                     else { t1 = 1.0f32 }
-                                    let nv = dict_int(data, tsp.0, tsp.1, "N")
-                                    if nv > 0i64 { tn = nv as f32 }
+                                    let nv = dict_real(data, tsp.0, tsp.1, "N", 1.0f32)
+                                    if nv > 0.0f32 { tn = nv }
                                     else { tn = 1.0f32 }
                                     has_tr = true
                                 }
@@ -1610,6 +1727,7 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
     fill: Color): (f32, f32) {
     let mut out_e = te
     let mut out_f = tf
+    let no_imgs: Vec<MaskImage> = Vec::new()
     let fi = find_type3(fonts, font_name)
     if fi < 0i32 { return (out_e, out_f) }
     let font = &fonts[fi as usize]
@@ -1643,10 +1761,10 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
                             let r = mat_mul(ca, cb, cc, cd, ce, cf, tm_mat.0, tm_mat.1, tm_mat.2, tm_mat.3, tm_mat.4, tm_mat.5)
                             if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
                                 let mut layer = Bitmap::new(bmp.width, bmp.height)
-                                render_glyph_stream(&mut layer, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips)
+                                render_glyph_stream(&mut layer, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips, &no_imgs)
                                 masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp, soft_masks[mask_idx as usize].alpha, soft_masks[mask_idx as usize].has_tr, soft_masks[mask_idx as usize].t0, soft_masks[mask_idx as usize].t1, soft_masks[mask_idx as usize].tn)
                             } else {
-                                render_glyph_stream(&mut * bmp, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips)
+                                render_glyph_stream(&mut * bmp, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips, &no_imgs)
                             }
                         }
                         Option::None => {}
@@ -2097,6 +2215,26 @@ fn cff_ascii_sid(name: str): i64 {
     return -1i64
 }
 
+fn cff_unwrap(font: &Vec<u8>): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    if font.len() >= 4usize && font[0] == 1u8 {
+        let mut i = 0usize
+        while i < font.len() { out.push(font[i]); i = i + 1usize }
+        return out
+    }
+    if font.len() >= 12usize && font[0] == 79u8 && font[1] == 84u8 && font[2] == 84u8 && font[3] == 79u8 {
+        let t = tt_table(font, &str_to_bytes("CFF "))
+        if t.0 > 0usize && t.1 > 0usize && t.0 + t.1 <= font.len() {
+            let mut i = 0usize
+            while i < t.1 {
+                out.push(font[t.0 + i])
+                i = i + 1usize
+            }
+        }
+    }
+    return out
+}
+
 fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
     let refs = parse_dict_refs(data, "Font")
     let mut out: Vec<CffFont> = Vec::new()
@@ -2104,8 +2242,27 @@ fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
     while i < refs.len() {
         let r = &refs[i]
         let sp = object_span(data, r.obj)
-        if sp.0 > 0usize && sp.1 > sp.0 && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Type3")) && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType")) {
-            let desc_obj = tt_find_ref(data, sp.0, sp.1, "/FontDescriptor")
+        let is_type0 = sp.0 > 0usize && bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Type0"))
+        if sp.0 > 0usize && sp.1 > sp.0 && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Type3")) && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType")) && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/CIDFontType2")) {
+            let mut desc_start = sp.0
+            let mut desc_end = sp.1
+            let mut is_cid_type0 = false
+            if is_type0 {
+                let df = bytes_find(data, &str_to_bytes("/DescendantFonts"), sp.0)
+                if df < 0i64 || (df as usize) >= sp.1 { i = i + 1usize; continue }
+                let mut k = (df as usize) + 16usize
+                while k < sp.1 && data[k] != 91u8 && data[k] != 48u8 { k = k + 1usize }
+                if k < sp.1 && data[k] == 91u8 { k = k + 1usize }
+                while k < sp.1 && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+                if k >= sp.1 || data[k] < 48u8 || data[k] > 57u8 { i = i + 1usize; continue }
+                let dobj = parse_int_at(data, k, sp.1)
+                let dsp0 = object_span(data, dobj)
+                if dsp0.0 == 0usize || !bytes_contains(data, dsp0.0, dsp0.1, &str_to_bytes("/CIDFontType0")) { i = i + 1usize; continue }
+                desc_start = dsp0.0
+                desc_end = dsp0.1
+                is_cid_type0 = true
+            }
+            let desc_obj = tt_find_ref(data, desc_start, desc_end, "/FontDescriptor")
             let mut ff_obj = 0i64
             if desc_obj > 0i64 {
                 let dsp = object_span(data, desc_obj)
@@ -2114,7 +2271,8 @@ fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
             if ff_obj > 0i64 {
                 let fsp = object_span(data, ff_obj)
                 match stream_bytes_of_obj(data, ff_obj, fsp.1, fsp.0) {
-                    Option::Some(cff) => {
+                    Option::Some(font_bytes) => {
+                        let cff = cff_unwrap(&font_bytes)
                         if cff.len() > 8usize && cff[0] == 1u8 {
                             let hdr = cff[2] as usize
                             let (names, p1) = cff_index(&cff, hdr)
@@ -2226,10 +2384,23 @@ fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
                                         code = code + 1i64
                                     }
                                 }
-                                let widths = dict_floats(data, sp.0, sp.1, "Widths", 256usize)
+                                let mut has_ros = false
+                                let mut ti = 0usize
+                                while ti < top_parsed.len() {
+                                    if top_parsed[ti].0 == 1230i32 { has_ros = true }
+                                    ti = ti + 1usize
+                                }
+                                let is_cid = is_cid_type0 || has_ros
+                                let mut cid_by_gid = sid_by_gid
+                                let mut dw0 = 1000.0f32
+                                if is_cid_type0 {
+                                    let dv = dict_int(data, desc_start, desc_end, "DW")
+                                    if dv > 0i64 { dw0 = dv as f32 }
+                                }
+                                let widths2: Vec<f32> = if is_cid { Vec::new() } else { dict_floats(data, sp.0, sp.1, "Widths", 256usize) }
                                 let mut first = dict_int(data, sp.0, sp.1, "FirstChar")
                                 if first < 0i64 { first = 0i64 }
-                                out.push(CffFont { name: r.name, charstrings: charstrings, subrs: subrs, gsubrs: gsubrs, gid_by_code: gid_by_code, widths: widths, first_char: first })
+                                out.push(CffFont { name: r.name, charstrings: charstrings, subrs: subrs, gsubrs: gsubrs, gid_by_code: gid_by_code, widths: widths2, first_char: first, cid_keyed: is_cid, cid_by_gid: cid_by_gid, dw: dw0 })
                             }
                         }
                     }
@@ -2307,6 +2478,92 @@ fn cff_run(cs: &Vec<u8>, subrs: &Vec<Vec<u8>>, gsubrs: &Vec<Vec<u8>>, depth: i32
                 st.x = c2x + st.stack[j + 4usize]; st.y = c2y + st.stack[j + 5usize]
                 path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
                 j = j + 6usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 27i64 {
+            // hhcurveto: [dy1] dx1 dx2 dy2 dx3
+            let mut j = 0usize
+            let mut k = 0usize
+            let mut dy1 = 0.0f32
+            if st.stack.len() % 4usize == 1usize { dy1 = st.stack[0]; k = 1usize }
+            while k + 3usize < st.stack.len() {
+                let c1x = st.x + st.stack[k]; let c1y = st.y + dy1
+                let c2x = c1x + st.stack[k + 1usize]; let c2y = c1y + st.stack[k + 2usize]
+                st.x = c2x + st.stack[k + 3usize]; st.y = c2y
+                path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                dy1 = 0.0f32
+                k = k + 4usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 26i64 {
+            // vvcurveto: [dx1] dy1 dx2 dy2 dy3
+            let mut k = 0usize
+            let mut dx1 = 0.0f32
+            if st.stack.len() % 4usize == 1usize { dx1 = st.stack[0]; k = 1usize }
+            while k + 3usize < st.stack.len() {
+                let c1x = st.x + dx1; let c1y = st.y + st.stack[k]
+                let c2x = c1x + st.stack[k + 1usize]; let c2y = c1y + st.stack[k + 2usize]
+                st.x = c2x; st.y = c2y + st.stack[k + 3usize]
+                path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                dx1 = 0.0f32
+                k = k + 4usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 31i64 || b == 30i64 {
+            // hvcurveto / vhcurveto：交替水平/竖直切线
+            let mut horiz = b == 31i64
+            let mut k = 0usize
+            let total = st.stack.len()
+            while k + 3usize < total {
+                let extra = k + 4usize < total && (total - (k + 4usize)) % 4usize == 0usize
+                if horiz {
+                    let dx1 = st.stack[k]; let dx2 = st.stack[k + 1usize]; let dy2 = st.stack[k + 2usize]; let dy3 = st.stack[k + 3usize]
+                    let dx3 = if k + 4usize < total && (total - k) == 5usize { st.stack[k + 4usize] } else { 0.0f32 }
+                    let c1x = st.x + dx1; let c1y = st.y
+                    let c2x = c1x + dx2; let c2y = c1y + dy2
+                    st.x = c2x + dx3; st.y = c2y + dy3
+                    path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                    if (total - k) == 5usize { k = k + 5usize } else { k = k + 4usize }
+                } else {
+                    let dy1 = st.stack[k]; let dx2 = st.stack[k + 1usize]; let dy2 = st.stack[k + 2usize]; let dx3 = st.stack[k + 3usize]
+                    let dy3 = if k + 4usize < total && (total - k) == 5usize { st.stack[k + 4usize] } else { 0.0f32 }
+                    let c1x = st.x; let c1y = st.y + dy1
+                    let c2x = c1x + dx2; let c2y = c1y + dy2
+                    st.x = c2x + dx3; st.y = c2y + dy3
+                    path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                    if (total - k) == 5usize { k = k + 5usize } else { k = k + 4usize }
+                }
+                horiz = !horiz
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 24i64 {
+            // rcurveline: 若干三次曲线后接一条直线
+            let mut j = 0usize
+            while j + 7usize < st.stack.len() {
+                let c1x = st.x + st.stack[j]; let c1y = st.y + st.stack[j + 1usize]
+                let c2x = c1x + st.stack[j + 2usize]; let c2y = c1y + st.stack[j + 3usize]
+                st.x = c2x + st.stack[j + 4usize]; st.y = c2y + st.stack[j + 5usize]
+                path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                j = j + 6usize
+            }
+            if j + 1usize < st.stack.len() {
+                st.x = st.x + st.stack[j]; st.y = st.y + st.stack[j + 1usize]
+                path.line_to(st.x, st.y)
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 25i64 {
+            // rlinecurve: 若干直线后接一条三次曲线
+            let mut j = 0usize
+            while j + 7usize < st.stack.len() {
+                st.x = st.x + st.stack[j]; st.y = st.y + st.stack[j + 1usize]
+                path.line_to(st.x, st.y)
+                j = j + 2usize
+            }
+            if j + 5usize < st.stack.len() {
+                let c1x = st.x + st.stack[j]; let c1y = st.y + st.stack[j + 1usize]
+                let c2x = c1x + st.stack[j + 2usize]; let c2y = c1y + st.stack[j + 3usize]
+                st.x = c2x + st.stack[j + 4usize]; st.y = c2y + st.stack[j + 5usize]
+                path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
             }
             st.stack.clear(); p = p + 1usize
         } else if b == 10i64 || b == 29i64 {
@@ -2635,9 +2892,22 @@ fn paint_pdf_cff(bmp: &mut Bitmap, fonts: &Vec<CffFont>, soft_masks: &Vec<SoftMa
         let bytes = &strings[si]
         let mut bi = 0usize
         while bi < bytes.len() {
-            let code = bytes[bi] as i64
+            let mut code = bytes[bi] as i64
+            let mut step = 1usize
             let mut gid = 0i64
-            if code >= 0i64 && code < font.gid_by_code.len() as i64 { gid = font.gid_by_code[code as usize] }
+            if font.cid_keyed {
+                if bi + 1usize < bytes.len() {
+                    code = (bytes[bi] as i64) * 256i64 + (bytes[bi + 1usize] as i64)
+                    step = 2usize
+                    let mut gi = 0usize
+                    while gi < font.cid_by_gid.len() {
+                        if font.cid_by_gid[gi] == code { gid = gi as i64; break }
+                        gi = gi + 1usize
+                    }
+                }
+            } else if code >= 0i64 && code < font.gid_by_code.len() as i64 {
+                gid = font.gid_by_code[code as usize]
+            }
             if gid > 0i64 {
                 let mut gp = cff_glyph_path(font, gid)
                 defer gp.close()
@@ -2655,13 +2925,17 @@ fn paint_pdf_cff(bmp: &mut Bitmap, fonts: &Vec<CffFont>, soft_masks: &Vec<SoftMa
                     }
                 }
             }
-            let wi = code - font.first_char
             let mut w0 = 500.0f32
-            if wi >= 0i64 && (wi as usize) < font.widths.len() { w0 = font.widths[wi as usize] }
+            if font.cid_keyed {
+                w0 = font.dw
+            } else {
+                let wi = code - font.first_char
+                if wi >= 0i64 && (wi as usize) < font.widths.len() { w0 = font.widths[wi as usize] }
+            }
             let adv = w0 * 0.001f32 * fs
             out_e = out_e + adv * ta
             out_f = out_f + adv * tb
-            bi = bi + 1usize
+            bi = bi + step
         }
         si = si + 1usize
     }

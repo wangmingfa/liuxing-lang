@@ -2439,6 +2439,11 @@ fn pdf_demo_rasterizes_vector_page() {
         "pdf_type0_cid_map=ok",
         "pdf_softmask_tr_n2=ok",
         "pdf_cff=ok",
+        "pdf_cff_otto=ok",
+        "pdf_cidfonttype0_cff=ok",
+        "pdf_cff_curves=ok",
+        "pdf_softmask_tr_n05=ok",
+        "pdf_softmask_image=ok",
         ],
     );
 }
@@ -2490,5 +2495,13 @@ fn stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror() {
             "rtl_mirror map=true flip=true dir=true drawn=true",
             "offsets squeeze=true rtl_order=true",
         ],
+    );
+}
+
+#[test]
+fn stage8_rounded_clip_ports_cpui_rounded_clip_assertions() {
+    run_lxui_demo(
+        "stage8_rounded_clip",
+        &["rounded_clip_center=ok", "rounded_clip_corner=ok"],
     );
 }

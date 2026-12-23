@@ -1,0 +1,21 @@
+// lxui 阶段 8 测试移植：圆角 overflow_hidden 裁剪子节点（对照 cpui rounded_clip.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_rounded_clip/main.lx
+
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn main() {
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut inner: Vec<Widget> = Vec::new()
+    inner.push(Widget::container(Style::row().fill().bg(Color::hex(0xdc2626)), Vec::new()))
+    kids.push(Widget::container(Style::column().w(60.0f32).h(60.0f32).rounded(14.0f32).overflow_hidden().bg(Color::hex(0x2563eb)), inner))
+    let root = Widget::container(Style::column().p(8.0f32).gap(8.0f32), kids)
+    let bmp = render_widget(&root, 120.0f32, 120.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    let center = bmp.get_raw(38, 38)
+    let corner = bmp.get_raw(9, 9)
+    if center.0 == 0xdcu8 && center.1 == 0x26u8 && center.2 == 0x26u8 { println("rounded_clip_center=ok") } else { println("rounded_clip_center=bad") }
+    if corner.0 == 255u8 && corner.1 == 255u8 && corner.2 == 255u8 { println("rounded_clip_corner=ok") } else { println("rounded_clip_corner=bad") }
+}

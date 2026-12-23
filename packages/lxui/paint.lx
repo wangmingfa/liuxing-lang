@@ -3495,6 +3495,35 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
         paint_scroll_overlay(&mut layer, w, &lrect, theme, scale)
+        if st.clip && (st.radius.top_left > 0.0f32 || st.radius.top_right > 0.0f32 || st.radius.bottom_right > 0.0f32 || st.radius.bottom_left > 0.0f32) {
+            let mut cy = 0i32
+            while cy < layer.height {
+                let mut cx = 0i32
+                while cx < layer.width {
+                    let px = (cx as f32) + 0.5f32
+                    let py = (cy as f32) + 0.5f32
+                    let mut rr = st.radius.top_left
+                    let midx = lrect.x + lrect.width / 2.0f32
+                    let midy = lrect.y + lrect.height / 2.0f32
+                    if px < midx {
+                        if py < midy { rr = st.radius.top_left } else { rr = st.radius.bottom_left }
+                    } else {
+                        if py < midy { rr = st.radius.top_right } else { rr = st.radius.bottom_right }
+                    }
+                    rr = rr * scale
+                    let cov = rounded_coverage(px, py, &lrect, rr)
+                    if cov < 1.0f32 {
+                        let di = (((cy as i64) * (layer.width as i64) + (cx as i64)) * 4i64) as usize
+                        let mut na = ((layer.pixels[di + 3usize] as f32) * cov) as i32
+                        if na < 0 { na = 0 }
+                        if na > 255 { na = 255 }
+                        layer.pixels[di + 3usize] = na as u8
+                    }
+                    cx = cx + 1i32
+                }
+                cy = cy + 1i32
+            }
+        }
         bmp.composite(&layer, lx as i32, ly as i32, st.opacity)
         paint_ring(&mut * bmp, st, &rect, scale)
         return

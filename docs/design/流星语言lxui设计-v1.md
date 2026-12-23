@@ -1634,3 +1634,27 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 第十四批补上 CFF Type1C 简单字体（非 CID）：读取 FontDescriptor 的 `/FontFile3` 流，解析 CFF Header、Name/Top DICT/String/Global Subr INDEX、CharStrings INDEX、charset（format 0/1/2）与 Private DICT 的 Subrs，按 PDF `/Encoding /Differences` 名称（标准 ASCII SID）映射到 gid，用 `/Widths` 推进笔位置。Type2 CharString 支持 `rmoveto/hmoveto/vmoveto/rlineto/hlineto/vlineto/rrcurveto/callsubr/callgsubr/return/endchar`，输出 1/1000 字面单位轮廓，复用 TrueType 的路径变换与裁剪/软蒙版合成。
 
 边界：尚未支持 OpenType `OTTO` 包装的 CFF 表、CID-keyed CFF / `CIDFontType0`、其余 Type2 曲线与提示操作、CFF 实数编码；这些继续保留在看板。
+
+### 7.116 PDF CFF 的 OpenType `OTTO` 包装与 CFF 表提取
+
+第十五批在读取 `/FontFile3` 时识别 sfnt `OTTO` 头，按表目录取出 `CFF ` 表并复用 §7.115 的 CFF 解析与 Type2 绘制；原始 CFF 流继续直接解析。CID-keyed CFF 仍需后续支持。
+
+### 7.117 PDF Type0 / CIDFontType0 与 CID-keyed CFF
+
+第十六批支持 `/Type0` + `/CIDFontType0` + `/FontFile3`：识别 CFF Top DICT 的 ROS（`12 30`）或 `/CIDFontType0` 判定为 CID-keyed，`charset` 中的值按 CID 记录，Identity-H 双字节码查 CID→gid，推进宽度使用 `/DW`。新增 `pdf_cidfonttype0_cff=ok` 回归。
+
+### 7.118 CFF Type2 剩余曲线操作
+
+第十七批补齐 `hhcurveto`、`vvcurveto`、`hvcurveto`、`vhcurveto`、`rcurveline`、`rlinecurve`，其中 `hv/vh` 按切线方向交替并以末组 5 参数处理；新增 `pdf_cff_curves=ok` 回归。提示操作仍仅清空栈跳过（不影响轮廓），CFF 实数仍简化跳过。
+
+### 7.119 PDF 软蒙版任意指数 `/TR`
+
+第十八批用标量实数解析 FunctionType2 的 `/N`，指数非 1/2/3 时用 `exp(N·ln x)` 计算；新增 `pdf_softmask_tr_n05=ok`。`/TR` 文件对象中的解析保持 `C0/C1` 与指数形式。
+
+### 7.120 软蒙版 Form 内的图像 XObject
+
+第十九批让软蒙版 Form 解析自身 `/Resources /XObject` 的 Image 条目，并在内容流 `Do` 时用当前 CTM 绘制（复用 `image_from_obj` 与 `draw_image_clipped`）；新增 `pdf_softmask_image=ok` 验证 1x1 灰度图覆盖左半页时亮度遮罩生效。嵌套 Form 的 Resources 图像与表单递归共享仍按现有 `expand_forms` 边界处理。
+
+### 7.121 圆角 overflow_hidden 裁剪
+
+`paint_node` 在 `clip` 且四角有半径时，对子节点图层逐像素乘以圆角覆盖率（四角各自半径，按 `rounded_coverage` 口径），再与背景合成，实现圆角溢出裁剪；新增 `stage8_rounded_clip` 示例与回归。

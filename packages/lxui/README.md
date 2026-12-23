@@ -81,4 +81,4 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 - 已知缺口：部分 cpui 集成测试主题（字体继承、pointer DnD、popup/submenu 等）与 RichText 选区高亮边界；完整列表在 `.agents/TASKS.md`。
 - 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。
 
-- PDF 字体：Type3、TrueType（含复合字形）、Type0/CIDFontType2（Identity-H、CIDToGIDMap、/W、/DW）、CFF Type1C 简单字体轮廓（`/FontFile3`）。
+- PDF 字体：Type3、TrueType（含复合字形）、Type0/CIDFontType2（Identity-H、CIDToGIDMap、/W、/DW）、CFF Type1C 简单字体轮廓（`/FontFile3`，含 OTTO 包装与 CID-keyed / CIDFontType0）。
