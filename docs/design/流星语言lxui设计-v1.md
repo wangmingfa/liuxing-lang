@@ -1594,3 +1594,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `be16` 读取的 `numberOfContours` 按有符号 16 位解释，修复 `-1` 被当作 65535 的问题。
 - 边界：点匹配参数（非 XY 值）未实现锚点对齐；`SCALED_COMPONENT_OFFSET` 未缩放偏移语义按默认未缩放处理。
 - **验证**：第二份最小 TTF 含两个组件偏移复合字形，`pdf_demo` 新增 `pdf_truetype_composite=ok`，`lxui.rs` 同步。
+
+### 7.110 PDF Type0 / CIDFontType2（Identity-H 双字节码）（2026-12-23）
+
+- `TrueTypeFont` 增加 `cid` 标记：`load_truetype_fonts` 识别 `/Subtype /Type0` 字体，经 `/DescendantFonts` 找到 `/CIDFontType2` 后代字体，再沿 `/FontDescriptor` → `/FontFile2` 解析同一套 TrueType 表；CID 字体不构建 cmap 0..255 映射。
+- `paint_pdf_tt` 对 CID 字体按 2 字节大端码切分（Identity-H），码值直接作为 gid，推进量暂按默认 1000 千分单位；普通 Type1 TrueType 仍按单字节 cmap 映射。
+- 边界：暂未解析 `/W`/`/DW` 宽度数组与 `/CIDToGIDMap` 非 Identity 流、`/Encoding` 非 Identity-H、CFF 轮廓（`/CIDFontType0` / `/FontFile3`）仍为空回退。
+- **验证**：`pdf_demo` 新增 `pdf_type0_cid=ok`（双字节 `00 01` 命中 gid1 方形字形），`lxui.rs` 同步。

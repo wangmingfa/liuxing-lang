@@ -838,3 +838,5 @@ env.sh                非交互 shell 的工具链路径
 165. **PDF 软蒙版 Alpha 模式与亮度权重**：`packages/lxui/pdf.lx` 的 `SoftMaskDef` 增加 `alpha` 字段，`/S /Alpha` 用 alpha 通道、`/S /Luminosity` 用 Rec.601 加权亮度，`masked_composite` 全调用点按模式传参；`pdf_demo` 新增 `pdf_softmask_alpha=ok`，同步 lxui 设计稿 §7.108、README/Winc 设计稿与看板剩余边界。
 
 166. **PDF TrueType 复合字形**：`packages/lxui/pdf.lx` 的 `tt_glyph_path_depth` 支持 `numberOfContours < 0` 组件链解析（字/字节偏移、F2Dot14 缩放/2x2 矩阵、递归上限）并由 `tt_append_path` 合成轮廓；修正 `numberOfContours` 有符号解析；`pdf_demo` 新增 `pdf_truetype_composite=ok`，同步 §7.109、Winc 设计稿与看板。
+
+167. **PDF Type0 / CIDFontType2 双字节字形**：`packages/lxui/pdf.lx` 支持 `/Subtype /Type0` → `/DescendantFonts` `/CIDFontType2` → `/FontFile2` 解析，`paint_pdf_tt` 按 Identity-H 两字节码直映 gid（默认推进 1000）；`pdf_demo` 新增 `pdf_type0_cid=ok`，同步 §7.110、README、Winc 设计稿与看板边界。

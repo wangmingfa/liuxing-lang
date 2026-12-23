@@ -82,6 +82,7 @@ struct TrueTypeFont {
     gids: Vec<i64>,
     widths: Vec<f32>,
     first_char: i64,
+    cid: bool,
 }
 
 fn flatten_clip(path: &Path, evenodd: bool): ClipRegion {
@@ -1685,8 +1686,26 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
     while i < refs.len() {
         let r = &refs[i]
         let sp = object_span(data, r.obj)
-        if sp.0 > 0usize && sp.1 > sp.0 && bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType")) {
-            let desc_obj = tt_find_ref(data, sp.0, sp.1, "/FontDescriptor")
+        let is_tt = bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType"))
+        let is_type0 = bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Type0"))
+        if sp.0 > 0usize && sp.1 > sp.0 && (is_tt || is_type0) {
+            let mut desc_start = sp.0
+            let mut desc_end = sp.1
+            if is_type0 {
+                let df = bytes_find(data, &str_to_bytes("/DescendantFonts"), sp.0)
+                if df < 0i64 || (df as usize) >= sp.1 { i = i + 1usize; continue }
+                let mut k = (df as usize) + 16usize
+                while k < sp.1 && data[k] != 91u8 && data[k] != 48u8 { k = k + 1usize }
+                if k < sp.1 && data[k] == 91u8 { k = k + 1usize }
+                while k < sp.1 && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+                if k >= sp.1 || data[k] < 48u8 || data[k] > 57u8 { i = i + 1usize; continue }
+                let dobj = parse_int_at(data, k, sp.1)
+                let dsp0 = object_span(data, dobj)
+                if dsp0.0 == 0usize || !bytes_contains(data, dsp0.0, dsp0.1, &str_to_bytes("/CIDFontType2")) { i = i + 1usize; continue }
+                desc_start = dsp0.0
+                desc_end = dsp0.1
+            }
+            let desc_obj = tt_find_ref(data, desc_start, desc_end, "/FontDescriptor")
             let mut ff_obj = 0i64
             if desc_obj > 0i64 {
                 let dsp = object_span(data, desc_obj)
@@ -1722,11 +1741,13 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
                             }
                             let sub = tt_cmap_format4(&font, cmap.0)
                             let mut gids: Vec<i64> = Vec::new()
-                            let mut c = 0i64
-                            while c < 256i64 {
-                                let g = if sub >= 0i64 { tt_lookup4(&font, sub as usize, c) } else { 0i64 }
-                                gids.push(g)
-                                c = c + 1i64
+                            if !is_type0 {
+                                let mut c = 0i64
+                                while c < 256i64 {
+                                    let g = if sub >= 0i64 { tt_lookup4(&font, sub as usize, c) } else { 0i64 }
+                                    gids.push(g)
+                                    c = c + 1i64
+                                }
                             }
                             let widths = dict_floats(data, sp.0, sp.1, "Widths", 256usize)
                             let mut first = dict_int(data, sp.0, sp.1, "FirstChar")
@@ -1742,7 +1763,7 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
                                     hi = hi + 1i64
                                 }
                             }
-                            out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first })
+                            out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first, cid: is_type0 })
                         }
                     }
                     Option::None => {}
@@ -1971,6 +1992,7 @@ fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
 }
 
 fn tt_glyph_width(font: &TrueTypeFont, code: i64): f32 {
+    if font.cid { return 1000.0f32 }
     let idx = code - font.first_char
     if idx >= 0i64 && (idx as usize) < font.widths.len() {
         return font.widths[idx as usize]
@@ -2033,8 +2055,15 @@ fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<So
         let bytes = &strings[si]
         let mut bi = 0usize
         while bi < bytes.len() {
-            let code = bytes[bi] as i64
-            let gid = tt_gid_for(font, code)
+            let mut code = bytes[bi] as i64
+            let mut step = 1usize
+            let mut gid = tt_gid_for(font, code)
+            if font.cid {
+                if bi + 1usize >= bytes.len() { break }
+                code = ((bytes[bi] as i64) << 8i64) | (bytes[bi + 1usize] as i64)
+                gid = code
+                step = 2usize
+            }
             if gid > 0i64 {
                 let mut gp = tt_glyph_path(font, gid)
                 defer gp.close()
