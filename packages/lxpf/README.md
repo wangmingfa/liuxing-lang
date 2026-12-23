@@ -72,7 +72,7 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口（可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Winc 有损 WebP 预览）均已实现。
+- **macOS**：窗口（可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`；标题栏/交通灯/边框鼠标事件分流给 `NSApp sendEvent:`，关闭/最小化/全屏/拖动可用）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`；`finishLaunching` 前设置进程名以正确显示应用名）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Winc 有损 WebP 预览）均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做；`lxpf::process` 与 `lxpf::pty` 在 POSIX（macOS/Linux）可用（Linux 链接 `-lutil`），Windows 上 `proc_spawn`/`pty_spawn` 返回 null。
 - `a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA；其余 macOS 平台事件/窗口/IME 能力已齐备。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
