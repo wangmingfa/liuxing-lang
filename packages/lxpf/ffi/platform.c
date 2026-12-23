@@ -1518,13 +1518,19 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
     SEL sel_winNum = sel_registerName("windowNumber");
     NSInteger ev_win = ((NSInteger(*)(id, SEL))objc_msgSend)(event, sel_winNum);
     NSInteger our_win = ((NSInteger(*)(id, SEL))objc_msgSend)((id)window, sel_winNum);
-    if (ev_win != our_win) return 0;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    if (ev_win != our_win) {
+        /* 原生全屏时交通灯位于独立的 NSToolbarFullScreenContentView / NSNextStepFrame
+         * 覆盖窗口（windowNumber 与主窗口不同）；这类鼠标事件若被当成内容区事件吞掉，
+         * 全屏下绿/黄/红按钮就会全部无响应，因此统一交回 AppKit 处理。 */
+        ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("sendEvent:"), event);
+        return 1;
+    }
     NSPoint p = ((NSPoint(*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
     CGRect f = ((CGRect(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("frame"));
     BOOL inside = p.x >= f.origin.x && p.y >= f.origin.y &&
                   p.x < f.origin.x + f.size.width && p.y < f.origin.y + f.size.height;
-    Class appClass = objc_getClass("NSApplication");
-    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
     if (inside) {
         if (type == NSLeftMouseDown) {
             BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));

@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Winc 全屏退出/关闭按钮在 macOS 全屏状态下点击无响应：修复全屏期间交通灯按钮事件分流（内容区覆盖全屏时按钮仍须交给 NSApp），验证全屏进入/退出/关闭 | doubao-agent | `fix/winc-fullscreen-buttons` | 12-23 | `packages/lxpf/ffi/platform.c`、`docs/design/`、`PROGRESS.md`、`.agents/TASKS.md` |
 
 
 

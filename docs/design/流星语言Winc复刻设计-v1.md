@@ -477,3 +477,10 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 实测 `render_frame(ed, 2560, 1416, 2.0)`（debug lx，5120×2832）从 5916ms 降至约 320ms（layout 1ms / filled 33ms / paint 285ms）；`lxui` 54 项与 `winc` 12 项回归全绿。
 - **全屏过渡期延后重绘**：`platform.c` 的 `LxpfWindowDelegate` 注册 `windowWillEnterFullScreen:` / `windowDidEnterFullScreen:` / `windowWillExitFullScreen:` / `windowDidExitFullScreen:`；过渡期间 `windowDidResize:` 不再置 `g_resize_pending`，避免 `EVENT_RESIZE` 触发同步重绘打断 AppKit 动画；过渡结束回调再置 `g_resize_pending = 1`，由事件循环按最终尺寸与 `backingScaleFactor` 重绘一次。全屏/退出全屏动画本身可流畅完成，动画结束后约 0.3 秒完成高清帧刷新。
 - **验证**：进程内 `NSEvent` 点击绿色按钮 + `lxpf_wait_event` 计时 harness 确认过渡期间（约 925ms）无 `EVENT_RESIZE`，过渡结束只收到一次最终尺寸（2560×1440）的 `EVENT_RESIZE`；无头 2× 渲染计时如上；六条门禁通过。
+
+## 13. 2026-12-23 全屏下交通灯按钮点击修复（全屏覆盖窗口事件分流）
+
+- **现象**：全屏后点击绿色按钮无法退出全屏，点击红色关闭按钮无响应。
+- **根因**：macOS 原生全屏时，标准窗口按钮不再位于主窗口，而是被 AppKit 移到独立的 `NSToolbarFullScreenWindow` 覆盖窗口（内容视图 `NSToolbarFullScreenContentView`，`windowNumber` 与主窗口不同），悬停顶部时滑入显示。`lxpf_route_window_chrome_event` 原先第一行就判断 `ev_win != our_win` 并返回 0，导致全屏覆盖窗口上的鼠标按下/抬起事件落入宿主内容区事件分支（按覆盖窗口坐标命中内容），从未交给 AppKit，因此绿/红/黄按钮全部无响应。
+- **修复**：`platform.c` 中 `lxpf_route_window_chrome_event` 对 `windowNumber` 不等于主窗口的鼠标按键/拖拽事件统一调用 `[NSApp sendEvent:]` 并返回已消费；主窗口内的事件仍按内容视图命中区分内容区与标题栏/边框，窗口化下的关闭/最小化/全屏行为不变。
+- **验证**：进程内 harness 进入全屏后悬停显现覆盖标题栏，向 `NSToolbarFullScreenWindow` 投递真实 `NSEvent` 点击：绿色按钮触发退出全屏（过渡结束 `styleMask` 清除 FullScreen），红色按钮触发 `windowShouldClose` 并隐藏窗口（`g_window_closed=1`）；窗口化下最小化/进入全屏/关闭回归通过，六条门禁通过。
