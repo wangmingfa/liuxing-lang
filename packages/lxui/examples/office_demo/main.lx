@@ -231,6 +231,40 @@ fn main() {
     assert(rasterize_page(&mxlsx[..], "xlsx", 1i64, 240i64).is_some())
     println("office_xlsx_pages=ok")
 
+    // M6 剩余边界：ODF 多页分页（odt 软分页/溢出、ods 多表与行分页、odp 多页）。
+    let odt_pages_xml = "<office:document-content><office:body><office:text><text:h text:outline-level=\"1\">ODT One</text:h><text:p>First page<text:soft-page-break/></text:p><text:p>Second page body</text:p></office:text></office:body></office:document-content>"
+    let mut opn: Vec<str> = Vec::new(); let mut opd: Vec<Vec<u8>> = Vec::new()
+    opn.push("content.xml"); opd.push(odt_pages_xml.to_bytes())
+    let odt_pages = zip_entries(&opn, &opd)
+    assert(page_count(&odt_pages[..], "odt", 200i64) == 2i64)
+    match rasterize_page(&odt_pages[..], "odt", 1i64, 200i64) {
+        Option::Some(p2) => {
+            assert(count_ink(&p2, 18, 14, 130, 30) > 12)
+            println("office_odt_pages=ok")
+        }
+        Option::None => assert(false)
+    }
+    let ods_pages_xml = "<office:document-content><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>Sheet1</text:p></table:table-cell></table:table-row></table:table><table:table><table:table-row><table:table-cell><text:p>Sheet2</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Row3</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    let mut osn: Vec<str> = Vec::new(); let mut osd: Vec<Vec<u8>> = Vec::new()
+    osn.push("content.xml"); osd.push(ods_pages_xml.to_bytes())
+    let ods_pages = zip_entries(&osn, &osd)
+    assert(page_count(&ods_pages[..], "ods", 120i64) == 3i64)
+    assert(rasterize_page(&ods_pages[..], "ods", 2i64, 120i64).is_some())
+    println("office_ods_pages=ok")
+    let odp_pages_xml = "<office:document-content><office:body><office:presentation><draw:page><draw:frame><draw:text-box><text:p>Slide One</text:p></draw:text-box></draw:frame></draw:page><draw:page><draw:frame><draw:text-box><text:p>Slide Two</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"
+    let mut oqn: Vec<str> = Vec::new(); let mut oqd: Vec<Vec<u8>> = Vec::new()
+    oqn.push("content.xml"); oqd.push(odp_pages_xml.to_bytes())
+    let odp_pages = zip_entries(&oqn, &oqd)
+    assert(page_count(&odp_pages[..], "odp", 200i64) == 2i64)
+    match rasterize_page(&odp_pages[..], "odp", 1i64, 200i64) {
+        Option::Some(p2) => {
+            assert(p2.width == 200 && p2.height == 112)
+            assert(count_ink(&p2, 20, 14, 160, 30) > 12)
+            println("office_odp_pages=ok")
+        }
+        Option::None => assert(false)
+    }
+
     clear_glyph_cache()
     let mut ga: Vec<u8> = Vec::new()
     let mut gi = 0usize

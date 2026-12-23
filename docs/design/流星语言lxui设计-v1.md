@@ -1566,3 +1566,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **文本输入剩余**（`event.lx`/`widget.lx`/`paint.lx`/`dispatch.lx`）：`Key::Undo`/`Key::Redo` 与 `Shortcut::undoes/redoes`；`Event::Preedit/Commit` 输入法预编辑与提交（点击/焦点切换取消，预编辑期间抑制撤销与直接键入）；`TextHistory`/`CaretMemo` 实现撤销/重做（连续键入/删除合组，粘贴/剪切/IME 提交独立组）；软折行视觉行导航（`visual_lines_of`/`visual_row_at`/`visual_col_pos`）；`Widget::textarea_auto(_value)`/`.multiline(rows)`/`.max_rows(n)`/`.preedit(text, at)` 与自动高度；多行 `scroll_y` 裁剪滚动、滚轮滚动与光标跟随滚轮；修复文本域占位文本颜色回退；新增 `examples/stage8_text_input_more/` 与 7 行回归。
 - **富文本样式剩余**（`font.lx`/`paint.lx`/`widget.lx`/`dispatch.lx`）：`glyph_rows_bold` 独立粗体点阵轮廓；`register_glyph_weight(cp, weight, ...)` 独立字重缓存（未注册粗体时对常规平台字形做轮廓加厚，不再双绘偏移）；行内代码/标签左右 padding（3px/6px 逻辑像素）与圆角背景延伸；`Widget` 新增 `pressed`/`focused` 状态，链接/标签支持 hover/pressed 配色与焦点环/加粗下划线；新增 `examples/stage8_rich_text_more/` 与 4 行回归。
 - **截断省略号边界剩余**（`font.lx`/`textlayout.lx`/`paint.lx`）：`ink_squeeze_between` 按 ASCII 标点墨迹轮廓挤压空白列、`kern_between` ASCII 字偶间距（AV/To/Wa 等）；窄容器省略号按可用宽度压缩（`paint_ellipsis_w`，布局宽度同步）；`mirror_codepoint`/`mirror_rows` 与绘制层 RTL 逐字形水平镜像；`examples/stage8_ellipsis_more/` 5 行回归，同步 `stage8_demo` 中 "Total" 字偶间距后的基线宽度期望。
+
+### 7.106 Office ODF 多页分页（2026-12-23）
+
+- **odt**（`packages/lxui/office.lx`）：`render_odt_pages` 按段落/标题溢出与 `<text:soft-page-break/>` 自动换页（每页 A4 比例白底），首段/标题保持标题字号与颜色；修复 ODS 行迭代偏移（`</table:table-row>` 18 字节）导致只解析首行的问题。
+- **ods**：`render_ods_pages` 遍历所有 `<table:table>`，按页面高度计算每页行数并分页绘制（首行表头底色、网格线、列宽自适应）；多表各起页。
+- **odp**：`render_odp_pages` 遍历全部 `<draw:page>` 幻灯片，复用单页版式（强调条、标题/正文）逐页输出。
+- **验证**：`office_demo` 新增 `office_odt_pages=ok`/`office_ods_pages=ok`/`office_odp_pages=ok`（软分页 2 页、多表+行分页 3 页、双 draw:page 2 页，页像素墨迹断言），`crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts` 同步。

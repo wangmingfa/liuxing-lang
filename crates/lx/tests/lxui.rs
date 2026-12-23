@@ -2448,6 +2448,9 @@ fn office_demo_rasterizes_ooxml_layouts() {
             "office_docx_pages=ok",
             "office_pptx_pages=ok",
             "office_xlsx_pages=ok",
+            "office_odt_pages=ok",
+            "office_ods_pages=ok",
+            "office_odp_pages=ok",
             "office_glyph_cache=ok",
         ],
     );
