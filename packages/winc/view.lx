@@ -685,7 +685,7 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if body.len() == 0usize {
         body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
     }
-    kids.push(Widget::scroll(body))
+    kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
     return Widget::container(
         Style::column().w(pw).h_fill().p(8.0f32).gap(4.0f32).bg(theme.surface),
         kids,
@@ -702,32 +702,23 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         let ent = &ed.workspace.tree[fi]
         let active = ed.has_active() && ed.workspace.active_path() == ent.path
         let marker = if active {
-            "● "
+            "* "
         } else if ent.is_dir {
-            "▸ "
+            "> "
         } else {
             "  "
         }
         let label = marker + ent.name
-        let frag = ui`<sidebar-item label="${label}"/>`
-        for w in frag {
-            file_nodes.push(w)
-        }
+        file_nodes.push(Widget::sidebar_item(label))
         fi = fi + 1
     }
     if file_nodes.len() == 0 {
-        let empty = ui`<text size="12">No files</text>`
-        for w in empty {
-            file_nodes.push(w)
-        }
+        file_nodes.push(plain_span_widget("No files", theme.muted_foreground, 12.0f32))
     }
 
     let mut side_children: Vec<Widget> = Vec::new()
-    let explorer = ui`<text size="12">EXPLORER</text>`
-    for w in explorer {
-        side_children.push(w)
-    }
-    side_children.push(Widget::scroll(file_nodes))
+    side_children.push(plain_span_widget("EXPLORER", theme.muted_foreground, 12.0f32))
+    side_children.push(Widget::scroll(file_nodes).w_fill().h_fill().overflow_hidden())
     let sidebar = Widget::container(
         Style::column().gap(SIDEBAR_GAP).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
         side_children,
@@ -737,13 +728,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     let mut ti = 0usize
     while ti < ed.docs.len() {
         let name = short_name(ed.docs[ti].path)
-        let marker = if ti == ed.workspace.active { "● " } else { "  " }
+        let marker = if ti == ed.workspace.active { "* " } else { "  " }
         let dirty = if ed.docs[ti].is_dirty() { " *" } else { "" }
-        let frag = ui`<text size="13">${marker}${name}${dirty}</text>`
         let mut tab_kids: Vec<Widget> = Vec::new()
-        for w in frag {
-            tab_kids.push(w)
-        }
+        tab_kids.push(plain_span_widget(marker + name + dirty, theme.foreground, 13.0f32))
         tab_nodes.push(Widget::container(
                 Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
                 tab_kids,
@@ -751,11 +739,8 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         ti = ti + 1
     }
     if tab_nodes.len() == 0 {
-        let none = ui`<text size="13">No tabs</text>`
         let mut tab_kids: Vec<Widget> = Vec::new()
-        for w in none {
-            tab_kids.push(w)
-        }
+        tab_kids.push(plain_span_widget("No tabs", theme.muted_foreground, 13.0f32))
         tab_nodes.push(Widget::container(
                 Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
                 tab_kids,
@@ -854,13 +839,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             li = li + 1
         }
         if line_nodes.len() == 0 {
-            let empty_doc = ui`<text size="13"> </text>`
-            for w in empty_doc {
-                line_nodes.push(w)
-            }
+            line_nodes.push(plain_span_widget(" ", theme.foreground, 13.0f32))
         }
         let cur = doc.selection.cursor
-        let dirty = if doc.is_dirty() { "●" } else { "saved" }
+        let dirty = if doc.is_dirty() { "*" } else { "saved" }
         let hits = count_matches(doc.text(), ed.query)
         let mut sel_part = ""
         if !doc.selection.is_empty() {
@@ -887,15 +869,12 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             status = status + "  | " + ed.status
         }
     } else {
-        let none = ui`<text size="13">No open editor</text>`
-        for w in none {
-            line_nodes.push(w)
-        }
+        line_nodes.push(plain_span_widget("No open editor", theme.muted_foreground, 13.0f32))
     }
 
     let mut editor_children: Vec<Widget> = Vec::new()
     editor_children.push(tabs_widget)
-    editor_children.push(Widget::scroll(line_nodes))
+    editor_children.push(Widget::scroll(line_nodes).w_fill().h_fill().overflow_hidden())
     let editor = Widget::container(
         Style::column().gap(EDITOR_GAP).p(EDITOR_PAD).w_fill().h_fill(),
         editor_children,
@@ -934,10 +913,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
             Vec::new(),
         ))
     let mut status_kids: Vec<Widget> = Vec::new()
-    let status_frag = ui`<text size="12">${status}</text>`
-    for w in status_frag {
-        status_kids.push(w)
-    }
+    status_kids.push(plain_span_widget(status, theme.muted_foreground, 12.0f32))
     shell_children.push(Widget::container(
             Style::row().gap(8.0f32).p(4.0f32).w_fill().h(STATUS_HEIGHT),
             status_kids,

@@ -49,7 +49,8 @@ fn main() {
     assert(has_glyph(0x41u32))
     assert(has_glyph(0x20u32))
     assert(!has_glyph(0x4E2Du32))
-    assert(glyph_pixel(a_rows, 4, 0))
+    assert(glyph_pixel(a_rows, 2, 0))
+    assert(!glyph_pixel(a_rows, 4, 0))
     assert(!glyph_pixel(a_rows, 0, 0))
     assert(glyph_pixel(glyph_rows(0x21u32), 3, 0))
     assert(!glyph_pixel(glyph_rows(0x21u32), 0, 0))
@@ -69,31 +70,31 @@ fn main() {
     println(`metrics=${text_width("AB", 40.0f32, 1.0f32)}|${text_width("A\nB", 40.0f32, 1.0f32)}|${text_height("A\nB", 40.0f32, 1.0f32)}|${text_line_count("A\nB\n")}`)
 
     // C. paint_text 真实字形：'H' 40px（cell 24×40，sx=3, sy=5）
-    // H 行 0 = 0x33 = 列 2,3,6,7 亮；行 3 = 0x3F = 列 0..5 亮
+    // H 行 0 = 0x33 = 列 0,1,4,5 亮；行 3 = 0x3F = 列 0..5 亮
     let h_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("H", 40.0f32, false, 0, 40.0f32, 48.0f32)))
     let h = render_widget(&h_root, 80.0f32, 60.0f32, white, &theme, 1.0f32)
-    assert(px(&h, 11, 6) == "0,0,0,255")
-    assert(px(&h, 5, 6) == "255,255,255,255")
-    assert(px(&h, 11, 21) == "0,0,0,255")
-    assert(px(&h, 26, 6) == "0,0,0,255")
-    println(`render=${px(&h, 11, 6)}|${px(&h, 5, 6)}|${px(&h, 11, 21)}|${px(&h, 26, 6)}`)
+    assert(px(&h, 20, 6) == "0,0,0,255")
+    assert(px(&h, 25, 6) == "255,255,255,255")
+    assert(px(&h, 20, 21) == "0,0,0,255")
+    assert(px(&h, 5, 6) == "0,0,0,255")
+    println(`render=${px(&h, 20, 6)}|${px(&h, 25, 6)}|${px(&h, 20, 21)}|${px(&h, 5, 6)}`)
 
     // D. 换行 + 折行：宽 30 放不下第二个字（24+24>30），'B' 折到第二行 y=48
     let w_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("AB", 40.0f32, true, 0, 30.0f32, 100.0f32)))
     let w = render_widget(&w_root, 80.0f32, 120.0f32, white, &theme, 1.0f32)
-    // A 行 0 = 0x0C = 列 4,5 亮；B 行 0 = 0x3F = 列 0..5 亮
+    // A 行 0 = 0x0C = 列 2,3 亮；B 行 0 = 0x3F = 列 0..5 亮
     assert(px(&w, 5, 6) == "255,255,255,255")
-    assert(px(&w, 17, 6) == "0,0,0,255")
-    assert(px(&w, 5, 54) == "255,255,255,255")
+    assert(px(&w, 13, 6) == "0,0,0,255")
+    assert(px(&w, 25, 54) == "255,255,255,255")
     assert(px(&w, 11, 54) == "0,0,0,255")
-    println(`wrap=${px(&w, 5, 6)}|${px(&w, 17, 6)}|${px(&w, 5, 54)}|${px(&w, 11, 54)}`)
+    println(`wrap=${px(&w, 5, 6)}|${px(&w, 13, 6)}|${px(&w, 25, 54)}|${px(&w, 11, 54)}`)
 
     // E. line_clamp：三行只画前两行，第三行 y=96 起全白
     let c_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("A\nB\nC", 40.0f32, false, 2, 40.0f32, 200.0f32)))
     let c = render_widget(&c_root, 80.0f32, 200.0f32, white, &theme, 1.0f32)
-    assert(px(&c, 17, 6) == "0,0,0,255")
+    assert(px(&c, 11, 6) == "0,0,0,255")
     assert(px(&c, 5, 102) == "255,255,255,255")
-    println(`clamp=${px(&c, 17, 6)}|${px(&c, 5, 102)}|${px(&c, 11, 102)}`)
+    println(`clamp=${px(&c, 11, 6)}|${px(&c, 5, 102)}|${px(&c, 11, 102)}`)
 
     // F. 非 ASCII 回退占位块：全角 40px，块宽 32
     let n_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("中", 40.0f32, false, 0, 48.0f32, 48.0f32)))
@@ -106,7 +107,7 @@ fn main() {
     let s_root = Widget::container(Style::default().p(4.0f32).bg(white), one(text_widget("H", 20.0f32, false, 0, 40.0f32, 48.0f32)))
     let s = render_widget(&s_root, 80.0f32, 60.0f32, white, &theme, 2.0f32)
     assert(s.width == 160 && s.height == 120)
-    assert(px(&s, 16, 12) == "0,0,0,255")
-    assert(px(&s, 10, 12) == "255,255,255,255")
-    println(`scale=${s.width}x${s.height}|${px(&s, 16, 12)}|${px(&s, 10, 12)}`)
+    assert(px(&s, 24, 12) == "0,0,0,255")
+    assert(px(&s, 29, 12) == "255,255,255,255")
+    println(`scale=${s.width}x${s.height}|${px(&s, 24, 12)}|${px(&s, 29, 12)}`)
 }

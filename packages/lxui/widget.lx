@@ -981,6 +981,27 @@ impl Widget {
         return w
     }
 
+    /// 宽度撑满父容器（把 `Style::w_fill` 暴露到 Widget 链式层，便于滚动容器等包装）。
+    fn w_fill(self): Widget {
+        let mut w = self
+        w.style = w.style.dup().w_fill()
+        return w
+    }
+
+    /// 高度撑满父容器（同上，配合 `w_fill` 让滚动容器占满剩余空间）。
+    fn h_fill(self): Widget {
+        let mut w = self
+        w.style = w.style.dup().h_fill()
+        return w
+    }
+
+    /// 裁剪超出自身矩形的子节点（滚动容器配合 `w_fill`/`h_fill` 使用）。
+    fn overflow_hidden(self): Widget {
+        let mut w = self
+        w.style = w.style.dup().overflow_hidden()
+        return w
+    }
+
     /// 两轴都可滚动（内容两方向都不撑大自身）。
     fn scroll_both(self, both: bool): Widget {
         let mut w = self

@@ -641,12 +641,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 把 `paint_text` 从占位色块升级为真实字形渲染；不引入平台 FFI，跨平台逐像素确定，平台字体光栅（CoreText/FreeType/DirectWrite）待 `lxpf` 字体 FFI 落地后替换取字形入口。
 
-- **模块**（`packages/lxui/font.lx`）：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，数据源 font8x8_basic，Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），每个字形 8 行 × 8 列打包为 `u64`（第 r 行位于 bits [8r, 8r+8)，每行 bit7 为最左像素）。API：`GLYPH_W`/`GLYPH_H`、`has_glyph(c)`、`glyph_rows(c)`、`glyph_pixel(rows, gx, gy)`、`first_codepoint(g)`、`line_height(size, scale)`、`grapheme_advance(g, size, scale)`、`text_line_count(text)`、`text_width(text, size, scale)`、`text_height(text, size, scale)`。
+- **模块**（`packages/lxui/font.lx`）：内置 8×8 单色 ASCII 点阵字形表（0x20–0x7E，数据源 font8x8_basic，Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），每个字形 8 行 × 8 列打包为 `u64`（第 r 行位于 bits [8r, 8r+8)，每行 bit0 为最左像素）。API：`GLYPH_W`/`GLYPH_H`、`has_glyph(c)`、`glyph_rows(c)`、`glyph_pixel(rows, gx, gy)`、`first_codepoint(g)`、`line_height(size, scale)`、`grapheme_advance(g, size, scale)`、`text_line_count(text)`、`text_width(text, size, scale)`、`text_height(text, size, scale)`。
 - **度量口径**：ASCII 可打印字符每簇前进 `size*0.6*scale`（8 列压进 0.6em 宽）；非 ASCII 字素簇无点阵字形，前进 `size*1.0*scale`（全角宽度）；行高 `size*1.2*scale`；`\n` / `\r\n` 换行。
 - **paint 接入**（`packages/lxui/paint.lx`）：`paint_text` 用 `font.lx` 的度量做换行/折行/`line_clamp`/底部裁剪；ASCII 字形经 `paint_glyph` 按 cell 尺寸缩放绘制，每输出像素 4×4 超采样求覆盖率后 `blend_pixel`（避免分数边界相邻像素块重复混合）；非 ASCII 字素回退为占位圆角块（宽 `adv*0.8`）。
 - **边界（明确不做）**：平台字体光栅化与 TrueType/OpenType 轮廓（仅内置点阵 ASCII；非 ASCII 仍占位；`lxpf::font::font_rasterize` 已于 §7.30 落地，lxui paint 通过 `register_glyph` 接入平台字形已于 §7.70 支持）、字距调整/连字（等宽点阵无 kerning）、子像素定位、文本对齐属性与 bidi/行断行规则接入 paint（已于 §7.27 接入 `Style.text_align` 与 `textlayout.lx`）。
 - **示例** `packages/lxui/examples/font_demo/`（A–G：字形表与位查询、度量、paint 渲染 'H' 逐像素、换行折行、`line_clamp`、非 ASCII 回退、scale=2）；回归 `crates/lx/tests/lxui.rs::font_demo_bitmap_glyphs_metrics_and_paint_text`。
-- **踩坑**：font8x8 每行 bit7 为最左像素（`0x3F` 是右 6 列亮，不是左 6 列）；`fill_rect` 对分数边界逐块混合会在相邻像素块共享像素上叠加两次覆盖率，改单次 `blend_pixel` + 超采样；`u64` 字面量带 `u64` 后缀可用，`match` 模式用 `0x41` 等十六进制；`glyph_rows` 返回 `u64` 与 `0u64` 比较；示例目录仍需 `lx.toml` + `lx.lock`。
+- **踩坑**：font8x8 每行 bit0 为最左像素（`0x3F` 是左 6 列亮）；早期 `glyph_pixel` 误按 bit7 渲染导致字形水平镜像，已于 2026-12-23 修正并同步 `font_demo` 断言；`fill_rect` 对分数边界逐块混合会在相邻像素块共享像素上叠加两次覆盖率，改单次 `blend_pixel` + 超采样；`u64` 字面量带 `u64` 后缀可用，`match` 模式用 `0x41` 等十六进制；`glyph_rows` 返回 `u64` 与 `0u64` 比较；示例目录仍需 `lx.toml` + `lx.lock`。
 
 ### 7.26 阶段 8 第一批：测试 harness `lxui::frame`（element 断言 + 位图快照，2026-12-21）
 
@@ -1536,3 +1536,9 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | P-14 | `p15_px.lx` | `Vec<u8>` 像素缓冲下标写 | ⚠️ 可用，但 `Vec::filled` 要 `usize`、`u8` 需显式 `as` |
 | P-15 | `p26_fnty.lx` | `fn(&Ui)` 闭包尾是 `println` | ❌ **缺陷 D-1**：生成 `return printf(...)` |
 | P-16 | `p32_final.lx` | `&mut 结构体字段` 作实参 | ✅ 该处无报错（借用本身合法） |
+
+### 7.102 Widget 填充/裁剪链式方法与 Winc 视图修复（2026-12-23）
+
+- **Widget 链式方法**（`packages/lxui/widget.lx`）：新增 `w_fill()` / `h_fill()` / `overflow_hidden()`，把对应的 `Style` 配置暴露到 Widget 层，便于 `Widget::scroll(...)` 等构造函数产物继续声明尺寸与裁剪。
+- **Winc 应用**（`packages/winc/view.lx`）：侧栏、编辑区、预览区的 `Widget::scroll(...)` 统一加 `.w_fill().h_fill().overflow_hidden()`，修复滚动容器宽度为 0（侧栏文件树整块不可见）与内容高度未约束（主行被撑高导致状态栏被挤出窗口）的问题；侧栏/标签/状态栏标记改 ASCII（`*`/`>`），避免内置 8×8 点阵字体把非 ASCII 符号画成占位块。
+- **字形位序修正**（`packages/lxui/font.lx`）：`glyph_pixel` 按 font8x8_basic 原始位序改为 bit0 最左，修复全部字形水平镜像；`font_demo` 断言与 §7.25 描述同步。

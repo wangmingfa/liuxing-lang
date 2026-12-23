@@ -100,17 +100,17 @@ fn main() {
     println(`bidi=${order_str(&ltr, 0usize, 3usize)}|${order_str(&rtl, 0usize, 3usize)}|${order_str(&mix, 0usize, 4usize)}`)
 
     // E. 对齐绘制：size 20（cell 宽 12），"AB" 行宽 24，文本盒宽 100（容器 padding 4）
-    // A 行 0 亮列 4,5 → 字素内偏移 6..9；Start x=4 → 黑在 11，Center x=42 → 黑在 49，End x=80 → 黑在 87
+    // A 行 0 亮列 2,3 → 字素内偏移 3..6；Start x=4 → 黑在 8，Center x=42 → 黑在 46，End x=80 → 黑在 84
     let s1 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::Start, 120.0f32, 60.0f32)
     let s2 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::Center, 120.0f32, 60.0f32)
     let s3 = render_text("AB", 20.0f32, false, 100.0f32, 48.0f32, Align::End, 120.0f32, 60.0f32)
-    assert(px(&s1, 11, 6) == "0,0,0,255")
+    assert(px(&s1, 8, 6) == "0,0,0,255")
     assert(px(&s1, 49, 6) == "255,255,255,255")
     assert(px(&s2, 11, 6) == "255,255,255,255")
-    assert(px(&s2, 49, 6) == "0,0,0,255")
+    assert(px(&s2, 46, 6) == "0,0,0,255")
     assert(px(&s3, 49, 6) == "255,255,255,255")
-    assert(px(&s3, 87, 6) == "0,0,0,255")
-    println(`align=${px(&s1, 11, 6)}|${px(&s2, 49, 6)}|${px(&s3, 87, 6)}`)
+    assert(px(&s3, 84, 6) == "0,0,0,255")
+    println(`align=${px(&s1, 8, 6)}|${px(&s2, 46, 6)}|${px(&s3, 84, 6)}`)
 
     // F. bidi 混排绘制："aאבb" 视觉序 a,ב,א,b：a 占 4..16，两个希伯来回退块占 16..32、32..48，b 占 48..60
     let bm = render_text("aאבb", 20.0f32, false, 100.0f32, 48.0f32, Align::Start, 120.0f32, 60.0f32)
@@ -122,8 +122,8 @@ fn main() {
 
     // G. 折行绘制："AA BB" size 10，盒宽 24 → 第一行 "AA "（y=4），第二行 "BB"（y=16）
     let wm = render_text("AA BB", 10.0f32, true, 24.0f32, 48.0f32, Align::Start, 80.0f32, 60.0f32)
-    assert(px(&wm, 7, 4) == "0,0,0,255")
-    assert(px(&wm, 4, 16) == "255,255,255,255")
-    assert(px(&wm, 5, 16) == "128,128,128,255")
-    println(`wrap_paint=${px(&wm, 7, 4)}|${px(&wm, 5, 16)}|${px(&wm, 4, 16)}`)
+    assert(px(&wm, 6, 4) == "0,0,0,255")
+    assert(px(&wm, 9, 16) == "255,255,255,255")
+    assert(px(&wm, 8, 16) == "128,128,128,255")
+    println(`wrap_paint=${px(&wm, 6, 4)}|${px(&wm, 8, 16)}|${px(&wm, 9, 16)}`)
 }

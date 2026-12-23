@@ -698,6 +698,8 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #include <ImageIO/ImageIO.h>
 
 #define NSTitledWindowMask         1
+#define NSClosableWindowMask       2
+#define NSMiniaturizableWindowMask 4
 #define NSResizableWindowMask      8
 #define NSBackingStoreBuffered   2
 #define NSAnyEventMask           (~0UL)
@@ -727,6 +729,7 @@ static int32_t g_window_h = 0;
 /* 窗口 delegate：监听 NSWindowDidResizeNotification，避免上层每帧轮询尺寸。 */
 static void* g_window_delegate = NULL;
 static int32_t g_resize_pending = 0;
+static int32_t g_window_closed = 0;
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
 
@@ -1020,6 +1023,14 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     g_resize_pending = 1;
 }
 
+static int32_t lxpf_window_should_close(void* self, void* cmd, void* sender) {
+    (void)self;
+    (void)cmd;
+    (void)sender;
+    g_window_closed = 1;
+    return 1;
+}
+
 static void lxpf_install_resize_delegate(void* window) {
     Class base = objc_getClass("NSObject");
     Class cls = objc_getClass("LxpfWindowDelegate");
@@ -1028,6 +1039,8 @@ static void lxpf_install_resize_delegate(void* window) {
         if (cls) {
             class_addMethod(cls, sel_registerName("windowDidResize:"),
                             (IMP)lxpf_window_did_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowShouldClose:"),
+                            (IMP)lxpf_window_should_close, "B@:@");
             objc_registerClassPair(cls);
         }
     }
@@ -1145,7 +1158,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     rect.size.height = (double)h;
     SEL sel_init = sel_registerName("initWithContentRect:styleMask:backing:defer:");
     id windowInit = ((id(*)(id, SEL, CGRect, NSUInteger, NSUInteger, BOOL))objc_msgSend)(
-        window, sel_init, rect, NSTitledWindowMask | NSResizableWindowMask,
+        window, sel_init, rect,
+        NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask,
         NSBackingStoreBuffered, 0);
 
     if (title) {
@@ -1156,8 +1170,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
         ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_setTitle, titleStr);
     }
 
-    SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
-    ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_makeKey, app);
+    SEL sel_released = sel_registerName("setReleasedWhenClosed:");
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_released, 0);
 
     SEL sel_accepts = sel_registerName("setAcceptsMouseMovedEvents:");
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
@@ -1165,6 +1179,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     lxpf_install_content_view(windowInit, w, h);
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
     ((void(*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+    SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
+    ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_makeKey, app);
     lxpf_install_resize_delegate(windowInit);
     g_resize_pending = 0;
     g_window_w = w;
@@ -1198,6 +1214,7 @@ int32_t lxpf_window_destroy(void* window) {
     g_ime_commit_len = 0;
     g_ime_changed = 0;
     g_resize_pending = 0;
+    g_window_closed = 0;
     return 0;
 #else
     (void)window;
@@ -1246,6 +1263,10 @@ int32_t lxpf_window_height(void* window) {
 int32_t lxpf_poll_event(void* window) {
 #ifdef __APPLE__
     (void)window;
+    if (g_window_closed) {
+        g_window_closed = 0;
+        return PLATFORM_EVENT_QUIT;
+    }
     if (g_resize_pending) {
         g_resize_pending = 0;
         return PLATFORM_EVENT_RESIZE;
@@ -1321,6 +1342,10 @@ int32_t lxpf_poll_event(void* window) {
 int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 #ifdef __APPLE__
     (void)window;
+    if (g_window_closed) {
+        g_window_closed = 0;
+        return PLATFORM_EVENT_QUIT;
+    }
     if (g_resize_pending) {
         g_resize_pending = 0;
         return PLATFORM_EVENT_RESIZE;

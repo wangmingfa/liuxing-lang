@@ -445,3 +445,9 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   的交互壳伪装成成品。
 - 编辑器性能（大文件、增量高亮、全文撤销内存）在 M1 不设性能门槛；后续阶段单独建立
   基准并记录瓶颈。
+
+## 9. 2026-12-23 GUI 可用性修复
+
+- **macOS 交通灯**：`packages/lxpf/ffi/platform.c` 的窗口 `styleMask` 补 `NSClosableWindowMask`/`NSMiniaturizableWindowMask`（关闭/最小化按钮不再置灰）；调整 `setActivationPolicy:Regular` → `activateIgnoringOtherApps:` → `makeKeyAndOrderFront:` 顺序并设置 `setReleasedWhenClosed:NO`；`LxpfWindowDelegate` 新增 `windowShouldClose:` 置关闭标志，`wait_event` 返回 `EVENT_QUIT` 走既有安全销毁路径。
+- **文本可读性**：`packages/lxui/font.lx::glyph_pixel` 修正 bit0/bit7 位序错误（水平镜像），`packages/winc/view.lx` 中暗色主题下的 `text` 标签全部改为显式主题色的 `plain_span_widget`；侧栏树、编辑区、预览区滚动容器补 `w_fill/h_fill/overflow_hidden`，恢复侧栏文件树与底部状态栏；标记符号改 ASCII 避免点阵字体缺字占位块。
+- **回归**：`font_demo` 断言同步；`./lx.sh run packages/winc -- --headless --width 960 --height 600 --out ...` 渲染出可读菜单/侧栏/编辑区/状态栏。

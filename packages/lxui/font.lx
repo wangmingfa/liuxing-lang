@@ -5,7 +5,7 @@
 // （CoreText / FreeType / DirectWrite）待 `lxpf` 字体 FFI 落地后替换本模块的取字形入口。
 //
 // 字形数据来源：font8x8_basic（Daniel Hepper / Marcel Sondaar / IBM VGA，Public Domain），
-// 每个字形 8 行 × 8 列，行 0 在低字节、每行 bit7 为最左像素。`glyph_rows(c)` 把 8 行
+// 每个字形 8 行 × 8 列，行 0 在低字节、每行 bit0 为最左像素（font8x8_basic 原始位序）。`glyph_rows(c)` 把 8 行
 // 打包成一个 u64（第 r 行位于 bits [8r, 8r+8)），`glyph_pixel` 按 (gx, gy) 取位。
 //
 // 度量口径：
@@ -26,7 +26,7 @@ pub fn has_glyph(c: u32): bool {
     return c >= 0x20u32 && c <= 0x7Eu32
 }
 
-/// 取码点的 8×8 点阵（第 r 行位于 bits [8r, 8r+8)，每行 bit7 为最左像素）。
+/// 取码点的 8×8 点阵（第 r 行位于 bits [8r, 8r+8)，每行 bit0 为最左像素）。
 /// 无字形返回 0。
 pub fn glyph_rows(c: u32): u64 {
     return match c {
@@ -134,7 +134,7 @@ pub fn glyph_pixel(rows: u64, gx: i32, gy: i32): bool {
     if gx < 0 || gx >= GLYPH_W || gy < 0 || gy >= GLYPH_H {
         return false
     }
-    let shift = (gy * 8 + (7 - gx)) as u64
+    let shift = (gy * 8 + gx) as u64
     return ((rows >> shift) & 1u64) != 0u64
 }
 

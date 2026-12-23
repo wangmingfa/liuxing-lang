@@ -31,7 +31,7 @@ use lxui::event::Key
 use lxui::png::encode_with_progress
 
 fn demo_text(): str {
-    return "// Winc 复刻 M1 演示\nfn main() {\n    let name = \"Winc\"\n    println(\"hello, \" + name)\n}\n"
+    return "// Winc M1 demo\nfn main() {\n    let name = \"Winc\"\n    println(\"hello, \" + name)\n}\n"
 }
 
 fn demo_path(): str {
