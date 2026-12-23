@@ -1,7 +1,16 @@
-// PDF 矢量页面栅格化回归：8×8 MediaBox 上红色矩形与蓝色路径描边。
+// PDF 页面栅格化回归：8×8 MediaBox 上矢量填充/描边、嵌入图像 XObject 与裁剪路径。
 // 运行：仓库根目录 `lx run packages/lxui/examples/pdf_demo/main.lx`。
 
 use lxui::pdf::rasterize
+
+fn append_str(dst: &mut Vec<u8>, s: str) {
+    let b = s.to_bytes()
+    let mut i = 0usize
+    while i < b.len() {
+        dst.push(b[i])
+        i = i + 1usize
+    }
+}
 
 fn main() {
     let text = "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] >> endobj\n4 0 obj << /Length 120 >>\nstream\n1 0 0 rg 0 0 4 4 re f 0 0 1 RG 2 w 5 1 m 7 1 l S\nendstream\nendobj\n"
@@ -15,6 +24,27 @@ fn main() {
             assert(s.2 == 255u8)
             println("pdf_fill=ok")
             println("pdf_stroke=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 2×1 DeviceRGB 图像（左红右绿），放大到 4×4 左下象限；随后裁剪到左下 4×4 画红矩形。
+    let mut pdf: Vec<u8> = Vec::new()
+    append_str(&mut pdf, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /XObject << /Im1 5 0 R >> >> >> endobj\n4 0 obj << /Length 140 >>\nstream\nq 4 0 0 4 0 4 cm /Im1 Do Q\nq 0 0 4 4 re W n 0 0 1 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 6 >>\nstream\n")
+    pdf.push(255u8); pdf.push(0u8); pdf.push(0u8); pdf.push(0u8); pdf.push(255u8); pdf.push(0u8)
+    append_str(&mut pdf, "\nendstream\nendobj\n")
+    match rasterize(&pdf, 64i64) {
+        Option::Some(bmp) => {
+            let il = bmp.get_raw(8, 16)
+            let ir = bmp.get_raw(24, 16)
+            let out = bmp.get_raw(50, 10)
+            let inside = bmp.get_raw(10, 48)
+            assert(il.0 == 255u8 && il.1 == 0u8)
+            assert(ir.1 == 255u8 && ir.0 == 0u8)
+            assert(out.3 == 0u8)
+            assert(inside.2 == 255u8 && inside.3 == 255u8)
+            println("pdf_image=ok")
+            println("pdf_clip=ok")
         }
         Option::None => assert(false)
     }

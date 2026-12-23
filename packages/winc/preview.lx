@@ -10,11 +10,13 @@
 // 12-23 第四批：JPEG Baseline 解码接入（lxui::jpeg，paint.lx 按 FF D8 FF 分派），
 // 预览与右侧图像分栏支持 PNG/BMP/GIF/JPEG。
 // 12-23 第五批：SVG 安全子集栅格化（lxui::svg → PNG 落盘预览）、PDF 矢量页面
-// 栅格化（lxui::pdf）与 ToUnicode CMap CJK 文本抽取、WebP VP8L 无损解码接入
-// （lxui::webp，paint.lx 按 RIFF/WEBP 分派；有损 VP8 仍按边界提示）。
+// 栅格化（lxui::pdf）与 ToUnicode CMap CJK 文本抽取、WebP VP8L 无损解码接入。
+// 12-23 第六批：PDF 嵌入图像 XObject（JPEG/Flate 样本）与 W/W* 裁剪路径；
+// Office docx/pptx/xlsx 像素级版式栅格化（lxui::office）；有损 WebP 经 macOS
+// ImageIO（lxpf::image）解码成 PNG 预览（非 Apple 平台保持告警边界）。
 //
-// 边界：PDF OCR 无离线引擎，仅抽取文本层（含 ToUnicode CJK）与矢量图形；有损
-// WebP/动画与 PDF 嵌入图像/裁剪路径不在本批范围，见 .agents/TASKS.md 待认领。
+// 边界：PDF OCR 无离线引擎，仅抽取文本层（含 ToUnicode CJK）与页面图形；WebP 动画
+// 与 ODF 像素版式仍按边界提示，见 .agents/TASKS.md 待认领。
 
 use lxui::bmp::dimensions as bmp_dimensions
 use lxui::gif::dimensions as gif_dimensions
@@ -23,6 +25,9 @@ use lxui::webp::dimensions as webp_dimensions
 use lxui::webp::has_lossless as webp_has_lossless
 use lxui::svg::rasterize as svg_rasterize
 use lxui::pdf::rasterize as pdf_rasterize
+use lxui::office::rasterize as office_rasterize
+use lxui::bitmap::Bitmap
+use lxpf::image::decode_image_rgba
 use lxui::png::encode as png_encode
 use lxui::png::inflate_zlib_stream
 use lxui::png::inflate_raw_deflate
@@ -1820,9 +1825,32 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
             doc.subtitle = fmt + " · " + to_string(dims.0) + " × " + to_string(dims.1)
             doc.lines.push(preview_line(PREVIEW_LINE_META, fmt + " " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
             if fmt == "WebP" && !webp_has_lossless(&preview_slice(data)) {
-                doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "WebP lossy VP8 decoding is not supported; metadata preview only."))
-                doc.warnings.push("lossy WebP decoding unsupported")
-                doc.safe = false
+                let mut decoded_ok = false
+                if dims.0 > 0i64 && dims.1 > 0i64 && dims.0 <= 4096i64 && dims.1 <= 4096i64 {
+                    let webp_slice = preview_slice(data)
+                    let rgba = decode_image_rgba(&webp_slice[..], dims.0 as i32, dims.1 as i32)
+                    if rgba.len() == ((dims.0 * dims.1 * 4i64) as usize) {
+                        let bmp = Bitmap { width: dims.0 as i32, height: dims.1 as i32, pixels: rgba }
+                        let p = "/tmp/winc_webp_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
+                        let png = png_encode(&bmp)
+                        match write_bytes(p, &png[..]) {
+                            Result::Ok(_) => {
+                                doc.image_path = p
+                                doc.image_width = dims.0
+                                doc.image_height = dims.1
+                                doc.lines.push(preview_line(PREVIEW_LINE_META, "Lossy WebP decoded to " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels via platform image decoder"))
+                                decoded_ok = true
+                            }
+                            Result::Err(_) => {}
+                        }
+                    }
+                }
+                if !decoded_ok {
+                    doc.image_path = ""
+                    doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "WebP lossy VP8 decoding is unavailable on this platform; metadata preview only."))
+                    doc.warnings.push("lossy WebP decoding unsupported")
+                    doc.safe = false
+                }
             }
         } else {
             doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Invalid " + fmt + " header"))
@@ -1904,6 +1932,24 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
             } else {
                 doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "OOXML/ODF text extraction found no readable text; metadata preview only."))
                 doc.warnings.push("office rendering limited")
+            }
+            let office_slice = preview_slice(data)
+            match office_rasterize(&office_slice[..], ext, 512i64) {
+                Option::Some(bmp) => {
+                    let p = "/tmp/winc_office_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
+                    let png = png_encode(&bmp)
+                    match write_bytes(p, &png[..]) {
+                        Result::Ok(_) => {
+                            doc.image_path = p
+                            doc.image_width = bmp.width as i64
+                            doc.image_height = bmp.height as i64
+                            doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
+                            doc.lines.push(preview_line(PREVIEW_LINE_META, "Office layout rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
+                        }
+                        Result::Err(_) => {}
+                    }
+                }
+                Option::None => {}
             }
         } else {
             doc.lines.push(preview_line(PREVIEW_LINE_META, "Office document (. " + ext + "), " + to_string(size as i64) + " bytes"))

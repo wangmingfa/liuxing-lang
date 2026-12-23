@@ -19,4 +19,11 @@ fn main() {
         }
         Option::None => println("decode-none")
     }
+    // 有损 VP8 关键帧头：宽 550、高 368（仅解析尺寸，像素解码走平台 ImageIO）。
+    let vp8 = [82u8, 73u8, 70u8, 70u8, 24u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 32u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 157u8, 1u8, 42u8, 38u8, 2u8, 112u8, 1u8]
+    let mut vraw: Vec<u8> = Vec::new()
+    let mut vi = 0usize
+    while vi < vp8.len() { vraw.push(vp8[vi]); vi = vi + 1usize }
+    let vdim = dimensions(&vraw)
+    println(vdim.0); println(vdim.1)
 }

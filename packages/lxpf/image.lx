@@ -1,0 +1,6 @@
+// 系统图像解码（macOS ImageIO，其它平台 stub）：供预览层解码有损 WebP 等格式。
+// 返回预乘 RGBA8 字节（长度应为 width*height*4，失败为空）。
+
+/// 把图片字节解码并缩放到 `width` × `height` 的预乘 RGBA8 像素。
+#[ffi(symbol = "lxpf_decode_image_rgba", borrow = ["data"])]
+pub extern fn decode_image_rgba(data: &[u8], width: i32, height: i32): Vec<u8>;

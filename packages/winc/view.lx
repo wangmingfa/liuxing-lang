@@ -28,6 +28,7 @@ use @preview::PreviewLine
 use @preview::PREVIEW_IMAGE
 use @preview::PREVIEW_SVG
 use @preview::PREVIEW_PDF
+use @preview::PREVIEW_OFFICE
 use @preview::PREVIEW_LINE_CODE
 use @preview::PREVIEW_LINE_H1
 use @preview::PREVIEW_LINE_H2
@@ -660,7 +661,7 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         kids.push(plain_span_widget("Restricted content: shown as escaped plain text", theme.warning, 11.0f32))
     }
     let mut body: Vec<Widget> = Vec::new()
-    if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {
+    if (doc.kind == PREVIEW_IMAGE || doc.kind == PREVIEW_SVG || doc.kind == PREVIEW_PDF || doc.kind == PREVIEW_OFFICE) && doc.safe && doc.image_width > 0i64 && doc.image_height > 0i64 && doc.image_path.len() > 0usize {
         let mut img_h = height - 170.0f32
         if img_h > 240.0f32 {
             img_h = 240.0f32

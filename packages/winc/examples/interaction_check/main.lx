@@ -2509,6 +2509,7 @@ fn check_preview_integration() {
         oi = oi + 1usize
     }
     assert(office_saw_text)
+    assert(odoc.image_width > 0i64 && odoc.image_height > 0i64 && odoc.image_path.len() > 0usize)
     let mut deflated: Vec<u8> = Vec::new()
     deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8); deflated.push(201u8); deflated.push(79u8); deflated.push(46u8); deflated.push(205u8)
     deflated.push(77u8); deflated.push(205u8); deflated.push(43u8); deflated.push(177u8); deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8)
@@ -2597,6 +2598,18 @@ fn check_preview_integration() {
     while wi < webp_arr.len() { webp_ok.push(webp_arr[wi]); wi = wi + 1usize }
     let webp_doc = build_preview("/tmp/ok.webp", "", &webp_ok[..])
     assert(webp_doc.kind == PREVIEW_IMAGE && webp_doc.safe && webp_doc.image_width == 2i64 && webp_doc.image_height == 2i64)
+    // 有损 VP8 WebP（4×4 纯红小帧，78 字节）：尺寸由 VP8 关键帧头解析，像素走 macOS ImageIO。
+    let lossy_arr = [82u8, 73u8, 70u8, 70u8, 70u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 32u8, 57u8, 0u8, 0u8, 0u8, 240u8, 2u8, 0u8, 157u8, 1u8, 42u8, 4u8, 0u8, 4u8, 0u8, 0u8, 71u8, 8u8, 133u8, 133u8, 136u8, 133u8, 132u8, 136u8, 2u8, 2u8, 2u8, 117u8, 170u8, 3u8, 248u8, 3u8, 250u8, 2u8, 92u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let mut lossy: Vec<u8> = Vec::new()
+    let mut li = 0usize
+    while li < lossy_arr.len() { lossy.push(lossy_arr[li]); li = li + 1usize }
+    let ldoc = build_preview("/tmp/lossy.webp", "", &lossy[..])
+    assert(ldoc.kind == PREVIEW_IMAGE && ldoc.image_width == 4i64 && ldoc.image_height == 4i64)
+    if ldoc.safe {
+        assert(ldoc.image_path.len() > 0usize)
+    } else {
+        assert(ldoc.warnings.len() > 0usize)
+    }
     assert(preview_kind_for_path("a.md") == PREVIEW_MARKDOWN && preview_kind_for_path("a.svg") == PREVIEW_SVG)
     assert(preview_kind_for_path("a.pdf") == PREVIEW_PDF && preview_kind_for_path("a.csv") == PREVIEW_SPREADSHEET)
     assert(preview_kind_for_path("a.html") == PREVIEW_HTML)

@@ -907,7 +907,7 @@ fn apply_indexing(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform): Option
 fn find_chunk(data: &Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8): Option<(usize, usize)> {
     let mut i = 12usize
     while i + 8usize <= data.len() {
-        let sz = (data[i + 4usize] as usize) | ((data[i + 7usize] as usize) << 24usize)
+        let sz = (data[i + 4usize] as usize) | ((data[i + 5usize] as usize) << 8usize) | ((data[i + 6usize] as usize) << 16usize) | ((data[i + 7usize] as usize) << 24usize)
         if data[i] == c0 && data[i + 1usize] == c1 && data[i + 2usize] == c2 && data[i + 3usize] == c3 {
             return Option::Some((i + 8usize, sz))
         }
@@ -938,7 +938,7 @@ pub fn is_webp(data: &Vec<u8>): bool {
     return true
 }
 
-/// 读取 WebP 尺寸（支持 VP8L 与 VP8X 画布；有损 VP8 解码单独返回 None）。
+/// 读取 WebP 尺寸（支持 VP8L、VP8X 画布与有损 VP8 关键帧头；VP8 像素解码走平台解码器）。
 pub fn dimensions(data: &Vec<u8>): (i64, i64) {
     if !is_webp(data) {
         return (-1i64, -1i64)
@@ -970,7 +970,23 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
                     let h = 1i64 + (data[p + 7usize] as i64) + ((data[p + 8usize] as i64) << 8i64) + ((data[p + 9usize] as i64) << 16i64)
                     return (w, h)
                 }
-                Option::None => { return (-1i64, -1i64) }
+                Option::None => {
+                    match find_chunk(data, 86u8, 80u8, 56u8, 32u8) {
+                        Option::Some(c) => {
+                            let p = c.0
+                            if p + 10usize > data.len() || data[p + 3usize] != 157u8 || data[p + 4usize] != 1u8 || data[p + 5usize] != 42u8 {
+                                return (-1i64, -1i64)
+                            }
+                            let w = ((data[p + 6usize] as i64) + ((data[p + 7usize] as i64) << 8i64)) & 16383i64
+                            let h = ((data[p + 8usize] as i64) + ((data[p + 9usize] as i64) << 8i64)) & 16383i64
+                            if w <= 0i64 || h <= 0i64 {
+                                return (-1i64, -1i64)
+                            }
+                            return (w, h)
+                        }
+                        Option::None => { return (-1i64, -1i64) }
+                    }
+                }
             }
         }
     }

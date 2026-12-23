@@ -1,0 +1,131 @@
+// Office 像素级版式栅格化回归：docx 标题/正文/表格网格、pptx 幻灯片、xlsx 工作表。
+// 运行：仓库根目录 `lx run packages/lxui/examples/office_demo/main.lx`。
+
+use lxui::office::rasterize
+
+fn push16(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+}
+
+fn push32(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+    v.push(((x >> 16) & 255i64) as u8)
+    v.push(((x >> 24) & 255i64) as u8)
+}
+
+fn append(dst: &mut Vec<u8>, src: &[u8]) {
+    let mut i = 0usize
+    while i < src.len() {
+        dst.push(src[i])
+        i = i + 1usize
+    }
+}
+
+fn zip_entries(names: &Vec<str>, datas: &Vec<Vec<u8>>): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut offsets: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < names.len() {
+        offsets.push(out.len() as i64)
+        let nb = names[i].to_bytes()
+        let data = &datas[i]
+        out.push(80u8); out.push(75u8); out.push(3u8); out.push(4u8)
+        push16(&mut out, 20i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64)
+        push32(&mut out, 0i64); push32(&mut out, data.len() as i64); push32(&mut out, data.len() as i64)
+        push16(&mut out, nb.len() as i64); push16(&mut out, 0i64)
+        append(&mut out, &nb[..]); append(&mut out, &data[..])
+        i = i + 1usize
+    }
+    let central_start = out.len() as i64
+    i = 0usize
+    while i < names.len() {
+        let nb = names[i].to_bytes()
+        let data = &datas[i]
+        out.push(80u8); out.push(75u8); out.push(1u8); out.push(2u8)
+        push16(&mut out, 20i64); push16(&mut out, 20i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64)
+        push32(&mut out, 0i64); push32(&mut out, data.len() as i64); push32(&mut out, data.len() as i64)
+        push16(&mut out, nb.len() as i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64); push16(&mut out, 0i64)
+        push32(&mut out, 0i64); push32(&mut out, offsets[i])
+        append(&mut out, &nb[..])
+        i = i + 1usize
+    }
+    let central_len = (out.len() as i64) - central_start
+    out.push(80u8); out.push(75u8); out.push(5u8); out.push(6u8)
+    push16(&mut out, 0i64); push16(&mut out, 0i64)
+    push16(&mut out, names.len() as i64); push16(&mut out, names.len() as i64)
+    push32(&mut out, central_len); push32(&mut out, central_start); push16(&mut out, 0i64)
+    return out
+}
+
+fn count_ink(bmp: &lxui::bitmap::Bitmap, x0: i32, y0: i32, w: i32, h: i32): i32 {
+    let mut n = 0i32
+    let mut y = y0
+    while y < y0 + h {
+        let mut x = x0
+        while x < x0 + w {
+            let p = bmp.get_raw(x, y)
+            if p.0 < 245u8 || p.1 < 245u8 || p.2 < 245u8 { n = n + 1 }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn main() {
+    // docx：Heading1 + 正文 + 2 列表格。
+    let docx_xml = "<w:document><w:body><w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Hi</w:t></w:r></w:p><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"
+    let mut dn: Vec<str> = Vec::new(); let mut dd: Vec<Vec<u8>> = Vec::new()
+    dn.push("word/document.xml"); dd.push(docx_xml.to_bytes())
+    let docx = zip_entries(&dn, &dd)
+    match rasterize(&docx[..], "docx", 400i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width > 100 && bmp.height == 400)
+            let white = bmp.get_raw(2, 2)
+            assert(white.0 == 255u8 && white.1 == 255u8 && white.2 == 255u8)
+            let g = bmp.get_raw(20, 84)
+            assert(count_ink(&bmp, 18, 16, 220, 40) > 20)
+            assert(count_ink(&bmp, 18, 60, 200, 22) > 10)
+            assert(g.0 == 160u8 && g.1 == 170u8 && g.2 == 180u8)
+            println("office_docx=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // pptx：标题 + 正文线条、左侧强调条。
+    let pptx_xml = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Deck Title</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>Second line</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    let mut pn: Vec<str> = Vec::new(); let mut pd: Vec<Vec<u8>> = Vec::new()
+    pn.push("ppt/slides/slide1.xml"); pd.push(pptx_xml.to_bytes())
+    let pptx = zip_entries(&pn, &pd)
+    match rasterize(&pptx[..], "pptx", 320i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 320 && bmp.height == 180)
+            let a = bmp.get_raw(0, 0)
+            assert(a.0 == 218u8 && a.1 == 88u8 && a.2 == 38u8)
+            assert(count_ink(&bmp, 20, 16, 260, 44) > 20)
+            assert(count_ink(&bmp, 20, 62, 260, 24) > 10)
+            println("office_pptx=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // xlsx：共享字符串 + 数值单元格 + 网格。
+    let shared_xml = "<sst><si><t>Name</t></si><si><t>Ada</t></si></sst>"
+    let sheet_xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><v>42</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c></row></sheetData></worksheet>"
+    let mut xn: Vec<str> = Vec::new(); let mut xd: Vec<Vec<u8>> = Vec::new()
+    xn.push("xl/sharedStrings.xml"); xd.push(shared_xml.to_bytes())
+    xn.push("xl/worksheets/sheet1.xml"); xd.push(sheet_xml.to_bytes())
+    let xlsx = zip_entries(&xn, &xd)
+    match rasterize(&xlsx[..], "xlsx", 384i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 384 && bmp.height == 240)
+            let g = bmp.get_raw(16, 16)
+            assert(g.0 == 180u8 && g.1 == 188u8 && g.2 == 196u8)
+            assert(count_ink(&bmp, 18, 22, 160, 20) > 8)
+            println("office_xlsx=ok")
+        }
+        Option::None => assert(false)
+    }
+}

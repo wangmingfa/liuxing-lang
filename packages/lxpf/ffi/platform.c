@@ -272,6 +272,7 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
+#include <ImageIO/ImageIO.h>
 
 #define NSTitledWindowMask         1
 #define NSResizableWindowMask      8
@@ -622,6 +623,51 @@ static void lxpf_install_resize_delegate(void* window) {
 }
 
 #endif /* __APPLE__ */
+
+/* 系统图像解码（macOS ImageIO）：把常见图片格式（含有损 WebP）解成预乘 RGBA8。
+ * 返回 {data,len} 视图；缓冲由静态区复用，lx 侧按 FFI 阶段 10 立即深拷贝。 */
+typedef struct { const void* data; int64_t len; } lxpf_u8_view;
+static uint8_t* g_img_decode_buf = NULL;
+static int64_t g_img_decode_cap = 0;
+
+lxpf_u8_view lxpf_decode_image_rgba(const uint8_t* data, int64_t len,
+                                    int32_t width, int32_t height) {
+    lxpf_u8_view view = { NULL, 0 };
+    if (!data || len <= 0 || width <= 0 || height <= 0) return view;
+    if ((int64_t)width * (int64_t)height > 16777216LL) return view;
+    int64_t need = (int64_t)width * (int64_t)height * 4LL;
+#ifdef __APPLE__
+    CFDataRef cfdata = CFDataCreate(kCFAllocatorDefault, data, (CFIndex)len);
+    if (!cfdata) return view;
+    CGImageSourceRef src = CGImageSourceCreateWithData(cfdata, NULL);
+    CFRelease(cfdata);
+    if (!src) return view;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    if (!img) return view;
+    if (g_img_decode_cap < need) {
+        uint8_t* nb = (uint8_t*)realloc(g_img_decode_buf, (size_t)need);
+        if (!nb) { CGImageRelease(img); return view; }
+        g_img_decode_buf = nb;
+        g_img_decode_cap = need;
+    }
+    memset(g_img_decode_buf, 0, (size_t)need);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(g_img_decode_buf, (size_t)width, (size_t)height, 8,
+                                             (size_t)width * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) { CGImageRelease(img); return view; }
+    CGContextClearRect(ctx, CGRectMake(0, 0, width, height));
+    CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), img);
+    CGContextRelease(ctx);
+    CGImageRelease(img);
+    view.data = g_img_decode_buf;
+    view.len = need;
+#endif
+    return view;
+}
+
 
 typedef struct PlatformWindow PlatformWindow;
 struct PlatformWindow { int unused; };

@@ -1,0 +1,650 @@
+// Office 页面栅格化（纯 lx）：把 OOXML（docx / pptx / xlsx）的文本、标题层级、
+// 表格网格与工作表单元格画成 Bitmap 预览页。复用 png 模块的裸 deflate 读取 ZIP。
+// 边界：不含嵌入图片像素、字体轮廓与 ODF 版式；docx/pptx/xlsx 第一页/首工作表。
+
+use @bitmap::Bitmap
+use @color::Color
+use @font::first_codepoint
+use @font::glyph_pixel
+use @font::glyph_rows
+use @font::has_glyph
+use @png::inflate_raw_deflate
+use @text::graphemes
+
+fn le16(data: &[u8], at: usize): i64 {
+    if at + 2usize > data.len() { return 0i64 }
+    return (data[at] as i64) + ((data[at + 1usize] as i64) * 256i64)
+}
+
+fn le32(data: &[u8], at: usize): i64 {
+    if at + 4usize > data.len() { return 0i64 }
+    return (data[at] as i64) + ((data[at + 1usize] as i64) * 256i64) + ((data[at + 2usize] as i64) * 65536i64) + ((data[at + 3usize] as i64) * 16777216i64)
+}
+
+fn find_eocd(data: &[u8]): i64 {
+    if data.len() < 22usize { return -1i64 }
+    let mut i = (data.len() - 22usize) as i64
+    while i >= 0i64 {
+        let p = i as usize
+        if data[p] == 80u8 && data[p + 1usize] == 75u8 && data[p + 2usize] == 5u8 && data[p + 3usize] == 6u8 {
+            return i
+        }
+        i = i - 1i64
+    }
+    return -1i64
+}
+
+fn read_zip_entry(data: &[u8], want: str): Option<Vec<u8>> {
+    let eocd = find_eocd(data)
+    if eocd < 0i64 { return Option::None }
+    let e = eocd as usize
+    let count = le16(data, e + 10usize)
+    let mut p = le32(data, e + 16usize) as usize
+    let mut idx = 0i64
+    while idx < count && p + 46usize <= data.len() {
+        if data[p] != 80u8 || data[p + 1usize] != 75u8 || data[p + 2usize] != 1u8 || data[p + 3usize] != 2u8 {
+            break
+        }
+        let method = le16(data, p + 10usize)
+        let comp_size = le32(data, p + 20usize) as usize
+        let name_len = le16(data, p + 28usize) as usize
+        let extra_len = le16(data, p + 30usize) as usize
+        let comment_len = le16(data, p + 32usize) as usize
+        let local_off = le32(data, p + 42usize) as usize
+        if p + 46usize + name_len > data.len() { break }
+        let mut name_bytes: Vec<u8> = Vec::new()
+        let mut ni = p + 46usize
+        while ni < p + 46usize + name_len {
+            name_bytes.push(data[ni])
+            ni = ni + 1usize
+        }
+        let name = decode_utf8_bytes(&name_bytes[..])
+        if name == want && comp_size > 0usize && local_off + 30usize <= data.len() {
+            let lname = le16(data, local_off + 26usize) as usize
+            let lextra = le16(data, local_off + 28usize) as usize
+            let ds = local_off + 30usize + lname + lextra
+            if ds + comp_size <= data.len() {
+                let mut comp: Vec<u8> = Vec::new()
+                let mut ci = ds
+                while ci < ds + comp_size {
+                    comp.push(data[ci])
+                    ci = ci + 1usize
+                }
+                if method == 0i64 {
+                    return Option::Some(comp)
+                }
+                if method == 8i64 {
+                    return inflate_raw_deflate(&comp[..], 8388608usize)
+                }
+            }
+        }
+        p = p + 46usize + name_len + extra_len + comment_len
+        idx = idx + 1i64
+    }
+    return Option::None
+}
+
+fn decode_utf8_bytes(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            cs.push((b0 as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut len = 0usize
+        if b0 >= 240u8 { len = 4usize } else if b0 >= 224u8 { len = 3usize } else if b0 >= 192u8 { len = 2usize }
+        if len == 0usize || i + len > n {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut mask = 31u32
+        if len == 3usize { mask = 15u32 } else if len == 4usize { mask = 7u32 }
+        let mut cp = (b0 as u32) & mask
+        let mut k = 1usize
+        let mut ok = true
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | ((cc as u32) & 0x3F)
+            k = k + 1usize
+        }
+        if !ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+        } else {
+            cs.push(cp as char)
+            i = i + len
+        }
+    }
+    return str::from_chars(cs)
+}
+
+fn find_str(hay: str, needle: str, from: usize): i64 {
+    if needle.len() == 0usize || from >= hay.len() || needle.len() > hay.len() - from {
+        return -1i64
+    }
+    let mut i = from
+    while i + needle.len() <= hay.len() {
+        let mut k = 0usize
+        let mut ok = true
+        while k < needle.len() {
+            if hay[i + k] != needle[k] {
+                ok = false
+                break
+            }
+            k = k + 1usize
+        }
+        if ok { return i as i64 }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+fn decode_entities(s: str): str {
+    let mut out = ""
+    let mut part = ""
+    let mut i = 0usize
+    while i < s.len() {
+        if s[i] == 38u8 {
+            let rest = s[i..]
+            let semi = find_str(rest, ";", 0)
+            if semi > 0i64 && semi < 10i64 {
+                out = out + part
+                part = ""
+                let ent = rest[1..(semi as usize)]
+                if ent == "amp" { out = out + "&" }
+                else if ent == "lt" { out = out + "<" }
+                else if ent == "gt" { out = out + ">" }
+                else if ent == "quot" { out = out + "\"" }
+                else if ent == "apos" { out = out + "'" }
+                else if ent == "nbsp" { out = out + " " }
+                else { out = out + rest[..(semi as usize) + 1usize] }
+                i = i + (semi as usize) + 1usize
+                continue
+            }
+        }
+        part = part + s[i..(i + 1usize)]
+        i = i + 1usize
+    }
+    return out + part
+}
+
+fn put_px(bmp: &mut Bitmap, x: i32, y: i32, color: Color) {
+    if x < 0 || y < 0 || x >= bmp.width || y >= bmp.height { return }
+    let idx = (((y as i64) * (bmp.width as i64) + (x as i64)) * 4i64) as usize
+    let r = (color.r * 255.0f32 + 0.5f32) as i32
+    let g = (color.g * 255.0f32 + 0.5f32) as i32
+    let b = (color.b * 255.0f32 + 0.5f32) as i32
+    let a = (color.a * 255.0f32 + 0.5f32) as i32
+    bmp.pixels[idx] = clamp_u8(r) as u8
+    bmp.pixels[idx + 1usize] = clamp_u8(g) as u8
+    bmp.pixels[idx + 2usize] = clamp_u8(b) as u8
+    bmp.pixels[idx + 3usize] = clamp_u8(a) as u8
+}
+
+fn clamp_u8(v: i32): i32 {
+    if v < 0 { return 0 }
+    if v > 255 { return 255 }
+    return v
+}
+
+fn fill_rect_px(bmp: &mut Bitmap, x0: i32, y0: i32, w: i32, h: i32, color: Color) {
+    let mut y = y0
+    while y < y0 + h {
+        let mut x = x0
+        while x < x0 + w {
+            put_px(bmp, x, y, color)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn draw_glyph(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, scale: i32, color: Color) {
+    let rows = glyph_rows(cp)
+    if has_glyph(cp) && rows != 0u64 {
+        let mut gy = 0
+        while gy < 8 {
+            let mut gx = 0
+            while gx < 8 {
+                if glyph_pixel(rows, gx, gy) {
+                    fill_rect_px(&mut * bmp, x + gx * scale, y + gy * scale, scale, scale, color)
+                }
+                gx = gx + 1
+            }
+            gy = gy + 1
+        }
+    } else if cp != 32u32 && cp != 9u32 {
+        // 非 ASCII / 无字形：画方框占位，保留版式宽度。
+        let w = 8 * scale
+        let h = 8 * scale
+        fill_rect_px(&mut * bmp, x, y, w, scale, color)
+        fill_rect_px(&mut * bmp, x, y + h - scale, w, scale, color)
+        fill_rect_px(&mut * bmp, x, y, scale, h, color)
+        fill_rect_px(&mut * bmp, x + w - scale, y, scale, h, color)
+    }
+}
+
+fn draw_text_clipped(bmp: &mut Bitmap, x0: i32, y: i32, text: str, scale: i32, color: Color, max_w: i32): i32 {
+    let gs = graphemes(text)
+    let adv = 8 * scale
+    let mut x = x0
+    let mut i = 0usize
+    while i < gs.len() {
+        if x + adv > x0 + max_w { break }
+        let cp = first_codepoint(gs[i])
+        draw_glyph(&mut * bmp, x, y, cp, scale, color)
+        x = x + adv
+        i = i + 1usize
+    }
+    return x
+}
+
+fn draw_paragraph(bmp: &mut Bitmap, mut y: i32, text: str, x0: i32, max_w: i32, scale: i32, color: Color, line_h: i32): i32 {
+    let gs = graphemes(text)
+    let adv = 8 * scale
+    let mut x = x0
+    let mut i = 0usize
+    while i < gs.len() {
+        let g = gs[i]
+        if g == "\n" {
+            x = x0
+            y = y + line_h
+            i = i + 1usize
+            continue
+        }
+        if x + adv > x0 + max_w && x > x0 {
+            x = x0
+            y = y + line_h
+        }
+        if y + 8 * scale >= bmp.height - 4 { break }
+        let cp = first_codepoint(g)
+        draw_glyph(&mut * bmp, x, y, cp, scale, color)
+        x = x + adv
+        i = i + 1usize
+    }
+    return y + line_h
+}
+
+fn collect_tags(body: str, open: str, close: str): str {
+    let mut out = ""
+    let mut from = 0usize
+    while from < body.len() {
+        let a = find_str(body, open, from)
+        if a < 0i64 { break }
+        let start_tag = (a as usize) + open.len() - 1usize
+        let gt = find_str(body, ">", start_tag)
+        if gt < 0i64 { break }
+        let vs = (gt as usize) + 1usize
+        let b = find_str(body, close, vs)
+        if b < 0i64 { break }
+        let raw = decode_entities(body[vs..(b as usize)])
+        out = out + raw
+        from = (b as usize) + close.len()
+    }
+    return out
+}
+
+fn xml_text_runs(body: str): str {
+    let mut out = ""
+    let mut from = 0usize
+    while from < body.len() {
+        let a = find_str(body, "<w:t", from)
+        if a < 0i64 { break }
+        let au = a as usize
+        let mut tagend = au + 4usize
+        while tagend < body.len() && body[tagend] != 62u8 {
+            tagend = tagend + 1usize
+        }
+        if tagend >= body.len() { break }
+        let vs = tagend + 1usize
+        let b = find_str(body, "</w:t>", vs)
+        if b < 0i64 { break }
+        out = out + decode_entities(body[vs..(b as usize)])
+        from = (b as usize) + 6usize
+    }
+    // 段落内 <w:br/> 当换行、<w:tab/> 当空格。
+    let mut out2 = ""
+    let mut i = 0usize
+    while i < out.len() {
+        if out[i] == 13u8 || out[i] == 10u8 { i = i + 1usize; continue }
+        out2 = out2 + out[i..(i + 1usize)]
+        i = i + 1usize
+    }
+    return out2
+}
+
+fn draw_docx_table(bmp: &mut Bitmap, mut y: i32, block: str, x0: i32, max_w: i32): i32 {
+    // 统计最大列数。
+    let mut cols = 1i32
+    let mut from = 0usize
+    while from < block.len() {
+        let tr = find_str(block, "<w:tr", from)
+        if tr < 0i64 { break }
+        let tre = find_str(block, "</w:tr>", tr as usize)
+        if tre < 0i64 { break }
+        let row = block[tr as usize..tre as usize]
+        let mut c = 0i32
+        let mut cf = 0usize
+        while cf < row.len() {
+            let tc = find_str(row, "<w:tc", cf)
+            if tc < 0i64 { break }
+            c = c + 1
+            cf = (tc as usize) + 5usize
+        }
+        if c > cols { cols = c }
+        from = (tre as usize) + 7usize
+    }
+    let cw = max_w / cols
+    let rh = 24
+    let grid = Color::from_u8(160u8, 170u8, 180u8, 255u8)
+    let head = Color::from_u8(232u8, 238u8, 244u8, 255u8)
+    let ink = Color::from_u8(35u8, 40u8, 48u8, 255u8)
+    let mut r = 0
+    let mut f2 = 0usize
+    while f2 < block.len() {
+        let tr = find_str(block, "<w:tr", f2)
+        if tr < 0i64 { break }
+        let tre = find_str(block, "</w:tr>", tr as usize)
+        if tre < 0i64 { break }
+        let row = block[tr as usize..tre as usize]
+        let mut c = 0i32
+        let mut cf = 0usize
+        while cf < row.len() {
+            let tc = find_str(row, "<w:tc", cf)
+            if tc < 0i64 { break }
+            let tce = find_str(row, "</w:tc>", tc as usize)
+            if tce < 0i64 { break }
+            let cell = row[tc as usize..tce as usize]
+            let cx = x0 + c * cw
+            if r == 0 { fill_rect_px(&mut * bmp, cx, y, cw, rh, head) }
+            let txt = xml_text_runs(cell[cell.len().min(1usize)..])
+            draw_text_clipped(&mut * bmp, cx + 3, y + 7, txt, 2, ink, cw - 6)
+            // 网格边框
+            fill_rect_px(&mut * bmp, cx, y, 1, rh, grid)
+            fill_rect_px(&mut * bmp, cx, y + rh - 1, cw, 1, grid)
+            c = c + 1
+            cf = (tce as usize) + 7usize
+        }
+        if c > 0 {
+            fill_rect_px(&mut * bmp, x0, y, 1, rh, grid)
+            fill_rect_px(&mut * bmp, x0 + cols * cw, y, 1, rh, grid)
+        }
+        y = y + rh
+        r = r + 1
+        if y + rh >= bmp.height - 4 { break }
+        f2 = (tre as usize) + 7usize
+    }
+    return y + 6
+}
+
+fn rasterize_docx(data: &[u8], limit: i64): Option<Bitmap> {
+    let xml_bytes = match read_zip_entry(data, "word/document.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&xml_bytes[..])
+    let bh = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bw = (bh * 595i64) / 842i64
+    if bw < 64i64 { bw = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let page = Color::from_u8(255u8, 255u8, 255u8, 255u8)
+    let ink = Color::from_u8(32u8, 36u8, 42u8, 255u8)
+    let heading = Color::from_u8(20u8, 60u8, 120u8, 255u8)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
+    let x0 = 20
+    let max_w = bmp.width - 40
+    let mut y = 18
+    let mut from = 0usize
+    while from < xml.len() && y < bmp.height - 16 {
+        let tp = find_str(xml, "<w:p", from)
+        let tt = find_str(xml, "<w:tbl", from)
+        if tp < 0i64 && tt < 0i64 { break }
+        let use_table = tt >= 0i64 && (tp < 0i64 || tt < tp)
+        if use_table {
+            let te = find_str(xml, "</w:tbl>", tt as usize)
+            if te < 0i64 { break }
+            let block = xml[tt as usize..te as usize]
+            y = draw_docx_table(&mut bmp, y, block, x0, max_w)
+            from = (te as usize) + 8usize
+        } else {
+            let pu = tp as usize
+            let mut tagend = pu + 4usize
+            while tagend < xml.len() && xml[tagend] != 62u8 { tagend = tagend + 1usize }
+            let pe = find_str(xml, "</w:p>", tagend)
+            if pe < 0i64 { break }
+            let body = xml[pu..pe as usize]
+            let txt = xml_text_runs(body)
+            if txt.trim().len() > 0usize {
+                let mut scale = 2
+                let mut col = ink
+                let mut lh = 20
+                if find_str(body, "Heading1", 0) >= 0i64 || find_str(body, "Title", 0) >= 0i64 {
+                    scale = 4; lh = 38; col = heading
+                } else if find_str(body, "Heading2", 0) >= 0i64 {
+                    scale = 3; lh = 30; col = heading
+                } else if find_str(body, "Heading3", 0) >= 0i64 {
+                    scale = 3; lh = 26; col = heading
+                }
+                y = draw_paragraph(&mut bmp, y, txt, x0, max_w, scale, col, lh)
+                y = y + 4
+            }
+            from = (pe as usize) + 6usize
+        }
+    }
+    return Option::Some(bmp)
+}
+
+fn collect_at_texts(xml: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut from = 0usize
+    while from < xml.len() {
+        let a = find_str(xml, "<a:t", from)
+        if a < 0i64 { break }
+        let au = a as usize
+        let mut tagend = au + 4usize
+        while tagend < xml.len() && xml[tagend] != 62u8 { tagend = tagend + 1usize }
+        if tagend >= xml.len() { break }
+        let vs = tagend + 1usize
+        let b = find_str(xml, "</a:t>", vs)
+        if b < 0i64 { break }
+        out.push(decode_entities(xml[vs..(b as usize)]))
+        from = (b as usize) + 6usize
+    }
+    return out
+}
+
+fn rasterize_pptx(data: &[u8], limit: i64): Option<Bitmap> {
+    let xml_bytes = match read_zip_entry(data, "ppt/slides/slide1.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&xml_bytes[..])
+    let texts = collect_at_texts(xml)
+    if texts.len() == 0usize { return Option::None }
+    let bw = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bh = (bw * 9i64) / 16i64
+    if bh < 64i64 { bh = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let page = Color::from_u8(250u8, 251u8, 253u8, 255u8)
+    let ink = Color::from_u8(28u8, 34u8, 44u8, 255u8)
+    let accent = Color::from_u8(218u8, 88u8, 38u8, 255u8)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
+    fill_rect_px(&mut bmp, 0, 0, 6, ih, accent)
+    let x0 = 24
+    let max_w = bmp.width - 48
+    let mut y = 20
+    let mut i = 0usize
+    while i < texts.len() {
+        let scale = if i == 0usize { 4 } else { 2 }
+        let lh = if i == 0usize { 40 } else { 22 }
+        let col = if i == 0usize { accent } else { ink }
+        y = draw_paragraph(&mut bmp, y, texts[i], x0, max_w, scale, col, lh)
+        y = y + 6
+        i = i + 1usize
+        if y >= bmp.height - 8 { break }
+    }
+    return Option::Some(bmp)
+}
+
+fn collect_xml_values(body: str, tag: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let open = "<" + tag
+    let close = "</" + tag + ">"
+    let mut from = 0usize
+    while from < body.len() {
+        let a = find_str(body, open, from)
+        if a < 0i64 { break }
+        let mut tagend = (a as usize) + open.len()
+        while tagend < body.len() && body[tagend] != 62u8 { tagend = tagend + 1usize }
+        if tagend >= body.len() { break }
+        let vs = tagend + 1usize
+        let b = find_str(body, close, vs)
+        if b < 0i64 { break }
+        out.push(decode_entities(body[vs..(b as usize)]))
+        from = (b as usize) + close.len()
+    }
+    return out
+}
+
+fn parse_shared_strings(data: &[u8]): Vec<str> {
+    let out: Vec<str> = Vec::new()
+    match read_zip_entry(data, "xl/sharedStrings.xml") {
+        Option::Some(v) => {
+            let xml = decode_utf8_bytes(&v[..])
+            let mut res: Vec<str> = Vec::new()
+            let mut from = 0usize
+            while from < xml.len() {
+                let a = find_str(xml, "<si", from)
+                if a < 0i64 { break }
+                let b = find_str(xml, "</si>", a as usize)
+                if b < 0i64 { break }
+                let block = xml[a as usize..b as usize]
+                let ts = collect_xml_values(block, "t")
+                let mut joined = ""
+                let mut i = 0usize
+                while i < ts.len() {
+                    joined = joined + ts[i]
+                    i = i + 1usize
+                }
+                res.push(joined)
+                from = (b as usize) + 5usize
+            }
+            return res
+        }
+        Option::None => {}
+    }
+    return out
+}
+
+fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
+    let sheet_bytes = match read_zip_entry(data, "xl/worksheets/sheet1.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&sheet_bytes[..])
+    let shared = parse_shared_strings(data)
+    let bw = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bh = (bw * 5i64) / 8i64
+    if bh < 64i64 { bh = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let page = Color::from_u8(255u8, 255u8, 255u8, 255u8)
+    let grid = Color::from_u8(180u8, 188u8, 196u8, 255u8)
+    let head = Color::from_u8(232u8, 238u8, 244u8, 255u8)
+    let ink = Color::from_u8(30u8, 36u8, 44u8, 255u8)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
+    let mut rows: Vec<Vec<str>> = Vec::new()
+    let mut from = 0usize
+    while from < xml.len() && rows.len() < 12usize {
+        let r = find_str(xml, "<row", from)
+        if r < 0i64 { break }
+        let re = find_str(xml, "</row>", r as usize)
+        if re < 0i64 { break }
+        let row = xml[r as usize..re as usize]
+        let mut cells: Vec<str> = Vec::new()
+        let mut cf = 0usize
+        while cf < row.len() && cells.len() < 8usize {
+            let c = find_str(row, "<c", cf)
+            if c < 0i64 { break }
+            let mut gt = (c as usize) + 2usize
+            while gt < row.len() && row[gt] != 62u8 { gt = gt + 1usize }
+            let ce = find_str(row, "</c>", gt)
+            if ce < 0i64 { break }
+            let attrs = row[(c as usize)..gt]
+            let inner = row[(gt + 1usize)..(ce as usize)]
+            let mut val = ""
+            let vs = collect_xml_values(inner, "v")
+            if vs.len() > 0usize {
+                val = vs[0]
+            } else {
+                let ts = collect_xml_values(inner, "t")
+                if ts.len() > 0usize { val = ts[0] }
+            }
+            if find_str(attrs, "t=\"s\"", 0) >= 0i64 && val.len() > 0usize {
+                let mut idx = 0i64
+                let mut k = 0usize
+                while k < val.len() && val[k] >= 48u8 && val[k] <= 57u8 {
+                    idx = idx * 10i64 + ((val[k] as i64) - 48i64)
+                    k = k + 1usize
+                }
+                if idx >= 0i64 && (idx as usize) < shared.len() {
+                    val = shared[idx as usize]
+                }
+            }
+            cells.push(val)
+            cf = (ce as usize) + 4usize
+        }
+        if cells.len() > 0usize { rows.push(cells) }
+        from = (re as usize) + 6usize
+    }
+    if rows.len() == 0usize { return Option::None }
+    let mut cols = 1i32
+    let mut ri = 0usize
+    while ri < rows.len() {
+        if (rows[ri].len() as i32) > cols { cols = rows[ri].len() as i32 }
+        ri = ri + 1usize
+    }
+    let x0 = 16
+    let y0 = 16
+    let cw = (bmp.width - 32) / cols
+    let rh = 24
+    let mut r = 0usize
+    while r < rows.len() {
+        let y = y0 + (r as i32) * rh
+        if r == 0 { fill_rect_px(&mut bmp, x0, y, cols * cw, rh, head) }
+        let mut c = 0usize
+        while c < rows[r].len() {
+            let cx = x0 + (c as i32) * cw
+            draw_text_clipped(&mut bmp, cx + 3, y + 7, rows[r][c], 2, ink, cw - 6)
+            fill_rect_px(&mut bmp, cx, y, 1, rh, grid)
+            fill_rect_px(&mut bmp, cx, y + rh - 1, cw, 1, grid)
+            c = c + 1usize
+        }
+        fill_rect_px(&mut bmp, x0, y, 1, rh, grid)
+        fill_rect_px(&mut bmp, x0 + cols * cw, y, 1, rh, grid)
+        r = r + 1usize
+    }
+    return Option::Some(bmp)
+}
+
+/// 把 OOXML 文档首屏版式栅格化为白底 Bitmap；不支持的类型/损坏数据返回 None。
+pub fn rasterize(data: &[u8], ext: str, max_dim: i64): Option<Bitmap> {
+    if ext == "docx" { return rasterize_docx(data, max_dim) }
+    if ext == "pptx" { return rasterize_pptx(data, max_dim) }
+    if ext == "xlsx" { return rasterize_xlsx(data, max_dim) }
+    return Option::None
+}

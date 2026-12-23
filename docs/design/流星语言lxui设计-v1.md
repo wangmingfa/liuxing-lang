@@ -1441,6 +1441,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **webp**（`packages/lxui/webp.lx`）：新增 `is_webp`/`dimensions`/`has_lossless`/`decode`；实现 RIFF/WEBP 容器解析与 VP8L 无损比特流（简单/规范前缀码、元前缀熵图、LZ77 回引用、颜色缓存、predictor/color/subtract-green/color-indexing 逆变换、alpha 预乘）。`dimensions` 同时支持 VP8L/VP8X；有损 VP8 与动画明确返回 `None`。示例 `packages/lxui/examples/webp_demo/` 用 2×2 VP8L 夹具断言像素。
 - **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Option<Bitmap>`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Winc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
 
+### 7.100 PDF 嵌入图像与裁剪、Office 首屏版式栅格化、WebP 有损尺寸（2026-12-23）
+
+- **webp**（`packages/lxui/webp.lx`）：`dimensions` 补 VP8 关键帧头解析（`VP8 ` 块，校验 `9d 01 2a` 起始码，读取 14 位宽高）；修复 `find_chunk` 32 位大端块长度只取低/高字节导致后续块定位错误的问题。VP8L 无损解码不变；有损 VP8 的像素解码由 Winc 预览层经 `lxpf::image::decode_image_rgba` 调用 macOS ImageIO 完成。
+- **pdf**（`packages/lxui/pdf.lx`）：新增 `ClipEdge`/`ClipRegion` 与 `flatten_clip`/`clip_contains`，填充/描边先画到临时 `Bitmap` 再按裁剪区域合成；支持 `W`/`W*` 裁剪路径并在 `q`/`Q` 状态栈中保存恢复；解析资源 `/XObject` 与 `/Name Do`，支持 `/Subtype /Image` 嵌入图像（DCTDecode 走 `lxui::jpeg::decode` 或 FlateDecode 8 位 DeviceGray/DeviceRGB/CMYK 原始样本），按逆 CTM 采样单位方形并翻转 v 坐标。扫描件 OCR、嵌入字体轮廓/渐变/软蒙版与 Form XObject 仍不在本模块范围。
+- **office**（`packages/lxui/office.lx`）：纯 lx 读取 OOXML ZIP（EOCD、中央目录、stored/raw-deflate），新增 `rasterize(data, ext, max_dim): Option<Bitmap>` 支持 `docx`/`pptx`/`xlsx` 首屏版式：docx 段落/Heading1-3/`<w:tbl>` 表格网格与浅灰表头；pptx `slide1.xml` 标题/正文与左侧橙色强调条（16:9）；xlsx `sheet1.xml` + `sharedStrings.xml` 单元格/表头/网格；文本使用内置 8×8 点阵字形（非 ASCII 占位框）与贪心折行。ODF 像素版式、嵌入图片像素与字体轮廓仍待后续。
+- **示例与回归**：`pdf_demo` 增加内嵌 2×1 RGB 图像与裁剪蓝矩形断言（`pdf_image=ok`/`pdf_clip=ok`）；新增 `packages/lxui/examples/office_demo/` 与 `crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts`；`webp_demo` 增加 VP8 关键帧 550×368 尺寸断言；Winc 预览接线见 Winc 设计稿 §M6 第六批。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

@@ -376,6 +376,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第五批）：M6 富预览剩余收口——新增 `lxui::svg`（静态安全子集 SVG 栅格化，元素 512/路径命令 4096/边长 1024 上限）、`lxui::webp`（RIFF/WEBP 与 VP8L 无损解码，有损 VP8/动画返回 `None`）与 `lxui::pdf`（MediaBox、未压缩/FlateDecode 内容流、路径填充/描边、颜色/线宽/`q/Q/cm` 矢量栅格化）；`paint.lx` 按 RIFF/WEBP 魔数分派 WebP 并在解码失败时回退 SVG 文本栅格化；`preview.lx` 图片分支接入 WebP 尺寸/无损判定（有损给出 warning 且 `safe=false`），SVG 安全分支栅格化落 `/tmp/winc_svg_preview_<hash>.png` 并设置预览图字段，PDF 分支调用矢量栅格化落 `/tmp/winc_pdf_preview_<hash>.png`，PDF 文本抽取新增 ToUnicode CMap（`bfchar`/`bfrange`、UTF-16BE、多字节码）以覆盖 CJK 文本，Office 分支新增样式/标题/表格行列与单元格/图片引用/幻灯片/工作表计数摘要；`view.lx` 预览图条件扩为 IMAGE/SVG/PDF 共用 `<image fit="contain" sampling="bilinear"/>`；`interaction_check` 增加 SVG/PDF/WebP 栅格与安全断言；新增 `packages/lxui/examples/{svg_demo,webp_demo,pdf_demo}/` 与 `crates/lx/tests/lxui.rs` 三项回归；lxui 设计稿新增 §7.99。边界：PDF OCR 无离线可用引擎，扫描件仅文本层与矢量形状预览；有损 WebP/动画、PDF 嵌入图像/裁剪路径/嵌入字体轮廓渲染、Office 像素级版式渲染不在本批，PDF 文本抽取依赖流内 ToUnicode 或可解码字符串；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
+进展（12-23 第六批）：PDF/Office/有损 WebP 剩余边界收口——`lxui::pdf` 增加嵌入图像 XObject（DCTDecode 经 `lxui::jpeg`、FlateDecode 8 位 DeviceGray/RGB/CMYK）与 `W`/`W*` 裁剪路径（临时位图合成、`q/Q` 栈保存恢复）；新增 `lxui::office` 首屏 OOXML 版式栅格化（docx 段落/Heading/表格网格、pptx 标题正文与强调条、xlsx 单元格/表头/网格，内置点阵字形与折行）；`lxui::webp` 补 VP8 关键帧尺寸解析并修复 RIFF 块长度读取；`lxpf::image::decode_image_rgba`（macOS ImageIO 预乘 RGBA8）接入 `preview.lx` 有损 WebP 预览，落 PNG 预览图；Office 预览调用 `office_rasterize` 落 PNG 预览图，`view.lx` 预览图条件加入 `PREVIEW_OFFICE`；`model_check` 补 FFI 配置；`interaction_check` 增加有损 WebP 与 Office 预览图断言；新增 `office_demo` 并扩展 `pdf_demo`/`webp_demo`/`lxui.rs` 回归。边界：OCR 无离线引擎、WebP 动画、PDF 嵌入字体轮廓/渐变/Form XObject、Office ODF/嵌入图片/字体轮廓、SVG 滤镜/渐变仍未做，已收窄登记 `.agents/TASKS.md`。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。

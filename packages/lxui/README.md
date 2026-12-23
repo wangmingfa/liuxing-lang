@@ -25,7 +25,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 
 | 分组 | 模块 | 说明 |
 | --- | --- | --- |
-| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx`、`bmp.lx`、`gif.lx`、`jpeg.lx`、`webp.lx`、`svg.lx`、`pdf.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等）、BMP/GIF/JPEG/WebP VP8L 图片解码（未压缩 BMP 8/24/32 位；GIF87a/89a 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0 灰度/YCbCr 与常见采样；WebP VP8L 无损，有损 VP8/动画返回 None）、安全 SVG 子集栅格化与 PDF 矢量页栅格化 |
+| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx`、`bmp.lx`、`gif.lx`、`jpeg.lx`、`webp.lx`、`svg.lx`、`pdf.lx`、`office.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等）、BMP/GIF/JPEG/WebP 图片解码（未压缩 BMP 8/24/32 位；GIF87a/89a 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0 灰度/YCbCr 与常见采样；WebP VP8L 无损与 VP8/VP8X 尺寸解析，有损 VP8 像素由预览层经平台 ImageIO 解码）、安全 SVG 子集栅格化、PDF 矢量页栅格化（含嵌入图像 XObject 与 `W`/`W*` 裁剪路径）、Office OOXML（docx/pptx/xlsx）首屏像素级版式栅格化 |
 | 框架骨架 | `style.lx`、`theme.lx`、`id.lx`、`widget.lx`、`layout.lx` | `Style` 链式配置、亮/暗主题与运行时主题、稳定 `Id`、`Widget`/`Content`/`TextSpan` 值树、flex/stack/grid/浮层/滚动布局 |
 | 交互 | `event.lx`、`response.lx`、`dispatch.lx`、`selection.lx`、`sort.lx` | 事件与跨帧 `InputState`、`Response` 结果、命中测试/派发/键盘与快捷键/焦点/选区/表格排序 |
 | 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存 |
@@ -33,7 +33,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 | 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
 | DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`；`<image>` 支持 `fit`/`sampling` 属性） |
 | 测试工具 | `frame/`、`tools/` | 帧断言/快照辅助与对拍脚本 |
-| 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`svg_demo`、`webp_demo`、`pdf_demo`、`stage8_*` 等 40 余个可运行示例 |
+| 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`svg_demo`、`webp_demo`、`pdf_demo`、`office_demo`、`stage8_*` 等 40 余个可运行示例 |
 
 说明：`shaping.lx` 只做 FFI 声明与纯 lx 便利层，HarfBuzz 的 `[[ffi]]` 链接由调用方提供；lxui 自身保持纯 lx。平台字体光栅结果可以通过 `paint.lx` 的字形注册接口接入。
 

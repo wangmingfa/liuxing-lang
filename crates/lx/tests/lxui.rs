@@ -2341,12 +2341,28 @@ fn webp_demo_decodes_vp8l_fixture() {
     run_lxui_demo(
         "webp_demo",
         &[
-            "true", "2", "2", "255", "0", "0", "255", "0", "255", "255", "255",
+            "true", "2", "2", "255", "0", "0", "255", "0", "255", "255", "255", "550", "368",
         ],
     );
 }
 
 #[test]
 fn pdf_demo_rasterizes_vector_page() {
-    run_lxui_demo("pdf_demo", &["pdf_fill=ok", "pdf_stroke=ok"]);
+    run_lxui_demo(
+        "pdf_demo",
+        &[
+            "pdf_fill=ok",
+            "pdf_stroke=ok",
+            "pdf_image=ok",
+            "pdf_clip=ok",
+        ],
+    );
+}
+
+#[test]
+fn office_demo_rasterizes_ooxml_layouts() {
+    run_lxui_demo(
+        "office_demo",
+        &["office_docx=ok", "office_pptx=ok", "office_xlsx=ok"],
+    );
 }

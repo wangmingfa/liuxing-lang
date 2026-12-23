@@ -1,15 +1,530 @@
-// 轻量 PDF 矢量页面栅格化（纯 lx）：解析未压缩/FlateDecode 内容流中的路径、
-// 填充/描边颜色、线宽、q/Q 与 cm 变换（翻译/缩放/矩阵），把第一页常见几何
-// 图形画到 Bitmap。文本渲染不在本模块范围（预览层单独抽取文本/ToUnicode CJK）；
-// 图像 XObject、字体嵌入、裁剪路径与渐变暂不支持。
+// 轻量 PDF 页面栅格化（纯 lx）：解析未压缩/FlateDecode 内容流中的路径、
+// 填充/描边颜色、线宽、q/Q 与 cm 变换（翻译/缩放/矩阵），画到 Bitmap。
+// 支持图像 XObject（Image，DCTDecode JPEG / FlateDecode 原始采样）与 W/W* 裁剪路径
+// （q/Q 保存恢复），以及预览层的 ToUnicode 文本抽取。嵌入字体轮廓与渐变暂不支持。
 
 use @bitmap::Bitmap
 use @color::Color
 use @geom::Point
+use @jpeg::decode as jpeg_decode
 use @path::Path
+use @path::PathOp
 use @png::inflate_zlib_stream
 use @raster::fill_path
 use @raster::stroke_line
+
+struct ClipEdge {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+struct ClipRegion {
+    edges: Vec<ClipEdge>,
+    evenodd: bool,
+}
+
+struct XRef {
+    name: str,
+    obj: i64,
+}
+
+struct LoadedImage {
+    name: str,
+    ok: bool,
+    bmp: Bitmap,
+}
+
+fn flatten_clip(path: &Path, evenodd: bool): ClipRegion {
+    let mut edges: Vec<ClipEdge> = Vec::new()
+    let mut sx = 0.0f32
+    let mut sy = 0.0f32
+    let mut cx = 0.0f32
+    let mut cy = 0.0f32
+    let mut i = 0usize
+    while i < path.ops.len() {
+        match &path.ops[i] {
+            PathOp::MoveTo(x, y) => {
+                sx = x; sy = y; cx = x; cy = y
+            }
+            PathOp::LineTo(x, y) => {
+                edges.push(ClipEdge { x0: cx, y0: cy, x1: x, y1: y })
+                cx = x; cy = y
+            }
+            PathOp::QuadTo(qx, qy, x, y) => {
+                let mut k = 1
+                while k <= 8 {
+                    let t = (k as f32) / 8.0f32
+                    let mt = 1.0f32 - t
+                    let nx = mt * mt * cx + 2.0f32 * mt * t * (qx) + t * t * (x)
+                    let ny = mt * mt * cy + 2.0f32 * mt * t * (qy) + t * t * (y)
+                    edges.push(ClipEdge { x0: cx, y0: cy, x1: nx, y1: ny })
+                    cx = nx; cy = ny
+                    k = k + 1
+                }
+            }
+            PathOp::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                let ox = cx
+                let oy = cy
+                let mut k = 1
+                while k <= 10 {
+                    let t = (k as f32) / 10.0f32
+                    let mt = 1.0f32 - t
+                    let nx = mt * mt * mt * ox + 3.0f32 * mt * mt * t * (c1x) + 3.0f32 * mt * t * t * (c2x) + t * t * t * (x)
+                    let ny = mt * mt * mt * oy + 3.0f32 * mt * mt * t * (c1y) + 3.0f32 * mt * t * t * (c2y) + t * t * t * (y)
+                    edges.push(ClipEdge { x0: cx, y0: cy, x1: nx, y1: ny })
+                    cx = nx; cy = ny
+                    k = k + 1
+                }
+            }
+            PathOp::Close => {
+                edges.push(ClipEdge { x0: cx, y0: cy, x1: sx, y1: sy })
+                cx = sx; cy = sy
+            }
+        }
+        i = i + 1usize
+    }
+    return ClipRegion { edges: edges, evenodd: evenodd }
+}
+
+fn clip_contains(clip: &ClipRegion, x: f32, y: f32): bool {
+    let mut winding = 0i32
+    let mut crosses = 0i32
+    let mut i = 0usize
+    while i < clip.edges.len() {
+        let e = &clip.edges[i]
+        let cond = (e.y0 <= y && e.y1 > y) || (e.y1 <= y && e.y0 > y)
+        if cond {
+            let t = (y - e.y0) / (e.y1 - e.y0)
+            let xi = e.x0 + (e.x1 - e.x0) * t
+            if xi > x {
+                crosses = crosses + 1
+                if e.y1 > e.y0 {
+                    winding = winding + 1
+                } else {
+                    winding = winding - 1
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    if clip.evenodd {
+        return (crosses % 2) != 0
+    }
+    return winding != 0
+}
+
+fn composite_temp(dst: &mut Bitmap, tmp: &Bitmap, clips: &Vec<ClipRegion>) {
+    let w = dst.width
+    let h = dst.height
+    let mut y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let mut inside = true
+            let mut ci = 0usize
+            while ci < clips.len() {
+                if !clip_contains(&clips[ci], (x as f32) + 0.5f32, (y as f32) + 0.5f32) {
+                    inside = false
+                    break
+                }
+                ci = ci + 1usize
+            }
+            if inside {
+                let idx = (((y as i64) * (w as i64) + (x as i64)) * 4) as usize
+                let sa = tmp.pixels[idx + 3usize] as i32
+                if sa > 0 {
+                    if sa >= 255 {
+                        dst.pixels[idx] = tmp.pixels[idx]
+                        dst.pixels[idx + 1usize] = tmp.pixels[idx + 1usize]
+                        dst.pixels[idx + 2usize] = tmp.pixels[idx + 2usize]
+                        dst.pixels[idx + 3usize] = 255u8
+                    } else {
+                        let inv = 255 - sa
+                        let dr = dst.pixels[idx] as i32
+                        let dg = dst.pixels[idx + 1usize] as i32
+                        let db = dst.pixels[idx + 2usize] as i32
+                        let da = dst.pixels[idx + 3usize] as i32
+                        let sr = tmp.pixels[idx] as i32
+                        let sg = tmp.pixels[idx + 1usize] as i32
+                        let sb = tmp.pixels[idx + 2usize] as i32
+                        let mut r = sr + (dr * inv) / 255
+                        let mut g = sg + (dg * inv) / 255
+                        let mut b = sb + (db * inv) / 255
+                        let mut a = sa + (da * inv) / 255
+                        if r > 255 { r = 255 }
+                        if g > 255 { g = 255 }
+                        if b > 255 { b = 255 }
+                        if a > 255 { a = 255 }
+                        dst.pixels[idx] = r as u8
+                        dst.pixels[idx + 1usize] = g as u8
+                        dst.pixels[idx + 2usize] = b as u8
+                        dst.pixels[idx + 3usize] = a as u8
+                    }
+                }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn paint_fill_clipped(bmp: &mut Bitmap, path: &Path, color: Color, clips: &Vec<ClipRegion>) {
+    let mut tmp = Bitmap::new(bmp.width, bmp.height)
+    fill_path(&mut tmp, path, color)
+    composite_temp(bmp, &tmp, clips)
+}
+
+fn paint_stroke_clipped(bmp: &mut Bitmap, pts: &Vec<Point>, width: f32, color: Color, clips: &Vec<ClipRegion>) {
+    let mut tmp = Bitmap::new(bmp.width, bmp.height)
+    let mut pi = 1usize
+    while pi < pts.len() {
+        let a = pts[pi - 1usize]
+        let b = pts[pi]
+        stroke_line(&mut tmp, &a, &b, width, color)
+        pi = pi + 1usize
+    }
+    composite_temp(bmp, &tmp, clips)
+}
+
+fn bytes_contains(data: &Vec<u8>, start: usize, end: usize, pat: &Vec<u8>): bool {
+    if pat.len() == 0usize || end > data.len() || start >= end {
+        return false
+    }
+    let mut i = start
+    while i + pat.len() <= end {
+        let mut k = 0usize
+        let mut ok = true
+        while k < pat.len() {
+            if data[i + k] != pat[k] {
+                ok = false
+                break
+            }
+            k = k + 1usize
+        }
+        if ok {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+fn bytes_lower(data: &Vec<u8>, start: usize, end: usize): str {
+    let mut cs: Vec<char> = Vec::new()
+    let mut i = start
+    while i < end && i < data.len() {
+        let mut b = data[i]
+        if b >= 65u8 && b <= 90u8 {
+            b = b + 32u8
+        }
+        cs.push(b as char)
+        i = i + 1usize
+    }
+    return str::from_chars(cs)
+}
+
+fn parse_int_at(data: &Vec<u8>, mut i: usize, end: usize): i64 {
+    while i < end && (data[i] == 32u8 || data[i] == 10u8 || data[i] == 13u8 || data[i] == 9u8) {
+        i = i + 1usize
+    }
+    let mut neg = false
+    if i < end && data[i] == 45u8 {
+        neg = true
+        i = i + 1usize
+    }
+    let mut v = 0i64
+    while i < end && data[i] >= 48u8 && data[i] <= 57u8 {
+        v = v * 10i64 + ((data[i] - 48u8) as i64)
+        i = i + 1usize
+    }
+    if neg { return -v }
+    return v
+}
+
+fn dict_int(dict: &Vec<u8>, start: usize, end: usize, key: str): i64 {
+    let mut pat: Vec<u8> = Vec::new()
+    pat.push(47u8)
+    let mut ki = 0usize
+    while ki < key.len() {
+        pat.push(key[ki])
+        ki = ki + 1usize
+    }
+    let idx = bytes_find(dict, &pat, start)
+    if idx < 0i64 || (idx as usize) >= end {
+        return -1i64
+    }
+    return parse_int_at(dict, (idx as usize) + pat.len(), end)
+}
+
+fn parse_xobjects(data: &Vec<u8>): Vec<XRef> {
+    let mut out: Vec<XRef> = Vec::new()
+    let pat = str_to_bytes("/XObject")
+    let mut from = 0usize
+    while from < data.len() {
+        let idx = bytes_find(data, &pat, from)
+        if idx < 0i64 { break }
+        let mut i = (idx as usize) + pat.len()
+        from = i
+        while i < data.len() && (data[i] == 32u8 || data[i] == 10u8 || data[i] == 13u8 || data[i] == 9u8) {
+            i = i + 1usize
+        }
+        if i + 2usize > data.len() || data[i] != 60u8 || data[i + 1usize] != 60u8 {
+            continue
+        }
+        i = i + 2usize
+        let block_start = i
+        let mut depth = 1i32
+        while i + 1usize < data.len() && depth > 0i32 {
+            if data[i] == 60u8 && data[i + 1usize] == 60u8 {
+                depth = depth + 1i32
+                i = i + 2usize
+            } else if data[i] == 62u8 && data[i + 1usize] == 62u8 {
+                depth = depth - 1i32
+                i = i + 2usize
+            } else {
+                i = i + 1usize
+            }
+        }
+        let block_end = i
+        let mut j = block_start
+        while j < block_end {
+            if data[j] == 47u8 {
+                let ns = j + 1usize
+                let mut ne = ns
+                while ne < block_end && data[ne] != 32u8 && data[ne] != 10u8 && data[ne] != 13u8 && data[ne] != 9u8 && data[ne] != 62u8 && data[ne] != 47u8 {
+                    ne = ne + 1usize
+                }
+                let name = bytes_to_str(data, ns, ne)
+                let mut k = ne
+                while k < block_end && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) {
+                    k = k + 1usize
+                }
+                if k < block_end && data[k] >= 48u8 && data[k] <= 57u8 {
+                    let obj = parse_int_at(data, k, block_end)
+                    let mut dup = false
+                    let mut xi = 0usize
+                    while xi < out.len() {
+                        if out[xi].name == name {
+                            dup = true
+                            break
+                        }
+                        xi = xi + 1usize
+                    }
+                    if !dup && obj > 0i64 {
+                        out.push(XRef { name: name, obj: obj })
+                    }
+                }
+                j = ne
+            } else {
+                j = j + 1usize
+            }
+        }
+    }
+    return out
+}
+
+fn find_object(data: &Vec<u8>, obj: i64): (usize, usize) {
+    let pat = str_to_bytes(to_string(obj) + " 0 obj")
+    let mut from = 0usize
+    while from < data.len() {
+        let idx = bytes_find(data, &pat, from)
+        if idx < 0i64 {
+            return (0usize, 0usize)
+        }
+        let start = (idx as usize) + pat.len()
+        let mut ok = true
+        if (idx as usize) > 0usize {
+            let pc = data[(idx as usize) - 1usize]
+            if pc != 10u8 && pc != 13u8 && pc != 32u8 && pc != 9u8 {
+                ok = false
+            }
+        }
+        if ok {
+            let end = bytes_find(data, &str_to_bytes(">>"), start)
+            if end < 0i64 {
+                return (0usize, 0usize)
+            }
+            return (start, (end as usize) + 2usize)
+        }
+        from = start
+    }
+    return (0usize, 0usize)
+}
+
+fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
+    let r = find_object(data, obj)
+    if r.0 == 0usize || r.1 <= r.0 {
+        return Option::None
+    }
+    let start = r.0
+    let end = r.1
+    if !bytes_contains(data, start, end, &str_to_bytes("/Image")) {
+        return Option::None
+    }
+    let w = dict_int(data, start, end, "Width")
+    let h = dict_int(data, start, end, "Height")
+    if w <= 0i64 || h <= 0i64 || w > 4096i64 || h > 4096i64 {
+        return Option::None
+    }
+    let st = bytes_find(data, &str_to_bytes("stream"), end)
+    if st < 0i64 {
+        return Option::None
+    }
+    let mut ds = (st as usize) + 6usize
+    while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) {
+        ds = ds + 1usize
+    }
+    let en = bytes_find(data, &str_to_bytes("endstream"), ds)
+    if en < 0i64 {
+        return Option::None
+    }
+    let mut de = en as usize
+    while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8) {
+        de = de - 1usize
+    }
+    let mut raw: Vec<u8> = Vec::new()
+    let mut i = ds
+    while i < de {
+        raw.push(data[i])
+        i = i + 1usize
+    }
+    if bytes_contains(data, start, end, &str_to_bytes("/DCTDecode")) {
+        return jpeg_decode(&raw[..])
+    }
+    let mut samples: Vec<u8> = Vec::new()
+    if bytes_contains(data, start, end, &str_to_bytes("/FlateDecode")) {
+        match inflate_zlib_stream(&raw[..], 16777216usize) {
+            Option::Some(buf) => {
+                let mut bi = 0usize
+                while bi < buf.len() {
+                    samples.push(buf[bi])
+                    bi = bi + 1usize
+                }
+            }
+            Option::None => { return Option::None }
+        }
+    } else {
+        samples = raw
+    }
+    let mut comps = 3i64
+    if bytes_contains(data, start, end, &str_to_bytes("/DeviceGray")) {
+        comps = 1i64
+    } else if bytes_contains(data, start, end, &str_to_bytes("/DeviceCMYK")) {
+        comps = 4i64
+    }
+    let need = ((w * h * comps) as usize)
+    if samples.len() < need {
+        return Option::None
+    }
+    let mut bmp = Bitmap::new(w as i32, h as i32)
+    let mut y = 0i64
+    while y < h {
+        let mut x = 0i64
+        while x < w {
+            let si = ((y * w + x) * comps) as usize
+            let mut cr = 0u8; let mut cg = 0u8; let mut cb = 0u8
+            if comps == 1i64 {
+                cr = samples[si]; cg = cr; cb = cr
+            } else if comps == 4i64 {
+                let k = samples[si + 3usize] as i32
+                cr = (((255 - samples[si] as i32) * (255 - k)) / 255) as u8
+                cg = (((255 - samples[si + 1usize] as i32) * (255 - k)) / 255) as u8
+                cb = (((255 - samples[si + 2usize] as i32) * (255 - k)) / 255) as u8
+            } else {
+                cr = samples[si]; cg = samples[si + 1usize]; cb = samples[si + 2usize]
+            }
+            let di = (((y * w + x) * 4i64) as usize)
+            bmp.pixels[di] = cr
+            bmp.pixels[di + 1usize] = cg
+            bmp.pixels[di + 2usize] = cb
+            bmp.pixels[di + 3usize] = 255u8
+            x = x + 1i64
+        }
+        y = y + 1i64
+    }
+    return Option::Some(bmp)
+}
+
+fn draw_image_clipped(bmp: &mut Bitmap, img: &Bitmap, ca: f32, cb: f32, cc: f32, cd: f32, ce: f32, cf: f32, clips: &Vec<ClipRegion>) {
+    let det = ca * cd - cb * cc
+    if det == 0.0f32 || img.width <= 0 || img.height <= 0 {
+        return
+    }
+    let mut corners: Vec<Point> = Vec::new()
+    corners.push(Point { x: ce, y: cf })
+    corners.push(Point { x: ca + ce, y: cb + cf })
+    corners.push(Point { x: cc + ce, y: cd + cf })
+    corners.push(Point { x: ca + cc + ce, y: cb + cd + cf })
+    let mut minx = corners[0].x; let mut maxx = corners[0].x
+    let mut miny = corners[0].y; let mut maxy = corners[0].y
+    let mut ci = 1usize
+    while ci < corners.len() {
+        let p = corners[ci]
+        if p.x < minx { minx = p.x }
+        if p.x > maxx { maxx = p.x }
+        if p.y < miny { miny = p.y }
+        if p.y > maxy { maxy = p.y }
+        ci = ci + 1usize
+    }
+    let x0 = if minx.floor() as i32 > 0 { minx.floor() as i32 } else { 0 }
+    let y0 = if miny.floor() as i32 > 0 { miny.floor() as i32 } else { 0 }
+    let mut x1 = maxx.ceil() as i32 + 1
+    let mut y1 = maxy.ceil() as i32 + 1
+    if x1 > bmp.width { x1 = bmp.width }
+    if y1 > bmp.height { y1 = bmp.height }
+    if x1 <= x0 || y1 <= y0 { return }
+    let mut tmp = Bitmap::new(bmp.width, bmp.height)
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            let px = (x as f32) + 0.5f32
+            let py = (y as f32) + 0.5f32
+            let dx = px - ce
+            let dy = py - cf
+            let u = (cd * dx - cc * dy) / det
+            let v = (-cb * dx + ca * dy) / det
+            if u >= 0.0f32 && u < 1.0f32 && v >= 0.0f32 && v < 1.0f32 {
+                let mut sx = (u * (img.width as f32)) as i32
+                let mut sy = ((1.0f32 - v) * (img.height as f32)) as i32
+                if sx < 0 { sx = 0 }
+                if sx >= img.width { sx = img.width - 1 }
+                if sy < 0 { sy = 0 }
+                if sy >= img.height { sy = img.height - 1 }
+                let si = (((sy as i64) * (img.width as i64) + (sx as i64)) * 4i64) as usize
+                let di = (((y as i64) * (tmp.width as i64) + (x as i64)) * 4i64) as usize
+                tmp.pixels[di] = img.pixels[si]
+                tmp.pixels[di + 1usize] = img.pixels[si + 1usize]
+                tmp.pixels[di + 2usize] = img.pixels[si + 2usize]
+                tmp.pixels[di + 3usize] = img.pixels[si + 3usize]
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    composite_temp(bmp, &tmp, clips)
+}
+
+fn load_resources(data: &Vec<u8>): Vec<LoadedImage> {
+    let refs = parse_xobjects(data)
+    let mut out: Vec<LoadedImage> = Vec::new()
+    let mut i = 0usize
+    while i < refs.len() {
+        let r = &refs[i]
+        match image_from_obj(data, r.obj) {
+            Option::Some(b) => {
+                out.push(LoadedImage { name: r.name, ok: true, bmp: b })
+            }
+            Option::None => {
+                out.push(LoadedImage { name: r.name, ok: false, bmp: Bitmap::new(1, 1) })
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
 
 fn bytes_find(data: &Vec<u8>, pat: &Vec<u8>, from: usize): i64 {
     if pat.len() == 0usize || from >= data.len() {
@@ -115,12 +630,8 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
     } else {
         out_w = ((limit as f32) * pw / ph) as i64
     }
-    if out_w < 1i64 {
-        out_w = 1i64
-    }
-    if out_h < 1i64 {
-        out_h = 1i64
-    }
+    if out_w < 1i64 { out_w = 1i64 }
+    if out_h < 1i64 { out_h = 1i64 }
     let sx = (out_w as f32) / pw
     let sy = (out_h as f32) / ph
     let mut bmp = Bitmap::new(out_w as i32, out_h as i32)
@@ -139,41 +650,50 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
     let mut sb = 0.0f32
     let mut lw = 1.0f32
     let mut stack: Vec<f32> = Vec::new()
+    let mut clips: Vec<ClipRegion> = Vec::new()
+    let mut clip_marks: Vec<usize> = Vec::new()
+    let mut pending_clip = false
+    let mut pending_evenodd = false
+    let mut pending_name = ""
     let mut p = Path::new()
     let mut pts: Vec<Point> = Vec::new()
     let mut cur_x = 0.0f32
     let mut cur_y = 0.0f32
     let mut start_x = 0.0f32
     let mut start_y = 0.0f32
+    let images = load_resources(data)
     let stream_pat: Vec<u8> = str_to_bytes("stream")
     let end_pat: Vec<u8> = str_to_bytes("endstream")
     let flate_pat: Vec<u8> = str_to_bytes("/FlateDecode")
+    let subtype_pat: Vec<u8> = str_to_bytes("/Subtype")
+    let image_pat: Vec<u8> = str_to_bytes("/Image")
     let mut from = 0usize
     let mut streams = 0usize
     while from < data.len() && streams < 32usize {
         let idx = bytes_find(data, &stream_pat, from)
-        if idx < 0i64 {
-            break
-        }
+        if idx < 0i64 { break }
         let pos = idx as usize
         from = pos + 6usize
         if pos >= 3usize && data[pos - 3usize] == 101u8 && data[pos - 2usize] == 110u8 && data[pos - 1usize] == 100u8 {
             continue
         }
-        streams = streams + 1usize
-        let mut ds_start = 0usize
-        if pos > 256usize {
-            ds_start = pos - 256usize
+        let mut back = pos
+        if pos > 1024usize { back = pos - 1024usize }
+        let prev_end = bytes_find(data, &end_pat, back)
+        if prev_end >= 0i64 && (prev_end as usize) < pos {
+            back = (prev_end as usize) + 9usize
         }
-        let flate = bytes_find(data, &flate_pat, ds_start) >= 0i64
+        if bytes_contains(data, back, pos, &subtype_pat) && bytes_contains(data, back, pos, &image_pat) {
+            continue
+        }
+        streams = streams + 1usize
+        let flate = bytes_find(data, &flate_pat, back) >= 0i64 && (bytes_find(data, &flate_pat, back) as usize) < pos
         let mut ds = pos + 6usize
         while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) {
             ds = ds + 1usize
         }
         let end_idx = bytes_find(data, &end_pat, ds)
-        if end_idx < 0i64 {
-            break
-        }
+        if end_idx < 0i64 { break }
         let mut de = end_idx as usize
         while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8) {
             de = de - 1usize
@@ -229,12 +749,20 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                 while i < content.len() && content[i] != 62u8 {
                     i = i + 1usize
                 }
-                if i < content.len() {
-                    i = i + 1usize
-                }
+                if i < content.len() { i = i + 1usize }
                 continue
             }
-            if ch == 47u8 || ch == 91u8 || ch == 93u8 {
+            if ch == 47u8 {
+                let ns = i + 1usize
+                let mut ne = ns
+                while ne < content.len() && content[ne] != 32u8 && content[ne] != 10u8 && content[ne] != 13u8 && content[ne] != 9u8 && content[ne] != 40u8 && content[ne] != 47u8 && content[ne] != 91u8 && content[ne] != 93u8 && content[ne] != 60u8 && content[ne] != 62u8 {
+                    ne = ne + 1usize
+                }
+                pending_name = bytes_to_str(&content, ns, ne)
+                i = ne
+                continue
+            }
+            if ch == 91u8 || ch == 93u8 {
                 i = i + 1usize
                 continue
             }
@@ -262,6 +790,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                 if op == "q" {
                     stack.push(ca); stack.push(cb); stack.push(cc); stack.push(cd); stack.push(ce); stack.push(cf)
                     stack.push(fr); stack.push(fg); stack.push(fb); stack.push(sr); stack.push(sg); stack.push(sb); stack.push(lw)
+                    clip_marks.push(clips.len())
                 } else if op == "Q" {
                     if stack.len() >= 13usize {
                         lw = stack.pop().unwrap_or(0.0f32)
@@ -277,6 +806,12 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                         cc = stack.pop().unwrap_or(0.0f32)
                         cb = stack.pop().unwrap_or(0.0f32)
                         ca = stack.pop().unwrap_or(0.0f32)
+                    }
+                    if clip_marks.len() > 0usize {
+                        let mark = clip_marks.pop().unwrap_or(0usize)
+                        while clips.len() > mark {
+                            let _ = clips.pop()
+                        }
                     }
                 } else if op == "cm" && n >= 6usize {
                     let ma = operands[n - 6usize]
@@ -345,12 +880,23 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                     let q = apply_pt(ca, cb, cc, cd, ce, cf, cur_x, cur_y)
                     p.close()
                     pts.push(Point { x: q.0, y: q.1 })
+                } else if op == "W" || op == "W*" {
+                    pending_clip = true
+                    pending_evenodd = op == "W*"
                 } else if op == "f" || op == "F" || op == "f*" {
+                    if pending_clip {
+                        clips.push(flatten_clip(&p, pending_evenodd))
+                        pending_clip = false
+                    }
                     p.close()
-                    fill_path(&mut bmp, &p, Color::from_u8(clamp_u8(fr * 255.0f32), clamp_u8(fg * 255.0f32), clamp_u8(fb * 255.0f32), 255u8))
+                    paint_fill_clipped(&mut bmp, &p, Color::from_u8(clamp_u8(fr * 255.0f32), clamp_u8(fg * 255.0f32), clamp_u8(fb * 255.0f32), 255u8), &clips)
                     p = Path::new()
                     pts.clear()
                 } else if op == "S" || op == "s" || op == "B" || op == "b" || op == "B*" || op == "b*" {
+                    if pending_clip {
+                        clips.push(flatten_clip(&p, pending_evenodd))
+                        pending_clip = false
+                    }
                     if op == "s" || op == "b" || op == "b*" {
                         p.close()
                         if pts.len() > 0usize {
@@ -360,24 +906,38 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                     }
                     if op == "B" || op == "b" || op == "B*" || op == "b*" {
                         p.close()
-                        fill_path(&mut bmp, &p, Color::from_u8(clamp_u8(fr * 255.0f32), clamp_u8(fg * 255.0f32), clamp_u8(fb * 255.0f32), 255u8))
+                        paint_fill_clipped(&mut bmp, &p, Color::from_u8(clamp_u8(fr * 255.0f32), clamp_u8(fg * 255.0f32), clamp_u8(fb * 255.0f32), 255u8), &clips)
                     }
                     let sc = Color::from_u8(clamp_u8(sr * 255.0f32), clamp_u8(sg * 255.0f32), clamp_u8(sb * 255.0f32), 255u8)
                     let sw = lw * (sx + sy) / 2.0f32
-                    let mut pi = 1usize
-                    while pi < pts.len() {
-                        let a = pts[pi - 1usize]
-                        let b2 = pts[pi]
-                        stroke_line(&mut bmp, &a, &b2, sw, sc)
-                        pi = pi + 1usize
-                    }
+                    paint_stroke_clipped(&mut bmp, &pts, sw, sc, &clips)
                     p = Path::new()
                     pts.clear()
                 } else if op == "n" {
+                    if pending_clip {
+                        clips.push(flatten_clip(&p, pending_evenodd))
+                        pending_clip = false
+                    }
                     p = Path::new()
                     pts.clear()
+                } else if op == "Do" {
+                    if pending_clip {
+                        clips.push(flatten_clip(&p, pending_evenodd))
+                        pending_clip = false
+                    }
+                    let mut ii = 0usize
+                    while ii < images.len() {
+                        if images[ii].name == pending_name {
+                            if images[ii].ok {
+                                draw_image_clipped(&mut bmp, &images[ii].bmp, ca, cb, cc, cd, ce, cf, &clips)
+                            }
+                            break
+                        }
+                        ii = ii + 1usize
+                    }
                 }
                 operands.clear()
+                pending_name = ""
                 continue
             }
             i = i + 1usize
