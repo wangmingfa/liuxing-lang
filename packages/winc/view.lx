@@ -991,13 +991,11 @@ pub fn render_frame_cached(ed: &Editor, width: f32, height: f32, scale: f32, sta
     let theme = theme_for(ed.theme_name)
     let pw = (width * scale).ceil() as i32
     let ph = (height * scale).ceil() as i32
-    // 先分配/调整位图，再构建 Shell 与布局树：避免位图扩容触发 GC 时
-    // 刚构建的临时树处于未稳定根作用域（曾在此处出现悬垂 LayoutNode 访问）。
+    let root = build_shell(ed, width, height)
+    let tree = layout_widget_themed(&root, width, height, scale, &theme)
     if bmp.width != pw || bmp.height != ph {
         *bmp = Bitmap::filled(pw, ph, theme.background)
     }
-    let root = build_shell(ed, width, height)
-    let tree = layout_widget_themed(&root, width, height, scale, &theme)
     return lxui_render_frame(state, bmp, &root, &tree, width, height, &theme, scale)
 }
 

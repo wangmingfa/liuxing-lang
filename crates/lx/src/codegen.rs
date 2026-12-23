@@ -9550,6 +9550,8 @@ typedef struct lx_gc_tls {
     size_t msp;
     size_t mcap;
     int blocking;            /* §24.8 阻塞点嵌套计数 */
+    const void *ret_base;    /* 正在返回的值：作用域 pop 后仍要按值保活 */
+    size_t ret_bytes;
     struct lx_gc_tls *next;  /* 线程注册表链 */
 } lx_gc_tls;
 
@@ -9573,6 +9575,10 @@ static pthread_once_t lx_gc_once = PTHREAD_ONCE_INIT;
    走无锁快路径。 */
 static volatile int lx_gc_mt;
 static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
+/* GC 堆 payload 地址范围（近似上界）：返回临时量跨作用域 pop 保活时，用区间过滤
+   非指针字段（整数/浮点位型）避免把 keepbuf 塞满，同时能认出切片/字段等内部指针。 */
+static uintptr_t lx_gc_heap_lo = (uintptr_t)-1;
+static uintptr_t lx_gc_heap_hi = 0;
 
 static void lx_gc_lock(void) { if (lx_gc_mt_load()) pthread_mutex_lock(&lx_gc_alloc_mtx); }
 static void lx_gc_unlock(void) { if (lx_gc_mt_load()) pthread_mutex_unlock(&lx_gc_alloc_mtx); }
@@ -9736,6 +9742,47 @@ static void lx_gc_leave(lx_gc_mark m) {
     if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
 }
 
+static void lx_gc_keep_raw(void *payload) {
+    if (!LX_GC_ON || !payload) return;
+    lx_gc_tls_init();
+    if (lx_gc_t.keep_n == lx_gc_t.keep_cap) {
+        lx_gc_t.keep_cap *= 2;
+        lx_gc_t.keepbuf = (void **)realloc(lx_gc_t.keepbuf, lx_gc_t.keep_cap * sizeof(void *));
+    }
+    lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+}
+
+/* 把一段值里的 GC 堆指针（含内部视图指针）登记进 keepbuf；不触发安全点，
+   由调用方在所有登记完成后统一 safepoint。 */
+static void lx_gc_keep_region(const void *base, size_t bytes) {
+    if (!LX_GC_ON || !base || bytes < sizeof(void *)) return;
+    const unsigned char *p = (const unsigned char *)base;
+    for (size_t i = 0; i + sizeof(void *) <= bytes; i += sizeof(void *)) {
+        void *w;
+        memcpy(&w, p + i, sizeof(w));
+        if (!w) continue;
+        uintptr_t u = (uintptr_t)w;
+        if (u >= lx_gc_heap_lo && u < lx_gc_heap_hi) lx_gc_keep_raw(w);
+    }
+}
+
+/* 函数返回前调用：记下返回值位置；后续每次 GC 作用域 pop（恢复 keep/top）
+   都会把返回值里的堆指针重新保活到外层作用域，直到 lx_gc_clear_ret。 */
+static void lx_gc_set_ret(const void *base, size_t bytes) {
+    if (!LX_GC_ON) return;
+    lx_gc_tls_init();
+    lx_gc_t.ret_base = base;
+    lx_gc_t.ret_bytes = bytes;
+    lx_gc_keep_region(base, bytes);
+    lx_gc_safepoint();
+}
+
+static void lx_gc_clear_ret(void) {
+    if (!LX_GC_ON) return;
+    lx_gc_t.ret_base = 0;
+    lx_gc_t.ret_bytes = 0;
+}
+
 static void lx_gc_scope_push(void) {
     if (!LX_GC_ON) return;
     lx_gc_tls_init();
@@ -9751,6 +9798,7 @@ static void lx_gc_scope_pop(void) {
     if (!LX_GC_ON || lx_gc_t.msp == 0) return;
     lx_gc_t.msp -= 1;
     lx_gc_leave(lx_gc_t.mstack[lx_gc_t.msp]);
+    if (lx_gc_t.ret_base) lx_gc_keep_region(lx_gc_t.ret_base, lx_gc_t.ret_bytes);
     lx_gc_safepoint();
 }
 
@@ -10104,6 +10152,9 @@ static void *lx_gc_finish(lx_gc_hdr *h) {
     }
     size_t size = LX_GC_BYTES(h);
     void *p = LX_GC_PAYLOAD(h);
+    uintptr_t hp = (uintptr_t)p;
+    if (hp < lx_gc_heap_lo) lx_gc_heap_lo = hp;
+    if (hp + size > lx_gc_heap_hi) lx_gc_heap_hi = hp + size;
     memset(p, 0, size);
     lx_gc_objs[lx_gc_objs_n++] = h;
     lx_gc_live += 1;
@@ -27182,7 +27233,24 @@ static void __N___clear(__N__ *m) {
             let gc = self.gc_pending();
             if payload {
                 if gc > 0 {
+                    let keep = payload_ret
+                        .as_ref()
+                        .is_some_and(|_| self.fn_ret != CTy::Unit && self.needs_root(&self.fn_ret));
+                    if let Some(t) = &payload_ret
+                        && keep
+                    {
+                        let _ = writeln!(
+                            out,
+                            "{}lx_gc_set_ret((const void *)&{}, sizeof({}));",
+                            self.indent(),
+                            t,
+                            t
+                        );
+                    }
                     self.gc_pops_for_return(out);
+                    if keep {
+                        let _ = writeln!(out, "{}lx_gc_clear_ret();", self.indent());
+                    }
                 }
                 let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());
                 match &payload_ret {
@@ -27210,7 +27278,17 @@ static void __N___clear(__N__ *m) {
                         self.block_id += 1;
                         let ind = self.indent();
                         self.decl_ret_tmp(out, &ind, &r, &tmp, &x);
+                        let keep = self.needs_root(&self.fn_ret);
+                        if keep {
+                            let _ = writeln!(
+                                out,
+                                "{ind}lx_gc_set_ret((const void *)&{tmp}, sizeof({tmp}));"
+                            );
+                        }
                         self.gc_pops_for_return(out);
+                        if keep {
+                            let _ = writeln!(out, "{ind}lx_gc_clear_ret();");
+                        }
                         if !self.gen_arr_return(out, &ind, &r, &tmp) {
                             let _ = writeln!(out, "{ind}return {tmp};");
                         }
@@ -27250,7 +27328,20 @@ static void __N___clear(__N__ *m) {
                     self.decl_ret_tmp(out, &ind, &r, &t, &cv);
                     t
                 };
+                let keep = self.needs_root(&self.fn_ret);
+                if keep {
+                    let _ = writeln!(
+                        out,
+                        "{}lx_gc_set_ret((const void *)&{}, sizeof({}));",
+                        self.indent(),
+                        tmp,
+                        tmp
+                    );
+                }
                 self.append_defers(0, out);
+                if keep {
+                    let _ = writeln!(out, "{}lx_gc_clear_ret();", self.indent());
+                }
                 self.append_cleanups(0, out);
                 if payload {
                     let _ = writeln!(out, "{}lx_frame_retire_flush();", self.indent());

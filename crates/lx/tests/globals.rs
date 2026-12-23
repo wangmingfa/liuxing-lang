@@ -210,6 +210,28 @@ fn vec_push_roots_temporary_value_across_gc() {
 }
 
 #[test]
+fn returned_temporaries_survive_gc_in_struct_literals_and_call_args() {
+    // 回归：函数返回的 str/Vec 在返回时弹出函数作用域根栈，调用方把它暂存在
+    // 结构体字面量或实参位置时若随后的字段/实参求值触发 GC，旧值会被误回收。
+    // 修复后返回临时量会重新保活到调用方作用域（lx_gc_set_ret / scope_pop）。
+    let dir = temp_dir("ret-keep-gc");
+    let p = dir.join("p.lx");
+    std::fs::write(
+        &p,
+        "struct Pair { name: str, data: Vec<u8> }\n\
+fn mk_name(i: i64): str {\n    return \"keep_\" + to_string(i)\n}\n\
+fn big(): Vec<u8> {\n    return Vec::filled(20000usize, 7u8)\n}\n\
+fn check(name: str, data: Vec<u8>, i: i64): i64 {\n    let mut bad: i64 = 0\n    if !name.starts_with(\"keep_\") || name != \"keep_\" + to_string(i) { bad += 1 }\n    if data.len() != 20000usize { bad += 1 }\n    return bad\n}\n\
+fn main() {\n    let mut bad: i64 = 0\n    let mut i: i64 = 0\n    while i < 20 {\n        let p = Pair { name: mk_name(i), data: big() }\n        if !p.name.starts_with(\"keep_\") || p.name != \"keep_\" + to_string(i) { bad += 1 }\n        if p.data.len() != 20000usize { bad += 1 }\n        bad += check(mk_name(i), big(), i)\n        i += 1\n    }\n    println(bad)\n}\n",
+    )
+    .expect("写临时文件失败");
+    let (ok, stdout, stderr) = run_entry(&p, &[], &[("LX_GC_THRESHOLD", "5000")]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "stderr:\n{stderr}");
+    assert_eq!(stdout, "0\n");
+}
+
+#[test]
 fn lx_test_isolates_globals_per_test_process() {
     let dir = temp_dir("test");
     let p = dir.join("g.lx");
