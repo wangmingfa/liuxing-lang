@@ -872,3 +872,5 @@ env.sh                非交互 shell 的工具链路径
 182. lxui 容器字体继承（字重/斜体/等宽沿树继承与显式覆盖、富文本继承、标题/按钮自有字体、Overlay 重置），新增 `stage8_font_inheritance` 示例与回归。
 
 183. lxui 指针拖放（阈值、放置目标悬停/相对坐标、放置结果、Escape 取消、拖出窗口），新增 `stage8_pointer_dnd` 示例与回归。
+
+184. lxui 子树变换绘制（scale/translate 嵌套合成、视口裁剪、非有限值清理、Overlay 重置），新增 `stage8_transform` 示例与回归。

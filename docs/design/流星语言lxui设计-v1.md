@@ -1691,3 +1691,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `InputState` 新增拖拽状态：按下候选与起点、越阈激活（>4px）、`drag_payload`/`drag_source_id`、悬停目标 `drag_hover` 与归一化相对坐标 `drag_rel_x/y`、放置结果 `drag_dropped_from`/`drag_drop_to`、移出窗口 `dragging_outside` 与释放拖出载荷 `drag_detached`；
 - `dispatch` 在每帧事件后更新拖拽：阈值内小移动仍算点击；越过阈值抑制源点击；`Escape` 取消不触发放置；窗口外释放产生拖出载荷；
 - 新增示例 `packages/lxui/examples/stage8_pointer_dnd`（`pointer_dnd=ok`）与回归。
+
+### 7.127 子树变换（scale / translate）
+
+对照 cpui `transform.rs` 落地绘制层子树变换：
+
+- `Style`/`Widget` 新增 `scale(v)` 与 `translate(x, y)`；`paint_node` 以父级线性变换合成当前节点（`eff_s = clamp(ps * own_s, 0.05..16)`，平移按 `eff_t = ps * own_t + pt`），当前节点自身矩形按父级变换映射、变换仅作用于后代；`Overlay` 重置继承变换；
+- 非有限或超界的 scale 回退 1、translate 回退 0，非有限 scale 经 `effective` 清理；嵌套变换可正确合成（0.5 × 2 = 1.0，原点位移叠加）；
+- 说明：本轮只覆盖绘制层变换；指针命中、焦点、滚动与浮层锚点尚未做逆变换映射，登记为后续边界；
+- 新增示例 `packages/lxui/examples/stage8_transform`（`transform=ok`）与回归。

@@ -1,0 +1,68 @@
+// lxui 阶段 8 测试移植：scale / translate 子树变换绘制（对照 cpui transform.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_transform/main.lx
+
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn is_fill(p: (u8, u8, u8, u8), r: u8, g: u8, b: u8): bool {
+    let r0 = r as i32
+    let g0 = g as i32
+    let b0 = b as i32
+    let pr = p.0 as i32
+    let pg = p.1 as i32
+    let pb = p.2 as i32
+    return pr > r0 - 30 && pr < r0 + 30 && pg > g0 - 30 && pg < g0 + 30 && pb > b0 - 30 && pb < b0 + 30
+}
+
+fn main() {
+    let blue = Color::hex(0x2563eb)
+    let mut ok = true
+    // 1) 局部 (20,10,80,40) 经 scale 0.5 + translate(50,30) -> 窗口 (60,35,40,20)。
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::container(Style::row().absolute().left(20.0f32).top(10.0f32).w(80.0f32).h(40.0f32).bg(blue), Vec::new()))
+    let root = Widget::container(Style::stack().fill().overflow_hidden().scale(0.5f32).translate(50.0f32, 30.0f32), kids)
+    let bmp = render_widget(&root, 300.0f32, 200.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    if !is_fill(bmp.get_raw(61, 36), 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    if !is_fill(bmp.get_raw(98, 53), 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    let bg = bmp.get_raw(59, 45)
+    if is_fill(bg, 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    let bg2 = bmp.get_raw(30, 20)
+    if is_fill(bg2, 0x25u8, 0x63u8, 0xebu8) { ok = false }
+
+    // 2) scale 2 + pan (220,10)：窗口 x=260..420，在 300 宽视口右侧裁剪。
+    let mut kids2: Vec<Widget> = Vec::new()
+    kids2.push(Widget::container(Style::row().absolute().left(20.0f32).top(10.0f32).w(80.0f32).h(40.0f32).bg(blue), Vec::new()))
+    let root2 = Widget::container(Style::stack().fill().overflow_hidden().scale(2.0f32).translate(220.0f32, 10.0f32), kids2)
+    let bmp2 = render_widget(&root2, 300.0f32, 200.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    if !is_fill(bmp2.get_raw(262, 32), 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    if !is_fill(bmp2.get_raw(298, 108), 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    let out1 = bmp2.get_raw(258, 50)
+    if is_fill(out1, 0x25u8, 0x63u8, 0xebu8) { ok = false }
+    let out2 = bmp2.get_raw(70, 45)
+    if is_fill(out2, 0x25u8, 0x63u8, 0xebu8) { ok = false }
+
+    // 3) 嵌套变换合成：0.5 * 2 = 1.0，原点 (20,10) + 0.5*(10,4) = (25,12)。
+    let red = Color::hex(0xdc2626)
+    let mut boxk: Vec<Widget> = Vec::new()
+    boxk.push(Widget::container(Style::row().absolute().left(30.0f32).top(20.0f32).w(40.0f32).h(20.0f32).bg(red), Vec::new()))
+    let mut inner: Vec<Widget> = Vec::new()
+    inner.push(Widget::container(Style::stack().scale(2.0f32).translate(10.0f32, 4.0f32), boxk))
+    let root3 = Widget::container(Style::stack().fill().scale(0.5f32).translate(20.0f32, 10.0f32), inner)
+    let bmp3 = render_widget(&root3, 300.0f32, 200.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    if !is_fill(bmp3.get_raw(56, 33), 0xdcu8, 0x26u8, 0x26u8) { ok = false }
+    let out3 = bmp3.get_raw(54, 33)
+    if is_fill(out3, 0xdcu8, 0x26u8, 0x26u8) { ok = false }
+
+    // 4) 非有限/超界值清理：NaN scale 回退 1，NaN/inf translate 回退 0。
+    let nan = 0.0f32 / 0.0f32
+    let mut k4: Vec<Widget> = Vec::new()
+    k4.push(Widget::container(Style::row().absolute().left(10.0f32).top(10.0f32).w(40.0f32).h(20.0f32).bg(blue), Vec::new()))
+    let root4 = Widget::container(Style::stack().fill().scale(nan).translate(nan, 1.0e40f32), k4)
+    let bmp4 = render_widget(&root4, 300.0f32, 200.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    if !is_fill(bmp4.get_raw(11, 11), 0x25u8, 0x63u8, 0xebu8) { ok = false }
+
+    if ok { println("transform=ok") } else { println("transform=bad") }
+}

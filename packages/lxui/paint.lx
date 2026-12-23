@@ -3518,7 +3518,7 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
     return r
 }
 
-fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8) {
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32) {
     let mut local_theme = *theme
     match &w.theme_override {
         Option::Some(t) => {
@@ -3534,7 +3534,48 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     }
     let node = &tree.nodes[idx]
     let st = &node.style
-    let rect = srect(&node.rect, scale, ox, oy)
+    let rect0 = srect(&node.rect, scale, ox, oy)
+    let mut eff_s = ps
+    let mut eff_tx = ptx
+    let mut eff_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            eff_s = 1.0f32
+            eff_tx = 0.0f32
+            eff_ty = 0.0f32
+        }
+        _ => {
+            let mut own_s = st.scale
+            if !(own_s == own_s) || own_s <= 0.0f32 || own_s > 1.0e30f32 {
+                own_s = 1.0f32
+            }
+            let mut own_tx = st.translate_x
+            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < -1.0e30f32 {
+                own_tx = 0.0f32
+            }
+            let mut own_ty = st.translate_y
+            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < -1.0e30f32 {
+                own_ty = 0.0f32
+            }
+            eff_s = ps * own_s
+            if eff_s < 0.05f32 { eff_s = 0.05f32 }
+            if eff_s > 16.0f32 { eff_s = 16.0f32 }
+            eff_tx = ps * own_tx + ptx
+            eff_ty = ps * own_ty + pty
+        }
+    }
+    let mut map_s = ps
+    let mut map_tx = ptx
+    let mut map_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            map_s = 1.0f32
+            map_tx = 0.0f32
+            map_ty = 0.0f32
+        }
+        _ => {}
+    }
+    let rect = Rect::new(rect0.x * map_s + map_tx, rect0.y * map_s + map_ty, rect0.width * map_s, rect0.height * map_s)
     let corners = scorners(&st.radius, scale)
     let mut child_invalid = field_invalid
     match &w.content {
@@ -3590,7 +3631,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code)
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty)
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
@@ -3633,7 +3674,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code)
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty)
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
@@ -3644,7 +3685,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
     let mut cursor: usize = 0
-    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8)
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32)
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

@@ -478,6 +478,11 @@ pub struct Style {
     pub font_italic: i8,
     /// 字体族：0 继承父容器，1 等宽（mono），2 比例（plain）。
     pub font_family: i8,
+    /// 子树缩放（钳制到 0.05..16，非有限值按 1）。
+    pub scale: f32,
+    /// 子树平移（逻辑像素，非有限值按 0）。
+    pub translate_x: f32,
+    pub translate_y: f32,
 }
 
 /// 权重清洗：非正或非有限值回退 1.0（对齐 cpui `sanitize_weight`）。
@@ -956,6 +961,9 @@ impl Style {
             font_weight: 0,
             font_italic: 0,
             font_family: 0,
+            scale: 1.0f32,
+            translate_x: 0.0f32,
+            translate_y: 0.0f32,
         }
     }
 
@@ -1044,6 +1052,9 @@ impl Style {
             font_weight: self.font_weight,
             font_italic: self.font_italic,
             font_family: self.font_family,
+            scale: self.scale,
+            translate_x: self.translate_x,
+            translate_y: self.translate_y,
         }
     }
 
@@ -1113,6 +1124,21 @@ impl Style {
     fn mono(self): Style {
         let mut s = self
         s.font_family = 1i8
+        return s
+    }
+
+    /// 子树缩放（非有限值在绘制时回退 1）。
+    fn scale(self, v: f32): Style {
+        let mut s = self
+        s.scale = v
+        return s
+    }
+
+    /// 子树平移 `(x, y)`。
+    fn translate(self, x: f32, y: f32): Style {
+        let mut s = self
+        s.translate_x = x
+        s.translate_y = y
         return s
     }
 
