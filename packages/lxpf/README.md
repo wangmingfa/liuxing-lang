@@ -36,7 +36,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | `image.lx` | 系统图像解码 `decode_image_rgba(data, width, height)`：macOS ImageIO/CoreGraphics 将常见格式（含 VP8 有损 WebP）解成预乘 RGBA8 返回 `Vec<u8>`；其它平台为空（stub） |
 | `watch.lx` | 文件监视元数据（`file_mtime_ns`/`file_size`，缺失返回 -1），走 `platform.c` 跨平台 `stat` |
 | `ocr.lx` | 系统 OCR `ocr_rgba(data, width, height)`：macOS Vision 对预乘 RGBA8 位图做文字识别，按行返回 UTF-8；其它平台返回空串（运行时 dlopen Vision，无硬链接依赖） |
-| `process.lx` | 双向管道子进程（`proc_spawn`/`proc_spawn_argv`/`proc_last_error`/`proc_write`/`proc_read`/`proc_is_alive`/`proc_terminate`/`proc_close`），面向 LSP over stdio 与插件/远端通道；`proc_spawn` 走 `/bin/sh -c`，`proc_spawn_argv` 用 `execvp` 直启不经 shell（避免参数注入）；POSIX 实现，Windows 为 stub |
+| `process.lx` | 双向管道子进程（`proc_spawn`/`proc_spawn_argv`/`proc_last_error`/`proc_write`/`proc_read`/`proc_is_alive`/`proc_terminate`/`proc_close`/`proc_sandbox_kind`/`proc_abs_path`），面向 LSP over stdio 与插件/远端通道；`proc_spawn` 走 `/bin/sh -c`，`proc_spawn_argv` 用 `execvp` 直启不经 shell（避免参数注入）；`proc_sandbox_kind` 暴露 macOS sandbox-exec 可用性，`proc_abs_path` 做 realpath；POSIX 实现，Windows 为 stub |
 | `pty.lx` | 伪终端（`pty_spawn`/`pty_last_error`/`pty_write`/`pty_read`/`pty_resize`/`pty_is_alive`/`pty_terminate`/`pty_close`），面向 Winc 内置终端；POSIX 用 `openpty` + `fork` + `setsid`/`TIOCSCTTY`，子进程 `execvp` 直启、`TERM=xterm-256color`，非阻塞读写、`TIOCSWINSZ` + `SIGWINCH` 同步窗口尺寸；Windows 分支为 ConPTY（`CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、PeekNamedPipe 超时、TerminateProcess/ClosePseudoConsole 生命周期；Windows 实机尚未验证） |
 | `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub（`log`/`watch` 元数据等无平台依赖的小工具跨平台可用） |
 | `examples/platform_demo/` | 平台原语冒烟示例 |

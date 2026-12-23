@@ -36,3 +36,11 @@ pub extern fn proc_terminate(proc: Ptr<()>): i32;
 /// 关闭管道、回收子进程并释放句柄（调用后句柄失效）。
 #[ffi(symbol = "lxpf_proc_close", borrow = ["proc"])]
 pub extern fn proc_close(proc: Ptr<()>): i32;
+
+/// 当前平台可用的 OS 级沙箱类型：1 = macOS sandbox-exec；0 = 无。
+#[ffi(symbol = "lxpf_proc_sandbox_kind")]
+pub extern fn proc_sandbox_kind(): i32;
+
+/// 路径的绝对规范形式（realpath；失败时原样返回）。
+#[ffi(symbol = "lxpf_proc_abs_path", borrow = ["path"])]
+pub extern fn proc_abs_path(path: str): str;

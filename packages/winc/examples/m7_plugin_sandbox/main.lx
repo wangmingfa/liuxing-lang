@@ -1,0 +1,115 @@
+// Winc M7 插件 OS 级沙箱示例：生成并实测 macOS sandbox-exec 配置。
+// 运行：./lx.sh run packages/winc/examples/m7_plugin_sandbox -- <workspace_root> <plugin_dir> <outside_path>
+
+use winc::plugin_state::plugin_sandbox_profile
+use winc::plugin_state::plugin_sandbox_argv
+use lxpf::process::proc_sandbox_kind
+use lxpf::process::proc_spawn_argv
+use lxpf::process::proc_read
+use lxpf::process::proc_is_alive
+use lxpf::process::proc_terminate
+use lxpf::process::proc_close
+use lxpf::process::proc_last_error
+
+fn show(name: str, ok: bool) {
+    println(name + "=" + if ok { "true" } else { "false" })
+}
+
+fn bytes_str(bs: &Vec<u8>, n: usize): str {
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < n {
+        out.push((bs[i] as u32) as char)
+        i = i + 1usize
+    }
+    return str::from_chars(out)
+}
+
+fn run_shell(argv: Vec<str>): str {
+    let p = proc_spawn_argv(argv)
+    if p == null {
+        return "SPAWN_FAIL:" + proc_last_error()
+    }
+    let mut out = ""
+    let mut buf: Vec<u8> = Vec::filled(4096usize, 0u8)
+    let mut rounds = 0usize
+    while rounds < 40usize {
+        let n = proc_read(p, &mut buf[..], 100i32)
+        if n > 0i64 {
+            let k = n as usize
+            out = out + bytes_str(&buf, k)
+            continue
+        }
+        if n < 0i64 {
+            break
+        }
+        if proc_is_alive(p) == 0i32 {
+            let n2 = proc_read(p, &mut buf[..], 0i32)
+            if n2 <= 0i64 {
+                break
+            }
+        }
+        rounds = rounds + 1usize
+    }
+    let _ = proc_terminate(p)
+    let _ = proc_close(p)
+    return out
+}
+
+fn main() {
+    let av = args()
+    let ws = if av.len() > 0 { av[0] + "" } else { "/tmp/ws" }
+    let pdir = if av.len() > 1 { av[1] + "" } else { "/tmp/plugin" }
+    let outside = if av.len() > 2 { av[2] + "" } else { "/tmp/outside.txt" }
+    let kind = proc_sandbox_kind()
+    println("sandbox_kind=" + to_string(kind as i64))
+
+    let mut caps_rw: Vec<str> = Vec::new()
+    caps_rw.push("fs.read")
+    caps_rw.push("fs.write")
+    let prof_rw = plugin_sandbox_profile(pdir, ws, &caps_rw)
+    show("profile_deny_network", prof_rw.contains("(deny network*)"))
+    show("profile_deny_write_global", prof_rw.contains("(deny file-write*)"))
+    show("profile_read_ws", !prof_rw.contains("(deny file-read* (subpath \"" + ws + "\")"))
+    show("profile_write_ws", prof_rw.contains("(allow file-write*" + " (subpath \"" + ws + "\")"))
+
+    let mut caps_none: Vec<str> = Vec::new()
+    let prof_none = plugin_sandbox_profile(pdir, ws, &caps_none)
+    show("profile_no_read_ws", prof_none.contains("(deny file-read* (subpath \"" + ws + "\")"))
+    show("profile_no_write_ws", !prof_none.contains("(allow file-write* (subpath \"" + ws + "\")"))
+    show("profile_plugin_read_kept", prof_none.contains("(allow file-read* (subpath \"" + pdir + "\")"))
+
+    let mut entry: Vec<str> = Vec::new()
+    entry.push("/bin/sh")
+    entry.push("-c")
+    entry.push("echo hi")
+    let wrapped = plugin_sandbox_argv(&entry, pdir, ws, &caps_rw, "macos")
+    show("argv_wrapped", wrapped.len() == 6usize && wrapped[0] == "/usr/bin/sandbox-exec" && wrapped[1] == "-p" && wrapped[3] == "/bin/sh" && wrapped[4] == "-c")
+    let plain = plugin_sandbox_argv(&entry, pdir, ws, &caps_rw, "")
+    show("argv_plain", plain.len() == 3usize && plain[0] == "/bin/sh")
+
+    if kind == 1i32 {
+        let cmd_ok = "exec 2>/dev/null; if echo no > " + outside + " 2>/dev/null; then echo BAD; else echo DENIED; fi; echo hi > " + ws + "/in.txt; cat " + ws + "/in.txt"
+        let mut e_ok: Vec<str> = Vec::new()
+        e_ok.push("/bin/sh")
+        e_ok.push("-c")
+        e_ok.push(cmd_ok)
+        let run_ok = plugin_sandbox_argv(&e_ok, pdir, ws, &caps_rw, "macos")
+        let out_ok = run_shell(run_ok)
+        show("exec_write_inside", out_ok.contains("hi"))
+        show("exec_deny_write_outside", out_ok.contains("DENIED") && !out_ok.contains("BAD"))
+
+        let cmd_read = "if cat " + ws + "/in.txt >/dev/null 2>&1; then echo READ; else echo NOREAD; fi"
+        let mut e_rd: Vec<str> = Vec::new()
+        e_rd.push("/bin/sh")
+        e_rd.push("-c")
+        e_rd.push(cmd_read)
+        let mut caps_ed: Vec<str> = Vec::new()
+        caps_ed.push("editor")
+        let run_rd = plugin_sandbox_argv(&e_rd, pdir, ws, &caps_ed, "macos")
+        let out_rd = run_shell(run_rd)
+        show("exec_deny_read_unprivileged", out_rd.contains("NOREAD"))
+    } else {
+        println("exec_skip=true")
+    }
+}

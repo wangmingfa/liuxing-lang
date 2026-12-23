@@ -11,6 +11,8 @@ use lxpf::process::proc_read
 use lxpf::process::proc_spawn_argv
 use lxpf::process::proc_terminate
 use lxpf::process::proc_write
+use lxpf::process::proc_sandbox_kind
+use lxpf::process::proc_abs_path
 
 let mut PLUGIN_TITLES: Vec<(str, str)> = Vec::new()
 
@@ -208,6 +210,7 @@ pub struct PluginInstance {
     pub name: str,
     pub version: str,
     pub dir: str,
+    pub workspace_root: str,
     pub entry: Vec<str>,
     pub activation: str,
     pub capabilities: Vec<str>,
@@ -365,12 +368,11 @@ pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
     inst.status = "starting"
     inst.last_error = ""
     inst.commands = Vec::new()
-    let mut spawn_args: Vec<str> = Vec::new()
-    let mut ai = 0usize
-    while ai < inst.entry.len() {
-        spawn_args.push(inst.entry[ai])
-        ai = ai + 1usize
-    }
+    let sandbox_kind = proc_sandbox_kind()
+    let os_name = if sandbox_kind == 1i32 { "macos" } else { "" }
+    let abs_dir = proc_abs_path(inst.dir)
+    let abs_root = proc_abs_path(inst.workspace_root)
+    let spawn_args = plugin_sandbox_argv(&inst.entry, abs_dir, abs_root, &inst.capabilities, os_name)
     let p = proc_spawn_argv(spawn_args)
     if p == null {
         inst.last_error = proc_last_error()
@@ -434,6 +436,72 @@ pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
             },
             Result::Err(_) => {},
         }
+    }
+    return out
+}
+
+fn sb_escape(s: str): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < s.len() {
+        let c = s[i]
+        if c == 92u8 || c == 34u8 {
+            out = out + "\\"
+        }
+        out = out + s[i..(i + 1usize)]
+        i = i + 1usize
+    }
+    return out
+}
+
+fn sb_has_cap(caps: &Vec<str>, name: str): bool {
+    let mut i = 0usize
+    while i < caps.len() {
+        if caps[i] == name {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+fn sb_subpath(path: str): str {
+    return " (subpath \"" + sb_escape(path) + "\")"
+}
+
+/// 生成 macOS sandbox-exec（SBPL）配置：默认允许，但全局禁网络与写盘；
+/// 仅声明 fs.write 时允许写工作区根；未声明 fs.read 时禁止读工作区根（插件自身目录仍可读）。
+pub fn plugin_sandbox_profile(plugin_dir: str, workspace_root: str, capabilities: &Vec<str>): str {
+    let mut p = "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (literal \"/dev/null\"))\n"
+    let has_read = sb_has_cap(capabilities, "fs.read")
+    let has_write = sb_has_cap(capabilities, "fs.write")
+    let ws_ok = workspace_root.len() > 0 && workspace_root != "."
+    if !has_read && ws_ok {
+        p = p + "(deny file-read*" + sb_subpath(workspace_root) + ")\n"
+        if plugin_dir.len() > 0 {
+            p = p + "(allow file-read*" + sb_subpath(plugin_dir) + ")\n"
+        }
+    }
+    if has_write && ws_ok {
+        p = p + "(allow file-write*" + sb_subpath(workspace_root) + ")\n"
+    }
+    return p
+}
+
+/// 按平台包装插件启动 argv：macOS 经 `/usr/bin/sandbox-exec -p <profile>` 降权运行；
+/// 其它平台或 os_name 为空时原样返回（不改变现有行为）。
+pub fn plugin_sandbox_argv(entry: &Vec<str>, plugin_dir: str, workspace_root: str, capabilities: &Vec<str>, os_name: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    if os_name == "macos" {
+        let profile = plugin_sandbox_profile(plugin_dir, workspace_root, capabilities)
+        out.push("/usr/bin/sandbox-exec")
+        out.push("-p")
+        out.push(profile)
+    }
+    let mut i = 0usize
+    while i < entry.len() {
+        out.push(entry[i] + "")
+        i = i + 1usize
     }
     return out
 }

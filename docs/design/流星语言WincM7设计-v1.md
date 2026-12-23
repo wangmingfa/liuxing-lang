@@ -23,7 +23,7 @@
 
 - 不实现 SSH2 传输层密码学（密钥交换、加密、认证、通道复用全部交给系统 OpenSSH）。
 - 不兼容 VSCode 扩展 API，不实现 Vimscript 解释器，不追求 100% Vim 行为兼容。
-- 不做 OS 级插件沙箱（v1 插件进程以用户权限运行；能力声明是宿主网关与风险披露，不是内核隔离）。
+- 插件 OS 级沙箱：macOS 经 `sandbox-exec`（默认允许但禁网络、禁全局写盘，按 `fs.write` 放开工作区写、未声明 `fs.read` 禁读工作区；插件自身目录仍可读）；Linux/Windows 留待对应平台机制。
 - 不在本机实现 Windows ConPTY / Linux 新平台 GUI；平台接口按 POSIX 先行、Windows 留 stub。
 - 不实现终端六图（sixel/kitty graphics）、完整鼠标上报协议、远程文件监视（v1 可轮询或手动刷新）。
 - 不内置第二套 LSP 客户端：远端 LSP 复用现有 `lsp.lx` 与 stdio 传输，只换执行位置。
@@ -189,7 +189,7 @@
   - 插件按 `activation` 惰性启动；请求带超时（默认 2s，可按方法配置），超时返回错误并记录日志；
     进程异常退出标记崩溃、限制自动重启次数并在输出面板提示；`shutdown` 请求 + 退出等待 + 强制终止。
   - 能力声明：宿主在 API 调用前检查 manifest 的 `fs.read`/`fs.write`/`net`/`process` 等声明并拒绝
-    未声明能力；明确注明这**不是 OS 沙箱**（插件进程仍可自行访问系统），只安装可信插件。
+    未声明能力；macOS 启动时由 `sandbox-exec` 施加 OS 级网络/写盘/工作区读取边界，Linux/Windows 当前仍以能力声明为主。
   - 密钥/环境变量不注入插件；工作区路径按宿主 API 传入。
 - 实现与测试：`packages/winc/plugin.lx`（manifest 解析、帧传输、JSON-RPC 路由、命令注册、
   Editor API 桥）；`keys.lx`/`palette.lx` 动态合并命令；示例插件放 `packages/winc/examples/plugin_demo/`；
@@ -348,5 +348,6 @@
 - **真实 OpenSSH 验证**：新增 `examples/real_ssh_check/`，脚本临时生成主机/客户端密钥并启动仅监听 127.0.0.1 的 `sshd`，经包装后的系统 `ssh` 以真实 SFTP v3 完成连接/读写/列举/目录操作与监视签名校验（`real_ssh_check=ok`）。
 - **Windows ConPTY**：`platform.c` 的 `_WIN32` 分支实现 `CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、`PeekNamedPipe` 超时读、进程生命周期与关闭；本机 macOS 只能做非 Windows 语法检查，标注为 Windows 实机待验证。
 - **终端鼠标上报与窗口尺寸应答**：`terminal.lx` 解析 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006、UTF-8 1005、urxvt 1015 编码，新增 `terminal_mouse_report`/`terminal_mouse_enabled`/`terminal_take_replies`；解析 CSI 18/14/21/16 `t` 窗口/单元格尺寸查询与 CSI 5/6 `n` DSR 并写入 `replies`；`terminal_panel_pump` 自动把应答写回 PTY，窗口缩放经 `pty_resize`（本地）或本地 PTY → ssh SIGWINCH（远端）透传。`terminal_panel.lx` 新增 `terminal_panel_spawn_remote` 与 `terminal_panel_mouse_at`（窗口坐标→单元格→上报）；`app.lx` 将终端区域的按下/松开/拖拽/移动/滚轮接 `terminal_panel_mouse_at`（鼠标模式开启时滚轮优先上报，否则本地回滚）；`editor.lx`/`main.lx` 支持 `--remote ... --terminal` 直接启动 `ssh -tt` 终端；新增 `examples/m7_mouse_check/` 与 `winc.rs` 回归。
-- **仍保留边界**：Windows ConPTY 实机运行验证、插件 OS 级沙箱；`lxpf::process` 的 Windows 分支仍为 stub。
+- **插件 OS 级沙箱**：`lxpf::process` 新增 `proc_sandbox_kind`（macOS sandbox-exec 可用返回 1）与 `proc_abs_path`；`plugin_state.lx` 新增 `plugin_sandbox_profile`/`plugin_sandbox_argv`，macOS 启动插件时包装为 `/usr/bin/sandbox-exec -p <profile> <entry...>`，配置禁网络与全局写盘、仅 `fs.write` 允许写工作区根、未声明 `fs.read` 时禁读工作区根并保留插件目录读权限；`plugin.lx` 在发现插件时记录工作区根，路径经 realpath 规范化为绝对路径。新增 `examples/m7_plugin_sandbox/` 与 `winc.rs` 回归（profile、argv、真实 sandbox-exec 内外读写断言）。
+- **仍保留边界**：Windows ConPTY 实机运行验证；`lxpf::process` 的 Windows 分支仍为 stub。
 

@@ -2785,3 +2785,26 @@ int32_t lxpf_a11y_focus(int32_t index) {
     return -1;
 #endif
 }
+
+/* OS 级沙箱类型：1 = macOS sandbox-exec 可用，0 = 无（Linux/Windows 后续可接对应机制）。 */
+int lxpf_proc_sandbox_kind(void) {
+#ifdef __APPLE__
+    if (access("/usr/bin/sandbox-exec", X_OK) == 0) {
+        return 1;
+    }
+    return 0;
+#else
+    return 0;
+#endif
+}
+
+/* 返回路径的绝对规范形式（写入静态缓冲；失败时原样返回）。 */
+const char* lxpf_proc_abs_path(const char* path) {
+    static char g_abs_buf[4096];
+#ifndef _WIN32
+    if (path && realpath(path, g_abs_buf)) {
+        return g_abs_buf;
+    }
+#endif
+    return path ? path : "";
+}

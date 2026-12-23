@@ -219,6 +219,7 @@ pub fn plugin_parse_manifest(text: str, dir: str): Option<PluginInstance> {
         name: name,
         version: version,
         dir: dir,
+        workspace_root: "",
         entry: entry,
         activation: activation,
         capabilities: caps,
@@ -268,6 +269,8 @@ pub fn plugin_load_all(ed: &mut Editor) {
     while i < dirs.len() {
         match pl_load_manifest(dirs[i]) {
             Option::Some(inst) => {
+                let mut inst = inst
+                inst.workspace_root = ed.workspace.root + ""
                 let iid = inst.id + ""
                 let dup = pl_host_has_plugin(&ed.plugin_host, iid)
                 if !dup {

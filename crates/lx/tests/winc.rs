@@ -632,3 +632,51 @@ fn winc_m7_terminal_mouse_and_size_replies() {
         assert!(stdout.contains(line), "missing {line}\nstdout:\n{stdout}");
     }
 }
+
+#[test]
+fn winc_m7_plugin_sandbox_enforces_os_boundaries() {
+    let dir = temp_dir("m7-sb").canonicalize().unwrap();
+    let ws = dir.join("ws");
+    let plugin_dir = dir.join("plugin");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let outside = dir.join("outside.txt");
+    let ws_s = ws.to_string_lossy().into_owned();
+    let pdir_s = plugin_dir.to_string_lossy().into_owned();
+    let out_s = outside.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/examples/m7_plugin_sandbox",
+        "--",
+        &ws_s,
+        &pdir_s,
+        &out_s,
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    for line in [
+        "profile_deny_network=true",
+        "profile_deny_write_global=true",
+        "profile_read_ws=true",
+        "profile_write_ws=true",
+        "profile_no_read_ws=true",
+        "profile_no_write_ws=true",
+        "profile_plugin_read_kept=true",
+        "argv_wrapped=true",
+        "argv_plain=true",
+    ] {
+        assert!(stdout.contains(line), "missing {line}\nstdout:\n{stdout}");
+    }
+    if stdout.contains("sandbox_kind=1") {
+        for line in [
+            "exec_write_inside=true",
+            "exec_deny_write_outside=true",
+            "exec_deny_read_unprivileged=true",
+        ] {
+            assert!(stdout.contains(line), "missing {line}\nstdout:\n{stdout}");
+        }
+        assert!(!outside.exists(), "sandbox 外写文件不应成功");
+    } else {
+        assert!(stdout.contains("exec_skip=true"), "stdout:\n{stdout}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
