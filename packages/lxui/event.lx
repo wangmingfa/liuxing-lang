@@ -26,6 +26,39 @@ impl MouseButton {
     }
 }
 
+/// 指针光标形状（对齐 cpui `CursorIcon` 的交互常用子集）。
+pub copy enum CursorIcon {
+    /// 默认箭头。
+    Default,
+    /// 手形（可点击链接/标签）。
+    Pointer,
+    /// I 形文本光标（可选中文本）。
+    Text,
+}
+
+impl CursorIcon {
+    fn is_default(&self): bool {
+        return match self {
+            CursorIcon::Default => true,
+            _ => false,
+        }
+    }
+
+    fn is_pointer(&self): bool {
+        return match self {
+            CursorIcon::Pointer => true,
+            _ => false,
+        }
+    }
+
+    fn is_text(&self): bool {
+        return match self {
+            CursorIcon::Text => true,
+            _ => false,
+        }
+    }
+}
+
 /// 具名按键（对齐 cpui `Key` 的交互子集；字符键走 `Key::Ch`，其余特殊键按 widget 需要再补）。
 pub copy enum Key {
     Enter,
@@ -247,6 +280,8 @@ pub struct InputState {
 
     /// 最近事件时间（秒）。
     pub time: f64,
+    /// 本帧指针光标形状（dispatch 写入；每帧帧首重置为 Default）。
+    pub cursor: CursorIcon,
     /// 本帧焦点候选序列（dispatch 按先序重建，Tab 循环用）。
     pub focus_order: Vec<u64>,
     /// 跨帧切换状态（开启态的节点 id，如 password reveal；默认关闭不登记）。
@@ -430,6 +465,7 @@ impl InputState {
             key_up: false,
             pasted: false,
             time: 0.0,
+            cursor: CursorIcon::Default,
             focus_order: Vec::new(),
             toggles: Vec::new(),
             sorts: Vec::new(),
@@ -602,6 +638,7 @@ impl InputState {
 
     /// 帧首清空边沿字段（按住状态与 hover/focus 保留）。
     fn begin_frame(&mut self) {
+        self.cursor = CursorIcon::Default
         self.moved = false
         self.pressed_left = false
         self.released_left = false

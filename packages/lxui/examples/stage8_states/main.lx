@@ -84,7 +84,7 @@ fn click_at(x: f32, y: f32): Vec<Event> {
 
 fn frame(root: &mut Widget, st: &mut InputState, tree: &mut LayoutTree, theme: &Theme, events: &Vec<Event>): Bitmap {
     let _ = dispatch(&mut * st, &mut * root, & * tree, events)
-    apply_states(&mut * st, & * root, &mut * tree, theme)
+    apply_states(&mut * st, &mut * root, &mut * tree, theme)
     let mut bmp = Bitmap::filled(300, 200, Color::hex(0xffffff))
     paint_widget(&mut bmp, & * root, & * tree, theme, 1.0f32)
     return bmp

@@ -476,6 +476,9 @@ pub struct Widget {
     pub yields: bool,
     /// 可聚焦标记（点击/Tab 进入焦点序列，对齐 cpui `focusable`）。
     pub focusable: bool,
+    /// 禁用标记（对齐 cpui `Ui::disabled`）：禁用节点不接收点击/悬停，富文本链接/标签
+    /// 不进焦点序列、不可激活，Enter 透传给应用，无障碍状态导出 disabled。
+    pub disabled: bool,
     /// 可关闭标记（`closed()` / `on_close` 生效，告警、徽标类控件）。
     pub closable: bool,
     /// 覆盖内容颜色（图标取 `text_color`，对齐 cpui `Element::text_color`）。
@@ -612,6 +615,8 @@ pub struct Widget {
     pub focused: bool,
     /// 富文本本帧悬停的链接/标签片段下标（dispatch 写入；None 回退到控件级 hovered）。
     pub span_hover: Option<usize>,
+    /// 富文本逐片段 hover 渐入值（0..1，长度与 spans 一致；`apply_states` 按帧推进写入）。
+    pub span_hover_vals: Vec<f32>,
     /// 富文本本帧按下的链接/标签片段下标（dispatch 写入；None 回退到控件级 pressed）。
     pub span_pressed: Option<usize>,
     /// 富文本当前持有键盘焦点的链接/标签片段下标（dispatch 写入；None 回退到控件级 focused）。
@@ -681,6 +686,7 @@ impl Widget {
             pans: false,
             yields: false,
             focusable: false,
+            disabled: false,
             closable: false,
             text_color: Option::None,
             ignores_pointer: false,
@@ -749,6 +755,7 @@ impl Widget {
             pressed: false,
             focused: false,
             span_hover: Option::None,
+            span_hover_vals: Vec::new(),
             span_pressed: Option::None,
             span_focus: Option::None,
             span_clicked: Option::None,
@@ -1164,6 +1171,14 @@ impl Widget {
     fn focusable(self, on: bool): Widget {
         let mut w = self
         w.focusable = on
+        return w
+    }
+
+    /// 标记禁用（对齐 cpui `Ui::disabled`）：禁用节点不可点击/悬停，富文本链接/标签
+    /// 不可聚焦或激活，Enter 透传，无障碍导出 disabled。
+    fn disabled(self, on: bool): Widget {
+        let mut w = self
+        w.disabled = on
         return w
     }
 

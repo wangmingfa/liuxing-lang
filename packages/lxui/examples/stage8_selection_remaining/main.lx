@@ -388,12 +388,12 @@ fn main() {
     let mut tree8 = layout_widget(&root8, 200.0f32, 100.0f32)
     press_at(&mut st8, &mut root8, &tree8, 50.0f32, 50.0f32)
     let after_press = root8.scroll_y
-    apply_states(&mut st8, &root8, &mut tree8, &Theme::light())
+    apply_states(&mut st8, &mut root8, &mut tree8, &Theme::light())
     advance(&mut st8, 1.0f64 / 60.0f64)
     let mut evm: Vec<Event> = Vec::new()
     evm.push(Event::Move { x: 195.0f32, y: 95.0f32, time: 1.0f64 / 60.0f64 })
     step(&mut st8, &mut root8, &tree8, &evm)
-    apply_states(&mut st8, &root8, &mut tree8, &Theme::light())
+    apply_states(&mut st8, &mut root8, &mut tree8, &Theme::light())
     println(`edit_autoscroll before=${after_press} y=${root8.scroll_y} x=${root8.scroll_x}`)
 
     // ---- 9. 无障碍导出选区（输入框与标签） ----

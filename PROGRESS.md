@@ -886,3 +886,4 @@ env.sh                非交互 shell 的工具链路径
 
 192. lxui 输入法（IME）核心语义：自绘控件 `.ime()`/`.ime_caret()`、`ime_active`/`ime_area` 锚点与裁剪、提交归属、编辑键认领、焦点移走取消；新增 `stage8_ime` 示例与回归。
 
+193. lxui 富文本样式剩余边界：ASCII 独立斜体点阵与 `(cp, weight, italic)` 字形缓存、`CursorIcon` 光标形状（Pointer/Text/Default）、逐片段 hover 渐入动画（`span_hover_vals` + `anim_step`）、`Widget.disabled` 禁用态链接不可达（不进焦点/不可激活/Enter 透传/无障碍 disabled），`apply_states` 改 `&mut Widget`；新增 `stage8_rich_text_gaps` 示例与回归；同步 §7.133 与 README。

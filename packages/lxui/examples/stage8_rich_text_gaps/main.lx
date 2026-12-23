@@ -1,0 +1,304 @@
+// lxui 阶段 8 测试移植第二十六批：富文本样式剩余边界
+// 对照 cpui rich_text.rs / tests/integration/rich_text.rs：
+// - 斜体使用独立斜体点阵字形面（不再由绘制期切变近似），粗斜体独立加厚，
+//   平台字形缓存按 (cp, weight, italic) 分条目
+// - 光标形状：悬停链接/标签为手形（Pointer），可选中文本为 I 形（Text），离开恢复默认
+// - 链接/标签 hover 渐入动画：逐片段 0..1 过渡值按帧推进，绘制按中间值插值
+// - 禁用态段落：链接/标签不进焦点序列、不可点击/中键/键盘/无障碍激活，
+//   Enter 透传给应用，无障碍节点导出 disabled，光标不显示手形
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_rich_text_gaps/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_LINK
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::apply_states
+use lxui::dispatch::dispatch
+use lxui::event::advance
+use lxui::event::key_pressed
+use lxui::event::push_key
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::font::glyph_rows
+use lxui::font::glyph_rows_italic
+use lxui::font::line_height_with
+use lxui::geom::Rect
+use lxui::id::Id
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::clear_glyph_cache
+use lxui::paint::glyph_cache_len
+use lxui::paint::register_glyph
+use lxui::paint::register_glyph_style
+use lxui::paint::render_widget
+use lxui::paint::rich_span_at
+use lxui::style::Align
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+let mut g_span_clicks: i32 = 0
+
+fn on_span() {
+    g_span_clicks = g_span_clicks + 1
+}
+
+fn make_span(text: str, color: Color, italic: bool, kind: SpanKind): TextSpan {
+    return TextSpan { text: text, color: color, bold: false, underline: false, background: Option::None, italic: italic, strike: false, kind: kind }
+}
+
+fn link_spans(): Vec<TextSpan> {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(make_span("plain ", Color::black(), false, SpanKind::Text))
+    spans.push(make_span("the plan", Color::black(), false, SpanKind::Link))
+    return spans
+}
+
+fn link_widget(disabled: bool): Widget {
+    let spans = link_spans()
+    return Widget::new(Style::default().w(240.0f32).h(40.0f32), Content::RichText { spans: spans, size: 16.0f32, wrap: false, line_clamp: 0u32 }, Vec::new()).selectable().disabled(disabled).on_span_click(on_span)
+}
+
+fn render_spans(spans: Vec<TextSpan>, w: f32, h: f32): Bitmap {
+    let theme = Theme::light()
+    let wd = Widget::new(Style::default().w(w).h(h), Content::RichText { spans: spans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    return render_widget(&wd, w, h, Color::white(), &theme, 1.0f32)
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn dark_count(b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < b.height {
+        let mut x = 0i32
+        while x < b.width {
+            let p = b.get_raw(x, y)
+            if (p.0 as i32) < 128 && (p.1 as i32) < 128 && (p.2 as i32) < 128 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn find_point(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (f32, f32) {
+    let lh = line_height_with(16.0f32, 1.0f32, 0.0f32)
+    let y = rect.y + lh * 0.5f32
+    let mut x = rect.x + 0.5f32
+    while x < rect.right() {
+        let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
+        match &hit {
+            Option::Some(v) => {
+                if v == target {
+                    return (x, y)
+                }
+            }
+            Option::None => {}
+        }
+        x = x + 1.0f32
+    }
+    return (rect.x, rect.y)
+}
+
+fn span_id(widget_id: u64, si: usize): u64 {
+    return Id::from_raw(widget_id).with_str("span").with_usize(si).raw
+}
+
+fn is_none_span(o: &Option<usize>): bool {
+    return match o {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+}
+
+fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &evs)
+    root.on_span_click = Option::Some(on_span)
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32): bool {
+    let mut evp: Vec<Event> = Vec::new()
+    evp.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &evp)
+    root.on_span_click = Option::Some(on_span)
+    let mut evr: Vec<Event> = Vec::new()
+    evr.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    let out = dispatch(&mut * st, &mut * root, tree, &evr)
+    root.on_span_click = Option::Some(on_span)
+    return out[0].clicked()
+}
+
+fn find_link_node(nodes: &Vec<A11yNode>, label: str): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_LINK && nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn main() {
+    // ---- 1. 斜体独立字形面与独立缓存条目 ----
+    let mut up: Vec<TextSpan> = Vec::new()
+    up.push(make_span("aefg", Color::black(), false, SpanKind::Text))
+    let mut it: Vec<TextSpan> = Vec::new()
+    it.push(make_span("aefg", Color::black(), true, SpanKind::Text))
+    let bu = render_spans(up, 120.0f32, 30.0f32)
+    let bi = render_spans(it, 120.0f32, 30.0f32)
+    let rows_ok = glyph_rows_italic(0x41u32) != glyph_rows(0x41u32) && glyph_rows_italic(0x61u32) != glyph_rows(0x61u32)
+
+    clear_glyph_cache()
+    let mut thin: Vec<u8> = Vec::new()
+    let mut thick: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < 16usize {
+        thin.push(0u8)
+        thick.push(255u8)
+        i = i + 1
+    }
+    thin[5] = 255u8
+    let ok1 = register_glyph(65, 4, 4, &thin[..])
+    let ok2 = register_glyph_style(65, 0, true, 4, 4, &thick[..])
+    let mut cu: Vec<TextSpan> = Vec::new()
+    cu.push(make_span("A", Color::black(), false, SpanKind::Text))
+    let mut ci: Vec<TextSpan> = Vec::new()
+    ci.push(make_span("A", Color::black(), true, SpanKind::Text))
+    let rcu = render_spans(cu, 40.0f32, 30.0f32)
+    let rci = render_spans(ci, 40.0f32, 30.0f32)
+    let cache_ok = ok1 && ok2 && glyph_cache_len() == 2 && dark_count(&rci) > dark_count(&rcu)
+    clear_glyph_cache()
+    println(`italic_face rows=${rows_ok} render=${diff_count(&bu, &bi) > 0} cache=${cache_ok}`)
+
+    // ---- 2. 光标形状：链接手形、普通文本 I 形、离开默认 ----
+    let spans = link_spans()
+    let mut root = link_widget(false)
+    let tree = layout_widget(&root, 240.0f32, 40.0f32)
+    let wr = tree.nodes[0].rect
+    let p_link = find_point(&wr, &spans, 1usize)
+    let p_text = (wr.x + 1.0f32, p_link.1)
+    let mut st = InputState::new()
+    move_to(&mut st, &mut root, &tree, p_link.0, p_link.1)
+    let cur_link = st.cursor.is_pointer()
+    move_to(&mut st, &mut root, &tree, p_text.0, p_text.1)
+    let cur_text = st.cursor.is_text()
+    move_to(&mut st, &mut root, &tree, 400.0f32, 100.0f32)
+    let cur_off = st.cursor.is_default()
+    let mut root_d = link_widget(true)
+    let tree_d = layout_widget(&root_d, 240.0f32, 40.0f32)
+    let mut st_d = InputState::new()
+    move_to(&mut st_d, &mut root_d, &tree_d, p_link.0, p_link.1)
+    let cur_dis = st_d.cursor.is_default()
+    println(`cursor link=${cur_link} text=${cur_text} off=${cur_off} disabled=${cur_dis}`)
+
+    // ---- 3. hover 渐入动画：逐片段 0..1 过渡，绘制按中间值插值 ----
+    let theme = Theme::light()
+    let mut root_h = link_widget(false)
+    let mut tree_h = layout_widget(&root_h, 240.0f32, 40.0f32)
+    let wr_h = tree_h.nodes[0].rect
+    let p_h = find_point(&wr_h, &spans, 1usize)
+    let mut st_h = InputState::new()
+    let empty: Vec<Event> = Vec::new()
+    move_to(&mut st_h, &mut root_h, &tree_h, 400.0f32, 100.0f32)
+    apply_states(&mut st_h, &mut root_h, &mut tree_h, &theme)
+    advance(&mut st_h, 0.06)
+    let mut ev_m: Vec<Event> = Vec::new()
+    ev_m.push(Event::Move { x: p_h.0, y: p_h.1, time: 0.06 })
+    let _ = dispatch(&mut st_h, &mut root_h, &tree_h, &ev_m)
+    root_h.on_span_click = Option::Some(on_span)
+    apply_states(&mut st_h, &mut root_h, &mut tree_h, &theme)
+    let mut mid = 0.0f32
+    if root_h.span_hover_vals.len() == 2usize {
+        mid = root_h.span_hover_vals[1]
+    }
+    let mid_repaint = st_h.repaint
+    let b_mid = render_widget(&root_h, 240.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+    advance(&mut st_h, 0.1)
+    let _ = dispatch(&mut st_h, &mut root_h, &tree_h, &empty)
+    root_h.on_span_click = Option::Some(on_span)
+    apply_states(&mut st_h, &mut root_h, &mut tree_h, &theme)
+    let mut full = 0.0f32
+    if root_h.span_hover_vals.len() == 2usize {
+        full = root_h.span_hover_vals[1]
+    }
+    let b_full = render_widget(&root_h, 240.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+    let fade_mid = mid > 0.0f32 && mid < 1.0f32
+    println(`hover_fade mid=${fade_mid} end=${full > 0.999f32} repaint=${mid_repaint} diff=${diff_count(&b_mid, &b_full) > 0}`)
+
+    // ---- 4. 禁用态链接不可达：Tab/点击/键盘/无障碍，Enter 透传 ----
+    g_span_clicks = 0
+    let mut root_x = link_widget(true)
+    let tree_x = layout_widget(&root_x, 240.0f32, 40.0f32)
+    let wr_x = tree_x.nodes[0].rect
+    let wid_x = tree_x.nodes[0].id.raw
+    let p_x = find_point(&wr_x, &spans, 1usize)
+    let mut st_x = InputState::new()
+    let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
+    root_x.on_span_click = Option::Some(on_span)
+    push_key(&mut st_x, Key::Tab)
+    let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
+    root_x.on_span_click = Option::Some(on_span)
+    let tab_unreach = match &st_x.focus {
+        Option::Some(v) => v != span_id(wid_x, 1usize),
+        Option::None => true,
+    }
+    let clicked = click_at(&mut st_x, &mut root_x, &tree_x, p_x.0, p_x.1)
+    let click_blocked = !clicked && is_none_span(&root_x.span_clicked) && g_span_clicks == 0
+    st_x.focus = Option::Some(span_id(wid_x, 1usize))
+    push_key(&mut st_x, Key::Enter)
+    let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
+    root_x.on_span_click = Option::Some(on_span)
+    let enter_blocked = is_none_span(&root_x.span_clicked) && g_span_clicks == 0
+    let enter_pass = key_pressed(&st_x, Key::Enter)
+    let nodes = extract_accessibility_state(&root_x, &st_x)
+    let link_node = find_link_node(&nodes, "the plan")
+    let mut link_disabled = false
+    let mut link_focusable = true
+    let n = nodes.len()
+    let mut ni: usize = 0
+    while ni < n {
+        if nodes[ni].id == link_node {
+            link_disabled = nodes[ni].states.disabled
+            link_focusable = nodes[ni].states.focusable
+        }
+        ni = ni + 1
+    }
+    let a11y_queued = accessibility_action(&mut st_x, &root_x, link_node, A11yAction::Click)
+    let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
+    root_x.on_span_click = Option::Some(on_span)
+    let a11y_blocked = !a11y_queued && is_none_span(&root_x.span_clicked) && g_span_clicks == 0
+    println(`disabled_links tab=${tab_unreach} click=${click_blocked} enter=${enter_blocked && enter_pass} a11y=${link_node != 0u64 && link_disabled && !link_focusable && a11y_blocked}`)
+}

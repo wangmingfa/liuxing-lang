@@ -135,7 +135,7 @@ pub struct A11yState {
     pub focusable: bool,
     /// 选中/勾选（Check.checked / Switch.on / Radio.on）。
     pub checked: bool,
-    /// 禁用（当前 Widget 无 disable 字段，留 false）。
+    /// 禁用（Widget.disabled；禁用节点拒绝无障碍动作，富文本链接/标签不可聚焦）。
     pub disabled: bool,
     /// 展开（当前 Widget 无 expanded 字段，留 false）。
     pub expanded: bool,
@@ -355,7 +355,8 @@ fn value_of(w: &Widget): str {
 /// 从 Widget 推断状态。
 fn state_of(w: &Widget): A11yState {
     let mut s = A11yState::empty()
-    s.focusable = w.focusable
+    s.focusable = w.focusable && !w.disabled
+    s.disabled = w.disabled
     s.checked = match w.content {
         Content::Check { checked, .. } => checked,
         Content::Switch { on, .. } => on,
@@ -727,7 +728,8 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
                 }
                 if is_link {
                     let mut ls = A11yState::empty()
-                    ls.focusable = true
+                    ls.focusable = !w.disabled
+                    ls.disabled = w.disabled
                     let link_node = A11yNode::leaf(id.with_str("span").with_usize(si).raw, ROLE_LINK, spans[si].text, ls)
                     let lidx = result.len()
                     result.push(link_node)

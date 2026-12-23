@@ -1748,3 +1748,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 聚焦画布：预编辑写入节点 `preedit` 供绘制；提交文本消费到 `ime_text` 不落到其他控件；编辑键由画布认领（`key_pressed` 不触发）；同控件再次点击清除预编辑；焦点移走取消预编辑并关闭 IME；
 - 新增示例 `packages/lxui/examples/stage8_ime`（`ime=ok`）与回归。
 
+### 7.133 富文本样式剩余边界（斜体真实字形 / 光标形状 / hover 渐入 / 禁用态链接）
+
+对照 cpui `rich_text.rs` 收口 §7.131 遗留的样式与交互边界：
+
+- **斜体真实字形**：`font.lx` 新增 `glyph_rows_italic(c)`（95 个 ASCII 码点的独立斜体点阵，顶部行右移 1 列，a/e/f/g/i/j/l/v/w/y 替换为真斜体字形）与 `glyph_rows_italic_bold(c)`（斜体点阵向右加厚一列）；`paint.lx` 的 `GlyphEntry` 新增 `italic`，新增 `register_glyph_style(cp, weight, italic, ...)` 与 `find_glyph_style(cp, weight, italic)`（`register_glyph_weight`/`find_glyph`/`find_glyph_weight` 委托之）；`paint_codepoint`/`paint_text_styled` 优先命中 `(cp, weight, italic)` 缓存，未命中时回退非斜体条目并置 `shear=true` 做平台字形切变近似，再回退常规字重并置 `synth_bold=true`；点阵路径斜体直接取独立斜体点阵，不再切变；
+- **光标形状**：`event.lx` 新增 `pub copy enum CursorIcon { Default, Pointer, Text }` 与 `is_default()/is_pointer()/is_text()`；`InputState` 新增 `cursor: CursorIcon`（`new()` 与 `begin_frame()` 重置为 `Default`）；`dispatch.lx` 在非禁用控件上按富文本 link/tag hover 置 `Pointer`，`selectable` 的 Text/RichText 在 hover/press 时置 `Text`，禁用时不置；
+- **hover 渐入动画**：`widget.lx` 新增 `span_hover_vals: Vec<f32>`（每帧 `walk_dispatch` 清空）；`dispatch.lx` 的 `walk_states` 改为接收 `&mut Widget`，对每个富文本片段以派生 id（`id.with_str("span").with_usize(si)`）调用 `anim_step(state, sid, 3u8, target, seconds)` 推进 0..1 过渡（非禁用且 `span_hover == Some(si)` 时 target=1.0）；`paint_rich_text` 新增 `span_hover_vals` 参数，Link 按 `hv` 插值前景色（混白 0.22）、`accent` 底色 alpha（0.12）与左右内边距（2.0*scale），Tag 按 `hv` 混白 0.12；`apply_states` 签名由 `&Widget` 改为 `&mut Widget`（同步 `stage8_states`/`stage8_selection_remaining`/`stage8_text_input_remaining` 示例）；
+- **禁用态链接不可达**：`widget.lx` 新增 `disabled: bool` 字段与链式 `disabled(on)`；`dispatch.lx` 禁用时清零节点 `hov/prs/prs_start/clk/mid/rel/foc` 与 `hovered/pressed/focused`，跳过整个富文本片段交互块与 `is_label` 选区，`collect_marks` 不把控件与 link/tag 加入焦点序列，Enter 因焦点不在链接上不被消费并透传应用；`accessibility.lx` 导出 `disabled` 且 `focusable=false`，`A11yAction::Click` 对禁用链接返回 false；`paint_rich_text` 禁用时 `hv=0`、不画 hover/pressed/focus 态；
+- 新增示例 `packages/lxui/examples/stage8_rich_text_gaps/`（4 行断言：`italic_face`、`cursor`、`hover_fade`、`disabled_links`）与 `crates/lx/tests/lxui.rs` 回归；
+- 踩坑：`match &Option<usize>` 的 `Some(v)` 中 `v` 已是 `usize`，不能写 `*v`（`LX0228`）；`Event::Move/Press/Release` 的 `time` 会写入 `state.time`，渐入测试需给事件传递增时间（`time: 0.06`），否则 `dt=0` 动画不走；`apply_states` 改 `&mut Widget` 后所有调用点需同步；
+- 边界：独立斜体点阵仅覆盖 ASCII 可打印字符，非 ASCII 斜体仍走平台字形切变回退；`disabled` 目前主要约束富文本链接/标签与焦点收集，尚未扩展为所有控件类型的统一禁用绘制语义。

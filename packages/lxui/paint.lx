@@ -21,6 +21,8 @@ use @font::first_codepoint
 use @font::glyph_pixel
 use @font::glyph_rows
 use @font::glyph_rows_bold
+use @font::glyph_rows_italic
+use @font::glyph_rows_italic_bold
 use @font::mirror_codepoint
 use @font::mirror_rows
 use @font::grapheme_advance
@@ -774,6 +776,7 @@ fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
 struct GlyphEntry {
     cp: i32,
     weight: i32,
+    italic: bool,
     width: i32,
     height: i32,
     alpha: Vec<u8>,
@@ -802,6 +805,12 @@ pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
 /// 注册指定字重（0 = 常规，1 = 粗体）的平台字形位图；粗体拥有独立缓存条目，
 /// 平台字体可提供真实粗体字形，未提供时绘制层对常规字形做轮廓加厚。
 pub fn register_glyph_weight(cp: i32, weight: i32, width: i32, height: i32, alpha: &[u8]): bool {
+    return register_glyph_style(cp, weight, false, width, height, alpha)
+}
+
+/// 注册指定字重与字形样式（`italic` 为独立斜体字形面）的平台字形位图：
+/// 同码点同字重同斜体样式覆盖旧条目，粗体/斜体各自拥有独立缓存条目。
+pub fn register_glyph_style(cp: i32, weight: i32, italic: bool, width: i32, height: i32, alpha: &[u8]): bool {
     if width <= 0 || height <= 0 {
         return false
     }
@@ -811,7 +820,7 @@ pub fn register_glyph_weight(cp: i32, weight: i32, width: i32, height: i32, alph
     }
     let mut i: usize = 0
     while i < glyph_cache.len() {
-        if glyph_cache[i].cp == cp && glyph_cache[i].weight == weight {
+        if glyph_cache[i].cp == cp && glyph_cache[i].weight == weight && glyph_cache[i].italic == italic {
             let _ = glyph_cache.remove(i)
         } else {
             i = i + 1
@@ -826,25 +835,22 @@ pub fn register_glyph_weight(cp: i32, weight: i32, width: i32, height: i32, alph
         data.push(alpha[j as usize])
         j = j + 1
     }
-    glyph_cache.push(GlyphEntry { cp: cp, weight: weight, width: width, height: height, alpha: data })
+    glyph_cache.push(GlyphEntry { cp: cp, weight: weight, italic: italic, width: width, height: height, alpha: data })
     return true
 }
 
 fn find_glyph(cp: i32): i32 {
-    let mut i = 0
-    while i < glyph_cache.len() as i32 {
-        if glyph_cache[i as usize].cp == cp && glyph_cache[i as usize].weight == 0 {
-            return i
-        }
-        i = i + 1
-    }
-    return -1
+    return find_glyph_style(cp, 0, false)
 }
 
 fn find_glyph_weight(cp: i32, weight: i32): i32 {
+    return find_glyph_style(cp, weight, false)
+}
+
+fn find_glyph_style(cp: i32, weight: i32, italic: bool): i32 {
     let mut i = 0
     while i < glyph_cache.len() as i32 {
-        if glyph_cache[i as usize].cp == cp && glyph_cache[i as usize].weight == weight {
+        if glyph_cache[i as usize].cp == cp && glyph_cache[i as usize].weight == weight && glyph_cache[i as usize].italic == italic {
             return i
         }
         i = i + 1
@@ -1141,17 +1147,45 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
             let adv = grapheme_advance(g, size, scale)
             let cp = first_codepoint(g)
             let mir = rtl && mirror_codepoint(cp) != cp
-            let gi = find_glyph(cp as i32)
+            let weight = if bold_on { 1 } else { 0 }
+            let mut gi = find_glyph_style(cp as i32, weight, italic)
+            let mut shear = false
+            let mut synth_bold = false
+            if gi < 0 && italic {
+                gi = find_glyph_style(cp as i32, weight, false)
+                if gi >= 0 {
+                    shear = true
+                }
+            }
+            if gi < 0 && bold_on {
+                gi = find_glyph_style(cp as i32, 0, italic)
+                if gi >= 0 {
+                    synth_bold = true
+                }
+                if gi < 0 && italic {
+                    gi = find_glyph(cp as i32)
+                    if gi >= 0 {
+                        shear = true
+                        synth_bold = true
+                    }
+                }
+            }
             if gi >= 0 {
                 let gw = glyph_cache[gi as usize].width
                 let gh = glyph_cache[gi as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, italic, bold_on, mir)
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mir)
             } else if has_glyph(cp) {
-                let mut rows = if bold_on { glyph_rows_bold(cp) } else { glyph_rows(cp) }
+                let mut rows = if italic {
+                    if bold_on { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }
+                } else if bold_on {
+                    glyph_rows_bold(cp)
+                } else {
+                    glyph_rows(cp)
+                }
                 if mir {
                     rows = mirror_rows(rows)
                 }
-                paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, italic, false)
+                paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
             } else {
                 let gr = Rect::new(x, y, adv * 0.8f32, fs)
                 let rad = (scale * 1.0f32).min(fs * 0.2f32)
@@ -1203,24 +1237,44 @@ pub fn draw_glyph_at(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, size: i32, color
 
 fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32, color: Color, scale: f32, italic: bool, bold: bool, mirror: bool) {
     let weight = if bold { 1 } else { 0 }
-    let mut gi = find_glyph_weight(cp as i32, weight)
+    let mut gi = find_glyph_style(cp as i32, weight, italic)
+    let mut shear = false
     let mut synth_bold = false
+    if gi < 0 && italic {
+        gi = find_glyph_style(cp as i32, weight, false)
+        if gi >= 0 {
+            shear = true
+        }
+    }
     if gi < 0 && bold {
-        gi = find_glyph(cp as i32)
+        gi = find_glyph_style(cp as i32, 0, italic)
         if gi >= 0 {
             synth_bold = true
+        }
+        if gi < 0 && italic {
+            gi = find_glyph(cp as i32)
+            if gi >= 0 {
+                shear = true
+                synth_bold = true
+            }
         }
     }
     if gi >= 0 {
         let gw = glyph_cache[gi as usize].width
         let gh = glyph_cache[gi as usize].height
-        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, italic, synth_bold, mirror)
+        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mirror)
     } else if has_glyph(cp) {
-        let mut rows = if bold { glyph_rows_bold(cp) } else { glyph_rows(cp) }
+        let mut rows = if italic {
+            if bold { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }
+        } else if bold {
+            glyph_rows_bold(cp)
+        } else {
+            glyph_rows(cp)
+        }
         if mirror {
             rows = mirror_rows(rows)
         }
-        paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, italic, false)
+        paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
     } else {
         let gr = Rect::new(x, y, adv * 0.8f32, fs)
         let rad = (scale * 1.0f32).min(fs * 0.2f32)
@@ -1311,7 +1365,7 @@ pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, c
     return Option::None
 }
 
-fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &Option<usize>, span_pressed: &Option<usize>, span_focus: &Option<usize>, inh_weight: u16, inh_italic: bool) {
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &Option<usize>, span_pressed: &Option<usize>, span_focus: &Option<usize>, span_hover_vals: &Vec<f32>, disabled: bool, inh_weight: u16, inh_italic: bool) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
@@ -1355,6 +1409,18 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             }
             Option::None => {}
         }
+        let mut hv = 0.0f32
+        if sh {
+            hv = 1.0f32
+        }
+        if span_hover_vals.len() == spans.len() {
+            hv = span_hover_vals[si]
+        }
+        if disabled {
+            hv = 0.0f32
+            sp = false
+            sf = false
+        }
         let mut fg = spans[si].color
         let mut bgc = Color::black()
         let mut hb = false
@@ -1393,11 +1459,11 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     bgc = theme.accent.with_alpha(0.22f32)
                     hb = true
                     pad = 2.0f32 * scale
-                } else if sh {
-                    fg = fg.mix(&Color::white(), 0.22f32)
-                    bgc = theme.accent.with_alpha(0.12f32)
+                } else if hv > 0.0001f32 {
+                    fg = fg.mix(&Color::white(), 0.22f32 * hv)
+                    bgc = theme.accent.with_alpha(0.12f32 * hv)
                     hb = true
-                    pad = 2.0f32 * scale
+                    pad = 2.0f32 * scale * hv
                 }
                 if sf {
                     ul = true
@@ -1416,8 +1482,8 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 kind_id = 3u8
                 if sp {
                     bgc = bgc.mix(&Color::black(), 0.18f32)
-                } else if sh {
-                    bgc = bgc.mix(&Color::white(), 0.12f32)
+                } else if hv > 0.0001f32 {
+                    bgc = bgc.mix(&Color::white(), 0.12f32 * hv)
                 }
             }
         }
@@ -3362,7 +3428,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, f_weight, f_italic)
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, &w.span_hover_vals, w.disabled, f_weight, f_italic)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)

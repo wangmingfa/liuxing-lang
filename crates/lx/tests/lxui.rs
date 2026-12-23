@@ -2503,6 +2503,19 @@ fn stage8_rich_text_span_ports_per_span_link_interaction() {
 }
 
 #[test]
+fn stage8_rich_text_gaps_ports_italic_cursor_fade_and_disabled_links() {
+    run_lxui_demo(
+        "stage8_rich_text_gaps",
+        &[
+            "italic_face rows=true render=true cache=true",
+            "cursor link=true text=true off=true disabled=true",
+            "hover_fade mid=true end=true repaint=true diff=true",
+            "disabled_links tab=true click=true enter=true a11y=true",
+        ],
+    );
+}
+
+#[test]
 fn stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror() {
     run_lxui_demo(
         "stage8_ellipsis_more",

@@ -750,6 +750,22 @@
 //!   Enter/Space/无障碍 Click 激活片段并触发回调（不触发控件 `on_click`，点普通文本仍走控件）；
 //! - 新增 `examples/stage8_rich_text_span/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 阶段 8 测试移植第二十四批（设计稿 §7.133）：
+//! - `font.lx` 新增 `glyph_rows_italic`/`glyph_rows_italic_bold` 独立斜体点阵（ASCII 可打印字符，
+//!   顶部行右移 1 列并替换 a/e/f/g/i/j/l/v/w/y 等真斜体字形）；`paint.lx` 字形缓存条目新增
+//!   `italic`，新增 `register_glyph_style(cp, weight, italic, ...)` 与 `find_glyph_style(cp, weight, italic)`，
+//!   斜体优先取独立斜体字形，未命中才回退非斜体条目切变近似；
+//! - `event.lx` 新增 `CursorIcon { Default, Pointer, Text }` 与 `InputState.cursor`（`begin_frame`
+//!   重置为 Default）；`dispatch.lx` 在非禁用控件上按富文本 link/tag hover 置 Pointer、可选中文本
+//!   控件 hover/press 置 Text；
+//! - `widget.lx` 新增 `span_hover_vals: Vec<f32>`，`dispatch.lx` 的 `walk_states` 用 `anim_step`
+//!   逐片段推进 hover 过渡（0..1），`paint_rich_text` 按过渡值插值 link/tag 配色与内边距；
+//!   `apply_states` 签名改为接收 `&mut Widget`；
+//! - `widget.lx` 新增 `disabled: bool` 与链式 `disabled(on)`：`dispatch.lx` 禁用时清零 hover/press/click
+//!   状态、跳过富文本片段与选区交互、不收集焦点；`accessibility.lx` 导出 `disabled` 且不置可聚焦；
+//!   禁用链接 Enter 不被消费并透传应用；
+//! - 新增 `examples/stage8_rich_text_gaps/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

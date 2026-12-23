@@ -8,6 +8,7 @@
 // 的 lxui 键盘消费与快捷键、文本选择与剪贴板、其余 cpui 集成测试缺口条目。
 
 use @event::Anim
+use @event::CursorIcon
 use @event::copy_opt
 use @event::copy_keys
 use @event::copy_shortcuts
@@ -568,30 +569,32 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
     }
     if i < tree.nodes.len() as u32 {
         let id = tree.nodes[i as usize].id.raw
-        if w.focusable || active_header {
-            focusables.push(id)
-        }
-        match &w.content {
-            Content::RichText { spans, .. } => {
-                let mut si = 0usize
-                while si < spans.len() {
-                    let mut is_link = false
-                    match &spans[si].kind {
-                        SpanKind::Link => {
-                            is_link = true
-                        }
-                        SpanKind::Tag => {
-                            is_link = true
-                        }
-                        _ => {}
-                    }
-                    if is_link {
-                        focusables.push(Id::from_raw(id).with_str("span").with_usize(si).raw)
-                    }
-                    si = si + 1
-                }
+        if !w.disabled {
+            if w.focusable || active_header {
+                focusables.push(id)
             }
-            _ => {}
+            match &w.content {
+                Content::RichText { spans, .. } => {
+                    let mut si = 0usize
+                    while si < spans.len() {
+                        let mut is_link = false
+                        match &spans[si].kind {
+                            SpanKind::Link => {
+                                is_link = true
+                            }
+                            SpanKind::Tag => {
+                                is_link = true
+                            }
+                            _ => {}
+                        }
+                        if is_link {
+                            focusables.push(Id::from_raw(id).with_str("span").with_usize(si).raw)
+                        }
+                        si = si + 1
+                    }
+                }
+                _ => {}
+            }
         }
         if w.on_wheel.is_some() {
             holders.push(id)
@@ -1260,6 +1263,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     w.sel_start = 0usize
     w.sel_end = 0usize
     w.span_hover = Option::None
+    w.span_hover_vals = Vec::new()
     w.span_pressed = Option::None
     w.span_focus = Option::None
     w.span_clicked = Option::None
@@ -1303,9 +1307,22 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             r.sub = false
         }
     }
-    w.hovered = r.hov
-    w.pressed = r.prs
-    w.focused = r.foc
+    if w.disabled {
+        r.hov = false
+        r.prs = false
+        r.prs_start = false
+        r.clk = false
+        r.mid = false
+        r.rel = false
+        r.foc = false
+        w.hovered = false
+        w.pressed = false
+        w.focused = false
+    } else {
+        w.hovered = r.hov
+        w.pressed = r.prs
+        w.focused = r.foc
+    }
     // 富文本链接/标签：逐片段 hover/pressed/焦点环、点击/中键/键盘激活与无障碍 Click。
     let mut span_click: Option<usize> = Option::None
     let mut span_mid: Option<usize> = Option::None
@@ -1314,100 +1331,115 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     let mut span_press_i: Option<usize> = Option::None
     match &w.content {
         Content::RichText { spans, size, wrap, line_clamp } => {
-            let cr = content_box(&rect, &w.style)
-            let align = match &w.style.text_align {
-                Align::Center => Align::Center,
-                Align::End => Align::End,
-                _ => Align::Start,
-            }
-            let sz = size
-            let wr = wrap
-            let cl = line_clamp
-            let sp = w.letter_spacing
-            let lh = w.line_height
-            if r.hov {
-                span_hover_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
-            }
-            if state.pressed_left && opt_eq(&state.press_started_id, id) {
-                span_press_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
-            }
-            let mut si = 0usize
-            while si < spans.len() {
-                let sid = Id::from_raw(id).with_str("span").with_usize(si).raw
-                if opt_eq(&state.focus, sid) {
-                    match &spans[si].kind {
-                        SpanKind::Link => {
-                            span_focus_i = Option::Some(si)
-                        }
-                        SpanKind::Tag => {
-                            span_focus_i = Option::Some(si)
-                        }
-                        _ => {}
-                    }
+            if !w.disabled {
+                let cr = content_box(&rect, &w.style)
+                let align = match &w.style.text_align {
+                    Align::Center => Align::Center,
+                    Align::End => Align::End,
+                    _ => Align::Start,
                 }
-                si = si + 1
-            }
-            let mut clicked_si: Option<usize> = Option::None
-            if state.clicked {
-                if opt_eq(&state.click_id, id) {
-                    clicked_si = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
-                } else {
-                    let mut sj = 0usize
-                    while sj < spans.len() {
-                        let sid = Id::from_raw(id).with_str("span").with_usize(sj).raw
-                        if opt_eq(&state.click_id, sid) {
-                            match &spans[sj].kind {
-                                SpanKind::Link => {
-                                    clicked_si = Option::Some(sj)
-                                }
-                                SpanKind::Tag => {
-                                    clicked_si = Option::Some(sj)
-                                }
-                                _ => {}
+                let sz = size
+                let wr = wrap
+                let cl = line_clamp
+                let sp = w.letter_spacing
+                let lh = w.line_height
+                if r.hov {
+                    span_hover_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                }
+                if state.pressed_left && opt_eq(&state.press_started_id, id) {
+                    span_press_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                }
+                let mut si = 0usize
+                while si < spans.len() {
+                    let sid = Id::from_raw(id).with_str("span").with_usize(si).raw
+                    if opt_eq(&state.focus, sid) {
+                        match &spans[si].kind {
+                            SpanKind::Link => {
+                                span_focus_i = Option::Some(si)
                             }
+                            SpanKind::Tag => {
+                                span_focus_i = Option::Some(si)
+                            }
+                            _ => {}
                         }
-                        sj = sj + 1
+                    }
+                    si = si + 1
+                }
+                let mut clicked_si: Option<usize> = Option::None
+                if state.clicked {
+                    if opt_eq(&state.click_id, id) {
+                        clicked_si = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                    } else {
+                        let mut sj = 0usize
+                        while sj < spans.len() {
+                            let sid = Id::from_raw(id).with_str("span").with_usize(sj).raw
+                            if opt_eq(&state.click_id, sid) {
+                                match &spans[sj].kind {
+                                    SpanKind::Link => {
+                                        clicked_si = Option::Some(sj)
+                                    }
+                                    SpanKind::Tag => {
+                                        clicked_si = Option::Some(sj)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            sj = sj + 1
+                        }
                     }
                 }
-            }
-            if span_focus_i.is_some() {
-                let act = match &state.last_key {
-                    Option::Some(k) => state.key_down && (k.is_enter() || k.is_space()),
-                    Option::None => false,
+                if span_focus_i.is_some() {
+                    let act = match &state.last_key {
+                        Option::Some(k) => state.key_down && (k.is_enter() || k.is_space()),
+                        Option::None => false,
+                    }
+                    if act {
+                        match &span_focus_i {
+                            Option::Some(v) => {
+                                clicked_si = Option::Some(v)
+                            }
+                            Option::None => {}
+                        }
+                    }
                 }
-                if act {
-                    match &span_focus_i {
+                if clicked_si.is_some() {
+                    match &clicked_si {
                         Option::Some(v) => {
-                            clicked_si = Option::Some(v)
+                            span_click = Option::Some(v)
+                            let sid = Id::from_raw(id).with_str("span").with_usize(v).raw
+                            state.focus = Option::Some(sid)
+                            span_focus_i = Option::Some(v)
+                        }
+                        Option::None => {}
+                    }
+                    r.clk = false
+                }
+                if opt_eq(&state.mid_target, id) {
+                    let m = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                    match &m {
+                        Option::Some(v) => {
+                            span_mid = Option::Some(v)
+                            r.mid = false
                         }
                         Option::None => {}
                     }
                 }
             }
-            if clicked_si.is_some() {
-                match &clicked_si {
-                    Option::Some(v) => {
-                        span_click = Option::Some(v)
-                        let sid = Id::from_raw(id).with_str("span").with_usize(v).raw
-                        state.focus = Option::Some(sid)
-                        span_focus_i = Option::Some(v)
-                    }
-                    Option::None => {}
-                }
-                r.clk = false
-            }
-            if opt_eq(&state.mid_target, id) {
-                let m = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
-                match &m {
-                    Option::Some(v) => {
-                        span_mid = Option::Some(v)
-                        r.mid = false
-                    }
-                    Option::None => {}
-                }
-            }
         }
         _ => {}
+    }
+    if !w.disabled {
+        let is_text_like = match &w.content {
+            Content::Text { .. } => true,
+            Content::RichText { .. } => true,
+            _ => false,
+        }
+        if w.selectable && is_text_like && (r.hov || r.prs) {
+            state.cursor = CursorIcon::Text
+        }
+        if span_hover_i.is_some() {
+            state.cursor = CursorIcon::Pointer
+        }
     }
     w.span_hover = span_hover_i
     w.span_pressed = span_press_i
@@ -1452,7 +1484,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         Content::RichText { .. } => w.selectable,
         _ => false,
     }
-    if is_label {
+    if is_label && !w.disabled {
         let mut text = ""
         let mut size = 14.0f32
         let mut wrap = false
@@ -3059,7 +3091,7 @@ fn anim_step(state: &mut InputState, id: u64, slot: u8, target: f32, seconds: f3
     return shown
 }
 
-fn walk_states(state: &mut InputState, w: &Widget, tree: &mut LayoutTree, cursor: &mut u32, seconds: f32) {
+fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cursor: &mut u32, seconds: f32) {
     let i = *cursor
     *cursor = i + 1u32
     if i >= tree.nodes.len() as u32 {
@@ -3155,10 +3187,39 @@ fn walk_states(state: &mut InputState, w: &Widget, tree: &mut LayoutTree, cursor
         }
         tree.nodes[i as usize].style = st
     }
+    let mut span_vals: Vec<f32> = Vec::new()
+    let mut has_rich = false
+    let mut rich_n: usize = 0usize
+    match &w.content {
+        Content::RichText { spans, .. } => {
+            has_rich = true
+            rich_n = spans.len()
+        }
+        _ => {}
+    }
+    if has_rich {
+        let mut si = 0usize
+        while si < rich_n {
+            let sid = Id::from_raw(id).with_str("span").with_usize(si).raw
+            let mut target = 0.0f32
+            if !w.disabled {
+                match &w.span_hover {
+                    Option::Some(v) => if v == si {
+                        target = 1.0f32
+                    },
+                    Option::None => {}
+                }
+            }
+            let t = anim_step(&mut * state, sid, 3u8, target, seconds)
+            span_vals.push(t)
+            si = si + 1
+        }
+        w.span_hover_vals = span_vals
+    }
     let n = w.children.len()
     let mut k: usize = 0
     while k < n {
-        walk_states(&mut * state, &w.children[k], tree, &mut * cursor, seconds)
+        walk_states(&mut * state, &mut w.children[k], tree, &mut * cursor, seconds)
         k = k + 1
     }
 }
@@ -3167,7 +3228,7 @@ fn walk_states(state: &mut InputState, w: &Widget, tree: &mut LayoutTree, cursor
 /// 写回布局树节点（供 `paint_widget` / `render_frame` 使用）。调用顺序：
 /// `layout_widget` → `dispatch` → `apply_states` → 绘制；`state.repaint` 表示仍有动画在途。
 /// 主题关闭 `MotionEffect::Feedback` 或 `motion <= 0` 时状态立即到位。
-pub fn apply_states(state: &mut InputState, root: &Widget, tree: &mut LayoutTree, theme: &Theme) {
+pub fn apply_states(state: &mut InputState, root: &mut Widget, tree: &mut LayoutTree, theme: &Theme) {
     let mut dt = 0.0f32
     if state.has_time {
         let d = state.time - state.last_time
@@ -3184,7 +3245,7 @@ pub fn apply_states(state: &mut InputState, root: &Widget, tree: &mut LayoutTree
         seconds = theme.motion
     }
     let mut cursor: u32 = 0u32
-    walk_states(&mut * state, root, tree, &mut cursor, seconds)
+    walk_states(&mut * state, &mut * root, tree, &mut cursor, seconds)
 }
 
 /// 稳定帧（P13 拍板 A）：build → layout → dispatch；若本帧有回调触发（`state.fired`），

@@ -463,18 +463,18 @@ fn main() {
     let mut root7b = Widget::scroll(kids7b)
     let mut tree7b = layout_widget(&root7b, 200.0f32, 100.0f32)
     press_at(&mut st7b, &mut root7b, &tree7b, 50.0f32, 50.0f32)
-    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    apply_states(&mut st7b, &mut root7b, &mut tree7b, &Theme::light())
     advance(&mut st7b, 1.0f64 / 60.0f64)
     let mut evm1: Vec<Event> = Vec::new()
     evm1.push(Event::Move { x: 195.0f32, y: 95.0f32, time: 1.0f64 / 60.0f64 })
     step(&mut st7b, &mut root7b, &tree7b, &evm1)
-    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    apply_states(&mut st7b, &mut root7b, &mut tree7b, &Theme::light())
     let y_frame1 = root7b.scroll_y
     advance(&mut st7b, 2.0f64 / 60.0f64)
     let mut evm2: Vec<Event> = Vec::new()
     evm2.push(Event::Move { x: 195.0f32, y: 95.0f32, time: 3.0f64 / 60.0f64 })
     step(&mut st7b, &mut root7b, &tree7b, &evm2)
-    apply_states(&mut st7b, &root7b, &mut tree7b, &Theme::light())
+    apply_states(&mut st7b, &mut root7b, &mut tree7b, &Theme::light())
     let y_frame2 = root7b.scroll_y
     println(`input_autoscroll dt0=${y_dt0} y1=${y_frame1} y2=${y_frame2}`)
 
