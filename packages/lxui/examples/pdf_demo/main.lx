@@ -12,6 +12,21 @@ fn append_str(dst: &mut Vec<u8>, s: str) {
     }
 }
 
+fn append_hex(dst: &mut Vec<u8>, hex: str) {
+    let b = hex.to_bytes()
+    let mut i = 0usize
+    while i + 1usize < b.len() {
+        let mut hi = 0i64
+        if b[i] >= 48u8 && b[i] <= 57u8 { hi = (b[i] - 48u8) as i64 }
+        else if b[i] >= 97u8 && b[i] <= 102u8 { hi = (b[i] - 87u8) as i64 }
+        let mut lo = 0i64
+        if b[i + 1usize] >= 48u8 && b[i + 1usize] <= 57u8 { lo = (b[i + 1usize] - 48u8) as i64 }
+        else if b[i + 1usize] >= 97u8 && b[i + 1usize] <= 102u8 { lo = (b[i + 1usize] - 87u8) as i64 }
+        dst.push((hi * 16i64 + lo) as u8)
+        i = i + 2usize
+    }
+}
+
 fn main() {
     let text = "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] >> endobj\n4 0 obj << /Length 120 >>\nstream\n1 0 0 rg 0 0 4 4 re f 0 0 1 RG 2 w 5 1 m 7 1 l S\nendstream\nendobj\n"
     let data: Vec<u8> = text.to_bytes()
@@ -106,6 +121,22 @@ fn main() {
             assert(left.0 > 100u8 && left.0 < 180u8 && left.3 > 100u8 && left.3 < 180u8)
             assert(right.3 == 0u8)
             println("pdf_softmask=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第九批：TrueType FontFile2 嵌入字形（cmap format4 + loca/glyf 方形轮廓）。
+    let mut fp: Vec<u8> = Vec::new()
+    append_str(&mut fp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 46 >>\nstream\nBT /F1 4 Tf 1 0 0 1 1 1 Tm (A) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /TrueType /FirstChar 65 /LastChar 65 /Widths [1000] /FontDescriptor 7 0 R >> endobj\n7 0 obj << /Type /FontDescriptor /FontName /Mini /FontFile2 8 0 R >> endobj\n8 0 obj << /Length 320 >>\nstream\n")
+    append_hex(&mut fp, "000100000007004000010010636d6170000000000000007c0000002c676c796600000000000000a8000000226865616400000000000000cc0000003668686561000000000000010400000024686d74780000000000000128000000086c6f63610000000000000130000000066d61787000000000000001380000000600000001000300010000000c00040020000000040004000100000041ffff00000041ffffffc000010000000000010064000002bc02bc0003000001010101006402580000fda80000000002bc000000000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000064000002bc02bc000000080002000000000000000100000320ff38000003e80000000002bc00010000000000000000000000000000000202bc000003e8000000000000001100000001000000020000")
+    append_str(&mut fp, "\nendstream\nendobj\n")
+    match rasterize(&fp, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(20i32, 48i32)
+            let outside = bmp.get_raw(60i32, 60i32)
+            assert(inside.3 == 255u8)
+            assert(outside.3 == 0u8)
+            println("pdf_truetype=ok")
         }
         Option::None => assert(false)
     }

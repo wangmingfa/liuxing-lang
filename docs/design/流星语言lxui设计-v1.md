@@ -1573,3 +1573,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **ods**：`render_ods_pages` 遍历所有 `<table:table>`，按页面高度计算每页行数并分页绘制（首行表头底色、网格线、列宽自适应）；多表各起页。
 - **odp**：`render_odp_pages` 遍历全部 `<draw:page>` 幻灯片，复用单页版式（强调条、标题/正文）逐页输出。
 - **验证**：`office_demo` 新增 `office_odt_pages=ok`/`office_ods_pages=ok`/`office_odp_pages=ok`（软分页 2 页、多表+行分页 3 页、双 draw:page 2 页，页像素墨迹断言），`crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts` 同步。
+
+### 7.107 PDF TrueType（FontFile2）嵌入字形轮廓（2026-12-23）
+
+- **字体解析**（`packages/lxui/pdf.lx`）：`load_truetype_fonts` 从 `/Subtype /TrueType` 字体经 `/FontDescriptor` → `/FontFile2` 取流，解析 `head`（unitsPerEm/indexToLocFormat）、`maxp`、`cmap`（format 4，优先 Windows Unicode）、`loca`（短/长格式）、`glyf` 与 `hhea`/`hmtx`；`gids` 预计算 0..255 码位映射，宽度优先用 PDF `/Widths`，缺失时回退 `hmtx` 并折算千分单位。
+- **轮廓绘制**：`tt_glyph_path` 解析简单字形（`endPtsOfContours`、flags 重复压缩、16 位/短坐标增量），按 TrueType 约定把连续离线点折叠为二次贝塞尔；`paint_pdf_tt` 用文本矩阵/CTM/字号组合变换后经 `paint_fill_clipped` 填充（支持裁剪与软蒙版分层），推进量按 `/Widths × 0.001 × 字号`。
+- **边界**：复合字形（`numberOfContours = -1`）、CFF `/FontFile3` 与 Type0/CIDFont、多字节编码暂未支持，按空轮廓/回退处理。
+- **验证**：`pdf_demo` 内嵌 320 字节最小 TrueType 字体（方形 A 字形）并断言墨迹/空白，新增 `pdf_truetype=ok`，`lxui.rs::pdf_demo_rasterizes_vector_and_images` 同步。

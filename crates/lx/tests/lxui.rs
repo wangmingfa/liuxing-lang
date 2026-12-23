@@ -2429,6 +2429,7 @@ fn pdf_demo_rasterizes_vector_page() {
             "pdf_shading=ok",
             "pdf_type3=ok",
             "pdf_softmask=ok",
+        "pdf_truetype=ok",
         ],
     );
 }

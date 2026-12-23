@@ -72,6 +72,17 @@ struct SoftMaskDef {
     bmp: Bitmap,
 }
 
+struct TrueTypeFont {
+    name: str,
+    data: Vec<u8>,
+    units: f32,
+    loca: Vec<u32>,
+    glyf_off: usize,
+    gids: Vec<i64>,
+    widths: Vec<f32>,
+    first_char: i64,
+}
+
 fn flatten_clip(path: &Path, evenodd: bool): ClipRegion {
     let mut edges: Vec<ClipEdge> = Vec::new()
     let mut sx = 0.0f32
@@ -1567,6 +1578,405 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
     return (out_e, out_f)
 }
 
+fn be16(b: &Vec<u8>, p: usize): i64 {
+    if p + 2usize > b.len() { return 0i64 }
+    return ((b[p] as i64) << 8i64) | (b[p + 1usize] as i64)
+}
+
+fn be32(b: &Vec<u8>, p: usize): i64 {
+    if p + 4usize > b.len() { return 0i64 }
+    return ((b[p] as i64) << 24i64) | ((b[p + 1usize] as i64) << 16i64) | ((b[p + 2usize] as i64) << 8i64) | (b[p + 3usize] as i64)
+}
+
+fn tt_table(font: &Vec<u8>, tag: &Vec<u8>): (usize, usize) {
+    if font.len() < 12usize { return (0usize, 0usize) }
+    let n = be16(font, 4usize)
+    let mut i = 0i64
+    while i < n {
+        let r = 12usize + (i as usize) * 16usize
+        if r + 16usize > font.len() { break }
+        let mut ok = true
+        let mut k = 0usize
+        while k < 4usize {
+            if font[r + k] != tag[k] { ok = false }
+            k = k + 1usize
+        }
+        if ok {
+            return (be32(font, r + 8usize) as usize, be32(font, r + 12usize) as usize)
+        }
+        i = i + 1i64
+    }
+    return (0usize, 0usize)
+}
+
+fn tt_cmap_format4(font: &Vec<u8>, cmap_off: usize): i64 {
+    if cmap_off + 4usize > font.len() { return -1i64 }
+    let n = be16(font, cmap_off + 2usize)
+    let mut i = 0i64
+    let mut best = -1i64
+    while i < n {
+        let r = cmap_off + 4usize + (i as usize) * 8usize
+        if r + 8usize > font.len() { break }
+        let plat = be16(font, r)
+        let enc = be16(font, r + 2usize)
+        let off = be32(font, r + 4usize) as usize
+        let sub = cmap_off + off
+        if sub + 2usize <= font.len() && be16(font, sub) == 4i64 {
+            if plat == 3i64 && (enc == 1i64 || enc == 0i64) { return sub as i64 }
+            if best < 0i64 && (plat == 0i64 || plat == 3i64) { best = sub as i64 }
+        }
+        i = i + 1i64
+    }
+    return best
+}
+
+fn tt_lookup4(font: &Vec<u8>, sub: usize, code: i64): i64 {
+    if sub + 14usize > font.len() { return 0i64 }
+    let seg2 = be16(font, sub + 6usize)
+    let segs = seg2 / 2i64
+    if segs <= 0i64 { return 0i64 }
+    let ends = sub + 14usize
+    let starts = ends + (seg2 as usize) + 2usize
+    let deltas = starts + (seg2 as usize)
+    let ranges = deltas + (seg2 as usize)
+    let mut i = 0i64
+    while i < segs {
+        let e = be16(font, ends + (i as usize) * 2usize)
+        if code <= e {
+            let s = be16(font, starts + (i as usize) * 2usize)
+            if code >= s {
+                let delta = be16(font, deltas + (i as usize) * 2usize)
+                let ro = be16(font, ranges + (i as usize) * 2usize)
+                if ro == 0i64 {
+                    return (code + delta) & 65535i64
+                }
+                let addr = ranges + (i as usize) * 2usize + (ro as usize) + ((code - s) as usize) * 2usize
+                let g = be16(font, addr)
+                if g == 0i64 { return 0i64 }
+                return (g + delta) & 65535i64
+            }
+            return 0i64
+        }
+        i = i + 1i64
+    }
+    return 0i64
+}
+
+fn tt_find_ref(data: &Vec<u8>, start: usize, end: usize, key: str): i64 {
+    let pat = str_to_bytes(key)
+    let idx = bytes_find(data, &pat, start)
+    if idx < 0i64 || (idx as usize) >= end { return 0i64 }
+    let mut k = (idx as usize) + pat.len()
+    while k < end && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+    if k >= end || data[k] < 48u8 || data[k] > 57u8 { return 0i64 }
+    return parse_int_at(data, k, end)
+}
+
+fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
+    let refs = parse_dict_refs(data, "Font")
+    let mut out: Vec<TrueTypeFont> = Vec::new()
+    let mut i = 0usize
+    while i < refs.len() {
+        let r = &refs[i]
+        let sp = object_span(data, r.obj)
+        if sp.0 > 0usize && sp.1 > sp.0 && bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType")) {
+            let desc_obj = tt_find_ref(data, sp.0, sp.1, "/FontDescriptor")
+            let mut ff_obj = 0i64
+            if desc_obj > 0i64 {
+                let dsp = object_span(data, desc_obj)
+                if dsp.0 > 0usize && dsp.1 > dsp.0 {
+                    ff_obj = tt_find_ref(data, dsp.0, dsp.1, "/FontFile2")
+                }
+            }
+            if ff_obj > 0i64 {
+                let fsp = object_span(data, ff_obj)
+                match stream_bytes_of_obj(data, ff_obj, fsp.1, fsp.0) {
+                    Option::Some(font) => {
+                        let head = tt_table(&font, &str_to_bytes("head"))
+                        let maxp = tt_table(&font, &str_to_bytes("maxp"))
+                        let cmap = tt_table(&font, &str_to_bytes("cmap"))
+                        let loca = tt_table(&font, &str_to_bytes("loca"))
+                        let glyf = tt_table(&font, &str_to_bytes("glyf"))
+                        let hhea = tt_table(&font, &str_to_bytes("hhea"))
+                        let hmtx = tt_table(&font, &str_to_bytes("hmtx"))
+                        if head.0 > 0usize && maxp.0 > 0usize && loca.0 > 0usize && glyf.0 > 0usize {
+                            let mut units = be16(&font, head.0 + 18usize) as f32
+                            if units <= 0.0f32 { units = 1000.0f32 }
+                            let ng = be16(&font, maxp.0 + 4usize)
+                            let long_fmt = be16(&font, head.0 + 50usize)
+                            let mut offsets: Vec<u32> = Vec::new()
+                            let mut gi = 0i64
+                            while gi <= ng {
+                                if long_fmt == 1i64 {
+                                    offsets.push(be32(&font, loca.0 + (gi as usize) * 4usize) as u32)
+                                } else {
+                                    offsets.push((be16(&font, loca.0 + (gi as usize) * 2usize) * 2i64) as u32)
+                                }
+                                gi = gi + 1i64
+                            }
+                            let sub = tt_cmap_format4(&font, cmap.0)
+                            let mut gids: Vec<i64> = Vec::new()
+                            let mut c = 0i64
+                            while c < 256i64 {
+                                let g = if sub >= 0i64 { tt_lookup4(&font, sub as usize, c) } else { 0i64 }
+                                gids.push(g)
+                                c = c + 1i64
+                            }
+                            let widths = dict_floats(data, sp.0, sp.1, "Widths", 256usize)
+                            let mut first = dict_int(data, sp.0, sp.1, "FirstChar")
+                            if first < 0i64 { first = 0i64 }
+                            let mut fw: Vec<f32> = Vec::new()
+                            let num_h = be16(&font, hhea.0 + 34usize)
+                            if widths.len() == 0usize && hmtx.0 > 0usize && num_h > 0i64 {
+                                let mut hi = 0i64
+                                while hi < ng {
+                                    let idx = if hi < num_h { hi } else { num_h - 1i64 }
+                                    let aw = be16(&font, hmtx.0 + (idx as usize) * 4usize) as f32
+                                    fw.push(aw * 1000.0f32 / units)
+                                    hi = hi + 1i64
+                                }
+                            }
+                            out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first })
+                        }
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+fn find_truetype(fonts: &Vec<TrueTypeFont>, name: str): i32 {
+    let mut i = 0usize
+    while i < fonts.len() {
+        if fonts[i].name == name { return i as i32 }
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
+    let mut path = Path::new()
+    if gid < 0i64 || (gid as usize) + 1usize >= font.loca.len() { return path }
+    let off = font.glyf_off + (font.loca[gid as usize] as usize)
+    let next = font.glyf_off + (font.loca[(gid as usize) + 1usize] as usize)
+    if off + 10usize > font.data.len() || next <= off || next > font.data.len() { return path }
+    let nc = be16(&font.data, off)
+    if nc <= 0i64 { return path }
+    let n = nc as usize
+    let mut ends: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < n {
+        ends.push(be16(&font.data, off + 10usize + i * 2usize))
+        i = i + 1usize
+    }
+    let np = (ends[n - 1usize] + 1i64) as usize
+    if np == 0usize || np > 2000usize { return path }
+    let mut p = off + 10usize + n * 2usize
+    let il = be16(&font.data, p) as usize
+    p = p + 2usize + il
+    let mut flags: Vec<u8> = Vec::new()
+    while flags.len() < np && p < font.data.len() {
+        let f = font.data[p]
+        p = p + 1usize
+        flags.push(f)
+        if (f & 8u8) != 0u8 && p < font.data.len() {
+            let rep = font.data[p] as usize
+            p = p + 1usize
+            let mut ri = 0usize
+            while ri < rep && flags.len() < np {
+                flags.push(f)
+                ri = ri + 1usize
+            }
+        }
+    }
+    if flags.len() < np { return path }
+    let mut xs: Vec<f32> = Vec::new()
+    let mut x = 0i64
+    i = 0usize
+    while i < np {
+        let f = flags[i]
+        let mut d = 0i64
+        if (f & 2u8) != 0u8 {
+            if p >= font.data.len() { break }
+            let v = font.data[p] as i64
+            p = p + 1usize
+            d = if (f & 16u8) != 0u8 { v } else { -v }
+        } else if (f & 16u8) == 0u8 {
+            d = be16(&font.data, p)
+            if d > 32767i64 { d = d - 65536i64 }
+            p = p + 2usize
+        }
+        x = x + d
+        xs.push(x as f32)
+        i = i + 1usize
+    }
+    let mut ys: Vec<f32> = Vec::new()
+    let mut y = 0i64
+    i = 0usize
+    while i < np {
+        let f = flags[i]
+        let mut d = 0i64
+        if (f & 4u8) != 0u8 {
+            if p >= font.data.len() { break }
+            let v = font.data[p] as i64
+            p = p + 1usize
+            d = if (f & 32u8) != 0u8 { v } else { -v }
+        } else if (f & 32u8) == 0u8 {
+            d = be16(&font.data, p)
+            if d > 32767i64 { d = d - 65536i64 }
+            p = p + 2usize
+        }
+        y = y + d
+        ys.push(y as f32)
+        i = i + 1usize
+    }
+    if xs.len() < np || ys.len() < np { return path }
+    let mut cs = 0usize
+    let mut ci = 0usize
+    while ci < n {
+        let ce = ends[ci] as usize
+        if ce >= np || ce < cs { break }
+        let m = ce - cs + 1usize
+        let mut s = -1i64
+        let mut k = 0usize
+        while k < m {
+            if (flags[cs + k] & 1u8) != 0u8 { s = k as i64; break }
+            k = k + 1usize
+        }
+        let mut sx = 0.0f32
+        let mut sy = 0.0f32
+        if s >= 0i64 {
+            sx = xs[cs + (s as usize)]
+            sy = ys[cs + (s as usize)]
+        } else {
+            sx = (xs[cs] + xs[cs + m - 1usize]) * 0.5f32
+            sy = (ys[cs] + ys[cs + m - 1usize]) * 0.5f32
+            s = 0i64
+        }
+        path.move_to(sx, sy)
+        let mut j = 0usize
+        while j < m {
+            let idx = (s as usize + j) % m
+            let px = xs[cs + idx]
+            let py = ys[cs + idx]
+            if (flags[cs + idx] & 1u8) != 0u8 {
+                path.line_to(px, py)
+                j = j + 1usize
+            } else {
+                let nidx = (s as usize + j + 1usize) % m
+                let nx = xs[cs + nidx]
+                let ny = ys[cs + nidx]
+                if (flags[cs + nidx] & 1u8) != 0u8 {
+                    path.quad_to(px, py, nx, ny)
+                    j = j + 2usize
+                } else {
+                    path.quad_to(px, py, (px + nx) * 0.5f32, (py + ny) * 0.5f32)
+                    j = j + 1usize
+                }
+            }
+        }
+        path.close()
+        cs = ce + 1usize
+        ci = ci + 1usize
+    }
+    return path
+}
+
+fn tt_glyph_width(font: &TrueTypeFont, code: i64): f32 {
+    let idx = code - font.first_char
+    if idx >= 0i64 && (idx as usize) < font.widths.len() {
+        return font.widths[idx as usize]
+    }
+    return 500.0f32
+}
+
+fn tt_gid_for(font: &TrueTypeFont, code: i64): i64 {
+    if code >= 0i64 && code < font.gids.len() as i64 {
+        return font.gids[code as usize]
+    }
+    return 0i64
+}
+
+fn tt_transform_path(path: &Path, m0: f32, m1: f32, m2: f32, m3: f32, m4: f32, m5: f32, scale: f32): Path {
+    let mut out = Path::new()
+    let mut i = 0usize
+    while i < path.ops.len() {
+        match &path.ops[i] {
+            PathOp::MoveTo(x, y) => {
+                let tx = x * scale; let ty = y * scale
+                out.move_to(m0 * tx + m2 * ty + m4, m1 * tx + m3 * ty + m5)
+            }
+            PathOp::LineTo(x, y) => {
+                let tx = x * scale; let ty = y * scale
+                out.line_to(m0 * tx + m2 * ty + m4, m1 * tx + m3 * ty + m5)
+            }
+            PathOp::QuadTo(cx, cy, x, y) => {
+                let tcx = cx * scale; let tcy = cy * scale
+                let tx = x * scale; let ty = y * scale
+                out.quad_to(m0 * tcx + m2 * tcy + m4, m1 * tcx + m3 * tcy + m5, m0 * tx + m2 * ty + m4, m1 * tx + m3 * ty + m5)
+            }
+            PathOp::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                let a = c1x * scale; let b = c1y * scale
+                let c = c2x * scale; let d = c2y * scale
+                let tx = x * scale; let ty = y * scale
+                out.cubic_to(m0 * a + m2 * b + m4, m1 * a + m3 * b + m5, m0 * c + m2 * d + m4, m1 * c + m3 * d + m5, m0 * tx + m2 * ty + m4, m1 * tx + m3 * ty + m5)
+            }
+            PathOp::Close => { out.close() }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<SoftMaskDef>,
+    font_name: str, fs: f32,
+    ta: f32, tb: f32, tc: f32, td: f32, te: f32, tf: f32,
+    ca: f32, cb: f32, cc: f32, cd: f32, ce: f32, cf: f32,
+    strings: &Vec<Vec<u8>>, clips: &Vec<ClipRegion>, mask_idx: i32,
+    fill: Color): (f32, f32) {
+    let mut out_e = te
+    let mut out_f = tf
+    let fi = find_truetype(fonts, font_name)
+    if fi < 0i32 { return (out_e, out_f) }
+    let font = &fonts[fi as usize]
+    let scale = 1.0f32 / font.units
+    let mut si = 0usize
+    while si < strings.len() {
+        let bytes = &strings[si]
+        let mut bi = 0usize
+        while bi < bytes.len() {
+            let code = bytes[bi] as i64
+            let gid = tt_gid_for(font, code)
+            if gid > 0i64 {
+                let mut gp = tt_glyph_path(font, gid)
+                defer gp.close()
+                if gp.ops.len() > 0usize {
+                    let tm = mat_mul(ta, tb, tc, td, te, tf, fs, 0.0f32, 0.0f32, fs, 0.0f32, 0.0f32)
+                    let r = mat_mul(ca, cb, cc, cd, ce, cf, tm.0, tm.1, tm.2, tm.3, tm.4, tm.5)
+                    let mut tp = tt_transform_path(&gp, r.0, r.1, r.2, r.3, r.4, r.5, scale)
+                    defer tp.close()
+                    if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
+                        let mut layer = Bitmap::new(bmp.width, bmp.height)
+                        paint_fill_clipped(&mut layer, &tp, fill, clips)
+                        masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp)
+                    } else {
+                        paint_fill_clipped(&mut * bmp, &tp, fill, clips)
+                    }
+                }
+            }
+            let adv = tt_glyph_width(font, code) * 0.001f32 * fs
+            out_e = out_e + adv * ta
+            out_f = out_f + adv * tb
+            bi = bi + 1usize
+        }
+        si = si + 1usize
+    }
+    return (out_e, out_f)
+}
+
 pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
     if data.len() < 5usize || data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 {
         return Option::None
@@ -1638,6 +2048,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
     let forms = load_forms(data)
     let shadings = load_shadings(data)
     let fonts = load_type3_fonts(data)
+    let tt_fonts = load_truetype_fonts(data)
     let mut soft_masks = load_soft_masks(data, out_w as i32, out_h as i32, sx, 0.0f32, 0.0f32, -sy, -mb.0 * sx, (out_h as f32) + mb.1 * sy)
     let form_pat: Vec<u8> = str_to_bytes("/Form")
     let stream_pat: Vec<u8> = str_to_bytes("stream")
@@ -2045,9 +2456,16 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                         tm_a = tlm_a; tm_b = tlm_b; tm_c = tlm_c; tm_d = tlm_d; tm_e = tlm_e; tm_f = tlm_f
                     }
                     let fc = Color::from_u8(clamp_u8(fr * 255.0f32), clamp_u8(fg * 255.0f32), clamp_u8(fb * 255.0f32), 255u8)
-                    let adv = paint_pdf_text(&mut bmp, data, &fonts, &soft_masks, font_name, font_size,
-                        tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
-                        ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
+                    let mut adv = (tm_e, tm_f)
+                    if find_type3(&fonts, font_name) >= 0i32 {
+                        adv = paint_pdf_text(&mut bmp, data, &fonts, &soft_masks, font_name, font_size,
+                            tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
+                            ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
+                    } else {
+                        adv = paint_pdf_tt(&mut bmp, &tt_fonts, &soft_masks, font_name, font_size,
+                            tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
+                            ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
+                    }
                     tm_e = adv.0; tm_f = adv.1
                     tlm_e = tm_e; tlm_f = tm_f
                 }
