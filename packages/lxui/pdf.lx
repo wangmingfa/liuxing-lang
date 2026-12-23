@@ -2062,6 +2062,7 @@ struct CffState {
     x: f32,
     y: f32,
     stack: Vec<f32>,
+    nstems: i32,
 }
 
 fn cff_u16(d: &Vec<u8>, p: usize): usize {
@@ -2136,13 +2137,47 @@ fn cff_num(d: &Vec<u8>, p: usize, end: usize): (f32, usize) {
     }
     if b == 30i64 {
         let mut k = p + 1usize
+        let mut val = 0.0f32
+        let mut frac = 0.1f32
+        let mut dot = false
+        let mut sign = 1.0f32
+        let mut in_exp = false
+        let mut exp_sign = 1.0f32
+        let mut expv = 0.0f32
         let mut done = false
         while k < end && !done {
             let byte = d[k]
             k = k + 1usize
-            if (byte >> 4u8) == 15u8 || (byte & 15u8) == 15u8 { done = true }
+            let mut half = 0i32
+            while half < 2i32 && !done {
+                let nib = if half == 0i32 { (byte >> 4u8) as i64 } else { (byte & 15u8) as i64 }
+                if nib == 15i64 { done = true }
+                else if nib == 14i64 { if in_exp { exp_sign = -1.0f32 } else { sign = -1.0f32 } }
+                else if nib == 10i64 { dot = true }
+                else if nib == 11i64 { in_exp = true }
+                else if nib == 12i64 { in_exp = true; exp_sign = -1.0f32 }
+                else if nib >= 0i64 && nib <= 9i64 {
+                    let dig = nib as f32
+                    if in_exp { expv = expv * 10.0f32 + dig }
+                    else if dot { val = val + dig * frac; frac = frac * 0.1f32 }
+                    else { val = val * 10.0f32 + dig }
+                }
+                half = half + 1i32
+            }
         }
-        return (0.0f32, k)
+        if in_exp {
+            let mut e = expv
+            while e > 0.0f32 {
+                if exp_sign > 0.0f32 { val = val * 10.0f32 } else { val = val / 10.0f32 }
+                e = e - 1.0f32
+            }
+        }
+        return (sign * val, k)
+    }
+    if b == 255i64 && p + 4usize < end {
+        let mut v = cff_off(d, p + 1usize, 4usize) as i64
+        if v > 2147483647i64 { v = v - 4294967296i64 }
+        return ((v as f32) / 65536.0f32, p + 5usize)
     }
     return (0.0f32, p + 1usize)
 }
@@ -2480,6 +2515,18 @@ fn cff_run(cs: &Vec<u8>, subrs: &Vec<Vec<u8>>, gsubrs: &Vec<Vec<u8>>, depth: i32
                 j = j + 6usize
             }
             st.stack.clear(); p = p + 1usize
+        } else if b == 1i64 || b == 3i64 || b == 18i64 || b == 23i64 {
+            let n = st.stack.len()
+            let pairs = if n % 2usize == 1usize { n / 2usize } else { n / 2usize }
+            st.nstems = st.nstems + (pairs as i32)
+            st.stack.clear(); p = p + 1usize
+        } else if b == 19i64 || b == 20i64 {
+            let n = st.stack.len()
+            if n >= 2usize { st.nstems = st.nstems + ((n / 2usize) as i32) }
+            st.stack.clear()
+            let mut skip = (st.nstems + 7i32) / 8i32
+            if skip < 1i32 { skip = 1i32 }
+            p = p + 1usize + (skip as usize)
         } else if b == 27i64 {
             // hhcurveto: [dy1] dx1 dx2 dy2 dx3
             let mut j = 0usize
@@ -2601,7 +2648,7 @@ fn cff_glyph_path(font: &CffFont, gid: i64): Path {
     let cs = &font.charstrings[gid as usize]
     let mut k = 0usize
     while k < cs.len() { cs0.push(cs[k]); k = k + 1usize }
-    let mut st = CffState { x: 0.0f32, y: 0.0f32, stack: Vec::new() }
+    let mut st = CffState { x: 0.0f32, y: 0.0f32, stack: Vec::new(), nstems: 0i32 }
     cff_run(&cs0, &font.subrs, &font.gsubrs, 0i32, &mut path, &mut st)
     return path
 }

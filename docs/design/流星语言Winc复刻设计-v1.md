@@ -487,3 +487,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **根因**：macOS 原生全屏时，标准窗口按钮不再位于主窗口，而是被 AppKit 移到独立的 `NSToolbarFullScreenWindow` 覆盖窗口（内容视图 `NSToolbarFullScreenContentView`，`windowNumber` 与主窗口不同），悬停顶部时滑入显示。`lxpf_route_window_chrome_event` 原先第一行就判断 `ev_win != our_win` 并返回 0，导致全屏覆盖窗口上的鼠标按下/抬起事件落入宿主内容区事件分支（按覆盖窗口坐标命中内容），从未交给 AppKit，因此绿/红/黄按钮全部无响应。
 - **修复**：`platform.c` 中 `lxpf_route_window_chrome_event` 对 `windowNumber` 不等于主窗口的鼠标按键/拖拽事件统一调用 `[NSApp sendEvent:]` 并返回已消费；主窗口内的事件仍按内容视图命中区分内容区与标题栏/边框，窗口化下的关闭/最小化/全屏行为不变。
 - **验证**：进程内 harness 进入全屏后悬停显现覆盖标题栏，向 `NSToolbarFullScreenWindow` 投递真实 `NSEvent` 点击：绿色按钮触发退出全屏（过渡结束 `styleMask` 清除 FullScreen），红色按钮触发 `windowShouldClose` 并隐藏窗口（`g_window_closed=1`）；窗口化下最小化/进入全屏/关闭回归通过，六条门禁通过。
+
+### M6 第十四～二十一批（PDF 字体与软蒙版收口，12-23）
+
+- 第十四批：PDF CFF `/FontFile3` 简单字体轮廓（Type1C INDEX/DICT/charset、Differences 映射、Type2 基础曲线与子程序）。
+- 第十五批：OpenType `OTTO` 包装提取 `CFF ` 表复用 CFF 解析。
+- 第十六批：Type0 `/CIDFontType0` 与 CID-keyed CFF（ROS 判定、charset CID 映射、`/DW`）。
+- 第十七批：Type2 `hh/vv/hv/vhcurveto` 与 `rcurveline/rlinecurve`。
+- 第十八批：软蒙版 `/TR` 任意正指数（标量实数 `/N` 与 `exp(N·ln x)`）。
+- 第十九批：软蒙版 Form 内图像 XObject（解析自身 `/Resources /XObject` 并在 `Do` 按 CTM 绘制）。
+- 第二十批：Type2 茎提示与 `hintmask/cntrmask` 掩码字节跳过。
+- 第二十一批：CFF DICT `30` 实数编码与 Type2 `255` 16.16 定点数。
+
+对应 `pdf_demo`/`lxui.rs` 新增 `pdf_cff`、`pdf_cff_otto`、`pdf_cidfonttype0_cff`、`pdf_cff_curves`、`pdf_softmask_tr_n05`、`pdf_softmask_image`、`pdf_cff_hintmask`、`pdf_cff_fixed` 断言；M6 预览富渲染的 PDF 边界收口。仍排除非 macOS OCR。

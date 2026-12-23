@@ -862,3 +862,7 @@ env.sh                非交互 shell 的工具链路径
 177. PDF 软蒙版 Form 内图像 XObject 绘制，新增 `pdf_softmask_image=ok`。
 
 178. lxui 圆角 `overflow_hidden` 裁剪子节点，新增 `stage8_rounded_clip` 示例与回归。
+
+179. CFF Type2 茎提示与 hintmask/cntrmask 掩码跳过，新增 `pdf_cff_hintmask=ok`。
+
+180. CFF DICT 实数与 Type2 255 16.16 定点数，新增 `pdf_cff_fixed=ok`。

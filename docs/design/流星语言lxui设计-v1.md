@@ -1658,3 +1658,11 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 ### 7.121 圆角 overflow_hidden 裁剪
 
 `paint_node` 在 `clip` 且四角有半径时，对子节点图层逐像素乘以圆角覆盖率（四角各自半径，按 `rounded_coverage` 口径），再与背景合成，实现圆角溢出裁剪；新增 `stage8_rounded_clip` 示例与回归。
+
+### 7.122 CFF Type2 茎提示与 hintmask 跳过
+
+第二十批在 Type2 解释器记录 `nstems`，处理 `hstem/vstem/hstemhm/vstemhm` 以及 `hintmask/cntrmask` 后的掩码字节数（`ceil(nstems/8)`），避免掩码字节被误当数字压栈；新增 `pdf_cff_hintmask=ok`。轮廓仍按无提示方式绘制。
+
+### 7.123 CFF 实数与 Type2 255 定点数
+
+第二十一批解析 CFF DICT 的 `30` 实数编码（符号、小数、指数），并在 Type2 数字解码中支持 `255` 的 16.16 定点数；新增 `pdf_cff_fixed=ok`。至此 PDF CFF 字体轮廓相关剩余边界已清空。

@@ -2444,6 +2444,8 @@ fn pdf_demo_rasterizes_vector_page() {
         "pdf_cff_curves=ok",
         "pdf_softmask_tr_n05=ok",
         "pdf_softmask_image=ok",
+        "pdf_cff_hintmask=ok",
+        "pdf_cff_fixed=ok",
         ],
     );
 }
