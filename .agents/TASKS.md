@@ -90,7 +90,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| Winc M7-1b：`packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器（网格/宽字符/回滚/选区/主备屏/颜色与 SGR/CSI/OSC/跨块序列）；`model_check` 新增 8 组录制字节流快照回归；README/设计稿/PROGRESS/看板同步 | doubao-agent | `feat/winc-m7-1b` | 12-23 | 待回填 |
+| Winc M7-1b：`packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器（网格/宽字符/回滚/选区/主备屏/颜色与 SGR/CSI/OSC/跨块序列）；`model_check` 新增 8 组录制字节流快照回归；README/设计稿/PROGRESS/看板同步 | doubao-agent | `feat/winc-m7-1b` | 12-23 | 955069c |
 | Winc M7-1a：`lxpf::pty` POSIX PTY FFI（openpty/fork/setsid/控制终端、argv 直启、非阻塞读写、resize+SIGWINCH、终止/回收）+ `process` `proc_spawn_argv` 直启；`platform_demo`/`platform_ffi.rs` 回归；lxpf README、Winc M7 设计稿实施进展、PROGRESS 150 同步 | doubao-agent | `feat/winc-m7-1a` | 12-23 | `bdaf570` |
 | Winc M7 设计稿：`docs/design/流星语言WincM7设计-v1.md`（PTY 终端、SSH remote、Vim 模式、插件协议方案比较/推荐、M7-1a→M7-4c 分阶段验收、缺口与风险）；同步 Winc 设计稿 M7 指引、Winc README、PROGRESS 149；归档 M6 看板并修复待认领/已完成表结构 | doubao-agent | `docs/winc-m7-design` | 12-23 | `ad55254` |
 | 复刻 Winc 桌面编辑器 M1–M6（无头切片 → 交互编辑器壳 → 命令/搜索/主题/键位/文件监视 → LSP → Git → 预览含七批富预览）：M1–M6 计划项与富预览批次全部落地，设计稿/README/PROGRESS/看板同步；剩余富预览边界与 M7 见待认领 | doubao-agent | `feat/winc-replica` | 12-23 | `42c4bcb` |
