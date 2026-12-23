@@ -883,3 +883,6 @@ env.sh                非交互 shell 的工具链路径
 190. lxui Tree 状态机（选择/展开/键盘导航/按值展开，`tree.lx`），新增 `stage8_tree` 示例与回归。
 
 191. lxui 富文本逐片段链接/标签交互（`rich_span_at` 命中、逐片段 hover/pressed/焦点环绘制、点击/中键/Enter/Space/无障碍 Click 激活与 `on_span_click`/`on_span_middle_click` 回调、Tab 焦点序列含 link/tag），新增 `stage8_rich_text_span` 示例与回归；同步 §7.131 与 README。
+
+192. lxui 输入法（IME）核心语义：自绘控件 `.ime()`/`.ime_caret()`、`ime_active`/`ime_area` 锚点与裁剪、提交归属、编辑键认领、焦点移走取消；新增 `stage8_ime` 示例与回归。
+

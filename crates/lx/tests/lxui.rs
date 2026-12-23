@@ -2573,3 +2573,8 @@ fn stage8_calendar_ports_cpui_calendar_core_assertions() {
 fn stage8_tree_ports_cpui_tree_core_assertions() {
     run_lxui_demo("stage8_tree", &["tree=ok"]);
 }
+
+#[test]
+fn stage8_ime_ports_cpui_ime_core_assertions() {
+    run_lxui_demo("stage8_ime", &["ime=ok"]);
+}

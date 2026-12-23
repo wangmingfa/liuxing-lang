@@ -522,6 +522,11 @@ pub struct Widget {
     pub min_rows: usize,
     /// 多行文本域最大显示行数（`.max_rows(n)` 设置并切换为自动高度）。
     pub max_rows: Option<usize>,
+    /// 显式启用输入法（对齐 cpui `Canvas::ime` / `CustomArea::ime`）：聚焦时接受
+    /// 预编辑与提交文本，并由 dispatch 上报 `ime_active`/`ime_area`。
+    pub ime_enabled: bool,
+    /// 自绘控件输入法候选窗光标矩形（绝对逻辑坐标；None 用节点矩形）。
+    pub ime_caret: Option<Rect>,
     /// 输入法预编辑文本（未提交组合，绘制与度量时插在 `preedit_at` 处）。
     pub preedit: str,
     /// 预编辑插入位置（字节偏移；超出文本尾夹到文本尾）。
@@ -699,6 +704,8 @@ impl Widget {
             max_length: Option::None,
             min_rows: 0usize,
             max_rows: Option::None,
+            ime_enabled: false,
+            ime_caret: Option::None,
             preedit: "",
             preedit_at: 0usize,
             selectable: false,
@@ -1346,6 +1353,23 @@ impl Widget {
         w.max_rows = Option::Some(n)
         w.style = w.style.dup()
         w.style.height = Sizing::Fit
+        return w
+    }
+
+    /// 显式启用输入法（自绘 canvas/custom area 用，对齐 cpui `.ime()`）。
+    fn ime(self): Widget {
+        let mut w = self
+        w.ime_enabled = true
+        if !w.focusable {
+            w.focusable = true
+        }
+        return w
+    }
+
+    /// 设置输入法候选窗光标矩形（绝对逻辑坐标；对齐 cpui `set_ime_caret`）。
+    fn ime_caret(self, rect: Rect): Widget {
+        let mut w = self
+        w.ime_caret = Option::Some(rect)
         return w
     }
 

@@ -1738,3 +1738,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `dispatch.lx`：`collect_marks` 把每个 Link/Tag 片段的派生 id（`id.with_str("span").with_usize(i)`）加入焦点序列；`walk_dispatch` 按指针位置写入逐片段 hover/pressed，按 `state.focus` 写入焦点片段，点击/中键命中 link/tag 时写 `span_clicked`/`span_middle_clicked` 并触发回调（不触发控件 `on_click`/`on_middle_click`，点普通文本仍走控件点击），主键点击取焦到片段 id，中键不取焦；Tab 依次到 tag/link，Enter/Space 激活焦点片段；无障碍 `A11yAction::Click` 到 `ROLE_LINK` 子节点 id 时激活对应片段；
 - 新增示例 `packages/lxui/examples/stage8_rich_text_span/`（7 行断言：逐片段 hover/焦点环绘制隔离、命中与 hover 状态、点击、中键、键盘、无障碍）与 `crates/lx/tests/lxui.rs` 回归；
 - 边界：斜体仍为点阵切变近似（无独立斜体字形）；指针光标形状（link 手形/文本 I-beam）与 hover 渐入动画未做；禁用态富文本链接不可达未做（lxui 暂无控件级 disabled 语义）。
+
+### 7.132 输入法（IME）组合与锚点
+
+对照 cpui `ime.rs` 补齐自绘控件 IME 语义与候选锚点上报：
+
+- `Widget` 新增 `ime_enabled`（`.ime()` 显式启用并置可聚焦）与 `ime_caret`（`.ime_caret(rect)` 绝对逻辑坐标光标矩形）；文本输入控件默认启用；
+- `InputState` 新增帧结果字段 `ime_active`（当前聚焦控件是否可输入法）、`ime_area: Option<Rect>`（候选窗锚点，优先显式 caret，否则节点矩形；被裁剪祖先完全遮住时为 None，但 `ime_active` 保持 true）、`ime_text`/`ime_committed_owner`（`.ime()` 自绘控件本帧提交文本与归属）；
+- 聚焦画布：预编辑写入节点 `preedit` 供绘制；提交文本消费到 `ime_text` 不落到其他控件；编辑键由画布认领（`key_pressed` 不触发）；同控件再次点击清除预编辑；焦点移走取消预编辑并关闭 IME；
+- 新增示例 `packages/lxui/examples/stage8_ime`（`ime=ok`）与回归。
+

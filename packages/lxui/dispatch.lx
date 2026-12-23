@@ -913,8 +913,75 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     }
     state.focus_order = focusables
     state.fired = fired
+    update_ime_info(&mut * state, root, tree)
     state.frame = state.frame + 1u64
     return out
+}
+
+/// 计算聚焦控件的输入法启用状态与候选窗锚点（考虑自绘 caret 矩形与裁剪祖先）。
+fn update_ime_info(state: &mut InputState, w: &Widget, tree: &LayoutTree) {
+    let mut cursor: u32 = 0u32
+    update_ime_walk(&mut * state, w, tree, &mut cursor)
+}
+
+fn update_ime_walk(state: &mut InputState, w: &Widget, tree: &LayoutTree, cursor: &mut u32) {
+    let i = *cursor
+    *cursor = i + 1u32
+    let mut hit = false
+    if i < tree.nodes.len() as u32 {
+        let node = &tree.nodes[i as usize]
+        if opt_eq(&state.focus, node.id.raw) {
+            hit = true
+            let editable = (is_text_editing(w) || w.ime_enabled) && !w.read_only
+            state.ime_active = editable
+            state.ime_area = Option::None
+            if editable {
+                let mut area = node.rect
+                match &w.ime_caret {
+                    Option::Some(cr) => { area = cr }
+                    Option::None => {}
+                }
+                if rect_visible(tree, i, &area) {
+                    state.ime_area = Option::Some(area)
+                }
+            }
+        }
+    }
+    if hit {
+        return
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        update_ime_walk(&mut * state, &w.children[k], tree, cursor)
+        k = k + 1
+    }
+}
+
+/// 候选窗锚点是否未被裁剪祖先完全遮住。
+fn rect_visible(tree: &LayoutTree, idx: u32, rect: &Rect): bool {
+    let mut cur = idx
+    let mut p = tree.nodes[idx as usize].parent
+    while p != 0xFFFFFFFFu32 {
+        let pn = &tree.nodes[p as usize]
+        if pn.style.clip {
+            let pr = pn.rect
+            let rx0 = if rect.x > pr.x { rect.x } else { pr.x }
+            let ry0 = if rect.y > pr.y { rect.y } else { pr.y }
+            let rx1a = rect.x + rect.width
+            let rx1b = pr.x + pr.width
+            let rx1 = if rx1a < rx1b { rx1a } else { rx1b }
+            let ry1a = rect.y + rect.height
+            let ry1b = pr.y + pr.height
+            let ry1 = if ry1a < ry1b { ry1a } else { ry1b }
+            if rx1 <= rx0 || ry1 <= ry0 {
+                return false
+            }
+        }
+        cur = p
+        p = tree.nodes[cur as usize].parent
+    }
+    return true
 }
 
 fn child_id(parent: Id, w: &Widget, index: usize): Id {
@@ -1596,6 +1663,26 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                 let extent_x = text_width(shown, 14.0f32, 1.0f32) + 2.0f32
                 let s = fit_scroll(caret_x, 2.0f32, w.scroll_x as f32, extent_x, tr.width)
                 w.scroll_x = s as i32
+            }
+        } else if w.ime_enabled {
+            state.editing_focus = true
+            claim_editing(&mut * state)
+            if state.pressed_left && opt_eq(&state.press_started_id, id) && state.preedit.len() > 0 {
+                state.preedit = ""
+                state.preedit_cursor = 0usize
+                state.preedit_owner = Option::None
+            }
+            if state.preedit.len() > 0 && opt_eq(&state.preedit_owner, id) {
+                w.preedit = state.preedit
+                w.preedit_at = 0usize
+            } else {
+                w.preedit = ""
+                w.preedit_at = 0usize
+            }
+            if state.commit_text.len() > 0 {
+                state.ime_text = state.ime_text + state.commit_text
+                state.commit_text = ""
+                state.ime_committed_owner = Option::Some(id)
             }
         }
         if is_activation(& * w) {

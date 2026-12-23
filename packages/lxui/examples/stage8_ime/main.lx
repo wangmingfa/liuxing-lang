@@ -1,0 +1,150 @@
+// lxui 阶段 8 测试移植：IME 组合/提交/焦点隔离/裁剪锚点（对照 cpui ime.rs 核心断言）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_ime/main.lx
+
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::key_pressed
+use lxui::event::MouseButton
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::style::Style
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn center(r: &Rect): (f32, f32) {
+    return (r.x + r.width / 2.0f32, r.y + r.height / 2.0f32)
+}
+
+fn field_text(w: &Widget): str {
+    return match &w.content {
+        Content::TextInput { text, .. } => text,
+        _ => ""
+    }
+}
+
+fn canvas_preedit(w: &Widget): str {
+    return w.preedit
+}
+
+fn rect_at(tree: &LayoutTree, idx: usize): Rect {
+    return tree.nodes[idx].rect
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    dispatch(&mut * st, &mut * root, tree, &ev)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.1 })
+    dispatch(&mut * st, &mut * root, tree, &ev2)
+    return
+}
+
+fn main() {
+    let mut ok = true
+    let mut st = InputState::new()
+
+    // 1) 文本输入：聚焦启用 IME、预编辑不落字、提交一次并只到聚焦控件。
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_input("Pick").focusable(true))
+    kids.push(Widget::canvas(200.0f32, 30.0f32).ime())
+    let mut root = Widget::container(Style::column().p(20.0f32).gap(10.0f32), kids)
+    let tree = layout_widget(&root, 320.0f32, 160.0f32)
+    let fr = rect_at(&tree, 1usize)
+    let (fx, fy) = center(&fr)
+    click_at(&mut st, &mut root, &tree, fx, fy)
+    if !st.ime_active || st.ime_area.is_none() { ok = false }
+    let mut pre: Vec<Event> = Vec::new()
+    pre.push(Event::Preedit { text: "ni hao", cursor: 6usize })
+    dispatch(&mut st, &mut root, &tree, &pre)
+    if field_text(&root.children[0usize]) != "" { ok = false }
+    let mut com: Vec<Event> = Vec::new()
+    com.push(Event::Commit { text: "你好" })
+    dispatch(&mut st, &mut root, &tree, &com)
+    if field_text(&root.children[0usize]) != "你好" { ok = false }
+    if st.preedit.len() != 0usize { ok = false }
+
+    // 2) 画布 `.ime()`：预编辑写到节点、提交进入 ime_text 并只归属画布。
+    let (cx, cy) = center(&rect_at(&tree, 2usize))
+    click_at(&mut st, &mut root, &tree, cx, cy)
+    if !st.ime_active || st.ime_area.is_none() { ok = false }
+    let mut pre2: Vec<Event> = Vec::new()
+    pre2.push(Event::Preedit { text: "zhong", cursor: 5usize })
+    dispatch(&mut st, &mut root, &tree, &pre2)
+    if canvas_preedit(&root.children[1usize]) != "zhong" { ok = false }
+    if field_text(&root.children[0usize]) != "你好" { ok = false }
+    let mut com2: Vec<Event> = Vec::new()
+    com2.push(Event::Commit { text: "中文" })
+    dispatch(&mut st, &mut root, &tree, &com2)
+    if st.ime_text != "中文" { ok = false }
+    if !opt_eq_id(&st.ime_committed_owner, tree.nodes[2usize].id.raw) { ok = false }
+    if field_text(&root.children[0usize]) != "你好" { ok = false }
+
+    // 3) 聚焦画布时编辑键被画布认领（全局 key_pressed 不再触发）。
+    let mut bs: Vec<Event> = Vec::new()
+    bs.push(Event::KeyDown { key: Key::Backspace })
+    dispatch(&mut st, &mut root, &tree, &bs)
+    if key_pressed(&st, Key::Backspace) { ok = false }
+
+    // 4) 点击同一画布清除预编辑；移走焦点后 IME 关闭且预编辑取消。
+    let mut pre3: Vec<Event> = Vec::new()
+    pre3.push(Event::Preedit { text: "ni", cursor: 2usize })
+    dispatch(&mut st, &mut root, &tree, &pre3)
+    if st.preedit != "ni" { ok = false }
+    click_at(&mut st, &mut root, &tree, cx, cy)
+    if st.preedit.len() != 0usize { ok = false }
+    let mut pre4: Vec<Event> = Vec::new()
+    pre4.push(Event::Preedit { text: "ni", cursor: 2usize })
+    dispatch(&mut st, &mut root, &tree, &pre4)
+    click_at(&mut st, &mut root, &tree, 300.0f32, 150.0f32)
+    if st.ime_active || st.preedit.len() != 0usize { ok = false }
+
+    // 5) 候选锚点：显式 caret 优先；裁剪祖先把 caret 移出视口时 ime_area 为 None 但 IME 仍启用。
+    let mut vk: Vec<Widget> = Vec::new()
+    vk.push(Widget::canvas(200.0f32, 30.0f32).ime())
+    let mut view = Widget::container(Style::column().w(100.0f32).h(30.0f32).overflow_hidden(), vk)
+    let mut root2 = Widget::container(Style::column().p(10.0f32), Vec::new())
+    root2.children.push(view)
+    let tree2 = layout_widget(&root2, 200.0f32, 100.0f32)
+    let cr = tree2.nodes[2usize].rect
+    let vx = cr.x + 20.0f32
+    let vy = cr.y + 15.0f32
+    let mut st2 = InputState::new()
+    click_at(&mut st2, &mut root2, &tree2, vx, vy)
+    if !st2.ime_active { ok = false }
+    match &st2.ime_area {
+        Option::Some(a) => if a.x != cr.x || a.y != cr.y { ok = false },
+        Option::None => { ok = false }
+    }
+    root2.children[0usize].scroll_y = 100
+    let tree3 = layout_widget(&root2, 200.0f32, 100.0f32)
+    let mut nonev: Vec<Event> = Vec::new()
+    dispatch(&mut st2, &mut root2, &tree3, &nonev)
+    if !st2.ime_active { ok = false }
+    if st2.ime_area.is_some() { ok = false }
+
+    // 6) 显式 caret 优先于节点矩形。
+    let caret = Rect::new(77.0f32, 33.0f32, 1.0f32, 18.0f32)
+    let mut k3: Vec<Widget> = Vec::new()
+    k3.push(Widget::canvas(120.0f32, 30.0f32).ime().ime_caret(caret))
+    let mut root3 = Widget::container(Style::column().p(10.0f32), k3)
+    let tree4 = layout_widget(&root3, 200.0f32, 100.0f32)
+    let r3 = tree4.nodes[1usize].rect
+    let mut st3 = InputState::new()
+    click_at(&mut st3, &mut root3, &tree4, r3.x + 20.0f32, r3.y + 15.0f32)
+    match &st3.ime_area {
+        Option::Some(a) => if a.x != 77.0f32 || a.y != 33.0f32 { ok = false },
+        Option::None => { ok = false }
+    }
+    if ok { println("ime=ok") } else { println("ime=bad") }
+}
+
+fn opt_eq_id(o: &Option<u64>, v: u64): bool {
+    return match o {
+        Option::Some(x) => x == v,
+        Option::None => false
+    }
+}

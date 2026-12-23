@@ -2,6 +2,7 @@
 // 平台层（阶段 0/6）负责把系统事件翻成 `Event` 序列；本模块纯 lx，可在测试里直接注入合成事件。
 
 use @geom::Point
+use @geom::Rect
 use @geom::zoom_within
 use @selection::TextSelection
 use @sort::Sort
@@ -308,6 +309,14 @@ pub struct InputState {
     pub preedit_owner: Option<u64>,
     /// 本帧待提交的输入法文本（逐帧消费后清空）。
     pub commit_text: str,
+    /// 当前聚焦控件是否启用输入法（文本输入或显式 `.ime()` 的自绘控件）。
+    pub ime_active: bool,
+    /// 输入法候选窗锚点（光标矩形，已被裁剪祖先裁掉时为 None）。
+    pub ime_area: Option<Rect>,
+    /// 本帧 `.ime()` 自绘控件收到的提交文本（帧首清空）。
+    pub ime_text: str,
+    /// 本帧提交文本归属的 `.ime()` 控件 id。
+    pub ime_committed_owner: Option<u64>,
     /// 文本控件撤销/重做历史（按节点 id 登记）。
     pub histories: Vec<TextHistory>,
     /// 多行输入框上次光标位置表（按节点 id 登记）。
@@ -452,6 +461,10 @@ impl InputState {
             preedit_cursor: 0usize,
             preedit_owner: Option::None,
             commit_text: "",
+            ime_active: false,
+            ime_area: Option::None,
+            ime_text: "",
+            ime_committed_owner: Option::None,
             histories: Vec::new(),
             caret_memos: Vec::new(),
             editing_focus: false,
@@ -616,6 +629,10 @@ impl InputState {
         self.claimed_keys = Vec::new()
         self.key_holders = Vec::new()
         self.editing_focus = false
+        self.ime_active = false
+        self.ime_area = Option::None
+        self.ime_text = ""
+        self.ime_committed_owner = Option::None
         self.clipboard = ""
         self.copied = false
         self.claimed_shortcuts = Vec::new()
