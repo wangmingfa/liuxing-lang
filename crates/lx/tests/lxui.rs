@@ -2332,6 +2332,8 @@ fn svg_demo_rasterizes_safe_subset() {
             "svg_circle=ok",
             "svg_path=ok",
             "svg_dims=8x8",
+            "svg_gradient=ok",
+            "svg_filter=ok",
         ],
     );
 }
@@ -2341,7 +2343,27 @@ fn webp_demo_decodes_vp8l_fixture() {
     run_lxui_demo(
         "webp_demo",
         &[
-            "true", "2", "2", "255", "0", "0", "255", "0", "255", "255", "255", "550", "368",
+            "true",
+            "2",
+            "2",
+            "255",
+            "0",
+            "0",
+            "255",
+            "0",
+            "255",
+            "255",
+            "255",
+            "550",
+            "368",
+            "2",
+            "2",
+            "2",
+            "255",
+            "0",
+            "0",
+            "255",
+            "anim_first=ok",
         ],
     );
 }
@@ -2355,6 +2377,8 @@ fn pdf_demo_rasterizes_vector_page() {
             "pdf_stroke=ok",
             "pdf_image=ok",
             "pdf_clip=ok",
+            "pdf_form=ok",
+            "pdf_shading=ok",
         ],
     );
 }
@@ -2363,6 +2387,14 @@ fn pdf_demo_rasterizes_vector_page() {
 fn office_demo_rasterizes_ooxml_layouts() {
     run_lxui_demo(
         "office_demo",
-        &["office_docx=ok", "office_pptx=ok", "office_xlsx=ok"],
+        &[
+            "office_docx=ok",
+            "office_pptx=ok",
+            "office_xlsx=ok",
+            "office_embed=ok",
+            "office_odt=ok",
+            "office_ods=ok",
+            "office_odp=ok",
+        ],
     );
 }

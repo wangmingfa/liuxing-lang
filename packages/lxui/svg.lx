@@ -695,6 +695,460 @@ fn parse_opacity(tag: str): f32 {
     return op
 }
 
+struct SvgStop {
+    offset: f32,
+    color: Color,
+}
+
+struct SvgGradient {
+    id: str,
+    radial: bool,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    stops: Vec<SvgStop>,
+}
+
+struct SvgFilterDef {
+    id: str,
+    blur: f32,
+}
+
+fn svg_find(hay: str, needle: str, from: usize): i64 {
+    if needle.len() == 0usize || from >= hay.len() { return -1i64 }
+    let mut i = from
+    while i + needle.len() <= hay.len() {
+        let mut k = 0usize
+        let mut ok = true
+        while k < needle.len() {
+            if hay[i + k] != needle[k] { ok = false; break }
+            k = k + 1usize
+        }
+        if ok { return i as i64 }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+fn parse_gradients(text: str): Vec<SvgGradient> {
+    let mut out: Vec<SvgGradient> = Vec::new()
+    let low = text.to_lower()
+    let mut from = 0usize
+    while from < low.len() && out.len() < 32usize {
+        let li = svg_find(low, "<lineargradient", from)
+        let ri = svg_find(low, "<radialgradient", from)
+        if li < 0i64 && ri < 0i64 { break }
+        let radial = ri >= 0i64 && (li < 0i64 || ri < li)
+        let a = if radial { ri as usize } else { li as usize }
+        let mut gt = a + 1usize
+        while gt < text.len() && text[gt] != 62u8 { gt = gt + 1usize }
+        if gt >= text.len() { break }
+        let tag = text[a..gt]
+        let id = find_attr(tag, "id")
+        let close = if radial { "</radialgradient>" } else { "</lineargradient>" }
+        let be = svg_find(low, close, gt + 1usize)
+        let body_end = if be >= 0i64 { be as usize } else { gt + 1usize }
+        let body = text[(gt + 1usize)..body_end]
+        let mut stops: Vec<SvgStop> = Vec::new()
+        let mut sf = 0usize
+        while sf < body.len() && stops.len() < 16usize {
+            let st = svg_find(body, "<stop", sf)
+            if st < 0i64 { break }
+            let su = st as usize
+            let mut sgt = su + 1usize
+            while sgt < body.len() && body[sgt] != 62u8 { sgt = sgt + 1usize }
+            if sgt >= body.len() { break }
+            let stag = body[su..sgt]
+            let off_s = find_attr(stag, "offset")
+            let mut off = 0.0f32
+            if off_s.len() > 0usize {
+                if off_s.ends_with("%") {
+                    off = parse_num(off_s[0..off_s.len() - 1usize]) / 100.0f32
+                } else {
+                    off = parse_num(off_s)
+                }
+            }
+            let mut c_s = find_attr(stag, "stop-color")
+            let style = find_attr(stag, "style")
+            if c_s.len() == 0usize && style.len() > 0usize {
+                let si = svg_find(style, "stop-color:", 0)
+                if si >= 0i64 {
+                    let vs = (si as usize) + 11usize
+                    let mut ve = vs
+                    while ve < style.len() && style[ve] != 59u8 { ve = ve + 1usize }
+                    c_s = style[vs..ve].trim()
+                }
+            }
+            match parse_color(c_s) {
+                Option::Some(c) => {
+                    stops.push(SvgStop { offset: off, color: c })
+                }
+                Option::None => {}
+            }
+            sf = sgt + 1usize
+        }
+        let g = if radial {
+            SvgGradient {
+                id: id, radial: true,
+                x1: 0.0f32, y1: 0.0f32, x2: 1.0f32, y2: 0.0f32,
+                cx: parse_num(find_attr(tag, "cx")),
+                cy: parse_num(find_attr(tag, "cy")),
+                r: if find_attr(tag, "r").len() > 0usize { parse_num(find_attr(tag, "r")) } else { 0.5f32 },
+                stops: stops,
+            }
+        } else {
+            SvgGradient {
+                id: id, radial: false,
+                x1: if find_attr(tag, "x1").len() > 0usize { parse_num(find_attr(tag, "x1")) } else { 0.0f32 },
+                y1: if find_attr(tag, "y1").len() > 0usize { parse_num(find_attr(tag, "y1")) } else { 0.0f32 },
+                x2: if find_attr(tag, "x2").len() > 0usize { parse_num(find_attr(tag, "x2")) } else { 1.0f32 },
+                y2: if find_attr(tag, "y2").len() > 0usize { parse_num(find_attr(tag, "y2")) } else { 0.0f32 },
+                cx: 0.0f32, cy: 0.0f32, r: 0.5f32, stops: stops,
+            }
+        }
+        out.push(g)
+        from = if be >= 0i64 { body_end + close.len() } else { gt + 1usize }
+    }
+    return out
+}
+
+fn parse_filters(text: str): Vec<SvgFilterDef> {
+    let mut out: Vec<SvgFilterDef> = Vec::new()
+    let low = text.to_lower()
+    let mut from = 0usize
+    while from < low.len() && out.len() < 32usize {
+        let fi = svg_find(low, "<filter", from)
+        if fi < 0i64 { break }
+        let a = fi as usize
+        let mut gt = a + 1usize
+        while gt < text.len() && text[gt] != 62u8 { gt = gt + 1usize }
+        if gt >= text.len() { break }
+        let tag = text[a..gt]
+        let id = find_attr(tag, "id")
+        let be = svg_find(low, "</filter>", gt + 1usize)
+        let body_end = if be >= 0i64 { be as usize } else { gt + 1usize }
+        let body = text[(gt + 1usize)..body_end]
+        let mut blur = 0.0f32
+        let bi = svg_find(body.to_lower(), "fegaussianblur", 0)
+        if bi >= 0i64 {
+            let bu = bi as usize
+            let mut bgt = bu
+            while bgt < body.len() && body[bgt] != 62u8 { bgt = bgt + 1usize }
+            if bgt < body.len() {
+                let btag = body[bu..bgt]
+                blur = parse_num(find_attr(btag, "stddeviation"))
+            }
+        }
+        out.push(SvgFilterDef { id: id, blur: blur })
+        from = if be >= 0i64 { body_end + 9usize } else { gt + 1usize }
+    }
+    return out
+}
+
+fn gradient_for_fill(fill_s: str, grads: &Vec<SvgGradient>): i32 {
+    let low = fill_s.trim().to_lower()
+    if !low.starts_with("url(") { return -1i32 }
+    let hi = svg_find(low, "#", 0)
+    if hi < 0i64 { return -1i32 }
+    let hs = (hi as usize) + 1usize
+    let mut he = hs
+    while he < low.len() && low[he] != 41u8 && low[he] != 34u8 && low[he] != 39u8 && low[he] != 32u8 { he = he + 1usize }
+    let id = low[hs..he]
+    let mut i = 0usize
+    while i < grads.len() {
+        if grads[i].id == id { return i as i32 }
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+fn filter_blur_for(filter_s: str, filters: &Vec<SvgFilterDef>): f32 {
+    let low = filter_s.trim().to_lower()
+    if !low.starts_with("url(") { return 0.0f32 }
+    let hi = svg_find(low, "#", 0)
+    if hi < 0i64 { return 0.0f32 }
+    let hs = (hi as usize) + 1usize
+    let mut he = hs
+    while he < low.len() && low[he] != 41u8 && low[he] != 34u8 && low[he] != 39u8 && low[he] != 32u8 { he = he + 1usize }
+    let id = low[hs..he]
+    let mut i = 0usize
+    while i < filters.len() {
+        if filters[i].id == id { return filters[i].blur }
+        i = i + 1usize
+    }
+    return 0.0f32
+}
+
+fn gradient_at(g: &SvgGradient, x: f32, y: f32, t: &Xf): Color {
+    if g.stops.len() == 0usize { return Color::black() }
+    if g.stops.len() == 1usize { return g.stops[0].color }
+    let mut pos = 0.0f32
+    if g.radial {
+        let c = xf_apply(t, g.cx, g.cy)
+        let c2 = xf_apply(t, g.cx + g.r, g.cy)
+        let rx = c2.0 - c.0
+        let ry = c2.1 - c.1
+        let rad = (rx * rx + ry * ry).sqrt()
+        if rad > 0.0001f32 {
+            let dx = x - c.0
+            let dy = y - c.1
+            pos = (dx * dx + dy * dy).sqrt() / rad
+        }
+    } else {
+        let a = xf_apply(t, g.x1, g.y1)
+        let b = xf_apply(t, g.x2, g.y2)
+        let vx = b.0 - a.0
+        let vy = b.1 - a.1
+        let den = vx * vx + vy * vy
+        if den > 0.0001f32 {
+            pos = ((x - a.0) * vx + (y - a.1) * vy) / den
+        }
+    }
+    if pos < 0.0f32 { pos = 0.0f32 }
+    if pos > 1.0f32 { pos = 1.0f32 }
+    let mut i = 1usize
+    while i < g.stops.len() {
+        if pos <= g.stops[i].offset {
+            let oa = g.stops[i - 1usize].offset
+            let ob = g.stops[i].offset
+            let ac = g.stops[i - 1usize].color
+            let bc = g.stops[i].color
+            let d = ob - oa
+            let k = if d > 0.0001f32 { (pos - oa) / d } else { 0.0f32 }
+            return ac.mix(&bc, k)
+        }
+        i = i + 1usize
+    }
+    return g.stops[g.stops.len() - 1usize].color
+}
+
+fn fill_path_gradient(bmp: &mut Bitmap, path: &mut Path, g: &SvgGradient, t: &Xf) {
+    let w = bmp.width
+    let h = bmp.height
+    if w <= 0 || h <= 0 { return }
+    let mut mask = Bitmap::new(w, h)
+    path.close()
+    fill_path(&mut mask, path, Color::white())
+    let mut y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let idx = (((y as i64) * (w as i64) + (x as i64)) * 4i64) as usize
+            let a = (mask.pixels[idx + 3usize] as f32) / 255.0f32
+            if a > 0.001f32 {
+                let c = gradient_at(g, (x as f32) + 0.5f32, (y as f32) + 0.5f32, t)
+                bmp.blend_pixel(x, y, c, a)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn blur_bitmap(src: &Bitmap, sigma: f32): Bitmap {
+    let w = src.width
+    let h = src.height
+    let mut out = Bitmap::new(w, h)
+    let mut r = (sigma + 0.5f32) as i32
+    if r < 1 { r = 1 }
+    if r > 32 { r = 32 }
+    let mut tmp = Bitmap::new(w, h)
+    let mut y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let mut sr = 0i32; let mut sg = 0i32; let mut sb = 0i32; let mut sa = 0i32
+            let mut cnt = 0i32
+            let mut k = -r
+            while k <= r {
+                let sx = x + k
+                if sx >= 0 && sx < w {
+                    let idx = (((y as i64) * (w as i64) + (sx as i64)) * 4i64) as usize
+                    sr = sr + src.pixels[idx] as i32
+                    sg = sg + src.pixels[idx + 1usize] as i32
+                    sb = sb + src.pixels[idx + 2usize] as i32
+                    sa = sa + src.pixels[idx + 3usize] as i32
+                    cnt = cnt + 1
+                }
+                k = k + 1
+            }
+            let di = (((y as i64) * (w as i64) + (x as i64)) * 4i64) as usize
+            tmp.pixels[di] = (sr / cnt) as u8
+            tmp.pixels[di + 1usize] = (sg / cnt) as u8
+            tmp.pixels[di + 2usize] = (sb / cnt) as u8
+            tmp.pixels[di + 3usize] = (sa / cnt) as u8
+            x = x + 1
+        }
+        y = y + 1
+    }
+    y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let mut sr = 0i32; let mut sg = 0i32; let mut sb = 0i32; let mut sa = 0i32
+            let mut cnt = 0i32
+            let mut k = -r
+            while k <= r {
+                let sy = y + k
+                if sy >= 0 && sy < h {
+                    let idx = (((sy as i64) * (w as i64) + (x as i64)) * 4i64) as usize
+                    sr = sr + tmp.pixels[idx] as i32
+                    sg = sg + tmp.pixels[idx + 1usize] as i32
+                    sb = sb + tmp.pixels[idx + 2usize] as i32
+                    sa = sa + tmp.pixels[idx + 3usize] as i32
+                    cnt = cnt + 1
+                }
+                k = k + 1
+            }
+            let di = (((y as i64) * (w as i64) + (x as i64)) * 4i64) as usize
+            out.pixels[di] = (sr / cnt) as u8
+            out.pixels[di + 1usize] = (sg / cnt) as u8
+            out.pixels[di + 2usize] = (sb / cnt) as u8
+            out.pixels[di + 3usize] = (sa / cnt) as u8
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return out
+}
+
+fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option<Color>, stroke_col: Option<Color>, fill_grad: i32, grads: &Vec<SvgGradient>, sw: f32) {
+    if name == "rect" {
+        let x = parse_num(find_attr(xattr, "x"))
+        let y = parse_num(find_attr(xattr, "y"))
+        let w = parse_num(find_attr(xattr, "width"))
+        let h = parse_num(find_attr(xattr, "height"))
+        if fill_grad >= 0i32 {
+            let mut p = rect_path(t, x, y, w, h)
+            p.close()
+            fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
+        } else {
+            match fill_col {
+                Option::Some(c) => {
+                    let mut p = rect_path(t, x, y, w, h)
+                    p.close()
+                    fill_path(&mut * bmp, &p, c)
+                }
+                Option::None => {}
+            }
+        }
+        match stroke_col {
+            Option::Some(c) => stroke_rect(t, &mut * bmp, x, y, w, h, sw, c),
+            Option::None => {}
+        }
+    } else if name == "circle" {
+        let cx = parse_num(find_attr(xattr, "cx"))
+        let cy = parse_num(find_attr(xattr, "cy"))
+        let r = parse_num(find_attr(xattr, "r"))
+        if fill_grad >= 0i32 {
+            let mut p = ellipse_path(t, cx, cy, r, r)
+            p.close()
+            fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
+        } else {
+            match fill_col {
+                Option::Some(c) => {
+                    let mut p = ellipse_path(t, cx, cy, r, r)
+                    p.close()
+                    fill_path(&mut * bmp, &p, c)
+                }
+                Option::None => {}
+            }
+        }
+        match stroke_col {
+            Option::Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, r, r, sw, c),
+            Option::None => {}
+        }
+    } else if name == "ellipse" {
+        let cx = parse_num(find_attr(xattr, "cx"))
+        let cy = parse_num(find_attr(xattr, "cy"))
+        let rx = parse_num(find_attr(xattr, "rx"))
+        let ry = parse_num(find_attr(xattr, "ry"))
+        if fill_grad >= 0i32 {
+            let mut p = ellipse_path(t, cx, cy, rx, ry)
+            p.close()
+            fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
+        } else {
+            match fill_col {
+                Option::Some(c) => {
+                    let mut p = ellipse_path(t, cx, cy, rx, ry)
+                    p.close()
+                    fill_path(&mut * bmp, &p, c)
+                }
+                Option::None => {}
+            }
+        }
+        match stroke_col {
+            Option::Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, rx, ry, sw, c),
+            Option::None => {}
+        }
+    } else if name == "line" {
+        let mut pts: Vec<(f32, f32)> = Vec::new()
+        pts.push((parse_num(find_attr(xattr, "x1")), parse_num(find_attr(xattr, "y1"))))
+        pts.push((parse_num(find_attr(xattr, "x2")), parse_num(find_attr(xattr, "y2"))))
+        match stroke_col {
+            Option::Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
+            Option::None => {}
+        }
+    } else if name == "polyline" || name == "polygon" {
+        let mut pts = parse_points(find_attr(xattr, "points"))
+        if pts.len() < 2usize { return }
+        if name == "polygon" {
+            let px0 = pts[0].0
+            let py0 = pts[0].1
+            pts.push((px0, py0))
+        }
+        if name == "polygon" {
+            if fill_grad >= 0i32 {
+                let mut p = Path::new()
+                p.move_to(pts[0].0, pts[0].1)
+                let mut pi = 1usize
+                while pi < pts.len() {
+                    p.line_to(pts[pi].0, pts[pi].1)
+                    pi = pi + 1usize
+                }
+                p.close()
+                fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
+            } else {
+                match fill_col {
+                    Option::Some(c) => {
+                        let mut p = Path::new()
+                        p.move_to(pts[0].0, pts[0].1)
+                        let mut pi = 1usize
+                        while pi < pts.len() {
+                            p.line_to(pts[pi].0, pts[pi].1)
+                            pi = pi + 1usize
+                        }
+                        p.close()
+                        fill_path(&mut * bmp, &p, c)
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        match stroke_col {
+            Option::Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
+            Option::None => {}
+        }
+    } else if name == "path" {
+        let d = find_attr(xattr, "d")
+        let mut p = parse_path_d(d, t)
+        if fill_grad >= 0i32 {
+            p.close()
+            fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
+        } else {
+            p.close()
+            match fill_col {
+                Option::Some(c) => fill_path(&mut * bmp, &p, c),
+                Option::None => {}
+            }
+        }
+    }
+}
+
 /// 栅格化安全静态 SVG 子集到预乘位图；`max_dim` 限制最长边（<=0 按原尺寸）。
 pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
     let dims = dimensions(text)
@@ -769,6 +1223,8 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
         return Option::None
     }
     let mut bmp = Bitmap::new(out_w as i32, out_h as i32)
+    let grads = parse_gradients(text)
+    let filters = parse_filters(text)
     let mut count = 0i32
     i = 0usize
     while i < text.len() && count < 512i32 {
@@ -807,6 +1263,10 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
             if fill_s.len() == 0usize {
                 fill_opt = parse_color("black")
             }
+            let fill_grad = gradient_for_fill(fill_s, &grads)
+            if fill_grad >= 0i32 {
+                fill_opt = Option::None
+            }
             let stroke_opt = parse_color(stroke_s)
             let mut sw = parse_num(find_attr(t, "stroke-width"))
             if sw <= 0.0f32 {
@@ -821,109 +1281,16 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
                 Option::Some(c) => Option::Some(alpha_color(c, op)),
                 Option::None => Option::None,
             }
-            if name == "rect" {
-                let x = parse_num(find_attr(t, "x"))
-                let y = parse_num(find_attr(t, "y"))
-                let w = parse_num(find_attr(t, "width"))
-                let h = parse_num(find_attr(t, "height"))
-                match fill_col {
-                    Option::Some(c) => {
-                        let mut p = rect_path(&cur, x, y, w, h)
-                        p.close()
-                        fill_path(&mut bmp, &p, c)
-                    }
-                    Option::None => {}
-                }
-                match stroke_col {
-                    Option::Some(c) => stroke_rect(&cur, &mut bmp, x, y, w, h, sw, c),
-                    Option::None => {}
-                }
-                count = count + 1i32
-            } else if name == "circle" {
-                let cx = parse_num(find_attr(t, "cx"))
-                let cy = parse_num(find_attr(t, "cy"))
-                let r = parse_num(find_attr(t, "r"))
-                match fill_col {
-                    Option::Some(c) => {
-                        let mut p = ellipse_path(&cur, cx, cy, r, r)
-                        p.close()
-                        fill_path(&mut bmp, &p, c)
-                    }
-                    Option::None => {}
-                }
-                match stroke_col {
-                    Option::Some(c) => circle_stroke_points(&cur, &mut bmp, cx, cy, r, r, sw, c),
-                    Option::None => {}
-                }
-                count = count + 1i32
-            } else if name == "ellipse" {
-                let cx = parse_num(find_attr(t, "cx"))
-                let cy = parse_num(find_attr(t, "cy"))
-                let rx = parse_num(find_attr(t, "rx"))
-                let ry = parse_num(find_attr(t, "ry"))
-                match fill_col {
-                    Option::Some(c) => {
-                        let mut p = ellipse_path(&cur, cx, cy, rx, ry)
-                        p.close()
-                        fill_path(&mut bmp, &p, c)
-                    }
-                    Option::None => {}
-                }
-                match stroke_col {
-                    Option::Some(c) => circle_stroke_points(&cur, &mut bmp, cx, cy, rx, ry, sw, c),
-                    Option::None => {}
-                }
-                count = count + 1i32
-            } else if name == "line" {
-                let mut pts: Vec<(f32, f32)> = Vec::new()
-                pts.push((parse_num(find_attr(t, "x1")), parse_num(find_attr(t, "y1"))))
-                pts.push((parse_num(find_attr(t, "x2")), parse_num(find_attr(t, "y2"))))
-                match stroke_col {
-                    Option::Some(c) => stroke_points(&cur, &mut bmp, &pts, sw, c),
-                    Option::None => {}
-                }
-                count = count + 1i32
-            } else if name == "polyline" || name == "polygon" {
-                let mut pts = parse_points(find_attr(t, "points"))
-                if pts.len() < 2usize {
-                    continue
-                }
-                if name == "polygon" {
-                    let px0 = pts[0].0
-                    let py0 = pts[0].1
-                    pts.push((px0, py0))
-                }
-                match fill_col {
-                    Option::Some(c) => {
-                        if name == "polygon" {
-                            let mut p = Path::new()
-                            match pts.len() {
-                                _ => {}
-                            }
-                            p.move_to(pts[0].0, pts[0].1)
-                            let mut pi = 1usize
-                            while pi < pts.len() {
-                                p.line_to(pts[pi].0, pts[pi].1)
-                                pi = pi + 1usize
-                            }
-                            p.close()
-                            fill_path(&mut bmp, &p, c)
-                        }
-                    }
-                    Option::None => {}
-                }
-                match stroke_col {
-                    Option::Some(c) => stroke_points(&cur, &mut bmp, &pts, sw, c),
-                    Option::None => {}
-                }
-                count = count + 1i32
-            } else if name == "path" {
-                let d = find_attr(t, "d")
-                let mut p = parse_path_d(d, &cur)
-                p.close()
-                match fill_col {
-                    Option::Some(c) => fill_path(&mut bmp, &p, c),
-                    Option::None => {}
+            let fattr = find_attr(t, "filter")
+            let blur = filter_blur_for(fattr, &filters) * scale_avg
+            if name == "rect" || name == "circle" || name == "ellipse" || name == "line" || name == "polyline" || name == "polygon" || name == "path" {
+                if blur > 0.0f32 {
+                    let mut layer = Bitmap::new(out_w as i32, out_h as i32)
+                    paint_shape(&mut layer, name, &cur, t, fill_col, stroke_col, fill_grad, &grads, sw)
+                    let blurred = blur_bitmap(&layer, blur)
+                    bmp.composite(&blurred, 0, 0, 1.0f32)
+                } else {
+                    paint_shape(&mut bmp, name, &cur, t, fill_col, stroke_col, fill_grad, &grads, sw)
                 }
                 count = count + 1i32
             }

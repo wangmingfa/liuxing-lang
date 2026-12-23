@@ -48,4 +48,37 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第七批：Form XObject 递归（/Matrix 平移 + 独立 Form 流）。
+    let mut fp: Vec<u8> = Vec::new()
+    append_str(&mut fp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /XObject << /Fm1 5 0 R >> >> >> endobj\n4 0 obj << /Length 18 >>\nstream\nq /Fm1 Do Q\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 2 0] /Length 29 >>\nstream\n0 0 1 rg 0 0 2 2 re f\nendstream\nendobj\n")
+    match rasterize(&fp, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(20, 60)
+            let outside = bmp.get_raw(8, 60)
+            let o2 = bmp.get_raw(40, 60)
+            assert(inside.2 == 255u8 && inside.0 == 0u8)
+            assert(outside.3 == 0u8)
+            println("pdf_form=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第七批：轴向/径向渐变 Shading（sh + Function C0/C1）。
+    let mut sp: Vec<u8> = Vec::new()
+    append_str(&mut sp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Shading << /Sh1 5 0 R /Sh2 6 0 R >> >> >> endobj\n4 0 obj << /Length 54 >>\nstream\nq 0 0 8 8 re W n /Sh1 sh Q q 4 0 4 4 re W n /Sh2 sh Q\nendstream\nendobj\n5 0 obj << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 8 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> endobj\n6 0 obj << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [6 2 0 6 2 1.2] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [1 1 0] /N 1 >> >> endobj\n")
+    match rasterize(&sp, 64i64) {
+        Option::Some(bmp) => {
+            let lr = bmp.get_raw(8, 16)
+            let lb = bmp.get_raw(56, 16)
+            let rc = bmp.get_raw(48, 48)
+            let re = bmp.get_raw(58, 48)
+            assert(lr.0 > 200u8 && lr.2 < 80u8)
+            assert(lb.2 > 200u8 && lb.0 < 80u8)
+            assert(rc.1 > 200u8 && rc.0 < 80u8)
+            assert(re.0 > 180u8 && re.1 > 180u8)
+            println("pdf_shading=ok")
+        }
+        Option::None => assert(false)
+    }
 }

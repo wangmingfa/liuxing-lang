@@ -916,6 +916,124 @@ fn find_chunk(data: &Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8): Option<(usize, us
     return Option::None
 }
 
+/// 动画 WebP 的单帧元数据（ANMF 头；offset/size 指向该帧载荷内首个 VP8/VP8L 子块）。
+pub struct WebpFrame {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    pub duration: i64,
+    pub blend: bool,
+    pub dispose: bool,
+    pub offset: usize,
+    pub size: usize,
+}
+
+fn le24(data: &Vec<u8>, at: usize): i64 {
+    if at + 3usize > data.len() { return 0i64 }
+    return (data[at] as i64) + ((data[at + 1usize] as i64) << 8i64) + ((data[at + 2usize] as i64) << 16i64)
+}
+
+fn chunk_size(data: &Vec<u8>, i: usize): usize {
+    return (data[i + 4usize] as usize) | ((data[i + 5usize] as usize) << 8usize) | ((data[i + 6usize] as usize) << 16usize) | ((data[i + 7usize] as usize) << 24usize)
+}
+
+/// 枚举动画 WebP 的帧元数据；静态图/非法数据返回空 Vec。
+pub fn frames(data: &Vec<u8>): Vec<WebpFrame> {
+    let mut out: Vec<WebpFrame> = Vec::new()
+    if !is_webp(data) { return out }
+    let mut i = 12usize
+    while i + 8usize <= data.len() && out.len() < 256usize {
+        let sz = chunk_size(data, i)
+        if i + 8usize + sz > data.len() { break }
+        if data[i] == 65u8 && data[i + 1usize] == 78u8 && data[i + 2usize] == 77u8 && data[i + 3usize] == 70u8 && sz >= 16usize {
+            let p = i + 8usize
+            let x = le24(data, p) * 2i64
+            let y = le24(data, p + 3usize) * 2i64
+            let w = le24(data, p + 6usize) + 1i64
+            let h = le24(data, p + 9usize) + 1i64
+            let dur = le24(data, p + 12usize)
+            let fl = data[p + 15usize]
+            let mut off = p + 16usize
+            let mut sub_sz = 0usize
+            while off + 8usize <= p + sz {
+                let ss = chunk_size(data, off)
+                if ss > 0usize && ss <= p + sz - off - 8usize {
+                    sub_sz = ss
+                    break
+                }
+                off = off + 8usize + ss + (ss & 1usize)
+            }
+            out.push(WebpFrame {
+                x: x, y: y, width: w, height: h, duration: dur,
+                blend: (fl & 2u8) != 0u8,
+                dispose: (fl & 1u8) != 0u8,
+                offset: off, size: sub_sz,
+            })
+        }
+        i = i + 8usize + sz + (sz & 1usize)
+    }
+    return out
+}
+
+/// 动画 WebP 的帧数；静态有效 WebP 返回 1，非法返回 0。
+pub fn frame_count(data: &Vec<u8>): i64 {
+    if !is_webp(data) { return 0i64 }
+    let fs = frames(data)
+    if fs.len() > 0usize { return fs.len() as i64 }
+    if dimensions(data).0 > 0i64 { return 1i64 }
+    return 0i64
+}
+
+/// 解码静态 VP8L 或动画首帧（首帧为 VP8L 时；有损帧仍交给平台解码器）；
+/// 动画首帧按 ANMF 偏移合成到画布尺寸。
+pub fn decode_first_frame(data: &Vec<u8>): Option<Bitmap> {
+    if !is_webp(data) { return Option::None }
+    let fs = frames(data)
+    if fs.len() == 0usize { return decode(data) }
+    let f = &fs[0]
+    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return Option::None }
+    if data[f.offset] != 86u8 || data[f.offset + 1usize] != 80u8 || data[f.offset + 2usize] != 56u8 || data[f.offset + 3usize] != 76u8 {
+        return Option::None
+    }
+    let start = f.offset + 8usize
+    if start + 5usize > data.len() || data[start] != 47u8 { return Option::None }
+    let mut br = new_bits(data, start)
+    let _ = read_bits(&mut br, 8usize)
+    let w = (read_bits(&mut br, 14usize) as usize) + 1usize
+    let h = (read_bits(&mut br, 14usize) as usize) + 1usize
+    let _alpha = read_bits(&mut br, 1usize)
+    let ver = read_bits(&mut br, 3usize)
+    if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
+        return Option::None
+    }
+    let dims = dimensions(data)
+    let cw = if dims.0 > 0i64 { dims.0 as i32 } else { w as i32 }
+    let ch = if dims.1 > 0i64 { dims.1 as i32 } else { h as i32 }
+    match decode_stream(&mut br, w, h, 0i32, 16384usize) {
+        Option::Some(px) => {
+            let mut bmp = Bitmap::new(cw, ch)
+            let mut i = 0usize
+            while i < px.len() {
+                let p = px[i]
+                let al = (p >> 24u32) & 255u32
+                let r = (p >> 16u32) & 255u32
+                let g = (p >> 8u32) & 255u32
+                let b = p & 255u32
+                let c = Color::from_u8(((r * al) / 255u32) as u8, ((g * al) / 255u32) as u8, ((b * al) / 255u32) as u8, al as u8)
+                let dx = f.x as i32 + (i % w) as i32
+                let dy = f.y as i32 + (i / w) as i32
+                if dx >= 0 && dy >= 0 && dx < cw && dy < ch {
+                    bmp.blend_pixel(dx, dy, c, 1.0f32)
+                }
+                i = i + 1usize
+            }
+            return Option::Some(bmp)
+        }
+        Option::None => { return Option::None }
+    }
+}
+
 /// 是否包含 VP8L 无损块（有损 VP8 / 动画仅元数据可见）。
 pub fn has_lossless(data: &Vec<u8>): bool {
     match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {

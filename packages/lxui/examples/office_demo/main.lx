@@ -1,7 +1,10 @@
 // Office 像素级版式栅格化回归：docx 标题/正文/表格网格、pptx 幻灯片、xlsx 工作表。
 // 运行：仓库根目录 `lx run packages/lxui/examples/office_demo/main.lx`。
 
+use lxui::bitmap::Bitmap
+use lxui::color::Color
 use lxui::office::rasterize
+use lxui::png::encode as png_encode
 
 fn push16(v: &mut Vec<u8>, x: i64) {
     v.push((x & 255i64) as u8)
@@ -125,6 +128,63 @@ fn main() {
             assert(g.0 == 180u8 && g.1 == 188u8 && g.2 == 196u8)
             assert(count_ink(&bmp, 18, 22, 160, 20) > 8)
             println("office_xlsx=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第七批：docx 嵌入 PNG 图片（word/media/image1.png）绘制到预览页。
+    let mut imgb = Bitmap::filled(4, 4, Color::from_u8(200, 40, 60, 255))
+    let imgpng = png_encode(&imgb)
+    let mut en: Vec<str> = Vec::new(); let mut ed: Vec<Vec<u8>> = Vec::new()
+    en.push("word/document.xml"); ed.push(docx_xml.to_bytes())
+    en.push("word/media/image1.png"); ed.push(imgpng)
+    let docx_img = zip_entries(&en, &ed)
+    match rasterize(&docx_img[..], "docx", 400i64) {
+        Option::Some(bmp) => {
+            let p = bmp.get_raw(30, 270)
+            assert(p.0 > 170u8 && p.1 < 90u8 && p.2 < 100u8)
+            println("office_embed=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第七批：ODF 版式（odt 标题/正文、ods 表格、odp 幻灯片）。
+    let odt_xml = "<office:document-content xmlns:office=\"o\" xmlns:text=\"t\"><office:body><office:text><text:h text:outline-level=\"1\">ODT Title</text:h><text:p>Hello <text:span>ODF</text:span><text:tab/>body</text:p></office:text></office:body></office:document-content>"
+    let mut on: Vec<str> = Vec::new(); let mut od: Vec<Vec<u8>> = Vec::new()
+    on.push("content.xml"); od.push(odt_xml.to_bytes())
+    let odt = zip_entries(&on, &od)
+    match rasterize(&odt[..], "odt", 300i64) {
+        Option::Some(bmp) => {
+            assert(count_ink(&bmp, 18, 16, 230, 40) > 20)
+            assert(count_ink(&bmp, 18, 56, 230, 24) > 12)
+            println("office_odt=ok")
+        }
+        Option::None => assert(false)
+    }
+    let ods_xml = "<office:document-content><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>Name</text:p></table:table-cell><table:table-cell><text:p>42</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Ada</text:p></table:table-cell><table:table-cell><text:p>7</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    let mut sn: Vec<str> = Vec::new(); let mut sd: Vec<Vec<u8>> = Vec::new()
+    sn.push("content.xml"); sd.push(ods_xml.to_bytes())
+    let ods = zip_entries(&sn, &sd)
+    match rasterize(&ods[..], "ods", 320i64) {
+        Option::Some(bmp) => {
+            assert(count_ink(&bmp, 18, 20, 180, 22) > 8)
+            let g = bmp.get_raw(16, 16)
+            assert(g.0 == 180u8 && g.1 == 188u8 && g.2 == 196u8)
+            println("office_ods=ok")
+        }
+        Option::None => assert(false)
+    }
+    let odp_xml = "<office:document-content><office:body><office:presentation><draw:page><draw:frame><draw:text-box><text:p>Slide One</text:p><text:p>Bullet</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"
+    let mut qn: Vec<str> = Vec::new(); let mut qd: Vec<Vec<u8>> = Vec::new()
+    qn.push("content.xml"); qd.push(odp_xml.to_bytes())
+    let odp = zip_entries(&qn, &qd)
+    match rasterize(&odp[..], "odp", 320i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 320 && bmp.height == 180)
+            let ac = bmp.get_raw(2, 90)
+            assert(ac.0 == 218u8 && ac.1 == 88u8 && ac.2 == 38u8)
+            assert(count_ink(&bmp, 24, 18, 260, 44) > 20)
+            println("office_odp=ok")
         }
         Option::None => assert(false)
     }

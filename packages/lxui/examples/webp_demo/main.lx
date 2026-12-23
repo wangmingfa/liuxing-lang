@@ -1,6 +1,9 @@
 use lxui::webp::is_webp
 use lxui::webp::dimensions
 use lxui::webp::decode
+use lxui::webp::decode_first_frame
+use lxui::webp::frame_count
+use lxui::webp::frames
 
 fn main() {
     let arr = [82u8, 73u8, 70u8, 70u8, 29u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 76u8, 17u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 0u8, 56u8, 192u8, 255u8, 1u8, 254u8, 15u8, 240u8, 223u8, 255u8, 2u8, 72u8, 45u8]
@@ -26,4 +29,54 @@ fn main() {
     while vi < vp8.len() { vraw.push(vp8[vi]); vi = vi + 1usize }
     let vdim = dimensions(&vraw)
     println(vdim.0); println(vdim.1)
+
+    // 动画 WebP（VP8X + ANIM + ANMF，首帧为上面的 VP8L 2×2 无损块）：帧元数据与首帧解码。
+    let mut anim: Vec<u8> = Vec::new()
+    anim.push(82u8); anim.push(73u8); anim.push(70u8); anim.push(70u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(87u8); anim.push(69u8); anim.push(66u8); anim.push(80u8)
+    // VP8X
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(88u8)
+    anim.push(10u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(2u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    // ANIM
+    anim.push(65u8); anim.push(78u8); anim.push(73u8); anim.push(77u8)
+    anim.push(6u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    // ANMF
+    anim.push(65u8); anim.push(78u8); anim.push(77u8); anim.push(70u8)
+    anim.push(42u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(100u8); anim.push(0u8); anim.push(0u8)
+    anim.push(2u8)
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(76u8)
+    anim.push(17u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    let mut pi = 20usize
+    while pi < 37usize { anim.push(raw[pi]); pi = pi + 1usize }
+    anim.push(0u8)
+    let a_start = anim.len() - 50usize
+    let mut ad = 0usize
+    while ad < 50usize { let ab = anim[a_start + ad]; anim.push(ab); ad = ad + 1usize }
+    let riff_len = (anim.len() as i64) - 8i64
+    anim[4usize] = (riff_len & 255i64) as u8
+    anim[5usize] = ((riff_len >> 8) & 255i64) as u8
+    anim[6usize] = ((riff_len >> 16) & 255i64) as u8
+    anim[7usize] = ((riff_len >> 24) & 255i64) as u8
+    println(frame_count(&anim))
+    let af = frames(&anim)
+    println(af[0].width)
+    println(af[0].height)
+    match decode_first_frame(&anim) {
+        Option::Some(ab) => {
+            let p = ab.get_raw(0, 0)
+            println(p.0); println(p.1); println(p.2); println(p.3)
+            println("anim_first=ok")
+        }
+        Option::None => println("anim_first=none")
+    }
 }

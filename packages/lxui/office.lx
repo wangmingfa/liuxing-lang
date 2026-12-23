@@ -1,9 +1,13 @@
-// Office 页面栅格化（纯 lx）：把 OOXML（docx / pptx / xlsx）的文本、标题层级、
-// 表格网格与工作表单元格画成 Bitmap 预览页。复用 png 模块的裸 deflate 读取 ZIP。
-// 边界：不含嵌入图片像素、字体轮廓与 ODF 版式；docx/pptx/xlsx 第一页/首工作表。
+// Office 页面栅格化（纯 lx）：把 OOXML（docx / pptx / xlsx）与 ODF（odt / ods / odp）
+// 的文本、标题层级、表格网格、工作表单元格与首张嵌入图片画成 Bitmap 预览页。
+// 复用 png 模块的裸 deflate 读取 ZIP；嵌入图片支持 PNG/JPEG/BMP 魔数解码。
+// 边界：不含字体轮廓与多页分页版式；OOXML 第一页/首工作表，ODF 首个文档/表/页。
 
 use @bitmap::Bitmap
+use @bmp::decode as decode_bmp
 use @color::Color
+use @jpeg::decode as decode_jpeg
+use @png::decode as decode_png
 use @font::first_codepoint
 use @font::glyph_pixel
 use @font::glyph_rows
@@ -442,6 +446,7 @@ fn rasterize_docx(data: &[u8], limit: i64): Option<Bitmap> {
             from = (pe as usize) + 6usize
         }
     }
+    let _ = draw_embedded_media(&mut bmp, data, "word/media/")
     return Option::Some(bmp)
 }
 
@@ -496,6 +501,7 @@ fn rasterize_pptx(data: &[u8], limit: i64): Option<Bitmap> {
         i = i + 1usize
         if y >= bmp.height - 8 { break }
     }
+    let _ = draw_embedded_media(&mut bmp, data, "ppt/media/")
     return Option::Some(bmp)
 }
 
@@ -620,7 +626,7 @@ fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
     }
     let x0 = 16
     let y0 = 16
-    let cw = (bmp.width - 32) / cols
+    let cw = (iw - 32) / cols
     let rh = 24
     let mut r = 0usize
     while r < rows.len() {
@@ -638,13 +644,394 @@ fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
         fill_rect_px(&mut bmp, x0 + cols * cw, y, 1, rh, grid)
         r = r + 1usize
     }
+    let _ = draw_embedded_media(&mut bmp, data, "xl/media/")
     return Option::Some(bmp)
 }
 
-/// 把 OOXML 文档首屏版式栅格化为白底 Bitmap；不支持的类型/损坏数据返回 None。
+fn read_zip_prefix(data: &[u8], prefix: str): Option<Vec<u8>> {
+    let eocd = find_eocd(data)
+    if eocd < 0i64 { return Option::None }
+    let e = eocd as usize
+    let count = le16(data, e + 10usize)
+    let mut p = le32(data, e + 16usize) as usize
+    let mut idx = 0i64
+    while idx < count && p + 46usize <= data.len() {
+        if data[p] != 80u8 || data[p + 1usize] != 75u8 || data[p + 2usize] != 1u8 || data[p + 3usize] != 2u8 {
+            break
+        }
+        let method = le16(data, p + 10usize)
+        let comp_size = le32(data, p + 20usize) as usize
+        let name_len = le16(data, p + 28usize) as usize
+        let extra_len = le16(data, p + 30usize) as usize
+        let comment_len = le16(data, p + 32usize) as usize
+        let local_off = le32(data, p + 42usize) as usize
+        if p + 46usize + name_len > data.len() { break }
+        let mut name_bytes: Vec<u8> = Vec::new()
+        let mut ni = p + 46usize
+        while ni < p + 46usize + name_len {
+            name_bytes.push(data[ni])
+            ni = ni + 1usize
+        }
+        let name = decode_utf8_bytes(&name_bytes[..])
+        if name.starts_with(prefix) && !name.ends_with("/") && comp_size > 0usize && local_off + 30usize <= data.len() {
+            let lname = le16(data, local_off + 26usize) as usize
+            let lextra = le16(data, local_off + 28usize) as usize
+            let ds = local_off + 30usize + lname + lextra
+            if ds + comp_size <= data.len() {
+                let mut comp: Vec<u8> = Vec::new()
+                let mut ci = ds
+                while ci < ds + comp_size {
+                    comp.push(data[ci])
+                    ci = ci + 1usize
+                }
+                if method == 0i64 {
+                    return Option::Some(comp)
+                }
+                if method == 8i64 {
+                    match inflate_raw_deflate(&comp[..], 8388608usize) {
+                        Option::Some(v) => { return Option::Some(v) }
+                        Option::None => {}
+                    }
+                }
+            }
+        }
+        p = p + 46usize + name_len + extra_len + comment_len
+        idx = idx + 1i64
+    }
+    return Option::None
+}
+
+fn decode_embedded_image(raw: &Vec<u8>): Option<Bitmap> {
+    if raw.len() >= 8usize && raw[0] == 137u8 && raw[1] == 80u8 && raw[2] == 78u8 && raw[3] == 71u8 {
+        return decode_png(&raw[..])
+    }
+    if raw.len() >= 3usize && raw[0] == 255u8 && raw[1] == 216u8 && raw[2] == 255u8 {
+        return decode_jpeg(&raw[..])
+    }
+    if raw.len() >= 2usize && raw[0] == 66u8 && raw[1] == 77u8 {
+        return decode_bmp(&raw[..])
+    }
+    return Option::None
+}
+
+fn draw_embedded_image(bmp: &mut Bitmap, img: &Bitmap, x0: i32, y0: i32, max_w: i32, max_h: i32): i32 {
+    if img.width <= 0 || img.height <= 0 || max_w <= 0 || max_h <= 0 { return y0 }
+    let mut dw = max_w
+    let mut dh = (max_w as i64 * img.height as i64 / img.width as i64) as i32
+    if dh > max_h {
+        dh = max_h
+        dw = (max_h as i64 * img.width as i64 / img.height as i64) as i32
+    }
+    if dw <= 0 || dh <= 0 { return y0 }
+    let mut dy = 0
+    while dy < dh {
+        let mut dx = 0
+        while dx < dw {
+            let sx = (dx as i64 * img.width as i64) / dw as i64
+            let sy = (dy as i64 * img.height as i64) / dh as i64
+            let c = img.get_pixel(sx as i32, sy as i32)
+            bmp.blend_pixel(x0 + dx, y0 + dy, c, 1.0f32)
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+    return y0 + dh
+}
+
+fn draw_embedded_media(bmp: &mut Bitmap, data: &[u8], prefix: str): i32 {
+    match read_zip_prefix(data, prefix) {
+        Option::Some(raw) => {
+            match decode_embedded_image(&raw) {
+                Option::Some(img) => {
+                    let x0 = 20
+                    let max_w = bmp.width - 40
+                    let max_h = if bmp.height / 3 > 96 { bmp.height / 3 } else { 96 }
+                    let y0 = bmp.height - max_h - 14
+                    if y0 > 40 {
+                        return draw_embedded_image(&mut * bmp, &img, x0, y0, max_w, max_h)
+                    }
+                    return y0
+                }
+                Option::None => {}
+            }
+        }
+        Option::None => {}
+    }
+    return 0
+}
+
+fn xml_plain_text(body: str): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < body.len() {
+        if body[i] == 60u8 {
+            let mut j = i + 1usize
+            while j < body.len() && body[j] != 62u8 { j = j + 1usize }
+            if j < body.len() {
+                let tag = body[i..(j + 1usize)].to_lower()
+                if tag.starts_with("<text:tab") {
+                    out = out + " "
+                } else if tag.starts_with("<text:line-break") || tag.starts_with("<text:s") {
+                    out = out + " "
+                }
+                i = j + 1usize
+            } else {
+                break
+            }
+        } else {
+            out = out + body[i..(i + 1usize)]
+            i = i + 1usize
+        }
+    }
+    return decode_entities(out)
+}
+
+fn find_tag_attr(tag: str, key: str): str {
+    let mut i = 0usize
+    while i + key.len() <= tag.len() {
+        let mut ok = true
+        let mut k = 0usize
+        while k < key.len() {
+            if tag[i + k] != key[k] {
+                ok = false
+                break
+            }
+            k = k + 1usize
+        }
+        if ok {
+            let mut j = i + key.len()
+            while j < tag.len() && (tag[j] == 32u8 || tag[j] == 9u8 || tag[j] == 10u8 || tag[j] == 13u8) { j = j + 1usize }
+            if j < tag.len() && tag[j] == 61u8 {
+                j = j + 1usize
+                while j < tag.len() && (tag[j] == 32u8 || tag[j] == 9u8 || tag[j] == 10u8 || tag[j] == 13u8) { j = j + 1usize }
+                if j < tag.len() && (tag[j] == 34u8 || tag[j] == 39u8) {
+                    let q = tag[j]
+                    j = j + 1usize
+                    let st = j
+                    while j < tag.len() && tag[j] != q { j = j + 1usize }
+                    return tag[st..j]
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    return ""
+}
+
+fn block_inner(xml: str, open: str, close: str, from: usize): (i64, i64) {
+    let a = find_str(xml, open, from)
+    if a < 0i64 { return (-1i64, -1i64) }
+    let au = a as usize
+    let mut gt = au + open.len()
+    while gt < xml.len() && xml[gt] != 62u8 { gt = gt + 1usize }
+    if gt >= xml.len() { return (-1i64, -1i64) }
+    let b = find_str(xml, close, gt + 1usize)
+    if b < 0i64 { return (-1i64, -1i64) }
+    return ((gt + 1usize) as i64, b)
+}
+
+fn rasterize_odt(data: &[u8], limit: i64): Option<Bitmap> {
+    let xml_bytes = match read_zip_entry(data, "content.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&xml_bytes[..])
+    let bh = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bw = (bh * 595i64) / 842i64
+    if bw < 64i64 { bw = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, Color::from_u8(255u8, 255u8, 255u8, 255u8))
+    let ink = Color::from_u8(32u8, 36u8, 42u8, 255u8)
+    let heading = Color::from_u8(20u8, 60u8, 120u8, 255u8)
+    let x0 = 20
+    let max_w = iw - 40
+    let mut y = 18
+    let mut from = 0usize
+    while from < xml.len() && y < bmp.height - 16 {
+        let ph = find_str(xml, "<text:h", from)
+        let pp = find_str(xml, "<text:p", from)
+        if ph < 0i64 && pp < 0i64 { break }
+        let use_h = ph >= 0i64 && (pp < 0i64 || ph < pp)
+        if use_h {
+            let r = block_inner(xml, "<text:h", "</text:h>", from)
+            if r.0 < 0i64 { break }
+            let txt = xml_plain_text(xml[(r.0 as usize)..(r.1 as usize)])
+            if txt.trim().len() > 0usize {
+                let mut scale = 4
+                let mut lh = 36
+                let mut tag_end = (r.0 as usize) - 1usize
+                let mut tag_start = tag_end
+                while tag_start > 0usize && xml[tag_start] != 60u8 { tag_start = tag_start - 1usize }
+                let tag = xml[tag_start..tag_end]
+                let lvl = find_tag_attr(tag, "text:outline-level")
+                if lvl == "2" || lvl == "3" { scale = 3; lh = 28 }
+                y = draw_paragraph(&mut bmp, y, txt, x0, max_w, scale, heading, lh)
+                y = y + 4
+            }
+            from = (r.1 as usize) + 9usize
+        } else {
+            let r = block_inner(xml, "<text:p", "</text:p>", from)
+            if r.0 < 0i64 { break }
+            let txt = xml_plain_text(xml[(r.0 as usize)..(r.1 as usize)])
+            if txt.trim().len() > 0usize {
+                y = draw_paragraph(&mut bmp, y, txt, x0, max_w, 2, ink, 20)
+                y = y + 4
+            }
+            from = (r.1 as usize) + 9usize
+        }
+    }
+    let _ = draw_embedded_media(&mut bmp, data, "Pictures/")
+    return Option::Some(bmp)
+}
+
+fn rasterize_ods(data: &[u8], limit: i64): Option<Bitmap> {
+    let xml_bytes = match read_zip_entry(data, "content.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&xml_bytes[..])
+    let bw = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bh = (bw * 5i64) / 8i64
+    if bh < 64i64 { bh = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, Color::from_u8(255u8, 255u8, 255u8, 255u8))
+    let grid = Color::from_u8(180u8, 188u8, 196u8, 255u8)
+    let head = Color::from_u8(232u8, 238u8, 244u8, 255u8)
+    let ink = Color::from_u8(30u8, 36u8, 44u8, 255u8)
+    let mut rows: Vec<Vec<str>> = Vec::new()
+    let mut from = 0usize
+    while from < xml.len() && rows.len() < 12usize {
+        let r = find_str(xml, "<table:table-row", from)
+        if r < 0i64 { break }
+        let re = find_str(xml, "</table:table-row>", r as usize)
+        if re < 0i64 { break }
+        let row = xml[r as usize..re as usize]
+        let mut cells: Vec<str> = Vec::new()
+        let mut cf = 0usize
+        while cf < row.len() && cells.len() < 8usize {
+            let c = find_str(row, "<table:table-cell", cf)
+            if c < 0i64 { break }
+            let cu = c as usize
+            let mut gt = cu + 18usize
+            while gt < row.len() && row[gt] != 62u8 { gt = gt + 1usize }
+            if gt >= row.len() { break }
+            let tag = row[cu..gt]
+            let self_close = gt > 0usize && row[gt - 1usize] == 47u8
+            let inner_end = if self_close { (gt + 1usize) as i64 } else { find_str(row, "</table:table-cell>", gt + 1usize) }
+            if inner_end < 0i64 { break }
+            let inner = if self_close { "" } else { row[(gt + 1usize)..(inner_end as usize)] }
+            let val = xml_plain_text(inner).trim()
+            let mut rep = 1
+            let rs = find_tag_attr(tag, "table:number-columns-repeated")
+            if rs.len() > 0usize && rs.len() <= 2usize {
+                rep = 0
+                let mut k = 0usize
+                while k < rs.len() && rs[k] >= 48u8 && rs[k] <= 57u8 {
+                    rep = rep * 10 + ((rs[k] - 48u8) as i32)
+                    k = k + 1usize
+                }
+            }
+            if rep <= 0 { rep = 1 }
+            let mut rr = 0
+            while rr < rep && cells.len() < 8usize {
+                cells.push(val)
+                rr = rr + 1
+            }
+            cf = if self_close { gt + 1usize } else { (inner_end as usize) + 19usize }
+        }
+        if cells.len() > 0usize { rows.push(cells) }
+        from = (re as usize) + 19usize
+    }
+    if rows.len() == 0usize { return Option::None }
+    let mut cols = 1i32
+    let mut ri = 0usize
+    while ri < rows.len() {
+        if (rows[ri].len() as i32) > cols { cols = rows[ri].len() as i32 }
+        ri = ri + 1usize
+    }
+    let x0 = 16
+    let y0 = 16
+    let cw = (iw - 32) / cols
+    let rh = 24
+    let mut r = 0usize
+    while r < rows.len() {
+        let y = y0 + (r as i32) * rh
+        if r == 0 { fill_rect_px(&mut bmp, x0, y, cols * cw, rh, head) }
+        let mut c = 0usize
+        while c < rows[r].len() {
+            let cx = x0 + (c as i32) * cw
+            draw_text_clipped(&mut bmp, cx + 3, y + 7, rows[r][c], 2, ink, cw - 6)
+            fill_rect_px(&mut bmp, cx, y, 1, rh, grid)
+            fill_rect_px(&mut bmp, cx, y + rh - 1, cw, 1, grid)
+            c = c + 1usize
+        }
+        fill_rect_px(&mut bmp, x0, y, 1, rh, grid)
+        fill_rect_px(&mut bmp, x0 + cols * cw, y, 1, rh, grid)
+        r = r + 1usize
+    }
+    let _ = draw_embedded_media(&mut bmp, data, "Pictures/")
+    return Option::Some(bmp)
+}
+
+fn rasterize_odp(data: &[u8], limit: i64): Option<Bitmap> {
+    let xml_bytes = match read_zip_entry(data, "content.xml") {
+        Option::Some(v) => v,
+        Option::None => { return Option::None }
+    }
+    let xml = decode_utf8_bytes(&xml_bytes[..])
+    let page_start = find_str(xml, "<draw:page", 0)
+    if page_start < 0i64 { return Option::None }
+    let page_end = find_str(xml, "</draw:page>", page_start as usize)
+    let mut page = xml
+    if page_end >= 0i64 { page = xml[(page_start as usize)..(page_end as usize)] }
+    let mut texts: Vec<str> = Vec::new()
+    let mut from = 0usize
+    while from < page.len() {
+        let r = block_inner(page, "<text:p", "</text:p>", from)
+        if r.0 < 0i64 { break }
+        let txt = xml_plain_text(page[(r.0 as usize)..(r.1 as usize)])
+        if txt.trim().len() > 0usize { texts.push(txt) }
+        from = (r.1 as usize) + 9usize
+    }
+    if texts.len() == 0usize { return Option::None }
+    let bw = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bh = (bw * 9i64) / 16i64
+    if bh < 64i64 { bh = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let iw = bmp.width
+    let ih = bmp.height
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, Color::from_u8(250u8, 251u8, 253u8, 255u8))
+    let accent = Color::from_u8(218u8, 88u8, 38u8, 255u8)
+    let ink = Color::from_u8(28u8, 34u8, 44u8, 255u8)
+    fill_rect_px(&mut bmp, 0, 0, 6, ih, accent)
+    let x0 = 24
+    let max_w = iw - 48
+    let mut y = 20
+    let mut i = 0usize
+    while i < texts.len() {
+        let scale = if i == 0usize { 4 } else { 2 }
+        let lh = if i == 0usize { 40 } else { 22 }
+        let col = if i == 0usize { accent } else { ink }
+        y = draw_paragraph(&mut bmp, y, texts[i], x0, max_w, scale, col, lh)
+        y = y + 6
+        i = i + 1usize
+        if y >= bmp.height - 8 { break }
+    }
+    let _ = draw_embedded_media(&mut bmp, data, "Pictures/")
+    return Option::Some(bmp)
+}
+
+/// 把 OOXML/ODF 文档首屏版式栅格化为白底 Bitmap；不支持的类型/损坏数据返回 None。
 pub fn rasterize(data: &[u8], ext: str, max_dim: i64): Option<Bitmap> {
     if ext == "docx" { return rasterize_docx(data, max_dim) }
     if ext == "pptx" { return rasterize_pptx(data, max_dim) }
     if ext == "xlsx" { return rasterize_xlsx(data, max_dim) }
+    if ext == "odt" { return rasterize_odt(data, max_dim) }
+    if ext == "ods" { return rasterize_ods(data, max_dim) }
+    if ext == "odp" { return rasterize_odp(data, max_dim) }
     return Option::None
 }

@@ -2598,6 +2598,44 @@ fn check_preview_integration() {
     while wi < webp_arr.len() { webp_ok.push(webp_arr[wi]); wi = wi + 1usize }
     let webp_doc = build_preview("/tmp/ok.webp", "", &webp_ok[..])
     assert(webp_doc.kind == PREVIEW_IMAGE && webp_doc.safe && webp_doc.image_width == 2i64 && webp_doc.image_height == 2i64)
+    // 第七批：动画 WebP 预览标注帧数并解码首帧（VP8L 2×2）。
+    let mut anim: Vec<u8> = Vec::new()
+    anim.push(82u8); anim.push(73u8); anim.push(70u8); anim.push(70u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(87u8); anim.push(69u8); anim.push(66u8); anim.push(80u8)
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(88u8)
+    anim.push(10u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(2u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8); anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(65u8); anim.push(78u8); anim.push(73u8); anim.push(77u8)
+    anim.push(6u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(65u8); anim.push(78u8); anim.push(77u8); anim.push(70u8)
+    anim.push(42u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8); anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(100u8); anim.push(0u8); anim.push(0u8); anim.push(2u8)
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(76u8)
+    anim.push(17u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    let mut api = 20usize
+    while api < 37usize { anim.push(webp_ok[api]); api = api + 1usize }
+    anim.push(0u8)
+    let a_start = anim.len() - 50usize
+    let mut ad = 0usize
+    while ad < 50usize { let ab = anim[a_start + ad]; anim.push(ab); ad = ad + 1usize }
+    let arl = (anim.len() as i64) - 8i64
+    anim[4usize] = (arl & 255i64) as u8
+    anim[5usize] = ((arl >> 8) & 255i64) as u8
+    anim[6usize] = ((arl >> 16) & 255i64) as u8
+    anim[7usize] = ((arl >> 24) & 255i64) as u8
+    let adoc = build_preview("/tmp/anim.webp", "", &anim[..])
+    let mut saw_anim = false
+    let mut ai = 0usize
+    while ai < adoc.lines.len() {
+        if adoc.lines[ai].text.contains("Animated WebP") { saw_anim = true }
+        ai = ai + 1usize
+    }
+    assert(adoc.kind == PREVIEW_IMAGE && saw_anim && adoc.image_width == 2i64 && adoc.image_height == 2i64 && adoc.image_path.len() > 0usize)
     // 有损 VP8 WebP（4×4 纯红小帧，78 字节）：尺寸由 VP8 关键帧头解析，像素走 macOS ImageIO。
     let lossy_arr = [82u8, 73u8, 70u8, 70u8, 70u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 32u8, 57u8, 0u8, 0u8, 0u8, 240u8, 2u8, 0u8, 157u8, 1u8, 42u8, 4u8, 0u8, 4u8, 0u8, 0u8, 71u8, 8u8, 133u8, 133u8, 136u8, 133u8, 132u8, 136u8, 2u8, 2u8, 2u8, 117u8, 170u8, 3u8, 248u8, 3u8, 250u8, 2u8, 92u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
     let mut lossy: Vec<u8> = Vec::new()

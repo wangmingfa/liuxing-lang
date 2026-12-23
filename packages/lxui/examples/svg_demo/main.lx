@@ -25,4 +25,34 @@ fn main() {
         Option::None => assert(false)
     }
     println(`svg_dims=${{dims.0 as i32}}x${{dims.1 as i32}}`)
+
+    // 第七批：线性/径向渐变与 feGaussianBlur 简单滤镜。
+    let grad = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><linearGradient id="lg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="8" y2="0"><stop offset="0%" stop-color="#ff0000"/><stop offset="100%" stop-color="#0000ff"/></linearGradient><radialGradient id="rg" gradientUnits="userSpaceOnUse" cx="4" cy="6" r="3"><stop offset="0%" stop-color="#ffff00"/><stop offset="100%" stop-color="#000000"/></radialGradient></defs><rect x="0" y="0" width="8" height="4" fill="url(#lg)"/><circle cx="4" cy="6" r="2" fill="url(#rg)"/></svg>`
+    match rasterize(grad, 64i64) {
+        Option::Some(bmp) => {
+            let gl = bmp.get_raw(0, 0)
+            let gr = bmp.get_raw(7, 0)
+            let gc = bmp.get_raw(4, 6)
+            let ge = bmp.get_raw(1, 6)
+            assert(gl.0 > 180u8 && gl.2 < 80u8)
+            assert(gr.2 > 180u8 && gr.0 < 80u8)
+            assert(gc.0 > 180u8 && gc.1 > 180u8 && gc.2 < 90u8)
+            assert(ge.0 < 90u8 && ge.1 < 90u8)
+            println("svg_gradient=ok")
+        }
+        Option::None => assert(false)
+    }
+    let filt = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs><rect x="2" y="2" width="4" height="4" fill="#000000" filter="url(#blur)"/></svg>`
+    match rasterize(filt, 64i64) {
+        Option::Some(bmp) => {
+            let c = bmp.get_raw(4, 4)
+            let e = bmp.get_raw(2, 2)
+            let o = bmp.get_raw(1, 4)
+            assert(c.3 == 255u8)
+            assert(e.3 > 0u8 && e.3 < 255u8)
+            assert(o.3 > 0u8 && o.3 < 200u8)
+            println("svg_filter=ok")
+        }
+        Option::None => assert(false)
+    }
 }

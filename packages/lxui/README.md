@@ -73,10 +73,10 @@ let page = ui`<column gap="12">
 let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 ```
 
-属性名全小写映射同名自由函数，`kebab-case` 映射 `snake_case`；动态子节点可用 `...${vec}` spread（注意：`<rich-spans>...${spans}</rich-spans>` 目前有已知悬垂访问 P2，见 `.agents/TASKS.md`）。
+属性名全小写映射同名自由函数，`kebab-case` 映射 `snake_case`；动态子节点可用 `...${vec}` spread（`<rich-spans>...${spans}</rich-spans>` 动态 spread 已由 GC 返回临时量保活修复支持）。
 
 ## 当前状态与边界
 
-- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`。
+- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次）。
 - 已知缺口：完整 IME、部分 cpui 集成测试主题（JPEG/WebP、字体继承、pointer DnD、popup/submenu 等）、RichText 选区高亮、主题同帧重建、部分截断/标点挤压边界；完整列表在 `.agents/TASKS.md`。
 - 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。

@@ -1448,6 +1448,14 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **office**（`packages/lxui/office.lx`）：纯 lx 读取 OOXML ZIP（EOCD、中央目录、stored/raw-deflate），新增 `rasterize(data, ext, max_dim): Option<Bitmap>` 支持 `docx`/`pptx`/`xlsx` 首屏版式：docx 段落/Heading1-3/`<w:tbl>` 表格网格与浅灰表头；pptx `slide1.xml` 标题/正文与左侧橙色强调条（16:9）；xlsx `sheet1.xml` + `sharedStrings.xml` 单元格/表头/网格；文本使用内置 8×8 点阵字形（非 ASCII 占位框）与贪心折行。ODF 像素版式、嵌入图片像素与字体轮廓仍待后续。
 - **示例与回归**：`pdf_demo` 增加内嵌 2×1 RGB 图像与裁剪蓝矩形断言（`pdf_image=ok`/`pdf_clip=ok`）；新增 `packages/lxui/examples/office_demo/` 与 `crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts`；`webp_demo` 增加 VP8 关键帧 550×368 尺寸断言；Winc 预览接线见 Winc 设计稿 §M6 第六批。
 
+### 7.101 SVG 渐变/滤镜、PDF Form/渐变、Office ODF 与嵌入图片、WebP 动画首帧（2026-12-23）
+
+- **svg**（`packages/lxui/svg.lx`）：解析 `<defs>` 中的 `linearGradient`/`radialGradient`（`id`、用户空间坐标 `x1/y1/x2/y2`、`cx/cy/r`、`<stop offset stop-color/style>` 百分比与 0..1 偏移），`fill="url(#id)"` 通过临时遮罩位图 + 逐像素渐变采样合成（`SvgGradient`/`SvgStop` 命名避免与 `style::Gradient` 冲突）；解析 `<filter><feGaussianBlur stdDeviation>`，带 `filter="url(#id)"` 的图元先画入独立图层再经可分离盒式模糊合成。示例 `svg_demo` 增加线性/径向渐变与模糊滤镜断言（`svg_gradient=ok`/`svg_filter=ok`）。
+- **pdf**（`packages/lxui/pdf.lx`）：`FormXRef`/`expand_forms` 递归（深度上限 8）扫描内容流中的 `/Name Do` 并内联 Form XObject（包装 `q` + `/Matrix` 的 `cm` + 递归展开内容 + `Q`），主循环跳过 `/Subtype /Form` 独立流；修复小型 PDF 中 `back` 初始值错误导致流前字典扫描为空、Form/Image 流未跳过的问题；`Shading` 解析 `/Shading` 资源与 `/ShadingType 2` 轴向、`3` 径向（`Coords`、`Function` 内联或间接对象 `C0`/`C1`/`N`），`sh` 操作符按当前 CTM 与裁剪区域绘制渐变（`pdf_form=ok`/`pdf_shading=ok`）。嵌入字体轮廓仍未实现（文本层/回退边界）。
+- **office**（`packages/lxui/office.lx`）：`read_zip_prefix` 按中央目录前缀读取媒体条目；`decode_embedded_image` 按魔数分派 PNG/JPEG/BMP 解码并在 OOXML（`word/media/`、`ppt/media/`、`xl/media/`）/ODF（`Pictures/`）预览页底部等比绘制首张嵌入图片；新增 `odt`（`content.xml` 的 `<text:h>`/`<text:p>` 与 `text:span/tab/line-break` 纯文本抽取）、`ods`（`<table:table-row>`/`<table:table-cell>` 含 `table:number-columns-repeated` 重复列），`odp`（首个 `<draw:page>` 的 `<text:p>` 标题/正文）首屏版式栅格化；`rasterize` 分派六种扩展名（`office_embed=ok`/`office_odt=ok`/`office_ods=ok`/`office_odp=ok`）。
+- **webp**（`packages/lxui/webp.lx`）：`WebpFrame` 解析 RIFF 顶层 `ANMF`（24 位 x/y/宽高/duration、blend/dispose 标志、首个子块偏移/长度），新增 `frames`、`frame_count`、`decode_first_frame`（静态 VP8L 或动画首帧 VP8L 解码并按 ANMF 偏移合成到 VP8X 画布；有损动画仍交平台解码首帧）。`webp_demo` 断言 2 帧动画元数据与首帧像素（`anim_first=ok`）。
+- **Winc 预览接线**：`preview.lx` 图片分支对动画 WebP 输出“Animated WebP · N frame(s)”元信息，优先用 `decode_first_frame` 落 PNG 首帧预览图，成功时跳过有损回退；`interaction_check` 增加 2 帧动画 WebP 预览断言；Office 预览已自动覆盖 `.odt/.ods/.odp` 栅格化与嵌入图片。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

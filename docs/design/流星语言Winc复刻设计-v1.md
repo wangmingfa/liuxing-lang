@@ -378,6 +378,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第六批）：PDF/Office/有损 WebP 剩余边界收口——`lxui::pdf` 增加嵌入图像 XObject（DCTDecode 经 `lxui::jpeg`、FlateDecode 8 位 DeviceGray/RGB/CMYK）与 `W`/`W*` 裁剪路径（临时位图合成、`q/Q` 栈保存恢复）；新增 `lxui::office` 首屏 OOXML 版式栅格化（docx 段落/Heading/表格网格、pptx 标题正文与强调条、xlsx 单元格/表头/网格，内置点阵字形与折行）；`lxui::webp` 补 VP8 关键帧尺寸解析并修复 RIFF 块长度读取；`lxpf::image::decode_image_rgba`（macOS ImageIO 预乘 RGBA8）接入 `preview.lx` 有损 WebP 预览，落 PNG 预览图；Office 预览调用 `office_rasterize` 落 PNG 预览图，`view.lx` 预览图条件加入 `PREVIEW_OFFICE`；`model_check` 补 FFI 配置；`interaction_check` 增加有损 WebP 与 Office 预览图断言；新增 `office_demo` 并扩展 `pdf_demo`/`webp_demo`/`lxui.rs` 回归。边界：OCR 无离线引擎、WebP 动画、PDF 嵌入字体轮廓/渐变/Form XObject、Office ODF/嵌入图片/字体轮廓、SVG 滤镜/渐变仍未做，已收窄登记 `.agents/TASKS.md`。
 
+进展（12-23 第七批）：M6 富预览剩余收口——`lxui::svg` 增加线性/径向渐变（`<defs>`/`<stop>`，遮罩合成）与 `feGaussianBlur` 简单滤镜（独立图层+可分离盒式模糊）；`lxui::pdf` 增加 Form XObject 递归展开（`/Matrix` + `q/Q` 包装、深度上限 8）与轴向/径向渐变 Shading（`sh`、`C0/C1/N`、裁剪区域合成），并修复小型 PDF 流字典回看窗口错误；`lxui::office` 增加 ODF（odt/ods/odp）首屏版式与嵌入图片（PNG/JPEG/BMP）绘制，`rasterize` 支持六种扩展名；`lxui::webp` 增加 `WebpFrame`/`frames`/`frame_count`/`decode_first_frame`（2 帧动画测试夹具解析帧元数据并解码 VP8L 首帧）；`preview.lx` 动画 WebP 预览输出帧数元信息并优先落首帧 PNG，`interaction_check` 增加动画预览断言；`svg_demo`/`pdf_demo`/`office_demo`/`webp_demo` 与 `lxui.rs` 回归扩展；lxui 设计稿 §7.101、README、PROGRESS 148 与看板同步。边界：PDF 嵌入字体轮廓/软蒙版与扫描件 OCR（无离线引擎）、Office 多页分页/字体轮廓、SVG `<use>/<text>/clipPath/mask` 与更复杂滤镜仍未实现。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。

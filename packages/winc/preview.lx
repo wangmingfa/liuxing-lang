@@ -22,6 +22,8 @@ use lxui::bmp::dimensions as bmp_dimensions
 use lxui::gif::dimensions as gif_dimensions
 use lxui::jpeg::dimensions as jpeg_dimensions
 use lxui::webp::dimensions as webp_dimensions
+use lxui::webp::decode_first_frame as webp_decode_first_frame
+use lxui::webp::frame_count as webp_frame_count
 use lxui::webp::has_lossless as webp_has_lossless
 use lxui::svg::rasterize as svg_rasterize
 use lxui::pdf::rasterize as pdf_rasterize
@@ -1824,7 +1826,33 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         } else if dims.0 > 0i64 && dims.1 > 0i64 {
             doc.subtitle = fmt + " · " + to_string(dims.0) + " × " + to_string(dims.1)
             doc.lines.push(preview_line(PREVIEW_LINE_META, fmt + " " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
-            if fmt == "WebP" && !webp_has_lossless(&preview_slice(data)) {
+            let mut webp_first_done = false
+            if fmt == "WebP" {
+                let ws0 = preview_slice(data)
+                let wc = webp_frame_count(&ws0)
+                if wc > 1i64 {
+                    doc.subtitle = doc.subtitle + " · " + to_string(wc) + " frames"
+                    doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP · " + to_string(wc) + " frame(s), first frame preview"))
+                    match webp_decode_first_frame(&ws0) {
+                        Option::Some(fb) => {
+                            let fp = "/tmp/winc_webp_anim_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
+                            let fpng = png_encode(&fb)
+                            match write_bytes(fp, &fpng[..]) {
+                                Result::Ok(_) => {
+                                    doc.image_path = fp
+                                    doc.image_width = fb.width as i64
+                                    doc.image_height = fb.height as i64
+                                    webp_first_done = true
+                                    doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP first VP8L frame decoded to " + to_string(fb.width as i64) + " × " + to_string(fb.height as i64) + " pixels"))
+                                }
+                                Result::Err(_) => {}
+                            }
+                        }
+                        Option::None => {}
+                    }
+                }
+            }
+            if fmt == "WebP" && !webp_first_done && !webp_has_lossless(&preview_slice(data)) {
                 let mut decoded_ok = false
                 if dims.0 > 0i64 && dims.1 > 0i64 && dims.0 <= 4096i64 && dims.1 <= 4096i64 {
                     let webp_slice = preview_slice(data)
