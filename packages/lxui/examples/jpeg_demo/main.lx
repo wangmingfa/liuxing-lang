@@ -1,0 +1,148 @@
+// JPEG Baseline 解码回归：硬编码 8×8 四象限测试图（4:4:4 与 4:2:0），断言尺寸、
+// 四象限中心颜色（近邻采样允许有损误差）与非法数据返回 None。
+// 运行：在仓库根目录 `lx run packages/lxui/examples/jpeg_demo/main.lx`。
+
+use lxui::bitmap::Bitmap
+use lxui::jpeg::decode
+use lxui::jpeg::dimensions
+use lxui::jpeg::is_jpeg
+
+fn jpeg_444(): Vec<u8> {
+    let mut d: Vec<u8> = Vec::new()
+    d.push(255u8); d.push(216u8); d.push(255u8); d.push(254u8); d.push(0u8); d.push(16u8); d.push(76u8); d.push(97u8);
+    d.push(118u8); d.push(99u8); d.push(54u8); d.push(50u8); d.push(46u8); d.push(50u8); d.push(56u8); d.push(46u8);
+    d.push(49u8); d.push(48u8); d.push(49u8); d.push(0u8); d.push(255u8); d.push(219u8); d.push(0u8); d.push(67u8);
+    d.push(0u8); d.push(8u8); d.push(6u8); d.push(6u8); d.push(7u8); d.push(6u8); d.push(7u8); d.push(8u8);
+    d.push(8u8); d.push(8u8); d.push(8u8); d.push(8u8); d.push(8u8); d.push(9u8); d.push(9u8); d.push(9u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(9u8); d.push(9u8); d.push(9u8); d.push(9u8); d.push(10u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(12u8); d.push(12u8); d.push(12u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(12u8);
+    d.push(12u8); d.push(12u8); d.push(12u8); d.push(13u8); d.push(14u8); d.push(13u8); d.push(13u8); d.push(13u8);
+    d.push(12u8); d.push(13u8); d.push(14u8); d.push(14u8); d.push(15u8); d.push(15u8); d.push(15u8); d.push(18u8);
+    d.push(18u8); d.push(17u8); d.push(17u8); d.push(21u8); d.push(21u8); d.push(21u8); d.push(25u8); d.push(25u8);
+    d.push(31u8); d.push(255u8); d.push(196u8); d.push(0u8); d.push(118u8); d.push(0u8); d.push(1u8); d.push(1u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(4u8);
+    d.push(1u8); d.push(1u8); d.push(1u8); d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(4u8); d.push(7u8); d.push(16u8); d.push(0u8); d.push(0u8); d.push(4u8);
+    d.push(2u8); d.push(11u8); d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(20u8); d.push(19u8); d.push(18u8);
+    d.push(17u8); d.push(0u8); d.push(8u8); d.push(3u8); d.push(5u8); d.push(7u8); d.push(21u8); d.push(196u8);
+    d.push(97u8); d.push(133u8); d.push(98u8); d.push(70u8); d.push(22u8); d.push(66u8); d.push(35u8); d.push(17u8);
+    d.push(0u8); d.push(0u8); d.push(3u8); d.push(5u8); d.push(3u8); d.push(13u8); d.push(1u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(19u8); d.push(18u8); d.push(20u8); d.push(0u8); d.push(17u8); d.push(21u8); d.push(4u8); d.push(7u8);
+    d.push(66u8); d.push(97u8); d.push(2u8); d.push(6u8); d.push(23u8); d.push(37u8); d.push(34u8); d.push(195u8);
+    d.push(100u8); d.push(193u8); d.push(132u8); d.push(130u8); d.push(98u8); d.push(49u8); d.push(69u8); d.push(68u8);
+    d.push(65u8); d.push(255u8); d.push(192u8); d.push(0u8); d.push(17u8); d.push(8u8); d.push(0u8); d.push(8u8);
+    d.push(0u8); d.push(8u8); d.push(3u8); d.push(1u8); d.push(18u8); d.push(0u8); d.push(2u8); d.push(18u8);
+    d.push(0u8); d.push(3u8); d.push(18u8); d.push(0u8); d.push(255u8); d.push(218u8); d.push(0u8); d.push(12u8);
+    d.push(3u8); d.push(1u8); d.push(0u8); d.push(2u8); d.push(17u8); d.push(3u8); d.push(17u8); d.push(0u8);
+    d.push(63u8); d.push(0u8); d.push(89u8); d.push(45u8); d.push(93u8); d.push(218u8); d.push(111u8); d.push(143u8);
+    d.push(160u8); d.push(64u8); d.push(160u8); d.push(188u8); d.push(28u8); d.push(179u8); d.push(132u8); d.push(238u8);
+    d.push(162u8); d.push(74u8); d.push(75u8); d.push(205u8); d.push(222u8); d.push(46u8); d.push(151u8); d.push(126u8);
+    d.push(73u8); d.push(166u8); d.push(99u8); d.push(97u8); d.push(150u8); d.push(116u8); d.push(202u8); d.push(16u8);
+    d.push(139u8); d.push(74u8); d.push(12u8); d.push(40u8); d.push(255u8); d.push(0u8); d.push(25u8); d.push(10u8);
+    d.push(64u8); d.push(183u8); d.push(156u8); d.push(111u8); d.push(121u8); d.push(174u8); d.push(240u8); d.push(218u8);
+    d.push(5u8); d.push(77u8); d.push(245u8); d.push(124u8); d.push(222u8); d.push(193u8); d.push(149u8); d.push(2u8);
+    d.push(115u8); d.push(56u8); d.push(208u8); d.push(237u8); d.push(72u8); d.push(108u8); d.push(61u8); d.push(77u8);
+    d.push(165u8); d.push(66u8); d.push(170u8); d.push(6u8); d.push(233u8); d.push(114u8); d.push(16u8); d.push(30u8);
+    d.push(231u8); d.push(155u8); d.push(241u8); d.push(205u8); d.push(44u8); d.push(149u8); d.push(190u8); d.push(158u8);
+    d.push(45u8); d.push(255u8); d.push(217u8);
+    return d
+}
+
+fn jpeg_420(): Vec<u8> {
+    let mut d: Vec<u8> = Vec::new()
+    d.push(255u8); d.push(216u8); d.push(255u8); d.push(254u8); d.push(0u8); d.push(16u8); d.push(76u8); d.push(97u8);
+    d.push(118u8); d.push(99u8); d.push(54u8); d.push(50u8); d.push(46u8); d.push(50u8); d.push(56u8); d.push(46u8);
+    d.push(49u8); d.push(48u8); d.push(49u8); d.push(0u8); d.push(255u8); d.push(219u8); d.push(0u8); d.push(67u8);
+    d.push(0u8); d.push(8u8); d.push(6u8); d.push(6u8); d.push(7u8); d.push(6u8); d.push(7u8); d.push(8u8);
+    d.push(8u8); d.push(8u8); d.push(8u8); d.push(8u8); d.push(8u8); d.push(9u8); d.push(9u8); d.push(9u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(9u8); d.push(9u8); d.push(9u8); d.push(9u8); d.push(10u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(12u8); d.push(12u8); d.push(12u8);
+    d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(10u8); d.push(12u8);
+    d.push(12u8); d.push(12u8); d.push(12u8); d.push(13u8); d.push(14u8); d.push(13u8); d.push(13u8); d.push(13u8);
+    d.push(12u8); d.push(13u8); d.push(14u8); d.push(14u8); d.push(15u8); d.push(15u8); d.push(15u8); d.push(18u8);
+    d.push(18u8); d.push(17u8); d.push(17u8); d.push(21u8); d.push(21u8); d.push(21u8); d.push(25u8); d.push(25u8);
+    d.push(31u8); d.push(255u8); d.push(196u8); d.push(0u8); d.push(110u8); d.push(0u8); d.push(1u8); d.push(1u8);
+    d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(7u8); d.push(0u8);
+    d.push(6u8); d.push(1u8); d.push(1u8); d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(3u8); d.push(5u8); d.push(16u8); d.push(0u8); d.push(0u8); d.push(3u8);
+    d.push(3u8); d.push(13u8); d.push(1u8); d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(20u8); d.push(19u8);
+    d.push(18u8); d.push(17u8); d.push(22u8); d.push(98u8); d.push(164u8); d.push(3u8); d.push(5u8); d.push(7u8);
+    d.push(8u8); d.push(196u8); d.push(133u8); d.push(97u8); d.push(101u8); d.push(21u8); d.push(227u8); d.push(35u8);
+    d.push(66u8); d.push(70u8); d.push(17u8); d.push(0u8); d.push(1u8); d.push(3u8); d.push(3u8); d.push(5u8);
+    d.push(1u8); d.push(1u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8); d.push(0u8);
+    d.push(0u8); d.push(0u8); d.push(0u8); d.push(1u8); d.push(2u8); d.push(3u8); d.push(4u8); d.push(18u8);
+    d.push(5u8); d.push(19u8); d.push(33u8); d.push(6u8); d.push(17u8); d.push(0u8); d.push(49u8); d.push(34u8);
+    d.push(20u8); d.push(255u8); d.push(192u8); d.push(0u8); d.push(17u8); d.push(8u8); d.push(0u8); d.push(8u8);
+    d.push(0u8); d.push(8u8); d.push(3u8); d.push(1u8); d.push(34u8); d.push(0u8); d.push(2u8); d.push(17u8);
+    d.push(0u8); d.push(3u8); d.push(17u8); d.push(0u8); d.push(255u8); d.push(218u8); d.push(0u8); d.push(12u8);
+    d.push(3u8); d.push(1u8); d.push(0u8); d.push(2u8); d.push(17u8); d.push(3u8); d.push(17u8); d.push(0u8);
+    d.push(63u8); d.push(0u8); d.push(172u8); d.push(150u8); d.push(174u8); d.push(138u8); d.push(121u8); d.push(143u8);
+    d.push(66u8); d.push(133u8); d.push(73u8); d.push(124u8); d.push(44u8); d.push(218u8); d.push(198u8); d.push(101u8);
+    d.push(81u8); d.push(50u8); d.push(202u8); d.push(122u8); d.push(189u8); d.push(225u8); d.push(46u8); d.push(0u8);
+    d.push(220u8); d.push(102u8); d.push(189u8); d.push(227u8); d.push(5u8); d.push(119u8); d.push(127u8); d.push(210u8);
+    d.push(101u8); d.push(152u8); d.push(208u8); d.push(226u8); d.push(23u8); d.push(118u8); d.push(237u8); d.push(43u8);
+    d.push(36u8); d.push(59u8); d.push(228u8); d.push(198u8); d.push(89u8); d.push(137u8); d.push(67u8); d.push(104u8);
+    d.push(195u8); d.push(74u8); d.push(114u8); d.push(188u8); d.push(120u8); d.push(170u8); d.push(59u8); d.push(106u8);
+    d.push(58u8); d.push(151u8); d.push(9u8); d.push(244u8); d.push(158u8); d.push(207u8); d.push(185u8); d.push(91u8);
+    d.push(34u8); d.push(110u8); d.push(57u8); d.push(110u8); d.push(220u8); d.push(238u8); d.push(77u8); d.push(254u8);
+    d.push(137u8); d.push(114u8); d.push(41u8); d.push(202u8); d.push(237u8); d.push(74u8); d.push(110u8); d.push(172u8);
+    d.push(72u8); d.push(75u8); d.push(72u8); d.push(248u8); d.push(108u8); d.push(161u8); d.push(3u8); d.push(132u8);
+    d.push(33u8); d.push(35u8); d.push(64u8); d.push(60u8); d.push(228u8); d.push(235u8); d.push(223u8); d.push(255u8);
+    d.push(217u8);
+    return d
+}
+
+fn near(v: u8, want: i32, tol: i32): bool {
+    let d = (v as i32) - want
+    return d >= -tol && d <= tol
+}
+
+fn px_near(bmp: &Bitmap, x: i32, y: i32, r: i32, g: i32, b: i32, tol: i32): bool {
+    let p = bmp.get_raw(x, y)
+    return near(p.0, r, tol) && near(p.1, g, tol) && near(p.2, b, tol) && p.3 == 255u8
+}
+
+fn main() {
+    let d4 = jpeg_444()
+    assert(is_jpeg(&d4[..]))
+    let dm = dimensions(&d4[..])
+    assert(dm.0 == 8i64 && dm.1 == 8i64)
+    println(`jpeg_dims=${dm.0 as i32}x${dm.1 as i32}`)
+    match decode(&d4[..]) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 8 && bmp.height == 8)
+            assert(px_near(&bmp, 1, 1, 255, 0, 0, 20))
+            assert(px_near(&bmp, 6, 1, 0, 255, 0, 20))
+            assert(px_near(&bmp, 1, 6, 0, 0, 255, 20))
+            assert(px_near(&bmp, 6, 6, 255, 255, 255, 20))
+            println("jpeg444=ok")
+        }
+        Option::None => assert(false)
+    }
+    let d2 = jpeg_420()
+    match decode(&d2[..]) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 8 && bmp.height == 8)
+            assert(px_near(&bmp, 1, 1, 255, 0, 0, 28))
+            assert(px_near(&bmp, 6, 1, 0, 255, 0, 28))
+            assert(px_near(&bmp, 1, 6, 0, 0, 255, 28))
+            assert(px_near(&bmp, 6, 6, 255, 255, 255, 28))
+            println("jpeg420=ok")
+        }
+        Option::None => assert(false)
+    }
+    let mut bad: Vec<u8> = Vec::new()
+    bad.push(255u8); bad.push(216u8); bad.push(255u8); bad.push(217u8)
+    match decode(&bad[..]) {
+        Option::Some(_) => assert(false),
+        Option::None => println("jpeg_bad=ok")
+    }
+}

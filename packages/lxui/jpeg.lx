@@ -1,0 +1,596 @@
+// JPEG 解码（纯 lx）：支持 Baseline Sequential DCT（SOF0）的 8 位灰度与 YCbCr
+// 彩色图像，支持 4:4:4/4:2:2/4:2:0 等常见采样因子、标准 DHT/DQT 与 DRI 重启间隔，
+// 输出预乘 RGBA8 位图。
+//
+// 边界：不支持 Progressive（SOF2）、算术编码、12 位精度、多扫描非交错与 CMYK；
+// 尺寸上限 16384×16384 且像素总数不超过 64M，损坏/截断数据返回 None。
+
+use @bitmap::Bitmap
+use @color::Color
+
+fn be16(data: &[u8], at: usize): i32 {
+    if at + 2usize > data.len() {
+        return 0i32
+    }
+    return (data[at] as i32) * 256i32 + (data[at + 1usize] as i32)
+}
+
+/// 是否带有 JPEG 起始标记（`FF D8`）。
+pub fn is_jpeg(data: &[u8]): bool {
+    return data.len() >= 4usize && data[0] == 0xFFu8 && data[1] == 0xD8u8 && data[2] == 0xFFu8
+}
+
+fn sof_dimensions(data: &[u8]): (i64, i64, i32) {
+    if !is_jpeg(data) {
+        return (-1i64, -1i64, 0i32)
+    }
+    let mut pos = 2usize
+    while pos + 4usize <= data.len() {
+        if data[pos] != 0xFFu8 {
+            pos = pos + 1usize
+            continue
+        }
+        while pos < data.len() && data[pos] == 0xFFu8 {
+            pos = pos + 1usize
+        }
+        if pos >= data.len() {
+            break
+        }
+        let m = data[pos] as i32
+        pos = pos + 1usize
+        if m == 0xD8i32 || m == 0x01i32 || (m >= 0xD0i32 && m <= 0xD7i32) {
+            continue
+        }
+        if m == 0xD9i32 || m == 0xDAi32 {
+            break
+        }
+        if pos + 2usize > data.len() {
+            break
+        }
+        let seg_len = be16(data, pos)
+        if seg_len < 2i32 || pos + (seg_len as usize) > data.len() {
+            break
+        }
+        if m == 0xC0i32 || m == 0xC1i32 || m == 0xC2i32 || m == 0xC3i32 || m == 0xC5i32 || m == 0xC6i32 || m == 0xC7i32 || m == 0xC9i32 || m == 0xCAi32 || m == 0xCBi32 || m == 0xCDi32 || m == 0xCEi32 || m == 0xCFi32 {
+            if seg_len < 8i32 {
+                return (-1i64, -1i64, m)
+            }
+            let h = be16(data, pos + 3usize) as i64
+            let w = be16(data, pos + 5usize) as i64
+            return (w, h, m)
+        }
+        pos = pos + (seg_len as usize)
+    }
+    return (-1i64, -1i64, 0i32)
+}
+
+/// 读取 JPEG 宽高（解析 SOF 段）；无效返回 (-1,-1)。
+pub fn dimensions(data: &[u8]): (i64, i64) {
+    let d = sof_dimensions(data)
+    if d.0 <= 0i64 || d.1 <= 0i64 || d.0 > 16384i64 || d.1 > 16384i64 {
+        return (-1i64, -1i64)
+    }
+    return (d.0, d.1)
+}
+
+struct BitReader {
+    data: Vec<u8>,
+    pos: usize,
+    buf: i32,
+    bits: i32,
+    failed: bool,
+}
+
+impl BitReader {
+    fn read_bit(&mut self): i32 {
+        if self.bits == 0i32 {
+            if self.pos >= self.data.len() {
+                self.failed = true
+                return 0i32
+            }
+            self.buf = self.data[self.pos] as i32
+            self.pos = self.pos + 1usize
+            self.bits = 8i32
+        }
+        self.bits = self.bits - 1i32
+        return (self.buf >> (self.bits as u32)) & 1i32
+    }
+
+    fn read_bits(&mut self, n: i32): i32 {
+        let mut v = 0i32
+        let mut k = 0i32
+        while k < n {
+            v = (v << 1) | self.read_bit()
+            k = k + 1i32
+        }
+        return v
+    }
+
+    fn align(&mut self) {
+        self.buf = 0i32
+        self.bits = 0i32
+    }
+}
+
+fn extend(v: i32, t: i32): i32 {
+    if t <= 0i32 {
+        return 0i32
+    }
+    let vt = 1i32 << ((t - 1i32) as u32)
+    if v < vt {
+        return v - (1i32 << (t as u32)) + 1i32
+    }
+    return v
+}
+
+fn huff_decode(br: &mut BitReader, lens: &Vec<u8>, syms: &Vec<u8>, lens_base: usize, sym_base: usize): i32 {
+    let mut code = 0i32
+    let mut k = 0i32
+    let mut len = 1i32
+    let mut acc = 0i32
+    while len <= 16i32 {
+        acc = (acc << 1) | br.read_bit()
+        if br.failed {
+            return -1i32
+        }
+        let count = lens[lens_base + (len - 1i32) as usize] as i32
+        if acc - code < count {
+            let idx = sym_base + (k + (acc - code)) as usize
+            if idx >= syms.len() {
+                return -1i32
+            }
+            return syms[idx] as i32
+        }
+        k = k + count
+        code = (code + count) << 1
+        len = len + 1i32
+    }
+    return -1i32
+}
+
+fn zigzag(): Vec<i32> {
+    let mut z: Vec<i32> = Vec::new()
+    z.push(0i32); z.push(1i32); z.push(8i32); z.push(16i32); z.push(9i32); z.push(2i32); z.push(3i32); z.push(10i32)
+    z.push(17i32); z.push(24i32); z.push(32i32); z.push(25i32); z.push(18i32); z.push(11i32); z.push(4i32); z.push(5i32)
+    z.push(12i32); z.push(19i32); z.push(26i32); z.push(33i32); z.push(40i32); z.push(48i32); z.push(41i32); z.push(34i32)
+    z.push(27i32); z.push(20i32); z.push(13i32); z.push(6i32); z.push(7i32); z.push(14i32); z.push(21i32); z.push(28i32)
+    z.push(35i32); z.push(42i32); z.push(49i32); z.push(56i32); z.push(57i32); z.push(50i32); z.push(43i32); z.push(36i32)
+    z.push(29i32); z.push(22i32); z.push(15i32); z.push(23i32); z.push(30i32); z.push(37i32); z.push(44i32); z.push(51i32)
+    z.push(58i32); z.push(59i32); z.push(52i32); z.push(45i32); z.push(38i32); z.push(31i32); z.push(39i32); z.push(46i32)
+    z.push(53i32); z.push(60i32); z.push(61i32); z.push(54i32); z.push(47i32); z.push(55i32); z.push(62i32); z.push(63i32)
+    return z
+}
+
+fn idct_basis(): Vec<f32> {
+    let mut t: Vec<f32> = Vec::new()
+    t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(0.353553f32)
+    t.push(0.490393f32); t.push(0.415735f32); t.push(0.277785f32); t.push(0.097545f32); t.push(-0.097545f32); t.push(-0.277785f32); t.push(-0.415735f32); t.push(-0.490393f32)
+    t.push(0.461940f32); t.push(0.191342f32); t.push(-0.191342f32); t.push(-0.461940f32); t.push(-0.461940f32); t.push(-0.191342f32); t.push(0.191342f32); t.push(0.461940f32)
+    t.push(0.415735f32); t.push(-0.097545f32); t.push(-0.490393f32); t.push(-0.277785f32); t.push(0.277785f32); t.push(0.490393f32); t.push(0.097545f32); t.push(-0.415735f32)
+    t.push(0.353553f32); t.push(-0.353553f32); t.push(-0.353553f32); t.push(0.353553f32); t.push(0.353553f32); t.push(-0.353553f32); t.push(-0.353553f32); t.push(0.353553f32)
+    t.push(0.277785f32); t.push(-0.490393f32); t.push(0.097545f32); t.push(0.415735f32); t.push(-0.415735f32); t.push(-0.097545f32); t.push(0.490393f32); t.push(-0.277785f32)
+    t.push(0.191342f32); t.push(-0.461940f32); t.push(0.461940f32); t.push(-0.191342f32); t.push(-0.191342f32); t.push(0.461940f32); t.push(-0.461940f32); t.push(0.191342f32)
+    t.push(0.097545f32); t.push(-0.277785f32); t.push(0.415735f32); t.push(-0.490393f32); t.push(0.490393f32); t.push(-0.415735f32); t.push(0.277785f32); t.push(-0.097545f32)
+    return t
+}
+
+fn clamp_u8(v: f32): u8 {
+    let n = v + 0.5f32
+    if n <= 0.0f32 {
+        return 0u8
+    }
+    if n >= 255.0f32 {
+        return 255u8
+    }
+    return n as u8
+}
+
+/// 8×8 可分离 IDCT：输入自然顺序（行主序）反量化系数，输出 0..255 样本块。
+fn idct_block(coeffs: &Vec<i32>): Vec<u8> {
+    let t = idct_basis()
+    let mut tmp: Vec<f32> = Vec::filled(64usize, 0.0f32)
+    let mut v = 0i32
+    while v < 8i32 {
+        let mut x = 0i32
+        while x < 8i32 {
+            let mut s = 0.0f32
+            let mut u = 0i32
+            while u < 8i32 {
+                s = s + t[(u * 8i32 + x) as usize] * (coeffs[(v * 8i32 + u) as usize] as f32)
+                u = u + 1i32
+            }
+            tmp[(v * 8i32 + x) as usize] = s
+            x = x + 1i32
+        }
+        v = v + 1i32
+    }
+    let mut out: Vec<u8> = Vec::filled(64usize, 0u8)
+    let mut y = 0i32
+    while y < 8i32 {
+        let mut x = 0i32
+        while x < 8i32 {
+            let mut s = 0.0f32
+            let mut vv = 0i32
+            while vv < 8i32 {
+                s = s + t[(vv * 8i32 + y) as usize] * tmp[(vv * 8i32 + x) as usize]
+                vv = vv + 1i32
+            }
+            out[(y * 8i32 + x) as usize] = clamp_u8(s + 128.0f32)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    return out
+}
+
+/// 解码 Baseline JPEG 为预乘 RGBA8 位图。
+pub fn decode(data: &[u8]): Option<Bitmap> {
+    let dinfo = sof_dimensions(data)
+    if dinfo.2 != 0xC0i32 {
+        return Option::None
+    }
+    if dinfo.0 <= 0i64 || dinfo.1 <= 0i64 || dinfo.0 > 16384i64 || dinfo.1 > 16384i64 || dinfo.0 * dinfo.1 > 67108864i64 {
+        return Option::None
+    }
+    let width = dinfo.0 as i32
+    let height = dinfo.1 as i32
+    let mut qt: Vec<u8> = Vec::filled(256usize, 0u8)
+    let mut qt_set: Vec<bool> = Vec::filled(4usize, false)
+    let mut dc_lens: Vec<u8> = Vec::filled(64usize, 0u8)
+    let mut dc_syms: Vec<u8> = Vec::filled(1024usize, 0u8)
+    let mut ac_lens: Vec<u8> = Vec::filled(64usize, 0u8)
+    let mut ac_syms: Vec<u8> = Vec::filled(1024usize, 0u8)
+    let mut dc_set: Vec<bool> = Vec::filled(4usize, false)
+    let mut ac_set: Vec<bool> = Vec::filled(4usize, false)
+    let zig = zigzag()
+    let mut comp_id: Vec<i32> = Vec::new()
+    let mut comp_h: Vec<i32> = Vec::new()
+    let mut comp_v: Vec<i32> = Vec::new()
+    let mut comp_tq: Vec<i32> = Vec::new()
+    let mut comp_dc: Vec<i32> = Vec::new()
+    let mut comp_ac: Vec<i32> = Vec::new()
+    let mut max_h = 1i32
+    let mut max_v = 1i32
+    let mut ncomp = 0i32
+    let mut restart_interval = 0i32
+    let mut saw_sof = false
+
+    let mut pos = 2usize
+    while pos + 4usize <= data.len() {
+        if data[pos] != 0xFFu8 {
+            pos = pos + 1usize
+            continue
+        }
+        while pos < data.len() && data[pos] == 0xFFu8 {
+            pos = pos + 1usize
+        }
+        if pos >= data.len() {
+            break
+        }
+        let m = data[pos] as i32
+        pos = pos + 1usize
+        if m == 0xD8i32 || m == 0x01i32 || (m >= 0xD0i32 && m <= 0xD7i32) {
+            continue
+        }
+        if m == 0xD9i32 {
+            break
+        }
+        if pos + 2usize > data.len() {
+            break
+        }
+        let seg_len = be16(data, pos)
+        if seg_len < 2i32 || pos + (seg_len as usize) > data.len() {
+            break
+        }
+        let payload = pos + 2usize
+        let end = pos + (seg_len as usize)
+        if m == 0xC0i32 {
+            if payload + 6usize > end || data[payload] != 8u8 {
+                return Option::None
+            }
+            ncomp = data[payload + 5usize] as i32
+            if ncomp < 1i32 || ncomp > 3i32 || payload + 6usize + (ncomp as usize) * 3usize > end {
+                return Option::None
+            }
+            let mut c = 0i32
+            while c < ncomp {
+                let base = payload + 6usize + (c as usize) * 3usize
+                let id = data[base] as i32
+                let hv = data[base + 1usize] as i32
+                let h = hv >> 4
+                let v = hv & 15
+                if h < 1i32 || v < 1i32 || h > 4i32 || v > 4i32 {
+                    return Option::None
+                }
+                comp_id.push(id)
+                comp_h.push(h)
+                comp_v.push(v)
+                comp_tq.push(data[base + 2usize] as i32)
+                comp_dc.push(0i32)
+                comp_ac.push(0i32)
+                if h > max_h {
+                    max_h = h
+                }
+                if v > max_v {
+                    max_v = v
+                }
+                c = c + 1i32
+            }
+            saw_sof = true
+        } else if m == 0xC2i32 {
+            return Option::None
+        } else if m == 0xDBi32 {
+            let mut p = payload
+            while p < end {
+                let info = data[p] as i32
+                p = p + 1usize
+                let prec = info >> 4
+                let id = info & 15
+                if prec != 0i32 || id > 3i32 || p + 64usize > end {
+                    return Option::None
+                }
+                let mut k = 0usize
+                while k < 64usize {
+                    qt[(id as usize) * 64usize + k] = data[p + k]
+                    k = k + 1usize
+                }
+                qt_set[id as usize] = true
+                p = p + 64usize
+            }
+        } else if m == 0xC4i32 {
+            let mut p = payload
+            while p < end {
+                if p + 17usize > end {
+                    return Option::None
+                }
+                let info = data[p] as i32
+                let cls = info >> 4
+                let id = info & 15
+                if (cls != 0i32 && cls != 1i32) || id > 3i32 {
+                    return Option::None
+                }
+                let mut total = 0i32
+                let mut k = 0i32
+                while k < 16i32 {
+                    let c = data[p + 1usize + (k as usize)] as i32
+                    if cls == 0i32 {
+                        dc_lens[(id as usize) * 16usize + (k as usize)] = c as u8
+                    } else {
+                        ac_lens[(id as usize) * 16usize + (k as usize)] = c as u8
+                    }
+                    total = total + c
+                    k = k + 1i32
+                }
+                p = p + 17usize
+                if total > 256i32 || p + (total as usize) > end {
+                    return Option::None
+                }
+                let mut j = 0i32
+                while j < total {
+                    if cls == 0i32 {
+                        dc_syms[(id as usize) * 256usize + (j as usize)] = data[p + (j as usize)]
+                    } else {
+                        ac_syms[(id as usize) * 256usize + (j as usize)] = data[p + (j as usize)]
+                    }
+                    j = j + 1i32
+                }
+                if cls == 0i32 {
+                    dc_set[id as usize] = true
+                } else {
+                    ac_set[id as usize] = true
+                }
+                p = p + (total as usize)
+            }
+        } else if m == 0xDDi32 {
+            if seg_len >= 4i32 {
+                restart_interval = be16(data, payload)
+            }
+        } else if m == 0xDAi32 {
+            if !saw_sof || payload + 1usize > end {
+                return Option::None
+            }
+            let ns = data[payload] as i32
+            if ns < 1i32 || ns != ncomp || payload + 1usize + (ns as usize) * 2usize + 3usize > end {
+                return Option::None
+            }
+            let mut scan_order: Vec<i32> = Vec::new()
+            let mut s = 0i32
+            while s < ns {
+                let cid = data[payload + 1usize + (s as usize) * 2usize] as i32
+                let tab = data[payload + 2usize + (s as usize) * 2usize] as i32
+                let dc_id = tab >> 4
+                let ac_id = tab & 15
+                let mut ci = -1i32
+                let mut c = 0i32
+                while c < ncomp {
+                    if comp_id[c as usize] == cid {
+                        ci = c
+                    }
+                    c = c + 1i32
+                }
+                if ci < 0i32 || dc_id > 3i32 || ac_id > 3i32 {
+                    return Option::None
+                }
+                if !dc_set[dc_id as usize] || !ac_set[ac_id as usize] {
+                    return Option::None
+                }
+                comp_dc[ci as usize] = dc_id
+                comp_ac[ci as usize] = ac_id
+                scan_order.push(ci)
+                s = s + 1i32
+            }
+            let spec = payload + 1usize + (ns as usize) * 2usize
+            let ss = data[spec] as i32
+            let se = data[spec + 1usize] as i32
+            let ahal = data[spec + 2usize] as i32
+            if ss != 0i32 || se != 63i32 || ahal != 0i32 {
+                return Option::None
+            }
+            let entropy_start = pos + (seg_len as usize)
+            let mut scan: Vec<u8> = Vec::new()
+            let mut p = entropy_start
+            while p < data.len() {
+                let b = data[p]
+                if b == 0xFFu8 && p + 1usize < data.len() {
+                    let nx = data[p + 1usize]
+                    if nx == 0u8 {
+                        scan.push(0xFFu8)
+                        p = p + 2usize
+                        continue
+                    }
+                    if nx >= 0xD0u8 && nx <= 0xD7u8 {
+                        p = p + 2usize
+                        continue
+                    }
+                    break
+                }
+                scan.push(b)
+                p = p + 1usize
+            }
+            let mut c = 0i32
+            while c < ncomp {
+                if !qt_set[comp_tq[c as usize] as usize] {
+                    return Option::None
+                }
+                c = c + 1i32
+            }
+            let mcu_cols = (width + 8i32 * max_h - 1i32) / (8i32 * max_h)
+            let mcu_rows = (height + 8i32 * max_v - 1i32) / (8i32 * max_v)
+            let mut plane_w: Vec<i32> = Vec::new()
+            let mut plane_h: Vec<i32> = Vec::new()
+            let mut plane_off: Vec<usize> = Vec::new()
+            let mut total = 0usize
+            c = 0i32
+            while c < ncomp {
+                let pw = mcu_cols * 8i32 * comp_h[c as usize]
+                let ph = mcu_rows * 8i32 * comp_v[c as usize]
+                plane_off.push(total)
+                plane_w.push(pw)
+                plane_h.push(ph)
+                total = total + (pw as usize) * (ph as usize)
+                c = c + 1i32
+            }
+            let mut planes: Vec<u8> = Vec::filled(total, 0u8)
+            let mut pred: Vec<i32> = Vec::filled(ncomp as usize, 0i32)
+            let mut br = BitReader { data: scan, pos: 0usize, buf: 0i32, bits: 0i32, failed: false }
+            let mut mcu = 0i32
+            let mut my = 0i32
+            while my < mcu_rows {
+                let mut mx = 0i32
+                while mx < mcu_cols {
+                    if restart_interval > 0i32 && mcu > 0i32 && mcu % restart_interval == 0i32 {
+                        br.align()
+                        let mut z = 0i32
+                        while z < ncomp {
+                            pred[z as usize] = 0i32
+                            z = z + 1i32
+                        }
+                    }
+                    let mut si = 0i32
+                    while si < ncomp {
+                        let ci = scan_order[si as usize]
+                        let tq = comp_tq[ci as usize] as usize
+                        let dc_id = comp_dc[ci as usize] as usize
+                        let ac_id = comp_ac[ci as usize] as usize
+                        let mut by = 0i32
+                        while by < comp_v[ci as usize] {
+                            let mut bx = 0i32
+                            while bx < comp_h[ci as usize] {
+                                let cat = huff_decode(&mut br, &dc_lens, &dc_syms, dc_id * 16usize, dc_id * 256usize)
+                                if cat < 0i32 || cat > 11i32 {
+                                    return Option::None
+                                }
+                                let diff = extend(br.read_bits(cat), cat)
+                                if br.failed {
+                                    return Option::None
+                                }
+                                pred[ci as usize] = pred[ci as usize] + diff
+                                let mut coeffs: Vec<i32> = Vec::filled(64usize, 0i32)
+                                coeffs[0] = pred[ci as usize] * (qt[tq * 64usize] as i32)
+                                let mut k = 1i32
+                                while k < 64i32 {
+                                    let rs = huff_decode(&mut br, &ac_lens, &ac_syms, ac_id * 16usize, ac_id * 256usize)
+                                    if rs < 0i32 {
+                                        return Option::None
+                                    }
+                                    let run = rs >> 4
+                                    let size = rs & 15
+                                    if size == 0i32 {
+                                        if run == 15i32 {
+                                            k = k + 16i32
+                                            continue
+                                        }
+                                        break
+                                    }
+                                    k = k + run
+                                    if k >= 64i32 {
+                                        return Option::None
+                                    }
+                                    let v = extend(br.read_bits(size), size)
+                                    if br.failed {
+                                        return Option::None
+                                    }
+                                    coeffs[zig[k as usize] as usize] = v * (qt[tq * 64usize + (k as usize)] as i32)
+                                    k = k + 1i32
+                                }
+                                let blk = idct_block(&coeffs)
+                                let px0 = (mx * comp_h[ci as usize] + bx) * 8i32
+                                let py0 = (my * comp_v[ci as usize] + by) * 8i32
+                                let off = plane_off[ci as usize]
+                                let pw = plane_w[ci as usize]
+                                let mut yy = 0i32
+                                while yy < 8i32 {
+                                    let mut xx = 0i32
+                                    while xx < 8i32 {
+                                        planes[off + ((py0 + yy) as usize) * (pw as usize) + ((px0 + xx) as usize)] = blk[(yy * 8i32 + xx) as usize]
+                                        xx = xx + 1i32
+                                    }
+                                    yy = yy + 1i32
+                                }
+                                bx = bx + 1i32
+                            }
+                            by = by + 1i32
+                        }
+                        si = si + 1i32
+                    }
+                    mcu = mcu + 1i32
+                    mx = mx + 1i32
+                }
+                my = my + 1i32
+            }
+            if br.failed {
+                return Option::None
+            }
+            let mut bmp = Bitmap::new(width, height)
+            let mut y = 0i32
+            while y < height {
+                let mut x = 0i32
+                while x < width {
+                    let cy = y * comp_v[0] / max_v
+                    let cx = x * comp_h[0] / max_h
+                    let yy = planes[plane_off[0] + (cy as usize) * (plane_w[0] as usize) + (cx as usize)] as f32
+                    if ncomp == 1i32 {
+                        let v = clamp_u8(yy)
+                        bmp.set_pixel(x, y, Color::from_u8(v, v, v, 255u8))
+                    } else {
+                        let cy1 = y * comp_v[1] / max_v
+                        let cx1 = x * comp_h[1] / max_h
+                        let cy2 = y * comp_v[2] / max_v
+                        let cx2 = x * comp_h[2] / max_h
+                        let cb = planes[plane_off[1] + (cy1 as usize) * (plane_w[1] as usize) + (cx1 as usize)] as f32 - 128.0f32
+                        let cr = planes[plane_off[2] + (cy2 as usize) * (plane_w[2] as usize) + (cx2 as usize)] as f32 - 128.0f32
+                        let r = clamp_u8(yy + 1.402f32 * cr)
+                        let g = clamp_u8(yy - 0.344136f32 * cb - 0.714136f32 * cr)
+                        let b = clamp_u8(yy + 1.772f32 * cb)
+                        bmp.set_pixel(x, y, Color::from_u8(r, g, b, 255u8))
+                    }
+                    x = x + 1i32
+                }
+                y = y + 1i32
+            }
+            return Option::Some(bmp)
+        }
+        pos = end
+    }
+    return Option::None
+}

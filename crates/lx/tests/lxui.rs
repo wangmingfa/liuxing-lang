@@ -115,6 +115,34 @@ fn bmp_gif_demo_decodes_dimensions_and_pixels() {
 }
 
 #[test]
+fn jpeg_demo_decodes_baseline_fixtures() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-jpeg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/jpeg_demo/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "jpeg demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec!["jpeg_dims=8x8", "jpeg444=ok", "jpeg420=ok", "jpeg_bad=ok"],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn text_demo_grapheme_clusters_match_uax29_subset() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxui-text-{}", std::process::id()));

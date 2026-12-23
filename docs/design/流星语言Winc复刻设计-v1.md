@@ -372,6 +372,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第三批）：BMP/GIF 图片解码接入——`packages/lxui/bmp.lx`（未压缩 BI_RGB 8/24/32 位、上下行序、调色板）与 `packages/lxui/gif.lx`（GIF87a/89a、全局/局部调色板、透明索引、隔行、LZW、多帧合成最多 64 帧），`paint.lx` 按魔数分派 PNG/BMP/GIF 解码；`preview.lx` 的图片分支按扩展名/魔数识别 PNG/BMP/GIF 并给出尺寸与 `PNG/BMP/GIF · W × H` 副标题，JPEG/WebP 等未支持格式输出 `needs a decoder` 告警且 `safe=false`，无效头报 `Invalid <FMT> header`；`view.lx` 预览分栏共用 `<image fit="contain" sampling="bilinear"/>` 渲染三类图片；`interaction_check` 增加 BMP/GIF 预览头解析与 WebP 告警断言，新增 `packages/lxui/examples/bmp_gif_demo/` 与 `crates/lx/tests/lxui.rs` 像素级回归；lxui 设计稿新增 §7.97。边界：JPEG/WebP 仍缺解码器（输出告警），GIF 不做动画时序；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
+进展（12-23 第四批）：JPEG 预览接入——新增 `packages/lxui/jpeg.lx`（Baseline SOF0 8 位灰度/YCbCr、4:4:4/4:2:2/4:2:0、DHT/DQT/DRI、可分离 IDCT），`paint.lx` 按 `FF D8 FF` 魔数分派，`preview.lx` 图片分支识别 `.jpg/.jpeg` 并读取 SOF 尺寸与 `JPEG · W × H` 副标题，未支持格式告警改为仅剩 WebP 等；`interaction_check` 增加 JPEG 预览头断言，新增 `packages/lxui/examples/jpeg_demo/` 与 `crates/lx/tests/lxui.rs` 回归；lxui 设计稿新增 §7.98。边界：Progressive JPEG、算术编码、12 位与 CMYK 不支持，WebP 仍缺解码器；剩余边界已登记 `.agents/TASKS.md` 待认领。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。

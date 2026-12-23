@@ -1428,6 +1428,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按魔数分派 `BM` → `bmp::decode`、`GIF` → `gif::decode`，其余走 PNG 解码，图片缓存路径不变。
 - **示例与回归**：新增 `packages/lxui/examples/bmp_gif_demo/`（硬编码 2×2 24 位 BMP 与 2×2 GIF 调色板/多 clear 码 LZW，断言尺寸与四角预乘像素），`crates/lx/tests/lxui.rs::bmp_gif_demo_decodes_dimensions_and_pixels` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第三批。
 
+### 7.98 Baseline JPEG 解码（2026-12-23）
+
+- **jpeg**（`packages/lxui/jpeg.lx`）：新增 `is_jpeg`/`dimensions`/`decode`；支持 Baseline Sequential DCT（SOF0）8 位灰度与 YCbCr、4:4:4/4:2:2/4:2:0 等采样因子、DHT/DQT、DRI 重启间隔与字节填充/重启标记剥离；IDCT 用预计算 8×8 余弦基表做可分离变换，输出预乘 RGBA8 位图（Y 采样近邻上采样）。尺寸上限 16384×16384 且像素总数 ≤64M。
+- **边界**：不支持 Progressive（SOF2）、算术编码、12 位精度、多扫描非交错与 CMYK；损坏/截断数据返回 `None`。
+- **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按 `FF D8 FF` 魔数分派 JPEG 解码；BMP/GIF/PNG 路径不变。
+- **示例与回归**：新增 `packages/lxui/examples/jpeg_demo/`（硬编码 8×8 四象限 4:4:4 与 4:2:0 JPEG，断言尺寸、颜色容差与非法数据返回 `None`），`crates/lx/tests/lxui.rs::jpeg_demo_decodes_baseline_fixtures` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第四批。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |
