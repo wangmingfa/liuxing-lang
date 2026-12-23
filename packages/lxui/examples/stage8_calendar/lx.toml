@@ -1,0 +1,10 @@
+[package]
+name = "stage8_calendar"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_calendar"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

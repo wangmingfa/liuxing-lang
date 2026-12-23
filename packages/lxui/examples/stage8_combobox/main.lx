@@ -1,0 +1,39 @@
+// lxui 阶段 8 测试移植：ComboBox 过滤/键盘/选择（对照 cpui combobox.rs 核心断言）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_combobox/main.lx
+
+use lxui::combobox::ComboState
+
+fn main() {
+    let mut opts: Vec<str> = Vec::new()
+    opts.push("Apple")
+    opts.push("Apricot")
+    opts.push("Banana")
+    opts.push("Grape")
+    opts.push("Cherry")
+    let mut st = ComboState::new(opts)
+    let mut ok = true
+    // 未选中时显示占位，关闭态
+    if st.value() != "" || st.placeholder() != "Pick" || st.open { ok = false }
+    // 打开并输入过滤（忽略大小写）
+    st.open_menu()
+    st.set_query("a")
+    if st.visible().len() != 4usize { ok = false }
+    st.set_query("ap")
+    let v1 = st.visible()
+    if v1.len() != 3usize || v1[0] != "Apple" || v1[2] != "Grape" { ok = false }
+    st.set_query("APR")
+    let v2 = st.visible()
+    if v2.len() != 1usize || v2[0] != "Apricot" { ok = false }
+    st.set_query("zzz")
+    if st.visible().len() != 0usize { ok = false }
+    // 方向键在匹配项中移动，Enter 选择并关闭
+    st.set_query("a")
+    st.key_down()
+    let chosen = st.key_enter()
+    if chosen != "Apricot" || st.value() != "Apricot" || st.open { ok = false }
+    // 重新打开会清空查询，点击选择另一项
+    st.open_menu()
+    st.choose_label("Cherry")
+    if st.value() != "Cherry" || st.open || st.placeholder() != "" { ok = false }
+    if ok { println("combobox=ok") } else { println("combobox=bad") }
+}

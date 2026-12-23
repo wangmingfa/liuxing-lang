@@ -1,0 +1,183 @@
+// ComboBox 状态机（对照 cpui combobox.rs 核心语义）：占位值、输入忽略大小写过滤、
+// 上下键移动、Enter/点击选择、关闭后保留已选值。
+
+pub struct ComboState {
+    pub options: Vec<str>,
+    pub query: str,
+    pub open: bool,
+    pub active: i64,
+    pub selected: i64,
+}
+
+fn copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+fn lower_ascii(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut c = ch as u32
+        if c >= 65u32 && c <= 90u32 {
+            c = c + 32u32
+        }
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(c)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+fn contains_ci(hay: &str, needle: &str): bool {
+    let h = lower_ascii(hay)
+    let n = lower_ascii(needle)
+    if n.len() == 0usize {
+        return true
+    }
+    let mut hb: Vec<u32> = Vec::new()
+    for ch in h.chars() {
+        hb.push(ch as u32)
+    }
+    let mut nb: Vec<u32> = Vec::new()
+    for ch in n.chars() {
+        nb.push(ch as u32)
+    }
+    if nb.len() > hb.len() {
+        return false
+    }
+    let mut i: usize = 0
+    while i + nb.len() <= hb.len() {
+        let mut ok = true
+        let mut j: usize = 0
+        while j < nb.len() {
+            if hb[i + j] != nb[j] {
+                ok = false
+            }
+            j = j + 1
+        }
+        if ok {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+impl ComboState {
+    fn new(options: Vec<str>): ComboState {
+        return ComboState { options: options, query: "", open: false, active: 0i64, selected: -1i64 }
+    }
+
+    fn value(&self): str {
+        if self.selected >= 0i64 && self.selected < self.options.len() as i64 {
+            return copy_s(&self.options[self.selected as usize])
+        }
+        return ""
+    }
+
+    fn placeholder(&self): str {
+        let v = self.value()
+        if v == "" {
+            return "Pick"
+        }
+        return ""
+    }
+
+    /// 当前输入下的可见选项（忽略大小写子串匹配）。
+    fn visible(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        if !self.open {
+            return out
+        }
+        let mut i: usize = 0
+        while i < self.options.len() {
+            if contains_ci(&self.options[i], &self.query) {
+                out.push(copy_s(&self.options[i]))
+            }
+            i = i + 1
+        }
+        return out
+    }
+
+    fn open_menu(&mut self) {
+        self.open = true
+        self.query = ""
+        self.active = 0i64
+    }
+
+    /// 输入过滤：打开列表并把高亮移到第一个匹配项。
+    fn set_query(&mut self, text: str) {
+        self.query = copy_s(&text)
+        self.open = true
+        self.active = 0i64
+    }
+
+    fn key_down(&mut self) {
+        if !self.open {
+            self.open = true
+            return
+        }
+        let vis = self.visible()
+        if vis.len() == 0usize {
+            return
+        }
+        if self.active + 1i64 < vis.len() as i64 {
+            self.active = self.active + 1i64
+        }
+    }
+
+    fn key_up(&mut self) {
+        if self.active > 0i64 {
+            self.active = self.active - 1i64
+        }
+    }
+
+    /// Enter：选择当前高亮匹配项并关闭；返回选中标签（无匹配返回空）。
+    fn key_enter(&mut self): str {
+        if !self.open {
+            return ""
+        }
+        let vis = self.visible()
+        if vis.len() == 0usize || self.active < 0i64 || self.active >= vis.len() as i64 {
+            return ""
+        }
+        let lbl = copy_s(&vis[self.active as usize])
+        let mut i: usize = 0
+        while i < self.options.len() {
+            if self.options[i] == lbl {
+                self.selected = i as i64
+                self.open = false
+                self.query = ""
+                self.active = 0i64
+                break
+            }
+            i = i + 1
+        }
+        return lbl
+    }
+
+    /// 点击某选项：选中、关闭并保留值。
+    fn choose_label(&mut self, label: str) {
+        let mut i: usize = 0
+        while i < self.options.len() {
+            if self.options[i] == label {
+                self.selected = i as i64
+                self.open = false
+                self.query = ""
+                self.active = 0i64
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn close_menu(&mut self) {
+        self.open = false
+        self.query = ""
+    }
+}

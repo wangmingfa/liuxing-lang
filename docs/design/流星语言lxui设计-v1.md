@@ -1718,3 +1718,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `packages/lxui/popups.lx`：`TooltipState` 覆盖按目标自身延迟展示（切目标重新计时）、按下隐藏并抑制到离开、聚焦立即展示、锚点丢失隐藏、Escape 先关闭提示（消费则返回 true）；`place_tooltip` 按边与对齐计算提示矩形，空间不足翻到对侧并夹在窗口内；
 - 边界：当前为语义/状态层，未接入 `paint` 浮层绘制与 `dispatch` 命中路由；
 - 新增示例 `packages/lxui/examples/stage8_submenu`（`submenu=ok`）、`stage8_popups`（`popups=ok`）与回归。
+
+### 7.130 组合框 / 日历 / 树控件（combobox / calendar / tree）
+
+对照 cpui `combobox.rs`、`calendar.rs`、`tree.rs` 落地独立状态机（与绘制解耦）：
+
+- `packages/lxui/combobox.lx`：`ComboState` 覆盖占位与已选值、忽略大小写子串过滤、上下键移动高亮、Enter/点击选择并关闭；打开时清空查询；
+- `packages/lxui/calendar.lx`：`CalendarState` 覆盖固定 42 格（从当月 1 日起连续 6 周）、月份前后切换、点击/键盘按天、按周、按月移动、最小/最大可选日期边界与禁用星期；
+- `packages/lxui/tree.lx`：`TreeState` 覆盖点击选择、双击分支展开/折叠与叶子激活、方向键上下移动/右键展开进子项/左键折叠回父项、展开态按节点值保持（重排后仍作用于同一标签）；
+- 边界：当前为语义/状态层，未接入 `paint` 绘制与 `dispatch` 输入路由；虚拟化长树裁剪、IME 组合过滤等 cpui 边界未涵盖；
+- 新增示例 `packages/lxui/examples/stage8_combobox`（`combobox=ok`）、`stage8_calendar`（`calendar=ok`）、`stage8_tree`（`tree=ok`）与回归。

@@ -1,0 +1,117 @@
+// lxui 阶段 8 测试移植：Tree 选择/展开/键盘/按值展开（对照 cpui tree.rs 核心断言）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_tree/main.lx
+
+use lxui::tree::branch
+use lxui::tree::leaf
+use lxui::tree::TreeState
+
+fn sample(): TreeState {
+    let mut files: Vec<lxui::tree::TreeNode> = Vec::new()
+    files.push(leaf("main.rs"))
+    files.push(leaf("lib.rs"))
+    let mut roots: Vec<lxui::tree::TreeNode> = Vec::new()
+    roots.push(branch("src", files))
+    roots.push(leaf("README.md"))
+    return TreeState::new(roots)
+}
+
+fn labels(s: &TreeState): str {
+    let rows = s.rows()
+    let mut out = ""
+    let mut i: usize = 0
+    while i < rows.len() {
+        if i > 0usize { out = out + "," }
+        out = out + rows[i].label
+        i = i + 1
+    }
+    return out
+}
+
+fn main() {
+    let mut ok = true
+    let mut st = sample()
+    // 初始折叠只显示根；点击选择，双击分支展开，双击叶子激活
+    if labels(&st) != "src,README.md" { ok = false }
+    st.click("src")
+    if st.selected != "src" { ok = false }
+    st.double_click("src")
+    if !st.is_expanded(&"src") || labels(&st) != "src,main.rs,lib.rs,README.md" { ok = false }
+    st.double_click("README.md")
+    if st.activated != "README.md" || st.selected != "README.md" { ok = false }
+    if st.changes != 1i64 { ok = false }
+    // 方向键：Up/Down 移动；Left 折叠分支；Right 重新展开进入子项
+    let mut st2 = sample()
+    st2.click("src")
+    st2.key_down()
+    if st2.selected != "README.md" { ok = false }
+    st2.key_up()
+    st2.double_click("src")
+    st2.click("src")
+    st2.key_right()
+    if st2.selected != "main.rs" { ok = false }
+    st2.key_down()
+    if st2.selected != "lib.rs" { ok = false }
+    st2.key_up()
+    if st2.selected != "main.rs" { ok = false }
+    st2.key_down()
+    st2.key_down()
+    if st2.selected != "README.md" { ok = false }
+    st2.key_up()
+    if st2.selected != "lib.rs" { ok = false }
+    st2.key_up()
+    st2.key_up()
+    if st2.selected != "src" { ok = false }
+    st2.key_left()
+    if st2.is_expanded(&"src") || labels(&st2) != "src,README.md" { ok = false }
+    st2.key_right()
+    if !st2.is_expanded(&"src") || labels(&st2) != "src,main.rs,lib.rs,README.md" { ok = false }
+    // 展开态跟随节点值：重排根节点后 src 仍展开
+    let rows_before = st2.rows()
+    let moved = rows_before[0].label
+    let old = clone_nodes(&st2.nodes)
+    let nn = reorder(old)
+    st2.nodes = nn
+    if st2.selected == moved { ok = false }
+    if labels(&st2) != "README.md,src,main.rs,lib.rs" { ok = false }
+    if ok { println("tree=ok") } else { println("tree=bad") }
+}
+
+fn clone_nodes(src: &Vec<lxui::tree::TreeNode>): Vec<lxui::tree::TreeNode> {
+    let mut out: Vec<lxui::tree::TreeNode> = Vec::new()
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(copy_node(&src[i]))
+        i = i + 1
+    }
+    return out
+}
+
+fn reorder(src: Vec<lxui::tree::TreeNode>): Vec<lxui::tree::TreeNode> {
+    let mut out: Vec<lxui::tree::TreeNode> = Vec::new()
+    let mut i: usize = src.len()
+    while i > 0usize {
+        i = i - 1usize
+        out.push(copy_node(&src[i]))
+    }
+    return out
+}
+
+fn copy_node(n: &lxui::tree::TreeNode): lxui::tree::TreeNode {
+    let mut cs: Vec<lxui::tree::TreeNode> = Vec::new()
+    let mut i: usize = 0
+    while i < n.children.len() {
+        cs.push(copy_node(&n.children[i]))
+        i = i + 1
+    }
+    return lxui::tree::TreeNode { label: copy_str(&n.label), children: cs }
+}
+
+fn copy_str(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}

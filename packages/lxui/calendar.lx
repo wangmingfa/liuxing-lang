@@ -1,0 +1,236 @@
+// Calendar 状态机（对照 cpui calendar.rs 核心语义）：6 周网格、月份切换、日期选择、
+// 可禁用范围/星期、方向键按天/周/月移动。
+
+pub copy struct Date {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+}
+
+pub struct CalendarState {
+    pub year: i32,
+    pub month: i32,
+    pub selected: Date,
+    pub has_selected: bool,
+    pub min_year: i32,
+    pub min_month: i32,
+    pub min_day: i32,
+    pub max_year: i32,
+    pub max_month: i32,
+    pub max_day: i32,
+    pub disabled_weekday: i32,
+}
+
+fn is_leap(y: i32): bool {
+    if y % 400i32 == 0i32 { return true }
+    if y % 100i32 == 0i32 { return false }
+    return y % 4i32 == 0i32
+}
+
+fn dim(y: i32, m: i32): i32 {
+    if m == 2i32 {
+        if is_leap(y) { return 29i32 }
+        return 28i32
+    }
+    if m == 4i32 || m == 6i32 || m == 9i32 || m == 11i32 { return 30i32 }
+    return 31i32
+}
+
+/// 0=周日 .. 6=周六（Sakamoto）。
+fn weekday(y: i32, m: i32, d: i32): i32 {
+    let mut yy = y
+    let mut mm = m
+    if mm < 3i32 {
+        yy = yy - 1i32
+        mm = mm + 12i32
+    }
+    let t: i32 = [0i32, 3i32, 2i32, 5i32, 0i32, 3i32, 5i32, 1i32, 4i32, 6i32, 2i32, 4i32][(mm - 1i32) as usize]
+    let mut sum = yy + yy / 4i32 - yy / 100i32 + yy / 400i32 + t + d
+    if sum < 0i32 { sum = sum - 6i32 }
+    return sum % 7i32
+}
+
+fn mk(y: i32, m: i32, d: i32): Date {
+    return Date { year: y, month: m, day: d }
+}
+
+fn date_eq(a: &Date, b: &Date): bool {
+    return a.year == b.year && a.month == b.month && a.day == b.day
+}
+
+/// 日期序号（便于比较/禁用判断）。
+fn serial(d: &Date): i64 {
+    let mut y: i64 = d.year as i64
+    let mut m: i64 = d.month as i64
+    if m <= 2i64 {
+        y = y - 1i64
+        m = m + 12i64
+    }
+    let yy = y
+    let era = if yy >= 0i64 { yy / 400i64 } else { (yy - 399i64) / 400i64 }
+    let yoe = yy - era * 400i64
+    let mp = m + if m > 2i64 { -3i64 } else { 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + d.day as i64 - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    return era * 146097i64 + doe
+}
+
+fn next_day(d: &Date): Date {
+    let dd = d.day + 1i32
+    if dd <= dim(d.year, d.month) {
+        return mk(d.year, d.month, dd)
+    }
+    let mut m = d.month + 1i32
+    let mut y = d.year
+    if m > 12i32 {
+        m = 1i32
+        y = y + 1i32
+    }
+    return mk(y, m, 1i32)
+}
+
+fn prev_day(d: &Date): Date {
+    let dd = d.day - 1i32
+    if dd >= 1i32 {
+        return mk(d.year, d.month, dd)
+    }
+    let mut m = d.month - 1i32
+    let mut y = d.year
+    if m < 1i32 {
+        m = 12i32
+        y = y - 1i32
+    }
+    return mk(y, m, dim(y, m))
+}
+
+fn add_months(y: i32, m: i32, delta: i32): Date {
+    let mut total = (y * 12i32 + (m - 1i32)) + delta
+    let mut ny = total / 12i32
+    let mut nm = total % 12i32 + 1i32
+    if nm < 1i32 {
+        nm = nm + 12i32
+        ny = ny - 1i32
+    }
+    return mk(ny, nm, 1i32)
+}
+
+fn month_name(m: i32): str {
+    if m == 1i32 { return "January" }
+    if m == 2i32 { return "February" }
+    if m == 3i32 { return "March" }
+    if m == 4i32 { return "April" }
+    if m == 5i32 { return "May" }
+    if m == 6i32 { return "June" }
+    if m == 7i32 { return "July" }
+    if m == 8i32 { return "August" }
+    if m == 9i32 { return "September" }
+    if m == 10i32 { return "October" }
+    if m == 11i32 { return "November" }
+    return "December"
+}
+
+impl CalendarState {
+    fn new(year: i32, month: i32): CalendarState {
+        return CalendarState {
+            year: year,
+            month: month,
+            selected: mk(year, month, 1i32),
+            has_selected: false,
+            min_year: 1i32,
+            min_month: 1i32,
+            min_day: 1i32,
+            max_year: 2100i32,
+            max_month: 12i32,
+            max_day: 31i32,
+            disabled_weekday: -1i32,
+        }
+    }
+
+    fn heading(&self): str {
+        return month_name(self.month) + " " + to_string(self.year as i64)
+    }
+
+    /// 6 周 42 格，从包含首周的周日起。
+    fn cells(&self): Vec<Date> {
+        let first = mk(self.year, self.month, 1i32)
+        let off = weekday(self.year, self.month, 1i32)
+        let mut cur = first
+        let mut k: i32 = 0
+        while k < off {
+            let nc = prev_day(&cur)
+            cur = nc
+            k = k + 1
+        }
+        let mut out: Vec<Date> = Vec::new()
+        let mut i: i32 = 0
+        while i < 42 {
+            out.push(cur)
+            let nc = next_day(&cur)
+            cur = nc
+            i = i + 1
+        }
+        return out
+    }
+
+    fn is_enabled(&self, d: &Date): bool {
+        let lo = serial(&mk(self.min_year, self.min_month, self.min_day))
+        let hi = serial(&mk(self.max_year, self.max_month, self.max_day))
+        let s = serial(d)
+        if s < lo || s > hi {
+            return false
+        }
+        if self.disabled_weekday >= 0i32 && weekday(d.year, d.month, d.day) == self.disabled_weekday {
+            return false
+        }
+        return true
+    }
+
+    /// 点击某日期：禁用或越界时拒绝并返回 false；否则选中并切到其月份。
+    fn click(&mut self, d: Date): bool {
+        if !self.is_enabled(&d) {
+            return false
+        }
+        self.selected = d
+        self.has_selected = true
+        self.year = d.year
+        self.month = d.month
+        return true
+    }
+
+    fn prev_month(&mut self) {
+        let n = add_months(self.year, self.month, -1i32)
+        self.year = n.year
+        self.month = n.month
+    }
+
+    fn next_month(&mut self) {
+        let n = add_months(self.year, self.month, 1i32)
+        self.year = n.year
+        self.month = n.month
+    }
+
+    /// 键盘移动：按天（左右）、按周（上下）或按月（左右+shift 语义的单步月份）。
+    fn move_days(&mut self, delta: i32): bool {
+        let mut d = self.selected
+        let step = if delta > 0i32 { 1i32 } else { -1i32 }
+        let n = if delta > 0i32 { delta } else { -delta }
+        let mut i: i32 = 0
+        while i < n {
+            if step > 0i32 {
+                let nd = next_day(&d)
+                d = nd
+            } else {
+                let nd = prev_day(&d)
+                d = nd
+            }
+            i = i + 1
+        }
+        return self.click(d)
+    }
+
+    fn move_months(&mut self, delta: i32): bool {
+        let n = add_months(self.selected.year, self.selected.month, delta)
+        let d = mk(n.year, n.month, self.selected.day)
+        return self.click(d)
+    }
+}

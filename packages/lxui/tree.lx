@@ -1,0 +1,277 @@
+// Tree 状态机（对照 cpui tree.rs 核心语义）：点击选择、双击分支展开/叶子激活、
+// 方向键导航（上下移动、右键展开/进子项、左键折叠/回父项）、按值保持展开态。
+
+pub struct TreeNode {
+    pub label: str,
+    pub children: Vec<TreeNode>,
+}
+
+pub copy struct TreeRow {
+    pub label: str,
+    pub depth: i32,
+}
+
+pub struct TreeState {
+    pub nodes: Vec<TreeNode>,
+    pub expanded: Vec<str>,
+    pub selected: str,
+    pub activated: str,
+    pub changes: i64,
+}
+
+fn copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+fn copy_nodes(src: &Vec<TreeNode>): Vec<TreeNode> {
+    let mut out: Vec<TreeNode> = Vec::new()
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(copy_node(&src[i]))
+        i = i + 1
+    }
+    return out
+}
+
+fn copy_node(n: &TreeNode): TreeNode {
+    return TreeNode { label: copy_s(&n.label), children: copy_nodes(&n.children) }
+}
+
+fn find_node(items: &Vec<TreeNode>, label: &str): i64 {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i].label == *label {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1i64
+}
+
+fn contains_node(items: &Vec<TreeNode>, label: &str): bool {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i].label == *label {
+            return true
+        }
+        if contains_node(&items[i].children, label) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn is_branch_in(items: &Vec<TreeNode>, label: &str): bool {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i].label == *label {
+            return items[i].children.len() > 0usize
+        }
+        if is_branch_in(&items[i].children, label) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn leaf(label: str): TreeNode {
+    return TreeNode { label: copy_s(&label), children: Vec::new() }
+}
+
+pub fn branch(label: str, children: Vec<TreeNode>): TreeNode {
+    return TreeNode { label: copy_s(&label), children: children }
+}
+
+impl TreeState {
+    fn new(nodes: Vec<TreeNode>): TreeState {
+        return TreeState { nodes: nodes, expanded: Vec::new(), selected: "", activated: "", changes: 0i64 }
+    }
+
+    fn has(&self, label: &str): bool {
+        return contains_node(&self.nodes, label)
+    }
+
+    fn is_branch(&self, label: &str): bool {
+        return is_branch_in(&self.nodes, label)
+    }
+
+    fn is_expanded(&self, label: &str): bool {
+        let mut i: usize = 0
+        while i < self.expanded.len() {
+            if self.expanded[i] == *label {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn expand(&mut self, label: str) {
+        if self.is_expanded(&label) {
+            return
+        }
+        self.expanded.push(copy_s(&label))
+        self.changes = self.changes + 1i64
+    }
+
+    fn collapse(&mut self, label: &str) {
+        let mut kept: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < self.expanded.len() {
+            if self.expanded[i] != *label {
+                kept.push(copy_s(&self.expanded[i]))
+            }
+            i = i + 1
+        }
+        self.expanded = kept
+        self.changes = self.changes + 1i64
+    }
+
+    /// 展开态跟随节点值（重排/移动节点后仍作用于同一标签）。
+    fn rows(&self): Vec<TreeRow> {
+        let mut out: Vec<TreeRow> = Vec::new()
+        append_rows(&self.nodes, &self.expanded, 0i32, &mut out)
+        return out
+    }
+
+    fn select(&mut self, label: str) {
+        if self.has(&label) {
+            self.selected = copy_s(&label)
+        }
+    }
+
+    /// 单击选择某行。
+    fn click(&mut self, label: str) {
+        if self.has(&label) {
+            self.selected = copy_s(&label)
+        }
+    }
+
+    /// 双击：分支切换展开/折叠，叶子选中并激活。
+    fn double_click(&mut self, label: str) {
+        if !self.has(&label) {
+            return
+        }
+        self.selected = copy_s(&label)
+        if self.is_branch(&label) {
+            if self.is_expanded(&label) {
+                self.collapse(&label)
+            } else {
+                self.expand(label)
+            }
+        } else {
+            self.activated = copy_s(&label)
+        }
+    }
+
+    fn index_of(&self, rows: &Vec<TreeRow>, label: &str): i64 {
+        let mut i: usize = 0
+        while i < rows.len() {
+            if rows[i].label == *label {
+                return i as i64
+            }
+            i = i + 1
+        }
+        return -1i64
+    }
+
+    fn key_down(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize {
+            return
+        }
+        let idx = self.index_of(&rows, &self.selected)
+        let ni: usize = if idx < 0i64 { 0usize } else {
+            if idx as usize + 1usize < rows.len() { idx as usize + 1usize } else { idx as usize }
+        }
+        self.selected = copy_s(&rows[ni].label)
+    }
+
+    fn key_up(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize {
+            return
+        }
+        let idx = self.index_of(&rows, &self.selected)
+        let ni: usize = if idx <= 0i64 { 0usize } else { idx as usize - 1usize }
+        self.selected = copy_s(&rows[ni].label)
+    }
+
+    /// 右键：折叠态分支展开并选中首子项；已展开移到首子项；叶子不动。
+    fn key_right(&mut self) {
+        let rows = self.rows()
+        let sel = copy_s(&self.selected)
+        let idx = self.index_of(&rows, &sel)
+        if idx < 0i64 {
+            return
+        }
+        let cur = idx as usize
+        if self.is_branch(&sel) {
+            if !self.is_expanded(&sel) {
+                self.expand(sel)
+                let rows2 = self.rows()
+                let idx2 = self.index_of(&rows2, &self.selected)
+                if idx2 >= 0i64 && idx2 as usize + 1usize < rows2.len() {
+                    self.selected = copy_s(&rows2[idx2 as usize + 1usize].label)
+                }
+            } else if cur + 1usize < rows.len() && rows[cur + 1usize].depth > rows[cur].depth {
+                self.selected = copy_s(&rows[cur + 1usize].label)
+            }
+        }
+    }
+
+    /// 左键：展开分支折叠；否则移到可见父行；根行不动。
+    fn key_left(&mut self) {
+        let rows = self.rows()
+        let sel = copy_s(&self.selected)
+        let idx = self.index_of(&rows, &sel)
+        if idx < 0i64 {
+            return
+        }
+        if self.is_branch(&sel) && self.is_expanded(&sel) {
+            self.collapse(&sel)
+            return
+        }
+        let cur = idx as usize
+        if rows[cur].depth == 0i32 {
+            return
+        }
+        let want = rows[cur].depth - 1i32
+        let mut i: usize = cur
+        while i > 0usize {
+            i = i - 1usize
+            if rows[i].depth == want {
+                self.selected = copy_s(&rows[i].label)
+                return
+            }
+        }
+    }
+}
+
+fn append_rows(items: &Vec<TreeNode>, expanded: &Vec<str>, depth: i32, out: &mut Vec<TreeRow>) {
+    let mut i: usize = 0
+    while i < items.len() {
+        let lbl = copy_s(&items[i].label)
+        out.push(TreeRow { label: copy_s(&lbl), depth: depth })
+        let mut is_open = false
+        let mut k: usize = 0
+        while k < expanded.len() {
+            if expanded[k] == lbl {
+                is_open = true
+            }
+            k = k + 1
+        }
+        if is_open && items[i].children.len() > 0usize {
+            append_rows(&items[i].children, expanded, depth + 1i32, out)
+        }
+        i = i + 1
+    }
+}

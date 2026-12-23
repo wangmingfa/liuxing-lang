@@ -878,3 +878,6 @@ env.sh                非交互 shell 的工具链路径
 185. lxui 平滑滚动（滚动容器标记、缓动滚动、无动效立即跳转、按下取消、多容器并行），新增 `stage8_scroll_smooth` 示例与回归。
 186. lxui 子菜单状态机（悬停/键盘/复选/逐级关闭，`submenu.lx`），新增 `stage8_submenu` 示例与回归。
 187. lxui 弹层/工具提示状态机（延迟、焦点立即展示、按下抑制、Escape、边/对齐放置，`popups.lx`），新增 `stage8_popups` 示例与回归。
+188. lxui ComboBox 状态机（占位/过滤/键盘/选择，`combobox.lx`），新增 `stage8_combobox` 示例与回归。
+189. lxui Calendar 状态机（6 周网格/月份切换/键盘/禁用边界，`calendar.lx`），新增 `stage8_calendar` 示例与回归。
+190. lxui Tree 状态机（选择/展开/键盘导航/按值展开，`tree.lx`），新增 `stage8_tree` 示例与回归。

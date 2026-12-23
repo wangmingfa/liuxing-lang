@@ -2542,3 +2542,18 @@ fn stage8_submenu_ports_cpui_submenu_assertions() {
 fn stage8_popups_ports_cpui_popups_core_assertions() {
     run_lxui_demo("stage8_popups", &["popups=ok"]);
 }
+
+#[test]
+fn stage8_combobox_ports_cpui_combobox_core_assertions() {
+    run_lxui_demo("stage8_combobox", &["combobox=ok"]);
+}
+
+#[test]
+fn stage8_calendar_ports_cpui_calendar_core_assertions() {
+    run_lxui_demo("stage8_calendar", &["calendar=ok"]);
+}
+
+#[test]
+fn stage8_tree_ports_cpui_tree_core_assertions() {
+    run_lxui_demo("stage8_tree", &["tree=ok"]);
+}

@@ -1,0 +1,51 @@
+// lxui 阶段 8 测试移植：Calendar 网格/月份切换/键盘/禁用日期（对照 cpui calendar.rs 核心断言）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_calendar/main.lx
+
+use lxui::calendar::CalendarState
+use lxui::calendar::Date
+
+fn main() {
+    let mut ok = true
+    let mut st = CalendarState::new(2026i32, 3i32)
+    // 6 周网格：2026-03 从周日开始，末格 2026-04-04
+    if st.heading() != "March 2026" { ok = false }
+    let cells = st.cells()
+    if cells.len() != 42usize { ok = false }
+    if cells[0].year != 2026i32 || cells[0].month != 3i32 || cells[0].day != 1i32 { ok = false }
+    if cells[41].month != 4i32 || cells[41].day != 11i32 { ok = false }
+    // 点击选择并切月；月箭头前后翻
+    let mut picked = Date { year: 2026i32, month: 3i32, day: 15i32 }
+    let clicked = st.click(picked)
+    if !clicked || !st.has_selected { ok = false }
+    if st.selected.day != 15i32 { ok = false }
+    st.next_month()
+    if st.heading() != "April 2026" { ok = false }
+    st.prev_month()
+    st.prev_month()
+    if st.heading() != "February 2026" { ok = false }
+    st.next_month()
+    if st.selected.month != 3i32 { ok = false }
+    // 键盘按天/按周/按月
+    st.click(picked)
+    st.move_days(1i32)
+    if st.selected.day != 16i32 { ok = false }
+    st.move_days(7i32)
+    if st.selected.day != 23i32 { ok = false }
+    st.move_days(-7i32)
+    if st.selected.day != 16i32 { ok = false }
+    st.move_months(1i32)
+    if st.selected.month != 4i32 || st.selected.day != 16i32 { ok = false }
+    st.move_months(-1i32)
+    if st.selected.month != 3i32 { ok = false }
+    // 最小可选择日期边界与禁用星期：拒绝选择且不改变当前值
+    st.min_year = 2026i32
+    st.min_month = 3i32
+    st.min_day = 5i32
+    if st.is_enabled(&Date { year: 2026i32, month: 3i32, day: 4i32 }) { ok = false }
+    if st.click(Date { year: 2026i32, month: 3i32, day: 4i32 }) { ok = false }
+    if st.selected.day != 16i32 { ok = false }
+    st.disabled_weekday = 6i32
+    if st.is_enabled(&Date { year: 2026i32, month: 3i32, day: 7i32 }) { ok = false }
+    if st.click(Date { year: 2026i32, month: 3i32, day: 7i32 }) { ok = false }
+    if ok { println("calendar=ok") } else { println("calendar=bad") }
+}
