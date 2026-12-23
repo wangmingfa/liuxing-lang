@@ -1,0 +1,82 @@
+// lxui 阶段 8 测试移植：容器字体继承（字重/斜体/等宽，对照 cpui font_inheritance.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_font_inheritance/main.lx
+
+use lxui::color::Color
+use lxui::paint::render_widget
+use lxui::style::Place
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn hash_of(root: Widget): u64 {
+    let bmp = render_widget(&root, 240.0f32, 80.0f32, Color::hex(0xffffff), &Theme::light(), 1.0f32)
+    let mut h: u64 = 1469598103934665603u64
+    let mut i: usize = 0
+    while i < bmp.pixels.len() {
+        h = (h ^ (bmp.pixels[i] as u64)) * 1099511628211u64
+        i = i + 1
+    }
+    return h
+}
+
+fn wrap(style: Style, child: Widget): Widget {
+    let mut c: Vec<Widget> = Vec::new()
+    c.push(child)
+    return Widget::container(style, c)
+}
+
+fn text_in(style: Style): Widget {
+    return wrap(style, Widget::text(Style::default(), "Total", 20.0f32, Color::black()))
+}
+
+fn rich_node(style: Style): Widget {
+    let mut sp: Vec<lxui::widget::TextSpan> = Vec::new()
+    sp.push(lxui::widget::TextSpan { text: "Total", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: lxui::widget::SpanKind::Text })
+    return wrap(style, Widget::rich_spans(sp, 20.0f32, false, 0u32))
+}
+
+fn floating(): Widget {
+    let mut ov: Vec<Widget> = Vec::new()
+    ov.push(Widget::text(Style::default(), "Total", 20.0f32, Color::black()))
+    return Widget::overlay(ov).float(Place::At(10.0f32, 40.0f32))
+}
+
+fn own_font_root(style: Style): Widget {
+    let mut c: Vec<Widget> = Vec::new()
+    c.push(Widget::heading("Account", 22.0f32, Color::black()))
+    c.push(Widget::title("Settings", 28.0f32, Color::black()))
+    c.push(Widget::button("Save", "default"))
+    return Widget::container(style, c)
+}
+
+fn main() {
+    let plain = hash_of(text_in(Style::column()))
+    let weight = hash_of(text_in(Style::column().font_semibold()))
+    let own_weight = hash_of(wrap(Style::column().font_semibold(), Widget::text(Style::default().font_normal(), "Total", 20.0f32, Color::black())))
+    let italic = hash_of(text_in(Style::column().italic()))
+    let upright_text = hash_of(wrap(Style::column().italic(), Widget::text(Style::default().not_italic(), "Total", 20.0f32, Color::black())))
+    let upright_container = hash_of(wrap(Style::column().italic(), wrap(Style::column().not_italic(), Widget::text(Style::default(), "Total", 20.0f32, Color::black()))))
+    let mono = hash_of(text_in(Style::column().mono()))
+
+    let mut ok = true
+    if weight == plain { ok = false }
+    if own_weight != plain { ok = false }
+    if italic == plain { ok = false }
+    if upright_text != plain { ok = false }
+    if upright_container != plain { ok = false }
+    if mono == plain { ok = false }
+
+    let rich = hash_of(rich_node(Style::column()))
+    let rich_weight = hash_of(rich_node(Style::column().font_semibold()))
+    if rich_weight == rich { ok = false }
+
+    let own_out = hash_of(own_font_root(Style::column()))
+    let own_in = hash_of(own_font_root(Style::column().font_black().italic().mono()))
+    if own_in != own_out { ok = false }
+
+    let apart = hash_of(wrap(Style::column().font_black(), floating()))
+    let alone = hash_of(wrap(Style::column(), floating()))
+    if apart != alone { ok = false }
+
+    if ok { println("font_inheritance=ok") } else { println("font_inheritance=bad") }
+}

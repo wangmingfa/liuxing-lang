@@ -1098,6 +1098,79 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
     }
 }
 
+fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color, wrap: bool, clamp: u32, align: &Align, scale: f32, spacing: f32, line_h: f32, weight: u16, italic: bool, mono: bool) {
+    let fs = size * scale
+    let bold_on = weight >= 600u16
+    let sp = if mono { spacing + 1.0f32 } else { spacing }
+    if fs <= 0.0f32 || rect.is_empty() {
+        return
+    }
+    let gs = graphemes(text)
+    let lh = line_height_with(size, scale, line_h)
+    let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, sp, clamp)
+    let ell = grapheme_advance("…", size, scale)
+    let mut ell_w = ell
+    if rect.width > 0.0f32 && ell_w > rect.width {
+        ell_w = rect.width
+    }
+    let mut y = rect.y
+    let mut li: usize = 0
+    while li < lines.len() {
+        let line = lines[li]
+        if y + fs > rect.bottom() {
+            return
+        }
+        let rtl = paragraph_rtl(&gs, line.start)
+        let lx = line_x(rect, line.width, align, rtl)
+        let last_trunc = truncated && li + 1usize == lines.len()
+        let mut text_lx = lx
+        if last_trunc && rtl {
+            let mut gap = 0.0f32
+            if line.end > line.start {
+                gap = spacing * scale
+            }
+            text_lx = lx + ell_w + gap
+        }
+        let offs = line_offsets(&gs, line.start, line.end, size, scale, sp, rtl)
+        let order = line_visual_order(&gs, line.start, line.end)
+        let mut k: usize = 0
+        while k < order.len() {
+            let idx = order[k]
+            let g = gs[idx]
+            let x = text_lx + offs[idx - line.start]
+            let adv = grapheme_advance(g, size, scale)
+            let cp = first_codepoint(g)
+            let mir = rtl && mirror_codepoint(cp) != cp
+            let gi = find_glyph(cp as i32)
+            if gi >= 0 {
+                let gw = glyph_cache[gi as usize].width
+                let gh = glyph_cache[gi as usize].height
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, italic, bold_on, mir)
+            } else if has_glyph(cp) {
+                let mut rows = if bold_on { glyph_rows_bold(cp) } else { glyph_rows(cp) }
+                if mir {
+                    rows = mirror_rows(rows)
+                }
+                paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, italic, false)
+            } else {
+                let gr = Rect::new(x, y, adv * 0.8f32, fs)
+                let rad = (scale * 1.0f32).min(fs * 0.2f32)
+                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+            }
+            k = k + 1
+        }
+        if last_trunc {
+            if rtl {
+                paint_ellipsis_w(&mut * bmp, lx, y, size, scale, color, ell_w)
+            } else {
+                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, y, size, scale, color, ell_w)
+            }
+        }
+        y = y + lh
+        li = li + 1
+    }
+}
+
 /// 供 SVG 等矢量栅格化器在画布任意位置绘制单行文本（`x`,`y` 为左上角，size 已含缩放）。
 pub fn draw_text_at(bmp: &mut Bitmap, x: f32, y: f32, text: str, size: f32, color: Color) {
     if size <= 0.0f32 || text.len() == 0usize {
@@ -1155,7 +1228,7 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
     }
 }
 
-fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool) {
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, inh_weight: u16, inh_italic: bool) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
@@ -1247,9 +1320,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         while gi < sg.len() {
             gs.push(sg[gi])
             colors.push(fg)
-            bolds.push(spans[si].bold)
+            bolds.push(spans[si].bold || inh_weight >= 600u16)
             underlines.push(ul)
-            italics.push(spans[si].italic)
+            italics.push(spans[si].italic || inh_italic)
             strikes.push(spans[si].strike)
             has_bgs.push(hb)
             bg_colors.push(bgc)
@@ -3161,7 +3234,7 @@ fn paint_scroll_overlay(bmp: &mut Bitmap, w: &Widget, rect: &Rect, theme: &Theme
     }
 }
 
-fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32, field_invalid: bool) {
+fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32, field_invalid: bool, f_weight: u16, f_italic: bool, f_mono: bool) {
     let pad = st.padding
     let content = Rect::from_ltrb(
         rect.x + pad.left * scale,
@@ -3176,14 +3249,14 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             if w.sel_start < w.sel_end {
                 paint_text_selection(&mut * bmp, &content, text, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_text(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale, w.letter_spacing, w.line_height)
+            paint_text_styled(&mut * bmp, &content, text, size, color, wrap, line_clamp, &st.text_align, scale, w.letter_spacing, w.line_height, f_weight, f_italic, f_mono)
         }
         Content::RichText { spans, size, wrap, line_clamp } => {
             if w.sel_start < w.sel_end {
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused)
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, f_weight, f_italic)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)
@@ -3445,7 +3518,7 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
     return r
 }
 
-fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool) {
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8) {
     let mut local_theme = *theme
     match &w.theme_override {
         Option::Some(t) => {
@@ -3472,6 +3545,22 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         }
         _ => {}
     }
+    let mut base_w = inh_weight
+    let mut base_i = inh_italic
+    let mut base_f = inh_family
+    match &w.content {
+        Content::Overlay => {
+            base_w = 400u16
+            base_i = 0i8
+            base_f = 0i8
+        }
+        _ => {}
+    }
+    let eff_w = if st.font_weight != 0u16 { st.font_weight } else { base_w }
+    let eff_i_code = if st.font_italic != 0i8 { st.font_italic } else { base_i }
+    let eff_i = eff_i_code == 1i8
+    let eff_f_code = if st.font_family != 0i8 { st.font_family } else { base_f }
+    let eff_mono = eff_f_code == 1i8
     match &st.shadow {
         Option::Some(sh) => {
             paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
@@ -3497,11 +3586,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let loy = oy + ly
         let lrect = Rect::new(rect.x - lx, rect.y - ly, rect.width, rect.height)
         paint_box(&mut layer, st, &lrect, scale)
-        paint_content(&mut layer, w, st, &lrect, theme, scale, field_invalid)
+        paint_content(&mut layer, w, st, &lrect, theme, scale, field_invalid, eff_w, eff_i, eff_mono)
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid)
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code)
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
@@ -3540,11 +3629,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         return
     }
     paint_box(&mut * bmp, st, &rect, scale)
-    paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid)
+    paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono)
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid)
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code)
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
@@ -3555,7 +3644,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
     let mut cursor: usize = 0
-    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false)
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8)
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

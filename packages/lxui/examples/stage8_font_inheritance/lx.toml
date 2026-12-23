@@ -1,0 +1,10 @@
+[package]
+name = "stage8_font_inheritance"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_font_inheritance"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

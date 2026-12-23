@@ -1168,6 +1168,43 @@ impl Widget {
         return w
     }
 
+    /// 文本/容器字重（样式层，容器会继承给后代文本）。
+    fn font_normal(self): Widget {
+        let mut w = self
+        w.style.font_weight = 400u16
+        return w
+    }
+
+    fn font_semibold(self): Widget {
+        let mut w = self
+        w.style.font_weight = 600u16
+        return w
+    }
+
+    fn font_black(self): Widget {
+        let mut w = self
+        w.style.font_weight = 900u16
+        return w
+    }
+
+    fn italic(self): Widget {
+        let mut w = self
+        w.style.font_italic = 1i8
+        return w
+    }
+
+    fn not_italic(self): Widget {
+        let mut w = self
+        w.style.font_italic = 2i8
+        return w
+    }
+
+    fn mono(self): Widget {
+        let mut w = self
+        w.style.font_family = 1i8
+        return w
+    }
+
     fn ignores_pointer(self, on: bool): Widget {
         let mut w = self
         w.ignores_pointer = on
@@ -1578,14 +1615,14 @@ impl Widget {
 
     /// 标题文本（`heading`），比正文大的字号。
     fn heading(content: str, size: f32, color: Color): Widget {
-        let style = Style::default().w_fill()
+        let style = Style::default().w_fill().font_normal().not_italic().font_plain()
         let w = Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
         return w.with_a11y_role(11)
     }
 
     /// 大标题文本（`title`），最大字号。
     fn title(content: str, size: f32, color: Color): Widget {
-        let style = Style::default().w_fill()
+        let style = Style::default().w_fill().font_normal().not_italic().font_plain()
         return Widget::new(style, Content::Text { text: content, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
     }
 

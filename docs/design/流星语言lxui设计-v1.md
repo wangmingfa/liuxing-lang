@@ -1674,3 +1674,11 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `Widget::field` 支持 `.required()`（标签绘制 `*`，无障碍 `A11yState.required` 向下传导到全部子控件，不生成独立的 `"*"` 文本节点）；
 - 支持 `.error(msg)` 与 `.error_frame(on)`：字段进入错误态时子文本输入框外框改用 `theme.danger`；`error_frame(false)` 只保留错误数据、不画红框，不影响其它字段；
 - 新增示例 `packages/lxui/examples/stage8_form`（`form_required=ok`、`form_error=ok`）与回归 `stage8_form_ports_cpui_form_required_and_error_assertions`。
+
+### 7.125 容器字体继承
+
+对照 cpui `font_inheritance.rs` 补全字体继承语义：
+
+- `Style` 新增 `font_weight`（0 继承 / 400 普通 / 600 semibold / 900 black）、`font_italic`（0 继承 / 1 斜体 / 2 直立）、`font_family`（0 继承 / 1 mono / 2 plain），对应 `font_normal`/`font_semibold`/`font_black`/`italic`/`not_italic`/`mono`/`font_plain` 构造器；`Widget` 提供同名链式覆盖；
+- 绘制时 `paint_node` 沿树传递继承字体，`paint_text_styled` 按字重选粗体点阵、按斜体切变、按等宽加宽字距；富文本 run 继承容器字重/斜体；`heading`/`title`/`button` 保有自己的默认字体；`Overlay` 浮层重置继承；
+- 新增示例 `packages/lxui/examples/stage8_font_inheritance`（`font_inheritance=ok`）与回归。

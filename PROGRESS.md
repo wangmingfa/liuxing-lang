@@ -868,3 +868,5 @@ env.sh                非交互 shell 的工具链路径
 180. CFF DICT 实数与 Type2 255 16.16 定点数，新增 `pdf_cff_fixed=ok`。
 
 181. lxui Form / Field 必填与错误态（无障碍 required 传导、error 红框与 error_frame 开关），新增 `stage8_form` 示例与回归。
+
+182. lxui 容器字体继承（字重/斜体/等宽沿树继承与显式覆盖、富文本继承、标题/按钮自有字体、Overlay 重置），新增 `stage8_font_inheritance` 示例与回归。

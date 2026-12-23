@@ -472,6 +472,12 @@ pub struct Style {
     pub margin: Edges,
     pub absolute: bool,
     pub inset: Inset,
+    /// 字体字重：0 继承父容器，100..900 显式指定（400 普通、600 semibold、900 black）。
+    pub font_weight: u16,
+    /// 字体斜体：0 继承父容器，1 斜体，2 直立（not_italic）。
+    pub font_italic: i8,
+    /// 字体族：0 继承父容器，1 等宽（mono），2 比例（plain）。
+    pub font_family: i8,
 }
 
 /// 权重清洗：非正或非有限值回退 1.0（对齐 cpui `sanitize_weight`）。
@@ -947,6 +953,9 @@ impl Style {
             margin: Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 },
             absolute: false,
             inset: Inset::none(),
+            font_weight: 0,
+            font_italic: 0,
+            font_family: 0,
         }
     }
 
@@ -1032,6 +1041,9 @@ impl Style {
             margin: self.margin,
             absolute: self.absolute,
             inset: self.inset.dup(),
+            font_weight: self.font_weight,
+            font_italic: self.font_italic,
+            font_family: self.font_family,
         }
     }
 
@@ -1060,6 +1072,55 @@ impl Style {
     /// 竖排容器，左上对齐。
     fn column(): Style {
         return Style::default()
+    }
+
+    /// 字重：普通（显式 400，覆盖继承）。
+    fn font_normal(self): Style {
+        let mut s = self
+        s.font_weight = 400u16
+        return s
+    }
+
+    /// 字重：半粗（600）。
+    fn font_semibold(self): Style {
+        let mut s = self
+        s.font_weight = 600u16
+        return s
+    }
+
+    /// 字重：黑体（900）。
+    fn font_black(self): Style {
+        let mut s = self
+        s.font_weight = 900u16
+        return s
+    }
+
+    /// 斜体（继承给后代文本）。
+    fn italic(self): Style {
+        let mut s = self
+        s.font_italic = 1i8
+        return s
+    }
+
+    /// 关闭斜体（显式直立，覆盖继承）。
+    fn not_italic(self): Style {
+        let mut s = self
+        s.font_italic = 2i8
+        return s
+    }
+
+    /// 等宽字体族。
+    fn mono(self): Style {
+        let mut s = self
+        s.font_family = 1i8
+        return s
+    }
+
+    /// 显式比例字体族（覆盖继承）。
+    fn font_plain(self): Style {
+        let mut s = self
+        s.font_family = 2i8
+        return s
     }
 
     /// 水平/垂直间距（`gap_x`/`gap_y` 覆盖通用 `gap`）。
