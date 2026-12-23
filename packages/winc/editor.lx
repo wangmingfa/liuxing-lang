@@ -1968,6 +1968,8 @@ impl Editor {
                 self.ensure_cursor_visible()
                 return true
             },
+            Key::Undo => { return self.undo() },
+            Key::Redo => { return self.redo() },
             Key::Ch { c } => {
                 let mut cs: Vec<char> = Vec::new()
                 cs.push(c)
