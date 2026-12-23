@@ -2478,6 +2478,56 @@ fn inflate_zlib(zdata: &[u8], limit: usize): Option<Vec<u8>> {
     return Option::Some(out)
 }
 
+/// 解压 zlib 包装的 deflate 流（zlib 头 + Adler-32 校验，含 `limit` 输出上限）。
+/// 供文档/预览等上层读取压缩内容复用。
+pub fn inflate_zlib_stream(data: &[u8], limit: usize): Option<Vec<u8>> {
+    return inflate_zlib(data, limit)
+}
+
+/// 解压裸 deflate 流（无 zlib 头与 Adler-32，ZIP 条目压缩格式使用），含 `limit` 输出上限。
+pub fn inflate_raw_deflate(data: &[u8], limit: usize): Option<Vec<u8>> {
+    let mut payload: Vec<u8> = Vec::new()
+    let mut pi = 0usize
+    while pi < data.len() {
+        payload.push(data[pi])
+        pi = pi + 1usize
+    }
+    let mut br = BitReader::new(payload)
+    let mut out: Vec<u8> = Vec::new()
+    let mut final_block = false
+    while !final_block {
+        final_block = br.read_bits(1) == 1
+        let btype = br.read_bits(2)
+        if btype == 0 {
+            br.align_byte()
+            let len = br.read_bits(16)
+            let nlen = br.read_bits(16)
+            if ((len ^ 0xFFFF) & 0xFFFF) != nlen {
+                return Option::None
+            }
+            let mut k = 0
+            while k < len {
+                out.push(br.read_bits(8) as u8)
+                k = k + 1
+                if out.len() > limit {
+                    return Option::None
+                }
+            }
+        } else if btype == 1 || btype == 2 {
+            let tables = if btype == 1 { fixed_tables() } else { read_dynamic_tables(&mut br) }
+            let t = tables?
+            let lit_h = t.0
+            let dist_h = t.1
+            if !inflate_block(&mut br, &lit_h, &dist_h, &mut out, limit) {
+                return Option::None
+            }
+        } else {
+            return Option::None
+        }
+    }
+    return Option::Some(out)
+}
+
 fn paeth(a: i32, b: i32, c: i32): i32 {
     let p = a + b - c
     let pa = (p - a).abs()

@@ -50,6 +50,7 @@ use lxui::damage::FrameState
 use lxui::layout::layout_widget_themed
 use lxui::response::FrameOutput
 use lxui::dsl::column
+use lxui::dsl::image
 use lxui::dsl::menu_bar
 use lxui::dsl::menu_item
 use lxui::dsl::rich_spans
@@ -64,8 +65,6 @@ use lxui::paint::render_widget
 use lxui::png::encode
 use lxui::style::Style
 use lxui::theme::Theme
-use lxui::widget::ImageFit
-use lxui::widget::ImageScale
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 
@@ -668,16 +667,11 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             img_h = 120.0f32
         }
         let img_w = pw - 16.0f32
-        // `ui` DSL 的 <image> 目前只暴露 Fill + Nearest；PNG 预览需要保持宽高比
-        // （Contain）与 Bilinear 采样，故直接构造 Widget（见设计稿 §4/§6）。
-        body.push(Widget::image_scaled(
-                Style::row().w_fill().h(img_h).bg(theme.muted),
-                img_w,
-                img_h,
-                doc.image_path,
-                ImageFit::Contain,
-                ImageScale::Bilinear,
-            ))
+        // 预览图用 `ui` DSL 声明：Contain 保持宽高比 + Bilinear 平滑缩放。
+        let img_frag = ui`<image src="${doc.image_path}" w="${img_w}" h="${img_h}" fit="contain" sampling="bilinear"/>`
+        for iw in img_frag {
+            body.push(iw)
+        }
     }
     let mut i = 0usize
     let line_count = doc.lines.len()

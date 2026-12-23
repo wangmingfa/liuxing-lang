@@ -31,7 +31,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 | 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存 |
 | 文本栈 | `text.lx`、`bidi.lx`、`linebreak.lx`、`shaping.lx`、`textlayout.lx` | 字素簇、UAX #9 双向重排、UAX #14 断行、HarfBuzz 可选 shaping、折行/对齐排版 |
 | 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
-| DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`） |
+| DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`；`<image>` 支持 `fit`/`sampling` 属性） |
 | 测试工具 | `frame/`、`tools/` | 帧断言/快照辅助与对拍脚本 |
 | 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`stage8_*` 等 40 余个可运行示例 |
 

@@ -901,6 +901,7 @@ fn dsl_demo_declarative_tags_bindings_and_layouts() {
             "spread_roots=2",
             "nodes=12",
             "root=320x200",
+            "dsl image fit=true sampling=true default=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

@@ -4,8 +4,14 @@
 // 安全约定：HTML 预览永不把原始标记当富文本/HTML 注入，只输出转义后的纯文本行；
 // SVG 遇到 script/foreignObject/事件属性时禁用矢量呈现，只展示安全摘要。
 //
-// TODO(winc-m6): 当前 PDF 仅元数据、SVG 仅安全摘要不栅格化、Office 仅容器/大小元数据、
+// 12-23 第二批：PDF 文本抽取（未压缩/FlateDecode 流，复用 lxui::png 的 zlib inflate）、
+// Office OOXML/ODF ZIP 文本抽取（docx/pptx/xlsx/odt/ods/odp，复用 lxui::png 裸 deflate）。
+//
+// TODO(winc-m6): SVG 仍仅安全摘要不栅格化、PDF 矢量渲染与 CJK 字体解码未做、
 // 非 PNG 图片缺解码器；完整富渲染/解码需后续任务（见 .agents/TASKS.md 待认领）。
+
+use lxui::png::inflate_zlib_stream
+use lxui::png::inflate_raw_deflate
 
 pub const PREVIEW_NONE: i32 = 0
 pub const PREVIEW_MARKDOWN: i32 = 1
@@ -752,6 +758,548 @@ pub fn decode_bytes_ascii(data: &[u8], max_len: usize): str {
     return out
 }
 
+fn bytes_find(data: &[u8], pat: &[u8], from: usize): i64 {
+    if pat.len() == 0usize || from >= data.len() || pat.len() > data.len() {
+        return -1i64
+    }
+    let mut i = from
+    while i + pat.len() <= data.len() {
+        let mut ok = true
+        let mut j = 0usize
+        while j < pat.len() {
+            if data[i + j] != pat[j] {
+                ok = false
+                break
+            }
+            j = j + 1usize
+        }
+        if ok {
+            return i as i64
+        }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+fn bytes_slice_copy(data: &[u8], start: usize, end: usize): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = start
+    let mut e = end
+    if e > data.len() {
+        e = data.len()
+    }
+    while i < e {
+        out.push(data[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn decode_utf8_bytes(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            if b0 == 0u8 {
+                cs.push(' ')
+            } else {
+                cs.push((b0 as u32) as char)
+            }
+            i = i + 1usize
+            continue
+        }
+        let mut len = 0usize
+        if b0 >= 240u8 {
+            len = 4usize
+        } else if b0 >= 224u8 {
+            len = 3usize
+        } else if b0 >= 192u8 {
+            len = 2usize
+        }
+        if len == 0usize || i + len > n {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut mask = 31u32
+        if len == 3usize {
+            mask = 15u32
+        } else if len == 4usize {
+            mask = 7u32
+        }
+        let mut cp = (b0 as u32) & mask
+        let mut ok = true
+        let mut k = 1usize
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | ((cc as u32) & 0x3F)
+            k = k + 1usize
+        }
+        if !ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            cs.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        cs.push(cp as char)
+        i = i + len
+    }
+    return str::from_chars(cs)
+}
+
+fn hex_val(b: u8): i32 {
+    if b >= 48u8 && b <= 57u8 {
+        return (b - 48u8) as i32
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return (b - 65u8) as i32 + 10
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return (b - 97u8) as i32 + 10
+    }
+    return -1i32
+}
+
+fn pdf_segment_string(raw: &[u8]): str {
+    if raw.len() >= 2usize && raw[0] == 254u8 && raw[1] == 255u8 {
+        let mut cs: Vec<char> = Vec::new()
+        let mut k = 2usize
+        while k + 1usize < raw.len() {
+            let cp = ((raw[k] as u32) << 8) | (raw[k + 1usize] as u32)
+            if cp == 0u32 {
+                cs.push(' ')
+            } else {
+                cs.push(cp as char)
+            }
+            k = k + 2usize
+        }
+        return str::from_chars(cs)
+    }
+    return decode_utf8_bytes(raw)
+}
+
+fn pdf_strings(stream: &[u8]): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < stream.len() {
+        let b = stream[i]
+        if b == 60u8 && i + 1usize < stream.len() && stream[i + 1usize] != 60u8 {
+            let mut j = i + 1usize
+            let mut raw: Vec<u8> = Vec::new()
+            let mut hi = -1i32
+            let mut ok = true
+            while j < stream.len() && stream[j] != 62u8 {
+                let hv = hex_val(stream[j])
+                if hv >= 0i32 {
+                    if hi < 0i32 {
+                        hi = hv
+                    } else {
+                        raw.push((hi * 16i32 + hv) as u8)
+                        hi = -1i32
+                    }
+                }
+                j = j + 1usize
+            }
+            if ok && j < stream.len() && stream[j] == 62u8 && raw.len() > 0usize {
+                let s = pdf_segment_string(&raw[..]).trim()
+                if s.len() > 0usize {
+                    out.push(s)
+                }
+                i = j + 1usize
+                continue
+            }
+        }
+        if b == 40u8 {
+            i = i + 1usize
+            let mut depth = 1i32
+            let mut raw: Vec<u8> = Vec::new()
+            while i < stream.len() && depth > 0i32 {
+                let c = stream[i]
+                if c == 92u8 {
+                    i = i + 1usize
+                    if i < stream.len() {
+                        let e = stream[i]
+                        if e == 110u8 {
+                            raw.push(10u8)
+                        } else if e == 114u8 {
+                            raw.push(13u8)
+                        } else if e == 116u8 {
+                            raw.push(9u8)
+                        } else if e == 98u8 {
+                            raw.push(8u8)
+                        } else if e == 102u8 {
+                            raw.push(12u8)
+                        } else if e == 40u8 || e == 41u8 || e == 92u8 {
+                            raw.push(e)
+                        } else if e >= 48u8 && e <= 55u8 {
+                            let mut val = (e - 48u8) as u32
+                            let mut k = 0usize
+                            i = i + 1usize
+                            while k < 2usize && i < stream.len() && stream[i] >= 48u8 && stream[i] <= 55u8 {
+                                val = val * 8u32 + (stream[i] - 48u8) as u32
+                                i = i + 1usize
+                                k = k + 1usize
+                            }
+                            raw.push(val as u8)
+                            continue
+                        } else {
+                            raw.push(e)
+                        }
+                    }
+                    i = i + 1usize
+                    continue
+                }
+                if c == 40u8 {
+                    depth = depth + 1i32
+                    raw.push(c)
+                    i = i + 1usize
+                    continue
+                }
+                if c == 41u8 {
+                    depth = depth - 1i32
+                    if depth > 0i32 {
+                        raw.push(c)
+                    }
+                    i = i + 1usize
+                    continue
+                }
+                raw.push(c)
+                i = i + 1usize
+            }
+            if raw.len() > 0usize {
+                let s = pdf_segment_string(&raw[..]).trim()
+                if s.len() > 0usize {
+                    out.push(s)
+                }
+            }
+            continue
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+fn pdf_extracted_lines(data: &[u8]): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let stream_pat = "stream".to_bytes()
+    let end_pat = "endstream".to_bytes()
+    let flate_pat = "/FlateDecode".to_bytes()
+    let bt_pat = "BT".to_bytes()
+    let tj_pat = "Tj".to_bytes()
+    let tj_arr_pat = "TJ".to_bytes()
+    let mut from = 0usize
+    let mut streams = 0usize
+    while from < data.len() && streams < 64usize && out.len() < 120usize {
+        let idx = bytes_find(data, &stream_pat[..], from)
+        if idx < 0i64 {
+            break
+        }
+        let pos = idx as usize
+        from = pos + 6usize
+        let mut in_end = false
+        if pos >= 3usize && data[pos - 3usize] == 101u8 && data[pos - 2usize] == 110u8 && data[pos - 1usize] == 100u8 {
+            in_end = true
+        }
+        if in_end {
+            continue
+        }
+        streams = streams + 1usize
+        let mut dict_start = 0usize
+        if pos > 256usize {
+            dict_start = pos - 256usize
+        }
+        let flate = bytes_find(data, &flate_pat[..], dict_start) >= 0i64
+        let mut ds = pos + 6usize
+        while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) {
+            ds = ds + 1usize
+        }
+        let end_idx = bytes_find(data, &end_pat[..], ds)
+        if end_idx < 0i64 {
+            break
+        }
+        let mut de = end_idx as usize
+        while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8 || data[de - 1usize] == 32u8) {
+            de = de - 1usize
+        }
+        from = end_idx as usize + 9usize
+        let comp = bytes_slice_copy(data, ds, de)
+        let mut decoded: Option<Vec<u8>> = Option::None
+        if flate {
+            decoded = inflate_zlib_stream(&comp[..], 8388608usize)
+        } else {
+            decoded = Option::Some(comp)
+        }
+        match decoded {
+            Option::Some(buf) => {
+                let looks_text = bytes_find(&buf[..], &bt_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_arr_pat[..], 0) >= 0i64
+                if looks_text {
+                    let strs = pdf_strings(&buf[..])
+                    let mut joined = ""
+                    let mut k = 0usize
+                    while k < strs.len() && joined.len() < 480usize {
+                        if joined.len() > 0usize {
+                            joined = joined + " "
+                        }
+                        joined = joined + strs[k]
+                        k = k + 1usize
+                    }
+                    let parts: Vec<str> = joined.split("\n").collect()
+                    let mut pi = 0usize
+                    while pi < parts.len() && out.len() < 120usize {
+                        let t = parts[pi].trim()
+                        if t.len() > 0usize {
+                            out.push(preview_line(PREVIEW_LINE_NORMAL, truncate_preview_text(t, 240i64)))
+                        }
+                        pi = pi + 1usize
+                    }
+                }
+            }
+            Option::None => {}
+        }
+    }
+    return out
+}
+
+fn truncate_preview_text(text: str, max_chars: i64): str {
+    if max_chars <= 0i64 {
+        return ""
+    }
+    let cs: Vec<char> = text.chars().collect()
+    if cs.len() as i64 <= max_chars {
+        return text
+    }
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0i64
+    while i < max_chars - 1i64 {
+        out.push(cs[i as usize])
+        i = i + 1i64
+    }
+    return chars_to_str(&out) + "…"
+}
+
+fn le_u16(data: &[u8], at: usize): i64 {
+    if at + 2usize > data.len() {
+        return 0i64
+    }
+    return (data[at] as i64) + (data[at + 1usize] as i64) * 256i64
+}
+
+fn le_u32(data: &[u8], at: usize): i64 {
+    if at + 4usize > data.len() {
+        return 0i64
+    }
+    return (data[at] as i64) + (data[at + 1usize] as i64) * 256i64 + (data[at + 2usize] as i64) * 65536i64 + (data[at + 3usize] as i64) * 16777216i64
+}
+
+fn zip_eocd(data: &[u8]): i64 {
+    if data.len() < 22usize {
+        return -1i64
+    }
+    let mut at = data.len() - 22usize
+    let mut scanned = 0usize
+    while scanned < 65536usize {
+        if data[at] == 80u8 && data[at + 1usize] == 75u8 && data[at + 2usize] == 5u8 && data[at + 3usize] == 6u8 {
+            return at as i64
+        }
+        if at == 0usize {
+            break
+        }
+        at = at - 1usize
+        scanned = scanned + 1usize
+    }
+    return -1i64
+}
+
+fn local_tag(name: str): str {
+    let mut i = 0usize
+    while i < name.len() && name[i] != 58u8 {
+        i = i + 1usize
+    }
+    if i < name.len() && i + 1usize < name.len() {
+        return name[(i + 1usize)..]
+    }
+    return name
+}
+
+fn xml_unescape(text: str): str {
+    let mut t = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    t = t.replace("&quot;", "\"").replace("&apos;", "'").replace("&nbsp;", " ")
+    return t
+}
+
+fn xml_text_lines(xml: str, mode: i32): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut cur = ""
+    let mut capture = false
+    let mut i = 0usize
+    while i < xml.len() {
+        if xml[i] == 60u8 {
+            let mut gt = i + 1usize
+            while gt < xml.len() && xml[gt] != 62u8 {
+                gt = gt + 1usize
+            }
+            if gt >= xml.len() {
+                break
+            }
+            let tag = xml[(i + 1usize)..gt].trim()
+            if tag.len() > 0usize {
+                let b0 = tag[0]
+                if b0 != 63u8 && b0 != 33u8 {
+                    let mut is_close = false
+                    let mut body = tag
+                    if b0 == 47u8 {
+                        is_close = true
+                        body = tag[1usize..]
+                    }
+                    let mut ne = 0usize
+                    while ne < body.len() && body[ne] != 32u8 && body[ne] != 47u8 && body[ne] != 9u8 && body[ne] != 10u8 {
+                        ne = ne + 1usize
+                    }
+                    let nm = body[..ne].to_lower()
+                    let local = local_tag(nm)
+                    if is_close {
+                        if local == "p" || local == "row" || local == "si" || local == "h" || local == "table-cell" {
+                            if cur.trim().len() > 0usize {
+                                out.push(xml_unescape(cur.trim()))
+                            }
+                            cur = ""
+                        }
+                        if mode == 1i32 && local == "c" {
+                            cur = cur + " "
+                        }
+                        capture = false
+                    } else {
+                        let mut self_close = false
+                        if tag.len() > 0usize && tag[tag.len() - 1usize] == 47u8 {
+                            self_close = true
+                        }
+                        if mode == 2i32 {
+                            capture = !self_close
+                        } else if mode == 1i32 {
+                            capture = local == "t" || local == "v"
+                        } else {
+                            capture = local == "t"
+                        }
+                    }
+                }
+            }
+            i = gt + 1usize
+        } else {
+            let mut j = i
+            while j < xml.len() && xml[j] != 60u8 {
+                j = j + 1usize
+            }
+            if capture {
+                cur = cur + xml[i..j]
+            }
+            i = j
+        }
+    }
+    if cur.trim().len() > 0usize {
+        out.push(xml_unescape(cur.trim()))
+    }
+    return out
+}
+
+fn office_entry_needed(name: str, ext: str): bool {
+    if ext == "docx" {
+        return name == "word/document.xml"
+    }
+    if ext == "pptx" {
+        return name.starts_with("ppt/slides/slide") && name.ends_with(".xml")
+    }
+    if ext == "xlsx" {
+        return name == "xl/sharedStrings.xml" || (name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml"))
+    }
+    if ext == "odt" || ext == "ods" || ext == "odp" {
+        return name == "content.xml"
+    }
+    return false
+}
+
+fn office_extract_text(data: &[u8], ext: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let eocd = zip_eocd(data)
+    if eocd < 0i64 {
+        return out
+    }
+    let e = eocd as usize
+    let count = le_u16(data, e + 10usize)
+    let mut p = le_u32(data, e + 16usize) as usize
+    let mut idx = 0i64
+    while idx < count && p + 46usize <= data.len() && out.len() < 160usize {
+        if data[p] != 80u8 || data[p + 1usize] != 75u8 || data[p + 2usize] != 1u8 || data[p + 3usize] != 2u8 {
+            break
+        }
+        let method = le_u16(data, p + 10usize)
+        let comp_size = le_u32(data, p + 20usize) as usize
+        let name_len = le_u16(data, p + 28usize) as usize
+        let extra_len = le_u16(data, p + 30usize) as usize
+        let comment_len = le_u16(data, p + 32usize) as usize
+        let local_off = le_u32(data, p + 42usize) as usize
+        if p + 46usize + name_len > data.len() {
+            break
+        }
+        let name = decode_utf8_bytes(&data[(p + 46usize)..(p + 46usize + name_len)])
+        if office_entry_needed(name, ext) && comp_size > 0usize && local_off + 30usize <= data.len() {
+            let lname = le_u16(data, local_off + 26usize) as usize
+            let lextra = le_u16(data, local_off + 28usize) as usize
+            let ds = local_off + 30usize + lname + lextra
+            if ds + comp_size <= data.len() {
+                let comp = bytes_slice_copy(data, ds, ds + comp_size)
+                let mut decoded: Option<Vec<u8>> = Option::None
+                if method == 0i64 {
+                    decoded = Option::Some(comp)
+                } else if method == 8i64 {
+                    decoded = inflate_raw_deflate(&comp[..], 8388608usize)
+                }
+                match decoded {
+                    Option::Some(buf) => {
+                        let xml = decode_utf8_bytes(&buf[..])
+                        let mode = if ext == "xlsx" {
+                            1i32
+                        } else if ext == "odt" || ext == "ods" || ext == "odp" {
+                            2i32
+                        } else {
+                            0i32
+                        }
+                        let lines = xml_text_lines(xml, mode)
+                        let mut li = 0usize
+                        while li < lines.len() && out.len() < 160usize {
+                            out.push(truncate_preview_text(lines[li], 240i64))
+                            li = li + 1usize
+                        }
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        p = p + 46usize + name_len + extra_len + comment_len
+        idx = idx + 1i64
+    }
+    return out
+}
+
+pub fn office_preview_lines(data: &[u8], ext: str): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let texts = office_extract_text(data, ext)
+    if texts.len() > 0usize {
+        out.push(preview_line(PREVIEW_LINE_H3, "Extracted text"))
+        let mut i = 0usize
+        while i < texts.len() {
+            out.push(preview_line(PREVIEW_LINE_NORMAL, texts[i]))
+            i = i + 1usize
+        }
+        return out
+    }
+    return out
+}
+
 pub fn pdf_preview_lines(data: &[u8]): Vec<PreviewLine> {
     let mut out: Vec<PreviewLine> = Vec::new()
     if data.len() < 5usize || data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 || data[4] != 45u8 {
@@ -786,7 +1334,17 @@ pub fn pdf_preview_lines(data: &[u8]): Vec<PreviewLine> {
             out.push(preview_line(PREVIEW_LINE_H3, t))
         }
     }
-    out.push(preview_line(PREVIEW_LINE_NORMAL, "PDF rendering/text extraction is not available in this build; metadata preview only."))
+    let extracted = pdf_extracted_lines(data)
+    if extracted.len() > 0usize {
+        out.push(preview_line(PREVIEW_LINE_H3, "Extracted text"))
+        let mut ei = 0usize
+        while ei < extracted.len() {
+            out.push(extracted[ei])
+            ei = ei + 1usize
+        }
+    } else {
+        out.push(preview_line(PREVIEW_LINE_NORMAL, "No extractable text found (scanned/image PDF or unsupported encoding); metadata preview only."))
+    }
     return out
 }
 
@@ -831,12 +1389,23 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         doc.subtitle = "Office ." + ext + " · " + to_string(size as i64) + " bytes"
         if size >= 4usize && data[0] == 80u8 && data[1] == 75u8 {
             doc.lines.push(preview_line(PREVIEW_LINE_META, "ZIP-based Office document (. " + ext + ")"))
+            let extracted = office_preview_lines(data, ext)
+            if extracted.len() > 0usize {
+                let mut ei = 0usize
+                while ei < extracted.len() {
+                    doc.lines.push(extracted[ei])
+                    ei = ei + 1usize
+                }
+            } else {
+                doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "OOXML/ODF text extraction found no readable text; metadata preview only."))
+                doc.warnings.push("office rendering limited")
+            }
         } else {
             doc.lines.push(preview_line(PREVIEW_LINE_META, "Office document (. " + ext + "), " + to_string(size as i64) + " bytes"))
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Legacy binary Office format is not supported; metadata preview only."))
+            doc.warnings.push("office rendering limited")
         }
-        doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "OOXML/ODF rich rendering is not available in this build; metadata preview only."))
         doc.safe = true
-        doc.warnings.push("office rendering limited")
     } else if kind == PREVIEW_SPREADSHEET {
         let mut delim = ','
         if ext == "tsv" {

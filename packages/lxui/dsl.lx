@@ -18,6 +18,8 @@
 use @color::Color
 use @style::Style
 use @widget::Widget
+use @widget::ImageFit
+use @widget::ImageScale
 use @widget::TextSpan
 use @widget::SpanKind
 
@@ -155,9 +157,54 @@ pub fn icon(src~: str = "", size~: f32 = 24.0f32): Widget {
     return Widget::icon(src, size)
 }
 
-/// 图像占位。
-pub fn image(src~: str = "", w~: f32 = 32.0f32, h~: f32 = 32.0f32): Widget {
-    return Widget::image(Style::default(), w, h, src)
+/// 解析图像适配模式属性（`fill`/`contain`/`cover`/`none`/`tile`/`tile-mirror`）。
+fn parse_image_fit(value: str): ImageFit {
+    let v = value.to_lower()
+    if v == "contain" {
+        return ImageFit::Contain
+    }
+    if v == "cover" {
+        return ImageFit::Cover
+    }
+    if v == "none" {
+        return ImageFit::None
+    }
+    if v == "tile" {
+        return ImageFit::Tile
+    }
+    if v == "tile-mirror" || v == "tile_mirror" {
+        return ImageFit::TileMirror
+    }
+    return ImageFit::Fill
+}
+
+/// 解析图像采样模式属性（`nearest`/`bilinear`/`bicubic`/`lanczos`/`area`/`bilinear-linear`/`mipmap`）。
+fn parse_image_sampling(value: str): ImageScale {
+    let v = value.to_lower()
+    if v == "bilinear" {
+        return ImageScale::Bilinear
+    }
+    if v == "bicubic" {
+        return ImageScale::Bicubic
+    }
+    if v == "lanczos" {
+        return ImageScale::Lanczos
+    }
+    if v == "area" {
+        return ImageScale::Area
+    }
+    if v == "bilinear-linear" || v == "bilinear_linear" {
+        return ImageScale::BilinearLinear
+    }
+    if v == "mipmap" {
+        return ImageScale::Mipmap
+    }
+    return ImageScale::Nearest
+}
+
+/// 图像占位；`fit` 支持 fill/contain/cover/none/tile/tile-mirror，`sampling` 支持 nearest/bilinear/bicubic/lanczos/area/bilinear-linear/mipmap。
+pub fn image(src~: str = "", w~: f32 = 32.0f32, h~: f32 = 32.0f32, fit~: str = "fill", sampling~: str = "nearest"): Widget {
+    return Widget::image_scaled(Style::default(), w, h, src, parse_image_fit(fit), parse_image_sampling(sampling))
 }
 
 /// 头像。

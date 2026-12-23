@@ -2334,6 +2334,75 @@ fn check_git_integration() {
     }
 }
 
+fn zip_push16(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+}
+
+fn zip_push32(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+    v.push(((x >> 16) & 255i64) as u8)
+    v.push(((x >> 24) & 255i64) as u8)
+}
+
+fn zip_append(dst: &mut Vec<u8>, src: &[u8]) {
+    let mut i = 0usize
+    while i < src.len() {
+        dst.push(src[i])
+        i = i + 1usize
+    }
+}
+
+fn zip_single_entry(name: str, data: &[u8], method: i64, uncomp_size: i64): Vec<u8> {
+    let nb: Vec<u8> = name.to_bytes()
+    let mut local: Vec<u8> = Vec::new()
+    local.push(80u8); local.push(75u8); local.push(3u8); local.push(4u8)
+    zip_push16(&mut local, 20i64)
+    zip_push16(&mut local, 0i64)
+    zip_push16(&mut local, method)
+    zip_push16(&mut local, 0i64)
+    zip_push16(&mut local, 0i64)
+    zip_push32(&mut local, 0i64)
+    zip_push32(&mut local, data.len() as i64)
+    zip_push32(&mut local, uncomp_size)
+    zip_push16(&mut local, nb.len() as i64)
+    zip_push16(&mut local, 0i64)
+    zip_append(&mut local, &nb[..])
+    zip_append(&mut local, data)
+    let mut central: Vec<u8> = Vec::new()
+    central.push(80u8); central.push(75u8); central.push(1u8); central.push(2u8)
+    zip_push16(&mut central, 20i64)
+    zip_push16(&mut central, 20i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, method)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_push32(&mut central, data.len() as i64)
+    zip_push32(&mut central, uncomp_size)
+    zip_push16(&mut central, nb.len() as i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_append(&mut central, &nb[..])
+    let mut out: Vec<u8> = Vec::new()
+    zip_append(&mut out, &local[..])
+    zip_append(&mut out, &central[..])
+    out.push(80u8); out.push(75u8); out.push(5u8); out.push(6u8)
+    zip_push16(&mut out, 0i64)
+    zip_push16(&mut out, 0i64)
+    zip_push16(&mut out, 1i64)
+    zip_push16(&mut out, 1i64)
+    zip_push32(&mut out, central.len() as i64)
+    zip_push32(&mut out, local.len() as i64)
+    zip_push16(&mut out, 0i64)
+    return out
+}
+
 fn check_preview_integration() {
     // 纯解析：Markdown 标题/列表/引用/代码/表格与行内标记去除。
     let md = "# Title **one**\n\n## Sub\n\n- item **bold**\n\n> quote `code`\n\n```lx\nlet x = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
@@ -2413,6 +2482,52 @@ fn check_preview_integration() {
     let pdf_data: Vec<u8> = pdf_text.to_bytes()
     let plines = pdf_preview_lines(&pdf_data[..])
     assert(plines.len() >= 2usize && plines[0].text.contains("PDF 1.7"))
+    // PDF 文本抽取：未压缩 content stream 的 Tj 字符串。
+    let pdf_text2 = "%PDF-1.4\n1 0 obj << /Length 44 >>\nstream\nBT /F1 12 Tf (Hello PDF) Tj ET\nendstream\nendobj\n"
+    let pdf_data2: Vec<u8> = pdf_text2.to_bytes()
+    let plines2 = pdf_preview_lines(&pdf_data2[..])
+    let mut pdf_saw_text = false
+    let mut pi = 0usize
+    while pi < plines2.len() {
+        if plines2[pi].text.contains("Hello PDF") {
+            pdf_saw_text = true
+        }
+        pi = pi + 1usize
+    }
+    assert(pdf_saw_text)
+    // Office docx：ZIP stored 条目与 raw deflate 条目均能抽取 XML 文本。
+    let docx_xml = "<w:document><w:body><w:p><w:t>Hello Office</w:t></w:p></w:body></w:document>"
+    let docx_xml_bytes: Vec<u8> = docx_xml.to_bytes()
+    let docx_zip = zip_single_entry("word/document.xml", &docx_xml_bytes[..], 0i64, docx_xml_bytes.len() as i64)
+    let odoc = build_preview("/tmp/a.docx", "", &docx_zip[..])
+    let mut office_saw_text = false
+    let mut oi = 0usize
+    while oi < odoc.lines.len() {
+        if odoc.lines[oi].text.contains("Hello Office") {
+            office_saw_text = true
+        }
+        oi = oi + 1usize
+    }
+    assert(office_saw_text)
+    let mut deflated: Vec<u8> = Vec::new()
+    deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8); deflated.push(201u8); deflated.push(79u8); deflated.push(46u8); deflated.push(205u8)
+    deflated.push(77u8); deflated.push(205u8); deflated.push(43u8); deflated.push(177u8); deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8)
+    deflated.push(202u8); deflated.push(79u8); deflated.push(169u8); deflated.push(4u8); deflated.push(209u8); deflated.push(5u8); deflated.push(32u8); deflated.push(162u8)
+    deflated.push(196u8); deflated.push(206u8); deflated.push(35u8); deflated.push(53u8); deflated.push(39u8); deflated.push(39u8); deflated.push(95u8); deflated.push(193u8)
+    deflated.push(63u8); deflated.push(45u8); deflated.push(45u8); deflated.push(51u8); deflated.push(57u8); deflated.push(213u8); deflated.push(70u8); deflated.push(31u8)
+    deflated.push(36u8); deflated.push(2u8); deflated.push(34u8); deflated.push(11u8); deflated.push(192u8); deflated.push(36u8); deflated.push(68u8); deflated.push(169u8)
+    deflated.push(62u8); deflated.push(146u8); deflated.push(126u8); deflated.push(0u8)
+    let docx_deflate = zip_single_entry("word/document.xml", &deflated[..], 8i64, docx_xml_bytes.len() as i64)
+    let odoc2 = build_preview("/tmp/b.docx", "", &docx_deflate[..])
+    let mut office_deflate_ok = false
+    let mut oi2 = 0usize
+    while oi2 < odoc2.lines.len() {
+        if odoc2.lines[oi2].text.contains("Hello Office") {
+            office_deflate_ok = true
+        }
+        oi2 = oi2 + 1usize
+    }
+    assert(office_deflate_ok)
     let office = build_preview("/tmp/doc.docx", "", &pdf_data[..])
     assert(office.kind == PREVIEW_OFFICE && office.lines.len() >= 2usize && office.warnings.len() > 0usize)
     let mut png: Vec<u8> = Vec::new()

@@ -1414,6 +1414,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `crates/lx/tests/lxui.rs::stage8_text_input_remaining_ports_cpui_editing_assertions` 同步逐行断言（共 10 行）。
 - 边界：不做 IME 预编辑/提交、undo/redo、软折行下的 Home/End、`max_rows` 自动增高、多行滚轮滚动与光标跟随纵向滚动；拖拽自动滚动只按事件时间推进，不设速度上限；`max_length` 按 Unicode 字符（标量值）计数而非字素簇。
 
+### 7.96 `ui` DSL `<image>` fit/sampling 与 PNG inflate 复用（2026-12-23）
+
+- **dsl**（`packages/lxui/dsl.lx`）：`image` 标签新增 `fit`（`fill`/`contain`/`cover`/`none`/`tile`/`tile-mirror`）与 `sampling`（`nearest`/`bilinear`/`bicubic`/`lanczos`/`area`/`bilinear-linear`/`mipmap`）字符串属性，分别映射到 `ImageFit`/`ImageScale` 并调用 `Widget::image_scaled`；缺省仍为 `fill` + `nearest` 保持旧行为。
+- **png**（`packages/lxui/png.lx`）：导出 `inflate_zlib_stream(data, limit)` 与 `inflate_raw_deflate(data, limit)`，把既有 zlib inflate 解析器复用于文档压缩流（PDF FlateDecode 与 ZIP 条目裸 deflate）。
+- **示例与回归**：`packages/lxui/examples/dsl/main.lx` 追加 `<image fit="contain" sampling="bilinear"/>` 与默认值断言（输出 `dsl image fit=true sampling=true default=true`），`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步 19 行断言。
+- **Winc 接线**：`packages/winc/view.lx` 预览 PNG 改回 `ui` DSL `<image ... fit="contain" sampling="bilinear"/>`，移除 §6 该缺口。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

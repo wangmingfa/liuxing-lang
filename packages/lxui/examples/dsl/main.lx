@@ -16,8 +16,11 @@ use lxui::dsl::checkbox
 use lxui::dsl::separator
 use lxui::dsl::list
 use lxui::dsl::canvas
+use lxui::dsl::image
 use lxui::layout::layout_widget
 use lxui::widget::Content
+use lxui::widget::ImageFit
+use lxui::widget::ImageScale
 use lxui::widget::Widget
 
 fn text_of(c: &Content): str {
@@ -86,4 +89,37 @@ fn main() {
     let r = tree.rect_of(0)
     println(`nodes=${tree.len()}`)
     println(`root=${r.width as i32}x${r.height as i32}`)
+
+    // <image> fit/sampling 属性：字符串枚举值映射到 ImageFit/ImageScale。
+    let imgs = ui`<image src="a.png" w="20" h="10" fit="contain" sampling="bilinear"/><image src="b.png"/>`
+    let mut fit_ok = false
+    let mut sampling_ok = false
+    match imgs[0].content {
+        Content::Image { fit, sampling, .. } => {
+            fit_ok = match fit {
+                ImageFit::Contain => true,
+                _ => false,
+            }
+            sampling_ok = match sampling {
+                ImageScale::Bilinear => true,
+                _ => false,
+            }
+        }
+        _ => {}
+    }
+    let mut default_ok = false
+    match imgs[1].content {
+        Content::Image { fit, sampling, .. } => {
+            default_ok = match fit {
+                ImageFit::Fill => true,
+                _ => false,
+            }
+            default_ok = default_ok && match sampling {
+                ImageScale::Nearest => true,
+                _ => false,
+            }
+        }
+        _ => {}
+    }
+    println(`dsl image fit=${fit_ok} sampling=${sampling_ok} default=${default_ok}`)
 }
