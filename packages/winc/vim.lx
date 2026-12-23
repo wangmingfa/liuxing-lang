@@ -17,6 +17,7 @@ use @vim_state::VIM_INSERT
 use @vim_state::VIM_NORMAL
 use @vim_state::VIM_VISUAL
 use @vim_state::VIM_VISUAL_LINE
+use @vim_state::VIM_VISUAL_BLOCK
 use @vim_state::vim_state_new
 
 // ============================================================================
@@ -1478,6 +1479,202 @@ fn vn_visual_range(doc: &Document, v: &VimState): VimRange {
     return VimRange { start: a, end: end, linewise: false, valid: true }
 }
 
+// ============================================================================
+// 宏与 Visual Block
+// ============================================================================
+
+fn vn_macro_sep(): str {
+    let mut cs: Vec<char> = Vec::new()
+    cs.push((31u32) as char)
+    return str::from_chars(cs)
+}
+
+fn vn_macro_record(v: &mut VimState, key: str) {
+    if v.record_keys.len() == 0 {
+        v.record_keys = key + ""
+    } else {
+        v.record_keys = v.record_keys + vn_macro_sep() + key
+    }
+}
+
+fn vn_macro_set(v: &mut VimState, reg: str, keys: str) {
+    let mut i = 0usize
+    let mut found = false
+    while i < v.macros.len() {
+        if v.macros[i].0 == reg {
+            v.macros[i].1 = keys + ""
+            found = true
+        }
+        i = i + 1usize
+    }
+    if !found {
+        v.macros.push((reg + "", keys + ""))
+    }
+}
+
+fn vn_macro_get(v: &VimState, reg: str): str {
+    let mut i = 0usize
+    while i < v.macros.len() {
+        if v.macros[i].0 == reg {
+            return v.macros[i].1 + ""
+        }
+        i = i + 1usize
+    }
+    return ""
+}
+
+fn vn_macro_split(keys: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut cur = ""
+    for c in keys.chars() {
+        if (c as u32) == 31u32 {
+            if cur.len() > 0 {
+                out.push(cur + "")
+                cur = ""
+            }
+        } else {
+            cur = cur + vn_char_str(c)
+        }
+    }
+    if cur.len() > 0 {
+        out.push(cur + "")
+    }
+    return out
+}
+
+fn vn_macro_insert(ed: &mut Editor, key: str) {
+    let ai = ed.workspace.active
+    let cur = {
+        let d = &ed.docs[ai]
+        vn_cursor(& * d)
+    }
+    let doc = &mut ed.docs[ai]
+    if key == "<Enter>" {
+        let _ = doc.insert_text("\n")
+    } else if key == "<Backspace>" {
+        if cur.col > 0usize {
+            doc.select_range(Position::new(cur.line, cur.col - 1usize), Position::new(cur.line, cur.col))
+            let _ = doc.delete_selection()
+        }
+    } else if key == "<Esc>" {
+        // 由 vim_feed_key 处理
+    } else {
+        let _ = doc.insert_text(key)
+    }
+    let _ = cur
+}
+
+fn vn_replay_macro(ed: &mut Editor, v: &mut VimState, keys: str, count: i64) {
+    if v.macro_depth >= 32i32 {
+        v.status_message = "Vim: macro recursion limit"
+        return
+    }
+    let n = if count > 0i64 { count } else { 1i64 }
+    v.macro_depth = v.macro_depth + 1i32
+    let mut rep = 0i64
+    while rep < n {
+        let ks = vn_macro_split(keys)
+        let mut i = 0usize
+        while i < ks.len() {
+            let k = ks[i]
+            let handled = vim_feed_key(&mut * ed, &mut * v, k, false)
+            if !handled && v.mode == VIM_INSERT {
+                vn_macro_insert(&mut * ed, k)
+            }
+            i = i + 1usize
+        }
+        rep = rep + 1i64
+    }
+    v.macro_depth = v.macro_depth - 1i32
+}
+
+fn vn_block_bounds_ed(ed: &Editor, v: &VimState): (usize, usize, usize, usize) {
+    let doc = &ed.docs[ed.workspace.active]
+    let cur = vn_cursor(& * doc)
+    let al = v.visual_anchor_line
+    let ac = v.visual_anchor_col
+    let l0 = if al < cur.line { al } else { cur.line }
+    let l1 = if al < cur.line { cur.line } else { al }
+    let c0 = if ac < cur.col { ac } else { cur.col }
+    let c1 = if ac < cur.col { cur.col } else { ac }
+    return (l0, c0, l1, c1)
+}
+
+fn vn_block_text(ed: &Editor, l0: usize, c0: usize, l1: usize, c1: usize): str {
+    let ai = ed.workspace.active
+    let mut out = ""
+    let mut l = l0
+    while l <= l1 {
+        let cs = vn_line_chars(&ed.docs[ai], l)
+        let start = if c0 < cs.len() { c0 } else { cs.len() }
+        let end = if c1 + 1usize < cs.len() { c1 + 1usize } else { cs.len() }
+        let mut part: Vec<char> = Vec::new()
+        let mut j = start
+        while j < end {
+            part.push(cs[j])
+            j = j + 1usize
+        }
+        out = out + vn_chars_to_str(&part)
+        if l < l1 {
+            out = out + "\n"
+        }
+        l = l + 1usize
+    }
+    return out
+}
+
+fn vn_block_apply(ed: &mut Editor, v: &mut VimState, op: str, reg: str): bool {
+    if !vn_has(& * ed) {
+        v.mode = VIM_NORMAL
+        return false
+    }
+    let (l0, c0, l1, c1) = vn_block_bounds_ed(& * ed, & * v)
+    let text = vn_block_text(& * ed, l0, c0, l1, c1)
+    if op == "y" {
+        vn_register_set(&mut * v, text + "", false)
+        if reg.len() > 0 {
+            vn_register_set_idx(&mut * v, reg, text + "", false)
+        }
+        vn_caret_ed(&mut * ed, Position::new(l0, c0))
+        v.mode = VIM_NORMAL
+        v.status_message = "Vim: yanked block"
+        return true
+    }
+    if op == "d" || op == "c" {
+        let ai = ed.workspace.active
+        let mut l = l0
+        while l <= l1 {
+            let n = {
+                let d = &ed.docs[ai]
+                vn_line_chars(& * d, l).len()
+            }
+            if c0 < n {
+                let end = if c1 + 1usize < n { c1 + 1usize } else { n }
+                let doc = &mut ed.docs[ai]
+                doc.select_range(Position::new(l, c0), Position::new(l, end))
+                let _ = doc.delete_selection()
+            }
+            l = l + 1usize
+        }
+        vn_register_set(&mut * v, text + "", false)
+        if reg.len() > 0 {
+            vn_register_set_idx(&mut * v, reg, text + "", false)
+        }
+        vn_caret_ed(&mut * ed, Position::new(l0, c0))
+        if op == "c" {
+            v.mode = VIM_INSERT
+            v.status_message = ""
+        } else {
+            v.mode = VIM_NORMAL
+            v.status_message = "Vim: deleted block"
+        }
+        return true
+    }
+    v.mode = VIM_NORMAL
+    v.status_message = "Vim: block " + op + " unsupported"
+    return true
+}
+
 fn vn_sync_visual_selection(doc: &mut Document, v: &VimState) {
     if v.mode == VIM_VISUAL_LINE {
         let cur = vn_cursor(& * doc)
@@ -1493,6 +1690,26 @@ fn vn_sync_visual_selection(doc: &mut Document, v: &VimState) {
         // 保留真实光标在 cur 便于上下移动。
         doc.selection = Selection { anchor: Position::new(a, 0usize), cursor: Position::new(cur.line, vn_line_end(& * doc, cur.line)) }
         doc.selection.anchor = Position::new(a, 0usize)
+    } else if v.mode == VIM_VISUAL_BLOCK {
+        let cur = vn_cursor(& * doc)
+        let mut l0 = v.visual_anchor_line
+        let mut l1 = cur.line
+        if l0 > l1 {
+            let t = l0
+            l0 = l1
+            l1 = t
+        }
+        let mut c0 = v.visual_anchor_col
+        let mut c1 = cur.col
+        if c0 > c1 {
+            let t2 = c0
+            c0 = c1
+            c1 = t2
+        }
+        let start = Position::new(l0, c0)
+        let end = Position::new(l1, c1 + 1usize)
+        doc.select_range(start, end)
+        doc.selection = Selection { anchor: start, cursor: cur }
     } else {
         let cur = vn_cursor(& * doc)
         doc.select_range(Position::new(v.visual_anchor_line, v.visual_anchor_col), cur)
@@ -1531,8 +1748,17 @@ fn vn_handle_visual(ed: &mut Editor, v: &mut VimState, key: str, count: i64, fin
             v.mode = VIM_NORMAL
             return true
         }
-        let r = vn_visual_range_ed(& * ed, & * v)
         let op = if key == "x" { "d" } else { key }
+        if v.mode == VIM_VISUAL_BLOCK {
+            let reg = v.pending_register
+            v.pending_register = ""
+            let _ = vn_block_apply(&mut * ed, &mut * v, op, reg)
+            v.last_change_op = op
+            v.last_change_motion = "visual"
+            v.last_change_count = 1i64
+            return true
+        }
+        let r = vn_visual_range_ed(& * ed, & * v)
         let linewise = v.mode == VIM_VISUAL_LINE
         let rr = if linewise && op == "d" {
             vn_linewise_range_ed(& * ed, v.visual_anchor_line, vn_cursor_ed(& * ed).line)
@@ -1560,7 +1786,7 @@ fn vn_handle_visual(ed: &mut Editor, v: &mut VimState, key: str, count: i64, fin
         v.visual_anchor_line = cur.line
         v.visual_anchor_col = cur.col
         vn_caret_ed(&mut * ed, Position::new(al, ac))
-        if v.mode == VIM_VISUAL_LINE {
+        if v.mode == VIM_VISUAL_LINE || v.mode == VIM_VISUAL_BLOCK {
             vn_sync_visual_selection_ed(&mut * ed, & * v)
         }
         return true
@@ -1713,6 +1939,52 @@ fn vn_enter_insert(ed: &mut Editor, v: &mut VimState, kind: str, count: i64): bo
     return true
 }
 fn vn_handle_normal(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool, count_raw: i64, find_char: str): bool {
+    if v.waiting_macro {
+        v.waiting_macro = false
+        if key.len() == 1usize && key != "@" && key != "\"" {
+            let reg = key
+            v.recording = true
+            v.record_reg = reg
+            v.record_keys = ""
+            v.last_macro_reg = reg
+            v.status_message = "Vim: recording @" + reg
+        } else {
+            v.status_message = ""
+        }
+        return true
+    }
+    if v.waiting_macro_exec {
+        v.waiting_macro_exec = false
+        let cnt = if v.pending_count > 0i64 { v.pending_count } else { 1i64 }
+        v.pending_count = 0i64
+        let mut reg = key
+        if key == "@" {
+            reg = v.last_macro_reg
+        }
+        if reg.len() > 0 {
+            let seq = vn_macro_get(& * v, reg)
+            if seq.len() > 0 {
+                v.last_macro_reg = reg
+                vn_replay_macro(&mut * ed, &mut * v, seq, cnt)
+            } else {
+                v.status_message = "Vim: macro @" + reg + " not set"
+            }
+        }
+        return true
+    }
+    if (ctrl && key == "v") || key == "<C-v>" {
+        if !vn_has(& * ed) {
+            return false
+        }
+        let cur = vn_cursor_ed(& * ed)
+        v.mode = VIM_VISUAL_BLOCK
+        v.visual_anchor_line = cur.line
+        v.visual_anchor_col = cur.col
+        v.count = 0i64
+        v.pending_prefix = ""
+        v.status_message = "Vim: VISUAL BLOCK"
+        return true
+    }
     // 计数累积
     if key.len() == 1usize {
         let b = key[0]
@@ -1738,6 +2010,16 @@ fn vn_handle_normal(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool, cou
     }
     if key == "\"" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 {
         v.waiting_register = true
+        return true
+    }
+    if key == "q" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 {
+        v.waiting_macro = true
+        return true
+    }
+    if key == "@" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 {
+        v.pending_count = v.count
+        v.count = 0i64
+        v.waiting_macro_exec = true
         return true
     }
     if !vn_has(& * ed) {
@@ -2044,6 +2326,20 @@ pub fn vim_feed_key(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool): bo
     if !ed.vim_enabled {
         return false
     }
+    if v.recording && v.macro_depth == 0i32 && v.mode == VIM_NORMAL && key == "q" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 && !v.waiting_register && !v.waiting_macro && !v.waiting_macro_exec {
+        v.recording = false
+        let reg = v.record_reg
+        let keys = v.record_keys
+        vn_macro_set(&mut * v, reg, keys)
+        v.last_macro_reg = reg
+        v.record_reg = ""
+        v.record_keys = ""
+        v.status_message = "Vim: recorded @" + reg
+        return true
+    }
+    if v.recording && v.macro_depth == 0i32 {
+        vn_macro_record(&mut * v, key)
+    }
     let count_raw = v.count
     if v.mode == VIM_INSERT {
         if key == "<Esc>" || (ctrl && key == "[") {
@@ -2064,7 +2360,27 @@ pub fn vim_feed_key(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool): bo
     if v.mode == VIM_COMMAND {
         return vn_handle_command(&mut * ed, &mut * v, key, count_raw, "")
     }
-    if v.mode == VIM_VISUAL || v.mode == VIM_VISUAL_LINE {
+    if v.mode == VIM_VISUAL || v.mode == VIM_VISUAL_LINE || v.mode == VIM_VISUAL_BLOCK {
+        if (ctrl && key == "v") || key == "<C-v>" {
+            if v.mode == VIM_VISUAL_BLOCK {
+                v.mode = VIM_NORMAL
+                v.count = 0i64
+                if vn_has(& * ed) {
+                    let cur = vn_cursor_ed(& * ed)
+                    vn_caret_ed(&mut * ed, cur)
+                }
+                return true
+            }
+            if vn_has(& * ed) {
+                let cur = vn_cursor_ed(& * ed)
+                v.mode = VIM_VISUAL_BLOCK
+                v.visual_anchor_line = cur.line
+                v.visual_anchor_col = cur.col
+                v.count = 0i64
+                vn_sync_visual_selection_ed(&mut * ed, & * v)
+            }
+            return true
+        }
         // 计数/寄存器/查找前缀在 Visual 中复用有限字段。
         if key.len() == 1usize {
             let b = key[0]
@@ -2115,12 +2431,21 @@ pub fn vim_reset(v: &mut VimState) {
     let keep_lw = v.yank_linewise
     let keep_ls = v.last_search
     let keep_lsb = v.last_search_backward
+    let keep_lmr = v.last_macro_reg
+    let mut ms: Vec<(str, str)> = Vec::new()
+    let mut mi = 0usize
+    while mi < v.macros.len() {
+        ms.push((v.macros[mi].0 + "", v.macros[mi].1 + ""))
+        mi = mi + 1usize
+    }
     let mut nv = vim_state_new()
     nv.registers = regs
     nv.yank_text = keep_yank
     nv.yank_linewise = keep_lw
     nv.last_search = keep_ls
     nv.last_search_backward = keep_lsb
+    nv.last_macro_reg = keep_lmr
+    nv.macros = ms
     *v = nv
 }
 

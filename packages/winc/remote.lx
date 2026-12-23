@@ -58,6 +58,7 @@ pub struct SftpAttrs {
     pub is_dir: bool,
     pub is_file: bool,
     pub perms: u32,
+    pub mtime: i64,
 }
 
 pub struct SftpClient {
@@ -418,7 +419,7 @@ fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result
 fn rm_parse_attrs(buf: &[u8], off: usize): (SftpAttrs, usize) {
     let mut o = off
     if o + 4usize > buf.len() {
-        return (SftpAttrs { size: 0i64, is_dir: false, is_file: false, perms: 0u32 }, o)
+        return (SftpAttrs { size: 0i64, is_dir: false, is_file: false, perms: 0u32, mtime: 0i64 }, o)
     }
     let flags = rm_get_u32(buf, o)
     o = o + 4usize
@@ -435,7 +436,9 @@ fn rm_parse_attrs(buf: &[u8], off: usize): (SftpAttrs, usize) {
         perms = rm_get_u32(buf, o)
         o = o + 4usize
     }
+    let mut mtime = 0i64
     if (flags & 8u32) != 0u32 && o + 8usize <= buf.len() {
+        mtime = rm_get_u32(buf, o + 4usize) as i64
         o = o + 8usize // atime + mtime
     }
     if (flags & 16u32) != 0u32 && o + 4usize <= buf.len() {
@@ -452,7 +455,7 @@ fn rm_parse_attrs(buf: &[u8], off: usize): (SftpAttrs, usize) {
     }
     let is_dir = (perms & 61440u32) == 16384u32
     let is_file = (perms & 61440u32) == 32768u32
-    return (SftpAttrs { size: size, is_dir: is_dir, is_file: is_file, perms: perms }, o)
+    return (SftpAttrs { size: size, is_dir: is_dir, is_file: is_file, perms: perms, mtime: mtime }, o)
 }
 
 fn rm_pkt_status(pkt: &[u8]): u32 {

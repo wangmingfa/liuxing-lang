@@ -81,4 +81,32 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第八批：Type3 嵌入字形轮廓（CharProcs 内容流按文本矩阵/FontMatrix 渲染）。
+    let mut tp: Vec<u8> = Vec::new()
+    append_str(&mut tp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 46 >>\nstream\nBT /F1 12 Tf 1 0 0 1 1 1 Tm (A) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 6 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1000] >> endobj\n6 0 obj << /Length 29 >>\nstream\n0 0 1000 700 re f\nendstream\nendobj\n")
+    match rasterize(&tp, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(18, 48)
+            let outside = bmp.get_raw(60, 60)
+            assert(inside.3 == 255u8)
+            assert(outside.3 == 0u8)
+            println("pdf_type3=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第八批：ExtGState 软蒙版（Luminosity SMask 只让左半矩形 50% 显示）。
+    let mut mp: Vec<u8> = Vec::new()
+    append_str(&mut mp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
+    match rasterize(&mp, 64i64) {
+        Option::Some(bmp) => {
+            let left = bmp.get_raw(16, 32)
+            let right = bmp.get_raw(48, 32)
+            assert(left.0 > 100u8 && left.0 < 180u8 && left.3 > 100u8 && left.3 < 180u8)
+            assert(right.3 == 0u8)
+            println("pdf_softmask=ok")
+        }
+        Option::None => assert(false)
+    }
 }

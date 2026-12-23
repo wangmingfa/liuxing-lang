@@ -82,6 +82,11 @@ use @watcher::same_stamp
 use @watcher::same_tree_signature
 use @watcher::tree_signature
 use @watcher::watcher_new
+use @watcher::remote_file_stamp
+use @watcher::remote_tree_changed
+use @watcher::remote_tree_signature
+use @watcher::remember_remote_doc
+use @watcher::reset_remote_watcher
 use @watcher::Watcher
 use @workspace::Workspace
 use @preview::build_preview
@@ -449,6 +454,8 @@ impl Editor {
                 return a.name < b.name
             })
             self.workspace.tree = tree
+            let rroot = self.remote.root
+            self.watcher.tree_sig = remote_tree_signature(&mut self.remote, rroot)
             return
         }
         self.workspace.refresh_tree()
@@ -463,6 +470,11 @@ impl Editor {
             paths.push(self.docs[i].path)
             i = i + 1usize
         }
+        if self.remote.connected {
+            let rroot = self.remote.root
+            reset_remote_watcher(&mut self.watcher, &mut self.remote, rroot, &paths)
+            return
+        }
         reset_watcher(&mut self.watcher, self.workspace.root, &paths)
     }
 
@@ -471,7 +483,68 @@ impl Editor {
     /// 无变化返回 false（调用方无需重绘）。
     fn poll_watch(&mut self): bool {
         if self.remote.connected {
-            return false
+            let mut changed = false
+            let rroot = self.remote.root
+            if remote_tree_changed(&mut self.watcher, &mut self.remote, rroot) {
+                self.refresh_tree()
+                self.status = "Remote workspace updated"
+                changed = true
+            }
+            let ndocs = self.docs.len()
+            let mut di = 0usize
+            while di < ndocs {
+                let path = self.docs[di].path
+                let cur = remote_file_stamp(&mut self.remote, path)
+                let mut wi = -1i64
+                let mut k = 0usize
+                while k < self.watcher.docs.len() {
+                    if self.watcher.docs[k].path == path {
+                        wi = k as i64
+                        break
+                    }
+                    k = k + 1usize
+                }
+                if wi < 0i64 {
+                    remember_remote_doc(&mut self.watcher, &mut self.remote, path)
+                    di = di + 1usize
+                    continue
+                }
+                let ui = wi as usize
+                if same_stamp(&self.watcher.docs[ui], &cur) {
+                    di = di + 1usize
+                    continue
+                }
+                let now_exists = cur.exists
+                self.watcher.docs[ui] = cur
+                if !now_exists {
+                    self.status = "Deleted on remote: " + @workspace::short_name(path)
+                    changed = true
+                } else {
+                    match sftp_read_text(&mut self.remote, path) {
+                        Result::Ok(text) => {
+                            let norm = normalize_text(text)
+                            if norm == self.docs[di].text() {
+                                // 内容一致（例如自己刚保存），只更新快照。
+                            } else if self.docs[di].is_dirty() {
+                                self.status = "External change: " + @workspace::short_name(path)
+                                changed = true
+                            } else if self.docs[di].reload_from_remote_text(norm) {
+                                self.status = "Reloaded remote " + path
+                                changed = true
+                                if self.preview_visible {
+                                    self.refresh_preview()
+                                }
+                            }
+                        },
+                        Result::Err(_) => {
+                            self.status = "Remote watch error: " + @workspace::short_name(path)
+                            changed = true
+                        },
+                    }
+                }
+                di = di + 1usize
+            }
+            return changed
         }
         let mut changed = false
         let cur_sig = tree_signature(self.workspace.root)

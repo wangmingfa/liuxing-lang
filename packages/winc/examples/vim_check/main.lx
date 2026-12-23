@@ -10,6 +10,7 @@ use winc::vim_state::VIM_COMMAND
 use winc::vim_state::VIM_INSERT
 use winc::vim_state::VIM_NORMAL
 use winc::vim_state::VIM_VISUAL
+use winc::vim_state::VIM_VISUAL_BLOCK
 
 fn feed(ed: &mut Editor, seq: str) {
     let _ = vim_feed_text(&mut * ed, seq)
@@ -105,10 +106,51 @@ fn check_search_and_visual() {
     assert(ed.vim.mode == VIM_NORMAL)
 }
 
+fn check_visual_block() {
+    let mut ed = new_editor("block.txt", "abcd\nefgh\nijkl\n")
+    feed(&mut ed, "ggl")
+    let _ = vim_feed_key(&mut ed, &mut ed.vim, "v", true)
+    assert(ed.vim.mode == VIM_VISUAL_BLOCK)
+    feed(&mut ed, "jl")
+    feed(&mut ed, "d")
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(ed.docs[0].buffer.line(0) == "ad")
+    assert(ed.docs[0].buffer.line(1) == "eh")
+    assert(ed.docs[0].buffer.line(2) == "ijkl")
+    assert(ed.vim.yank_text == "bc\nfg")
+    // 块复制：y 后再检查寄存内容。
+    let mut ed2 = new_editor("block2.txt", "1234\nabcd\n")
+    feed(&mut ed2, "ggl")
+    let _ = vim_feed_key(&mut ed2, &mut ed2.vim, "v", true)
+    feed(&mut ed2, "jl")
+    feed(&mut ed2, "y")
+    assert(ed2.vim.mode == VIM_NORMAL)
+    assert(ed2.vim.yank_text == "23\nbc")
+}
+
+fn check_macros() {
+    let mut ed = new_editor("macro.txt", "one\ntwo\nthree\n")
+    feed(&mut ed, "qa")
+    assert(ed.vim.recording)
+    feed(&mut ed, "A!")
+    key(&mut ed, "<Esc>")
+    feed(&mut ed, "q")
+    assert(!ed.vim.recording)
+    assert(ed.docs[0].buffer.line(0) == "one!")
+    feed(&mut ed, "j")
+    feed(&mut ed, "@a")
+    assert(ed.docs[0].buffer.line(1) == "two!")
+    feed(&mut ed, "j")
+    feed(&mut ed, "@@")
+    assert(ed.docs[0].buffer.line(2) == "three!")
+}
+
 fn main() {
     check_motion_and_ops()
     check_text_objects_and_visual()
     check_insert_and_command()
     check_search_and_visual()
+    check_visual_block()
+    check_macros()
     println("vim_check=ok")
 }

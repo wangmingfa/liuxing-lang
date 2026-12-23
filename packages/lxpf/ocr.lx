@@ -1,0 +1,5 @@
+// 系统 OCR（macOS Vision，其它平台返回空串）：供 PDF 扫描件预览补充识别文本。
+
+/// 对预乘 RGBA8 位图做 OCR，返回按阅读顺序换行分隔的 UTF-8 文本。
+#[ffi(symbol = "lxpf_ocr_rgba", borrow = ["data"])]
+pub extern fn ocr_rgba(data: &[u8], width: i32, height: i32): str;

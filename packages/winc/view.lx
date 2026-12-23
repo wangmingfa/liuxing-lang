@@ -46,6 +46,9 @@ use @selection::Position
 use @theme::theme_for
 use @workspace::short_name
 use @terminal::terminal_visible_lines
+use @terminal_paint::terminal_paint_callback
+use @terminal_paint::terminal_paint_size
+use @terminal_paint::terminal_paint_sync
 use @vim_state::vim_status_label
 use lxui::bitmap::Bitmap
 use lxui::color::Color
@@ -697,8 +700,7 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
 const TERMINAL_PANEL_H: f32 = 200.0f32
 
 fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
-    // TODO(lxui): 终端网格用 rich-spans 文本回退渲染，lxui 尚无 <canvas>/on_paint 位图绘制能力；
-    // 等 lxui 补齐后改为按 cell 颜色/属性自绘。已登记 .agents/TASKS.md 待认领。
+    // M7 终端自绘：lxui painter（Widget::on_paint）按终端 cell 前景/背景/反显/光标绘制。
     let mut kids: Vec<Widget> = Vec::new()
     let mut header = "TERMINAL"
     if ed.terminal.shell.len() > 0 {
@@ -710,23 +712,12 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
         header = header + "  ·  " + ed.terminal.exit_note
     }
     kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
-    let lines = terminal_visible_lines(&ed.terminal.model)
+    terminal_paint_sync(&ed.terminal.model)
+    let sz = terminal_paint_size()
     let mut body: Vec<Widget> = Vec::new()
-    let total = lines.len()
-    let max_rows = ed.terminal.rows
-    let mut start = 0usize
-    if total > max_rows {
-        start = total - max_rows
-    }
-    let mut i = start
-    while i < total {
-        let line = lines[i]
-        body.push(plain_span_widget(line, theme.foreground, 12.0f32))
-        i = i + 1usize
-    }
-    if body.len() == 0 {
-        body.push(plain_span_widget("(empty)", theme.muted_foreground, 12.0f32))
-    }
+    let cw = sz.0
+    let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
+    body.push(Widget::canvas(cw, ch).on_paint(terminal_paint_callback))
     kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
     return Widget::container(
         Style::column().w_fill().h(TERMINAL_PANEL_H).p(8.0f32).gap(4.0f32).bg(theme.surface),

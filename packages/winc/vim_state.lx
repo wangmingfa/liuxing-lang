@@ -10,6 +10,7 @@ pub const VIM_INSERT: i32 = 1
 pub const VIM_VISUAL: i32 = 2
 pub const VIM_VISUAL_LINE: i32 = 3
 pub const VIM_COMMAND: i32 = 4
+pub const VIM_VISUAL_BLOCK: i32 = 5
 
 pub struct VimRange {
     pub start: Position,
@@ -44,6 +45,15 @@ pub struct VimState {
     pub last_search: str,
     pub last_search_backward: bool,
     pub status_message: str,
+    /// 宏：`q{reg}` 开始录制，`q` 结束；`@{reg}`/`@@` 回放。
+    pub waiting_macro: bool,
+    pub recording: bool,
+    pub record_reg: str,
+    pub record_keys: str,
+    pub waiting_macro_exec: bool,
+    pub last_macro_reg: str,
+    pub macro_depth: i32,
+    pub macros: Vec<(str, str)>,
 }
 
 pub fn vim_state_new(): VimState {
@@ -70,6 +80,14 @@ pub fn vim_state_new(): VimState {
         last_search: "",
         last_search_backward: false,
         status_message: "",
+        waiting_macro: false,
+        recording: false,
+        record_reg: "",
+        record_keys: "",
+        waiting_macro_exec: false,
+        last_macro_reg: "",
+        macro_depth: 0i32,
+        macros: Vec::new(),
     }
 }
 
@@ -86,6 +104,9 @@ pub fn vim_mode_name(mode: i32): str {
     if mode == VIM_COMMAND {
         return "COMMAND"
     }
+    if mode == VIM_VISUAL_BLOCK {
+        return "VISUAL BLOCK"
+    }
     return "NORMAL"
 }
 
@@ -99,6 +120,9 @@ pub fn vim_status_label(v: &VimState): str {
     }
     if v.pending_prefix.len() > 0 {
         return m + " " + v.pending_prefix
+    }
+    if v.recording {
+        return m + " REC @" + v.record_reg
     }
     return m
 }
@@ -115,11 +139,20 @@ pub fn vim_state_reset(v: &mut VimState) {
     let yl = v.yank_linewise
     let ls = v.last_search
     let lsb = v.last_search_backward
+    let mut macros: Vec<(str, str)> = Vec::new()
+    let mut mi = 0usize
+    while mi < v.macros.len() {
+        macros.push((v.macros[mi].0, v.macros[mi].1))
+        mi = mi + 1usize
+    }
+    let lmr = v.last_macro_reg
     let mut n = vim_state_new()
     n.registers = regs
     n.yank_text = yk
     n.yank_linewise = yl
     n.last_search = ls
     n.last_search_backward = lsb
+    n.macros = macros
+    n.last_macro_reg = lmr
     *v = n
 }

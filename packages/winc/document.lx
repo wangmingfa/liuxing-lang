@@ -109,6 +109,23 @@ impl Document {
         return true
     }
 
+    /// 远端 SFTP 内容被外部改写后重载缓冲，丢弃撤销历史并清空选区。
+    fn reload_from_remote_text(&mut self, text: str): bool {
+        if self.binary_preview {
+            return false
+        }
+        let norm = normalize_text(text)
+        if norm == self.buffer.text() {
+            return false
+        }
+        self.buffer = TextBuffer::from_text(norm)
+        self.saved_text = norm
+        self.selection = Selection::caret(Position::zero())
+        self.history = History::new()
+        self.preferred_active = false
+        return true
+    }
+
     /// 磁盘内容被外部（项目替换）改写后重载缓冲，丢弃撤销历史并清空选区。
     fn reload_from_disk(&mut self): bool {
         if self.binary_preview {

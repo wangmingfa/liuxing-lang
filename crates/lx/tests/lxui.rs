@@ -583,6 +583,7 @@ fn custom_widget_demo_self_draw_group_constructors_print_expected_contents() {
             "canvas_w=Fixed canvas_h=Fixed",
             "painter_w=Fixed painter_h=Fixed",
             "custom_key=42",
+            "painter_selfdraw=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -2334,6 +2335,11 @@ fn svg_demo_rasterizes_safe_subset() {
             "svg_dims=8x8",
             "svg_gradient=ok",
             "svg_filter=ok",
+            "svg_use=ok",
+            "svg_text=ok",
+            "svg_clip=ok",
+            "svg_mask=ok",
+            "svg_filter_adv=ok",
         ],
     );
 }
@@ -2357,6 +2363,8 @@ fn webp_demo_decodes_vp8l_fixture() {
             "550",
             "368",
             "2",
+            "anim_frames=2",
+            "anim_frame1_riff=38",
             "2",
             "2",
             "255",
@@ -2379,6 +2387,8 @@ fn pdf_demo_rasterizes_vector_page() {
             "pdf_clip=ok",
             "pdf_form=ok",
             "pdf_shading=ok",
+            "pdf_type3=ok",
+            "pdf_softmask=ok",
         ],
     );
 }
@@ -2395,6 +2405,10 @@ fn office_demo_rasterizes_ooxml_layouts() {
             "office_odt=ok",
             "office_ods=ok",
             "office_odp=ok",
+            "office_docx_pages=ok",
+            "office_pptx_pages=ok",
+            "office_xlsx_pages=ok",
+            "office_glyph_cache=ok",
         ],
     );
 }

@@ -19,6 +19,12 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#endif
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/wait.h>
@@ -419,14 +425,180 @@ typedef struct LxpfPty {
     int cols;
     int rows;
 } LxpfPty;
+#else
+typedef struct LxpfPty {
+    HPCON hpc;
+    HANDLE hProcess;
+    DWORD pid;
+    HANDLE hInWrite;
+    HANDLE hOutRead;
+    int cols;
+    int rows;
+    int alive;
+    DWORD exit_code;
+} LxpfPty;
+
+static int lxpf_win_append(char* buf, size_t cap, size_t* pos, const char* arg) {
+    if (!arg) arg = "";
+    size_t need = strlen(arg) * 2 + 4;
+    if (*pos + need >= cap) return 0;
+    buf[(*pos)++] = '"';
+    size_t bs = 0;
+    for (const char* p = arg; *p; p++) {
+        if (*p == '\\') {
+            bs++;
+        } else if (*p == '"') {
+            for (size_t k = 0; k < bs * 2 + 1; k++) buf[(*pos)++] = '\\';
+            bs = 0;
+            buf[(*pos)++] = '"';
+        } else {
+            for (size_t k = 0; k < bs; k++) buf[(*pos)++] = '\\';
+            bs = 0;
+            buf[(*pos)++] = *p;
+        }
+    }
+    for (size_t k = 0; k < bs * 2; k++) buf[(*pos)++] = '\\';
+    buf[(*pos)++] = '"';
+    buf[*pos] = '\0';
+    return 1;
+}
 #endif
 
 void* lxpf_pty_spawn(const LxpfStrView* argv, int64_t argc, const char* cwd, int64_t cwd_len,
                      int32_t cols, int32_t rows) {
 #ifdef _WIN32
-    (void)argv; (void)argc; (void)cwd; (void)cwd_len; (void)cols; (void)rows;
-    snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: Windows 暂不支持 PTY");
-    return NULL;
+    char** args = lxpf_argv_copy(argv, argc, g_pty_err, sizeof(g_pty_err));
+    if (!args) return NULL;
+    if (cwd_len < 0 || cwd_len >= 4096 || (cwd_len > 0 && !cwd)) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 工作目录非法");
+        lxpf_argv_free(args, argc);
+        return NULL;
+    }
+    char cwd_buf[4096];
+    cwd_buf[0] = '\0';
+    if (cwd_len > 0) {
+        if (memchr(cwd, '\0', (size_t)cwd_len) != NULL) {
+            snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 工作目录含内嵌 NUL");
+            lxpf_argv_free(args, argc);
+            return NULL;
+        }
+        memcpy(cwd_buf, cwd, (size_t)cwd_len);
+        cwd_buf[cwd_len] = '\0';
+    }
+    if (cols <= 0) cols = 80;
+    if (rows <= 0) rows = 24;
+    if (cols > 2000) cols = 2000;
+    if (rows > 2000) rows = 2000;
+    char cmdline[65536];
+    size_t cmd_pos = 0;
+    cmdline[0] = '\0';
+    for (int64_t i = 0; i < argc; i++) {
+        if (i > 0) {
+            if (cmd_pos + 2 >= sizeof(cmdline)) break;
+            cmdline[cmd_pos++] = ' ';
+        }
+        if (!lxpf_win_append(cmdline, sizeof(cmdline), &cmd_pos, args[i])) {
+            snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 命令行过长");
+            lxpf_argv_free(args, argc);
+            return NULL;
+        }
+    }
+    lxpf_argv_free(args, argc);
+    int wcmd_n = MultiByteToWideChar(CP_UTF8, 0, cmdline, -1, NULL, 0);
+    if (wcmd_n <= 0) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 命令行编码失败");
+        return NULL;
+    }
+    wchar_t* wcmd = (wchar_t*)calloc((size_t)wcmd_n, sizeof(wchar_t));
+    if (!wcmd) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 内存不足");
+        return NULL;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, cmdline, -1, wcmd, wcmd_n);
+    wchar_t* wcwd = NULL;
+    if (cwd_buf[0] != '\0') {
+        int wcwd_n = MultiByteToWideChar(CP_UTF8, 0, cwd_buf, -1, NULL, 0);
+        if (wcwd_n > 0) {
+            wcwd = (wchar_t*)calloc((size_t)wcwd_n, sizeof(wchar_t));
+            if (wcwd) MultiByteToWideChar(CP_UTF8, 0, cwd_buf, -1, wcwd, wcwd_n);
+        }
+    }
+    HANDLE in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL;
+    if (!CreatePipe(&in_read, &in_write, NULL, 0) || !CreatePipe(&out_read, &out_write, NULL, 0)) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: CreatePipe 失败");
+        if (in_read) CloseHandle(in_read);
+        if (in_write) CloseHandle(in_write);
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        free(wcmd); free(wcwd);
+        return NULL;
+    }
+    HPCON hpc = NULL;
+    COORD size;
+    size.X = (SHORT)cols;
+    size.Y = (SHORT)rows;
+    HRESULT hr = CreatePseudoConsole(size, in_read, out_write, 0, &hpc);
+    if (FAILED(hr)) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: CreatePseudoConsole 失败");
+        CloseHandle(in_read); CloseHandle(in_write); CloseHandle(out_read); CloseHandle(out_write);
+        free(wcmd); free(wcwd);
+        return NULL;
+    }
+    CloseHandle(in_read);
+    CloseHandle(out_write);
+    in_read = NULL;
+    out_write = NULL;
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, attr_size);
+    if (!si.lpAttributeList || !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size) ||
+        !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(HPCON), NULL, NULL)) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 进程属性初始化失败");
+        if (si.lpAttributeList) HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write); CloseHandle(out_read);
+        free(wcmd); free(wcwd);
+        return NULL;
+    }
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, FALSE,
+                             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                             NULL, wcwd, &si.StartupInfo, &pi);
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+    free(wcmd);
+    free(wcwd);
+    if (!ok) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: CreateProcessW 失败");
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write); CloseHandle(out_read);
+        return NULL;
+    }
+    CloseHandle(pi.hThread);
+    LxpfPty* p = (LxpfPty*)calloc(1, sizeof(LxpfPty));
+    if (!p) {
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+        ClosePseudoConsole(hpc);
+        CloseHandle(in_write); CloseHandle(out_read);
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 句柄分配失败");
+        return NULL;
+    }
+    p->hpc = hpc;
+    p->hProcess = pi.hProcess;
+    p->pid = pi.dwProcessId;
+    p->hInWrite = in_write;
+    p->hOutRead = out_read;
+    p->cols = cols;
+    p->rows = rows;
+    p->alive = 1;
+    p->exit_code = 0;
+    g_pty_err[0] = '\0';
+    return p;
 #else
     char* args_err = g_pty_err;
     char** args = lxpf_argv_copy(argv, argc, args_err, sizeof(g_pty_err));
@@ -513,8 +685,18 @@ void* lxpf_pty_spawn(const LxpfStrView* argv, int64_t argc, const char* cwd, int
 
 int64_t lxpf_pty_write(void* handle, const uint8_t* data, int64_t len) {
 #ifdef _WIN32
-    (void)handle; (void)data; (void)len;
-    return -1;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || !p->hInWrite || !data || len < 0) return -1;
+    int64_t off = 0;
+    while (off < len) {
+        DWORD chunk = (DWORD)((len - off) > 65536 ? 65536 : (len - off));
+        DWORD wrote = 0;
+        if (!WriteFile(p->hInWrite, data + off, chunk, &wrote, NULL) || wrote == 0) {
+            return off > 0 ? off : -1;
+        }
+        off += (int64_t)wrote;
+    }
+    return off;
 #else
     LxpfPty* p = (LxpfPty*)handle;
     if (!p || p->fd < 0 || !data || len < 0) return -1;
@@ -544,8 +726,25 @@ int64_t lxpf_pty_write(void* handle, const uint8_t* data, int64_t len) {
 /* 读 PTY master：>0 字节数；0 超时无数据；-1 EOF/错误（EIO 视为对端关闭）。 */
 int64_t lxpf_pty_read(void* handle, uint8_t* out, int64_t out_len, int32_t timeout_ms) {
 #ifdef _WIN32
-    (void)handle; (void)out; (void)out_len; (void)timeout_ms;
-    return -1;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || !p->hOutRead || !out || out_len <= 0) return -1;
+    int elapsed = 0;
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(p->hOutRead, NULL, 0, NULL, &avail, NULL)) return -1;
+        if (avail > 0) {
+            DWORD want = (DWORD)((out_len > 65536) ? 65536 : out_len);
+            if (want > avail) want = avail;
+            DWORD got = 0;
+            if (!ReadFile(p->hOutRead, out, want, &got, NULL)) return -1;
+            return got > 0 ? (int64_t)got : 0;
+        }
+        if (!p->alive) return -1;
+        if (timeout_ms == 0) return 0;
+        if (timeout_ms > 0 && elapsed >= timeout_ms) return 0;
+        Sleep(10);
+        elapsed += 10;
+    }
 #else
     LxpfPty* p = (LxpfPty*)handle;
     if (!p || p->fd < 0 || !out || out_len <= 0) return -1;
@@ -573,8 +772,17 @@ int64_t lxpf_pty_read(void* handle, uint8_t* out, int64_t out_len, int32_t timeo
 
 int32_t lxpf_pty_resize(void* handle, int32_t cols, int32_t rows) {
 #ifdef _WIN32
-    (void)handle; (void)cols; (void)rows;
-    return -1;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || !p->hpc || cols <= 0 || rows <= 0) return -1;
+    if (cols > 2000) cols = 2000;
+    if (rows > 2000) rows = 2000;
+    COORD size;
+    size.X = (SHORT)cols;
+    size.Y = (SHORT)rows;
+    if (FAILED(ResizePseudoConsole(p->hpc, size))) return -1;
+    p->cols = cols;
+    p->rows = rows;
+    return 0;
 #else
     LxpfPty* p = (LxpfPty*)handle;
     if (!p || p->fd < 0 || cols <= 0 || rows <= 0) return -1;
@@ -594,7 +802,17 @@ int32_t lxpf_pty_resize(void* handle, int32_t cols, int32_t rows) {
 
 int32_t lxpf_pty_is_alive(void* handle) {
 #ifdef _WIN32
-    (void)handle;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || !p->alive) return 0;
+    DWORD code = 0;
+    if (!GetExitCodeProcess(p->hProcess, &code)) {
+        p->alive = 0;
+        p->exit_code = (DWORD)-1;
+        return 0;
+    }
+    if (code == STILL_ACTIVE) return 1;
+    p->alive = 0;
+    p->exit_code = code;
     return 0;
 #else
     LxpfPty* p = (LxpfPty*)handle;
@@ -613,8 +831,16 @@ int32_t lxpf_pty_is_alive(void* handle) {
 
 int32_t lxpf_pty_terminate(void* handle) {
 #ifdef _WIN32
-    (void)handle;
-    return -1;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p) return -1;
+    if (p->alive && p->hProcess) {
+        TerminateProcess(p->hProcess, 1);
+        WaitForSingleObject(p->hProcess, 1000);
+        DWORD code = 0;
+        if (GetExitCodeProcess(p->hProcess, &code)) p->exit_code = code;
+        p->alive = 0;
+    }
+    return 0;
 #else
     LxpfPty* p = (LxpfPty*)handle;
     if (!p) return -1;
@@ -659,7 +885,17 @@ int32_t lxpf_pty_terminate(void* handle) {
 
 int32_t lxpf_pty_close(void* handle) {
 #ifdef _WIN32
-    (void)handle;
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p) return 0;
+    if (p->alive && p->hProcess) {
+        TerminateProcess(p->hProcess, 1);
+        WaitForSingleObject(p->hProcess, 1000);
+    }
+    if (p->hInWrite) { CloseHandle(p->hInWrite); p->hInWrite = NULL; }
+    if (p->hOutRead) { CloseHandle(p->hOutRead); p->hOutRead = NULL; }
+    if (p->hpc) { ClosePseudoConsole(p->hpc); p->hpc = NULL; }
+    if (p->hProcess) { CloseHandle(p->hProcess); p->hProcess = NULL; }
+    free(p);
     return 0;
 #else
     LxpfPty* p = (LxpfPty*)handle;
@@ -696,6 +932,7 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <ImageIO/ImageIO.h>
+#include <dlfcn.h>
 
 #define NSTitledWindowMask         1
 #define NSClosableWindowMask       2
@@ -1324,6 +1561,84 @@ lxpf_u8_view lxpf_decode_image_rgba(const uint8_t* data, int64_t len,
     return view;
 }
 
+
+
+/* PDF/图像 OCR（macOS Vision，运行时 dlopen，避免各消费方额外链接 Vision）：
+ * 输入预乘 RGBA8，返回按识别顺序拼接、换行分隔的 UTF-8 文本；非 Apple 平台返回空串。 */
+static char g_ocr_text[16384];
+const char* lxpf_ocr_rgba(const unsigned char* data, int64_t data_len, int32_t width, int32_t height) {
+    g_ocr_text[0] = '\0';
+#ifdef __APPLE__
+    if (!data || data_len <= 0 || width <= 0 || height <= 0) return g_ocr_text;
+    int64_t need_bytes = (int64_t)width * (int64_t)height * 4LL;
+    if (need_bytes <= 0 || need_bytes > data_len || need_bytes > 67108864LL) return g_ocr_text;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate((void*)data, (size_t)width, (size_t)height, 8,
+                                             (size_t)width * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return g_ocr_text;
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!img) return g_ocr_text;
+    void* vh = dlopen("/System/Library/Frameworks/Vision.framework/Vision", RTLD_LAZY);
+    if (!vh) { CGImageRelease(img); return g_ocr_text; }
+    Class reqCls = objc_getClass("VNRecognizeTextRequest");
+    Class hCls = objc_getClass("VNImageRequestHandler");
+    Class arrCls = objc_getClass("NSArray");
+    Class dictCls = objc_getClass("NSDictionary");
+    Class poolCls = objc_getClass("NSAutoreleasePool");
+    id pool = NULL;
+    if (poolCls) {
+        pool = ((id(*)(Class, SEL))objc_msgSend)(poolCls, sel_registerName("alloc"));
+        pool = ((id(*)(id, SEL))objc_msgSend)(pool, sel_registerName("init"));
+    }
+    if (reqCls && hCls && arrCls && dictCls) {
+        id req = ((id(*)(Class, SEL))objc_msgSend)(reqCls, sel_registerName("alloc"));
+        req = ((id(*)(id, SEL))objc_msgSend)(req, sel_registerName("init"));
+        ((void(*)(id, SEL, long))objc_msgSend)(req, sel_registerName("setRecognitionLevel:"), 0L);
+        ((void(*)(id, SEL, BOOL))objc_msgSend)(req, sel_registerName("setUsesLanguageCorrection:"), 1);
+        id opts = ((id(*)(Class, SEL))objc_msgSend)(dictCls, sel_registerName("dictionary"));
+        id handler = ((id(*)(Class, SEL))objc_msgSend)(hCls, sel_registerName("alloc"));
+        handler = ((id(*)(id, SEL, CGImageRef, id))objc_msgSend)(handler, sel_registerName("initWithCGImage:options:"), img, opts);
+        id reqs = ((id(*)(Class, SEL, id))objc_msgSend)(arrCls, sel_registerName("arrayWithObject:"), req);
+        id err_ref = NULL;
+        BOOL performed = ((BOOL(*)(id, SEL, id, void*))objc_msgSend)(handler, sel_registerName("performRequests:error:"), reqs, &err_ref);
+        id results = performed ? ((id(*)(id, SEL))objc_msgSend)(req, sel_registerName("results")) : NULL;
+        if (results) {
+            NSUInteger count = ((NSUInteger(*)(id, SEL))objc_msgSend)(results, sel_registerName("count"));
+            size_t used = 0;
+            NSUInteger i = 0;
+            for (i = 0; i < count; i++) {
+                id obs = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(results, sel_registerName("objectAtIndex:"), i);
+                id cands = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(obs, sel_registerName("topCandidates:"), 1UL);
+                id top = ((id(*)(id, SEL))objc_msgSend)(cands, sel_registerName("firstObject"));
+                if (!top) continue;
+                id ns = ((id(*)(id, SEL))objc_msgSend)(top, sel_registerName("string"));
+                if (!ns) continue;
+                const char* u = ((const char*(*)(id, SEL))objc_msgSend)(ns, sel_registerName("UTF8String"));
+                if (!u) continue;
+                size_t ul = strlen(u);
+                if (used + ul + 2 >= sizeof(g_ocr_text)) break;
+                memcpy(g_ocr_text + used, u, ul);
+                used += ul;
+                g_ocr_text[used++] = '\n';
+                g_ocr_text[used] = '\0';
+            }
+        }
+        if (handler) ((void(*)(id, SEL))objc_msgSend)(handler, sel_registerName("release"));
+        if (req) ((void(*)(id, SEL))objc_msgSend)(req, sel_registerName("release"));
+    }
+    if (pool) {
+        ((void(*)(id, SEL))objc_msgSend)(pool, sel_registerName("drain"));
+    }
+    CGImageRelease(img);
+    dlclose(vh);
+#else
+    (void)data; (void)data_len; (void)width; (void)height;
+#endif
+    return g_ocr_text;
+}
 
 typedef struct PlatformWindow PlatformWindow;
 struct PlatformWindow { int unused; };

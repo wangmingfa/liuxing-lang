@@ -339,3 +339,13 @@
 - SSH remote 可连接真实主机打开/保存/浏览文件树，远端终端与 LSP 可用；断线有明确提示与重连入口；
   本地工作区回归全绿。
 - 所有新增能力都有 demo/回归、文档与看板记录，剩余边界明确登记。
+
+## 7. 实施进展（12-23 M7 剩余边界收口）
+
+- **终端自绘**：`lxui::paint` 增加 `PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，`Widget::canvas(...).on_paint(...)` 回调后按节点 rect/scale 回放；`packages/winc/terminal_paint.lx` 把可见终端网格按背景/前景色与反显分组绘制并画光标，`view.lx` 终端面板切换为自绘。
+- **Vim 剩余边界**：`vim_state.lx` 新增 `VIM_VISUAL_BLOCK`、宏状态与 `vim_status_label` 的 `REC @x`；`vim.lx` 支持 `Ctrl+V` 矩形选择与 `d/y/c`、`q{reg}` 录制、`@{reg}`/`@@`/计数回放（深度上限 32），`vim_check` 新增 `check_visual_block`/`check_macros`。
+- **远端文件监视**：`remote.lx` 的 `SftpAttrs` 解析 mtime；`watcher.lx` 新增 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`；`document.lx` 新增 `reload_from_remote_text`；`Editor.poll_watch` 在远端会话下轮询树签名与文档 mtime，处理删除、外部修改提示与干净文档重载；`remote_check` 补监视断言。
+- **真实 OpenSSH 验证**：新增 `examples/real_ssh_check/`，脚本临时生成主机/客户端密钥并启动仅监听 127.0.0.1 的 `sshd`，经包装后的系统 `ssh` 以真实 SFTP v3 完成连接/读写/列举/目录操作与监视签名校验（`real_ssh_check=ok`）。
+- **Windows ConPTY**：`platform.c` 的 `_WIN32` 分支实现 `CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、`PeekNamedPipe` 超时读、进程生命周期与关闭；本机 macOS 只能做非 Windows 语法检查，标注为 Windows 实机待验证。
+- **仍保留边界**：Windows ConPTY 实机运行验证、远端终端鼠标上报/窗口尺寸透传、插件 OS 级沙箱；`lxpf::process` 的 Windows 分支仍为 stub。
+

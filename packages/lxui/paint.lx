@@ -77,6 +77,58 @@ pub fn painter_hovered(): bool {
     return painter_hover_value
 }
 
+/// 自绘回调（`Widget::on_paint`）使用的画布指令：逻辑坐标相对节点左上角，
+/// 回调期间先入队，回调返回后由 `paint_content` 按节点矩形与 scale 回放到位图。
+pub struct PaintCmd {
+    pub kind: i32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub size: f32,
+    pub color: Color,
+    pub text: str,
+}
+
+let mut painter_queue: Vec<PaintCmd> = Vec::new()
+
+/// 清空当前自绘帧的指令队列（一般无需调用，`paint_content` 自动清空）。
+pub fn painter_clear_queue() {
+    painter_queue.clear()
+}
+
+/// 自绘：填充矩形（逻辑坐标，相对节点左上角）。
+pub fn painter_fill_rect(x: f32, y: f32, w: f32, h: f32, color: Color) {
+    painter_queue.push(PaintCmd { kind: 1i32, x: x, y: y, w: w, h: h, size: 0.0f32, color: color, text: "" })
+}
+
+/// 自绘：绘制单行文本（逻辑坐标，相对节点左上角；size 为逻辑字号）。
+pub fn painter_draw_text(x: f32, y: f32, text: str, size: f32, color: Color) {
+    painter_queue.push(PaintCmd { kind: 2i32, x: x, y: y, w: 0.0f32, h: 0.0f32, size: size, color: color, text: text })
+}
+
+/// 自绘：绘制线段（逻辑坐标，相对节点左上角；width 为逻辑线宽）。
+pub fn painter_draw_line(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+    painter_queue.push(PaintCmd { kind: 3i32, x: x0, y: y0, w: x1, h: y1, size: width, color: color, text: "" })
+}
+
+fn painter_replay(bmp: &mut Bitmap, rect: &Rect, scale: f32) {
+    let mut i = 0usize
+    while i < painter_queue.len() {
+        let c = &painter_queue[i]
+        if c.kind == 1i32 {
+            let r = Rect::new(rect.x + c.x * scale, rect.y + c.y * scale, c.w * scale, c.h * scale)
+            fill_rect(&mut * bmp, &r, c.color)
+        } else if c.kind == 2i32 {
+            draw_text_at(&mut * bmp, rect.x + c.x * scale, rect.y + c.y * scale, c.text, c.size * scale, c.color)
+        } else if c.kind == 3i32 {
+            stroke_line(&mut * bmp, &Point::new(rect.x + c.x * scale, rect.y + c.y * scale),
+                &Point::new(rect.x + c.w * scale, rect.y + c.h * scale), c.size * scale, c.color)
+        }
+        i = i + 1usize
+    }
+}
+
 fn clamp01(v: f32): f32 {
     if v < 0.0f32 {
         return 0.0f32
@@ -986,6 +1038,36 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
         y = y + lh
         li = li + 1
     }
+}
+
+/// 供 SVG 等矢量栅格化器在画布任意位置绘制单行文本（`x`,`y` 为左上角，size 已含缩放）。
+pub fn draw_text_at(bmp: &mut Bitmap, x: f32, y: f32, text: str, size: f32, color: Color) {
+    if size <= 0.0f32 || text.len() == 0usize {
+        return
+    }
+    let rect = Rect::new(x, y, 2048.0f32, size * 2.0f32)
+    paint_text(bmp, &rect, text, size, color, false, 1u32, &Align::Start, 1.0f32, 0.0f32, 0.0f32)
+}
+
+/// 用平台注册的字形缓存（CoreText 等真实字体轮廓栅格化结果）绘制单个码点；
+/// 未注册/缓存不可用时返回 false，调用方回退到内建点阵字形。
+pub fn draw_glyph_at(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, size: i32, color: Color): bool {
+    if size <= 0 {
+        return false
+    }
+    let gi = find_glyph(cp as i32)
+    if gi < 0 {
+        return false
+    }
+    let gw = glyph_cache[gi as usize].width
+    let gh = glyph_cache[gi as usize].height
+    if gw <= 0 || gh <= 0 {
+        return false
+    }
+    let fh = size as f32
+    let fw = fh * (gw as f32) / (gh as f32)
+    paint_glyph_bitmap(bmp, x as f32, y as f32, fw, fh, gw, gh, &glyph_cache[gi as usize].alpha, color, false)
+    return true
 }
 
 fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32, color: Color, scale: f32, italic: bool) {
@@ -2961,12 +3043,15 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_placeholder(&mut * bmp, &content, &corners, theme, scale)
             if w.on_paint.is_some() {
                 painter_hover_value = w.hovered
+                painter_queue.clear()
                 match &w.on_paint {
                     Option::Some(f) => {
                         f()
                     }
                     Option::None => {}
                 }
+                painter_replay(&mut * bmp, rect, scale)
+                painter_queue.clear()
                 painter_hover_value = false
             }
         }

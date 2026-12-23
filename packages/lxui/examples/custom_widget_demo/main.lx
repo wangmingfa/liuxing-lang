@@ -2,10 +2,26 @@
 // 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/custom_widget_demo/main.lx
 // 输出为纯 ASCII：每例打印内容类型与关键参数，便于逐行断言。
 
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::paint::paint_widget
+use lxui::paint::painter_clear_queue
+use lxui::paint::painter_draw_line
+use lxui::paint::painter_draw_text
+use lxui::paint::painter_fill_rect
 use lxui::style::Sizing
 use lxui::style::Style
+use lxui::theme::Theme
 use lxui::widget::Content
 use lxui::widget::Widget
+
+fn paint_probe() {
+    painter_clear_queue()
+    painter_fill_rect(0.0f32, 0.0f32, 10.0f32, 10.0f32, Color::from_u8(255, 0, 0, 255))
+    painter_draw_line(0.0f32, 15.0f32, 19.0f32, 15.0f32, 2.0f32, Color::from_u8(0, 0, 255, 255))
+    painter_draw_text(0.0f32, 0.0f32, "A", 10.0f32, Color::from_u8(0, 0, 0, 255))
+}
 
 fn sizing_name(s: Sizing): str {
     match s {
@@ -30,4 +46,12 @@ fn main() {
     println(`painter_w=${sizing_name(p.style.width)} painter_h=${sizing_name(p.style.height)}`)
     let cu = Widget::custom(Style::default(), 42, 1, 100.0f32, 50.0f32)
     println(`custom_key=${custom_key(&cu.content)}`)
+
+    // lxui painter 自绘 API：canvas + on_paint 指令回放到 Bitmap。
+    let root = Widget::canvas(20.0f32, 20.0f32).on_paint(paint_probe)
+    let tree = layout_widget(&root, 20.0f32, 20.0f32)
+    let mut bmp = Bitmap::filled(20, 20, Color::white())
+    paint_widget(&mut bmp, &root, &tree, &Theme::light(), 1.0f32)
+    let c = bmp.get_pixel(5, 5).to_rgba8()
+    println(`painter_selfdraw=${c.0 == 255u8 && c.1 == 0u8 && c.2 == 0u8 && c.3 == 255u8}`)
 }

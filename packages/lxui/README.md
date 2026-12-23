@@ -25,10 +25,10 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 
 | 分组 | 模块 | 说明 |
 | --- | --- | --- |
-| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx`、`bmp.lx`、`gif.lx`、`jpeg.lx`、`webp.lx`、`svg.lx`、`pdf.lx`、`office.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等）、BMP/GIF/JPEG/WebP 图片解码（未压缩 BMP 8/24/32 位；GIF87a/89a 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0 灰度/YCbCr 与常见采样；WebP VP8L 无损与 VP8/VP8X 尺寸解析，有损 VP8 像素由预览层经平台 ImageIO 解码）、安全 SVG 子集栅格化、PDF 矢量页栅格化（含嵌入图像 XObject 与 `W`/`W*` 裁剪路径）、Office OOXML（docx/pptx/xlsx）首屏像素级版式栅格化 |
+| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx`、`bmp.lx`、`gif.lx`、`jpeg.lx`、`webp.lx`、`svg.lx`、`pdf.lx`、`office.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等）、BMP/GIF/JPEG/WebP 图片解码（未压缩 BMP 8/24/32 位；GIF87a/89a 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0 灰度/YCbCr 与常见采样；WebP VP8L 无损、VP8/VP8X 尺寸解析与全 VP8L 动画逐帧合成，有损 VP8 像素由预览层经平台 ImageIO 解码）、安全 SVG 子集栅格化（含 `<use>/<text>/clipPath/mask` 与图层滤镜）、PDF 矢量页栅格化（含嵌入图像 XObject、`W`/`W*` 裁剪路径、Type3 嵌入字形轮廓、ExtGState 软蒙版）、Office OOXML（docx/pptx/xlsx）多页分页与注册字形版式栅格化 |
 | 框架骨架 | `style.lx`、`theme.lx`、`id.lx`、`widget.lx`、`layout.lx` | `Style` 链式配置、亮/暗主题与运行时主题、稳定 `Id`、`Widget`/`Content`/`TextSpan` 值树、flex/stack/grid/浮层/滚动布局 |
 | 交互 | `event.lx`、`response.lx`、`dispatch.lx`、`selection.lx`、`sort.lx` | 事件与跨帧 `InputState`、`Response` 结果、命中测试/派发/键盘与快捷键/焦点/选区/表格排序 |
-| 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存 |
+| 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存；`Widget::on_paint` 自绘回调队列（`PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，按节点 rect/scale 回放） |
 | 文本栈 | `text.lx`、`bidi.lx`、`linebreak.lx`、`shaping.lx`、`textlayout.lx` | 字素簇、UAX #9 双向重排、UAX #14 断行、HarfBuzz 可选 shaping、折行/对齐排版 |
 | 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
 | DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`；`<image>` 支持 `fit`/`sampling` 属性） |
@@ -77,6 +77,6 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 ## 当前状态与边界
 
-- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次）。
+- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次；§7.104 为 painter 自绘与富预览边界收口）。
 - 已知缺口：完整 IME、部分 cpui 集成测试主题（JPEG/WebP、字体继承、pointer DnD、popup/submenu 等）、RichText 选区高亮、主题同帧重建、部分截断/标点挤压边界；完整列表在 `.agents/TASKS.md`。
 - 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。

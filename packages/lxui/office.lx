@@ -12,6 +12,7 @@ use @font::first_codepoint
 use @font::glyph_pixel
 use @font::glyph_rows
 use @font::has_glyph
+use @paint::draw_glyph_at
 use @png::inflate_raw_deflate
 use @text::graphemes
 
@@ -213,6 +214,10 @@ fn fill_rect_px(bmp: &mut Bitmap, x0: i32, y0: i32, w: i32, h: i32, color: Color
 }
 
 fn draw_glyph(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, scale: i32, color: Color) {
+    // 若宿主已注册 CoreText/平台字体字形（真实轮廓栅格），优先使用；否则回退 8×8 点阵。
+    if draw_glyph_at(&mut * bmp, x, y, cp, 8 * scale, color) {
+        return
+    }
     let rows = glyph_rows(cp)
     if has_glyph(cp) && rows != 0u64 {
         let mut gy = 0
@@ -390,27 +395,32 @@ fn draw_docx_table(bmp: &mut Bitmap, mut y: i32, block: str, x0: i32, max_w: i32
     return y + 6
 }
 
-fn rasterize_docx(data: &[u8], limit: i64): Option<Bitmap> {
+fn new_docx_page(limit: i64): Bitmap {
+    let bh = if limit <= 0i64 { 512i64 } else { limit }
+    let mut bw = (bh * 595i64) / 842i64
+    if bw < 64i64 { bw = 64i64 }
+    let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let iw = bmp.width
+    let ih = bmp.height
+    let page = Color::from_u8(255u8, 255u8, 255u8, 255u8)
+    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
+    return bmp
+}
+
+fn render_docx_pages(data: &[u8], limit: i64): Option<Vec<Bitmap>> {
     let xml_bytes = match read_zip_entry(data, "word/document.xml") {
         Option::Some(v) => v,
         Option::None => { return Option::None }
     }
     let xml = decode_utf8_bytes(&xml_bytes[..])
-    let bh = if limit <= 0i64 { 512i64 } else { limit }
-    let mut bw = (bh * 595i64) / 842i64
-    if bw < 64i64 { bw = 64i64 }
-    let mut bmp = Bitmap::new(bw as i32, bh as i32)
-    let page = Color::from_u8(255u8, 255u8, 255u8, 255u8)
+    let mut pages: Vec<Bitmap> = Vec::new()
+    pages.push(new_docx_page(limit))
     let ink = Color::from_u8(32u8, 36u8, 42u8, 255u8)
     let heading = Color::from_u8(20u8, 60u8, 120u8, 255u8)
-    let iw = bmp.width
-    let ih = bmp.height
-    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
     let x0 = 20
-    let max_w = bmp.width - 40
     let mut y = 18
     let mut from = 0usize
-    while from < xml.len() && y < bmp.height - 16 {
+    while from < xml.len() {
         let tp = find_str(xml, "<w:p", from)
         let tt = find_str(xml, "<w:tbl", from)
         if tp < 0i64 && tt < 0i64 { break }
@@ -419,7 +429,14 @@ fn rasterize_docx(data: &[u8], limit: i64): Option<Bitmap> {
             let te = find_str(xml, "</w:tbl>", tt as usize)
             if te < 0i64 { break }
             let block = xml[tt as usize..te as usize]
-            y = draw_docx_table(&mut bmp, y, block, x0, max_w)
+            let ci = pages.len() - 1usize
+            let cur_h = pages[ci].height
+            let mut max_w = pages[ci].width - 40
+            y = draw_docx_table(&mut pages[ci], y, block, x0, max_w)
+            if y >= cur_h - 16 && (te as usize) + 8usize < xml.len() {
+                pages.push(new_docx_page(limit))
+                y = 18
+            }
             from = (te as usize) + 8usize
         } else {
             let pu = tp as usize
@@ -428,26 +445,48 @@ fn rasterize_docx(data: &[u8], limit: i64): Option<Bitmap> {
             let pe = find_str(xml, "</w:p>", tagend)
             if pe < 0i64 { break }
             let body = xml[pu..pe as usize]
-            let txt = xml_text_runs(body)
-            if txt.trim().len() > 0usize {
-                let mut scale = 2
-                let mut col = ink
-                let mut lh = 20
-                if find_str(body, "Heading1", 0) >= 0i64 || find_str(body, "Title", 0) >= 0i64 {
-                    scale = 4; lh = 38; col = heading
-                } else if find_str(body, "Heading2", 0) >= 0i64 {
-                    scale = 3; lh = 30; col = heading
-                } else if find_str(body, "Heading3", 0) >= 0i64 {
-                    scale = 3; lh = 26; col = heading
+            let mut page_break = false
+            let mut bf = 0usize
+            while bf < body.len() {
+                let bi = find_str(body, "w:type=\"page\"", bf)
+                if bi < 0i64 { break }
+                page_break = true
+                bf = (bi as usize) + 5usize
+            }
+            if page_break {
+                pages.push(new_docx_page(limit))
+                y = 18
+            } else {
+                let txt = xml_text_runs(body)
+                if txt.trim().len() > 0usize {
+                    let mut scale = 2
+                    let mut col = ink
+                    let mut lh = 20
+                    if find_str(body, "Heading1", 0) >= 0i64 || find_str(body, "Title", 0) >= 0i64 {
+                        scale = 4; lh = 38; col = heading
+                    } else if find_str(body, "Heading2", 0) >= 0i64 {
+                        scale = 3; lh = 30; col = heading
+                    } else if find_str(body, "Heading3", 0) >= 0i64 {
+                        scale = 3; lh = 26; col = heading
+                    }
+                    let ci = pages.len() - 1usize
+                    let cur_h = pages[ci].height
+                    let max_w = pages[ci].width - 40
+                    y = draw_paragraph(&mut pages[ci], y, txt, x0, max_w, scale, col, lh)
+                    y = y + 4
+                    if y >= cur_h - 16 && (pe as usize) + 6usize < xml.len() {
+                        pages.push(new_docx_page(limit))
+                        y = 18
+                    }
                 }
-                y = draw_paragraph(&mut bmp, y, txt, x0, max_w, scale, col, lh)
-                y = y + 4
             }
             from = (pe as usize) + 6usize
         }
     }
-    let _ = draw_embedded_media(&mut bmp, data, "word/media/")
-    return Option::Some(bmp)
+    if pages.len() > 0usize {
+        let _ = draw_embedded_media(&mut pages[0], data, "word/media/");
+    }
+    return Option::Some(pages)
 }
 
 fn collect_at_texts(xml: str): Vec<str> {
@@ -469,23 +508,18 @@ fn collect_at_texts(xml: str): Vec<str> {
     return out
 }
 
-fn rasterize_pptx(data: &[u8], limit: i64): Option<Bitmap> {
-    let xml_bytes = match read_zip_entry(data, "ppt/slides/slide1.xml") {
-        Option::Some(v) => v,
-        Option::None => { return Option::None }
-    }
-    let xml = decode_utf8_bytes(&xml_bytes[..])
+fn render_pptx_slide(data: &[u8], xml: str, limit: i64, with_media: bool): Option<Bitmap> {
     let texts = collect_at_texts(xml)
     if texts.len() == 0usize { return Option::None }
     let bw = if limit <= 0i64 { 512i64 } else { limit }
     let mut bh = (bw * 9i64) / 16i64
     if bh < 64i64 { bh = 64i64 }
     let mut bmp = Bitmap::new(bw as i32, bh as i32)
+    let iw = bmp.width
+    let ih = bmp.height
     let page = Color::from_u8(250u8, 251u8, 253u8, 255u8)
     let ink = Color::from_u8(28u8, 34u8, 44u8, 255u8)
     let accent = Color::from_u8(218u8, 88u8, 38u8, 255u8)
-    let iw = bmp.width
-    let ih = bmp.height
     fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
     fill_rect_px(&mut bmp, 0, 0, 6, ih, accent)
     let x0 = 24
@@ -501,8 +535,30 @@ fn rasterize_pptx(data: &[u8], limit: i64): Option<Bitmap> {
         i = i + 1usize
         if y >= bmp.height - 8 { break }
     }
-    let _ = draw_embedded_media(&mut bmp, data, "ppt/media/")
+    if with_media {
+        let _ = draw_embedded_media(&mut bmp, data, "ppt/media/");
+    }
     return Option::Some(bmp)
+}
+
+fn render_pptx_pages(data: &[u8], limit: i64): Option<Vec<Bitmap>> {
+    let mut pages: Vec<Bitmap> = Vec::new()
+    let mut sn = 1i64
+    while sn <= 128i64 {
+        let name = "ppt/slides/slide" + to_string(sn) + ".xml"
+        let xml_bytes = match read_zip_entry(data, name) {
+            Option::Some(v) => v,
+            Option::None => { break }
+        }
+        let xml = decode_utf8_bytes(&xml_bytes[..])
+        match render_pptx_slide(data, xml, limit, sn == 1i64) {
+            Option::Some(b) => pages.push(b),
+            Option::None => {}
+        }
+        sn = sn + 1i64
+    }
+    if pages.len() == 0usize { return Option::None }
+    return Option::Some(pages)
 }
 
 fn collect_xml_values(body: str, tag: str): Vec<str> {
@@ -555,27 +611,17 @@ fn parse_shared_strings(data: &[u8]): Vec<str> {
     return out
 }
 
-fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
-    let sheet_bytes = match read_zip_entry(data, "xl/worksheets/sheet1.xml") {
-        Option::Some(v) => v,
-        Option::None => { return Option::None }
-    }
-    let xml = decode_utf8_bytes(&sheet_bytes[..])
-    let shared = parse_shared_strings(data)
+fn render_xlsx_sheet(data: &[u8], xml: str, shared: &Vec<str>, limit: i64, with_media: bool): Option<Vec<Bitmap>> {
     let bw = if limit <= 0i64 { 512i64 } else { limit }
     let mut bh = (bw * 5i64) / 8i64
     if bh < 64i64 { bh = 64i64 }
-    let mut bmp = Bitmap::new(bw as i32, bh as i32)
     let page = Color::from_u8(255u8, 255u8, 255u8, 255u8)
     let grid = Color::from_u8(180u8, 188u8, 196u8, 255u8)
     let head = Color::from_u8(232u8, 238u8, 244u8, 255u8)
     let ink = Color::from_u8(30u8, 36u8, 44u8, 255u8)
-    let iw = bmp.width
-    let ih = bmp.height
-    fill_rect_px(&mut bmp, 0, 0, iw, ih, page)
     let mut rows: Vec<Vec<str>> = Vec::new()
     let mut from = 0usize
-    while from < xml.len() && rows.len() < 12usize {
+    while from < xml.len() && rows.len() < 2000usize {
         let r = find_str(xml, "<row", from)
         if r < 0i64 { break }
         let re = find_str(xml, "</row>", r as usize)
@@ -583,7 +629,7 @@ fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
         let row = xml[r as usize..re as usize]
         let mut cells: Vec<str> = Vec::new()
         let mut cf = 0usize
-        while cf < row.len() && cells.len() < 8usize {
+        while cf < row.len() && cells.len() < 32usize {
             let c = find_str(row, "<c", cf)
             if c < 0i64 { break }
             let mut gt = (c as usize) + 2usize
@@ -624,28 +670,77 @@ fn rasterize_xlsx(data: &[u8], limit: i64): Option<Bitmap> {
         if (rows[ri].len() as i32) > cols { cols = rows[ri].len() as i32 }
         ri = ri + 1usize
     }
-    let x0 = 16
     let y0 = 16
-    let cw = (iw - 32) / cols
     let rh = 24
+    let max_rows = ((bh as i32) - 32) / rh
+    let per_page = if max_rows < 1 { 1 } else { max_rows }
+    let mut pages: Vec<Bitmap> = Vec::new()
+    let mut first = Bitmap::new(bw as i32, bh as i32)
+    let iw0 = first.width
+    let ih0 = first.height
+    fill_rect_px(&mut first, 0, 0, iw0, ih0, page)
+    pages.push(first)
     let mut r = 0usize
+    let mut row_in_page = 0usize
     while r < rows.len() {
-        let y = y0 + (r as i32) * rh
-        if r == 0 { fill_rect_px(&mut bmp, x0, y, cols * cw, rh, head) }
+        if (row_in_page as i32) >= per_page {
+            let mut nb = Bitmap::new(bw as i32, bh as i32)
+            let nw = nb.width
+            let nh = nb.height
+            fill_rect_px(&mut nb, 0, 0, nw, nh, page)
+            pages.push(nb)
+            row_in_page = 0
+        }
+        let pi = pages.len() - 1usize
+        let iw = pages[pi].width
+        let x0 = 16
+        let cw = (iw - 32) / cols
+        let y = y0 + (row_in_page as i32) * rh
+        if row_in_page == 0 { fill_rect_px(&mut pages[pi], x0, y, cols * cw, rh, head) }
         let mut c = 0usize
         while c < rows[r].len() {
             let cx = x0 + (c as i32) * cw
-            draw_text_clipped(&mut bmp, cx + 3, y + 7, rows[r][c], 2, ink, cw - 6)
-            fill_rect_px(&mut bmp, cx, y, 1, rh, grid)
-            fill_rect_px(&mut bmp, cx, y + rh - 1, cw, 1, grid)
+            draw_text_clipped(&mut pages[pi], cx + 3, y + 7, rows[r][c], 2, ink, cw - 6)
+            fill_rect_px(&mut pages[pi], cx, y, 1, rh, grid)
+            fill_rect_px(&mut pages[pi], cx, y + rh - 1, cw, 1, grid)
             c = c + 1usize
         }
-        fill_rect_px(&mut bmp, x0, y, 1, rh, grid)
-        fill_rect_px(&mut bmp, x0 + cols * cw, y, 1, rh, grid)
+        fill_rect_px(&mut pages[pi], x0, y, 1, rh, grid)
+        fill_rect_px(&mut pages[pi], x0 + cols * cw, y, 1, rh, grid)
+        row_in_page = row_in_page + 1usize
         r = r + 1usize
     }
-    let _ = draw_embedded_media(&mut bmp, data, "xl/media/")
-    return Option::Some(bmp)
+    if with_media {
+        let _ = draw_embedded_media(&mut pages[0], data, "xl/media/");
+    }
+    return Option::Some(pages)
+}
+
+fn render_xlsx_pages(data: &[u8], limit: i64): Option<Vec<Bitmap>> {
+    let shared = parse_shared_strings(data)
+    let mut pages: Vec<Bitmap> = Vec::new()
+    let mut sn = 1i64
+    while sn <= 64i64 {
+        let name = "xl/worksheets/sheet" + to_string(sn) + ".xml"
+        let sheet_bytes = match read_zip_entry(data, name) {
+            Option::Some(v) => v,
+            Option::None => { break }
+        }
+        let xml = decode_utf8_bytes(&sheet_bytes[..])
+        match render_xlsx_sheet(data, xml, &shared, limit, sn == 1i64) {
+            Option::Some(v) => {
+                let mut k = 0usize
+                while k < v.len() {
+                    pages.push(v[k])
+                    k = k + 1usize
+                }
+            }
+            Option::None => {}
+        }
+        sn = sn + 1i64
+    }
+    if pages.len() == 0usize { return Option::None }
+    return Option::Some(pages)
 }
 
 fn read_zip_prefix(data: &[u8], prefix: str): Option<Vec<u8>> {
@@ -1025,13 +1120,67 @@ fn rasterize_odp(data: &[u8], limit: i64): Option<Bitmap> {
     return Option::Some(bmp)
 }
 
-/// 把 OOXML/ODF 文档首屏版式栅格化为白底 Bitmap；不支持的类型/损坏数据返回 None。
+/// 渲染 OOXML/ODF 文档全部页（docx 按分页/溢出、pptx 按 slideN、xlsx 按 sheet+行分页；
+/// odt/ods/odp 单页），返回每页白底 Bitmap；不支持的类型/损坏数据返回 None。
+pub fn pages(data: &[u8], ext: str, max_dim: i64): Option<Vec<Bitmap>> {
+    let mut out: Vec<Bitmap> = Vec::new()
+    if ext == "docx" {
+        match render_docx_pages(data, max_dim) {
+            Option::Some(v) => { out = v }
+            Option::None => { return Option::None }
+        }
+    } else if ext == "pptx" {
+        match render_pptx_pages(data, max_dim) {
+            Option::Some(v) => { out = v }
+            Option::None => { return Option::None }
+        }
+    } else if ext == "xlsx" {
+        match render_xlsx_pages(data, max_dim) {
+            Option::Some(v) => { out = v }
+            Option::None => { return Option::None }
+        }
+    } else if ext == "odt" {
+        match rasterize_odt(data, max_dim) {
+            Option::Some(b) => { out.push(b) }
+            Option::None => { return Option::None }
+        }
+    } else if ext == "ods" {
+        match rasterize_ods(data, max_dim) {
+            Option::Some(b) => { out.push(b) }
+            Option::None => { return Option::None }
+        }
+    } else if ext == "odp" {
+        match rasterize_odp(data, max_dim) {
+            Option::Some(b) => { out.push(b) }
+            Option::None => { return Option::None }
+        }
+    } else {
+        return Option::None
+    }
+    return Option::Some(out)
+}
+
+/// 文档页数（非法/不支持返回 0）。
+pub fn page_count(data: &[u8], ext: str, max_dim: i64): i64 {
+    match pages(data, ext, max_dim) {
+        Option::Some(v) => { return v.len() as i64 }
+        Option::None => { return 0i64 }
+    }
+}
+
+/// 把 OOXML/ODF 文档指定页（0 起）栅格化为白底 Bitmap；越界/非法返回 None。
+pub fn rasterize_page(data: &[u8], ext: str, page: i64, max_dim: i64): Option<Bitmap> {
+    if page < 0i64 { return Option::None }
+    match pages(data, ext, max_dim) {
+        Option::Some(v) => {
+            if page >= v.len() as i64 { return Option::None }
+            return Option::Some(v[page as usize])
+        }
+        Option::None => { return Option::None }
+    }
+}
+
+/// 把 OOXML/ODF 文档首屏（第 0 页）版式栅格化为白底 Bitmap；不支持的类型/损坏数据返回 None。
 pub fn rasterize(data: &[u8], ext: str, max_dim: i64): Option<Bitmap> {
-    if ext == "docx" { return rasterize_docx(data, max_dim) }
-    if ext == "pptx" { return rasterize_pptx(data, max_dim) }
-    if ext == "xlsx" { return rasterize_xlsx(data, max_dim) }
-    if ext == "odt" { return rasterize_odt(data, max_dim) }
-    if ext == "ods" { return rasterize_ods(data, max_dim) }
-    if ext == "odp" { return rasterize_odp(data, max_dim) }
-    return Option::None
+    return rasterize_page(data, ext, 0i64, max_dim)
 }

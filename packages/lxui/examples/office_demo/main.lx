@@ -6,6 +6,11 @@ use lxui::color::Color
 use lxui::office::rasterize
 use lxui::png::encode as png_encode
 
+use lxui::office::rasterize_page
+use lxui::office::page_count
+use lxui::paint::register_glyph
+use lxui::paint::clear_glyph_cache
+
 fn push16(v: &mut Vec<u8>, x: i64) {
     v.push((x & 255i64) as u8)
     v.push(((x >> 8) & 255i64) as u8)
@@ -188,4 +193,60 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // M6 边界：docx 显式分页、pptx 多 slide、xlsx 行分页与注册字形（字体轮廓）渲染。
+    let paged_docx = "<w:document><w:body><w:p><w:r><w:t>PageOne</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:r><w:t>PageTwo</w:t></w:r></w:p></w:body></w:document>"
+    let mut pdn: Vec<str> = Vec::new(); let mut pdd: Vec<Vec<u8>> = Vec::new()
+    pdn.push("word/document.xml"); pdd.push(paged_docx.to_bytes())
+    let pdocx = zip_entries(&pdn, &pdd)
+    assert(page_count(&pdocx[..], "docx", 300i64) == 2i64)
+    match rasterize_page(&pdocx[..], "docx", 1i64, 300i64) {
+        Option::Some(p2) => {
+            assert(count_ink(&p2, 18, 16, 220, 40) > 15)
+            println("office_docx_pages=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    let slide2 = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Two</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    let mut ppn: Vec<str> = Vec::new(); let mut ppd: Vec<Vec<u8>> = Vec::new()
+    ppn.push("ppt/slides/slide1.xml"); ppd.push(pptx_xml.to_bytes())
+    ppn.push("ppt/slides/slide2.xml"); ppd.push(slide2.to_bytes())
+    let p2pptx = zip_entries(&ppn, &ppd)
+    assert(page_count(&p2pptx[..], "pptx", 300i64) == 2i64)
+    assert(rasterize_page(&p2pptx[..], "pptx", 1i64, 300i64).is_some())
+    println("office_pptx_pages=ok")
+
+    let mut many_sheet = "<worksheet><sheetData>"
+    let mut mr = 1
+    while mr <= 12 {
+        many_sheet = many_sheet + "<row r=\"" + to_string(mr) + "\"><c><v>" + to_string(mr) + "</v></c></row>"
+        mr = mr + 1
+    }
+    many_sheet = many_sheet + "</sheetData></worksheet>"
+    let mut mxn: Vec<str> = Vec::new(); let mut mxd: Vec<Vec<u8>> = Vec::new()
+    mxn.push("xl/worksheets/sheet1.xml"); mxd.push(many_sheet.to_bytes())
+    let mxlsx = zip_entries(&mxn, &mxd)
+    assert(page_count(&mxlsx[..], "xlsx", 240i64) == 3i64)
+    assert(rasterize_page(&mxlsx[..], "xlsx", 1i64, 240i64).is_some())
+    println("office_xlsx_pages=ok")
+
+    clear_glyph_cache()
+    let mut ga: Vec<u8> = Vec::new()
+    let mut gi = 0usize
+    while gi < 16usize { ga.push(255u8); gi = gi + 1usize }
+    let reg_ok = register_glyph(937i32, 4i32, 4i32, &ga[..])
+    assert(reg_ok)
+    let glyph_xml = "<w:document><w:body><w:p><w:r><w:t>Ω</w:t></w:r></w:p></w:body></w:document>"
+    let mut gn: Vec<str> = Vec::new(); let mut gd: Vec<Vec<u8>> = Vec::new()
+    gn.push("word/document.xml"); gd.push(glyph_xml.to_bytes())
+    let gdocx = zip_entries(&gn, &gd)
+    match rasterize(&gdocx[..], "docx", 300i64) {
+        Option::Some(gb) => {
+            assert(count_ink(&gb, 22, 20, 12, 12) > 20)
+            println("office_glyph_cache=ok")
+        }
+        Option::None => assert(false)
+    }
+    clear_glyph_cache()
 }

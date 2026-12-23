@@ -12,6 +12,7 @@ use @path::Path
 use @path::PathOp
 use @raster::fill_path
 use @raster::stroke_line
+use @paint::draw_text_at
 
 struct Xf {
     a: f32,
@@ -716,6 +717,10 @@ struct SvgGradient {
 struct SvgFilterDef {
     id: str,
     blur: f32,
+    dx: f32,
+    dy: f32,
+    grayscale: f32,
+    opacity: f32,
 }
 
 fn svg_find(hay: str, needle: str, from: usize): i64 {
@@ -833,7 +838,8 @@ fn parse_filters(text: str): Vec<SvgFilterDef> {
         let body_end = if be >= 0i64 { be as usize } else { gt + 1usize }
         let body = text[(gt + 1usize)..body_end]
         let mut blur = 0.0f32
-        let bi = svg_find(body.to_lower(), "fegaussianblur", 0)
+        let lowb = body.to_lower()
+        let bi = svg_find(lowb, "fegaussianblur", 0)
         if bi >= 0i64 {
             let bu = bi as usize
             let mut bgt = bu
@@ -843,7 +849,46 @@ fn parse_filters(text: str): Vec<SvgFilterDef> {
                 blur = parse_num(find_attr(btag, "stddeviation"))
             }
         }
-        out.push(SvgFilterDef { id: id, blur: blur })
+        let mut dx = 0.0f32
+        let mut dy = 0.0f32
+        let oi = svg_find(lowb, "fegaussianoffset", 0)
+        let oi2 = svg_find(lowb, "feoffset", 0)
+        let oidx = if oi >= 0i64 { oi } else { oi2 }
+        if oidx >= 0i64 {
+            let ou = oidx as usize
+            let mut ogt = ou
+            while ogt < body.len() && body[ogt] != 62u8 { ogt = ogt + 1usize }
+            if ogt < body.len() {
+                let otag = body[ou..ogt]
+                dx = parse_num(find_attr(otag, "dx"))
+                dy = parse_num(find_attr(otag, "dy"))
+            }
+        }
+        let mut grayscale = 0.0f32
+        let cm = svg_find(lowb, "fecolormatrix", 0)
+        if cm >= 0i64 {
+            let cu = cm as usize
+            let mut cgt = cu
+            while cgt < body.len() && body[cgt] != 62u8 { cgt = cgt + 1usize }
+            if cgt < body.len() {
+                let ctag = body[cu..cgt]
+                let tp = find_attr(ctag, "type").trim().to_lower()
+                if tp == "grayscale" || (tp == "saturate" && parse_num(find_attr(ctag, "values")) <= 0.01f32) {
+                    grayscale = 1.0f32
+                }
+            }
+        }
+        let mut opacity = 1.0f32
+        let ft = svg_find(lowb, "fecomponenttransfer", 0)
+        if ft >= 0i64 {
+            let fu = ft as usize
+            let mut fgt = fu
+            while fgt < body.len() && body[fgt] != 62u8 { fgt = fgt + 1usize }
+            if fgt < body.len() {
+                opacity = parse_num(find_attr(body[fu..fgt], "opacity"))
+            }
+        }
+        out.push(SvgFilterDef { id: id, blur: blur, dx: dx, dy: dy, grayscale: grayscale, opacity: opacity })
         from = if be >= 0i64 { body_end + 9usize } else { gt + 1usize }
     }
     return out
@@ -881,6 +926,23 @@ fn filter_blur_for(filter_s: str, filters: &Vec<SvgFilterDef>): f32 {
         i = i + 1usize
     }
     return 0.0f32
+}
+
+fn filter_for_ref(filter_s: str, filters: &Vec<SvgFilterDef>): i32 {
+    let low = filter_s.trim().to_lower()
+    if !low.starts_with("url(") { return -1i32 }
+    let hi = svg_find(low, "#", 0)
+    if hi < 0i64 { return -1i32 }
+    let hs = (hi as usize) + 1usize
+    let mut he = hs
+    while he < low.len() && low[he] != 41u8 && low[he] != 34u8 && low[he] != 39u8 && low[he] != 32u8 { he = he + 1usize }
+    let id = low[hs..he]
+    let mut i = 0usize
+    while i < filters.len() {
+        if filters[i].id == id { return i as i32 }
+        i = i + 1usize
+    }
+    return -1i32
 }
 
 fn gradient_at(g: &SvgGradient, x: f32, y: f32, t: &Xf): Color {
@@ -1149,6 +1211,425 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
     }
 }
 
+struct SvgElemRef {
+    name: str,
+    tag: str,
+    body_start: usize,
+    body_end: usize,
+    after: usize,
+}
+
+fn svg_tag_name(t: str): str {
+    let mut ne = 0usize
+    while ne < t.len() && t[ne] != 32u8 && t[ne] != 9u8 && t[ne] != 10u8 && t[ne] != 13u8 && t[ne] != 47u8 {
+        ne = ne + 1usize
+    }
+    return t[..ne].to_lower()
+}
+
+fn svg_close_end(text: str, close_idx: usize): usize {
+    let mut k = close_idx
+    while k < text.len() && text[k] != 62u8 {
+        k = k + 1usize
+    }
+    if k < text.len() {
+        return k + 1usize
+    }
+    return text.len()
+}
+
+fn svg_matching_close(text: str, name: str, from: usize): usize {
+    let low = text.to_lower()
+    let mut i = from
+    let mut depth = 1i32
+    while i + 1usize < low.len() {
+        if low[i] == 60u8 {
+            if i + 3usize < low.len() && low[i + 1usize] == 33u8 && low[i + 2usize] == 45u8 && low[i + 3usize] == 45u8 {
+                let ce = svg_find(low, "-->", i + 4usize)
+                if ce < 0i64 { return text.len() }
+                i = (ce as usize) + 3usize
+                continue
+            }
+            if low[i + 1usize] == 47u8 {
+                let mut j = i + 2usize
+                while j < low.len() && low[j] != 62u8 && low[j] != 32u8 { j = j + 1usize }
+                if low[(i + 2usize)..j] == name {
+                    depth = depth - 1i32
+                    if depth <= 0i32 {
+                        return i
+                    }
+                }
+            } else {
+                let mut j = i + 1usize
+                while j < low.len() && low[j] != 62u8 && low[j] != 32u8 && low[j] != 47u8 { j = j + 1usize }
+                if low[(i + 1usize)..j] == name {
+                    let mut gt = i
+                    while gt < low.len() && low[gt] != 62u8 { gt = gt + 1usize }
+                    if gt > i && low[gt - 1usize] != 47u8 {
+                        depth = depth + 1i32
+                    }
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    return text.len()
+}
+
+fn svg_parse_url_ref(s: str): str {
+    let low = s.trim().to_lower()
+    if !low.starts_with("url(") { return "" }
+    let hi = svg_find(low, "#", 0)
+    if hi < 0i64 { return "" }
+    let hs = (hi as usize) + 1usize
+    let mut he = hs
+    while he < low.len() && low[he] != 41u8 && low[he] != 34u8 && low[he] != 39u8 && low[he] != 32u8 {
+        he = he + 1usize
+    }
+    return low[hs..he]
+}
+
+fn svg_find_by_id(text: str, id: str): Option<SvgElemRef> {
+    if id.len() == 0usize { return Option::None }
+    let mut i = 0usize
+    while i < text.len() {
+        if text[i] == 60u8 {
+            if i + 3usize < text.len() && text[i + 1usize] == 33u8 && text[i + 2usize] == 45u8 && text[i + 3usize] == 45u8 {
+                let ce = svg_find(text, "-->", i + 4usize)
+                if ce < 0i64 { return Option::None }
+                i = (ce as usize) + 3usize
+                continue
+            }
+            let mut j = i + 1usize
+            while j < text.len() && text[j] != 62u8 { j = j + 1usize }
+            if j >= text.len() { break }
+            let t = text[(i + 1usize)..j].trim()
+            if t.len() > 0usize && t[0] != 47u8 && t[0] != 63u8 && t[0] != 33u8 {
+                let want = find_attr(t, "id")
+                if want == id {
+                    let nm = svg_tag_name(t)
+                    let self_close = t[t.len() - 1usize] == 47u8
+                    if self_close || nm == "rect" || nm == "circle" || nm == "ellipse" || nm == "line" || nm == "polyline" || nm == "polygon" || nm == "path" || nm == "image" {
+                        return Option::Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: j + 1usize, after: j + 1usize })
+                    }
+                    let close = svg_matching_close(text, nm, j + 1usize)
+                    return Option::Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: close, after: svg_close_end(text, close) })
+                }
+            }
+            i = j + 1usize
+        } else {
+            i = i + 1usize
+        }
+    }
+    return Option::None
+}
+
+fn svg_shift_xf(base: &Xf, dx: f32, dy: f32): Xf {
+    let mut t = xf_identity()
+    t.e = dx
+    t.f = dy
+    return xf_mul(base, &t)
+}
+
+fn svg_apply_mask(layer: &mut Bitmap, mask: &Bitmap) {
+    let mut y = 0i32
+    while y < layer.height {
+        let mut x = 0i32
+        while x < layer.width {
+            let lp = layer.get_raw(x, y)
+            let mp = if x < mask.width && y < mask.height { mask.get_raw(x, y) } else { (0u8, 0u8, 0u8, 0u8) }
+            let lum = (0.299f32 * (mp.0 as f32) + 0.587f32 * (mp.1 as f32) + 0.114f32 * (mp.2 as f32)) / 255.0f32
+            let f = if lum < 0.0f32 { 0.0f32 } else if lum > 1.0f32 { 1.0f32 } else { lum }
+            layer.set_raw(x, y, ((lp.0 as f32) * f) as u8, ((lp.1 as f32) * f) as u8, ((lp.2 as f32) * f) as u8, ((lp.3 as f32) * f) as u8)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+}
+
+fn svg_shift_layer(src: &Bitmap, dx: i32, dy: i32): Bitmap {
+    let mut out = Bitmap::new(src.width, src.height)
+    if dx == 0 && dy == 0 {
+        out.composite(src, 0, 0, 1.0f32)
+        return out
+    }
+    let mut y = 0i32
+    while y < src.height {
+        let mut x = 0i32
+        while x < src.width {
+            let p = src.get_raw(x, y)
+            out.set_raw(x + dx, y + dy, p.0, p.1, p.2, p.3)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    return out
+}
+
+fn svg_grayscale_layer(layer: &mut Bitmap) {
+    let mut y = 0i32
+    while y < layer.height {
+        let mut x = 0i32
+        while x < layer.width {
+            let p = layer.get_raw(x, y)
+            let g = ((77u32 * (p.0 as u32) + 150u32 * (p.1 as u32) + 29u32 * (p.2 as u32)) / 256u32) as u8
+            layer.set_raw(x, y, g, g, g, p.3)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+}
+
+fn svg_apply_filter(mut layer: Bitmap, f: &SvgFilterDef, scale: f32): Bitmap {
+    if f.grayscale > 0.01f32 {
+        svg_grayscale_layer(&mut layer)
+    }
+    let sigma = f.blur * scale
+    if sigma > 0.0f32 {
+        let blurred = blur_bitmap(&layer, sigma)
+        layer.clear(Color::transparent())
+        layer.composite(&blurred, 0, 0, 1.0f32)
+    }
+    let dx = (f.dx * scale) as i32
+    let dy = (f.dy * scale) as i32
+    if dx != 0 || dy != 0 {
+        let shifted = svg_shift_layer(&layer, dx, dy)
+        layer.clear(Color::transparent())
+        layer.composite(&shifted, 0, 0, 1.0f32)
+    }
+    return layer
+}
+
+fn svg_render_mask(text: str, ref_id: str, w: i32, h: i32, base: &Xf, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, scale: f32, force_white: bool, depth: i32): Option<Bitmap> {
+    if ref_id.len() == 0usize { return Option::None }
+    match svg_find_by_id(text, ref_id) {
+        Option::Some(e) => {
+            let mut mb = Bitmap::new(w, h)
+            let mut cnt = 0i32
+            paint_svg_range(&mut mb, text, e.body_start, e.body_end, base, grads, filters, scale, depth + 1i32, &mut cnt, 512i32, force_white)
+            return Option::Some(mb)
+        }
+        Option::None => { return Option::None }
+    }
+}
+
+fn svg_paint_shape_eff(bmp: &mut Bitmap, text: str, name: str, cur: &Xf, t: str, fill_col: Option<Color>, stroke_col: Option<Color>, fill_grad: i32, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, sw: f32, scale: f32, depth: i32): bool {
+    let clip_id = svg_parse_url_ref(find_attr(t, "clip-path"))
+    let mask_id = svg_parse_url_ref(find_attr(t, "mask"))
+    let fref = filter_for_ref(find_attr(t, "filter"), filters)
+    if clip_id.len() == 0usize && mask_id.len() == 0usize && fref < 0i32 {
+        paint_shape(bmp, name, cur, t, fill_col, stroke_col, fill_grad, grads, sw)
+        return true
+    }
+    let mut layer = Bitmap::new(bmp.width, bmp.height)
+    paint_shape(&mut layer, name, cur, t, fill_col, stroke_col, fill_grad, grads, sw)
+    if clip_id.len() > 0usize {
+        match svg_render_mask(text, clip_id, bmp.width, bmp.height, cur, grads, filters, scale, true, depth) {
+            Option::Some(cm) => svg_apply_mask(&mut layer, &cm),
+            Option::None => {}
+        }
+    }
+    if mask_id.len() > 0usize {
+        match svg_render_mask(text, mask_id, bmp.width, bmp.height, cur, grads, filters, scale, false, depth) {
+            Option::Some(mm) => svg_apply_mask(&mut layer, &mm),
+            Option::None => {}
+        }
+    }
+    if fref >= 0i32 && fref < filters.len() as i32 {
+        let f = &filters[fref as usize]
+        let filtered = svg_apply_filter(layer, f, scale)
+        bmp.composite(&filtered, 0, 0, 1.0f32)
+    } else {
+        bmp.composite(&layer, 0, 0, 1.0f32)
+    }
+    return true
+}
+
+fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: &Xf, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, scale_avg: f32, depth: i32, count: &mut i32, limit: i32, force_white: bool) {
+    if depth > 8i32 { return }
+    let mut i = start
+    while i < end && *count < limit {
+        if text[i] == 60u8 {
+            if i + 3usize < end && text[i + 1usize] == 33u8 && text[i + 2usize] == 45u8 && text[i + 3usize] == 45u8 {
+                let ce = svg_find(text, "-->", i + 4usize)
+                if ce < 0i64 || (ce as usize) >= end { break }
+                i = (ce as usize) + 3usize
+                continue
+            }
+            let mut j = i + 1usize
+            while j < end && text[j] != 62u8 { j = j + 1usize }
+            if j >= end { break }
+            let t = text[(i + 1usize)..j].trim()
+            i = j + 1usize
+            if t.len() == 0usize || t[0] == 47u8 || t[0] == 63u8 || t[0] == 33u8 {
+                continue
+            }
+            let name = svg_tag_name(t)
+            if name == "defs" || name == "clippath" || name == "mask" || name == "symbol" || name == "filter" || name == "lineargradient" || name == "radialgradient" || name == "style" || name == "title" || name == "desc" {
+                let self_close = t[t.len() - 1usize] == 47u8
+                if !self_close {
+                    let close = svg_matching_close(text, name, i)
+                    if close < end { i = svg_close_end(text, close) } else { i = end }
+                }
+                continue
+            }
+            let tr = find_attr(t, "transform")
+            let cur = if tr.len() > 0usize { parse_transform(tr, base) } else { Xf { a: base.a, b: base.b, c: base.c, d: base.d, e: base.e, f: base.f } }
+            let op = parse_opacity(t)
+            if name == "g" {
+                let close = svg_matching_close(text, name, i)
+                let cend = if close < end { close } else { end }
+                let after = if close < end { svg_close_end(text, close) } else { end }
+                let clip_id = svg_parse_url_ref(find_attr(t, "clip-path"))
+                let mask_id = svg_parse_url_ref(find_attr(t, "mask"))
+                let fref = filter_for_ref(find_attr(t, "filter"), filters)
+                if op < 0.999f32 || clip_id.len() > 0usize || mask_id.len() > 0usize || fref >= 0i32 {
+                    let mut layer = Bitmap::new(bmp.width, bmp.height)
+                    let mut sub = 0i32
+                    paint_svg_range(&mut layer, text, i, cend, &cur, grads, filters, scale_avg, depth + 1i32, &mut sub, limit - *count, force_white)
+                    *count = *count + sub
+                    if clip_id.len() > 0usize {
+                        match svg_render_mask(text, clip_id, bmp.width, bmp.height, &cur, grads, filters, scale_avg, true, depth) {
+                            Option::Some(cm) => svg_apply_mask(&mut layer, &cm),
+                            Option::None => {}
+                        }
+                    }
+                    if mask_id.len() > 0usize {
+                        match svg_render_mask(text, mask_id, bmp.width, bmp.height, &cur, grads, filters, scale_avg, false, depth) {
+                            Option::Some(mm) => svg_apply_mask(&mut layer, &mm),
+                            Option::None => {}
+                        }
+                    }
+                    let mut fop = op
+                    if fref >= 0i32 && fref < filters.len() as i32 {
+                        let f = &filters[fref as usize]
+                        fop = fop * f.opacity
+                        let filtered = svg_apply_filter(layer, f, scale_avg)
+                        bmp.composite(&filtered, 0, 0, fop)
+                    } else {
+                        bmp.composite(&layer, 0, 0, fop)
+                    }
+                } else {
+                    paint_svg_range(bmp, text, i, cend, &cur, grads, filters, scale_avg, depth + 1i32, count, limit, force_white)
+                }
+                i = after
+                continue
+            }
+            if name == "use" {
+                let mut href = find_attr(t, "href")
+                if href.len() == 0usize {
+                    href = find_attr(t, "xlink:href")
+                }
+                let mut uid = ""
+                if href.starts_with("#") {
+                    uid = href[1usize..].to_lower()
+                }
+                let ux = parse_num(find_attr(t, "x"))
+                let uy = parse_num(find_attr(t, "y"))
+                let curu = svg_shift_xf(&cur, ux, uy)
+                match svg_find_by_id(text, uid) {
+                    Option::Some(target) => {
+                        let tname = target.name
+                        if tname == "rect" || tname == "circle" || tname == "ellipse" || tname == "line" || tname == "polyline" || tname == "polygon" || tname == "path" || tname == "image" {
+                            let ttag = target.tag
+                            let ttr = find_attr(ttag, "transform")
+                            let tcur = if ttr.len() > 0usize { parse_transform(ttr, &curu) } else { curu }
+                            let tgt_fill = find_attr(ttag, "fill")
+                            let tgt_stroke = find_attr(ttag, "stroke")
+                            let mut f_s = if tgt_fill.len() > 0usize { tgt_fill } else { find_attr(t, "fill") }
+                            let mut s_s = if tgt_stroke.len() > 0usize { tgt_stroke } else { find_attr(t, "stroke") }
+                            let mut fc = parse_color(f_s)
+                            if f_s.len() == 0usize { fc = parse_color("black") }
+                            let fg = if gradient_for_fill(f_s, grads) >= 0i32 { gradient_for_fill(f_s, grads) } else { gradient_for_fill(find_attr(t, "fill"), grads) }
+                            if fg >= 0i32 { fc = Option::None }
+                            let sc = parse_color(s_s)
+                            let fcol = match fc { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                            let scol = match sc { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                            let mut sw = parse_num(find_attr(ttag, "stroke-width"))
+                            if sw <= 0.0f32 { sw = parse_num(find_attr(t, "stroke-width")) }
+                            if sw <= 0.0f32 { sw = 1.0f32 }
+                            sw = sw * scale_avg
+                            if svg_paint_shape_eff(bmp, text, tname, &tcur, ttag, fcol, scol, fg, grads, filters, sw, scale_avg, depth) {
+                                *count = *count + 1i32
+                            }
+                        } else if target.body_end > target.body_start {
+                            let ttr = find_attr(target.tag, "transform")
+                            let tcur = if ttr.len() > 0usize {
+                                parse_transform(ttr, &curu)
+                            } else { curu }
+                            paint_svg_range(bmp, text, target.body_start, target.body_end, &tcur, grads, filters, scale_avg, depth + 1i32, count, limit, force_white)
+                        }
+                    }
+                    Option::None => {}
+                }
+                continue
+            }
+            if name == "text" {
+                let mut content = ""
+                let mut k = i
+                while k < end && text[k] != 60u8 { k = k + 1usize }
+                if k > i {
+                    let raw = text[i..k].trim()
+                    content = raw
+                }
+                let close = svg_matching_close(text, name, k)
+                i = if close < end { svg_close_end(text, close) } else { end }
+                if content.len() > 0usize {
+                    let tx = parse_num(find_attr(t, "x"))
+                    let ty = parse_num(find_attr(t, "y"))
+                    let mut fsiz = parse_num(find_attr(t, "font-size"))
+                    if fsiz <= 0.0f32 { fsiz = 16.0f32 }
+                    let fill_s = find_attr(t, "fill")
+                    let mut tc = parse_color(fill_s)
+                    if fill_s.len() == 0usize { tc = parse_color("black") }
+                    let col = match tc { Option::Some(c) => alpha_color(c, op), Option::None => Color::black() }
+                    let mut c2 = col
+                    if force_white { c2 = Color::white() }
+                    let p = xf_apply(&cur, tx, ty)
+                    let txt_w = (content.len() as f32) * fsiz * 0.55f32 * scale_avg
+                    let mut px = p.0
+                    let anc = find_attr(t, "text-anchor").trim().to_lower()
+                    if anc == "middle" { px = px - txt_w * 0.5f32 }
+                    else if anc == "end" { px = px - txt_w }
+                    draw_text_at(bmp, px, p.1 - fsiz * 0.82f32 * scale_avg, content, fsiz * scale_avg, c2)
+                    *count = *count + 1i32
+                }
+                continue
+            }
+            if name == "rect" || name == "circle" || name == "ellipse" || name == "line" || name == "polyline" || name == "polygon" || name == "path" {
+                let fill_s = find_attr(t, "fill")
+                let stroke_s = find_attr(t, "stroke")
+                let mut fill_opt = parse_color(fill_s)
+                if fill_s.len() == 0usize { fill_opt = parse_color("black") }
+                let fill_grad = gradient_for_fill(fill_s, grads)
+                if fill_grad >= 0i32 { fill_opt = Option::None }
+                let stroke_opt = parse_color(stroke_s)
+                let mut sw = parse_num(find_attr(t, "stroke-width"))
+                if sw <= 0.0f32 { sw = 1.0f32 }
+                sw = sw * scale_avg
+                let mut fill_col = match fill_opt { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                let mut stroke_col = match stroke_opt { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                let mut fgrad = fill_grad
+                if force_white {
+                    fill_col = Option::Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
+                    stroke_col = Option::Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
+                    fgrad = -1i32
+                }
+                if svg_paint_shape_eff(bmp, text, name, &cur, t, fill_col, stroke_col, fgrad, grads, filters, sw, scale_avg, depth) {
+                    *count = *count + 1i32
+                }
+                continue
+            }
+            if name == "image" {
+                // 嵌入位图由调用方预处理/暂不支持；保持安全边界跳过。
+                continue
+            }
+        } else {
+            i = i + 1usize
+        }
+    }
+}
+
 /// 栅格化安全静态 SVG 子集到预乘位图；`max_dim` 限制最长边（<=0 按原尺寸）。
 pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
     let dims = dimensions(text)
@@ -1165,22 +1646,15 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
             out_w = out_w * max_dim / out_h
             out_h = max_dim
         }
-        if out_w < 1i64 {
-            out_w = 1i64
-        }
-        if out_h < 1i64 {
-            out_h = 1i64
-        }
+        if out_w < 1i64 { out_w = 1i64 }
+        if out_h < 1i64 { out_h = 1i64 }
     }
-    let mut base = xf_identity()
     let mut tag = ""
     let mut i = 0usize
     while i < text.len() {
         if text[i] == 60u8 {
             let mut j = i + 1usize
-            while j < text.len() && text[j] != 62u8 {
-                j = j + 1usize
-            }
+            while j < text.len() && text[j] != 62u8 { j = j + 1usize }
             if j < text.len() {
                 let t = text[(i + 1usize)..j].trim()
                 if t.to_lower().starts_with("svg") {
@@ -1201,102 +1675,40 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
     if vb.len() > 0usize {
         let nums = parse_points(vb)
         if nums.len() >= 2usize {
-            if nums.len() >= 2usize {
-                vb_x = nums[0].0
-                vb_y = nums[0].1
-                vb_w = nums[1].0
-                vb_h = nums[1].1
-            }
+            vb_x = nums[0].0
+            vb_y = nums[0].1
+            vb_w = nums[1].0
+            vb_h = nums[1].1
         }
     }
-    if vb_w <= 0.0f32 {
-        vb_w = out_w as f32
-    }
-    if vb_h <= 0.0f32 {
-        vb_h = out_h as f32
-    }
+    if vb_w <= 0.0f32 { vb_w = out_w as f32 }
+    if vb_h <= 0.0f32 { vb_h = out_h as f32 }
     let sx = (out_w as f32) / vb_w
     let sy = (out_h as f32) / vb_h
-    base = Xf { a: sx, b: 0.0f32, c: 0.0f32, d: sy, e: -vb_x * sx, f: -vb_y * sy }
+    let base = Xf { a: sx, b: 0.0f32, c: 0.0f32, d: sy, e: -vb_x * sx, f: -vb_y * sy }
     let scale_avg = (sx + sy) / 2.0f32
-    if scale_avg <= 0.0f32 {
-        return Option::None
-    }
+    if scale_avg <= 0.0f32 { return Option::None }
     let mut bmp = Bitmap::new(out_w as i32, out_h as i32)
     let grads = parse_gradients(text)
     let filters = parse_filters(text)
     let mut count = 0i32
-    i = 0usize
-    while i < text.len() && count < 512i32 {
-        if text[i] == 60u8 {
-            if i + 3usize < text.len() && text[i + 1usize] == 33u8 && text[i + 2usize] == 45u8 && text[i + 3usize] == 45u8 {
-                let mut k = i + 4usize
-                while k + 2usize < text.len() && !(text[k] == 45u8 && text[k + 1usize] == 45u8 && text[k + 2usize] == 62u8) {
-                    k = k + 1usize
-                }
-                i = k + 3usize
-                continue
-            }
-            let mut j = i + 1usize
-            while j < text.len() && text[j] != 62u8 {
-                j = j + 1usize
-            }
-            if j >= text.len() {
+    // 跳过 <svg ...> 根标签本身，从其内容开始绘制。
+    let mut body = 0usize
+    let mut si = 0usize
+    while si < text.len() {
+        if text[si] == 60u8 {
+            let mut sj = si + 1usize
+            while sj < text.len() && text[sj] != 62u8 { sj = sj + 1usize }
+            if sj < text.len() && text[(si + 1usize)..sj].trim().to_lower().starts_with("svg") {
+                body = sj + 1usize
                 break
             }
-            let t = text[(i + 1usize)..j].trim()
-            i = j + 1usize
-            if t.len() == 0usize || t[0] == 47u8 || t[0] == 63u8 || t[0] == 33u8 {
-                continue
-            }
-            let mut ne = 0usize
-            while ne < t.len() && t[ne] != 32u8 && t[ne] != 9u8 && t[ne] != 10u8 && t[ne] != 13u8 && t[ne] != 47u8 {
-                ne = ne + 1usize
-            }
-            let name = t[..ne].to_lower()
-            let tr = find_attr(t, "transform")
-            let cur = if tr.len() > 0usize { parse_transform(tr, &base) } else { base }
-            let op = parse_opacity(t)
-            let fill_s = find_attr(t, "fill")
-            let stroke_s = find_attr(t, "stroke")
-            let mut fill_opt = parse_color(fill_s)
-            if fill_s.len() == 0usize {
-                fill_opt = parse_color("black")
-            }
-            let fill_grad = gradient_for_fill(fill_s, &grads)
-            if fill_grad >= 0i32 {
-                fill_opt = Option::None
-            }
-            let stroke_opt = parse_color(stroke_s)
-            let mut sw = parse_num(find_attr(t, "stroke-width"))
-            if sw <= 0.0f32 {
-                sw = 1.0f32
-            }
-            sw = sw * scale_avg
-            let fill_col = match fill_opt {
-                Option::Some(c) => Option::Some(alpha_color(c, op)),
-                Option::None => Option::None,
-            }
-            let stroke_col = match stroke_opt {
-                Option::Some(c) => Option::Some(alpha_color(c, op)),
-                Option::None => Option::None,
-            }
-            let fattr = find_attr(t, "filter")
-            let blur = filter_blur_for(fattr, &filters) * scale_avg
-            if name == "rect" || name == "circle" || name == "ellipse" || name == "line" || name == "polyline" || name == "polygon" || name == "path" {
-                if blur > 0.0f32 {
-                    let mut layer = Bitmap::new(out_w as i32, out_h as i32)
-                    paint_shape(&mut layer, name, &cur, t, fill_col, stroke_col, fill_grad, &grads, sw)
-                    let blurred = blur_bitmap(&layer, blur)
-                    bmp.composite(&blurred, 0, 0, 1.0f32)
-                } else {
-                    paint_shape(&mut bmp, name, &cur, t, fill_col, stroke_col, fill_grad, &grads, sw)
-                }
-                count = count + 1i32
-            }
+            si = sj + 1usize
         } else {
-            i = i + 1usize
+            si = si + 1usize
         }
     }
+    let end = text.len()
+    paint_svg_range(&mut bmp, text, body, end, &base, &grads, &filters, scale_avg, 0i32, &mut count, 512i32, false)
     return Option::Some(bmp)
 }

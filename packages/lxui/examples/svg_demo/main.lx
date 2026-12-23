@@ -55,4 +55,72 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // M6 边界：<use>/<symbol>、<text>、clipPath/mask 与 feOffset/灰度滤镜。
+    let use_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><defs><rect id="base" x="0" y="0" width="3" height="3"/><symbol id="sym"><rect x="0" y="0" width="2" height="2" fill="#00ff00"/></symbol></defs><use href="#base" x="1" y="1" fill="#0000ff"/><use href="#sym" x="8" y="8"/></svg>`
+    match rasterize(use_svg, 64i64) {
+        Option::Some(bmp) => {
+            let u = bmp.get_raw(2, 2)
+            assert(u.2 > 200u8 && u.0 < 80u8)
+            let sy = bmp.get_raw(9, 9)
+            assert(sy.1 > 200u8 && sy.0 < 80u8)
+            let empty = bmp.get_raw(6, 2)
+            assert(empty.3 == 0u8)
+            println("svg_use=ok")
+        }
+        Option::None => assert(false)
+    }
+    let text_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="14" font-size="12" fill="#ff0000">A</text></svg>`
+    match rasterize(text_svg, 64i64) {
+        Option::Some(bmp) => {
+            let mut hit = 0i32
+            let mut yy = 0i32
+            while yy < bmp.height {
+                let mut xx = 0i32
+                while xx < bmp.width {
+                    let p = bmp.get_raw(xx, yy)
+                    if p.3 > 20u8 && p.0 > 150u8 { hit = hit + 1i32 }
+                    xx = xx + 1i32
+                }
+                yy = yy + 1i32
+            }
+            assert(hit > 5i32)
+            println("svg_text=ok")
+        }
+        Option::None => assert(false)
+    }
+    let clip_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><clipPath id="cp"><rect x="0" y="0" width="4" height="8"/></clipPath></defs><rect x="0" y="0" width="8" height="8" fill="#ff0000" clip-path="url(#cp)"/></svg>`
+    match rasterize(clip_svg, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(2, 4)
+            let outside = bmp.get_raw(6, 4)
+            assert(inside.0 > 200u8 && inside.3 == 255u8)
+            assert(outside.3 == 0u8)
+            println("svg_clip=ok")
+        }
+        Option::None => assert(false)
+    }
+    let mask_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><mask id="mk"><rect x="0" y="0" width="4" height="8" fill="#ffffff"/><rect x="4" y="0" width="4" height="8" fill="#000000"/></mask></defs><g mask="url(#mk)"><rect x="0" y="0" width="8" height="8" fill="#ff0000"/></g></svg>`
+    match rasterize(mask_svg, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(2, 4)
+            let outside = bmp.get_raw(6, 4)
+            assert(inside.0 > 200u8 && inside.3 > 200u8)
+            assert(outside.3 < 30u8)
+            println("svg_mask=ok")
+        }
+        Option::None => assert(false)
+    }
+    let adv_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><defs><filter id="off"><feOffset dx="4" dy="4"/></filter><filter id="gray"><feColorMatrix type="grayscale"/></filter></defs><rect x="0" y="0" width="2" height="2" fill="#000000" filter="url(#off)"/><rect x="8" y="0" width="3" height="3" fill="#ff0000" filter="url(#gray)"/></svg>`
+    match rasterize(adv_svg, 64i64) {
+        Option::Some(bmp) => {
+            let before = bmp.get_raw(1, 1)
+            let after = bmp.get_raw(5, 5)
+            assert(before.3 == 0u8 && after.3 == 255u8)
+            let g = bmp.get_raw(9, 1)
+            assert(g.0 == g.1 && g.1 == g.2 && g.0 > 50u8 && g.0 < 80u8)
+            println("svg_filter_adv=ok")
+        }
+        Option::None => assert(false)
+    }
 }

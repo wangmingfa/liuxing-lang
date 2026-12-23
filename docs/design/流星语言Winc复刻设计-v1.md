@@ -380,11 +380,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第七批）：M6 富预览剩余收口——`lxui::svg` 增加线性/径向渐变（`<defs>`/`<stop>`，遮罩合成）与 `feGaussianBlur` 简单滤镜（独立图层+可分离盒式模糊）；`lxui::pdf` 增加 Form XObject 递归展开（`/Matrix` + `q/Q` 包装、深度上限 8）与轴向/径向渐变 Shading（`sh`、`C0/C1/N`、裁剪区域合成），并修复小型 PDF 流字典回看窗口错误；`lxui::office` 增加 ODF（odt/ods/odp）首屏版式与嵌入图片（PNG/JPEG/BMP）绘制，`rasterize` 支持六种扩展名；`lxui::webp` 增加 `WebpFrame`/`frames`/`frame_count`/`decode_first_frame`（2 帧动画测试夹具解析帧元数据并解码 VP8L 首帧）；`preview.lx` 动画 WebP 预览输出帧数元信息并优先落首帧 PNG，`interaction_check` 增加动画预览断言；`svg_demo`/`pdf_demo`/`office_demo`/`webp_demo` 与 `lxui.rs` 回归扩展；lxui 设计稿 §7.101、README、PROGRESS 148 与看板同步。边界：PDF 嵌入字体轮廓/软蒙版与扫描件 OCR（无离线引擎）、Office 多页分页/字体轮廓、SVG `<use>/<text>/clipPath/mask` 与更复杂滤镜仍未实现。
 
+进展（12-23 第八批）：M6 预览富渲染边界收口——`lxui::webp` 新增 `decode_animation`/`frame_container`（全 VP8L 动画逐帧合成），`preview.lx` 动画 WebP 优先纯 lx 合成失败回退平台解码；`lxui::svg` 支持 `<use>`/`<text>`/`clipPath`/`mask` 与 `feOffset`/`feColorMatrix`/`feComponentTransfer` 图层滤镜；`lxui::pdf` 支持 Type3 嵌入字形轮廓（迷你内容流解释器）与 ExtGState `/SMask` 软蒙版，`lxpf::ocr` 新增 macOS Vision OCR 并接入扫描件预览；`lxui::office` 支持 docx/pptx/xlsx 多页分页与 CoreText 注册字形缓存；`svg_demo`/`pdf_demo`/`office_demo`/`webp_demo` 与 `lxui.rs` 回归同步。限制：PDF TrueType/CFF FontFile2 未实现、软蒙版仅常用灰度路径子集、OCR 仅 macOS Vision、ODF 仍单页。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
 - 该阶段需先补平台/网络/沙箱能力，单独立项设计，不在早期承诺时间表。
 - 设计稿已出（12-23）：`docs/design/流星语言WincM7设计-v1.md`。推荐方案：`lxpf::pty` POSIX FFI + 纯 lx VT 终端模型；纯 lx 核心模态 Vim 引擎；系统 OpenSSH + SFTP/PTY/LSP 隧道的 SSH remote 后端；外部进程 stdio JSON-RPC 插件协议。实施顺序建议 M7-1 终端 → M7-2 Vim → M7-3 插件 → M7-4 SSH remote。
+- 进展（12-23 M7 剩余边界收口）：lxui painter 自绘 API 接入 Winc 终端（`terminal_paint.lx`）；Vim 增加 Visual Block 与宏；远端文件监视改为 SFTP STAT/READDIR 轮询并接入 `Editor.poll_watch`；新增 `examples/real_ssh_check/` 以临时 sshd + 真实 OpenSSH 验证 SFTP 与监视；`platform.c` 补 Windows ConPTY 实现（Windows 实机待验证）。
 - 进展（12-23 M7-1a）：新增 `packages/lxpf/pty.lx` 与 POSIX PTY C 实现（openpty/fork/setsid/控制终端、argv 直启、非阻塞读写、resize + SIGWINCH、终止/回收），`lxpf::process` 新增 `proc_spawn_argv` 直启；`platform_demo`/`platform_ffi.rs` 覆盖 argv 不经 shell、PTY tty/resize/stty size/写入/cwd+TERM/终止回归；Linux 链接补 `-lutil`；下一步 M7-1b `terminal.lx` 屏幕模型与 VT 解析器。
 
 ## 4. `ui` DSL 使用原则

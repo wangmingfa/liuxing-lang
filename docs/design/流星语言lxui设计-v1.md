@@ -1472,6 +1472,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 > 原先列在「不做」里的「追平 C 档指标」已因 2026-12-18 拍板 P1=C 改为验收目标；其语言能力（无托管 f32 数据块、优化级别/SIMD）另立设计稿《流星语言 f32 与无托管数据块设计 v1》并在阶段 -1/1 排入。
 
+### 7.104 painter 自绘 API 与富预览边界收口（2026-12-23）
+
+- **painter 自绘**（`packages/lxui/paint.lx`）：新增 `PaintCmd` 与 `painter_queue`/`painter_clear_queue`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`。`Content::Drawing` 渲染时先调用节点的 `on_paint` 回调，再按节点 rect 与缩放回放队列并清空，解决 `Widget::canvas` 无位图画制能力的问题；`custom_widget_demo` 新增 `painter_selfdraw=true` 像素回归，Winc 终端面板改为自绘。
+- **WebP 动画**（`packages/lxui/webp.lx`）：新增 `WebpFrame.end`、`frame_container(data, idx)` 与 `decode_animation(data)`，对全 VP8L 动画按 ANMF 偏移/blend/dispose 逐帧合成到画布；Winc 预览优先纯 lx 合成，失败回退平台逐帧解码。
+- **SVG 边界**（`packages/lxui/svg.lx`）：支持 `<use>`、`<text>`（复用 `draw_text_at`/`draw_glyph_at`）、`clipPath`、`mask` 与图层化滤镜（`feOffset`/`feColorMatrix`/`feComponentTransfer`），`svg_demo` 新增 5 组断言。
+- **PDF 边界**（`packages/lxui/pdf.lx`）：支持 Type3 嵌入字形轮廓（迷你内容流解释器 `render_glyph_stream` + BT/ET/Tf/Tm/Td/TD/T*/Tj/TJ 等文本操作符）、ExtGState `/SMask` 软蒙版（`masked_composite`）。`pdf_demo` 新增 `pdf_type3=ok`/`pdf_softmask=ok`。限制：未实现 TrueType/CFF FontFile2 解析，软蒙版仅覆盖常用灰度 Form 路径子集。
+- **Office 边界**（`packages/lxui/office.lx`）：docx/pptx/xlsx 支持多页分页（公开 `pages`/`page_count`/`rasterize_page`）、CoreText 注册字形优先绘制并缓存；ODF 仍单页。
+- **OCR**（`packages/lxpf/ocr.lx`）：macOS Vision 识别预乘 RGBA 位图并按行返回文字，接入 Winc PDF 扫描件预览；非 Apple 平台返回空串。
+
 ## 9. 必须作者拍板的问题
 
 > **2026-12-18 拍板**：P1=C、P2=A、P4=A、P5=C；其余 P3、P6–P14 全部按推荐 A。下表「推荐」列保留为原始建议，以「决议」列为准。

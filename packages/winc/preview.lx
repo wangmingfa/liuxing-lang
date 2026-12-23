@@ -15,14 +15,19 @@
 // Office docx/pptx/xlsx 像素级版式栅格化（lxui::office）；有损 WebP 经 macOS
 // ImageIO（lxpf::image）解码成 PNG 预览（非 Apple 平台保持告警边界）。
 //
-// 边界：PDF OCR 无离线引擎，仅抽取文本层（含 ToUnicode CJK）与页面图形；WebP 动画
-// 与 ODF 像素版式仍按边界提示，见 .agents/TASKS.md 待认领。
+// 12-23 第八批：PDF 嵌入 Type3 字形轮廓与 ExtGState 软蒙版（lxui::pdf），
+// 扫描件经 macOS Vision（lxpf::ocr，运行时 dlopen）补充 OCR 文本；OCR 在非 Apple
+// 平台返回空串，仍保留文本层与页面图形预览。
 
 use lxui::bmp::dimensions as bmp_dimensions
 use lxui::gif::dimensions as gif_dimensions
 use lxui::jpeg::dimensions as jpeg_dimensions
 use lxui::webp::dimensions as webp_dimensions
 use lxui::webp::decode_first_frame as webp_decode_first_frame
+use lxui::webp::decode_animation as webp_decode_animation
+use lxui::webp::frames as webp_frames
+use lxui::webp::frame_container as webp_frame_container
+use lxui::color::Color
 use lxui::webp::frame_count as webp_frame_count
 use lxui::webp::has_lossless as webp_has_lossless
 use lxui::svg::rasterize as svg_rasterize
@@ -30,6 +35,7 @@ use lxui::pdf::rasterize as pdf_rasterize
 use lxui::office::rasterize as office_rasterize
 use lxui::bitmap::Bitmap
 use lxpf::image::decode_image_rgba
+use lxpf::ocr::ocr_rgba
 use lxui::png::encode as png_encode
 use lxui::png::inflate_zlib_stream
 use lxui::png::inflate_raw_deflate
@@ -1716,6 +1722,48 @@ pub fn office_preview_lines(data: &[u8], ext: str): Vec<PreviewLine> {
     return out
 }
 
+fn pdf_ocr_lines(bmp: &Bitmap): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let w = bmp.width
+    let h = bmp.height
+    if w <= 0 || h <= 0 || bmp.pixels.len() < ((w as i64) * (h as i64) * 4i64) as usize {
+        return out
+    }
+    let mut rgba: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i + 3usize < bmp.pixels.len() {
+        let a = bmp.pixels[i + 3usize] as i32
+        let inv = 255 - a
+        let mut r = bmp.pixels[i] as i32 + inv
+        let mut g = bmp.pixels[i + 1usize] as i32 + inv
+        let mut b = bmp.pixels[i + 2usize] as i32 + inv
+        if r > 255 { r = 255 }
+        if g > 255 { g = 255 }
+        if b > 255 { b = 255 }
+        rgba.push(r as u8)
+        rgba.push(g as u8)
+        rgba.push(b as u8)
+        rgba.push(255u8)
+        i = i + 4usize
+    }
+    let t = ocr_rgba(&rgba[..], w, h)
+    let mut start = 0usize
+    let mut li = 0usize
+    while li <= t.len() {
+        if li == t.len() || t[li] == 10u8 || t[li] == 13u8 {
+            if li > start {
+                let s = t[start..li].trim()
+                if s.len() > 0usize {
+                    out.push(preview_line(PREVIEW_LINE_NORMAL, s))
+                }
+            }
+            start = li + 1usize
+        }
+        li = li + 1usize
+    }
+    return out
+}
+
 pub fn pdf_preview_lines(data: &[u8]): Vec<PreviewLine> {
     let mut out: Vec<PreviewLine> = Vec::new()
     if data.len() < 5usize || data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 || data[4] != 45u8 {
@@ -1787,6 +1835,98 @@ fn preview_slice(data: &[u8]): Vec<u8> {
     return v
 }
 
+fn webp_copy_bitmap(src: &Bitmap): Bitmap {
+    let mut b = Bitmap::new(src.width, src.height)
+    let mut y = 0i32
+    while y < src.height {
+        let mut x = 0i32
+        while x < src.width {
+            let p = src.get_raw(x, y)
+            b.set_raw(x, y, p.0, p.1, p.2, p.3)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    return b
+}
+
+fn webp_clear_rect(c: &mut Bitmap, x: i64, y: i64, w: i64, h: i64) {
+    let x0 = if x < 0i64 { 0i32 } else { x as i32 }
+    let y0 = if y < 0i64 { 0i32 } else { y as i32 }
+    let x1 = if x + w > c.width as i64 { c.width } else { (x + w) as i32 }
+    let y1 = if y + h > c.height as i64 { c.height } else { (y + h) as i32 }
+    let mut yy = y0
+    while yy < y1 {
+        let mut xx = x0
+        while xx < x1 {
+            c.set_raw(xx, yy, 0u8, 0u8, 0u8, 0u8)
+            xx = xx + 1i32
+        }
+        yy = yy + 1i32
+    }
+}
+
+/// 有损/混合动画 WebP：逐帧重新封装成静态 RIFF 交给平台解码，再按 ANMF 的
+/// 偏移/blend/dispose 合成全部帧。纯 VP8L 动画由 lxui::webp::decode_animation 处理。
+fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Option<Vec<Bitmap>> {
+    let fs = webp_frames(data)
+    if fs.len() == 0usize || cw <= 0i32 || ch <= 0i32 || cw > 4096i32 || ch > 4096i32 {
+        return Option::None
+    }
+    let mut canvas = Bitmap::new(cw, ch)
+    let mut out: Vec<Bitmap> = Vec::new()
+    let mut prev_dispose = false
+    let mut px = 0i64
+    let mut py = 0i64
+    let mut pw = 0i64
+    let mut ph = 0i64
+    let mut fi = 0usize
+    while fi < fs.len() {
+        let f = fs[fi]
+        if fi > 0usize && prev_dispose {
+            webp_clear_rect(&mut canvas, px, py, pw, ph)
+        }
+        let fc = match webp_frame_container(data, fi) {
+            Option::Some(v) => v,
+            Option::None => { return Option::None },
+        }
+        let fw = f.width as i32
+        let fh = f.height as i32
+        let rgba = decode_image_rgba(&fc[..], fw, fh)
+        if rgba.len() != ((f.width * f.height * 4i64) as usize) {
+            return Option::None
+        }
+        let src = Bitmap { width: fw, height: fh, pixels: rgba }
+        let mut yy = 0i32
+        while yy < fh {
+            let mut xx = 0i32
+            while xx < fw {
+                let dx = f.x as i32 + xx
+                let dy = f.y as i32 + yy
+                if dx >= 0 && dy >= 0 && dx < cw && dy < ch {
+                    let sp = src.get_raw(xx, yy)
+                    if f.blend && fi > 0usize {
+                        let c = Color::from_u8(sp.0, sp.1, sp.2, sp.3)
+                        canvas.blend_pixel(dx, dy, c, 1.0f32)
+                    } else {
+                        canvas.set_raw(dx, dy, sp.0, sp.1, sp.2, sp.3)
+                    }
+                }
+                xx = xx + 1i32
+            }
+            yy = yy + 1i32
+        }
+        out.push(webp_copy_bitmap(&canvas))
+        prev_dispose = f.dispose
+        px = f.x
+        py = f.y
+        pw = f.width
+        ph = f.height
+        fi = fi + 1usize
+    }
+    return Option::Some(out)
+}
+
 pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     let kind = preview_kind_for_path(path)
     let ext = preview_extension(path)
@@ -1833,22 +1973,31 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                 if wc > 1i64 {
                     doc.subtitle = doc.subtitle + " · " + to_string(wc) + " frames"
                     doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP · " + to_string(wc) + " frame(s), first frame preview"))
-                    match webp_decode_first_frame(&ws0) {
-                        Option::Some(fb) => {
-                            let fp = "/tmp/winc_webp_anim_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
-                            let fpng = png_encode(&fb)
-                            match write_bytes(fp, &fpng[..]) {
-                                Result::Ok(_) => {
-                                    doc.image_path = fp
-                                    doc.image_width = fb.width as i64
-                                    doc.image_height = fb.height as i64
-                                    webp_first_done = true
-                                    doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP first VP8L frame decoded to " + to_string(fb.width as i64) + " × " + to_string(fb.height as i64) + " pixels"))
-                                }
-                                Result::Err(_) => {}
+                    let mut anim_frames: Vec<Bitmap> = Vec::new()
+                    match webp_decode_animation(&ws0) {
+                        Option::Some(v) => { anim_frames = v }
+                        Option::None => {
+                            match webp_platform_animation(&ws0, dims.0 as i32, dims.1 as i32) {
+                                Option::Some(v) => { anim_frames = v }
+                                Option::None => {}
                             }
                         }
-                        Option::None => {}
+                    }
+                    if anim_frames.len() > 0usize {
+                        let nf = anim_frames.len() as i64
+                        let fb = anim_frames[0]
+                        let fp = "/tmp/winc_webp_anim_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
+                        let fpng = png_encode(&fb)
+                        match write_bytes(fp, &fpng[..]) {
+                            Result::Ok(_) => {
+                                doc.image_path = fp
+                                doc.image_width = fb.width as i64
+                                doc.image_height = fb.height as i64
+                                webp_first_done = true
+                                doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP composited " + to_string(nf) + " / " + to_string(wc) + " frame(s) to " + to_string(fb.width as i64) + " × " + to_string(fb.height as i64) + " pixels"))
+                            }
+                            Result::Err(_) => {}
+                        }
                     }
                 }
             }
@@ -1939,6 +2088,15 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                         doc.image_height = bmp.height as i64
                         doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
                         doc.lines.push(preview_line(PREVIEW_LINE_META, "Vector page rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
+                        let ocr = pdf_ocr_lines(&bmp)
+                        if ocr.len() > 0usize {
+                            doc.lines.push(preview_line(PREVIEW_LINE_H3, "OCR text"))
+                            let mut oi = 0usize
+                            while oi < ocr.len() {
+                                doc.lines.push(ocr[oi])
+                                oi = oi + 1usize
+                            }
+                        }
                     }
                     Result::Err(_) => {}
                 }

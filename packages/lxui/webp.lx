@@ -927,6 +927,7 @@ pub struct WebpFrame {
     pub dispose: bool,
     pub offset: usize,
     pub size: usize,
+    pub end: usize,
 }
 
 fn le24(data: &Vec<u8>, at: usize): i64 {
@@ -968,7 +969,7 @@ pub fn frames(data: &Vec<u8>): Vec<WebpFrame> {
                 x: x, y: y, width: w, height: h, duration: dur,
                 blend: (fl & 2u8) != 0u8,
                 dispose: (fl & 1u8) != 0u8,
-                offset: off, size: sub_sz,
+                offset: off, size: sub_sz, end: p + sz,
             })
         }
         i = i + 8usize + sz + (sz & 1usize)
@@ -1151,4 +1152,157 @@ pub fn decode(data: &Vec<u8>): Option<Bitmap> {
         }
         Option::None => { return Option::None }
     }
+}
+
+fn le32_push(out: &mut Vec<u8>, v: usize) {
+    out.push((v & 255usize) as u8)
+    out.push(((v >> 8usize) & 255usize) as u8)
+    out.push(((v >> 16usize) & 255usize) as u8)
+    out.push(((v >> 24usize) & 255usize) as u8)
+}
+
+/// 把动画中第 `idx` 帧的 VP8/VP8L(+ALPH) 子块重新封装成静态 WebP RIFF，
+/// 供平台图像解码器（如 ImageIO）逐帧解码有损/无损动画。
+pub fn frame_container(data: &Vec<u8>, idx: usize): Option<Vec<u8>> {
+    let fs = frames(data)
+    if idx >= fs.len() { return Option::None }
+    let f = &fs[idx]
+    if f.size == 0usize || f.end <= f.offset || f.end > data.len() { return Option::None }
+    let mut chunks: Vec<u8> = Vec::new()
+    let mut i = f.offset
+    while i + 8usize <= f.end {
+        let sz = chunk_size(data, i)
+        let total = 8usize + sz + (sz & 1usize)
+        if i + total > f.end { break }
+        let mut k = 0usize
+        while k < total && i + k < data.len() {
+            chunks.push(data[i + k])
+            k = k + 1usize
+        }
+        i = i + total
+    }
+    if chunks.len() == 0usize { return Option::None }
+    let mut out: Vec<u8> = Vec::new()
+    out.push(82u8); out.push(73u8); out.push(70u8); out.push(70u8)
+    le32_push(&mut out, 4usize + chunks.len())
+    out.push(87u8); out.push(69u8); out.push(66u8); out.push(80u8)
+    let mut ci = 0usize
+    while ci < chunks.len() {
+        out.push(chunks[ci])
+        ci = ci + 1usize
+    }
+    return Option::Some(out)
+}
+
+fn decode_vp8l_frame(data: &Vec<u8>, f: &WebpFrame): Option<Vec<u32>> {
+    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return Option::None }
+    if data[f.offset] != 86u8 || data[f.offset + 1usize] != 80u8 || data[f.offset + 2usize] != 56u8 || data[f.offset + 3usize] != 76u8 {
+        return Option::None
+    }
+    let start = f.offset + 8usize
+    if start + 5usize > data.len() || data[start] != 47u8 { return Option::None }
+    let mut br = new_bits(data, start)
+    let _ = read_bits(&mut br, 8usize)
+    let w = (read_bits(&mut br, 14usize) as usize) + 1usize
+    let h = (read_bits(&mut br, 14usize) as usize) + 1usize
+    let _alpha = read_bits(&mut br, 1usize)
+    let ver = read_bits(&mut br, 3usize)
+    if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
+        return Option::None
+    }
+    return decode_stream(&mut br, w, h, 0i32, 16384usize)
+}
+
+fn copy_bitmap(src: &Bitmap): Bitmap {
+    let mut b = Bitmap::new(src.width, src.height)
+    let mut y = 0i32
+    while y < src.height {
+        let mut x = 0i32
+        while x < src.width {
+            let p = src.get_raw(x, y)
+            b.set_raw(x, y, p.0, p.1, p.2, p.3)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    return b
+}
+
+fn clear_frame_rect(c: &mut Bitmap, f: &WebpFrame) {
+    let x0 = if f.x < 0i64 { 0i32 } else { f.x as i32 }
+    let y0 = if f.y < 0i64 { 0i32 } else { f.y as i32 }
+    let x1 = if f.x + f.width > c.width as i64 { c.width } else { (f.x + f.width) as i32 }
+    let y1 = if f.y + f.height > c.height as i64 { c.height } else { (f.y + f.height) as i32 }
+    let mut y = y0
+    while y < y1 {
+        let mut x = x0
+        while x < x1 {
+            c.set_raw(x, y, 0u8, 0u8, 0u8, 0u8)
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+}
+
+fn draw_frame_pixels(c: &mut Bitmap, px: &Vec<u32>, f: &WebpFrame, blend: bool) {
+    let fw = f.width as usize
+    let fh = f.height as usize
+    let mut i = 0usize
+    while i < px.len() && i < fw * fh {
+        let p = px[i]
+        let al = (p >> 24u32) & 255u32
+        let r = (p >> 16u32) & 255u32
+        let g = (p >> 8u32) & 255u32
+        let b = p & 255u32
+        let dx = f.x as i32 + (i % fw) as i32
+        let dy = f.y as i32 + (i / fw) as i32
+        if dx >= 0 && dy >= 0 && dx < c.width && dy < c.height {
+            if blend {
+                let col = Color::from_u8(((r * al) / 255u32) as u8, ((g * al) / 255u32) as u8, ((b * al) / 255u32) as u8, al as u8)
+                c.blend_pixel(dx, dy, col, 1.0f32)
+            } else {
+                c.set_raw(dx, dy, ((r * al) / 255u32) as u8, ((g * al) / 255u32) as u8, ((b * al) / 255u32) as u8, al as u8)
+            }
+        }
+        i = i + 1usize
+    }
+}
+
+/// 解码纯 VP8L 动画 WebP 的全部帧：按 ANMF 偏移/混合/销毁标志逐帧合成，
+/// 返回每一帧合成后的画布快照；含损帧或非法数据返回 None。
+pub fn decode_animation(data: &Vec<u8>): Option<Vec<Bitmap>> {
+    if !is_webp(data) { return Option::None }
+    let fs = frames(data)
+    if fs.len() == 0usize { return Option::None }
+    let dims = dimensions(data)
+    if dims.0 <= 0i64 || dims.1 <= 0i64 || dims.0 > 4096i64 || dims.1 > 4096i64 { return Option::None }
+    let mut canvas = Bitmap::new(dims.0 as i32, dims.1 as i32)
+    let mut out: Vec<Bitmap> = Vec::new()
+    let mut prev_dispose = false
+    let mut prev_x = 0i64
+    let mut prev_y = 0i64
+    let mut prev_w = 0i64
+    let mut prev_h = 0i64
+    let mut fi = 0usize
+    while fi < fs.len() {
+        let f = &fs[fi]
+        if fi > 0usize && prev_dispose {
+            let pf = WebpFrame { x: prev_x, y: prev_y, width: prev_w, height: prev_h, duration: 0i64, blend: false, dispose: false, offset: 0usize, size: 0usize, end: 0usize }
+            clear_frame_rect(&mut canvas, &pf)
+        }
+        match decode_vp8l_frame(data, f) {
+            Option::Some(px) => {
+                draw_frame_pixels(&mut canvas, &px, f, f.blend && fi > 0usize)
+            },
+            Option::None => { return Option::None },
+        }
+        out.push(copy_bitmap(&canvas))
+        prev_dispose = f.dispose
+        prev_x = f.x
+        prev_y = f.y
+        prev_w = f.width
+        prev_h = f.height
+        fi = fi + 1usize
+    }
+    return Option::Some(out)
 }
