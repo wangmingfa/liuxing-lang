@@ -2430,6 +2430,7 @@ fn pdf_demo_rasterizes_vector_page() {
             "pdf_type3=ok",
             "pdf_softmask=ok",
         "pdf_truetype=ok",
+        "pdf_softmask_alpha=ok",
         ],
     );
 }

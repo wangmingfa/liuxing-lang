@@ -1580,3 +1580,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **轮廓绘制**：`tt_glyph_path` 解析简单字形（`endPtsOfContours`、flags 重复压缩、16 位/短坐标增量），按 TrueType 约定把连续离线点折叠为二次贝塞尔；`paint_pdf_tt` 用文本矩阵/CTM/字号组合变换后经 `paint_fill_clipped` 填充（支持裁剪与软蒙版分层），推进量按 `/Widths × 0.001 × 字号`。
 - **边界**：复合字形（`numberOfContours = -1`）、CFF `/FontFile3` 与 Type0/CIDFont、多字节编码暂未支持，按空轮廓/回退处理。
 - **验证**：`pdf_demo` 内嵌 320 字节最小 TrueType 字体（方形 A 字形）并断言墨迹/空白，新增 `pdf_truetype=ok`，`lxui.rs::pdf_demo_rasterizes_vector_and_images` 同步。
+
+### 7.108 PDF 软蒙版 Alpha 模式与亮度权重（2026-12-23）
+
+- `SoftMaskDef` 记录遮罩模式：`/S /Alpha` 按遮罩位图 alpha 通道取强度；`/S /Luminosity` 改为 Rec.601 权重（0.299R+0.587G+0.114B）而非等权平均。
+- `masked_composite` 增加 `alpha_only` 参数，全部文本/图像/路径/Form/Shading 调用点传入对应掩码模式。
+- `pdf_demo` 新增 `pdf_softmask_alpha=ok`（暗灰遮罩在 Alpha 模式下仍保持全不透明）。
+- 边界：仍不支持嵌套 Form/XObject 的复杂遮罩内容、`/BC` 背景色与 `/TR` 传递函数、`/Matrix` 以外遮罩坐标系语义。

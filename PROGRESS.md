@@ -834,3 +834,5 @@ env.sh                非交互 shell 的工具链路径
 163. **Office ODF 多页分页**：`packages/lxui/office.lx` 将 odt/ods/odp 从单页改为多页——`render_odt_pages` 段落/标题溢出与 `<text:soft-page-break/>` 分页、`render_ods_pages` 遍历多张 `<table:table>` 并按页高分页（修复 `</table:table-row>` 偏移 19→18 导致只解析首行）、`render_odp_pages` 遍历全部 `<draw:page>`；`office_demo` 新增 `office_odt_pages`/`office_ods_pages`/`office_odp_pages` 断言并同步 `lxui.rs` 回归；更新 lxui 设计稿 §7.106、lxui README、Winc 设计稿与看板。
 
 164. **PDF TrueType（FontFile2）简单字形轮廓**：`packages/lxui/pdf.lx` 新增 `TrueTypeFont` 与 `load_truetype_fonts`/`tt_glyph_path`/`paint_pdf_tt`，解析 head/maxp/cmap format4/loca/glyf/hhea/hmtx，按 flags/坐标增量还原轮廓并折叠二次贝塞尔，文本矩阵变换后填充，支持裁剪与软蒙版分层；`pdf_demo` 内嵌 320 字节最小 TTF 并增加 `pdf_truetype=ok`，同步 `lxui.rs` 回归、lxui 设计稿 §7.107、README、Winc 设计稿与看板。
+
+165. **PDF 软蒙版 Alpha 模式与亮度权重**：`packages/lxui/pdf.lx` 的 `SoftMaskDef` 增加 `alpha` 字段，`/S /Alpha` 用 alpha 通道、`/S /Luminosity` 用 Rec.601 加权亮度，`masked_composite` 全调用点按模式传参；`pdf_demo` 新增 `pdf_softmask_alpha=ok`，同步 lxui 设计稿 §7.108、README/Winc 设计稿与看板剩余边界。

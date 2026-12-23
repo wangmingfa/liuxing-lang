@@ -70,6 +70,7 @@ struct Type3Font {
 struct SoftMaskDef {
     name: str,
     bmp: Bitmap,
+    alpha: bool,
 }
 
 struct TrueTypeFont {
@@ -1431,7 +1432,7 @@ fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
     }
 }
 
-fn masked_composite(dst: &mut Bitmap, layer: &Bitmap, mask: &Bitmap) {
+fn masked_composite(dst: &mut Bitmap, layer: &Bitmap, mask: &Bitmap, alpha_only: bool) {
     let w = layer.width
     let h = layer.height
     let mut masked = Bitmap::new(w, h)
@@ -1443,7 +1444,11 @@ fn masked_composite(dst: &mut Bitmap, layer: &Bitmap, mask: &Bitmap) {
             let mut lum = 0i32
             if x < mask.width && y < mask.height {
                 let mi = (((y as i64) * (mask.width as i64) + (x as i64)) * 4i64) as usize
-                lum = (mask.pixels[mi] as i32 + mask.pixels[mi + 1usize] as i32 + mask.pixels[mi + 2usize] as i32) / 3
+                if alpha_only {
+                    lum = mask.pixels[mi + 3usize] as i32
+                } else {
+                    lum = (mask.pixels[mi] as i32 * 77i32 + mask.pixels[mi + 1usize] as i32 * 150i32 + mask.pixels[mi + 2usize] as i32 * 29i32) / 256i32
+                }
             }
             if lum > 0 && layer.pixels[idx + 3usize] != 0u8 {
                 masked.pixels[idx] = ((layer.pixels[idx] as i32 * lum) / 255) as u8
@@ -1497,7 +1502,8 @@ fn load_soft_masks(data: &Vec<u8>, w: i32, h: i32,
                     if k < sp.1 && data[k] >= 48u8 && data[k] <= 57u8 {
                         let mobj = parse_int_at(data, k, sp.1)
                         let mbmp = render_soft_mask_bitmap(data, mobj, w, h, p0, p1, p2, p3, p4, p5)
-                        out.push(SoftMaskDef { name: r.name, bmp: mbmp })
+                        let alpha_mode = bytes_find(data, &str_to_bytes("/Alpha"), sm as usize) >= 0i64 && (bytes_find(data, &str_to_bytes("/Alpha"), sm as usize) as usize) < sp.1 && bytes_find(data, &str_to_bytes("/Alpha"), sm as usize) < gm
+                        out.push(SoftMaskDef { name: r.name, bmp: mbmp, alpha: alpha_mode })
                     }
                 }
             }
@@ -1558,7 +1564,7 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
                             if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
                                 let mut layer = Bitmap::new(bmp.width, bmp.height)
                                 render_glyph_stream(&mut layer, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips)
-                                masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp)
+                                masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp, soft_masks[mask_idx as usize].alpha)
                             } else {
                                 render_glyph_stream(&mut * bmp, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips)
                             }
@@ -1961,7 +1967,7 @@ fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<So
                     if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
                         let mut layer = Bitmap::new(bmp.width, bmp.height)
                         paint_fill_clipped(&mut layer, &tp, fill, clips)
-                        masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp)
+                        masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp, soft_masks[mask_idx as usize].alpha)
                     } else {
                         paint_fill_clipped(&mut * bmp, &tp, fill, clips)
                     }
@@ -2341,7 +2347,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                     if cur_mask >= 0i32 && (cur_mask as usize) < soft_masks.len() {
                         let mut layer = Bitmap::new(bmp.width, bmp.height)
                         paint_fill_clipped(&mut layer, &p, fc, &clips)
-                        masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp)
+                        masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp, soft_masks[cur_mask as usize].alpha)
                     } else {
                         paint_fill_clipped(&mut bmp, &p, fc, &clips)
                     }
@@ -2369,7 +2375,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                             paint_fill_clipped(&mut layer, &p, fc, &clips)
                         }
                         paint_stroke_clipped(&mut layer, &pts, sw, sc, &clips)
-                        masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp)
+                        masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp, soft_masks[cur_mask as usize].alpha)
                     } else {
                         if op == "B" || op == "b" || op == "B*" || op == "b*" {
                             p.close()
@@ -2398,7 +2404,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                                 if cur_mask >= 0i32 && (cur_mask as usize) < soft_masks.len() {
                                     let mut layer = Bitmap::new(bmp.width, bmp.height)
                                     draw_image_clipped(&mut layer, &images[ii].bmp, ca, cb, cc, cd, ce, cf, &clips)
-                                    masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp)
+                                    masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp, soft_masks[cur_mask as usize].alpha)
                                 } else {
                                     draw_image_clipped(&mut bmp, &images[ii].bmp, ca, cb, cc, cd, ce, cf, &clips)
                                 }
@@ -2414,7 +2420,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                             if cur_mask >= 0i32 && (cur_mask as usize) < soft_masks.len() {
                                 let mut layer = Bitmap::new(bmp.width, bmp.height)
                                 draw_shading(&mut layer, &shadings[si], ca, cb, cc, cd, ce, cf, &clips)
-                                masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp)
+                                masked_composite(&mut bmp, &layer, &soft_masks[cur_mask as usize].bmp, soft_masks[cur_mask as usize].alpha)
                             } else {
                                 draw_shading(&mut bmp, &shadings[si], ca, cb, cc, cd, ce, cf, &clips)
                             }
