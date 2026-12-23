@@ -1,0 +1,147 @@
+// BMP 解码（纯 lx）：支持未压缩 BI_RGB 的 8 位调色板、24 位 BGR 与 32 位 BGRA，
+// 支持自下而上与负高度自上而下两种行序，输出预乘 RGBA8 位图。
+//
+// 边界：不支持 RLE 压缩（compression=1/2）与 BI_BITFIELDS 自定义掩码；尺寸上限
+// 16384×16384 且像素总数不超过 64M，损坏/截断数据返回 None。
+
+use @bitmap::Bitmap
+use @color::Color
+
+fn le16(data: &[u8], at: usize): i32 {
+    if at + 2usize > data.len() {
+        return 0i32
+    }
+    return (data[at] as i32) + (data[at + 1usize] as i32) * 256i32
+}
+
+fn le32(data: &[u8], at: usize): i64 {
+    if at + 4usize > data.len() {
+        return 0i64
+    }
+    return (data[at] as i64) + (data[at + 1usize] as i64) * 256i64 + (data[at + 2usize] as i64) * 65536i64 + (data[at + 3usize] as i64) * 16777216i64
+}
+
+fn le_i32(data: &[u8], at: usize): i64 {
+    let v = le32(data, at)
+    if v >= 2147483648i64 {
+        return v - 4294967296i64
+    }
+    return v
+}
+
+/// 是否带有 BMP 头（`BM`）。
+pub fn is_bmp(data: &[u8]): bool {
+    return data.len() >= 26usize && data[0] == 66u8 && data[1] == 77u8
+}
+
+/// 读取 BMP 宽高；无效返回 (-1,-1)。
+pub fn dimensions(data: &[u8]): (i64, i64) {
+    if !is_bmp(data) || data.len() < 26usize {
+        return (-1i64, -1i64)
+    }
+    let w = le_i32(data, 18usize)
+    let mut h = le_i32(data, 22usize)
+    if h < 0i64 {
+        h = -h
+    }
+    if w <= 0i64 || h <= 0i64 || w > 16384i64 || h > 16384i64 {
+        return (-1i64, -1i64)
+    }
+    return (w, h)
+}
+
+/// 解码 BMP 为预乘 RGBA8 位图。
+pub fn decode(data: &[u8]): Option<Bitmap> {
+    if !is_bmp(data) || data.len() < 54usize {
+        return Option::None
+    }
+    let dims = dimensions(data)
+    if dims.0 <= 0i64 || dims.1 <= 0i64 {
+        return Option::None
+    }
+    let width = dims.0 as i32
+    let height = dims.1 as i32
+    if (width as i64) * (height as i64) > 67108864i64 {
+        return Option::None
+    }
+    let offset = le32(data, 10usize)
+    let dib = le32(data, 14usize)
+    let bpp = le16(data, 28usize)
+    let compression = le32(data, 30usize)
+    let mut height_signed = le_i32(data, 22usize)
+    let top_down = height_signed < 0i64
+    if height_signed < 0i64 {
+        height_signed = -height_signed
+    }
+    if bpp != 8i32 && bpp != 24i32 && bpp != 32i32 {
+        return Option::None
+    }
+    if compression != 0i64 && !(bpp == 32i32 && compression == 3i64) {
+        return Option::None
+    }
+    if offset < 14i64 + dib || offset >= data.len() as i64 {
+        return Option::None
+    }
+    let bytes_pp = (bpp / 8i32) as usize
+    let row_stride = (((width as i64) * (bpp as i64) + 31i64) / 32i64) * 4i64
+    let need = offset + row_stride * (height as i64)
+    if need > data.len() as i64 {
+        return Option::None
+    }
+    let mut palette: Vec<u8> = Vec::new()
+    if bpp == 8i32 {
+        let pal_at = (14i64 + dib) as usize
+        let mut colors = le32(data, 46usize)
+        if colors <= 0i64 || colors > 256i64 {
+            colors = 256i64
+        }
+        let mut pi = 0i64
+        while pi < colors && pal_at + ((pi as usize) + 1usize) * 4usize <= data.len() {
+            let p = pal_at + (pi as usize) * 4usize
+            palette.push(data[p])
+            palette.push(data[p + 1usize])
+            palette.push(data[p + 2usize])
+            pi = pi + 1i64
+        }
+        if palette.len() < 3usize {
+            return Option::None
+        }
+    }
+    let mut bmp = Bitmap::new(width, height)
+    let mut y = 0i32
+    while y < height {
+        let src_y = if top_down { y } else { height - 1i32 - y }
+        let row_base = offset as usize + (src_y as usize) * (row_stride as usize)
+        let mut x = 0i32
+        while x < width {
+            let mut r = 0u8
+            let mut g = 0u8
+            let mut b = 0u8
+            let mut a = 255u8
+            if bpp == 8i32 {
+                let idx = data[row_base + x as usize] as usize
+                if idx * 3usize + 2usize >= palette.len() {
+                    return Option::None
+                }
+                b = palette[idx * 3usize]
+                g = palette[idx * 3usize + 1usize]
+                r = palette[idx * 3usize + 2usize]
+            } else {
+                let p = row_base + (x as usize) * bytes_pp
+                b = data[p]
+                g = data[p + 1usize]
+                r = data[p + 2usize]
+                if bpp == 32i32 {
+                    let raw_a = data[p + 3usize]
+                    if raw_a != 0u8 {
+                        a = raw_a
+                    }
+                }
+            }
+            bmp.set_pixel(x, y, Color::from_u8(r, g, b, a))
+            x = x + 1i32
+        }
+        y = y + 1i32
+    }
+    return Option::Some(bmp)
+}

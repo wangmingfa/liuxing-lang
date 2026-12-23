@@ -36,6 +36,8 @@ use @layout::LayoutTree
 use @layout::layout_widget_scaled
 use @path::Path
 use @png::decode
+use @bmp::decode as decode_bmp
+use @gif::decode as decode_gif
 use @raster::fill_circle
 use @raster::fill_path
 use @raster::fill_rect
@@ -2009,7 +2011,13 @@ fn load_image(src: str): Option<Bitmap> {
     match read_file(src) {
         Result::Ok(data) => {
             let bytes = data.to_bytes()
-            out = decode(&bytes[..])
+            if bytes.len() >= 2usize && bytes[0] == 66u8 && bytes[1] == 77u8 {
+                out = decode_bmp(&bytes[..])
+            } else if bytes.len() >= 6usize && bytes[0] == 71u8 && bytes[1] == 73u8 && bytes[2] == 70u8 {
+                out = decode_gif(&bytes[..])
+            } else {
+                out = decode(&bytes[..])
+            }
         }
         Result::Err(_) => {}
     }

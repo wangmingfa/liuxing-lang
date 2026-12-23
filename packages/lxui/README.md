@@ -25,7 +25,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 
 | 分组 | 模块 | 说明 |
 | --- | --- | --- |
-| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等） |
+| 渲染核心 | `geom.lx`、`color.lx`、`bitmap.lx`、`path.lx`、`raster.lx`、`png.lx`、`bmp.lx`、`gif.lx` | 点/矩形、直线 alpha 颜色、预乘 RGBA8 位图、路径、抗锯齿光栅、PNG 编解码（含滤波/压缩/调色板/低位深/16 位等）、BMP/GIF 图片解码（未压缩 BMP 8/24/32 位；GIF87a/89a 调色板/透明/隔行/LZW/多帧静态合成） |
 | 框架骨架 | `style.lx`、`theme.lx`、`id.lx`、`widget.lx`、`layout.lx` | `Style` 链式配置、亮/暗主题与运行时主题、稳定 `Id`、`Widget`/`Content`/`TextSpan` 值树、flex/stack/grid/浮层/滚动布局 |
 | 交互 | `event.lx`、`response.lx`、`dispatch.lx`、`selection.lx`、`sort.lx` | 事件与跨帧 `InputState`、`Response` 结果、命中测试/派发/键盘与快捷键/焦点/选区/表格排序 |
 | 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存 |

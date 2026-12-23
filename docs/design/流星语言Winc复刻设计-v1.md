@@ -370,6 +370,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第二批）：PDF 预览新增文本抽取——扫描 `stream`/`endstream` 区间，按字典 `/FlateDecode` 调 `lxui::png::inflate_zlib_stream` 解压或直接读未压缩流，`pdf_strings` 解析 `(...)` 转义/嵌套括号/八进制与 `<FEFF...>` UTF-16BE 十六进制字符串，输出 `Extracted text` 行（找不到文本时回退“扫描件/不支持编码”提示）；Office 预览新增 ZIP 文本抽取——解析 EOCD 与中央目录，对 docx（`word/document.xml`）、pptx（`ppt/slides/slide*.xml`）、xlsx（`xl/sharedStrings.xml` 与 `xl/worksheets/sheet*.xml`）、odt/ods/odp（`content.xml`）按 stored 或 raw deflate（`lxui::png::inflate_raw_deflate`）解压，`xml_text_lines` 按 OOXML/ODF 模式抽取文本段落/单元格值并输出；`lxui::png` 导出两个 inflate 函数；`ui` DSL `<image>` 新增 `fit`/`sampling` 属性（见 lxui 设计稿 §7.96），Winc 预览 PNG 改用 `<image ... fit="contain" sampling="bilinear"/>`；`interaction_check` 追加 PDF `Tj` 文本抽取、docx stored 与 raw deflate 文本抽取断言。边界：SVG 不栅格化、PDF 矢量渲染/CJK 字体解码与 OCR 未做、非 PNG 图片缺解码器、Office 无版式/图片渲染；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
+进展（12-23 第三批）：BMP/GIF 图片解码接入——`packages/lxui/bmp.lx`（未压缩 BI_RGB 8/24/32 位、上下行序、调色板）与 `packages/lxui/gif.lx`（GIF87a/89a、全局/局部调色板、透明索引、隔行、LZW、多帧合成最多 64 帧），`paint.lx` 按魔数分派 PNG/BMP/GIF 解码；`preview.lx` 的图片分支按扩展名/魔数识别 PNG/BMP/GIF 并给出尺寸与 `PNG/BMP/GIF · W × H` 副标题，JPEG/WebP 等未支持格式输出 `needs a decoder` 告警且 `safe=false`，无效头报 `Invalid <FMT> header`；`view.lx` 预览分栏共用 `<image fit="contain" sampling="bilinear"/>` 渲染三类图片；`interaction_check` 增加 BMP/GIF 预览头解析与 WebP 告警断言，新增 `packages/lxui/examples/bmp_gif_demo/` 与 `crates/lx/tests/lxui.rs` 像素级回归；lxui 设计稿新增 §7.97。边界：JPEG/WebP 仍缺解码器（输出告警），GIF 不做动画时序；剩余边界已登记 `.agents/TASKS.md` 待认领。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。

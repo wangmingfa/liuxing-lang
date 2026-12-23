@@ -1,0 +1,10 @@
+[package]
+name = "lxui_bmp_gif_demo"
+version = "0.1.0"
+
+[[bin]]
+name = "bmp_gif_demo"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

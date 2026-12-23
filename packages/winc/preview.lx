@@ -1,15 +1,19 @@
 // Winc M6 预览数据层：文件类型识别、Markdown/表格/HTML/SVG 文本化预览、
-// PNG/PDF/Office 元数据预览与 HTML/SVG 安全边界。
+// PNG/BMP/GIF/PDF/Office 元数据预览与 HTML/SVG 安全边界。
 //
 // 安全约定：HTML 预览永不把原始标记当富文本/HTML 注入，只输出转义后的纯文本行；
 // SVG 遇到 script/foreignObject/事件属性时禁用矢量呈现，只展示安全摘要。
 //
 // 12-23 第二批：PDF 文本抽取（未压缩/FlateDecode 流，复用 lxui::png 的 zlib inflate）、
 // Office OOXML/ODF ZIP 文本抽取（docx/pptx/xlsx/odt/ods/odp，复用 lxui::png 裸 deflate）。
+// 12-23 第三批：BMP/GIF 图像解码接入（lxui::bmp/gif，paint.lx 按魔数分派），
+// 预览与右侧图像分栏支持 PNG/BMP/GIF。
 //
 // TODO(winc-m6): SVG 仍仅安全摘要不栅格化、PDF 矢量渲染与 CJK 字体解码未做、
-// 非 PNG 图片缺解码器；完整富渲染/解码需后续任务（见 .agents/TASKS.md 待认领）。
+// JPEG/WebP 图片仍缺解码器；完整富渲染/解码需后续任务（见 .agents/TASKS.md 待认领）。
 
+use lxui::bmp::dimensions as bmp_dimensions
+use lxui::gif::dimensions as gif_dimensions
 use lxui::png::inflate_zlib_stream
 use lxui::png::inflate_raw_deflate
 
@@ -1359,20 +1363,31 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         doc.lines = parse_markdown(text)
         doc.safe = true
     } else if kind == PREVIEW_IMAGE {
-        let dims = png_dimensions(data)
+        let mut dims = png_dimensions(data)
+        let mut fmt = "PNG"
+        let mut known = true
+        if ext == "bmp" || (data.len() >= 2usize && data[0] == 66u8 && data[1] == 77u8) {
+            dims = bmp_dimensions(data)
+            fmt = "BMP"
+        } else if ext == "gif" || (data.len() >= 6usize && data[0] == 71u8 && data[1] == 73u8 && data[2] == 70u8) {
+            dims = gif_dimensions(data)
+            fmt = "GIF"
+        } else if ext != "png" {
+            known = false
+        }
         doc.image_path = path
         doc.image_width = dims.0
         doc.image_height = dims.1
-        if ext != "png" {
-            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; only PNG is rendered in this build."))
+        if !known {
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; PNG, BMP and GIF are rendered in this build."))
             doc.warnings.push("unsupported image decoder")
             doc.safe = false
         } else if dims.0 > 0i64 && dims.1 > 0i64 {
-            doc.subtitle = "PNG · " + to_string(dims.0) + " × " + to_string(dims.1)
-            doc.lines.push(preview_line(PREVIEW_LINE_META, "PNG " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
+            doc.subtitle = fmt + " · " + to_string(dims.0) + " × " + to_string(dims.1)
+            doc.lines.push(preview_line(PREVIEW_LINE_META, fmt + " " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
         } else {
-            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Invalid PNG header"))
-            doc.warnings.push("invalid PNG header")
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Invalid " + fmt + " header"))
+            doc.warnings.push("invalid " + fmt.to_lower() + " header")
             doc.safe = false
         }
     } else if kind == PREVIEW_SVG {

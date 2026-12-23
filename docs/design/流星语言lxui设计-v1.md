@@ -1421,6 +1421,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **示例与回归**：`packages/lxui/examples/dsl/main.lx` 追加 `<image fit="contain" sampling="bilinear"/>` 与默认值断言（输出 `dsl image fit=true sampling=true default=true`），`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步 19 行断言。
 - **Winc 接线**：`packages/winc/view.lx` 预览 PNG 改回 `ui` DSL `<image ... fit="contain" sampling="bilinear"/>`，移除 §6 该缺口。
 
+### 7.97 BMP/GIF 图片解码（2026-12-23）
+
+- **bmp**（`packages/lxui/bmp.lx`）：新增 `is_bmp`/`dimensions`/`decode`；支持未压缩 BI_RGB 的 8 位调色板、24 位 BGR 与 32 位 BGRA（`compression=3` 同样按 BGRA 接受），正高度自下而上与负高度自上而下两种行序、行 4 字节对齐，尺寸上限 16384×16384 且像素总数 ≤64M；32 位 alpha 全 0 时按不透明处理；不支持 RLE 压缩与 BI_BITFIELDS 自定义掩码，损坏/截断返回 `None`。
+- **gif**（`packages/lxui/gif.lx`）：新增 `is_gif`/`dimensions`/`decode`；支持 GIF87a/GIF89a、全局/局部调色板、Graphic Control Extension 透明色索引、四遍隔行扫描、LZW 解码（clear/eoi、`code==next` KwKwK、码宽增长到 12 位上限），多帧顺序合成到逻辑屏幕最多 64 帧；不做动画时序/延迟/DISPOSAL 处理与帧间清屏。
+- **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按魔数分派 `BM` → `bmp::decode`、`GIF` → `gif::decode`，其余走 PNG 解码，图片缓存路径不变。
+- **示例与回归**：新增 `packages/lxui/examples/bmp_gif_demo/`（硬编码 2×2 24 位 BMP 与 2×2 GIF 调色板/多 clear 码 LZW，断言尺寸与四角预乘像素），`crates/lx/tests/lxui.rs::bmp_gif_demo_decodes_dimensions_and_pixels` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第三批。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

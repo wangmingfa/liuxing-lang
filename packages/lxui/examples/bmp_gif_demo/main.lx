@@ -1,0 +1,70 @@
+// BMP/GIF 解码回归：硬编码 2×2 24-bit BMP 与 2×2 GIF 调色板（含 LZW 多 clear 码），
+// 断言尺寸与四角预乘 RGBA 像素。运行：在 packages/lxui 下 `lx run examples/bmp_gif_demo/main.lx`。
+
+use lxui::bitmap::Bitmap
+use lxui::bmp::decode as decode_bmp
+use lxui::bmp::dimensions as bmp_dimensions
+use lxui::gif::decode as decode_gif
+use lxui::gif::dimensions as gif_dimensions
+
+fn bmp_data(): Vec<u8> {
+    let mut data: Vec<u8> = Vec::new()
+    data.push(66u8); data.push(77u8); data.push(70u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(54u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(40u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(2u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(2u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(1u8); data.push(0u8); data.push(24u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(70u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(255u8); data.push(0u8);
+    data.push(0u8); data.push(255u8); data.push(255u8); data.push(255u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(255u8); data.push(0u8); data.push(255u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    return data
+}
+
+fn gif_data(): Vec<u8> {
+    let mut data: Vec<u8> = Vec::new()
+    data.push(71u8); data.push(73u8); data.push(70u8); data.push(56u8); data.push(55u8); data.push(97u8); data.push(2u8); data.push(0u8);
+    data.push(2u8); data.push(0u8); data.push(128u8); data.push(0u8); data.push(0u8); data.push(255u8); data.push(0u8); data.push(0u8);
+    data.push(0u8); data.push(0u8); data.push(255u8); data.push(44u8); data.push(0u8); data.push(0u8); data.push(0u8); data.push(0u8);
+    data.push(2u8); data.push(0u8); data.push(2u8); data.push(0u8); data.push(0u8); data.push(2u8); data.push(4u8); data.push(4u8);
+    data.push(195u8); data.push(16u8); data.push(5u8); data.push(0u8); data.push(59u8);
+    return data
+}
+
+fn px_is(bmp: &Bitmap, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8): bool {
+    let raw = bmp.get_raw(x, y)
+    return raw.0 == r && raw.1 == g && raw.2 == b && raw.3 == a
+}
+
+fn main() {
+    let bd = bmp_data()
+    let dims = bmp_dimensions(&bd[..])
+    assert(dims.0 == 2i64 && dims.1 == 2i64)
+    match decode_bmp(&bd[..]) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 2 && bmp.height == 2)
+            assert(px_is(&bmp, 0, 0, 255u8, 0u8, 0u8, 255u8))
+            assert(px_is(&bmp, 1, 0, 0u8, 255u8, 0u8, 255u8))
+            assert(px_is(&bmp, 0, 1, 0u8, 0u8, 255u8, 255u8))
+            assert(px_is(&bmp, 1, 1, 255u8, 255u8, 255u8, 255u8))
+            println(`bmp_dims=${dims.0 as i32}x${dims.1 as i32}`)
+            println("bmp=ok")
+        }
+        Option::None => assert(false)
+    }
+    let gd = gif_data()
+    let gdims = gif_dimensions(&gd[..])
+    assert(gdims.0 == 2i64 && gdims.1 == 2i64)
+    match decode_gif(&gd[..]) {
+        Option::Some(gif) => {
+            assert(gif.width == 2 && gif.height == 2)
+            assert(px_is(&gif, 0, 0, 255u8, 0u8, 0u8, 255u8))
+            assert(px_is(&gif, 1, 0, 0u8, 0u8, 255u8, 255u8))
+            assert(px_is(&gif, 0, 1, 0u8, 0u8, 255u8, 255u8))
+            assert(px_is(&gif, 1, 1, 255u8, 0u8, 0u8, 255u8))
+            println(`gif_dims=${gdims.0 as i32}x${gdims.1 as i32}`)
+            println("gif=ok")
+        }
+        Option::None => assert(false)
+    }
+}
