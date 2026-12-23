@@ -73,6 +73,11 @@ impl Document {
         return self.buffer.text() != self.saved_text
     }
 
+    /// 外部后端（远端 SFTP）写入成功后标记已保存。
+    fn mark_saved(&mut self) {
+        self.saved_text = self.buffer.text()
+    }
+
     fn save(&mut self): Result<(), str> {
         if self.binary_preview {
             return Result::Err("read-only preview document")

@@ -1,0 +1,100 @@
+// Winc M7 SSH remote / SFTP 回归示例：用示例目录的可执行 fake ssh（桥接内存 SFTP v3
+// 服务）走完整 ssh 启动路径，覆盖 realpath/stat/list_dir/read/write/mkdir/rename/remove
+// 与 WorkspaceBackend、远端终端/LSP 命令，以及断线状态。运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/winc/examples/remote_check/main.lx
+// 成功只输出 remote_check=ok。
+
+use winc::remote::backend_list_dir
+use winc::remote::backend_read_text
+use winc::remote::backend_ssh
+use winc::remote::backend_stat
+use winc::remote::backend_write_text
+use winc::remote::remote_connect
+use winc::remote::remote_lsp_command
+use winc::remote::remote_parse_target
+use winc::remote::remote_reconnect
+use winc::remote::remote_summary
+use winc::remote::remote_terminal_argv
+use winc::remote::sftp_disconnect
+use winc::remote::sftp_list_dir
+use winc::remote::sftp_mkdir
+use winc::remote::sftp_new
+use winc::remote::sftp_read_text
+use winc::remote::sftp_remove
+use winc::remote::sftp_rename
+use winc::remote::sftp_stat
+use winc::remote::sftp_write_text
+
+fn main() {
+    let pair = remote_parse_target("u@host:/remote")
+    assert(pair.0 == "u@host")
+    assert(pair.1 == "/remote")
+    let argv = remote_terminal_argv("u@host")
+    assert(argv[0] == "ssh")
+    assert(remote_lsp_command("u@host", "lx lsp").contains("u@host"))
+
+    let fake_ssh = "packages/winc/examples/remote_check/fake_ssh"
+    let mut c = sftp_new()
+    let ok = remote_connect(&mut c, "u@host:/remote", fake_ssh)
+    assert(ok)
+    assert(c.connected)
+    assert(c.root == "/remote")
+    assert(remote_summary(&c).contains("connected u@host:/remote"))
+
+    match sftp_stat(&mut c, "/remote/hello.txt", true) {
+        Result::Ok(st) => {
+            assert(st.is_file)
+            assert(st.size == 13i64)
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    let entries = match sftp_list_dir(&mut c, "/remote") {
+        Result::Ok(v) => v,
+        Result::Err(_) => Vec::new(),
+    }
+    let mut names = ""
+    let mut i = 0usize
+    while i < entries.len() {
+        names = names + entries[i].name + ","
+        i = i + 1usize
+    }
+    assert(names.contains("hello.txt"))
+    assert(names.contains("sub"))
+
+    let txt = sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("")
+    assert(txt == "remote hello\n")
+
+    assert(sftp_write_text(&mut c, "/remote/new.txt", "abc\ndef\n").is_ok())
+    let back = sftp_read_text(&mut c, "/remote/new.txt").unwrap_or("")
+    assert(back == "abc\ndef\n")
+
+    assert(sftp_mkdir(&mut c, "/remote/dir").is_ok())
+    assert(sftp_rename(&mut c, "/remote/new.txt", "/remote/dir/moved.txt").is_ok())
+    let moved = sftp_read_text(&mut c, "/remote/dir/moved.txt").unwrap_or("")
+    assert(moved == "abc\ndef\n")
+    assert(sftp_remove(&mut c, "/remote/dir/moved.txt").is_ok())
+
+    // WorkspaceBackend SSH 封装
+    let mut c2 = sftp_new()
+    assert(remote_connect(&mut c2, "u@host:/remote", fake_ssh))
+    let mut b = backend_ssh(c2)
+    let br = backend_read_text(&mut b, "hello.txt")
+    assert(match br { Result::Ok(s) => s == "remote hello\n", Result::Err(_) => false })
+    assert(backend_stat(&mut b, "hello.txt").is_ok())
+    let bl = backend_list_dir(&mut b, "")
+    assert(match bl { Result::Ok(v) => v.len() >= 2usize, Result::Err(_) => false })
+    assert(backend_write_text(&mut b, "be.txt", "backend\n").is_ok())
+
+    // 断开与重连状态：fake server 每个连接重建内存树，重连后根目录仍可用。
+    sftp_disconnect(&mut c)
+    assert(c.disconnected)
+    assert(!c.connected)
+    let re = remote_reconnect(&mut c)
+    assert(re)
+    assert(c.connected)
+    assert(sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("") == "remote hello\n")
+    sftp_disconnect(&mut c)
+
+    println("remote_check=ok")
+}

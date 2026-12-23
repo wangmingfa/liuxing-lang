@@ -12,6 +12,19 @@
 use @editor::Editor
 use @keymap::clipboard_action_for
 use @keymap::handle_key_event
+use @plugin::plugin_execute_command
+use @plugin::plugin_load_all
+use @plugin::plugin_shutdown_all
+use @plugin::plugin_tick
+use @terminal_panel::terminal_panel_copy_selection
+use @terminal_panel::terminal_panel_handle_key
+use @terminal_panel::terminal_panel_paste
+use @terminal_panel::terminal_panel_pump
+use @terminal_panel::terminal_panel_scroll
+use @terminal_panel::terminal_panel_write_text
+use @vim::vim_feed_key
+use @vim::vim_key_token
+use @vim_state::VIM_INSERT
 use @keymap::CLIPBOARD_COPY
 use @keymap::CLIPBOARD_CUT
 use @keymap::CLIPBOARD_PASTE
@@ -97,6 +110,10 @@ const MENU_ID_COMMAND_PALETTE: i32 = 13
 const MENU_ID_TOGGLE_SIDEBAR: i32 = 14
 const MENU_ID_CYCLE_THEME: i32 = 15
 const MENU_ID_PREVIEW_TOGGLE: i32 = 16
+const MENU_ID_TERMINAL_TOGGLE: i32 = 17
+const MENU_ID_TERMINAL_NEW: i32 = 18
+const MENU_ID_VIM_TOGGLE: i32 = 19
+const MENU_ID_REMOTE_RECONNECT: i32 = 20
 
 fn menu_action_name(id: i32): str {
     return match id {
@@ -116,6 +133,10 @@ fn menu_action_name(id: i32): str {
         14 => "toggle_sidebar",
         15 => "cycle_theme",
         16 => "preview_toggle",
+        17 => "terminal_toggle",
+        18 => "terminal_new",
+        19 => "vim_toggle",
+        20 => "remote_reconnect",
         _ => "",
     }
 }
@@ -169,14 +190,40 @@ fn install_app_menu() {
     menu_add_item("Toggle Sidebar", "b", MENU_MOD_CMD, MENU_ID_TOGGLE_SIDEBAR)
     menu_add_item("Cycle Theme", "t", MENU_MOD_CMD | MENU_MOD_CTRL, MENU_ID_CYCLE_THEME)
     menu_add_item("Toggle Preview", "v", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PREVIEW_TOGGLE)
+    menu_add_separator()
+    menu_add_item("Toggle Terminal", "`", MENU_MOD_CMD, MENU_ID_TERMINAL_TOGGLE)
+    menu_add_item("New Terminal", "`", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_TERMINAL_NEW)
+    menu_add_item("Toggle Vim Mode", "v", MENU_MOD_CMD | MENU_MOD_ALT, MENU_ID_VIM_TOGGLE)
+    menu_add_item("Reconnect SSH", "", 0, MENU_ID_REMOTE_RECONNECT)
 
     menu_add_submenu("Help")
     menu_add_item("About Winc", "", 0, MENU_ACTION_ABOUT)
     menu_end()
 }
 
+fn tick_services(ed: &mut Editor): bool {
+    let mut changed = false
+    if ed.plugin_host.pending_command.len() > 0 {
+        let cmd = ed.plugin_host.pending_command + ""
+        ed.plugin_host.pending_command = ""
+        let _ = plugin_execute_command(&mut * ed, cmd)
+        changed = true
+    }
+    if plugin_tick(&mut * ed, 0) {
+        changed = true
+    }
+    if ed.terminal.visible {
+        if terminal_panel_pump(&mut ed.terminal, 0) {
+            changed = true
+        }
+    }
+    return changed
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
+    plugin_load_all(&mut ed)
+    ed.terminal_sync_size(width as usize, height as usize)
     let window = window_create("Winc", width, height)
     if window == null {
         ed.status = "Window creation failed"
@@ -217,6 +264,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 cur_h = fh
                 cur_scale = fs
                 let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+                ed.terminal_sync_size(cur_w as usize, cur_h as usize)
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
@@ -241,7 +289,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let preedit = event_ime_preedit(window)
             let commit = event_ime_commit(window)
             let cursor = event_ime_cursor(window)
-            if ed.apply_ime(preedit, commit, cursor) {
+            let ime_changed = if ed.terminal.visible && ed.terminal.focused {
+                let mut did = false
+                if commit.len() > 0 && terminal_panel_write_text(&mut ed.terminal, commit) {
+                    let _ = terminal_panel_pump(&mut ed.terminal, 15);
+                    did = true
+                }
+                if preedit.len() > 0 { did = true }
+                did
+            } else {
+                ed.apply_ime(preedit, commit, cursor)
+            }
+            if ime_changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
@@ -258,22 +317,60 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
-            if clip == CLIPBOARD_PASTE {
-                let sys = clipboard_read()
-                if sys.len() > 0 {
-                    ed.set_clipboard(sys)
-                }
-            }
             // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
             let ime_was = ed.clear_ime()
             if ime_was {
                 let _ = ime_cancel(window)
             }
-            let key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
-            if key_changed || ime_was {
-                if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && ed.clipboard.len() > 0 {
-                    let _ = clipboard_write(ed.clipboard)
+            let mut key_changed = false
+            let term_active = ed.terminal.visible && ed.terminal.focused
+            if term_active {
+                if clip == CLIPBOARD_PASTE && cmd {
+                    let sys = clipboard_read()
+                    if sys.len() > 0 {
+                        if terminal_panel_paste(&mut ed.terminal, sys) {
+                            let _ = terminal_panel_pump(&mut ed.terminal, 25);
+                            key_changed = true
+                        }
+                    }
+                } else if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && cmd {
+                    let sel = terminal_panel_copy_selection(&ed.terminal)
+                    if sel.len() > 0 {
+                        ed.clipboard = sel
+                        let _ = clipboard_write(ed.clipboard)
+                        ed.status = "Copied " + to_string(ed.clipboard.len() as i64) + " bytes"
+                        key_changed = true
+                    }
+                } else if !cmd {
+                    if terminal_panel_handle_key(&mut ed.terminal, code, shift, ctrl, alt, cmd, text) {
+                        let _ = terminal_panel_pump(&mut ed.terminal, 25);
+                        key_changed = true
+                    }
+                } else {
+                    key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
                 }
+            } else {
+                let mut vim_owned = false
+                if ed.vim_enabled && !cmd {
+                    let token = vim_key_token(code, text)
+                    if ed.vim.mode == VIM_INSERT {
+                        if code == 53 {
+                            vim_owned = true
+                            key_changed = vim_feed_key(&mut ed, &mut ed.vim, token, ctrl)
+                        }
+                    } else {
+                        vim_owned = true
+                        key_changed = vim_feed_key(&mut ed, &mut ed.vim, token, ctrl)
+                    }
+                }
+                if !vim_owned {
+                    key_changed = handle_key_event(&mut ed, code, shift, ctrl, alt, cmd, text)
+                }
+            }
+            if key_changed {
+                let _ = tick_services(&mut ed)
+            }
+            if key_changed || ime_was {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
@@ -290,7 +387,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let my = event_mouse_y(window) as f32
             let mut changed = false
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                if ed.is_palette_open() {
+                if ed.terminal.visible && my >= (cur_h as f32 - 236.0f32) {
+                    ed.terminal.focused = true
+                    dragging = false
+                    changed = true
+                } else if ed.is_palette_open() {
                     let _ = ed.close_palette()
                     dragging = false
                     changed = true
@@ -335,6 +436,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                             }
                         }
                         HitTarget::Editor(pos) => {
+                            ed.terminal.focused = false
                             if ed.click_at(pos.line, pos.col) {
                                 dragging = true
                                 changed = true
@@ -372,7 +474,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 scroll_acc.reset()
                 discrete_scroll_lines(event_scroll_delta(window))
             }
-            if lines != 0 && ed.scroll_by(lines) {
+            let scrolled = if lines != 0 && ed.terminal.visible && ed.terminal.focused {
+                terminal_panel_scroll(&mut ed.terminal, lines as i32)
+                true
+            } else if lines != 0 {
+                ed.scroll_by(lines)
+            } else {
+                false
+            }
+            if scrolled {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
@@ -385,7 +495,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let now = monotonic_ms()
             if now - last_watch_ms >= WATCH_INTERVAL_MS {
                 last_watch_ms = now
-                if ed.poll_watch() {
+                let watch_changed = ed.poll_watch()
+                let svc_changed = tick_services(&mut ed)
+                if watch_changed || svc_changed {
                     let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                     if out.redrawn {
                         let bw = fbmp.width
@@ -405,6 +517,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 }
             }
         }
+    }
+    plugin_shutdown_all(&mut ed)
+    if ed.terminal.handle != null {
+        @terminal_panel::terminal_panel_kill(&mut ed.terminal)
     }
     if ed.lsp_enabled {
         ed.lsp_stop(true)

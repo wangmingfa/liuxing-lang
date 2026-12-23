@@ -493,7 +493,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 36usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 43usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar
@@ -959,7 +959,7 @@ fn check_theme_config() {
 
     // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
     let mut ed = Editor::new(".")
-    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap: Vec::new() }
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed.apply_config(&cfg))
     assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
     assert(ed.cycle_theme())
@@ -975,7 +975,7 @@ fn check_theme_config() {
     assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
     assert(ed.theme_name == THEME_DARK)
     // 非法配置：应用侧栏但主题保持旧值，并记录错误。
-    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new() }
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(!ed.apply_config(&bad_cfg))
     assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
 
@@ -989,7 +989,7 @@ fn check_theme_config() {
     // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
     let mut ed2 = Editor::new(".")
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
-    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new() }
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed2.apply_config(&cfg2))
     let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
     let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
@@ -1086,7 +1086,9 @@ fn check_keymap_table() {
     }
 
     // 默认键位表：action 列表、提示与面板上下文。
-    assert(action_ids().len() == 44usize)
+    assert(action_ids().len() == 51usize)
+    assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
+    assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
     assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
     assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
     assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
@@ -1096,6 +1098,7 @@ fn check_keymap_table() {
     assert(is_known_action("git_commit") && is_known_action("git_history"))
     assert(is_known_action("preview_toggle") && is_known_action("preview_refresh"))
     let km = default_keymap()
+    assert(action_hint(&km, "terminal_toggle") == "⌘`" && action_hint(&km, "vim_toggle") == "⌥⌘V")
     assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
     assert(action_hint(&km, "command_palette") == "⇧⌘P")
     assert(action_hint(&km, "cycle_theme") == "⌥⌘T")
@@ -1227,7 +1230,7 @@ fn check_keymap_table() {
     ov_ed.push(("close", "none"))
     ov_ed.push(("copy", "mod+shift+c"))
     ov_ed.push(("theme_light", "mod+1"))
-    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: ov_ed }
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed.apply_config(&kcfg))
     assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
     assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
@@ -1243,7 +1246,7 @@ fn check_keymap_table() {
     assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
     assert(ed.theme_name == THEME_LIGHT)
     // 非法覆盖不修改已有键位表。
-    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new() }
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     bad_kcfg.keymap.push(("save", "mod+p"))
     assert(!ed.apply_config(&bad_kcfg))
     assert(ed.status.contains("Keymap error"))

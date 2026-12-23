@@ -224,7 +224,7 @@
   `TIOCSWINSZ` + `SIGWINCH` resize、`SIGHUP`/`SIGTERM`→`SIGKILL` 终止与回收）；`lxpf::process` 新增
   `proc_spawn_argv`（`execvp` 直启不经 shell）；Linux 链接补 `-lutil`；`platform_demo` 新增 argv/PTY
   真实调用（tty、resize 后 `stty size`、写入读取、cwd/TERM、终止）并由 `platform_ffi.rs` 覆盖。
-  剩余：Windows PTY stub 后续待认领；M7-1c 面板待实现。
+  剩余：Windows PTY stub 后续待认领。
 - **M7-1b（12-23 已落地）**：新增 `packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器
   （无平台依赖）：`TermColor` 默认/256 色/真彩色、`TermAttr` 粗体等属性、`TermCell`/`TermPoint`/
   `TermSelection`/`Terminal` 网格（宽字符 width 2 + 占位 0）、主备屏、回滚缓冲上限、选区（完整行号
@@ -237,8 +237,38 @@
   `terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom`。`model_check` 新增 8 组
   录制字节流快照回归（基础输出/自动换行/宽字符、SGR、光标与擦除/插入删除、回滚与滚动区、主备屏与
   光标保存/DEC 模式、OSC 与跨块序列、选区/resize/reset、自由函数入口）。
-  剩余：M7-1c 终端面板（`ui` DSL 壳 + `<canvas>` 自绘网格、键位/IME/剪贴板/滚动/resize、命令与配置、
-  无头摘要与 `interaction_check`）。
+- **M7-1c（12-23 已落地）**：新增 `packages/winc/terminal_panel.lx` 封装 `lxpf::pty` 会话（默认 `/bin/sh`，
+  `start/spawn_argv/pump/write_text/write_bytes/paste/handle_key/resize/scroll/select/copy/clear_selection/
+  summary`），键盘转义覆盖 Enter/Tab/Backspace/Esc/方向/Home/End/PgUp/PgDn/Delete/Ctrl/Alt/IME 提交/括号粘贴；
+  `view.lx` 以 `ui` DSL 底部面板呈现终端（当前用 rich-spans 行回退，`<canvas>/on_paint` 位图自绘暂缺并在
+  代码留 TODO + 看板登记），状态栏显示 `Terminal`；`app.lx` 接入终端焦点优先的键盘/IME/剪贴板/滚轮/尺寸
+  同步/pump 与退出清理；`editor.lx`/`keys.lx`/`palette.lx`/`config.lx` 增加 `terminal_toggle`/`terminal_new`/
+  `terminal_close`/`terminal_clear`（`mod+\`` 等）、`terminal.shell`/`terminal.scrollback`、命令面板与菜单；
+  `main.lx` 增加 `--terminal`/`--shell`、`Term*` 按键脚本与 `terminal=` 摘要；`winc.rs` 用真实 `/bin/sh` PTY
+  覆盖 `echo hi`。
+- **M7-2（12-23 已落地）**：新增 `packages/winc/vim_state.lx` 与 `vim.lx`（约 2100 行）实现核心模态引擎：
+  Normal/Insert/Visual/VisualLine/Command、计数、移动、操作符 `d/c/y/>/</=`/`dd/cc/yy`、文本对象、寄存器、
+  `p/P/x/X/r/u/Ctrl+R/.`、`f/F/t/T/;/,`、搜索 `/ ? n N` 与命令行 `:w/:q/:q!/:wq/:e/:s/:%s/:set vim/novim/...`；
+  `app.lx` 非终端时先经 Vim 路由（Insert 仅 Esc 归 Vim）、状态栏 `VIM <mode>`、配置 `vim.enabled` 与 CLI
+  `--vim`、`vim_toggle` action/菜单；`examples/vim_check` 覆盖移动/操作符/文本对象/Visual/替换/搜索/写盘；
+  `winc.rs` 增加 `--vim --keys Vim:...` 回归。
+- **M7-3（12-23 已落地）**：新增 `packages/winc/plugin_state.lx` 与 `plugin.lx`：类 TOML manifest（`id/name/
+  version/entry/activation/capabilities` + `[[contributes.commands]]`）、`.winc/plugins` 发现、`proc_spawn_argv`
+  启动、`Content-Length` JSON-RPC 帧、initialize/initialized 握手、`commands/register`、workspace 文件 API、
+  editor `getActiveText/applyEdits/setDecorations`、`ui/showMessage`、`status/set`、能力声明检查、命令合并到
+  命令面板、命令执行等待/超时/崩溃状态、restart/shutdown；`editor.lx`/`app.lx`/`view.lx` 接入插件加载、tick、
+  装饰渲染（`[text]`/`●` 警告色）；`examples/plugin_check`（Python 示例插件）端到端覆盖握手、动态命令、
+  applyEdits、装饰与 `[info]` 消息；`winc.rs` 增加插件 CLI 回归。
+- **M7-4（12-23 已落地）**：新增 `packages/winc/remote.lx`：SFTP v3 二进制客户端（INIT/VERSION/REALPATH/STAT/
+  LSTAT/OPENDIR/READDIR/CLOSE/OPEN/READ/WRITE/MKDIR/REMOVE/RENAME、标准 attrs flags 解析、handle hex 编码、
+  分块读写）、`remote_parse_target/connect/reconnect/terminal_argv/lsp_command/summary` 与
+  `WorkspaceBackend`（Local/SSH 分派）；`editor.lx`/`app.lx`/`main.lx` 接入远端工作区文件树/打开/保存/预览、
+  CLI `--remote <target>`/`--ssh-prog`、配置 `remote.hosts`、状态栏 `SSH host:root`/`SSH disconnected`、
+  `remote_disconnect`/`remote_reconnect` 与菜单；远端终端以 `ssh -tt` argv 桥接、远端 LSP 以 `ssh <host> <cmd>`
+  隧道；`examples/remote_check` 提供可执行 fake ssh（内存 SFTP v3 服务）并覆盖 realpath/stat/list/read/write/
+  mkdir/rename/remove/backend/断线重连；`winc.rs` 增加远端 CLI 回归。
+  剩余边界：Windows PTY stub；lxui `<canvas>/on_paint` 位图自绘落地后替换终端 rich-spans 回退；Vim 宏/块选择
+  与远程文件监视按 §7 待认领；真实远端 OpenSSH 手工验证记录待补（当前由 fake ssh/SFTP 端到端覆盖）。
 
 ## 5. 关键接口草案（文字约定）
 

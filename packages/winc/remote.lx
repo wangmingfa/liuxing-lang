@@ -1,0 +1,1150 @@
+// Winc M7-4 SSH remote：WorkspaceBackend 抽象 + 系统 OpenSSH SFTP v3 客户端 + 远端隧道命令。
+//
+// 传输：`ssh -T -o BatchMode=yes -s <host> sftp`（或测试注入的 fake argv）子进程走 stdio，
+// 二进制 SFTP v3 包（大端长度前缀）。覆盖 INIT/VERSION、REALPATH、STAT/LSTAT、OPENDIR/READDIR/
+// CLOSE、OPEN/READ/WRITE/CLOSE、MKDIR/REMOVE/RENAME；错误码映射 ENOENT/EACCES。
+// 边界：密码交互认证不支持（BatchMode）；Windows 只返回未连接错误；不自动后台重连。
+
+use core::file::list_dir
+use @fileio::read_text
+use @fileio::write_text
+use lxpf::process::proc_close
+use lxpf::process::proc_is_alive
+use lxpf::process::proc_last_error
+use lxpf::process::proc_read
+use lxpf::process::proc_spawn_argv
+use lxpf::process::proc_terminate
+use lxpf::process::proc_write
+
+pub const BACKEND_LOCAL: i32 = 0
+pub const BACKEND_SSH: i32 = 1
+
+pub const SFTP_INIT: u8 = 1u8
+pub const SFTP_VERSION: u8 = 2u8
+pub const SFTP_OPEN: u8 = 3u8
+pub const SFTP_CLOSE: u8 = 4u8
+pub const SFTP_READ: u8 = 5u8
+pub const SFTP_WRITE: u8 = 6u8
+pub const SFTP_LSTAT: u8 = 7u8
+pub const SFTP_OPENDIR: u8 = 11u8
+pub const SFTP_READDIR: u8 = 12u8
+pub const SFTP_REMOVE: u8 = 13u8
+pub const SFTP_MKDIR: u8 = 14u8
+pub const SFTP_REALPATH: u8 = 16u8
+pub const SFTP_STAT: u8 = 17u8
+pub const SFTP_RENAME: u8 = 18u8
+
+pub const SFTP_STATUS: u8 = 101u8
+pub const SFTP_HANDLE: u8 = 102u8
+pub const SFTP_DATA: u8 = 103u8
+pub const SFTP_NAME: u8 = 104u8
+pub const SFTP_ATTRS: u8 = 105u8
+
+pub const SFTP_FX_OK: u32 = 0u32
+pub const SFTP_FX_EOF: u32 = 1u32
+pub const SFTP_FX_NO_SUCH_FILE: u32 = 2u32
+pub const SFTP_FX_PERMISSION_DENIED: u32 = 3u32
+
+pub struct RemoteEntry {
+    pub name: str,
+    pub path: str,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub size: i64,
+}
+
+pub struct SftpAttrs {
+    pub size: i64,
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub perms: u32,
+}
+
+pub struct SftpClient {
+    pub proc: Ptr<()>,
+    pub connected: bool,
+    pub disconnected: bool,
+    pub inbuf: Vec<u8>,
+    pub next_id: u32,
+    pub host: str,
+    pub root: str,
+    pub last_error: str,
+    pub ssh_program: str,
+    pub spawn_argv: Vec<str>,
+}
+
+pub struct WorkspaceBackend {
+    pub kind: i32,
+    pub root: str,
+    pub sftp: SftpClient,
+}
+
+fn rm_push_u32(out: &mut Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 255u32) as u8)
+    out.push(((v >> 16) & 255u32) as u8)
+    out.push(((v >> 8) & 255u32) as u8)
+    out.push((v & 255u32) as u8)
+}
+
+fn rm_push_u64(out: &mut Vec<u8>, v: i64) {
+    let u = v as u64
+    rm_push_u32(&mut * out, ((u >> 32) & 0xFFFFFFFFu64) as u32)
+    rm_push_u32(&mut * out, (u & 0xFFFFFFFFu64) as u32)
+}
+
+fn rm_push_str(out: &mut Vec<u8>, s: str) {
+    let bs = s.to_bytes()
+    rm_push_u32(&mut * out, bs.len() as u32)
+    let mut i = 0usize
+    while i < bs.len() {
+        out.push(bs[i])
+        i = i + 1usize
+    }
+}
+
+fn rm_next_byte(buf: &[u8], off: usize): (u8, usize) {
+    if off >= buf.len() {
+        return (0u8, off)
+    }
+    return (buf[off], off + 1usize)
+}
+
+fn rm_hex_char(v: u8): u8 {
+    if v < 10u8 {
+        return 48u8 + v
+    }
+    return 87u8 + v
+}
+
+fn rm_hex_val(b: u8): u8 {
+    if b >= 48u8 && b <= 57u8 {
+        return b - 48u8
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return b - 87u8
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return b - 55u8
+    }
+    return 0u8
+}
+
+fn rm_bytes_to_hex(bs: &[u8]): str {
+    let mut out: Vec<u8> = Vec::new()
+    let pre = "hex:".to_bytes()
+    let mut i = 0usize
+    while i < pre.len() {
+        out.push(pre[i])
+        i = i + 1usize
+    }
+    let mut k = 0usize
+    while k < bs.len() {
+        out.push(rm_hex_char((bs[k] >> 4) & 15u8))
+        out.push(rm_hex_char(bs[k] & 15u8))
+        k = k + 1usize
+    }
+    return rm_decode_utf8(&out[..])
+}
+
+fn rm_hex_to_bytes(s: str): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let bs = s.to_bytes()
+    let start = if s.starts_with("hex:") { 4usize } else { 0usize }
+    let mut i = start
+    while i + 1usize < bs.len() {
+        out.push((rm_hex_val(bs[i]) << 4) | rm_hex_val(bs[i + 1usize]))
+        i = i + 2usize
+    }
+    return out
+}
+
+fn rm_push_bytes_or_hex(out: &mut Vec<u8>, s: str) {
+    if s.starts_with("hex:") {
+        let raw = rm_hex_to_bytes(s)
+        rm_push_u32(&mut * out, raw.len() as u32)
+        let mut i = 0usize
+        while i < raw.len() {
+            out.push(raw[i])
+            i = i + 1usize
+        }
+        return
+    }
+    rm_push_str(&mut * out, s)
+}
+
+fn rm_get_handle(buf: &[u8], off: usize): (str, usize) {
+    let n = rm_get_u32(buf, off) as usize
+    let start = off + 4usize
+    if start + n > buf.len() {
+        let empty = ""
+        let blen = buf.len() as usize
+        let res: (str, usize) = (empty, blen)
+        return res
+    }
+    let raw = &buf[start..start + n]
+    return (rm_bytes_to_hex(raw), start + n)
+}
+
+fn rm_get_u32(buf: &[u8], off: usize): u32 {
+    if off + 4usize > buf.len() {
+        return 0u32
+    }
+    let a = buf[off] as u32
+    let b = buf[off + 1usize] as u32
+    let c = buf[off + 2usize] as u32
+    let d = buf[off + 3usize] as u32
+    return (a << 24) | (b << 16) | (c << 8) | d
+}
+
+fn rm_get_u64(buf: &[u8], off: usize): i64 {
+    if off + 8usize > buf.len() {
+        return 0i64
+    }
+    let hi = rm_get_u32(buf, off) as u64
+    let lo = rm_get_u32(buf, off + 4usize) as u64
+    return ((hi << 32) | lo) as i64
+}
+
+fn rm_decode_utf8(bytes: &[u8]): str {
+    let mut out: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            out.push((b0 as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut len = 4usize
+        let mut mask = 7u32
+        if b0 >= 240u8 {
+            len = 4usize
+            mask = 7u32
+        } else if b0 >= 224u8 {
+            len = 3usize
+            mask = 15u32
+        } else if b0 >= 192u8 {
+            len = 2usize
+            mask = 31u32
+        } else {
+            out.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        if i + len > n {
+            out.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut cp = (b0 as u32) & mask
+        let mut ok = true
+        let mut k = 1usize
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | ((cc as u32) & 0x3F)
+            k = k + 1usize
+        }
+        if !ok || cp > 0x10FFFF {
+            out.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        out.push(cp as char)
+        i = i + len
+    }
+    return str::from_chars(out)
+}
+
+fn rm_get_str(buf: &[u8], off: usize): (str, usize) {
+    let n = rm_get_u32(buf, off) as usize
+    let start = off + 4usize
+    if start + n > buf.len() {
+        let empty = ""
+        let blen = buf.len() as usize
+        let res: (str, usize) = (empty, blen)
+        return res
+    }
+    let s = rm_decode_utf8(&buf[start..start + n])
+    return (s, start + n)
+}
+
+fn rm_status_text(code: u32): str {
+    if code == SFTP_FX_OK {
+        return "ok"
+    }
+    if code == SFTP_FX_EOF {
+        return "eof"
+    }
+    if code == SFTP_FX_NO_SUCH_FILE {
+        return "ENOENT: no such file"
+    }
+    if code == SFTP_FX_PERMISSION_DENIED {
+        return "EACCES: permission denied"
+    }
+    return "SFTP failure code " + to_string(code as i64)
+}
+
+fn rm_write_all(c: &mut SftpClient, bytes: &[u8]): bool {
+    if c.proc == null {
+        return false
+    }
+    let n = proc_write(c.proc, bytes)
+    if n < 0i64 {
+        c.last_error = "sftp write failed"
+        return false
+    }
+    return true
+}
+
+fn rm_send_packet(c: &mut SftpClient, payload: &Vec<u8>): bool {
+    let mut out: Vec<u8> = Vec::new()
+    rm_push_u32(&mut out, payload.len() as u32)
+    let mut i = 0usize
+    while i < payload.len() {
+        out.push(payload[i])
+        i = i + 1usize
+    }
+    return rm_write_all(&mut * c, &out[..])
+}
+
+fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Option<Vec<u8>>, str> {
+    let mut tries = 0usize
+    let mut first = true
+    let mut buf: Vec<u8> = Vec::filled(32768usize, 0u8)
+    while tries < 256usize {
+        tries = tries + 1usize
+        // 检查缓存中是否已有完整包
+        if c.inbuf.len() >= 4usize {
+            let len = rm_get_u32(&c.inbuf[..], 0usize) as usize
+            if len > 0usize && c.inbuf.len() >= 4usize + len {
+                let mut payload: Vec<u8> = Vec::new()
+                let mut i = 4usize
+                while i < 4usize + len {
+                    payload.push(c.inbuf[i])
+                    i = i + 1usize
+                }
+                let mut rest: Vec<u8> = Vec::new()
+                let mut ri = 4usize + len
+                while ri < c.inbuf.len() {
+                    rest.push(c.inbuf[ri])
+                    ri = ri + 1usize
+                }
+                c.inbuf = rest
+                return Result::Ok(Option::Some(payload))
+            }
+        }
+        if c.proc == null {
+            c.disconnected = true
+            return Result::Ok(Option::None)
+        }
+        let t = if first { timeout_ms } else { 0i32 }
+        first = false
+        let n = proc_read(c.proc, &mut buf[..], t)
+        if n > 0i64 {
+            let k = n as usize
+            let mut i = 0usize
+            while i < k {
+                c.inbuf.push(buf[i])
+                i = i + 1usize
+            }
+            continue
+        }
+        if n < 0i64 {
+            c.connected = false
+            c.disconnected = true
+            c.last_error = "sftp connection closed"
+            if c.proc != null {
+                let _ = proc_close(c.proc)
+                c.proc = null
+            }
+            return Result::Ok(Option::None)
+        }
+        break
+    }
+    return Result::Ok(Option::None)
+}
+
+fn rm_next_id(c: &mut SftpClient): u32 {
+    let id = c.next_id
+    c.next_id = c.next_id + 1u32
+    return id
+}
+
+fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result<Vec<u8>, str> {
+    let mut guard = 0usize
+    while guard < 64usize {
+        guard = guard + 1usize
+        match rm_read_packet(&mut * c, timeout_ms) {
+            Result::Ok(Option::Some(pkt)) => {
+                if pkt.len() == 0usize {
+                    continue
+                }
+                let t = pkt[0]
+                if t == SFTP_STATUS {
+                    let id = rm_get_u32(&pkt[..], 1usize)
+                    let code = rm_get_u32(&pkt[..], 5usize)
+                    if id == want_id {
+                        if code == SFTP_FX_OK || (code == SFTP_FX_EOF) {
+                            return Result::Ok(pkt)
+                        }
+                        let msg = rm_status_text(code)
+                        c.last_error = msg
+                        return Result::Err(msg)
+                    }
+                } else {
+                    let id = rm_get_u32(&pkt[..], 1usize)
+                    if id == want_id {
+                        return Result::Ok(pkt)
+                    }
+                }
+            },
+            Result::Ok(Option::None) => {
+                if c.disconnected {
+                    return Result::Err("SSH disconnected")
+                }
+                return Result::Err("sftp timeout waiting response")
+            },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
+    return Result::Err("sftp response queue overflow")
+}
+
+fn rm_parse_attrs(buf: &[u8], off: usize): (SftpAttrs, usize) {
+    let mut o = off
+    if o + 4usize > buf.len() {
+        return (SftpAttrs { size: 0i64, is_dir: false, is_file: false, perms: 0u32 }, o)
+    }
+    let flags = rm_get_u32(buf, o)
+    o = o + 4usize
+    let mut size = 0i64
+    if (flags & 1u32) != 0u32 && o + 8usize <= buf.len() {
+        size = rm_get_u64(buf, o)
+        o = o + 8usize
+    }
+    if (flags & 2u32) != 0u32 && o + 8usize <= buf.len() {
+        o = o + 8usize // uid + gid
+    }
+    let mut perms = 0u32
+    if (flags & 4u32) != 0u32 && o + 4usize <= buf.len() {
+        perms = rm_get_u32(buf, o)
+        o = o + 4usize
+    }
+    if (flags & 8u32) != 0u32 && o + 8usize <= buf.len() {
+        o = o + 8usize // atime + mtime
+    }
+    if (flags & 16u32) != 0u32 && o + 4usize <= buf.len() {
+        let count = rm_get_u32(buf, o) as usize
+        o = o + 4usize
+        let mut ei = 0usize
+        while ei < count && o + 4usize <= buf.len() {
+            let k = rm_get_str(buf, o)
+            o = k.1
+            let v = rm_get_str(buf, o)
+            o = v.1
+            ei = ei + 1usize
+        }
+    }
+    let is_dir = (perms & 61440u32) == 16384u32
+    let is_file = (perms & 61440u32) == 32768u32
+    return (SftpAttrs { size: size, is_dir: is_dir, is_file: is_file, perms: perms }, o)
+}
+
+fn rm_pkt_status(pkt: &[u8]): u32 {
+    if pkt.len() >= 9usize && pkt[0] == SFTP_STATUS {
+        return rm_get_u32(pkt, 5usize)
+    }
+    return 0u32
+}
+
+fn rm_pkt_handle(pkt: &[u8]): str {
+    if pkt.len() >= 5usize && pkt[0] == SFTP_HANDLE {
+        let pair = rm_get_handle(pkt, 5usize)
+        return pair.0
+    }
+    return ""
+}
+
+fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
+    if unsupported {
+        c.connected = false
+        c.last_error = "SFTP unsupported on this platform"
+        return false
+    }
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_INIT)
+    rm_push_u32(&mut pkt, 3u32)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return false
+    }
+    let mut guard = 0usize
+    while guard < 16usize {
+        guard = guard + 1usize
+        match rm_read_packet(&mut * c, 1000) {
+            Result::Ok(Option::Some(p)) => {
+                if p.len() >= 5usize && p[0] == SFTP_VERSION {
+                    let ver = rm_get_u32(&p[..], 1usize)
+                    if ver == 3u32 {
+                        c.connected = true
+                        return true
+                    }
+                    c.last_error = "unsupported SFTP version: " + to_string(ver as i64)
+                    return false
+                }
+            },
+            Result::Ok(Option::None) => {
+                if !c.last_error.starts_with("timeout") {
+                    break
+                }
+                break
+            },
+            Result::Err(e) => {
+                c.last_error = e
+                return false
+            },
+        }
+    }
+    if c.last_error.len() == 0 {
+        c.last_error = "SFTP handshake timeout"
+    }
+    return false
+}
+
+pub fn sftp_new(): SftpClient {
+    return SftpClient {
+        proc: null,
+        connected: false,
+        disconnected: false,
+        inbuf: Vec::new(),
+        next_id: 1u32,
+        host: "",
+        root: ".",
+        last_error: "",
+        ssh_program: "ssh",
+        spawn_argv: Vec::new(),
+    }
+}
+
+/// 以自定义 argv 启动 SFTP 端点（测试用 fake 脚本）；空 argv 直接失败。
+pub fn sftp_spawn_argv(c: &mut SftpClient, argv: &Vec<str>): bool {
+    if c.proc != null {
+        let _ = proc_terminate(c.proc)
+        let _ = proc_close(c.proc)
+        c.proc = null
+    }
+    c.inbuf = Vec::new()
+    c.connected = false
+    c.disconnected = false
+    c.last_error = ""
+    if argv.len() == 0 {
+        c.last_error = "empty sftp argv"
+        return false
+    }
+    let mut args: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < argv.len() {
+        args.push(argv[i])
+        i = i + 1usize
+    }
+    let mut spawn_args: Vec<str> = Vec::new()
+    i = 0usize
+    while i < args.len() {
+        spawn_args.push(args[i])
+        i = i + 1usize
+    }
+    let p = proc_spawn_argv(spawn_args)
+    if p == null {
+        c.last_error = proc_last_error()
+        return false
+    }
+    c.proc = p
+    c.spawn_argv = args
+    return rm_handshake(&mut * c, false)
+}
+
+/// 连接系统 OpenSSH SFTP：`ssh -T -o BatchMode=yes -s <host> sftp`。
+pub fn sftp_connect(c: &mut SftpClient, host: str, ssh_program: str): bool {
+    c.host = host
+    c.ssh_program = ssh_program
+    let mut argv: Vec<str> = Vec::new()
+    argv.push(ssh_program)
+    argv.push("-T")
+    argv.push("-o")
+    argv.push("BatchMode=yes")
+    argv.push("-s")
+    argv.push(host)
+    argv.push("sftp")
+    return sftp_spawn_argv(&mut * c, &argv)
+}
+
+pub fn sftp_disconnect(c: &mut SftpClient) {
+    if c.proc != null {
+        let _ = proc_terminate(c.proc)
+        let _ = proc_close(c.proc)
+        c.proc = null
+    }
+    if c.connected || c.host.len() > 0 {
+        c.disconnected = true
+    }
+    c.connected = false
+}
+
+pub fn sftp_realpath(c: &mut SftpClient, path: str): Result<str, str> {
+    if !c.connected {
+        if c.disconnected {
+            return Result::Err("SSH disconnected; reconnect required")
+        }
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_REALPATH)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    let resp = match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(p) => p,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    if resp.len() > 0usize && resp[0] == SFTP_NAME {
+        let count = rm_get_u32(&resp[..], 5usize)
+        if count > 0u32 {
+            let pair = rm_get_str(&resp[..], 9usize)
+            return Result::Ok(pair.0)
+        }
+    }
+    return Result::Err("realpath returned no name")
+}
+
+pub fn sftp_stat(c: &mut SftpClient, path: str, follow: bool): Result<SftpAttrs, str> {
+    if !c.connected {
+        if c.disconnected {
+            return Result::Err("SSH disconnected; reconnect required")
+        }
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(if follow { SFTP_STAT } else { SFTP_LSTAT })
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    let resp = match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(p) => p,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    if resp.len() > 0usize && resp[0] == SFTP_ATTRS {
+        let parsed = rm_parse_attrs(&resp[..], 5usize)
+        return Result::Ok(parsed.0)
+    }
+    return Result::Err("stat failed: unexpected response")
+}
+
+pub fn sftp_list_dir(c: &mut SftpClient, path: str): Result<Vec<RemoteEntry>, str> {
+    if !c.connected {
+        if c.disconnected {
+            return Result::Err("SSH disconnected; reconnect required")
+        }
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_OPENDIR)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    let resp = match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(p) => p,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    let handle = rm_pkt_handle(&resp[..])
+    if handle.len() == 0 {
+        return Result::Err("opendir failed")
+    }
+    let mut out: Vec<RemoteEntry> = Vec::new()
+    let mut guard = 0usize
+    while guard < 10000usize {
+        guard = guard + 1usize
+        let rid = rm_next_id(&mut * c)
+        let mut req: Vec<u8> = Vec::new()
+        req.push(SFTP_READDIR)
+        rm_push_u32(&mut req, rid)
+        rm_push_bytes_or_hex(&mut req, handle)
+        if !rm_send_packet(&mut * c, &req) {
+            break
+        }
+        let rr = rm_expect_response(&mut * c, rid, 2000)
+        let r: Vec<u8> = match rr {
+            Result::Ok(p) => p,
+            Result::Err(_) => Vec::new(),
+        };
+        if r.len() == 0usize || r[0] != SFTP_NAME {
+            break
+        }
+        let count = rm_get_u32(&r[..], 5usize)
+        if count == 0u32 {
+            break
+        }
+        let mut off = 9usize
+        let mut got_any = false
+        let mut ci = 0u32
+        while ci < count {
+            let name_pair = rm_get_str(&r[..], off)
+            let name = name_pair.0
+            off = name_pair.1
+            let long_pair = rm_get_str(&r[..], off)
+            off = long_pair.1
+            let attrs_pair = rm_parse_attrs(&r[..], off)
+            off = attrs_pair.1
+            if name != "." && name != ".." && name.len() > 0 {
+                let is_dir = attrs_pair.0.is_dir || long_pair.0.starts_with("d")
+                let is_file = attrs_pair.0.is_file || long_pair.0.starts_with("-")
+                let full = if path.ends_with("/") { path + name } else { path + "/" + name }
+                out.push(RemoteEntry { name: name, path: full, is_dir: is_dir, is_file: is_file, size: attrs_pair.0.size })
+                got_any = true
+            }
+            ci = ci + 1u32
+        }
+        if !got_any {
+            // 某些服务器一包一条；继续读直到 EOF。
+        }
+    }
+    let cid = rm_next_id(&mut * c)
+    let mut cpkt: Vec<u8> = Vec::new()
+    cpkt.push(SFTP_CLOSE)
+    rm_push_u32(&mut cpkt, cid)
+    rm_push_bytes_or_hex(&mut cpkt, handle)
+    let _ = rm_send_packet(&mut * c, &cpkt);
+    let _ = rm_expect_response(&mut * c, cid, 500);
+    return Result::Ok(out)
+}
+
+fn rm_open_want_handle(c: &mut SftpClient, path: str, pflags: u32): Result<str, str> {
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_OPEN)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    rm_push_u32(&mut pkt, pflags)
+    rm_push_u32(&mut pkt, 0u32) // attrs flags = 0
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    let resp = match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(p) => p,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    let h = rm_pkt_handle(&resp[..])
+    if h.len() == 0 {
+        return Result::Err("open failed")
+    }
+    return Result::Ok(h)
+}
+
+fn rm_close_handle(c: &mut SftpClient, handle: str) {
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_CLOSE)
+    rm_push_u32(&mut pkt, id)
+    rm_push_bytes_or_hex(&mut pkt, handle)
+    let _ = rm_send_packet(&mut * c, &pkt);
+    let _ = rm_expect_response(&mut * c, id, 500);
+}
+
+pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Result<Vec<u8>, str> {
+    if !c.connected {
+        if c.disconnected {
+            return Result::Err("SSH disconnected; reconnect required")
+        }
+        return Result::Err("SFTP not connected")
+    }
+    let handle = match rm_open_want_handle(&mut * c, path, 1u32) {
+        Result::Ok(h) => h,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    let mut out: Vec<u8> = Vec::new()
+    let mut offset = 0i64
+    let chunk = 32768u32
+    let mut guard = 0usize
+    while guard < 100000usize {
+        guard = guard + 1usize
+        let id = rm_next_id(&mut * c)
+        let mut req: Vec<u8> = Vec::new()
+        req.push(SFTP_READ)
+        rm_push_u32(&mut req, id)
+        rm_push_bytes_or_hex(&mut req, handle)
+        rm_push_u64(&mut req, offset)
+        rm_push_u32(&mut req, chunk)
+        let sent = rm_send_packet(&mut * c, &req)
+        if !sent {
+            rm_close_handle(&mut * c, handle);
+            return Result::Err("sftp read request failed")
+        }
+        let read_res = rm_read_packet(&mut * c, 2000)
+        let r = match read_res {
+            Result::Ok(Option::Some(p)) => p,
+            Result::Ok(Option::None) => {
+                rm_close_handle(&mut * c, handle);
+                return Result::Err("read timeout")
+            },
+            Result::Err(e) => {
+                rm_close_handle(&mut * c, handle);
+                return Result::Err(e)
+            },
+        };
+        if r.len() == 0usize {
+            break
+        }
+        if r[0] == SFTP_DATA {
+            let rid = rm_get_u32(&r[..], 1usize)
+            if rid != id {
+                continue
+            }
+            let n = rm_get_u32(&r[..], 5usize) as usize
+            let start = 9usize
+            if n == 0usize || start + n > r.len() {
+                break
+            }
+            let mut i = 0usize
+            while i < n {
+                out.push(r[start + i])
+                i = i + 1usize
+            }
+            offset = offset + n as i64
+            if n < chunk as usize {
+                break
+            }
+        } else if r[0] == SFTP_STATUS {
+            let rid = rm_get_u32(&r[..], 1usize)
+            if rid != id {
+                continue
+            }
+            let code = rm_pkt_status(&r[..])
+            if code == SFTP_FX_EOF {
+                break
+            }
+            c.last_error = rm_status_text(code)
+            rm_close_handle(&mut * c, handle);
+            return Result::Err(c.last_error)
+        }
+    }
+    rm_close_handle(&mut * c, handle);
+    return Result::Ok(out)
+}
+
+pub fn sftp_read_text(c: &mut SftpClient, path: str): Result<str, str> {
+    match sftp_read_bytes(&mut * c, path) {
+        Result::Ok(bs) => { return Result::Ok(rm_decode_utf8(&bs[..])) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+pub fn sftp_write_text(c: &mut SftpClient, path: str, text: str): Result<(), str> {
+    if !c.connected {
+        if c.disconnected {
+            return Result::Err("SSH disconnected; reconnect required")
+        }
+        return Result::Err("SFTP not connected")
+    }
+    let pflags = 2u32 | 8u32 | 16u32 // WRITE | CREAT | TRUNC
+    let handle = match rm_open_want_handle(&mut * c, path, pflags) {
+        Result::Ok(h) => h,
+        Result::Err(e) => { return Result::Err(e) },
+    };
+    let bs = text.to_bytes()
+    let mut offset = 0i64
+    let mut pos = 0usize
+    while pos < bs.len() {
+        let mut end = pos + 32768usize
+        if end > bs.len() {
+            end = bs.len()
+        }
+        let mut piece: Vec<u8> = Vec::new()
+        let mut i = pos
+        while i < end {
+            piece.push(bs[i])
+            i = i + 1usize
+        }
+        let id = rm_next_id(&mut * c)
+        let mut req: Vec<u8> = Vec::new()
+        req.push(SFTP_WRITE)
+        rm_push_u32(&mut req, id)
+        rm_push_bytes_or_hex(&mut req, handle)
+        rm_push_u64(&mut req, offset)
+        rm_push_u32(&mut req, piece.len() as u32)
+        let mut k = 0usize
+        while k < piece.len() {
+            req.push(piece[k])
+            k = k + 1usize
+        }
+        let sent = rm_send_packet(&mut * c, &req)
+        if !sent {
+            rm_close_handle(&mut * c, handle);
+            return Result::Err("sftp write request failed")
+        }
+        let wr_res = rm_expect_response(&mut * c, id, 2000)
+        match wr_res {
+            Result::Ok(_) => {},
+            Result::Err(e) => {
+                rm_close_handle(&mut * c, handle);
+                return Result::Err(e)
+            },
+        }
+        offset = offset + piece.len() as i64
+        pos = end
+    }
+    rm_close_handle(&mut * c, handle);
+    return Result::Ok(())
+}
+
+pub fn sftp_mkdir(c: &mut SftpClient, path: str): Result<(), str> {
+    if !c.connected {
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_MKDIR)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    rm_push_u32(&mut pkt, 0u32)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(_) => { return Result::Ok(()) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+pub fn sftp_remove(c: &mut SftpClient, path: str): Result<(), str> {
+    if !c.connected {
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_REMOVE)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, path)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(_) => { return Result::Ok(()) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str): Result<(), str> {
+    if !c.connected {
+        return Result::Err("SFTP not connected")
+    }
+    let id = rm_next_id(&mut * c)
+    let mut pkt: Vec<u8> = Vec::new()
+    pkt.push(SFTP_RENAME)
+    rm_push_u32(&mut pkt, id)
+    rm_push_str(&mut pkt, old_path)
+    rm_push_str(&mut pkt, new_path)
+    if !rm_send_packet(&mut * c, &pkt) {
+        return Result::Err(c.last_error)
+    }
+    match rm_expect_response(&mut * c, id, 2000) {
+        Result::Ok(_) => { return Result::Ok(()) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+// ============================================================================
+// RemoteClient / WorkspaceBackend
+// ============================================================================
+
+pub fn remote_parse_target(target: str): (str, str) {
+    // user@host:/path 或 host:/path；无冒号则根目录 "."
+    let idx = target.index_of(":")
+    if idx < 0i64 {
+        return (target.trim(), ".")
+    }
+    let host = target[0..idx as usize].trim()
+    let path = target[idx as usize + 1usize..].trim()
+    if path.len() == 0 {
+        return (host, ".")
+    }
+    return (host, path)
+}
+
+/// 连接远端工作区：`--remote user@host:/path`；成功后 realpath 规范化根目录。
+pub fn remote_connect(client: &mut SftpClient, target: str, ssh_program: str): bool {
+    let pair = remote_parse_target(target)
+    let host = pair.0 + ""
+    let root = pair.1 + ""
+    if host.len() == 0 {
+        client.last_error = "remote target requires user@host:/path"
+        return false
+    }
+    client.root = root + ""
+    if !sftp_connect(&mut * client, host, ssh_program) {
+        return false
+    }
+    let rp_res = sftp_realpath(&mut * client, root)
+    match rp_res {
+        Result::Ok(abs) => {
+            client.root = abs
+            client.connected = true
+            client.disconnected = false
+            return true
+        },
+        Result::Err(e) => {
+            client.last_error = e
+            sftp_disconnect(&mut * client);
+            return false
+        },
+    }
+}
+
+/// 断线后重连（沿用 host 与 root，不自动后台重连）。
+pub fn remote_reconnect(client: &mut SftpClient): bool {
+    if client.host.len() == 0 {
+        client.last_error = "no remote host configured"
+        return false
+    }
+    let host = client.host + ""
+    let root = client.root + ""
+    let ssh_program = client.ssh_program + ""
+    client.connected = false
+    client.disconnected = false
+    if !sftp_connect(&mut * client, host, ssh_program) {
+        return false
+    }
+    let rp_res = sftp_realpath(&mut * client, root)
+    match rp_res {
+        Result::Ok(abs) => {
+            client.root = abs
+            client.connected = true
+            client.disconnected = false
+            return true
+        },
+        Result::Err(e) => {
+            client.last_error = e
+            return false
+        },
+    }
+}
+
+pub fn remote_terminal_argv(host: str): Vec<str> {
+    let mut argv: Vec<str> = Vec::new()
+    argv.push("ssh")
+    argv.push("-tt")
+    argv.push("-o")
+    argv.push("BatchMode=yes")
+    argv.push(host)
+    return argv
+}
+
+/// 远端 LSP 命令（经 ssh stdio 管道复用 lsp.lx 的 Content-Length 帧）。
+pub fn remote_lsp_command(host: str, remote_cmd: str): str {
+    return "ssh -T -o BatchMode=yes " + host + " " + remote_cmd
+}
+
+fn rm_join(root: str, rel: str): str {
+    if rel.len() == 0 || rel == "." {
+        return root
+    }
+    if rel[0] == 47u8 {
+        return rel
+    }
+    if root.len() == 0 || root == "." {
+        return rel
+    }
+    if root.ends_with("/") {
+        return root + rel
+    }
+    return root + "/" + rel
+}
+
+pub fn backend_local(root: str): WorkspaceBackend {
+    return WorkspaceBackend { kind: BACKEND_LOCAL, root: root, sftp: sftp_new() }
+}
+
+pub fn backend_ssh(client: SftpClient): WorkspaceBackend {
+    let root = client.root
+    return WorkspaceBackend { kind: BACKEND_SSH, root: root, sftp: client }
+}
+
+pub fn backend_list_dir(b: &mut WorkspaceBackend, rel: str): Result<Vec<RemoteEntry>, str> {
+    let full = rm_join(b.root, rel)
+    if b.kind == BACKEND_LOCAL {
+        match list_dir(full) {
+            Result::Ok(items) => {
+                let mut out: Vec<RemoteEntry> = Vec::new()
+                let mut i = 0usize
+                while i < items.len() {
+                    let it = &items[i]
+                    out.push(RemoteEntry { name: it.name, path: it.path, is_dir: it.is_dir, is_file: it.is_file, size: 0i64 })
+                    i = i + 1usize
+                }
+                return Result::Ok(out)
+            },
+            Result::Err(e) => { return Result::Err(e) },
+        }
+    }
+    return sftp_list_dir(&mut b.sftp, full)
+}
+
+pub fn backend_read_text(b: &mut WorkspaceBackend, rel: str): Result<str, str> {
+    let full = rm_join(b.root, rel)
+    if b.kind == BACKEND_LOCAL {
+        return read_text(full)
+    }
+    return sftp_read_text(&mut b.sftp, full)
+}
+
+pub fn backend_write_text(b: &mut WorkspaceBackend, rel: str, text: str): Result<(), str> {
+    let full = rm_join(b.root, rel)
+    if b.kind == BACKEND_LOCAL {
+        return write_text(full, text)
+    }
+    return sftp_write_text(&mut b.sftp, full, text)
+}
+
+pub fn backend_stat(b: &mut WorkspaceBackend, rel: str): Result<RemoteEntry, str> {
+    let full = rm_join(b.root, rel)
+    if b.kind == BACKEND_LOCAL {
+        let exists = core::file::is_dir(full) || core::file::is_file(full)
+        if !exists {
+            return Result::Err("ENOENT: no such file")
+        }
+        return Result::Ok(RemoteEntry { name: rel, path: full, is_dir: core::file::is_dir(full), is_file: core::file::is_file(full), size: 0i64 })
+    }
+    match sftp_stat(&mut b.sftp, full, true) {
+        Result::Ok(a) => { return Result::Ok(RemoteEntry { name: rel, path: full, is_dir: a.is_dir, is_file: a.is_file, size: a.size }) },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
+/// 供无头测试构造 fake SFTP 的 argv（运行 python 脚本）。
+pub fn fake_sftp_argv(script: str): Vec<str> {
+    let mut argv: Vec<str> = Vec::new()
+    argv.push("python3")
+    argv.push(script)
+    return argv
+}
+
+pub fn remote_summary(c: &SftpClient): str {
+    if c.connected {
+        return "connected " + c.host + ":" + c.root
+    }
+    if c.disconnected {
+        return "disconnected " + c.host + ":" + c.root
+    }
+    return "not connected"
+}

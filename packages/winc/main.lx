@@ -17,6 +17,17 @@ use @config::load_config_file
 use @config::load_workspace_config
 use @editor::Editor
 use @fileio::write_bytes
+use @plugin::plugin_execute_command
+use @plugin::plugin_load_all
+use @plugin::plugin_shutdown_all
+use @plugin::plugin_summary
+use @plugin::plugin_tick
+use @terminal_panel::terminal_panel_paste
+use @terminal_panel::terminal_panel_pump
+use @terminal_panel::terminal_panel_summary
+use @terminal_panel::terminal_panel_write_text
+use @vim::vim_feed_text
+use @vim_state::vim_mode_name
 use @search::count_matches
 use @textfont::setup_default_font
 use @theme::normalize_theme_name
@@ -82,6 +93,14 @@ fn parse_step(s: str): i64 {
     return n
 }
 
+fn flush_plugin_command(ed: &mut Editor) {
+    if ed.plugin_host.pending_command.len() > 0 {
+        let cmd = ed.plugin_host.pending_command + ""
+        ed.plugin_host.pending_command = ""
+        let _ = plugin_execute_command(&mut * ed, cmd)
+    }
+}
+
 fn main() {
     let _ = setup_default_font()
     let argv = args()
@@ -95,6 +114,11 @@ fn main() {
     let mut script = ""
     let mut window_mode = true
     let mut open_extra: Vec<str> = Vec::new()
+    let mut remote_arg = ""
+    let mut ssh_prog_arg = ""
+    let mut shell_arg = ""
+    let mut vim_arg = false
+    let mut terminal_arg = false
     let mut width = 960.0f32
     let mut height = 600.0f32
     let mut i = 0usize
@@ -124,6 +148,19 @@ fn main() {
         } else if a == "--lsp" && i + 1 < argv.len() {
             lsp_arg = argv[i + 1]
             i = i + 1
+        } else if a == "--remote" && i + 1 < argv.len() {
+            remote_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--ssh-prog" && i + 1 < argv.len() {
+            ssh_prog_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--shell" && i + 1 < argv.len() {
+            shell_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--vim" {
+            vim_arg = true
+        } else if a == "--terminal" {
+            terminal_arg = true
         } else if a == "--headless" {
             window_mode = false
         } else if a == "--window" {
@@ -183,6 +220,22 @@ fn main() {
     }
     let mut ed = Editor::new(root)
     let _ = ed.apply_config(&cfg)
+    if ssh_prog_arg.len() > 0 {
+        ed.remote.ssh_program = ssh_prog_arg
+    }
+    if shell_arg.len() > 0 {
+        ed.terminal_shell = shell_arg
+    }
+    if vim_arg {
+        ed.vim_enabled = true
+    }
+    if remote_arg.len() > 0 {
+        let _ = ed.remote_connect_action(remote_arg)
+    }
+    plugin_load_all(&mut ed)
+    if terminal_arg {
+        let _ = ed.dispatch_action("terminal_toggle")
+    }
     ed.refresh_tree()
     if path.len() > 0 {
         match ed.open_file(path) {
@@ -343,12 +396,54 @@ fn main() {
                 let _ = ed.dispatch_action("preview_toggle")
             } else if k == "PreviewRefresh" {
                 let _ = ed.dispatch_action("preview_refresh")
+            } else if k == "TerminalToggle" {
+                let _ = ed.dispatch_action("terminal_toggle")
+            } else if k == "TerminalNew" {
+                let _ = ed.dispatch_action("terminal_new")
+            } else if k == "TerminalClose" {
+                let _ = ed.dispatch_action("terminal_close")
+            } else if k == "TerminalClear" {
+                let _ = ed.dispatch_action("terminal_clear")
+            } else if k == "TerminalPaste" {
+                let clip = ed.clipboard + ""
+                if clip.len() > 0 {
+                    let _ = terminal_panel_paste(&mut ed.terminal, clip)
+                }
+            } else if k.starts_with("Term:") {
+                let rest = k[5..]
+                let _ = terminal_panel_write_text(&mut ed.terminal, rest)
+            } else if k == "TermEnter" {
+                let _ = terminal_panel_write_text(&mut ed.terminal, "\r")
+            } else if k == "TermPump" {
+                let _ = terminal_panel_pump(&mut ed.terminal, 200)
+            } else if k.starts_with("TermWait:") {
+                let ms = parse_step(k[9..]) as i32
+                let _ = terminal_panel_pump(&mut ed.terminal, ms)
+            } else if k == "VimToggle" {
+                let _ = ed.dispatch_action("vim_toggle")
+            } else if k == "VimEsc" {
+                let _ = vim_feed_text(&mut ed, "<Esc>")
+            } else if k == "VimEnter" {
+                let _ = vim_feed_text(&mut ed, "<Enter>")
+            } else if k.starts_with("Vim:") {
+                let rest = k[4..]
+                let _ = vim_feed_text(&mut ed, rest)
+            } else if k.starts_with("Plugin:") {
+                let rest = k[7..]
+                let _ = ed.dispatch_action(rest)
+            } else if k == "PluginTick" {
+                let _ = plugin_tick(&mut ed, 120)
+            } else if k == "RemoteDisconnect" {
+                let _ = ed.dispatch_action("remote_disconnect")
+            } else if k == "RemoteReconnect" {
+                let _ = ed.dispatch_action("remote_reconnect")
             } else if k == "Escape" {
                 let _ = ed.key_escape()
             } else if k.starts_with("Char:") {
                 let rest = k[5..]
                 let _ = ed.insert_text(rest)
             }
+            flush_plugin_command(&mut ed)
             si = si + 1
         }
     }
@@ -423,7 +518,25 @@ fn main() {
     let pv = if ed.preview_visible { "on" } else { "off" }
     println("preview=" + pv)
     println("preview_kind=" + @preview::preview_kind_name(ed.preview_doc.kind))
+    println("vim=" + if ed.vim_enabled { "on" } else { "off" })
+    println("vim_mode=" + vim_mode_name(ed.vim.mode))
+    println("terminal=" + if ed.terminal.visible { "on" } else { "off" })
+    println("terminal_alive=" + to_string(ed.terminal.alive))
+    println("terminal_summary=" + terminal_panel_summary(&ed.terminal))
+    println("plugins=" + to_string(ed.plugin_host.plugins.len() as i64))
+    println("plugin_summary=" + plugin_summary(&ed))
+    let mut rstate = "local"
+    if ed.remote.connected {
+        rstate = "connected:" + ed.remote.host + ":" + ed.remote.root
+    } else if ed.remote.disconnected {
+        rstate = "disconnected:" + ed.remote.host
+    }
+    println("remote=" + rstate)
     println("png_bytes=" + to_string(png_bytes as i64))
+    if ed.terminal.handle != null {
+        @terminal_panel::terminal_panel_kill(&mut ed.terminal)
+    }
+    plugin_shutdown_all(&mut ed)
     if ed.lsp_enabled {
         ed.lsp_stop(true)
     }

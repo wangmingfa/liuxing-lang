@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Winc M7 剩余实现（M7-1c 终端面板、M7-2 Vim 模式、M7-3 插件协议、M7-4 SSH remote）：逐批实现并补回归/示例/文档 | doubao-agent | `feat/winc-m7-remaining` | 12-23 | `packages/winc/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md`、`.agents/TASKS.md` |
 
 
 
@@ -35,7 +36,7 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | Winc M7 剩余实现（M7-1a/M7-1b 已落地）：M7-1c 终端面板；M7-2 `vim.lx` 核心模态 Vim；M7-3 `plugin.lx` 外部进程 JSON-RPC 插件；M7-4 `remote.lx` SSH/SFTP 远端工作区 | 大 | `docs/design/流星语言WincM7设计-v1.md`、`packages/winc/{terminal,vim,plugin,remote,app,view,keys,palette,editor,lsp}.lx`、`packages/lxpf/ffi/platform.c`、`crates/lx/tests/{platform_ffi,winc,lxui}.rs` | 12-23 M7-1b 已落地，设计稿 §4 分阶段与验收；按 M7-1c→M7-4c 逐批认领，每批补示例/回归/文档/看板 |
+| P2 | Winc M7 剩余边界：终端面板改 `<canvas>/on_paint` 位图自绘（`view.lx` TODO，当前 rich-spans 回退）；Windows PTY stub；Vim 宏/块选择；远端文件监视；真实 OpenSSH 手工验证记录 | 大 | `packages/lxui/`、`packages/winc/{view,terminal_panel,vim,remote}.lx`、`packages/lxpf/ffi/platform.c` | 12-23 M7-1c～M7-4c 已落地并有 fake ssh/SFTP 端到端、`vim_check`/`plugin_check`/`remote_check` 与 `winc.rs` 4 条 CLI 回归；验收：至少落地 canvas 位图终端或 Vim 宏/块选择一项并补真实 SSH 验证记录 |
 | P3 | Winc M6 预览富渲染剩余边界：第七批已落地 SVG 线性/径向渐变与 `feGaussianBlur`、PDF Form XObject 递归与轴向/径向 Shading、Office ODF（odt/ods/odp）版式与嵌入图片绘制、WebP 动画帧元数据与 VP8L 首帧解码；仍缺 PDF 嵌入字体轮廓/软蒙版与扫描件 OCR（无离线引擎）、Office 多页分页与字体轮廓、SVG `<use>/<text>/clipPath/mask` 与复杂滤镜、WebP 有损动画逐帧合成等 | 中 | `packages/winc/preview.lx`（顶部 TODO）、`packages/lxui/webp.lx`、`packages/lxui/svg.lx`、`packages/lxui/pdf.lx`、`packages/lxui/office.lx`、`crates/lx/tests/lxui.rs` | 12-23 第七批收窄；验收：OCR 接入离线引擎或 PDF 嵌入字体轮廓/Office 字体轮廓/SVG `<use>`/WebP 有损动画至少再落地一项并补回归 |
 | P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |

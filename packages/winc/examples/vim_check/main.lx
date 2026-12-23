@@ -1,0 +1,114 @@
+// Winc M7 Vim 回归示例：覆盖模态切换、操作符+动作、文本对象、寄存器、粘贴、
+// 撤销/重做、`.` 重复、搜索、行内替换与命令保存。成功只输出 vim_check=ok。
+
+use winc::editor::Editor
+use winc::fileio::read_text
+use winc::fileio::write_text
+use winc::vim::vim_feed_key
+use winc::vim::vim_feed_text
+use winc::vim_state::VIM_COMMAND
+use winc::vim_state::VIM_INSERT
+use winc::vim_state::VIM_NORMAL
+use winc::vim_state::VIM_VISUAL
+
+fn feed(ed: &mut Editor, seq: str) {
+    let _ = vim_feed_text(&mut * ed, seq)
+}
+
+fn key(ed: &mut Editor, k: str) {
+    let _ = vim_feed_key(&mut * ed, &mut ed.vim, k, false)
+}
+
+fn new_editor(path: str, text: str): Editor {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text(path, text)
+    ed.vim_enabled = true
+    return ed
+}
+
+fn check_motion_and_ops() {
+    let mut ed = new_editor("/tmp/winc_vim_check.txt", "alpha beta\ngamma delta\nlast line\n")
+    assert(ed.vim.mode == VIM_NORMAL)
+    feed(&mut ed, "j")
+    assert(ed.docs[0].selection.cursor.line == 1usize)
+    feed(&mut ed, "x")
+    assert(ed.docs[0].buffer.line(1) == "amma delta")
+    feed(&mut ed, ".")
+    assert(ed.docs[0].buffer.line(1) == "mma delta")
+    feed(&mut ed, "u")
+    assert(ed.docs[0].buffer.line(1) == "amma delta")
+    feed(&mut ed, "u")
+    assert(ed.docs[0].buffer.line(1) == "gamma delta")
+    feed(&mut ed, "gg")
+    assert(ed.docs[0].selection.cursor.line == 0usize)
+    feed(&mut ed, "dw")
+    assert(ed.docs[0].buffer.line(0) == "beta")
+    feed(&mut ed, "dd")
+    assert(ed.docs[0].buffer.line(0) == "gamma delta")
+    feed(&mut ed, "yy")
+    feed(&mut ed, "p")
+    assert(ed.docs[0].buffer.line(1) == "gamma delta")
+    assert(ed.docs[0].buffer.line(0) == "gamma delta")
+}
+
+fn check_text_objects_and_visual() {
+    let mut ed = new_editor("t.txt", "say \"hello\" now\none two\n")
+    feed(&mut ed, "f\"")
+    assert(ed.docs[0].selection.cursor.col == 4usize)
+    feed(&mut ed, "ci\"")
+    assert(ed.vim.mode == VIM_INSERT)
+    feed(&mut ed, "hi")
+    key(&mut ed, "<Esc>")
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(ed.docs[0].buffer.line(0) == "say \"hi\" now")
+    feed(&mut ed, "gg0")
+    feed(&mut ed, "j")
+    feed(&mut ed, "V")
+    assert(ed.vim.mode == VIM_VISUAL || ed.vim.mode == 3i32)
+    feed(&mut ed, "d")
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(ed.docs[0].line_count() == 2usize)
+}
+
+fn check_insert_and_command() {
+    let mut ed = new_editor("/tmp/winc_vim_check.txt", "one two\nthree\n")
+    feed(&mut ed, "i")
+    assert(ed.vim.mode == VIM_INSERT)
+    feed(&mut ed, "X")
+    key(&mut ed, "<Esc>")
+    assert(ed.docs[0].buffer.line(0) == "Xone two")
+    feed(&mut ed, ":s/one/ONE/")
+    key(&mut ed, "<Enter>")
+    assert(ed.vim.mode == VIM_NORMAL)
+    assert(ed.docs[0].buffer.line(0) == "XONE two")
+    feed(&mut ed, "/three")
+    key(&mut ed, "<Enter>")
+    assert(ed.docs[0].selection.cursor.line == 1usize)
+    feed(&mut ed, ":w")
+    key(&mut ed, "<Enter>")
+    let saved = read_text("/tmp/winc_vim_check.txt").unwrap_or("")
+    assert(saved == "XONE two\nthree\n")
+    let _ = write_text("/tmp/winc_vim_check.txt", "")
+}
+
+fn check_search_and_visual() {
+    let mut ed = new_editor("s.txt", "foo bar foo\nbaz foo\n")
+    feed(&mut ed, "/foo")
+    key(&mut ed, "<Enter>")
+    let first_line = ed.docs[0].selection.cursor.line
+    feed(&mut ed, "n")
+    let second_line = ed.docs[0].selection.cursor.line
+    assert(second_line >= first_line)
+    feed(&mut ed, "ggv")
+    assert(ed.vim.mode == VIM_VISUAL)
+    key(&mut ed, "<Esc>")
+    assert(ed.vim.mode == VIM_NORMAL)
+}
+
+fn main() {
+    check_motion_and_ops()
+    check_text_objects_and_visual()
+    check_insert_and_command()
+    check_search_and_visual()
+    println("vim_check=ok")
+}

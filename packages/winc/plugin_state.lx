@@ -1,0 +1,439 @@
+// Winc M7-3 插件协议底层数据：manifest 结果、Content-Length 帧、插件子进程与宿主状态。
+//
+// 独立于 Editor（不 import editor），供 editor/view 读取状态、供 plugin.lx 做协议路由。
+
+use core::json::Json
+use core::json::stringify
+use lxpf::process::proc_close
+use lxpf::process::proc_is_alive
+use lxpf::process::proc_last_error
+use lxpf::process::proc_read
+use lxpf::process::proc_spawn_argv
+use lxpf::process::proc_terminate
+use lxpf::process::proc_write
+
+let mut PLUGIN_TITLES: Vec<(str, str)> = Vec::new()
+
+pub fn plugin_title_register(id: str, title: str) {
+    let mut i = 0usize
+    while i < PLUGIN_TITLES.len() {
+        if PLUGIN_TITLES[i].0 == id {
+            PLUGIN_TITLES[i].1 = title
+            return
+        }
+        i = i + 1usize
+    }
+    PLUGIN_TITLES.push((id, title))
+}
+
+pub fn plugin_title_lookup(id: str): str {
+    let mut i = 0usize
+    while i < PLUGIN_TITLES.len() {
+        if PLUGIN_TITLES[i].0 == id {
+            return PLUGIN_TITLES[i].1
+        }
+        i = i + 1usize
+    }
+    return ""
+}
+
+pub struct PluginCommand {
+    pub id: str,
+    pub title: str,
+    pub plugin_id: str,
+    pub group: str,
+}
+
+pub struct PluginDecoration {
+    pub path: str,
+    pub line: usize,
+    pub style: str,
+    pub text: str,
+}
+
+pub struct PFrame {
+    pub buf: Vec<u8>,
+}
+
+pub fn pframe_new(): PFrame {
+    return PFrame { buf: Vec::new() }
+}
+
+fn p_utf8_width(b: u8): usize {
+    if b < 128u8 {
+        return 1usize
+    }
+    if b < 224u8 {
+        return 2usize
+    }
+    if b < 240u8 {
+        return 3usize
+    }
+    return 4usize
+}
+
+fn p_decode_utf8(bytes: &[u8]): str {
+    let mut out: Vec<char> = Vec::new()
+    let n = bytes.len()
+    let mut i = 0usize
+    while i < n {
+        let b0 = bytes[i]
+        if b0 < 128u8 {
+            out.push((b0 as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut len = p_utf8_width(b0)
+        if len < 2usize || i + len > n {
+            out.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        let mut mask = 31u32
+        if len == 3usize {
+            mask = 15u32
+        } else if len == 4usize {
+            mask = 7u32
+        }
+        let mut cp = (b0 as u32) & mask
+        let mut ok = true
+        let mut k = 1usize
+        while k < len {
+            let cc = bytes[i + k]
+            if (cc & 0xC0) != 0x80 {
+                ok = false
+                break
+            }
+            cp = (cp << 6) | ((cc as u32) & 0x3F)
+            k = k + 1usize
+        }
+        if !ok || cp > 0x10FFFF {
+            out.push((0xFFFD as u32) as char)
+            i = i + 1usize
+            continue
+        }
+        out.push(cp as char)
+        i = i + len
+    }
+    return str::from_chars(out)
+}
+
+fn p_parse_ascii(s: &str): i64 {
+    let t = s.trim()
+    if t.len() == 0 {
+        return -1i64
+    }
+    let mut v = 0i64
+    let mut i = 0usize
+    while i < t.len() {
+        let b = t[i]
+        if b < 48u8 || b > 57u8 {
+            return -1i64
+        }
+        v = v * 10i64 + (b - 48u8) as i64
+        i = i + 1usize
+    }
+    return v
+}
+
+pub fn pframe_push(frame: &mut PFrame, bytes: &[u8]) {
+    let mut i = 0usize
+    while i < bytes.len() {
+        frame.buf.push(bytes[i])
+        i = i + 1usize
+    }
+}
+
+/// 从帧缓存取出一个完整 JSON 文本；半包 Ok(None)，非法头/超长 Err。
+pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
+    let n = frame.buf.len()
+    if n < 4usize {
+        return Result::Ok(Option::None)
+    }
+    let mut he = -1i64
+    let mut i = 0usize
+    while i + 3usize < n {
+        if frame.buf[i] == 13u8 && frame.buf[i + 1usize] == 10u8 && frame.buf[i + 2usize] == 13u8 && frame.buf[i + 3usize] == 10u8 {
+            he = i as i64
+            break
+        }
+        i = i + 1usize
+    }
+    if he < 0i64 {
+        return Result::Ok(Option::None)
+    }
+    let hend = he as usize
+    let header = p_decode_utf8(&frame.buf[0..hend])
+    let lines: Vec<str> = header.split("\r\n").collect()
+    let mut clen = -1i64
+    let mut li = 0usize
+    while li < lines.len() {
+        let l = lines[li].trim()
+        if l.len() > 0 {
+            match l.split_once(":") {
+                Option::Some(pair) => {
+                    if pair.0.trim().ascii_case_eq("content-length") {
+                        clen = p_parse_ascii(&pair.1)
+                    }
+                },
+                Option::None => { return Result::Err("plugin framing: bad header") },
+            }
+        }
+        li = li + 1usize
+    }
+    if clen < 0i64 {
+        return Result::Err("plugin framing: missing Content-Length")
+    }
+    if clen > 16777216i64 {
+        return Result::Err("plugin framing: message too large")
+    }
+    let body_start = hend + 4usize
+    let body_len = clen as usize
+    if n < body_start + body_len {
+        return Result::Ok(Option::None)
+    }
+    let body = p_decode_utf8(&frame.buf[body_start..body_start + body_len])
+    let mut rest: Vec<u8> = Vec::new()
+    let mut ri = body_start + body_len
+    while ri < n {
+        rest.push(frame.buf[ri])
+        ri = ri + 1usize
+    }
+    frame.buf = rest
+    return Result::Ok(Option::Some(body))
+}
+
+pub struct PluginInstance {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub dir: str,
+    pub entry: Vec<str>,
+    pub activation: str,
+    pub capabilities: Vec<str>,
+    pub contributes: Vec<PluginCommand>,
+    pub proc: Ptr<()>,
+    pub alive: bool,
+    pub initialized: bool,
+    pub crashed: bool,
+    pub restarts: i32,
+    pub commands: Vec<PluginCommand>,
+    pub frame: PFrame,
+    pub next_id: i64,
+    pub last_error: str,
+    pub status: str,
+    pub pending_cmd: str,
+    pub pending_ticks: i64,
+}
+
+pub struct PluginHost {
+    pub plugins: Vec<PluginInstance>,
+    pub timeout_ms: i64,
+    pub discovered: bool,
+    pub pending_command: str,
+    pub logs: Vec<str>,
+    pub messages: Vec<str>,
+    pub status_message: str,
+    pub decorations: Vec<PluginDecoration>,
+    pub last_error: str,
+    pub last_path: str,
+    pub last_text: str,
+    pub last_dirty: bool,
+}
+
+pub fn plugin_host_new(): PluginHost {
+    return PluginHost {
+        plugins: Vec::new(),
+        timeout_ms: 2000i64,
+        discovered: false,
+        pending_command: "",
+        logs: Vec::new(),
+        messages: Vec::new(),
+        status_message: "",
+        decorations: Vec::new(),
+        last_error: "",
+        last_path: "",
+        last_text: "",
+        last_dirty: false,
+    }
+}
+
+pub fn plugin_json_str_field(v: &Json, key: str): str {
+    match v.get(key) {
+        Option::Some(x) => {
+            match x.as_str() {
+                Option::Some(s) => { return s },
+                Option::None => { return "" },
+            }
+        },
+        Option::None => { return "" },
+    }
+}
+
+pub fn plugin_json_i64_field(v: &Json, key: str): i64 {
+    match v.get(key) {
+        Option::Some(x) => {
+            match x.as_i64() {
+                Option::Some(n) => { return n },
+                Option::None => { return 0i64 },
+            }
+        },
+        Option::None => { return 0i64 },
+    }
+}
+
+pub fn plugin_json_has(v: &Json, key: str): bool {
+    match v.get(key) {
+        Option::Some(_) => { return true },
+        Option::None => { return false },
+    }
+}
+
+pub fn plugin_quote(s: str): str {
+    return stringify(&Json::Str(s))
+}
+
+pub fn plugin_write_raw(inst: &mut PluginInstance, text: str): bool {
+    if inst.proc == null || !inst.alive {
+        inst.last_error = "plugin process not running"
+        return false
+    }
+    let bs = text.to_bytes()
+    let n = proc_write(inst.proc, &bs[..])
+    if n < 0i64 {
+        inst.last_error = "plugin write failed"
+        return false
+    }
+    return true
+}
+
+pub fn plugin_send_frame(inst: &mut PluginInstance, json_text: str): bool {
+    let mut header = "Content-Length: " + to_string(json_text.len()) + "\r\n\r\n"
+    return plugin_write_raw(&mut * inst, header + json_text)
+}
+
+pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<Option<str>, str> {
+    // 先看是否已有完整消息
+    match pframe_take(&mut inst.frame) {
+        Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+        Result::Err(e) => { return Result::Err(e) },
+        Result::Ok(Option::None) => {},
+    }
+    if inst.proc == null || !inst.alive {
+        return Result::Ok(Option::None)
+    }
+    let mut buf: Vec<u8> = Vec::filled(8192usize, 0u8)
+    let mut first = true
+    let mut guard = 0usize
+    while guard < 64usize {
+        guard = guard + 1usize
+        let t = if first { wait_ms } else { 0i32 }
+        first = false
+        let n = proc_read(inst.proc, &mut buf[..], t)
+        if n > 0i64 {
+            let k = n as usize
+            pframe_push(&mut inst.frame, &buf[0..k])
+            match pframe_take(&mut inst.frame) {
+                Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+                Result::Err(e) => { return Result::Err(e) },
+                Result::Ok(Option::None) => { continue },
+            }
+        }
+        if n < 0i64 {
+            inst.alive = false
+            inst.crashed = inst.status != "shutdown"
+            inst.last_error = "plugin process exited"
+            let _ = proc_close(inst.proc)
+            inst.proc = null
+            return Result::Ok(Option::None)
+        }
+        break
+    }
+    return Result::Ok(Option::None);
+}
+
+pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
+    if inst.proc != null {
+        let _ = proc_terminate(inst.proc)
+        let _ = proc_close(inst.proc)
+        inst.proc = null
+    }
+    inst.frame = pframe_new()
+    inst.alive = false
+    inst.initialized = false
+    inst.crashed = false
+    inst.status = "starting"
+    inst.last_error = ""
+    inst.commands = Vec::new()
+    let mut spawn_args: Vec<str> = Vec::new()
+    let mut ai = 0usize
+    while ai < inst.entry.len() {
+        spawn_args.push(inst.entry[ai])
+        ai = ai + 1usize
+    }
+    let p = proc_spawn_argv(spawn_args)
+    if p == null {
+        inst.last_error = proc_last_error()
+        inst.status = "spawn-failed"
+        return false
+    }
+    inst.proc = p
+    inst.alive = true
+    inst.next_id = 1i64
+    // 握手：initialize 请求
+    let id = inst.next_id
+    inst.next_id = inst.next_id + 1i64
+    let params = "{\"protocol\":\"winc-plugin/1\",\"host\":\"winc\",\"root\":" + plugin_quote(inst.dir) + "}"
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":" + to_string(id) + ",\"method\":\"initialize\",\"params\":" + params + "}"
+    let _ = plugin_send_frame(&mut * inst, msg);
+    return true
+}
+
+pub fn plugin_kill_instance(inst: &mut PluginInstance) {
+    if inst.proc != null {
+        let _ = proc_terminate(inst.proc)
+        let _ = proc_close(inst.proc)
+        inst.proc = null
+    }
+    inst.alive = false
+    inst.status = "stopped"
+}
+
+pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let local = if root.len() == 0 || root == "." {
+        ".winc/plugins"
+    } else if root.ends_with("/") {
+        root + ".winc/plugins"
+    } else {
+        root + "/.winc/plugins"
+    }
+    match core::file::list_dir(local) {
+        Result::Ok(entries) => {
+            let mut i = 0usize
+            while i < entries.len() {
+                if entries[i].is_dir {
+                    out.push(entries[i].path)
+                }
+                i = i + 1usize
+            }
+        },
+        Result::Err(_) => {},
+    }
+    if home.len() > 0 {
+        let user = home + "/.winc/plugins"
+        match core::file::list_dir(user) {
+            Result::Ok(entries) => {
+                let mut i = 0usize
+                while i < entries.len() {
+                    if entries[i].is_dir {
+                        out.push(entries[i].path)
+                    }
+                    i = i + 1usize
+                }
+            },
+            Result::Err(_) => {},
+        }
+    }
+    return out
+}

@@ -3,6 +3,7 @@
 
 use core::file::DirEntry
 use core::file::list_dir
+use @plugin_state::plugin_title_lookup
 
 pub const PALETTE_NONE: i32 = 0
 pub const PALETTE_QUICK_OPEN: i32 = 1
@@ -54,6 +55,13 @@ pub const CMD_GIT_HISTORY: str = "git_history"
 pub const CMD_GIT_REFRESH: str = "git_refresh"
 pub const CMD_PREVIEW_TOGGLE: str = "preview_toggle"
 pub const CMD_PREVIEW_REFRESH: str = "preview_refresh"
+pub const CMD_TERMINAL_TOGGLE: str = "terminal_toggle"
+pub const CMD_TERMINAL_NEW: str = "terminal_new"
+pub const CMD_TERMINAL_CLOSE: str = "terminal_close"
+pub const CMD_TERMINAL_CLEAR: str = "terminal_clear"
+pub const CMD_VIM_TOGGLE: str = "vim_toggle"
+pub const CMD_REMOTE_DISCONNECT: str = "remote_disconnect"
+pub const CMD_REMOTE_RECONNECT: str = "remote_reconnect"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -93,10 +101,21 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_GIT_REFRESH)
     out.push(CMD_PREVIEW_TOGGLE)
     out.push(CMD_PREVIEW_REFRESH)
+    out.push(CMD_TERMINAL_TOGGLE)
+    out.push(CMD_TERMINAL_NEW)
+    out.push(CMD_TERMINAL_CLOSE)
+    out.push(CMD_TERMINAL_CLEAR)
+    out.push(CMD_VIM_TOGGLE)
+    out.push(CMD_REMOTE_DISCONNECT)
+    out.push(CMD_REMOTE_RECONNECT)
     return out
 }
 
 pub fn command_title(id: str): str {
+    let plugin_title = plugin_title_lookup(id)
+    if plugin_title.len() > 0 {
+        return plugin_title
+    }
     return match id {
         "save" => "Save File",
         "close" => "Close Tab",
@@ -134,6 +153,13 @@ pub fn command_title(id: str): str {
         "git_refresh" => "Git: Refresh Status",
         "preview_toggle" => "Preview: Toggle Split",
         "preview_refresh" => "Preview: Refresh",
+        "terminal_toggle" => "Terminal: Toggle Panel",
+        "terminal_new" => "Terminal: New",
+        "terminal_close" => "Terminal: Close",
+        "terminal_clear" => "Terminal: Clear",
+        "vim_toggle" => "Vim: Toggle",
+        "remote_disconnect" => "Remote: Disconnect",
+        "remote_reconnect" => "Remote: Reconnect",
         _ => id,
     }
 }
@@ -171,6 +197,13 @@ pub fn command_hint(id: str): str {
         "git_history" => "⌥L",
         "preview_toggle" => "⇧⌘V",
         "preview_refresh" => "⌥⇧V",
+        "terminal_toggle" => "⌘`",
+        "terminal_new" => "⇧⌘`",
+        "terminal_close" => "",
+        "terminal_clear" => "",
+        "vim_toggle" => "⌥⌘V",
+        "remote_disconnect" => "",
+        "remote_reconnect" => "",
         _ => "",
     }
 }

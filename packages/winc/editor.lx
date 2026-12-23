@@ -40,6 +40,34 @@ use @search::replace_in_file_opts
 use @search::search_files_opts
 use @search::SearchOptions
 use @selection::Position
+use @selection::Selection
+use @plugin_state::plugin_host_new
+use @plugin_state::plugin_title_register
+use @plugin_state::PluginHost
+use @remote::SftpClient
+use @remote::sftp_new
+use @remote::sftp_disconnect
+use @remote::sftp_read_text
+use @remote::sftp_read_bytes
+use @remote::sftp_write_text
+use @remote::sftp_list_dir
+use @remote::remote_connect
+use @remote::remote_reconnect
+use @terminal_panel::TerminalPanel
+use @terminal::terminal_new
+use @terminal_panel::terminal_panel_new
+use @terminal_panel::terminal_panel_start
+use @terminal_panel::terminal_panel_spawn_argv
+use @terminal_panel::terminal_panel_kill
+use @terminal_panel::terminal_panel_resize
+use @terminal_panel::terminal_panel_clear_selection
+use @terminal_panel::terminal_cols_for_width
+use @terminal_panel::terminal_rows_for_height
+use @vim_state::VimState
+use @vim_state::vim_state_new
+use @vim_state::vim_state_reset
+use @workspace::TreeEntry
+use @preview::PREVIEW_IMAGE
 use @theme::next_theme_name
 use @theme::normalize_theme_name
 use @theme::theme_label
@@ -310,6 +338,16 @@ pub struct Editor {
     /// M6 预览分栏：开关状态与当前文档的派生预览数据。
     pub preview_visible: bool,
     pub preview_doc: PreviewDoc,
+    /// M7-1c 终端面板与 M7-2 Vim 状态。
+    pub terminal: TerminalPanel,
+    pub terminal_shell: str,
+    pub terminal_scrollback: usize,
+    pub vim_enabled: bool,
+    pub vim: VimState,
+    /// M7-3 插件宿主与 M7-4 远端连接。
+    pub plugin_host: PluginHost,
+    pub remote: SftpClient,
+    pub remote_hosts: Vec<str>,
 }
 
 impl Editor {
@@ -376,10 +414,43 @@ impl Editor {
             git_history_path: "",
             preview_visible: false,
             preview_doc: empty_preview(),
+            terminal: terminal_panel_new(),
+            terminal_shell: "",
+            terminal_scrollback: 5000usize,
+            vim_enabled: false,
+            vim: vim_state_new(),
+            plugin_host: plugin_host_new(),
+            remote: sftp_new(),
+            remote_hosts: Vec::new(),
         }
     }
 
     fn refresh_tree(&mut self) {
+        if self.remote.connected {
+            let root = self.remote.root
+            let mut tree: Vec<TreeEntry> = Vec::new()
+            match sftp_list_dir(&mut self.remote, root) {
+                Result::Ok(items) => {
+                    let mut i = 0usize
+                    while i < items.len() {
+                        let it = &items[i]
+                        tree.push(TreeEntry { name: it.name, path: it.path, is_dir: it.is_dir, is_file: it.is_file })
+                        i = i + 1usize
+                    }
+                },
+                Result::Err(e) => {
+                    self.status = "Remote list failed: " + e
+                },
+            }
+            tree.sort_by((a, b) => {
+                if a.is_dir != b.is_dir {
+                    return a.is_dir
+                }
+                return a.name < b.name
+            })
+            self.workspace.tree = tree
+            return
+        }
         self.workspace.refresh_tree()
         self.watcher.tree_sig = tree_signature(self.workspace.root)
     }
@@ -399,6 +470,9 @@ impl Editor {
     /// 脏文档保留缓冲并提示 External change，删除的文档保留缓冲并提示；
     /// 无变化返回 false（调用方无需重绘）。
     fn poll_watch(&mut self): bool {
+        if self.remote.connected {
+            return false
+        }
         let mut changed = false
         let cur_sig = tree_signature(self.workspace.root)
         let tree_changed = !same_tree_signature(&cur_sig, &self.watcher.tree_sig)
@@ -499,7 +573,55 @@ impl Editor {
         return idx
     }
 
+    fn remote_abs_path(&self, path: str): str {
+        if path.len() == 0 {
+            return self.remote.root
+        }
+        if path[0] == 47u8 {
+            return path
+        }
+        if self.remote.root.len() == 0 || self.remote.root == "." {
+            return path
+        }
+        if self.remote.root.ends_with("/") {
+            return self.remote.root + path
+        }
+        return self.remote.root + "/" + path
+    }
+
     fn open_file(&mut self, path: str): Result<usize, str> {
+        if self.remote.connected {
+            let abs = self.remote_abs_path(path)
+            let existing = self.find_tab(abs)
+            if existing >= 0i64 {
+                let idx = existing as usize
+                self.switch_to(idx)
+                return Result::Ok(idx)
+            }
+            match sftp_read_text(&mut self.remote, abs) {
+                Result::Ok(text) => {
+                    let doc = Document::new(abs, text)
+                    let idx = self.add_loaded(doc)
+                    self.status = "Opened remote " + abs
+                    return Result::Ok(idx)
+                },
+                Result::Err(e) => {
+                    if is_binary_preview_kind(preview_kind_for_path(abs)) {
+                        match sftp_read_bytes(&mut self.remote, abs) {
+                            Result::Ok(_) => {
+                                let doc = Document::new_binary_preview(abs)
+                                let idx = self.add_loaded(doc)
+                                self.status = "Preview only (remote) " + abs
+                                return Result::Ok(idx)
+                            },
+                            Result::Err(_) => {},
+                        }
+                    }
+                    self.status = "Open failed: " + e
+                    return Result::Err(e)
+                },
+            }
+        }
         let existing = self.find_tab(path)
         if existing >= 0 {
             let idx = existing as usize
@@ -633,6 +755,16 @@ impl Editor {
     fn apply_config(&mut self, cfg: &Config): bool {
         self.show_sidebar = cfg.show_sidebar
         self.format_on_save = cfg.format_on_save
+        self.vim_enabled = cfg.vim_enabled
+        vim_state_reset(&mut self.vim)
+        self.terminal_shell = cfg.terminal_shell
+        self.terminal_scrollback = cfg.terminal_scrollback
+        self.remote_hosts = Vec::new()
+        let mut rhi = 0usize
+        while rhi < cfg.remote_hosts.len() {
+            self.remote_hosts.push(cfg.remote_hosts[rhi])
+            rhi = rhi + 1usize
+        }
         let mut ok = true
         let n = normalize_theme_name(cfg.theme)
         if n.len() == 0 {
@@ -872,6 +1004,26 @@ impl Editor {
         self.palette_query = ""
         self.palette_selected = 0usize
         self.palette_all = command_ids()
+        let mut pi = 0usize
+        while pi < self.plugin_host.plugins.len() {
+            let mut ci = 0usize
+            while ci < self.plugin_host.plugins[pi].contributes.len() {
+                let cid = self.plugin_host.plugins[pi].contributes[ci].id
+                let ctitle = self.plugin_host.plugins[pi].contributes[ci].title
+                plugin_title_register(cid, ctitle)
+                self.palette_all.push(cid)
+                ci = ci + 1usize
+            }
+            ci = 0usize
+            while ci < self.plugin_host.plugins[pi].commands.len() {
+                let cid = self.plugin_host.plugins[pi].commands[ci].id
+                let ctitle = self.plugin_host.plugins[pi].commands[ci].title
+                plugin_title_register(cid, ctitle)
+                self.palette_all.push(cid)
+                ci = ci + 1usize
+            }
+            pi = pi + 1usize
+        }
         self.palette_refresh()
         self.status = "Commands: " + to_string(self.palette_items.len() as i64)
         return true
@@ -1272,6 +1424,27 @@ impl Editor {
             return false
         }
         let idx = self.workspace.active
+        if self.remote.connected {
+            let saved_path = self.docs[idx].path
+            let text = self.docs[idx].text()
+            match sftp_write_text(&mut self.remote, saved_path, text) {
+                Result::Ok(_) => {
+                    self.docs[idx].mark_saved()
+                    self.status = "Saved remote " + saved_path
+                    if self.lsp_enabled {
+                        self.lsp_notify_save(saved_path)
+                    }
+                    if self.preview_visible {
+                        self.refresh_preview()
+                    }
+                    return true
+                },
+                Result::Err(e) => {
+                    self.status = "Save failed: " + e
+                    return false
+                },
+            }
+        }
         let res: Result<(), str> = self.docs[idx].save()
         match res {
             Result::Ok(_) => {
@@ -1979,6 +2152,83 @@ impl Editor {
         return true
     }
 
+    /// 终端面板动作：切换/新建/关闭/清屏；尺寸随窗口估算。
+    fn terminal_sync_size(&mut self, width: usize, height: usize) {
+        if !self.terminal.visible {
+            return
+        }
+        let cols = terminal_cols_for_width(width)
+        let rows = terminal_rows_for_height(height)
+        let _ = terminal_panel_resize(&mut self.terminal, cols, rows)
+    }
+
+    fn terminal_start_with(&mut self, shell: str): bool {
+        let cols = terminal_cols_for_width(960usize)
+        let rows = terminal_rows_for_height(200usize)
+        let ok = terminal_panel_start(&mut self.terminal, shell, self.workspace.root, cols, rows, self.terminal_scrollback)
+        if ok {
+            self.status = "Terminal started: " + self.terminal.shell
+        } else {
+            self.status = "Terminal: " + self.terminal.exit_note
+        }
+        return ok
+    }
+
+    fn terminal_toggle_action(&mut self): bool {
+        if self.terminal.visible {
+            self.terminal.visible = false
+            self.terminal.focused = false
+            self.status = "Terminal hidden"
+            return true
+        }
+        if self.terminal.handle != null && self.terminal.alive {
+            self.terminal.visible = true
+            self.terminal.focused = true
+            self.status = "Terminal shown"
+            return true
+        }
+        let sh = self.terminal_shell
+        return self.terminal_start_with(sh)
+    }
+
+    fn terminal_new_action(&mut self): bool {
+        let sh = self.terminal_shell
+        return self.terminal_start_with(sh)
+    }
+
+    fn terminal_close_action(&mut self): bool {
+        if !self.terminal.visible && self.terminal.handle == null {
+            return false
+        }
+        terminal_panel_kill(&mut self.terminal)
+        self.terminal.visible = false
+        self.terminal.focused = false
+        self.terminal.exit_note = "closed"
+        self.status = "Terminal closed"
+        return true
+    }
+
+    fn terminal_clear_action(&mut self): bool {
+        if !self.terminal.visible {
+            return false
+        }
+        self.terminal.model = terminal_new(self.terminal.cols, self.terminal.rows, self.terminal.scrollback)
+        self.status = "Terminal cleared"
+        return true
+    }
+
+    fn remote_connect_action(&mut self, target: str): bool {
+        let prog = if self.remote.ssh_program.len() > 0 { self.remote.ssh_program } else { "ssh" }
+        let ok = remote_connect(&mut self.remote, target, prog)
+        if ok {
+            self.status = "Connected " + self.remote.host + ":" + self.remote.root
+            self.refresh_tree()
+        } else {
+            self.status = "Remote connect failed: " + self.remote.last_error
+        }
+        return ok
+    }
+
     fn refresh_preview(&mut self) {
         if !self.has_active() {
             self.preview_doc = empty_preview()
@@ -1988,11 +2238,18 @@ impl Editor {
         let path = self.docs[idx].path
         let text = self.docs[idx].text()
         let mut data: Vec<u8> = Vec::new()
-        match read_bytes(path) {
-            Result::Ok(bytes) => {
-                data = bytes
-            },
-            Result::Err(_) => {},
+        if self.remote.connected {
+            match sftp_read_bytes(&mut self.remote, path) {
+                Result::Ok(bytes) => { data = bytes },
+                Result::Err(_) => {},
+            }
+        } else {
+            match read_bytes(path) {
+                Result::Ok(bytes) => {
+                    data = bytes
+                },
+                Result::Err(_) => {},
+            }
         }
         self.preview_doc = build_preview(path, text, &data[..])
     }
@@ -2109,6 +2366,68 @@ impl Editor {
         }
         if action == "theme_contrast" {
             return self.set_theme(THEME_CONTRAST)
+        }
+        if action == "terminal_toggle" {
+            return self.terminal_toggle_action()
+        }
+        if action == "terminal_new" {
+            return self.terminal_new_action()
+        }
+        if action == "terminal_close" {
+            return self.terminal_close_action()
+        }
+        if action == "terminal_clear" {
+            return self.terminal_clear_action()
+        }
+        if action == "vim_toggle" {
+            self.vim_enabled = !self.vim_enabled
+            vim_state_reset(&mut self.vim)
+            self.status = if self.vim_enabled { "Vim: on" } else { "Vim: off" }
+            return true
+        }
+        if action == "remote_disconnect" {
+            if self.remote.connected || self.remote.proc != null {
+                sftp_disconnect(&mut self.remote)
+                self.status = "Disconnected " + self.remote.host
+                return true
+            }
+            self.status = "Not connected"
+            return false
+        }
+        if action == "remote_reconnect" {
+            if self.remote.host.len() == 0 {
+                self.status = "No remote host configured"
+                return false
+            }
+            let ok = remote_reconnect(&mut self.remote)
+            self.status = if ok { "Reconnected " + self.remote.host } else { "Reconnect failed: " + self.remote.last_error }
+            if ok {
+                self.refresh_tree()
+            }
+            return ok
+        }
+        // 插件命令（动态合并进命令面板）
+        let mut pci = 0usize
+        while pci < self.plugin_host.plugins.len() {
+            let mut ck = 0usize
+            while ck < self.plugin_host.plugins[pci].contributes.len() {
+                if self.plugin_host.plugins[pci].contributes[ck].id == action {
+                    self.plugin_host.pending_command = action
+                    self.status = "Plugin: " + action
+                    return true
+                }
+                ck = ck + 1usize
+            }
+            ck = 0usize
+            while ck < self.plugin_host.plugins[pci].commands.len() {
+                if self.plugin_host.plugins[pci].commands[ck].id == action {
+                    self.plugin_host.pending_command = action
+                    self.status = "Plugin: " + action
+                    return true
+                }
+                ck = ck + 1usize
+            }
+            pci = pci + 1usize
         }
         if action == "copy" {
             return self.copy_selection().len() > 0

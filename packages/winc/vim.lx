@@ -1,0 +1,2198 @@
+// Winc M7-2 核心模态 Vim 引擎：Normal / Insert / Visual / Visual Line / Command-line。
+//
+// 引擎只通过 `Document` 的公开编辑接口（选区 + insert_text/delete_selection 事务）落改动，
+// 因此每次 Vim 操作都是可撤销的单一事务；状态保存在 `vim_state.lx` 的 `VimState` 中。
+// 支持：移动/计数/操作符（d c y > < =）/文本对象（iw aw i" a" i' a' i( a( i[ a[ i{ a{）/
+// 寄存器（无名与 "a-"z）/行块与按词复制粘贴/撤销重做/`.` 重复/f F t T ; ,// 搜索 n N/
+// 命令行最小集（:w :q :wq :q! :e :s :%s :set vim/novim）。未支持的命令明确提示在状态栏。
+
+use @document::Document
+use @editor::Editor
+use @selection::Position
+use @selection::Selection
+use @vim_state::VimRange
+use @vim_state::VimState
+use @vim_state::VIM_COMMAND
+use @vim_state::VIM_INSERT
+use @vim_state::VIM_NORMAL
+use @vim_state::VIM_VISUAL
+use @vim_state::VIM_VISUAL_LINE
+use @vim_state::vim_state_new
+
+// ============================================================================
+// 基础助手
+// ============================================================================
+
+fn vn_has(ed: &Editor): bool {
+    return ed.has_active()
+}
+
+fn vn_line_count(doc: &Document): usize {
+    return doc.buffer.line_count()
+}
+
+fn vn_line_text(doc: &Document, line: usize): str {
+    return doc.buffer.line(line)
+}
+
+fn vn_line_chars(doc: &Document, line: usize): Vec<char> {
+    let s = doc.buffer.line(line)
+    let mut out: Vec<char> = Vec::new()
+    for c in s.chars() {
+        out.push(c)
+    }
+    return out
+}
+
+fn vn_char_str(c: char): str {
+    let mut cs: Vec<char> = Vec::new()
+    cs.push(c)
+    return str::from_chars(cs)
+}
+
+fn vn_chars_to_str(cs: &Vec<char>): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < cs.len() {
+        out = out + vn_char_str(cs[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn vn_slice_chars(s: str, start_col: usize, end_col: usize): str {
+    let cs: Vec<char> = s.chars().collect()
+    let mut out = ""
+    let mut i = start_col
+    while i < end_col && i < cs.len() {
+        out = out + vn_char_str(cs[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn vn_cursor(doc: &Document): Position {
+    return doc.selection.cursor
+}
+
+fn vn_caret(doc: &mut Document, p: Position) {
+    let cp = doc.buffer.clamp_position(p)
+    doc.set_caret(cp)
+}
+
+fn vn_cursor_ed(ed: &Editor): Position {
+    let doc = &ed.docs[ed.workspace.active]
+    return vn_cursor(& * doc)
+}
+
+fn vn_caret_ed(ed: &mut Editor, p: Position) {
+    let vn_ai_1 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_1]
+    vn_caret(&mut * doc, p)
+}
+
+fn vn_sync_visual_selection_ed(ed: &mut Editor, v: &VimState) {
+    let vn_ai_2 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_2]
+    vn_sync_visual_selection(&mut * doc, & * v)
+}
+
+fn vn_yank_range_ed(ed: &mut Editor, r: &VimRange, v: &mut VimState, reg: str) {
+    let vn_ai_3 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_3]
+    vn_yank_range(&mut * doc, r, &mut * v, reg)
+}
+
+fn vn_visual_range_ed(ed: &Editor, v: &VimState): VimRange {
+    let doc = &ed.docs[ed.workspace.active]
+    return vn_visual_range(& * doc, & * v)
+}
+
+fn vn_linewise_range_ed(ed: &Editor, first_line: usize, last_line: usize): VimRange {
+    let doc = &ed.docs[ed.workspace.active]
+    return vn_linewise_range(& * doc, first_line, last_line)
+}
+
+fn vn_goal_col(doc: &Document): usize {
+    return vn_cursor(& * doc).col
+}
+
+fn vn_is_space(c: char): bool {
+    let u = c as u32
+    return u == 32u32 || u == 9u32 || u == 10u32 || u == 13u32
+}
+
+fn vn_is_word(c: char): bool {
+    let u = c as u32
+    return (u >= 48u32 && u <= 57u32) || (u >= 65u32 && u <= 90u32) || (u >= 97u32 && u <= 122u32) || u == 95u32 || u >= 128u32
+}
+
+fn vn_class(c: char, big: bool): i32 {
+    if vn_is_space(c) {
+        return 0
+    }
+    if big {
+        return 1
+    }
+    if vn_is_word(c) {
+        return 1
+    }
+    return 2
+}
+
+fn vn_first_nonblank(doc: &Document, line: usize): usize {
+    let cs = vn_line_chars(& * doc, line)
+    let mut i = 0usize
+    while i < cs.len() {
+        if cs[i] != ' ' && cs[i] != '\t' {
+            return i
+        }
+        i = i + 1usize
+    }
+    return 0usize
+}
+
+fn vn_line_end(doc: &Document, line: usize): usize {
+    return doc.buffer.line_char_count(line)
+}
+
+fn vn_last_char_col(doc: &Document, line: usize): usize {
+    let n = vn_line_end(& * doc, line)
+    if n == 0usize {
+        return 0usize
+    }
+    return n - 1usize
+}
+
+fn vn_clamp_doc(doc: &Document, line: usize, col: usize): Position {
+    let mut l = line
+    let last = vn_line_count(& * doc) - 1usize
+    if l > last {
+        l = last
+    }
+    let n = vn_line_end(& * doc, l)
+    let mut c = col
+    if c > n {
+        c = n
+    }
+    return Position::new(l, c)
+}
+
+/// 字符步进：返回下一个字符位置（行尾则到下一行行首）；文件末尾返回原位置。
+fn vn_next_pos(doc: &Document, p: Position): Position {
+    let n = vn_line_end(& * doc, p.line)
+    if p.col < n {
+        return Position::new(p.line, p.col + 1usize)
+    }
+    if p.line + 1usize < vn_line_count(& * doc) {
+        return Position::new(p.line + 1usize, 0usize)
+    }
+    return p
+}
+
+fn vn_prev_pos(doc: &Document, p: Position): Position {
+    if p.col > 0usize {
+        return Position::new(p.line, p.col - 1usize)
+    }
+    if p.line > 0usize {
+        return Position::new(p.line - 1usize, vn_line_end(& * doc, p.line - 1usize))
+    }
+    return p
+}
+
+fn vn_char_at(doc: &Document, p: Position): char {
+    let cs = vn_line_chars(& * doc, p.line)
+    if p.col >= cs.len() {
+        return '\n'
+    }
+    return cs[p.col]
+}
+
+fn vn_count_or(v: &VimState, default_n: i64): i64 {
+    if v.count > 0i64 {
+        return v.count
+    }
+    if v.pending_count > 0i64 {
+        return v.pending_count
+    }
+    return default_n
+}
+
+fn vn_take_count(v: &mut VimState): i64 {
+    let mut c = v.count
+    if c == 0i64 {
+        c = v.pending_count
+    }
+    if c == 0i64 {
+        c = 1i64
+    }
+    v.count = 0i64
+    v.pending_count = 0i64
+    return c
+}
+
+fn vn_clear_pending(v: &mut VimState) {
+    v.pending_op = ""
+    v.pending_prefix = ""
+    v.count = 0i64
+    v.pending_count = 0i64
+    v.waiting_register = false
+    v.pending_register = ""
+}
+
+// ============================================================================
+// 寄存器
+// ============================================================================
+
+fn vn_register_set_idx(v: &mut VimState, name: str, text: str, linewise: bool) {
+    let mut i = 0usize
+    let mut found = false
+    while i < v.registers.len() {
+        if v.registers[i].0 == name {
+            v.registers[i].1 = text + ""
+            found = true
+            break
+        }
+        i = i + 1usize
+    }
+    if !found {
+        v.registers.push((name, text + ""))
+    }
+    v.yank_text = text
+    v.yank_linewise = linewise
+}
+
+fn vn_register_set(v: &mut VimState, text: str, linewise: bool) {
+    let txt = text + ""
+    let txt2 = text + ""
+    v.yank_text = text
+    v.yank_linewise = linewise
+    let mut i = 0usize
+    while i < v.registers.len() {
+        if v.registers[i].0 == "\"" {
+            v.registers[i].1 = txt
+            vn_register_set_idx(&mut * v, "0", txt2, linewise)
+            return
+        }
+        i = i + 1usize
+    }
+    v.registers.push(("\"", txt))
+    vn_register_set_idx(&mut * v, "0", txt2, linewise)
+}
+
+fn vn_register_get(v: &VimState, name: str): (str, bool) {
+    let key = if name.len() > 0 { name } else { "\"" }
+    let mut i = 0usize
+    while i < v.registers.len() {
+        if v.registers[i].0 == key {
+            return (v.registers[i].1, v.yank_linewise)
+        }
+        i = i + 1usize
+    }
+    return (v.yank_text, v.yank_linewise)
+}
+
+// ============================================================================
+// 选区操作
+// ============================================================================
+
+fn vn_yank_range(doc: &mut Document, r: &VimRange, v: &mut VimState, reg: str) {
+    if !r.valid {
+        return
+    }
+    doc.select_range(r.start, r.end)
+    let text = doc.selected_text()
+    let mut stored = text
+    if r.linewise {
+        if stored.ends_with("\n") {
+            stored = vn_slice_chars(stored, 0usize, stored.len_chars() - 1usize)
+        }
+    }
+    let stored2 = stored + ""
+    vn_register_set(&mut * v, stored, r.linewise)
+    if reg.len() > 0 {
+        vn_register_set_idx(&mut * v, reg, stored2, r.linewise)
+    }
+    doc.set_caret(r.start)
+}
+
+fn vn_delete_range(ed: &mut Editor, v: &mut VimState, r: &VimRange, reg: str, enter_insert: bool): bool {
+    if !r.valid {
+        return false
+    }
+    let vn_ai_4 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_4]
+    doc.select_range(r.start, r.end)
+    let selected = doc.selected_text()
+    let mut stored = selected
+    if r.linewise && stored.ends_with("\n") {
+        stored = vn_slice_chars(stored, 0usize, stored.len_chars() - 1usize)
+    }
+    if selected.len() > 0 {
+        let _ = doc.delete_selection()
+        let stored2 = stored + ""
+        vn_register_set(&mut * v, stored, r.linewise)
+        if reg.len() > 0 {
+            vn_register_set_idx(&mut * v, reg, stored2, r.linewise)
+        }
+    }
+    let mut p = vn_clamp_doc(& * doc, r.start.line, r.start.col)
+    if !enter_insert && p.col > 0usize && !r.linewise {
+        let n = vn_line_end(& * doc, p.line)
+        if n > 0usize && p.col >= n {
+            p = Position::new(p.line, n - 1usize)
+        }
+    }
+    vn_caret_ed(&mut * ed, p)
+    if enter_insert {
+        v.mode = VIM_INSERT
+    }
+    return true
+}
+
+fn vn_linewise_range(doc: &Document, first_line: usize, last_line: usize): VimRange {
+    let last_doc = vn_line_count(& * doc) - 1usize
+    let mut a = first_line
+    let mut b = last_line
+    if a > last_doc {
+        a = last_doc
+    }
+    if b > last_doc {
+        b = last_doc
+    }
+    if b < a {
+        let t = a
+        a = b
+        b = t
+    }
+    let start = Position::new(a, 0usize)
+    let mut end = Position::zero()
+    if b + 1usize < vn_line_count(& * doc) {
+        end = Position::new(b + 1usize, 0usize)
+    } else {
+        end = doc.buffer.end_position()
+    }
+    return VimRange { start: start, end: end, linewise: true, valid: true }
+}
+
+// ============================================================================
+// 移动
+// ============================================================================
+
+fn vn_next_word(doc: &Document, from: Position, big: bool): Position {
+    let mut p = from
+    let n = vn_line_count(& * doc)
+    let mut guard = 0usize
+    // 跳过当前字符所在词段（若在非空白上），再跳过空白到下一个词首。
+    let c0 = vn_char_at(& * doc, p)
+    let cl0 = vn_class(c0, big)
+    if cl0 != 0 {
+        while guard < 100000usize {
+            guard = guard + 1usize
+            let q = vn_next_pos(& * doc, p)
+            if q.same(&p) {
+                break
+            }
+            p = q
+            if vn_char_at(& * doc, p) == '\n' && p.col == 0usize {
+                break
+            }
+            if vn_class(vn_char_at(& * doc, p), big) != cl0 {
+                break
+            }
+            if p.line == from.line && p.col == vn_line_end(& * doc, p.line) {
+                break
+            }
+        }
+    }
+    guard = 0usize
+    while guard < 100000usize {
+        guard = guard + 1usize
+        let c = vn_char_at(& * doc, p)
+        if c == '\n' {
+            if p.line + 1usize >= n {
+                return doc.buffer.end_position()
+            }
+            p = Position::new(p.line + 1usize, 0usize)
+            continue
+        }
+        if !vn_is_space(c) {
+            return p
+        }
+        let q = vn_next_pos(& * doc, p)
+        if q.same(&p) {
+            return p
+        }
+        p = q
+    }
+    return p
+}
+
+fn vn_word_forward(doc: &Document, from: Position, count: i64, big: bool): Position {
+    let mut p = from
+    let mut k = 0i64
+    while k < count {
+        let q = vn_next_word(& * doc, p, big)
+        if q.same(&p) {
+            break
+        }
+        p = q
+        k = k + 1i64
+    }
+    return p
+}
+
+fn vn_word_backward(doc: &Document, from: Position, count: i64, big: bool): Position {
+    let mut p = from
+    let mut k = 0i64
+    while k < count {
+        let mut guard = 0usize
+        let mut q = p
+        // 先退一格，跳过空白，再退到词首。
+        q = vn_prev_pos(& * doc, q)
+        while guard < 100000usize && vn_is_space(vn_char_at(& * doc, q)) && !q.same(&Position::zero()) {
+            guard = guard + 1usize
+            let n = vn_prev_pos(& * doc, q)
+            if n.same(&q) {
+                break
+            }
+            q = n
+        }
+        if guard >= 100000usize {
+            break
+        }
+        let cl = vn_class(vn_char_at(& * doc, q), big)
+        guard = 0usize
+        while guard < 100000usize && cl != 0 {
+            guard = guard + 1usize
+            if q.col == 0usize && q.line == 0usize {
+                break
+            }
+            let prev = vn_prev_pos(& * doc, q)
+            if prev.line != q.line {
+                break
+            }
+            if vn_class(vn_char_at(& * doc, prev), big) != cl {
+                break
+            }
+            q = prev
+        }
+        if q.same(&p) {
+            break
+        }
+        p = q
+        k = k + 1i64
+    }
+    return p
+}
+
+fn vn_word_end(doc: &Document, from: Position, count: i64, big: bool): Position {
+    let mut p = from
+    let mut k = 0i64
+    while k < count {
+        let mut guard = 0usize
+        let mut q = p
+        let cl = vn_class(vn_char_at(& * doc, q), big)
+        if cl != 0 {
+            q = vn_next_pos(& * doc, q)
+        }
+        while guard < 100000usize {
+            guard = guard + 1usize
+            let c = vn_char_at(& * doc, q)
+            if c == '\n' {
+                if q.line + 1usize < vn_line_count(& * doc) {
+                    q = Position::new(q.line + 1usize, 0usize)
+                } else {
+                    return q
+                }
+                continue
+            }
+            if !vn_is_space(c) {
+                break
+            }
+            let nx = vn_next_pos(& * doc, q)
+            if nx.same(&q) {
+                return q
+            }
+            q = nx
+        }
+        let cur_cl = vn_class(vn_char_at(& * doc, q), big)
+        guard = 0usize
+        while guard < 100000usize {
+            guard = guard + 1usize
+            let nx = vn_next_pos(& * doc, q)
+            if nx.same(&q) {
+                break
+            }
+            if nx.line != q.line {
+                break
+            }
+            if vn_class(vn_char_at(& * doc, nx), big) != cur_cl {
+                break
+            }
+            q = nx
+        }
+        if q.same(&p) {
+            break
+        }
+        p = q
+        k = k + 1i64
+    }
+    return p
+}
+
+fn vn_find_in_line(doc: &Document, line: usize, from_col: usize, target: char, forward: bool, till: bool, count: i64): Option<Position> {
+    let cs = vn_line_chars(& * doc, line)
+    let mut p = from_col
+    let mut k = 0i64
+    while k < count {
+        if forward {
+            if p + 1usize >= cs.len() {
+                return Option::None
+            }
+            p = p + 1usize
+            while p < cs.len() && cs[p] != target {
+                p = p + 1usize
+            }
+            if p >= cs.len() {
+                return Option::None
+            }
+        } else {
+            if p == 0usize {
+                return Option::None
+            }
+            p = p - 1usize
+            while p > 0usize && cs[p] != target {
+                p = p - 1usize
+            }
+            if cs[p] != target {
+                return Option::None
+            }
+        }
+        k = k + 1i64
+    }
+    if till {
+        if forward {
+            if p == 0usize {
+                return Option::None
+            }
+            p = p - 1usize
+        } else {
+            if p + 1usize >= cs.len() {
+                return Option::None
+            }
+            p = p + 1usize
+        }
+    }
+    return Option::Some(Position::new(line, p))
+}
+
+fn vn_paragraph_down(doc: &Document, from: Position, count: i64): Position {
+    let n = vn_line_count(& * doc)
+    let mut line = from.line
+    let mut k = 0i64
+    while k < count {
+        line = line + 1usize
+        while line < n && vn_line_text(& * doc, line).trim().len() > 0 {
+            line = line + 1usize
+        }
+        while line < n && vn_line_text(& * doc, line).trim().len() == 0 {
+            line = line + 1usize
+        }
+        if line >= n {
+            line = n - 1usize
+            break
+        }
+        line = line - 1usize
+        k = k + 1i64
+    }
+    return vn_clamp_doc(& * doc, line, 0usize)
+}
+
+fn vn_paragraph_up(doc: &Document, from: Position, count: i64): Position {
+    let mut line = from.line
+    let mut k = 0i64
+    while k < count {
+        if line == 0usize {
+            break
+        }
+        line = line - 1usize
+        while line > 0usize && vn_line_text(& * doc, line).trim().len() == 0 {
+            line = line - 1usize
+        }
+        while line > 0usize && vn_line_text(& * doc, line - 1usize).trim().len() > 0 {
+            line = line - 1usize
+        }
+        k = k + 1i64
+    }
+    return Position::new(line, 0usize)
+}
+
+/// 计算目标位置（不做选区），供普通移动与 Visual 扩选共用。
+fn vn_motion_target(ed: &mut Editor, v: &VimState, key: str, count: i64, find_char: str): Position {
+    if !vn_has(& * ed) {
+        return Position::zero()
+    }
+    let vn_ai_5 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_5]
+    let cur = vn_cursor(& * doc)
+    let line = cur.line
+    let col = cur.col
+    let last_line = vn_line_count(& * doc) - 1usize
+    if key == "h" || key == "<Left>" {
+        let mut c = col as i64 - count
+        if c < 0i64 {
+            c = 0i64
+        }
+        return Position::new(line, c as usize)
+    }
+    if key == "l" || key == "<Right>" || key == " " {
+        let mut c = col as i64 + count
+        let maxc = vn_last_char_col(& * doc, line) as i64
+        if c > maxc {
+            c = maxc
+        }
+        if c < 0i64 {
+            c = 0i64
+        }
+        return Position::new(line, c as usize)
+    }
+    if key == "j" || key == "<Down>" {
+        let mut l = line as i64 + count
+        if l > last_line as i64 {
+            l = last_line as i64
+        }
+        return vn_clamp_doc(& * doc, l as usize, col)
+    }
+    if key == "k" || key == "<Up>" {
+        let mut l = line as i64 - count
+        if l < 0i64 {
+            l = 0i64
+        }
+        return vn_clamp_doc(& * doc, l as usize, col)
+    }
+    if key == "0" || key == "<Home>" {
+        return Position::new(line, 0usize)
+    }
+    if key == "^" {
+        return Position::new(line, vn_first_nonblank(& * doc, line))
+    }
+    if key == "$" || key == "<End>" {
+        return Position::new(line, vn_last_char_col(& * doc, line))
+    }
+    if key == "w" {
+        return vn_word_forward(& * doc, cur, count, false)
+    }
+    if key == "W" {
+        return vn_word_forward(& * doc, cur, count, true)
+    }
+    if key == "b" {
+        return vn_word_backward(& * doc, cur, count, false)
+    }
+    if key == "B" {
+        return vn_word_backward(& * doc, cur, count, true)
+    }
+    if key == "e" {
+        return vn_word_end(& * doc, cur, count, false)
+    }
+    if key == "E" {
+        return vn_word_end(& * doc, cur, count, true)
+    }
+    if key == "G" {
+        let mut l = last_line
+        if count > 1i64 || v.count > 0i64 || v.pending_count > 0i64 {
+            l = count as usize - 1usize
+            if l > last_line {
+                l = last_line
+            }
+        }
+        return vn_clamp_doc(& * doc, l, vn_first_nonblank(& * doc, l))
+    }
+    if key == "gg" {
+        let mut l = 0usize
+        if count > 1i64 || v.count > 0i64 || v.pending_count > 0i64 {
+            l = count as usize - 1usize
+            if l > last_line {
+                l = last_line
+            }
+        }
+        return vn_clamp_doc(& * doc, l, vn_first_nonblank(& * doc, l))
+    }
+    if key == "H" {
+        return vn_clamp_doc(& * doc, 0usize, 0usize)
+    }
+    if key == "M" {
+        return vn_clamp_doc(& * doc, last_line / 2usize, 0usize)
+    }
+    if key == "L" {
+        return vn_clamp_doc(& * doc, last_line, 0usize)
+    }
+    if key == "}" || key == "<PgDn>" {
+        let c = if key == "<PgDn>" { 1i64 } else { count }
+        return vn_paragraph_down(& * doc, cur, c)
+    }
+    if key == "{" || key == "<PgUp>" {
+        let c = if key == "<PgUp>" { 1i64 } else { count }
+        return vn_paragraph_up(& * doc, cur, c)
+    }
+    if key == "+" || key == "<Enter>" {
+        let l = line + count as usize
+        let cl = vn_clamp_doc(& * doc, l, 0usize)
+        return Position::new(cl.line, vn_first_nonblank(& * doc, cl.line))
+    }
+    if key == "-" {
+        let mut l = line as i64 - count
+        if l < 0i64 {
+            l = 0i64
+        }
+        let ll = l as usize
+        return Position::new(ll, vn_first_nonblank(& * doc, ll))
+    }
+    if key == "%" {
+        // 简化版 %：跳到本行首个非空字符与最后一个非空字符交替（无匹配括号消息）。
+        let fnb = vn_first_nonblank(& * doc, line)
+        let n = vn_line_end(& * doc, line)
+        let mut lastnz = n
+        let cs = vn_line_chars(& * doc, line)
+        while lastnz > 0usize && vn_is_space(cs[lastnz - 1usize]) {
+            lastnz = lastnz - 1usize
+        }
+        if lastnz > 0usize {
+            if col == fnb {
+                return Position::new(line, lastnz - 1usize)
+            }
+            return Position::new(line, fnb)
+        }
+        return cur
+    }
+    if key == "f" || key == "F" || key == "t" || key == "T" {
+        if find_char.len() == 0 {
+            return cur
+        }
+        let t: Vec<char> = find_char.chars().collect()
+        if t.len() == 0 {
+            return cur
+        }
+        let forward = key == "f" || key == "t"
+        let till = key == "t" || key == "T"
+        match vn_find_in_line(& * doc, line, col, t[0], forward, till, count) {
+            Option::Some(p) => { return p },
+            Option::None => { return cur },
+        }
+    }
+    if key == "<Del>" {
+        return vn_next_pos(& * doc, cur)
+    }
+    if key == "<Backspace>" {
+        return vn_prev_pos(& * doc, cur)
+    }
+    return cur
+}
+
+fn vn_motion_range_from(doc: &Document, cur: Position, target: Position, key: str, linewise_force: bool): VimRange {
+    let mut linewise = linewise_force
+    if key == "j" || key == "k" || key == "<Down>" || key == "<Up>" || key == "G" || key == "gg" || key == "H" || key == "M" || key == "L" || key == "}" || key == "{" || key == "<PgDn>" || key == "<PgUp>" || key == "+" || key == "-" || key == "<Enter>" {
+        linewise = true
+    }
+    if linewise {
+        return vn_linewise_range(& * doc, cur.line, target.line)
+    }
+    let mut start = cur
+    let mut end = target
+    if target.before(&cur) {
+        start = target
+        end = cur
+    }
+    let inclusive = key == "e" || key == "E" || key == "f" || key == "F" || key == "t" || key == "T" || key == "$" || key == "<End>"
+    if inclusive && end.after(&start) {
+        // 目标位置本身要包含在区间内（`$` 的目标已在行尾之后，无需再加）。
+        if key != "$" && key != "<End>" {
+            let cs = vn_line_chars(& * doc, end.line)
+            if end.col < cs.len() {
+                end = Position::new(end.line, end.col + 1usize)
+            }
+        }
+    }
+    let valid = !start.same(&end)
+    return VimRange { start: start, end: end, linewise: false, valid: valid }
+}
+
+fn vn_motion_range(ed: &mut Editor, v: &VimState, key: str, count: i64, find_char: str): VimRange {
+    if !vn_has(& * ed) {
+        return VimRange { start: Position::zero(), end: Position::zero(), linewise: false, valid: false }
+    }
+    let cur = vn_cursor_ed(& * ed)
+    let target = vn_motion_target(&mut * ed, & * v, key, count, find_char)
+    let doc = &ed.docs[ed.workspace.active]
+    return vn_motion_range_from(& * doc, cur, target, key, false)
+}
+
+// ============================================================================
+// 文本对象
+// ============================================================================
+
+fn vn_text_object(ed: &mut Editor, obj: str, around: bool): VimRange {
+    let empty = VimRange { start: Position::zero(), end: Position::zero(), linewise: false, valid: false }
+    if !vn_has(& * ed) {
+        return empty
+    }
+    let vn_ai_6 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_6]
+    let cur = vn_cursor(& * doc)
+    let line = cur.line
+    let cs = vn_line_chars(& * doc, line)
+    if cs.len() == 0 {
+        return empty
+    }
+    if obj == "w" {
+        let mut i = cur.col
+        if i >= cs.len() {
+            i = cs.len() - 1usize
+        }
+        if vn_is_space(cs[i]) {
+            return empty
+        }
+        let mut a = i
+        let mut b = i + 1usize
+        while a > 0usize && !vn_is_space(cs[a - 1usize]) {
+            a = a - 1usize
+        }
+        while b < cs.len() && !vn_is_space(cs[b]) {
+            b = b + 1usize
+        }
+        if around {
+            while b < cs.len() && vn_is_space(cs[b]) {
+                b = b + 1usize
+            }
+        }
+        let end = if b > a { Position::new(line, b) } else { Position::new(line, a) }
+        return VimRange { start: Position::new(line, a), end: end, linewise: false, valid: b > a }
+    }
+    if obj == "\"" || obj == "'" || obj == "`" {
+        let qcs: Vec<char> = obj.chars().collect()
+        let q = qcs[0]
+        let mut open_i = -1i64
+        let mut close_i = -1i64
+        let mut i = 0usize
+        while i < cs.len() {
+            if cs[i] == q {
+                if i <= cur.col {
+                    open_i = i as i64
+                }
+                if i > cur.col && open_i >= 0i64 {
+                    close_i = i as i64
+                    break
+                }
+            }
+            i = i + 1usize
+        }
+        if open_i < 0i64 || close_i < 0i64 {
+            return empty
+        }
+        let mut a = open_i as usize
+        let mut b = close_i as usize + 1usize
+        if !around {
+            a = a + 1usize
+            b = b - 1usize
+        }
+        return VimRange { start: Position::new(line, a), end: Position::new(line, b), linewise: false, valid: b > a }
+    }
+    let mut open_c = '('
+    let mut close_c = ')'
+    if obj == "[" {
+        open_c = '['
+        close_c = ']'
+    } else if obj == "{" {
+        open_c = '{'
+        close_c = '}'
+    } else if obj == "<" {
+        open_c = '<'
+        close_c = '>'
+    } else if obj != "(" {
+        return empty
+    }
+    let mut open_i = -1i64
+    let mut depth = 0i64
+    let mut i = cur.col + 1usize
+    while i > 0usize {
+        i = i - 1usize
+        if cs[i] == close_c {
+            depth = depth + 1i64
+        } else if cs[i] == open_c {
+            if depth == 0i64 {
+                open_i = i as i64
+                break
+            }
+            depth = depth - 1i64
+        }
+    }
+    if open_i < 0i64 {
+        return empty
+    }
+    let mut close_i = -1i64
+    depth = 0i64
+    i = open_i as usize + 1usize
+    while i < cs.len() {
+        if cs[i] == open_c {
+            depth = depth + 1i64
+        } else if cs[i] == close_c {
+            if depth == 0i64 {
+                close_i = i as i64
+                break
+            }
+            depth = depth - 1i64
+        }
+        i = i + 1usize
+    }
+    if close_i < 0i64 {
+        return empty
+    }
+    let mut a = open_i as usize
+    let mut b = close_i as usize + 1usize
+    if !around {
+        a = a + 1usize
+        b = b - 1usize
+    }
+    return VimRange { start: Position::new(line, a), end: Position::new(line, b), linewise: false, valid: b > a }
+}
+
+// ============================================================================
+// 操作符
+// ============================================================================
+
+fn vn_indent_lines(ed: &mut Editor, r: &VimRange, right: bool, count: i64): bool {
+    if !r.valid || !vn_has(& * ed) {
+        return false
+    }
+    let vn_ai_7 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_7]
+    let mut first = r.start.line
+    let mut last = r.end.line
+    if r.end.col == 0usize && r.end.line > r.start.line {
+        last = r.end.line - 1usize
+    }
+    let last_doc = vn_line_count(& * doc) - 1usize
+    if last > last_doc {
+        last = last_doc
+    }
+    let unit = "  "
+    let mut k = 0i64
+    while k < count {
+        let mut line = first
+        while line <= last {
+            let text = vn_line_text(& * doc, line)
+            let start = Position::new(line, 0usize)
+            let end = Position::new(line, text.len_chars())
+            doc.select_range(start, end)
+            if right {
+                let _ = doc.insert_text(unit + text)
+            } else {
+                let mut cut = 0usize
+                while cut < text.len() && cut < 2usize && text[cut] == 32u8 {
+                    cut = cut + 1usize
+                }
+                let nt = vn_slice_chars(text, cut, text.len_chars())
+                let _ = doc.insert_text(nt)
+            }
+            line = line + 1usize
+        }
+        k = k + 1i64
+    }
+    let nbl = vn_first_nonblank(& * doc, first)
+    doc.set_caret(Position::new(first, nbl))
+    return true
+}
+
+fn vn_trim_lines(ed: &mut Editor, r: &VimRange): bool {
+    if !r.valid || !vn_has(& * ed) {
+        return false
+    }
+    let vn_ai_8 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_8]
+    let mut last = r.end.line
+    if r.end.col == 0usize && r.end.line > r.start.line {
+        last = r.end.line - 1usize
+    }
+    let last_doc = vn_line_count(& * doc) - 1usize
+    if last > last_doc {
+        last = last_doc
+    }
+    let mut line = r.start.line
+    while line <= last {
+        let text = vn_line_text(& * doc, line)
+        let nt = text.trim_end()
+        if nt.len() != text.len() {
+            let start = Position::new(line, 0usize)
+            let end = Position::new(line, text.len_chars())
+            doc.select_range(start, end)
+            let _ = doc.insert_text(nt)
+        }
+        line = line + 1usize
+    }
+    return true
+}
+
+fn vn_apply_operator(ed: &mut Editor, v: &mut VimState, op: str, r: &VimRange, motion: str, count: i64, reg: str): bool {
+    if !r.valid {
+        return false
+    }
+    if op == "y" {
+        vn_yank_range_ed(&mut * ed, r, &mut * v, reg)
+        v.last_change_op = ""
+        return true
+    }
+    if op == ">" {
+        let ok = vn_indent_lines(&mut * ed, r, true, 1i64)
+        if ok {
+            v.last_change_op = ">"
+            v.last_change_motion = motion
+            v.last_change_count = count
+        }
+        return ok
+    }
+    if op == "<" {
+        let ok = vn_indent_lines(&mut * ed, r, false, 1i64)
+        if ok {
+            v.last_change_op = "<"
+            v.last_change_motion = motion
+            v.last_change_count = count
+        }
+        return ok
+    }
+    if op == "=" {
+        let ok = vn_trim_lines(&mut * ed, r)
+        if ok {
+            v.last_change_op = "="
+            v.last_change_motion = motion
+            v.last_change_count = count
+        }
+        return ok
+    }
+    if op == "d" || op == "c" {
+        let mut rr = VimRange { start: r.start, end: r.end, linewise: r.linewise, valid: r.valid }
+        if op == "c" && rr.linewise {
+            // 修改行块：保留行尾换行，只删除内容，避免把多行合成一行。
+            let vn_ai_9 = ed.workspace.active
+            let doc = &mut ed.docs[vn_ai_9]
+            let mut last = rr.end.line
+            if rr.end.col == 0usize && rr.end.line > rr.start.line {
+                last = rr.end.line - 1usize
+            }
+            rr = VimRange { start: rr.start, end: Position::new(last, vn_line_end(& * doc, last)), linewise: false, valid: true }
+        }
+        let enter_insert = op == "c"
+        let ok = vn_delete_range(&mut * ed, &mut * v, &rr, reg, enter_insert)
+        if ok && op == "d" {
+            v.last_change_op = "d"
+            v.last_change_motion = motion
+            v.last_change_count = count
+        }
+        return ok
+    }
+    return false
+}
+
+// ============================================================================
+// 单字符编辑与粘贴
+// ============================================================================
+
+fn vn_delete_chars(ed: &mut Editor, v: &mut VimState, forward: bool, count: i64): bool {
+    if !vn_has(& * ed) {
+        return false
+    }
+    let vn_ai_10 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_10]
+    let cur = vn_cursor(& * doc)
+    let line_n = vn_line_end(& * doc, cur.line)
+    let mut n = count
+    if n < 1i64 {
+        n = 1i64
+    }
+    let mut start = cur
+    let mut end = cur
+    if forward {
+        let mut c = cur.col as i64 + n
+        if c > line_n as i64 {
+            c = line_n as i64
+        }
+        end = Position::new(cur.line, c as usize)
+    } else {
+        let mut c = cur.col as i64
+        if c == 0i64 {
+            if cur.line == 0usize {
+                return false
+            }
+            start = Position::new(cur.line - 1usize, vn_line_end(& * doc, cur.line - 1usize))
+            end = cur
+        } else {
+            c = c - n
+            if c < 0i64 {
+                c = 0i64
+            }
+            // 退格删除跨行只删同行的前 n 个字符（X 语义）。
+            start = Position::new(cur.line, c as usize)
+        }
+    }
+    if start.same(&end) {
+        return false
+    }
+    let r = VimRange { start: start, end: end, linewise: false, valid: true }
+    let ok = vn_delete_range(&mut * ed, &mut * v, &r, "", false)
+    v.last_change_op = if forward { "x" } else { "X" }
+    v.last_change_count = count
+    return ok
+}
+
+fn vn_paste(ed: &mut Editor, v: &mut VimState, after: bool, count: i64): bool {
+    if !vn_has(& * ed) || v.yank_text.len() == 0 {
+        return false
+    }
+    let vn_ai_11 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_11]
+    let mut content = ""
+    let mut k = 0i64
+    while k < count {
+        if k > 0i64 {
+            content = content + "\n"
+        }
+        content = content + v.yank_text
+        k = k + 1i64
+    }
+    let cur = vn_cursor(& * doc)
+    if v.yank_linewise {
+        let last = vn_line_count(& * doc) - 1usize
+        if after {
+            if cur.line >= last {
+                let p = Position::new(cur.line, vn_line_end(& * doc, cur.line))
+                doc.set_caret(p)
+                let _ = doc.insert_text("\n" + content)
+                doc.set_caret(Position::new(cur.line + 1usize, 0usize))
+            } else {
+                let p = Position::new(cur.line + 1usize, 0usize)
+                doc.set_caret(p)
+                let _ = doc.insert_text(content + "\n")
+                doc.set_caret(Position::new(cur.line + 1usize, 0usize))
+            }
+        } else {
+            let p = Position::new(cur.line, 0usize)
+            doc.set_caret(p)
+            let _ = doc.insert_text(content + "\n")
+            doc.set_caret(Position::new(cur.line, 0usize))
+        }
+        v.last_change_op = "p"
+        v.last_change_count = count
+        return true
+    }
+    let n = vn_line_end(& * doc, cur.line)
+    let mut at = cur.col
+    if after && n > 0usize {
+        if at >= n {
+            at = n
+        } else {
+            at = at + 1usize
+        }
+    }
+    doc.set_caret(Position::new(cur.line, at))
+    let _ = doc.insert_text(content)
+    v.last_change_op = "p"
+    v.last_change_count = count
+    return true
+}
+
+fn vn_replace_char(ed: &mut Editor, v: &mut VimState, ch: str, count: i64): bool {
+    if !vn_has(& * ed) || ch.len() == 0 {
+        return false
+    }
+    let vn_ai_12 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_12]
+    let cur = vn_cursor(& * doc)
+    let n = vn_line_end(& * doc, cur.line)
+    if cur.col >= n || n == 0usize {
+        return false
+    }
+    let cs = vn_line_chars(& * doc, cur.line)
+    let mut k = 0i64
+    let tcs: Vec<char> = ch.chars().collect()
+    let rep = if tcs.len() > 0 { tcs[0] } else { ' ' }
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() {
+        if i >= cur.col && k < count {
+            out.push(rep)
+            k = k + 1i64
+        } else {
+            out.push(cs[i])
+        }
+        i = i + 1usize
+    }
+    let ns = vn_chars_to_str(&out)
+    doc.select_range(Position::new(cur.line, 0usize), Position::new(cur.line, cs.len()))
+    let _ = doc.insert_text(ns)
+    doc.set_caret(Position::new(cur.line, cur.col))
+    v.last_change_op = "r"
+    v.last_change_count = count
+    return true
+}
+
+// ============================================================================
+// 搜索
+// ============================================================================
+
+fn vn_search(ed: &mut Editor, v: &mut VimState, query: str, backward: bool): bool {
+    if !vn_has(& * ed) || query.len() == 0 {
+        return false
+    }
+    let vn_ai_13 = ed.workspace.active
+    let doc = &mut ed.docs[vn_ai_13]
+    let cur = vn_cursor(& * doc)
+    let zero = Position::zero()
+    if !backward {
+        let mut start = vn_next_pos(& * doc, cur)
+        match doc.find_next(query, start) {
+            Option::Some(sel) => {
+                doc.set_caret(sel.start())
+                v.last_search = query
+                v.last_search_backward = false
+                return true
+            },
+            Option::None => {
+                match doc.find_next(query, zero) {
+                    Option::Some(sel) => {
+                        doc.set_caret(sel.start())
+                        v.last_search = query
+                        v.last_search_backward = false
+                        return true
+                    },
+                    Option::None => {},
+                }
+            },
+        }
+    } else {
+        // 反向搜索：从当前行往前逐行找最后一次出现。
+        let mut li = cur.line
+        let mut cur_col = cur.col
+        let mut guard = 0usize
+        while guard <= vn_line_count(& * doc) {
+            guard = guard + 1usize
+            let line = vn_line_text(& * doc, li)
+            let mut hay = line
+            if li == cur.line && cur_col < line.len_chars() {
+                hay = vn_slice_chars(line, 0usize, cur_col)
+            }
+            let found = hay.rindex_of(query)
+            if found >= 0i64 {
+                let c = doc.buffer.col_at_byte(li, found as usize)
+                doc.set_caret(Position::new(li, c))
+                v.last_search = query
+                v.last_search_backward = true
+                return true
+            }
+            if li == 0usize {
+                li = vn_line_count(& * doc) - 1usize
+                cur_col = 0usize
+            } else {
+                li = li - 1usize
+            }
+            if guard > vn_line_count(& * doc) {
+                break
+            }
+        }
+    }
+    return false
+}
+
+// ============================================================================
+// 命令行
+// ============================================================================
+
+fn vn_replace_current_line(doc: &mut Document, old: str, new_text: str, global: bool): i64 {
+    let cur = vn_cursor(& * doc)
+    let line = vn_line_text(& * doc, cur.line)
+    let mut count = 0i64
+    let mut out = line
+    if global {
+        count = line.count(old) as i64
+        out = line.replace(old, new_text)
+    } else {
+        let idx = line.index_of(old)
+        if idx >= 0i64 {
+            count = 1i64
+            let before = vn_slice_chars(line, 0usize, 0usize)
+            // 按字节切分（old 通常为 ASCII）；用前缀/后缀拼接保留其余文本。
+            let b = idx as usize
+            let head = line[0..b]
+            let tail = line[b + old.len()..]
+            out = head + new_text + tail
+        }
+    }
+    if count > 0i64 {
+        doc.select_range(Position::new(cur.line, 0usize), Position::new(cur.line, line.len_chars()))
+        let _ = doc.insert_text(out)
+        doc.set_caret(Position::new(cur.line, 0usize))
+    }
+    return count
+}
+
+fn vn_join_path(root: str, p: str): str {
+    if p.len() == 0 {
+        return root
+    }
+    if p[0] == 47u8 {
+        return p
+    }
+    if root.len() == 0 || root == "." {
+        return p
+    }
+    if root.ends_with("/") {
+        return root + p
+    }
+    return root + "/" + p
+}
+
+fn vn_execute_command(ed: &mut Editor, v: &mut VimState, raw: str) {
+    let cmd = raw.trim()
+    v.command_line = ""
+    v.command_kind = ""
+    v.mode = VIM_NORMAL
+    if cmd.len() == 0 {
+        return
+    }
+    if cmd == "w" {
+        let _ = ed.save_active()
+        v.status_message = "Vim: written"
+        return
+    }
+    if cmd == "q" {
+        if ed.has_active() {
+            let dirty = ed.docs[ed.workspace.active].is_dirty()
+            if dirty {
+                v.status_message = "Vim: unsaved changes (use :q!)"
+                ed.status = v.status_message
+                return
+            }
+        }
+        let _ = ed.close_active()
+        v.status_message = "Vim: closed"
+        return
+    }
+    if cmd == "q!" {
+        let _ = ed.close_active()
+        v.status_message = "Vim: closed (discard)"
+        return
+    }
+    if cmd == "wq" {
+        let ok = ed.save_active()
+        if ok {
+            let _ = ed.close_active()
+            v.status_message = "Vim: written and closed"
+        } else {
+            v.status_message = "Vim: write failed"
+        }
+        return
+    }
+    if cmd.starts_with("e ") {
+        let p = cmd[2..].trim()
+        let full = vn_join_path(ed.workspace.root, p)
+        match ed.open_file(full) {
+            Result::Ok(_) => { v.status_message = "Vim: opened " + p },
+            Result::Err(e) => { v.status_message = "Vim: open failed: " + e },
+        }
+        return
+    }
+    if cmd.starts_with("set ") {
+        let opt = cmd[4..].trim()
+        if opt == "vim" {
+            ed.vim_enabled = true
+            v.status_message = "Vim: on"
+        } else if opt == "novim" {
+            ed.vim_enabled = false
+            v.mode = VIM_NORMAL
+            v.status_message = "Vim: off"
+        } else if opt == "ignorecase" || opt == "noignorecase" || opt == "wrapscan" || opt == "nowrapscan" || opt == "number" || opt == "nonumber" {
+            v.status_message = "Vim: set " + opt
+        } else {
+            v.status_message = "Vim: unsupported :set option: " + opt
+        }
+        return
+    }
+    let mut spec = cmd
+    let mut whole = false
+    if cmd.starts_with("%") {
+        whole = true
+        spec = cmd[1..]
+    }
+    if spec.starts_with("s/") {
+        let parts: Vec<str> = spec.split("/").collect()
+        if parts.len() < 3usize {
+            v.status_message = "Vim: invalid substitute command"
+            return
+        }
+        let old = parts[1]
+        let nt = parts[2]
+        let mut global = false
+        if parts.len() >= 4usize && parts[3].contains("g") {
+            global = true
+        }
+        if old.len() == 0 {
+            v.status_message = "Vim: empty substitute pattern"
+            return
+        }
+        let vn_ai_14 = ed.workspace.active
+        let doc = &mut ed.docs[vn_ai_14]
+        let mut count = 0i64
+        if whole {
+            count = doc.replace_all(old, nt) as i64
+        } else {
+            count = vn_replace_current_line(&mut * doc, old, nt, global)
+        }
+        v.status_message = "Vim: " + to_string(count) + " substitution(s)"
+        return
+    }
+    v.status_message = "Vim: unsupported command: " + cmd
+}
+
+// ============================================================================
+// Visual 模式
+// ============================================================================
+
+fn vn_visual_range(doc: &Document, v: &VimState): VimRange {
+    let cur = vn_cursor(& * doc)
+    let anchor = Position::new(v.visual_anchor_line, v.visual_anchor_col)
+    if v.mode == VIM_VISUAL_LINE {
+        let r = vn_linewise_range(& * doc, anchor.line, cur.line)
+        return r
+    }
+    let mut a = anchor
+    let mut b = cur
+    let b_before_a = b.line < a.line || (b.line == a.line && b.col < a.col)
+    if b_before_a {
+        a = cur
+        b = anchor
+    }
+    // Visual 包含两端字符：末端转为下一字符位置。
+    let mut end = b
+    let cs = vn_line_chars(& * doc, b.line)
+    if b.col < cs.len() {
+        end = Position::new(b.line, b.col + 1usize)
+    }
+    return VimRange { start: a, end: end, linewise: false, valid: true }
+}
+
+fn vn_sync_visual_selection(doc: &mut Document, v: &VimState) {
+    if v.mode == VIM_VISUAL_LINE {
+        let cur = vn_cursor(& * doc)
+        let anchor = Position::new(v.visual_anchor_line, 0usize)
+        let a = if anchor.line <= cur.line { anchor.line } else { cur.line }
+        let b = if anchor.line <= cur.line { cur.line } else { anchor.line }
+        let end = if b + 1usize < vn_line_count(& * doc) {
+            Position::new(b + 1usize, 0usize)
+        } else {
+            doc.buffer.end_position()
+        }
+        doc.select_range(Position::new(a, 0usize), end)
+        // 保留真实光标在 cur 便于上下移动。
+        doc.selection = Selection { anchor: Position::new(a, 0usize), cursor: Position::new(cur.line, vn_line_end(& * doc, cur.line)) }
+        doc.selection.anchor = Position::new(a, 0usize)
+    } else {
+        let cur = vn_cursor(& * doc)
+        doc.select_range(Position::new(v.visual_anchor_line, v.visual_anchor_col), cur)
+    }
+}
+
+fn vn_handle_visual(ed: &mut Editor, v: &mut VimState, key: str, count: i64, find_char: str, ctrl: bool): bool {
+    if key == "<Esc>" {
+        v.mode = VIM_NORMAL
+        if vn_has(& * ed) {
+            let cur = vn_cursor_ed(& * ed)
+            vn_caret_ed(&mut * ed, cur)
+        }
+        return true
+    }
+    if key == "v" {
+        v.mode = VIM_NORMAL
+        if vn_has(& * ed) {
+            let cur = vn_cursor_ed(& * ed)
+            vn_caret_ed(&mut * ed, cur)
+        }
+        return true
+    }
+    if key == "V" {
+        v.mode = if v.mode == VIM_VISUAL_LINE { VIM_NORMAL } else { VIM_VISUAL_LINE }
+        if v.mode == VIM_VISUAL_LINE && vn_has(& * ed) {
+            let cur = vn_cursor_ed(& * ed)
+            v.visual_anchor_line = cur.line
+            v.visual_anchor_col = cur.col
+            vn_sync_visual_selection_ed(&mut * ed, & * v)
+        }
+        return true
+    }
+    if key == "d" || key == "x" || key == "c" || key == "y" || key == ">" || key == "<" || key == "=" {
+        if !vn_has(& * ed) {
+            v.mode = VIM_NORMAL
+            return true
+        }
+        let r = vn_visual_range_ed(& * ed, & * v)
+        let op = if key == "x" { "d" } else { key }
+        let linewise = v.mode == VIM_VISUAL_LINE
+        let rr = if linewise && op == "d" {
+            vn_linewise_range_ed(& * ed, v.visual_anchor_line, vn_cursor_ed(& * ed).line)
+        } else if linewise {
+            let cur_line = vn_cursor_ed(& * ed).line
+            vn_linewise_range_ed(& * ed, v.visual_anchor_line, cur_line)
+        } else {
+            r
+        }
+        let _ = vn_apply_operator(&mut * ed, &mut * v, op, &rr, "visual", 1i64, "");
+        if op != "c" {
+            v.mode = VIM_NORMAL
+        } else {
+            v.mode = VIM_INSERT
+        }
+        v.last_change_op = op
+        v.last_change_motion = "visual"
+        v.last_change_count = 1i64
+        return true
+    }
+    if key == "o" {
+        let cur = vn_cursor_ed(& * ed)
+        let al = v.visual_anchor_line
+        let ac = v.visual_anchor_col
+        v.visual_anchor_line = cur.line
+        v.visual_anchor_col = cur.col
+        vn_caret_ed(&mut * ed, Position::new(al, ac))
+        if v.mode == VIM_VISUAL_LINE {
+            vn_sync_visual_selection_ed(&mut * ed, & * v)
+        }
+        return true
+    }
+    if key == "g" {
+        v.pending_prefix = "g"
+        v.count = count
+        return true
+    }
+    if v.pending_prefix == "g" {
+        v.pending_prefix = ""
+        let k2 = if key == "g" { "gg" } else { key }
+        let target = vn_motion_target(&mut * ed, & * v, k2, count, find_char)
+        vn_caret_ed(&mut * ed, target)
+        vn_sync_visual_selection_ed(&mut * ed, & * v)
+        return true
+    }
+    if key == "f" || key == "F" || key == "t" || key == "T" {
+        v.pending_prefix = key
+        return true
+    }
+    let target = vn_motion_target(&mut * ed, & * v, key, count, find_char)
+    vn_caret_ed(&mut * ed, target)
+    vn_sync_visual_selection_ed(&mut * ed, & * v)
+    return true
+}
+
+// ============================================================================
+// Normal / Insert / Command 分发
+// ============================================================================
+
+fn vn_repeat_last(ed: &mut Editor, v: &mut VimState): bool {
+    if v.last_change_op.len() == 0 {
+        v.status_message = "Vim: no change to repeat"
+        return false
+    }
+    let op = v.last_change_op
+    let motion = v.last_change_motion
+    let count = v.last_change_count
+    if op == "x" {
+        return vn_delete_chars(&mut * ed, &mut * v, true, count)
+    }
+    if op == "X" {
+        return vn_delete_chars(&mut * ed, &mut * v, false, count)
+    }
+    if op == "p" {
+        return vn_paste(&mut * ed, &mut * v, true, count)
+    }
+    if op == "r" {
+        // 重复替换字符：无保存替换字符时提示。
+        v.status_message = "Vim: repeat r unsupported"
+        return false
+    }
+    if motion == "visual" {
+        v.status_message = "Vim: repeat visual unsupported"
+        return false
+    }
+    let r = vn_motion_range(&mut * ed, & * v, motion, count, "")
+    if r.valid {
+        return vn_apply_operator(&mut * ed, &mut * v, op, &r, motion, count, "")
+    }
+    return false
+}
+
+fn vn_enter_insert(ed: &mut Editor, v: &mut VimState, kind: str, count: i64): bool {
+    if !vn_has(& * ed) {
+        return false
+    }
+    let ai = ed.workspace.active
+    let cur = {
+        let doc = &ed.docs[ai]
+        vn_cursor(& * doc)
+    }
+    if kind == "i" {
+        v.mode = VIM_INSERT
+        return true
+    }
+    if kind == "a" {
+        let n = {
+            let doc = &ed.docs[ai]
+            vn_line_end(& * doc, cur.line)
+        }
+        let mut c = cur.col
+        if n > 0usize && c < n {
+            c = c + 1usize
+        }
+        vn_caret_ed(&mut * ed, Position::new(cur.line, c))
+        v.mode = VIM_INSERT
+        return true
+    }
+    if kind == "I" {
+        let col = {
+            let doc = &ed.docs[ai]
+            vn_first_nonblank(& * doc, cur.line)
+        }
+        vn_caret_ed(&mut * ed, Position::new(cur.line, col))
+        v.mode = VIM_INSERT
+        return true
+    }
+    if kind == "A" {
+        let col = {
+            let doc = &ed.docs[ai]
+            vn_line_end(& * doc, cur.line)
+        }
+        vn_caret_ed(&mut * ed, Position::new(cur.line, col))
+        v.mode = VIM_INSERT
+        return true
+    }
+    if kind == "o" {
+        let last = {
+            let doc = &ed.docs[ai]
+            vn_line_count(& * doc) - 1usize
+        }
+        if cur.line >= last {
+            let col = {
+                let doc = &ed.docs[ai]
+                vn_line_end(& * doc, cur.line)
+            }
+            {
+                let doc = &mut ed.docs[ai]
+                doc.set_caret(Position::new(cur.line, col))
+                let _ = doc.insert_text("\n")
+            }
+            vn_caret_ed(&mut * ed, Position::new(cur.line + 1usize, 0usize))
+        } else {
+            {
+                let doc = &mut ed.docs[ai]
+                doc.set_caret(Position::new(cur.line + 1usize, 0usize))
+                let _ = doc.insert_text("\n")
+            }
+            vn_caret_ed(&mut * ed, Position::new(cur.line + 1usize, 0usize))
+        }
+        v.mode = VIM_INSERT
+        v.last_change_op = "p"
+        v.last_change_motion = ""
+        v.last_change_count = count
+        return true
+    }
+    if kind == "O" {
+        {
+            let doc = &mut ed.docs[ai]
+            doc.set_caret(Position::new(cur.line, 0usize))
+            let _ = doc.insert_text("\n")
+            doc.set_caret(Position::new(cur.line, 0usize))
+        }
+        v.mode = VIM_INSERT
+        return true
+    }
+    v.mode = VIM_INSERT
+    return true
+}
+fn vn_handle_normal(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool, count_raw: i64, find_char: str): bool {
+    // 计数累积
+    if key.len() == 1usize {
+        let b = key[0]
+        if b >= 49u8 && b <= 57u8 {
+            v.count = v.count * 10i64 + (b - 48u8) as i64
+            return true
+        }
+        if b == 48u8 && v.count == 0i64 && v.pending_count == 0i64 && v.pending_op.len() == 0 {
+            // 0 作为行首移动
+        } else if b == 48u8 && (v.count > 0i64 || v.pending_prefix.len() > 0) {
+            v.count = v.count * 10i64
+            return true
+        }
+    }
+    if v.waiting_register {
+        v.waiting_register = false
+        if key.len() == 1usize && ((key[0] >= 97u8 && key[0] <= 122u8) || (key[0] >= 65u8 && key[0] <= 90u8) || (key[0] >= 48u8 && key[0] <= 57u8) || key == "\"") {
+            v.pending_register = key
+            return true
+        }
+        v.pending_prefix = ""
+        return true
+    }
+    if key == "\"" && v.pending_op.len() == 0 && v.pending_prefix.len() == 0 {
+        v.waiting_register = true
+        return true
+    }
+    if !vn_has(& * ed) {
+        vn_clear_pending(&mut * v)
+        return false
+    }
+    // 操作符前缀与动作前缀
+    if v.pending_prefix == "g" {
+        v.pending_prefix = ""
+        let k2 = if key == "g" { "gg" } else if key == "J" { "gJ" } else { key }
+        let cnt = vn_take_count(&mut * v)
+        if k2 == "gg" || k2 == "gJ" {
+            let r = vn_motion_range(&mut * ed, & * v, "gg", cnt, "")
+            if v.pending_op.len() > 0 {
+                let op = v.pending_op
+                let reg = v.pending_register
+                v.pending_op = ""
+                let _ = vn_apply_operator(&mut * ed, &mut * v, op, &r, "gg", cnt, reg);
+                v.pending_register = "";
+                return true
+            }
+            let target = vn_motion_target(&mut * ed, & * v, "gg", cnt, "")
+            vn_caret_ed(&mut * ed, target)
+            return true
+        }
+        vn_clear_pending(&mut * v)
+        return true
+    }
+    if v.pending_prefix == "i" || v.pending_prefix == "a" {
+        let around = v.pending_prefix == "a"
+        v.pending_prefix = ""
+        let obj = key
+        let cnt = vn_take_count(&mut * v)
+        let r = vn_text_object(&mut * ed, obj, around)
+        if !r.valid {
+            let _ = cnt
+            vn_clear_pending(&mut * v)
+            return true
+        }
+        if v.pending_op.len() > 0 {
+            let op = v.pending_op
+            let reg = v.pending_register
+            v.pending_op = ""
+            let _ = vn_apply_operator(&mut * ed, &mut * v, op, &r, "i" + obj, cnt, reg);
+            v.pending_register = "";
+            return true
+        }
+        if v.mode == VIM_NORMAL {
+            // 普通模式下的文本对象选择：进入 Visual。
+            let vn_ai_16 = ed.workspace.active
+            let doc = &mut ed.docs[vn_ai_16]
+            let cur = vn_cursor(& * doc)
+            v.visual_anchor_line = r.start.line
+            v.visual_anchor_col = r.start.col
+            vn_caret_ed(&mut * ed, Position::new(r.end.line, if r.end.col > 0usize { r.end.col - 1usize } else { 0usize }))
+            let _ = cur
+            v.mode = VIM_VISUAL
+        }
+        return true
+    }
+    if v.pending_prefix == "f" || v.pending_prefix == "F" || v.pending_prefix == "t" || v.pending_prefix == "T" {
+        let fk = v.pending_prefix
+        v.pending_prefix = ""
+        let cnt = vn_take_count(&mut * v)
+        v.last_find = fk
+        v.last_find_char = key
+        let r = vn_motion_range(&mut * ed, & * v, fk, cnt, key)
+        if v.pending_op.len() > 0 {
+            let op = v.pending_op
+            let reg = v.pending_register
+            v.pending_op = ""
+            let _ = vn_apply_operator(&mut * ed, &mut * v, op, &r, fk, cnt, reg);
+            v.pending_register = "";
+            return true
+        }
+        let target = vn_motion_target(&mut * ed, & * v, fk, cnt, key)
+        vn_caret_ed(&mut * ed, target)
+        return true
+    }
+    if v.pending_prefix == "r" {
+        v.pending_prefix = ""
+        let cnt = vn_take_count(&mut * v)
+        return vn_replace_char(&mut * ed, &mut * v, key, cnt)
+    }
+    if v.pending_op.len() > 0 {
+        let op = v.pending_op
+        let mut big_obj = false
+        let _ = big_obj
+        if v.pending_prefix == "" && (key == "i" || key == "a") {
+            v.pending_prefix = key
+            return true
+        }
+        if key == op && (op == "d" || op == "c" || op == "y" || op == ">" || op == "<" || op == "=") {
+            let cnt = vn_take_count(&mut * v)
+            let vn_ai_17 = ed.workspace.active
+            let doc = &mut ed.docs[vn_ai_17]
+            let cur = vn_cursor(& * doc)
+            let end_line = cur.line + cnt as usize - 1usize
+            let rr = vn_linewise_range(& * doc, cur.line, end_line)
+            let reg = v.pending_register
+            v.pending_op = ""
+            v.pending_register = ""
+            if op == "c" {
+                let ok = vn_enter_insert(&mut * ed, &mut * v, "cc", cnt);
+                let _ = ok;
+                v.last_change_op = "c";
+                v.last_change_motion = "cc";
+                v.last_change_count = cnt;
+                return true
+            }
+            return vn_apply_operator(&mut * ed, &mut * v, op, &rr, op, cnt, reg)
+        }
+        if key == "g" {
+            v.pending_prefix = "g"
+            return true
+        }
+        if key == "f" || key == "F" || key == "t" || key == "T" {
+            v.pending_prefix = key
+            return true
+        }
+        let cnt = vn_take_count(&mut * v)
+        let r = vn_motion_range(&mut * ed, & * v, key, cnt, "")
+        let reg = v.pending_register
+        v.pending_op = ""
+        v.pending_register = ""
+        if !r.valid {
+            return true
+        }
+        let _ = vn_apply_operator(&mut * ed, &mut * v, op, &r, key, cnt, reg);
+        return true
+    }
+    // 无操作符：普通移动 / 编辑命令
+    if key == "d" || key == "c" || key == "y" || key == ">" || key == "<" || key == "=" {
+        v.pending_op = key
+        v.pending_count = v.count
+        v.count = 0i64
+        return true
+    }
+    if key == "g" || key == "f" || key == "F" || key == "t" || key == "T" || key == "r" {
+        v.pending_prefix = key
+        return true
+    }
+    if key == "i" || key == "a" || key == "I" || key == "A" || key == "o" || key == "O" || key == "s" || key == "S" || key == "C" || key == "D" || key == "cc" {
+        let cnt = vn_take_count(&mut * v)
+        return vn_enter_insert(&mut * ed, &mut * v, key, cnt)
+    }
+    if key == "x" {
+        let cnt = vn_take_count(&mut * v)
+        return vn_delete_chars(&mut * ed, &mut * v, true, cnt)
+    }
+    if key == "X" {
+        let cnt = vn_take_count(&mut * v)
+        return vn_delete_chars(&mut * ed, &mut * v, false, cnt)
+    }
+    if key == "p" {
+        let cnt = vn_take_count(&mut * v)
+        let reg = v.pending_register
+        v.pending_register = ""
+        if reg.len() > 0 {
+            let pair = vn_register_get(& * v, reg)
+            v.yank_text = pair.0
+            v.yank_linewise = pair.1
+        }
+        return vn_paste(&mut * ed, &mut * v, true, cnt)
+    }
+    if key == "P" {
+        let cnt = vn_take_count(&mut * v)
+        return vn_paste(&mut * ed, &mut * v, false, cnt)
+    }
+    if key == "u" {
+        let ok = ed.docs[ed.workspace.active].undo()
+        vn_clear_pending(&mut * v)
+        return ok
+    }
+    if key == "<C-r>" || (ctrl && key == "r") {
+        let ok = ed.docs[ed.workspace.active].redo()
+        vn_clear_pending(&mut * v)
+        return ok
+    }
+    if key == "." {
+        let _ = vn_take_count(&mut * v)
+        return vn_repeat_last(&mut * ed, &mut * v)
+    }
+    if key == "v" {
+        let cur = vn_cursor_ed(& * ed)
+        v.mode = VIM_VISUAL
+        v.visual_anchor_line = cur.line
+        v.visual_anchor_col = cur.col
+        vn_clear_pending(&mut * v)
+        return true
+    }
+    if key == "V" {
+        let cur = vn_cursor_ed(& * ed)
+        v.mode = VIM_VISUAL_LINE
+        v.visual_anchor_line = cur.line
+        v.visual_anchor_col = 0usize
+        vn_clear_pending(&mut * v)
+        vn_sync_visual_selection_ed(&mut * ed, & * v)
+        return true
+    }
+    if key == ":" {
+        v.mode = VIM_COMMAND
+        v.command_kind = ":"
+        v.command_line = ""
+        vn_clear_pending(&mut * v)
+        return true
+    }
+    if key == "/" || key == "?" {
+        v.mode = VIM_COMMAND
+        v.command_kind = key
+        v.command_line = ""
+        vn_clear_pending(&mut * v)
+        return true
+    }
+    if key == "n" || key == "N" {
+        let cnt = vn_take_count(&mut * v)
+        let _ = cnt
+        if v.last_search.len() > 0 {
+            let back = if key == "n" { v.last_search_backward } else { !v.last_search_backward }
+            return vn_search(&mut * ed, &mut * v, v.last_search, back)
+        }
+        return true
+    }
+    if key == ";" || key == "," {
+        if v.last_find.len() > 0 && v.last_find_char.len() > 0 {
+            let fk = if key == ";" {
+                v.last_find
+            } else if v.last_find == "f" {
+                "F"
+            } else if v.last_find == "F" {
+                "f"
+            } else if v.last_find == "t" {
+                "T"
+            } else {
+                "t"
+            }
+            let cnt = vn_take_count(&mut * v)
+            let target = vn_motion_target(&mut * ed, & * v, fk, cnt, v.last_find_char)
+            vn_caret_ed(&mut * ed, target)
+        }
+        return true
+    }
+    // 普通移动
+    let is_motion = key == "h" || key == "j" || key == "k" || key == "l" || key == "w" || key == "W" || key == "b" || key == "B" || key == "e" || key == "E" || key == "0" || key == "^" || key == "$" || key == "G" || key == "H" || key == "M" || key == "L" || key == "{" || key == "}" || key == "%" || key == "+" || key == "-" || key == " " || key == "<Left>" || key == "<Right>" || key == "<Up>" || key == "<Down>" || key == "<Home>" || key == "<End>" || key == "<PgUp>" || key == "<PgDn>" || key == "<Enter>"
+    if is_motion {
+        let cnt = vn_take_count(&mut * v)
+        let target = vn_motion_target(&mut * ed, & * v, key, cnt, "")
+        vn_caret_ed(&mut * ed, target)
+        return true
+    }
+    vn_clear_pending(&mut * v)
+    return false
+}
+
+fn vn_handle_command(ed: &mut Editor, v: &mut VimState, key: str, count_raw: i64, find_char: str): bool {
+    let _ = count_raw
+    let _ = find_char
+    if key == "<Esc>" {
+        v.command_line = ""
+        v.command_kind = ""
+        v.mode = VIM_NORMAL
+        return true
+    }
+    if key == "<Enter>" {
+        if v.command_kind == "/" {
+            let q = v.command_line
+            v.command_line = ""
+            v.command_kind = ""
+            v.mode = VIM_NORMAL
+            let _ = vn_search(&mut * ed, &mut * v, q, false);
+            return true
+        }
+        if v.command_kind == "?" {
+            let q = v.command_line
+            v.command_line = ""
+            v.command_kind = ""
+            v.mode = VIM_NORMAL
+            let _ = vn_search(&mut * ed, &mut * v, q, true);
+            return true
+        }
+        let raw = v.command_line
+        vn_execute_command(&mut * ed, &mut * v, raw);
+        return true
+    }
+    if key == "<Backspace>" {
+        let n = v.command_line.len_chars()
+        if n > 0usize {
+            v.command_line = vn_slice_chars(v.command_line, 0usize, n - 1usize)
+        } else {
+            v.command_kind = ""
+            v.mode = VIM_NORMAL
+        }
+        return true
+    }
+    if key.len() == 1usize {
+        v.command_line = v.command_line + key
+        return true
+    }
+    return true
+}
+
+/// 核心按键入口：`key` 为单字符或 `<Esc>`/`<Enter>`/`<Backspace>`/方向键等标记文本。
+pub fn vim_feed_key(ed: &mut Editor, v: &mut VimState, key: str, ctrl: bool): bool {
+    if !ed.vim_enabled {
+        return false
+    }
+    let count_raw = v.count
+    if v.mode == VIM_INSERT {
+        if key == "<Esc>" || (ctrl && key == "[") {
+            let vn_ai_18 = ed.workspace.active
+            let doc = &mut ed.docs[vn_ai_18]
+            let cur = vn_cursor(& * doc)
+            if cur.col > 0usize {
+                vn_caret_ed(&mut * ed, Position::new(cur.line, cur.col - 1usize))
+            }
+            v.mode = VIM_NORMAL
+            vn_clear_pending(&mut * v)
+            v.status_message = ""
+            let _ = count_raw
+            return true
+        }
+        return false
+    }
+    if v.mode == VIM_COMMAND {
+        return vn_handle_command(&mut * ed, &mut * v, key, count_raw, "")
+    }
+    if v.mode == VIM_VISUAL || v.mode == VIM_VISUAL_LINE {
+        // 计数/寄存器/查找前缀在 Visual 中复用有限字段。
+        if key.len() == 1usize {
+            let b = key[0]
+            if b >= 49u8 && b <= 57u8 {
+                v.count = v.count * 10i64 + (b - 48u8) as i64
+                return true
+            }
+        }
+        let cnt = if v.count > 0i64 { v.count } else { 1i64 }
+        let mut fchar = ""
+        if v.pending_prefix == "f" || v.pending_prefix == "F" || v.pending_prefix == "t" || v.pending_prefix == "T" {
+            fchar = key
+            let fk = v.pending_prefix
+            v.pending_prefix = ""
+            let cur = if vn_has(& * ed) { vn_cursor_ed(& * ed) } else { Position::zero() }
+            let target = vn_motion_target(&mut * ed, & * v, fk, cnt, fchar)
+            v.count = 0i64
+            vn_caret_ed(&mut * ed, target)
+            vn_sync_visual_selection_ed(&mut * ed, & * v)
+            let _ = cur
+            return true
+        }
+        let consumed = vn_handle_visual(&mut * ed, &mut * v, key, cnt, fchar, ctrl);
+        if !(key == "g" || key == "f" || key == "F" || key == "t" || key == "T") {
+            v.count = 0i64
+        }
+        return consumed
+    }
+    if v.mode == VIM_NORMAL {
+        return vn_handle_normal(&mut * ed, &mut * v, key, ctrl, count_raw, find_char_placeholder());
+    }
+    return false
+}
+
+fn find_char_placeholder(): str {
+    return ""
+}
+
+/// 进入 Vim（Normal 模式），重置临时状态。
+pub fn vim_reset(v: &mut VimState) {
+    let mut regs: Vec<(str, str)> = Vec::new()
+    let mut ri = 0usize
+    while ri < v.registers.len() {
+        regs.push((v.registers[ri].0 + "", v.registers[ri].1 + ""))
+        ri = ri + 1usize
+    }
+    let keep_yank = v.yank_text
+    let keep_lw = v.yank_linewise
+    let keep_ls = v.last_search
+    let keep_lsb = v.last_search_backward
+    let mut nv = vim_state_new()
+    nv.registers = regs
+    nv.yank_text = keep_yank
+    nv.yank_linewise = keep_lw
+    nv.last_search = keep_ls
+    nv.last_search_backward = keep_lsb
+    *v = nv
+}
+
+/// 无头/测试用纯字符输入：把字符串逐字符送入 Normal/Visual/Command 模式。
+pub fn vim_feed_text(ed: &mut Editor, seq: str): bool {
+    let mut consumed = false
+    for c in seq.chars() {
+        let k = vn_char_str(c)
+        let handled = vim_feed_key(&mut * ed, &mut ed.vim, k, false)
+        if handled {
+            consumed = true
+        } else if ed.vim_enabled && ed.vim.mode == VIM_INSERT {
+            let ai = ed.workspace.active
+            let _ = ed.docs[ai].insert_text(k)
+            consumed = true
+        }
+    }
+    return consumed
+}
+
+/// 把 macOS 虚拟键码/文本转成引擎按键标记（`<Esc>`、`<Enter>` 等）。
+pub fn vim_key_token(code: i32, text: str): str {
+    if code == 36 || code == 76 {
+        return "<Enter>"
+    }
+    if code == 53 {
+        return "<Esc>"
+    }
+    if code == 51 {
+        return "<Backspace>"
+    }
+    if code == 48 {
+        return " "
+    }
+    if code == 123 {
+        return "<Left>"
+    }
+    if code == 124 {
+        return "<Right>"
+    }
+    if code == 125 {
+        return "<Down>"
+    }
+    if code == 126 {
+        return "<Up>"
+    }
+    if code == 115 {
+        return "<Home>"
+    }
+    if code == 119 {
+        return "<End>"
+    }
+    if code == 116 {
+        return "<PgUp>"
+    }
+    if code == 121 {
+        return "<PgDn>"
+    }
+    if code == 117 {
+        return "<Del>"
+    }
+    if text.len() > 0 {
+        return text
+    }
+    return match code {
+        0 => "a", 11 => "b", 8 => "c", 2 => "d", 14 => "e", 3 => "f", 5 => "g", 4 => "h",
+        34 => "i", 38 => "j", 40 => "k", 37 => "l", 46 => "m", 45 => "n", 31 => "o", 35 => "p",
+        12 => "q", 15 => "r", 1 => "s", 17 => "t", 32 => "u", 9 => "v", 13 => "w", 7 => "x",
+        16 => "y", 6 => "z",
+        18 => "1", 19 => "2", 20 => "3", 21 => "4", 23 => "5", 22 => "6", 26 => "7", 28 => "8",
+        25 => "9", 29 => "0", 27 => "-", 24 => "=", 33 => "[", 30 => "]", 42 => "\\", 41 => ";",
+        39 => "'", 43 => ",", 47 => ".", 44 => "/", 50 => "`",
+        _ => "",
+    }
+}

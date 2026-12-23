@@ -32,6 +32,13 @@ pub struct Config {
     pub format_on_save: bool,
     /// 键位覆盖（action id → 键位字符串，按出现顺序应用）。
     pub keymap: Vec<(str, str)>,
+    /// Vim 模式开关（默认关闭）。
+    pub vim_enabled: bool,
+    /// 终端 shell（空串使用默认 /bin/sh）与回滚行数。
+    pub terminal_shell: str,
+    pub terminal_scrollback: usize,
+    /// 远端主机候选（`remote.hosts`，CLI `--remote` 亦可直接指定目标）。
+    pub remote_hosts: Vec<str>,
 }
 
 /// 工作区配置加载结果：保留是否找到文件、实际路径与错误信息。
@@ -44,7 +51,7 @@ pub struct ConfigRead {
 
 pub fn default_config(): Config {
     let mut km: Vec<(str, str)> = Vec::new()
-    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: km }
+    return Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: km, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
 }
 
 /// 工作区根的配置文件路径。
@@ -91,6 +98,77 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
             match val {
                 Json::Bool(b) => { cfg.format_on_save = b },
                 _ => { return Result::Err("format_on_save must be a boolean") },
+            }
+        } else if key == "vim" {
+            match val {
+                Json::Object(pairs) => {
+                    let mut vi = 0usize
+                    while vi < pairs.len() {
+                        let vp = &pairs[vi]
+                        if vp.0 == "enabled" {
+                            match &vp.1 {
+                                Json::Bool(b) => { cfg.vim_enabled = b },
+                                _ => { return Result::Err("vim.enabled must be a boolean") },
+                            }
+                        }
+                        vi = vi + 1usize
+                    }
+                },
+                _ => { return Result::Err("vim must be an object") },
+            }
+        } else if key == "terminal" {
+            match val {
+                Json::Object(pairs) => {
+                    let mut ti = 0usize
+                    while ti < pairs.len() {
+                        let tp = &pairs[ti]
+                        if tp.0 == "shell" {
+                            match &tp.1 {
+                                Json::Str(s) => { cfg.terminal_shell = s },
+                                _ => { return Result::Err("terminal.shell must be a string") },
+                            }
+                        } else if tp.0 == "scrollback" {
+                            match &tp.1 {
+                                Json::Number(num, _) => {
+                                    let n = num as i64
+                                    if n < 100i64 {
+                                        return Result::Err("terminal.scrollback must be >= 100")
+                                    }
+                                    cfg.terminal_scrollback = n as usize
+                                },
+                                _ => { return Result::Err("terminal.scrollback must be a number") },
+                            }
+                        }
+                        ti = ti + 1usize
+                    }
+                },
+                _ => { return Result::Err("terminal must be an object") },
+            }
+        } else if key == "remote" {
+            match val {
+                Json::Object(pairs) => {
+                    let mut ri = 0usize
+                    while ri < pairs.len() {
+                        let rp = &pairs[ri]
+                        if rp.0 == "hosts" {
+                            match &rp.1 {
+                                Json::Array(items) => {
+                                    let mut hi = 0usize
+                                    while hi < items.len() {
+                                        match items[hi].as_str() {
+                                            Option::Some(s) => { cfg.remote_hosts.push(s) },
+                                            Option::None => { return Result::Err("remote.hosts entries must be strings") },
+                                        }
+                                        hi = hi + 1usize
+                                    }
+                                },
+                                _ => { return Result::Err("remote.hosts must be an array") },
+                            }
+                        }
+                        ri = ri + 1usize
+                    }
+                },
+                _ => { return Result::Err("remote must be an object") },
             }
         } else if key == "keymap" {
             match val {

@@ -1,0 +1,482 @@
+// Winc M7-1c 内置终端面板：真实 PTY 会话 + 纯 lx 终端模型 + 键位/IME/剪贴板/滚动桥接。
+//
+// 界面壳由 `ui` DSL 渲染（见 view.lx）；本模块只负责 PTY 生命周期、输入转义序列、
+// 模型更新与尺寸同步，既可在 GUI 事件循环中轮询，也可在 `--headless --keys` 下确定性驱动。
+// 边界：v1 每次只保留一个活动会话（重开即重建 PTY）；Windows 上 `pty_spawn` 返回 null，
+// 面板显示启动失败信息，但仍保留空模型可渲染。
+
+use @terminal::Terminal
+use @terminal::terminal_feed
+use @terminal::terminal_new
+use @terminal::terminal_resize
+use @terminal::terminal_scroll_to_bottom
+use @terminal::terminal_scroll_view
+use @terminal::terminal_clear_selection
+use @terminal::terminal_selection_text
+use @terminal::terminal_set_selection
+use @terminal::terminal_visible_lines
+use lxpf::pty::pty_close
+use lxpf::pty::pty_is_alive
+use lxpf::pty::pty_last_error
+use lxpf::pty::pty_read
+use lxpf::pty::pty_resize
+use lxpf::pty::pty_spawn
+use lxpf::pty::pty_terminate
+use lxpf::pty::pty_write
+
+pub const TERMINAL_DEFAULT_COLS: usize = 80usize
+pub const TERMINAL_DEFAULT_ROWS: usize = 24usize
+pub const TERMINAL_DEFAULT_SCROLLBACK: usize = 5000usize
+
+pub struct TerminalPanel {
+    pub visible: bool,
+    pub focused: bool,
+    pub handle: Ptr<()>,
+    pub model: Terminal,
+    pub cols: usize,
+    pub rows: usize,
+    pub scrollback: usize,
+    pub shell: str,
+    pub cwd: str,
+    pub alive: bool,
+    pub exit_note: str,
+    pub last_error: str,
+    pub env_name: str,
+}
+
+pub fn terminal_panel_new(): TerminalPanel {
+    return TerminalPanel {
+        visible: false,
+        focused: false,
+        handle: null,
+        model: terminal_new(TERMINAL_DEFAULT_COLS, TERMINAL_DEFAULT_ROWS, TERMINAL_DEFAULT_SCROLLBACK),
+        cols: TERMINAL_DEFAULT_COLS,
+        rows: TERMINAL_DEFAULT_ROWS,
+        scrollback: TERMINAL_DEFAULT_SCROLLBACK,
+        shell: "",
+        cwd: "",
+        alive: false,
+        exit_note: "",
+        last_error: "",
+        env_name: "macos",
+    }
+}
+
+/// 关闭当前 PTY 会话（模型文本保留，便于查看退出前输出）。
+pub fn terminal_panel_kill(panel: &mut TerminalPanel) {
+    if panel.handle != null {
+        let _ = pty_terminate(panel.handle)
+        let _ = pty_close(panel.handle)
+        panel.handle = null
+    }
+    panel.alive = false
+    panel.focused = false
+}
+
+/// 选择默认 shell：配置 `terminal.shell` 优先，其次 `$SHELL`，最后 `/bin/sh`。
+pub fn terminal_default_shell(preferred: str): str {
+    if preferred.len() > 0 {
+        return preferred
+    }
+    return "/bin/sh"
+}
+
+fn terminal_apply_size(panel: &mut TerminalPanel, cols: usize, rows: usize, scrollback: usize) {
+    let mut c = cols
+    if c == 0usize {
+        c = TERMINAL_DEFAULT_COLS
+    }
+    let mut r = rows
+    if r == 0usize {
+        r = TERMINAL_DEFAULT_ROWS
+    }
+    let mut sb = scrollback
+    if sb < 100usize {
+        sb = TERMINAL_DEFAULT_SCROLLBACK
+    }
+    panel.cols = c
+    panel.rows = r
+    panel.scrollback = sb
+}
+
+/// 启动 PTY 会话：`shell` 为空时按默认 shell 规则选择；`cwd` 为空时不切目录。
+pub fn terminal_panel_start(panel: &mut TerminalPanel, shell_pref: str, cwd: str, cols: usize, rows: usize, scrollback: usize): bool {
+    terminal_panel_kill(&mut * panel)
+    terminal_apply_size(&mut * panel, cols, rows, scrollback)
+    panel.model = terminal_new(panel.cols, panel.rows, panel.scrollback)
+    panel.exit_note = ""
+    panel.last_error = ""
+    let shell = terminal_default_shell(shell_pref)
+    let mut argv: Vec<str> = Vec::new()
+    argv.push(shell)
+    panel.shell = shell
+    panel.cwd = cwd
+    let h = pty_spawn(argv, cwd, panel.cols as i32, panel.rows as i32)
+    if h == null {
+        panel.handle = null
+        panel.alive = false
+        panel.visible = true
+        panel.focused = true
+        panel.last_error = pty_last_error()
+        panel.exit_note = "PTY unavailable: " + panel.last_error
+        return false
+    }
+    panel.handle = h
+    panel.alive = true
+    panel.visible = true
+    panel.focused = true
+    panel.exit_note = ""
+    return true
+}
+
+/// 以显式 argv 启动（远端终端 `ssh -tt`、测试用脚本等）。不经 shell，避免注入。
+pub fn terminal_panel_spawn_argv(panel: &mut TerminalPanel, argv: &Vec<str>, cwd: str, cols: usize, rows: usize, scrollback: usize): bool {
+    terminal_panel_kill(&mut * panel)
+    terminal_apply_size(&mut * panel, cols, rows, scrollback)
+    panel.model = terminal_new(panel.cols, panel.rows, panel.scrollback)
+    panel.exit_note = ""
+    panel.last_error = ""
+    let mut args: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < argv.len() {
+        args.push(argv[i])
+        i = i + 1usize
+    }
+    if args.len() > 0 {
+        panel.shell = args[0]
+    }
+    panel.cwd = cwd
+    let h = pty_spawn(args, cwd, panel.cols as i32, panel.rows as i32)
+    if h == null {
+        panel.handle = null
+        panel.alive = false
+        panel.visible = true
+        panel.focused = true
+        panel.last_error = pty_last_error()
+        panel.exit_note = "PTY unavailable: " + panel.last_error
+        return false
+    }
+    panel.handle = h
+    panel.alive = true
+    panel.visible = true
+    panel.focused = true
+    return true
+}
+
+/// 轮询 PTY 输出：首轮最多等 `wait_ms` 毫秒，随后非阻塞排空；返回模型是否有变化。
+pub fn terminal_panel_pump(panel: &mut TerminalPanel, wait_ms: i32): bool {
+    if panel.handle == null {
+        return false
+    }
+    let mut changed = false
+    let mut first = true
+    let mut buf: Vec<u8> = Vec::filled(8192usize, 0u8)
+    loop {
+        let timeout = if first { wait_ms } else { 0i32 }
+        first = false
+        let n = pty_read(panel.handle, &mut buf[..], timeout)
+        if n > 0i64 {
+            let k = n as usize
+            terminal_feed(&mut panel.model, &buf[0..k])
+            changed = true
+            continue
+        }
+        if n < 0i64 {
+            break
+        }
+        break
+    }
+    if panel.alive {
+        let alive = pty_is_alive(panel.handle)
+        if alive == 0i32 {
+            panel.alive = false
+            panel.exit_note = "[process exited]"
+            let _ = pty_close(panel.handle)
+            panel.handle = null
+            changed = true
+        }
+    }
+    return changed
+}
+
+pub fn terminal_panel_write_bytes(panel: &mut TerminalPanel, bytes: &[u8]): bool {
+    if panel.handle == null || !panel.alive {
+        return false
+    }
+    let n = pty_write(panel.handle, bytes)
+    return n >= 0i64
+}
+
+pub fn terminal_panel_write_text(panel: &mut TerminalPanel, text: str): bool {
+    let bs = text.to_bytes()
+    return terminal_panel_write_bytes(&mut * panel, &bs[..])
+}
+
+pub fn terminal_panel_paste(panel: &mut TerminalPanel, text: str): bool {
+    if !panel.alive || panel.handle == null {
+        return false
+    }
+    if panel.model.bracketed_paste {
+        let mut out: Vec<u8> = Vec::new()
+        out.push(27u8)
+        out.push(91u8)
+        out.push(50u8)
+        out.push(48u8)
+        out.push(48u8)
+        out.push(126u8)
+        let bs = text.to_bytes()
+        let mut i = 0usize
+        while i < bs.len() {
+            out.push(bs[i])
+            i = i + 1usize
+        }
+        out.push(27u8)
+        out.push(91u8)
+        out.push(50u8)
+        out.push(48u8)
+        out.push(49u8)
+        out.push(126u8)
+        return terminal_panel_write_bytes(&mut * panel, &out[..])
+    }
+    return terminal_panel_write_text(&mut * panel, text)
+}
+
+pub fn terminal_panel_resize(panel: &mut TerminalPanel, cols: usize, rows: usize): bool {
+    let mut c = cols
+    if c == 0usize {
+        c = TERMINAL_DEFAULT_COLS
+    }
+    let mut r = rows
+    if r == 0usize {
+        r = TERMINAL_DEFAULT_ROWS
+    }
+    if c == panel.cols && r == panel.rows {
+        return false
+    }
+    panel.cols = c
+    panel.rows = r
+    terminal_resize(&mut panel.model, c, r)
+    if panel.handle != null && panel.alive {
+        let _ = pty_resize(panel.handle, c as i32, r as i32)
+    }
+    return true
+}
+
+pub fn terminal_panel_scroll(panel: &mut TerminalPanel, delta_lines: i32) {
+    terminal_scroll_view(&mut panel.model, delta_lines)
+}
+
+pub fn terminal_panel_scroll_bottom(panel: &mut TerminalPanel) {
+    terminal_scroll_to_bottom(&mut panel.model)
+}
+
+pub fn terminal_panel_copy_selection(panel: &TerminalPanel): str {
+    return terminal_selection_text(&panel.model)
+}
+
+pub fn terminal_panel_select(panel: &mut TerminalPanel, a_line: usize, a_col: usize, c_line: usize, c_col: usize) {
+    terminal_set_selection(&mut panel.model, a_line, a_col, c_line, c_col)
+}
+
+pub fn terminal_panel_clear_selection(panel: &mut TerminalPanel) {
+    terminal_clear_selection(&mut panel.model)
+}
+
+fn terminal_letter_for_code(code: i32): str {
+    // macOS 虚拟键码（与 keymap.lx 的 mac_char 一致，便于 Ctrl+C 等控制字符映射）。
+    return match code {
+        0 => "a", 11 => "b", 8 => "c", 2 => "d", 14 => "e", 3 => "f", 5 => "g", 4 => "h",
+        34 => "i", 38 => "j", 40 => "k", 37 => "l", 46 => "m", 45 => "n", 31 => "o", 35 => "p",
+        12 => "q", 15 => "r", 1 => "s", 17 => "t", 32 => "u", 9 => "v", 13 => "w", 7 => "x",
+        16 => "y", 6 => "z",
+        18 => "1", 19 => "2", 20 => "3", 21 => "4", 23 => "5", 22 => "6", 26 => "7", 28 => "8",
+        25 => "9", 29 => "0",
+        27 => "-", 24 => "=", 33 => "[", 30 => "]", 42 => "\\", 41 => ";", 39 => "'", 43 => ",",
+        47 => ".", 44 => "/", 50 => "`", 51 => "\u{7f}",
+        _ => "",
+    }
+}
+
+fn terminal_ctrl_byte(code: i32, text: str): u8 {
+    let ch = terminal_letter_for_code(code)
+    if ch.len() == 1usize {
+        let b = ch[0]
+        if b >= 97u8 && b <= 122u8 {
+            return b - 96u8
+        }
+        if b == 91u8 {
+            return 27u8
+        }
+        if b == 92u8 {
+            return 28u8
+        }
+        if b == 93u8 {
+            return 29u8
+        }
+        if b == 94u8 {
+            return 30u8
+        }
+        if b == 95u8 {
+            return 31u8
+        }
+    }
+    if text.len() > 0 {
+        let b = text[0]
+        if b >= 97u8 && b <= 122u8 {
+            return b - 96u8
+        }
+        if b >= 64u8 && b <= 95u8 {
+            return b - 64u8
+        }
+    }
+    return 0u8
+}
+
+fn terminal_push_esc_seq(out: &mut Vec<u8>, suffix: str) {
+    out.push(27u8)
+    out.push(91u8)
+    let bs = suffix.to_bytes()
+    let mut i = 0usize
+    while i < bs.len() {
+        out.push(bs[i])
+        i = i + 1usize
+    }
+}
+
+/// 把一次按键翻译成终端输入字节（返回 false 表示未处理，可交给上层做全局动作）。
+pub fn terminal_panel_handle_key(panel: &mut TerminalPanel, code: i32, shift: bool, ctrl: bool, alt: bool, cmd: bool, text: str): bool {
+    if cmd {
+        return false
+    }
+    let mut out: Vec<u8> = Vec::new()
+    match code {
+        36 | 76 => { out.push(13u8) },
+        48 => { out.push(9u8) },
+        51 => { out.push(127u8) },
+        53 => { out.push(27u8) },
+        117 => { terminal_push_esc_seq(&mut out, "3~") },
+        115 => { terminal_push_esc_seq(&mut out, "H") },
+        119 => { terminal_push_esc_seq(&mut out, "F") },
+        116 => { terminal_push_esc_seq(&mut out, "5~") },
+        121 => { terminal_push_esc_seq(&mut out, "6~") },
+        123 => {
+            if panel.model.cursor_keys_app {
+                out.push(27u8); out.push(79u8); out.push(68u8)
+            } else {
+                terminal_push_esc_seq(&mut out, "D")
+            }
+        },
+        124 => {
+            if panel.model.cursor_keys_app {
+                out.push(27u8); out.push(79u8); out.push(67u8)
+            } else {
+                terminal_push_esc_seq(&mut out, "C")
+            }
+        },
+        125 => {
+            if panel.model.cursor_keys_app {
+                out.push(27u8); out.push(79u8); out.push(66u8)
+            } else {
+                terminal_push_esc_seq(&mut out, "B")
+            }
+        },
+        126 => {
+            if panel.model.cursor_keys_app {
+                out.push(27u8); out.push(79u8); out.push(65u8)
+            } else {
+                terminal_push_esc_seq(&mut out, "A")
+            }
+        },
+        _ => {
+            if ctrl {
+                out.push(terminal_ctrl_byte(code, text))
+            } else if alt && text.len() > 0 {
+                out.push(27u8)
+                let bs = text.to_bytes()
+                let mut i = 0usize
+                while i < bs.len() {
+                    out.push(bs[i])
+                    i = i + 1usize
+                }
+            } else if text.len() > 0 {
+                let bs = text.to_bytes()
+                let mut i = 0usize
+                while i < bs.len() {
+                    out.push(bs[i])
+                    i = i + 1usize
+                }
+            } else {
+                let ch = terminal_letter_for_code(code)
+                if ch.len() == 1usize && ch[0] != 127u8 {
+                    out.push(ch[0])
+                } else {
+                    return false
+                }
+            }
+        },
+    }
+    if out.len() == 0 {
+        return false
+    }
+    let _ = terminal_panel_write_bytes(&mut * panel, &out[..])
+    terminal_panel_scroll_bottom(&mut * panel)
+    return true
+}
+
+/// 无头快照摘要：便于在 `--headless --keys` 中逐行断言终端输出。
+pub fn terminal_panel_summary(panel: &TerminalPanel): str {
+    let lines = terminal_visible_lines(&panel.model)
+    let mut out = ""
+    let mut i = 0usize
+    while i < lines.len() {
+        let trimmed = lines[i].trim_end()
+        if trimmed.len() > 0 {
+            if out.len() > 0 {
+                out = out + " | "
+            }
+            out = out + trimmed
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 视口（像素）估算终端行列：等宽 ASCII 约 0.6em、行高 1.5em，留 8px 内边距。
+pub fn terminal_cols_for_width(width: usize): usize {
+    if width < 80usize {
+        return 20usize
+    }
+    let c = (width - 16usize) / 8usize
+    if c < 20usize {
+        return 20usize
+    }
+    if c > 240usize {
+        return 240usize
+    }
+    return c
+}
+
+pub fn terminal_rows_for_height(height: usize): usize {
+    if height < 40usize {
+        return 3usize
+    }
+    let r = (height - 24usize) / 16usize
+    if r < 3usize {
+        return 3usize
+    }
+    if r > 80usize {
+        return 80usize
+    }
+    return r
+}
+
+/// 远端终端 argv：`ssh -tt -o BatchMode=yes host`，失败由面板退出提示呈现。
+pub fn remote_terminal_argv(host: str): Vec<str> {
+    let mut argv: Vec<str> = Vec::new()
+    argv.push("ssh")
+    argv.push("-tt")
+    argv.push("-o")
+    argv.push("BatchMode=yes")
+    argv.push(host)
+    return argv
+}

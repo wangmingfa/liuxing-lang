@@ -45,6 +45,8 @@ use @syntax::TokenKind
 use @selection::Position
 use @theme::theme_for
 use @workspace::short_name
+use @terminal::terminal_visible_lines
+use @vim_state::vim_status_label
 use lxui::bitmap::Bitmap
 use lxui::color::Color
 use lxui::damage::frame_state
@@ -692,6 +694,46 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     )
 }
 
+const TERMINAL_PANEL_H: f32 = 200.0f32
+
+fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
+    // TODO(lxui): 终端网格用 rich-spans 文本回退渲染，lxui 尚无 <canvas>/on_paint 位图绘制能力；
+    // 等 lxui 补齐后改为按 cell 颜色/属性自绘。已登记 .agents/TASKS.md 待认领。
+    let mut kids: Vec<Widget> = Vec::new()
+    let mut header = "TERMINAL"
+    if ed.terminal.shell.len() > 0 {
+        header = header + "  ·  " + ed.terminal.shell
+    }
+    if ed.terminal.alive {
+        header = header + "  ·  running"
+    } else if ed.terminal.exit_note.len() > 0 {
+        header = header + "  ·  " + ed.terminal.exit_note
+    }
+    kids.push(plain_span_widget(header, theme.muted_foreground, 12.0f32))
+    let lines = terminal_visible_lines(&ed.terminal.model)
+    let mut body: Vec<Widget> = Vec::new()
+    let total = lines.len()
+    let max_rows = ed.terminal.rows
+    let mut start = 0usize
+    if total > max_rows {
+        start = total - max_rows
+    }
+    let mut i = start
+    while i < total {
+        let line = lines[i]
+        body.push(plain_span_widget(line, theme.foreground, 12.0f32))
+        i = i + 1usize
+    }
+    if body.len() == 0 {
+        body.push(plain_span_widget("(empty)", theme.muted_foreground, 12.0f32))
+    }
+    kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
+    return Widget::container(
+        Style::column().w_fill().h(TERMINAL_PANEL_H).p(8.0f32).gap(4.0f32).bg(theme.surface),
+        kids,
+    )
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     let theme = theme_for(ed.theme_name)
     let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
@@ -824,6 +866,21 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
                     hi = hi + 1usize
                 }
             }
+            if ed.plugin_host.decorations.len() > 0usize {
+                let mut di = 0usize
+                let cur_path = doc.path
+                while di < ed.plugin_host.decorations.len() {
+                    let d = &ed.plugin_host.decorations[di]
+                    if d.line == li && (d.path.len() == 0 || d.path == cur_path || d.path == @workspace::short_name(cur_path)) {
+                        let marker = if d.text.len() > 0 { "  [" + d.text + "]" } else { "  ●" }
+                        let df = ui`<span text="${marker}" color="${theme.warning}"/>`
+                        for sp in df {
+                            spans.push(sp)
+                        }
+                    }
+                    di = di + 1usize
+                }
+            }
             if is_conflict_marker_line(src.trim_end()) {
                 let mut ms: Vec<TextSpan> = Vec::new()
                 let mf = ui`<span text="${"⚠ " + src}" color="${theme.warning}" background="${theme.selection}"/>`
@@ -864,6 +921,17 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         if ed.preview_visible {
             let pk = preview_kind_name(ed.preview_doc.kind)
             status = status + "  |  Preview " + pk
+        }
+        if ed.remote.connected {
+            status = status + "  |  SSH " + ed.remote.host + ":" + ed.remote.root
+        } else if ed.remote.disconnected {
+            status = status + "  |  SSH disconnected"
+        }
+        if ed.vim_enabled {
+            status = status + "  |  VIM " + vim_status_label(&ed.vim)
+        }
+        if ed.terminal.visible {
+            status = status + "  |  Terminal"
         }
         if ed.status.len() > 0 {
             status = status + "  | " + ed.status
@@ -908,6 +976,13 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
         shell_children.push(w)
     }
     shell_children.push(main_row)
+    if ed.terminal.visible {
+        shell_children.push(Widget::container(
+                Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
+                Vec::new(),
+            ))
+        shell_children.push(build_terminal_panel(ed, width, &theme))
+    }
     shell_children.push(Widget::container(
             Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
             Vec::new(),

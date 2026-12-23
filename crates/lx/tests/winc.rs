@@ -498,3 +498,110 @@ fn winc_preview_toggle_cli_reports_kind() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn winc_m7_vim_cli_edits_via_mode_keys() {
+    let dir = temp_dir("m7-vim");
+    let file = dir.join("vim.txt");
+    fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let arg = file.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        "--headless",
+        &arg,
+        "--vim",
+        "--keys",
+        "Vim:ggdG,Vim:iabc",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("vim=on\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("vim_mode=INSERT\n"), "stdout:\n{stdout}");
+    assert!(stdout.contains("dirty=true\n"), "stdout:\n{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn winc_m7_terminal_cli_runs_pty_shell() {
+    let dir = temp_dir("m7-term");
+    let file = dir.join("t.txt");
+    fs::write(&file, "abc\n").unwrap();
+    let arg = file.to_string_lossy().into_owned();
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        "--headless",
+        &arg,
+        "--terminal",
+        "--shell",
+        "/bin/sh",
+        "--keys",
+        "Term:echo hi,TermEnter,TermWait:800",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("terminal=on\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("terminal_alive=true\n"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("terminal_summary=echo hi"),
+        "stdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn winc_m7_plugin_cli_discovers_and_runs_command() {
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        "--headless",
+        "--root",
+        "packages/winc/examples/plugin_check",
+        "--keys",
+        "PluginTick,PluginTick,PluginTick,Plugin:demo.hello",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("plugins=1\n"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("plugin_summary=demo:running(demo.dynamic)"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("status=[info] hello from plugin"),
+        "stdout:\n{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn winc_m7_remote_cli_connects_disconnects_and_reconnects() {
+    let fake_ssh = "packages/winc/examples/remote_check/fake_ssh";
+    let (ok, stdout, stderr) = run_lx(&[
+        "run",
+        "packages/winc/main.lx",
+        "--",
+        "--headless",
+        "--remote",
+        "u@host:/remote",
+        "--ssh-prog",
+        fake_ssh,
+        "--keys",
+        "RemoteDisconnect,RemoteReconnect",
+    ]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(
+        stdout.contains("status=Reconnected u@host\n"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("remote=connected:u@host:/remote\n"),
+        "stdout:\n{stdout}"
+    );
+}
