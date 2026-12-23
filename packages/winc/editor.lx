@@ -57,6 +57,7 @@ use @terminal_panel::TerminalPanel
 use @terminal::terminal_new
 use @terminal_panel::terminal_panel_new
 use @terminal_panel::terminal_panel_start
+use @terminal_panel::terminal_panel_spawn_remote
 use @terminal_panel::terminal_panel_spawn_argv
 use @terminal_panel::terminal_panel_kill
 use @terminal_panel::terminal_panel_resize
@@ -2269,6 +2270,19 @@ impl Editor {
     fn terminal_new_action(&mut self): bool {
         let sh = self.terminal_shell
         return self.terminal_start_with(sh)
+    }
+
+    /// 以 `ssh -tt` 在当前工作区启动远端终端；窗口尺寸变化经本地 PTY → ssh SIGWINCH 透传。
+    fn terminal_start_remote(&mut self, host: str): bool {
+        let cols = terminal_cols_for_width(960usize)
+        let rows = terminal_rows_for_height(200usize)
+        let ok = terminal_panel_spawn_remote(&mut self.terminal, host, self.workspace.root, cols, rows, self.terminal_scrollback)
+        if ok {
+            self.status = "Remote terminal started"
+        } else {
+            self.status = "Terminal: " + self.terminal.exit_note
+        }
+        return ok
     }
 
     fn terminal_close_action(&mut self): bool {

@@ -347,5 +347,6 @@
 - **远端文件监视**：`remote.lx` 的 `SftpAttrs` 解析 mtime；`watcher.lx` 新增 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`；`document.lx` 新增 `reload_from_remote_text`；`Editor.poll_watch` 在远端会话下轮询树签名与文档 mtime，处理删除、外部修改提示与干净文档重载；`remote_check` 补监视断言。
 - **真实 OpenSSH 验证**：新增 `examples/real_ssh_check/`，脚本临时生成主机/客户端密钥并启动仅监听 127.0.0.1 的 `sshd`，经包装后的系统 `ssh` 以真实 SFTP v3 完成连接/读写/列举/目录操作与监视签名校验（`real_ssh_check=ok`）。
 - **Windows ConPTY**：`platform.c` 的 `_WIN32` 分支实现 `CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、`PeekNamedPipe` 超时读、进程生命周期与关闭；本机 macOS 只能做非 Windows 语法检查，标注为 Windows 实机待验证。
-- **仍保留边界**：Windows ConPTY 实机运行验证、远端终端鼠标上报/窗口尺寸透传、插件 OS 级沙箱；`lxpf::process` 的 Windows 分支仍为 stub。
+- **终端鼠标上报与窗口尺寸应答**：`terminal.lx` 解析 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006、UTF-8 1005、urxvt 1015 编码，新增 `terminal_mouse_report`/`terminal_mouse_enabled`/`terminal_take_replies`；解析 CSI 18/14/21/16 `t` 窗口/单元格尺寸查询与 CSI 5/6 `n` DSR 并写入 `replies`；`terminal_panel_pump` 自动把应答写回 PTY，窗口缩放经 `pty_resize`（本地）或本地 PTY → ssh SIGWINCH（远端）透传。`terminal_panel.lx` 新增 `terminal_panel_spawn_remote` 与 `terminal_panel_mouse_at`（窗口坐标→单元格→上报）；`app.lx` 将终端区域的按下/松开/拖拽/移动/滚轮接 `terminal_panel_mouse_at`（鼠标模式开启时滚轮优先上报，否则本地回滚）；`editor.lx`/`main.lx` 支持 `--remote ... --terminal` 直接启动 `ssh -tt` 终端；新增 `examples/m7_mouse_check/` 与 `winc.rs` 回归。
+- **仍保留边界**：Windows ConPTY 实机运行验证、插件 OS 级沙箱；`lxpf::process` 的 Windows 分支仍为 stub。
 

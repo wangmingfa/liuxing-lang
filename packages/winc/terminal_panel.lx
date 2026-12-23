@@ -15,6 +15,9 @@ use @terminal::terminal_clear_selection
 use @terminal::terminal_selection_text
 use @terminal::terminal_set_selection
 use @terminal::terminal_visible_lines
+use @terminal::terminal_mouse_report
+use @terminal::terminal_mouse_enabled
+use @terminal::terminal_take_replies
 use lxpf::pty::pty_close
 use lxpf::pty::pty_is_alive
 use lxpf::pty::pty_last_error
@@ -178,6 +181,10 @@ pub fn terminal_panel_pump(panel: &mut TerminalPanel, wait_ms: i32): bool {
         if n > 0i64 {
             let k = n as usize
             terminal_feed(&mut panel.model, &buf[0..k])
+            let replies = terminal_take_replies(&mut panel.model)
+            if replies.len() > 0usize {
+                let _ = pty_write(panel.handle, &replies[..])
+            }
             changed = true
             continue
         }
@@ -479,4 +486,46 @@ pub fn remote_terminal_argv(host: str): Vec<str> {
     argv.push("BatchMode=yes")
     argv.push(host)
     return argv
+}
+
+/// 以 `ssh -tt` 启动远端终端；本地 PTY 的 pty_resize 会通过 SIGWINCH 由 ssh 透传到远端窗口尺寸。
+pub fn terminal_panel_spawn_remote(panel: &mut TerminalPanel, host: str, cwd: str, cols: usize, rows: usize, scrollback: usize): bool {
+    let argv = remote_terminal_argv(host)
+    return terminal_panel_spawn_argv(panel, &argv, cwd, cols, rows, scrollback)
+}
+
+/// 把窗口鼠标事件换算为终端单元格并上报（鼠标模式开启时）。返回 false 表示未上报。
+/// kind：0=按下、1=松开、2=移动、3=滚轮上、4=滚轮下；button 0=左、1=中、2=右；
+/// mx/my 为窗口坐标；panel_top 为终端面板顶边；mods 位 1=shift、2=alt、4=ctrl。
+pub fn terminal_panel_mouse_at(panel: &mut TerminalPanel, kind: i32, button: i32, mx: f32, my: f32, panel_top: f32, mods: i32): bool {
+    if !terminal_mouse_enabled(&panel.model) {
+        return false
+    }
+    let body_top = panel_top + 32.0f32
+    if my < body_top || mx < 8.0f32 {
+        return false
+    }
+    let mut col = ((mx - 8.0f32) / 8.0f32) as i64
+    let mut row = ((my - body_top) / 16.0f32) as i64
+    if col < 0i64 {
+        col = 0i64
+    }
+    if row < 0i64 {
+        row = 0i64
+    }
+    if col >= panel.cols as i64 {
+        col = panel.cols as i64 - 1i64
+    }
+    if row >= panel.rows as i64 {
+        row = panel.rows as i64 - 1i64
+    }
+    let bytes = terminal_mouse_report(&panel.model, kind, button, col as usize, row as usize, mods)
+    if bytes.len() == 0usize {
+        return false
+    }
+    if panel.handle != null && panel.alive {
+        let _ = pty_write(panel.handle, &bytes[..])
+        return true
+    }
+    return false
 }

@@ -36,7 +36,7 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译）、远端终端鼠标上报/窗口尺寸透传、插件 OS 级沙箱 | 中 | `packages/lxpf/ffi/platform.c`、`packages/winc/{terminal_panel,terminal_paint,remote,plugin}.lx` | 12-23 M7 剩余边界已收口：painter 自绘终端、Vim Visual Block/宏、远端文件监视、临时 sshd 真实 OpenSSH 端到端均已落地；验收：Windows 上 ConPTY 跑通交互终端，远端终端鼠标/尺寸与插件沙箱有回归 |
+| P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译）、插件 OS 级沙箱 | 中 | `packages/lxpf/ffi/platform.c`、`packages/winc/{plugin,plugin_state}.lx` | 12-23 远端终端鼠标上报/窗口尺寸透传已收口（`m7_mouse_check` 与 `winc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端、插件 OS 级沙箱有回归 |
 | P3 | Winc M6 预览富渲染剩余边界：第八批已落地 SVG `<use>/<text>/clipPath/mask` 与图层滤镜、PDF Type3 嵌入字形轮廓/ExtGState 软蒙版、macOS Vision OCR、Office docx/pptx/xlsx 多页分页与注册字形、WebP 全 VP8L 动画逐帧合成+有损平台回退；仍缺 PDF TrueType/CFF FontFile2 嵌入字体解析、软蒙版非灰度/复杂 Form 子集、ODF 多页分页、非 macOS OCR | 中 | `packages/lxui/pdf.lx`、`packages/lxui/office.lx`、`packages/lxpf/ocr.lx`、`packages/winc/preview.lx` | 12-23 第八批收窄；验收：TrueType/CFF 轮廓解析、ODF 多页或独立离线 OCR 至少落地一项并补回归 |
 | P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |

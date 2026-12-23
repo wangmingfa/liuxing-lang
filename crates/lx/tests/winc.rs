@@ -605,3 +605,30 @@ fn winc_m7_remote_cli_connects_disconnects_and_reconnects() {
         "stdout:\n{stdout}"
     );
 }
+
+#[test]
+fn winc_m7_terminal_mouse_and_size_replies() {
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/examples/m7_mouse_check"]);
+    assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    for line in [
+        "sgr_press=true",
+        "sgr_release=true",
+        "sgr_ctrl=true",
+        "drag_press=true",
+        "drag_requires_button=true",
+        "move_no_button=true",
+        "wheel_up=true",
+        "wheel_down=true",
+        "mode_off=true",
+        "x10_press=true",
+        "x10_no_release=true",
+        "x10_no_wheel=true",
+        "utf8_coords=true",
+        "urxvt_press=true",
+        "size_reply=true",
+        "replies_drained=true",
+        "resize_reply=true",
+    ] {
+        assert!(stdout.contains(line), "missing {line}\nstdout:\n{stdout}");
+    }
+}

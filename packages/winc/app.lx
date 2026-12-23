@@ -18,6 +18,7 @@ use @plugin::plugin_shutdown_all
 use @plugin::plugin_tick
 use @terminal_panel::terminal_panel_copy_selection
 use @terminal_panel::terminal_panel_handle_key
+use @terminal_panel::terminal_panel_mouse_at
 use @terminal_panel::terminal_panel_paste
 use @terminal_panel::terminal_panel_pump
 use @terminal_panel::terminal_panel_scroll
@@ -50,6 +51,11 @@ use lxpf::input::event_mouse_button
 use lxpf::input::event_mouse_kind
 use lxpf::input::event_mouse_x
 use lxpf::input::event_mouse_y
+use lxpf::input::event_modifiers
+use lxpf::input::MOD_SHIFT
+use lxpf::input::MOD_ALT
+use lxpf::input::MOD_CTRL
+use lxpf::input::MOUSE_MOVE
 use lxpf::input::event_scroll_delta
 use lxpf::input::event_scroll_dy
 use lxpf::input::event_scroll_precise
@@ -70,6 +76,7 @@ use lxpf::input::MOD_CMD
 use lxpf::input::MOD_CTRL
 use lxpf::input::MOD_SHIFT
 use lxpf::input::MOUSE_BUTTON_LEFT
+use lxpf::input::MOUSE_BUTTON_RIGHT
 use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_UP
@@ -386,8 +393,30 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let mx = event_mouse_x(window) as f32
             let my = event_mouse_y(window) as f32
             let mut changed = false
+            let term_top = cur_h as f32 - 236.0f32
+            // 终端鼠标上报：应用开启 DEC 鼠标模式后，按下/松开/拖拽/移动换算为单元格序列写入 PTY。
+            if ed.terminal.visible && ed.terminal.focused {
+                let modbits = event_modifiers(window)
+                let mut tmods = 0i32
+                if (modbits & MOD_SHIFT) != 0i32 { tmods = tmods + 1i32 }
+                if (modbits & MOD_ALT) != 0i32 { tmods = tmods + 2i32 }
+                if (modbits & MOD_CTRL) != 0i32 { tmods = tmods + 4i32 }
+                let mut tb = 1i32
+                if button == MOUSE_BUTTON_LEFT { tb = 0i32 }
+                else if button == MOUSE_BUTTON_RIGHT { tb = 2i32 }
+                let mut tkind = -1i32
+                if kind == MOUSE_DOWN { tkind = 0i32 }
+                else if kind == MOUSE_UP { tkind = 1i32 }
+                else if kind == MOUSE_DRAG { tkind = 2i32 }
+                else if kind == MOUSE_MOVE { tkind = 2i32 }
+                if tkind >= 0i32 && my >= term_top {
+                    if terminal_panel_mouse_at(&mut ed.terminal, tkind, tb, mx, my, term_top, tmods) {
+                        changed = true
+                    }
+                }
+            }
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
-                if ed.terminal.visible && my >= (cur_h as f32 - 236.0f32) {
+                if ed.terminal.visible && my >= term_top {
                     ed.terminal.focused = true
                     dragging = false
                     changed = true
@@ -474,7 +503,19 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 scroll_acc.reset()
                 discrete_scroll_lines(event_scroll_delta(window))
             }
-            let scrolled = if lines != 0 && ed.terminal.visible && ed.terminal.focused {
+            let mut term_wheel_sent = false
+            if lines != 0 && ed.terminal.visible && ed.terminal.focused {
+                let term_top = cur_h as f32 - 236.0f32
+                let wx = event_mouse_x(window) as f32
+                let wy = event_mouse_y(window) as f32
+                let wk = if lines < 0 { 3i32 } else { 4i32 }
+                if wy >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wx, wy, term_top, 0i32) {
+                    term_wheel_sent = true
+                }
+            }
+            let scrolled = if term_wheel_sent {
+                true
+            } else if lines != 0 && ed.terminal.visible && ed.terminal.focused {
                 terminal_panel_scroll(&mut ed.terminal, lines as i32)
                 true
             } else if lines != 0 {

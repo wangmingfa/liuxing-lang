@@ -109,6 +109,16 @@ pub struct Terminal {
     pub auto_wrap: bool,
     /// 括号粘贴模式（CSI ? 2004 h/l）。
     pub bracketed_paste: bool,
+    /// 鼠标上报模式：0=关、9=X10、1000=普通、1002=按键拖拽、1003=任意移动。
+    pub mouse_mode: i32,
+    /// SGR 1006 鼠标坐标编码（ESC [ < Cb ; Cx ; Cy M/m）。
+    pub mouse_sgr: bool,
+    /// UTF-8 1005 鼠标坐标编码。
+    pub mouse_utf8: bool,
+    /// urxvt 1015 鼠标坐标编码。
+    pub mouse_urxvt: bool,
+    /// 待写回 PTY 的终端应答字节（窗口尺寸查询、DSR 光标位置等），由面板 pump 取走。
+    pub replies: Vec<u8>,
     /// 当前是否处于备用屏。
     pub alt_active: bool,
     /// 滚动区域（含端点，屏幕行号）。
@@ -316,6 +326,11 @@ impl Terminal {
             cursor_keys_app: false,
             auto_wrap: true,
             bracketed_paste: false,
+            mouse_mode: 0i32,
+            mouse_sgr: false,
+            mouse_utf8: false,
+            mouse_urxvt: false,
+            replies: Vec::new(),
             alt_active: false,
             scroll_top: 0usize,
             scroll_bottom: r - 1usize,
@@ -1165,6 +1180,26 @@ impl Terminal {
         } else if f == 'Z' {
             let n = csi_param(&nums, 0usize, 1i64) as usize
             self.tab_backward(n)
+        } else if f == 't' {
+            let which = if nums.len() > 0usize { nums[0] } else { 0i64 }
+            if which == 18i64 {
+                let msg = "\u{1b}[8;" + to_string(self.rows as i64) + ";" + to_string(self.cols as i64) + "t"
+                self.push_reply(msg)
+            } else if which == 14i64 || which == 21i64 {
+                let pw = self.cols as i64 * 8i64
+                let ph = self.rows as i64 * 16i64
+                self.push_reply("\u{1b}[4;" + to_string(ph) + ";" + to_string(pw) + "t")
+            } else if which == 16i64 {
+                self.push_reply("\u{1b}[6;16;8t")
+            }
+        } else if f == 'n' && !private {
+            let which = if nums.len() > 0usize { nums[0] } else { 0i64 }
+            if which == 5i64 {
+                self.push_reply("\u{1b}[0n")
+            } else if which == 6i64 {
+                let msg = "\u{1b}[" + to_string((self.cursor_row + 1usize) as i64) + ";" + to_string((self.cursor_col + 1usize) as i64) + "R"
+                self.push_reply(msg)
+            }
         } else if f == 's' {
             self.save_cursor()
         } else if f == 'u' {
@@ -1215,10 +1250,31 @@ impl Terminal {
                         }
                     } else if mode == 2004i64 {
                         self.bracketed_paste = enable
+                    } else if mode == 9i64 || mode == 1000i64 || mode == 1002i64 || mode == 1003i64 {
+                        if enable {
+                            self.mouse_mode = mode as i32
+                        } else if self.mouse_mode == mode as i32 {
+                            self.mouse_mode = 0i32
+                        }
+                    } else if mode == 1005i64 {
+                        self.mouse_utf8 = enable
+                    } else if mode == 1006i64 {
+                        self.mouse_sgr = enable
+                    } else if mode == 1015i64 {
+                        self.mouse_urxvt = enable
                     }
                     i = i + 1usize
                 }
             }
+        }
+    }
+
+    fn push_reply(&mut self, text: str) {
+        let bs = text.to_bytes()
+        let mut i = 0usize
+        while i < bs.len() {
+            self.replies.push(bs[i])
+            i = i + 1usize
         }
     }
 
@@ -1529,6 +1585,10 @@ impl Terminal {
         self.cursor_keys_app = false
         self.auto_wrap = true
         self.bracketed_paste = false
+        self.mouse_mode = 0i32
+        self.mouse_sgr = false
+        self.mouse_utf8 = false
+        self.mouse_urxvt = false
         self.alt_active = false
         self.scroll_top = 0usize
         self.scroll_bottom = rows - 1usize
@@ -1615,4 +1675,161 @@ pub fn terminal_scroll_view(term: &mut Terminal, delta: i32) {
 
 pub fn terminal_scroll_to_bottom(term: &mut Terminal) {
     term.scroll_to_bottom()
+}
+
+/// 取走终端模型积累的应答字节（程序发起的窗口/单元格尺寸查询与 DSR）。
+pub fn terminal_take_replies(term: &mut Terminal): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < term.replies.len() {
+        out.push(term.replies[i])
+        i = i + 1usize
+    }
+    term.replies = Vec::new()
+    return out
+}
+
+fn mouse_push_utf8(out: &mut Vec<u8>, v: i32) {
+    let mut cp = v
+    if cp < 0 {
+        cp = 0
+    }
+    if cp < 128 {
+        out.push(cp as u8)
+    } else if cp < 2048 {
+        out.push((192 + (cp >> 6)) as u8)
+        out.push((128 + (cp & 63)) as u8)
+    } else {
+        out.push((224 + (cp >> 12)) as u8)
+        out.push((128 + ((cp >> 6) & 63)) as u8)
+        out.push((128 + (cp & 63)) as u8)
+    }
+}
+
+fn mouse_push_ascii(out: &mut Vec<u8>, s: str) {
+    let bs = s.to_bytes()
+    let mut i = 0usize
+    while i < bs.len() {
+        out.push(bs[i])
+        i = i + 1usize
+    }
+}
+
+/// 把一次鼠标事件编码成终端上报序列（空 = 模式关闭或该事件不上报）。
+/// kind：0=按下、1=松开、2=移动、3=滚轮上、4=滚轮下；button：0=左、1=中、2=右（移动时可传 3 表示无按键）；
+/// col/row 为 0 基单元格；mods 位 1=shift、2=alt、4=ctrl。
+pub fn terminal_mouse_report(term: &Terminal, kind: i32, button: i32, col: usize, row: usize, mods: i32): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mode = term.mouse_mode
+    if mode == 0i32 {
+        return out
+    }
+    if kind == 2i32 {
+        if mode == 1003i32 {
+            // 任意移动均上报
+        } else if mode == 1002i32 && button >= 0 && button <= 2 {
+            // 仅在按键按下期间上报拖拽
+        } else {
+            return out
+        }
+    } else if kind == 1i32 && mode == 9i32 {
+        return out
+    } else if kind >= 3i32 && mode == 9i32 {
+        return out
+    }
+    let mut base = 3i32
+    if button == 0i32 {
+        base = 0
+    } else if button == 1i32 {
+        base = 1
+    } else if button == 2i32 {
+        base = 2
+    }
+    let mut cb = 0i32
+    if kind == 3i32 {
+        cb = 64
+    } else if kind == 4i32 {
+        cb = 65
+    } else if kind == 1i32 {
+        if term.mouse_sgr {
+            cb = base
+        } else {
+            cb = 3
+        }
+    } else {
+        cb = base
+    }
+    if kind == 2i32 {
+        cb = cb + 32
+    }
+    if (mods & 1i32) != 0i32 {
+        cb = cb + 4
+    }
+    if (mods & 2i32) != 0i32 {
+        cb = cb + 8
+    }
+    if (mods & 4i32) != 0i32 {
+        cb = cb + 16
+    }
+    let mut cx = col as i32 + 1
+    let mut cy = row as i32 + 1
+    if cx < 1 {
+        cx = 1
+    }
+    if cy < 1 {
+        cy = 1
+    }
+    if term.mouse_sgr {
+        mouse_push_ascii(&mut out, "\u{1b}[<")
+        mouse_push_ascii(&mut out, to_string(cb as i64))
+        mouse_push_ascii(&mut out, ";")
+        mouse_push_ascii(&mut out, to_string(cx as i64))
+        mouse_push_ascii(&mut out, ";")
+        mouse_push_ascii(&mut out, to_string(cy as i64))
+        if kind == 1i32 {
+            mouse_push_ascii(&mut out, "m")
+        } else {
+            mouse_push_ascii(&mut out, "M")
+        }
+        return out
+    }
+    if term.mouse_urxvt {
+        mouse_push_ascii(&mut out, "\u{1b}[")
+        mouse_push_ascii(&mut out, to_string((cb + 32) as i64))
+        mouse_push_ascii(&mut out, ";")
+        mouse_push_ascii(&mut out, to_string(cx as i64))
+        mouse_push_ascii(&mut out, ";")
+        mouse_push_ascii(&mut out, to_string(cy as i64))
+        if kind == 1i32 {
+            mouse_push_ascii(&mut out, "m")
+        } else {
+            mouse_push_ascii(&mut out, "M")
+        }
+        return out
+    }
+    out.push(27u8)
+    out.push(91u8)
+    out.push(77u8)
+    out.push((cb + 32) as u8)
+    if term.mouse_utf8 {
+        mouse_push_utf8(&mut out, cx + 32)
+        mouse_push_utf8(&mut out, cy + 32)
+    } else {
+        let mut bx = cx + 32
+        let mut by = cy + 32
+        if bx > 255 {
+            bx = 255
+        }
+        if by > 255 {
+            by = 255
+        }
+        out.push(bx as u8)
+        out.push(by as u8)
+    }
+    return out
+}
+
+/// 终端是否处于鼠标上报模式。
+pub fn terminal_mouse_enabled(term: &Terminal): bool {
+    return term.mouse_mode != 0i32
 }

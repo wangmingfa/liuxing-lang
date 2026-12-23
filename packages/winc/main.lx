@@ -234,7 +234,12 @@ fn main() {
     }
     plugin_load_all(&mut ed)
     if terminal_arg {
-        let _ = ed.dispatch_action("terminal_toggle")
+        if ed.remote.connected {
+            let host = ed.remote.host
+            let _ = ed.terminal_start_remote(host)
+        } else {
+            let _ = ed.dispatch_action("terminal_toggle")
+        }
     }
     ed.refresh_tree()
     if path.len() > 0 {
