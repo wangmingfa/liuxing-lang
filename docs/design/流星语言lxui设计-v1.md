@@ -1622,3 +1622,9 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 修复 `paint_pdf_tt` 与 `paint_pdf_text` 多字符字符串的文本矩阵未按前一字形推进量更新（始终用初始 `te/tf`）的问题，现在字符串内后续字形按 `out_e/out_f` 定位。
 - 边界：`/W` 外数组未闭合/嵌套异常不校验；`/CIDToGIDMap` 越界 CID 回退 gid0；CFF 字体仍不支持。
 - **验证**：`pdf_demo` 新增 `pdf_type0_cid_map=ok`（`/W [2 [500]]`、`/DW 400`、`/CIDToGIDMap` 流将 CID 2 映射到 gid1，双字形推进位置断言），`lxui.rs` 同步。
+
+### 7.114 软蒙版 `/TR` N=2/N=3 非线性指数（2026-12-23）
+
+- `SoftMaskDef` 增加 `tn` 字段，`load_soft_masks` 用 `dict_int` 读取 FunctionType 2 的标量 `/N`；`masked_composite` 对 Luminosity 亮度按 `/N = 2` 平方、`/N = 3` 立方计算后代入 `C0 + (C1 - C0) * t^N`。
+- 其他 `N` 值仍按线性处理；非数组标量 `N` 读取问题修复（`dict_floats` 只支持数组）。
+- **验证**：`pdf_demo` 新增 `pdf_softmask_tr_n2=ok`（0.5 亮度经 `N=2` 映射为 0.25），`lxui.rs` 同步。

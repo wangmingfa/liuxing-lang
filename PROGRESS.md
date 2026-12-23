@@ -846,3 +846,5 @@ env.sh                非交互 shell 的工具链路径
 169. **PDF 软蒙版 /TR 线性传递函数**：`packages/lxui/pdf.lx` 解析 SMask `/TR` FunctionType2 的 C0/C1，`masked_composite` 对 Luminosity 亮度执行线性传递并钳制；`pdf_demo` 新增 `pdf_softmask_tr=ok`，同步 §7.112、README、Winc 设计稿与看板边界（仅线性 N=1）。
 
 170. **PDF CID 宽度与 /CIDToGIDMap 流**：`packages/lxui/pdf.lx` 支持 Type0 `/W`（逐 CID 数组与范围形式）、`/DW` 标量默认宽度和 `/CIDToGIDMap` 流式 2 字节映射，`paint_pdf_tt` 按 CID 查表取 gid 并按宽度推进；顺带修复 Type3/TrueType 字符串内后续字形未用推进后文本矩阵定位的问题；`pdf_demo` 新增 `pdf_type0_cid_map=ok`，同步 §7.113、README、Winc 设计稿与看板边界。
+
+171. **PDF 软蒙版 /TR N=2/N=3 指数**：`packages/lxui/pdf.lx` 的 `SoftMaskDef` 增加 `tn`，解析 FunctionType2 标量 `/N`，对 N=2/3 分别平方/立方后再做线性传递；`pdf_demo` 新增 `pdf_softmask_tr_n2=ok`，同步 §7.114、Winc 设计稿与看板边界。

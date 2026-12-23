@@ -246,4 +246,16 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第十三批：软蒙版 /TR N=2（0.5 亮度平方映射为 0.25）。
+    let mut n2: Vec<u8> = Vec::new()
+    append_str(&mut n2, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R /TR 11 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n11 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >> endobj\n")
+    match rasterize(&n2, 64i64) {
+        Option::Some(bmp) => {
+            let left = bmp.get_raw(16i32, 32i32)
+            assert(left.0 > 50u8 && left.0 < 80u8 && left.3 > 50u8 && left.3 < 80u8)
+            println("pdf_softmask_tr_n2=ok")
+        }
+        Option::None => assert(false)
+    }
 }
