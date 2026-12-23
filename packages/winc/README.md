@@ -125,3 +125,5 @@ cargo test -p lx --test winc
 - 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
+
+M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)，尚未进入实现。

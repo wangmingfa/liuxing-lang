@@ -384,6 +384,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
 - 该阶段需先补平台/网络/沙箱能力，单独立项设计，不在早期承诺时间表。
+- 设计稿已出（12-23）：`docs/design/流星语言WincM7设计-v1.md`。推荐方案：`lxpf::pty` POSIX FFI + 纯 lx VT 终端模型；纯 lx 核心模态 Vim 引擎；系统 OpenSSH + SFTP/PTY/LSP 隧道的 SSH remote 后端；外部进程 stdio JSON-RPC 插件协议。实施顺序建议 M7-1 终端 → M7-2 Vim → M7-3 插件 → M7-4 SSH remote，待作者确认关键取舍后分批落地。
 
 ## 4. `ui` DSL 使用原则
 
