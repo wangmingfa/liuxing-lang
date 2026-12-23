@@ -1601,3 +1601,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `paint_pdf_tt` 对 CID 字体按 2 字节大端码切分（Identity-H），码值直接作为 gid，推进量暂按默认 1000 千分单位；普通 Type1 TrueType 仍按单字节 cmap 映射。
 - 边界：暂未解析 `/W`/`/DW` 宽度数组与 `/CIDToGIDMap` 非 Identity 流、`/Encoding` 非 Identity-H、CFF 轮廓（`/CIDFontType0` / `/FontFile3`）仍为空回退。
 - **验证**：`pdf_demo` 新增 `pdf_type0_cid=ok`（双字节 `00 01` 命中 gid1 方形字形），`lxui.rs` 同步。
+
+### 7.111 PDF 软蒙版嵌套 Form 与 /BC 背景色（2026-12-23）
+
+- `render_soft_mask_bitmap` 读取 `/BC` 背景色（1 或 3 分量，归一化 0..1）先铺满遮罩位图，再绘制遮罩内容；未覆盖区域按背景色而非透明参与亮度/Alpha 计算。
+- 遮罩 Form 内容经 `load_forms` + `expand_forms` 递归展开嵌套 `/XObject Do`（含 `/Matrix` 生成的 `q cm ... Q`），由 `render_glyph_stream` 的 `cm`/`q`/`Q` 支持完成合成。
+- 边界：`/TR` 传递函数尚未解析；嵌套图像 XObject（`Do` 指向 Image）在遮罩流内仍不绘制。
+- **验证**：`pdf_demo` 新增 `pdf_softmask_nested=ok`（遮罩 Form 内 `/Fm2 Do` 半幅灰矩形）与 `pdf_softmask_bc=ok`（`/BC [1 1 1]` 右侧保持不透明），`lxui.rs` 同步。

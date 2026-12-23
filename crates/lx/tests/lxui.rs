@@ -2433,6 +2433,8 @@ fn pdf_demo_rasterizes_vector_page() {
         "pdf_softmask_alpha=ok",
         "pdf_truetype_composite=ok",
         "pdf_type0_cid=ok",
+        "pdf_softmask_nested=ok",
+        "pdf_softmask_bc=ok",
         ],
     );
 }

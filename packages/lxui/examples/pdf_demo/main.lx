@@ -188,4 +188,30 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第十二批：软蒙版内嵌套 Form XObject。
+    let mut np: Vec<u8> = Vec::new()
+    append_str(&mut np, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Resources << /XObject << /Fm2 10 0 R >> >> /Length 8 >>\nstream\n/Fm2 Do\nendstream\nendobj\n10 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
+    match rasterize(&np, 64i64) {
+        Option::Some(bmp) => {
+            let left = bmp.get_raw(16i32, 32i32)
+            let right = bmp.get_raw(48i32, 32i32)
+            assert(left.0 > 100u8 && left.0 < 180u8 && left.3 > 100u8 && left.3 < 180u8)
+            assert(right.3 == 0u8)
+            println("pdf_softmask_nested=ok")
+        }
+        Option::None => assert(false)
+    }
+
+    // 第十二批：软蒙版 /BC 背景色（白色背景使未绘制区域保持不透明）。
+    let mut bp: Vec<u8> = Vec::new()
+    append_str(&mut bp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 0 1 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /BC [1 1 1] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
+    match rasterize(&bp, 64i64) {
+        Option::Some(bmp) => {
+            let right = bmp.get_raw(48i32, 32i32)
+            assert(right.1 > 240u8 && right.3 == 255u8)
+            println("pdf_softmask_bc=ok")
+        }
+        Option::None => assert(false)
+    }
 }

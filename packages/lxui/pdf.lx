@@ -1478,7 +1478,27 @@ fn render_soft_mask_bitmap(data: &Vec<u8>, mask_obj: i64, w: i32, h: i32,
                 a = r.0; b = r.1; c2 = r.2; d = r.3; e = r.4; f = r.5
             }
             let mut clips: Vec<ClipRegion> = Vec::new()
-            render_glyph_stream(&mut bmp, &content, a, b, c2, d, e, f, Color::from_u8(255u8, 255u8, 255u8, 255u8), &clips)
+            let mut bc = dict_floats(data, sp.0, sp.1, "BC", 3usize)
+            if bc.len() == 1usize { let b0 = bc[0]; bc.push(b0); bc.push(b0) }
+            if bc.len() >= 3usize {
+                let br = clamp_u8(bc[0] * 255.0f32)
+                let bg = clamp_u8(bc[1] * 255.0f32)
+                let bb = clamp_u8(bc[2] * 255.0f32)
+                let mut yy = 0i32
+                while yy < bmp.height {
+                    let mut xx = 0i32
+                    while xx < bmp.width {
+                        let idx = (((yy as i64) * (bmp.width as i64) + (xx as i64)) * 4i64) as usize
+                        bmp.pixels[idx] = br; bmp.pixels[idx + 1usize] = bg
+                        bmp.pixels[idx + 2usize] = bb; bmp.pixels[idx + 3usize] = 255u8
+                        xx = xx + 1i32
+                    }
+                    yy = yy + 1i32
+                }
+            }
+            let forms = load_forms(data)
+            let expanded = expand_forms(&content, &forms, 0i32)
+            render_glyph_stream(&mut bmp, &expanded, a, b, c2, d, e, f, Color::from_u8(255u8, 255u8, 255u8, 255u8), &clips)
         }
         Option::None => {}
     }
