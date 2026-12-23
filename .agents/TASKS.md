@@ -31,7 +31,7 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | Winc M7 剩余实现（M7-1a `lxpf::pty` + `process` argv 直启已落地）：M7-1b/1c `terminal.lx` + 终端面板；M7-2 `vim.lx` 核心模态 Vim；M7-3 `plugin.lx` 外部进程 JSON-RPC 插件；M7-4 `remote.lx` SSH/SFTP 远端工作区 | 大 | `docs/design/流星语言WincM7设计-v1.md`、`packages/winc/{terminal,vim,plugin,remote,app,view,keys,palette,editor,lsp}.lx`、`packages/lxpf/ffi/platform.c`、`crates/lx/tests/{platform_ffi,winc,lxui}.rs` | 12-23 M7-1a 已落地，设计稿 §4 分阶段与验收；按 M7-1b→M7-4c 逐批认领，每批补示例/回归/文档/看板 |
+| P2 | Winc M7 剩余实现（M7-1a/M7-1b 已落地）：M7-1c 终端面板；M7-2 `vim.lx` 核心模态 Vim；M7-3 `plugin.lx` 外部进程 JSON-RPC 插件；M7-4 `remote.lx` SSH/SFTP 远端工作区 | 大 | `docs/design/流星语言WincM7设计-v1.md`、`packages/winc/{terminal,vim,plugin,remote,app,view,keys,palette,editor,lsp}.lx`、`packages/lxpf/ffi/platform.c`、`crates/lx/tests/{platform_ffi,winc,lxui}.rs` | 12-23 M7-1b 已落地，设计稿 §4 分阶段与验收；按 M7-1c→M7-4c 逐批认领，每批补示例/回归/文档/看板 |
 | P3 | Winc M6 预览富渲染剩余边界：第七批已落地 SVG 线性/径向渐变与 `feGaussianBlur`、PDF Form XObject 递归与轴向/径向 Shading、Office ODF（odt/ods/odp）版式与嵌入图片绘制、WebP 动画帧元数据与 VP8L 首帧解码；仍缺 PDF 嵌入字体轮廓/软蒙版与扫描件 OCR（无离线引擎）、Office 多页分页与字体轮廓、SVG `<use>/<text>/clipPath/mask` 与复杂滤镜、WebP 有损动画逐帧合成等 | 中 | `packages/winc/preview.lx`（顶部 TODO）、`packages/lxui/webp.lx`、`packages/lxui/svg.lx`、`packages/lxui/pdf.lx`、`packages/lxui/office.lx`、`crates/lx/tests/lxui.rs` | 12-23 第七批收窄；验收：OCR 接入离线引擎或 PDF 嵌入字体轮廓/Office 字体轮廓/SVG `<use>`/WebP 有损动画至少再落地一项并补回归 |
 | P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |
@@ -90,6 +90,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc M7-1b：`packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器（网格/宽字符/回滚/选区/主备屏/颜色与 SGR/CSI/OSC/跨块序列）；`model_check` 新增 8 组录制字节流快照回归；README/设计稿/PROGRESS/看板同步 | doubao-agent | `feat/winc-m7-1b` | 12-23 | 待回填 |
 | Winc M7-1a：`lxpf::pty` POSIX PTY FFI（openpty/fork/setsid/控制终端、argv 直启、非阻塞读写、resize+SIGWINCH、终止/回收）+ `process` `proc_spawn_argv` 直启；`platform_demo`/`platform_ffi.rs` 回归；lxpf README、Winc M7 设计稿实施进展、PROGRESS 150 同步 | doubao-agent | `feat/winc-m7-1a` | 12-23 | `bdaf570` |
 | Winc M7 设计稿：`docs/design/流星语言WincM7设计-v1.md`（PTY 终端、SSH remote、Vim 模式、插件协议方案比较/推荐、M7-1a→M7-4c 分阶段验收、缺口与风险）；同步 Winc 设计稿 M7 指引、Winc README、PROGRESS 149；归档 M6 看板并修复待认领/已完成表结构 | doubao-agent | `docs/winc-m7-design` | 12-23 | `ad55254` |
 | 复刻 Winc 桌面编辑器 M1–M6（无头切片 → 交互编辑器壳 → 命令/搜索/主题/键位/文件监视 → LSP → Git → 预览含七批富预览）：M1–M6 计划项与富预览批次全部落地，设计稿/README/PROGRESS/看板同步；剩余富预览边界与 M7 见待认领 | doubao-agent | `feat/winc-replica` | 12-23 | `42c4bcb` |

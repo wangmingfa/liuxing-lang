@@ -224,7 +224,21 @@
   `TIOCSWINSZ` + `SIGWINCH` resize、`SIGHUP`/`SIGTERM`→`SIGKILL` 终止与回收）；`lxpf::process` 新增
   `proc_spawn_argv`（`execvp` 直启不经 shell）；Linux 链接补 `-lutil`；`platform_demo` 新增 argv/PTY
   真实调用（tty、resize 后 `stty size`、写入读取、cwd/TERM、终止）并由 `platform_ffi.rs` 覆盖。
-  剩余：Windows PTY stub 后续待认领；M7-1b 终端模型与 M7-1c 面板待实现。
+  剩余：Windows PTY stub 后续待认领；M7-1c 面板待实现。
+- **M7-1b（12-23 已落地）**：新增 `packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器
+  （无平台依赖）：`TermColor` 默认/256 色/真彩色、`TermAttr` 粗体等属性、`TermCell`/`TermPoint`/
+  `TermSelection`/`Terminal` 网格（宽字符 width 2 + 占位 0）、主备屏、回滚缓冲上限、选区（完整行号
+  坐标、跨行 `\n`、宽字符占位不重复）、光标/视口滚动、resize 与 reset；`feed` 增量解析跨块 UTF-8、
+  C0（BEL/BS/HT/LF/VT/FF/CR）、ESC（保存恢复/HVP 类、`D/M/E`、`c`、字符集跳过）、CSI（光标定位与
+  移动、`J/K/X` 擦除、`@/P/L/M` 插入删除、`S/T` 滚动、SGR 16/256/真彩色与属性、`r` 滚动区、DEC
+  私有模式 1/7/25/47/1047/1049/2004）、OSC（0/2 标题、7 cwd 剥离 `file://` host）；自由函数入口
+  `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/`terminal_screen_cell`/
+  `terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/`terminal_clear_selection`/
+  `terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom`。`model_check` 新增 8 组
+  录制字节流快照回归（基础输出/自动换行/宽字符、SGR、光标与擦除/插入删除、回滚与滚动区、主备屏与
+  光标保存/DEC 模式、OSC 与跨块序列、选区/resize/reset、自由函数入口）。
+  剩余：M7-1c 终端面板（`ui` DSL 壳 + `<canvas>` 自绘网格、键位/IME/剪贴板/滚动/resize、命令与配置、
+  无头摘要与 `interaction_check`）。
 
 ## 5. 关键接口草案（文字约定）
 
@@ -236,9 +250,14 @@
 - `lxpf::process` 增量：
   - `proc_spawn_argv(argv: &[str]): Ptr<()>`；`proc_spawn(command: str)` 保留。
 - `terminal.lx`：
-  - `Terminal`、`TermCell`、`TermColor`、`TermAttr`、`TerminalSnapshot`；
-  - `terminal_new(cols, rows, scrollback)`、`terminal_feed(&mut self, bytes: &[u8])`、
-    `terminal_resize`、`terminal_snapshot_lines`、`terminal_visible_lines`、`terminal_handle_key`。
+  - `Terminal`、`TermCell`、`TermColor`、`TermAttr`、`TermPoint`、`TermSelection`；
+  - `Terminal::new(cols, rows, scrollback)`、`feed(data: &[u8])`、`resize(cols, rows)`、`reset()`、
+    `screen_lines`/`snapshot_lines`/`visible_lines`/`line_text`、`cell_at`/`cursor`、
+    `set_selection`/`clear_selection`/`selection_text`、`scroll_view`/`scroll_to_bottom`；
+  - 自由函数 `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/
+    `terminal_screen_cell`/`terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/
+    `terminal_clear_selection`/`terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom`
+    （`terminal_handle_key` 属 M7-1c 面板输入层）。
 - `vim.lx`：
   - `VimMode`、`VimState`、`VimResult { handled, redraw, pending }`、
     `vim_feed_key(&mut state, editor, key)`、`vim_toggle`、`vim_status_label`。

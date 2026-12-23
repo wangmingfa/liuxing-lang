@@ -16,6 +16,11 @@ use winc::syntax::code_token_count
 use winc::syntax::kind_name
 use winc::syntax::tokenize_line
 use winc::syntax::TokenKind
+use winc::terminal::TermColor
+use winc::terminal::Terminal
+use winc::terminal::terminal_feed
+use winc::terminal::terminal_new
+use winc::terminal::terminal_snapshot_lines
 use winc::text::TextBuffer
 use winc::workspace::short_name
 use winc::workspace::Workspace
@@ -185,6 +190,222 @@ fn check_workspace() {
     assert(ws.active == 0)
 }
 
+fn term_feed_str(t: &mut Terminal, s: str) {
+    let bytes: Vec<u8> = s.to_bytes()
+    t.feed(&bytes[..])
+}
+
+fn check_terminal_basic() {
+    let mut t = Terminal::new(10usize, 4usize, 10usize)
+    term_feed_str(&mut t, "hello\r\nworld")
+    assert(t.screen_line(0) == "hello")
+    assert(t.screen_line(1) == "world")
+    assert(t.cursor().line == 1usize && t.cursor().col == 5usize)
+    term_feed_str(&mut t, "\u{8}X")
+    assert(t.screen_line(1) == "worlX")
+    assert(t.cursor().col == 5usize)
+    let mut tab = Terminal::new(12usize, 2usize, 10usize)
+    term_feed_str(&mut tab, "a\u{9}b")
+    assert(tab.screen_line(0) == "a       b")
+    assert(tab.cursor().col == 9usize)
+}
+
+fn check_terminal_wrap_and_wide() {
+    let mut wrap = Terminal::new(5usize, 3usize, 10usize)
+    term_feed_str(&mut wrap, "abcde")
+    assert(wrap.cursor().col == 4usize && wrap.wrap_pending)
+    term_feed_str(&mut wrap, "F")
+    assert(wrap.screen_line(0) == "abcde")
+    assert(wrap.screen_line(1) == "F")
+    assert(wrap.cursor().line == 1usize && wrap.cursor().col == 1usize)
+
+    let mut wide = Terminal::new(6usize, 3usize, 10usize)
+    term_feed_str(&mut wide, "A中B")
+    assert(wide.screen_line(0) == "A中B")
+    assert(wide.cell_at(0usize, 1usize).width == 2u8)
+    assert(wide.cell_at(0usize, 2usize).width == 0u8)
+    assert(wide.cursor().col == 4usize)
+
+    let mut wwrap = Terminal::new(3usize, 3usize, 10usize)
+    term_feed_str(&mut wwrap, "a中")
+    assert(wwrap.screen_line(0) == "a中")
+    assert(wwrap.wrap_pending)
+    term_feed_str(&mut wwrap, "b")
+    assert(wwrap.screen_line(0) == "a中")
+    assert(wwrap.screen_line(1) == "b")
+}
+
+fn check_terminal_sgr() {
+    let mut s = Terminal::new(20usize, 2usize, 10usize)
+    term_feed_str(&mut s, "\u{1b}[1;31mA\u{1b}[0mB\u{1b}[38;5;196mC\u{1b}[38;2;1;2;3mD\u{1b}[48;5;21mE")
+    assert(s.cell_at(0usize, 0usize).attr.bold)
+    assert(s.cell_at(0usize, 0usize).fg == TermColor::Indexed(1))
+    assert(!s.cell_at(0usize, 1usize).attr.bold)
+    assert(s.cell_at(0usize, 1usize).fg == TermColor::Default)
+    assert(s.cell_at(0usize, 2usize).fg == TermColor::Indexed(196))
+    assert(s.cell_at(0usize, 3usize).fg == TermColor::Rgb(1, 2, 3))
+    assert(s.cell_at(0usize, 4usize).bg == TermColor::Indexed(21))
+}
+
+fn check_terminal_cursor_and_edit() {
+    let mut e = Terminal::new(12usize, 3usize, 10usize)
+    term_feed_str(&mut e, "abcdef\u{1b}[1;2H\u{1b}[2P")
+    assert(e.screen_line(0) == "adef")
+    term_feed_str(&mut e, "\u{1b}[2@")
+    assert(e.screen_line(0) == "a  def")
+    term_feed_str(&mut e, "\u{1b}[1;1H\u{1b}[3@")
+    assert(e.screen_line(0) == "   a  def")
+    let mut x = Terminal::new(12usize, 3usize, 10usize)
+    term_feed_str(&mut x, "abcdef\u{1b}[1;2H\u{1b}[3X")
+    assert(x.screen_line(0) == "a   ef")
+    assert(x.cell_at(0usize, 1usize).ch == ' ')
+
+    let mut k = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut k, "hello\r\nworld")
+    term_feed_str(&mut k, "\u{1b}[2;2H\u{1b}[K")
+    assert(k.screen_line(1) == "w")
+    term_feed_str(&mut k, "\u{1b}[1;3H\u{1b}[1K")
+    assert(k.screen_line(0) == "   lo")
+    term_feed_str(&mut k, "\u{1b}[2J")
+    assert(k.screen_line(0) == "" && k.screen_line(1) == "")
+    assert(k.cursor().line == 0usize && k.cursor().col == 2usize)
+
+    let mut il = Terminal::new(4usize, 5usize, 10usize)
+    term_feed_str(&mut il, "1\r\n2\r\n3\r\n4\r\n5")
+    term_feed_str(&mut il, "\u{1b}[2;1H\u{1b}[L")
+    assert(il.screen_line(0) == "1" && il.screen_line(1) == "" && il.screen_line(2) == "2")
+    assert(il.screen_line(3) == "3" && il.screen_line(4) == "4")
+    term_feed_str(&mut il, "\u{1b}[M")
+    assert(il.screen_line(0) == "1" && il.screen_line(1) == "2" && il.screen_line(4) == "")
+
+    let mut dl = Terminal::new(4usize, 5usize, 10usize)
+    term_feed_str(&mut dl, "1\r\n2\r\n3\r\n4\r\n5")
+    term_feed_str(&mut dl, "\u{1b}[2;1H\u{1b}[M")
+    assert(dl.screen_line(0) == "1" && dl.screen_line(1) == "3" && dl.screen_line(3) == "5")
+}
+
+fn check_terminal_scroll_and_region() {
+    let mut sc = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut sc, "1\r\n2\r\n3\r\n4")
+    assert(sc.scrollback.len() == 1usize)
+    assert(sc.screen_line(0) == "2" && sc.screen_line(1) == "3" && sc.screen_line(2) == "4")
+    assert(sc.line_text(0usize) == "1")
+    let vis = sc.visible_lines()
+    assert(vis[0usize] == "2" && vis[1usize] == "3" && vis[2usize] == "4")
+    sc.scroll_view(1i32)
+    assert(sc.scroll_offset == 1usize)
+    let hist = sc.visible_lines()
+    assert(hist[0usize] == "1" && hist[1usize] == "2" && hist[2usize] == "3")
+    sc.scroll_view(10i32)
+    assert(sc.scroll_offset == 1usize)
+    sc.scroll_view(-10i32)
+    assert(sc.scroll_offset == 0usize)
+
+    let mut lim = Terminal::new(10usize, 2usize, 2usize)
+    term_feed_str(&mut lim, "1\r\n2\r\n3\r\n4\r\n5")
+    assert(lim.scrollback.len() == 2usize)
+    assert(lim.line_text(0usize) == "2" && lim.line_text(1usize) == "3")
+    assert(lim.screen_line(0) == "4" && lim.screen_line(1) == "5")
+
+    let mut reg = Terminal::new(6usize, 5usize, 10usize)
+    term_feed_str(&mut reg, "1\r\n2\r\n3\r\n4\r\n5")
+    term_feed_str(&mut reg, "\u{1b}[2;4r\u{1b}[4;1H\n")
+    assert(reg.screen_line(0) == "1" && reg.screen_line(1) == "3" && reg.screen_line(2) == "4")
+    assert(reg.screen_line(3) == "" && reg.screen_line(4) == "5")
+    assert(reg.scrollback.len() == 0usize)
+}
+
+fn check_terminal_alt_save_and_modes() {
+    let mut alt = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut alt, "main\u{1b}[?1049h")
+    assert(alt.alt_active)
+    assert(alt.screen_line(0) == "")
+    term_feed_str(&mut alt, "alt")
+    assert(alt.screen_line(0) == "alt")
+    term_feed_str(&mut alt, "\u{1b}[?1049l")
+    assert(!alt.alt_active)
+    assert(alt.screen_line(0) == "main")
+    assert(alt.cursor().line == 0usize && alt.cursor().col == 4usize)
+
+    let mut sv = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut sv, "abc\u{1b}7\r\nxyz\u{1b}8Z")
+    assert(sv.screen_line(0) == "abcZ")
+    assert(sv.cursor().line == 0usize && sv.cursor().col == 4usize)
+
+    let mut nw = Terminal::new(4usize, 2usize, 10usize)
+    term_feed_str(&mut nw, "\u{1b}[?7l")
+    term_feed_str(&mut nw, "abcdef")
+    assert(nw.screen_line(0) == "abcf")
+    assert(nw.screen_line(1) == "")
+    assert(nw.cursor().line == 0usize && nw.cursor().col == 3usize)
+}
+
+fn check_terminal_osc_and_chunks() {
+    let mut o = Terminal::new(20usize, 2usize, 10usize)
+    term_feed_str(&mut o, "\u{1b}]0;My Title\u{7}\u{1b}]7;file://host/tmp/work\u{1b}\\")
+    assert(o.title == "My Title")
+    assert(o.cwd == "/tmp/work")
+    term_feed_str(&mut o, "\u{1b}[?2004h\u{1b}[?25l\u{1b}[?1h\u{1b}[?7l")
+    assert(o.bracketed_paste)
+    assert(!o.cursor_visible)
+    assert(o.cursor_keys_app)
+    assert(!o.auto_wrap)
+
+    let mut c = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut c, "\u{1b}[3")
+    term_feed_str(&mut c, "1mA")
+    assert(c.cell_at(0usize, 0usize).ch == 'A')
+    assert(c.cell_at(0usize, 0usize).fg == TermColor::Indexed(1))
+    let zhong: Vec<u8> = "中".to_bytes()
+    let mut k = 0usize
+    while k < zhong.len() {
+        let mut one: Vec<u8> = Vec::new()
+        one.push(zhong[k])
+        c.feed(&one[..])
+        k = k + 1usize
+    }
+    assert(c.screen_line(0) == "A中")
+    assert(c.cell_at(0usize, 1usize).width == 2u8)
+    term_feed_str(&mut c, "\u{1b}]2;he")
+    term_feed_str(&mut c, "llo\u{7}")
+    assert(c.title == "hello")
+}
+
+fn check_terminal_selection_resize_reset() {
+    let mut sel = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut sel, "hello\r\nworld")
+    sel.set_selection(0usize, 0usize, 0usize, 5usize)
+    assert(sel.selection_text() == "hello")
+    sel.set_selection(0usize, 3usize, 1usize, 2usize)
+    assert(sel.selection_text() == "lo\nwo")
+    sel.set_selection(1usize, 3usize, 0usize, 2usize)
+    assert(sel.selection_text() == "llo\nwor")
+    sel.clear_selection()
+    assert(sel.selection_text() == "")
+
+    let mut rs = Terminal::new(10usize, 3usize, 10usize)
+    term_feed_str(&mut rs, "hello\r\nworld")
+    rs.resize(3usize, 2usize)
+    assert(rs.cols == 3usize && rs.rows == 2usize)
+    assert(rs.screen_line(0) == "hel" && rs.screen_line(1) == "wor")
+    assert(rs.cursor().line == 1usize && rs.cursor().col == 2usize)
+    rs.resize(8usize, 4usize)
+    assert(rs.screen_line(2) == "" && rs.screen_line(3) == "")
+
+    term_feed_str(&mut rs, "\u{1b}[31mX\u{1b}[?25l")
+    rs.reset()
+    assert(rs.cols == 8usize && rs.rows == 4usize)
+    assert(rs.screen_line(0) == "")
+    assert(rs.cursor_visible && rs.fg == TermColor::Default)
+    assert(!rs.alt_active)
+
+    let mut f = terminal_new(4usize, 2usize, 10usize)
+    let fbytes: Vec<u8> = "ok".to_bytes()
+    terminal_feed(&mut f, &fbytes[..])
+    let lines = terminal_snapshot_lines(&f)
+    assert(lines[0usize] == "ok")
+}
+
 fn main() {
     check_text_buffer()
     check_unicode_and_undo()
@@ -194,5 +415,13 @@ fn main() {
     check_syntax()
     check_file_roundtrip("/tmp/lx_winc_model_check.txt")
     check_workspace()
+    check_terminal_basic()
+    check_terminal_wrap_and_wide()
+    check_terminal_sgr()
+    check_terminal_cursor_and_edit()
+    check_terminal_scroll_and_region()
+    check_terminal_alt_save_and_modes()
+    check_terminal_osc_and_chunks()
+    check_terminal_selection_resize_reset()
     println("model_check=ok")
 }

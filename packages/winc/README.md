@@ -11,7 +11,7 @@
 Editor（editor.lx）───────────────┐
    │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
    ├─ document.lx / text.lx / selection.lx / editing.lx
-   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx
+   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx
    │
    ├─ 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
    └─ --window 模式：app.lx 通过 lxpf 开窗口、等事件
@@ -50,8 +50,9 @@ Editor（editor.lx）───────────────┐
 | `lsp.lx` | LSP 客户端：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/签名帮助/文档与工作区符号/inlay hints/跳转/重命名/格式化/代码动作消息构造与响应解析、`lsp_byte_offset_of_position`/`lsp_apply_text_edits` 位置换算与编辑应用、`LspClient` 子进程传输/阻塞初始化/优雅关闭/取消请求、`publishDiagnostics` 缓存、`lsp_disabled` 占位客户端 |
 | `git.lx` | Git CLI 数据层：POSIX `/bin/sh` 同步执行与退出码解析、`parse_git_status`（porcelain v1 分支/ahead/behind/暂存/未暂存/冲突/重命名）、`git_status_summary`、`git_diff_text`/`git_diff_lines`（含未跟踪文件回退）、`git_stage`/`git_unstage`/`git_commit`/`git_log`、`is_conflict_marker_line`/`count_conflict_markers` |
 | `fileio.lx` | 基于 `core::file` 的文本读写（严格 UTF-8）与二进制读取 `read_bytes`（M6 预览 PNG/BMP/GIF/JPEG/WebP/SVG/PDF/Office 使用） |
+| `terminal.lx` | M7 内置终端模型与增量 VT 解析器（纯 lx、无平台依赖）：`Terminal` 网格/宽字符占位（width 2 + 占位 0）/主备屏/回滚上限/选区/光标与 SGR 颜色（`TermColor` 默认/256 色/真彩色，`TermAttr` 粗体等属性）；`feed` 增量解析跨块 UTF-8、C0、ESC（保存/恢复光标、`D/M/E`、`c` 重置、字符集跳过）、CSI（光标定位与移动、擦除 `J/K/X`、插入删除 `@/P/L/M`、滚动 `S/T`、SGR、滚动区 `r`、DEC 私有模式 1/7/25/47/1047/1049/2004）、OSC 标题 0/2 与 cwd 7（`file://` 去 host）；提供活动屏/完整缓冲/视口行快照、选区文本、resize 与自由函数入口 `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/`terminal_screen_cell`/`terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/`terminal_clear_selection`/`terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom` |
 | `preview.lx` | M6 预览数据层：按扩展名识别 Markdown/Image/SVG/PDF/Office/Spreadsheet/HTML；Markdown 标题/列表/引用/代码/表格解析与行内标记清洗；CSV/TSV 引号转义与表格行；HTML 危险标签/事件属性识别与纯文本转义（`html_strip_to_lines`/`html_preview_lines` 永不注入原始标签）；SVG 安全判定与元素/尺寸摘要；PNG/BMP/GIF/JPEG/WebP 尺寸与解码（BMP 未压缩 8/24/32 位；GIF 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0；WebP VP8L 无损，有损 VP8 经 `lxpf::image::decode_image_rgba` 调 macOS ImageIO 解码，动画/非 Apple 平台告警）；SVG 安全栅格化落 PNG 预览图；PDF 版本/页数/标题元数据、未压缩/FlateDecode 流文本抽取与 ToUnicode CMap CJK 解码（`Tj`/`TJ` 括号与 UTF-16BE 十六进制字符串）、矢量页面栅格化（含嵌入图像 XObject 与裁剪路径）落 PNG 预览图；Office（docx/xlsx/pptx/odt/ods/odp）ZIP 中央目录解析、stored/raw-deflate 条目解压、XML 文本抽取与标题/表格行列/单元格/图片/幻灯片/工作表计数摘要，docx/pptx/xlsx 首屏版式栅格化落 PNG 预览图；`build_preview` 统一产出 `PreviewDoc`（行样式/警告/安全标记） |
-| `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写） |
+| `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写）与 M7-1b 终端模型回归（基础输出/自动换行/宽字符、SGR 颜色与属性、光标与擦除/插入删除、回滚与滚动区、主备屏与光标保存、DEC 模式、OSC 标题/cwd、跨块 CSI/UTF-8/OSC、选区、resize、reset、自由函数入口） |
 | `examples/interaction_check/` | M2/M3/M4/M5/M6 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手与 `fake_lsp_server.py` 驱动的编辑器集成、Git 解析/差异/暂存/提交/历史/冲突渲染、预览纯解析/HTML 与 SVG 安全边界/PNG/BMP/GIF/JPEG/WebP 预览/SVG 与 PDF 栅格化/PDF 与 Office 文本抽取及元数据/SVG 与 PDF 图像裁剪栅格化/Office 版式栅格化/有损 WebP 端到端预览/`read_bytes`/Editor 预览分栏切换与刷新/命中排除/渲染） |
 
 ## 快速开始
@@ -126,4 +127,4 @@ cargo test -p lx --test winc
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
 
-M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)，尚未进入实现。
+M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)。目前 M7-1a（`lxpf::pty` POSIX PTY 与 `process.proc_spawn_argv`）与 M7-1b（`terminal.lx` 纯 lx 终端模型与增量 VT 解析器，`model_check` 录制字节流快照回归）已落地；M7-1c 终端面板（`ui` DSL 壳 + `<canvas>` 绘制、键位/IME/剪贴板/滚动/resize）、M7-2 Vim、M7-3 插件、M7-4 SSH remote 待实现（见 `.agents/TASKS.md` 待认领）。
