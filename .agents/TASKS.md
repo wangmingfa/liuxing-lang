@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| Winc M7 剩余实现（M7-1c 终端面板、M7-2 Vim 模式、M7-3 插件协议、M7-4 SSH remote）：逐批实现并补回归/示例/文档 | doubao-agent | `feat/winc-m7-remaining` | 12-23 | `packages/winc/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md`、`.agents/TASKS.md` |
 
 
 
@@ -102,6 +101,7 @@
 | Winc 高 DPI 清晰度与 macOS 原生顶栏菜单：lxpf `window_scale`/`contentsScale`/backing 变化重绘、NSMenu builder 与 `EVENT_MENU`、Winc CoreText 等宽字形注册与原生菜单动作派发；设计稿/README/PROGRESS/看板同步 | doubao-agent | `fix/winc-hidpi-menu` | 12-23 | `e919896` |
 | Winc 默认 GUI 模式：`main.lx` 默认 `app::run_window`，新增 `--headless` 切换无头摘要/快照、保留 `--window` 兼容；`winc.rs` CLI 回归补 `--headless`；README 补完整使用命令与参数表；设计稿/PROGRESS 152 同步 | doubao-agent | `feat/winc-gui-default` | 12-23 | 616d691 |
 | Winc M7-1b：`packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器（网格/宽字符/回滚/选区/主备屏/颜色与 SGR/CSI/OSC/跨块序列）；`model_check` 新增 8 组录制字节流快照回归；README/设计稿/PROGRESS/看板同步 | doubao-agent | `feat/winc-m7-1b` | 12-23 | 955069c |
+| Winc M7-1c～M7-4c：终端面板（真实 PTY/键盘/IME/滚动/resize）、Vim 模式（模态引擎/文本对象/寄存器/搜索/命令行）、插件协议（manifest/JSON-RPC/宿主 API/命令面板合并/示例插件）、SSH remote（SFTP v3/WorkspaceBackend/远端终端与 LSP/断线重连/fake ssh 示例）；`winc.rs` 新增 4 条 M7 CLI 回归；设计稿/README/PROGRESS 158/看板同步 | doubao-agent | `feat/winc-m7-remaining` | 12-23 | `a89a6cb` |
 | Winc M7-1a：`lxpf::pty` POSIX PTY FFI（openpty/fork/setsid/控制终端、argv 直启、非阻塞读写、resize+SIGWINCH、终止/回收）+ `process` `proc_spawn_argv` 直启；`platform_demo`/`platform_ffi.rs` 回归；lxpf README、Winc M7 设计稿实施进展、PROGRESS 150 同步 | doubao-agent | `feat/winc-m7-1a` | 12-23 | `bdaf570` |
 | Winc M7 设计稿：`docs/design/流星语言WincM7设计-v1.md`（PTY 终端、SSH remote、Vim 模式、插件协议方案比较/推荐、M7-1a→M7-4c 分阶段验收、缺口与风险）；同步 Winc 设计稿 M7 指引、Winc README、PROGRESS 149；归档 M6 看板并修复待认领/已完成表结构 | doubao-agent | `docs/winc-m7-design` | 12-23 | `ad55254` |
 | 复刻 Winc 桌面编辑器 M1–M6（无头切片 → 交互编辑器壳 → 命令/搜索/主题/键位/文件监视 → LSP → Git → 预览含七批富预览）：M1–M6 计划项与富预览批次全部落地，设计稿/README/PROGRESS/看板同步；剩余富预览边界与 M7 见待认领 | doubao-agent | `feat/winc-replica` | 12-23 | `42c4bcb` |
