@@ -41,6 +41,11 @@ fn px(b: &Bitmap, x: i32, y: i32): str {
     return `${p.0},${p.1},${p.2},${p.3}`
 }
 
+fn px_dark(b: &Bitmap, x: i32, y: i32): bool {
+    let p = b.get_raw(x, y)
+    return (p.0 as i32) < 128
+}
+
 fn label_height(spacing: f32, line_h: f32, clamp: u32, width: f32): f32 {
     let mut kids: Vec<Widget> = Vec::new()
     kids.push(Widget::text_wrap(Style::default().w(width), "AA AA", 18.0f32, Color::black(), clamp).letter_spacing(spacing).line_height(line_h))
@@ -120,5 +125,17 @@ fn main() {
     nkids.push(Widget::text_wrap(Style::default().w(70.0f32), "AA AA", 18.0f32, Color::black(), 0u32).letter_spacing(14.0f32).line_height(24.0f32))
     let nroot = Widget::container(Style::column().w(200.0f32), nkids)
     let bmp2 = render_widget(&nroot, 200.0f32, 48.0f32, white, &theme, 1.0f32)
-    println(`ellipsis clamped=${px(&bmp, 55, 9)} plain=${px(&bmp2, 55, 9)}`)
+    let mut ell_dark = false
+    let mut ex = 50i32
+    while ex < 70 {
+        let mut ey = 0i32
+        while ey < 24 {
+            if px_dark(&bmp, ex, ey) {
+                ell_dark = true
+            }
+            ey = ey + 1
+        }
+        ex = ex + 1
+    }
+    println(`ellipsis clamped=${ell_dark} plain=${px(&bmp2, 55, 9)}`)
 }

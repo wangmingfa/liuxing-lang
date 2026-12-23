@@ -766,6 +766,24 @@
 //!   禁用链接 Enter 不被消费并透传应用；
 //! - 新增 `examples/stage8_rich_text_gaps/`（4 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 阶段 8 测试移植第二十五批（设计稿 §7.135）：
+//! - `font.lx` 新增 `punct_ink(c)`（全角标点在 1em 字格内的墨迹水平范围）与 `blank_of_ink(ink)`
+//!   （按 cpui `blank_of` 的中轴 ±6% 容差判定左右空白半边），`punct_blank` 改为由墨迹范围判定；
+//! - `paint.lx` 的 `paint_ellipsis_w` 改为三点窄省略号（0.8em 宽、点径 0.16em、点距 0.16em），
+//!   窄容器下按可用宽度等比压缩点径/间距，极窄时退化为 1 像素三点且不越界；
+//! - `examples/stage8_ellipsis_more/` 补三点省略号（宽/窄/极窄）与全角标点墨迹空白断言，
+//!   `crates/lx/tests/lxui.rs` 回归同步。
+
+//! 阶段 8 测试移植第二十七批（设计稿 §7.136）：
+//! - `paint.lx` 新增 `paint_missing_glyph`：非 ASCII 占位字形在斜体/粗体下用斜切/加宽
+//!   圆角块近似（4×4 超采样），替换三处无字形占位绘制；
+//! - `paint_node`/`paint_content` 新增禁用继承与 `theme.disabled_opacity` 降透明度绘制；
+//! - `dispatch.lx` 的 `collect_marks`/`walk_dispatch`/`walk_states`/`apply_text_rec`/
+//!   `apply_step_rec`/`update_ime_walk` 全部继承父节点 `disabled`：不聚焦、不滚轮、不响应
+//!   hover/active/focus 样式、不编辑、不派发 chg/pst/sub，无障碍 SetValue/Step 被拒；
+//! - `accessibility.lx` 的 `extract_rec`/`extract_modal_rec` 继承父禁用态并导出 disabled；
+//! - `examples/stage8_rich_text_gaps/` 新增非 ASCII 斜体与统一 disabled 断言（7 行）。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

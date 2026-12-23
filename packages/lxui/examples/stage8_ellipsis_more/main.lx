@@ -7,11 +7,13 @@
 
 use lxui::bitmap::Bitmap
 use lxui::color::Color
+use lxui::font::blank_of_ink
 use lxui::font::glyph_rows
 use lxui::font::ink_squeeze_between
 use lxui::font::kern_between
 use lxui::font::mirror_codepoint
 use lxui::font::mirror_rows
+use lxui::font::punct_ink
 use lxui::paint::render_widget
 use lxui::style::Style
 use lxui::text::graphemes
@@ -44,6 +46,29 @@ fn dark_in(b: &Bitmap, x0: i32, x1: i32): i32 {
         x = x + 1
     }
     return n
+}
+
+fn dark_runs(b: &Bitmap, x0: i32, x1: i32): i32 {
+    let mut runs = 0i32
+    let mut in_run = false
+    let mut x = x0
+    while x < x1 {
+        let mut hit = false
+        let mut y = 0i32
+        while y < b.height {
+            let p = b.get_raw(x, y)
+            if (p.0 as i32) < 200 {
+                hit = true
+            }
+            y = y + 1
+        }
+        if hit && !in_run {
+            runs = runs + 1
+        }
+        in_run = hit
+        x = x + 1
+    }
+    return runs
 }
 
 fn main() {
@@ -92,4 +117,22 @@ fn main() {
     let rtl_gs = graphemes("אב")
     let ro = line_offsets(&rtl_gs, 0, 2, 10.0f32, 1.0f32, 0.0f32, true)
     println(`offsets squeeze=${near(o[0], 0.0f32) && near(o[1], 5.0f32)} rtl_order=${near(ro[0], 10.0f32) && near(ro[1], 0.0f32)}`)
+
+    // ---- 6. 三点窄省略号：宽容器画三个分离圆点，窄容器等比压缩不越界 ----
+    let eb = render_widget(&Widget::text_wrap(Style::default().w(24.0f32), "abcdef", 30.0f32, Color::black(), 1u32), 24.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+    let eruns = dark_runs(&eb, 0, eb.width)
+    let nb2 = render_widget(&Widget::text_wrap(Style::default().w(6.0f32), "abcdef", 30.0f32, Color::black(), 1u32), 6.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+    let n2runs = dark_runs(&nb2, 0, nb2.width)
+    let tb = render_widget(&Widget::text_wrap(Style::default().w(3.0f32), "abcdef", 30.0f32, Color::black(), 1u32), 3.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+    let tiny = dark_in(&tb, 0, tb.width) > 0
+    println(`ellipsis_dots wide=${eruns == 3} narrow=${n2runs == 3 && dark_in(&nb2, 0, nb2.width) > 0} tiny=${tiny}`)
+
+    // ---- 7. 全角标点按墨迹范围判空白半边（6% 容差，居中不挤压） ----
+    let p_ink = punct_ink(0x3002u32)
+    let p_right = blank_of_ink(p_ink) == 2
+    let p_left = blank_of_ink(punct_ink(0xFF08u32)) == 1
+    let p_mid = blank_of_ink((0.42f32, 0.58f32)) == 0
+    let pg = graphemes("。」")
+    let (pl, _) = layout_lines_ex(&pg, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    println(`punct_ink right=${p_right} left=${p_left} mid=${p_mid} squeezed=${near(pl[0].width, 15.0f32)}`)
 }

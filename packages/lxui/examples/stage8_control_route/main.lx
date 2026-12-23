@@ -1,0 +1,188 @@
+// lxui 阶段 8 测试移植：控件级 paint/dispatch 路由（组合框/日历/树/子菜单/工具提示）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_control_route/main.lx
+
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::geom::Rect
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::submenu::checked_node
+use lxui::submenu::node
+use lxui::submenu::submenu_node
+use lxui::submenu::MenuNode
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn center(r: &Rect): (f32, f32) {
+    return (r.x + r.width / 2.0f32, r.y + r.height / 2.0f32)
+}
+
+fn eval(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, ev)
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32, t: f64) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: t })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: t + 0.01 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev2)
+}
+
+fn key_ev(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, k: Key) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::KeyDown { key: k })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+}
+
+fn combo_text(w: &Widget): str {
+    return match &w.content {
+        Content::Combobox { text, .. } => text,
+        _ => ""
+    }
+}
+
+fn tree_exp(w: &Widget): bool {
+    return match &w.content {
+        Content::TreeItem { expanded, .. } => expanded,
+        _ => false
+    }
+}
+
+fn main() {
+    let mut ok = true
+
+    // 1) 组合框：点击打开 → 方向键高亮 → 回车选中写回文本。
+    let mut st = InputState::new()
+    let mut ck: Vec<Widget> = Vec::new()
+    ck.push(Widget::combobox_value("", "Pick").options(vec_str3("alpha", "beta", "gamma")))
+    let mut root = Widget::container(Style::column().p(20.0f32).gap(10.0f32), ck)
+    let tree = layout_widget(&root, 360.0f32, 240.0f32)
+    let cr = tree.nodes[1usize].rect
+    let (cx, cy) = center(&cr)
+    click_at(&mut st, &mut root, &tree, cx, cy, 0.0)
+    if !root.children[0usize].combo_open { ok = false }
+    if root.children[0usize].combo_matches.len() != 3usize { ok = false }
+    let bmp1 = render_widget(&root, 360.0f32, 240.0f32, Color::white(), &Theme::light(), 1.0f32)
+    if bmp1.width <= 0 { ok = false }
+    key_ev(&mut st, &mut root, &tree, Key::Down)
+    if root.children[0usize].combo_active != 1i64 { ok = false }
+    key_ev(&mut st, &mut root, &tree, Key::Enter)
+    if combo_text(&root.children[0usize]) != "beta" { ok = false }
+    if root.children[0usize].combo_open { ok = false }
+
+    // 2) 日历：点击日期格写入持久状态与 Content::Calendar.selected；方向键移动选中日。
+    let mut cal_kids: Vec<Widget> = Vec::new()
+    cal_kids.push(Widget::calendar(210.0f32, 180.0f32).calendar_date(2026i32, 3i32, 15i32))
+    let mut st2 = InputState::new()
+    let mut root2 = Widget::container(Style::column().p(10.0f32), cal_kids)
+    let tree2 = layout_widget(&root2, 260.0f32, 220.0f32)
+    let r2 = tree2.nodes[1usize].rect
+    // 点击第 1 格中心（pad 6 + cell/2），随后右移一天。
+    click_at(&mut st2, &mut root2, &tree2, r2.x + 12.0f32, r2.y + 12.0f32, 0.0)
+    if !root2.children[0usize].cal_has { ok = false }
+    let d0 = root2.children[0usize].cal_day
+    let y0 = root2.children[0usize].cal_year
+    let m0 = root2.children[0usize].cal_month
+    key_ev(&mut st2, &mut root2, &tree2, Key::Down)
+    let d1 = root2.children[0usize].cal_day
+    if d1 == d0 { ok = false }
+    let mut sel0 = 0i32
+    match &root2.children[0usize].content {
+        Content::Calendar { selected } => { sel0 = selected },
+        _ => {}
+    }
+    if sel0 <= 0i32 { ok = false }
+
+    // 3) 树：点击选中；键盘 Left/Right 收起/展开节点并回写 Content.expanded。
+    let mut tkids: Vec<Widget> = Vec::new()
+    tkids.push(Widget::tree_item_label("src", true, 0u32, Vec::new()))
+    tkids.push(Widget::tree_item_label("main.lx", true, 1u32, Vec::new()))
+    let mut st3 = InputState::new()
+    let mut root3 = Widget::container(Style::column().p(10.0f32), tkids)
+    let tree3 = layout_widget(&root3, 300.0f32, 200.0f32)
+    let r3 = tree3.nodes[1usize].rect
+    click_at(&mut st3, &mut root3, &tree3, r3.x + 40.0f32, r3.y + 12.0f32, 0.0)
+    if st3.tree_selected != "src" { ok = false }
+    key_ev(&mut st3, &mut root3, &tree3, Key::Left)
+    if tree_exp(&root3.children[0usize]) { ok = false }
+    key_ev(&mut st3, &mut root3, &tree3, Key::Right)
+    if !tree_exp(&root3.children[0usize]) { ok = false }
+
+    // 4) 子菜单：点击打开 → Down 移动焦点 → Right 展开子菜单 → Escape 逐级关闭 → Enter 选择叶子。
+    let mut items: Vec<MenuNode> = Vec::new()
+    items.push(node("New"))
+    let mut recent: Vec<MenuNode> = Vec::new()
+    recent.push(node("main.rs"))
+    items.push(submenu_node("Open Recent", recent))
+    items.push(checked_node("Wrap"))
+    let mut st4 = InputState::new()
+    let mut mk: Vec<Widget> = Vec::new()
+    mk.push(Widget::submenu("File").submenu_items(items))
+    let mut root4 = Widget::container(Style::column().p(10.0f32), mk)
+    let tree4 = layout_widget(&root4, 320.0f32, 200.0f32)
+    let r4 = tree4.nodes[1usize].rect
+    let (mx, my) = center(&r4)
+    click_at(&mut st4, &mut root4, &tree4, mx, my, 0.0)
+    if root4.children[0usize].menu_open.len() != 1usize { ok = false }
+    if root4.children[0usize].menu_focus != "New" { ok = false }
+    let bmp4 = render_widget(&root4, 320.0f32, 200.0f32, Color::white(), &Theme::light(), 1.0f32)
+    if bmp4.width <= 0 { ok = false }
+    key_ev(&mut st4, &mut root4, &tree4, Key::Down)
+    if root4.children[0usize].menu_focus != "Open Recent" { ok = false }
+    key_ev(&mut st4, &mut root4, &tree4, Key::Right)
+    if root4.children[0usize].menu_open.len() != 2usize { ok = false }
+    if root4.children[0usize].menu_focus != "main.rs" { ok = false }
+    key_ev(&mut st4, &mut root4, &tree4, Key::Left)
+    if root4.children[0usize].menu_open.len() != 1usize { ok = false }
+    key_ev(&mut st4, &mut root4, &tree4, Key::Down)
+    key_ev(&mut st4, &mut root4, &tree4, Key::Enter)
+    if root4.children[0usize].menu_toggled != "Wrap" { ok = false }
+    if root4.children[0usize].menu_open.len() != 0usize { ok = false }
+    if root4.children[0usize].menu_chosen != "Wrap" { ok = false }
+
+    // 5) 工具提示：悬停延迟后显示（paint 读取 visible 矩形），按下隐藏，Escape 关闭。
+    let mut st5 = InputState::new()
+    let mut bk: Vec<Widget> = Vec::new()
+    bk.push(Widget::button("Save", "primary").with_tooltip("Save file"))
+    let mut root5 = Widget::container(Style::column().p(20.0f32), bk)
+    let tree5 = layout_widget(&root5, 300.0f32, 160.0f32)
+    let r5 = tree5.nodes[1usize].rect
+    let (bx, by) = center(&r5)
+    let mut mv: Vec<Event> = Vec::new()
+    mv.push(Event::Move { x: bx, y: by, time: 1.0 })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &mv)
+    if root5.children[0usize].tooltip_shown { ok = false }
+    let mut mv2: Vec<Event> = Vec::new()
+    mv2.push(Event::Move { x: bx, y: by, time: 1.8 })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &mv2)
+    if !root5.children[0usize].tooltip_shown { ok = false }
+    match &root5.children[0usize].tooltip_rect {
+        Option::Some(r) => if r.width <= 0.0f32 { ok = false },
+        Option::None => { ok = false }
+    }
+    let bmp5 = render_widget(&root5, 300.0f32, 160.0f32, Color::white(), &Theme::light(), 1.0f32)
+    if bmp5.width <= 0 { ok = false }
+    let mut esc: Vec<Event> = Vec::new()
+    esc.push(Event::KeyDown { key: Key::Escape })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &esc)
+    if root5.children[0usize].tooltip_shown { ok = false }
+
+    if ok { println("control_route=ok") } else { println("control_route=bad") }
+}
+
+fn vec_str3(a: str, b: str, c: str): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    return v
+}

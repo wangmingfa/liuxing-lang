@@ -353,10 +353,10 @@ fn value_of(w: &Widget): str {
 }
 
 /// 从 Widget 推断状态。
-fn state_of(w: &Widget): A11yState {
+fn state_of(w: &Widget, disabled: bool): A11yState {
     let mut s = A11yState::empty()
-    s.focusable = w.focusable && !w.disabled
-    s.disabled = w.disabled
+    s.focusable = w.focusable && !disabled
+    s.disabled = disabled
     s.checked = match w.content {
         Content::Check { checked, .. } => checked,
         Content::Switch { on, .. } => on,
@@ -389,14 +389,14 @@ fn numeric_of(w: &Widget): (bool, f32, f32, f32) {
 /// 返回 Vec<A11yNode>，children 存索引（指向同一 Vec 的后续节点）。
 /// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
 pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
-    return extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false)
+    return extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false, false)
 }
 
 /// 带界面缩放的无障碍导出：所有节点的 `transform_scale` 设为钳制后的缩放因子
 /// （对齐 cpui 无障碍根节点 transform 的 scale 分量）。
 pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
     let z = zoom_within(zoom)
-    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false)
+    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false, false)
     let n = nodes.len()
     for i in 0..n {
         nodes[i].transform_scale = z
@@ -411,11 +411,11 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
     let z = zoom_within(state.zoom)
     let mut nodes = match &state.modal_id {
         Option::Some(mid) => if state.modal_active {
-            extract_modal_rec(widget, Id::root(), mid, 0, focus)
+            extract_modal_rec(widget, Id::root(), mid, 0, focus, false)
         } else {
-            extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false)
+            extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false, false)
         },
-        Option::None => extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false),
+        Option::None => extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false, false),
     }
     let n = nodes.len()
     for i in 0..n {
@@ -575,16 +575,17 @@ fn child_id(parent: Id, w: &Widget, index: usize): Id {
 }
 
 /// 在值树里定位模态对话框节点，只导出该子树（child_base 偏移在找到后生效）。
-fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: Option<u64>): Vec<A11yNode> {
+fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: Option<u64>, inh_disabled: bool): Vec<A11yNode> {
+    let disabled = inh_disabled || w.disabled
     if id.raw == modal_id {
-        return extract_rec(w, child_base, id, focus, false, 0usize, Option::None, 0usize, false)
+        return extract_rec(w, child_base, id, focus, false, 0usize, Option::None, 0usize, false, disabled)
     }
     let mut result: Vec<A11yNode> = Vec::new()
     let n = w.children.len()
     let mut i: usize = 0
     while i < n {
         let cid = child_id(id, &w.children[i], i)
-        let child_nodes = extract_modal_rec(&w.children[i], cid, modal_id, child_base + result.len(), focus)
+        let child_nodes = extract_modal_rec(&w.children[i], cid, modal_id, child_base + result.len(), focus, disabled)
         let cnt = child_nodes.len()
         let mut j: usize = 0
         while j < cnt {
@@ -600,7 +601,8 @@ fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus
 /// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
 /// `sort_bound`/`sort_col`/`sort_dir`/`col` 跟踪外层表格排序绑定与列下标：
 /// 仅已绑定表格的 sortable 列标题导出为 ROLE_COLUMN_HEADER 并带排序方向。
-fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_bound: bool, sort_col: usize, sort_dir: Option<u32>, col: usize, req: bool): Vec<A11yNode> {
+fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_bound: bool, sort_col: usize, sort_dir: Option<u32>, col: usize, req: bool, inh_disabled: bool): Vec<A11yNode> {
+    let disabled = inh_disabled || w.disabled
     let field_req = match &w.content {
         Content::Field { .. } => w.field_required,
         _ => false,
@@ -663,7 +665,7 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
                 _ => false,
             }
             let cid = child_id(id, &w.children[i], i)
-            let child_nodes = extract_rec(&w.children[i], child_base + result.len(), cid, focus, bound, cur_sort_col, cur_dir, child_col, child_req)
+            let child_nodes = extract_rec(&w.children[i], child_base + result.len(), cid, focus, bound, cur_sort_col, cur_dir, child_col, child_req, disabled)
             let cnt = child_nodes.len()
             let mut j: usize = 0
             while j < cnt {
@@ -678,14 +680,14 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
         return result
     }
     let label = label_of(w)
-    let mut states = state_of(w)
+    let mut states = state_of(w, disabled)
     if req {
         states.required = true
     }
     let mut my_node = A11yNode::leaf(id.raw, role, label, states)
     if active_header {
         my_node.role = ROLE_COLUMN_HEADER
-        my_node.states.focusable = true
+        my_node.states.focusable = !disabled
         match cur_dir {
             Option::Some(d) => if cur_sort_col == my_col {
                 my_node.sort_direction = d
@@ -728,8 +730,8 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
                 }
                 if is_link {
                     let mut ls = A11yState::empty()
-                    ls.focusable = !w.disabled
-                    ls.disabled = w.disabled
+                    ls.focusable = !disabled
+                    ls.disabled = disabled
                     let link_node = A11yNode::leaf(id.with_str("span").with_usize(si).raw, ROLE_LINK, spans[si].text, ls)
                     let lidx = result.len()
                     result.push(link_node)
@@ -742,7 +744,8 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
     }
     if w.shows_reveal() {
         let mut bs = A11yState::empty()
-        bs.focusable = true
+        bs.focusable = !disabled
+        bs.disabled = disabled
         bs.checked = w.revealed
         let blabel = if w.revealed { "Hide password" } else { "Show password" }
         let btn = A11yNode::leaf(id.with_str("reveal").raw, ROLE_BUTTON, blabel, bs)
@@ -761,7 +764,7 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
         }
         let child_start = result.len()
         let cid = child_id(id, &w.children[i], i)
-        let child_nodes = extract_rec(&w.children[i], child_base + child_start, cid, focus, bound, cur_sort_col, cur_dir, child_col, child_req)
+        let child_nodes = extract_rec(&w.children[i], child_base + child_start, cid, focus, bound, cur_sort_col, cur_dir, child_col, child_req, disabled)
         let cnt = child_nodes.len()
         let mut j: usize = 0
         while j < cnt {

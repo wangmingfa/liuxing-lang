@@ -14,6 +14,7 @@ use @font::text_height_with
 use @font::text_width
 use @font::text_width_spaced
 use @geom::Rect
+use @submenu::MenuNode
 use @linebreak::wrap_to_string
 use @style::Look
 use @style::PairLayout
@@ -525,6 +526,28 @@ pub struct Widget {
     pub min_rows: usize,
     /// 多行文本域最大显示行数（`.max_rows(n)` 设置并切换为自动高度）。
     pub max_rows: Option<usize>,
+    /// 控件选项列表（组合框候选等，供控件级路由与覆盖层绘制）。
+    pub options: Vec<str>,
+    /// 组合框本帧打开态、当前高亮下标与过滤后的候选。
+    pub combo_open: bool,
+    pub combo_active: i64,
+    pub combo_matches: Vec<str>,
+    /// 日历视图年月日（dispatch 从持久状态写回，paint 据此绘制表头/选中格）。
+    pub cal_year: i32,
+    pub cal_month: i32,
+    pub cal_day: i32,
+    pub cal_has: bool,
+    /// 树节点本帧选中态（由树路由写入）。
+    pub tree_selected: bool,
+    /// 自包含子菜单控件的菜单数据与当前展开状态视图字段。
+    pub menu_items: Vec<MenuNode>,
+    pub menu_open: Vec<str>,
+    pub menu_focus: str,
+    pub menu_chosen: str,
+    pub menu_toggled: str,
+    /// 悬停提示本帧可见与覆盖层矩形（dispatch 写入，paint 绘制）。
+    pub tooltip_shown: bool,
+    pub tooltip_rect: Option<Rect>,
     /// 显式启用输入法（对齐 cpui `Canvas::ime` / `CustomArea::ime`）：聚焦时接受
     /// 预编辑与提交文本，并由 dispatch 上报 `ime_active`/`ime_area`。
     pub ime_enabled: bool,
@@ -710,6 +733,22 @@ impl Widget {
             max_length: Option::None,
             min_rows: 0usize,
             max_rows: Option::None,
+            options: Vec::new(),
+            combo_open: false,
+            combo_active: 0i64,
+            combo_matches: Vec::new(),
+            cal_year: 2026i32,
+            cal_month: 1i32,
+            cal_day: 1i32,
+            cal_has: false,
+            tree_selected: false,
+            menu_items: Vec::new(),
+            menu_open: Vec::new(),
+            menu_focus: "",
+            menu_chosen: "",
+            menu_toggled: "",
+            tooltip_shown: false,
+            tooltip_rect: Option::None,
             ime_enabled: false,
             ime_caret: Option::None,
             preedit: "",
@@ -1371,6 +1410,30 @@ impl Widget {
         return w
     }
 
+    /// 组合框候选列表。
+    fn options(self, items: Vec<str>): Widget {
+        let mut w = self
+        w.options = items
+        return w
+    }
+
+    /// 自包含子菜单控件的数据（`MenuNode` 树，Content::Submenu 的 label 作根标签）。
+    fn submenu_items(self, items: Vec<MenuNode>): Widget {
+        let mut w = self
+        w.menu_items = items
+        return w
+    }
+
+    /// 日历初始年月日。
+    fn calendar_date(self, year: i32, month: i32, day: i32): Widget {
+        let mut w = self
+        w.cal_year = year
+        w.cal_month = month
+        w.cal_day = day
+        w.cal_has = true
+        return w
+    }
+
     /// 显式启用输入法（自绘 canvas/custom area 用，对齐 cpui `.ime()`）。
     fn ime(self): Widget {
         let mut w = self
@@ -1902,6 +1965,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::TextInput { text: "", placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -1910,6 +1974,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::TextInput { text: text, placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -1947,6 +2012,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::Select { text: "", placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -1963,6 +2029,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::Combobox { text: "", placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -1971,6 +2038,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::Combobox { text: text, placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -2001,13 +2069,17 @@ impl Widget {
     /// 日历（`calendar`），未选中；paint 画 6×7 日期格。
     fn calendar(w: f32, h: f32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Calendar { selected: 0 }, Vec::new())
+        let mut cw = Widget::new(style, Content::Calendar { selected: 0 }, Vec::new())
+        cw.focusable = true
+        return cw
     }
 
     /// 指定选中格的日历（`calendar`），`selected` 1..42（行主序）。
     fn calendar_selected(w: f32, h: f32, selected: i32): Widget {
         let style = Style::default().w(w).h(h).rounded(6.0f32)
-        return Widget::new(style, Content::Calendar { selected: selected }, Vec::new())
+        let mut cw = Widget::new(style, Content::Calendar { selected: selected }, Vec::new())
+        cw.focusable = true
+        return cw
     }
 
     /// 时间输入（`time-input`），未填值（显示 placeholder）；paint 画输入框 + 时钟图形。
@@ -2015,6 +2087,7 @@ impl Widget {
         let style = Style::default().w_fill().rounded(6.0f32).h(32.0f32)
         let mut w = Widget::new(style, Content::TimeInput { text: "", placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
+        w.focusable = true
         return w
     }
 
@@ -2147,7 +2220,9 @@ impl Widget {
     /// 子菜单（`submenu`），label 文本；paint 画左对齐文本 + 右侧箭头。
     fn submenu(label: str): Widget {
         let style = Style::default().w_fill().h(32.0f32)
-        return Widget::new(style, Content::Submenu { label: label }, Vec::new())
+        let mut w = Widget::new(style, Content::Submenu { label: label }, Vec::new())
+        w.focusable = true
+        return w
     }
 
     /// 菜单标签（`menu-label`），label 文本；paint 画左对齐 12px 弱化色文本。
@@ -2245,7 +2320,9 @@ impl Widget {
     /// 带文字的树节点（`tree-item`）；顶部 24px 行带画缩进 + 展开/折叠箭头 + 14px 文字，子节点下移。
     fn tree_item_label(label: str, expanded: bool, depth: u32, children: Vec<Widget>): Widget {
         let style = Style::column().w_fill().pt(24.0f32)
-        return Widget::new(style, Content::TreeItem { label: label, expanded: expanded, depth: depth }, children)
+        let mut w = Widget::new(style, Content::TreeItem { label: label, expanded: expanded, depth: depth }, children)
+        w.focusable = true
+        return w
     }
 
     /// 分页（`pagination`），水平容器（无页码指示）。

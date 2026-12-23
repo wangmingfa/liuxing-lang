@@ -950,11 +950,95 @@ fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows:
     }
 }
 
+/// 非 ASCII 占位字形（CJK/全角等无内置点阵的字符）：正体为圆角块；斜体用斜切占位块
+/// （顶部右移 `fs * 0.18`）近似，粗体加宽到 0.9em。
+/// 4×4 超采样覆盖，保证小字号下边缘平滑。
+fn paint_missing_glyph(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, scale: f32, color: Color, italic: bool, bold: bool) {
+    if !italic && !bold {
+        let gr = Rect::new(x, y, adv * 0.8f32, fs)
+        let rad = (scale * 1.0f32).min(fs * 0.2f32)
+        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        return
+    }
+    let mut w = adv * 0.8f32
+    if bold {
+        w = adv * 0.9f32
+    }
+    let h = fs
+    let mut rad = (scale * 1.0f32).min(fs * 0.2f32)
+    if rad > w * 0.5f32 {
+        rad = w * 0.5f32
+    }
+    if rad > h * 0.5f32 {
+        rad = h * 0.5f32
+    }
+    let slant = if italic { fs * 0.18f32 } else { 0.0f32 }
+    let ix0 = x.floor() as i32
+    let iy0 = y.floor() as i32
+    let ix1 = (x + w + slant).ceil() as i32
+    let iy1 = (y + h).ceil() as i32
+    let mut iy = iy0
+    while iy < iy1 {
+        let mut ix = ix0
+        while ix < ix1 {
+            let mut hits = 0
+            let mut sy = 0
+            while sy < 4 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+                let v = py - y
+                if v >= 0.0f32 && v <= h {
+                    let shear = slant * (1.0f32 - v / h)
+                    let mut sx = 0
+                    while sx < 4 {
+                        let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                        let u = px - x - shear
+                        if u >= 0.0f32 && u <= w {
+                            let mut ins = true
+                            if rad > 0.0f32 {
+                                let mut cx = u
+                                if cx < rad {
+                                    cx = rad
+                                }
+                                if cx > w - rad {
+                                    cx = w - rad
+                                }
+                                let mut cy = v
+                                if cy < rad {
+                                    cy = rad
+                                }
+                                if cy > h - rad {
+                                    cy = h - rad
+                                }
+                                let dx = u - cx
+                                let dy = v - cy
+                                if dx * dx + dy * dy > rad * rad {
+                                    ins = false
+                                }
+                            }
+                            if ins {
+                                hits = hits + 1
+                            }
+                        }
+                        sx = sx + 1
+                    }
+                }
+                sy = sy + 1
+            }
+            if hits > 0 {
+                bmp.blend_pixel(ix, iy, color, (hits as f32) / 16.0f32)
+            }
+            ix = ix + 1
+        }
+        iy = iy + 1
+    }
+}
+
 fn paint_ellipsis(bmp: &mut Bitmap, x: f32, y: f32, size: f32, scale: f32, color: Color) {
     paint_ellipsis_w(bmp, x, y, size, scale, color, size * scale)
 }
 
-/// 省略号绘制：可用宽度足够时画 0.8em 宽的圆角点，窄容器下按可用宽度压缩（不越界）。
+/// 省略号绘制：三点窄省略号（0.8em 宽，点径 0.16em、点距 0.16em，基线居中）；
+/// 窄容器下按可用宽度等比压缩点径与间距，不越界。
 fn paint_ellipsis_w(bmp: &mut Bitmap, x: f32, y: f32, size: f32, scale: f32, color: Color, avail: f32) {
     let adv = size * scale
     let mut ew = adv * 0.8f32
@@ -964,14 +1048,47 @@ fn paint_ellipsis_w(bmp: &mut Bitmap, x: f32, y: f32, size: f32, scale: f32, col
     if ew <= 0.0f32 {
         return
     }
-    let mut eh = adv
-    if ew < adv * 0.8f32 {
-        eh = ew.max(scale)
+    let mut d = adv * 0.16f32
+    let max_d = ew / 4.2f32
+    if d > max_d {
+        d = max_d
     }
-    let top = y + (adv - eh) * 0.5f32
-    let gr = Rect::new(x, top, ew, eh)
-    let rad = (scale * 1.0f32).min(ew * 0.5f32).min(eh * 0.5f32)
-    fill_rounded_rect(&mut * bmp, &gr, rad, color)
+    let min_d = scale
+    if d < min_d {
+        d = min_d
+    }
+    if 3.0f32 * d > ew {
+        d = ew / 3.0f32
+    }
+    if d <= 0.0f32 {
+        return
+    }
+    let mut gap = (ew - 3.0f32 * d) / 2.0f32
+    if gap < 0.0f32 {
+        gap = 0.0f32
+    }
+    let top = y + adv * 0.5f32 - d * 0.5f32
+    if d < 2.0f32 * scale {
+        // 极窄容器：退化为 1 像素点，按可用宽度均匀分布，保证仍能看见且不越界。
+        let y0 = (top + 0.5f32).floor()
+        let mut i = 0
+        while i < 3 {
+            let fx = x + (i as f32) * (ew - 1.0f32) / 2.0f32
+            let ix = (fx + 0.5f32).floor()
+            let gr = Rect::new(ix, y0, 1.0f32, 1.0f32)
+            fill_rect(&mut * bmp, &gr, color)
+            i = i + 1
+        }
+        return
+    }
+    let rad = d * 0.5f32
+    let mut i = 0
+    while i < 3 {
+        let dx = x + (i as f32) * (d + gap)
+        let gr = Rect::new(dx, top, d, d)
+        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        i = i + 1
+    }
 }
 
 fn paint_text_selection(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, wrap: bool, clamp: u32, align: &Align, scale: f32, sel_start: usize, sel_end: usize, color: Color, spacing: f32, line_h: f32) {
@@ -1086,9 +1203,7 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
                 }
                 paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
             } else {
-                let gr = Rect::new(x, y, adv * 0.8f32, fs)
-                let rad = (scale * 1.0f32).min(fs * 0.2f32)
-                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+                paint_missing_glyph(&mut * bmp, x, y, adv, fs, scale, color, false, false)
             }
             k = k + 1
         }
@@ -1187,9 +1302,7 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
                 }
                 paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
             } else {
-                let gr = Rect::new(x, y, adv * 0.8f32, fs)
-                let rad = (scale * 1.0f32).min(fs * 0.2f32)
-                fill_rounded_rect(&mut * bmp, &gr, rad, color)
+                paint_missing_glyph(&mut * bmp, x, y, adv, fs, scale, color, italic, bold_on)
             }
             k = k + 1
         }
@@ -1276,9 +1389,7 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
         }
         paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
     } else {
-        let gr = Rect::new(x, y, adv * 0.8f32, fs)
-        let rad = (scale * 1.0f32).min(fs * 0.2f32)
-        fill_rounded_rect(&mut * bmp, &gr, rad, color)
+        paint_missing_glyph(&mut * bmp, x, y, adv, fs, scale, color, italic, bold)
     }
 }
 
@@ -3406,7 +3517,7 @@ fn paint_scroll_overlay(bmp: &mut Bitmap, w: &Widget, rect: &Rect, theme: &Theme
     }
 }
 
-fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32, field_invalid: bool, f_weight: u16, f_italic: bool, f_mono: bool) {
+fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32, field_invalid: bool, f_weight: u16, f_italic: bool, f_mono: bool, disabled: bool) {
     let pad = st.padding
     let content = Rect::from_ltrb(
         rect.x + pad.left * scale,
@@ -3428,7 +3539,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, &w.span_hover_vals, w.disabled, f_weight, f_italic)
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, &w.span_hover_vals, disabled, f_weight, f_italic)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)
@@ -3484,6 +3595,12 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         }
         Content::Calendar { selected } => {
             paint_calendar(&mut * bmp, &content, selected, theme, scale)
+            if w.cal_has {
+                let hy = content.y + 3.0f32 * scale
+                let hr = Rect::new(content.x + 8.0f32 * scale, hy, content.width - 16.0f32 * scale, 14.0f32 * scale)
+                let head = `${w.cal_year}-${w.cal_month}-${w.cal_day}`
+                paint_text(&mut * bmp, &hr, head, 11.0f32, theme.muted_foreground, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+            }
         }
         Content::TextInput { text, placeholder } => {
             paint_text_input(&mut * bmp, &content, text, placeholder, w, theme, scale, field_invalid)
@@ -3565,6 +3682,10 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_tree_guide(&mut * bmp, rect, theme, scale)
         }
         Content::TreeItem { label, expanded, depth } => {
+            if w.tree_selected {
+                let rad = (4.0f32 * scale).min(rect.height / 2.0f32)
+                fill_rounded_rect(&mut * bmp, rect, rad, theme.selection)
+            }
             paint_tree_item(&mut * bmp, rect, label, expanded, depth, theme, scale)
         }
         Content::Pagination { page, total } => {
@@ -3690,7 +3811,7 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
     return r
 }
 
-fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32) {
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
         Option::Some(t) => {
@@ -3706,6 +3827,10 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     }
     let node = &tree.nodes[idx]
     let st = &node.style
+    // 禁用态：顶层禁用节点把整棵子树按 `theme.disabled_opacity` 降透明度（对齐
+    // cpui `Style::dimmed`）；子节点继承 disabled，不再重复降透明度。
+    let eff_disabled = inh_disabled || w.disabled
+    let dim_here = w.disabled && !inh_disabled
     let rect0 = srect(&node.rect, scale, ox, oy)
     let mut eff_s = ps
     let mut eff_tx = ptx
@@ -3780,7 +3905,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         }
         Option::None => {}
     }
-    if st.clip || st.opacity < 1.0f32 {
+    let mut eff_opacity = st.opacity
+    if dim_here {
+        eff_opacity = st.opacity * theme.disabled_opacity
+    }
+    if st.clip || eff_opacity < 1.0f32 {
         let bmp_rect = Rect::new(0.0f32, 0.0f32, bmp.width as f32, bmp.height as f32)
         let mut lr = if st.clip { rect } else { subtree_bounds(w, tree, idx, scale, ox, oy) }
         lr = lr.intersect(&bmp_rect)
@@ -3799,11 +3928,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let loy = oy + ly
         let lrect = Rect::new(rect.x - lx, rect.y - ly, rect.width, rect.height)
         paint_box(&mut layer, st, &lrect, scale)
-        paint_content(&mut layer, w, st, &lrect, theme, scale, field_invalid, eff_w, eff_i, eff_mono)
+        paint_content(&mut layer, w, st, &lrect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty)
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
@@ -3837,16 +3966,16 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
                 cy = cy + 1i32
             }
         }
-        bmp.composite(&layer, lx as i32, ly as i32, st.opacity)
+        bmp.composite(&layer, lx as i32, ly as i32, eff_opacity)
         paint_ring(&mut * bmp, st, &rect, scale)
         return
     }
     paint_box(&mut * bmp, st, &rect, scale)
-    paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono)
+    paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty)
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
@@ -3854,10 +3983,141 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     paint_ring(&mut * bmp, st, &rect, scale)
 }
 
+fn ov_copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+fn ov_find_child(items: &Vec<MenuNode>, label: &str): i64 {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i].label == *label { return i as i64 }
+        i = i + 1
+    }
+    return -1i64
+}
+
+fn ov_copy_nodes(items: &Vec<MenuNode>): Vec<MenuNode> {
+    let mut out: Vec<MenuNode> = Vec::new()
+    let mut i: usize = 0
+    while i < items.len() {
+        let n = &items[i]
+        out.push(MenuNode { label: ov_copy_s(&n.label), enabled: n.enabled, checked: n.checked, submenu: n.submenu, children: ov_copy_nodes(&n.children) })
+        i = i + 1
+    }
+    return out
+}
+
+fn ov_panel(items: &Vec<MenuNode>, path: &Vec<str>, out: &mut Vec<MenuNode>) {
+    let mut cur: Vec<MenuNode> = ov_copy_nodes(items)
+    let mut i: usize = 1
+    while i < path.len() {
+        let idx = ov_find_child(&cur, &path[i])
+        if idx < 0i64 { *out = Vec::new(); return }
+        let nxt = ov_copy_nodes(&cur[idx as usize].children)
+        cur = nxt
+        i = i + 1
+    }
+    *out = cur
+}
+
+fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32) {
+    let idx = *cursor
+    *cursor = idx + 1
+    if idx >= tree.nodes.len() { return }
+    let rect = srect(&tree.nodes[idx].rect, scale, 0.0f32, 0.0f32)
+    // 组合框候选覆盖层
+    if w.combo_open && w.combo_matches.len() > 0 {
+        let ly = rect.y + rect.height + 2.0f32 * scale
+        let row_h = 24.0f32 * scale
+        let ph = row_h * (w.combo_matches.len() as f32)
+        let pr = Rect::new(rect.x, ly, rect.width, ph)
+        let rad = 4.0f32 * scale
+        fill_rounded_rect(&mut * bmp, &pr, rad, theme.surface)
+        stroke_box(&mut * bmp, &pr, &Corners::all(rad), 1.0f32 * scale, theme.border)
+        let mut i: usize = 0
+        while i < w.combo_matches.len() {
+            let rr = Rect::new(rect.x, ly + (i as f32) * row_h, rect.width, row_h)
+            if i as i64 == w.combo_active {
+                fill_rounded_rect(&mut * bmp, &rr, rad, theme.selection)
+            }
+            let tr = Rect::new(rr.x + 8.0f32 * scale, rr.y + 4.0f32 * scale, rr.width - 16.0f32 * scale, 16.0f32 * scale)
+            paint_text(&mut * bmp, &tr, w.combo_matches[i], 13.0f32, theme.foreground, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+            i = i + 1
+        }
+    }
+    // 自包含子菜单面板覆盖层
+    if w.menu_open.len() > 0usize && w.menu_items.len() > 0usize {
+        let mut lvl: usize = 1
+        while lvl <= w.menu_open.len() {
+            let mut prefix: Vec<str> = Vec::new()
+            let mut pi: usize = 0
+            while pi < lvl {
+                prefix.push(ov_copy_s(&w.menu_open[pi]))
+                pi = pi + 1
+            }
+            let mut panel: Vec<MenuNode> = Vec::new()
+            ov_panel(&w.menu_items, &prefix, &mut panel)
+            if panel.len() > 0usize {
+                let px = rect.x + ((lvl - 1usize) as f32) * 148.0f32 * scale
+                let py = rect.y + rect.height + 2.0f32 * scale
+                let pw = 144.0f32 * scale
+                let row_h = 24.0f32 * scale
+                let pr = Rect::new(px, py, pw, row_h * (panel.len() as f32))
+                let rad = 4.0f32 * scale
+                fill_rounded_rect(&mut * bmp, &pr, rad, theme.surface)
+                stroke_box(&mut * bmp, &pr, &Corners::all(rad), 1.0f32 * scale, theme.border)
+                let mut i: usize = 0
+                while i < panel.len() {
+                    let node = &panel[i]
+                    let rr = Rect::new(px, py + (i as f32) * row_h, pw, row_h)
+                    if lvl == w.menu_open.len() && node.label == w.menu_focus {
+                        fill_rounded_rect(&mut * bmp, &rr, rad, theme.selection)
+                    }
+                    let mut col = theme.foreground
+                    if !node.enabled { col = theme.muted_foreground }
+                    let tr = Rect::new(rr.x + 8.0f32 * scale, rr.y + 4.0f32 * scale, rr.width - 20.0f32 * scale, 16.0f32 * scale)
+                    paint_text(&mut * bmp, &tr, node.label, 13.0f32, col, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+                    if node.checked {
+                        paint_text(&mut * bmp, &tr, "v", 13.0f32, theme.accent, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
+                    }
+                    if node.submenu {
+                        paint_text(&mut * bmp, &tr, ">", 13.0f32, theme.muted_foreground, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
+                    }
+                    i = i + 1
+                }
+            }
+            lvl = lvl + 1usize
+        }
+    }
+    // 悬停提示覆盖层
+    if w.tooltip_shown {
+        match &w.tooltip_rect {
+            Option::Some(r) => {
+                let pr = srect(&r, scale, 0.0f32, 0.0f32)
+                paint_tooltip(&mut * bmp, &pr, w.tooltip, scale)
+            },
+            Option::None => {}
+        }
+    }
+    let mut k: usize = 0
+    while k < w.children.len() {
+        paint_control_overlays(&mut * bmp, &w.children[k], tree, cursor, theme, scale)
+        k = k + 1
+    }
+}
+
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
     let mut cursor: usize = 0
-    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32)
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false)
+    let mut oc: usize = 0
+    paint_control_overlays(&mut * bmp, root, tree, &mut oc, theme, scale)
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

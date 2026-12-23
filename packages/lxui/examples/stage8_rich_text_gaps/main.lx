@@ -6,6 +6,8 @@
 // - 链接/标签 hover 渐入动画：逐片段 0..1 过渡值按帧推进，绘制按中间值插值
 // - 禁用态段落：链接/标签不进焦点序列、不可点击/中键/键盘/无障碍激活，
 //   Enter 透传给应用，无障碍节点导出 disabled，光标不显示手形
+// - 非 ASCII（CJK/全角）斜体：无独立斜体点阵，渲染回退到斜切占位字形（粗体加宽）
+// - Widget.disabled 统一语义：绘制降透明度、hover/click/wheel/输入/焦点/无障碍全禁用，父禁用向子节点继承
 //
 // 运行方式（仓库根目录）：
 //   ./target/debug/lx run packages/lxui/examples/stage8_rich_text_gaps/main.lx
@@ -14,7 +16,10 @@ use lxui::accessibility::accessibility_action
 use lxui::accessibility::extract_accessibility_state
 use lxui::accessibility::A11yAction
 use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_BUTTON
 use lxui::accessibility::ROLE_LINK
+use lxui::accessibility::ROLE_SLIDER
+use lxui::accessibility::ROLE_TEXTBOX
 use lxui::bitmap::Bitmap
 use lxui::color::Color
 use lxui::dispatch::apply_states
@@ -48,9 +53,33 @@ use lxui::widget::TextSpan
 use lxui::widget::Widget
 
 let mut g_span_clicks: i32 = 0
+let mut g_btn_clicks: i32 = 0
+let mut g_changes: i32 = 0
+let mut g_wheels: i32 = 0
+let mut g_values: i32 = 0
 
 fn on_span() {
     g_span_clicks = g_span_clicks + 1
+}
+
+fn on_btn() {
+    g_btn_clicks = g_btn_clicks + 1
+}
+
+fn on_chg() {
+    g_changes = g_changes + 1
+}
+
+fn on_wh() {
+    g_wheels = g_wheels + 1
+}
+
+fn on_val() {
+    g_values = g_values + 1
+}
+
+fn dim_hover(s: Style): Style {
+    return s.bg(Color::hex(0x123456))
 }
 
 fn make_span(text: str, color: Color, italic: bool, kind: SpanKind): TextSpan {
@@ -157,6 +186,42 @@ fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y
     let out = dispatch(&mut * st, &mut * root, tree, &evr)
     root.on_span_click = Option::Some(on_span)
     return out[0].clicked()
+}
+
+fn find_role_node(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn node_disabled(nodes: &Vec<A11yNode>, id: u64): bool {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].states.disabled
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn node_focusable(nodes: &Vec<A11yNode>, id: u64): bool {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].id == id {
+            return nodes[i].states.focusable
+        }
+        i = i + 1
+    }
+    return false
 }
 
 fn find_link_node(nodes: &Vec<A11yNode>, label: str): u64 {
@@ -301,4 +366,139 @@ fn main() {
     root_x.on_span_click = Option::Some(on_span)
     let a11y_blocked = !a11y_queued && is_none_span(&root_x.span_clicked) && g_span_clicks == 0
     println(`disabled_links tab=${tab_unreach} click=${click_blocked} enter=${enter_blocked && enter_pass} a11y=${link_node != 0u64 && link_disabled && !link_focusable && a11y_blocked}`)
+
+    // ---- 5. 非 ASCII（CJK/全角）斜体：无内置斜体点阵，渲染回退到斜切占位字形 ----
+    let mut cju: Vec<TextSpan> = Vec::new()
+    cju.push(make_span("中", Color::black(), false, SpanKind::Text))
+    let mut cji: Vec<TextSpan> = Vec::new()
+    cji.push(make_span("中", Color::black(), true, SpanKind::Text))
+    let mut cjb: Vec<TextSpan> = Vec::new()
+    cjb.push(TextSpan { text: "中", color: Color::black(), bold: true, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    let bcu = render_spans(cju, 60.0f32, 30.0f32)
+    let bci = render_spans(cji, 60.0f32, 30.0f32)
+    let bcb = render_spans(cjb, 60.0f32, 30.0f32)
+    let no_italic_face = glyph_rows_italic(0x4E2Du32) == 0u64 && glyph_rows_italic(0xFF21u32) == 0u64
+    println(`non_ascii_italic face=${no_italic_face} italic=${diff_count(&bcu, &bci) > 0} bold=${diff_count(&bcu, &bcb) > 0}`)
+
+    // ---- 6. Widget.disabled 统一语义：绘制降透明度、交互/焦点/输入/无障碍/滚轮全禁用，父禁用继承 ----
+    g_btn_clicks = 0
+    g_changes = 0
+    g_wheels = 0
+    g_values = 0
+    let mut kids_d: Vec<Widget> = Vec::new()
+    kids_d.push(Widget::button("OK", "primary").focusable(true).disabled(true).hover(dim_hover).on_click(on_btn))
+    kids_d.push(Widget::text_input_value("abc", "名字").focusable(true).disabled(true).on_change(on_chg).on_wheel(on_wh))
+    kids_d.push(Widget::slider(4.0f32, 10.0f32, 120.0f32).focusable(true).disabled(true).on_value(on_val))
+    let mut root_dc = Widget::container(Style::column().w(240.0f32).h(200.0f32).p(10.0f32).gap(8.0f32), kids_d)
+    let mut tree_dc = layout_widget(&root_dc, 240.0f32, 200.0f32)
+    let no_evs: Vec<Event> = Vec::new()
+    let mut st_dc = InputState::new()
+    let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
+    let btn_r = tree_dc.nodes[1].rect
+    let in_r = tree_dc.nodes[2].rect
+    let sl_r = tree_dc.nodes[3].rect
+    let btn_id = tree_dc.nodes[1].id.raw
+    let in_id = tree_dc.nodes[2].id.raw
+    let sl_id = tree_dc.nodes[3].id.raw
+    let b_before = render_widget(&root_dc, 240.0f32, 200.0f32, Color::white(), &theme, 1.0f32)
+    move_to(&mut st_dc, &mut root_dc, &tree_dc, btn_r.x + btn_r.width * 0.5f32, btn_r.y + btn_r.height * 0.5f32)
+    apply_states(&mut st_dc, &mut root_dc, &mut tree_dc, &theme)
+    let b_hover = render_widget(&root_dc, 240.0f32, 200.0f32, Color::white(), &theme, 1.0f32)
+    let hover_blocked = diff_count(&b_before, &b_hover) == 0 && st_dc.cursor.is_default()
+    let clicked_b = click_at(&mut st_dc, &mut root_dc, &tree_dc, btn_r.x + btn_r.width * 0.5f32, btn_r.y + btn_r.height * 0.5f32)
+    let click_blocked = !clicked_b && g_btn_clicks == 0 && !root_dc.children[0].hovered && !root_dc.children[0].pressed
+    // 滚轮：禁用节点不进 holders，不触发 on_wheel
+    let mut w_evs: Vec<Event> = Vec::new()
+    w_evs.push(Event::Move { x: in_r.x + in_r.width * 0.5f32, y: in_r.y + in_r.height * 0.5f32, time: 0.0 })
+    w_evs.push(Event::Wheel { dx: 0.0f32, dy: 12.0f32 })
+    let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &w_evs)
+    let wheel_blocked = g_wheels == 0
+    // 输入：强制残留焦点后打字/粘贴/Enter 均不改文本、不报 chg/pst/sub
+    st_dc.focus = Option::Some(in_id)
+    let mut t_evs: Vec<Event> = Vec::new()
+    t_evs.push(Event::Char { c: 'z' })
+    t_evs.push(Event::Paste)
+    let t_out = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &t_evs)
+    let mut typed_text = ""
+    match &root_dc.children[1].content {
+        Content::TextInput { text: t, .. } => { typed_text = t }
+        _ => {}
+    }
+    let mut sub_ok = true
+    let on = t_out.len()
+    let mut oi: usize = 0
+    while oi < on {
+        if t_out[oi].chg || t_out[oi].sub || t_out[oi].pst {
+            sub_ok = false
+        }
+        oi = oi + 1
+    }
+    push_key(&mut st_dc, Key::Enter)
+    let t_out2 = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
+    let on2 = t_out2.len()
+    let mut oi2: usize = 0
+    while oi2 < on2 {
+        if t_out2[oi2].chg || t_out2[oi2].sub || t_out2[oi2].pst {
+            sub_ok = false
+        }
+        oi2 = oi2 + 1
+    }
+    st_dc.focus = Option::None
+    let input_blocked = typed_text == "abc" && g_changes == 0 && sub_ok
+    // 焦点：Tab 跳过全部禁用控件
+    let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
+    push_key(&mut st_dc, Key::Tab)
+    let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
+    let tab_skipped = match &st_dc.focus {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+    // 无障碍：节点导出 disabled 且不可聚焦，Click/SetValue/Increment 均被拒
+    let dn = extract_accessibility_state(&root_dc, &st_dc)
+    let ab = find_role_node(&dn, ROLE_BUTTON)
+    let ai = find_role_node(&dn, ROLE_TEXTBOX)
+    let asl = find_role_node(&dn, ROLE_SLIDER)
+    let a11y_ok = ab != 0u64 && ai != 0u64 && asl != 0u64 && node_disabled(&dn, ab) && !node_focusable(&dn, ab) && node_disabled(&dn, ai) && !node_focusable(&dn, ai) && node_disabled(&dn, asl) && !node_focusable(&dn, asl)
+    let a_click = accessibility_action(&mut st_dc, &root_dc, ab, A11yAction::Click)
+    let a_set = accessibility_action(&mut st_dc, &root_dc, ai, A11yAction::SetValue { text: "zzz" })
+    let a_step = accessibility_action(&mut st_dc, &root_dc, asl, A11yAction::Increment)
+    let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
+    let a11y_blocked = !a_click && !a_set && !a_step && g_btn_clicks == 0 && g_values == 0
+    // 绘制降透明度：禁用表单比同结构启用表单更亮（暗像素更少）
+    let mut kids_e: Vec<Widget> = Vec::new()
+    kids_e.push(Widget::button("OK", "primary").focusable(true).on_click(on_btn))
+    kids_e.push(Widget::text_input_value("abc", "名字").focusable(true).on_change(on_chg))
+    kids_e.push(Widget::slider(4.0f32, 10.0f32, 120.0f32).focusable(true).on_value(on_val))
+    let root_en = Widget::container(Style::column().w(240.0f32).h(200.0f32).p(10.0f32).gap(8.0f32), kids_e)
+    let b_en = render_widget(&root_en, 240.0f32, 200.0f32, Color::white(), &theme, 1.0f32)
+    let dim_ok = diff_count(&b_before, &b_en) > 0 && dark_count(&b_before) < dark_count(&b_en)
+    println(`disabled_controls hover=${hover_blocked} click=${click_blocked} wheel=${wheel_blocked} input=${input_blocked} tab=${tab_skipped} a11y=${a11y_ok && a11y_blocked} dim=${dim_ok}`)
+
+    // ---- 7. 父容器禁用继承：子控件交互/焦点/无障碍/绘制均按禁用处理 ----
+    g_btn_clicks = 0
+    let mut pkids: Vec<Widget> = Vec::new()
+    pkids.push(Widget::button("Child", "primary").focusable(true).on_click(on_btn))
+    let mut root_p = Widget::container(Style::column().w(240.0f32).h(80.0f32).p(10.0f32), pkids).disabled(true)
+    let tree_p = layout_widget(&root_p, 240.0f32, 80.0f32)
+    let mut st_p = InputState::new()
+    let _ = dispatch(&mut st_p, &mut root_p, &tree_p, &no_evs)
+    let pr = tree_p.nodes[1].rect
+    let _ = click_at(&mut st_p, &mut root_p, &tree_p, pr.x + pr.width * 0.5f32, pr.y + pr.height * 0.5f32)
+    let p_click = g_btn_clicks == 0 && !root_p.children[0].hovered
+    push_key(&mut st_p, Key::Tab)
+    let _ = dispatch(&mut st_p, &mut root_p, &tree_p, &no_evs)
+    let p_tab = match &st_p.focus {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+    let pn = extract_accessibility_state(&root_p, &st_p)
+    let pc = find_role_node(&pn, ROLE_BUTTON)
+    let p_a11y = pc != 0u64 && node_disabled(&pn, pc) && !node_focusable(&pn, pc)
+    let mut pkids_e: Vec<Widget> = Vec::new()
+    pkids_e.push(Widget::button("Child", "primary").focusable(true).on_click(on_btn))
+    let root_pe = Widget::container(Style::column().w(240.0f32).h(80.0f32).p(10.0f32), pkids_e)
+    let bp = render_widget(&root_p, 240.0f32, 80.0f32, Color::white(), &theme, 1.0f32)
+    let bpe = render_widget(&root_pe, 240.0f32, 80.0f32, Color::white(), &theme, 1.0f32)
+    let p_dim = diff_count(&bp, &bpe) > 0
+    println(`disabled_parent click=${p_click} tab=${p_tab} a11y=${p_a11y} dim=${p_dim}`)
 }

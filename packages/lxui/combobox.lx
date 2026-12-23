@@ -181,3 +181,16 @@ impl ComboState {
         self.query = ""
     }
 }
+
+/// 按查询词过滤候选（大小写不敏感子串匹配，保持原顺序并复制字符串）。
+pub fn filter_options(options: &Vec<str>, query: &str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < options.len() {
+        if contains_ci(&options[i], query) {
+            out.push(copy_s(&options[i]))
+        }
+        i = i + 1
+    }
+    return out
+}

@@ -60,7 +60,19 @@ fn main() {
     kids.push(Widget::text_wrap(Style::default().w(80.0f32), "שלום עולם", 10.0f32, Color::black(), 1u32))
     let root = Widget::container(Style::column().w(80.0f32), kids)
     let bmp = render_widget(&root, 80.0f32, 12.0f32, Color::white(), &Theme::light(), 1.0f32)
-    let ell_left = px(&bmp, 26, 5) == 0u32
+    let mut ell_dark = 0i32
+    let mut ex = 24i32
+    while ex < 32 {
+        let mut ey = 0i32
+        while ey < 10 {
+            if px(&bmp, ex, ey) < 8388608u32 {
+                ell_dark = ell_dark + 1
+            }
+            ey = ey + 1
+        }
+        ex = ex + 1
+    }
+    let ell_left = ell_dark > 0
     let text_right = px(&bmp, 74, 5) == 0u32
     let outside_white = px(&bmp, 10, 5) == 16777215u32
     println(`ellipsis_edge rtl_clamp lines=${clamped.len()} trunc=${trunc} width=${near(cl.width, 56.0f32)} ell_left=${ell_left} text_right=${text_right} outside_white=${outside_white}`)

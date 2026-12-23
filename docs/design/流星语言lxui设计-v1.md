@@ -1759,3 +1759,37 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 新增示例 `packages/lxui/examples/stage8_rich_text_gaps/`（4 行断言：`italic_face`、`cursor`、`hover_fade`、`disabled_links`）与 `crates/lx/tests/lxui.rs` 回归；
 - 踩坑：`match &Option<usize>` 的 `Some(v)` 中 `v` 已是 `usize`，不能写 `*v`（`LX0228`）；`Event::Move/Press/Release` 的 `time` 会写入 `state.time`，渐入测试需给事件传递增时间（`time: 0.06`），否则 `dt=0` 动画不走；`apply_states` 改 `&mut Widget` 后所有调用点需同步；
 - 边界：独立斜体点阵仅覆盖 ASCII 可打印字符，非 ASCII 斜体仍走平台字形切变回退；`disabled` 目前主要约束富文本链接/标签与焦点收集，尚未扩展为所有控件类型的统一禁用绘制语义。
+
+
+### 7.134 控件级 paint / dispatch 路由（2026-12-23）
+
+把 7.129 / 7.130 的语义状态机真正接入控件树，不再只作为独立逻辑模块：
+
+- `widget.lx`：`Widget` 新增视图字段 `options`/`combo_open`/`combo_active`/`combo_matches`、`cal_year`/`cal_month`/`cal_day`/`cal_has`、`tree_selected`、`menu_items`/`menu_open`/`menu_focus`/`menu_chosen`/`menu_toggled`、`tooltip_shown`/`tooltip_rect`，提供 `.options(items)` / `.submenu_items(nodes)` / `.calendar_date(y,m,d)` 配置；文本输入/多行文本域/组合框/日历/子菜单/带文字树节点默认 `focusable = true`；
+- `event.lx`：`InputState` 新增跨帧控件状态：组合框打开节点/查询词/高亮下标、激活子菜单节点与展开链/焦点/最近选择、按节点 id 记忆的日历 `CalendarMemo`、树展开标签集合与选中标签、`TooltipState` 与提示归属；`combobox.lx` 暴露 `filter_options(options, query)`；
+- `control_route.lx`（新模块）：`route_controls(state, root, tree)` 在 `dispatch` 每帧末尾调用，按先序对应布局树节点路由：组合框点击开合/输入过滤/上下键/Enter 确认/候选点击/外部点击关闭；日历按节点 id 持久化年月/选中日、点击日期格与方向键（天/周/月）移动并回写 `Content::Calendar.selected`；树单击选中、双击展开/折叠、上下键移动焦点、左右键收起展开；自包含子菜单点击开合、面板悬停/点击、键盘逐级展开/关闭/Enter 选择并记录复选/选择结果；`Widget.tooltip` 悬停 600ms 延迟显示、按下隐藏、焦点立即显示、Escape 关闭、锚点丢失隐藏并计算矩形；
+- `paint.lx`：`paint_calendar` 分支在 `cal_has` 时绘制年月日表头；树节点按 `tree_selected` 绘制选中底；`paint_widget` 在整树绘制后统一绘制覆盖层 `paint_control_overlays`：组合框候选列表（当前高亮行）、子菜单逐级面板（禁用色/复选/箭头/焦点行）、悬停提示气泡；
+- 新增示例 `packages/lxui/examples/stage8_control_route`（`control_route=ok`：组合框、日历、树、子菜单、工具提示的 dispatch 状态与页面渲染）与 `crates/lx/tests/lxui.rs` 回归；
+- 边界：子菜单只支持自包含单按钮+面板（尚未接顶栏多菜单条），树虚拟化长列表裁剪与 IME 组合过滤仍未做。
+
+### 7.135 截断省略号边界剩余收口（三点窄省略号 / 全角标点墨迹空白）
+
+对照 cpui `squeeze.rs` 与 `wrap.rs` 收口 §7.105 遗留的省略号与挤压边界：
+
+- **全角标点墨迹空白**：`font.lx` 新增 `punct_ink(c)` 返回全角标点在 1em 字格内的墨迹水平范围 `(x0, x1)`，新增 `blank_of_ink(ink)` 按 cpui `blank_of` 的中轴 ±6% 容差判定 `Left`/`Right`/`Neither`（墨迹在左半 → 右侧空白，墨迹在右半 → 左侧空白，居中/占满不挤压）；`punct_blank` 改为先过 `squeezable` 再查 `punct_ink` + `blank_of_ink`，不再直接按码点类别表返回空白半边；
+- **三点窄省略号**：`paint.lx` 的 `paint_ellipsis_w` 由单个圆角占位块改为三点圆点（默认 0.8em 宽，点径 0.16em、点距 0.16em，垂直居中）；可用宽度不足时按 `ew` 等比压缩点径与间距，点径小于 `2*scale` 时退化为 1 像素三点并按可用宽度均匀分布，保证不越界且可见；
+- **复核**：`paint_text_selection` 已按 `line_offsets` + `line_visual_order` 逐字素绘制选区高亮（含挤压与 RTL 映射）；ASCII 标点墨迹挤压、kerning、RTL 逐字形镜像已在 §7.105 落地；
+- **验证**：`examples/stage8_ellipsis_more/` 新增 `ellipsis_dots wide=true narrow=true tiny=true` 与 `punct_ink right=true left=true mid=true squeezed=true` 两行断言，`crates/lx/tests/lxui.rs::stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror` 同步；
+- 边界：全角标点仍无真实 CJK 点阵轮廓，`punct_ink` 为按标点类别给出的占位墨迹范围（口径与 cpui 的墨迹阈值一致）；ASCII kerning 仍为经典成对表，未接入平台字体 kerning 表。
+
+### 7.136 富文本样式剩余边界（续）：非 ASCII 斜体占位字形与统一 disabled 语义
+
+对照 cpui `Style::dimmed` 与各控件的 `disabled` 处理，收口 §7.133 遗留的两条边界：
+
+- **非 ASCII 斜体占位字形**：`paint.lx` 新增 `paint_missing_glyph(bmp, x, y, adv, fs, scale, color, italic, bold)`，替换 `paint_text`/`paint_text_styled`/`paint_codepoint` 中三处无字形占位绘制。正体非粗体仍画原圆角块；斜体用 4×4 超采样的斜切圆角块（顶部右移 `fs * 0.18`，随高度线性回正）近似，粗体加宽到 0.9em，保证 CJK/全角无内置点阵字符在斜体/粗体下与正体有可见差异；ASCII 仍走 `glyph_rows_italic`/`glyph_rows_italic_bold` 独立点阵；
+- **统一 disabled 语义**：
+  - `paint.lx`：`paint_node` 新增 `inh_disabled`，顶层禁用节点（`w.disabled && !inh_disabled`）把整棵子树按 `theme.disabled_opacity` 降透明度合成（对齐 cpui `Style::dimmed`），子节点继承 `eff_disabled` 且不再重复降透明度；`paint_content` 新增 `disabled` 参数并透传给 `paint_rich_text`；
+  - `dispatch.lx`：`collect_marks`/`walk_dispatch`/`walk_states`/`apply_text_rec`/`apply_step_rec`/`update_ime_walk` 全部新增 `inh_disabled` 并向下继承；禁用节点不进焦点序列、不收集 `on_wheel` holders、不参与键盘快捷键 holders、不响应 hover/active/focus 样式过渡与富文本片段 hover 渐入、不进入文本编辑分支（`editing` 与选区更新加 `!disabled`）、无障碍 SetValue/Step 被拒；`walk_dispatch` 禁用时额外清零 `r.chg/pst/sub`；
+  - `accessibility.lx`：`extract_rec`/`extract_modal_rec` 新增 `inh_disabled` 继承，`state_of(w, disabled)` 按有效禁用态导出 `focusable=false` 与 `disabled=true`，富文本 link/tag 子节点、密码 reveal 按钮与排序列表头同样继承；
+- **验证**：`examples/stage8_rich_text_gaps/` 新增 3 行断言：`non_ascii_italic face=true italic=true bold=true`、`disabled_controls hover/click/wheel/input/tab/a11y/dim`（按钮悬停样式不生效、点击/滚轮/输入/粘贴/Enter/Tab/无障碍动作全拒、降透明度绘制）与 `disabled_parent click/tab/a11y/dim`（父容器禁用向子控件继承）；`crates/lx/tests/lxui.rs::stage8_rich_text_gaps_ports_italic_cursor_fade_and_disabled_links` 同步；
+- 边界：非 ASCII 斜体/粗体仍为占位块几何近似，尚无真实 CJK 轮廓；`disabled` 绘制降透明度只作用于顶层禁用节点，嵌套禁用节点不叠加透明度。

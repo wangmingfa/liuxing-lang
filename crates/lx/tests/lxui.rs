@@ -2294,7 +2294,7 @@ fn stage8_text_metrics_ports_cpui_text_metrics_assertions() {
             "wrap plain=1:false spaced=2:false clamped=1:true keep=0:2 width=true",
             "heights plain=true wrap=true clamp=true default=true rich=true",
             "clamp_select copied=AA span=0:2",
-            "ellipsis clamped=0,0,0,255 plain=255,255,255,255",
+            "ellipsis clamped=true plain=255,255,255,255",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );
@@ -2511,6 +2511,9 @@ fn stage8_rich_text_gaps_ports_italic_cursor_fade_and_disabled_links() {
             "cursor link=true text=true off=true disabled=true",
             "hover_fade mid=true end=true repaint=true diff=true",
             "disabled_links tab=true click=true enter=true a11y=true",
+            "non_ascii_italic face=true italic=true bold=true",
+            "disabled_controls hover=true click=true wheel=true input=true tab=true a11y=true dim=true",
+            "disabled_parent click=true tab=true a11y=true dim=true",
         ],
     );
 }
@@ -2525,6 +2528,8 @@ fn stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror() {
             "kern av=true narrower=true",
             "rtl_mirror map=true flip=true dir=true drawn=true",
             "offsets squeeze=true rtl_order=true",
+            "ellipsis_dots wide=true narrow=true tiny=true",
+            "punct_ink right=true left=true mid=true squeezed=true",
         ],
     );
 }
@@ -2590,4 +2595,9 @@ fn stage8_tree_ports_cpui_tree_core_assertions() {
 #[test]
 fn stage8_ime_ports_cpui_ime_core_assertions() {
     run_lxui_demo("stage8_ime", &["ime=ok"]);
+}
+
+#[test]
+fn stage8_control_route_wires_states_into_dispatch_and_paint() {
+    run_lxui_demo("stage8_control_route", &["control_route=ok"]);
 }

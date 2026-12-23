@@ -31,7 +31,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 | 绘制与资源 | `paint.lx`、`damage.lx`、`icons.lx`、`font.lx`、`raster.lx` | 控件绘制与文本/图片/图标/阴影/选区、变化面积、图标几何表、文本测量与字形缓存；`Widget::on_paint` 自绘回调队列（`PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，按节点 rect/scale 回放） |
 | 文本栈 | `text.lx`、`bidi.lx`、`linebreak.lx`、`shaping.lx`、`textlayout.lx` | 字素簇、UAX #9 双向重排、UAX #14 断行、HarfBuzz 可选 shaping、折行/对齐排版 |
 | 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
-| 控件状态机 | `submenu.lx`、`popups.lx`、`combobox.lx`、`calendar.lx`、`tree.lx` | 与绘制解耦的语义状态层：子菜单展开/键盘/复选、工具提示延迟/放置、组合框过滤选择、日历网格/月切换/禁用边界、树选择/展开/键盘导航（对照 cpui 集成测试） |
+| 控件状态机 | `submenu.lx`、`popups.lx`、`combobox.lx`、`calendar.lx`、`tree.lx`、`control_route.lx` | 语义状态层（子菜单/提示/组合框/日历/树）与控件级路由：`route_controls` 把跨帧状态接入 `dispatch` 并回写 `Widget` 视图字段，`paint_widget` 末尾绘制候选/子菜单/提示覆盖层（对照 cpui 集成测试） |
 | DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`；`<image>` 支持 `fit`/`sampling` 属性） |
 | 测试工具 | `frame/`、`tools/` | 帧断言/快照辅助与对拍脚本 |
 | 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`svg_demo`、`webp_demo`、`pdf_demo`、`office_demo`、`stage8_*` 等 40 余个可运行示例 |
@@ -78,8 +78,8 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 ## 当前状态与边界
 
- - 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次；§7.104 为 painter 自绘与富预览边界收口；§7.105 收口文本输入 IME/撤销重做/自动高度/滚动、富文本独立粗体字重与内边距/交互态、截断墨迹挤压/窄省略号/kerning/RTL 字形镜像；§7.131 补齐富文本逐片段链接/标签交互；§7.132 补齐自绘控件 `.ime()` 组合/提交/候选锚点；§7.133 收口富文本斜体真实字形、光标形状、hover 渐入与禁用态链接）。
-- 已知缺口：上述控件状态机尚未接入 `paint`/`dispatch` 绘制与输入路由；RichText 选区高亮边界仍在；完整列表在 `.agents/TASKS.md`。
+ - 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次；§7.104 为 painter 自绘与富预览边界收口；§7.105 收口文本输入 IME/撤销重做/自动高度/滚动、富文本独立粗体字重与内边距/交互态、截断墨迹挤压/窄省略号/kerning/RTL 字形镜像；§7.131 补齐富文本逐片段链接/标签交互；§7.132 补齐自绘控件 `.ime()` 组合/提交/候选锚点；§7.133 收口富文本斜体真实字形、光标形状、hover 渐入与禁用态链接；§7.134 把子菜单/提示/组合框/日历/树状态接入控件级 `paint`/`dispatch` 路由；§7.135 收口三点窄省略号与全角标点墨迹空白判定；§7.136 收口非 ASCII 斜体占位字形与统一 `disabled` 绘制/交互/无障碍语义）。
+- 已知缺口：控件级路由已接入（组合框候选/日历/树/自包含子菜单/工具提示覆盖层）；顶栏多菜单条、树虚拟化长列表裁剪、IME 组合过滤、RichText 选区高亮等更细边界未做；完整列表在 `.agents/TASKS.md`。
 - 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。
 
 - PDF 字体：Type3、TrueType（含复合字形）、Type0/CIDFontType2（Identity-H、CIDToGIDMap、/W、/DW）、CFF Type1C 简单字体轮廓（`/FontFile3`，含 OTTO 包装与 CID-keyed / CIDFontType0）。

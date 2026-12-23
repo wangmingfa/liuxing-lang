@@ -3,6 +3,8 @@
 
 use @geom::Point
 use @geom::Rect
+use @calendar::CalendarState
+use @popups::TooltipState
 use @geom::zoom_within
 use @selection::TextSelection
 use @sort::Sort
@@ -213,6 +215,18 @@ pub struct Anim {
     pub shown: f32,
 }
 
+/// 组合框持久选择记忆（按节点 id）。
+pub struct ComboMemo {
+    pub id: u64,
+    pub selected: i64,
+}
+
+/// 日历持久状态（按节点 id）。
+pub struct CalendarMemo {
+    pub id: u64,
+    pub state: CalendarState,
+}
+
 /// 跨帧输入状态：指针、按键、命中链、焦点与点击计数。
 /// 每帧开头由 `dispatch` 调 `begin_frame` 清掉「本帧边沿」，跨帧字段（按键按住、焦点、hover 链）保留。
 pub struct InputState {
@@ -344,6 +358,28 @@ pub struct InputState {
     pub preedit_owner: Option<u64>,
     /// 本帧待提交的输入法文本（逐帧消费后清空）。
     pub commit_text: str,
+    /// 组合框控制状态：当前打开节点、查询词、高亮下标与各节点已选项记忆。
+    pub combo_open_id: Option<u64>,
+    pub combo_query: str,
+    pub combo_active: i64,
+    pub combo_memos: Vec<ComboMemo>,
+    /// 自包含子菜单控制状态：当前激活节点与展开链/焦点/最近选择。
+    pub menu_id: Option<u64>,
+    pub menu_open: Vec<str>,
+    pub menu_focus: str,
+    pub menu_chosen: str,
+    pub menu_toggled: str,
+    /// 日历按节点 id 的持久状态。
+    pub calendars: Vec<CalendarMemo>,
+    /// 树持久展开集合与最近选中标签（按节点标签）。
+    pub tree_expanded: Vec<str>,
+    pub tree_selected: str,
+    /// 悬停工具提示运行状态与当前归属节点。
+    pub tip_state: TooltipState,
+    pub tip_owner: Option<u64>,
+    pub tip_visible: bool,
+    pub tip_last_time: f64,
+    pub has_tip_time: bool,
     /// 当前聚焦控件是否启用输入法（文本输入或显式 `.ime()` 的自绘控件）。
     pub ime_active: bool,
     /// 输入法候选窗锚点（光标矩形，已被裁剪祖先裁掉时为 None）。
@@ -497,6 +533,23 @@ impl InputState {
             preedit_cursor: 0usize,
             preedit_owner: Option::None,
             commit_text: "",
+            combo_open_id: Option::None,
+            combo_query: "",
+            combo_active: 0i64,
+            combo_memos: Vec::new(),
+            menu_id: Option::None,
+            menu_open: Vec::new(),
+            menu_focus: "",
+            menu_chosen: "",
+            menu_toggled: "",
+            calendars: Vec::new(),
+            tree_expanded: Vec::new(),
+            tree_selected: "",
+            tip_state: TooltipState::new(),
+            tip_owner: Option::None,
+            tip_visible: false,
+            tip_last_time: 0.0,
+            has_tip_time: false,
             ime_active: false,
             ime_area: Option::None,
             ime_text: "",

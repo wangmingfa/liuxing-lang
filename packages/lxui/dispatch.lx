@@ -17,6 +17,7 @@ use @event::HistoryEntry
 use @event::InputState
 use @event::Key
 use @event::KeyHolder
+use @control_route::route_controls
 use @event::MouseButton
 use @event::Shortcut
 use @event::shortcut_equals
@@ -543,8 +544,9 @@ pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
 
 /// 只读收集可聚焦与带滚轮回调的节点（先序），供 Tab 循环、点击取焦与滚轮冒泡。
 /// `sort_bound`/`col` 跟踪外层表格排序绑定与列下标：仅已绑定表格的 sortable 列标题可聚焦。
-fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &mut Vec<u64>, holders: &mut Vec<u64>, sort_bound: bool, col: usize) {
+fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &mut Vec<u64>, holders: &mut Vec<u64>, sort_bound: bool, col: usize, inh_disabled: bool) {
     let i = *cursor
+    let disabled = inh_disabled || w.disabled
     *cursor = i + 1u32
     let mut bound = sort_bound
     let mut my_col = col
@@ -569,7 +571,7 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
     }
     if i < tree.nodes.len() as u32 {
         let id = tree.nodes[i as usize].id.raw
-        if !w.disabled {
+        if !disabled {
             if w.focusable || active_header {
                 focusables.push(id)
             }
@@ -596,7 +598,7 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
                 _ => {}
             }
         }
-        if w.on_wheel.is_some() {
+        if !disabled && w.on_wheel.is_some() {
             holders.push(id)
         }
     }
@@ -609,7 +611,7 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
             Content::TableColumn { .. } => true,
             _ => false,
         }
-        collect_marks(&w.children[k], tree, cursor, focusables, holders, bound, child_col)
+        collect_marks(&w.children[k], tree, cursor, focusables, holders, bound, child_col, disabled)
         if is_table && is_col {
             next_col = next_col + 1usize
         }
@@ -779,7 +781,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut focusables: Vec<u64> = Vec::new()
     let mut holders: Vec<u64> = Vec::new()
     let mut mark_cursor: u32 = 0u32
-    collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders, false, 0usize)
+    collect_marks(& * root, tree, &mut mark_cursor, &mut focusables, &mut holders, false, 0usize, false)
     if state.modal_active {
         let mut filtered: Vec<u64> = Vec::new()
         match &state.modal_id {
@@ -869,7 +871,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut sort_changed = false
     let mut sort_changed_table: Option<u64> = Option::None
     let mut sc = SelCtx { text: "", copyable: false, seen: false, touched: false }
-    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc)
+    walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc, false)
     // 选区目标节点已不在树里则清除；本帧按在非可选区域则清除旧选区。
     let mut sel_keep = true
     match &state.selection {
@@ -914,6 +916,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
             state.preedit_owner = Option::None
         }
     }
+    route_controls(&mut * state, &mut * root, tree)
     state.focus_order = focusables
     state.fired = fired
     update_ime_info(&mut * state, root, tree)
@@ -924,18 +927,19 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
 /// 计算聚焦控件的输入法启用状态与候选窗锚点（考虑自绘 caret 矩形与裁剪祖先）。
 fn update_ime_info(state: &mut InputState, w: &Widget, tree: &LayoutTree) {
     let mut cursor: u32 = 0u32
-    update_ime_walk(&mut * state, w, tree, &mut cursor)
+    update_ime_walk(&mut * state, w, tree, &mut cursor, false)
 }
 
-fn update_ime_walk(state: &mut InputState, w: &Widget, tree: &LayoutTree, cursor: &mut u32) {
+fn update_ime_walk(state: &mut InputState, w: &Widget, tree: &LayoutTree, cursor: &mut u32, inh_disabled: bool) {
     let i = *cursor
+    let disabled = inh_disabled || w.disabled
     *cursor = i + 1u32
     let mut hit = false
     if i < tree.nodes.len() as u32 {
         let node = &tree.nodes[i as usize]
         if opt_eq(&state.focus, node.id.raw) {
             hit = true
-            let editable = (is_text_editing(w) || w.ime_enabled) && !w.read_only
+            let editable = (is_text_editing(w) || w.ime_enabled) && !w.read_only && !disabled
             state.ime_active = editable
             state.ime_area = Option::None
             if editable {
@@ -956,7 +960,7 @@ fn update_ime_walk(state: &mut InputState, w: &Widget, tree: &LayoutTree, cursor
     let n = w.children.len()
     let mut k: usize = 0
     while k < n {
-        update_ime_walk(&mut * state, &w.children[k], tree, cursor)
+        update_ime_walk(&mut * state, &w.children[k], tree, cursor, disabled)
         k = k + 1
     }
 }
@@ -1068,7 +1072,7 @@ fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
     }
     state.a11y_text = Option::None
     if has_text {
-        if apply_text_rec(&mut * w, id, text_id, text_val) {
+        if apply_text_rec(&mut * w, id, text_id, text_val, false) {
             fired = true
         }
     }
@@ -1086,16 +1090,17 @@ fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
     }
     state.a11y_step = Option::None
     if has_step {
-        if apply_step_rec(&mut * w, id, step_id, step_delta) {
+        if apply_step_rec(&mut * w, id, step_id, step_delta, false) {
             fired = true
         }
     }
     return fired
 }
 
-fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str): bool {
+fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str, inh_disabled: bool): bool {
+    let disabled = inh_disabled || w.disabled
     if id.raw == target {
-        if w.read_only {
+        if w.read_only || disabled {
             return false
         }
         let multi = is_multiline(& * w)
@@ -1158,15 +1163,16 @@ fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str): bool {
     let mut i: usize = 0
     while i < n {
         let cid = child_id(id, &w.children[i], i)
-        if apply_text_rec(&mut w.children[i], cid, target, text) {
+        if apply_text_rec(&mut w.children[i], cid, target, text, disabled) {
             return true
         }
         i = i + 1
     }
     return false
 }
-fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
-    if id.raw == target {
+fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32, inh_disabled: bool): bool {
+    let disabled = inh_disabled || w.disabled
+    if id.raw == target && !disabled {
         let mut next: Option<Content> = Option::None
         let mut new_value = 0.0f32
         match &w.content {
@@ -1204,7 +1210,7 @@ fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32): bool {
     let mut i: usize = 0
     while i < n {
         let cid = child_id(id, &w.children[i], i)
-        if apply_step_rec(&mut w.children[i], cid, target, delta) {
+        if apply_step_rec(&mut w.children[i], cid, target, delta, disabled) {
             return true
         }
         i = i + 1
@@ -1237,8 +1243,9 @@ fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
     call(take(slot))
 }
 
-fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>, sc: &mut SelCtx) {
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>, sc: &mut SelCtx, inh_disabled: bool) {
     let i = *cursor
+    let disabled = inh_disabled || w.disabled
     *cursor = i + 1u32
     let id = tree.nodes[i as usize].id.raw
     let rect = tree.nodes[i as usize].rect
@@ -1289,14 +1296,14 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     }
     let focusable = w.focusable
     let closable = w.closable
-    let wheel_on = opt_eq(&wt, id)
+    let wheel_on = opt_eq(&wt, id) && !disabled
     let reveal = w.shows_reveal()
     if reveal {
         w.revealed = state.is_toggled(id)
     }
 
     let mut r = response_for(& * state, id, rect, focusable, wheel_on)
-    let editing = is_text_editing(& * w)
+    let editing = is_text_editing(& * w) && !disabled
     if editing {
         // 文本编辑的变化/粘贴/提交按实际动作上报（只读不报粘贴，多行 Enter 不提交）。
         r.chg = false
@@ -1307,7 +1314,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             r.sub = false
         }
     }
-    if w.disabled {
+    if disabled {
         r.hov = false
         r.prs = false
         r.prs_start = false
@@ -1315,6 +1322,9 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         r.mid = false
         r.rel = false
         r.foc = false
+        r.chg = false
+        r.pst = false
+        r.sub = false
         w.hovered = false
         w.pressed = false
         w.focused = false
@@ -1331,7 +1341,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     let mut span_press_i: Option<usize> = Option::None
     match &w.content {
         Content::RichText { spans, size, wrap, line_clamp } => {
-            if !w.disabled {
+            if !disabled {
                 let cr = content_box(&rect, &w.style)
                 let align = match &w.style.text_align {
                     Align::Center => Align::Center,
@@ -1428,7 +1438,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
         _ => {}
     }
-    if !w.disabled {
+    if !disabled {
         let is_text_like = match &w.content {
             Content::Text { .. } => true,
             Content::RichText { .. } => true,
@@ -1484,7 +1494,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         Content::RichText { .. } => w.selectable,
         _ => false,
     }
-    if is_label && !w.disabled {
+    if is_label && !disabled {
         let mut text = ""
         let mut size = 14.0f32
         let mut wrap = false
@@ -1511,7 +1521,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
         let cr = content_box(&rect, &w.style)
         update_selection(&mut * state, &mut * w, id, text, &cr, size, wrap, acode, &mut * sc, w.letter_spacing, w.line_height, clamp, false, 0.0f32)
-    } else if is_text_editing(& * w) {
+    } else if is_text_editing(& * w) && !disabled {
         let mut text = ""
         let mut wrap = false
         match &w.content {
@@ -1535,7 +1545,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         update_selection(&mut * state, &mut * w, id, text, &tr, 14.0f32, wrap, 0u8, &mut * sc, 0.0f32, 0.0f32, 0u32, pw, sx)
     }
 
-    if !w.widget_keys.is_empty() {
+    if !disabled && !w.widget_keys.is_empty() {
         state.key_holders.push(KeyHolder { id: id, keys: copy_keys(&w.widget_keys) })
     }
     if r.foc {
@@ -1856,7 +1866,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             Content::TableColumn { .. } => true,
             _ => false,
         }
-        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table, &mut * sc)
+        walk_dispatch(&mut * state, &mut w.children[k], tree, &mut * cursor, &mut * out, &mut * fired, wt, &sw_local, child_col, &mut * sort_changed, &mut * sort_changed_table, &mut * sc, disabled)
         if is_table && is_col {
             next_col = next_col + 1usize
         }
@@ -3091,8 +3101,9 @@ fn anim_step(state: &mut InputState, id: u64, slot: u8, target: f32, seconds: f3
     return shown
 }
 
-fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cursor: &mut u32, seconds: f32) {
+fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cursor: &mut u32, seconds: f32, inh_disabled: bool) {
     let i = *cursor
+    let disabled = inh_disabled || w.disabled
     *cursor = i + 1u32
     if i >= tree.nodes.len() as u32 {
         return
@@ -3123,7 +3134,7 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
         let mut st = w.style.dup()
         if has_hover {
             let mut on = false
-            if state.is_hovered(id) {
+            if !disabled && state.is_hovered(id) {
                 on = true
             }
             let mut target = 0.0f32
@@ -3141,13 +3152,15 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
         }
         if has_active {
             let mut on = false
-            match &state.press {
-                Option::Some(v) => {
-                    if is_within(& * tree, id, v) {
-                        on = true
+            if !disabled {
+                match &state.press {
+                    Option::Some(v) => {
+                        if is_within(& * tree, id, v) {
+                            on = true
+                        }
                     }
+                    Option::None => {}
                 }
-                Option::None => {}
             }
             let mut target = 0.0f32
             if on {
@@ -3164,13 +3177,15 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
         }
         if has_focus {
             let mut on = false
-            match &state.focus {
-                Option::Some(f) => {
-                    if is_within(& * tree, id, f) {
-                        on = true
+            if !disabled {
+                match &state.focus {
+                    Option::Some(f) => {
+                        if is_within(& * tree, id, f) {
+                            on = true
+                        }
                     }
+                    Option::None => {}
                 }
-                Option::None => {}
             }
             let mut target = 0.0f32
             if on {
@@ -3202,7 +3217,7 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
         while si < rich_n {
             let sid = Id::from_raw(id).with_str("span").with_usize(si).raw
             let mut target = 0.0f32
-            if !w.disabled {
+            if !disabled {
                 match &w.span_hover {
                     Option::Some(v) => if v == si {
                         target = 1.0f32
@@ -3219,7 +3234,7 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
     let n = w.children.len()
     let mut k: usize = 0
     while k < n {
-        walk_states(&mut * state, &mut w.children[k], tree, &mut * cursor, seconds)
+        walk_states(&mut * state, &mut w.children[k], tree, &mut * cursor, seconds, disabled)
         k = k + 1
     }
 }
@@ -3245,7 +3260,7 @@ pub fn apply_states(state: &mut InputState, root: &mut Widget, tree: &mut Layout
         seconds = theme.motion
     }
     let mut cursor: u32 = 0u32
-    walk_states(&mut * state, &mut * root, tree, &mut cursor, seconds)
+    walk_states(&mut * state, &mut * root, tree, &mut cursor, seconds, false)
 }
 
 /// 稳定帧（P13 拍板 A）：build → layout → dispatch；若本帧有回调触发（`state.fired`），

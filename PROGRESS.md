@@ -887,3 +887,9 @@ env.sh                非交互 shell 的工具链路径
 192. lxui 输入法（IME）核心语义：自绘控件 `.ime()`/`.ime_caret()`、`ime_active`/`ime_area` 锚点与裁剪、提交归属、编辑键认领、焦点移走取消；新增 `stage8_ime` 示例与回归。
 
 193. lxui 富文本样式剩余边界：ASCII 独立斜体点阵与 `(cp, weight, italic)` 字形缓存、`CursorIcon` 光标形状（Pointer/Text/Default）、逐片段 hover 渐入动画（`span_hover_vals` + `anim_step`）、`Widget.disabled` 禁用态链接不可达（不进焦点/不可激活/Enter 透传/无障碍 disabled），`apply_states` 改 `&mut Widget`；新增 `stage8_rich_text_gaps` 示例与回归；同步 §7.133 与 README。
+
+194. lxui 控件级 paint/dispatch 路由：`control_route.lx` 把组合框过滤/选择、日历持久年月与键盘、树选中/展开/键盘、自包含子菜单逐级展开、工具提示延迟/抑制接入 `dispatch`；`paint_widget` 统一绘制候选/子菜单/提示覆盖层；新增 `stage8_control_route` 示例与回归；同步 §7.134 与 README。
+
+194. lxui 截断省略号边界剩余收口：全角标点按 `punct_ink` 墨迹范围 + `blank_of_ink`（±6% 容差）判空白半边；省略号改为三点窄省略号（宽/窄等比压缩、极窄 1px 三点不越界）；`stage8_ellipsis_more` 补 2 行断言与回归；同步 §7.135、lib.lx 与 README。
+
+195. lxui 富文本样式剩余边界（续）：非 ASCII 斜体/粗体占位字形斜切与加宽（`paint_missing_glyph`）；`Widget.disabled` 统一扩展到全部控件（绘制按 `theme.disabled_opacity` 降透明度、父禁用向子节点继承、焦点/滚轮/键盘/编辑/hover-active-focus 样式/无障碍动作全禁用），`stage8_rich_text_gaps` 补 3 行断言与回归；同步 §7.136、lib.lx 与 README。
