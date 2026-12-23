@@ -1228,7 +1228,90 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
     }
 }
 
-fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, inh_weight: u16, inh_italic: bool) {
+/// 富文本命中：返回逻辑坐标 `(px, py)` 下的链接/标签片段下标（与 `paint_rich_text` 同口径）。
+pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, spacing: f32, line_h: f32, px: f32, py: f32): Option<usize> {
+    if rect.is_empty() {
+        return Option::None
+    }
+    let mut gs: Vec<str> = Vec::new()
+    let mut owners: Vec<usize> = Vec::new()
+    let mut firsts: Vec<bool> = Vec::new()
+    let mut lasts: Vec<bool> = Vec::new()
+    let mut pads: Vec<f32> = Vec::new()
+    let mut si = 0usize
+    while si < spans.len() {
+        let sg = graphemes(spans[si].text)
+        let mut pad = 0.0f32
+        match &spans[si].kind {
+            SpanKind::Code => {
+                pad = 3.0f32
+            }
+            SpanKind::Tag => {
+                pad = 6.0f32
+            }
+            _ => {}
+        }
+        let mut gi = 0usize
+        while gi < sg.len() {
+            gs.push(sg[gi])
+            owners.push(si)
+            firsts.push(gi == 0usize)
+            lasts.push(gi + 1usize == sg.len())
+            pads.push(pad)
+            gi = gi + 1
+        }
+        si = si + 1
+    }
+    let lh = line_height_with(size, 1.0f32, line_h)
+    let (lines, _trunc) = layout_lines_ex(&gs, size, 1.0f32, rect.width, wrap, spacing, clamp)
+    let mut li = 0usize
+    let mut y = rect.y
+    while li < lines.len() {
+        let line = lines[li]
+        if py >= y && py < y + lh {
+            let rtl = paragraph_rtl(&gs, line.start)
+            let lx = line_x(rect, line.width, align, rtl)
+            let offs = line_offsets(&gs, line.start, line.end, size, 1.0f32, spacing, rtl)
+            let order = line_visual_order(&gs, line.start, line.end)
+            let mut k = 0usize
+            while k < order.len() {
+                let idx = order[k]
+                let x = lx + offs[idx - line.start]
+                let adv = grapheme_advance(gs[idx], size, 1.0f32)
+                let mut left = x
+                let mut right = x + adv
+                if firsts[idx] {
+                    left = left - pads[idx]
+                }
+                if lasts[idx] {
+                    right = right + pads[idx]
+                }
+                if px >= left && px <= right {
+                    let oi = owners[idx]
+                    let mut is_link = false
+                    match &spans[oi].kind {
+                        SpanKind::Link => {
+                            is_link = true
+                        }
+                        SpanKind::Tag => {
+                            is_link = true
+                        }
+                        _ => {}
+                    }
+                    if is_link {
+                        return Option::Some(oi)
+                    }
+                }
+                k = k + 1
+            }
+        }
+        y = y + lh
+        li = li + 1
+    }
+    return Option::None
+}
+
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &Option<usize>, span_pressed: &Option<usize>, span_focus: &Option<usize>, inh_weight: u16, inh_italic: bool) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
@@ -1247,9 +1330,31 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     let mut span_firsts: Vec<bool> = Vec::new()
     let mut span_pads: Vec<f32> = Vec::new()
     let mut span_kinds: Vec<u8> = Vec::new()
+    let mut span_focused: Vec<bool> = Vec::new()
     let mut si = 0usize
     while si < spans.len() {
         let sg = graphemes(spans[si].text)
+        let mut sh = hovered
+        let mut sp = pressed
+        let mut sf = focused
+        match span_hover {
+            Option::Some(v) => {
+                sh = v == si
+            }
+            Option::None => {}
+        }
+        match span_pressed {
+            Option::Some(v) => {
+                sp = v == si
+            }
+            Option::None => {}
+        }
+        match span_focus {
+            Option::Some(v) => {
+                sf = v == si
+            }
+            Option::None => {}
+        }
         let mut fg = spans[si].color
         let mut bgc = Color::black()
         let mut hb = false
@@ -1283,18 +1388,18 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 ul = true
                 kind_id = 2u8
                 rad = theme.radius_sm * scale
-                if pressed {
+                if sp {
                     fg = fg.mix(&Color::black(), 0.18f32)
                     bgc = theme.accent.with_alpha(0.22f32)
                     hb = true
                     pad = 2.0f32 * scale
-                } else if hovered {
+                } else if sh {
                     fg = fg.mix(&Color::white(), 0.22f32)
                     bgc = theme.accent.with_alpha(0.12f32)
                     hb = true
                     pad = 2.0f32 * scale
                 }
-                if focused {
+                if sf {
                     ul = true
                 }
             }
@@ -1309,9 +1414,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 rad = lh * 0.5f32
                 pad = 6.0f32 * scale
                 kind_id = 3u8
-                if pressed {
+                if sp {
                     bgc = bgc.mix(&Color::black(), 0.18f32)
-                } else if hovered {
+                } else if sh {
                     bgc = bgc.mix(&Color::white(), 0.12f32)
                 }
             }
@@ -1331,6 +1436,7 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             span_firsts.push(gi == 0usize)
             span_pads.push(pad)
             span_kinds.push(kind_id)
+            span_focused.push(sf)
             gi = gi + 1
         }
         si = si + 1
@@ -1407,14 +1513,14 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 fill_rect(&mut * bmp, &Rect::new(x, sy, adv, thick), color)
             }
             if underlines[idx] {
-                let thick = if focused && span_kinds[idx] == 2u8 { 2.0f32 * scale } else { scale.max(1.0f32) }
+                let thick = if span_focused[idx] && span_kinds[idx] == 2u8 { 2.0f32 * scale } else { scale.max(1.0f32) }
                 let mut uy = y + fs + scale
                 if uy + thick > y + lh {
                     uy = y + lh - thick
                 }
                 fill_rect(&mut * bmp, &Rect::new(x, uy, adv, thick), color)
             }
-            if focused && (span_kinds[idx] == 2u8 || span_kinds[idx] == 3u8) {
+            if span_focused[idx] && (span_kinds[idx] == 2u8 || span_kinds[idx] == 3u8) {
                 if !ring_on {
                     ring_on = true
                     ring_x0 = left
@@ -3256,7 +3362,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, f_weight, f_italic)
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused, &w.span_hover, &w.span_pressed, &w.span_focus, f_weight, f_italic)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)
@@ -3550,11 +3656,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
                 own_s = 1.0f32
             }
             let mut own_tx = st.translate_x
-            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < -1.0e30f32 {
+            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < - 1.0e30f32 {
                 own_tx = 0.0f32
             }
             let mut own_ty = st.translate_y
-            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < -1.0e30f32 {
+            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < - 1.0e30f32 {
                 own_ty = 0.0f32
             }
             eff_s = ps * own_s

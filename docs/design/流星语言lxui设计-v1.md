@@ -1728,3 +1728,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `packages/lxui/tree.lx`：`TreeState` 覆盖点击选择、双击分支展开/折叠与叶子激活、方向键上下移动/右键展开进子项/左键折叠回父项、展开态按节点值保持（重排后仍作用于同一标签）；
 - 边界：当前为语义/状态层，未接入 `paint` 绘制与 `dispatch` 输入路由；虚拟化长树裁剪、IME 组合过滤等 cpui 边界未涵盖；
 - 新增示例 `packages/lxui/examples/stage8_combobox`（`combobox=ok`）、`stage8_calendar`（`calendar=ok`）、`stage8_tree`（`tree=ok`）与回归。
+
+### 7.131 富文本逐片段链接/标签交互（2026-12-23）
+
+对照 cpui `rich_text.rs` 与 `tests/integration/rich_text.rs` 补齐同一段落内多个 link/tag 的逐片段交互：
+
+- `paint.lx` 新增 `rich_span_at(rect, spans, size, wrap, clamp, align, spacing, line_h, px, py)`：按字素簇展开 spans（含 Code/Tag 左右 padding），与绘制同口径折行、RTL 与对齐，命中 Link/Tag 片段返回 span 下标，普通文本返回 `None`；`paint_rich_text` 新增 `span_hover`/`span_pressed`/`span_focus` 参数，逐片段决定 hover/pressed 配色、下划线加粗与焦点环（`None` 回退到控件级 `hovered`/`pressed`/`focused`）；
+- `widget.lx` 新增 `span_hover`/`span_pressed`/`span_focus`/`span_clicked`/`span_middle_clicked` 字段与 `on_span_click`/`on_span_middle_click` 回调及链式方法；`event.lx` 新增 `Key::is_space()`；
+- `dispatch.lx`：`collect_marks` 把每个 Link/Tag 片段的派生 id（`id.with_str("span").with_usize(i)`）加入焦点序列；`walk_dispatch` 按指针位置写入逐片段 hover/pressed，按 `state.focus` 写入焦点片段，点击/中键命中 link/tag 时写 `span_clicked`/`span_middle_clicked` 并触发回调（不触发控件 `on_click`/`on_middle_click`，点普通文本仍走控件点击），主键点击取焦到片段 id，中键不取焦；Tab 依次到 tag/link，Enter/Space 激活焦点片段；无障碍 `A11yAction::Click` 到 `ROLE_LINK` 子节点 id 时激活对应片段；
+- 新增示例 `packages/lxui/examples/stage8_rich_text_span/`（7 行断言：逐片段 hover/焦点环绘制隔离、命中与 hover 状态、点击、中键、键盘、无障碍）与 `crates/lx/tests/lxui.rs` 回归；
+- 边界：斜体仍为点阵切变近似（无独立斜体字形）；指针光标形状（link 手形/文本 I-beam）与 hover 渐入动画未做；禁用态富文本链接不可达未做（lxui 暂无控件级 disabled 语义）。

@@ -741,6 +741,15 @@
 //!   `selected_text`；
 //! - 新增 `examples/stage8_text_input_remaining/`（10 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 阶段 8 测试移植第二十三批（设计稿 §7.131）：
+//! - `paint.lx` 新增 `rich_span_at` 命中测试（按字素簇展开、含 Code/Tag 内边距、RTL/对齐同口径），
+//!   `paint_rich_text` 新增 `span_hover`/`span_pressed`/`span_focus` 逐片段状态参数；
+//! - `widget.lx` 新增 `span_hover`/`span_pressed`/`span_focus`/`span_clicked`/`span_middle_clicked`
+//!   与 `on_span_click`/`on_span_middle_click` 回调；`event.lx` 新增 `Key::is_space()`；
+//! - `dispatch.lx` 把 link/tag 片段 id 加入焦点序列，逐片段写入 hover/pressed/focus，点击/中键/
+//!   Enter/Space/无障碍 Click 激活片段并触发回调（不触发控件 `on_click`，点普通文本仍走控件）；
+//! - 新增 `examples/stage8_rich_text_span/`（7 行断言）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

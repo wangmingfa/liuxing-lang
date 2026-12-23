@@ -2487,6 +2487,22 @@ fn stage8_rich_text_more_ports_weight_padding_and_states() {
 }
 
 #[test]
+fn stage8_rich_text_span_ports_per_span_link_interaction() {
+    run_lxui_demo(
+        "stage8_rich_text_span",
+        &[
+            "span_hover_iso=true diff=true",
+            "span_focus_iso=true diff=true",
+            "hover_hit=true hover_state=true",
+            "click_span=true focus=true",
+            "middle_span=true",
+            "keyboard_span=true",
+            "a11y_span=true",
+        ],
+    );
+}
+
+#[test]
 fn stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror() {
     run_lxui_demo(
         "stage8_ellipsis_more",

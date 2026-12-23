@@ -605,6 +605,20 @@ pub struct Widget {
     pub pressed: bool,
     /// 本帧是否持有键盘焦点（dispatch 写入；富文本焦点环读取）。
     pub focused: bool,
+    /// 富文本本帧悬停的链接/标签片段下标（dispatch 写入；None 回退到控件级 hovered）。
+    pub span_hover: Option<usize>,
+    /// 富文本本帧按下的链接/标签片段下标（dispatch 写入；None 回退到控件级 pressed）。
+    pub span_pressed: Option<usize>,
+    /// 富文本当前持有键盘焦点的链接/标签片段下标（dispatch 写入；None 回退到控件级 focused）。
+    pub span_focus: Option<usize>,
+    /// 富文本本帧主键激活的链接/标签片段下标（dispatch 每帧重置；应用读取后自行处理）。
+    pub span_clicked: Option<usize>,
+    /// 富文本本帧中键激活的链接/标签片段下标（dispatch 每帧重置）。
+    pub span_middle_clicked: Option<usize>,
+    /// 富文本链接/标签主键激活回调（点击、Enter/Space 或无障碍 Click；下标见 `span_clicked`）。
+    pub on_span_click: Option<fn()>,
+    /// 富文本链接/标签中键激活回调（下标见 `span_middle_clicked`）。
+    pub on_span_middle_click: Option<fn()>,
     /// 绘制回调（canvas/painter 自绘入口；绘制时调用，可读取 `painter_hovered()`）。
     pub on_paint: Option<fn()>,
 }
@@ -727,6 +741,13 @@ impl Widget {
             hovered: false,
             pressed: false,
             focused: false,
+            span_hover: Option::None,
+            span_pressed: Option::None,
+            span_focus: Option::None,
+            span_clicked: Option::None,
+            span_middle_clicked: Option::None,
+            on_span_click: Option::None,
+            on_span_middle_click: Option::None,
             on_paint: Option::None,
         }
     }
@@ -1447,6 +1468,20 @@ impl Widget {
     fn on_close(self, f: fn()): Widget {
         let mut w = self
         w.on_close = Option::Some(f)
+        return w
+    }
+
+    /// 富文本链接/标签主键激活回调（点击、Enter/Space 或无障碍 Click）。
+    fn on_span_click(self, f: fn()): Widget {
+        let mut w = self
+        w.on_span_click = Option::Some(f)
+        return w
+    }
+
+    /// 富文本链接/标签中键激活回调。
+    fn on_span_middle_click(self, f: fn()): Widget {
+        let mut w = self
+        w.on_span_middle_click = Option::Some(f)
         return w
     }
 

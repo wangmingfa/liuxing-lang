@@ -881,3 +881,5 @@ env.sh                非交互 shell 的工具链路径
 188. lxui ComboBox 状态机（占位/过滤/键盘/选择，`combobox.lx`），新增 `stage8_combobox` 示例与回归。
 189. lxui Calendar 状态机（6 周网格/月份切换/键盘/禁用边界，`calendar.lx`），新增 `stage8_calendar` 示例与回归。
 190. lxui Tree 状态机（选择/展开/键盘导航/按值展开，`tree.lx`），新增 `stage8_tree` 示例与回归。
+
+191. lxui 富文本逐片段链接/标签交互（`rich_span_at` 命中、逐片段 hover/pressed/焦点环绘制、点击/中键/Enter/Space/无障碍 Click 激活与 `on_span_click`/`on_span_middle_click` 回调、Tab 焦点序列含 link/tag），新增 `stage8_rich_text_span` 示例与回归；同步 §7.131 与 README。

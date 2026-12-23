@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 富文本样式剩余（行内代码/标签左右内边距、链接/标签 hover/pressed/焦点环交互态、粗体独立字重字形、斜体近似） | wangmingfa | `feat/lxui-rich-text-style-rest` | 12-23 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`packages/lxui/dispatch.lx`、`crates/lx/tests/lxui.rs` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
@@ -38,7 +39,6 @@
 | --- | --- | --- | --- | --- |
 | P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译） | 中 | `packages/lxpf/ffi/platform.c` | 12-23 远端终端鼠标/尺寸与插件 OS 级沙箱（macOS sandbox-exec）已收口（`m7_mouse_check`/`m7_plugin_sandbox` 与 `winc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端 |
 | P3 | Winc M6 预览富渲染剩余边界：PDF Type3/TrueType/CFF（Type1C、OTTO、CID-keyed CIDFontType0、Type2 全套曲线与 hintmask、实数与定点数）、Type0/CIDFontType2、软蒙版（Alpha/Luminosity、嵌套 Form、/BC、/TR 线性与任意指数、遮罩内图像 XObject）均已落地；仅剩非 macOS OCR 与已知简化边界 | 小 | `packages/lxui/pdf.lx`、`packages/lxpf/ocr.lx` | 12-23 第十四～二十一批收口；验收：pdf_demo 新增 PDF 回归全绿 |
-| P3 | lxui 富文本样式剩余：粗体仍为偏移重绘而非独立字重字形；行内代码/标签未加左右内边距（cpui `CODE_PAD`/`TAG_PAD`）；链接/标签无 hover/pressed/焦点环交互态；点阵字体斜体为切变近似 | 小 | `packages/lxui/paint.lx`、`packages/lxui/widget.lx`、`crates/lx/tests/lxui.rs` | 12-22 富文本样式批次边界（§7.92）；验收：按 cpui `rich_text.rs` 补内边距与链接交互态断言 |
 | P3 | lxui 截断省略号边界剩余：挤压按码点类别表判定而非墨迹轮廓测量（`font.lx::punct_blank`）；省略号仍按全角占位块绘制（未做窄省略号）；未做 kerning 与逐字形 RTL 镜像；`paint_text_selection` 选区高亮在 RTL/挤压下仍按线性偏移近似 | 小 | `packages/lxui/font.lx`、`packages/lxui/textlayout.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 12-22 截断省略号边界批次边界（§7.91）；验收：按 cpui `squeeze.rs` 墨迹轮廓挤压与窄省略号宽度可断言 |
 | P2 | lxpf 窗口事件模型剩余：macOS `wait_event`、`present_frame_rgba`、鼠标按下/抬起/拖动/移动、滚轮事件、`event_mouse_kind/button/x/y` + `event_scroll_delta` + 未取整 `event_scroll_dy/dx`/`event_scroll_precise`、`window_width/height` 实时查询 contentView bounds、键盘 UTF-8 `event_text` 与修饰键位图 `event_modifiers` + `EVENT_MODIFIER` 已落地，Winc `--window` 已支持侧栏/标签/编辑区鼠标操作、离散滚轮与触摸板精确滚动、系统剪贴板 C/X/V 桥接、resize 轮询、Shift/Ctrl/Alt/Cmd 快捷键与 UTF-8 文本输入；Winc 窗口渲染已接入 `lxui::damage` 帧缓存（`FrameState` + 上帧 Bitmap，`redrawn=false` 不送帧，首帧/尺寸/主题变化全量重绘）；已补独立窗口 resize 事件（`EVENT_RESIZE`，NSWindow delegate `windowDidResize:`，窗口可拖拽调整大小，Winc 改为事件驱动重排）与完整 IME 候选/提交（`EVENT_IME` + `event_ime_preedit/commit/cursor` + `ime_cancel`，macOS 动态 `LxpfContentView` 实现 `NSTextInputClient`，Winc 内联显示预编辑并提交落字/取消组合）；lxpf macOS 事件模型本轮剩余缺口清零 | 大 | `packages/lxpf/input.lx`、`packages/lxpf/window.lx`、`packages/lxpf/ffi/platform.c` | 12-22 Winc M2 第八批收尾：验收通过（C 探针模拟 setMarkedText/insertText、interaction_check 覆盖预编辑/提交/取消；真实窗口启动正常） |
 | P2 | lxui 其余 cpui 集成测试主题缺口：IME 等（73 个测试文件剩余主题；JPEG/WebP、rounded clip、form/field、字体继承、pointer DnD、transform 绘制、smooth scroll、popup/submenu 与 combobox/calendar/tree 状态机已移植） | 大 | `packages/lxui/*.lx`、`crates/lx/tests/lxui.rs` | 12-22 阶段 8 测试移植第一批盘点；验收：按主题分批移植，每批把可跑通断言落为示例/回归并把剩余缺口拆行回写 |

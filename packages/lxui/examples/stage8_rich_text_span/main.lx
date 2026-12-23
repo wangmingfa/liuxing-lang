@@ -1,0 +1,334 @@
+// lxui 阶段 8 测试移植第二十五批：富文本逐片段（per-span）链接/标签交互剩余
+// 对照 cpui rich_text.rs / tests/integration/rich_text.rs：
+// - 同一段落里多个 link/tag，只有指针/焦点下的片段变色与画焦点环（paint 逐片段状态）
+// - rich_span_at 命中测试（link/tag 返回下标，普通文本返回 None）
+// - 点击 link/tag 报告片段下标并触发 on_span_click，不触发控件 on_click；点普通文本仍走控件点击
+// - 中键报告 span_middle_clicked 且不取焦
+// - Tab 依次到 tag、link，Enter/Space 激活焦点片段
+// - 无障碍树每个 link/tag 独立 ROLE_LINK 节点，A11yAction::Click 激活对应片段
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_rich_text_span/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_LINK
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::push_key
+use lxui::font::line_height_with
+use lxui::geom::Rect
+use lxui::id::Id
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::render_widget
+use lxui::paint::rich_span_at
+use lxui::style::Align
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+let mut g_span_clicks: i32 = 0
+let mut g_span_mids: i32 = 0
+let mut g_widget_clicks: i32 = 0
+
+fn on_span() {
+    g_span_clicks = g_span_clicks + 1
+}
+
+fn on_span_mid() {
+    g_span_mids = g_span_mids + 1
+}
+
+fn on_widget() {
+    g_widget_clicks = g_widget_clicks + 1
+}
+
+fn make_span(text: str, color: Color, kind: SpanKind): TextSpan {
+    return TextSpan { text: text, color: color, bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: kind }
+}
+
+fn spans_fixture(): Vec<TextSpan> {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    spans.push(make_span("Assigned to ", Color::black(), SpanKind::Text))
+    spans.push(make_span("@alice", Color::black(), SpanKind::Tag))
+    spans.push(make_span(", see ", Color::black(), SpanKind::Text))
+    spans.push(make_span("the plan", Color::black(), SpanKind::Link))
+    spans.push(make_span(" and run ", Color::black(), SpanKind::Text))
+    spans.push(make_span("cargo test", Color::black(), SpanKind::Code))
+    return spans
+}
+
+fn rich_widget(width: f32, height: f32): Widget {
+    let spans = spans_fixture()
+    return Widget::new(Style::default().w(width).h(height), Content::RichText { spans: spans, size: 16.0f32, wrap: false, line_clamp: 0u32 }, Vec::new()).on_span_click(on_span).on_span_middle_click(on_span_mid).on_click(on_widget)
+}
+
+fn render_state(span_hover: Option<usize>, span_focus: Option<usize>): Bitmap {
+    let theme = Theme::light()
+    let spans = spans_fixture()
+    let mut wd = Widget::new(Style::default().w(360.0f32).h(40.0f32), Content::RichText { spans: spans, size: 16.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    wd.span_hover = span_hover
+    wd.span_focus = span_focus
+    return render_widget(&wd, 360.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn diff_in_x(a: &Bitmap, b: &Bitmap, x0: i32, x1: i32): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = x0
+        while x <= x1 && x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn span_x_range(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (i32, i32) {
+    let lh = line_height_with(16.0f32, 1.0f32, 0.0f32)
+    let y = rect.y + lh * 0.5f32
+    let mut x = rect.x
+    let mut lo = 100000i32
+    let mut hi = -1i32
+    while x < rect.right() {
+        let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
+        match &hit {
+            Option::Some(v) => {
+                if v == target {
+                    let xi = x as i32
+                    if xi < lo {
+                        lo = xi
+                    }
+                    if xi > hi {
+                        hi = xi
+                    }
+                }
+            }
+            Option::None => {}
+        }
+        x = x + 1.0f32
+    }
+    return (lo, hi)
+}
+
+fn find_point(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (f32, f32) {
+    let lh = line_height_with(16.0f32, 1.0f32, 0.0f32)
+    let y = rect.y + lh * 0.5f32
+    let mut x = rect.x + 0.5f32
+    while x < rect.right() {
+        let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
+        match &hit {
+            Option::Some(v) => {
+                if v == target {
+                    return (x, y)
+                }
+            }
+            Option::None => {}
+        }
+        x = x + 1.0f32
+    }
+    return (rect.x, rect.y)
+}
+
+fn is_span(o: &Option<usize>, want: usize): bool {
+    return match o {
+        Option::Some(v) => v == want,
+        Option::None => false,
+    }
+}
+
+fn is_none_span(o: &Option<usize>): bool {
+    return match o {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+}
+
+fn span_id(widget_id: u64, si: usize): u64 {
+    return Id::from_raw(widget_id).with_str("span").with_usize(si).raw
+}
+
+fn rearm(root: &mut Widget) {
+    root.on_span_click = Option::Some(on_span)
+    root.on_span_middle_click = Option::Some(on_span_mid)
+    root.on_click = Option::Some(on_widget)
+}
+
+fn step(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>) {
+    let _ = dispatch(&mut * st, &mut * root, tree, evs)
+    rearm(&mut * root)
+}
+
+fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32) {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Move { x: x, y: y, time: 0.0 })
+    step(&mut * st, &mut * root, tree, &evs)
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, button: MouseButton, x: f32, y: f32) {
+    let mut evp: Vec<Event> = Vec::new()
+    evp.push(Event::Press { button: button, x: x, y: y, time: 0.0 })
+    step(&mut * st, &mut * root, tree, &evp)
+    let mut evr: Vec<Event> = Vec::new()
+    evr.push(Event::Release { button: button, x: x, y: y, time: 0.0 })
+    step(&mut * st, &mut * root, tree, &evr)
+}
+
+fn find_link_node(nodes: &Vec<A11yNode>, label: str): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == ROLE_LINK && nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn main() {
+    let spans = spans_fixture()
+    let rect = Rect::new(0.0f32, 0.0f32, 360.0f32, 40.0f32)
+    let tag_x = span_x_range(&rect, &spans, 1usize)
+    let link_x = span_x_range(&rect, &spans, 3usize)
+
+    // ---- 1. 逐片段 hover：只有指针下的片段变色 ----
+    let base = render_state(Option::None, Option::None)
+    let h_tag = render_state(Option::Some(1usize), Option::None)
+    let h_link = render_state(Option::Some(3usize), Option::None)
+    let iso_h = diff_in_x(&base, &h_tag, tag_x.0, tag_x.1) > 0 && diff_in_x(&base, &h_tag, link_x.0, link_x.1) == 0 && diff_in_x(&base, &h_link, link_x.0, link_x.1) > 0 && diff_in_x(&base, &h_link, tag_x.0, tag_x.1) == 0
+    println(`span_hover_iso=${iso_h} diff=${diff_count(&h_tag, &h_link) > 0}`)
+
+    // ---- 2. 逐片段焦点环：只有持有焦点的片段画环 ----
+    let f_tag = render_state(Option::None, Option::Some(1usize))
+    let f_link = render_state(Option::None, Option::Some(3usize))
+    let iso_f = diff_in_x(&base, &f_tag, tag_x.0, tag_x.1) > 0 && diff_in_x(&base, &f_tag, link_x.0, link_x.1) == 0 && diff_in_x(&base, &f_link, link_x.0, link_x.1) > 0 && diff_in_x(&base, &f_link, tag_x.0, tag_x.1) == 0
+    println(`span_focus_iso=${iso_f} diff=${diff_count(&f_tag, &f_link) > 0}`)
+
+    // ---- 3. 命中测试与 hover 状态 ----
+    let mut root = rich_widget(360.0f32, 40.0f32)
+    let tree = layout_widget(&root, 360.0f32, 40.0f32)
+    let wr = tree.nodes[0].rect
+    let wid = tree.nodes[0].id.raw
+    let p_tag = find_point(&wr, &spans, 1usize)
+    let p_link = find_point(&wr, &spans, 3usize)
+    let p_text = (wr.x + 1.0f32, p_tag.1)
+    let hit_tag = rich_span_at(&wr, &spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, p_tag.0, p_tag.1)
+    let hit_link = rich_span_at(&wr, &spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, p_link.0, p_link.1)
+    let hit_text = rich_span_at(&wr, &spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, p_text.0, p_text.1)
+    let mut st = InputState::new()
+    move_to(&mut st, &mut root, &tree, p_tag.0, p_tag.1)
+    let hv_tag = is_span(&root.span_hover, 1usize)
+    move_to(&mut st, &mut root, &tree, p_link.0, p_link.1)
+    let hv_link = is_span(&root.span_hover, 3usize)
+    move_to(&mut st, &mut root, &tree, p_text.0, p_text.1)
+    let hv_text = is_none_span(&root.span_hover)
+    println(`hover_hit=${is_span(&hit_tag, 1usize) && is_span(&hit_link, 3usize) && is_none_span(&hit_text)} hover_state=${hv_tag && hv_link && hv_text}`)
+
+    // ---- 4. 点击 link/tag 报告片段下标并触发回调，不触发控件点击；点普通文本仍走控件 ----
+    g_span_clicks = 0
+    g_widget_clicks = 0
+    click_at(&mut st, &mut root, &tree, MouseButton::Left, p_link.0, p_link.1)
+    let clicked_link = is_span(&root.span_clicked, 3usize) && is_span(&root.span_focus, 3usize) && g_span_clicks == 1 && g_widget_clicks == 0
+    let focus_on_link = match &st.focus {
+        Option::Some(v) => v == span_id(wid, 3usize),
+        Option::None => false,
+    }
+    click_at(&mut st, &mut root, &tree, MouseButton::Left, p_tag.0, p_tag.1)
+    let clicked_tag = is_span(&root.span_clicked, 1usize) && g_span_clicks == 2 && g_widget_clicks == 0
+    click_at(&mut st, &mut root, &tree, MouseButton::Left, p_text.0, p_text.1)
+    let clicked_text = is_none_span(&root.span_clicked) && g_span_clicks == 2 && g_widget_clicks == 1
+    println(`click_span=${clicked_link && clicked_tag && clicked_text} focus=${focus_on_link}`)
+
+    // ---- 5. 中键报告 span_middle_clicked 且不取焦 ----
+    g_span_mids = 0
+    let mut st_m = InputState::new()
+    let mut root_m = rich_widget(360.0f32, 40.0f32)
+    let tree_m = layout_widget(&root_m, 360.0f32, 40.0f32)
+    move_to(&mut st_m, &mut root_m, &tree_m, p_tag.0, p_tag.1)
+    click_at(&mut st_m, &mut root_m, &tree_m, MouseButton::Middle, p_tag.0, p_tag.1)
+    let mid_ok = is_span(&root_m.span_middle_clicked, 1usize) && g_span_mids == 1 && is_none_span(&root_m.span_clicked)
+    let mid_no_focus = match &st_m.focus {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+    println(`middle_span=${mid_ok && mid_no_focus}`)
+
+    // ---- 6. Tab 依次到 tag、link，Enter/Space 激活 ----
+    g_span_clicks = 0
+    let mut st_k = InputState::new()
+    let mut root_k = rich_widget(360.0f32, 40.0f32)
+    let tree_k = layout_widget(&root_k, 360.0f32, 40.0f32)
+    let empty: Vec<Event> = Vec::new()
+    step(&mut st_k, &mut root_k, &tree_k, &empty)
+    push_key(&mut st_k, Key::Tab)
+    step(&mut st_k, &mut root_k, &tree_k, &empty)
+    let tab_tag = match &st_k.focus {
+        Option::Some(v) => v == span_id(wid, 1usize),
+        Option::None => false,
+    }
+    push_key(&mut st_k, Key::Enter)
+    step(&mut st_k, &mut root_k, &tree_k, &empty)
+    let enter_tag = is_span(&root_k.span_clicked, 1usize) && g_span_clicks == 1
+    push_key(&mut st_k, Key::Tab)
+    step(&mut st_k, &mut root_k, &tree_k, &empty)
+    let tab_link = match &st_k.focus {
+        Option::Some(v) => v == span_id(wid, 3usize),
+        Option::None => false,
+    }
+    push_key(&mut st_k, Key::Space)
+    step(&mut st_k, &mut root_k, &tree_k, &empty)
+    let space_link = is_span(&root_k.span_clicked, 3usize) && g_span_clicks == 2
+    println(`keyboard_span=${tab_tag && enter_tag && tab_link && space_link}`)
+
+    // ---- 7. 无障碍：每个 link/tag 独立 ROLE_LINK 节点，Click 激活对应片段 ----
+    g_span_clicks = 0
+    let mut st_a = InputState::new()
+    let mut root_a = rich_widget(360.0f32, 40.0f32)
+    let tree_a = layout_widget(&root_a, 360.0f32, 40.0f32)
+    let nodes = extract_accessibility_state(&root_a, &st_a)
+    let link_node = find_link_node(&nodes, "the plan")
+    let tag_node = find_link_node(&nodes, "@alice")
+    let queued = accessibility_action(&mut st_a, &root_a, link_node, A11yAction::Click)
+    step(&mut st_a, &mut root_a, &tree_a, &empty)
+    let a11y_link = queued && is_span(&root_a.span_clicked, 3usize) && g_span_clicks == 1
+    let queued2 = accessibility_action(&mut st_a, &root_a, tag_node, A11yAction::Click)
+    step(&mut st_a, &mut root_a, &tree_a, &empty)
+    let a11y_tag = queued2 && is_span(&root_a.span_clicked, 1usize) && g_span_clicks == 2
+    println(`a11y_span=${link_node != 0u64 && tag_node != 0u64 && a11y_link && a11y_tag}`)
+}

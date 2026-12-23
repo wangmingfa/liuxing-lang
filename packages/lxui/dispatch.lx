@@ -31,6 +31,7 @@ use @layout::BuildCtx
 use @layout::LayoutTree
 use @layout::build_frame_themed
 use @layout::layout_widget
+use @paint::rich_span_at
 use @response::Response
 use @selection::TextSelection
 use @selection::line_end
@@ -54,6 +55,7 @@ use @textlayout::TextLine
 use @textlayout::layout_lines_ex
 use @theme::ThemeRuntime
 use @widget::Content
+use @widget::SpanKind
 use @widget::Widget
 use @widget::mask_text
 use @widget::reveal_button_rect
@@ -293,7 +295,6 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
     }
 }
 
-
 fn widget_drag_meta(w: &Widget, tree: &LayoutTree, cursor: &mut u32, target: u64): (bool, str, bool) {
     let i = *cursor
     *cursor = i + 1u32
@@ -417,7 +418,6 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
         state.released_id = Option::None
     }
 }
-
 
 fn set_scroll_by_id(w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, target: u64, y: f32) {
     let i = *cursor
@@ -570,6 +570,28 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
         let id = tree.nodes[i as usize].id.raw
         if w.focusable || active_header {
             focusables.push(id)
+        }
+        match &w.content {
+            Content::RichText { spans, .. } => {
+                let mut si = 0usize
+                while si < spans.len() {
+                    let mut is_link = false
+                    match &spans[si].kind {
+                        SpanKind::Link => {
+                            is_link = true
+                        }
+                        SpanKind::Tag => {
+                            is_link = true
+                        }
+                        _ => {}
+                    }
+                    if is_link {
+                        focusables.push(Id::from_raw(id).with_str("span").with_usize(si).raw)
+                    }
+                    si = si + 1
+                }
+            }
+            _ => {}
         }
         if w.on_wheel.is_some() {
             holders.push(id)
@@ -1170,6 +1192,11 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     w.sort_dir = Option::None
     w.sel_start = 0usize
     w.sel_end = 0usize
+    w.span_hover = Option::None
+    w.span_pressed = Option::None
+    w.span_focus = Option::None
+    w.span_clicked = Option::None
+    w.span_middle_clicked = Option::None
     if !is_table {
         let mut sortable = false
         match &w.content {
@@ -1212,6 +1239,132 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     w.hovered = r.hov
     w.pressed = r.prs
     w.focused = r.foc
+    // 富文本链接/标签：逐片段 hover/pressed/焦点环、点击/中键/键盘激活与无障碍 Click。
+    let mut span_click: Option<usize> = Option::None
+    let mut span_mid: Option<usize> = Option::None
+    let mut span_focus_i: Option<usize> = Option::None
+    let mut span_hover_i: Option<usize> = Option::None
+    let mut span_press_i: Option<usize> = Option::None
+    match &w.content {
+        Content::RichText { spans, size, wrap, line_clamp } => {
+            let cr = content_box(&rect, &w.style)
+            let align = match &w.style.text_align {
+                Align::Center => Align::Center,
+                Align::End => Align::End,
+                _ => Align::Start,
+            }
+            let sz = size
+            let wr = wrap
+            let cl = line_clamp
+            let sp = w.letter_spacing
+            let lh = w.line_height
+            if r.hov {
+                span_hover_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+            }
+            if state.pressed_left && opt_eq(&state.press_started_id, id) {
+                span_press_i = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+            }
+            let mut si = 0usize
+            while si < spans.len() {
+                let sid = Id::from_raw(id).with_str("span").with_usize(si).raw
+                if opt_eq(&state.focus, sid) {
+                    match &spans[si].kind {
+                        SpanKind::Link => {
+                            span_focus_i = Option::Some(si)
+                        }
+                        SpanKind::Tag => {
+                            span_focus_i = Option::Some(si)
+                        }
+                        _ => {}
+                    }
+                }
+                si = si + 1
+            }
+            let mut clicked_si: Option<usize> = Option::None
+            if state.clicked {
+                if opt_eq(&state.click_id, id) {
+                    clicked_si = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                } else {
+                    let mut sj = 0usize
+                    while sj < spans.len() {
+                        let sid = Id::from_raw(id).with_str("span").with_usize(sj).raw
+                        if opt_eq(&state.click_id, sid) {
+                            match &spans[sj].kind {
+                                SpanKind::Link => {
+                                    clicked_si = Option::Some(sj)
+                                }
+                                SpanKind::Tag => {
+                                    clicked_si = Option::Some(sj)
+                                }
+                                _ => {}
+                            }
+                        }
+                        sj = sj + 1
+                    }
+                }
+            }
+            if span_focus_i.is_some() {
+                let act = match &state.last_key {
+                    Option::Some(k) => state.key_down && (k.is_enter() || k.is_space()),
+                    Option::None => false,
+                }
+                if act {
+                    match &span_focus_i {
+                        Option::Some(v) => {
+                            clicked_si = Option::Some(v)
+                        }
+                        Option::None => {}
+                    }
+                }
+            }
+            if clicked_si.is_some() {
+                match &clicked_si {
+                    Option::Some(v) => {
+                        span_click = Option::Some(v)
+                        let sid = Id::from_raw(id).with_str("span").with_usize(v).raw
+                        state.focus = Option::Some(sid)
+                        span_focus_i = Option::Some(v)
+                    }
+                    Option::None => {}
+                }
+                r.clk = false
+            }
+            if opt_eq(&state.mid_target, id) {
+                let m = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
+                match &m {
+                    Option::Some(v) => {
+                        span_mid = Option::Some(v)
+                        r.mid = false
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    w.span_hover = span_hover_i
+    w.span_pressed = span_press_i
+    w.span_focus = span_focus_i
+    w.span_clicked = span_click
+    w.span_middle_clicked = span_mid
+    match &span_focus_i {
+        Option::Some(_v) => {
+            w.focused = false
+        }
+        Option::None => {}
+    }
+    match &span_click {
+        Option::Some(_v) => {
+            fire(&mut w.on_span_click, true, &mut * fired)
+        }
+        Option::None => {}
+    }
+    match &span_mid {
+        Option::Some(_v) => {
+            fire(&mut w.on_span_middle_click, true, &mut * fired)
+        }
+        Option::None => {}
+    }
     if closable && r.clk {
         r.cls = true
     }

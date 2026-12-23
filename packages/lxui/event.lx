@@ -1028,4 +1028,12 @@ impl Key {
             _ => false,
         }
     }
+
+    /// 是否为 Space（富文本链接/标签激活键）。
+    fn is_space(&self): bool {
+        return match self {
+            Key::Space => true,
+            _ => false,
+        }
+    }
 }
