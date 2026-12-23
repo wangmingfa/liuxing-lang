@@ -1608,3 +1608,9 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 遮罩 Form 内容经 `load_forms` + `expand_forms` 递归展开嵌套 `/XObject Do`（含 `/Matrix` 生成的 `q cm ... Q`），由 `render_glyph_stream` 的 `cm`/`q`/`Q` 支持完成合成。
 - 边界：`/TR` 传递函数尚未解析；嵌套图像 XObject（`Do` 指向 Image）在遮罩流内仍不绘制。
 - **验证**：`pdf_demo` 新增 `pdf_softmask_nested=ok`（遮罩 Form 内 `/Fm2 Do` 半幅灰矩形）与 `pdf_softmask_bc=ok`（`/BC [1 1 1]` 右侧保持不透明），`lxui.rs` 同步。
+
+### 7.112 PDF 软蒙版 /TR 线性传递函数（2026-12-23）
+
+- `load_soft_masks` 在 ExtGState 的 SMask 字典中识别 `/TR` 引用，读取 FunctionType 2 的 `/C0`/`/C1`（首分量）存入 `SoftMaskDef`；`masked_composite` 对 Luminosity 亮度执行 `v = C0 + (C1 - C0) * t` 并钳制到 0..255。
+- 边界：仅支持 `/N 1` 线性传递；非线性 `/N != 1` 视为恒等；`/TR` 内联函数字典与遮罩流内图像 XObject 仍未支持。
+- **验证**：`pdf_demo` 新增 `pdf_softmask_tr=ok`（0.5 亮度经 C0=0.2/C1=1 映射为 0.6），`lxui.rs` 同步。
