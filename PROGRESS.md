@@ -844,3 +844,5 @@ env.sh                非交互 shell 的工具链路径
 168. **PDF 软蒙版嵌套 Form 与 /BC**：`packages/lxui/pdf.lx` 在遮罩位图初始化时应用 `/BC` 背景色，并对遮罩 Form 内容调用 `expand_forms` 递归展开嵌套 Form XObject（经 `cm` 合成）；`pdf_demo` 新增 `pdf_softmask_nested=ok`/`pdf_softmask_bc=ok`，同步 §7.111、README、Winc 设计稿与看板（仅 `/TR` 与遮罩内图像 XObject 未做）。
 
 169. **PDF 软蒙版 /TR 线性传递函数**：`packages/lxui/pdf.lx` 解析 SMask `/TR` FunctionType2 的 C0/C1，`masked_composite` 对 Luminosity 亮度执行线性传递并钳制；`pdf_demo` 新增 `pdf_softmask_tr=ok`，同步 §7.112、README、Winc 设计稿与看板边界（仅线性 N=1）。
+
+170. **PDF CID 宽度与 /CIDToGIDMap 流**：`packages/lxui/pdf.lx` 支持 Type0 `/W`（逐 CID 数组与范围形式）、`/DW` 标量默认宽度和 `/CIDToGIDMap` 流式 2 字节映射，`paint_pdf_tt` 按 CID 查表取 gid 并按宽度推进；顺带修复 Type3/TrueType 字符串内后续字形未用推进后文本矩阵定位的问题；`pdf_demo` 新增 `pdf_type0_cid_map=ok`，同步 §7.113、README、Winc 设计稿与看板边界。

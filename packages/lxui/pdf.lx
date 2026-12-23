@@ -76,6 +76,12 @@ struct SoftMaskDef {
     t1: f32,
 }
 
+struct CidWidth {
+    first: i64,
+    last: i64,
+    w: f32,
+}
+
 struct TrueTypeFont {
     name: str,
     data: Vec<u8>,
@@ -86,6 +92,9 @@ struct TrueTypeFont {
     widths: Vec<f32>,
     first_char: i64,
     cid: bool,
+    cid_widths: Vec<CidWidth>,
+    cid_default: f32,
+    cid_map: Vec<u8>,
 }
 
 fn flatten_clip(path: &Path, evenodd: bool): ClipRegion {
@@ -1611,7 +1620,7 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
                 if osp.0 > 0usize && osp.1 > osp.0 {
                     match stream_bytes_of_obj(data, gobj, osp.1, osp.0) {
                         Option::Some(gc) => {
-                            let tm_mat = mat_mul(ta, tb, tc, td, te, tf,
+                            let tm_mat = mat_mul(ta, tb, tc, td, out_e, out_f,
                                 fs * fm0, fs * fm1, fs * fm2, fs * fm3, fs * fm4, fs * fm5)
                             let r = mat_mul(ca, cb, cc, cd, ce, cf, tm_mat.0, tm_mat.1, tm_mat.2, tm_mat.3, tm_mat.4, tm_mat.5)
                             if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
@@ -1731,6 +1740,72 @@ fn tt_find_ref(data: &Vec<u8>, start: usize, end: usize, key: str): i64 {
     return parse_int_at(data, k, end)
 }
 
+fn tt_skip_ws(data: &Vec<u8>, mut k: usize, end: usize): usize {
+    while k < end && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+    return k
+}
+
+fn tt_read_num_token(data: &Vec<u8>, k: usize, end: usize): (f32, usize) {
+    let mut i = k
+    while i < end && data[i] != 32u8 && data[i] != 10u8 && data[i] != 13u8 && data[i] != 9u8 && data[i] != 93u8 && data[i] != 91u8 && data[i] != 47u8 && data[i] != 62u8 {
+        i = i + 1usize
+    }
+    if i <= k { return (0.0f32, k) }
+    return (parse_float(data, k, i), i)
+}
+
+fn tt_parse_cid_widths(data: &Vec<u8>, start: usize, end: usize): Vec<CidWidth> {
+    let mut out: Vec<CidWidth> = Vec::new()
+    let mut from = start
+    let pat = str_to_bytes("/W")
+    let mut wpos = -1i64
+    while from < end {
+        let idx = bytes_find(data, &pat, from)
+        if idx < 0i64 || (idx as usize) >= end { break }
+        let after = (idx as usize) + 2usize
+        if after < end && (data[after] == 32u8 || data[after] == 10u8 || data[after] == 13u8 || data[after] == 9u8 || data[after] == 91u8) {
+            wpos = idx
+            break
+        }
+        from = after
+    }
+    if wpos < 0i64 { return out }
+    let mut k = (wpos as usize) + 2usize
+    while k < end {
+        k = tt_skip_ws(data, k, end)
+        if k < end && data[k] == 91u8 { k = tt_skip_ws(data, k + 1usize, end) }
+        if k >= end || data[k] == 47u8 || data[k] == 62u8 || data[k] == 93u8 { break }
+        if data[k] < 48u8 || data[k] > 57u8 { break }
+        let c1 = parse_int_at(data, k, end) as i64
+        while k < end && data[k] >= 48u8 && data[k] <= 57u8 { k = k + 1usize }
+        k = tt_skip_ws(data, k, end)
+        if k >= end { break }
+        if data[k] == 91u8 {
+            k = k + 1usize
+            let mut cid = c1
+            while k < end {
+                k = tt_skip_ws(data, k, end)
+                if k >= end || data[k] == 93u8 { if k < end { k = k + 1usize }; break }
+                let r = tt_read_num_token(data, k, end)
+                if r.1 <= k { break }
+                out.push(CidWidth { first: cid, last: cid, w: r.0 })
+                cid = cid + 1i64
+                k = r.1
+            }
+        } else {
+            if data[k] < 48u8 || data[k] > 57u8 { break }
+            let c2 = parse_int_at(data, k, end) as i64
+            while k < end && data[k] >= 48u8 && data[k] <= 57u8 { k = k + 1usize }
+            k = tt_skip_ws(data, k, end)
+            let r = tt_read_num_token(data, k, end)
+            if r.1 <= k { break }
+            out.push(CidWidth { first: c1, last: c2, w: r.0 })
+            k = r.1
+        }
+    }
+    return out
+}
+
 fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
     let refs = parse_dict_refs(data, "Font")
     let mut out: Vec<TrueTypeFont> = Vec::new()
@@ -1815,7 +1890,27 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
                                     hi = hi + 1i64
                                 }
                             }
-                            out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first, cid: is_type0 })
+                            let mut cid_widths: Vec<CidWidth> = Vec::new()
+                            let mut cid_default = 1000.0f32
+                            let mut cid_map: Vec<u8> = Vec::new()
+                            if is_type0 {
+                                cid_widths = tt_parse_cid_widths(data, desc_start, desc_end)
+                                let dw = dict_int(data, desc_start, desc_end, "DW")
+                                if dw > 0i64 { cid_default = dw as f32 }
+                                let cm = bytes_find(data, &str_to_bytes("/CIDToGIDMap"), desc_start)
+                                if cm >= 0i64 && (cm as usize) < desc_end {
+                                    let mut ck = tt_skip_ws(data, (cm as usize) + 12usize, desc_end)
+                                    if ck < desc_end && data[ck] >= 48u8 && data[ck] <= 57u8 {
+                                        let mapobj = parse_int_at(data, ck, desc_end)
+                                        let msp0 = object_span(data, mapobj)
+                                        match stream_bytes_of_obj(data, mapobj, msp0.1, msp0.0) {
+                                            Option::Some(mb) => { cid_map = mb }
+                                            Option::None => {}
+                                        }
+                                    }
+                                }
+                            }
+                            out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first, cid: is_type0, cid_widths: cid_widths, cid_default: cid_default, cid_map: cid_map })
                         }
                     }
                     Option::None => {}
@@ -2044,7 +2139,14 @@ fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
 }
 
 fn tt_glyph_width(font: &TrueTypeFont, code: i64): f32 {
-    if font.cid { return 1000.0f32 }
+    if font.cid {
+        let mut wi = 0usize
+        while wi < font.cid_widths.len() {
+            if code >= font.cid_widths[wi].first && code <= font.cid_widths[wi].last { return font.cid_widths[wi].w }
+            wi = wi + 1usize
+        }
+        return font.cid_default
+    }
     let idx = code - font.first_char
     if idx >= 0i64 && (idx as usize) < font.widths.len() {
         return font.widths[idx as usize]
@@ -2114,13 +2216,21 @@ fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<So
                 if bi + 1usize >= bytes.len() { break }
                 code = ((bytes[bi] as i64) << 8i64) | (bytes[bi + 1usize] as i64)
                 gid = code
+                if font.cid_map.len() >= 2usize {
+                    let mi = (code * 2i64) as usize
+                    if mi + 1usize < font.cid_map.len() {
+                        gid = ((font.cid_map[mi] as i64) << 8i64) | (font.cid_map[mi + 1usize] as i64)
+                    } else {
+                        gid = 0i64
+                    }
+                }
                 step = 2usize
             }
             if gid > 0i64 {
                 let mut gp = tt_glyph_path(font, gid)
                 defer gp.close()
                 if gp.ops.len() > 0usize {
-                    let tm = mat_mul(ta, tb, tc, td, te, tf, fs, 0.0f32, 0.0f32, fs, 0.0f32, 0.0f32)
+                    let tm = mat_mul(ta, tb, tc, td, out_e, out_f, fs, 0.0f32, 0.0f32, fs, 0.0f32, 0.0f32)
                     let r = mat_mul(ca, cb, cc, cd, ce, cf, tm.0, tm.1, tm.2, tm.3, tm.4, tm.5)
                     let mut tp = tt_transform_path(&gp, r.0, r.1, r.2, r.3, r.4, r.5, scale)
                     defer tp.close()
@@ -2136,7 +2246,7 @@ fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<So
             let adv = tt_glyph_width(font, code) * 0.001f32 * fs
             out_e = out_e + adv * ta
             out_f = out_f + adv * tb
-            bi = bi + 1usize
+            bi = bi + step
         }
         si = si + 1usize
     }

@@ -1614,3 +1614,11 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `load_soft_masks` 在 ExtGState 的 SMask 字典中识别 `/TR` 引用，读取 FunctionType 2 的 `/C0`/`/C1`（首分量）存入 `SoftMaskDef`；`masked_composite` 对 Luminosity 亮度执行 `v = C0 + (C1 - C0) * t` 并钳制到 0..255。
 - 边界：仅支持 `/N 1` 线性传递；非线性 `/N != 1` 视为恒等；`/TR` 内联函数字典与遮罩流内图像 XObject 仍未支持。
 - **验证**：`pdf_demo` 新增 `pdf_softmask_tr=ok`（0.5 亮度经 C0=0.2/C1=1 映射为 0.6），`lxui.rs` 同步。
+
+### 7.113 PDF CID `/W`/`/DW` 宽度与 `/CIDToGIDMap` 流（2026-12-23）
+
+- `load_truetype_fonts` 对 Type0 后代字体解析 `/W` 数组：支持 `c [w1 w2 ...]` 逐 CID 形式与 `c1 c2 w` 范围形式，`/DW` 读取标量缺省宽度（缺省 1000）；`tt_glyph_width` 按 CID 命中宽度区间。
+- `/CIDToGIDMap` 引用流式对象时读取 2 字节大端 CID→GID 表（`cid_map`），`paint_pdf_tt` 先按双字节取 CID，再查表得到 gid；`/Identity` 保持直映。
+- 修复 `paint_pdf_tt` 与 `paint_pdf_text` 多字符字符串的文本矩阵未按前一字形推进量更新（始终用初始 `te/tf`）的问题，现在字符串内后续字形按 `out_e/out_f` 定位。
+- 边界：`/W` 外数组未闭合/嵌套异常不校验；`/CIDToGIDMap` 越界 CID 回退 gid0；CFF 字体仍不支持。
+- **验证**：`pdf_demo` 新增 `pdf_type0_cid_map=ok`（`/W [2 [500]]`、`/DW 400`、`/CIDToGIDMap` 流将 CID 2 映射到 gid1，双字形推进位置断言），`lxui.rs` 同步。
