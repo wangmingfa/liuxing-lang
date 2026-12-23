@@ -6,15 +6,15 @@
 
 ```text
 命令行入口 main.lx
-   │ 解析文件、--root、--query、--out、--keys、--window、--theme、--config、--lsp
+   │ 解析文件/目录、--headless、--root、--query、--open、--keys、--out、--width/--height、--theme、--config、--lsp
    ▼
 Editor（editor.lx）───────────────┐
    │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
    ├─ document.lx / text.lx / selection.lx / editing.lx
    ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx
    │
-   ├─ 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
-   └─ --window 模式：app.lx 通过 lxpf 开窗口、等事件
+   ├─ 默认 GUI 模式：app.lx 通过 lxpf 开窗口、等事件
+   └─ --headless 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
          │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键/IME 预编辑与提交）→ keymap.lx / Editor
          │ 鼠标：hit_test_in / editor_pos_at_in / 拖拽选区 / 滚轮滚动 / resize 事件
          │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
@@ -29,7 +29,7 @@ Editor（editor.lx）───────────────┐
 
 | 文件 | 职责 |
 | --- | --- |
-| `main.lx` | 包入口与命令行：文件/目录/`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--window`/`--theme`/`--config`/`--lsp`，摘要输出（含 `theme=`/`sidebar=`/`lsp=`/`format_on_save=`/`diagnostics=`/`git=`/`preview=`/`preview_kind=`）与进度日志；`--keys` 支持 `PreviewToggle`/`PreviewRefresh` |
+| `main.lx` | 包入口与命令行：默认启动 GUI 窗口；`--headless` 切换无头摘要/快照，`--window` 兼容旧脚本；支持文件/目录、`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--theme`/`--config`/`--lsp`；无头摘要输出（含 `theme=`/`sidebar=`/`lsp=`/`format_on_save=`/`diagnostics=`/`git=`/`preview=`/`preview_kind=`）与进度日志；`--keys` 支持 `PreviewToggle`/`PreviewRefresh` |
 | `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排、每 500ms 轮询文件监视、每轮驱动 `lsp_tick` 并只在有变化时 damage 重绘送帧 |
 | `view.lx` | `ui` DSL 壳布局、主题/语法着色（跟随 `Editor.theme_name`）、隐藏侧栏的几何/命中自适应、快速打开/命令面板/符号面板浮层、LSP 补全/悬浮/签名帮助浮层、诊断/代码动作浮层、行尾 inlay hints 与诊断 gutter/状态栏、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
 | `editor.lx` | 交互控制器：多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint`、文件监视基线 `init_watcher` 与轮询 `poll_watch`、LSP 会话管理 `lsp_start`/`lsp_stop`/`lsp_tick`、文档全文同步、异步请求/取消/超时与诊断/补全/悬浮/跳转/重命名/格式化/代码动作/签名帮助/文档符号/工作区符号/inlay hints 处理、补全/悬浮/签名帮助浮层键盘导航（上下/Enter/Tab/Escape、前缀过滤与退格重筛、接受时替换前缀）、重命名输入浮层 `PALETTE_RENAME`、诊断跳转/诊断面板 `PALETTE_DIAGNOSTICS`、多代码动作选择器 `PALETTE_CODE_ACTIONS`、文档/工作区符号面板 `PALETTE_SYMBOLS` 与 `format_on_save` 保存时格式化；M6 新增预览状态 `preview_visible`/`preview_doc`、`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`（打开/切换/保存/外部重载时自动刷新），二进制图片/PDF/Office 以只读占位文档打开（`binary_preview`，禁止编辑与保存） |
@@ -57,42 +57,79 @@ Editor（editor.lx）───────────────┐
 
 ## 快速开始
 
-在仓库根目录（先按需 `source env.sh`）：
+在仓库根目录（先按需 `source env.sh`）。下面统一用 `./lx.sh`，与 `./target/debug/lx` 等价。
+
+**默认启动 GUI 窗口**（macOS 通过 `lxpf` 开真实窗口；`--` 之后才是 Winc 的参数）：
 
 ```sh
-# 默认无头摘要（不渲染 PNG，很快）
+# 启动 Winc（默认打开内置演示文件）
 ./lx.sh run packages/winc
-# 或 ./target/debug/lx run packages/winc
 
-# 打开指定文件并设置查找词
-./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx --query fn
+# 打开指定文件；文件所在目录自动作为工作区根
+./lx.sh run packages/winc -- packages/winc/main.lx
 
-# 输出 320×200 快照 PNG（会打印渲染/PNG 编码进度；大图 PNG 编码较慢）
-./target/debug/lx run packages/winc/main.lx -- --width 320 --height 200 --out /tmp/winc.png
+# 指定工作区根 / 追加打开多个文件 / 初始窗口尺寸
+./lx.sh run packages/winc -- packages/winc/main.lx --root packages/winc
+./lx.sh run packages/winc -- packages/winc/main.lx --open packages/winc/editor.lx
+./lx.sh run packages/winc -- packages/winc/main.lx --width 1200 --height 800
 
 # 主题与配置：命令行覆盖 / 显式配置文件（也可写 <root>/.winc/config.json）
-./target/debug/lx run packages/winc/main.lx -- --theme light
-./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx --config /tmp/winc-config.json
+./lx.sh run packages/winc -- packages/winc/main.lx --theme light
+./lx.sh run packages/winc -- packages/winc/main.lx --config /tmp/winc-config.json
 # 键位覆盖示例配置
 printf '{"keymap":{"save":"mod+alt+s","close":"none","theme_light":"mod+1"}}' > /tmp/winc-keymap.json
-./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx --config /tmp/winc-keymap.json
+./lx.sh run packages/winc -- packages/winc/main.lx --config /tmp/winc-keymap.json
 
 # LSP 接入（命令经 /bin/sh -c 启动；也可写入 .winc/config.json 的 "lsp" 字段）
-./target/debug/lx run packages/winc/main.lx -- packages/winc/main.lx \
+./lx.sh run packages/winc -- packages/winc/main.lx \
   --lsp "python3 packages/winc/examples/interaction_check/fake_lsp_server.py /tmp/target.lx"
+```
 
-# 真实窗口模式（macOS，通过 lxpf 开窗口收键鼠事件）
-./target/debug/lx run packages/winc/main.lx -- --window --width 960 --height 600
+**无头模式**：加上 `--headless` 后不打开窗口，执行摘要/按键脚本/导出 PNG 后退出（回归测试与脚本都走这一模式）：
+
+```sh
+# 无头摘要（不渲染 PNG，很快）
+./lx.sh run packages/winc -- --headless
+
+# 打开指定文件并设置查找词
+./lx.sh run packages/winc -- --headless packages/winc/main.lx --query fn
+
+# 输出 320×200 快照 PNG（stderr 打印渲染/PNG 编码进度；大图 PNG 编码较慢）
+./lx.sh run packages/winc -- --headless --width 320 --height 200 --out /tmp/winc.png
+
+# 无头下只查看主题/配置解析结果
+./lx.sh run packages/winc -- --headless --theme light
+./lx.sh run packages/winc -- --headless packages/winc/main.lx --config /tmp/winc-config.json
+
+# 无头按键脚本：多标签/编辑/保存/预览切换等
+./lx.sh run packages/winc -- --headless packages/winc/main.lx --keys Right,Right,End
 
 # 预览分栏：打开 Markdown 并切换预览（再按一次隐藏）
-./target/debug/lx run packages/winc/main.lx -- README.md --keys PreviewToggle
-./target/debug/lx run packages/winc/main.lx -- README.md --keys PreviewToggle,PreviewRefresh
+./lx.sh run packages/winc -- --headless README.md --keys PreviewToggle
+./lx.sh run packages/winc -- --headless README.md --keys PreviewToggle,PreviewRefresh
 
 # 回归测试
 cargo test -p lx --test winc
 ./target/debug/lx run packages/winc/examples/model_check/main.lx
 ./target/debug/lx run packages/winc/examples/interaction_check/main.lx
 ```
+
+**Winc 命令行参数**（写在 `--` 之后）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `[文件\|目录]` | 位置参数：文件则打开并把所在目录作为根；目录则作为工作区根并打开内置演示文件；缺省打开 `packages/winc/main.lx` 演示文本 |
+| `--headless` | 无头模式：不打开窗口，打印摘要/执行 `--keys`/按 `--out` 导出 PNG 后退出（`--out`/`--keys`/回归脚本都应带它） |
+| `--window` | 兼容旧脚本：显式要求 GUI（默认已是 GUI） |
+| `--root <目录>` | 指定工作区根目录（优先于位置参数推导） |
+| `--query <文本>` | 初始查找词（默认 `fn`） |
+| `--open <文件>` | 追加打开文件，可重复 |
+| `--keys <脚本>` | 逗号分隔的无头按键脚本（方向/Home/End/Enter/Backspace/Delete/PageUp/PageDown、`TabNext`/`TabPrev`/`Close`/`Reopen`/`Undo`/`Redo`/`Copy`/`Paste`/`Find`、`QuickOpen`/`CommandPalette`/`ProjectSearch`/`ProjectReplace`、`ThemeDark`/`ThemeLight`/`ThemeContrast`/`CycleTheme`、`Lsp*`/`Git*`/`Preview*`、`Char:<文本>` 等） |
+| `--out <文件>` | 无头模式下渲染并写出 PNG 快照；同时打印 `snapshot=` 与 `png_bytes=` |
+| `--width <像素>` / `--height <像素>` | 初始窗口尺寸或无头快照尺寸（默认 960×600） |
+| `--theme <名称>` | 主题：`dark`（默认）/`light`/`contrast`（支持 `high-contrast`/`hc` 等别名） |
+| `--config <文件>` | 显式配置文件路径（优先于工作区 `.winc/config.json`） |
+| `--lsp <命令>` | 语言服务器启动命令（经 `/bin/sh -c` 执行；优先于配置里的 `lsp` 字段） |
 
 真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
 

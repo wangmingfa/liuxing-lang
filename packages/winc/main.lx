@@ -1,13 +1,16 @@
-// Winc 复刻 M2 无头演示入口。
+// Winc 编辑器入口。
 //
 // 运行方式（仓库根目录）：
-//   ./target/debug/lx run packages/winc/main.lx -- --out /tmp/winc.png
-//   ./target/debug/lx run packages/winc/main.lx -- <file.lx> --query fn --out /tmp/winc.png
-//   ./target/debug/lx run packages/winc/main.lx -- <a.lx> --open <b.lx> --keys Right,Right --out /tmp/winc.png
-//   ./target/debug/lx run packages/winc/main.lx -- --root packages/lxui
-//
-// 当前先以无头快照 + 可注入按键脚本驱动多标签编辑器控制器；真实窗口事件循环仍
-// 依赖 `lxpf` 平台缺口（见看板 P2）。
+//   默认启动 GUI 窗口：
+//     ./lx.sh run packages/winc
+//     ./lx.sh run packages/winc -- <file.lx>
+//   无头摘要/快照/按键脚本需加 `--headless`：
+//     ./lx.sh run packages/winc -- --headless
+//     ./lx.sh run packages/winc -- --headless --out /tmp/winc.png
+//     ./lx.sh run packages/winc -- --headless <file.lx> --query fn --out /tmp/winc.png
+//     ./lx.sh run packages/winc -- --headless <a.lx> --open <b.lx> --keys Right,Right --out /tmp/winc.png
+//     ./lx.sh run packages/winc -- --headless --root packages/lxui
+//   兼容旧脚本：显式 `--window` 仍强制 GUI（默认已启用）。
 
 use @config::default_config
 use @config::load_config_file
@@ -88,7 +91,7 @@ fn main() {
     let mut query = "fn"
     let mut out_path = ""
     let mut script = ""
-    let mut window_mode = false
+    let mut window_mode = true
     let mut open_extra: Vec<str> = Vec::new()
     let mut width = 960.0f32
     let mut height = 600.0f32
@@ -119,6 +122,8 @@ fn main() {
         } else if a == "--lsp" && i + 1 < argv.len() {
             lsp_arg = argv[i + 1]
             i = i + 1
+        } else if a == "--headless" {
+            window_mode = false
         } else if a == "--window" {
             window_mode = true
         } else if a == "--width" && i + 1 < argv.len() {
@@ -356,7 +361,7 @@ fn main() {
         println("status=" + done.status)
         return
     }
-    // 只有请求 `--out` 时才渲染并编码 PNG：默认命令行摘要不需要位图；`png::encode`
+    // 无头模式只有请求 `--out` 时才渲染并编码 PNG：摘要不需要位图；`png::encode`
     // 在 960×600 上仍受已知性能缺口影响（看板 P2），避免无谓等待。
     let mut png_bytes: usize = 0usize
     if out_path.len() > 0 {

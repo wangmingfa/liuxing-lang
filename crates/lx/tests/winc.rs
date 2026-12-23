@@ -66,6 +66,7 @@ fn winc_headless_snapshot_outputs_png() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         "--width",
         "320",
         "--height",
@@ -115,7 +116,7 @@ fn winc_headless_snapshot_outputs_png() {
 
 #[test]
 fn winc_summary_without_out_skips_png_encoding() {
-    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx"]);
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx", "--", "--headless"]);
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("winc=0.1.0\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("png_bytes=0\n"), "stdout:\n{stdout}");
@@ -138,6 +139,7 @@ fn winc_opens_utf8_file_and_reports_status() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--query",
         "流星",
@@ -177,6 +179,7 @@ fn winc_keys_script_edits_and_switches_tabs() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &a_arg,
         "--open",
         &b_arg,
@@ -204,7 +207,7 @@ fn winc_reports_missing_file() {
     let missing =
         std::env::temp_dir().join(format!("lx-winc-does-not-exist-{}.lx", std::process::id()));
     let arg = missing.to_string_lossy().into_owned();
-    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx", "--", &arg]);
+    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx", "--", "--headless", &arg]);
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(
         stdout.contains("winc: 无法打开 "),
@@ -227,6 +230,7 @@ fn winc_tree_lists_directory_and_tracks_root() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &a_arg,
         "--root",
         &dir_arg,
@@ -240,7 +244,8 @@ fn winc_tree_lists_directory_and_tracks_root() {
     );
 
     // 位置参数直接给目录：根目录切成该目录、打开内置演示文本。
-    let (ok2, stdout2, stderr2) = run_lx(&["run", "packages/winc/main.lx", "--", &dir_arg]);
+    let (ok2, stdout2, stderr2) =
+        run_lx(&["run", "packages/winc/main.lx", "--", "--headless", &dir_arg]);
     assert!(ok2, "stdout:\n{stdout2}\nstderr:\n{stderr2}");
     assert!(stdout2.contains("file=main.lx\n"), "stdout:\n{stdout2}");
     assert!(stdout2.contains("tree=3\n"), "stdout:\n{stdout2}");
@@ -266,7 +271,8 @@ fn winc_workspace_config_and_cli_overrides() {
     let src_arg = src.to_string_lossy().into_owned();
 
     // 工作区 `.winc/config.json`：亮色主题 + 隐藏侧栏。
-    let (ok, stdout, stderr) = run_lx(&["run", "packages/winc/main.lx", "--", &src_arg]);
+    let (ok, stdout, stderr) =
+        run_lx(&["run", "packages/winc/main.lx", "--", "--headless", &src_arg]);
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("theme=light\n"), "stdout:\n{stdout}");
     assert!(stdout.contains("sidebar=off\n"), "stdout:\n{stdout}");
@@ -277,6 +283,7 @@ fn winc_workspace_config_and_cli_overrides() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--theme",
         "High Contrast",
@@ -293,6 +300,7 @@ fn winc_workspace_config_and_cli_overrides() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &explicit_arg,
@@ -311,6 +319,7 @@ fn winc_workspace_config_and_cli_overrides() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &bad_arg,
@@ -328,6 +337,7 @@ fn winc_workspace_config_and_cli_overrides() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--keys",
         "ThemeLight,CycleTheme",
@@ -356,6 +366,7 @@ fn winc_keymap_config_and_validation() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &good_arg,
@@ -373,6 +384,7 @@ fn winc_keymap_config_and_validation() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &dup_arg,
@@ -392,6 +404,7 @@ fn winc_keymap_config_and_validation() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &unknown_arg,
@@ -409,6 +422,7 @@ fn winc_keymap_config_and_validation() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &src_arg,
         "--config",
         &bad_shape_arg,
@@ -439,6 +453,7 @@ fn winc_lsp_cli_connects_editor_and_shows_diagnostics() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &main_arg,
         "--lsp",
         &lsp_cmd,
@@ -466,6 +481,7 @@ fn winc_preview_toggle_cli_reports_kind() {
         "run",
         "packages/winc/main.lx",
         "--",
+        "--headless",
         &md_arg,
         "--keys",
         "PreviewToggle",

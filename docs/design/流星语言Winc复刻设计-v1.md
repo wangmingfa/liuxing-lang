@@ -95,7 +95,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 已补 `lxui::widget::TextSpan` 与 `Content::RichText` + `Widget::rich_spans`，`paint.lx`
   按 span 着色，Winc 编辑行按 `syntax::tokenize_line` 映射主题色。
 - 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/winc/app.lx`
-  通过 `--window` 运行真实窗口循环（macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
+  默认通过 `app::run_window` 运行真实窗口循环（`--headless` 切回无头摘要/快照，`--window` 保留兼容；macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
   resize 等仍受 lxpf 缺口限制，见 §6 与看板）。
 - 已落地真实文件树（M2 第二批）：`core::file` 新增 `DirEntry`/`list_dir`/`is_dir`/`is_file`/
   `read_to_string`/`write_string`（底层内建 `file_kind`/`file_list_dir_names`）；`workspace.lx`
@@ -430,7 +430,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 ## 7. M1 验收清单
 
-- `packages/winc` 可被 `lx check` 检查、`lx run packages/winc/main.lx` 可运行。
+- `packages/winc` 可被 `lx check` 检查、`lx run packages/winc` 默认启动 GUI（`--headless` 无头运行、`--window` 兼容旧脚本），README 列有完整使用命令与参数表。
 - 模型测试覆盖：多行插入/删除/换行、UTF-8 多字节列位置、选区替换、连续编辑后的撤销重做、
   撤销后新编辑清空 redo、查找与替换全部、词法 token 分类。
 - 视图测试覆盖：`ui` DSL 壳生成菜单/侧栏/标签/编辑行/状态栏；可布局并渲染为非空位图；
