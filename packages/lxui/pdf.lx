@@ -1763,14 +1763,89 @@ fn find_truetype(fonts: &Vec<TrueTypeFont>, name: str): i32 {
     return -1i32
 }
 
-fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
+fn tt_append_path(out: &mut Path, src: &Path, m0: f32, m1: f32, m2: f32, m3: f32, m4: f32, m5: f32) {
+    let mut i = 0usize
+    while i < src.ops.len() {
+        match &src.ops[i] {
+            PathOp::MoveTo(x, y) => { out.move_to(m0 * x + m2 * y + m4, m1 * x + m3 * y + m5) }
+            PathOp::LineTo(x, y) => { out.line_to(m0 * x + m2 * y + m4, m1 * x + m3 * y + m5) }
+            PathOp::QuadTo(cx, cy, x, y) => {
+                out.quad_to(m0 * cx + m2 * cy + m4, m1 * cx + m3 * cy + m5, m0 * x + m2 * y + m4, m1 * x + m3 * y + m5)
+            }
+            PathOp::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                out.cubic_to(m0 * c1x + m2 * c1y + m4, m1 * c1x + m3 * c1y + m5,
+                    m0 * c2x + m2 * c2y + m4, m1 * c2x + m3 * c2y + m5,
+                    m0 * x + m2 * y + m4, m1 * x + m3 * y + m5)
+            }
+            PathOp::Close => { out.close() }
+        }
+        i = i + 1usize
+    }
+}
+
+fn tt_f2dot14(font: &Vec<u8>, p: usize): f32 {
+    let mut v = be16(font, p)
+    if v > 32767i64 { v = v - 65536i64 }
+    return (v as f32) / 16384.0f32
+}
+
+fn tt_glyph_path_depth(font: &TrueTypeFont, gid: i64, depth: i32): Path {
     let mut path = Path::new()
-    if gid < 0i64 || (gid as usize) + 1usize >= font.loca.len() { return path }
+    if depth > 8i32 || gid < 0i64 || (gid as usize) + 1usize >= font.loca.len() { return path }
     let off = font.glyf_off + (font.loca[gid as usize] as usize)
     let next = font.glyf_off + (font.loca[(gid as usize) + 1usize] as usize)
     if off + 10usize > font.data.len() || next <= off || next > font.data.len() { return path }
-    let nc = be16(&font.data, off)
-    if nc <= 0i64 { return path }
+    let mut nc = be16(&font.data, off)
+    if nc > 32767i64 { nc = nc - 65536i64 }
+    if nc < 0i64 {
+        let mut p = off + 10usize
+        let mut more = true
+        while more && p + 4usize <= font.data.len() {
+            let flags = be16(&font.data, p)
+            let cgid = be16(&font.data, p + 2usize)
+            p = p + 4usize
+            let mut dx = 0.0f32
+            let mut dy = 0.0f32
+            if (flags & 1i64) != 0i64 {
+                if (flags & 2i64) != 0i64 && p + 4usize <= font.data.len() {
+                    dx = be16(&font.data, p) as f32
+                    if dx > 32767.0f32 { dx = dx - 65536.0f32 }
+                    dy = be16(&font.data, p + 2usize) as f32
+                    if dy > 32767.0f32 { dy = dy - 65536.0f32 }
+                } else if p + 4usize <= font.data.len() {
+                    dx = be16(&font.data, p) as f32
+                    dy = be16(&font.data, p + 2usize) as f32
+                }
+                p = p + 4usize
+            } else {
+                if (flags & 2i64) != 0i64 && p + 2usize <= font.data.len() {
+                    dx = (font.data[p] as i8) as f32
+                    dy = (font.data[p + 1usize] as i8) as f32
+                } else if p + 2usize <= font.data.len() {
+                    dx = font.data[p] as f32
+                    dy = font.data[p + 1usize] as f32
+                }
+                p = p + 2usize
+            }
+            let mut a = 1.0f32; let mut b = 0.0f32; let mut c = 0.0f32; let mut d = 1.0f32
+            if (flags & 8i64) != 0i64 && p + 2usize <= font.data.len() {
+                a = tt_f2dot14(&font.data, p); d = a; p = p + 2usize
+            } else if (flags & 64i64) != 0i64 && p + 4usize <= font.data.len() {
+                a = tt_f2dot14(&font.data, p); d = tt_f2dot14(&font.data, p + 2usize); p = p + 4usize
+            } else if (flags & 128i64) != 0i64 && p + 8usize <= font.data.len() {
+                a = tt_f2dot14(&font.data, p); b = tt_f2dot14(&font.data, p + 2usize)
+                c = tt_f2dot14(&font.data, p + 4usize); d = tt_f2dot14(&font.data, p + 6usize); p = p + 8usize
+            }
+            let mut sub = tt_glyph_path_depth(font, cgid, depth + 1i32)
+            defer sub.close()
+            if sub.ops.len() > 0usize {
+                tt_append_path(&mut path, &sub, a, b, c, d, dx, dy)
+            }
+            more = (flags & 32i64) != 0i64
+        }
+        return path
+    }
+    if nc == 0i64 { return path }
     let n = nc as usize
     let mut ends: Vec<i64> = Vec::new()
     let mut i = 0usize
@@ -1889,6 +1964,10 @@ fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
         ci = ci + 1usize
     }
     return path
+}
+
+fn tt_glyph_path(font: &TrueTypeFont, gid: i64): Path {
+    return tt_glyph_path_depth(font, gid, 0i32)
 }
 
 fn tt_glyph_width(font: &TrueTypeFont, code: i64): f32 {

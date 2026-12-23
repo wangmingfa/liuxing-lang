@@ -836,3 +836,5 @@ env.sh                非交互 shell 的工具链路径
 164. **PDF TrueType（FontFile2）简单字形轮廓**：`packages/lxui/pdf.lx` 新增 `TrueTypeFont` 与 `load_truetype_fonts`/`tt_glyph_path`/`paint_pdf_tt`，解析 head/maxp/cmap format4/loca/glyf/hhea/hmtx，按 flags/坐标增量还原轮廓并折叠二次贝塞尔，文本矩阵变换后填充，支持裁剪与软蒙版分层；`pdf_demo` 内嵌 320 字节最小 TTF 并增加 `pdf_truetype=ok`，同步 `lxui.rs` 回归、lxui 设计稿 §7.107、README、Winc 设计稿与看板。
 
 165. **PDF 软蒙版 Alpha 模式与亮度权重**：`packages/lxui/pdf.lx` 的 `SoftMaskDef` 增加 `alpha` 字段，`/S /Alpha` 用 alpha 通道、`/S /Luminosity` 用 Rec.601 加权亮度，`masked_composite` 全调用点按模式传参；`pdf_demo` 新增 `pdf_softmask_alpha=ok`，同步 lxui 设计稿 §7.108、README/Winc 设计稿与看板剩余边界。
+
+166. **PDF TrueType 复合字形**：`packages/lxui/pdf.lx` 的 `tt_glyph_path_depth` 支持 `numberOfContours < 0` 组件链解析（字/字节偏移、F2Dot14 缩放/2x2 矩阵、递归上限）并由 `tt_append_path` 合成轮廓；修正 `numberOfContours` 有符号解析；`pdf_demo` 新增 `pdf_truetype_composite=ok`，同步 §7.109、Winc 设计稿与看板。

@@ -1587,3 +1587,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `masked_composite` 增加 `alpha_only` 参数，全部文本/图像/路径/Form/Shading 调用点传入对应掩码模式。
 - `pdf_demo` 新增 `pdf_softmask_alpha=ok`（暗灰遮罩在 Alpha 模式下仍保持全不透明）。
 - 边界：仍不支持嵌套 Form/XObject 的复杂遮罩内容、`/BC` 背景色与 `/TR` 传递函数、`/Matrix` 以外遮罩坐标系语义。
+
+### 7.109 PDF TrueType 复合字形（2026-12-23）
+
+- `tt_glyph_path_depth` 识别 `numberOfContours < 0` 复合字形，按组件记录解析 flags、glyphIndex、参数与变换：支持 `ARG_1_AND_2_ARE_WORDS`、`ARGS_ARE_XY_VALUES` 字节/字偏移、`WE_HAVE_A_SCALE`/`X_AND_Y_SCALE`/`TWO_BY_TWO` F2Dot14 矩阵、`MORE_COMPONENTS` 链与递归深度上限 8；`tt_append_path` 将组件轮廓按仿射变换追加到结果路径。
+- `be16` 读取的 `numberOfContours` 按有符号 16 位解释，修复 `-1` 被当作 65535 的问题。
+- 边界：点匹配参数（非 XY 值）未实现锚点对齐；`SCALED_COMPONENT_OFFSET` 未缩放偏移语义按默认未缩放处理。
+- **验证**：第二份最小 TTF 含两个组件偏移复合字形，`pdf_demo` 新增 `pdf_truetype_composite=ok`，`lxui.rs` 同步。

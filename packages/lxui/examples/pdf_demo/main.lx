@@ -154,4 +154,20 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第十一批：TrueType 复合字形（两个组件 + 偏移）。
+    let mut cp: Vec<u8> = Vec::new()
+    append_str(&mut cp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 46 >>\nstream\nBT /F1 4 Tf 1 0 0 1 1 1 Tm (B) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /TrueType /FirstChar 66 /LastChar 66 /Widths [1000] /FontDescriptor 7 0 R >> endobj\n7 0 obj << /Type /FontDescriptor /FontName /Mini /FontFile2 8 0 R >> endobj\n8 0 obj << /Length 999 >>\nstream\n")
+    append_hex(&mut cp, "000100000007004000010010636d6170000000000000007c00000034676c796600000000000000b00000003c6865616400000000000000ec0000003668686561000000000000012400000024686d747800000000000001480000000c6c6f63610000000000000154000000086d617870000000000000015c0000000600000001000300010000000c000400280000000600060001000000410042ffff000000410042ffffffc0ffc0000100000000000000010064000002bc02bc0003000001010101006402580000fda80000000002bc0000ffff0064000003e802bc002300010000000000030001012c00000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000064000002bc02bc000000080002000000000000000100000320ff38000003e80000000002bc00010000000000000000000000000000000302bc000003e8000003e80000000000000011001e0001000000030000")
+    append_str(&mut cp, "\nendstream\nendobj\n")
+    match rasterize(&cp, 64i64) {
+        Option::Some(bmp) => {
+            let right = bmp.get_raw(36i32, 48i32)
+            let outside = bmp.get_raw(52i32, 52i32)
+            assert(right.3 == 255u8)
+            assert(outside.3 == 0u8)
+            println("pdf_truetype_composite=ok")
+        }
+        Option::None => assert(false)
+    }
 }
