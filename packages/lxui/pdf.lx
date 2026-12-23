@@ -67,6 +67,16 @@ struct Type3Font {
     first_char: i64,
 }
 
+struct CffFont {
+    name: str,
+    charstrings: Vec<Vec<u8>>,
+    subrs: Vec<Vec<u8>>,
+    gsubrs: Vec<Vec<u8>>,
+    gid_by_code: Vec<i64>,
+    widths: Vec<f32>,
+    first_char: i64,
+}
+
 struct SoftMaskDef {
     name: str,
     bmp: Bitmap,
@@ -1930,6 +1940,415 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
     return out
 }
 
+struct CffState {
+    x: f32,
+    y: f32,
+    stack: Vec<f32>,
+}
+
+fn cff_u16(d: &Vec<u8>, p: usize): usize {
+    if p + 2usize > d.len() { return 0usize }
+    return ((d[p] as usize) << 8usize) | (d[p + 1usize] as usize)
+}
+
+fn cff_off(d: &Vec<u8>, p: usize, n: usize): usize {
+    let mut v = 0usize
+    let mut i = 0usize
+    while i < n {
+        if p + i < d.len() { v = (v << 8usize) | (d[p + i] as usize) }
+        i = i + 1usize
+    }
+    return v
+}
+
+fn cff_index(d: &Vec<u8>, off: usize): (Vec<Vec<u8>>, usize) {
+    let mut out: Vec<Vec<u8>> = Vec::new()
+    if off + 2usize > d.len() { return (out, off) }
+    let n = cff_u16(d, off)
+    if n == 0usize { return (out, off + 2usize) }
+    if off + 3usize > d.len() { return (out, off + 2usize) }
+    let osz = d[off + 2usize] as usize
+    if osz == 0usize || osz > 4usize { return (out, off + 2usize) }
+    let mut offs: Vec<usize> = Vec::new()
+    let mut i = 0usize
+    while i <= n {
+        offs.push(cff_off(d, off + 3usize + i * osz, osz))
+        i = i + 1usize
+    }
+    let base = off + 3usize + (n + 1usize) * osz
+    i = 0usize
+    while i < n {
+        let s0 = base + offs[i] - 1usize
+        let s1 = base + offs[i + 1usize] - 1usize
+        let mut obj: Vec<u8> = Vec::new()
+        let mut k = s0
+        while k < s1 && k < d.len() {
+            obj.push(d[k])
+            k = k + 1usize
+        }
+        out.push(obj)
+        i = i + 1usize
+    }
+    let mut nxt = base + offs[n] - 1usize
+    if nxt < base { nxt = base }
+    return (out, nxt)
+}
+
+fn cff_num(d: &Vec<u8>, p: usize, end: usize): (f32, usize) {
+    if p >= end { return (0.0f32, p) }
+    let b = d[p] as i64
+    if b >= 32i64 && b <= 246i64 { return ((b - 139i64) as f32, p + 1usize) }
+    if b >= 247i64 && b <= 250i64 {
+        if p + 1usize < end { return (((b - 247i64) * 256i64 + (d[p + 1usize] as i64) + 108i64) as f32, p + 2usize) }
+        return (0.0f32, p + 1usize)
+    }
+    if b >= 251i64 && b <= 254i64 {
+        if p + 1usize < end { return ((-(b - 251i64) * 256i64 - (d[p + 1usize] as i64) - 108i64) as f32, p + 2usize) }
+        return (0.0f32, p + 1usize)
+    }
+    if b == 28i64 && p + 2usize < end {
+        let mut v = cff_u16(d, p + 1usize) as i64
+        if v > 32767i64 { v = v - 65536i64 }
+        return (v as f32, p + 3usize)
+    }
+    if b == 29i64 && p + 4usize < end {
+        let mut v = cff_off(d, p + 1usize, 4usize) as i64
+        if v > 2147483647i64 { v = v - 4294967296i64 }
+        return (v as f32, p + 5usize)
+    }
+    if b == 30i64 {
+        let mut k = p + 1usize
+        let mut done = false
+        while k < end && !done {
+            let byte = d[k]
+            k = k + 1usize
+            if (byte >> 4u8) == 15u8 || (byte & 15u8) == 15u8 { done = true }
+        }
+        return (0.0f32, k)
+    }
+    return (0.0f32, p + 1usize)
+}
+
+fn cff_copy_f32(v: &Vec<f32>): Vec<f32> {
+    let mut out: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < v.len() { out.push(v[i]); i = i + 1usize }
+    return out
+}
+
+fn cff_dict(d: &Vec<u8>, start: usize, end: usize): Vec<(i32, Vec<f32>)> {
+    let mut out: Vec<(i32, Vec<f32>)> = Vec::new()
+    let mut stack: Vec<f32> = Vec::new()
+    let mut p = start
+    while p < end {
+        let b = d[p]
+        if b >= 32u8 || b == 28u8 || b == 29u8 || b == 30u8 {
+            if b == 30u8 {
+                // 跳过实数字节直到 0xF nibble
+                p = p + 1usize
+                let mut done = false
+                while p < end && !done {
+                    if (d[p] >> 4u8) == 15u8 || (d[p] & 15u8) == 15u8 { done = true }
+                    p = p + 1usize
+                }
+                stack.push(0.0f32)
+            } else {
+                let r = cff_num(d, p, end)
+                stack.push(r.0)
+                p = r.1
+            }
+        } else if b == 12u8 {
+            if p + 1usize < end {
+                let op = 1200i32 + (d[p + 1usize] as i32)
+                out.push((op, cff_copy_f32(&stack)))
+                stack.clear()
+                p = p + 2usize
+            } else { p = p + 1usize }
+        } else {
+            out.push((b as i32, cff_copy_f32(&stack)))
+            stack.clear()
+            p = p + 1usize
+        }
+    }
+    return out
+}
+
+fn cff_dict_last(dict: &Vec<(i32, Vec<f32>)>, op: i32, idx: i32, def: f32): f32 {
+    let mut i = 0usize
+    while i < dict.len() {
+        if dict[i].0 == op {
+            let vals = &dict[i].1
+            let k = if idx < 0i32 { (vals.len() as i32) + idx } else { idx }
+            if k >= 0i32 && (k as usize) < vals.len() { return vals[k as usize] }
+        }
+        i = i + 1usize
+    }
+    return def
+}
+
+fn cff_ascii_sid(name: str): i64 {
+    if name.len() == 1usize {
+        let b = name.to_bytes()
+        let c = b[0] as i64
+        if c >= 65i64 && c <= 90i64 { return 34i64 + (c - 65i64) }
+        if c >= 97i64 && c <= 122i64 { return 66i64 + (c - 97i64) }
+        if c >= 48i64 && c <= 57i64 { return 17i64 + (c - 48i64) }
+    }
+    return -1i64
+}
+
+fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
+    let refs = parse_dict_refs(data, "Font")
+    let mut out: Vec<CffFont> = Vec::new()
+    let mut i = 0usize
+    while i < refs.len() {
+        let r = &refs[i]
+        let sp = object_span(data, r.obj)
+        if sp.0 > 0usize && sp.1 > sp.0 && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Type3")) && !bytes_contains(data, sp.0, sp.1, &str_to_bytes("/TrueType")) {
+            let desc_obj = tt_find_ref(data, sp.0, sp.1, "/FontDescriptor")
+            let mut ff_obj = 0i64
+            if desc_obj > 0i64 {
+                let dsp = object_span(data, desc_obj)
+                if dsp.0 > 0usize && bytes_contains(data, dsp.0, dsp.1, &str_to_bytes("/FontFile3")) { ff_obj = tt_find_ref(data, dsp.0, dsp.1, "/FontFile3") }
+            }
+            if ff_obj > 0i64 {
+                let fsp = object_span(data, ff_obj)
+                match stream_bytes_of_obj(data, ff_obj, fsp.1, fsp.0) {
+                    Option::Some(cff) => {
+                        if cff.len() > 8usize && cff[0] == 1u8 {
+                            let hdr = cff[2] as usize
+                            let (names, p1) = cff_index(&cff, hdr)
+                            let (topdicts, p2) = cff_index(&cff, p1)
+                            let (strs, p3) = cff_index(&cff, p2)
+                            let (gsubrs, p4) = cff_index(&cff, p3)
+                            if topdicts.len() > 0usize {
+                                let td = cff_dict(&cff, 0usize, topdicts[0].len())
+                                // topdict 内容从索引对象数组重新读取
+                                let top = &topdicts[0]
+                                let top_parsed = cff_dict(top, 0usize, top.len())
+                                let cs_off = cff_dict_last(&top_parsed, 17i32, 0i32, 0.0f32) as usize
+                                let priv_size = cff_dict_last(&top_parsed, 18i32, 0i32, 0.0f32) as usize
+                                let priv_off = cff_dict_last(&top_parsed, 18i32, 1i32, 0.0f32) as usize
+                                let ch_off = cff_dict_last(&top_parsed, 15i32, 0i32, 0.0f32) as usize
+                                let (charstrings, _) = cff_index(&cff, cs_off)
+                                let mut subrs: Vec<Vec<u8>> = Vec::new()
+                                let mut default_w = 0.0f32
+                                let mut nom_w = 0.0f32
+                                if priv_size > 0usize && priv_off + priv_size <= cff.len() {
+                                    let pd = cff_dict(&cff, priv_off, priv_off + priv_size)
+                                    default_w = cff_dict_last(&pd, 20i32, 0i32, 0.0f32)
+                                    nom_w = cff_dict_last(&pd, 21i32, 0i32, 0.0f32)
+                                    let sub_off = cff_dict_last(&pd, 19i32, 0i32, 0.0f32) as usize
+                                    if sub_off > 0usize { let r2 = cff_index(&cff, priv_off + sub_off); subrs = r2.0 }
+                                }
+                                // charset -> gid 对应 SID
+                                let mut sid_by_gid: Vec<i64> = Vec::new()
+                                let ng = charstrings.len()
+                                let mut g = 0usize
+                                while g < ng { sid_by_gid.push(g as i64); g = g + 1usize }
+                                if ch_off > 0usize && ch_off < cff.len() {
+                                    sid_by_gid = Vec::new()
+                                    sid_by_gid.push(0i64)
+                                    let fmt = cff[ch_off]
+                                    let mut q = ch_off + 1usize
+                                    if fmt == 0u8 {
+                                        while sid_by_gid.len() < ng && q + 1usize < cff.len() {
+                                            sid_by_gid.push(cff_u16(&cff, q) as i64)
+                                            q = q + 2usize
+                                        }
+                                    } else if fmt == 1u8 || fmt == 2u8 {
+                                        while sid_by_gid.len() < ng && q + 2usize < cff.len() {
+                                            let first = cff_u16(&cff, q) as i64
+                                            q = q + 2usize
+                                            let mut left = 0i64
+                                            if fmt == 1u8 { left = cff[q] as i64; q = q + 1usize }
+                                            else { left = cff_u16(&cff, q) as i64; q = q + 2usize }
+                                            let mut k = 0i64
+                                            while k <= left && sid_by_gid.len() < ng {
+                                                sid_by_gid.push(first + k)
+                                                k = k + 1i64
+                                            }
+                                        }
+                                    }
+                                }
+                                // PDF Differences 名称 -> SID -> gid
+                                let mut gid_by_code: Vec<i64> = Vec::new()
+                                let mut c = 0usize
+                                while c < 256usize { gid_by_code.push(0i64); c = c + 1usize }
+                                let dif = bytes_find(data, &str_to_bytes("/Differences"), sp.0)
+                                let mut have_enc = false
+                                if dif >= 0i64 && (dif as usize) < sp.1 {
+                                    let mut k = (dif as usize) + 12usize
+                                    while k < sp.1 && data[k] != 91u8 { k = k + 1usize }
+                                    if k < sp.1 {
+                                        k = k + 1usize
+                                        let mut cur_code = 0i64
+                                        while k < sp.1 && data[k] != 93u8 {
+                                            while k < sp.1 && (data[k] == 32u8 || data[k] == 10u8 || data[k] == 13u8 || data[k] == 9u8) { k = k + 1usize }
+                                            if k >= sp.1 || data[k] == 93u8 { break }
+                                            if data[k] == 47u8 {
+                                                let ns = k + 1usize
+                                                let mut ne = ns
+                                                while ne < sp.1 && data[ne] != 32u8 && data[ne] != 10u8 && data[ne] != 13u8 && data[ne] != 9u8 && data[ne] != 47u8 && data[ne] != 93u8 { ne = ne + 1usize }
+                                                let nm = bytes_to_str(data, ns, ne)
+                                                let sid = cff_ascii_sid(nm)
+                                                if sid >= 0i64 {
+                                                    let mut gi = 0usize
+                                                    while gi < sid_by_gid.len() {
+                                                        if sid_by_gid[gi] == sid && cur_code >= 0i64 && cur_code < 256i64 { gid_by_code[cur_code as usize] = gi as i64; break }
+                                                        gi = gi + 1usize
+                                                    }
+                                                }
+                                                cur_code = cur_code + 1i64
+                                                k = ne
+                                                have_enc = true
+                                            } else if data[k] >= 48u8 && data[k] <= 57u8 {
+                                                let ns = k
+                                                while k < sp.1 && data[k] >= 48u8 && data[k] <= 57u8 { k = k + 1usize }
+                                                cur_code = parse_int_at(data, ns, k)
+                                            } else { k = k + 1usize }
+                                        }
+                                    }
+                                }
+                                if !have_enc {
+                                    // 默认：ASCII 字母数字按标准 SID 映射
+                                    let mut code = 0i64
+                                    while code < 256i64 {
+                                        let mut cs: Vec<char> = Vec::new(); cs.push(code as u8 as char)
+                                        let sid = cff_ascii_sid(str::from_chars(cs))
+                                        if sid >= 0i64 {
+                                            let mut gi = 0usize
+                                            while gi < sid_by_gid.len() {
+                                                if sid_by_gid[gi] == sid { gid_by_code[code as usize] = gi as i64; break }
+                                                gi = gi + 1usize
+                                            }
+                                        }
+                                        code = code + 1i64
+                                    }
+                                }
+                                let widths = dict_floats(data, sp.0, sp.1, "Widths", 256usize)
+                                let mut first = dict_int(data, sp.0, sp.1, "FirstChar")
+                                if first < 0i64 { first = 0i64 }
+                                out.push(CffFont { name: r.name, charstrings: charstrings, subrs: subrs, gsubrs: gsubrs, gid_by_code: gid_by_code, widths: widths, first_char: first })
+                            }
+                        }
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    return out
+}
+
+fn find_cff(fonts: &Vec<CffFont>, name: str): i32 {
+    let mut i = 0usize
+    while i < fonts.len() {
+        if fonts[i].name == name { return i as i32 }
+        i = i + 1usize
+    }
+    return -1i32
+}
+
+fn cff_run(cs: &Vec<u8>, subrs: &Vec<Vec<u8>>, gsubrs: &Vec<Vec<u8>>, depth: i32, path: &mut Path, st: &mut CffState) {
+    if depth > 10i32 { return }
+    let mut p = 0usize
+    let mut i = 0usize
+    while p < cs.len() {
+        let b = cs[p] as i64
+        if b >= 32i64 || b == 28i64 || b == 29i64 || b == 30i64 {
+            let r = cff_num(cs, p, cs.len())
+            st.stack.push(r.0)
+            p = r.1
+        } else if b == 12i64 {
+            p = p + 2usize
+            st.stack.clear()
+        } else if b == 21i64 {
+            let n = st.stack.len()
+            if n >= 2 {
+                let dx = st.stack[n - 2usize]; let dy = st.stack[n - 1usize]
+                st.x = st.x + dx; st.y = st.y + dy
+            }
+            st.stack.clear()
+            path.move_to(st.x, st.y)
+            p = p + 1usize
+        } else if b == 22i64 {
+            let n = st.stack.len()
+            if n >= 1 { st.x = st.x + st.stack[n - 1usize] }
+            st.stack.clear(); path.move_to(st.x, st.y); p = p + 1usize
+        } else if b == 4i64 {
+            let n = st.stack.len()
+            if n >= 1 { st.y = st.y + st.stack[n - 1usize] }
+            st.stack.clear(); path.move_to(st.x, st.y); p = p + 1usize
+        } else if b == 5i64 {
+            let mut j = 0usize
+            while j + 1usize < st.stack.len() {
+                st.x = st.x + st.stack[j]; st.y = st.y + st.stack[j + 1usize]
+                path.line_to(st.x, st.y)
+                j = j + 2usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 6i64 || b == 7i64 {
+            let mut horiz = b == 6i64
+            let mut j = 0usize
+            while j < st.stack.len() {
+                if horiz { st.x = st.x + st.stack[j] } else { st.y = st.y + st.stack[j] }
+                path.line_to(st.x, st.y)
+                horiz = !horiz
+                j = j + 1usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 8i64 {
+            let mut j = 0usize
+            while j + 5usize < st.stack.len() {
+                let c1x = st.x + st.stack[j]; let c1y = st.y + st.stack[j + 1usize]
+                let c2x = c1x + st.stack[j + 2usize]; let c2y = c1y + st.stack[j + 3usize]
+                st.x = c2x + st.stack[j + 4usize]; st.y = c2y + st.stack[j + 5usize]
+                path.cubic_to(c1x, c1y, c2x, c2y, st.x, st.y)
+                j = j + 6usize
+            }
+            st.stack.clear(); p = p + 1usize
+        } else if b == 10i64 || b == 29i64 {
+            let n = st.stack.len()
+            if n > 0usize {
+                let mut idx = st.stack[n - 1usize] as i64
+                let _ = st.stack.pop()
+                let arr = if b == 10i64 { subrs } else { gsubrs }
+                let bias = if arr.len() < 1240usize { 107i64 } else if arr.len() < 33900usize { 1131i64 } else { 32768i64 }
+                idx = idx + bias
+                if idx >= 0i64 && (idx as usize) < arr.len() {
+                    let sub = &arr[idx as usize]
+                    let mut subcs: Vec<u8> = Vec::new()
+                    let mut si = 0usize
+                    while si < sub.len() { subcs.push(sub[si]); si = si + 1usize }
+                    cff_run(&subcs, subrs, gsubrs, depth + 1i32, path, st)
+                }
+            }
+            p = p + 1usize
+        } else if b == 11i64 || b == 14i64 {
+            if b == 14i64 { path.close() }
+            return
+        } else {
+            st.stack.clear()
+            p = p + 1usize
+        }
+        i = i + 1usize
+    }
+}
+
+fn cff_glyph_path(font: &CffFont, gid: i64): Path {
+    let mut path = Path::new()
+    if gid < 0i64 || (gid as usize) >= font.charstrings.len() { return path }
+    let mut cs0: Vec<u8> = Vec::new()
+    let cs = &font.charstrings[gid as usize]
+    let mut k = 0usize
+    while k < cs.len() { cs0.push(cs[k]); k = k + 1usize }
+    let mut st = CffState { x: 0.0f32, y: 0.0f32, stack: Vec::new() }
+    cff_run(&cs0, &font.subrs, &font.gsubrs, 0i32, &mut path, &mut st)
+    return path
+}
+
 fn find_truetype(fonts: &Vec<TrueTypeFont>, name: str): i32 {
     let mut i = 0usize
     while i < fonts.len() {
@@ -2200,6 +2619,55 @@ fn tt_transform_path(path: &Path, m0: f32, m1: f32, m2: f32, m3: f32, m4: f32, m
     return out
 }
 
+fn paint_pdf_cff(bmp: &mut Bitmap, fonts: &Vec<CffFont>, soft_masks: &Vec<SoftMaskDef>,
+    font_name: str, fs: f32,
+    ta: f32, tb: f32, tc: f32, td: f32, te: f32, tf: f32,
+    ca: f32, cb: f32, cc: f32, cd: f32, ce: f32, cf: f32,
+    strings: &Vec<Vec<u8>>, clips: &Vec<ClipRegion>, mask_idx: i32,
+    fill: Color): (f32, f32) {
+    let mut out_e = te
+    let mut out_f = tf
+    let fi = find_cff(fonts, font_name)
+    if fi < 0i32 { return (out_e, out_f) }
+    let font = &fonts[fi as usize]
+    let mut si = 0usize
+    while si < strings.len() {
+        let bytes = &strings[si]
+        let mut bi = 0usize
+        while bi < bytes.len() {
+            let code = bytes[bi] as i64
+            let mut gid = 0i64
+            if code >= 0i64 && code < font.gid_by_code.len() as i64 { gid = font.gid_by_code[code as usize] }
+            if gid > 0i64 {
+                let mut gp = cff_glyph_path(font, gid)
+                defer gp.close()
+                if gp.ops.len() > 0usize {
+                    let tm = mat_mul(ta, tb, tc, td, out_e, out_f, fs, 0.0f32, 0.0f32, fs, 0.0f32, 0.0f32)
+                    let r = mat_mul(ca, cb, cc, cd, ce, cf, tm.0, tm.1, tm.2, tm.3, tm.4, tm.5)
+                    let mut tp = tt_transform_path(&gp, r.0, r.1, r.2, r.3, r.4, r.5, 0.001f32)
+                    defer tp.close()
+                    if mask_idx >= 0i32 && (mask_idx as usize) < soft_masks.len() {
+                        let mut layer = Bitmap::new(bmp.width, bmp.height)
+                        paint_fill_clipped(&mut layer, &tp, fill, clips)
+                        masked_composite(&mut * bmp, &layer, &soft_masks[mask_idx as usize].bmp, soft_masks[mask_idx as usize].alpha, soft_masks[mask_idx as usize].has_tr, soft_masks[mask_idx as usize].t0, soft_masks[mask_idx as usize].t1, soft_masks[mask_idx as usize].tn)
+                    } else {
+                        paint_fill_clipped(&mut * bmp, &tp, fill, clips)
+                    }
+                }
+            }
+            let wi = code - font.first_char
+            let mut w0 = 500.0f32
+            if wi >= 0i64 && (wi as usize) < font.widths.len() { w0 = font.widths[wi as usize] }
+            let adv = w0 * 0.001f32 * fs
+            out_e = out_e + adv * ta
+            out_f = out_f + adv * tb
+            bi = bi + 1usize
+        }
+        si = si + 1usize
+    }
+    return (out_e, out_f)
+}
+
 fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<SoftMaskDef>,
     font_name: str, fs: f32,
     ta: f32, tb: f32, tc: f32, td: f32, te: f32, tf: f32,
@@ -2333,6 +2801,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
     let shadings = load_shadings(data)
     let fonts = load_type3_fonts(data)
     let tt_fonts = load_truetype_fonts(data)
+    let cff_fonts = load_cff_fonts(data)
     let mut soft_masks = load_soft_masks(data, out_w as i32, out_h as i32, sx, 0.0f32, 0.0f32, -sy, -mb.0 * sx, (out_h as f32) + mb.1 * sy)
     let form_pat: Vec<u8> = str_to_bytes("/Form")
     let stream_pat: Vec<u8> = str_to_bytes("stream")
@@ -2745,8 +3214,12 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
                         adv = paint_pdf_text(&mut bmp, data, &fonts, &soft_masks, font_name, font_size,
                             tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
                             ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
-                    } else {
+                    } else if find_truetype(&tt_fonts, font_name) >= 0i32 {
                         adv = paint_pdf_tt(&mut bmp, &tt_fonts, &soft_masks, font_name, font_size,
+                            tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
+                            ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
+                    } else {
+                        adv = paint_pdf_cff(&mut bmp, &cff_fonts, &soft_masks, font_name, font_size,
                             tm_a, tm_b, tm_c, tm_d, tm_e, tm_f,
                             ca, cb, cc, cd, ce, cf, &pending_strings, &clips, cur_mask, fc)
                     }

@@ -258,4 +258,20 @@ fn main() {
         }
         Option::None => assert(false)
     }
+
+    // 第十四批：CFF Type1C FontFile3（Type2 CharString 方形轮廓 + Differences /A）。
+    let mut cp2: Vec<u8> = Vec::new()
+    append_str(&mut cp2, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 46 >>\nstream\nBT /F1 4 Tf 1 0 0 1 1 1 Tm (A) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /Type1 /FirstChar 65 /LastChar 65 /Widths [1000] /Encoding << /Type /Encoding /Differences [65 /A] >> /FontDescriptor 7 0 R >> endobj\n7 0 obj << /Type /FontDescriptor /FontName /Mini /FontFile3 8 0 R >> endobj\n8 0 obj << /Length 56 /Subtype /Type1C >>\nstream\n")
+    append_hex(&mut cp2, "0100040100010101054d696e6900010101091c001e0f1c002111000000000000220002010102120eef8b15f8ec8b058bf95005fcec8b050e")
+    append_str(&mut cp2, "\nendstream\nendobj\n")
+    match rasterize(&cp2, 64i64) {
+        Option::Some(bmp) => {
+            let inside = bmp.get_raw(20i32, 48i32)
+            let outside = bmp.get_raw(60i32, 60i32)
+            assert(inside.3 == 255u8)
+            assert(outside.3 == 0u8)
+            println("pdf_cff=ok")
+        }
+        Option::None => assert(false)
+    }
 }

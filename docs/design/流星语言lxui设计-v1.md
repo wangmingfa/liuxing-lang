@@ -1628,3 +1628,9 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `SoftMaskDef` 增加 `tn` 字段，`load_soft_masks` 用 `dict_int` 读取 FunctionType 2 的标量 `/N`；`masked_composite` 对 Luminosity 亮度按 `/N = 2` 平方、`/N = 3` 立方计算后代入 `C0 + (C1 - C0) * t^N`。
 - 其他 `N` 值仍按线性处理；非数组标量 `N` 读取问题修复（`dict_floats` 只支持数组）。
 - **验证**：`pdf_demo` 新增 `pdf_softmask_tr_n2=ok`（0.5 亮度经 `N=2` 映射为 0.25），`lxui.rs` 同步。
+
+### 7.115 PDF CFF `/FontFile3` 简单字体轮廓
+
+第十四批补上 CFF Type1C 简单字体（非 CID）：读取 FontDescriptor 的 `/FontFile3` 流，解析 CFF Header、Name/Top DICT/String/Global Subr INDEX、CharStrings INDEX、charset（format 0/1/2）与 Private DICT 的 Subrs，按 PDF `/Encoding /Differences` 名称（标准 ASCII SID）映射到 gid，用 `/Widths` 推进笔位置。Type2 CharString 支持 `rmoveto/hmoveto/vmoveto/rlineto/hlineto/vlineto/rrcurveto/callsubr/callgsubr/return/endchar`，输出 1/1000 字面单位轮廓，复用 TrueType 的路径变换与裁剪/软蒙版合成。
+
+边界：尚未支持 OpenType `OTTO` 包装的 CFF 表、CID-keyed CFF / `CIDFontType0`、其余 Type2 曲线与提示操作、CFF 实数编码；这些继续保留在看板。
