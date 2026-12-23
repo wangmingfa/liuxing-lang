@@ -1,0 +1,37 @@
+// POSIX 伪终端（PTY，L0 平台薄层）——FFI 声明 + C shim。
+//
+// 供内置终端等需要真实 TTY 场景使用：openpty + fork，子进程 setsid 并接管
+// 控制终端，argv 直启（不经过 shell）；父进程持有 master fd 做读写/resize/回收。
+// v1 仅 POSIX（macOS/Linux）；Windows 上 pty_spawn 返回 null，其余操作返回 -1。
+
+/// 启动 PTY 子进程；cols/rows<=0 时默认 80x24。失败返回 null，错误文本经 pty_last_error 读取。
+#[ffi(symbol = "lxpf_pty_spawn", borrow = ["argv", "cwd"])]
+pub extern fn pty_spawn(argv: Vec<str>, cwd: str, cols: i32, rows: i32): Ptr<()>;
+
+/// 最近一次 pty_spawn 失败原因（成功启动后为空串）。
+#[ffi(symbol = "lxpf_pty_last_error")]
+pub extern fn pty_last_error(): str;
+
+/// 向 PTY 写入全部字节；成功返回写入字节数，失败 -1。
+#[ffi(symbol = "lxpf_pty_write", borrow = ["pty", "data"])]
+pub extern fn pty_write(pty: Ptr<()>, data: &[u8]): i64;
+
+/// 从 PTY 读取至多 out 长度字节：>0 读到的字节数，0 超时无数据，-1 EOF/错误。
+#[ffi(symbol = "lxpf_pty_read", borrow = ["pty", "out"])]
+pub extern fn pty_read(pty: Ptr<()>, out: &mut [u8], timeout_ms: i32): i64;
+
+/// 同步 PTY 窗口尺寸（cols 列 × rows 行）并通知前台进程组；成功 0，失败 -1。
+#[ffi(symbol = "lxpf_pty_resize", borrow = ["pty"])]
+pub extern fn pty_resize(pty: Ptr<()>, cols: i32, rows: i32): i32;
+
+/// 子进程是否仍存活（非阻塞 waitpid 检测）。
+#[ffi(symbol = "lxpf_pty_is_alive", borrow = ["pty"])]
+pub extern fn pty_is_alive(pty: Ptr<()>): i32;
+
+/// 终止子进程：先 SIGHUP/SIGTERM 并短暂等待，再 SIGKILL 兜底；同时关闭 PTY fd。
+#[ffi(symbol = "lxpf_pty_terminate", borrow = ["pty"])]
+pub extern fn pty_terminate(pty: Ptr<()>): i32;
+
+/// 关闭 PTY fd、回收子进程并释放句柄（调用后句柄失效）。
+#[ffi(symbol = "lxpf_pty_close", borrow = ["pty"])]
+pub extern fn pty_close(pty: Ptr<()>): i32;

@@ -123,5 +123,33 @@ fn platform_ffi_macos_impl() {
         .unwrap();
     assert!(bad_line.contains("err=true"), "{bad_line}");
 
+    // argv 直启：echo 原样输出 $HOME（证明未经过 shell 展开），bad argv 返回 null
+    assert_eq!(field("argv", "spawned"), "true");
+    assert_eq!(field("argv", "read"), "14");
+    assert_eq!(field("argv", "ok"), "true");
+    assert_eq!(field("argv", "close"), "0");
+    let argv_bad = lines.iter().find(|l| l.starts_with("s=argv bad=")).unwrap();
+    assert!(argv_bad.contains("err=true"), "{argv_bad}");
+
+    // PTY：tty 生效、resize 后 stty 看到新尺寸、写入被 shell 读到、退出后回收
+    assert_eq!(field("pty", "spawned"), "true");
+    assert_eq!(field("pty", "resize"), "0");
+    assert_eq!(field("pty", "write"), "10");
+    assert_eq!(field("pty", "isatty"), "true");
+    assert_eq!(field("pty", "size_ok"), "true");
+    assert_eq!(field("pty", "echoed"), "true");
+    assert_eq!(field("pty", "alive_after"), "0");
+    assert_eq!(field("pty", "close"), "0");
+    let pty_bad = lines.iter().find(|l| l.starts_with("s=pty bad=")).unwrap();
+    assert!(pty_bad.contains("err=true"), "{pty_bad}");
+    assert_eq!(field("pty", "cwd_spawned"), "true");
+    assert_eq!(field("pty", "env_ok"), "true");
+    assert_eq!(field("pty", "cwd_ok"), "true");
+    assert_eq!(field("pty", "cwd_close"), "0");
+    assert_eq!(field("pty", "term_spawned"), "true");
+    assert_eq!(field("pty", "terminate"), "0");
+    assert_eq!(field("pty", "term_alive"), "0");
+    assert_eq!(field("pty", "term_close"), "0");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

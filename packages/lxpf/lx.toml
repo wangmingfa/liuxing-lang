@@ -16,7 +16,7 @@ ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framewo
 
 [ffi.build.target."cfg(os=linux)"]
 cflags = ["$(pkg-config --cflags cairo 2>/dev/null || echo)"]
-ldflags = ["$(pkg-config --libs cairo 2>/dev/null || echo)", "-lX11"]
+ldflags = ["$(pkg-config --libs cairo 2>/dev/null || echo)", "-lX11", "-lutil"]
 
 [ffi.build.target."cfg(os=windows)"]
 ldflags = ["user32.lib", "gdi32.lib"]

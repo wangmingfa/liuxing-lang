@@ -9,6 +9,10 @@
  * 必须在函数开头把参数存到局部变量。
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -21,6 +25,14 @@
 #include <poll.h>
 #include <signal.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
+#include <pty.h>
+#endif
 #endif
 
 /* 文件监视元数据：mtime 纳秒 + 大小，供上层轮询判断外部改动（跨平台 stat）。
@@ -68,6 +80,80 @@ int64_t lxpf_file_size(const char* path, int64_t path_len) {
  * 超时，写循环处理短写；close/kill 回收子进程并关闭管道。v1 仅 POSIX，
  * Windows 返回空句柄/错误（后续可用 CreateProcess 补）。 */
 static char g_proc_err[256] = { 0 };
+/* lx 的 str 参数 ABI（char* + len）；Vec<str> 按连续数组传入，布局与 lx_str 一致。 */
+typedef struct LxpfStrView {
+    const char* data;
+    int64_t len;
+} LxpfStrView;
+
+/* 把 lx 的 Vec<str> 拷成 execvp 需要的 NUL 结尾 argv（含末尾 NULL）。
+ * 拒绝空数组、过长/含内嵌 NUL 的参数；失败时写入 err 并返回 NULL。 */
+static char** lxpf_argv_copy(const LxpfStrView* views, int64_t argc, char* err, size_t errcap) {
+    if (!views || argc <= 0 || argc > 256) {
+        if (err) snprintf(err, errcap, "参数为空或过多");
+        return NULL;
+    }
+    char** out = (char**)calloc((size_t)argc + 1, sizeof(char*));
+    if (!out) {
+        if (err) snprintf(err, errcap, "内存不足");
+        return NULL;
+    }
+    for (int64_t i = 0; i < argc; i++) {
+        if ((i == 0 && views[i].len == 0) || !views[i].data || views[i].len < 0 || views[i].len >= 32768) {
+            if (err) snprintf(err, errcap, "参数 %lld 非法", (long long)i);
+            for (int64_t j = 0; j < i; j++) free(out[j]);
+            free(out);
+            return NULL;
+        }
+        if (views[i].len > 0 && memchr(views[i].data, '\0', (size_t)views[i].len) != NULL) {
+            if (err) snprintf(err, errcap, "参数含内嵌 NUL");
+            for (int64_t j = 0; j < i; j++) free(out[j]);
+            free(out);
+            return NULL;
+        }
+        out[i] = (char*)malloc((size_t)views[i].len + 1);
+        if (!out[i]) {
+            if (err) snprintf(err, errcap, "内存不足");
+            for (int64_t j = 0; j < i; j++) free(out[j]);
+            free(out);
+            return NULL;
+        }
+        memcpy(out[i], views[i].data, (size_t)views[i].len);
+        out[i][views[i].len] = '\0';
+    }
+    out[argc] = NULL;
+    return out;
+}
+
+static void lxpf_argv_free(char** argv, int64_t argc) {
+    if (!argv) return;
+    for (int64_t i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+}
+
+#ifndef _WIN32
+/* 子进程重置信号与信号掩码，避免继承宿主忽略的 SIGPIPE/SIGINT 等。 */
+static void lxpf_child_reset_signals(void) {
+    signal(SIGINT, SIG_DFL);
+    signal(SIGQUIT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
+    signal(SIGCHLD, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
+    signal(SIGWINCH, SIG_DFL);
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigprocmask(SIG_SETMASK, &empty, NULL);
+}
+
+static void lxpf_set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+#endif
 
 #ifndef _WIN32
 typedef struct LxpfProc {
@@ -132,6 +218,68 @@ void* lxpf_proc_spawn(const char* command, int64_t command_len) {
         int st = 0;
         waitpid(pid, &st, 0);
         snprintf(g_proc_err, sizeof(g_proc_err), "spawn: 句柄分配失败");
+        return NULL;
+    }
+    p->pid = pid;
+    p->in_fd = in_pipe[1];
+    p->out_fd = out_pipe[0];
+    p->reaped = 0;
+    p->exit_code = 0;
+    g_proc_err[0] = '\0';
+    return p;
+#endif
+}
+
+/* argv 直启子进程（不经 shell）：用于插件/远端通道等需要避免转义注入的场景。 */
+void* lxpf_proc_spawn_argv(const LxpfStrView* argv, int64_t argc) {
+#ifdef _WIN32
+    (void)argv; (void)argc;
+    snprintf(g_proc_err, sizeof(g_proc_err), "spawn_argv: Windows 暂不支持子进程");
+    return NULL;
+#else
+    char** args = lxpf_argv_copy(argv, argc, g_proc_err, sizeof(g_proc_err));
+    if (!args) return NULL;
+    signal(SIGPIPE, SIG_IGN);
+    int in_pipe[2] = { -1, -1 };
+    int out_pipe[2] = { -1, -1 };
+    if (pipe(in_pipe) != 0) {
+        lxpf_argv_free(args, argc);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn_argv: 无法创建 stdin 管道");
+        return NULL;
+    }
+    if (pipe(out_pipe) != 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        lxpf_argv_free(args, argc);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn_argv: 无法创建 stdout 管道");
+        return NULL;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        lxpf_argv_free(args, argc);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn_argv: fork 失败");
+        return NULL;
+    }
+    if (pid == 0) {
+        lxpf_child_reset_signals();
+        if (dup2(in_pipe[0], STDIN_FILENO) < 0) _exit(127);
+        if (dup2(out_pipe[1], STDOUT_FILENO) < 0) _exit(127);
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        execvp(args[0], args);
+        _exit(127);
+    }
+    lxpf_argv_free(args, argc);
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    LxpfProc* p = (LxpfProc*)calloc(1, sizeof(LxpfProc));
+    if (!p) {
+        close(in_pipe[1]); close(out_pipe[0]);
+        kill(pid, SIGKILL);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        snprintf(g_proc_err, sizeof(g_proc_err), "spawn_argv: 句柄分配失败");
         return NULL;
     }
     p->pid = pid;
@@ -244,6 +392,281 @@ int32_t lxpf_proc_close(void* handle) {
     if (p->out_fd >= 0) { close(p->out_fd); p->out_fd = -1; }
     if (!p->reaped) {
         kill(p->pid, SIGKILL);
+        int st = 0;
+        waitpid(p->pid, &st, 0);
+        p->reaped = 1;
+    }
+    free(p);
+    return 0;
+#endif
+}
+
+/* ========== POSIX PTY（内置终端） ========== */
+/* openpty + fork 启动 argv，子进程 setsid 并接管控制终端；父进程持有 master fd，
+ * read/write 走 poll 超时，resize 用 TIOCSWINSZ 通知内核。Windows 先返回空句柄。 */
+static char g_pty_err[256] = { 0 };
+
+const char* lxpf_pty_last_error(void) {
+    return g_pty_err;
+}
+
+#ifndef _WIN32
+typedef struct LxpfPty {
+    pid_t pid;
+    int fd;
+    int reaped;
+    int exit_code;
+    int cols;
+    int rows;
+} LxpfPty;
+#endif
+
+void* lxpf_pty_spawn(const LxpfStrView* argv, int64_t argc, const char* cwd, int64_t cwd_len,
+                     int32_t cols, int32_t rows) {
+#ifdef _WIN32
+    (void)argv; (void)argc; (void)cwd; (void)cwd_len; (void)cols; (void)rows;
+    snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: Windows 暂不支持 PTY");
+    return NULL;
+#else
+    char* args_err = g_pty_err;
+    char** args = lxpf_argv_copy(argv, argc, args_err, sizeof(g_pty_err));
+    if (!args) return NULL;
+    if (cwd_len < 0 || cwd_len >= 4096 || (cwd_len > 0 && !cwd)) {
+        if (cwd_len >= 4096) snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 工作目录过长");
+        else snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 工作目录非法");
+        lxpf_argv_free(args, argc);
+        return NULL;
+    }
+    char cwd_buf[4096];
+    cwd_buf[0] = '\0';
+    if (cwd_len > 0) {
+        if (memchr(cwd, '\0', (size_t)cwd_len) != NULL) {
+            snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 工作目录含内嵌 NUL");
+            lxpf_argv_free(args, argc);
+            return NULL;
+        }
+        memcpy(cwd_buf, cwd, (size_t)cwd_len);
+        cwd_buf[cwd_len] = '\0';
+    }
+    if (cols <= 0) cols = 80;
+    if (rows <= 0) rows = 24;
+    if (cols > 2000) cols = 2000;
+    if (rows > 2000) rows = 2000;
+    signal(SIGPIPE, SIG_IGN);
+    int master = -1;
+    int slave = -1;
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    if (openpty(&master, &slave, NULL, NULL, &ws) != 0) {
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: openpty 失败");
+        lxpf_argv_free(args, argc);
+        return NULL;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(master); close(slave);
+        lxpf_argv_free(args, argc);
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: fork 失败");
+        return NULL;
+    }
+    if (pid == 0) {
+        lxpf_child_reset_signals();
+        setsid();
+        ioctl(slave, TIOCSCTTY, 0);
+        if (dup2(slave, STDIN_FILENO) < 0) _exit(127);
+        if (dup2(slave, STDOUT_FILENO) < 0) _exit(127);
+        if (dup2(slave, STDERR_FILENO) < 0) _exit(127);
+        if (slave > 2) close(slave);
+        if (master > 2) close(master);
+        if (cwd_buf[0] != '\0' && chdir(cwd_buf) != 0) _exit(126);
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        execvp(args[0], args);
+        _exit(127);
+    }
+    lxpf_argv_free(args, argc);
+    close(slave);
+    lxpf_set_nonblock(master);
+    int fl = fcntl(master, F_GETFD, 0);
+    if (fl >= 0) fcntl(master, F_SETFD, fl | FD_CLOEXEC);
+    LxpfPty* p = (LxpfPty*)calloc(1, sizeof(LxpfPty));
+    if (!p) {
+        close(master);
+        kill(-pid, SIGKILL);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        snprintf(g_pty_err, sizeof(g_pty_err), "pty_spawn: 句柄分配失败");
+        return NULL;
+    }
+    p->pid = pid;
+    p->fd = master;
+    p->reaped = 0;
+    p->exit_code = 0;
+    p->cols = cols;
+    p->rows = rows;
+    g_pty_err[0] = '\0';
+    return p;
+#endif
+}
+
+int64_t lxpf_pty_write(void* handle, const uint8_t* data, int64_t len) {
+#ifdef _WIN32
+    (void)handle; (void)data; (void)len;
+    return -1;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || p->fd < 0 || !data || len < 0) return -1;
+    int64_t off = 0;
+    while (off < len) {
+        ssize_t n = write(p->fd, data + off, (size_t)(len - off));
+        if (n > 0) {
+            off += (int64_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            pfd.fd = p->fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, 1000);
+            if (pr > 0) continue;
+            return off > 0 ? off : -1;
+        }
+        return off > 0 ? off : -1;
+    }
+    return off;
+#endif
+}
+
+/* 读 PTY master：>0 字节数；0 超时无数据；-1 EOF/错误（EIO 视为对端关闭）。 */
+int64_t lxpf_pty_read(void* handle, uint8_t* out, int64_t out_len, int32_t timeout_ms) {
+#ifdef _WIN32
+    (void)handle; (void)out; (void)out_len; (void)timeout_ms;
+    return -1;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || p->fd < 0 || !out || out_len <= 0) return -1;
+    struct pollfd pfd;
+    pfd.fd = p->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int timeout = timeout_ms < 0 ? -1 : timeout_ms;
+    int pr = poll(&pfd, 1, timeout);
+    if (pr < 0) {
+        if (errno == EINTR) return 0;
+        return -1;
+    }
+    if (pr == 0) return 0;
+    if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+        ssize_t n = read(p->fd, out, (size_t)out_len);
+        if (n > 0) return (int64_t)n;
+        if (n == 0) return -1;
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+int32_t lxpf_pty_resize(void* handle, int32_t cols, int32_t rows) {
+#ifdef _WIN32
+    (void)handle; (void)cols; (void)rows;
+    return -1;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || p->fd < 0 || cols <= 0 || rows <= 0) return -1;
+    if (cols > 2000) cols = 2000;
+    if (rows > 2000) rows = 2000;
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    if (ioctl(p->fd, TIOCSWINSZ, &ws) != 0) return -1;
+    p->cols = cols;
+    p->rows = rows;
+    if (!p->reaped) kill(-p->pid, SIGWINCH);
+    return 0;
+#endif
+}
+
+int32_t lxpf_pty_is_alive(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return 0;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p || p->reaped) return 0;
+    int st = 0;
+    pid_t r = waitpid(p->pid, &st, WNOHANG);
+    if (r == 0) return 1;
+    p->reaped = 1;
+    if (r < 0) p->exit_code = -1;
+    else if (WIFEXITED(st)) p->exit_code = WEXITSTATUS(st);
+    else if (WIFSIGNALED(st)) p->exit_code = 128 + WTERMSIG(st);
+    else p->exit_code = -1;
+    return 0;
+#endif
+}
+
+int32_t lxpf_pty_terminate(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return -1;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p) return -1;
+    if (!p->reaped) {
+        kill(-p->pid, SIGHUP);
+        kill(-p->pid, SIGTERM);
+        int st = 0;
+        int waited = 0;
+        for (int i = 0; i < 20; i++) {
+            pid_t r = waitpid(p->pid, &st, WNOHANG);
+            if (r != 0) {
+                waited = 1;
+                if (r > 0) {
+                    if (WIFEXITED(st)) p->exit_code = WEXITSTATUS(st);
+                    else if (WIFSIGNALED(st)) p->exit_code = 128 + WTERMSIG(st);
+                    else p->exit_code = -1;
+                } else {
+                    p->exit_code = -1;
+                }
+                p->reaped = 1;
+                break;
+            }
+            poll(NULL, 0, 10);
+        }
+        if (!waited) {
+            kill(-p->pid, SIGKILL);
+            int st2 = 0;
+            if (waitpid(p->pid, &st2, 0) > 0) {
+                if (WIFEXITED(st2)) p->exit_code = WEXITSTATUS(st2);
+                else if (WIFSIGNALED(st2)) p->exit_code = 128 + WTERMSIG(st2);
+                else p->exit_code = -1;
+            } else {
+                p->exit_code = -1;
+            }
+            p->reaped = 1;
+        }
+    }
+    if (p->fd >= 0) { close(p->fd); p->fd = -1; }
+    return 0;
+#endif
+}
+
+int32_t lxpf_pty_close(void* handle) {
+#ifdef _WIN32
+    (void)handle;
+    return 0;
+#else
+    LxpfPty* p = (LxpfPty*)handle;
+    if (!p) return 0;
+    if (p->fd >= 0) { close(p->fd); p->fd = -1; }
+    if (!p->reaped) {
+        kill(-p->pid, SIGKILL);
         int st = 0;
         waitpid(p->pid, &st, 0);
         p->reaped = 1;

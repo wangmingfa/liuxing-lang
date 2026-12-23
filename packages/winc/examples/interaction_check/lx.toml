@@ -15,3 +15,6 @@ cflags = ["-std=c99"]
 
 [ffi.build.target."cfg(os=macos)"]
 ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "CoreText"]
+
+[ffi.build.target."cfg(os=linux)"]
+ldflags = ["-lutil"]

@@ -384,7 +384,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
 - 该阶段需先补平台/网络/沙箱能力，单独立项设计，不在早期承诺时间表。
-- 设计稿已出（12-23）：`docs/design/流星语言WincM7设计-v1.md`。推荐方案：`lxpf::pty` POSIX FFI + 纯 lx VT 终端模型；纯 lx 核心模态 Vim 引擎；系统 OpenSSH + SFTP/PTY/LSP 隧道的 SSH remote 后端；外部进程 stdio JSON-RPC 插件协议。实施顺序建议 M7-1 终端 → M7-2 Vim → M7-3 插件 → M7-4 SSH remote，待作者确认关键取舍后分批落地。
+- 设计稿已出（12-23）：`docs/design/流星语言WincM7设计-v1.md`。推荐方案：`lxpf::pty` POSIX FFI + 纯 lx VT 终端模型；纯 lx 核心模态 Vim 引擎；系统 OpenSSH + SFTP/PTY/LSP 隧道的 SSH remote 后端；外部进程 stdio JSON-RPC 插件协议。实施顺序建议 M7-1 终端 → M7-2 Vim → M7-3 插件 → M7-4 SSH remote。
+- 进展（12-23 M7-1a）：新增 `packages/lxpf/pty.lx` 与 POSIX PTY C 实现（openpty/fork/setsid/控制终端、argv 直启、非阻塞读写、resize + SIGWINCH、终止/回收），`lxpf::process` 新增 `proc_spawn_argv` 直启；`platform_demo`/`platform_ffi.rs` 覆盖 argv 不经 shell、PTY tty/resize/stty size/写入/cwd+TERM/终止回归；Linux 链接补 `-lutil`；下一步 M7-1b `terminal.lx` 屏幕模型与 VT 解析器。
 
 ## 4. `ui` DSL 使用原则
 

@@ -35,7 +35,8 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | `log.lx` | 即时写 stderr 的日志（`fwrite + fflush`），用于耗时操作进度提示 |
 | `image.lx` | 系统图像解码 `decode_image_rgba(data, width, height)`：macOS ImageIO/CoreGraphics 将常见格式（含 VP8 有损 WebP）解成预乘 RGBA8 返回 `Vec<u8>`；其它平台为空（stub） |
 | `watch.lx` | 文件监视元数据（`file_mtime_ns`/`file_size`，缺失返回 -1），走 `platform.c` 跨平台 `stat` |
-| `process.lx` | 双向管道子进程（`proc_spawn`/`proc_last_error`/`proc_write`/`proc_read`/`proc_is_alive`/`proc_terminate`/`proc_close`），面向 LSP over stdio；POSIX 实现（`/bin/sh -c` 启动，stdin/stdout 管道、stderr 继承），Windows 为 stub |
+| `process.lx` | 双向管道子进程（`proc_spawn`/`proc_spawn_argv`/`proc_last_error`/`proc_write`/`proc_read`/`proc_is_alive`/`proc_terminate`/`proc_close`），面向 LSP over stdio 与插件/远端通道；`proc_spawn` 走 `/bin/sh -c`，`proc_spawn_argv` 用 `execvp` 直启不经 shell（避免参数注入）；POSIX 实现，Windows 为 stub |
+| `pty.lx` | 伪终端（`pty_spawn`/`pty_last_error`/`pty_write`/`pty_read`/`pty_resize`/`pty_is_alive`/`pty_terminate`/`pty_close`），面向 Winc 内置终端；POSIX 用 `openpty` + `fork` + `setsid`/`TIOCSCTTY`，子进程 `execvp` 直启、`TERM=xterm-256color`，非阻塞读写、`TIOCSWINSZ` + `SIGWINCH` 同步窗口尺寸；Windows 为 stub |
 | `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub（`log`/`watch` 元数据等无平台依赖的小工具跨平台可用） |
 | `examples/platform_demo/` | 平台原语冒烟示例 |
 
@@ -72,7 +73,7 @@ let _ = window_destroy(window)
 ## 当前状态与边界
 
 - **macOS**：窗口（可拖拽调整尺寸）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Winc 有损 WebP 预览）均已实现。
-- **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做；`lxpf::process` 在 POSIX（macOS/Linux）可用，Windows 上 `proc_spawn` 返回 null。
+- **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做；`lxpf::process` 与 `lxpf::pty` 在 POSIX（macOS/Linux）可用（Linux 链接 `-lutil`），Windows 上 `proc_spawn`/`pty_spawn` 返回 null。
 - `a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA；其余 macOS 平台事件/窗口/IME 能力已齐备。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
 

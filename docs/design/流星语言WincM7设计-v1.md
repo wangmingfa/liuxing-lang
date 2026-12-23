@@ -217,6 +217,15 @@
 每批完成标准沿用仓库约定：实现 + 示例/回归 + 设计稿/README/`PROGRESS.md`/看板同笔提交，六条门禁全绿，
 合入本地 `main`（本机无 remote 时不 push），一个任务一个 worktree。
 
+### 实施进展
+
+- **M7-1a（12-23 已落地）**：新增 `packages/lxpf/pty.lx` 与 `platform.c` POSIX PTY 实现（`openpty` + `fork` +
+  `setsid`/`TIOCSCTTY`、`argv` 直启、`TERM=xterm-256color`/`COLORTERM=truecolor`、非阻塞读写、
+  `TIOCSWINSZ` + `SIGWINCH` resize、`SIGHUP`/`SIGTERM`→`SIGKILL` 终止与回收）；`lxpf::process` 新增
+  `proc_spawn_argv`（`execvp` 直启不经 shell）；Linux 链接补 `-lutil`；`platform_demo` 新增 argv/PTY
+  真实调用（tty、resize 后 `stty size`、写入读取、cwd/TERM、终止）并由 `platform_ffi.rs` 覆盖。
+  剩余：Windows PTY stub 后续待认领；M7-1b 终端模型与 M7-1c 面板待实现。
+
 ## 5. 关键接口草案（文字约定）
 
 - `lxpf::pty`：

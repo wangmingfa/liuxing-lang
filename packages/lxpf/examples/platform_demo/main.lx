@@ -26,12 +26,22 @@ use lxpf::a11y::A11yNodeFfi
 use lxpf::watch::file_mtime_ns
 use lxpf::watch::file_size
 use lxpf::process::proc_spawn
+use lxpf::process::proc_spawn_argv
 use lxpf::process::proc_last_error
 use lxpf::process::proc_write
 use lxpf::process::proc_read
 use lxpf::process::proc_is_alive
 use lxpf::process::proc_close
+use lxpf::pty::pty_spawn
+use lxpf::pty::pty_last_error
+use lxpf::pty::pty_write
+use lxpf::pty::pty_read
+use lxpf::pty::pty_resize
+use lxpf::pty::pty_is_alive
+use lxpf::pty::pty_terminate
+use lxpf::pty::pty_close
 use core::file::write_string
+use core::http::bytes_to_str
 
 fn main() {
     // 1. 窗口
@@ -128,4 +138,121 @@ fn main() {
     }
     let bad = proc_spawn("")
     println(`s=process bad=${bad == null} err=${proc_last_error().len() > 0}`)
+
+    // 9. argv 直启子进程：不经 shell，$HOME 保持字面量
+    let mut av: Vec<str> = Vec::new()
+    av.push("/bin/echo")
+    av.push("argv-ok")
+    av.push("$HOME")
+    let ap = proc_spawn_argv(av)
+    println(`s=argv spawned=${ap != null}`)
+    if ap != null {
+        let mut b: Vec<u8> = Vec::new()
+        let mut k = 0usize
+        while k < 128usize {
+            b.push(0u8)
+            k = k + 1usize
+        }
+        let mut got = 0i64
+        while got < 20i64 {
+            let n = proc_read(ap, &mut b[..], 500)
+            if n <= 0i64 {
+                break
+            }
+            got = got + n
+        }
+        let text = bytes_to_str(&b[0..got as usize])
+        println(`s=argv read=${got} ok=${text == "argv-ok $HOME\n"}`)
+        println(`s=argv close=${proc_close(ap)}`)
+    }
+    let mut bv: Vec<str> = Vec::new()
+    bv.push("")
+    let bp = proc_spawn_argv(bv)
+    println(`s=argv bad=${bp == null} err=${proc_last_error().len() > 0}`)
+
+    // 10. PTY：真实 TTY、resize、写入读取、EOF 与终止
+    let mut pv: Vec<str> = Vec::new()
+    pv.push("/bin/sh")
+    pv.push("-c")
+    pv.push("if [ -t 0 ]; then echo isatty=1; else echo isatty=0; fi; read line; stty size; echo got:$line")
+    let pt = pty_spawn(pv, "", 30, 100)
+    println(`s=pty spawned=${pt != null}`)
+    if pt != null {
+        println(`s=pty resize=${pty_resize(pt, 110, 37)}`)
+        let msg = "pty-input\n".to_bytes()
+        println(`s=pty write=${pty_write(pt, &msg[..])}`)
+        let mut buf: Vec<u8> = Vec::new()
+        let mut r = 0usize
+        while r < 512usize {
+            buf.push(0u8)
+            r = r + 1usize
+        }
+        let mut total = 0usize
+        let mut outb: Vec<u8> = Vec::new()
+        let mut loops = 0
+        while loops < 50 {
+            let n = pty_read(pt, &mut buf[..], 500)
+            if n <= 0i64 {
+                break
+            }
+            let mut j = 0usize
+            while j < n as usize {
+                outb.push(buf[j])
+                j = j + 1usize
+            }
+            total = total + n as usize
+            loops = loops + 1
+        }
+        let out = bytes_to_str(&outb[..])
+        println(`s=pty bytes=${total} isatty=${out.contains("isatty=1")}`)
+        println(`s=pty size_ok=${out.contains("37 110")} echoed=${out.contains("got:pty-input")}`)
+        println(`s=pty alive_after=${pty_is_alive(pt)}`)
+        println(`s=pty close=${pty_close(pt)}`)
+    }
+    let mut badv: Vec<str> = Vec::new()
+    badv.push("")
+    let badp = pty_spawn(badv, "", 80, 24)
+    println(`s=pty bad=${badp == null} err=${pty_last_error().len() > 0}`)
+
+    let mut cv: Vec<str> = Vec::new()
+    cv.push("/bin/sh")
+    cv.push("-c")
+    cv.push("echo term=$TERM; pwd")
+    let cp = pty_spawn(cv, "/tmp", 80, 24)
+    println(`s=pty cwd_spawned=${cp != null}`)
+    if cp != null {
+        let mut cbuf: Vec<u8> = Vec::new()
+        let mut ci = 0usize
+        while ci < 256usize {
+            cbuf.push(0u8)
+            ci = ci + 1usize
+        }
+        let mut coutb: Vec<u8> = Vec::new()
+        let mut cloops = 0
+        while cloops < 20 {
+            let n = pty_read(cp, &mut cbuf[..], 500)
+            if n <= 0i64 {
+                break
+            }
+            let mut cj = 0usize
+            while cj < n as usize {
+                coutb.push(cbuf[cj])
+                cj = cj + 1usize
+            }
+            cloops = cloops + 1
+        }
+        let cout = bytes_to_str(&coutb[..])
+        println(`s=pty env_ok=${cout.contains("term=xterm-256color")} cwd_ok=${cout.contains("tmp")}`)
+        println(`s=pty cwd_close=${pty_close(cp)}`)
+    }
+
+    let mut tv: Vec<str> = Vec::new()
+    tv.push("/bin/sleep")
+    tv.push("30")
+    let tp = pty_spawn(tv, "", 80, 24)
+    println(`s=pty term_spawned=${tp != null}`)
+    if tp != null {
+        let tr = pty_terminate(tp)
+        println(`s=pty terminate=${tr} term_alive=${pty_is_alive(tp)} term_close=${pty_close(tp)}`)
+    }
 }

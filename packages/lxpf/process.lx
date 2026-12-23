@@ -4,9 +4,14 @@
 // 命令经 `/bin/sh -c` 启动。v1 仅 POSIX（macOS/Linux）；Windows 上 spawn 返回 null，
 // 其它操作返回 -1。句柄生命周期由调用方管理：结束时调用 proc_close（或 proc_terminate）。
 
-/// 启动子进程；失败返回 null，错误文本经 proc_last_error 读取。
+/// 启动子进程（经 `/bin/sh -c`）；失败返回 null，错误文本经 proc_last_error 读取。
 #[ffi(symbol = "lxpf_proc_spawn", borrow = ["command"])]
 pub extern fn proc_spawn(command: str): Ptr<()>;
+
+/// 按 argv 直接启动子进程（POSIX `execvp`，不经过 shell，避免参数注入）。
+/// argv[0] 为可执行文件名或绝对路径，后续元素为参数；失败返回 null。
+#[ffi(symbol = "lxpf_proc_spawn_argv", borrow = ["argv"])]
+pub extern fn proc_spawn_argv(argv: Vec<str>): Ptr<()>;
 
 /// 最近一次 spawn 失败原因（成功启动后为空串）。
 #[ffi(symbol = "lxpf_proc_last_error")]
