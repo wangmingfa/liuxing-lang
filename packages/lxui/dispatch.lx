@@ -418,6 +418,115 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
     }
 }
 
+
+fn set_scroll_by_id(w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, target: u64, y: f32) {
+    let i = *cursor
+    *cursor = i + 1u32
+    if i >= tree.nodes.len() as u32 {
+        return
+    }
+    if tree.nodes[i as usize].id.raw == target {
+        w.scroll_y = y as i32
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        set_scroll_by_id(&mut w.children[k], tree, cursor, target, y)
+        k = k + 1
+    }
+}
+
+fn get_scroll_by_id(w: &Widget, tree: &LayoutTree, cursor: &mut u32, target: u64): f32 {
+    let i = *cursor
+    *cursor = i + 1u32
+    if i >= tree.nodes.len() as u32 {
+        return 0.0f32
+    }
+    if tree.nodes[i as usize].id.raw == target {
+        return w.scroll_y as f32
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        let v = get_scroll_by_id(&w.children[k], tree, cursor, target)
+        if v != 0.0f32 {
+            return v
+        }
+        k = k + 1
+    }
+    return 0.0f32
+}
+
+/// 启动/更新平滑滚动到目标节点滚动容器的 y 偏移（motion=false 或容器未启用 scroll_smooth 时立即跳转）。
+pub fn scroll_smooth_to(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, target: u64, y: f32, motion: bool) {
+    let mut cur: u32 = 0u32
+    let from = get_scroll_by_id(& * root, tree, &mut cur, target)
+    let mut smooth = false
+    // 通过一次遍历确认目标启用 scroll_smooth
+    let mut cur2: u32 = 0u32
+    if find_scroll_smooth(& * root, tree, &mut cur2, target) {
+        smooth = true
+    }
+    if !motion || !smooth {
+        let mut cur3: u32 = 0u32
+        set_scroll_by_id(&mut * root, tree, &mut cur3, target, y)
+        state.glide_active = false
+        return
+    }
+    state.glide_active = true
+    state.glide_id = target
+    state.glide_from = from
+    state.glide_to = y
+    state.glide_shown = from
+    state.glide_progress = 0.0f32
+}
+
+fn find_scroll_smooth(w: &Widget, tree: &LayoutTree, cursor: &mut u32, target: u64): bool {
+    let i = *cursor
+    *cursor = i + 1u32
+    if i >= tree.nodes.len() as u32 {
+        return false
+    }
+    if tree.nodes[i as usize].id.raw == target {
+        return w.scroll_smooth
+    }
+    let n = w.children.len()
+    let mut k: usize = 0
+    while k < n {
+        if find_scroll_smooth(&w.children[k], tree, cursor, target) {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn advance_glide(state: &mut InputState, root: &mut Widget, tree: &LayoutTree) {
+    if !state.glide_active {
+        return
+    }
+    if state.pressed_left {
+        state.glide_active = false
+        return
+    }
+    let mut p = state.glide_progress + 0.06f32
+    if p >= 1.0f32 {
+        p = 1.0f32
+    }
+    let inv = 1.0f32 - p
+    let ease = 1.0f32 - inv * inv * inv
+    let val = state.glide_from + (state.glide_to - state.glide_from) * ease
+    state.glide_progress = p
+    state.glide_shown = val
+    let mut cur: u32 = 0u32
+    set_scroll_by_id(&mut * root, tree, &mut cur, state.glide_id, val)
+    if p >= 1.0f32 {
+        state.glide_active = false
+    } else {
+        state.repaint = true
+    }
+}
+
 /// 重算命中链（指针位置变化后调用）。
 pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
     let hit = tree.hit_test(state.px, state.py)
@@ -640,6 +749,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     process_events(&mut * state, tree, events)
     update_hover(&mut * state, tree)
     update_drag(&mut * state, & * root, tree)
+    advance_glide(&mut * state, &mut * root, tree)
 
     let mut focusables: Vec<u64> = Vec::new()
     let mut holders: Vec<u64> = Vec::new()

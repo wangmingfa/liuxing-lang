@@ -1,0 +1,92 @@
+// lxui 阶段 8 测试移植：平滑滚动（对照 cpui scroll_smooth.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_scroll_smooth/main.lx
+
+use lxui::dispatch::dispatch
+use lxui::dispatch::scroll_smooth_to
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::MouseButton
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn list(): Widget {
+    let mut rows: Vec<Widget> = Vec::new()
+    let mut i: usize = 0
+    while i < 100usize {
+        rows.push(Widget::text(Style::default(), "Row", 14.0f32, lxui::color::Color::black()))
+        i = i + 1
+    }
+    return Widget::container(Style::column().w(400.0f32).h(300.0f32).overflow_hidden(), rows).scroll_smooth()
+}
+
+fn main() {
+    let mut ok = true
+    // 1) 平滑滚动逐帧逼近目标并最终停止。
+    let mut root = list()
+    let tree = layout_widget(&root, 400.0f32, 300.0f32)
+    let id = tree.nodes[0].id.raw
+    let mut st = InputState::new()
+    scroll_smooth_to(&mut st, &mut root, &tree, id, 1500.0f32, true)
+    if root.scroll_y != 0 || !st.glide_active { ok = false }
+    let empty: Vec<Event> = Vec::new()
+    dispatch(&mut st, &mut root, &tree, &empty)
+    if root.scroll_y <= 0 || root.scroll_y >= 1500 || !st.glide_active || !st.repaint { ok = false }
+    let mut n: usize = 0
+    while n < 30usize {
+        dispatch(&mut st, &mut root, &tree, &empty)
+        n = n + 1
+    }
+    if root.scroll_y != 1500 || st.glide_active { ok = false }
+
+    // 2) 无动效时立即跳转。
+    let mut root2 = list()
+    let tree2 = layout_widget(&root2, 400.0f32, 300.0f32)
+    let id2 = tree2.nodes[0].id.raw
+    let mut st2 = InputState::new()
+    scroll_smooth_to(&mut st2, &mut root2, &tree2, id2, 1500.0f32, false)
+    if root2.scroll_y != 1500 || st2.glide_active { ok = false }
+
+    // 3) 按下停止滑动且不会继续回来。
+    let mut root3 = list()
+    let tree3 = layout_widget(&root3, 400.0f32, 300.0f32)
+    let id3 = tree3.nodes[0].id.raw
+    let mut st3 = InputState::new()
+    scroll_smooth_to(&mut st3, &mut root3, &tree3, id3, 1500.0f32, true)
+    dispatch(&mut st3, &mut root3, &tree3, &empty)
+    dispatch(&mut st3, &mut root3, &tree3, &empty)
+    let stopped = root3.scroll_y
+    let mut press: Vec<Event> = Vec::new()
+    press.push(Event::Press { button: MouseButton::Left, x: 100.0f32, y: 100.0f32, time: 0.0 })
+    dispatch(&mut st3, &mut root3, &tree3, &press)
+    let mut rel: Vec<Event> = Vec::new()
+    rel.push(Event::Release { button: MouseButton::Left, x: 100.0f32, y: 100.0f32, time: 0.1 })
+    dispatch(&mut st3, &mut root3, &tree3, &rel)
+    let mut k: usize = 0
+    while k < 20usize {
+        dispatch(&mut st3, &mut root3, &tree3, &empty)
+        k = k + 1
+    }
+    if st3.glide_active || root3.scroll_y != stopped || root3.scroll_y == 1500 { ok = false }
+
+    // 4) 两个滚动容器同时平滑滚动都到达目标。
+    let mut r4 = list()
+    let mut l4 = list()
+    let t4 = layout_widget(&r4, 400.0f32, 300.0f32)
+    let t5 = layout_widget(&l4, 400.0f32, 300.0f32)
+    let id4 = t4.nodes[0].id.raw
+    let id5 = t5.nodes[0].id.raw
+    let mut s4 = InputState::new()
+    scroll_smooth_to(&mut s4, &mut r4, &t4, id4, 900.0f32, true)
+    let mut s5 = InputState::new()
+    scroll_smooth_to(&mut s5, &mut l4, &t5, id5, 1200.0f32, true)
+    let mut z: usize = 0
+    while z < 30usize {
+        dispatch(&mut s4, &mut r4, &t4, &empty)
+        dispatch(&mut s5, &mut l4, &t5, &empty)
+        z = z + 1
+    }
+    if r4.scroll_y != 900 || l4.scroll_y != 1200 { ok = false }
+
+    if ok { println("scroll_smooth=ok") } else { println("scroll_smooth=bad") }
+}

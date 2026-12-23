@@ -874,3 +874,5 @@ env.sh                非交互 shell 的工具链路径
 183. lxui 指针拖放（阈值、放置目标悬停/相对坐标、放置结果、Escape 取消、拖出窗口），新增 `stage8_pointer_dnd` 示例与回归。
 
 184. lxui 子树变换绘制（scale/translate 嵌套合成、视口裁剪、非有限值清理、Overlay 重置），新增 `stage8_transform` 示例与回归。
+
+185. lxui 平滑滚动（滚动容器标记、缓动滚动、无动效立即跳转、按下取消、多容器并行），新增 `stage8_scroll_smooth` 示例与回归。

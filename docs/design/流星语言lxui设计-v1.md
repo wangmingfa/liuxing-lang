@@ -1700,3 +1700,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - 非有限或超界的 scale 回退 1、translate 回退 0，非有限 scale 经 `effective` 清理；嵌套变换可正确合成（0.5 × 2 = 1.0，原点位移叠加）；
 - 说明：本轮只覆盖绘制层变换；指针命中、焦点、滚动与浮层锚点尚未做逆变换映射，登记为后续边界；
 - 新增示例 `packages/lxui/examples/stage8_transform`（`transform=ok`）与回归。
+
+### 7.128 平滑滚动（scroll_smooth）
+
+对照 cpui `scroll_smooth.rs` 落地平滑滚动：
+
+- `Widget::scroll_smooth()` 标记滚动容器；`dispatch::scroll_smooth_to(state, root, tree, target, y, motion)` 启动缓动滚动（EaseOutCubic，每帧 0.06 进度），逐帧把目标滚动容器的 `scroll_y` 推进到目标并置 `repaint`；
+- `motion=false` 或目标未启用 `scroll_smooth` 时立即跳转；`InputState` 记录 `glide_active/glide_id/glide_from/glide_to/glide_shown/glide_progress`；
+- 指针按下取消当前滚动动画且不会恢复；多容器可同时平滑滚动到各自目标；
+- 新增示例 `packages/lxui/examples/stage8_scroll_smooth`（`scroll_smooth=ok`）与回归。

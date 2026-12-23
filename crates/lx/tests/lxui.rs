@@ -2527,3 +2527,8 @@ fn stage8_pointer_dnd_ports_cpui_pointer_dnd_assertions() {
 fn stage8_transform_ports_cpui_transform_paint_assertions() {
     run_lxui_demo("stage8_transform", &["transform=ok"]);
 }
+
+#[test]
+fn stage8_scroll_smooth_ports_cpui_scroll_smooth_assertions() {
+    run_lxui_demo("stage8_scroll_smooth", &["scroll_smooth=ok"]);
+}

@@ -506,6 +506,8 @@ pub struct Widget {
     pub drag_payload: str,
     /// 是否可作为放置目标。
     pub drop_target: bool,
+    /// 平滑滚动（配合 scroll_smooth_to 使用）。
+    pub scroll_smooth: bool,
     /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
     pub password: bool,
     /// 密码可切换明文/密文：右侧显示 eye/eye_off 按钮（对齐 cpui `TextInput::revealable`）。
@@ -675,6 +677,7 @@ impl Widget {
             field_error_msg: "",
             drag_payload: "",
             drop_target: false,
+            scroll_smooth: false,
             password: false,
             revealable: false,
             revealed: false,
@@ -1151,6 +1154,13 @@ impl Widget {
     }
 
     /// 指针穿透：命中测试跳过本节点，点击落到父节点（对齐 cpui `icon_leaf`）。
+    /// 启用平滑滚动。
+    fn scroll_smooth(self): Widget {
+        let mut w = self
+        w.scroll_smooth = true
+        return w
+    }
+
     /// 设为拖拽源，携带字符串载荷。
     fn draggable(self, payload: str): Widget {
         let mut w = self

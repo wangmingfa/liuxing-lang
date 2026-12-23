@@ -337,6 +337,13 @@ pub struct InputState {
     pub dragging_outside: bool,
     /// 在窗口外释放的拖出载荷。
     pub drag_detached: str,
+    /// 平滑滚动动画状态。
+    pub glide_active: bool,
+    pub glide_id: u64,
+    pub glide_from: f32,
+    pub glide_to: f32,
+    pub glide_shown: f32,
+    pub glide_progress: f32,
     /// 首选列所属的编辑控件 id。
     pub goal_id: u64,
     /// 本帧复制到剪贴板的文本（帧首清空；复制时写入，对齐 cpui 帧输出 `ctx.clipboard`）。
@@ -463,6 +470,12 @@ impl InputState {
             drag_drop_to: Option::None,
             dragging_outside: false,
             drag_detached: "",
+            glide_active: false,
+            glide_id: 0u64,
+            glide_from: 0.0f32,
+            glide_to: 0.0f32,
+            glide_shown: 0.0f32,
+            glide_progress: 0.0f32,
             goal_id: 0u64,
             clipboard: "",
             copied: false,
