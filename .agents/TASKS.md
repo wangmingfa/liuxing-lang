@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M7 远端终端鼠标/窗口尺寸与插件 OS 级沙箱；Winc M6 PDF TrueType/CFF、软蒙版复杂 Form、ODF 多页；lxui 其余 cpui 集成测试主题、文本输入剩余、富文本样式剩余、截断省略号边界 | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
 

@@ -1,0 +1,95 @@
+// lxui 阶段 8 测试移植第二十五批：截断省略号边界剩余（对照 cpui wrap.rs / rich_text.rs）
+// 覆盖：按墨迹轮廓挤压 ASCII 标点、窄容器省略号按可用宽度压缩、ASCII kerning、
+// RTL 逐字形镜像（括号等）、挤压/RTL 下的逐字素偏移。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_ellipsis_more/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::font::glyph_rows
+use lxui::font::ink_squeeze_between
+use lxui::font::kern_between
+use lxui::font::mirror_codepoint
+use lxui::font::mirror_rows
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::text::graphemes
+use lxui::textlayout::layout_lines_ex
+use lxui::textlayout::line_offsets
+use lxui::textlayout::paragraph_rtl
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    if d < 0.0f32 {
+        return -d < 0.01f32
+    }
+    return d < 0.01f32
+}
+
+fn dark_in(b: &Bitmap, x0: i32, x1: i32): i32 {
+    let mut n = 0i32
+    let mut x = x0
+    while x < x1 {
+        let mut y = 0i32
+        while y < b.height {
+            let p = b.get_raw(x, y)
+            if (p.0 as i32) < 128 {
+                n = n + 1
+            }
+            y = y + 1
+        }
+        x = x + 1
+    }
+    return n
+}
+
+fn main() {
+    let theme = Theme::light()
+
+    // ---- 1. 按墨迹轮廓挤压 ASCII 标点：「.,」比正常宽度窄 ----
+    let ink = ink_squeeze_between(".", ",", 10.0f32, 1.0f32)
+    let g = graphemes(".,")
+    let (ls, _) = layout_lines_ex(&g, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let w = ls[0].width
+    println(`ink_squeeze neg=${ink < 0.0f32} tight=${w < 11.99f32}`)
+
+    // ---- 2. 窄容器省略号：宽度小于省略号宽度时按容器压缩，不越界 ----
+    let ng = graphemes("abcdef")
+    let (nl, ntr) = layout_lines_ex(&ng, 10.0f32, 1.0f32, 3.0f32, true, 0.0f32, 1u32)
+    let nb = render_widget(&Widget::text_wrap(Style::default().w(3.0f32), "abcdef", 10.0f32, Color::black(), 1u32), 3.0f32, 12.0f32, Color::white(), &theme, 1.0f32)
+    let in_box = dark_in(&nb, 0, nb.width)
+    println(`narrow_ell trunc=${ntr} fit=${near(nl[0].width, 3.0f32)} drawn=${in_box > 0}`)
+
+    // ---- 3. ASCII kerning：AV 比 AA 窄，偏移逐字素收紧 ----
+    let kav = kern_between("A", "V", 10.0f32, 1.0f32)
+    let kaa = kern_between("A", "A", 10.0f32, 1.0f32)
+    let gv = graphemes("AV")
+    let ga = graphemes("AA")
+    let (lv, _) = layout_lines_ex(&gv, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let (la, _) = layout_lines_ex(&ga, 10.0f32, 1.0f32, 100.0f32, false, 0.0f32, 0u32)
+    let offv = line_offsets(&gv, 0, 2, 10.0f32, 1.0f32, 0.0f32, false)
+    println(`kern av=${kav < 0.0f32 && kaa == 0.0f32} narrower=${lv[0].width < la[0].width && near(offv[1], 6.0f32 - 0.6f32)}`)
+
+    // ---- 4. RTL 逐字形镜像：括号映射并水平翻转点阵 ----
+    let cp_open = 0x28u32
+    let cp_close = 0x29u32
+    let mapped = mirror_codepoint(cp_open) == cp_close && mirror_codepoint(cp_close) == cp_open
+    let rows = glyph_rows(cp_open)
+    let mirrored = mirror_rows(rows)
+    let involution = mirror_rows(mirrored) == rows
+    let differs = mirrored != rows
+    let rg = graphemes("א(")
+    let is_rtl = paragraph_rtl(&rg, 0)
+    let rtl_bmp = render_widget(&Widget::text(Style::default().w(60.0f32), "א(", 12.0f32, Color::black()), 60.0f32, 20.0f32, Color::white(), &theme, 1.0f32)
+    println(`rtl_mirror map=${mapped} flip=${differs && involution} dir=${is_rtl} drawn=${dark_in(&rtl_bmp, 0, 60) > 0}`)
+
+    // ---- 5. 挤压与 RTL 下的逐字素偏移：全角标点挤压、RTL 倒序偏移一致 ----
+    let gs = graphemes("。」")
+    let o = line_offsets(&gs, 0, 2, 10.0f32, 1.0f32, 0.0f32, false)
+    let rtl_gs = graphemes("אב")
+    let ro = line_offsets(&rtl_gs, 0, 2, 10.0f32, 1.0f32, 0.0f32, true)
+    println(`offsets squeeze=${near(o[0], 0.0f32) && near(o[1], 5.0f32)} rtl_order=${near(ro[0], 10.0f32) && near(ro[1], 0.0f32)}`)
+}

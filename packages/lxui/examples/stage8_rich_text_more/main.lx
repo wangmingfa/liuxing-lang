@@ -1,0 +1,147 @@
+// lxui 阶段 8 测试移植第二十四批：富文本样式剩余（对照 cpui rich_text.rs）
+// 覆盖：粗体独立字重字形与复用缓存、行内代码/标签左右 padding、
+// 链接/标签 hover / pressed / 焦点环。
+//
+// 运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_rich_text_more/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::font::glyph_rows
+use lxui::font::glyph_rows_bold
+use lxui::paint::clear_glyph_cache
+use lxui::paint::glyph_cache_len
+use lxui::paint::register_glyph
+use lxui::paint::register_glyph_weight
+use lxui::paint::render_widget
+use lxui::style::Align
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Content
+use lxui::widget::SpanKind
+use lxui::widget::TextSpan
+use lxui::widget::Widget
+
+fn make_span(text: str, color: Color, bold: bool, kind: SpanKind): TextSpan {
+    return TextSpan { text: text, color: color, bold: bold, underline: false, background: Option::None, italic: false, strike: false, kind: kind }
+}
+
+fn render_spans(spans: Vec<TextSpan>, w: f32, h: f32, theme: &Theme, hovered: bool, pressed: bool, focused: bool): Bitmap {
+    let mut wd = Widget::new(Style::default().w(w).text_align(Align::Center), Content::RichText { spans: spans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
+    wd.hovered = hovered
+    wd.pressed = pressed
+    wd.focused = focused
+    return render_widget(&wd, w, h, Color::white(), theme, 1.0f32)
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn dark_count(b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < b.height {
+        let mut x = 0i32
+        while x < b.width {
+            let p = b.get_raw(x, y)
+            if (p.0 as i32) < 128 && (p.1 as i32) < 128 && (p.2 as i32) < 128 {
+                n = n + 1
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn main() {
+    let theme = Theme::light()
+
+    // ---- 1. 粗体：独立字重轮廓加厚，不再靠重复绘制 ----
+    let mut normal: Vec<TextSpan> = Vec::new()
+    normal.push(make_span("A", Color::black(), false, SpanKind::Text))
+    let mut bolded: Vec<TextSpan> = Vec::new()
+    bolded.push(make_span("A", Color::black(), true, SpanKind::Text))
+    let nb = render_spans(normal, 60.0f32, 30.0f32, &theme, false, false, false)
+    let bb = render_spans(bolded, 60.0f32, 30.0f32, &theme, false, false, false)
+    println(`bold_ink=${dark_count(&bb) > dark_count(&nb)} rows_differ=${glyph_rows_bold(0x41u32) != glyph_rows(0x41u32)}`)
+
+    // ---- 2. 注册真实粗体字形拥有独立缓存条目 ----
+    clear_glyph_cache()
+    let mut thin: Vec<u8> = Vec::new()
+    let mut thick: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < 16usize {
+        thin.push(0u8)
+        thick.push(255u8)
+        i = i + 1
+    }
+    thin[5] = 255u8
+    let ok1 = register_glyph(65, 4, 4, &thin[..])
+    let ok2 = register_glyph_weight(65, 1, 4, 4, &thick[..])
+    let mut gn: Vec<TextSpan> = Vec::new()
+    gn.push(make_span("A", Color::black(), false, SpanKind::Text))
+    let mut gb: Vec<TextSpan> = Vec::new()
+    gb.push(make_span("A", Color::black(), true, SpanKind::Text))
+    let rn = render_spans(gn, 40.0f32, 30.0f32, &theme, false, false, false)
+    let rb = render_spans(gb, 40.0f32, 30.0f32, &theme, false, false, false)
+    println(`weight_cache=${ok1 && ok2 && glyph_cache_len() == 2} weight_ink=${dark_count(&rb) > dark_count(&rn)}`)
+    clear_glyph_cache()
+
+    // ---- 3. 行内代码 / 标签左右 padding ----
+    let mut cs: Vec<TextSpan> = Vec::new()
+    cs.push(make_span("AA", Color::black(), false, SpanKind::Code))
+    let cb = render_spans(cs, 100.0f32, 30.0f32, &theme, false, false, false)
+    let muted = theme.muted.to_rgba8()
+    let cp_l = cb.get_raw(38, 10)
+    let cp_o = cb.get_raw(33, 10)
+    let mut ts: Vec<TextSpan> = Vec::new()
+    ts.push(make_span("  ", Color::black(), false, SpanKind::Tag))
+    let tb = render_spans(ts, 100.0f32, 30.0f32, &theme, false, false, false)
+    let sec = theme.secondary.to_rgba8()
+    let tp_l = tb.get_raw(35, 10)
+    let tp_o = tb.get_raw(30, 10)
+    println(`code_pad=${cp_l.0 == muted.0 && cp_l.1 == muted.1 && cp_l.2 == muted.2 && cp_o.0 == 255} tag_pad=${tp_l.0 == sec.0 && tp_l.1 == sec.1 && tp_l.2 == sec.2 && tp_o.0 == 255}`)
+
+    // ---- 4. 链接 / 标签 hover、pressed、焦点环 ----
+    let mut ls: Vec<TextSpan> = Vec::new()
+    ls.push(make_span("link", Color::black(), false, SpanKind::Link))
+    let base = render_spans(ls, 120.0f32, 30.0f32, &theme, false, false, false)
+    let mut lh: Vec<TextSpan> = Vec::new()
+    lh.push(make_span("link", Color::black(), false, SpanKind::Link))
+    let hov = render_spans(lh, 120.0f32, 30.0f32, &theme, true, false, false)
+    let mut lp: Vec<TextSpan> = Vec::new()
+    lp.push(make_span("link", Color::black(), false, SpanKind::Link))
+    let prs = render_spans(lp, 120.0f32, 30.0f32, &theme, false, true, false)
+    let mut lf: Vec<TextSpan> = Vec::new()
+    lf.push(make_span("link", Color::black(), false, SpanKind::Link))
+    let foc = render_spans(lf, 120.0f32, 30.0f32, &theme, false, false, true)
+    let mut tg: Vec<TextSpan> = Vec::new()
+    tg.push(make_span("tag", Color::black(), false, SpanKind::Tag))
+    let tbase = render_spans(tg, 120.0f32, 30.0f32, &theme, false, false, false)
+    let mut tgh: Vec<TextSpan> = Vec::new()
+    tgh.push(make_span("tag", Color::black(), false, SpanKind::Tag))
+    let thov = render_spans(tgh, 120.0f32, 30.0f32, &theme, true, false, false)
+    let mut tgp: Vec<TextSpan> = Vec::new()
+    tgp.push(make_span("tag", Color::black(), false, SpanKind::Tag))
+    let tprs = render_spans(tgp, 120.0f32, 30.0f32, &theme, false, true, false)
+    let mut tgf: Vec<TextSpan> = Vec::new()
+    tgf.push(make_span("tag", Color::black(), false, SpanKind::Tag))
+    let tfoc = render_spans(tgf, 120.0f32, 30.0f32, &theme, false, false, true)
+    println(`link_states=${diff_count(&base, &hov) > 0 && diff_count(&base, &prs) > 0 && diff_count(&base, &foc) > 0} tag_states=${diff_count(&tbase, &thov) > 0 && diff_count(&tbase, &tprs) > 0 && diff_count(&tbase, &tfoc) > 0}`)
+}

@@ -20,6 +20,9 @@ use @color::Color
 use @font::first_codepoint
 use @font::glyph_pixel
 use @font::glyph_rows
+use @font::glyph_rows_bold
+use @font::mirror_codepoint
+use @font::mirror_rows
 use @font::grapheme_advance
 use @font::has_glyph
 use @font::line_height
@@ -66,6 +69,7 @@ use @widget::ImageFit
 use @widget::ImageScale
 use @widget::SpanKind
 use @widget::Widget
+use @widget::editing_text_with_preedit
 use @widget::mask_text
 use @widget::reveal_button_rect
 use @widget::spans_text
@@ -769,6 +773,7 @@ fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
 
 struct GlyphEntry {
     cp: i32,
+    weight: i32,
     width: i32,
     height: i32,
     alpha: Vec<u8>,
@@ -791,6 +796,12 @@ pub fn glyph_cache_len(): i32 {
 /// 注册平台光栅化字形：`alpha` 为行主序、自上而下的 8-bit 覆盖位图（长度至少 `width * height`），
 /// 绘制时按目标字素格缩放并作为取字形入口替换内置点阵；同码点覆盖旧条目，超出上限淘汰最旧条目。
 pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
+    return register_glyph_weight(cp, 0, width, height, alpha)
+}
+
+/// 注册指定字重（0 = 常规，1 = 粗体）的平台字形位图；粗体拥有独立缓存条目，
+/// 平台字体可提供真实粗体字形，未提供时绘制层对常规字形做轮廓加厚。
+pub fn register_glyph_weight(cp: i32, weight: i32, width: i32, height: i32, alpha: &[u8]): bool {
     if width <= 0 || height <= 0 {
         return false
     }
@@ -800,7 +811,7 @@ pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
     }
     let mut i: usize = 0
     while i < glyph_cache.len() {
-        if glyph_cache[i].cp == cp {
+        if glyph_cache[i].cp == cp && glyph_cache[i].weight == weight {
             let _ = glyph_cache.remove(i)
         } else {
             i = i + 1
@@ -815,14 +826,25 @@ pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
         data.push(alpha[j as usize])
         j = j + 1
     }
-    glyph_cache.push(GlyphEntry { cp: cp, width: width, height: height, alpha: data })
+    glyph_cache.push(GlyphEntry { cp: cp, weight: weight, width: width, height: height, alpha: data })
     return true
 }
 
 fn find_glyph(cp: i32): i32 {
     let mut i = 0
     while i < glyph_cache.len() as i32 {
-        if glyph_cache[i as usize].cp == cp {
+        if glyph_cache[i as usize].cp == cp && glyph_cache[i as usize].weight == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn find_glyph_weight(cp: i32, weight: i32): i32 {
+    let mut i = 0
+    while i < glyph_cache.len() as i32 {
+        if glyph_cache[i as usize].cp == cp && glyph_cache[i as usize].weight == weight {
             return i
         }
         i = i + 1
@@ -831,7 +853,7 @@ fn find_glyph(cp: i32): i32 {
 }
 
 /// 用已注册的 8-bit alpha 字形位图绘制一个字形格（4×4 超采样）。
-fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color, italic: bool) {
+fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color, italic: bool, bold: bool, mirror: bool) {
     let ix0 = x.floor() as i32
     let iy0 = y.floor() as i32
     let ix1 = (x + cell_w).ceil() as i32
@@ -853,9 +875,19 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
                         if italic {
                             shear = ((gh - 1 - gy) as f32) * (cell_w / 56.0f32)
                         }
-                        let gx = ((px - x - shear) / cell_w * (gw as f32)).floor() as i32
+                        let mut gx = ((px - x - shear) / cell_w * (gw as f32)).floor() as i32
+                        if mirror && gx >= 0 && gx < gw {
+                            gx = gw - 1 - gx
+                        }
                         if gx >= 0 && gx < gw {
-                            hits = hits + (alpha[(gy * gw + gx) as usize] as i32)
+                            let mut cov = alpha[(gy * gw + gx) as usize] as i32
+                            if bold && gx > 0 {
+                                let prev = alpha[(gy * gw + gx - 1) as usize] as i32
+                                if prev > cov {
+                                    cov = prev
+                                }
+                            }
+                            hits = hits + cov
                         }
                         sx = sx + 1
                     }
@@ -872,7 +904,7 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
 }
 
 /// 文本占位：每个字素画一个圆角块，按字号排布；`wrap` 时在内容宽处折行。
-fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows: u64, color: Color, italic: bool) {
+fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows: u64, color: Color, italic: bool, bold: bool) {
     let ix0 = x.floor() as i32
     let iy0 = y.floor() as i32
     let ix1 = (x + cell_w).ceil() as i32
@@ -895,7 +927,7 @@ fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows:
                             shear = ((7 - gy) as f32) * (cell_w / 56.0f32)
                         }
                         let gx = ((px - x - shear) / cell_w * 8.0f32).floor() as i32
-                        if gx >= 0 && gx < 8 && glyph_pixel(rows, gx, gy) {
+                        if gx >= 0 && gx < 8 && (glyph_pixel(rows, gx, gy) || (bold && gx > 0 && glyph_pixel(rows, gx - 1, gy))) {
                             hits = hits + 1
                         }
                         sx = sx + 1
@@ -913,9 +945,26 @@ fn paint_glyph(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, rows:
 }
 
 fn paint_ellipsis(bmp: &mut Bitmap, x: f32, y: f32, size: f32, scale: f32, color: Color) {
+    paint_ellipsis_w(bmp, x, y, size, scale, color, size * scale)
+}
+
+/// 省略号绘制：可用宽度足够时画 0.8em 宽的圆角点，窄容器下按可用宽度压缩（不越界）。
+fn paint_ellipsis_w(bmp: &mut Bitmap, x: f32, y: f32, size: f32, scale: f32, color: Color, avail: f32) {
     let adv = size * scale
-    let gr = Rect::new(x, y, adv * 0.8f32, adv)
-    let rad = (scale * 1.0f32).min(adv * 0.2f32)
+    let mut ew = adv * 0.8f32
+    if avail < ew {
+        ew = avail
+    }
+    if ew <= 0.0f32 {
+        return
+    }
+    let mut eh = adv
+    if ew < adv * 0.8f32 {
+        eh = ew.max(scale)
+    }
+    let top = y + (adv - eh) * 0.5f32
+    let gr = Rect::new(x, top, ew, eh)
+    let rad = (scale * 1.0f32).min(ew * 0.5f32).min(eh * 0.5f32)
     fill_rounded_rect(&mut * bmp, &gr, rad, color)
 }
 
@@ -987,6 +1036,10 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
     let lh = line_height_with(size, scale, line_h)
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
     let ell = grapheme_advance("…", size, scale)
+    let mut ell_w = ell
+    if rect.width > 0.0f32 && ell_w > rect.width {
+        ell_w = rect.width
+    }
     let mut y = rect.y
     let mut li: usize = 0
     while li < lines.len() {
@@ -1003,7 +1056,7 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
             if line.end > line.start {
                 gap = spacing * scale
             }
-            text_lx = lx + ell + gap
+            text_lx = lx + ell_w + gap
         }
         let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
@@ -1014,13 +1067,18 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
             let x = text_lx + offs[idx - line.start]
             let adv = grapheme_advance(g, size, scale)
             let cp = first_codepoint(g)
+            let mir = rtl && mirror_codepoint(cp) != cp
             let gi = find_glyph(cp as i32)
             if gi >= 0 {
                 let gw = glyph_cache[gi as usize].width
                 let gh = glyph_cache[gi as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, false)
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, mir)
             } else if has_glyph(cp) {
-                paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color, false)
+                let mut rows = glyph_rows(cp)
+                if mir {
+                    rows = mirror_rows(rows)
+                }
+                paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, false, false)
             } else {
                 let gr = Rect::new(x, y, adv * 0.8f32, fs)
                 let rad = (scale * 1.0f32).min(fs * 0.2f32)
@@ -1030,9 +1088,9 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
         }
         if last_trunc {
             if rtl {
-                paint_ellipsis(&mut * bmp, lx, y, size, scale, color)
+                paint_ellipsis_w(&mut * bmp, lx, y, size, scale, color, ell_w)
             } else {
-                paint_ellipsis(&mut * bmp, lx + line.width - ell, y, size, scale, color)
+                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, y, size, scale, color, ell_w)
             }
         }
         y = y + lh
@@ -1066,18 +1124,30 @@ pub fn draw_glyph_at(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, size: i32, color
     }
     let fh = size as f32
     let fw = fh * (gw as f32) / (gh as f32)
-    paint_glyph_bitmap(bmp, x as f32, y as f32, fw, fh, gw, gh, &glyph_cache[gi as usize].alpha, color, false)
+    paint_glyph_bitmap(bmp, x as f32, y as f32, fw, fh, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, false)
     return true
 }
 
-fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32, color: Color, scale: f32, italic: bool) {
-    let gi = find_glyph(cp as i32)
+fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32, color: Color, scale: f32, italic: bool, bold: bool, mirror: bool) {
+    let weight = if bold { 1 } else { 0 }
+    let mut gi = find_glyph_weight(cp as i32, weight)
+    let mut synth_bold = false
+    if gi < 0 && bold {
+        gi = find_glyph(cp as i32)
+        if gi >= 0 {
+            synth_bold = true
+        }
+    }
     if gi >= 0 {
         let gw = glyph_cache[gi as usize].width
         let gh = glyph_cache[gi as usize].height
-        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, italic)
+        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, italic, synth_bold, mirror)
     } else if has_glyph(cp) {
-        paint_glyph(&mut * bmp, x, y, adv, fs, glyph_rows(cp), color, italic)
+        let mut rows = if bold { glyph_rows_bold(cp) } else { glyph_rows(cp) }
+        if mirror {
+            rows = mirror_rows(rows)
+        }
+        paint_glyph(&mut * bmp, x, y, adv, fs, rows, color, italic, false)
     } else {
         let gr = Rect::new(x, y, adv * 0.8f32, fs)
         let rad = (scale * 1.0f32).min(fs * 0.2f32)
@@ -1085,7 +1155,7 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
     }
 }
 
-fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32) {
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool) {
     let fs = size * scale
     if fs <= 0.0f32 || rect.is_empty() {
         return
@@ -1101,6 +1171,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     let mut bg_colors: Vec<Color> = Vec::new()
     let mut bg_radii: Vec<f32> = Vec::new()
     let mut span_lasts: Vec<bool> = Vec::new()
+    let mut span_firsts: Vec<bool> = Vec::new()
+    let mut span_pads: Vec<f32> = Vec::new()
+    let mut span_kinds: Vec<u8> = Vec::new()
     let mut si = 0usize
     while si < spans.len() {
         let sg = graphemes(spans[si].text)
@@ -1116,6 +1189,8 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         }
         let mut ul = spans[si].underline
         let mut rad = 0.0f32
+        let mut pad = 0.0f32
+        let mut kind_id = 0u8
         let is_black = fg.r <= 0.001f32 && fg.g <= 0.001f32 && fg.b <= 0.001f32
         match &spans[si].kind {
             SpanKind::Text => {}
@@ -1125,12 +1200,30 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     hb = true
                 }
                 rad = theme.radius_sm * scale
+                pad = 3.0f32 * scale
+                kind_id = 1u8
             }
             SpanKind::Link => {
                 if is_black {
                     fg = theme.accent
                 }
                 ul = true
+                kind_id = 2u8
+                rad = theme.radius_sm * scale
+                if pressed {
+                    fg = fg.mix(&Color::black(), 0.18f32)
+                    bgc = theme.accent.with_alpha(0.22f32)
+                    hb = true
+                    pad = 2.0f32 * scale
+                } else if hovered {
+                    fg = fg.mix(&Color::white(), 0.22f32)
+                    bgc = theme.accent.with_alpha(0.12f32)
+                    hb = true
+                    pad = 2.0f32 * scale
+                }
+                if focused {
+                    ul = true
+                }
             }
             SpanKind::Tag => {
                 if !hb {
@@ -1141,6 +1234,13 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                     fg = theme.secondary_foreground
                 }
                 rad = lh * 0.5f32
+                pad = 6.0f32 * scale
+                kind_id = 3u8
+                if pressed {
+                    bgc = bgc.mix(&Color::black(), 0.18f32)
+                } else if hovered {
+                    bgc = bgc.mix(&Color::white(), 0.12f32)
+                }
             }
         }
         let mut gi = 0usize
@@ -1155,6 +1255,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             bg_colors.push(bgc)
             bg_radii.push(rad)
             span_lasts.push(gi + 1usize == sg.len())
+            span_firsts.push(gi == 0usize)
+            span_pads.push(pad)
+            span_kinds.push(kind_id)
             gi = gi + 1
         }
         si = si + 1
@@ -1162,6 +1265,10 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
     let lh = line_height_with(size, scale, line_h)
     let (lines, truncated) = layout_lines_ex(&gs, size, scale, rect.width, wrap, spacing, clamp)
     let ell = grapheme_advance("…", size, scale)
+    let mut ell_w = ell
+    if rect.width > 0.0f32 && ell_w > rect.width {
+        ell_w = rect.width
+    }
     let mut y = rect.y
     let mut li: usize = 0
     while li < lines.len() {
@@ -1178,10 +1285,14 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             if line.end > line.start {
                 gap = spacing * scale
             }
-            text_lx = lx + ell + gap
+            text_lx = lx + ell_w + gap
         }
         let offs = line_offsets(&gs, line.start, line.end, size, scale, spacing, rtl)
         let order = line_visual_order(&gs, line.start, line.end)
+        let mut ring_on = false
+        let mut ring_x0 = 0.0f32
+        let mut ring_x1 = 0.0f32
+        let mut ring_rad = 0.0f32
         let mut k: usize = 0
         while k < order.len() {
             let idx = order[k]
@@ -1189,40 +1300,66 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
             let color = colors[idx]
             let x = text_lx + offs[idx - line.start]
             let adv = grapheme_advance(g, size, scale)
-            if has_bgs[idx] {
-                let mut bw = adv
-                if !span_lasts[idx] {
-                    bw = adv + spacing * scale
-                    if idx + 1usize < gs.len() {
-                        bw = bw + squeeze_between(gs[idx], gs[idx + 1usize], size, scale)
-                    }
+            let mut left = x
+            let mut right = x + adv
+            if span_firsts[idx] {
+                left = left - span_pads[idx]
+            }
+            if span_lasts[idx] {
+                right = right + span_pads[idx]
+            }
+            if !span_lasts[idx] {
+                right = right + spacing * scale
+                if idx + 1usize < gs.len() {
+                    right = right + squeeze_between(gs[idx], gs[idx + 1usize], size, scale)
                 }
+            }
+            let bw = right - left
+            if has_bgs[idx] {
                 if bg_radii[idx] > 0.0f32 {
                     let rr = bg_radii[idx].min(lh * 0.5f32)
-                    fill_rounded_rect(&mut * bmp, &Rect::new(x, y, bw, lh), rr, bg_colors[idx])
+                    fill_rounded_rect(&mut * bmp, &Rect::new(left, y, bw, lh), rr, bg_colors[idx])
                 } else {
-                    fill_rect(&mut * bmp, &Rect::new(x, y, bw, lh), bg_colors[idx])
+                    fill_rect(&mut * bmp, &Rect::new(left, y, bw, lh), bg_colors[idx])
                 }
             }
             let cp = first_codepoint(g)
             let it = italics[idx]
-            paint_codepoint(&mut * bmp, x, y, adv, fs, cp, color, scale, it)
-            if bolds[idx] {
-                let boff = scale.max(1.0f32)
-                paint_codepoint(&mut * bmp, x + boff, y, adv, fs, cp, color, scale, it)
-            }
+            let bd = bolds[idx]
+            let mir = rtl && mirror_codepoint(cp) != cp
+            paint_codepoint(&mut * bmp, x, y, adv, fs, cp, color, scale, it, bd, mir)
             if strikes[idx] {
                 let thick = scale.max(1.0f32)
                 let sy = y + fs * 0.5f32 - thick * 0.5f32
                 fill_rect(&mut * bmp, &Rect::new(x, sy, adv, thick), color)
             }
             if underlines[idx] {
-                let thick = scale.max(1.0f32)
+                let thick = if focused && span_kinds[idx] == 2u8 { 2.0f32 * scale } else { scale.max(1.0f32) }
                 let mut uy = y + fs + scale
                 if uy + thick > y + lh {
                     uy = y + lh - thick
                 }
                 fill_rect(&mut * bmp, &Rect::new(x, uy, adv, thick), color)
+            }
+            if focused && (span_kinds[idx] == 2u8 || span_kinds[idx] == 3u8) {
+                if !ring_on {
+                    ring_on = true
+                    ring_x0 = left
+                    ring_x1 = right
+                    ring_rad = bg_radii[idx].min(lh * 0.5f32)
+                } else {
+                    if left < ring_x0 {
+                        ring_x0 = left
+                    }
+                    if right > ring_x1 {
+                        ring_x1 = right
+                    }
+                }
+                if span_lasts[idx] {
+                    let rr = Rect::new(ring_x0 - 2.0f32 * scale, y + 1.0f32 * scale, ring_x1 - ring_x0 + 4.0f32 * scale, lh - 2.0f32 * scale)
+                    stroke_box(&mut * bmp, &rr, &Corners::all(ring_rad.max(theme.radius_sm * scale)), 1.5f32 * scale, theme.accent.with_alpha(0.9f32))
+                    ring_on = false
+                }
             }
             k = k + 1
         }
@@ -1234,9 +1371,9 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
                 ec = colors[0]
             }
             if rtl {
-                paint_ellipsis(&mut * bmp, lx, y, size, scale, ec)
+                paint_ellipsis_w(&mut * bmp, lx, y, size, scale, ec, ell_w)
             } else {
-                paint_ellipsis(&mut * bmp, lx + line.width - ell, y, size, scale, ec)
+                paint_ellipsis_w(&mut * bmp, lx + line.width - ell_w, y, size, scale, ec, ell_w)
             }
         }
         y = y + lh
@@ -2368,7 +2505,8 @@ fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
         let icon = if w.revealed { "eye_off" } else { "eye" }
         let _ = paint_icon(&mut * bmp, &ir, icon, theme.muted_foreground)
     }
-    let shown = if w.password && !w.revealed { mask_text(text) } else { text }
+    let composed = editing_text_with_preedit(text, w.preedit, w.preedit_at)
+    let shown = if w.password && !w.revealed { mask_text(composed) } else { composed }
     let sx = w.scroll_x as f32
     if sx != 0.0f32 {
         // 单行水平滚动：在输入框图层内左移文本与选区，再裁剪合成回原位。
@@ -2397,10 +2535,28 @@ fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w:
     paint_input_box(&mut * bmp, rect, theme, scale)
     let pad = 8.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
-    if w.sel_start < w.sel_end {
-        paint_text_selection(&mut * bmp, &tr, text, 14.0f32, true, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection, 0.0f32, 0.0f32)
+    let shown = editing_text_with_preedit(text, w.preedit, w.preedit_at)
+    let sy = w.scroll_y as f32
+    if sy != 0.0f32 && tr.width > 0.0f32 && tr.height > 0.0f32 {
+        let lx = tr.x.floor() as i32
+        let ly = tr.y.floor() as i32
+        let lw = tr.width.ceil() as i32
+        let lh = tr.height.ceil() as i32
+        if lw > 0 && lh > 0 {
+            let mut layer = Bitmap::new(lw, lh)
+            let lrect = Rect::new(tr.x - lx as f32, tr.y - ly as f32 - sy, tr.width, tr.height + sy + 64.0f32 * scale)
+            if w.sel_start < w.sel_end {
+                paint_text_selection(&mut layer, &lrect, shown, 14.0f32, true, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection, 0.0f32, 0.0f32)
+            }
+            paint_input_text(&mut layer, &lrect, shown, placeholder, true, theme, scale)
+            bmp.composite(&layer, lx, ly, 1.0f32)
+        }
+        return
     }
-    paint_input_text(&mut * bmp, &tr, text, placeholder, true, theme, scale)
+    if w.sel_start < w.sel_end {
+        paint_text_selection(&mut * bmp, &tr, shown, 14.0f32, true, 0u32, &Align::Start, scale, w.sel_start, w.sel_end, theme.selection, 0.0f32, 0.0f32)
+    }
+    paint_input_text(&mut * bmp, &tr, shown, placeholder, true, theme, scale)
 }
 
 fn paint_number_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
@@ -3025,7 +3181,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 let plain = spans_text(&spans)
                 paint_text_selection(&mut * bmp, &content, plain, size, wrap, line_clamp, &st.text_align, scale, w.sel_start, w.sel_end, theme.selection, w.letter_spacing, w.line_height)
             }
-            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height)
+            paint_rich_text(&mut * bmp, &content, &spans, size, wrap, line_clamp, &st.text_align, theme, scale, w.letter_spacing, w.line_height, w.hovered, w.pressed, w.focused)
         }
         Content::Rule { color, thickness } => {
             paint_rule(&mut * bmp, &content, color, thickness, scale)

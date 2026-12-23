@@ -12,6 +12,7 @@ use @event::copy_opt
 use @event::copy_keys
 use @event::copy_shortcuts
 use @event::Event
+use @event::HistoryEntry
 use @event::InputState
 use @event::Key
 use @event::KeyHolder
@@ -49,6 +50,8 @@ use @sort::copy_sort
 use @theme::MotionEffect
 use @theme::Theme
 use @text::graphemes
+use @textlayout::TextLine
+use @textlayout::layout_lines_ex
 use @theme::ThemeRuntime
 use @widget::Content
 use @widget::Widget
@@ -630,6 +633,23 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
         }
         ci = ci + 1
     }
+    if state.preedit.len() > 0 {
+        let mut keep = false
+        match &state.preedit_owner {
+            Option::Some(pid) => {
+                match &state.focus {
+                    Option::Some(f) => if f == pid { keep = true },
+                    Option::None => {}
+                }
+            }
+            Option::None => {}
+        }
+        if !keep {
+            state.preedit = ""
+            state.preedit_cursor = 0usize
+            state.preedit_owner = Option::None
+        }
+    }
     state.focus_order = focusables
     state.fired = fired
     state.frame = state.frame + 1u64
@@ -951,6 +971,8 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         }
     }
     w.hovered = r.hov
+    w.pressed = r.prs
+    w.focused = r.foc
     if closable && r.clk {
         r.cls = true
     }
@@ -1057,8 +1079,88 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             let multi = is_multiline(& * w)
             let ro = w.read_only
             let max_len = copy_opt_usize(&w.max_length)
-            if handle_text_editing(&mut * state, &mut * w, id, etext, pw, multi, ro, &max_len, &mut * sc) {
+            let input_tr = input_text_box(&rect)
+            let wrap_w = if multi { input_tr.width } else { 0.0f32 }
+            if state.pressed_left && opt_eq(&state.press_started_id, id) && state.preedit.len() > 0 {
+                state.preedit = ""
+                state.preedit_cursor = 0usize
+                state.preedit_owner = Option::None
+            }
+            let mut text_changed = false
+            if handle_text_editing(&mut * state, &mut * w, id, etext, pw, multi, ro, &max_len, wrap_w, &mut * sc) {
                 r.chg = true
+                text_changed = true
+            }
+            // 把输入法预编辑写到节点供 paint 绘制（插入位置为当前光标）。
+            if state.preedit.len() > 0 && opt_eq(&state.preedit_owner, id) {
+                w.preedit = state.preedit
+                let mut pat = etext.len()
+                match &state.selection {
+                    Option::Some(sel) => if sel.id == id {
+                        pat = sel.caret
+                    },
+                    Option::None => {}
+                }
+                w.preedit_at = pat
+            } else {
+                w.preedit = ""
+                w.preedit_at = 0usize
+            }
+            // 多行文本域：滚轮滚动 + 光标跟随垂直滚动。
+            if multi && wrap_w > 0.0f32 && input_tr.height > 0.0f32 {
+                let mut final_text = ""
+                match &w.content {
+                    Content::Textarea { text: t, .. } => { final_text = t }
+                    _ => {}
+                }
+                let info_rows = visual_lines_of(final_text, wrap_w).len()
+                let rows = if info_rows < 1usize { 1usize } else { info_rows }
+                let lh = 14.0f32 * 1.2f32
+                let total_h = (rows as f32) * lh
+                let view_h = input_tr.height
+                let mut max_s = total_h - view_h
+                if max_s < 0.0f32 {
+                    max_s = 0.0f32
+                }
+                let mut sy = w.scroll_y as f32
+                let mut wheeled = false
+                if state.wheel && r.hov {
+                    sy = sy + state.wheel_y
+                    if sy > max_s {
+                        sy = max_s
+                    }
+                    if sy < 0.0f32 {
+                        sy = 0.0f32
+                    }
+                    wheeled = true
+                }
+                let mut caret_pos = final_text.len()
+                match &state.selection {
+                    Option::Some(sel) => if sel.id == id {
+                        caret_pos = sel.caret
+                    },
+                    Option::None => {}
+                }
+                if caret_pos > final_text.len() {
+                    caret_pos = final_text.len()
+                }
+                let prev_caret = caret_memo_get(& * state, id)
+                if !wheeled && text_changed {
+                    let ci = visual_row_at(final_text, caret_pos, wrap_w)
+                    let cy = (ci.row as f32) * lh
+                    sy = fit_scroll(cy, lh, sy, total_h, view_h)
+                } else if !wheeled {
+                    match prev_caret {
+                        Option::Some(pc) => if pc != caret_pos {
+                            let ci = visual_row_at(final_text, caret_pos, wrap_w)
+                            let cy = (ci.row as f32) * lh
+                            sy = fit_scroll(cy, lh, sy, total_h, view_h)
+                        },
+                        Option::None => {}
+                    }
+                }
+                caret_memo_set(&mut * state, id, caret_pos)
+                w.scroll_y = sy as i32
             }
             // 单行输入框水平滚动跟随光标（对齐 cpui `scroll_to`）。
             let is_single_input = match &w.content {
@@ -1655,10 +1757,227 @@ fn is_multiline(w: &Widget): bool {
     }
 }
 
+struct VisRow {
+    row: usize,
+    rows: usize,
+    start_b: usize,
+    end_b: usize,
+    start_g: usize,
+    end_g: usize,
+    gidx: usize,
+}
+
+/// 按宽度折行后的可视行（空文本视为 1 行）。
+fn visual_lines_of(text: str, width: f32): Vec<TextLine> {
+    let mut out: Vec<TextLine> = Vec::new()
+    if width <= 0.0f32 {
+        return out
+    }
+    let gs = graphemes(text)
+    if gs.len() == 0 {
+        return out
+    }
+    let pair = layout_lines_ex(&gs, 14.0f32, 1.0f32, width, true, 0.0f32, 0u32)
+    let lines = pair.0
+    let mut i: usize = 0
+    while i < lines.len() {
+        out.push(lines[i])
+        i = i + 1
+    }
+    return out
+}
+
+/// 字节偏移所在的折行视觉行及其起止字节/字素下标。
+fn visual_row_at(text: str, pos: usize, width: f32): VisRow {
+    let gs = graphemes(text)
+    let lines = visual_lines_of(text, width)
+    let rows = if lines.len() == 0 { 1usize } else { lines.len() }
+    let mut p = pos
+    if p > text.len() {
+        p = text.len()
+    }
+    let mut gi: usize = 0
+    let mut acc: usize = 0
+    while gi < gs.len() && acc < p {
+        acc = acc + gs[gi].len()
+        gi = gi + 1
+    }
+    if lines.len() == 0 {
+        return VisRow { row: 0usize, rows: rows, start_b: 0usize, end_b: 0usize, start_g: 0usize, end_g: 0usize, gidx: 0usize }
+    }
+    let mut row: usize = lines.len() - 1usize
+    let mut r: usize = 0
+    while r < lines.len() {
+        let l = lines[r]
+        if gi >= l.start && gi < l.end {
+            row = r
+            break
+        }
+        if gi == l.end {
+            let next_start = if r + 1usize < lines.len() { lines[r + 1usize].start } else { gi + 1usize }
+            if gi < next_start {
+                row = r
+                break
+            }
+        }
+        if gi < l.start {
+            if r > 0usize {
+                row = r - 1usize
+            } else {
+                row = 0usize
+            }
+            break
+        }
+        r = r + 1
+    }
+    let line = lines[row]
+    let mut sb = 0usize
+    let mut eb = 0usize
+    let mut i: usize = 0
+    while i < gs.len() {
+        if i < line.start {
+            sb = sb + gs[i].len()
+        }
+        if i < line.end {
+            eb = eb + gs[i].len()
+        }
+        i = i + 1
+    }
+    return VisRow { row: row, rows: rows, start_b: sb, end_b: eb, start_g: line.start, end_g: line.end, gidx: gi }
+}
+
+/// 视觉行 `row` 的第 `col` 个字素列对应字节偏移（夹到行尾）。
+fn visual_col_pos(text: str, width: f32, row: usize, col: usize): usize {
+    let gs = graphemes(text)
+    let lines = visual_lines_of(text, width)
+    if lines.len() == 0 {
+        return 0usize
+    }
+    let mut r = row
+    if r >= lines.len() {
+        r = lines.len() - 1usize
+    }
+    let line = lines[r]
+    let mut idx = line.start + col
+    if idx > line.end {
+        idx = line.end
+    }
+    let mut off = 0usize
+    let mut i: usize = 0
+    while i < gs.len() && i < idx {
+        off = off + gs[i].len()
+        i = i + 1
+    }
+    return off
+}
+
+fn history_index(state: &InputState, id: u64): i64 {
+    let n = state.histories.len()
+    let mut i: usize = 0
+    while i < n {
+        if state.histories[i].id == id {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1i64
+}
+
+/// 记录一次可撤销编辑：连续键入/连续删除合并为一组，粘贴/剪切/输入法提交各自成组。
+fn history_record(state: &mut InputState, id: u64, old_text: str, anchor: usize, caret: usize, op: u8) {
+    let mut at = history_index(& * state, id)
+    if at < 0i64 {
+        state.histories.push(@event::TextHistory { id: id, undo: Vec::new(), redo: Vec::new(), last_op: -1i32 })
+        at = (state.histories.len() - 1usize) as i64
+    }
+    let idx = at as usize
+    let last_op = state.histories[idx].last_op
+    let mut grouped = false
+    if op == 0u8 && last_op == 0i32 {
+        grouped = true
+    }
+    if op == 2u8 && last_op == 2i32 {
+        grouped = true
+    }
+    if !grouped {
+        state.histories[idx].undo.push(@event::HistoryEntry { text: old_text, anchor: anchor, caret: caret, op: op })
+    }
+    state.histories[idx].redo = Vec::new()
+    state.histories[idx].last_op = op as i32
+}
+
+fn history_undo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): Option<HistoryEntry> {
+    let at = history_index(& * state, id)
+    if at < 0i64 {
+        return Option::None
+    }
+    let idx = at as usize
+    if state.histories[idx].undo.len() == 0 {
+        return Option::None
+    }
+    let last = state.histories[idx].undo.len() - 1usize
+    let etext = state.histories[idx].undo[last].text
+    let eanchor = state.histories[idx].undo[last].anchor
+    let ecaret = state.histories[idx].undo[last].caret
+    let eop = state.histories[idx].undo[last].op
+    let _ = state.histories[idx].undo.remove(last)
+    let entry = @event::HistoryEntry { text: etext, anchor: eanchor, caret: ecaret, op: eop }
+    // 当前状态压入重做栈（保留被撤销操作的 op 供再次分组判断）。
+    state.histories[idx].redo.push(@event::HistoryEntry { text: cur_text, anchor: anchor, caret: caret, op: eop })
+    state.histories[idx].last_op = -1i32
+    return Option::Some(entry)
+}
+
+fn history_redo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): Option<HistoryEntry> {
+    let at = history_index(& * state, id)
+    if at < 0i64 {
+        return Option::None
+    }
+    let idx = at as usize
+    if state.histories[idx].redo.len() == 0 {
+        return Option::None
+    }
+    let last = state.histories[idx].redo.len() - 1usize
+    let etext = state.histories[idx].redo[last].text
+    let eanchor = state.histories[idx].redo[last].anchor
+    let ecaret = state.histories[idx].redo[last].caret
+    let eop = state.histories[idx].redo[last].op
+    let _ = state.histories[idx].redo.remove(last)
+    let entry = @event::HistoryEntry { text: etext, anchor: eanchor, caret: ecaret, op: eop }
+    state.histories[idx].undo.push(@event::HistoryEntry { text: cur_text, anchor: anchor, caret: caret, op: eop })
+    state.histories[idx].last_op = -1i32
+    return Option::Some(entry)
+}
+
+fn caret_memo_get(state: &InputState, id: u64): Option<usize> {
+    let n = state.caret_memos.len()
+    let mut i: usize = 0
+    while i < n {
+        if state.caret_memos[i].id == id {
+            return Option::Some(state.caret_memos[i].caret)
+        }
+        i = i + 1
+    }
+    return Option::None
+}
+
+fn caret_memo_set(state: &mut InputState, id: u64, caret: usize) {
+    let n = state.caret_memos.len()
+    let mut i: usize = 0
+    while i < n {
+        if state.caret_memos[i].id == id {
+            state.caret_memos[i].caret = caret
+            return
+        }
+        i = i + 1
+    }
+    state.caret_memos.push(@event::CaretMemo { id: id, caret: caret })
+}
+
 /// 处理聚焦文本编辑控件的键盘编辑：方向/Home/End/Word 移动、Shift 扩展选区、
 /// Backspace/Delete/Enter/Space/字符输入、粘贴（单行折叠换行）、全选/复制/剪切。
 /// 返回文本是否变化；选区写回 `state.selection` 与 `Widget.sel_start/sel_end`。
-fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, read_only: bool, max_len: &Option<usize>, sc: &mut SelCtx): bool {
+fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, read_only: bool, max_len: &Option<usize>, wrap_w: f32, sc: &mut SelCtx): bool {
     let mut changed = false
     let mut cur = text
     let mut anchor = cur.len()
@@ -1678,11 +1997,48 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     if caret > cur.len() {
         caret = cur.len()
     }
-    // 全选快捷键（Command/Ctrl + A）。
+    let old_text = cur
+    let old_anchor = anchor
+    let old_caret = caret
+    let mut did_type = false
+    let mut did_delete = false
+    let mut did_paste = false
+    let mut did_cut = false
+    let mut did_ime = false
+    let mut did_undo = false
+    // 撤销/重做/全选快捷键（Command/Ctrl + A/Z/Shift+Z）。预编辑期间撤销必须被抑制。
     let sn = state.shortcuts.len()
     let mut si: usize = 0
     while si < sn {
         let sh = state.shortcuts[si]
+        if sh.undoes() && state.preedit.len() == 0 {
+            claim_shortcut(&mut * state, sh)
+            match history_undo(&mut * state, id, cur, anchor, caret) {
+                Option::Some(e) => {
+                    cur = e.text
+                    anchor = e.anchor
+                    caret = e.caret
+                    changed = true
+                    did_undo = true
+                    state.goal_col = Option::None
+                }
+                Option::None => {}
+            }
+        }
+        if sh.redoes() && state.preedit.len() == 0 {
+            claim_shortcut(&mut * state, sh)
+            match history_redo(&mut * state, id, cur, anchor, caret) {
+                Option::Some(e) => {
+                    cur = e.text
+                    anchor = e.anchor
+                    caret = e.caret
+                    changed = true
+                    did_undo = true
+                    state.goal_col = Option::None
+                }
+                Option::None => {}
+            }
+        }
         if sh.select_all() {
             anchor = 0usize
             caret = cur.len()
@@ -1759,7 +2115,12 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             Key::Home => {
                 state.goal_col = Option::None
                 if multiline {
-                    caret = line_start(cur, caret)
+                    if wrap_w > 0.0f32 {
+                        let info = visual_row_at(cur, caret, wrap_w)
+                        caret = info.start_b
+                    } else {
+                        caret = line_start(cur, caret)
+                    }
                 } else {
                     caret = 0usize
                 }
@@ -1770,7 +2131,12 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             Key::End => {
                 state.goal_col = Option::None
                 if multiline {
-                    caret = line_end(cur, caret)
+                    if wrap_w > 0.0f32 {
+                        let info = visual_row_at(cur, caret, wrap_w)
+                        caret = info.end_b
+                    } else {
+                        caret = line_end(cur, caret)
+                    }
                 } else {
                     caret = cur.len()
                 }
@@ -1780,7 +2146,6 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             }
             Key::Up => {
                 if multiline {
-                    let ls = line_start(cur, caret)
                     let mut goal = 0usize
                     let mut has_goal = false
                     if state.goal_id == id {
@@ -1792,17 +2157,32 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                             Option::None => {}
                         }
                     }
-                    if !has_goal {
-                        goal = graphemes(cur[ls..caret]).len()
-                        state.goal_id = id
-                        state.goal_col = Option::Some(goal)
-                    }
-                    if ls == 0usize {
-                        caret = 0usize
+                    if wrap_w > 0.0f32 {
+                        let info = visual_row_at(cur, caret, wrap_w)
+                        if !has_goal {
+                            goal = if info.gidx > info.start_g { info.gidx - info.start_g } else { 0usize }
+                            state.goal_id = id
+                            state.goal_col = Option::Some(goal)
+                        }
+                        if info.row == 0usize {
+                            caret = 0usize
+                        } else {
+                            caret = visual_col_pos(cur, wrap_w, info.row - 1usize, goal)
+                        }
                     } else {
-                        let pe = ls - 1usize
-                        let ps = line_start(cur, pe)
-                        caret = line_col_pos(cur, ps, pe, goal)
+                        let ls = line_start(cur, caret)
+                        if !has_goal {
+                            goal = graphemes(cur[ls..caret]).len()
+                            state.goal_id = id
+                            state.goal_col = Option::Some(goal)
+                        }
+                        if ls == 0usize {
+                            caret = 0usize
+                        } else {
+                            let pe = ls - 1usize
+                            let ps = line_start(cur, pe)
+                            caret = line_col_pos(cur, ps, pe, goal)
+                        }
                     }
                 } else {
                     state.goal_col = Option::None
@@ -1814,8 +2194,6 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             }
             Key::Down => {
                 if multiline {
-                    let le = line_end(cur, caret)
-                    let ls = line_start(cur, caret)
                     let mut goal = 0usize
                     let mut has_goal = false
                     if state.goal_id == id {
@@ -1827,17 +2205,33 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                             Option::None => {}
                         }
                     }
-                    if !has_goal {
-                        goal = graphemes(cur[ls..caret]).len()
-                        state.goal_id = id
-                        state.goal_col = Option::Some(goal)
-                    }
-                    if le >= cur.len() {
-                        caret = cur.len()
+                    if wrap_w > 0.0f32 {
+                        let info = visual_row_at(cur, caret, wrap_w)
+                        if !has_goal {
+                            goal = if info.gidx > info.start_g { info.gidx - info.start_g } else { 0usize }
+                            state.goal_id = id
+                            state.goal_col = Option::Some(goal)
+                        }
+                        if info.row + 1usize >= info.rows {
+                            caret = cur.len()
+                        } else {
+                            caret = visual_col_pos(cur, wrap_w, info.row + 1usize, goal)
+                        }
                     } else {
-                        let ns = le + 1usize
-                        let ne = line_end(cur, ns)
-                        caret = line_col_pos(cur, ns, ne, goal)
+                        let le = line_end(cur, caret)
+                        let ls = line_start(cur, caret)
+                        if !has_goal {
+                            goal = graphemes(cur[ls..caret]).len()
+                            state.goal_id = id
+                            state.goal_col = Option::Some(goal)
+                        }
+                        if le >= cur.len() {
+                            caret = cur.len()
+                        } else {
+                            let ns = le + 1usize
+                            let ne = line_end(cur, ns)
+                            caret = line_col_pos(cur, ns, ne, goal)
+                        }
                     }
                 } else {
                     state.goal_col = Option::None
@@ -1857,6 +2251,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         caret = s
                         anchor = s
                         changed = true
+                        did_delete = true
                     } else if caret > 0usize {
                         let p = prev_boundary(cur, caret)
                         if p < caret {
@@ -1864,6 +2259,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                             caret = p
                             anchor = p
                             changed = true
+                            did_delete = true
                         }
                     }
                 }
@@ -1878,32 +2274,67 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         caret = s
                         anchor = s
                         changed = true
+                        did_delete = true
                     } else {
                         let nx = next_boundary(cur, caret)
                         if nx > caret {
                             cur = replace_range(cur, caret, nx, "")
                             anchor = caret
                             changed = true
+                            did_delete = true
                         }
                     }
                 }
             }
+            Key::Undo => {
+                if state.preedit.len() == 0 {
+                    match history_undo(&mut * state, id, cur, anchor, caret) {
+                        Option::Some(e) => {
+                            cur = e.text
+                            anchor = e.anchor
+                            caret = e.caret
+                            changed = true
+                            did_undo = true
+                            state.goal_col = Option::None
+                        }
+                        Option::None => {}
+                    }
+                }
+            }
+            Key::Redo => {
+                if state.preedit.len() == 0 {
+                    match history_redo(&mut * state, id, cur, anchor, caret) {
+                        Option::Some(e) => {
+                            cur = e.text
+                            anchor = e.anchor
+                            caret = e.caret
+                            changed = true
+                            did_undo = true
+                            state.goal_col = Option::None
+                        }
+                        Option::None => {}
+                    }
+                }
+            }
             Key::Enter => {
-                if multiline && !read_only {
+                if multiline && !read_only && state.preedit.len() == 0 {
                     insert = "\n"
                     do_insert = true
+                    did_type = true
                 }
             }
             Key::Space => {
-                if !read_only {
+                if !read_only && state.preedit.len() == 0 {
                     insert = " "
                     do_insert = true
+                    did_type = true
                 }
             }
             Key::Ch { c } => {
-                if !read_only {
+                if !read_only && state.preedit.len() == 0 {
                     insert = char_str(c)
                     do_insert = true
+                    did_type = true
                 }
             }
             _ => {}
@@ -1936,11 +2367,35 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             anchor = caret
             if pair.1.len() > 0 || e > s {
                 changed = true
+                did_paste = true
             }
         }
     }
-    // 本帧字符输入（Event::Char）。
-    if !read_only {
+    // 输入法提交文本（Event::Commit / ime_commit）：在光标处插入或替换选区。
+    let pending_commit = state.commit_text
+    let mut had_commit = false
+    if pending_commit.len() > 0 {
+        had_commit = true
+        state.commit_text = ""
+        if !read_only {
+            let ins = normalize_newlines(pending_commit, multiline)
+            state.goal_col = Option::None
+            let s = min_usize(anchor, caret)
+            let e = max_usize(anchor, caret)
+            let pair = cap_insert(cur, s, e, ins, max_len)
+            if pair.0 {
+                cur = replace_range(cur, s, e, pair.1)
+                caret = s + pair.1.len()
+                anchor = caret
+                if pair.1.len() > 0 || e > s {
+                    changed = true
+                    did_ime = true
+                }
+            }
+        }
+    }
+    // 本帧字符输入（Event::Char）。预编辑非空时等待输入法提交，不直接插入。
+    if !read_only && state.preedit.len() == 0 {
         match &state.last_char {
             Option::Some(c) => {
                 state.goal_col = Option::None
@@ -1954,6 +2409,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                     anchor = caret
                     if pair.1.len() > 0 || e > s {
                         changed = true
+                        did_type = true
                     }
                 }
             }
@@ -1981,6 +2437,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             caret = s
             anchor = s
             changed = true
+            did_cut = true
         }
         ci = ci + 1
     }
@@ -1989,7 +2446,20 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             changed = false
         }
     }
-    let has_input = state.keys.len() > 0 || state.shortcuts.len() > 0 || state.pasted || state.last_char.is_some()
+    if changed && !did_undo {
+        let mut op = 0u8
+        if did_ime {
+            op = 4u8
+        } else if did_cut {
+            op = 3u8
+        } else if did_paste {
+            op = 1u8
+        } else if did_delete && !did_type {
+            op = 2u8
+        }
+        history_record(&mut * state, id, old_text, old_anchor, old_caret, op)
+    }
+    let has_input = state.keys.len() > 0 || state.shortcuts.len() > 0 || state.pasted || state.last_char.is_some() || had_commit
     if had_sel || has_input || changed {
         if anchor > cur.len() {
             anchor = cur.len()

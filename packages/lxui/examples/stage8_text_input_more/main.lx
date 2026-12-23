@@ -1,0 +1,284 @@
+// lxui 阶段 8 测试移植第二十三批：输入法预编辑/提交、撤销/重做分组、
+// 折行视觉行 Home/End/Up/Down、max_rows 自动高度、多行滚轮与光标跟随滚动。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_text_input_more/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_MULTILINE_TEXT_INPUT
+use lxui::accessibility::ROLE_TEXTBOX
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::ime_cancel
+use lxui::event::ime_commit
+use lxui::event::ime_set_preedit
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::event::request_focus
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::selection::TextSelection
+use lxui::style::Style
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn input_value(root: &Widget): str {
+    return match &root.children[0].content {
+        Content::TextInput { text, .. } => text,
+        Content::Textarea { text, .. } => text,
+        _ => "",
+    }
+}
+
+fn sel_caret(st: &InputState): usize {
+    return match &st.selection {
+        Option::Some(sel) => sel.caret,
+        Option::None => 0usize,
+    }
+}
+
+fn find_role(nodes: &Vec<A11yNode>, role: u32): u64 {
+    let n = nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if nodes[i].role == role {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn single_input(text: str): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::text_input_value(text, "输入").focusable(true))
+    return Widget::column(0.0f32, 0.0f32, kids)
+}
+
+fn auto_root(text: str, preedit: str, width: f32, min_rows: usize, max_rows: usize): Widget {
+    let mut area = Widget::textarea_auto_value(text, "输入").multiline(min_rows)
+    if max_rows > 0usize {
+        area = Widget::textarea_auto_value(text, "输入").multiline(min_rows).max_rows(max_rows).focusable(true)
+    } else {
+        area = Widget::textarea_auto_value(text, "输入").multiline(min_rows).focusable(true)
+    }
+    if preedit.len() > 0 {
+        area.preedit = preedit
+        area.preedit_at = 0usize
+    }
+    area.style = Style::default().w(width).rounded(6.0f32)
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(area)
+    let mut root = Widget::column(0.0f32, 0.0f32, kids)
+    root.style = root.style.dup().w(width)
+    return root
+}
+
+fn textarea_widget(text: str, width: f32, height: f32, min_rows: usize, max_rows: usize): Widget {
+    if height > 0.0f32 {
+        let mut area = Widget::textarea_auto_value(text, "输入").multiline(min_rows).focusable(true)
+        area.style = Style::default().w(width).rounded(6.0f32).h(height)
+        let mut kids: Vec<Widget> = Vec::new()
+        kids.push(area)
+        let mut root = Widget::column(0.0f32, 0.0f32, kids)
+        root.style = root.style.dup().w(width)
+        return root
+    }
+    return auto_root(text, "", width, min_rows, max_rows)
+}
+
+fn node_rect(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+fn char_ev(c: char): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::Char { c: c })
+    return evs
+}
+
+fn key_ev(k: Key): Vec<Event> {
+    let mut evs: Vec<Event> = Vec::new()
+    evs.push(Event::KeyDown { key: k })
+    return evs
+}
+
+fn type_text(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, text: str) {
+    let gs = lxui::text::graphemes(text)
+    let n = gs.len()
+    let mut i: usize = 0
+    while i < n {
+        let c = lxui::font::first_codepoint(gs[i])
+        let evs = char_ev(c as char)
+        let _ = dispatch(&mut * st, &mut * root, tree, &evs)
+        i = i + 1
+    }
+}
+
+fn main() {
+    let no_evs: Vec<Event> = Vec::new()
+
+    // ---- 1. IME 预编辑/提交：组合期间不改文本，提交后插入一次；预编辑阻止撤销 ----
+    let mut st1 = InputState::new()
+    let mut root1 = single_input("")
+    let tree1 = layout_widget(&root1, 300.0f32, 80.0f32)
+    let id1 = find_role(&extract_accessibility(&root1), ROLE_TEXTBOX)
+    request_focus(&mut st1, id1)
+    let mut pre_evs: Vec<Event> = Vec::new()
+    pre_evs.push(Event::Preedit { text: "ni", cursor: 2usize })
+    let _ = dispatch(&mut st1, &mut root1, &tree1, &pre_evs)
+    let pre_text = input_value(&root1)
+    let pre_keep = st1.preedit
+    let mut com_evs: Vec<Event> = Vec::new()
+    com_evs.push(Event::Commit { text: "你好" })
+    let _ = dispatch(&mut st1, &mut root1, &tree1, &com_evs)
+    let com_text = input_value(&root1)
+    println(`ime_preedit=${pre_text == "" && pre_keep == "ni"} commit=${com_text == "你好"}`)
+
+    // 预编辑期间撤销被抑制；取消后撤销仍可用。
+    let mut st1b = InputState::new()
+    let mut root1b = single_input("")
+    let tree1b = layout_widget(&root1b, 300.0f32, 80.0f32)
+    let id1b = find_role(&extract_accessibility(&root1b), ROLE_TEXTBOX)
+    request_focus(&mut st1b, id1b)
+    type_text(&mut st1b, &mut root1b, &tree1b, "hello")
+    ime_set_preedit(&mut st1b, "ni", 2usize)
+    let undo_ev = key_ev(Key::Undo)
+    let _ = dispatch(&mut st1b, &mut root1b, &tree1b, &undo_ev)
+    let kept = input_value(&root1b)
+    let _ = dispatch(&mut st1b, &mut root1b, &tree1b, &no_evs)
+    let pre_still = st1b.preedit
+    ime_cancel(&mut st1b)
+    let _ = dispatch(&mut st1b, &mut root1b, &tree1b, &no_evs)
+    let undo2 = key_ev(Key::Undo)
+    let _ = dispatch(&mut st1b, &mut root1b, &tree1b, &undo2)
+    println(`ime_blocks_undo=${kept == "hello" && pre_still == "ni"} undo_after_cancel=${input_value(&root1b) == ""}`)
+
+    // 点击正在组合的同一输入框会清空预编辑。
+    let mut st1c = InputState::new()
+    let mut root1c = single_input("")
+    let tree1c = layout_widget(&root1c, 300.0f32, 80.0f32)
+    let id1c = find_role(&extract_accessibility(&root1c), ROLE_TEXTBOX)
+    request_focus(&mut st1c, id1c)
+    ime_set_preedit(&mut st1c, "ni", 2usize)
+    let r1c = node_rect(&tree1c, id1c)
+    let mut click_evs: Vec<Event> = Vec::new()
+    click_evs.push(Event::Press { button: MouseButton::Left, x: r1c.x + 20.0f32, y: r1c.y + 10.0f32, time: 0.0 })
+    let _ = dispatch(&mut st1c, &mut root1c, &tree1c, &click_evs)
+    println(`ime_click_clears=${st1c.preedit == ""}`)
+
+    // ---- 2. 撤销/重做：连续键入合并一步，粘贴单独一步 ----
+    let mut st2 = InputState::new()
+    let mut root2 = single_input("")
+    let tree2 = layout_widget(&root2, 300.0f32, 80.0f32)
+    let id2 = find_role(&extract_accessibility(&root2), ROLE_TEXTBOX)
+    request_focus(&mut st2, id2)
+    type_text(&mut st2, &mut root2, &tree2, "he")
+    type_text(&mut st2, &mut root2, &tree2, "llo")
+    st2.text = " world"
+    let mut paste_evs: Vec<Event> = Vec::new()
+    paste_evs.push(Event::Paste)
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &paste_evs)
+    let all = input_value(&root2)
+    let u1 = key_ev(Key::Undo)
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &u1)
+    let after_u1 = input_value(&root2)
+    let u2 = key_ev(Key::Undo)
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &u2)
+    let after_u2 = input_value(&root2)
+    let redo1 = key_ev(Key::Redo)
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &redo1)
+    let after_r1 = input_value(&root2)
+    let redo2 = key_ev(Key::Redo)
+    let _ = dispatch(&mut st2, &mut root2, &tree2, &redo2)
+    println(`undo_redo=${all == "hello world" && after_u1 == "hello" && after_u2 == "" && after_r1 == "hello" && input_value(&root2) == "hello world"}`)
+
+    // ---- 3. 折行视觉行 Home/End/Up/Down ----
+    let letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+    let mut st3 = InputState::new()
+    let mut root3 = textarea_widget(letters, 200.0f32, 96.0f32, 1usize, 0usize)
+    let tree3 = layout_widget(&root3, 320.0f32, 140.0f32)
+    let id3 = find_role(&extract_accessibility(&root3), ROLE_MULTILINE_TEXT_INPUT)
+    request_focus(&mut st3, id3)
+    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    let h_ev = key_ev(Key::Home)
+    let _ = dispatch(&mut st3, &mut root3, &tree3, &h_ev)
+    let home_pos = sel_caret(&st3)
+    let e_ev = key_ev(Key::End)
+    let _ = dispatch(&mut st3, &mut root3, &tree3, &e_ev)
+    let end_pos = sel_caret(&st3)
+    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    st3.goal_col = Option::None
+    let up_ev = key_ev(Key::Up)
+    let _ = dispatch(&mut st3, &mut root3, &tree3, &up_ev)
+    let up_pos = sel_caret(&st3)
+    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    st3.goal_col = Option::None
+    let dn_ev = key_ev(Key::Down)
+    let _ = dispatch(&mut st3, &mut root3, &tree3, &dn_ev)
+    let dn_pos = sel_caret(&st3)
+    let wrap_ok = home_pos == 21usize && end_pos == 42usize && up_pos == 4usize && dn_pos == 46usize
+    println(`wrap_visual=${wrap_ok} home=${home_pos} end=${end_pos} up=${up_pos} down=${dn_pos}`)
+
+    // ---- 4. max_rows 自动高度（含输入法组合撑高） ----
+    let r4a = auto_root("a", "", 120.0f32, 1usize, 3usize)
+    let t4a = layout_widget(&r4a, 180.0f32, 300.0f32)
+    let h1 = t4a.nodes[1].rect.height
+    let r4b = auto_root("a\nb", "", 120.0f32, 1usize, 3usize)
+    let t4b = layout_widget(&r4b, 180.0f32, 300.0f32)
+    let h2 = t4b.nodes[1].rect.height
+    let r4c = auto_root("a\nb\nc\nd", "", 120.0f32, 1usize, 3usize)
+    let t4c = layout_widget(&r4c, 180.0f32, 300.0f32)
+    let h3 = t4c.nodes[1].rect.height
+    let r4d = auto_root("", "zhongwen shurufa zhongwen shurufa zhongwen shurufa", 120.0f32, 1usize, 3usize)
+    let t4d = layout_widget(&r4d, 180.0f32, 300.0f32)
+    let h4 = t4d.nodes[1].rect.height
+    let row = 14.0f32 * 1.2f32
+    let grow_ok = (h2 - h1 - row).abs() < 0.1f32 && (h3 - h1 - 2.0f32 * row).abs() < 0.1f32 && h4 > h1 && (h4 - h1 - 2.0f32 * row).abs() < 0.1f32
+    println(`max_rows=${grow_ok} h1=${h1} h2=${h2} h3=${h3} h4=${h4}`)
+
+    // ---- 5. 多行滚轮滚动与光标跟随 ----
+    let mut lines = ""
+    let mut li: i64 = 1
+    while li <= 20 {
+        if li > 1 {
+            lines = lines + "\n"
+        }
+        lines = lines + "Line " + to_string(li)
+        li = li + 1
+    }
+    let mut st5 = InputState::new()
+    let mut root5 = textarea_widget(lines, 200.0f32, 64.0f32, 1usize, 0usize)
+    let tree5 = layout_widget(&root5, 240.0f32, 120.0f32)
+    let id5 = find_role(&extract_accessibility(&root5), ROLE_MULTILINE_TEXT_INPUT)
+    request_focus(&mut st5, id5)
+    st5.selection = Option::Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
+    let r5 = node_rect(&tree5, id5)
+    let mut move_evs: Vec<Event> = Vec::new()
+    move_evs.push(Event::Move { x: r5.x + 20.0f32, y: r5.y + 20.0f32, time: 0.0 })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &move_evs)
+    let mut wheel_evs: Vec<Event> = Vec::new()
+    wheel_evs.push(Event::Wheel { dx: 0.0f32, dy: 40.0f32 })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &wheel_evs)
+    let wheel_y = root5.children[0].scroll_y
+    let caret_after_wheel = sel_caret(&st5)
+    st5.selection = Option::Some(TextSelection { id: id5, anchor: 0usize, caret: 0usize })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &no_evs)
+    let top_y = root5.children[0].scroll_y
+    st5.selection = Option::Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
+    let _ = dispatch(&mut st5, &mut root5, &tree5, &no_evs)
+    let bottom_y = root5.children[0].scroll_y
+    let scroll_ok = wheel_y == 40 && caret_after_wheel == lines.len() && top_y == 0 && bottom_y > 200
+    println(`textarea_scroll=${scroll_ok} wheel=${wheel_y} top=${top_y} bottom=${bottom_y}`)
+}

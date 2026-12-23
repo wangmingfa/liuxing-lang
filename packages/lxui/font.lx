@@ -28,6 +28,20 @@ pub fn has_glyph(c: u32): bool {
 
 /// 取码点的 8×8 点阵（第 r 行位于 bits [8r, 8r+8)，每行 bit0 为最左像素）。
 /// 无字形返回 0。
+/// 粗体点阵：在单色点阵基础上向右加厚一列（独立字重栅格化，不靠重复绘制）。
+pub fn glyph_rows_bold(c: u32): u64 {
+    let rows = glyph_rows(c)
+    let mut out = 0u64
+    let mut r = 0
+    while r < 8 {
+        let row = (rows >> ((r * 8) as u64)) & 0xFFu64
+        let wide = row | ((row & 0x7Fu64) << 1)
+        out = out | (wide << ((r * 8) as u64))
+        r = r + 1
+    }
+    return out
+}
+
 pub fn glyph_rows(c: u32): u64 {
     return match c {
         0x20 => 0x0000000000000000u64,
@@ -233,23 +247,149 @@ fn punct_blank(c: u32): i32 {
     return 0
 }
 
+/// 水平镜像一个 8×8 点阵（RTL 段落下括号等成对符号按字素镜像）。
+pub fn mirror_rows(rows: u64): u64 {
+    let mut out = 0u64
+    let mut r = 0
+    while r < 8 {
+        let row = (rows >> ((r * 8) as u64)) & 0xFFu64
+        let mut rev = 0u64
+        let mut c = 0
+        while c < 8 {
+            if ((row >> (c as u64)) & 1u64) != 0u64 {
+                rev = rev | (1u64 << ((7 - c) as u64))
+            }
+            c = c + 1
+        }
+        out = out | (rev << ((r * 8) as u64))
+        r = r + 1
+    }
+    return out
+}
+
+/// 成对括号类码点的镜像映射（RTL 逐字形镜像用）；非成对符号原样返回。
+pub fn mirror_codepoint(c: u32): u32 {
+    return match c {
+        0x28u32 => 0x29u32,
+        0x29u32 => 0x28u32,
+        0x5Bu32 => 0x5Du32,
+        0x5Du32 => 0x5Bu32,
+        0x7Bu32 => 0x7Du32,
+        0x7Du32 => 0x7Bu32,
+        0x3Cu32 => 0x3Eu32,
+        0x3Eu32 => 0x3Cu32,
+        0xABu32 => 0xBBu32,
+        0xBBu32 => 0xABu32,
+        0x2039u32 => 0x203Au32,
+        0x203Au32 => 0x2039u32,
+        _ => c,
+    }
+}
+
+fn is_kern_pair(a: u32, b: u32): bool {
+    if a == 0x41u32 && (b == 0x56u32 || b == 0x57u32 || b == 0x54u32 || b == 0x59u32) {
+        return true
+    }
+    if a == 0x56u32 && (b == 0x41u32 || b == 0x61u32 || b == 0x65u32 || b == 0x6Fu32) {
+        return true
+    }
+    if a == 0x57u32 && (b == 0x41u32 || b == 0x61u32 || b == 0x65u32 || b == 0x6Fu32) {
+        return true
+    }
+    if a == 0x54u32 && (b == 0x6Fu32 || b == 0x61u32 || b == 0x65u32 || b == 0x59u32 || b == 0x75u32) {
+        return true
+    }
+    if a == 0x59u32 && (b == 0x61u32 || b == 0x65u32 || b == 0x6Fu32) {
+        return true
+    }
+    if a == 0x4Cu32 && (b == 0x54u32 || b == 0x56u32 || b == 0x74u32 || b == 0x75u32) {
+        return true
+    }
+    return false
+}
+
+/// ASCII 字偶间距（负数，物理像素）：经典成对字母如 AV/To/Wa 收紧字距。
+pub fn kern_between(a: str, b: str, size: f32, scale: f32): f32 {
+    let ca = first_codepoint(a)
+    let cb = first_codepoint(b)
+    if is_kern_pair(ca, cb) {
+        return -0.06f32 * size * scale
+    }
+    return 0.0f32
+}
+
+/// 按字形墨迹轮廓计算相邻 ASCII 标点的挤压量：两字素都有点阵字形且均非字母数字时，
+/// 按左右空白列数挤掉一部分空白（负数）；无墨迹或非标点返回 0。
+pub fn ink_squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
+    let ca = first_codepoint(a)
+    let cb = first_codepoint(b)
+    if !has_glyph(ca) || !has_glyph(cb) {
+        return 0.0f32
+    }
+    let punct = ca < 0x30u32 || (ca > 0x39u32 && ca < 0x41u32) || (ca > 0x5Au32 && ca < 0x61u32) || ca > 0x7Au32
+    let punctb = cb < 0x30u32 || (cb > 0x39u32 && cb < 0x41u32) || (cb > 0x5Au32 && cb < 0x61u32) || cb > 0x7Au32
+    if !punct || !punctb {
+        return 0.0f32
+    }
+    let ra = glyph_rows(ca)
+    let rb = glyph_rows(cb)
+    if ra == 0u64 || rb == 0u64 {
+        return 0.0f32
+    }
+    let mut right = -1i32
+    let mut left = 8i32
+    let mut gy = 0i32
+    while gy < 8 {
+        let mut gx = 0i32
+        while gx < 8 {
+            if glyph_pixel(ra, gx, gy) && gx > right {
+                right = gx
+            }
+            if glyph_pixel(rb, gx, gy) && gx < left {
+                left = gx
+            }
+            gx = gx + 1
+        }
+        gy = gy + 1
+    }
+    if right < 0 || left >= 8 {
+        return 0.0f32
+    }
+    let blank = (7 - right) + left
+    if blank <= 1 {
+        return 0.0f32
+    }
+    let adv = 0.6f32 * size * scale
+    let squeeze = -((blank - 1) as f32) * 0.25f32 * adv / 8.0f32
+    if squeeze < - 0.5f32 * size * scale {
+        return -0.5f32 * size * scale
+    }
+    return squeeze
+}
+
 /// 相邻两个字素簇的挤压量（负数，物理像素，对齐 cpui `wrap.rs::joint`）：
 /// 前一个右侧空白且后一个有左/右空白，或两者都左侧空白时，挤掉半个字宽；否则 0。
 pub fn squeeze_between(a: str, b: str, size: f32, scale: f32): f32 {
     let ca = first_codepoint(a)
     let cb = first_codepoint(b)
-    if !squeezable(ca) || !squeezable(cb) {
-        return 0.0f32
+    let mut ans = 0.0f32
+    if squeezable(ca) && squeezable(cb) {
+        let ba = punct_blank(ca)
+        let bb = punct_blank(cb)
+        if ba == 2 && (bb == 1 || bb == 2) {
+            ans = -0.5f32 * size * scale
+        } else if ba == 1 && bb == 1 {
+            ans = -0.5f32 * size * scale
+        }
     }
-    let ba = punct_blank(ca)
-    let bb = punct_blank(cb)
-    if ba == 2 && (bb == 1 || bb == 2) {
-        return -0.5f32 * size * scale
+    if ans == 0.0f32 {
+        let ink = ink_squeeze_between(a, b, size, scale)
+        if ink < 0.0f32 {
+            return ink
+        }
+        return kern_between(a, b, size, scale)
     }
-    if ba == 1 && bb == 1 {
-        return -0.5f32 * size * scale
-    }
-    return 0.0f32
+    return ans
 }
 
 /// `gs[start..end]` 一行的宽度（物理像素，含字距与标点挤压）。

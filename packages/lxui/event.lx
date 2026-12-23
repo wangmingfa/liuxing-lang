@@ -46,8 +46,34 @@ pub copy enum Key {
     End,
     PageUp,
     PageDown,
+    /// 撤销（对齐 cpui `Key::Undo`）。
+    Undo,
+    /// 重做（对齐 cpui `Key::Redo`）。
+    Redo,
     /// 可打印字符键。
     Ch { c: char },
+}
+
+/// 文本编辑历史条目（撤销/重做用；`op`：0 键入、1 粘贴、2 删除、3 剪切）。
+pub struct HistoryEntry {
+    pub text: str,
+    pub anchor: usize,
+    pub caret: usize,
+    pub op: u8,
+}
+
+/// 多行输入框上次光标位置（用于判断光标是否移动，避免无关事件触发滚动跟随）。
+pub struct CaretMemo {
+    pub id: u64,
+    pub caret: usize,
+}
+
+/// 单个文本控件的撤销/重做栈。
+pub struct TextHistory {
+    pub id: u64,
+    pub undo: Vec<HistoryEntry>,
+    pub redo: Vec<HistoryEntry>,
+    pub last_op: i32,
 }
 
 /// 带修饰键的快捷键（对齐 cpui `Shortcut` 的交互子集）。
@@ -84,6 +110,16 @@ impl Shortcut {
     fn select_all(&self): bool {
         return (self.cmd || self.ctrl) && self.key == 'a'
     }
+
+    /// 是否为撤销快捷键（Command/Ctrl + Z，未按 Shift）。
+    fn undoes(&self): bool {
+        return (self.cmd || self.ctrl) && !self.shift && self.key == 'z'
+    }
+
+    /// 是否为重做快捷键（Command/Ctrl + Shift + Z）。
+    fn redoes(&self): bool {
+        return (self.cmd || self.ctrl) && self.shift && self.key == 'z'
+    }
 }
 
 /// 剪贴板桥默认读钩子（未安装宿主桥时返回空串）。
@@ -112,6 +148,10 @@ pub enum Event {
     Char { c: char },
     /// 系统粘贴（内容流由平台层送入编辑控件，这里只标记边沿）。
     Paste,
+    /// 输入法预编辑（未提交的组合文本与光标字节偏移）。
+    Preedit { text: str, cursor: usize },
+    /// 输入法提交文本。
+    Commit { text: str },
 }
 
 impl Event {
@@ -260,6 +300,18 @@ pub struct InputState {
     pub replay_frame: u64,
     /// 本帧待粘贴/输入文本（平台层或测试注入）。
     pub text: str,
+    /// 输入法预编辑文本（未提交；空串表示无组合）。
+    pub preedit: str,
+    /// 预编辑光标（字节偏移，供平台摆放候选窗）。
+    pub preedit_cursor: usize,
+    /// 预编辑所属控件 id（焦点移走时自动取消组合）。
+    pub preedit_owner: Option<u64>,
+    /// 本帧待提交的输入法文本（逐帧消费后清空）。
+    pub commit_text: str,
+    /// 文本控件撤销/重做历史（按节点 id 登记）。
+    pub histories: Vec<TextHistory>,
+    /// 多行输入框上次光标位置表（按节点 id 登记）。
+    pub caret_memos: Vec<CaretMemo>,
     /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
     pub editing_focus: bool,
     /// 当前文本选择（可选中标签或文本输入，按节点 id 归属；无选区为 None）。
@@ -370,6 +422,12 @@ impl InputState {
             frame: 0u64,
             replay_frame: 0u64,
             text: "",
+            preedit: "",
+            preedit_cursor: 0usize,
+            preedit_owner: Option::None,
+            commit_text: "",
+            histories: Vec::new(),
+            caret_memos: Vec::new(),
             editing_focus: false,
             selection: Option::None,
             goal_col: Option::None,
@@ -581,6 +639,17 @@ impl InputState {
             Event::Paste => {
                 self.pasted = true
             }
+            Event::Preedit { text, cursor } => {
+                self.preedit = text
+                self.preedit_cursor = cursor
+                self.preedit_owner = copy_opt(&self.focus)
+            }
+            Event::Commit { text } => {
+                self.preedit = ""
+                self.preedit_cursor = 0usize
+                self.preedit_owner = Option::None
+                self.commit_text = self.commit_text + text
+            }
         }
     }
 
@@ -673,6 +742,32 @@ pub fn push_shortcut(state: &mut InputState, shortcut: Shortcut) {
     state.pending_shortcuts.push(shortcut)
 }
 
+/// 设置输入法预编辑文本与光标字节偏移（空串清除组合）。
+pub fn ime_set_preedit(state: &mut InputState, text: str, cursor: usize) {
+    state.preedit = text
+    state.preedit_cursor = cursor
+    if state.preedit.len() > 0 {
+        state.preedit_owner = copy_opt(&state.focus)
+    } else {
+        state.preedit_owner = Option::None
+    }
+}
+
+/// 提交输入法文本：清空预编辑并排队一次提交（下一帧编辑控件在光标处插入）。
+pub fn ime_commit(state: &mut InputState, text: str) {
+    state.preedit = ""
+    state.preedit_cursor = 0usize
+    state.preedit_owner = Option::None
+    state.commit_text = state.commit_text + text
+}
+
+/// 清除输入法预编辑（不提交）。
+pub fn ime_cancel(state: &mut InputState) {
+    state.preedit = ""
+    state.preedit_cursor = 0usize
+    state.preedit_owner = Option::None
+}
+
 /// 设置 Shift 修饰键按住状态（跨帧；Shift+点击扩展选区）。
 pub fn set_shift(state: &mut InputState, on: bool) {
     state.shift = on
@@ -714,6 +809,8 @@ pub fn key_equals(a: &Key, b: &Key): bool {
         Key::End => match b { Key::End => true, _ => false },
         Key::PageUp => match b { Key::PageUp => true, _ => false },
         Key::PageDown => match b { Key::PageDown => true, _ => false },
+        Key::Undo => match b { Key::Undo => true, _ => false },
+        Key::Redo => match b { Key::Redo => true, _ => false },
         Key::Ch { c } => match b { Key::Ch { c: d } => c == d, _ => false },
     }
 }

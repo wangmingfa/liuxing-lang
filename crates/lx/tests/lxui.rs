@@ -1541,7 +1541,7 @@ fn stage8_demo_ports_cpui_layout_model_assertions() {
         vec![
             "stack_corner avatar=0,0,40,40 badge=24,0,16,16",
             "aspect=320,180",
-            "baseline title=0,0,60,24 note=68,7,36,14",
+            "baseline title=0,0,58,24 note=66,7,36,14",
             "self_end left=0 right=260,320",
             "priority name=192 path=0 sum=200",
             "grid_span wide=0,0,196 one=206,93 last=0,30,300",
@@ -2225,6 +2225,46 @@ fn stage8_text_input_remaining_ports_cpui_editing_assertions() {
 }
 
 #[test]
+fn stage8_text_input_more_ports_ime_undo_wrap_scroll_assertions() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!(
+        "lx-lxui-stage8-text-input-more-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let demo = root.join("packages/lxui/examples/stage8_text_input_more/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "stage8 text input more demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        vec![
+            "ime_preedit=true commit=true",
+            "ime_blocks_undo=true undo_after_cancel=true",
+            "ime_click_clears=true",
+            "undo_redo=true",
+            "wrap_visual=true home=21 end=42 up=4 down=46",
+            "max_rows=true h1=28.8 h2=45.6 h3=62.4 h4=62.4",
+            "textarea_scroll=true wheel=40 top=0 bottom=284",
+        ],
+        "stdout 不符合预期\nstderr:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stage8_text_metrics_ports_cpui_text_metrics_assertions() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!(
@@ -2409,6 +2449,33 @@ fn office_demo_rasterizes_ooxml_layouts() {
             "office_pptx_pages=ok",
             "office_xlsx_pages=ok",
             "office_glyph_cache=ok",
+        ],
+    );
+}
+
+#[test]
+fn stage8_rich_text_more_ports_weight_padding_and_states() {
+    run_lxui_demo(
+        "stage8_rich_text_more",
+        &[
+            "bold_ink=true rows_differ=true",
+            "weight_cache=true weight_ink=true",
+            "code_pad=true tag_pad=true",
+            "link_states=true tag_states=true",
+        ],
+    );
+}
+
+#[test]
+fn stage8_ellipsis_more_ports_ink_kerning_and_rtl_mirror() {
+    run_lxui_demo(
+        "stage8_ellipsis_more",
+        &[
+            "ink_squeeze neg=true tight=true",
+            "narrow_ell trunc=true fit=true drawn=true",
+            "kern av=true narrower=true",
+            "rtl_mirror map=true flip=true dir=true drawn=true",
+            "offsets squeeze=true rtl_order=true",
         ],
     );
 }

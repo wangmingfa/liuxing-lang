@@ -373,6 +373,75 @@ impl Content {
     }
 }
 
+fn copy_opt_usize(o: &Option<usize>): Option<usize> {
+    return match o {
+        Option::Some(v) => Option::Some(v),
+        Option::None => Option::None,
+    }
+}
+
+/// 把输入法预编辑串插到 `text` 的字节位置 `at`（夹到合法范围），供度量与绘制共用。
+pub fn editing_text_with_preedit(text: str, preedit: str, at: usize): str {
+    if preedit.len() == 0 {
+        return text
+    }
+    let mut p = at
+    if p > text.len() {
+        p = text.len()
+    }
+    return text[0..p] + preedit + text[p..]
+}
+
+/// 多行文本域自动高度（`.max_rows(n)`）：按宽度折行后取 min_rows..max_rows 行数。
+fn textarea_auto_height(text: str, size: f32, style: &Style, min_rows: usize, max_rows: Option<usize>): Option<f32> {
+    match max_rows {
+        Option::Some(cap) => {
+            if cap == 0usize {
+                return Option::None
+            }
+            let mut wrap_w = 0.0f32
+            match &style.width {
+                Sizing::Fixed(w) => {
+                    wrap_w = w - style.padding.left - style.padding.right - 16.0f32
+                }
+                _ => {}
+            }
+            let gs = graphemes(text)
+            let mut rows = 1usize
+            if gs.len() > 0 {
+                if wrap_w > 0.0f32 {
+                    rows = layout_lines_ex(&gs, size, 1.0f32, wrap_w, true, 0.0f32, 0u32).0.len()
+                } else {
+                    rows = 1usize
+                    let mut i: usize = 0
+                    while i < gs.len() {
+                        if gs[i] == "\n" || gs[i] == "\r\n" {
+                            rows = rows + 1usize
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            if rows < 1usize {
+                rows = 1usize
+            }
+            let mut lo = min_rows
+            if lo < 1usize {
+                lo = 1usize
+            }
+            if rows < lo {
+                rows = lo
+            }
+            if rows > cap {
+                rows = cap
+            }
+            return Option::Some((rows as f32) * line_height_with(size, 1.0f32, 0.0f32) + 12.0f32 + style.padding.top + style.padding.bottom)
+        }
+        Option::None => {}
+    }
+    return Option::None
+}
+
 /// 界面节点：样式 + 内容 + 子节点（按值树组织，父节点拥有 `Vec<Widget>`）。
 pub struct Widget {
     pub style: Style,
@@ -435,6 +504,14 @@ pub struct Widget {
     pub read_only: bool,
     /// 最大字符数限制（按 Unicode 字符计数；`Option::None` 为不限，对齐 cpui `TextInput::max_length`）。
     pub max_length: Option<usize>,
+    /// 多行文本域最少显示行数（`.multiline(rows)` 设置；0 按 1 行）。
+    pub min_rows: usize,
+    /// 多行文本域最大显示行数（`.max_rows(n)` 设置并切换为自动高度）。
+    pub max_rows: Option<usize>,
+    /// 输入法预编辑文本（未提交组合，绘制与度量时插在 `preedit_at` 处）。
+    pub preedit: str,
+    /// 预编辑插入位置（字节偏移；超出文本尾夹到文本尾）。
+    pub preedit_at: usize,
     /// 文本可选中（对齐 cpui `Text::selectable`）：拖选/双击选词/三击全选并支持复制。
     pub selectable: bool,
     /// 本帧选区起止字节偏移（dispatch 按 `InputState.selection` 写入，绘制高亮用）。
@@ -510,6 +587,10 @@ pub struct Widget {
     pub theme_override: Option<Theme>,
     /// 本帧指针是否悬停在本节点（dispatch 写入；绘制回调读取）。
     pub hovered: bool,
+    /// 本帧主键是否在本节点按下（dispatch 写入；富文本链接/标签按压态读取）。
+    pub pressed: bool,
+    /// 本帧是否持有键盘焦点（dispatch 写入；富文本焦点环读取）。
+    pub focused: bool,
     /// 绘制回调（canvas/painter 自绘入口；绘制时调用，可读取 `painter_hovered()`）。
     pub on_paint: Option<fn()>,
 }
@@ -581,6 +662,10 @@ impl Widget {
             revealed: false,
             read_only: false,
             max_length: Option::None,
+            min_rows: 0usize,
+            max_rows: Option::None,
+            preedit: "",
+            preedit_at: 0usize,
             selectable: false,
             sel_start: 0usize,
             sel_end: 0usize,
@@ -619,6 +704,8 @@ impl Widget {
             control_size: 0u8,
             theme_override: Option::None,
             hovered: false,
+            pressed: false,
+            focused: false,
             on_paint: Option::None,
         }
     }
@@ -1106,6 +1193,32 @@ impl Widget {
         return w
     }
 
+    /// 多行文本域最少显示行数（切换为自动高度，对齐 cpui `Textarea::multiline`）。
+    fn multiline(self, rows: usize): Widget {
+        let mut w = self
+        w.min_rows = rows
+        w.style = w.style.dup()
+        w.style.height = Sizing::Fit
+        return w
+    }
+
+    /// 多行文本域最大显示行数（`.max_rows(n)` 自动增高，对齐 cpui `Textarea::max_rows`）。
+    fn max_rows(self, n: usize): Widget {
+        let mut w = self
+        w.max_rows = Option::Some(n)
+        w.style = w.style.dup()
+        w.style.height = Sizing::Fit
+        return w
+    }
+
+    /// 输入法预编辑组合文本与插入字节位置（空串清除；供构建期度量/绘制使用）。
+    fn preedit(self, text: str, at: usize): Widget {
+        let mut w = self
+        w.preedit = text
+        w.preedit_at = at
+        return w
+    }
+
     /// 明文/密文切换按钮点击回调。
     fn on_reveal(self, f: fn()): Widget {
         let mut w = self
@@ -1302,6 +1415,26 @@ impl Widget {
             Content::RichText { spans, size, wrap, line_clamp } => {
                 let plain = spans_text(&spans)
                 return text_intrinsic(plain, size, wrap, line_clamp, self.letter_spacing, self.line_height, &self.style)
+            }
+            Content::Textarea { text, placeholder } => {
+                let mut shown = text
+                if shown.len() == 0 && self.preedit.len() == 0 {
+                    shown = placeholder
+                }
+                let full = editing_text_with_preedit(shown, self.preedit, self.preedit_at)
+                match textarea_auto_height(full, 14.0f32, &self.style, self.min_rows, copy_opt_usize(&self.max_rows)) {
+                    Option::Some(h) => {
+                        let mut w = 0.0f32
+                        match &self.style.width {
+                            Sizing::Fixed(v) => {
+                                w = v
+                            }
+                            _ => {}
+                        }
+                        return (w, h)
+                    }
+                    Option::None => {}
+                }
             }
             _ => {}
         }
@@ -1587,6 +1720,18 @@ impl Widget {
         let mut w = Widget::new(style, Content::TextInput { text: text, placeholder: placeholder }, Vec::new())
         w.control_size = 2u8
         return w
+    }
+
+    /// 自动高度多行文本域（无固定高度；配合 `.multiline(rows)`/`.max_rows(n)` 使用）。
+    fn textarea_auto(placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32)
+        return Widget::new(style, Content::Textarea { text: "", placeholder: placeholder }, Vec::new())
+    }
+
+    /// 带值的自动高度多行文本域。
+    fn textarea_auto_value(text: str, placeholder: str): Widget {
+        let style = Style::default().w_fill().rounded(6.0f32)
+        return Widget::new(style, Content::Textarea { text: text, placeholder: placeholder }, Vec::new())
     }
 
     /// 多行文本域（`textarea`），未填值（显示 placeholder）；paint 画输入框 + 折行文本。

@@ -77,6 +77,6 @@ let tree = layout_widget(&page[0], 320.0f32, 200.0f32)
 
 ## 当前状态与边界
 
-- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次；§7.104 为 painter 自绘与富预览边界收口）。
-- 已知缺口：完整 IME、部分 cpui 集成测试主题（JPEG/WebP、字体继承、pointer DnD、popup/submenu 等）、RichText 选区高亮、主题同帧重建、部分截断/标点挤压边界；完整列表在 `.agents/TASKS.md`。
+- 已覆盖：值树/布局/事件派发/绘制/位图与 PNG/BMP/GIF/JPEG/SVG/PDF/Office/WebP 解码与栅格化/文本栈/主题/无障碍/图标/选区和阶段 8 多项 cpui 断言移植；详情见 `../../docs/design/流星语言lxui设计-v1.md`（§7.96–§7.101 为富预览批次；§7.104 为 painter 自绘与富预览边界收口；§7.105 收口文本输入 IME/撤销重做/自动高度/滚动、富文本独立粗体字重与内边距/交互态、截断墨迹挤压/窄省略号/kerning/RTL 字形镜像）。
+- 已知缺口：部分 cpui 集成测试主题（字体继承、pointer DnD、popup/submenu 等）与 RichText 选区高亮边界；完整列表在 `.agents/TASKS.md`。
 - 平台窗口、输入法、系统剪贴板等由 `../lxpf/README.md` 负责；桌面编辑器落地见 `../winc/README.md`。

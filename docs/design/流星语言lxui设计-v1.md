@@ -1560,3 +1560,9 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
   - 新增 `Bitmap::fill_solid_rect` 不透明矩形快速路径（按行直写预乘 RGBA8），`fill_rect` 对整数对齐不透明矩形整块直写、对不透明矩形的满覆盖内部块直写，仅亚像素边界保留逐像素覆盖率混合；
   - `clear`/`fill_solid_rect` 循环按 8/4 像素展开，降低循环回边 GC safepoint 频率；`Bitmap::composite` 用连续偏移索引替代每像素 `index()` 调用，并增加源 alpha=255、opacity=1 的直接拷贝快路径。
 - **语义与验证**：透明/半透明、亚像素边界与缩放覆盖语义保持不变；`cargo test -p lx --test lxui` 54 项全过；Winc 无头 2× 渲染从 5916ms 降至约 320ms（debug lx）。
+
+### 7.105 lxui 文本输入/富文本/省略号剩余边界收口（2026-12-23）
+
+- **文本输入剩余**（`event.lx`/`widget.lx`/`paint.lx`/`dispatch.lx`）：`Key::Undo`/`Key::Redo` 与 `Shortcut::undoes/redoes`；`Event::Preedit/Commit` 输入法预编辑与提交（点击/焦点切换取消，预编辑期间抑制撤销与直接键入）；`TextHistory`/`CaretMemo` 实现撤销/重做（连续键入/删除合组，粘贴/剪切/IME 提交独立组）；软折行视觉行导航（`visual_lines_of`/`visual_row_at`/`visual_col_pos`）；`Widget::textarea_auto(_value)`/`.multiline(rows)`/`.max_rows(n)`/`.preedit(text, at)` 与自动高度；多行 `scroll_y` 裁剪滚动、滚轮滚动与光标跟随滚轮；修复文本域占位文本颜色回退；新增 `examples/stage8_text_input_more/` 与 7 行回归。
+- **富文本样式剩余**（`font.lx`/`paint.lx`/`widget.lx`/`dispatch.lx`）：`glyph_rows_bold` 独立粗体点阵轮廓；`register_glyph_weight(cp, weight, ...)` 独立字重缓存（未注册粗体时对常规平台字形做轮廓加厚，不再双绘偏移）；行内代码/标签左右 padding（3px/6px 逻辑像素）与圆角背景延伸；`Widget` 新增 `pressed`/`focused` 状态，链接/标签支持 hover/pressed 配色与焦点环/加粗下划线；新增 `examples/stage8_rich_text_more/` 与 4 行回归。
+- **截断省略号边界剩余**（`font.lx`/`textlayout.lx`/`paint.lx`）：`ink_squeeze_between` 按 ASCII 标点墨迹轮廓挤压空白列、`kern_between` ASCII 字偶间距（AV/To/Wa 等）；窄容器省略号按可用宽度压缩（`paint_ellipsis_w`，布局宽度同步）；`mirror_codepoint`/`mirror_rows` 与绘制层 RTL 逐字形水平镜像；`examples/stage8_ellipsis_more/` 5 行回归，同步 `stage8_demo` 中 "Total" 字偶间距后的基线宽度期望。

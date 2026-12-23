@@ -104,7 +104,10 @@ pub fn layout_lines_ex(gs: &Vec<str>, size: f32, scale: f32, max_width: f32, wra
     }
     let mut out: Vec<TextLine> = Vec::new()
     let keep = clamp as usize
-    let ell = grapheme_advance("…", size, scale)
+    let mut ell = grapheme_advance("…", size, scale)
+    if max_width > 0.0f32 && ell > max_width {
+        ell = max_width
+    }
     let mut i: usize = 0
     while i + 1usize < keep {
         out.push(all[i])
