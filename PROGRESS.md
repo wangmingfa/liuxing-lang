@@ -866,3 +866,5 @@ env.sh                非交互 shell 的工具链路径
 179. CFF Type2 茎提示与 hintmask/cntrmask 掩码跳过，新增 `pdf_cff_hintmask=ok`。
 
 180. CFF DICT 实数与 Type2 255 16.16 定点数，新增 `pdf_cff_fixed=ok`。
+
+181. lxui Form / Field 必填与错误态（无障碍 required 传导、error 红框与 error_frame 开关），新增 `stage8_form` 示例与回归。

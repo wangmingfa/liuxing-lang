@@ -1,0 +1,123 @@
+// lxui 阶段 8 测试移植：Form / Field 必填与错误态（对照 cpui form.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_form/main.lx
+
+use lxui::accessibility::extract_accessibility
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::layout::layout_widget
+use lxui::paint::paint_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn find_node(nodes: &Vec<lxui::accessibility::A11yNode>, label: str): i64 {
+    let mut i: usize = 0
+    while i < nodes.len() {
+        if nodes[i].label == label {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1i64
+}
+
+fn rect_of(tree: &lxui::layout::LayoutTree, id: u64): lxui::geom::Rect {
+    let mut i: usize = 0
+    while i < tree.nodes.len() {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return lxui::geom::Rect::new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+}
+
+fn sample_border(bmp: &Bitmap, r: lxui::geom::Rect): (u8, u8, u8, u8) {
+    let cx = (r.x + r.width / 2.0f32) as i32
+    let y0 = r.y as i32
+    let mut best = (0u8, 0u8, 0u8, 0u8)
+    let mut best_score: i32 = -1
+    let mut k: i32 = 0
+    while k < 3 {
+        let p = bmp.get_raw(cx, y0 + k)
+        let score = (p.0 as i32) - (p.1 as i32) - (p.2 as i32)
+        if score > best_score {
+            best_score = score
+            best = p
+        }
+        k = k + 1
+    }
+    return best
+}
+
+fn main() {
+    // 1) 必填：required 传导到子输入框，非必填不受影响，不生成 "*" 标签节点。
+    let mut f1k: Vec<Widget> = Vec::new()
+    f1k.push(Widget::text_input("p").with_a11y_label("name"))
+    let mut f2k: Vec<Widget> = Vec::new()
+    f2k.push(Widget::text_input("p").with_a11y_label("note"))
+    let mut fields: Vec<Widget> = Vec::new()
+    fields.push(Widget::field("名字", f1k).required())
+    fields.push(Widget::field("备注", f2k))
+    let root = Widget::form(fields)
+    let nodes = extract_accessibility(&root)
+    let i1 = find_node(&nodes, "name")
+    let i2 = find_node(&nodes, "note")
+    let mut req_ok = false
+    if i1 >= 0i64 && i2 >= 0i64 {
+        let n1 = &nodes[i1 as usize]
+        let n2 = &nodes[i2 as usize]
+        if n1.states.required && !n2.states.required && find_node(&nodes, "*") < 0i64 {
+            req_ok = true
+        }
+    }
+    if req_ok { println("form_required=ok") } else { println("form_required=bad") }
+
+    // 2) 错误态：error 红框只作用于该字段，error_frame(false) 不出红框。
+    let mut c1: Vec<Widget> = Vec::new()
+    c1.push(Widget::text_input("p").with_a11y_label("email"))
+    let mut c2: Vec<Widget> = Vec::new()
+    c2.push(Widget::text_input("p").with_a11y_label("name2"))
+    let mut c3: Vec<Widget> = Vec::new()
+    c3.push(Widget::text_input("p").with_a11y_label("code"))
+    let mut fs2: Vec<Widget> = Vec::new()
+    fs2.push(Widget::field("Email", c1).error("Enter a valid email"))
+    fs2.push(Widget::field("Name", c2))
+    fs2.push(Widget::field("Code", c3).error("bad").error_frame(false))
+    let root2 = Widget::form(fs2)
+    let nodes2 = extract_accessibility(&root2)
+    let tree = layout_widget(&root2, 320.0f32, 240.0f32)
+    let theme = Theme::light()
+    let mut bmp = Bitmap::filled(320, 240, Color::hex(0xffffff))
+    let mut cursor: usize = 0
+    paint_widget(&mut bmp, &root2, &tree, &theme, 1.0f32)
+    let _ = cursor
+    let mut err_ok = false
+    let ie = find_node(&nodes2, "email")
+    let in_ = find_node(&nodes2, "name2")
+    let ic = find_node(&nodes2, "code")
+    if ie >= 0i64 && in_ >= 0i64 && ic >= 0i64 {
+        let re = rect_of(&tree, nodes2[ie as usize].id)
+        let rn = rect_of(&tree, nodes2[in_ as usize].id)
+        let rc = rect_of(&tree, nodes2[ic as usize].id)
+        let pe = sample_border(&bmp, re)
+        let pn = sample_border(&bmp, rn)
+        let pc = sample_border(&bmp, rc)
+        let e0 = pe.0 as i32
+        let e1 = pe.1 as i32
+        let e2 = pe.2 as i32
+        let n0 = pn.0 as i32
+        let n1 = pn.1 as i32
+        let n2 = pn.2 as i32
+        let c0 = pc.0 as i32
+        let c1 = pc.1 as i32
+        let c2 = pc.2 as i32
+        let e_red = e0 > e1 + 40 && e0 > e2 + 40
+        let n_red = n0 > n1 + 40 && n0 > n2 + 40
+        let c_red = c0 > c1 + 40 && c0 > c2 + 40
+        if e_red && !n_red && !c_red {
+            err_ok = true
+        }
+    }
+    if err_ok { println("form_error=ok") } else { println("form_error=bad") }
+}

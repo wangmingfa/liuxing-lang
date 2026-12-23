@@ -1666,3 +1666,11 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 ### 7.123 CFF 实数与 Type2 255 定点数
 
 第二十一批解析 CFF DICT 的 `30` 实数编码（符号、小数、指数），并在 Type2 数字解码中支持 `255` 的 16.16 定点数；新增 `pdf_cff_fixed=ok`。至此 PDF CFF 字体轮廓相关剩余边界已清空。
+
+### 7.124 Form / Field 必填与错误态
+
+对照 cpui `form.rs` 补全表单语义：
+
+- `Widget::field` 支持 `.required()`（标签绘制 `*`，无障碍 `A11yState.required` 向下传导到全部子控件，不生成独立的 `"*"` 文本节点）；
+- 支持 `.error(msg)` 与 `.error_frame(on)`：字段进入错误态时子文本输入框外框改用 `theme.danger`；`error_frame(false)` 只保留错误数据、不画红框，不影响其它字段；
+- 新增示例 `packages/lxui/examples/stage8_form`（`form_required=ok`、`form_error=ok`）与回归 `stage8_form_ports_cpui_form_required_and_error_assertions`。

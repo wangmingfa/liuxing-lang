@@ -494,6 +494,14 @@ pub struct Widget {
     pub alt: str,
     /// 模态对话框：存在时阻止背景输入与无障碍导出，关闭后恢复先前焦点。
     pub modal: bool,
+    /// 表单字段：必填标记（画星号，无障碍 required 传导到子控件）。
+    pub field_required: bool,
+    /// 表单字段：错误状态（把错误态传给子输入控件画红框）。
+    pub field_error: bool,
+    /// 表单字段：错误态是否画在控件外框（`error_frame(false)` 可关闭）。
+    pub field_error_frame: bool,
+    /// 表单字段：错误文案。
+    pub field_error_msg: str,
     /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
     pub password: bool,
     /// 密码可切换明文/密文：右侧显示 eye/eye_off 按钮（对齐 cpui `TextInput::revealable`）。
@@ -657,6 +665,10 @@ impl Widget {
             a11y_label: "",
             alt: "",
             modal: false,
+            field_required: false,
+            field_error: false,
+            field_error_frame: true,
+            field_error_msg: "",
             password: false,
             revealable: false,
             revealed: false,
@@ -1133,6 +1145,29 @@ impl Widget {
     }
 
     /// 指针穿透：命中测试跳过本节点，点击落到父节点（对齐 cpui `icon_leaf`）。
+    /// 表单字段必填。
+    fn required(self): Widget {
+        let mut w = self
+        w.field_required = true
+        return w
+    }
+
+    /// 表单字段错误态与错误文案。
+    fn error(self, msg: str): Widget {
+        let mut w = self
+        w.field_error = true
+        w.field_error_frame = true
+        w.field_error_msg = msg
+        return w
+    }
+
+    /// 是否把错误态画到控件外框（默认 true）。
+    fn error_frame(self, on: bool): Widget {
+        let mut w = self
+        w.field_error_frame = on
+        return w
+    }
+
     fn ignores_pointer(self, on: bool): Widget {
         let mut w = self
         w.ignores_pointer = on

@@ -2470,13 +2470,14 @@ fn paint_calendar(bmp: &mut Bitmap, rect: &Rect, selected: i32, theme: &Theme, s
     }
 }
 
-fn paint_input_box(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
+fn paint_input_box(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32, invalid: bool) {
     if rect.is_empty() {
         return
     }
     let rad = (6.0f32 * scale).min(rect.height / 2.0f32)
     fill_rounded_rect(&mut * bmp, rect, rad, theme.surface)
-    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, theme.border)
+    let bc = if invalid { theme.danger } else { theme.border }
+    stroke_box(&mut * bmp, rect, &Corners::all(rad), 1.0f32 * scale, bc)
 }
 
 fn paint_input_text(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, wrap: bool, theme: &Theme, scale: f32) {
@@ -2493,8 +2494,8 @@ fn paint_chevron_down(bmp: &mut Bitmap, cx: f32, cy: f32, s: f32, color: Color) 
     stroke_line(&mut * bmp, &Point::new(cx, cy + s * 0.5f32), &Point::new(cx + s, cy - s * 0.5f32), 1.5f32, color)
 }
 
-fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w: &Widget, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w: &Widget, theme: &Theme, scale: f32, invalid: bool) {
+    paint_input_box(&mut * bmp, rect, theme, scale, invalid)
     let pad = 8.0f32 * scale
     let mut tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
     if w.shows_reveal() {
@@ -2532,7 +2533,7 @@ fn paint_text_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, 
 }
 
 fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w: &Widget, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+    paint_input_box(&mut * bmp, rect, theme, scale, false)
     let pad = 8.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32, rect.height - 12.0f32 * scale)
     let shown = editing_text_with_preedit(text, w.preedit, w.preedit_at)
@@ -2560,7 +2561,7 @@ fn paint_textarea(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, w:
 }
 
 fn paint_number_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+    paint_input_box(&mut * bmp, rect, theme, scale, false)
     let pad = 8.0f32 * scale
     let gw = 18.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
@@ -2575,7 +2576,7 @@ fn paint_number_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str
 }
 
 fn paint_select(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+    paint_input_box(&mut * bmp, rect, theme, scale, false)
     let pad = 8.0f32 * scale
     let gw = 26.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
@@ -2586,7 +2587,7 @@ fn paint_select(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, them
 }
 
 fn paint_combobox(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+    paint_input_box(&mut * bmp, rect, theme, scale, false)
     let pad = 8.0f32 * scale
     let gw = 22.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
@@ -2595,7 +2596,7 @@ fn paint_combobox(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, th
 }
 
 fn paint_time_input(bmp: &mut Bitmap, rect: &Rect, text: str, placeholder: str, theme: &Theme, scale: f32) {
-    paint_input_box(&mut * bmp, rect, theme, scale)
+    paint_input_box(&mut * bmp, rect, theme, scale, false)
     let pad = 8.0f32 * scale
     let gw = 22.0f32 * scale
     let tr = Rect::new(rect.x + pad, rect.y + 6.0f32 * scale, rect.width - pad * 2.0f32 - gw, rect.height - 12.0f32 * scale)
@@ -2802,13 +2803,14 @@ fn paint_sidebar_item(bmp: &mut Bitmap, rect: &Rect, label: str, active: bool, t
     paint_text(&mut * bmp, &tr, label, 14.0f32, color, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
 }
 
-fn paint_field(bmp: &mut Bitmap, rect: &Rect, label: str, theme: &Theme, scale: f32) {
+fn paint_field(bmp: &mut Bitmap, rect: &Rect, label: str, required: bool, theme: &Theme, scale: f32) {
     if rect.is_empty() {
         return
     }
     let ty = rect.y + (20.0f32 * scale - 12.0f32 * scale) / 2.0f32
     let tr = Rect::new(rect.x, ty, rect.width, 12.0f32 * scale)
-    paint_text(&mut * bmp, &tr, label, 12.0f32, theme.muted_foreground, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+    let shown = if required { label + " *" } else { label }
+    paint_text(&mut * bmp, &tr, shown, 12.0f32, theme.muted_foreground, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
 }
 
 fn paint_dialog_title(bmp: &mut Bitmap, rect: &Rect, title: str, theme: &Theme, scale: f32) {
@@ -3159,7 +3161,7 @@ fn paint_scroll_overlay(bmp: &mut Bitmap, w: &Widget, rect: &Rect, theme: &Theme
     }
 }
 
-fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32) {
+fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &Theme, scale: f32, field_invalid: bool) {
     let pad = st.padding
     let content = Rect::from_ltrb(
         rect.x + pad.left * scale,
@@ -3239,7 +3241,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_calendar(&mut * bmp, &content, selected, theme, scale)
         }
         Content::TextInput { text, placeholder } => {
-            paint_text_input(&mut * bmp, &content, text, placeholder, w, theme, scale)
+            paint_text_input(&mut * bmp, &content, text, placeholder, w, theme, scale, field_invalid)
         }
         Content::Textarea { text, placeholder } => {
             paint_textarea(&mut * bmp, &content, text, placeholder, w, theme, scale)
@@ -3296,7 +3298,7 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             paint_sidebar_item(&mut * bmp, &content, label, active, theme, scale)
         }
         Content::Field { label } => {
-            paint_field(&mut * bmp, rect, label, theme, scale)
+            paint_field(&mut * bmp, rect, label, w.field_required, theme, scale)
         }
         Content::Dialog { title } => {
             paint_dialog_title(&mut * bmp, rect, title, theme, scale)
@@ -3443,7 +3445,7 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
     return r
 }
 
-fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32) {
+fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
         Option::Some(t) => {
@@ -3461,6 +3463,15 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let st = &node.style
     let rect = srect(&node.rect, scale, ox, oy)
     let corners = scorners(&st.radius, scale)
+    let mut child_invalid = field_invalid
+    match &w.content {
+        Content::Field { .. } => {
+            if w.field_error && w.field_error_frame {
+                child_invalid = true
+            }
+        }
+        _ => {}
+    }
     match &st.shadow {
         Option::Some(sh) => {
             paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
@@ -3486,11 +3497,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         let loy = oy + ly
         let lrect = Rect::new(rect.x - lx, rect.y - ly, rect.width, rect.height)
         paint_box(&mut layer, st, &lrect, scale)
-        paint_content(&mut layer, w, st, &lrect, theme, scale)
+        paint_content(&mut layer, w, st, &lrect, theme, scale, field_invalid)
         let mut k: usize = 0
         let m = w.children.len()
         while k < m {
-            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy)
+            paint_node(&mut layer, &w.children[k], tree, cursor, theme, scale, lox, loy, child_invalid)
             k = k + 1
         }
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
@@ -3529,11 +3540,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         return
     }
     paint_box(&mut * bmp, st, &rect, scale)
-    paint_content(&mut * bmp, w, st, &rect, theme, scale)
+    paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid)
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy)
+        paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid)
         k = k + 1
     }
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
@@ -3544,7 +3555,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
     let mut cursor: usize = 0
-    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32)
+    paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false)
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

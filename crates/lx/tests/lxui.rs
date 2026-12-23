@@ -2507,3 +2507,8 @@ fn stage8_rounded_clip_ports_cpui_rounded_clip_assertions() {
         &["rounded_clip_center=ok", "rounded_clip_corner=ok"],
     );
 }
+
+#[test]
+fn stage8_form_ports_cpui_form_required_and_error_assertions() {
+    run_lxui_demo("stage8_form", &["form_required=ok", "form_error=ok"]);
+}
