@@ -9,15 +9,24 @@
 // 12-23 第三批：BMP/GIF 图像解码接入（lxui::bmp/gif，paint.lx 按魔数分派），
 // 12-23 第四批：JPEG Baseline 解码接入（lxui::jpeg，paint.lx 按 FF D8 FF 分派），
 // 预览与右侧图像分栏支持 PNG/BMP/GIF/JPEG。
+// 12-23 第五批：SVG 安全子集栅格化（lxui::svg → PNG 落盘预览）、PDF 矢量页面
+// 栅格化（lxui::pdf）与 ToUnicode CMap CJK 文本抽取、WebP VP8L 无损解码接入
+// （lxui::webp，paint.lx 按 RIFF/WEBP 分派；有损 VP8 仍按边界提示）。
 //
-// TODO(winc-m6): SVG 仍仅安全摘要不栅格化、PDF 矢量渲染与 CJK 字体解码未做、
-// WebP 图片仍缺解码器；完整富渲染/解码需后续任务（见 .agents/TASKS.md 待认领）。
+// 边界：PDF OCR 无离线引擎，仅抽取文本层（含 ToUnicode CJK）与矢量图形；有损
+// WebP/动画与 PDF 嵌入图像/裁剪路径不在本批范围，见 .agents/TASKS.md 待认领。
 
 use lxui::bmp::dimensions as bmp_dimensions
 use lxui::gif::dimensions as gif_dimensions
 use lxui::jpeg::dimensions as jpeg_dimensions
+use lxui::webp::dimensions as webp_dimensions
+use lxui::webp::has_lossless as webp_has_lossless
+use lxui::svg::rasterize as svg_rasterize
+use lxui::pdf::rasterize as pdf_rasterize
+use lxui::png::encode as png_encode
 use lxui::png::inflate_zlib_stream
 use lxui::png::inflate_raw_deflate
+use @fileio::write_bytes
 
 pub const PREVIEW_NONE: i32 = 0
 pub const PREVIEW_MARKDOWN: i32 = 1
@@ -709,7 +718,7 @@ pub fn svg_preview_lines(text: str): Vec<PreviewLine> {
     let texts = count_occurrences(low, "<text")
     out.push(preview_line(PREVIEW_LINE_NORMAL, "Elements: " + to_string(rects) + " rect · " + to_string(circles) + " circle · " + to_string(paths) + " path · " + to_string(texts) + " text"))
     if safe {
-        out.push(preview_line(PREVIEW_LINE_NORMAL, "Safe static SVG summary (rasterization not available in this build)"))
+        out.push(preview_line(PREVIEW_LINE_NORMAL, "Safe static SVG summary (rasterized preview generated when geometry is supported)"))
     } else {
         out.push(preview_line(PREVIEW_LINE_WARNING, "Unsafe SVG markup blocked (script/foreignObject/event handler)"))
         out.push(preview_line(PREVIEW_LINE_META, "Vector rendering disabled for safety."))
@@ -889,7 +898,299 @@ fn pdf_segment_string(raw: &[u8]): str {
     return decode_utf8_bytes(raw)
 }
 
-fn pdf_strings(stream: &[u8]): Vec<str> {
+fn hex_char_lower(v: i32): char {
+    if v < 10i32 {
+        return ((48i32 + v) as u32) as char
+    }
+    return ((87i32 + v) as u32) as char
+}
+
+fn bytes_to_hex(raw: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < raw.len() {
+        let b = raw[i] as i32
+        cs.push(hex_char_lower(b / 16i32))
+        cs.push(hex_char_lower(b % 16i32))
+        i = i + 1usize
+    }
+    return chars_to_str(&cs)
+}
+
+fn read_cmap_hex(buf: &[u8], from: usize): (Vec<u8>, usize, bool) {
+    let mut raw: Vec<u8> = Vec::new()
+    let mut i = from
+    while i < buf.len() && (buf[i] == 32u8 || buf[i] == 10u8 || buf[i] == 13u8 || buf[i] == 9u8) {
+        i = i + 1usize
+    }
+    if i >= buf.len() || buf[i] != 60u8 {
+        return (raw, from, false)
+    }
+    i = i + 1usize
+    let mut hi = -1i32
+    while i < buf.len() && buf[i] != 62u8 {
+        let hv = hex_val(buf[i])
+        if hv >= 0i32 {
+            if hi < 0i32 {
+                hi = hv
+            } else {
+                raw.push((hi * 16i32 + hv) as u8)
+                hi = -1i32
+            }
+        }
+        i = i + 1usize
+    }
+    if i < buf.len() {
+        i = i + 1usize
+    }
+    return (raw, i, true)
+}
+
+fn utf16be_to_str(raw: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i + 1usize < raw.len() {
+        let mut cp = ((raw[i] as u32) << 8) | (raw[i + 1usize] as u32)
+        i = i + 2usize
+        if cp >= 0xD800u32 && cp <= 0xDBFFu32 && i + 1usize < raw.len() {
+            let lo = ((raw[i] as u32) << 8) | (raw[i + 1usize] as u32)
+            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                cp = 0x10000u32 + ((cp - 0xD800u32) << 10) + (lo - 0xDC00u32)
+                i = i + 2usize
+            }
+        }
+        if cp == 0u32 {
+            cs.push(' ')
+        } else {
+            cs.push(cp as char)
+        }
+    }
+    return chars_to_str(&cs)
+}
+
+fn cmap_lookup(cmap: &Vec<(str, str)>, key: str): Option<str> {
+    let mut i = 0usize
+    while i < cmap.len() {
+        if cmap[i].0 == key {
+            return Option::Some(cmap[i].1)
+        }
+        i = i + 1usize
+    }
+    return Option::None
+}
+
+fn pdf_cmap_decode(raw: &[u8], cmap: &Vec<(str, str)>): Option<str> {
+    if cmap.len() == 0usize || raw.len() == 0usize {
+        return Option::None
+    }
+    let mut out = ""
+    let mut i = 0usize
+    while i < raw.len() {
+        let mut matched = false
+        if i + 2usize <= raw.len() {
+            let key = bytes_to_hex(&raw[i..(i + 2usize)])
+            match cmap_lookup(cmap, key) {
+                Option::Some(t) => {
+                    out = out + t
+                    i = i + 2usize
+                    matched = true
+                }
+                Option::None => {}
+            }
+        }
+        if !matched {
+            let key1 = bytes_to_hex(&raw[i..(i + 1usize)])
+            match cmap_lookup(cmap, key1) {
+                Option::Some(t) => {
+                    out = out + t
+                    i = i + 1usize
+                    matched = true
+                }
+                Option::None => { return Option::None }
+            }
+        }
+    }
+    return Option::Some(out)
+}
+
+fn increment_be(dst: &Vec<u8>, delta: i32): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < dst.len() {
+        out.push(dst[i])
+        i = i + 1usize
+    }
+    if out.len() >= 2usize {
+        let mut v = ((out[out.len() - 2usize] as i32) << 8) + (out[out.len() - 1usize] as i32) + delta
+        v = v & 0xffffi32
+        out[out.len() - 2usize] = ((v >> 8) & 255i32) as u8
+        out[out.len() - 1usize] = (v & 255i32) as u8
+    }
+    return out
+}
+
+fn cmap_scan_buffer(buf: &[u8], pairs: &mut Vec<(str, str)>) {
+    let bfchar: Vec<u8> = "beginbfchar".to_bytes()
+    let bfrange: Vec<u8> = "beginbfrange".to_bytes()
+    let mut pos = 0usize
+    while pos < buf.len() && pairs.len() < 2048usize {
+        let ci = bytes_find(buf, &bfchar[..], pos)
+        let ri = bytes_find(buf, &bfrange[..], pos)
+        let mut use_char = false
+        let mut at = 0i64
+        if ci >= 0i64 && (ri < 0i64 || ci < ri) {
+            use_char = true
+            at = ci
+        } else if ri >= 0i64 {
+            at = ri
+        } else {
+            break
+        }
+        if use_char {
+            let mut p = at as usize + bfchar.len()
+            while p < buf.len() && pairs.len() < 2048usize {
+                let r1 = read_cmap_hex(buf, p)
+                if !r1.2 {
+                    break
+                }
+                let r2 = read_cmap_hex(buf, r1.1)
+                if !r2.2 {
+                    break
+                }
+                if r1.0.len() > 0usize && r2.0.len() > 0usize {
+                    pairs.push((bytes_to_hex(&r1.0[..]), utf16be_to_str(&r2.0[..])))
+                }
+                p = r2.1
+            }
+            pos = p + 1usize
+        } else {
+            let mut p = at as usize + bfrange.len()
+            while p < buf.len() && pairs.len() < 2048usize {
+                let r1 = read_cmap_hex(buf, p)
+                if !r1.2 {
+                    break
+                }
+                let r2 = read_cmap_hex(buf, r1.1)
+                if !r2.2 {
+                    break
+                }
+                let mut q = r2.1
+                while q < buf.len() && (buf[q] == 32u8 || buf[q] == 10u8 || buf[q] == 13u8 || buf[q] == 9u8) {
+                    q = q + 1usize
+                }
+                if q < buf.len() && buf[q] == 91u8 {
+                    q = q + 1usize
+                    let mut k = 0i32
+                    while q < buf.len() && buf[q] != 93u8 && pairs.len() < 2048usize {
+                        let rd = read_cmap_hex(buf, q)
+                        if !rd.2 {
+                            break
+                        }
+                        let mut code = ((r1.0[0] as i32) << 8)
+                        if r1.0.len() >= 2usize {
+                            code = code + (r1.0[1] as i32) + k
+                        } else {
+                            code = (r1.0[0] as i32) + k
+                        }
+                        let mut cb: Vec<u8> = Vec::new()
+                        if r1.0.len() >= 2usize {
+                            cb.push(((code >> 8) & 255i32) as u8)
+                            cb.push((code & 255i32) as u8)
+                        } else {
+                            cb.push((code & 255i32) as u8)
+                        }
+                        pairs.push((bytes_to_hex(&cb[..]), utf16be_to_str(&rd.0[..])))
+                        k = k + 1i32
+                        q = rd.1
+                    }
+                    p = q + 1usize
+                } else {
+                    let r3 = read_cmap_hex(buf, q)
+                    if !r3.2 {
+                        break
+                    }
+                    let mut lo = 0i32
+                    let mut hi = 0i32
+                    if r1.0.len() >= 2usize {
+                        lo = ((r1.0[0] as i32) << 8) + (r1.0[1] as i32)
+                        hi = ((r2.0[0] as i32) << 8) + (r2.0[1] as i32)
+                    } else {
+                        lo = r1.0[0] as i32
+                        hi = r2.0[0] as i32
+                    }
+                    let mut code = lo
+                    let mut lim = 0i32
+                    while code <= hi && lim < 512i32 && pairs.len() < 2048usize {
+                        let mut cb: Vec<u8> = Vec::new()
+                        if r1.0.len() >= 2usize {
+                            cb.push(((code >> 8) & 255i32) as u8)
+                            cb.push((code & 255i32) as u8)
+                        } else {
+                            cb.push((code & 255i32) as u8)
+                        }
+                        let dst = increment_be(&r3.0, code - lo)
+                        pairs.push((bytes_to_hex(&cb[..]), utf16be_to_str(&dst[..])))
+                        code = code + 1i32
+                        lim = lim + 1i32
+                    }
+                    p = r3.1
+                }
+            }
+            pos = p + 1usize
+        }
+    }
+}
+
+fn pdf_tounicode_pairs(data: &[u8]): Vec<(str, str)> {
+    let mut pairs: Vec<(str, str)> = Vec::new()
+    let stream_pat: Vec<u8> = "stream".to_bytes()
+    let end_pat: Vec<u8> = "endstream".to_bytes()
+    let flate_pat: Vec<u8> = "/FlateDecode".to_bytes()
+    let mut from = 0usize
+    let mut streams = 0usize
+    while from < data.len() && streams < 64usize && pairs.len() < 2048usize {
+        let idx = bytes_find(data, &stream_pat[..], from)
+        if idx < 0i64 {
+            break
+        }
+        let pos = idx as usize
+        from = pos + 6usize
+        if pos >= 3usize && data[pos - 3usize] == 101u8 && data[pos - 2usize] == 110u8 && data[pos - 1usize] == 100u8 {
+            continue
+        }
+        streams = streams + 1usize
+        let mut ds_start = 0usize
+        if pos > 256usize {
+            ds_start = pos - 256usize
+        }
+        let flate = bytes_find(data, &flate_pat[..], ds_start) >= 0i64
+        let mut ds = pos + 6usize
+        while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) {
+            ds = ds + 1usize
+        }
+        let end_idx = bytes_find(data, &end_pat[..], ds)
+        if end_idx < 0i64 {
+            break
+        }
+        let mut de = end_idx as usize
+        while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8) {
+            de = de - 1usize
+        }
+        from = end_idx as usize + 9usize
+        let comp = bytes_slice_copy(data, ds, de)
+        if flate {
+            match inflate_zlib_stream(&comp[..], 8388608usize) {
+                Option::Some(buf) => { cmap_scan_buffer(&buf[..], &mut pairs) }
+                Option::None => {}
+            }
+        } else {
+            cmap_scan_buffer(&comp[..], &mut pairs)
+        }
+    }
+    return pairs
+}
+
+fn pdf_strings(stream: &[u8], cmap: &Vec<(str, str)>): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     let mut i = 0usize
     while i < stream.len() {
@@ -912,9 +1213,14 @@ fn pdf_strings(stream: &[u8]): Vec<str> {
                 j = j + 1usize
             }
             if ok && j < stream.len() && stream[j] == 62u8 && raw.len() > 0usize {
-                let s = pdf_segment_string(&raw[..]).trim()
-                if s.len() > 0usize {
-                    out.push(s)
+                let mut s = ""
+                match pdf_cmap_decode(&raw[..], cmap) {
+                    Option::Some(t) => { s = t },
+                    Option::None => { s = pdf_segment_string(&raw[..]) }
+                }
+                let tr = s.trim()
+                if tr.len() > 0usize {
+                    out.push(tr)
                 }
                 i = j + 1usize
                 continue
@@ -978,9 +1284,14 @@ fn pdf_strings(stream: &[u8]): Vec<str> {
                 i = i + 1usize
             }
             if raw.len() > 0usize {
-                let s = pdf_segment_string(&raw[..]).trim()
-                if s.len() > 0usize {
-                    out.push(s)
+                let mut s = ""
+                match pdf_cmap_decode(&raw[..], cmap) {
+                    Option::Some(t) => { s = t },
+                    Option::None => { s = pdf_segment_string(&raw[..]) }
+                }
+                let tr = s.trim()
+                if tr.len() > 0usize {
+                    out.push(tr)
                 }
             }
             continue
@@ -992,6 +1303,7 @@ fn pdf_strings(stream: &[u8]): Vec<str> {
 
 fn pdf_extracted_lines(data: &[u8]): Vec<PreviewLine> {
     let mut out: Vec<PreviewLine> = Vec::new()
+    let cmap = pdf_tounicode_pairs(data)
     let stream_pat = "stream".to_bytes()
     let end_pat = "endstream".to_bytes()
     let flate_pat = "/FlateDecode".to_bytes()
@@ -1044,7 +1356,7 @@ fn pdf_extracted_lines(data: &[u8]): Vec<PreviewLine> {
             Option::Some(buf) => {
                 let looks_text = bytes_find(&buf[..], &bt_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_arr_pat[..], 0) >= 0i64
                 if looks_text {
-                    let strs = pdf_strings(&buf[..])
+                    let strs = pdf_strings(&buf[..], &cmap)
                     let mut joined = ""
                     let mut k = 0usize
                     while k < strs.len() && joined.len() < 480usize {
@@ -1291,8 +1603,99 @@ fn office_extract_text(data: &[u8], ext: str): Vec<str> {
     return out
 }
 
+fn office_rich_summary(data: &[u8], ext: str): Vec<PreviewLine> {
+    let mut out: Vec<PreviewLine> = Vec::new()
+    let eocd = zip_eocd(data)
+    if eocd < 0i64 {
+        return out
+    }
+    let e = eocd as usize
+    let count = le_u16(data, e + 10usize)
+    let mut p = le_u32(data, e + 16usize) as usize
+    let mut idx = 0i64
+    let mut tables = 0i64
+    let mut rows = 0i64
+    let mut cells = 0i64
+    let mut headings = 0i64
+    let mut styles = 0i64
+    let mut images = 0i64
+    let mut slides = 0i64
+    let mut sheets = 0i64
+    while idx < count && p + 46usize <= data.len() {
+        if data[p] != 80u8 || data[p + 1usize] != 75u8 || data[p + 2usize] != 1u8 || data[p + 3usize] != 2u8 {
+            break
+        }
+        let method = le_u16(data, p + 10usize)
+        let comp_size = le_u32(data, p + 20usize) as usize
+        let name_len = le_u16(data, p + 28usize) as usize
+        let extra_len = le_u16(data, p + 30usize) as usize
+        let comment_len = le_u16(data, p + 32usize) as usize
+        let local_off = le_u32(data, p + 42usize) as usize
+        if p + 46usize + name_len > data.len() {
+            break
+        }
+        let name = decode_utf8_bytes(&data[(p + 46usize)..(p + 46usize + name_len)])
+        let mut needed = office_entry_needed(name, ext)
+        if name == "word/styles.xml" || name == "styles.xml" || name.starts_with("ppt/slides/slide") || name.starts_with("xl/worksheets/sheet") {
+            needed = true
+        }
+        if needed && comp_size > 0usize && local_off + 30usize <= data.len() {
+            let lname = le_u16(data, local_off + 26usize) as usize
+            let lextra = le_u16(data, local_off + 28usize) as usize
+            let ds = local_off + 30usize + lname + lextra
+            if ds + comp_size <= data.len() {
+                let comp = bytes_slice_copy(data, ds, ds + comp_size)
+                let mut decoded: Option<Vec<u8>> = Option::None
+                if method == 0i64 {
+                    decoded = Option::Some(comp)
+                } else if method == 8i64 {
+                    decoded = inflate_raw_deflate(&comp[..], 8388608usize)
+                }
+                match decoded {
+                    Option::Some(buf) => {
+                        let low = decode_utf8_bytes(&buf[..]).to_lower()
+                        tables = tables + count_occurrences(low, "<w:tbl") + count_occurrences(low, "<a:tbl") + count_occurrences(low, "<table:table")
+                        rows = rows + count_occurrences(low, "<w:tr") + count_occurrences(low, "<a:tr") + count_occurrences(low, "<table:table-row")
+                        cells = cells + count_occurrences(low, "<w:tc") + count_occurrences(low, "<a:tc") + count_occurrences(low, "<table:table-cell")
+                        headings = headings + count_occurrences(low, "heading1") + count_occurrences(low, "heading2") + count_occurrences(low, "heading3") + count_occurrences(low, "heading4") + count_occurrences(low, "heading5") + count_occurrences(low, "heading6") + count_occurrences(low, "<text:h")
+                        styles = styles + count_occurrences(low, "<w:style ") + count_occurrences(low, "<style:style") + count_occurrences(low, "<p:txbody")
+                        images = images + count_occurrences(low, "<a:blip") + count_occurrences(low, "<w:drawing") + count_occurrences(low, "<w:pict") + count_occurrences(low, "<draw:image") + count_occurrences(low, "<draw:frame")
+                        slides = slides + count_occurrences(low, "<p:sld")
+                        sheets = sheets + count_occurrences(low, "<worksheet")
+                    }
+                    Option::None => {}
+                }
+            }
+        }
+        p = p + 46usize + name_len + extra_len + comment_len
+        idx = idx + 1i64
+    }
+    if tables > 0i64 {
+        out.push(preview_line(PREVIEW_LINE_META, "Office layout: " + to_string(tables) + " table(s) · " + to_string(rows) + " row(s) · " + to_string(cells) + " cell(s)"))
+    }
+    if headings > 0i64 || styles > 0i64 {
+        out.push(preview_line(PREVIEW_LINE_META, "Office styles: " + to_string(headings) + " heading(s) · " + to_string(styles) + " style/section definition(s)"))
+    }
+    if images > 0i64 {
+        out.push(preview_line(PREVIEW_LINE_META, "Office images: " + to_string(images) + " embedded image reference(s) (metadata summary)"))
+    }
+    if slides > 0i64 {
+        out.push(preview_line(PREVIEW_LINE_META, "Office layout: " + to_string(slides) + " slide(s)"))
+    }
+    if sheets > 0i64 {
+        out.push(preview_line(PREVIEW_LINE_META, "Office layout: " + to_string(sheets) + " worksheet(s)"))
+    }
+    return out
+}
+
 pub fn office_preview_lines(data: &[u8], ext: str): Vec<PreviewLine> {
     let mut out: Vec<PreviewLine> = Vec::new()
+    let rich = office_rich_summary(data, ext)
+    let mut ri = 0usize
+    while ri < rich.len() {
+        out.push(rich[ri])
+        ri = ri + 1usize
+    }
     let texts = office_extract_text(data, ext)
     if texts.len() > 0usize {
         out.push(preview_line(PREVIEW_LINE_H3, "Extracted text"))
@@ -1354,6 +1757,29 @@ pub fn pdf_preview_lines(data: &[u8]): Vec<PreviewLine> {
     return out
 }
 
+fn preview_text_hash(text: str): i64 {
+    let mut h = 5381i64
+    let mut i = 0usize
+    while i < text.len() {
+        h = ((h * 33i64) + (text[i] as i64)) % 1000000007i64
+        i = i + 1usize
+    }
+    if h < 0i64 {
+        h = -h
+    }
+    return h
+}
+
+fn preview_slice(data: &[u8]): Vec<u8> {
+    let mut v: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < data.len() {
+        v.push(data[i])
+        i = i + 1usize
+    }
+    return v
+}
+
 pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
     let kind = preview_kind_for_path(path)
     let ext = preview_extension(path)
@@ -1377,6 +1803,9 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         } else if ext == "jpg" || ext == "jpeg" || (data.len() >= 3usize && data[0] == 255u8 && data[1] == 216u8 && data[2] == 255u8) {
             dims = jpeg_dimensions(data)
             fmt = "JPEG"
+        } else if ext == "webp" || (data.len() >= 12usize && data[0] == 82u8 && data[1] == 73u8 && data[2] == 70u8 && data[3] == 70u8 && data[8] == 87u8 && data[9] == 69u8 && data[10] == 66u8 && data[11] == 80u8) {
+            dims = webp_dimensions(&preview_slice(data))
+            fmt = "WebP"
         } else if ext != "png" {
             known = false
         }
@@ -1384,26 +1813,82 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         doc.image_width = dims.0
         doc.image_height = dims.1
         if !known {
-            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; PNG, BMP, GIF and JPEG are rendered in this build."))
+            doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Image format ." + ext + " needs a decoder; PNG, BMP, GIF, JPEG and WebP lossless are rendered in this build."))
             doc.warnings.push("unsupported image decoder")
             doc.safe = false
         } else if dims.0 > 0i64 && dims.1 > 0i64 {
             doc.subtitle = fmt + " · " + to_string(dims.0) + " × " + to_string(dims.1)
             doc.lines.push(preview_line(PREVIEW_LINE_META, fmt + " " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels"))
+            if fmt == "WebP" && !webp_has_lossless(&preview_slice(data)) {
+                doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "WebP lossy VP8 decoding is not supported; metadata preview only."))
+                doc.warnings.push("lossy WebP decoding unsupported")
+                doc.safe = false
+            }
         } else {
             doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "Invalid " + fmt + " header"))
             doc.warnings.push("invalid " + fmt.to_lower() + " header")
             doc.safe = false
         }
     } else if kind == PREVIEW_SVG {
-        doc.lines = svg_preview_lines(text)
-        doc.safe = svg_is_safe(text)
+        let mut svg_text = text
+        if svg_text.len() == 0usize {
+            svg_text = decode_utf8_bytes(data)
+        }
+        doc.lines = svg_preview_lines(svg_text)
+        doc.safe = svg_is_safe(svg_text)
         if !doc.safe {
             doc.warnings.push("unsafe SVG markup")
+        } else {
+            match svg_rasterize(svg_text, 512i64) {
+                Option::Some(bmp) => {
+                    let mut op = ""
+                    let mut ow = 0i64
+                    let mut oh = 0i64
+                    let p = "/tmp/winc_svg_preview_" + to_string(preview_text_hash(svg_text)) + ".png"
+                    let png = png_encode(&bmp)
+                    match write_bytes(p, &png[..]) {
+                        Result::Ok(_) => {
+                            op = p
+                            ow = bmp.width as i64
+                            oh = bmp.height as i64
+                        }
+                        Result::Err(_) => {}
+                    }
+                    if ow > 0i64 && oh > 0i64 {
+                        doc.image_path = op
+                        doc.image_width = ow
+                        doc.image_height = oh
+                        doc.subtitle = "SVG · " + to_string(ow) + " × " + to_string(oh)
+                        doc.lines.push(preview_line(PREVIEW_LINE_META, "Rasterized SVG " + to_string(ow) + " × " + to_string(oh) + " pixels"))
+                    } else {
+                        doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "SVG rasterization produced no preview image; summary only."))
+                    }
+                }
+                Option::None => {
+                    doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "SVG header could not be rasterized; summary only."))
+                }
+            }
         }
     } else if kind == PREVIEW_PDF {
         doc.lines = pdf_preview_lines(data)
         doc.safe = true
+        match pdf_rasterize(&preview_slice(data), 512i64) {
+            Option::Some(bmp) => {
+                let p = "/tmp/winc_pdf_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
+                let png = png_encode(&bmp)
+                match write_bytes(p, &png[..]) {
+                    Result::Ok(_) => {
+                        doc.image_path = p
+                        doc.image_width = bmp.width as i64
+                        doc.image_height = bmp.height as i64
+                        doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
+                        doc.lines.push(preview_line(PREVIEW_LINE_META, "Vector page rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
+                    }
+                    Result::Err(_) => {}
+                }
+            }
+            Option::None => {}
+        }
     } else if kind == PREVIEW_OFFICE {
         let size = data.len()
         doc.subtitle = "Office ." + ext + " · " + to_string(size as i64) + " bytes"

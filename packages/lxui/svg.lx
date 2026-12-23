@@ -1,0 +1,935 @@
+// 安全静态 SVG 子集栅格化（纯 lx）：解析 width/height/viewBox 与 fill/stroke/opacity、
+// 基础 transform（translate/scale/rotate）以及 rect/circle/ellipse/line/polyline/
+// polygon/path（M/L/H/V/C/S/Q/T/Z 绝对与相对命令），输出预乘 RGBA8 位图。
+//
+// 安全边界：不执行脚本、事件属性、foreignObject、外部资源或字体渲染；调用方应先经
+// Winc 的 svg_is_safe 判定。限制元素数 512、输出边长 1024、路径命令 4096。
+
+use @bitmap::Bitmap
+use @color::Color
+use @geom::Point
+use @path::Path
+use @path::PathOp
+use @raster::fill_path
+use @raster::stroke_line
+
+struct Xf {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+    f: f32,
+}
+
+fn xf_identity(): Xf {
+    return Xf { a: 1.0f32, b: 0.0f32, c: 0.0f32, d: 1.0f32, e: 0.0f32, f: 0.0f32 }
+}
+
+fn xf_apply(t: &Xf, x: f32, y: f32): (f32, f32) {
+    return (t.a * x + t.c * y + t.e, t.b * x + t.d * y + t.f)
+}
+
+fn xf_mul(p: &Xf, q: &Xf): Xf {
+    return Xf {
+        a: p.a * q.a + p.c * q.b,
+        b: p.b * q.a + p.d * q.b,
+        c: p.a * q.c + p.c * q.d,
+        d: p.b * q.c + p.d * q.d,
+        e: p.a * q.e + p.c * q.f + p.e,
+        f: p.b * q.e + p.d * q.f + p.f,
+    }
+}
+
+fn parse_num(s: str): f32 {
+    let mut i = 0usize
+    let mut n = 0usize
+    let t = s.trim()
+    if n < t.len() && (t[n] == 45u8 || t[n] == 43u8) {
+        i = i + 1usize
+        n = n + 1usize
+    }
+    let mut seen_dot = false
+    let mut digits = 0i32
+    while n < t.len() {
+        let b = t[n]
+        if b >= 48u8 && b <= 57u8 {
+            digits = digits + 1i32
+            n = n + 1usize
+        } else if b == 46u8 && !seen_dot {
+            seen_dot = true
+            n = n + 1usize
+        } else {
+            break
+        }
+    }
+    if digits == 0i32 {
+        return 0.0f32
+    }
+    let mut neg = false
+    if t.len() > 0usize && t[0] == 45u8 {
+        neg = true
+    }
+    let mut v = 0.0f32
+    let mut frac = 0.1f32
+    let mut after_dot = false
+    let mut k = i
+    while k < n {
+        let b = t[k]
+        if b == 46u8 {
+            after_dot = true
+        } else if b >= 48u8 && b <= 57u8 {
+            let d = (b - 48u8) as f32
+            if after_dot {
+                v = v + d * frac
+                frac = frac * 0.1f32
+            } else {
+                v = v * 10.0f32 + d
+            }
+        }
+        k = k + 1usize
+    }
+    if neg {
+        return -v
+    }
+    return v
+}
+
+fn find_attr(tag: str, key: str): str {
+    let low = tag.to_lower()
+    let mut i = 0usize
+    while i + key.len() + 1usize <= low.len() {
+        let mut match_here = true
+        let mut k = 0usize
+        while k < key.len() {
+            if low[i + k] != key[k] {
+                match_here = false
+                break
+            }
+            k = k + 1usize
+        }
+        if match_here {
+            let before_ok = i == 0usize || low[i - 1usize] == 32u8 || low[i - 1usize] == 9u8 || low[i - 1usize] == 10u8 || low[i - 1usize] == 13u8
+            let mut j = i + key.len()
+            if before_ok {
+                while j < tag.len() && (tag[j] == 32u8 || tag[j] == 9u8 || tag[j] == 10u8 || tag[j] == 13u8) {
+                    j = j + 1usize
+                }
+                if j < tag.len() && tag[j] == 61u8 {
+                    j = j + 1usize
+                    while j < tag.len() && (tag[j] == 32u8 || tag[j] == 9u8 || tag[j] == 10u8 || tag[j] == 13u8) {
+                        j = j + 1usize
+                    }
+                    if j < tag.len() && (tag[j] == 34u8 || tag[j] == 39u8) {
+                        let q = tag[j]
+                        j = j + 1usize
+                        let start = j
+                        while j < tag.len() && tag[j] != q {
+                            j = j + 1usize
+                        }
+                        return tag[start..j]
+                    }
+                }
+            }
+        }
+        i = i + 1usize
+    }
+    return ""
+}
+
+fn parse_color(s: str): Option<Color> {
+    let t = s.trim().to_lower()
+    if t.len() == 0usize || t == "none" || t == "transparent" {
+        return Option::None
+    }
+    if t[0] == 35u8 {
+        if t.len() == 7usize {
+            let r = hex_pair(t[1usize], t[2usize])
+            let g = hex_pair(t[3usize], t[4usize])
+            let b = hex_pair(t[5usize], t[6usize])
+            return Option::Some(Color::from_u8(r, g, b, 255u8))
+        }
+        if t.len() == 4usize {
+            let r = hex_digit(t[1usize]) * 17u8
+            let g = hex_digit(t[2usize]) * 17u8
+            let b = hex_digit(t[3usize]) * 17u8
+            return Option::Some(Color::from_u8(r, g, b, 255u8))
+        }
+        return Option::None
+    }
+    if t == "black" {
+        return Option::Some(Color::from_u8(0u8, 0u8, 0u8, 255u8))
+    }
+    if t == "white" {
+        return Option::Some(Color::from_u8(255u8, 255u8, 255u8, 255u8))
+    }
+    if t == "red" {
+        return Option::Some(Color::from_u8(255u8, 0u8, 0u8, 255u8))
+    }
+    if t == "green" {
+        return Option::Some(Color::from_u8(0u8, 128u8, 0u8, 255u8))
+    }
+    if t == "lime" {
+        return Option::Some(Color::from_u8(0u8, 255u8, 0u8, 255u8))
+    }
+    if t == "blue" {
+        return Option::Some(Color::from_u8(0u8, 0u8, 255u8, 255u8))
+    }
+    if t == "yellow" {
+        return Option::Some(Color::from_u8(255u8, 255u8, 0u8, 255u8))
+    }
+    if t == "cyan" || t == "aqua" {
+        return Option::Some(Color::from_u8(0u8, 255u8, 255u8, 255u8))
+    }
+    if t == "magenta" || t == "fuchsia" {
+        return Option::Some(Color::from_u8(255u8, 0u8, 255u8, 255u8))
+    }
+    if t == "gray" || t == "grey" {
+        return Option::Some(Color::from_u8(128u8, 128u8, 128u8, 255u8))
+    }
+    if t == "orange" {
+        return Option::Some(Color::from_u8(255u8, 165u8, 0u8, 255u8))
+    }
+    return Option::None
+}
+
+fn hex_digit(b: u8): u8 {
+    if b >= 48u8 && b <= 57u8 {
+        return b - 48u8
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return b - 87u8
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return b - 55u8
+    }
+    return 0u8
+}
+
+fn hex_pair(a: u8, b: u8): u8 {
+    return hex_digit(a) * 16u8 + hex_digit(b)
+}
+
+fn alpha_color(c: Color, opacity: f32): Color {
+    let mut a = opacity
+    if a < 0.0f32 {
+        a = 0.0f32
+    }
+    if a > 1.0f32 {
+        a = 1.0f32
+    }
+    return Color::from_u8(try_u8(c.r), try_u8(c.g), try_u8(c.b), try_u8(c.a * a))
+}
+
+fn try_u8(v: f32): u8 {
+    let n = v * 255.0f32 + 0.5f32
+    if n <= 0.0f32 {
+        return 0u8
+    }
+    if n >= 255.0f32 {
+        return 255u8
+    }
+    return n as u8
+}
+
+fn parse_transform(s: str, base: &Xf): Xf {
+    let mut out = Xf { a: base.a, b: base.b, c: base.c, d: base.d, e: base.e, f: base.f }
+    let low = s.to_lower()
+    let mut i = 0usize
+    while i < low.len() {
+        let mut name_start = i
+        while i < low.len() && low[i] != 40u8 {
+            i = i + 1usize
+        }
+        if i >= low.len() {
+            break
+        }
+        let fname = low[name_start..i].trim()
+        let open = i + 1usize
+        let mut close = open
+        while close < s.len() && s[close] != 41u8 {
+            close = close + 1usize
+        }
+        if close >= s.len() {
+            break
+        }
+        let args = s[open..close]
+        let mut parts: Vec<f32> = Vec::new()
+        let mut start = 0usize
+        let mut p = 0usize
+        while p <= args.len() {
+            if p == args.len() || args[p] == 44u8 || args[p] == 32u8 || args[p] == 9u8 {
+                if p > start {
+                    parts.push(parse_num(args[start..p]))
+                }
+                start = p + 1usize
+            }
+            p = p + 1usize
+        }
+        let mut local = xf_identity()
+        if fname == "translate" && parts.len() >= 1usize {
+            local.e = parts[0]
+            if parts.len() >= 2usize {
+                local.f = parts[1]
+            }
+        } else if fname == "scale" && parts.len() >= 1usize {
+            local.a = parts[0]
+            local.d = parts[0]
+            if parts.len() >= 2usize {
+                local.d = parts[1]
+            }
+        } else if fname == "rotate" && parts.len() >= 1usize {
+            let ang = parts[0] * 3.14159265f32 / 180.0f32
+            let cs = cos_approx(ang)
+            let sn = sin_approx(ang)
+            local.a = cs
+            local.b = sn
+            local.c = -sn
+            local.d = cs
+            if parts.len() >= 3usize {
+                let cx = parts[1]
+                let cy = parts[2]
+                let t1 = xf_identity()
+                let mut t1r = t1
+                t1r.e = cx
+                t1r.f = cy
+                let mut t2 = xf_identity()
+                t2.e = -cx
+                t2.f = -cy
+                let tmp = xf_mul(&t1r, &local)
+                local = xf_mul(&tmp, &t2)
+            }
+        } else if fname == "matrix" && parts.len() >= 6usize {
+            local.a = parts[0]
+            local.b = parts[1]
+            local.c = parts[2]
+            local.d = parts[3]
+            local.e = parts[4]
+            local.f = parts[5]
+        }
+        let next = xf_mul(&out, &local)
+        out = next
+        i = close + 1usize
+    }
+    return out
+}
+
+fn sin_approx(x: f32): f32 {
+    let mut v = x
+    while v > 3.14159265f32 {
+        v = v - 6.2831853f32
+    }
+    while v < - 3.14159265f32 {
+        v = v + 6.2831853f32
+    }
+    let v2 = v * v
+    return v * (1.0f32 - v2 / 6.0f32 + v2 * v2 / 120.0f32 - v2 * v2 * v2 / 5040.0f32)
+}
+
+fn cos_approx(x: f32): f32 {
+    return sin_approx(x + 1.5707963f32)
+}
+
+fn path_add(t: &Xf, p: &mut Path, kind: i32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+    if kind == 0i32 {
+        let a = xf_apply(t, x1, y1)
+        p.move_to(a.0, a.1)
+    } else if kind == 1i32 {
+        let a = xf_apply(t, x1, y1)
+        p.line_to(a.0, a.1)
+    } else if kind == 2i32 {
+        let a = xf_apply(t, x1, y1)
+        let b = xf_apply(t, x2, y2)
+        p.quad_to(a.0, a.1, b.0, b.1)
+    } else if kind == 3i32 {
+        let a = xf_apply(t, x1, y1)
+        let b = xf_apply(t, x2, y2)
+        let c = xf_apply(t, x3, y3)
+        p.cubic_to(a.0, a.1, b.0, b.1, c.0, c.1)
+    } else {
+        p.close()
+    }
+}
+
+fn ellipse_path(t: &Xf, cx: f32, cy: f32, rx: f32, ry: f32): Path {
+    let mut p = Path::new()
+    let k = 0.55228475f32
+    path_add(t, &mut p, 0i32, cx + rx, cy, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    path_add(t, &mut p, 3i32, cx + rx, cy + k * ry, cx + k * rx, cy + ry, cx, cy + ry)
+    path_add(t, &mut p, 3i32, cx - k * rx, cy + ry, cx - rx, cy + k * ry, cx - rx, cy)
+    path_add(t, &mut p, 3i32, cx - rx, cy - k * ry, cx - k * rx, cy - ry, cx, cy - ry)
+    path_add(t, &mut p, 3i32, cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy)
+    path_add(t, &mut p, 4i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    return p
+}
+
+fn rect_path(t: &Xf, x: f32, y: f32, w: f32, h: f32): Path {
+    let mut p = Path::new()
+    path_add(t, &mut p, 0i32, x, y, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    path_add(t, &mut p, 1i32, x + w, y, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    path_add(t, &mut p, 1i32, x + w, y + h, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    path_add(t, &mut p, 1i32, x, y + h, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    path_add(t, &mut p, 4i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    return p
+}
+
+fn stroke_rect(t: &Xf, bmp: &mut Bitmap, x: f32, y: f32, w: f32, h: f32, sw: f32, c: Color) {
+    let mut pts: Vec<(f32, f32)> = Vec::new()
+    pts.push((x, y))
+    pts.push((x + w, y))
+    pts.push((x + w, y + h))
+    pts.push((x, y + h))
+    pts.push((x, y))
+    stroke_points(t, bmp, &pts, sw, c)
+}
+
+fn stroke_points(t: &Xf, bmp: &mut Bitmap, pts: &Vec<(f32, f32)>, sw: f32, c: Color) {
+    let mut i = 1usize
+    while i < pts.len() {
+        let a = xf_apply(t, pts[i - 1usize].0, pts[i - 1usize].1)
+        let b = xf_apply(t, pts[i].0, pts[i].1)
+        let pa = Point { x: a.0, y: a.1 }
+        let pb = Point { x: b.0, y: b.1 }
+        stroke_line(bmp, &pa, &pb, sw, c)
+        i = i + 1usize
+    }
+}
+
+fn circle_stroke_points(t: &Xf, bmp: &mut Bitmap, cx: f32, cy: f32, rx: f32, ry: f32, sw: f32, c: Color) {
+    let mut pts: Vec<(f32, f32)> = Vec::new()
+    let mut i = 0i32
+    while i <= 32i32 {
+        let ang = (i as f32) * 3.14159265f32 * 2.0f32 / 32.0f32
+        pts.push((cx + rx * cos_approx(ang), cy + ry * sin_approx(ang)))
+        i = i + 1i32
+    }
+    stroke_points(t, bmp, &pts, sw, c)
+}
+
+fn parse_points(s: str): Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new()
+    let mut nums: Vec<f32> = Vec::new()
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 43u8 || b == 46u8 {
+            let start = i
+            if b == 45u8 || b == 43u8 {
+                i = i + 1usize
+            }
+            while i < s.len() {
+                let c = s[i]
+                if c >= 48u8 && c <= 57u8 {
+                    i = i + 1usize
+                } else if c == 46u8 {
+                    i = i + 1usize
+                } else if (c == 45u8 || c == 43u8) && (s[i - 1usize] >= 48u8 && s[i - 1usize] <= 57u8) {
+                    break
+                } else {
+                    break
+                }
+            }
+            if i > start {
+                nums.push(parse_num(s[start..i]))
+            }
+            if i < s.len() && (s[i] == 45u8 || s[i] == 43u8) {
+                continue
+            }
+        } else {
+            i = i + 1usize
+        }
+    }
+    let mut k = 0i32
+    while k + 1i32 < nums.len() as i32 {
+        out.push((nums[k as usize], nums[(k + 1i32) as usize]))
+        k = k + 2i32
+    }
+    return out
+}
+
+fn parse_path_d(d: str, t: &Xf): Path {
+    let mut p = Path::new()
+    let mut i = 0usize
+    let mut cx = 0.0f32
+    let mut cy = 0.0f32
+    let mut sx = 0.0f32
+    let mut sy = 0.0f32
+    let mut cmd = 0u8
+    let mut count = 0i32
+    while i < d.len() && count < 4096i32 {
+        while i < d.len() && (d[i] == 32u8 || d[i] == 44u8 || d[i] == 9u8 || d[i] == 10u8 || d[i] == 13u8) {
+            i = i + 1usize
+        }
+        if i >= d.len() {
+            break
+        }
+        let b = d[i]
+        if b < 48u8 || b > 57u8 {
+            if b != 45u8 && b != 43u8 && b != 46u8 {
+                cmd = b
+                i = i + 1usize
+            }
+        }
+        let mut nums: Vec<f32> = Vec::new()
+        while i < d.len() && nums.len() < 6usize {
+            while i < d.len() && (d[i] == 32u8 || d[i] == 44u8 || d[i] == 9u8 || d[i] == 10u8 || d[i] == 13u8) {
+                i = i + 1usize
+            }
+            if i >= d.len() {
+                break
+            }
+            let c = d[i]
+            if !((c >= 48u8 && c <= 57u8) || c == 45u8 || c == 43u8 || c == 46u8) {
+                break
+            }
+            let start = i
+            if c == 45u8 || c == 43u8 {
+                i = i + 1usize
+            }
+            while i < d.len() {
+                let q = d[i]
+                if q >= 48u8 && q <= 57u8 {
+                    i = i + 1usize
+                } else if q == 46u8 {
+                    i = i + 1usize
+                } else {
+                    break
+                }
+            }
+            if i > start {
+                nums.push(parse_num(d[start..i]))
+            } else {
+                i = i + 1usize
+            }
+        }
+        if cmd == 77u8 || cmd == 109u8 {
+            if nums.len() < 2usize {
+                break
+            }
+            let rel = cmd == 109u8
+            if rel {
+                cx = cx + nums[0]
+                cy = cy + nums[1]
+            } else {
+                cx = nums[0]
+                cy = nums[1]
+            }
+            sx = cx
+            sy = cy
+            path_add(t, &mut p, 0i32, cx, cy, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            if cmd == 109u8 {
+                cmd = 108u8
+            } else {
+                cmd = 76u8
+            }
+        } else if cmd == 76u8 || cmd == 108u8 {
+            if nums.len() < 2usize {
+                break
+            }
+            if cmd == 108u8 {
+                cx = cx + nums[0]
+                cy = cy + nums[1]
+            } else {
+                cx = nums[0]
+                cy = nums[1]
+            }
+            path_add(t, &mut p, 1i32, cx, cy, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        } else if cmd == 72u8 || cmd == 104u8 {
+            if nums.len() < 1usize {
+                break
+            }
+            if cmd == 104u8 {
+                cx = cx + nums[0]
+            } else {
+                cx = nums[0]
+            }
+            path_add(t, &mut p, 1i32, cx, cy, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        } else if cmd == 86u8 || cmd == 118u8 {
+            if nums.len() < 1usize {
+                break
+            }
+            if cmd == 118u8 {
+                cy = cy + nums[0]
+            } else {
+                cy = nums[0]
+            }
+            path_add(t, &mut p, 1i32, cx, cy, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        } else if cmd == 67u8 || cmd == 99u8 {
+            if nums.len() < 6usize {
+                break
+            }
+            let rel = cmd == 99u8
+            let x1 = if rel { cx + nums[0] } else { nums[0] }
+            let y1 = if rel { cy + nums[1] } else { nums[1] }
+            let x2 = if rel { cx + nums[2] } else { nums[2] }
+            let y2 = if rel { cy + nums[3] } else { nums[3] }
+            let x3 = if rel { cx + nums[4] } else { nums[4] }
+            let y3 = if rel { cy + nums[5] } else { nums[5] }
+            path_add(t, &mut p, 3i32, x1, y1, x2, y2, x3, y3)
+            cx = x3
+            cy = y3
+        } else if cmd == 83u8 || cmd == 115u8 {
+            if nums.len() < 4usize {
+                break
+            }
+            let rel = cmd == 115u8
+            let x2 = if rel { cx + nums[0] } else { nums[0] }
+            let y2 = if rel { cy + nums[1] } else { nums[1] }
+            let x3 = if rel { cx + nums[2] } else { nums[2] }
+            let y3 = if rel { cy + nums[3] } else { nums[3] }
+            path_add(t, &mut p, 3i32, cx, cy, x2, y2, x3, y3)
+            cx = x3
+            cy = y3
+        } else if cmd == 81u8 || cmd == 113u8 {
+            if nums.len() < 4usize {
+                break
+            }
+            let rel = cmd == 113u8
+            let x1 = if rel { cx + nums[0] } else { nums[0] }
+            let y1 = if rel { cy + nums[1] } else { nums[1] }
+            let x2 = if rel { cx + nums[2] } else { nums[2] }
+            let y2 = if rel { cy + nums[3] } else { nums[3] }
+            path_add(t, &mut p, 2i32, x1, y1, x2, y2, 0.0f32, 0.0f32)
+            cx = x2
+            cy = y2
+        } else if cmd == 84u8 || cmd == 116u8 {
+            if nums.len() < 2usize {
+                break
+            }
+            let rel = cmd == 116u8
+            let x2 = if rel { cx + nums[0] } else { nums[0] }
+            let y2 = if rel { cy + nums[1] } else { nums[1] }
+            path_add(t, &mut p, 2i32, cx, cy, x2, y2, 0.0f32, 0.0f32)
+            cx = x2
+            cy = y2
+        } else if cmd == 90u8 || cmd == 122u8 {
+            path_add(t, &mut p, 4i32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            cx = sx
+            cy = sy
+        } else {
+            break
+        }
+        count = count + 1i32
+    }
+    return p
+}
+
+/// 读取 SVG 声明的输出宽高（width/height，缺省取 viewBox 或 256×256）。
+pub fn dimensions(text: str): (i64, i64) {
+    let mut tag = ""
+    let mut i = 0usize
+    while i < text.len() {
+        if text[i] == 60u8 {
+            let mut j = i + 1usize
+            while j < text.len() && text[j] != 62u8 {
+                j = j + 1usize
+            }
+            if j < text.len() {
+                let t = text[(i + 1usize)..j].trim()
+                let low = t.to_lower()
+                if low.starts_with("svg") {
+                    tag = t
+                    break
+                }
+            }
+            i = j + 1usize
+        } else {
+            i = i + 1usize
+        }
+    }
+    if tag.len() == 0usize {
+        return (-1i64, -1i64)
+    }
+    let mut w = parse_num(find_attr(tag, "width"))
+    let mut h = parse_num(find_attr(tag, "height"))
+    let vb = find_attr(tag, "viewbox")
+    if vb.len() > 0usize {
+        let nums = parse_points(vb)
+        if nums.len() >= 2usize {
+            if w <= 0.0f32 {
+                w = nums[1].0
+            }
+            if h <= 0.0f32 {
+                h = nums[1].1
+            }
+            if w <= 0.0f32 && nums.len() >= 2usize {
+                w = nums[1].0
+            }
+        }
+    }
+    if w <= 0.0f32 {
+        w = 256.0f32
+    }
+    if h <= 0.0f32 {
+        h = 256.0f32
+    }
+    if w > 1024.0f32 {
+        w = 1024.0f32
+    }
+    if h > 1024.0f32 {
+        h = 1024.0f32
+    }
+    return (w as i64, h as i64)
+}
+
+fn parse_opacity(tag: str): f32 {
+    let mut op = 1.0f32
+    let fo = find_attr(tag, "fill-opacity")
+    if fo.len() > 0usize {
+        op = op * parse_num(fo)
+    }
+    let so = find_attr(tag, "stroke-opacity")
+    if so.len() > 0usize {
+        op = op * parse_num(so)
+    }
+    let o = find_attr(tag, "opacity")
+    if o.len() > 0usize {
+        op = op * parse_num(o)
+    }
+    if op < 0.0f32 {
+        op = 0.0f32
+    }
+    if op > 1.0f32 {
+        op = 1.0f32
+    }
+    return op
+}
+
+/// 栅格化安全静态 SVG 子集到预乘位图；`max_dim` 限制最长边（<=0 按原尺寸）。
+pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
+    let dims = dimensions(text)
+    if dims.0 <= 0i64 || dims.1 <= 0i64 {
+        return Option::None
+    }
+    let mut out_w = dims.0
+    let mut out_h = dims.1
+    if max_dim > 0i64 && (out_w > max_dim || out_h > max_dim) {
+        if out_w >= out_h {
+            out_h = out_h * max_dim / out_w
+            out_w = max_dim
+        } else {
+            out_w = out_w * max_dim / out_h
+            out_h = max_dim
+        }
+        if out_w < 1i64 {
+            out_w = 1i64
+        }
+        if out_h < 1i64 {
+            out_h = 1i64
+        }
+    }
+    let mut base = xf_identity()
+    let mut tag = ""
+    let mut i = 0usize
+    while i < text.len() {
+        if text[i] == 60u8 {
+            let mut j = i + 1usize
+            while j < text.len() && text[j] != 62u8 {
+                j = j + 1usize
+            }
+            if j < text.len() {
+                let t = text[(i + 1usize)..j].trim()
+                if t.to_lower().starts_with("svg") {
+                    tag = t
+                    break
+                }
+            }
+            i = j + 1usize
+        } else {
+            i = i + 1usize
+        }
+    }
+    let vb = find_attr(tag, "viewbox")
+    let mut vb_x = 0.0f32
+    let mut vb_y = 0.0f32
+    let mut vb_w = out_w as f32
+    let mut vb_h = out_h as f32
+    if vb.len() > 0usize {
+        let nums = parse_points(vb)
+        if nums.len() >= 2usize {
+            if nums.len() >= 2usize {
+                vb_x = nums[0].0
+                vb_y = nums[0].1
+                vb_w = nums[1].0
+                vb_h = nums[1].1
+            }
+        }
+    }
+    if vb_w <= 0.0f32 {
+        vb_w = out_w as f32
+    }
+    if vb_h <= 0.0f32 {
+        vb_h = out_h as f32
+    }
+    let sx = (out_w as f32) / vb_w
+    let sy = (out_h as f32) / vb_h
+    base = Xf { a: sx, b: 0.0f32, c: 0.0f32, d: sy, e: -vb_x * sx, f: -vb_y * sy }
+    let scale_avg = (sx + sy) / 2.0f32
+    if scale_avg <= 0.0f32 {
+        return Option::None
+    }
+    let mut bmp = Bitmap::new(out_w as i32, out_h as i32)
+    let mut count = 0i32
+    i = 0usize
+    while i < text.len() && count < 512i32 {
+        if text[i] == 60u8 {
+            if i + 3usize < text.len() && text[i + 1usize] == 33u8 && text[i + 2usize] == 45u8 && text[i + 3usize] == 45u8 {
+                let mut k = i + 4usize
+                while k + 2usize < text.len() && !(text[k] == 45u8 && text[k + 1usize] == 45u8 && text[k + 2usize] == 62u8) {
+                    k = k + 1usize
+                }
+                i = k + 3usize
+                continue
+            }
+            let mut j = i + 1usize
+            while j < text.len() && text[j] != 62u8 {
+                j = j + 1usize
+            }
+            if j >= text.len() {
+                break
+            }
+            let t = text[(i + 1usize)..j].trim()
+            i = j + 1usize
+            if t.len() == 0usize || t[0] == 47u8 || t[0] == 63u8 || t[0] == 33u8 {
+                continue
+            }
+            let mut ne = 0usize
+            while ne < t.len() && t[ne] != 32u8 && t[ne] != 9u8 && t[ne] != 10u8 && t[ne] != 13u8 && t[ne] != 47u8 {
+                ne = ne + 1usize
+            }
+            let name = t[..ne].to_lower()
+            let tr = find_attr(t, "transform")
+            let cur = if tr.len() > 0usize { parse_transform(tr, &base) } else { base }
+            let op = parse_opacity(t)
+            let fill_s = find_attr(t, "fill")
+            let stroke_s = find_attr(t, "stroke")
+            let mut fill_opt = parse_color(fill_s)
+            if fill_s.len() == 0usize {
+                fill_opt = parse_color("black")
+            }
+            let stroke_opt = parse_color(stroke_s)
+            let mut sw = parse_num(find_attr(t, "stroke-width"))
+            if sw <= 0.0f32 {
+                sw = 1.0f32
+            }
+            sw = sw * scale_avg
+            let fill_col = match fill_opt {
+                Option::Some(c) => Option::Some(alpha_color(c, op)),
+                Option::None => Option::None,
+            }
+            let stroke_col = match stroke_opt {
+                Option::Some(c) => Option::Some(alpha_color(c, op)),
+                Option::None => Option::None,
+            }
+            if name == "rect" {
+                let x = parse_num(find_attr(t, "x"))
+                let y = parse_num(find_attr(t, "y"))
+                let w = parse_num(find_attr(t, "width"))
+                let h = parse_num(find_attr(t, "height"))
+                match fill_col {
+                    Option::Some(c) => {
+                        let mut p = rect_path(&cur, x, y, w, h)
+                        p.close()
+                        fill_path(&mut bmp, &p, c)
+                    }
+                    Option::None => {}
+                }
+                match stroke_col {
+                    Option::Some(c) => stroke_rect(&cur, &mut bmp, x, y, w, h, sw, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            } else if name == "circle" {
+                let cx = parse_num(find_attr(t, "cx"))
+                let cy = parse_num(find_attr(t, "cy"))
+                let r = parse_num(find_attr(t, "r"))
+                match fill_col {
+                    Option::Some(c) => {
+                        let mut p = ellipse_path(&cur, cx, cy, r, r)
+                        p.close()
+                        fill_path(&mut bmp, &p, c)
+                    }
+                    Option::None => {}
+                }
+                match stroke_col {
+                    Option::Some(c) => circle_stroke_points(&cur, &mut bmp, cx, cy, r, r, sw, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            } else if name == "ellipse" {
+                let cx = parse_num(find_attr(t, "cx"))
+                let cy = parse_num(find_attr(t, "cy"))
+                let rx = parse_num(find_attr(t, "rx"))
+                let ry = parse_num(find_attr(t, "ry"))
+                match fill_col {
+                    Option::Some(c) => {
+                        let mut p = ellipse_path(&cur, cx, cy, rx, ry)
+                        p.close()
+                        fill_path(&mut bmp, &p, c)
+                    }
+                    Option::None => {}
+                }
+                match stroke_col {
+                    Option::Some(c) => circle_stroke_points(&cur, &mut bmp, cx, cy, rx, ry, sw, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            } else if name == "line" {
+                let mut pts: Vec<(f32, f32)> = Vec::new()
+                pts.push((parse_num(find_attr(t, "x1")), parse_num(find_attr(t, "y1"))))
+                pts.push((parse_num(find_attr(t, "x2")), parse_num(find_attr(t, "y2"))))
+                match stroke_col {
+                    Option::Some(c) => stroke_points(&cur, &mut bmp, &pts, sw, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            } else if name == "polyline" || name == "polygon" {
+                let mut pts = parse_points(find_attr(t, "points"))
+                if pts.len() < 2usize {
+                    continue
+                }
+                if name == "polygon" {
+                    let px0 = pts[0].0
+                    let py0 = pts[0].1
+                    pts.push((px0, py0))
+                }
+                match fill_col {
+                    Option::Some(c) => {
+                        if name == "polygon" {
+                            let mut p = Path::new()
+                            match pts.len() {
+                                _ => {}
+                            }
+                            p.move_to(pts[0].0, pts[0].1)
+                            let mut pi = 1usize
+                            while pi < pts.len() {
+                                p.line_to(pts[pi].0, pts[pi].1)
+                                pi = pi + 1usize
+                            }
+                            p.close()
+                            fill_path(&mut bmp, &p, c)
+                        }
+                    }
+                    Option::None => {}
+                }
+                match stroke_col {
+                    Option::Some(c) => stroke_points(&cur, &mut bmp, &pts, sw, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            } else if name == "path" {
+                let d = find_attr(t, "d")
+                let mut p = parse_path_d(d, &cur)
+                p.close()
+                match fill_col {
+                    Option::Some(c) => fill_path(&mut bmp, &p, c),
+                    Option::None => {}
+                }
+                count = count + 1i32
+            }
+        } else {
+            i = i + 1usize
+        }
+    }
+    return Option::Some(bmp)
+}

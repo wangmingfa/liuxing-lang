@@ -1,0 +1,1020 @@
+// WebP 解码（纯 lx）：解析 RIFF/WEBP 容器与 VP8L 无损比特流。
+//
+// 覆盖：VP8L 简单/规范前缀码、元前缀分组、LZ77 回引用、颜色缓存、四类逆变换
+// （预测器、色彩、减绿、颜色索引与像素打包）、alpha 通道。有损 VP8（含 VP8X 中
+// 仅含 VP8 块）返回 None，由预览层明确提示；不支持动画帧与外部 ALPH 分块。
+
+use @bitmap::Bitmap
+use @color::Color
+
+struct Bits {
+    data: Vec<u8>,
+    pos: usize,
+    ok: i32,
+}
+
+struct Huff {
+    counts: Vec<i32>,
+    symbols: Vec<i32>,
+}
+
+struct Transform {
+    kind: i32,
+    bits: i32,
+    data: Vec<u32>,
+    tw: usize,
+    th: usize,
+    palette: Vec<u32>,
+}
+
+fn new_bits(data: &Vec<u8>, start: usize): Bits {
+    let mut d: Vec<u8> = Vec::new()
+    let mut i = 0usize
+    while i < data.len() {
+        d.push(data[i])
+        i = i + 1usize
+    }
+    return Bits { data: d, pos: start * 8usize, ok: 1i32 }
+}
+
+fn read_bits(br: &mut Bits, n: usize): u32 {
+    let mut v = 0u32
+    let mut i = 0usize
+    while i < n {
+        let byte_idx = br.pos / 8usize
+        if byte_idx >= br.data.len() {
+            br.ok = 0i32
+            return 0u32
+        }
+        let bit_idx = br.pos % 8usize
+        let b = (br.data[byte_idx] >> (bit_idx as u32)) & 1u8
+        if b != 0u8 {
+            v = v | (1u32 << (i as u32))
+        }
+        br.pos = br.pos + 1usize
+        i = i + 1usize
+    }
+    return v
+}
+
+fn build_huff(lens: &Vec<i32>): Huff {
+    let mut counts: Vec<i32> = Vec::new()
+    let mut z = 0i32
+    while z < 16i32 {
+        counts.push(0i32)
+        z = z + 1i32
+    }
+    let mut s = 0i32
+    while s < lens.len() as i32 {
+        let l = lens[s as usize]
+        if l > 0i32 && l < 16i32 {
+            counts[l as usize] = counts[l as usize] + 1i32
+        }
+        s = s + 1i32
+    }
+    let mut first: Vec<i32> = Vec::new()
+    let mut next_code: Vec<i32> = Vec::new()
+    let mut f = 0i32
+    while f < 16i32 {
+        first.push(0i32)
+        next_code.push(0i32)
+        f = f + 1i32
+    }
+    let mut c = 0i32
+    let mut l = 1i32
+    while l < 16i32 {
+        first[l as usize] = c
+        next_code[l as usize] = c
+        c = (c + counts[l as usize]) << 1
+        l = l + 1i32
+    }
+    let mut codes: Vec<i32> = Vec::new()
+    let mut k = 0i32
+    while k < lens.len() as i32 {
+        codes.push(0i32)
+        k = k + 1i32
+    }
+    s = 0i32
+    while s < lens.len() as i32 {
+        let ln = lens[s as usize]
+        if ln > 0i32 && ln < 16i32 {
+            codes[s as usize] = next_code[ln as usize]
+            next_code[ln as usize] = next_code[ln as usize] + 1i32
+        }
+        s = s + 1i32
+    }
+    let mut symbols: Vec<i32> = Vec::new()
+    l = 1i32
+    while l < 16i32 {
+        s = 0i32
+        while s < lens.len() as i32 {
+            if lens[s as usize] == l {
+                symbols.push(s)
+            }
+            s = s + 1i32
+        }
+        l = l + 1i32
+    }
+    return Huff { counts: counts, symbols: symbols }
+}
+
+fn decode_sym(br: &mut Bits, h: &Huff): i32 {
+    if h.symbols.len() == 1usize {
+        return h.symbols[0]
+    }
+    if h.symbols.len() == 0usize {
+        return 0i32
+    }
+    let mut code = 0u32
+    let mut first = 0u32
+    let mut index = 0i32
+    let mut len = 1i32
+    while len < 16i32 {
+        let bit = read_bits(&mut * br, 1usize)
+        if br.ok == 0i32 {
+            return 0i32
+        }
+        code = code | (bit << ((len - 1i32) as u32))
+        let cnt = h.counts[len as usize] as u32
+        if code >= first && code < first + cnt {
+            let idx = index + (code - first) as i32
+            if idx >= 0i32 && idx < h.symbols.len() as i32 {
+                return h.symbols[idx as usize]
+            }
+            return 0i32
+        }
+        index = index + cnt as i32
+        first = (first + cnt) << 1u32
+        len = len + 1i32
+    }
+    return 0i32
+}
+
+fn read_prefix_code(br: &mut Bits, alphabet: i32): Huff {
+    let mut lens: Vec<i32> = Vec::new()
+    let mut i = 0i32
+    while i < alphabet {
+        lens.push(0i32)
+        i = i + 1i32
+    }
+    let simple = read_bits(&mut * br, 1usize)
+    if br.ok == 0i32 {
+        return build_huff(&lens)
+    }
+    if simple != 0u32 {
+        let num_symbols = read_bits(&mut * br, 1usize) + 1u32
+        let is8 = read_bits(&mut * br, 1usize)
+        let s0 = if is8 != 0u32 { read_bits(&mut * br, 8usize) as i32 } else { read_bits(&mut * br, 1usize) as i32 }
+        if s0 >= 0i32 && s0 < alphabet {
+            lens[s0 as usize] = 1i32
+        }
+        if num_symbols == 2u32 {
+            let s1 = read_bits(&mut * br, 8usize) as i32
+            if s1 >= 0i32 && s1 < alphabet {
+                lens[s1 as usize] = 1i32
+            }
+        }
+        return build_huff(&lens)
+    }
+    let num_cl = read_bits(&mut * br, 4usize) + 4u32
+    let order: Vec<i32> = vec17()
+    let mut cl_lens: Vec<i32> = Vec::new()
+    let mut j = 0i32
+    while j < 19i32 {
+        cl_lens.push(0i32)
+        j = j + 1i32
+    }
+    let mut idx = 0u32
+    while idx < num_cl && idx < 19u32 {
+        let v = read_bits(&mut * br, 3usize) as i32
+        cl_lens[order[idx as usize] as usize] = v
+        idx = idx + 1u32
+    }
+    let cl = build_huff(&cl_lens)
+    let mut max_symbol = alphabet
+    let trimmed = read_bits(&mut * br, 1usize)
+    if trimmed != 0u32 {
+        let len_nbits = 2i32 + 2i32 * (read_bits(&mut * br, 3usize) as i32)
+        if len_nbits > 0i32 && len_nbits <= 16i32 {
+            max_symbol = 2i32 + (read_bits(&mut * br, len_nbits as usize) as i32)
+        }
+    }
+    if max_symbol > alphabet {
+        br.ok = 0i32
+        return build_huff(&lens)
+    }
+    let mut prev = 8i32
+    let mut sym = 0i32
+    while sym < max_symbol && br.ok != 0i32 {
+        let code = decode_sym(&mut * br, &cl)
+        if code < 16i32 {
+            lens[sym as usize] = code
+            if code != 0i32 {
+                prev = code
+            }
+            sym = sym + 1i32
+        } else if code == 16i32 {
+            let rep = 3i32 + (read_bits(&mut * br, 2usize) as i32)
+            let mut r = 0i32
+            while r < rep && sym < alphabet {
+                lens[sym as usize] = prev
+                sym = sym + 1i32
+                r = r + 1i32
+            }
+        } else if code == 17i32 {
+            let rep = 3i32 + (read_bits(&mut * br, 3usize) as i32)
+            let mut r = 0i32
+            while r < rep && sym < alphabet {
+                lens[sym as usize] = 0i32
+                sym = sym + 1i32
+                r = r + 1i32
+            }
+        } else {
+            let rep = 11i32 + (read_bits(&mut * br, 7usize) as i32)
+            let mut r = 0i32
+            while r < rep && sym < alphabet {
+                lens[sym as usize] = 0i32
+                sym = sym + 1i32
+                r = r + 1i32
+            }
+        }
+    }
+    return build_huff(&lens)
+}
+
+fn vec17(): Vec<i32> {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(17i32); v.push(18i32); v.push(0i32); v.push(1i32); v.push(2i32); v.push(3i32)
+    v.push(4i32); v.push(5i32); v.push(16i32); v.push(6i32); v.push(7i32); v.push(8i32)
+    v.push(9i32); v.push(10i32); v.push(11i32); v.push(12i32); v.push(13i32); v.push(14i32)
+    v.push(15i32)
+    return v
+}
+
+fn prefix_value(br: &mut Bits, pc: i32): i32 {
+    if pc < 4i32 {
+        return pc + 1i32
+    }
+    let extra = (pc - 2i32) >> 1
+    let offset = (2i32 + (pc & 1i32)) << extra
+    return offset + (read_bits(&mut * br, extra as usize) as i32) + 1i32
+}
+
+fn distance_map(idx: i32): (i32, i32) {
+    let m: Vec<i32> = dist_pairs()
+    if idx < 0i32 || idx * 2i32 + 1i32 >= m.len() as i32 {
+        return (0i32, 0i32)
+    }
+    return (m[(idx * 2i32) as usize], m[(idx * 2i32 + 1i32) as usize])
+}
+
+fn dist_pairs(): Vec<i32> {
+    let mut v: Vec<i32> = Vec::new()
+    v.push(0i32); v.push(1i32)
+    v.push(1i32); v.push(0i32)
+    v.push(1i32); v.push(1i32)
+    v.push(-1i32); v.push(1i32)
+    v.push(0i32); v.push(2i32)
+    v.push(2i32); v.push(0i32)
+    v.push(1i32); v.push(2i32)
+    v.push(-1i32); v.push(2i32)
+    v.push(2i32); v.push(1i32)
+    v.push(-2i32); v.push(1i32)
+    v.push(2i32); v.push(2i32)
+    v.push(-2i32); v.push(2i32)
+    v.push(0i32); v.push(3i32)
+    v.push(3i32); v.push(0i32)
+    v.push(1i32); v.push(3i32)
+    v.push(-1i32); v.push(3i32)
+    v.push(3i32); v.push(1i32)
+    v.push(-3i32); v.push(1i32)
+    v.push(2i32); v.push(3i32)
+    v.push(-2i32); v.push(3i32)
+    v.push(3i32); v.push(2i32)
+    v.push(-3i32); v.push(2i32)
+    v.push(0i32); v.push(4i32)
+    v.push(4i32); v.push(0i32)
+    v.push(1i32); v.push(4i32)
+    v.push(-1i32); v.push(4i32)
+    v.push(4i32); v.push(1i32)
+    v.push(-4i32); v.push(1i32)
+    v.push(3i32); v.push(3i32)
+    v.push(-3i32); v.push(3i32)
+    v.push(2i32); v.push(4i32)
+    v.push(-2i32); v.push(4i32)
+    v.push(4i32); v.push(2i32)
+    v.push(-4i32); v.push(2i32)
+    v.push(0i32); v.push(5i32)
+    v.push(3i32); v.push(4i32)
+    v.push(-3i32); v.push(4i32)
+    v.push(4i32); v.push(3i32)
+    v.push(-4i32); v.push(3i32)
+    v.push(5i32); v.push(0i32)
+    v.push(1i32); v.push(5i32)
+    v.push(-1i32); v.push(5i32)
+    v.push(5i32); v.push(1i32)
+    v.push(-5i32); v.push(1i32)
+    v.push(2i32); v.push(5i32)
+    v.push(-2i32); v.push(5i32)
+    v.push(5i32); v.push(2i32)
+    v.push(-5i32); v.push(2i32)
+    v.push(4i32); v.push(4i32)
+    v.push(-4i32); v.push(4i32)
+    v.push(3i32); v.push(5i32)
+    v.push(-3i32); v.push(5i32)
+    v.push(5i32); v.push(3i32)
+    v.push(-5i32); v.push(3i32)
+    v.push(0i32); v.push(6i32)
+    v.push(6i32); v.push(0i32)
+    v.push(1i32); v.push(6i32)
+    v.push(-1i32); v.push(6i32)
+    v.push(6i32); v.push(1i32)
+    v.push(-6i32); v.push(1i32)
+    v.push(2i32); v.push(6i32)
+    v.push(-2i32); v.push(6i32)
+    v.push(6i32); v.push(2i32)
+    v.push(-6i32); v.push(2i32)
+    v.push(4i32); v.push(5i32)
+    v.push(-4i32); v.push(5i32)
+    v.push(5i32); v.push(4i32)
+    v.push(-5i32); v.push(4i32)
+    v.push(3i32); v.push(6i32)
+    v.push(-3i32); v.push(6i32)
+    v.push(6i32); v.push(3i32)
+    v.push(-6i32); v.push(3i32)
+    v.push(0i32); v.push(7i32)
+    v.push(7i32); v.push(0i32)
+    v.push(1i32); v.push(7i32)
+    v.push(-1i32); v.push(7i32)
+    v.push(5i32); v.push(5i32)
+    v.push(-5i32); v.push(5i32)
+    v.push(7i32); v.push(1i32)
+    v.push(-7i32); v.push(1i32)
+    v.push(4i32); v.push(6i32)
+    v.push(-4i32); v.push(6i32)
+    v.push(6i32); v.push(4i32)
+    v.push(-6i32); v.push(4i32)
+    v.push(2i32); v.push(7i32)
+    v.push(-2i32); v.push(7i32)
+    v.push(7i32); v.push(2i32)
+    v.push(-7i32); v.push(2i32)
+    v.push(3i32); v.push(7i32)
+    v.push(-3i32); v.push(7i32)
+    v.push(7i32); v.push(3i32)
+    v.push(-7i32); v.push(3i32)
+    v.push(5i32); v.push(6i32)
+    v.push(-5i32); v.push(6i32)
+    v.push(6i32); v.push(5i32)
+    v.push(-6i32); v.push(5i32)
+    v.push(8i32); v.push(0i32)
+    v.push(4i32); v.push(7i32)
+    v.push(-4i32); v.push(7i32)
+    v.push(7i32); v.push(4i32)
+    v.push(-7i32); v.push(4i32)
+    v.push(8i32); v.push(1i32)
+    v.push(8i32); v.push(2i32)
+    v.push(6i32); v.push(6i32)
+    v.push(-6i32); v.push(6i32)
+    v.push(8i32); v.push(3i32)
+    v.push(5i32); v.push(7i32)
+    v.push(-5i32); v.push(7i32)
+    v.push(7i32); v.push(5i32)
+    v.push(-7i32); v.push(5i32)
+    v.push(8i32); v.push(4i32)
+    v.push(6i32); v.push(7i32)
+    v.push(-6i32); v.push(7i32)
+    v.push(7i32); v.push(6i32)
+    v.push(-7i32); v.push(6i32)
+    v.push(8i32); v.push(5i32)
+    v.push(7i32); v.push(7i32)
+    v.push(-7i32); v.push(7i32)
+    v.push(8i32); v.push(6i32)
+    v.push(8i32); v.push(7i32)
+    return v
+}
+
+fn cache_hash(c: u32, bits: usize): usize {
+    let m = (0x1e35a7bdu32 * c) & 0xffffffffu32
+    return (m >> ((32usize - bits) as u32)) as usize
+}
+
+fn read_color_cache(b: &mut Bits): usize {
+    let flag = read_bits(&mut * b, 1usize)
+    if flag == 0u32 {
+        return 0usize
+    }
+    let bits = read_bits(&mut * b, 4usize) as usize
+    if bits < 1usize || bits > 11usize {
+        b.ok = 0i32
+        return 0usize
+    }
+    return 1usize << bits
+}
+
+fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Option<Vec<u32>> {
+    if b.ok == 0i32 || w == 0usize || h == 0usize || w > max_w || h > 1024usize || w * h > 4194304usize {
+        return Option::None
+    }
+    let mut cur_w = w
+    let mut trans: Vec<Transform> = Vec::new()
+    if level == 0i32 {
+        while true {
+            let has_tr = read_bits(&mut * b, 1usize)
+            if b.ok == 0i32 {
+                return Option::None
+            }
+            if has_tr == 0u32 {
+                break
+            }
+            let typ = read_bits(&mut * b, 2usize) as i32
+            if typ == 0i32 || typ == 1i32 {
+                let sb = (read_bits(&mut * b, 3usize) as i32) + 2i32
+                let bs = 1usize << (sb as u32)
+                let tw = (cur_w + bs - 1usize) / bs
+                let th = (h + bs - 1usize) / bs
+                match decode_stream(&mut * b, tw, th, level + 1i32, max_w) {
+                    Option::Some(img) => {
+                        trans.push(Transform { kind: typ, bits: sb, data: img, tw: tw, th: th, palette: Vec::new() })
+                    }
+                    Option::None => { return Option::None }
+                }
+            } else if typ == 2i32 {
+                trans.push(Transform { kind: 2i32, bits: 0i32, data: Vec::new(), tw: 0usize, th: 0usize, palette: Vec::new() })
+            } else {
+                let size = (read_bits(&mut * b, 8usize) as usize) + 1usize
+                let mut pal: Vec<u32> = Vec::new()
+                match decode_stream(&mut * b, size, 1usize, level + 1i32, max_w) {
+                    Option::Some(img) => {
+                        let mut prev = 0u32
+                        let mut pi = 0usize
+                        while pi < img.len() {
+                            prev = add_argb(prev, img[pi])
+                            pal.push(prev)
+                            pi = pi + 1usize
+                        }
+                    }
+                    Option::None => { return Option::None }
+                }
+                let mut wb = 0i32
+                if size <= 2usize {
+                    wb = 3i32
+                } else if size <= 4usize {
+                    wb = 2i32
+                } else if size <= 16usize {
+                    wb = 1i32
+                }
+                let packed = cur_w
+                cur_w = (cur_w + (1usize << (wb as u32)) - 1usize) / (1usize << (wb as u32))
+                trans.push(Transform { kind: 3i32, bits: sb_for_wb(wb, packed), data: Vec::new(), tw: 0usize, th: 0usize, palette: pal })
+            }
+        }
+    }
+    if b.ok == 0i32 {
+        return Option::None
+    }
+    let cache_size = read_color_cache(&mut * b)
+    if b.ok == 0i32 {
+        return Option::None
+    }
+    let mut prefix_bits = 0i32
+    let mut entropy: Vec<u32> = Vec::new()
+    let mut ent_w = 1usize
+    if level == 0i32 {
+        let has_meta = read_bits(&mut * b, 1usize)
+        if has_meta != 0u32 {
+            prefix_bits = (read_bits(&mut * b, 3usize) as i32) + 2i32
+            let bs = 1usize << (prefix_bits as u32)
+            ent_w = (cur_w + bs - 1usize) / bs
+            let ent_h = (h + bs - 1usize) / bs
+            match decode_stream(&mut * b, ent_w, ent_h, 1i32, max_w) {
+                Option::Some(e) => { entropy = e },
+                Option::None => { return Option::None }
+            }
+        }
+    }
+    let mut groups = 1i32
+    if entropy.len() > 0usize {
+        let mut mx = 0u32
+        let mut i = 0usize
+        while i < entropy.len() {
+            let v = (entropy[i] >> 8u32) & 0xffffu32
+            if v > mx {
+                mx = v
+            }
+            i = i + 1usize
+        }
+        groups = (mx as i32) + 1i32
+        if groups > 1024i32 {
+            return Option::None
+        }
+    }
+    let mut hs: Vec<Huff> = Vec::new()
+    let mut g = 0i32
+    while g < groups {
+        hs.push(read_prefix_code(&mut * b, 256i32 + 24i32 + cache_size as i32))
+        hs.push(read_prefix_code(&mut * b, 256i32))
+        hs.push(read_prefix_code(&mut * b, 256i32))
+        hs.push(read_prefix_code(&mut * b, 256i32))
+        hs.push(read_prefix_code(&mut * b, 40i32))
+        g = g + 1i32
+    }
+    if b.ok == 0i32 {
+        return Option::None
+    }
+    let cache_bits = if cache_size > 0usize { trailing_bits(cache_size) } else { 0usize }
+    let mut cache: Vec<u32> = Vec::new()
+    let mut ci = 0usize
+    while ci < cache_size {
+        cache.push(0u32)
+        ci = ci + 1usize
+    }
+    let total = cur_w * h
+    let mut out: Vec<u32> = Vec::new()
+    let mut pos = 0usize
+    while out.len() < total && b.ok != 0i32 {
+        let x = pos % cur_w
+        let y = pos / cur_w
+        let mut gi = 0i32
+        if entropy.len() > 0usize {
+            let eb = (y >> (prefix_bits as u32)) * ent_w + (x >> (prefix_bits as u32))
+            if eb < entropy.len() {
+                gi = ((entropy[eb] >> 8u32) & 0xffffu32) as i32
+            }
+        }
+        let base = (gi * 5i32) as usize
+        if base + 4usize >= hs.len() {
+            return Option::None
+        }
+        let s = decode_sym(&mut * b, &hs[base])
+        if b.ok == 0i32 {
+            return Option::None
+        }
+        if s < 256i32 {
+            let r = decode_sym(&mut * b, &hs[base + 1usize])
+            let bl = decode_sym(&mut * b, &hs[base + 2usize])
+            let al = decode_sym(&mut * b, &hs[base + 3usize])
+            let px = ((al as u32) << 24u32) | ((r as u32) << 16u32) | ((s as u32) << 8u32) | (bl as u32)
+            out.push(px)
+            pos = pos + 1usize
+            if cache_size > 0usize {
+                cache[cache_hash(px, cache_bits)] = px
+            }
+        } else if s < 280i32 {
+            let len = prefix_value(&mut * b, s - 256i32) as usize
+            let dpc = decode_sym(&mut * b, &hs[base + 4usize]) as i32
+            let dcode = prefix_value(&mut * b, dpc)
+            let mut dist = dcode
+            if dcode <= 120i32 {
+                let xy = distance_map(dcode - 1i32)
+                dist = xy.0 + xy.1 * (cur_w as i32)
+                if dist < 1i32 {
+                    dist = 1i32
+                }
+            } else {
+                dist = dcode - 120i32
+            }
+            if dist <= 0i32 || (dist as usize) > out.len() {
+                return Option::None
+            }
+            let mut copied = 0usize
+            while copied < len && out.len() < total {
+                let src = out.len() - (dist as usize)
+                let px = out[src]
+                out.push(px)
+                pos = pos + 1usize
+                if cache_size > 0usize {
+                    cache[cache_hash(px, cache_bits)] = px
+                }
+                copied = copied + 1usize
+            }
+        } else {
+            let idx = (s - 280i32) as usize
+            if idx >= cache_size {
+                return Option::None
+            }
+            let px = cache[idx]
+            out.push(px)
+            pos = pos + 1usize
+        }
+    }
+    if out.len() != total || b.ok == 0i32 {
+        return Option::None
+    }
+    let mut ti = trans.len() as i32 - 1i32
+    while ti >= 0i32 {
+        let t = &trans[ti as usize]
+        if t.kind == 0i32 {
+            apply_predictor(&mut out, cur_w, h, t)
+        } else if t.kind == 1i32 {
+            apply_color(&mut out, cur_w, h, t)
+        } else if t.kind == 2i32 {
+            apply_sub_green(&mut out)
+        } else {
+            let res = apply_indexing(&mut out, cur_w, h, t)
+            match res {
+                Option::Some(expanded) => {
+                    out = expanded
+                    cur_w = cur_w * (1usize << (t.bits as u32))
+                    if cur_w > w {
+                        cur_w = w
+                    }
+                }
+                Option::None => { return Option::None }
+            }
+        }
+        ti = ti - 1i32
+    }
+    return Option::Some(out)
+}
+
+fn sb_for_wb(wb: i32, packed: usize): i32 {
+    if wb >= 3i32 {
+        return 3i32
+    }
+    if wb == 2i32 {
+        return 2i32
+    }
+    if wb == 1i32 {
+        return 1i32
+    }
+    return 0i32
+}
+
+fn trailing_bits(v: usize): usize {
+    let mut n = 0usize
+    let mut x = v
+    while x > 1usize {
+        x = x >> 1usize
+        n = n + 1usize
+    }
+    return n
+}
+
+fn add_argb(a: u32, b: u32): u32 {
+    let al = ((a >> 24u32) & 255u32) + ((b >> 24u32) & 255u32)
+    let r = ((a >> 16u32) & 255u32) + ((b >> 16u32) & 255u32)
+    let g = ((a >> 8u32) & 255u32) + ((b >> 8u32) & 255u32)
+    let bl = (a & 255u32) + (b & 255u32)
+    return ((al & 255u32) << 24u32) | ((r & 255u32) << 16u32) | ((g & 255u32) << 8u32) | (bl & 255u32)
+}
+
+fn add_residual(res: u32, pred: u32): u32 {
+    let al = ((res >> 24u32) & 255u32) + ((pred >> 24u32) & 255u32)
+    let r = ((res >> 16u32) & 255u32) + ((pred >> 16u32) & 255u32)
+    let g = ((res >> 8u32) & 255u32) + ((pred >> 8u32) & 255u32)
+    let bl = (res & 255u32) + (pred & 255u32)
+    return ((al & 255u32) << 24u32) | ((r & 255u32) << 16u32) | ((g & 255u32) << 8u32) | (bl & 255u32)
+}
+
+fn avg2_ch(a: i32, b: i32): i32 {
+    return ((a & 255i32) + (b & 255i32)) / 2i32
+}
+
+fn avg2(a: u32, b: u32): u32 {
+    let al = avg2_ch(((a >> 24u32) & 255u32) as i32, ((b >> 24u32) & 255u32) as i32)
+    let r = avg2_ch(((a >> 16u32) & 255u32) as i32, ((b >> 16u32) & 255u32) as i32)
+    let g = avg2_ch(((a >> 8u32) & 255u32) as i32, ((b >> 8u32) & 255u32) as i32)
+    let bl = avg2_ch((a & 255u32) as i32, (b & 255u32) as i32)
+    return ((al as u32) << 24u32) | ((r as u32) << 16u32) | ((g as u32) << 8u32) | (bl as u32)
+}
+
+fn clamp8(v: i32): u32 {
+    if v < 0i32 {
+        return 0u32
+    }
+    if v > 255i32 {
+        return 255u32
+    }
+    return v as u32
+}
+
+fn clamp_add_sub_full(a: u32, b: u32, c: u32): u32 {
+    let al = clamp8((((a >> 24u32) & 255u32) as i32) + (((b >> 24u32) & 255u32) as i32) - (((c >> 24u32) & 255u32) as i32))
+    let r = clamp8((((a >> 16u32) & 255u32) as i32) + (((b >> 16u32) & 255u32) as i32) - (((c >> 16u32) & 255u32) as i32))
+    let g = clamp8((((a >> 8u32) & 255u32) as i32) + (((b >> 8u32) & 255u32) as i32) - (((c >> 8u32) & 255u32) as i32))
+    let bl = clamp8(((a & 255u32) as i32) + ((b & 255u32) as i32) - ((c & 255u32) as i32))
+    return (al << 24u32) | (r << 16u32) | (g << 8u32) | bl
+}
+
+fn clamp_add_sub_half(a: u32, b: u32): u32 {
+    let al = clamp8(((a >> 24u32) & 255u32) as i32 + ((((a >> 24u32) & 255u32) as i32) - (((b >> 24u32) & 255u32) as i32)) / 2i32)
+    let r = clamp8(((a >> 16u32) & 255u32) as i32 + ((((a >> 16u32) & 255u32) as i32) - (((b >> 16u32) & 255u32) as i32)) / 2i32)
+    let g = clamp8(((a >> 8u32) & 255u32) as i32 + ((((a >> 8u32) & 255u32) as i32) - (((b >> 8u32) & 255u32) as i32)) / 2i32)
+    let bl = clamp8(((a & 255u32) as i32) + (((a & 255u32) as i32) - ((b & 255u32) as i32)) / 2i32)
+    return (al << 24u32) | (r << 16u32) | (g << 8u32) | bl
+}
+
+fn select_pred(l: u32, t: u32, tl: u32): u32 {
+    let la = ((l >> 24u32) & 255u32) as i32
+    let ta = ((t >> 24u32) & 255u32) as i32
+    let tla = ((tl >> 24u32) & 255u32) as i32
+    let lr = ((l >> 16u32) & 255u32) as i32
+    let tr = ((t >> 16u32) & 255u32) as i32
+    let tlr = ((tl >> 16u32) & 255u32) as i32
+    let lg = ((l >> 8u32) & 255u32) as i32
+    let tg = ((t >> 8u32) & 255u32) as i32
+    let tlg = ((tl >> 8u32) & 255u32) as i32
+    let lb = (l & 255u32) as i32
+    let tb = (t & 255u32) as i32
+    let tlb = (tl & 255u32) as i32
+    let pa = la + ta - tla
+    let pr = lr + tr - tlr
+    let pg = lg + tg - tlg
+    let pb = lb + tb - tlb
+    let pl = abs_i32(pa - la) + abs_i32(pr - lr) + abs_i32(pg - lg) + abs_i32(pb - lb)
+    let pt = abs_i32(pa - ta) + abs_i32(pr - tr) + abs_i32(pg - tg) + abs_i32(pb - tb)
+    if pl < pt {
+        return l
+    }
+    return t
+}
+
+fn abs_i32(v: i32): i32 {
+    if v < 0i32 {
+        return -v
+    }
+    return v
+}
+
+fn predictor_at(mode: i32, l: u32, t: u32, tl: u32, tr: u32): u32 {
+    if mode == 0i32 {
+        return 0xff000000u32
+    }
+    if mode == 1i32 {
+        return l
+    }
+    if mode == 2i32 {
+        return t
+    }
+    if mode == 3i32 {
+        return tr
+    }
+    if mode == 4i32 {
+        return tl
+    }
+    if mode == 5i32 {
+        return avg2(avg2(l, tr), t)
+    }
+    if mode == 6i32 {
+        return avg2(l, tl)
+    }
+    if mode == 7i32 {
+        return avg2(l, t)
+    }
+    if mode == 8i32 {
+        return avg2(tl, t)
+    }
+    if mode == 9i32 {
+        return avg2(t, tr)
+    }
+    if mode == 10i32 {
+        return avg2(avg2(l, tl), avg2(t, tr))
+    }
+    if mode == 11i32 {
+        return select_pred(l, t, tl)
+    }
+    if mode == 12i32 {
+        return clamp_add_sub_full(l, t, tl)
+    }
+    return clamp_add_sub_half(avg2(l, t), tl)
+}
+
+fn apply_predictor(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform) {
+    let bs = 1usize << (t.bits as u32)
+    let mut y = 0usize
+    while y < h {
+        let mut x = 0usize
+        while x < w {
+            let idx = y * w + x
+            let mode = if t.data.len() > 0usize {
+                let bi = (y >> (t.bits as u32)) * t.tw + (x >> (t.bits as u32))
+                if bi < t.data.len() { ((t.data[bi] >> 8u32) & 255u32) as i32 } else { 0i32 }
+            } else { 0i32 }
+            let l = if x > 0usize { out[idx - 1usize] } else { 0u32 }
+            let tp = if y > 0usize { out[idx - w] } else { 0u32 }
+            let tl = if x > 0usize && y > 0usize { out[idx - w - 1usize] } else { 0u32 }
+            let mut tr = 0u32
+            if y > 0usize {
+                if x + 1usize < w {
+                    tr = out[idx - w + 1usize]
+                } else {
+                    tr = out[idx - w - (w - 1usize)]
+                }
+            }
+            let pred = if x == 0usize && y == 0usize {
+                0xff000000u32
+            } else if y == 0usize {
+                l
+            } else if x == 0usize {
+                tp
+            } else {
+                predictor_at(mode, l, tp, tl, tr)
+            }
+            out[idx] = add_residual(out[idx], pred)
+            x = x + 1usize
+        }
+        y = y + 1usize
+    }
+}
+
+fn color_delta(t: i32, c: i32): i32 {
+    return (t * c) >> 5
+}
+
+fn apply_color(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform) {
+    let mut y = 0usize
+    while y < h {
+        let mut x = 0usize
+        while x < w {
+            let idx = y * w + x
+            let bi = (y >> (t.bits as u32)) * t.tw + (x >> (t.bits as u32))
+            let mut cte = 0u32
+            if bi < t.data.len() {
+                cte = t.data[bi]
+            }
+            let g2r = signed8(((cte >> 8u32) & 255u32) as i32)
+            let g2b = signed8(((cte >> 8u32) & 255u32) as i32)
+            let r2b = signed8(((cte >> 16u32) & 255u32) as i32)
+            let px = out[idx]
+            let al = (px >> 24u32) & 255u32
+            let red = ((px >> 16u32) & 255u32) as i32
+            let green = ((px >> 8u32) & 255u32) as i32
+            let blue = (px & 255u32) as i32
+            let nr = (red + color_delta(signed8(((cte >> 24u32) & 255u32) as i32), green)) & 255i32
+            let nb = (blue + color_delta(signed8(((cte >> 8u32) & 255u32) as i32), green) + color_delta(signed8(((cte >> 16u32) & 255u32) as i32), nr)) & 255i32
+            out[idx] = (al << 24u32) | ((nr as u32) << 16u32) | ((green as u32) << 8u32) | (nb as u32)
+            x = x + 1usize
+        }
+        y = y + 1usize
+    }
+}
+
+fn signed8(v: i32): i32 {
+    if v >= 128i32 {
+        return v - 256i32
+    }
+    return v
+}
+
+fn apply_sub_green(out: &mut Vec<u32>) {
+    let mut i = 0usize
+    while i < out.len() {
+        let px = out[i]
+        let g = ((px >> 8u32) & 255u32) as u32
+        let r = ((((px >> 16u32) & 255u32) + g) & 255u32) << 16u32
+        let b = ((px & 255u32) + g) & 255u32
+        out[i] = (px & 0xff00ff00u32) | r | b
+        i = i + 1usize
+    }
+}
+
+fn apply_indexing(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform): Option<Vec<u32>> {
+    let wb = t.bits
+    let mut expanded: Vec<u32> = Vec::new()
+    let mut y = 0usize
+    while y < h {
+        let mut x = 0usize
+        while x < w {
+            let px = out[y * w + x]
+            if wb <= 0i32 {
+                let idx = ((px >> 8u32) & 255u32) as usize
+                if idx < t.palette.len() {
+                    expanded.push(t.palette[idx])
+                } else {
+                    expanded.push(0u32)
+                }
+            } else {
+                let per = 1usize << (wb as u32)
+                let group = x / per
+                let base = out[y * w + group]
+                let green = ((base >> 8u32) & 255u32) as u32
+                let shift = ((x % per) as u32) * (8u32 / (per as u32))
+                let mask = (1u32 << (8u32 / (per as u32))) - 1u32
+                let idx = ((green >> shift) & mask) as usize
+                if idx < t.palette.len() {
+                    expanded.push(t.palette[idx])
+                } else {
+                    expanded.push(0u32)
+                }
+            }
+            x = x + 1usize
+        }
+        y = y + 1usize
+    }
+    return Option::Some(expanded)
+}
+
+fn find_chunk(data: &Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8): Option<(usize, usize)> {
+    let mut i = 12usize
+    while i + 8usize <= data.len() {
+        let sz = (data[i + 4usize] as usize) | ((data[i + 7usize] as usize) << 24usize)
+        if data[i] == c0 && data[i + 1usize] == c1 && data[i + 2usize] == c2 && data[i + 3usize] == c3 {
+            return Option::Some((i + 8usize, sz))
+        }
+        i = i + 8usize + sz + (sz & 1usize)
+    }
+    return Option::None
+}
+
+/// 是否包含 VP8L 无损块（有损 VP8 / 动画仅元数据可见）。
+pub fn has_lossless(data: &Vec<u8>): bool {
+    match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
+        Option::Some(_) => { return true }
+        Option::None => { return false }
+    }
+}
+
+/// 判断数据是否为 WebP 容器（`RIFF....WEBP`）。
+pub fn is_webp(data: &Vec<u8>): bool {
+    if data.len() < 16usize {
+        return false
+    }
+    if data[0] != 82u8 || data[1] != 73u8 || data[2] != 70u8 || data[3] != 70u8 {
+        return false
+    }
+    if data[8] != 87u8 || data[9] != 69u8 || data[10] != 66u8 || data[11] != 80u8 {
+        return false
+    }
+    return true
+}
+
+/// 读取 WebP 尺寸（支持 VP8L 与 VP8X 画布；有损 VP8 解码单独返回 None）。
+pub fn dimensions(data: &Vec<u8>): (i64, i64) {
+    if !is_webp(data) {
+        return (-1i64, -1i64)
+    }
+    match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
+        Option::Some(c) => {
+            let start = c.0
+            if start + 4usize > data.len() || data[start] != 47u8 {
+                return (-1i64, -1i64)
+            }
+            let b = new_bits(data, start)
+            let mut br = b
+            let _ = read_bits(&mut br, 8usize)
+            let w = (read_bits(&mut br, 14usize) as i64) + 1i64
+            let h = (read_bits(&mut br, 14usize) as i64) + 1i64
+            if w > 16384i64 || h > 16384i64 {
+                return (-1i64, -1i64)
+            }
+            return (w, h)
+        }
+        Option::None => {
+            match find_chunk(data, 86u8, 80u8, 56u8, 88u8) {
+                Option::Some(c) => {
+                    let p = c.0
+                    if p + 10usize > data.len() {
+                        return (-1i64, -1i64)
+                    }
+                    let w = 1i64 + (data[p + 4usize] as i64) + ((data[p + 5usize] as i64) << 8i64) + ((data[p + 6usize] as i64) << 16i64)
+                    let h = 1i64 + (data[p + 7usize] as i64) + ((data[p + 8usize] as i64) << 8i64) + ((data[p + 9usize] as i64) << 16i64)
+                    return (w, h)
+                }
+                Option::None => { return (-1i64, -1i64) }
+            }
+        }
+    }
+}
+
+/// 解码 VP8L 无损 WebP 为预乘位图；有损 VP8、动画、非法数据返回 None。
+pub fn decode(data: &Vec<u8>): Option<Bitmap> {
+    if !is_webp(data) {
+        return Option::None
+    }
+    match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
+        Option::Some(c) => {
+            let start = c.0
+            if start + 5usize > data.len() || data[start] != 47u8 {
+                return Option::None
+            }
+            let mut br = new_bits(data, start)
+            let _ = read_bits(&mut br, 8usize)
+            let w = (read_bits(&mut br, 14usize) as usize) + 1usize
+            let h = (read_bits(&mut br, 14usize) as usize) + 1usize
+            let _alpha = read_bits(&mut br, 1usize)
+            let ver = read_bits(&mut br, 3usize)
+            if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
+                return Option::None
+            }
+            match decode_stream(&mut br, w, h, 0i32, 16384usize) {
+                Option::Some(px) => {
+                    let mut bmp = Bitmap::new(w as i32, h as i32)
+                    let mut i = 0usize
+                    while i < px.len() {
+                        let p = px[i]
+                        let al = (p >> 24u32) & 255u32
+                        let r = (p >> 16u32) & 255u32
+                        let g = (p >> 8u32) & 255u32
+                        let b = p & 255u32
+                        let c = Color::from_u8(((r * al) / 255u32) as u8, ((g * al) / 255u32) as u8, ((b * al) / 255u32) as u8, al as u8)
+                        bmp.set_pixel((i % w) as i32, (i / w) as i32, c)
+                        i = i + 1usize
+                    }
+                    return Option::Some(bmp)
+                }
+                Option::None => { return Option::None }
+            }
+        }
+        Option::None => { return Option::None }
+    }
+}

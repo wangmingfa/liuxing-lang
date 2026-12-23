@@ -1,0 +1,28 @@
+// 安全 SVG 子集栅格化回归：8×8 画布上绘制红矩形、蓝圆与路径三角形，
+// 断言尺寸与关键像素。运行：仓库根目录 `lx run packages/lxui/examples/svg_demo/main.lx`。
+
+use lxui::bitmap::Bitmap
+use lxui::svg::dimensions
+use lxui::svg::rasterize
+
+fn main() {
+    let text = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8"><rect x="0" y="0" width="4" height="4" fill="#ff0000"/><circle cx="6" cy="2" r="1.5" fill="blue"/><path d="M 0 8 L 4 8 L 2 4 Z" fill="green"/></svg>`
+    let dims = dimensions(text)
+    assert(dims.0 == 8i64 && dims.1 == 8i64)
+    match rasterize(text, 512i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 8 && bmp.height == 8)
+            let p0 = bmp.get_raw(1, 1)
+            assert(p0.0 == 255u8 && p0.1 == 0u8 && p0.2 == 0u8 && p0.3 == 255u8)
+            let p1 = bmp.get_raw(6, 2)
+            assert(p1.0 == 0u8 && p1.1 == 0u8 && p1.2 == 255u8 && p1.3 == 255u8)
+            let p2 = bmp.get_raw(2, 7)
+            assert(p2.0 == 0u8 && p2.1 == 128u8 && p2.2 == 0u8 && p2.3 == 255u8)
+            println("svg_rect=ok")
+            println("svg_circle=ok")
+            println("svg_path=ok")
+        }
+        Option::None => assert(false)
+    }
+    println(`svg_dims=${{dims.0 as i32}}x${{dims.1 as i32}}`)
+}

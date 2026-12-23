@@ -1435,6 +1435,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按 `FF D8 FF` 魔数分派 JPEG 解码；BMP/GIF/PNG 路径不变。
 - **示例与回归**：新增 `packages/lxui/examples/jpeg_demo/`（硬编码 8×8 四象限 4:4:4 与 4:2:0 JPEG，断言尺寸、颜色容差与非法数据返回 `None`），`crates/lx/tests/lxui.rs::jpeg_demo_decodes_baseline_fixtures` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第四批。
 
+### 7.99 SVG / WebP VP8L / PDF 矢量栅格化（2026-12-23）
+
+- **svg**（`packages/lxui/svg.lx`）：新增 `dimensions(text)` 与 `rasterize(text, max_dim): Option<Bitmap>`；支持静态安全子集与 `translate/scale/rotate/matrix` 变换、`rect/circle/ellipse/line/polyline/polygon/path`（`M/L/H/V/C/S/Q/T/Z`）、常见颜色写法（`#rgb`/`#rrggbb`/命名色/`rgb()`）。安全上限：元素数 512、路径命令 4096、最长边 1024，拒绝脚本/事件属性等非静态元素；解析失败返回 `None`。示例 `packages/lxui/examples/svg_demo/` 断言矩形/圆/路径关键像素。
+- **webp**（`packages/lxui/webp.lx`）：新增 `is_webp`/`dimensions`/`has_lossless`/`decode`；实现 RIFF/WEBP 容器解析与 VP8L 无损比特流（简单/规范前缀码、元前缀熵图、LZ77 回引用、颜色缓存、predictor/color/subtract-green/color-indexing 逆变换、alpha 预乘）。`dimensions` 同时支持 VP8L/VP8X；有损 VP8 与动画明确返回 `None`。示例 `packages/lxui/examples/webp_demo/` 用 2×2 VP8L 夹具断言像素。
+- **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Option<Bitmap>`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Winc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
+
 ## 8. 明确不做（省得下次重复讨论）
 
 | 不做 | 理由 |

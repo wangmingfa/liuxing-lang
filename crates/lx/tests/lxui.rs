@@ -2294,3 +2294,59 @@ fn stage8_rich_text_ports_cpui_rich_text_assertions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_lxui_demo(name: &str, expected: &[&str]) {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxui-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let demo = root.join(format!("packages/lxui/examples/{}/main.lx", name));
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{} demo 失败\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        name
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        expected,
+        "{} stdout 不符合预期\nstderr:\n{stderr}",
+        name
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn svg_demo_rasterizes_safe_subset() {
+    run_lxui_demo(
+        "svg_demo",
+        &[
+            "svg_rect=ok",
+            "svg_circle=ok",
+            "svg_path=ok",
+            "svg_dims=8x8",
+        ],
+    );
+}
+
+#[test]
+fn webp_demo_decodes_vp8l_fixture() {
+    run_lxui_demo(
+        "webp_demo",
+        &[
+            "true", "2", "2", "255", "0", "0", "255", "0", "255", "255", "255",
+        ],
+    );
+}
+
+#[test]
+fn pdf_demo_rasterizes_vector_page() {
+    run_lxui_demo("pdf_demo", &["pdf_fill=ok", "pdf_stroke=ok"]);
+}

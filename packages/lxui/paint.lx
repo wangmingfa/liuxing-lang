@@ -39,6 +39,8 @@ use @png::decode
 use @bmp::decode as decode_bmp
 use @gif::decode as decode_gif
 use @jpeg::decode as decode_jpeg
+use @webp::decode as decode_webp
+use @svg::rasterize as svg_rasterize
 use @raster::fill_circle
 use @raster::fill_path
 use @raster::fill_rect
@@ -2018,8 +2020,13 @@ fn load_image(src: str): Option<Bitmap> {
                 out = decode_gif(&bytes[..])
             } else if bytes.len() >= 3usize && bytes[0] == 255u8 && bytes[1] == 216u8 && bytes[2] == 255u8 {
                 out = decode_jpeg(&bytes[..])
+            } else if bytes.len() >= 12usize && bytes[0] == 82u8 && bytes[1] == 73u8 && bytes[2] == 70u8 && bytes[3] == 70u8 && bytes[8] == 87u8 && bytes[9] == 69u8 && bytes[10] == 66u8 && bytes[11] == 80u8 {
+                out = decode_webp(&bytes)
             } else {
                 out = decode(&bytes[..])
+            }
+            if out.is_none() && data.to_lower().contains("<svg") {
+                out = svg_rasterize(data, 512i64)
             }
         }
         Result::Err(_) => {}

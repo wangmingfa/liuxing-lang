@@ -1,0 +1,21 @@
+// PDF 矢量页面栅格化回归：8×8 MediaBox 上红色矩形与蓝色路径描边。
+// 运行：仓库根目录 `lx run packages/lxui/examples/pdf_demo/main.lx`。
+
+use lxui::pdf::rasterize
+
+fn main() {
+    let text = "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] >> endobj\n4 0 obj << /Length 120 >>\nstream\n1 0 0 rg 0 0 4 4 re f 0 0 1 RG 2 w 5 1 m 7 1 l S\nendstream\nendobj\n"
+    let data: Vec<u8> = text.to_bytes()
+    match rasterize(&data, 64i64) {
+        Option::Some(bmp) => {
+            assert(bmp.width == 64 && bmp.height == 64)
+            let p = bmp.get_raw(30, 40)
+            assert(p.0 == 255u8 && p.1 == 0u8 && p.2 == 0u8 && p.3 == 255u8)
+            let s = bmp.get_raw(56, 56)
+            assert(s.2 == 255u8)
+            println("pdf_fill=ok")
+            println("pdf_stroke=ok")
+        }
+        Option::None => assert(false)
+    }
+}

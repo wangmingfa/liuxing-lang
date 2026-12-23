@@ -374,6 +374,8 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第四批）：JPEG 预览接入——新增 `packages/lxui/jpeg.lx`（Baseline SOF0 8 位灰度/YCbCr、4:4:4/4:2:2/4:2:0、DHT/DQT/DRI、可分离 IDCT），`paint.lx` 按 `FF D8 FF` 魔数分派，`preview.lx` 图片分支识别 `.jpg/.jpeg` 并读取 SOF 尺寸与 `JPEG · W × H` 副标题，未支持格式告警改为仅剩 WebP 等；`interaction_check` 增加 JPEG 预览头断言，新增 `packages/lxui/examples/jpeg_demo/` 与 `crates/lx/tests/lxui.rs` 回归；lxui 设计稿新增 §7.98。边界：Progressive JPEG、算术编码、12 位与 CMYK 不支持，WebP 仍缺解码器；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
+进展（12-23 第五批）：M6 富预览剩余收口——新增 `lxui::svg`（静态安全子集 SVG 栅格化，元素 512/路径命令 4096/边长 1024 上限）、`lxui::webp`（RIFF/WEBP 与 VP8L 无损解码，有损 VP8/动画返回 `None`）与 `lxui::pdf`（MediaBox、未压缩/FlateDecode 内容流、路径填充/描边、颜色/线宽/`q/Q/cm` 矢量栅格化）；`paint.lx` 按 RIFF/WEBP 魔数分派 WebP 并在解码失败时回退 SVG 文本栅格化；`preview.lx` 图片分支接入 WebP 尺寸/无损判定（有损给出 warning 且 `safe=false`），SVG 安全分支栅格化落 `/tmp/winc_svg_preview_<hash>.png` 并设置预览图字段，PDF 分支调用矢量栅格化落 `/tmp/winc_pdf_preview_<hash>.png`，PDF 文本抽取新增 ToUnicode CMap（`bfchar`/`bfrange`、UTF-16BE、多字节码）以覆盖 CJK 文本，Office 分支新增样式/标题/表格行列与单元格/图片引用/幻灯片/工作表计数摘要；`view.lx` 预览图条件扩为 IMAGE/SVG/PDF 共用 `<image fit="contain" sampling="bilinear"/>`；`interaction_check` 增加 SVG/PDF/WebP 栅格与安全断言；新增 `packages/lxui/examples/{svg_demo,webp_demo,pdf_demo}/` 与 `crates/lx/tests/lxui.rs` 三项回归；lxui 设计稿新增 §7.99。边界：PDF OCR 无离线可用引擎，扫描件仅文本层与矢量形状预览；有损 WebP/动画、PDF 嵌入图像/裁剪路径/嵌入字体轮廓渲染、Office 像素级版式渲染不在本批，PDF 文本抽取依赖流内 ToUnicode 或可解码字符串；剩余边界已登记 `.agents/TASKS.md` 待认领。
+
 ### M7：终端、远程、Vim 与插件
 
 - PTY 终端、SSH remote 后端、Vim 模式、插件协议与扩展点。
