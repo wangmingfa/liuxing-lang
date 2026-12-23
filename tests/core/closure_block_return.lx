@@ -33,4 +33,53 @@ fn main() {
         return a.len() < b.len()
     })
     println(parts[0] + "," + parts[1] + "," + parts[2])
+    inferred_closure_check()
+    fn_pointer_value_check()
+}
+
+// 无期望类型的块体闭包：显式 return 直接定返回类型。
+fn inferred_closure_check() {
+    let pos = (x: i32) => { return x > 0 }
+    println(pos(1))
+    println(pos(-1))
+}
+
+// 经函数指针返回 Vec、以及 Option<fn(str)> 取出的带参函数指针调用。
+struct CallbackSlot {
+    cb: Option<fn(str)>,
+}
+
+fn take<T>(slot: &mut Option<T>): Option<T> {
+    let old = *slot
+    *slot = Option::None
+    return old
+}
+
+fn call_vec(f: fn(i32): Vec<i32>, n: i32): Vec<i32> {
+    return f(n)
+}
+
+fn fn_pointer_value_check() {
+    let f: fn(i32): Vec<i32> = (n) => { let mut v: Vec<i32> = Vec::new(); v.push(n); return v }
+    let a = call_vec(f, 7)
+    println(a.len())
+    println(a[0])
+    let g: fn(i32): Vec<i32> = (n) => { let mut v: Vec<i32> = Vec::new(); v.push(n); v }
+    let b = call_vec(g, 9)
+    println(b.len())
+    println(b[0])
+    let mut s = CallbackSlot { cb: Option::Some((text) => { println(text) }) }
+    match take(&mut s.cb) {
+        Option::Some(cb) => { cb("cb-ok") }
+        Option::None => {}
+    }
+    let mut num: Option<fn(f32): f32> = Option::Some((x) => x * 2.0f32)
+    match take(&mut num) {
+        Option::Some(cb) => {
+            if cb(2.5f32) >= 5.0f32 {
+                println("f32-ok")
+            }
+        }
+        Option::None => {}
+    }
 }

@@ -702,6 +702,8 @@ pub struct Checker {
     scope_locals: Vec<usize>,
     self_ty: Option<Ty>,
     ret_ty: Ty,
+    /// 闭包无声明/期望返回类型、块体含显式 `return` 时，用首个 return 表达式推断返回类型
+    infer_closure_ret: bool,
     frames: Vec<Frame>,
     /// 当前语句（或项）的 span，所有表达式级诊断用它定位
     cur_span: Span,
@@ -1533,6 +1535,7 @@ impl Checker {
             scope_locals: vec![0],
             self_ty: None,
             ret_ty: Ty::Unit,
+            infer_closure_ret: false,
             frames: Vec::new(),
             cur_span: Span::default(),
             neg_lit: false,
@@ -2211,11 +2214,23 @@ impl Checker {
 
     /// 源码里的 trait 路径 → 已登记 trait 键（内建 trait 为裸名，用户 trait 为模块全路径键）。
     fn resolve_trait_path(&self, path: &[String]) -> Option<String> {
-        let keys = if path.len() == 1 {
+        let mut keys = if path.len() == 1 {
             self.name_keys(&path[0])
         } else {
             self.path_keys(path)
         };
+        // 依赖包里的派生 impl / 显式 impl 写的是裸内建 trait 名（`Eq`/`Hash`/...）。
+        // `name_keys` 在包边界会截断到 `pkg::Eq`，找不到根作用域的内建 trait，
+        // 导致下游包消费 `#[derive(Eq)]` 类型报 `LX0249 未定义 Eq`。
+        if path.len() == 1
+            && matches!(
+                path[0].as_str(),
+                "Display" | "Eq" | "Ord" | "Hash" | "IntoIterator" | "Copy"
+            )
+            && !keys.iter().any(|k| k == &path[0])
+        {
+            keys.push(path[0].clone());
+        }
         keys.into_iter().find(|k| self.traits.contains_key(k))
     }
 
@@ -8454,6 +8469,18 @@ impl Checker {
 
     fn return_stmt(&mut self, e: Option<&Expr>) {
         let ret = self.ret_ty.clone();
+        if self.infer_closure_ret && ret.is_error() {
+            if let Some(e) = e {
+                let got = self.expr(e, None);
+                if !got.is_error() {
+                    self.ret_ty = got;
+                }
+                if let Some((local, _)) = self.place_path(e) {
+                    self.escape_borrows_of(local);
+                }
+                return;
+            }
+        }
         match e {
             Some(e) => {
                 let got = self.expr(e, Some(&ret));
@@ -17564,7 +17591,12 @@ impl Checker {
             (None, Some((_, Some(r)))) => Some(r.clone()),
             _ => None,
         };
-        let ret_ty = declared_ret.clone().unwrap_or(Ty::Unit);
+        let infer_ret = declared_ret.is_none() && matches!(body, ClosureBody::Block(_));
+        let ret_ty = if infer_ret {
+            Ty::Error
+        } else {
+            declared_ret.clone().unwrap_or(Ty::Unit)
+        };
 
         let base_depth = self.scopes.len();
         self.scope_locals.push(self.locals.len());
@@ -17579,6 +17611,7 @@ impl Checker {
         }
         // 闭包体不参与外层 return；也不能借用外层循环的 break/continue
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret_ty.clone());
+        let saved_infer_ret = std::mem::replace(&mut self.infer_closure_ret, infer_ret);
         let saved_loop = std::mem::replace(&mut self.in_loop, false);
         let saved_breaks = std::mem::take(&mut self.break_stack);
         // M7：闭包体是自己的「函数体顶层」——nest_depth 从 0 重新计
@@ -17591,6 +17624,12 @@ impl Checker {
         self.nest_depth = saved_depth;
         self.break_stack = saved_breaks;
         self.in_loop = saved_loop;
+        self.infer_closure_ret = saved_infer_ret;
+        let inferred_ret = if infer_ret && !self.ret_ty.is_error() {
+            Some(self.ret_ty.clone())
+        } else {
+            None
+        };
         self.ret_ty = saved_ret;
         let frame = self.frames.pop();
         let mut is_mut = false;
@@ -17633,10 +17672,27 @@ impl Checker {
                 }
                 r
             }
-            // 未声明返回类型时由闭包体推断
-            None => match body_ty {
-                Ty::Never => Ty::Unit,
-                t => t,
+            // 未声明返回类型时由闭包体推断；块体显式 `return` 优先按 return 表达式定返回类型
+            None => match inferred_ret {
+                Some(t) => {
+                    if !matches!(body_ty, Ty::Never | Ty::Unit | Ty::Error)
+                        && !self.compatible(&body_ty, &t)
+                    {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "闭包块尾类型 {} 与 return 类型 {} 不符",
+                                body_ty.render(),
+                                t.render()
+                            ),
+                        );
+                    }
+                    t
+                }
+                None => match body_ty {
+                    Ty::Never => Ty::Unit,
+                    t => t,
+                },
             },
         };
         Ty::Fn {

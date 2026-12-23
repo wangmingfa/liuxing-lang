@@ -452,3 +452,47 @@ fn derive_json_rejects_generic_and_tuple_struct() {
         "元组 struct 应报 LX0311：\n{stderr}"
     );
 }
+
+#[test]
+fn derive_eq_enum_is_usable_from_dependent_package() {
+    let root = std::env::temp_dir().join(format!("lx-derive-pkg-{}", std::process::id()));
+    let dep = root.join("depk");
+    let app = root.join("appk");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        dep.join("lx.toml"),
+        "[package]\nname = \"depk\"\nversion = \"0.1.0\"\nkind = \"lib\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("lib.lx"),
+        "#[derive(Eq)]\npub copy enum Kind {\n    A,\n    B,\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("lx.toml"),
+        format!(
+            "[package]\nname = \"appk\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"appk\"\npath = \"main.lx\"\n\n[deps]\ndepk = {{ path = \"{}\" }}\n",
+            dep.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.lx"),
+        "use depk::Kind\nfn main() {\n    let a = Kind::A\n    let b = Kind::B\n    println(a == b)\n    println(a != b)\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg("main.lx")
+        .current_dir(&app)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout, "false\ntrue\n");
+    let _ = std::fs::remove_dir_all(&root);
+}

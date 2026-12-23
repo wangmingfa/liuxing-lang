@@ -2784,7 +2784,11 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::Ref(inner, m) => format!("{}r{}", if *m { "m" } else { "c" }, mangle_ty(inner)),
         CTy::Ptr(inner) => format!("p{}", mangle_ty(inner)),
         CTy::Array(e, n) => format!("a{}_{}", n.unwrap_or(0), mangle_ty(e)),
-        CTy::Closure { .. } => "fn".into(),
+        CTy::Closure { params, ret } => format!(
+            "fn{}_{}",
+            params.iter().map(mangle_ty).collect::<Vec<_>>().join("_"),
+            mangle_ty(ret)
+        ),
         CTy::Vec(e) => format!("vc{}", mangle_ty(e)),
         CTy::RawBuf(e) => format!("rb{}", mangle_ty(e)),
         CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
@@ -22224,7 +22228,10 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 }
             },
             (None, ClosureBody::Expr(e)) => self.peek_ty(e).unwrap_or(CTy::Unit),
-            (None, ClosureBody::Block(b)) => self.peek_block_tail(b).unwrap_or(CTy::Unit),
+            (None, ClosureBody::Block(b)) => self
+                .peek_block_return_ty(b)
+                .or_else(|| self.peek_block_tail(b))
+                .unwrap_or(CTy::Unit),
         };
         // 捕获收集（与 closure() 同口径：自由变量查当前环境）
         let mut bound = Vec::new();
@@ -28364,10 +28371,6 @@ static void __N___clear(__N__ *m) {
             e
         };
         let want = annotated.or(inferred);
-        // TODO(winc-m1): `let x = match ... { Ok(v) => v, Err(e) => ... }` 未显式写
-        // 类型标注时，`gen_match_direct` 对 struct 分支给出的 `inf` 为空，落此错；
-        // Winc `Document::from_file`/`File` 包装被迫写 `let x: T = match ...`。
-        // 应从分支表达式汇总或利用标注/上下文反推类型，并补回归。
         let Some(t) = want else {
             self.err("LX0251", "代码生成无法推断变量类型", st.span);
             return s;
@@ -29341,6 +29344,7 @@ static void __N___clear(__N__ *m) {
                 self.depth = 1;
                 let tail = ann_ret
                     .clone()
+                    .or_else(|| self.peek_block_return_ty(b))
                     .or_else(|| self.peek_block_tail(b))
                     .or_else(|| expected_ret.clone());
                 self.ret = tail.clone().unwrap_or(CTy::Unit);
@@ -29458,6 +29462,49 @@ static void __N___clear(__N__ *m) {
         };
         self.env = saved;
         out
+    }
+
+    /// 块体内显式 `return expr` 的类型（无返回标注/期望类型时给闭包定返回类型）。
+    fn peek_block_return_ty(&mut self, b: &Block) -> Option<CTy> {
+        for st in &b.stmts {
+            if let Some(t) = self.peek_stmt_return_ty(st) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    fn peek_stmt_return_ty(&mut self, st: &Stmt) -> Option<CTy> {
+        match &st.kind {
+            StmtKind::Return(Some(e)) => self.peek_ty(e),
+            StmtKind::Return(None) => Some(CTy::Unit),
+            StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
+                self.peek_block_return_ty(body)
+            }
+            StmtKind::Expr { expr, .. } => self.peek_expr_return_ty(expr),
+            _ => None,
+        }
+    }
+
+    fn peek_expr_return_ty(&mut self, e: &Expr) -> Option<CTy> {
+        match &e.kind {
+            ExprKind::Block(b) => self.peek_block_return_ty(b),
+            ExprKind::Group(inner) => self.peek_expr_return_ty(inner),
+            ExprKind::If {
+                then_block, else_, ..
+            } => self
+                .peek_block_return_ty(then_block)
+                .or_else(|| else_.as_deref().and_then(|x| self.peek_expr_return_ty(x))),
+            ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    if let Some(t) = self.peek_expr_return_ty(&a.body) {
+                        return Some(t);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn peek_ty(&mut self, e: &Expr) -> Option<CTy> {
@@ -29611,7 +29658,9 @@ static void __N___clear(__N__ *m) {
                     Some(t) => self.cty_of(t)?,
                     None => match body {
                         ClosureBody::Expr(e) => self.peek_ty(e)?,
-                        ClosureBody::Block(b) => self.peek_block_tail(b)?,
+                        ClosureBody::Block(b) => self
+                            .peek_block_return_ty(b)
+                            .or_else(|| self.peek_block_tail(b))?,
                     },
                 };
                 Some(CTy::Closure {
@@ -31036,7 +31085,18 @@ static void __N___clear(__N__ *m) {
         let ret_ty = match expected.clone() {
             Some(t) if t != CTy::Unit => Some(t),
             Some(_) => None,
-            None => self.infer_match_ret(arms),
+            None => {
+                // 同 guarded/chain 路径：先按各分支模式把绑定变量登记进 env，
+                // 否则 `let x = match opt { Some(w) => w, None => { return } }`
+                // 的返回分支引用绑定变量会推不出类型。
+                let saved = self.env.clone();
+                for arm in arms {
+                    self.seed_pat_binds(&arm.pat, &sty, span);
+                }
+                let t = self.infer_match_ret(arms);
+                self.env = saved;
+                t
+            }
         };
         let saved_env = self.env.clone();
         let saved_var_expr = self.var_expr.clone();
@@ -35824,11 +35884,6 @@ static void __N___clear(__N__ *m) {
                 )
             }
             "panic" => {
-                // TODO(winc-m1): 哑值当前按 `self.fn_ret` 取型；当 panic 出现在非 void
-                // match 分支表达式（如 `let doc = match ... { Err(e) => panic(...) }`）
-                // 时 fn_ret 是 Unit，会生成 `(lx_panic_raise(...), (void)0)` 赋给
-                // 结构体槽位，C 编译报 incompatible type；应按期望分支类型生成占位或
-                // 让发散表达式不参与赋值。见 `.agents/TASKS.md`。
                 let (x, _) = match args.first() {
                     Some(a) => self.expr(a),
                     None => (
@@ -35836,18 +35891,16 @@ static void __N___clear(__N__ *m) {
                         Some(CTy::Str),
                     ),
                 };
-                // lx_panic_raise longjmp 永不返回。出现在非 void 函数的块尾时
-                // （`if x == 1 { panic("…") }` 的块值被 return），哑值必须与函数
-                // 返回类型同型，否则 C 报 return 类型不匹配。
-                let unit_c = if self.fn_ret == CTy::Unit {
-                    "(void)0".to_string()
-                } else {
-                    format!("({})0", self.fn_ret.c())
-                };
-                let pseudo_ty = if self.fn_ret == CTy::Unit {
-                    CTy::Unit
-                } else {
-                    self.fn_ret.clone()
+                // lx_panic_raise longjmp 永不返回；哑值优先用期望类型（如
+                // `let x: i32 = match ... { false => panic(...) }` 的分支槽位），
+                // 其次非 void 函数的返回类型，最后才是 `(void)0`。
+                let want = expected
+                    .clone()
+                    .filter(|t| *t != CTy::Unit)
+                    .or_else(|| (self.fn_ret != CTy::Unit).then(|| self.fn_ret.clone()));
+                let (unit_c, pseudo_ty) = match want {
+                    Some(t) => (format!("({})0", t.c()), t),
+                    None => ("(void)0".to_string(), CTy::Unit),
                 };
                 (format!("(lx_panic_raise({x}), {unit_c})"), Some(pseudo_ty))
             }

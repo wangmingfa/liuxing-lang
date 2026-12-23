@@ -12,6 +12,9 @@
 // yes
 // 1
 // 空
+// 5
+// 6
+// 7
 
 // 变体短写：`match` 臂里省略枚举名，枚举由被匹配值类型给出。
 
@@ -72,6 +75,41 @@ fn guarded(k: Kind): i32 {
     }
 }
 
+struct Wrap { v: i32 }
+
+fn make_wrap(ok: bool): Result<Wrap, str> {
+    if ok {
+        return Result::Ok(Wrap { v: 5 })
+    }
+    return Result::Err("bad")
+}
+
+fn panic_branch_compiles() {
+    let b = true
+    let x: i32 = match b {
+        true => 7,
+        false => panic("unreachable"),
+    }
+    println(x)
+}
+
+fn inferred_match_let() {
+    let x = match make_wrap(true) {
+        Result::Ok(w) => w,
+        Result::Err(e) => {
+            println(e)
+            return
+        },
+    }
+    println(x.v)
+    let opt: Option<Wrap> = Option::None
+    let y = match opt {
+        Option::Some(w) => w.v,
+        Option::None => 6,
+    }
+    println(y)
+}
+
 fn main() {
     println(name(Kind::Row))
     println(name(Kind::Spacer))
@@ -102,4 +140,6 @@ fn main() {
         Some(_) => println("有值")
         None => println("空")
     }
+    inferred_match_let()
+    panic_branch_compiles()
 }

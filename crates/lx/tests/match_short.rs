@@ -77,6 +77,9 @@ no
 yes
 1
 空
+5
+6
+7
 ";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

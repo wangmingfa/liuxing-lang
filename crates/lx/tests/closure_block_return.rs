@@ -20,6 +20,9 @@ fn closure_block_returns_keep_expected_bool_type() {
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert_eq!(stdout, "z:true\na:false\nb:false\na,bb,ccc\n");
+    assert_eq!(
+        stdout,
+        "z:true\na:false\nb:false\na,bb,ccc\ntrue\nfalse\n1\n7\n1\n9\ncb-ok\nf32-ok\n"
+    );
     assert!(stderr.is_empty(), "不应有诊断：{stderr}");
 }

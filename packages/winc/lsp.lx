@@ -7,8 +7,7 @@
 // JSON-RPC id 由客户端自增生成（正 i64），服务端通知与响应通过 `poll_message` 增量读取。
 // 边界：stdio 传输经 `lxpf::process`（`/bin/sh -c` 启动命令，v1 仅 POSIX）；异步调度/
 // 超时取消待后续批接入编辑器主循环；重命名/格式化/代码动作目前解析协议结果，应用编辑待后续。
-// TODO(lx-codegen): 当前 codegen 对 `match expr.get(...)` 直接归约、`let x = match ...` 推断
-// 仍有边界（看板 P2），本文件统一先用局部变量承接 Option/结果再 match；待 codegen 支持后简化。
+// JSON 取值统一用局部 Option 绑定承接后再 match，便于各 helper 分步解包。
 
 use core::json::Json
 use core::json::number_i64
