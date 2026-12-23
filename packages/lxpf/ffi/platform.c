@@ -730,6 +730,11 @@ static int32_t g_window_h = 0;
 static void* g_window_delegate = NULL;
 static int32_t g_resize_pending = 0;
 static int32_t g_window_closed = 0;
+static id g_main_menu = NULL;
+static id g_current_menu = NULL;
+static id g_menu_delegate = NULL;
+static int32_t g_menu_action = 0;
+static int32_t g_app_finished_launching = 0;
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
 
@@ -1041,6 +1046,8 @@ static void lxpf_install_resize_delegate(void* window) {
                             (IMP)lxpf_window_did_resize, "v@:@");
             class_addMethod(cls, sel_registerName("windowShouldClose:"),
                             (IMP)lxpf_window_should_close, "B@:@");
+            class_addMethod(cls, sel_registerName("windowDidChangeBackingProperties:"),
+                            (IMP)lxpf_window_did_resize, "v@:@");
             objc_registerClassPair(cls);
         }
     }
@@ -1056,6 +1063,178 @@ static void lxpf_install_resize_delegate(void* window) {
     }
     g_window_delegate = delegate;
     ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_setDelegate, delegate);
+}
+
+static void lxpf_menu_item_clicked(void* self, void* cmd, void* sender) {
+    (void)self;
+    (void)cmd;
+    if (!sender) return;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    NSInteger tag = ((NSInteger(*)(id, SEL))objc_msgSend)((id)sender, sel_registerName("tag"));
+    if (tag == -1) {
+        ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("orderFrontStandardAboutPanel:"), NULL);
+    } else if (tag == -2) {
+        ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("hide:"), NULL);
+    } else if (tag == -3) {
+        ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("hideOtherApplications:"), NULL);
+    } else if (tag == -4) {
+        ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("unhideAllApplications:"), NULL);
+    } else if (tag == -5) {
+        g_window_closed = 1;
+    } else {
+        g_menu_action = (int32_t)tag;
+    }
+}
+
+static id lxpf_nsstring_len(const char* s, int64_t len) {
+    Class strClass = objc_getClass("NSString");
+    if (!s || len <= 0) {
+        return ((id(*)(Class, SEL, const char*))objc_msgSend)(
+            strClass, sel_registerName("stringWithUTF8String:"), "");
+    }
+    id str = ((id(*)(Class, SEL))objc_msgSend)(strClass, sel_registerName("alloc"));
+    return ((id(*)(id, SEL, const void*, NSUInteger, NSUInteger))objc_msgSend)(
+        str, sel_registerName("initWithBytes:length:encoding:"),
+        (const void*)s, (NSUInteger)len, (NSUInteger)4);
+}
+
+static id lxpf_menu_item_new(const char* title, int64_t title_len,
+                             const char* key, int64_t key_len, int32_t modifiers) {
+    Class itemClass = objc_getClass("NSMenuItem");
+    id item = ((id(*)(Class, SEL))objc_msgSend)(itemClass, sel_registerName("alloc"));
+    id ns_title = lxpf_nsstring_len(title, title_len);
+    id ns_key = lxpf_nsstring_len(key, key_len);
+    item = ((id(*)(id, SEL, id, SEL, id))objc_msgSend)(
+        item, sel_registerName("initWithTitle:action:keyEquivalent:"),
+        ns_title, NULL, ns_key);
+    if (!item) return NULL;
+    ((void(*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTarget:"), g_menu_delegate);
+    SEL sel_action = sel_registerName("lxpfMenuItemClicked:");
+    ((void(*)(id, SEL, SEL))objc_msgSend)(item, sel_registerName("setAction:"), sel_action);
+    if (modifiers != 0) {
+        ((void(*)(id, SEL, unsigned long))objc_msgSend)(
+            item, sel_registerName("setKeyEquivalentModifierMask:"), (unsigned long)modifiers);
+    }
+    return item;
+}
+
+static void lxpf_menu_install_delegate(void) {
+    if (g_menu_delegate) return;
+    Class base = objc_getClass("NSObject");
+    Class cls = objc_getClass("LxpfMenuDelegate");
+    if (!cls && base) {
+        cls = objc_allocateClassPair(base, "LxpfMenuDelegate", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("lxpfMenuItemClicked:"),
+                            (IMP)lxpf_menu_item_clicked, "v@:@");
+            objc_registerClassPair(cls);
+        }
+    }
+    if (!cls) return;
+    id obj = ((id(*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
+    g_menu_delegate = ((id(*)(id, SEL))objc_msgSend)(obj, sel_registerName("init"));
+}
+
+void lxpf_menu_begin(const char* app_name, int64_t app_name_len) {
+#ifdef __APPLE__
+    if (!app_name || app_name_len <= 0) {
+        app_name = "Winc";
+        app_name_len = 4;
+    }
+    if (g_main_menu) {
+        ((void(*)(id, SEL))objc_msgSend)(g_main_menu, sel_registerName("release"));
+        g_main_menu = NULL;
+    }
+    g_menu_action = 0;
+    lxpf_menu_install_delegate();
+    id ns_app = lxpf_nsstring_len(app_name, app_name_len);
+    Class infoClass = objc_getClass("NSProcessInfo");
+    id info = ((id(*)(Class, SEL))objc_msgSend)(infoClass, sel_registerName("processInfo"));
+    SEL sel_setName = sel_registerName("setProcessName:");
+    if (info && ((BOOL(*)(id, SEL, SEL))objc_msgSend)(info, sel_registerName("respondsToSelector:"), sel_setName)) {
+        ((void(*)(id, SEL, id))objc_msgSend)(info, sel_setName, ns_app);
+    }
+    Class menuClass = objc_getClass("NSMenu");
+    id menu = ((id(*)(Class, SEL))objc_msgSend)(menuClass, sel_registerName("alloc"));
+    g_main_menu = ((id(*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("initWithTitle:"), ns_app);
+    /* 应用菜单：主菜单第一项标题就是系统顶栏左侧的粗体应用名。 */
+    id appItem = lxpf_menu_item_new(app_name, app_name_len, "", 0, 0);
+    ((void(*)(id, SEL, NSInteger))objc_msgSend)(appItem, sel_registerName("setTag:"), -1);
+    id appMenu = ((id(*)(Class, SEL))objc_msgSend)(menuClass, sel_registerName("alloc"));
+    appMenu = ((id(*)(id, SEL, id))objc_msgSend)(appMenu, sel_registerName("initWithTitle:"), ns_app);
+    ((void(*)(id, SEL, id))objc_msgSend)(appItem, sel_registerName("setSubmenu:"), appMenu);
+    ((void(*)(id, SEL, id))objc_msgSend)(g_main_menu, sel_registerName("addItem:"), appItem);
+    g_current_menu = appMenu;
+#else
+    (void)app_name;
+    (void)app_name_len;
+#endif
+}
+
+void lxpf_menu_add_submenu(const char* title, int64_t title_len) {
+#ifdef __APPLE__
+    if (!g_main_menu) return;
+    Class menuClass = objc_getClass("NSMenu");
+    id item = lxpf_menu_item_new(title ? title : "", title_len, "", 0, 0);
+    id submenu = ((id(*)(Class, SEL))objc_msgSend)(menuClass, sel_registerName("alloc"));
+    submenu = ((id(*)(id, SEL, id))objc_msgSend)(submenu, sel_registerName("initWithTitle:"),
+                                                lxpf_nsstring_len(title, title_len));
+    ((void(*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setSubmenu:"), submenu);
+    ((void(*)(id, SEL, id))objc_msgSend)(g_main_menu, sel_registerName("addItem:"), item);
+    g_current_menu = submenu;
+#else
+    (void)title;
+    (void)title_len;
+#endif
+}
+
+void lxpf_menu_add_item(const char* title, int64_t title_len,
+                        const char* key, int64_t key_len,
+                        int32_t modifiers, int32_t action_id) {
+#ifdef __APPLE__
+    if (!g_current_menu) return;
+    id item = lxpf_menu_item_new(title, title_len, key, key_len, modifiers);
+    if (!item) return;
+    ((void(*)(id, SEL, NSInteger))objc_msgSend)(item, sel_registerName("setTag:"), (NSInteger)action_id);
+    ((void(*)(id, SEL, id))objc_msgSend)(g_current_menu, sel_registerName("addItem:"), item);
+#else
+    (void)title; (void)title_len; (void)key; (void)key_len; (void)modifiers; (void)action_id;
+#endif
+}
+
+void lxpf_menu_add_separator(void) {
+#ifdef __APPLE__
+    if (!g_current_menu) return;
+    Class itemClass = objc_getClass("NSMenuItem");
+    id sep = ((id(*)(Class, SEL))objc_msgSend)(itemClass, sel_registerName("separatorItem"));
+    if (sep) {
+        ((void(*)(id, SEL, id))objc_msgSend)(g_current_menu, sel_registerName("addItem:"), sep);
+    }
+#endif
+}
+
+void lxpf_menu_end(void) {
+#ifdef __APPLE__
+    if (!g_main_menu) return;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
+    ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setMainMenu:"), g_main_menu);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+#endif
+}
+
+int32_t lxpf_event_menu_action(void* window) {
+#ifdef __APPLE__
+    (void)window;
+    int32_t a = g_menu_action;
+    g_menu_action = 0;
+    return a;
+#else
+    (void)window;
+    return 0;
+#endif
 }
 
 #endif /* __APPLE__ */
@@ -1128,6 +1307,7 @@ typedef struct PlatformGlyphInfo {
 #define PLATFORM_EVENT_MODIFIER 6
 #define PLATFORM_EVENT_RESIZE   7
 #define PLATFORM_EVENT_IME      8
+#define PLATFORM_EVENT_MENU     9
 
 /* 修饰键位：与 `packages/lxpf/input.lx` 的 MOD_* 常量保持一致。 */
 #define PLATFORM_MOD_SHIFT   1
@@ -1178,6 +1358,10 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 
     lxpf_install_content_view(windowInit, w, h);
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
+    if (!g_app_finished_launching) {
+        g_app_finished_launching = 1;
+        ((void(*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
+    }
     ((void(*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
     SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
     ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_makeKey, app);
@@ -1215,6 +1399,7 @@ int32_t lxpf_window_destroy(void* window) {
     g_ime_changed = 0;
     g_resize_pending = 0;
     g_window_closed = 0;
+    g_menu_action = 0;
     return 0;
 #else
     (void)window;
@@ -1258,6 +1443,20 @@ int32_t lxpf_window_height(void* window) {
 #endif
 }
 
+float lxpf_window_scale(void* window) {
+#ifdef __APPLE__
+    if (!window) return 1.0f;
+    SEL sel_scale = sel_registerName("backingScaleFactor");
+    double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_scale);
+    if (scale <= 0.0) return 1.0f;
+    if (scale > 8.0) scale = 8.0;
+    return (float)scale;
+#else
+    (void)window;
+    return 1.0f;
+#endif
+}
+
 /* ========== 事件 ========== */
 
 int32_t lxpf_poll_event(void* window) {
@@ -1266,6 +1465,9 @@ int32_t lxpf_poll_event(void* window) {
     if (g_window_closed) {
         g_window_closed = 0;
         return PLATFORM_EVENT_QUIT;
+    }
+    if (g_menu_action != 0) {
+        return PLATFORM_EVENT_MENU;
     }
     if (g_resize_pending) {
         g_resize_pending = 0;
@@ -1293,6 +1495,16 @@ int32_t lxpf_poll_event(void* window) {
 
         event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
             app, sel_nextEvent, mask, untilDate, mode, 1);
+    }
+    if (g_menu_action != 0) {
+        if (event) {
+            if (g_deferred_event) {
+                ((void(*)(id, SEL))objc_msgSend)(g_deferred_event, sel_registerName("release"));
+                g_deferred_event = NULL;
+            }
+            g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+        }
+        return PLATFORM_EVENT_MENU;
     }
     if (!event) {
         if (g_ime_changed && !g_ime_in_interpret) {
@@ -1346,6 +1558,9 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
         g_window_closed = 0;
         return PLATFORM_EVENT_QUIT;
     }
+    if (g_menu_action != 0) {
+        return PLATFORM_EVENT_MENU;
+    }
     if (g_resize_pending) {
         g_resize_pending = 0;
         return PLATFORM_EVENT_RESIZE;
@@ -1379,6 +1594,16 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 
         event = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(
             app, sel_nextEvent, mask, untilDate, mode, 1);
+    }
+    if (g_menu_action != 0) {
+        if (event) {
+            if (g_deferred_event) {
+                ((void(*)(id, SEL))objc_msgSend)(g_deferred_event, sel_registerName("release"));
+                g_deferred_event = NULL;
+            }
+            g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
+        }
+        return PLATFORM_EVENT_MENU;
     }
     if (!event) {
         if (g_resize_pending) {
@@ -1703,6 +1928,12 @@ int32_t lxpf_present_frame(void* window, const uint8_t* data,
     SEL sel_layer = sel_registerName("layer");
     id layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_layer);
     if (layer) {
+        double scale = ((double(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("backingScaleFactor"));
+        if (scale <= 0.0) scale = 1.0;
+        ((void(*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
+        Class strClass = objc_getClass("NSString");
+        id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "resize");
+        ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
         SEL sel_setContents = sel_registerName("setContents:");
         ((void(*)(id, SEL, CGImageRef))objc_msgSend)(layer, sel_setContents, image);
     }

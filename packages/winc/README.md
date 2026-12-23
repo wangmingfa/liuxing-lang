@@ -52,6 +52,7 @@ Editor（editor.lx）───────────────┐
 | `fileio.lx` | 基于 `core::file` 的文本读写（严格 UTF-8）与二进制读取 `read_bytes`（M6 预览 PNG/BMP/GIF/JPEG/WebP/SVG/PDF/Office 使用） |
 | `terminal.lx` | M7 内置终端模型与增量 VT 解析器（纯 lx、无平台依赖）：`Terminal` 网格/宽字符占位（width 2 + 占位 0）/主备屏/回滚上限/选区/光标与 SGR 颜色（`TermColor` 默认/256 色/真彩色，`TermAttr` 粗体等属性）；`feed` 增量解析跨块 UTF-8、C0、ESC（保存/恢复光标、`D/M/E`、`c` 重置、字符集跳过）、CSI（光标定位与移动、擦除 `J/K/X`、插入删除 `@/P/L/M`、滚动 `S/T`、SGR、滚动区 `r`、DEC 私有模式 1/7/25/47/1047/1049/2004）、OSC 标题 0/2 与 cwd 7（`file://` 去 host）；提供活动屏/完整缓冲/视口行快照、选区文本、resize 与自由函数入口 `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/`terminal_screen_cell`/`terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/`terminal_clear_selection`/`terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom` |
 | `preview.lx` | M6 预览数据层：按扩展名识别 Markdown/Image/SVG/PDF/Office/Spreadsheet/HTML；Markdown 标题/列表/引用/代码/表格解析与行内标记清洗；CSV/TSV 引号转义与表格行；HTML 危险标签/事件属性识别与纯文本转义（`html_strip_to_lines`/`html_preview_lines` 永不注入原始标签）；SVG 安全判定与元素/尺寸摘要；PNG/BMP/GIF/JPEG/WebP 尺寸与解码（BMP 未压缩 8/24/32 位；GIF 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0；WebP VP8L 无损，有损 VP8 经 `lxpf::image::decode_image_rgba` 调 macOS ImageIO 解码，动画/非 Apple 平台告警）；SVG 安全栅格化落 PNG 预览图；PDF 版本/页数/标题元数据、未压缩/FlateDecode 流文本抽取与 ToUnicode CMap CJK 解码（`Tj`/`TJ` 括号与 UTF-16BE 十六进制字符串）、矢量页面栅格化（含嵌入图像 XObject 与裁剪路径）落 PNG 预览图；Office（docx/xlsx/pptx/odt/ods/odp）ZIP 中央目录解析、stored/raw-deflate 条目解压、XML 文本抽取与标题/表格行列/单元格/图片/幻灯片/工作表计数摘要，docx/pptx/xlsx 首屏版式栅格化落 PNG 预览图；`build_preview` 统一产出 `PreviewDoc`（行样式/警告/安全标记） |
+| `textfont.lx` | 启动时用 `lxpf::font`（CoreText）光栅化系统等宽字体（SFMono/Menlo）并把 ASCII 字形注册进 `lxui::paint::glyph_cache`，替代内置 8×8 点阵字体；失败静默回退 |
 | `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写）与 M7-1b 终端模型回归（基础输出/自动换行/宽字符、SGR 颜色与属性、光标与擦除/插入删除、回滚与滚动区、主备屏与光标保存、DEC 模式、OSC 标题/cwd、跨块 CSI/UTF-8/OSC、选区、resize、reset、自由函数入口） |
 | `examples/interaction_check/` | M2/M3/M4/M5/M6 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手与 `fake_lsp_server.py` 驱动的编辑器集成、Git 解析/差异/暂存/提交/历史/冲突渲染、预览纯解析/HTML 与 SVG 安全边界/PNG/BMP/GIF/JPEG/WebP 预览/SVG 与 PDF 栅格化/PDF 与 Office 文本抽取及元数据/SVG 与 PDF 图像裁剪栅格化/Office 版式栅格化/有损 WebP 端到端预览/`read_bytes`/Editor 预览分栏切换与刷新/命中排除/渲染） |
 
@@ -163,5 +164,7 @@ cargo test -p lx --test winc
 - 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
+
+- **GUI 清晰度与原生菜单栏**：窗口按 macOS `backingScaleFactor` 渲染并设置 layer `contentsScale`（跨屏变化触发 `EVENT_RESIZE` 重绘），启动时注册 CoreText 系统等宽字形；macOS 顶栏通过 `lxpf` 的 `NSMenu` API 安装 Winc 自己的应用菜单与 File/Edit/Find/View/Help（菜单动作复用 `Editor::dispatch_action` 与剪贴板桥接）。
 
 M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)。目前 M7-1a（`lxpf::pty` POSIX PTY 与 `process.proc_spawn_argv`）与 M7-1b（`terminal.lx` 纯 lx 终端模型与增量 VT 解析器，`model_check` 录制字节流快照回归）已落地；M7-1c 终端面板（`ui` DSL 壳 + `<canvas>` 绘制、键位/IME/剪贴板/滚动/resize）、M7-2 Vim、M7-3 插件、M7-4 SSH remote 待实现（见 `.agents/TASKS.md` 待认领）。

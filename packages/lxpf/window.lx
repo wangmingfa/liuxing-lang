@@ -18,3 +18,47 @@ pub extern fn window_width(window: Ptr<()>): i32;
 /// 查询窗口高度（像素）。
 #[ffi(symbol = "lxpf_window_height", borrow = ["window"])]
 pub extern fn window_height(window: Ptr<()>): i32;
+
+/// 查询窗口所在屏幕的缩放因子（macOS backingScaleFactor，Retina 通常 2.0；其他平台 1.0）。
+/// 渲染像素尺寸 = 逻辑尺寸 × scale，呈现时同步设置 CALayer contentsScale，避免 1× 位图被系统放大发虚。
+#[ffi(symbol = "lxpf_window_scale", borrow = ["window"])]
+pub extern fn window_scale(window: Ptr<()>): f32;
+
+/// 原生菜单动作 id：由 `event_menu_action` 返回；正数由宿主自定义，负数保留给标准应用菜单动作。
+pub const MENU_ACTION_ABOUT: i32 = -1
+pub const MENU_ACTION_HIDE: i32 = -2
+pub const MENU_ACTION_HIDE_OTHERS: i32 = -3
+pub const MENU_ACTION_SHOW_ALL: i32 = -4
+pub const MENU_ACTION_QUIT: i32 = -5
+
+/// macOS 菜单快捷键修饰位（与 NSEventModifierFlag* 对齐）。
+pub const MENU_MOD_SHIFT: i32 = 131072
+pub const MENU_MOD_CTRL: i32 = 262144
+pub const MENU_MOD_ALT: i32 = 524288
+pub const MENU_MOD_CMD: i32 = 1048576
+
+/// 开始构建原生应用菜单（macOS `NSApp.mainMenu`；其他平台 stub）。
+/// 第一项为应用菜单，标题即系统顶栏显示的应用名（如 `Winc`）；`menu_end` 后安装到顶栏。
+#[ffi(symbol = "lxpf_menu_begin", borrow = ["app_name"])]
+pub extern fn menu_begin(app_name: str);
+
+/// 追加一个顶级子菜单（如 File/Edit/Find/View/Help），后续菜单项加入该子菜单。
+#[ffi(symbol = "lxpf_menu_add_submenu", borrow = ["title"])]
+pub extern fn menu_add_submenu(title: str);
+
+/// 向当前子菜单追加菜单项：`key` 为单字符快捷键（空串无快捷键），`modifiers` 为 MENU_MOD_* 位或，
+/// `action_id` 用于 `event_menu_action` 区分动作（负数保留给 MENU_ACTION_*）。
+#[ffi(symbol = "lxpf_menu_add_item", borrow = ["title", "key"])]
+pub extern fn menu_add_item(title: str, key: str, modifiers: i32, action_id: i32);
+
+/// 向当前子菜单追加分隔线。
+#[ffi(symbol = "lxpf_menu_add_separator")]
+pub extern fn menu_add_separator();
+
+/// 结束菜单构建并安装为 macOS 顶栏菜单（同时重新激活应用）。
+#[ffi(symbol = "lxpf_menu_end")]
+pub extern fn menu_end();
+
+/// 读取并清空待处理的菜单动作 id（`EVENT_MENU` 时调用）；无动作返回 0。
+#[ffi(symbol = "lxpf_event_menu_action", borrow = ["window"])]
+pub extern fn event_menu_action(window: Ptr<()>): i32;

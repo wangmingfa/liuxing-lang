@@ -21,6 +21,8 @@ pub const EVENT_RESIZE: i32 = 7
 /// 输入法组合/提交事件（macOS NSTextInputClient）：`event_ime_preedit` 为当前预编辑
 /// （marked）文本，`event_ime_commit` 为本次提交的文本（提交后预编辑为空）。
 pub const EVENT_IME: i32 = 8
+/// 原生菜单项触发（macOS NSMenu）：用 `window.event_menu_action` 读取动作 id。
+pub const EVENT_MENU: i32 = 9
 
 /// 修饰键位图（`event_modifiers` 返回值，按位与判断）。
 pub const MOD_SHIFT: i32 = 1

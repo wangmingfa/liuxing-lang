@@ -45,6 +45,7 @@ use lxpf::input::ime_cancel
 use lxpf::input::wait_event
 use lxpf::input::EVENT_IME
 use lxpf::input::EVENT_KEY
+use lxpf::input::EVENT_MENU
 use lxpf::input::EVENT_MODIFIER
 use lxpf::input::EVENT_MOUSE
 use lxpf::input::EVENT_NONE
@@ -60,10 +61,120 @@ use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_UP
 use lxpf::present::present_frame_rgba
+use lxpf::window::event_menu_action
+use lxpf::window::menu_add_item
+use lxpf::window::menu_add_separator
+use lxpf::window::menu_add_submenu
+use lxpf::window::menu_begin
+use lxpf::window::MENU_ACTION_ABOUT
+use lxpf::window::MENU_ACTION_HIDE
+use lxpf::window::MENU_ACTION_HIDE_OTHERS
+use lxpf::window::MENU_ACTION_QUIT
+use lxpf::window::MENU_ACTION_SHOW_ALL
+use lxpf::window::MENU_MOD_ALT
+use lxpf::window::MENU_MOD_CMD
+use lxpf::window::MENU_MOD_CTRL
+use lxpf::window::MENU_MOD_SHIFT
+use lxpf::window::menu_end
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_width
+use lxpf::window::window_scale
+const MENU_ID_QUICK_OPEN: i32 = 1
+const MENU_ID_SAVE: i32 = 2
+const MENU_ID_CLOSE_TAB: i32 = 3
+const MENU_ID_UNDO: i32 = 4
+const MENU_ID_REDO: i32 = 5
+const MENU_ID_CUT: i32 = 6
+const MENU_ID_COPY: i32 = 7
+const MENU_ID_PASTE: i32 = 8
+const MENU_ID_SELECT_ALL: i32 = 9
+const MENU_ID_FIND_NEXT: i32 = 10
+const MENU_ID_PROJECT_SEARCH: i32 = 11
+const MENU_ID_PROJECT_REPLACE: i32 = 12
+const MENU_ID_COMMAND_PALETTE: i32 = 13
+const MENU_ID_TOGGLE_SIDEBAR: i32 = 14
+const MENU_ID_CYCLE_THEME: i32 = 15
+const MENU_ID_PREVIEW_TOGGLE: i32 = 16
+
+fn menu_action_name(id: i32): str {
+    return match id {
+        1 => "quick_open",
+        2 => "save",
+        3 => "close",
+        4 => "undo",
+        5 => "redo",
+        6 => "cut",
+        7 => "copy",
+        8 => "paste",
+        9 => "select_all",
+        10 => "find_next",
+        11 => "project_search",
+        12 => "project_replace",
+        13 => "command_palette",
+        14 => "toggle_sidebar",
+        15 => "cycle_theme",
+        16 => "preview_toggle",
+        _ => "",
+    }
+}
+
+fn apply_menu_action(ed: &mut Editor, action: str): bool {
+    if action == "paste" {
+        let sys = clipboard_read()
+        if sys.len() > 0 {
+            ed.set_clipboard(sys)
+        }
+    }
+    let changed = ed.dispatch_action(action)
+    if (action == "copy" || action == "cut") && changed && ed.clipboard.len() > 0 {
+        let _ = clipboard_write(ed.clipboard)
+    }
+    return changed
+}
+
+/// 安装 macOS 顶栏原生菜单（应用菜单 + File/Edit/Find/View/Help）。
+fn install_app_menu() {
+    menu_begin("Winc")
+    menu_add_item("About Winc", "", 0, MENU_ACTION_ABOUT)
+    menu_add_separator()
+    menu_add_item("Hide Winc", "h", MENU_MOD_CMD, MENU_ACTION_HIDE)
+    menu_add_item("Hide Others", "h", MENU_MOD_CMD | MENU_MOD_ALT, MENU_ACTION_HIDE_OTHERS)
+    menu_add_item("Show All", "", 0, MENU_ACTION_SHOW_ALL)
+    menu_add_separator()
+    menu_add_item("Quit Winc", "q", MENU_MOD_CMD, MENU_ACTION_QUIT)
+
+    menu_add_submenu("File")
+    menu_add_item("Quick Open...", "p", MENU_MOD_CMD, MENU_ID_QUICK_OPEN)
+    menu_add_item("Save", "s", MENU_MOD_CMD, MENU_ID_SAVE)
+    menu_add_item("Close Tab", "w", MENU_MOD_CMD, MENU_ID_CLOSE_TAB)
+
+    menu_add_submenu("Edit")
+    menu_add_item("Undo", "z", MENU_MOD_CMD, MENU_ID_UNDO)
+    menu_add_item("Redo", "z", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_REDO)
+    menu_add_separator()
+    menu_add_item("Cut", "x", MENU_MOD_CMD, MENU_ID_CUT)
+    menu_add_item("Copy", "c", MENU_MOD_CMD, MENU_ID_COPY)
+    menu_add_item("Paste", "v", MENU_MOD_CMD, MENU_ID_PASTE)
+    menu_add_item("Select All", "a", MENU_MOD_CMD, MENU_ID_SELECT_ALL)
+
+    menu_add_submenu("Find")
+    menu_add_item("Find Next", "f", MENU_MOD_CMD, MENU_ID_FIND_NEXT)
+    menu_add_item("Project Search...", "f", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PROJECT_SEARCH)
+    menu_add_item("Project Replace...", "h", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PROJECT_REPLACE)
+
+    menu_add_submenu("View")
+    menu_add_item("Command Palette...", "p", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_COMMAND_PALETTE)
+    menu_add_item("Toggle Sidebar", "b", MENU_MOD_CMD, MENU_ID_TOGGLE_SIDEBAR)
+    menu_add_item("Cycle Theme", "t", MENU_MOD_CMD | MENU_MOD_CTRL, MENU_ID_CYCLE_THEME)
+    menu_add_item("Toggle Preview", "v", MENU_MOD_CMD | MENU_MOD_SHIFT, MENU_ID_PREVIEW_TOGGLE)
+
+    menu_add_submenu("Help")
+    menu_add_item("About Winc", "", 0, MENU_ACTION_ABOUT)
+    menu_end()
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
     let window = window_create("Winc", width, height)
@@ -71,12 +182,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
         ed.status = "Window creation failed"
         return ed
     }
+    install_app_menu()
     let mut cur_w = width
     let mut cur_h = height
+    let mut cur_scale = window_scale(window)
+    if cur_scale <= 0.0f32 { cur_scale = 1.0f32 }
     let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
-    let out0 = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+    let out0 = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
     if out0.redrawn {
         let bw = fbmp.width
         let bh = fbmp.height
@@ -96,15 +210,31 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let wh = window_height(window)
             let fw = if ww > 0 { ww } else { cur_w }
             let fh = if wh > 0 { wh } else { cur_h }
-            if fw != cur_w || fh != cur_h {
+            let ws = window_scale(window)
+            let fs = if ws > 0.0f32 { ws } else { 1.0f32 }
+            if fw != cur_w || fh != cur_h || fs != cur_scale {
                 cur_w = fw
                 cur_h = fh
+                cur_scale = fs
                 let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height
                     let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                }
+            }
+        } else if ev == EVENT_MENU {
+            let id = event_menu_action(window)
+            let action = menu_action_name(id)
+            if action.len() > 0 {
+                if apply_menu_action(&mut ed, action) {
+                    let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+                    if out.redrawn {
+                        let bw = fbmp.width
+                        let bh = fbmp.height
+                        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                    }
                 }
             }
         } else if ev == EVENT_IME {
@@ -112,7 +242,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             let commit = event_ime_commit(window)
             let cursor = event_ime_cursor(window)
             if ed.apply_ime(preedit, commit, cursor) {
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height
@@ -144,7 +274,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 if (clip == CLIPBOARD_COPY || clip == CLIPBOARD_CUT) && ed.clipboard.len() > 0 {
                     let _ = clipboard_write(ed.clipboard)
                 }
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height
@@ -228,7 +358,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 dragging = false
             }
             if changed {
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height
@@ -243,7 +373,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
                 discrete_scroll_lines(event_scroll_delta(window))
             }
             if lines != 0 && ed.scroll_by(lines) {
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height
@@ -256,7 +386,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
             if now - last_watch_ms >= WATCH_INTERVAL_MS {
                 last_watch_ms = now
                 if ed.poll_watch() {
-                    let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                    let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                     if out.redrawn {
                         let bw = fbmp.width
                         let bh = fbmp.height
@@ -267,7 +397,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
         }
         if ed.lsp_enabled {
             if ed.lsp_tick() {
-                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, 1.0f32, &mut fstate, &mut fbmp)
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width
                     let bh = fbmp.height

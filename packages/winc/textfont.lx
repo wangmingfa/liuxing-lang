@@ -1,0 +1,52 @@
+// 平台字体接入：启动时把系统等宽字体（CoreText）光栅化成 8-bit alpha 字形并注册到 lxui，
+// 替代内置 8×8 点阵字形在窗口里的放大模糊。失败时静默回退内置点阵。
+
+use lxpf::font::font_destroy
+use lxpf::font::font_load
+use lxpf::font::font_rasterize
+use lxpf::font::font_text_height
+use lxui::paint::register_glyph
+
+const GLYPH_CELL_H: i32 = 64
+
+/// 注册 ASCII 0x20..0x7E 的原生光栅字形。返回是否成功接入平台字体。
+pub fn setup_default_font(): bool {
+    let mut font = font_load("/System/Library/Fonts/SFNSMono.ttf")
+    if font == null {
+        font = font_load("/System/Library/Fonts/Menlo.ttc")
+    }
+    if font == null {
+        return false
+    }
+    let h26 = font_text_height(font, "Hg")
+    if h26 <= 0 {
+        let _ = font_destroy(font)
+        return false
+    }
+    let line_per_pt = (h26 as f32) / 64.0f32 / 12.0f32
+    let size_pt = (GLYPH_CELL_H as f32) / line_per_pt
+    let size26 = (size_pt * 64.0f32) as i32
+    let gw = (GLYPH_CELL_H as f32 * 0.6f32 + 0.5f32) as i32
+    let gh = GLYPH_CELL_H
+    let need = (gw as i64) * (gh as i64)
+    let mut buf: Vec<u8> = Vec::new()
+    let mut n: i64 = 0
+    while n < need {
+        buf.push(0u8)
+        n = n + 1
+    }
+    let mut cp: i32 = 32
+    while cp <= 126 {
+        let mut cs: Vec<char> = Vec::new()
+        let u = cp as u32
+        cs.push(u as char)
+        let s = str::from_chars(cs)
+        let rr = font_rasterize(font, s, size26, &mut buf[..], gw, gh)
+        if rr == 0 {
+            let _ = register_glyph(cp, gw, gh, &buf[..])
+        }
+        cp = cp + 1
+    }
+    let _ = font_destroy(font)
+    return true
+}
