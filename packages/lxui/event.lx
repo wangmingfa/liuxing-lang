@@ -318,6 +318,25 @@ pub struct InputState {
     pub selection: Option<TextSelection>,
     /// 多行垂直移动的首选列（按字素列计数；跨帧保持，直到横向移动/编辑/指针按下清空）。
     pub goal_col: Option<usize>,
+    /// 拖放候选：左键按下目标与起点坐标。
+    pub drag_start: Option<u64>,
+    pub drag_start_x: f32,
+    pub drag_start_y: f32,
+    /// 拖放是否已越过阈值、拖拽载荷与源节点。
+    pub drag_active: bool,
+    pub drag_payload: str,
+    pub drag_source_id: Option<u64>,
+    /// 本帧悬停的放置目标与相对坐标（0..1）。
+    pub drag_hover: Option<u64>,
+    pub drag_rel_x: f32,
+    pub drag_rel_y: f32,
+    /// 本帧完成的放置结果。
+    pub drag_dropped_from: str,
+    pub drag_drop_to: Option<u64>,
+    /// 拖拽中指针是否移出窗口。
+    pub dragging_outside: bool,
+    /// 在窗口外释放的拖出载荷。
+    pub drag_detached: str,
     /// 首选列所属的编辑控件 id。
     pub goal_id: u64,
     /// 本帧复制到剪贴板的文本（帧首清空；复制时写入，对齐 cpui 帧输出 `ctx.clipboard`）。
@@ -431,6 +450,19 @@ impl InputState {
             editing_focus: false,
             selection: Option::None,
             goal_col: Option::None,
+            drag_start: Option::None,
+            drag_start_x: 0.0f32,
+            drag_start_y: 0.0f32,
+            drag_active: false,
+            drag_payload: "",
+            drag_source_id: Option::None,
+            drag_hover: Option::None,
+            drag_rel_x: 0.0f32,
+            drag_rel_y: 0.0f32,
+            drag_dropped_from: "",
+            drag_drop_to: Option::None,
+            dragging_outside: false,
+            drag_detached: "",
             goal_id: 0u64,
             clipboard: "",
             copied: false,
@@ -574,6 +606,11 @@ impl InputState {
         self.clipboard = ""
         self.copied = false
         self.claimed_shortcuts = Vec::new()
+        self.drag_dropped_from = ""
+        self.drag_drop_to = Option::None
+        self.drag_hover = Option::None
+        self.dragging_outside = false
+        self.drag_detached = ""
     }
 
     /// 摄入一条事件的几何无关部分（指针位置、按键位图、点击计数、滚轮/键盘边沿）。

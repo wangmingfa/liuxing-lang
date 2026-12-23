@@ -2517,3 +2517,8 @@ fn stage8_form_ports_cpui_form_required_and_error_assertions() {
 fn stage8_font_inheritance_ports_cpui_font_inheritance_assertions() {
     run_lxui_demo("stage8_font_inheritance", &["font_inheritance=ok"]);
 }
+
+#[test]
+fn stage8_pointer_dnd_ports_cpui_pointer_dnd_assertions() {
+    run_lxui_demo("stage8_pointer_dnd", &["pointer_dnd=ok"]);
+}

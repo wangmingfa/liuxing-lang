@@ -502,6 +502,10 @@ pub struct Widget {
     pub field_error_frame: bool,
     /// 表单字段：错误文案。
     pub field_error_msg: str,
+    /// 拖放载荷（非空表示可作为拖拽源）。
+    pub drag_payload: str,
+    /// 是否可作为放置目标。
+    pub drop_target: bool,
     /// 密码输入：隐藏时按掩码绘制并上报掩码值（对齐 cpui `TextInput::password`）。
     pub password: bool,
     /// 密码可切换明文/密文：右侧显示 eye/eye_off 按钮（对齐 cpui `TextInput::revealable`）。
@@ -669,6 +673,8 @@ impl Widget {
             field_error: false,
             field_error_frame: true,
             field_error_msg: "",
+            drag_payload: "",
+            drop_target: false,
             password: false,
             revealable: false,
             revealed: false,
@@ -1145,6 +1151,20 @@ impl Widget {
     }
 
     /// 指针穿透：命中测试跳过本节点，点击落到父节点（对齐 cpui `icon_leaf`）。
+    /// 设为拖拽源，携带字符串载荷。
+    fn draggable(self, payload: str): Widget {
+        let mut w = self
+        w.drag_payload = payload
+        return w
+    }
+
+    /// 设为放置目标。
+    fn droppable(self): Widget {
+        let mut w = self
+        w.drop_target = true
+        return w
+    }
+
     /// 表单字段必填。
     fn required(self): Widget {
         let mut w = self
@@ -1202,6 +1222,21 @@ impl Widget {
     fn mono(self): Widget {
         let mut w = self
         w.style.font_family = 1i8
+        return w
+    }
+
+    /// 子树缩放（绘制层）。
+    fn scale(self, v: f32): Widget {
+        let mut w = self
+        w.style.scale = v
+        return w
+    }
+
+    /// 子树平移（绘制层）。
+    fn translate(self, x: f32, y: f32): Widget {
+        let mut w = self
+        w.style.translate_x = x
+        w.style.translate_y = y
         return w
     }
 

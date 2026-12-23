@@ -870,3 +870,5 @@ env.sh                非交互 shell 的工具链路径
 181. lxui Form / Field 必填与错误态（无障碍 required 传导、error 红框与 error_frame 开关），新增 `stage8_form` 示例与回归。
 
 182. lxui 容器字体继承（字重/斜体/等宽沿树继承与显式覆盖、富文本继承、标题/按钮自有字体、Overlay 重置），新增 `stage8_font_inheritance` 示例与回归。
+
+183. lxui 指针拖放（阈值、放置目标悬停/相对坐标、放置结果、Escape 取消、拖出窗口），新增 `stage8_pointer_dnd` 示例与回归。

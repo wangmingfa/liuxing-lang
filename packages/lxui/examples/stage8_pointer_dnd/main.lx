@@ -1,0 +1,125 @@
+// lxui 阶段 8 测试移植：指针拖放阈值/放置目标/取消/拖出窗口（对照 cpui pointer_dnd.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_pointer_dnd/main.lx
+
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::style::Style
+use lxui::widget::Widget
+
+fn tab(label: str, payload: str, width: f32): Widget {
+    let mut b = Widget::button(label, "default")
+    b.style.width = lxui::style::Sizing::Fixed(width)
+    return b.draggable(payload).droppable()
+}
+
+fn a11y_id(nodes: &Vec<lxui::accessibility::A11yNode>, label: str): u64 {
+    let mut i: usize = 0
+    while i < nodes.len() {
+        if nodes[i].label == label {
+            return nodes[i].id
+        }
+        i = i + 1
+    }
+    return 0u64
+}
+
+fn rect_of(tree: &lxui::layout::LayoutTree, id: u64): Rect {
+    let mut i: usize = 0
+    while i < tree.nodes.len() {
+        if tree.nodes[i].id.raw == id {
+            return tree.nodes[i].rect
+        }
+        i = i + 1
+    }
+    return Rect::new(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+}
+
+fn center(r: &Rect): (f32, f32) {
+    return (r.x + r.width / 2.0f32, r.y + r.height / 2.0f32)
+}
+
+fn main() {
+    let mut c: Vec<Widget> = Vec::new()
+    c.push(tab("main.rs", "tab0", 90.0f32))
+    c.push(tab("lib.rs", "tab1", 90.0f32))
+    c.push(tab("Cargo.toml", "tab2", 110.0f32))
+    let mut row = Widget::container(Style::row().p(16.0f32).gap(12.0f32), c)
+    let tree = layout_widget(&row, 400.0f32, 100.0f32)
+    let nodes = lxui::accessibility::extract_accessibility(&row)
+    let id0 = a11y_id(&nodes, "main.rs")
+    let id1 = a11y_id(&nodes, "lib.rs")
+    let id2 = a11y_id(&nodes, "Cargo.toml")
+    let r0 = rect_of(&tree, id0)
+    let r1 = rect_of(&tree, id1)
+    let r2 = rect_of(&tree, id2)
+    let (p0x, p0y) = center(&r0)
+    let (p1x, p1y) = center(&r1)
+    let (p2x, p2y) = center(&r2)
+
+    let mut ok = true
+    let mut st = InputState::new()
+    // 1) 阈值内小移动仍算点击，不激活拖拽。
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Press { button: MouseButton::Left, x: p0x, y: p0y, time: 0.0 })
+    dispatch(&mut st, &mut row, &tree, &ev)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Move { x: p0x + 2.0f32, y: p0y, time: 0.1 })
+    dispatch(&mut st, &mut row, &tree, &ev2)
+    let mut ev3: Vec<Event> = Vec::new()
+    ev3.push(Event::Release { button: MouseButton::Left, x: p0x + 2.0f32, y: p0y, time: 0.2 })
+    dispatch(&mut st, &mut row, &tree, &ev3)
+    if st.drag_active || st.drag_payload.len() > 0 || !st.clicked { ok = false }
+
+    // 2) 越过阈值拖到 Cargo.toml：hover 目标、相对坐标、放置结果、抑制点击。
+    let mut st2 = InputState::new()
+    let mut a: Vec<Event> = Vec::new()
+    a.push(Event::Press { button: MouseButton::Left, x: p0x, y: p0y, time: 0.0 })
+    dispatch(&mut st2, &mut row, &tree, &a)
+    let mut b: Vec<Event> = Vec::new()
+    b.push(Event::Move { x: p2x, y: p2y, time: 0.1 })
+    dispatch(&mut st2, &mut row, &tree, &b)
+    if !st2.drag_active || st2.drag_payload != "tab0" { ok = false }
+    match &st2.drag_hover {
+        Option::Some(h) => if h != id2 { ok = false },
+        Option::None => { ok = false }
+    }
+    if st2.drag_rel_x < 0.3f32 || st2.drag_rel_x > 0.7f32 || st2.drag_rel_y < 0.3f32 || st2.drag_rel_y > 0.7f32 { ok = false }
+    let mut rel: Vec<Event> = Vec::new()
+    rel.push(Event::Release { button: MouseButton::Left, x: p2x, y: p2y, time: 0.2 })
+    dispatch(&mut st2, &mut row, &tree, &rel)
+    if st2.drag_dropped_from != "tab0" { ok = false }
+    match &st2.drag_drop_to {
+        Option::Some(t) => if t != id2 { ok = false },
+        Option::None => { ok = false }
+    }
+    if st2.clicked { ok = false }
+
+    // 3) Escape 取消拖拽，release 不触发放置。
+    let mut st3 = InputState::new()
+    dispatch(&mut st3, &mut row, &tree, &a)
+    dispatch(&mut st3, &mut row, &tree, &b)
+    let mut esc: Vec<Event> = Vec::new()
+    esc.push(Event::KeyDown { key: Key::Escape })
+    dispatch(&mut st3, &mut row, &tree, &esc)
+    dispatch(&mut st3, &mut row, &tree, &rel)
+    if st3.drag_active || st3.drag_drop_to.is_some() || st3.drag_dropped_from.len() > 0 { ok = false }
+
+    // 4) 拖出窗口释放触发拖出载荷。
+    let mut st4 = InputState::new()
+    dispatch(&mut st4, &mut row, &tree, &a)
+    let mut outm: Vec<Event> = Vec::new()
+    outm.push(Event::Move { x: -20.0f32, y: 50.0f32, time: 0.1 })
+    dispatch(&mut st4, &mut row, &tree, &outm)
+    if !st4.dragging_outside { ok = false }
+    let mut outr: Vec<Event> = Vec::new()
+    outr.push(Event::Release { button: MouseButton::Left, x: -20.0f32, y: 50.0f32, time: 0.2 })
+    dispatch(&mut st4, &mut row, &tree, &outr)
+    if st4.drag_detached != "tab0" { ok = false }
+
+    if ok { println("pointer_dnd=ok") } else { println("pointer_dnd=bad") }
+}
