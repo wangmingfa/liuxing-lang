@@ -876,3 +876,5 @@ env.sh                非交互 shell 的工具链路径
 184. lxui 子树变换绘制（scale/translate 嵌套合成、视口裁剪、非有限值清理、Overlay 重置），新增 `stage8_transform` 示例与回归。
 
 185. lxui 平滑滚动（滚动容器标记、缓动滚动、无动效立即跳转、按下取消、多容器并行），新增 `stage8_scroll_smooth` 示例与回归。
+186. lxui 子菜单状态机（悬停/键盘/复选/逐级关闭，`submenu.lx`），新增 `stage8_submenu` 示例与回归。
+187. lxui 弹层/工具提示状态机（延迟、焦点立即展示、按下抑制、Escape、边/对齐放置，`popups.lx`），新增 `stage8_popups` 示例与回归。

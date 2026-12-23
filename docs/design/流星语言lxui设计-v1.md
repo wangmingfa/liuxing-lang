@@ -1709,3 +1709,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `motion=false` 或目标未启用 `scroll_smooth` 时立即跳转；`InputState` 记录 `glide_active/glide_id/glide_from/glide_to/glide_shown/glide_progress`；
 - 指针按下取消当前滚动动画且不会恢复；多容器可同时平滑滚动到各自目标；
 - 新增示例 `packages/lxui/examples/stage8_scroll_smooth`（`scroll_smooth=ok`）与回归。
+
+### 7.129 弹层与子菜单（popup / submenu）
+
+对照 cpui `submenu.rs` 与 `popups.rs` 落地独立状态机（与具体绘制解耦，供 widget/dispatch 或宿主菜单层复用）：
+
+- `packages/lxui/submenu.lx`：`MenuNode`（label/enabled/checked/submenu/children）与 `SubmenuState`（`open` 根→深、`focus`、`chosen`、`toggled`），提供 `hover_label`/`key_right`/`key_left`/`key_escape`/`key_down`/`key_up`/`choose`，覆盖禁用项不展开、子菜单切换、叶子收起、复选保持链、逐级关闭与顶层循环切菜单；`open_deep()` 返回深→根便于对照 cpui 断言；
+- `packages/lxui/popups.lx`：`TooltipState` 覆盖按目标自身延迟展示（切目标重新计时）、按下隐藏并抑制到离开、聚焦立即展示、锚点丢失隐藏、Escape 先关闭提示（消费则返回 true）；`place_tooltip` 按边与对齐计算提示矩形，空间不足翻到对侧并夹在窗口内；
+- 边界：当前为语义/状态层，未接入 `paint` 浮层绘制与 `dispatch` 命中路由；
+- 新增示例 `packages/lxui/examples/stage8_submenu`（`submenu=ok`）、`stage8_popups`（`popups=ok`）与回归。

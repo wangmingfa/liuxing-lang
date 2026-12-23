@@ -2429,23 +2429,23 @@ fn pdf_demo_rasterizes_vector_page() {
             "pdf_shading=ok",
             "pdf_type3=ok",
             "pdf_softmask=ok",
-        "pdf_truetype=ok",
-        "pdf_softmask_alpha=ok",
-        "pdf_truetype_composite=ok",
-        "pdf_type0_cid=ok",
-        "pdf_softmask_nested=ok",
-        "pdf_softmask_bc=ok",
-        "pdf_softmask_tr=ok",
-        "pdf_type0_cid_map=ok",
-        "pdf_softmask_tr_n2=ok",
-        "pdf_cff=ok",
-        "pdf_cff_otto=ok",
-        "pdf_cidfonttype0_cff=ok",
-        "pdf_cff_curves=ok",
-        "pdf_softmask_tr_n05=ok",
-        "pdf_softmask_image=ok",
-        "pdf_cff_hintmask=ok",
-        "pdf_cff_fixed=ok",
+            "pdf_truetype=ok",
+            "pdf_softmask_alpha=ok",
+            "pdf_truetype_composite=ok",
+            "pdf_type0_cid=ok",
+            "pdf_softmask_nested=ok",
+            "pdf_softmask_bc=ok",
+            "pdf_softmask_tr=ok",
+            "pdf_type0_cid_map=ok",
+            "pdf_softmask_tr_n2=ok",
+            "pdf_cff=ok",
+            "pdf_cff_otto=ok",
+            "pdf_cidfonttype0_cff=ok",
+            "pdf_cff_curves=ok",
+            "pdf_softmask_tr_n05=ok",
+            "pdf_softmask_image=ok",
+            "pdf_cff_hintmask=ok",
+            "pdf_cff_fixed=ok",
         ],
     );
 }
@@ -2531,4 +2531,14 @@ fn stage8_transform_ports_cpui_transform_paint_assertions() {
 #[test]
 fn stage8_scroll_smooth_ports_cpui_scroll_smooth_assertions() {
     run_lxui_demo("stage8_scroll_smooth", &["scroll_smooth=ok"]);
+}
+
+#[test]
+fn stage8_submenu_ports_cpui_submenu_assertions() {
+    run_lxui_demo("stage8_submenu", &["submenu=ok"]);
+}
+
+#[test]
+fn stage8_popups_ports_cpui_popups_core_assertions() {
+    run_lxui_demo("stage8_popups", &["popups=ok"]);
 }

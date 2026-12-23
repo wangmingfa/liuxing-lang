@@ -1,0 +1,311 @@
+// 子菜单状态机（对照 cpui submenu.rs）：悬停/键盘展开、逐级关闭、选择与复选保持。
+// 与具体绘制解耦，供 widget/dispatch 或宿主菜单层复用。
+
+/// 菜单节点。
+pub struct MenuNode {
+    pub label: str,
+    pub enabled: bool,
+    pub checked: bool,
+    pub submenu: bool,
+    pub children: Vec<MenuNode>,
+}
+
+/// 子菜单状态：`open` 为根到最深菜单的标签链（根在前），`focus` 为当前焦点标签，
+/// `chosen` 为最近一次叶子选择，`toggled` 为最近一次复选项切换。
+pub struct SubmenuState {
+    pub open: Vec<str>,
+    pub focus: str,
+    pub chosen: str,
+    pub toggled: str,
+}
+
+fn copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+fn copy_vec(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i: usize = 0
+    while i < src.len() {
+        out.push(copy_s(&src[i]))
+        i = i + 1
+    }
+    return out
+}
+
+impl SubmenuState {
+    fn new(): SubmenuState {
+        return SubmenuState { open: Vec::new(), focus: "", chosen: "", toggled: "" }
+    }
+
+    /// 最深菜单链的逆序（深 → 根，便于对照 cpui `open` 断言）。
+    fn open_deep(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let mut i: usize = self.open.len()
+        while i > 0 {
+            i = i - 1
+            out.push(copy_s(&self.open[i]))
+        }
+        return out
+    }
+
+    /// 打开顶层菜单。
+    fn open_root(&mut self, label: str) {
+        self.open = Vec::new()
+        self.open.push(copy_s(&label))
+        self.focus = copy_s(&label)
+    }
+
+    /// 关闭全部菜单。
+    fn close_all(&mut self) {
+        self.open = Vec::new()
+        self.focus = ""
+    }
+}
+
+fn find_child(items: &Vec<MenuNode>, label: &str): i64 {
+    let mut i: usize = 0
+    while i < items.len() {
+        if items[i].label == *label {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1i64
+}
+
+fn copy_node(n: &MenuNode): MenuNode {
+    return MenuNode { label: copy_s(&n.label), enabled: n.enabled, checked: n.checked, submenu: n.submenu, children: copy_nodes(&n.children) }
+}
+
+fn copy_nodes(items: &Vec<MenuNode>): Vec<MenuNode> {
+    let mut out: Vec<MenuNode> = Vec::new()
+    let mut i: usize = 0
+    while i < items.len() {
+        out.push(copy_node(&items[i]))
+        i = i + 1
+    }
+    return out
+}
+
+/// 找到 path[0..depth] 对应节点的子菜单列表。
+fn locate_panel(items: &Vec<MenuNode>, path: &Vec<str>, total: usize, depth: usize, out: &mut Vec<MenuNode>): bool {
+    if depth == 0usize {
+        *out = Vec::new()
+        return false
+    }
+    let pos = total - depth
+    let idx = find_child(items, &path[pos])
+    if idx < 0i64 {
+        return false
+    }
+    let node = &items[idx as usize]
+    if depth == 1usize {
+        *out = copy_nodes(&node.children)
+        return true
+    }
+    return locate_panel(&node.children, path, total, depth - 1usize, out)
+}
+
+fn deepest_panel(state: &SubmenuState, bars: &Vec<MenuNode>, out: &mut Vec<MenuNode>): bool {
+    if state.open.len() == 0usize {
+        return false
+    }
+    let path = copy_vec(&state.open)
+    return locate_panel(bars, &path, path.len(), path.len(), out)
+}
+
+/// 悬停某行：在已打开菜单链的当前面板及祖先面板中查找；禁用项不动作；
+/// 子菜单行切换到该子菜单，叶子行关闭更深层子菜单并停留在所属面板。
+pub fn hover_label(state: &mut SubmenuState, bars: &Vec<MenuNode>, label: str) {
+    let mut open = copy_vec(&state.open)
+    let mut depth = open.len()
+    while depth >= 1usize {
+        let mut panel: Vec<MenuNode> = Vec::new()
+        let got = locate_panel(bars, &open, depth, depth, &mut panel)
+        if got {
+            let idx = find_child(&panel, &label)
+            if idx >= 0i64 {
+                let node = &panel[idx as usize]
+                if node.enabled {
+                    let mut next_open: Vec<str> = Vec::new()
+                    let mut k: usize = 0
+                    while k < depth {
+                        next_open.push(copy_s(&open[k]))
+                        k = k + 1
+                    }
+                    let mut next_focus = copy_s(&node.label)
+                    if node.submenu {
+                        next_open.push(copy_s(&node.label))
+                        if node.children.len() > 0usize {
+                            next_focus = copy_s(&node.children[0usize].label)
+                        }
+                    }
+                    state.open = next_open
+                    state.focus = next_focus
+                }
+                return
+            }
+        }
+        depth = depth - 1usize
+    }
+}
+
+/// 当前焦点行若为子菜单则向右展开并聚焦其首项。
+pub fn key_right(state: &mut SubmenuState, bars: &Vec<MenuNode>) {
+    let mut open = copy_vec(&state.open)
+    let mut focus = copy_s(&state.focus)
+    let mut panel: Vec<MenuNode> = Vec::new()
+    if !locate_panel(bars, &open, open.len(), open.len(), &mut panel) {
+        return
+    }
+    let idx = find_child(&panel, &focus)
+    if idx < 0i64 {
+        return
+    }
+    let node = &panel[idx as usize]
+    if !node.enabled || !node.submenu || node.children.len() == 0usize {
+        return
+    }
+    open.push(copy_s(&node.label))
+    focus = copy_s(&node.children[0usize].label)
+    state.open = open
+    state.focus = focus
+}
+
+/// 左键/左方向：有嵌套则关闭一层并聚焦触发项；只剩顶层时在菜单栏循环到前一个菜单。
+pub fn key_left(state: &mut SubmenuState, bars: &Vec<MenuNode>) {
+    let mut open = copy_vec(&state.open)
+    if open.len() > 1usize {
+        let last = open.len() - 1usize
+        let popped = copy_s(&open[last])
+        open.remove(last)
+        state.open = open
+        state.focus = popped
+        return
+    }
+    if open.len() == 1usize {
+        let idx = find_child(bars, &open[0usize])
+        if idx >= 0i64 && bars.len() > 0usize {
+            let ni = (idx as usize + bars.len() - 1usize) % bars.len()
+            let lbl = copy_s(&bars[ni].label)
+            state.open[0usize] = copy_s(&lbl)
+            state.focus = lbl
+        }
+    }
+}
+
+/// Escape：关闭最内层子菜单并聚焦触发项；只有顶层时关闭全部。
+pub fn key_escape(state: &mut SubmenuState) {
+    let mut open = copy_vec(&state.open)
+    if open.len() > 1usize {
+        let last = open.len() - 1usize
+        let popped = copy_s(&open[last])
+        open.remove(last)
+        state.open = open
+        state.focus = popped
+        return
+    }
+    state.close_all()
+}
+
+/// 下方向键：在根菜单栏内移动顶层菜单，或在当前面板内移动到下一行。
+pub fn key_down(state: &mut SubmenuState, bars: &Vec<MenuNode>) {
+    let mut open = copy_vec(&state.open)
+    if open.len() == 0usize {
+        return
+    }
+    let mut panel: Vec<MenuNode> = Vec::new()
+    let got = locate_panel(bars, &open, open.len(), open.len(), &mut panel)
+    if !got || panel.len() == 0usize {
+        if open.len() == 1usize {
+            let idx = find_child(bars, &open[0usize])
+            if idx >= 0i64 && bars.len() > 0usize {
+                let ni = (idx as usize + 1usize) % bars.len()
+                let lbl = copy_s(&bars[ni].label)
+                state.open[0usize] = copy_s(&lbl)
+                state.focus = lbl
+            }
+        }
+        return
+    }
+    let focus = copy_s(&state.focus)
+    let idx = find_child(&panel, &focus)
+    let mut ni: usize = 0usize
+    if idx >= 0i64 {
+        ni = (idx as usize + 1usize) % panel.len()
+    }
+    state.focus = copy_s(&panel[ni].label)
+}
+
+/// 上方向键：移动到面板上一行（首行回绕到末行）。
+pub fn key_up(state: &mut SubmenuState, bars: &Vec<MenuNode>) {
+    let open = copy_vec(&state.open)
+    let mut panel: Vec<MenuNode> = Vec::new()
+    let got = locate_panel(bars, &open, open.len(), open.len(), &mut panel)
+    if !got || panel.len() == 0usize {
+        return
+    }
+    let focus = copy_s(&state.focus)
+    let idx = find_child(&panel, &focus)
+    let mut ni: usize = panel.len() - 1usize
+    if idx >= 0i64 {
+        let cur = idx as usize
+        if cur == 0usize {
+            ni = panel.len() - 1usize
+        } else {
+            ni = cur - 1usize
+        }
+    }
+    state.focus = copy_s(&panel[ni].label)
+}
+
+/// 选择某行：复选项切换并保持菜单链打开；叶子项关闭全部并记录 `chosen`。
+pub fn choose(state: &mut SubmenuState, bars: &Vec<MenuNode>, label: str) {
+    let open = copy_vec(&state.open)
+    let mut depth = open.len()
+    while depth >= 1usize {
+        let mut panel: Vec<MenuNode> = Vec::new()
+        let got = locate_panel(bars, &open, depth, depth, &mut panel)
+        if got {
+            let idx = find_child(&panel, &label)
+            if idx >= 0i64 {
+                let node = &panel[idx as usize]
+                if !node.enabled || node.submenu {
+                    return
+                }
+                if node.checked {
+                    state.toggled = copy_s(&node.label)
+                    return
+                }
+                state.chosen = copy_s(&node.label)
+                state.close_all()
+                return
+            }
+        }
+        depth = depth - 1usize
+    }
+}
+
+/// 构造节点便捷函数。
+pub fn node(label: str): MenuNode {
+    return MenuNode { label: copy_s(&label), enabled: true, checked: false, submenu: false, children: Vec::new() }
+}
+
+pub fn submenu_node(label: str, children: Vec<MenuNode>): MenuNode {
+    return MenuNode { label: copy_s(&label), enabled: true, checked: false, submenu: true, children: children }
+}
+
+pub fn disabled_node(label: str): MenuNode {
+    return MenuNode { label: copy_s(&label), enabled: false, checked: false, submenu: false, children: Vec::new() }
+}
+
+pub fn checked_node(label: str): MenuNode {
+    return MenuNode { label: copy_s(&label), enabled: true, checked: true, submenu: false, children: Vec::new() }
+}

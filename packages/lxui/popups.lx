@@ -1,0 +1,140 @@
+// 弹层/工具提示状态机（对照 cpui popups.rs）：延迟展示、焦点立即展示、按下隐藏至离开、
+// Escape 先关提示再关对话框、锚点丢失隐藏与按边/对齐放置。
+use @geom::Rect
+
+pub struct TooltipState {
+    pub anchor: str,
+    pub visible: bool,
+    pub waiting: bool,
+    pub dismissed: bool,
+    pub delay_ms: u64,
+    pub elapsed_ms: u64,
+    pub side: i32,
+    pub align: i32,
+}
+
+fn copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+impl TooltipState {
+    fn new(): TooltipState {
+        return TooltipState { anchor: "", visible: false, waiting: false, dismissed: false, delay_ms: 600u64, elapsed_ms: 0u64, side: 0i32, align: 0i32 }
+    }
+
+    /// 指针进入目标：换目标时重新计时；被按下隐藏后保持隐藏直到离开。
+    fn hover(&mut self, label: str, delay_ms: u64) {
+        if self.anchor == label && (self.visible || self.waiting) {
+            return
+        }
+        if self.dismissed && self.anchor == label {
+            return
+        }
+        self.anchor = copy_s(&label)
+        self.delay_ms = delay_ms
+        self.elapsed_ms = 0u64
+        self.visible = false
+        self.waiting = true
+        self.dismissed = false
+    }
+
+    /// 推进时间；达到目标自己的延迟才显示。返回是否可见。
+    fn tick(&mut self, dt_ms: u64): bool {
+        if self.waiting && !self.dismissed {
+            self.elapsed_ms = self.elapsed_ms + dt_ms
+            if self.elapsed_ms >= self.delay_ms {
+                self.waiting = false
+                self.visible = true
+            }
+        }
+        return self.visible
+    }
+
+    /// 指针离开：清除锚点与隐藏抑制。
+    fn leave(&mut self) {
+        self.anchor = ""
+        self.visible = false
+        self.waiting = false
+        self.dismissed = false
+        self.elapsed_ms = 0u64
+    }
+
+    /// 按下：立即隐藏并抑制到指针离开。
+    fn press(&mut self) {
+        self.visible = false
+        self.waiting = false
+        if self.anchor != "" {
+            self.dismissed = true
+        }
+    }
+
+    /// 键盘聚焦：无需延迟立即显示（无指针时也显示）。
+    fn focus(&mut self, label: str) {
+        self.anchor = copy_s(&label)
+        self.visible = true
+        self.waiting = false
+        self.dismissed = false
+    }
+
+    /// 锚点离开可视区：隐藏。
+    fn anchor_lost(&mut self) {
+        self.visible = false
+        self.waiting = false
+    }
+
+    /// Escape：可见则消费并关闭，返回 true；否则返回 false 交给对话框。
+    fn escape(&mut self): bool {
+        if self.visible {
+            self.visit_dismiss()
+            return true
+        }
+        return false
+    }
+
+    fn visit_dismiss(&mut self) {
+        self.visible = false
+        self.waiting = false
+        self.dismissed = true
+    }
+}
+
+/// 按边与对齐计算提示矩形。side: 0 上 1 下 2 左 3 右；align: 0 起 1 中 2 末。
+/// 空间不足时翻到对侧，并夹在窗口内。
+pub fn place_tooltip(anchor: Rect, tip_w: f32, tip_h: f32, side: i32, align: i32, win: Rect, gap: f32): Rect {
+    let mut s = side
+    let mut x = anchor.x
+    let mut y = anchor.y
+    if s == 0i32 {
+        y = anchor.y - gap - tip_h
+        if y < win.y { s = 1i32; y = anchor.y + anchor.height + gap }
+    } else if s == 1i32 {
+        y = anchor.y + anchor.height + gap
+        if y + tip_h > win.y + win.height { s = 0i32; y = anchor.y - gap - tip_h }
+    } else if s == 2i32 {
+        x = anchor.x - gap - tip_w
+        if x < win.x { s = 3i32; x = anchor.x + anchor.width + gap }
+    } else {
+        x = anchor.x + anchor.width + gap
+        if x + tip_w > win.x + win.width { s = 2i32; x = anchor.x - gap - tip_w }
+    }
+    if s == 0i32 || s == 1i32 {
+        if align == 0i32 { x = anchor.x }
+        else if align == 1i32 { x = anchor.x + (anchor.width - tip_w) * 0.5 }
+        else { x = anchor.x + anchor.width - tip_w }
+    } else {
+        if align == 0i32 { y = anchor.y }
+        else if align == 1i32 { y = anchor.y + (anchor.height - tip_h) * 0.5 }
+        else { y = anchor.y + anchor.height - tip_h }
+    }
+    if x < win.x { x = win.x }
+    if x + tip_w > win.x + win.width { x = win.x + win.width - tip_w }
+    if y < win.y { y = win.y }
+    if y + tip_h > win.y + win.height { y = win.y + win.height - tip_h }
+    return Rect { x: x, y: y, width: tip_w, height: tip_h }
+}

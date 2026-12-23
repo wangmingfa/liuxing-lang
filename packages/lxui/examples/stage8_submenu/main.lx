@@ -1,0 +1,123 @@
+// lxui 阶段 8 测试移植：子菜单悬停/键盘/复选/逐级关闭（对照 cpui submenu.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_submenu/main.lx
+
+use lxui::submenu::checked_node
+use lxui::submenu::choose
+use lxui::submenu::disabled_node
+use lxui::submenu::hover_label
+use lxui::submenu::key_down
+use lxui::submenu::key_escape
+use lxui::submenu::key_left
+use lxui::submenu::key_right
+use lxui::submenu::key_up
+use lxui::submenu::node
+use lxui::submenu::submenu_node
+use lxui::submenu::MenuNode
+use lxui::submenu::SubmenuState
+
+fn deep_is(st: &SubmenuState, want: &Vec<str>): bool {
+    let got = st.open_deep()
+    if got.len() != want.len() { return false }
+    let mut i: usize = 0
+    while i < got.len() {
+        if got[i] != want[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn bars(): Vec<MenuNode> {
+    let mut older: Vec<MenuNode> = Vec::new()
+    older.push(node("archive.rs"))
+    older.push(checked_node("Wrap"))
+    let mut recent: Vec<MenuNode> = Vec::new()
+    recent.push(node("main.rs"))
+    recent.push(submenu_node("Older", older))
+    let mut export: Vec<MenuNode> = Vec::new()
+    export.push(node("PDF"))
+    let mut file: Vec<MenuNode> = Vec::new()
+    file.push(node("New"))
+    file.push(submenu_node("Open Recent", recent))
+    file.push(submenu_node("Export", export))
+    file.push(disabled_node("Locked"))
+    let mut bar: Vec<MenuNode> = Vec::new()
+    bar.push(submenu_node("File", file))
+    let mut edit: Vec<MenuNode> = Vec::new()
+    edit.push(node("Undo"))
+    bar.push(submenu_node("Edit", edit))
+    return bar
+}
+
+fn main() {
+    let b = bars()
+    let mut ok = true
+    // 1) 悬停展开/切换，禁用子菜单不展开，移到叶子收起子菜单。
+    let mut st = SubmenuState::new()
+    st.open_root("File")
+    hover_label(&mut st, &b, "Locked")
+    if !deep_is(&st, &seq1("File")) { ok = false }
+    hover_label(&mut st, &b, "Open Recent")
+    if !deep_is(&st, &seq2("Open Recent", "File")) { ok = false }
+    hover_label(&mut st, &b, "Export")
+    if !deep_is(&st, &seq2("Export", "File")) { ok = false }
+    hover_label(&mut st, &b, "Open Recent")
+    if !deep_is(&st, &seq2("Open Recent", "File")) { ok = false }
+    hover_label(&mut st, &b, "New")
+    if !deep_is(&st, &seq1("File")) { ok = false }
+
+    // 2) 深层选择：复选保持链，叶子关闭全部。
+    let mut st2 = SubmenuState::new()
+    st2.open_root("File")
+    hover_label(&mut st2, &b, "Open Recent")
+    hover_label(&mut st2, &b, "Older")
+    if !deep_is(&st2, &seq3("Older", "Open Recent", "File")) { ok = false }
+    choose(&mut st2, &b, "Wrap")
+    if st2.toggled != "Wrap" || !deep_is(&st2, &seq3("Older", "Open Recent", "File")) { ok = false }
+    choose(&mut st2, &b, "archive.rs")
+    if st2.chosen != "archive.rs" || st2.open.len() != 0usize { ok = false }
+
+    // 3) 键盘：Right 展开，Left/Escape 逐级关闭并回到触发项，顶层 Left 切到前一个菜单。
+    let mut st3 = SubmenuState::new()
+    st3.open_root("File")
+    key_down(&mut st3, &b)
+    key_down(&mut st3, &b)
+    if st3.focus != "Open Recent" { ok = false }
+    key_right(&mut st3, &b)
+    if !deep_is(&st3, &seq2("Open Recent", "File")) || st3.focus != "main.rs" { ok = false }
+    key_down(&mut st3, &b)
+    if st3.focus != "Older" { ok = false }
+    key_right(&mut st3, &b)
+    if !deep_is(&st3, &seq3("Older", "Open Recent", "File")) || st3.focus != "archive.rs" { ok = false }
+    key_left(&mut st3, &b)
+    if !deep_is(&st3, &seq2("Open Recent", "File")) || st3.focus != "Older" { ok = false }
+    key_escape(&mut st3)
+    if !deep_is(&st3, &seq1("File")) || st3.focus != "Open Recent" { ok = false }
+    key_left(&mut st3, &b)
+    if !deep_is(&st3, &seq1("Edit")) { ok = false }
+    key_up(&mut st3, &b)
+    key_escape(&mut st3)
+    if st3.open.len() != 0usize { ok = false }
+
+    if ok { println("submenu=ok") } else { println("submenu=bad") }
+}
+
+fn seq1(a: str): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push(a)
+    return v
+}
+
+fn seq2(a: str, b: str): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+
+fn seq3(a: str, b: str, c: str): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    return v
+}

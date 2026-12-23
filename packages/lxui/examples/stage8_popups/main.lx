@@ -1,0 +1,46 @@
+// lxui 阶段 8 测试移植：弹层/工具提示（对照 cpui popups.rs 核心语义）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_popups/main.lx
+
+use lxui::geom::Rect
+use lxui::popups::place_tooltip
+use lxui::popups::TooltipState
+
+fn main() {
+    let mut ok = true
+    let mut st = TooltipState::new()
+    // 延迟前不可见，达到自身延迟才可见
+    st.hover("Wi-Fi", 600u64)
+    if st.tick(599u64) { ok = false }
+    if !st.tick(1u64) { ok = false }
+    // 换目标重新计时
+    st.hover("Save", 400u64)
+    if st.tick(399u64) { ok = false }
+    if !st.tick(1u64) { ok = false }
+    // 按下立即隐藏并保持到离开
+    st.press()
+    if st.visible { ok = false }
+    st.tick(1000u64)
+    if st.visible { ok = false }
+    st.leave()
+    st.hover("Save", 400u64)
+    if !st.tick(400u64) { ok = false }
+    // 锚点离开视口隐藏
+    st.anchor_lost()
+    if st.visible { ok = false }
+    // 焦点立即展示，Escape 先关闭提示
+    st.focus("Only on Wi-Fi")
+    if !st.visible { ok = false }
+    let closed = st.escape()
+    if !closed || st.visible { ok = false }
+    if st.escape() { ok = false }
+
+    // 放置：上方空间不足翻到下方，左对齐起边；右侧空间不足翻左侧
+    let win = Rect { x: 0.0f32, y: 0.0f32, width: 400.0f32, height: 300.0f32 }
+    let anchor = Rect { x: 20.0f32, y: 10.0f32, width: 60.0f32, height: 20.0f32 }
+    let tip = place_tooltip(anchor, 100.0f32, 24.0f32, 0i32, 0i32, win, 4.0f32)
+    if tip.y != 34.0f32 || tip.x != 20.0f32 { ok = false }
+    let anchor2 = Rect { x: 360.0f32, y: 100.0f32, width: 30.0f32, height: 20.0f32 }
+    let tip2 = place_tooltip(anchor2, 80.0f32, 24.0f32, 3i32, 1i32, win, 4.0f32)
+    if tip2.x != 276.0f32 || tip2.y != 98.0f32 { ok = false }
+    if ok { println("popups=ok") } else { println("popups=bad") }
+}
