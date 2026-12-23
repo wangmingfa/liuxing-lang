@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| Winc 全屏退出/关闭按钮在 macOS 全屏状态下点击无响应：修复全屏期间交通灯按钮事件分流（内容区覆盖全屏时按钮仍须交给 NSApp），验证全屏进入/退出/关闭 | doubao-agent | `fix/winc-fullscreen-buttons` | 12-23 | `packages/lxpf/ffi/platform.c`、`docs/design/`、`PROGRESS.md`、`.agents/TASKS.md` |
 
 
 
@@ -95,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc 全屏下交通灯按钮点击修复：`lxpf_route_window_chrome_event` 对非主窗口（全屏 `NSToolbarFullScreenWindow` 覆盖窗口）鼠标按键/拖拽事件统一交 `NSApp sendEvent:`，主窗口仍按内容视图命中分流；harness 验证全屏绿色退出、红色关闭成功，窗口化按钮回归通过；设计稿 §13、lxpf README、PROGRESS 157 同步 | doubao-agent | `fix/winc-fullscreen-buttons` | 12-23 | `bb836d2` |
 | Winc 全屏切换卡顿修复：lxui `Bitmap::new` 改 RawBuf 连续清零、不透明矩形 `fill_solid_rect` 快路径、`fill_rect` 满覆盖内部块直写与亚像素边界保留、`clear`/`fill_solid_rect` 循环展开、`composite` 连续索引与整像素直拷；lxpf 注册全屏过渡 delegate，过渡期间忽略窗口 resize 并在结束后投递一次 `EVENT_RESIZE`；无头 2x 全屏渲染 5916ms→约 320ms；设计稿 §12/§7.103、lxpf README、PROGRESS 156 同步 | doubao-agent | `fix/winc-fullscreen-delay` | 12-23 | `5bbfbed` |
 | Winc GUI 可用性修复：macOS 窗口补可关闭/可最小化并支持关闭退出、激活顺序；lxui `glyph_pixel` 位序修复字形水平镜像；Winc 暗色文本显式主题色、ASCII 标记；Widget `w_fill`/`h_fill`/`overflow_hidden` 与滚动容器布局修复（侧栏文件树/状态栏恢复）；设计稿/PROGRESS/看板同步 | doubao-agent | `feat/winc-ui-readable` | 12-23 | `8aecba3` |
 | Winc 窗口交通灯/标题栏点击修复：按内容区命中分流鼠标事件给 `NSApp sendEvent:`（关闭/最小化/全屏/拖动），`finishLaunching` 前设置进程名使顶栏显示 Winc，激活兼容 macOS 14+；设计稿 §11/README/PROGRESS 155 同步 | doubao-agent | `fix/winc-titlebar-buttons` | 12-23 | `d4bb7eb` |
