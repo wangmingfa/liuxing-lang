@@ -1542,3 +1542,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **Widget 链式方法**（`packages/lxui/widget.lx`）：新增 `w_fill()` / `h_fill()` / `overflow_hidden()`，把对应的 `Style` 配置暴露到 Widget 层，便于 `Widget::scroll(...)` 等构造函数产物继续声明尺寸与裁剪。
 - **Winc 应用**（`packages/winc/view.lx`）：侧栏、编辑区、预览区的 `Widget::scroll(...)` 统一加 `.w_fill().h_fill().overflow_hidden()`，修复滚动容器宽度为 0（侧栏文件树整块不可见）与内容高度未约束（主行被撑高导致状态栏被挤出窗口）的问题；侧栏/标签/状态栏标记改 ASCII（`*`/`>`），避免内置 8×8 点阵字体把非 ASCII 符号画成占位块。
 - **字形位序修正**（`packages/lxui/font.lx`）：`glyph_pixel` 按 font8x8_basic 原始位序改为 bit0 最左，修复全部字形水平镜像；`font_demo` 断言与 §7.25 描述同步。
+
+### 7.103 大位图渲染快路径（2026-12-23）
+
+- **背景**：Winc 全屏 2× Retina 重绘 5120×2832 位图时，`fill_rect`/`Bitmap::blend_pixel` 逐像素调用 `over`/`clamp01`/`unit_to_u8`，且裁剪图层用 `Vec::filled` 逐元素 push 清零，单帧耗时约 5.9s，阻塞主线程导致全屏过渡卡顿。
+- **改动**（`packages/lxui/bitmap.lx`、`raster.lx`）：
+  - `Bitmap::new` 用 `RawBuf<u8>::zeroed(n).to_vec()` 连续分配/清零，替代 `Vec::filled` 逐元素 push；
+  - 新增 `Bitmap::fill_solid_rect` 不透明矩形快速路径（按行直写预乘 RGBA8），`fill_rect` 对整数对齐不透明矩形整块直写、对不透明矩形的满覆盖内部块直写，仅亚像素边界保留逐像素覆盖率混合；
+  - `clear`/`fill_solid_rect` 循环按 8/4 像素展开，降低循环回边 GC safepoint 频率；`Bitmap::composite` 用连续偏移索引替代每像素 `index()` 调用，并增加源 alpha=255、opacity=1 的直接拷贝快路径。
+- **语义与验证**：透明/半透明、亚像素边界与缩放覆盖语义保持不变；`cargo test -p lx --test lxui` 54 项全过；Winc 无头 2× 渲染从 5916ms 降至约 320ms（debug lx）。

@@ -48,7 +48,10 @@ impl Bitmap {
         let w = if width < 0 { 0 } else { width }
         let h = if height < 0 { 0 } else { height }
         let n = ((w as i64) * (h as i64) * 4) as usize
-        Bitmap { width: w, height: h, pixels: Vec::filled(n, 0 as u8) }
+        // 用 RawBuf::zeroed + to_vec 走连续内存分配/拷贝；逐元素 push 的
+        // Vec::filled 在大图层（全屏 5120×2832 的裁剪层）上会耗时上百毫秒。
+        let buf = RawBuf<u8>::zeroed(n)
+        Bitmap { width: w, height: h, pixels: buf.to_vec() }
     }
 
     /// 用纯色填充的新位图。
@@ -120,6 +123,52 @@ impl Bitmap {
         self.set_raw(x, y, unit_to_u8(p.0), unit_to_u8(p.1), unit_to_u8(p.2), unit_to_u8(p.3))
     }
 
+    /// 不透明矩形的快速填充（调用方保证坐标为整数且已裁剪到画布内）。
+    /// 直接按行写预乘 RGBA，绕开逐像素 blend_pixel 的覆盖率与混合计算。
+    fn fill_solid_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) {
+        let p = color.premultiplied()
+        let r = unit_to_u8(p.0)
+        let g = unit_to_u8(p.1)
+        let b = unit_to_u8(p.2)
+        let a = 255 as u8
+        let bw = self.width
+        let mut yy = y0
+        while yy < y1 {
+            let mut i = (((yy as i64) * (bw as i64) + (x0 as i64)) * 4) as usize
+            let mut xx = x0
+            // 每次写 4 个像素：循环回边带 GC safepoint，展开可显著降低大块填充开销。
+            while xx + 4 <= x1 {
+                self.pixels[i] = r
+                self.pixels[i + 1] = g
+                self.pixels[i + 2] = b
+                self.pixels[i + 3] = a
+                self.pixels[i + 4] = r
+                self.pixels[i + 5] = g
+                self.pixels[i + 6] = b
+                self.pixels[i + 7] = a
+                self.pixels[i + 8] = r
+                self.pixels[i + 9] = g
+                self.pixels[i + 10] = b
+                self.pixels[i + 11] = a
+                self.pixels[i + 12] = r
+                self.pixels[i + 13] = g
+                self.pixels[i + 14] = b
+                self.pixels[i + 15] = a
+                i = i + 16
+                xx = xx + 4
+            }
+            while xx < x1 {
+                self.pixels[i] = r
+                self.pixels[i + 1] = g
+                self.pixels[i + 2] = b
+                self.pixels[i + 3] = a
+                i = i + 4
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
     /// 用纯色清空。
     fn clear(&mut self, color: Color) {
         let p = color.premultiplied()
@@ -129,6 +178,41 @@ impl Bitmap {
         let a = unit_to_u8(p.3)
         let n = self.pixels.len() as i32
         let mut i = 0
+        while i + 31 < n {
+            self.pixels[i] = r
+            self.pixels[i + 1] = g
+            self.pixels[i + 2] = b
+            self.pixels[i + 3] = a
+            self.pixels[i + 4] = r
+            self.pixels[i + 5] = g
+            self.pixels[i + 6] = b
+            self.pixels[i + 7] = a
+            self.pixels[i + 8] = r
+            self.pixels[i + 9] = g
+            self.pixels[i + 10] = b
+            self.pixels[i + 11] = a
+            self.pixels[i + 12] = r
+            self.pixels[i + 13] = g
+            self.pixels[i + 14] = b
+            self.pixels[i + 15] = a
+            self.pixels[i + 16] = r
+            self.pixels[i + 17] = g
+            self.pixels[i + 18] = b
+            self.pixels[i + 19] = a
+            self.pixels[i + 20] = r
+            self.pixels[i + 21] = g
+            self.pixels[i + 22] = b
+            self.pixels[i + 23] = a
+            self.pixels[i + 24] = r
+            self.pixels[i + 25] = g
+            self.pixels[i + 26] = b
+            self.pixels[i + 27] = a
+            self.pixels[i + 28] = r
+            self.pixels[i + 29] = g
+            self.pixels[i + 30] = b
+            self.pixels[i + 31] = a
+            i = i + 32
+        }
         while i + 3 < n {
             self.pixels[i] = r
             self.pixels[i + 1] = g
@@ -170,25 +254,37 @@ impl Bitmap {
         let y0 = if dy > 0 { dy } else { 0 }
         let x1 = if dx + src.width < self.width { dx + src.width } else { self.width }
         let y1 = if dy + src.height < self.height { dy + src.height } else { self.height }
+        let dw = self.width
+        let sw = src.width
+        let full_opaque = o >= 1.0f32
         let mut y = y0
         while y < y1 {
             let sy = y - dy
+            let mut si = (((sy as i64) * (sw as i64) + ((x0 - dx) as i64)) * 4) as usize
+            let mut di = (((y as i64) * (dw as i64) + (x0 as i64)) * 4) as usize
             let mut x = x0
             while x < x1 {
-                let sx = x - dx
-                let i = src.index(sx, sy)
-                let sa = (src.pixels[i + 3] as f32 / 255.0f32) * o
-                if sa > 0.0f32 {
-                    let sr = (src.pixels[i] as f32 / 255.0f32) * o
-                    let sg = (src.pixels[i + 1] as f32 / 255.0f32) * o
-                    let sb = (src.pixels[i + 2] as f32 / 255.0f32) * o
-                    let d = self.index(x, y)
-                    let out = over(self.pixels[d], self.pixels[d + 1], self.pixels[d + 2], self.pixels[d + 3], sr, sg, sb, sa)
-                    self.pixels[d] = out.0
-                    self.pixels[d + 1] = out.1
-                    self.pixels[d + 2] = out.2
-                    self.pixels[d + 3] = out.3
+                let sa8 = src.pixels[si + 3]
+                if sa8 != 0 {
+                    if full_opaque && sa8 == 255 {
+                        self.pixels[di] = src.pixels[si]
+                        self.pixels[di + 1] = src.pixels[si + 1]
+                        self.pixels[di + 2] = src.pixels[si + 2]
+                        self.pixels[di + 3] = 255 as u8
+                    } else {
+                        let sa = (sa8 as f32 / 255.0f32) * o
+                        let sr = (src.pixels[si] as f32 / 255.0f32) * o
+                        let sg = (src.pixels[si + 1] as f32 / 255.0f32) * o
+                        let sb = (src.pixels[si + 2] as f32 / 255.0f32) * o
+                        let out = over(self.pixels[di], self.pixels[di + 1], self.pixels[di + 2], self.pixels[di + 3], sr, sg, sb, sa)
+                        self.pixels[di] = out.0
+                        self.pixels[di + 1] = out.1
+                        self.pixels[di + 2] = out.2
+                        self.pixels[di + 3] = out.3
+                    }
                 }
+                si = si + 4
+                di = di + 4
                 x = x + 1
             }
             y = y + 1

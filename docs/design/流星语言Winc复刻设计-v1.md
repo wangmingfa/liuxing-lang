@@ -466,3 +466,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **事件分流**：`platform.c` 新增 `lxpf_route_window_chrome_event(window, event, type)`：鼠标事件按事件 `windowNumber` 与 `g_content_view` 的 `frame` 判断是否在内容区内；内容区仍按原路径返回 `EVENT_MOUSE`，内容区外（标题栏、交通灯、边框、标题栏拖动/双击）交给 `[NSApp sendEvent:]` 由 AppKit 处理。内容区左键按下时若窗口不是 key window，会调用现代 `NSApplication.activate`（旧系统回退 `activateIgnoringOtherApps:`）并 `makeKeyAndOrderFront:`。
 - **应用菜单名**：`NSApplication` 在 `finishLaunching` 时缓存应用名，之前只在 `menu_begin`（finishLaunching 之后）调用 `NSProcessInfo.setProcessName:`，所以顶栏粗体显示临时可执行文件名 `lx-main-*`。现在 `window_create` 在 `finishLaunching` 之前用窗口标题设置进程名，并在 `menu_begin` 再同步一次；顶栏正确显示 **Winc**。
 - **验证**：进程内构造真实 `NSEvent`（点击 `standardWindowButton` 中心）驱动 `lxpf_wait_event`：关闭按钮触发 `EVENT_QUIT` 且窗口隐藏，最小化按钮使 `isMiniaturized=1`，绿色按钮进入全屏（窗口 frame 变为屏幕尺寸）；真实 GUI 启动后顶栏显示 `Winc File Edit Find View Help`。
+
+## 12. 2026-12-23 全屏切换卡顿修复（渲染快路径 + 过渡期延后重绘）
+
+- **根因**：点击绿色按钮进入全屏时，AppKit 会先播放约 0.9 秒的全屏过渡动画；`lxpf` 的 `windowDidResize:` 在过渡期间就置 `g_resize_pending`，`app.lx` 收到 `EVENT_RESIZE` 后立即在主线程同步重绘 2× Retina 全屏位图（5120×2832，约 14.5M 像素）。原实现逐像素走 `fill_rect → blend_pixel → over/clamp01/unit_to_u8`，且每个裁剪图层用逐元素 `Vec::filled` 清零，单次 `render_frame(..., 2.0)` 约 5.9 秒，主线程阻塞导致 AppKit 过渡冻结，表现为黑色全屏画面卡住数秒。
+- **lxui 绘制快路径**：
+  - `Bitmap::new` 改用 `RawBuf<u8>::zeroed(n).to_vec()` 连续分配/清零，替代逐元素 push 的 `Vec::filled`，消除全屏裁剪层的上百毫秒分配开销。
+  - 新增 `Bitmap::fill_solid_rect(x0, y0, x1, y1, color)`：不透明矩形（像素对齐或内部满覆盖区）直接按行写预乘 RGBA8，只对亚像素边界走原逐像素覆盖率混合；`clear` 与 `fill_solid_rect` 按 8/4 像素展开循环，摊薄循环回边 GC safepoint 开销。
+  - `Bitmap::composite` 改为行内连续索引，取消每像素 `index()` 函数调用，并为「源 alpha=255、opacity=1」提供直接拷贝快路径；半透明/裁剪语义保持不变。
+  - 实测 `render_frame(ed, 2560, 1416, 2.0)`（debug lx，5120×2832）从 5916ms 降至约 320ms（layout 1ms / filled 33ms / paint 285ms）；`lxui` 54 项与 `winc` 12 项回归全绿。
+- **全屏过渡期延后重绘**：`platform.c` 的 `LxpfWindowDelegate` 注册 `windowWillEnterFullScreen:` / `windowDidEnterFullScreen:` / `windowWillExitFullScreen:` / `windowDidExitFullScreen:`；过渡期间 `windowDidResize:` 不再置 `g_resize_pending`，避免 `EVENT_RESIZE` 触发同步重绘打断 AppKit 动画；过渡结束回调再置 `g_resize_pending = 1`，由事件循环按最终尺寸与 `backingScaleFactor` 重绘一次。全屏/退出全屏动画本身可流畅完成，动画结束后约 0.3 秒完成高清帧刷新。
+- **验证**：进程内 `NSEvent` 点击绿色按钮 + `lxpf_wait_event` 计时 harness 确认过渡期间（约 925ms）无 `EVENT_RESIZE`，过渡结束只收到一次最终尺寸（2560×1440）的 `EVENT_RESIZE`；无头 2× 渲染计时如上；六条门禁通过。

@@ -16,6 +16,8 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 
+| Winc 全屏切换卡顿数秒：定位全屏过渡期间主线程阻塞点（渲染/事件循环/AppKit 过渡）并修复，必要时补充进度或延后重绘 | doubao-agent | `fix/winc-fullscreen-delay` | 12-23 | `packages/lxpf/ffi/platform.c`、`packages/winc/app.lx`、`docs/design/`、`PROGRESS.md`、`.agents/TASKS.md` |
+
 
 
 

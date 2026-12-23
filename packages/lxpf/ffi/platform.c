@@ -729,6 +729,7 @@ static int32_t g_window_h = 0;
 /* 窗口 delegate：监听 NSWindowDidResizeNotification，避免上层每帧轮询尺寸。 */
 static void* g_window_delegate = NULL;
 static int32_t g_resize_pending = 0;
+static int32_t g_fullscreen_transition = 0;
 static int32_t g_window_closed = 0;
 static id g_main_menu = NULL;
 static id g_current_menu = NULL;
@@ -1025,6 +1026,23 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     (void)self;
     (void)cmd;
     (void)notification;
+    if (g_fullscreen_transition) return;
+    g_resize_pending = 1;
+}
+
+static void lxpf_window_will_fullscreen(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    g_fullscreen_transition = 1;
+    g_resize_pending = 0;
+}
+
+static void lxpf_window_did_fullscreen(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    g_fullscreen_transition = 0;
     g_resize_pending = 1;
 }
 
@@ -1048,6 +1066,14 @@ static void lxpf_install_resize_delegate(void* window) {
                             (IMP)lxpf_window_should_close, "B@:@");
             class_addMethod(cls, sel_registerName("windowDidChangeBackingProperties:"),
                             (IMP)lxpf_window_did_resize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowWillEnterFullScreen:"),
+                            (IMP)lxpf_window_will_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidEnterFullScreen:"),
+                            (IMP)lxpf_window_did_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowWillExitFullScreen:"),
+                            (IMP)lxpf_window_will_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidExitFullScreen:"),
+                            (IMP)lxpf_window_did_fullscreen, "v@:@");
             objc_registerClassPair(cls);
         }
     }
@@ -1414,6 +1440,7 @@ int32_t lxpf_window_destroy(void* window) {
     g_ime_commit_len = 0;
     g_ime_changed = 0;
     g_resize_pending = 0;
+    g_fullscreen_transition = 0;
     g_window_closed = 0;
     g_menu_action = 0;
     return 0;

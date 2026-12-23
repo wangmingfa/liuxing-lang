@@ -56,26 +56,52 @@ pub fn fill_rect(bmp: &mut Bitmap, rect: &Rect, color: Color) {
     let y0 = imax(0, rect.y.floor() as i32)
     let x1 = imin(bw, rect.right().ceil() as i32)
     let y1 = imin(bh, rect.bottom().ceil() as i32)
+    // 不透明且边界落在整数像素上的矩形：直接写像素，避免逐像素走
+    // blend_pixel/over/clamp 的函数调用链（大窗口重绘的主要热点）。
+    let aligned = rect.x == rect.x.floor() && rect.y == rect.y.floor() && rect.right() == rect.right().floor() && rect.bottom() == rect.bottom().floor()
+    if color.a >= 1.0f32 && aligned {
+        bmp.fill_solid_rect(x0, y0, x1, y1, color)
+        return
+    }
+    // 不透明矩形的内部像素覆盖度为 1：直接按块写入，只对亚像素边界逐像素混合。
+    let mut fx0 = x1
+    let mut fx1 = x1
+    let mut fy0 = y1
+    let mut fy1 = y1
+    if color.a >= 1.0f32 {
+        fx0 = imax(x0, rect.x.ceil() as i32)
+        fx1 = imin(x1, rect.right().floor() as i32)
+        fy0 = imax(y0, rect.y.ceil() as i32)
+        fy1 = imin(y1, rect.bottom().floor() as i32)
+        if fx0 < fx1 && fy0 < fy1 {
+            bmp.fill_solid_rect(fx0, fy0, fx1, fy1, color)
+        }
+    }
+    let has_interior = fx0 < fx1 && fy0 < fy1
     let mut y = y0
     while y < y1 {
-        let fy0 = rect.y
-        let fy1 = rect.bottom()
+        let fy0r = rect.y
+        let fy1r = rect.bottom()
         let py0 = y as f32
         let py1 = py0 + 1.0f32
-        let cy = (imin_f(fy1, py1) - imax_f(fy0, py0))
+        let cy = (imin_f(fy1r, py1) - imax_f(fy0r, py0))
         if cy > 0.0f32 {
             let mut x = x0
             while x < x1 {
-                let px0 = x as f32
-                let px1 = px0 + 1.0f32
-                let cx = imin_f(rect.right(), px1) - imax_f(rect.x, px0)
-                if cx > 0.0f32 {
-                    let cov = clamp01(cx) * clamp01(cy)
-                    if cov > 0.0f32 {
-                        bmp.blend_pixel(x, y, color, cov)
+                if has_interior && x >= fx0 && x < fx1 && y >= fy0 && y < fy1 {
+                    x = fx1
+                } else {
+                    let px0 = x as f32
+                    let px1 = px0 + 1.0f32
+                    let cx = imin_f(rect.right(), px1) - imax_f(rect.x, px0)
+                    if cx > 0.0f32 {
+                        let cov = clamp01(cx) * clamp01(cy)
+                        if cov > 0.0f32 {
+                            bmp.blend_pixel(x, y, color, cov)
+                        }
                     }
+                    x = x + 1
                 }
-                x = x + 1
             }
         }
         y = y + 1
