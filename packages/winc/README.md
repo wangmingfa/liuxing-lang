@@ -20,7 +20,7 @@ Editor（editor.lx）───────────────┐
          │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
 ```
 
-- `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装后用 `lxui::dsl::rich_spans` 构造。
+- `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较。
 - `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
 - `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`lsp.lx` 通过 `lxpf::process` 与语言服务器通信并由 `Editor` 驱动同步/诊断/请求；`git.lx` 通过同一进程层同步执行 git CLI，解析 porcelain 状态、差异、暂存/提交与历史，编辑器状态栏/浮层展示分支、改动计数、差异视图、文件历史与冲突标记；`view.lx` 以叠放浮层渲染查询框与候选/命中列表、LSP 补全/悬浮/签名帮助面板、诊断面板、代码动作选择器、符号面板、Git 状态/差异/提交/历史面板与行尾 inlay hints，项目替换面板额外显示替换输入行，编辑区 gutter/状态栏显示诊断与 Git 摘要；M6 在编辑区右侧增加预览分栏（Markdown/CSV/HTML/SVG 文本化/安全栅格化预览、PNG/BMP/GIF/JPEG/WebP VP8L/SVG/PDF 预览图用 `ui` DSL `<image fit="contain" sampling="bilinear"/>` 渲染、PDF 文本抽取（含 ToUnicode CMap）与 Office 文本抽取/富摘要与安全提示），状态栏显示预览类型，`hit_test_in`/`editor_pos_at_in` 会吞掉预览区点击。
 - 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。

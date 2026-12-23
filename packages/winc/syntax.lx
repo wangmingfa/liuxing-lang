@@ -4,8 +4,7 @@
 // token 用于状态摘要。真正按 token 着色依赖 lxui 的多样式文本 span 能力（缺口
 // 已登记看板，TODO 在 `packages/lxui/widget.lx` 的 `rich_text` 附近）。
 
-// TODO(winc-m1): 临时用 kind_code/same_kind 绕开跨包 #[derive(Eq)] 在依赖包
-// 消费方报「LX0249 未定义 trait Eq」的问题；编译器修复后改回 == 并删掉辅助函数。
+#[derive(Eq)]
 pub copy enum TokenKind {
     Keyword,
     Identifier,
@@ -56,23 +55,6 @@ fn is_keyword(word: str): bool {
         word == "use" || word == "const" || word == "type" || word == "async" || word == "await" ||
         word == "true" || word == "false" || word == "extern" || word == "copy" || word == "defer" ||
         word == "or" || word == "catch" || word == "break" || word == "continue" || word == "as")
-}
-
-pub fn kind_code(kind: TokenKind): i64 {
-    return match kind {
-        TokenKind::Keyword => 1,
-        TokenKind::Identifier => 2,
-        TokenKind::Number => 3,
-        TokenKind::StringLit => 4,
-        TokenKind::CharLit => 5,
-        TokenKind::Comment => 6,
-        TokenKind::Punctuation => 7,
-        TokenKind::Whitespace => 8,
-    }
-}
-
-pub fn same_kind(a: TokenKind, b: TokenKind): bool {
-    return kind_code(a) == kind_code(b)
 }
 
 pub fn kind_name(kind: TokenKind): str {
@@ -192,7 +174,7 @@ pub fn tokenize_line(line: str): Vec<Token> {
 pub fn code_token_count(line: str): usize {
     let mut count = 0usize
     for t in tokenize_line(line) {
-        if !same_kind(t.kind, TokenKind::Whitespace) {
+        if t.kind != TokenKind::Whitespace {
             count = count + 1
         }
     }

@@ -14,7 +14,6 @@ use winc::selection::Position
 use winc::selection::Selection
 use winc::syntax::code_token_count
 use winc::syntax::kind_name
-use winc::syntax::same_kind
 use winc::syntax::tokenize_line
 use winc::syntax::TokenKind
 use winc::text::TextBuffer
@@ -120,15 +119,15 @@ fn check_find_replace() {
 fn check_syntax() {
     let toks = tokenize_line("let x = 42 // comment")
     assert(toks.len() == 9)
-    assert(same_kind(toks[0].kind, TokenKind::Keyword) && toks[0].text == "let")
-    assert(same_kind(toks[1].kind, TokenKind::Whitespace))
-    assert(same_kind(toks[2].kind, TokenKind::Identifier) && toks[2].text == "x")
+    assert(toks[0].kind == TokenKind::Keyword && toks[0].text == "let")
+    assert(toks[1].kind == TokenKind::Whitespace)
+    assert(toks[2].kind == TokenKind::Identifier && toks[2].text == "x")
     assert(kind_name(TokenKind::Keyword) == "keyword")
     assert(code_token_count("let x = 42 // comment") == 5)
     let strs = tokenize_line("let s = \"a\\\"b\"")
     let mut saw_string = false
     for t in strs {
-        if same_kind(t.kind, TokenKind::StringLit) {
+        if t.kind == TokenKind::StringLit {
             saw_string = true
             assert(t.text == "\"a\\\"b\"")
         }

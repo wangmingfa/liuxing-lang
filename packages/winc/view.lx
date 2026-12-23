@@ -846,10 +846,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
                 }
                 spans = ms
             }
-            // TODO(winc-m2): `<rich-spans>...${spans}</rich-spans>` 的动态 spread 会对
-            // Vec<TextSpan> 生成临时拷贝，渲染阶段出现悬垂访问（见看板 P2）；先直接走
-            // DSL 自由函数消耗同一 Vec，待 spread/GC 根问题修复后切回模板标签。
-            line_nodes.push(rich_spans(children = spans, size = 13.0f32, wrap = false, line_clamp = 0u32))
+            let rich_line = ui`<rich-spans size="13" wrap="false">...${spans}</rich-spans>`
+            for rw in rich_line {
+                line_nodes.push(rw)
+            }
             li = li + 1
         }
         if line_nodes.len() == 0 {
