@@ -487,3 +487,14 @@ pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Option<Rect> {
     }
     return Option::Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
 }
+
+/// 复制一张位图（独立像素缓冲，供部分帧复用上一帧内容）。
+pub fn bitmap_clone(bmp: &Bitmap): Bitmap {
+    let mut out = Bitmap::new(bmp.width, bmp.height)
+    let mut i = 0usize
+    while i < bmp.pixels.len() {
+        out.pixels[i] = bmp.pixels[i]
+        i = i + 1usize
+    }
+    return out
+}

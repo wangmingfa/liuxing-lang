@@ -4,6 +4,8 @@
 // 记为 0 并跳过重绘。
 
 use @bitmap::Bitmap
+use @bitmap::bitmap_diff_count
+use @bitmap::bitmap_diff_rect
 use @color::Color
 use @geom::Rect
 use @layout::LayoutNode
@@ -714,4 +716,14 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     state.scale = scale
     state.has_frame = true
     return FrameOutput { damaged: damaged, redrawn: redrawn }
+}
+
+/// 真实位图帧间 damage：与上一帧不同的像素数（0 表示无需重绘）。
+pub fn bitmap_damage(prev: &Bitmap, cur: &Bitmap): i64 {
+    return bitmap_diff_count(prev, cur)
+}
+
+/// 真实位图帧间 damage 包围矩形；无变化得 `None`。
+pub fn bitmap_damage_rect(prev: &Bitmap, cur: &Bitmap): Option<Rect> {
+    return bitmap_diff_rect(prev, cur)
 }

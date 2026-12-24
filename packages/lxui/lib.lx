@@ -1102,6 +1102,13 @@
 //! - 盘点阶段 8 仍用模拟像素/脏区的模块（`partial_parallel.lx`、`widgets.lx` 位图缩放、`api.lx` 画布记录）；
 //! - 新增 `examples/stage8_render_baseline/`（`render_baseline=ok`）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 真实渲染接入阶段 1 增量重绘真实化（设计稿 §7.182）：
+//! - `bitmap.lx` 新增 `bitmap_clone`；`damage.lx` 新增 `bitmap_damage`/`bitmap_damage_rect`；
+//! - `partial_parallel.lx` 的 `ReusedBitmapState`/`PartialSceneState`/`SqueezedTextState`/
+//!   `TightTextState`/`ShadowMoveState`/`CustomPaintState` 改走真实 `Bitmap` + `raster::fill_rect`
+//!   与 `bitmap_damage`/`bitmap_damage_rect`，新增真实像素/alpha/脏区矩形 getter；
+//! - `examples/stage8_partial_parallel/` 保留原有语义断言并补充真实像素与脏区矩形断言。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

@@ -2312,7 +2312,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **自定义绘制**：`CustomPaintState`（`new_custom_paint_state`：只有 revision 变化、方块进入或离开区域时才重画，`painted`/`reset_painted`）；
 - **并行条带**：`StripParallelState`（`new_strip_parallel_state(rows, cols, threads)`：按行切条带，串行与多线程像素逐点一致，条带不重叠且覆盖全部行，`identical`/`covered_rows`/`strips`）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_partial_parallel/`（`partial_parallel=ok`，覆盖 13 组断言）与 `crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归；
-- 边界：本模块以纯状态机模拟像素缓冲与脏区/条带划分，不依赖真实 `Bitmap`/`Offscreen` 渲染器；真实渲染接入留待后续批次（阶段 0 已补格式适配与盘点，见 §7.181）。
+- 边界：本模块最初以纯状态机模拟像素缓冲与脏区/条带划分；阶段 0 已补格式适配与盘点（见 §7.181），阶段 1 已把六个增量重绘状态改走真实 `Bitmap`/`raster`/`damage`（见 §7.182），`StripParallelState` 条带并行仍为模拟像素，留待阶段 4。
 
 ### 7.181 真实渲染接入阶段 0 基线（模拟像素格式 ↔ 预乘 RGBA8 转换 / 像素 diff / 模拟模块盘点）
 
@@ -2320,7 +2320,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 | 模块 | 模拟内容 | 像素格式 | 真实化阶段 |
 | --- | --- | --- | --- |
-| `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1 |
+| `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1（已完成，见 §7.182） |
 | `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4 |
 | `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2 |
 | `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3 |
@@ -2329,3 +2329,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **画布互转**：`partial_parallel.lx` 新增 `Canvas::to_bitmap(opaque)` 与 `canvas_from_bitmap(bmp, opaque)`，不透明画布走 `0xRRGGBB`、透明画布走 `0xAARRGGBB`；
 - **验证**：新增示例 `packages/lxui/examples/stage8_render_baseline/`（`render_baseline=ok`，覆盖预乘/往返/diff/尺寸不一致/Canvas 互转）与 `crates/lx/tests/lxui.rs::stage8_render_baseline_converts_pixels_and_diffs_bitmaps` 回归；
 - 后续阶段按上表逐模块把模拟像素/脏区断言改走真实 `Bitmap`/`raster`/`paint`/`damage`。
+
+### 7.182 真实渲染接入阶段 1 增量重绘真实化（真实 Bitmap + raster 绘制 / 像素 diff 脏区 / 透明 alpha 保持）
+
+把 `partial_parallel.lx` 中六个增量重绘状态从模拟 `Canvas` 改为真实预乘 RGBA8 `Bitmap` + `raster::fill_rect` 绘制：部分帧复制上一帧后只重画脏矩形，全量帧独立渲染，逐像素比较走 `bitmap_diff_count`/`bitmap_diff_rect`。
+
+- **辅助能力**：`bitmap.lx` 新增 `bitmap_clone`（独立像素缓冲复制）；`damage.lx` 新增 `bitmap_damage(prev, cur)`（差异像素数）与 `bitmap_damage_rect(prev, cur)`（差异包围矩形）；
+- **状态真实化**：`ReusedBitmapState`（1×1 真实位图，`pixel` 读真实像素）；`PartialSceneState`（`prev`/`cur` 为真实 `Bitmap`，脏区清除/重画走 `fill_rect`，透明背景用 `set_pixel(Color::transparent())` 保持 alpha；新增 `pixel`/`alpha`/`damage_rect`/`has_damage_rect`，`matches_full` 走 `bitmap_damage == 0`）；`SqueezedTextState`/`TightTextState`（真实位图 + `bitmap_damage` 计残留，新增 `pixel`）；`ShadowMoveState`（真实位图 + `bitmap_damage`，`left_px`/`above_px` 读真实像素，新增 `pixel`）；`CustomPaintState`（真实 8×6 位图，脏时 `fill_rect` 重绘，`pixel` 读真实像素）；
+- **保留**：`Canvas`/`new_canvas`/`Canvas::to_bitmap`/`canvas_from_bitmap` 保留供阶段 0 示例使用；`StripParallelState` 属阶段 4 未改；
+- **验证**：`examples/stage8_partial_parallel/` 保留原有 13 组语义断言，并新增真实像素值（按钮/复选框/输入框/深色/透明 alpha/阴影/文字/自定义绘制）、脏区包围矩形（悬停帧 `(4,4,12,5)`）与透明 alpha 断言；`crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归通过。

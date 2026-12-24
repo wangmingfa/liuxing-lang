@@ -3,10 +3,16 @@
 // 移动阴影无残留、自定义绘制仅重画脏区、滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致。
 
 use @bitmap::Bitmap
+use @bitmap::bitmap_clone
 use @bitmap::bitmap_from_argb
 use @bitmap::bitmap_from_rgb
 use @bitmap::bitmap_to_argb
 use @bitmap::bitmap_to_rgb
+use @color::Color
+use @damage::bitmap_damage
+use @damage::bitmap_damage_rect
+use @geom::Rect
+use @raster::fill_rect
 
 /// 画布：宽、高与像素缓冲（0xRRGGBB 或带 alpha 的 0xAARRGGBB）。
 pub struct Canvas {
@@ -125,6 +131,61 @@ pub fn canvas_from_bitmap(bmp: &Bitmap, opaque: bool): Canvas {
     return Canvas { w: bmp.width as i64, h: bmp.height as i64, px: px }
 }
 
+fn px_color(px: u32): Color {
+    let r = ((px >> 16u32) & 0xffu32) as u8
+    let g = ((px >> 8u32) & 0xffu32) as u8
+    let b = (px & 0xffu32) as u8
+    return Color::from_u8(r, g, b, 255u8)
+}
+
+fn fill_px(bmp: &mut Bitmap, x: i64, y: i64, w: i64, h: i64, px: u32) {
+    fill_rect(bmp, &Rect::new(x as f32, y as f32, w as f32, h as f32), px_color(px))
+}
+
+fn clear_rect_px(bmp: &mut Bitmap, x: i64, y: i64, w: i64, h: i64, transparent: bool, bg_px: u32) {
+    if transparent {
+        let mut yy = y
+        while yy < y + h {
+            let mut xx = x
+            while xx < x + w {
+                if bmp.in_bounds(xx as i32, yy as i32) {
+                    bmp.set_pixel(xx as i32, yy as i32, Color::transparent())
+                }
+                xx = xx + 1i64
+            }
+            yy = yy + 1i64
+        }
+        return
+    }
+    fill_px(bmp, x, y, w, h, bg_px)
+}
+
+fn pixel_argb(bmp: &Bitmap, x: i64, y: i64): u32 {
+    let c = bmp.get_pixel(x as i32, y as i32)
+    let rgba = c.to_rgba8()
+    return ((rgba.3 as u32) << 24u32) | ((rgba.0 as u32) << 16u32) | ((rgba.1 as u32) << 8u32) | (rgba.2 as u32)
+}
+
+fn pixel_rgb(bmp: &Bitmap, x: i64, y: i64): u32 {
+    return pixel_argb(bmp, x, y) & 0xffffffu32
+}
+
+fn has_clear_px(bmp: &Bitmap): bool {
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let p = bmp.get_raw(x, y)
+            if p.3 == 0u8 {
+                return true
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return false
+}
+
 fn min_i64(a: i64, b: i64): i64 {
     if a < b {
         return a
@@ -152,14 +213,14 @@ fn clamp_i64(v: i64, lo: i64, hi: i64): i64 {
 /// 复用像素重建位图：像素内容变化时必须重绘。
 pub struct ReusedBitmapState {
     red: i64,
-    pixel: i64,
+    bmp: Bitmap,
     repaint: bool,
     frames: i64,
 }
 
 /// 新建位图复用状态。
 pub fn new_reused_bitmap_state(): ReusedBitmapState {
-    return ReusedBitmapState { red: 0i64, pixel: 0i64, repaint: false, frames: 0i64 }
+    return ReusedBitmapState { red: 0i64, bmp: Bitmap::new(1, 1), repaint: false, frames: 0i64 }
 }
 
 impl ReusedBitmapState {
@@ -167,13 +228,13 @@ impl ReusedBitmapState {
         self.repaint = self.frames == 0i64 || red != self.red
         if self.repaint {
             self.red = red
-            self.pixel = red
+            fill_px(&mut self.bmp, 0i64, 0i64, 1i64, 1i64, red as u32)
         }
         self.frames = self.frames + 1i64
     }
 
     fn pixel(&self): i64 {
-        return self.pixel
+        return pixel_rgb(&self.bmp, 0i64, 0i64) as i64
     }
 
     fn repaint(&self): bool {
@@ -192,16 +253,18 @@ pub struct PartialSceneState {
     name_len: i64,
     scroll_y: i64,
     dark: bool,
-    prev: Canvas,
-    cur: Canvas,
+    prev: Bitmap,
+    cur: Bitmap,
     damaged: i64,
+    damage_rect: Rect,
+    has_damage_rect: bool,
     matches: bool,
     frames: i64,
 }
 
 /// 新建部分重绘场景（48×36）。
 pub fn new_partial_scene_state(transparent: bool): PartialSceneState {
-    let bg = if transparent { 0x00000000u32 } else { 0xffffffffu32 }
+    let bg = if transparent { Color::transparent() } else { Color::white() }
     return PartialSceneState {
         w: 48i64,
         h: 36i64,
@@ -212,9 +275,11 @@ pub fn new_partial_scene_state(transparent: bool): PartialSceneState {
         name_len: 0i64,
         scroll_y: 0i64,
         dark: false,
-        prev: new_canvas(48i64, 36i64, bg),
-        cur: new_canvas(48i64, 36i64, bg),
+        prev: Bitmap::filled(48, 36, bg),
+        cur: Bitmap::filled(48, 36, bg),
         damaged: 0i64,
+        damage_rect: Rect::zero(),
+        has_damage_rect: false,
         matches: true,
         frames: 0i64,
     }
@@ -231,6 +296,16 @@ impl PartialSceneState {
         return 0xffffffffu32
     }
 
+    fn bg_color_color(&self): Color {
+        if self.dark {
+            return Color::from_u8(0x10u8, 0x14u8, 0x18u8, 255u8)
+        }
+        if self.transparent {
+            return Color::transparent()
+        }
+        return Color::white()
+    }
+
     fn panel_color(&self): u32 {
         if self.dark {
             return 0x1c2028u32
@@ -238,25 +313,25 @@ impl PartialSceneState {
         return 0xf0f3f6u32
     }
 
-    fn draw_rect(&self, c: &mut Canvas, which: i64) {
+    fn draw_rect(&self, c: &mut Bitmap, which: i64) {
         if which == 0i64 || which == 1i64 {
             let color = if self.hover { 0x3574f0u32 } else { 0x2563ebu32 }
-            c.rect(4i64, 4i64, 12i64, 5i64, color)
+            fill_px(&mut * c, 4i64, 4i64, 12i64, 5i64, color)
             let mut i = 0i64
             while i < self.count && i < 8i64 {
-                c.rect(5i64 + i, 6i64, 1i64, 1i64, 0x111111u32)
+                fill_px(&mut * c, 5i64 + i, 6i64, 1i64, 1i64, 0x111111u32)
                 i = i + 1i64
             }
         }
         if which == 0i64 || which == 2i64 {
             let color = if self.agree { 0x16a34au32 } else { 0x2563ebu32 }
-            c.rect(20i64, 4i64, 5i64, 5i64, color)
+            fill_px(&mut * c, 20i64, 4i64, 5i64, 5i64, color)
         }
         if which == 0i64 || which == 3i64 {
-            c.rect(4i64, 12i64, 24i64, 5i64, self.panel_color())
+            fill_px(&mut * c, 4i64, 12i64, 24i64, 5i64, self.panel_color())
             let mut i = 0i64
             while i < self.name_len && i < 20i64 {
-                c.rect(5i64 + i, 14i64, 1i64, 1i64, 0x111111u32)
+                fill_px(&mut * c, 5i64 + i, 14i64, 1i64, 1i64, 0x111111u32)
                 i = i + 1i64
             }
         }
@@ -268,14 +343,14 @@ impl PartialSceneState {
                 } else {
                     self.bg_color()
                 }
-                c.rect(4i64, 20i64 + r * 2i64, 40i64, 2i64, stripe)
+                fill_px(&mut * c, 4i64, 20i64 + r * 2i64, 40i64, 2i64, stripe)
                 r = r + 1i64
             }
         }
     }
 
-    fn render_full(&self): Canvas {
-        let mut c = new_canvas(self.w, self.h, self.bg_color())
+    fn render_full(&self): Bitmap {
+        let mut c = Bitmap::filled(self.w as i32, self.h as i32, self.bg_color_color())
         self.draw_rect(&mut c, 0i64)
         return c
     }
@@ -321,32 +396,42 @@ impl PartialSceneState {
             }
         }
 
-        let mut partial = self.prev.dup()
-        if full {
-            partial.fill(self.bg_color())
-            self.draw_rect(&mut partial, 0i64)
+        let partial = if full {
+            self.render_full()
         } else {
+            let mut p = bitmap_clone(&self.prev)
+            let clear_transparent = self.transparent && !self.dark
             if dirty_button {
-                partial.rect(4i64, 4i64, 12i64, 5i64, self.bg_color())
-                self.draw_rect(&mut partial, 1i64)
+                clear_rect_px(&mut p, 4i64, 4i64, 12i64, 5i64, clear_transparent, self.bg_color())
+                self.draw_rect(&mut p, 1i64)
             }
             if dirty_check {
-                partial.rect(20i64, 4i64, 5i64, 5i64, self.bg_color())
-                self.draw_rect(&mut partial, 2i64)
+                clear_rect_px(&mut p, 20i64, 4i64, 5i64, 5i64, clear_transparent, self.bg_color())
+                self.draw_rect(&mut p, 2i64)
             }
             if dirty_input {
-                partial.rect(4i64, 12i64, 24i64, 5i64, self.bg_color())
-                self.draw_rect(&mut partial, 3i64)
+                clear_rect_px(&mut p, 4i64, 12i64, 24i64, 5i64, clear_transparent, self.bg_color())
+                self.draw_rect(&mut p, 3i64)
             }
             if dirty_list {
-                partial.rect(4i64, 20i64, 40i64, 4i64, self.bg_color())
-                self.draw_rect(&mut partial, 4i64)
+                clear_rect_px(&mut p, 4i64, 20i64, 40i64, 4i64, clear_transparent, self.bg_color())
+                self.draw_rect(&mut p, 4i64)
             }
+            p
         }
-        let full_canvas = self.render_full()
-        self.matches = partial.equals(&full_canvas)
+        let full_bmp = self.render_full()
+        self.matches = bitmap_damage(&partial, &full_bmp) == 0i64
+        self.has_damage_rect = false
+        self.damage_rect = Rect::zero()
+        match bitmap_damage_rect(&self.prev, &partial) {
+            Option::Some(r) => {
+                self.has_damage_rect = true
+                self.damage_rect = r
+            }
+            Option::None => {}
+        }
         self.prev = partial
-        self.cur = full_canvas
+        self.cur = full_bmp
         self.damaged = damaged
         self.frames = self.frames + 1i64
     }
@@ -355,8 +440,24 @@ impl PartialSceneState {
         return self.damaged
     }
 
+    fn has_damage_rect(&self): bool {
+        return self.has_damage_rect
+    }
+
+    fn damage_rect(&self): Rect {
+        return self.damage_rect
+    }
+
     fn matches_full(&self): bool {
         return self.matches
+    }
+
+    fn pixel(&self, x: i64, y: i64): u32 {
+        return pixel_rgb(&self.cur, x, y)
+    }
+
+    fn alpha(&self, x: i64, y: i64): u8 {
+        return self.cur.get_raw(x as i32, y as i32).3
     }
 
     fn count(&self): i64 {
@@ -372,13 +473,13 @@ impl PartialSceneState {
     }
 
     fn has_clear_pixel(&self): bool {
-        return self.cur.has_clear_pixel()
+        return has_clear_px(&self.cur)
     }
 }
 
 /// 挤压文本溢出：换文本后旧行不能残留。
 pub struct SqueezedTextState {
-    partial: Canvas,
+    partial: Bitmap,
     stale: i64,
     prev_ink_w: i64,
 }
@@ -386,18 +487,18 @@ pub struct SqueezedTextState {
 /// 新建挤压文本状态。
 pub fn new_squeezed_text_state(): SqueezedTextState {
     return SqueezedTextState {
-        partial: new_canvas(20i64, 6i64, 0xffffffffu32),
+        partial: Bitmap::filled(20, 6, Color::white()),
         stale: 0i64,
         prev_ink_w: 0i64,
     }
 }
 
 impl SqueezedTextState {
-    fn draw_text(c: &mut Canvas, text: i64, ink_w: i64) {
+    fn draw_text(c: &mut Bitmap, text: i64, ink_w: i64) {
         let mut x = 0i64
         while x < ink_w {
             if (x + text) % 3i64 != 0i64 {
-                c.rect(x, 1i64 + (x + text) % 2i64, 1i64, 1i64, 0x111111u32)
+                fill_px(&mut * c, x, 1i64 + (x + text) % 2i64, 1i64, 1i64, 0x111111u32)
             }
             x = x + 1i64
         }
@@ -405,49 +506,57 @@ impl SqueezedTextState {
 
     fn frame(&mut self, text: i64, ink_w: i64) {
         let clear_w = max_i64(self.prev_ink_w, ink_w)
-        self.partial.rect(0i64, 0i64, clear_w, 4i64, 0xffffffffu32)
+        clear_rect_px(&mut self.partial, 0i64, 0i64, clear_w, 4i64, false, 0xffffffffu32)
         SqueezedTextState::draw_text(&mut self.partial, text, ink_w)
-        let mut full = new_canvas(20i64, 6i64, 0xffffffffu32)
+        let mut full = Bitmap::filled(20, 6, Color::white())
         SqueezedTextState::draw_text(&mut full, text, ink_w)
-        self.stale = self.partial.diff_count(&full)
+        self.stale = bitmap_damage(&self.partial, &full)
         self.prev_ink_w = ink_w
     }
 
     fn stale_pixels(&self): i64 {
         return self.stale
     }
+
+    fn pixel(&self, x: i64, y: i64): u32 {
+        return pixel_rgb(&self.partial, x, y)
+    }
 }
 
 /// 紧排文字变色：墨迹超出行的部分也必须重画。
 pub struct TightTextState {
-    partial: Canvas,
+    partial: Bitmap,
     stale: i64,
 }
 
 /// 新建紧排文字状态。
 pub fn new_tight_text_state(): TightTextState {
-    return TightTextState { partial: new_canvas(16i64, 16i64, 0xffffffffu32), stale: 0i64 }
+    return TightTextState { partial: Bitmap::filled(16, 16, Color::white()), stale: 0i64 }
 }
 
 impl TightTextState {
-    fn draw_ink(c: &mut Canvas, color: u32) {
+    fn draw_ink(c: &mut Bitmap, color: u32) {
         let mut y = 2i64
         while y < 12i64 {
-            c.rect(2i64, y, 10i64, 1i64, color)
+            fill_px(&mut * c, 2i64, y, 10i64, 1i64, color)
             y = y + 1i64
         }
     }
 
     fn frame(&mut self, color: u32) {
-        self.partial.rect(2i64, 2i64, 10i64, 10i64, 0xffffffffu32)
+        clear_rect_px(&mut self.partial, 2i64, 2i64, 10i64, 10i64, false, 0xffffffffu32)
         TightTextState::draw_ink(&mut self.partial, color)
-        let mut full = new_canvas(16i64, 16i64, 0xffffffffu32)
+        let mut full = Bitmap::filled(16, 16, Color::white())
         TightTextState::draw_ink(&mut full, color)
-        self.stale = self.partial.diff_count(&full)
+        self.stale = bitmap_damage(&self.partial, &full)
     }
 
     fn stale_pixels(&self): i64 {
         return self.stale
+    }
+
+    fn pixel(&self, x: i64, y: i64): u32 {
+        return pixel_rgb(&self.partial, x, y)
     }
 }
 
@@ -456,8 +565,8 @@ pub struct ShadowMoveState {
     hover: bool,
     scroll_y: i64,
     hide: bool,
-    prev: Canvas,
-    cur: Canvas,
+    prev: Bitmap,
+    cur: Bitmap,
     damaged: i64,
     matches: bool,
     top: i64,
@@ -472,8 +581,8 @@ pub fn new_shadow_move_state(): ShadowMoveState {
         hover: false,
         scroll_y: 0i64,
         hide: false,
-        prev: new_canvas(32i64, 24i64, 0xffffffffu32),
-        cur: new_canvas(32i64, 24i64, 0xffffffffu32),
+        prev: Bitmap::filled(32, 24, Color::white()),
+        cur: Bitmap::filled(32, 24, Color::white()),
         damaged: 0i64,
         matches: true,
         top: 6i64,
@@ -509,13 +618,13 @@ impl ShadowMoveState {
         return r
     }
 
-    fn draw_scene(&self, c: &mut Canvas, with_shadow: bool) {
+    fn draw_scene(&self, c: &mut Bitmap, with_shadow: bool) {
         if with_shadow && !self.hide {
             let s = self.shadow_rect()
-            c.rect(s[0], s[1], s[2], s[3], 0x999999u32)
+            fill_px(&mut * c, s[0], s[1], s[2], s[3], 0x999999u32)
         }
         let card = self.card_rect()
-        c.rect(card[0], card[1], card[2], card[3], 0x2563ebu32)
+        fill_px(&mut * c, card[0], card[1], card[2], card[3], 0x2563ebu32)
     }
 
     fn union_area(a: &Vec<i64>, b: &Vec<i64>): i64 {
@@ -539,22 +648,22 @@ impl ShadowMoveState {
         if damaged > 32i64 * 24i64 {
             damaged = 32i64 * 24i64
         }
-        let mut partial = self.prev.dup()
+        let mut partial = bitmap_clone(&self.prev)
         let x0 = clamp_i64(min_i64(min_i64(old_shadow[0], new_shadow[0]), min_i64(old_card[0], new_card[0])), 0i64, 32i64)
         let y0 = clamp_i64(min_i64(min_i64(old_shadow[1], new_shadow[1]), min_i64(old_card[1], new_card[1])), 0i64, 24i64)
         let x1 = clamp_i64(max_i64(max_i64(old_shadow[0] + old_shadow[2], new_shadow[0] + new_shadow[2]), max_i64(old_card[0] + old_card[2], new_card[0] + new_card[2])), 0i64, 32i64)
         let y1 = clamp_i64(max_i64(max_i64(old_shadow[1] + old_shadow[3], new_shadow[1] + new_shadow[3]), max_i64(old_card[1] + old_card[3], new_card[1] + new_card[3])), 0i64, 24i64)
-        partial.rect(x0, y0, x1 - x0, y1 - y0, 0xffffffffu32)
+        fill_px(&mut partial, x0, y0, x1 - x0, y1 - y0, 0xffffffffu32)
         self.draw_scene(&mut partial, true)
-        let mut full = new_canvas(32i64, 24i64, 0xffffffffu32)
+        let mut full = Bitmap::filled(32, 24, Color::white())
         self.draw_scene(&mut full, true)
-        self.matches = partial.equals(&full)
+        self.matches = bitmap_damage(&partial, &full) == 0i64
         self.prev = partial
         self.cur = full
         self.damaged = damaged
         self.top = new_card[1]
-        self.left_px = self.cur.px_at(4i64, 10i64)
-        self.above_px = self.cur.px_at(14i64, 3i64)
+        self.left_px = pixel_rgb(&self.cur, 4i64, 10i64)
+        self.above_px = pixel_rgb(&self.cur, 14i64, 3i64)
         self.frames = self.frames + 1i64
     }
 
@@ -577,6 +686,10 @@ impl ShadowMoveState {
     fn above_px(&self): u32 {
         return self.above_px
     }
+
+    fn pixel(&self, x: i64, y: i64): u32 {
+        return pixel_rgb(&self.cur, x, y)
+    }
 }
 
 /// 自定义绘制区：只有自身 revision 变化或被别的绘制覆盖时才重画。
@@ -585,11 +698,18 @@ pub struct CustomPaintState {
     prev_overlap: bool,
     painted: i64,
     frames: i64,
+    bmp: Bitmap,
 }
 
 /// 新建自定义绘制状态。
 pub fn new_custom_paint_state(): CustomPaintState {
-    return CustomPaintState { prev_rev: 0i64, prev_overlap: false, painted: 0i64, frames: 0i64 }
+    return CustomPaintState {
+        prev_rev: 0i64,
+        prev_overlap: false,
+        painted: 0i64,
+        frames: 0i64,
+        bmp: Bitmap::filled(8, 6, Color::white()),
+    }
 }
 
 impl CustomPaintState {
@@ -598,6 +718,8 @@ impl CustomPaintState {
         let dirty = self.frames == 0i64 || revision != self.prev_rev || overlap || self.prev_overlap
         if dirty {
             self.painted = self.painted + 1i64
+            let color = 0x256300u32 | ((revision as u32) & 0xffu32)
+            fill_px(&mut self.bmp, 0i64, 0i64, 8i64, 6i64, color)
         }
         self.prev_rev = revision
         self.prev_overlap = overlap
@@ -610,6 +732,10 @@ impl CustomPaintState {
 
     fn reset_painted(&mut self) {
         self.painted = 0i64
+    }
+
+    fn pixel(&self): u32 {
+        return pixel_rgb(&self.bmp, 0i64, 0i64)
     }
 }
 
