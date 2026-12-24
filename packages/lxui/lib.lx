@@ -1128,6 +1128,12 @@
 //! - 新增 `diff_pixels`/`pixel`/`serial_pixel` getter；`examples/stage8_partial_parallel/`
 //!   补充串行/并行像素一致与条带边界真实像素断言。
 
+//! 真实渲染接入阶段 5 窗口端到端冒烟（设计稿 §7.186）：
+//! - `damage.lx` 新增 `render_frame_cached`：按逻辑尺寸与倍率分配/复用位图，求解布局后走
+//!   `render_frame` 的 damage 跳过逻辑；
+//! - 新增 `examples/stage8_window_e2e/` 覆盖首帧像素/未变跳过/控件变化/尺寸变化；
+//! - `packages/lxpf/examples/window_e2e/` 把离屏帧经 `present_frame_rgba` 送入真实窗口并校验非法输入。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

@@ -1,0 +1,74 @@
+// 真实渲染接入阶段 5：最小窗口/离屏端到端冒烟（damage::render_frame_cached）。
+// 覆盖：首帧全量重绘并输出真实像素、未变帧跳过重绘且位图不变、控件变化增量重绘、
+// 窗口尺寸变化全量重绘并重建位图。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_window_e2e/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::bitmap::bitmap_clone
+use lxui::damage::bitmap_damage
+use lxui::color::Color
+use lxui::damage::frame_state
+use lxui::damage::render_frame_cached
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("window_e2e: " + what)
+    }
+}
+
+fn px(b: &Bitmap, x: i32, y: i32): u32 {
+    let p = b.get_raw(x, y)
+    return (p.0 as u32) * 65536u32 + (p.1 as u32) * 256u32 + (p.2 as u32)
+}
+
+fn shell(fill: Color, w: f32, h: f32): Widget {
+    let boxed = Widget::boxed(Style::default().w(40.0f32).h(20.0f32).bg(fill))
+    let children: Vec<Widget> = Vec::new()
+    return Widget::container(Style::column().w(w).h(h).p(10.0f32), children).child(boxed)
+}
+
+fn main() {
+    let theme = Theme::light()
+    let red = Color::hex(0xdc3d3d)
+    let blue = Color::hex(0x337aeb)
+    let mut state = frame_state()
+    let mut bmp = Bitmap::filled(0, 0, Color::white())
+
+    // 首帧：全量重绘并绘制真实像素。
+    let root1 = shell(red, 120.0f32, 80.0f32)
+    let out1 = render_frame_cached(&root1, 120.0f32, 80.0f32, &theme, 1.0f32, &mut state, &mut bmp)
+    check(out1.redrawn, "first frame redraws")
+    check(out1.damaged == 120.0f32 * 80.0f32, "first frame damages full window")
+    check(bmp.width == 120 && bmp.height == 80, "first frame allocates bitmap")
+    check(px(&bmp, 15, 15) == 0xdc3d3du32, "box pixel drawn")
+    check(px(&bmp, 100, 60) != 0xdc3d3du32, "background outside box")
+
+    // 未变帧：跳过重绘，位图逐像素不变。
+    let before = bitmap_clone(&bmp)
+    let out2 = render_frame_cached(&root1, 120.0f32, 80.0f32, &theme, 1.0f32, &mut state, &mut bmp)
+    check(!out2.redrawn, "unchanged frame skips repaint")
+    check(out2.damaged == 0.0f32, "unchanged frame damages nothing")
+    check(bitmap_damage(&before, &bmp) == 0i64, "unchanged frame keeps pixels")
+
+    // 控件变化：增量重绘并更新真实像素。
+    let root3 = shell(blue, 120.0f32, 80.0f32)
+    let out3 = render_frame_cached(&root3, 120.0f32, 80.0f32, &theme, 1.0f32, &mut state, &mut bmp)
+    check(out3.redrawn, "changed widget redraws")
+    check(out3.damaged > 0.0f32, "changed widget damages area")
+    check(px(&bmp, 15, 15) == 0x337aebu32, "changed box pixel updated")
+
+    // 窗口尺寸变化：全量重绘并重建位图。
+    let root4 = shell(blue, 160.0f32, 100.0f32)
+    let out4 = render_frame_cached(&root4, 160.0f32, 100.0f32, &theme, 1.0f32, &mut state, &mut bmp)
+    check(out4.redrawn, "resized window redraws")
+    check(out4.damaged == 160.0f32 * 100.0f32, "resized window damages full area")
+    check(bmp.width == 160 && bmp.height == 100, "resized window rebuilds bitmap")
+    check(px(&bmp, 15, 15) == 0x337aebu32, "resized window keeps box pixel")
+
+    println("window_e2e=ok")
+}

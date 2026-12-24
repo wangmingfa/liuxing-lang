@@ -1,0 +1,57 @@
+// 真实渲染接入阶段 5：lxui 离屏帧 → lxpf 窗口呈现端到端冒烟。
+// 覆盖：render_frame_cached 产出真实 RGBA 像素 → present_frame_rgba 送帧；
+// 非法输入（null 窗口 / 缓冲不足 / stride 过小）均返回 -1。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxpf/examples/window_e2e/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::damage::frame_state
+use lxui::damage::render_frame_cached
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+use lxpf::present::clear_frame
+use lxpf::present::present_frame_rgba
+use lxpf::window::window_create
+use lxpf::window::window_destroy
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("window_e2e: " + what)
+    }
+}
+
+fn main() {
+    let theme = Theme::light()
+    let red = Color::hex(0xdc3d3d)
+    let boxed = Widget::boxed(Style::default().w(40.0f32).h(20.0f32).bg(red))
+    let children: Vec<Widget> = Vec::new()
+    let root = Widget::container(Style::column().w(96.0f32).h(64.0f32).p(8.0f32), children).child(boxed)
+
+    let mut state = frame_state()
+    let mut bmp = Bitmap::filled(0, 0, Color::white())
+    let out = render_frame_cached(&root, 96.0f32, 64.0f32, &theme, 1.0f32, &mut state, &mut bmp)
+    check(out.redrawn && out.damaged == 96.0f32 * 64.0f32, "offscreen frame rendered")
+    check(bmp.width == 96 && bmp.height == 64, "offscreen bitmap sized")
+
+    let w = window_create("window_e2e", 96, 64)
+    check(w != null, "window created")
+    let cleared = clear_frame(w, 0, 0, 0)
+    let presented = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 4)
+    let null_win = present_frame_rgba(null, &bmp.pixels[..], 96, 64, 96 * 4)
+    let mut short: Vec<u8> = Vec::new()
+    short.push(0u8)
+    let short_buf = present_frame_rgba(w, &short[..], 96, 64, 96 * 4)
+    let bad_stride = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 2)
+    let destroyed = window_destroy(w)
+
+    check(cleared == 0, "clear frame")
+    check(null_win == -1, "null window rejected")
+    check(short_buf == -1, "short buffer rejected")
+    check(bad_stride == -1, "bad stride rejected")
+    check(destroyed == 0, "window destroyed")
+    println(`present=${presented} invalid=-1,-1,-1 cleared=${cleared} destroyed=${destroyed}`)
+    println("window_e2e=ok")
+}

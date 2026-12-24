@@ -2817,3 +2817,33 @@ fn stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions() {
 fn stage8_render_baseline_converts_pixels_and_diffs_bitmaps() {
     run_lxui_demo("stage8_render_baseline", &["render_baseline=ok"]);
 }
+
+#[test]
+fn stage8_window_e2e_cached_frames_draw_and_skip() {
+    run_lxui_demo("stage8_window_e2e", &["window_e2e=ok"]);
+}
+
+#[test]
+fn lxpf_window_e2e_presents_lxui_frame() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("lx-lxpf-window-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let demo = root.join("packages/lxpf/examples/window_e2e/main.lx");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&demo)
+        .current_dir(&dir)
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "window_e2e 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let expected_present = if cfg!(target_os = "macos") { "0" } else { "-1" };
+    let expected =
+        format!("present={expected_present} invalid=-1,-1,-1 cleared=0 destroyed=0\nwindow_e2e=ok");
+    assert_eq!(stdout.trim_end(), expected, "stderr:\n{stderr}");
+}

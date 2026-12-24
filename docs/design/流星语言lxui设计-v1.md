@@ -2312,7 +2312,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **自定义绘制**：`CustomPaintState`（`new_custom_paint_state`：只有 revision 变化、方块进入或离开区域时才重画，`painted`/`reset_painted`）；
 - **并行条带**：`StripParallelState`（`new_strip_parallel_state(rows, cols, threads)`：按行切条带，串行与多线程像素逐点一致，条带不重叠且覆盖全部行，`identical`/`covered_rows`/`strips`）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_partial_parallel/`（`partial_parallel=ok`，覆盖 13 组断言）与 `crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归；
-- 边界：本模块最初以纯状态机模拟像素缓冲与脏区/条带划分；阶段 0 已补格式适配与盘点（见 §7.181），阶段 1 已把六个增量重绘状态改走真实 `Bitmap`/`raster`/`damage`（见 §7.182），阶段 4 已把 `StripParallelState` 条带并行改走真实 `Bitmap` 分条带光栅（见 §7.185）。
+- 边界：本模块最初以纯状态机模拟像素缓冲与脏区/条带划分；阶段 0 已补格式适配与盘点（见 §7.181），阶段 1 已把六个增量重绘状态改走真实 `Bitmap`/`raster`/`damage`（见 §7.182），阶段 4 已把 `StripParallelState` 条带并行改走真实 `Bitmap` 分条带光栅（见 §7.185）；阶段 5 补离屏 `render_frame_cached` 与 `present_frame_rgba` 窗口端到端冒烟（见 §7.186）。
 
 ### 7.181 真实渲染接入阶段 0 基线（模拟像素格式 ↔ 预乘 RGBA8 转换 / 像素 diff / 模拟模块盘点）
 
@@ -2324,6 +2324,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4（已完成，见 §7.185） |
 | `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2（已完成，见 §7.183） |
 | `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3（已完成，见 §7.184） |
+| `damage.lx` / `lxpf::present` | 离屏帧缓存与窗口呈现端到端冒烟 | 真实预乘 RGBA8 `Bitmap` → `present_frame_rgba` | 阶段 5（已完成，见 §7.186） |
 
 - **格式适配**：`bitmap.lx` 新增 `bitmap_from_argb`（`0xAARRGGBB` 直线 alpha → 预乘 RGBA8）、`bitmap_from_rgb`（`0xRRGGBB` 不透明）、`bitmap_to_argb`、`bitmap_to_rgb`（预乘 RGBA8 → 直线/不透明 `u32`）、`bitmap_diff_count`（差异像素数，尺寸不同按较大面积计）、`bitmap_diff_rect`（差异包围矩形，尺寸不同按整张变化）；
 - **画布互转**：`partial_parallel.lx` 新增 `Canvas::to_bitmap(opaque)` 与 `canvas_from_bitmap(bmp, opaque)`，不透明画布走 `0xRRGGBB`、透明画布走 `0xAARRGGBB`；
@@ -2366,3 +2367,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **lx 共享缓冲约束**：`spawn_thread` 按值捕获、可变捕获报 E0503，不能把同一个 `&mut Bitmap` 交给多条线程并发写；因此采用「每线程独立条带位图 + 主线程拼接」，不共享可变像素缓冲；
 - **新增 getter**：`diff_pixels()`（真实 `bitmap_damage` 差异像素数）、`pixel(row, col)`（并行真实像素 `0xRRGGBB`）、`serial_pixel(row, col)`（串行真实像素）；
 - **验证**：`examples/stage8_partial_parallel/` 保留原有条带覆盖/一致性断言，并补充串行与并行 `diff_pixels == 0`、条带边界行（row 10）真实像素 `72` 与首尾像素一致断言；`crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归通过。
+
+### 7.186 真实渲染接入阶段 5 窗口端到端冒烟（离屏 render_frame_cached + present_frame_rgba）
+
+补 lxui 离屏帧缓存入口与 lxpf 窗口呈现的端到端冒烟，不依赖 winc 即可回归「渲染 → 像素 → 送帧」主路径：
+
+- **离屏帧缓存**：`damage.lx` 新增 `render_frame_cached(root, width, height, theme, scale, state, bmp)`——按逻辑尺寸与倍率计算像素尺寸，尺寸变化时重建 `Bitmap::filled(..., theme.background)`，求解布局后调用 `render_frame` 走既有 damage 跳过逻辑，返回 `FrameOutput`；
+- **lxui 冒烟**：新增示例 `packages/lxui/examples/stage8_window_e2e/`（`window_e2e=ok`），覆盖首帧全量重绘并输出真实像素、未变帧 `redrawn=false`/`damaged=0` 且 `bitmap_damage == 0`、控件变色增量重绘更新像素、窗口尺寸变化全量重绘并重建位图；
+- **窗口呈现冒烟**：新增示例 `packages/lxpf/examples/window_e2e/`（`window_e2e=ok`），把 `render_frame_cached` 产出的 `bmp.pixels` 经 `present_frame_rgba` 送入真实窗口（macOS 返回 0，其余平台 stub 返回 -1），并验证 null 窗口/缓冲不足/stride 过小均返回 -1、`clear_frame`/`window_destroy` 返回 0；
+- **验证**：`crates/lx/tests/lxui.rs::stage8_window_e2e_cached_frames_draw_and_skip` 与 `lxpf_window_e2e_presents_lxui_frame` 回归通过；`packages/lxpf/present.lx` 注释指向端到端示例。

@@ -1,0 +1,20 @@
+[package]
+name = "lxpf_window_e2e"
+version = "0.1.0"
+
+[[bin]]
+name = "window_e2e"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../../../lxui" }
+lxpf = { path = "../.." }
+
+[[ffi]]
+source = "../../ffi/platform.c"
+
+[ffi.build.target."cfg(os=macos)"]
+ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "CoreText"]
+
+[ffi.build.target."cfg(os=linux)"]
+ldflags = ["-lutil"]

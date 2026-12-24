@@ -1,0 +1,10 @@
+[package]
+name = "lxui_stage8_window_e2e"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_window_e2e"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

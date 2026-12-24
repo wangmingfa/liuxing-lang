@@ -17,6 +17,7 @@ pub extern fn clear_frame(window: Ptr<()>, r: i32, g: i32, b: i32): i32;
 
 /// 送一帧 RGBA8 像素切片到窗口（`data` 长度至少 `width * height * 4`，按 `stride` 行步进）。
 /// 与 `present_frame` 同语义，但以借用切片传递像素；C 侧展开为 data/len 对并校验长度。
+/// 端到端冒烟见 `packages/lxpf/examples/window_e2e/`（lxui 离屏帧 → 窗口送帧）。
 /// TODO(linux): cairo_image_surface_create_for_data
 /// TODO(windows): StretchDIBits
 #[ffi(symbol = "lxpf_present_frame_rgba", borrow = ["window", "data"])]
