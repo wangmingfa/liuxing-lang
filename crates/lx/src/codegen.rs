@@ -9896,7 +9896,7 @@ static void lx_gc_unlock(void) { if (lx_gc_mt_load()) pthread_mutex_unlock(&lx_g
 /* 安全点：mutator 在这里响应停世请求。请求在就停车，等回收者放行。
    调用约定：安全点必须放在"该操作全部写入完成之后"——停车即承诺
    之前的写对回收者可见（HB 经 park_mtx）。 */
-static void lx_gc_safepoint(void) {
+static void __attribute__((noinline)) lx_gc_safepoint(void) {
     if (!lx_gc_mt_load() || !lx_gc_tls_ready) return;
     pthread_mutex_lock(&lx_gc_park_mtx);
     if (lx_gc_want_stop) {
@@ -28447,8 +28447,15 @@ static void __N___clear(__N__ *m) {
         self.break_lvals.push(None);
         self.loop_labels.push(id);
         let mut s = self.gen_block(b);
-        // `continue` 跳到体尾：while / for 的重新求值、自增都在花括号之后，语义不变
+        // `continue` 跳到体尾：while / for 的重新求值、自增都在花括号之后，语义不变。
+        // 回边安全点：纯计算循环没有分配/运行时调用，必须在这里响应停世请求，
+        // 否则多线程下回收者会一直等不到本线程停车（见 GC 演进设计 §3 阶段 1）。
         let _ = writeln!(s, "{}lx_cont_{}: ;", self.indent(), id);
+        let _ = writeln!(
+            s,
+            "{}if (lx_gc_mt_load()) lx_gc_safepoint();",
+            self.indent()
+        );
         self.loop_labels.pop();
         self.break_lvals.pop();
         self.loop_defers.pop();
@@ -29914,11 +29921,22 @@ static void __N___clear(__N__ *m) {
                 "{}for (int64_t _k{id} = 0; _k{id} < _need{id}; _k{id} += 1) {{",
                 ind3
             );
+            let _ = writeln!(
+                out,
+                "{}if ((_k{id} & 1023) == 0 && lx_gc_mt_load()) lx_gc_safepoint();",
+                ind4
+            );
             let _ = writeln!(out, "{}_p{id}[_k{id}] = ({et})(_i0{id} + _k{id});", ind4);
             let _ = writeln!(out, "{}}}", ind3);
             let _ = writeln!(out, "{}{i_slot} = _i0{id} + _need{id};", ind3);
         } else {
+            let _ = writeln!(out, "{}int64_t _c{id} = 0;", ind3);
             let _ = writeln!(out, "{}while ({i_slot} {cmp} _lim{id}) {{", ind3);
+            let _ = writeln!(
+                out,
+                "{}if ((_c{id}++ & 1023) == 0 && lx_gc_mt_load()) lx_gc_safepoint();",
+                ind4
+            );
             let _ = writeln!(out, "{}{et} _x{id} = {ax};", ind4);
             let _ = writeln!(out, "{}*_p{id}++ = _x{id};", ind4);
             let _ = writeln!(out, "{}{i_slot} = {i_slot} + 1;", ind4);
@@ -32289,6 +32307,7 @@ static void __N___clear(__N__ *m) {
             code.push_str(&self.gen_block(b));
             self.depth -= 1;
             let _ = writeln!(code, "lx_cont_{}: ;", id);
+            let _ = writeln!(code, "    if (lx_gc_mt_load()) lx_gc_safepoint();");
             self.loop_labels.pop();
             code.push_str(&format!("    }}\nlx_brk_{}: ;\n    (void)0;\n}})", id));
             self.break_lvals.pop();
@@ -32322,6 +32341,7 @@ static void __N___clear(__N__ *m) {
         code.push_str(&self.gen_block(b));
         self.depth -= 1;
         let _ = writeln!(code, "lx_cont_{}: ;", id);
+        let _ = writeln!(code, "    if (lx_gc_mt_load()) lx_gc_safepoint();");
         self.loop_labels.pop();
         let _ = writeln!(code, "    }}");
         let _ = writeln!(code, "lx_brk_{}: ;", id);
@@ -46206,7 +46226,7 @@ fn main() {
         // 等 parked + 执行器安全阻塞到齐才开始扫；mutator 在每次 GC 操作
         // 的出口响应请求（写完缓冲再停车，杜绝 alloc→keep 空窗被收）。
         assert!(
-            c.contains("static void lx_gc_safepoint(void)"),
+            c.contains("__attribute__((noinline)) lx_gc_safepoint(void)"),
             "缺少安全点函数"
         );
         assert!(
