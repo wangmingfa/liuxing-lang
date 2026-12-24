@@ -21,7 +21,7 @@ fn bench_vec_fill(b: &mut Bench) {
             i = i + 1
         }
         let _ = black_box(&xs)
-        xs[999]
+        xs[xs.len() - 1]
     })
 }
 

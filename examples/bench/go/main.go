@@ -215,7 +215,7 @@ func runBenches(b *Bench) {
 			},
 			func(xs []string) uint64 {
 				slices.Sort(xs)
-				blackBoxAny(xs)
+				blackBoxStringSlice(xs)
 				return uint64(len(xs[0]))
 			},
 		)
@@ -232,7 +232,7 @@ func runBenches(b *Bench) {
 		})
 		b.Bench("str/split 256", func() uint64 {
 			parts := strings.Split(text, " ")
-			blackBoxAny(parts)
+			blackBoxStringSlice(parts)
 			return uint64(len(parts)) + uint64(len(parts[0]))
 		})
 	}
@@ -245,7 +245,7 @@ func runBenches(b *Bench) {
 				for i := int64(0); i < 1000; i++ {
 					xs = append(xs, i)
 				}
-				blackBoxAny(xs)
+				blackBoxI64Slice(xs)
 				return uint64(xs[len(xs)-1])
 			},
 		)

@@ -269,7 +269,7 @@ fn run_benches(b: &mut Bench) {
                     i += 1;
                 }
                 black_box(&xs);
-                xs[999]
+                xs[xs.len() - 1]
             },
         );
         let _ = b.bench_batched(

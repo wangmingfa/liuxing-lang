@@ -66,11 +66,17 @@ MoonBit 为 `Array::make(1000, 0L)`），`sort/256 str` 都用字符串长度作
 
 | 负载 | 保活方式 | 返回值依赖 |
 | --- | --- | --- |
-| `vec/push 1k i64` | Lx/Rust `black_box(&xs)`、Go `blackBoxAny(xs)` | `xs[999]` |
-| `map/insert 1k` | Lx/Rust `black_box(&m)`、Go `blackBoxAny(m)`、MoonBit 闭包内释放 | `len + m[999]` |
-| `str/split 256` | Lx/Rust `black_box(&parts)`、Go `blackBoxAny(parts)`、MoonBit 闭包内释放 | `len + parts[0].len()` |
-| `sort/*`、`vec/sort *` i64 | Lx/Rust `black_box(&xs)`、Go `blackBoxI64Slice(xs)`、MoonBit 闭包内释放 | `xs[0] + xs[last]` |
-| `sort/256 str` | 同上 | `xs[0].len()` |
+| `vec/push 1k i64` | Lx/Rust `black_box(&xs)`、Go `blackBoxI64Slice(xs)`、MoonBit `keep_i64_array(xs)` | `xs[last]`（最后一个 push 进去的值） |
+| `map/insert 1k` | Lx/Rust `black_box(&m)`、Go `blackBoxAny(m)`、MoonBit `keep_map_i64(m)` | `len + m[999]` |
+| `str/split 256` | Lx/Rust `black_box(&parts)`、Go `blackBoxStringSlice(parts)`、MoonBit `keep_string_view_array(parts)` | `len + parts[0].len()` |
+| `sort/*`、`vec/sort *` i64 | Lx/Rust `black_box(&xs)`、Go `blackBoxI64Slice(xs)`、MoonBit `keep_i64_array(xs)` | `xs[0] + xs[last]` |
+| `sort/256 str` | Lx/Rust `black_box(&xs)`、Go `blackBoxStringSlice(xs)`、MoonBit `keep_string_array(xs)` | `xs[0].len()` |
+
+`vec/push 1k i64` 用四语典型的 `while i < 1000 { xs.push(i); i += 1 }` 循环，
+返回最后一个已 push 的元素。**注意**：该负载测的是“循环构造 Vec”的整体性能，
+Lx 代码生成对该固定形态有 `reserve + 连续区间写入` 特化，因此 Lx 的数字包含这项
+编译器优化，不能解读为单次 `Vec::push` API 的微基准；后者需要另设负载，让循环边界
+或 push 参数对编译器不可见。
 
 数据分布已分化：`sort/256 i64` 与 `sort/1k i64` 用「每 8 个元素块内逆序」的近有序序列，
 `vec/sort 256 i64` 与 `vec/sort 1k i64` 继续用 `(i * 1103515245 + 12345) % 2147483647` 的伪随机序列，

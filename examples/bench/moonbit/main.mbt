@@ -14,8 +14,42 @@ let sink_json : @ref.Ref[@json.Json] = @ref.Ref(@json.Json::null())
 let sink_str : @ref.Ref[String] = @ref.Ref("")
 
 ///|
+let sink_i64_array : @ref.Ref[Array[Int64]] = @ref.Ref([])
+
+///|
+let sink_string_array : @ref.Ref[Array[String]] = @ref.Ref([])
+
+///|
+let sink_string_view_array : @ref.Ref[Array[StringView]] = @ref.Ref([])
+
+///|
+let sink_map_i64 : @ref.Ref[@hashmap.HashMap[Int64, Int64]] = @ref.Ref(
+  @hashmap.HashMap([]),
+)
+
+///|
 fn keep_i64(v : Int64) -> Unit {
   sink_i64.val = v
+}
+
+///|
+fn keep_i64_array(v : Array[Int64]) -> Unit {
+  sink_i64_array.val = v
+}
+
+///|
+fn keep_string_array(v : Array[String]) -> Unit {
+  sink_string_array.val = v
+}
+
+///|
+fn keep_string_view_array(v : Array[StringView]) -> Unit {
+  sink_string_view_array.val = v
+}
+
+///|
+fn keep_map_i64(v : @hashmap.HashMap[Int64, Int64]) -> Unit {
+  sink_map_i64.val = v
 }
 
 ///|
@@ -425,7 +459,9 @@ fn run_benches(b : Bench) -> Unit {
         m.set(i.to_int64(), i.to_int64() * 2L)
         i = i + 1
       }
-      m.length().to_int64() + m.get_or_default(999L, 0L)
+      let r = m.length().to_int64() + m.get_or_default(999L, 0L)
+      keep_map_i64(m)
+      r
     },
     keep_i64,
   )
@@ -452,7 +488,9 @@ fn run_benches(b : Bench) -> Unit {
     () => build_near_sorted(256),
     xs => {
       xs.sort()
-      xs[0] + xs[xs.length() - 1]
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
     },
     keep_i64,
   )
@@ -462,7 +500,9 @@ fn run_benches(b : Bench) -> Unit {
     () => build_near_sorted(1000),
     xs => {
       xs.sort()
-      xs[0] + xs[xs.length() - 1]
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
     },
     keep_i64,
   )
@@ -480,7 +520,9 @@ fn run_benches(b : Bench) -> Unit {
     },
     xs => {
       xs.sort()
-      xs[0].length().to_int64()
+      let r = xs[0].length().to_int64()
+      keep_string_array(xs)
+      r
     },
     keep_i64,
   )
@@ -503,7 +545,9 @@ fn run_benches(b : Bench) -> Unit {
     "str/split 256",
     () => {
       let parts = text.split(" ").collect()
-      parts.length().to_int64() + parts[0].length().to_int64()
+      let r = parts.length().to_int64() + parts[0].length().to_int64()
+      keep_string_view_array(parts)
+      r
     },
     keep_i64,
   )
@@ -519,7 +563,9 @@ fn run_benches(b : Bench) -> Unit {
         xs.push(i)
         i = i + 1L
       }
-      xs[xs.length() - 1]
+      let r = xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
     },
     keep_i64,
   )
@@ -529,7 +575,9 @@ fn run_benches(b : Bench) -> Unit {
     () => build_vec(256),
     xs => {
       xs.sort()
-      xs[0] + xs[xs.length() - 1]
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
     },
     keep_i64,
   )
@@ -539,7 +587,9 @@ fn run_benches(b : Bench) -> Unit {
     () => build_vec(1000),
     xs => {
       xs.sort()
-      xs[0] + xs[xs.length() - 1]
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
     },
     keep_i64,
   )
