@@ -834,6 +834,8 @@ pub struct Codegen {
     closure_types: Vec<String>,
     /// C11：根区间标记的编号，避免嵌套作用域变量名冲突
     gc_id: usize,
+    /// GC 演进设计 §3 阶段 2：块级根活跃性分析栈（栈顶是正在生成的块）
+    gc_live: Vec<GcLiveness>,
     vec_order: Vec<CTy>,
     vecs: std::collections::HashSet<String>,
     rawbuf_order: Vec<CTy>,
@@ -1482,6 +1484,522 @@ fn block_needs_frame_loop(b: &Block) -> bool {
     !b.stmts.iter().all(stmt_is_loop_fast)
 }
 
+// ---- GC 根活跃性收窄（GC 演进设计 §3 阶段 2）------------------------------
+//
+// 块级语句序列的保守活跃性分析：只记录「变量名最后出现在哪条顶层语句」，
+// 以及哪些名字不能提前释放（被闭包/任务体捕获、被取址、出现在 defer /
+// errdefer 里）。分析只用于把「最后一次使用之后」的根槽从常驻根集合里
+// 摘掉，不改变任何语义；判不准一律不释放（超额存活是安全的）。
+
+#[derive(Default)]
+struct GcLiveness {
+    /// 只有 `gen_block_impl_ctx` 的块语句序列才置 true；其余块生成入口压
+    /// 一个 disabled 条目，防止内层 `let` 误登记到外层块。
+    active: bool,
+    last_use: HashMap<String, usize>,
+    unsafe_names: HashSet<String>,
+    disable_all: bool,
+    cur_stmt: Option<usize>,
+    cands: Vec<GcReleaseCand>,
+}
+
+struct GcReleaseCand {
+    name: String,
+    slot: String,
+    decl_idx: usize,
+}
+
+impl GcLiveness {
+    fn disabled() -> Self {
+        Self::default()
+    }
+
+    fn record_use(&mut self, name: &str, idx: usize) {
+        let e = self.last_use.entry(name.to_string()).or_insert(idx);
+        if idx > *e {
+            *e = idx;
+        }
+    }
+
+    fn mark_unsafe(&mut self, name: &str) {
+        self.unsafe_names.insert(name.to_string());
+    }
+}
+
+fn analyze_gc_liveness(b: &Block) -> GcLiveness {
+    let mut live = GcLiveness {
+        active: true,
+        ..Default::default()
+    };
+    for (i, st) in b.stmts.iter().enumerate() {
+        liveness_stmt(st, i, &mut live);
+    }
+    live
+}
+
+fn liveness_stmt(st: &Stmt, idx: usize, live: &mut GcLiveness) {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => {
+            liveness_expr(init, idx, live);
+            liveness_pat(pat, idx, live);
+        }
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+            let mut names = Vec::new();
+            collect_expr_names(e, &mut names);
+            for n in names {
+                live.mark_unsafe(&n);
+            }
+        }
+        StmtKind::Assign { place, value, .. } => {
+            liveness_expr(place, idx, live);
+            liveness_expr(value, idx, live);
+        }
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => liveness_expr(e, idx, live),
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+        StmtKind::While { cond, body } => {
+            liveness_expr(cond, idx, live);
+            liveness_block(body, idx, live);
+        }
+        StmtKind::Loop(body) => liveness_block(body, idx, live),
+        StmtKind::For {
+            pat,
+            index_pat,
+            iter,
+            body,
+        } => {
+            liveness_expr(iter, idx, live);
+            liveness_pat(pat, idx, live);
+            if let Some(ip) = index_pat {
+                liveness_pat(ip, idx, live);
+            }
+            liveness_block(body, idx, live);
+        }
+        StmtKind::Expr { expr, .. } => liveness_expr(expr, idx, live),
+    }
+}
+
+/// 嵌套块里的所有语句都发生在外层同一条语句的执行期间，因此统一记在外层
+/// 语句下标 `idx` 上；嵌套块自己的释放由它自己的 `gen_block_impl_ctx` 负责。
+fn liveness_block(b: &Block, idx: usize, live: &mut GcLiveness) {
+    if live.disable_all {
+        return;
+    }
+    for st in &b.stmts {
+        liveness_stmt(st, idx, live);
+    }
+}
+
+fn liveness_pat(pat: &Pat, idx: usize, live: &mut GcLiveness) {
+    match pat {
+        Pat::Wild | Pat::Binding(..) => {}
+        Pat::Literal(e) => liveness_expr(e, idx, live),
+        Pat::Tuple(ps) | Pat::Or(ps) => {
+            for p in ps {
+                liveness_pat(p, idx, live);
+            }
+        }
+        Pat::Struct { fields, .. } => {
+            for (_, p) in fields {
+                liveness_pat(p, idx, live);
+            }
+        }
+        Pat::Variant { fields, .. } => {
+            if let Some(ps) = fields {
+                for p in ps {
+                    liveness_pat(p, idx, live);
+                }
+            }
+        }
+        Pat::Array { items, .. } => {
+            for p in items {
+                liveness_pat(p, idx, live);
+            }
+        }
+        Pat::JsonObject { fields, .. } => {
+            for (k, _, p) in fields {
+                if let JsonPatKey::Path(path, _) = k
+                    && let Some(n) = path.first()
+                {
+                    live.record_use(n, idx);
+                }
+                liveness_pat(p, idx, live);
+            }
+        }
+        Pat::As { pat, .. } => liveness_pat(pat, idx, live),
+        Pat::With { pat, defaults } => {
+            liveness_pat(pat, idx, live);
+            for (_, e, _) in defaults {
+                liveness_expr(e, idx, live);
+            }
+        }
+    }
+}
+
+fn liveness_expr(e: &Expr, idx: usize, live: &mut GcLiveness) {
+    if live.disable_all {
+        return;
+    }
+    match &e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_) => {}
+        ExprKind::Path(p) => {
+            if let Some(n) = p.first() {
+                live.record_use(n, idx);
+            }
+        }
+        ExprKind::GenericPath { path, .. } => {
+            if let Some(n) = path.first() {
+                live.record_use(n, idx);
+            }
+        }
+        ExprKind::SelfExpr => live.record_use("self", idx),
+        ExprKind::Unary { op, expr } => {
+            if matches!(op, UnOp::Ref | UnOp::RefMut) {
+                // 取址后指针可能逃出本语句（借用/FFI），保守不提前释放
+                let mut names = Vec::new();
+                collect_expr_names(expr, &mut names);
+                for n in names {
+                    live.mark_unsafe(&n);
+                }
+            }
+            liveness_expr(expr, idx, live);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            liveness_expr(lhs, idx, live);
+            liveness_expr(rhs, idx, live);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            liveness_expr(callee, idx, live);
+            for a in args {
+                liveness_expr(a, idx, live);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            liveness_expr(base, idx, live);
+            liveness_expr(index, idx, live);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            liveness_expr(base, idx, live);
+            if let Some(x) = lo {
+                liveness_expr(x, idx, live);
+            }
+            if let Some(x) = hi {
+                liveness_expr(x, idx, live);
+            }
+        }
+        ExprKind::Field { base, .. } => liveness_expr(base, idx, live),
+        ExprKind::Try(inner) | ExprKind::Cast { expr: inner, .. } | ExprKind::Group(inner) => {
+            liveness_expr(inner, idx, live)
+        }
+        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+            liveness_expr(operand, idx, live);
+            liveness_block(block, idx, live);
+        }
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for i in items {
+                liveness_expr(i, idx, live);
+            }
+        }
+        ExprKind::JsonObject(fields) => {
+            for (_, v) in fields {
+                liveness_expr(v, idx, live);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            liveness_expr(elem, idx, live);
+            liveness_expr(count, idx, live);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) => liveness_block(b, idx, live),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            liveness_expr(cond, idx, live);
+            liveness_block(then_block, idx, live);
+            if let Some(el) = else_ {
+                liveness_expr(el, idx, live);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            liveness_expr(scrutinee, idx, live);
+            for arm in arms {
+                liveness_pat(&arm.pat, idx, live);
+                if let Some(g) = &arm.guard {
+                    liveness_expr(g, idx, live);
+                }
+                liveness_expr(&arm.body, idx, live);
+            }
+        }
+        ExprKind::Closure { body, .. } => {
+            // 闭包体里出现的名字都是被捕获的外层变量（或闭包自己的局部量，
+            // 按名保守排除）；捕获指针指向外层槽位，不能提前摘根。
+            let mut names = Vec::new();
+            match body {
+                ClosureBody::Expr(x) => collect_expr_names(x, &mut names),
+                ClosureBody::Block(b) => collect_block_names(b, &mut names),
+            }
+            for n in names {
+                live.mark_unsafe(&n);
+            }
+        }
+        ExprKind::SpawnThread { body }
+        | ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body } => {
+            let mut names = Vec::new();
+            collect_expr_names(body, &mut names);
+            for n in names {
+                live.mark_unsafe(&n);
+            }
+        }
+        ExprKind::TaskGroup { body } => liveness_block(body, idx, live),
+        ExprKind::Await { base } => liveness_expr(base, idx, live),
+        ExprKind::StructLit { fields, rest, .. } => {
+            for f in fields {
+                match &f.value {
+                    Some(v) => liveness_expr(v, idx, live),
+                    None => live.record_use(&f.name, idx),
+                }
+            }
+            if let Some(r) = rest {
+                liveness_expr(r, idx, live);
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                liveness_expr(x, idx, live);
+            }
+            if let Some(x) = hi {
+                liveness_expr(x, idx, live);
+            }
+        }
+        ExprKind::Dsl { .. } => {
+            // DSL 展开前的原始片段里可能引用局部量，无法静态判断，整块不收窄
+            live.disable_all = true;
+        }
+    }
+}
+
+/// 收集表达式里出现的所有变量名（用于闭包捕获 / 取址 / defer 的保守排除）。
+/// 只做超集收集：多收一个名字只会让该变量不提前释放，不会漏收。
+fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Dsl { .. } => {}
+        ExprKind::Path(p) => {
+            if let Some(n) = p.first() {
+                out.push(n.clone());
+            }
+        }
+        ExprKind::GenericPath { path, .. } => {
+            if let Some(n) = path.first() {
+                out.push(n.clone());
+            }
+        }
+        ExprKind::SelfExpr => out.push("self".to_string()),
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Group(expr)
+        | ExprKind::Field { base: expr, .. } => collect_expr_names(expr, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_expr_names(lhs, out);
+            collect_expr_names(rhs, out);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            collect_expr_names(callee, out);
+            for a in args {
+                collect_expr_names(a, out);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            collect_expr_names(base, out);
+            collect_expr_names(index, out);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            collect_expr_names(base, out);
+            if let Some(x) = lo {
+                collect_expr_names(x, out);
+            }
+            if let Some(x) = hi {
+                collect_expr_names(x, out);
+            }
+        }
+        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+            collect_expr_names(operand, out);
+            collect_block_names(block, out);
+        }
+        ExprKind::Tuple(items) | ExprKind::Array(items) => {
+            for i in items {
+                collect_expr_names(i, out);
+            }
+        }
+        ExprKind::JsonObject(fields) => {
+            for (_, v) in fields {
+                collect_expr_names(v, out);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            collect_expr_names(elem, out);
+            collect_expr_names(count, out);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            collect_block_names(b, out);
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            collect_expr_names(cond, out);
+            collect_block_names(then_block, out);
+            if let Some(el) = else_ {
+                collect_expr_names(el, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_names(scrutinee, out);
+            for arm in arms {
+                collect_pat_names(&arm.pat, out);
+                if let Some(g) = &arm.guard {
+                    collect_expr_names(g, out);
+                }
+                collect_expr_names(&arm.body, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => match body {
+            ClosureBody::Expr(x) => collect_expr_names(x, out),
+            ClosureBody::Block(b) => collect_block_names(b, out),
+        },
+        ExprKind::SpawnThread { body }
+        | ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body } => collect_expr_names(body, out),
+        ExprKind::Await { base } => collect_expr_names(base, out),
+        ExprKind::StructLit { fields, rest, .. } => {
+            for f in fields {
+                match &f.value {
+                    Some(v) => collect_expr_names(v, out),
+                    None => out.push(f.name.clone()),
+                }
+            }
+            if let Some(r) = rest {
+                collect_expr_names(r, out);
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                collect_expr_names(x, out);
+            }
+            if let Some(x) = hi {
+                collect_expr_names(x, out);
+            }
+        }
+    }
+}
+
+fn collect_block_names(b: &Block, out: &mut Vec<String>) {
+    for st in &b.stmts {
+        match &st.kind {
+            StmtKind::Let { pat, init, .. } => {
+                collect_expr_names(init, out);
+                collect_pat_names(pat, out);
+            }
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => collect_expr_names(e, out),
+            StmtKind::Assign { place, value, .. } => {
+                collect_expr_names(place, out);
+                collect_expr_names(value, out);
+            }
+            StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => collect_expr_names(e, out),
+            StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => {}
+            StmtKind::While { cond, body } => {
+                collect_expr_names(cond, out);
+                collect_block_names(body, out);
+            }
+            StmtKind::Loop(body) => collect_block_names(body, out),
+            StmtKind::For {
+                pat,
+                index_pat,
+                iter,
+                body,
+            } => {
+                collect_expr_names(iter, out);
+                collect_pat_names(pat, out);
+                if let Some(ip) = index_pat {
+                    collect_pat_names(ip, out);
+                }
+                collect_block_names(body, out);
+            }
+            StmtKind::Expr { expr, .. } => collect_expr_names(expr, out),
+        }
+    }
+}
+
+fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
+    match pat {
+        Pat::Wild => {}
+        Pat::Binding(name, _) => out.push(name.clone()),
+        Pat::Literal(e) => collect_expr_names(e, out),
+        Pat::Tuple(ps) | Pat::Or(ps) => {
+            for p in ps {
+                collect_pat_names(p, out);
+            }
+        }
+        Pat::Struct { fields, .. } => {
+            for (n, p) in fields {
+                out.push(n.clone());
+                collect_pat_names(p, out);
+            }
+        }
+        Pat::Variant { fields, .. } => {
+            if let Some(ps) = fields {
+                for p in ps {
+                    collect_pat_names(p, out);
+                }
+            }
+        }
+        Pat::Array {
+            items, rest_name, ..
+        } => {
+            for p in items {
+                collect_pat_names(p, out);
+            }
+            if let Some((n, _)) = rest_name {
+                out.push(n.clone());
+            }
+        }
+        Pat::JsonObject { fields, .. } => {
+            for (k, _, p) in fields {
+                if let JsonPatKey::Path(path, _) = k
+                    && let Some(n) = path.first()
+                {
+                    out.push(n.clone());
+                }
+                collect_pat_names(p, out);
+            }
+        }
+        Pat::As { pat, name, .. } => {
+            collect_pat_names(pat, out);
+            out.push(name.clone());
+        }
+        Pat::With { pat, defaults } => {
+            collect_pat_names(pat, out);
+            for (n, e, _) in defaults {
+                out.push(n.clone());
+                collect_expr_names(e, out);
+            }
+        }
+    }
+}
+
 fn stmt_is_loop_fast(st: &Stmt) -> bool {
     match &st.kind {
         StmtKind::Let { .. }
@@ -1904,6 +2422,7 @@ fn generate_inner_full(
         lambdas: Vec::new(),
         closure_types: Vec::new(),
         gc_id: 0,
+        gc_live: Vec::new(),
         vec_order: Vec::new(),
         vecs: std::collections::HashSet::new(),
         rawbuf_order: Vec::new(),
@@ -10561,6 +11080,62 @@ static inline __attribute__((always_inline)) size_t lx_gc_push(void *base, size_
 static inline void lx_gc_pop_to(size_t top) {
     lx_gc_tls *t = &lx_gc_t;
     if (top < t->top) t->top = top;
+    if (lx_gc_mt_load()) lx_gc_safepoint();
+}
+
+/* GC 演进设计 §3 阶段 2：编译期根活跃性收窄。
+   局部量最后一次使用之后，把它对应的根条目从根栈里摘掉（按槽位地址找到
+   条目、左移覆盖）。只影响驻留量，不影响正确性：找不到条目（没登记或已
+   随作用域弹出）直接返回；影子标记栈的 top 同步左移，保证后续 scope_pop
+   仍按原边界还原。只在语句边界调用，此时没有内层作用域在栈上。
+
+   同时清掉 keepbuf 里与槽位值相同的条目：函数返回的托管值会在作用域 pop
+   时被 `lx_gc_keep_region` 按值兜进调用方的 keepbuf（保到调用方块尾），
+   只摘根不摘它，值仍然活着，收窄就没有效果。keepbuf 条目是保守兜底，
+   去掉一个与已释放槽位值相同的条目不会让仍被其它根/keep 引用的对象被误收。 */
+static void lx_gc_keep_drop_ptr(lx_gc_tls *t, void *p) {
+    if (!p) return;
+    size_t r = 0;
+    while (r < t->keep_n) {
+        if (t->keepbuf[r] != p) {
+            r += 1;
+            continue;
+        }
+        for (size_t j = r + 1; j < t->keep_n; j += 1) t->keepbuf[j - 1] = t->keepbuf[j];
+        t->keep_n -= 1;
+        for (size_t k = 0; k < t->msp; k += 1) {
+            if (t->mstack[k].keep > r) t->mstack[k].keep -= 1;
+        }
+    }
+}
+
+static void lx_gc_root_release(void *slot) {
+    if (!LX_GC_ON || !slot) return;
+    if (!lx_gc_tls_ready) return;
+    lx_gc_tls *t = &lx_gc_t;
+    size_t i = t->top;
+    while (i > 0) {
+        i -= 1;
+        if (t->rb[i] == slot) break;
+    }
+    if (i >= t->top || t->rb[i] != slot) return;
+    void *base = t->rb[i];
+    size_t words = t->rw[i];
+    for (size_t j = i + 1; j < t->top; j += 1) {
+        t->rb[j - 1] = t->rb[j];
+        t->rw[j - 1] = t->rw[j];
+    }
+    t->top -= 1;
+    for (size_t k = 0; k < t->msp; k += 1) {
+        if (t->mstack[k].top > i) t->mstack[k].top -= 1;
+    }
+    if (base && words > 0) {
+        const void *const *w = (const void *const *)base;
+        for (size_t k = 0; k < words; k += 1) {
+            void *p = (void *)w[k];
+            if (p) lx_gc_keep_drop_ptr(t, p);
+        }
+    }
     if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
@@ -21666,6 +22241,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
     /// 语句序列的状态机发射（不带 `case 0` 开关）：展平后的 `task_group`
     /// 组体与函数体/任务体顶层语句走同一套生成，挂起点照样切 `case`。
     fn gen_sm_stmts(&mut self, stmts: &[Stmt], ret: CTy, fname: &str, s: &mut String) {
+        // 状态机体的局部量在 env 里、不登记栈根，活跃性收窄不适用
+        self.gc_live.push(GcLiveness::disabled());
         let n = stmts.len();
         for (i, st) in stmts.iter().enumerate() {
             // 块尾值：最后一条未带分号的表达式语句（Block 只含 stmts）
@@ -21728,6 +22305,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 _ => s.push_str(&self.gen_stmt(st)),
             }
         }
+        self.gc_live.pop();
         let _ = fname;
     }
 
@@ -23574,9 +24152,11 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_block = self.block_id;
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
+        self.gc_live.push(GcLiveness::disabled());
         for st in &body.stmts {
             let _ = self.gen_stmt(st);
         }
+        self.gc_live.pop();
         let defers = self.defers.pop().unwrap_or_default();
         let drops = self.cleanups.pop().unwrap_or_default();
         let has_err = defers.iter().any(|d| d.is_error);
@@ -23613,6 +24193,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.defers.push(Vec::new());
         self.cleanups.push(Vec::new());
         self.gc_scope(&mut out);
+        self.gc_live.push(GcLiveness::disabled());
         for st in &body.stmts {
             let code = self.gen_stmt(st);
             // §7.3 的语句级保护边界：站点按语句位置登记（`note = drop-stmt`）
@@ -23630,6 +24211,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 out.push_str("    if (lx_panicking) goto _lx_drop_cleanup;\n");
             }
         }
+        self.gc_live.pop();
         let body_defers = self.defers.pop().unwrap_or_default();
         let _ = self.cleanups.pop();
         self.drop_hoist = None;
@@ -26016,6 +26598,52 @@ static void __N___clear(__N__ *m) {
             "{}lx_gc_push(&{slot}, sizeof({slot}) / sizeof(void *));",
             self.indent()
         );
+    }
+
+    /// GC 演进设计 §3 阶段 2：登记一个可提前摘根的局部量候选。
+    /// 只收「需要根、但没有显式析构清理」的类型：带析构的局部量在块尾还要
+    /// 按原值释放，提前摘根会让回收器先收走对象、析构再碰悬垂指针。
+    fn gc_register_candidate(&mut self, name: &str, slot: &str, t: &CTy) {
+        if !self.needs_root(t) || self.needs_release(t) {
+            return;
+        }
+        let Some(live) = self.gc_live.last_mut() else {
+            return;
+        };
+        if !live.active || live.disable_all {
+            return;
+        }
+        let Some(decl_idx) = live.cur_stmt else {
+            return;
+        };
+        live.cands.push(GcReleaseCand {
+            name: name.to_string(),
+            slot: slot.to_string(),
+            decl_idx,
+        });
+    }
+
+    /// 在块内第 `idx` 条顶层语句之后，为「最后一次使用就在这条语句」的
+    /// 候选局部量发射摘根调用。
+    fn gc_emit_releases(&mut self, s: &mut String, idx: usize) {
+        let Some(live) = self.gc_live.last() else {
+            return;
+        };
+        if !live.active || live.disable_all {
+            return;
+        }
+        let mut slots = Vec::new();
+        for c in &live.cands {
+            if c.decl_idx < idx
+                && live.last_use.get(&c.name) == Some(&idx)
+                && !live.unsafe_names.contains(&c.name)
+            {
+                slots.push(c.slot.clone());
+            }
+        }
+        for slot in slots {
+            let _ = writeln!(s, "{}lx_gc_root_release(&{slot});", self.indent());
+        }
     }
 
     /// C11：该类型的值里是否可能出现托管指针（闭包环境 / 捕获单元地址）。
@@ -28981,6 +29609,13 @@ static void __N___clear(__N__ *m) {
             !self.block_needs_frame_general(b)
         };
         let frameless = no_frame && pending_body_drops.is_empty() && pending_arm_drops.is_empty();
+        // GC 演进设计 §3 阶段 2：本块顶层语句序列的根活跃性分析。空帧块不登记
+        // 任何根，压一个 disabled 条目防止内层 `let` 误登记到外层块。
+        self.gc_live.push(if frameless {
+            GcLiveness::disabled()
+        } else {
+            analyze_gc_liveness(b)
+        });
         // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
         // （GNU 语句表达式内部：`goto` 不能跳进去）仍旧逐块压栈。
         let one_frame = self.fn_frame.single && self.fn_frame.region == 0;
@@ -29034,6 +29669,9 @@ static void __N___clear(__N__ *m) {
         let n = b.stmts.len();
         for (i, st) in b.stmts.iter().enumerate() {
             let is_last = i + 1 == n;
+            if let Some(live) = self.gc_live.last_mut() {
+                live.cur_stmt = Some(i);
+            }
             if is_last {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
                     if let Some((dest, ty)) = value_out {
@@ -29075,7 +29713,21 @@ static void __N___clear(__N__ *m) {
                 }
             }
             s.push_str(&self.gen_stmt(st));
+            if let Some(live) = self.gc_live.last_mut() {
+                live.cur_stmt = None;
+            }
+            // 最后一次使用之后提前摘根：块尾最后一条语句紧跟着 scope_pop，
+            // 没有收益；`return`/`break`/`continue` 之后是死代码，也跳过。
+            if !is_last
+                && !matches!(
+                    st.kind,
+                    StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue
+                )
+            {
+                self.gc_emit_releases(&mut s, i);
+            }
         }
+        self.gc_live.pop();
         let fr = self.fr_stack.pop().unwrap_or(FrCtx {
             token: fr_token.clone(),
             fields: Vec::new(),
@@ -29468,6 +30120,7 @@ static void __N___clear(__N__ *m) {
         let mut val_ty = None;
         // 无期望类型时也把尾表达式收进临时量，供块尾清理之后交出（见下方）
         let mut tail_var = false;
+        self.gc_live.push(GcLiveness::disabled());
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n {
                 if let StmtKind::Expr { expr, semi: false } = &st.kind {
@@ -29498,6 +30151,7 @@ static void __N___clear(__N__ *m) {
             }
             code.push_str(&self.gen_stmt(st));
         }
+        self.gc_live.pop();
         if !gc_closed {
             self.gc_scope_close(&mut code);
         }
@@ -30175,6 +30829,7 @@ static void __N___clear(__N__ *m) {
             },
         }
         self.gc_root(&mut s, &t, &slot);
+        self.gc_register_candidate(name, &slot, &t);
         // §5.1：赋值落地才算「已初始化」，展开时只释放到这一步的槽位
         if let Some(f) = &flag {
             let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
@@ -32559,6 +33214,7 @@ static void __N___clear(__N__ *m) {
         let mut s = String::new();
         let n = b.stmts.len();
         let mut consumed = false;
+        self.gc_live.push(GcLiveness::disabled());
         for (i, st) in b.stmts.iter().enumerate() {
             if i + 1 == n {
                 if let (Some((var, want)), StmtKind::Expr { expr, semi: false }) =
@@ -32581,6 +33237,7 @@ static void __N___clear(__N__ *m) {
             }
             s.push_str(&self.gen_stmt(st));
         }
+        self.gc_live.pop();
         if target.is_some() && !consumed {
             self.err("LX0236", "`if` 分支缺少值", Span::default());
         }

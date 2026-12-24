@@ -1,6 +1,6 @@
 # 流星语言 GC 演进设计 v1
 
-> 状态：设计稿（阶段 1 待落地）
+> 状态：设计稿（阶段 1、阶段 2 已落地）
 > 日期：2026-12-24
 > 关联：`docs/design/DESIGN.md` §13–20、`docs/tutorial/18.runtime.md` §18.4、
 > `crates/lx/src/codegen.rs` 内嵌 C runtime
@@ -26,7 +26,7 @@
 | 标记精度 | 按 payload 逐字扫描（保守扫描堆内字，对象本身精确可知） | `lx_gc_mark_word` / `lx_gc_scan` |
 | 对象识别 | 对象表 `lx_gc_objs` + 按起点排序的二分索引 `lx_gc_build_starts` / `lx_gc_find_containing` | 同上 |
 | 根 | 编译期显式登记的栈槽区间（`lx_gc_push` / `lx_gc_keep` / `lx_gc_scope_push`）+ 全局根槽 + 刚分配对象按值兜根 | `lx_gc_mark_all` |
-| 根生命周期 | 词法作用域式：块进入 `scope_push`、每条出口 `scope_pop`；函数形参/帧值槽常驻到函数返回 | `gen_block_impl` / `emit_param_decls` |
+| 根生命周期 | 词法作用域式：块进入 `scope_push`、每条出口 `scope_pop`；阶段 2 起对块内普通 `let` 绑定做保守活跃性分析，最后一次使用后 `lx_gc_root_release` 提前摘根；函数形参/帧值槽常驻到函数返回 | `gen_block_impl_ctx` / `gc_emit_releases` / `lx_gc_root_release` |
 | 安全点 | 分配、`keep`/`scope_pop`、运行时调用等 GC 操作点；多线程阻塞等待点 | `lx_gc_safepoint` |
 | 停世 | STW：请求 → 等 `parked + safe_blocked >= others` → 持 `alloc_mtx` 回收 → 放行 | `lx_gc_collect_stw` |
 | 触发 | 自适应阈值 `H_next = committed + max(committed × 50%, 1MiB)`，另支持 `LX_GC_MAX_HEAP` | `lx_gc_collect_locked` / `lx_gc_alloc_slow` |
@@ -73,9 +73,8 @@
 - 是否真缺口：**不是正确性缺口**，是内存驻留偏高。对长循环里逐轮创建临时对象的
   场景，如果临时对象绑定在循环外作用域或函数帧值槽里，会延迟回收；但循环体本身
   每轮有 `scope_push/pop`，块内临时量在轮末释放。教程 §18.4 已如实说明。
-- 结论：**阶段 2 可选**（活跃性收窄），先做阶段 1；若做，优先针对「循环体内
-  最后一次使用后即可释放」的局部量，用编译期活跃性分析把 `scope_pop` 提前，
-  不改运行时根模型。
+- 结论：**阶段 2 已落地**（活跃性收窄）：编译期块级保守活跃性分析在局部量最后
+  一次使用后提前摘根，不改运行时根模型；只影响驻留量，不影响正确性。
 
 ## 3. 阶段划分
 
@@ -127,12 +126,61 @@
   检查（引入计数器）或把 `mt` 读降为 relaxed（可见性由 `park_mtx` 保证）。
 - 回滚：删除三处插入与 `noinline` 即可，无运行时状态变更。
 
-### 阶段 2：根活跃性收窄（可选，按需）
+### 阶段 2：根活跃性收窄（已落地）
 
-- 编译期对局部量做活跃性分析，在最后一次使用后提前 `scope_pop` 或把根槽
-  移出常驻区；只影响驻留量，不影响正确性。
-- 验收：长循环临时对象驻留峰值下降（`LX_GC_STATS` 的 `live`/`peak` 对比），
-  语义回归全绿。
+**目标**：块内局部量在最后一次使用之后即可不再保活，降低长循环临时对象的
+驻留峰值；不改变根栈 LIFO 模型，也不改变 GC 的正确性边界。
+
+**编译期分析（`GcLiveness`）**：
+
+- 每个块进入 `gen_block_impl_ctx` 时做一次块级保守活跃性分析：只记录名字在
+  **顶层语句**中的最后一次出现下标 `last_use`，以及不能提前释放的名字集合
+  `unsafe_names`。
+- 嵌套块里的语句统一记到外层同一条语句的下标上；嵌套块自己的释放由它自己的
+  `gen_block_impl_ctx` 负责。空帧块（`frameless`）压 disabled 条目，不参与分析。
+- 保守排除：被闭包/`spawn` 任务体捕获、被取址（`&`/`&mut`）、出现在
+  `defer`/`errdefer` 中的名字不提前释放；`Dsl` 无法静态判断，整块禁用。
+- 非块语句循环（状态机 `gen_sm_stmts`、`gen_drop_body` 两遍、值块
+  `gen_block_value_inner`、`gen_value_body`）压 disabled 条目，防止内层 `let`
+  误登记到外层块。
+
+**候选与发射**：
+
+- 只收「需要根、但没有显式析构清理」的普通 `let` 绑定（`needs_root &&
+  !needs_release`）：带析构的局部量在块尾还要按原值释放，提前摘根会让回收器
+  先收走对象、析构再碰悬垂指针。`captured_now`（捕获单元）、状态机 `sm`、
+  `payload_home` 值槽、`drop` 提升路径当前不登记候选。
+- 在块内第 `i` 条顶层语句之后，若候选的 `decl_idx < i` 且 `last_use == i`，
+  发射 `lx_gc_root_release(&slot);`。最后一条语句紧接 `scope_pop` 不发射；
+  `return`/`break`/`continue` 之后是死代码，也不发射。
+
+**运行时（`lx_gc_root_release`）**：
+
+- 按槽位地址在 `rb[0..top)` 中定位条目，左移覆盖并 `top -= 1`，同步把
+  `mstack[k].top > i` 的条目减 1，保持作用域还原栈一致。
+- 摘根时清理 `keepbuf` 中与槽位值相同的条目（`lx_gc_keep_drop_ptr`，同步调整
+  `mstack[k].keep`）：函数返回的托管值会在 `scope_pop` 时被 `lx_gc_keep_region`
+  按值兜进调用方 `keepbuf`，只摘根不摘它，值仍然活着、收窄无效。
+- 多线程时在摘根后检查 `lx_gc_mt_load()` 并走 `lx_gc_safepoint()`。
+
+**边界与限制**：
+
+- 只覆盖普通 `let` 绑定、块顶层语句边界；`for` 绑定、`payload_home` 值槽、
+  带析构类型、状态机路径不参与收窄（保持原有作用域式根，正确性不受影响）。
+- 名字级分析对遮蔽保守处理（同名变量的使用会合并到同一个 `last_use`），只会
+  延迟释放，不会提前释放。
+- 不改变标记/回收算法与单线程分配路径；提前摘根只减少驻留量。
+
+**验收**：
+
+1. 新增 `crates/lx/tests/gc_liveness.rs`：
+   - `root_liveness_narrows_peak`：同一循环内先释放再分配 vs 先分配后使用，
+     `LX_GC_STATS` 的 `peak` 从约 2MB 降到约 1MB（`narrow_peak * 2 <= wide_peak`）。
+   - `root_liveness_preserves_semantics`：`LX_GC_THRESHOLD=1` 下覆盖结构体移动、
+     闭包捕获、`defer`、同名遮蔽、嵌套块与 `continue`/`break`，输出与语义一致。
+2. 现有 GC 相关测试全绿（`gc_safepoint`、`globals`、`ffi`、`rawbuf*`、
+   `unwind_empty_frame` 等）。
+3. 六条门禁全绿。
 
 ### 阶段 3：分代 / 增量标记（可选，需数据驱动）
 

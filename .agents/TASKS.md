@@ -40,7 +40,6 @@
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端/服务端与 mTLS 阶段 1、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项、UDP `UdpSocket`/`AsyncUdpSocket`、Unix domain socket `UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`、Unix `SOCK_DGRAM` `UnixDatagram`/`AsyncUnixDatagram`、TLS over Unix socket、HTTP over Unix socket 与 HTTP/2 over Unix socket、Unix 抽象命名空间（Linux `@name`）、Unix socket 凭据（`peer_credentials` + Linux 同步/异步 `SCM_CREDENTIALS`）均已落地，见已完成）：Windows AF_UNIX | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/design/流星语言TLS服务端与mTLS设计-v1.md`、`docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`docs/design/流星语言UDP组播广播设计-v1.md` | 12-21 TLS 服务端/mTLS 阶段 1、阶段 2a（ALPN/对端信息）、HTTPS 服务端阶段 2b（`core::http_server`）、UDP 组播/广播与 Unix 抽象命名空间已归档；验收沿用设计 v2 §6.2/§6.3、TLS 设计 v1 与 UDP/Unix 设计 v1 剩余边界 |
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
-| P3 | GC 根活跃性收窄（阶段 2，可选）：循环体内最后一次使用后提前释放根，降低长循环临时对象驻留峰值；设计见 `docs/design/流星语言GC演进设计-v1.md` §3 阶段 2 | 中 | `crates/lx/src/codegen.rs` | 12-24 阶段 1 安全点已归档；验收：`LX_GC_STATS` 的 `live`/`peak` 对比下降，GC 语义回归全绿 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 
 > 12-24 拍板：FFI v1 剩余边界不主动排期（§3 已拍板不放开；§1 均为缺 ABI/生命周期契约的缺口，有适配层绕行，按具体绑定需求再出设计稿），从待认领池移除；清单保留在 `docs/design/流星语言FFI剩余边界-v1.md`。
@@ -89,6 +88,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| GC 演进-阶段 2 根活跃性收窄（块级保守活跃性分析：普通 `let` 绑定最后一次使用后 `lx_gc_root_release` 提前摘根并清理 keepbuf；新增 `gc_liveness.rs` 回归，长循环峰值约减半；设计稿/DESIGN/教程 18.7 同步） | wangmingfa | `feat/gc-liveness` | 12-24 | `6022509` |
 | Winc lx 插件目录扁平化（`extensions/winc-lx` 自身作为插件根，修复 Winc 开发插件报「目录中需要有普通的 plugin.json 文件」；校验/打包路径同步） | doubao-agent | `fix/winc-lx-plugin-root` | 12-24 | `05f654f` |
 | Winc 声明式 lx 语言插件 MVP（`extensions/winc-lx/plugins/lx`：`lx.syntax` 高亮、`lx lsp`、Run/Check/Test/Build/Format 命令与工具栏/菜单/快捷键、`lx fmt {temp-file}`、问题匹配、snippets/locales/README；`winc plugin check` 0 error/0 warning、`winc plugin pack` 成功） | doubao-agent | `feat/winc-lx-plugin` | 12-24 | `d3a65e2` |
 | GC 演进-阶段 1 循环回边安全点（设计稿盘点：不做分代/压缩；语句式循环/值 loop 回边与 Vec push 快路径插入 `lx_gc_mt_load()` 检查，多线程纯计算长循环可响应停世，新增 `gc_safepoint.rs` 回归） | wangmingfa | `feat/gc-evolve` | 12-24 | `e55611e` |
