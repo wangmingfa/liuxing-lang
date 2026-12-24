@@ -258,10 +258,11 @@ func benchBatchedTP[S any](b *Bench, name string, tp *Throughput, setup func() S
 
 // 防止编译器把基准闭包的结果/副作用当成死代码消掉。
 var (
-	sinkU64    uint64
-	sinkAny    any
-	sinkBytes  []byte
-	sinkString string
+	sinkU64      uint64
+	sinkAny      any
+	sinkBytes    []byte
+	sinkString   string
+	sinkI64Slice []int64
 )
 
 //go:noinline
@@ -285,4 +286,11 @@ func blackBoxBytes(v []byte) []byte {
 func blackBoxString(v string) string {
 	sinkString = v
 	return v
+}
+
+// blackBoxI64Slice 直接保活切片头，避免装箱成 any 时的额外堆分配。
+//
+//go:noinline
+func blackBoxI64Slice(v []int64) {
+	sinkI64Slice = v
 }

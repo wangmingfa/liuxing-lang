@@ -347,6 +347,17 @@ fn build_vec(n : Int32) -> Array[Int64] {
 }
 
 ///|
+fn build_near_sorted(n : Int32) -> Array[Int64] {
+  let v : Array[Int64] = []
+  let mut i = 0
+  while i < n {
+    v.push(((i / 8) * 8 + (7 - i % 8)).to_int64())
+    i = i + 1
+  }
+  v
+}
+
+///|
 fn build_map(n : Int32) -> @hashmap.HashMap[Int64, Int64] {
   let m : @hashmap.HashMap[Int64, Int64] = @hashmap.HashMap([])
   let mut i = 0
@@ -414,9 +425,9 @@ fn run_benches(b : Bench) -> Unit {
         m.set(i.to_int64(), i.to_int64() * 2L)
         i = i + 1
       }
-      m.length()
+      m.length().to_int64() + m.get_or_default(999L, 0L)
     },
-    v => keep_i64(v.to_int64()),
+    keep_i64,
   )
   let base = build_map(1000)
   bench(
@@ -438,20 +449,20 @@ fn run_benches(b : Bench) -> Unit {
   bench_batched(
     b,
     "sort/256 i64",
-    () => build_vec(256),
+    () => build_near_sorted(256),
     xs => {
       xs.sort()
-      xs[0]
+      xs[0] + xs[xs.length() - 1]
     },
     keep_i64,
   )
   bench_batched(
     b,
     "sort/1k i64",
-    () => build_vec(1000),
+    () => build_near_sorted(1000),
     xs => {
       xs.sort()
-      xs[0]
+      xs[0] + xs[xs.length() - 1]
     },
     keep_i64,
   )
@@ -492,7 +503,7 @@ fn run_benches(b : Bench) -> Unit {
     "str/split 256",
     () => {
       let parts = text.split(" ").collect()
-      parts.length().to_int64()
+      parts.length().to_int64() + parts[0].length().to_int64()
     },
     keep_i64,
   )
@@ -508,7 +519,7 @@ fn run_benches(b : Bench) -> Unit {
         xs.push(i)
         i = i + 1L
       }
-      xs.length().to_int64()
+      xs[xs.length() - 1]
     },
     keep_i64,
   )
@@ -518,7 +529,7 @@ fn run_benches(b : Bench) -> Unit {
     () => build_vec(256),
     xs => {
       xs.sort()
-      xs[0]
+      xs[0] + xs[xs.length() - 1]
     },
     keep_i64,
   )
@@ -528,7 +539,7 @@ fn run_benches(b : Bench) -> Unit {
     () => build_vec(1000),
     xs => {
       xs.sort()
-      xs[0]
+      xs[0] + xs[xs.length() - 1]
     },
     keep_i64,
   )

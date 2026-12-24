@@ -14,6 +14,7 @@ fn bench_str_split(b: &mut Bench) {
     let text = "lx benchmark ".repeat(256)
     let _ = b.bench("str/split 256", () => {
         let parts: Vec<str> = text.split(" ").collect()
-        parts.len()
+        let _ = black_box(&parts)
+        parts.len() + parts[0].len()
     })
 }

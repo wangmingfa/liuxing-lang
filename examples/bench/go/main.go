@@ -108,6 +108,14 @@ func buildVec(n int64) []int64 {
 	return v
 }
 
+func buildNearSorted(n int64) []int64 {
+	v := make([]int64, 0, n)
+	for i := int64(0); i < n; i++ {
+		v = append(v, (i/8)*8+(7-i%8))
+	}
+	return v
+}
+
 func buildMap(n int64) map[int64]int64 {
 	m := make(map[int64]int64, n)
 	for i := int64(0); i < n; i++ {
@@ -167,7 +175,7 @@ func runBenches(b *Bench) {
 				m[i] = i * 2
 			}
 			blackBoxAny(m)
-			return uint64(len(m))
+			return uint64(len(m)) + uint64(m[999])
 		})
 		base := buildMap(1000)
 		b.Bench("map/lookup 1k", func() uint64 {
@@ -182,17 +190,19 @@ func runBenches(b *Bench) {
 	// bench_sort.lx
 	{
 		BenchBatched(b, "sort/256 i64",
-			func() []int64 { return buildVec(256) },
+			func() []int64 { return buildNearSorted(256) },
 			func(xs []int64) uint64 {
 				slices.Sort(xs)
-				return uint64(xs[0])
+				blackBoxI64Slice(xs)
+				return uint64(xs[0]) + uint64(xs[len(xs)-1])
 			},
 		)
 		BenchBatched(b, "sort/1k i64",
-			func() []int64 { return buildVec(1000) },
+			func() []int64 { return buildNearSorted(1000) },
 			func(xs []int64) uint64 {
 				slices.Sort(xs)
-				return uint64(xs[0])
+				blackBoxI64Slice(xs)
+				return uint64(xs[0]) + uint64(xs[len(xs)-1])
 			},
 		)
 		BenchBatched(b, "sort/256 str",
@@ -205,6 +215,7 @@ func runBenches(b *Bench) {
 			},
 			func(xs []string) uint64 {
 				slices.Sort(xs)
+				blackBoxAny(xs)
 				return uint64(len(xs[0]))
 			},
 		)
@@ -222,7 +233,7 @@ func runBenches(b *Bench) {
 		b.Bench("str/split 256", func() uint64 {
 			parts := strings.Split(text, " ")
 			blackBoxAny(parts)
-			return uint64(len(parts))
+			return uint64(len(parts)) + uint64(len(parts[0]))
 		})
 	}
 
@@ -235,21 +246,23 @@ func runBenches(b *Bench) {
 					xs = append(xs, i)
 				}
 				blackBoxAny(xs)
-				return uint64(len(xs))
+				return uint64(xs[len(xs)-1])
 			},
 		)
 		BenchBatched(b, "vec/sort 256 i64",
 			func() []int64 { return buildVec(256) },
 			func(xs []int64) uint64 {
 				slices.Sort(xs)
-				return uint64(xs[0])
+				blackBoxI64Slice(xs)
+				return uint64(xs[0]) + uint64(xs[len(xs)-1])
 			},
 		)
 		BenchBatched(b, "vec/sort 1k i64",
 			func() []int64 { return buildVec(1000) },
 			func(xs []int64) uint64 {
 				slices.Sort(xs)
-				return uint64(xs[0])
+				blackBoxI64Slice(xs)
+				return uint64(xs[0]) + uint64(xs[len(xs)-1])
 			},
 		)
 	}

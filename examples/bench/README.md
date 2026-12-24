@@ -60,4 +60,30 @@ Rust 侧是独立 Cargo 包（`examples/bench/rust/`），使用 `release` 配�
 （Lx 为 `Vec::filled(1000, 0i64)`、Go 为 `make([]int64, 1000)`、
 MoonBit 为 `Array::make(1000, 0L)`），`sort/256 str` 都用字符串长度作为标量结果。
 
+## 四语负载口径
+
+所有分配型负载都不只消费标量长度，而是同时**保活整个容器并读取元素内容**，避免被后端判成死代码：
+
+| 负载 | 保活方式 | 返回值依赖 |
+| --- | --- | --- |
+| `vec/push 1k i64` | Lx/Rust `black_box(&xs)`、Go `blackBoxAny(xs)` | `xs[999]` |
+| `map/insert 1k` | Lx/Rust `black_box(&m)`、Go `blackBoxAny(m)`、MoonBit 闭包内释放 | `len + m[999]` |
+| `str/split 256` | Lx/Rust `black_box(&parts)`、Go `blackBoxAny(parts)`、MoonBit 闭包内释放 | `len + parts[0].len()` |
+| `sort/*`、`vec/sort *` i64 | Lx/Rust `black_box(&xs)`、Go `blackBoxI64Slice(xs)`、MoonBit 闭包内释放 | `xs[0] + xs[last]` |
+| `sort/256 str` | 同上 | `xs[0].len()` |
+
+数据分布已分化：`sort/256 i64` 与 `sort/1k i64` 用「每 8 个元素块内逆序」的近有序序列，
+`vec/sort 256 i64` 与 `vec/sort 1k i64` 继续用 `(i * 1103515245 + 12345) % 2147483647` 的伪随机序列，
+两组不再重复。
+
+跨语言对比仍需留意以下系统性差异：
+
+- **析构 / 回收记账**：Rust 容器在计时语句结束前 drop，MoonBit 由引用计数在计时闭包内释放
+  （含全局 sink 替换旧值）；Go 与 Lx 由 GC 延迟回收，单次调用通常不承担释放成本。
+- **`json/parse` 数据结构**：Rust `serde_json::Value` 用 `BTreeMap + owned String`；Lx `Json::Object`
+  为 `Vec<(str, Json)>` 且字符串/数字直接切片源文本；Go 为 `map[string]any`，MoonBit 为 `@json.Json`。
+- **`json/stringify` 吞吐分母**：四语统一用输入文档字节数，而非实际输出字节数（当前文档输出长度一致）。
+- **执行模型**：Lx 每个 `#[bench]` 单独起进程，其余三语单进程连跑，warmup 可缓解但不完全等价。
+- **Go `json/parse` setup**：返回 `[]byte`，`string → []byte` 转换在计时区外。
+
 `bench_str.lx` 等文件也可由 `lx test` 之外的 `lx check examples/bench` 正常检查；`#[bench]` 函数不会被 `lx run` 调用。

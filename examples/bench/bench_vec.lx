@@ -20,7 +20,8 @@ fn bench_vec_fill(b: &mut Bench) {
             xs.push(i)
             i = i + 1
         }
-        xs.len()
+        let _ = black_box(&xs)
+        xs[999]
     })
 }
 
@@ -29,11 +30,13 @@ fn bench_vec_sort(b: &mut Bench) {
     let _ = b.bench_batched("vec/sort 256 i64", (): Vec<i64> => build_vec(256), (v: Vec<i64>) => {
         let mut xs = v
         xs.sort()
-        xs[0]
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
     })
     let _ = b.bench_batched("vec/sort 1k i64", (): Vec<i64> => build_vec(1000), (v: Vec<i64>) => {
         let mut xs = v
         xs.sort()
-        xs[0]
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
     })
 }

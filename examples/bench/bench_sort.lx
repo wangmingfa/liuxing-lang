@@ -5,7 +5,7 @@ fn build_data(n: i64): Vec<i64> {
     let mut v: Vec<i64> = Vec::new()
     let mut i: i64 = 0
     while i < n {
-        v.push((i * 1103515245 + 12345) % 2147483647)
+        v.push((i / 8) * 8 + (7 - i % 8))
         i = i + 1
     }
     return v
@@ -16,12 +16,14 @@ fn bench_sort_i64(b: &mut Bench) {
     let _ = b.bench_batched("sort/256 i64", (): Vec<i64> => build_data(256), (v: Vec<i64>) => {
         let mut xs = v
         xs.sort()
-        xs[0]
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
     })
     let _ = b.bench_batched("sort/1k i64", (): Vec<i64> => build_data(1000), (v: Vec<i64>) => {
         let mut xs = v
         xs.sort()
-        xs[0]
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
     })
 }
 
@@ -38,6 +40,7 @@ fn bench_sort_str(b: &mut Bench) {
     }, (v: Vec<str>) => {
         let mut xs = v
         xs.sort()
+        let _ = black_box(&xs)
         xs[0].len()
     })
 }

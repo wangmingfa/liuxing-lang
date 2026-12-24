@@ -124,6 +124,16 @@ fn build_vec(n: i64) -> Vec<i64> {
     v
 }
 
+fn build_near_sorted(n: i64) -> Vec<i64> {
+    let mut v: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n {
+        v.push((i / 8) * 8 + (7 - i % 8));
+        i += 1;
+    }
+    v
+}
+
 fn build_map(n: i64) -> HashMap<i64, i64> {
     let mut m: HashMap<i64, i64> = HashMap::new();
     let mut i: i64 = 0;
@@ -180,7 +190,7 @@ fn run_benches(b: &mut Bench) {
                 i += 1;
             }
             black_box(&m);
-            m.len()
+            m.len() as i64 + m.get(&999).copied().unwrap_or(0)
         });
         let base = build_map(1000);
         let _ = b.bench("map/lookup 1k", || {
@@ -198,20 +208,20 @@ fn run_benches(b: &mut Bench) {
     {
         let _ = b.bench_batched(
             "sort/256 i64",
-            || build_vec(256),
+            || build_near_sorted(256),
             |mut xs: Vec<i64>| {
                 xs.sort();
                 black_box(&xs);
-                xs[0]
+                xs[0] + xs[xs.len() - 1]
             },
         );
         let _ = b.bench_batched(
             "sort/1k i64",
-            || build_vec(1000),
+            || build_near_sorted(1000),
             |mut xs: Vec<i64>| {
                 xs.sort();
                 black_box(&xs);
-                xs[0]
+                xs[0] + xs[xs.len() - 1]
             },
         );
         let _ = b.bench_batched(
@@ -243,7 +253,7 @@ fn run_benches(b: &mut Bench) {
         let _ = b.bench("str/split 256", || {
             let parts: Vec<&str> = text.split(' ').collect();
             black_box(&parts);
-            parts.len()
+            parts.len() + parts[0].len()
         });
     }
 
@@ -259,7 +269,7 @@ fn run_benches(b: &mut Bench) {
                     i += 1;
                 }
                 black_box(&xs);
-                xs.len()
+                xs[999]
             },
         );
         let _ = b.bench_batched(
@@ -268,7 +278,7 @@ fn run_benches(b: &mut Bench) {
             |mut xs: Vec<i64>| {
                 xs.sort();
                 black_box(&xs);
-                xs[0]
+                xs[0] + xs[xs.len() - 1]
             },
         );
         let _ = b.bench_batched(
@@ -277,7 +287,7 @@ fn run_benches(b: &mut Bench) {
             |mut xs: Vec<i64>| {
                 xs.sort();
                 black_box(&xs);
-                xs[0]
+                xs[0] + xs[xs.len() - 1]
             },
         );
     }
