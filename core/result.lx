@@ -1,0 +1,70 @@
+// `Result<T, E>` 的组合子（与 Rust `std::result::Result` 同名同语义）。
+// 内建方法（`unwrap_or` / `expect` / `is_ok` / `ok` / `err` 等）由编译器提供，
+// 这里补通过纯 lx 泛型目标 impl 可落地的高阶组合子。
+// 所有方法按值消费 `self`，与 `Result` 非 Copy 的口径一致。
+
+impl<T, E> Result<T, E> {
+    /// 成功时用 `f` 变换载荷，错误透传原来的 `E`。
+    fn map<U>(self, f: fn(T): U): Result<U, E> {
+        match self {
+            Result::Ok(v) => Result::Ok(f(v)),
+            Result::Err(e) => Result::Err(e),
+        }
+    }
+
+    /// 成功时原样保留 `T`，错误时用 `f` 变换错误类型。
+    fn map_err<F>(self, f: fn(E): F): Result<T, F> {
+        match self {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => Result::Err(f(e)),
+        }
+    }
+
+    /// 成功时用 `f` 变换载荷，失败返回 `default`。
+    fn map_or<U>(self, default: U, f: fn(T): U): U {
+        match self {
+            Result::Ok(v) => f(v),
+            Result::Err(_) => default,
+        }
+    }
+
+    /// 成功时用 `f` 变换载荷，失败时用 `default` 处理错误生成兜底。
+    fn map_or_else<U>(self, default: fn(E): U, f: fn(T): U): U {
+        match self {
+            Result::Ok(v) => f(v),
+            Result::Err(e) => default(e),
+        }
+    }
+
+    /// 成功时交给可能失败的 `f`（错误类型不变），失败透传原来的 `E`。
+    fn and_then<U>(self, f: fn(T): Result<U, E>): Result<U, E> {
+        match self {
+            Result::Ok(v) => f(v),
+            Result::Err(e) => Result::Err(e),
+        }
+    }
+
+    /// 成功时保留自身，失败时由 `f` 给出恢复结果（可换成错误类型 `F`）。
+    fn or_else<F>(self, f: fn(E): Result<T, F>): Result<T, F> {
+        match self {
+            Result::Ok(v) => Result::Ok(v),
+            Result::Err(e) => f(e),
+        }
+    }
+
+    /// 成功且满足谓词 `p` 时为 `true`。
+    fn is_ok_and(self, p: fn(&T): bool): bool {
+        match self {
+            Result::Ok(v) => p(&v),
+            Result::Err(_) => false,
+        }
+    }
+
+    /// 失败且满足谓词 `p` 时为 `true`。
+    fn is_err_and(self, p: fn(&E): bool): bool {
+        match self {
+            Result::Ok(_) => false,
+            Result::Err(e) => p(&e),
+        }
+    }
+}

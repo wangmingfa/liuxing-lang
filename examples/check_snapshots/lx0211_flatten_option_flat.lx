@@ -1,0 +1,5 @@
+// Option::flatten 只接受 Option<Option<T>>
+fn main() {
+    let o: Option<i64> = Option::Some(1)
+    let _ = o.flatten()
+}

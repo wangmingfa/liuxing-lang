@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_iter_min_non_ord.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_iter_min_non_ord.lx >>>
+error[LX0211]: `min` 需要可比较的元素（`Ord`），实际是 `Vec<i32>`
+ --> <FILE>:4:13
+  |
+4 |     println(rows.iter().min().is_some())
+  |             ^^^^
+
+
+1 个错误

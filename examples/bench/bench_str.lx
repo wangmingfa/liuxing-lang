@@ -18,3 +18,20 @@ fn bench_str_split(b: &mut Bench) {
         parts.len() + parts[0].len()
     })
 }
+
+#[bench]
+fn bench_str_join(b: &mut Bench) {
+    let _ = b.bench_batched("str/join 1k", (): Vec<str> => {
+        let mut v: Vec<str> = Vec::new()
+        let mut i: i64 = 0
+        while i < 1000 {
+            v.push("item-" + to_string((i * 7919) % 1000))
+            i = i + 1
+        }
+        v
+    }, (v: Vec<str>) => {
+        let s = v.join(",")
+        let _ = black_box(&s)
+        s.len() as i64
+    })
+}

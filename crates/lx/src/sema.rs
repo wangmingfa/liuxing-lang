@@ -14998,6 +14998,26 @@ impl Checker {
                             args: vec![elem, err_ty],
                         };
                     }
+                    "flatten" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`flatten` 不接受参数");
+                        }
+                        self.consume_base(base);
+                        match &elem {
+                            Ty::Named { name, args: iargs }
+                                if name == "Option" && iargs.len() == 1 =>
+                            {
+                                return elem.clone();
+                            }
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
+                                );
+                                return Ty::Error;
+                            }
+                        }
+                    }
                     "unwrap" => {
                         self.err(
                             "LX0250",
@@ -15081,6 +15101,29 @@ impl Checker {
                             name: "Option".into(),
                             args: vec![inner],
                         };
+                    }
+                    "flatten" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`flatten` 不接受参数");
+                        }
+                        self.consume_base(base);
+                        match &elem {
+                            Ty::Named { name, args: iargs }
+                                if name == "Result" && iargs.len() == 2 && iargs[1] == err =>
+                            {
+                                return Ty::Named {
+                                    name: "Result".into(),
+                                    args: vec![iargs[0].clone(), err.clone()],
+                                };
+                            }
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    "`Result::flatten` 只能用于 `Result<Result<T, E>, E>`（两层错误类型须一致）",
+                                );
+                                return Ty::Error;
+                            }
+                        }
                     }
                     "unwrap" | "unwrap_err" => {
                         self.err(
@@ -15937,6 +15980,183 @@ impl Checker {
                             }
                         }
                         return Ty::Bool;
+                    }
+                    // ---- Iter 消费与适配（对齐 Rust Iterator 同名语义）----
+                    "find" | "position" | "take_while" | "skip_while" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", format!("`{name}` 需要 1 个闭包参数"));
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", format!("`{name}` 需要一个 `fn(T): bool` 闭包"));
+                            }
+                        }
+                        return match name {
+                            "position" => Ty::Named {
+                                name: "Option".into(),
+                                args: vec![Ty::Int(IntTy::Usize)],
+                            },
+                            "take_while" | "skip_while" => Ty::Named {
+                                name: "Iter".into(),
+                                args: vec![elem],
+                            },
+                            _ => Ty::Named {
+                                name: "Option".into(),
+                                args: vec![elem],
+                            },
+                        };
+                    }
+                    "find_map" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`find_map` 需要 1 个闭包参数");
+                            return Ty::Error;
+                        }
+                        let ret = args
+                            .first()
+                            .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
+                            .unwrap_or(Ty::Error);
+                        let u = match &ret {
+                            Ty::Named { name: n2, args: a2 } if n2 == "Option" && a2.len() == 1 => {
+                                a2[0].clone()
+                            }
+                            Ty::Error => Ty::Error,
+                            other => {
+                                self.err(
+                                    "LX0211",
+                                    format!(
+                                        "`find_map` 的闭包必须返回 `Option<U>`，实际是 `{}`",
+                                        other.render()
+                                    ),
+                                );
+                                Ty::Error
+                            }
+                        };
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![u],
+                        };
+                    }
+                    "partition" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`partition` 需要 1 个闭包参数");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone()],
+                            ret: Box::new(Ty::Bool),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`partition` 需要一个 `fn(T): bool` 闭包");
+                            }
+                        }
+                        let v = Ty::Named {
+                            name: "Vec".into(),
+                            args: vec![elem],
+                        };
+                        return Ty::Tuple(vec![v.clone(), v]);
+                    }
+                    "reduce" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`reduce` 需要 1 个闭包参数");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![elem.clone(), elem.clone()],
+                            ret: Box::new(elem.clone()),
+                        };
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`reduce` 需要一个 `fn(T, T): T` 闭包");
+                            }
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "sum" | "product" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if !self.is_numeric(&elem) {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`{name}` 只支持数值元素的迭代器，实际是 `{}`",
+                                    elem.render()
+                                ),
+                            );
+                        }
+                        return elem;
+                    }
+                    "min" | "max" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", format!("`{name}` 不接受参数"));
+                        }
+                        if !self.satisfies(&elem, "Ord") {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`{name}` 需要可比较的元素（`Ord`），实际是 `{}`",
+                                    elem.render()
+                                ),
+                            );
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "peekable" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`peekable` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "peek" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`peek` 不接受参数");
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![elem],
+                        };
+                    }
+                    "flatten" => {
+                        if !args.is_empty() {
+                            self.err("LX0210", "`flatten` 不接受参数");
+                        }
+                        let u = match &elem {
+                            Ty::Named { name: n2, args: a2 } if n2 == "Iter" && a2.len() == 1 => {
+                                a2[0].clone()
+                            }
+                            _ => {
+                                self.err(
+                                    "LX0211",
+                                    format!(
+                                        "`flatten` 要求元素是 `Iter<U>`，实际是 `{}`",
+                                        elem.render()
+                                    ),
+                                );
+                                Ty::Error
+                            }
+                        };
+                        return Ty::Named {
+                            name: "Iter".into(),
+                            args: vec![u],
+                        };
                     }
                     _ => {}
                 }

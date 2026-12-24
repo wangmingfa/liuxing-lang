@@ -1,0 +1,5 @@
+// Result::flatten 要求两层错误类型一致
+fn main() {
+    let r: Result<Result<i64, i64>, str> = Result::Ok(Result::Ok(1))
+    let _ = r.flatten()
+}

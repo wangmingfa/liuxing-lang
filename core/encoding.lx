@@ -1,0 +1,336 @@
+// lx 核心标准库 · 编码工具（`core::encoding`，无需 import）
+//
+// 纯 lx 实现，不依赖第三方库：
+// - hex：小写编码，解码大小写不敏感，拒绝奇数长度与非法字符；
+// - base64：RFC 4648 标准字母表 + `=` 填充，解码严格校验填充位置与末尾填充位；
+// - URL：RFC 3986 percent-encoding，保留 unreserved（`A-Z a-z 0-9 - _ . ~`），
+//   其余字节编码为 `%XX`；解码要求 `%` 后跟两位十六进制，`+` 按字面量 `+`
+//   处理（不做 form 编码的 `+` → 空格转换）。
+//
+// 用法：
+//   use core::encoding::hex_encode;
+//   use core::encoding::hex_decode;
+//   use core::encoding::base64_encode;
+//   use core::encoding::base64_decode;
+//   use core::encoding::url_encode;
+//   use core::encoding::url_decode;
+
+const ENC_HEX: str = "0123456789abcdef"
+const ENC_B64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// 0..=15 的数值转小写十六进制字符
+fn enc_hex_char(n: u32): char {
+    if n < 10 {
+        return (48 + n) as char
+    }
+    return (87 + n) as char
+}
+
+// 0..=15 的数值转大写十六进制字符（URL 转义用）
+fn enc_hex_upper_char(n: u32): char {
+    if n < 10 {
+        return (48 + n) as char
+    }
+    return (55 + n) as char
+}
+
+// 0..=63 的数值转 base64 字母表字符
+fn enc_b64_char(n: u32): char {
+    let k = (n & 0x3F) as usize
+    return ENC_B64[k] as char
+}
+
+// base64 字符的数值（0..=63），非法字符返回 -1
+fn enc_b64_val(b: u8): i32 {
+    if b >= b'A' && b <= b'Z' {
+        return (b - b'A') as i32
+    }
+    if b >= b'a' && b <= b'z' {
+        return (b - b'a') as i32 + 26
+    }
+    if b >= b'0' && b <= b'9' {
+        return (b - b'0') as i32 + 52
+    }
+    if b == b'+' {
+        return 62
+    }
+    if b == b'/' {
+        return 63
+    }
+    return -1
+}
+
+/// 单个十六进制字符的数值（`0..=15`），非法字符返回 `-1`。
+pub fn hex_val(b: u8): i32 {
+    if b >= b'0' && b <= b'9' {
+        return (b - b'0') as i32
+    }
+    if b >= b'a' && b <= b'f' {
+        return (b - b'a') as i32 + 10
+    }
+    if b >= b'A' && b <= b'F' {
+        return (b - b'A') as i32 + 10
+    }
+    return -1
+}
+
+/// 把数值的低 4 位格式化为一位小写十六进制字符串。
+pub fn hex_digit(n: u32): str {
+    return ENC_HEX[(n & 0xF) as usize..(n & 0xF) as usize + 1]
+}
+
+/// 字节序列编码为小写十六进制字符串（每字节两位）。
+pub fn hex_encode(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b = bytes[i as usize] as u32
+        cs.push(enc_hex_char((b >> 4) & 0xF))
+        cs.push(enc_hex_char(b & 0xF))
+        i = i + 1
+    }
+    return str::from_chars(cs)
+}
+
+/// 十六进制字符串解码为字节序列；大小写均可，奇数长度或非法字符返回错误。
+pub fn hex_decode(s: str): Result<Vec<u8>, str> {
+    let n = s.len() as i64
+    if n % 2 != 0 {
+        return Result::Err("hex: 长度必须是偶数")
+    }
+    let mut out: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let hi = hex_val(s[i])
+        let lo = hex_val(s[i + 1])
+        if hi < 0 || lo < 0 {
+            return Result::Err("hex: 第 " + to_string(i) + " 个字符非法")
+        }
+        out.push(((hi << 4) | lo) as u8)
+        i = i + 2
+    }
+    return Result::Ok(out)
+}
+
+/// 字节序列编码为标准 base64（RFC 4648，带 `=` 填充）。
+pub fn base64_encode(bytes: &[u8]): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = bytes.len() as i64
+    let mut i: i64 = 0
+    while i + 3 <= n {
+        let b0 = bytes[i as usize] as u32
+        let b1 = bytes[i as usize + 1] as u32
+        let b2 = bytes[i as usize + 2] as u32
+        let v = (b0 << 16) | (b1 << 8) | b2
+        cs.push(enc_b64_char((v >> 18) & 0x3F))
+        cs.push(enc_b64_char((v >> 12) & 0x3F))
+        cs.push(enc_b64_char((v >> 6) & 0x3F))
+        cs.push(enc_b64_char(v & 0x3F))
+        i = i + 3
+    }
+    let rem = n - i
+    if rem == 1 {
+        let b0 = bytes[i as usize] as u32
+        let v = b0 << 16
+        cs.push(enc_b64_char((v >> 18) & 0x3F))
+        cs.push(enc_b64_char((v >> 12) & 0x3F))
+        cs.push('=')
+        cs.push('=')
+    } else if rem == 2 {
+        let b0 = bytes[i as usize] as u32
+        let b1 = bytes[i as usize + 1] as u32
+        let v = (b0 << 16) | (b1 << 8)
+        cs.push(enc_b64_char((v >> 18) & 0x3F))
+        cs.push(enc_b64_char((v >> 12) & 0x3F))
+        cs.push(enc_b64_char((v >> 6) & 0x3F))
+        cs.push('=')
+    }
+    return str::from_chars(cs)
+}
+
+/// 标准 base64 解码；长度非 4 的倍数、非法字符、填充位置错误或末尾填充位非零
+/// 均返回错误。
+pub fn base64_decode(s: str): Result<Vec<u8>, str> {
+    let n = s.len() as i64
+    if n % 4 != 0 {
+        return Result::Err("base64: 长度必须是 4 的倍数")
+    }
+    let mut out: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let last = i + 4 == n
+        let c2 = s[i + 2]
+        let c3 = s[i + 3]
+        let v0 = enc_b64_val(s[i])
+        let v1 = enc_b64_val(s[i + 1])
+        if v0 < 0 || v1 < 0 {
+            return Result::Err("base64: 第 " + to_string(i) + " 个字符非法")
+        }
+        let mut pad: i64 = 0
+        if c2 == b'=' {
+            if !last || c3 != b'=' {
+                return Result::Err("base64: 填充符 `=` 位置非法")
+            }
+            pad = 2
+        } else if c3 == b'=' {
+            if !last {
+                return Result::Err("base64: 填充符 `=` 位置非法")
+            }
+            pad = 1
+        }
+        let mut v2: i32 = 0
+        let mut v3: i32 = 0
+        if pad < 2 {
+            v2 = enc_b64_val(c2)
+            if v2 < 0 {
+                return Result::Err("base64: 第 " + to_string(i + 2) + " 个字符非法")
+            }
+        }
+        if pad < 1 {
+            v3 = enc_b64_val(c3)
+            if v3 < 0 {
+                return Result::Err("base64: 第 " + to_string(i + 3) + " 个字符非法")
+            }
+        }
+        if pad == 2 && (v1 & 0xF) != 0 {
+            return Result::Err("base64: 末尾填充位非零")
+        }
+        if pad == 1 && (v2 & 0x3) != 0 {
+            return Result::Err("base64: 末尾填充位非零")
+        }
+        let v = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
+        out.push(((v >> 16) & 0xFF) as u8)
+        if pad < 2 {
+            out.push(((v >> 8) & 0xFF) as u8)
+        }
+        if pad < 1 {
+            out.push((v & 0xFF) as u8)
+        }
+        i = i + 4
+    }
+    return Result::Ok(out)
+}
+
+// RFC 3986 unreserved：A-Z a-z 0-9 - _ . ~
+fn enc_is_unreserved(b: u8): bool {
+    if b >= b'A' && b <= b'Z' {
+        return true
+    }
+    if b >= b'a' && b <= b'z' {
+        return true
+    }
+    if b >= b'0' && b <= b'9' {
+        return true
+    }
+    return b == b'-' || b == b'_' || b == b'.' || b == b'~'
+}
+
+/// 按 RFC 3986 percent-encoding 编码字符串：unreserved 字节原样保留，其余字节
+/// 编码为 `%XX`（大写十六进制）。UTF-8 多字节字符逐字节编码。
+pub fn url_encode(s: str): str {
+    let mut cs: Vec<char> = Vec::new()
+    let n = s.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        if enc_is_unreserved(b) {
+            cs.push(b as char)
+        } else {
+            let u = b as u32
+            cs.push('%')
+            cs.push(enc_hex_upper_char((u >> 4) & 0xF))
+            cs.push(enc_hex_upper_char(u & 0xF))
+        }
+        i = i + 1
+    }
+    return str::from_chars(cs)
+}
+
+/// percent-decode 为原始字节序列；`%` 后不是两位十六进制返回错误。
+pub fn url_decode_bytes(s: str): Result<Vec<u8>, str> {
+    let n = s.len() as i64
+    let mut out: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        if b == b'%' {
+            if i + 2 >= n {
+                return Result::Err("url: `%` 后需要两位十六进制")
+            }
+            let hi = hex_val(s[i + 1])
+            let lo = hex_val(s[i + 2])
+            if hi < 0 || lo < 0 {
+                return Result::Err("url: 第 " + to_string(i) + " 个字符是非法转义")
+            }
+            out.push(((hi << 4) | lo) as u8)
+            i = i + 3
+        } else {
+            out.push(b)
+            i = i + 1
+        }
+    }
+    return Result::Ok(out)
+}
+
+// 严格 UTF-8 解码：拒绝过长编码、代理区、越界码点与截断序列
+fn enc_utf8_decode(data: &[u8]): Result<str, str> {
+    let mut cs: Vec<char> = Vec::new()
+    let n = data.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b0 = data[i as usize] as u32
+        if b0 < 0x80 {
+            cs.push(b0 as char)
+            i = i + 1
+            continue
+        }
+        let mut len: i64 = 0
+        let mut mask: u32 = 0
+        if b0 >= 0xC2 && b0 <= 0xDF {
+            len = 2
+            mask = 0x1F
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+            len = 3
+            mask = 0x0F
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+            len = 4
+            mask = 0x07
+        }
+        if len == 0 || i + len > n {
+            return Result::Err("url: 解码结果不是有效的 UTF-8")
+        }
+        let mut cp: u32 = b0 & mask
+        let mut k: i64 = 1
+        while k < len {
+            let cc = data[i as usize + k as usize] as u32
+            if (cc & 0xC0) != 0x80 {
+                return Result::Err("url: 解码结果不是有效的 UTF-8")
+            }
+            cp = (cp << 6) | (cc & 0x3F)
+            k = k + 1
+        }
+        let bad3 = len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+        let bad4 = len == 4 && (cp < 0x10000 || cp > 0x10FFFF)
+        if bad3 || bad4 {
+            return Result::Err("url: 解码结果不是有效的 UTF-8")
+        }
+        cs.push(cp as char)
+        i = i + len
+    }
+    return Result::Ok(str::from_chars(cs))
+}
+
+/// percent-decode 为字符串；解码结果必须是合法 UTF-8，否则返回错误
+/// （需要原始字节时用 `url_decode_bytes`）。
+pub fn url_decode(s: str): Result<str, str> {
+    let res = url_decode_bytes(s)
+    match res {
+        Result::Ok(bs) => {
+            return enc_utf8_decode(&bs[..])
+        }
+        Result::Err(e) => {
+            return Result::Err(e)
+        }
+    }
+}

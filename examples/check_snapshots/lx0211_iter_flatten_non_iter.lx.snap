@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_iter_flatten_non_iter.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_iter_flatten_non_iter.lx >>>
+error[LX0211]: `flatten` 要求元素是 `Iter<U>`，实际是 `i32`
+ --> <FILE>:4:13
+  |
+4 |     println(v.iter().flatten().count())
+  |             ^
+
+
+1 个错误

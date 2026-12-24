@@ -2914,3 +2914,87 @@ true
 ";
     assert_eq!(stdout, want, "alloc_stats 输出不符");
 }
+
+/// 惰性 `Iter<T>` 的消费与适配补齐：find / find_map / position / partition /
+/// reduce / sum / product / min / max / take_while / skip_while / peekable /
+/// peek / flatten，与 Rust `Iterator` 同名语义对齐。
+#[test]
+fn iter_consumers_matches_expectation() {
+    let entry = repo_root().join("tests/core/iter_consumers.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+4
+-1
+-1
+2
+99
+99
+2
+4
+40
+10
+-1
+two
+3
+2
+6
+3
+1
+5
+0
+0
+21
+-1
+1
+21
+0
+720
+1
+4
+3.75
+1
+6
+-1
+-1
+apple
+pear
+1
+2
+1
+3
+0
+21
+4
+0
+15
+2
+1
+1
+1
+2
+5
+4
+3
+-1
+1
+3
+4
+3
+1
+2
+3
+0
+";
+    assert_eq!(stdout, want, "iter_consumers 输出不符");
+}

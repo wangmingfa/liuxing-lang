@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_flatten_option_flat.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_flatten_option_flat.lx >>>
+error[LX0211]: `Option::flatten` 只能用于 `Option<Option<T>>`
+ --> <FILE>:4:13
+  |
+4 |     let _ = o.flatten()
+  |             ^
+
+
+1 个错误

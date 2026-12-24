@@ -1,0 +1,32 @@
+// 字节数组基准：1MB 逐字节校验和。`lx bench examples/bench/bench_bytes.lx`。
+use core::bench::Bench
+
+fn build_bytes(): Vec<u8> {
+    let mut v: Vec<u8> = Vec::filled(1048576, 0u8)
+    let mut i: i64 = 0
+    while i < 1048576 {
+        v[i] = ((i * 31 + 17) % 251) as u8
+        i = i + 1
+    }
+    v
+}
+
+fn checksum(data: &Vec<u8>): i64 {
+    let n = data.len() as i64
+    let mut h: i64 = 5381
+    let mut i: i64 = 0
+    while i < n {
+        h = (h * 33 + (data[i] as i64)) & 4294967295_i64
+        i = i + 1
+    }
+    h
+}
+
+#[bench]
+fn bench_bytes_checksum(b: &mut Bench) {
+    let _ = b.bench_batched("bytes/checksum 1MB", (): Vec<u8> => build_bytes(), (data: Vec<u8>) => {
+        let h = checksum(&data)
+        let _ = black_box(&data)
+        h
+    })
+}

@@ -1,0 +1,98 @@
+// tests/core/encoding_core.lx：core::encoding 回归（hex / base64 / URL）。
+//
+// 覆盖 RFC 4648 base64 向量、RFC 3986 percent-encoding、hex 大小写与错误分支、
+// 全字节往返；输出固定在 crates/lx/tests/encoding.rs 的
+// `core_encoding_matches_expectation`。
+
+use core::encoding::hex_encode
+use core::encoding::hex_decode
+use core::encoding::hex_val
+use core::encoding::hex_digit
+use core::encoding::base64_encode
+use core::encoding::base64_decode
+use core::encoding::url_encode
+use core::encoding::url_decode
+use core::encoding::url_decode_bytes
+
+fn main() {
+    // ---- hex：编码、大小写解码、空输入、全字节往返 ----
+    let hello = "Hello".to_bytes()
+    println(hex_encode(&hello[..]))                      // 48656c6c6f
+    let hd = hex_decode("48656C6C6F").unwrap_or(Vec::new())
+    println(hd.len())                                    // 5
+    println(hex_encode(&hd[..]))                         // 48656c6c6f
+    let empty: Vec<u8> = Vec::new()
+    println(hex_encode(&empty[..]))                      // 空行
+    println(hex_decode("").unwrap_or(Vec::new()).len())  // 0
+
+    let mut all: Vec<u8> = Vec::new()
+    let mut i: i64 = 0
+    while i < 256 {
+        all.push(i as u8)
+        i = i + 1
+    }
+    let all_hex = hex_encode(&all[..])
+    let all_back = hex_decode(all_hex).unwrap_or(Vec::new())
+    println(all_hex.len())                               // 512
+    println(hex_encode(&all_back[..]) == all_hex)        // true
+
+    println(hex_decode("abc").is_err())                  // true
+    println(hex_decode("zz").is_err())                   // true
+    println(hex_val(b'a'))                               // 10
+    println(hex_val(b'F'))                               // 15
+    println(hex_val(b'g'))                               // -1
+    println(hex_digit(0))                                // 0
+    println(hex_digit(15))                               // f
+    println(hex_digit(0x1A))                             // a
+
+    // ---- base64：RFC 4648 标准向量 ----
+    println(base64_encode(&empty[..]))
+    let bf = "f".to_bytes()
+    println(base64_encode(&bf[..]))                      // Zg==
+    let bfo = "fo".to_bytes()
+    println(base64_encode(&bfo[..]))                     // Zm8=
+    let bfoo = "foo".to_bytes()
+    println(base64_encode(&bfoo[..]))                    // Zm9v
+    let bfoob = "foob".to_bytes()
+    println(base64_encode(&bfoob[..]))                   // Zm9vYg==
+    let bfooba = "fooba".to_bytes()
+    println(base64_encode(&bfooba[..]))                  // Zm9vYmE=
+    let bfoobar = "foobar".to_bytes()
+    println(base64_encode(&bfoobar[..]))                 // Zm9vYmFy
+
+    let df = base64_decode("Zg==").unwrap_or(Vec::new())
+    println(df.len())                                    // 1
+    let dfo = base64_decode("Zm8=").unwrap_or(Vec::new())
+    println(dfo.len())                                   // 2
+    let dfoo = base64_decode("Zm9v").unwrap_or(Vec::new())
+    println(dfoo.len())                                  // 3
+    let dfoobar = base64_decode("Zm9vYmFy").unwrap_or(Vec::new())
+    println(dfoobar.len())                               // 6
+
+    let b64_all = base64_encode(&all[..])
+    let b64_back = base64_decode(b64_all).unwrap_or(Vec::new())
+    println(b64_all.len())                               // 344
+    println(hex_encode(&b64_back[..]) == hex_encode(&all[..])) // true
+
+    println(base64_decode("Zm9").is_err())               // true（长度非 4 倍数）
+    println(base64_decode("Zm9!").is_err())              // true（非法字符）
+    println(base64_decode("Zm==Zm9v").is_err())          // true（填充位置非法）
+    println(base64_decode("Zh==").is_err())              // true（末尾填充位非零）
+    println(base64_decode("Zm9=").is_err())              // true（末尾填充位非零）
+
+    // ---- URL：RFC 3986 percent-encoding ----
+    println(url_encode("AZaz09-_.~"))                    // AZaz09-_.~
+    println(url_encode("a b/c?d=e&f"))                   // a%20b%2Fc%3Fd%3De%26f
+    println(url_encode("流"))                            // %E6%B5%81
+    println(url_decode("a%20b%2Fc%3Fd%3De%26f").unwrap_or("bad")) // a b/c?d=e&f
+    println(url_decode("%E6%B5%81").unwrap_or("bad"))    // 流
+    println(url_decode("a+b").unwrap_or("bad"))          // a+b
+    let tricky = "a b/流?x=1&y=2~-_."
+    let enc = url_encode(tricky)
+    println(url_decode(enc).unwrap_or("bad") == tricky)  // true
+    println(url_decode_bytes("%FF%00").unwrap_or(Vec::new()).len()) // 2
+    println(url_decode("%FF").is_err())                  // true（非 UTF-8）
+    println(url_decode("%").is_err())                    // true
+    println(url_decode("%2").is_err())                   // true
+    println(url_decode("%GG").is_err())                  // true
+}

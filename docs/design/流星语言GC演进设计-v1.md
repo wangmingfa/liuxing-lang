@@ -1,6 +1,6 @@
 # 流星语言 GC 演进设计 v1
 
-> 状态：设计稿（阶段 1、阶段 2 已落地）
+> 状态：设计稿（阶段 1、阶段 2、阶段 3 已落地）
 > 日期：2026-12-24
 > 关联：`docs/design/DESIGN.md` §13–20、`docs/tutorial/18.runtime.md` §18.4、
 > `crates/lx/src/codegen.rs` 内嵌 C runtime
@@ -22,16 +22,16 @@
 
 | 维度 | 现状 | 位置 |
 |---|---|---|
-| 回收算法 | 非移动 Mark-Sweep，单代（无分代） | `lx_gc_collect_locked` |
+| 回收算法 | 非移动 Mark-Sweep；阶段 3 起分代：minor 只标新生代 + 记忆集老对象，major 全堆清扫 | `lx_gc_collect_minor_locked` / `lx_gc_collect_locked` |
 | 标记精度 | 按 payload 逐字扫描（保守扫描堆内字，对象本身精确可知） | `lx_gc_mark_word` / `lx_gc_scan` |
 | 对象识别 | 对象表 `lx_gc_objs` + 按起点排序的二分索引 `lx_gc_build_starts` / `lx_gc_find_containing` | 同上 |
 | 根 | 编译期显式登记的栈槽区间（`lx_gc_push` / `lx_gc_keep` / `lx_gc_scope_push`）+ 全局根槽 + 刚分配对象按值兜根 | `lx_gc_mark_all` |
 | 根生命周期 | 词法作用域式：块进入 `scope_push`、每条出口 `scope_pop`；阶段 2 起对块内普通 `let` 绑定做保守活跃性分析，最后一次使用后 `lx_gc_root_release` 提前摘根；函数形参/帧值槽常驻到函数返回 | `gen_block_impl_ctx` / `gc_emit_releases` / `lx_gc_root_release` |
 | 安全点 | 分配、`keep`/`scope_pop`、运行时调用等 GC 操作点；多线程阻塞等待点 | `lx_gc_safepoint` |
 | 停世 | STW：请求 → 等 `parked + safe_blocked >= others` → 持 `alloc_mtx` 回收 → 放行 | `lx_gc_collect_stw` |
-| 触发 | 自适应阈值 `H_next = committed + max(committed × 50%, 1MiB)`，另支持 `LX_GC_MAX_HEAP` | `lx_gc_collect_locked` / `lx_gc_alloc_slow` |
+| 触发 | major：自适应阈值 `H_next = committed + max(committed × 50%, 1MiB)`；minor：新生代分配量 `LX_GC_NURSERY`（默认主阈值 1/4，下限 16KiB）；另支持 `LX_GC_MAX_HEAP` | `lx_gc_collect_locked` / `lx_gc_collect_minor_locked` / `lx_gc_alloc_slow` |
 | 分配器 | 16B 对齐；16B–512B 每 16B 一档；512B–32KiB 细档位；>32KiB 独立路径；空闲链复用 | `lx_gc_alloc_slow` / `lx_gc_alloc_impl` |
-| 统计 | `LX_GC_STATS` 输出 runs/live/committed/freed/peak/threshold/reused/pool/blocked | `lx_gc_report` |
+| 统计 | `LX_GC_STATS` 输出 runs/live/committed/freed/peak/threshold/reused/pool/blocked/minor/major/promoted/minor_ns/major_ns | `lx_gc_report` |
 
 ### 2.1 四个「无」逐项判断
 
@@ -44,7 +44,7 @@
 - 引入代价：需要写屏障（堆字段赋值、全局槽、根栈、FFI 回调、`Vec`/`Map` 内部
   写入全部要拦），或需要对象年龄位与晋升策略；同时非移动语义下「老年代满」
   仍要退化为全堆回收。收益依赖真实分配模式，当前没有 profile 证据。
-- 结论：**暂不做**。先补可观测性（见阶段 0），有数据证明 STW 是瓶颈后再立项。
+- 结论：**阶段 3 已落地**（非移动分代）：写屏障 + 老年代按需回收。每轮 minor 只标新生代与记忆集里的老对象，存活新生代晋升；老年代只在 major 全堆清扫。当前 minor 的对象表扫描/索引重建仍是 O(总对象数)，吞吐收益依赖负载，见阶段 3 实测。
 
 **② 无压缩/移动**
 
@@ -182,20 +182,81 @@
    `unwind_empty_frame` 等）。
 3. 六条门禁全绿。
 
-### 阶段 3：分代 / 增量标记（可选，需数据驱动）
+### 阶段 3：非移动分代（已落地）
 
-- 前置：阶段 0 的统计或真实负载 profile 证明 STW 是瓶颈。
-- 若做，优先「非移动 + 写屏障 + 老年代按需回收」，不做移动/压缩。
-- 验收：明确的前后对比数据与写屏障正确性回归。
+**目标**：老年代对象不参与每轮回收的标记扫描；新生代对象按 `LX_GC_NURSERY`
+独立触发回收，存活者晋升老年代；老年代只在 major（主阈值）时全堆清扫。
+不做移动/压缩，地址稳定承诺不变。
+
+**运行时**：
+
+- 对象头 `size` 低位新增 `LX_GC_OLD` 位（`LX_GC_BYTES` 掩码 `~7u`），对象只在
+  minor 晋升或 major 后置位，回收后复用块由 `lx_gc_finish` 重写 `size` 清位。
+- `lx_gc_old` 数组保存全部老对象（按 payload 地址有序，`lx_gc_old_owner` 二分
+  定位槽位归属）；`lx_gc_collect_minor_locked` 流程：清 MARK → `build_starts`
+  → `minor_mode=1` → `mark_all`（老对象直接跳过）→ 扫各线程 `wb_keys` 记忆集
+  → 扫工作区 → `minor_mode=0` → 清扫（OLD 保留、MARKED 新生代晋升、其余回收）
+  → `rebuild_old` → `clear_wb` → `rebuild`。
+- 写屏障入口 `lx_gc_wb_region(void *base, size_t bytes)`：`base` 是刚写入的槽位
+  地址；仅当槽位落在老对象 payload 内才把该老对象登记进当前线程 `wb_keys`
+  （开地址哈希去重）。栈/帧/malloc 地址、非 GC 堆地址自动 no-op；老对象集合在
+  两次回收之间不变，mutator 只读无需加锁。
+- minor 触发：`lx_gc_alloc_impl` 快路径与 `lx_gc_alloc_slow` 在
+  `lx_gc_young_alloc + total >= lx_gc_nursery_threshold` 时触发；`young_alloc == 0`
+  时不触发（避免空堆反复停世）；`lx_gc_blocking_exit` 退到最外层时同理补一次。
+- 统计新增 `minor`/`major`/`promoted`/`minor_ns`/`major_ns`。
+
+**代码生成（写屏障落点）**：
+
+| 写入形态 | 插入点 |
+|---|---|
+| 普通赋值 / `let` 初始化 / 状态机 env 字段 / 闭包捕获单元 | `emit_val_assign`、`StmtKind::Assign`、`gen_stmt_let`、`alloc_cell`、`bind_captured` |
+| 结构体/数组/切片/元组字段、下标赋值 | 统一经 `emit_val_assign` / `StmtKind::Assign` 的槽位屏障 |
+| `Vec` 元素写入与扩容 | `emit_vec_helpers` 的 `push` 快路径、`push_slow`、`reserve` 的 `data/cap` 写 |
+| `Map` 内部表 | `emit_map_runtime` 的 `__grow`/`__insert`/`__ord_push`/`__ord_remove` |
+| 异步结果槽 | 各 `*_poll` 写 `r`/`e->res` 后、`with_timeout`/`race`/FFI trampoline 写 `_ret`/`ret` 后 |
+| 状态机尾值与任务体尾值 | `gen_sm_boundary`、`gen_sm_boundary_handle`、`gen_sm_stmts`、`sm_write_ret`、spawn 线程结果槽 |
+| 批量 `Vec` push 快路径 | `try_gen_vec_push_while` 写入元素后 |
+
+**边界与限制**：
+
+- 非移动：老对象地址不变，内部指针/切片/FFI 承诺不变。
+- minor 仍遍历 `lx_gc_objs` 做清扫与 `build_starts`/`rebuild_old` 重建（O(总对象数)）；
+  老年代对象数很大时，单轮 minor 的簿记成本会抵消标记扫描收益，后续可拆年轻/年老
+  对象表与增量索引。
+- 记忆集按「老对象」粒度登记；写入老对象内大数组时，minor 会扫描该老对象整个
+  payload（可后续细化到卡页/槽位）。
+- 编译期 `LX_GC_THRESHOLD` / `LX_GC_NURSERY` / `LX_GC_ON` / `LX_GC_REUSE` 已纳入
+  codegen 缓存键，运行库对象缓存键纳入 `lx_rt.h`，改环境变量不会命中旧产物。
+
+**验收与实测**：
+
+1. 新增 `crates/lx/tests/gc_generational.rs`：
+   - `write_barrier_keeps_young_alive`：老对象字段、数组元素、`Vec` 元素、`Map` 值、
+     闭包捕获单元、async 状态机 env 与 future 结果槽写入新生代后，经多轮 minor
+     仍可读且内容正确；`minor > 0`、`major == 0`、`promoted > 0`。
+   - `minor_and_major_stats`：压低 `LX_GC_NURSERY` 走 minor、抬高 nursery 走 major，
+     统计字段与预期一致。
+   - `tiny_threshold_terminates_and_preserves_semantics`：`LX_GC_NURSERY=4096` +
+     `LX_GC_THRESHOLD=4096` 下循环/结构体/闭包语义不变且不挂起。
+2. 现有 GC 回归（`gc_liveness`、`gc_safepoint`）与 `cargo test -p lx --bin lx` 全绿。
+3. 实测（本机 macOS，`lx build` 后取 3 次最小值）：
+   - 老年代 200MB 原始字符串 + 500MB 新生垃圾（`LX_GC_THRESHOLD=1GB`）：
+     minor 模式 700 次 minor 共 93ms（均 0.13ms/次），major 模式 5 次 major 共
+     10.6ms（均 2.1ms/次），墙钟均约 0.93s。
+   - 老年代 20 万 `Node`（40 万字符串指针）+ 80MB 新生垃圾：minor 模式 124 次
+     minor 共 680ms（均 5.5ms/次），major 模式 5 次 major 共 59ms（均 11.9ms/次），
+     墙钟 0.81s vs 0.21s——单次暂停约减半，但 O(总对象数) 簿记使总耗时变差，
+     印证上面的限制条目。
 
 ## 4. 明确不做
 
 - **压缩/移动式 GC**：与地址稳定承诺（借用/切片/FFI/`rawbuf`/哈希）冲突。
-- **为「完整」而引入分代**：当前无 profile 证据，写屏障成本高，先观测再决定。
+- **移动/压缩式分代**：与地址稳定承诺冲突，分代只做非移动版本。
 - **公开手动 GC 接口**：DESIGN §19 已决议只自动触发。
 
 ## 5. 文档同步
 
-- `docs/design/DESIGN.md` §13.1 / §16.2 / §18 更新实现现状（循环回边安全点）。
-- `docs/tutorial/18.runtime.md` §18.4 补充多线程循环安全点说明（如涉及用户可见行为）。
-- `.agents/TASKS.md` 归档时记录阶段 1 已落地与剩余可选阶段。
+- `docs/design/DESIGN.md` §13.1 / §16.2 / §18 更新实现现状（阶段 1 循环回边安全点、阶段 2 根活跃性收窄、阶段 3 非移动分代）。
+- `docs/tutorial/18.runtime.md` §18.7 补充分代回收、`LX_GC_NURSERY` 与统计字段说明。
+- `.agents/TASKS.md` 归档时记录阶段 1–3 已落地。

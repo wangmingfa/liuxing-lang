@@ -411,6 +411,76 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
         doc: "取最后一个。",
     },
     BuiltinRow {
+        name: "find",
+        sig: "it.find(f): Option<T>",
+        doc: "找第一个满足谓词的元素。",
+    },
+    BuiltinRow {
+        name: "find_map",
+        sig: "it.find_map(f): Option<U>",
+        doc: "找第一个返回 `Some` 的映射结果。",
+    },
+    BuiltinRow {
+        name: "position",
+        sig: "it.position(f): Option<usize>",
+        doc: "找第一个满足谓词的元素下标。",
+    },
+    BuiltinRow {
+        name: "partition",
+        sig: "it.partition(f): (Vec<T>, Vec<T>)",
+        doc: "按谓词分成两组，满足的在前。",
+    },
+    BuiltinRow {
+        name: "reduce",
+        sig: "it.reduce(f): Option<T>",
+        doc: "以首元素为初值折叠；空流得 None。",
+    },
+    BuiltinRow {
+        name: "sum",
+        sig: "it.sum(): T",
+        doc: "数值元素求和；空流得 0。",
+    },
+    BuiltinRow {
+        name: "product",
+        sig: "it.product(): T",
+        doc: "数值元素求积；空流得 1。",
+    },
+    BuiltinRow {
+        name: "min",
+        sig: "it.min(): Option<T>",
+        doc: "最小元素（需 `Ord`）；空流得 None。",
+    },
+    BuiltinRow {
+        name: "max",
+        sig: "it.max(): Option<T>",
+        doc: "最大元素（需 `Ord`）；空流得 None。",
+    },
+    BuiltinRow {
+        name: "take_while",
+        sig: "it.take_while(f): Iter",
+        doc: "惰性截断至谓词首次为假。",
+    },
+    BuiltinRow {
+        name: "skip_while",
+        sig: "it.skip_while(f): Iter",
+        doc: "惰性跳过前导满足谓词的一段。",
+    },
+    BuiltinRow {
+        name: "peekable",
+        sig: "it.peekable(): Iter",
+        doc: "标记可预取（恒等适配器）。",
+    },
+    BuiltinRow {
+        name: "peek",
+        sig: "it.peek(): Option<T>",
+        doc: "预取下一个元素而不消耗游标。",
+    },
+    BuiltinRow {
+        name: "flatten",
+        sig: "it.flatten(): Iter",
+        doc: "把 `Iter<Iter<U>>` 摊平为 `Iter<U>`。",
+    },
+    BuiltinRow {
         name: "fill",
         sig: "s.fill(x)",
         doc: "仅 `&mut [T]`：填充。",

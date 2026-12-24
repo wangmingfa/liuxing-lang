@@ -1,0 +1,79 @@
+// core/option.lx 与 core/result.lx 组合子端到端回归：
+// 覆盖有值/空值/成功/错误路径，以及 flatten 的两层拆包与错误透传。
+
+fn inc(x: i64): Option<i64> { Option::Some(x + 1) }
+fn fallback(): Option<i64> { Option::Some(9) }
+fn twice(x: i64): Result<i64, str> { Result::Ok(x * 2) }
+fn recover(e: str): Result<i64, i64> { Result::Ok(e.len() as i64) }
+
+fn some(): Option<i64> { Option::Some(3) }
+fn none(): Option<i64> { Option::None }
+fn ok(): Result<i64, str> { Result::Ok(10) }
+fn err(): Result<i64, str> { Result::Err("bad") }
+
+fn main() {
+    // Option::map / map_or / map_or_else
+    println(some().map((x) => x + 1).unwrap_or(0))
+    println(none().map((x) => x + 1).unwrap_or(0))
+    println(some().map_or(7, (x) => x * 2))
+    println(none().map_or(7, (x: i64) => x * 2))
+    println(some().map_or_else(() => 7, (x) => x + 1))
+    println(none().map_or_else(() => 7, (x: i64) => x + 1))
+
+    // Option::and_then / or_else
+    println(some().and_then(inc).unwrap_or(0))
+    println(none().and_then(inc).unwrap_or(0))
+    println(some().or_else(fallback).unwrap_or(0))
+    println(none().or_else(fallback).unwrap_or(0))
+    println(none().or_else(() => Option::Some(8i64)).unwrap_or(0))
+
+    // Option::filter / is_some_and / is_none_or
+    println(some().filter((x) => *x > 2).unwrap_or(0))
+    println(some().filter((x) => *x > 5).unwrap_or(0))
+    println(none().filter((x: &i64) => *x > 2).unwrap_or(0))
+    println(some().is_some_and((x) => *x > 2))
+    println(some().is_some_and((x) => *x > 5))
+    println(none().is_some_and((x: &i64) => *x > 2))
+    println(some().is_none_or((x) => *x > 5))
+    println(none().is_none_or((x: &i64) => *x > 5))
+
+    // Option::flatten
+    let oo: Option<Option<i64>> = Option::Some(Option::Some(7))
+    println(oo.flatten().unwrap_or(0))
+    let on: Option<Option<i64>> = Option::Some(Option::None)
+    println(on.flatten().unwrap_or(0))
+    let no: Option<Option<i64>> = Option::None
+    println(no.flatten().unwrap_or(0))
+
+    // Result::map / map_err / map_or / map_or_else
+    println(ok().map((x) => x + 1).unwrap_or(0))
+    println(err().map((x) => x + 1).unwrap_or(0))
+    println(err().map_err((e) => e.len()).unwrap_or(0))
+    println(ok().map_err((e: str) => e.len()).unwrap_or(0))
+    println(ok().map_or(0, (x) => x * 2))
+    println(err().map_or(0, (x: i64) => x * 2))
+    println(err().map_or_else((e) => e.len(), (x: i64) => x))
+    println(ok().map_or_else((e: str) => e.len(), (x) => x))
+
+    // Result::and_then / or_else
+    println(ok().and_then(twice).unwrap_or(0))
+    println(err().and_then(twice).unwrap_or(0))
+    println(err().or_else(recover).unwrap_or(0))
+    println(ok().or_else(recover).unwrap_or(0))
+
+    // Result::is_ok_and / is_err_and
+    println(ok().is_ok_and((x) => *x > 5))
+    println(ok().is_ok_and((x) => *x > 20))
+    println(err().is_ok_and((x: &i64) => *x > 5))
+    println(ok().is_err_and((e: &str) => *e == "bad"))
+    println(err().is_err_and((e) => *e == "bad"))
+    println(err().is_err_and((e) => *e == "other"))
+
+    // Result::flatten（内层 Ok/Err 与外层 Err 的透传）
+    let rio: Result<Result<i64, str>, str> = Result::Ok(Result::Ok(11))
+    println(rio.flatten().unwrap_or(0))
+    let rie: Result<Result<i64, str>, str> = Result::Ok(Result::Err("inner"))
+    println(rie.flatten().err().unwrap_or("?"))
+    let roe: Result<Result<i64, str>, str> = Result::Err("outer")
+    println(roe.flatten().err().unwrap_or("?"))
+}

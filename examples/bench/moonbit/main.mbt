@@ -1,4 +1,4 @@
-// MoonBit 版基准套件：与 examples/bench/bench_*.lx 的 12 个基准项一一对应，
+// MoonBit 版基准套件：与 examples/bench/bench_*.lx 的 24 个基准项一一对应，
 // 使用同一套校准/热身/采样/统计协议；由根目录 bench-compare.sh 调用，
 // 结果 JSON 写到标准输出（因此不需要 --json 选项）。
 //
@@ -23,6 +23,9 @@ let sink_string_array : @ref.Ref[Array[String]] = @ref.Ref([])
 let sink_string_view_array : @ref.Ref[Array[StringView]] = @ref.Ref([])
 
 ///|
+let sink_double_array : @ref.Ref[Array[Double]] = @ref.Ref([])
+
+///|
 let sink_map_i64 : @ref.Ref[@hashmap.HashMap[Int64, Int64]] = @ref.Ref(
   @hashmap.HashMap([]),
 )
@@ -30,6 +33,12 @@ let sink_map_i64 : @ref.Ref[@hashmap.HashMap[Int64, Int64]] = @ref.Ref(
 ///|
 fn keep_i64(v : Int64) -> Unit {
   sink_i64.val = v
+}
+
+///|
+fn opaque_i64(v : Int64) -> Int64 {
+  sink_i64.val = v
+  sink_i64.val
 }
 
 ///|
@@ -45,6 +54,11 @@ fn keep_string_array(v : Array[String]) -> Unit {
 ///|
 fn keep_string_view_array(v : Array[StringView]) -> Unit {
   sink_string_view_array.val = v
+}
+
+///|
+fn keep_double_array(v : Array[Double]) -> Unit {
+  sink_double_array.val = v
 }
 
 ///|
@@ -385,7 +399,7 @@ fn build_near_sorted(n : Int32) -> Array[Int64] {
   let v : Array[Int64] = []
   let mut i = 0
   while i < n {
-    v.push(((i / 8) * 8 + (7 - i % 8)).to_int64())
+    v.push((i / 8 * 8 + (7 - i % 8)).to_int64())
     i = i + 1
   }
   v
@@ -420,6 +434,294 @@ fn build_json_doc(n : Int32) -> String {
   }
   sb.write_string("]")
   sb.to_string()
+}
+
+///|
+fn fib_rec(n : Int64) -> Int64 {
+  if n < 2L {
+    return n
+  }
+  fib_rec(n - 1L) + fib_rec(n - 2L)
+}
+
+///|
+fn build_bytes() -> Array[Byte] {
+  let n = 1048576
+  Array::makei(n, i => ((i * 31 + 17) % 251).to_byte())
+}
+
+///|
+fn checksum(data : Array[Byte]) -> Int64 {
+  let n = data.length()
+  let mut h = 5381L
+  let mut i = 0
+  while i < n {
+    h = (h * 33L + data[i].to_int64()) & 4294967295L
+    i = i + 1
+  }
+  h
+}
+
+///|
+fn insertion_sort(xs : Array[Int64]) -> Unit {
+  let n = xs.length()
+  let mut i = 1
+  while i < n {
+    let key = xs[i]
+    let mut j = i
+    while j > 0 {
+      if xs[j - 1] <= key {
+        break
+      }
+      xs[j] = xs[j - 1]
+      j = j - 1
+    }
+    xs[j] = key
+    i = i + 1
+  }
+}
+
+///|
+fn sift_down(xs : Array[Int64], start : Int32, last : Int32) -> Unit {
+  let mut root = start
+  while root * 2 + 1 <= last {
+    let child = root * 2 + 1
+    let mut swap_idx = root
+    if xs[swap_idx] < xs[child] {
+      swap_idx = child
+    }
+    if child + 1 <= last {
+      if xs[swap_idx] < xs[child + 1] {
+        swap_idx = child + 1
+      }
+    }
+    if swap_idx == root {
+      return
+    }
+    let tmp = xs[root]
+    xs[root] = xs[swap_idx]
+    xs[swap_idx] = tmp
+    root = swap_idx
+  }
+}
+
+///|
+fn heap_sort(xs : Array[Int64]) -> Unit {
+  let n = xs.length()
+  let mut start = n / 2 - 1
+  while start >= 0 {
+    sift_down(xs, start, n - 1)
+    start = start - 1
+  }
+  let mut last = n - 1
+  while last > 0 {
+    let tmp = xs[0]
+    xs[0] = xs[last]
+    xs[last] = tmp
+    sift_down(xs, 0, last - 1)
+    last = last - 1
+  }
+}
+
+///|
+fn merge_range(
+  xs : Array[Int64],
+  tmp : Array[Int64],
+  lo : Int32,
+  hi : Int32,
+) -> Unit {
+  let len = hi - lo
+  if len <= 1 {
+    return
+  }
+  let mid = lo + len / 2
+  merge_range(xs, tmp, lo, mid)
+  merge_range(xs, tmp, mid, hi)
+  let mut i = lo
+  let mut j = mid
+  let mut k = lo
+  while i < mid && j < hi {
+    if xs[i] <= xs[j] {
+      tmp[k] = xs[i]
+      i = i + 1
+    } else {
+      tmp[k] = xs[j]
+      j = j + 1
+    }
+    k = k + 1
+  }
+  while i < mid {
+    tmp[k] = xs[i]
+    i = i + 1
+    k = k + 1
+  }
+  while j < hi {
+    tmp[k] = xs[j]
+    j = j + 1
+    k = k + 1
+  }
+  let mut p = lo
+  while p < hi {
+    xs[p] = tmp[p]
+    p = p + 1
+  }
+}
+
+///|
+fn quick_range(xs : Array[Int64], lo : Int32, hi : Int32) -> Unit {
+  if lo >= hi {
+    return
+  }
+  let pivot = xs[hi]
+  let mut i = lo - 1
+  let mut j = lo
+  while j < hi {
+    if xs[j] <= pivot {
+      i = i + 1
+      let tmp = xs[i]
+      xs[i] = xs[j]
+      xs[j] = tmp
+    }
+    j = j + 1
+  }
+  let p = i + 1
+  let tmp = xs[p]
+  xs[p] = xs[hi]
+  xs[hi] = tmp
+  if p > lo {
+    quick_range(xs, lo, p - 1)
+  }
+  if p < hi {
+    quick_range(xs, p + 1, hi)
+  }
+}
+
+///|
+fn shell_sort(xs : Array[Int64]) -> Unit {
+  let n = xs.length()
+  let mut gap = n / 2
+  while gap > 0 {
+    let mut i = gap
+    while i < n {
+      let key = xs[i]
+      let mut j = i
+      while j >= gap {
+        if xs[j - gap] <= key {
+          break
+        }
+        xs[j] = xs[j - gap]
+        j = j - gap
+      }
+      xs[j] = key
+      i = i + 1
+    }
+    gap = gap / 2
+  }
+}
+
+///|
+fn radix_sort(
+  xs : Array[Int64],
+  tmp : Array[Int64],
+  counts : Array[Int64],
+) -> Unit {
+  let n = xs.length()
+  let mut shift = 0
+  while shift < 32 {
+    let mut i = 0
+    while i < 256 {
+      counts[i] = 0L
+      i = i + 1
+    }
+    i = 0
+    while i < n {
+      let d = ((xs[i] >> shift) & 255L).to_int()
+      counts[d] = counts[d] + 1L
+      i = i + 1
+    }
+    i = 1
+    while i < 256 {
+      counts[i] = counts[i] + counts[i - 1]
+      i = i + 1
+    }
+    let mut j = n - 1
+    while j >= 0 {
+      let d = ((xs[j] >> shift) & 255L).to_int()
+      counts[d] = counts[d] - 1L
+      let pos = counts[d].to_int()
+      tmp[pos] = xs[j]
+      j = j - 1
+    }
+    i = 0
+    while i < n {
+      xs[i] = tmp[i]
+      i = i + 1
+    }
+    shift = shift + 8
+  }
+}
+
+///|
+fn sieve_count(n : Int64) -> Int64 {
+  let size = n.to_int() + 1
+  let flags : Array[Byte] = Array::make(size, b'\x01')
+  flags[0] = b'\x00'
+  flags[1] = b'\x00'
+  let mut p = 2L
+  while p * p <= n {
+    if flags[p.to_int()] != b'\x00' {
+      let mut j = p * p
+      while j <= n {
+        flags[j.to_int()] = b'\x00'
+        j = j + p
+      }
+    }
+    p = p + 1L
+  }
+  let mut count = 0L
+  let mut i = 0L
+  while i <= n {
+    if flags[i.to_int()] != b'\x00' {
+      count = count + 1L
+    }
+    i = i + 1L
+  }
+  count
+}
+
+///|
+fn build_matrices() -> Array[Double] {
+  let v : Array[Double] = Array::make(8192, 0.0)
+  let mut i = 0
+  while i < 4096 {
+    v[i] = ((i * 37 + 11) % 17).to_double() * 0.25
+    v[4096 + i] = ((i * 53 + 7) % 13).to_double() * 0.25
+    i = i + 1
+  }
+  v
+}
+
+///|
+fn matrix_mul(mats : Array[Double]) -> Int64 {
+  let n = 64
+  let c : Array[Double] = Array::make(4096, 0.0)
+  let mut i = 0
+  while i < n {
+    let mut j = 0
+    while j < n {
+      let mut sum = 0.0
+      let mut k = 0
+      while k < n {
+        sum = sum + mats[i * n + k] * mats[4096 + k * n + j]
+        k = k + 1
+      }
+      c[i * n + j] = sum
+      j = j + 1
+    }
+    i = i + 1
+  }
+  keep_double_array(c)
+  (c[0] + c[4095]).to_int64()
 }
 
 ///|
@@ -590,6 +892,166 @@ fn run_benches(b : Bench) -> Unit {
       let r = xs[0] + xs[xs.length() - 1]
       keep_i64_array(xs)
       r
+    },
+    keep_i64,
+  )
+
+  // bench_fib.lx
+  bench(b, "fib/recursive 30", () => fib_rec(opaque_i64(30L)), keep_i64)
+  bench(
+    b,
+    "fib/iter 1M",
+    () => {
+      let n = opaque_i64(1000000L)
+      let mut a = 0L
+      let mut cur = 1L
+      let mut i = 0L
+      while i < n {
+        let t = (a + cur) % 1000000007L
+        a = cur
+        cur = t
+        i = i + 1L
+      }
+      a
+    },
+    keep_i64,
+  )
+
+  // bench_sort.lx 手写排序
+  bench_batched(
+    b,
+    "sort/insertion 256 i64",
+    () => build_vec(256),
+    xs => {
+      insertion_sort(xs)
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
+    },
+    keep_i64,
+  )
+  bench_batched(
+    b,
+    "sort/heap 1k i64",
+    () => build_vec(1000),
+    xs => {
+      heap_sort(xs)
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
+    },
+    keep_i64,
+  )
+  bench_batched(
+    b,
+    "sort/merge 1k i64",
+    () => build_vec(1000),
+    xs => {
+      let tmp = Array::make(xs.length(), 0L)
+      merge_range(xs, tmp, 0, xs.length())
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      keep_i64_array(tmp)
+      r
+    },
+    keep_i64,
+  )
+
+  // bench_bytes.lx
+  bench_batched(
+    b,
+    "bytes/checksum 1MB",
+    () => build_bytes(),
+    data => {
+      let h = checksum(data)
+      h
+    },
+    keep_i64,
+  )
+
+  // bench_sort.lx 第二批手写排序
+  bench_batched(
+    b,
+    "sort/quick 1k i64",
+    () => build_vec(1000),
+    xs => {
+      quick_range(xs, 0, xs.length() - 1)
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
+    },
+    keep_i64,
+  )
+  bench_batched(
+    b,
+    "sort/shell 1k i64",
+    () => build_vec(1000),
+    xs => {
+      shell_sort(xs)
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      r
+    },
+    keep_i64,
+  )
+  bench_batched(
+    b,
+    "sort/radix 1k i64",
+    () => build_vec(1000),
+    xs => {
+      let tmp = Array::make(xs.length(), 0L)
+      let counts = Array::make(256, 0L)
+      radix_sort(xs, tmp, counts)
+      let r = xs[0] + xs[xs.length() - 1]
+      keep_i64_array(xs)
+      keep_i64_array(tmp)
+      keep_i64_array(counts)
+      r
+    },
+    keep_i64,
+  )
+
+  // bench_primes.lx
+  bench(
+    b,
+    "primes/sieve 100k",
+    () => {
+      let n = opaque_i64(100000L)
+      sieve_count(n)
+    },
+    keep_i64,
+  )
+
+  // bench_matrix.lx
+  bench_batched(
+    b,
+    "matrix/mul 64 f64",
+    () => build_matrices(),
+    mats => {
+      let r = matrix_mul(mats)
+      keep_double_array(mats)
+      r
+    },
+    keep_i64,
+  )
+
+  // bench_str.lx join
+  bench_batched(
+    b,
+    "str/join 1k",
+    () => {
+      let v : Array[String] = []
+      let mut i = 0
+      while i < 1000 {
+        v.push("item-" + (i * 7919 % 1000).to_string())
+        i = i + 1
+      }
+      v
+    },
+    xs => {
+      let s = xs.join(",")
+      keep_str(s)
+      s.length().to_int64()
     },
     keep_i64,
   )

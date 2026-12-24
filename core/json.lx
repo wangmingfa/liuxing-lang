@@ -302,19 +302,6 @@ fn json_utf8_step(s: str, i: i64): i64 {
     return len
 }
 
-fn json_hex_val(b: u8): i32 {
-    if b >= b'0' && b <= b'9' {
-        return (b - b'0') as i32
-    }
-    if b >= b'a' && b <= b'f' {
-        return (b - b'a') as i32 + 10
-    }
-    if b >= b'A' && b <= b'F' {
-        return (b - b'A') as i32 + 10
-    }
-    return -1
-}
-
 fn json_cp_to_str(cp: u32): str {
     let mut cs: Vec<char> = Vec::new()
     cs.push(cp as char)
@@ -563,7 +550,7 @@ impl Parser {
         let mut v: u32 = 0
         let mut k: i64 = 0
         while k < 4 {
-            let d = json_hex_val(self.src[self.pos + k])
+            let d = core::encoding::hex_val(self.src[self.pos + k])
             if d < 0 {
                 return Result::Err(self.error_at(self.pos + k, "`\\u` 转义需要 4 位十六进制"))
             }
@@ -1435,7 +1422,7 @@ impl JsonStream {
                 break
             }
             if st == 12 {
-                let d = json_hex_val(b)
+                let d = core::encoding::hex_val(b)
                 if d < 0 {
                     self.set_error(abs, "`\\u` 转义需要 4 位十六进制")
                     break
@@ -1483,7 +1470,7 @@ impl JsonStream {
                 continue
             }
             if st == 15 {
-                let d = json_hex_val(b)
+                let d = core::encoding::hex_val(b)
                 if d < 0 {
                     self.set_error(abs, "`\\u` 转义需要 4 位十六进制")
                     break
@@ -1599,13 +1586,6 @@ impl JsonStream {
 // 序列化实现
 // ---------------------------------------------------------------------------
 
-fn json_hex_digit(n: u32): str {
-    if n < 10 {
-        return "0123456789abcdef"[n as usize..n as usize + 1]
-    }
-    return "0123456789abcdef"[(n + 87) as usize..(n + 88) as usize]
-}
-
 fn json_quote_into(s: str, out: &mut Vec<str>) {
     out.push("\"")
     let n = s.len() as i64
@@ -1654,8 +1634,8 @@ fn json_quote_into(s: str, out: &mut Vec<str>) {
             }
             u = b as u32
             out.push("\\u00")
-            out.push(json_hex_digit((u >> 4) & 0xF))
-            out.push(json_hex_digit(u & 0xF))
+            out.push(core::encoding::hex_digit((u >> 4) & 0xF))
+            out.push(core::encoding::hex_digit(u & 0xF))
             i = i + 1
             seg = i
         } else {

@@ -267,6 +267,7 @@ lx — Liuxing 编译器（流星）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
   LX_GC_THRESHOLD  覆盖 GC 阈值初值（字节，非法值退回 262144；见 DESIGN §19.2）
+  LX_GC_NURSERY    覆盖新生代回收阈值（字节，0 为自动 = 主阈值/4 下限 16KiB）
   LX_GC_STATS      非空时程序退出前在 stderr 打一行 GC 统计（runs/live/committed/…）
   LX_ALLOC_STATS=1 开启运行期分配计数（内建 alloc_count() 读取；默认关闭不计数）
   LX_GC_REUSE=0    关闭 GC 空闲链复用（调试用，让 ASan 能抓到悬垂读）；缺省启用
@@ -758,6 +759,17 @@ impl CodegenCache {
         h.feed_str(opt);
         h.feed(&[split as u8]);
         h.feed_str(target);
+        // 编译期 GC 口径（阈值/新生代/开关/复用）会写进生成的 C，必须进键，
+        // 否则同一份源码改环境变量会命中旧产物。
+        for k in [
+            "LX_GC_THRESHOLD",
+            "LX_GC_NURSERY",
+            "LX_GC_ON",
+            "LX_GC_REUSE",
+        ] {
+            h.feed_str(k);
+            h.feed_str(&std::env::var(k).unwrap_or_default());
+        }
         format!("{:016x}", h.finish())
     }
 
@@ -2495,10 +2507,11 @@ fn build_split_files(
                     let cache = &cache;
                     let spec = &spec;
                     let dir = &dir;
+                    let rt_header_text = &rt_header_text;
                     scope.spawn(move || match job {
                         SplitJob::Runtime(name) => {
                             let rt_src = dir.join(*name);
-                            match compile_runtime_cached(&rt_src, spec) {
+                            match compile_runtime_cached(&rt_src, &rt_header_text, spec) {
                                 Ok((o, key)) => Ok((o, format!("rt-{key:016x}"))),
                                 Err(e) => Err(SplitJobErr::Runtime(e)),
                             }
@@ -3061,7 +3074,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let mut objs: Vec<std::path::PathBuf> = Vec::new();
     let mut obj_keys: Vec<String> = Vec::new();
     if rt_part.is_some() {
-        match compile_runtime_cached(&rt_c, &spec) {
+        match compile_runtime_cached(&rt_c, &rt_header_text, &spec) {
             Ok((o, key)) => {
                 objs.push(o);
                 obj_keys.push(format!("rt-{key:016x}"));
@@ -3447,9 +3460,11 @@ fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, Stri
 /// 命中直接复用，未命中编一次再原子 rename 进缓存目录。并发进程撞同一个键
 /// 时各编各的临时文件、只 rename 一次，失败的一方回退现编，不互相污染。
 /// 目录可用 `LX_RT_CACHE_DIR` 覆盖（默认 temp_dir/lx-rt-cache）。
-fn runtime_cache_key(src: &str, spec: &BuildSpec) -> u64 {
+fn runtime_cache_key(src: &str, header: &str, spec: &BuildSpec) -> u64 {
     let mut key = std::collections::hash_map::DefaultHasher::new();
     key.write(src.as_bytes());
+    // 运行库 TU 通过 `lx_rt.h` 拿到编译期配置（GC 阈值/新生代等），头变了对象必须重编。
+    key.write(header.as_bytes());
     key.write(spec.cc.as_bytes());
     for f in &spec.cflags {
         key.write(f.as_bytes());
@@ -3461,6 +3476,7 @@ fn runtime_cache_key(src: &str, spec: &BuildSpec) -> u64 {
 
 fn compile_runtime_cached(
     rt_c: &std::path::Path,
+    header: &str,
     spec: &BuildSpec,
 ) -> Result<(std::path::PathBuf, u64), String> {
     let src = std::fs::read_to_string(rt_c)
@@ -3470,7 +3486,7 @@ fn compile_runtime_cached(
         Err(_) => std::env::temp_dir().join("lx-rt-cache"),
     };
     let _ = std::fs::create_dir_all(&root);
-    let key = runtime_cache_key(&src, spec);
+    let key = runtime_cache_key(&src, header, spec);
     let cached = root.join(format!("rt-{key:016x}.o"));
     if cached.exists() {
         return Ok((cached, key));

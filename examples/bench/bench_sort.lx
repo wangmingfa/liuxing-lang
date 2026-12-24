@@ -1,4 +1,4 @@
-// 排序基准：256/1k i64 与字符串排序。`lx bench examples/bench/bench_sort.lx`。
+// 排序基准：256/1k i64 与字符串排序，以及手写插入/堆/归并排序。`lx bench examples/bench/bench_sort.lx`。
 use core::bench::Bench
 
 fn build_data(n: i64): Vec<i64> {
@@ -9,6 +9,135 @@ fn build_data(n: i64): Vec<i64> {
         i = i + 1
     }
     return v
+}
+
+fn build_random(n: i64): Vec<i64> {
+    let mut v: Vec<i64> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        v.push((i * 1103515245 + 12345) % 2147483647)
+        i = i + 1
+    }
+    return v
+}
+
+fn insertion_sort(xs: &mut Vec<i64>) {
+    let n = xs.len() as i64
+    let mut i: i64 = 1
+    while i < n {
+        let key = xs[i]
+        let mut j = i
+        while j > 0 {
+            if xs[j - 1] <= key {
+                break
+            }
+            xs[j] = xs[j - 1]
+            j = j - 1
+        }
+        xs[j] = key
+        i = i + 1
+    }
+}
+
+fn sift_down(xs: &mut Vec<i64>, start: i64, last: i64) {
+    let mut root = start
+    while root * 2 + 1 <= last {
+        let child = root * 2 + 1
+        let mut swap_idx = root
+        if xs[swap_idx] < xs[child] {
+            swap_idx = child
+        }
+        if child + 1 <= last && xs[swap_idx] < xs[child + 1] {
+            swap_idx = child + 1
+        }
+        if swap_idx == root {
+            return
+        }
+        let tmp = xs[root]
+        xs[root] = xs[swap_idx]
+        xs[swap_idx] = tmp
+        root = swap_idx
+    }
+}
+
+fn heap_sort(xs: &mut Vec<i64>) {
+    let n = xs.len() as i64
+    let mut start = n / 2 - 1
+    while start >= 0 {
+        sift_down(&mut * xs, start, n - 1)
+        start = start - 1
+    }
+    let mut last = n - 1
+    while last > 0 {
+        let tmp = xs[0]
+        xs[0] = xs[last]
+        xs[last] = tmp
+        sift_down(&mut * xs, 0, last - 1)
+        last = last - 1
+    }
+}
+
+fn merge_range(xs: &mut Vec<i64>, tmp: &mut Vec<i64>, lo: i64, hi: i64) {
+    let len = hi - lo
+    if len <= 1 {
+        return
+    }
+    let mid = lo + len / 2
+    merge_range(&mut * xs, &mut * tmp, lo, mid)
+    merge_range(&mut * xs, &mut * tmp, mid, hi)
+    let mut i = lo
+    let mut j = mid
+    let mut k = lo
+    while i < mid && j < hi {
+        if xs[i] <= xs[j] {
+            tmp[k] = xs[i]
+            i = i + 1
+        } else {
+            tmp[k] = xs[j]
+            j = j + 1
+        }
+        k = k + 1
+    }
+    while i < mid {
+        tmp[k] = xs[i]
+        i = i + 1
+        k = k + 1
+    }
+    while j < hi {
+        tmp[k] = xs[j]
+        j = j + 1
+        k = k + 1
+    }
+    let mut p = lo
+    while p < hi {
+        xs[p] = tmp[p]
+        p = p + 1
+    }
+}
+
+#[bench]
+fn bench_sort_custom(b: &mut Bench) {
+    let _ = b.bench_batched("sort/insertion 256 i64", (): Vec<i64> => build_random(256), (v: Vec<i64>) => {
+        let mut xs = v
+        insertion_sort(&mut xs)
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
+    })
+    let _ = b.bench_batched("sort/heap 1k i64", (): Vec<i64> => build_random(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        heap_sort(&mut xs)
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
+    })
+    let _ = b.bench_batched("sort/merge 1k i64", (): Vec<i64> => build_random(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        let mut tmp: Vec<i64> = Vec::filled(xs.len(), 0i64)
+        let n = xs.len() as i64
+        merge_range(&mut xs, &mut tmp, 0, n)
+        let _ = black_box(&xs)
+        let _ = black_box(&tmp)
+        xs[0] + xs[xs.len() - 1]
+    })
 }
 
 #[bench]
@@ -42,5 +171,112 @@ fn bench_sort_str(b: &mut Bench) {
         xs.sort()
         let _ = black_box(&xs)
         xs[0].len()
+    })
+}
+
+fn quick_range(xs: &mut Vec<i64>, lo: i64, hi: i64) {
+    if lo >= hi {
+        return
+    }
+    let pivot = xs[hi]
+    let mut i = lo - 1
+    let mut j = lo
+    while j < hi {
+        if xs[j] <= pivot {
+            i = i + 1
+            let tmp = xs[i]
+            xs[i] = xs[j]
+            xs[j] = tmp
+        }
+        j = j + 1
+    }
+    let p = i + 1
+    let tmp = xs[p]
+    xs[p] = xs[hi]
+    xs[hi] = tmp
+    quick_range(&mut * xs, lo, p - 1)
+    quick_range(&mut * xs, p + 1, hi)
+}
+
+fn shell_sort(xs: &mut Vec<i64>) {
+    let n = xs.len() as i64
+    let mut gap = n / 2
+    while gap > 0 {
+        let mut i = gap
+        while i < n {
+            let key = xs[i]
+            let mut j = i
+            while j >= gap && xs[j - gap] > key {
+                xs[j] = xs[j - gap]
+                j = j - gap
+            }
+            xs[j] = key
+            i = i + 1
+        }
+        gap = gap / 2
+    }
+}
+
+fn radix_sort(xs: &mut Vec<i64>, tmp: &mut Vec<i64>, counts: &mut Vec<i64>) {
+    let n = xs.len() as i64
+    let mut shift: i64 = 0
+    while shift < 32 {
+        let mut i: i64 = 0
+        while i < 256 {
+            counts[i] = 0
+            i = i + 1
+        }
+        i = 0
+        while i < n {
+            let d = (xs[i] >> shift) & 255
+            counts[d] = counts[d] + 1
+            i = i + 1
+        }
+        i = 1
+        while i < 256 {
+            counts[i] = counts[i] + counts[i - 1]
+            i = i + 1
+        }
+        let mut j = n - 1
+        while j >= 0 {
+            let d = (xs[j] >> shift) & 255
+            counts[d] = counts[d] - 1
+            let pos = counts[d]
+            tmp[pos] = xs[j]
+            j = j - 1
+        }
+        i = 0
+        while i < n {
+            xs[i] = tmp[i]
+            i = i + 1
+        }
+        shift = shift + 8
+    }
+}
+
+#[bench]
+fn bench_sort_more(b: &mut Bench) {
+    let _ = b.bench_batched("sort/quick 1k i64", (): Vec<i64> => build_random(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        let n = xs.len() as i64
+        quick_range(&mut xs, 0, n - 1)
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
+    })
+    let _ = b.bench_batched("sort/shell 1k i64", (): Vec<i64> => build_random(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        shell_sort(&mut xs)
+        let _ = black_box(&xs)
+        xs[0] + xs[xs.len() - 1]
+    })
+    let _ = b.bench_batched("sort/radix 1k i64", (): Vec<i64> => build_random(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        let mut tmp: Vec<i64> = Vec::filled(xs.len(), 0i64)
+        let mut counts: Vec<i64> = Vec::filled(256, 0i64)
+        radix_sort(&mut xs, &mut tmp, &mut counts)
+        let _ = black_box(&xs)
+        let _ = black_box(&tmp)
+        let _ = black_box(&counts)
+        xs[0] + xs[xs.len() - 1]
     })
 }

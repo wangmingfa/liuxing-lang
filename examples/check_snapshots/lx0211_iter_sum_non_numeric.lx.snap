@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_iter_sum_non_numeric.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_iter_sum_non_numeric.lx >>>
+error[LX0211]: `sum` 只支持数值元素的迭代器，实际是 `str`
+ --> <FILE>:4:13
+  |
+4 |     println(v.iter().sum())
+  |             ^
+
+
+1 个错误

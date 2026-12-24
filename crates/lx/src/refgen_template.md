@@ -220,6 +220,36 @@ let y = res?       // 在返回 Result 的函数里传播
 
 不支持裸 `unwrap` / `unwrap_err`，会报 LX0250。
 
+`core/option.lx` 与 `core/result.lx` 另提供组合子（按值消费接收者，与 Rust 同名同语义）：
+`Option` 有 `map` / `map_or` / `map_or_else` / `and_then` / `or_else` / `filter` /
+`is_some_and` / `is_none_or` / `flatten`；`Result` 有 `map` / `map_err` / `map_or` /
+`map_or_else` / `and_then` / `or_else` / `is_ok_and` / `is_err_and` / `flatten`。
+`flatten` 由编译器内建提供，要求 `Option<Option<T>>` 或 `Result<Result<T, E>, E>`
+（两层错误类型须一致），否则报 LX0211。
+
+```lx no-run
+fn some(): Option<i64> { Option::Some(3) }
+fn none(): Option<i64> { Option::None }
+fn inc(x: i64): Option<i64> { Option::Some(x + 1) }
+fn ok(): Result<i64, str> { Result::Ok(10) }
+fn err(): Result<i64, str> { Result::Err("bad") }
+fn recover(e: str): Result<i64, i64> { Result::Ok(e.len() as i64) }
+
+fn main() {
+    println(some().map((x) => x + 1).unwrap_or(0))
+    println(none().and_then(inc).unwrap_or(0))
+    println(some().filter((x) => *x > 2).unwrap_or(0))
+    println(none().or_else(() => Option::Some(8i64)).unwrap_or(0))
+    println(err().map_err((e) => e.len()).unwrap_or(0))
+    println(err().or_else(recover).unwrap_or(0))
+    let nested: Option<Option<i64>> = Option::Some(Option::Some(7))
+    println(nested.flatten().unwrap_or(0))
+}
+```
+
+闭包的返回类型暂不参与方法自带泛型参数的反推：当回调返回枚举字面量时，
+请给字面量加数值后缀（如 `Option::Some(8i64)`）或改用带返回类型标注的具名函数。
+
 ---
 
 ## 22.7 诊断码表

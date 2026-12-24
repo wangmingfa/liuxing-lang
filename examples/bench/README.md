@@ -5,15 +5,19 @@
 
 | 文件 | 覆盖 |
 | --- | --- |
-| `bench_str.lx` | `str.replace`（带吞吐）、`str.split` |
+| `bench_str.lx` | `str.replace`（带吞吐）、`str.split`、`Vec<str>::join` |
 | `bench_vec.lx` | `Vec::push`（`bench_batched`）、`Vec::sort` 256/1k |
 | `bench_map.lx` | `Map::insert`、`Map::get_or` 查找 |
 | `bench_json.lx` | `json::parse`（带吞吐）、`json::stringify` |
-| `bench_sort.lx` | i64 / str 排序（`bench_batched`，256/1k） |
+| `bench_sort.lx` | i64 / str 排序（`bench_batched`，256/1k）与手写插入/堆/归并/快排/希尔/基数排序 |
+| `bench_fib.lx` | 朴素递归 `fib(30)` 与迭代取模 `fib(1M)` |
+| `bench_bytes.lx` | 1MB 字节数组逐字节校验和 |
+| `bench_primes.lx` | 100k 埃拉托斯特尼素数筛计数 |
+| `bench_matrix.lx` | 64x64 f64 矩阵乘法 |
 | `bench_stress.lx` + `bench.sh` | 编译器全阶段压测（与 `lx bench` 独立的脚本） |
-| `rust/` | 同名的 12 项 Rust 基准（同一套校准/热身/采样/统计协议，`opt-level=2`） |
-| `go/` | 同名的 12 项 Go 基准（标准库 `encoding/json` / `slices` / `strings` / 原生 map，release 构建） |
-| `moonbit/` | 同名的 12 项 MoonBit 基准（native / release；JSON 结果从 stdout 输出） |
+| `rust/` | 同名的 24 项 Rust 基准（同一套校准/热身/采样/统计协议，`opt-level=2`） |
+| `go/` | 同名的 24 项 Go 基准（标准库 `encoding/json` / `slices` / `strings` / 原生 map，release 构建） |
+| `moonbit/` | 同名的 24 项 MoonBit 基准（native / release；JSON 结果从 stdout 输出） |
 
 常用命令：
 
@@ -28,7 +32,7 @@ lx bench examples/bench --allocs
 
 ## 与 Rust / Go / MoonBit 并排对比
 
-根目录的 `bench-compare.sh` 会依次运行 Lx、Rust、Go、MoonBit 的同名 12 项基准
+根目录的 `bench-compare.sh` 会依次运行 Lx、Rust、Go、MoonBit 的同名 24 项基准
 （均使用同一预算，Lx 以 `-j 1` 串行运行），在 stdout 打印并排表格：
 
 ```sh
@@ -71,6 +75,13 @@ MoonBit 为 `Array::make(1000, 0L)`），`sort/256 str` 都用字符串长度作
 | `str/split 256` | Lx/Rust `black_box(&parts)`、Go `blackBoxStringSlice(parts)`、MoonBit `keep_string_view_array(parts)` | `len + parts[0].len()` |
 | `sort/*`、`vec/sort *` i64 | Lx/Rust `black_box(&xs)`、Go `blackBoxI64Slice(xs)`、MoonBit `keep_i64_array(xs)` | `xs[0] + xs[last]` |
 | `sort/256 str` | Lx/Rust `black_box(&xs)`、Go `blackBoxStringSlice(xs)`、MoonBit `keep_string_array(xs)` | `xs[0].len()` |
+| `sort/insertion 256 i64`、`sort/heap 1k i64`、`sort/quick 1k i64`、`sort/shell 1k i64` | 同 `sort/*` i64（保活 `xs`） | `xs[0] + xs[last]` |
+| `sort/merge 1k i64`、`sort/radix 1k i64` | 同 `sort/*` i64，另保活临时数组 `tmp`（基数排序还保活 `counts`） | `xs[0] + xs[last]` |
+| `primes/sieve 100k` | 返回值依赖全部筛标记，不额外保活容器 | 素数个数（9592） |
+| `matrix/mul 64 f64` | Lx/Rust `black_box(&c)`、Go `blackBoxAny(c)`、MoonBit `keep_double_array(c)`；输入矩阵同样保活 | `(c[0] + c[last]) as i64` |
+| `str/join 1k` | 结果字符串经 `black_box(&s)` / `blackBoxString(s)` / `keep_str(s)` 保活 | 结果字符串长度 |
+| `bytes/checksum 1MB` | 返回值依赖全部字节（逐字节累加），不额外保活容器 | 滚动校验和 `h` |
+| `fib/recursive 30`、`fib/iter 1M` | 参数经 `black_box` / `blackBoxU64` / `opaque_i64` 屏蔽常量 | `fib(n)` / 迭代结果 `a` |
 
 `vec/push 1k i64` 用四语典型的 `while i < 1000 { xs.push(i); i += 1 }` 循环，
 返回最后一个已 push 的元素。**注意**：该负载测的是“循环构造 Vec”的整体性能，
@@ -79,8 +90,21 @@ Lx 代码生成对该固定形态有 `reserve + 连续区间写入` 特化，因
 或 push 参数对编译器不可见。
 
 数据分布已分化：`sort/256 i64` 与 `sort/1k i64` 用「每 8 个元素块内逆序」的近有序序列，
-`vec/sort 256 i64` 与 `vec/sort 1k i64` 继续用 `(i * 1103515245 + 12345) % 2147483647` 的伪随机序列，
-两组不再重复。
+`vec/sort 256 i64`、`vec/sort 1k i64` 与新增的手写排序（`sort/insertion`、`sort/heap`、`sort/merge`）
+继续用 `(i * 1103515245 + 12345) % 2147483647` 的伪随机序列，两组不再重复。
+
+新增的手写排序一律不使用标准库排序，四语按同一算法实现：插入排序（256 i64）、
+大顶堆堆排序（1k i64）、递归归并排序（1k i64）、Lomuto 末元素主元快排（1k i64）、
+增量折半希尔排序（1k i64）、4 趟 256 桶 LSD 基数排序（1k i64，仅用于非负 LCG 数据）。
+归并与基数排序的临时缓冲在计时闭包内分配并同时保活，四语都把这次分配记入耗时。
+`fib/iter 1M` 每次迭代对 `1000000007` 取模以避免 64 位溢出；`bytes/checksum 1MB` 在 setup 生成
+`((i * 31 + 17) % 251)` 的 1MB 数据（Lx/Rust 为 `Vec<u8>`、Go 为 `[]byte`、MoonBit 为 `Array[Byte]`），
+计时闭包从 `h = 5381` 开始逐字节计算 `h = (h * 33 + b) & 0xFFFFFFFF`。
+`primes/sieve 100k` 在计时闭包内每次重新分配 `Vec<u8>` / `[]byte` / `Array[Byte]` 筛标记并筛到
+`n = 100000`；`matrix/mul 64 f64` 在 setup 生成一块长度为 8192 的 `f64` 数据（前 4096 为 A、
+后 4096 为 B，元素为 `((i * 37 + 11) % 17) * 0.25` 与 `((i * 53 + 7) % 13) * 0.25`），
+计时闭包内按 i/j/k 顺序三重循环并分配输出矩阵 C；`str/join 1k` 在 setup 构造 1000 个
+`item-{(i * 7919) % 1000}` 字符串，计时闭包用 `,` 连接并返回结果长度。
 
 跨语言对比仍需留意以下系统性差异：
 

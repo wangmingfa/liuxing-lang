@@ -2161,6 +2161,16 @@ fn parse_gc_threshold(raw: Option<&str>) -> usize {
     }
 }
 
+/// 阶段 3：新生代触发阈值（字节）。0 = 自动（主阈值的 1/4，下限 16KiB）；
+/// 非法值同样退回自动。测试可用 LX_GC_NURSERY 单独压低 minor 触发线。
+fn parse_gc_nursery(raw: Option<&str>) -> usize {
+    let Some(text) = raw else { return 0 };
+    match text.trim().parse::<usize>() {
+        Ok(v) if (4096..=(1usize << 40)).contains(&v) => v,
+        _ => 0,
+    }
+}
+
 pub fn generate(prog: &Program) -> (String, Vec<Diag>) {
     generate_impl(prog, None, &default_loc)
 }
@@ -10248,12 +10258,28 @@ typedef struct lx_gc_hdr {
 /* bit1：payload 不含 GC 指针（字符串字节、Vec<标量> 缓冲等），清扫时不扫描；
    配合 lx_gc_alloc_raw 还跳过整块清零，省掉"先清零再逐个写入"的双写。 */
 #define LX_GC_NOPTR 2u
-#define LX_GC_BYTES(h) ((h)->size & ~(size_t)3u)
+/* 阶段 3（非移动分代）：bit2 标记老年代。新分配一律进新生代，minor 只标
+   新生代 + 写屏障登记的老对象；存活者晋升老年代。major 全堆标记并让所有
+   存活者进老年代。低 4 位仍是 0（16B 对齐），标志位扩到 3 位后掩码改 ~7u。 */
+#define LX_GC_OLD 4u
+#define LX_GC_BYTES(h) ((h)->size & ~(size_t)7u)
 #define LX_GC_MARKED(h) (((h)->size & (size_t)LX_GC_MARK) != 0)
 #define LX_GC_SET_MARKED(h) ((h)->size |= (size_t)LX_GC_MARK)
 #define LX_GC_CLR_MARKED(h) ((h)->size &= ~(size_t)LX_GC_MARK)
 #define LX_GC_NOPTR_P(h) (((h)->size & (size_t)LX_GC_NOPTR) != 0)
+#define LX_GC_OLD_P(h) (((h)->size & (size_t)LX_GC_OLD) != 0)
+#define LX_GC_SET_OLD(h) ((h)->size |= (size_t)LX_GC_OLD)
+#define LX_GC_CLR_OLD(h) ((h)->size &= ~(size_t)LX_GC_OLD)
 #define LX_GC_PAYLOAD(o) ((void *)((unsigned char *)(o) + sizeof(lx_gc_hdr)))
+/* 新生代触发阈值：默认取主阈值的 1/4（下限 16KiB），可由编译期环境变量
+   LX_GC_NURSERY 覆盖；minor 只清新生代，major 仍由 LX_GC_THRESHOLD 驱动。 */
+#define LX_GC_NURSERY __LX_GC_NURSERY__
+/* 原始缓冲的物理容量（只对 lx_gc_alloc_raw* 分配的块调用）。 */
+static inline size_t lx_gc_raw_bytes(const void *payload) {
+    if (!payload) return 0;
+    const lx_gc_hdr *h = ((const lx_gc_hdr *)payload) - 1;
+    return LX_GC_BYTES(h);
+}
 
 static lx_gc_hdr **lx_gc_objs;
 static size_t lx_gc_objs_n;
@@ -10317,6 +10343,21 @@ static size_t lx_gc_peak;
 static lx_gc_hdr **lx_gc_wl;
 static size_t lx_gc_wl_n;
 static size_t lx_gc_wl_cap;
+/* 阶段 3（非移动分代）：老年代起点索引（按 payload 地址升序）与新生代计数。
+   写屏障靠它判断写入槽是否落在老对象里；索引只在停世回收结束时重建，
+   mutator 期间只读。 */
+static lx_gc_hdr **lx_gc_old;
+static size_t lx_gc_old_n;
+static size_t lx_gc_old_cap;
+static size_t lx_gc_nursery_threshold = LX_GC_THRESHOLD / 4;
+static size_t lx_gc_young_alloc;
+static int lx_gc_minor_mode;
+static size_t lx_gc_minors;
+static size_t lx_gc_majors;
+static size_t lx_gc_promoted;
+static size_t lx_gc_minor_ns;
+static size_t lx_gc_major_ns;
+static int64_t lx_now_ns(void);
 /* —— 多线程改造（§17.1 的运行时前提）——
    原实现假设整个进程只有一个线程：根栈、keepbuf、影子标记栈全是全局变量，
    回收在任意分配点同步发生。多线程后这套同步回收不再成立，v0 采用真正的
@@ -10357,6 +10398,9 @@ typedef struct lx_gc_tls {
     size_t ret_depth;        /* 全部函数内作用域弹完后的 msp 深度：只在最后一次 pop 时保活 */
     int ret_kept;
     int ready;               /* 本线程已初始化并登记进线程表 */
+    lx_gc_hdr **wb_keys;     /* 写屏障记忆集：被写入过的老对象（开地址哈希，0 空） */
+    size_t wb_cap;
+    size_t wb_n;
     struct lx_gc_tls *next;  /* 线程注册表链 */
 } lx_gc_tls;
 
@@ -10487,6 +10531,11 @@ static void lx_gc_boot_shared(void) {
         const char *cap = getenv("LX_GC_MAX_HEAP");
         if (cap) { long v = atol(cap); if (v > 0) lx_gc_max_heap = (size_t)v; }
     }
+    lx_gc_nursery_threshold = (size_t)LX_GC_NURSERY;
+    if (lx_gc_nursery_threshold == 0) {
+        lx_gc_nursery_threshold = (size_t)LX_GC_THRESHOLD / 4;
+        if (lx_gc_nursery_threshold < 16384) lx_gc_nursery_threshold = 16384;
+    }
 }
 
 static void lx_gc_tls_init(void) {
@@ -10534,6 +10583,7 @@ static void lx_gc_thread_exit(void) {
     free(lx_gc_t.rw);
     free(lx_gc_t.keepbuf);
     free(lx_gc_t.mstack);
+    free(lx_gc_t.wb_keys);
 }
 
 /* 阶段 3（FFI 回调 / 线程注册协议）：
@@ -10721,6 +10771,12 @@ static void lx_gc_keep_slow(void *payload) {
     if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
+/* 惰性迭代器句柄的单元素预取槽（peek / peekable 用）：
+   句柄固定带 pk_has / pk_buf，LX_IT_NEXT 统一先吐缓冲再推上游，
+   因此任意适配器链上的句柄都能安全预取，不需要额外状态类型。 */
+#define LX_IT_NEXT(h, out) \
+    ((h).pk_has ? ((h).pk_has = 0, *(out) = (h).pk_buf, true) : (h).nx((h).st, (out)))
+
 static inline __attribute__((always_inline)) void lx_gc_keep(void *payload) {
     if (!LX_GC_ON || !payload) return;
     if (lx_gc_tls_ready && lx_gc_t.keep_n < lx_gc_t.keep_cap) {
@@ -10848,6 +10904,93 @@ static lx_gc_hdr *lx_gc_find_containing(void *w) {
     return 0;
 }
 
+/* 阶段 3：写屏障的槽位归属查询。老年代集合在两次回收之间不变（新生代
+   对象不进这张表），所以 mutator 只读、无需加锁；索引在停世回收结束时
+   重建，与 mutator 之间由停世握手建立 happens-before。 */
+static lx_gc_hdr *lx_gc_old_owner(const void *slot) {
+    size_t lo = 0;
+    size_t hi = lx_gc_old_n;
+    uintptr_t u = (uintptr_t)slot;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (u >= (uintptr_t)LX_GC_PAYLOAD(lx_gc_old[mid])) lo = mid + 1; else hi = mid;
+    }
+    if (lo == 0) return 0;
+    lx_gc_hdr *h = lx_gc_old[lo - 1];
+    unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
+    const unsigned char *sp = (const unsigned char *)slot;
+    if (sp >= base && sp < base + LX_GC_BYTES(h)) return h;
+    return 0;
+}
+
+static void lx_gc_wb_add(lx_gc_hdr *h) {
+    if (!LX_GC_ON || !h) return;
+    if (!lx_gc_tls_ready) lx_gc_tls_init();
+    lx_gc_tls *t = &lx_gc_t;
+    if (t->wb_cap == 0) {
+        t->wb_cap = 64;
+        t->wb_keys = (lx_gc_hdr **)calloc(t->wb_cap, sizeof(lx_gc_hdr *));
+    }
+    if (2 * (t->wb_n + 1) >= t->wb_cap) {
+        size_t nc = t->wb_cap * 2;
+        lx_gc_hdr **nk = (lx_gc_hdr **)calloc(nc, sizeof(lx_gc_hdr *));
+        size_t mask = nc - 1;
+        for (size_t i = 0; i < t->wb_cap; i += 1) {
+            lx_gc_hdr *k = t->wb_keys[i];
+            if (!k) continue;
+            size_t j = lx_gc_hash(k) & mask;
+            while (nk[j]) j = (j + 1) & mask;
+            nk[j] = k;
+        }
+        free(t->wb_keys);
+        t->wb_keys = nk;
+        t->wb_cap = nc;
+    }
+    size_t mask = t->wb_cap - 1;
+    size_t i = lx_gc_hash(h) & mask;
+    while (t->wb_keys[i]) {
+        if (t->wb_keys[i] == h) return;
+        i = (i + 1) & mask;
+    }
+    t->wb_keys[i] = h;
+    t->wb_n += 1;
+}
+
+/* 写屏障入口：`base` 是刚被写入的槽位地址（可以是字段/元素/结果槽）。
+   只有落在老对象 payload 内的写才需要登记——年轻对象下一轮 minor 本来就会
+   被扫描，栈/全局/帧值槽是根，malloc 句柄结果槽不在 GC 堆内。 */
+static inline void lx_gc_wb_region(void *base, size_t bytes) {
+    (void)bytes;
+    if (!LX_GC_ON || !base || lx_gc_old_n == 0) return;
+    lx_gc_hdr *h = lx_gc_old_owner(base);
+    if (h) lx_gc_wb_add(h);
+}
+
+static void lx_gc_rebuild_old(void) {
+    size_t n = 0;
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1)
+        if (LX_GC_OLD_P(lx_gc_objs[i])) n += 1;
+    if (n > lx_gc_old_cap) {
+        size_t nc = lx_gc_old_cap ? lx_gc_old_cap : 64;
+        while (nc < n) nc *= 2;
+        lx_gc_hdr **no = (lx_gc_hdr **)realloc(lx_gc_old, nc * sizeof(lx_gc_hdr *));
+        if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        lx_gc_old = no;
+        lx_gc_old_cap = nc;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1)
+        if (LX_GC_OLD_P(lx_gc_objs[i])) lx_gc_old[k++] = lx_gc_objs[i];
+    lx_gc_old_n = k;
+}
+
+static void lx_gc_clear_wb(void) {
+    for (lx_gc_tls *t = lx_gc_threads; t; t = t->next) {
+        if (t->wb_cap) memset(t->wb_keys, 0, t->wb_cap * sizeof(lx_gc_hdr *));
+        t->wb_n = 0;
+    }
+}
+
 static void lx_gc_mark_word(void *w) {
     if (!w) return;
     uintptr_t u = (uintptr_t)w;
@@ -10855,6 +10998,8 @@ static void lx_gc_mark_word(void *w) {
     lx_gc_hdr *h = *lx_gc_slot(w);
     if (!h) h = lx_gc_find_containing(w);
     if (!h || LX_GC_MARKED(h)) return;
+    /* minor 只标新生代：老对象不扫（除非在写屏障记忆集里单独扫），也不压栈 */
+    if (lx_gc_minor_mode && LX_GC_OLD_P(h)) return;
     LX_GC_SET_MARKED(h);
     if (LX_GC_NOPTR_P(h)) return;
     if (lx_gc_wl_n == lx_gc_wl_cap) {
@@ -10922,46 +11067,123 @@ static void lx_gc_mark_all(void) {
 /* 回收本体：必须在 lx_gc_alloc_mtx 内调用（多线程时）。mutator 路径
    （lx_gc_alloc）已持锁，直接走这里；外部触发（blocking_exit、exit 钩子）
    走下面带锁的 lx_gc_collect。 */
-static void lx_gc_collect_locked(void) {
+/* 清扫一个死对象：按尺寸归还空闲链或直接 free。minor/major 共用。 */
+static void lx_gc_free_dead(lx_gc_hdr *h) {
+    size_t bs = LX_GC_BYTES(h);
+    int c;
+    if (LX_GC_REUSE && bs <= (size_t)LX_GC_CLASS_MAX) {
+        /* 归还同级空闲链，不还给分配器 */
+        c = (int)((bs - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+        *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free[c];
+        lx_gc_free[c] = h;
+    } else if (LX_GC_REUSE && (c = lx_gc_big_exact(bs)) >= 0) {
+        /* 中对象档位：整块留着下次复用（档位大小就是这个块的尺寸） */
+        *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free_big[c];
+        lx_gc_free_big[c] = h;
+    } else {
+        free(h);
+    }
+}
+
+/* 阶段 3：minor 回收。只标新生代（根 + 写屏障记忆集里的老对象），
+   存活的新生代晋升老年代，死的新生代回收；老年代不扫不搬。 */
+static void lx_gc_collect_minor_locked(void) {
     lx_gc_runs += 1;
+    lx_gc_minors += 1;
+    int64_t t0 = lx_now_ns();
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
     lx_gc_wl_n = 0;
-    /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
-       要靠它解析；标记结束后不再查这份表，残留的已释放项无害。 */
     lx_gc_build_starts();
+    lx_gc_minor_mode = 1;
     lx_gc_mark_all();
+    /* 记忆集里的老对象：只扫这些，不扫整个老年代 */
+    for (lx_gc_tls *t = lx_gc_threads; t; t = t->next) {
+        for (size_t i = 0; i < t->wb_cap; i += 1) {
+            lx_gc_hdr *h = t->wb_keys[i];
+            if (!h || LX_GC_NOPTR_P(h)) continue;
+            lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
+        }
+    }
+    while (lx_gc_wl_n) {
+        lx_gc_hdr *h = lx_gc_wl[--lx_gc_wl_n];
+        lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
+    }
+    lx_gc_minor_mode = 0;
     size_t alive = 0;
     size_t dead = 0;
-    /* 数组就地压实：保序，所以压实之后起点索引仍然是排好序的 */
+    size_t promoted = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
         lx_gc_hdr *h = lx_gc_objs[i];
-        if (LX_GC_MARKED(h)) { lx_gc_objs[alive] = h; alive += 1; } else {
-            size_t bs = LX_GC_BYTES(h);
-            int c;
-            dead += bs + sizeof(lx_gc_hdr);
-            if (LX_GC_REUSE && bs <= (size_t)LX_GC_CLASS_MAX) {
-                /* 归还同级空闲链，不还给分配器 */
-                c = (int)((bs - LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
-                *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free[c];
-                lx_gc_free[c] = h;
-            } else if (LX_GC_REUSE && (c = lx_gc_big_exact(bs)) >= 0) {
-                /* 中对象档位：整块留着下次复用（档位大小就是这个块的尺寸） */
-                *(lx_gc_hdr **)LX_GC_PAYLOAD(h) = lx_gc_free_big[c];
-                lx_gc_free_big[c] = h;
-            } else {
-                free(h);
-            }
+        if (LX_GC_OLD_P(h)) {
+            LX_GC_CLR_MARKED(h);
+            lx_gc_objs[alive] = h;
+            alive += 1;
+        } else if (LX_GC_MARKED(h)) {
+            LX_GC_CLR_MARKED(h);
+            LX_GC_SET_OLD(h);
+            promoted += 1;
+            lx_gc_objs[alive] = h;
+            alive += 1;
+        } else {
+            dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
+            lx_gc_free_dead(h);
         }
     }
     lx_gc_objs_n = alive;
     lx_gc_live = alive;
     lx_gc_committed -= dead;
     lx_gc_freed += dead;
+    lx_gc_promoted += promoted;
+    lx_gc_young_alloc = 0;
+    lx_gc_rebuild_old();
+    lx_gc_clear_wb();
+    lx_gc_rebuild();
+    lx_gc_minor_ns += (size_t)(lx_now_ns() - t0);
+}
+
+/* major 回收：全堆标记清扫，所有存活对象进老年代（此后新生代为空，
+   记忆集清空）。阈值按 §19.2 重新抬升。 */
+static void lx_gc_collect_locked(void) {
+    lx_gc_runs += 1;
+    lx_gc_majors += 1;
+    int64_t t0 = lx_now_ns();
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
+    lx_gc_wl_n = 0;
+    lx_gc_minor_mode = 0;
+    /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
+       要靠它解析；标记结束后不再查这份表，残留的已释放项无害。 */
+    lx_gc_build_starts();
+    lx_gc_mark_all();
+    size_t alive = 0;
+    size_t dead = 0;
+    size_t promoted = 0;
+    /* 数组就地压实：保序，所以压实之后起点索引仍然是排好序的 */
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
+        lx_gc_hdr *h = lx_gc_objs[i];
+        if (LX_GC_MARKED(h)) {
+            LX_GC_CLR_MARKED(h);
+            if (!LX_GC_OLD_P(h)) { LX_GC_SET_OLD(h); promoted += 1; }
+            lx_gc_objs[alive] = h;
+            alive += 1;
+        } else {
+            dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
+            lx_gc_free_dead(h);
+        }
+    }
+    lx_gc_objs_n = alive;
+    lx_gc_live = alive;
+    lx_gc_committed -= dead;
+    lx_gc_freed += dead;
+    lx_gc_promoted += promoted;
+    lx_gc_young_alloc = 0;
+    lx_gc_rebuild_old();
+    lx_gc_clear_wb();
     /* §19.2：下一轮的触发线抬到"当前已提交 + 按比例的增长量" */
     size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;
     if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;
     lx_gc_threshold = lx_gc_committed + grow;
     lx_gc_rebuild();
+    lx_gc_major_ns += (size_t)(lx_now_ns() - t0);
 }
 
 /* 停世请求查询：必须经 park 锁读（写方在 park 锁内改 want_stop，
@@ -10976,9 +11198,9 @@ static int lx_gc_stop_requested(void) {
 /* 停世回收：请求全员停车 → 等计数到齐（parked + 安全阻塞的执行器等待者）
    → 扫描回收 → 放行。同一时刻只允许一个回收者；后来者直接返回，触发方
    （alloc 的重评估循环）下一轮再看情况。 */
-static void lx_gc_collect_stw(void) {
+static void lx_gc_collect_stw(int minor) {
     lx_gc_lock();
-    int empty = !LX_GC_ON || lx_gc_live == 0;
+    int empty = !LX_GC_ON || lx_gc_live == 0 || (minor && lx_gc_young_alloc == 0);
     lx_gc_unlock();
     if (empty) return;
     pthread_mutex_lock(&lx_gc_park_mtx);
@@ -11001,7 +11223,8 @@ static void lx_gc_collect_stw(void) {
        之后其它线程在 alloc_mtx 下读这些计数（触发判断、空表快查）时，
        HB 必须经这把锁建立（TSAN 抓过裸写 live 与后续读的竞争）。 */
     lx_gc_lock();
-    lx_gc_collect_locked();
+    if (minor) lx_gc_collect_minor_locked();
+    else lx_gc_collect_locked();
     lx_gc_unlock();
 
     pthread_mutex_lock(&lx_gc_park_mtx);
@@ -11013,15 +11236,16 @@ static void lx_gc_collect_stw(void) {
 
 void lx_gc_collect(void) {
     lx_gc_tls_init();
-    lx_gc_collect_stw();
+    lx_gc_collect_stw(0);
 }
 
 /* 内存统计只走 stderr、只在 LX_GC_STATS 非空时输出：DESIGN §19.3 的决议是
    "只提供自动 GC"，不向语言层开放手动回收接口，但允许诊断工具。 */
 static void lx_gc_report(void) {
     if (!getenv("LX_GC_STATS")) return;
-    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu blocked=%zu\n",
-            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes, lx_gc_blocked);
+    fprintf(stderr, "lx gc: runs=%zu live=%zu committed=%zu freed=%zu peak=%zu threshold=%zu reused=%zu pool=%zu blocked=%zu minor=%zu major=%zu promoted=%zu minor_ns=%zu major_ns=%zu\n",
+            lx_gc_runs, lx_gc_live_count(), lx_gc_committed, lx_gc_freed, lx_gc_peak, lx_gc_threshold, lx_gc_reused, lx_gc_pool_bytes, lx_gc_blocked,
+            lx_gc_minors, lx_gc_majors, lx_gc_promoted, lx_gc_minor_ns, lx_gc_major_ns);
 }
 
 /* 程序结束统一释放托管对象，让 ASan/valgrind 的输出只剩真正的越界与悬垂。 */
@@ -11039,9 +11263,20 @@ static void lx_gc_free_all(void) {
         while (f) { lx_gc_hdr *nx = *(lx_gc_hdr **)LX_GC_PAYLOAD(f); free(f); f = nx; }
         lx_gc_free_big[c] = 0;
     }
+    free(lx_gc_old);
+    lx_gc_old = 0;
+    lx_gc_old_n = 0;
+    lx_gc_old_cap = 0;
+    if (lx_gc_main_state.wb_keys) {
+        free(lx_gc_main_state.wb_keys);
+        lx_gc_main_state.wb_keys = 0;
+        lx_gc_main_state.wb_cap = 0;
+        lx_gc_main_state.wb_n = 0;
+    }
     lx_gc_live = 0;
     lx_gc_committed = 0;
     lx_gc_objs_n = 0;
+    lx_gc_young_alloc = 0;
     lx_gc_unlock();
 }
 
@@ -11084,35 +11319,39 @@ static inline void lx_gc_pop_to(size_t top) {
 }
 
 /* GC 演进设计 §3 阶段 2：编译期根活跃性收窄。
-   局部量最后一次使用之后，把它对应的根条目从根栈里摘掉（按槽位地址找到
-   条目、左移覆盖）。只影响驻留量，不影响正确性：找不到条目（没登记或已
-   随作用域弹出）直接返回；影子标记栈的 top 同步左移，保证后续 scope_pop
-   仍按原边界还原。只在语句边界调用，此时没有内层作用域在栈上。
+   局部量最后一次使用之后，把它的根条目置空（按槽位地址从栈顶找到条目）。
+   只影响驻留量，不影响正确性：找不到条目（没登记或已随作用域弹出）直接
+   返回。条目留在原位置空而不是左移压缩：scope 边界按栈顶水位还原，空位
+   不参与标记；每次释放都 O(top) 查找 + O(1) 置空，避免频繁左移与回写
+   mstack 的 top（JSON 解析等热路径每轮对象成员都会释放若干局部量）。
+   空位随 enclosing scope_pop 还原 top 一并回收；同一作用域内释放次数受
+   静态局部量数约束，不会无界增长。
 
    同时清掉 keepbuf 里与槽位值相同的条目：函数返回的托管值会在作用域 pop
    时被 `lx_gc_keep_region` 按值兜进调用方的 keepbuf（保到调用方块尾），
    只摘根不摘它，值仍然活着，收窄就没有效果。keepbuf 条目是保守兜底，
-   去掉一个与已释放槽位值相同的条目不会让仍被其它根/keep 引用的对象被误收。 */
-static void lx_gc_keep_drop_ptr(lx_gc_tls *t, void *p) {
-    if (!p) return;
-    size_t r = 0;
-    while (r < t->keep_n) {
-        if (t->keepbuf[r] != p) {
-            r += 1;
-            continue;
-        }
-        for (size_t j = r + 1; j < t->keep_n; j += 1) t->keepbuf[j - 1] = t->keepbuf[j];
-        t->keep_n -= 1;
-        for (size_t k = 0; k < t->msp; k += 1) {
-            if (t->mstack[k].keep > r) t->mstack[k].keep -= 1;
+   去掉一个与已释放槽位值相同的条目不会让仍被其它根/keep 引用的对象被误收。
+   这里同样不压缩 keepbuf，改为置 NULL 墓碑：scope 边界的 keep 水位不用
+   重算，GC 扫描跳过 NULL；一次释放只扫一遍 keepbuf（按槽位所有字一起匹配），
+   而不是逐字重复扫描。 */
+static inline void lx_gc_keep_drop_words(lx_gc_tls *t, const void *base, size_t words) {
+    if (!base || words == 0 || t->keep_n == 0) return;
+    const void *const *w = (const void *const *)base;
+    void **kb = t->keepbuf;
+    size_t n = t->keep_n;
+    for (size_t r = 0; r < n; r += 1) {
+        void *p = kb[r];
+        if (!p) continue;
+        for (size_t k = 0; k < words; k += 1) {
+            if (w[k] == p) { kb[r] = NULL; break; }
         }
     }
 }
 
 static void lx_gc_root_release(void *slot) {
     if (!LX_GC_ON || !slot) return;
-    if (!lx_gc_tls_ready) return;
-    lx_gc_tls *t = &lx_gc_t;
+    lx_gc_tls *t = lx_gc_cur();
+    if (!t->ready) return;
     size_t i = t->top;
     while (i > 0) {
         i -= 1;
@@ -11121,22 +11360,9 @@ static void lx_gc_root_release(void *slot) {
     if (i >= t->top || t->rb[i] != slot) return;
     void *base = t->rb[i];
     size_t words = t->rw[i];
-    for (size_t j = i + 1; j < t->top; j += 1) {
-        t->rb[j - 1] = t->rb[j];
-        t->rw[j - 1] = t->rw[j];
-    }
-    t->top -= 1;
-    for (size_t k = 0; k < t->msp; k += 1) {
-        if (t->mstack[k].top > i) t->mstack[k].top -= 1;
-    }
-    if (base && words > 0) {
-        const void *const *w = (const void *const *)base;
-        for (size_t k = 0; k < words; k += 1) {
-            void *p = (void *)w[k];
-            if (p) lx_gc_keep_drop_ptr(t, p);
-        }
-    }
-    if (lx_gc_mt_load()) lx_gc_safepoint();
+    t->rb[i] = NULL;
+    t->rw[i] = 0;
+    if (base && words > 0) lx_gc_keep_drop_words(t, base, words);
 }
 
 /* FFI 稿 P11：读取本线程 errno。`last_error()` 内建发射到这里；不做隐式捕获。 */
@@ -11168,11 +11394,14 @@ void lx_gc_blocking_exit(void) {
     lx_gc_unmark_waiter();
     lx_gc_lock();
     lx_gc_t.blocking -= 1;
-    int trigger = lx_gc_t.blocking == 0 && LX_GC_ON
+    int major_trigger = lx_gc_t.blocking == 0 && LX_GC_ON
         && lx_gc_committed >= lx_gc_threshold;
+    int minor_trigger = lx_gc_t.blocking == 0 && LX_GC_ON
+        && lx_gc_young_alloc > 0 && lx_gc_young_alloc >= lx_gc_nursery_threshold;
     lx_gc_unlock();
     /* 回收必须放掉分配锁再停世：其它线程在 alloc_mtx 上排队停不了车 */
-    if (trigger) lx_gc_collect_stw();
+    if (major_trigger) lx_gc_collect_stw(0);
+    else if (minor_trigger) lx_gc_collect_stw(1);
 }
 
 /* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
@@ -11193,6 +11422,7 @@ static inline void *lx_gc_finish(lx_gc_hdr *h, int raw) {
     lx_gc_live += 1;
     if (!LX_GC_ON) return p;
     lx_gc_committed += size + sizeof(lx_gc_hdr);
+    lx_gc_young_alloc += size + sizeof(lx_gc_hdr);
     if (lx_gc_committed > lx_gc_peak) lx_gc_peak = lx_gc_committed;
     size_t need = (lx_gc_live + 1) * 10;
     if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
@@ -11242,13 +11472,17 @@ static void *lx_gc_alloc_slow(size_t size, int raw) {
            触发比较已提交字节 + 本次需求，而不是累计分配量（§24.7）；
            堆上限同理（§24.7）。回收期间必须放掉分配锁——其它线程在
            alloc_mtx 上排队是停不了车的，攥着锁等停车计数会死锁。 */
-        if (LX_GC_ON && !lx_gc_t.blocking && !collected
-            && (lx_gc_committed + total >= lx_gc_threshold
-                || (lx_gc_max_heap && lx_gc_committed + total > lx_gc_max_heap))) {
-            collected = 1;
-            lx_gc_unlock();
-            lx_gc_collect_stw();
-            continue;
+        if (LX_GC_ON && !lx_gc_t.blocking && !collected) {
+            int major_need = lx_gc_committed + total >= lx_gc_threshold
+                || (lx_gc_max_heap && lx_gc_committed + total > lx_gc_max_heap);
+            int minor_need = lx_gc_young_alloc > 0
+                && lx_gc_young_alloc + total >= lx_gc_nursery_threshold;
+            if (major_need || minor_need) {
+                collected = 1;
+                lx_gc_unlock();
+                lx_gc_collect_stw(major_need ? 0 : 1);
+                continue;
+            }
         }
         /* §24.7 堆上限：回收完仍装不下才终止 */
         if (LX_GC_ON && !lx_gc_t.blocking && lx_gc_max_heap
@@ -11287,7 +11521,7 @@ static void *lx_gc_alloc_slow(size_t size, int raw) {
         if (!h && LX_GC_ON && !lx_gc_t.blocking && !oom_retry) {
             oom_retry = 1;
             lx_gc_unlock();
-            lx_gc_collect_stw();
+            lx_gc_collect_stw(0);
             continue;
         }
         break;
@@ -11319,6 +11553,7 @@ static inline void *lx_gc_alloc_impl(size_t size, int raw) {
             size_t total = sizeof(lx_gc_hdr) + sz;
             if (lx_gc_committed + total < lx_gc_threshold
                 && total * 2 < lx_gc_threshold
+                && lx_gc_young_alloc + total < lx_gc_nursery_threshold
                 && (!lx_gc_max_heap || lx_gc_committed + total <= lx_gc_max_heap)) {
                 if (sz <= (size_t)LX_GC_CLASS_MAX) {
                     int cls = (int)((sz - (size_t)LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
@@ -11352,6 +11587,12 @@ static inline void *lx_gc_alloc_impl(size_t size, int raw) {
 
 static inline void *lx_gc_alloc(size_t size) { return lx_gc_alloc_impl(size, 0); }
 static inline void *lx_gc_alloc_raw(size_t size) { return lx_gc_alloc_impl(size, 1); }
+/* 可增长 raw 缓冲（Vec 数据块）：>=4KiB 且 <=16KiB 时物理多留一倍窗口，
+   Vec 扩容目标仍在物理块内就直接扩 cap（原地、不搬数据、旧指针继续有效）。 */
+static void *lx_gc_alloc_raw_growable(size_t size) {
+    if (size >= (size_t)4096 && size <= LX_GC_BIG_MAX / 2 && size <= SIZE_MAX / 2) size *= 2;
+    return lx_gc_alloc_impl(size, 1);
+}
 
 /* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
    缓冲的分配点全部走这里，否则中途一次回收就能把刚分配的块收走。 */
@@ -13779,7 +14020,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -13796,7 +14037,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
         e->st = 2;
         e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -13805,18 +14046,18 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
 #ifdef _WIN32
             if (lx_net_wsa() != 0) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 网络初始化失败"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 网络初始化失败"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
 #endif
             if (e->port <= 0 || e->port > 65535) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 端口必须在 1..65535"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 端口必须在 1..65535"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (e->host.len <= 0) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 主机为空"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect: 主机为空"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             lx_dns_addr *addrs = NULL;
@@ -13824,7 +14065,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             int32_t lit = lx_dns_literal(e->host, e->port, &addrs, &naddrs);
             if (lit == 2) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (lit == 0) {
@@ -13838,7 +14079,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 char *h = lx_dns_cstr(e->host);
                 if (!h) {
                     e->st = 2; e->have_result = 1;
-                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 char portbuf[16];
@@ -13848,7 +14089,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 free(h);
                 if (rr == 2 || oom) {
                     e->st = 2; e->have_result = 1;
-                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 if (rr != 0) {
@@ -13859,7 +14100,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
 #else
                     msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
 #endif
-                    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                    if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 e->addrs = addrs;
@@ -13879,7 +14120,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             char *h = lx_dns_cstr(e->host);
             if (!h) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             char portbuf[16];
@@ -13889,7 +14130,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             free(h);
             if (rr == 2 || oom) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (rr != 0) {
@@ -13900,7 +14141,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
 #else
                 msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
 #endif
-                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->addrs = addrs;
@@ -13916,7 +14157,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             if (!job) {
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内部状态错误"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内部状态错误"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (!lx_dns_job_take(job, &addrs, &naddrs, &gai, &oom)) {
@@ -13932,7 +14173,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             if (oom) {
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("connect 地址解析: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (gai != 0) {
@@ -13944,7 +14185,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 msg = lx_net_detail("connect 地址解析", gai_strerror(gai));
 #endif
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->addrs = addrs;
@@ -13963,14 +14204,14 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 free(e->addrs); e->addrs = NULL; e->naddrs = 0;
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (rc != 1) {
                 free(e->addrs); e->addrs = NULL; e->naddrs = 0;
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->fd = fd;
@@ -13982,7 +14223,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                     free(e->addrs); e->addrs = NULL; e->naddrs = 0;
                     e->st = 2; e->have_result = 1;
                     lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 lx_str cm = (lx_str){ NULL, 0 };
@@ -13992,7 +14233,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 free(e->addrs); e->addrs = NULL; e->naddrs = 0;
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = m2; }
+                if (r) { r->tag = 1; r->u.Err.f0 = m2; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->wid = lx_fdw_register(fd, 2, w);
@@ -14010,7 +14251,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
                 free(e->addrs); e->addrs = NULL; e->naddrs = 0;
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; }
+                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             lx_str cm = (lx_str){ NULL, 0 };
@@ -14019,7 +14260,7 @@ static int lx_anet_connect_poll(void *envv, void *ret, void *w) {
             free(e->addrs); e->addrs = NULL; e->naddrs = 0;
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         return 0;
@@ -14045,7 +14286,7 @@ static int lx_anet_send_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14054,13 +14295,13 @@ static int lx_anet_send_poll(void *envv, void *ret, void *w) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
         lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
         lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("send: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("send: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -14074,7 +14315,7 @@ static int lx_anet_send_poll(void *envv, void *ret, void *w) {
         if (e->off >= e->len) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
-            if (r) { r->tag = 0; r->u.Ok.f0 = 1; }
+            if (r) { r->tag = 0; r->u.Ok.f0 = 1; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         int64_t n = 0;
@@ -14085,7 +14326,7 @@ static int lx_anet_send_poll(void *envv, void *ret, void *w) {
         if (rc == 2) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, evt); continue; }
@@ -14112,7 +14353,7 @@ static int lx_anet_recv_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14121,7 +14362,7 @@ static int lx_anet_recv_poll(void *envv, void *ret, void *w) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
         lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -14145,13 +14386,14 @@ static int lx_anet_recv_poll(void *envv, void *ret, void *w) {
                 r->u.Ok.f0.data = buf;
                 r->u.Ok.f0.len = n;
                 r->u.Ok.f0.cap = n;
+                lx_gc_wb_region(r, sizeof(*r));
             }
             return 0;
         }
         if (rc == 2) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, evt); continue; }
@@ -14234,7 +14476,7 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14243,7 +14485,7 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -14260,13 +14502,13 @@ static int lx_anet_accept_poll(void *envv, void *ret, void *w) {
         if (rc == 0) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 0; r->u.Ok.f0 = cfd; }
+            if (r) { r->tag = 0; r->u.Ok.f0 = cfd; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (rc == 2) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, 1); continue; }
@@ -14352,7 +14594,7 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14366,7 +14608,7 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
         }
         e->st = 2; e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -14377,13 +14619,13 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
             if (rc == 0) {
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (rc != 1) {
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+                if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->fd = fd;
@@ -14394,7 +14636,7 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
                 if (rc2 == 0) {
                     e->st = 2; e->have_result = 1;
                     lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 lx_str cm = (lx_str){ NULL, 0 };
@@ -14402,7 +14644,7 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
                 e->fd = -1;
                 e->st = 2; e->have_result = 1;
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 1; r->u.Err.f0 = m2; }
+                if (r) { r->tag = 1; r->u.Err.f0 = m2; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             e->st = 1;
@@ -14419,13 +14661,13 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
             e->st = 2; e->have_result = 1;
             if (rc == 0) {
                 lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; }
+                if (r) { r->tag = 0; r->u.Ok.f0 = e->fd; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             lx_str cm = (lx_str){ NULL, 0 };
             if (e->fd >= 0) { lx_net_close(e->fd, &cm); e->fd = -1; }
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         return 0;
@@ -14435,10 +14677,10 @@ static int lx_anet_unix_connect_poll(void *envv, void *ret, void *w) {
 static void lx_anet_udg_fill_err(void *ret, int32_t with_from, lx_str msg) {
     if (with_from) {
         lx_anet_res_tup2 *r = (lx_anet_res_tup2 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
     } else {
         lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
     }
 }
 typedef struct lx_anet_unix_dgram_send_env {
@@ -14459,7 +14701,7 @@ static int lx_anet_unix_dgram_send_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14467,22 +14709,22 @@ static int lx_anet_unix_dgram_send_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len < 0 || (e->len > 0 && !e->data)) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 参数非法"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 参数非法"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     for (;;) {
@@ -14505,15 +14747,15 @@ static int lx_anet_unix_dgram_send_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         e->st = 2; e->have_result = 1;
         if (n != e->len) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
-        if (r) { r->tag = 0; }
+        if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #endif
@@ -14537,7 +14779,7 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -14545,22 +14787,22 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len < 0 || (e->len > 0 && !e->data)) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 参数非法"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 参数非法"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     struct sockaddr_un su;
@@ -14568,7 +14810,7 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
     lx_str pm = (lx_str){ NULL, 0 };
     if (lx_net_unix_path(e->path, &su, &sulen, &pm) != 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = pm; }
+        if (r) { r->tag = 1; r->u.Err.f0 = pm; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -14591,15 +14833,15 @@ static int lx_anet_unix_dgram_send_to_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         e->st = 2; e->have_result = 1;
         if (n != e->len) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
-        if (r) { r->tag = 0; }
+        if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #endif
@@ -14733,12 +14975,14 @@ static int lx_anet_unix_dgram_recv_poll(void *envv, void *ret, void *w) {
                 r->tag = 0;
                 r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, n, n };
                 r->u.Ok.f0.f1 = peer;
+                lx_gc_wb_region(r, sizeof(*r));
             }
         } else {
             lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
             if (r) {
                 r->tag = 0;
                 r->u.Ok.f0 = (lx_anet_vec_u8){ buf, n, n };
+                lx_gc_wb_region(r, sizeof(*r));
             }
         }
         return 0;
@@ -14748,11 +14992,11 @@ static int lx_anet_unix_dgram_recv_poll(void *envv, void *ret, void *w) {
 /* ===== L2 异步 Unix socket 消息凭据（Linux SO_PASSCRED + SCM_CREDENTIALS） ===== */
 static void lx_anet_cred_stream_fill_err(void *ret, lx_str msg) {
     lx_anet_res_vec_cred *r = (lx_anet_res_vec_cred *)ret;
-    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
 }
 static void lx_anet_cred_dgram_fill_err(void *ret, lx_str msg) {
     lx_anet_res_tup2_cred *r = (lx_anet_res_tup2_cred *)ret;
-    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
 }
 static int32_t lx_anet_msghdr_ucred(struct msghdr *mh, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid) {
 #ifdef __linux__
@@ -14878,6 +15122,7 @@ static int lx_anet_unix_recv_cred_poll(void *envv, void *ret, void *w) {
                 r->u.Ok.f0.f1 = 0;
                 r->u.Ok.f0.f2 = 0;
                 r->u.Ok.f0.f3 = 0;
+                lx_gc_wb_region(r, sizeof(*r));
             }
             return 0;
         }
@@ -14904,6 +15149,7 @@ static int lx_anet_unix_recv_cred_poll(void *envv, void *ret, void *w) {
             r->u.Ok.f0.f1 = pid;
             r->u.Ok.f0.f2 = uid;
             r->u.Ok.f0.f3 = gid;
+            lx_gc_wb_region(r, sizeof(*r));
         } else {
             free(buf);
         }
@@ -15075,6 +15321,7 @@ static int lx_anet_unix_dgram_recv_cred_poll(void *envv, void *ret, void *w) {
             r->u.Ok.f0.f2 = pid;
             r->u.Ok.f0.f3 = uid;
             r->u.Ok.f0.f4 = gid;
+            lx_gc_wb_region(r, sizeof(*r));
         } else {
             free(buf);
         }
@@ -15105,7 +15352,7 @@ static int lx_anet_unix_send_fd_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15113,27 +15360,27 @@ static int lx_anet_unix_send_fd_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     if (e->pass_fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len <= 0 || !e->data) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     int sflags = MSG_DONTWAIT;
@@ -15148,7 +15395,7 @@ static int lx_anet_unix_send_fd_poll(void *envv, void *ret, void *w) {
             }
             e->st = 0;
         }
-        if (e->off >= e->len) { e->st = 2; e->have_result = 1; if (r) { r->tag = 0; } return 0; }
+        if (e->off >= e->len) { e->st = 2; e->have_result = 1; if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); } return 0; }
         ssize_t n;
         if (!e->fd_sent) {
             struct iovec iov;
@@ -15183,12 +15430,12 @@ static int lx_anet_unix_send_fd_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket send_with_fd", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket send_with_fd", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (n == 0) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 对端已关闭"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 对端已关闭"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!e->fd_sent) e->fd_sent = 1;
@@ -15216,7 +15463,7 @@ static int lx_anet_unix_dgram_send_fd_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15224,27 +15471,27 @@ static int lx_anet_unix_dgram_send_fd_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     if (e->pass_fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 文件描述符已关闭"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len <= 0 || !e->data) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 发送文件描述符时数据不能为空"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     int sflags = MSG_DONTWAIT;
@@ -15257,7 +15504,7 @@ static int lx_anet_unix_dgram_send_fd_poll(void *envv, void *ret, void *w) {
     if (e->path.len > 0 || (e->path.len == 0 && e->path.data != NULL)) {
         if (lx_net_unix_path(e->path, &su, &sulen, &em) != 0) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            if (r) { r->tag = 1; r->u.Err.f0 = em; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
     }
@@ -15299,15 +15546,15 @@ static int lx_anet_unix_dgram_send_fd_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send_with_fd", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram send_with_fd", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         e->st = 2; e->have_result = 1;
         if (n != e->len) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报发送不完整"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
-        if (r) { r->tag = 0; }
+        if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #endif
@@ -15329,7 +15576,7 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
     lx_anet_res_vec_fd *r = (lx_anet_res_vec_fd *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15337,27 +15584,27 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->max <= 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 必须大于 0"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 必须大于 0"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->max > 67108864) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 超过 64 MiB 上限"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: max 超过 64 MiB 上限"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     for (;;) {
@@ -15371,7 +15618,7 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
         char *buf = (char *)malloc((size_t)e->max);
         if (!buf) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 内存不足"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         ssize_t n;
@@ -15401,7 +15648,7 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket recv_with_fd", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixSocket recv_with_fd", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         int got_fd = -1;
@@ -15409,7 +15656,7 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
         if (lx_net_unix_take_fd(&mh, &got_fd, &em) != 0) {
             free(buf);
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            if (r) { r->tag = 1; r->u.Err.f0 = em; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         e->st = 2; e->have_result = 1;
@@ -15417,6 +15664,7 @@ static int lx_anet_unix_recv_fd_poll(void *envv, void *ret, void *w) {
             r->tag = 0;
             r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, e->max };
             r->u.Ok.f0.f1 = (int64_t)got_fd;
+            lx_gc_wb_region(r, sizeof(*r));
         } else {
             close(got_fd);
             free(buf);
@@ -15443,7 +15691,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
     lx_anet_res_tup2_fd *r = (lx_anet_res_tup2_fd *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15451,27 +15699,27 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->fd < 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 无效句柄"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->max <= 0) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: max 必须大于 0"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: max 必须大于 0"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 #ifdef _WIN32
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); }
+    if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixSocket: 当前平台不支持"); lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 #else
     if (e->max < 0 || (uint64_t)e->max > (uint64_t)((size_t)-1) - 1) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -15485,7 +15733,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
         char *tmp = (char *)malloc((size_t)e->max + 1);
         if (!tmp) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         ssize_t n;
@@ -15521,7 +15769,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
                 return 1;
             }
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram recv_with_fd", err); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_err("UnixDatagram recv_with_fd", err); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (n > e->max) {
@@ -15530,7 +15778,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
             if (lx_net_unix_take_fd(&mh, &got_fd, &ignored) == 0 && got_fd >= 0) close(got_fd);
             free(tmp);
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报超过 max 字节"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 数据报超过 max 字节"); lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         int got_fd = -1;
@@ -15538,7 +15786,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
         if (lx_net_unix_take_fd(&mh, &got_fd, &em) != 0) {
             free(tmp);
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = em; }
+            if (r) { r->tag = 1; r->u.Err.f0 = em; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         char *buf = NULL;
@@ -15548,7 +15796,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
                 close(got_fd);
                 free(tmp);
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); }
+                if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UnixDatagram: 内存不足"); lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             memcpy(buf, tmp, (size_t)n);
@@ -15580,6 +15828,7 @@ static int lx_anet_unix_dgram_recv_fd_poll(void *envv, void *ret, void *w) {
             r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, (int64_t)n, (int64_t)n };
             r->u.Ok.f0.f1 = peer;
             r->u.Ok.f0.f2 = (int64_t)got_fd;
+            lx_gc_wb_region(r, sizeof(*r));
         } else {
             close(got_fd);
             free(buf);
@@ -15611,6 +15860,7 @@ static void lx_anet_res_cancel(lx_anet_res_env *r) {
 }
 static void lx_anet_res_fail(lx_anet_res_env *r, lx_str msg) {
     r->err = msg;
+    lx_gc_wb_region((void *)&r->err, sizeof(r->err));
     r->resolved = 3;
 }
 /* 返回 0=已解析（失败时 resolved==3 且 err 有效），1=已挂 waiter 等待（*waiting=1） */
@@ -15868,10 +16118,10 @@ static int32_t lx_anet_udp_recv_once(int64_t fd, int64_t max, char **out, int64_
 static void lx_anet_udp_fill_recv_err(void *ret, int32_t with_from, lx_str msg) {
     if (with_from) {
         lx_anet_res_tup *r = (lx_anet_res_tup *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
     } else {
         lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+        if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
     }
 }
 typedef struct lx_anet_udp_bind_env {
@@ -15889,7 +16139,7 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
     lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15897,7 +16147,7 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         lx_anet_res_cancel(&e->res);
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->res.resolved == 0) {
@@ -15905,6 +16155,7 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
             lx_anet_res_fail(&e->res, lx_net_lit("udp_bind: 端口必须在 0..65535"));
         } else if (e->res.host.len <= 0) {
             e->res.host = lx_net_lit("0.0.0.0");
+            lx_gc_wb_region((void *)&e->res.host, sizeof(e->res.host));
         }
     }
     int32_t waiting = 0;
@@ -15912,7 +16163,7 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
     if (waiting) return 1;
     if (e->res.resolved == 3) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+        if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; lx_gc_wb_region(r, sizeof(*r)); }
         lx_anet_res_cancel(&e->res);
         return 0;
     }
@@ -15933,14 +16184,14 @@ static int lx_anet_udp_bind_poll(void *envv, void *ret, void *w) {
         if (br == 0) {
             lx_anet_res_cancel(&e->res);
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+            if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         lx_anet_udp_close_fd(fd);
     }
     lx_anet_res_cancel(&e->res);
     e->st = 2; e->have_result = 1;
-    if (r) { r->tag = 1; r->u.Err.f0 = last; }
+    if (r) { r->tag = 1; r->u.Err.f0 = last; lx_gc_wb_region(r, sizeof(*r)); }
     return 0;
 }
 typedef struct lx_anet_udp_connect_env {
@@ -15963,7 +16214,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
     lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -15973,7 +16224,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         if (e->st == 1 && e->fd >= 0) { lx_anet_udp_close_fd(e->fd); e->fd = -1; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->res.resolved == 0) {
@@ -15988,7 +16239,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
             if (waiting) return 1;
             if (e->res.resolved == 3) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; lx_gc_wb_region(r, sizeof(*r)); }
                 lx_anet_res_cancel(&e->res);
                 return 0;
             }
@@ -16007,7 +16258,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
                 e->fd = -1;
                 lx_anet_res_cancel(&e->res);
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             lx_anet_udp_close_fd(e->fd);
@@ -16029,7 +16280,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
                 if (cr == 0) {
                     lx_anet_res_cancel(&e->res);
                     e->st = 2; e->have_result = 1;
-                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 {
@@ -16042,7 +16293,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
                 if (cr == 0) {
                     lx_anet_res_cancel(&e->res);
                     e->st = 2; e->have_result = 1;
-                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; }
+                    if (r) { r->tag = 0; r->u.Ok.f0 = fd; lx_gc_wb_region(r, sizeof(*r)); }
                     return 0;
                 }
                 {
@@ -16060,7 +16311,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
                         e->fd = -1;
                         lx_anet_res_cancel(&e->res);
                         e->st = 2; e->have_result = 1;
-                        if (r) { r->tag = 0; r->u.Ok.f0 = ofd; }
+                        if (r) { r->tag = 0; r->u.Ok.f0 = ofd; lx_gc_wb_region(r, sizeof(*r)); }
                         return 0;
                     }
                     last = fmsg;
@@ -16077,7 +16328,7 @@ static int lx_anet_udp_connect_poll(void *envv, void *ret, void *w) {
             (void)pending;
             lx_anet_res_cancel(&e->res);
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = last; }
+            if (r) { r->tag = 1; r->u.Err.f0 = last; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
     }
@@ -16100,7 +16351,7 @@ static int lx_anet_udp_send_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -16108,12 +16359,12 @@ static int lx_anet_udp_send_poll(void *envv, void *ret, void *w) {
     if (lx_check_cancelled()) {
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len < 0 || e->len > 65507) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -16128,12 +16379,12 @@ static int lx_anet_udp_send_poll(void *envv, void *ret, void *w) {
         int32_t rc = lx_anet_udp_send_once(e->fd, e->data, e->len, &msg);
         if (rc == 0) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 0; }
+            if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (rc == 2) {
             e->st = 2; e->have_result = 1;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, 2); continue; }
@@ -16163,7 +16414,7 @@ static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
     lx_anet_res_unit *r = (lx_anet_res_unit *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -16172,12 +16423,12 @@ static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
         lx_anet_res_cancel(&e->res);
         if (e->wid) { lx_fdw_cancel(e->wid); e->wid = 0; }
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->len < 0 || e->len > 65507) {
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("UdpSocket: 数据报超过 65507 字节"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->st == 0 && e->res.resolved == 0) {
@@ -16192,7 +16443,7 @@ static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
             if (waiting) return 1;
             if (e->res.resolved == 3) {
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; }
+                if (r) { r->tag = 1; r->u.Err.f0 = e->res.err; lx_gc_wb_region(r, sizeof(*r)); }
                 lx_anet_res_cancel(&e->res);
                 return 0;
             }
@@ -16212,7 +16463,7 @@ static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
             if (rc == 0) {
                 lx_anet_res_cancel(&e->res);
                 e->st = 2; e->have_result = 1;
-                if (r) { r->tag = 0; }
+                if (r) { r->tag = 0; lx_gc_wb_region(r, sizeof(*r)); }
                 return 0;
             }
             if (rc == 2) {
@@ -16227,7 +16478,7 @@ static int lx_anet_udp_send_to_poll(void *envv, void *ret, void *w) {
         }
         lx_anet_res_cancel(&e->res);
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = last; }
+        if (r) { r->tag = 1; r->u.Err.f0 = last; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
 }
@@ -16287,12 +16538,14 @@ static int lx_anet_udp_recv_poll(void *envv, void *ret, void *w) {
                     r->u.Ok.f0.f0 = (lx_anet_vec_u8){ buf, n, n };
                     r->u.Ok.f0.f1 = host;
                     r->u.Ok.f0.f2 = port;
+                    lx_gc_wb_region(r, sizeof(*r));
                 }
             } else {
                 lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
                 if (r) {
                     r->tag = 0;
                     r->u.Ok.f0 = (lx_anet_vec_u8){ buf, n, n };
+                    lx_gc_wb_region(r, sizeof(*r));
                 }
             }
             return 0;
@@ -16411,7 +16664,7 @@ static void lx_anet_read_fail(lx_anet_read_env *e, void *ret, lx_str msg) {
     e->buf = NULL; e->len = 0; e->cap = 0;
     e->st = 2; e->have_result = 1;
     lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-    if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+    if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
 }
 static void lx_anet_read_ok(lx_anet_read_env *e, void *ret) {
     lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
@@ -16420,6 +16673,7 @@ static void lx_anet_read_ok(lx_anet_read_env *e, void *ret) {
         r->u.Ok.f0.data = e->buf;
         r->u.Ok.f0.len = e->len;
         r->u.Ok.f0.cap = e->cap;
+        lx_gc_wb_region(r, sizeof(*r));
     }
     e->buf = NULL; e->len = 0; e->cap = 0;
     e->st = 2; e->have_result = 1;
@@ -16436,7 +16690,7 @@ static int lx_anet_read_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -17481,7 +17735,7 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -17491,13 +17745,13 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
         if (e->sess) { lx_tls_session_free(e->sess); e->sess = 0; }
         e->st = 2; e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (!e->enable) {
         e->st = 2; e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 0; r->u.Ok.f0 = 0; }
+        if (r) { r->tag = 0; r->u.Ok.f0 = 0; lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->sess == 0) {
@@ -17506,7 +17760,7 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
         if (e->sess == 0) {
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
     }
@@ -17526,7 +17780,7 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
             e->sess = 0;
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 0; r->u.Ok.f0 = h; }
+            if (r) { r->tag = 0; r->u.Ok.f0 = h; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (rc == 2) {
@@ -17534,7 +17788,7 @@ static int lx_anet_tls_poll(void *envv, void *ret, void *w) {
             e->sess = 0;
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, evt); continue; }
@@ -17569,7 +17823,7 @@ static int lx_anet_tls_accept_poll(void *envv, void *ret, void *w) {
     if (e->st == 2) {
         if (!e->have_result) {
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -17578,7 +17832,7 @@ static int lx_anet_tls_accept_poll(void *envv, void *ret, void *w) {
         lx_anet_tls_accept_release(e);
         e->st = 2; e->have_result = 1;
         lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     if (e->sess == 0) {
@@ -17588,7 +17842,7 @@ static int lx_anet_tls_accept_poll(void *envv, void *ret, void *w) {
             lx_anet_tls_accept_release(e);
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
     }
@@ -17609,14 +17863,14 @@ static int lx_anet_tls_accept_poll(void *envv, void *ret, void *w) {
             e->fd = -1; /* fd 所有权转交给返回的 AsyncTcpStream */
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 0; r->u.Ok.f0 = h; }
+            if (r) { r->tag = 0; r->u.Ok.f0 = h; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (rc == 2) {
             lx_anet_tls_accept_release(e);
             e->st = 2; e->have_result = 1;
             lx_anet_res_i64 *r = (lx_anet_res_i64 *)ret;
-            if (r) { r->tag = 1; r->u.Err.f0 = msg; }
+            if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
             return 0;
         }
         if (!w) { lx_fdw_block(e->fd, evt); continue; }
@@ -19054,7 +19308,7 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
     lx_anet_res_vec *r = (lx_anet_res_vec *)ret;
     if (e->st == 2) {
         if (!e->have_result) {
-            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+            if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
             e->have_result = 1;
         }
         return 0;
@@ -19065,7 +19319,7 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
         lx_h2_env_drop_stream(e, 1);
         pthread_mutex_unlock(&lx_h2_mtx);
         e->st = 2; e->have_result = 1;
-        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); }
+        if (r) { r->tag = 1; r->u.Err.f0 = lx_net_lit("cancelled"); lx_gc_wb_region(r, sizeof(*r)); }
         return 0;
     }
     for (;;) {
@@ -19185,6 +19439,7 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
                     r->tag = 1;
                     r->u.Err.f0 = err_msg.len ? err_msg : lx_net_lit("HTTP/2: 请求失败");
                 }
+                lx_gc_wb_region(r, sizeof(*r));
             } else {
                 free(ok_val.data);
             }
@@ -19663,7 +19918,8 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         for elem in self.iter_order.clone() {
             let name = format!("lx_iter_{}", self.mangle(&elem));
             let line = format!(
-                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); }} {name};\n\n",
+                "typedef struct {{ void *st; bool (*nx)(void *, {} *out); int pk_has; {} pk_buf; }} {name};\n\n",
+                elem.c(),
                 elem.c()
             );
             if self.split {
@@ -19781,7 +20037,10 @@ static inline __attribute__((always_inline)) void lx_json_fast_reserve(lx_json_f
 static inline __attribute__((always_inline)) void lx_json_fast_bytes(lx_json_fast_buf *b, const char *p, size_t n) {
     if (n == 0) return;
     lx_json_fast_reserve(b, b->len + n);
-    memcpy(b->p + b->len, p, n); b->len += n;
+    char *d = b->p + b->len;
+    if (n <= 8) { for (size_t i = 0; i < n; i += 1) d[i] = p[i]; }
+    else memcpy(d, p, n);
+    b->len += n;
 }
 static inline __attribute__((always_inline)) void lx_json_fast_putc(lx_json_fast_buf *b, char c) {
     lx_json_fast_reserve(b, b->len + 1);
@@ -19789,33 +20048,30 @@ static inline __attribute__((always_inline)) void lx_json_fast_putc(lx_json_fast
 }
 static inline void lx_json_fast_quote(lx_str s, lx_json_fast_buf *b) {
     lx_json_fast_putc(b, '"');
+    const char *data = s.data;
+    int64_t n = s.len;
     int64_t seg = 0;
-    for (int64_t i = 0; i < s.len; i += 1) {
-        unsigned char c = (unsigned char)s.data[i];
-        const char *esc = NULL;
-        char ubuf[6];
-        switch (c) {
-            case '"': esc = "\\\""; break;
-            case '\\': esc = "\\\\"; break;
-            case 8: esc = "\\b"; break;
-            case 12: esc = "\\f"; break;
-            case 10: esc = "\\n"; break;
-            case 13: esc = "\\r"; break;
-            case 9: esc = "\\t"; break;
-            default: break;
-        }
-        if (esc) {
-            if (i > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(i - seg));
-            lx_json_fast_putc(b, esc[0]); lx_json_fast_putc(b, esc[1]); seg = i + 1;
-        } else if (c < 0x20) {
+    for (int64_t i = 0; i < n; i += 1) {
+        unsigned char c = (unsigned char)data[i];
+        if (c >= 0x20 && c != '"' && c != '\\') continue;
+        if (i > seg) lx_json_fast_bytes(b, data + seg, (size_t)(i - seg));
+        if (c == '"') { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, '"'); }
+        else if (c == '\\') { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, '\\'); }
+        else if (c == 8) { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, 'b'); }
+        else if (c == 12) { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, 'f'); }
+        else if (c == 10) { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, 'n'); }
+        else if (c == 13) { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, 'r'); }
+        else if (c == 9) { lx_json_fast_putc(b, '\\'); lx_json_fast_putc(b, 't'); }
+        else {
             static const char hex[] = "0123456789abcdef";
-            if (i > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(i - seg));
+            char ubuf[6];
             ubuf[0] = '\\'; ubuf[1] = 'u'; ubuf[2] = '0'; ubuf[3] = '0';
             ubuf[4] = hex[(c >> 4) & 15]; ubuf[5] = hex[c & 15];
-            lx_json_fast_bytes(b, ubuf, 6); seg = i + 1;
+            lx_json_fast_bytes(b, ubuf, 6);
         }
+        seg = i + 1;
     }
-    if (s.len > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(s.len - seg));
+    if (n > seg) lx_json_fast_bytes(b, data + seg, (size_t)(n - seg));
     lx_json_fast_putc(b, '"');
 }
 static void lx_json_fast_value(const __JSON_C__ *v, lx_json_fast_buf *b) {
@@ -20448,6 +20704,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.out = self.out.replace("/*__LX_TIMER_POLLS__*/", &tp);
         let th = parse_gc_threshold(std::env::var("LX_GC_THRESHOLD").ok().as_deref());
         self.out = self.out.replace("__LX_GC_THRESHOLD__", &th.to_string());
+        let nursery = parse_gc_nursery(std::env::var("LX_GC_NURSERY").ok().as_deref());
+        self.out = self.out.replace("__LX_GC_NURSERY__", &nursery.to_string());
         let flag = if self.gc_blocked() { "0" } else { "1" };
         self.out = self.out.replace("__LX_GC_ON__", flag);
         let reuse = match std::env::var("LX_GC_REUSE").ok().as_deref() {
@@ -20513,15 +20771,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             // 快路径内联（容量足够时只做一次比较+写入），扩容走独立 slow 函数，
             // 避免把 GC/分配/拷贝那大段代码塞进每个 push 调用点的内联体。
+            let elem_needs_root = self.needs_root(&elem);
             let _ = writeln!(vb, "static void {name}_push_slow({name} *v, {e} x);");
             let _ = writeln!(vb, "static inline void {name}_push({name} *v, {e} x) {{");
-            let _ = writeln!(
-                vb,
-                "    if (v->len < v->cap) {{ (({e} *)v->data)[v->len++] = x; return; }}"
-            );
+            let _ = writeln!(vb, "    if (v->len < v->cap) {{");
+            let _ = writeln!(vb, "        int64_t _i = v->len++;");
+            let _ = writeln!(vb, "        (({e} *)v->data)[_i] = x;");
+            if elem_needs_root {
+                let _ = writeln!(
+                    vb,
+                    "        lx_gc_wb_region((void *)&(({e} *)v->data)[_i], sizeof({e}));"
+                );
+            }
+            let _ = writeln!(vb, "        return;");
+            let _ = writeln!(vb, "    }}");
             let _ = writeln!(vb, "    {name}_push_slow(v, x);");
             let _ = writeln!(vb, "}}");
-            let elem_needs_root = self.needs_root(&elem);
             let _ = writeln!(
                 vb,
                 "static void {name}_reserve({name} *v, int64_t additional) {{"
@@ -20549,7 +20814,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             } else {
                 let _ = writeln!(
                     vb,
-                    "    if (LX_GC_ON) {{ nd = lx_gc_alloc_raw((size_t)nc * sizeof({e})); \
+                    "    if (LX_GC_ON) {{ \
+                    if (v->data && lx_gc_raw_bytes(v->data) >= (size_t)nc * sizeof({e})) {{ v->cap = nc; return; }} \
+                    nd = lx_gc_alloc_raw_growable((size_t)nc * sizeof({e})); \
                     if (v->data) memcpy(nd, v->data, (size_t)v->len * sizeof({e})); \
                     lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
                 );
@@ -20559,6 +20826,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 "    if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
             );
             let _ = writeln!(vb, "    v->data = nd; v->cap = nc;");
+            let _ = writeln!(
+                vb,
+                "    lx_gc_wb_region((void *)&v->data, sizeof(v->data));"
+            );
             let _ = writeln!(vb, "}}");
             let _ = writeln!(vb, "static void {name}_push_slow({name} *v, {e} x) {{");
             let _ = writeln!(vb, "    int64_t nc = v->cap ? v->cap * 2 : 4;");
@@ -20599,8 +20870,22 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 "    if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
             );
             let _ = writeln!(vb, "    v->data = nd; v->cap = nc;");
+            let _ = writeln!(
+                vb,
+                "    lx_gc_wb_region((void *)&v->data, sizeof(v->data));"
+            );
             let _ = writeln!(vb, "    if (LX_GC_ON) lx_gc_pop_to(_root_top);");
-            let _ = writeln!(vb, "    (({e} *)v->data)[v->len++] = x;");
+            let _ = writeln!(
+                vb,
+                "    {{ int64_t _i = v->len++; (({e} *)v->data)[_i] = x;"
+            );
+            if elem_needs_root {
+                let _ = writeln!(
+                    vb,
+                    "      lx_gc_wb_region((void *)&(({e} *)v->data)[_i], sizeof({e}));"
+                );
+            }
+            let _ = writeln!(vb, "    }}");
             let _ = writeln!(vb, "}}");
             if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
                 let def = self.enums.get(&opt).cloned();
@@ -22298,6 +22583,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                             s,
                             "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
                         );
+                        self.emit_wb_base(s, "    ", "_ret", &format!("sizeof({retc})"), &ret);
                         continue;
                     }
                     s.push_str(&self.gen_stmt(st));
@@ -22424,12 +22710,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             } else {
                 let slot = self.declare_slot(name, inner);
                 let _ = writeln!(s, "    {slot} = *({retc} *)lx_task_await_done(e->_p{k});");
+                self.emit_wb_slot(s, "    ", &slot, inner);
             }
         } else if wants_tail && !ret_is_unit {
             let _ = writeln!(
                 s,
                 "    {{ {retc} *_hv = ({retc} *)lx_task_await_done(e->_p{k}); if (_ret) {{ memcpy(_ret, _hv, sizeof({retc})); }} }}"
             );
+            self.emit_wb_base(s, "    ", "_ret", &format!("sizeof({retc})"), inner);
         } else {
             let _ = writeln!(s, "    (void)lx_task_await_done(e->_p{k});");
         }
@@ -22482,6 +22770,12 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             let _ = writeln!(s, "        e->_p{k} = (lx_future *)({construct});");
             let _ = writeln!(s, "    }}");
         }
+        self.emit_wb_slot(
+            s,
+            "    ",
+            &format!("e->_p{k}"),
+            &CTy::Future(Box::new(CTy::Unit)),
+        );
         if ret_is_unit {
             let _ = writeln!(
                 s,
@@ -22501,6 +22795,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 s,
                 "    if (_ret) {{ memcpy(_ret, (char *)e->_p{k} + sizeof(lx_future), sizeof({rc})); }}"
             );
+            self.emit_wb_base(s, "    ", "_ret", &format!("sizeof({rc})"), &inner_ret);
         }
         if let Some(name) = bind
             && !ret_is_unit
@@ -22519,6 +22814,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     inner_ret.c()
                 );
             }
+            self.emit_wb_slot(s, "    ", &slot, &inner_ret);
         }
         let _ = writeln!(s, "    e->_p{k} = (lx_future *)0;");
     }
@@ -22711,6 +23007,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
         }
         let _ = writeln!(body, "    }}");
+        if self.needs_root(&res) {
+            let _ = writeln!(body, "    lx_gc_wb_region(_ret, sizeof({ret_c}));");
+        }
         let _ = writeln!(body, "    return 0;");
         let _ = writeln!(body, "lx_wt_expire_{id}:");
         let _ = writeln!(
@@ -22729,6 +23028,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             "        _r->u.Err.f0.tag = 0;  /* Timeout::Expired */"
         );
         let _ = writeln!(body, "    }}");
+        if self.needs_root(&res) {
+            let _ = writeln!(body, "    lx_gc_wb_region(_ret, sizeof({ret_c}));");
+        }
         let _ = writeln!(body, "    return 0;");
         let _ = writeln!(
             body,
@@ -22787,6 +23089,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let (fa, _) = self.expr(&args[0]);
         let (fb, _) = self.expr(&args[1]);
         let out_c = out.c();
+        let out_sz = self.c_val(&out);
+        let out_wb = self.needs_root(&out);
         let is_unit = out == CTy::Unit;
         let id = self.next_wt_id();
         let scope = self.split_scope_prefix();
@@ -22794,6 +23098,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let copy = |which: &str| -> String {
             if is_unit {
                 format!("        if (_ret) *(unsigned char *)_ret = 0;")
+            } else if out_wb {
+                format!(
+                    "        if (_ret) {{ memcpy(_ret, (char *)e->{which} + sizeof(lx_future), sizeof({out_c})); lx_gc_wb_region(_ret, sizeof({out_sz})); }}"
+                )
             } else {
                 format!(
                     "        if (_ret) memcpy(_ret, (char *)e->{which} + sizeof(lx_future), sizeof({out_c}));"
@@ -23999,6 +24307,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                         body,
                         "    if (_ret) {{ memcpy(_ret, &_rv, sizeof({retc})); }} }}"
                     );
+                    self.emit_wb_base(&mut body, "    ", "_ret", &format!("sizeof({retc})"), &rty);
                 } else {
                     let _ = writeln!(body, "    {};", x);
                 }
@@ -24571,6 +24880,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         } else {
             let _ = writeln!(out, "{indent}{target} = {value};");
         }
+        self.emit_wb_slot(out, indent, target, t);
     }
 
     fn decl_ret_tmp(&mut self, out: &mut String, indent: &str, t: &CTy, name: &str, value: &str) {
@@ -24623,7 +24933,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     // split 带 1 个分隔符实参
                     "split" => args.len() == 1,
                     "map" | "filter" | "take" | "skip" | "enumerate" | "zip" | "chain"
-                    | "step_by" | "flat_map" | "rev" => self.is_iter_expr(base),
+                    | "step_by" | "flat_map" | "rev" | "take_while" | "skip_while" | "peekable"
+                    | "flatten" => self.is_iter_expr(base),
                     _ => false,
                 },
                 _ => false,
@@ -24720,7 +25031,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         }
         format!(
             "__extension__ ({{ {pre} {st} *_sp{id} = ({st} *)lx_gc_alloc(sizeof({st})); \
-             lx_gc_keep(_sp{id}); {inits} {hname} _r{id} = {{ (void *)_sp{id}, &{st}_nx }}; \
+             lx_gc_keep(_sp{id}); {inits} {hname} _r{id} = {{ (void *)_sp{id}, &{st}_nx, 0 }}; \
              _r{id}; }})"
         )
     }
@@ -25353,13 +25664,15 @@ static void __N___ord_push(__N__ *m, __KC__ k) {
         if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
         for (int64_t i = 0; i < m->ordlen; i += 1) no[i] = m->ord[i];
         m->ord = no; m->ordcap = nc;
+        lx_gc_wb_region((void *)&m->ord, sizeof(m->ord));
     }
     m->ord[m->ordlen] = k;
+    lx_gc_wb_region((void *)&m->ord[m->ordlen], sizeof(m->ord[m->ordlen]));
     m->ordlen += 1;
 }
 static void __N___ord_remove(__N__ *m, __KC__ k) {
     for (int64_t i = 0; i < m->ordlen; i += 1) {
-        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1]; m->ordlen -= 1; return; }
+        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1]; lx_gc_wb_region((void *)&m->ord[i], sizeof(m->ord[i])); m->ordlen -= 1; return; }
     }
 }
 static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
@@ -25382,6 +25695,9 @@ static void __N___grow(__N__ *m) {
     if (!nk || !nv || !ns) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     int64_t oldcap = m->cap; __KC__ *ok = m->keys; __VC__ *ov = m->vals; unsigned char *os = m->st;
     m->keys = nk; m->vals = nv; m->st = ns; m->cap = nc;
+    lx_gc_wb_region((void *)&m->keys, sizeof(m->keys));
+    lx_gc_wb_region((void *)&m->vals, sizeof(m->vals));
+    lx_gc_wb_region((void *)&m->st, sizeof(m->st));
     int64_t filled = 0;
     if (oldcap > 0) {
         int64_t mask = nc - 1;
@@ -25405,6 +25721,8 @@ static int __N___insert(__N__ *m, __KC__ k, __VC__ v) {
     int64_t i = __N___slot(m, k, &found);
     if (m->st[i] == 0) m->filled += 1;
     m->st[i] = 1; m->keys[i] = k; m->vals[i] = v;
+    lx_gc_wb_region((void *)&m->keys[i], sizeof(m->keys[i]));
+    lx_gc_wb_region((void *)&m->vals[i], sizeof(m->vals[i]));
     if (!found) { m->len += 1; __N___ord_push(m, k); }
     return found ? 0 : 1;
 }
@@ -26703,6 +27021,28 @@ static void __N___clear(__N__ *m) {
         self.root_scan(t, &mut Vec::new())
     }
 
+    /// 阶段 3 写屏障：刚写入的槽位 `slot`（左值表达式）里可能含 GC 指针时，
+    /// 通知 GC 该槽位所在对象（若为老对象）已指向新生代。运行时对栈/静态/
+    /// malloc 地址自动 no-op，所以调用点只管按类型决定发不发。
+    fn emit_wb_slot(&self, out: &mut String, indent: &str, slot: &str, t: &CTy) {
+        if !self.needs_root(t) {
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "{indent}lx_gc_wb_region((void *)&({slot}), sizeof({slot}));"
+        );
+    }
+
+    /// 同上，但目标不是左值（如 `_ret` 结果槽、`lx_thread_ret(_h)`），
+    /// 直接给出基址与字节数。
+    fn emit_wb_base(&self, out: &mut String, indent: &str, base: &str, size: &str, t: &CTy) {
+        if !self.needs_root(t) {
+            return;
+        }
+        let _ = writeln!(out, "{indent}lx_gc_wb_region((void *)({base}), {size});");
+    }
+
     fn root_scan(&self, t: &CTy, seen: &mut Vec<String>) -> bool {
         match t {
             CTy::Closure { .. }
@@ -26776,6 +27116,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(s, "    *{} = {};", cell, init);
             }
         }
+        self.emit_wb_slot(s, "    ", &format!("*{cell}"), t);
         // 捕获单元是托管对象，落进环境之前先按值兜住
         let _ = writeln!(s, "    lx_gc_keep({cell});");
     }
@@ -26790,7 +27131,9 @@ static void __N___clear(__N__ *m) {
             return format!("{pre}{indent}{slot} = 0;\n");
         }
         if self.sm.is_some() {
-            return format!("{indent}{slot} = {value};\n");
+            let mut out = format!("{indent}{slot} = {value};\n");
+            self.emit_wb_slot(&mut out, indent, slot, ty);
+            return out;
         }
         // ③ §9 阶段 2：标量也进帧值槽——`match` / `if let` / 解构绑定直接写静态
         // 存储期的槽位；读侧 `var_expr` 同步换成 `_fr{fid}->v_x`。
@@ -26857,6 +27200,7 @@ static void __N___clear(__N__ *m) {
                 let _ = writeln!(out, "{indent}*{cell} = {init};");
             }
         }
+        self.emit_wb_slot(out, indent, &format!("*{cell}"), t);
         let _ = writeln!(out, "{indent}lx_gc_keep({cell});");
         self.var_expr.insert(name.to_string(), format!("(*{cell})"));
         self.var_cell.insert(name.to_string(), cell);
@@ -28749,6 +29093,7 @@ static void __N___clear(__N__ *m) {
                 );
             }
         }
+        self.emit_wb_base(out, &ind, "_ret", &format!("sizeof({retc})"), ty);
     }
 
     fn sm_exit_cleanup(&mut self, out: &mut String, with_error: bool) {
@@ -30258,6 +30603,10 @@ static void __N___clear(__N__ *m) {
                 } else {
                     let _ = writeln!(s, "{}{} {} {};", self.indent(), l, o, r);
                 }
+                if let Some(t) = &lt {
+                    let ind = self.indent();
+                    self.emit_wb_slot(&mut s, &ind, &l, t);
+                }
             }
             StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
                 let is_error = matches!(&st.kind, StmtKind::ErrDefer(_));
@@ -30539,6 +30888,7 @@ static void __N___clear(__N__ *m) {
             return None;
         }
         let vname = format!("lx_vec_{}", self.mangle(&elem));
+        let elem_wb = self.needs_root(&elem);
         let et = elem.c();
         self.block_id += 1;
         let id = self.block_id;
@@ -30581,6 +30931,13 @@ static void __N___clear(__N__ *m) {
                 ind4
             );
             let _ = writeln!(out, "{}_p{id}[_k{id}] = ({et})(_i0{id} + _k{id});", ind4);
+            if elem_wb {
+                let _ = writeln!(
+                    out,
+                    "{}lx_gc_wb_region((void *)&_p{id}[_k{id}], sizeof({et}));",
+                    ind4
+                );
+            }
             let _ = writeln!(out, "{}}}", ind3);
             let _ = writeln!(out, "{}{i_slot} = _i0{id} + _need{id};", ind3);
         } else {
@@ -30592,7 +30949,15 @@ static void __N___clear(__N__ *m) {
                 ind4
             );
             let _ = writeln!(out, "{}{et} _x{id} = {ax};", ind4);
-            let _ = writeln!(out, "{}*_p{id}++ = _x{id};", ind4);
+            let _ = writeln!(out, "{}*_p{id} = _x{id};", ind4);
+            if elem_wb {
+                let _ = writeln!(
+                    out,
+                    "{}lx_gc_wb_region((void *)_p{id}, sizeof({et}));",
+                    ind4
+                );
+            }
+            let _ = writeln!(out, "{}_p{id} += 1;", ind4);
             let _ = writeln!(out, "{}{i_slot} = {i_slot} + 1;", ind4);
             let _ = writeln!(out, "{}}}", ind3);
         }
@@ -30697,6 +31062,8 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}{} = {};", self.indent(), slot, e);
                 }
             }
+            let ind = self.indent();
+            self.emit_wb_slot(&mut s, &ind, &slot, &t);
             if let Some(f) = &flag {
                 let _ = writeln!(s, "{}{} = 1;", self.indent(), f);
             }
@@ -30730,6 +31097,8 @@ static void __N___clear(__N__ *m) {
                     let _ = writeln!(s, "{}*{} = {};", self.indent(), cell, e);
                 }
             }
+            let ind = self.indent();
+            self.emit_wb_slot(&mut s, &ind, &format!("*{cell}"), &t);
             self.var_expr.insert(name.clone(), format!("(*{cell})"));
             self.var_cell.insert(name.clone(), cell);
             return s;
@@ -30991,7 +31360,7 @@ static void __N___clear(__N__ *m) {
         let _ = writeln!(s, "{}for (;;) {{", self.indent());
         let _ = writeln!(
             s,
-            "{}    {e} __x{id}; if (!{h}.nx({h}.st, &__x{id})) break;",
+            "{}    {e} __x{id}; if (!LX_IT_NEXT({h}, &__x{id})) break;",
             self.indent()
         );
         let saved_env = self.env.clone();
@@ -36517,15 +36886,20 @@ static void __N___clear(__N__ *m) {
         let scope = self.split_scope_prefix();
         let name = format!("lx_thread_body_{scope}{id}");
         let retc = self.c_val(&ret);
+        let wb_ret = if self.needs_root(&ret) {
+            "        lx_gc_wb_region(lx_thread_ret(_h), sizeof(_r));\n"
+        } else {
+            ""
+        };
         let work = if ret == CTy::Unit {
             "        ((void (*)(void *))_h->task.fn)(_h->task.env);\n".to_string()
         } else {
             format!(
-                "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_thread_ret(_h), &_r, sizeof(_r));\n"
+                "        {retc} _r = (({retc} (*)(void *))_h->task.fn)(_h->task.env);\n        memcpy(lx_thread_ret(_h), &_r, sizeof(_r));\n{wb_ret}"
             )
         };
         let body_src = format!(
-            "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
+            "    lx_thread_handle *_h = (lx_thread_handle *)arg;\n    lx_gc_tls_init();\n    /* §10.4：本线程就是保护边界，闭包函数体的报告往这里汇 */\n    lx_cleanup_report *_lx_sink = lx_cleanup_sink;\n    lx_cleanup_sink = &_h->cleanup;\n    lx_unwind_frame _uf;\n    _uf.prev = lx_unwind_top;\n    lx_unwind_top = &_uf;\n    if (lx_setjmp(_uf.jb) == 0) {{\n{work}        lx_unwind_top = _uf.prev;\n    }} else {{\n        lx_unwind_top = _uf.prev;\n        _h->has_panic = 1;\n        /* ② §5.4：载荷直接借用 `lx_panic_msg`（`lx_panic_raise` 已把它挂到 GC 根），\n           不做堆拷贝——否则句柄释放会把消息缓冲发掉，而等待方还要拿它渲染。 */\n        _h->panic_msg = lx_panic_msg;\n        lx_gc_wb_region((void *)&_h->panic_msg, sizeof(_h->panic_msg));\n        lx_panicking = 0;\n    }}\n    pthread_mutex_lock(&_h->mtx);\n    _h->done = 1;\n    pthread_cond_broadcast(&_h->cv);\n    pthread_mutex_unlock(&_h->mtx);\n    lx_cleanup_sink = LX_RELOAD(_lx_sink);\n    lx_gc_thread_exit();\n    return 0;\n"
         );
         self.push_lambda(name.clone(), format!("void *{name}(void *arg)"), body_src);
         let retsz = if ret == CTy::Unit {
@@ -39739,8 +40113,13 @@ static void __N___clear(__N__ *m) {
                 )
             } else {
                 let retc = self.c_val(&ret);
+                let wb = if self.needs_root(&ret) {
+                    "    lx_gc_wb_region(ret, sizeof(_r));\n"
+                } else {
+                    ""
+                };
                 format!(
-                    "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n    return 0;\n"
+                    "    typedef struct {{ {env_layout} }} _ft{id};\n    _ft{id} *a = (_ft{id} *)env;\n    {retc} _r = lx_{name}({call_args});\n    if (ret) {{ memcpy(ret, &_r, sizeof(_r)); }}\n{wb}    return 0;\n"
                 )
             };
             self.push_lambda(
@@ -40406,7 +40785,7 @@ static void __N___clear(__N__ *m) {
              _st{id} = _j{id} + 1; _p{id} = _s{id}.data + _st{id}; _rem{id} = _s{id}.len - _st{id}; }} \
              {vname}_push(&_o{id}, (lx_str){{ _s{id}.data + _st{id}, _s{id}.len - _st{id} }}); }} \
              }} else {{ {hname} _h{id} = {fallback}; lx_str _x{id}; \
-             while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} }} \
+             while (LX_IT_NEXT(_h{id}, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} }} \
              _o{id}; }})"
         ));
         Some((e, Some(CTy::Vec(Box::new(CTy::Str)))))
@@ -40524,9 +40903,15 @@ static void __N___clear(__N__ *m) {
         {
             return Some(r);
         }
-        if let Some(r) =
-            self.call_field_iter(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
-        {
+        if let Some(r) = self.call_field_iter(
+            recv.clone(),
+            name.clone(),
+            args,
+            span,
+            b.clone(),
+            by_ref,
+            self.is_lvalue_place_expr(base),
+        ) {
             return Some(r);
         }
         if let Some(r) =
@@ -41030,7 +41415,12 @@ static void __N___clear(__N__ *m) {
                     if matches!(elem, CTy::Array(..))
                         && matches!(
                             name.as_str(),
-                            "unwrap_or" | "unwrap_or_else" | "expect" | "ok_or" | "ok_or_else"
+                            "unwrap_or"
+                                | "unwrap_or_else"
+                                | "expect"
+                                | "ok_or"
+                                | "ok_or_else"
+                                | "flatten"
                         )
                     {
                         self.err(
@@ -41046,6 +41436,54 @@ static void __N___clear(__N__ *m) {
                         }
                         "is_none" => {
                             return Some((format!("(({b}).tag == {none})"), Some(CTy::Bool)));
+                        }
+                        "flatten" => {
+                            if !args.is_empty() {
+                                self.err("LX0251", "`flatten` 不接受参数", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            }
+                            let CTy::Named(inner_name) = &elem else {
+                                self.err(
+                                    "LX0251",
+                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
+                                    span,
+                                );
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let Some(inner_args) = self.inst_args.get(inner_name).cloned() else {
+                                self.err("LX0251", "`Option::flatten` 内层类型未实例化", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let Some(inner_def) = self.enums.get(inner_name).cloned() else {
+                                self.err("LX0251", "`Option::flatten` 内层类型不是 Option", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            if inner_args.len() != 1
+                                || self.inst_base.get(inner_name).map(String::as_str)
+                                    != Some("Option")
+                            {
+                                self.err(
+                                    "LX0251",
+                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
+                                    span,
+                                );
+                                return Some(("0".into(), Some(CTy::I32)));
+                            }
+                            let inner_none = inner_def
+                                .variants
+                                .iter()
+                                .position(|v| v.name == "None")
+                                .unwrap_or(1);
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let tmp = format!("_opt{id}");
+                            let out = format!("_flat{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {opt} {tmp} = {b}; {inner_name} {out}; if ({tmp}.tag == {some}) {{ {out} = {tmp}.u.Some.f0; }} else {{ {out}.tag = {inner_none}; }} {out}; }})"
+                                ),
+                                Some(CTy::Named(inner_name.clone())),
+                            ));
                         }
                         "ok_or" => {
                             let Some(a) = args.first() else {
@@ -41246,7 +41684,7 @@ static void __N___clear(__N__ *m) {
                     if matches!(elem, CTy::Array(..))
                         && matches!(
                             name.as_str(),
-                            "unwrap_or" | "unwrap_or_else" | "expect" | "ok" | "err"
+                            "unwrap_or" | "unwrap_or_else" | "expect" | "ok" | "err" | "flatten"
                         )
                     {
                         self.err(
@@ -41260,6 +41698,55 @@ static void __N___clear(__N__ *m) {
                         "is_ok" => return Some((format!("(({b}).tag == {ok})"), Some(CTy::Bool))),
                         "is_err" => {
                             return Some((format!("(({b}).tag == {err})"), Some(CTy::Bool)));
+                        }
+                        "flatten" => {
+                            if !args.is_empty() {
+                                self.err("LX0251", "`flatten` 不接受参数", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            }
+                            let CTy::Named(inner_name) = &elem else {
+                                self.err(
+                                    "LX0251",
+                                    "`Result::flatten` 只能用于 `Result<Result<T, E>, E>`",
+                                    span,
+                                );
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let Some(inner_args) = self.inst_args.get(inner_name).cloned() else {
+                                self.err("LX0251", "`Result::flatten` 内层类型未实例化", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            let Some(inner_def) = self.enums.get(inner_name).cloned() else {
+                                self.err("LX0251", "`Result::flatten` 内层类型不是 Result", span);
+                                return Some(("0".into(), Some(CTy::I32)));
+                            };
+                            if inner_args.len() != 2
+                                || inner_args[1] != err_ty
+                                || self.inst_base.get(inner_name).map(String::as_str)
+                                    != Some("Result")
+                            {
+                                self.err(
+                                    "LX0251",
+                                    "`Result::flatten` 只能用于 `Result<Result<T, E>, E>`（两层错误类型须一致）",
+                                    span,
+                                );
+                                return Some(("0".into(), Some(CTy::I32)));
+                            }
+                            let inner_err = inner_def
+                                .variants
+                                .iter()
+                                .position(|v| v.name == "Err")
+                                .unwrap_or(1);
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let tmp = format!("_res{id}");
+                            let out = format!("_flat{id}");
+                            return Some((
+                                format!(
+                                    "__extension__ ({{ {res} {tmp} = {b}; {inner_name} {out}; if ({tmp}.tag == {ok}) {{ {out} = {tmp}.u.Ok.f0; }} else {{ {out}.tag = {inner_err}; {out}.u.Err.f0 = {tmp}.u.Err.f0; }} {out}; }})"
+                                ),
+                                Some(CTy::Named(inner_name.clone())),
+                            ));
                         }
                         "ok" | "err" => {
                             let is_ok = name == "ok";
@@ -41677,6 +42164,15 @@ static void __N___clear(__N__ *m) {
         None
     }
 
+    /// 接收者是不是可写的 C 左值（供 `peek()` 把预取槽写回原变量）。
+    fn is_lvalue_place_expr(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Group(i) => self.is_lvalue_place_expr(i),
+            ExprKind::Path(_) | ExprKind::Field { .. } => true,
+            _ => false,
+        }
+    }
+
     fn call_field_iter(
         &mut self,
         recv: CTy,
@@ -41685,6 +42181,7 @@ static void __N___clear(__N__ *m) {
         span: Span,
         b: String,
         _by_ref: bool,
+        iter_place: bool,
     ) -> Option<(String, Option<CTy>)> {
         // B8：Map/Set 方法（Set 的 recv 即 Map(K, Bool)）。键值类型来自 CTy::Map。
         // ---- B9.2b：惰性迭代器链 ----
@@ -41703,10 +42200,12 @@ static void __N___clear(__N__ *m) {
                     e.clone(),
                     hname.clone(),
                     b.clone(),
+                    iter_place,
                 ) {
                     return Some(r);
                 }
-                if let Some(r) = self.call_field_iter_consumer(&name, args, span, elem, e, hname, b)
+                if let Some(r) =
+                    self.call_field_iter_consumer(&name, args, span, elem, e, hname, b, iter_place)
                 {
                     return Some(r);
                 }
@@ -41724,7 +42223,14 @@ static void __N___clear(__N__ *m) {
         e: String,
         hname: String,
         b: String,
+        iter_place: bool,
     ) -> Option<(String, Option<CTy>)> {
+        // 适配器接管左值接收者的预取槽：先拷进新状态，再清空原句柄，避免重复吐元素
+        let pk_clear = if iter_place {
+            format!("({b}).pk_has = 0;")
+        } else {
+            String::new()
+        };
         match name {
             "map" => {
                 let Some(a) = args.first() else {
@@ -41757,11 +42263,11 @@ static void __N___clear(__N__ *m) {
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; lx_closure f"),
-                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
                     &out,
                     &format!(
-                        "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                        "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          *out = {call}; return true; }}"
                     ),
                 );
@@ -41791,12 +42297,12 @@ static void __N___clear(__N__ *m) {
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; lx_closure f"),
-                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id};"),
                     &elem,
                     &format!(
                         "{{ {e} _x{id}; for (;;) {{ \
-                         if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          if ({call}) {{ *out = _x{id}; return true; }} }} }}"
                     ),
                 );
@@ -41816,8 +42322,8 @@ static void __N___clear(__N__ *m) {
                     id,
                     &format!("{vname} buf; int64_t i"),
                     &format!(
-                        "{hname} _h{id} = {b}; {vname} _b{id} = {vname}_new(); \
-                         {{ {e} _t{id}; while (_h{id}.nx(_h{id}.st, &_t{id})) \
+                        "{hname} _h{id} = {b}; {pk_clear} {vname} _b{id} = {vname}_new(); \
+                         {{ {e} _t{id}; while (LX_IT_NEXT(_h{id}, &_t{id})) \
                          {{ {vname}_push(&_b{id}, _t{id}); }} }}"
                     ),
                     &format!("_sp{id}->buf = _b{id}; _sp{id}->i = _b{id}.len - 1;"),
@@ -41873,14 +42379,14 @@ static void __N___clear(__N__ *m) {
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; {ih} inner; lx_closure f; int has"),
-                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b};"),
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->has = 0;"),
                     &u,
                     &format!(
                         "{{ {e} _x{id}; for (;;) {{ \
-                         if (s->has) {{ if (s->inner.nx(s->inner.st, out)) return true; \
+                         if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
                          s->has = 0; }} \
-                         if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          s->inner = {call}; s->has = 1; }} }}"
                     ),
                 );
@@ -41897,20 +42403,20 @@ static void __N___clear(__N__ *m) {
                 let body = if name == "take" {
                     format!(
                         "if (s->i >= s->n) return false; \
-                         if (!s->up.nx(s->up.st, out)) return false; \
+                         if (!LX_IT_NEXT(s->up, out)) return false; \
                          s->i += 1; return true;"
                     )
                 } else {
                     format!(
                         "{{ {e} _x{id}; while (s->i < s->n) {{ \
-                         if (!s->up.nx(s->up.st, &_x{id})) return false; s->i += 1; }} \
-                         return s->up.nx(s->up.st, out); }}"
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; s->i += 1; }} \
+                         return LX_IT_NEXT(s->up, out); }}"
                     )
                 };
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; int64_t n; int64_t i;"),
-                    &format!("{hname} _h{id} = {b};"),
+                    &format!("{hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); _sp{id}->i = 0;"),
                     &elem,
                     &body,
@@ -41930,11 +42436,11 @@ static void __N___clear(__N__ *m) {
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; int64_t i;"),
-                    &format!("{hname} _h{id} = {b};"),
+                    &format!("{hname} _h{id} = {b}; {pk_clear}"),
                     &format!("_sp{id}->up = _h{id}; _sp{id}->i = 0;"),
                     &CTy::Tuple(pt),
                     &format!(
-                        "{{ {e} _x{id}; if (!s->up.nx(s->up.st, &_x{id})) return false; \
+                        "{{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
                          out->f0 = s->i; out->f1 = _x{id}; s->i += 1; return true; }}"
                     ),
                 );
@@ -41968,8 +42474,8 @@ static void __N___clear(__N__ *m) {
                     &CTy::Tuple(pt),
                     &format!(
                         "{{ {e} _x{id}; {oe_c} _y{id}; \
-                         if (!s->a.nx(s->a.st, &_x{id})) return false; \
-                         if (!s->b.nx(s->b.st, &_y{id})) return false; \
+                         if (!LX_IT_NEXT(s->a, &_x{id})) return false; \
+                         if (!LX_IT_NEXT(s->b, &_y{id})) return false; \
                          out->f0 = _x{id}; out->f1 = _y{id}; return true; }}"
                     ),
                 );
@@ -42002,7 +42508,7 @@ static void __N___clear(__N__ *m) {
                     &format!("_sp{id}->a = _ha{id}; _sp{id}->b = _hb{id};"),
                     &elem,
                     &format!(
-                        "if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"
+                        "if (LX_IT_NEXT(s->a, out)) return true; return LX_IT_NEXT(s->b, out);"
                     ),
                 );
                 return Some((expr, Some(CTy::Named(hname))));
@@ -42020,20 +42526,137 @@ static void __N___clear(__N__ *m) {
                 let expr = self.iter_state_expr(
                     id,
                     &format!("{hname} up; int64_t n; int64_t skip;"),
-                    &format!("{hname} _h{id} = {b};"),
+                    &format!("{hname} _h{id} = {b}; {pk_clear}"),
                     &format!(
                         "_sp{id}->up = _h{id}; _sp{id}->n = (int64_t)({nc}); if (_sp{id}->n < 1) _sp{id}->n = 1; _sp{id}->skip = 0;"
                     ),
                     &elem,
                     &format!(
-                        "{{ {e} _x{id}; while (s->skip > 0) {{ if (!s->up.nx(s->up.st, &_x{id})) return false; s->skip -= 1; }} if (!s->up.nx(s->up.st, out)) return false; s->skip = s->n - 1; return true; }}"
+                        "{{ {e} _x{id}; while (s->skip > 0) {{ if (!LX_IT_NEXT(s->up, &_x{id})) return false; s->skip -= 1; }} if (!LX_IT_NEXT(s->up, out)) return false; s->skip = s->n - 1; return true; }}"
                     ),
                 );
                 return Some((expr, Some(CTy::Named(hname))));
             }
+            // 谓词驱动的惰性适配器：take_while 一旦为假就封口，
+            // skip_while 只跳过前导满足段，之后不再调用谓词。
+            "take_while" | "skip_while" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Bool),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let call = self.closure_call(
+                    "s->f",
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
+                let (fields, inits, body) = if name == "take_while" {
+                    (
+                        format!("{hname} up; lx_closure f; int done;"),
+                        format!("_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->done = 0;"),
+                        format!(
+                            "if (s->done) return false; \
+                             {{ {e} _x{id}; if (!LX_IT_NEXT(s->up, &_x{id})) \
+                             {{ s->done = 1; return false; }} \
+                             if (!({call})) {{ s->done = 1; return false; }} \
+                             *out = _x{id}; return true; }}"
+                        ),
+                    )
+                } else {
+                    (
+                        format!("{hname} up; lx_closure f; int skipping;"),
+                        format!(
+                            "_sp{id}->up = _h{id}; _sp{id}->f = _f{id}; _sp{id}->skipping = 1;"
+                        ),
+                        format!(
+                            "{{ {e} _x{id}; while (s->skipping) {{ \
+                             if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                             if (!({call})) {{ s->skipping = 0; *out = _x{id}; return true; }} \
+                             }} return LX_IT_NEXT(s->up, out); }}"
+                        ),
+                    )
+                };
+                let expr = self.iter_state_expr(
+                    id,
+                    &fields,
+                    &format!("lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; {pk_clear}"),
+                    &inits,
+                    &elem,
+                    &body,
+                );
+                return Some((expr, Some(CTy::Named(hname))));
+            }
+            // peekable：Iter 句柄自带单元素预取槽，这里直接返回原句柄；
+            // 之后对链调用 `peek()` 即可预取而不推进逻辑游标。
+            "peekable" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`peekable` 不接受参数", span);
+                }
+                return Some((b, Some(CTy::Named(hname))));
+            }
+            // flatten：Iter<Iter<U>> → Iter<U>，等价于 flat_map((x) => x)
+            "flatten" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`flatten` 不接受参数", span);
+                    return Some(("0".into(), Some(CTy::Named(hname))));
+                }
+                let inner = match &elem {
+                    CTy::Named(n) if self.iter_elem.contains_key(n) => n.clone(),
+                    _ => {
+                        self.err("LX0251", "`flatten` 要求元素是 `Iter<U>`", span);
+                        return Some(("0".into(), Some(CTy::Named(hname))));
+                    }
+                };
+                let u = self.iter_elem[&inner].clone();
+                let oh = self.ensure_iter(&u);
+                self.block_id += 1;
+                let id = self.block_id;
+                let expr = self.iter_state_expr(
+                    id,
+                    &format!("{hname} up; {inner} inner; int has;"),
+                    &format!("{hname} _h{id} = {b}; {pk_clear}"),
+                    &format!("_sp{id}->up = _h{id}; _sp{id}->has = 0;"),
+                    &u,
+                    &format!(
+                        "{{ {e} _x{id}; for (;;) {{ \
+                         if (s->has) {{ if (LX_IT_NEXT(s->inner, out)) return true; \
+                         s->has = 0; }} \
+                         if (!LX_IT_NEXT(s->up, &_x{id})) return false; \
+                         s->inner = _x{id}; s->has = 1; }} }}"
+                    ),
+                );
+                return Some((expr, Some(CTy::Named(oh))));
+            }
             _ => {}
         }
         None
+    }
+
+    /// 消费端句柄绑定：接收者是可写左量时直接取地址借用原变量，
+    /// 这样 `next` / `count` / `peek` 对游标与预取槽的推进能落回原句柄；
+    /// 临时表达式则退化成局部副本。
+    fn iter_handle_binding(
+        &self,
+        hname: &str,
+        b: &str,
+        iter_place: bool,
+        id: usize,
+    ) -> (String, String) {
+        if iter_place {
+            (format!("{hname} *_hp{id} = &({b});"), format!("(*_hp{id})"))
+        } else {
+            (format!("{hname} _h{id} = {b};"), format!("_h{id}"))
+        }
     }
 
     fn call_field_iter_consumer(
@@ -42045,6 +42668,7 @@ static void __N___clear(__N__ *m) {
         e: String,
         hname: String,
         b: String,
+        iter_place: bool,
     ) -> Option<(String, Option<CTy>)> {
         match name {
             "next" => {
@@ -42066,10 +42690,11 @@ static void __N___clear(__N__ *m) {
                     .unwrap_or(1);
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 return Some((
                     format!(
-                        "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
-                         if (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
+                        "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
+                         if (LX_IT_NEXT({hv}, &_x{id})) {{ _r{id}.tag = {some}; \
                          _r{id}.u.Some.f0 = _x{id}; }} else {{ _r{id}.tag = {none}; }} \
                          _r{id}; }})"
                     ),
@@ -42083,11 +42708,12 @@ static void __N___clear(__N__ *m) {
                 let vname = self.ensure_vec(&elem);
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 return Some((
                     format!(
-                        "__extension__ ({{ {hname} _h{id} = {b}; {vname} _o{id} = \
+                        "__extension__ ({{ {hdecl} {vname} _o{id} = \
                          {vname}_new(); {e} _x{id}; \
-                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} \
                          _o{id}; }})"
                     ),
                     Some(CTy::Vec(Box::new(elem))),
@@ -42099,10 +42725,11 @@ static void __N___clear(__N__ *m) {
                 }
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 return Some((
                     format!(
-                        "__extension__ ({{ {hname} _h{id} = {b}; int64_t _c{id} = 0; \
-                         {e} _x{id}; while (_h{id}.nx(_h{id}.st, &_x{id})) _c{id} += 1; \
+                        "__extension__ ({{ {hdecl} int64_t _c{id} = 0; \
+                         {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) _c{id} += 1; \
                          _c{id}; }})"
                     ),
                     Some(CTy::I64),
@@ -42131,12 +42758,13 @@ static void __N___clear(__N__ *m) {
                 let (nc, _nt) = self.expr(a);
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 return Some((
                     format!(
-                        "__extension__ ({{ {hname} _h{id} = {b}; int64_t _n{id} = (int64_t)({nc}); \
+                        "__extension__ ({{ {hdecl} int64_t _n{id} = (int64_t)({nc}); \
                          {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
                          if (_n{id} >= 0) {{ int64_t _i{id} = 0; \
-                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ \
                          if (_i{id} == _n{id}) {{ _r{id}.tag = {some}; \
                          _r{id}.u.Some.f0 = _x{id}; break; }} _i{id} += 1; }} }} \
                          _r{id}; }})"
@@ -42165,11 +42793,12 @@ static void __N___clear(__N__ *m) {
                     .unwrap_or(1);
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 return Some((
                     format!(
-                        "__extension__ ({{ {hname} _h{id} = {b}; {e} _x{id}; {opt} _r{id}; \
+                        "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
                          _r{id}.tag = {none}; \
-                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _r{id}.tag = {some}; \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ _r{id}.tag = {some}; \
                          _r{id}.u.Some.f0 = _x{id}; }} _r{id}; }})"
                     ),
                     Some(CTy::Named(opt)),
@@ -42192,6 +42821,7 @@ static void __N___clear(__N__ *m) {
                 );
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -42201,9 +42831,9 @@ static void __N___clear(__N__ *m) {
                 );
                 return Some((
                     format!(
-                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
                          {} _acc{id} = {ic}; {e} _x{id}; \
-                         while (_h{id}.nx(_h{id}.st, &_x{id})) {{ _acc{id} = {call}; }} \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ _acc{id} = {call}; }} \
                          _acc{id}; }})",
                         acc.c()
                     ),
@@ -42229,6 +42859,7 @@ static void __N___clear(__N__ *m) {
                 );
                 self.block_id += 1;
                 let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
                 let call = self.closure_call(
                     &format!("_f{id}"),
                     &ft,
@@ -42263,16 +42894,289 @@ static void __N___clear(__N__ *m) {
                 };
                 return Some((
                     format!(
-                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hname} _h{id} = {b}; \
-                         {e} _x{id}; {head}while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {inner} }} \
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                         {e} _x{id}; {head}while (LX_IT_NEXT({hv}, &_x{id})) {{ {inner} }} \
                          {tail}; }})"
                     ),
                     Some(rt),
                 ));
             }
+            "find" | "position" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Bool),
+                    }),
+                );
+                let u = if name == "position" {
+                    CTy::Usize
+                } else {
+                    elem.clone()
+                };
+                let Some((opt, some, none)) = self.iter_option_shape(&u) else {
+                    self.err("LX0251", "`find`/`position` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
+                let (idx_init, idx_step, some_expr) = if name == "position" {
+                    (
+                        format!("uint64_t _i{id} = 0; "),
+                        format!(" _i{id} += 1;"),
+                        format!("_r{id}.u.Some.f0 = _i{id};"),
+                    )
+                } else {
+                    (
+                        String::new(),
+                        String::new(),
+                        format!("_r{id}.u.Some.f0 = _x{id};"),
+                    )
+                };
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                         {idx_init}{e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ \
+                         if ({call}) {{ _r{id}.tag = {some}; {some_expr} break; }}{idx_step} }} \
+                         _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            "find_map" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`find_map` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Unit),
+                    }),
+                );
+                let ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Unit,
+                };
+                let u = match &ret {
+                    CTy::Named(n) if n.starts_with("Option__") => self
+                        .enums
+                        .get(n)
+                        .and_then(|d| d.variants.iter().find(|v| v.name == "Some"))
+                        .and_then(|v| v.tuple.first().cloned()),
+                    _ => None,
+                };
+                let Some(u) = u else {
+                    self.err("LX0251", "`find_map` 的闭包必须返回 `Option<U>`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let Some((opt, some, none)) = self.iter_option_shape(&u) else {
+                    self.err("LX0251", "`find_map` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    &opt,
+                    &[format!("_x{id}")],
+                );
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                         {e} _x{id}; {opt} _r{id}; {opt} _t{id}; _r{id}.tag = {none}; \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ _t{id} = {call}; \
+                         if (_t{id}.tag == {some}) {{ _r{id} = _t{id}; break; }} }} \
+                         _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            "partition" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`partition` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Bool),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
+                let vname = self.ensure_vec(&elem);
+                let ts = vec![
+                    CTy::Vec(Box::new(elem.clone())),
+                    CTy::Vec(Box::new(elem.clone())),
+                ];
+                let tname = self.ensure_tuple(&ts);
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                         {vname} _a{id} = {vname}_new(); {vname} _b{id} = {vname}_new(); \
+                         {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) {{ \
+                         if ({call}) {{ {vname}_push(&_a{id}, _x{id}); }} \
+                         else {{ {vname}_push(&_b{id}, _x{id}); }} }} \
+                         {tname} _r{id}; _r{id}.f0 = _a{id}; _r{id}.f1 = _b{id}; _r{id}; }})"
+                    ),
+                    Some(CTy::Tuple(ts)),
+                ));
+            }
+            "reduce" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`reduce` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let Some((opt, some, none)) = self.iter_option_shape(&elem) else {
+                    self.err("LX0251", "`reduce` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone(), elem.clone()],
+                        ret: Box::new(elem.clone()),
+                    }),
+                );
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    &[elem.clone(), elem.clone()],
+                    &e,
+                    &[format!("_a{id}"), format!("_x{id}")],
+                );
+                return Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {hdecl} \
+                         {e} _x{id}; {opt} _r{id}; _r{id}.tag = {none}; \
+                         if (LX_IT_NEXT({hv}, &_x{id})) {{ {e} _a{id} = _x{id}; \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ _a{id} = {call}; }} \
+                         _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            "sum" | "product" => {
+                let (init, op) = if name == "sum" {
+                    ("0", "+")
+                } else {
+                    ("1", "*")
+                };
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hdecl} {e} _a{id} = ({e}){init}; \
+                         {e} _x{id}; while (LX_IT_NEXT({hv}, &_x{id})) \
+                         {{ _a{id} = _a{id} {op} _x{id}; }} _a{id}; }})"
+                    ),
+                    Some(elem),
+                ));
+            }
+            "min" | "max" => {
+                let Some((opt, some, none)) = self.iter_option_shape(&elem) else {
+                    self.err("LX0251", format!("`{name}` 需要内建 `Option`"), span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                let Some(cmp) = self.ord_cmp_expr(&format!("_x{id}"), &format!("_a{id}"), &elem)
+                else {
+                    self.err("LX0251", format!("`{name}` 的元素类型不支持比较"), span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                let cmp = cmp.replace("{id}", &id.to_string());
+                let cond = if name == "max" {
+                    format!("({cmp}) > 0")
+                } else {
+                    format!("({cmp}) < 0")
+                };
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hdecl} {e} _x{id}; {opt} _r{id}; \
+                         _r{id}.tag = {none}; \
+                         if (LX_IT_NEXT({hv}, &_x{id})) {{ {e} _a{id} = _x{id}; \
+                         while (LX_IT_NEXT({hv}, &_x{id})) {{ if ({cond}) {{ _a{id} = _x{id}; }} }} \
+                         _r{id}.tag = {some}; _r{id}.u.Some.f0 = _a{id}; }} _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
+            // peek：借助句柄的预取槽预读一个元素而不消耗游标；
+            // 接收者是左量时把预取状态写回原变量，让后续 next / 消费端接着用它。
+            "peek" => {
+                if !args.is_empty() {
+                    self.err("LX0251", "`peek` 不接受参数", span);
+                }
+                let Some((opt, some, none)) = self.iter_option_shape(&elem) else {
+                    self.err("LX0251", "`peek` 需要内建 `Option`", span);
+                    return Some(("0".into(), Some(CTy::Unit)));
+                };
+                self.block_id += 1;
+                let id = self.block_id;
+                let (hdecl, hv) = self.iter_handle_binding(&hname, &b, iter_place, id);
+                return Some((
+                    format!(
+                        "__extension__ ({{ {hdecl} {opt} _r{id}; _r{id}.tag = {none}; \
+                         if (!{hv}.pk_has) {{ if ({hv}.nx({hv}.st, &{hv}.pk_buf)) \
+                         {hv}.pk_has = 1; }} \
+                         if ({hv}.pk_has) {{ _r{id}.tag = {some}; \
+                         _r{id}.u.Some.f0 = {hv}.pk_buf; }} \
+                         _r{id}; }})"
+                    ),
+                    Some(CTy::Named(opt)),
+                ));
+            }
             _ => {}
         }
         None
+    }
+
+    /// 取 `Option<U>` 的 C 枚举名与 Some / None 变体序号。
+    fn iter_option_shape(&mut self, u: &CTy) -> Option<(String, usize, usize)> {
+        let opt = self.instantiate_enum("Option", &[u.clone()])?;
+        let def = self.enums.get(&opt).cloned();
+        let some = def
+            .as_ref()
+            .and_then(|d| d.variants.iter().position(|v| v.name == "Some"))
+            .unwrap_or(0);
+        let none = def
+            .as_ref()
+            .and_then(|d| d.variants.iter().position(|v| v.name == "None"))
+            .unwrap_or(1);
+        Some((opt, some, none))
     }
 
     fn call_field_map(
@@ -46294,7 +47198,7 @@ b"""
             "chain 状态应持有两侧句柄：{c}"
         );
         assert!(
-            c.contains("if (s->a.nx(s->a.st, out)) return true; return s->b.nx(s->b.st, out);"),
+            c.contains("if (LX_IT_NEXT(s->a, out)) return true; return LX_IT_NEXT(s->b, out);"),
             "chain 应先掏完左链再接右链：{c}"
         );
         // step_by：状态里放步长与待跳计数，初始化时把 <1 钳到 1
@@ -46330,7 +47234,7 @@ b"""
         );
         // 构造期把上游抽空进缓冲
         assert!(
-            c.contains("while (_h") && c.contains("lx_vec_i32_push(&_b"),
+            c.contains("while (LX_IT_NEXT(_h") && c.contains("lx_vec_i32_push(&_b"),
             "rev 应在构造期把上游抽进缓冲：{c}"
         );
         // 下标从 len-1 起，取到头就结束
@@ -46360,11 +47264,11 @@ b"""
         );
         // 先掏空子链，取空后再向上游要下一个元素换新子链
         assert!(
-            c.contains("if (s->has) { if (s->inner.nx(s->inner.st, out)) return true;"),
+            c.contains("if (s->has) { if (LX_IT_NEXT(s->inner, out)) return true;"),
             "flat_map 应先取当前子链：{c}"
         );
         assert!(
-            c.contains("if (!s->up.nx(s->up.st, &_x") && c.contains("s->has = 1;"),
+            c.contains("if (!LX_IT_NEXT(s->up, &_x") && c.contains("s->has = 1;"),
             "flat_map 子链取空后应向上游要一个元素并换新子链：{c}"
         );
         // 闭包调用的返回类型就是子句柄类型
@@ -46387,7 +47291,7 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         // 句柄 typedef：{状态指针, next 函数指针}
         assert!(
-            c.contains("typedef struct { void *st; bool (*nx)(void *, bool *out); } lx_iter_b;"),
+            c.contains("typedef struct { void *st; bool (*nx)(void *, bool *out); int pk_has; bool pk_buf; } lx_iter_b;"),
             "应有 bool 元素的句柄 typedef"
         );
         // 每个适配器一个状态结构体与 next
@@ -46397,10 +47301,7 @@ b"""
             "take 的状态应带上限与游标"
         );
         assert!(c.contains("static bool lx_is"), "应前置声明 next");
-        assert!(
-            c.contains(".nx(.st, &__x") || c.contains(".nx(_h"),
-            "消费端应调用 next"
-        );
+        assert!(c.contains("LX_IT_NEXT("), "消费端应调用 next");
         // 状态走托管分配，且句柄登记成 GC 根
         assert!(
             c.contains("lx_gc_alloc(sizeof(lx_is"),
@@ -46500,7 +47401,7 @@ b"""
                 .join(" ")
         );
         assert!(
-            c.contains("#define LX_GC_BYTES(h) ((h)->size & ~(size_t)3u)")
+            c.contains("#define LX_GC_BYTES(h) ((h)->size & ~(size_t)7u)")
                 && c.contains("size = (size + 15) & ~(size_t)15;"),
             "标记位/无指针位需要 16 对齐的尺寸才成立"
         );
@@ -46601,8 +47502,9 @@ b"""
         );
         assert!(
             c.contains("if (LX_GC_ON && !lx_gc_t.blocking && !collected")
-                && c.contains("int trigger = lx_gc_t.blocking == 0 && LX_GC_ON")
-                && c.contains("lx_gc_collect_locked();"),
+                && c.contains("int major_trigger = lx_gc_t.blocking == 0 && LX_GC_ON")
+                && c.contains("int minor_trigger = lx_gc_t.blocking == 0 && LX_GC_ON")
+                && c.contains("lx_gc_collect_stw(major_need ? 0 : 1);"),
             "阻塞期没有真正挡住回收"
         );
         assert!(c.contains("blocked=%zu"), "诊断输出没有阻塞计数");
@@ -47711,7 +48613,9 @@ fn main() {
         let (c, d) = gen_c(src);
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("bool (*nx)(void *, int32_t * *out); } lx_iter_mri32;"),
+            c.contains(
+                "bool (*nx)(void *, int32_t * *out); int pk_has; int32_t * pk_buf; } lx_iter_mri32;"
+            ),
             "没有按 `&mut i32` 生成迭代器句柄：{c}"
         );
         assert!(

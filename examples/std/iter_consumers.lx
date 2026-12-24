@@ -1,0 +1,57 @@
+// 惰性迭代器的消费与适配（find / find_map / position / partition / reduce /
+// sum / product / min / max / take_while / skip_while / peekable / peek / flatten）。
+// 运行方式：lx run examples/std/iter_consumers.lx
+
+fn maybe_double(x: i32): Option<i32> {
+    if x > 2 { return Option::Some(x * 2) }
+    return Option::None
+}
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new()
+    let mut i: i32 = 1
+    while i <= 5 {
+        v.push(i)
+        i = i + 1
+    }
+
+    // 短路消费：首个命中即停
+    println(v.iter().find((x) => x > 3).unwrap_or(-1))       // 输出 4
+    println(v.iter().position((x) => x % 2 == 0).unwrap_or(99)) // 输出 1
+    println(v.iter().find_map(maybe_double).unwrap_or(-1))  // 输出 6
+
+    // 分组与无初值折叠
+    let parts = v.iter().partition((x) => x % 2 == 0)
+    println(parts.0.len())                                  // 输出 2
+    println(v.iter().reduce((a, b) => a + b).unwrap_or(-1)) // 输出 15
+
+    // 数值聚合与最值
+    println(v.iter().sum())                                 // 输出 15
+    println(v.iter().product())                             // 输出 120
+    println(v.iter().min().unwrap_or(-1))                   // 输出 1
+    println(v.iter().max().unwrap_or(-1))                   // 输出 5
+
+    // 谓词驱动的惰性适配
+    println(v.iter().take_while((x) => x < 4).count())      // 输出 3
+    println(v.iter().skip_while((x) => x < 4).sum())        // 输出 9
+
+    // 预读而不推进游标
+    let mut it = v.iter().peekable()
+    println(it.peek().unwrap_or(-1))                        // 输出 1
+    println(it.peek().unwrap_or(-1))                        // 输出 1
+    println(it.next().unwrap_or(-1))                        // 输出 1
+    println(it.count())                                     // 输出 4
+
+    // 摊平一层子迭代器
+    let mut a: Vec<i32> = Vec::new()
+    a.push(1)
+    a.push(2)
+    let mut b: Vec<i32> = Vec::new()
+    b.push(3)
+    let mut rows: Vec<Vec<i32>> = Vec::new()
+    rows.push(a)
+    rows.push(b)
+    for x in rows.iter().map((row) => row.iter()).flatten() {
+        println(x)                                          // 输出 1 2 3
+    }
+}

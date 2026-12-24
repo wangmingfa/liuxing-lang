@@ -1,0 +1,36 @@
+// 素数筛基准：100k 内素数计数。`lx bench examples/bench/bench_primes.lx`。
+use core::bench::Bench
+
+fn sieve_count(n: i64): i64 {
+    let mut flags: Vec<u8> = Vec::filled((n as usize) + 1, 1u8)
+    flags[0] = 0u8
+    flags[1] = 0u8
+    let mut p: i64 = 2
+    while p * p <= n {
+        if flags[p] != 0u8 {
+            let mut j = p * p
+            while j <= n {
+                flags[j] = 0u8
+                j = j + p
+            }
+        }
+        p = p + 1
+    }
+    let mut count: i64 = 0
+    let mut i: i64 = 0
+    while i <= n {
+        if flags[i] != 0u8 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+#[bench]
+fn bench_primes_sieve(b: &mut Bench) {
+    let _ = b.bench("primes/sieve 100k", () => {
+        let n = black_box(100000_i64)
+        sieve_count(n)
+    })
+}
