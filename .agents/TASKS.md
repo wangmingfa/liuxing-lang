@@ -89,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc lx 插件目录扁平化（`extensions/winc-lx` 自身作为插件根，修复 Winc 开发插件报「目录中需要有普通的 plugin.json 文件」；校验/打包路径同步） | doubao-agent | `fix/winc-lx-plugin-root` | 12-24 | `05f654f` |
 | Winc 声明式 lx 语言插件 MVP（`extensions/winc-lx/plugins/lx`：`lx.syntax` 高亮、`lx lsp`、Run/Check/Test/Build/Format 命令与工具栏/菜单/快捷键、`lx fmt {temp-file}`、问题匹配、snippets/locales/README；`winc plugin check` 0 error/0 warning、`winc plugin pack` 成功） | doubao-agent | `feat/winc-lx-plugin` | 12-24 | `d3a65e2` |
 | GC 演进-阶段 1 循环回边安全点（设计稿盘点：不做分代/压缩；语句式循环/值 loop 回边与 Vec push 快路径插入 `lx_gc_mt_load()` 检查，多线程纯计算长循环可响应停世，新增 `gc_safepoint.rs` 回归） | wangmingfa | `feat/gc-evolve` | 12-24 | `e55611e` |
 | Winc 复刻包改名 Linc（`packages/winc`→`packages/linc`，包名/可执行名、`use linc::`、`.linc` 配置/插件目录与协议、CLI/应用名、测试文件与文档同步；README 注明 lx + Winc 来源，上游 Winc 与设计稿文件名保留） | doubao-agent | `chore/rename-winc-to-linc` | 12-24 | `4d7cad5` |

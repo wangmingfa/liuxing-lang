@@ -37,16 +37,16 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 
 ## Winc 本地安装
 
-`winc-lx/` 是上游 Winc 的声明式插件，插件目录为 `extensions/winc-lx/plugins/lx/`。先把 `lx` 装进 PATH（仓库根执行 `./lx.sh install`），然后在 Winc 的「设置 › 模块」开启「插件」，再到「设置 › 插件 › 添加插件」选择该目录（或加载开发插件）。确保插件已启用并允许启动 `lx`；打开 `.lx` 文件后语言应显示为 `Liuxing`，工具栏会出现运行/检查/测试/构建按钮。
+`winc-lx/` 是上游 Winc 的声明式插件，目录本身即插件根（`extensions/winc-lx/plugin.json`）。先把 `lx` 装进 PATH（仓库根执行 `./lx.sh install`），然后在 Winc 的「设置 › 模块」开启「插件」，再到「设置 › 插件 › 添加插件」选择 `extensions/winc-lx` 目录（或加载开发插件）。确保插件已启用并允许启动 `lx`；打开 `.lx` 文件后语言应显示为 `Liuxing`，工具栏会出现运行/检查/测试/构建按钮。
 
 校验与打包：
 
 ```sh
-winc plugin check extensions/winc-lx/plugins/lx
-winc plugin pack extensions/winc-lx/plugins/lx -o /tmp/liuxing-lx.zip
+winc plugin check extensions/winc-lx
+winc plugin pack extensions/winc-lx -o /tmp/liuxing-lx.zip
 ```
 
-详见 `winc-lx/README.md` 和插件自身的 `plugins/lx/README.md`。
+详见 `winc-lx/README.md`。
 
 要生成可分发的 VSIX：`cd extensions/vscode-lx && npm run package`，产物 `liuxing-lang-<版本>.vsix` 被 git 忽略。
 

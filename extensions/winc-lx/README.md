@@ -1,51 +1,46 @@
-# Winc 扩展（本地开发）
+# Liuxing (lx) for Winc
 
-`extensions/winc-lx/` 是 Liuxing 的 Winc 声明式插件，位于 `extensions/winc-lx/plugins/lx/`，按 Winc Registry v1 布局组织，提供：
+Adds Liuxing (`.lx`) language support to [Winc](https://github.com/DEEIX-AI/Winc): syntax highlighting, snippets, the `lx lsp` language server, and toolbar/menu/palette commands for running, checking, testing, building and formatting lx files.
 
-- `.lx` 语言定义与 Winc 运行时 `.syntax` 语法高亮（关键字、嵌套块注释、字符串/模板、属性、数字、运算符、类型/函数角色推断）
-- `lx lsp` 语言服务器（诊断、补全、悬停、跳转定义等）
-- 工具栏 / 菜单 / 命令面板命令：Run File（`ctrl+alt+n`）、Check File、Test File、Build File、Format File
-- `lx fmt` 格式化器接入（通过 `{temp-file}`，可配合 format-on-save）
-- `lx check` 问题匹配（Check File 在 macOS/Linux 经 `scripts/lx-check.sh` 输出单行 `file:line:col: error[LXxxxx]: message`）
-- 复用 `extensions/vscode-lx/snippets/lx.json` 的代码片段
+## What it provides
 
-它与 Linc（`packages/linc`）无关：这里的 Winc 指上游 `DEEIX-AI/Winc`。
+- **Language:** `.lx` files are highlighted as Liuxing with a Winc runtime `.syntax` grammar (keywords, comments including nested block comments, strings/templates, attributes, numbers, operators and type/function role hints).
+- **Language server:** starts `lx lsp` for diagnostics, completion, hover, go-to-definition and the other LSP features Winc supports.
+- **Commands:** Run File (`ctrl+alt+n`), Check File, Test File, Build File and Format File, on the plugin toolbar, in file/tab/editor menus and in the command palette.
+- **Formatter:** uses `lx fmt` through Winc's formatter support (`{temp-file}`) so format-on-save can be enabled for lx.
+- **Problem matching:** Check File prints compact `file:line:column: error[LXxxxx]: message` lines so Winc's problems panel can locate diagnostics from `lx check`.
+- **Snippets:** reuses the lx snippets from the VSCode extension (`fn`, `main`, `struct`, `enum`, `match`, `iter`, `defer`, etc.).
 
-## 本地开发与校验
+## Requirements
 
-1. 在仓库根把 `lx` 装进 PATH（或在运行 Winc 前把构建产物目录加入 PATH）：
+- Winc 0.2.713 or newer (0.3.x tested) with the Plugins module enabled.
+- `lx` on `PATH`. From the liuxing-lang repository root:
 
-   ```sh
-   ./lx.sh install
-   ```
+  ```sh
+  ./lx.sh install
+  ```
 
-2. 用 Winc 自带校验器检查插件清单、语法和引用：
+  The plugin does not download or install anything itself.
 
-   ```sh
-   winc plugin check extensions/winc-lx/plugins/lx
-   ```
+## Installation
 
-3. 在 Winc 里打开 **设置 → 模块** 启用「插件」，再到 **设置 → 插件 → 添加插件** 选择
-   `extensions/winc-lx/plugins/lx` 文件夹（或「加载开发插件」）。启用插件并按提示允许启动 `lx`。
+For local development, build/install `lx`, then in Winc open **Settings → Plugins → Add Plugin** and choose this plugin folder (`extensions/winc-lx`), or load it as a development plugin. Enable it and approve starting `lx`.
 
-4. 打包成可安装 ZIP（可选）：
+To validate and package from the repository root:
 
-   ```sh
-   winc plugin pack extensions/winc-lx/plugins/lx -o /tmp/liuxing-lx.zip
-   ```
-
-## 文件结构
-
-```text
-extensions/winc-lx/
-└── plugins/
-    └── lx/
-        ├── plugin.json       # Winc 插件清单：语言、LSP、格式化、命令、按钮、菜单、快捷键
-        ├── lx.syntax         # Winc 运行时语法定义
-        ├── README.md         # 插件说明
-        ├── LICENSE
-        ├── CHANGELOG.md
-        ├── locales/          # en-US / zh-CN 界面文案
-        ├── snippets/lx.json  # lx 代码片段（与 VSCode 扩展共用）
-        └── scripts/lx-check.sh  # 把 lx check 双行诊断转成 Winc problemPattern 单行格式
+```sh
+winc plugin check extensions/winc-lx
+winc plugin pack extensions/winc-lx -o /tmp/liuxing-lx.zip
 ```
+
+The plugin folder layout is flat: `plugin.json`, `lx.syntax`, `locales/`, `snippets/`, `scripts/`, `README.md`, `CHANGELOG.md`, `LICENSE`. `plugin.json` must be directly in the selected folder; do not select a parent directory.
+
+In Winc, open any `.lx` file and confirm the language is **Liuxing**. The plugin toolbar shows the lx commands when an lx document is active.
+
+## Platforms
+
+macOS, Linux and Windows. The Check File helper script uses `sh` on macOS/Linux; Windows uses `lx check` directly (LSP diagnostics still appear through `lx lsp`).
+
+## License
+
+MIT
