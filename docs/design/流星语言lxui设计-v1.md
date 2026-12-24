@@ -2312,4 +2312,20 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **自定义绘制**：`CustomPaintState`（`new_custom_paint_state`：只有 revision 变化、方块进入或离开区域时才重画，`painted`/`reset_painted`）；
 - **并行条带**：`StripParallelState`（`new_strip_parallel_state(rows, cols, threads)`：按行切条带，串行与多线程像素逐点一致，条带不重叠且覆盖全部行，`identical`/`covered_rows`/`strips`）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_partial_parallel/`（`partial_parallel=ok`，覆盖 13 组断言）与 `crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归；
-- 边界：本模块以纯状态机模拟像素缓冲与脏区/条带划分，不依赖真实 `Bitmap`/`Offscreen` 渲染器；真实渲染接入留待后续批次。
+- 边界：本模块以纯状态机模拟像素缓冲与脏区/条带划分，不依赖真实 `Bitmap`/`Offscreen` 渲染器；真实渲染接入留待后续批次（阶段 0 已补格式适配与盘点，见 §7.181）。
+
+### 7.181 真实渲染接入阶段 0 基线（模拟像素格式 ↔ 预乘 RGBA8 转换 / 像素 diff / 模拟模块盘点）
+
+真实渲染栈已具备（`bitmap` 预乘 RGBA8、`raster`、`paint`、`damage`，Winc 已走 `render_frame_cached → render_widget → present_frame_rgba`），阶段 8 中仍用模拟像素/脏区的模块如下：
+
+| 模块 | 模拟内容 | 像素格式 | 真实化阶段 |
+| --- | --- | --- | --- |
+| `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1 |
+| `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4 |
+| `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2 |
+| `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3 |
+
+- **格式适配**：`bitmap.lx` 新增 `bitmap_from_argb`（`0xAARRGGBB` 直线 alpha → 预乘 RGBA8）、`bitmap_from_rgb`（`0xRRGGBB` 不透明）、`bitmap_to_argb`、`bitmap_to_rgb`（预乘 RGBA8 → 直线/不透明 `u32`）、`bitmap_diff_count`（差异像素数，尺寸不同按较大面积计）、`bitmap_diff_rect`（差异包围矩形，尺寸不同按整张变化）；
+- **画布互转**：`partial_parallel.lx` 新增 `Canvas::to_bitmap(opaque)` 与 `canvas_from_bitmap(bmp, opaque)`，不透明画布走 `0xRRGGBB`、透明画布走 `0xAARRGGBB`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_render_baseline/`（`render_baseline=ok`，覆盖预乘/往返/diff/尺寸不一致/Canvas 互转）与 `crates/lx/tests/lxui.rs::stage8_render_baseline_converts_pixels_and_diffs_bitmaps` 回归；
+- 后续阶段按上表逐模块把模拟像素/脏区断言改走真实 `Bitmap`/`raster`/`paint`/`damage`。

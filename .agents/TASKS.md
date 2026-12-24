@@ -16,6 +16,7 @@
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
+| lxui 真实渲染接入-阶段 0 基线：像素格式转换/对比辅助（模拟 `u32 0xAARRGGBB` ↔ 预乘 RGBA8 `Bitmap`），盘点阶段 8 哪些模块模拟像素/脏区并写入设计稿/README | wangmingfa | `feat/lxui-render-stage0` | 12-24 | `packages/lxui/partial_parallel.lx`、`packages/lxui/bitmap.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md` |
 
 
 
@@ -38,7 +39,6 @@
 | --- | --- | --- | --- | --- |
 | P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译） | 中 | `packages/lxpf/ffi/platform.c` | 12-23 远端终端鼠标/尺寸与插件 OS 级沙箱（macOS sandbox-exec）已收口（`m7_mouse_check`/`m7_plugin_sandbox` 与 `winc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端 |
 | P3 | Winc M6 预览富渲染剩余边界：PDF Type3/TrueType/CFF（Type1C、OTTO、CID-keyed CIDFontType0、Type2 全套曲线与 hintmask、实数与定点数）、Type0/CIDFontType2、软蒙版（Alpha/Luminosity、嵌套 Form、/BC、/TR 线性与任意指数、遮罩内图像 XObject）均已落地；仅剩非 macOS OCR 与已知简化边界 | 小 | `packages/lxui/pdf.lx`、`packages/lxpf/ocr.lx` | 12-23 第十四～二十一批收口；验收：pdf_demo 新增 PDF 回归全绿 |
-| P3 | lxui 真实渲染接入-阶段 0 基线：像素格式转换/对比辅助（模拟 `u32 0xAARRGGBB` ↔ 预乘 RGBA8 `Bitmap`），盘点阶段 8 哪些模块模拟像素/脏区并写入设计稿/README | 小 | `packages/lxui/partial_parallel.lx`、`packages/lxui/bitmap.lx`、`crates/lx/tests/lxui.rs`、`docs/design/流星语言lxui设计-v1.md` | 验收：转换往返与像素 diff 单测通过；盘点表列出 `partial_parallel.lx`、`widgets.lx` 位图缩放、`api.lx` 画布记录三处模拟 |
 | P3 | lxui 真实渲染接入-阶段 1 增量重绘真实化：`partial_parallel.lx` 的 `ReusedBitmapState`/`PartialSceneState`/`SqueezedTextState`/`TightTextState`/`ShadowMoveState`/`CustomPaintState` 改走真实 `Bitmap`+`raster`/`paint`/`damage`，部分帧与全量渲染逐像素一致 | 中 | `packages/lxui/partial_parallel.lx`、`packages/lxui/damage.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 验收：真实像素断言 + 脏区面积/透明 alpha 保持，保留现有语义断言；依赖阶段 0 |
 | P3 | lxui 真实渲染接入-阶段 2 位图缩放真实化：`widgets.lx` 的 `BitmapData`/`BitmapState` 缩放改用真实 `bitmap`/`paint` 图像缩放路径 | 小 | `packages/lxui/widgets.lx`、`packages/lxui/bitmap.lx`、`crates/lx/tests/lxui.rs` | 验收：最近邻/平均缩放像素断言与现有语义一致 |
 | P3 | lxui 真实渲染接入-阶段 3 画布记录真实化：`api.lx` 的 `CanvasRecordState`/`faded_canvas_pixel` 改用 `Widget::canvas`+`on_paint`+`render_widget` | 小 | `packages/lxui/api.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 验收：未变跳过重绘、半透明混合真实像素断言 |

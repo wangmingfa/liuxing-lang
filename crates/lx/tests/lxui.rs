@@ -2812,3 +2812,8 @@ fn stage8_api_ports_cpui_api_assertions() {
 fn stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions() {
     run_lxui_demo("stage8_partial_parallel", &["partial_parallel=ok"]);
 }
+
+#[test]
+fn stage8_render_baseline_converts_pixels_and_diffs_bitmaps() {
+    run_lxui_demo("stage8_render_baseline", &["render_baseline=ok"]);
+}

@@ -1095,6 +1095,13 @@
 //!   滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致；
 //! - 新增 `examples/stage8_partial_parallel/`（`partial_parallel=ok`）与 `crates/lx/tests/lxui.rs` 回归。
 
+//! 真实渲染接入阶段 0 基线（设计稿 §7.181）：
+//! - `bitmap.lx` 新增 `bitmap_from_argb`/`bitmap_from_rgb`/`bitmap_to_argb`/`bitmap_to_rgb` 与
+//!   `bitmap_diff_count`/`bitmap_diff_rect`；`partial_parallel.lx` 新增 `Canvas::to_bitmap` 与
+//!   `canvas_from_bitmap`——模拟 `0xAARRGGBB`/`0xRRGGBB` 与真实预乘 RGBA8 位图互转及像素 diff；
+//! - 盘点阶段 8 仍用模拟像素/脏区的模块（`partial_parallel.lx`、`widgets.lx` 位图缩放、`api.lx` 画布记录）；
+//! - 新增 `examples/stage8_render_baseline/`（`render_baseline=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

@@ -2,6 +2,12 @@
 // 复用像素重建位图重绘、部分帧与全量帧一致（不透明/透明）、挤压文本溢出全清、紧排文字变色全清、
 // 移动阴影无残留、自定义绘制仅重画脏区、滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致。
 
+use @bitmap::Bitmap
+use @bitmap::bitmap_from_argb
+use @bitmap::bitmap_from_rgb
+use @bitmap::bitmap_to_argb
+use @bitmap::bitmap_to_rgb
+
 /// 画布：宽、高与像素缓冲（0xRRGGBB 或带 alpha 的 0xAARRGGBB）。
 pub struct Canvas {
     w: i64,
@@ -98,6 +104,25 @@ impl Canvas {
         }
         return false
     }
+
+    /// 转为真实预乘 RGBA8 位图：`opaque` 为真按 `0xRRGGBB` 不透明解析，
+    /// 否则按 `0xAARRGGBB` 直线 alpha 解析。
+    fn to_bitmap(&self, opaque: bool): Bitmap {
+        if opaque {
+            return bitmap_from_rgb(self.w as i32, self.h as i32, &self.px)
+        }
+        return bitmap_from_argb(self.w as i32, self.h as i32, &self.px)
+    }
+}
+
+/// 由真实位图构造模拟画布（`opaque` 为真输出 `0xRRGGBB`，否则 `0xAARRGGBB`）。
+pub fn canvas_from_bitmap(bmp: &Bitmap, opaque: bool): Canvas {
+    let px = if opaque {
+        bitmap_to_rgb(bmp)
+    } else {
+        bitmap_to_argb(bmp)
+    }
+    return Canvas { w: bmp.width as i64, h: bmp.height as i64, px: px }
 }
 
 fn min_i64(a: i64, b: i64): i64 {

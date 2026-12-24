@@ -1,0 +1,11 @@
+[package]
+name = "stage8_render_baseline"
+version = "0.1.0"
+edition = "2026"
+
+[[bin]]
+name = "stage8_render_baseline"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

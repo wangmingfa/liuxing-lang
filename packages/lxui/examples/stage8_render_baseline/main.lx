@@ -1,0 +1,108 @@
+// lxui 真实渲染接入阶段 0 基线演示：模拟像素格式（0xAARRGGBB / 0xRRGGBB）与
+// 真实预乘 RGBA8 Bitmap 的转换往返、像素 diff，以及 Canvas 与 Bitmap 互转。
+// 运行：lx run（输出 render_baseline=ok）
+
+use lxui::bitmap::bitmap_diff_count
+use lxui::bitmap::bitmap_diff_rect
+use lxui::bitmap::bitmap_from_argb
+use lxui::bitmap::bitmap_from_rgb
+use lxui::bitmap::bitmap_to_argb
+use lxui::bitmap::bitmap_to_rgb
+use lxui::partial_parallel::canvas_from_bitmap
+use lxui::partial_parallel::new_canvas
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("断言失败：" + what)
+    }
+}
+
+fn main() {
+    // 1. 0xAARRGGBB → 预乘 RGBA8：半透明红预乘为 (128,0,0,128)，全透明/不透明白保持。
+    let mut argb: Vec<u32> = Vec::new()
+    argb.push(0x80ff0000u32)
+    argb.push(0x00000000u32)
+    argb.push(0xffffffffu32)
+    argb.push(0x40102030u32)
+    let bmp = bitmap_from_argb(2, 2, &argb)
+    let p0 = bmp.get_raw(0, 0)
+    check(p0.0 == 128u8 && p0.1 == 0u8 && p0.2 == 0u8 && p0.3 == 128u8, "argb premul red")
+    let p1 = bmp.get_raw(1, 0)
+    check(p1.0 == 0u8 && p1.1 == 0u8 && p1.2 == 0u8 && p1.3 == 0u8, "argb transparent")
+    let p2 = bmp.get_raw(0, 1)
+    check(p2.0 == 255u8 && p2.1 == 255u8 && p2.2 == 255u8 && p2.3 == 255u8, "argb opaque white")
+    let p3 = bmp.get_raw(1, 1)
+    check(p3.0 == 4u8 && p3.1 == 8u8 && p3.2 == 12u8 && p3.3 == 64u8, "argb premul dark")
+
+    // 2. 预乘 RGBA8 → 0xAARRGGBB 往返一致。
+    let back = bitmap_to_argb(&bmp)
+    check(back.len() == 4usize, "argb roundtrip len")
+    let mut i = 0usize
+    while i < argb.len() {
+        check(back[i] == argb[i], "argb roundtrip pixel")
+        i = i + 1usize
+    }
+
+    // 3. 0xRRGGBB → 不透明预乘位图 → 0xRRGGBB 往返一致。
+    let mut rgb: Vec<u32> = Vec::new()
+    rgb.push(0x112233u32)
+    rgb.push(0xffffffu32)
+    let ob = bitmap_from_rgb(2, 1, &rgb)
+    let q0 = ob.get_raw(0, 0)
+    check(q0.0 == 0x11u8 && q0.1 == 0x22u8 && q0.2 == 0x33u8 && q0.3 == 255u8, "rgb opaque")
+    let oback = bitmap_to_rgb(&ob)
+    check(oback[0] == 0x112233u32 && oback[1] == 0xffffffu32, "rgb roundtrip")
+
+    // 4. 像素 diff：差异计数与包围矩形。
+    let mut a_px: Vec<u32> = Vec::new()
+    a_px.push(0x000000u32)
+    a_px.push(0x000000u32)
+    a_px.push(0x000000u32)
+    a_px.push(0x000000u32)
+    let mut b_px: Vec<u32> = Vec::new()
+    b_px.push(0x000000u32)
+    b_px.push(0x000000u32)
+    b_px.push(0x000000u32)
+    b_px.push(0xffffffu32)
+    let a = bitmap_from_rgb(2, 2, &a_px)
+    let b = bitmap_from_rgb(2, 2, &b_px)
+    check(bitmap_diff_count(&a, &b) == 1i64, "diff count")
+    check(bitmap_diff_count(&a, &a) == 0i64, "same diff count")
+    match bitmap_diff_rect(&a, &b) {
+        Option::Some(r) => {
+            check(r.x == 1.0f32 && r.y == 1.0f32 && r.width == 1.0f32 && r.height == 1.0f32, "diff rect")
+        }
+        Option::None => { check(false, "diff rect expected") }
+    }
+    match bitmap_diff_rect(&a, &a) {
+        Option::Some(_) => { check(false, "same diff rect expected none") }
+        Option::None => {}
+    }
+    let tiny = bitmap_from_rgb(1, 1, &rgb)
+    check(bitmap_diff_count(&a, &tiny) == 4i64, "size mismatch diff count")
+    match bitmap_diff_rect(&a, &tiny) {
+        Option::Some(r) => {
+            check(r.x == 0.0f32 && r.y == 0.0f32 && r.width == 2.0f32 && r.height == 2.0f32, "size mismatch diff rect")
+        }
+        Option::None => { check(false, "size mismatch rect expected") }
+    }
+
+    // 5. Canvas ↔ Bitmap 往返：不透明走 0xRRGGBB，透明走 0xAARRGGBB。
+    let mut c = new_canvas(3i64, 2i64, 0xffffffu32)
+    c.rect(1i64, 0i64, 1i64, 1i64, 0x2563ebu32)
+    let cb = c.to_bitmap(true)
+    let cp = cb.get_raw(1, 0)
+    check(cp.0 == 0x25u8 && cp.1 == 0x63u8 && cp.2 == 0xebu8 && cp.3 == 255u8, "canvas opaque to bitmap")
+    let c2 = canvas_from_bitmap(&cb, true)
+    check(c2.equals(&c), "canvas opaque roundtrip")
+
+    let mut tc = new_canvas(2i64, 2i64, 0x00000000u32)
+    tc.rect(0i64, 0i64, 1i64, 1i64, 0x80ff0000u32)
+    let tb = tc.to_bitmap(false)
+    let tp = tb.get_raw(0, 0)
+    check(tp.0 == 128u8 && tp.1 == 0u8 && tp.2 == 0u8 && tp.3 == 128u8, "canvas alpha to bitmap")
+    let tc2 = canvas_from_bitmap(&tb, false)
+    check(tc2.equals(&tc), "canvas alpha roundtrip")
+
+    println("render_baseline=ok")
+}

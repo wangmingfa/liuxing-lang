@@ -323,3 +323,167 @@ impl Bitmap {
         return Option::Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
     }
 }
+
+fn unpremul_u8(c: u8, a: i32): u8 {
+    let v = ((c as i32) * 255 + a / 2) / a
+    if v < 0 {
+        return 0 as u8
+    }
+    if v > 255 {
+        return 255 as u8
+    }
+    return v as u8
+}
+
+/// 由 `0xAARRGGBB`（直线 alpha）像素缓冲构造预乘 RGBA8 位图。
+/// 像素数不足时剩余像素保持全透明；超出部分忽略。
+pub fn bitmap_from_argb(width: i32, height: i32, pixels: &Vec<u32>): Bitmap {
+    let mut bmp = Bitmap::new(width, height)
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let idx = ((y as i64) * (bmp.width as i64) + (x as i64)) as usize
+            if idx < pixels.len() {
+                let p = pixels[idx]
+                let a = ((p >> 24u32) & 0xffu32) as u8
+                let r = ((p >> 16u32) & 0xffu32) as u8
+                let g = ((p >> 8u32) & 0xffu32) as u8
+                let b = (p & 0xffu32) as u8
+                let ai = a as i32
+                let pr = ((r as i32) * ai + 127) / 255
+                let pg = ((g as i32) * ai + 127) / 255
+                let pb = ((b as i32) * ai + 127) / 255
+                bmp.set_raw(x, y, pr as u8, pg as u8, pb as u8, a)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return bmp
+}
+
+/// 由 `0xRRGGBB` 不透明像素缓冲构造预乘 RGBA8 位图（高 8 位忽略）。
+pub fn bitmap_from_rgb(width: i32, height: i32, pixels: &Vec<u32>): Bitmap {
+    let mut bmp = Bitmap::new(width, height)
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let idx = ((y as i64) * (bmp.width as i64) + (x as i64)) as usize
+            if idx < pixels.len() {
+                let p = pixels[idx]
+                let r = ((p >> 16u32) & 0xffu32) as u8
+                let g = ((p >> 8u32) & 0xffu32) as u8
+                let b = (p & 0xffu32) as u8
+                bmp.set_raw(x, y, r, g, b, 255 as u8)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return bmp
+}
+
+/// 把预乘 RGBA8 位图转回直线 alpha 的 `0xAARRGGBB` 像素缓冲。
+pub fn bitmap_to_argb(bmp: &Bitmap): Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let raw = bmp.get_raw(x, y)
+            let a = raw.3 as i32
+            if a == 0 {
+                out.push(0u32)
+            } else {
+                let r = unpremul_u8(raw.0, a) as u32
+                let g = unpremul_u8(raw.1, a) as u32
+                let b = unpremul_u8(raw.2, a) as u32
+                out.push(((raw.3 as u32) << 24u32) | (r << 16u32) | (g << 8u32) | b)
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return out
+}
+
+/// 把预乘 RGBA8 位图转回不透明的 `0xRRGGBB` 像素缓冲（丢弃 alpha）。
+pub fn bitmap_to_rgb(bmp: &Bitmap): Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let mut y = 0
+    while y < bmp.height {
+        let mut x = 0
+        while x < bmp.width {
+            let raw = bmp.get_raw(x, y)
+            let a = raw.3 as i32
+            let r = if a == 0 { 0 as u32 } else { unpremul_u8(raw.0, a) as u32 }
+            let g = if a == 0 { 0 as u32 } else { unpremul_u8(raw.1, a) as u32 }
+            let b = if a == 0 { 0 as u32 } else { unpremul_u8(raw.2, a) as u32 }
+            out.push((r << 16u32) | (g << 8u32) | b)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return out
+}
+
+/// 两张位图逐像素比较（预乘 RGBA8 全通道），返回差异像素数。
+/// 尺寸不同按两者中较大的像素总数计（视为全部不同）。
+pub fn bitmap_diff_count(a: &Bitmap, b: &Bitmap): i64 {
+    if a.width != b.width || a.height != b.height {
+        let na = (a.width as i64) * (a.height as i64)
+        let nb = (b.width as i64) * (b.height as i64)
+        if na > nb {
+            return na
+        }
+        return nb
+    }
+    let mut n = 0i64
+    let mut y = 0
+    while y < a.height {
+        let mut x = 0
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1i64
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+/// 两张同尺寸位图的差异包围矩形；完全相同得 `None`，尺寸不同按整张位图变化。
+pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Option<Rect> {
+    if a.width != b.width || a.height != b.height {
+        return Option::Some(Rect::from_ltrb(0.0f32, 0.0f32, a.width as f32, a.height as f32))
+    }
+    let mut min_x = a.width
+    let mut min_y = a.height
+    let mut max_x = -1
+    let mut max_y = -1
+    let mut y = 0
+    while y < a.height {
+        let mut x = 0
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    if max_x < 0 {
+        return Option::None
+    }
+    return Option::Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
+}
