@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
 
@@ -90,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪、控件级 paint/dispatch 路由）已收口；Winc M7 终端鼠标/尺寸/插件沙箱、lxpf macOS 事件模型剩余缺口已清零 | doubao-agent | `feat/winc-ui-remaining` | 12-24 | `fcf2dd0` |
 | benchmark 20% 保底优化：json 字符串快路径、scalar-let 空帧放宽、str.split.collect 直通、JSON 栈缓冲 builder、GC always_inline/1MB 增长/入口 TLS 初始化、Vec push 向量化；四语言 12 项全部 ≤ Rust×1.2（PROGRESS 247） | doubao-agent | `perf/bench-rust-20pct` | 12-24 | `98a5ea3` |
 | lxui 真实渲染接入-阶段 5 窗口端到端冒烟（`damage::render_frame_cached` 离屏帧缓存 + `lxpf::present::present_frame_rgba` 送帧，`stage8_window_e2e`/`lxpf window_e2e` 示例与回归，设计稿 §7.186） | wangmingfa | `feat/lxui-render-stage5` | 12-24 | `232ddb1` |
 | lxui 真实渲染接入-阶段 4 并行条带真实化（`StripParallelState` 改走真实 `Bitmap` 分条带 `spawn_thread` 光栅 + 主线程 `composite` 拼接，串行/并行逐像素一致，记录 lx 共享缓冲约束，设计稿 §7.185） | wangmingfa | `feat/lxui-render-stage4` | 12-24 | `ee10a3e` |
