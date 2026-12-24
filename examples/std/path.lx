@@ -1,0 +1,20 @@
+// core::path：路径拼接、切分、扩展名与词法归一化（POSIX / Windows）
+// 运行方式：lx run examples/std/path.lx
+
+use core::path::join_path
+use core::path::dirname
+use core::path::basename
+use core::path::extension
+use core::path::clean
+use core::path::is_absolute
+
+fn main() {
+    println(join_path("a/b", "c.lx"))     // 输出 a/b/c.lx
+    println(dirname("a/b/c.lx"))          // 输出 a/b
+    println(basename("a/b/c.lx"))         // 输出 c.lx
+    println(extension("a/b/c.lx"))        // 输出 lx
+    println(clean("a/./b/../c"))          // 输出 a/c
+    println(clean("C:\\a\\..\\b"))        // 输出 C:\b
+    println(is_absolute("/tmp"))          // 输出 true
+    println(join_path("C:\\dir", "x"))    // 输出 C:\dir\x
+}

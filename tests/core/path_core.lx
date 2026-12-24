@@ -1,0 +1,96 @@
+// tests/core/path_core.lx：core::path 回归（POSIX / Windows 路径、归一化与往返）。
+//
+// 输出固定在 crates/lx/tests/path.rs 的 `core_path_matches_expectation`。
+
+use core::path::join_path
+use core::path::dirname
+use core::path::basename
+use core::path::extension
+use core::path::clean
+use core::path::is_absolute
+
+fn main() {
+    // ---- join_path ----
+    println(join_path("a", "b"))             // a/b
+    println(join_path("a/", "b"))            // a/b
+    println(join_path("", "b"))              // b
+    println(join_path(".", "b"))             // b
+    println(join_path("C:\\dir", "file"))    // C:\dir\file
+    println(join_path("C:\\dir\\", "file"))  // C:\dir\file
+    println(join_path("a", "/abs"))          // /abs
+    println(join_path("C:\\a", "D:\\b"))     // D:\b
+
+    // ---- is_absolute ----
+    println(is_absolute("/a"))               // true
+    println(is_absolute("\\a"))              // true
+    println(is_absolute("C:\\a"))            // true
+    println(is_absolute("C:/a"))             // true
+    println(is_absolute("a/b"))              // false
+    println(is_absolute(""))                 // false
+    println(is_absolute("C:a"))              // false
+
+    // ---- dirname ----
+    println(dirname("a/b/c"))                // a/b
+    println(dirname("a/b"))                  // a
+    println(dirname("a"))                    // .
+    println(dirname("/"))                    // /
+    println(dirname("/a"))                   // /
+    println(dirname("a/"))                   // .
+    println(dirname("a/b/"))                 // a
+    println(dirname("C:\\a\\b"))             // C:\a
+    println(dirname("C:\\a"))                // C:\
+    println(dirname("C:\\"))                 // C:\
+    println(dirname("\\\\server\\share\\f")) // \\server\share
+    println(dirname(""))                     // .
+
+    // ---- basename ----
+    println(basename("a/b/c"))               // c
+    println(basename("a/b/"))                // b
+    println(basename("a"))                   // a
+    println(basename("/"))                   // /
+    println(basename("/a"))                  // a
+    println(basename("C:\\a\\b"))            // b
+    println(basename("C:\\"))                // C:\
+    println(basename("\\\\server\\share\\f")) // f
+    println(basename(""))                    // 空行
+
+    // ---- extension ----
+    println(extension("a/b.txt"))            // txt
+    println(extension("a/b.tar.gz"))         // gz
+    println(extension("a/b"))                // 空行
+    println(extension(".gitrc"))             // 空行
+    println(extension("foo."))               // 空行
+    println(extension("a.b/c"))              // 空行
+    println(extension("C:\\dir\\x.lx"))      // lx
+
+    // ---- clean ----
+    println(clean(""))                       // .
+    println(clean("."))                      // .
+    println(clean("a/./b/../c"))             // a/c
+    println(clean("a/b/.."))                 // a
+    println(clean("a/.."))                   // .
+    println(clean("../../a"))                // ../../a
+    println(clean("/../a"))                  // /a
+    println(clean("//a///b/"))               // /a/b
+    println(clean("a//b"))                   // a/b
+    println(clean("C:\\a\\..\\b"))           // C:\b
+    println(clean("C:\\..\\a"))              // C:\a
+    println(clean("C:\\"))                   // C:\
+    println(clean("\\\\server\\share\\..\\x")) // \\server\share\x
+    println(clean("\\\\server\\share"))      // \\server\share
+    println(clean("a/b/../../.."))           // ..
+    println(clean("./a/./b"))                // a/b
+    println(clean("/"))                      // /
+
+    // ---- 往返：join(dirname, basename) == 原路径 ----
+    let p1 = "a/b/c"
+    println(join_path(dirname(p1), basename(p1)) == p1) // true
+    let p2 = "/a/b"
+    println(join_path(dirname(p2), basename(p2)) == p2) // true
+    let p3 = "C:\\a\\b"
+    println(join_path(dirname(p3), basename(p3)) == p3) // true
+    let p4 = "a/b/./c/../d"
+    let c4 = clean(p4)
+    println(c4)                              // a/b/d
+    println(join_path(dirname(c4), basename(c4)) == c4) // true
+}

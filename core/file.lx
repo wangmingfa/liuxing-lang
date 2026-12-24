@@ -14,17 +14,6 @@ pub struct DirEntry {
     pub is_file: bool,
 }
 
-fn join_path(base: str, name: str): str {
-    if base.len() == 0 || base == "." {
-        return name
-    }
-    let n = base.len() as usize
-    if base[n - 1usize] == 47u8 {
-        return base + name
-    }
-    return base + "/" + name
-}
-
 fn valid_utf8_cont(b: u8): bool {
     return b >= 128u8 && b <= 191u8
 }
@@ -90,7 +79,7 @@ pub fn list_dir(path: str): Result<Vec<DirEntry>, str> {
     let mut i = 0usize
     while i < names.len() {
         let name = names[i]
-        let full = join_path(path, name)
+        let full = core::path::join_path(path, name)
         let mut dir_flag = false
         let mut file_flag = false
         match file_kind(full) {

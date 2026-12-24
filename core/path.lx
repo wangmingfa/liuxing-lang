@@ -1,0 +1,266 @@
+// lx 核心标准库 · 路径工具（`core::path`，无需 import）
+//
+// 纯 lx 实现，同时识别 POSIX 分隔符 `/` 与 Windows 分隔符 `\`：
+// - `join_path`：拼接目录与名字；`name` 为绝对路径时直接返回 `name`，
+//   分隔符跟随 `base` 的风格（`base` 含 `\` 且不含 `/` 时用 `\`，否则 `/`）；
+// - `dirname` / `basename` / `extension`：按最后一个分隔符切分；
+//   `extension` 返回不带点的后缀，隐藏文件（如 `.gitrc`）与结尾 `.` 返回空串；
+// - `is_absolute`：以 `/` 或 `\` 开头，或 Windows 盘符后跟分隔符（`C:\`、`C:/`）；
+// - `clean`：词法归一化，折叠重复分隔符、消去 `.`、按栈消去 `..`；
+//   绝对路径不会越过根（`/..` → `/`，`C:\..` → `C:\`），相对路径保留前导 `..`；
+//   保留盘符根（`C:\`）与 UNC 双分隔符根（`\\server\share`），输出分隔符风格
+//   与输入一致（含 `\` 且不含 `/` 时输出 `\`，否则 `/`）。
+//
+// 用法：
+//   use core::path::join_path;
+//   use core::path::dirname;
+//   use core::path::basename;
+//   use core::path::extension;
+//   use core::path::clean;
+//   use core::path::is_absolute;
+
+fn path_is_sep(b: u8): bool {
+    return b == 47u8 || b == 92u8
+}
+
+fn path_is_letter(b: u8): bool {
+    return (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+// Windows 盘符前缀长度（`X:` 返回 2），否则 0
+fn path_drive_len(s: str): i64 {
+    if s.len() as i64 >= 2 && path_is_letter(s[0]) && s[1] == 58u8 {
+        return 2
+    }
+    return 0
+}
+
+// 根前缀长度：`C:\` → 3，UNC/双分隔符 `\\` → 2，`/` → 1，相对路径 → 0
+fn path_root_len(s: str): i64 {
+    let n = s.len() as i64
+    if n >= 3 && path_drive_len(s) == 2 && path_is_sep(s[2]) {
+        return 3
+    }
+    if n >= 1 && path_is_sep(s[0]) {
+        if n >= 2 && path_is_sep(s[1]) {
+            return 2
+        }
+        return 1
+    }
+    return 0
+}
+
+// 路径风格：含 `\` 且不含 `/` 时用 `\`，否则用 `/`
+fn path_sep_byte(s: str): u8 {
+    let n = s.len() as i64
+    let mut has_bs = false
+    let mut has_sl = false
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        if b == 92u8 {
+            has_bs = true
+        } else if b == 47u8 {
+            has_sl = true
+        }
+        i = i + 1
+    }
+    if has_bs && !has_sl {
+        return 92u8
+    }
+    return 47u8
+}
+
+/// 判断路径是否为绝对路径：以 `/` 或 `\` 开头，或盘符后紧跟分隔符。
+pub fn is_absolute(path: str): bool {
+    let n = path.len() as i64
+    if n == 0 {
+        return false
+    }
+    if path_is_sep(path[0]) {
+        return true
+    }
+    if n >= 3 && path_drive_len(path) == 2 && path_is_sep(path[2]) {
+        return true
+    }
+    return false
+}
+
+/// 拼接目录与名字：`base` 为空或 `.` 时返回 `name`；`name` 为绝对路径时直接返回
+/// `name`；否则按 `base` 的分隔符风格拼接（`base` 已以分隔符结尾则不重复添加）。
+pub fn join_path(base: str, name: str): str {
+    if base.len() == 0 || base == "." {
+        return name
+    }
+    if is_absolute(name) {
+        return name
+    }
+    let bn = base.len() as usize
+    if path_is_sep(base[bn - 1usize]) {
+        return base + name
+    }
+    if path_sep_byte(base) == 92u8 {
+        return base + "\\" + name
+    }
+    return base + "/" + name
+}
+
+/// 返回路径的目录部分（去掉末尾分隔符后取最后一个分隔符之前的部分）。
+/// 无目录部分返回 `.`；根路径返回根自身（`/`、`C:\`、`\\`）。
+pub fn dirname(path: str): str {
+    let n = path.len() as i64
+    if n == 0 {
+        return "."
+    }
+    let root = path_root_len(path)
+    let mut e = n
+    while e > root && path_is_sep(path[e - 1]) {
+        e = e - 1
+    }
+    if e == root {
+        if root > 0 {
+            return path[0usize..root as usize]
+        }
+        return "."
+    }
+    let mut i = e - 1
+    while i >= 0 {
+        if path_is_sep(path[i]) {
+            if i < root {
+                return path[0usize..root as usize]
+            }
+            let mut d = i
+            while d > root && path_is_sep(path[d - 1]) {
+                d = d - 1
+            }
+            if d == root {
+                if root > 0 {
+                    return path[0usize..root as usize]
+                }
+                return "."
+            }
+            return path[0usize..d as usize]
+        }
+        i = i - 1
+    }
+    if root > 0 {
+        return path[0usize..root as usize]
+    }
+    return "."
+}
+
+/// 返回路径的最后一段（去掉末尾分隔符后取最后一个分隔符之后的部分）。
+/// 空路径返回空串；根路径返回根自身（`/`、`C:\`、`\\`）。
+pub fn basename(path: str): str {
+    let n = path.len() as i64
+    if n == 0 {
+        return ""
+    }
+    let root = path_root_len(path)
+    let mut e = n
+    while e > root && path_is_sep(path[e - 1]) {
+        e = e - 1
+    }
+    if e == root {
+        if root > 0 {
+            return path[0usize..root as usize]
+        }
+        return ""
+    }
+    let mut i = e - 1
+    while i >= 0 {
+        if path_is_sep(path[i]) {
+            return path[(i + 1) as usize..e as usize]
+        }
+        i = i - 1
+    }
+    return path[0usize..e as usize]
+}
+
+/// 返回文件扩展名（最后一个 `.` 之后的部分，不含点）。
+/// 无扩展名、隐藏文件（`.gitrc`）与结尾 `.`（`foo.`）返回空串。
+pub fn extension(path: str): str {
+    let base = basename(path)
+    let n = base.len() as i64
+    let mut i = n - 1
+    while i > 0 {
+        if base[i] == 46u8 {
+            return base[(i + 1) as usize..n as usize]
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+/// 词法归一化路径：折叠重复分隔符、消去 `.`、按栈消去 `..`。
+/// 绝对路径不会越过根；相对路径保留前导 `..`；空结果返回 `.`。
+/// 保留盘符根（`C:\`）与 UNC 双分隔符根（`\\server\share`）。
+pub fn clean(path: str): str {
+    let n = path.len() as i64
+    if n == 0 {
+        return "."
+    }
+    let sep = path_sep_byte(path)
+    let mut sep_s = "/"
+    if sep == 92u8 {
+        sep_s = "\\"
+    }
+    let mut root = ""
+    let mut abs = false
+    let mut pinned: i64 = 0
+    let mut start: i64 = 0
+    if n >= 3 && path_drive_len(path) == 2 && path_is_sep(path[2]) {
+        root = path[0usize..2] + sep_s
+        abs = true
+        start = 3
+    } else if path_is_sep(path[0]) {
+        abs = true
+        if n >= 2 && path_is_sep(path[1]) && sep == 92u8 {
+            root = sep_s + sep_s
+            pinned = 2
+            start = 2
+        } else {
+            root = sep_s
+            start = 1
+        }
+    }
+    let mut parts: Vec<str> = Vec::new()
+    let mut i = start
+    while i < n {
+        while i < n && path_is_sep(path[i]) {
+            i = i + 1
+        }
+        if i >= n {
+            break
+        }
+        let b = i
+        while i < n && !path_is_sep(path[i]) {
+            i = i + 1
+        }
+        let comp = path[b as usize..i as usize]
+        if comp == "." {
+            continue
+        }
+        if comp == ".." {
+            let plen = parts.len() as i64
+            if plen > pinned && parts[(plen - 1) as usize] != ".." {
+                let _ = parts.pop()
+            } else if !abs && pinned == 0 {
+                parts.push("..")
+            }
+        } else {
+            parts.push(comp)
+        }
+    }
+    let joined = parts.join(sep_s)
+    if root != "" {
+        if joined == "" {
+            return root
+        }
+        return root + joined
+    }
+    if joined == "" {
+        return "."
+    }
+    return joined
+}

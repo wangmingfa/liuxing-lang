@@ -43,7 +43,6 @@
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P1 | 标准库 `str` 常用补齐：`replace_n`、`pad_left`/`pad_right`、`split_terminator`、`from_bytes`/`from_utf8` 严格 UTF-8、`parse` 支持 u*/f32/bool/hex（现仅 i32/i64/f64） | 中 | `core/str.lx`、`crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs` | 12-24 标准库盘点新增；`core/bench.lx:203` 被迫手写 `pad_right`；`core/http.lx::bytes_to_str` 只能 lossy、`core/file.lx:32` 的 `valid_utf8` 为私有；验收：非法 UTF-8 报错测试 + bench.lx 去掉手写实现 |
-| P1 | 标准库 `core/path.lx`：公开 `join_path`（现私有于 `core/file.lx:17`），补 `dirname`/`basename`/`extension`/`clean`/`is_absolute` | 小 | `core/path.lx`（新）、`core/file.lx` | 12-24 标准库盘点新增；纯 lx 可落地，跨平台分隔符口径先定；验收：POSIX/Windows 路径往返与 `.`/`..` 归一化测试 |
 | P1 | 标准库文件 I/O 扩展：`create_dir(_all)`、`remove_dir`/`remove_file`、`rename`、`copy`、`metadata`、`read_bytes`/`write_bytes`、`seek`、`flush` | 中 | `core/file.lx`、`crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs` | 12-24 标准库盘点新增；现 `core/file.lx` 仅 open/create/read/write/close + list_dir/is_dir/is_file/read_to_string/write_string；需内建/FFI（FFI v1 剩余边界已拍板暂不扩，走内建）；验收：文件读写/目录操作完整回归 |
 | P2 | 标准库 `core/fmt.lx`：简易格式化（`format`、数值定点、左对齐填充、JSON 字符串转义），替换 `core/bench.lx:139-219` 的手写实现 | 小 | `core/fmt.lx`（新）、`core/bench.lx` | 12-24 标准库盘点新增；纯 lx 可落地，不需先做 `format!` 宏；验收：`fmt_fixed`/`fmt_ns`/`pad_right`/`json_quote` 迁入且输出逐字节一致 |
 | P2 | 标准库集合边角补齐：`Map` 的 `entry`/`from_entries`/`get_key_value`，`Set` 的 `is_superset`/`symmetric_difference`，`Vec` 的 `split_off`/`partition`/`resize`/`splice` | 中 | `core/map.lx`、`core/set.lx`、`core/vec.lx` | 12-24 标准库盘点新增；纯 lx 可落地；验收：与 Rust collections / Go slices 同名语义对齐 + 回归 |
@@ -98,6 +97,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 标准库 `core/path.lx`（公开 `join_path` 并让 file.lx 复用；`dirname`/`basename`/`extension`/`clean`/`is_absolute`，POSIX/Windows 分隔符、盘符/UNC 根、`.`/`..` 归一化；新增 `path_core.lx` + `path.rs` 回归、`examples/std/path.lx`、教程 §5.15） | wangmingfa | `feat/std-path` | 12-24 | `7d790a0` |
 | 标准库 `core/encoding.lx`（hex/base64/URL 编解码：RFC 4648 向量与严格解码、RFC 3986 percent-encoding、`url_decode_bytes`、json.lx 复用公开 hex；新增 `encoding_core.lx` + `encoding.rs` 回归、`examples/std/encoding.lx`、教程 §5.14） | wangmingfa | `feat/std-encoding` | 12-24 | `2eee3d9` |
 | GC 演进-阶段 3 非移动分代（写屏障 `lx_gc_wb_region` + 记忆集，minor 只标新生代、存活晋升老年代（`LX_GC_OLD`），老年代仅 major 清扫；`LX_GC_NURSERY` 与 minor/major/promoted/ns 统计；缓存键补 GC 环境变量与 `lx_rt.h`；新增 `gc_generational.rs` 3 例） | wangmingfa | `feat/gc-stage3` | 12-24 | `fccf26b` |
 | 标准库 `Iter` 消费与适配：14 个消费/适配方法（find/find_map/position/partition/reduce/sum/product/min/max/take_while/skip_while/peekable/peek/flatten）与句柄单元素预取槽；教程 §8.12、参考手册、回归与 4 条 LX0211 诊断快照同步 | WorkBuddy | `feat/iter-consumers` | 12-24 | `44df603` |
