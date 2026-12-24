@@ -185,7 +185,7 @@ pub fn key_left(state: &mut SubmenuState, bars: &Vec<MenuNode>) {
     if open.len() > 1usize {
         let last = open.len() - 1usize
         let popped = copy_s(&open[last])
-        open.remove(last)
+        let _ = open.remove(last)
         state.open = open
         state.focus = popped
         return
@@ -207,7 +207,7 @@ pub fn key_escape(state: &mut SubmenuState) {
     if open.len() > 1usize {
         let last = open.len() - 1usize
         let popped = copy_s(&open[last])
-        open.remove(last)
+        let _ = open.remove(last)
         state.open = open
         state.focus = popped
         return
