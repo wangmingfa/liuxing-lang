@@ -1,0 +1,39 @@
+// tests/core/fmt_core.lx：core/fmt.lx 回归。
+// 覆盖 fmt_fixed / fmt_ns / pad_left / pad_right / json_quote。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `fmt_core_matches_expectation`。
+
+fn main() {
+    // fmt_fixed
+    println(core::fmt::fmt_fixed(3.14159, 2))       // 3.14
+    println(core::fmt::fmt_fixed(3.145, 2))         // 3.15 (四舍五入)
+    println(core::fmt::fmt_fixed(0.0, 2))           // 0.00
+    println(core::fmt::fmt_fixed(100.0, 0))         // 100
+    println(core::fmt::fmt_fixed(-3.14, 2))         // -3.14
+    println(core::fmt::fmt_fixed(-0.001, 2))        // 0.00 (负零被吞)
+    println(core::fmt::fmt_fixed(999.999, 2))      // 1000.00
+
+    // fmt_ns
+    println(core::fmt::fmt_ns(500.0))               // 500.00 ns
+    println(core::fmt::fmt_ns(1500.0))              // 1.50 µs
+    println(core::fmt::fmt_ns(1500000.0))           // 1.50 ms
+    println(core::fmt::fmt_ns(1500000000.0))        // 1.50 s
+
+    // pad_left / pad_right
+    println(core::fmt::pad_left("hi", 5))           // "   hi"
+    println(core::fmt::pad_right("hi", 5))          // "hi   "
+    println(core::fmt::pad_left("hi", 2))           // "hi"
+    println(core::fmt::pad_right("hi", 2))          // "hi"
+
+    // json_quote
+    println(core::fmt::json_quote("hello"))          // "hello"
+    println(core::fmt::json_quote("he\"llo"))        // "he\"llo"
+    println(core::fmt::json_quote("he\\llo"))        // "he\\llo"
+    println(core::fmt::json_quote("line1\nline2"))   // "line1\nline2"
+    println(core::fmt::json_quote("tab\there"))     // "tab\there"
+    let mut ctrl: Vec<u8> = Vec::new()
+    ctrl.push(1)
+    ctrl.push(2)
+    let ctrl_str = str::from_utf8(ctrl).unwrap_or("")
+    println(core::fmt::json_quote(ctrl_str))       // "\u0001\u0002"
+    println(core::fmt::json_quote(""))              // ""
+}

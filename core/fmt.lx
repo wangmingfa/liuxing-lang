@@ -1,0 +1,165 @@
+// lx 核心标准库 · 简易格式化（`core::fmt`，无需 import）
+//
+// 纯 lx 可落地，不需先做 `format!` 宏。`core/bench.lx` 的手写格式化实现已迁入本模块，
+// bench.lx 改为 `use core::fmt::*` 复用。
+
+// 10 的 d 次方
+pub fn fmt_ten_pow(d: i64): f64 {
+    let mut r = 1.0
+    let mut i: i64 = 0
+    while i < d {
+        r = r * 10.0
+        i = i + 1
+    }
+    return r
+}
+
+// 固定小数位的十进制文本（四舍五入；非负有限值用）
+pub fn fmt_fixed(v: f64, decimals: i64): str {
+    let neg = v < 0.0
+    let mut mag_v = v
+    if neg {
+        mag_v = -mag_v
+    }
+    let scale = fmt_ten_pow(decimals)
+    let scaled = (mag_v * scale + 0.5) as i64
+    let ip = scaled / (scale as i64)
+    let mut fp = scaled % (scale as i64)
+    let mut s = to_string(ip)
+    if decimals > 0 {
+        s = s + "."
+        // 右补零到 decimals 位
+        let mut digits = to_string(fp)
+        let mut need = decimals - (digits.len() as i64)
+        while need > 0 {
+            digits = "0" + digits
+            need = need - 1
+        }
+        s = s + digits
+    }
+    if neg && scaled != 0 {
+        s = "-" + s
+    }
+    return s
+}
+
+// JSON 数字：保留 3 位小数，足够 baseline 对比且始终是合法 JSON 数字
+pub fn fmt_json_num(v: f64): str {
+    return fmt_fixed(v, 3)
+}
+
+// 自动单位：ns / µs / ms / s，两位小数
+pub fn fmt_ns(v: f64): str {
+    if v >= 1000000000.0 {
+        return fmt_fixed(v / 1000000000.0, 2) + " s"
+    }
+    if v >= 1000000.0 {
+        return fmt_fixed(v / 1000000.0, 2) + " ms"
+    }
+    if v >= 1000.0 {
+        return fmt_fixed(v / 1000.0, 2) + " µs"
+    }
+    return fmt_fixed(v, 2) + " ns"
+}
+
+pub fn fmt_rate(v: f64, unit: str): str {
+    if unit == "MiB/s" {
+        return fmt_fixed(v, 2) + " MiB/s"
+    }
+    if v >= 1000000000.0 {
+        return fmt_fixed(v / 1000000000.0, 2) + " Gops/s"
+    }
+    if v >= 1000000.0 {
+        return fmt_fixed(v / 1000000.0, 2) + " Mops/s"
+    }
+    if v >= 1000.0 {
+        return fmt_fixed(v / 1000.0, 2) + " kops/s"
+    }
+    return fmt_fixed(v, 2) + " ops/s"
+}
+
+// 左侧补空格到显示宽度 w（按码点数）
+pub fn pad_left(s: str, w: i64): str {
+    let mut out = s
+    while (out.len_chars() as i64) < w {
+        out = " " + out
+    }
+    return out
+}
+
+// 右侧补空格到显示宽度 w（按码点数）
+pub fn pad_right(s: str, w: i64): str {
+    let mut out = s
+    while (out.len_chars() as i64) < w {
+        out = out + " "
+    }
+    return out
+}
+
+pub fn fmt_hex_digit(v: u32): str {
+    if v < 10 {
+        return to_string((v + b'0' as u32) as char)
+    }
+    return to_string((v - 10 + b'a' as u32) as char)
+}
+
+// JSON 字符串字面量（含引号），转义规则与 core::json 一致
+pub fn json_quote(s: str): str {
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("\"")
+    let n = s.len() as i64
+    let mut seg: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        let mut esc = ""
+        let mut has_esc = false
+        if b == b'"' {
+            esc = "\\\""
+            has_esc = true
+        } else if b == b'\\' {
+            esc = "\\\\"
+            has_esc = true
+        } else if b == 8 {
+            esc = "\\b"
+            has_esc = true
+        } else if b == 12 {
+            esc = "\\f"
+            has_esc = true
+        } else if b == 10 {
+            esc = "\\n"
+            has_esc = true
+        } else if b == 13 {
+            esc = "\\r"
+            has_esc = true
+        } else if b == 9 {
+            esc = "\\t"
+            has_esc = true
+        }
+        if has_esc {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            pieces.push(esc)
+            i = i + 1
+            seg = i
+        } else if b < 0x20 {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            let u = b as u32
+            pieces.push("\\u00")
+            pieces.push(fmt_hex_digit((u >> 4) & 0xF))
+            pieces.push(fmt_hex_digit(u & 0xF))
+            i = i + 1
+            seg = i
+        } else {
+            i = i + 1
+        }
+    }
+    if n > seg {
+        pieces.push(s[seg..n])
+    }
+    pieces.push("\"")
+    return pieces.join("")
+}

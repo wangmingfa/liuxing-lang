@@ -1,0 +1,21 @@
+// core/fmt.lx 示例：fmt_fixed / fmt_ns / pad_left / pad_right / json_quote。
+// 运行方式：lx run examples/std/fmt.lx
+
+fn main() {
+    // 固定小数
+    println(core::fmt::fmt_fixed(3.14159, 2))    // 3.14
+    println(core::fmt::fmt_fixed(-3.14, 2))     // -3.14
+
+    // 自动单位
+    println(core::fmt::fmt_ns(500.0))            // 500.00 ns
+    println(core::fmt::fmt_ns(1500.0))           // 1.50 µs
+    println(core::fmt::fmt_ns(1500000.0))        // 1.50 ms
+
+    // 填充
+    println(core::fmt::pad_left("hi", 5))        // "   hi"
+    println(core::fmt::pad_right("hi", 5))        // "hi   "
+
+    // JSON 转义
+    println(core::fmt::json_quote("he\"llo"))     // "he\"llo"
+    println(core::fmt::json_quote("line1\nline2")) // "line1\nline2"
+}

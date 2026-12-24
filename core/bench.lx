@@ -125,157 +125,6 @@ fn env_flag(name: str): bool {
     }
 }
 
-fn ten_pow(d: i64): f64 {
-    let mut r = 1.0
-    let mut i: i64 = 0
-    while i < d {
-        r = r * 10.0
-        i = i + 1
-    }
-    return r
-}
-
-// 固定小数位的十进制文本（四舍五入；非负有限值用）
-fn fmt_fixed(v: f64, decimals: i64): str {
-    let neg = v < 0.0
-    let mut mag_v = v
-    if neg {
-        mag_v = -mag_v
-    }
-    let scale = ten_pow(decimals)
-    let scaled = (mag_v * scale + 0.5) as i64
-    let ip = scaled / (scale as i64)
-    let mut fp = scaled % (scale as i64)
-    let mut s = to_string(ip)
-    if decimals > 0 {
-        s = s + "."
-        // 右补零到 decimals 位
-        let mut digits = to_string(fp)
-        let mut need = decimals - (digits.len() as i64)
-        while need > 0 {
-            digits = "0" + digits
-            need = need - 1
-        }
-        s = s + digits
-    }
-    if neg && scaled != 0 {
-        s = "-" + s
-    }
-    return s
-}
-
-// JSON 数字：保留 3 位小数，足够 baseline 对比且始终是合法 JSON 数字
-fn fmt_json_num(v: f64): str {
-    return fmt_fixed(v, 3)
-}
-
-// 自动单位：ns / µs / ms / s，两位小数
-fn fmt_ns(v: f64): str {
-    if v >= 1000000000.0 {
-        return fmt_fixed(v / 1000000000.0, 2) + " s"
-    }
-    if v >= 1000000.0 {
-        return fmt_fixed(v / 1000000.0, 2) + " ms"
-    }
-    if v >= 1000.0 {
-        return fmt_fixed(v / 1000.0, 2) + " µs"
-    }
-    return fmt_fixed(v, 2) + " ns"
-}
-
-fn fmt_rate(v: f64, unit: str): str {
-    if unit == "MiB/s" {
-        return fmt_fixed(v, 2) + " MiB/s"
-    }
-    if v >= 1000000000.0 {
-        return fmt_fixed(v / 1000000000.0, 2) + " Gops/s"
-    }
-    if v >= 1000000.0 {
-        return fmt_fixed(v / 1000000.0, 2) + " Mops/s"
-    }
-    if v >= 1000.0 {
-        return fmt_fixed(v / 1000.0, 2) + " kops/s"
-    }
-    return fmt_fixed(v, 2) + " ops/s"
-}
-
-// 右侧补空格到显示宽度 w（按码点数，避免 µ/± 这类多字节字符把列挤歪）
-fn pad_right(s: str, w: i64): str {
-    let mut out = s
-    while (out.len_chars() as i64) < w {
-        out = out + " "
-    }
-    return out
-}
-
-fn json_hex_digit(v: u32): str {
-    if v < 10 {
-        return to_string((v + b'0' as u32) as char)
-    }
-    return to_string((v - 10 + b'a' as u32) as char)
-}
-
-// JSON 字符串字面量（含引号），转义规则与 core::json 一致
-fn json_quote(s: str): str {
-    let mut pieces: Vec<str> = Vec::new()
-    pieces.push("\"")
-    let n = s.len() as i64
-    let mut seg: i64 = 0
-    let mut i: i64 = 0
-    while i < n {
-        let b = s[i]
-        let mut esc = ""
-        let mut has_esc = false
-        if b == b'"' {
-            esc = "\\\""
-            has_esc = true
-        } else if b == b'\\' {
-            esc = "\\\\"
-            has_esc = true
-        } else if b == 8 {
-            esc = "\\b"
-            has_esc = true
-        } else if b == 12 {
-            esc = "\\f"
-            has_esc = true
-        } else if b == 10 {
-            esc = "\\n"
-            has_esc = true
-        } else if b == 13 {
-            esc = "\\r"
-            has_esc = true
-        } else if b == 9 {
-            esc = "\\t"
-            has_esc = true
-        }
-        if has_esc {
-            if i > seg {
-                pieces.push(s[seg..i])
-            }
-            pieces.push(esc)
-            i = i + 1
-            seg = i
-        } else if b < 0x20 {
-            if i > seg {
-                pieces.push(s[seg..i])
-            }
-            let u = b as u32
-            pieces.push("\\u00")
-            pieces.push(json_hex_digit((u >> 4) & 0xF))
-            pieces.push(json_hex_digit(u & 0xF))
-            i = i + 1
-            seg = i
-        } else {
-            i = i + 1
-        }
-    }
-    if n > seg {
-        pieces.push(s[seg..n])
-    }
-    pieces.push("\"")
-    return pieces.join("")
-}
-
 // 线性插值分位数：p ∈ [0, 1]，sorted 已升序
 fn percentile(sorted: &[f64], p: f64): f64 {
     let n = sorted.len()
@@ -396,23 +245,23 @@ fn tp_value(row: &Row): f64 {
 
 fn row_json(row: &Row): str {
     let s = row.stats
-    let mut out = "{\"name\":" + json_quote(s.name)
+    let mut out = "{\"name\":" + core::fmt::json_quote(s.name)
     out = out + ",\"samples\":" + to_string(s.samples)
     out = out + ",\"iters\":" + to_string(s.iters)
-    out = out + ",\"mean_ns\":" + fmt_json_num(s.mean_ns)
-    out = out + ",\"stddev_ns\":" + fmt_json_num(s.stddev_ns)
-    out = out + ",\"min_ns\":" + fmt_json_num(s.min_ns)
-    out = out + ",\"max_ns\":" + fmt_json_num(s.max_ns)
-    out = out + ",\"median_ns\":" + fmt_json_num(s.median_ns)
-    out = out + ",\"mad_ns\":" + fmt_json_num(s.mad_ns)
-    out = out + ",\"q1_ns\":" + fmt_json_num(s.q1_ns)
-    out = out + ",\"q3_ns\":" + fmt_json_num(s.q3_ns)
+    out = out + ",\"mean_ns\":" + core::fmt::fmt_json_num(s.mean_ns)
+    out = out + ",\"stddev_ns\":" + core::fmt::fmt_json_num(s.stddev_ns)
+    out = out + ",\"min_ns\":" + core::fmt::fmt_json_num(s.min_ns)
+    out = out + ",\"max_ns\":" + core::fmt::fmt_json_num(s.max_ns)
+    out = out + ",\"median_ns\":" + core::fmt::fmt_json_num(s.median_ns)
+    out = out + ",\"mad_ns\":" + core::fmt::fmt_json_num(s.mad_ns)
+    out = out + ",\"q1_ns\":" + core::fmt::fmt_json_num(s.q1_ns)
+    out = out + ",\"q3_ns\":" + core::fmt::fmt_json_num(s.q3_ns)
     if row.tp_kind != 0 {
-        out = out + ",\"throughput_value\":" + fmt_json_num(tp_value(row))
-        out = out + ",\"throughput_unit\":" + json_quote(tp_unit(row.tp_kind))
+        out = out + ",\"throughput_value\":" + core::fmt::fmt_json_num(tp_value(row))
+        out = out + ",\"throughput_unit\":" + core::fmt::json_quote(tp_unit(row.tp_kind))
     }
     if row.has_allocs {
-        out = out + ",\"allocs_per_iter\":" + fmt_json_num(row.allocs_per_iter)
+        out = out + ",\"allocs_per_iter\":" + core::fmt::fmt_json_num(row.allocs_per_iter)
     }
     out = out + "}"
     return out
@@ -765,8 +614,8 @@ impl Bench {
             }
             i = i + 1
         }
-        let mut head = pad_right("name", w) + pad_right("mean ± σ", 24)
-        head = head + pad_right("min … max", 24)
+        let mut head = core::fmt::pad_right("name", w) + core::fmt::pad_right("mean ± σ", 24)
+        head = head + core::fmt::pad_right("min … max", 24)
         head = head + "samples"
         if verbose {
             head = head + "  median / MAD / IQR"
@@ -782,24 +631,24 @@ impl Bench {
         while i < n {
             let r = &self.rows[i]
             let s = r.stats
-            let mut line = pad_right(s.name, w)
-            line = line + pad_right(fmt_ns(s.mean_ns) + " ± " + fmt_ns(s.stddev_ns), 24)
-            line = line + pad_right(fmt_ns(s.min_ns) + " … " + fmt_ns(s.max_ns), 24)
+            let mut line = core::fmt::pad_right(s.name, w)
+            line = line + core::fmt::pad_right(core::fmt::fmt_ns(s.mean_ns) + " ± " + core::fmt::fmt_ns(s.stddev_ns), 24)
+            line = line + core::fmt::pad_right(core::fmt::fmt_ns(s.min_ns) + " … " + core::fmt::fmt_ns(s.max_ns), 24)
             line = line + to_string(s.samples) + " × " + to_string(s.iters) + " iters"
             if verbose {
                 let iqr = s.q3_ns - s.q1_ns
-                line = line + "  " + fmt_ns(s.median_ns) + " / " + fmt_ns(s.mad_ns) + " / " + fmt_ns(iqr)
+                line = line + "  " + core::fmt::fmt_ns(s.median_ns) + " / " + core::fmt::fmt_ns(s.mad_ns) + " / " + core::fmt::fmt_ns(iqr)
             }
             if any_tp {
                 if r.tp_kind != 0 {
-                    line = line + "  " + fmt_rate(tp_value(r), tp_unit(r.tp_kind))
+                    line = line + "  " + core::fmt::fmt_rate(tp_value(r), tp_unit(r.tp_kind))
                 } else {
                     line = line + "  -"
                 }
             }
             if any_allocs {
                 if r.has_allocs {
-                    line = line + "  " + fmt_fixed(r.allocs_per_iter, 2)
+                    line = line + "  " + core::fmt::fmt_fixed(r.allocs_per_iter, 2)
                 } else {
                     line = line + "  -"
                 }
@@ -870,9 +719,9 @@ impl Timer {
         while i < n {
             let l = self.laps[i]
             total = total + l.elapsed_ms
-            println(pad_right(l.name, 24) + fmt_fixed(l.elapsed_ms, 3) + " ms")
+            println(core::fmt::pad_right(l.name, 24) + core::fmt::fmt_fixed(l.elapsed_ms, 3) + " ms")
             i = i + 1
         }
-        println(pad_right("total", 24) + fmt_fixed(total, 3) + " ms")
+        println(core::fmt::pad_right("total", 24) + core::fmt::fmt_fixed(total, 3) + " ms")
     }
 }

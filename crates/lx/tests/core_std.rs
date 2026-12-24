@@ -3069,3 +3069,44 @@ bad
 ";
     assert_eq!(stdout, want, "str_common 输出不符");
 }
+/// core/fmt.lx 回归：fmt_fixed / fmt_ns / pad_left / pad_right / json_quote。
+#[test]
+fn fmt_core_matches_expectation() {
+    let entry = repo_root().join("tests/core/fmt_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = r#"3.14
+3.15
+0.00
+100
+-3.14
+0.00
+1000.00
+500.00 ns
+1.50 µs
+1.50 ms
+1.50 s
+   hi
+hi   
+hi
+hi
+"hello"
+"he\"llo"
+"he\\llo"
+"line1\nline2"
+"tab\there"
+"\u0001\u0002"
+""
+"#;
+    assert_eq!(stdout, want, "fmt_core 输出不符");
+}
