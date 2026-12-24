@@ -3,6 +3,12 @@
 // 位图尺寸校验与未变不重绘、位图缩小按覆盖面积平均像素并在滚动中保持平均、
 // 位图图标等比缩放进图标方框、可关闭标签页滚动到选中与关闭、标签变化保持选中可见。
 
+use @bitmap::Bitmap
+use @bitmap::bitmap_to_rgb
+use @color::Color
+use @paint::paint_bitmap_scaled
+use @widget::ImageScale
+
 fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
     if v < lo {
         return lo
@@ -278,11 +284,12 @@ impl ProgressState {
     }
 }
 
-/// 位图数据（RGBA8，像素打包为 0xRRGGBBAA）。
+/// 位图数据（RGBA8，像素打包为 0xRRGGBBAA；同时持有真实预乘 RGBA8 位图用于缩放绘制）。
 pub struct BitmapData {
     w: i64,
     h: i64,
     pixels: Vec<u32>,
+    bmp: Bitmap,
 }
 
 /// 从 RGBA8 字节构造位图；长度不符返回 None。
@@ -295,19 +302,23 @@ pub fn bitmap_from_rgba(w: i64, h: i64, bytes: &Vec<u8>): Option<BitmapData> {
         return Option::None
     }
     let mut pixels: Vec<u32> = Vec::new()
+    let mut bmp = Bitmap::new(w as i32, h as i32)
     let mut i = 0usize
     while i < bytes.len() {
-        let r = bytes[i] as u32
-        let g = bytes[i + 1usize] as u32
-        let b = bytes[i + 2usize] as u32
-        let a = bytes[i + 3usize] as u32
-        pixels.push((r << 24u32) | (g << 16u32) | (b << 8u32) | a)
+        let r = bytes[i]
+        let g = bytes[i + 1usize]
+        let b = bytes[i + 2usize]
+        let a = bytes[i + 3usize]
+        pixels.push(((r as u32) << 24u32) | ((g as u32) << 16u32) | ((b as u32) << 8u32) | (a as u32))
+        let idx = (i / 4usize) as i64
+        bmp.set_pixel((idx % w) as i32, (idx / w) as i32, Color::from_u8(r, g, b, a))
         i = i + 4usize
     }
     return Option::Some(BitmapData {
         w: w,
         h: h,
         pixels: pixels,
+        bmp: bmp,
     })
 }
 
@@ -326,86 +337,16 @@ impl BitmapData {
     }
 }
 
-/// 最近邻放大/缩小绘制，返回 0xRRGGBB 像素。
+/// 最近邻放大/缩小绘制（走真实 `Bitmap` + `paint` 采样路径），返回 0xRRGGBB 像素。
 pub fn bitmap_draw_nearest(src: &BitmapData, out_w: i64, out_h: i64): Vec<u32> {
-    let mut out: Vec<u32> = Vec::new()
-    let mut oy = 0i64
-    while oy < out_h {
-        let sy = (oy * src.h) / out_h
-        let mut ox = 0i64
-        while ox < out_w {
-            let sx = (ox * src.w) / out_w
-            let p = src.pixel(sx, sy)
-            out.push((p >> 8u32) & 0xffffffu32)
-            ox = ox + 1i64
-        }
-        oy = oy + 1i64
-    }
-    return out
+    let scaled = paint_bitmap_scaled(&src.bmp, out_w as i32, out_h as i32, ImageScale::Nearest)
+    return bitmap_to_rgb(&scaled)
 }
 
-/// 按覆盖面积平均像素并合成到白底，返回 0xRRGGBB 像素。
+/// 按覆盖面积平均像素并合成到白底（走真实 `Bitmap` + `paint` 面积采样），返回 0xRRGGBB 像素。
 pub fn bitmap_draw_averaged(src: &BitmapData, out_w: i64, out_h: i64): Vec<u32> {
-    let mut out: Vec<u32> = Vec::new()
-    let mut oy = 0i64
-    while oy < out_h {
-        let sy0 = (oy as f64) * (src.h as f64) / (out_h as f64)
-        let sy1 = ((oy + 1i64) as f64) * (src.h as f64) / (out_h as f64)
-        let mut ox = 0i64
-        while ox < out_w {
-            let sx0 = (ox as f64) * (src.w as f64) / (out_w as f64)
-            let sx1 = ((ox + 1i64) as f64) * (src.w as f64) / (out_w as f64)
-            let mut total = 0.0
-            let mut asum = 0.0
-            let mut rsum = 0.0
-            let mut gsum = 0.0
-            let mut bsum = 0.0
-            let mut sy = 0i64
-            while sy < src.h {
-                let py0 = sy as f64
-                let py1 = (sy + 1i64) as f64
-                let wy = min_f(py1, sy1) - max_f(py0, sy0)
-                if wy > 0.0 {
-                    let mut sx = 0i64
-                    while sx < src.w {
-                        let px0 = sx as f64
-                        let px1 = (sx + 1i64) as f64
-                        let wx = min_f(px1, sx1) - max_f(px0, sx0)
-                        if wx > 0.0 {
-                            let w = wx * wy
-                            let p = src.pixel(sx, sy)
-                            let a = ((p & 0xffu32) as f64) / 255.0
-                            let r = (((p >> 24u32) & 0xffu32) as f64) * a
-                            let g = (((p >> 16u32) & 0xffu32) as f64) * a
-                            let b = (((p >> 8u32) & 0xffu32) as f64) * a
-                            total = total + w
-                            asum = asum + a * w
-                            rsum = rsum + r * w
-                            gsum = gsum + g * w
-                            bsum = bsum + b * w
-                        }
-                        sx = sx + 1i64
-                    }
-                }
-                sy = sy + 1i64
-            }
-            let inv = 1.0 / total
-            let alpha = asum * inv
-            let over = 1.0 - alpha
-            let mut rr = (rsum * inv + over * 255.0).floor() as u32
-            let mut gg = (gsum * inv + over * 255.0).floor() as u32
-            let mut bb = (bsum * inv + over * 255.0).floor() as u32
-            if alpha >= 0.999999 {
-                rr = (rsum * inv + over * 255.0 + 0.5).floor() as u32
-                gg = (gsum * inv + over * 255.0 + 0.5).floor() as u32
-                bb = (bsum * inv + over * 255.0 + 0.5).floor() as u32
-            }
-            out.push(((rr & 0xffu32) << 16u32) | ((gg & 0xffu32) << 8u32) | (bb & 0xffu32))
-            ox = ox + 1i64
-        }
-        oy = oy + 1i64
-    }
-    return out
+    let scaled = paint_bitmap_scaled(&src.bmp, out_w as i32, out_h as i32, ImageScale::Area)
+    return bitmap_to_rgb(&scaled)
 }
 
 fn min_f(a: f64, b: f64): f64 {

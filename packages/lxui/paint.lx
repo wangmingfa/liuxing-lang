@@ -2548,6 +2548,23 @@ fn paint_decoded_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, img: &B
     }
 }
 
+/// 把真实位图按指定采样缩放到 `out_w × out_h` 的新位图（白底，对应控件位图绘制）。
+pub fn paint_bitmap_scaled(src: &Bitmap, out_w: i32, out_h: i32, sampling: ImageScale): Bitmap {
+    let mut out = Bitmap::filled(out_w, out_h, Color::white())
+    if out_w <= 0 || out_h <= 0 || src.width <= 0 || src.height <= 0 {
+        return out
+    }
+    let rect = Rect::new(0.0f32, 0.0f32, out_w as f32, out_h as f32)
+    let corners = Corners {
+        top_left: 0.0f32,
+        top_right: 0.0f32,
+        bottom_right: 0.0f32,
+        bottom_left: 0.0f32,
+    }
+    paint_decoded_image(&mut out, &rect, &corners, src, ImageFit::Fill, sampling, 1.0f32, 0.0f32, 0.0f32)
+    return out
+}
+
 struct ImageCacheEntry {
     path: str,
     bmp: Bitmap,

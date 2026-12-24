@@ -1109,6 +1109,12 @@
 //!   与 `bitmap_damage`/`bitmap_damage_rect`，新增真实像素/alpha/脏区矩形 getter；
 //! - `examples/stage8_partial_parallel/` 保留原有语义断言并补充真实像素与脏区矩形断言。
 
+//! 真实渲染接入阶段 2 位图缩放真实化（设计稿 §7.183）：
+//! - `paint.lx` 新增 `paint_bitmap_scaled`（真实位图按 `ImageScale` 采样到白底新位图）；
+//! - `widgets.lx` 的 `BitmapData` 持有真实 `Bitmap`，`bitmap_draw_nearest`/`bitmap_draw_averaged`
+//!   改走 `paint_bitmap_scaled` 的最近邻/面积平均采样并保持既有像素语义；
+//! - `examples/stage8_widgets/` 补充最近邻逐像素位置断言。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

@@ -2322,7 +2322,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | --- | --- | --- | --- |
 | `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1（已完成，见 §7.182） |
 | `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4 |
-| `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2 |
+| `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2（已完成，见 §7.183） |
 | `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3 |
 
 - **格式适配**：`bitmap.lx` 新增 `bitmap_from_argb`（`0xAARRGGBB` 直线 alpha → 预乘 RGBA8）、`bitmap_from_rgb`（`0xRRGGBB` 不透明）、`bitmap_to_argb`、`bitmap_to_rgb`（预乘 RGBA8 → 直线/不透明 `u32`）、`bitmap_diff_count`（差异像素数，尺寸不同按较大面积计）、`bitmap_diff_rect`（差异包围矩形，尺寸不同按整张变化）；
@@ -2338,3 +2338,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **状态真实化**：`ReusedBitmapState`（1×1 真实位图，`pixel` 读真实像素）；`PartialSceneState`（`prev`/`cur` 为真实 `Bitmap`，脏区清除/重画走 `fill_rect`，透明背景用 `set_pixel(Color::transparent())` 保持 alpha；新增 `pixel`/`alpha`/`damage_rect`/`has_damage_rect`，`matches_full` 走 `bitmap_damage == 0`）；`SqueezedTextState`/`TightTextState`（真实位图 + `bitmap_damage` 计残留，新增 `pixel`）；`ShadowMoveState`（真实位图 + `bitmap_damage`，`left_px`/`above_px` 读真实像素，新增 `pixel`）；`CustomPaintState`（真实 8×6 位图，脏时 `fill_rect` 重绘，`pixel` 读真实像素）；
 - **保留**：`Canvas`/`new_canvas`/`Canvas::to_bitmap`/`canvas_from_bitmap` 保留供阶段 0 示例使用；`StripParallelState` 属阶段 4 未改；
 - **验证**：`examples/stage8_partial_parallel/` 保留原有 13 组语义断言，并新增真实像素值（按钮/复选框/输入框/深色/透明 alpha/阴影/文字/自定义绘制）、脏区包围矩形（悬停帧 `(4,4,12,5)`）与透明 alpha 断言；`crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归通过。
+
+### 7.183 真实渲染接入阶段 2 位图缩放真实化（真实 Bitmap + paint 采样 / 最近邻与面积平均语义保持）
+
+把 `widgets.lx` 的 `BitmapData`/`BitmapState` 位图缩放从手写模拟采样改为真实预乘 RGBA8 `Bitmap` + `paint` 图像采样路径，最近邻与覆盖面积平均的输出像素与现有断言保持一致。
+
+- **采样入口**：`paint.lx` 新增 `paint_bitmap_scaled(src, out_w, out_h, sampling)`——白底真实位图，按 `ImageFit::Fill` 走 `paint_decoded_image` 的 `ImageScale::Nearest`/`Area` 等采样；
+- **位图数据**：`BitmapData` 在保留 `0xRRGGBBAA` 像素打包（`pixel` 语义不变）的同时持有真实 `Bitmap`（`bitmap_from_rgba` 逐像素写入 `Color::from_u8` 预乘位图）；
+- **缩放**：`bitmap_draw_nearest` 走 `paint_bitmap_scaled(..., ImageScale::Nearest)`、`bitmap_draw_averaged` 走 `ImageScale::Area`，结果经 `bitmap_to_rgb` 转回 `0xRRGGBB`；`BitmapState::scaled_colors` 沿用最近邻真实路径；
+- **验证**：`examples/stage8_widgets/` 保留原有位图尺寸校验/未变不重绘/最近邻红绿分布/3→2 平均 `0x55`/4×4 棋盘 `0x80`/半透明红合成白底 `0xff7f7f`/滚动平均断言，并补充最近邻逐像素位置断言；`crates/lx/tests/lxui.rs::stage8_widgets_ports_cpui_widgets_assertions` 回归通过。
