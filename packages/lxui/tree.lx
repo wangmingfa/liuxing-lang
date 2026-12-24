@@ -1,5 +1,8 @@
 // Tree 状态机（对照 cpui tree.rs 核心语义）：点击选择、双击分支展开/叶子激活、
-// 方向键导航（上下移动、右键展开/进子项、左键折叠/回父项）、按值保持展开态。
+// 方向键导航（上下移动、右键展开/进子项、左键折叠/回父项）、按值保持展开态；
+// 长列表虚拟化窗口裁剪（`TreeWindow`/`virtual_tree`）、Home/End 滚动跟随与多选。
+
+use @widget::Widget
 
 pub struct TreeNode {
     pub label: str,
@@ -11,12 +14,23 @@ pub copy struct TreeRow {
     pub depth: i32,
 }
 
+/// 虚拟化可见窗口：`start..end` 为需要构建的行区间（含 overscan），
+/// `offset_y` 为窗口首行相对内容顶部的像素偏移。
+pub copy struct TreeWindow {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+    pub offset_y: f32,
+}
+
 pub struct TreeState {
     pub nodes: Vec<TreeNode>,
     pub expanded: Vec<str>,
     pub selected: str,
     pub activated: str,
     pub changes: i64,
+    pub picked: Vec<str>,
+    pub anchor: str,
 }
 
 fn copy_s(src: &str): str {
@@ -92,7 +106,7 @@ pub fn branch(label: str, children: Vec<TreeNode>): TreeNode {
 
 impl TreeState {
     fn new(nodes: Vec<TreeNode>): TreeState {
-        return TreeState { nodes: nodes, expanded: Vec::new(), selected: "", activated: "", changes: 0i64 }
+        return TreeState { nodes: nodes, expanded: Vec::new(), selected: "", activated: "", changes: 0i64, picked: Vec::new(), anchor: "" }
     }
 
     fn has(&self, label: &str): bool {
@@ -148,11 +162,222 @@ impl TreeState {
         }
     }
 
-    /// 单击选择某行。
+    /// 单击选择某行（清空多选并设置锚点）。
     fn click(&mut self, label: str) {
-        if self.has(&label) {
-            self.selected = copy_s(&label)
+        self.click_mod(label, false, false)
+    }
+
+    /// 带修饰键点击：Shift 从锚点扩选区间，Ctrl/Cmd 切换单项，否则单选。
+    fn click_mod(&mut self, label: str, shift: bool, command: bool) {
+        if !self.has(&label) {
+            return
         }
+        if shift && self.anchor.len() > 0usize && self.has(&self.anchor) {
+            self.extend_to(&label)
+            self.selected = copy_s(&label)
+            return
+        }
+        if command {
+            self.toggle_picked(&label)
+            self.selected = copy_s(&label)
+            self.anchor = copy_s(&label)
+            return
+        }
+        self.picked = Vec::new()
+        self.picked.push(copy_s(&label))
+        self.selected = copy_s(&label)
+        self.anchor = copy_s(&label)
+    }
+
+    fn is_picked(&self, label: &str): bool {
+        let mut i: usize = 0
+        while i < self.picked.len() {
+            if self.picked[i] == *label {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn toggle_picked(&mut self, label: &str) {
+        if self.is_picked(label) {
+            let mut kept: Vec<str> = Vec::new()
+            let mut i: usize = 0
+            while i < self.picked.len() {
+                if self.picked[i] != *label { kept.push(copy_s(&self.picked[i])) }
+                i = i + 1
+            }
+            self.picked = kept
+        } else {
+            self.picked.push(copy_s(label))
+        }
+    }
+
+    /// 把多选扩展到 `label`：以锚点为起点覆盖可见行区间（锚点不动）。
+    fn extend_to(&mut self, label: &str) {
+        let rows = self.rows()
+        let a = self.index_of(&rows, &self.anchor)
+        let b = self.index_of(&rows, label)
+        if a < 0i64 || b < 0i64 {
+            return
+        }
+        let lo: usize = if a <= b { a as usize } else { b as usize }
+        let hi: usize = if a <= b { b as usize } else { a as usize }
+        let mut out: Vec<str> = Vec::new()
+        let mut i: usize = lo
+        while i <= hi {
+            out.push(copy_s(&rows[i].label))
+            i = i + 1
+        }
+        self.picked = out
+    }
+
+    /// 全选可见行；返回是否发生变化（重复全选为 false）。
+    fn key_select_all(&mut self): bool {
+        let rows = self.rows()
+        let mut out: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < rows.len() {
+            out.push(copy_s(&rows[i].label))
+            i = i + 1
+        }
+        let mut same = out.len() == self.picked.len()
+        if same {
+            let mut k: usize = 0
+            while k < out.len() {
+                if !self.is_picked(&out[k]) { same = false }
+                k = k + 1
+            }
+        }
+        self.picked = out
+        return !same
+    }
+
+    /// 右键：点在已选中的行上保留现有选区，否则单选该行。
+    fn secondary_click(&mut self, label: str) {
+        if !self.has(&label) {
+            return
+        }
+        if self.is_picked(&label) {
+            self.selected = copy_s(&label)
+            return
+        }
+        self.picked = Vec::new()
+        self.picked.push(copy_s(&label))
+        self.selected = copy_s(&label)
+        self.anchor = copy_s(&label)
+    }
+
+    /// Shift+Down：从锚点向下扩选一行。
+    fn key_down_extend(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        if self.anchor.len() == 0usize { self.anchor = copy_s(&self.selected) }
+        let idx = self.index_of(&rows, &self.selected)
+        let mut ni: usize = if idx < 0i64 { 0usize } else { idx as usize }
+        if idx >= 0i64 && ni + 1usize < rows.len() { ni = ni + 1usize }
+        let target = copy_s(&rows[ni].label)
+        self.extend_to(&target)
+        self.selected = target
+    }
+
+    /// Shift+Up：从锚点向上扩选一行。
+    fn key_up_extend(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        if self.anchor.len() == 0usize { self.anchor = copy_s(&self.selected) }
+        let idx = self.index_of(&rows, &self.selected)
+        let ni: usize = if idx <= 0i64 { 0usize } else { idx as usize - 1usize }
+        let target = copy_s(&rows[ni].label)
+        self.extend_to(&target)
+        self.selected = target
+    }
+
+    /// Home：跳到首行。
+    fn key_home(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        self.selected = copy_s(&rows[0usize].label)
+    }
+
+    /// End：跳到末行（即使该行尚未构建）。
+    fn key_end(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        self.selected = copy_s(&rows[rows.len() - 1usize].label)
+    }
+
+    /// Shift+Home：从锚点扩选到首行。
+    fn key_home_extend(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        if self.anchor.len() == 0usize { self.anchor = copy_s(&self.selected) }
+        let first = copy_s(&rows[0usize].label)
+        self.extend_to(&first)
+        self.selected = first
+    }
+
+    /// Shift+End：从锚点扩选到末行（可跨越未构建行）。
+    fn key_end_extend(&mut self) {
+        let rows = self.rows()
+        if rows.len() == 0usize { return }
+        if self.anchor.len() == 0usize { self.anchor = copy_s(&self.selected) }
+        let last = copy_s(&rows[rows.len() - 1usize].label)
+        self.extend_to(&last)
+        self.selected = last
+    }
+
+    /// 可见行总数（展开后的完整行数）。
+    fn row_count(&self): usize {
+        return self.rows().len()
+    }
+
+    /// 给定滚动偏移与视口高度，计算需要构建的行窗口（含 overscan 行）。
+    fn row_window(&self, scroll_y: f32, viewport_h: f32, row_h: f32, overscan: usize): TreeWindow {
+        let total = self.rows().len()
+        if total == 0usize || row_h <= 0.0f32 {
+            return TreeWindow { start: 0usize, end: 0usize, total: total, offset_y: 0.0f32 }
+        }
+        let sy = if scroll_y < 0.0f32 { 0.0f32 } else { scroll_y }
+        let vh = if viewport_h < row_h { row_h } else { viewport_h }
+        let mut first = (sy / row_h) as usize
+        if first > total { first = total }
+        let mut last = ((sy + vh) / row_h) as usize + 1usize
+        if last > total { last = total }
+        let start = if first > overscan { first - overscan } else { 0usize }
+        let mut end = last + overscan
+        if end > total { end = total }
+        return TreeWindow { start: start, end: end, total: total, offset_y: (start as f32) * row_h }
+    }
+
+    /// 只返回视口附近的行（虚拟化裁剪）。
+    fn visible_rows(&self, scroll_y: f32, viewport_h: f32, row_h: f32, overscan: usize): Vec<TreeRow> {
+        let rows = self.rows()
+        let win = self.row_window(scroll_y, viewport_h, row_h, overscan)
+        let mut out: Vec<TreeRow> = Vec::new()
+        let mut i = win.start
+        while i < win.end && i < rows.len() {
+            out.push(rows[i])
+            i = i + 1
+        }
+        return out
+    }
+
+    /// 让指定行滚入视口：返回最小调整后的滚动偏移（夹在 0..max_scroll）。
+    fn scroll_to_row(&self, scroll_y: f32, label: &str, viewport_h: f32, row_h: f32): f32 {
+        let rows = self.rows()
+        let idx = self.index_of(&rows, label)
+        if idx < 0i64 || row_h <= 0.0f32 { return scroll_y }
+        let top = (idx as f32) * row_h
+        let bottom = top + row_h
+        let mut sy = scroll_y
+        if top < sy { sy = top }
+        if bottom > sy + viewport_h { sy = bottom - viewport_h }
+        let max_scroll = (rows.len() as f32) * row_h - viewport_h
+        if sy > max_scroll { sy = max_scroll }
+        if sy < 0.0f32 { sy = 0.0f32 }
+        return sy
     }
 
     /// 双击：分支切换展开/折叠，叶子选中并激活。
@@ -193,6 +418,9 @@ impl TreeState {
             if idx as usize + 1usize < rows.len() { idx as usize + 1usize } else { idx as usize }
         }
         self.selected = copy_s(&rows[ni].label)
+        self.picked = Vec::new()
+        self.picked.push(copy_s(&self.selected))
+        self.anchor = copy_s(&self.selected)
     }
 
     fn key_up(&mut self) {
@@ -203,6 +431,9 @@ impl TreeState {
         let idx = self.index_of(&rows, &self.selected)
         let ni: usize = if idx <= 0i64 { 0usize } else { idx as usize - 1usize }
         self.selected = copy_s(&rows[ni].label)
+        self.picked = Vec::new()
+        self.picked.push(copy_s(&self.selected))
+        self.anchor = copy_s(&self.selected)
     }
 
     /// 右键：折叠态分支展开并选中首子项；已展开移到首子项；叶子不动。
@@ -274,4 +505,26 @@ fn append_rows(items: &Vec<TreeNode>, expanded: &Vec<str>, depth: i32, out: &mut
         }
         i = i + 1
     }
+}
+
+/// 虚拟化树 widget：只把视口附近（含 overscan）的行构建成 TreeItem，
+/// 用上下占位盒保持总高度与滚动偏移一致。
+pub fn virtual_tree(state: &TreeState, scroll_y: f32, viewport_h: f32, row_h: f32, overscan: usize): Widget {
+    let rows = state.rows()
+    let win = state.row_window(scroll_y, viewport_h, row_h, overscan)
+    let mut kids: Vec<Widget> = Vec::new()
+    if win.start > 0usize {
+        kids.push(Widget::spacer(0.0f32, (win.start as f32) * row_h))
+    }
+    let mut i = win.start
+    while i < win.end && i < rows.len() {
+        let mut row = Widget::tree_item_label(rows[i].label, state.is_expanded(&rows[i].label), rows[i].depth as u32, Vec::new())
+        row.tree_selected = state.is_picked(&rows[i].label)
+        kids.push(row)
+        i = i + 1
+    }
+    if win.end < win.total {
+        kids.push(Widget::spacer(0.0f32, ((win.total - win.end) as f32) * row_h))
+    }
+    return Widget::tree(kids)
 }

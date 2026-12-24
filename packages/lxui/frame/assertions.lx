@@ -139,7 +139,7 @@ pub fn content_kind(c: &Content): u32 {
         Content::DropdownMenu => KIND_DROPDOWN_MENU,
         Content::ContextMenu => KIND_CONTEXT_MENU,
         Content::MenuBar => KIND_MENU_BAR,
-        Content::Menu => KIND_MENU,
+        Content::Menu { .. } => KIND_MENU,
         Content::HoverCard => KIND_HOVER_CARD,
         Content::FloatingPanel { .. } => KIND_FLOATING_PANEL,
         Content::Resizable => KIND_RESIZABLE,

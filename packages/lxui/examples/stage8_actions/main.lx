@@ -1,0 +1,322 @@
+// lxui 阶段 8 测试移植：动作与键位映射状态机
+// （对照 cpui actions.rs：a_key_triggers_its_action_once /
+//  a_bound_button_triggers_its_action_once /
+//  a_disabled_action_ignores_keys_and_disables_its_buttons /
+//  a_focused_text_input_keeps_its_keys /
+//  ui_shortcut_skips_keys_the_focused_widget_handles /
+//  a_modal_dialog_keeps_keys_from_actions_outside_it /
+//  trigger_reports_the_action_within_the_same_frame /
+//  key_for_gives_the_first_key_of_this_platform /
+//  shortcuts_parse_and_show /
+//  keymap_text_round_trips_and_reports_problems /
+//  a_later_binding_takes_the_key /
+//  state_changed_by_a_clicked_action_shows_in_the_same_frame /
+//  a_minus_key_followed_by_more_keys_round_trips /
+//  a_line_of_unknown_keys_keeps_the_old_keys /
+//  a_byte_order_mark_is_ignored）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_actions/main.lx
+
+use lxui::actions::ActionShortcut
+use lxui::actions::ActionState
+use lxui::actions::CommandKind
+use lxui::actions::KeyCode
+use lxui::actions::KeymapProblem
+use lxui::actions::KeymapProblemKind
+use lxui::actions::NamedKey
+use lxui::actions::char_shortcut
+use lxui::actions::command_shortcut
+use lxui::actions::display_shortcut
+use lxui::actions::keymap_with_overrides
+use lxui::actions::named_shortcut
+use lxui::actions::new_action_state
+use lxui::actions::new_keymap
+use lxui::actions::parse_shortcut
+use lxui::actions::platform_key_for
+use lxui::actions::shortcut_eq
+use lxui::actions::shortcut_to_text
+use lxui::actions::text_input_handles
+use lxui::actions::with_shift
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("actions check failed: " + what)
+    }
+}
+
+fn is_none_shortcut(o: &Option<ActionShortcut>): bool {
+    return o.is_none()
+}
+
+fn is_some_shortcut(o: &Option<ActionShortcut>): bool {
+    return o.is_some()
+}
+
+fn is_none_text(o: &Option<str>): bool {
+    return o.is_none()
+}
+
+fn same_text(o: &Option<str>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("expected some") == want
+}
+
+fn is_syntax(p: &KeymapProblem): bool {
+    return match p.kind {
+        KeymapProblemKind::Syntax => true,
+        _ => false,
+    }
+}
+
+fn is_taken(p: &KeymapProblem): bool {
+    return match p.kind {
+        KeymapProblemKind::Taken => true,
+        _ => false,
+    }
+}
+
+fn is_unknown_action(p: &KeymapProblem): bool {
+    return match p.kind {
+        KeymapProblemKind::UnknownAction => true,
+        _ => false,
+    }
+}
+
+fn is_unknown_key(p: &KeymapProblem): bool {
+    return match p.kind {
+        KeymapProblemKind::UnknownKey => true,
+        _ => false,
+    }
+}
+
+fn default_editor(): ActionState {
+    let mut st = new_action_state()
+    st.bind("mod-s", CommandKind::Save)
+    st.bind("f5", CommandKind::Rescan)
+    st.bind("mod-r", CommandKind::Rescan)
+    st.bind("mod-a", CommandKind::SelectAll)
+    st.bind("j", CommandKind::Next)
+    return st
+}
+
+fn main() {
+    // 1. 按键触发动作一次；Shift 改变键。
+    let mut st = default_editor()
+    st.begin_frame()
+    let ok = st.key_pressed(&command_shortcut('s'))
+    let got = st.deliver()
+    check(ok && got.len() == 1usize && st.count(CommandKind::Save) == 1i64, "key save once")
+    st.begin_frame()
+    st.key_pressed(&named_shortcut(NamedKey::F5))
+    st.deliver()
+    st.begin_frame()
+    st.key_pressed(&command_shortcut('r'))
+    st.deliver()
+    check(st.count(CommandKind::Rescan) == 2i64, "two keys trigger rescan")
+    st.begin_frame()
+    let shifted = with_shift(command_shortcut('s'))
+    check(!st.key_pressed(&shifted), "shift-s is a different key")
+    st.deliver()
+    check(st.count(CommandKind::Save) == 1i64, "save unchanged with shift")
+
+    // 2. 绑定按钮触发一次。
+    let mut st = default_editor()
+    st.begin_frame()
+    let clicked = st.click_button(CommandKind::Save)
+    st.deliver()
+    check(clicked && st.count(CommandKind::Save) == 1i64, "button triggers save")
+    check(st.count(CommandKind::Rescan) == 0i64, "button does not trigger rescan")
+
+    // 3. 禁用动作忽略按键与按钮。
+    let mut st = default_editor()
+    st.set_enabled(CommandKind::Rescan, false)
+    st.begin_frame()
+    check(!st.key_pressed(&named_shortcut(NamedKey::F5)), "disabled ignores key")
+    check(!st.click_button(CommandKind::Rescan), "disabled ignores button")
+    st.deliver()
+    check(st.count(CommandKind::Rescan) == 0i64, "disabled count zero")
+    st.set_enabled(CommandKind::Rescan, true)
+    st.begin_frame()
+    st.key_pressed(&named_shortcut(NamedKey::F5))
+    st.deliver()
+    st.begin_frame()
+    st.click_button(CommandKind::Rescan)
+    st.deliver()
+    check(st.count(CommandKind::Rescan) == 2i64, "enabled triggers twice")
+
+    // 4. 聚焦文本输入保留字符与全选，但放行 ⌘S。
+    let mut st = default_editor()
+    st.begin_frame()
+    st.key_pressed(&char_shortcut('j'))
+    st.key_pressed(&command_shortcut('a'))
+    st.deliver()
+    check(st.count(CommandKind::Next) == 1i64 && st.count(CommandKind::SelectAll) == 1i64, "unfocused keys")
+    st.set_focused_text_input(true)
+    st.begin_frame()
+    check(!st.key_pressed(&char_shortcut('j')), "input keeps j")
+    check(!st.key_pressed(&command_shortcut('a')), "input keeps select-all")
+    check(st.key_pressed(&command_shortcut('s')), "input does not handle save")
+    st.deliver()
+    check(st.count(CommandKind::Next) == 1i64 && st.count(CommandKind::SelectAll) == 1i64, "input keeps counts")
+    check(st.count(CommandKind::Save) == 1i64, "save still triggers")
+
+    // 5. 文本输入自己处理的键。
+    check(text_input_handles(&command_shortcut('a')), "select-all handled by input")
+    check(text_input_handles(&char_shortcut('j')), "character handled by input")
+    check(!text_input_handles(&command_shortcut('s')), "save not handled by input")
+
+    // 6. 模态对话框隔离外部动作。
+    let mut st = default_editor()
+    st.open_modal()
+    st.allow_modal_action(CommandKind::Next)
+    st.begin_frame()
+    check(st.key_pressed(&char_shortcut('j')), "modal next works")
+    check(!st.key_pressed(&command_shortcut('s')), "modal blocks save")
+    st.deliver()
+    check(st.count(CommandKind::Next) == 1i64 && st.count(CommandKind::Save) == 0i64, "modal counts")
+    st.close_modal()
+
+    // 7. trigger 同帧报告，下一帧不重复。
+    let mut st = default_editor()
+    st.begin_frame()
+    let before = st.passes()
+    check(st.trigger(CommandKind::Save), "trigger accepted")
+    let got = st.deliver()
+    check(got.len() == 1usize && st.count(CommandKind::Save) == 1i64, "trigger same frame")
+    let again = st.deliver()
+    check(again.len() == 0usize, "deliver once per frame")
+    st.begin_frame()
+    st.deliver()
+    check(st.count(CommandKind::Save) == 1i64, "next frame no repeat")
+    check(st.passes() == before + 1i64, "passes counted")
+
+    // 8. 平台首键。
+    let mut km = new_keymap()
+    km.bind("cmd-,", CommandKind::Save)
+    km.bind("ctrl-alt-s", CommandKind::Save)
+    let apple_first = platform_key_for(&km, CommandKind::Save, true)
+    let other_first = platform_key_for(&km, CommandKind::Save, false)
+    check(is_some_shortcut(&apple_first) && is_some_shortcut(&other_first), "platform keys exist")
+    check(shortcut_eq(&apple_first.expect("expected some"), &parse_shortcut("cmd-,").expect("expected some")), "apple first key")
+    check(shortcut_eq(&other_first.expect("expected some"), &parse_shortcut("ctrl-alt-s").expect("expected some")), "other first key")
+
+    // 9. 快捷键解析与显示。
+    let minus = parse_shortcut("mod--").expect("expected some")
+    check(shortcut_eq(&minus, &command_shortcut('-')), "mod-- parses")
+    let up = parse_shortcut("Alt-Up").expect("expected some")
+    check(match up.key { KeyCode::Named { key } => match key { NamedKey::Up => true, _ => false }, _ => false }, "alt-up key")
+    check(up.mods.alt && !up.mods.cmd && !up.mods.ctrl && !up.mods.shift, "alt-up mods")
+    check(shortcut_eq(&parse_shortcut("esc").expect("expected some"), &parse_shortcut("escape").expect("expected some")), "esc equals escape")
+    check(is_none_shortcut(&parse_shortcut("")), "empty invalid")
+    check(is_none_shortcut(&parse_shortcut("mod-")), "mod- invalid")
+    check(is_none_shortcut(&parse_shortcut("f13")), "f13 invalid")
+    check(is_none_shortcut(&parse_shortcut("super-s")), "super invalid")
+    check(is_none_shortcut(&parse_shortcut("mod-shift-enterr")), "enterr invalid")
+    check(is_none_shortcut(&parse_shortcut(" ")), "space invalid")
+    let mut round_trip: Vec<str> = Vec::new()
+    round_trip.push("mod-shift-s")
+    round_trip.push("mod--")
+    round_trip.push("ctrl-alt-f2")
+    round_trip.push("cmd-pagedown")
+    round_trip.push("shift-escape")
+    round_trip.push("é")
+    let mut ri = 0usize
+    while ri < round_trip.len() {
+        let text = round_trip[ri]
+        let s = parse_shortcut(text).expect("expected some")
+        let written = shortcut_to_text(&s).expect("expected some")
+        let back = parse_shortcut(written).expect("expected some")
+        check(shortcut_eq(&s, &back), "round trip " + text)
+        ri = ri + 1usize
+    }
+    check(same_text(&shortcut_to_text(&parse_shortcut("Alt-Up").expect("expected some")), "alt-up"), "alt-up text")
+    let upper = ActionShortcut {
+        mods: command_shortcut('s').mods,
+        key: KeyCode::Ch { c: 'S' },
+    }
+    check(same_text(&shortcut_to_text(&upper), "mod-s"), "upper char text")
+    check(is_none_text(&shortcut_to_text(&named_shortcut(NamedKey::SelectAll))), "select-all no text")
+    check(is_none_text(&shortcut_to_text(&char_shortcut(' '))), "space no text")
+    let shown = parse_shortcut("mod-shift-pageup").expect("expected some")
+    check(display_shortcut(&shown, true) == "⇧⌘⇞", "apple show pageup")
+    check(display_shortcut(&shown, false) == "Ctrl+Shift+PageUp", "other show pageup")
+    let f2 = parse_shortcut("ctrl-alt-f2").expect("expected some")
+    check(display_shortcut(&f2, true) == "⌃⌥F2", "apple show f2")
+    check(display_shortcut(&f2, false) == "Ctrl+Alt+F2", "other show f2")
+
+    // 10. keymap 文本往返与问题报告。
+    let mut defaults = new_keymap()
+    defaults.bind("mod-s", CommandKind::Save)
+    defaults.bind("f5", CommandKind::Rescan)
+    defaults.bind("mod-r", CommandKind::Rescan)
+    defaults.bind("mod-,", CommandKind::Next)
+    let text = defaults.to_text()
+    check(text == "save = mod-s\nrescan = f5, mod-r\nselect-all =\nnext = mod-,\n", "keymap text")
+    let same = keymap_with_overrides(&defaults, text)
+    check(same.problems.len() == 0usize, "round trip problems empty")
+    check(same.keymap.to_text() == text, "round trip same keymap")
+    let custom = "# 我的键位\nsave = mod-k\nrescan =\nnext = mod-,, f6\nselect-all = mod-k\noops\nopen = mod-o\nsave = mod-s, mod-q, hyper-x\n"
+    let res = keymap_with_overrides(&defaults, custom)
+    check(res.keymap.keys(CommandKind::Rescan).len() == 0usize, "rescan cleared")
+    let next_keys = res.keymap.keys(CommandKind::Next)
+    check(next_keys.len() == 2usize, "next two keys")
+    check(shortcut_eq(&next_keys[0usize], &command_shortcut(',')), "next comma key")
+    check(shortcut_eq(&next_keys[1usize], &named_shortcut(NamedKey::F6)), "next f6 key")
+    let sel_keys = res.keymap.keys(CommandKind::SelectAll)
+    check(sel_keys.len() == 1usize && shortcut_eq(&sel_keys[0usize], &command_shortcut('k')), "select-all mod-k")
+    let save_keys = res.keymap.keys(CommandKind::Save)
+    check(save_keys.len() == 2usize, "save two keys")
+    check(shortcut_eq(&save_keys[0usize], &command_shortcut('s')), "save mod-s")
+    check(shortcut_eq(&save_keys[1usize], &command_shortcut('q')), "save mod-q")
+    check(res.problems.len() == 4usize, "four problems")
+    let p0 = &res.problems[0usize]
+    check(is_taken(p0) && p0.line == 5i64 && p0.key == "mod-k" && p0.other == "save", "taken problem")
+    let p1 = &res.problems[1usize]
+    check(is_syntax(p1) && p1.line == 6i64, "syntax problem")
+    let p2 = &res.problems[2usize]
+    check(is_unknown_action(p2) && p2.line == 7i64 && p2.other == "open", "unknown action problem")
+    let p3 = &res.problems[3usize]
+    check(is_unknown_key(p3) && p3.line == 8i64 && p3.key == "hyper-x", "unknown key problem")
+
+    // 11. 后绑定拿走键。
+    let later = keymap_with_overrides(&new_keymap(), "save = f2\nnext = f2")
+    check(later.keymap.keys(CommandKind::Save).len() == 0usize, "later takes f2 from save")
+    check(later.keymap.keys(CommandKind::Next).len() == 1usize, "later keeps f2")
+
+    // 12. 点击动作同帧生效。
+    let mut st = new_action_state()
+    st.bind("mod-s", CommandKind::Save)
+    st.begin_frame()
+    let clicked = st.click_button(CommandKind::Save)
+    let got = st.deliver()
+    check(clicked && got.len() == 1usize && st.count(CommandKind::Save) == 1i64, "click same frame")
+    check(st.reported().len() == 1usize, "reported in frame")
+
+    // 13. 减号键后跟更多键往返。
+    let mut minus_km = new_keymap()
+    minus_km.bind("mod--", CommandKind::Save)
+    minus_km.bind("f3", CommandKind::Save)
+    minus_km.bind("-", CommandKind::Next)
+    minus_km.bind("f4", CommandKind::Next)
+    let mtext = minus_km.to_text()
+    let mres = keymap_with_overrides(&new_keymap(), mtext)
+    check(mres.problems.len() == 0usize, "minus round trip no problems")
+    check(mres.keymap.to_text() == mtext, "minus round trip same")
+
+    // 14. 未知键保留旧键。
+    let mut base = new_keymap()
+    base.bind("mod-s", CommandKind::Save)
+    let bad = keymap_with_overrides(&base, "save = hyper-x")
+    let kept = bad.keymap.keys(CommandKind::Save)
+    check(kept.len() == 1usize && shortcut_eq(&kept[0usize], &command_shortcut('s')), "unknown key keeps old")
+    check(bad.problems.len() == 1usize && is_unknown_key(&bad.problems[0usize]) && bad.problems[0usize].line == 1i64, "unknown key problem")
+
+    // 15. BOM 忽略。
+    let bom = keymap_with_overrides(&new_keymap(), "\u{feff}save = mod-k\n")
+    check(bom.problems.len() == 0usize, "bom no problems")
+    let bom_keys = bom.keymap.keys(CommandKind::Save)
+    check(bom_keys.len() == 1usize && shortcut_eq(&bom_keys[0usize], &command_shortcut('k')), "bom binds mod-k")
+
+    println("actions=ok")
+}

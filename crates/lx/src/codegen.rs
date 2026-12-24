@@ -726,6 +726,8 @@ pub struct Codegen {
     wt_unit_seq: HashMap<String, u32>,
     /// 函数式更新 `T { ..base, f: v }` 的临时变量序号（`_r{n}` / `_b{n}`）
     rest_seq: usize,
+    /// 内建 `black_box` 的临时变量序号（`_bbN` / `_bbvN`）
+    bb_seq: usize,
     /// M7：gen_async_poll 过程中记录的 p 槽数（生成完毕后并入 poll_cache）
     poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
@@ -1040,6 +1042,8 @@ pub struct Codegen {
     lambda_units: Vec<String>,
     /// `Some(测试函数名列表)` 时生成测试驱动 `main`（`lx test`）；`None` 走普通入口
     tests: Option<Vec<String>>,
+    /// `tests` 非空时是否生成 `#[bench]` 驱动（`bench_main`）而不是 `#[test]` 驱动
+    bench_driver: bool,
     /// §9.3 站点表：编号 0 固定是「未知」，其余按发射顺序递增
     sites: RefCell<Vec<Site>>,
     /// 站点去重键（位置 + 类型 + 路径 + 动作）→ 编号，避免同一处重复占格
@@ -1351,6 +1355,7 @@ struct LocalGenCounters {
     cell_id: usize,
     init_id: usize,
     rest_seq: usize,
+    bb_seq: usize,
     gc_id: usize,
     flat_group_seq: usize,
 }
@@ -1566,6 +1571,28 @@ pub fn generate_tests_located(
     generate_impl(prog, Some(tests.to_vec()), loc)
 }
 
+/// `lx bench` 专用入口：把 `#[bench]` 函数编进产物，并生成按名字分发的 bench 驱动。
+/// 每个 bench 由父进程单独起进程（`argv[1]` 指定名字），在独立 GC/统计状态里跑。
+pub fn generate_benches(prog: &Program, benches: &[String]) -> (String, Vec<Diag>) {
+    generate_bench_impl(prog, benches, &default_loc)
+}
+
+pub fn generate_benches_located(
+    prog: &Program,
+    benches: &[String],
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (String, Vec<Diag>) {
+    generate_bench_impl(prog, benches, loc)
+}
+
+fn generate_bench_impl(
+    prog: &Program,
+    benches: &[String],
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> (String, Vec<Diag>) {
+    generate_inner_full(prog, Some(benches.to_vec()), false, true, loc).into_pair()
+}
+
 /// 测试驱动的 C 入口：`--list` 列出名字，`argv[1]` 指定跑单个测试，无参数时顺序全跑。
 fn test_main(tests: &[String]) -> String {
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1599,6 +1626,47 @@ fn test_main(tests: &[String]) -> String {
     s
 }
 
+/// bench 驱动的 C 入口（`lx bench` 用）：`--list` 列名字，`argv[1]` 跑单个，无参顺序全跑。
+///
+/// `Bench` 由 `core::bench` 的私有驱动辅助 `bench_driver_new` 创建（走正常 lx 方法
+/// 调用，保证 `Bench::new` / `report` 已单态化出来）；`_b` 登记为 GC 根，避免采样
+/// 期间 GC 回收 `rows` 等托管内存。每完成一项 `Bench` 自己往 `LX_BENCH_REPORT` 追加 JSON。
+fn bench_main(benches: &[String]) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut s = String::new();
+    s.push_str("static int lx_bench_dispatch(const char *name, core__bench__Bench *b) {\n");
+    for t in benches {
+        let _ = writeln!(
+            s,
+            "    if (strcmp(name, \"{}\") == 0) {{ lx_{}(b); return 1; }}",
+            esc(t),
+            crate::modnames::mangle(t)
+        );
+    }
+    s.push_str("    return 0;\n}\n\n");
+    s.push_str("int main(int argc, char **argv) {\n");
+    s.push_str("    if (argc > 1 && strcmp(argv[1], \"--list\") == 0) {\n");
+    for t in benches {
+        let _ = writeln!(s, "        puts(\"{}\");", esc(t));
+    }
+    s.push_str("        return 0;\n    }\n");
+    s.push_str("    lx_runtime_init();\n");
+    s.push_str("    lx_init_globals();\n");
+    s.push_str("    lx_gc_scope_push();\n");
+    s.push_str("    core__bench__Bench _b = lx_core__bench__bench_driver_new();\n");
+    s.push_str("    lx_gc_push(&_b, sizeof(_b) / sizeof(void *));\n");
+    s.push_str(
+        "    if (argc > 1) {\n        if (!lx_bench_dispatch(argv[1], &_b)) {\n            fprintf(stderr, \"error: 未知基准 %s\\n\", argv[1]);\n            return 2;\n        }\n        lx_core__bench__bench_driver_report(&_b);\n        lx_gc_scope_pop();\n        lx_gc_report();\n        return 0;\n    }\n",
+    );
+    for t in benches {
+        let _ = writeln!(s, "    lx_{}(&_b);", crate::modnames::mangle(t));
+    }
+    s.push_str("    lx_core__bench__bench_driver_report(&_b);\n");
+    s.push_str("    lx_gc_scope_pop();\n");
+    s.push_str("    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n");
+    s
+}
+
 /// C14：mangle 名 → 所属模块键（`a__b__f` → `a__b`，包根 → 空串）
 fn unit_key(mangled: &str) -> &str {
     match mangled.rfind("__") {
@@ -1612,7 +1680,7 @@ fn generate_impl(
     tests: Option<Vec<String>>,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> (String, Vec<Diag>) {
-    generate_inner(prog, tests, false, loc).into_pair()
+    generate_inner_full(prog, tests, false, false, loc).into_pair()
 }
 
 /// C14：切分模式。每个模块一个编译单元，所以用户函数的定义不能带 `static`。
@@ -1620,6 +1688,16 @@ fn generate_inner(
     prog: &Program,
     tests: Option<Vec<String>>,
     split: bool,
+    loc: &dyn Fn(usize) -> (String, usize),
+) -> SplitOut {
+    generate_inner_full(prog, tests, split, false, loc)
+}
+
+fn generate_inner_full(
+    prog: &Program,
+    tests: Option<Vec<String>>,
+    split: bool,
+    bench_driver: bool,
     loc: &dyn Fn(usize) -> (String, usize),
 ) -> SplitOut {
     // C13.3：进 codegen 之前把模块摊平并把每个项改名成包内唯一名
@@ -1667,6 +1745,7 @@ fn generate_inner(
         wt_seq: 0,
         wt_unit_seq: HashMap::new(),
         rest_seq: 0,
+        bb_seq: 0,
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
@@ -1811,6 +1890,7 @@ fn generate_inner(
         cur_unit: String::new(),
         lambda_units: Vec::new(),
         tests,
+        bench_driver: false,
         sites: RefCell::new(vec![Site {
             span: 0,
             ty: "-".into(),
@@ -1827,6 +1907,7 @@ fn generate_inner(
         global_order: Vec::new(),
         global_init_order: Vec::new(),
     };
+    g.bench_driver = bench_driver;
     // 内建 Option/Result 必须在收集签名前可见，Vec::pop 与 `?` 的返回类型依赖它们
     g.generic_enums
         .insert("Option".into(), builtin_option_enum());
@@ -7232,6 +7313,8 @@ static void lx_proc_close(lx_proc_handle *h) {
         if cfg!(windows) {
             self.out.push_str(
                 r#"
+static void lx_gc_wait_block_begin(void);
+static void lx_gc_wait_block_end(void);
 static lx_str lx_net_lit(const char *s) {
     int64_t n = (int64_t)strlen(s);
     char *p = lx_gc_new((size_t)n + 1);
@@ -7356,7 +7439,9 @@ static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     struct addrinfo *res = NULL;
+    lx_gc_wait_block_begin();
     int gai = getaddrinfo(h, portbuf, &hints, &res);
+    lx_gc_wait_block_end();
     free(h);
     if (gai != 0) { *msg = lx_net_err_win("connect 地址解析", gai); return 2; }
     int last = 0;
@@ -7364,9 +7449,12 @@ static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == INVALID_SOCKET) { last = WSAGetLastError(); continue; }
+        lx_gc_wait_block_begin();
         int rc = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
+        int ce = WSAGetLastError();
+        lx_gc_wait_block_end();
         if (rc == 0) { got = (int64_t)(uintptr_t)s; break; }
-        last = WSAGetLastError();
+        last = ce;
         closesocket(s);
     }
     freeaddrinfo(res);
@@ -7382,9 +7470,11 @@ static int32_t lx_net_send(int64_t fd, const char *data, int64_t len, lx_str *ms
     while (off < len) {
         int64_t chunk = len - off;
         if (chunk > 1073741824) chunk = 1073741824;
+        lx_gc_wait_block_begin();
         int n = send((SOCKET)(uintptr_t)fd, data + off, (int)chunk, 0);
+        int e = WSAGetLastError();
+        lx_gc_wait_block_end();
         if (n == SOCKET_ERROR) {
-            int e = WSAGetLastError();
             if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
             *msg = lx_net_err_win("send", e);
             return 2;
@@ -7403,9 +7493,11 @@ static int32_t lx_net_recv(int64_t fd, int64_t max, char **out, int64_t *outlen,
     if (max > 67108864) { *msg = lx_net_lit("recv: max 超过 64 MiB 上限"); return 1; }
     char *buf = (char *)malloc((size_t)max);
     if (!buf) { *msg = lx_net_lit("recv: 内存不足"); return 3; }
+    lx_gc_wait_block_begin();
     int n = recv((SOCKET)(uintptr_t)fd, buf, (int)max, 0);
+    int e = WSAGetLastError();
+    lx_gc_wait_block_end();
     if (n == SOCKET_ERROR) {
-        int e = WSAGetLastError();
         free(buf);
         if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
         *msg = lx_net_err_win("recv", e);
@@ -7463,7 +7555,9 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     hints.ai_protocol = IPPROTO_TCP;
     hints.ai_flags = AI_PASSIVE;
     struct addrinfo *res = NULL;
+    lx_gc_wait_block_begin();
     int gai = getaddrinfo(h, portbuf, &hints, &res);
+    lx_gc_wait_block_end();
     free(h);
     if (gai != 0) { *msg = lx_net_err_win("listen 地址解析", gai); return 2; }
     int last = 0;
@@ -7498,10 +7592,12 @@ static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
                 struct timeval stv;
                 stv.tv_sec = (long)(tv / 1000);
                 stv.tv_usec = (long)((tv % 1000) * 1000);
+                lx_gc_wait_block_begin();
                 int sr = select(0, &rfds, NULL, NULL, &stv);
+                int se = WSAGetLastError();
+                lx_gc_wait_block_end();
                 if (sr > 0) break;
                 if (sr == 0) { *msg = lx_net_lit("timeout"); return 4; }
-                int se = WSAGetLastError();
                 if (se == WSAEINTR) continue;
                 *msg = lx_net_err_win("accept", se);
                 return 2;
@@ -7509,9 +7605,11 @@ static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
         }
     }
     for (;;) {
+        lx_gc_wait_block_begin();
         SOCKET c = accept(ls, NULL, NULL);
-        if (c != INVALID_SOCKET) { *out_fd = (int64_t)(uintptr_t)c; return 0; }
         int e = WSAGetLastError();
+        lx_gc_wait_block_end();
+        if (c != INVALID_SOCKET) { *out_fd = (int64_t)(uintptr_t)c; return 0; }
         if (e == WSAEINTR) continue;
         if (e == WSAEWOULDBLOCK || e == WSAETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
         *msg = lx_net_err_win("accept", e);
@@ -8005,6 +8103,8 @@ static int32_t lx_net_unix_dgram_recv_with_fd(int64_t fd, int64_t max, int32_t w
                 "0"
             };
             let code = r#"
+static void lx_gc_wait_block_begin(void);
+static void lx_gc_wait_block_end(void);
 static lx_str lx_net_lit(const char *s) {
     int64_t n = (int64_t)strlen(s);
     char *p = lx_gc_new((size_t)n + 1);
@@ -8122,7 +8222,9 @@ static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     struct addrinfo *res = NULL;
+    lx_gc_wait_block_begin();
     int gai = getaddrinfo(h, portbuf, &hints, &res);
+    lx_gc_wait_block_end();
     free(h);
     if (gai != 0) { *msg = lx_net_detail("connect 地址解析", gai_strerror(gai)); return 2; }
     int last = 0;
@@ -8131,9 +8233,12 @@ static int32_t lx_net_connect(lx_str host, int32_t port, int64_t *out_fd, lx_str
         int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) { last = errno; continue; }
 __NET_NOSIGPIPE__        int rc;
+        lx_gc_wait_block_begin();
         do { rc = connect(fd, ai->ai_addr, ai->ai_addrlen); } while (rc < 0 && errno == EINTR);
+        int ce = errno;
+        lx_gc_wait_block_end();
         if (rc == 0) { got = (int64_t)fd; break; }
-        last = errno;
+        last = ce;
         close(fd);
     }
     freeaddrinfo(res);
@@ -8148,9 +8253,11 @@ static int32_t lx_net_send(int64_t fd, const char *data, int64_t len, lx_str *ms
     while (off < len) {
         int64_t chunk = len - off;
         if (chunk > 1073741824) chunk = 1073741824;
+        lx_gc_wait_block_begin();
         ssize_t n = send((int)fd, data + off, (size_t)chunk, __NET_SEND_FLAGS__);
+        int e = errno;
+        lx_gc_wait_block_end();
         if (n < 0) {
-            int e = errno;
             if (e == EINTR) continue;
             if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
             *msg = lx_net_err("send", e);
@@ -8170,9 +8277,11 @@ static int32_t lx_net_recv(int64_t fd, int64_t max, char **out, int64_t *outlen,
     char *buf = (char *)malloc((size_t)max);
     if (!buf) { *msg = lx_net_lit("recv: 内存不足"); return 3; }
     for (;;) {
+        lx_gc_wait_block_begin();
         ssize_t n = recv((int)fd, buf, (size_t)max, 0);
+        int e = errno;
+        lx_gc_wait_block_end();
         if (n < 0) {
-            int e = errno;
             if (e == EINTR) continue;
             free(buf);
             if (e == EAGAIN || e == EWOULDBLOCK) { *msg = lx_net_lit("timeout"); return 4; }
@@ -8233,7 +8342,9 @@ static int32_t lx_net_listen(lx_str host, int32_t port, int64_t *out_fd, lx_str 
     hints.ai_protocol = IPPROTO_TCP;
     hints.ai_flags = AI_PASSIVE;
     struct addrinfo *res = NULL;
+    lx_gc_wait_block_begin();
     int gai = getaddrinfo(h, portbuf, &hints, &res);
+    lx_gc_wait_block_end();
     free(h);
     if (gai != 0) { *msg = lx_net_detail("listen 地址解析", gai_strerror(gai)); return 2; }
     int last = 0;
@@ -8272,10 +8383,13 @@ static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
                 pfd.fd = (int)fd;
                 pfd.events = POLLIN;
                 pfd.revents = 0;
+                lx_gc_wait_block_begin();
                 int pr = poll(&pfd, 1, (int)(remain > 2147483647 ? 2147483647 : remain));
+                int pe = errno;
+                lx_gc_wait_block_end();
                 if (pr > 0) break;
                 if (pr == 0) { *msg = lx_net_lit("timeout"); return 4; }
-                if (errno != EINTR) { *msg = lx_net_err("accept", errno); return 2; }
+                if (pe != EINTR) { *msg = lx_net_err("accept", pe); return 2; }
                 clock_gettime(CLOCK_MONOTONIC, &t1);
                 int64_t el = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 + (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000;
                 remain = budget - el;
@@ -8284,9 +8398,11 @@ static int32_t lx_net_accept(int64_t fd, int64_t *out_fd, lx_str *msg) {
         }
     }
     for (;;) {
+        lx_gc_wait_block_begin();
         int c = accept((int)fd, NULL, NULL);
-        if (c >= 0) { *out_fd = (int64_t)c; return 0; }
         int e = errno;
+        lx_gc_wait_block_end();
+        if (c >= 0) { *out_fd = (int64_t)c; return 0; }
         if (e == EINTR) continue;
         if (e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT) { *msg = lx_net_lit("timeout"); return 4; }
         *msg = lx_net_err("accept", e);
@@ -9624,6 +9740,28 @@ static void lx_gc_unmark_waiter(void) {
     }
     pthread_cond_broadcast(&lx_gc_park_cv);
     pthread_mutex_unlock(&lx_gc_park_mtx);
+}
+
+/* 阻塞网络等待（connect/accept/recv/send/TLS 握手与读写、poll）期间登记为
+   GC 安全阻塞：线程在 C 里不碰堆，停世回收者可直接扫根，不必等它停车
+   （否则服务端线程停世等客户端线程、客户端线程阻塞等服务端响应的死锁）。
+   只包住真正阻塞的系统调用/SSL 调用窗口，窗口内不得出现任何 GC 操作
+   （错误消息 lx_net_lit 等要放在窗口外）。未登记 GC 的线程不参与停世计数，
+   不标记。 */
+static void lx_gc_wait_block_begin(void) {
+    if (lx_gc_tls_ready) lx_gc_mark_waiter();
+}
+static void lx_gc_wait_block_end(void) {
+    if (!lx_gc_tls_ready) return;
+#ifdef _WIN32
+    int we = WSAGetLastError();
+    lx_gc_unmark_waiter();
+    WSASetLastError(we);
+#else
+    int e = errno;
+    lx_gc_unmark_waiter();
+    errno = e;
+#endif
 }
 
 /* 共享结构只初始化一次；每线程缓冲在首次触碰 GC 的线程上各自分配 */
@@ -11265,6 +11403,32 @@ static int64_t lx_now_ms(void) {
 #endif
 }
 
+/* benchmark 地基：单调纳秒读数。POSIX 与 lx_now_ms 同走 CLOCK_MONOTONIC；
+   Windows 用 QueryPerformanceCounter（频率只查一次缓存），先除后乘防溢出。 */
+static int64_t lx_now_ns(void) {
+#ifdef _WIN32
+    static int64_t lx_qpc_freq = 0;
+    LARGE_INTEGER _c;
+    if (lx_qpc_freq == 0) {
+        LARGE_INTEGER _f;
+        QueryPerformanceFrequency(&_f);
+        lx_qpc_freq = (int64_t)_f.QuadPart;
+        if (lx_qpc_freq <= 0) lx_qpc_freq = 1;
+    }
+    QueryPerformanceCounter(&_c);
+    {
+        int64_t _ticks = (int64_t)_c.QuadPart;
+        int64_t _sec = _ticks / lx_qpc_freq;
+        int64_t _rem = _ticks % lx_qpc_freq;
+        return _sec * INT64_C(1000000000) + (_rem * INT64_C(1000000000)) / lx_qpc_freq;
+    }
+#else
+    struct timespec _ts;
+    clock_gettime(CLOCK_MONOTONIC, &_ts);
+    return (int64_t)_ts.tv_sec * INT64_C(1000000000) + (int64_t)_ts.tv_nsec;
+#endif
+}
+
 /* deadline_in(ms) = 现在 + ms（负值归零）。投递就是一个 i64，可以存变量/reflow */
 static int64_t lx_deadline_in(int64_t ms) {
     return lx_now_ms() + (ms > 0 ? ms : 0);
@@ -12149,15 +12313,27 @@ static void lx_fdw_block(int64_t fd, int32_t events) {
     pfd.fd = (SOCKET)(uintptr_t)fd;
     pfd.events = (short)(((events & 1) ? LX_FDW_IN : 0) | ((events & 2) ? LX_FDW_OUT : 0));
     pfd.revents = 0;
-    while (WSAPoll(&pfd, (ULONG)1, -1) == SOCKET_ERROR) {
-        if (WSAGetLastError() != WSAEINTR) return;
+    for (;;) {
+        lx_gc_wait_block_begin();
+        int pr = WSAPoll(&pfd, (ULONG)1, -1);
+        int pe = WSAGetLastError();
+        lx_gc_wait_block_end();
+        if (pr != SOCKET_ERROR) return;
+        if (pe != WSAEINTR) return;
     }
 #else
     struct pollfd pfd;
     pfd.fd = (int)fd;
     pfd.events = (short)(((events & 1) ? LX_FDW_IN : 0) | ((events & 2) ? LX_FDW_OUT : 0));
     pfd.revents = 0;
-    while (poll(&pfd, (nfds_t)1, -1) < 0 && errno == EINTR) {}
+    for (;;) {
+        lx_gc_wait_block_begin();
+        int pr = poll(&pfd, (nfds_t)1, -1);
+        int pe = errno;
+        lx_gc_wait_block_end();
+        if (pr >= 0) return;
+        if (pe != EINTR) return;
+    }
 #endif
 }
 /* Result 固定布局副本：运行时在用户 enum typedef 之前发射，不能引用
@@ -15773,6 +15949,22 @@ static int lx_tls_last_timeout(void) {
     return e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT;
 #endif
 }
+/* 阻塞 socket 上是否设了读超时（SO_RCVTIMEO）。OpenSSL 3 在阻塞读超时后
+   返回 WANT_READ/WANT_WRITE 且 errno=EAGAIN，与异步非阻塞 socket 的
+   「等待可读」同形；阻塞路径据此把超时判为失败而不是继续 poll(-1)。 */
+static int lx_tls_fd_has_timeout(int64_t fd) {
+#ifdef _WIN32
+    DWORD tv = 0;
+    int len = (int)sizeof tv;
+    if (getsockopt((SOCKET)(uintptr_t)fd, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, &len) == 0) return tv > 0;
+    return 0;
+#else
+    struct timeval tv;
+    socklen_t len = (socklen_t)sizeof tv;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &len) == 0) return tv.tv_sec > 0 || tv.tv_usec > 0;
+    return 0;
+#endif
+}
 static lx_str lx_tls_ssl_err(const char *what) {
     unsigned long e = lx_tls.ERR_get_error ? lx_tls.ERR_get_error() : 0;
     if (e) {
@@ -16089,7 +16281,9 @@ static int32_t lx_tls_handshake_step(int64_t handle, int32_t *out_evt, lx_str *m
     lx_tls_sess *s = lx_tls_sess_of(handle);
     if (!s || !s->ssl) { *msg = lx_net_lit("tls: 无效会话"); return 2; }
     lx_tls.ERR_clear_error();
+    lx_gc_wait_block_begin();
     int rc = s->server ? lx_tls.SSL_accept(s->ssl) : lx_tls.SSL_connect(s->ssl);
+    lx_gc_wait_block_end();
     if (rc == 1) {
         if (s->want_h2) {
             const unsigned char *sel = NULL;
@@ -16104,8 +16298,11 @@ static int32_t lx_tls_handshake_step(int64_t handle, int32_t *out_evt, lx_str *m
         return 0;
     }
     int err = lx_tls.SSL_get_error(s->ssl, rc);
-    if (err == 2) { *out_evt = 1; return 1; }
-    if (err == 3) { *out_evt = 2; return 1; }
+    if (err == 2 || err == 3) {
+        if (lx_tls_fd_has_timeout(s->fd)) { *msg = lx_net_lit("timeout"); return 2; }
+        *out_evt = err == 2 ? 1 : 2;
+        return 1;
+    }
     if (err == 5 && lx_tls_last_timeout()) { *msg = lx_net_lit("timeout"); return 2; }
     long vr = lx_tls.SSL_get_verify_result(s->ssl);
     if (s->server) {
@@ -16147,11 +16344,16 @@ static int32_t lx_tls_write_step(int64_t handle, const char *data, int64_t len, 
     if (len == 0) return 0;
     int chunk = len > 1073741824 ? 1073741824 : (int)len;
     lx_tls.ERR_clear_error();
+    lx_gc_wait_block_begin();
     int rc = lx_tls.SSL_write(s->ssl, data, chunk);
+    lx_gc_wait_block_end();
     if (rc > 0) { *out_n = (int64_t)rc; return 0; }
     int err = lx_tls.SSL_get_error(s->ssl, rc);
-    if (err == 2) { *out_evt = 1; return 1; }
-    if (err == 3) { *out_evt = 2; return 1; }
+    if (err == 2 || err == 3) {
+        if (lx_tls_fd_has_timeout(s->fd)) { *msg = lx_net_lit("timeout"); return 2; }
+        *out_evt = err == 2 ? 1 : 2;
+        return 1;
+    }
     if (err == 5 && lx_tls_last_timeout()) { *msg = lx_net_lit("timeout"); return 2; }
     if (err == 6) { *msg = lx_net_lit("send: 连接已关闭"); return 2; }
     *msg = lx_tls_ssl_err("send");
@@ -16170,11 +16372,17 @@ static int32_t lx_tls_read_step(int64_t handle, int64_t max, char **out, int64_t
     char *buf = (char *)malloc((size_t)max);
     if (!buf) { *msg = lx_net_lit("recv: 内存不足"); return 2; }
     lx_tls.ERR_clear_error();
+    lx_gc_wait_block_begin();
     int rc = lx_tls.SSL_read(s->ssl, buf, (int)max);
+    lx_gc_wait_block_end();
     if (rc > 0) { *out = buf; *out_len = (int64_t)rc; return 0; }
     int err = lx_tls.SSL_get_error(s->ssl, rc);
-    if (err == 2) { free(buf); *out_evt = 1; return 1; }
-    if (err == 3) { free(buf); *out_evt = 2; return 1; }
+    if (err == 2 || err == 3) {
+        if (lx_tls_fd_has_timeout(s->fd)) { free(buf); *msg = lx_net_lit("timeout"); return 2; }
+        free(buf);
+        *out_evt = err == 2 ? 1 : 2;
+        return 1;
+    }
     if (err == 6) { free(buf); return 0; }
     if (err == 5 && rc == 0) { free(buf); return 0; }
     if (err == 5 && lx_tls_last_timeout()) { free(buf); *msg = lx_net_lit("timeout"); return 2; }
@@ -16258,7 +16466,9 @@ static int32_t lx_tls_shutdown(int64_t handle, lx_str *msg) {
     if (!s || !s->ssl) return 0;
     if (s->handshaken && !s->shut) {
         lx_tls.ERR_clear_error();
+        lx_gc_wait_block_begin();
         lx_tls.SSL_shutdown(s->ssl);
+        lx_gc_wait_block_end();
         s->shut = 1;
     }
     return 0;
@@ -19003,7 +19213,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             self.out.push_str("/*@u *entry*/\n");
         }
         if let Some(tests) = self.tests.clone() {
-            self.out.push_str(&test_main(&tests));
+            if self.bench_driver {
+                self.out.push_str(&bench_main(&tests));
+            } else {
+                self.out.push_str(&test_main(&tests));
+            }
         } else if self.fns.contains_key("main") {
             let main_ret = self.fns["main"].ret.clone();
             let main_err = self.main_result_err_str(&main_ret);
@@ -19759,6 +19973,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 cell_id: 0,
                 init_id: 0,
                 rest_seq: 0,
+                bb_seq: 0,
                 gc_id: 0,
                 flat_group_seq: 0,
             };
@@ -19771,6 +19986,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             cell_id: std::mem::replace(&mut self.cell_id, 0),
             init_id: std::mem::replace(&mut self.init_id, 0),
             rest_seq: std::mem::replace(&mut self.rest_seq, 0),
+            bb_seq: std::mem::replace(&mut self.bb_seq, 0),
             gc_id: std::mem::replace(&mut self.gc_id, 0),
             flat_group_seq: std::mem::replace(&mut self.flat_group_seq, 0),
         }
@@ -19786,6 +20002,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
         self.cell_id = saved.cell_id;
         self.init_id = saved.init_id;
         self.rest_seq = saved.rest_seq;
+        self.bb_seq = saved.bb_seq;
         self.gc_id = saved.gc_id;
         self.flat_group_seq = saved.flat_group_seq;
     }
@@ -20989,6 +21206,43 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
         }
         (call.into(), Some(CTy::I64))
+    }
+
+    /// 内建 `black_box<T>(v: T): T`：结果类型与实参一致，代码落到一条 C
+    /// 语句表达式里——先求出实参，再经 `volatile` 临时量存一次读一次，最后返回读回的值。
+    /// `()` 退化为空操作（只保留实参求值）。数组在 C 侧不能按值赋给临时量，原样返回。
+    fn black_box_call(&mut self, args: &[Expr], span: Span) -> (String, Option<CTy>) {
+        if args.len() != 1 {
+            self.err(
+                "LX0210",
+                format!("`black_box` 需要 1 个实参，实际给了 {}", args.len()),
+                span,
+            );
+            for a in args {
+                let _ = self.expr(a);
+            }
+            return ("0".into(), Some(CTy::Unit));
+        }
+        let (x, t) = self.expr(&args[0]);
+        let t = t.unwrap_or(CTy::Unit);
+        if matches!(t, CTy::Unit) {
+            return (
+                format!("__extension__ ({{ {x}; (void)0; }})"),
+                Some(CTy::Unit),
+            );
+        }
+        if matches!(t, CTy::Array(..)) {
+            return (x, Some(t));
+        }
+        self.bb_seq += 1;
+        let id = self.bb_seq;
+        let c = t.c();
+        (
+            format!(
+                "__extension__ ({{ {c} _bb{id} = ({x}); volatile {c} _bbv{id} = _bb{id}; _bbv{id}; }})"
+            ),
+            Some(t),
+        )
     }
 
     /// M8：`Result<T, Timeout>` 的 C 名。`instantiate_enum("Result", ..)` 的命名
@@ -29433,11 +29687,21 @@ static void __N___clear(__N__ *m) {
             }
             ClosureBody::Block(b) => {
                 self.depth = 1;
+                let has_tail_expr = matches!(
+                    b.stmts.last().map(|s| &s.kind),
+                    Some(StmtKind::Expr { semi: false, .. })
+                );
+                // 优先级：显式标注 > 显式 `return` 推断 > 块尾表达式 > 期望 `fn(...): R`。
+                // 没有块尾表达式的块（纯语句或只有 `return`）不能让 `peek_block_tail`
+                // 给出的 `()` 抢在期望类型前；而有实际块尾表达式时（如 `flat_map`
+                // 期望占位为 `()`、体是 `{ row.iter() }`）块尾类型又要优先于期望。
+                let tail_ty = self.peek_block_tail(b);
                 let tail = ann_ret
                     .clone()
                     .or_else(|| self.peek_block_return_ty(b))
-                    .or_else(|| self.peek_block_tail(b))
-                    .or_else(|| expected_ret.clone());
+                    .or_else(|| if has_tail_expr { tail_ty.clone() } else { None })
+                    .or_else(|| expected_ret.clone())
+                    .or_else(|| tail_ty);
                 self.ret = tail.clone().unwrap_or(CTy::Unit);
                 self.fn_ret = tail.clone().unwrap_or(CTy::Unit);
                 (self.gen_block(b), tail)
@@ -29539,9 +29803,14 @@ static void __N___clear(__N__ *m) {
             if i + 1 == n {
                 break;
             }
-            if let StmtKind::Let { pat, init, .. } = &st.kind {
+            if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
                 if let Pat::Binding(name, _) = pat {
-                    if let Some(t) = self.peek_ty(init) {
+                    // 有显式标注的类型优先（`let v: Vec<i64> = Vec::new()` 从初值窥不出元素类型）
+                    let t = match ty {
+                        Some(t) => self.cty_of(t),
+                        None => self.peek_ty(init),
+                    };
+                    if let Some(t) = t {
                         self.env.insert(name.clone(), t);
                     }
                 }
@@ -29549,7 +29818,8 @@ static void __N___clear(__N__ *m) {
         }
         let out = match b.stmts.last().map(|s| &s.kind) {
             Some(StmtKind::Expr { expr, semi: false }) => self.peek_ty(expr),
-            _ => None,
+            // 没有尾表达式的块（`{ let x = 1 }` / `{ v.sort() }` 这类语句块）类型是 `()`
+            _ => Some(CTy::Unit),
         };
         self.env = saved;
         out
@@ -29745,15 +30015,26 @@ static void __N___clear(__N__ *m) {
                     let t = p.ty.as_ref().and_then(|t| self.cty_of(t))?;
                     ps.push(t);
                 }
-                let rt = match ret {
-                    Some(t) => self.cty_of(t)?,
-                    None => match body {
-                        ClosureBody::Expr(e) => self.peek_ty(e)?,
+                // 窥探闭包体类型前先把（已标注类型的）形参绑进 env，
+                // 否则 `(v: Vec<i64>) => v.len()` 这类体表达式会因 v 未知而推不出返回类型
+                let saved_env = self.env.clone();
+                for (p, t) in params.iter().zip(ps.iter()) {
+                    if let Some(n) = &p.name {
+                        self.env.insert(n.clone(), t.clone());
+                    }
+                }
+                let rt_opt: Option<CTy> = if let Some(t) = ret {
+                    self.cty_of(t)
+                } else {
+                    match body {
+                        ClosureBody::Expr(e) => self.peek_ty(e),
                         ClosureBody::Block(b) => self
                             .peek_block_return_ty(b)
-                            .or_else(|| self.peek_block_tail(b))?,
-                    },
+                            .or_else(|| self.peek_block_tail(b)),
+                    }
                 };
+                self.env = saved_env;
+                let rt = rt_opt?;
                 Some(CTy::Closure {
                     params: ps,
                     ret: Box::new(rt),
@@ -30097,7 +30378,8 @@ static void __N___clear(__N__ *m) {
                         "args" => Some(CTy::Vec(Box::new(CTy::Str))),
                         // 标准库广度：时间。墙钟 epoch（秒 / 毫秒）与单调毫秒读数分开，
                         // `utc_iso` 把 epoch 秒排成 UTC 串
-                        "unix_sec" | "unix_ms" | "monotonic_ms" => Some(CTy::I64),
+                        "unix_sec" | "unix_ms" | "monotonic_ms" | "monotonic_ns" => Some(CTy::I64),
+                        "black_box" => args.first().and_then(|a| self.peek_ty(a)),
                         "utc_iso" => Some(CTy::Str),
                         "last_error" => Some(CTy::I32),
                         "ffi_cb_keep" => Some(CTy::I64),
@@ -30180,18 +30462,33 @@ static void __N___clear(__N__ *m) {
                     {
                         return Some(CTy::I64);
                     }
-                    // 内建目标（`impl str`）的方法签名按内建键名登记，不是 `Named`
+                    // 内建目标（`impl str`）的方法签名按内建键名登记，不是 `Named`；
+                    // 容器（Vec/Map/Set）的实例方法不在 `methods` 里，按需单态化后取返回类型
                     let key = match b.named() {
-                        Some(n) => n.to_string(),
-                        None => builtin_impl_key_cty(&b)?.to_string(),
+                        Some(n) => Some(n.to_string()),
+                        None => builtin_impl_key_cty(&b).map(|k| k.to_string()),
                     };
-                    self.methods.get(&(key, name.clone())).map(|m| {
-                        if m.is_async {
-                            CTy::Future(Box::new(m.ret.clone()))
-                        } else {
-                            m.ret.clone()
+                    if let Some(key) = key {
+                        if let Some(m) = self.methods.get(&(key, name.clone())) {
+                            return Some(if m.is_async {
+                                CTy::Future(Box::new(m.ret.clone()))
+                            } else {
+                                m.ret.clone()
+                            });
                         }
-                    })
+                    }
+                    if matches!(b, CTy::Vec(_) | CTy::Map(..)) {
+                        if let Some((_, sig)) =
+                            self.instantiate_container_method(&b, name, args, e.span)
+                        {
+                            return Some(if sig.is_async {
+                                CTy::Future(Box::new(sig.ret))
+                            } else {
+                                sig.ret
+                            });
+                        }
+                    }
+                    None
                 }
                 _ => None,
             },
@@ -35058,6 +35355,10 @@ static void __N___clear(__N__ *m) {
             "unix_sec" => self.time_builtin_no_args(args, "unix_sec", "lx_wall_sec()", span),
             "unix_ms" => self.time_builtin_no_args(args, "unix_ms", "lx_wall_ms()", span),
             "monotonic_ms" => self.time_builtin_no_args(args, "monotonic_ms", "lx_now_ms()", span),
+            "monotonic_ns" => self.time_builtin_no_args(args, "monotonic_ns", "lx_now_ns()", span),
+            // benchmark 地基：黑盒屏障。标量/指针/结构体统统过 volatile 临时量，
+            // 逼编译器把值真正落到内存再读回；T = () 只求值实参、不落临时量。
+            "black_box" => self.black_box_call(args, span),
             "utc_iso" => {
                 if args.len() != 1 {
                     self.err("LX0210", "`utc_iso` 需要 1 个 epoch 秒实参", span);
@@ -45373,6 +45674,57 @@ fn main() {
         assert!(
             c.contains("for (int64_t _ai = 0; _ai < _an; _ai += 1)"),
             "`args()` 没有按长度遍历：{c}"
+        );
+    }
+
+    #[test]
+    fn monotonic_ns_builtin_emits_now_ns_and_runtime_helper() {
+        // benchmark 地基：`monotonic_ns()` 必须落到纳秒单调时钟 `lx_now_ns()`，
+        // POSIX 与 `lx_now_ms` 同走 CLOCK_MONOTONIC；Windows 用 QPC 换算。
+        let src = "fn main() {\n    let a = monotonic_ns()\n    let b = monotonic_ns()\n    println(b >= a)\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static int64_t lx_now_ns(void)"),
+            "缺少纳秒单调时钟 helper：{c}"
+        );
+        assert!(
+            c.contains("clock_gettime(CLOCK_MONOTONIC, &_ts)"),
+            "POSIX 分支没走 CLOCK_MONOTONIC：{c}"
+        );
+        assert!(
+            c.contains("QueryPerformanceCounter(&_c)"),
+            "Windows 分支没走 QPC：{c}"
+        );
+        assert!(c.contains("INT64_C(1000000000)"), "纳秒换算常量缺失：{c}");
+        assert!(
+            c.contains("lx_now_ns()"),
+            "`monotonic_ns` 没接纳秒时钟：{c}"
+        );
+    }
+
+    #[test]
+    fn black_box_builtin_emits_volatile_barrier_and_keeps_type() {
+        // `black_box<T>(v: T): T`：类型取实参类型，C 侧过 volatile 临时量；
+        // `()` 退化为只求值实参、不落临时量。
+        let src = "fn main() {\n    let a = black_box(42)\n    let s = black_box(\"hi\")\n    black_box(())\n    println(a)\n    println(s)\n}";
+        let (c, d) = gen_c(src);
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("volatile int32_t _bbv"),
+            "标量黑盒没走 volatile 临时量：{c}"
+        );
+        assert!(
+            c.contains("volatile lx_str _bbv"),
+            "str 黑盒没走 volatile 临时量：{c}"
+        );
+        assert!(
+            c.contains("int32_t v_a = __extension__"),
+            "black_box 返回类型没保持为实参类型：{c}"
+        );
+        assert!(
+            c.contains("lx_str v_s = __extension__"),
+            "str 的 black_box 返回类型不对：{c}"
         );
     }
 

@@ -76,3 +76,28 @@ extern fn sum(items: &Vec<str>): i32;
                     (primitive_type)))))))))
     return_type: (type
       (primitive_type))))
+
+==================
+属性：#\[bench\]
+==================
+
+#[bench]
+fn bench_it(b: &mut Bench) {}
+
+---
+
+(source_file
+  (attribute
+    (identifier))
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type
+          (reference_type
+            (type
+              (named_type
+                (path
+                  (identifier))))))))
+    body: (block)))

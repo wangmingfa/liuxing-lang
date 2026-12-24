@@ -1,0 +1,146 @@
+// lxui 阶段 8 测试移植：滚动条显隐与吸附状态机
+// （对照 cpui scrollbars.rs：scrollbars_show_as_asked_and_a_gutter_keeps_the_far_edge_clear /
+//  snapping_areas_and_lists_rest_on_a_row_after_scrolling_and_a_fling_lands_on_one /
+//  an_area_that_wraps_its_rows_scrolls_down）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_scrollbars/main.lx
+
+use lxui::scrollbars::new_scroll_area_state
+use lxui::scrollbars::new_scrollbar_state
+use lxui::scrollbars::ScrollAreaState
+use lxui::scrollbars::ScrollbarMode
+use lxui::scrollbars::ScrollbarState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("scrollbars check failed: " + what)
+    }
+}
+
+fn abs_f(v: f32): f32 {
+    if v < 0.0f32 {
+        return -v
+    }
+    return v
+}
+
+fn view_is(a: &ScrollAreaState, w: f32, h: f32): bool {
+    match a.viewport() {
+        Option::Some(v) => { return v.w == w && v.h == h }
+        Option::None => { return false }
+    }
+}
+
+fn no_view(a: &ScrollAreaState): bool {
+    match a.viewport() {
+        Option::Some(_) => { return false }
+        Option::None => { return true }
+    }
+}
+
+fn main() {
+    // 1. Hover：指针在区域内显示，离开后保留到进入后 1 秒。
+    let mut hover = new_scrollbar_state(ScrollbarMode::Hover, 200.0f32, 100.0f32, 1200.0f32)
+    hover.pointer_move(50.0f32, 40.0f32)
+    check(hover.is_shown(), "hover shows over the area")
+    hover.advance(0.3f64)
+    hover.pointer_move(300.0f32, 40.0f32)
+    check(hover.is_shown(), "still shown a moment after leaving")
+    hover.advance(0.7f64)
+    hover.pointer_move(300.0f32, 40.0f32)
+    check(!hover.is_shown(), "hidden after a second")
+
+    // 2. Scroll：滚动后显示 0.9 秒；靠近右缘显示并报告变化；在条上按下被抓取。
+    let mut sc = new_scrollbar_state(ScrollbarMode::Scroll, 200.0f32, 100.0f32, 1200.0f32)
+    sc.pointer_move(50.0f32, 40.0f32)
+    check(!sc.is_shown(), "scroll mode ignores hovering inside")
+    sc.advance(0.1f64)
+    sc.scroll_event(30.0f32, 0.016f64, false)
+    check(sc.is_shown(), "shown while scrolling")
+    sc.advance(0.9f64)
+    check(!sc.is_shown(), "hidden after scrolling stops")
+    sc.pointer_move(188.0f32, 40.0f32)
+    check(sc.hover_changed(), "coming to the edge is a change")
+    check(sc.is_shown(), "shown at the edge")
+    sc.pointer_move(195.0f32, 40.0f32)
+    check(sc.press(195.0f32, 20.0f32), "the bar takes its own drag")
+    check(sc.is_dragging(), "dragging the bar")
+
+    // 3. Auto 溢出常显；Never 不显示也不抓取，但滚轮仍滚动；视口随窗口裁剪。
+    let mut auto = new_scrollbar_state(ScrollbarMode::Auto, 200.0f32, 100.0f32, 1200.0f32)
+    auto.pointer_move(300.0f32, 40.0f32)
+    check(auto.is_shown(), "auto is always shown when it overflows")
+
+    let mut never = new_scrollbar_state(ScrollbarMode::Never, 200.0f32, 100.0f32, 1200.0f32)
+    never.pointer_move(196.0f32, 40.0f32)
+    check(!never.press(196.0f32, 40.0f32), "never does not take the pointer")
+    never.scroll_event(30.0f32, 0.016f64, false)
+    check(never.offset() == 30.0f32, "the wheel still scrolls")
+    let mut area = new_scroll_area_state(200.0f32, 100.0f32)
+    area.set_offset(30.0f32)
+    check(area.offset() == 30.0f32, "offset set from code")
+    check(view_is(&area, 200.0f32, 100.0f32), "viewport matches frame")
+    area.resize(180.0f32, 80.0f32)
+    check(area.frame_w() == 200.0f32 && area.frame_h() == 100.0f32, "frame stays")
+    check(view_is(&area, 180.0f32, 80.0f32), "viewport clipped to the window")
+
+    // 4. gutter 为滚动条预留 14px：内容右缘始终让开，显隐不改变。
+    let mut kept = new_scrollbar_state(ScrollbarMode::Hover, 200.0f32, 100.0f32, 1200.0f32)
+    kept.set_gutter(true)
+    let outside = kept.content_width()
+    check(outside == 186.0f32, "gutter keeps the far edge clear")
+    kept.pointer_move(196.0f32, 40.0f32)
+    check(kept.is_shown(), "shown at the edge with gutter")
+    check(kept.content_width() == outside, "edge does not move with the bar")
+    let mut bare = new_scrollbar_state(ScrollbarMode::Hover, 200.0f32, 100.0f32, 1200.0f32)
+    check(bare.content_width() == 200.0f32, "without gutter the content reaches the edge")
+
+    // 5. 吸附：滚动停止 0.3 秒后对齐到行；代码设置偏移不被吸附；甩动单调前进并落在行上。
+    let mut s = new_scrollbar_state(ScrollbarMode::Scroll, 200.0f32, 100.0f32, 1200.0f32)
+    s.set_snapping(true)
+    s.set_row_height(40.0f32)
+    s.scroll_event(70.0f32, 0.016f64, false)
+    s.advance(0.05f64)
+    check(s.offset() == 70.0f32, "waits for events to stop")
+    s.advance(0.35f64)
+    check(s.offset() == 80.0f32, "rests on a row")
+    s.set_offset(130.0f32)
+    s.advance(0.1f64)
+    s.advance(0.5f64)
+    check(s.offset() == 130.0f32, "code puts it between rows and there it stays")
+    s.advance(0.984f64)
+    let mut n = 0i64
+    while n < 8i64 {
+        s.scroll_event(16.0f32, 0.016f64, true)
+        s.advance(0.016f64)
+        n = n + 1i64
+    }
+    s.release_touch()
+    let mut last = s.offset()
+    let mut f = 8i64
+    while f < 200i64 {
+        s.advance(0.016f64)
+        let cur = s.offset()
+        check(cur >= last, "fling never goes back")
+        last = cur
+        f = f + 1i64
+    }
+    let row = ((last / 40.0f32) + 0.5f32).floor() * 40.0f32
+    check(last > 500.0f32, "the fling carries on")
+    check(abs_f(last - row) < 0.01f32, "the fling lands on a row")
+
+    // 6. 换行区域滚动：内容与 overlay 一起移动；区域消失后视口读取为 None。
+    let mut tiles = new_scroll_area_state(320.0f32, 100.0f32)
+    let top = 20.0f32
+    tiles.set_offset(30.0f32)
+    check(tiles.offset() == 30.0f32, "wrapped area scrolls")
+    check(tiles.content_y(top) == top - 30.0f32, "the first tile moves up")
+    let hint = 130.0f32
+    let moved = tiles.content_y(hint + 30.0f32)
+    check(moved == hint + 30.0f32 - 30.0f32, "the hint moves with the area")
+    check(moved == tiles.content_y(hint) + 30.0f32, "hint follows the shift")
+    tiles.hide()
+    check(!tiles.is_present(), "the area is gone")
+    check(no_view(&tiles), "a read settles to None")
+
+    println("scrollbars=ok")
+}

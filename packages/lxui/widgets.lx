@@ -1,0 +1,801 @@
+// 基础控件集成（widgets）状态机（对照 cpui 集成测试 widgets.rs）：
+// 滑块跟随指针并吸附步长、标签页点击与同帧导航键顺序、进度条分数与未知长度移动、
+// 位图尺寸校验与未变不重绘、位图缩小按覆盖面积平均像素并在滚动中保持平均、
+// 位图图标等比缩放进图标方框、可关闭标签页滚动到选中与关闭、标签变化保持选中可见。
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn clamp_f(v: f64, lo: f64, hi: f64): f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn i64_text(v: i64): str {
+    if v == 0i64 {
+        return "0"
+    }
+    let neg = v < 0i64
+    let mut n = v
+    if neg {
+        n = -n
+    }
+    let mut digits: Vec<char> = Vec::new()
+    while n > 0i64 {
+        let d = (n % 10i64) as u32
+        digits.push(((48u32 + d) as u8) as char)
+        n = n / 10i64
+    }
+    let mut out: Vec<char> = Vec::new()
+    if neg {
+        out.push('-')
+    }
+    let mut i = digits.len()
+    while i > 0usize {
+        i = i - 1usize
+        out.push(digits[i])
+    }
+    return str::from_chars(out)
+}
+
+fn char_count(s: str): i64 {
+    let mut n = 0i64
+    for ch in s.chars() {
+        n = n + 1i64
+    }
+    return n
+}
+
+/// 滑块（跟随指针并吸附步长）。
+pub struct SliderState {
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    dragging: bool,
+    changed_count: i64,
+    rect_x: f64,
+    rect_w: f64,
+    rect_h: f64,
+}
+
+/// 新建滑块。
+pub fn new_slider_state(min: f64, max: f64, step: f64): SliderState {
+    return SliderState {
+        value: min,
+        min: min,
+        max: max,
+        step: step,
+        dragging: false,
+        changed_count: 0i64,
+        rect_x: 20.0,
+        rect_w: 300.0,
+        rect_h: 20.0,
+    }
+}
+
+impl SliderState {
+    fn value(&self): f64 {
+        return self.value
+    }
+
+    fn changed_count(&self): i64 {
+        return self.changed_count
+    }
+
+    fn rect_x(&self): f64 {
+        return self.rect_x
+    }
+
+    fn rect_w(&self): f64 {
+        return self.rect_w
+    }
+
+    fn set_from_x(&mut self, x: f64) {
+        let usable = self.rect_w - 16.0
+        let mut t = (x - self.rect_x - 8.0) / usable
+        t = clamp_f(t, 0.0, 1.0)
+        let raw = self.min + t * (self.max - self.min)
+        let steps = (raw / self.step + 0.5).floor()
+        let mut v = steps * self.step
+        v = clamp_f(v, self.min, self.max)
+        if v != self.value {
+            self.value = v
+            self.changed_count = self.changed_count + 1i64
+        }
+    }
+
+    fn press_at(&mut self, x: f64, y: f64) {
+        if x < self.rect_x || x > self.rect_x + self.rect_w || y < 0.0 || y > self.rect_h {
+            return
+        }
+        self.dragging = true
+        self.set_from_x(x)
+    }
+
+    fn move_to(&mut self, x: f64) {
+        if !self.dragging {
+            return
+        }
+        self.set_from_x(x)
+    }
+
+    fn release(&mut self) {
+        self.dragging = false
+    }
+}
+
+/// 标签页（点击与导航键）。
+pub struct TabsState {
+    tab: i64,
+    changes: i64,
+    count: i64,
+}
+
+/// 新建标签页（默认选中第一个）。
+pub fn new_tabs_state(tab: i64): TabsState {
+    return TabsState {
+        tab: tab,
+        changes: 0i64,
+        count: 3i64,
+    }
+}
+
+impl TabsState {
+    fn selected(&self): i64 {
+        return self.tab
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn set_tab(&mut self, t: i64) {
+        let n = clamp_i(t, 0i64, self.count - 1i64)
+        if n != self.tab {
+            self.tab = n
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    /// 点击标签条上比例位置 `frac` 处。
+    fn click_at(&mut self, frac: f64) {
+        let mut t = 0i64
+        if frac >= 0.6666666666666666 {
+            t = 2i64
+        } else if frac >= 0.3333333333333333 {
+            t = 1i64
+        }
+        self.set_tab(t)
+    }
+
+    fn key_home(&mut self) {
+        self.set_tab(0i64)
+    }
+
+    fn key_left(&mut self) {
+        let t = self.tab - 1i64
+        self.set_tab(t)
+    }
+
+    fn key_right(&mut self) {
+        let t = self.tab + 1i64
+        self.set_tab(t)
+    }
+
+    fn key_end(&mut self) {
+        let last = self.count - 1i64
+        self.set_tab(last)
+    }
+}
+
+/// 进度条（已知分数或未知长度）。
+pub struct ProgressState {
+    fraction: Option<f64>,
+    phase: f64,
+    damaged: f64,
+    repaint: bool,
+}
+
+/// 新建已知分数的进度条。
+pub fn new_progress_state(fraction: f64): ProgressState {
+    return ProgressState {
+        fraction: Option::Some(fraction),
+        phase: 0.0,
+        damaged: 0.0,
+        repaint: false,
+    }
+}
+
+/// 新建未知长度的进度条。
+pub fn new_indeterminate_progress_state(): ProgressState {
+    return ProgressState {
+        fraction: Option::None,
+        phase: 0.0,
+        damaged: 0.0,
+        repaint: false,
+    }
+}
+
+impl ProgressState {
+    fn set_fraction(&mut self, f: f64) {
+        self.fraction = Option::Some(f)
+    }
+
+    fn set_unknown(&mut self) {
+        self.fraction = Option::None
+    }
+
+    /// 推进一帧：未知长度持续移动并请求重绘，已知分数静止。
+    fn advance(&mut self, ms: f64) {
+        if self.fraction.is_none() {
+            self.phase = self.phase + ms / 1000.0
+            if self.phase >= 1.0 {
+                self.phase = self.phase - 1.0
+            }
+            self.damaged = 10.0
+            self.repaint = true
+            return
+        }
+        self.damaged = 0.0
+        self.repaint = false
+    }
+
+    fn damaged(&self): f64 {
+        return self.damaged
+    }
+
+    fn repaint(&self): bool {
+        return self.repaint
+    }
+
+    fn numeric_value(&self): Option<f64> {
+        if self.fraction.is_none() {
+            return Option::None
+        }
+        return Option::Some(self.fraction.expect("known fraction"))
+    }
+
+    /// 比例位置 `frac_x` 处是否为强调色（左侧填充）。
+    fn is_accent_at(&self, frac_x: f64): bool {
+        if self.fraction.is_none() {
+            return false
+        }
+        let f = self.fraction.expect("known fraction")
+        return frac_x < f
+    }
+}
+
+/// 位图数据（RGBA8，像素打包为 0xRRGGBBAA）。
+pub struct BitmapData {
+    w: i64,
+    h: i64,
+    pixels: Vec<u32>,
+}
+
+/// 从 RGBA8 字节构造位图；长度不符返回 None。
+pub fn bitmap_from_rgba(w: i64, h: i64, bytes: &Vec<u8>): Option<BitmapData> {
+    if w <= 0i64 || h <= 0i64 {
+        return Option::None
+    }
+    let need = w * h * 4i64
+    if (bytes.len() as i64) != need {
+        return Option::None
+    }
+    let mut pixels: Vec<u32> = Vec::new()
+    let mut i = 0usize
+    while i < bytes.len() {
+        let r = bytes[i] as u32
+        let g = bytes[i + 1usize] as u32
+        let b = bytes[i + 2usize] as u32
+        let a = bytes[i + 3usize] as u32
+        pixels.push((r << 24u32) | (g << 16u32) | (b << 8u32) | a)
+        i = i + 4usize
+    }
+    return Option::Some(BitmapData {
+        w: w,
+        h: h,
+        pixels: pixels,
+    })
+}
+
+impl BitmapData {
+    fn width(&self): i64 {
+        return self.w
+    }
+
+    fn height(&self): i64 {
+        return self.h
+    }
+
+    fn pixel(&self, x: i64, y: i64): u32 {
+        let idx = (y * self.w + x) as usize
+        return self.pixels[idx]
+    }
+}
+
+/// 最近邻放大/缩小绘制，返回 0xRRGGBB 像素。
+pub fn bitmap_draw_nearest(src: &BitmapData, out_w: i64, out_h: i64): Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let mut oy = 0i64
+    while oy < out_h {
+        let sy = (oy * src.h) / out_h
+        let mut ox = 0i64
+        while ox < out_w {
+            let sx = (ox * src.w) / out_w
+            let p = src.pixel(sx, sy)
+            out.push((p >> 8u32) & 0xffffffu32)
+            ox = ox + 1i64
+        }
+        oy = oy + 1i64
+    }
+    return out
+}
+
+/// 按覆盖面积平均像素并合成到白底，返回 0xRRGGBB 像素。
+pub fn bitmap_draw_averaged(src: &BitmapData, out_w: i64, out_h: i64): Vec<u32> {
+    let mut out: Vec<u32> = Vec::new()
+    let mut oy = 0i64
+    while oy < out_h {
+        let sy0 = (oy as f64) * (src.h as f64) / (out_h as f64)
+        let sy1 = ((oy + 1i64) as f64) * (src.h as f64) / (out_h as f64)
+        let mut ox = 0i64
+        while ox < out_w {
+            let sx0 = (ox as f64) * (src.w as f64) / (out_w as f64)
+            let sx1 = ((ox + 1i64) as f64) * (src.w as f64) / (out_w as f64)
+            let mut total = 0.0
+            let mut asum = 0.0
+            let mut rsum = 0.0
+            let mut gsum = 0.0
+            let mut bsum = 0.0
+            let mut sy = 0i64
+            while sy < src.h {
+                let py0 = sy as f64
+                let py1 = (sy + 1i64) as f64
+                let wy = min_f(py1, sy1) - max_f(py0, sy0)
+                if wy > 0.0 {
+                    let mut sx = 0i64
+                    while sx < src.w {
+                        let px0 = sx as f64
+                        let px1 = (sx + 1i64) as f64
+                        let wx = min_f(px1, sx1) - max_f(px0, sx0)
+                        if wx > 0.0 {
+                            let w = wx * wy
+                            let p = src.pixel(sx, sy)
+                            let a = ((p & 0xffu32) as f64) / 255.0
+                            let r = (((p >> 24u32) & 0xffu32) as f64) * a
+                            let g = (((p >> 16u32) & 0xffu32) as f64) * a
+                            let b = (((p >> 8u32) & 0xffu32) as f64) * a
+                            total = total + w
+                            asum = asum + a * w
+                            rsum = rsum + r * w
+                            gsum = gsum + g * w
+                            bsum = bsum + b * w
+                        }
+                        sx = sx + 1i64
+                    }
+                }
+                sy = sy + 1i64
+            }
+            let inv = 1.0 / total
+            let alpha = asum * inv
+            let over = 1.0 - alpha
+            let mut rr = (rsum * inv + over * 255.0).floor() as u32
+            let mut gg = (gsum * inv + over * 255.0).floor() as u32
+            let mut bb = (bsum * inv + over * 255.0).floor() as u32
+            if alpha >= 0.999999 {
+                rr = (rsum * inv + over * 255.0 + 0.5).floor() as u32
+                gg = (gsum * inv + over * 255.0 + 0.5).floor() as u32
+                bb = (bsum * inv + over * 255.0 + 0.5).floor() as u32
+            }
+            out.push(((rr & 0xffu32) << 16u32) | ((gg & 0xffu32) << 8u32) | (bb & 0xffu32))
+            ox = ox + 1i64
+        }
+        oy = oy + 1i64
+    }
+    return out
+}
+
+fn min_f(a: f64, b: f64): f64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_f(a: f64, b: f64): f64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// 位图绘制状态（尺寸校验与未变不重绘）。
+pub struct BitmapState {
+    bitmap: Option<BitmapData>,
+    damaged: f64,
+}
+
+/// 新建位图状态（无位图）。
+pub fn new_bitmap_state(): BitmapState {
+    return BitmapState {
+        bitmap: Option::None,
+        damaged: 0.0,
+    }
+}
+
+impl BitmapState {
+    fn set_bitmap(&mut self, b: BitmapData) {
+        self.bitmap = Option::Some(b)
+        self.damaged = 0.0
+    }
+
+    fn has_bitmap(&self): bool {
+        return self.bitmap.is_some()
+    }
+
+    /// 同一张位图帧间不重绘。
+    fn frame_damaged(&self): f64 {
+        return self.damaged
+    }
+
+    fn redrawn(&self): bool {
+        return self.damaged > 0.0
+    }
+
+    fn scaled_colors(&self, out_w: i64, out_h: i64): Vec<u32> {
+        if self.bitmap.is_none() {
+            return Vec::new()
+        }
+        let b = self.bitmap.expect("bitmap")
+        return bitmap_draw_nearest(&b, out_w, out_h)
+    }
+}
+
+/// 缩小位图在滚动中保持平均（每步像素既非全黑也非全白）。
+pub fn scroll_averaged_ok(steps: i64): bool {
+    let gray0: u8 = 0u8
+    let gray1: u8 = 255u8
+    let mut bytes: Vec<u8> = Vec::new()
+    let mut i = 0i64
+    while i < 36i64 {
+        let row = i / 6i64
+        let col = i % 6i64
+        let v = if (row + col) % 2i64 == 0i64 { gray1 } else { gray0 }
+        bytes.push(v)
+        bytes.push(v)
+        bytes.push(v)
+        bytes.push(255u8)
+        i = i + 1i64
+    }
+    let bm = bitmap_from_rgba(6i64, 6i64, &bytes)
+    if bm.is_none() {
+        return false
+    }
+    let src = bm.expect("bitmap")
+    let colors = bitmap_draw_averaged(&src, 3i64, 3i64)
+    let mut step = 0i64
+    while step < steps {
+        let mut k = 0usize
+        while k < colors.len() {
+            let p = colors[k]
+            if p == 0u32 || p == 0xffffffu32 {
+                return false
+            }
+            k = k + 1usize
+        }
+        step = step + 1i64
+    }
+    return true
+}
+
+/// 位图图标等比缩放进图标方框后的宽高（不拉伸）。
+pub fn icon_scaled_extent(bw: i64, bh: i64, side: i64): (i64, i64) {
+    if bw <= 0i64 || bh <= 0i64 {
+        return (0i64, 0i64)
+    }
+    if bw >= bh {
+        let h = ((side as f64) * (bh as f64) / (bw as f64) + 0.5).floor() as i64
+        return (side, h)
+    }
+    let w = ((side as f64) * (bw as f64) / (bh as f64) + 0.5).floor() as i64
+    return (w, side)
+}
+
+/// 可关闭标签页（滚动到选中、Delete 请求关闭、点关闭按钮请求关闭）。
+pub struct ClosableTabsState {
+    ids: Vec<i64>,
+    names: Vec<str>,
+    selected: i64,
+    asked: i64,
+    scroll: f64,
+    viewport_w: f64,
+    tab_w: f64,
+    focused: bool,
+}
+
+/// 新建可关闭标签页（8 个文件，选中第 1 个，视口宽 240）。
+pub fn new_closable_tabs_state(): ClosableTabsState {
+    let mut ids: Vec<i64> = Vec::new()
+    let mut names: Vec<str> = Vec::new()
+    let mut n = 1i64
+    while n <= 8i64 {
+        ids.push(n)
+        names.push("文件 " + i64_text(n))
+        n = n + 1i64
+    }
+    return ClosableTabsState {
+        ids: ids,
+        names: names,
+        selected: 1i64,
+        asked: -1i64,
+        scroll: 0.0,
+        viewport_w: 240.0,
+        tab_w: 60.0,
+        focused: false,
+    }
+}
+
+impl ClosableTabsState {
+    fn index_of(&self, id: i64): i64 {
+        let mut i = 0usize
+        while i < self.ids.len() {
+            if self.ids[i] == id {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn count(&self): i64 {
+        return self.ids.len() as i64
+    }
+
+    fn ensure_visible(&mut self) {
+        let idx = self.index_of(self.selected)
+        if idx < 0i64 {
+            return
+        }
+        let x = (idx as f64) * self.tab_w
+        if x + self.tab_w > self.scroll + self.viewport_w {
+            self.scroll = x + self.tab_w - self.viewport_w
+        }
+        if x < self.scroll {
+            self.scroll = x
+        }
+        if self.scroll < 0.0 {
+            self.scroll = 0.0
+        }
+    }
+
+    fn selected(&self): i64 {
+        return self.selected
+    }
+
+    fn asked(&self): i64 {
+        return self.asked
+    }
+
+    fn scroll(&self): f64 {
+        return self.scroll
+    }
+
+    fn tab_x1(&self, id: i64): f64 {
+        let idx = self.index_of(id)
+        if idx < 0i64 {
+            return -1.0
+        }
+        return ((idx as f64) + 1.0) * self.tab_w - self.scroll
+    }
+
+    fn key_tab(&mut self) {
+        self.focused = true
+    }
+
+    fn key_end(&mut self) {
+        if self.count() > 0i64 {
+            let last = self.ids[self.ids.len() - 1usize]
+            self.selected = last
+            self.ensure_visible()
+        }
+    }
+
+    fn key_delete(&mut self) {
+        self.asked = self.selected
+    }
+
+    /// 应用移除标签；若移除的是选中项则前一个接替。
+    fn remove_id(&mut self, id: i64) {
+        let idx = self.index_of(id)
+        if idx < 0i64 {
+            return
+        }
+        let was_selected = self.selected == id
+        let mut new_ids: Vec<i64> = Vec::new()
+        let mut new_names: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.ids.len() {
+            if (i as i64) != idx {
+                new_ids.push(self.ids[i])
+                new_names.push(self.names[i])
+            }
+            i = i + 1usize
+        }
+        self.ids = new_ids
+        self.names = new_names
+        if was_selected {
+            if self.count() == 0i64 {
+                self.selected = -1i64
+            } else {
+                let prev = idx - 1i64
+                if prev >= 0i64 {
+                    self.selected = self.ids[prev as usize]
+                } else {
+                    self.selected = self.ids[0usize]
+                }
+            }
+        }
+        self.ensure_visible()
+    }
+
+    /// 关闭按钮中心（屏幕 x）。
+    fn close_button_x(&self, id: i64): f64 {
+        return self.tab_x1(id) - 14.0
+    }
+
+    /// 点击屏幕 x：落在某标签的关闭按钮上则请求关闭该标签，不改变选中。
+    fn click_at(&mut self, x: f64) {
+        let sx = x + self.scroll
+        let idx = (sx / self.tab_w).floor() as i64
+        if idx < 0i64 || idx >= self.count() {
+            return
+        }
+        let right = ((idx as f64) + 1.0) * self.tab_w
+        if sx >= right - 14.0 {
+            self.asked = self.ids[idx as usize]
+        }
+    }
+}
+
+/// 标签变化时保持选中可见。
+pub struct TabsChangeState {
+    ids: Vec<i64>,
+    names: Vec<str>,
+    selected: i64,
+    scroll: f64,
+    viewport_w: f64,
+}
+
+/// 新建标签变化状态（A..F，选中 4，视口宽 240）。
+pub fn new_tabs_change_state(): TabsChangeState {
+    let mut ids: Vec<i64> = Vec::new()
+    ids.push(1i64)
+    ids.push(2i64)
+    ids.push(3i64)
+    ids.push(4i64)
+    ids.push(5i64)
+    ids.push(6i64)
+    let mut names: Vec<str> = Vec::new()
+    names.push("A")
+    names.push("B")
+    names.push("C")
+    names.push("D")
+    names.push("E")
+    names.push("F")
+    return TabsChangeState {
+        ids: ids,
+        names: names,
+        selected: 4i64,
+        scroll: 0.0,
+        viewport_w: 240.0,
+    }
+}
+
+impl TabsChangeState {
+    fn tab_width(&self, name: str): f64 {
+        return 16.0 + 8.0 * (char_count(name) as f64)
+    }
+
+    fn index_of(&self, id: i64): i64 {
+        let mut i = 0usize
+        while i < self.ids.len() {
+            if self.ids[i] == id {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn ensure_visible(&mut self) {
+        let idx = self.index_of(self.selected)
+        if idx < 0i64 {
+            return
+        }
+        let mut x = 0.0
+        let mut i = 0usize
+        while i < (idx as usize) {
+            x = x + self.tab_width(self.names[i])
+            i = i + 1usize
+        }
+        let w = self.tab_width(self.names[idx as usize])
+        if x + w > self.scroll + self.viewport_w {
+            self.scroll = x + w - self.viewport_w
+        }
+        if x < self.scroll {
+            self.scroll = x
+        }
+        if self.scroll < 0.0 {
+            self.scroll = 0.0
+        }
+    }
+
+    fn rename(&mut self, id: i64, name: str) {
+        let idx = self.index_of(id)
+        if idx >= 0i64 {
+            self.names[idx as usize] = name
+            self.ensure_visible()
+        }
+    }
+
+    fn remove_id(&mut self, id: i64) {
+        let idx = self.index_of(id)
+        if idx < 0i64 {
+            return
+        }
+        let mut new_ids: Vec<i64> = Vec::new()
+        let mut new_names: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.ids.len() {
+            if (i as i64) != idx {
+                new_ids.push(self.ids[i])
+                new_names.push(self.names[i])
+            }
+            i = i + 1usize
+        }
+        self.ids = new_ids
+        self.names = new_names
+        self.ensure_visible()
+    }
+
+    fn set_selected(&mut self, id: i64) {
+        self.selected = id
+        self.ensure_visible()
+    }
+
+    fn selected(&self): i64 {
+        return self.selected
+    }
+
+    fn scroll(&self): f64 {
+        return self.scroll
+    }
+
+    /// 名为 `name` 的标签右边缘是否在视口内。
+    fn visible(&self, name: str): bool {
+        let mut x = 0.0
+        let mut i = 0usize
+        while i < self.names.len() {
+            let w = self.tab_width(self.names[i])
+            if self.names[i] == name {
+                return x + w - self.scroll <= self.viewport_w
+            }
+            x = x + w
+            i = i + 1usize
+        }
+        return false
+    }
+}

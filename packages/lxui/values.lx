@@ -1,0 +1,608 @@
+// 数值控件奇范围与大整数（values）状态机（对照 cpui 集成测试 values.rs）：
+// 无障碍 SetValue 把数值夹进范围并拒绝 NaN；反向范围（lo > hi）按序归一后使用而不是 panic；
+// NaN 边界不 panic 且结果保持有限；大整数在用户改动前保持原值不动，步进按整数加一；
+// 滑块指针能到达两端；步进滑块在到达端点前吸附更近的端点；越界值保留到被编辑；
+// 按住浮点滑块不动不重复报告变化；更高的滑块只扩大命中区、不改变墨迹高度与中心。
+
+/// 滑块基础高度（墨迹高度）。
+pub fn slider_base_height(): f64 {
+    return 16.0f64
+}
+
+/// 滑块所在行高。
+pub fn slider_row_height(): f64 {
+    return 48.0f64
+}
+
+/// 滑块宽度。
+pub fn slider_width(): f64 {
+    return 216.0f64
+}
+
+/// 滑块轨道两侧内缩。
+pub fn slider_track_inset(): f64 {
+    return 8.0f64
+}
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn clamp_u(v: u64, lo: u64, hi: u64): u64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn is_nan(v: f64): bool {
+    return v != v
+}
+
+fn abs_f(v: f64): f64 {
+    if v < 0.0f64 {
+        return -v
+    }
+    return v
+}
+
+fn clamp_f(v: f64, lo: f64, hi: f64): f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn norm_lo(a: f64, b: f64): f64 {
+    if is_nan(a) && is_nan(b) {
+        return 0.0f64
+    }
+    if is_nan(a) {
+        return b
+    }
+    if is_nan(b) {
+        return a
+    }
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn norm_hi(a: f64, b: f64): f64 {
+    if is_nan(a) && is_nan(b) {
+        return 0.0f64
+    }
+    if is_nan(a) {
+        return b
+    }
+    if is_nan(b) {
+        return a
+    }
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// 整数数字输入状态。
+pub struct IntInputState {
+    value: i64,
+    lo: i64,
+    hi: i64,
+    changes: i64,
+}
+
+/// 新建整数数字输入状态；反向范围按序归一为 [min, max]。
+pub fn new_int_input_state(value: i64, a: i64, b: i64): IntInputState {
+    let lo = if a <= b { a } else { b }
+    let hi = if a <= b { b } else { a }
+    return IntInputState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        changes: 0i64,
+    }
+}
+
+impl IntInputState {
+    fn value(&self): i64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn lo(&self): i64 {
+        return self.lo
+    }
+
+    fn hi(&self): i64 {
+        return self.hi
+    }
+
+    fn set_value(&mut self, v: i64): bool {
+        let c = clamp_i(v, self.lo, self.hi)
+        if c != self.value {
+            self.value = c
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn set_numeric(&mut self, v: f64): bool {
+        if is_nan(v) {
+            return false
+        }
+        return self.set_value(v as i64)
+    }
+
+    fn key_up(&mut self): bool {
+        if self.value < self.hi {
+            self.value = self.value + 1i64
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_down(&mut self): bool {
+        if self.value > self.lo {
+            self.value = self.value - 1i64
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_home(&mut self): bool {
+        let lo = self.lo
+        return self.set_value(lo)
+    }
+
+    fn key_end(&mut self): bool {
+        let hi = self.hi
+        return self.set_value(hi)
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 无符号大整数数字输入状态。
+pub struct BigInputState {
+    value: u64,
+    lo: u64,
+    hi: u64,
+    changes: i64,
+}
+
+/// 新建无符号大整数数字输入状态。
+pub fn new_big_input_state(value: u64, lo: u64, hi: u64): BigInputState {
+    return BigInputState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        changes: 0i64,
+    }
+}
+
+impl BigInputState {
+    fn value(&self): u64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn set_value_u64(&mut self, v: u64): bool {
+        let c = clamp_u(v, self.lo, self.hi)
+        if c != self.value {
+            self.value = c
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn set_value_f64(&mut self, v: f64): bool {
+        if is_nan(v) {
+            return false
+        }
+        let lo = self.lo
+        let hi = self.hi
+        let lo_f = lo as f64
+        let hi_f = hi as f64
+        if v <= lo_f {
+            return self.set_value_u64(lo)
+        }
+        if v >= hi_f {
+            return self.set_value_u64(hi)
+        }
+        return self.set_value_u64(v as u64)
+    }
+
+    fn key_up(&mut self): bool {
+        if self.value < self.hi {
+            self.value = self.value + 1u64
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_down(&mut self): bool {
+        if self.value > self.lo {
+            self.value = self.value - 1u64
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 浮点数字输入状态。
+pub struct FloatInputState {
+    value: f64,
+    lo: f64,
+    hi: f64,
+    changes: i64,
+}
+
+/// 新建浮点数字输入状态；反向范围归一，NaN 边界退化为另一端。
+pub fn new_float_input_state(value: f64, a: f64, b: f64): FloatInputState {
+    let lo = norm_lo(a, b)
+    let hi = norm_hi(a, b)
+    return FloatInputState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        changes: 0i64,
+    }
+}
+
+impl FloatInputState {
+    fn value(&self): f64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn set_value(&mut self, v: f64): bool {
+        if is_nan(v) {
+            return false
+        }
+        let c = clamp_f(v, self.lo, self.hi)
+        if c != self.value {
+            self.value = c
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_up(&mut self): bool {
+        if self.value < self.hi {
+            self.value = clamp_f(self.value + 1.0f64, self.lo, self.hi)
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_down(&mut self): bool {
+        if self.value > self.lo {
+            self.value = clamp_f(self.value - 1.0f64, self.lo, self.hi)
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn key_home(&mut self): bool {
+        let lo = self.lo
+        return self.set_value(lo)
+    }
+
+    fn key_end(&mut self): bool {
+        let hi = self.hi
+        return self.set_value(hi)
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 浮点滑块状态（step <= 0 表示连续）。
+pub struct SliderState {
+    value: f64,
+    lo: f64,
+    hi: f64,
+    step: f64,
+    dragging: bool,
+    changes: i64,
+}
+
+/// 新建浮点滑块状态；反向范围归一，NaN 边界退化为另一端。
+pub fn new_slider_state(value: f64, a: f64, b: f64, step: f64): SliderState {
+    let lo = norm_lo(a, b)
+    let hi = norm_hi(a, b)
+    return SliderState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        step: step,
+        dragging: false,
+        changes: 0i64,
+    }
+}
+
+impl SliderState {
+    fn value(&self): f64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn is_dragging(&self): bool {
+        return self.dragging
+    }
+
+    fn snap(&self, raw: f64): f64 {
+        if self.step <= 0.0f64 || is_nan(self.step) {
+            return clamp_f(raw, self.lo, self.hi)
+        }
+        let k = ((raw - self.lo) / self.step).floor()
+        let mut c0 = self.lo + k * self.step
+        let mut c1 = c0 + self.step
+        if c0 > self.hi {
+            c0 = self.hi
+        }
+        if c1 > self.hi {
+            c1 = self.hi
+        }
+        if c0 < self.lo {
+            c0 = self.lo
+        }
+        if c1 < self.lo {
+            c1 = self.lo
+        }
+        if abs_f(raw - c0) <= abs_f(raw - c1) {
+            return c0
+        }
+        return c1
+    }
+
+    fn set_from_fraction(&mut self, f: f64): bool {
+        let raw = self.lo + f * (self.hi - self.lo)
+        let v = self.snap(raw)
+        if v != self.value {
+            self.value = v
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn press_at_fraction(&mut self, f: f64): bool {
+        self.dragging = true
+        return self.set_from_fraction(f)
+    }
+
+    fn move_to_fraction(&mut self, f: f64): bool {
+        if !self.dragging {
+            return false
+        }
+        return self.set_from_fraction(f)
+    }
+
+    fn release(&mut self) {
+        self.dragging = false
+    }
+
+    fn key_home(&mut self): bool {
+        return self.set_from_fraction(0.0f64)
+    }
+
+    fn key_end(&mut self): bool {
+        return self.set_from_fraction(1.0f64)
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 无符号大整数端点滑块状态（f64 无法区分 2^53 与 2^53+1，按端点吸附）。
+pub struct BigSliderState {
+    value: u64,
+    lo: u64,
+    hi: u64,
+    changes: i64,
+}
+
+/// 新建无符号大整数端点滑块状态。
+pub fn new_big_slider_state(value: u64, lo: u64, hi: u64): BigSliderState {
+    return BigSliderState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        changes: 0i64,
+    }
+}
+
+impl BigSliderState {
+    fn value(&self): u64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn press_at_fraction(&mut self, f: f64): bool {
+        let v = if f >= 0.5f64 { self.hi } else { self.lo }
+        if v != self.value {
+            self.value = v
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 滑块命中区状态：min_h 只扩大命中区，墨迹高度与中心不变。
+pub struct SliderHitState {
+    value: i64,
+    lo: i64,
+    hi: i64,
+    min_h: f64,
+    disabled: bool,
+    dragging: bool,
+    row_clicks: i64,
+    changes: i64,
+}
+
+/// 新建滑块命中区状态。
+pub fn new_slider_hit_state(value: i64, lo: i64, hi: i64): SliderHitState {
+    return SliderHitState {
+        value: value,
+        lo: lo,
+        hi: hi,
+        min_h: 0.0f64,
+        disabled: false,
+        dragging: false,
+        row_clicks: 0i64,
+        changes: 0i64,
+    }
+}
+
+impl SliderHitState {
+    fn value(&self): i64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn row_clicks(&self): i64 {
+        return self.row_clicks
+    }
+
+    fn is_dragging(&self): bool {
+        return self.dragging
+    }
+
+    fn is_disabled(&self): bool {
+        return self.disabled
+    }
+
+    fn set_min_h(&mut self, h: f64) {
+        self.min_h = h
+    }
+
+    fn set_disabled(&mut self, on: bool) {
+        self.disabled = on
+    }
+
+    fn hit_height(&self): f64 {
+        if is_nan(self.min_h) || self.min_h > 1.0e300f64 {
+            return 16.0f64
+        }
+        if self.min_h > 16.0f64 {
+            return self.min_h
+        }
+        return 16.0f64
+    }
+
+    fn ink_height(&self): f64 {
+        return 16.0f64
+    }
+
+    fn center_y(&self): f64 {
+        return 24.0f64
+    }
+
+    fn hit_top(&self): f64 {
+        return self.center_y() - self.hit_height() / 2.0f64
+    }
+
+    fn hit_bottom(&self): f64 {
+        return self.center_y() + self.hit_height() / 2.0f64
+    }
+
+    fn in_hit(&self, y: f64): bool {
+        return y >= self.hit_top() && y <= self.hit_bottom()
+    }
+
+    fn fraction_at_x(&self, x: f64): f64 {
+        let track_w = slider_width() - 2.0f64 * slider_track_inset()
+        return clamp_f((x - slider_track_inset()) / track_w, 0.0f64, 1.0f64)
+    }
+
+    fn set_from_x(&mut self, x: f64): bool {
+        let f = self.fraction_at_x(x)
+        let span = (self.hi - self.lo) as f64
+        let v = clamp_i(self.lo + (f * span + 0.5f64).floor() as i64, self.lo, self.hi)
+        if v != self.value {
+            self.value = v
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    fn press_at(&mut self, x: f64, y: f64): bool {
+        if self.disabled || !self.in_hit(y) {
+            return false
+        }
+        self.dragging = true
+        self.set_from_x(x)
+        return true
+    }
+
+    fn move_to(&mut self, x: f64, y: f64): bool {
+        if !self.dragging {
+            return false
+        }
+        return self.set_from_x(x)
+    }
+
+    fn release(&mut self) {
+        self.dragging = false
+    }
+
+    fn row_click(&mut self) {
+        self.row_clicks = self.row_clicks + 1i64
+    }
+}

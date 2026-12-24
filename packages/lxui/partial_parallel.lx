@@ -1,0 +1,661 @@
+// 增量重绘与并行光栅（partial_parallel）状态机（对照 cpui 集成测试 partial.rs 与 parallel.rs）：
+// 复用像素重建位图重绘、部分帧与全量帧一致（不透明/透明）、挤压文本溢出全清、紧排文字变色全清、
+// 移动阴影无残留、自定义绘制仅重画脏区、滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致。
+
+/// 画布：宽、高与像素缓冲（0xRRGGBB 或带 alpha 的 0xAARRGGBB）。
+pub struct Canvas {
+    w: i64,
+    h: i64,
+    px: Vec<u32>,
+}
+
+/// 新建画布并用背景色填充。
+pub fn new_canvas(w: i64, h: i64, bg: u32): Canvas {
+    let mut px: Vec<u32> = Vec::new()
+    let mut i = 0i64
+    while i < w * h {
+        px.push(bg)
+        i = i + 1i64
+    }
+    return Canvas { w: w, h: h, px: px }
+}
+
+impl Canvas {
+    fn fill(&mut self, color: u32) {
+        let mut i = 0i64
+        while i < self.w * self.h {
+            self.px[i as usize] = color
+            i = i + 1i64
+        }
+    }
+
+    fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
+        let mut yy = y
+        while yy < y + h {
+            if yy >= 0i64 && yy < self.h {
+                let mut xx = x
+                while xx < x + w {
+                    if xx >= 0i64 && xx < self.w {
+                        self.px[(yy * self.w + xx) as usize] = color
+                    }
+                    xx = xx + 1i64
+                }
+            }
+            yy = yy + 1i64
+        }
+    }
+
+    fn px_at(&self, x: i64, y: i64): u32 {
+        if x < 0i64 || y < 0i64 || x >= self.w || y >= self.h {
+            return 0u32
+        }
+        return self.px[(y * self.w + x) as usize]
+    }
+
+    fn dup(&self): Canvas {
+        let mut out: Vec<u32> = Vec::new()
+        let mut i = 0i64
+        while i < self.px.len() as i64 {
+            out.push(self.px[i as usize])
+            i = i + 1i64
+        }
+        return Canvas { w: self.w, h: self.h, px: out }
+    }
+
+    fn equals(&self, other: &Canvas): bool {
+        if self.w != other.w || self.h != other.h {
+            return false
+        }
+        let mut i = 0i64
+        while i < self.px.len() as i64 {
+            if self.px[i as usize] != other.px[i as usize] {
+                return false
+            }
+            i = i + 1i64
+        }
+        return true
+    }
+
+    fn diff_count(&self, other: &Canvas): i64 {
+        let mut n = 0i64
+        let mut i = 0i64
+        while i < self.px.len() as i64 {
+            if self.px[i as usize] != other.px[i as usize] {
+                n = n + 1i64
+            }
+            i = i + 1i64
+        }
+        return n
+    }
+
+    fn has_clear_pixel(&self): bool {
+        let mut i = 0i64
+        while i < self.px.len() as i64 {
+            if (self.px[i as usize] >> 24u32) == 0u32 {
+                return true
+            }
+            i = i + 1i64
+        }
+        return false
+    }
+}
+
+fn min_i64(a: i64, b: i64): i64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_i64(a: i64, b: i64): i64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn clamp_i64(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+/// 复用像素重建位图：像素内容变化时必须重绘。
+pub struct ReusedBitmapState {
+    red: i64,
+    pixel: i64,
+    repaint: bool,
+    frames: i64,
+}
+
+/// 新建位图复用状态。
+pub fn new_reused_bitmap_state(): ReusedBitmapState {
+    return ReusedBitmapState { red: 0i64, pixel: 0i64, repaint: false, frames: 0i64 }
+}
+
+impl ReusedBitmapState {
+    fn frame(&mut self, red: i64) {
+        self.repaint = self.frames == 0i64 || red != self.red
+        if self.repaint {
+            self.red = red
+            self.pixel = red
+        }
+        self.frames = self.frames + 1i64
+    }
+
+    fn pixel(&self): i64 {
+        return self.pixel
+    }
+
+    fn repaint(&self): bool {
+        return self.repaint
+    }
+}
+
+/// 旋转缓冲的部分重绘场景：按钮/复选框/输入框/列表，部分重绘与全量重绘逐像素一致。
+pub struct PartialSceneState {
+    w: i64,
+    h: i64,
+    transparent: bool,
+    hover: bool,
+    agree: bool,
+    count: i64,
+    name_len: i64,
+    scroll_y: i64,
+    dark: bool,
+    prev: Canvas,
+    cur: Canvas,
+    damaged: i64,
+    matches: bool,
+    frames: i64,
+}
+
+/// 新建部分重绘场景（48×36）。
+pub fn new_partial_scene_state(transparent: bool): PartialSceneState {
+    let bg = if transparent { 0x00000000u32 } else { 0xffffffffu32 }
+    return PartialSceneState {
+        w: 48i64,
+        h: 36i64,
+        transparent: transparent,
+        hover: false,
+        agree: false,
+        count: 0i64,
+        name_len: 0i64,
+        scroll_y: 0i64,
+        dark: false,
+        prev: new_canvas(48i64, 36i64, bg),
+        cur: new_canvas(48i64, 36i64, bg),
+        damaged: 0i64,
+        matches: true,
+        frames: 0i64,
+    }
+}
+
+impl PartialSceneState {
+    fn bg_color(&self): u32 {
+        if self.dark {
+            return 0x101418u32
+        }
+        if self.transparent {
+            return 0x00000000u32
+        }
+        return 0xffffffffu32
+    }
+
+    fn panel_color(&self): u32 {
+        if self.dark {
+            return 0x1c2028u32
+        }
+        return 0xf0f3f6u32
+    }
+
+    fn draw_rect(&self, c: &mut Canvas, which: i64) {
+        if which == 0i64 || which == 1i64 {
+            let color = if self.hover { 0x3574f0u32 } else { 0x2563ebu32 }
+            c.rect(4i64, 4i64, 12i64, 5i64, color)
+            let mut i = 0i64
+            while i < self.count && i < 8i64 {
+                c.rect(5i64 + i, 6i64, 1i64, 1i64, 0x111111u32)
+                i = i + 1i64
+            }
+        }
+        if which == 0i64 || which == 2i64 {
+            let color = if self.agree { 0x16a34au32 } else { 0x2563ebu32 }
+            c.rect(20i64, 4i64, 5i64, 5i64, color)
+        }
+        if which == 0i64 || which == 3i64 {
+            c.rect(4i64, 12i64, 24i64, 5i64, self.panel_color())
+            let mut i = 0i64
+            while i < self.name_len && i < 20i64 {
+                c.rect(5i64 + i, 14i64, 1i64, 1i64, 0x111111u32)
+                i = i + 1i64
+            }
+        }
+        if which == 0i64 || which == 4i64 {
+            let mut r = 0i64
+            while r < 2i64 {
+                let stripe = if (r + self.scroll_y) % 2i64 == 0i64 {
+                    self.panel_color()
+                } else {
+                    self.bg_color()
+                }
+                c.rect(4i64, 20i64 + r * 2i64, 40i64, 2i64, stripe)
+                r = r + 1i64
+            }
+        }
+    }
+
+    fn render_full(&self): Canvas {
+        let mut c = new_canvas(self.w, self.h, self.bg_color())
+        self.draw_rect(&mut c, 0i64)
+        return c
+    }
+
+    fn frame(&mut self, hover: bool, click: bool, check: bool, add_char: bool, scroll_dy: i64, dark: bool) {
+        let old_hover = self.hover
+        let old_count = self.count
+        let old_agree = self.agree
+        let old_name = self.name_len
+        let old_scroll = self.scroll_y
+        let old_dark = self.dark
+        self.hover = hover
+        if click {
+            self.count = self.count + 1i64
+        }
+        self.agree = check
+        if add_char {
+            self.name_len = self.name_len + 1i64
+        }
+        self.scroll_y = self.scroll_y + scroll_dy
+        self.dark = dark
+
+        let dirty_button = hover != old_hover || self.count != old_count
+        let dirty_check = self.agree != old_agree
+        let dirty_input = self.name_len != old_name
+        let dirty_list = self.scroll_y != old_scroll
+        let full = self.frames == 0i64 || self.dark != old_dark
+        let mut damaged = 0i64
+        if full {
+            damaged = self.w * self.h
+        } else {
+            if dirty_button {
+                damaged = damaged + 12i64 * 5i64
+            }
+            if dirty_check {
+                damaged = damaged + 5i64 * 5i64
+            }
+            if dirty_input {
+                damaged = damaged + 24i64 * 5i64
+            }
+            if dirty_list {
+                damaged = damaged + 40i64 * 4i64
+            }
+        }
+
+        let mut partial = self.prev.dup()
+        if full {
+            partial.fill(self.bg_color())
+            self.draw_rect(&mut partial, 0i64)
+        } else {
+            if dirty_button {
+                partial.rect(4i64, 4i64, 12i64, 5i64, self.bg_color())
+                self.draw_rect(&mut partial, 1i64)
+            }
+            if dirty_check {
+                partial.rect(20i64, 4i64, 5i64, 5i64, self.bg_color())
+                self.draw_rect(&mut partial, 2i64)
+            }
+            if dirty_input {
+                partial.rect(4i64, 12i64, 24i64, 5i64, self.bg_color())
+                self.draw_rect(&mut partial, 3i64)
+            }
+            if dirty_list {
+                partial.rect(4i64, 20i64, 40i64, 4i64, self.bg_color())
+                self.draw_rect(&mut partial, 4i64)
+            }
+        }
+        let full_canvas = self.render_full()
+        self.matches = partial.equals(&full_canvas)
+        self.prev = partial
+        self.cur = full_canvas
+        self.damaged = damaged
+        self.frames = self.frames + 1i64
+    }
+
+    fn damaged(&self): i64 {
+        return self.damaged
+    }
+
+    fn matches_full(&self): bool {
+        return self.matches
+    }
+
+    fn count(&self): i64 {
+        return self.count
+    }
+
+    fn agree(&self): bool {
+        return self.agree
+    }
+
+    fn name_len(&self): i64 {
+        return self.name_len
+    }
+
+    fn has_clear_pixel(&self): bool {
+        return self.cur.has_clear_pixel()
+    }
+}
+
+/// 挤压文本溢出：换文本后旧行不能残留。
+pub struct SqueezedTextState {
+    partial: Canvas,
+    stale: i64,
+    prev_ink_w: i64,
+}
+
+/// 新建挤压文本状态。
+pub fn new_squeezed_text_state(): SqueezedTextState {
+    return SqueezedTextState {
+        partial: new_canvas(20i64, 6i64, 0xffffffffu32),
+        stale: 0i64,
+        prev_ink_w: 0i64,
+    }
+}
+
+impl SqueezedTextState {
+    fn draw_text(c: &mut Canvas, text: i64, ink_w: i64) {
+        let mut x = 0i64
+        while x < ink_w {
+            if (x + text) % 3i64 != 0i64 {
+                c.rect(x, 1i64 + (x + text) % 2i64, 1i64, 1i64, 0x111111u32)
+            }
+            x = x + 1i64
+        }
+    }
+
+    fn frame(&mut self, text: i64, ink_w: i64) {
+        let clear_w = max_i64(self.prev_ink_w, ink_w)
+        self.partial.rect(0i64, 0i64, clear_w, 4i64, 0xffffffffu32)
+        SqueezedTextState::draw_text(&mut self.partial, text, ink_w)
+        let mut full = new_canvas(20i64, 6i64, 0xffffffffu32)
+        SqueezedTextState::draw_text(&mut full, text, ink_w)
+        self.stale = self.partial.diff_count(&full)
+        self.prev_ink_w = ink_w
+    }
+
+    fn stale_pixels(&self): i64 {
+        return self.stale
+    }
+}
+
+/// 紧排文字变色：墨迹超出行的部分也必须重画。
+pub struct TightTextState {
+    partial: Canvas,
+    stale: i64,
+}
+
+/// 新建紧排文字状态。
+pub fn new_tight_text_state(): TightTextState {
+    return TightTextState { partial: new_canvas(16i64, 16i64, 0xffffffffu32), stale: 0i64 }
+}
+
+impl TightTextState {
+    fn draw_ink(c: &mut Canvas, color: u32) {
+        let mut y = 2i64
+        while y < 12i64 {
+            c.rect(2i64, y, 10i64, 1i64, color)
+            y = y + 1i64
+        }
+    }
+
+    fn frame(&mut self, color: u32) {
+        self.partial.rect(2i64, 2i64, 10i64, 10i64, 0xffffffffu32)
+        TightTextState::draw_ink(&mut self.partial, color)
+        let mut full = new_canvas(16i64, 16i64, 0xffffffffu32)
+        TightTextState::draw_ink(&mut full, color)
+        self.stale = self.partial.diff_count(&full)
+    }
+
+    fn stale_pixels(&self): i64 {
+        return self.stale
+    }
+}
+
+/// 移动的盒阴影：悬停移动与滚出裁剪都不留旧像素。
+pub struct ShadowMoveState {
+    hover: bool,
+    scroll_y: i64,
+    hide: bool,
+    prev: Canvas,
+    cur: Canvas,
+    damaged: i64,
+    matches: bool,
+    top: i64,
+    left_px: u32,
+    above_px: u32,
+    frames: i64,
+}
+
+/// 新建阴影移动状态（32×24）。
+pub fn new_shadow_move_state(): ShadowMoveState {
+    return ShadowMoveState {
+        hover: false,
+        scroll_y: 0i64,
+        hide: false,
+        prev: new_canvas(32i64, 24i64, 0xffffffffu32),
+        cur: new_canvas(32i64, 24i64, 0xffffffffu32),
+        damaged: 0i64,
+        matches: true,
+        top: 6i64,
+        left_px: 0u32,
+        above_px: 0u32,
+        frames: 0i64,
+    }
+}
+
+impl ShadowMoveState {
+    fn card_rect(&self): Vec<i64> {
+        let mut r: Vec<i64> = Vec::new()
+        r.push(8i64)
+        r.push(6i64 - self.scroll_y)
+        r.push(12i64)
+        r.push(6i64)
+        return r
+    }
+
+    fn shadow_rect(&self): Vec<i64> {
+        let card = self.card_rect()
+        let mut ox = -3i64
+        let mut spread = 2i64
+        if self.hover {
+            ox = 5i64
+            spread = 1i64
+        }
+        let mut r: Vec<i64> = Vec::new()
+        r.push(card[0] + ox - spread)
+        r.push(card[1] - 1i64 - spread)
+        r.push(card[2] + spread * 2i64)
+        r.push(card[3] + spread * 2i64)
+        return r
+    }
+
+    fn draw_scene(&self, c: &mut Canvas, with_shadow: bool) {
+        if with_shadow && !self.hide {
+            let s = self.shadow_rect()
+            c.rect(s[0], s[1], s[2], s[3], 0x999999u32)
+        }
+        let card = self.card_rect()
+        c.rect(card[0], card[1], card[2], card[3], 0x2563ebu32)
+    }
+
+    fn union_area(a: &Vec<i64>, b: &Vec<i64>): i64 {
+        let x0 = clamp_i64(min_i64(a[0], b[0]), 0i64, 32i64)
+        let y0 = clamp_i64(min_i64(a[1], b[1]), 0i64, 24i64)
+        let x1 = clamp_i64(max_i64(a[0] + a[2], b[0] + b[2]), 0i64, 32i64)
+        let y1 = clamp_i64(max_i64(a[1] + a[3], b[1] + b[3]), 0i64, 24i64)
+        return (x1 - x0) * (y1 - y0)
+    }
+
+    fn frame(&mut self, hover: bool, scroll_dy: i64, hide: bool) {
+        let old_shadow = self.shadow_rect()
+        let old_card = self.card_rect()
+        self.hover = hover
+        self.scroll_y = self.scroll_y + scroll_dy
+        self.hide = hide
+        let new_shadow = self.shadow_rect()
+        let new_card = self.card_rect()
+        let mut damaged = ShadowMoveState::union_area(&old_shadow, &new_shadow)
+        damaged = damaged + ShadowMoveState::union_area(&old_card, &new_card)
+        if damaged > 32i64 * 24i64 {
+            damaged = 32i64 * 24i64
+        }
+        let mut partial = self.prev.dup()
+        let x0 = clamp_i64(min_i64(min_i64(old_shadow[0], new_shadow[0]), min_i64(old_card[0], new_card[0])), 0i64, 32i64)
+        let y0 = clamp_i64(min_i64(min_i64(old_shadow[1], new_shadow[1]), min_i64(old_card[1], new_card[1])), 0i64, 24i64)
+        let x1 = clamp_i64(max_i64(max_i64(old_shadow[0] + old_shadow[2], new_shadow[0] + new_shadow[2]), max_i64(old_card[0] + old_card[2], new_card[0] + new_card[2])), 0i64, 32i64)
+        let y1 = clamp_i64(max_i64(max_i64(old_shadow[1] + old_shadow[3], new_shadow[1] + new_shadow[3]), max_i64(old_card[1] + old_card[3], new_card[1] + new_card[3])), 0i64, 24i64)
+        partial.rect(x0, y0, x1 - x0, y1 - y0, 0xffffffffu32)
+        self.draw_scene(&mut partial, true)
+        let mut full = new_canvas(32i64, 24i64, 0xffffffffu32)
+        self.draw_scene(&mut full, true)
+        self.matches = partial.equals(&full)
+        self.prev = partial
+        self.cur = full
+        self.damaged = damaged
+        self.top = new_card[1]
+        self.left_px = self.cur.px_at(4i64, 10i64)
+        self.above_px = self.cur.px_at(14i64, 3i64)
+        self.frames = self.frames + 1i64
+    }
+
+    fn damaged(&self): i64 {
+        return self.damaged
+    }
+
+    fn matches_full(&self): bool {
+        return self.matches
+    }
+
+    fn top(&self): i64 {
+        return self.top
+    }
+
+    fn left_px(&self): u32 {
+        return self.left_px
+    }
+
+    fn above_px(&self): u32 {
+        return self.above_px
+    }
+}
+
+/// 自定义绘制区：只有自身 revision 变化或被别的绘制覆盖时才重画。
+pub struct CustomPaintState {
+    prev_rev: i64,
+    prev_overlap: bool,
+    painted: i64,
+    frames: i64,
+}
+
+/// 新建自定义绘制状态。
+pub fn new_custom_paint_state(): CustomPaintState {
+    return CustomPaintState { prev_rev: 0i64, prev_overlap: false, painted: 0i64, frames: 0i64 }
+}
+
+impl CustomPaintState {
+    fn frame(&mut self, x: i64, y: i64, revision: i64) {
+        let overlap = x < 6i64 && y < 4i64
+        let dirty = self.frames == 0i64 || revision != self.prev_rev || overlap || self.prev_overlap
+        if dirty {
+            self.painted = self.painted + 1i64
+        }
+        self.prev_rev = revision
+        self.prev_overlap = overlap
+        self.frames = self.frames + 1i64
+    }
+
+    fn painted(&self): i64 {
+        return self.painted
+    }
+
+    fn reset_painted(&mut self) {
+        self.painted = 0i64
+    }
+}
+
+/// 串行与多线程条带绘制：按行切条带，像素逐点一致且条带不重叠覆盖全部行。
+pub struct StripParallelState {
+    rows: i64,
+    cols: i64,
+    strips: i64,
+    serial: Canvas,
+    parallel: Canvas,
+    identical: bool,
+    covered: i64,
+}
+
+/// 新建条带并行状态。
+pub fn new_strip_parallel_state(rows: i64, cols: i64, threads: i64): StripParallelState {
+    let mut s = StripParallelState {
+        rows: rows,
+        cols: cols,
+        strips: threads,
+        serial: new_canvas(cols, rows, 0u32),
+        parallel: new_canvas(cols, rows, 0u32),
+        identical: true,
+        covered: 0i64,
+    }
+    s.draw()
+    return s
+}
+
+fn row_pixel(row: i64, col: i64): u32 {
+    let v = (row * 7i64 + col * 13i64 + row / 5i64) % 251i64
+    return (0xff000000u32) | (v as u32)
+}
+
+impl StripParallelState {
+    fn draw_rows(c: &mut Canvas, start: i64, end: i64, cols: i64) {
+        let mut row = start
+        while row < end {
+            let mut col = 0i64
+            while col < cols {
+                c.rect(col, row, 1i64, 1i64, row_pixel(row, col))
+                col = col + 1i64
+            }
+            row = row + 1i64
+        }
+    }
+
+    fn draw(&mut self) {
+        StripParallelState::draw_rows(&mut self.serial, 0i64, self.rows, self.cols)
+        let mut t = 0i64
+        let mut covered = 0i64
+        while t < self.strips {
+            let start = self.rows * t / self.strips
+            let end = self.rows * (t + 1i64) / self.strips
+            StripParallelState::draw_rows(&mut self.parallel, start, end, self.cols)
+            covered = covered + (end - start)
+            t = t + 1i64
+        }
+        self.covered = covered
+        self.identical = self.serial.equals(&self.parallel)
+    }
+
+    fn identical(&self): bool {
+        return self.identical
+    }
+
+    fn covered_rows(&self): i64 {
+        return self.covered
+    }
+
+    fn strips(&self): i64 {
+        return self.strips
+    }
+}

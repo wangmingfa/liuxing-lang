@@ -891,7 +891,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     let mut ci: usize = 0
     while ci < sn2 {
         let sh = state.shortcuts[ci]
-        if sh.copies() && sc.copyable && sc.text.len() > 0 {
+        if sh.copies() && sc.copyable && sc.text.len() > 0 && state.preedit.len() == 0 {
             state.clipboard = sc.text
             state.copied = true
             state.clipboard_write(sc.text)
@@ -2521,6 +2521,9 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     let old_text = cur
     let old_anchor = anchor
     let old_caret = caret
+    // 输入法组合期间所有编辑键/导航键/粘贴/剪切/全选都不执行（对齐 cpui：IME 消费按键，
+    // 已提交文本、光标与选区保持不变）。
+    let composing = state.preedit.len() > 0
     let mut did_type = false
     let mut did_delete = false
     let mut did_paste = false
@@ -2560,7 +2563,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 Option::None => {}
             }
         }
-        if sh.select_all() {
+        if sh.select_all() && !composing {
             anchor = 0usize
             caret = cur.len()
             claim_shortcut(&mut * state, sh)
@@ -2569,16 +2572,16 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     }
     // 粘贴文本（快捷键或 Event::Paste；未注入文本且装了宿主桥时读系统剪贴板）。
     let mut paste_text = ""
-    if state.pasted && !read_only {
+    if state.pasted && !read_only && !composing {
         paste_text = state.text
         if paste_text.len() == 0 && state.clipboard_bridged {
             paste_text = state.clipboard_read()
         }
         paste_text = normalize_newlines(paste_text, multiline)
     }
-    // 按键按到达顺序处理。
+    // 按键按到达顺序处理；输入法组合期间按键由 IME 消费，不进入编辑处理。
     let shift = state.shift
-    let kn = state.keys.len()
+    let kn = if composing { 0usize } else { state.keys.len() }
     let mut ki: usize = 0
     while ki < kn {
         let kk = state.keys[ki]
@@ -2942,12 +2945,12 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     let mut ci: usize = 0
     while ci < sn2 {
         let sh = state.shortcuts[ci]
-        if sh.pastes() && !read_only {
+        if sh.pastes() && !read_only && !composing {
             claim_shortcut(&mut * state, sh)
         }
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
-        if sh.cuts() && e > s && !password && !read_only {
+        if sh.cuts() && e > s && !password && !read_only && !composing {
             state.goal_col = Option::None
             let picked = cur[s..e]
             state.clipboard = picked

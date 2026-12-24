@@ -1,0 +1,525 @@
+// 浮动面板状态机（对照 cpui floating_panel.rs 核心语义）：浮在窗口上、按住标题栏拖动
+// 跟随指针并夹在窗口边距内、按四边与四角把手缩放（对角固定、最小 160x96）、
+// 聚焦标题栏后方向键移动或 Shift+方向键缩放 16px、窗口缩小时贴边面板跟随收缩、
+// 关闭按钮通知应用。
+
+/// 边缘抓取区向面板内延伸的深度。
+pub fn floating_edge(): f32 {
+    return 4.0f32
+}
+
+/// 角抓取区沿两条边的长度。
+pub fn floating_corner(): f32 {
+    return 12.0f32
+}
+
+/// 未指定宽度时的默认面板宽度。
+pub fn floating_width(): f32 {
+    return 280.0f32
+}
+
+/// 面板最小宽度。
+pub fn floating_min_w(): f32 {
+    return 160.0f32
+}
+
+/// 面板最小高度。
+pub fn floating_min_h(): f32 {
+    return 96.0f32
+}
+
+/// 面板与窗口边缘之间的留白（layout 的 FLOAT_GAP）。
+pub fn floating_gap(): f32 {
+    return 4.0f32
+}
+
+/// 方向键每步移动/缩放的距离（与 resizable 的 STEP 一致）。
+pub fn floating_step(): f32 {
+    return 16.0f32
+}
+
+/// 标题栏高度（主题 control_height）。
+pub fn floating_title_h(): f32 {
+    return 32.0f32
+}
+
+/// 面板的八个缩放把手：n/s/w/e 为四条边，nw/se/ne/sw 为四个角。
+pub copy enum FloatingHandle {
+    N,
+    S,
+    W,
+    E,
+    Nw,
+    Se,
+    Ne,
+    Sw,
+}
+
+/// 把手在 x 轴上的方向：-1 左边、1 右边、0 不缩放 x。
+pub fn handle_sx(handle: FloatingHandle): i64 {
+    match handle {
+        FloatingHandle::W => { return -1i64 }
+        FloatingHandle::E => { return 1i64 }
+        FloatingHandle::Nw => { return -1i64 }
+        FloatingHandle::Sw => { return -1i64 }
+        FloatingHandle::Ne => { return 1i64 }
+        FloatingHandle::Se => { return 1i64 }
+        _ => { return 0i64 }
+    }
+}
+
+/// 把手在 y 轴上的方向：-1 上边、1 下边、0 不缩放 y。
+pub fn handle_sy(handle: FloatingHandle): i64 {
+    match handle {
+        FloatingHandle::N => { return -1i64 }
+        FloatingHandle::S => { return 1i64 }
+        FloatingHandle::Nw => { return -1i64 }
+        FloatingHandle::Ne => { return -1i64 }
+        FloatingHandle::Sw => { return 1i64 }
+        FloatingHandle::Se => { return 1i64 }
+        _ => { return 0i64 }
+    }
+}
+
+/// 把手名（与 cpui HANDLES 表一致）。
+pub fn handle_name(handle: FloatingHandle): str {
+    match handle {
+        FloatingHandle::N => { return "n" }
+        FloatingHandle::S => { return "s" }
+        FloatingHandle::W => { return "w" }
+        FloatingHandle::E => { return "e" }
+        FloatingHandle::Nw => { return "nw" }
+        FloatingHandle::Se => { return "se" }
+        FloatingHandle::Ne => { return "ne" }
+        FloatingHandle::Sw => { return "sw" }
+    }
+    return ""
+}
+
+/// 悬停在把手上的光标形状。
+pub fn handle_cursor(handle: FloatingHandle): str {
+    match handle {
+        FloatingHandle::N => { return "resize-vertical" }
+        FloatingHandle::S => { return "resize-vertical" }
+        FloatingHandle::W => { return "resize-horizontal" }
+        FloatingHandle::E => { return "resize-horizontal" }
+        FloatingHandle::Nw => { return "resize-nwse" }
+        FloatingHandle::Se => { return "resize-nwse" }
+        FloatingHandle::Ne => { return "resize-nesw" }
+        FloatingHandle::Sw => { return "resize-nesw" }
+    }
+    return "default"
+}
+
+fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+/// 面板一条边的终点移动 `delta` 后的长度：至少 `min`，且不越过窗口右边距。
+fn stretch_end(from: f32, length: f32, delta: f32, min: f32, window: f32): f32 {
+    let hi_raw = window - floating_gap() - from
+    let hi = if hi_raw < min { min } else { hi_raw }
+    return clamp_f(length + delta, min, hi)
+}
+
+/// 把面板左上角夹在窗口内（四边留 `floating_gap`）。
+fn inside_x(at: f32, extent: f32, window: f32): f32 {
+    let hi = window - floating_gap() - extent
+    let capped = if at < hi { at } else { hi }
+    if capped > floating_gap() {
+        return capped
+    }
+    return floating_gap()
+}
+
+fn inside_y(at: f32, extent: f32, window: f32): f32 {
+    let hi = window - floating_gap() - extent
+    let capped = if at < hi { at } else { hi }
+    if capped > floating_gap() {
+        return capped
+    }
+    return floating_gap()
+}
+
+/// 浮动面板状态：位置、尺寸、窗口、焦点、拖拽/缩放进度与关闭计数。
+pub struct FloatingPanelState {
+    pub at_x: f32,
+    pub at_y: f32,
+    pub size_w: f32,
+    pub size_h: f32,
+    pub window_w: f32,
+    pub window_h: f32,
+    pub min_w: f32,
+    pub min_h: f32,
+    /// 面板是否显示（应用据此决定是否继续声明它）。
+    pub open: bool,
+    /// 标题栏是否持有焦点（方向键移动/Shift 缩放的前提）。
+    pub focused: bool,
+    /// 本帧是否刚点了关闭（供应用做后续清理）。
+    pub closed_now: bool,
+    /// 累计被关闭的次数。
+    pub closed_count: i64,
+    /// 位置或尺寸被用户改动的次数。
+    pub changes: i64,
+    /// 是否正按住标题栏拖动。
+    dragging_title: bool,
+    grab_x: f32,
+    grab_y: f32,
+    /// 是否正按住某个缩放把手。
+    resizing: bool,
+    resize_sx: i64,
+    resize_sy: i64,
+    start_x: f32,
+    start_y: f32,
+    start_w: f32,
+    start_h: f32,
+    from_x: f32,
+    from_y: f32,
+}
+
+impl FloatingPanelState {
+    fn new(window_w: f32, window_h: f32): FloatingPanelState {
+        return FloatingPanelState {
+            at_x: 0.0f32,
+            at_y: 0.0f32,
+            size_w: floating_width(),
+            size_h: floating_min_h(),
+            window_w: window_w,
+            window_h: window_h,
+            min_w: floating_min_w(),
+            min_h: floating_min_h(),
+            open: true,
+            focused: false,
+            closed_now: false,
+            closed_count: 0i64,
+            changes: 0i64,
+            dragging_title: false,
+            grab_x: 0.0f32,
+            grab_y: 0.0f32,
+            resizing: false,
+            resize_sx: 0i64,
+            resize_sy: 0i64,
+            start_x: 0.0f32,
+            start_y: 0.0f32,
+            start_w: 0.0f32,
+            start_h: 0.0f32,
+            from_x: 0.0f32,
+            from_y: 0.0f32,
+        }
+    }
+
+    /// 设置面板位置（不夹取，用于恢复上次保存的位置）。
+    fn set_at(&mut self, x: f32, y: f32) {
+        self.at_x = x
+        self.at_y = y
+    }
+
+    /// 设置面板尺寸（不小于最小尺寸）。
+    fn set_size(&mut self, w: f32, h: f32) {
+        let mw = self.min_w
+        let mh = self.min_h
+        self.size_w = if w < mw { mw } else { w }
+        self.size_h = if h < mh { mh } else { h }
+    }
+
+    /// 窗口尺寸变化：贴边面板随窗口收缩/放大后仍留在边距内。
+    fn set_window(&mut self, w: f32, h: f32) {
+        self.window_w = w
+        self.window_h = h
+        let nx = inside_x(self.at_x, self.size_w, w)
+        let ny = inside_y(self.at_y, self.size_h, h)
+        if nx != self.at_x || ny != self.at_y {
+            self.at_x = nx
+            self.at_y = ny
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    /// 标题栏中心 x（拖动起点/点击聚焦用）。
+    fn title_bar_x(&self): f32 {
+        return self.at_x + self.size_w / 2.0f32
+    }
+
+    /// 标题栏中心 y。
+    fn title_bar_y(&self): f32 {
+        return self.at_y + floating_title_h() / 2.0f32
+    }
+
+    /// 内容视口顶部 y：紧贴标题栏下方。
+    fn viewport_y(&self): f32 {
+        return self.at_y + floating_title_h()
+    }
+
+    /// 内容视口高度：面板高度减去标题栏。
+    fn viewport_h(&self): f32 {
+        let h = self.size_h - floating_title_h()
+        if h < 0.0f32 {
+            return 0.0f32
+        }
+        return h
+    }
+
+    /// 内容视口是否完整落在面板内（标题栏不遮挡内容）。
+    fn viewport_inside(&self): bool {
+        return self.viewport_y() >= self.at_y + floating_title_h()
+    }
+
+    /// 点击标题栏：聚焦（显示焦点环并接受方向键）。
+    fn click_title(&mut self) {
+        if !self.open {
+            return
+        }
+        self.focused = true
+    }
+
+    /// 在标题栏上按下：记录抓取偏移，使面板不跳到指针位置。
+    fn press_title(&mut self, pointer_x: f32, pointer_y: f32) {
+        if !self.open {
+            return
+        }
+        self.focused = true
+        self.dragging_title = true
+        self.grab_x = pointer_x - self.at_x
+        self.grab_y = pointer_y - self.at_y
+    }
+
+    /// 按住标题栏拖动到指针位置：按抓取偏移移动并夹在窗口内。
+    fn drag_title(&mut self, pointer_x: f32, pointer_y: f32) {
+        if !self.dragging_title {
+            return
+        }
+        let nx = inside_x(pointer_x - self.grab_x, self.size_w, self.window_w)
+        let ny = inside_y(pointer_y - self.grab_y, self.size_h, self.window_h)
+        if nx != self.at_x || ny != self.at_y {
+            self.at_x = nx
+            self.at_y = ny
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    /// 在把手上按下：记录起始位置/尺寸与指针起点。
+    fn press_handle(&mut self, handle: FloatingHandle, pointer_x: f32, pointer_y: f32) {
+        if !self.open {
+            return
+        }
+        self.resizing = true
+        self.resize_sx = handle_sx(handle)
+        self.resize_sy = handle_sy(handle)
+        self.start_x = self.at_x
+        self.start_y = self.at_y
+        self.start_w = self.size_w
+        self.start_h = self.size_h
+        self.from_x = pointer_x
+        self.from_y = pointer_y
+    }
+
+    /// 按住把手拖动到指针位置：被拖的边跟到指针、对边不动，夹在最小尺寸与窗口内。
+    fn drag_handle(&mut self, pointer_x: f32, pointer_y: f32) {
+        if !self.resizing {
+            return
+        }
+        let dx = pointer_x - self.from_x
+        let dy = pointer_y - self.from_y
+        let old_x = self.at_x
+        let old_y = self.at_y
+        let old_w = self.size_w
+        let old_h = self.size_h
+        if self.resize_sx == 1i64 {
+            self.at_x = self.start_x
+            self.size_w = stretch_end(self.start_x, self.start_w, dx, self.min_w, self.window_w)
+        } else if self.resize_sx == -1i64 {
+            let end = self.start_x + self.start_w
+            let lo = floating_gap()
+            let hi_raw = end - self.min_w
+            let hi = if hi_raw < lo { lo } else { hi_raw }
+            let start = clamp_f(self.start_x + dx, lo, hi)
+            self.at_x = start
+            self.size_w = end - start
+        } else {
+            self.at_x = self.start_x
+            self.size_w = self.start_w
+        }
+        if self.resize_sy == 1i64 {
+            self.at_y = self.start_y
+            self.size_h = stretch_end(self.start_y, self.start_h, dy, self.min_h, self.window_h)
+        } else if self.resize_sy == -1i64 {
+            let end = self.start_y + self.start_h
+            let lo = floating_gap()
+            let hi_raw = end - self.min_h
+            let hi = if hi_raw < lo { lo } else { hi_raw }
+            let start = clamp_f(self.start_y + dy, lo, hi)
+            self.at_y = start
+            self.size_h = end - start
+        } else {
+            self.at_y = self.start_y
+            self.size_h = self.start_h
+        }
+        if self.at_x != old_x || self.at_y != old_y || self.size_w != old_w || self.size_h != old_h {
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    /// 松开标题栏或把手。
+    fn release(&mut self) {
+        self.dragging_title = false
+        self.resizing = false
+        self.resize_sx = 0i64
+        self.resize_sy = 0i64
+    }
+
+    /// 方向键：聚焦时移动面板（Shift 时改为缩放），每步 16px。
+    fn key_step(&mut self, dx: f32, dy: f32, shift: bool) {
+        if !self.open || !self.focused {
+            return
+        }
+        if shift {
+            let nw = stretch_end(self.at_x, self.size_w, dx, self.min_w, self.window_w)
+            let nh = stretch_end(self.at_y, self.size_h, dy, self.min_h, self.window_h)
+            if nw != self.size_w || nh != self.size_h {
+                self.size_w = nw
+                self.size_h = nh
+                self.changes = self.changes + 1i64
+            }
+            return
+        }
+        let nx = inside_x(self.at_x + dx, self.size_w, self.window_w)
+        let ny = inside_y(self.at_y + dy, self.size_h, self.window_h)
+        if nx != self.at_x || ny != self.at_y {
+            self.at_x = nx
+            self.at_y = ny
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    fn key_left(&mut self, shift: bool) {
+        let step = floating_step()
+        self.key_step(-step, 0.0f32, shift)
+    }
+
+    fn key_right(&mut self, shift: bool) {
+        let step = floating_step()
+        self.key_step(step, 0.0f32, shift)
+    }
+
+    fn key_up(&mut self, shift: bool) {
+        let step = floating_step()
+        self.key_step(0.0f32, -step, shift)
+    }
+
+    fn key_down(&mut self, shift: bool) {
+        let step = floating_step()
+        self.key_step(0.0f32, step, shift)
+    }
+
+    /// 点关闭按钮：面板关闭并通知应用（下一帧 `begin_frame` 清除 closed_now）。
+    fn click_close(&mut self) {
+        if !self.open {
+            return
+        }
+        self.open = false
+        self.closed_now = true
+        self.closed_count = self.closed_count + 1i64
+        self.focused = false
+        self.dragging_title = false
+        self.resizing = false
+    }
+
+    /// 当前帧开始：清掉上一帧的 closed_now。
+    fn begin_frame(&mut self) {
+        self.closed_now = false
+    }
+
+    /// 指针是否落在某个把手的抓取区内（边在角之间、角沿两边各 12px）。
+    fn handle_hit(handle: FloatingHandle, local_x: f32, local_y: f32, w: f32, h: f32): bool {
+        let sx = handle_sx(handle)
+        let sy = handle_sy(handle)
+        let corner = sx != 0i64 && sy != 0i64
+        let hw = if corner { floating_corner() } else { floating_edge() }
+        let hh = if corner { floating_corner() } else { floating_edge() }
+        let c = floating_corner()
+        let x_ok = if sx == -1i64 {
+            local_x >= 0.0f32 && local_x <= hw
+        } else if sx == 1i64 {
+            local_x <= w && local_x >= w - hw
+        } else {
+            local_x >= c && local_x <= w - c
+        }
+        let y_ok = if sy == -1i64 {
+            local_y >= 0.0f32 && local_y <= hh
+        } else if sy == 1i64 {
+            local_y <= h && local_y >= h - hh
+        } else {
+            local_y >= c && local_y <= h - c
+        }
+        return x_ok && y_ok
+    }
+
+    /// 指针落在哪个把手上：返回 0..7（n/s/w/e/nw/se/ne/sw），不在任何把手上返回 -1。
+    fn handle_at(&self, pointer_x: f32, pointer_y: f32): i64 {
+        let lx = pointer_x - self.at_x
+        let ly = pointer_y - self.at_y
+        let w = self.size_w
+        let h = self.size_h
+        if FloatingPanelState::handle_hit(FloatingHandle::N, lx, ly, w, h) {
+            return 0i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::S, lx, ly, w, h) {
+            return 1i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::W, lx, ly, w, h) {
+            return 2i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::E, lx, ly, w, h) {
+            return 3i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::Nw, lx, ly, w, h) {
+            return 4i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::Se, lx, ly, w, h) {
+            return 5i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::Ne, lx, ly, w, h) {
+            return 6i64
+        }
+        if FloatingPanelState::handle_hit(FloatingHandle::Sw, lx, ly, w, h) {
+            return 7i64
+        }
+        return -1i64
+    }
+
+    /// 指针在面板上的光标形状：命中把手返回对应缩放光标，否则默认。
+    fn cursor_at(&self, pointer_x: f32, pointer_y: f32): str {
+        let hit = self.handle_at(pointer_x, pointer_y)
+        if hit == 0i64 {
+            return handle_cursor(FloatingHandle::N)
+        }
+        if hit == 1i64 {
+            return handle_cursor(FloatingHandle::S)
+        }
+        if hit == 2i64 {
+            return handle_cursor(FloatingHandle::W)
+        }
+        if hit == 3i64 {
+            return handle_cursor(FloatingHandle::E)
+        }
+        if hit == 4i64 {
+            return handle_cursor(FloatingHandle::Nw)
+        }
+        if hit == 5i64 {
+            return handle_cursor(FloatingHandle::Se)
+        }
+        if hit == 6i64 {
+            return handle_cursor(FloatingHandle::Ne)
+        }
+        if hit == 7i64 {
+            return handle_cursor(FloatingHandle::Sw)
+        }
+        return "default"
+    }
+}

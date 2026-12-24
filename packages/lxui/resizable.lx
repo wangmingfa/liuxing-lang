@@ -1,0 +1,217 @@
+// 可调整分栏状态机（对照 cpui resizable.rs 核心语义）：1px 分隔线 + 两侧 2px 抓取区、
+// 拖拽把手不跳到指针、min/max 与其余面板最小留白（min_rest）、size_second 让第二面板定尺寸、
+// 方向键每步 16px 与 Home/End 到极限、键盘聚焦才显示焦点环。
+
+/// 把手抓取区厚度（1px 线 + 两侧各 2px）。
+pub fn handle_size(): f32 {
+    return 5.0f32
+}
+
+fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
+    let mut out = v
+    if out < lo {
+        out = lo
+    }
+    if out > hi {
+        out = hi
+    }
+    return out
+}
+
+/// 分栏状态：应用持有的尺寸、上下限、其余面板留白、方向、拖拽与焦点。
+pub struct ResizableState {
+    /// 应用持有的尺寸（`sized_second` 时是第二面板，否则是第一面板）。
+    pub size: f32,
+    pub min: f32,
+    pub max: f32,
+    pub max_set: bool,
+    pub min_rest: f32,
+    pub min_rest_set: bool,
+    pub vertical: bool,
+    pub sized_second: bool,
+    pub dragging: bool,
+    /// 按下时指针在把手内的偏移，拖拽时保持不跳。
+    pub grab: f32,
+    pub focused: bool,
+    /// 仅键盘到达把手时显示焦点环。
+    pub focus_ring: bool,
+    /// 方向键每步距离。
+    pub step: f32,
+    pub changes: i64,
+}
+
+impl ResizableState {
+    fn new(size: f32): ResizableState {
+        return ResizableState {
+            size: size,
+            min: 0.0f32,
+            max: 0.0f32,
+            max_set: false,
+            min_rest: 0.0f32,
+            min_rest_set: false,
+            vertical: false,
+            sized_second: false,
+            dragging: false,
+            grab: 2.5f32,
+            focused: false,
+            focus_ring: false,
+            step: 16.0f32,
+            changes: 0i64,
+        }
+    }
+
+    fn set_vertical(&mut self) {
+        self.vertical = true
+    }
+
+    fn set_size_second(&mut self) {
+        self.sized_second = true
+    }
+
+    fn set_min(&mut self, v: f32) {
+        self.min = v
+    }
+
+    fn set_max(&mut self, v: f32) {
+        self.max = v
+        self.max_set = true
+    }
+
+    fn set_min_rest(&mut self, v: f32) {
+        self.min_rest = v
+        self.min_rest_set = true
+    }
+
+    /// 上限：max 还要给其余面板留出 `min_rest`（未设时同 `min`）与把手厚度。
+    fn limit(&self, extent: f32): f32 {
+        let rest_min = if self.min_rest_set { self.min_rest } else { self.min }
+        let room = extent - handle_size() - rest_min
+        let mut lim = room
+        if self.max_set && self.max < lim {
+            lim = self.max
+        }
+        if lim < self.min {
+            lim = self.min
+        }
+        return lim
+    }
+
+    /// 实际显示的尺寸（夹在 min..limit；不写回应用值）。
+    fn shown(&self, extent: f32): f32 {
+        return clamp_f(self.size, self.min, self.limit(extent))
+    }
+
+    /// 分隔线沿轴位置：第一面板定尺寸时等于 shown，第二面板定尺寸时从另一端算。
+    fn divider_pos(&self, extent: f32): f32 {
+        let shown = self.shown(extent)
+        if self.sized_second {
+            return extent - handle_size() - shown
+        }
+        return shown
+    }
+
+    /// 第二面板起点（分隔线 + 把手厚度）。
+    fn second_pos(&self, extent: f32): f32 {
+        return self.divider_pos(extent) + handle_size()
+    }
+
+    fn first_size(&self, extent: f32): f32 {
+        let shown = self.shown(extent)
+        if self.sized_second {
+            return extent - handle_size() - shown
+        }
+        return shown
+    }
+
+    fn second_size(&self, extent: f32): f32 {
+        let shown = self.shown(extent)
+        if self.sized_second {
+            return shown
+        }
+        return extent - handle_size() - shown
+    }
+
+    /// 键盘到达把手：显示焦点环。
+    fn focus_from_keyboard(&mut self) {
+        self.focused = true
+        self.focus_ring = true
+    }
+
+    /// 点击把手：取得焦点但不显示焦点环。
+    fn focus_from_click(&mut self) {
+        self.focused = true
+        self.focus_ring = false
+    }
+
+    /// 在把手上按下：记录抓取偏移（`pointer_along` 与 `handle_start` 均为沿轴坐标）。
+    fn begin_drag(&mut self, pointer_along: f32, handle_start: f32) {
+        self.dragging = true
+        self.grab = pointer_along - handle_start
+        self.focus_from_click()
+    }
+
+    /// 拖拽到指针位置：按抓取偏移还原分隔线位置并夹到极限，返回应用尺寸是否变化。
+    fn drag_to(&mut self, pointer_along: f32, pane_start: f32, extent: f32): bool {
+        if !self.dragging {
+            return false
+        }
+        let divider = pointer_along - pane_start - self.grab
+        let value = if self.sized_second {
+            extent - handle_size() - divider
+        } else {
+            divider
+        }
+        return self.apply(value, extent)
+    }
+
+    fn end_drag(&mut self) {
+        self.dragging = false
+    }
+
+    /// 写入应用尺寸（仅当夹值后与当前不同），返回是否变化。
+    fn apply(&mut self, value: f32, extent: f32): bool {
+        let next = clamp_f(value, self.min, self.limit(extent))
+        if next != self.size {
+            self.size = next
+            self.changes = self.changes + 1i64
+            return true
+        }
+        return false
+    }
+
+    /// 方向键：远离定尺寸面板的方向使其变大（`size_second` 时方向相反）。
+    fn key_step(&mut self, forward: bool, extent: f32): bool {
+        let delta = if self.sized_second { -self.step } else { self.step }
+        let base = clamp_f(self.size, self.min, self.limit(extent))
+        let next = if forward { base + delta } else { base - delta }
+        return self.apply(next, extent)
+    }
+
+    fn key_right(&mut self, extent: f32): bool {
+        return self.key_step(true, extent)
+    }
+
+    fn key_down(&mut self, extent: f32): bool {
+        return self.key_step(true, extent)
+    }
+
+    fn key_left(&mut self, extent: f32): bool {
+        return self.key_step(false, extent)
+    }
+
+    fn key_up(&mut self, extent: f32): bool {
+        return self.key_step(false, extent)
+    }
+
+    /// Home：到最小尺寸。
+    fn key_home(&mut self, extent: f32): bool {
+        let target = self.min
+        return self.apply(target, extent)
+    }
+
+    /// End：到最大尺寸（受其余面板留白限制）。
+    fn key_end(&mut self, extent: f32): bool {
+        let target = self.limit(extent)
+        return self.apply(target, extent)
+    }
+}

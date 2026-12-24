@@ -1,0 +1,97 @@
+// lxui 阶段 8 测试移植：步骤条状态机
+// （对照 cpui steps.rs：steps_are_a_named_list_that_marks_the_current_step_and_those_done_or_failed /
+//  steps_go_across_a_row_or_down_a_column）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_steps/main.lx
+
+use lxui::steps::state_is_current
+use lxui::steps::state_is_done
+use lxui::steps::state_is_upcoming
+use lxui::steps::tone_is_danger
+use lxui::steps::StepsState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("steps check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 命名列表 + 当前步/已完成/失败标记。
+    let mut wiz = StepsState::new(1)
+    let a = wiz.add("Account")
+    let p = wiz.add_desc("Profile", "Name and photo")
+    let r = wiz.add("Review")
+    wiz.set_failed(r, true)
+    check(wiz.list_label() == "Steps", "list name")
+    check(wiz.size_of_set() == 3, "three steps")
+    check(wiz.position_in_set(a) == 0, "account position 0")
+    check(wiz.position_in_set(p) == 1, "profile position 1")
+    check(wiz.a11y_label(a) == "Account, done", "done label")
+    check(!wiz.aria_current(a), "done is not current")
+    check(state_is_done(wiz.state_of(a)), "account done")
+    check(wiz.a11y_label(p) == "Profile", "current label is plain title")
+    check(wiz.aria_current(p), "profile is current")
+    check(state_is_current(wiz.state_of(p)), "profile current")
+    check(wiz.a11y_description(p) == "Name and photo", "profile description")
+    check(wiz.a11y_label(r) == "Review, failed", "failed label")
+    check(tone_is_danger(wiz.tone_of(r)), "failed tone")
+    check(wiz.marker_glyph(a) == "check", "done glyph check")
+    check(wiz.marker_glyph(r) == "cross", "failed glyph cross")
+    check(wiz.marker_glyph(p) == "2", "current glyph number")
+    check(wiz.marker_filled(p), "current marker filled")
+    check(wiz.name_medium(p) && !wiz.name_muted(p), "current name medium")
+
+    // 2. 未到步：弱化、空心、无 aria-current；当前步之后的都算未到。
+    let mut upcoming = StepsState::new(0)
+    upcoming.add("Choose")
+    let pay = upcoming.add("Pay")
+    check(state_is_upcoming(upcoming.state_of(pay)), "pay upcoming")
+    check(upcoming.name_muted(pay), "upcoming muted")
+    check(!upcoming.marker_filled(pay), "upcoming hollow")
+    check(upcoming.marker_glyph(pay) == "2", "upcoming number")
+    check(!upcoming.aria_current(pay), "upcoming not current")
+    check(upcoming.a11y_label(pay) == "Pay", "upcoming plain label")
+
+    // 3. 当前步超过末步时全部算已完成。
+    let mut past = StepsState::new(3)
+    let last = past.add("Done")
+    check(state_is_done(past.state_of(last)), "past end all done")
+    check(past.a11y_label(last) == "Done, done", "past end label")
+
+    // 4. 失败优先于完成：已完成步被标失败时显示 failed。
+    let mut failed_done = StepsState::new(2)
+    let first = failed_done.add("First")
+    failed_done.set_failed(first, true)
+    check(failed_done.a11y_label(first) == "First, failed", "failed overrides done")
+
+    // 5. 水平一行 / 垂直一列排布。
+    let mut across = StepsState::new(1)
+    across.add("Account")
+    across.add("Profile")
+    across.add("Review")
+    let (x0, y0, w0, h0) = across.item_rect(0, 80.0f32, 24.0f32)
+    let (x2, y2, _, _) = across.item_rect(2, 80.0f32, 24.0f32)
+    check(x2 > x0 + w0, "across moves right")
+    check(y2 == y0, "across same row")
+    check(across.connector_accent(1), "line to current is accent")
+    check(!across.connector_accent(2), "line to upcoming is muted")
+
+    let mut down = StepsState::new(0)
+    down.set_vertical()
+    down.add("Account")
+    down.add("Profile")
+    down.add("Review")
+    let (dx0, dy0, _, dh0) = down.item_rect(0, 120.0f32, 24.0f32)
+    let (dx2, dy2, _, _) = down.item_rect(2, 120.0f32, 24.0f32)
+    check(dy2 > dy0 + dh0, "down moves down")
+    check(dx2 == dx0, "down same column")
+    check(!down.connector_accent(0), "vertical line under current is muted")
+    let mut down_done = StepsState::new(2)
+    down_done.set_vertical()
+    down_done.add("Account")
+    down_done.add("Profile")
+    down_done.add("Review")
+    check(down_done.connector_accent(0), "vertical line under done is accent")
+
+    println("steps=ok")
+}

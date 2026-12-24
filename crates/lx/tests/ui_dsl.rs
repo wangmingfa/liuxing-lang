@@ -525,6 +525,24 @@ fn ui_dsl_typed_forms_errors() {
         "fn main() {\n    let a = ui`<a::/>`\n}\n",
         "LX0362",
     );
+    // 空 `ui` 片段：带类型标注或上下文时得到空 Vec，无上下文交 sema 报 LX0252
+    let empty_ok = r#"struct W { tag: str }
+fn text(c~: str = ""): W { W { tag: c } }
+fn take(xs: Vec<W>): i64 { xs.len() as i64 }
+fn main() {
+    let a: Vec<W> = ui``
+    println(to_string(a.len()))
+    let b: Vec<str> = ui``
+    println(to_string(b.len()))
+    println(to_string(take(ui``)))
+}
+"#;
+    assert_eq!(run_ok("empty-typed", empty_ok), "0\n0\n0\n");
+    check_error(
+        "empty-untyped",
+        "fn main() {\n    let a = ui``\n}\n",
+        "LX0252",
+    );
     // 多个纯 spread 根且没有标签/文本锚定元素类型 → LX0365
     check_error(
         "multi-spread-root",

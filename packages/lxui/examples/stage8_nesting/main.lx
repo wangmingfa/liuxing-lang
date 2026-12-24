@@ -1,0 +1,85 @@
+// lxui 阶段 8 测试移植：嵌套弹层与焦点隔离状态机
+// （对照 cpui nesting.rs：choosing_from_a_select_inside_a_popover_keeps_the_popover_open /
+//  escape_closes_only_the_topmost_popup /
+//  switching_menus_does_not_carry_focus_to_the_same_position /
+//  assistive_technology_focuses_the_table_not_a_row /
+//  a_long_select_list_stays_inside_the_window）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_nesting/main.lx
+
+use lxui::nesting::new_long_list_state
+use lxui::nesting::new_menu_switch_state
+use lxui::nesting::new_nested_popup_state
+use lxui::nesting::new_table_a11y_state
+use lxui::nesting::LongListState
+use lxui::nesting::MenuSwitchState
+use lxui::nesting::NestedPopupState
+use lxui::nesting::TableA11yState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("nesting check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 弹出框里的选择列表选中只关列表，弹出框保持打开；外部点击关闭弹出框。
+    let mut p = new_nested_popup_state()
+    p.open_popover()
+    check(p.is_popover_open(), "popover opens")
+    p.open_select_list()
+    check(p.is_list_expanded(), "the list opens inside the popover")
+    let ok = p.choose(5i64)
+    check(ok && p.value() == 5i64, "the selected value is kept")
+    check(p.option_name(p.value()) == "Fig", "Fig is selected")
+    check(p.is_popover_open(), "the outer popover stays open")
+    check(!p.is_list_expanded(), "the list closes")
+    p.click_outside()
+    check(!p.is_popover_open(), "clicking outside closes the popover")
+
+    // 2. Escape 只关最上层：先关下拉列表，再关对话框。
+    let mut p = new_nested_popup_state()
+    p.open_dialog()
+    check(p.is_dialog_open(), "dialog opens")
+    p.open_select_list()
+    check(p.is_list_expanded(), "dropdown opens")
+    p.escape()
+    check(p.is_dialog_open(), "the first escape only closes the dropdown")
+    check(!p.is_list_expanded(), "dropdown closed")
+    p.escape()
+    check(!p.is_dialog_open(), "the second escape closes the dialog")
+
+    // 3. 菜单栏左右切换不把焦点带到同位置的项。
+    let mut m = new_menu_switch_state()
+    m.tab()
+    m.key_down()
+    m.key_down()
+    check(m.focused() == "Open", "focus is on Open")
+    check(m.open_menu_name() == "File", "File menu open")
+    m.key_right()
+    check(m.open_menu_name() == "Edit", "Edit menu open")
+    check(m.focused() != "Redo", "focus did not land on Redo")
+    check(m.focused() == "Undo", "focus reset to the first item")
+
+    // 4. 无障碍聚焦表格而非行；点击行选中；表格聚焦后方向键移动。
+    let mut t = new_table_a11y_state(3i64)
+    check(!t.a11y_focus("row0"), "rows do not take focus")
+    check(t.a11y_click_row(0i64), "row click accepted")
+    check(t.selected() == 0i64, "row 0 selected")
+    check(t.a11y_focus("table"), "table takes focus")
+    t.key_down()
+    check(t.selected() == 1i64, "arrow moves the selection")
+
+    // 5. 长选择列表留在窗口内，方向键移到末项时滚动揭示它。
+    let mut l = new_long_list_state()
+    l.open_list()
+    check(l.is_open(), "long list opens")
+    check(l.list_top() >= 0.0f32 && l.list_bottom() <= 300.0f32, "the list is inside the window")
+    l.key_up()
+    check(l.focused_item() == 39i64, "Up from outside goes to the last item")
+    check(l.option_name(39i64) == "Option 39", "last option name")
+    check(l.is_item_visible(39i64), "the last item is revealed")
+    let y0 = l.list_top() + 39.0f32 * 28.0f32 - l.scroll()
+    check(y0 >= l.list_top() && y0 + 28.0f32 <= l.list_bottom(), "the last item is inside the list")
+
+    println("nesting=ok")
+}

@@ -1,0 +1,463 @@
+// 交互与滚动状态机演示（对照 cpui 集成测试 interaction.rs）：
+// 点击计数与松开目标、输入聚焦与按字素编辑、点击/轻触他处失焦、虚拟列表可见行与滚动夹取、
+// 滚动到行、变高行与键控列表保持位置、列表重开位置、比视口高的行、滚动入视口、
+// 甩动/接住/滚轮滑行/按下停止/关闭滑行/边缘停止、手势区域与斜向、触控板窗格与手势丢弃、
+// 捏合、覆盖层指针优先、同帧点击计数、重复聚焦空闲、消失滚动区忘偏移、锚定覆盖层跟随与边缘。
+use lxui::interaction::exp_neg_it
+use lxui::interaction::new_anchor_follow_state
+use lxui::interaction::new_click_state
+use lxui::interaction::new_focus_state
+use lxui::interaction::new_idle_focus_state
+use lxui::interaction::new_layer_hit_state
+use lxui::interaction::new_list_scroll_state
+use lxui::interaction::new_nested_gesture_state
+use lxui::interaction::new_pane_gesture_state
+use lxui::interaction::new_pinch_state
+use lxui::interaction::new_scroll_area_lifecycle_state
+use lxui::interaction::new_scroll_physics_state
+use lxui::interaction::new_sheet_gesture_state
+use lxui::interaction::new_unrelated_anchor_state
+use lxui::interaction::new_variable_list_state
+use lxui::interaction::VariableListState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("interaction: " + what)
+    }
+}
+
+fn abs_f(v: f64): f64 {
+    if v < 0.0 {
+        return -v
+    }
+    return v
+}
+
+fn range_ids(start: i64, end: i64): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = start
+    while i < end {
+        out.push(i)
+        i = i + 1i64
+    }
+    return out
+}
+
+fn first_visible_id(v: &VariableListState): i64 {
+    let mut i = 0i64
+    while i < v.id_count() {
+        if v.message_top(i) >= -0.001 {
+            return i
+        }
+        i = i + 1i64
+    }
+    return 0i64
+}
+
+fn main() {
+    // 1. 点击计一次，须在同一目标上松开。
+    let mut c = new_click_state()
+    c.press_at(true)
+    c.release_at(false)
+    check(c.clicks() == 0i64, "released elsewhere is no click")
+    c.press_at(true)
+    c.release_at(true)
+    check(c.clicks() == 1i64, "clicked once")
+
+    // 2. 输入聚焦后按字素编辑、提交与退出。
+    let mut f = new_focus_state()
+    f.click_input()
+    check(f.ime_enabled() && f.ime_area_present(), "ime on when focused")
+    f.type_text("ab👍🏽c")
+    check(f.text() == "ab👍🏽c", "typed")
+    f.key_left()
+    f.key_backspace()
+    check(f.text() == "abc", "backspace removes a grapheme")
+    f.type_text("中")
+    check(f.text() == "ab中c", "insert at cursor")
+    f.key_enter()
+    check(f.submitted() == 1i64, "submitted")
+    f.key_escape()
+    check(!f.focused() && !f.ime_enabled(), "escape drops focus")
+
+    // 3. 点击别处失焦，无焦点输入被忽略。
+    let mut f2 = new_focus_state()
+    f2.click_input()
+    f2.click_elsewhere()
+    check(!f2.focused(), "click elsewhere drops focus")
+    f2.type_text("x")
+    check(f2.text() == "", "unfocused ignores typing")
+
+    // 4. 轻触别处失焦。
+    let mut f3 = new_focus_state()
+    f3.tap_input()
+    check(f3.focused(), "tap focuses")
+    f3.tap_elsewhere()
+    check(!f3.focused(), "tap elsewhere drops focus")
+
+    // 5. 虚拟列表只构建可见行并夹取滚动。
+    let mut l = new_list_scroll_state(100000i64, 20.0, 400.0)
+    check(l.built_first() == 0i64 && l.built_count() <= 22i64, "only visible rows")
+    check(l.built_contains(0i64) && !l.built_contains(99999i64), "visible range")
+    l.scroll_by(1000000.0)
+    check(l.built_first() == 50000i64, "scrolled to row 50000")
+    l.scroll_by(1000000000.0)
+    check(l.built_contains(99999i64) && l.built_count() <= 22i64, "clamped at end")
+    l.scroll_by(-1000000000.0)
+    check(l.built_first() == 0i64, "clamped at top")
+
+    // 6. 滚动到远处行只构建附近行；已在视口内不重绘。
+    let mut l2 = new_list_scroll_state(100000i64, 32.0, 400.0)
+    l2.scroll_to_row(90000i64)
+    check(l2.row_bottom(90000i64) == 400.0, "row bottom at view bottom")
+    check(l2.built_count() <= 15i64, "only rows near it")
+    let first_before = l2.built_first()
+    l2.scroll_to_row(89995i64)
+    check(!l2.repaint() && l2.built_first() == first_before, "already visible keeps")
+    l2.scroll_to_row(10i64)
+    check(l2.row_top(10i64) == 0.0, "jump shows top")
+    l2.scroll_to_row(9223372036854775807i64)
+    check(l2.built_contains(99999i64) && l2.row_bottom(99999i64) == 400.0, "past end clamps")
+
+    // 7. 各行自有高度，滚动到任意位置，粘性列表跟随末尾。
+    let mut v = new_variable_list_state(range_ids(0i64, 10000i64), false, false, 200.0)
+    check(v.built_count() <= 12i64, "few rows built")
+    check(abs_f(v.message_bottom(1i64) - v.message_top(2i64)) < 0.001, "rows touch")
+    check(v.message_bottom(2i64) - v.message_top(2i64) > v.message_bottom(1i64) - v.message_top(1i64), "taller rows")
+    v.jump_to_row(5000i64)
+    check(abs_f(v.message_bottom(5000i64) - 200.0) < 0.001, "jump puts row bottom at view bottom")
+    let mut step = 0i64
+    while step < 20i64 {
+        let seen_id = first_visible_id(&v)
+        let seen_top = v.message_top(seen_id)
+        v.scroll_by(-15.0)
+        let top = v.message_top(seen_id)
+        check(abs_f((top - seen_top) - 15.0) < 0.5, "scroll up moves content by 15")
+        step = step + 1i64
+    }
+    v.set_offset(1000000000.0)
+    check(abs_f(v.message_bottom(9999i64) - 200.0) < 0.001, "clamped at end")
+    let mut stick = new_variable_list_state(range_ids(0i64, 100i64), false, true, 200.0)
+    check(abs_f(stick.message_bottom(99i64) - 200.0) < 0.001, "starts at end")
+    stick.host_set_ids(range_ids(0i64, 104i64))
+    check(abs_f(stick.message_bottom(103i64) - 200.0) < 0.001, "follows added row")
+
+    // 8. 键控列表在上下增删行时保持位置。
+    let mut k = new_variable_list_state(range_ids(1000i64, 1300i64), false, false, 200.0)
+    k.jump_to_row(100i64)
+    let top1100 = k.message_top(1100i64)
+    let bot1100 = k.message_bottom(1100i64)
+    let mut with_above = range_ids(950i64, 1000i64)
+    let mut i = 1000i64
+    while i < 1300i64 {
+        with_above.push(i)
+        i = i + 1i64
+    }
+    k.host_set_ids(with_above)
+    check(abs_f(k.message_top(1100i64) - top1100) < 0.001 && abs_f(k.message_bottom(1100i64) - bot1100) < 0.001, "added above keeps place")
+    k.host_set_ids(range_ids(1030i64, 1300i64))
+    check(abs_f(k.message_top(1100i64) - top1100) < 0.001 && abs_f(k.message_bottom(1100i64) - bot1100) < 0.001, "removed above keeps place")
+    k.set_offset(0.0)
+    k.host_set_ids(range_ids(1025i64, 1300i64))
+    check(k.id_at(k.top_row_index()) == 1025i64, "non-stick at start stays at top")
+    let mut kstick = new_variable_list_state(range_ids(1030i64, 1300i64), false, true, 200.0)
+    kstick.set_offset(0.0)
+    kstick.host_set_ids(range_ids(1025i64, 1300i64))
+    check(kstick.id_at(kstick.top_row_index()) == 1030i64, "sticky holds rows it showed")
+
+    // 9. 列表重开在离开时的行，越界停末尾，空列表空闲。
+    let mut r = new_variable_list_state(range_ids(0i64, 100i64), false, false, 200.0)
+    r.jump_to_row(90i64)
+    r.scroll_by(-7.0)
+    let row = r.top_row_index()
+    let within = r.top_row_offset()
+    let seen_top = r.message_top(row)
+    let mut r2 = new_variable_list_state(range_ids(0i64, 100i64), false, false, 200.0)
+    r2.set_top_row(row, within)
+    check(r2.top_row_index() == row && abs_f(r2.top_row_offset() - within) < 0.001, "reopens at row")
+    check(abs_f(r2.message_top(row) - seen_top) < 0.001, "same top")
+    r2.set_top_row(9223372036854775807i64, 0.0)
+    check(r2.message_bottom(99i64) <= 200.0 + 0.001 && r2.message_bottom(99i64) > 0.0, "stops at end")
+    let end_off = r2.offset()
+    r2.set_top_row(9223372036854775807i64, 0.0)
+    check(!r2.repaint() && r2.offset() == end_off, "asked every pass idles")
+    let empty: Vec<i64> = Vec::new()
+    r2.host_set_ids(empty)
+    check(r2.offset() == 0.0 && r2.id_count() == 0i64, "empty list at top")
+    let empty2: Vec<i64> = Vec::new()
+    r2.host_set_ids(empty2)
+    check(!r2.repaint(), "empty idles")
+
+    // 10. 比视口高的行被显示时露出顶部。
+    let mut tall = new_list_scroll_state(5i64, 32.0, 24.0)
+    tall.scroll_to_row(2i64)
+    check(tall.row_top(2i64) == 0.0, "tall row shows its top")
+
+    // 11. 滚动入视口显示控件但不聚焦它。
+    let mut into = new_list_scroll_state(20i64, 28.0, 100.0)
+    check(into.row_top(15i64) > 100.0, "starts below the area")
+    into.scroll_to_row(15i64)
+    check(into.row_top(15i64) >= 0.0 && into.row_bottom(15i64) <= 100.0, "revealed")
+    check(!into.focus_changed(), "not focused")
+
+    // 12. 甩动继续滚动后停下。
+    let mut p = new_scroll_physics_state(100000.0)
+    let mut d = 0i64
+    while d < 10i64 {
+        p.touch_drag_step(16.0)
+        d = d + 1i64
+    }
+    p.release_touch()
+    check(p.step_repaint(16.0), "frames follow after release")
+    let released_at = p.first_row(20.0)
+    let mut guard = 0i64
+    while guard < 200i64 && p.step_repaint(16.0) {
+        guard = guard + 1i64
+    }
+    check(released_at < 10i64, "released early")
+    let fin = p.first_row(20.0)
+    check(fin >= 25i64 && fin <= 40i64, "glided about 475px")
+
+    // 13. 再次触摸接住甩动。
+    let mut p2 = new_scroll_physics_state(100000.0)
+    let mut d2 = 0i64
+    while d2 < 10i64 {
+        p2.touch_drag_step(16.0)
+        d2 = d2 + 1i64
+    }
+    p2.release_touch()
+    let mut s2 = 0i64
+    while s2 < 5i64 {
+        let _ = p2.step_repaint(16.0)
+        s2 = s2 + 1i64
+    }
+    p2.press()
+    check(!p2.step_repaint(16.0), "no fling after press")
+    let caught = p2.first_row(20.0)
+    let _ = p2.step_repaint(16.0)
+    check(p2.first_row(20.0) == caught, "stays caught")
+
+    // 14. 滚轮刻度滑行，按下停在原处，关闭动效立即滚动。
+    let mut p3 = new_scroll_physics_state(100000.0)
+    p3.wheel_notches(200.0, 0.0)
+    check(p3.repaint(), "frames follow")
+    check(p3.first_row(20.0) == 0i64, "none of the way yet")
+    let _ = p3.step_repaint(16.0)
+    check(p3.first_row(20.0) >= 1i64 && p3.first_row(20.0) < 10i64, "part of the way")
+    let mut g3 = 0i64
+    while g3 < 50i64 && p3.step_repaint(16.0) {
+        g3 = g3 + 1i64
+    }
+    check(p3.first_row(20.0) == 10i64, "settled at 10 rows")
+    p3.wheel_notches(200.0, 40.0)
+    check(p3.first_row(20.0) > 10i64, "late notches are partway")
+    p3.wheel_notches(200.0, 0.0)
+    let mut g4 = 0i64
+    while g4 < 50i64 && p3.step_repaint(16.0) {
+        g4 = g4 + 1i64
+    }
+    check(p3.first_row(20.0) == 30i64, "notches add up")
+    p3.wheel_notches(200.0, 0.0)
+    p3.press()
+    let _ = p3.step_repaint(16.0)
+    let pressed_at = p3.first_row(20.0)
+    let _ = p3.step_repaint(16.0)
+    check(pressed_at < 40i64 && p3.first_row(20.0) == pressed_at, "press stops glide")
+    p3.set_motion(false)
+    let before_off = p3.first_row(20.0)
+    p3.wheel_notches(200.0, 0.0)
+    check(p3.first_row(20.0) == before_off + 10i64, "motion off scrolls at once")
+
+    // 15. 关闭滚动动效时滑行落地，之后直接滚动。
+    let mut p4 = new_scroll_physics_state(100000.0)
+    p4.wheel_notches(200.0, 0.0)
+    check(p4.repaint(), "notches glide")
+    let _ = p4.step_repaint(16.0)
+    check(p4.first_row(20.0) < 10i64, "part of the way")
+    p4.set_motion(false)
+    let _ = p4.step_repaint(16.0)
+    check(p4.first_row(20.0) == 10i64, "glide lands where going")
+    check(!p4.step_repaint(16.0), "no frames once settled")
+    p4.wheel_notches(40.0, 0.0)
+    check(!p4.repaint() && p4.first_row(20.0) == 12i64, "notch applies at once")
+    p4.touch_drag_step(20.0)
+    check(!p4.repaint() && p4.first_row(20.0) == 13i64, "touch follows pointer")
+
+    // 16. 边缘甩动立即停止。
+    let mut p5 = new_scroll_physics_state(100000.0)
+    let mut d5 = 0i64
+    while d5 < 10i64 {
+        p5.touch_drag_step(-16.0)
+        d5 = d5 + 1i64
+    }
+    p5.release_touch()
+    let _ = p5.step_repaint(16.0)
+    check(!p5.step_repaint(16.0), "nothing to fling past the top")
+    check(p5.first_row(20.0) == 0i64, "stays at top")
+
+    // 17. 手势留在区域内，边缘处下一次手势移动外层。
+    let mut n = new_nested_gesture_state()
+    n.frame(0.0, 0.0, false, false, false)
+    n.frame(16.0, 150.0, true, false, false)
+    n.frame(32.0, 150.0, true, false, false)
+    n.frame(48.0, 150.0, true, false, false)
+    n.frame(64.0, 0.0, false, true, false)
+    n.frame(400.0, 0.0, false, false, false)
+    check(n.page_offset() == 0.0 && n.inner_offset() > 200.0, "inner drag stops at end")
+    n.frame(800.0, 50.0, false, false, false)
+    check(n.page_offset() == 50.0 && n.inner_offset() > 200.0, "new gesture moves page")
+    n.frame(816.0, 0.0, false, false, false)
+    check(n.page_offset() == 50.0, "page keeps")
+    n.frame(832.0, -400.0, false, false, false)
+    check(n.page_offset() == 0.0, "page clamps at top")
+    n.frame(848.0, 0.0, false, false, false)
+    let inner_before = n.inner_offset()
+    n.frame(864.0, -50.0, false, false, true)
+    check(n.page_offset() == 0.0 && abs_f(n.inner_offset() - (inner_before - 50.0)) < 0.001, "touch starts at innermost with room")
+
+    // 18. 双轴区域可斜向拖动与斜向滑行。
+    let mut sh = new_sheet_gesture_state()
+    sh.frame(0.0, 0.0, false, false)
+    sh.frame(40.0, 30.0, false, false)
+    sh.frame(0.0, 0.0, false, false)
+    check(sh.x() == 40.0 && sh.y() == 30.0, "moves both ways")
+    let mut t = 0i64
+    while t < 4i64 {
+        sh.frame(8.0, 6.0, true, false)
+        t = t + 1i64
+    }
+    sh.frame(0.0, 0.0, false, true)
+    let lifted_x = sh.x()
+    let lifted_y = sh.y()
+    check(lifted_x >= 72.0, "dragged both ways")
+    sh.step(88.0)
+    check(sh.x() > lifted_x && sh.y() > lifted_y, "glides both ways")
+
+    // 19. 触控板手势跨兄弟窗格保持原窗格。
+    let mut pg = new_pane_gesture_state()
+    pg.frame(50.0, 40.0, false, true, false)
+    check(pg.left_offset() == 40.0 && pg.right_offset() == 0.0, "starts in left")
+    pg.frame(250.0, 20.0, false, false, false)
+    check(pg.left_offset() == 60.0 && pg.right_offset() == 0.0, "coasts over sibling")
+    pg.frame(250.0, 0.0, false, false, true)
+    pg.frame(250.0, 10.0, false, false, false)
+    check(pg.left_offset() == 70.0 && pg.right_offset() == 0.0, "momentum keeps gesture")
+    pg.frame(250.0, 0.0, false, false, true)
+    pg.frame(250.0, 20.0, true, false, false)
+    check(pg.left_offset() == 70.0 && pg.right_offset() == 20.0, "notch routes to pointer")
+    pg.frame(250.0, 20.0, false, true, false)
+    check(pg.right_offset() == 40.0, "new gesture starts at pointer")
+
+    // 20. 窗格关闭或被覆盖时丢弃剩余手势。
+    let mut pc = new_pane_gesture_state()
+    pc.frame(50.0, 40.0, false, true, false)
+    check(pc.left_offset() == 40.0, "left gesture")
+    pc.set_left_open(false)
+    pc.frame(50.0, 0.0, false, false, false)
+    pc.frame(50.0, 20.0, false, false, false)
+    check(pc.left_offset() == 40.0 && pc.right_offset() == 0.0, "dropped after close")
+    pc.frame(50.0, 20.0, false, true, false)
+    check(pc.right_offset() == 20.0, "new gesture starts fresh")
+    let mut pv = new_pane_gesture_state()
+    pv.frame(50.0, 40.0, false, true, false)
+    pv.set_cover(true)
+    pv.frame(250.0, 0.0, false, false, false)
+    pv.frame(250.0, 20.0, false, false, false)
+    check(pv.left_offset() == 40.0 && pv.right_offset() == 0.0, "dropped when covered")
+
+    // 21. 命令+滚轮在画布上捏合，别处滚动页面。
+    let mut pn = new_pinch_state()
+    pn.wheel(50.0, 40.0, 40.0, true)
+    check(pn.pinch_active(), "pinch active")
+    check(abs_f(pn.factor() - exp_neg_it(-0.2)) < 0.00001, "factor exp(-0.2)")
+    check(pn.center_x() == 50.0 && pn.center_y() == 40.0, "pinch center")
+    check(pn.page_offset() == 0.0, "page not scrolled")
+    pn.wheel(300.0, 40.0, 40.0, true)
+    check(!pn.pinch_active() && pn.page_offset() == 40.0, "away scrolls page")
+
+    // 22. 覆盖层先于底层接收指针，遮罩挡住下层。
+    let mut hit = new_layer_hit_state()
+    hit.click_at(70.0, 69.0)
+    check(hit.menu_clicks() == 1i64 && hit.base_clicks() == 0i64, "overlay gets click")
+    hit.set_scrim(true)
+    hit.click_at(70.0, 69.0)
+    check(hit.menu_clicks() == 1i64 && hit.base_clicks() == 0i64, "scrim blocks")
+
+    // 23. 同帧松开再按下计两次点击。
+    let mut c2 = new_click_state()
+    c2.press_at(true)
+    c2.release_then_press(true)
+    check(c2.clicks() == 1i64, "release counts")
+    c2.release_at(true)
+    check(c2.clicks() == 2i64, "next release counts again")
+
+    // 24. 同帧按下松开算一次点击。
+    let mut c3 = new_click_state()
+    c3.press_release_same_frame(true)
+    check(c3.clicks() == 1i64, "press and release in one frame is one click")
+
+    // 25. 每帧聚焦已聚焦控件让窗口空闲。
+    let mut idle = new_idle_focus_state()
+    check(idle.request_focus(), "first focus repaints")
+    check(!idle.request_focus(), "focusing focused widget idles")
+    check(idle.passes() == 2i64, "two passes")
+
+    // 26. 消失的滚动区忘掉偏移。
+    let mut life = new_scroll_area_lifecycle_state()
+    life.frame(true, 0.0)
+    life.frame(true, 300.0)
+    check(life.first_item_y() < 0.0, "has scrolled")
+    life.frame(false, 0.0)
+    life.frame(true, 0.0)
+    check(life.first_item_y() == 0.0, "starts at top when it reappears")
+
+    // 27. 无关锚点滚动每帧只构建一次。
+    let mut ua = new_unrelated_anchor_state()
+    ua.scroll_by(25.0)
+    check(ua.builds() == 1i64 && ua.row0_y() == 75.0, "one build, row moves 25")
+
+    // 28. 锚定覆盖层跟随程序滚动与滚轮滑行，间隙不变。
+    let mut af = new_anchor_follow_state(8.0)
+    af.frame(Option::None, 0.0)
+    let gap = af.hint_y() - af.button_y()
+    check(gap == 8.0, "gap 8")
+    af.frame(Option::Some(32.0), 0.0)
+    check(af.button_y() == 168.0 && af.hint_y() - af.button_y() == gap, "programmatic scroll keeps gap")
+    af.frame(Option::None, 80.0)
+    check(af.button_y() == 88.0 && af.hint_y() - af.button_y() == gap, "wheel keeps gap")
+    let _ = af.repaint()
+    let mut afd = new_anchor_follow_state(11.0)
+    afd.frame(Option::None, 0.0)
+    check(afd.gap() == 11.0 && afd.hint_y() - afd.button_y() == 11.0, "derived gap 11")
+
+    // 29. 滚轮越过边缘时锚定覆盖层不动，每帧仍只构建一次。
+    let mut edge = new_anchor_follow_state(8.0)
+    edge.frame(Option::Some(24.0), 0.0)
+    edge.frame(Option::Some(0.0), 0.0)
+    edge.frame(Option::None, 0.0)
+    let edge_button = edge.button_y()
+    let edge_hint = edge.hint_y()
+    let mut e = 0i64
+    while e < 8i64 {
+        let builds = edge.builds()
+        edge.frame(Option::None, -40.0)
+        check(edge.button_y() == edge_button && edge.hint_y() == edge_hint, "top edge stays put")
+        check(edge.builds() == builds + 1i64, "one build at top edge")
+        e = e + 1i64
+    }
+    let mut edge2 = new_anchor_follow_state(8.0)
+    edge2.frame(Option::Some(1000.0), 0.0)
+    edge2.frame(Option::None, 0.0)
+    let bot_button = edge2.button_y()
+    let bot_hint = edge2.hint_y()
+    let mut e2 = 0i64
+    while e2 < 8i64 {
+        let builds = edge2.builds()
+        edge2.frame(Option::None, 40.0)
+        check(edge2.button_y() == bot_button && edge2.hint_y() == bot_hint, "bottom edge stays put")
+        check(edge2.builds() == builds + 1i64, "one build at bottom edge")
+        e2 = e2 + 1i64
+    }
+
+    println("interaction=ok")
+}

@@ -81,9 +81,10 @@ fn fn_value_emits_closure_literal() {
         !c.contains("= lx_twice;") && !c.contains("= lx_add;"),
         "生成了 `lx_closure … = lx_<fn>;` 形态的非法初始化"
     );
-    // 正常形态：至少有一个 env-thunk 被当值组装成闭包
+    // 正常形态：至少有一个 env-thunk 被当值组装成闭包（编号全局递增，core 里
+    // 新增的闭包 lambda 会占前面的号，不锁死具体是 0 号）
     assert!(
-        c.contains("lx_fnwrap0") && c.contains(".env = NULL"),
+        c.contains("lx_fnwrap") && c.contains(".env = NULL"),
         "没有看到闭包 thunk 组装"
     );
 }

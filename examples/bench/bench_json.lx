@@ -1,0 +1,44 @@
+// `core::json` 基准：解析/序列化 64 对象数组。`lx bench examples/bench/bench_json.lx`。
+use core::bench::Bench
+use core::bench::Throughput
+use core::json::Json
+use core::json::parse
+use core::json::stringify
+
+fn build_json_doc(n: i64): str {
+    let mut s = "["
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 {
+            s = s + ","
+        }
+        s = s + "{\"id\":" + to_string(i) + ",\"name\":\"item\",\"tags\":[\"a\",\"b\"],\"score\":0.5,\"ok\":true}"
+        i = i + 1
+    }
+    s = s + "]"
+    return s
+}
+
+#[bench]
+fn bench_json_parse(b: &mut Bench) {
+    let doc = build_json_doc(64)
+    let bytes = doc.len() as i64
+    let _ = b.bench_batched_with_throughput(
+        "json/parse 64 objects",
+        Throughput::Bytes(bytes),
+        () => build_json_doc(64),
+        (s: str) => parse(s) or { Json::Null },
+    )
+}
+
+#[bench]
+fn bench_json_stringify(b: &mut Bench) {
+    let doc = build_json_doc(64)
+    let bytes = doc.len() as i64
+    let parsed: Json = parse(doc) or { Json::Null }
+    let _ = b.bench_with_throughput(
+        "json/stringify 64 objects",
+        Throughput::Bytes(bytes),
+        () => stringify(&parsed),
+    )
+}

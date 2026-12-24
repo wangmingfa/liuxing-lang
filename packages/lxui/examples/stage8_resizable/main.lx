@@ -1,0 +1,110 @@
+// lxui 阶段 8 测试移植：可调整分栏状态机
+// （对照 cpui resizable.rs：panes_sit_on_either_side_of_the_divider /
+//  dragging_the_divider_resizes_within_the_limits /
+//  the_limits_hold_and_leave_room_for_the_second_pane /
+//  the_keyboard_moves_a_focused_divider /
+//  the_second_pane_can_be_the_sized_one /
+//  a_divider_focused_from_the_keyboard_shows_the_focus_ring）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_resizable/main.lx
+
+use lxui::resizable::handle_size
+use lxui::resizable::ResizableState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("resizable check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn main() {
+    // 1. 两面板分居分隔线两侧；把手厚度 5（1px 线 + 两侧各 2px）。
+    let mut panes = ResizableState::new(200.0f32)
+    panes.set_min(100.0f32)
+    panes.set_max(400.0f32)
+    let extent = 600.0f32
+    check(near(handle_size(), 5.0f32), "handle thickness")
+    check(near(panes.divider_pos(extent), 200.0f32), "divider at first pane size")
+    check(near(panes.second_pos(extent), 205.0f32), "second pane starts after handle")
+    check(near(panes.first_size(extent), 200.0f32), "first pane size")
+    check(near(panes.second_size(extent), 395.0f32), "second pane size")
+
+    // 2. 拖拽把手跟随指针中心（不跳到指针），松开后移动指针不再改尺寸。
+    let mut drag = ResizableState::new(200.0f32)
+    drag.set_min(100.0f32)
+    drag.set_max(400.0f32)
+    drag.begin_drag(202.5f32, 200.0f32)
+    check(drag.dragging, "drag started")
+    check(drag.drag_to(302.5f32, 0.0f32, extent), "drag changes size")
+    check(near(drag.size, 300.0f32), "handle center follows pointer")
+    check(near(drag.second_pos(extent), 305.0f32), "second pane follows divider")
+    drag.end_drag()
+    check(!drag.drag_to(150.0f32, 0.0f32, extent), "move after release ignored")
+    check(near(drag.size, 300.0f32), "size unchanged after release")
+
+    // 3. 极限生效并给第二面板留白；窗口变小时应用值不变、只影响显示。
+    let mut limits = ResizableState::new(200.0f32)
+    limits.set_min(100.0f32)
+    limits.set_max(400.0f32)
+    limits.begin_drag(202.5f32, 200.0f32)
+    limits.drag_to(10.0f32, 0.0f32, extent)
+    check(near(limits.size, 100.0f32), "not below minimum")
+    limits.begin_drag(102.5f32, 100.0f32)
+    limits.drag_to(590.0f32, 0.0f32, extent)
+    check(near(limits.size, 400.0f32), "not above maximum")
+    limits.end_drag()
+    let mut narrow = ResizableState::new(400.0f32)
+    narrow.set_min(100.0f32)
+    narrow.set_max(400.0f32)
+    check(near(narrow.shown(300.0f32), 195.0f32), "narrow window clamps display")
+    check(near(narrow.divider_pos(300.0f32), 195.0f32), "narrow divider position")
+    check(near(narrow.size, 400.0f32), "caller value unchanged")
+
+    // 4. 键盘移动焦点把手：方向键每步 16px，Home/End 到极限。
+    let mut keys = ResizableState::new(200.0f32)
+    keys.set_min(100.0f32)
+    keys.set_max(400.0f32)
+    keys.focus_from_keyboard()
+    check(keys.key_right(extent), "right grows")
+    check(near(keys.size, 216.0f32), "right step 16")
+    keys.key_left(extent)
+    keys.key_left(extent)
+    check(near(keys.size, 184.0f32), "left twice")
+    keys.key_home(extent)
+    check(near(keys.size, 100.0f32), "home to min")
+    keys.key_end(extent)
+    check(near(keys.size, 400.0f32), "end to max")
+
+    // 5. 第二面板定尺寸：size 是第二面板宽度，把手在其左侧，方向键反向。
+    let mut second = ResizableState::new(200.0f32)
+    second.set_size_second()
+    second.set_min(100.0f32)
+    second.set_max(400.0f32)
+    second.set_min_rest(250.0f32)
+    check(near(second.second_pos(extent), 400.0f32), "second pane of 200 starts at 400")
+    second.begin_drag(397.5f32, 395.0f32)
+    second.drag_to(347.5f32, 0.0f32, extent)
+    check(near(second.size, 250.0f32), "second pane sized to 250")
+    check(near(second.second_pos(extent), 350.0f32), "second pane starts at 350")
+    second.end_drag()
+    second.key_left(extent)
+    check(near(second.size, 266.0f32), "left arrow grows second pane")
+    second.begin_drag(331.5f32, 329.0f32)
+    second.drag_to(10.0f32, 0.0f32, extent)
+    check(near(second.size, 345.0f32), "first pane keeps its minimum")
+    second.end_drag()
+
+    // 6. 焦点环只在键盘到达把手时显示。
+    let mut ring = ResizableState::new(200.0f32)
+    ring.focus_from_click()
+    check(ring.focused && !ring.focus_ring, "click focus has no ring")
+    let mut ring2 = ResizableState::new(200.0f32)
+    ring2.focus_from_keyboard()
+    check(ring2.focused && ring2.focus_ring, "keyboard focus shows ring")
+
+    println("resizable=ok")
+}

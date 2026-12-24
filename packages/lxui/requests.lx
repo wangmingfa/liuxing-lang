@@ -1,0 +1,320 @@
+// 应用请求（focus / clipboard / timed redraw / scroll-into-view）状态机
+// （对照 cpui 集成测试 requests.rs）：
+// 焦点请求在声明控件时处理——目标可用则焦点在本帧文本投递之前就移过去，目标禁用则请求在
+// 帧末丢弃；Tab 移到下一个可用控件。复制文本或图片写入本帧输出且只写一次，后复制的覆盖
+// 前者，同帧可读回。定时重绘取最早截止时间，到点前不请求重绘。聚焦控件滚动入视口，窗口
+// 底部被键盘等 inset 遮住时重新滚动入可见区；指针按下聚焦不滚动。
+
+/// 应用请求状态（焦点、剪贴板、定时重绘）。
+pub struct RequestState {
+    pending_focus: str,
+    focused: str,
+    widgets: Vec<str>,
+    enabled: Vec<bool>,
+    text: Vec<str>,
+    clip_text: str,
+    clip_image: str,
+    clip_has_image: bool,
+    out_text: str,
+    out_image: str,
+    out_has_image: bool,
+    clock: f64,
+    wake: f64,
+    repaint: bool,
+}
+
+/// 新建应用请求状态（无焦点、无剪贴板、无定时重绘）。
+pub fn new_request_state(): RequestState {
+    return RequestState {
+        pending_focus: "",
+        focused: "",
+        widgets: Vec::new(),
+        enabled: Vec::new(),
+        text: Vec::new(),
+        clip_text: "",
+        clip_image: "",
+        clip_has_image: false,
+        out_text: "",
+        out_image: "",
+        out_has_image: false,
+        clock: 0.0f64,
+        wake: -1.0f64,
+        repaint: false,
+    }
+}
+
+impl RequestState {
+    fn find(&self, name: str): i64 {
+        let mut i = 0usize
+        while i < self.widgets.len() {
+            if self.widgets[i] == name {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    /// 帧开始：清空本帧剪贴板写入与重绘到期标记。
+    fn begin_frame(&mut self) {
+        self.clip_text = ""
+        self.clip_image = ""
+        self.clip_has_image = false
+        self.repaint = false
+    }
+
+    /// 帧结束：把本帧剪贴板写入作为输出交给宿主（只写一次）。
+    fn end_frame(&mut self) {
+        self.out_text = self.clip_text
+        self.out_image = self.clip_image
+        self.out_has_image = self.clip_has_image
+        self.pending_focus = ""
+    }
+
+    /// 请求把焦点移到 `name`（在声明该控件时生效）。
+    fn request_focus(&mut self, name: str) {
+        self.pending_focus = name
+    }
+
+    /// 声明一个控件（本帧）：处理待定焦点请求；返回控件下标。
+    fn declare_widget(&mut self, name: str, enabled: bool): i64 {
+        let idx = self.find(name)
+        if idx >= 0i64 {
+            self.enabled[idx as usize] = enabled
+        } else {
+            self.widgets.push(name)
+            self.enabled.push(enabled)
+            self.text.push("")
+        }
+        if self.pending_focus == name {
+            if enabled {
+                self.focused = name
+            }
+            self.pending_focus = ""
+        }
+        return self.find(name)
+    }
+
+    /// 当前焦点控件名（无焦点为空串）。
+    fn focused(&self): str {
+        return self.focused
+    }
+
+    /// Tab：焦点移到下一个可用控件。
+    fn tab(&mut self) {
+        let n = self.widgets.len()
+        if n == 0usize {
+            return
+        }
+        let mut start = 0usize
+        let cur = self.find(self.focused)
+        if cur >= 0i64 {
+            start = (cur as usize) + 1usize
+        }
+        let mut step = 0usize
+        while step < n {
+            let i = (start + step) % n
+            if self.enabled[i] {
+                self.focused = self.widgets[i]
+                return
+            }
+            step = step + 1usize
+        }
+    }
+
+    /// 把文本投递给当前聚焦控件（未聚焦则丢弃）。
+    fn type_text(&mut self, s: str) {
+        let idx = self.find(self.focused)
+        if idx >= 0i64 {
+            let i = idx as usize
+            self.text[i] = self.text[i] + s
+        }
+    }
+
+    /// 控件文本。
+    fn widget_text(&self, name: str): str {
+        let idx = self.find(name)
+        if idx >= 0i64 {
+            return self.text[idx as usize]
+        }
+        return ""
+    }
+
+    /// 复制文本到剪贴板（覆盖本帧之前的写入）。
+    fn copy_text(&mut self, s: str) {
+        self.clip_text = s
+        self.clip_image = ""
+        self.clip_has_image = false
+    }
+
+    /// 复制图片到剪贴板（覆盖本帧之前的文本写入）。
+    fn copy_image(&mut self, name: str) {
+        self.clip_image = name
+        self.clip_text = ""
+        self.clip_has_image = true
+    }
+
+    /// 本帧剪贴板文本是否可读。
+    fn has_clipboard_text(&self): bool {
+        return !self.clip_has_image && self.clip_text != ""
+    }
+
+    /// 本帧剪贴板文本。
+    fn clipboard_text(&self): str {
+        if self.clip_has_image {
+            return ""
+        }
+        return self.clip_text
+    }
+
+    /// 本帧剪贴板是否有图片。
+    fn has_clipboard_image(&self): bool {
+        return self.clip_has_image
+    }
+
+    /// 本帧剪贴板图片名。
+    fn clipboard_image(&self): str {
+        return self.clip_image
+    }
+
+    /// 本帧交给宿主的剪贴板文本（只写一次，下一帧清空）。
+    fn output_text(&self): str {
+        return self.out_text
+    }
+
+    /// 本帧交给宿主的剪贴板图片名。
+    fn output_image(&self): str {
+        return self.out_image
+    }
+
+    /// 本帧输出是否为图片。
+    fn output_has_image(&self): bool {
+        return self.out_has_image
+    }
+
+    /// 请求在 `secs` 秒后重绘：保留最早的截止时间。
+    fn request_repaint_after(&mut self, secs: f64) {
+        let at = self.clock + secs
+        if self.wake < 0.0f64 || at < self.wake {
+            self.wake = at
+        }
+    }
+
+    /// 距下次请求重绘的秒数（无请求为 -1）。
+    fn wake_in(&self): f64 {
+        if self.wake < 0.0f64 {
+            return -1.0f64
+        }
+        return self.wake - self.clock
+    }
+
+    /// 推进时间；到点后请求重绘并清除截止时间。
+    fn advance(&mut self, dt: f64) {
+        self.clock = self.clock + dt
+        if self.wake >= 0.0f64 && self.clock >= self.wake {
+            self.wake = -1.0f64
+            self.repaint = true
+        }
+    }
+
+    /// 是否因定时器到点而请求重绘。
+    fn wants_repaint(&self): bool {
+        return self.repaint
+    }
+}
+
+/// 聚焦滚动入视口状态（含窗口底部 inset）。
+pub struct FocusScrollState {
+    ys: Vec<f32>,
+    hs: Vec<f32>,
+    view_h: f32,
+    inset_top: f32,
+    inset_bottom: f32,
+    offset: f32,
+    focused: i64,
+}
+
+/// 新建聚焦滚动状态。
+pub fn new_focus_scroll_state(view_h: f32): FocusScrollState {
+    return FocusScrollState {
+        ys: Vec::new(),
+        hs: Vec::new(),
+        view_h: view_h,
+        inset_top: 0.0f32,
+        inset_bottom: 0.0f32,
+        offset: 0.0f32,
+        focused: -1i64,
+    }
+}
+
+impl FocusScrollState {
+    /// 添加一个条目（给出未滚动时的顶边与高度），返回下标。
+    fn push_item(&mut self, y: f32, h: f32): i64 {
+        self.ys.push(y)
+        self.hs.push(h)
+        return self.ys.len() as i64 - 1i64
+    }
+
+    /// 设置窗口 inset（例如键盘占用的底部高度）。
+    fn set_insets(&mut self, top: f32, bottom: f32) {
+        self.inset_top = top
+        self.inset_bottom = bottom
+    }
+
+    /// 条目滚动后的顶边。
+    fn item_y(&self, i: i64): f32 {
+        return self.ys[i as usize] - self.offset
+    }
+
+    /// 条目滚动后的底边。
+    fn item_bottom(&self, i: i64): f32 {
+        return self.ys[i as usize] + self.hs[i as usize] - self.offset
+    }
+
+    /// 条目是否完全在可见区内（扣除 inset）。
+    fn is_visible(&self, i: i64): bool {
+        return self.item_y(i) >= self.inset_top && self.item_bottom(i) <= self.view_h - self.inset_bottom
+    }
+
+    /// 聚焦条目并滚动使其完全可见。
+    fn focus_item(&mut self, i: i64) {
+        self.focused = i
+        self.reveal(i)
+    }
+
+    /// 指针按下聚焦条目：不滚动。
+    fn press_item(&mut self, i: i64) {
+        self.focused = i
+    }
+
+    /// 把条目滚入可见区（窗口 inset 变化后再次调用）。
+    fn reveal(&mut self, i: i64) {
+        let top = self.item_y(i)
+        if top < self.inset_top {
+            self.offset = self.offset - (self.inset_top - top)
+        }
+        let bottom = self.item_bottom(i)
+        let limit = self.view_h - self.inset_bottom
+        if bottom > limit {
+            self.offset = self.offset + (bottom - limit)
+        }
+    }
+
+    /// 重新把当前聚焦条目滚入可见区。
+    fn reveal_focused(&mut self) {
+        let i = self.focused
+        if i >= 0i64 {
+            self.reveal(i)
+        }
+    }
+
+    /// 当前焦点条目（无则 -1）。
+    fn focused(&self): i64 {
+        return self.focused
+    }
+
+    /// 当前滚动偏移。
+    fn offset(&self): f32 {
+        return self.offset
+    }
+}

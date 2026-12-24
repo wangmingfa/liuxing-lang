@@ -1,0 +1,122 @@
+// lxui 阶段 8 测试移植：自定义控件与绘制区状态机
+// （对照 cpui custom_widgets.rs：a_canvas_is_a_tab_stop_and_takes_its_keys /
+//  a_canvas_describes_itself / a_custom_area_takes_focus_and_keys_unless_disabled /
+//  a_tooltip_can_follow_the_pointer /
+//  layout_measures_text_as_the_frame_draws_it_at_any_scale /
+//  an_area_that_tracks_the_pointer_asks_for_a_frame_on_every_move）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_custom_widgets/main.lx
+
+use lxui::custom_widgets::CustomWidgetsPage
+use lxui::custom_widgets::TextMeasureState
+use lxui::custom_widgets::TrackPointerState
+use lxui::custom_widgets::measure_text
+use lxui::custom_widgets::measures_equal
+use lxui::custom_widgets::new_custom_widgets_page
+use lxui::custom_widgets::new_text_measure_state
+use lxui::custom_widgets::new_track_pointer_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("custom_widgets check failed: " + what)
+    }
+}
+
+fn same_text(o: &Option<str>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("some text") == want
+}
+
+fn none_text(o: &Option<str>): bool {
+    return o.is_none()
+}
+
+fn main() {
+    // 1. 画布是 Tab 停靠并吃掉自己的按键。
+    let mut page = new_custom_widgets_page()
+    page.tab()
+    check(page.focused_name() == "Quality", "tab lands on Quality")
+    page.key_right()
+    page.key_right()
+    check(page.quality_value() == 2i64 && page.price_value() == 0i64, "only the focused one changes")
+    check(!page.window_saw_right(), "window does not see a key the canvas takes")
+    page.tab()
+    check(page.focused_name() == "Price", "tab lands on Price")
+    let mut i = 0i64
+    while i < 5i64 {
+        page.key_right()
+        i = i + 1i64
+    }
+    check(page.price_value() == 3i64, "chained max stops at 3")
+    page.click_blank()
+    check(page.focused_name() == "", "clicking elsewhere drops focus")
+    page.key_right()
+    check(page.window_saw_right(), "window sees right without focus")
+
+    // 2. 画布向无障碍自描述。
+    let mut page = new_custom_widgets_page()
+    check(page.quality_role() == "Slider", "quality role slider")
+    check(page.quality_aria_min() == 0.0 && page.quality_aria_max() == 5.0, "quality range")
+    check(page.quality_aria_value_text() == "0 of 5 stars", "quality value text")
+    check(page.price_aria_max() == 3.0, "price chained max 3")
+    check(page.chart_role() == "Image" && page.chart_label() == "Chart", "chart is an image")
+    check(page.quality_width() == 100.0 && page.quality_height() == 20.0 && page.quality_rounded() == 4.0, "canvas size")
+
+    // 3. 自定义区域可聚焦，禁用后不是 Tab 停靠。
+    let mut page = new_custom_widgets_page()
+    check(page.map_role() == "Image" && page.map_label() == "Map", "map image")
+    page.tab()
+    page.tab()
+    page.tab()
+    check(page.focused_name() == "Map", "third tab reaches Map")
+    page.key_right()
+    check(page.map_took_right() && !page.window_saw_right(), "map takes right")
+    let mut off = new_custom_widgets_page()
+    off.set_map_disabled(true)
+    check(off.map_disabled(), "map disabled flag")
+    off.tab()
+    off.tab()
+    off.tab()
+    check(off.focused_name() != "Map", "disabled map is not a tab stop")
+
+    // 4. 提示延迟后跟随指针。
+    let mut page = new_custom_widgets_page()
+    let cx = page.chart_x()
+    let cy = page.chart_y()
+    page.move_pointer(cx + 45.0, cy + 10.0)
+    check(none_text(&page.tooltip_text()), "not before the delay")
+    page.advance(300.0)
+    check(same_text(&page.tooltip_text(), "Point 2"), "tooltip after 300ms")
+    page.move_pointer(cx + 125.0, cy + 10.0)
+    check(same_text(&page.tooltip_text(), "Point 6"), "tooltip follows pointer")
+
+    // 5. 布局与绘制文本度量在任何缩放下一致。
+    let mut scales: Vec<f64> = Vec::new()
+    scales.push(1.0)
+    scales.push(2.0)
+    let mut si = 0usize
+    while si < scales.len() {
+        let scale = scales[si]
+        si = si + 1usize
+        let st: TextMeasureState = new_text_measure_state(scale)
+        let layout = st.layout()
+        check(layout.scale == scale, "layout scale")
+        check(layout.index == 2i64, "caret index at part start")
+        check(layout.part > 0.0 && layout.part < layout.width, "part inside width")
+        check(layout.clusters_end == 8i64, "last cluster reaches text end")
+        check(st.same(), "layout equals drawn")
+        check(measures_equal(&layout, &measure_text(scale, true)), "drawn measures equal")
+    }
+
+    // 6. 跟踪指针的区域每次移动都请求重绘。
+    let mut area: TrackPointerState = new_track_pointer_state(true, 0.0, 0.0, 200.0, 100.0)
+    check(area.move_to(100.0, 50.0), "center move requests frame")
+    check(area.pointer_moved(), "pointer moved flag")
+    check(area.move_to(108.0, 54.0), "inside move requests frame")
+    area.set_tracked(false)
+    check(!area.move_to(116.0, 50.0), "untracked move requests nothing")
+    check(!area.pointer_moved(), "untracked flag false")
+
+    println("custom_widgets=ok")
+}

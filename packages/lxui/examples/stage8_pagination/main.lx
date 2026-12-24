@@ -1,0 +1,104 @@
+// lxui 阶段 8 测试移植：分页状态机（页码窗口/端点禁用/焦点交接/简单模式）
+// （对照 cpui pagination.rs：a_pick_changes_the_page_once /
+//  the_ends_disable_and_a_page_past_the_end_shows_as_the_last /
+//  the_keyboard_stays_on_a_button_as_the_page_changes /
+//  the_simple_form_shows_the_page_and_the_count）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_pagination/main.lx
+
+use lxui::pagination::slot_is_gap
+use lxui::pagination::slot_page
+use lxui::pagination::PaginationState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("pagination check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 选页只报告一次，点当前页不再报告；next/prev 逐页推进。
+    let mut st = PaginationState::new(0usize, 10usize)
+    check(st.changes == 0i64, "initial changes")
+    check(st.pick(2usize), "pick page 3 reports change")
+    check(st.page == 2usize && st.changes == 1i64, "page 3 selected once")
+    check(!st.pick(2usize), "picking current page is silent")
+    check(st.changes == 1i64, "changes stays 1")
+    check(st.next(), "next reports change")
+    check(st.page == 3usize && st.changes == 2i64, "next advances")
+    check(st.prev(), "prev reports change")
+    check(st.prev(), "prev again reports change")
+    check(st.page == 1usize && st.changes == 4i64, "four changes total")
+
+    // 2. 端点禁用与越界页显示为末页。
+    let mut ends = PaginationState::new(0usize, 10usize)
+    check(ends.prev_disabled(), "first page disables previous")
+    check(!ends.next_disabled(), "first page enables next")
+    let mut past = PaginationState::new(20usize, 10usize)
+    check(past.current() == 9usize, "page past the end shows as last")
+    check(past.next_disabled(), "last page disables next")
+    check(!past.prev_disabled(), "last page enables previous")
+    check(past.page_label(9usize) == "Page 10, current", "current page label")
+    check(past.page_label(0usize) == "Page 1", "plain page label")
+    check(past.label() == "10 / 10", "simple label clamps to last")
+
+    // 3. 页码窗口：中段首尾固定 + 两侧兄弟页 + 省略号，端点让位。
+    let mut mid = PaginationState::new(5usize, 10usize)
+    let items = mid.items()
+    check(items.len() == 7usize, "window slot count")
+    check(slot_page(&items[0usize]) == 0i64, "window starts at first")
+    check(slot_is_gap(&items[1usize]), "leading gap")
+    check(slot_page(&items[2usize]) == 4i64, "sibling before current")
+    check(slot_page(&items[3usize]) == 5i64, "current in window")
+    check(slot_page(&items[4usize]) == 6i64, "sibling after current")
+    check(slot_is_gap(&items[5usize]), "trailing gap")
+    check(slot_page(&items[6usize]) == 9i64, "window ends at last")
+    let mut near_end = PaginationState::new(8usize, 10usize)
+    let tail = near_end.items()
+    check(tail.len() == 7usize, "tail window slot count")
+    check(slot_page(&tail[0usize]) == 0i64 && slot_is_gap(&tail[1usize]), "tail leading gap")
+    check(slot_page(&tail[6usize]) == 9i64, "tail ends at last")
+    let mut small = PaginationState::new(1usize, 3usize)
+    check(small.items().len() == 3usize, "all pages fit")
+    let mut single = PaginationState::new(0usize, 1usize)
+    check(!single.visible(), "one page hides pager")
+    check(single.items().len() == 0usize, "one page has no slots")
+    let mut empty = PaginationState::new(0usize, 0usize)
+    check(!empty.visible(), "zero pages hides pager")
+
+    // 4. 焦点交接：编号模式到端点后焦点落到首/末页按钮；简单模式交给另一按钮。
+    let mut f1 = PaginationState::new(1usize, 10usize)
+    check(f1.prev_focus_page() == -1i64, "mid previous keeps focus")
+    check(f1.prev(), "prev to first")
+    check(f1.prev_focus_page() == 0i64, "first page takes focus")
+    let mut f2 = PaginationState::new(8usize, 10usize)
+    check(f2.next_focus_page() == -1i64, "mid next keeps focus")
+    check(f2.next(), "next to last")
+    check(f2.next_focus_page() == 9i64, "last page takes focus")
+    let mut s1 = PaginationState::new(0usize, 5usize)
+    s1.set_simple()
+    check(s1.prev_hands_to_next(), "simple first hands to next")
+    check(!s1.next_hands_to_prev(), "simple mid keeps focus")
+    let mut s2 = PaginationState::new(3usize, 5usize)
+    s2.set_simple()
+    check(s2.next(), "simple next to last")
+    check(s2.next_hands_to_prev(), "simple last hands to prev")
+
+    // 5. 简单模式：显示当前页与总数，前后按钮推进。
+    let mut simple = PaginationState::new(2usize, 5usize)
+    simple.set_simple()
+    check(simple.label() == "3 / 5", "simple label")
+    check(simple.next(), "simple next")
+    check(simple.page == 3usize && simple.changes == 1i64, "simple next advances")
+    check(simple.label() == "4 / 5", "simple label after next")
+
+    // 6. siblings 上限与窗口宽度。
+    let mut wide = PaginationState::new(10usize, 30usize)
+    wide.set_siblings(9usize)
+    check(wide.siblings == 5usize, "siblings capped at 5")
+    check(wide.items().len() == 15usize, "window width 2*siblings+5")
+    wide.set_pages(20usize)
+    wide.set_page(19usize)
+    check(wide.current() == 19usize, "set_page applies bound value")
+
+    println("pagination=ok")
+}

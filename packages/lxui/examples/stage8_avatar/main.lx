@@ -1,0 +1,93 @@
+// lxui 阶段 8 测试移植：头像与头像组状态机
+// （对照 cpui avatar.rs：an_avatar_is_named_and_as_large_as_asked /
+//  fallback_colors_paint_inside_the_circle_and_do_not_tint_the_photo /
+//  a_group_overlaps_and_counts_what_it_does_not_show / names_show_initials_or_the_given_name）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_avatar/main.lx
+
+use lxui::avatar::avatar_initials
+use lxui::avatar::avatar_ring
+use lxui::avatar::AvatarGroupState
+use lxui::avatar::AvatarState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("avatar check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn main() {
+    // 1. 头像按名字命名给无障碍，默认 32、大 40、小 24。
+    let mut ada = AvatarState::new("Ada Lovelace")
+    check(ada.a11y_role() == "image", "avatar is an image")
+    check(ada.a11y_label() == "Ada Lovelace", "avatar named for assistive tech")
+    check(near(ada.size, 32.0f32), "default size is control height")
+    let mut solo = AvatarState::new("Solo")
+    solo.large()
+    check(near(solo.size, 40.0f32), "large size")
+    solo.small()
+    check(near(solo.size, 24.0f32), "small size")
+    solo.set_size(0.0f32)
+    check(near(solo.size, 1.0f32), "size clamped to at least 1")
+
+    // 2. 无照片时首字母画在圆内（背景/渐变/文字色），有照片时不叠加这些。
+    let mut styled = AvatarState::new("Ada Lovelace")
+    styled.set_size(64.0f32)
+    styled.set_bg(0x0000ffi64)
+    styled.set_gradient()
+    styled.set_text_color(0x00ff00i64)
+    check(styled.shows_initials(), "fallback shows initials")
+    check(styled.shows_gradient(), "fallback paints gradient inside circle")
+    check(near(styled.text_px(), 64.0f32 * 0.4f32), "initials use 40% of diameter")
+    check(styled.initials() == "AL", "initials of two words")
+    check(near(styled.ring(), 0.0f32), "standalone has no ring")
+    check(near(styled.outer_size(), 64.0f32), "standalone outer is diameter")
+    styled.set_image(true)
+    check(!styled.shows_initials(), "photo replaces initials")
+    check(!styled.shows_gradient(), "photo is not tinted by gradient")
+    check(near(AvatarState::crop_side(4.0f32, 2.0f32), 2.0f32), "middle square side")
+    check(near(AvatarState::crop_x(4.0f32, 2.0f32), 1.0f32), "outer columns cropped")
+    check(near(AvatarState::crop_y(4.0f32, 2.0f32), 0.0f32), "no vertical crop")
+
+    // 3. 头像组：16px 头像带 2px 环占 20px，相邻重叠 25% 后间距 16px；超上限折叠 "+N"。
+    let mut group = AvatarGroupState::new()
+    group.add("One A", 16.0f32)
+    group.add("Two B", 16.0f32)
+    group.add("Three C", 16.0f32)
+    group.add("Four D", 16.0f32)
+    group.add("Five E", 16.0f32)
+    check(group.count() == 5i64, "five avatars declared")
+    check(group.shown_count() == 5i64, "all shown without limit")
+    check(near(group.item_width(), 20.0f32), "16px disc plus 2px ring each side")
+    check(near(group.spacing(), 16.0f32), "overlap by a quarter leaves 16px spacing")
+    check(near(group.item_x(1), 16.0f32), "second starts 16px after first")
+    check(!group.has_count(), "no count without limit")
+    check(group.count_label() == "", "no count label")
+
+    group.set_max(3i64)
+    check(group.shown_count() == 3i64, "limited to three")
+    check(group.names[0] == "One A" && group.names[1] == "Two B" && group.names[2] == "Three C", "first three shown")
+    check(group.rest() == 2i64, "two hidden")
+    check(group.has_count(), "count avatar shown")
+    check(group.count_label() == "+2", "count label")
+    check(near(group.count_px(), 16.0f32 * 0.36f32), "count text is 36% of diameter")
+    check(near(group.total_width(), 3.0f32 * 16.0f32 + 20.0f32), "three discs plus count item")
+
+    // 4. 首字母规则：汉字/谚文取末两字，其余取前两词首字母大写。
+    check(avatar_initials("张伟") == "张伟", "two han characters")
+    check(avatar_initials("王小明") == "小明", "given name of three han characters")
+    check(avatar_initials("欧阳娜娜") == "娜娜", "last two of compound surname")
+    check(avatar_initials("伟") == "伟", "single han character")
+    check(avatar_initials("김민수") == "민수", "last two hangul syllables")
+    check(avatar_initials("grace hopper") == "GH", "two words uppercased")
+    check(avatar_initials("Ada") == "A", "single word")
+    check(avatar_initials("山田 太郎") == "山太", "space separates two words")
+    check(avatar_initials("  Ada   Lovelace ") == "AL", "trims and skips spaces")
+    check(avatar_initials("   ") == "", "blank name has no initials")
+
+    println("avatar=ok")
+}

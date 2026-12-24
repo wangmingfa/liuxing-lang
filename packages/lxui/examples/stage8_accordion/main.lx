@@ -1,0 +1,121 @@
+// lxui 阶段 8 测试移植：手风琴状态机（单开/多开、绑定值、方向键标题导航、切换动画）
+// （对照 cpui accordion.rs：opening_a_section_closes_the_open_one /
+//  with_multiple_each_section_opens_on_its_own /
+//  the_application_can_keep_and_set_the_open_section /
+//  arrows_move_between_titles_and_space_opens /
+//  switching_sections_keeps_what_is_below_still / a_click_on_the_arrow_opens_the_section）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_accordion/main.lx
+
+use lxui::accordion::AccordionState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("accordion check failed: " + what)
+    }
+}
+
+fn same3(st: &AccordionState, a: bool, b: bool, c: bool): bool {
+    return st.expanded_at(0usize) == a && st.expanded_at(1usize) == b && st.expanded_at(2usize) == c
+}
+
+fn main() {
+    // 1. 打开一节会关掉已开的那节；点已开的节会全部收起。
+    let mut single = AccordionState::new(3usize)
+    single.with_default_open(1i64)
+    single.settle()
+    check(same3(&single, false, true, false), "default open second")
+    check(single.built_indices().len() == 1usize && single.built_indices()[0usize] == 1usize, "only open section built")
+    check(single.click(2usize), "click third")
+    single.settle()
+    check(same3(&single, false, false, true), "third opens and second closes")
+    check(single.built_indices().len() == 1usize && single.built_indices()[0usize] == 2usize, "only third built")
+    check(single.click(2usize), "click open section")
+    single.settle()
+    check(same3(&single, false, false, false), "clicking open closes all")
+    check(single.built_indices().len() == 0usize, "nothing built when all closed")
+
+    // 2. multiple 下各节独立开合。
+    let mut multi = AccordionState::new(3usize)
+    multi.with_default_open(1i64)
+    multi.set_multiple()
+    multi.settle()
+    check(same3(&multi, false, true, false), "multiple default open")
+    check(multi.click(0usize), "open shipping")
+    check(same3(&multi, true, true, false), "both open")
+    check(multi.click(1usize), "close returns")
+    check(same3(&multi, true, false, false), "returns closes alone")
+
+    // 3. 应用绑定值优先于 default，点击写回，应用可改写。
+    let mut bound = AccordionState::new(3usize)
+    bound.with_default_open(1i64)
+    bound.bind(0i64)
+    bound.settle()
+    check(same3(&bound, true, false, false), "bound value wins over default")
+    check(bound.click(1usize), "click returns")
+    check(bound.bound_value() == 1i64, "bound value updated by click")
+    bound.set_bound(-1i64)
+    bound.settle()
+    check(same3(&bound, false, false, false), "app closes all")
+    bound.set_bound(2i64)
+    bound.settle()
+    check(same3(&bound, false, false, true), "app opens third")
+
+    // 4. 方向键在标题间移动、端点停住，Home/End 到首末，Space/Enter 激活。
+    let mut keys = AccordionState::new(3usize)
+    keys.with_default_open(1i64)
+    keys.settle()
+    keys.focus_title(0i64)
+    keys.key_down()
+    keys.key_down()
+    check(keys.focus == 2i64, "down reaches third title")
+    check(keys.key_activate(), "space opens focused")
+    keys.settle()
+    check(same3(&keys, false, false, true), "third open by keyboard")
+    keys.key_down()
+    check(keys.focus == 2i64, "down stops at last")
+    keys.key_home()
+    check(keys.focus == 0i64, "home goes first")
+    check(keys.key_activate(), "enter opens first")
+    keys.settle()
+    check(same3(&keys, true, false, false), "first open")
+    keys.key_end()
+    check(keys.focus == 2i64, "end goes last")
+    keys.key_up()
+    check(keys.focus == 1i64, "up moves to second")
+    check(keys.key_activate(), "enter opens second")
+    keys.settle()
+    check(same3(&keys, false, true, false), "second open")
+
+    // 5. 切换分节时动画：下方标题不动，被切换的标题移动。
+    let mut anim = AccordionState::new(3usize)
+    anim.bind(0i64)
+    anim.settle()
+    let returns0 = anim.title_y(1usize)
+    let last0 = anim.title_y(2usize)
+    check(anim.click(1usize), "switch to second")
+    let mut moved = false
+    let mut step: usize = 0
+    while step < 20usize {
+        anim.advance(16.0f32)
+        if anim.title_y(1usize) != returns0 {
+            moved = true
+        }
+        let y = anim.title_y(2usize)
+        let diff = if y > last0 { y - last0 } else { last0 - y }
+        check(diff < 0.01f32, "last title stays still")
+        step = step + 1usize
+    }
+    check(moved, "sections were animated")
+    check(same3(&anim, false, true, false), "animation settles on second")
+    check(anim.turn_of(0usize) == 0.0f32 && anim.turn_of(1usize) == 1.0f32, "turns settle")
+
+    // 6. 点标题末端箭头与点标题一致。
+    let mut arrow = AccordionState::new(3usize)
+    arrow.with_default_open(1i64)
+    arrow.settle()
+    check(arrow.click(2usize), "arrow click opens section")
+    arrow.settle()
+    check(same3(&arrow, false, false, true), "arrow opens third")
+
+    println("accordion=ok")
+}

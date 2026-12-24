@@ -376,7 +376,8 @@ fn main() {
             } else if k == "LspTick" {
                 let _ = ed.lsp_tick()
             } else if k == "LspWait" {
-                let _ = ed.lsp_wait_for_pending(2000i64)
+                let _ = ed.lsp_wait_for_pending(10000i64)
+                let _ = ed.lsp_wait_for_diagnostics(10000i64)
             } else if k.starts_with("LspRename:") {
                 let rest = k[10..]
                 let _ = ed.lsp_request_rename(rest)

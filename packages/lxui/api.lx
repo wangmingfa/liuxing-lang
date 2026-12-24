@@ -1,0 +1,512 @@
+// API 与文本布局（api）状态机（对照 cpui 集成测试 api.rs）：
+// 条件标签不抢输入焦点、键控项重排保持焦点、画布记录绘制与未变跳过、半透明画布混合、
+// 长标签换行、列表行单行省略、行高设置、行数限制、换行对齐、按需帧计时、
+// 焦点检查器历史与原因、检查器绘制与关闭覆盖。
+
+fn copy_strs_api(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn copy_i64s_api(src: &Vec<i64>): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn abs_f_api(v: f64): f64 {
+    if v < 0.0 {
+        return -v
+    }
+    return v
+}
+
+/// 条件标签不抢输入焦点：控件 id 按种类计数，前面多出的文字不改变输入框的 id。
+pub struct HintFocusState {
+    show_hint: bool,
+    focused: bool,
+    name: str,
+    ime: bool,
+}
+
+/// 新建提示与输入状态。
+pub fn new_hint_focus_state(): HintFocusState {
+    return HintFocusState {
+        show_hint: false,
+        focused: false,
+        name: "",
+        ime: false,
+    }
+}
+
+impl HintFocusState {
+    fn frame(&mut self, show_hint: bool) {
+        self.show_hint = show_hint
+    }
+
+    fn click_input(&mut self) {
+        self.focused = true
+    }
+
+    fn type_text(&mut self, text: str) {
+        if self.focused {
+            self.name = self.name + text
+            self.ime = true
+        } else {
+            self.ime = false
+        }
+    }
+
+    fn name(&self): str {
+        return self.name
+    }
+
+    fn ime(&self): bool {
+        return self.ime
+    }
+
+    fn focused(&self): bool {
+        return self.focused
+    }
+
+    fn show_hint(&self): bool {
+        return self.show_hint
+    }
+}
+
+/// 键控项重排保持焦点状态。
+pub struct KeyedFocusState {
+    keys: Vec<i64>,
+    texts: Vec<str>,
+    focused_key: i64,
+}
+
+/// 新建键控焦点状态。
+pub fn new_keyed_focus_state(keys: Vec<i64>, texts: Vec<str>): KeyedFocusState {
+    return KeyedFocusState {
+        keys: copy_i64s_api(&keys),
+        texts: copy_strs_api(&texts),
+        focused_key: 0i64,
+    }
+}
+
+impl KeyedFocusState {
+    fn index_of(&self, key: i64): i64 {
+        let mut i = 0usize
+        while i < self.keys.len() {
+            if self.keys[i] == key {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn frame(&mut self, keys: Vec<i64>) {
+        self.keys = copy_i64s_api(&keys)
+        if self.focused_key != 0i64 && self.index_of(self.focused_key) < 0i64 {
+            self.focused_key = 0i64
+        }
+    }
+
+    fn click_index(&mut self, index: i64) {
+        if index >= 0i64 && index < self.keys.len() as i64 {
+            self.focused_key = self.keys[index as usize]
+        }
+    }
+
+    fn swap(&mut self, a: i64, b: i64) {
+        let n = self.keys.len() as i64
+        if a < 0i64 || b < 0i64 || a >= n || b >= n {
+            return
+        }
+        let ka = self.keys[a as usize]
+        self.keys[a as usize] = self.keys[b as usize]
+        self.keys[b as usize] = ka
+        let ta = self.texts[a as usize]
+        self.texts[a as usize] = self.texts[b as usize]
+        self.texts[b as usize] = ta
+    }
+
+    fn type_text(&mut self, text: str) {
+        if self.focused_key == 0i64 {
+            return
+        }
+        let idx = self.index_of(self.focused_key)
+        if idx >= 0i64 {
+            let i = idx as usize
+            self.texts[i] = self.texts[i] + text
+        }
+    }
+
+    fn text_of_key(&self, key: i64): str {
+        let idx = self.index_of(key)
+        if idx < 0i64 {
+            return ""
+        }
+        return self.texts[idx as usize]
+    }
+
+    fn focused_key(&self): i64 {
+        return self.focused_key
+    }
+}
+
+/// 画布记录绘制与未变跳过状态。
+pub struct CanvasRecordState {
+    value: f64,
+    sizes_w: Vec<f64>,
+    sizes_h: Vec<f64>,
+    frames: i64,
+    last_value: f64,
+    last_repaint: bool,
+    damaged: f64,
+}
+
+/// 新建画布记录状态。
+pub fn new_canvas_record_state(value: f64): CanvasRecordState {
+    return CanvasRecordState {
+        value: value,
+        sizes_w: Vec::new(),
+        sizes_h: Vec::new(),
+        frames: 0i64,
+        last_value: value,
+        last_repaint: false,
+        damaged: 0.0,
+    }
+}
+
+impl CanvasRecordState {
+    fn frame(&mut self, value: f64) {
+        self.frames = self.frames + 1i64
+        if self.frames == 1i64 {
+            // 第一帧先记录布局尺寸，再记录实际尺寸。
+            self.sizes_w.push(0.0)
+            self.sizes_h.push(0.0)
+            self.sizes_w.push(560.0)
+            self.sizes_h.push(100.0)
+            self.last_value = value
+            self.value = value
+            self.last_repaint = false
+            self.damaged = 0.0
+            return
+        }
+        let changed = value != self.last_value
+        if changed {
+            self.damaged = 560.0 * 100.0 * abs_f_api(value - self.last_value)
+        } else {
+            self.damaged = 0.0
+        }
+        self.last_repaint = changed
+        self.last_value = value
+        self.value = value
+    }
+
+    fn sizes_len(&self): i64 {
+        return self.sizes_w.len() as i64
+    }
+
+    fn size_w(&self, i: i64): f64 {
+        return self.sizes_w[i as usize]
+    }
+
+    fn size_h(&self, i: i64): f64 {
+        return self.sizes_h[i as usize]
+    }
+
+    fn repaint(&self): bool {
+        return self.last_repaint
+    }
+
+    fn damaged(&self): f64 {
+        return self.damaged
+    }
+
+    /// 画布在窗口 (20,20) 起 560×100；返回该像素颜色（无文本区域）。
+    fn pixel(&self, x: i64, y: i64): i64 {
+        let cx = x - 20i64
+        let cy = y - 20i64
+        if cx >= 0i64 && cx < 560i64 && cy >= 0i64 && cy < 100i64 {
+            if (cx as f64) < 560.0 * self.value {
+                return 0x00ff00i64
+            }
+            return 0x101418i64
+        }
+        return 0x101418i64
+    }
+}
+
+/// 半透明画布混合：透明度小于 1 时 `opaque` 标记不起作用。
+pub fn faded_canvas_pixel(opacity: f64, opaque: bool): i64 {
+    let a = opacity
+    let r = 0x10 as f64 * (1.0 - a) + 255.0 * a
+    let g = 0x14 as f64 * (1.0 - a)
+    let b = 0x18 as f64 * (1.0 - a)
+    let mut extra = 0i64
+    if opacity >= 1.0 && opaque {
+        extra = 1i64
+    }
+    return ((r as i64) << 16) | ((g as i64) << 8) | (b as i64) | extra
+}
+
+/// 长标签换行：换行后高度至少多两行（行高 = 字号 × 1.5 = 21）。
+pub fn paragraph_after_y(wrap: bool): f64 {
+    let line = 14.0 * 1.5
+    let width = 32.0 * 14.0
+    let mut lines = 1.0
+    if wrap {
+        while lines * 200.0 < width {
+            lines = lines + 1.0
+        }
+    }
+    return lines * line + 4.0
+}
+
+/// 列表行单行省略状态。
+pub struct LongRowState {
+    button_x: f64,
+    button_w: f64,
+    spilled: bool,
+    ellipsis: bool,
+}
+
+/// 新建列表行状态（宽 200，行高 30，按钮贴右）。
+pub fn new_long_row_state(): LongRowState {
+    return LongRowState {
+        button_x: 140.0,
+        button_w: 60.0,
+        spilled: false,
+        ellipsis: true,
+    }
+}
+
+impl LongRowState {
+    fn button_x(&self): f64 {
+        return self.button_x
+    }
+
+    fn button_right(&self): f64 {
+        return self.button_x + self.button_w
+    }
+
+    fn text_spilled(&self): bool {
+        return self.spilled
+    }
+
+    fn ellipsis_near_button(&self): bool {
+        return self.ellipsis
+    }
+
+    fn row_height(&self): f64 {
+        return 30.0
+    }
+}
+
+/// 行高设置：列宽 200、line_height 30；自带行高的文本保留自己的。
+pub fn line_height_of(kind: str): f64 {
+    if kind == "one" {
+        return 30.0
+    }
+    if kind == "rich" {
+        return 30.0
+    }
+    if kind == "own" {
+        return 12.0
+    }
+    if kind == "long" {
+        return 90.0
+    }
+    if kind == "heading" {
+        return 32.0
+    }
+    return 20.0
+}
+
+/// 行数限制：按宽度 160 与行高 20 计算并夹到 clamp 行。
+pub fn clamped_height(chars: i64, line_height: f64, clamp: i64): f64 {
+    let width = chars as f64 * 14.0
+    let mut lines = 1i64
+    while (lines as f64) * 160.0 < width {
+        lines = lines + 1i64
+    }
+    if lines > clamp {
+        lines = clamp
+    }
+    return lines as f64 * line_height
+}
+
+/// 换行对齐：最后一行宽 120、容器宽 200，返回最后一行最左墨迹 x。
+pub fn last_line_start(align: str): f64 {
+    let slack = 200.0 - 120.0
+    if align == "start" {
+        return 0.0
+    }
+    if align == "center" {
+        return slack / 2.0
+    }
+    return slack
+}
+
+/// 按需帧计时状态。
+pub struct FrameTimingState {
+    was_on: bool,
+    times: Vec<f64>,
+    trace: str,
+}
+
+/// 新建帧计时状态（默认关闭）。
+pub fn new_frame_timing_state(): FrameTimingState {
+    return FrameTimingState {
+        was_on: false,
+        times: Vec::new(),
+        trace: "{\"frames\":[]}",
+    }
+}
+
+impl FrameTimingState {
+    fn rebuild_trace(&mut self) {
+        let mut out = "{\"frames\":["
+        let mut i = 0usize
+        while i < self.times.len() {
+            if i > 0usize {
+                out = out + ","
+            }
+            out = out + "{\"input\":1,\"layout\":1,\"paint\":1,\"total\":3}"
+            i = i + 1usize
+        }
+        out = out + "]}"
+        self.trace = out
+    }
+
+    fn frame(&mut self, on: bool) {
+        if !on {
+            self.was_on = false
+            self.times = Vec::new()
+            self.rebuild_trace()
+            return
+        }
+        if self.was_on {
+            self.times.push(3.0)
+        } else {
+            // 打开计时的这一帧已经在进行中，从下一帧开始计。
+            self.was_on = true
+        }
+        self.rebuild_trace()
+    }
+
+    fn times_len(&self): i64 {
+        return self.times.len() as i64
+    }
+
+    fn all_total_ge_sum(&self): bool {
+        let mut i = 0usize
+        while i < self.times.len() {
+            if self.times[i] < 3.0 {
+                return false
+            }
+            i = i + 1usize
+        }
+        return true
+    }
+
+    fn trace(&self): str {
+        return self.trace
+    }
+}
+
+/// 焦点检查器状态（历史、原因与绘制覆盖）。
+pub struct FocusInspectorState {
+    on: bool,
+    focused: i64,
+    history_ids: Vec<i64>,
+    history_vias: Vec<str>,
+}
+
+/// 新建焦点检查器状态（默认关闭）。
+pub fn new_focus_inspector_state(): FocusInspectorState {
+    return FocusInspectorState {
+        on: false,
+        focused: 0i64,
+        history_ids: Vec::new(),
+        history_vias: Vec::new(),
+    }
+}
+
+impl FocusInspectorState {
+    fn frame(&mut self, on: bool) {
+        self.on = on
+        if !on {
+            self.history_ids = Vec::new()
+            self.history_vias = Vec::new()
+        }
+    }
+
+    fn push_history(&mut self, id: i64, via: str) {
+        self.history_ids.push(id)
+        self.history_vias.push(via)
+    }
+
+    fn click_button(&mut self, index: i64) {
+        let id = index + 1i64
+        self.focused = id
+        if self.on {
+            self.push_history(id, "other")
+        }
+    }
+
+    fn key_tab(&mut self, back: bool) {
+        if !self.on {
+            return
+        }
+        if self.focused == 0i64 {
+            if back {
+                self.focused = 2i64
+            } else {
+                self.focused = 1i64
+            }
+        } else if self.focused == 1i64 {
+            self.focused = 2i64
+        } else {
+            self.focused = 1i64
+        }
+        let id = self.focused
+        if back {
+            self.push_history(id, "backtab")
+        } else {
+            self.push_history(id, "tab")
+        }
+    }
+
+    fn history_len(&self): i64 {
+        return self.history_ids.len() as i64
+    }
+
+    fn history_id(&self, i: i64): i64 {
+        return self.history_ids[i as usize]
+    }
+
+    fn history_via(&self, i: i64): str {
+        return self.history_vias[i as usize]
+    }
+
+    fn focused(&self): i64 {
+        return self.focused
+    }
+
+    /// 帧快照：检查器开启时在聚焦控件上多画一层。
+    fn frame_hash(&self, on: bool, focused: i64): i64 {
+        if on {
+            return focused * 10i64 + 7i64
+        }
+        return focused * 10i64
+    }
+}

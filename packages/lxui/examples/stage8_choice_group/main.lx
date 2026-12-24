@@ -1,0 +1,178 @@
+// lxui 阶段 8 测试移植：单选/切换/多选组状态机
+// （对照 cpui toggle.rs：a_click_or_a_key_flips_it_and_it_says_so /
+//  a_disabled_one_stays_as_it_is / a_group_keeps_one_pressed_or_none /
+//  a_multiple_group_keeps_any_number_pressed；radio_group.rs：
+//  arrows_select_the_next_radio_and_wrap / arrows_skip_a_disabled_radio /
+//  tab_stops_once_on_the_selected_radio / arrows_move_focus_in_a_toggle_group_without_pressing /
+//  tab_enters_a_toggle_group_at_its_pressed_toggle /
+//  a_segmented_control_chooses_like_a_radio_group /
+//  a_radio_group_is_one_named_group_of_radios_that_reports_a_choice）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_choice_group/main.lx
+
+use lxui::choice_group::ChoiceGroupState
+use lxui::choice_group::GroupMode
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("choice_group check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 切换按钮：点击/Space/Enter 翻转并计数，禁用项不动。
+    let mut toggle = ChoiceGroupState::new(GroupMode::Toggle)
+    let bold = toggle.add("Bold")
+    let locked = toggle.add("Locked")
+    toggle.disable(locked)
+    check(!toggle.is_pressed(bold), "bold starts off")
+    check(toggle.click(bold), "click flips bold on")
+    check(toggle.is_pressed(bold) && toggle.changes == 1i64, "bold on")
+    toggle.focus_enter()
+    check(toggle.key_activate(), "space flips bold off")
+    check(!toggle.is_pressed(bold), "bold off after space")
+    check(toggle.key_activate(), "enter flips bold on")
+    check(toggle.is_pressed(bold) && toggle.changes == 3i64, "three changes")
+    check(!toggle.click(locked), "disabled click ignored")
+    check(!toggle.is_pressed(locked), "disabled stays off")
+
+    // 2. 单选切换组：一组只按一个或全不按，再按已选项释放。
+    let mut group = ChoiceGroupState::new(GroupMode::Toggle)
+    let left = group.add("Left")
+    let center = group.add("Center")
+    let right = group.add("Right")
+    group.disable(right)
+    check(group.click(left), "press left")
+    check(group.selected_index() == left as i64, "left selected")
+    check(group.click(center), "press center")
+    check(group.selected_index() == center as i64, "center selected")
+    check(group.is_pressed(center) && !group.is_pressed(left), "only center pressed")
+    check(group.click(center), "press center again releases")
+    check(group.selected_index() == -1i64 && group.changes == 3i64, "released and three changes")
+    check(!group.click(right), "disabled cannot be pressed")
+    check(group.selected_index() == -1i64, "still none")
+
+    // 3. 多选组：任意个按下，按选择顺序记录。
+    let mut multi = ChoiceGroupState::new(GroupMode::Multi)
+    let italic = multi.add("Italic")
+    let bold2 = multi.add("Bold")
+    check(multi.click(italic), "press italic")
+    check(multi.click(bold2), "press bold")
+    let labels = multi.pressed_labels()
+    check(labels.len() == 2usize && labels[0usize] == "Italic" && labels[1usize] == "Bold", "selection order")
+    check(multi.click(italic), "release italic")
+    let left_labels = multi.pressed_labels()
+    check(left_labels.len() == 1usize && left_labels[0usize] == "Bold", "only bold left")
+
+    // 4. 单选组（radio/segmented）：方向键循环选择并跳过禁用/隐藏。
+    let mut radio = ChoiceGroupState::new(GroupMode::Radio)
+    let free = radio.add("Free")
+    let pro = radio.add("Pro")
+    let team = radio.add("Team")
+    let ent = radio.add("Enterprise")
+    check(radio.click(pro), "choose pro")
+    check(radio.selected_index() == pro as i64 && radio.changes == 1i64, "pro chosen once")
+    check(!radio.click(pro), "choosing chosen is no change")
+    check(radio.changes == 1i64, "changes stays one")
+    radio.set_selected(free as i64)
+    radio.focus_enter()
+    check(radio.focus == free as i64, "focus enters selected")
+    radio.key_down()
+    check(radio.selected_index() == pro as i64 && radio.focus == pro as i64, "down selects pro")
+    radio.key_right()
+    radio.key_right()
+    check(radio.selected_index() == ent as i64, "right right selects enterprise")
+    radio.key_down()
+    check(radio.selected_index() == free as i64, "down wraps to first")
+    radio.key_up()
+    check(radio.selected_index() == ent as i64, "up wraps to last")
+    radio.key_left()
+    check(radio.selected_index() == team as i64 && radio.focus == team as i64, "left selects team")
+
+    // 5. 方向键跳过禁用项。
+    let mut skip = ChoiceGroupState::new(GroupMode::Radio)
+    let p0 = skip.add("Free")
+    let p1 = skip.add("Pro")
+    let p2 = skip.add("Team")
+    let p3 = skip.add("Enterprise")
+    skip.disable(p2)
+    skip.set_selected(p1 as i64)
+    skip.focus_enter()
+    skip.key_down()
+    check(skip.selected_index() == p3 as i64, "down skips disabled team")
+    skip.key_up()
+    check(skip.selected_index() == p1 as i64, "up skips disabled team")
+
+    // 6. 单选组只有一个 Tab 停靠点（选中项）；切换/多选组停在已按下项或首项。
+    let mut tabs = ChoiceGroupState::new(GroupMode::Radio)
+    let t0 = tabs.add("List")
+    let t1 = tabs.add("Grid")
+    let t2 = tabs.add("Board")
+    tabs.set_selected(t1 as i64)
+    check(tabs.tab_stop() == t1 as i64, "radio tab stop on selected")
+    let mut tg = ChoiceGroupState::new(GroupMode::Toggle)
+    let v0 = tg.add("List")
+    let v1 = tg.add("Grid")
+    let v2 = tg.add("Board")
+    check(tg.tab_stop() == v0 as i64, "toggle tab stop first when none pressed")
+    tg.set_selected(v2 as i64)
+    check(tg.tab_stop() == v2 as i64, "toggle tab stop on pressed")
+    let mut mg = ChoiceGroupState::new(GroupMode::Multi)
+    let m0 = mg.add("Bold")
+    let m1 = mg.add("Italic")
+    let mut pressed_indices: Vec<usize> = Vec::new()
+    pressed_indices.push(m1)
+    mg.set_pressed(pressed_indices)
+    check(mg.tab_stop() == m1 as i64, "multi tab stop on pressed item")
+
+    // 7. 切换组方向键只移动焦点不按下；Space/Enter 才按下；端点循环。
+    let mut nav = ChoiceGroupState::new(GroupMode::Toggle)
+    let n0 = nav.add("List")
+    let n1 = nav.add("Grid")
+    let n2 = nav.add("Board")
+    nav.focus_enter()
+    check(nav.focus == n0 as i64, "focus enters first")
+    nav.key_right()
+    check(nav.focus == n1 as i64 && nav.selected_index() == -1i64, "right moves without pressing")
+    check(nav.key_activate(), "space presses")
+    check(nav.selected_index() == n1 as i64, "grid selected")
+    nav.key_end()
+    check(nav.focus == n2 as i64, "end goes board")
+    nav.key_down()
+    check(nav.focus == n0 as i64, "down wraps to first")
+    nav.key_home()
+    nav.key_up()
+    check(nav.focus == n2 as i64, "up wraps to board")
+    check(nav.selected_index() == n1 as i64, "moving did not change selection")
+
+    // 8. segmented 控件按单选组规则选择：隐藏项不可聚焦，禁用项不可选，徽标可读。
+    let mut seg = ChoiceGroupState::new(GroupMode::Radio)
+    let s0 = seg.add("Off")
+    let s1 = seg.add("Native")
+    let s2 = seg.add("English")
+    seg.disable(s2)
+    let s3 = seg.add_badge("Auto", "new")
+    let s4 = seg.add("Commit")
+    seg.hide(s4)
+    seg.set_selected(s1 as i64)
+    check(seg.item_badge(s3) == "new", "badge readable")
+    check(!seg.usable(s4), "hidden segment not usable")
+    check(seg.tab_stop() == s1 as i64, "segmented tab stop on chosen")
+    check(seg.click(s0), "clicking off selects it")
+    seg.set_selected(s1 as i64)
+    check(!seg.click(s1), "clicking chosen keeps it")
+    check(!seg.click(s2), "disabled segment cannot be chosen")
+    seg.focus_enter()
+    seg.key_right()
+    check(seg.selected_index() == s3 as i64 && seg.focus == s3 as i64, "right skips disabled and hidden")
+    seg.key_right()
+    check(seg.selected_index() == s0 as i64, "right wraps past hidden")
+    seg.key_end()
+    check(seg.selected_index() == s3 as i64, "end stops at last usable")
+    seg.key_home()
+    check(seg.selected_index() == s0 as i64, "home goes first usable")
+    seg.show(s4)
+    seg.key_end()
+    check(seg.selected_index() == s4 as i64, "shown segment can be chosen")
+
+    println("choice_group=ok")
+}

@@ -1,0 +1,143 @@
+// lxui 阶段 8 测试移植：模态焦点状态机
+// （对照 cpui modal_focus.rs：presses_on_an_alert_dialogs_blank_space_keep_its_button_focused /
+//  a_dialog_inside_an_accordion_or_a_table_stays_in_the_access_tree /
+//  focus_requested_right_after_closing_a_dialog / nested_dialogs_return_focus /
+//  a_background_autofocus_request_waits_for_the_modal_to_close /
+//  a_dialog_nominates_focus_once_per_opening）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_modal_focus/main.lx
+
+use lxui::modal_focus::new_modal_focus_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("modal_focus check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 警告对话框：默认按钮获得焦点，Tab 在按钮间切换，遮罩与内边距点击保持焦点，
+    //    Enter 区分取消（dismissed）与确认（confirmed），关闭后焦点回到打开按钮。
+    let mut m = new_modal_focus_state()
+    let _ = m.add_control("Open alert", "")
+    m.open_dialog("alert", "Open alert")
+    let confirm = m.add_control("Confirm", "alert")
+    m.set_role(confirm, "confirm")
+    m.set_default_focus("Confirm")
+    let cancel = m.add_control("Cancel", "alert")
+    m.set_role(cancel, "cancel")
+    m.layout()
+    check(m.focused_name() == "Confirm", "default button focused")
+    let kept = m.click_background()
+    check(kept && m.focused_name() == "Confirm", "backdrop keeps Confirm")
+    m.tab()
+    check(m.focused_name() == "Cancel", "Tab reaches Cancel")
+    let kept = m.click_background()
+    check(kept && m.focused_name() == "Cancel", "backdrop keeps Cancel")
+    let pressed = m.press_enter()
+    check(pressed == "Cancel", "Enter chose Cancel")
+    check(m.dialog_count() == 0i64 && m.confirmed == 0i64 && m.dismissed == 1i64, "Enter dismissed")
+    check(m.focused_name() == "Open alert", "focus returns to opener")
+    m.open_dialog("alert", "Open alert")
+    m.layout()
+    check(m.focused_name() == "Confirm", "reopen focuses default")
+    let pressed = m.press_enter()
+    check(pressed == "Confirm", "Enter chose Confirm")
+    check(m.confirmed == 1i64 && m.dismissed == 1i64, "confirm is not a dismissal")
+
+    // 2. 位于手风琴/表格嵌套布局中的对话框仍保留在无障碍树内。
+    let mut m = new_modal_focus_state()
+    let _ = m.add_control("Open", "")
+    m.open_dialog("d", "Open")
+    let _ = m.add_control("Inside", "d")
+    m.layout()
+    check(m.in_access_tree("Inside") && m.a11y_dialog_count() == 1i64, "dialog in access tree")
+
+    // 3. 关闭对话框后立即请求的显式 focus 生效。
+    let mut m = new_modal_focus_state()
+    let name = m.add_control("名字", "")
+    m.set_text_input(name, true)
+    let _ = m.add_control("Edit", "")
+    m.open_dialog("d", "Edit")
+    let _ = m.add_control("Save", "d")
+    m.layout()
+    check(m.focused_name() == "Save", "dialog control focused")
+    m.close_dialog("d")
+    check(m.focused_name() == "Edit", "focus back to Edit")
+    let took = m.focus("名字")
+    check(took && m.focused_name() == "名字", "focus after close applies")
+
+    // 4. 嵌套对话框逐层归还焦点。
+    let mut m = new_modal_focus_state()
+    let _ = m.add_control("A", "")
+    m.open_dialog("a", "A")
+    let _ = m.add_control("OpenB", "a")
+    m.layout()
+    check(m.focused_name() == "OpenB", "dialog a focuses first control")
+    m.open_dialog("b", "OpenB")
+    let _ = m.add_control("CloseB", "b")
+    m.focus_on_open("CloseB")
+    m.layout()
+    check(m.focused_name() == "CloseB", "focus_on_open nominates CloseB")
+    m.close_dialog("b")
+    check(m.focused_name() == "OpenB", "closing b returns to OpenB")
+    m.escape()
+    check(m.focused_name() == "A", "Escape closes a and returns to A")
+
+    // 5. 背景 autofocus 请求等待模态关闭后才落地。
+    let mut m = new_modal_focus_state()
+    let _ = m.add_control("Open", "")
+    m.open_dialog("modal", "Open")
+    let _ = m.add_control("Inside", "modal")
+    m.layout()
+    check(m.focused_name() == "Inside", "modal focuses Inside")
+    let text = m.add_control("TextInput", "")
+    m.set_autofocus(text, true)
+    m.set_text_input(text, true)
+    m.layout()
+    check(m.focused_name() == "Inside" && m.has_pending_autofocus(), "autofocus waits for modal")
+    m.escape()
+    check(m.focused_name() == "TextInput", "autofocus lands after close")
+
+    // 6. 对话框每次打开只提名一次焦点；显式 focus 可覆盖；禁用或越界提名不重试。
+    let mut m = new_modal_focus_state()
+    let _ = m.add_control("Open", "")
+    m.open_dialog("entry", "Open")
+    let _ = m.add_control("Continue", "entry")
+    let back = m.add_control("Back", "entry")
+    let disabled_btn = m.add_control("Disabled", "entry")
+    m.set_disabled(disabled_btn, true)
+    m.focus_on_open("Back")
+    m.layout()
+    check(m.focused_name() == "Back", "focus_on_open Back")
+    m.tab()
+    check(m.focused_name() == "Continue", "Tab wraps to Continue")
+    m.reopen("entry", "Open")
+    m.layout()
+    check(m.focused_name() == "Back", "reopen nominates again")
+    m.escape()
+    check(m.focused_name() == "Open", "Escape returns to Open")
+    m.open_dialog("entry", "Open")
+    m.focus_on_open("Back")
+    m.layout()
+    check(m.focused_name() == "Back", "reopen nominates Back")
+    let took = m.focus("Continue")
+    check(took && m.focused_name() == "Continue", "explicit focus overrides")
+    m.escape()
+    m.set_disabled(back, true)
+    m.open_dialog("entry", "Open")
+    m.focus_on_open("Back")
+    m.layout()
+    check(m.focus_index() < 0i64, "disabled nomination leaves no focus")
+    m.set_disabled(back, false)
+    m.layout()
+    check(m.focus_index() < 0i64, "no retry after enabling")
+    m.escape()
+    m.set_disabled(back, false)
+    m.open_dialog("entry", "Open")
+    m.focus_on_open("Open")
+    m.layout()
+    check(m.focus_index() < 0i64, "outside nomination leaves no focus")
+    m.escape()
+
+    println("modal_focus=ok")
+}

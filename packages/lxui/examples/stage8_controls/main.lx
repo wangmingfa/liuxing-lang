@@ -1,0 +1,282 @@
+// lxui 阶段 8 测试移植：控件集成状态机
+// （对照 cpui controls.rs：switch_owns_its_enlarged_target_without_stretching_the_track /
+//  radios_select_one_value / collapsing_builds_its_body_only_when_open /
+//  collapsing_animates_its_height / number_input_steps_parses_and_clamps /
+//  table_builds_visible_rows_and_reports_clicks /
+//  arrow_keys_move_the_table_selection_and_keep_it_visible /
+//  page_keys_and_a_selection_set_by_the_app_keep_the_row_visible /
+//  a_disabled_scope_ignores_pointer_and_keyboard / the_same_widgets_respond_when_the_scope_is_enabled /
+//  w_fill_makes_each_control_take_the_container_width / double_click_activates_a_table_row /
+//  enter_activates_the_selected_row_and_is_not_passed_on /
+//  secondary_click_selects_the_row_and_opens_the_table_menu /
+//  a_hovered_row_shows_its_own_tooltip / a_list_reports_the_pointer_over_its_rows_and_opens_its_menu）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_controls/main.lx
+
+use lxui::controls::FillWidthsState
+use lxui::controls::ListMenuState
+use lxui::controls::LockedScopeState
+use lxui::controls::SwitchState
+use lxui::controls::new_controls_page
+use lxui::controls::new_fill_widths_state
+use lxui::controls::new_list_menu_state
+use lxui::controls::new_locked_scope_state
+use lxui::controls::new_switch_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("controls check failed: " + what)
+    }
+}
+
+fn same_text(o: &Option<str>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("some text") == want
+}
+
+fn none_text(o: &Option<str>): bool {
+    return o.is_none()
+}
+
+fn main() {
+    // 1. 开关扩大命中区但不拉伸轨道。
+    let mut sw = new_switch_state("Sync")
+    check(sw.width() == 44.0 && sw.height() == 20.0, "compact switch 44x20")
+    sw.set_large(true)
+    check(sw.width() == 72.0 && sw.height() == 40.0, "large switch 72x40")
+    check(sw.aria_label() == "Sync", "aria label kept")
+    check(sw.has_ink_at(36.0, 10.5) && !sw.has_ink_at(36.0, 9.0), "track vertical ink edge")
+    check(sw.has_ink_at(53.5, 20.0) && !sw.has_ink_at(55.0, 20.0), "track horizontal ink edge")
+    sw.press_at(2.0, 20.0)
+    check(sw.is_focused(), "press side focuses switch")
+    sw.release_at(36.0, 20.0)
+    check(sw.is_on() && sw.changes() == 1i64, "release inside toggles once")
+    sw.press_at(36.0, 20.0)
+    sw.release_at(36.0, 2.0)
+    check(!sw.is_on() && sw.changes() == 2i64, "second toggle")
+    sw.press_at(36.0, 2.0)
+    sw.release_at(36.0, -2.0)
+    check(!sw.is_on() && sw.changes() == 2i64 && sw.row_clicks() == 0i64, "release outside cancels")
+    sw.key_space()
+    check(sw.is_on() && sw.changes() == 3i64, "space toggles")
+    sw.set_disabled(true)
+    sw.click_at(36.0, 2.0)
+    check(sw.is_on() && sw.changes() == 3i64, "disabled ignores click")
+
+    // 2. 单选组。
+    let mut page = new_controls_page()
+    check(page.radio_toggled("免费"), "free selected by default")
+    page.click_radio("团队")
+    check(page.radio_selected() == 2i64, "team selected")
+    check(page.radio_toggled("团队") && !page.radio_toggled("免费"), "one radio toggled")
+
+    // 3. 折叠只在展开时构建内容。
+    let mut page = new_controls_page()
+    check(page.collapsing_body_built() == 0i64, "closed builds nothing")
+    check(!page.collapsing_expanded(), "closed is not expanded")
+    page.click_collapsing()
+    page.step(20.0)
+    check(page.collapsing_open() && page.collapsing_body_built() > 0i64, "opening builds body")
+    check(page.collapsing_expanded(), "opening is expanded")
+
+    // 4. 折叠高度动画。
+    let mut page = new_controls_page()
+    page.step(20.0)
+    let closed = page.collapsing_below_y(0.0)
+    page.click_collapsing()
+    page.step(20.0)
+    let a = page.collapsing_below_y(0.0)
+    page.step(20.0)
+    let b = page.collapsing_below_y(0.0)
+    page.step(20.0)
+    let c = page.collapsing_below_y(0.0)
+    check(closed < a && a < b && b < c, "opening moves down frame by frame")
+    let mut i = 0i64
+    while i < 20i64 {
+        page.step(20.0)
+        i = i + 1i64
+    }
+    let open = page.collapsing_below_y(0.0)
+    check(c < open, "reaches open height")
+    page.step(20.0)
+    check(page.collapsing_below_y(0.0) == open, "nothing moves after transition")
+    page.click_collapsing()
+    page.step(20.0)
+    let closing = page.collapsing_below_y(0.0)
+    check(closed < closing && closing < open, "halfway closed")
+    check(page.collapsing_open(), "content stays while closing")
+    let built = page.collapsing_body_built()
+    let mut last = closing
+    i = 0i64
+    while i < 19i64 {
+        page.step(20.0)
+        let cur = page.collapsing_below_y(0.0)
+        last = cur
+        i = i + 1i64
+    }
+    page.step(20.0)
+    let end = page.collapsing_below_y(0.0)
+    check(last - end < (open - closed) / 3.0, "no jump at last closing step")
+    check(end == closed, "back in place once closed")
+    check(!page.collapsing_open(), "closed after animation")
+    page.step(20.0)
+    check(page.collapsing_body_built() > built, "builds during closing")
+    let settled = page.collapsing_body_built()
+    page.step(20.0)
+    check(page.collapsing_body_built() == settled, "not built once closed")
+
+    // 5. 数字输入步进、解析与夹取。
+    let mut page = new_controls_page()
+    page.click_increase()
+    check(page.amount() == 6.0 && page.amount_changes() == 1i64, "increase steps once")
+    check(page.number_value_text() == "6", "value text 6")
+    check(page.number_numeric() == 6.0, "numeric 6")
+    check(page.number_min() == 0.0 && page.number_max() == 10.0, "range 0..10")
+    page.type_number("3.5")
+    check(page.amount() == 3.5, "valid input applies at once")
+    page.type_number("abc")
+    check(page.amount() == 3.5, "not a number keeps old value")
+    page.type_number("99")
+    check(page.amount() == 10.0, "out of range clamps")
+    page.number_key_down()
+    check(page.amount() == 9.0, "down steps back")
+
+    // 6. 表格只构建可见行并报告点击。
+    let mut page = new_controls_page()
+    let rows = page.table_visible_rows()
+    check(rows.len() > 0usize, "some rows visible")
+    check(rows[0] == 0i64, "first visible row is 0")
+    let mut all_under_8 = true
+    let mut k = 0usize
+    while k < rows.len() {
+        if rows[k] >= 8i64 {
+            all_under_8 = false
+        }
+        k = k + 1usize
+    }
+    check(all_under_8, "only visible rows built")
+    check(page.table_cells_contain(0i64, 1i64), "second column built")
+    page.click_table_row(2i64)
+    check(page.table_picked() == 2i64, "click picks row")
+
+    // 7. 方向键移动选择并保持可见。
+    let mut page = new_controls_page()
+    page.click_table_row(0i64)
+    check(page.table_picked() == 0i64, "picked 0")
+    let mut i = 0i64
+    while i < 3i64 {
+        page.table_key_down()
+        i = i + 1i64
+    }
+    check(page.table_picked() == 3i64, "three downs land on 3")
+    page.table_key_end()
+    check(page.table_picked() == 99i64, "end lands on 99")
+    check(page.table_cells_contain(99i64, 0i64), "99 kept visible")
+    page.table_key_up()
+    check(page.table_picked() == 98i64, "up from 99 is 98")
+
+    // 8. 翻页键与应用设置选择保持行可见。
+    let mut page = new_controls_page()
+    page.click_table_row(0i64)
+    page.table_key_page_down()
+    let pg = page.table_picked()
+    check(pg >= 3i64 && pg <= 5i64, "page down about one page")
+    page.table_key_page_down()
+    check(page.table_picked() == 2i64 * pg, "second page down doubles")
+    page.table_key_page_up()
+    check(page.table_picked() == pg, "page up returns")
+    page.set_table_picked(60i64)
+    check(page.table_cells_contain(60i64, 0i64), "app-set selection kept visible")
+
+    // 9. 禁用作用域忽略指针与键盘。
+    let mut locked = new_locked_scope_state()
+    locked.set_off(true)
+    let mut s = 0i64
+    while s < 7i64 {
+        check(locked.slot_disabled(s), "slot marked disabled")
+        locked.click_slot(s)
+        s = s + 1i64
+    }
+    let mut t = 0i64
+    while t < 4i64 {
+        locked.key_tab()
+        check(!locked.has_focus(), "disabled scope has no tab stop")
+        locked.key_space()
+        locked.type_text("x")
+        t = t + 1i64
+    }
+    check(locked.name() == "", "name unchanged")
+    check(!locked.agree() && locked.plan() == 0i64, "checkbox and radio unchanged")
+    check(locked.volume() == 0.0 && locked.fruit() == 0i64 && locked.amount() == 0.0, "values unchanged")
+    check(locked.clicks() == 0i64, "button not clicked")
+    check(!locked.alone() && locked.alone_disabled(), "alone checkbox disabled")
+
+    // 10. 作用域启用后同样的控件响应。
+    let mut locked = new_locked_scope_state()
+    locked.click_slot(1i64)
+    locked.click_slot(2i64)
+    check(locked.agree() && locked.plan() == 1i64, "enabled scope responds")
+    let boxes = locked.boxes_disabled()
+    check(boxes[0] == false && boxes[1] == true, "alone stays disabled")
+
+    // 11. 填充宽度。
+    let fill = new_fill_widths_state()
+    check(fill.button_w() == 300.0 && fill.text_w() == 300.0, "button and text fill")
+    check(fill.slider_w() == 300.0 && fill.select_w() == 300.0, "slider and select fill")
+    check(fill.number_w() > 200.0 && fill.number_w() < 300.0, "number fill slightly narrower")
+
+    // 12. 双击激活表格行。
+    let mut page = new_controls_page()
+    page.click_table_row(2i64)
+    check(page.table_picked() == 2i64 && page.table_activated() == -1i64, "first click only selects")
+    page.click_table_row(2i64)
+    check(page.table_picked() == 2i64 && page.table_activated() == 2i64, "second click activates")
+    check(page.table_row_clicks() == 2i64 && page.table_selection_changes() == 1i64, "clicks vs selection changes")
+
+    // 13. Enter 激活选中行且不传给后面的 ui。
+    let mut page = new_controls_page()
+    page.click_table_row(0i64)
+    page.table_key_down()
+    check(page.table_picked() == 1i64 && page.table_row_clicks() == 1i64, "arrow selection is not a click")
+    page.table_key_enter()
+    check(page.table_activated() == 1i64, "enter activates selected")
+    check(!page.table_enter_leaked(), "enter not passed on")
+
+    // 14. 次要点击选中行并打开菜单。
+    let mut page = new_controls_page()
+    page.secondary_click_table_row(3i64)
+    check(page.table_picked() == 3i64 && page.table_activated() == -1i64, "secondary click selects")
+    check(page.table_menu_open(), "menu opens")
+    check(page.table_row_clicks() == 0i64, "secondary click is not a click")
+    page.click_table_menu_item()
+    check(page.table_removed() == 3i64, "menu item removes picked row")
+    check(!page.table_menu_open(), "menu closes")
+
+    // 15. 悬停行显示自己的提示。
+    let mut page = new_controls_page()
+    page.move_to_row(1i64)
+    check(page.table_hovered_row() == 1i64, "row 1 hovered")
+    check(none_text(&page.tooltip_text()), "not shown before delay")
+    page.advance(600.0)
+    check(same_text(&page.tooltip_text(), "第 1 行"), "row 1 tooltip shown")
+    page.move_to_row(2i64)
+    check(page.table_hovered_row() == 2i64, "row 2 hovered")
+    check(same_text(&page.tooltip_text(), "第 2 行"), "next tooltip shows without wait")
+    page.leave_row()
+    page.advance(2400.0)
+    page.move_to_row(1i64)
+    check(none_text(&page.tooltip_text()), "wait is back after leaving")
+    page.advance(400.0)
+    check(same_text(&page.tooltip_text(), "第 1 行"), "tooltip shown after wait")
+
+    // 16. 列表报告行上指针并打开菜单。
+    let mut list = new_list_menu_state()
+    check(list.height() > 100.0, "list taller than 100")
+    list.move_to(20.0, 10.0)
+    check(list.is_hovered(), "button in row counts as over list")
+    list.secondary_click_at(20.0, 10.0)
+    check(list.menu_open(), "right click opens list menu")
+
+    println("controls=ok")
+}

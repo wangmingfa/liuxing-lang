@@ -1,0 +1,39 @@
+// `Map<i64, i64>` 基准：插入/查找/遍历。`lx bench examples/bench/bench_map.lx`。
+use core::bench::Bench
+
+fn build_map(n: i64): Map<i64, i64> {
+    let mut m: Map<i64, i64> = Map::new()
+    let mut i: i64 = 0
+    while i < n {
+        m.insert(i, i * 2)
+        i = i + 1
+    }
+    return m
+}
+
+#[bench]
+fn bench_map_insert(b: &mut Bench) {
+    let _ = b.bench("map/insert 1k", () => {
+        let mut m: Map<i64, i64> = Map::new()
+        let mut i: i64 = 0
+        while i < 1000 {
+            m.insert(i, i * 2)
+            i = i + 1
+        }
+        m.len()
+    })
+}
+
+#[bench]
+fn bench_map_lookup(b: &mut Bench) {
+    let base = build_map(1000)
+    let _ = b.bench("map/lookup 1k", () => {
+        let mut sum: i64 = 0
+        let mut i: i64 = 0
+        while i < 1000 {
+            sum = sum + base.get_or(i, 0)
+            i = i + 1
+        }
+        sum
+    })
+}

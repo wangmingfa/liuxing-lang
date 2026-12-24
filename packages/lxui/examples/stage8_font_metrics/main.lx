@@ -1,0 +1,124 @@
+// lxui 阶段 8 测试移植：文本排版平台度量接入与回退口径
+// （平台 kerning 表 / 平台全角标点墨迹表 / 平台字形样式查询与占位回退）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_font_metrics/main.lx
+
+use lxui::bitmap::Bitmap
+use lxui::color::Color
+use lxui::font::blank_of_ink
+use lxui::font::clear_kerning_table
+use lxui::font::clear_punct_ink_table
+use lxui::font::has_platform_kerning
+use lxui::font::kern_between
+use lxui::font::kerning_table_len
+use lxui::font::punct_ink
+use lxui::font::punct_ink_table_len
+use lxui::font::register_kerning
+use lxui::font::register_punct_ink
+use lxui::paint::clear_glyph_cache
+use lxui::paint::has_platform_glyph_style
+use lxui::paint::register_glyph_style
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn near(a: f32, b: f32): bool {
+    let d = a - b
+    return d > - 0.001f32 && d < 0.001f32
+}
+
+fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
+    let mut n = 0i32
+    let mut y = 0i32
+    while y < a.height {
+        let mut x = 0i32
+        while x < a.width {
+            let pa = a.get_raw(x, y)
+            let pb = b.get_raw(x, y)
+            if pa.0 != pb.0 || pa.1 != pb.1 || pa.2 != pb.2 || pa.3 != pb.3 {
+                n = n + 1i32
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return n
+}
+
+fn render_cjk(italic: bool): Bitmap {
+    let theme = Theme::light()
+    if italic {
+        let w = Widget::text(Style::default().w(48.0f32).h(32.0f32), "中", 20.0f32, Color::black()).font_semibold().italic()
+        return render_widget(&w, 48.0f32, 32.0f32, Color::white(), &theme, 1.0f32)
+    }
+    let w = Widget::text(Style::default().w(48.0f32).h(32.0f32), "中", 20.0f32, Color::black()).font_semibold()
+    return render_widget(&w, 48.0f32, 32.0f32, Color::white(), &theme, 1.0f32)
+}
+
+fn main() {
+    let mut ok = true
+    // 1) kerning：未注册回退经典成对表；平台表覆盖（含显式 0）；清空恢复回退。
+    clear_kerning_table()
+    if !near(kern_between("A", "V", 20.0f32, 1.0f32), -1.2f32) { ok = false }
+    if has_platform_kerning(0x41u32, 0x56u32) { ok = false }
+    if !register_kerning(0x41u32, 0x56u32, -0.12f32) { ok = false }
+    if kerning_table_len() != 1i32 || !has_platform_kerning(0x41u32, 0x56u32) { ok = false }
+    if !near(kern_between("A", "V", 20.0f32, 1.0f32), -2.4f32) { ok = false }
+    if !register_kerning(0x41u32, 0x56u32, 0.0f32) { ok = false }
+    if kerning_table_len() != 1i32 { ok = false }
+    if !near(kern_between("A", "V", 20.0f32, 1.0f32), 0.0f32) { ok = false }
+    if !register_kerning(0x54u32, 0x6Fu32, -0.03f32) { ok = false }
+    if kerning_table_len() != 2i32 { ok = false }
+    if !near(kern_between("T", "o", 20.0f32, 2.0f32), -1.2f32) { ok = false }
+    if !near(kern_between("W", "a", 20.0f32, 1.0f32), -1.2f32) { ok = false }
+    clear_kerning_table()
+    if kerning_table_len() != 0i32 || has_platform_kerning(0x41u32, 0x56u32) { ok = false }
+    if !near(kern_between("A", "V", 20.0f32, 1.0f32), -1.2f32) { ok = false }
+
+    // 2) 全角标点墨迹：未注册回退内置占位表；平台表覆盖并改变空白半边；非法范围拒绝。
+    clear_punct_ink_table()
+    let ink0 = punct_ink(0x3001u32)
+    if !near(ink0.0, 0.05f32) || !near(ink0.1, 0.45f32) { ok = false }
+    if blank_of_ink(ink0) != 2 { ok = false }
+    if !register_punct_ink(0x3001u32, 0.55f32, 0.95f32) { ok = false }
+    if punct_ink_table_len() != 1i32 { ok = false }
+    let ink1 = punct_ink(0x3001u32)
+    if !near(ink1.0, 0.55f32) || !near(ink1.1, 0.95f32) { ok = false }
+    if blank_of_ink(ink1) != 1 { ok = false }
+    if register_punct_ink(0x3002u32, 0.8f32, 0.2f32) { ok = false }
+    if register_punct_ink(0x3002u32, -0.1f32, 0.5f32) { ok = false }
+    if register_punct_ink(0x3002u32, 0.2f32, 1.2f32) { ok = false }
+    if punct_ink_table_len() != 1i32 { ok = false }
+    if !register_punct_ink(0x41u32, 0.1f32, 0.3f32) { ok = false }
+    let ink2 = punct_ink(0x41u32)
+    if !near(ink2.0, 0.1f32) || !near(ink2.1, 0.3f32) { ok = false }
+    clear_punct_ink_table()
+    if punct_ink_table_len() != 0i32 { ok = false }
+    let ink3 = punct_ink(0x3001u32)
+    if !near(ink3.0, 0.05f32) || !near(ink3.1, 0.45f32) { ok = false }
+    let unk = punct_ink(0x4E2Du32)
+    if unk.0 >= 0.0f32 { ok = false }
+
+    // 3) 平台字形样式查询与回退：未注册走非 ASCII 占位块；注册粗斜体真实位图后绘制改变；
+    //    清空缓存后恢复占位块（回退口径明确）。
+    clear_glyph_cache()
+    if has_platform_glyph_style(0x4E2Du32 as i32, 1, true) { ok = false }
+    let placeholder = render_cjk(true)
+    let mut alpha: Vec<u8> = Vec::new()
+    let mut i: usize = 0
+    while i < 16usize {
+        alpha.push(255u8)
+        i = i + 1
+    }
+    if !register_glyph_style(0x4E2Du32 as i32, 1, true, 4, 4, &alpha[..]) { ok = false }
+    if !has_platform_glyph_style(0x4E2Du32 as i32, 1, true) { ok = false }
+    if has_platform_glyph_style(0x4E2Du32 as i32, 0, false) { ok = false }
+    let real = render_cjk(true)
+    if diff_count(&placeholder, &real) <= 0 { ok = false }
+    clear_glyph_cache()
+    if has_platform_glyph_style(0x4E2Du32 as i32, 1, true) { ok = false }
+    let restored = render_cjk(true)
+    if diff_count(&placeholder, &restored) != 0 { ok = false }
+
+    if ok { println("font_metrics=ok") } else { println("font_metrics=bad") }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "stage8_stick_to_end"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_stick_to_end"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

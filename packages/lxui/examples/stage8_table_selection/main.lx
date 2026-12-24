@@ -1,0 +1,216 @@
+// lxui 阶段 8 测试移植：表格选择与列宽状态机
+// （对照 cpui table_selection.rs：clicks_select_one_row_toggle_with_command_and_extend_with_shift /
+//  a_row_is_a_drag_out_source_and_the_table_keeps_its_clicks /
+//  the_keyboard_moves_extends_and_selects_all / rows_that_are_gone_leave_the_selection /
+//  a_secondary_click_keeps_a_selection_it_lands_on / dragging_a_header_edge_resizes_the_column /
+//  column_widths_can_be_bound_to_the_application /
+//  a_column_after_a_filling_one_narrows_as_far_as_the_pointer_moves /
+//  columns_wider_than_the_table_scroll_across_with_their_headers /
+//  without_a_selection_keys_start_from_the_end_they_point_to /
+//  the_keyboard_resizes_a_column_from_its_edge）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_table_selection/main.lx
+
+use lxui::table_selection::new_table_selection_state
+use lxui::table_selection::TableSelectionState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("table_selection check failed: " + what)
+    }
+}
+
+fn check_picked(s: &TableSelectionState, want: &Vec<i64>, what: str) {
+    let got = s.picked_rows()
+    check(got.len() == want.len(), what)
+    let mut i = 0usize
+    while i < got.len() {
+        check(got[i] == want[i], what)
+        i = i + 1usize
+    }
+}
+
+fn one(v: i64): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    out.push(v)
+    return out
+}
+
+fn pair(a: i64, b: i64): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    out.push(a)
+    out.push(b)
+    return out
+}
+
+fn range(lo: i64, hi: i64): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = lo
+    while i <= hi {
+        out.push(i)
+        i = i + 1i64
+    }
+    return out
+}
+
+fn main() {
+    // 1. 点击单选、Command 切换、Shift 从锚点扩展；无障碍 selected 状态。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.click_row(1i64, false, false)
+    check_picked(&s, &one(1i64), "click selects one")
+    check(s.anchor() == 1i64, "anchor is the clicked row")
+    let _ = s.click_row(4i64, true, false)
+    check_picked(&s, &pair(1i64, 4i64), "command adds")
+    let _ = s.click_row(4i64, true, false)
+    check_picked(&s, &one(1i64), "command toggles off")
+    let _ = s.click_row(6i64, false, true)
+    check_picked(&s, &range(4i64, 6i64), "shift extends from anchor")
+    let _ = s.click_row(2i64, false, true)
+    check_picked(&s, &range(2i64, 4i64), "shift extends backwards")
+    let _ = s.click_row(0i64, false, false)
+    check_picked(&s, &one(0i64), "plain click replaces")
+    check(s.is_selected(0i64) && !s.is_selected(1i64), "selected state per row")
+
+    // 2. 行是拖出源：拖过阈值后松开不算点击，选中不变。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.click_row(1i64, false, false)
+    let _ = s.click_row(4i64, true, false)
+    s.press_row(2i64)
+    check(s.move_row(12.0f32), "past threshold becomes drag out")
+    check(s.drag_out_files() == 1i64 && s.drag_out_label() == "1 file", "one file label")
+    let _ = s.release_row()
+    check_picked(&s, &pair(1i64, 4i64), "drag does not select the row")
+    s.press_row(2i64)
+    check(!s.move_row(2.0f32), "below threshold stays a click")
+    let _ = s.release_row()
+    check_picked(&s, &one(2i64), "short press releases as click")
+
+    // 3. 键盘移动、Shift 扩展与全选；全选重复不报告变化。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.click_row(2i64, false, false)
+    let _ = s.key("Down", false)
+    check_picked(&s, &one(3i64), "down moves one")
+    let _ = s.key("Down", true)
+    let _ = s.key("Down", true)
+    check_picked(&s, &range(3i64, 5i64), "shift with arrow extends from anchor")
+    let _ = s.key("Up", true)
+    check_picked(&s, &range(3i64, 4i64), "shift up shrinks")
+    let _ = s.key("SelectAll", false)
+    check_picked(&s, &range(0i64, 7i64), "select all")
+    let changes = s.changes()
+    let _ = s.key("SelectAll", false)
+    check(s.changes() == changes, "select all again changes nothing")
+
+    // 4. 行消失时离开选中并清锚点；行回来也不恢复；Shift 从目标重新开始。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.click_row(6i64, false, false)
+    let changes = s.changes()
+    s.set_rows(3i64)
+    check(s.picked_count() == 0i64 && s.anchor() == -1i64, "gone rows leave the selection")
+    check(s.changes() > changes, "reported as a change")
+    s.set_rows(8i64)
+    check(s.picked_count() == 0i64 && s.anchor() == -1i64, "row 6 is another record")
+    check(s.activate() == -1i64, "enter activates nothing")
+    let _ = s.click_row(1i64, false, true)
+    check_picked(&s, &one(1i64), "shift selects from the target")
+
+    // 5. 次要点击落在已选行上保留选择，落在未选行上只选它。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.click_row(1i64, false, false)
+    let _ = s.click_row(3i64, false, true)
+    let _ = s.secondary_click_row(2i64)
+    check_picked(&s, &range(1i64, 3i64), "secondary on selection keeps it")
+    let _ = s.secondary_click_row(6i64)
+    check_picked(&s, &one(6i64), "secondary elsewhere selects only it")
+
+    // 6. 拖拽表头边缘调整列宽；最小 40；双击恢复声明宽。
+    let mut s = new_table_selection_state(3i64)
+    let _ = s.add_column("名称", 120.0f32, true)
+    let _ = s.add_column("大小", 100.0f32, false)
+    check(s.column_x(1i64) == 145.0f32, "second column left edge")
+    check(s.handle_x(0i64) == 139.5f32, "handle centered in the gap")
+    check(s.press_handle(0i64, 139.5f32), "press handle")
+    check(s.move_handle(219.5f32), "drag 80 wider")
+    check(s.column_width(0i64) == 200.0f32 && s.column_x(1i64) == 225.0f32, "handle follows pointer")
+    s.release_handle()
+    check(s.press_handle(0i64, 219.5f32), "press again")
+    check(s.move_handle(20.0f32), "drag far left")
+    check(s.column_width(0i64) == 40.0f32 && s.column_x(1i64) == 65.0f32, "not below 40")
+    s.release_handle()
+    check(s.double_click_handle(0i64), "double click restores")
+    check(s.column_width(0i64) == 120.0f32 && s.column_x(1i64) == 145.0f32, "declared width back")
+    check(!s.press_handle(1i64, 0.0f32), "non resizable column has no handle")
+
+    // 7. 列宽绑定到应用：从未拖过是 -1；按下不记录；拖动后写入；外部写入生效。
+    let mut s = new_table_selection_state(3i64)
+    let _ = s.add_column("名称", 120.0f32, true)
+    let _ = s.add_column("大小", 100.0f32, false)
+    check(s.column_bound(0i64) == -1.0f32 && s.column_bound(1i64) == -1.0f32, "never dragged is -1")
+    check(s.press_handle(0i64, 139.5f32), "press")
+    check(s.column_bound(0i64) == -1.0f32, "press alone records no width")
+    check(s.move_handle(219.5f32), "move")
+    s.release_handle()
+    check(s.column_bound(0i64) == 200.0f32 && s.column_bound(1i64) == -1.0f32, "drag records width")
+    check(s.column_x(1i64) == 225.0f32, "bound width used")
+    s.set_bound_width(0i64, 60.0f32)
+    check(s.column_x(1i64) == 85.0f32, "external width used")
+
+    // 8. 填充列之后的列随指针收窄。
+    let mut s = new_table_selection_state(0i64)
+    let _ = s.add_column("名称", 100.0f32, false)
+    let _ = s.add_column("大小", 200.0f32, true)
+    check(s.press_handle(1i64, 393.5f32), "press second handle")
+    check(s.move_handle(383.5f32), "move left 10")
+    s.release_handle()
+    check(s.column_bound(0i64) == -1.0f32 && s.column_bound(1i64) == 190.0f32, "narrows as far as pointer moves")
+
+    // 9. 比表格宽的列横向滚动范围；收窄后重新适配。
+    let mut s = new_table_selection_state(1i64)
+    let _ = s.add_column("名称", 300.0f32, true)
+    let _ = s.add_column("大小", 200.0f32, true)
+    check(s.content_width() == 536.0f32, "300 + 200 + gap + padding")
+    check(s.scroll_extent(358.0f32) == 536.0f32, "scrolls across")
+    s.set_bound_width(0i64, 150.0f32)
+    s.set_bound_width(1i64, 100.0f32)
+    check(s.scroll_extent(358.0f32) == 358.0f32, "they fit again")
+
+    // 10. 没有选中时，朝末尾的键从首行开始，朝开头的键从末行开始。
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("Down", false)
+    check(s.anchor() == 0i64, "down starts at first")
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("PageDown", false)
+    check(s.anchor() == 0i64, "page down starts at first")
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("Home", false)
+    check(s.anchor() == 0i64, "home starts at first")
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("Up", false)
+    check(s.anchor() == 7i64, "up starts at last")
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("PageUp", false)
+    check(s.anchor() == 7i64, "page up starts at last")
+    let mut s = new_table_selection_state(8i64)
+    let _ = s.key("End", false)
+    check(s.anchor() == 7i64, "end starts at last")
+
+    // 11. 键盘从边缘调整列宽：方向键 16px 步进，Enter 恢复声明宽；Splitter 无障碍值。
+    let mut s = new_table_selection_state(3i64)
+    let _ = s.add_column("名称", 120.0f32, true)
+    let _ = s.add_column("大小", 100.0f32, false)
+    check(s.splitter_role() == "Splitter", "splitter role")
+    check(s.splitter_label(0i64) == "名称", "splitter label")
+    check(s.splitter_value(0i64) == 120.0f32, "splitter value")
+    check(s.splitter_min() == 40.0f32 && s.splitter_max() >= 120.0f32, "splitter range")
+    let _ = s.resize_key(0i64, "Right")
+    check(s.column_width(0i64) == 136.0f32 && s.column_x(1i64) == 161.0f32, "right steps 16")
+    let mut i = 0i64
+    while i < 8i64 {
+        let _ = s.resize_key(0i64, "Left")
+        i = i + 1i64
+    }
+    check(s.column_width(0i64) == 40.0f32 && s.column_x(1i64) == 65.0f32, "not below 40")
+    let _ = s.resize_key(0i64, "Enter")
+    check(s.column_width(0i64) == 120.0f32 && s.column_x(1i64) == 145.0f32, "enter restores declared")
+
+    println("table_selection=ok")
+}

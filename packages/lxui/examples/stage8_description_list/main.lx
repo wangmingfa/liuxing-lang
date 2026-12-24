@@ -1,0 +1,140 @@
+// lxui 阶段 8 测试移植：描述列表状态机
+// （对照 cpui description_list.rs：accessibility_exposes_each_term_before_its_definition /
+//  horizontal_values_align_and_wrap_beside_their_labels /
+//  long_labels_and_unbroken_values_wrap_in_a_narrow_panel /
+//  custom_values_get_room_before_the_list_stacks /
+//  a_nearly_closed_panel_clips_pixels_and_pointer_hits /
+//  a_keyed_value_keeps_focus_when_an_earlier_item_disappears）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_description_list/main.lx
+
+use lxui::description_list::dl_gap_x
+use lxui::description_list::dl_list_gap
+use lxui::description_list::DescriptionListState
+
+const NOTE: str = "Leave the parcel with a neighbor if nobody is at home, and ring the bell twice so that they know that it is there"
+const LONG_LABEL: str = "Requested delivery date, time, and access instructions"
+const LONG_TOKEN: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("description_list check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn order(panel_w: f32, label: str, note: str, customer: str): DescriptionListState {
+    let mut list = DescriptionListState::new(panel_w)
+    list.add("Status", "Shipped")
+    list.add(label, note)
+    list.add_custom(1i64, "Customer", customer)
+    return list
+}
+
+fn main() {
+    // 1. 无障碍：每项 Term 紧跟 Definition，共 2N 个子节点；文本值给 value，自定义值给控件名。
+    let list = order(400.0f32, "Delivery instructions", NOTE, "Ada Lovelace")
+    check(list.a11y_role() == "description-list", "list role")
+    check(list.a11y_children() == 6i64, "two nodes per item")
+    check(list.term_role() == "term" && list.definition_role() == "definition", "pair roles")
+    check(list.term_label(0) == "Status", "first term")
+    check(list.term_label(1) == "Delivery instructions", "second term")
+    check(list.term_label(2) == "Customer", "third term")
+    check(list.definition_label(0) == "Shipped", "text value")
+    check(!list.definition_is_custom(0), "text value is not a widget")
+    check(list.definition_is_custom(2), "custom value is a widget")
+    check(list.definition_label(2) == "Ada Lovelace", "custom value named by its button")
+
+    // 2. 横向：标签列统一宽度、值列对齐并在标签右侧换行。
+    check(!list.stacked(), "400px panel lays out horizontally")
+    check(near(list.label_x(0), 0.0f32) && near(list.label_x(2), 0.0f32), "labels share left edge")
+    check(near(list.value_x(0), list.value_x(1)) && near(list.value_x(1), list.value_x(2)), "values share x")
+    check(list.value_x(0) > list.label_col_w(), "value sits right of label column")
+    check(near(list.value_y(1), list.item_y(1)), "horizontal value starts at row top")
+    check(list.value_height(1) > list.value_height(0) * 2.0f32, "long note wraps beside label")
+    check(near(list.value_x(2), list.label_col_w() + dl_gap_x()), "value x is label column plus gap")
+
+    // 3. 长标签与不断行值在窄面板内换行；标签变长后值列起点右移；每次换帧重建。
+    let mut list = order(400.0f32, "Delivery instructions", NOTE, "Ada Lovelace")
+    list.begin_frame()
+    let initial_x = list.value_x(0)
+    let builds = list.builds
+    list.begin_frame()
+    check(list.builds == builds + 1i64, "frame rebuild counted")
+    list.set_label_width(1i64, 0.0f32)
+    // 换成超长标签（重新建表模拟应用改标签）。
+    let mut long = order(400.0f32, LONG_LABEL, NOTE, "Ada Lovelace")
+    check(long.value_x(0) > initial_x, "longer label pushes value column right")
+    long.set_panel_width(180.0f32)
+    let short_h = long.value_height(0)
+    let mut narrow = order(180.0f32, LONG_LABEL, LONG_TOKEN, "Ada Lovelace")
+    check(narrow.value_height(1) > short_h, "unbroken token wraps taller")
+    check(narrow.value_x(1) + narrow.value_col_w() <= 180.0f32, "value stays inside narrow panel")
+    narrow.set_vertical(true)
+    check(narrow.stacked(), "vertical forces stacking")
+    check(near(narrow.value_x(0), narrow.label_x(0)), "stacked value aligns with label")
+    check(narrow.value_y(0) >= narrow.item_y(0) + narrow.label_height(0), "stacked value below label")
+    check(narrow.value_height(1) > short_h, "stacked long token still taller")
+
+    // 4. 自定义值保留自身宽度，空间不足时整表堆叠，再变宽又回到横向。
+    let customer = "View the original invoice"
+    let mut custom = order(400.0f32, LONG_LABEL, "Tomorrow", customer)
+    let button_w = custom.value_min(2)
+    custom.set_value_min(2i64, button_w)
+    let mut widths: Vec<f32> = Vec::new()
+    widths.push(button_w + 64.0f32)
+    widths.push(button_w + 20.0f32)
+    widths.push(button_w + 64.0f32)
+    let mut expect_stacked: Vec<bool> = Vec::new()
+    expect_stacked.push(false)
+    expect_stacked.push(true)
+    expect_stacked.push(false)
+    let mut k = 0usize
+    while k < widths.len() {
+        custom.set_panel_width(widths[k])
+        check(custom.stacked() == expect_stacked[k], "stack mode follows current width")
+        check(near(custom.value_min(2), button_w), "button keeps its width")
+        let right = custom.value_x(2) + button_w
+        check(right <= custom.panel_w, "button fits inside panel")
+        if expect_stacked[k] {
+            let bx = custom.value_x(2)
+            check(custom.click_at(bx + button_w / 2.0f32, bx, button_w), "stacked button clickable")
+            check(custom.opened_key == 1i64, "click opens the keyed action")
+        }
+        k = k + 1usize
+    }
+
+    // 5. 极窄面板按面板宽度裁剪命中：面板外点击不命中，面板内命中。
+    let mut clipped = order(8.0f32, "W", "W", "Ada Lovelace")
+    let bw = clipped.value_min(2)
+    clipped.set_value_min(2i64, bw)
+    check(clipped.stacked(), "narrow panel stacks")
+    check(near(clipped.clip_width(0.0f32, bw), 8.0f32), "button clipped to panel width")
+    let mid = (8.0f32 + bw) * 0.5f32
+    check(!clipped.click_at(mid, 0.0f32, bw), "click outside panel misses")
+    check(clipped.opened_key == 0i64, "nothing opened")
+    check(clipped.click_at(4.0f32, 0.0f32, bw), "click inside panel hits")
+    check(clipped.opened_key == 1i64, "button opened")
+
+    // 6. 键控项：前一项消失后焦点仍留在同一个键的项上，Enter 激活它。
+    let mut actions = DescriptionListState::new(400.0f32)
+    actions.add_custom(1i64, "Location", "Open project")
+    actions.add_custom(2i64, "Location", "Open backup")
+    actions.add_custom(3i64, "Location", "Open original")
+    actions.focus_next()
+    actions.focus_next()
+    check(actions.focused_key() == 2i64, "second action focused")
+    check(actions.focused_name() == "Open backup", "focus name")
+    actions.remove_key(1i64)
+    check(actions.count() == 2i64, "first action removed")
+    check(actions.focused_key() == 2i64, "focus key survives removal")
+    check(actions.focused_name() == "Open backup", "focus stays on same action")
+    check(actions.activate(), "enter activates focused action")
+    check(actions.opened_key == 2i64, "activated key recorded")
+    check(near(dl_list_gap(), 12.0f32), "list gap")
+
+    println("description_list=ok")
+}

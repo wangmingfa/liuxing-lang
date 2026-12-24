@@ -1,0 +1,269 @@
+// lxui 阶段 8 测试移植：树虚拟化长列表裁剪、Home/End 滚动跟随与多选导航
+// （对照 cpui tree.rs：a_long_tree_builds_only_the_rows_near_view /
+//  the_keyboard_reaches_rows_that_were_not_built / multi_select_*）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_tree_virtual/main.lx
+
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::layout::layout_widget
+use lxui::tree::branch
+use lxui::tree::leaf
+use lxui::tree::virtual_tree
+use lxui::tree::TreeState
+use lxui::widget::Content
+use lxui::widget::Widget
+
+fn long_tree(): TreeState {
+    let mut roots: Vec<lxui::tree::TreeNode> = Vec::new()
+    let mut f: usize = 0
+    while f < 100usize {
+        let mut files: Vec<lxui::tree::TreeNode> = Vec::new()
+        let mut i: usize = 0
+        while i < 100usize {
+            files.push(leaf(`File ${f}.${i}`))
+            i = i + 1
+        }
+        roots.push(branch(`Folder ${f}`, files))
+        f = f + 1
+    }
+    let mut st = TreeState::new(roots)
+    st.expand("Folder 0")
+    return st
+}
+
+fn flat_tree(n: usize): TreeState {
+    let mut roots: Vec<lxui::tree::TreeNode> = Vec::new()
+    let mut i: usize = 0
+    while i < n {
+        roots.push(leaf(`Folder ${i}`))
+        i = i + 1
+    }
+    return TreeState::new(roots)
+}
+
+fn sample(): TreeState {
+    let mut files: Vec<lxui::tree::TreeNode> = Vec::new()
+    files.push(leaf("main.rs"))
+    files.push(leaf("lib.rs"))
+    let mut roots: Vec<lxui::tree::TreeNode> = Vec::new()
+    roots.push(branch("src", files))
+    roots.push(leaf("Cargo.toml"))
+    roots.push(leaf("README.md"))
+    let mut st = TreeState::new(roots)
+    st.expand("src")
+    return st
+}
+
+fn count_items(w: &Widget): usize {
+    let mut n: usize = 0
+    match &w.content {
+        Content::TreeItem { label, .. } => {
+            if label.len() > 0usize { n = n + 1usize }
+        },
+        _ => {}
+    }
+    let mut i: usize = 0
+    while i < w.children.len() {
+        n = n + count_items(&w.children[i])
+        i = i + 1
+    }
+    return n
+}
+
+fn has_item(w: &Widget, label: str): bool {
+    match &w.content {
+        Content::TreeItem { label: l, .. } => {
+            if l == label { return true }
+        },
+        _ => {}
+    }
+    let mut i: usize = 0
+    while i < w.children.len() {
+        if has_item(&w.children[i], label) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn has_row(rows: &Vec<lxui::tree::TreeRow>, label: str): bool {
+    let mut i: usize = 0
+    while i < rows.len() {
+        if rows[i].label == label { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn picked_has(st: &TreeState, label: str): bool {
+    let mut i: usize = 0
+    while i < st.picked.len() {
+        if st.picked[i] == label { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn row_rect(tree: &lxui::layout::LayoutTree, idx: usize): lxui::geom::Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 1usize
+    let mut seen: usize = 0
+    while i < n {
+        if seen == idx {
+            return tree.nodes[i].rect
+        }
+        seen = seen + 1usize
+        i = i + 1
+    }
+    return lxui::geom::Rect::zero()
+}
+
+fn click_row(st: &mut InputState, root: &mut Widget, tree: &lxui::layout::LayoutTree, r: &lxui::geom::Rect) {
+    let x = r.x + 20.0f32
+    let y = r.y + 12.0f32
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.01 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev2)
+}
+
+fn key_ev(st: &mut InputState, root: &mut Widget, tree: &lxui::layout::LayoutTree, k: Key) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::KeyDown { key: k })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+}
+
+fn main() {
+    let mut ok = true
+    // 1) 长树只构建视口附近的行：200 行中首屏构建 < 60 行。
+    let st = long_tree()
+    if st.row_count() != 200usize { ok = false }
+    let win = st.row_window(0.0f32, 200.0f32, 24.0f32, 2usize)
+    if win.start != 0usize || win.total != 200usize || win.end >= 60usize { ok = false }
+    let rows = st.visible_rows(0.0f32, 200.0f32, 24.0f32, 2usize)
+    if !has_row(&rows, "Folder 0") || !has_row(&rows, "File 0.0") || has_row(&rows, "Folder 99") { ok = false }
+    let vw = virtual_tree(&st, 0.0f32, 200.0f32, 24.0f32, 2usize)
+    let built = count_items(&vw)
+    if built >= 60usize { ok = false }
+    if !has_item(&vw, "Folder 0") || !has_item(&vw, "File 0.0") || has_item(&vw, "Folder 99") { ok = false }
+    let lt = layout_widget(&vw, 300.0f32, 200.0f32)
+    if lt.nodes.len() >= 60usize { ok = false }
+
+    // 2) 一帧滚到底：末尾行被构建，仍只构建窗口附近的行。
+    let max_scroll = 200.0f32 * 24.0f32 - 200.0f32
+    let win2 = st.row_window(max_scroll, 200.0f32, 24.0f32, 2usize)
+    if win2.end != 200usize || (win2.end - win2.start) >= 60usize { ok = false }
+    let rows2 = st.visible_rows(max_scroll, 200.0f32, 24.0f32, 2usize)
+    if !has_row(&rows2, "Folder 99") || has_row(&rows2, "Folder 0") { ok = false }
+    let vw2 = virtual_tree(&st, max_scroll, 200.0f32, 24.0f32, 2usize)
+    if !has_item(&vw2, "Folder 99") || has_item(&vw2, "Folder 0") { ok = false }
+    if count_items(&vw2) >= 60usize { ok = false }
+
+    // 3) 键盘可达未构建行：End 选末行并滚入视口，Home 选首行并回到顶部。
+    let mut kst = long_tree()
+    kst.click("File 0.1")
+    kst.key_end()
+    if kst.selected != "Folder 99" { ok = false }
+    let sy = kst.scroll_to_row(0.0f32, &kst.selected, 200.0f32, 24.0f32)
+    if sy != max_scroll { ok = false }
+    let krows = kst.visible_rows(sy, 200.0f32, 24.0f32, 2usize)
+    if !has_row(&krows, "Folder 99") { ok = false }
+    kst.key_home()
+    if kst.selected != "Folder 0" { ok = false }
+    let sy2 = kst.scroll_to_row(sy, &kst.selected, 200.0f32, 24.0f32)
+    if sy2 != 0.0f32 { ok = false }
+
+    // 4) 多选：Shift+End 跨越未构建行，SelectAll 覆盖全部并报告变化。
+    let mut mst = flat_tree(40usize)
+    mst.click("Folder 1")
+    mst.key_end_extend()
+    if mst.picked.len() != 39usize { ok = false }
+    if !picked_has(&mst, "Folder 1") || !picked_has(&mst, "Folder 39") || picked_has(&mst, "Folder 0") { ok = false }
+    if mst.selected != "Folder 39" { ok = false }
+    if !mst.key_select_all() { ok = false }
+    if mst.picked.len() != 40usize { ok = false }
+    if mst.key_select_all() { ok = false }
+
+    // 5) 修饰键点击：Ctrl 切换、Shift 从锚点扩选、普通点击收敛为单项。
+    let mut cst = sample()
+    cst.click("main.rs")
+    if cst.picked.len() != 1usize || !picked_has(&cst, "main.rs") { ok = false }
+    cst.click_mod("Cargo.toml", false, true)
+    if cst.picked.len() != 2usize || !picked_has(&cst, "Cargo.toml") || !picked_has(&cst, "main.rs") { ok = false }
+    cst.click_mod("Cargo.toml", false, true)
+    if cst.picked.len() != 1usize || !picked_has(&cst, "main.rs") { ok = false }
+    cst.click_mod("Cargo.toml", false, true)
+    cst.click_mod("README.md", true, false)
+    if cst.picked.len() != 2usize || !picked_has(&cst, "Cargo.toml") || !picked_has(&cst, "README.md") { ok = false }
+    cst.click_mod("src", true, false)
+    if cst.picked.len() != 4usize || !picked_has(&cst, "src") || !picked_has(&cst, "main.rs") || !picked_has(&cst, "lib.rs") || !picked_has(&cst, "Cargo.toml") { ok = false }
+    if picked_has(&cst, "README.md") { ok = false }
+    cst.click("README.md")
+    if cst.picked.len() != 1usize || !picked_has(&cst, "README.md") { ok = false }
+
+    // 6) 键盘 Shift+Down/Up 扩选；普通方向键收敛为单项。
+    let mut k2 = sample()
+    k2.click("main.rs")
+    k2.key_down_extend()
+    k2.key_down_extend()
+    if k2.picked.len() != 3usize || k2.selected != "Cargo.toml" { ok = false }
+    if !picked_has(&k2, "main.rs") || !picked_has(&k2, "lib.rs") || !picked_has(&k2, "Cargo.toml") { ok = false }
+    k2.key_up_extend()
+    if k2.picked.len() != 2usize || k2.selected != "lib.rs" { ok = false }
+    k2.key_down()
+    if k2.picked.len() != 1usize || !picked_has(&k2, "Cargo.toml") { ok = false }
+
+    // 7) 右键：点在已选区内保留多选，点在选区外单选该行。
+    let mut r2 = sample()
+    r2.click("src")
+    r2.click_mod("lib.rs", true, false)
+    if r2.picked.len() != 3usize { ok = false }
+    r2.secondary_click("main.rs")
+    if r2.picked.len() != 3usize { ok = false }
+    r2.secondary_click("README.md")
+    if r2.picked.len() != 1usize || !picked_has(&r2, "README.md") || r2.selected != "README.md" { ok = false }
+
+    // 8) 控件级 route_tree 滚动跟随：End/Home/Down 移动焦点时把目标行滚入 Tree 视口。
+    let mut rows: Vec<Widget> = Vec::new()
+    let mut ri: usize = 0
+    while ri < 20usize {
+        rows.push(Widget::tree_item_label(`Row ${ri}`, true, 0u32, Vec::new()))
+        ri = ri + 1usize
+    }
+    let mut root8 = Widget::tree(rows)
+    let mut st8 = InputState::new()
+    let t8 = layout_widget(&root8, 200.0f32, 200.0f32)
+    let r0 = row_rect(&t8, 0usize)
+    click_row(&mut st8, &mut root8, &t8, &r0)
+    if st8.tree_selected != "Row 0" { ok = false }
+    key_ev(&mut st8, &mut root8, &t8, Key::End)
+    if st8.tree_selected != "Row 19" { ok = false }
+    if root8.scroll_y != 760 { ok = false }
+    let t8b = layout_widget(&root8, 200.0f32, 200.0f32)
+    let r19 = row_rect(&t8b, 19usize)
+    if r19.y < 0.0f32 || r19.bottom() > 200.0f32 { ok = false }
+    key_ev(&mut st8, &mut root8, &t8b, Key::Home)
+    if st8.tree_selected != "Row 0" { ok = false }
+    if root8.scroll_y != 0 { ok = false }
+    let t8c = layout_widget(&root8, 200.0f32, 200.0f32)
+    let r0c = row_rect(&t8c, 0usize)
+    if r0c.y < 0.0f32 || r0c.bottom() > 200.0f32 { ok = false }
+    // Down 逐行移动焦点并跟随滚动：第 10 行（y=480..528）滚入视口 → scroll_y=328。
+    let mut step: usize = 0
+    while step < 10usize {
+        let tl = layout_widget(&root8, 200.0f32, 200.0f32)
+        key_ev(&mut st8, &mut root8, &tl, Key::Down)
+        step = step + 1usize
+    }
+    if st8.tree_selected != "Row 10" { ok = false }
+    if root8.scroll_y != 328 { ok = false }
+    let t8d = layout_widget(&root8, 200.0f32, 200.0f32)
+    let r10 = row_rect(&t8d, 10usize)
+    if r10.y < 0.0f32 || r10.bottom() > 200.0f32 { ok = false }
+
+    if ok { println("tree_virtual=ok") } else { println("tree_virtual=bad") }
+}

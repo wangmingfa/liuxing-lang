@@ -1,0 +1,80 @@
+// lxui 阶段 8 测试移植：抽屉状态机
+// （对照 cpui drawer.rs：a_drawer_closes_when_dragged_far_enough_down）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_drawer/main.lx
+
+use lxui::drawer::drawer_dismiss
+use lxui::drawer::drawer_grip
+use lxui::drawer::DrawerState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("drawer check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn main() {
+    let window_h = 400.0f32
+    let mut drawer = DrawerState::new()
+    drawer.set_title("Move goal")
+    drawer.set_description("Set your daily activity goal.")
+    drawer.set_height(200.0f32, 20.0f32)
+    check(drawer.title == "Move goal", "title names the drawer")
+    check(near(drawer.height, 200.0f32 + drawer_grip() + 20.0f32), "panel height")
+
+    // 1. 打开后贴底；把手在面板顶部下方 8px。
+    drawer.show()
+    check(drawer.open, "drawer shown")
+    let base_y = drawer.panel_y(window_h)
+    check(near(base_y, window_h - drawer.height), "panel sits at bottom")
+    let grip_y = base_y + 8.0f32
+    check(near(drawer.scrim_alpha(0.4f32), 0.4f32), "scrim full when open")
+
+    // 2. 拖一点（10px）松手：保持打开并弹回原位。
+    drawer.drag_to(grip_y)
+    drawer.drag_to(grip_y + 10.0f32)
+    check(near(drawer.down, 10.0f32), "follows pointer down")
+    check(near(drawer.panel_y(window_h), base_y + 10.0f32), "panel follows drag")
+    check(drawer.scrim_alpha(0.4f32) < 0.4f32, "scrim fades while dragged")
+    drawer.release(false)
+    check(drawer.open, "small drag stays open")
+    check(near(drawer.panel_y(window_h), base_y), "panel returns to place")
+    check(drawer.dismissed == 0i64, "not dismissed")
+
+    // 3. 拖过阈值但未松手：仍显示；松手后关闭并计一次 dismissed。
+    drawer.drag_to(grip_y)
+    drawer.drag_to(grip_y + 200.0f32)
+    check(drawer.open, "still shown before release")
+    check(drawer.scrim_alpha(0.4f32) < 0.1f32, "scrim nearly cleared when dragged away")
+    drawer.release(false)
+    check(!drawer.open, "closes when let go past threshold")
+    check(drawer.dismissed == 1i64, "dismissed once")
+    check(drawer.dismissed_now, "dismissed reported this frame")
+
+    // 4. 取消的拖拽保持打开；Escape 关闭并再计一次。
+    drawer.begin_frame()
+    check(!drawer.dismissed_now, "dismissed flag cleared next frame")
+    drawer.show()
+    drawer.drag_to(grip_y)
+    drawer.drag_to(grip_y + 200.0f32)
+    drawer.release(true)
+    check(drawer.open, "cancelled drag keeps it open")
+    check(near(drawer.down, 0.0f32), "cancelled drag snaps back")
+    drawer.key_escape()
+    check(!drawer.open, "escape closes")
+    check(drawer.dismissed == 2i64, "escape counts as dismissal")
+
+    // 5. 阈值取绝对距离与高度三分之一中较小者。
+    let mut short = DrawerState::new()
+    short.set_height(150.0f32, 20.0f32)
+    check(near(short.threshold(), (150.0f32 + drawer_grip() + 20.0f32) / 3.0f32), "short panel uses third")
+    let mut tall = DrawerState::new()
+    tall.set_height(600.0f32, 20.0f32)
+    check(near(tall.threshold(), drawer_dismiss()), "tall panel uses absolute limit")
+
+    println("drawer=ok")
+}

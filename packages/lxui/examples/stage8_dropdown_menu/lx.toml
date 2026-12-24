@@ -1,0 +1,10 @@
+[package]
+name = "stage8_dropdown_menu"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_dropdown_menu"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

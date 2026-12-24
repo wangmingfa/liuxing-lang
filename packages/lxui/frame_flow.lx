@@ -1,0 +1,767 @@
+// 帧流程与交互（frame_flow）状态机（对照 cpui 集成测试 frame.rs）：
+// 同帧状态反映输入、连续点击计数与双击、键盘与辅助点击计一次、悬停文本输入光标、
+// 次要点击菜单与选择关闭、中键在按下控件上松开、方向键与 Enter 选菜单、置顶请求同帧到达、
+// 焦点与注意请求、标题与徽标变化才送达、拖放文件与全屏请求、滚动条拖拽滚动、
+// 唤醒退出与标题、横向滚轮两轴滚动。
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn clamp_f(v: f64, lo: f64, hi: f64): f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn i64_text(v: i64): str {
+    if v == 0i64 {
+        return "0"
+    }
+    let neg = v < 0i64
+    let mut n = v
+    if neg {
+        n = -n
+    }
+    let mut digits: Vec<char> = Vec::new()
+    while n > 0i64 {
+        let d = (n % 10i64) as u32
+        digits.push(((48u32 + d) as u8) as char)
+        n = n / 10i64
+    }
+    let mut out: Vec<char> = Vec::new()
+    if neg {
+        out.push('-')
+    }
+    let mut i = digits.len()
+    while i > 0usize {
+        i = i - 1usize
+        out.push(digits[i])
+    }
+    return str::from_chars(out)
+}
+
+fn copy_strs(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn copy_opt_str(o: &Option<str>): Option<str> {
+    if o.is_none() {
+        return Option::None
+    }
+    return Option::Some(o.expect("some text"))
+}
+
+fn same_opt_str(a: &Option<str>, b: &Option<str>): bool {
+    if a.is_none() && b.is_none() {
+        return true
+    }
+    if a.is_none() || b.is_none() {
+        return false
+    }
+    return a.expect("a") == b.expect("b")
+}
+
+/// 计数按钮页面（同帧标题、连续点击、双击、中键）。
+pub struct ClickCounterState {
+    count: i64,
+    double_clicks: i64,
+    middle: i64,
+    runs: Vec<i64>,
+    last_run: i64,
+    elapsed_ms: f64,
+    has_last: bool,
+    middle_pressed_on: bool,
+}
+
+/// 新建计数页面。
+pub fn new_click_counter_state(): ClickCounterState {
+    return ClickCounterState {
+        count: 0i64,
+        double_clicks: 0i64,
+        middle: 0i64,
+        runs: Vec::new(),
+        last_run: 0i64,
+        elapsed_ms: 0.0,
+        has_last: false,
+        middle_pressed_on: false,
+    }
+}
+
+impl ClickCounterState {
+    /// 推进时间：连续点击间隔超过 400ms 重新计数。
+    fn advance(&mut self, ms: f64) {
+        if self.has_last {
+            self.elapsed_ms = self.elapsed_ms + ms
+        }
+    }
+
+    fn click_at(&mut self) {
+        if self.has_last && self.elapsed_ms <= 400.0 {
+            self.last_run = self.last_run + 1i64
+        } else {
+            self.last_run = 1i64
+        }
+        self.has_last = true
+        self.elapsed_ms = 0.0
+        self.count = self.count + 1i64
+        if self.last_run == 2i64 {
+            self.double_clicks = self.double_clicks + 1i64
+        }
+        self.runs.push(self.last_run)
+    }
+
+    /// 辅助功能点击：总是计一次，不延续双击序列。
+    fn assistive_click(&mut self) {
+        self.last_run = 1i64
+        self.has_last = true
+        self.elapsed_ms = 0.0
+        self.count = self.count + 1i64
+        self.runs.push(1i64)
+    }
+
+    /// 空格键激活：总是计一次，不延续双击序列。
+    fn key_space(&mut self) {
+        self.last_run = 1i64
+        self.has_last = true
+        self.elapsed_ms = 0.0
+        self.count = self.count + 1i64
+        self.runs.push(1i64)
+    }
+
+    fn middle_press_at(&mut self, on_button: bool) {
+        self.middle_pressed_on = on_button
+    }
+
+    fn middle_release_at(&mut self, on_button: bool) {
+        if self.middle_pressed_on && on_button {
+            self.middle = self.middle + 1i64
+        }
+        self.middle_pressed_on = false
+    }
+
+    fn count(&self): i64 {
+        return self.count
+    }
+
+    fn double(&self): i64 {
+        return self.double_clicks
+    }
+
+    fn middle(&self): i64 {
+        return self.middle
+    }
+
+    fn heading(&self): str {
+        return "计数 " + i64_text(self.count)
+    }
+
+    fn runs(&self): Vec<i64> {
+        return copy_runs(&self.runs)
+    }
+}
+
+fn copy_runs(src: &Vec<i64>): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+/// 悬停光标状态。
+pub struct CursorState {
+    cursor: str,
+    grabbed: bool,
+}
+
+/// 新建光标状态（默认箭头）。
+pub fn new_cursor_state(): CursorState {
+    return CursorState {
+        cursor: "Default",
+        grabbed: false,
+    }
+}
+
+impl CursorState {
+    fn hover_text_input(&mut self) {
+        self.cursor = "Text"
+    }
+
+    fn hover_other(&mut self) {
+        self.cursor = "Default"
+    }
+
+    fn cursor(&self): str {
+        return self.cursor
+    }
+
+    fn pointer_grabbed(&self): bool {
+        return self.grabbed
+    }
+}
+
+/// 次要点击菜单状态。
+pub struct MenuState {
+    open: bool,
+    x: f64,
+    y: f64,
+    highlight: i64,
+    choice: str,
+    has_choice: bool,
+}
+
+/// 新建菜单（关闭）。
+pub fn new_menu_state(): MenuState {
+    return MenuState {
+        open: false,
+        x: 0.0,
+        y: 0.0,
+        highlight: -1i64,
+        choice: "",
+        has_choice: false,
+    }
+}
+
+impl MenuState {
+    fn secondary_click_at(&mut self, x: f64, y: f64) {
+        self.open = true
+        self.x = x
+        self.y = y
+        self.highlight = -1i64
+        self.choice = ""
+        self.has_choice = false
+    }
+
+    fn menu_y1(&self): f64 {
+        return self.y + 48.0
+    }
+
+    /// 点击菜单区域：选中命中项并关闭，不穿透到下层按钮。
+    fn click_at(&mut self, x: f64, y: f64) {
+        if !self.open {
+            return
+        }
+        if y >= self.y && y < self.menu_y1() {
+            let idx = ((y - self.y) / 24.0).floor() as i64
+            if idx == 0i64 {
+                self.choice = "复制"
+            } else {
+                self.choice = "删除"
+            }
+            self.has_choice = true
+        }
+        self.open = false
+        self.highlight = -1i64
+    }
+
+    fn key_down(&mut self) {
+        if !self.open {
+            return
+        }
+        if self.highlight < 1i64 {
+            self.highlight = self.highlight + 1i64
+        }
+    }
+
+    fn key_enter(&mut self) {
+        if !self.open {
+            return
+        }
+        if self.highlight == 0i64 {
+            self.choice = "复制"
+            self.has_choice = true
+        } else if self.highlight == 1i64 {
+            self.choice = "删除"
+            self.has_choice = true
+        }
+        self.open = false
+        self.highlight = -1i64
+    }
+
+    fn is_open(&self): bool {
+        return self.open
+    }
+
+    fn menu_x(&self): f64 {
+        return self.x
+    }
+
+    fn menu_y(&self): f64 {
+        return self.y
+    }
+
+    fn highlight(&self): i64 {
+        return self.highlight
+    }
+
+    fn choice(&self): Option<str> {
+        if !self.has_choice {
+            return Option::None
+        }
+        return Option::Some(self.choice)
+    }
+}
+
+/// 置顶请求状态（同帧到达，只发一次）。
+pub struct AlwaysOnTopState {
+    has_pending: bool,
+    pending: bool,
+    last_has: bool,
+    last_val: bool,
+}
+
+/// 新建置顶请求状态。
+pub fn new_always_on_top_state(): AlwaysOnTopState {
+    return AlwaysOnTopState {
+        has_pending: false,
+        pending: false,
+        last_has: false,
+        last_val: false,
+    }
+}
+
+impl AlwaysOnTopState {
+    fn set_always_on_top(&mut self, pinned: bool) {
+        self.has_pending = true
+        self.pending = pinned
+    }
+
+    fn frame(&mut self): Option<bool> {
+        if !self.has_pending {
+            self.last_has = false
+            return Option::None
+        }
+        let v = self.pending
+        self.has_pending = false
+        self.last_has = true
+        self.last_val = v
+        return Option::Some(v)
+    }
+
+    fn last_sent(&self): Option<bool> {
+        if !self.last_has {
+            return Option::None
+        }
+        return Option::Some(self.last_val)
+    }
+}
+
+/// 焦点与注意请求状态。
+pub struct AttentionState {
+    pending_attention: Option<Option<str>>,
+    has_attention_request: bool,
+    pending_focus: bool,
+    last_attention: Option<Option<str>>,
+    last_focus: bool,
+}
+
+/// 新建焦点与注意请求状态。
+pub fn new_attention_state(): AttentionState {
+    return AttentionState {
+        pending_attention: Option::None,
+        has_attention_request: false,
+        pending_focus: false,
+        last_attention: Option::None,
+        last_focus: false,
+    }
+}
+
+impl AttentionState {
+    fn request_attention(&mut self, kind: str) {
+        self.pending_attention = Option::Some(Option::Some(kind))
+        self.has_attention_request = true
+    }
+
+    fn cancel_attention(&mut self) {
+        self.pending_attention = Option::Some(Option::None)
+        self.has_attention_request = true
+    }
+
+    fn focus_window(&mut self) {
+        self.pending_focus = true
+    }
+
+    fn frame_attention(&mut self): Option<Option<str>> {
+        if !self.has_attention_request {
+            self.last_attention = Option::None
+            return Option::None
+        }
+        self.has_attention_request = false
+        let out = copy_opt_opt(&self.pending_attention)
+        self.pending_attention = Option::None
+        self.last_attention = copy_opt_opt(&out)
+        return out
+    }
+
+    fn frame_focus(&mut self): bool {
+        let f = self.pending_focus
+        self.pending_focus = false
+        self.last_focus = f
+        return f
+    }
+
+    fn last_attention(&self): Option<Option<str>> {
+        return copy_opt_opt(&self.last_attention)
+    }
+
+    fn last_focus(&self): bool {
+        return self.last_focus
+    }
+}
+
+fn copy_opt_opt(o: &Option<Option<str>>): Option<Option<str>> {
+    if o.is_none() {
+        return Option::None
+    }
+    let inner = o.expect("outer")
+    return Option::Some(copy_opt_str(&inner))
+}
+
+/// 标题与徽标状态（每帧设置，只在变化时送达窗口）。
+pub struct TitleBadgeState {
+    current_title: str,
+    current_badge: Option<str>,
+    has_badge_request: bool,
+    last_title: str,
+    last_badge: Option<str>,
+    has_last_badge: bool,
+    last_title_out: Option<str>,
+    last_badge_out: Option<Option<str>>,
+}
+
+/// 新建标题与徽标状态。
+pub fn new_title_badge_state(): TitleBadgeState {
+    return TitleBadgeState {
+        current_title: "",
+        current_badge: Option::None,
+        has_badge_request: false,
+        last_title: "",
+        last_badge: Option::None,
+        has_last_badge: false,
+        last_title_out: Option::None,
+        last_badge_out: Option::None,
+    }
+}
+
+impl TitleBadgeState {
+    fn set_title(&mut self, title: str) {
+        self.current_title = title
+    }
+
+    fn set_badge(&mut self, n: i64) {
+        self.current_badge = Option::Some(i64_text(n))
+        self.has_badge_request = true
+    }
+
+    fn clear_badge(&mut self) {
+        self.current_badge = Option::None
+        self.has_badge_request = true
+    }
+
+    fn frame_title(&mut self): Option<str> {
+        if self.current_title != self.last_title {
+            self.last_title = self.current_title
+            let out = Option::Some(self.current_title)
+            self.last_title_out = Option::Some(self.current_title)
+            return out
+        }
+        self.last_title_out = Option::None
+        return Option::None
+    }
+
+    fn frame_badge(&mut self): Option<Option<str>> {
+        if !self.has_badge_request {
+            self.last_badge_out = Option::None
+            return Option::None
+        }
+        self.has_badge_request = false
+        let same = same_opt_str(&self.current_badge, &self.last_badge)
+        if same {
+            self.last_badge_out = Option::None
+            return Option::None
+        }
+        self.last_badge = copy_opt_str(&self.current_badge)
+        self.has_last_badge = true
+        let out = Option::Some(copy_opt_str(&self.current_badge))
+        self.last_badge_out = Option::Some(copy_opt_str(&self.current_badge))
+        return out
+    }
+
+    fn last_title_out(&self): Option<str> {
+        return copy_opt_str(&self.last_title_out)
+    }
+
+    fn last_badge_out(&self): Option<Option<str>> {
+        return copy_opt_opt(&self.last_badge_out)
+    }
+}
+
+/// 拖放文件与全屏请求状态。
+pub struct DropState {
+    file_hover: bool,
+    dropped_files: Vec<str>,
+    dropped_text: Option<str>,
+    has_pending_fs: bool,
+    pending_fs: bool,
+    app_files: Vec<str>,
+    app_text: Vec<str>,
+    app_hovering: bool,
+    last_has_fs: bool,
+    last_fs: bool,
+}
+
+/// 新建拖放状态。
+pub fn new_drop_state(): DropState {
+    return DropState {
+        file_hover: false,
+        dropped_files: Vec::new(),
+        dropped_text: Option::None,
+        has_pending_fs: false,
+        pending_fs: false,
+        app_files: Vec::new(),
+        app_text: Vec::new(),
+        app_hovering: false,
+        last_has_fs: false,
+        last_fs: false,
+    }
+}
+
+impl DropState {
+    fn set_file_hover(&mut self, on: bool) {
+        self.file_hover = on
+    }
+
+    fn drop_file(&mut self, path: str) {
+        self.dropped_files.push(path)
+    }
+
+    fn drop_text(&mut self, text: str) {
+        self.dropped_text = Option::Some(text)
+    }
+
+    /// 推进一帧：文件与文本只报告一帧，有文件则请求全屏。
+    fn frame(&mut self) {
+        self.app_hovering = self.file_hover
+        let files = copy_strs(&self.dropped_files)
+        self.dropped_files = Vec::new()
+        let has_text = self.dropped_text.is_some()
+        if has_text {
+            let copied = copy_opt_str(&self.dropped_text)
+            let t = copied.expect("dropped text")
+            self.app_text.push(t)
+            self.dropped_text = Option::None
+        }
+        if files.len() > 0usize {
+            self.has_pending_fs = true
+            self.pending_fs = true
+        }
+        let mut i = 0usize
+        while i < files.len() {
+            self.app_files.push(files[i])
+            i = i + 1usize
+        }
+        if self.has_pending_fs {
+            self.last_has_fs = true
+            self.last_fs = self.pending_fs
+            self.has_pending_fs = false
+        } else {
+            self.last_has_fs = false
+        }
+    }
+
+    fn app_hovering(&self): bool {
+        return self.app_hovering
+    }
+
+    fn app_files(&self): Vec<str> {
+        return copy_strs(&self.app_files)
+    }
+
+    fn app_text(&self): Vec<str> {
+        return copy_strs(&self.app_text)
+    }
+
+    fn last_fullscreen(&self): Option<bool> {
+        if !self.last_has_fs {
+            return Option::None
+        }
+        return Option::Some(self.last_fs)
+    }
+}
+
+/// 滚动条拖拽状态。
+pub struct ScrollbarState {
+    grabbed: bool,
+    dragging: bool,
+    drag_start_y: f64,
+    last_y: f64,
+    scroll_y: f64,
+    first_row: i64,
+    content_h: f64,
+    viewport_h: f64,
+    travel: f64,
+}
+
+/// 新建滚动条状态（1000 行、行高 20、视口 100、轨道 96、拇指 24）。
+pub fn new_scrollbar_state(): ScrollbarState {
+    return ScrollbarState {
+        grabbed: false,
+        dragging: false,
+        drag_start_y: 0.0,
+        last_y: 0.0,
+        scroll_y: 0.0,
+        first_row: 0i64,
+        content_h: 20000.0,
+        viewport_h: 100.0,
+        travel: 72.0,
+    }
+}
+
+impl ScrollbarState {
+    fn right(&self): f64 {
+        return 320.0
+    }
+
+    fn track_top(&self): f64 {
+        return 100.0
+    }
+
+    fn move_to(&mut self, x: f64, y: f64) {
+        self.last_y = y
+        let on_track = x >= self.right() - 5.0 && x <= self.right() && y >= self.track_top() && y <= self.track_top() + 96.0
+        self.grabbed = on_track
+        if self.dragging {
+            let delta = y - self.drag_start_y
+            let max_scroll = self.content_h - self.viewport_h
+            let raw = delta / self.travel * max_scroll
+            self.scroll_y = clamp_f(raw, 0.0, max_scroll)
+            self.first_row = (self.scroll_y / 20.0).floor() as i64
+        }
+    }
+
+    fn press(&mut self) {
+        if self.grabbed {
+            self.dragging = true
+            self.drag_start_y = self.last_y
+        }
+    }
+
+    fn release(&mut self) {
+        self.dragging = false
+    }
+
+    fn is_grabbed(&self): bool {
+        return self.grabbed
+    }
+
+    fn first_row(&self): i64 {
+        return self.first_row
+    }
+}
+
+/// 唤醒、退出与标题状态。
+pub struct WakerState {
+    frame_no: i64,
+    woken: i64,
+    pending_quit: bool,
+    last_title: str,
+    last_title_out: Option<str>,
+    last_quit: bool,
+}
+
+/// 新建唤醒状态。
+pub fn new_waker_state(): WakerState {
+    return WakerState {
+        frame_no: 0i64,
+        woken: 0i64,
+        pending_quit: false,
+        last_title: "",
+        last_title_out: Option::None,
+        last_quit: false,
+    }
+}
+
+impl WakerState {
+    fn wake(&mut self) {
+        self.woken = self.woken + 1i64
+    }
+
+    fn quit(&mut self) {
+        self.pending_quit = true
+    }
+
+    fn frame(&mut self) {
+        self.frame_no = self.frame_no + 1i64
+        let title = "第 " + i64_text(self.frame_no) + " 帧"
+        if title != self.last_title {
+            self.last_title = title
+            self.last_title_out = Option::Some(title)
+        } else {
+            self.last_title_out = Option::None
+        }
+        self.last_quit = self.pending_quit
+        self.pending_quit = false
+    }
+
+    fn woken(&self): i64 {
+        return self.woken
+    }
+
+    fn frame_quit(&self): bool {
+        return self.last_quit
+    }
+
+    fn frame_title(&self): Option<str> {
+        return copy_opt_str(&self.last_title_out)
+    }
+}
+
+/// 横向滚轮状态（无纵向滚动区时任一轴都横向滚动）。
+pub struct StripScrollState {
+    scroll_x: f64,
+}
+
+/// 新建横向滚动状态。
+pub fn new_strip_scroll_state(): StripScrollState {
+    return StripScrollState {
+        scroll_x: 0.0,
+    }
+}
+
+impl StripScrollState {
+    fn scroll_at(&mut self, dx: f64, dy: f64) {
+        if dx != 0.0 {
+            self.scroll_x = self.scroll_x + dx
+        } else {
+            self.scroll_x = self.scroll_x + dy
+        }
+        self.scroll_x = clamp_f(self.scroll_x, 0.0, 690.0)
+    }
+
+    fn first_x(&self): f64 {
+        return 20.0 - self.scroll_x
+    }
+
+    fn scroll_x(&self): f64 {
+        return self.scroll_x
+    }
+}

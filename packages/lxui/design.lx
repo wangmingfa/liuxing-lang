@@ -1,0 +1,140 @@
+// 行高统一与线宽缩放（design）状态机（对照 cpui 集成测试 design.rs）：
+// 菜单、列表、表格、树、侧栏、折叠面板、手风琴与选择选项的行高统一取主题 row_height；
+// 同宽线条在各缩放下的厚度一致：floor(width * scale) 且至少 1px（1.0/1.25/1.5/1.75 为 1px，2.0 为 2px）。
+
+/// 主题默认行高（与 `theme.lx` 的 `row_height` 对齐）。
+pub fn design_row_height(): f32 {
+    return 28.0f32
+}
+
+/// 行高统一覆盖的控件行类型。
+pub copy enum RowKind {
+    Sidebar,
+    Tree,
+    Collapsible,
+    Accordion,
+    Table,
+    SelectOption,
+    Menu,
+    List,
+}
+
+/// 行高状态：所有行类型统一取同一个主题行高。
+pub struct RowHeightState {
+    row_height: f32,
+}
+
+/// 新建行高状态（传主题 `row_height`）。
+pub fn new_row_height_state(row_height: f32): RowHeightState {
+    return RowHeightState { row_height: row_height }
+}
+
+impl RowHeightState {
+    fn row_height(&self): f32 {
+        return self.row_height
+    }
+
+    fn set_row_height(&mut self, h: f32) {
+        self.row_height = h
+    }
+
+    fn height_for(&self, kind: RowKind): f32 {
+        let _ = kind
+        return self.row_height
+    }
+
+    fn heights(&self): Vec<f32> {
+        let mut out: Vec<f32> = Vec::new()
+        out.push(self.height_for(RowKind::Sidebar))
+        out.push(self.height_for(RowKind::Tree))
+        out.push(self.height_for(RowKind::Collapsible))
+        out.push(self.height_for(RowKind::Accordion))
+        out.push(self.height_for(RowKind::Table))
+        out.push(self.height_for(RowKind::SelectOption))
+        out.push(self.height_for(RowKind::Menu))
+        out.push(self.height_for(RowKind::List))
+        return out
+    }
+
+    fn all_equal(&self): bool {
+        let hs = self.heights()
+        let first = hs[0]
+        let mut i = 1usize
+        while i < hs.len() {
+            if hs[i] != first {
+                return false
+            }
+            i = i + 1usize
+        }
+        return true
+    }
+}
+
+/// 计算线条厚度：floor(width * scale)，至少 1px。
+pub fn line_thickness(width: f32, scale: f32): f32 {
+    let t = (width * scale).floor()
+    if t < 1.0f32 {
+        return 1.0f32
+    }
+    return t
+}
+
+/// 线条缩放状态：同一宽度的线条在任意缩放下的厚度。
+pub struct LineState {
+    width: f32,
+    scale: f32,
+}
+
+/// 新建线条状态（默认缩放 1.0）。
+pub fn new_line_state(width: f32): LineState {
+    return LineState {
+        width: width,
+        scale: 1.0f32,
+    }
+}
+
+impl LineState {
+    fn width(&self): f32 {
+        return self.width
+    }
+
+    fn scale(&self): f32 {
+        return self.scale
+    }
+
+    fn set_scale(&mut self, s: f32) {
+        self.scale = s
+    }
+
+    fn thickness(&self): f32 {
+        return line_thickness(self.width, self.scale)
+    }
+
+    fn thickness_at(&self, s: f32): f32 {
+        return line_thickness(self.width, s)
+    }
+
+    fn runs(&self, count: i64): Vec<f32> {
+        let mut out: Vec<f32> = Vec::new()
+        let t = self.thickness()
+        let mut i = 0i64
+        while i < count {
+            out.push(t)
+            i = i + 1i64
+        }
+        return out
+    }
+
+    fn uniform(&self, count: i64): bool {
+        let rs = self.runs(count)
+        let first = rs[0]
+        let mut i = 1usize
+        while i < rs.len() {
+            if rs[i] != first {
+                return false
+            }
+            i = i + 1usize
+        }
+        return true
+    }
+}

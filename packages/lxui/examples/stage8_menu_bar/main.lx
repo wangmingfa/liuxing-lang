@@ -1,0 +1,292 @@
+// lxui 阶段 8 测试移植：顶栏多菜单条（对照 cpui menu_bar.rs）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_menu_bar/main.lx
+
+use lxui::accessibility::accessibility_action
+use lxui::bitmap::Bitmap
+use lxui::accessibility::extract_accessibility_state
+use lxui::accessibility::A11yAction
+use lxui::accessibility::A11yNode
+use lxui::accessibility::ROLE_MENU
+use lxui::accessibility::ROLE_MENUBAR
+use lxui::accessibility::ROLE_MENUITEM
+use lxui::color::Color
+use lxui::control_route::menu_bar_panel_rect
+use lxui::control_route::menu_bar_row_rect
+use lxui::dispatch::dispatch
+use lxui::event::Event
+use lxui::event::InputState
+use lxui::event::Key
+use lxui::event::MouseButton
+use lxui::geom::Rect
+use lxui::layout::layout_widget
+use lxui::layout::LayoutTree
+use lxui::paint::render_widget
+use lxui::style::Style
+use lxui::submenu::node
+use lxui::submenu::MenuNode
+use lxui::theme::Theme
+use lxui::widget::Widget
+
+fn center(r: &Rect): (f32, f32) {
+    return (r.x + r.width / 2.0f32, r.y + r.height / 2.0f32)
+}
+
+fn items2(a: str, b: str): Vec<MenuNode> {
+    let mut v: Vec<MenuNode> = Vec::new()
+    v.push(node(a))
+    v.push(node(b))
+    return v
+}
+
+fn editor(): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::menu_title("File", items2("New", "Open")))
+    kids.push(Widget::menu_title("Edit", items2("Undo", "Redo")))
+    kids.push(Widget::menu_title("Help", items2("About", "Docs")))
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(Widget::menu_bar(kids))
+    root_kids.push(Widget::text(Style::default(), "Document", 14.0f32, Color::hex(0x000000)))
+    return Widget::container(Style::column().p(20.0f32), root_kids)
+}
+
+fn partly(off_edit: bool, off_view: bool, off_help: bool): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(Widget::menu_title("File", items2("New", "Open")))
+    if off_edit {
+        kids.push(Widget::menu_title("Edit", items2("Undo", "Redo")).disabled(true))
+    } else {
+        kids.push(Widget::menu_title("Edit", items2("Undo", "Redo")))
+    }
+    if off_view {
+        kids.push(Widget::menu_title("View", items2("Zoom", "Fit")).disabled(true))
+    } else {
+        kids.push(Widget::menu_title("View", items2("Zoom", "Fit")))
+    }
+    if off_help {
+        kids.push(Widget::menu_title("Help", items2("About", "Docs")).disabled(true))
+    } else {
+        kids.push(Widget::menu_title("Help", items2("About", "Docs")))
+    }
+    let mut root_kids: Vec<Widget> = Vec::new()
+    root_kids.push(Widget::menu_bar(kids))
+    root_kids.push(Widget::text(Style::default(), "Document", 14.0f32, Color::hex(0x000000)))
+    return Widget::container(Style::column().p(20.0f32), root_kids)
+}
+
+fn title_rect(tree: &LayoutTree, k: usize): Rect {
+    let ci = tree.nodes[1usize].children[k]
+    return tree.nodes[ci as usize].rect
+}
+
+fn bar_rect(tree: &LayoutTree): Rect {
+    return tree.nodes[1usize].rect
+}
+
+fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32, t: f64) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: t })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+    let mut ev2: Vec<Event> = Vec::new()
+    ev2.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: t + 0.01 })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev2)
+}
+
+fn click_title(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, k: usize, t: f64) {
+    let tr = title_rect(tree, k)
+    let (x, y) = center(&tr)
+    click_at(&mut * st, &mut * root, tree, x, y, t)
+}
+
+fn hover_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32, t: f64) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::Move { x: x, y: y, time: t })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+}
+
+fn hover_title(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, k: usize, t: f64) {
+    let tr = title_rect(tree, k)
+    let (x, y) = center(&tr)
+    hover_at(&mut * st, &mut * root, tree, x, y, t)
+}
+
+fn key_ev(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, k: Key) {
+    let mut ev: Vec<Event> = Vec::new()
+    ev.push(Event::KeyDown { key: k })
+    let _ = dispatch(&mut * st, &mut * root, tree, &ev)
+}
+
+fn settle(st: &mut InputState, root: &mut Widget, tree: &LayoutTree) {
+    let empty: Vec<Event> = Vec::new()
+    let _ = dispatch(&mut * st, &mut * root, tree, &empty)
+}
+
+fn open_is(root: &Widget, want: str): bool {
+    let bar = &root.children[0usize]
+    if want.len() == 0usize {
+        return bar.menu_open.len() == 0usize
+    }
+    if bar.menu_open.len() != 1usize {
+        return false
+    }
+    return bar.menu_open[0usize] == want
+}
+
+fn find_role_label(nodes: &Vec<A11yNode>, role: u32, label: str): i32 {
+    let mut i: usize = 0
+    while i < nodes.len() {
+        if nodes[i].role == role && nodes[i].label == label {
+            return i as i32
+        }
+        i = i + 1
+    }
+    return -1i32
+}
+
+fn count_role(nodes: &Vec<A11yNode>, role: u32): i32 {
+    let mut c: i32 = 0
+    let mut i: usize = 0
+    while i < nodes.len() {
+        if nodes[i].role == role { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+fn px_diff(bmp: &Bitmap, x1: i32, y1: i32, x2: i32, y2: i32): bool {
+    let a = bmp.get_raw(x1, y1)
+    let b = bmp.get_raw(x2, y2)
+    if a.0 != b.0 { return true }
+    if a.1 != b.1 { return true }
+    if a.2 != b.2 { return true }
+    if a.3 != b.3 { return true }
+    return false
+}
+
+fn main() {
+    let mut ok = true
+
+    // 1) 点击标题打开菜单，无障碍展开态与菜单语义，选择面板项后关闭。
+    let mut st = InputState::new()
+    let mut root = editor()
+    let tree = layout_widget(&root, 500.0f32, 300.0f32)
+    let nodes = extract_accessibility_state(&root, &st)
+    let file_id = find_role_label(&nodes, ROLE_MENUITEM, "File")
+    if file_id < 0i32 { ok = false }
+    if count_role(&nodes, ROLE_MENUBAR) < 1i32 { ok = false }
+    let _ = accessibility_action(&mut st, &root, nodes[file_id as usize].id, A11yAction::Click)
+    settle(&mut st, &mut root, &tree)
+    if !open_is(&root, "File") { ok = false }
+    let nodes2 = extract_accessibility_state(&root, &st)
+    let fi2 = find_role_label(&nodes2, ROLE_MENUITEM, "File")
+    if fi2 < 0i32 || !nodes2[fi2 as usize].states.expanded { ok = false }
+    if count_role(&nodes2, ROLE_MENU) < 1i32 { ok = false }
+    let open_id = find_role_label(&nodes2, ROLE_MENUITEM, "Open")
+    if open_id < 0i32 { ok = false }
+    let _ = accessibility_action(&mut st, &root, nodes2[open_id as usize].id, A11yAction::Click)
+    settle(&mut st, &mut root, &tree)
+    if root.children[0usize].menu_chosen != "Open" { ok = false }
+    if !open_is(&root, "") { ok = false }
+
+    // 2) 悬停仅在菜单已展开时切换；再次点击当前标题关闭。
+    let mut st2 = InputState::new()
+    let mut root2 = editor()
+    let tree2 = layout_widget(&root2, 500.0f32, 300.0f32)
+    hover_title(&mut st2, &mut root2, &tree2, 1usize, 0.0)
+    if !open_is(&root2, "") { ok = false }
+    click_title(&mut st2, &mut root2, &tree2, 0usize, 0.1)
+    hover_title(&mut st2, &mut root2, &tree2, 1usize, 0.2)
+    if !open_is(&root2, "Edit") { ok = false }
+    hover_title(&mut st2, &mut root2, &tree2, 2usize, 0.3)
+    if !open_is(&root2, "Help") { ok = false }
+    click_title(&mut st2, &mut root2, &tree2, 2usize, 0.4)
+    if !open_is(&root2, "") { ok = false }
+
+    // 3) 未先悬停直接点击另一标题：切换而不是关闭。
+    let mut st3 = InputState::new()
+    let mut root3 = editor()
+    let tree3 = layout_widget(&root3, 500.0f32, 300.0f32)
+    click_title(&mut st3, &mut root3, &tree3, 0usize, 0.0)
+    click_title(&mut st3, &mut root3, &tree3, 2usize, 0.1)
+    if !open_is(&root3, "Help") { ok = false }
+
+    // 4) 左右键在菜单间移动并循环。
+    let mut st4 = InputState::new()
+    let mut root4 = editor()
+    let tree4 = layout_widget(&root4, 500.0f32, 300.0f32)
+    click_title(&mut st4, &mut root4, &tree4, 0usize, 0.0)
+    key_ev(&mut st4, &mut root4, &tree4, Key::Right)
+    if !open_is(&root4, "Edit") { ok = false }
+    key_ev(&mut st4, &mut root4, &tree4, Key::Left)
+    key_ev(&mut st4, &mut root4, &tree4, Key::Left)
+    if !open_is(&root4, "Help") { ok = false }
+
+    // 5) Escape 与外部点击关闭菜单。
+    let mut st5 = InputState::new()
+    let mut root5 = editor()
+    let tree5 = layout_widget(&root5, 500.0f32, 300.0f32)
+    click_title(&mut st5, &mut root5, &tree5, 1usize, 0.0)
+    key_ev(&mut st5, &mut root5, &tree5, Key::Escape)
+    if !open_is(&root5, "") { ok = false }
+    click_title(&mut st5, &mut root5, &tree5, 1usize, 0.1)
+    click_at(&mut st5, &mut root5, &tree5, 250.0f32, 250.0f32, 0.2)
+    if !open_is(&root5, "") { ok = false }
+
+    // 6) 键盘：Tab 聚焦菜单栏 → Down 打开并预选首项 → Down 到第二项 → Enter 选择。
+    let mut st6 = InputState::new()
+    let mut root6 = editor()
+    let tree6 = layout_widget(&root6, 500.0f32, 300.0f32)
+    settle(&mut st6, &mut root6, &tree6)
+    key_ev(&mut st6, &mut root6, &tree6, Key::Tab)
+    key_ev(&mut st6, &mut root6, &tree6, Key::Down)
+    if !open_is(&root6, "File") { ok = false }
+    if root6.children[0usize].menu_focus != "New" { ok = false }
+    key_ev(&mut st6, &mut root6, &tree6, Key::Down)
+    if root6.children[0usize].menu_focus != "Open" { ok = false }
+    key_ev(&mut st6, &mut root6, &tree6, Key::Enter)
+    if root6.children[0usize].menu_chosen != "Open" { ok = false }
+
+    // 7) 左右键跳过禁用菜单；只剩当前菜单时保持不动。
+    let mut st7 = InputState::new()
+    let mut root7 = partly(true, true, false)
+    let tree7 = layout_widget(&root7, 500.0f32, 300.0f32)
+    click_title(&mut st7, &mut root7, &tree7, 0usize, 0.0)
+    key_ev(&mut st7, &mut root7, &tree7, Key::Right)
+    if !open_is(&root7, "Help") { ok = false }
+    key_ev(&mut st7, &mut root7, &tree7, Key::Left)
+    if !open_is(&root7, "File") { ok = false }
+    key_ev(&mut st7, &mut root7, &tree7, Key::Left)
+    if !open_is(&root7, "Help") { ok = false }
+    let mut st7b = InputState::new()
+    let mut root7b = partly(true, true, true)
+    let tree7b = layout_widget(&root7b, 500.0f32, 300.0f32)
+    click_title(&mut st7b, &mut root7b, &tree7b, 0usize, 0.0)
+    key_ev(&mut st7b, &mut root7b, &tree7b, Key::Right)
+    if !open_is(&root7b, "File") { ok = false }
+    key_ev(&mut st7b, &mut root7b, &tree7b, Key::Left)
+    if !open_is(&root7b, "File") { ok = false }
+
+    // 8) 切换菜单时高亮吸附到新菜单首项（渲染像素验证）。
+    let mut st8 = InputState::new()
+    let mut root8 = editor()
+    let tree8 = layout_widget(&root8, 500.0f32, 300.0f32)
+    click_title(&mut st8, &mut root8, &tree8, 0usize, 0.0)
+    settle(&mut st8, &mut root8, &tree8)
+    key_ev(&mut st8, &mut root8, &tree8, Key::Down)
+    let bmp8 = render_widget(&root8, 500.0f32, 300.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let p8 = menu_bar_panel_rect(&bar_rect(&tree8), &title_rect(&tree8, 0usize), 2usize)
+    let r0 = menu_bar_row_rect(&p8, 0usize)
+    let r1 = menu_bar_row_rect(&p8, 1usize)
+    if !px_diff(&bmp8, (r0.x + 4.0f32) as i32, (r0.y + 12.0f32) as i32, (r1.x + 4.0f32) as i32, (r1.y + 12.0f32) as i32) { ok = false }
+    key_ev(&mut st8, &mut root8, &tree8, Key::Right)
+    settle(&mut st8, &mut root8, &tree8)
+    key_ev(&mut st8, &mut root8, &tree8, Key::Down)
+    if !open_is(&root8, "Edit") { ok = false }
+    if root8.children[0usize].menu_focus != "Undo" { ok = false }
+    let bmp8b = render_widget(&root8, 500.0f32, 300.0f32, Color::white(), &Theme::light(), 1.0f32)
+    let p8b = menu_bar_panel_rect(&bar_rect(&tree8), &title_rect(&tree8, 1usize), 2usize)
+    let u0 = menu_bar_row_rect(&p8b, 0usize)
+    let u1 = menu_bar_row_rect(&p8b, 1usize)
+    if !px_diff(&bmp8b, (u0.x + 4.0f32) as i32, (u0.y + 12.0f32) as i32, (u1.x + 4.0f32) as i32, (u1.y + 12.0f32) as i32) { ok = false }
+
+    if ok { println("menu_bar=ok") } else { println("menu_bar=bad") }
+}

@@ -1,0 +1,481 @@
+// 焦点归还与展开动画（focus return / reveal）状态机（对照 cpui 集成测试 focus_return.rs）：
+// 弹出层（选择列表、弹出框、对话框、警告框、抽屉）关闭时把焦点归还给打开它的触发器；触发器
+// 已被移除则焦点清空；Escape 只关闭最上层；遮罩点击同样归还。展开区域（reveal）在淡出期间仍
+// 绘制但惰性——点击、无障碍动作与 Tab 都到不了里面；淡出中重新打开从当前进度继续；完全隐藏
+// 后不再构建；无动效时立即关闭。焦点在展开区域内部时，关闭按 restore_focus 决定归还触发器
+// 还是清空；焦点在外部则保持不变。
+
+/// 展开动画时长（秒）。
+pub fn reveal_duration(): f64 {
+    return 0.15f64
+}
+
+/// 焦点归还与弹出层栈状态。
+pub struct FocusReturnState {
+    focus: str,
+    controls: Vec<str>,
+    control_layer: Vec<str>,
+    layers: Vec<str>,
+    openers: Vec<str>,
+    restores: Vec<bool>,
+}
+
+/// 新建焦点归还状态（无焦点、无弹出层）。
+pub fn new_focus_return_state(): FocusReturnState {
+    return FocusReturnState {
+        focus: "",
+        controls: Vec::new(),
+        control_layer: Vec::new(),
+        layers: Vec::new(),
+        openers: Vec::new(),
+        restores: Vec::new(),
+    }
+}
+
+impl FocusReturnState {
+    fn contains_control(&self, name: str): bool {
+        let mut i = 0usize
+        while i < self.controls.len() {
+            if self.controls[i] == name {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn control_layer_of(&self, name: str): str {
+        let mut i = 0usize
+        while i < self.controls.len() {
+            if self.controls[i] == name {
+                return self.control_layer[i]
+            }
+            i = i + 1usize
+        }
+        return ""
+    }
+
+    fn layer_pos(&self, key: str): i64 {
+        let mut i = self.layers.len() as i64 - 1i64
+        while i >= 0i64 {
+            if self.layers[i as usize] == key {
+                return i
+            }
+            i = i - 1i64
+        }
+        return -1i64
+    }
+
+    /// 注册一个可聚焦控件；`layer_key` 为空串表示背景控件。
+    fn add_control(&mut self, name: str, layer_key: str) {
+        self.controls.push(name)
+        self.control_layer.push(layer_key)
+    }
+
+    /// 移除一个控件（例如触发器被拿掉）。
+    fn remove_control(&mut self, name: str) {
+        let mut nc: Vec<str> = Vec::new()
+        let mut nl: Vec<str> = Vec::new()
+        let mut i = 0usize
+        while i < self.controls.len() {
+            if self.controls[i] != name {
+                nc.push(self.controls[i])
+                nl.push(self.control_layer[i])
+            }
+            i = i + 1usize
+        }
+        self.controls = nc
+        self.control_layer = nl
+        if self.focus == name {
+            self.focus = ""
+        }
+    }
+
+    /// 控件是否存在。
+    fn has_control(&self, name: str): bool {
+        return self.contains_control(name)
+    }
+
+    /// 控件所属的弹出层（空串表示背景）。
+    fn layer_of(&self, name: str): str {
+        return self.control_layer_of(name)
+    }
+
+    /// 把焦点放到已注册的控件上。返回是否成功。
+    fn focus(&mut self, name: str): bool {
+        if !self.contains_control(name) {
+            return false
+        }
+        self.focus = name
+        return true
+    }
+
+    /// 当前焦点（空串表示无）。
+    fn focused(&self): str {
+        return self.focus
+    }
+
+    /// 打开一个弹出层：记录触发器与是否归还焦点。
+    fn open_layer(&mut self, key: str, opener: str, restore: bool) {
+        self.layers.push(key)
+        self.openers.push(opener)
+        self.restores.push(restore)
+    }
+
+    /// 某个弹出层是否打开。
+    fn is_open(&self, key: str): bool {
+        return self.layer_pos(key) >= 0i64
+    }
+
+    /// 打开的弹出层数。
+    fn layer_count(&self): i64 {
+        return self.layers.len() as i64
+    }
+
+    /// 最上层弹出层的 key（无则空串）。
+    fn top_key(&self): str {
+        if self.layers.len() == 0usize {
+            return ""
+        }
+        return self.layers[self.layers.len() - 1usize]
+    }
+
+    /// 关闭指定弹出层（连同它上面的嵌套层）：焦点在其中时归还触发器；触发器不在则清空。
+    fn close_layer(&mut self, key: str): bool {
+        let idx = self.layer_pos(key)
+        if idx < 0i64 {
+            return false
+        }
+        let opener = self.openers[idx as usize]
+        let restore = self.restores[idx as usize]
+        let mut removed: Vec<str> = Vec::new()
+        let mut i = idx
+        while i < self.layers.len() as i64 {
+            removed.push(self.layers[i as usize])
+            i = i + 1i64
+        }
+        let mut nl: Vec<str> = Vec::new()
+        let mut no: Vec<str> = Vec::new()
+        let mut nr: Vec<bool> = Vec::new()
+        let mut j = 0i64
+        while j < idx {
+            nl.push(self.layers[j as usize])
+            no.push(self.openers[j as usize])
+            nr.push(self.restores[j as usize])
+            j = j + 1i64
+        }
+        self.layers = nl
+        self.openers = no
+        self.restores = nr
+        if self.focus != "" {
+            let fl = self.control_layer_of(self.focus)
+            if fl != "" && self.in_list(&removed, fl) {
+                if restore && self.contains_control(opener) {
+                    self.focus = opener
+                } else {
+                    self.focus = ""
+                }
+            }
+        }
+        return true
+    }
+
+    fn in_list(&self, list: &Vec<str>, name: str): bool {
+        let mut i = 0usize
+        while i < list.len() {
+            if list[i] == name {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    /// Escape：只关闭最上层弹出层。
+    fn escape(&mut self): bool {
+        if self.layers.len() == 0usize {
+            return false
+        }
+        let top = self.layers[self.layers.len() - 1usize]
+        return self.close_layer(top)
+    }
+
+    /// 点击遮罩：关闭最上层弹出层并归还焦点。
+    fn click_scrim(&mut self): bool {
+        return self.escape()
+    }
+}
+
+/// 展开区域（reveal）的动画与焦点状态。
+pub struct RevealState {
+    open: bool,
+    motion: bool,
+    shown: f64,
+    restore: bool,
+    trigger: str,
+    focus: str,
+    outside: Vec<str>,
+    inside: Vec<str>,
+    builds: i64,
+    clicks: i64,
+}
+
+/// 新建展开区域状态（初始关闭、无动效开关由 `motion` 指定）。
+pub fn new_reveal_state(motion: bool): RevealState {
+    return RevealState {
+        open: false,
+        motion: motion,
+        shown: 0.0f64,
+        restore: false,
+        trigger: "",
+        focus: "",
+        outside: Vec::new(),
+        inside: Vec::new(),
+        builds: 0i64,
+        clicks: 0i64,
+    }
+}
+
+impl RevealState {
+    fn is_inside(&self, name: str): bool {
+        let mut i = 0usize
+        while i < self.inside.len() {
+            if self.inside[i] == name {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn is_outside(&self, name: str): bool {
+        if name == self.trigger && self.trigger != "" {
+            return true
+        }
+        let mut i = 0usize
+        while i < self.outside.len() {
+            if self.outside[i] == name {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn exists(&self, name: str): bool {
+        return self.is_inside(name) || self.is_outside(name)
+    }
+
+    /// 设置触发器名称（Tab 顺序第一位）。
+    fn set_trigger(&mut self, name: str) {
+        self.trigger = name
+    }
+
+    /// 移除触发器。
+    fn remove_trigger(&mut self) {
+        self.trigger = ""
+    }
+
+    /// 添加外部控件（触发器之外）。
+    fn add_outside(&mut self, name: str) {
+        self.outside.push(name)
+    }
+
+    /// 添加展开区域内部控件。
+    fn add_inside(&mut self, name: str) {
+        self.inside.push(name)
+    }
+
+    /// 是否在关闭时把内部焦点归还触发器。
+    fn set_restore(&mut self, on: bool) {
+        self.restore = on
+    }
+
+    /// 是否打开。
+    fn is_open(&self): bool {
+        return self.open
+    }
+
+    /// 打开或关闭：关闭时按 restore 处理内部焦点（外部焦点保留）。
+    fn set_open(&mut self, open: bool) {
+        if open == self.open {
+            return
+        }
+        self.open = open
+        if open {
+            if !self.motion {
+                self.shown = 1.0f64
+            }
+            return
+        }
+        if self.is_inside(self.focus) {
+            if self.restore && self.trigger != "" {
+                self.focus = self.trigger
+            } else {
+                self.focus = ""
+            }
+        }
+        if !self.motion {
+            self.shown = 0.0f64
+        }
+    }
+
+    /// 推进 `dt` 秒动画：有动效时按比例逼近目标（淡出中重开从当前进度继续）。
+    fn advance(&mut self, dt: f64): f64 {
+        let target = if self.open { 1.0f64 } else { 0.0f64 }
+        if !self.motion {
+            self.shown = target
+            return self.shown
+        }
+        let step = dt / reveal_duration()
+        if step >= 1.0f64 {
+            self.shown = target
+        } else {
+            let k = step * 0.6f64
+            self.shown = self.shown + (target - self.shown) * k
+        }
+        if self.shown < 0.0f64 {
+            self.shown = 0.0f64
+        }
+        if self.shown > 1.0f64 {
+            self.shown = 1.0f64
+        }
+        return self.shown
+    }
+
+    /// 一帧构建：绘制时构建一次。
+    fn frame(&mut self) {
+        if self.is_drawn() {
+            self.builds = self.builds + 1i64
+        }
+    }
+
+    /// 推进到动画结束并构建一帧。
+    fn settle(&mut self) {
+        let _ = self.advance(1.0f64)
+        self.frame()
+    }
+
+    /// 当前显示进度：完全隐藏时为 `Option::None`。
+    fn shown(&self): Option<f32> {
+        if self.open || self.shown > 0.0f64 {
+            return Option::Some(self.shown as f32)
+        }
+        return Option::None
+    }
+
+    /// 是否仍在绘制（打开或淡出中）。
+    fn is_drawn(&self): bool {
+        return self.open || self.shown > 0.0f64
+    }
+
+    /// 淡出期间惰性：仍绘制但已关闭。
+    fn is_inert(&self): bool {
+        return self.is_drawn() && !self.open
+    }
+
+    /// 累计构建次数。
+    fn builds(&self): i64 {
+        return self.builds
+    }
+
+    /// 累计内部点击次数。
+    fn clicks(&self): i64 {
+        return self.clicks
+    }
+
+    /// 当前焦点（空串表示无）。
+    fn focused(&self): str {
+        return self.focus
+    }
+
+    /// 把焦点放到可用控件上（惰性时内部控件不可达）。返回是否成功。
+    fn focus(&mut self, name: str): bool {
+        if !self.exists(name) {
+            return false
+        }
+        if self.is_inside(name) && !self.open {
+            return false
+        }
+        self.focus = name
+        return true
+    }
+
+    /// 点击控件：惰性时内部点击无效；内部控件点击计数并聚焦，外部控件只聚焦。
+    fn click(&mut self, name: str): bool {
+        if !self.exists(name) {
+            return false
+        }
+        if self.is_inside(name) {
+            if !self.open {
+                return false
+            }
+            self.focus = name
+            self.clicks = self.clicks + 1i64
+            return true
+        }
+        self.focus = name
+        return true
+    }
+
+    /// 无障碍点击：惰性时内部控件不可达。
+    fn a11y_click(&mut self, name: str): bool {
+        if !self.exists(name) {
+            return false
+        }
+        if self.is_inside(name) && !self.open {
+            return false
+        }
+        return true
+    }
+
+    fn order_count(&self): i64 {
+        let mut n = self.outside.len() as i64
+        if self.trigger != "" {
+            n = n + 1i64
+        }
+        if self.open {
+            n = n + self.inside.len() as i64
+        }
+        return n
+    }
+
+    fn order_name(&self, idx: i64): str {
+        let mut i = idx
+        if self.trigger != "" {
+            if i == 0i64 {
+                return self.trigger
+            }
+            i = i - 1i64
+        }
+        if i < self.outside.len() as i64 {
+            return self.outside[i as usize]
+        }
+        i = i - self.outside.len() as i64
+        if self.open && i < self.inside.len() as i64 {
+            return self.inside[i as usize]
+        }
+        return ""
+    }
+
+    /// Tab：在可达控件间循环（惰性时跳过内部控件）。
+    fn tab(&mut self) {
+        let count = self.order_count()
+        if count <= 0i64 {
+            return
+        }
+        let mut idx = -1i64
+        let mut i = 0i64
+        while i < count {
+            if self.order_name(i) == self.focus {
+                idx = i
+            }
+            i = i + 1i64
+        }
+        let mut next = 0i64
+        if idx >= 0i64 {
+            next = (idx + 1i64) % count
+        }
+        self.focus = self.order_name(next)
+    }
+}

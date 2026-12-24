@@ -796,6 +796,13 @@ pub fn glyph_cache_len(): i32 {
     return glyph_cache.len() as i32
 }
 
+/// 是否已注册指定码点/字重（0 常规、1 粗体）/斜体样式的平台字形位图。
+/// 返回 false 时绘制层按回退口径处理：ASCII 走内置点阵（粗体/斜体可用时取独立点阵，
+/// 否则合成加厚/斜切），非 ASCII 走 `paint_missing_glyph` 几何占位块。
+pub fn has_platform_glyph_style(cp: i32, weight: i32, italic: bool): bool {
+    return find_glyph_style(cp, weight, italic) >= 0
+}
+
 /// 注册平台光栅化字形：`alpha` 为行主序、自上而下的 8-bit 覆盖位图（长度至少 `width * height`），
 /// 绘制时按目标字素格缩放并作为取字形入口替换内置点阵；同码点覆盖旧条目，超出上限淘汰最旧条目。
 pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool {
@@ -3231,6 +3238,20 @@ fn paint_menu_bar(bmp: &mut Bitmap, rect: &Rect, theme: &Theme, scale: f32) {
     fill_rect(&mut * bmp, &Rect::new(rect.x, rect.bottom() - h, rect.width, h), theme.border)
 }
 
+fn paint_menu_title(bmp: &mut Bitmap, rect: &Rect, content: &Rect, label: str, open: bool, hovered: bool, theme: &Theme, scale: f32) {
+    if rect.is_empty() {
+        return
+    }
+    if open || hovered {
+        let bg = if open { theme.selection } else { theme.muted }
+        let hr = Rect::new(rect.x + 2.0f32 * scale, rect.y + 2.0f32 * scale, rect.width - 4.0f32 * scale, rect.height - 4.0f32 * scale)
+        fill_rounded_rect(&mut * bmp, &hr, 4.0f32 * scale, bg)
+    }
+    let ty = content.y + (content.height - 14.0f32 * scale) / 2.0f32
+    let tr = Rect::new(content.x, ty, content.width, 14.0f32 * scale)
+    paint_text(&mut * bmp, &tr, label, 14.0f32, theme.foreground, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+}
+
 fn paint_floating_panel(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, title: str, theme: &Theme, scale: f32) {
     paint_overlay_surface(&mut * bmp, rect, corners, theme, scale)
     if title.len() == 0 || rect.is_empty() {
@@ -3711,8 +3732,12 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
         Content::MenuBar => {
             paint_menu_bar(&mut * bmp, rect, theme, scale)
         }
-        Content::Menu => {
-            paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+        Content::Menu { label } => {
+            if label.len() > 0usize {
+                paint_menu_title(&mut * bmp, rect, &content, label, w.menu_open.len() > 0usize, w.hovered, theme, scale)
+            } else {
+                paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
+            }
         }
         Content::HoverCard => {
             paint_overlay_surface(&mut * bmp, rect, &corners, theme, scale)
@@ -4026,6 +4051,50 @@ fn ov_panel(items: &Vec<MenuNode>, path: &Vec<str>, out: &mut Vec<MenuNode>) {
     *out = cur
 }
 
+fn paint_menu_panel_stack(bmp: &mut Bitmap, anchor_x: f32, anchor_y: f32, items: &Vec<MenuNode>, open: &Vec<str>, focus: str, theme: &Theme, scale: f32) {
+    let mut lvl: usize = 1
+    while lvl <= open.len() {
+        let mut prefix: Vec<str> = Vec::new()
+        let mut pi: usize = 0
+        while pi < lvl {
+            prefix.push(ov_copy_s(&open[pi]))
+            pi = pi + 1
+        }
+        let mut panel: Vec<MenuNode> = Vec::new()
+        ov_panel(items, &prefix, &mut panel)
+        if panel.len() > 0usize {
+            let px = anchor_x + ((lvl - 1usize) as f32) * 148.0f32 * scale
+            let py = anchor_y
+            let pw = 144.0f32 * scale
+            let row_h = 24.0f32 * scale
+            let pr = Rect::new(px, py, pw, row_h * (panel.len() as f32))
+            let rad = 4.0f32 * scale
+            fill_rounded_rect(&mut * bmp, &pr, rad, theme.surface)
+            stroke_box(&mut * bmp, &pr, &Corners::all(rad), 1.0f32 * scale, theme.border)
+            let mut i: usize = 0
+            while i < panel.len() {
+                let node = &panel[i]
+                let rr = Rect::new(px, py + (i as f32) * row_h, pw, row_h)
+                if lvl == open.len() && node.label == focus {
+                    fill_rounded_rect(&mut * bmp, &rr, rad, theme.selection)
+                }
+                let mut col = theme.foreground
+                if !node.enabled { col = theme.muted_foreground }
+                let tr = Rect::new(rr.x + 8.0f32 * scale, rr.y + 4.0f32 * scale, rr.width - 20.0f32 * scale, 16.0f32 * scale)
+                paint_text(&mut * bmp, &tr, node.label, 13.0f32, col, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
+                if node.checked {
+                    paint_text(&mut * bmp, &tr, "v", 13.0f32, theme.accent, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
+                }
+                if node.submenu {
+                    paint_text(&mut * bmp, &tr, ">", 13.0f32, theme.muted_foreground, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
+                }
+                i = i + 1
+            }
+        }
+        lvl = lvl + 1usize
+    }
+}
+
 fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32) {
     let idx = *cursor
     *cursor = idx + 1
@@ -4051,49 +4120,42 @@ fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, curso
             i = i + 1
         }
     }
-    // 自包含子菜单面板覆盖层
-    if w.menu_open.len() > 0usize && w.menu_items.len() > 0usize {
-        let mut lvl: usize = 1
-        while lvl <= w.menu_open.len() {
-            let mut prefix: Vec<str> = Vec::new()
-            let mut pi: usize = 0
-            while pi < lvl {
-                prefix.push(ov_copy_s(&w.menu_open[pi]))
-                pi = pi + 1
-            }
-            let mut panel: Vec<MenuNode> = Vec::new()
-            ov_panel(&w.menu_items, &prefix, &mut panel)
-            if panel.len() > 0usize {
-                let px = rect.x + ((lvl - 1usize) as f32) * 148.0f32 * scale
-                let py = rect.y + rect.height + 2.0f32 * scale
-                let pw = 144.0f32 * scale
-                let row_h = 24.0f32 * scale
-                let pr = Rect::new(px, py, pw, row_h * (panel.len() as f32))
-                let rad = 4.0f32 * scale
-                fill_rounded_rect(&mut * bmp, &pr, rad, theme.surface)
-                stroke_box(&mut * bmp, &pr, &Corners::all(rad), 1.0f32 * scale, theme.border)
-                let mut i: usize = 0
-                while i < panel.len() {
-                    let node = &panel[i]
-                    let rr = Rect::new(px, py + (i as f32) * row_h, pw, row_h)
-                    if lvl == w.menu_open.len() && node.label == w.menu_focus {
-                        fill_rounded_rect(&mut * bmp, &rr, rad, theme.selection)
+    // 自包含子菜单面板覆盖层（仅 Submenu；菜单栏标题的 menu_items 由 MenuBar 分支绘制）
+    let mut is_sub = false
+    match &w.content {
+        Content::Submenu { .. } => { is_sub = true },
+        _ => {}
+    }
+    if is_sub && w.menu_open.len() > 0usize && w.menu_items.len() > 0usize {
+        paint_menu_panel_stack(&mut * bmp, rect.x, rect.y + rect.height + 2.0f32 * scale, &w.menu_items, &w.menu_open, w.menu_focus, theme, scale)
+    }
+    // 菜单栏下拉面板覆盖层：锚定在展开标题下方。
+    match &w.content {
+        Content::MenuBar => {
+            if w.menu_open.len() > 0usize && idx < tree.nodes.len() {
+                let mut oi: i64 = -1i64
+                let mut k: usize = 0
+                while k < w.children.len() {
+                    match &w.children[k].content {
+                        Content::Menu { label } => if label.len() > 0usize && label == w.menu_open[0usize] {
+                            oi = k as i64
+                        },
+                        _ => {}
                     }
-                    let mut col = theme.foreground
-                    if !node.enabled { col = theme.muted_foreground }
-                    let tr = Rect::new(rr.x + 8.0f32 * scale, rr.y + 4.0f32 * scale, rr.width - 20.0f32 * scale, 16.0f32 * scale)
-                    paint_text(&mut * bmp, &tr, node.label, 13.0f32, col, false, 0u32, &Align::Start, scale, 0.0f32, 0.0f32)
-                    if node.checked {
-                        paint_text(&mut * bmp, &tr, "v", 13.0f32, theme.accent, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
+                    k = k + 1
+                }
+                if oi >= 0i64 {
+                    let owi = oi as usize
+                    let kids = &tree.nodes[idx].children
+                    if owi < kids.len() {
+                        let tr0 = tree.nodes[kids[owi] as usize].rect
+                        let tr = srect(&tr0, scale, 0.0f32, 0.0f32)
+                        paint_menu_panel_stack(&mut * bmp, tr.x, rect.y + rect.height + 2.0f32 * scale, &w.children[owi].menu_items, &w.menu_open, w.menu_focus, theme, scale)
                     }
-                    if node.submenu {
-                        paint_text(&mut * bmp, &tr, ">", 13.0f32, theme.muted_foreground, false, 0u32, &Align::End, scale, 0.0f32, 0.0f32)
-                    }
-                    i = i + 1
                 }
             }
-            lvl = lvl + 1usize
         }
+        _ => {}
     }
     // 悬停提示覆盖层
     if w.tooltip_shown {

@@ -1,0 +1,670 @@
+// 表格选择与列宽（table selection）状态机（对照 cpui 集成测试 table_selection.rs）：
+// 行选择支持点击单选、Command 切换、Shift 从锚点扩展；方向键/Home/End/PageUp/PageDown 移动并
+// 支持 Shift 扩展；SelectAll 幂等；行数变少时清理越界选中与锚点并报告变化；次要点击落在已选
+// 行上保留选择、落在未选行上只选它；行拖过阈值成为拖出源且松开不算点击。列宽支持拖拽表头把手
+// 跟随指针、最小 40、双击恢复声明宽；键盘方向键 16px 步进、Enter 恢复；绑定宽度 -1 表示从未
+// 拖过；列左边缘与把手中心按声明/绑定宽度累加。
+
+/// 列最小宽度。
+pub fn table_min_column_w(): f32 {
+    return 40.0f32
+}
+
+/// 列最大宽度。
+pub fn table_max_column_w(): f32 {
+    return 2000.0f32
+}
+
+/// 键盘调整列宽的步长。
+pub fn table_resize_step(): f32 {
+    return 16.0f32
+}
+
+/// 表格左边框（1）加内边距（12）。
+pub fn table_border_pad(): f32 {
+    return 13.0f32
+}
+
+/// 列与列之间的间距。
+pub fn table_gap(): f32 {
+    return 12.0f32
+}
+
+/// 表头调整把手宽。
+pub fn table_handle_w(): f32 {
+    return 7.0f32
+}
+
+/// 把手中心到列右边缘的距离。
+pub fn table_handle_half(): f32 {
+    return 6.5f32
+}
+
+/// 行拖出阈值。
+pub fn table_drag_threshold(): f32 {
+    return 6.0f32
+}
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn copy_rows(src: &Vec<i64>): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn same_rows(a: &Vec<i64>, b: &Vec<i64>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i = 0usize
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+/// 表格选择与列宽状态。
+pub struct TableSelectionState {
+    rows: i64,
+    picked: Vec<i64>,
+    anchor: i64,
+    active: i64,
+    changes: i64,
+    changed: bool,
+    page: i64,
+    names: Vec<str>,
+    declared: Vec<f32>,
+    resizable: Vec<bool>,
+    bound: Vec<f32>,
+    resizing: i64,
+    drag_start_x: f32,
+    drag_start_w: f32,
+    pressed_row: i64,
+    dragging_out: bool,
+}
+
+/// 新建一个有 `rows` 行的表格状态。
+pub fn new_table_selection_state(rows: i64): TableSelectionState {
+    let mut n = rows
+    if n < 0i64 {
+        n = 0i64
+    }
+    return TableSelectionState {
+        rows: n,
+        picked: Vec::new(),
+        anchor: -1i64,
+        active: -1i64,
+        changes: 0i64,
+        changed: false,
+        page: 10i64,
+        names: Vec::new(),
+        declared: Vec::new(),
+        resizable: Vec::new(),
+        bound: Vec::new(),
+        resizing: -1i64,
+        drag_start_x: 0.0f32,
+        drag_start_w: 0.0f32,
+        pressed_row: -1i64,
+        dragging_out: false,
+    }
+}
+
+impl TableSelectionState {
+    fn has_picked(&self, row: i64): bool {
+        let mut i = 0usize
+        while i < self.picked.len() {
+            if self.picked[i] == row {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    fn set_range(&mut self, lo: i64, hi: i64) {
+        let mut out: Vec<i64> = Vec::new()
+        let mut i = lo
+        while i <= hi {
+            out.push(i)
+            i = i + 1i64
+        }
+        self.picked = out
+    }
+
+    fn toggle(&mut self, row: i64) {
+        let mut out: Vec<i64> = Vec::new()
+        let mut placed = false
+        let mut removed = false
+        let mut i = 0usize
+        while i < self.picked.len() {
+            let v = self.picked[i]
+            if v == row {
+                removed = true
+                i = i + 1usize
+                continue
+            }
+            if !placed && v > row {
+                out.push(row)
+                placed = true
+            }
+            out.push(v)
+            i = i + 1usize
+        }
+        if !placed && !removed {
+            out.push(row)
+        }
+        self.picked = out
+    }
+
+    fn note_change(&mut self, before: &Vec<i64>) {
+        if !same_rows(before, &self.picked) {
+            self.changes = self.changes + 1i64
+            self.changed = true
+        }
+    }
+
+    /// 表格行数。
+    fn row_count(&self): i64 {
+        return self.rows
+    }
+
+    /// 改变行数：越界的选中行与锚点被清掉，并报告一次变化。
+    fn set_rows(&mut self, rows: i64) {
+        self.changed = false
+        let mut n = rows
+        if n < 0i64 {
+            n = 0i64
+        }
+        let before = copy_rows(&self.picked)
+        let mut out: Vec<i64> = Vec::new()
+        let mut i = 0usize
+        while i < self.picked.len() {
+            if self.picked[i] < n {
+                out.push(self.picked[i])
+            }
+            i = i + 1usize
+        }
+        self.picked = out
+        if self.anchor >= n {
+            self.anchor = -1i64
+        }
+        if self.active >= n {
+            self.active = -1i64
+        }
+        self.rows = n
+        self.note_change(&before)
+    }
+
+    /// 每页移动的行数。
+    fn set_page_size(&mut self, page: i64) {
+        if page > 0i64 {
+            self.page = page
+        }
+    }
+
+    /// 点击第 `row` 行（`command` 切换、`shift` 从锚点扩展）。返回选中是否变化。
+    fn click_row(&mut self, row: i64, command: bool, shift: bool): bool {
+        self.changed = false
+        if row < 0i64 || row >= self.rows {
+            return false
+        }
+        let before = copy_rows(&self.picked)
+        if shift {
+            if self.anchor >= 0i64 && self.anchor < self.rows {
+                let lo = if self.anchor < row { self.anchor } else { row }
+                let hi = if self.anchor > row { self.anchor } else { row }
+                self.set_range(lo, hi)
+            } else {
+                self.picked = Vec::new()
+                self.picked.push(row)
+                self.anchor = row
+            }
+        } else if command {
+            self.toggle(row)
+            self.anchor = row
+        } else {
+            self.picked = Vec::new()
+            self.picked.push(row)
+            self.anchor = row
+        }
+        self.active = row
+        self.note_change(&before)
+        return self.changed
+    }
+
+    /// 次要（右键）点击第 `row` 行：落在已选行上保留选择，否则只选它。
+    fn secondary_click_row(&mut self, row: i64): bool {
+        self.changed = false
+        if row < 0i64 || row >= self.rows {
+            return false
+        }
+        if self.has_picked(row) {
+            return false
+        }
+        let before = copy_rows(&self.picked)
+        self.picked = Vec::new()
+        self.picked.push(row)
+        self.anchor = row
+        self.active = row
+        self.note_change(&before)
+        return self.changed
+    }
+
+    /// 按下第 `row` 行（等待松开或拖出）。
+    fn press_row(&mut self, row: i64) {
+        if row < 0i64 || row >= self.rows {
+            self.pressed_row = -1i64
+            return
+        }
+        self.pressed_row = row
+        self.dragging_out = false
+    }
+
+    /// 按住行拖动水平距离 `dx`：超过阈值成为拖出源，返回是否正在拖出。
+    fn move_row(&mut self, dx: f32): bool {
+        if self.pressed_row < 0i64 {
+            return false
+        }
+        let mut d = dx
+        if d < 0.0f32 {
+            d = -d
+        }
+        if d > table_drag_threshold() {
+            self.dragging_out = true
+        }
+        return self.dragging_out
+    }
+
+    /// 松开行：不是拖出时按普通点击选中，返回选中是否变化。
+    fn release_row(&mut self): bool {
+        if self.pressed_row < 0i64 {
+            return false
+        }
+        let row = self.pressed_row
+        let was_click = !self.dragging_out
+        self.pressed_row = -1i64
+        self.dragging_out = false
+        if was_click {
+            return self.click_row(row, false, false)
+        }
+        return false
+    }
+
+    /// 是否正从行拖出。
+    fn is_dragging_out(&self): bool {
+        return self.dragging_out
+    }
+
+    /// 拖出源携带的文件数（拖出时为 1，否则 0）。
+    fn drag_out_files(&self): i64 {
+        if self.dragging_out {
+            return 1i64
+        }
+        return 0i64
+    }
+
+    /// 拖出源的无障碍标签（拖出时为 `"1 file"`，否则空串）。
+    fn drag_out_label(&self): str {
+        if self.dragging_out {
+            return "1 file"
+        }
+        return ""
+    }
+
+    /// 按一个键：方向键/Home/End/PageUp/PageDown 移动，Shift 从锚点扩展，SelectAll 全选。
+    /// 返回是否处理了该键。
+    fn key(&mut self, key: str, shift: bool): bool {
+        self.changed = false
+        if self.rows <= 0i64 {
+            return false
+        }
+        if key == "SelectAll" {
+            let before = copy_rows(&self.picked)
+            let last = self.rows - 1i64
+            self.set_range(0i64, last)
+            self.note_change(&before)
+            return true
+        }
+        let mut target = self.active
+        if key == "Down" {
+            if target < 0i64 {
+                target = 0i64
+            } else {
+                target = target + 1i64
+            }
+        } else if key == "Up" {
+            if target < 0i64 {
+                target = self.rows - 1i64
+            } else {
+                target = target - 1i64
+            }
+        } else if key == "Home" {
+            target = 0i64
+        } else if key == "End" {
+            target = self.rows - 1i64
+        } else if key == "PageDown" {
+            if target < 0i64 {
+                target = 0i64
+            } else {
+                target = target + self.page
+            }
+        } else if key == "PageUp" {
+            if target < 0i64 {
+                target = self.rows - 1i64
+            } else {
+                target = target - self.page
+            }
+        } else {
+            return false
+        }
+        target = clamp_i(target, 0i64, self.rows - 1i64)
+        self.active = target
+        let before = copy_rows(&self.picked)
+        if shift {
+            if self.anchor >= 0i64 && self.anchor < self.rows {
+                let lo = if self.anchor < target { self.anchor } else { target }
+                let hi = if self.anchor > target { self.anchor } else { target }
+                self.set_range(lo, hi)
+            } else {
+                self.picked = Vec::new()
+                self.picked.push(target)
+                self.anchor = target
+            }
+        } else {
+            self.picked = Vec::new()
+            self.picked.push(target)
+            self.anchor = target
+        }
+        self.note_change(&before)
+        return true
+    }
+
+    /// Enter 激活的行：没有选中时返回 -1（不激活任何行）。
+    fn activate(&self): i64 {
+        if self.picked.len() == 0usize {
+            return -1i64
+        }
+        if self.active >= 0i64 && self.has_picked(self.active) {
+            return self.active
+        }
+        return self.picked[0]
+    }
+
+    /// 第 `row` 行是否选中（无障碍 selected 状态）。
+    fn is_selected(&self, row: i64): bool {
+        return self.has_picked(row)
+    }
+
+    /// 选中的行（升序）。
+    fn picked_rows(&self): Vec<i64> {
+        return copy_rows(&self.picked)
+    }
+
+    /// 选中行数。
+    fn picked_count(&self): i64 {
+        return self.picked.len() as i64
+    }
+
+    /// 最后一次点击/键盘移动的锚点（-1 表示无）。
+    fn anchor(&self): i64 {
+        return self.anchor
+    }
+
+    /// 键盘光标所在行（-1 表示无）。
+    fn active_row(&self): i64 {
+        return self.active
+    }
+
+    /// 累计选择变化次数。
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    /// 最近一次操作是否改变了选择。
+    fn changed(&self): bool {
+        return self.changed
+    }
+
+    /// 清空选择与锚点。
+    fn clear_selection(&mut self) {
+        self.changed = false
+        let before = copy_rows(&self.picked)
+        self.picked = Vec::new()
+        self.anchor = -1i64
+        self.active = -1i64
+        self.note_change(&before)
+    }
+
+    /// 追加一列：名称、声明宽、是否可调整。返回列下标。
+    fn add_column(&mut self, name: str, declared_w: f32, resizable: bool): i64 {
+        self.names.push(name)
+        self.declared.push(declared_w)
+        self.resizable.push(resizable)
+        self.bound.push(-1.0f32)
+        return self.names.len() as i64 - 1i64
+    }
+
+    /// 列数。
+    fn column_count(&self): i64 {
+        return self.names.len() as i64
+    }
+
+    /// 第 `i` 列名称。
+    fn column_name(&self, i: i64): str {
+        if i < 0i64 || i >= self.names.len() as i64 {
+            return ""
+        }
+        return self.names[i as usize]
+    }
+
+    /// 第 `i` 列声明的宽度。
+    fn column_declared(&self, i: i64): f32 {
+        if i < 0i64 || i >= self.declared.len() as i64 {
+            return 0.0f32
+        }
+        return self.declared[i as usize]
+    }
+
+    /// 第 `i` 列绑定的宽度（-1 表示从未拖过）。
+    fn column_bound(&self, i: i64): f32 {
+        if i < 0i64 || i >= self.bound.len() as i64 {
+            return -1.0f32
+        }
+        return self.bound[i as usize]
+    }
+
+    /// 第 `i` 列当前宽度：绑定宽度优先，否则声明宽度。
+    fn column_width(&self, i: i64): f32 {
+        let b = self.column_bound(i)
+        if b >= 0.0f32 {
+            return b
+        }
+        return self.column_declared(i)
+    }
+
+    /// 外部写入第 `i` 列绑定宽度（负值表示恢复声明宽）。
+    fn set_bound_width(&mut self, i: i64, w: f32) {
+        if i < 0i64 || i >= self.bound.len() as i64 {
+            return
+        }
+        if w < 0.0f32 {
+            self.bound[i as usize] = -1.0f32
+        } else {
+            self.bound[i as usize] = w
+        }
+    }
+
+    /// 第 `i` 列是否可调整宽度。
+    fn column_resizable(&self, i: i64): bool {
+        if i < 0i64 || i >= self.resizable.len() as i64 {
+            return false
+        }
+        return self.resizable[i as usize]
+    }
+
+    /// 第 `i` 列的左边缘（边框 1 + 内边距 12 + 前面各列宽与间距）。
+    fn column_x(&self, i: i64): f32 {
+        let mut x = table_border_pad()
+        let mut j = 0i64
+        while j < i {
+            x = x + self.column_width(j) + table_gap()
+            j = j + 1i64
+        }
+        return x
+    }
+
+    /// 第 `i` 列表头调整把手的中心 x。
+    fn handle_x(&self, i: i64): f32 {
+        return self.column_x(i) + self.column_width(i) + table_handle_half()
+    }
+
+    /// 表格内容总宽（两侧内边距 + 各列宽 + 列间距）。
+    fn content_width(&self): f32 {
+        let n = self.column_count()
+        if n <= 0i64 {
+            return 0.0f32
+        }
+        let mut w = 0.0f32
+        let mut i = 0i64
+        while i < n {
+            w = w + self.column_width(i)
+            i = i + 1i64
+        }
+        return w + table_gap() * (n - 1i64) as f32 + 24.0f32
+    }
+
+    /// 横向滚动范围：内容宽与视口宽取大。
+    fn scroll_extent(&self, viewport: f32): f32 {
+        let c = self.content_width()
+        if c > viewport {
+            return c
+        }
+        return viewport
+    }
+
+    /// 在把手中心 `x` 按下：开始拖拽第 `i` 列（按下本身不记录宽度）。
+    fn press_handle(&mut self, i: i64, x: f32): bool {
+        if !self.column_resizable(i) {
+            return false
+        }
+        self.resizing = i
+        self.drag_start_x = x
+        self.drag_start_w = self.column_width(i)
+        return true
+    }
+
+    /// 拖拽把手到 `x`：宽度跟随指针移动，不低于最小宽度；返回宽度是否变化。
+    fn move_handle(&mut self, x: f32): bool {
+        if self.resizing < 0i64 {
+            return false
+        }
+        let mut nw = self.drag_start_w + (x - self.drag_start_x)
+        if nw < table_min_column_w() {
+            nw = table_min_column_w()
+        }
+        if nw > table_max_column_w() {
+            nw = table_max_column_w()
+        }
+        if nw == self.column_width(self.resizing) {
+            return false
+        }
+        self.bound[self.resizing as usize] = nw
+        return true
+    }
+
+    /// 松开把手。
+    fn release_handle(&mut self) {
+        self.resizing = -1i64
+    }
+
+    /// 是否正在拖拽列宽。
+    fn is_resizing(&self): bool {
+        return self.resizing >= 0i64
+    }
+
+    /// 正在拖拽的列（-1 表示无）。
+    fn resizing_column(&self): i64 {
+        return self.resizing
+    }
+
+    /// 双击把手：恢复声明宽度。返回是否变化。
+    fn double_click_handle(&mut self, i: i64): bool {
+        if !self.column_resizable(i) {
+            return false
+        }
+        if self.bound[i as usize] < 0.0f32 {
+            return false
+        }
+        self.bound[i as usize] = -1.0f32
+        return true
+    }
+
+    /// 键盘调整第 `i` 列：Left/Right 步进 16px（不低于最小宽），Enter 恢复声明宽。
+    fn resize_key(&mut self, i: i64, key: str): bool {
+        if !self.column_resizable(i) {
+            return false
+        }
+        if key == "Enter" {
+            return self.double_click_handle(i)
+        }
+        let cur = self.column_width(i)
+        if key == "Right" {
+            let mut nw = cur + table_resize_step()
+            if nw > table_max_column_w() {
+                nw = table_max_column_w()
+            }
+            self.bound[i as usize] = nw
+            return true
+        }
+        if key == "Left" {
+            let mut nw = cur - table_resize_step()
+            if nw < table_min_column_w() {
+                nw = table_min_column_w()
+            }
+            self.bound[i as usize] = nw
+            return true
+        }
+        return false
+    }
+
+    /// 第 `i` 列 Splitter 的无障碍值。
+    fn splitter_value(&self, i: i64): f32 {
+        return self.column_width(i)
+    }
+
+    /// Splitter 的最小值。
+    fn splitter_min(&self): f32 {
+        return table_min_column_w()
+    }
+
+    /// Splitter 的最大值。
+    fn splitter_max(&self): f32 {
+        return table_max_column_w()
+    }
+
+    /// 第 `i` 列 Splitter 的无障碍标签。
+    fn splitter_label(&self, i: i64): str {
+        return self.column_name(i)
+    }
+
+    /// Splitter 的无障碍角色。
+    fn splitter_role(&self): str {
+        return "Splitter"
+    }
+}

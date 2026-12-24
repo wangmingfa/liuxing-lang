@@ -1,0 +1,174 @@
+// 抽屉状态机（对照 cpui drawer.rs 核心语义）：从窗口底部滑出、按标题与描述命名；
+// 按住把手拖动时跟随指针（指针离开保持最后位置）、松手时下移超过
+// min(120, 高度/3) 才关闭且关闭前不消失、取消的拖拽保持打开、Escape 关闭；
+// 关闭（无论何种方式）计入 dismissed 供应用做丢弃草稿等后续。
+
+/// 抽屉内容默认宽度（逻辑像素）。
+pub fn drawer_width(): f32 {
+    return 480.0f32
+}
+
+/// 把手尺寸（宽, 高）。
+pub fn drawer_handle_w(): f32 {
+    return 36.0f32
+}
+
+pub fn drawer_handle_h(): f32 {
+    return 4.0f32
+}
+
+/// 把手所在拖拽条高度。
+pub fn drawer_grip(): f32 {
+    return 20.0f32
+}
+
+/// 绝对关闭距离：下移超过此值（或高度的三分之一，取小）松手即关闭。
+pub fn drawer_dismiss(): f32 {
+    return 120.0f32
+}
+
+/// 抽屉状态：开关、标题/描述、高度、拖拽进度与关闭计数。
+pub struct DrawerState {
+    pub open: bool,
+    pub title: str,
+    pub description: str,
+    /// 上次布局时的高度（内容高 + 拖拽条 + 内边距）。
+    pub height: f32,
+    pub dragging: bool,
+    /// 按下时指针位置减去已下移量（指针离开时保持）。
+    pub from: f32,
+    pub from_set: bool,
+    /// 当前相对其位置下移的距离。
+    pub down: f32,
+    /// 本帧是否刚被关闭（供应用做后续清理）。
+    pub dismissed_now: bool,
+    /// 累计被用户关闭的次数。
+    pub dismissed: i64,
+}
+
+impl DrawerState {
+    fn new(): DrawerState {
+        return DrawerState {
+            open: false,
+            title: "",
+            description: "",
+            height: 0.0f32,
+            dragging: false,
+            from: 0.0f32,
+            from_set: false,
+            down: 0.0f32,
+            dismissed_now: false,
+            dismissed: 0i64,
+        }
+    }
+
+    fn set_title(&mut self, title: str) {
+        self.title = title
+    }
+
+    fn set_description(&mut self, description: str) {
+        self.description = description
+    }
+
+    fn set_height(&mut self, content_h: f32, pad: f32) {
+        self.height = content_h + drawer_grip() + pad
+    }
+
+    fn show(&mut self) {
+        self.open = true
+        self.down = 0.0f32
+        self.dragging = false
+        self.from_set = false
+        self.dismissed_now = false
+    }
+
+    /// 应用主动关闭（不记为用户 dismissed）。
+    fn hide(&mut self) {
+        self.open = false
+        self.down = 0.0f32
+        self.dragging = false
+        self.from_set = false
+    }
+
+    /// 当前帧开始：清掉上一帧的 dismissed_now。
+    fn begin_frame(&mut self) {
+        self.dismissed_now = false
+    }
+
+    /// 关闭阈值：绝对距离与高度三分之一取小。
+    fn threshold(&self): f32 {
+        let third = self.height / 3.0f32
+        if third < drawer_dismiss() {
+            return third
+        }
+        return drawer_dismiss()
+    }
+
+    /// 在把手上按下并拖动到 `pointer_y`：记录抓取偏移并跟随指针（不小于 0）。
+    fn drag_to(&mut self, pointer_y: f32) {
+        if !self.open {
+            return
+        }
+        self.dragging = true
+        if !self.from_set {
+            self.from = pointer_y - self.down
+            self.from_set = true
+        }
+        let moved = pointer_y - self.from
+        self.down = if moved > 0.0f32 { moved } else { 0.0f32 }
+    }
+
+    /// 松开把手：`cancel` 为 true（取消的拖拽）时保持打开；
+    /// 否则下移超过阈值才关闭，未超过则弹回原位（无动画时立即归零）。
+    fn release(&mut self, cancel: bool) {
+        if !self.open {
+            self.dragging = false
+            self.from_set = false
+            return
+        }
+        let was_dragging = self.from_set
+        self.dragging = false
+        self.from_set = false
+        if was_dragging && !cancel && self.down > self.threshold() {
+            self.open = false
+            self.down = 0.0f32
+            self.dismissed_now = true
+            self.dismissed = self.dismissed + 1i64
+            return
+        }
+        if self.down > 0.0f32 {
+            self.down = 0.0f32
+        }
+    }
+
+    /// Escape：打开时关闭并计入用户关闭。
+    fn key_escape(&mut self) {
+        if !self.open {
+            return
+        }
+        self.open = false
+        self.down = 0.0f32
+        self.dragging = false
+        self.from_set = false
+        self.dismissed_now = true
+        self.dismissed = self.dismissed + 1i64
+    }
+
+    /// 面板顶部 y：打开时贴底（窗口高 - 高度）再加拖拽下移量。
+    fn panel_y(&self, window_h: f32): f32 {
+        return window_h - self.height + self.down
+    }
+
+    /// 遮罩不透明度：随抽屉被拖走线性变淡到 0。
+    fn scrim_alpha(&self, base: f32): f32 {
+        if !self.open {
+            return 0.0f32
+        }
+        if self.height <= 0.0f32 {
+            return base
+        }
+        let gone = self.down / self.height
+        let left = if gone > 1.0f32 { 0.0f32 } else { 1.0f32 - gone }
+        return base * left
+    }
+}

@@ -1,0 +1,121 @@
+// lxui 阶段 8 测试移植：内置文本与语言标签状态机
+// （对照 cpui locale.rs：alert_dialog_buttons_follow_the_locale / single_texts_can_be_replaced /
+//  the_toast_close_button_is_named_by_the_locale / language_tags_choose_a_built_in_locale /
+//  every_built_in_locale_keeps_the_placeholders_of_its_patterns）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_locale/main.lx
+
+use lxui::locale::builtin_locale
+use lxui::locale::locale_for_language
+use lxui::locale::new_builtin_locale
+use lxui::locale::BuiltinLocale
+use lxui::locale::LocaleKind
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("locale check failed: " + what)
+    }
+}
+
+fn join(v: &Vec<str>): str {
+    let mut out = ""
+    let mut i = 0usize
+    while i < v.len() {
+        if i > 0usize {
+            out = out + "|"
+        }
+        out = out + v[i]
+        i = i + 1usize
+    }
+    return out
+}
+
+fn main() {
+    // 1. 对话框按钮随 locale：默认英文，切到 zh_cn 后变为中文。
+    let mut loc = new_builtin_locale(LocaleKind::En)
+    check(join(&loc.alert_buttons()) == "Cancel|OK", "English buttons")
+    loc.reset(LocaleKind::ZhCn)
+    check(join(&loc.alert_buttons()) == "取消|确定", "zh_cn buttons")
+    check(match loc.kind() {
+        LocaleKind::ZhCn => true,
+        _ => false,
+    }, "current locale is zh_cn")
+
+    // 2. 单条文本可替换。
+    let mut custom = builtin_locale(LocaleKind::ZhCn)
+    custom.set_ok("好")
+    check(join(&custom.alert_buttons()) == "取消|好", "replaced OK text is used")
+
+    // 3. 提示关闭按钮按 locale 命名。
+    let en = builtin_locale(LocaleKind::En)
+    check(en.toast_close() == "Close", "English toast close")
+    let zh = builtin_locale(LocaleKind::ZhCn)
+    check(zh.toast_close() == "关闭", "zh_cn toast close")
+
+    // 4. 语言标签选内置 locale。
+    check(is_kind(locale_for_language("en"), LocaleKind::En), "en")
+    check(is_kind(locale_for_language("en-GB"), LocaleKind::En), "en-GB")
+    check(is_kind(locale_for_language("zh"), LocaleKind::ZhCn), "zh")
+    check(is_kind(locale_for_language("zh-CN"), LocaleKind::ZhCn), "zh-CN")
+    check(is_kind(locale_for_language("zh-Hans-HK"), LocaleKind::ZhCn), "zh-Hans-HK")
+    check(is_kind(locale_for_language("zh-Hant"), LocaleKind::ZhTw), "zh-Hant")
+    check(is_kind(locale_for_language("zh-TW"), LocaleKind::ZhTw), "zh-TW")
+    check(is_kind(locale_for_language("zh_HK.UTF-8"), LocaleKind::ZhTw), "zh_HK.UTF-8")
+    check(is_kind(locale_for_language("ja-JP"), LocaleKind::Ja), "ja-JP")
+    check(is_kind(locale_for_language("KO-kr"), LocaleKind::Ko), "KO-kr")
+    check(is_none(locale_for_language("fr-FR")), "fr-FR is unknown")
+    check(is_none(locale_for_language("")), "empty tag is unknown")
+
+    // 5. 每个内置 locale 的模式都保留占位符。
+    let kinds: Vec<LocaleKind> = Vec::new()
+    let mut ks = kinds
+    ks.push(LocaleKind::En)
+    ks.push(LocaleKind::ZhCn)
+    ks.push(LocaleKind::ZhTw)
+    ks.push(LocaleKind::Ja)
+    ks.push(LocaleKind::Ko)
+    let mut i = 0usize
+    while i < ks.len() {
+        let l = builtin_locale(ks[i])
+        check(l.has_placeholders(), "placeholders kept")
+        check(l.month_heading().contains("{month}") && l.month_heading().contains("{year}"), "month heading placeholders")
+        check(l.create().contains("{text}"), "create placeholder")
+        i = i + 1usize
+    }
+
+    println("locale=ok")
+}
+
+fn is_kind(o: Option<LocaleKind>, k: LocaleKind): bool {
+    return match o {
+        Option::Some(v) => match v {
+            LocaleKind::En => match k {
+                LocaleKind::En => true,
+                _ => false,
+            },
+            LocaleKind::ZhCn => match k {
+                LocaleKind::ZhCn => true,
+                _ => false,
+            },
+            LocaleKind::ZhTw => match k {
+                LocaleKind::ZhTw => true,
+                _ => false,
+            },
+            LocaleKind::Ja => match k {
+                LocaleKind::Ja => true,
+                _ => false,
+            },
+            LocaleKind::Ko => match k {
+                LocaleKind::Ko => true,
+                _ => false,
+            },
+        },
+        Option::None => false,
+    }
+}
+
+fn is_none(o: Option<LocaleKind>): bool {
+    return match o {
+        Option::Some(_) => false,
+        Option::None => true,
+    }
+}

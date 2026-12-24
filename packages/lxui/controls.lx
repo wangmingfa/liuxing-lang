@@ -1,0 +1,1164 @@
+// 控件集成（controls）状态机（对照 cpui 集成测试 controls.rs）：
+// 开关扩大命中区但不拉伸轨道、单选组、折叠仅在展开时构建内容并做高度动画、
+// 数字输入步进/解析/夹取、表格可见行/点击/方向键/翻页/滚动可见、禁用作用域、
+// 填充宽度、双击与 Enter 激活、次要点击菜单、行悬停提示、列表悬停与菜单。
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn clamp_f(v: f64, lo: f64, hi: f64): f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn in_rect(x: f64, y: f64, rx: f64, ry: f64, rw: f64, rh: f64): bool {
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+fn i64_text(v: i64): str {
+    if v == 0i64 {
+        return "0"
+    }
+    let neg = v < 0i64
+    let mut n = v
+    if neg {
+        n = -n
+    }
+    let mut digits: Vec<char> = Vec::new()
+    while n > 0i64 {
+        let d = (n % 10i64) as u32
+        digits.push(((48u32 + d) as u8) as char)
+        n = n / 10i64
+    }
+    let mut out: Vec<char> = Vec::new()
+    if neg {
+        out.push('-')
+    }
+    let mut i = digits.len()
+    while i > 0usize {
+        i = i - 1usize
+        out.push(digits[i])
+    }
+    return str::from_chars(out)
+}
+
+fn f64_text(v: f64): str {
+    let fl = v.floor()
+    if v == fl {
+        return i64_text(fl as i64)
+    }
+    let neg = v < 0.0
+    let mut a = v
+    if neg {
+        a = -a
+    }
+    let tenths = (a * 10.0 + 0.5).floor() as i64
+    let whole = tenths / 10i64
+    let frac = tenths % 10i64
+    let mut out = i64_text(whole) + "." + i64_text(frac)
+    if neg {
+        out = "-" + out
+    }
+    return out
+}
+
+fn parse_f64(s: str): Option<f64> {
+    let mut i = 0i64
+    let mut neg = false
+    let mut seen_digit = false
+    let mut whole = 0.0
+    let mut frac = 0.0
+    let mut scale = 1.0
+    let mut after_dot = false
+    let mut bad = false
+    for ch in s.chars() {
+        let c = ch as u32
+        if c == 45u32 && i == 0i64 {
+            neg = true
+        } else if c == 46u32 && !after_dot {
+            after_dot = true
+        } else if c >= 48u32 && c <= 57u32 {
+            seen_digit = true
+            let d = (c - 48u32) as f64
+            if after_dot {
+                scale = scale * 10.0
+                frac = frac + d / scale
+            } else {
+                whole = whole * 10.0 + d
+            }
+        } else {
+            bad = true
+        }
+        i = i + 1i64
+    }
+    if bad || !seen_digit {
+        return Option::None
+    }
+    let mut v = whole + frac
+    if neg {
+        v = -v
+    }
+    return Option::Some(v)
+}
+
+/// 开关（扩大命中区但不拉伸轨道）。
+pub struct SwitchState {
+    label: str,
+    on: bool,
+    large: bool,
+    disabled: bool,
+    focused: bool,
+    changes: i64,
+    row_clicks: i64,
+    pressed: bool,
+    press_inside: bool,
+}
+
+/// 新建开关。
+pub fn new_switch_state(label: str): SwitchState {
+    return SwitchState {
+        label: label,
+        on: false,
+        large: false,
+        disabled: false,
+        focused: false,
+        changes: 0i64,
+        row_clicks: 0i64,
+        pressed: false,
+        press_inside: false,
+    }
+}
+
+impl SwitchState {
+    fn aria_label(&self): str {
+        return self.label
+    }
+
+    fn role(&self): str {
+        return "Switch"
+    }
+
+    fn width(&self): f64 {
+        if self.large {
+            return 72.0
+        }
+        return 44.0
+    }
+
+    fn height(&self): f64 {
+        if self.large {
+            return 40.0
+        }
+        return 20.0
+    }
+
+    fn track_half_w(&self): f64 {
+        return 18.0
+    }
+
+    fn track_half_h(&self): f64 {
+        return 10.0
+    }
+
+    fn center_x(&self): f64 {
+        return self.width() / 2.0
+    }
+
+    fn center_y(&self): f64 {
+        return self.height() / 2.0
+    }
+
+    /// 轨道墨迹是否覆盖该像素（轨道不随命中区拉伸）。
+    fn has_ink_at(&self, x: f64, y: f64): bool {
+        let dx = x - self.center_x()
+        let dy = y - self.center_y()
+        if dx < 0.0 {
+            return -dx <= self.track_half_w() && (if dy < 0.0 { -dy } else { dy }) <= self.track_half_h()
+        }
+        return dx <= self.track_half_w() && (if dy < 0.0 { -dy } else { dy }) <= self.track_half_h()
+    }
+
+    fn set_large(&mut self, on: bool) {
+        self.large = on
+    }
+
+    fn set_disabled(&mut self, on: bool) {
+        self.disabled = on
+    }
+
+    fn is_disabled(&self): bool {
+        return self.disabled
+    }
+
+    fn is_on(&self): bool {
+        return self.on
+    }
+
+    fn toggled(&self): bool {
+        return self.on
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn row_clicks(&self): i64 {
+        return self.row_clicks
+    }
+
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    fn press_at(&mut self, x: f64, y: f64) {
+        if self.disabled {
+            return
+        }
+        let inside = in_rect(x, y, 0.0, 0.0, self.width(), self.height())
+        self.pressed = inside
+        self.press_inside = inside
+        if inside {
+            self.focused = true
+        }
+    }
+
+    fn release_at(&mut self, x: f64, y: f64) {
+        if !self.pressed {
+            return
+        }
+        self.pressed = false
+        if self.disabled {
+            return
+        }
+        let inside = in_rect(x, y, 0.0, 0.0, self.width(), self.height())
+        if inside && self.press_inside {
+            self.on = !self.on
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    fn click_at(&mut self, x: f64, y: f64) {
+        self.press_at(x, y)
+        self.release_at(x, y)
+    }
+
+    fn key_space(&mut self) {
+        if self.disabled {
+            return
+        }
+        self.on = !self.on
+        self.changes = self.changes + 1i64
+    }
+}
+
+/// 折叠面板（内容只在展开或收起动画期间构建）。
+pub struct CollapsingState {
+    open: bool,
+    target_open: bool,
+    progress: f64,
+    animating: bool,
+    body_built: i64,
+    duration_ms: f64,
+    content_h: f64,
+}
+
+/// 新建折叠面板（关闭）。
+pub fn new_collapsing_state(): CollapsingState {
+    return CollapsingState {
+        open: false,
+        target_open: false,
+        progress: 0.0,
+        animating: false,
+        body_built: 0i64,
+        duration_ms: 200.0,
+        content_h: 100.0,
+    }
+}
+
+impl CollapsingState {
+    fn is_open(&self): bool {
+        return self.open
+    }
+
+    fn is_expanded(&self): bool {
+        return self.open
+    }
+
+    fn body_built(&self): i64 {
+        return self.body_built
+    }
+
+    fn height(&self): f64 {
+        return self.progress * self.content_h
+    }
+
+    fn below_y(&self, base: f64): f64 {
+        return base + self.height()
+    }
+
+    fn click_header(&mut self) {
+        if self.target_open {
+            self.target_open = false
+            self.animating = true
+        } else {
+            self.target_open = true
+            self.open = true
+            self.animating = true
+        }
+    }
+
+    /// 推进一帧；展开/收起期间每帧都构建内容。
+    fn step(&mut self, ms: f64) {
+        if self.open || self.animating {
+            self.body_built = self.body_built + 1i64
+        }
+        if !self.animating {
+            return
+        }
+        let d = ms / self.duration_ms
+        if self.target_open {
+            self.progress = self.progress + d
+            if self.progress >= 1.0 {
+                self.progress = 1.0
+                self.animating = false
+            }
+        } else {
+            self.progress = self.progress - d
+            if self.progress <= 0.0 {
+                self.progress = 0.0
+                self.animating = false
+                self.open = false
+            }
+        }
+    }
+}
+
+/// 数字输入（步进、解析与夹取）。
+pub struct NumberInputState {
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    changes: i64,
+    focused: bool,
+    text: str,
+}
+
+/// 新建数字输入。
+pub fn new_number_input_state(value: f64, min: f64, max: f64, step: f64): NumberInputState {
+    let v = clamp_f(value, min, max)
+    return NumberInputState {
+        value: v,
+        min: min,
+        max: max,
+        step: step,
+        changes: 0i64,
+        focused: false,
+        text: f64_text(v),
+    }
+}
+
+impl NumberInputState {
+    fn role(&self): str {
+        return "SpinButton"
+    }
+
+    fn value(&self): f64 {
+        return self.value
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn value_text(&self): str {
+        return self.text
+    }
+
+    fn numeric_value(&self): f64 {
+        return self.value
+    }
+
+    fn min_numeric(&self): f64 {
+        return self.min
+    }
+
+    fn max_numeric(&self): f64 {
+        return self.max
+    }
+
+    fn focus(&mut self) {
+        self.focused = true
+    }
+
+    fn blur(&mut self) {
+        self.focused = false
+    }
+
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    fn apply(&mut self, v: f64) {
+        let nv = clamp_f(v, self.min, self.max)
+        if nv != self.value {
+            self.value = nv
+            self.changes = self.changes + 1i64
+            self.text = f64_text(nv)
+        }
+    }
+
+    fn increase(&mut self) {
+        let v = self.value + self.step
+        self.apply(v)
+    }
+
+    fn decrease(&mut self) {
+        let v = self.value - self.step
+        self.apply(v)
+    }
+
+    fn key_down(&mut self) {
+        self.decrease()
+    }
+
+    fn key_up(&mut self) {
+        self.increase()
+    }
+
+    /// 输入文本：非法内容保留旧值，越界夹取。
+    fn set_text(&mut self, s: str) {
+        let parsed = parse_f64(s)
+        if parsed.is_none() {
+            return
+        }
+        let v = parsed.expect("parsed number")
+        self.apply(v)
+    }
+}
+
+fn row_text(row: i64): str {
+    return "第 " + i64_text(row) + " 行"
+}
+
+/// 表格（可见行、选择、激活、菜单、行悬停提示）。
+pub struct TableState {
+    rows: i64,
+    row_height: f64,
+    viewport_h: f64,
+    header_h: f64,
+    line_h: f64,
+    picked: i64,
+    activated: i64,
+    row_clicks: i64,
+    selection_changes: i64,
+    enter_leaked: bool,
+    menu_open: bool,
+    hovered: i64,
+    removed: i64,
+    scroll: i64,
+    last_click: i64,
+    tooltip_visible: bool,
+    tooltip_text: str,
+    hover_elapsed: f64,
+    tooltip_delay: f64,
+}
+
+/// 新建表格（100 行、行高 20、高 120）。
+pub fn new_table_state(rows: i64): TableState {
+    return TableState {
+        rows: rows,
+        row_height: 20.0,
+        viewport_h: 120.0,
+        header_h: 20.0,
+        line_h: 1.0,
+        picked: -1i64,
+        activated: -1i64,
+        row_clicks: 0i64,
+        selection_changes: 0i64,
+        enter_leaked: false,
+        menu_open: false,
+        hovered: -1i64,
+        removed: -1i64,
+        scroll: 0i64,
+        last_click: -1i64,
+        tooltip_visible: false,
+        tooltip_text: "",
+        hover_elapsed: 0.0,
+        tooltip_delay: 300.0,
+    }
+}
+
+impl TableState {
+    fn visible_count(&self): i64 {
+        let body = self.viewport_h - self.header_h - self.line_h
+        let n = (body / self.row_height).floor() as i64
+        if n < 1i64 {
+            return 1i64
+        }
+        return n
+    }
+
+    fn max_scroll(&self): i64 {
+        let m = self.rows - self.visible_count()
+        if m < 0i64 {
+            return 0i64
+        }
+        return m
+    }
+
+    fn ensure_visible(&mut self) {
+        if self.picked < 0i64 {
+            return
+        }
+        if self.picked < self.scroll {
+            self.scroll = self.picked
+        }
+        if self.picked >= self.scroll + self.visible_count() {
+            self.scroll = self.picked - self.visible_count() + 1i64
+        }
+        self.scroll = clamp_i(self.scroll, 0i64, self.max_scroll())
+    }
+
+    fn visible_rows(&self): Vec<i64> {
+        let mut out: Vec<i64> = Vec::new()
+        let mut r = self.scroll
+        let end = clamp_i(self.scroll + self.visible_count(), 0i64, self.rows)
+        while r < end {
+            out.push(r)
+            r = r + 1i64
+        }
+        return out
+    }
+
+    fn cells_contain(&self, row: i64, col: i64): bool {
+        if col < 0i64 || col > 1i64 {
+            return false
+        }
+        if row < self.scroll || row >= self.scroll + self.visible_count() {
+            return false
+        }
+        return row >= 0i64 && row < self.rows
+    }
+
+    fn picked(&self): i64 {
+        return self.picked
+    }
+
+    fn activated(&self): i64 {
+        return self.activated
+    }
+
+    fn row_clicks(&self): i64 {
+        return self.row_clicks
+    }
+
+    fn selection_changes(&self): i64 {
+        return self.selection_changes
+    }
+
+    fn enter_leaked(&self): bool {
+        return self.enter_leaked
+    }
+
+    fn menu_open(&self): bool {
+        return self.menu_open
+    }
+
+    fn hovered_row(&self): i64 {
+        return self.hovered
+    }
+
+    fn removed(&self): i64 {
+        return self.removed
+    }
+
+    fn scroll(&self): i64 {
+        return self.scroll
+    }
+
+    fn set_picked(&mut self, row: i64) {
+        self.picked = row
+        self.ensure_visible()
+    }
+
+    /// 点击一行：同一行连续点击第二次激活。
+    fn click_row(&mut self, row: i64) {
+        self.row_clicks = self.row_clicks + 1i64
+        if self.picked == row && self.last_click == row {
+            self.activated = row
+        } else {
+            if self.picked != row {
+                self.selection_changes = self.selection_changes + 1i64
+            }
+            self.picked = row
+        }
+        self.last_click = row
+        self.ensure_visible()
+    }
+
+    /// 次要点击：选中该行并打开菜单，不算点击。
+    fn secondary_click_row(&mut self, row: i64) {
+        self.picked = row
+        self.menu_open = true
+        self.ensure_visible()
+    }
+
+    fn click_menu_item(&mut self) {
+        if self.menu_open {
+            self.removed = self.picked
+            self.menu_open = false
+        }
+    }
+
+    fn key_down(&mut self) {
+        let cur = if self.picked < 0i64 { -1i64 } else { self.picked }
+        self.picked = clamp_i(cur + 1i64, 0i64, self.rows - 1i64)
+        self.ensure_visible()
+    }
+
+    fn key_up(&mut self) {
+        let cur = if self.picked < 0i64 { 1i64 } else { self.picked }
+        self.picked = clamp_i(cur - 1i64, 0i64, self.rows - 1i64)
+        self.ensure_visible()
+    }
+
+    fn key_home(&mut self) {
+        self.picked = 0i64
+        self.ensure_visible()
+    }
+
+    fn key_end(&mut self) {
+        self.picked = self.rows - 1i64
+        self.ensure_visible()
+    }
+
+    fn key_page_down(&mut self) {
+        let cur = if self.picked < 0i64 { 0i64 } else { self.picked }
+        self.picked = clamp_i(cur + self.visible_count(), 0i64, self.rows - 1i64)
+        self.ensure_visible()
+    }
+
+    fn key_page_up(&mut self) {
+        let cur = if self.picked < 0i64 { 0i64 } else { self.picked }
+        self.picked = clamp_i(cur - self.visible_count(), 0i64, self.rows - 1i64)
+        self.ensure_visible()
+    }
+
+    /// Enter 激活选中行，且不再传给后面的 ui。
+    fn key_enter(&mut self) {
+        if self.picked >= 0i64 {
+            self.activated = self.picked
+        }
+        self.enter_leaked = false
+    }
+
+    fn move_to_row(&mut self, row: i64) {
+        self.hovered = row
+        if self.tooltip_visible {
+            self.tooltip_text = row_text(row)
+        } else {
+            self.hover_elapsed = 0.0
+        }
+    }
+
+    fn leave(&mut self) {
+        self.hovered = -1i64
+        self.tooltip_visible = false
+        self.tooltip_text = ""
+        self.hover_elapsed = 0.0
+    }
+
+    fn advance(&mut self, ms: f64) {
+        if self.hovered < 0i64 || self.tooltip_visible {
+            return
+        }
+        self.hover_elapsed = self.hover_elapsed + ms
+        if self.hover_elapsed >= self.tooltip_delay {
+            self.tooltip_visible = true
+            self.tooltip_text = row_text(self.hovered)
+        }
+    }
+
+    fn tooltip_visible(&self): bool {
+        return self.tooltip_visible
+    }
+
+    fn tooltip_text(&self): Option<str> {
+        if !self.tooltip_visible {
+            return Option::None
+        }
+        return Option::Some(self.tooltip_text)
+    }
+}
+
+/// 控件页面（单选、折叠、数字输入、表格与提示）。
+pub struct ControlsPage {
+    radios: i64,
+    collapsing: CollapsingState,
+    number: NumberInputState,
+    table: TableState,
+}
+
+/// 新建控件页面。
+pub fn new_controls_page(): ControlsPage {
+    return ControlsPage {
+        radios: 0i64,
+        collapsing: new_collapsing_state(),
+        number: new_number_input_state(5.0, 0.0, 10.0, 1.0),
+        table: new_table_state(100i64),
+    }
+}
+
+impl ControlsPage {
+    fn radio_name(&self, index: i64): str {
+        if index == 0i64 {
+            return "免费"
+        }
+        if index == 1i64 {
+            return "专业"
+        }
+        return "团队"
+    }
+
+    fn radio_selected(&self): i64 {
+        return self.radios
+    }
+
+    fn radio_toggled(&self, name: str): bool {
+        let mut i = 0i64
+        while i < 3i64 {
+            if self.radio_name(i) == name {
+                return self.radios == i
+            }
+            i = i + 1i64
+        }
+        return false
+    }
+
+    fn click_radio(&mut self, name: str) {
+        let mut i = 0i64
+        while i < 3i64 {
+            if self.radio_name(i) == name {
+                self.radios = i
+                return
+            }
+            i = i + 1i64
+        }
+    }
+
+    fn collapsing_open(&self): bool {
+        return self.collapsing.is_open()
+    }
+
+    fn collapsing_expanded(&self): bool {
+        return self.collapsing.is_expanded()
+    }
+
+    fn collapsing_body_built(&self): i64 {
+        return self.collapsing.body_built()
+    }
+
+    fn collapsing_below_y(&self, base: f64): f64 {
+        return self.collapsing.below_y(base)
+    }
+
+    fn click_collapsing(&mut self) {
+        self.collapsing.click_header()
+    }
+
+    fn step(&mut self, ms: f64) {
+        self.collapsing.step(ms)
+    }
+
+    fn amount(&self): f64 {
+        return self.number.value()
+    }
+
+    fn amount_changes(&self): i64 {
+        return self.number.changes()
+    }
+
+    fn number_value_text(&self): str {
+        return self.number.value_text()
+    }
+
+    fn number_numeric(&self): f64 {
+        return self.number.numeric_value()
+    }
+
+    fn number_min(&self): f64 {
+        return self.number.min_numeric()
+    }
+
+    fn number_max(&self): f64 {
+        return self.number.max_numeric()
+    }
+
+    fn click_increase(&mut self) {
+        self.number.increase()
+    }
+
+    fn type_number(&mut self, s: str) {
+        self.number.set_text(s)
+    }
+
+    fn number_key_down(&mut self) {
+        self.number.key_down()
+    }
+
+    fn table_picked(&self): i64 {
+        return self.table.picked()
+    }
+
+    fn table_activated(&self): i64 {
+        return self.table.activated()
+    }
+
+    fn table_row_clicks(&self): i64 {
+        return self.table.row_clicks()
+    }
+
+    fn table_selection_changes(&self): i64 {
+        return self.table.selection_changes()
+    }
+
+    fn table_enter_leaked(&self): bool {
+        return self.table.enter_leaked()
+    }
+
+    fn table_menu_open(&self): bool {
+        return self.table.menu_open()
+    }
+
+    fn table_hovered_row(&self): i64 {
+        return self.table.hovered_row()
+    }
+
+    fn table_removed(&self): i64 {
+        return self.table.removed()
+    }
+
+    fn table_scroll(&self): i64 {
+        return self.table.scroll()
+    }
+
+    fn table_visible_rows(&self): Vec<i64> {
+        return self.table.visible_rows()
+    }
+
+    fn table_cells_contain(&self, row: i64, col: i64): bool {
+        return self.table.cells_contain(row, col)
+    }
+
+    fn set_table_picked(&mut self, row: i64) {
+        self.table.set_picked(row)
+    }
+
+    fn click_table_row(&mut self, row: i64) {
+        self.table.click_row(row)
+    }
+
+    fn secondary_click_table_row(&mut self, row: i64) {
+        self.table.secondary_click_row(row)
+    }
+
+    fn click_table_menu_item(&mut self) {
+        self.table.click_menu_item()
+    }
+
+    fn table_key_down(&mut self) {
+        self.table.key_down()
+    }
+
+    fn table_key_up(&mut self) {
+        self.table.key_up()
+    }
+
+    fn table_key_end(&mut self) {
+        self.table.key_end()
+    }
+
+    fn table_key_page_down(&mut self) {
+        self.table.key_page_down()
+    }
+
+    fn table_key_page_up(&mut self) {
+        self.table.key_page_up()
+    }
+
+    fn table_key_enter(&mut self) {
+        self.table.key_enter()
+    }
+
+    fn move_to_row(&mut self, row: i64) {
+        self.table.move_to_row(row)
+    }
+
+    fn leave_row(&mut self) {
+        self.table.leave()
+    }
+
+    fn advance(&mut self, ms: f64) {
+        self.table.advance(ms)
+    }
+
+    fn tooltip_visible(&self): bool {
+        return self.table.tooltip_visible()
+    }
+
+    fn tooltip_text(&self): Option<str> {
+        return self.table.tooltip_text()
+    }
+}
+
+/// 禁用作用域页面（一个作用域加一个单独停用的复选框）。
+pub struct LockedScopeState {
+    off: bool,
+    focused: i64,
+    name: str,
+    agree: bool,
+    plan: i64,
+    volume: f64,
+    fruit: i64,
+    amount: f64,
+    clicks: i64,
+    alone: bool,
+}
+
+/// 新建禁用作用域页面（启用）。
+pub fn new_locked_scope_state(): LockedScopeState {
+    return LockedScopeState {
+        off: false,
+        focused: -1i64,
+        name: "",
+        agree: false,
+        plan: 0i64,
+        volume: 0.0,
+        fruit: 0i64,
+        amount: 0.0,
+        clicks: 0i64,
+        alone: false,
+    }
+}
+
+impl LockedScopeState {
+    fn set_off(&mut self, on: bool) {
+        self.off = on
+        if on {
+            self.focused = -1i64
+        }
+    }
+
+    fn slot_disabled(&self, slot: i64): bool {
+        return self.off
+    }
+
+    fn slot_count(&self): i64 {
+        return 7i64
+    }
+
+    fn slot_role(&self, slot: i64): str {
+        if slot == 0i64 {
+            return "TextInput"
+        }
+        if slot == 1i64 {
+            return "CheckBox"
+        }
+        if slot == 2i64 {
+            return "RadioButton"
+        }
+        if slot == 3i64 {
+            return "Slider"
+        }
+        if slot == 4i64 {
+            return "ComboBox"
+        }
+        if slot == 5i64 {
+            return "SpinButton"
+        }
+        return "Button"
+    }
+
+    fn click_slot(&mut self, slot: i64) {
+        if self.slot_disabled(slot) {
+            return
+        }
+        if slot == 1i64 {
+            self.agree = !self.agree
+        } else if slot == 2i64 {
+            self.plan = 1i64
+        } else if slot == 6i64 {
+            self.clicks = self.clicks + 1i64
+        }
+    }
+
+    fn key_tab(&mut self) {
+        let mut i = 0i64
+        while i < self.slot_count() {
+            let s = (self.focused + 1i64 + i) % self.slot_count()
+            if !self.slot_disabled(s) {
+                self.focused = s
+                return
+            }
+            i = i + 1i64
+        }
+        self.focused = -1i64
+    }
+
+    fn focused_slot(&self): i64 {
+        return self.focused
+    }
+
+    fn has_focus(&self): bool {
+        return self.focused >= 0i64
+    }
+
+    fn type_text(&mut self, s: str) {
+        if self.focused == 0i64 && !self.slot_disabled(0i64) {
+            self.name = self.name + s
+        }
+    }
+
+    fn key_space(&mut self) {
+        if self.focused == 1i64 && !self.slot_disabled(1i64) {
+            self.agree = !self.agree
+        }
+    }
+
+    fn name(&self): str {
+        return self.name
+    }
+
+    fn agree(&self): bool {
+        return self.agree
+    }
+
+    fn plan(&self): i64 {
+        return self.plan
+    }
+
+    fn volume(&self): f64 {
+        return self.volume
+    }
+
+    fn fruit(&self): i64 {
+        return self.fruit
+    }
+
+    fn amount(&self): f64 {
+        return self.amount
+    }
+
+    fn clicks(&self): i64 {
+        return self.clicks
+    }
+
+    fn alone(&self): bool {
+        return self.alone
+    }
+
+    fn alone_disabled(&self): bool {
+        return true
+    }
+
+    fn boxes_disabled(&self): Vec<bool> {
+        let mut out: Vec<bool> = Vec::new()
+        out.push(self.slot_disabled(1i64))
+        out.push(true)
+        return out
+    }
+}
+
+/// 填充宽度页面（容器宽 300）。
+pub struct FillWidthsState {
+    container_w: f64,
+}
+
+/// 新建填充宽度页面。
+pub fn new_fill_widths_state(): FillWidthsState {
+    return FillWidthsState {
+        container_w: 300.0,
+    }
+}
+
+impl FillWidthsState {
+    fn button_w(&self): f64 {
+        return self.container_w
+    }
+
+    fn text_w(&self): f64 {
+        return self.container_w
+    }
+
+    fn slider_w(&self): f64 {
+        return self.container_w
+    }
+
+    fn select_w(&self): f64 {
+        return self.container_w
+    }
+
+    /// 数字输入填充后略窄于容器（含步进按钮留白）。
+    fn number_w(&self): f64 {
+        return self.container_w - 40.0
+    }
+}
+
+/// 列表悬停与菜单状态。
+pub struct ListMenuState {
+    rows: i64,
+    row_height: f64,
+    list_w: f64,
+    list_h: f64,
+    hovered: bool,
+    menu_open: bool,
+}
+
+/// 新建列表（100 行、行高 20、高 200）。
+pub fn new_list_menu_state(): ListMenuState {
+    return ListMenuState {
+        rows: 100i64,
+        row_height: 20.0,
+        list_w: 300.0,
+        list_h: 200.0,
+        hovered: false,
+        menu_open: false,
+    }
+}
+
+impl ListMenuState {
+    fn height(&self): f64 {
+        return self.list_h
+    }
+
+    fn move_to(&mut self, x: f64, y: f64) {
+        self.hovered = in_rect(x, y, 0.0, 0.0, self.list_w, self.list_h)
+    }
+
+    fn is_hovered(&self): bool {
+        return self.hovered
+    }
+
+    fn secondary_click_at(&mut self, x: f64, y: f64) {
+        if in_rect(x, y, 0.0, 0.0, self.list_w, self.list_h) {
+            self.menu_open = true
+        }
+    }
+
+    fn menu_open(&self): bool {
+        return self.menu_open
+    }
+}

@@ -1,0 +1,273 @@
+// core::bench 回归：统计数学、Bench 校准/采样/JSON 协议、Throughput、Timer。
+// 由 crates/lx/tests/bench_cli.rs 用 `lx test` 执行（一测一进程，env 互不串）。
+
+use core::bench::Bench;
+use core::bench::Throughput;
+use core::bench::Timer;
+use core::bench::stats_from_samples;
+use core::json::Json;
+use core::json::parse;
+
+fn approx(a: f64, b: f64): bool {
+    let mut d = a - b
+    if d < 0.0 {
+        d = -d
+    }
+    return d <= 0.000001
+}
+
+fn get_f64(j: &Json, key: str): f64 {
+    match j.get(key) {
+        Option::Some(v) => {
+            match v.as_f64() {
+                Option::Some(x) => {
+                    return x
+                }
+                Option::None => {
+                    assert(false)
+                }
+            }
+        }
+        Option::None => {
+            assert(false)
+        }
+    }
+    return 0.0
+}
+
+fn get_i64(j: &Json, key: str): i64 {
+    match j.get(key) {
+        Option::Some(v) => {
+            match v.as_i64() {
+                Option::Some(x) => {
+                    return x
+                }
+                Option::None => {
+                    assert(false)
+                }
+            }
+        }
+        Option::None => {
+            assert(false)
+        }
+    }
+    return 0
+}
+
+fn get_str(j: &Json, key: str): str {
+    match j.get(key) {
+        Option::Some(v) => {
+            match v.as_str() {
+                Option::Some(x) => {
+                    return x
+                }
+                Option::None => {
+                    assert(false)
+                }
+            }
+        }
+        Option::None => {
+            assert(false)
+        }
+    }
+    return ""
+}
+
+fn parse_line(line: str): Json {
+    match parse(line) {
+        Result::Ok(j) => {
+            return j
+        }
+        Result::Err(_) => {
+            assert(false)
+        }
+    }
+    return Json::Null
+}
+
+fn noop() {}
+
+#[test]
+fn stats_known_samples() {
+    // [10,20,30,40]: mean=25, median=25, q1=17.5, q3=32.5,
+    // 样本方差=(225+25+25+225)/3=500/3, MAD=median(15,5,5,15)=10
+    let mut v: Vec<f64> = Vec::new()
+    v.push(40.0)
+    v.push(10.0)
+    v.push(30.0)
+    v.push(20.0)
+    let s = stats_from_samples(&v[..])
+    assert(s.samples == 4)
+    assert(s.iters == 1)
+    assert(approx(s.mean_ns, 25.0))
+    assert(approx(s.median_ns, 25.0))
+    assert(approx(s.min_ns, 10.0))
+    assert(approx(s.max_ns, 40.0))
+    assert(approx(s.q1_ns, 17.5))
+    assert(approx(s.q3_ns, 32.5))
+    assert(approx(s.mad_ns, 10.0))
+    assert(approx(s.stddev_ns, (500.0 / 3.0).sqrt()))
+}
+
+#[test]
+fn stats_single_and_empty() {
+    let mut one: Vec<f64> = Vec::new()
+    one.push(7.5)
+    let s = stats_from_samples(&one[..])
+    assert(s.samples == 1)
+    assert(approx(s.mean_ns, 7.5))
+    assert(approx(s.median_ns, 7.5))
+    assert(approx(s.q1_ns, 7.5))
+    assert(approx(s.q3_ns, 7.5))
+    assert(approx(s.mad_ns, 0.0))
+    assert(approx(s.stddev_ns, 0.0))
+    let empty: Vec<f64> = Vec::new()
+    let e = stats_from_samples(&empty[..])
+    assert(e.samples == 0)
+    assert(approx(e.mean_ns, 0.0))
+    assert(approx(e.median_ns, 0.0))
+}
+
+#[test]
+fn bench_standalone_returns_stats_and_reports() {
+    set_env("LX_BENCH_REPORT", "")
+    set_env("LX_BENCH_ALLOCS", "")
+    set_env("LX_BENCH_SAMPLES", "3")
+    set_env("LX_BENCH_WARMUP_MS", "5")
+    set_env("LX_BENCH_SAMPLE_MS", "5")
+    let mut b = Bench::new()
+    let s = b.bench("add", () => 1 + 2)
+    assert(s.name == "add")
+    assert(s.samples == 3)
+    assert(s.iters >= 1)
+    assert(s.median_ns >= 0.0)
+    assert(s.min_ns <= s.median_ns)
+    assert(s.median_ns <= s.max_ns)
+    let t = b.bench_batched("noop", () => 3, (v: i64) => v + 1)
+    assert(t.name == "noop")
+    assert(t.samples == 3)
+    let tv = b.bench_with_throughput("bytes", Throughput::Bytes(1024), () => 2 + 2)
+    assert(tv.name == "bytes")
+    assert(tv.median_ns >= 0.0)
+    let tv2 = b.bench_batched_with_throughput(
+        "elems",
+        Throughput::Elements(10),
+        () => 4,
+        (v: i64) => v * 2,
+    )
+    assert(tv2.name == "elems")
+    b.report()
+}
+
+#[test]
+fn bench_report_jsonl_rows_and_fields() {
+    let path = "/tmp/lx_core_bench_report.jsonl"
+    let _ = write_file(path, "")
+    set_env("LX_BENCH_REPORT", path)
+    set_env("LX_BENCH_ALLOCS", "")
+    set_env("LX_BENCH_SAMPLES", "2")
+    set_env("LX_BENCH_WARMUP_MS", "2")
+    set_env("LX_BENCH_SAMPLE_MS", "2")
+    let mut b = Bench::new()
+    let _ = b.bench("plain/name", () => 1)
+    let _ = b.bench_with_throughput("io", Throughput::Bytes(2048), () => 1)
+    let _ = b.bench_with_throughput("ops", Throughput::Elements(1000), () => 1)
+    // CLI 模式下 report() 空操作：不污染 stdio
+    b.report()
+    let text = match read_file(path) {
+        Result::Ok(s) => {
+            s
+        }
+        Result::Err(_) => {
+            assert(false)
+            ""
+        }
+    }
+    let lines: Vec<str> = text.lines().collect()
+    assert(lines.len() == 3)
+    let r0 = parse_line(lines[0])
+    assert(get_str(&r0, "name") == "plain/name")
+    assert(get_i64(&r0, "samples") == 2)
+    assert(get_i64(&r0, "iters") >= 1)
+    assert(get_f64(&r0, "mean_ns") >= 0.0)
+    assert(get_f64(&r0, "stddev_ns") >= 0.0)
+    assert(get_f64(&r0, "min_ns") <= get_f64(&r0, "max_ns"))
+    assert(get_f64(&r0, "q1_ns") <= get_f64(&r0, "q3_ns"))
+    assert(get_f64(&r0, "mad_ns") >= 0.0)
+    // 没有吞吐/分配测量时，不写对应字段（as_f64 得 None）
+    match r0.get("throughput_unit") {
+        Option::Some(_) => assert(false),
+        Option::None => {}
+    }
+    let r1 = parse_line(lines[1])
+    assert(get_str(&r1, "throughput_unit") == "MiB/s")
+    assert(get_f64(&r1, "throughput_value") > 0.0)
+    let r2 = parse_line(lines[2])
+    assert(get_str(&r2, "throughput_unit") == "ops/s")
+    assert(get_f64(&r2, "throughput_value") > 0.0)
+}
+
+#[test]
+fn bench_allocs_counts_iteration_allocations() {
+    let path = "/tmp/lx_core_bench_allocs.jsonl"
+    let _ = write_file(path, "")
+    set_env("LX_BENCH_REPORT", path)
+    set_env("LX_BENCH_ALLOCS", "1")
+    set_env("LX_BENCH_SAMPLES", "1")
+    set_env("LX_BENCH_WARMUP_MS", "0")
+    set_env("LX_BENCH_SAMPLE_MS", "1")
+    let mut b = Bench::new()
+    // 每迭代推一个元素：分配次数应 >= 1
+    let _ = b.bench("push", () => {
+        let mut v: Vec<i64> = Vec::new()
+        v.push(1)
+        v.len()
+    })
+    // 不分配：0 次
+    let _ = b.bench("pure", () => 1 + 1)
+    let text = match read_file(path) {
+        Result::Ok(s) => {
+            s
+        }
+        Result::Err(_) => {
+            assert(false)
+            ""
+        }
+    }
+    let lines: Vec<str> = text.lines().collect()
+    assert(lines.len() == 2)
+    let r0 = parse_line(lines[0])
+    let r1 = parse_line(lines[1])
+    // 分配统计依赖启动时的 LX_ALLOC_STATS=1；未开时字段不写、跳过数值断言
+    if alloc_count() >= 0 {
+        let a0 = get_f64(&r0, "allocs_per_iter")
+        let a1 = get_f64(&r1, "allocs_per_iter")
+        assert(a0 >= 1.0)
+        assert(a1 <= 0.0)
+    } else {
+        match r0.get("allocs_per_iter") {
+            Option::Some(_) => assert(false),
+            Option::None => {}
+        }
+    }
+}
+
+#[test]
+fn timer_records_laps() {
+    let mut t = Timer::start()
+    let mut i: i64 = 0
+    while i < 1000 {
+        noop()
+        i = i + 1
+    }
+    let a = t.lap("work")
+    let b = t.lap("after")
+    assert(a >= 0.0)
+    assert(b >= 0.0)
+    assert(t.lap_count() == 2)
+    assert(t.get_lap(0).name == "work")
+    assert(t.get_lap(1).name == "after")
+    assert(approx(t.get_lap(0).elapsed_ms, a))
+    assert(t.elapsed_ms() >= 0.0)
+    t.report()
+}

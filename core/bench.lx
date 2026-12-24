@@ -1,0 +1,878 @@
+// lx 核心标准库 · benchmark 支撑（`core::bench`，无需 import）
+//
+// 这是 `#[bench]` / `lx bench` 的运行时本体，也可以脱离 CLI 直接使用：
+//
+//   fn main() {
+//       let mut b = core::bench::Bench::new()
+//       let s = b.bench("fib(20)", () => fib(20))
+//       b.report()
+//       println("median(ns) = " + to_string(s.median_ns))
+//   }
+//
+// 每个 `b.bench` / `b.bench_batched` 独立走完：时钟开销标定 → 校准（兼预热）
+// → 稳定热身 → 采样 → 统计 → 登记结果。默认预算：samples=10、sample_ms=50、
+// warmup_ms=100（约 0.65 秒/项），可用环境变量或 `lx bench` 选项覆盖：
+//
+//   LX_BENCH_SAMPLES      采样批数（默认 10）
+//   LX_BENCH_WARMUP_MS    稳定热身毫秒数（默认 100）
+//   LX_BENCH_SAMPLE_MS    单批采样目标毫秒数（默认 50）
+//   LX_BENCH_REPORT       `lx bench` 设置的结果文件：每完成一项追加一行 JSON；
+//                         设置后 `report()` 为空操作（表格由父进程统一排版）
+//   LX_BENCH_ALLOCS       非空时测量每迭代分配次数（需同时 `LX_ALLOC_STATS=1`）
+//
+// `Throughput` 给结果表加吞吐列；`Timer` / `Lap` 是 V 风格的分阶段秒表，
+// 不参与采样统计。所有 `*_ns` 统计都是「单次调用归一后的纳秒」。
+
+/// 单次 bench 的统计结果；`*_ns` 均为「单次调用归一后的纳秒」。
+pub copy struct Stats {
+    /// 基准项名字（`b.bench` / `b.bench_batched` 传入的 `name`）
+    pub name: str,
+    /// 实际采样的批数
+    pub samples: usize,
+    /// 每批迭代次数（校准得到的 2 的幂；`bench_batched` 同口径）
+    pub iters: usize,
+    /// 均值
+    pub mean_ns: f64,
+    /// 样本标准差（除以 n−1；n ≤ 1 时为 0）
+    pub stddev_ns: f64,
+    /// 最小值
+    pub min_ns: f64,
+    /// 最大值
+    pub max_ns: f64,
+    /// 中位数（线性插值）
+    pub median_ns: f64,
+    /// 中位绝对偏差 median(|x_i − median|)
+    pub mad_ns: f64,
+    /// 下四分位（25%，线性插值）
+    pub q1_ns: f64,
+    /// 上四分位（75%，线性插值）
+    pub q3_ns: f64,
+}
+
+/// 吞吐口径：给结果表加吞吐列（`MiB/s` 或 `ops/s`）。
+pub enum Throughput {
+    /// 每次迭代处理 `n` 字节 → 表里换算成 `MiB/s`
+    Bytes(i64),
+    /// 每次迭代处理 `n` 个元素/操作 → 表里换算成 `ops/s`
+    Elements(i64),
+}
+
+// 一行已完成的 bench：统计 + 吞吐口径 + 可选的分配计数（字段私有）。
+copy struct Row {
+    stats: Stats,
+    tp_kind: i32, // 0 = 无，1 = Bytes，2 = Elements
+    tp_amount: i64,
+    has_allocs: bool,
+    allocs_per_iter: f64,
+}
+
+/// 分阶段秒表的一次记次（V 风格 `Timer::lap` 的返回值元素）。
+pub copy struct Lap {
+    /// `lap(label)` 传入的阶段名
+    pub name: str,
+    /// 距上一次记次（或 `start`）的毫秒数
+    pub elapsed_ms: f64,
+}
+
+/// 分阶段秒表：测「程序各阶段花了多久」，不做自动校准，也不参与采样统计。
+pub struct Timer {
+    start_ns: i64,
+    last_ns: i64,
+    laps: Vec<Lap>,
+}
+
+/// benchmark 上下文：登记待测项、校准/采样/统计，并负责结果输出。
+pub struct Bench {
+    rows: Vec<Row>,
+    samples: usize,
+    warmup_ms: i64,
+    sample_ms: i64,
+    overhead_ns: f64,
+    report_path: Option<str>,
+    allocs_on: bool,
+}
+
+// ---------------------------------------------------------------------------
+// 内部工具：环境变量 / 数值格式化 / 分位数 / JSON
+// ---------------------------------------------------------------------------
+
+fn env_i64(name: str, def: i64, min: i64): i64 {
+    match env(name) {
+        Option::Some(s) => {
+            let parsed = s.trim().to_i64()
+            match parsed {
+                Option::Some(v) => {
+                    if v >= min {
+                        return v
+                    }
+                }
+                Option::None => {}
+            }
+        }
+        Option::None => {}
+    }
+    return def
+}
+
+fn env_flag(name: str): bool {
+    match env(name) {
+        Option::Some(s) => {
+            return s != "" && s != "0"
+        }
+        Option::None => {
+            return false
+        }
+    }
+}
+
+fn ten_pow(d: i64): f64 {
+    let mut r = 1.0
+    let mut i: i64 = 0
+    while i < d {
+        r = r * 10.0
+        i = i + 1
+    }
+    return r
+}
+
+// 固定小数位的十进制文本（四舍五入；非负有限值用）
+fn fmt_fixed(v: f64, decimals: i64): str {
+    let neg = v < 0.0
+    let mut mag_v = v
+    if neg {
+        mag_v = -mag_v
+    }
+    let scale = ten_pow(decimals)
+    let scaled = (mag_v * scale + 0.5) as i64
+    let ip = scaled / (scale as i64)
+    let mut fp = scaled % (scale as i64)
+    let mut s = to_string(ip)
+    if decimals > 0 {
+        s = s + "."
+        // 右补零到 decimals 位
+        let mut digits = to_string(fp)
+        let mut need = decimals - (digits.len() as i64)
+        while need > 0 {
+            digits = "0" + digits
+            need = need - 1
+        }
+        s = s + digits
+    }
+    if neg && scaled != 0 {
+        s = "-" + s
+    }
+    return s
+}
+
+// JSON 数字：保留 3 位小数，足够 baseline 对比且始终是合法 JSON 数字
+fn fmt_json_num(v: f64): str {
+    return fmt_fixed(v, 3)
+}
+
+// 自动单位：ns / µs / ms / s，两位小数
+fn fmt_ns(v: f64): str {
+    if v >= 1000000000.0 {
+        return fmt_fixed(v / 1000000000.0, 2) + " s"
+    }
+    if v >= 1000000.0 {
+        return fmt_fixed(v / 1000000.0, 2) + " ms"
+    }
+    if v >= 1000.0 {
+        return fmt_fixed(v / 1000.0, 2) + " µs"
+    }
+    return fmt_fixed(v, 2) + " ns"
+}
+
+fn fmt_rate(v: f64, unit: str): str {
+    if unit == "MiB/s" {
+        return fmt_fixed(v, 2) + " MiB/s"
+    }
+    if v >= 1000000000.0 {
+        return fmt_fixed(v / 1000000000.0, 2) + " Gops/s"
+    }
+    if v >= 1000000.0 {
+        return fmt_fixed(v / 1000000.0, 2) + " Mops/s"
+    }
+    if v >= 1000.0 {
+        return fmt_fixed(v / 1000.0, 2) + " kops/s"
+    }
+    return fmt_fixed(v, 2) + " ops/s"
+}
+
+// 右侧补空格到显示宽度 w（按码点数，避免 µ/± 这类多字节字符把列挤歪）
+fn pad_right(s: str, w: i64): str {
+    let mut out = s
+    while (out.len_chars() as i64) < w {
+        out = out + " "
+    }
+    return out
+}
+
+fn json_hex_digit(v: u32): str {
+    if v < 10 {
+        return to_string((v + b'0' as u32) as char)
+    }
+    return to_string((v - 10 + b'a' as u32) as char)
+}
+
+// JSON 字符串字面量（含引号），转义规则与 core::json 一致
+fn json_quote(s: str): str {
+    let mut pieces: Vec<str> = Vec::new()
+    pieces.push("\"")
+    let n = s.len() as i64
+    let mut seg: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        let mut esc = ""
+        let mut has_esc = false
+        if b == b'"' {
+            esc = "\\\""
+            has_esc = true
+        } else if b == b'\\' {
+            esc = "\\\\"
+            has_esc = true
+        } else if b == 8 {
+            esc = "\\b"
+            has_esc = true
+        } else if b == 12 {
+            esc = "\\f"
+            has_esc = true
+        } else if b == 10 {
+            esc = "\\n"
+            has_esc = true
+        } else if b == 13 {
+            esc = "\\r"
+            has_esc = true
+        } else if b == 9 {
+            esc = "\\t"
+            has_esc = true
+        }
+        if has_esc {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            pieces.push(esc)
+            i = i + 1
+            seg = i
+        } else if b < 0x20 {
+            if i > seg {
+                pieces.push(s[seg..i])
+            }
+            let u = b as u32
+            pieces.push("\\u00")
+            pieces.push(json_hex_digit((u >> 4) & 0xF))
+            pieces.push(json_hex_digit(u & 0xF))
+            i = i + 1
+            seg = i
+        } else {
+            i = i + 1
+        }
+    }
+    if n > seg {
+        pieces.push(s[seg..n])
+    }
+    pieces.push("\"")
+    return pieces.join("")
+}
+
+// 线性插值分位数：p ∈ [0, 1]，sorted 已升序
+fn percentile(sorted: &[f64], p: f64): f64 {
+    let n = sorted.len()
+    if n == 0 {
+        return 0.0
+    }
+    if n == 1 {
+        return sorted[0]
+    }
+    let pos = p * ((n - 1) as f64)
+    let lo = pos.floor() as i64
+    let hi = pos.ceil() as i64
+    if lo == hi {
+        return sorted[lo as usize]
+    }
+    let frac = pos - (lo as f64)
+    let lo_v = sorted[lo as usize]
+    let hi_v = sorted[hi as usize]
+    return lo_v + (hi_v - lo_v) * frac
+}
+
+/// 从一组「单次归一后的纳秒样本」算统计结果：均值、样本标准差（n−1）、
+/// min/max、中位数、MAD、Q1/Q3（中位数与四分位用线性插值）。
+/// 返回的 `name` 为空串、`samples` 为样本数、`iters` 为 1（供固定样本单测与复用）。
+pub fn stats_from_samples(xs: &[f64]): Stats {
+    let n = xs.len()
+    if n == 0 {
+        return Stats {
+            name: "",
+            samples: 0,
+            iters: 1,
+            mean_ns: 0.0,
+            stddev_ns: 0.0,
+            min_ns: 0.0,
+            max_ns: 0.0,
+            median_ns: 0.0,
+            mad_ns: 0.0,
+            q1_ns: 0.0,
+            q3_ns: 0.0,
+        }
+    }
+    let mut sorted: Vec<f64> = Vec::new()
+    let mut i: usize = 0
+    while i < n {
+        sorted.push(xs[i])
+        i = i + 1
+    }
+    sorted.sort_by((x, y) => *x < * y)
+    let mut sum = 0.0
+    i = 0
+    while i < n {
+        sum = sum + sorted[i]
+        i = i + 1
+    }
+    let mean = sum / (n as f64)
+    let mut sq = 0.0
+    i = 0
+    while i < n {
+        let d = sorted[i] - mean
+        sq = sq + d * d
+        i = i + 1
+    }
+    let mut stddev = 0.0
+    if n > 1 {
+        stddev = (sq / ((n - 1) as f64)).sqrt()
+    }
+    let median = percentile(&sorted[..], 0.5)
+    let mut devs: Vec<f64> = Vec::new()
+    i = 0
+    while i < n {
+        let mut d = sorted[i] - median
+        if d < 0.0 {
+            d = -d
+        }
+        devs.push(d)
+        i = i + 1
+    }
+    devs.sort_by((x, y) => *x < * y)
+    let mad = percentile(&devs[..], 0.5)
+    let q1 = percentile(&sorted[..], 0.25)
+    let q3 = percentile(&sorted[..], 0.75)
+    return Stats {
+        name: "",
+        samples: n,
+        iters: 1,
+        mean_ns: mean,
+        stddev_ns: stddev,
+        min_ns: sorted[0],
+        max_ns: sorted[n - 1],
+        median_ns: median,
+        mad_ns: mad,
+        q1_ns: q1,
+        q3_ns: q3,
+    }
+}
+
+fn tp_unit(kind: i32): str {
+    if kind == 1 {
+        return "MiB/s"
+    }
+    if kind == 2 {
+        return "ops/s"
+    }
+    return ""
+}
+
+// 吞吐数值（每秒）：Bytes 换算成 MiB/s，Elements 为 ops/s；无法换算时 0
+fn tp_value(row: &Row): f64 {
+    if row.tp_kind == 0 || row.stats.mean_ns <= 0.0 {
+        return 0.0
+    }
+    let per_sec = (row.tp_amount as f64) * 1000000000.0 / row.stats.mean_ns
+    if row.tp_kind == 1 {
+        return per_sec / 1048576.0
+    }
+    return per_sec
+}
+
+fn row_json(row: &Row): str {
+    let s = row.stats
+    let mut out = "{\"name\":" + json_quote(s.name)
+    out = out + ",\"samples\":" + to_string(s.samples)
+    out = out + ",\"iters\":" + to_string(s.iters)
+    out = out + ",\"mean_ns\":" + fmt_json_num(s.mean_ns)
+    out = out + ",\"stddev_ns\":" + fmt_json_num(s.stddev_ns)
+    out = out + ",\"min_ns\":" + fmt_json_num(s.min_ns)
+    out = out + ",\"max_ns\":" + fmt_json_num(s.max_ns)
+    out = out + ",\"median_ns\":" + fmt_json_num(s.median_ns)
+    out = out + ",\"mad_ns\":" + fmt_json_num(s.mad_ns)
+    out = out + ",\"q1_ns\":" + fmt_json_num(s.q1_ns)
+    out = out + ",\"q3_ns\":" + fmt_json_num(s.q3_ns)
+    if row.tp_kind != 0 {
+        out = out + ",\"throughput_value\":" + fmt_json_num(tp_value(row))
+        out = out + ",\"throughput_unit\":" + json_quote(tp_unit(row.tp_kind))
+    }
+    if row.has_allocs {
+        out = out + ",\"allocs_per_iter\":" + fmt_json_num(row.allocs_per_iter)
+    }
+    out = out + "}"
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Bench
+// ---------------------------------------------------------------------------
+// 统一实现：kind/amount 为吞吐口径，0 表示无
+fn bench_tp<R>(
+    b: &mut Bench,
+    name: str,
+    kind: i32,
+    amount: i64,
+    mut f: fn mut(): R,
+): Stats {
+    let samples = b.samples
+    let warmup_ms = b.warmup_ms
+    let sample_ms = b.sample_ms
+    let overhead = b.overhead_ns
+    let allocs_on = b.allocs_on
+    let target_ns = sample_ms * 1000000
+    // 1) 校准：从 1 起翻倍，直到单批耗时 >= sample_ms（上限 2^30 或 2s）
+    let mut iters: i64 = 1
+    while iters < 1073741824 {
+        let t0 = monotonic_ns()
+        let mut i: i64 = 0
+        while i < iters {
+            let _ = black_box(f())
+            i = i + 1
+        }
+        let t1 = monotonic_ns()
+        let dt = t1 - t0
+        if dt >= target_ns || dt >= 2000000000 {
+            break
+        }
+        iters = iters * 2
+    }
+    // 2) 稳定热身：用校准后的 iters 跑满 warmup_ms
+    if warmup_ms > 0 {
+        let deadline = monotonic_ns() + warmup_ms * 1000000
+        while monotonic_ns() < deadline {
+            let mut i: i64 = 0
+            while i < iters {
+                let _ = black_box(f())
+                i = i + 1
+            }
+        }
+    }
+    // 3) 采样：每批 iters 次，扣除时钟读数开销后归一成单次纳秒
+    let mut xs: Vec<f64> = Vec::new()
+    let mut si: usize = 0
+    while si < samples {
+        let t0 = monotonic_ns()
+        let mut i: i64 = 0
+        while i < iters {
+            let _ = black_box(f())
+            i = i + 1
+        }
+        let t1 = monotonic_ns()
+        let mut dt = (t1 - t0) as f64 - overhead
+        if dt < 0.0 {
+            dt = 0.0
+        }
+        xs.push(dt / (iters as f64))
+        si = si + 1
+    }
+    let mut st = stats_from_samples(&xs[..])
+    st.name = name
+    st.samples = samples
+    st.iters = iters as usize
+    // 4) 可选：分配计数（只在 --allocs 时测，单跑一批计入/迭代）
+    let mut allocs = 0.0
+    if allocs_on {
+        let a0 = alloc_count()
+        let mut i: i64 = 0
+        while i < iters {
+            let _ = black_box(f())
+            i = i + 1
+        }
+        let a1 = alloc_count()
+        allocs = ((a1 - a0) as f64) / (iters as f64)
+    }
+    let row = Row {
+        stats: st,
+        tp_kind: kind,
+        tp_amount: amount,
+        has_allocs: allocs_on,
+        allocs_per_iter: allocs,
+    }
+    return record_row(b, row)
+}
+
+fn bench_batched_tp<S, R>(
+    b: &mut Bench,
+    name: str,
+    kind: i32,
+    amount: i64,
+    mut setup: fn mut(): S,
+    mut f: fn mut(S): R,
+): Stats {
+    let samples = b.samples
+    let warmup_ms = b.warmup_ms
+    let sample_ms = b.sample_ms
+    let overhead = b.overhead_ns
+    let allocs_on = b.allocs_on
+    let target_ns = sample_ms * 1000000
+    // 1) 校准：每轮 setup 不计时，只累加 f(s) 单独计时的耗时（已扣 overhead）
+    let mut iters: i64 = 1
+    while iters < 1073741824 {
+        let wall0 = monotonic_ns()
+        let mut total: f64 = 0.0
+        let mut i: i64 = 0
+        while i < iters {
+            let s = setup()
+            let t0 = monotonic_ns()
+            let _ = black_box(f(s))
+            let t1 = monotonic_ns()
+            let mut dt = (t1 - t0) as f64 - overhead
+            if dt < 0.0 {
+                dt = 0.0
+            }
+            total = total + dt
+            i = i + 1
+        }
+        let wall = monotonic_ns() - wall0
+        if total >= (target_ns as f64) || wall >= 2000000000 {
+            break
+        }
+        iters = iters * 2
+    }
+    // 2) 稳定热身
+    if warmup_ms > 0 {
+        let deadline = monotonic_ns() + warmup_ms * 1000000
+        while monotonic_ns() < deadline {
+            let mut i: i64 = 0
+            while i < iters {
+                let s = setup()
+                let _ = black_box(f(s))
+                i = i + 1
+            }
+        }
+    }
+    // 3) 采样
+    let mut xs: Vec<f64> = Vec::new()
+    let mut si: usize = 0
+    while si < samples {
+        let mut total: f64 = 0.0
+        let mut i: i64 = 0
+        while i < iters {
+            let s = setup()
+            let t0 = monotonic_ns()
+            let _ = black_box(f(s))
+            let t1 = monotonic_ns()
+            let mut dt = (t1 - t0) as f64 - overhead
+            if dt < 0.0 {
+                dt = 0.0
+            }
+            total = total + dt
+            i = i + 1
+        }
+        xs.push(total / (iters as f64))
+        si = si + 1
+    }
+    let mut st = stats_from_samples(&xs[..])
+    st.name = name
+    st.samples = samples
+    st.iters = iters as usize
+    // 4) 可选：分配计数（只数 f(s) 区间，setup 分配不计入）
+    let mut allocs = 0.0
+    if allocs_on {
+        let mut total_allocs: i64 = 0
+        let mut i: i64 = 0
+        while i < iters {
+            let s = setup()
+            let a0 = alloc_count()
+            let _ = black_box(f(s))
+            let a1 = alloc_count()
+            total_allocs = total_allocs + (a1 - a0)
+            i = i + 1
+        }
+        allocs = (total_allocs as f64) / (iters as f64)
+    }
+    let row = Row {
+        stats: st,
+        tp_kind: kind,
+        tp_amount: amount,
+        has_allocs: allocs_on,
+        allocs_per_iter: allocs,
+    }
+    return record_row(b, row)
+}
+
+// 登记一行结果：CLI 模式下立刻追加一行 JSON（后续项 panic/崩溃不丢已完成记录）
+fn record_row(b: &mut Bench, row: Row): Stats {
+    let st = row.stats
+    match &b.report_path {
+        Option::Some(p) => {
+            let _ = append_file(p, row_json(&row) + "\n")
+        }
+        Option::None => {}
+    }
+    b.rows.push(row)
+    return st
+}
+
+impl Bench {
+    /// 独立使用入口：从环境变量快照配置（`LX_BENCH_SAMPLES` 默认 10、
+    /// `LX_BENCH_WARMUP_MS` 默认 100、`LX_BENCH_SAMPLE_MS` 默认 50、
+    /// `LX_BENCH_REPORT` 结果文件），并标定一次时钟读取开销 `overhead_ns`。
+    fn new(): Bench {
+        let samples = env_i64("LX_BENCH_SAMPLES", 10, 1) as usize
+        let warmup_ms = env_i64("LX_BENCH_WARMUP_MS", 100, 0)
+        let sample_ms = env_i64("LX_BENCH_SAMPLE_MS", 50, 0)
+        let mut report_path: Option<str> = Option::None
+        match env("LX_BENCH_REPORT") {
+            Option::Some(p) => {
+                if p != "" {
+                    report_path = Option::Some(p)
+                }
+            }
+            Option::None => {}
+        }
+        // 连续两次读时钟的中位数作为每批计时的固定开销
+        let mut overhead: Vec<f64> = Vec::new()
+        let mut i: i64 = 0
+        while i < 21 {
+            let a = monotonic_ns()
+            let b = monotonic_ns()
+            let mut d = (b - a) as f64
+            if d < 0.0 {
+                d = 0.0
+            }
+            overhead.push(d)
+            i = i + 1
+        }
+        let oh = stats_from_samples(&overhead[..])
+        let allocs_on = env_flag("LX_BENCH_ALLOCS") && alloc_count() >= 0
+        return Bench {
+            rows: Vec::new(),
+            samples: samples,
+            warmup_ms: warmup_ms,
+            sample_ms: sample_ms,
+            overhead_ns: oh.median_ns,
+            report_path: report_path,
+            allocs_on: allocs_on,
+        }
+    }
+
+    /// 自动校准 + 采样，登记一项基准并返回统计；每次迭代把 `f()` 的返回值交给
+    /// `black_box`（防删除/常量折叠）。`name` 直接作为结果名，可用 `/` 分层。
+    fn bench<R>(&mut self, name: str, mut f: fn mut(): R): Stats {
+        return bench_tp(self, name, 0, 0, f)
+    }
+
+    /// 同 `bench`，额外声明每迭代吞吐量（`Throughput::Bytes` 出 `MiB/s`，
+    /// `Throughput::Elements` 出 `ops/s`），结果表与 JSON 多一列/字段。
+    fn bench_with_throughput<R>(
+        &mut self,
+        name: str,
+        tp: Throughput,
+        mut f: fn mut(): R,
+    ): Stats {
+        let mut kind: i32 = 0
+        let mut amount: i64 = 0
+        match tp {
+            Throughput::Bytes(n) => {
+                kind = 1
+                amount = n
+            }
+            Throughput::Elements(n) => {
+                kind = 2
+                amount = n
+            }
+        }
+        return bench_tp(self, name, kind, amount, f)
+    }
+
+    /// 每轮迭代先调 `setup()` 重建状态（不计时），再单独计时 `f(s)`；
+    /// 结果同样过 `black_box`。适合排序/解析等需要全新输入的场景（单次 > 1 µs）。
+    fn bench_batched<S, R>(
+        &mut self,
+        name: str,
+        mut setup: fn mut(): S,
+        mut f: fn mut(S): R,
+    ): Stats {
+        return bench_batched_tp(self, name, 0, 0, setup, f)
+    }
+
+    /// 同 `bench_batched`，额外声明每迭代吞吐量（见 `bench_with_throughput`）。
+    fn bench_batched_with_throughput<S, R>(
+        &mut self,
+        name: str,
+        tp: Throughput,
+        mut setup: fn mut(): S,
+        mut f: fn mut(S): R,
+    ): Stats {
+        let mut kind: i32 = 0
+        let mut amount: i64 = 0
+        match tp {
+            Throughput::Bytes(n) => {
+                kind = 1
+                amount = n
+            }
+            Throughput::Elements(n) => {
+                kind = 2
+                amount = n
+            }
+        }
+        return bench_batched_tp(self, name, kind, amount, setup, f)
+    }
+
+    /// 打印结果表。`lx bench` 驱动的进程里结果由父进程统一排版，这里为空操作；
+    /// 独立使用（`Bench::new()`）时把已登记的项按 §4.5 的表格打到 stdout。
+    fn report(&self) {
+        match &self.report_path {
+            Option::Some(_) => {
+                return
+            }
+            Option::None => {}
+        }
+        let n = self.rows.len()
+        if n == 0 {
+            return
+        }
+        let mut verbose = false
+        if env_flag("LX_BENCH_VERBOSE") {
+            verbose = true
+        }
+        // 名字列宽 = max(最长名字, 20) + 2 余量
+        let mut w: i64 = 20
+        let mut i: usize = 0
+        while i < n {
+            let l = self.rows[i].stats.name.len_chars() as i64
+            if l > w {
+                w = l
+            }
+            i = i + 1
+        }
+        w = w + 2
+        let mut any_tp = false
+        let mut any_allocs = false
+        i = 0
+        while i < n {
+            if self.rows[i].tp_kind != 0 {
+                any_tp = true
+            }
+            if self.rows[i].has_allocs {
+                any_allocs = true
+            }
+            i = i + 1
+        }
+        let mut head = pad_right("name", w) + pad_right("mean ± σ", 24)
+        head = head + pad_right("min … max", 24)
+        head = head + "samples"
+        if verbose {
+            head = head + "  median / MAD / IQR"
+        }
+        if any_tp {
+            head = head + "  throughput"
+        }
+        if any_allocs {
+            head = head + "  allocs"
+        }
+        println(head)
+        i = 0
+        while i < n {
+            let r = &self.rows[i]
+            let s = r.stats
+            let mut line = pad_right(s.name, w)
+            line = line + pad_right(fmt_ns(s.mean_ns) + " ± " + fmt_ns(s.stddev_ns), 24)
+            line = line + pad_right(fmt_ns(s.min_ns) + " … " + fmt_ns(s.max_ns), 24)
+            line = line + to_string(s.samples) + " × " + to_string(s.iters) + " iters"
+            if verbose {
+                let iqr = s.q3_ns - s.q1_ns
+                line = line + "  " + fmt_ns(s.median_ns) + " / " + fmt_ns(s.mad_ns) + " / " + fmt_ns(iqr)
+            }
+            if any_tp {
+                if r.tp_kind != 0 {
+                    line = line + "  " + fmt_rate(tp_value(r), tp_unit(r.tp_kind))
+                } else {
+                    line = line + "  -"
+                }
+            }
+            if any_allocs {
+                if r.has_allocs {
+                    line = line + "  " + fmt_fixed(r.allocs_per_iter, 2)
+                } else {
+                    line = line + "  -"
+                }
+            }
+            println(line)
+            i = i + 1
+        }
+    }
+}
+
+// `lx bench` 生成的 C 驱动器入口（模块私有，不是公开 API）：走正常方法调用，
+// 让闭包/泛型外的 `Bench::new` 与 `report` 也能被代码生成单态化出来。
+fn bench_driver_new(): core::bench::Bench {
+    return core::bench::Bench::new()
+}
+
+fn bench_driver_report(b: &Bench) {
+    b.report()
+}
+
+// ---------------------------------------------------------------------------
+// Timer：V 风格分阶段秒表
+// ---------------------------------------------------------------------------
+
+impl Timer {
+    /// 开始计时：记下起点，随后每次 `lap(label)` 记一个阶段。
+    fn start(): Timer {
+        let t = monotonic_ns()
+        return Timer {
+            start_ns: t,
+            last_ns: t,
+            laps: Vec::new(),
+        }
+    }
+
+    /// 记一个阶段：返回距上次 `lap`（或 `start`）的毫秒数，同时登记一条 lap。
+    fn lap(&mut self, label: str): f64 {
+        let now = monotonic_ns()
+        let ms = ((now - self.last_ns) as f64) / 1000000.0
+        self.last_ns = now
+        self.laps.push(Lap {
+            name: label,
+            elapsed_ms: ms,
+        })
+        return ms
+    }
+
+    /// 从 `start` 到现在的总毫秒数（不改变 lap 记录）。
+    fn elapsed_ms(&self): f64 {
+        return ((monotonic_ns() - self.start_ns) as f64) / 1000000.0
+    }
+
+    /// 已登记的 lap 数。
+    fn lap_count(&self): usize {
+        return self.laps.len()
+    }
+
+    /// 取第 `i` 条 lap 的副本（越界 panic）；顺序与 `lap` 调用顺序一致。
+    fn get_lap(&self, i: usize): Lap {
+        return self.laps[i]
+    }
+
+    /// 打印各阶段耗时与总计（`< 1 ms` 显示两位小数毫秒）。
+    fn report(&self) {
+        let mut total = 0.0
+        let n = self.laps.len()
+        let mut i: usize = 0
+        while i < n {
+            let l = self.laps[i]
+            total = total + l.elapsed_ms
+            println(pad_right(l.name, 24) + fmt_fixed(l.elapsed_ms, 3) + " ms")
+            i = i + 1
+        }
+        println(pad_right("total", 24) + fmt_fixed(total, 3) + " ms")
+    }
+}

@@ -1,0 +1,72 @@
+// lxui 阶段 8 测试移植：面包屑状态机
+// （对照 cpui breadcrumb.rs：a_breadcrumb_is_a_named_landmark_of_links_and_the_current_page /
+//  an_icon_goes_before_the_text_of_a_part）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_breadcrumb/main.lx
+
+use lxui::breadcrumb::BreadcrumbState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("breadcrumb check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 命名导航地标 + 链接项 + 当前页。
+    let mut path = BreadcrumbState::new()
+    let home = path.add("Home")
+    let docs = path.add("Docs")
+    let widgets = path.current("Widgets")
+    check(path.label() == "Breadcrumb", "landmark name")
+    check(path.link_count() == 2, "two links")
+    check(path.is_link(home) && path.is_link(docs), "items are links")
+    check(!path.is_link(widgets), "current page is not a link")
+    check(path.is_current(widgets), "current part marked")
+    check(path.aria_current_page(widgets), "current page aria-current")
+    check(!path.aria_current_page(home), "link is not aria-current")
+    check(!path.is_divided(home), "first part has no divider")
+    check(path.is_divided(docs) && path.is_divided(widgets), "later parts divided")
+
+    // 2. Tab 聚焦首个链接，Enter 激活一次；点击链接再激活一次；当前页点击无效。
+    path.focus_enter()
+    check(path.focus == home as i64, "tab focuses first link")
+    check(path.key_activate(), "enter activates focused link")
+    check(path.activated == home as i64, "home activated")
+    check(path.activations == 1i64, "activated once")
+    check(path.click(docs), "click docs link")
+    check(path.activated == docs as i64, "docs activated")
+    check(path.activations == 2i64, "activated twice")
+    check(!path.click(widgets), "current page is not clickable")
+    check(path.activations == 2i64, "current page click ignored")
+
+    // 3. Tab 在链接间前进，越过末尾离开；Shift+Tab 反向。
+    path.focus_enter()
+    path.focus_next()
+    check(path.focus == docs as i64, "tab moves to docs")
+    path.focus_next()
+    check(path.focus == -1i64, "tab leaves after last link")
+    path.focus_prev()
+    check(path.focus == -1i64, "shift-tab at start stays out")
+    path.focus_enter()
+    path.focus_next()
+    path.focus_prev()
+    check(path.focus == home as i64, "shift-tab back to home")
+
+    // 4. 图标在文本之前，增加项宽度。
+    let mut icons = BreadcrumbState::new()
+    let plain = icons.add("Home")
+    let with_icon = icons.add_icon("Home", "home")
+    check(icons.has_icon(with_icon), "icon present")
+    check(!icons.has_icon(plain), "plain has no icon")
+    let w0 = icons.part_width(plain, 40.0f32)
+    let w1 = icons.part_width(with_icon, 40.0f32)
+    check(w1 > w0 + 12.0f32, "icon widens the part")
+
+    // 5. 当前页也可带图标，但仍不是链接。
+    let mut cur = BreadcrumbState::new()
+    let page = cur.current_icon("Inbox", "mail")
+    check(cur.has_icon(page) && cur.is_current(page), "current with icon")
+    check(!cur.click(page), "current with icon not clickable")
+
+    println("breadcrumb=ok")
+}

@@ -23,6 +23,7 @@ use @event::PendingText
 use @event::PendingStep
 use @sort::Sort
 use @sort::copy_sort
+use @submenu::MenuNode
 
 // ---- 角色常量（对齐 ARIA role 口径）----
 
@@ -280,7 +281,7 @@ fn infer_role(w: &Widget): u32 {
             Content::DropdownMenu => ROLE_MENU,
             Content::ContextMenu => ROLE_MENU,
             Content::MenuBar => ROLE_MENUBAR,
-            Content::Menu => ROLE_MENU,
+            Content::Menu { label } => if label.len() > 0usize { ROLE_MENUITEM } else { ROLE_MENU },
             Content::HoverCard => ROLE_GROUP,
             Content::FloatingPanel { .. } => ROLE_GROUP,
             Content::Resizable => ROLE_GROUP,
@@ -323,6 +324,7 @@ fn label_of(w: &Widget): str {
         Content::Alert { text, .. } => text,
         Content::Kbd { key, .. } => key,
         Content::Empty { text, .. } => text,
+        Content::Menu { label } => label,
         Content::MenuItem { label, .. } => label,
         Content::Submenu { label, .. } => label,
         Content::MenuLabel { label, .. } => label,
@@ -367,6 +369,7 @@ fn state_of(w: &Widget, disabled: bool): A11yState {
     }
     s.expanded = match w.content {
         Content::TreeItem { expanded, .. } => expanded,
+        Content::Menu { label } => label.len() > 0usize && w.menu_open.len() > 0usize,
         _ => false,
     }
     s.read_only = w.read_only
@@ -601,6 +604,40 @@ fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus
 /// child_base 是子树在最终 Vec 中的起始偏移（用于修正子节点内部索引）。
 /// `sort_bound`/`sort_col`/`sort_dir`/`col` 跟踪外层表格排序绑定与列下标：
 /// 仅已绑定表格的 sortable 列标题导出为 ROLE_COLUMN_HEADER 并带排序方向。
+fn a11y_copy_nodes(src: &Vec<MenuNode>): Vec<MenuNode> {
+    let mut out: Vec<MenuNode> = Vec::new()
+    let mut i: usize = 0
+    while i < src.len() {
+        let n = &src[i]
+        out.push(MenuNode { label: n.label, enabled: n.enabled, checked: n.checked, submenu: n.submenu, children: a11y_copy_nodes(&n.children) })
+        i = i + 1
+    }
+    return out
+}
+
+fn a11y_bar_panel(items: &Vec<MenuNode>, path: &Vec<str>, out: &mut Vec<MenuNode>): bool {
+    if path.len() == 0usize {
+        *out = Vec::new()
+        return false
+    }
+    let mut cur: Vec<MenuNode> = a11y_copy_nodes(items)
+    let mut pi: usize = 1
+    while pi < path.len() {
+        let mut found: i64 = -1i64
+        let mut k: usize = 0
+        while k < cur.len() {
+            if cur[k].label == path[pi] { found = k as i64 }
+            k = k + 1
+        }
+        if found < 0i64 { *out = Vec::new(); return false }
+        let nxt: Vec<MenuNode> = a11y_copy_nodes(&cur[found as usize].children)
+        cur = nxt
+        pi = pi + 1
+    }
+    *out = cur
+    return true
+}
+
 fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_bound: bool, sort_col: usize, sort_dir: Option<u32>, col: usize, req: bool, inh_disabled: bool): Vec<A11yNode> {
     let disabled = inh_disabled || w.disabled
     let field_req = match &w.content {
@@ -777,6 +814,49 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
             next_col = next_col + 1usize
         }
         i = i + 1
+    }
+    // 菜单栏展开时把当前面板导出为 ROLE_MENU + ROLE_MENUITEM 子节点（对齐 cpui 菜单弹层语义）。
+    match &w.content {
+        Content::MenuBar => {
+            if w.menu_open.len() > 0usize && !disabled {
+                let mut oi: i64 = -1i64
+                let mut k: usize = 0
+                while k < w.children.len() {
+                    match &w.children[k].content {
+                        Content::Menu { label } => if label.len() > 0usize && label == w.menu_open[0usize] {
+                            oi = k as i64
+                        },
+                        _ => {}
+                    }
+                    k = k + 1
+                }
+                if oi >= 0i64 {
+                    let mut panel: Vec<MenuNode> = Vec::new()
+                    let okp = a11y_bar_panel(&w.children[oi as usize].menu_items, &w.menu_open, &mut panel)
+                    if okp && panel.len() > 0usize {
+                        let mut ms = A11yState::empty()
+                        ms.disabled = false
+                        let menu_node = A11yNode::leaf(id.with_str("menu").raw, ROLE_MENU, w.menu_open[0usize], ms)
+                        let midx = result.len()
+                        result.push(menu_node)
+                        result[my_idx].children.push(child_base + midx)
+                        let mut j: usize = 0
+                        while j < panel.len() {
+                            let mut ist = A11yState::empty()
+                            ist.focusable = panel[j].enabled
+                            ist.disabled = !panel[j].enabled
+                            ist.checked = panel[j].checked
+                            let inode = A11yNode::leaf(id.with_str("menu").with_usize(j).raw, ROLE_MENUITEM, panel[j].label, ist)
+                            let iidx = result.len()
+                            result.push(inode)
+                            result[midx].children.push(child_base + iidx)
+                            j = j + 1
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     return result
 }

@@ -2252,6 +2252,7 @@ fn stage8_text_input_more_ports_ime_undo_wrap_scroll_assertions() {
         vec![
             "ime_preedit=true commit=true",
             "ime_blocks_undo=true undo_after_cancel=true",
+            "ime_blocks_editing=true edit_after_cancel=true",
             "ime_click_clears=true",
             "undo_redo=true",
             "wrap_visual=true home=21 end=42 up=4 down=46",
@@ -2600,4 +2601,214 @@ fn stage8_ime_ports_cpui_ime_core_assertions() {
 #[test]
 fn stage8_control_route_wires_states_into_dispatch_and_paint() {
     run_lxui_demo("stage8_control_route", &["control_route=ok"]);
+}
+
+#[test]
+fn stage8_menu_bar_ports_cpui_menu_bar_assertions() {
+    run_lxui_demo("stage8_menu_bar", &["menu_bar=ok"]);
+}
+
+#[test]
+fn stage8_tree_virtual_ports_cpui_tree_virtualization_assertions() {
+    run_lxui_demo("stage8_tree_virtual", &["tree_virtual=ok"]);
+}
+
+#[test]
+fn stage8_font_metrics_ports_platform_metric_hooks_and_fallbacks() {
+    run_lxui_demo("stage8_font_metrics", &["font_metrics=ok"]);
+}
+
+#[test]
+fn stage8_pagination_ports_cpui_pagination_core_assertions() {
+    run_lxui_demo("stage8_pagination", &["pagination=ok"]);
+}
+
+#[test]
+fn stage8_accordion_ports_cpui_accordion_core_assertions() {
+    run_lxui_demo("stage8_accordion", &["accordion=ok"]);
+}
+
+#[test]
+fn stage8_choice_group_ports_cpui_radio_and_toggle_assertions() {
+    run_lxui_demo("stage8_choice_group", &["choice_group=ok"]);
+}
+
+#[test]
+fn stage8_resizable_ports_cpui_resizable_core_assertions() {
+    run_lxui_demo("stage8_resizable", &["resizable=ok"]);
+}
+
+#[test]
+fn stage8_steps_ports_cpui_steps_assertions() {
+    run_lxui_demo("stage8_steps", &["steps=ok"]);
+}
+
+#[test]
+fn stage8_breadcrumb_ports_cpui_breadcrumb_assertions() {
+    run_lxui_demo("stage8_breadcrumb", &["breadcrumb=ok"]);
+}
+
+#[test]
+fn stage8_skeleton_ports_cpui_skeleton_assertions() {
+    run_lxui_demo("stage8_skeleton", &["skeleton=ok"]);
+}
+
+#[test]
+fn stage8_drawer_ports_cpui_drawer_assertions() {
+    run_lxui_demo("stage8_drawer", &["drawer=ok"]);
+}
+
+#[test]
+fn stage8_file_dialog_ports_cpui_file_dialog_assertions() {
+    run_lxui_demo("stage8_file_dialog", &["file_dialog=ok"]);
+}
+
+#[test]
+fn stage8_floating_panel_ports_cpui_floating_panel_assertions() {
+    run_lxui_demo("stage8_floating_panel", &["floating_panel=ok"]);
+}
+
+#[test]
+fn stage8_avatar_ports_cpui_avatar_assertions() {
+    run_lxui_demo("stage8_avatar", &["avatar=ok"]);
+}
+
+#[test]
+fn stage8_description_list_ports_cpui_description_list_assertions() {
+    run_lxui_demo("stage8_description_list", &["description_list=ok"]);
+}
+
+#[test]
+fn stage8_sheet_ports_cpui_sheet_assertions() {
+    run_lxui_demo("stage8_sheet", &["sheet=ok"]);
+}
+
+#[test]
+fn stage8_dropdown_menu_ports_cpui_dropdown_menu_assertions() {
+    run_lxui_demo("stage8_dropdown_menu", &["dropdown_menu=ok"]);
+}
+
+#[test]
+fn stage8_select_ports_cpui_select_assertions() {
+    run_lxui_demo("stage8_select", &["select=ok"]);
+}
+
+#[test]
+fn stage8_stick_to_end_ports_cpui_stick_to_end_assertions() {
+    run_lxui_demo("stage8_stick_to_end", &["stick_to_end=ok"]);
+}
+
+#[test]
+fn stage8_modal_focus_ports_cpui_modal_focus_assertions() {
+    run_lxui_demo("stage8_modal_focus", &["modal_focus=ok"]);
+}
+
+#[test]
+fn stage8_number_input_ports_cpui_number_assertions() {
+    run_lxui_demo("stage8_number_input", &["number_input=ok"]);
+}
+
+#[test]
+fn stage8_color_picker_ports_cpui_color_picker_assertions() {
+    run_lxui_demo("stage8_color_picker", &["color_picker=ok"]);
+}
+
+#[test]
+fn stage8_table_selection_ports_cpui_table_selection_assertions() {
+    run_lxui_demo("stage8_table_selection", &["table_selection=ok"]);
+}
+
+#[test]
+fn stage8_focus_return_ports_cpui_focus_return_assertions() {
+    run_lxui_demo("stage8_focus_return", &["focus_return=ok"]);
+}
+
+#[test]
+fn stage8_scrollbars_ports_cpui_scrollbars_assertions() {
+    run_lxui_demo("stage8_scrollbars", &["scrollbars=ok"]);
+}
+
+#[test]
+fn stage8_caret_ports_cpui_caret_assertions() {
+    run_lxui_demo("stage8_caret", &["caret=ok"]);
+}
+
+#[test]
+fn stage8_local_state_ports_cpui_local_assertions() {
+    run_lxui_demo("stage8_local_state", &["local_state=ok"]);
+}
+
+#[test]
+fn stage8_requests_ports_cpui_requests_assertions() {
+    run_lxui_demo("stage8_requests", &["requests=ok"]);
+}
+
+#[test]
+fn stage8_nesting_ports_cpui_nesting_assertions() {
+    run_lxui_demo("stage8_nesting", &["nesting=ok"]);
+}
+
+#[test]
+fn stage8_values_ports_cpui_values_assertions() {
+    run_lxui_demo("stage8_values", &["values=ok"]);
+}
+
+#[test]
+fn stage8_design_ports_cpui_design_assertions() {
+    run_lxui_demo("stage8_design", &["design=ok"]);
+}
+
+#[test]
+fn stage8_locale_ports_cpui_locale_assertions() {
+    run_lxui_demo("stage8_locale", &["locale=ok"]);
+}
+
+#[test]
+fn stage8_variants_ports_cpui_variants_assertions() {
+    run_lxui_demo("stage8_variants", &["variants=ok"]);
+}
+
+#[test]
+fn stage8_actions_ports_cpui_actions_assertions() {
+    run_lxui_demo("stage8_actions", &["actions=ok"]);
+}
+
+#[test]
+fn stage8_custom_widgets_ports_cpui_custom_widgets_assertions() {
+    run_lxui_demo("stage8_custom_widgets", &["custom_widgets=ok"]);
+}
+
+#[test]
+fn stage8_controls_ports_cpui_controls_assertions() {
+    run_lxui_demo("stage8_controls", &["controls=ok"]);
+}
+
+#[test]
+fn stage8_widgets_ports_cpui_widgets_assertions() {
+    run_lxui_demo("stage8_widgets", &["widgets=ok"]);
+}
+
+#[test]
+fn stage8_frame_flow_ports_cpui_frame_assertions() {
+    run_lxui_demo("stage8_frame_flow", &["frame_flow=ok"]);
+}
+
+#[test]
+fn stage8_window_flow_ports_cpui_windows_assertions() {
+    run_lxui_demo("stage8_window_flow", &["window_flow=ok"]);
+}
+
+#[test]
+fn stage8_interaction_ports_cpui_interaction_assertions() {
+    run_lxui_demo("stage8_interaction", &["interaction=ok"]);
+}
+
+#[test]
+fn stage8_api_ports_cpui_api_assertions() {
+    run_lxui_demo("stage8_api", &["api=ok"]);
+}
+
+#[test]
+fn stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions() {
+    run_lxui_demo("stage8_partial_parallel", &["partial_parallel=ok"]);
 }

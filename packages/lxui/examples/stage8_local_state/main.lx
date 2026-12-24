@@ -1,0 +1,86 @@
+// lxui 阶段 8 测试移植：控件局部状态存储状态机
+// （对照 cpui local.rs：each_instance_keeps_its_own_state_across_frames /
+//  state_is_dropped_once_it_is_no_longer_declared）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_local_state/main.lx
+
+use lxui::local_state::new_local_store
+use lxui::local_state::LocalStore
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("local_state check failed: " + what)
+    }
+}
+
+/// 一帧：两个计数器实例各自读取自己的局部值。
+fn frame_both(s: &mut LocalStore) {
+    s.begin_frame()
+    let _ = s.local("counter0", 0i64)
+    let _ = s.local("counter1", 0i64)
+    s.end_frame()
+}
+
+/// 一帧：点击第一个计数器使其加一。
+fn click_first(s: &mut LocalStore) {
+    s.begin_frame()
+    let _ = s.local_add("counter0", 0i64, 1i64)
+    let _ = s.local("counter1", 0i64)
+    s.end_frame()
+}
+
+/// 一帧：点击第二个计数器使其加一。
+fn click_second(s: &mut LocalStore) {
+    s.begin_frame()
+    let _ = s.local("counter0", 0i64)
+    let _ = s.local_add("counter1", 0i64, 1i64)
+    s.end_frame()
+}
+
+fn main() {
+    // 1. 每个实例跨帧保留自己的状态，多实例互不干扰。
+    let mut s = new_local_store()
+    frame_both(&mut s)
+    click_first(&mut s)
+    click_first(&mut s)
+    check(s.value("counter0") == 2i64 && s.value("counter1") == 0i64, "first instance counts twice")
+    click_second(&mut s)
+    let mut f = 0i64
+    while f < 5i64 {
+        frame_both(&mut s)
+        f = f + 1i64
+    }
+    check(s.value("counter0") == 2i64 && s.value("counter1") == 1i64, "state kept across frames")
+    check(s.count() == 2i64, "two entries kept")
+
+    // 2. 同一帧重复读取返回同值；set 更新；local_add 累加。
+    let mut s = new_local_store()
+    s.begin_frame()
+    let first = s.local("x", 5i64)
+    let again = s.local("x", 9i64)
+    check(first == 5i64 && again == 5i64, "same frame reads the same value")
+    s.set("x", 7i64)
+    check(s.value("x") == 7i64, "set updates")
+    let next = s.local_add("x", 0i64, 3i64)
+    check(next == 10i64 && s.value("x") == 10i64, "local_add adds")
+    s.end_frame()
+    check(s.has("x") && s.value("x") == 10i64, "declared entry survives")
+
+    // 3. 不再声明的条目在帧末丢弃一次，带守卫的计数一次，下一帧不再重复丢弃。
+    let mut s = new_local_store()
+    s.begin_frame()
+    let _ = s.local_guard("guard", 0i64)
+    s.end_frame()
+    s.begin_frame()
+    let _ = s.local_guard("guard", 0i64)
+    s.end_frame()
+    check(s.drops() == 0i64, "kept while declared")
+    s.begin_frame()
+    s.end_frame()
+    check(s.drops() == 1i64, "dropped once no longer declared")
+    check(!s.has("guard"), "the guard entry is gone")
+    s.begin_frame()
+    s.end_frame()
+    check(s.drops() == 1i64, "not dropped twice")
+
+    println("local_state=ok")
+}

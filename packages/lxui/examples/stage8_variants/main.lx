@@ -1,0 +1,204 @@
+// lxui 阶段 8 测试移植：控件变体状态机
+// （对照 cpui variants.rs：an_indeterminate_checkbox_reports_mixed_and_checks_when_clicked /
+//  line_tabs_switch_like_the_default_ones_and_are_as_tall /
+//  a_range_slider_moves_the_nearer_thumb_and_keeps_them_in_order /
+//  each_thumb_of_a_range_slider_takes_the_keyboard /
+//  a_range_slider_names_its_thumbs_and_takes_its_own_name_as_a_whole /
+//  sidebar_items_select_their_value_and_fill_the_width /
+//  sidebar_items_are_links_not_tabs /
+//  an_unframed_input_puts_its_text_at_its_edge_and_stays_an_input）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_variants/main.lx
+
+use lxui::variants::new_indeterminate_check_state
+use lxui::variants::new_line_tabs_state
+use lxui::variants::new_range_slider_state
+use lxui::variants::new_sidebar_nav_state
+use lxui::variants::new_unframed_input_state
+use lxui::variants::CheckToggle
+use lxui::variants::IndeterminateCheckState
+use lxui::variants::LineTabsState
+use lxui::variants::RangeSliderState
+use lxui::variants::SidebarNavState
+use lxui::variants::Thumb
+use lxui::variants::UnframedInputState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("variants check failed: " + what)
+    }
+}
+
+fn is_mixed(t: CheckToggle): bool {
+    return match t {
+        CheckToggle::Mixed => true,
+        _ => false,
+    }
+}
+
+fn is_true(t: CheckToggle): bool {
+    return match t {
+        CheckToggle::True => true,
+        _ => false,
+    }
+}
+
+fn is_false(t: CheckToggle): bool {
+    return match t {
+        CheckToggle::False => true,
+        _ => false,
+    }
+}
+
+fn is_low(t: Thumb): bool {
+    return match t {
+        Thumb::Low => true,
+        _ => false,
+    }
+}
+
+fn near(a: f64, b: f64): bool {
+    let d = a - b
+    if d < 0.0f64 {
+        return -d < 0.0001f64
+    }
+    return d < 0.0001f64
+}
+
+fn main() {
+    // 1. 不确定态复选框报告 Mixed，点击后全选/全不选，单项切换后回到 Mixed。
+    let mut items: Vec<bool> = Vec::new()
+    items.push(true)
+    items.push(false)
+    items.push(false)
+    let mut cb = new_indeterminate_check_state(items)
+    check(is_mixed(cb.toggled()), "mixed when some checked")
+    let ok1 = cb.toggle_all()
+    check(ok1, "clicking All changes")
+    check(cb.all_checked() && cb.changes() == 1i64, "all items checked")
+    check(is_true(cb.toggled()), "All reports True")
+    let ok2 = cb.toggle_all()
+    check(ok2, "clicking All again changes")
+    check(!cb.item(0i64) && !cb.item(1i64) && !cb.item(2i64), "all items unchecked")
+    check(is_false(cb.toggled()), "All reports False")
+    let ok3 = cb.toggle_item(1i64)
+    check(ok3, "Item 1 toggles")
+    check(is_mixed(cb.toggled()), "one item checked reports Mixed")
+    let ok4 = cb.toggle_item(9i64)
+    check(!ok4, "out of range item ignored")
+
+    // 2. 线式标签页与默认标签页同高、同样切换且文字垂直居中。
+    let mut plain = new_line_tabs_state(false)
+    let mut line = new_line_tabs_state(true)
+    check(line.is_line() && !plain.is_line(), "line flag differs")
+    check(line.height() == plain.height(), "line tabs are as tall as default")
+    check(line.text_middle() == plain.text_middle(), "text is vertically centered the same")
+    let p1 = plain.click("Three")
+    check(p1 && plain.page() == 2i64, "click selects Three")
+    plain.tab()
+    let p2 = plain.key_left()
+    check(p2 && plain.page() == 1i64, "Left moves to Two")
+    check(plain.is_selected("Two"), "Two is selected")
+    let l1 = line.click("Three")
+    check(l1 && line.page() == 2i64, "line tabs click selects Three")
+    line.tab()
+    let l2 = line.key_left()
+    check(l2 && line.page() == 1i64, "line tabs Left moves to Two")
+    check(line.is_selected("Two"), "line tabs Two is selected")
+
+    // 3. 范围滑块拖动更近的拇指并保持顺序。
+    let mut rs = new_range_slider_state(20i64, 80i64, 0i64, 100i64)
+    rs.set_min_h(40.0f64)
+    rs.set_disabled(true)
+    let th = rs.thumbs()
+    check(th.len() == 2usize, "two thumbs")
+    check(th[0].value == 20.0f64 && th[0].min == 0.0f64 && th[0].max == 80.0f64, "low thumb range")
+    check(th[1].value == 80.0f64 && th[1].min == 20.0f64 && th[1].max == 100.0f64, "high thumb range")
+    check(rs.hit_height() == 40.0f64 && rs.group_height() == 40.0f64, "expanded hit area")
+    check(rs.is_disabled(), "disabled slider")
+    check(!rs.press_at(0.68f64, 2.0f64), "disabled press is a row click")
+    check(rs.low() == 20i64 && rs.high() == 80i64 && rs.row_clicks() == 1i64, "values unchanged")
+    rs.set_disabled(false)
+    let _ = rs.press_at(0.30f64, 24.0f64)
+    let _ = rs.move_to(0.40f64)
+    rs.release()
+    check(rs.low() == 40i64 && rs.high() == 80i64, "low thumb drags to 40")
+    let _ = rs.press_at(0.70f64, 24.0f64)
+    let _ = rs.move_to(0.90f64)
+    rs.release()
+    check(rs.low() == 40i64 && rs.high() == 90i64, "high thumb drags to 90")
+    let _ = rs.press_at(0.90f64, 24.0f64)
+    let _ = rs.move_to(0.10f64)
+    rs.release()
+    check(rs.low() == 40i64 && rs.high() == 40i64, "high thumb cannot pass low thumb")
+    let _ = rs.press_at(0.45f64, 24.0f64)
+    let _ = rs.move_to(0.60f64)
+    rs.release()
+    check(rs.low() == 40i64 && rs.high() == 60i64, "coincident thumbs: right grabs high")
+    let _ = rs.press_at(0.35f64, 24.0f64)
+    let _ = rs.move_to(0.30f64)
+    rs.release()
+    check(rs.low() == 30i64 && rs.high() == 60i64, "coincident thumbs: left grabs low")
+    let changes = rs.changes()
+    check(!rs.frame(), "idle frame reports no change")
+    check(rs.changes() == changes, "no change reported when idle")
+    check(rs.row_clicks() == 1i64, "enabled drags belong to the slider")
+
+    // 4. 两个拇指各自接受键盘。
+    let mut kb = new_range_slider_state(20i64, 22i64, 0i64, 100i64)
+    kb.focus_low()
+    let _ = kb.key_right()
+    let _ = kb.key_right()
+    let _ = kb.key_right()
+    check(kb.low() == 22i64 && kb.high() == 22i64, "low stops at the other thumb")
+    let _ = kb.key_home()
+    check(kb.low() == 0i64, "Home moves low to range start")
+    kb.tab()
+    check(!is_low(kb.focused()), "Tab focuses the high thumb")
+    let _ = kb.key_right()
+    check(kb.low() == 0i64 && kb.high() == 23i64, "high moves right")
+    let _ = kb.key_end()
+    check(kb.high() == 100i64, "End moves high to range end")
+    let _ = kb.key_home()
+    check(kb.low() == 0i64 && kb.high() == 0i64, "Home moves high to low")
+
+    // 5. 范围滑块命名两个拇指。
+    let nm = rs.names()
+    check(nm.len() == 2usize && nm[0] == "Minimum" && nm[1] == "Maximum", "thumb names")
+    check(rs.group_height() == rs.hit_height(), "group takes the slider height")
+
+    // 6. 侧栏项以 current 而非 selected 表示当前项、徽标作为描述、填满宽度。
+    let mut nav = new_sidebar_nav_state()
+    check(nav.is_current("Inbox"), "Inbox starts current")
+    check(!nav.is_selected("Inbox"), "links are current, not selected")
+    check(nav.description("Inbox") == "12", "badge is the description")
+    check(nav.description("Archive") == "", "no badge means no description")
+    check(nav.width() == 200.0f64 && nav.fills_width(), "sidebar fills the width")
+    let c1 = nav.click("Archive")
+    check(c1 && nav.page() == 1i64 && nav.changes() == 1i64, "Archive selected")
+    check(nav.is_current("Archive") && !nav.is_current("Inbox"), "current moves to Archive")
+    let c2 = nav.click("Archive")
+    check(!c2 && nav.changes() == 1i64, "clicking current again is not a change")
+    let c3 = nav.click("Spam")
+    check(!c3 && nav.page() == 1i64, "disabled item cannot be clicked")
+    nav.tab()
+    let e1 = nav.key_enter()
+    check(e1 && nav.page() == 0i64 && nav.changes() == 2i64, "Tab+Enter selects Inbox")
+
+    // 7. 侧栏项是链接不是标签页。
+    check(nav.role() == "Link", "sidebar items are links")
+    check(!nav.has_tabs(), "no tab outside a tab list")
+    check(nav.supports_click("Inbox") && nav.supports_click("Archive"), "enabled items clickable")
+    check(!nav.supports_click("Spam"), "disabled item not clickable")
+
+    // 8. 无框输入零内边距、光标贴输入原点、仍是多行输入。
+    let mut inp = new_unframed_input_state()
+    inp.click()
+    check(inp.padding() == 0.0f64, "no padding")
+    check(inp.caret_at_input_origin(), "caret at input origin")
+    check(inp.caret_x() == inp.input_x() && inp.caret_y() == inp.input_y(), "caret equals input edge")
+    inp.type_text("Hi")
+    check(inp.text() == "Hi", "typing goes into the input")
+    check(inp.is_multiline_input() && !inp.framed(), "still an unframed multiline input")
+
+    println("variants=ok")
+}

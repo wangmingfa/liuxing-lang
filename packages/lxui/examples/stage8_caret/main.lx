@@ -1,0 +1,95 @@
+// lxui 阶段 8 测试移植：文本光标闪烁与失焦按键状态机
+// （对照 cpui caret.rs：the_caret_shows_and_hides_in_turn_while_focus_stays /
+//  typing_and_moving_the_caret_show_it_at_once /
+//  an_input_method_shows_the_caret_through_a_composition_and_after_it /
+//  a_window_that_loses_focus_shows_no_caret /
+//  a_window_that_loses_focus_keeps_no_press_or_drag）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_caret/main.lx
+
+use lxui::caret::new_caret_state
+use lxui::caret::new_input_press_state
+use lxui::caret::CaretState
+use lxui::caret::InputPressState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("caret check failed: " + what)
+    }
+}
+
+fn focused_caret(): CaretState {
+    let mut c = new_caret_state()
+    c.focus()
+    return c
+}
+
+fn main() {
+    // 1. 聚焦后光标亮暗交替；光标自身不逐帧请求重绘。
+    let mut c = focused_caret()
+    check(c.is_shown(), "a focused input shows its caret at once")
+    let _ = c.advance(0.43f64)
+    check(c.is_shown(), "still in its shown half")
+    let _ = c.advance(0.2f64)
+    check(!c.is_shown(), "hidden in its hidden half")
+    check(!c.needs_repaint(), "the caret alone does not ask for every frame")
+    let _ = c.advance(0.43f64)
+    check(c.is_shown(), "shown again after the hidden half")
+
+    // 2. 输入与移动光标立即显示并重启亮半周期。
+    let mut c = focused_caret()
+    let _ = c.advance(0.63f64)
+    check(!c.is_shown(), "hidden before typing")
+    c.touch()
+    check(c.is_shown(), "typing shows it and restarts the half")
+    let _ = c.advance(0.43f64)
+    check(c.is_shown(), "still shown in the restarted half")
+    let _ = c.advance(0.2f64)
+    check(!c.is_shown(), "hidden again")
+    c.touch()
+    check(c.is_shown(), "moving the caret shows it and restarts")
+    let _ = c.advance(0.43f64)
+    check(c.is_shown(), "still shown after moving")
+
+    // 3. IME 组合期间持续显示，结束后立即显示并继续闪烁。
+    let mut c = focused_caret()
+    let _ = c.advance(0.63f64)
+    check(!c.is_shown(), "hidden before composing")
+    c.compose(true)
+    check(c.is_shown(), "a composition shows the caret at once")
+    let _ = c.advance(1.59f64)
+    check(c.is_shown(), "it keeps showing while composing")
+    c.compose(false)
+    check(c.is_shown(), "the caret shows at once as it ends")
+    let _ = c.advance(0.43f64)
+    check(c.is_shown(), "still in its shown half")
+    let _ = c.advance(0.2f64)
+    check(!c.is_shown(), "and the blink goes on afterwards")
+
+    // 4. 窗口失焦不显示光标也不闪烁；恢复焦点立即显示。
+    let mut c = focused_caret()
+    c.set_window_focused(false)
+    check(!c.is_shown(), "a window in the back shows no caret")
+    let _ = c.advance(1.06f64)
+    check(!c.is_shown(), "nor does it blink on")
+    c.set_window_focused(true)
+    check(c.is_shown(), "focus back, the caret shows at once")
+
+    // 5. 窗口失焦清空按下/按下中/抬起并结束拖动；恢复后移动不再拖动选区。
+    let mut p = new_input_press_state()
+    p.press(8i64)
+    p.move_to(70i64)
+    check(p.anchor() == 8i64 && p.caret() == 70i64, "the drag selects")
+    check(p.has_selection(), "a non-empty selection")
+    p.release(70i64)
+    p.press(8i64)
+    p.move_to(30i64)
+    p.window_blur()
+    check(!p.is_down() && !p.was_pressed() && !p.was_released(), "the press it never saw the end of is gone")
+    check(!p.is_dragging(), "the drag is over")
+    let kept_anchor = p.anchor()
+    let kept_caret = p.caret()
+    p.move_to(90i64)
+    check(p.anchor() == kept_anchor && p.caret() == kept_caret, "no drag goes on after the window returns")
+
+    println("caret=ok")
+}

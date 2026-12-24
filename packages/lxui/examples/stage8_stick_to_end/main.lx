@@ -1,0 +1,178 @@
+// lxui 阶段 8 测试移植：粘性滚动状态机
+// （对照 cpui stick_to_end.rs：a_sticky_area_starts_at_its_end_and_follows_new_lines_in_the_same_frame /
+//  scrolling_away_stops_following_and_scrolling_back_follows_again /
+//  an_area_that_does_not_stick_keeps_its_place /
+//  scroll_to_end_reaches_lines_added_in_the_same_frame /
+//  content_that_fits_is_at_its_end /
+//  a_sticky_list_builds_and_shows_its_last_rows /
+//  a_horizontal_area_sticks_to_its_right_end /
+//  scrolling_away_by_less_than_a_pixel_a_frame_stops_following /
+//  the_offset_reads_how_far_an_area_is_scrolled_and_sets_it_in_the_same_frame）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_stick_to_end/main.lx
+
+use lxui::stick_to_end::new_stick_to_end_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("stick_to_end check failed: " + what)
+    }
+}
+
+fn row_h(): f32 {
+    return 20.0f32
+}
+
+fn view_h(): f32 {
+    return 100.0f32
+}
+
+/// 第 line 行是否完整落在视口内（每行 20 高，视口 100 高）。
+fn in_view(s: &lxui::stick_to_end::StickToEndState, line: i64): bool {
+    let top = to_f32(line) * row_h()
+    let bottom = top + row_h()
+    let off = s.offset()
+    return top >= off && bottom <= off + view_h()
+}
+
+fn to_f32(n: i64): f32 {
+    let mut v = 0.0f32
+    let mut i = 0i64
+    while i < n {
+        v = v + 1.0f32
+        i = i + 1i64
+    }
+    return v
+}
+
+fn layout_lines(s: &mut lxui::stick_to_end::StickToEndState, lines: i64) {
+    s.layout(view_h(), to_f32(lines) * row_h())
+}
+
+fn main() {
+    // 1. 粘性区域首次就在末尾，并在同一帧跟随新增行。
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 20i64)
+    check(in_view(&s, 19i64) && !in_view(&s, 0i64), "sticky starts at its end")
+    check(s.at_end(), "at end")
+    layout_lines(&mut s, 21i64)
+    check(in_view(&s, 20i64), "follows 21")
+    layout_lines(&mut s, 30i64)
+    check(in_view(&s, 29i64), "follows 30")
+    layout_lines(&mut s, 31i64)
+    check(in_view(&s, 30i64), "follows 31")
+
+    // 2. 滚离后停止跟随，滚回末尾后恢复跟随。
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 20i64)
+    s.wheel(-60.0f32)
+    layout_lines(&mut s, 20i64)
+    check(!s.at_end(), "scrolled away")
+    let before = s.offset()
+    layout_lines(&mut s, 25i64)
+    check(s.offset() == before, "what the user reads stays in place")
+    check(!in_view(&s, 24i64), "new line not in view")
+    s.wheel(1000.0f32)
+    layout_lines(&mut s, 25i64)
+    check(s.at_end() && in_view(&s, 24i64), "scrolled back to end")
+    layout_lines(&mut s, 26i64)
+    check(in_view(&s, 25i64), "follows again")
+
+    // 3. 不粘的区域保持原位。
+    let mut s = new_stick_to_end_state(false)
+    layout_lines(&mut s, 20i64)
+    check(in_view(&s, 0i64) && !s.at_end(), "non-sticky starts at top")
+    layout_lines(&mut s, 25i64)
+    check(in_view(&s, 0i64), "non-sticky keeps its place")
+
+    // 4. scroll_to_end 到达同帧新增的行；已在末尾时重复请求不重绘；粘性区域被带回末尾后继续跟随。
+    let mut s = new_stick_to_end_state(false)
+    layout_lines(&mut s, 20i64)
+    s.scroll_to_end()
+    layout_lines(&mut s, 40i64)
+    check(in_view(&s, 39i64), "scroll_to_end reaches same-frame lines")
+    s.scroll_to_end()
+    layout_lines(&mut s, 40i64)
+    check(!s.needs_repaint(), "asked again at end, it idles")
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 20i64)
+    s.wheel(-60.0f32)
+    layout_lines(&mut s, 20i64)
+    s.scroll_to_end()
+    layout_lines(&mut s, 20i64)
+    layout_lines(&mut s, 21i64)
+    check(in_view(&s, 20i64), "sticky follows again after scroll_to_end")
+
+    // 5. 内容不足一屏视为在末尾。
+    let mut s = new_stick_to_end_state(false)
+    layout_lines(&mut s, 3i64)
+    check(s.at_end() && in_view(&s, 0i64) && in_view(&s, 2i64), "content that fits is at its end")
+
+    // 6. 粘性长列表构建并显示最后几行。
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 10000i64)
+    check(in_view(&s, 9999i64) && s.at_end(), "sticky list shows last row")
+    layout_lines(&mut s, 10050i64)
+    check(in_view(&s, 10049i64), "rows added at end are shown")
+    s.wheel(-100.0f32)
+    layout_lines(&mut s, 10050i64)
+    check(!s.at_end(), "list scrolled away")
+    layout_lines(&mut s, 10060i64)
+    check(!in_view(&s, 10059i64), "list no longer follows")
+    s.scroll_to_end()
+    layout_lines(&mut s, 10060i64)
+    check(in_view(&s, 10059i64) && s.at_end(), "list jumps to end")
+
+    // 7. 横向区域粘在右端（同一沿单轴的偏移模型）。
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 12i64)
+    check(in_view(&s, 11i64) && !in_view(&s, 0i64), "horizontal starts at right end")
+    layout_lines(&mut s, 13i64)
+    check(in_view(&s, 12i64), "horizontal follows")
+
+    // 8. 每帧不足一像素的滚离也会停止跟随；滚回后恢复；内容不足一屏时滚轮不脱离。
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 200i64)
+    let mut lines = 200i64
+    let mut step = 0i64
+    while step < 80i64 {
+        if step % 10i64 == 0i64 {
+            lines = lines + 1i64
+        }
+        s.wheel(-0.5f32)
+        layout_lines(&mut s, lines)
+        step = step + 1i64
+    }
+    check(!s.at_end() && !in_view(&s, lines - 1i64), "sub-pixel scroll detaches")
+    lines = lines + 1i64
+    layout_lines(&mut s, lines)
+    check(!in_view(&s, lines - 1i64), "no longer follows")
+    s.wheel(1000.0f32)
+    layout_lines(&mut s, lines)
+    lines = lines + 1i64
+    layout_lines(&mut s, lines)
+    check(s.at_end() && in_view(&s, lines - 1i64), "follows again")
+    let mut s = new_stick_to_end_state(true)
+    layout_lines(&mut s, 3i64)
+    s.wheel(-0.5f32)
+    layout_lines(&mut s, 3i64)
+    layout_lines(&mut s, 20i64)
+    check(s.at_end() && in_view(&s, 19i64), "fitting content stays at end")
+
+    // 9. 偏移读取与设置同帧生效，已在末尾时重复设置不重绘，超出末尾夹到内容允许的最大值。
+    let mut s = new_stick_to_end_state(false)
+    layout_lines(&mut s, 200i64)
+    check(s.offset() == 0.0f32, "offset starts at 0")
+    s.wheel(30.0f32)
+    layout_lines(&mut s, 200i64)
+    check(s.offset() == 30.0f32, "wheel sets offset")
+    s.set_offset(2000.0f32)
+    layout_lines(&mut s, 200i64)
+    check(s.offset() == 2000.0f32, "set offset same frame")
+    layout_lines(&mut s, 200i64)
+    check(!s.needs_repaint(), "asked again, it idles")
+    s.set_offset(1.0e9f32)
+    layout_lines(&mut s, 200i64)
+    check(s.at_end() && in_view(&s, 199i64), "past end clamps")
+
+    println("stick_to_end=ok")
+}

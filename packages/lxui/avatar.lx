@@ -1,0 +1,370 @@
+// 头像与头像组状态机（对照 cpui avatar.rs 核心语义）：头像按名字命名给无障碍、
+// 默认控制高度 32（小 24 / 大 40）、无照片时显示按名字规则取出的首字母（汉字/谚文取
+// 末两字、其余取前两词首字母大写）；组内头像带 2px 环、相邻重叠 25%、超出上限的
+// 头像折叠成 "+N" 计数。
+
+/// 组内相邻头像被下一个覆盖的比例。
+pub fn avatar_overlap_ratio(): f32 {
+    return 0.25f32
+}
+
+/// 组内把头像与底下那个隔开的环宽。
+pub fn avatar_ring(): f32 {
+    return 2.0f32
+}
+
+/// 默认直径（主题 control_height）。
+pub fn avatar_size(): f32 {
+    return 32.0f32
+}
+
+/// 小尺寸（主题 control_height_sm）。
+pub fn avatar_size_small(): f32 {
+    return 24.0f32
+}
+
+/// 大尺寸（主题 control_height_lg）。
+pub fn avatar_size_large(): f32 {
+    return 40.0f32
+}
+
+fn is_ws(cp: u32): bool {
+    return cp == 32u32 || cp == 9u32 || cp == 10u32 || cp == 13u32 || cp == 11u32 || cp == 12u32
+}
+
+fn is_han_or_hangul(cp: u32): bool {
+    if cp >= 0x3400u32 && cp <= 0x4DBFu32 {
+        return true
+    }
+    if cp >= 0x4E00u32 && cp <= 0x9FFFu32 {
+        return true
+    }
+    if cp >= 0xF900u32 && cp <= 0xFAFFu32 {
+        return true
+    }
+    if cp >= 0x20000u32 && cp <= 0x3134Fu32 {
+        return true
+    }
+    if cp >= 0xAC00u32 && cp <= 0xD7A3u32 {
+        return true
+    }
+    return false
+}
+
+fn upper_ascii(cp: u32): u32 {
+    if cp >= 97u32 && cp <= 122u32 {
+        return cp - 32u32
+    }
+    return cp
+}
+
+/// 按 cpui 规则取名字的首字母：全为汉字/谚文时取末两字（家族名在前、常用名在后），
+/// 否则取前两个词的首字符并转 ASCII 大写。
+pub fn avatar_initials(name: str): str {
+    let mut cps: Vec<u32> = Vec::new()
+    for ch in name.chars() {
+        cps.push(ch as u32)
+    }
+    // 去掉首尾空白。
+    let mut start = 0usize
+    let mut end = cps.len()
+    while start < end && is_ws(cps[start]) {
+        start = start + 1
+    }
+    while end > start && is_ws(cps[end - 1]) {
+        end = end - 1
+    }
+    if start >= end {
+        return ""
+    }
+    let mut all_han = true
+    let mut i = start
+    while i < end {
+        if !is_han_or_hangul(cps[i]) {
+            all_han = false
+        }
+        i = i + 1
+    }
+    let mut out: Vec<u32> = Vec::new()
+    if all_han {
+        let n = end - start
+        if n >= 2 {
+            out.push(cps[end - 2])
+            out.push(cps[end - 1])
+        } else {
+            out.push(cps[start])
+        }
+        return str::from_chars(out)
+    }
+    // 按空白分词，取每个词的首字符，最多两个。
+    let mut in_word = false
+    let mut taken = 0usize
+    let mut j = start
+    while j < end && taken < 2 {
+        let cp = cps[j]
+        if is_ws(cp) {
+            in_word = false
+        } else if !in_word {
+            out.push(upper_ascii(cp))
+            taken = taken + 1
+            in_word = true
+        }
+        j = j + 1
+    }
+    return str::from_chars(out)
+}
+
+/// 单个头像状态：名字、直径、有无照片与外观设置。
+pub struct AvatarState {
+    pub name: str,
+    pub size: f32,
+    /// 是否给了照片（给了就画圆形裁切照片，不画首字母/背景/渐变）。
+    pub has_image: bool,
+    /// 背景色（应用自定义；0 表示用主题 muted）。
+    pub bg: i64,
+    /// 是否叠加了渐变。
+    pub has_gradient: bool,
+    /// 首字母颜色（应用自定义；0 表示用主题 muted_foreground）。
+    pub text_color: i64,
+    /// 是否在头像组中（组内带 2px 环）。
+    pub grouped: bool,
+}
+
+impl AvatarState {
+    fn new(name: str): AvatarState {
+        return AvatarState {
+            name: name,
+            size: avatar_size(),
+            has_image: false,
+            bg: 0i64,
+            has_gradient: false,
+            text_color: 0i64,
+            grouped: false,
+        }
+    }
+
+    /// 小尺寸（24）。
+    fn small(&mut self) {
+        self.size = avatar_size_small()
+    }
+
+    /// 大尺寸（40）。
+    fn large(&mut self) {
+        self.size = avatar_size_large()
+    }
+
+    /// 指定直径（至少 1）。
+    fn set_size(&mut self, size: f32) {
+        if size < 1.0f32 {
+            self.size = 1.0f32
+            return
+        }
+        self.size = size
+    }
+
+    /// 指定照片：有照片时显示圆形裁切照片。
+    fn set_image(&mut self, has: bool) {
+        self.has_image = has
+    }
+
+    /// 自定义首字母背景色。
+    fn set_bg(&mut self, color: i64) {
+        self.bg = color
+    }
+
+    /// 叠加渐变（仅在无照片时画在圆内背景上）。
+    fn set_gradient(&mut self) {
+        self.has_gradient = true
+    }
+
+    /// 自定义首字母颜色。
+    fn set_text_color(&mut self, color: i64) {
+        self.text_color = color
+    }
+
+    /// 无障碍角色名（Image）。
+    fn a11y_role(&self): str {
+        return "image"
+    }
+
+    /// 无障碍标签：头像按名字命名。
+    fn a11y_label(&self): str {
+        return self.name
+    }
+
+    /// 无照片时显示的首字母。
+    fn initials(&self): str {
+        return avatar_initials(self.name)
+    }
+
+    /// 是否显示首字母（无照片时）。
+    fn shows_initials(&self): bool {
+        return !self.has_image
+    }
+
+    /// 是否画自定义渐变（无照片且有渐变时）。
+    fn shows_gradient(&self): bool {
+        return !self.has_image && self.has_gradient
+    }
+
+    /// 首字母字号：直径的 40%。
+    fn text_px(&self): f32 {
+        return self.size * 0.4f32
+    }
+
+    /// 组内环宽：在组内为 2，否则 0。
+    fn ring(&self): f32 {
+        if self.grouped {
+            return avatar_ring()
+        }
+        return 0.0f32
+    }
+
+    /// 含环的外径（组内为直径 + 4）。
+    fn outer_size(&self): f32 {
+        return self.size + 2.0f32 * self.ring()
+    }
+
+    /// 头像在组内被下一个覆盖的宽度：第一个头像直径的 25%。
+    fn overlap(&self): f32 {
+        if self.grouped {
+            return self.size * avatar_overlap_ratio()
+        }
+        return 0.0f32
+    }
+
+    /// 圆形裁切：从源图取中间正方形的边长。
+    fn crop_side(src_w: f32, src_h: f32): f32 {
+        if src_w < src_h {
+            return src_w
+        }
+        return src_h
+    }
+
+    /// 圆形裁切：中间正方形在源图里的 x 偏移（两侧裁掉的相等）。
+    fn crop_x(src_w: f32, src_h: f32): f32 {
+        let side = AvatarState::crop_side(src_w, src_h)
+        return (src_w - side) / 2.0f32
+    }
+
+    /// 圆形裁切：中间正方形在源图里的 y 偏移。
+    fn crop_y(src_w: f32, src_h: f32): f32 {
+        let side = AvatarState::crop_side(src_w, src_h)
+        return (src_h - side) / 2.0f32
+    }
+}
+
+/// 头像组状态：已声明的头像尺寸、上限与折叠计数。
+pub struct AvatarGroupState {
+    /// 最多显示几个；0 表示不限。
+    pub max: i64,
+    pub sizes: Vec<f32>,
+    pub names: Vec<str>,
+}
+
+impl AvatarGroupState {
+    fn new(): AvatarGroupState {
+        return AvatarGroupState {
+            max: 0i64,
+            sizes: Vec::new(),
+            names: Vec::new(),
+        }
+    }
+
+    /// 最多显示 `max` 个，其余折叠进 "+N"。
+    fn set_max(&mut self, max: i64) {
+        self.max = max
+    }
+
+    /// 声明一个组内头像；超出上限的不显示。
+    fn add(&mut self, name: str, size: f32) {
+        self.names.push(name)
+        self.sizes.push(size)
+    }
+
+    /// 声明的头像总数。
+    fn count(&self): i64 {
+        return self.names.len() as i64
+    }
+
+    /// 实际显示的头像数（受 max 限制）。
+    fn shown_count(&self): i64 {
+        let n = self.count()
+        if self.max > 0i64 && n > self.max {
+            return self.max
+        }
+        return n
+    }
+
+    /// 被折叠进 "+N" 的数量。
+    fn rest(&self): i64 {
+        let r = self.count() - self.shown_count()
+        if r < 0i64 {
+            return 0i64
+        }
+        return r
+    }
+
+    /// 是否显示 "+N" 计数头像。
+    fn has_count(&self): bool {
+        return self.rest() > 0i64
+    }
+
+    /// 计数头像上的文字："+N"；无需计数时为空串。
+    fn count_label(&self): str {
+        let r = self.rest()
+        if r <= 0i64 {
+            return ""
+        }
+        return "+" + to_string(r)
+    }
+
+    /// 计数文字字号：头像直径的 36%。
+    fn count_px(&self): f32 {
+        return self.first_size() * 0.36f32
+    }
+
+    /// 组内第一个头像的直径（空组回退默认 32）。
+    fn first_size(&self): f32 {
+        if self.sizes.len() == 0 {
+            return avatar_size()
+        }
+        return self.sizes[0]
+    }
+
+    /// 相邻头像的重叠宽度：第一个头像直径的 25%。
+    fn overlap(&self): f32 {
+        return self.first_size() * avatar_overlap_ratio()
+    }
+
+    /// 组内每个头像的占位宽度（直径 + 两侧环）。
+    fn item_width(&self): f32 {
+        return self.first_size() + 2.0f32 * avatar_ring()
+    }
+
+    /// 相邻头像的起点间距：占位宽度减去重叠（16px 头像 → 16px 间距）。
+    fn spacing(&self): f32 {
+        return self.item_width() - self.overlap()
+    }
+
+    /// 第 `index` 个可见头像的 x 起点。
+    fn item_x(&self, index: i64): f32 {
+        if index <= 0i64 {
+            return 0.0f32
+        }
+        return index as f32 * self.spacing()
+    }
+
+    /// 组总宽度：可见头像按间距排开，再加折叠计数项（若有）。
+    fn total_width(&self): f32 {
+        let shown = self.shown_count()
+        if shown <= 0i64 {
+            return 0.0f32
+        }
+        let mut w = (shown - 1) as f32 * self.spacing() + self.item_width()
+        if self.has_count() {
+            w = w + self.spacing()
+        }
+        return w
+    }
+}

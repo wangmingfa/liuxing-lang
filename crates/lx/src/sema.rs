@@ -5293,6 +5293,74 @@ impl Checker {
                 );
             }
         }
+        if f.attrs.iter().any(|a| a.name == "bench") {
+            // `#[bench]`：签名固定为 `fn name(b: &mut core::bench::Bench)`，
+            // 由 `lx bench` 生成的 C 驱动直接调用；校验在这里一次说清。
+            let has_test = f.attrs.iter().any(|a| a.name == "test");
+            if impl_target.is_some() || f.name == "main" || has_test {
+                self.err_at(
+                    "LX0395",
+                    format!(
+                        "`#[bench]` 只能用在自由函数上，不能标在 `{}` 上（方法、`main` 与 `#[test]` 函数都不可标）；正确写法：`#[bench] fn bench_name(b: &mut core::bench::Bench) {{ ... }}`",
+                        f.name
+                    ),
+                    f.span,
+                );
+            } else {
+                if f.params.len() != 1 || f.params[0].self_kind.is_some() {
+                    self.err_at(
+                        "LX0396",
+                        format!(
+                            "`#[bench]` 函数 `{}` 必须恰好有一个参数；正确写法：`#[bench] fn bench_name(b: &mut core::bench::Bench) {{ ... }}`",
+                            f.name
+                        ),
+                        f.span,
+                    );
+                } else {
+                    let gnames = generic_names(&f.generics);
+                    match &f.params[0].ty {
+                        Some(t) => {
+                            let ty = self.lower_ty(t, &gnames, f.params[0].span);
+                            let want = Ty::Ref {
+                                mutable: true,
+                                inner: Box::new(Ty::Named {
+                                    name: "core::bench::Bench".to_string(),
+                                    args: Vec::new(),
+                                }),
+                            };
+                            if ty != want {
+                                self.err_at(
+                                    "LX0397",
+                                    format!(
+                                        "`#[bench]` 函数 `{}` 的参数类型必须是 `&mut core::bench::Bench`；正确写法：`#[bench] fn bench_name(b: &mut core::bench::Bench) {{ ... }}`",
+                                        f.name
+                                    ),
+                                    f.params[0].span,
+                                );
+                            }
+                        }
+                        None => self.err_at(
+                            "LX0397",
+                            format!(
+                                "`#[bench]` 函数 `{}` 的参数必须标注类型；正确写法：`#[bench] fn bench_name(b: &mut core::bench::Bench) {{ ... }}`",
+                                f.name
+                            ),
+                            f.params[0].span,
+                        ),
+                    }
+                }
+                if f.ret.is_some() || !f.generics.is_empty() || f.is_async {
+                    self.err_at(
+                        "LX0398",
+                        format!(
+                            "`#[bench]` 函数 `{}` 不能声明返回类型，也不能是泛型或异步函数；正确写法：`#[bench] fn bench_name(b: &mut core::bench::Bench) {{ ... }}`",
+                            f.name
+                        ),
+                        f.span,
+                    );
+                }
+            }
+        }
         if f.attrs.iter().any(|a| a.name == "should_panic")
             && !f.attrs.iter().any(|a| a.name == "test")
         {
@@ -5319,12 +5387,17 @@ impl Checker {
                 f.span,
             );
         }
-        if f.attrs.iter().any(|a| a.name == "ignore") && !f.attrs.iter().any(|a| a.name == "test") {
-            // `#[ignore]` 只对 `#[test]` 函数有意义：标在别的函数上没人会跳过它。
+        if f.attrs.iter().any(|a| a.name == "ignore")
+            && !f
+                .attrs
+                .iter()
+                .any(|a| a.name == "test" || a.name == "bench")
+        {
+            // `#[ignore]` 只对 `#[test]` / `#[bench]` 函数有意义：标在别的函数上没人会跳过它。
             self.err_at(
                 "LX0296",
                 format!(
-                    "`#[ignore]` 只能用在 `#[test]` 函数上；`{}` 不是测试函数",
+                    "`#[ignore]` 只能用在 `#[test]` 或 `#[bench]` 函数上；`{}` 既不是测试也不是基准",
                     f.name
                 ),
                 f.span,
@@ -13005,7 +13078,7 @@ impl Checker {
                 // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
                 // 影响），`utc_iso` 把 epoch 秒排成 `YYYY-MM-DDTHH:MM:SSZ`；
                 // `monotonic_ms` 是单调时钟读数，只给算间隔用，别拿墙钟算超时。
-                "unix_sec" | "unix_ms" | "monotonic_ms" => {
+                "unix_sec" | "unix_ms" | "monotonic_ms" | "monotonic_ns" => {
                     return Ty::Fn {
                         is_mut: false,
                         params: vec![],
@@ -13118,6 +13191,14 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Str),
+                    };
+                }
+                // benchmark 地基：黑盒屏障，恒等返回实参（类型即实参类型）
+                "black_box" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Param("T".into())],
+                        ret: Box::new(Ty::Param("T".into())),
                     };
                 }
                 _ => {}
@@ -14077,6 +14158,20 @@ impl Checker {
                             ),
                         );
                     }
+                }
+                if callee_name.as_deref() == Some("black_box") {
+                    if args.len() != 1 {
+                        self.err(
+                            "LX0210",
+                            format!("`black_box` 需要 1 个参数，实际给了 {}", args.len()),
+                        );
+                        for a in args {
+                            let _ = self.expr(a, None);
+                        }
+                        return Ty::Error;
+                    }
+                    // 恒等返回：结果类型 = 实参类型（实参按值使用，允许链式套用）
+                    return self.expr(&args[0], None);
                 }
                 if callee_name.as_deref() == Some("to_string") {
                     if args.len() != 1 {

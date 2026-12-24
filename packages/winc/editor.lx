@@ -4044,6 +4044,40 @@ impl Editor {
         return changed
     }
 
+    /// 轮询直到当前文档出现诊断或超时；用于无头脚本在 LSP 启动后等待诊断到达。
+    fn lsp_wait_for_diagnostics(&mut self, wait_ms: i64): bool {
+        if !self.lsp_enabled {
+            return false
+        }
+        let mut changed = self.lsp_sync_documents()
+        let deadline = (monotonic_ms() as i64) + wait_ms
+        while self.active_diagnostics().len() == 0usize {
+            let now = monotonic_ms() as i64
+            if now >= deadline {
+                break
+            }
+            let polled = self.lsp.poll_message(20i32)
+            match polled {
+                Result::Ok(next) => {
+                    match next {
+                        Option::Some(msg) => {
+                            if self.lsp_process_one(&msg) {
+                                changed = true
+                            }
+                        },
+                        Option::None => {},
+                    }
+                },
+                Result::Err(e) => {
+                    self.lsp_record_error("LSP", e)
+                    changed = true
+                    break
+                },
+            }
+        }
+        return changed
+    }
+
     /// 等待并处理一条 LSP 消息（通知/响应）；超时返回 false。
     fn lsp_pump(&mut self, wait_ms: i64): bool {
         if !self.lsp_enabled {

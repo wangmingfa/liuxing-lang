@@ -1,0 +1,10 @@
+[package]
+name = "stage8_caret"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_caret"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

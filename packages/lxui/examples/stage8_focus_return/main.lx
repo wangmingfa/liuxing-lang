@@ -1,0 +1,204 @@
+// lxui 阶段 8 测试移植：焦点归还与展开动画状态机
+// （对照 cpui focus_return.rs：escape_from_a_select_list_entered_with_the_arrows_returns_to_the_select /
+//  escape_from_a_popover_returns_to_its_trigger /
+//  a_dialog_returns_focus_to_its_trigger_however_it_closes /
+//  a_dialog_whose_trigger_is_gone_leaves_focus_alone /
+//  an_alert_dialog_and_a_drawer_return_focus_to_their_triggers /
+//  a_reveal_closes_inert_while_drawn_and_resumes_from_its_progress /
+//  a_reveal_restores_focus_inside_and_preserves_it_outside /
+//  a_reveal_without_motion_closes_at_once）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_focus_return/main.lx
+
+use lxui::focus_return::new_focus_return_state
+use lxui::focus_return::new_reveal_state
+use lxui::focus_return::FocusReturnState
+use lxui::focus_return::RevealState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("focus_return check failed: " + what)
+    }
+}
+
+fn shown_is(r: &RevealState, want: f32): bool {
+    match r.shown() {
+        Option::Some(f) => { return f == want }
+        Option::None => { return false }
+    }
+}
+
+fn hidden(r: &RevealState): bool {
+    match r.shown() {
+        Option::Some(_) => { return false }
+        Option::None => { return true }
+    }
+}
+
+fn tools(restore: bool, motion: bool): RevealState {
+    let mut r = new_reveal_state(motion)
+    r.set_trigger("Tools")
+    r.add_outside("Outside")
+    r.add_inside("Pin")
+    r.set_restore(restore)
+    r.set_open(true)
+    r.settle()
+    return r
+}
+
+fn main() {
+    // 1. 选择列表用方向键进入后，Escape 关闭列表并把焦点还给选择框。
+    let mut s = new_focus_return_state()
+    s.add_control("Select", "")
+    s.add_control("Option", "list")
+    check(s.focus("Select"), "focus select")
+    s.open_layer("list", "Select", true)
+    check(s.focus("Option"), "arrows move focus into the list")
+    check(s.escape(), "escape closes list")
+    check(!s.is_open("list"), "list closed")
+    check(s.focused() == "Select", "focus returns to the select")
+
+    // 2. 弹出框关闭后焦点回到触发器。
+    let mut s = new_focus_return_state()
+    s.add_control("More", "")
+    s.add_control("Inside", "popover")
+    let _ = s.focus("More")
+    s.open_layer("popover", "More", true)
+    let _ = s.focus("Inside")
+    check(s.focused() == "Inside", "focus inside popover")
+    let _ = s.escape()
+    check(!s.is_open("popover"), "popover gone")
+    check(s.focused() == "More", "focus returns to its trigger")
+
+    // 3. 对话框无论怎么关（Escape / 自身按钮 / 遮罩）都把焦点还给触发器。
+    let mut s = new_focus_return_state()
+    s.add_control("Rename", "")
+    s.add_control("Keep", "rename")
+    s.add_control("Done", "rename")
+    s.open_layer("rename", "Rename", true)
+    let _ = s.focus("Keep")
+    check(s.focused() == "Keep", "focus inside dialog")
+    let _ = s.escape()
+    check(s.layer_count() == 0i64 && s.focused() == "Rename", "after escape")
+    s.open_layer("rename", "Rename", true)
+    let _ = s.focus("Done")
+    let _ = s.close_layer("rename")
+    check(s.layer_count() == 0i64 && s.focused() == "Rename", "after its button")
+    s.open_layer("rename", "Rename", true)
+    let _ = s.focus("Keep")
+    let _ = s.click_scrim()
+    check(s.layer_count() == 0i64 && s.focused() == "Rename", "after the scrim")
+
+    // 4. 触发器被拿掉后关闭对话框，焦点清空。
+    let mut s = new_focus_return_state()
+    s.add_control("Rename", "")
+    s.add_control("Keep", "rename")
+    s.open_layer("rename", "Rename", true)
+    let _ = s.focus("Keep")
+    s.remove_control("Rename")
+    let _ = s.escape()
+    check(s.layer_count() == 0i64, "dialog closed")
+    check(s.focused() == "", "nothing is focused")
+
+    // 5. 警告框与抽屉也把焦点还给触发器。
+    let mut s = new_focus_return_state()
+    s.add_control("Delete", "")
+    s.add_control("Yes", "delete")
+    s.add_control("Goal", "")
+    s.add_control("Set", "goal")
+    let _ = s.focus("Delete")
+    s.open_layer("delete", "Delete", true)
+    let _ = s.focus("Yes")
+    let _ = s.escape()
+    check(s.focused() == "Delete", "alert returns focus")
+    let _ = s.focus("Goal")
+    s.open_layer("goal", "Goal", true)
+    let _ = s.focus("Set")
+    let _ = s.escape()
+    check(s.focused() == "Goal", "drawer returns focus")
+
+    // 6. 嵌套弹出层：Escape 只关最上层，第二次才关下面那层。
+    let mut s = new_focus_return_state()
+    s.add_control("More", "")
+    s.add_control("Inside", "popover")
+    s.add_control("Open", "dialog")
+    let _ = s.focus("More")
+    s.open_layer("popover", "More", true)
+    let _ = s.focus("Inside")
+    s.open_layer("dialog", "Inside", true)
+    let _ = s.focus("Open")
+    let _ = s.escape()
+    check(s.is_open("popover") && !s.is_open("dialog"), "first escape closes dialog")
+    check(s.focused() == "Inside", "focus returns to popover control")
+    let _ = s.escape()
+    check(!s.is_open("popover") && s.focused() == "More", "second escape closes popover")
+
+    // 7. 展开区域淡出期间惰性：仍绘制，点击/无障碍/Tab 到不了里面；淡出中重开从进度继续；
+    //    完全隐藏后不再构建。
+    let mut r = tools(false, true)
+    check(shown_is(&r, 1.0f32), "starts shown")
+    check(r.click("Pin"), "pin clickable while open")
+    let clicks = r.clicks()
+    r.set_open(false)
+    let _ = r.advance(0.016f64)
+    match r.shown() {
+        Option::Some(f) => { check(f > 0.0f32 && f < 1.0f32, "still drawn while it fades out") }
+        Option::None => { check(false, "still drawn while it fades out") }
+    }
+    check(r.is_inert(), "fading is inert")
+    check(!r.click("Pin"), "a click reaches nothing in it")
+    check(r.clicks() == clicks, "clicks unchanged")
+    check(!r.a11y_click("Pin"), "assistive technology does not find it")
+    check(r.click("Outside"), "outside still clickable")
+    check(r.focused() == "Outside", "focus outside")
+    r.tab()
+    check(r.focused() == "Tools", "tab skips the inert inside")
+    let fading = r.advance(0.0f64)
+    r.set_open(true)
+    let resumed = r.advance(0.016f64)
+    check(resumed > fading && resumed < 1.0f64, "reopening resumes from its progress")
+    let again = r.click("Pin")
+    check(again && r.clicks() == clicks + 1i64, "clickable again")
+    r.set_open(false)
+    r.settle()
+    check(hidden(&r), "fully hidden is no longer built")
+    let builds = r.builds()
+    r.frame()
+    check(r.builds() == builds, "no builds once hidden")
+
+    // 8. 展开区域归还焦点：外部焦点保留；内部焦点按 restore 归还触发器或清空；无动效立即关闭。
+    let mut r = tools(true, true)
+    let _ = r.click("Outside")
+    r.set_open(false)
+    let _ = r.advance(0.016f64)
+    check(r.focused() == "Outside", "focus outside is kept")
+    r.set_open(true)
+    r.settle()
+    let ok = r.click("Pin")
+    check(ok && r.focused() == "Pin", "focus inside")
+    r.set_open(false)
+    let _ = r.advance(0.016f64)
+    check(r.focused() == "Tools", "focus inside goes back to the trigger")
+    r.set_open(true)
+    r.settle()
+    let _ = r.click("Pin")
+    r.set_restore(false)
+    r.set_open(false)
+    let _ = r.advance(0.016f64)
+    check(r.focused() == "", "without restore focus inside is cleared")
+    r.set_open(true)
+    r.settle()
+    let _ = r.click("Pin")
+    r.remove_trigger()
+    r.set_open(false)
+    let _ = r.advance(0.016f64)
+    check(r.focused() == "", "without a trigger focus is cleared")
+
+    let mut r = tools(false, false)
+    check(shown_is(&r, 1.0f32), "no motion starts shown")
+    r.set_open(false)
+    r.frame()
+    check(hidden(&r), "no motion closes at once")
+    check(!r.click("Pin"), "closed at once is not clickable")
+
+    println("focus_return=ok")
+}

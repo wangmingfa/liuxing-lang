@@ -1,0 +1,113 @@
+// lxui 阶段 8 测试移植：文件对话框请求/结果状态机
+// （对照 cpui dialog.rs：a_click_requests_the_dialog_once_and_the_result_comes_back_by_key）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_file_dialog/main.lx
+
+use lxui::file_dialog::kind_is_open_files
+use lxui::file_dialog::outcome_is_cancelled
+use lxui::file_dialog::outcome_is_unavailable
+use lxui::file_dialog::FileDialogRequest
+use lxui::file_dialog::FileDialogState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("file_dialog check failed: " + what)
+    }
+}
+
+fn exts(): Vec<str> {
+    let mut v: Vec<str> = Vec::new()
+    v.push("txt")
+    return v
+}
+
+fn main() {
+    let mut state = FileDialogState::new()
+
+    // 1. 按下不请求；松开点击请求一次；帧末发出，下一帧没有新请求。
+    let mut req = FileDialogRequest::open_files()
+    req.filter("文本", exts())
+    state.show("open", req)
+    check(state.pending.len() > 0, "request queued")
+    check(state.requests == 0i64, "not sent before frame end")
+    state.end_frame()
+    check(state.requests == 1i64, "sent at frame end")
+    check(state.pending.len() == 0 && state.is_open(), "in flight")
+    let mut again = FileDialogRequest::open_file()
+    again.title("x")
+    state.show("other", again)
+    check(state.pending.len() == 0, "ignored while a dialog is open")
+    check(state.requests == 1i64, "no second request")
+    state.end_frame()
+    check(state.requests == 1i64, "still one request")
+
+    // 2. 在途请求的类型、过滤器与 Linux 标题。
+    check(state.is_open(), "dialog in flight")
+    let p = &state.in_flight[0]
+    check(p.key == "open", "key kept")
+    check(kind_is_open_files(p.request.kind), "open files kind")
+    check(p.request.filters.len() == 1usize, "one filter")
+    check(p.request.filters[0].name == "文本", "filter name")
+    check(p.request.filters[0].extensions.len() == 1usize, "one extension")
+    check(p.request.filters[0].extensions[0] == "txt", "txt extension")
+    check(p.request.resolved_title(true) == "Open File", "linux default title")
+    check(p.request.resolved_title(false) == "", "no title elsewhere")
+
+    // 3. 结果按 key 回传且只回一次；其他 key 拿不到。
+    let mut wrong: Vec<str> = Vec::new()
+    wrong.push("/x.txt")
+    check(!state.deliver("save", wrong), "wrong key rejected")
+    check(state.is_open(), "dialog still in flight after wrong key")
+    let mut paths: Vec<str> = Vec::new()
+    paths.push("/a.txt")
+    paths.push("/b.txt")
+    check(state.deliver("open", paths), "right key delivered")
+    check(state.has_result("open"), "result available")
+    match state.outcome_of("save") {
+        Option::None => check(true, "other key has no outcome"),
+        Option::Some(_) => check(false, "other key has no outcome"),
+    }
+    let got = state.result_paths("open")
+    check(got.len() == 2usize, "two paths")
+    check(got[0] == "/a.txt" && got[1] == "/b.txt", "paths delivered")
+    check(!state.has_result("save"), "other key has no result")
+    state.end_frame()
+    check(!state.has_result("open"), "result only once")
+
+    // 4. 取消（空路径）与不可用区分，且不产生选中结果。
+    let mut cancel_req = FileDialogRequest::open_file()
+    cancel_req.title("Choose")
+    state.show("open", cancel_req)
+    state.end_frame()
+    let mut empty: Vec<str> = Vec::new()
+    check(state.deliver("open", empty), "cancel delivered")
+    match state.outcome_of("open") {
+        Option::Some(o) => check(outcome_is_cancelled(o), "cancelled outcome"),
+        Option::None => panic("missing cancel outcome"),
+    }
+    check(!state.has_result("open"), "cancel has no result")
+    state.end_frame()
+
+    let mut save_req = FileDialogRequest::save_file()
+    save_req.file_name("Report.pdf")
+    state.show("save", save_req)
+    state.end_frame()
+    check(state.unavailable("save"), "unavailable delivered")
+    match state.outcome_of("save") {
+        Option::Some(o) => check(outcome_is_unavailable(o), "unavailable outcome"),
+        Option::None => panic("missing unavailable outcome"),
+    }
+    check(!state.has_result("save"), "unavailable has no result")
+    state.end_frame()
+
+    // 5. 显式标题优先于 Linux 默认；文件夹与保存默认标题。
+    let mut folder = FileDialogRequest::open_folder()
+    check(folder.resolved_title(true) == "Open Folder", "folder default title")
+    folder.title("Pick")
+    check(folder.resolved_title(true) == "Pick", "explicit title wins")
+    let mut save = FileDialogRequest::save_file()
+    check(save.resolved_title(true) == "Save File", "save default title")
+    save.directory("/tmp")
+    check(save.directory == "/tmp", "directory kept")
+
+    println("file_dialog=ok")
+}

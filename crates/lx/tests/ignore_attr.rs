@@ -142,7 +142,10 @@ fn ignored_on_non_test_function_is_rejected() {
     let o = run(&["check", &s]);
     let err = stderr(&o);
     assert!(err.contains("LX0296"), "{err}");
-    assert!(err.contains("只能用在 `#[test]` 函数上"), "{err}");
+    assert!(
+        err.contains("只能用在 `#[test]` 或 `#[bench]` 函数上"),
+        "{err}"
+    );
     assert_ne!(o.status.code(), Some(0));
 }
 

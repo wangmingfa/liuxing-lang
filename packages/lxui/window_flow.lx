@@ -1,0 +1,666 @@
+// 窗口与标题栏（window_flow）状态机（对照 cpui 集成测试 windows.rs）：
+// 窗口打开/关闭请求与宿主报告、窗口位置/尺寸/点击穿透请求、标题栏内边距与控件避让、
+// 拖动空白标题栏移动窗口、双击与右键菜单、仅移动窗口保留点击、禁用标题栏、
+// 最小化/最大化与焦点、装饰请求末次生效。
+
+fn copy_strs_wf(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn contains_str_wf(src: &Vec<str>, target: str): bool {
+    let mut i = 0usize
+    while i < src.len() {
+        if src[i] == target {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+fn abs_f_wf(v: f64): f64 {
+    if v < 0.0 {
+        return -v
+    }
+    return v
+}
+
+/// 窗口打开与关闭请求状态。
+pub struct WindowRequestState {
+    current: str,
+    host_windows: Vec<str>,
+    settings_open: bool,
+    pending_open: bool,
+    open_name: str,
+    open_title: str,
+    open_w: f64,
+    open_h: f64,
+    pending_close: bool,
+    last_open: bool,
+    last_close: bool,
+    open_requests: i64,
+}
+
+/// 新建窗口请求状态（当前主窗口，宿主只报告主窗口）。
+pub fn new_window_request_state(): WindowRequestState {
+    let mut windows: Vec<str> = Vec::new()
+    windows.push("main")
+    return WindowRequestState {
+        current: "main",
+        host_windows: windows,
+        settings_open: false,
+        pending_open: false,
+        open_name: "",
+        open_title: "",
+        open_w: 0.0,
+        open_h: 0.0,
+        pending_close: false,
+        last_open: false,
+        last_close: false,
+        open_requests: 0i64,
+    }
+}
+
+impl WindowRequestState {
+    /// 宿主报告当前打开的窗口列表。
+    fn host_set_windows(&mut self, windows: Vec<str>) {
+        self.host_windows = copy_strs_wf(&windows)
+    }
+
+    /// 宿主把某个窗口设为当前构建窗口。
+    fn host_focus_window(&mut self, name: str) {
+        self.current = name
+    }
+
+    /// 推进一帧：读取宿主报告，派发一次性的打开/关闭请求。
+    fn frame(&mut self) {
+        self.settings_open = contains_str_wf(&self.host_windows, "settings")
+        self.last_open = self.pending_open
+        self.pending_open = false
+        self.last_close = self.pending_close
+        self.pending_close = false
+    }
+
+    /// 点击主窗口的「设置」按钮：请求打开设置窗口（标题/尺寸）。
+    fn click_open_settings(&mut self) {
+        self.pending_open = true
+        self.open_name = "settings"
+        self.open_title = "设置"
+        self.open_w = 300.0
+        self.open_h = 200.0
+        self.open_requests = self.open_requests + 1i64
+    }
+
+    /// 点击设置窗口的「完成」按钮：请求关闭当前窗口。
+    fn click_done(&mut self) {
+        self.pending_close = true
+    }
+
+    fn built_window(&self): str {
+        return self.current
+    }
+
+    fn settings_open(&self): bool {
+        return self.settings_open
+    }
+
+    fn frame_open(&self): bool {
+        return self.last_open
+    }
+
+    fn frame_close(&self): bool {
+        return self.last_close
+    }
+
+    fn frame_open_name(&self): str {
+        return self.open_name
+    }
+
+    fn frame_open_title(&self): str {
+        return self.open_title
+    }
+
+    fn frame_open_w(&self): f64 {
+        return self.open_w
+    }
+
+    fn frame_open_h(&self): f64 {
+        return self.open_h
+    }
+
+    fn open_requests(&self): i64 {
+        return self.open_requests
+    }
+}
+
+/// 窗口位置、尺寸与点击穿透请求状态。
+pub struct WindowPlaceState {
+    has_position: bool,
+    pos_x: f64,
+    pos_y: f64,
+    locked: bool,
+    req_ct: bool,
+    req_x: f64,
+    req_y: f64,
+    req_w: f64,
+    req_h: f64,
+    frame_has_ct: bool,
+    frame_ct: bool,
+    frame_has_move: bool,
+    frame_move_x: f64,
+    frame_move_y: f64,
+    frame_has_size: bool,
+    frame_size_w: f64,
+    frame_size_h: f64,
+}
+
+/// 新建窗口位置状态（宿主尚未报告位置）。
+pub fn new_window_place_state(): WindowPlaceState {
+    return WindowPlaceState {
+        has_position: false,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        locked: false,
+        req_ct: false,
+        req_x: 0.0,
+        req_y: 0.0,
+        req_w: 0.0,
+        req_h: 0.0,
+        frame_has_ct: false,
+        frame_ct: false,
+        frame_has_move: false,
+        frame_move_x: 0.0,
+        frame_move_y: 0.0,
+        frame_has_size: false,
+        frame_size_w: 0.0,
+        frame_size_h: 0.0,
+    }
+}
+
+impl WindowPlaceState {
+    fn host_set_position(&mut self, x: f64, y: f64) {
+        self.has_position = true
+        self.pos_x = x
+        self.pos_y = y
+    }
+
+    /// 应用锁定浮层：请求点击穿透并设置位置与尺寸。
+    fn lock(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        self.locked = true
+        self.req_ct = true
+        self.req_x = x
+        self.req_y = y
+        self.req_w = w
+        self.req_h = h
+    }
+
+    /// 推进一帧：输出本帧请求（未请求的为 None）。
+    fn frame(&mut self) {
+        if self.locked {
+            self.frame_has_ct = true
+            self.frame_ct = self.req_ct
+            self.frame_has_move = true
+            self.frame_move_x = self.req_x
+            self.frame_move_y = self.req_y
+            self.frame_has_size = true
+            self.frame_size_w = self.req_w
+            self.frame_size_h = self.req_h
+        } else {
+            self.frame_has_ct = false
+            self.frame_has_move = false
+            self.frame_has_size = false
+        }
+    }
+
+    fn has_seen_position(&self): bool {
+        return self.has_position
+    }
+
+    fn seen_x(&self): f64 {
+        return self.pos_x
+    }
+
+    fn seen_y(&self): f64 {
+        return self.pos_y
+    }
+
+    fn frame_click_through(&self): Option<bool> {
+        if !self.frame_has_ct {
+            return Option::None
+        }
+        return Option::Some(self.frame_ct)
+    }
+
+    fn frame_has_move(&self): bool {
+        return self.frame_has_move
+    }
+
+    fn frame_move_x(&self): f64 {
+        return self.frame_move_x
+    }
+
+    fn frame_move_y(&self): f64 {
+        return self.frame_move_y
+    }
+
+    fn frame_has_size(&self): bool {
+        return self.frame_has_size
+    }
+
+    fn frame_size_w(&self): f64 {
+        return self.frame_size_w
+    }
+
+    fn frame_size_h(&self): f64 {
+        return self.frame_size_h
+    }
+}
+
+/// 标题栏状态（内边距、按钮避让、拖动/双击/右键、禁用）。
+pub struct TitleBarState {
+    disabled: bool,
+    pressed: bool,
+    press_x: f64,
+    press_y: f64,
+    moved: bool,
+    drag_request: bool,
+    last_drag: bool,
+    double_request: bool,
+    last_double: bool,
+    has_last_click: bool,
+    elapsed_ms: f64,
+    button_clicks: i64,
+    has_menu: bool,
+    menu_x: f64,
+    menu_y: f64,
+}
+
+/// 新建标题栏状态（内边距 78/12/28，按钮 Sidebar 位于 x 78..150）。
+pub fn new_title_bar_state(): TitleBarState {
+    return TitleBarState {
+        disabled: false,
+        pressed: false,
+        press_x: 0.0,
+        press_y: 0.0,
+        moved: false,
+        drag_request: false,
+        last_drag: false,
+        double_request: false,
+        last_double: false,
+        has_last_click: false,
+        elapsed_ms: 0.0,
+        button_clicks: 0i64,
+        has_menu: false,
+        menu_x: 0.0,
+        menu_y: 0.0,
+    }
+}
+
+impl TitleBarState {
+    fn insets_left(&self): f64 {
+        return 78.0
+    }
+
+    fn insets_right(&self): f64 {
+        return 12.0
+    }
+
+    fn insets_height(&self): f64 {
+        return 28.0
+    }
+
+    fn button_x0(&self): f64 {
+        return 78.0
+    }
+
+    fn button_x1(&self): f64 {
+        return 150.0
+    }
+
+    fn button_center_x(&self): f64 {
+        return 114.0
+    }
+
+    fn button_center_y(&self): f64 {
+        return 14.0
+    }
+
+    fn over_button(&self, x: f64, y: f64): bool {
+        return x >= 78.0 && x <= 150.0 && y >= 0.0 && y <= 28.0
+    }
+
+    /// 标题栏控件命中（按钮占住位置，空白处不占）。
+    fn title_bar_widget_at(&self, x: f64, y: f64): bool {
+        return self.over_button(x, y)
+    }
+
+    fn set_disabled(&mut self, off: bool) {
+        self.disabled = off
+    }
+
+    fn advance(&mut self, ms: f64) {
+        if self.has_last_click {
+            self.elapsed_ms = self.elapsed_ms + ms
+        }
+    }
+
+    /// 按下：返回本帧是否请求拖动窗口（按下时总为假）。
+    fn press_at(&mut self, x: f64, y: f64): bool {
+        self.pressed = true
+        self.press_x = x
+        self.press_y = y
+        self.moved = false
+        return false
+    }
+
+    /// 移动：只有按下在空白标题栏且移动超过阈值才请求拖动一次。
+    fn move_to(&mut self, x: f64, y: f64): bool {
+        if !self.pressed || self.moved || self.disabled {
+            return false
+        }
+        if self.over_button(self.press_x, self.press_y) {
+            return false
+        }
+        if abs_f_wf(x - self.press_x) > 2.0 {
+            self.moved = true
+            self.drag_request = true
+            return true
+        }
+        return false
+    }
+
+    fn release(&mut self) {
+        if self.pressed && !self.moved && self.over_button(self.press_x, self.press_y) && !self.disabled {
+            self.button_clicks = self.button_clicks + 1i64
+        }
+        self.pressed = false
+    }
+
+    /// 点击：空白标题栏上 400ms 内第二次点击算双击；按钮上计点击。
+    fn click_at(&mut self, x: f64, y: f64) {
+        if self.disabled {
+            return
+        }
+        if self.over_button(x, y) {
+            self.button_clicks = self.button_clicks + 1i64
+            self.has_last_click = false
+            return
+        }
+        if self.has_last_click && self.elapsed_ms <= 400.0 {
+            self.double_request = true
+        }
+        self.has_last_click = true
+        self.elapsed_ms = 0.0
+    }
+
+    /// 次要点击：空白标题栏显示窗口菜单，按钮上不显示。
+    fn secondary_click_at(&mut self, x: f64, y: f64) {
+        if self.disabled || self.over_button(x, y) {
+            self.has_menu = false
+            return
+        }
+        self.has_menu = true
+        self.menu_x = x
+        self.menu_y = y
+    }
+
+    /// 推进一帧：派发一次性的拖动/双击请求。
+    fn frame(&mut self) {
+        self.last_drag = self.drag_request
+        self.drag_request = false
+        self.last_double = self.double_request
+        self.double_request = false
+    }
+
+    fn frame_drag(&self): bool {
+        return self.last_drag
+    }
+
+    fn frame_double_click(&self): bool {
+        return self.last_double
+    }
+
+    fn button_clicks(&self): i64 {
+        return self.button_clicks
+    }
+
+    fn has_window_menu(&self): bool {
+        return self.has_menu
+    }
+
+    fn menu_x(&self): f64 {
+        return self.menu_x
+    }
+
+    fn menu_y(&self): f64 {
+        return self.menu_y
+    }
+}
+
+/// 仅移动窗口的小浮层主体状态（点击仍是主体自己的）。
+pub struct BodyDragState {
+    pressed: bool,
+    press_x: f64,
+    moved: bool,
+    drag_request: bool,
+    last_drag: bool,
+    clicks: i64,
+    secondary: i64,
+    has_menu: bool,
+}
+
+/// 新建主体拖动状态。
+pub fn new_body_drag_state(): BodyDragState {
+    return BodyDragState {
+        pressed: false,
+        press_x: 0.0,
+        moved: false,
+        drag_request: false,
+        last_drag: false,
+        clicks: 0i64,
+        secondary: 0i64,
+        has_menu: false,
+    }
+}
+
+impl BodyDragState {
+    fn press_at(&mut self, x: f64, y: f64): bool {
+        self.pressed = true
+        self.press_x = x
+        self.moved = false
+        return false
+    }
+
+    fn move_to(&mut self, x: f64, y: f64): bool {
+        if !self.pressed || self.moved {
+            return false
+        }
+        if abs_f_wf(x - self.press_x) > 2.0 {
+            self.moved = true
+            self.drag_request = true
+            return true
+        }
+        return false
+    }
+
+    fn release(&mut self) {
+        if self.pressed && !self.moved {
+            self.clicks = self.clicks + 1i64
+        }
+        self.pressed = false
+    }
+
+    fn frame(&mut self) {
+        self.last_drag = self.drag_request
+        self.drag_request = false
+    }
+
+    fn frame_drag(&self): bool {
+        return self.last_drag
+    }
+
+    fn clicks(&self): i64 {
+        return self.clicks
+    }
+
+    fn secondary_click_at(&mut self, x: f64, y: f64) {
+        self.secondary = self.secondary + 1i64
+        self.has_menu = false
+    }
+
+    fn secondary(&self): i64 {
+        return self.secondary
+    }
+
+    fn has_window_menu(&self): bool {
+        return self.has_menu
+    }
+}
+
+/// 标题栏按钮（最小化/最大化/焦点）状态。
+pub struct WindowButtonsState {
+    focused: bool,
+    maximized: bool,
+    pending_minimize: bool,
+    pending_maximize: bool,
+    pending_max_val: bool,
+    last_minimize: bool,
+    last_has_max: bool,
+    last_max_val: bool,
+}
+
+/// 新建标题栏按钮状态（默认聚焦、未最大化）。
+pub fn new_window_buttons_state(): WindowButtonsState {
+    return WindowButtonsState {
+        focused: true,
+        maximized: false,
+        pending_minimize: false,
+        pending_maximize: false,
+        pending_max_val: false,
+        last_minimize: false,
+        last_has_max: false,
+        last_max_val: false,
+    }
+}
+
+impl WindowButtonsState {
+    fn host_set_maximized(&mut self, on: bool) {
+        self.maximized = on
+    }
+
+    fn host_set_focused(&mut self, on: bool) {
+        self.focused = on
+    }
+
+    fn focused(&self): bool {
+        return self.focused
+    }
+
+    fn maximized(&self): bool {
+        return self.maximized
+    }
+
+    fn maximize_label(&self): str {
+        if self.maximized {
+            return "Restore"
+        }
+        return "Maximize"
+    }
+
+    fn button_x0(&self): f64 {
+        return 100.0
+    }
+
+    fn button_y0(&self): f64 {
+        return 4.0
+    }
+
+    fn maximize_button_x(&self): f64 {
+        return 100.0
+    }
+
+    fn maximize_button_y(&self): f64 {
+        return 4.0
+    }
+
+    fn click_maximize(&mut self) {
+        self.pending_maximize = true
+        self.pending_max_val = !self.maximized
+    }
+
+    fn click_minimize(&mut self) {
+        self.pending_minimize = true
+    }
+
+    fn frame(&mut self) {
+        self.last_minimize = self.pending_minimize
+        self.pending_minimize = false
+        if self.pending_maximize {
+            self.last_has_max = true
+            self.last_max_val = self.pending_max_val
+            self.pending_maximize = false
+        } else {
+            self.last_has_max = false
+        }
+    }
+
+    fn frame_minimize(&self): bool {
+        return self.last_minimize
+    }
+
+    fn frame_maximize(&self): Option<bool> {
+        if !self.last_has_max {
+            return Option::None
+        }
+        return Option::Some(self.last_max_val)
+    }
+}
+
+/// 装饰请求状态（同帧多次设置取末次）。
+pub struct DecorationState {
+    has_req: bool,
+    req_val: bool,
+    last_has: bool,
+    last_val: bool,
+}
+
+/// 新建装饰请求状态。
+pub fn new_decoration_state(): DecorationState {
+    return DecorationState {
+        has_req: false,
+        req_val: false,
+        last_has: false,
+        last_val: false,
+    }
+}
+
+impl DecorationState {
+    fn set_decorations(&mut self, system: bool) {
+        self.has_req = true
+        self.req_val = system
+    }
+
+    fn frame(&mut self): Option<bool> {
+        if !self.has_req {
+            self.last_has = false
+            return Option::None
+        }
+        self.has_req = false
+        self.last_has = true
+        self.last_val = self.req_val
+        return Option::Some(self.req_val)
+    }
+
+    fn last(&self): Option<bool> {
+        if !self.last_has {
+            return Option::None
+        }
+        return Option::Some(self.last_val)
+    }
+}

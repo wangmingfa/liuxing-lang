@@ -784,6 +784,317 @@
 //! - `accessibility.lx` 的 `extract_rec`/`extract_modal_rec` 继承父禁用态并导出 disabled；
 //! - `examples/stage8_rich_text_gaps/` 新增非 ASCII 斜体与统一 disabled 断言（7 行）。
 
+//! 阶段 8 测试移植第二十八批（设计稿 §7.137）：
+//! - `widget.lx`：`Content::Menu { label }` 区分独立面板与菜单栏标题，新增 `Widget::menu_title`，
+//!   `Widget::menu_bar` 设为可聚焦；
+//! - `control_route.lx` 新增 `route_menu_bar`：点击标题开合、悬停/直接点击切换、左右键循环跳过
+//!   禁用、Escape/外部点击关闭、Tab+Down 键盘打开选择、切换菜单高亮吸附，并暴露面板几何；
+//! - `paint.lx` 新增 `paint_menu_title` 与共用 `paint_menu_panel_stack`，`paint_control_overlays`
+//!   绘制菜单栏下拉面板（自包含子菜单覆盖层限定为 `Content::Submenu`）；
+//! - `accessibility.lx` 导出标题角色/标签/expanded 并合成展开面板的 `ROLE_MENU`/`ROLE_MENUITEM`；
+//! - 新增 `examples/stage8_menu_bar/`（`menu_bar=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第二十九批（设计稿 §7.138）：
+//! - `tree.lx` 新增 `TreeWindow` 与 `TreeState::row_window`/`visible_rows`/`row_count`/
+//!   `scroll_to_row`，只裁剪视口附近行（含 overscan）；
+//! - 新增 `virtual_tree` 构建器，只把窗口内行构建为 `TreeItem`，上下用占位盒保持总高度；
+//! - 补齐 Home/End 与滚动跟随，以及 `picked`/`anchor` 多选：`click_mod`（Ctrl 切换/Shift
+//!   扩选）、`secondary_click` 保留选区、Shift+方向键/Home/End 扩选、`key_select_all` 幂等全选；
+//! - 新增 `examples/stage8_tree_virtual/`（`tree_virtual=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十批（设计稿 §7.139）：
+//! - `font.lx` 新增平台 kerning 表（`register_kerning`/`clear_kerning_table`/
+//!   `kerning_table_len`/`has_platform_kerning`）与平台标点墨迹表（`register_punct_ink`/
+//!   `clear_punct_ink_table`/`punct_ink_table_len`），未注册时回退内置成对表与占位墨迹；
+//! - `paint.lx` 新增 `has_platform_glyph_style(cp, weight, italic)`，明确未注册字形回退口径；
+//! - 新增 `examples/stage8_font_metrics/`（`font_metrics=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十一批（设计稿 §7.142）：
+//! - 新增 `pagination.lx`：`PageSlot { Page(usize), Gap }` 与 `PaginationState` 状态机——
+//!   `items()` 页码窗口（首尾固定 + 当前页两侧 siblings + 省略号，端点让位，`pages<=1` 隐藏）、
+//!   `current()` 越界夹末页、`prev_disabled`/`next_disabled` 端点禁用、`pick`/`prev`/`next`
+//!   变化计数、`label`/`page_label` 1 基显示、编号/简单模式焦点交接、`siblings` 上限 5；
+//! - 新增 `examples/stage8_pagination/`（`pagination=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十二批（设计稿 §7.143）：
+//! - 新增 `accordion.lx`：`AccordionState` 状态机——单开/多开、`default_open`、应用绑定值
+//!   （`bind`/`set_bound` 优先于 default 并可被改写）、点击标题/箭头与 Space/Enter 开合、
+//!   方向键/Home/End 在标题间移动（端点停住）、展开动画进度 `turns`/`advance`/`settle`
+//!   与切换分节时的高度守恒（`height_of`/`title_y`/`total_height`）、`built_indices`；
+//! - 新增 `examples/stage8_accordion/`（`accordion=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十三批（设计稿 §7.144）：
+//! - 新增 `choice_group.lx`：`GroupMode { Radio, Toggle, Multi }` 与 `ChoiceGroupState`——
+//!   单选组点击保持已选项、切换组可再次按下释放、多选组按选择顺序记录已按下项；
+//!   方向键/Home/End 在可用项间循环（跳过禁用/隐藏），单选组同时选中、切换/多选组只移焦点；
+//!   `tab_stop`/`focus_enter` 整组单 Tab 停靠（优先已选/已按下项），Space/Enter 激活；
+//! - 新增 `examples/stage8_choice_group/`（`choice_group=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十四批（设计稿 §7.145）：
+//! - 新增 `resizable.lx`：`ResizableState` 状态机——把手厚度 5（1px 线 + 两侧各 2px 抓取区）、
+//!   拖拽按抓取偏移跟随指针不跳、`min`/`max` 与其余面板留白 `min_rest` 夹值（`limit`/`shown`）、
+//!   `size_second` 让第二面板定尺寸且方向键反向、方向键每步 16px 与 Home/End 到极限、
+//!   分隔线/两面板位置与尺寸查询、点击聚焦不显示焦点环而键盘聚焦显示；
+//! - 新增 `examples/stage8_resizable/`（`resizable=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十五批（设计稿 §7.146）：
+//! - 新增 `steps.lx`：`StepsState` 状态机——`StepState { Done, Current, Upcoming }` 与
+//!   `StepTone { Danger, Accent, Muted }`；失败优先于完成、当前步超过末步时全部算已完成；
+//!   标记字形（check/cross/编号）与填充、名称字重/弱化、连接线强调色；
+//!   无障碍列表名/位置/`aria_current` 与 `"<title>, done"`/`"<title>, failed"` 命名；
+//!   水平一行或垂直一列排布（`item_rect`）；
+//! - 新增 `examples/stage8_steps/`（`steps=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十六批（设计稿 §7.147）：
+//! - 新增 `breadcrumb.lx`：`BreadcrumbState` 状态机——链接项与当前页（当前页不是链接）、
+//!   点击与 Enter/Space 激活去重、Tab/Shift+Tab 在链接间移动并越过末尾离开、
+//!   图标前缀占位宽度（`part_width`）、导航地标名 "Breadcrumb" 与当前页 `aria-current`；
+//! - 新增 `examples/stage8_breadcrumb/`（`breadcrumb=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十七批（设计稿 §7.148）：
+//! - 新增 `skeleton.lx`：`SkeletonState` 状态机——仅动态效果开启时脉冲（强度 1↔0.5、2 秒周期）
+//!   并持续请求下一帧，关闭时静止满强度不重绘；默认一行正文文本高、默认控件圆角或全圆角；
+//! - 新增 `examples/stage8_skeleton/`（`skeleton=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十八批（设计稿 §7.149）：
+//! - 新增 `drawer.lx`：`DrawerState` 状态机——底部滑出、标题/描述命名、拖拽把手跟随指针
+//!   （指针离开保持最后位置）、松手超过 min(120, 高度/3) 才关闭且关闭前不消失、取消的拖拽
+//!   保持打开并弹回、Escape 关闭、关闭计数 `dismissed` 与 `dismissed_now`、遮罩随拖拽变淡；
+//! - 新增 `examples/stage8_drawer/`（`drawer=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第三十九批（设计稿 §7.150）：
+//! - 新增 `file_dialog.lx`：`FileDialogState` 状态机——打开/多选/文件夹/保存四种请求、
+//!   过滤器与目录/文件名、Linux 无标题时按类型补本地化标题；帧末发出（在途时忽略新请求）、
+//!   结果按 key 回传且只回一次、空路径取消与不可用区分；
+//! - 新增 `examples/stage8_file_dialog/`（`file_dialog=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十批（设计稿 §7.151）：
+//! - 新增 `floating_panel.lx`：`FloatingPanelState` 状态机——按住标题栏拖动跟随指针并按抓取
+//!   偏移移动、夹在窗口四边留白内；八把手（四边与四角）缩放、对角固定、最小 160x96；
+//!   聚焦标题栏后方向键移动或 Shift+方向键缩放 16px；窗口缩小时贴边面板跟随收缩；
+//!   关闭按钮通知应用并计数；
+//! - 新增 `examples/stage8_floating_panel/`（`floating_panel=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十一批（设计稿 §7.152）：
+//! - 新增 `avatar.lx`：`AvatarState`/`AvatarGroupState` 状态机——头像按名字命名给无障碍、
+//!   默认 32（小 24 / 大 40，下限 1）；无照片时显示按规则取出的首字母（汉字/谚文取末两字、
+//!   其余取前两词首字母大写）并画背景/渐变/文字色，有照片时圆形裁切中间正方形且不叠加；
+//!   组内 2px 环、相邻重叠 25%（16px 头像占 20 间距 16）、超上限折叠 "+N"；
+//! - 新增 `examples/stage8_avatar/`（`avatar=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十二批（设计稿 §7.153）：
+//! - 新增 `description_list.lx`：`DescriptionListState` 状态机——每项 Term/Definition 成对暴露
+//!   给无障碍；横向标签列统一宽度、值列对齐并在右侧换行，可用宽度不足（标签小于最小宽或
+//!   自定义值最小宽放不下）时整表堆叠为标签在上值在下；窄面板按面板宽度裁剪命中；
+//!   键控项在前一项消失后仍保持焦点并可激活；
+//! - 新增 `examples/stage8_description_list/`（`description_list=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十三批（设计稿 §7.154）：
+//! - 新增 `sheet.lx`：`SheetState`/`SheetSide` 状态机——模态面板停靠窗口四边之一，
+//!   距边 8px、至少留 48px 遮罩，左/右默认深 384、上/下默认深 320，深度夹到窗口对应边长减 48；
+//!   滑入偏移从窗外进入；Escape、遮罩点击与自身按钮都能关闭，打开时下层控件收不到点击；
+//!   关闭后焦点回到打开它的按钮；内容内边距 20，spacer 把按钮推到面板底部；
+//! - 新增 `examples/stage8_sheet/`（`sheet=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十四批（设计稿 §7.155）：
+//! - 新增 `dropdown_menu.lx`：`DropdownMenuState` 状态机——点击触发器开合、按住触发器打开并
+//!   在选项上松开即选中；选中普通项或 Escape 关闭并把焦点还给触发器；方向键跳过禁用项循环
+//!   移动、Enter 立即选中焦点项；勾选项切换后保持打开；高亮跟随焦点行、换行按 0.2s 缓出滑动
+//!   且反向从当前位置继续、无动效直接落位；带描述行高 48、普通行 28；菜单项无障碍角色与描述；
+//! - 新增 `examples/stage8_dropdown_menu/`（`dropdown_menu=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十五批（设计稿 §7.156）：
+//! - 新增 `select.lx`：`SelectState` 状态机——长列表虚拟化只构建视口上下各一屏的行与首尾可用项、
+//!   当前选中项、焦点项及相邻可用项；滚动后构建新进入视口的行；按下字段打开并在选项上松开选中；
+//!   宽度按最长标签估算并随标签变化；焦点项滚出视口仍保持、Enter 选中它；关闭时方向键跳过禁用项
+//!   切换选择、打开时焦点跳过禁用项；列表总数与选项位置/选中状态无障碍信息；
+//! - 新增 `examples/stage8_select/`（`select=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十六批（设计稿 §7.157）：
+//! - 新增 `stick_to_end.lx`：`StickToEndState` 状态机——粘性区域首次布局即在末尾（内容不足一屏
+//!   也视为在末尾），内容增长时同帧跟随；滚离末尾（含每帧不足一像素的滚离）后停止跟随，
+//!   滚回末尾或 `scroll_to_end` 后恢复跟随；`set_offset`/`wheel`/`scroll_to_end` 同帧生效，
+//!   已在末尾时重复请求不触发重绘；超出末尾夹到内容允许的最大值；横向与列表共用单轴模型；
+//! - 新增 `examples/stage8_stick_to_end/`（`stick_to_end=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十七批（设计稿 §7.158）：
+//! - 新增 `modal_focus.lx`：`ModalFocusState` 状态机——对话框打开提名焦点一次（focus_on_open
+//!   优先、其次默认按钮、其次首个可用控件；禁用或越界提名不重试）；模态打开期间 Tab 只在最上层
+//!   对话框内循环；遮罩与内边距点击保持焦点；Enter 区分确认（confirmed）与取消（dismissed）；
+//!   关闭后焦点归还打开者并逐层归还嵌套对话框；关闭后显式 focus 生效；背景 autofocus 等待模态
+//!   关闭才落地；嵌套在布局中的对话框保留在无障碍树内；
+//! - 新增 `examples/stage8_modal_focus/`（`modal_focus=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十八批（设计稿 §7.159）：
+//! - 新增 `number_input.lx`：`NumberInputState` 状态机——步进按钮支持 Start/End/Around/None
+//!   四种位置并给出字段与按钮左边缘；点击步进并立即刷新文本；按住按下即步进、400ms 后每 80ms
+//!   重复，移开不补步、移回只步一次、松开停止；触摸按下不步进、抬起步进一次、取消不改变值；
+//!   到达范围端点时对应按钮禁用；聚焦后方向键步进并止于边界；字段宽度按最宽取值估算（上限 6em）；
+//!   无按钮时仍可键盘步进；无障碍角色 spinbutton 与文本取值；
+//! - 新增 `examples/stage8_number_input/`（`number_input=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第四十九批（设计稿 §7.160）：
+//! - 新增 `color_picker.lx`：`ColorPickerState` 状态机——按钮显示大写 hex（启用透明度时 8 位）；
+//!   面板在按钮下方 4 处（边框加内边距 13）；打开与 Escape 不改变颜色也不计 changed；
+//!   饱和度/亮度区域点击与方向键 1%、Shift 10%；色相条 0..360 度（Home/End 到两端）；
+//!   可选透明度条 0..100%；hex 输入框解析 3/6/8 位并保留半截文本；预设按钮 Tab 到达、Space/Enter 选中；
+//!   外部颜色变化时 HSV 重置；无障碍角色/标签/取值与 changed 计数；
+//! - 新增 `examples/stage8_color_picker/`（`color_picker=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十批（设计稿 §7.161）：
+//! - 新增 `table_selection.lx`：`TableSelectionState` 状态机——点击单选/Command 切换/Shift 从锚点
+//!   扩展；方向键/Home/End/PageUp/PageDown 移动与 Shift 扩展、SelectAll 幂等；行数变少清理越界
+//!   选中与锚点并报告变化；次要点击保留已选行上的选择；行拖过阈值成为拖出源且松开不算点击；
+//!   列宽拖拽跟随指针、最小 40、双击恢复声明宽；键盘 16px 步进与 Enter 恢复；绑定宽度 -1 未拖过；
+//!   列左边缘/把手中心/内容宽与横向滚动范围；Splitter 无障碍值与范围；
+//! - 新增 `examples/stage8_table_selection/`（`table_selection=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十一批（设计稿 §7.162）：
+//! - 新增 `focus_return.lx`：`FocusReturnState` 与 `RevealState` 状态机——弹出层（选择列表/弹出框/
+//!   对话框/警告框/抽屉）关闭归还焦点给触发器，触发器被移除则焦点清空，Escape 只关最上层，
+//!   遮罩关闭同样归还；展开区域淡出期间惰性（点击/无障碍/Tab 到不了内部）、淡出中重开从进度继续、
+//!   完全隐藏后不再构建、无动效立即关闭；内部焦点按 restore 归还触发器或清空，外部焦点保留；
+//! - 新增 `examples/stage8_focus_return/`（`focus_return=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十二批（设计稿 §7.163）：
+//! - 新增 `scrollbars.lx`：`ScrollbarState`、`ScrollAreaState` 与 `ScrollbarMode`（Hover/Scroll/Auto/Never）——
+//!   Hover 指针在区域内显示、离开后保留到进入后 1 秒；Scroll 滚动后保留 0.9 秒、指针靠近右缘 12px
+//!   显示并报告 hover_changed、在条上按下被抓取；Auto 溢出常显；Never 不显示不抓取但滚轮仍滚动；
+//!   gutter 预留 14px 使内容右缘让开且不随显隐移动；吸附等待 0.3 秒后对齐行高倍数、代码设置偏移
+//!   不被吸附；触摸甩动按 16ms 帧惯性单调前进并向上落到行上；换行区域偏移与 overlay 跟随、窗口
+//!   缩小时视口裁剪而 frame 不变、区域隐藏后视口为 None；
+//! - 新增 `examples/stage8_scrollbars/`（`scrollbars=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十三批（设计稿 §7.164）：
+//! - 新增 `caret.lx`：`CaretState` 与 `InputPressState` 状态机——聚焦立即显示光标、0.53 秒亮暗交替
+//!   且光标自身不逐帧请求重绘；输入字符、移动光标、开始/结束 IME 组合立即显示并重启亮半周期，
+//!   组合期间持续显示；窗口失焦隐藏且不闪烁，焦点恢复立即显示；按下拖动选区，窗口失焦清空
+//!   按下/按下中/抬起并结束拖动、选区保留，恢复后移动不再拖动或改变选区；
+//! - 新增 `examples/stage8_caret/`（`caret=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十四批（设计稿 §7.165）：
+//! - 新增 `local_state.lx`：`LocalStore` 状态机——每个控件实例按 key 跨帧保留自己的局部值、
+//!   同一帧重复读取返回同值、帧内未声明的条目在帧末丢弃并对其 Drop 守卫计数一次（下一帧不再
+//!   重复丢弃）、多实例互不干扰；
+//! - 新增 `examples/stage8_local_state/`（`local_state=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十五批（设计稿 §7.166）：
+//! - 新增 `requests.lx`：`RequestState` 与 `FocusScrollState` 状态机——焦点请求在声明控件时处理，
+//!   目标可用则同帧先于文本投递生效、禁用目标请求丢弃；Tab 移到下一个可用控件；复制文本/图片
+//!   写入本帧输出且只写一次、后复制覆盖前者、同帧读回；定时重绘取最早截止时间且到点前不重绘；
+//!   聚焦控件滚动入视口、窗口底部 inset 收缩后重新入视口、指针按下聚焦不滚动；
+//! - 新增 `examples/stage8_requests/`（`requests=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十六批（设计稿 §7.167）：
+//! - 新增 `nesting.lx`：`NestedPopupState`、`MenuSwitchState`、`TableA11yState` 与 `LongListState`——
+//!   弹出框内选择列表选中只关列表不关弹出框、外部点击关闭弹出框；Escape 只关最上层（先列表后
+//!   对话框）；菜单栏左右切换不把焦点带到同位置的项；无障碍聚焦表格而非行、点击行选中、表格
+//!   聚焦后方向键移动选择；长选择列表夹在窗口内并滚动揭示方向键移到的项；
+//! - 新增 `examples/stage8_nesting/`（`nesting=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十七批（设计稿 §7.168）：
+//! - 新增 `values.lx`：`IntInputState`、`BigInputState`、`FloatInputState`、`SliderState`、
+//!   `BigSliderState` 与 `SliderHitState`——无障碍 SetValue 夹进范围并拒绝 NaN、反向范围归一后
+//!   按序使用、NaN 边界不 panic 且结果有限、大整数未改动前保持原值且步进按整数加一、滑块指针
+//!   可达两端、步进滑块吸附更近端点、越界值保留到编辑、按住浮点滑块不重复报告变化、更高滑块
+//!   只扩大命中区不改墨迹高度与中心；
+//! - 新增 `examples/stage8_values/`（`values=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十八批（设计稿 §7.169）：
+//! - 新增 `design.lx`：`RowHeightState` 与 `LineState`——侧栏、树、折叠面板、手风琴、表格、
+//!   选择选项、菜单与列表的行高统一取主题 `row_height`；同宽线条厚度按 `floor(width * scale)`
+//!   且至少 1px（缩放 1.0/1.25/1.5/1.75 为 1px，2.0 为 2px），15 条同宽线厚度一致；
+//! - 新增 `examples/stage8_design/`（`design=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第五十九批（设计稿 §7.170）：
+//! - 新增 `locale.lx`：`BuiltinLocale` 与 `LocaleKind`——内置文本默认英文，可按预设
+//!   （en/zh_cn/zh_tw/ja/ko）切换，单条文本可替换；对话框按钮与提示关闭按钮随当前 locale；
+//!   `locale_for_language(tag)` 按主语言与文字/地区选内置 locale（不认识的标签得 None）；
+//!   每个内置 locale 的模式都保留 `{month}`/`{year}`/`{text}` 占位符；
+//! - 新增 `examples/stage8_locale/`（`locale=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十批（设计稿 §7.171）：
+//! - 新增 `variants.lx`：`IndeterminateCheckState`、`LineTabsState`、`RangeSliderState`、
+//!   `SidebarNavState` 与 `UnframedInputState`——不确定态复选框报告 Mixed 并点击后全选/全不选；
+//!   线式标签页与默认标签页同高、同样切换且文字垂直居中；双滑块范围滑块拖动更近拇指并保持顺序、
+//!   两个拇指各自接受键盘；侧栏项以 current 而非 selected 表示当前项、徽标作为描述、禁用项不可点；
+//!   无框输入零内边距、光标贴输入原点；
+//! - 新增 `examples/stage8_variants/`（`variants=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十一批（设计稿 §7.172）：
+//! - 新增 `actions.lx`：`ActionState`、`Keymap`、`ActionShortcut`、`Mods`、`KeyCode`、`NamedKey`、
+//!   `CommandKind` 与 `KeymapProblem`——按键与绑定按钮各触发动作一次、禁用动作忽略按键与按钮、
+//!   聚焦文本输入保留字符与全选但放行 ⌘S、模态对话框隔离外部动作、trigger 同帧报告；
+//!   快捷键解析/写回/显示（`mod--`、`Alt-Up`、`esc`、平台显示）、keymap 文本往返与问题报告
+//!   （Taken/Syntax/UnknownAction/UnknownKey）、后绑定覆盖、减号键往返、未知键保留旧键、BOM 忽略；
+//! - 新增 `examples/stage8_actions/`（`actions=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十二批（设计稿 §7.173）：
+//! - 新增 `custom_widgets.lx`：`StarsState`、`TooltipFollowState`、`CustomAreaState`、
+//!   `CustomWidgetsPage`、`TextMeasureState` 与 `TrackPointerState`——画布是 Tab 停靠并吃掉
+//!   自己的方向键、向无障碍自描述角色/范围/数值文本、自定义区域可聚焦且禁用后不是 Tab 停靠、
+//!   提示延迟 300ms 后跟随指针、布局与绘制两处文本度量在任何缩放下一致、跟踪指针的区域
+//!   每次移动都请求重绘；
+//! - 新增 `examples/stage8_custom_widgets/`（`custom_widgets=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十三批（设计稿 §7.174）：
+//! - 新增 `controls.lx`：`SwitchState`、`CollapsingState`、`NumberInputState`、`TableState`、
+//!   `ControlsPage`、`LockedScopeState`、`FillWidthsState` 与 `ListMenuState`——开关扩大命中区
+//!   但不拉伸轨道、单选组、折叠只在展开或动画期间构建内容并做高度动画、数字输入步进/解析/夹取、
+//!   表格可见行/点击/方向键/翻页/滚动可见、禁用作用域忽略指针与键盘、填充宽度、双击与 Enter
+//!   激活、次要点击菜单、行悬停提示、列表悬停与菜单；
+//! - 新增 `examples/stage8_controls/`（`controls=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十四批（设计稿 §7.175）：
+//! - 新增 `widgets.lx`：`SliderState`、`TabsState`、`ProgressState`、`BitmapData`、`BitmapState`、
+//!   `ClosableTabsState` 与 `TabsChangeState`——滑块跟随指针并吸附步长、标签页点击与同帧导航键
+//!   顺序、进度条分数与未知长度移动、位图尺寸校验与未变不重绘、位图缩小按覆盖面积平均像素
+//!   并在滚动中保持平均、位图图标等比缩放、可关闭标签页滚动到选中与关闭、标签变化保持选中可见；
+//! - 新增 `examples/stage8_widgets/`（`widgets=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十五批（设计稿 §7.176）：
+//! - 新增 `frame_flow.lx`：`ClickCounterState`、`CursorState`、`MenuState`、`AlwaysOnTopState`、
+//!   `AttentionState`、`TitleBadgeState`、`DropState`、`ScrollbarState`、`WakerState` 与
+//!   `StripScrollState`——同帧标题反映输入、连续点击计数与双击、键盘与辅助点击计一次、
+//!   悬停文本输入光标、次要点击菜单与选择关闭、中键在按下控件上松开、方向键与 Enter 选菜单、
+//!   置顶请求同帧到达只发一次、焦点与注意请求、标题与徽标变化才送达、拖放文件与全屏请求、
+//!   滚动条拖拽滚动、唤醒退出与标题、横向滚轮两轴滚动；
+//! - 新增 `examples/stage8_frame_flow/`（`frame_flow=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十六批（设计稿 §7.177）：
+//! - 新增 `window_flow.lx`：`WindowRequestState`、`WindowPlaceState`、`TitleBarState`、
+//!   `BodyDragState`、`WindowButtonsState` 与 `DecorationState`——窗口打开/关闭请求与宿主报告、
+//!   窗口位置/尺寸/点击穿透请求、标题栏内边距与控件避让、拖动空白标题栏移动窗口、双击与右键
+//!   窗口菜单、仅移动窗口保留点击、禁用标题栏、最小化/最大化与焦点、装饰请求末次生效；
+//! - 新增 `examples/stage8_window_flow/`（`window_flow=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十七批（设计稿 §7.178）：
+//! - 新增 `interaction.lx`：`ClickState`、`FocusState`、`ListScrollState`、`VariableListState`、
+//!   `ScrollPhysicsState`、`NestedGestureState`、`SheetGestureState`、`PaneGestureState`、
+//!   `PinchState`、`LayerHitState`、`IdleFocusState`、`ScrollAreaLifecycleState`、
+//!   `UnrelatedAnchorState` 与 `AnchorFollowState`——点击计数与松开目标、同帧点击计数、
+//!   输入聚焦与按字素编辑、点击/轻触他处失焦、虚拟列表可见行与滚动夹取、滚动到行、
+//!   变高行与键控列表保持位置、列表重开位置、比视口高的行、滚动入视口、甩动与接住、
+//!   滚轮滑行与按下停止、关闭滑行、边缘停止、手势区域与斜向、触控板窗格与手势丢弃、
+//!   捏合、覆盖层指针优先、重复聚焦空闲、消失滚动区忘偏移、锚定覆盖层跟随与边缘；
+//! - 新增 `examples/stage8_interaction/`（`interaction=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十八批（设计稿 §7.179）：
+//! - 新增 `api.lx`：`HintFocusState`、`KeyedFocusState`、`CanvasRecordState`、
+//!   `LongRowState`、`FrameTimingState`、`FocusInspectorState` 与文本布局辅助——条件标签不抢
+//!   输入焦点、键控项重排保持焦点、画布记录绘制与未变跳过、半透明画布混合、长标签换行、
+//!   列表行单行省略、行高设置、行数限制、换行对齐、按需帧计时、焦点检查器历史与原因、
+//!   检查器绘制与关闭覆盖；
+//! - 新增 `examples/stage8_api/`（`api=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
+//! 阶段 8 测试移植第六十九批（设计稿 §7.180）：
+//! - 新增 `partial_parallel.lx`：`Canvas`、`ReusedBitmapState`、`PartialSceneState`、
+//!   `SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState`、
+//!   `StripParallelState`——复用像素重建位图重绘、部分帧与全量帧一致（不透明/透明）、
+//!   挤压文本溢出全清、紧排文字变色全清、移动阴影无残留、自定义绘制仅重画脏区、
+//!   滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致；
+//! - 新增 `examples/stage8_partial_parallel/`（`partial_parallel=ok`）与 `crates/lx/tests/lxui.rs` 回归。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

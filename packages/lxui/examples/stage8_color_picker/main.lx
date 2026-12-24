@@ -1,0 +1,188 @@
+// lxui 阶段 8 测试移植：颜色选择器状态机
+// （对照 cpui color_picker.rs：opening_changes_nothing / a_hex_code_typed_into_the_field_sets_the_color /
+//  a_press_in_the_area_sets_saturation_and_brightness / escape_closes_the_panel /
+//  the_area_and_the_hue_bar_are_sliders_moved_by_arrows / a_preset_is_a_button_chosen_with_the_keyboard /
+//  the_opacity_bar_steps_by_a_percent；以及单元测试
+//  colors_survive_the_trip_through_hue_saturation_and_brightness 与
+//  hex_codes_are_read_in_three_six_and_eight_digits）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_color_picker/main.lx
+
+use lxui::color_picker::new_color_picker_state
+use lxui::color_picker::parse_hex
+use lxui::color_picker::rgb_to_hsv
+use lxui::color_picker::hsv_to_rgb
+use lxui::color_picker::rgb_key
+use lxui::color_picker::format_hex_rgb
+use lxui::color_picker::format_hex_rgba
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("color_picker check failed: " + what)
+    }
+}
+
+fn open_picker(): ColorPickerState {
+    let mut s = new_color_picker_state(0x2563eb)
+    s.add_preset(0xdc2626)
+    s.add_preset(0x16a34a)
+    s.click_button()
+    return s
+}
+
+fn main() {
+    // 1. 打开面板不改变颜色，也不计 changed。
+    let mut s = open_picker()
+    check(s.is_open(), "panel opens")
+    check(s.color_key() == 0x2563eb, "exactly the color it was given")
+    check(s.changes() == 0i64 && !s.changed(), "opening changes nothing")
+    check(s.hex_code() == "#2563EB", "button shows the hex code")
+
+    // 2. 在输入框敲 hex 立即改色，按钮显示大写 hex，并计一次变化。
+    let mut s = open_picker()
+    check(s.focus("hex"), "hex field is focusable")
+    check(s.type_hex("#ff8800"), "typed hex parses")
+    check(s.color_key() == 0xff8800, "typed hex sets the color")
+    check(s.hex_code() == "#FF8800", "button shows normalized hex")
+    check(s.changes() > 0i64 && s.changed(), "typing counts a change")
+    check(!s.type_hex("#12"), "two digits is not a color")
+    check(s.hex_text() == "#12", "half-typed text is kept")
+    check(s.color_key() == 0xff8800, "invalid text keeps the color")
+
+    // 3. 点区域左上角附近得到接近白色（饱和度低、亮度高）。
+    let mut s = open_picker()
+    check(s.panel_x() == 13.0f32 && s.panel_y() == 17.0f32, "panel sits 4 below, border and padding 13")
+    check(s.click_area(2.0f32, 2.0f32, 224.0f32, 140.0f32), "press in the area")
+    let c = s.rgba()
+    check(c.r > 0.95f32 && c.g > 0.95f32 && c.b > 0.95f32, "top left corner is white")
+
+    // 4. Escape 关闭面板，不改变颜色。
+    let mut s = open_picker()
+    check(s.focus("hex"), "hex field shown while open")
+    check(s.press_key("Escape", false), "escape handled")
+    check(!s.is_open(), "escape closes the panel")
+    check(s.focused() == "", "focus cleared")
+    check(s.changes() == 0i64 && !s.changed(), "escape changes nothing")
+
+    // 5. 区域与色相条是滑块，方向键移动；Shift 一步十个百分点；色相 0..360 度，Home/End 到两端。
+    let mut s = open_picker()
+    let _ = s.press_key("Tab", false)
+    check(s.focused() == "area", "first tab stop is the area")
+    check(s.focused_role() == "Slider", "area is a slider")
+    check(s.focused_label() == "Saturation and brightness", "area label")
+    check(s.area_value() == "84%, 92%", "2563eb is 84%, 92%")
+    let _ = s.press_key("Right", false)
+    let _ = s.press_key("Up", false)
+    check(s.area_value() == "85%, 93%", "arrows move one percent")
+    check(s.changes() > 0i64, "moving counts a change")
+    let _ = s.press_key("Left", true)
+    check(s.area_value() == "75%, 93%", "shift steps by ten")
+
+    let _ = s.press_key("Tab", false)
+    check(s.focused() == "hue", "second tab stop is hue")
+    check(s.focused_label() == "Hue", "hue label")
+    let start = s.hue_value()
+    let _ = s.press_key("Right", false)
+    check((s.hue_value() - start - 1.0f32).abs() < 0.01f32, "one degree")
+    let _ = s.press_key("Home", false)
+    check(s.hue_value() == 0.0f32, "home goes to zero")
+    let red = s.rgba()
+    check(red.r > red.g && red.g == red.b, "hue zero is red")
+    let _ = s.press_key("End", false)
+    check(s.hue_value() == 360.0f32, "end goes to 360")
+    check(s.hue_max() == 360.0f32, "hue max is 360")
+
+    // 6. 预设是按钮，用键盘 Tab 到达、Space 选中。
+    let mut s = open_picker()
+    let _ = s.press_key("Tab", false)
+    let _ = s.press_key("Tab", false)
+    let _ = s.press_key("Tab", false)
+    let _ = s.press_key("Tab", false)
+    check(s.focused() == "preset:0", "fourth tab stop is first preset")
+    check(s.focused_role() == "Button", "preset is a button")
+    check(s.focused_label() == "#DC2626", "preset label")
+    let _ = s.press_key("Tab", false)
+    check(s.focused() == "preset:1", "next tab stop is second preset")
+    check(s.focused_label() == "#16A34A", "second preset label")
+    let _ = s.press_key("Space", false)
+    check(s.color_key() == 0x16a34a, "space picks the preset")
+    check(s.hex_code() == "#16A34A", "button shows picked preset")
+
+    // 7. 透明度条按一个百分点步进。
+    let mut s = new_color_picker_state(0x2563eb)
+    s.set_alpha(true)
+    s.set_color_rgba(0x25 as f32 / 255.0f32, 0x63 as f32 / 255.0f32, 0xeb as f32 / 255.0f32, 0.5f32)
+    s.click_button()
+    let _ = s.press_key("Tab", false)
+    let _ = s.press_key("Tab", false)
+    let _ = s.press_key("Tab", false)
+    check(s.focused() == "opacity", "third tab stop is opacity when enabled")
+    check(s.focused_label() == "Opacity", "opacity label")
+    check(s.opacity_value() == 50.0f32, "starts at 50 percent")
+    let _ = s.press_key("Left", false)
+    check((s.alpha_value() - 0.49f32).abs() < 0.0001f32, "left steps one percent")
+    let _ = s.press_key("Home", false)
+    check(s.alpha_value() == 0.0f32, "home goes to zero opacity")
+    check(s.opacity_value() == 0.0f32, "opacity reads zero")
+    check(s.opacity_max() == 100.0f32, "opacity max is 100")
+
+    // 8. 外部颜色变化时 HSV 从头按新颜色算；hex 往返与 3/6/8 位解析。
+    let mut s = open_picker()
+    check(s.type_hex("#ff8800"), "set orange")
+    s.set_color(0x2563eb)
+    let _ = s.press_key("Tab", false)
+    check(s.area_value() == "84%, 92%", "external color resets hsv")
+    check(s.hex_code() == "#2563EB", "external color updates button")
+
+    let colors = 0i64
+    let _ = colors
+    let mut i = 0i64
+    while i < 7i64 {
+        let mut rgb = 0i64
+        if i == 0i64 { rgb = 0x000000 }
+        if i == 1i64 { rgb = 0xffffff }
+        if i == 2i64 { rgb = 0x2563eb }
+        if i == 3i64 { rgb = 0xdc2626 }
+        if i == 4i64 { rgb = 0x16a34a }
+        if i == 5i64 { rgb = 0x808080 }
+        if i == 6i64 { rgb = 0xf59e0b }
+        let r = ((rgb >> 16i64) & 255i64) as f32 / 255.0f32
+        let g = ((rgb >> 8i64) & 255i64) as f32 / 255.0f32
+        let b = (rgb & 255i64) as f32 / 255.0f32
+        let hsv = rgb_to_hsv(r, g, b)
+        let back = hsv_to_rgb(hsv.h, hsv.s, hsv.v)
+        check(rgb_key(back.r, back.g, back.b) == rgb, "color survives hsv round trip")
+        i = i + 1i64
+    }
+
+    check(format_hex_rgb(1.0f32, 1.0f32, 1.0f32) == "#FFFFFF", "white hex")
+    check(format_hex_rgba(0.0f32, 0.0f32, 0.0f32, 0.5f32) == "#00000080", "alpha hex")
+    match parse_hex("#fff") {
+        Option::Some(p) => {
+            check(rgb_key(p.r, p.g, p.b) == 0xffffff && !p.has_alpha, "three digits")
+        }
+        Option::None => { check(false, "three digits parse") }
+    }
+    match parse_hex("2563EB") {
+        Option::Some(p) => {
+            check(rgb_key(p.r, p.g, p.b) == 0x2563eb && !p.has_alpha, "six digits without hash")
+        }
+        Option::None => { check(false, "six digits parse") }
+    }
+    match parse_hex("#00000080") {
+        Option::Some(p) => {
+            check(rgb_key(p.r, p.g, p.b) == 0 && p.has_alpha, "eight digits")
+            check((p.a - 0.5f32).abs() < 0.01f32, "alpha byte is half")
+        }
+        Option::None => { check(false, "eight digits parse") }
+    }
+    match parse_hex("#12") {
+        Option::Some(_) => { check(false, "two digits rejected") }
+        Option::None => { check(true, "two digits rejected") }
+    }
+    match parse_hex("#zzzzzz") {
+        Option::Some(_) => { check(false, "non hex rejected") }
+        Option::None => { check(true, "non hex rejected") }
+    }
+
+    println("color_picker=ok")
+}

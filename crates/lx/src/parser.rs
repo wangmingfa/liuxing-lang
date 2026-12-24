@@ -939,8 +939,8 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    /// `#[test]` / `#[should_panic]` / `#[snapshot]` / `#[ignore]` / `#[derive(...)]`；
-    /// 前四个不带参数，`derive` 带一个 trait 名单（`Eq`、`Ord`、`Display`）。
+    /// `#[test]` / `#[bench]` / `#[should_panic]` / `#[snapshot]` / `#[ignore]` / `#[derive(...)]`；
+    /// 前五个不带参数，`derive` 带一个 trait 名单（`Eq`、`Ord`、`Display`）。
     fn attrs(&mut self) -> PResult<Vec<Attr>> {
         let mut out = Vec::new();
         while self.at(&Tok::Hash) {
@@ -1082,13 +1082,14 @@ impl Parser<'_, '_> {
                     let span = self.span();
                     self.diags.push(Diag::new(
                         "LX0282",
-                        "属性暂不支持参数，目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display, Hash, Json)]`",
+                        "属性暂不支持参数，目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]`，以及带参数列表的 `#[derive(Eq, Ord, Display, Hash, Json)]`",
                         span,
                     ));
                     return Err(PErr { span });
                 }
                 self.bump();
                 if name != "test"
+                    && name != "bench"
                     && name != "should_panic"
                     && name != "snapshot"
                     && name != "ignore"
@@ -1096,7 +1097,7 @@ impl Parser<'_, '_> {
                     self.diags.push(Diag::new(
                         "LX0280",
                         format!(
-                            "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]` 与 `#[derive(...)]`"
+                            "未知属性 `#[{name}]`；目前只支持 `#[test]`、`#[bench]`、`#[should_panic]`、`#[snapshot]`、`#[ignore]` 与 `#[derive(...)]`"
                         ),
                         span,
                     ));

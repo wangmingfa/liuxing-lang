@@ -16,6 +16,8 @@ use lxui::event::ime_set_preedit
 use lxui::event::InputState
 use lxui::event::Key
 use lxui::event::MouseButton
+use lxui::event::push_shortcut
+use lxui::event::Shortcut
 use lxui::event::request_focus
 use lxui::geom::Rect
 use lxui::layout::layout_widget
@@ -164,6 +166,42 @@ fn main() {
     let undo2 = key_ev(Key::Undo)
     let _ = dispatch(&mut st1b, &mut root1b, &tree1b, &undo2)
     println(`ime_blocks_undo=${kept == "hello" && pre_still == "ni"} undo_after_cancel=${input_value(&root1b) == ""}`)
+
+    // 组合期间编辑键/导航键/粘贴/剪切/全选/字符输入都被抑制；取消后恢复。
+    let mut st1d = InputState::new()
+    let mut root1d = single_input("")
+    let tree1d = layout_widget(&root1d, 300.0f32, 80.0f32)
+    let id1d = find_role(&extract_accessibility(&root1d), ROLE_TEXTBOX)
+    request_focus(&mut st1d, id1d)
+    type_text(&mut st1d, &mut root1d, &tree1d, "hello")
+    push_shortcut(&mut st1d, Shortcut::command('a'))
+    let _ = dispatch(&mut st1d, &mut root1d, &tree1d, &no_evs)
+    ime_set_preedit(&mut st1d, "ni", 2usize)
+    st1d.text = "Z"
+    push_shortcut(&mut st1d, Shortcut::command('a'))
+    push_shortcut(&mut st1d, Shortcut::command('x'))
+    push_shortcut(&mut st1d, Shortcut::command('v'))
+    push_shortcut(&mut st1d, Shortcut::command('c'))
+    let mut block_evs: Vec<Event> = Vec::new()
+    block_evs.push(Event::KeyDown { key: Key::Backspace })
+    block_evs.push(Event::KeyDown { key: Key::Delete })
+    block_evs.push(Event::KeyDown { key: Key::Left })
+    block_evs.push(Event::KeyDown { key: Key::Enter })
+    block_evs.push(Event::KeyDown { key: Key::Space })
+    block_evs.push(Event::KeyDown { key: Key::Ch { c: 'x' } })
+    block_evs.push(Event::Paste)
+    let _ = dispatch(&mut st1d, &mut root1d, &tree1d, &block_evs)
+    let block_kept = input_value(&root1d)
+    let block_sel = match &st1d.selection {
+        Option::Some(sel) => sel.anchor == 0usize && sel.caret == 5usize,
+        Option::None => false,
+    }
+    let block_copied = st1d.copied
+    ime_cancel(&mut st1d)
+    let _ = dispatch(&mut st1d, &mut root1d, &tree1d, &no_evs)
+    let bs_ev = key_ev(Key::Backspace)
+    let _ = dispatch(&mut st1d, &mut root1d, &tree1d, &bs_ev)
+    println(`ime_blocks_editing=${block_kept == "hello" && block_sel && !block_copied} edit_after_cancel=${input_value(&root1d) == ""}`)
 
     // 点击正在组合的同一输入框会清空预编辑。
     let mut st1c = InputState::new()

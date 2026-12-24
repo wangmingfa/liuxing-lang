@@ -1,0 +1,179 @@
+// 帧流程与窗口标题栏状态机演示（对照 cpui 集成测试 windows.rs）：
+// 窗口打开/关闭请求、位置与尺寸请求、标题栏拖动/双击/右键、主体拖动保留点击、
+// 禁用标题栏、最小化/最大化/焦点、装饰请求末次生效。
+use lxui::window_flow::new_body_drag_state
+use lxui::window_flow::new_decoration_state
+use lxui::window_flow::new_title_bar_state
+use lxui::window_flow::new_window_buttons_state
+use lxui::window_flow::new_window_place_state
+use lxui::window_flow::new_window_request_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("window_flow: " + what)
+    }
+}
+
+fn main() {
+    // 1. 点击请求打开窗口并带选项，只报告一次。
+    let mut req = new_window_request_state()
+    req.frame()
+    check(req.built_window() == "main", "main built first")
+    check(!req.settings_open(), "settings not open")
+    req.click_open_settings()
+    req.frame()
+    check(req.frame_open(), "open requested")
+    check(req.frame_open_name() == "settings", "open name")
+    check(req.frame_open_title() == "设置", "open title")
+    check(req.frame_open_w() == 300.0 && req.frame_open_h() == 200.0, "open size")
+    check(!req.frame_close(), "no close")
+    req.frame()
+    check(!req.frame_open(), "reported once")
+    check(req.open_requests() == 1i64, "one open request")
+
+    // 2. 窗口构建自己的界面并可自行关闭。
+    let mut req2 = new_window_request_state()
+    let mut wins: Vec<str> = Vec::new()
+    wins.push("main")
+    wins.push("settings")
+    req2.host_set_windows(wins)
+    req2.host_focus_window("settings")
+    req2.frame()
+    check(req2.built_window() == "settings", "settings built")
+    check(req2.settings_open(), "settings open reported")
+    req2.click_done()
+    req2.frame()
+    check(req2.frame_close(), "close requested")
+    check(!req2.frame_open(), "no open on close")
+
+    // 3. 读取窗口位置并请求移动/尺寸/点击穿透。
+    let mut place = new_window_place_state()
+    place.frame()
+    check(!place.has_seen_position(), "position unknown until host tells")
+    check(place.frame_click_through().is_none(), "no click through first")
+    check(!place.frame_has_move() && !place.frame_has_size(), "no move or size first")
+    place.host_set_position(120.0, 80.0)
+    place.lock(40.0, 60.0, 320.0, 120.0)
+    place.frame()
+    check(place.has_seen_position(), "position known")
+    check(place.seen_x() == 120.0 && place.seen_y() == 80.0, "seen position")
+    check(place.frame_click_through().is_some() && place.frame_click_through().expect("ct"), "click through true")
+    check(place.frame_has_move() && place.frame_move_x() == 40.0 && place.frame_move_y() == 60.0, "move request")
+    check(place.frame_has_size() && place.frame_size_w() == 320.0 && place.frame_size_h() == 120.0, "size request")
+
+    // 4. 标题栏控件避开窗口按钮。
+    let mut bar = new_title_bar_state()
+    check(bar.insets_left() == 78.0 && bar.insets_right() == 12.0 && bar.insets_height() == 28.0, "insets")
+    check(bar.button_x0() == 78.0, "button offset by left inset")
+    check(bar.title_bar_widget_at(bar.button_center_x(), bar.button_center_y()), "button is title bar widget")
+    check(!bar.title_bar_widget_at(300.0, 14.0), "empty space not widget")
+
+    // 5. 拖动空白标题栏移动窗口，按钮保留拖动。
+    let mut bar2 = new_title_bar_state()
+    check(!bar2.press_at(300.0, 14.0), "not before move")
+    check(bar2.move_to(304.0, 14.0), "drag requested")
+    bar2.frame()
+    check(bar2.frame_drag(), "drag reaches frame")
+    bar2.frame()
+    check(!bar2.frame_drag(), "requested once")
+    bar2.release()
+    let bx = bar2.button_center_x()
+    let by = bar2.button_center_y()
+    check(!bar2.press_at(bx, by), "press button")
+    check(!bar2.move_to(bx + 4.0, by), "button keeps drag")
+    bar2.release()
+    check(bar2.button_clicks() == 1i64, "button clicked once")
+
+    // 6. 空白标题栏双击属于标题栏，按钮保留点击。
+    let mut bar3 = new_title_bar_state()
+    bar3.click_at(300.0, 14.0)
+    bar3.advance(200.0)
+    bar3.click_at(300.0, 14.0)
+    bar3.frame()
+    check(bar3.frame_double_click(), "double click on empty bar")
+    bar3.frame()
+    check(!bar3.frame_double_click(), "requested once")
+    bar3.advance(1000.0)
+    let b3x = bar3.button_center_x()
+    let b3y = bar3.button_center_y()
+    bar3.click_at(b3x, b3y)
+    bar3.advance(200.0)
+    bar3.click_at(b3x, b3y)
+    bar3.frame()
+    check(!bar3.frame_double_click(), "button no title bar double click")
+    check(bar3.button_clicks() == 2i64, "button keeps clicks")
+
+    // 7. 空白标题栏右键显示窗口菜单，按钮上不显示。
+    let mut bar4 = new_title_bar_state()
+    bar4.secondary_click_at(300.0, 14.0)
+    check(bar4.has_window_menu(), "window menu on empty bar")
+    check(bar4.menu_x() == 300.0 && bar4.menu_y() == 14.0, "menu at pointer")
+    let b4x = bar4.button_center_x()
+    let b4y = bar4.button_center_y()
+    bar4.secondary_click_at(b4x, b4y)
+    check(!bar4.has_window_menu(), "no menu over button")
+
+    // 8. 仅移动窗口的主体保留点击。
+    let mut body = new_body_drag_state()
+    check(!body.press_at(20.0, 20.0), "press no drag")
+    check(!body.move_to(22.0, 20.0), "small move no drag")
+    body.release()
+    check(body.clicks() == 1i64, "small move is click")
+    check(!body.press_at(20.0, 20.0), "press again")
+    check(body.move_to(28.0, 20.0), "moved further drags")
+    body.frame()
+    check(body.frame_drag(), "drag requested")
+    body.frame()
+    check(!body.frame_drag(), "drag once")
+    body.release()
+    check(body.clicks() == 1i64, "drag is no click")
+    body.secondary_click_at(20.0, 20.0)
+    check(!body.has_window_menu() && body.secondary() == 1i64, "right click is body's")
+
+    // 9. 禁用标题栏不处理窗口。
+    let mut bar5 = new_title_bar_state()
+    bar5.set_disabled(true)
+    bar5.click_at(300.0, 14.0)
+    bar5.advance(200.0)
+    bar5.click_at(300.0, 14.0)
+    bar5.frame()
+    check(!bar5.frame_double_click(), "disabled no double click")
+    bar5.press_at(300.0, 14.0)
+    check(!bar5.move_to(304.0, 14.0), "disabled no drag")
+
+    // 10. 标题栏按钮控制窗口并跟随状态。
+    let mut buttons = new_window_buttons_state()
+    check(buttons.focused(), "focused until host tells")
+    check(buttons.maximize_label() == "Maximize", "maximize label")
+    check(buttons.maximize_button_x() == buttons.button_x0() && buttons.maximize_button_y() == buttons.button_y0(), "snap layout matches button")
+    buttons.click_maximize()
+    buttons.frame()
+    check(buttons.frame_maximize().is_some() && buttons.frame_maximize().expect("max"), "maximize requested")
+    check(!buttons.frame_minimize(), "no minimize")
+    buttons.host_set_maximized(true)
+    buttons.frame()
+    check(buttons.maximize_label() == "Restore", "restore label")
+    buttons.click_maximize()
+    buttons.frame()
+    check(buttons.frame_maximize().is_some() && !buttons.frame_maximize().expect("restore"), "restore requested")
+    buttons.click_minimize()
+    buttons.frame()
+    check(buttons.frame_minimize(), "minimize requested")
+    check(buttons.frame_maximize().is_none(), "no maximize on minimize frame")
+    buttons.host_set_focused(false)
+    buttons.frame()
+    check(!buttons.focused(), "focus follows host")
+
+    // 11. 装饰请求同帧取末次。
+    let mut deco = new_decoration_state()
+    let _ = deco.frame()
+    check(deco.frame().is_none(), "no request")
+    deco.set_decorations(false)
+    deco.set_decorations(true)
+    let d = deco.frame()
+    check(d.is_some() && d.expect("deco"), "last decoration wins")
+    let _ = deco.frame()
+    check(deco.frame().is_none(), "no request next frame")
+
+    println("window_flow=ok")
+}

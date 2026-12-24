@@ -1,0 +1,993 @@
+// 颜色选择器（color picker）状态机（对照 cpui ui/color_picker.rs 与集成测试 color_picker.rs）：
+// 按钮显示当前颜色的十六进制（`#RRGGBB`，启用透明度时为 `#RRGGBBAA`）；点开后按钮下方 4 处
+// 浮出面板（边框加内边距 13），面板内依次是饱和度/亮度区域（横轴饱和度、纵轴亮度，方向键步进
+// 1%，Shift 步进 10%）、色相条（0..360 度，Home/End 到两端）、可选透明度条（0..100%）、
+// 十六进制输入框与预设色块按钮。打开与 Escape 都不改变颜色；输入框支持 3/6/8 位 hex（可带
+// `#`），半截文本保留；外部颜色变化时 HSV 从头按新颜色算；只有选中且颜色真的变了才置 changed。
+
+/// 面板与按钮之间的间距。
+pub fn color_picker_float_gap(): f32 {
+    return 4.0f32
+}
+
+/// 面板边框（1）加内边距（12）。
+pub fn color_picker_panel_pad(): f32 {
+    return 13.0f32
+}
+
+/// 饱和度/亮度区域宽。
+pub fn color_picker_area_w(): f32 {
+    return 224.0f32
+}
+
+/// 饱和度/亮度区域高。
+pub fn color_picker_area_h(): f32 {
+    return 140.0f32
+}
+
+/// 色相条与透明度条的粗细。
+pub fn color_picker_bar(): f32 {
+    return 10.0f32
+}
+
+/// 滑块圆点半径。
+pub fn color_picker_knob(): f32 {
+    return 8.0f32
+}
+
+/// 预设色块边长。
+pub fn color_picker_swatch(): f32 {
+    return 20.0f32
+}
+
+/// 一种颜色（分量 0..1）。
+pub copy struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+/// 十六进制文本解析结果；`has_alpha` 表示文本带了 8 位里的透明度。
+pub copy struct ParsedHex {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+    pub has_alpha: bool,
+}
+
+/// 一种颜色的 HSV 表示（h 0..360，s/v 0..1）。
+pub copy struct Hsv {
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+}
+
+fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn max_f(a: f32, b: f32): f32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn min_f(a: f32, b: f32): f32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn round_i(v: f32): i64 {
+    return (v + 0.5f32).floor() as i64
+}
+
+/// 把一个 0..1 分量变成 0..255 字节。
+pub fn color_byte(c: f32): i64 {
+    return (clamp_f(c * 255.0f32, 0.0f32, 255.0f32) + 0.5f32).floor() as i64
+}
+
+/// 0xRRGGBB。
+pub fn rgb_key(r: f32, g: f32, b: f32): i64 {
+    return color_byte(r) * 65536i64 + color_byte(g) * 256i64 + color_byte(b)
+}
+
+fn wrap360(h: f32): f32 {
+    let x = h - (h / 360.0f32).floor() * 360.0f32
+    if x < 0.0f32 {
+        return x + 360.0f32
+    }
+    return x
+}
+
+fn wrap6(x: f32): f32 {
+    let y = x - (x / 6.0f32).floor() * 6.0f32
+    if y < 0.0f32 {
+        return y + 6.0f32
+    }
+    return y
+}
+
+fn wrap2(x: f32): f32 {
+    let y = x - (x / 2.0f32).floor() * 2.0f32
+    if y < 0.0f32 {
+        return y + 2.0f32
+    }
+    return y
+}
+
+/// HSV 转 RGB（a 恒为 1）。
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32): Rgba {
+    let c = v * s
+    let x = c * (1.0f32 - (wrap2(h / 60.0f32) - 1.0f32).abs())
+    let seg = (wrap360(h) / 60.0f32).floor() as i64
+    let mut r = 0.0f32
+    let mut g = 0.0f32
+    let mut b = 0.0f32
+    if seg == 0i64 {
+        r = c
+        g = x
+    } else if seg == 1i64 {
+        r = x
+        g = c
+    } else if seg == 2i64 {
+        g = c
+        b = x
+    } else if seg == 3i64 {
+        g = x
+        b = c
+    } else if seg == 4i64 {
+        r = x
+        b = c
+    } else {
+        r = c
+        b = x
+    }
+    let m = v - c
+    return Rgba { r: r + m, g: g + m, b: b + m, a: 1.0f32 }
+}
+
+/// RGB 转 HSV。
+pub fn rgb_to_hsv(r: f32, g: f32, b: f32): Hsv {
+    let mx = max_f(max_f(r, g), b)
+    let mn = min_f(min_f(r, g), b)
+    let delta = mx - mn
+    let mut h = 0.0f32
+    if delta > 0.0f32 {
+        if mx == r {
+            h = 60.0f32 * wrap6((g - b) / delta)
+        } else if mx == g {
+            h = 60.0f32 * ((b - r) / delta + 2.0f32)
+        } else {
+            h = 60.0f32 * ((r - g) / delta + 4.0f32)
+        }
+    }
+    let mut s = 0.0f32
+    if mx > 0.0f32 {
+        s = delta / mx
+    }
+    return Hsv { h: h, s: s, v: mx }
+}
+
+fn hex_digit(n: i64): str {
+    if n < 10i64 {
+        return to_string(n)
+    }
+    if n == 10i64 {
+        return "A"
+    }
+    if n == 11i64 {
+        return "B"
+    }
+    if n == 12i64 {
+        return "C"
+    }
+    if n == 13i64 {
+        return "D"
+    }
+    if n == 14i64 {
+        return "E"
+    }
+    return "F"
+}
+
+fn byte_hex(n: i64): str {
+    let hi = (n / 16i64) % 16i64
+    let lo = n % 16i64
+    return hex_digit(hi) + hex_digit(lo)
+}
+
+/// `#RRGGBB`（大写）。
+pub fn format_hex_rgb(r: f32, g: f32, b: f32): str {
+    return "#" + byte_hex(color_byte(r)) + byte_hex(color_byte(g)) + byte_hex(color_byte(b))
+}
+
+/// `#RRGGBBAA`（大写）。
+pub fn format_hex_rgba(r: f32, g: f32, b: f32, a: f32): str {
+    return format_hex_rgb(r, g, b) + byte_hex(color_byte(a))
+}
+
+/// 一个 hex 位的值，非法返回 -1。
+fn hex_val(ch: u32): i64 {
+    if ch >= 48u32 && ch <= 57u32 {
+        return (ch - 48u32) as i64
+    }
+    if ch >= 65u32 && ch <= 70u32 {
+        return (ch - 55u32) as i64
+    }
+    if ch >= 97u32 && ch <= 102u32 {
+        return (ch - 87u32) as i64
+    }
+    return -1i64
+}
+
+/// 解析 `RGB`、`RRGGBB` 或 `RRGGBBAA`，可带 `#` 与首尾空白；透明度只在 8 位时出现。
+pub fn parse_hex(text: str): Option<ParsedHex> {
+    let mut digits: Vec<u32> = Vec::new()
+    for ch in text.chars() {
+        let c = ch as u32
+        if c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 {
+            continue
+        }
+        if c == 35u32 && digits.len() == 0usize {
+            continue
+        }
+        if hex_val(c) < 0i64 {
+            return Option::None
+        }
+        digits.push(c)
+    }
+    let n = digits.len() as i64
+    if n != 3i64 && n != 6i64 && n != 8i64 {
+        return Option::None
+    }
+    let mut value = 0i64
+    let mut i = 0usize
+    while i < digits.len() {
+        value = value * 16i64 + hex_val(digits[i])
+        i = i + 1
+    }
+    if n == 3i64 {
+        let r = ((value >> 8i64) & 15i64) * 17i64
+        let g = ((value >> 4i64) & 15i64) * 17i64
+        let b = (value & 15i64) * 17i64
+        return Option::Some(ParsedHex {
+            r: (r as f32) / 255.0f32,
+            g: (g as f32) / 255.0f32,
+            b: (b as f32) / 255.0f32,
+            a: 1.0f32,
+            has_alpha: false,
+        })
+    }
+    if n == 6i64 {
+        let r = (value >> 16i64) & 255i64
+        let g = (value >> 8i64) & 255i64
+        let b = value & 255i64
+        return Option::Some(ParsedHex {
+            r: (r as f32) / 255.0f32,
+            g: (g as f32) / 255.0f32,
+            b: (b as f32) / 255.0f32,
+            a: 1.0f32,
+            has_alpha: false,
+        })
+    }
+    let r = (value >> 24i64) & 255i64
+    let g = (value >> 16i64) & 255i64
+    let b = (value >> 8i64) & 255i64
+    let a = value & 255i64
+    return Option::Some(ParsedHex {
+        r: (r as f32) / 255.0f32,
+        g: (g as f32) / 255.0f32,
+        b: (b as f32) / 255.0f32,
+        a: (a as f32) / 255.0f32,
+        has_alpha: true,
+    })
+}
+
+/// 颜色选择器状态。
+pub struct ColorPickerState {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    alpha: bool,
+    presets: Vec<i64>,
+    open: bool,
+    h: f32,
+    s: f32,
+    v: f32,
+    hsv_key: i64,
+    opacity: f32,
+    focused: str,
+    hex_text: str,
+    hex_typing: bool,
+    changed: bool,
+    changes: i64,
+}
+
+/// 新建一个颜色选择器，初始颜色为 `rgb`（0xRRGGBB，不透明）。
+pub fn new_color_picker_state(rgb: i64): ColorPickerState {
+    let r = ((rgb >> 16i64) & 255i64) as f32 / 255.0f32
+    let g = ((rgb >> 8i64) & 255i64) as f32 / 255.0f32
+    let b = (rgb & 255i64) as f32 / 255.0f32
+    let hsv = rgb_to_hsv(r, g, b)
+    return ColorPickerState {
+        r: r,
+        g: g,
+        b: b,
+        a: 1.0f32,
+        alpha: false,
+        presets: Vec::new(),
+        open: false,
+        h: hsv.h,
+        s: hsv.s,
+        v: hsv.v,
+        hsv_key: rgb_key(r, g, b),
+        opacity: 1.0f32,
+        focused: "",
+        hex_text: format_hex_rgb(r, g, b),
+        hex_typing: false,
+        changed: false,
+        changes: 0i64,
+    }
+}
+
+impl ColorPickerState {
+    fn sync_hsv(&mut self) {
+        let key = rgb_key(self.r, self.g, self.b)
+        if key != self.hsv_key {
+            let hsv = rgb_to_hsv(self.r, self.g, self.b)
+            self.h = hsv.h
+            self.s = hsv.s
+            self.v = hsv.v
+            self.hsv_key = key
+            self.opacity = self.a
+        }
+    }
+
+    fn shown_rgba(&self): Rgba {
+        let c = hsv_to_rgb(self.h, self.s, self.v)
+        return Rgba { r: c.r, g: c.g, b: c.b, a: self.opacity }
+    }
+
+    fn shown_hex(&self): str {
+        let c = hsv_to_rgb(self.h, self.s, self.v)
+        if self.alpha {
+            return format_hex_rgba(c.r, c.g, c.b, self.opacity)
+        }
+        return format_hex_rgb(c.r, c.g, c.b)
+    }
+
+    fn apply_touched(&mut self) {
+        let before_key = rgb_key(self.r, self.g, self.b)
+        let before_a = color_byte(self.a)
+        let c = hsv_to_rgb(self.h, self.s, self.v)
+        self.r = c.r
+        self.g = c.g
+        self.b = c.b
+        if self.alpha {
+            self.a = clamp_f(self.opacity, 0.0f32, 1.0f32)
+        }
+        self.hsv_key = rgb_key(self.r, self.g, self.b)
+        self.hex_typing = false
+        self.hex_text = self.shown_hex()
+        let after_key = rgb_key(self.r, self.g, self.b)
+        let after_a = color_byte(self.a)
+        if before_key != after_key || before_a != after_a {
+            self.changed = true
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    fn slot_count(&self): i64 {
+        let mut n = 3i64
+        if self.alpha {
+            n = n + 1i64
+        }
+        return n + self.presets.len() as i64
+    }
+
+    fn slot_name(&self, idx: i64): str {
+        if idx == 0i64 {
+            return "area"
+        }
+        if idx == 1i64 {
+            return "hue"
+        }
+        if self.alpha {
+            if idx == 2i64 {
+                return "opacity"
+            }
+            if idx == 3i64 {
+                return "hex"
+            }
+            let p = idx - 4i64
+            if p >= 0i64 && p < self.presets.len() as i64 {
+                return "preset:" + to_string(p)
+            }
+            return ""
+        }
+        if idx == 2i64 {
+            return "hex"
+        }
+        let p = idx - 3i64
+        if p >= 0i64 && p < self.presets.len() as i64 {
+            return "preset:" + to_string(p)
+        }
+        return ""
+    }
+
+    fn slot_of(&self, name: str): i64 {
+        let total = self.slot_count()
+        let mut i = 0i64
+        while i < total {
+            if self.slot_name(i) == name {
+                return i
+            }
+            i = i + 1i64
+        }
+        return -1i64
+    }
+
+    fn set_focus(&mut self, name: str) {
+        if self.focused == "hex" && name != "hex" {
+            self.hex_typing = false
+            self.hex_text = self.shown_hex()
+        }
+        self.focused = name
+    }
+
+    /// 是否启用透明度条。
+    fn is_alpha(&self): bool {
+        return self.alpha
+    }
+
+    /// 启用透明度条（按钮显示 8 位 hex，面板多一条透明度条）。
+    fn set_alpha(&mut self, enabled: bool) {
+        self.alpha = enabled
+        self.hex_text = self.shown_hex()
+    }
+
+    /// 追加一个预设色（0xRRGGBB）。
+    fn add_preset(&mut self, rgb: i64) {
+        self.presets.push(rgb)
+    }
+
+    /// 预设数量。
+    fn preset_count(&self): i64 {
+        return self.presets.len() as i64
+    }
+
+    /// 第 `i` 个预设的 0xRRGGBB。
+    fn preset_color(&self, i: i64): i64 {
+        if i < 0i64 || i >= self.presets.len() as i64 {
+            return 0i64
+        }
+        return self.presets[i as usize]
+    }
+
+    /// 第 `i` 个预设的无障碍名称（大写 hex，启用透明度时带 FF）。
+    fn preset_name(&self, i: i64): str {
+        let rgb = self.preset_color(i)
+        let r = ((rgb >> 16i64) & 255i64) as f32 / 255.0f32
+        let g = ((rgb >> 8i64) & 255i64) as f32 / 255.0f32
+        let b = (rgb & 255i64) as f32 / 255.0f32
+        if self.alpha {
+            return format_hex_rgba(r, g, b, 1.0f32)
+        }
+        return format_hex_rgb(r, g, b)
+    }
+
+    /// 外部设置颜色（0xRRGGBB）；下一次交互时 HSV 从头按新颜色算。
+    fn set_color(&mut self, rgb: i64) {
+        let r = ((rgb >> 16i64) & 255i64) as f32 / 255.0f32
+        let g = ((rgb >> 8i64) & 255i64) as f32 / 255.0f32
+        let b = (rgb & 255i64) as f32 / 255.0f32
+        self.r = r
+        self.g = g
+        self.b = b
+        let hsv = rgb_to_hsv(r, g, b)
+        self.h = hsv.h
+        self.s = hsv.s
+        self.v = hsv.v
+        self.hsv_key = rgb_key(r, g, b)
+        self.opacity = self.a
+        if !self.hex_typing {
+            self.hex_text = self.shown_hex()
+        }
+    }
+
+    /// 外部设置颜色与透明度。
+    fn set_color_rgba(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.r = clamp_f(r, 0.0f32, 1.0f32)
+        self.g = clamp_f(g, 0.0f32, 1.0f32)
+        self.b = clamp_f(b, 0.0f32, 1.0f32)
+        self.a = clamp_f(a, 0.0f32, 1.0f32)
+        let hsv = rgb_to_hsv(self.r, self.g, self.b)
+        self.h = hsv.h
+        self.s = hsv.s
+        self.v = hsv.v
+        self.hsv_key = rgb_key(self.r, self.g, self.b)
+        self.opacity = self.a
+        if !self.hex_typing {
+            self.hex_text = self.shown_hex()
+        }
+    }
+
+    /// 当前颜色的 0xRRGGBB。
+    fn color_key(&self): i64 {
+        return rgb_key(self.r, self.g, self.b)
+    }
+
+    /// 当前颜色。
+    fn rgba(&self): Rgba {
+        return Rgba { r: self.r, g: self.g, b: self.b, a: self.a }
+    }
+
+    /// 当前透明度。
+    fn alpha_value(&self): f32 {
+        return self.a
+    }
+
+    /// 按钮上显示的 hex 文本（大写；启用透明度时 8 位）。
+    fn hex_code(&self): str {
+        if self.alpha {
+            return format_hex_rgba(self.r, self.g, self.b, self.a)
+        }
+        return format_hex_rgb(self.r, self.g, self.b)
+    }
+
+    /// 面板是否打开。
+    fn is_open(&self): bool {
+        return self.open
+    }
+
+    /// 打开面板：不改变颜色，也不计 changed。
+    fn open_panel(&mut self) {
+        self.changed = false
+        self.open = true
+        self.sync_hsv()
+        self.opacity = self.a
+        self.focused = ""
+        self.hex_typing = false
+        self.hex_text = self.shown_hex()
+    }
+
+    /// 关闭面板。
+    fn close_panel(&mut self) {
+        self.changed = false
+        self.open = false
+        self.focused = ""
+        self.hex_typing = false
+    }
+
+    /// 点按钮：关着就打开，开着就关闭。
+    fn click_button(&mut self) {
+        if self.open {
+            self.close_panel()
+        } else {
+            self.open_panel()
+        }
+    }
+
+    /// Escape：关闭面板且不改变颜色。
+    fn escape(&mut self) {
+        self.close_panel()
+    }
+
+    /// 最近一次操作是否真的改变了颜色。
+    fn changed(&self): bool {
+        return self.changed
+    }
+
+    /// 累计颜色变化次数。
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    /// 面板相对按钮底边的偏移：x = 13，y = 4 + 13。
+    fn panel_x(&self): f32 {
+        return color_picker_panel_pad()
+    }
+
+    /// 面板相对按钮底边的偏移 y。
+    fn panel_y(&self): f32 {
+        return color_picker_float_gap() + color_picker_panel_pad()
+    }
+
+    /// 当前焦点（空串表示无焦点）。
+    fn focused(&self): str {
+        return self.focused
+    }
+
+    /// 焦点槽位数。
+    fn focus_slot_count(&self): i64 {
+        return self.slot_count()
+    }
+
+    /// 焦点落在第几个槽位（-1 表示无）。
+    fn focus_index(&self): i64 {
+        if self.focused == "" {
+            return -1i64
+        }
+        return self.slot_of(self.focused)
+    }
+
+    /// 显式把焦点放到某个控件上。
+    fn focus(&mut self, name: str): bool {
+        if !self.open {
+            return false
+        }
+        if self.slot_of(name) < 0i64 {
+            return false
+        }
+        self.set_focus(name)
+        return true
+    }
+
+    /// Tab：移到下一个焦点槽位（循环）。
+    fn tab(&mut self) {
+        self.changed = false
+        if !self.open {
+            return
+        }
+        let total = self.slot_count()
+        if total <= 0i64 {
+            return
+        }
+        let idx = self.focus_index()
+        let mut next = 0i64
+        if idx >= 0i64 {
+            next = (idx + 1i64) % total
+        }
+        let name = self.slot_name(next)
+        self.set_focus(name)
+    }
+
+    /// Shift+Tab：移到上一个焦点槽位（循环）。
+    fn shift_tab(&mut self) {
+        self.changed = false
+        if !self.open {
+            return
+        }
+        let total = self.slot_count()
+        if total <= 0i64 {
+            return
+        }
+        let idx = self.focus_index()
+        let mut prev = total - 1i64
+        if idx >= 0i64 {
+            prev = (idx - 1i64 + total) % total
+        }
+        let name = self.slot_name(prev)
+        self.set_focus(name)
+    }
+
+    /// 焦点在预设按钮上时返回其下标，否则 -1。
+    fn focused_preset(&self): i64 {
+        let mut i = 0i64
+        while i < self.presets.len() as i64 {
+            if self.focused == "preset:" + to_string(i) {
+                return i
+            }
+            i = i + 1i64
+        }
+        return -1i64
+    }
+
+    /// 饱和度百分比（四舍五入）。
+    fn saturation_percent(&self): i64 {
+        return round_i(self.s * 100.0f32)
+    }
+
+    /// 亮度百分比（四舍五入）。
+    fn brightness_percent(&self): i64 {
+        return round_i(self.v * 100.0f32)
+    }
+
+    /// 区域的无障碍值，如 `"84%, 92%"`。
+    fn area_value(&self): str {
+        return to_string(self.saturation_percent()) + "%, " + to_string(self.brightness_percent()) + "%"
+    }
+
+    /// 色相值（度，0..360）。
+    fn hue_value(&self): f32 {
+        return self.h
+    }
+
+    /// 色相最大值。
+    fn hue_max(&self): f32 {
+        return 360.0f32
+    }
+
+    /// 透明度值（0..100）。
+    fn opacity_value(&self): f32 {
+        return self.opacity * 100.0f32
+    }
+
+    /// 透明度最大值。
+    fn opacity_max(&self): f32 {
+        return 100.0f32
+    }
+
+    /// 点击饱和度/亮度区域（坐标相对区域左上角）。
+    fn click_area(&mut self, x: f32, y: f32, w: f32, h: f32): bool {
+        self.changed = false
+        if !self.open || w <= 0.0f32 || h <= 0.0f32 {
+            return false
+        }
+        self.sync_hsv()
+        let ns = clamp_f(x / w, 0.0f32, 1.0f32)
+        let nv = clamp_f(1.0f32 - y / h, 0.0f32, 1.0f32)
+        if ns == self.s && nv == self.v {
+            return false
+        }
+        self.s = ns
+        self.v = nv
+        self.apply_touched()
+        return true
+    }
+
+    /// 点击色相条（0..1）。
+    fn click_hue(&mut self, at: f32, w: f32): bool {
+        self.changed = false
+        if !self.open || w <= 0.0f32 {
+            return false
+        }
+        self.sync_hsv()
+        let nh = clamp_f(at / w, 0.0f32, 1.0f32) * 360.0f32
+        if nh == self.h {
+            return false
+        }
+        self.h = nh
+        self.apply_touched()
+        return true
+    }
+
+    /// 点击透明度条（0..1）。
+    fn click_opacity(&mut self, at: f32, w: f32): bool {
+        self.changed = false
+        if !self.open || !self.alpha || w <= 0.0f32 {
+            return false
+        }
+        self.sync_hsv()
+        let na = clamp_f(at / w, 0.0f32, 1.0f32)
+        if na == self.opacity {
+            return false
+        }
+        self.opacity = na
+        self.apply_touched()
+        return true
+    }
+
+    /// 十六进制输入框里的文本。
+    fn hex_text(&self): str {
+        return self.hex_text
+    }
+
+    /// 输入框是否保留着用户正在敲的半截文本。
+    fn is_typing_hex(&self): bool {
+        return self.hex_typing
+    }
+
+    /// 在十六进制输入框里输入文本（替换整段内容）；能解析就立即改色。
+    fn type_hex(&mut self, text: str): bool {
+        self.changed = false
+        if !self.open {
+            return false
+        }
+        self.sync_hsv()
+        self.focused = "hex"
+        self.hex_typing = true
+        self.hex_text = text
+        match parse_hex(text) {
+            Option::Some(p) => {
+                let hsv = rgb_to_hsv(p.r, p.g, p.b)
+                self.h = hsv.h
+                self.s = hsv.s
+                self.v = hsv.v
+                if self.alpha && p.has_alpha {
+                    self.opacity = p.a
+                }
+                self.apply_touched()
+                return true
+            }
+            Option::None => {
+                return false
+            }
+        }
+    }
+
+    /// 选中第 `i` 个预设。
+    fn select_preset(&mut self, i: i64): bool {
+        self.changed = false
+        if !self.open || i < 0i64 || i >= self.presets.len() as i64 {
+            return false
+        }
+        self.sync_hsv()
+        let rgb = self.presets[i as usize]
+        let r = ((rgb >> 16i64) & 255i64) as f32 / 255.0f32
+        let g = ((rgb >> 8i64) & 255i64) as f32 / 255.0f32
+        let b = (rgb & 255i64) as f32 / 255.0f32
+        let hsv = rgb_to_hsv(r, g, b)
+        self.h = hsv.h
+        self.s = hsv.s
+        self.v = hsv.v
+        if self.alpha {
+            self.opacity = 1.0f32
+        }
+        self.apply_touched()
+        return true
+    }
+
+    /// 按一个键：Escape 关闭，Tab/Shift+Tab 移焦点，方向键/Home/End 动当前滑块，
+    /// Space/Enter 激活当前预设。返回是否处理了该键。
+    fn press_key(&mut self, key: str, shift: bool): bool {
+        self.changed = false
+        if !self.open {
+            return false
+        }
+        self.sync_hsv()
+        if key == "Escape" {
+            self.escape()
+            return true
+        }
+        if key == "Tab" {
+            if shift {
+                self.shift_tab()
+            } else {
+                self.tab()
+            }
+            return true
+        }
+        if key == "Space" || key == "Enter" {
+            let idx = self.focused_preset()
+            if idx >= 0i64 {
+                let _ = self.select_preset(idx)
+                return true
+            }
+            return false
+        }
+        if self.focused == "area" {
+            let step = if shift { 0.1f32 } else { 0.01f32 }
+            let mut ns = self.s
+            let mut nv = self.v
+            if key == "Left" {
+                ns = ns - step
+            }
+            if key == "Right" {
+                ns = ns + step
+            }
+            if key == "Up" {
+                nv = nv + step
+            }
+            if key == "Down" {
+                nv = nv - step
+            }
+            let cs = clamp_f(ns, 0.0f32, 1.0f32)
+            let cv = clamp_f(nv, 0.0f32, 1.0f32)
+            if cs == self.s && cv == self.v {
+                return false
+            }
+            self.s = cs
+            self.v = cv
+            self.apply_touched()
+            return true
+        }
+        if self.focused == "hue" {
+            let step = if shift { 10.0f32 } else { 1.0f32 } / 360.0f32
+            let mut x = self.h / 360.0f32
+            if key == "Left" || key == "Down" {
+                x = x - step
+            }
+            if key == "Right" || key == "Up" {
+                x = x + step
+            }
+            if key == "Home" {
+                x = 0.0f32
+            }
+            if key == "End" {
+                x = 1.0f32
+            }
+            let cx = clamp_f(x, 0.0f32, 1.0f32)
+            let nh = cx * 360.0f32
+            if nh == self.h {
+                return false
+            }
+            self.h = nh
+            self.apply_touched()
+            return true
+        }
+        if self.focused == "opacity" && self.alpha {
+            let step = if shift { 0.1f32 } else { 0.01f32 }
+            let mut x = self.opacity
+            if key == "Left" || key == "Down" {
+                x = x - step
+            }
+            if key == "Right" || key == "Up" {
+                x = x + step
+            }
+            if key == "Home" {
+                x = 0.0f32
+            }
+            if key == "End" {
+                x = 1.0f32
+            }
+            let cx = clamp_f(x, 0.0f32, 1.0f32)
+            if cx == self.opacity {
+                return false
+            }
+            self.opacity = cx
+            self.apply_touched()
+            return true
+        }
+        return false
+    }
+
+    /// 按钮的无障碍角色。
+    fn button_role(&self): str {
+        return "ComboBox"
+    }
+
+    /// 当前焦点的无障碍角色（空串表示无）。
+    fn focused_role(&self): str {
+        if self.focused == "area" || self.focused == "hue" || self.focused == "opacity" {
+            return "Slider"
+        }
+        if self.focused == "hex" {
+            return "TextInput"
+        }
+        if self.focused_preset() >= 0i64 {
+            return "Button"
+        }
+        return ""
+    }
+
+    /// 当前焦点的无障碍名称。
+    fn focused_label(&self): str {
+        if self.focused == "area" {
+            return "Saturation and brightness"
+        }
+        if self.focused == "hue" {
+            return "Hue"
+        }
+        if self.focused == "opacity" {
+            return "Opacity"
+        }
+        if self.focused == "hex" {
+            return self.hex_text
+        }
+        let idx = self.focused_preset()
+        if idx >= 0i64 {
+            return self.preset_name(idx)
+        }
+        return ""
+    }
+
+    /// 当前焦点的无障碍值。
+    fn focused_value(&self): str {
+        if self.focused == "area" {
+            return self.area_value()
+        }
+        if self.focused == "hue" {
+            return to_string(self.hue_value() as i64)
+        }
+        if self.focused == "opacity" {
+            return to_string(round_i(self.opacity * 100.0f32))
+        }
+        if self.focused == "hex" {
+            return self.hex_text
+        }
+        return ""
+    }
+}

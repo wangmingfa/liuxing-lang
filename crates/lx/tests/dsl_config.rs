@@ -1123,12 +1123,28 @@ fn main() {
 
 #[test]
 fn fragment_negative_cases() {
-    // 空片段 → LX0365
+    // 空片段：无上下文类型 → 交 sema 报 LX0252（提示标注 Vec<T>）
     check_error(
         "frag-empty",
         Some(FRAGMENT_CFG),
         "fn main() {\n    let v = frag``\n}\n",
-        "LX0365",
+        "LX0252",
+    );
+    // 空片段带类型标注/上下文 → 正常得到空 Vec
+    let empty_ok = r#"
+struct Node { tag: str, kids: Vec<Node> }
+fn a_new(): Node { Node { tag: "a", kids: Vec::new() } }
+fn b_new(): Node { Node { tag: "b", kids: Vec::new() } }
+fn take(xs: Vec<Node>): i64 { xs.len() as i64 }
+fn main() {
+    let v: Vec<Node> = frag``
+    println(to_string(v.len()))
+    println(to_string(take(frag``)))
+}
+"#;
+    assert_eq!(
+        run_ok("frag-empty-typed", Some(FRAGMENT_CFG), empty_ok),
+        "0\n0\n"
     );
     // 各根返回类型不同 → 交 sema LX0211（push 进 Vec 元素类型）
     let cfg = r#"

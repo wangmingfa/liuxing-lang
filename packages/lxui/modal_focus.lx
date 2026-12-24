@@ -1,0 +1,431 @@
+// 模态焦点（modal focus）状态机（对照 cpui 集成测试 modal_focus.rs）：
+// 对话框打开时提名一次焦点（focus_on_open 优先，其次默认按钮，其次首个可用控件），
+// 被提名项禁用或位于对话框之外时焦点落在无（启用后也不重试）；模态打开期间 Tab 只在
+// 最上层对话框内循环；在遮罩或面板内边距上按下不改变焦点；Enter 激活焦点按钮并区分
+// 确认（应用答案）与取消/关闭（dismissed）；关闭后焦点归还打开它的控件；嵌套对话框
+// 逐层归还；关闭后显式 focus 请求生效；背景 autofocus 在模态关闭后才落地；对话框
+// 位于手风琴/表格等嵌套布局中仍保留在无障碍树内。
+
+/// 无焦点下标。
+pub fn modal_focus_none(): i64 {
+    return -1i64
+}
+
+/// 可聚焦控件：名称、所属对话框（空串为背景）、禁用、autofocus、按钮角色、是否文本输入。
+pub struct ModalControl {
+    pub name: str,
+    pub dialog: str,
+    pub disabled: bool,
+    pub autofocus: bool,
+    /// "" 普通控件；"confirm" 确认按钮；"cancel"/"close" 取消或关闭按钮。
+    pub role: str,
+    pub text_input: bool,
+}
+
+/// 打开的对话框：key、打开它的控件下标、打开时提名的目标、默认按钮、是否已提名。
+pub struct ModalDialog {
+    pub key: str,
+    pub opener: i64,
+    pub focus_on_open: i64,
+    pub default_focus: i64,
+    pub nominated: bool,
+}
+
+/// 模态焦点状态：控件表、对话框栈、当前焦点与待处理请求、确认/取消计数。
+pub struct ModalFocusState {
+    pub controls: Vec<ModalControl>,
+    pub dialogs: Vec<ModalDialog>,
+    pub focus: i64,
+    pub confirmed: i64,
+    pub dismissed: i64,
+    pub closed_count: i64,
+    pub focus_returned: bool,
+    pub nominated_count: i64,
+}
+
+impl ModalFocusState {
+    fn new(): ModalFocusState {
+        return ModalFocusState {
+            controls: Vec::new(),
+            dialogs: Vec::new(),
+            focus: modal_focus_none(),
+            confirmed: 0i64,
+            dismissed: 0i64,
+            closed_count: 0i64,
+            focus_returned: false,
+            nominated_count: 0i64,
+        }
+    }
+
+    /// 注册可聚焦控件，返回其下标；dialog 为空串表示背景控件。
+    fn add_control(&mut self, name: str, dialog: str): i64 {
+        self.controls.push(ModalControl {
+            name: name,
+            dialog: dialog,
+            disabled: false,
+            autofocus: false,
+            role: "",
+            text_input: false,
+        })
+        return self.controls.len() as i64 as i64 - 1i64
+    }
+
+    fn index_of(&self, name: str): i64 {
+        let mut i = 0i64
+        while i < self.controls.len() as i64 {
+            if self.controls[i as usize].name == name {
+                return i
+            }
+            i = i + 1i64
+        }
+        return modal_focus_none()
+    }
+
+    fn set_disabled(&mut self, i: i64, on: bool) {
+        if i >= 0i64 && i < self.controls.len() as i64 {
+            self.controls[i as usize].disabled = on
+        }
+    }
+
+    fn set_autofocus(&mut self, i: i64, on: bool) {
+        if i >= 0i64 && i < self.controls.len() as i64 {
+            self.controls[i as usize].autofocus = on
+        }
+    }
+
+    fn set_role(&mut self, i: i64, role: str) {
+        if i >= 0i64 && i < self.controls.len() as i64 {
+            self.controls[i as usize].role = role
+        }
+    }
+
+    fn set_text_input(&mut self, i: i64, on: bool) {
+        if i >= 0i64 && i < self.controls.len() as i64 {
+            self.controls[i as usize].text_input = on
+        }
+    }
+
+    fn dialog_count(&self): i64 {
+        return self.dialogs.len() as i64
+    }
+
+    fn is_modal(&self): bool {
+        return self.dialogs.len() as i64 > 0i64
+    }
+
+    fn top_key(&self): str {
+        if self.dialogs.len() as i64 == 0i64 {
+            return ""
+        }
+        return self.dialogs[self.dialogs.len() as i64 as i64 - 1i64].key
+    }
+
+    fn focused_name(&self): str {
+        if self.focus < 0i64 || self.focus >= self.controls.len() as i64 {
+            return ""
+        }
+        return self.controls[self.focus as usize].name
+    }
+
+    fn focus_index(&self): i64 {
+        return self.focus
+    }
+
+    /// 打开对话框：记录打开它的控件；新对话框尚未提名焦点。
+    fn open_dialog(&mut self, key: str, opener_name: str) {
+        let opener = self.index_of(opener_name)
+        self.dialogs.push(ModalDialog {
+            key: key,
+            opener: opener,
+            focus_on_open: modal_focus_none(),
+            default_focus: modal_focus_none(),
+            nominated: false,
+        })
+    }
+
+    /// 当前最上层对话框的打开提名目标。
+    fn focus_on_open(&mut self, name: str) {
+        if self.dialogs.len() as i64 == 0i64 {
+            return
+        }
+        let i = self.index_of(name)
+        let top = self.dialogs.len() as i64 as i64 - 1i64
+        self.dialogs[top as usize].focus_on_open = i
+    }
+
+    /// 当前最上层对话框的默认按钮。
+    fn set_default_focus(&mut self, name: str) {
+        if self.dialogs.len() as i64 == 0i64 {
+            return
+        }
+        let i = self.index_of(name)
+        let top = self.dialogs.len() as i64 as i64 - 1i64
+        self.dialogs[top as usize].default_focus = i
+    }
+
+    fn in_scope(&self, i: i64, scope: str): bool {
+        if i < 0i64 || i >= self.controls.len() as i64 {
+            return false
+        }
+        return self.controls[i as usize].dialog == scope
+    }
+
+    fn first_enabled_in(&self, scope: str): i64 {
+        let mut i = 0i64
+        while i < self.controls.len() as i64 {
+            if self.controls[i as usize].dialog == scope && !self.controls[i as usize].disabled {
+                return i
+            }
+            i = i + 1i64
+        }
+        return modal_focus_none()
+    }
+
+    /// 布局结算：每个新打开的对话框提名一次焦点；无模态时落地背景 autofocus。
+    fn layout(&mut self) {
+        let mut d = 0i64
+        while d < self.dialogs.len() as i64 {
+            if !self.dialogs[d as usize].nominated {
+                let key = self.dialogs[d as usize].key
+                let mut target = self.dialogs[d as usize].focus_on_open
+                if target < 0i64 {
+                    target = self.dialogs[d as usize].default_focus
+                }
+                if target < 0i64 {
+                    target = self.first_enabled_in(key)
+                }
+                let mut valid = false
+                if self.in_scope(target, key) {
+                    if !self.controls[target as usize].disabled {
+                        valid = true
+                    }
+                }
+                if valid {
+                    self.focus = target
+                } else {
+                    self.focus = modal_focus_none()
+                }
+                self.dialogs[d as usize].nominated = true
+                self.nominated_count = self.nominated_count + 1i64
+            }
+            d = d + 1i64
+        }
+        if self.dialogs.len() as i64 == 0i64 {
+            self.apply_autofocus()
+        }
+    }
+
+    /// 背景 autofocus：模态关闭后把焦点交给首个可用的 autofocus 控件。
+    fn apply_autofocus(&mut self) {
+        if self.dialogs.len() as i64 > 0i64 {
+            return
+        }
+        let mut i = 0i64
+        while i < self.controls.len() as i64 {
+            if self.controls[i as usize].autofocus && !self.controls[i as usize].disabled && self.controls[i as usize].dialog == "" {
+                self.focus = i
+                return
+            }
+            i = i + 1i64
+        }
+    }
+
+    fn has_pending_autofocus(&self): bool {
+        let mut i = 0i64
+        while i < self.controls.len() as i64 {
+            if self.controls[i as usize].autofocus && !self.controls[i as usize].disabled && self.controls[i as usize].dialog == "" {
+                return true
+            }
+            i = i + 1i64
+        }
+        return false
+    }
+
+    /// 弹出最上层对话框（或指定 key 的对话框），归还焦点给打开它的控件，再落地背景 autofocus。
+    fn pop_dialog(&mut self, key: str) {
+        let mut at = -1i64
+        let mut i = self.dialogs.len() as i64 as i64 - 1i64
+        while i >= 0i64 {
+            if key == "" || self.dialogs[i as usize].key == key {
+                at = i
+                break
+            }
+            i = i - 1i64
+        }
+        if at < 0i64 {
+            return
+        }
+        let opener = self.dialogs[at].opener
+        let _ = self.dialogs.remove(at as usize)
+        self.closed_count = self.closed_count + 1i64
+        let mut returned = false
+        if opener >= 0i64 && opener < self.controls.len() as i64 && !self.controls[opener as usize].disabled {
+            self.focus = opener
+            returned = true
+        } else {
+            self.focus = modal_focus_none()
+        }
+        self.focus_returned = returned
+        self.apply_autofocus()
+    }
+
+    /// 关闭对话框（如保存后关闭），焦点归还打开者。
+    fn close_dialog(&mut self, key: str) {
+        self.pop_dialog(key)
+    }
+
+    /// 同帧关闭再打开同一个对话框：重新提名焦点。
+    fn reopen(&mut self, key: str, opener_name: str) {
+        let mut fon = modal_focus_none()
+        let mut def = modal_focus_none()
+        let mut i = 0i64
+        while i < self.dialogs.len() as i64 {
+            if self.dialogs[i as usize].key == key {
+                fon = self.dialogs[i as usize].focus_on_open
+                def = self.dialogs[i as usize].default_focus
+                break
+            }
+            i = i + 1i64
+        }
+        self.pop_dialog(key)
+        self.open_dialog(key, opener_name)
+        let top = self.dialogs.len() as i64 - 1i64
+        if top >= 0i64 {
+            self.dialogs[top as usize].focus_on_open = fon
+            self.dialogs[top as usize].default_focus = def
+        }
+    }
+
+    /// Escape：关闭最上层对话框并计为 dismissed。
+    fn escape(&mut self) {
+        if self.dialogs.len() as i64 == 0i64 {
+            return
+        }
+        self.dismissed = self.dismissed + 1i64
+        self.pop_dialog("")
+    }
+
+    /// 确认按钮：关闭最上层对话框并计为 confirmed（应用答案，不算 dismissed）。
+    fn confirm(&mut self) {
+        if self.dialogs.len() as i64 == 0i64 {
+            return
+        }
+        self.confirmed = self.confirmed + 1i64
+        self.pop_dialog("")
+    }
+
+    /// Enter：按焦点控件的角色确认或取消；返回被激活的控件名。
+    fn press_enter(&mut self): str {
+        if self.focus < 0i64 || self.focus >= self.controls.len() as i64 {
+            return ""
+        }
+        let name = self.controls[self.focus as usize].name
+        let role = self.controls[self.focus as usize].role
+        if role == "confirm" {
+            self.confirm()
+        } else {
+            if role == "cancel" || role == "close" {
+                self.escape()
+            }
+        }
+        return name
+    }
+
+    /// 显式 focus 请求：目标须在模态作用域内（无模态时是背景，有模态时是最上层对话框）且可用。
+    fn focus(&mut self, name: str): bool {
+        let i = self.index_of(name)
+        if i < 0i64 {
+            return false
+        }
+        let scope = self.top_key()
+        if !self.in_scope(i, scope) {
+            return false
+        }
+        if self.controls[i as usize].disabled {
+            return false
+        }
+        self.focus = i
+        return true
+    }
+
+    /// Tab：在当前作用域内移到下一个可用控件（循环）。
+    fn tab(&mut self): bool {
+        let scope = self.top_key()
+        let n = self.controls.len() as i64
+        if n == 0i64 {
+            return false
+        }
+        let start = if self.focus < 0i64 { -1i64 } else { self.focus }
+        let mut step = 1i64
+        while step <= n {
+            let mut j = start + step
+            if j >= n {
+                j = j - n
+            }
+            if self.in_scope(j, scope) && !self.controls[j as usize].disabled {
+                self.focus = j
+                return true
+            }
+            step = step + 1i64
+        }
+        return false
+    }
+
+    /// Shift+Tab：在当前作用域内移到上一个可用控件（循环）。
+    fn shift_tab(&mut self): bool {
+        let scope = self.top_key()
+        let n = self.controls.len() as i64
+        if n == 0i64 {
+            return false
+        }
+        let start = if self.focus < 0i64 { n } else { self.focus }
+        let mut step = 1i64
+        while step <= n {
+            let mut j = start - step
+            if j < 0i64 {
+                j = j + n
+            }
+            if self.in_scope(j, scope) && !self.controls[j as usize].disabled {
+                self.focus = j
+                return true
+            }
+            step = step + 1i64
+        }
+        return false
+    }
+
+    /// 在遮罩或面板内边距上按下：模态打开时焦点保持不变。
+    fn click_background(&mut self): bool {
+        return self.dialogs.len() as i64 > 0i64
+    }
+
+    /// 对话框（含嵌套在手风琴/表格中的）仍保留在无障碍树内。
+    fn in_access_tree(&self, name: str): bool {
+        let i = self.index_of(name)
+        if i < 0i64 {
+            return false
+        }
+        let dialog = self.controls[i as usize].dialog
+        if dialog == "" {
+            return true
+        }
+        let mut d = 0i64
+        while d < self.dialogs.len() as i64 {
+            if self.dialogs[d as usize].key == dialog {
+                return true
+            }
+            d = d + 1i64
+        }
+        return false
+    }
+
+    /// 无障碍树中可见的对话框数量。
+    fn a11y_dialog_count(&self): i64 {
+        return self.dialogs.len() as i64
+    }
+}
+
+/// 新建模态焦点状态。
+pub fn new_modal_focus_state(): ModalFocusState {
+    return ModalFocusState::new()
+}

@@ -1,0 +1,216 @@
+// 文本光标闪烁与失焦按键（caret / press）状态机（对照 cpui 集成测试 caret.rs）：
+// 文本输入聚焦即显示光标，之后每 0.53 秒亮暗交替；光标自身不逐帧请求重绘（按截止时间跳变）。
+// 输入字符、移动光标、开始/结束 IME 组合都立即显示光标并重启亮半周期；组合期间光标持续显示。
+// 窗口失焦隐藏光标且不闪烁，焦点恢复立即显示。按下拖动选区；窗口失焦清空按下/按下中/抬起并
+// 结束拖动，焦点恢复后移动指针不再拖动或改变选区（选区保留）。
+
+/// 光标亮/暗半周期（秒）。
+pub fn caret_blink(): f64 {
+    return 0.53f64
+}
+
+/// 光标闪烁状态。
+pub struct CaretState {
+    focused: bool,
+    window_focused: bool,
+    composing: bool,
+    shown: bool,
+    elapsed: f64,
+}
+
+/// 新建光标状态（未聚焦、窗口在前、不显示）。
+pub fn new_caret_state(): CaretState {
+    return CaretState {
+        focused: false,
+        window_focused: true,
+        composing: false,
+        shown: false,
+        elapsed: 0.0f64,
+    }
+}
+
+impl CaretState {
+    /// 输入获得焦点：立即显示光标并从亮半周期开始。
+    fn focus(&mut self) {
+        self.focused = true
+        self.shown = true
+        self.elapsed = 0.0f64
+    }
+
+    /// 输入失去焦点：隐藏光标。
+    fn blur(&mut self) {
+        self.focused = false
+        self.shown = false
+        self.elapsed = 0.0f64
+    }
+
+    /// 窗口焦点变化：失焦隐藏且不闪烁，恢复时若输入仍聚焦立即显示。
+    fn set_window_focused(&mut self, on: bool) {
+        if self.window_focused == on {
+            return
+        }
+        self.window_focused = on
+        if !on {
+            self.shown = false
+            self.elapsed = 0.0f64
+        } else if self.focused {
+            self.shown = true
+            self.elapsed = 0.0f64
+        }
+    }
+
+    /// IME 组合开始或结束：组合期间持续显示；结束时立即显示并重启亮半周期。
+    fn compose(&mut self, active: bool) {
+        self.composing = active
+        if self.focused && self.window_focused {
+            self.shown = true
+            self.elapsed = 0.0f64
+        }
+    }
+
+    /// 输入字符或移动光标：立即显示并重启亮半周期。
+    fn touch(&mut self) {
+        if self.focused && self.window_focused {
+            self.shown = true
+            self.elapsed = 0.0f64
+        }
+    }
+
+    /// 推进时间；返回光标显隐是否变化。
+    fn advance(&mut self, dt: f64): bool {
+        if !self.focused || !self.window_focused {
+            return false
+        }
+        if self.composing {
+            self.shown = true
+            self.elapsed = 0.0f64
+            return false
+        }
+        self.elapsed = self.elapsed + dt
+        if self.elapsed >= caret_blink() {
+            self.elapsed = self.elapsed - caret_blink()
+            self.shown = !self.shown
+            return true
+        }
+        return false
+    }
+
+    /// 光标此刻是否显示。
+    fn is_shown(&self): bool {
+        return self.shown
+    }
+
+    /// 是否正在 IME 组合。
+    fn is_composing(&self): bool {
+        return self.composing
+    }
+
+    /// 输入是否聚焦。
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    /// 窗口是否在前。
+    fn window_focused(&self): bool {
+        return self.window_focused
+    }
+
+    /// 光标自身是否要求立即再绘一帧（闪烁按截止时间，不逐帧请求）。
+    fn needs_repaint(&self): bool {
+        return false
+    }
+}
+
+/// 文本输入按下/拖动选区与窗口失焦清理状态。
+pub struct InputPressState {
+    down: bool,
+    pressed: bool,
+    released: bool,
+    dragging: bool,
+    anchor: i64,
+    caret: i64,
+}
+
+/// 新建按键状态（无按下、无选区）。
+pub fn new_input_press_state(): InputPressState {
+    return InputPressState {
+        down: false,
+        pressed: false,
+        released: false,
+        dragging: false,
+        anchor: 0i64,
+        caret: 0i64,
+    }
+}
+
+impl InputPressState {
+    /// 在文本位置 `at` 按下：开始拖动选区。
+    fn press(&mut self, at: i64) {
+        self.down = true
+        self.pressed = true
+        self.released = false
+        self.dragging = true
+        self.anchor = at
+        self.caret = at
+    }
+
+    /// 指针移到 `at`：拖动中才更新选区末端。
+    fn move_to(&mut self, at: i64) {
+        if self.dragging {
+            self.caret = at
+        }
+    }
+
+    /// 在 `at` 松开：结束拖动。
+    fn release(&mut self, at: i64) {
+        if self.down {
+            self.caret = at
+            self.down = false
+            self.released = true
+            self.dragging = false
+        }
+    }
+
+    /// 窗口失焦：清空按下/按下中/抬起并结束拖动，选区保留。
+    fn window_blur(&mut self) {
+        self.down = false
+        self.pressed = false
+        self.released = false
+        self.dragging = false
+    }
+
+    /// 是否仍按着。
+    fn is_down(&self): bool {
+        return self.down
+    }
+
+    /// 是否有按下事件。
+    fn was_pressed(&self): bool {
+        return self.pressed
+    }
+
+    /// 是否有抬起事件。
+    fn was_released(&self): bool {
+        return self.released
+    }
+
+    /// 是否在拖动选区。
+    fn is_dragging(&self): bool {
+        return self.dragging
+    }
+
+    /// 选区起点。
+    fn anchor(&self): i64 {
+        return self.anchor
+    }
+
+    /// 选区末端（光标）。
+    fn caret(&self): i64 {
+        return self.caret
+    }
+
+    /// 是否有非空选区。
+    fn has_selection(&self): bool {
+        return self.anchor != self.caret
+    }
+}

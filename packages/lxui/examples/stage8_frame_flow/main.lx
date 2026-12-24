@@ -1,0 +1,277 @@
+// lxui 阶段 8 测试移植：帧流程与交互状态机
+// （对照 cpui frame.rs：the_presented_frame_reflects_state_changed_by_its_input /
+//  clicks_in_a_row_are_counted_until_a_pause /
+//  keyboard_and_assistive_clicks_count_one_even_after_a_double_click /
+//  hovering_a_text_input_shows_the_text_cursor /
+//  secondary_click_opens_a_menu_that_closes_on_choice /
+//  a_middle_click_is_released_on_the_widget_it_was_pressed_on /
+//  arrow_keys_and_enter_choose_a_menu_item /
+//  always_on_top_requests_reach_the_frame_they_were_made_in /
+//  focus_and_attention_requests_reach_the_frame_they_were_made_in /
+//  a_title_and_badge_set_every_frame_reach_the_window_when_they_change /
+//  dropped_files_and_fullscreen_requests_pass_through /
+//  dragging_the_scrollbar_scrolls_the_list /
+//  wakers_quit_and_title_reach_the_window_layer /
+//  rows_scroll_sideways_with_either_wheel_axis）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_frame_flow/main.lx
+
+use lxui::frame_flow::AlwaysOnTopState
+use lxui::frame_flow::AttentionState
+use lxui::frame_flow::ClickCounterState
+use lxui::frame_flow::CursorState
+use lxui::frame_flow::DropState
+use lxui::frame_flow::MenuState
+use lxui::frame_flow::ScrollbarState
+use lxui::frame_flow::StripScrollState
+use lxui::frame_flow::TitleBadgeState
+use lxui::frame_flow::WakerState
+use lxui::frame_flow::new_always_on_top_state
+use lxui::frame_flow::new_attention_state
+use lxui::frame_flow::new_click_counter_state
+use lxui::frame_flow::new_cursor_state
+use lxui::frame_flow::new_drop_state
+use lxui::frame_flow::new_menu_state
+use lxui::frame_flow::new_scrollbar_state
+use lxui::frame_flow::new_strip_scroll_state
+use lxui::frame_flow::new_title_badge_state
+use lxui::frame_flow::new_waker_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("frame_flow check failed: " + what)
+    }
+}
+
+fn same_opt_bool(o: &Option<bool>, want: bool): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("some bool") == want
+}
+
+fn none_opt_bool(o: &Option<bool>): bool {
+    return o.is_none()
+}
+
+fn same_opt_str(o: &Option<str>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("some text") == want
+}
+
+fn none_opt_str(o: &Option<str>): bool {
+    return o.is_none()
+}
+
+fn same_att(o: &Option<Option<str>>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    let inner = o.expect("outer")
+    if inner.is_none() {
+        return false
+    }
+    return inner.expect("inner") == want
+}
+
+fn cancel_att(o: &Option<Option<str>>): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("outer").is_none()
+}
+
+fn none_att(o: &Option<Option<str>>): bool {
+    return o.is_none()
+}
+
+fn same_opt_opt(o: &Option<Option<str>>, want: str): bool {
+    if o.is_none() {
+        return false
+    }
+    let inner = o.expect("outer")
+    if inner.is_none() {
+        return false
+    }
+    return inner.expect("inner") == want
+}
+
+fn cancel_opt_opt(o: &Option<Option<str>>): bool {
+    if o.is_none() {
+        return false
+    }
+    return o.expect("outer").is_none()
+}
+
+fn none_opt_opt(o: &Option<Option<str>>): bool {
+    return o.is_none()
+}
+
+fn main() {
+    // 1. 同帧标题反映本帧输入改变的状态。
+    let mut counter = new_click_counter_state()
+    counter.click_at()
+    check(counter.count() == 1i64 && counter.heading() == "计数 1", "heading reflects release frame")
+
+    // 2. 连续点击计数直到停顿。
+    let mut counter = new_click_counter_state()
+    counter.advance(0.0)
+    counter.click_at()
+    counter.advance(200.0)
+    counter.click_at()
+    counter.advance(200.0)
+    counter.click_at()
+    counter.advance(600.0)
+    counter.click_at()
+    let runs = counter.runs()
+    check(runs.len() == 4usize, "four clicks recorded")
+    check(runs[0] == 1i64 && runs[1] == 2i64 && runs[2] == 3i64 && runs[3] == 1i64, "runs 1,2,3,1")
+    check(counter.count() == 4i64 && counter.double() == 1i64, "only second is double click")
+
+    // 3. 键盘与辅助点击在双击之后仍只计一次。
+    let mut counter = new_click_counter_state()
+    counter.click_at()
+    counter.click_at()
+    counter.assistive_click()
+    counter.key_space()
+    let runs = counter.runs()
+    check(runs[0] == 1i64 && runs[1] == 2i64 && runs[2] == 1i64 && runs[3] == 1i64, "assistive and space count one")
+    check(counter.double() == 1i64, "double count stays one")
+
+    // 4. 悬停文本输入显示文本光标。
+    let mut cursor = new_cursor_state()
+    check(cursor.cursor() == "Default", "default cursor")
+    check(!cursor.pointer_grabbed(), "not grabbed")
+    cursor.hover_text_input()
+    check(cursor.cursor() == "Text", "text input shows text cursor")
+
+    // 5. 次要点击打开菜单，选择后关闭。
+    let mut menu = new_menu_state()
+    menu.secondary_click_at(100.0, 50.0)
+    check(menu.is_open(), "menu opens")
+    check(menu.menu_x() == 100.0 && menu.menu_y() == 50.0, "menu at pointer")
+    let my1 = menu.menu_y1()
+    menu.click_at(120.0, my1 - 12.0)
+    check(same_opt_str(&menu.choice(), "删除"), "second item chosen")
+    check(!menu.is_open(), "menu closes after choice")
+    check(counter.count() == 4i64, "button below not clicked")
+
+    // 6. 中键在按下的控件上松开才计数。
+    let mut counter = new_click_counter_state()
+    counter.middle_press_at(true)
+    counter.middle_release_at(true)
+    counter.middle_press_at(true)
+    counter.middle_release_at(false)
+    check(counter.middle() == 1i64 && counter.count() == 0i64, "middle released on pressed widget")
+
+    // 7. 方向键与 Enter 选择菜单项。
+    let mut menu = new_menu_state()
+    menu.secondary_click_at(100.0, 50.0)
+    menu.key_down()
+    menu.key_down()
+    menu.key_enter()
+    check(same_opt_str(&menu.choice(), "删除"), "second item chosen by keyboard")
+    check(!menu.is_open(), "menu closed by enter")
+
+    // 8. 置顶请求同帧到达且只发一次。
+    let mut pin = new_always_on_top_state()
+    check(none_opt_bool(&pin.frame()), "no request initially")
+    pin.set_always_on_top(true)
+    check(same_opt_bool(&pin.frame(), true), "request reaches its frame")
+    check(none_opt_bool(&pin.frame()), "sent once")
+    pin.set_always_on_top(false)
+    check(same_opt_bool(&pin.frame(), false), "unpin reaches its frame")
+
+    // 9. 焦点与注意请求同帧到达。
+    let mut attention = new_attention_state()
+    check(none_att(&attention.frame_attention()) && !attention.frame_focus(), "idle has no requests")
+    attention.request_attention("Critical")
+    check(same_att(&attention.frame_attention(), "Critical"), "critical reaches its frame")
+    check(!attention.frame_focus(), "focus not requested")
+    check(none_att(&attention.frame_attention()), "attention sent once")
+    attention.request_attention("Informational")
+    attention.cancel_attention()
+    attention.focus_window()
+    check(cancel_att(&attention.frame_attention()), "last attention request wins")
+    check(attention.frame_focus(), "focus reaches its frame")
+    check(!attention.frame_focus(), "focus sent once")
+
+    // 10. 标题与徽标每帧设置，变化才送达。
+    let mut tb = new_title_badge_state()
+    tb.set_title("Inbox (3)")
+    tb.set_badge(3i64)
+    check(same_opt_str(&tb.frame_title(), "Inbox (3)"), "first title sent")
+    check(same_opt_opt(&tb.frame_badge(), "3"), "first badge sent")
+    tb.set_title("Inbox (3)")
+    tb.set_badge(3i64)
+    check(none_opt_str(&tb.frame_title()), "unchanged title not sent")
+    check(none_opt_opt(&tb.frame_badge()), "unchanged badge not sent")
+    tb.set_title("Inbox (12)")
+    tb.set_badge(12i64)
+    check(same_opt_str(&tb.frame_title(), "Inbox (12)"), "longer title sent")
+    check(same_opt_opt(&tb.frame_badge(), "12"), "longer badge sent")
+    tb.set_title("Inbox (1)")
+    tb.set_badge(1i64)
+    check(same_opt_str(&tb.frame_title(), "Inbox (1)"), "shorter title sent")
+    check(same_opt_opt(&tb.frame_badge(), "1"), "shorter badge sent")
+    tb.set_title("Inbox (0)")
+    tb.clear_badge()
+    check(same_opt_str(&tb.frame_title(), "Inbox (0)"), "zero title sent")
+    check(cancel_opt_opt(&tb.frame_badge()), "badge cleared once")
+    tb.set_title("Inbox (0)")
+    tb.clear_badge()
+    check(none_opt_opt(&tb.frame_badge()), "cleared badge not sent again")
+
+    // 11. 拖放文件与全屏请求。
+    let mut drop = new_drop_state()
+    drop.set_file_hover(true)
+    drop.frame()
+    check(drop.app_hovering(), "files hovering reported")
+    check(none_opt_bool(&drop.last_fullscreen()), "hovering does not request fullscreen")
+    drop.set_file_hover(false)
+    drop.drop_file("/tmp/a.txt")
+    drop.frame()
+    let files = drop.app_files()
+    check(files.len() == 1usize && files[0] == "/tmp/a.txt", "dropped file reported")
+    check(same_opt_bool(&drop.last_fullscreen(), true), "dropped file requests fullscreen")
+    drop.drop_text("hi")
+    drop.frame()
+    check(drop.app_text().len() == 1usize && drop.app_text()[0] == "hi", "dropped text reported")
+    drop.frame()
+    check(drop.app_files().len() == 1usize, "dropped files reported for one frame")
+    check(drop.app_text().len() == 1usize, "dropped text reported for one frame")
+
+    // 12. 拖拽滚动条滚动列表。
+    let mut bar = new_scrollbar_state()
+    let right = bar.right()
+    let top = bar.track_top()
+    bar.move_to(right - 5.0, top + 6.0)
+    check(bar.is_grabbed(), "scrollbar handles its own drag")
+    bar.press()
+    check(bar.first_row() == 0i64, "starts at first row")
+    bar.move_to(right - 5.0, top + 6.0 + 38.0)
+    check(bar.first_row() >= 480i64 && bar.first_row() <= 560i64, "drag scrolls just over halfway")
+
+    // 13. 唤醒、退出与标题到达窗口层。
+    let mut waker = new_waker_state()
+    waker.wake()
+    waker.quit()
+    waker.frame()
+    check(waker.woken() >= 1i64, "waker called")
+    check(waker.frame_quit(), "quit reaches its frame")
+    let title = waker.frame_title()
+    check(same_opt_str(&title, "第 1 帧"), "title reaches its frame")
+    waker.frame()
+    check(!waker.frame_quit(), "quit reported for one frame")
+
+    // 14. 横向滚轮两轴滚动。
+    let mut strip = new_strip_scroll_state()
+    check(strip.first_x() == 20.0, "starts at 20")
+    strip.scroll_at(150.0, 0.0)
+    check(strip.first_x() == -130.0, "horizontal wheel scrolls")
+    strip.scroll_at(0.0, 1000.0)
+    check(strip.first_x() == 20.0 - 690.0, "vertical wheel scrolls sideways up to max")
+
+    println("frame_flow=ok")
+}

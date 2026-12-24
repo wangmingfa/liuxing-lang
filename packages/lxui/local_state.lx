@@ -1,0 +1,139 @@
+// 控件局部状态存储（widget local state）状态机（对照 cpui 集成测试 local.rs）：
+// 同一帧里按 key 读取或写入的局部值跨帧保留，每个控件实例用自己的 key 互不干扰；帧开始时
+// 所有条目视为“本帧未声明”，帧内再次读取/声明即标记为已声明；帧末丢弃未声明条目并对其
+// Drop 守卫计数一次，下一帧不再重复丢弃。读取不存在的 key 时用初值创建并声明。
+
+/// 控件局部状态存储。
+pub struct LocalStore {
+    keys: Vec<str>,
+    values: Vec<i64>,
+    declared: Vec<bool>,
+    guards: Vec<bool>,
+    drops: i64,
+}
+
+/// 新建空的局部状态存储。
+pub fn new_local_store(): LocalStore {
+    return LocalStore {
+        keys: Vec::new(),
+        values: Vec::new(),
+        declared: Vec::new(),
+        guards: Vec::new(),
+        drops: 0i64,
+    }
+}
+
+impl LocalStore {
+    fn find(&self, key: str): i64 {
+        let mut i = 0usize
+        while i < self.keys.len() {
+            if self.keys[i] == key {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    /// 帧开始：所有条目先视为未声明。
+    fn begin_frame(&mut self) {
+        let mut i = 0usize
+        while i < self.declared.len() {
+            self.declared[i] = false
+            i = i + 1usize
+        }
+    }
+
+    /// 读取局部值；不存在时以 `init` 创建。读取即声明本帧使用。
+    fn local(&mut self, key: str, init: i64): i64 {
+        let idx = self.find(key)
+        if idx >= 0i64 {
+            self.declared[idx as usize] = true
+            return self.values[idx as usize]
+        }
+        self.keys.push(key)
+        self.values.push(init)
+        self.declared.push(true)
+        self.guards.push(false)
+        return init
+    }
+
+    /// 声明一个带 Drop 守卫的局部值（不存在时以 `init` 创建）。
+    fn local_guard(&mut self, key: str, init: i64): i64 {
+        let idx = self.find(key)
+        if idx >= 0i64 {
+            self.declared[idx as usize] = true
+            self.guards[idx as usize] = true
+            return self.values[idx as usize]
+        }
+        self.keys.push(key)
+        self.values.push(init)
+        self.declared.push(true)
+        self.guards.push(true)
+        return init
+    }
+
+    /// 写入已存在条目的值。
+    fn set(&mut self, key: str, value: i64) {
+        let idx = self.find(key)
+        if idx >= 0i64 {
+            self.values[idx as usize] = value
+        }
+    }
+
+    /// 读取并加上增量后写回（不存在时以 `init` 创建再加增量）。
+    fn local_add(&mut self, key: str, init: i64, delta: i64): i64 {
+        let cur = self.local(key, init)
+        let next = cur + delta
+        self.set(key, next)
+        return next
+    }
+
+    /// 帧结束：丢弃本帧未声明的条目，带守卫的条目计入丢弃次数。
+    fn end_frame(&mut self) {
+        let mut nk: Vec<str> = Vec::new()
+        let mut nv: Vec<i64> = Vec::new()
+        let mut nd: Vec<bool> = Vec::new()
+        let mut ng: Vec<bool> = Vec::new()
+        let mut i = 0usize
+        while i < self.keys.len() {
+            if self.declared[i] {
+                nk.push(self.keys[i])
+                nv.push(self.values[i])
+                nd.push(self.declared[i])
+                ng.push(self.guards[i])
+            } else if self.guards[i] {
+                self.drops = self.drops + 1i64
+            }
+            i = i + 1usize
+        }
+        self.keys = nk
+        self.values = nv
+        self.declared = nd
+        self.guards = ng
+    }
+
+    /// 当前保留的条目数。
+    fn count(&self): i64 {
+        return self.keys.len() as i64
+    }
+
+    /// 是否存在该 key。
+    fn has(&self, key: str): bool {
+        return self.find(key) >= 0i64
+    }
+
+    /// 读取已存在条目的值（不存在返回 -1）。
+    fn value(&self, key: str): i64 {
+        let idx = self.find(key)
+        if idx >= 0i64 {
+            return self.values[idx as usize]
+        }
+        return -1i64
+    }
+
+    /// 累计丢弃的守卫数。
+    fn drops(&self): i64 {
+        return self.drops
+    }
+}

@@ -9,6 +9,7 @@ use @event::key_equals
 use @event::CalendarMemo
 use @layout::LayoutTree
 use @geom::Rect
+use @id::Id
 use @submenu::MenuNode
 use @calendar::CalendarState
 use @calendar::Date
@@ -312,6 +313,392 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
     w.menu_toggled = copy_s(&state.menu_toggled)
 }
 
+fn bar_title_label(w: &Widget, k: usize): str {
+    match &w.children[k].content {
+        Content::Menu { label } => { return copy_s(&label) },
+        _ => {}
+    }
+    return ""
+}
+
+fn bar_title_id(id: u64, k: usize): u64 {
+    return Id::from_raw(id).with_usize(k).raw
+}
+
+fn bar_item_id(id: u64, j: usize): u64 {
+    return Id::from_raw(id).with_str("menu").with_usize(j).raw
+}
+
+fn bar_last_enabled(items: &Vec<MenuNode>): str {
+    let mut i: usize = items.len()
+    while i > 0 {
+        i = i - 1
+        if items[i].enabled { return copy_s(&items[i].label) }
+    }
+    return ""
+}
+
+/// 菜单栏面板几何（逻辑坐标）：锚定在展开标题下方，宽 144、行高 24。
+pub fn menu_bar_panel_rect(bar: &Rect, title: &Rect, rows: usize): Rect {
+    return Rect { x: title.x, y: bar.bottom() + 2.0f32, width: 144.0f32, height: (rows as f32) * 24.0f32 }
+}
+
+/// 菜单栏面板第 `row` 行的矩形（逻辑坐标）。
+pub fn menu_bar_row_rect(panel: &Rect, row: usize): Rect {
+    return Rect { x: panel.x, y: panel.y + (row as f32) * 24.0f32, width: panel.width, height: 24.0f32 }
+}
+
+/// 顶栏多菜单条路由（对照 cpui `menu_bar.rs`）：点击标题开合、已展开时悬停/直接点击
+/// 其他标题切换、左右键循环并跳过禁用标题、Escape/外部点击关闭、Tab 聚焦后 Down/Up
+/// 键盘打开并选择，切换菜单时焦点回到新标题（下一次 Down 落在新菜单首项）。
+fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, tree: &LayoutTree, kid_nodes: &Vec<u32>) {
+    let mut is_bar = false
+    match &w.content {
+        Content::MenuBar => { is_bar = true },
+        _ => {}
+    }
+    if !is_bar { return }
+    let active = opt_is(&state.menu_id, id)
+    let nkids = w.children.len()
+    if !active {
+        w.menu_open = Vec::new()
+        w.menu_focus = ""
+        w.menu_chosen = copy_s(&state.menu_chosen)
+        w.menu_toggled = copy_s(&state.menu_toggled)
+        let mut k: usize = 0
+        while k < nkids {
+            w.children[k].menu_open = Vec::new()
+            k = k + 1
+        }
+        if w.disabled { return }
+        // 点击标题打开（鼠标打开焦点停在标题，不预选面板项）。
+        let mut clicked_k: i64 = -1i64
+        if state.clicked {
+            let mut k: usize = 0
+            while k < nkids {
+                if bar_title_label(& * w, k).len() > 0usize && opt_is(&state.click_id, bar_title_id(id, k)) {
+                    clicked_k = k as i64
+                }
+                k = k + 1
+            }
+        }
+        if clicked_k >= 0i64 {
+            let k = clicked_k as usize
+            if !w.children[k].disabled {
+                let lbl = bar_title_label(& * w, k)
+                state.menu_id = Option::Some(id)
+                let mut open: Vec<str> = Vec::new()
+                open.push(lbl)
+                state.menu_open = open
+                state.menu_focus = copy_s(&state.menu_open[0usize])
+                w.menu_open = copy_vec(&state.menu_open)
+                w.menu_focus = copy_s(&state.menu_focus)
+                w.children[k].menu_open = copy_vec(&state.menu_open)
+            }
+            return
+        }
+        // 键盘打开：菜单栏（或标题）聚焦时 Down 打开首个可用菜单并预选首项，Up 打开末个。
+        let mut focused = opt_is(&state.focus, id)
+        if !focused {
+            let mut k: usize = 0
+            while k < nkids {
+                if opt_is(&state.focus, bar_title_id(id, k)) { focused = true }
+                k = k + 1
+            }
+        }
+        if focused && state.key_down {
+            let mut dir: i64 = 0i64
+            match &state.last_key {
+                Option::Some(k) => {
+                    match k {
+                        Key::Down => { dir = 1i64 },
+                        Key::Up => { dir = -1i64 },
+                        _ => {}
+                    }
+                }
+                Option::None => {}
+            }
+            if dir != 0i64 {
+                let mut target: i64 = -1i64
+                if dir > 0i64 {
+                    let mut k: usize = 0
+                    while k < nkids {
+                        if target < 0i64 && bar_title_label(& * w, k).len() > 0usize && !w.children[k].disabled {
+                            target = k as i64
+                        }
+                        k = k + 1
+                    }
+                } else {
+                    let mut k: usize = nkids
+                    while k > 0 {
+                        k = k - 1
+                        if target < 0i64 && bar_title_label(& * w, k).len() > 0usize && !w.children[k].disabled {
+                            target = k as i64
+                        }
+                    }
+                }
+                if target >= 0i64 {
+                    let k = target as usize
+                    let lbl = bar_title_label(& * w, k)
+                    state.menu_id = Option::Some(id)
+                    let mut open: Vec<str> = Vec::new()
+                    open.push(lbl)
+                    state.menu_open = open
+                    let items = copy_nodes(&w.children[k].menu_items)
+                    if dir > 0i64 {
+                        state.menu_focus = first_enabled(&items)
+                    } else {
+                        state.menu_focus = bar_last_enabled(&items)
+                    }
+                    w.menu_open = copy_vec(&state.menu_open)
+                    w.menu_focus = copy_s(&state.menu_focus)
+                    w.children[k].menu_open = copy_vec(&state.menu_open)
+                    claim(&mut * state, if dir > 0i64 { Key::Down } else { Key::Up })
+                }
+            }
+        }
+        return
+    }
+    // 激活：open[0] 为展开的标题。
+    let open = copy_vec(&state.menu_open)
+    if open.len() == 0usize {
+        state.menu_id = Option::None
+        w.menu_open = Vec::new()
+        return
+    }
+    let title = copy_s(&open[0usize])
+    let mut tidx: i64 = -1i64
+    let mut k: usize = 0
+    while k < nkids {
+        if bar_title_label(& * w, k) == title { tidx = k as i64 }
+        k = k + 1
+    }
+    if tidx < 0i64 || w.children[tidx as usize].disabled || w.disabled {
+        state.menu_id = Option::None
+        state.menu_open = Vec::new()
+        state.menu_focus = ""
+        w.menu_open = Vec::new()
+        w.menu_focus = ""
+        let mut k2: usize = 0
+        while k2 < nkids {
+            w.children[k2].menu_open = Vec::new()
+            k2 = k2 + 1
+        }
+        return
+    }
+    let ti = tidx as usize
+    let items = copy_nodes(&w.children[ti].menu_items)
+    let mut panel: Vec<MenuNode> = Vec::new()
+    let okp = menu_panel(&items, &open, &mut panel)
+    let depth = open.len()
+    let mut anchor_x = rect.x
+    if ti < kid_nodes.len() {
+        anchor_x = tree.nodes[kid_nodes[ti] as usize].rect.x
+    }
+    let px0 = anchor_x + ((depth - 1usize) as f32) * 148.0f32
+    let py0 = rect.bottom() + 2.0f32
+    let mut row: i64 = -1i64
+    if okp && state.px >= px0 && state.px < px0 + 144.0f32 && state.py >= py0 {
+        let ri = ((state.py - py0) / 24.0f32) as i64
+        if ri >= 0i64 && ri < panel.len() as i64 { row = ri }
+    }
+    if state.clicked {
+        // 标题点击：同标题关闭，不同标题直接切换（无需先悬停）。
+        let mut ck: i64 = -1i64
+        let mut k: usize = 0
+        while k < nkids {
+            if bar_title_label(& * w, k).len() > 0usize && opt_is(&state.click_id, bar_title_id(id, k)) {
+                ck = k as i64
+            }
+            k = k + 1
+        }
+        if ck >= 0i64 {
+            let k = ck as usize
+            if !w.children[k].disabled {
+                let lbl = bar_title_label(& * w, k)
+                if lbl == title {
+                    state.menu_id = Option::None
+                    state.menu_open = Vec::new()
+                    state.menu_focus = ""
+                } else {
+                    let mut no: Vec<str> = Vec::new()
+                    no.push(lbl)
+                    state.menu_open = no
+                    state.menu_focus = copy_s(&state.menu_open[0usize])
+                }
+            }
+        } else {
+            // 面板项点击（含无障碍 Click 合成 id）。
+            let mut hit: i64 = -1i64
+            let mut j: usize = 0
+            while j < panel.len() {
+                if opt_is(&state.click_id, bar_item_id(id, j)) {
+                    hit = j as i64
+                }
+                j = j + 1
+            }
+            if hit < 0i64 && row >= 0i64 { hit = row }
+            if hit >= 0i64 && hit < panel.len() as i64 {
+                let lbl = copy_s(&panel[hit as usize].label)
+                menu_choose(&mut * state, &items, &lbl, &panel)
+            } else if !opt_is(&state.click_id, id) && !inside(rect, state.px, state.py) {
+                state.menu_id = Option::None
+                state.menu_open = Vec::new()
+                state.menu_focus = ""
+            }
+        }
+    } else if state.moved {
+        // 悬停另一标题切换菜单（禁用标题不动作）；悬停面板行移动焦点/展开子菜单。
+        let mut switched = false
+        let mut k: usize = 0
+        while k < nkids {
+            let lbl = bar_title_label(& * w, k)
+            if lbl.len() > 0usize && !w.children[k].disabled && lbl != title && k < kid_nodes.len() {
+                let tr = tree.nodes[kid_nodes[k] as usize].rect
+                if inside(&tr, state.px, state.py) {
+                    let mut no: Vec<str> = Vec::new()
+                    no.push(lbl)
+                    state.menu_open = no
+                    state.menu_focus = copy_s(&state.menu_open[0usize])
+                    switched = true
+                }
+            }
+            k = k + 1
+        }
+        if !switched && row >= 0i64 {
+            let lbl = copy_s(&panel[row as usize].label)
+            menu_hover(&mut * state, &items, &lbl, &panel)
+        }
+    }
+    // 指针处理可能切换/关闭菜单，重新取当前展开标题与面板再处理键盘。
+    let open_b = copy_vec(&state.menu_open)
+    if open_b.len() > 0usize {
+        let title_b = copy_s(&open_b[0usize])
+        let mut tidx_b: i64 = -1i64
+        let mut k: usize = 0
+        while k < nkids {
+            if bar_title_label(& * w, k) == title_b { tidx_b = k as i64 }
+            k = k + 1
+        }
+        if tidx_b >= 0i64 {
+            let items_b = copy_nodes(&w.children[tidx_b as usize].menu_items)
+            let mut panel_b: Vec<MenuNode> = Vec::new()
+            let _okb = menu_panel(&items_b, &open_b, &mut panel_b)
+            if state.key_down {
+                let mut kk: i64 = 0i64
+                match &state.last_key {
+                    Option::Some(k) => {
+                        match k {
+                            Key::Escape => { kk = 1i64 },
+                            Key::Down => { kk = 2i64 },
+                            Key::Up => { kk = 3i64 },
+                            Key::Right => { kk = 4i64 },
+                            Key::Left => { kk = 5i64 },
+                            Key::Enter => { kk = 6i64 },
+                            _ => {}
+                        }
+                    }
+                    Option::None => {}
+                }
+                if kk == 1i64 {
+                    state.menu_id = Option::None
+                    state.menu_open = Vec::new()
+                    state.menu_focus = ""
+                    claim(&mut * state, Key::Escape)
+                } else if kk == 4i64 || kk == 5i64 {
+                    let cur = tidx_b as usize
+                    let step: i64 = if kk == 4i64 { 1i64 } else { -1i64 }
+                    let mut ni: i64 = cur as i64
+                    let mut tries: usize = 0
+                    while tries < nkids {
+                        ni = ni + step
+                        if ni < 0i64 { ni = (nkids as i64) - 1i64 }
+                        if ni >= nkids as i64 { ni = 0i64 }
+                        let cand = ni as usize
+                        if cand != cur && bar_title_label(& * w, cand).len() > 0usize && !w.children[cand].disabled {
+                            break
+                        }
+                        tries = tries + 1
+                    }
+                    if ni >= 0i64 && ni < nkids as i64 && (ni as usize) != cur {
+                        let cand = ni as usize
+                        let lbl = bar_title_label(& * w, cand)
+                        if lbl.len() > 0usize && !w.children[cand].disabled {
+                            let mut no: Vec<str> = Vec::new()
+                            no.push(lbl)
+                            state.menu_open = no
+                            state.menu_focus = copy_s(&state.menu_open[0usize])
+                        }
+                    }
+                    claim(&mut * state, if kk == 4i64 { Key::Right } else { Key::Left })
+                } else if kk == 2i64 || kk == 3i64 {
+                    if panel_b.len() > 0usize {
+                        let focus = copy_s(&state.menu_focus)
+                        let fi = find_child(&panel_b, &focus)
+                        let n = panel_b.len() as i64
+                        let mut ni: i64 = -1i64
+                        if fi < 0i64 {
+                            // 焦点在标题上：Down 选首个可用项，Up 选末个可用项。
+                            if kk == 2i64 {
+                                let mut i: usize = 0
+                                while i < panel_b.len() {
+                                    if ni < 0i64 && panel_b[i].enabled { ni = i as i64 }
+                                    i = i + 1
+                                }
+                            } else {
+                                let mut i: usize = panel_b.len()
+                                while i > 0 {
+                                    i = i - 1
+                                    if ni < 0i64 && panel_b[i].enabled { ni = i as i64 }
+                                }
+                            }
+                        } else {
+                            let step: i64 = if kk == 2i64 { 1i64 } else { -1i64 }
+                            ni = fi
+                            let mut tries: i64 = 0i64
+                            while tries < n {
+                                ni = ni + step
+                                if ni < 0i64 { ni = n - 1i64 }
+                                if ni >= n { ni = 0i64 }
+                                if panel_b[ni as usize].enabled { break }
+                                tries = tries + 1i64
+                            }
+                        }
+                        if ni >= 0i64 && ni < n {
+                            state.menu_focus = copy_s(&panel_b[ni as usize].label)
+                        }
+                    }
+                    claim(&mut * state, if kk == 2i64 { Key::Down } else { Key::Up })
+                } else if kk == 6i64 {
+                    let focus = copy_s(&state.menu_focus)
+                    if find_child(&panel_b, &focus) >= 0i64 {
+                        menu_choose(&mut * state, &items_b, &focus, &panel_b)
+                    }
+                    claim(&mut * state, Key::Enter)
+                }
+            }
+        }
+    }
+    // 回写视图字段；展开标题子节点标记 menu_open 供高亮与无障碍 expanded。
+    w.menu_open = copy_vec(&state.menu_open)
+    w.menu_focus = copy_s(&state.menu_focus)
+    w.menu_chosen = copy_s(&state.menu_chosen)
+    w.menu_toggled = copy_s(&state.menu_toggled)
+    let open_now = copy_vec(&state.menu_open)
+    let mut k3: usize = 0
+    while k3 < nkids {
+        let lbl = bar_title_label(& * w, k3)
+        if lbl.len() > 0usize && open_now.len() > 0usize && open_now[0usize] == lbl {
+            let mut one: Vec<str> = Vec::new()
+            one.push(lbl)
+            w.children[k3].menu_open = one
+        } else {
+            w.children[k3].menu_open = Vec::new()
+        }
+        k3 = k3 + 1
+    }
+}
+
 /// 组合框控件路由：打开/过滤/上下选择/回车确认/点击选项/外部点击关闭。
 fn route_combo(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
     let mut text = ""
@@ -527,26 +914,69 @@ fn route_calendar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) 
     w.content = Content::Calendar { selected: out_sel }
 }
 
-fn copy_tree_ids(w: &Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<u64>) {
+fn copy_tree_ids(w: &Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<u64>, labels: &mut Vec<str>) {
     let i = *cursor
     *cursor = i + 1u32
     if i >= tree.nodes.len() as u32 { return }
     match &w.content {
         Content::TreeItem { label, expanded, depth } => {
-            if label.len() > 0 { out.push(tree.nodes[i as usize].id.raw) }
+            if label.len() > 0 {
+                out.push(tree.nodes[i as usize].id.raw)
+                labels.push(copy_s(&label))
+            }
         },
         _ => {}
     }
     let n = w.children.len()
     let mut k: usize = 0
     while k < n {
-        copy_tree_ids(&w.children[k], tree, cursor, out)
+        copy_tree_ids(&w.children[k], tree, cursor, out, labels)
         k = k + 1
     }
 }
 
-/// 树节点路由：单击选中、双击切换展开、键盘上下移动焦点/左右收起展开。
-fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64, rect: &Rect, ids: &Vec<u64>, idx: i64) {
+/// 树容器滚动跟随上下文：路由到 `Content::Tree` 时记录视口矩形/滚动偏移/内容高度，
+/// 子行键盘导航后把目标行滚入视口，遍历结束回写 `Tree.scroll_y`。
+struct TreeFocusCtx {
+    in_tree: bool,
+    rect: Rect,
+    scroll_y: f32,
+    extent_h: f32,
+    changed: bool,
+}
+
+fn node_rect_of(tree: &LayoutTree, id: u64): Rect {
+    let n = tree.nodes.len()
+    let mut i: usize = 0
+    while i < n {
+        if tree.nodes[i].id.raw == id { return tree.nodes[i].rect }
+        i = i + 1
+    }
+    return Rect::zero()
+}
+
+/// 把指定行滚入树容器视口：返回最小调整后的 `scroll_y`（夹在 `0..max_scroll`）。
+fn reveal_tree_row(tctx: &mut TreeFocusCtx, tree: &LayoutTree, id: u64) {
+    if !tctx.in_tree { return }
+    let r = node_rect_of(tree, id)
+    if r.width <= 0.0f32 && r.height <= 0.0f32 { return }
+    let mut sy = tctx.scroll_y
+    if r.y < tctx.rect.y {
+        sy = sy - (tctx.rect.y - r.y)
+    } else if r.bottom() > tctx.rect.bottom() {
+        sy = sy + (r.bottom() - tctx.rect.bottom())
+    }
+    let max_s = (tctx.extent_h - tctx.rect.height).max(0.0f32)
+    if sy < 0.0f32 { sy = 0.0f32 }
+    if sy > max_s { sy = max_s }
+    if sy != tctx.scroll_y {
+        tctx.scroll_y = sy
+        tctx.changed = true
+    }
+}
+
+/// 树节点路由：单击选中、双击切换展开、键盘上下/Home/End 移动焦点（选中并滚动跟随）、左右收起展开。
+fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64, rect: &Rect, ids: &Vec<u64>, labels: &Vec<str>, idx: i64, tctx: &mut TreeFocusCtx) {
     let mut ok = false
     let mut label = ""
     let mut expanded = false
@@ -585,7 +1015,12 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
         }
     }
     let focused = opt_is(&state.focus, id)
-    if focused {
+    let mut key_claimed = false
+    match &state.last_key {
+        Option::Some(k) => { if has_key(&state.claimed_keys, &k) { key_claimed = true } },
+        Option::None => {}
+    }
+    if focused && !key_claimed {
         let mut kk: i64 = 0i64
         match &state.last_key {
             Option::Some(k) => { if state.key_down {
@@ -595,6 +1030,8 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
                         Key::Right => { kk = 3i64 },
                         Key::Left => { kk = 4i64 },
                         Key::Enter => { kk = 5i64 },
+                        Key::Home => { kk = 6i64 },
+                        Key::End => { kk = 7i64 },
                         _ => {}
                     }
                 } },
@@ -605,12 +1042,28 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
             if kk == 1i64 { ni = ni - 1i64 } else { ni = ni + 1i64 }
             if ni >= 0i64 && ni < ids.len() as i64 {
                 state.focus = Option::Some(ids[ni as usize])
+                state.tree_selected = copy_s(&labels[ni as usize])
+                reveal_tree_row(&mut * tctx, tree, ids[ni as usize])
+            }
+        } else if kk == 6i64 {
+            if ids.len() > 0usize {
+                state.focus = Option::Some(ids[0usize])
+                state.tree_selected = copy_s(&labels[0usize])
+                reveal_tree_row(&mut * tctx, tree, ids[0usize])
+            }
+        } else if kk == 7i64 {
+            if ids.len() > 0usize {
+                let last = ids.len() - 1usize
+                state.focus = Option::Some(ids[last])
+                state.tree_selected = copy_s(&labels[last])
+                reveal_tree_row(&mut * tctx, tree, ids[last])
             }
         } else if kk == 3i64 {
             let has = has_str(&state.tree_expanded, &label)
             if !has {
                 state.tree_expanded.push(copy_s(&label))
             }
+            reveal_tree_row(&mut * tctx, tree, id)
         } else if kk == 4i64 {
             let mut kept: Vec<str> = Vec::new()
             let mut i: usize = 0
@@ -619,8 +1072,10 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
                 i = i + 1
             }
             state.tree_expanded = kept
+            reveal_tree_row(&mut * tctx, tree, id)
         } else if kk == 5i64 {
             state.tree_selected = copy_s(&label)
+            reveal_tree_row(&mut * tctx, tree, id)
         }
         if kk != 0i64 {
             match &state.last_key {
@@ -689,13 +1144,31 @@ fn place_tip(anchor: &Rect, tw: f32, th: f32, win: &Rect): Rect {
     return Rect { x: x, y: y, width: tw, height: th }
 }
 
-fn route_walk(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, win: &Rect, dt: u64, tree_ids: &Vec<u64>, ti: &mut i64) {
+fn route_walk(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, win: &Rect, dt: u64, tree_ids: &Vec<u64>, tree_labels: &Vec<str>, ti: &mut i64, tctx: &mut TreeFocusCtx) {
     let i = *cursor
     *cursor = i + 1u32
     if i >= tree.nodes.len() as u32 { return }
     let node = &tree.nodes[i as usize]
     let id = node.id.raw
     let rect = node.rect
+    let extent_h = node.extent_h
+    let mut is_tree = false
+    match &w.content {
+        Content::Tree => { is_tree = true },
+        _ => {}
+    }
+    let saved_in = tctx.in_tree
+    let saved_rect = tctx.rect
+    let saved_sy = tctx.scroll_y
+    let saved_eh = tctx.extent_h
+    let saved_ch = tctx.changed
+    if is_tree {
+        tctx.in_tree = true
+        tctx.rect = rect
+        tctx.scroll_y = w.scroll_y as f32
+        tctx.extent_h = extent_h
+        tctx.changed = false
+    }
     // 先重置视图字段，再按控件类型路由并回写。
     w.tooltip_shown = false
     w.tooltip_rect = Option::None
@@ -704,6 +1177,7 @@ fn route_walk(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor:
     route_combo(&mut * state, &mut * w, id, &rect)
     route_calendar(&mut * state, &mut * w, id, &rect)
     route_menu(&mut * state, &mut * w, id, &rect)
+    route_menu_bar(&mut * state, &mut * w, id, &rect, tree, &node.children)
     let mut tidx = -1i64
     match &w.content {
         Content::TreeItem { label, expanded, depth } => {
@@ -711,13 +1185,23 @@ fn route_walk(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor:
         },
         _ => {}
     }
-    route_tree(&mut * state, &mut * w, tree, id, &rect, tree_ids, tidx)
+    route_tree(&mut * state, &mut * w, tree, id, &rect, tree_ids, tree_labels, tidx, &mut * tctx)
     route_tooltip(&mut * state, &mut * w, id, &rect, win, dt)
     let n = w.children.len()
     let mut k: usize = 0
     while k < n {
-        route_walk(&mut * state, &mut w.children[k], tree, cursor, win, dt, tree_ids, ti)
+        route_walk(&mut * state, &mut w.children[k], tree, cursor, win, dt, tree_ids, tree_labels, ti, &mut * tctx)
         k = k + 1
+    }
+    if is_tree {
+        if tctx.changed {
+            w.scroll_y = tctx.scroll_y as i32
+        }
+        tctx.in_tree = saved_in
+        tctx.rect = saved_rect
+        tctx.scroll_y = saved_sy
+        tctx.extent_h = saved_eh
+        tctx.changed = saved_ch
     }
 }
 
@@ -733,9 +1217,11 @@ pub fn route_controls(state: &mut InputState, root: &mut Widget, tree: &LayoutTr
     state.has_tip_time = true
     let win = tree.nodes[0usize].rect
     let mut ids: Vec<u64> = Vec::new()
+    let mut labels: Vec<str> = Vec::new()
     let mut tc: u32 = 0u32
-    copy_tree_ids(& * root, tree, &mut tc, &mut ids)
+    copy_tree_ids(& * root, tree, &mut tc, &mut ids, &mut labels)
+    let mut tctx = TreeFocusCtx { in_tree: false, rect: Rect::zero(), scroll_y: 0.0f32, extent_h: 0.0f32, changed: false }
     let mut cursor: u32 = 0u32
     let mut ti: i64 = 0i64
-    route_walk(&mut * state, &mut * root, tree, &mut cursor, &win, dt, &ids, &mut ti)
+    route_walk(&mut * state, &mut * root, tree, &mut cursor, &win, dt, &ids, &labels, &mut ti, &mut tctx)
 }

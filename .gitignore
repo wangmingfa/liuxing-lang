@@ -62,3 +62,10 @@ __pycache__/
 /.workbuddy/
 # agent 运行时暂存（命令截断记录等）：不入库
 /.runtime/
+
+# ---- Rust benchmark（examples/bench/rust）----
+!/examples/bench/rust/
+!/examples/bench/rust/**/*.rs
+!/examples/bench/rust/Cargo.toml
+!/examples/bench/rust/Cargo.lock
+/examples/bench/rust/target/

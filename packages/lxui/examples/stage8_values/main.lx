@@ -1,0 +1,166 @@
+// lxui 阶段 8 测试移植：数值控件奇范围与大整数状态机
+// （对照 cpui values.rs：assistive_numeric_values_update_number_inputs /
+//  a_reversed_range_is_used_in_order_instead_of_panicking / nan_bounds_do_not_panic /
+//  large_integers_are_left_untouched_until_the_user_changes_them /
+//  the_pointer_reaches_both_slider_endpoints /
+//  a_stepped_slider_snaps_to_the_nearer_endpoint_before_the_edge /
+//  a_value_outside_the_range_is_kept_until_edited /
+//  holding_a_float_slider_still_reports_no_change /
+//  a_taller_slider_extends_its_hit_area_without_changing_its_ink）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_values/main.lx
+
+use lxui::values::new_big_input_state
+use lxui::values::new_big_slider_state
+use lxui::values::new_float_input_state
+use lxui::values::new_int_input_state
+use lxui::values::new_slider_hit_state
+use lxui::values::new_slider_state
+use lxui::values::BigInputState
+use lxui::values::BigSliderState
+use lxui::values::FloatInputState
+use lxui::values::IntInputState
+use lxui::values::SliderHitState
+use lxui::values::SliderState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("values check failed: " + what)
+    }
+}
+
+fn f64_of(s: str): f64 {
+    return match s.to_f64() {
+        Option::Some(v) => v,
+        Option::None => 0.0f64,
+    }
+}
+
+fn near(a: f64, b: f64): bool {
+    let d = a - b
+    if d < 0.0f64 {
+        return -d < 0.0001f64
+    }
+    return d < 0.0001f64
+}
+
+fn main() {
+    // 1. 无障碍 SetValue：夹进范围、拒绝 NaN、浮点与 u64 大整数。
+    let mut n = new_int_input_state(3i64, 0i64, 10i64)
+    check(n.set_numeric(7.0f64), "7 is accepted")
+    check(n.value() == 7i64 && n.changes() == 1i64, "value 7 reported once")
+    check(n.set_numeric(12.0f64), "12 is clamped")
+    check(n.value() == 10i64 && n.changes() == 2i64, "clamped to 10")
+    check(!n.set_numeric(f64_of("nan")), "NaN is rejected")
+    check(n.changes() == 2i64, "NaN reports no change")
+    let mut f = new_float_input_state(0.0f64, 0.0f64, 10.0f64)
+    check(f.set_value(2.75f64), "2.75 is accepted")
+    check(near(f.value(), 2.75f64), "float value 2.75")
+    let mut b = new_big_input_state(0u64, 0u64, 18446744073709551615u64)
+    let big = 1152921504606846976u64
+    check(b.set_value_f64(big as f64), "1<<60 is accepted")
+    check(b.value() == big, "u64 value is exact")
+
+    // 2. 反向范围按序使用而不是 panic。
+    let mut rev = new_int_input_state(5i64, 10i64, 0i64)
+    let mut i = 0i64
+    while i < 8i64 {
+        rev.key_up()
+        i = i + 1i64
+    }
+    check(rev.value() == 10i64, "stops at the top of the range")
+    let mut rs = new_slider_state(0.5f64, 1.0f64, 0.0f64, 0.0f64)
+    rs.key_end()
+    check(near(rs.value(), 1.0f64), "reversed slider End is 1.0")
+
+    // 3. NaN 边界不 panic，结果保持有限。
+    let mut nf = new_float_input_state(0.5f64, f64_of("nan"), 1.0f64)
+    nf.key_up()
+    check(nf.value() == nf.value() && nf.value() < 1000000.0f64, "NaN bound input stays finite")
+    let mut ns = new_slider_state(0.5f64, f64_of("nan"), 1.0f64, 0.0f64)
+    ns.press_at_fraction(0.5f64)
+    check(ns.value() == ns.value() && ns.value() < 1000000.0f64, "NaN bound slider stays finite")
+
+    // 4. 大整数在用户改动前保持不动，步进按整数加一。
+    let big2 = 9007199254740993u64
+    let mut bi = new_big_input_state(big2, 0u64, 18446744073709551615u64)
+    check(!bi.frame() && !bi.frame(), "frames report no change")
+    check(bi.value() == big2 && bi.changes() == 0i64, "2^53+1 left untouched")
+    let mut bs = new_big_slider_state(big2, 0u64, 18446744073709551615u64)
+    check(!bs.frame() && !bs.frame(), "slider frames report no change")
+    check(bs.value() == big2 && bs.changes() == 0i64, "2^53+1 slider untouched")
+    check(bi.key_up(), "stepping changes the value")
+    check(bi.value() == big2 + 1u64, "stepping adds an integer")
+    bi.set_value_u64(18446744073709551615u64)
+    check(!bi.key_up(), "at the top it stops")
+    check(bi.value() == 18446744073709551615u64, "u64::MAX stays")
+
+    // 5. 滑块指针能到达两端。
+    let mut st = new_slider_state(0.0f64, 0.0f64, 10.0f64, 3.0f64)
+    st.press_at_fraction(0.99f64)
+    check(near(st.value(), 10.0f64), "stepped slider reaches 10")
+    st.press_at_fraction(0.01f64)
+    check(near(st.value(), 0.0f64), "stepped slider reaches 0")
+    let lo = 9007199254740992u64
+    let mut big_s = new_big_slider_state(lo, lo, lo + 1u64)
+    big_s.press_at_fraction(0.99f64)
+    check(big_s.value() == lo + 1u64, "big slider reaches hi")
+    big_s.press_at_fraction(0.01f64)
+    check(big_s.value() == lo, "big slider reaches lo")
+
+    // 6. 步进滑块吸附更近的端点。
+    let mut s1 = new_slider_state(0.0f64, 0.0f64, 10.0f64, 3.0f64)
+    s1.press_at_fraction(0.94f64)
+    check(near(s1.value(), 9.0f64), "0.94 snaps to 9")
+    s1.press_at_fraction(0.97f64)
+    check(near(s1.value(), 10.0f64), "0.97 snaps to 10")
+    let mut s2 = new_slider_state(0.0f64, 0.0f64, 1.0f64, 0.3f64)
+    s2.press_at_fraction(0.94f64)
+    check(near(s2.value(), 0.3f64 * 3.0f64), "0.94 snaps to 0.9")
+
+    // 7. 越界值保留到被编辑。
+    let mut out = new_int_input_state(50i64, 0i64, 10i64)
+    check(!out.frame(), "out of range frame reports no change")
+    check(out.value() == 50i64 && out.changes() == 0i64, "50 is kept until edited")
+
+    // 8. 按住浮点滑块不动不重复报告变化。
+    let mut hold = new_slider_state(0.0f64, 0.0f64, 1.0f64, 0.0f64)
+    hold.press_at_fraction(0.3f64)
+    check(hold.changes() == 1i64, "press reports one change")
+    let mut k = 0i64
+    while k < 5i64 {
+        check(!hold.frame(), "holding still is not a change")
+        k = k + 1i64
+    }
+    check(hold.changes() == 1i64, "still one change")
+
+    // 9. 更高的滑块扩大命中区而不改墨迹。
+    let mut h = new_slider_hit_state(20i64, 0i64, 100i64)
+    check(h.hit_height() == 16.0f64 && h.ink_height() == 16.0f64, "default height 16")
+    check(h.center_y() == 24.0f64, "default center 24")
+    h.row_click()
+    check(!h.press_at(108.0f64, 6.0f64), "outside the default slider")
+    check(h.value() == 20i64 && h.row_clicks() == 1i64, "row click only")
+    h.set_min_h(8.0f64)
+    check(h.hit_height() == 16.0f64, "min_h 8 keeps 16")
+    h.set_min_h(f64_of("inf"))
+    check(h.hit_height() == 16.0f64, "infinite min_h keeps 16")
+    h.set_min_h(40.0f64)
+    check(h.hit_height() == 40.0f64 && h.ink_height() == 16.0f64, "min_h 40 grows hit area")
+    check(h.center_y() == 24.0f64, "center unchanged")
+    h.row_click()
+    check(!h.press_at(108.0f64, 2.0f64), "outside the expanded slider")
+    check(h.value() == 20i64 && h.row_clicks() == 2i64, "row click only again")
+    h.set_disabled(true)
+    check(!h.press_at(108.0f64, 6.0f64), "disabled slider ignores press")
+    h.row_click()
+    check(h.value() == 20i64 && h.row_clicks() == 3i64, "disabled row click counted")
+    h.set_disabled(false)
+    check(h.press_at(108.0f64, 6.0f64), "extra band starts a drag")
+    check(h.value() == 50i64, "press at the middle is 50")
+    h.move_to(168.0f64, 60.0f64)
+    h.release()
+    check(h.value() == 80i64, "drag stays captured outside the slider")
+    check(h.row_clicks() == 3i64, "drag is not a row click")
+
+    println("values=ok")
+}

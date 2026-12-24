@@ -1,0 +1,118 @@
+// lxui 阶段 8 测试移植：选择器状态机
+// （对照 cpui select.rs：a_long_select_builds_the_options_near_view_and_its_ends /
+//  scrolling_a_long_select_builds_the_options_it_reaches /
+//  a_press_opens_the_select_and_letting_go_on_an_option_chooses_it /
+//  the_width_follows_the_labels_as_they_change /
+//  the_focused_option_keeps_its_place_when_scrolled_out_of_view /
+//  assistive_technology_hears_how_many_options_there_are /
+//  disabled_choices_are_passed_over_and_kept）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_select/main.lx
+
+use lxui::select::SelectState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("select check failed: " + what)
+    }
+}
+
+fn thousand(selected: i64): SelectState {
+    let mut s = SelectState::new(selected)
+    let mut i = 0i64
+    while i < 1000i64 {
+        let _ = s.add("Option " + to_string(i))
+        i = i + 1i64
+    }
+    return s
+}
+
+fn main() {
+    // 1. 长列表只构建视口附近与两端的选项；从按钮进入列表后 Up 从首项回绕到末项。
+    let mut s = thousand(500i64)
+    s.click_field()
+    check(s.open, "click opens the list")
+    check(s.built_count() < 60i64, "built fewer than 60 options")
+    check(s.built_has("Option 0") && s.built_has("Option 1"), "first options built")
+    check(s.built_has("Option 500"), "selected option built")
+    check(s.built_has("Option 999"), "last option built")
+    s.key_down()
+    s.key_up()
+    check(s.key_enter(), "Enter chooses")
+    check(s.selected == 999i64, "Up from the first option wraps to the last")
+
+    // 2. 滚动后构建新进入视口的选项。
+    let mut s = thousand(0i64)
+    s.click_field()
+    s.scroll_by(20.0f32 * 28.0f32 * 10.0f32)
+    check(s.built_count() < 60i64, "still fewer than 60 after scroll")
+    check(s.built_has("Option 210"), "scrolled-to option built")
+
+    // 3. 按下字段即打开，移到选项上松开即选中并关闭。
+    let mut s = thousand(0i64)
+    s.press_field()
+    check(s.open && s.held, "open while the field is held")
+    check(s.built_count() > 0i64, "options listed while held")
+    check(s.release_on_option(3i64), "release on Option 3 chooses it")
+    check(s.selected == 3i64, "Option 3 selected")
+    check(!s.open, "closed after choosing")
+
+    // 4. 宽度按最长标签估算，标签变化后跟随。
+    let mut s = SelectState::new(0i64)
+    let _ = s.add("Tea")
+    let _ = s.add("Milk")
+    let narrow = s.field_width()
+    s.set_label(1i64, "Milk with a long description")
+    check(s.field_width() > narrow + 50.0f32, "width follows the longer label")
+
+    // 5. 焦点项滚出视口后仍保持位置，Enter 仍选中它。
+    let mut s = thousand(0i64)
+    s.click_field()
+    s.key_down()
+    s.key_down()
+    check(s.focused_name() == "Option 1", "second Down focuses Option 1")
+    s.scroll_by(400.0f32 * 28.0f32)
+    s.key_down()
+    check(s.focused_name() == "Option 2", "next option, not the first near view")
+    check(s.key_enter(), "Enter chooses")
+    check(s.selected == 2i64, "Option 2 selected")
+    s.click_field()
+    s.key_down()
+    s.scroll_by(400.0f32 * 28.0f32)
+    check(s.key_enter(), "Enter chooses focused option out of view")
+    check(s.selected == 0i64, "Option 0 selected while scrolled away")
+
+    // 6. 无障碍：列表总数与选项位置/选中状态。
+    let mut s = thousand(500i64)
+    s.click_field()
+    check(s.field_role() == "combobox", "field role")
+    check(s.field_label() == "Option 500", "field shows the choice")
+    check(s.list_expanded(), "list expanded")
+    check(s.list_role() == "listbox", "list role")
+    check(s.option_role() == "listboxoption", "option role")
+    check(s.list_size() == 1000i64, "list size is every option")
+    check(s.option_position(500i64) == 500i64, "position in set")
+    check(s.option_checked(500i64) && !s.option_checked(0i64), "checked option")
+    check(s.built(500i64), "checked option built even if scrolled away")
+
+    // 7. 禁用项被跳过且保留：关闭时方向键跳过、打开时焦点跳过、点击无效、选中禁用项可保留。
+    let mut s = SelectState::new(0i64)
+    let _ = s.add("甲")
+    let _ = s.add("乙")
+    let _ = s.add("丙")
+    s.set_disabled(1i64, true)
+    s.key_down()
+    check(s.selected == 2i64, "closed Down passes over the disabled choice")
+    s.set_selected(1i64)
+    check(s.selected == 1i64 && s.is_disabled(1i64), "disabled choice kept as selection")
+    s.click_field()
+    check(!s.click_option(1i64), "disabled option cannot be chosen")
+    check(s.open, "click on disabled leaves the list open")
+    s.key_down()
+    check(s.focused_name() == "甲", "focus enters at the first enabled option")
+    s.key_down()
+    check(s.focused_name() == "丙", "focus passes over the disabled option")
+    check(s.key_enter(), "Enter chooses")
+    check(s.selected == 2i64, "丙 selected")
+
+    println("select=ok")
+}

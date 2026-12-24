@@ -1,0 +1,90 @@
+// lxui 阶段 8 测试移植：浮动面板状态机
+// （对照 cpui floating_panel.rs：the_title_bar_moves_the_panel_inside_the_window /
+//  the_edges_resize_the_panel_down_to_its_minimum /
+//  a_panel_at_the_edge_stays_against_it_when_the_window_shrinks）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_floating_panel/main.lx
+
+use lxui::floating_panel::FloatingHandle
+use lxui::floating_panel::FloatingPanelState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("floating_panel check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn main() {
+    // 1. 标题栏拖动：面板按指针位移移动，不跳到指针；夹在窗口内；关闭按钮通知应用。
+    let mut panel = FloatingPanelState::new(600.0f32, 400.0f32)
+    panel.set_at(40.0f32, 30.0f32)
+    panel.set_size(200.0f32, 120.0f32)
+    let bar_x = panel.title_bar_x()
+    let bar_y = panel.title_bar_y()
+    check(near(bar_x, 140.0f32), "title bar center x")
+    panel.press_title(bar_x, bar_y)
+    panel.drag_title(bar_x + 100.0f32, bar_y + 50.0f32)
+    check(near(panel.at_x, 140.0f32) && near(panel.at_y, 80.0f32), "drag moves by pointer distance")
+    check(panel.viewport_y() >= panel.at_y + 32.0f32, "viewport below title bar")
+    check(panel.viewport_h() > 0.0f32, "viewport has room for content")
+    panel.release()
+
+    let bar_x = panel.title_bar_x()
+    let bar_y = panel.title_bar_y()
+    panel.press_title(bar_x, bar_y)
+    panel.drag_title(-500.0f32, 900.0f32)
+    check(near(panel.at_x, 4.0f32), "stays inside left edge")
+    check(near(panel.at_y, 400.0f32 - 4.0f32 - 120.0f32), "stays inside bottom edge")
+    panel.release()
+
+    panel.click_close()
+    check(!panel.open, "close button tells the app")
+    check(panel.closed_now, "closed reported this frame")
+    check(panel.closed_count == 1i64, "closed counted once")
+    panel.begin_frame()
+    check(!panel.closed_now, "closed flag cleared next frame")
+
+    // 2. 边缘/角缩放：右下角尺寸跟指针；左上角对角固定并夹到最小尺寸；Shift+方向键缩放。
+    let mut panel = FloatingPanelState::new(600.0f32, 400.0f32)
+    panel.set_at(40.0f32, 30.0f32)
+    panel.set_size(200.0f32, 120.0f32)
+    check(panel.handle_at(238.0f32, 148.0f32) == 5i64, "bottom right corner hit")
+    check(panel.cursor_at(238.0f32, 148.0f32) == "resize-nwse", "corner cursor")
+    check(panel.cursor_at(42.0f32, 90.0f32) == "resize-horizontal", "left edge cursor")
+    check(panel.cursor_at(140.0f32, 90.0f32) == "default", "inside is default cursor")
+    panel.press_handle(FloatingHandle::Se, 238.0f32, 148.0f32)
+    panel.drag_handle(338.0f32, 198.0f32)
+    check(near(panel.at_x, 40.0f32) && near(panel.at_y, 30.0f32), "opposite corner stays")
+    check(near(panel.size_w, 300.0f32) && near(panel.size_h, 170.0f32), "size follows pointer")
+    panel.release()
+
+    check(panel.handle_at(41.0f32, 31.0f32) == 4i64, "top left corner hit")
+    panel.press_handle(FloatingHandle::Nw, 41.0f32, 31.0f32)
+    panel.drag_handle(900.0f32, 900.0f32)
+    check(near(panel.size_w, 160.0f32) && near(panel.size_h, 96.0f32), "clamped to minimum size")
+    check(near(panel.at_x, 40.0f32 + 300.0f32 - 160.0f32), "right edge fixed on x")
+    check(near(panel.at_y, 30.0f32 + 170.0f32 - 96.0f32), "bottom edge fixed on y")
+    panel.release()
+
+    panel.click_title()
+    panel.key_right(true)
+    check(near(panel.size_w, 176.0f32), "shift+right widens by step")
+    check(near(panel.size_h, 96.0f32), "shift+right leaves height")
+    panel.key_left(false)
+    check(near(panel.at_x, 180.0f32 - 16.0f32), "arrow moves panel")
+    check(near(panel.size_w, 176.0f32), "plain arrow keeps size")
+
+    // 3. 贴右边距的面板随窗口缩小 1px 仍贴边。
+    let mut edge = FloatingPanelState::new(600.0f32, 400.0f32)
+    edge.set_at(396.0f32, 80.0f32)
+    edge.set_size(200.0f32, 120.0f32)
+    check(near(edge.at_x, 396.0f32), "panel at right margin")
+    edge.set_window(599.0f32, 400.0f32)
+    check(near(edge.at_x, 395.0f32), "stays against right margin when window shrinks")
+
+    println("floating_panel=ok")
+}

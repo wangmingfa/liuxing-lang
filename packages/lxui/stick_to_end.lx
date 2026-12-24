@@ -1,0 +1,209 @@
+// 粘性滚动（stick to end）状态机（对照 cpui context.rs ScrollState 与集成测试 stick_to_end.rs）：
+// 滚动区域或列表可以粘在内容末尾。首次布局就在末尾（内容不足一屏也视为在末尾）；粘性区域在内容
+// 增长时保持贴底，用户滚离末尾（哪怕每帧不足一像素）后停止跟随，滚回末尾或调用 scroll_to_end
+// 后恢复跟随。代码设置偏移与 scroll_to_end 在同一帧生效；已在末尾时重复请求不触发重绘。
+// 横向区域与列表共用同一套沿单轴的偏移模型。
+
+/// 末尾容差：偏移在 max - 1 以内视为在末尾。
+pub fn end_slack(): f32 {
+    return 1.0f32
+}
+
+fn clamp_f(v: f32, lo: f32, hi: f32): f32 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+/// 粘性滚动状态：偏移、视口与内容长度、上次布局位置、是否已脱离末尾、待处理请求。
+pub struct StickToEndState {
+    sticky: bool,
+    /// 当前滚动偏移（上次布局结果）。
+    offset: f32,
+    /// 上次布局的视口长度。
+    viewport: f32,
+    /// 上次布局的内容长度。
+    extent: f32,
+    /// 上次布局结束时的偏移，用来区分输入滚离与内容增长。
+    laid: f32,
+    /// 输入是否已把区域从末尾移开（即使仍在容差内）。
+    detached: bool,
+    /// 已布局的帧数；0 表示尚未布局。
+    seen: i64,
+    /// 本帧是否请求了偏移。
+    asked: bool,
+    asked_offset: f32,
+    /// 本帧是否请求滚到末尾。
+    end_requested: bool,
+    /// 上次布局是否改变了绘制结果。
+    relayout: bool,
+}
+
+impl StickToEndState {
+    fn new(sticky: bool): StickToEndState {
+        return StickToEndState {
+            sticky: sticky,
+            offset: 0.0f32,
+            viewport: 0.0f32,
+            extent: 0.0f32,
+            laid: 0.0f32,
+            detached: false,
+            seen: 0i64,
+            asked: false,
+            asked_offset: 0.0f32,
+            end_requested: false,
+            relayout: false,
+        }
+    }
+
+    fn set_sticky(&mut self, on: bool) {
+        self.sticky = on
+    }
+
+    fn is_sticky(&self): bool {
+        return self.sticky
+    }
+
+    /// 代码请求偏移（负值按 0 处理），清除本帧的滚到末尾请求。
+    fn set_offset(&mut self, v: f32) {
+        self.asked = true
+        self.asked_offset = if v < 0.0f32 { 0.0f32 } else { v }
+        self.end_requested = false
+    }
+
+    /// 请求滚到末尾（含本帧新增内容），清除本帧的偏移请求。
+    fn scroll_to_end(&mut self) {
+        self.asked = false
+        self.end_requested = true
+    }
+
+    /// 滚轮输入：在当前偏移上累加 dy（正数朝末尾）。
+    fn wheel(&mut self, dy: f32) {
+        let next = self.offset + dy
+        self.set_offset(next)
+    }
+
+    fn max_offset(&self): f32 {
+        let m = self.extent - self.viewport
+        if m < 0.0f32 {
+            return 0.0f32
+        }
+        return m
+    }
+
+    fn offset(&self): f32 {
+        return self.offset
+    }
+
+    fn viewport(&self): f32 {
+        return self.viewport
+    }
+
+    fn extent(&self): f32 {
+        return self.extent
+    }
+
+    fn laid(&self): f32 {
+        return self.laid
+    }
+
+    fn is_detached(&self): bool {
+        return self.detached
+    }
+
+    fn seen(&self): i64 {
+        return self.seen
+    }
+
+    /// 上次布局是否改变绘制结果（需要重绘）。
+    fn needs_repaint(&self): bool {
+        return self.relayout
+    }
+
+    fn overflows(&self): bool {
+        return self.viewport > 0.0f32 && self.extent > self.viewport
+    }
+
+    /// 末尾是否在视口内，或内容全部可见；未布局的区域视为在末尾。
+    /// 已滚离末尾的区域即使仍在容差内也不算在末尾。
+    fn at_end(&self): bool {
+        let max = self.max_offset()
+        let offset = clamp_f(self.offset, 0.0f32, max)
+        let backed_up = self.seen != 0i64 && self.offset < self.laid && offset < max
+        return !self.detached && !backed_up && offset >= max - end_slack()
+    }
+
+    /// 执行一次布局：给定视口与内容长度，结算本帧请求并更新偏移、脱离状态与重绘标记。
+    fn layout(&mut self, viewport: f32, extent: f32) {
+        let old_offset = self.offset
+        let old_viewport = self.viewport
+        let old_extent = self.extent
+        let old_detached = self.detached
+        let old_overflowed = self.overflows()
+        let was_at_end = self.at_end()
+        self.viewport = viewport
+        self.extent = extent
+        let max = self.max_offset()
+        let asked = if self.asked {
+            let mut a = self.asked_offset
+            if a > max {
+                a = max
+            }
+            Option::Some(a)
+        } else {
+            Option::None
+        }
+        let wanted = match asked {
+            Option::Some(a) => a,
+            Option::None => self.offset,
+        }
+        let first = self.seen == 0i64
+        let moved_away = !first && wanted < self.laid
+        let moved_toward = !first && wanted > self.laid
+        let end_requested = self.end_requested
+        // 布局前已在末尾的粘性区域随内容增长继续贴底，除非输入已把它移开。
+        let to_end = end_requested || (self.sticky && !moved_away && was_at_end)
+        let offset = match asked {
+            Option::Some(a) => a,
+            Option::None => {
+                if to_end {
+                    max
+                } else {
+                    clamp_f(self.offset, 0.0f32, max)
+                }
+            }
+        }
+        let detached = if to_end || offset >= max {
+            false
+        } else {
+            if moved_away {
+                true
+            } else {
+                if moved_toward && offset >= max - end_slack() {
+                    false
+                } else {
+                    self.detached
+                }
+            }
+        }
+        let resized = old_viewport != viewport || old_extent != extent
+        let moved = offset != old_offset || detached != old_detached
+        let grew = resized && (max > 0.0f32 || old_overflowed)
+        self.relayout = moved || grew
+        self.offset = offset
+        self.laid = offset
+        self.detached = detached
+        self.seen = self.seen + 1i64
+        self.asked = false
+        self.end_requested = false
+    }
+}
+
+/// 新建粘性滚动状态；sticky 为真时首次布局即停在末尾。
+pub fn new_stick_to_end_state(sticky: bool): StickToEndState {
+    return StickToEndState::new(sticky)
+}

@@ -1,0 +1,55 @@
+// lxui 阶段 8 测试移植：骨架屏状态机
+// （对照 cpui skeleton.rs：it_pulses_only_with_motion / it_is_one_line_of_text_high）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_skeleton/main.lx
+
+use lxui::skeleton::SkeletonState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("skeleton check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn main() {
+    // 1. 开启动态效果：持续请求下一帧，强度在 1 与 0.5 间 2 秒往返。
+    let mut pulsing = SkeletonState::new(true)
+    check(pulsing.repaint(), "asks for next frame while pulsing")
+    check(near(pulsing.strength(), 1.0f32), "starts at full strength")
+    pulsing.advance(1000.0f32)
+    check(near(pulsing.strength(), 0.5f32), "half strength at one second")
+    pulsing.advance(1000.0f32)
+    check(near(pulsing.strength(), 1.0f32), "back to full after two seconds")
+    check(near(pulsing.alpha(0.5f32), 0.5f32), "alpha scales with strength")
+    pulsing.advance(500.0f32)
+    let mid = pulsing.strength()
+    check(mid > 0.5f32 && mid < 1.0f32, "between half and full")
+    check(pulsing.repaint(), "still repainting")
+
+    // 2. 关闭动态效果：静止在满强度且不请求重绘。
+    let mut still = SkeletonState::new(false)
+    check(!still.repaint(), "no repaint without motion")
+    still.advance(1000.0f32)
+    check(near(still.strength(), 1.0f32), "constant full strength without motion")
+    check(!still.repaint(), "still no repaint")
+
+    // 3. 未指定尺寸时一行正文文本高。
+    let mut line = SkeletonState::new(true)
+    line.set_line_height(16.0f32)
+    check(near(line.height_for(0.0f32), 16.0f32), "default one line high")
+    check(near(line.height_for(40.0f32), 40.0f32), "explicit height kept")
+
+    // 4. 圆角：默认控件圆角，全圆角时取高度一半（圆形头像占位）。
+    let mut round = SkeletonState::new(true)
+    round.set_radius(6.0f32)
+    check(near(round.corner_radius(0.0f32), 6.0f32), "default control radius")
+    round.set_rounded_full()
+    check(near(round.corner_radius(40.0f32), 20.0f32), "full radius half height")
+    check(near(round.corner_radius(0.0f32), 8.0f32), "full radius on line height")
+
+    println("skeleton=ok")
+}

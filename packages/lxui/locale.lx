@@ -1,0 +1,187 @@
+// 内置文本与语言标签（locale）状态机（对照 cpui 集成测试 locale.rs）：
+// 内置文本默认英文，可按预设（en/zh_cn/zh_tw/ja/ko）切换，也可替换单条文本；
+// 对话框按钮与提示关闭按钮的名称随当前 locale；语言标签按主语言与文字/地区选内置 locale；
+// 每个内置 locale 的模式都保留 `{month}`/`{year}`/`{text}` 占位符。
+
+/// 内置语言。
+pub copy enum LocaleKind {
+    En,
+    ZhCn,
+    ZhTw,
+    Ja,
+    Ko,
+}
+
+/// 内置文本表。
+pub struct BuiltinLocale {
+    kind: LocaleKind,
+    ok: str,
+    cancel: str,
+    close_label: str,
+    month_heading: str,
+    create: str,
+}
+
+/// 新建内置文本（默认英文）。
+pub fn new_builtin_locale(kind: LocaleKind): BuiltinLocale {
+    return BuiltinLocale {
+        kind: kind,
+        ok: "OK",
+        cancel: "Cancel",
+        close_label: "Close",
+        month_heading: "{month} {year}",
+        create: "Create {text}",
+    }
+}
+
+/// 按预设新建内置文本。
+pub fn builtin_locale(kind: LocaleKind): BuiltinLocale {
+    let mut loc = new_builtin_locale(LocaleKind::En)
+    loc.reset(kind)
+    return loc
+}
+
+fn lower_ascii(s: str): str {
+    let mut out: Vec<char> = Vec::new()
+    for ch in s.chars() {
+        let c = ch as u32
+        if c >= 65u32 && c <= 90u32 {
+            out.push(((c + 32u32) as u8) as char)
+        } else {
+            out.push(ch)
+        }
+    }
+    return str::from_chars(out)
+}
+
+fn language_part(tag: str): str {
+    let low = lower_ascii(tag)
+    let mut out: Vec<char> = Vec::new()
+    for ch in low.chars() {
+        if ch == '-' || ch == '_' || ch == '.' {
+            return str::from_chars(out)
+        }
+        out.push(ch)
+    }
+    return str::from_chars(out)
+}
+
+/// 语言标签 → 内置 locale；不认识的标签得 None。
+pub fn locale_for_language(tag: str): Option<LocaleKind> {
+    let low = lower_ascii(tag)
+    let lang = language_part(tag)
+    if lang == "en" {
+        return Option::Some(LocaleKind::En)
+    }
+    if lang == "zh" {
+        if low.contains("hans") {
+            return Option::Some(LocaleKind::ZhCn)
+        }
+        if low.contains("hant") || low.contains("tw") || low.contains("hk") {
+            return Option::Some(LocaleKind::ZhTw)
+        }
+        return Option::Some(LocaleKind::ZhCn)
+    }
+    if lang == "ja" {
+        return Option::Some(LocaleKind::Ja)
+    }
+    if lang == "ko" {
+        return Option::Some(LocaleKind::Ko)
+    }
+    return Option::None
+}
+
+impl BuiltinLocale {
+    fn kind(&self): LocaleKind {
+        return self.kind
+    }
+
+    fn ok(&self): str {
+        return self.ok
+    }
+
+    fn cancel(&self): str {
+        return self.cancel
+    }
+
+    fn close_text(&self): str {
+        return self.close_label
+    }
+
+    fn month_heading(&self): str {
+        return self.month_heading
+    }
+
+    fn create(&self): str {
+        return self.create
+    }
+
+    fn set_ok(&mut self, s: str) {
+        self.ok = s
+    }
+
+    fn set_cancel(&mut self, s: str) {
+        self.cancel = s
+    }
+
+    fn set_close_text(&mut self, s: str) {
+        self.close_label = s
+    }
+
+    fn reset(&mut self, kind: LocaleKind) {
+        self.kind = kind
+        match kind {
+            LocaleKind::En => {
+                self.ok = "OK"
+                self.cancel = "Cancel"
+                self.close_label = "Close"
+                self.month_heading = "{month} {year}"
+                self.create = "Create {text}"
+            }
+            LocaleKind::ZhCn => {
+                self.ok = "确定"
+                self.cancel = "取消"
+                self.close_label = "关闭"
+                self.month_heading = "{year}年{month}月"
+                self.create = "创建{text}"
+            }
+            LocaleKind::ZhTw => {
+                self.ok = "確定"
+                self.cancel = "取消"
+                self.close_label = "關閉"
+                self.month_heading = "{year}年{month}月"
+                self.create = "建立{text}"
+            }
+            LocaleKind::Ja => {
+                self.ok = "OK"
+                self.cancel = "キャンセル"
+                self.close_label = "閉じる"
+                self.month_heading = "{year}年{month}月"
+                self.create = "{text}を作成"
+            }
+            LocaleKind::Ko => {
+                self.ok = "확인"
+                self.cancel = "취소"
+                self.close_label = "닫기"
+                self.month_heading = "{year}년 {month}월"
+                self.create = "{text} 만들기"
+            }
+        }
+    }
+
+    fn alert_buttons(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        out.push(self.ok)
+        out.push(self.cancel)
+        out.sort()
+        return out
+    }
+
+    fn toast_close(&self): str {
+        return self.close_label
+    }
+
+    fn has_placeholders(&self): bool {
+        return self.month_heading.contains("{month}") && self.month_heading.contains("{year}") && self.create.contains("{text}")
+    }
+}

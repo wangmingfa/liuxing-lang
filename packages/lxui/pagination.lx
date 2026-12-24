@@ -1,0 +1,206 @@
+// Pagination 状态机（对照 cpui pagination.rs 核心语义）：0 基页码与 1 基显示、
+// 页码窗口（首尾固定 + 当前页两侧 siblings + 省略号，缺口不表示单页）、
+// 端点禁用与越界夹到末页、简单模式 `‹ 3 / 5 ›` 与焦点交接。
+
+/// 页码槽位：页码或省略号。
+pub copy enum PageSlot {
+    Page(usize),
+    Gap,
+}
+
+/// 分页状态：当前页（0 基）、总页数、两侧兄弟页数、简单模式与变化计数。
+pub struct PaginationState {
+    pub page: usize,
+    pub pages: usize,
+    pub siblings: usize,
+    pub simple: bool,
+    pub changes: i64,
+}
+
+/// 槽位是否为省略号。
+pub fn slot_is_gap(s: &PageSlot): bool {
+    return match s {
+        PageSlot::Gap => true,
+        PageSlot::Page(_) => false,
+    }
+}
+
+/// 槽位页码（0 基）；省略号返回 -1。
+pub fn slot_page(s: &PageSlot): i64 {
+    return match s {
+        PageSlot::Page(n) => n as i64,
+        PageSlot::Gap => -1i64,
+    }
+}
+
+impl PaginationState {
+    fn new(page: usize, pages: usize): PaginationState {
+        return PaginationState { page: page, pages: pages, siblings: 1usize, simple: false, changes: 0i64 }
+    }
+
+    /// 每侧显示的兄弟页数（最多 5，对齐 cpui `siblings` 上限）。
+    fn set_siblings(&mut self, n: usize) {
+        self.siblings = if n > 5usize { 5usize } else { n }
+    }
+
+    /// 切到简单模式：只显示当前页与总数，配前后翻页按钮。
+    fn set_simple(&mut self) {
+        self.simple = true
+    }
+
+    /// 应用受控值（不记变化，对齐 cpui 绑定 `page`）。
+    fn set_page(&mut self, page: usize) {
+        self.page = page
+    }
+
+    /// 总页数。
+    fn set_pages(&mut self, pages: usize) {
+        self.pages = pages
+    }
+
+    /// 当前页（0 基）：越界时显示为末页（对齐 cpui `min(page, pages - 1)`）。
+    fn current(&self): usize {
+        if self.pages == 0usize {
+            return 0usize
+        }
+        if self.page >= self.pages {
+            return self.pages - 1usize
+        }
+        return self.page
+    }
+
+    /// 是否有可显示的页码（一页或零页时不显示）。
+    fn visible(&self): bool {
+        return self.pages > 1usize
+    }
+
+    /// 上一页按钮是否禁用。
+    fn prev_disabled(&self): bool {
+        return self.current() == 0usize
+    }
+
+    /// 下一页按钮是否禁用。
+    fn next_disabled(&self): bool {
+        return self.current() + 1usize >= self.pages
+    }
+
+    /// 选择某页（0 基）：越界或点当前页不报告变化。
+    fn pick(&mut self, index: usize): bool {
+        if index >= self.pages {
+            return false
+        }
+        if index == self.current() {
+            return false
+        }
+        self.page = index
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    /// 上一页：已在首页时不变化。
+    fn prev(&mut self): bool {
+        let cur = self.current()
+        if cur == 0usize {
+            return false
+        }
+        self.page = cur - 1usize
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    /// 下一页：已在末页时不变化。
+    fn next(&mut self): bool {
+        let cur = self.current()
+        if cur + 1usize >= self.pages {
+            return false
+        }
+        self.page = cur + 1usize
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    /// 简单模式显示文本：`"3 / 5"`（1 基页码）。
+    fn label(&self): str {
+        let cur = self.current()
+        return to_string((cur + 1usize) as i64) + " / " + to_string(self.pages as i64)
+    }
+
+    /// 页码按钮的无障碍标签：`"Page 3"`，当前页加 `", current"`。
+    fn page_label(&self, index: usize): str {
+        let n = to_string((index + 1usize) as i64)
+        if index == self.current() {
+            return "Page " + n + ", current"
+        }
+        return "Page " + n
+    }
+
+    /// 编号模式下点击上一页后焦点该落到哪一页（0 基）；不需要交接返回 -1。
+    fn prev_focus_page(&self): i64 {
+        if self.current() == 0usize {
+            return 0i64
+        }
+        return -1i64
+    }
+
+    /// 编号模式下点击下一页后焦点该落到哪一页（0 基）；不需要交接返回 -1。
+    fn next_focus_page(&self): i64 {
+        if self.current() + 1usize >= self.pages {
+            return (self.pages - 1usize) as i64
+        }
+        return -1i64
+    }
+
+    /// 简单模式点击上一页后焦点是否交给下一页按钮（到首页时上一页禁用）。
+    fn prev_hands_to_next(&self): bool {
+        return self.current() == 0usize
+    }
+
+    /// 简单模式点击下一页后焦点是否交给上一页按钮（到末页时下一页禁用）。
+    fn next_hands_to_prev(&self): bool {
+        return self.current() + 1usize >= self.pages
+    }
+
+    /// 当前页两侧的页码槽位：页数放得下时全部显示，否则首尾固定、当前页两侧
+    /// 各 `siblings` 页、其余用省略号，窗口在端点处让位，缺口永不表示单页。
+    fn items(&self): Vec<PageSlot> {
+        let mut out: Vec<PageSlot> = Vec::new()
+        if self.pages <= 1usize {
+            return out
+        }
+        let sib = self.siblings
+        let slots = sib * 2usize + 5usize
+        let last = self.pages - 1usize
+        let cur = self.current()
+        let near_start = cur < sib + 3usize
+        let near_end = cur + sib + 3usize >= self.pages
+        let n = if self.pages < slots { self.pages } else { slots }
+        let mut slot: usize = 0usize
+        while slot < n {
+            if self.pages <= slots {
+                out.push(PageSlot::Page(slot))
+            } else if near_start {
+                if slot < slots - 2usize {
+                    out.push(PageSlot::Page(slot))
+                } else if slot == slots - 2usize {
+                    out.push(PageSlot::Gap)
+                } else {
+                    out.push(PageSlot::Page(last))
+                }
+            } else if slot == 0usize {
+                out.push(PageSlot::Page(0usize))
+            } else if slot == 1usize {
+                out.push(PageSlot::Gap)
+            } else if near_end {
+                out.push(PageSlot::Page(self.pages - slots + slot))
+            } else if slot == slots - 2usize {
+                out.push(PageSlot::Gap)
+            } else if slot == slots - 1usize {
+                out.push(PageSlot::Page(last))
+            } else {
+                out.push(PageSlot::Page(cur - sib + slot - 2usize))
+            }
+            slot = slot + 1usize
+        }
+        return out
+    }
+}

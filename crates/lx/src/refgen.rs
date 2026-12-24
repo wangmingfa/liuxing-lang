@@ -77,6 +77,11 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
         doc: "走 Display 把值转字符串。",
     },
     BuiltinRow {
+        name: "black_box",
+        sig: "black_box<T>(v: T): T",
+        doc: "优化屏障：返回值与 `v` 逐位相同，但逼编译器把值真正算出/落下，防止被常量折叠、外提或删除（benchmark 用）。",
+    },
+    BuiltinRow {
         name: "read_file",
         sig: "read_file(path: str): str",
         doc: "读整个文件；失败 panic（P1 文件 I/O 最小集）。",
@@ -145,6 +150,11 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
         name: "monotonic_ms",
         sig: "monotonic_ms(): i64",
         doc: "单调时钟（毫秒），适合计时。",
+    },
+    BuiltinRow {
+        name: "monotonic_ns",
+        sig: "monotonic_ns(): i64",
+        doc: "单调时钟（纳秒），benchmark 计时地基。",
     },
     BuiltinRow {
         name: "last_error",

@@ -893,3 +893,99 @@ env.sh                非交互 shell 的工具链路径
 194. lxui 截断省略号边界剩余收口：全角标点按 `punct_ink` 墨迹范围 + `blank_of_ink`（±6% 容差）判空白半边；省略号改为三点窄省略号（宽/窄等比压缩、极窄 1px 三点不越界）；`stage8_ellipsis_more` 补 2 行断言与回归；同步 §7.135、lib.lx 与 README。
 
 195. lxui 富文本样式剩余边界（续）：非 ASCII 斜体/粗体占位字形斜切与加宽（`paint_missing_glyph`）；`Widget.disabled` 统一扩展到全部控件（绘制按 `theme.disabled_opacity` 降透明度、父禁用向子节点继承、焦点/滚轮/键盘/编辑/hover-active-focus 样式/无障碍动作全禁用），`stage8_rich_text_gaps` 补 3 行断言与回归；同步 §7.136、lib.lx 与 README。
+
+196. lxui 顶栏多菜单条：`Content::Menu { label }` 区分独立面板与菜单栏标题、`Widget::menu_title`/`menu_bar` 可聚焦；`control_route.lx::route_menu_bar` 实现点击开合/悬停与直接点击切换/左右键循环跳过禁用/Escape 与外部点击关闭/Tab+Down 键盘打开选择/面板项选择与无障碍合成 id；`paint.lx` 新增标题高亮与共用面板覆盖层（自包含子菜单限定 `Content::Submenu`）；`accessibility.lx` 导出标题 `expanded` 并合成展开面板 `ROLE_MENU`/`ROLE_MENUITEM`；新增 `stage8_menu_bar` 示例与回归；同步 §7.137、lib.lx 与 README。
+
+197. lxui 树虚拟化长列表裁剪与多选导航：`tree.lx` 新增 `TreeWindow`/`row_window`/`visible_rows`/`row_count`/`scroll_to_row` 与 `virtual_tree`（只构建视口附近行、上下占位盒保持总高度）；补齐 Home/End 与滚动跟随、`picked`/`anchor` 多选（`click_mod` Ctrl 切换/Shift 扩选、`secondary_click` 保留选区、Shift+方向键/Home/End 扩选、`key_select_all` 幂等）；新增 `stage8_tree_virtual` 示例与回归；同步 §7.138、lib.lx 与 README。
+
+198. lxui 文本排版平台度量接入与回退口径：`font.lx` 新增平台 kerning 表与全角标点墨迹表（注册/清空/查询，未注册回退内置成对表与占位墨迹）；`paint.lx` 新增 `has_platform_glyph_style` 明确字形回退口径；新增 `stage8_font_metrics` 示例与回归；同步 §7.139、lib.lx 与 README。
+
+199. lxui IME 组合过滤：`dispatch.lx::handle_text_editing` 在 `preedit` 非空时抑制全部编辑/导航键、粘贴、剪切、全选与复制快捷键（对齐 cpui #462 清空 widget_keys 语义）；`stage8_text_input_more` 新增 `ime_blocks_editing` 断言与回归；同步 §7.140、README。
+
+200. lxui 树虚拟化滚动跟随接入 `route_tree`：`control_route.lx` 新增 `TreeFocusCtx` 记录 `Content::Tree` 视口/滚动/内容高度，`route_tree` 的 Up/Down/Home/End 选中目标行并调用 `reveal_tree_row` 把目标行滚入视口（夹在 `0..max_scroll`），修复同帧焦点级联重复处理按键；`stage8_tree_virtual` 新增控件级滚动跟随断言；同步 §7.141、README。
+
+201. lxui 分页状态机：新增 `pagination.lx`（`PageSlot`/`PaginationState`：`items` 页码窗口首尾固定 + 两侧兄弟页 + 省略号、端点让位、`pages<=1` 隐藏、越界夹末页、`prev/next/pick` 变化计数与端点禁用、简单模式标签与焦点交接、`siblings` 上限 5）；新增 `stage8_pagination` 示例与回归；同步 §7.142、lib.lx 与 README。
+
+202. lxui 手风琴状态机：新增 `accordion.lx`（`AccordionState`：单开/多开、`default_open`、应用绑定值优先并可改写、点击标题/箭头与 Space/Enter 开合、方向键/Home/End 标题导航端点停住、展开动画进度 `turns`/`advance` 与切换分节高度守恒、`built_indices`）；新增 `stage8_accordion` 示例与回归；同步 §7.143、lib.lx 与 README。
+
+203. **benchmark API 设计稿（`#[bench]` + `core::bench::Bench` + `lx bench`）**：新增 `docs/design/流星语言benchmark设计-v1.md`，对照 Rust criterion（`Criterion::bench_function` / `BenchmarkGroup` / `iter_batched` / `black_box`）、V `benchmark` 模块（秒表式 `start`/`measure`）与 MoonBit `@bench`（`test (b : @bench.T)` + `b.bench` 自动校准 + `mean ± σ` 统计），比较 A 秒表 / B 属性+上下文+自动采样 / C criterion 全量移植三方案并采用 B；定稿 `Bench::{new,bench,bench_batched,report}`、`Stats`、`black_box<T>`、`monotonic_ns` 内建落点、`#[bench]` 与 `lx bench`（含 `--json`、默认 `LX_OPT_LEVEL=2`）、校准/热身/采样/统计语义与 P0/P1/P2 分期；同步看板拆出 5 条实现待认领项。
+
+204. lxui 单选/切换/多选组状态机：新增 `choice_group.lx`（`GroupMode`/`ChoiceGroupState`：单选保持/切换释放/多选按选择顺序、方向键与 Home/End 循环跳过禁用与隐藏、单选组箭头即选而切换/多选组只移焦点、整组单 Tab 停靠、Space/Enter 激活、徽标与隐藏项）；新增 `stage8_choice_group` 示例与回归；同步 §7.144、lib.lx 与 README。
+
+205. lxui 可调整分栏状态机：新增 `resizable.lx`（`ResizableState`：把手厚度 5、拖拽按抓取偏移跟随指针、`limit`/`shown` 夹 min/max 与 `min_rest` 留白、`size_second` 第二面板定尺寸且方向键反向、方向键每步 16px 与 Home/End、焦点环仅键盘聚焦显示）；新增 `stage8_resizable` 示例与回归；同步 §7.145、lib.lx 与 README。
+
+206. lxui 步骤条状态机：新增 `steps.lx`（`StepsState`/`StepState`/`StepTone`：已完成/当前/未到三态、失败优先于完成、标记字形与填充、名称字重/弱化、连接线强调色、无障碍列表与 done/failed 命名及 `aria_current`、水平/垂直排布 `item_rect`）；新增 `stage8_steps` 示例与回归；同步 §7.146、lib.lx 与 README。
+
+207. lxui 面包屑状态机：新增 `breadcrumb.lx`（`BreadcrumbState`：链接项与当前页、点击与 Enter/Space 激活去重、Tab/Shift+Tab 在链接间移动并越过末尾离开、图标前缀占位宽度、导航地标名与当前页 `aria-current`）；新增 `stage8_breadcrumb` 示例与回归；同步 §7.147、lib.lx 与 README。
+
+208. lxui 骨架屏状态机：新增 `skeleton.lx`（`SkeletonState`：仅动态效果开启时脉冲并持续请求重绘、强度 1↔0.5 两秒周期、关闭时静止满强度、默认一行正文文本高、默认圆角与全圆角）；新增 `stage8_skeleton` 示例与回归；同步 §7.148、lib.lx 与 README。
+
+209. lxui 抽屉状态机：新增 `drawer.lx`（`DrawerState`：底部滑出、拖拽把手跟随指针、松手超过 min(120, 高度/3) 才关闭、取消的拖拽保持打开、Escape 关闭、`dismissed`/`dismissed_now` 计数、遮罩随拖拽变淡）；新增 `stage8_drawer` 示例与回归；同步 §7.149、lib.lx 与 README。
+
+210. lxui 文件对话框请求/结果状态机：新增 `file_dialog.lx`（`FileDialogState`：打开/多选/文件夹/保存四种请求、过滤器与目录/文件名、Linux 默认标题、帧末发出且在途忽略新请求、按 key 回传结果且只回一次、空路径取消与不可用区分）；新增 `stage8_file_dialog` 示例与回归；同步 §7.150、lib.lx 与 README。
+
+211. lxui 浮动面板状态机：新增 `floating_panel.lx`（`FloatingPanelState`/`FloatingHandle`：标题栏拖动按抓取偏移移动并夹在窗口边距内、八把手缩放且对角固定、最小 160x96、聚焦后方向键移动与 Shift+方向键缩放 16px、窗口缩小贴边跟随、关闭通知与计数、把手命中与光标形状）；新增 `stage8_floating_panel` 示例与回归；同步 §7.151、lib.lx 与 README。
+
+212. lxui 头像与头像组状态机：新增 `avatar.lx`（`AvatarState`/`AvatarGroupState`：按名字命名给无障碍、默认 32/小 24/大 40、首字母规则（汉字/谚文取末两字、其余前两词首字母大写）、无照片显示首字母与背景/渐变/文字色、有照片圆形裁切中间正方形且不叠加、组内 2px 环与 25% 重叠、超上限折叠 "+N"）；新增 `stage8_avatar` 示例与回归；同步 §7.152、lib.lx 与 README。
+
+213. lxui 描述列表状态机：新增 `description_list.lx`（`DescriptionListState`：Term/Definition 成对无障碍与 2N 子节点、横向标签列统一宽度与值列对齐换行、列宽不足整表堆叠、长标签与不断行值按面板宽换行、自定义值保留最小宽、键控项移除前项后焦点保持、窄面板裁剪命中）；新增 `stage8_description_list` 示例与回归；同步 §7.153、lib.lx 与 README。
+
+214. **benchmark 全套实现（`monotonic_ns`/`black_box` 内建 + `core/bench.lx` + `#[bench]`/`lx bench` + 完整基准套件）**：①内建 `monotonic_ns`（POSIX `CLOCK_MONOTONIC` / Windows QPC 防溢出）、`black_box<T>`（volatile 屏障，`()` 仅求值、数组原样返回）；②新增 `core/bench.lx`：`Stats`（mean/stddev/min/max/median/MAD/Q1/Q3）、`Throughput::{Bytes,Elements}`、`Timer`/`Lap`、`Bench::{new,bench,bench_with_throughput,bench_batched,bench_batched_with_throughput,report}`、时钟开销标定、自动校准/热身/采样、`stats_from_samples`、`LX_BENCH_*` 配置与 JSONL 结果协议；③parser 属性白名单加 `#[bench]`，sema 校验自由函数/签名/非泛型非 async（`LX0395`–`LX0398`）并放开 `#[ignore]`；codegen 新增 `bench_driver`/`bench_main` 与 `generate_benches(_located)` 按名分发；`lx bench` 实现 `--filter`/`--list`/`--ignored`/`-j`、`--samples`/`--warmup-ms`/`--sample-ms`、`--verbose`、`--json`、`--save-baseline`/`--baseline`/`--threshold`、`--allocs`，默认 `LX_OPT_LEVEL=2`，一 bench 一进程与 `LX_BENCH_REPORT` JSONL 汇总，并行按声明顺序重放；④修复闭包返回类型推断（绑定形参到 env、块尾 `Unit`、显式 `let` 标注、容器方法返回类型窥探）；⑤新增 `examples/tooling/bench.lx` 与 `examples/bench/` 完整套件（`bench_str/vec/map/json/sort.lx` + README，覆盖 str/vec/map/json/sort 与吞吐、batched），`tests/core/bench.lx` 6 例、`crates/lx/tests/bench_cli.rs` 9 例、tree-sitter attributes corpus；同步设计稿 §4.5–§4.7、教程 02/06/18/20/22、README。验证：`lx bench examples/bench`（10 benches）全跑通、`bench_cli` 9 例通过、六条门禁全绿。
+215. lxui 侧边面板状态机：新增 `sheet.lx`（`SheetState`/`SheetSide`：模态面板停靠窗口四边、距边 8px 并至少留 48px 遮罩、左/右默认深 384 上/下 320、深度夹到边长减 48、滑入偏移、Escape/遮罩点击/自身按钮关闭、打开时下层收不到点击、关闭后焦点回到打开它的按钮、内容内边距 20 与 spacer 底部留白）；新增 `stage8_sheet` 示例与回归；同步 §7.154、lib.lx 与 README。
+
+216. lxui 下拉菜单状态机：新增 `dropdown_menu.lx`（`DropdownMenuState`：触发器点击开合、按住打开并在选项上松开选中、选项或 Escape 关闭归还焦点、方向键跳过禁用项循环、Enter 立即选中焦点项、勾选项切换保持打开、高亮跟随焦点按 0.2s 缓出滑动且反向从当前位置继续、无动效直接落位、带描述行高 48、菜单项无障碍角色与描述）；新增 `stage8_dropdown_menu` 示例与回归；同步 §7.155、lib.lx 与 README。
+
+217. lxui 选择器状态机：新增 `select.lx`（`SelectState`：长列表只构建视口上下各一屏与首尾可用项/选中项/焦点项及相邻项、滚动后构建新进入视口的行、按下字段打开并在选项上松开选中、宽度按最长标签估算并随标签变化、焦点项滚出视口仍保持且 Enter 选中、关闭时方向键跳过禁用项切换选择、打开时焦点跳过禁用项、列表总数与选项位置/选中状态无障碍）；新增 `stage8_select` 示例与回归；同步 §7.156、lib.lx 与 README。
+
+218. lxui 粘性滚动状态机：新增 `stick_to_end.lx`（`StickToEndState`：粘性区域首次布局即在末尾且内容增长时同帧跟随、滚离末尾（含每帧不足一像素）后停止跟随、滚回末尾或 `scroll_to_end` 后恢复跟随、`set_offset`/`wheel`/`scroll_to_end` 同帧生效、已在末尾时重复请求不重绘、超出末尾夹到内容允许的最大值、内容不足一屏视为在末尾、横向与列表共用单轴模型）；新增 `stage8_stick_to_end` 示例与回归；同步 §7.157、lib.lx 与 README。
+
+219. lxui 模态焦点状态机：新增 `modal_focus.lx`（`ModalFocusState`：对话框打开提名焦点一次且禁用/越界不重试、默认按钮与 Tab 循环跳过禁用、遮罩与内边距点击保持焦点、Enter 区分确认与取消、关闭归还焦点并逐层归还嵌套对话框、关闭后显式 focus 生效、背景 autofocus 等待模态关闭、嵌套布局对话框保留在无障碍树）；新增 `stage8_modal_focus` 示例与回归；同步 §7.158、lib.lx 与 README。
+
+220. lxui 数字输入状态机：新增 `number_input.lx`（`NumberInputState`/`StepperPlace`：步进按钮 Start/End/Around/None 位置与左边缘、点击步进即时刷新文本、按住 400ms 后每 80ms 重复且移开不补步、移回只步一次、松开停止、触摸按下不步进抬起步进一次取消不变值、两端禁用、方向键止于边界、内容宽度按最宽取值估算上限 6em、无按钮仍可键盘步进、spinbutton 语义）；新增 `stage8_number_input` 示例与回归；同步 §7.159、lib.lx 与 README。
+
+221. lxui 颜色选择器状态机：新增 `color_picker.lx`（`ColorPickerState`/`Rgba`/`Hsv`/`ParsedHex`：hex 3/6/8 位解析与大写格式化、HSV/RGB 往返、面板开合与 Escape 不改色、区域点击与方向键 1%/Shift 10%、Hue 0..360 与 Home/End、可选 Opacity 0..100、预设按钮与 Tab 顺序、无障碍值与角色、changed 仅变色时置真）；新增 `stage8_color_picker` 示例与回归；同步 §7.160、lib.lx 与 README。
+
+222. lxui 表格选择与列宽状态机：新增 `table_selection.lx`（`TableSelectionState`：点击单选/Command 切换/Shift 从锚点扩展、方向键与 Home/End/PageUp/PageDown 及 Shift 扩展、SelectAll 幂等、行消失清理选中与锚点并报告变化、次要点击保留已选行、行拖过阈值成为拖出源且松开不算点击、列宽拖拽跟随指针与最小 40、双击恢复声明宽、键盘 16px 步进与 Enter 恢复、绑定宽度 -1 未拖过、列左边缘/把手中心/内容宽与横向滚动范围、Splitter 无障碍值与范围）；新增 `stage8_table_selection` 示例与回归；同步 §7.161、lib.lx 与 README。
+
+223. lxui 焦点归还与展开动画状态机：新增 `focus_return.lx`（`FocusReturnState`/`RevealState`：弹出层（选择列表/弹出框/对话框/警告框/抽屉）关闭归还焦点给触发器、触发器被移除则清空、Escape 只关最上层、遮罩关闭归还；展开区域淡出期间惰性（点击/无障碍/Tab 不可达）、淡出中重开从进度继续、完全隐藏后不再构建、无动效立即关闭、内部焦点按 restore 归还触发器或清空、外部焦点保留）；新增 `stage8_focus_return` 示例与回归；同步 §7.162、lib.lx 与 README。
+
+224. lxui 滚动条显隐与吸附状态机：新增 `scrollbars.lx`（`ScrollbarState`/`ScrollAreaState`/`ScrollbarMode`：Hover 悬停显示并保留 1s、Scroll 滚动后保留 0.9s 与贴边 12px 显示及按下抓取、Auto 溢出常显、Never 不显示但滚轮仍滚、gutter 预留 14px、吸附延迟 0.3s 对齐行高倍数、代码设置偏移不吸附、触摸甩动惯性单调前进并向上落到行上、换行区域偏移与 overlay 跟随、窗口缩小视口裁剪而 frame 不变、区域隐藏后视口 None）；新增 `stage8_scrollbars` 示例与回归；同步 §7.163、lib.lx 与 README。
+
+225. lxui 文本光标闪烁与失焦按键状态机：新增 `caret.lx`（`CaretState`/`InputPressState`：聚焦立即显示光标、0.53s 亮暗交替且不逐帧请求重绘、输入与移动光标重启亮半周期、IME 组合期间持续显示且结束后闪烁、窗口失焦隐藏不闪烁与恢复立即显示、按下拖动选区、窗口失焦清空按下/按下中/抬起并结束拖动且恢复后移动不再拖动）；新增 `stage8_caret` 示例与回归；同步 §7.164、lib.lx 与 README。
+
+226. lxui 控件局部状态存储：新增 `local_state.lx`（`LocalStore`：按 key 跨帧保留每个实例的局部值、同帧重复读取返回同值、帧内未声明条目在帧末丢弃并对 Drop 守卫计数一次、下一帧不再重复丢弃、多实例互不干扰）；新增 `stage8_local_state` 示例与回归；同步 §7.165、lib.lx 与 README。
+
+227. lxui 应用请求状态机：新增 `requests.lx`（`RequestState`/`FocusScrollState`：焦点请求同帧先于文本投递生效、禁用目标请求丢弃、Tab 下一可用控件、复制文本/图片写入本帧输出只写一次且后者覆盖、同帧读回、定时重绘取最早截止且到点前不重绘、聚焦控件滚动入视口、窗口底部 inset 收缩后重新入视口、指针按下聚焦不滚动）；新增 `stage8_requests` 示例与回归；同步 §7.166、lib.lx 与 README。
+
+228. lxui 嵌套弹层与焦点隔离状态机：新增 `nesting.lx`（`NestedPopupState`/`MenuSwitchState`/`TableA11yState`/`LongListState`：弹出框内选择列表选中只关列表不关弹出框、外部点击关闭弹出框、Escape 只关最上层（先列表后对话框）、菜单栏左右切换焦点重置到新菜单首项、无障碍聚焦表格而非行且点击行选中、长选择列表留在窗口内并滚动揭示方向键移到的项）；新增 `stage8_nesting` 示例与回归；同步 §7.167、lib.lx 与 README。
+
+229. lxui 数值控件奇范围与大整数状态机：新增 `values.lx`（`IntInputState`/`BigInputState`/`FloatInputState`/`SliderState`/`BigSliderState`/`SliderHitState`：SetValue 夹范围与 NaN 拒绝、反向范围归一、NaN 边界不 panic、大整数未改前不动且步进按整数加一、滑块两端可达与步进吸附更近端点、越界值保留到编辑、按住浮点滑块不重复报告变化、更高滑块扩大命中区不改墨迹）；新增 `stage8_values` 示例与回归；同步 §7.168、lib.lx 与 README。
+
+230. lxui 行高统一与线宽缩放状态机：新增 `design.lx`（`RowHeightState`/`LineState`：侧栏、树、折叠面板、手风琴、表格、选择选项、菜单与列表行高统一取主题 `row_height`；同宽线条厚度按 `floor(width * scale)` 且至少 1px，缩放 1.0/1.25/1.5/1.75 为 1px、2.0 为 2px，15 条同宽线厚度一致）；新增 `stage8_design` 示例与回归；同步 §7.169、lib.lx 与 README。
+
+231. lxui 内置文本与语言标签状态机：新增 `locale.lx`（`BuiltinLocale`/`LocaleKind`：默认英文、按预设 en/zh_cn/zh_tw/ja/ko 切换、单条文本可替换、对话框按钮与提示关闭按钮随 locale、`locale_for_language` 按语言标签选内置 locale、内置模式保留 `{month}`/`{year}`/`{text}` 占位符）；新增 `stage8_locale` 示例与回归；同步 §7.170、lib.lx 与 README。
+
+232. lxui 控件变体状态机：新增 `variants.lx`（`IndeterminateCheckState`/`LineTabsState`/`RangeSliderState`/`SidebarNavState`/`UnframedInputState`：不确定态复选框 Mixed 与全选/单项切换、线式标签页同高同切换、双滑块范围滑块更近拇指与顺序约束与键盘、侧栏项 current 与徽标描述与禁用、无框输入零内边距）；新增 `stage8_variants` 示例与回归；同步 §7.171、lib.lx 与 README。
+
+233. lxui 动作与键位映射状态机：新增 `actions.lx`（`ActionState`/`Keymap`/`ActionShortcut`/`Mods`/`KeyCode`/`NamedKey`/`CommandKind`/`KeymapProblem`：按键与绑定按钮各触发一次、禁用动作忽略按键与按钮、聚焦文本输入保留字符与全选但放行 ⌘S、模态对话框隔离外部动作、trigger 同帧报告且下一帧不重复、快捷键解析/写回/显示、keymap 文本往返与问题报告 Taken/Syntax/UnknownAction/UnknownKey、后绑定覆盖、减号键往返、未知键保留旧键、BOM 忽略）；新增 `stage8_actions` 示例与回归；同步 §7.172、lib.lx 与 README。
+
+234. lxui 自定义控件与绘制区状态机：新增 `custom_widgets.lx`（`StarsState`/`TooltipFollowState`/`CustomAreaState`/`CustomWidgetsPage`/`TextMeasureState`/`TrackPointerState`：画布 Tab 停靠并吃掉方向键、画布无障碍自描述、自定义区域可聚焦且禁用后不是 Tab 停靠、提示延迟 300ms 后跟随指针、布局与绘制文本度量在 1.0/2.0 缩放下一致、跟踪指针的区域每次移动都请求重绘）；新增 `stage8_custom_widgets` 示例与回归；同步 §7.173、lib.lx 与 README。
+
+235. lxui 控件集成状态机：新增 `controls.lx`（`SwitchState`/`CollapsingState`/`NumberInputState`/`TableState`/`ControlsPage`/`LockedScopeState`/`FillWidthsState`/`ListMenuState`：开关扩大命中区不拉伸轨道、单选组、折叠仅展开构建与高度动画、数字输入步进解析夹取、表格可见行与点击与方向键与翻页与滚动可见、禁用作用域、填充宽度、双击与 Enter 激活、次要点击菜单、行悬停提示、列表悬停与菜单）；新增 `stage8_controls` 示例与回归；同步 §7.174、lib.lx 与 README。
+
+236. lxui 基础控件集成状态机：新增 `widgets.lx`（`SliderState`/`TabsState`/`ProgressState`/`BitmapData`/`BitmapState`/`ClosableTabsState`/`TabsChangeState`：滑块跟随指针并吸附步长、标签页点击与同帧导航键顺序、进度条分数与未知长度移动、位图尺寸校验与未变不重绘、位图缩小平均像素与滚动保持平均、位图图标等比缩放、可关闭标签页滚动到选中与关闭、标签变化保持选中可见）；新增 `stage8_widgets` 示例与回归；同步 §7.175、lib.lx 与 README。
+
+237. lxui 帧流程与交互状态机：新增 `frame_flow.lx`（`ClickCounterState`/`CursorState`/`MenuState`/`AlwaysOnTopState`/`AttentionState`/`TitleBadgeState`/`DropState`/`ScrollbarState`/`WakerState`/`StripScrollState`：同帧标题、连续点击与双击、辅助点击计一次、悬停文本光标、次要点击菜单、中键在按下控件上松开、方向键与 Enter 选菜单、置顶请求同帧到达、焦点与注意请求、标题与徽标变化才送达、拖放文件与全屏请求、滚动条拖拽滚动、唤醒退出与标题、横向滚轮两轴滚动）；新增 `stage8_frame_flow` 示例与回归；同步 §7.176、lib.lx 与 README。
+
+238. lxui 窗口与标题栏状态机：新增 `window_flow.lx`（`WindowRequestState`/`WindowPlaceState`/`TitleBarState`/`BodyDragState`/`WindowButtonsState`/`DecorationState`：窗口打开与关闭请求、宿主报告与窗口自身界面、位置与尺寸与点击穿透请求、标题栏内边距与控件避让、拖动空白标题栏移动窗口、双击与右键菜单、仅移动窗口保留点击、禁用标题栏、最小化最大化与焦点、装饰请求末次生效）；新增 `stage8_window_flow` 示例与回归；同步 §7.177、lib.lx 与 README。
+
+239. lxui 交互与滚动状态机：新增 `interaction.lx`（`ClickState`/`FocusState`/`ListScrollState`/`VariableListState`/`ScrollPhysicsState`/`NestedGestureState`/`SheetGestureState`/`PaneGestureState`/`PinchState`/`LayerHitState`/`IdleFocusState`/`ScrollAreaLifecycleState`/`UnrelatedAnchorState`/`AnchorFollowState`：点击计数与松开目标、输入聚焦与按字素编辑、点击他处失焦、虚拟列表可见行与滚动夹取、滚动到行、变高行与键控列表保持位置、列表重开位置、滚动入视口、甩动与接住、滚轮滑行与按下停止、关闭滑行、边缘停止、手势区域与斜向、触控板窗格与手势丢弃、捏合、覆盖层指针优先、同帧点击计数、重复聚焦空闲、消失滚动区忘偏移、锚定覆盖层跟随与边缘）；新增 `stage8_interaction` 示例与回归；同步 §7.178、lib.lx 与 README。
+
+240. lxui API 与文本布局状态机：新增 `api.lx`（`HintFocusState`/`KeyedFocusState`/`CanvasRecordState`/`LongRowState`/`FrameTimingState`/`FocusInspectorState` 与文本布局辅助：条件标签不抢输入焦点、键控项重排保持焦点、画布记录绘制与未变跳过、半透明画布混合、长标签换行、列表行单行省略、行高设置、行数限制、换行对齐、按需帧计时、焦点检查器历史与原因、检查器绘制与关闭覆盖）；新增 `stage8_api` 示例与回归；同步 §7.179、lib.lx 与 README。
+
+241. lxui 增量重绘与并行光栅状态机：新增 `partial_parallel.lx`（`Canvas`/`ReusedBitmapState`/`PartialSceneState`/`SqueezedTextState`/`TightTextState`/`ShadowMoveState`/`CustomPaintState`/`StripParallelState`：复用像素重建位图重绘、部分帧与全量帧一致、透明部分帧保持 alpha、挤压文本溢出全清、紧排文字变色全清、移动阴影无残留、自定义绘制仅重画脏区、滚动/虚拟列表/对角/半像素复制、串行与多线程条带像素一致）；新增 `stage8_partial_parallel` 示例与回归；同步 §7.180、lib.lx 与 README。
+
+242. Winc LSP 无头等待去抖：`editor.lx` 新增 `lsp_wait_for_diagnostics(wait_ms)`（轮询直到当前文档出现诊断或超时）；`main.lx` 的 `LspWait` 把等待预算从 2000ms 提到 10000ms 并在补全响应后继续轮询诊断，消除并行门禁下 `winc_lsp_cli_connects_editor_and_shows_diagnostics` 偶发失败。
+243. **Rust vs Lx benchmark 对比（`examples/bench/rust/` + `bench-compare.sh`）**：新增独立 Cargo 包 `examples/bench/rust/`（`[workspace]` 自隔离避免改根 `Cargo.lock`，`serde_json = "=1.0.157"`，release `opt-level = 2` + `codegen-units = 1` 对齐 `lx bench` 默认 C `-O2`），用与 `core/bench.lx` 相同的 21 次时钟读取标定/自动校准/热身/采样/分位数统计与 `Throughput` 协议实现 Lx 侧同名的 12 项基准（`json/parse`、`json/stringify`、`map/insert`、`map/lookup`、`sort/256 i64`、`sort/1k i64`、`sort/256 str`、`str/replace`、`str/split`、`vec/push`、`vec/sort 256`、`vec/sort 1k`），CLI 支持 `--samples`/`--warmup-ms`/`--sample-ms`/`--json`/`--help`；根目录新增 `bench-compare.sh` 构建两侧、以 `-j 1` 串行运行 Lx 与 Rust（默认预算 samples=10、warmup=100ms、sample=50ms，可参数覆盖，进度走 stderr），按 `median_ns` 对每一项输出并排表格与 Rust 相对 Lx 的快/慢百分比，并校验两侧基准集合/顺序一致；同步 `examples/bench/README.md`、根 README 与 `.gitignore`。验证：默认预算 12 项全跑通、Rust crate `cargo test`（harness 统计单测）与 `cargo fmt --check` 通过、六条门禁全绿。
+
+244. DSL 空片段上下文推断：`ui` 与配置 `base = "xml"` 的 `roots = "fragment"` 空片段不再报 `LX0365`，改为展开为无类型标注的 `Vec::new()`，元素类型由 sema 从上下文推断（`let xs: Vec<T> = ui`` `、函数实参、返回位置），无上下文时由 sema 报 `LX0252`；补 `ui_dsl.rs`/`dsl_config.rs` 正反例，同步设计稿 §11.1/§8.2.1/§11.3、教程 §5.11/§5.13、附录 `LX0365` 与 `22.reference.md`。

@@ -1,0 +1,220 @@
+// 面包屑状态机（对照 cpui breadcrumb.rs 核心语义）：链接项与当前页、点击/Enter/Space 激活
+// （当前页不是链接）、图标前缀占位宽度、导航地标名 "Breadcrumb" 与当前页 aria-current="page"。
+
+/// 链接文本两侧内边距（对齐 cpui `PAD`）。
+pub fn breadcrumb_pad(): f32 {
+    return 2.0f32
+}
+
+/// 图标槽宽度与图标到文本的间距。
+pub fn breadcrumb_icon_width(): f32 {
+    return 16.0f32
+}
+
+pub fn breadcrumb_icon_gap(): f32 {
+    return 4.0f32
+}
+
+pub struct CrumbPart {
+    pub text: str,
+    pub icon: str,
+    pub current: bool,
+    /// 前面是否已有项（决定是否画分隔箭头）。
+    pub divided: bool,
+}
+
+/// 面包屑状态：各部分、键盘焦点与激活结果。
+pub struct BreadcrumbState {
+    pub parts: Vec<CrumbPart>,
+    /// 当前键盘聚焦的链接下标（-1 为无）。
+    pub focus: i64,
+    /// 最近一次被点击/激活的项下标（-1 为无）。
+    pub activated: i64,
+    pub activations: i64,
+}
+
+impl BreadcrumbState {
+    fn new(): BreadcrumbState {
+        return BreadcrumbState {
+            parts: Vec::new(),
+            focus: -1i64,
+            activated: -1i64,
+            activations: 0i64,
+        }
+    }
+
+    fn push(&mut self, text: str, icon: str, current: bool): usize {
+        let index = self.parts.len()
+        let divided = index > 0
+        self.parts.push(CrumbPart { text: text, icon: icon, current: current, divided: divided })
+        return index
+    }
+
+    /// 追加一个链接项，返回其下标。
+    fn add(&mut self, text: str): usize {
+        return self.push(text, "", false)
+    }
+
+    /// 追加带图标前缀的链接项。
+    fn add_icon(&mut self, text: str, icon: str): usize {
+        return self.push(text, icon, false)
+    }
+
+    /// 追加当前页（纯文本，不是链接）。
+    fn current(&mut self, text: str): usize {
+        return self.push(text, "", true)
+    }
+
+    fn current_icon(&mut self, text: str, icon: str): usize {
+        return self.push(text, icon, true)
+    }
+
+    fn count(&self): usize {
+        return self.parts.len()
+    }
+
+    fn is_current(&self, index: usize): bool {
+        if index >= self.parts.len() {
+            return false
+        }
+        return self.parts[index].current
+    }
+
+    /// 是否链接（非当前页）。
+    fn is_link(&self, index: usize): bool {
+        if index >= self.parts.len() {
+            return false
+        }
+        return !self.parts[index].current
+    }
+
+    fn link_count(&self): usize {
+        let mut n = 0usize
+        let mut i = 0usize
+        while i < self.parts.len() {
+            if self.is_link(i) {
+                n = n + 1
+            }
+            i = i + 1
+        }
+        return n
+    }
+
+    fn has_icon(&self, index: usize): bool {
+        if index >= self.parts.len() {
+            return false
+        }
+        return self.parts[index].icon.len() > 0
+    }
+
+    fn is_divided(&self, index: usize): bool {
+        if index >= self.parts.len() {
+            return false
+        }
+        return self.parts[index].divided
+    }
+
+    /// 导航地标名（cpui 本地化为 "Breadcrumb"）。
+    fn label(&self): str {
+        return "Breadcrumb"
+    }
+
+    /// 当前页对屏幕阅读器标记 `aria-current="page"`。
+    fn aria_current_page(&self, index: usize): bool {
+        return self.is_current(index)
+    }
+
+    /// 项宽度：文本宽 + 两侧内边距，有图标时再加图标槽与间距。
+    fn part_width(&self, index: usize, text_w: f32): f32 {
+        let mut w = text_w + breadcrumb_pad() * 2.0f32
+        if self.has_icon(index) {
+            w = w + breadcrumb_icon_width() + breadcrumb_icon_gap()
+        }
+        return w
+    }
+
+    fn first_link(&self): i64 {
+        let mut i = 0usize
+        while i < self.parts.len() {
+            if self.is_link(i) {
+                return i as i64
+            }
+            i = i + 1
+        }
+        return -1i64
+    }
+
+    fn last_link(&self): i64 {
+        let mut i = self.parts.len()
+        while i > 0 {
+            i = i - 1
+            if self.is_link(i) {
+                return i as i64
+            }
+        }
+        return -1i64
+    }
+
+    /// Tab 进入：聚焦首个链接。
+    fn focus_enter(&mut self) {
+        self.focus = self.first_link()
+    }
+
+    fn next_link(&self, from: usize): i64 {
+        let mut i = from + 1
+        while i < self.parts.len() {
+            if self.is_link(i) {
+                return i as i64
+            }
+            i = i + 1
+        }
+        return -1i64
+    }
+
+    fn prev_link(&self, from: usize): i64 {
+        let mut i = from
+        while i > 0 {
+            i = i - 1
+            if self.is_link(i) {
+                return i as i64
+            }
+        }
+        return -1i64
+    }
+
+    /// Tab 前进：到下一个链接，越过末尾离开（-1）。
+    fn focus_next(&mut self) {
+        if self.focus < 0 {
+            self.focus_enter()
+            return
+        }
+        self.focus = self.next_link(self.focus as usize)
+    }
+
+    /// Shift+Tab 后退：到上一个链接，越过开头离开（-1）。
+    fn focus_prev(&mut self) {
+        if self.focus < 0 {
+            return
+        }
+        self.focus = self.prev_link(self.focus as usize)
+    }
+
+    /// 点击第 `index` 项：仅链接项报告激活，当前页不是链接。
+    fn click(&mut self, index: usize): bool {
+        if !self.is_link(index) {
+            return false
+        }
+        self.activated = index as i64
+        self.activations = self.activations + 1i64
+        return true
+    }
+
+    /// Enter/Space 激活当前聚焦链接；无焦点时返回 false。
+    fn key_activate(&mut self): bool {
+        if self.focus < 0 {
+            return false
+        }
+        let at = self.focus as usize
+        return self.click(at)
+    }
+}

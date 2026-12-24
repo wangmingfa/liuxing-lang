@@ -1,0 +1,267 @@
+// 文件对话框请求/结果状态机（对照 cpui file_dialog.rs 与 dialog.rs 集成测试）：
+// 打开/多选/文件夹/保存四种请求、过滤器与标题、Linux 无标题时按类型补本地化标题；
+// 请求在帧末发出（同一帧只发一个，已有对话框打开时忽略新请求），结果在之后的帧
+// 按 key 回传且只回一次；空路径为取消、系统无法显示为不可用，与选中的路径区分。
+
+/// 文件对话框类型。
+pub copy enum FileDialogKind {
+    OpenFile,
+    OpenFiles,
+    OpenFolder,
+    SaveFile,
+}
+
+pub fn kind_is_open_files(k: FileDialogKind): bool {
+    return match k {
+        FileDialogKind::OpenFiles => true,
+        _ => false,
+    }
+}
+
+pub fn kind_is_save(k: FileDialogKind): bool {
+    return match k {
+        FileDialogKind::SaveFile => true,
+        _ => false,
+    }
+}
+
+/// 对话框关闭的结果（选中路径另存于状态机）。
+pub copy enum FileDialogOutcome {
+    Chosen,
+    Cancelled,
+    Unavailable,
+}
+
+pub fn outcome_is_chosen(o: FileDialogOutcome): bool {
+    return match o {
+        FileDialogOutcome::Chosen => true,
+        _ => false,
+    }
+}
+
+pub fn outcome_is_cancelled(o: FileDialogOutcome): bool {
+    return match o {
+        FileDialogOutcome::Cancelled => true,
+        _ => false,
+    }
+}
+
+pub fn outcome_is_unavailable(o: FileDialogOutcome): bool {
+    return match o {
+        FileDialogOutcome::Unavailable => true,
+        _ => false,
+    }
+}
+
+/// 文件类型过滤器：显示名 + 不带点的扩展名列表。
+pub struct FileFilter {
+    pub name: str,
+    pub extensions: Vec<str>,
+}
+
+/// 一次文件对话框请求（构建后交给 `show`）。
+pub struct FileDialogRequest {
+    pub kind: FileDialogKind,
+    pub title: str,
+    pub title_set: bool,
+    pub directory: str,
+    pub file_name: str,
+    pub filters: Vec<FileFilter>,
+}
+
+impl FileDialogRequest {
+    fn make(kind: FileDialogKind): FileDialogRequest {
+        return FileDialogRequest {
+            kind: kind,
+            title: "",
+            title_set: false,
+            directory: "",
+            file_name: "",
+            filters: Vec::new(),
+        }
+    }
+
+    fn open_file(): FileDialogRequest {
+        return FileDialogRequest::make(FileDialogKind::OpenFile)
+    }
+
+    fn open_files(): FileDialogRequest {
+        return FileDialogRequest::make(FileDialogKind::OpenFiles)
+    }
+
+    fn open_folder(): FileDialogRequest {
+        return FileDialogRequest::make(FileDialogKind::OpenFolder)
+    }
+
+    fn save_file(): FileDialogRequest {
+        return FileDialogRequest::make(FileDialogKind::SaveFile)
+    }
+
+    fn title(&mut self, title: str) {
+        self.title = title
+        self.title_set = true
+    }
+
+    fn directory(&mut self, dir: str) {
+        self.directory = dir
+    }
+
+    fn file_name(&mut self, name: str) {
+        self.file_name = name
+    }
+
+    fn filter(&mut self, name: str, extensions: Vec<str>) {
+        self.filters.push(FileFilter { name: name, extensions: extensions })
+    }
+
+    /// Linux 桌面门户没有自带标题：未设标题时按类型补本地化标题，其余平台返回空串。
+    fn resolved_title(&self, linux: bool): str {
+        if !linux {
+            return self.title
+        }
+        if self.title_set {
+            return self.title
+        }
+        return match self.kind {
+            FileDialogKind::OpenFolder => "Open Folder",
+            FileDialogKind::SaveFile => "Save File",
+            _ => "Open File",
+        }
+    }
+}
+
+/// 正在等待系统对话框返回的请求。
+pub struct PendingDialog {
+    pub key: str,
+    pub request: FileDialogRequest,
+}
+
+/// 文件对话框状态：待发请求、在途对话框、本帧回传结果。
+pub struct FileDialogState {
+    /// 本帧请求（帧末 `end_frame()` 发出，至多一个）。
+    pub pending: Vec<PendingDialog>,
+    /// 已发出、等待系统回传的对话框（至多一个）。
+    pub in_flight: Vec<PendingDialog>,
+    /// 本帧回传结果的 key（空串为无）。
+    pub delivered_key: str,
+    /// 本帧回传结果类型：-1 无、0 选中、1 取消、2 不可用。
+    pub delivered_code: i64,
+    pub delivered_paths: Vec<str>,
+    /// 累计发出的请求数。
+    pub requests: i64,
+}
+
+impl FileDialogState {
+    fn new(): FileDialogState {
+        return FileDialogState {
+            pending: Vec::new(),
+            in_flight: Vec::new(),
+            delivered_key: "",
+            delivered_code: -1i64,
+            delivered_paths: Vec::new(),
+            requests: 0i64,
+        }
+    }
+
+    /// 请求打开对话框 `request`（key 用于之后取回结果）；已有对话框在途时忽略。
+    fn show(&mut self, key: str, request: FileDialogRequest) {
+        if self.in_flight.len() > 0 || self.pending.len() > 0 {
+            return
+        }
+        self.pending.push(PendingDialog { key: key, request: request })
+    }
+
+    /// 帧末：把本帧请求发给系统（之后在途），并清掉上一帧的回传结果。
+    fn end_frame(&mut self) {
+        self.delivered_key = ""
+        self.delivered_code = -1i64
+        self.delivered_paths = Vec::new()
+        if self.pending.len() > 0 {
+            match self.pending.remove(0) {
+                Option::Some(p) => {
+                    self.in_flight.push(p)
+                    self.requests = self.requests + 1i64
+                }
+                Option::None => {}
+            }
+        }
+    }
+
+    fn in_flight_matches(&self, key: str): bool {
+        if self.in_flight.len() == 0 {
+            return false
+        }
+        return self.in_flight[0].key == key
+    }
+
+    /// 系统回传：`key` 与在途对话框一致时完成；空路径为取消，否则为选中。
+    fn deliver(&mut self, key: str, paths: Vec<str>): bool {
+        if !self.in_flight_matches(key) {
+            return false
+        }
+        let _ = self.in_flight.remove(0)
+        self.delivered_key = key
+        self.delivered_paths = paths
+        if self.delivered_paths.len() == 0 {
+            self.delivered_code = 1i64
+        } else {
+            self.delivered_code = 0i64
+        }
+        return true
+    }
+
+    /// 系统无法显示对话框：`key` 一致时以不可用结束。
+    fn unavailable(&mut self, key: str): bool {
+        if !self.in_flight_matches(key) {
+            return false
+        }
+        let _ = self.in_flight.remove(0)
+        self.delivered_key = key
+        self.delivered_code = 2i64
+        self.delivered_paths = Vec::new()
+        return true
+    }
+
+    /// 本帧回传的结果类型（key 不一致或无结果时为 Option::None）。
+    fn outcome_of(&self, key: str): Option<FileDialogOutcome> {
+        if self.delivered_key != key {
+            return Option::None
+        }
+        if self.delivered_code == 0i64 {
+            return Option::Some(FileDialogOutcome::Chosen)
+        }
+        if self.delivered_code == 1i64 {
+            return Option::Some(FileDialogOutcome::Cancelled)
+        }
+        if self.delivered_code == 2i64 {
+            return Option::Some(FileDialogOutcome::Unavailable)
+        }
+        return Option::None
+    }
+
+    /// 本帧是否选中了路径（取消/不可用/无结果/其他 key 均为 false）。
+    fn has_result(&self, key: str): bool {
+        if self.delivered_key != key {
+            return false
+        }
+        return self.delivered_code == 0i64
+    }
+
+    /// 本帧选中的路径列表（未选中时为空）。
+    fn result_paths(&self, key: str): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        if !self.has_result(key) {
+            return out
+        }
+        let mut i = 0usize
+        while i < self.delivered_paths.len() {
+            out.push(self.delivered_paths[i])
+            i = i + 1
+        }
+        return out
+    }
+
+    fn is_open(&self): bool {
+        return self.in_flight.len() > 0
+    }
+}

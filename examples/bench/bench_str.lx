@@ -1,0 +1,19 @@
+// `core::str` 基准：拼接/替换/切分；`lx bench examples/bench/bench_str.lx`。
+use core::bench::Bench
+use core::bench::Throughput
+
+#[bench]
+fn bench_str_replace(b: &mut Bench) {
+    let text = "lx benchmark ".repeat(256)
+    let bytes = text.len() as i64
+    let _ = b.bench_with_throughput("str/replace 3KB", Throughput::Bytes(bytes), (): str => text.replace("benchmark", "lang"))
+}
+
+#[bench]
+fn bench_str_split(b: &mut Bench) {
+    let text = "lx benchmark ".repeat(256)
+    let _ = b.bench("str/split 256", () => {
+        let parts: Vec<str> = text.split(" ").collect()
+        parts.len()
+    })
+}

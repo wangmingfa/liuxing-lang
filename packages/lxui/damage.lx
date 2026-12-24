@@ -311,7 +311,7 @@ fn content_tag(c: &Content): u64 {
         Content::DropdownMenu => 50u64
         Content::ContextMenu => 51u64
         Content::MenuBar => 52u64
-        Content::Menu => 53u64
+        Content::Menu { .. } => 53u64
         Content::HoverCard => 54u64
         Content::FloatingPanel { .. } => 55u64
         Content::Resizable => 56u64

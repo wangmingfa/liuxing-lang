@@ -1,0 +1,101 @@
+// lxui 阶段 8 测试移植：侧边面板状态机
+// （对照 cpui sheet.rs：a_sheet_floats_beside_its_edge /
+//  escape_the_scrim_and_its_own_button_close_it / what_is_under_an_open_sheet_takes_no_clicks /
+//  a_spacer_pushes_the_buttons_to_the_bottom / closing_returns_focus_to_the_button_that_opened_it）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_sheet/main.lx
+
+use lxui::sheet::sheet_gap
+use lxui::sheet::SheetSide
+use lxui::sheet::SheetState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("sheet check failed: " + what)
+    }
+}
+
+fn near(a: f32, b: f32): bool {
+    let d = if a > b { a - b } else { b - a }
+    return d < 0.001f32
+}
+
+fn opened(side: SheetSide): SheetState {
+    let mut sheet = SheetState::new("panel", 600.0f32, 400.0f32)
+    sheet.set_title("Panel")
+    sheet.set_side(side)
+    sheet.set_size(200.0f32)
+    sheet.show("Open")
+    return sheet
+}
+
+fn main() {
+    // 1. 600x400 窗口里 200 深的面板距四边各 8px。
+    let right = opened(SheetSide::Right)
+    check(near(right.panel_x(), 600.0f32 - 200.0f32 - 8.0f32), "right x")
+    check(near(right.panel_y(), 8.0f32), "right y")
+    check(near(right.panel_w(), 200.0f32), "right width")
+    check(near(right.panel_h(), 400.0f32 - 16.0f32), "right height")
+    let left = opened(SheetSide::Left)
+    check(near(left.panel_x(), 8.0f32) && near(left.panel_y(), 8.0f32), "left x/y")
+    check(near(left.panel_w(), 200.0f32) && near(left.panel_h(), 384.0f32), "left size")
+    let top = opened(SheetSide::Top)
+    check(near(top.panel_x(), 8.0f32) && near(top.panel_y(), 8.0f32), "top x/y")
+    check(near(top.panel_w(), 600.0f32 - 16.0f32) && near(top.panel_h(), 200.0f32), "top size")
+    let bottom = opened(SheetSide::Bottom)
+    check(near(bottom.panel_x(), 8.0f32), "bottom x")
+    check(near(bottom.panel_y(), 400.0f32 - 200.0f32 - 8.0f32), "bottom y")
+    check(near(bottom.panel_w(), 584.0f32) && near(bottom.panel_h(), 200.0f32), "bottom size")
+    check(near(sheet_gap(), 8.0f32), "gap constant")
+    check(near(right.slide_offset(1.0f32), 0.0f32), "resting offset")
+    check(near(right.slide_offset(0.0f32), 208.0f32), "slides in from beyond right edge")
+    check(near(left.slide_offset(0.0f32), -208.0f32), "slides in from beyond left edge")
+
+    // 2. Escape、遮罩点击与自身按钮都能关闭；面板由标题命名。
+    let mut sheet = opened(SheetSide::Right)
+    check(sheet.a11y_role() == "dialog", "sheet is a dialog")
+    check(sheet.a11y_label() == "Panel", "named by its title")
+    check(sheet.key_escape(), "escape closes")
+    check(!sheet.open, "closed by escape")
+    check(sheet.closed_now, "closed reported this frame")
+    sheet.begin_frame()
+    check(!sheet.closed_now, "closed flag cleared next frame")
+
+    let mut sheet = opened(SheetSide::Right)
+    check(sheet.click_at(100.0f32, 300.0f32), "scrim click closes")
+    check(!sheet.open, "closed by scrim")
+
+    let mut sheet = opened(SheetSide::Right)
+    check(!sheet.click_at(500.0f32, 200.0f32), "click inside panel does not close")
+    check(sheet.open, "still open")
+    check(sheet.click_done(), "own button closes")
+    check(!sheet.open, "closed by own button")
+
+    // 3. 打开时下层按钮被遮罩挡住：同一位置再点只关面板，不会再打开。
+    let mut sheet = SheetState::new("panel", 600.0f32, 400.0f32)
+    sheet.set_title("Panel")
+    sheet.set_size(200.0f32)
+    sheet.show("Open")
+    check(sheet.blocks_underlying(), "open sheet blocks controls under it")
+    check(sheet.click_at(100.0f32, 300.0f32), "click on opener lands on scrim")
+    check(!sheet.open, "closes instead of reopening")
+    check(!sheet.blocks_underlying(), "closed sheet no longer blocks")
+
+    // 4. spacer 把按钮推到面板底部（距底边等于内边距 20，小于 30）。
+    let sheet = opened(SheetSide::Right)
+    check(sheet.bottom_gap() < 30.0f32, "button sits near sheet bottom")
+    check(near(sheet.content_bottom(), sheet.panel_y() + sheet.panel_h() - sheet.padding()), "content bottom")
+    check(near(sheet.padding(), 20.0f32), "padding constant")
+
+    // 5. 关闭后焦点回到打开它的按钮（自身按钮与 Escape 都一样）。
+    let mut sheet = opened(SheetSide::Right)
+    sheet.click_done()
+    check(sheet.focus_returned, "focus returned after done")
+    check(sheet.focus_target() == "Open", "focus goes back to opener by button")
+
+    let mut sheet = opened(SheetSide::Right)
+    sheet.key_escape()
+    check(sheet.focus_target() == "Open", "focus goes back to opener by escape")
+    check(sheet.closed_count == 1i64, "closed counted once")
+
+    println("sheet=ok")
+}

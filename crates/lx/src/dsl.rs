@@ -3081,12 +3081,9 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         Err(()) => return unit_expr(span),
     };
     if roots.is_empty() {
-        cx.diags.push(Diag::new(
-            "LX0365",
-            "`ui` 片段为空：无法确定 `Vec<T>` 的元素类型（至少写一个标签或文本节点）",
-            span,
-        ));
-        return unit_expr(span);
+        // 空片段展开为无类型标注的 `Vec::new()`，元素类型交给 sema 从上下文推断
+        // （`let xs: Vec<T> = ui``;`、函数实参、返回位置）；无上下文时由 sema 报错。
+        return vec_new(Span::new(span.end, span.end));
     }
     let mut ucx = UiCtx {
         syms: cx.syms,
@@ -3365,15 +3362,8 @@ fn expand_cfg_xml(
             };
             drop(parser);
             if roots.is_empty() {
-                cx.diags.push(Diag::new(
-                    "LX0365",
-                    format!(
-                        "`{}` 片段为空：无法确定 `Vec<T>` 的元素类型（至少写一个标签或文本节点）",
-                        entry.prefix
-                    ),
-                    span,
-                ));
-                return unit_expr(span);
+                // 空片段同 `ui`：展开为无类型标注的 `Vec::new()`，元素类型交 sema 从上下文推断。
+                return vec_new(Span::new(span.end, span.end));
             }
             let mut ucx = UiCtx {
                 syms: cx.syms,

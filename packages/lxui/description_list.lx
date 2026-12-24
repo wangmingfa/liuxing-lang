@@ -1,0 +1,571 @@
+// 描述列表状态机（对照 cpui description_list.rs 与 layout.rs PairLayout::List 核心语义）：
+// 每项由 Term（标签）与 Definition（值）成对暴露给无障碍；横向时整列标签同宽、值列对齐并
+// 在标签右侧换行，可用宽度不足（标签小于最小宽或值的最小宽放不下）时整表堆叠为标签在上
+// 值在下；窄面板按面板宽度裁剪命中；键控项在前一项消失后仍保持焦点。
+
+/// 横向时标签列与值列的间距（spacing * 2）。
+pub fn dl_gap_x(): f32 {
+    return 16.0f32
+}
+
+/// 堆叠时标签与值的纵向间距（spacing * 0.25）。
+pub fn dl_gap_y(): f32 {
+    return 2.0f32
+}
+
+/// 列表项之间的纵向间距（spacing * 1.5）。
+pub fn dl_list_gap(): f32 {
+    return 12.0f32
+}
+
+/// 默认字号（主题 font_size）。
+pub fn dl_font_size(): f32 {
+    return 14.0f32
+}
+
+/// 文本宽度的估算系数（每字符约 0.55 em，供纯状态机做列宽判定）。
+pub fn dl_char_em(): f32 {
+    return 0.55f32
+}
+
+/// 行高系数（约 1.3 em）。
+pub fn dl_line_em(): f32 {
+    return 1.3f32
+}
+
+fn min_f(a: f32, b: f32): f32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_f(a: f32, b: f32): f32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn text_chars(s: str): i64 {
+    let mut n = 0i64
+    for ch in s.chars() {
+        n = n + 1i64
+    }
+    return n
+}
+
+/// 列表中的一项：标签、值（文本或自定义控件）、键与测量宽度。
+pub struct DescriptionItemState {
+    /// 键（0 表示未键控）。
+    pub key: i64,
+    pub label: str,
+    /// 文本值；自定义值（按钮/链接等）为空串。
+    pub value: str,
+    /// 自定义值控件的无障碍名（按钮/链接文本）。
+    pub value_name: str,
+    /// 值是否为自定义控件（保留自身布局最小宽，不按文本换行）。
+    pub custom: bool,
+    /// 应用测得的标签宽；0 表示按字符数估算。
+    pub label_w: f32,
+    /// 自定义值的最小宽度；0 表示按 `value_name` 估算。
+    pub value_min_w: f32,
+}
+
+/// 描述列表状态：项、方向、面板宽度、焦点与激活结果。
+pub struct DescriptionListState {
+    pub items: Vec<DescriptionItemState>,
+    /// 强制堆叠（vertical）。
+    pub vertical: bool,
+    pub panel_w: f32,
+    pub font_size: f32,
+    /// 当前聚焦项的键（0 表示无焦点）。
+    pub focus_key: i64,
+    /// 最近激活的项键（0 表示无）。
+    pub opened_key: i64,
+    /// 已构建帧数（每次 begin_frame 加一）。
+    pub builds: i64,
+}
+
+impl DescriptionListState {
+    fn new(panel_w: f32): DescriptionListState {
+        return DescriptionListState {
+            items: Vec::new(),
+            vertical: false,
+            panel_w: panel_w,
+            font_size: dl_font_size(),
+            focus_key: 0i64,
+            opened_key: 0i64,
+            builds: 0i64,
+        }
+    }
+
+    /// 每帧开始：构建计数加一（对齐 cpui 的 builds 断言）。
+    fn begin_frame(&mut self) {
+        self.builds = self.builds + 1i64
+    }
+
+    fn set_panel_width(&mut self, w: f32) {
+        self.panel_w = w
+    }
+
+    fn set_vertical(&mut self, vertical: bool) {
+        self.vertical = vertical
+    }
+
+    /// 追加文本值项。
+    fn add(&mut self, label: str, value: str) {
+        self.items.push(DescriptionItemState {
+            key: 0i64,
+            label: label,
+            value: value,
+            value_name: "",
+            custom: false,
+            label_w: 0.0f32,
+            value_min_w: 0.0f32,
+        })
+    }
+
+    /// 追加自定义值项（按钮/链接等），`key` 非 0 时用于保持焦点。
+    fn add_custom(&mut self, key: i64, label: str, value_name: str) {
+        self.items.push(DescriptionItemState {
+            key: key,
+            label: label,
+            value: "",
+            value_name: value_name,
+            custom: true,
+            label_w: 0.0f32,
+            value_min_w: 0.0f32,
+        })
+    }
+
+    /// 覆盖第 `index` 项的标签宽（应用实测值）。
+    fn set_label_width(&mut self, index: i64, w: f32) {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return
+        }
+        let at = index as usize
+        self.items[at].label_w = w
+    }
+
+    /// 覆盖第 `index` 项自定义值的最小宽度（应用实测值）。
+    fn set_value_min(&mut self, index: i64, w: f32) {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return
+        }
+        let at = index as usize
+        self.items[at].value_min_w = w
+    }
+
+    fn count(&self): i64 {
+        return self.items.len() as i64
+    }
+
+    fn label_of(&self, index: i64): str {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return ""
+        }
+        return self.items[index as usize].label
+    }
+
+    fn value_of(&self, index: i64): str {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return ""
+        }
+        return self.items[index as usize].value
+    }
+
+    fn key_of(&self, index: i64): i64 {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return 0i64
+        }
+        return self.items[index as usize].key
+    }
+
+    /// 无障碍：列表角色名。
+    fn a11y_role(&self): str {
+        return "description-list"
+    }
+
+    /// 无障碍：标签角色名。
+    fn term_role(&self): str {
+        return "term"
+    }
+
+    /// 无障碍：值角色名（自定义控件仍为 definition 容器，控件自身是 button）。
+    fn definition_role(&self): str {
+        return "definition"
+    }
+
+    /// 无障碍：列表子节点数（每项 Term 紧跟 Definition，共 2 项）。
+    fn a11y_children(&self): i64 {
+        return self.count() * 2i64
+    }
+
+    /// 无障碍：第 `index` 项标签节点的文字。
+    fn term_label(&self, index: i64): str {
+        return self.label_of(index)
+    }
+
+    /// 无障碍：第 `index` 项值节点的文字（文本值返回文本，自定义值返回控件名）。
+    fn definition_label(&self, index: i64): str {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return ""
+        }
+        let it = &self.items[index as usize]
+        if it.custom {
+            return it.value_name
+        }
+        return it.value
+    }
+
+    /// 无障碍：第 `index` 项值是否为自定义控件（按钮/链接）。
+    fn definition_is_custom(&self, index: i64): bool {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return false
+        }
+        return self.items[index as usize].custom
+    }
+
+    /// 估算文本宽（字符数 × 0.55 em）。
+    fn text_width(&self, s: str): f32 {
+        return text_chars(s) as f32 * self.font_size * dl_char_em()
+    }
+
+    /// 第 `index` 项的标签宽（实测优先，否则估算）。
+    fn label_width(&self, index: i64): f32 {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return 0.0f32
+        }
+        let it = &self.items[index as usize]
+        if it.label_w > 0.0f32 {
+            return it.label_w
+        }
+        return self.text_width(it.label)
+    }
+
+    /// 第 `index` 项标签的最小宽：不超过一个 em（长词可断行，留一 em 可读）。
+    fn label_min(&self, index: i64): f32 {
+        return min_f(self.label_width(index), self.font_size)
+    }
+
+    /// 第 `index` 项值的最小宽：文本值可断行（0），自定义控件保留自身最小宽。
+    fn value_min(&self, index: i64): f32 {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return 0.0f32
+        }
+        let it = &self.items[index as usize]
+        if !it.custom {
+            return 0.0f32
+        }
+        if it.value_min_w > 0.0f32 {
+            return it.value_min_w
+        }
+        return self.text_width(it.value_name)
+    }
+
+    /// 整表最宽标签与最大标签最小宽。
+    fn max_label_w(&self): f32 {
+        let mut w = 0.0f32
+        let mut i = 0i64
+        while i < self.count() {
+            w = max_f(w, self.label_width(i))
+            i = i + 1i64
+        }
+        return w
+    }
+
+    fn max_label_min(&self): f32 {
+        let mut w = 0.0f32
+        let mut i = 0i64
+        while i < self.count() {
+            w = max_f(w, self.label_min(i))
+            i = i + 1i64
+        }
+        return w
+    }
+
+    fn max_value_min(&self): f32 {
+        let mut w = 0.0f32
+        let mut i = 0i64
+        while i < self.count() {
+            w = max_f(w, self.value_min(i))
+            i = i + 1i64
+        }
+        return w
+    }
+
+    /// 横向列宽是否放得下：标签列 = min(最宽标签, 可用一半, 可用 - 值最小宽)，
+    /// 且不小于标签最小宽。放不下则整表堆叠。
+    fn columns_ok(&self): bool {
+        let available = self.panel_w - dl_gap_x()
+        if available <= 0.0f32 {
+            return false
+        }
+        let label = min_f(self.max_label_w(), min_f(available * 0.5f32, available - self.max_value_min()))
+        return label >= self.max_label_min()
+    }
+
+    /// 当前是否堆叠（vertical 或横向列放不下）。
+    fn stacked(&self): bool {
+        return self.vertical || !self.columns_ok()
+    }
+
+    /// 标签列宽：堆叠时取标签宽（不超过面板宽），横向时为统一列宽。
+    fn label_col_w(&self): f32 {
+        if self.stacked() {
+            return min_f(self.max_label_w(), self.panel_w)
+        }
+        let available = self.panel_w - dl_gap_x()
+        return min_f(self.max_label_w(), min_f(available * 0.5f32, available - self.max_value_min()))
+    }
+
+    /// 值列宽：堆叠时为整行宽，横向时为剩余宽度。
+    fn value_col_w(&self): f32 {
+        if self.stacked() {
+            return self.panel_w
+        }
+        return self.panel_w - dl_gap_x() - self.label_col_w()
+    }
+
+    /// 第 `index` 项标签的 x：始终为 0（与面板左缘对齐）。
+    fn label_x(&self, index: i64): f32 {
+        return 0.0f32
+    }
+
+    /// 第 `index` 项值的 x：横向在标签列右侧，堆叠时与标签同 x。
+    fn value_x(&self, index: i64): f32 {
+        if self.stacked() {
+            return 0.0f32
+        }
+        return self.label_col_w() + dl_gap_x()
+    }
+
+    /// 估算文本在宽度 `w` 内的行数（至少 1 行）。
+    fn lines_in(&self, s: str, w: f32): i64 {
+        let n = text_chars(s)
+        if n <= 0i64 {
+            return 1i64
+        }
+        if w <= 0.0f32 {
+            return n
+        }
+        let per_line = self.text_width(s) / (n as f32) * 1.0f32
+        let cpl = w / per_line
+        if cpl < 1.0f32 {
+            return n
+        }
+        let lines = (n as f32) / cpl
+        let mut whole = lines as i64
+        if (whole as f32) < lines {
+            whole = whole + 1i64
+        }
+        if whole < 1i64 {
+            return 1i64
+        }
+        return whole
+    }
+
+    /// 第 `index` 项标签高度。
+    fn label_height(&self, index: i64): f32 {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return 0.0f32
+        }
+        let it = &self.items[index as usize]
+        let w = if self.stacked() { self.panel_w } else { self.label_col_w() }
+        return self.lines_in(it.label, w) as f32 * self.font_size * dl_line_em()
+    }
+
+    /// 第 `index` 项值高度：文本值按值列宽换行，自定义控件为一行。
+    fn value_height(&self, index: i64): f32 {
+        if index < 0i64 || index >= self.items.len() as i64 {
+            return 0.0f32
+        }
+        let it = &self.items[index as usize]
+        let line_h = self.font_size * dl_line_em()
+        if it.custom {
+            return line_h
+        }
+        return self.lines_in(it.value, self.value_col_w()) as f32 * line_h
+    }
+
+    /// 第 `index` 项行高：横向取标签/值较高者，堆叠为标签高 + 间距 + 值高。
+    fn row_height(&self, index: i64): f32 {
+        if self.stacked() {
+            return self.label_height(index) + dl_gap_y() + self.value_height(index)
+        }
+        return max_f(self.label_height(index), self.value_height(index))
+    }
+
+    /// 第 `index` 项的 y 起点（累计行高 + 列表间距）。
+    fn item_y(&self, index: i64): f32 {
+        let mut y = 0.0f32
+        let mut i = 0i64
+        while i < index && i < self.count() {
+            y = y + self.row_height(i) + dl_list_gap()
+            i = i + 1i64
+        }
+        return y
+    }
+
+    /// 第 `index` 项值的 y：横向与标签同 y，堆叠在标签下方。
+    fn value_y(&self, index: i64): f32 {
+        if self.stacked() {
+            return self.item_y(index) + self.label_height(index) + dl_gap_y()
+        }
+        return self.item_y(index)
+    }
+
+    /// 列表总高度。
+    fn total_height(&self): f32 {
+        let n = self.count()
+        if n <= 0i64 {
+            return 0.0f32
+        }
+        let mut y = 0.0f32
+        let mut i = 0i64
+        while i < n {
+            y = y + self.row_height(i)
+            if i + 1i64 < n {
+                y = y + dl_list_gap()
+            }
+            i = i + 1i64
+        }
+        return y
+    }
+
+    /// 把焦点移到下一个可聚焦（自定义值）项；无则保持。
+    fn focus_next(&mut self) {
+        let n = self.count()
+        let mut i = 0i64
+        while i < n {
+            if self.items[i as usize].custom && self.items[i as usize].key != self.focus_key {
+                let after = self.focus_key == 0i64 || self.key_index(self.focus_key) < i
+                if after {
+                    self.focus_key = self.items[i as usize].key
+                    return
+                }
+            }
+            i = i + 1i64
+        }
+    }
+
+    fn key_index(&self, key: i64): i64 {
+        if key == 0i64 {
+            return -1i64
+        }
+        let mut i = 0i64
+        while i < self.count() {
+            if self.items[i as usize].key == key {
+                return i
+            }
+            i = i + 1i64
+        }
+        return -1i64
+    }
+
+    /// 把焦点移到上一个可聚焦项。
+    fn focus_prev(&mut self) {
+        let cur = self.key_index(self.focus_key)
+        let mut i = cur - 1i64
+        if cur < 0i64 {
+            i = self.count() - 1i64
+        }
+        while i >= 0i64 {
+            if self.items[i as usize].custom && self.items[i as usize].key != 0i64 {
+                self.focus_key = self.items[i as usize].key
+                return
+            }
+            i = i - 1i64
+        }
+    }
+
+    /// 按 key 移除一项（前一项消失）；焦点键保持不变，仍落在同一个键的项上。
+    fn remove_key(&mut self, key: i64) {
+        let mut out: Vec<DescriptionItemState> = Vec::new()
+        let mut i = 0usize
+        while i < self.items.len() {
+            if self.items[i].key != key || key == 0i64 {
+                out.push(DescriptionItemState {
+                    key: self.items[i].key,
+                    label: self.items[i].label,
+                    value: self.items[i].value,
+                    value_name: self.items[i].value_name,
+                    custom: self.items[i].custom,
+                    label_w: self.items[i].label_w,
+                    value_min_w: self.items[i].value_min_w,
+                })
+            }
+            i = i + 1usize
+        }
+        self.items = out
+    }
+
+    /// 当前聚焦项的键（0 表示无）。
+    fn focused_key(&self): i64 {
+        if self.key_index(self.focus_key) < 0i64 {
+            return 0i64
+        }
+        return self.focus_key
+    }
+
+    /// 当前聚焦项的无障碍名（自定义控件的名字）。
+    fn focused_name(&self): str {
+        let at = self.key_index(self.focus_key)
+        if at < 0i64 {
+            return ""
+        }
+        let it = &self.items[at as usize]
+        if it.custom {
+            return it.value_name
+        }
+        return it.label
+    }
+
+    /// 激活当前聚焦项：记录 opened_key 并返回 true；无焦点返回 false。
+    fn activate(&mut self): bool {
+        let at = self.key_index(self.focus_key)
+        if at < 0i64 {
+            return false
+        }
+        if !self.items[at as usize].custom {
+            return false
+        }
+        self.opened_key = self.focus_key
+        return true
+    }
+
+    /// 面板裁剪：在面板宽度内可见的宽度（超出部分被裁掉）。
+    fn clip_width(&self, x: f32, w: f32): f32 {
+        let left = max_f(x, 0.0f32)
+        let right = min_f(x + w, self.panel_w)
+        if right <= left {
+            return 0.0f32
+        }
+        return right - left
+    }
+
+    /// 指针 x 是否落在面板可见区内（面板外不命中）。
+    fn hits(&self, x: f32): bool {
+        return x >= 0.0f32 && x < self.panel_w
+    }
+
+    /// 点击 x：落在面板内且命中自定义控件 [x, x+w] 时激活聚焦项并返回 true。
+    fn click_at(&mut self, x: f32, button_x: f32, button_w: f32): bool {
+        if !self.hits(x) {
+            return false
+        }
+        if x < button_x || x > button_x + button_w {
+            return false
+        }
+        let mut i = 0i64
+        while i < self.count() {
+            if self.items[i as usize].custom && self.value_x(i) == button_x {
+                self.focus_key = self.items[i as usize].key
+                return self.activate()
+            }
+            i = i + 1i64
+        }
+        return false
+    }
+}

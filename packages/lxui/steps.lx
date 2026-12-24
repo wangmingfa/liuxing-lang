@@ -1,0 +1,214 @@
+// 步骤条状态机（对照 cpui steps.rs 核心语义）：已完成/当前/未到三态、失败态覆盖、
+// 水平一行或垂直一列排布、无障碍列表（size_of_set / position_in_set / aria-current）
+// 与 done/failed 命名（失败优先于完成）。
+
+/// 一步相对当前步的位置。
+pub copy enum StepState {
+    Done,
+    Current,
+    Upcoming,
+}
+
+pub fn state_is_done(s: StepState): bool {
+    return match s {
+        StepState::Done => true,
+        _ => false,
+    }
+}
+
+pub fn state_is_current(s: StepState): bool {
+    return match s {
+        StepState::Current => true,
+        _ => false,
+    }
+}
+
+pub fn state_is_upcoming(s: StepState): bool {
+    return match s {
+        StepState::Upcoming => true,
+        _ => false,
+    }
+}
+
+/// 标记与名称的配色档：失败（danger）、已到达（accent）、未到（muted）。
+pub copy enum StepTone {
+    Danger,
+    Accent,
+    Muted,
+}
+
+pub fn tone_is_danger(t: StepTone): bool {
+    return match t {
+        StepTone::Danger => true,
+        _ => false,
+    }
+}
+
+pub struct StepItem {
+    pub title: str,
+    pub description: str,
+    pub failed: bool,
+}
+
+/// 步骤条状态：当前步、方向、各步标题/描述/失败标记。
+pub struct StepsState {
+    pub current: usize,
+    pub vertical: bool,
+    pub items: Vec<StepItem>,
+    /// 相邻步骤间距（水平行间距 / 垂直列间距）。
+    pub spacing: f32,
+    /// 标记圆直径（cpui `control_height_sm`）。
+    pub marker: f32,
+}
+
+impl StepsState {
+    fn new(current: usize): StepsState {
+        return StepsState {
+            current: current,
+            vertical: false,
+            items: Vec::new(),
+            spacing: 8.0f32,
+            marker: 20.0f32,
+        }
+    }
+
+    fn set_vertical(&mut self) {
+        self.vertical = true
+    }
+
+    /// 追加一步，返回其下标。
+    fn add(&mut self, title: str): usize {
+        let index = self.items.len()
+        self.items.push(StepItem { title: title, description: "", failed: false })
+        return index
+    }
+
+    fn add_desc(&mut self, title: str, description: str): usize {
+        let index = self.add(title)
+        self.items[index].description = description
+        return index
+    }
+
+    fn set_failed(&mut self, index: usize, failed: bool) {
+        if index < self.items.len() {
+            self.items[index].failed = failed
+        }
+    }
+
+    fn count(&self): usize {
+        return self.items.len()
+    }
+
+    /// 第 `index` 步相对当前步的位置（`current` 超过末步时全部算已完成）。
+    fn state_of(&self, index: usize): StepState {
+        if index < self.current {
+            return StepState::Done
+        }
+        if index == self.current {
+            return StepState::Current
+        }
+        return StepState::Upcoming
+    }
+
+    /// 标记内字形：失败为叉、已完成为勾、其余为 1 基编号。
+    fn marker_glyph(&self, index: usize): str {
+        if index < self.items.len() && self.items[index].failed {
+            return "cross"
+        }
+        if state_is_done(self.state_of(index)) {
+            return "check"
+        }
+        return to_string((index + 1) as i64)
+    }
+
+    /// 标记是否填充（失败或已到达；未到为空心描边）。
+    fn marker_filled(&self, index: usize): bool {
+        if index < self.items.len() && self.items[index].failed {
+            return true
+        }
+        return !state_is_upcoming(self.state_of(index))
+    }
+
+    fn tone_of(&self, index: usize): StepTone {
+        if index < self.items.len() && self.items[index].failed {
+            return StepTone::Danger
+        }
+        if state_is_upcoming(self.state_of(index)) {
+            return StepTone::Muted
+        }
+        return StepTone::Accent
+    }
+
+    /// 名称是否用中等字重（仅当前步）。
+    fn name_medium(&self, index: usize): bool {
+        return state_is_current(self.state_of(index))
+    }
+
+    /// 名称是否弱化（仅未到步）。
+    fn name_muted(&self, index: usize): bool {
+        return state_is_upcoming(self.state_of(index))
+    }
+
+    /// 连接线是否用强调色：水平线看目标步是否未到，垂直线看前一步是否已完成。
+    fn connector_accent(&self, index: usize): bool {
+        if self.vertical {
+            return state_is_done(self.state_of(index))
+        }
+        return !state_is_upcoming(self.state_of(index))
+    }
+
+    /// 无障碍名称：失败为 `"<title>, failed"`，已完成为 `"<title>, done"`，否则原样。
+    fn a11y_label(&self, index: usize): str {
+        if index >= self.items.len() {
+            return ""
+        }
+        let title = self.items[index].title
+        if self.items[index].failed {
+            return title + ", failed"
+        }
+        if state_is_done(self.state_of(index)) {
+            return title + ", done"
+        }
+        return title
+    }
+
+    /// 无障碍描述（未设时为空串）。
+    fn a11y_description(&self, index: usize): str {
+        if index >= self.items.len() {
+            return ""
+        }
+        return self.items[index].description
+    }
+
+    /// 当前步对屏幕阅读器标记 `aria-current="step"`。
+    fn aria_current(&self, index: usize): bool {
+        return state_is_current(self.state_of(index))
+    }
+
+    /// 列表名（cpui 本地化为 "Steps"）。
+    fn list_label(&self): str {
+        return "Steps"
+    }
+
+    fn size_of_set(&self): usize {
+        return self.items.len()
+    }
+
+    /// 步在列表中的位置（越界返回 -1）。
+    fn position_in_set(&self, index: usize): i64 {
+        if index >= self.items.len() {
+            return -1
+        }
+        return index as i64
+    }
+
+    /// 步骤项矩形：水平一行依次向右，垂直一列依次向下。
+    fn item_rect(&self, index: usize, item_w: f32, item_h: f32): (f32, f32, f32, f32) {
+        let step = if self.vertical { item_h + self.spacing } else { item_w + self.spacing }
+        let along = (index as f32) * step
+        if self.vertical {
+            return (0.0f32, along, item_w, item_h)
+        }
+        return (along, 0.0f32, item_w, item_h)
+    }
+}

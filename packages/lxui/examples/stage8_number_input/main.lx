@@ -1,0 +1,122 @@
+// lxui 阶段 8 测试移植：数字输入状态机
+// （对照 cpui number.rs：the_buttons_sit_where_asked / a_button_before_the_field_steps_it /
+//  holding_a_button_steps_at_once_then_again_and_again_until_let_go /
+//  a_button_is_disabled_at_the_end_it_steps_toward / arrow_keys_still_stop_at_the_ends /
+//  a_field_in_a_row_sized_to_its_content_fits_its_values /
+//  a_number_input_without_steppers_keeps_typing_and_arrow_stepping）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_number_input/main.lx
+
+use lxui::number_input::new_number_input_state
+use lxui::number_input::StepperPlace
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("number_input check failed: " + what)
+    }
+}
+
+fn check_steps(place: StepperPlace) {
+    let mut s = new_number_input_state(5i64, 0i64, 9i64)
+    s.set_steppers(place)
+    let _ = s.click_minus()
+    check(s.value() == 4i64, "decrease steps")
+    let _ = s.click_plus()
+    let _ = s.click_plus()
+    check(s.value() == 6i64, "increase steps twice")
+    check(s.text() == "6", "field shows the value at once")
+}
+
+fn main() {
+    // 1. 按钮按请求的位置摆放：字段之后、之前、两侧各一。
+    let mut s = new_number_input_state(5i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::End)
+    check(s.field_x() < s.minus_x() && s.minus_x() < s.plus_x(), "after the field")
+    let mut s = new_number_input_state(5i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::Start)
+    check(s.minus_x() < s.plus_x() && s.plus_x() < s.field_x(), "before the field")
+    let mut s = new_number_input_state(5i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::Around)
+    check(s.minus_x() < s.field_x() && s.field_x() < s.plus_x(), "one on each side")
+
+    // 2. 字段之前的按钮也能步进，字段立即显示新值。
+    check_steps(StepperPlace::Start)
+    check_steps(StepperPlace::Around)
+
+    // 3. 按住按钮：按下立即步进，400ms 后每 80ms 再步进；移开不补步，移回只步进一次；
+    //    松开停止；触摸按下不步进、抬起步进一次、取消不改变值。
+    let mut s = new_number_input_state(0i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::End)
+    s.press_plus(0.0f64)
+    check(s.value() == 1i64, "steps as the press starts")
+    let _ = s.advance(0.3f64)
+    check(s.value() == 1i64, "a moment before it repeats")
+    let _ = s.advance(0.3f64)
+    check(s.value() == 4i64, "repeats every 80ms after 400ms")
+    let _ = s.advance(0.016f64)
+    check(s.value() == 4i64, "not due yet")
+    s.move_off()
+    let _ = s.advance(2.384f64)
+    check(s.value() == 4i64, "off the button, no steps")
+    s.move_on()
+    check(s.value() == 5i64, "back on it: one step, not those missed")
+    let _ = s.advance(0.032f64)
+    check(s.value() == 5i64, "no extra step yet")
+    s.release()
+    let _ = s.advance(0.968f64)
+    check(s.value() == 5i64, "nothing more once let go")
+    s.set_touch(true)
+    s.press_plus(4.0f64)
+    let _ = s.advance(0.016f64)
+    check(s.value() == 5i64, "touch press does not step")
+    s.cancel()
+    check(s.value() == 5i64, "touch cancel leaves the value")
+    let _ = s.click_plus()
+    check(s.value() == 6i64, "tap steps once")
+
+    // 4. 到达步进方向的端点时按钮禁用，再点无效。
+    let mut s = new_number_input_state(1i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::End)
+    check(!s.minus_disabled() && !s.plus_disabled(), "both enabled at 1")
+    let _ = s.click_minus()
+    check(s.value() == 0i64, "decrease to 0")
+    check(s.minus_disabled() && !s.plus_disabled(), "minus disabled at 0")
+    let _ = s.click_minus()
+    check(s.value() == 0i64, "disabled minus does nothing")
+    let mut s = new_number_input_state(9i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::Around)
+    check(!s.minus_disabled() && s.plus_disabled(), "plus disabled at 9")
+    let _ = s.click_plus()
+    check(s.value() == 9i64, "disabled plus does nothing")
+
+    // 5. 方向键在聚焦时步进并止于边界。
+    let mut s = new_number_input_state(8i64, 0i64, 9i64)
+    s.set_steppers(StepperPlace::End)
+    s.focus()
+    let _ = s.key_up()
+    let _ = s.key_up()
+    check(s.value() == 9i64, "arrow keys stop at the top")
+    check(s.plus_disabled(), "plus disabled at the top")
+
+    // 6. 内容宽度：窄范围字段宽约一个按钮宽，宽范围（含两位小数）超过两倍。
+    let mut narrow = new_number_input_state(1i64, 0i64, 9i64)
+    narrow.set_steppers(StepperPlace::End)
+    let mut wide = new_number_input_state(1i64, 0i64, 1000i64)
+    wide.set_steppers(StepperPlace::End)
+    wide.set_decimals(2i64)
+    check(narrow.field_width() >= narrow.button_w() - 2.0f32, "narrow fits one digit")
+    check(wide.field_width() > 2.0f32 * narrow.field_width(), "wide fits 1000.00")
+
+    // 7. 无步进按钮时仍可聚焦并用方向键步进。
+    let mut s = new_number_input_state(4i64, 0i64, 10i64)
+    s.set_steppers(StepperPlace::None)
+    check(!s.has_steppers(), "no steppers")
+    check(s.minus_x() < 0.0f32 && s.plus_x() < 0.0f32, "no button positions")
+    s.focus()
+    let _ = s.key_up()
+    check(s.value() == 5i64, "Up steps without steppers")
+    let _ = s.key_down()
+    check(s.value() == 4i64, "Down steps without steppers")
+    check(s.a11y_role() == "spinbutton" && s.a11y_value() == "4", "spin button semantics")
+
+    println("number_input=ok")
+}

@@ -1,0 +1,311 @@
+// Accordion 状态机（对照 cpui accordion.rs 核心语义）：单开/多开、default_open、
+// 应用绑定值（value 优先于 default 并可被应用改写）、点击标题/箭头或 Space/Enter 开合、
+// 方向键/Home/End 在标题间移动（端点停住），以及切换分节时的展开动画高度守恒。
+
+/// 手风琴状态：分节数、模式、绑定值、展开态、焦点、动画进度与变化计数。
+pub struct AccordionState {
+    pub count: usize,
+    pub multiple: bool,
+    pub bound: bool,
+    /// 单开模式下当前展开的分节下标；-1 表示全部收起。
+    pub open: i64,
+    /// 多开模式下各分节是否展开。
+    pub expanded: Vec<bool>,
+    /// 各分节展开动画进度（0 收起 .. 1 展开）。
+    pub turns: Vec<f32>,
+    /// 各分节动画目标（0 或 1）。
+    pub targets: Vec<f32>,
+    /// 键盘焦点所在标题下标；-1 表示无焦点。
+    pub focus: i64,
+    /// 最近一次激活的分节下标；-1 表示无。
+    pub activated: i64,
+    /// 状态变化次数（点击/键盘激活/绑定值改写）。
+    pub changes: i64,
+    /// 标题行高与内容区高度（用于切换动画的高度守恒）。
+    pub title_h: f32,
+    pub content_h: f32,
+    /// 完整展开/收起动画时长（毫秒）。
+    pub motion_ms: f32,
+}
+
+impl AccordionState {
+    fn new(count: usize): AccordionState {
+        let mut expanded: Vec<bool> = Vec::new()
+        let mut turns: Vec<f32> = Vec::new()
+        let mut targets: Vec<f32> = Vec::new()
+        let mut i: usize = 0
+        while i < count {
+            expanded.push(false)
+            turns.push(0.0f32)
+            targets.push(0.0f32)
+            i = i + 1
+        }
+        return AccordionState {
+            count: count,
+            multiple: false,
+            bound: false,
+            open: -1i64,
+            expanded: expanded,
+            turns: turns,
+            targets: targets,
+            focus: -1i64,
+            activated: -1i64,
+            changes: 0i64,
+            title_h: 36.0f32,
+            content_h: 40.0f32,
+            motion_ms: 160.0f32,
+        }
+    }
+
+    /// 首次出现时展开的分节（对齐 cpui `default_open`）。
+    fn with_default_open(&mut self, index: i64) {
+        if index < 0i64 || index >= self.count as i64 {
+            return
+        }
+        if self.open < 0i64 {
+            self.open = index
+            self.expanded[index as usize] = true
+            self.sync_targets()
+        }
+    }
+
+    /// 允许多个分节同时展开（对齐 cpui `multiple`）。
+    fn set_multiple(&mut self) {
+        self.multiple = true
+        self.sync_targets()
+    }
+
+    /// 绑定应用持有的展开值（对齐 cpui `value`）：绑定值优先于 default_open，
+    /// 多开模式下无效。
+    fn bind(&mut self, value: i64) {
+        self.bound = true
+        if !self.multiple {
+            self.open = self.clamp_open(value)
+            self.sync_targets()
+        }
+    }
+
+    /// 应用改写绑定值（-1 表示全部收起）。
+    fn set_bound(&mut self, value: i64) {
+        if !self.bound || self.multiple {
+            return
+        }
+        let v = self.clamp_open(value)
+        if v != self.open {
+            self.open = v
+            self.sync_targets()
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    /// 当前绑定值（-1 表示无展开分节）。
+    fn bound_value(&self): i64 {
+        return self.open
+    }
+
+    fn clamp_open(&self, value: i64): i64 {
+        if value < 0i64 || value >= self.count as i64 {
+            return -1i64
+        }
+        return value
+    }
+
+    /// 把展开态同步到动画目标。
+    fn sync_targets(&mut self) {
+        let mut i: usize = 0
+        while i < self.count {
+            let on = self.expanded_at(i)
+            self.targets[i] = if on { 1.0f32 } else { 0.0f32 }
+            i = i + 1
+        }
+    }
+
+    /// 分节 `index` 是否展开（多开看各自状态，单开看 `open`）。
+    fn expanded_at(&self, index: usize): bool {
+        if index >= self.count {
+            return false
+        }
+        if self.multiple {
+            return self.expanded[index]
+        }
+        return self.open == index as i64
+    }
+
+    /// 当前展开的分节下标（单开模式）；多开或无展开返回 -1。
+    fn open_index(&self): i64 {
+        if self.multiple {
+            return -1i64
+        }
+        return self.open
+    }
+
+    /// 点击标题（或标题末端箭头，同一命中区）：开合该分节。
+    fn click(&mut self, index: usize): bool {
+        if index >= self.count {
+            return false
+        }
+        return self.toggle(index)
+    }
+
+    /// 激活标题（Space/Enter）：与点击一致。
+    fn activate(&mut self, index: usize): bool {
+        return self.click(index)
+    }
+
+    fn toggle(&mut self, index: usize): bool {
+        self.activated = index as i64
+        if self.multiple {
+            self.expanded[index] = !self.expanded[index]
+        } else {
+            if self.open == index as i64 {
+                self.open = -1i64
+            } else {
+                self.open = index as i64
+            }
+        }
+        self.sync_targets()
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    /// 焦点移到标题（-1 清除）。
+    fn focus_title(&mut self, index: i64) {
+        if index < 0i64 || index >= self.count as i64 {
+            self.focus = -1i64
+        } else {
+            self.focus = index
+        }
+    }
+
+    /// Up：焦点上移一格，到首个标题停住。
+    fn key_up(&mut self) {
+        if self.count == 0usize {
+            return
+        }
+        if self.focus < 0i64 {
+            self.focus = 0i64
+        } else if self.focus > 0i64 {
+            self.focus = self.focus - 1i64
+        }
+    }
+
+    /// Down：焦点下移一格，到末个标题停住。
+    fn key_down(&mut self) {
+        if self.count == 0usize {
+            return
+        }
+        if self.focus < 0i64 {
+            self.focus = 0i64
+        } else if self.focus + 1i64 < self.count as i64 {
+            self.focus = self.focus + 1i64
+        }
+    }
+
+    /// Home：焦点到首个标题。
+    fn key_home(&mut self) {
+        if self.count > 0usize {
+            self.focus = 0i64
+        }
+    }
+
+    /// End：焦点到末个标题。
+    fn key_end(&mut self) {
+        if self.count > 0usize {
+            self.focus = (self.count - 1usize) as i64
+        }
+    }
+
+    /// Space/Enter：开合当前焦点标题。
+    fn key_activate(&mut self): bool {
+        if self.focus < 0i64 || self.focus >= self.count as i64 {
+            return false
+        }
+        let at = self.focus as usize
+        return self.toggle(at)
+    }
+
+    /// 推进展开/收起动画（毫秒）；返回是否有进度变化。
+    fn advance(&mut self, ms: f32): bool {
+        let mut moved = false
+        let step = if self.motion_ms <= 0.0f32 { 1.0f32 } else { ms / self.motion_ms }
+        let mut i: usize = 0
+        while i < self.count {
+            let cur = self.turns[i]
+            let target = self.targets[i]
+            if cur != target {
+                let mut next = cur
+                if target > cur {
+                    next = cur + step
+                    if next > target { next = target }
+                } else {
+                    next = cur - step
+                    if next < target { next = target }
+                }
+                self.turns[i] = next
+                moved = true
+            }
+            i = i + 1
+        }
+        return moved
+    }
+
+    /// 立即完成所有动画（测试/无动画模式）。
+    fn settle(&mut self) {
+        let mut i: usize = 0
+        while i < self.count {
+            self.turns[i] = self.targets[i]
+            i = i + 1
+        }
+    }
+
+    /// 分节 `index` 当前展开进度（0..1）。
+    fn turn_of(&self, index: usize): f32 {
+        if index >= self.count {
+            return 0.0f32
+        }
+        return self.turns[index]
+    }
+
+    /// 本帧需要构建内容的分节：展开中或收起动画尚未结束（对齐 cpui `revealed`）。
+    fn built_indices(&self): Vec<usize> {
+        let mut out: Vec<usize> = Vec::new()
+        let mut i: usize = 0
+        while i < self.count {
+            if self.expanded_at(i) || self.turns[i] > 0.0f32 {
+                out.push(i)
+            }
+            i = i + 1
+        }
+        return out
+    }
+
+    /// 分节 `index` 当前高度：标题行高 + 内容区高度 × 展开进度。
+    fn height_of(&self, index: usize): f32 {
+        if index >= self.count {
+            return 0.0f32
+        }
+        return self.title_h + self.content_h * self.turns[index]
+    }
+
+    /// 分节 `index` 标题的 y 坐标（前面所有分节高度之和）。
+    fn title_y(&self, index: usize): f32 {
+        let mut y = 0.0f32
+        let mut i: usize = 0
+        while i < index && i < self.count {
+            y = y + self.height_of(i)
+            i = i + 1
+        }
+        return y
+    }
+
+    /// 手风琴总高度。
+    fn total_height(&self): f32 {
+        let mut h = 0.0f32
+        let mut i: usize = 0
+        while i < self.count {
+            h = h + self.height_of(i)
+            i = i + 1
+        }
+        return h
+    }
+}

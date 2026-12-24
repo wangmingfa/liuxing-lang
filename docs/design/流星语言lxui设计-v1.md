@@ -1793,3 +1793,523 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
   - `accessibility.lx`：`extract_rec`/`extract_modal_rec` 新增 `inh_disabled` 继承，`state_of(w, disabled)` 按有效禁用态导出 `focusable=false` 与 `disabled=true`，富文本 link/tag 子节点、密码 reveal 按钮与排序列表头同样继承；
 - **验证**：`examples/stage8_rich_text_gaps/` 新增 3 行断言：`non_ascii_italic face=true italic=true bold=true`、`disabled_controls hover/click/wheel/input/tab/a11y/dim`（按钮悬停样式不生效、点击/滚轮/输入/粘贴/Enter/Tab/无障碍动作全拒、降透明度绘制）与 `disabled_parent click/tab/a11y/dim`（父容器禁用向子控件继承）；`crates/lx/tests/lxui.rs::stage8_rich_text_gaps_ports_italic_cursor_fade_and_disabled_links` 同步；
 - 边界：非 ASCII 斜体/粗体仍为占位块几何近似，尚无真实 CJK 轮廓；`disabled` 绘制降透明度只作用于顶层禁用节点，嵌套禁用节点不叠加透明度。
+
+### 7.137 顶栏多菜单条（MenuBar 标题开合 / 悬停切换 / 键盘循环 / 面板覆盖层与无障碍）
+
+对照 cpui `menu_bar.rs` 8 个集成测试语义，把菜单栏从静态容器扩展为可交互控件：
+
+- **控件模型**：`widget.lx` 的 `Content::Menu` 改为 `Menu { label: str }`（空 label 仍为独立面板，非空为菜单栏标题）；新增 `Widget::menu_title(label, items)`（高 32、左右内边距 10，`menu_items` 为下拉面板节点树）；`Widget::menu_bar(children)` 设为 `focusable = true`；`Content::Menu { label }` 的固有尺寸按标题文本宽度计算；
+- **路由状态机**（`control_route.lx::route_menu_bar`，仅作用于 `Content::MenuBar`）：复用 `InputState.menu_id/menu_open/menu_focus/menu_chosen/menu_toggled`；未激活时点击标题打开并高亮标题（焦点停在标题），菜单栏或标题聚焦时 Down/Up 打开首个/末个可用菜单并预选首项/末项；激活时点击同标题关闭、点击其他标题直接切换、点击面板项或无障碍合成 id 选择、点击外部关闭（Enter 合成点击不误关）；悬停其他标题切换（禁用标题不动作）、悬停面板行移动焦点/展开子菜单；键盘 Escape 关闭、Left/Right 在标题间循环并跳过禁用（无其他可用时停留）、Down/Up 在面板内循环跳过禁用项（焦点在标题时选首/末可用项）、Enter 选择；展开标题子节点的 `menu_open` 同步供高亮与无障碍 `expanded`；新增 `menu_bar_panel_rect`/`menu_bar_row_rect` 面板几何（宽 144、行高 24、锚定标题下方 2px）；
+- **绘制**（`paint.lx`）：`paint_menu_title` 在展开/悬停时绘制 `theme.selection`/`theme.muted` 圆角底与 14px 文本；抽出 `paint_menu_panel_stack` 供自包含子菜单与菜单栏共用（面板底色/边框、焦点行 `theme.selection`、禁用色、复选 `v`、子菜单 `>`）；`paint_control_overlays` 新增 `Content::MenuBar` 分支按展开标题定位面板覆盖层，自包含子菜单分支限定为 `Content::Submenu` 避免与标题的 `menu_items` 冲突；
+- **无障碍**（`accessibility.lx`）：`Content::Menu { label }` 非空导出 `ROLE_MENUITEM`、空导出 `ROLE_MENU`，`label_of` 返回标题文本，`state_of` 按标题 `menu_open` 导出 `expanded`；`extract_rec` 对展开的 `MenuBar` 合成 `ROLE_MENU` 面板与逐项 `ROLE_MENUITEM` 子节点（含 `focusable`/`disabled`/`checked`），支持 `A11yAction::Click` 选择面板项；
+- **验证**：新增示例 `packages/lxui/examples/stage8_menu_bar/`（`menu_bar=ok`，覆盖 cpui `menu_bar.rs` 8 个测试语义：a11y 点击标题开合与选择、仅展开时悬停切换、直接点击切换、左右键循环、Escape/外部点击关闭、Tab+Down+Down+Enter 键盘选择、禁用标题跳过与停留、切换菜单高亮吸附像素断言）与 `crates/lx/tests/lxui.rs::stage8_menu_bar_ports_cpui_menu_bar_assertions` 回归；
+- 边界：菜单栏仅支持自上而下的多标题下拉（不含原生系统菜单栏/快捷键注册）；面板行高与宽度为固定几何（144/24），不含长菜单滚动裁剪。
+
+### 7.138 树虚拟化长列表裁剪与多选导航（TreeWindow / virtual_tree / Home-End / Shift-Ctrl 多选）
+
+对照 cpui `tree.rs` 的长树裁剪与多选测试（`a_long_tree_builds_only_the_rows_near_view`、`the_keyboard_reaches_rows_that_were_not_built`、`multi_select_*`），在 `tree.lx` 补齐虚拟化窗口与多选状态：
+
+- **虚拟化窗口**：新增 `TreeWindow { start, end, total, offset_y }`；`TreeState::row_window(scroll_y, viewport_h, row_h, overscan)` 按滚动偏移与视口高度计算需要构建的行区间（首尾各扩 `overscan` 行、夹在 `0..total`），`visible_rows(...)` 只返回窗口内行，`row_count()` 返回展开后的完整行数；
+- **虚拟化 widget**：新增 `virtual_tree(state, scroll_y, viewport_h, row_h, overscan)`，只把窗口内行构建为 `Widget::tree_item_label`，上下用 `Widget::spacer` 占位保持总高度；选中/多选行按 `TreeState.picked` 设置 `tree_selected`；
+- **键盘与滚动跟随**：`key_home`/`key_end` 跳到首/末行（末行未构建也可达），`scroll_to_row(scroll_y, label, viewport_h, row_h)` 返回把指定行滚入视口的最小偏移（夹在 `0..max_scroll`）；
+- **多选**：`TreeState` 新增 `picked`/`anchor` 字段；`click_mod(label, shift, command)` 实现普通单选、Ctrl/Cmd 切换、Shift 从锚点扩选区间；`secondary_click` 在已选区内保留多选、选区外单选；`key_down_extend`/`key_up_extend`/`key_home_extend`/`key_end_extend` 从锚点扩选（可跨越未构建行），普通 `key_down`/`key_up` 收敛为单项；`key_select_all()` 全选可见行并返回是否变化；
+- **验证**：新增示例 `packages/lxui/examples/stage8_tree_virtual/`（`tree_virtual=ok`，覆盖 100×100 长树首屏/滚到底只构建 <60 行、`virtual_tree` 布局节点数 <60、End/Home 选中未构建行并滚入视口、Shift+End 跨未构建行多选 39 行、SelectAll 幂等、修饰键点击/Shift+Down/Up/右键保留选区）与 `crates/lx/tests/lxui.rs::stage8_tree_virtual_ports_cpui_tree_virtualization_assertions` 回归；
+- 边界：虚拟化以 `tree.lx` 状态机 + `virtual_tree` 构建器提供，尚未把滚动偏移自动接入控件级 `route_tree` 的焦点滚动跟随；树行固定高 24px，不含可变行高。
+
+### 7.139 文本排版平台度量接入与回退口径（平台 kerning 表 / 标点墨迹表 / 字形样式查询）
+
+收口 §7.135/§7.136 遗留的「接入平台字形度量或明确回退口径」：
+
+- **平台 kerning 表**（`font.lx`）：新增 `KernEntry`/`register_kerning(a, b, em)`/`clear_kerning_table`/`kerning_table_len`/`has_platform_kerning`；`kern_between` 优先返回平台注册值（`em * size * scale`，显式 `0` 可禁用该对内置字距），未注册的对回退内置经典成对表（AV/To/Wa 等 `-0.06em`）；
+- **平台标点墨迹表**（`font.lx`）：新增 `PunctInkEntry`/`register_punct_ink(c, x0, x1)`（校验 `0 <= x0 < x1 <= 1`）/`clear_punct_ink_table`/`punct_ink_table_len`；`punct_ink` 优先返回平台注册范围，未注册码点回退内置标点类别占位表，`blank_of_ink` 的 ±6% 判定口径不变；
+- **平台字形样式查询**（`paint.lx`）：新增 `has_platform_glyph_style(cp, weight, italic)` 暴露 `glyph_cache` 查询；回退口径明确为：未注册时 ASCII 走内置点阵（粗体/斜体可取独立点阵，否则合成加厚/斜切），非 ASCII 走 `paint_missing_glyph` 几何占位块（正体圆角块、斜体斜切、粗体加宽）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_font_metrics/`（`font_metrics=ok`，覆盖 kerning 回退/覆盖/显式 0/清空、标点墨迹回退/覆盖/非法范围拒绝/清空、字形样式查询与注册真实粗斜体位图前后像素差、清空缓存恢复占位块）与 `crates/lx/tests/lxui.rs::stage8_font_metrics_ports_platform_metric_hooks_and_fallbacks` 回归；
+- 边界：lxui 仍为纯 lx 包，不自行加载系统字体；平台度量与真实字形由上层（如 lxpf/Winc）通过上述注册接口注入，未注入时按回退口径渲染。
+
+### 7.140 IME 组合过滤（组合期间编辑键 / 导航键 / 粘贴 / 剪切 / 全选 / 复制 / 字符输入抑制）
+
+对照 cpui #462 与 `text_input.rs`（`if !ctx.input.preedit.is_empty() { widget_keys.clear(); }`，注释「No key runs while the OS IME has an active composition」），收口 §7.105 遗留的 IME 组合过滤边界：
+
+- **编辑处理**（`dispatch.lx::handle_text_editing`）：进入时计算 `composing = state.preedit.len() > 0`；组合期间按键循环长度置 0（Backspace/Delete/方向键/Home/End/Word/Enter/Space/`Key::Ch` 全部不执行，已提交文本、光标与选区保持不变）；`select_all`/`paste`/`cut`/`copy` 快捷键与 `Event::Paste` 文本同样被抑制；`Event::Char` 与 `Undo`/`Redo` 沿用原有守卫；`Event::Commit` 在事件入队时已清空 `preedit`，提交文本照常插入；
+- **焦点键认领**：`claim_editing`/`Key::Ch` 认领保持不变（按键由 IME 消费，不泄漏给应用层）；
+- **验证**：`packages/lxui/examples/stage8_text_input_more/` 新增断言 `ime_blocks_editing=true edit_after_cancel=true`（组合期间 Backspace/Delete/Left/Enter/Space/Ch/Paste 与全选/剪切/粘贴/复制快捷键均不改文本、选区与剪贴板；取消组合后 Backspace 正常删除选区），`crates/lx/tests/lxui.rs::stage8_text_input_more_ports_ime_undo_wrap_scroll_assertions` 同步；
+- 边界：组合过滤作用于所有文本编辑控件（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput）；自绘画布 `.ime()` 的按键由应用回调自行处理，不在过滤范围。
+
+### 7.141 树虚拟化滚动跟随接入 `route_tree`（键盘导航选中 + 视口滚动跟随）
+
+收口 §7.138 遗留的「滚动偏移未自动接入控件级 `route_tree` 焦点滚动跟随」：
+
+- **树容器上下文**（`control_route.lx`）：新增 `TreeFocusCtx { in_tree, rect, scroll_y, extent_h, changed }`；`route_walk` 遇到 `Content::Tree` 时记录容器矩形、当前 `scroll_y` 与布局 `extent_h`，子节点遍历结束后若滚动有变化则回写 `Tree.scroll_y`（嵌套树保存/恢复上下文）；
+- **键盘导航与滚动跟随**（`route_tree`）：Up/Down 移动焦点并同步选中目标行（`tree_selected`），新增 Home/End 跳到首个/末个可见树行；`reveal_tree_row` 按目标行布局矩形与容器视口上下边界计算最小滚动调整，并夹在 `0..max(0, extent_h - rect.height)`；Right/Left/Enter 同样触发当前行滚动跟随；`copy_tree_ids` 同步收集行标签供目标行选中；
+- **同帧级联修复**：按键在首个聚焦行处理后即 `claim`，后续行通过 `claimed_keys` 跳过同一按键，避免焦点前移（Down/End）时同帧连续级联到末行；
+- **验证**：`packages/lxui/examples/stage8_tree_virtual/` 新增第 8 组断言（20 行树、200px 视口：点击首行后 End 选中 `Row 19` 且 `scroll_y=760`、末行滚入视口；Home 回到 `Row 0` 且 `scroll_y=0`；连续 Down 10 次选中 `Row 10` 且 `scroll_y=328`、目标行可见），`crates/lx/tests/lxui.rs::stage8_tree_virtual_ports_cpui_tree_virtualization_assertions` 回归；
+- 边界：`route_tree` 的 Home/End 作用于当前已构建的树行；虚拟化长树跨未构建行的 Home/End 仍由 `TreeState::key_home/key_end` + `scroll_to_row` 状态机路径提供（§7.138）。
+
+### 7.142 分页状态机（页码窗口 / 端点禁用 / 焦点交接 / 简单模式）
+
+对照 cpui `pagination.rs`（4 个集成测试：`a_pick_changes_the_page_once` / `the_ends_disable_and_a_page_past_the_end_shows_as_the_last` / `the_keyboard_stays_on_a_button_as_the_page_changes` / `the_simple_form_shows_the_page_and_the_count`），新增 `packages/lxui/pagination.lx`：
+
+- **页码槽位与窗口**：`PageSlot { Page(usize), Gap }` 与辅助 `slot_is_gap`/`slot_page`；`PaginationState::items()` 按 `slots = siblings*2+5` 生成槽位——页数放得下时全部显示，否则首尾固定、当前页两侧各 `siblings` 页、其余用省略号，窗口在端点处让位（`near_start = current < siblings+3`、`near_end = current+siblings+3 >= pages`），缺口永不表示单页；`pages <= 1` 不显示任何槽位（`visible()` 为 false）；
+- **页码与禁用**：`page` 为 0 基、显示为 1 基；`current()` 越界夹到末页（`min(page, pages-1)`）；`prev_disabled()`/`next_disabled()` 在首/末页禁用；`pick(index)` 越界或点当前页不报告变化，`prev()`/`next()` 逐页推进，均累加 `changes`；`set_siblings` 上限 5（对齐 `MAX_SIBLINGS`）、`set_simple`/`set_page`/`set_pages` 供受控绑定；
+- **标签**：`label()` 简单模式显示 `"3 / 5"`（1 基页码）；`page_label(index)` 编号模式返回 `"Page 3"`，当前页加 `", current"`；
+- **焦点交接**：编号模式 `prev_focus_page()`/`next_focus_page()` 在翻到首/末页后返回应接管焦点的页码（否则 -1）；简单模式 `prev_hands_to_next()`/`next_hands_to_prev()` 在端点把焦点交给另一按钮（对齐 cpui 焦点不留在禁用按钮上的语义）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_pagination/`（`pagination=ok`，覆盖选页去重/端点禁用/越界夹末页/窗口槽位与端点让位/焦点交接/简单模式/siblings 上限）与 `crates/lx/tests/lxui.rs::stage8_pagination_ports_cpui_pagination_core_assertions` 回归；
+- 边界：本模块为纯状态机（与 `calendar.lx`/`combobox.lx`/`tree.lx` 同层），不依赖 `Widget`/`paint`；`Widget::pagination` 现有容器与 `paint_pagination` 的 `page/total` 文本保持不变，控件级接线留待后续批次。
+
+### 7.143 手风琴状态机（单开 / 多开 / 绑定值 / 方向键标题导航 / 切换动画高度守恒）
+
+对照 cpui `accordion.rs`（6 个集成测试：`opening_a_section_closes_the_open_one` / `with_multiple_each_section_opens_on_its_own` / `the_application_can_keep_and_set_the_open_section` / `arrows_move_between_titles_and_space_opens` / `switching_sections_keeps_what_is_below_still` / `a_click_on_the_arrow_opens_the_section`），新增 `packages/lxui/accordion.lx`：
+
+- **开合模式**：`AccordionState::new(count)` 默认全收起；`with_default_open(index)` 首次展开指定节（多开模式下同步 `expanded[index]`）；`set_multiple()` 切到多开，各节独立开合；单开模式下 `click`/`activate` 打开一节会关掉已开节，点已开节全部收起；
+- **应用绑定值**：`bind(value)` 绑定应用持有的展开值（-1 为全部收起），优先于 `default_open` 且多开模式下无效；点击后 `bound_value()` 返回更新后的值；`set_bound(value)` 供应用改写（如关闭全部/打开指定节），变化计入 `changes`；
+- **键盘导航**：`focus_title`、`key_up`/`key_down`（端点停住不循环）、`key_home`/`key_end`、`key_activate`（Space/Enter 开合焦点标题）；点击标题与点击末端箭头走同一命中区；
+- **展开动画与高度守恒**：每节维护 `turns`（0..1）与 `targets`，`advance(ms)` 按 `motion_ms` 线性推进、`settle()` 立即完成；`height_of(i)` = 标题行高 + 内容区高度 × `turns[i]`，`title_y(i)`/`total_height()` 由各节高度累加——切换分节时一节收起与另一节展开同步进行，等高的内容区使下方标题位置保持不变；`built_indices()` 返回展开中或收起动画未结束的分节（对齐 cpui `revealed` 语义）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_accordion/`（`accordion=ok`，覆盖单开互斥/点击收起/多开独立/绑定值优先与写回/方向键与 Space/Enter/切换动画下方标题不动且被切换标题移动/箭头点击）与 `crates/lx/tests/lxui.rs::stage8_accordion_ports_cpui_accordion_core_assertions` 回归；
+- 边界：本模块为纯状态机（与 `pagination.lx`/`tree.lx` 同层），不依赖 `Widget`/`paint`；`Content::Accordion` 现有容器与 `paint_data_separators` 横分隔线保持不变，控件级接线与逐帧动画驱动留待后续批次。
+
+### 7.144 单选 / 切换 / 多选组状态机（单选保持 / 切换释放 / 多选有序 / 方向键循环 / 单 Tab 停靠）
+
+对照 cpui `radio_group.rs` 与 `toggle.rs`（11 个集成测试），新增 `packages/lxui/choice_group.lx`：
+
+- **三种模式**：`GroupMode { Radio, Toggle, Multi }`——`Radio`（radio/segmented）点击已选项不报告变化、选新项 `changes++`；`Toggle`（toggle_group）单选但再按已选项释放为未选（`selected = -1`）；`Multi`（multi_toggle_group）切换按下态并用 `order` 记录选择顺序，`pressed_labels()` 按顺序返回；
+- **组项与可用性**：`add`/`add_badge` 追加项（标签 + 可选徽标），`disable`/`enable`/`hide`/`show` 控制禁用与隐藏；`usable(i)` 要求未禁用且未隐藏，禁用/隐藏项点击无效；
+- **方向键与 Home/End**：`key_right`/`key_left`/`key_up`/`key_down` 在可用项间循环并跳过禁用/隐藏项；`Radio` 模式移动焦点同时选中新项，`Toggle`/`Multi` 模式只移动焦点不按下；`key_home`/`key_end` 到首/末可用项（`Radio` 同时选中）；
+- **单 Tab 停靠**：`tab_stop()`/`focus_enter()` 整组只有一个停靠点——`Radio`/`Toggle` 优先已选项（不可用时退到首个可用项），`Multi` 优先首个已按下项，否则首个可用项；`key_activate()` 在焦点项上执行 Space/Enter 激活；
+- **受控绑定**：`set_selected`（单选/切换模式）、`set_pressed`（多选模式按给定顺序）供应用改写且不记变化；`selected_index()`/`is_pressed(i)`/`item_label`/`item_badge` 查询；
+- **验证**：新增示例 `packages/lxui/examples/stage8_choice_group/`（`choice_group=ok`，覆盖切换按钮点击/Space/Enter 与禁用、单选切换组释放、多选顺序、单选组方向键循环与跳过禁用、单 Tab 停靠、切换组仅移焦点、segmented 隐藏/禁用/徽标）与 `crates/lx/tests/lxui.rs::stage8_choice_group_ports_cpui_radio_and_toggle_assertions` 回归；
+- 边界：本模块为纯状态机（与 `pagination.lx`/`accordion.lx` 同层），不依赖 `Widget`/`paint`；`Content::RadioGroup`/`ToggleGroup`/`Segmented` 现有容器与绘制保持不变，控件级接线（焦点环、Tab 序列、无障碍 toggled/description）留待后续批次。
+
+### 7.145 可调整分栏状态机（拖拽把手 / 极限与其余面板留白 / 键盘方向键与 Home/End / 第二面板定尺寸 / 焦点环）
+
+对照 cpui `resizable.rs`（6 个集成测试：`panes_sit_on_either_side_of_the_divider` / `dragging_the_divider_resizes_within_the_limits` / `the_limits_hold_and_leave_room_for_the_second_pane` / `the_keyboard_moves_a_focused_divider` / `the_second_pane_can_be_the_sized_one` / `a_divider_focused_from_the_keyboard_shows_the_focus_ring`），新增 `packages/lxui/resizable.lx`：
+
+- **几何与把手**：`handle_size()` 返回 5（1px 分隔线 + 两侧各 2px 抓取区）；`divider_pos(extent)` 给出分隔线沿轴位置（第一面板定尺寸时等于显示尺寸，第二面板定尺寸时 `extent - 5 - shown`）；`second_pos(extent)` 为分隔线 + 把手厚度；`first_size`/`second_size` 返回两面板沿轴尺寸；
+- **极限与其余面板留白**：`limit(extent) = max.min(extent - 5 - min_rest).max(min)`，`min_rest` 未设时同 `min`；`shown(extent)` 把应用持有的 `size` 夹到 `min..limit` 仅用于显示，不写回调用方值；窗口变窄时把手停在极限位置而 `size` 保持不变；
+- **拖拽**：`begin_drag(pointer_along, handle_start)` 记录抓取偏移 `grab = pointer_along - handle_start` 并点击聚焦（不显示焦点环）；`drag_to(pointer_along, pane_start, extent)` 还原分隔线 `divider = pointer_along - pane_start - grab`，`sized_second` 时换算为 `extent - 5 - divider`，夹到极限后写回 `size`（仅变化时 `changes++` 并返回 true）；`end_drag()` 后移动指针不再改尺寸；
+- **键盘**：`focus_from_keyboard()` 取得焦点并显示焦点环；`key_right`/`key_down` 朝远离定尺寸面板方向移动（第一面板定尺寸 +16，第二面板定尺寸 -16），`key_left`/`key_up` 反向；`key_home` 到 `min`、`key_end` 到 `limit`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_resizable/`（`resizable=ok`，覆盖两面板分居分隔线两侧与把手厚度、拖拽跟随指针且松开后忽略移动、拖到极限与窄窗口显示夹值不改调用方值、键盘 Right/Left/Home/End、第二面板定尺寸与 `min_rest` 留白及反向方向键、焦点环仅键盘聚焦显示）与 `crates/lx/tests/lxui.rs::stage8_resizable_ports_cpui_resizable_core_assertions` 回归；
+- 边界：本模块为纯状态机（与 `pagination.lx`/`accordion.lx`/`choice_group.lx` 同层），不依赖 `Widget`/`paint`；`Content::Resizable` 现有容器与 `paint_resizable_grip` 保持不变，控件级接线（光标形状、拖拽事件路由、无障碍 Splitter numeric）留待后续批次。
+
+### 7.146 步骤条状态机（已完成 / 当前 / 未到 / 失败态 / 水平与垂直排布 / 无障碍命名）
+
+对照 cpui `steps.rs`（2 个集成测试：`steps_are_a_named_list_that_marks_the_current_step_and_those_done_or_failed` / `steps_go_across_a_row_or_down_a_column`），新增 `packages/lxui/steps.lx`：
+
+- **三态与失败**：`StepState { Done, Current, Upcoming }`（辅助 `state_is_done`/`state_is_current`/`state_is_upcoming`）；第 `index` 步相对 `current` 判定，`current` 超过末步时全部算已完成；`set_failed(index, bool)` 标记失败，失败优先于完成（配色 `StepTone::Danger`、字形 `"cross"`、无障碍名 `"<title>, failed"`）；
+- **标记与名称**：`marker_glyph(index)` 返回 `"check"`/`"cross"`/1 基编号；`marker_filled(index)` 失败或已到达为填充、未到为空心；`tone_of(index)` 给配色档（Danger/Accent/Muted）；`name_medium` 仅当前步、`name_muted` 仅未到步；`connector_accent(index)` 水平线看目标步是否未到、垂直线看前一步是否已完成；
+- **无障碍**：`list_label()` 为 `"Steps"`、`size_of_set()` 为步数、`position_in_set(index)` 为 0 基位置（越界 -1）；`aria_current(index)` 仅当前步为 true；`a11y_label(index)` 完成为 `"<title>, done"`、当前/未到为原标题、失败为 `"<title>, failed"`；`a11y_description(index)` 返回描述；
+- **排布**：`set_vertical()` 切到一列；`item_rect(index, item_w, item_h)` 水平依次向右、垂直依次向下，相邻项间隔 `spacing`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_steps/`（`steps=ok`，覆盖命名列表与三态/失败标记、未到步弱化与空心、当前步超过末步、失败优先于完成、水平与垂直排布及连接线强调色）与 `crates/lx/tests/lxui.rs::stage8_steps_ports_cpui_steps_assertions` 回归；
+- 边界：本模块为纯状态机（与 `resizable.lx`/`choice_group.lx` 同层），不依赖 `Widget`/`paint`；`Content::Steps` 现有容器与 `paint_steps_guide` 保持不变，控件级接线（图标槽、本地化 done/failed 模板）留待后续批次。
+
+### 7.147 面包屑状态机（链接与当前页 / 激活去重 / 图标前缀 / 导航地标）
+
+对照 cpui `breadcrumb.rs`（2 个集成测试：`a_breadcrumb_is_a_named_landmark_of_links_and_the_current_page` / `an_icon_goes_before_the_text_of_a_part`），新增 `packages/lxui/breadcrumb.lx`：
+
+- **链接与当前页**：`add`/`add_icon` 追加链接项，`current`/`current_icon` 追加当前页（纯文本，不是链接）；`is_link(index)`/`is_current(index)`/`link_count()`/`has_icon(index)`/`is_divided(index)`（首项无分隔箭头）；
+- **激活**：`click(index)` 仅链接项报告激活并累加 `activations`、记录 `activated`；当前页点击无效；`focus_enter()` 聚焦首个链接，`focus_next()`/`focus_prev()` 在链接间移动并越过首尾离开（`focus = -1`）；`key_activate()` 激活当前聚焦链接（Enter/Space）；
+- **图标前缀宽度**：`part_width(index, text_w)` = 文本宽 + 两侧内边距（`breadcrumb_pad() = 2`）+ 有图标时图标槽（`breadcrumb_icon_width() = 16`）与间距（`breadcrumb_icon_gap() = 4`）；
+- **无障碍**：导航地标名 `label()` 为 `"Breadcrumb"`；`aria_current_page(index)` 仅当前页为 true；
+- **验证**：新增示例 `packages/lxui/examples/stage8_breadcrumb/`（`breadcrumb=ok`，覆盖命名地标与链接/当前页、Tab 聚焦与 Enter 激活一次、点击链接再激活、当前页不可点、Tab 前进越过末尾与 Shift+Tab 返回、图标加宽项、带图标当前页仍非链接）与 `crates/lx/tests/lxui.rs::stage8_breadcrumb_ports_cpui_breadcrumb_assertions` 回归；
+- 边界：本模块为纯状态机（与 `steps.lx`/`resizable.lx` 同层），不依赖 `Widget`/`paint`；`Content::Breadcrumb` 现有容器与 `paint_data_separators` 箭头保持不变，控件级接线（hover 样式、本地化地标名、图标绘制）留待后续批次。
+
+### 7.148 骨架屏状态机（仅有动态效果时脉冲 / 默认一行文本高 / 圆角与全圆角）
+
+对照 cpui `skeleton.rs`（2 个集成测试：`it_pulses_only_with_motion` / `it_is_one_line_of_text_high`），新增 `packages/lxui/skeleton.lx`：
+
+- **脉冲与重绘**：`SkeletonState::new(motion)` 记录主题动态效果开关；`repaint()` 仅在 `motion` 时返回 true（持续请求下一帧）；`strength()` 在动态效果开启时按 `0.75 + 0.25*cos(elapsed*π)` 在 1 与 0.5 间 2 秒往返（`advance(ms)` 推进时间），关闭时恒为 1；`alpha(base)` 按强度缩放基础透明度；余弦用范围归约 + 8 阶泰勒近似，不依赖平台数学库；
+- **默认尺寸与圆角**：`line_height` 默认 16（一行正文文本高），`height_for(h)` 在 `h <= 0` 时回退到行高；`radius` 默认 6（控件圆角），`set_rounded_full()` 后 `corner_radius(h)` 取实际高度一半（圆形头像占位）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_skeleton/`（`skeleton=ok`，覆盖开启动态效果持续重绘与强度 1→0.5→1 往返、alpha 缩放、关闭时静止不重绘、默认一行高与显式高度、默认圆角与全圆角）与 `crates/lx/tests/lxui.rs::stage8_skeleton_ports_cpui_skeleton_assertions` 回归；
+- 边界：本模块为纯状态机（与 `breadcrumb.lx`/`steps.lx` 同层），不依赖 `Widget`/`paint`；`Content::Skeleton` 现有容器与 `paint_skeleton` 保持不变，控件级接线（主题 `motion` 读取与逐帧驱动）留待后续批次。
+
+### 7.149 抽屉状态机（底部滑出 / 拖拽把手 / 阈值关闭 / 取消与 Escape / 遮罩变淡）
+
+对照 cpui `drawer.rs`（集成测试 `a_drawer_closes_when_dragged_far_enough_down`），新增 `packages/lxui/drawer.lx`：
+
+- **常量**：`drawer_width() = 480`、把手 `drawer_handle_w() = 36`/`drawer_handle_h() = 4`、拖拽条 `drawer_grip() = 20`、绝对关闭距离 `drawer_dismiss() = 120`；
+- **开关与高度**：`show()` 打开并归零拖拽；`hide()` 应用主动关闭（不记用户 dismissed）；`set_height(content_h, pad)` 记录面板高度（内容 + 拖拽条 + 内边距）；`panel_y(window_h)` 打开时贴底并加当前下移量；
+- **拖拽**：`drag_to(pointer_y)` 首次记录抓取偏移 `from = pointer_y - down` 并跟随指针（不小于 0，指针离开保持最后位置）；`release(cancel)` 仅在取消为 false 且下移超过 `threshold() = min(120, height/3)` 时关闭并累加 `dismissed`、置 `dismissed_now`（下一帧 `begin_frame()` 清除），否则弹回原位（无动画时立即归零）；取消的拖拽保持打开；
+- **Escape 与遮罩**：`key_escape()` 打开时关闭并计入用户关闭；`scrim_alpha(base)` 随下移量线性变淡到 0；
+- **验证**：新增示例 `packages/lxui/examples/stage8_drawer/`（`drawer=ok`，覆盖打开贴底与标题/高度、拖 10px 松手保持打开并弹回、拖 200px 未松手仍显示且遮罩清空、松手关闭计一次、取消的拖拽保持打开、Escape 关闭再计一次、阈值取绝对距离与高度三分之一较小者）与 `crates/lx/tests/lxui.rs::stage8_drawer_ports_cpui_drawer_assertions` 回归；
+- 边界：本模块为纯状态机（与 `skeleton.lx`/`breadcrumb.lx` 同层），不依赖 `Widget`/`paint`；`Content::Drawer` 现有容器保持不变，控件级接线（滑入/弹回动画、焦点归还、无障碍 Dialog 命名）留待后续批次。
+
+### 7.150 文件对话框请求/结果状态机（四种请求 / 过滤器与标题 / 按 key 回传 / 取消与不可用）
+
+对照 cpui `file_dialog.rs` 与 `dialog.rs` 集成测试（`a_click_requests_the_dialog_once_and_the_result_comes_back_by_key`），新增 `packages/lxui/file_dialog.lx`：
+
+- **请求类型与构建**：`FileDialogKind { OpenFile, OpenFiles, OpenFolder, SaveFile }`（辅助 `kind_is_open_files`/`kind_is_save`）；`FileDialogRequest::open_file/open_files/open_folder/save_file`，链式 `title`/`directory`/`file_name`/`filter(name, extensions)`；
+- **标题**：`resolved_title(linux)` 在 Linux 且未显式设标题时按类型补 `"Open File"`/`"Open Folder"`/`"Save File"`，其余平台或已设标题时返回原值；
+- **请求生命周期**：`show(key, request)` 入队（已有在途或待发对话框时忽略，保证一次点击只请求一次）；`end_frame()` 清上一帧回传结果并把待发请求转为在途、`requests++`；
+- **结果回传**：`deliver(key, paths)`/`unavailable(key)` 仅在 key 与在途对话框一致时完成（key 不符保持原状）；空路径为取消、非空为选中、系统无法显示为不可用；`outcome_of(key)` 返回 `FileDialogOutcome { Chosen, Cancelled, Unavailable }`（辅助 `outcome_is_chosen`/`outcome_is_cancelled`/`outcome_is_unavailable`）；`has_result(key)`/`result_paths(key)` 仅在本帧选中时返回路径，`end_frame()` 后不再重复回传；
+- **验证**：新增示例 `packages/lxui/examples/stage8_file_dialog/`（`file_dialog=ok`，覆盖请求排队与帧末发出、在途忽略新请求、类型/过滤器/Linux 标题、错误 key 拒绝、结果按 key 只回一次、取消与不可用区分且不产生选中结果、显式标题优先与目录保留）与 `crates/lx/tests/lxui.rs::stage8_file_dialog_ports_cpui_file_dialog_assertions` 回归；
+- 边界：本模块为纯状态机（与 `drawer.lx`/`skeleton.lx` 同层），不依赖平台文件对话框 FFI；`Content`/`paint` 无对应控件，系统调用接线留待后续批次。
+
+### 7.151 浮动面板状态机（标题栏拖动 / 八把手缩放 / 最小尺寸 / 键盘移动与 Shift 缩放 / 贴边随窗口收缩）
+
+对照 cpui `floating_panel.rs`（3 个集成测试：`the_title_bar_moves_the_panel_inside_the_window` / `the_edges_resize_the_panel_down_to_its_minimum` / `a_panel_at_the_edge_stays_against_it_when_the_window_shrinks`），新增 `packages/lxui/floating_panel.lx`：
+
+- **常量**：`floating_edge() = 4`（边缘抓取区向内深度）、`floating_corner() = 12`（角抓取区沿两边长度）、`floating_width() = 280`（未给宽度时）、最小尺寸 `floating_min_w() = 160`/`floating_min_h() = 96`、窗口边距 `floating_gap() = 4`、方向键步长 `floating_step() = 16`、标题栏高 `floating_title_h() = 32`；
+- **把手**：`FloatingHandle { N, S, W, E, Nw, Se, Ne, Sw }` 与 `handle_sx`/`handle_sy`（-1 起始边、1 结束边、0 不缩放该轴）、`handle_name`、`handle_cursor`（`resize-vertical`/`resize-horizontal`/`resize-nwse`/`resize-nesw`）；`handle_at(pointer)` 按 cpui 区域命中（边在角之间、角沿两边各 12px，返回 0..7 或 -1）、`cursor_at(pointer)` 返回光标形状；
+- **标题栏拖动**：`press_title(pointer)` 记录抓取偏移 `grab = pointer - at` 并聚焦；`drag_title(pointer)` 按 `pointer - grab` 移动并夹在 `[gap, window - gap - extent]` 内；`release()` 结束拖动/缩放；`click_title()` 仅聚焦；
+- **缩放**：`press_handle(handle, pointer)` 记录起始 `(at, size, pointer)`；`drag_handle(pointer)` 结束边 `length = clamp(length + delta, min, max(window - gap - from, min))`，起始边 `start = clamp(from + delta, gap, max(end - min, gap))` 且对边固定；最小尺寸 160x96，被拖到窗口外也不会越界；
+- **键盘**：`key_left/right/up/down(shift)` 仅在聚焦时生效；普通方向键按步长移动并夹在窗口内，Shift+方向键按结束边规则缩放尺寸（每步 16px）；
+- **窗口变化与关闭**：`set_window(w, h)` 重新夹取位置（贴右边距的面板随窗口缩 1px 左移 1px）；`click_close()` 置 `open = false`、`closed_now = true` 并累加 `closed_count`，`begin_frame()` 清除 `closed_now`；`viewport_y()`/`viewport_h()` 给出标题栏下方的内容视口；
+- **验证**：新增示例 `packages/lxui/examples/stage8_floating_panel/`（`floating_panel=ok`，覆盖标题栏拖动 `(40,30)+(100,50)→(140,80)`、视口在标题栏下方、拖到 `(-500,900)` 夹到 `(4,276)`、点 Close 关闭计一次、右下角拖 `(238,148)→(338,198)` 得 `(40,30),(300,170)`、左上角拖到 `(900,900)` 得 `(160,96)` 且 `at=(180,104)`、Shift+Right 宽 176、方向键移动、600 宽贴边 `at=396` 缩到 599 变 395）与 `crates/lx/tests/lxui.rs::stage8_floating_panel_ports_cpui_floating_panel_assertions` 回归；
+- 边界：本模块为纯状态机（与 `file_dialog.lx`/`drawer.lx` 同层），不依赖 `Widget`/`paint`；`Content::FloatingPanel` 现有容器与 `floating_panel_title` 保持不变，控件级接线（焦点环绘制、关闭按钮命中、指针捕获）留待后续批次。
+
+### 7.152 头像与头像组状态机（命名 / 尺寸 / 首字母 / 圆形裁切 / 组内重叠与计数）
+
+对照 cpui `avatar.rs`（4 个集成测试：`an_avatar_is_named_and_as_large_as_asked` / `fallback_colors_paint_inside_the_circle_and_do_not_tint_the_photo` / `a_group_overlaps_and_counts_what_it_does_not_show` / `names_show_initials_or_the_given_name`），新增 `packages/lxui/avatar.lx`：
+
+- **常量**：`avatar_overlap_ratio() = 0.25`、`avatar_ring() = 2`、默认直径 `avatar_size() = 32`、小 `avatar_size_small() = 24`、大 `avatar_size_large() = 40`；
+- **单个头像**：`AvatarState::new(name)` 默认 32、无障碍角色 `"image"` 且标签为名字；`small()`/`large()`/`set_size(size)`（下限 1）；`set_image(has)` 有照片时 `shows_initials()`/`shows_gradient()` 为 false、不叠加背景/渐变/文字色；`set_bg`/`set_gradient`/`set_text_color`；首字母字号 `text_px() = size * 0.4`；`ring()` 独立为 0、组内为 2，`outer_size()` 含两侧环，`overlap()` 为直径的 25%；
+- **圆形裁切**：`crop_side(src_w, src_h) = min(w, h)`、`crop_x`/`crop_y` 取居中偏移（4x2 照片取中间 2x2，左右各裁一列）；
+- **首字母规则**：`avatar_initials(name)` 去首尾空白；全为汉字/谚文（0x3400–0x4DBF、0x4E00–0x9FFF、0xF900–0xFAFF、0x20000–0x3134F、0xAC00–0xD7A3）时取末两字（单字取自身）；否则取前两个词的首字符并转 ASCII 大写；
+- **头像组**：`AvatarGroupState::new()`（`max = 0` 不限）、`set_max(n)`、`add(name, size)`；`shown_count()` 受上限约束、`rest()`/`has_count()`/`count_label()` 给出 `"+N"`（字号 `count_px() = 直径 * 0.36`）；`item_width() = 直径 + 2*ring`、`spacing() = item_width - overlap`（16px 头像占 20、间距 16）、`item_x(index)`、`total_width()` 含折叠计数项；
+- **验证**：新增示例 `packages/lxui/examples/stage8_avatar/`（`avatar=ok`，覆盖默认/大/小/下限尺寸与命名、无照片首字母与渐变/文字色、有照片不叠加与圆形裁切、组内 16px 头像占 20 间距 16、上限 3 折叠 "+2" 与总宽、九组首字母规则）与 `crates/lx/tests/lxui.rs::stage8_avatar_ports_cpui_avatar_assertions` 回归；
+- 边界：本模块为纯状态机（与 `floating_panel.lx`/`file_dialog.lx` 同层），不依赖位图/绘制；`Widget::avatar` 与 `dsl::avatar` 现有占位保持不变，控件级接线（圆形位图裁切缓存、渐变绘制、组布局）留待后续批次。
+
+### 7.153 描述列表状态机（Term/Definition 成对无障碍 / 标签列与值列对齐 / 窄面板堆叠 / 键控焦点保持 / 裁剪命中）
+
+对照 cpui `description_list.rs` 与 `layout.rs` 的 `PairLayout::List`（6 个集成测试：`accessibility_exposes_each_term_before_its_definition` / `horizontal_values_align_and_wrap_beside_their_labels` / `long_labels_and_unbroken_values_wrap_in_a_narrow_panel` / `custom_values_get_room_before_the_list_stacks` / `a_nearly_closed_panel_clips_pixels_and_pointer_hits` / `a_keyed_value_keeps_focus_when_an_earlier_item_disappears`），新增 `packages/lxui/description_list.lx`：
+
+- **常量**：`dl_gap_x() = 16`（标签列与值列间距）、`dl_gap_y() = 2`（堆叠时标签与值间距）、`dl_list_gap() = 12`（项间距）、`dl_font_size() = 14`、`dl_char_em() = 0.55`（文本宽估算）、`dl_line_em() = 1.3`（行高）；
+- **项**：`add(label, value)` 文本值项、`add_custom(key, label, value_name)` 自定义值项（按钮/链接，保留自身最小宽）；`set_label_width`/`set_value_min` 接受应用实测宽度；`label_of`/`value_of`/`key_of`/`count`；
+- **无障碍**：`a11y_role() = "description-list"`、`term_role() = "term"`、`definition_role() = "definition"`；`a11y_children() = 2N`（每项 Term 紧跟 Definition）；`term_label(i)` 给标签文字，`definition_label(i)` 文本值给文本、自定义值给控件名，`definition_is_custom(i)` 区分；
+- **横向与堆叠**：`columns_ok()` 按 `label = min(最宽标签, 可用/2, 可用 - 值最小宽) >= 最大标签最小宽（min(标签宽, 1em)）` 判定；`stacked()` 在 `vertical` 或列放不下时为 true；`label_col_w()`/`value_col_w()` 给出统一列宽；`label_x` 恒 0、`value_x` 横向为标签列 + 间距、堆叠为 0；`value_y` 横向同行顶、堆叠在标签下方；
+- **换行高度**：`lines_in(text, w)` 按字符数与列宽估算行数（至少 1 行），`label_height`/`value_height`（自定义控件固定一行）/`row_height`/`item_y`/`total_height`；
+- **键控焦点与激活**：`focus_next()`/`focus_prev()` 在自定义项间移动；`remove_key(key)` 移除前一项后 `focused_key()` 仍指向同一个键、`focused_name()` 不变；`activate()` 记录 `opened_key`；
+- **裁剪命中**：`clip_width(x, w)` 按面板宽度裁剪可见宽；`hits(x)` 面板外不命中；`click_at(x, button_x, button_w)` 仅在面板内且命中控件时激活；
+- **验证**：新增示例 `packages/lxui/examples/stage8_description_list/`（`description_list=ok`，覆盖六组断言）与 `crates/lx/tests/lxui.rs::stage8_description_list_ports_cpui_description_list_assertions` 回归；
+- 边界：本模块为纯状态机（与 `avatar.lx`/`floating_panel.lx` 同层），文本宽按字符数估算（真实字形度量由 `font.lx` 提供）；`Content`/`paint` 无对应控件，控件级布局接线留待后续批次。
+
+### 7.154 侧边面板状态机（四边停靠 / 8px 边距与 48px 留白 / 滑入偏移 / 遮罩与 Escape 与自身按钮关闭 / 阻止下层点击 / 焦点归还 / 底部留白）
+
+对照 cpui `popup.rs` 的 `sheet_panel`/`Sheet::children`/`modal` 与集成测试 `sheet.rs`（5 个测试：`a_sheet_floats_beside_its_edge` / `escape_the_scrim_and_its_own_button_close_it` / `what_is_under_an_open_sheet_takes_no_clicks` / `a_spacer_pushes_the_buttons_to_the_bottom` / `closing_returns_focus_to_the_button_that_opened_it`），新增 `packages/lxui/sheet.lx`：
+
+- **常量**：`sheet_gap() = 8`（面板与窗口边间距）、`sheet_margin() = 48`（面板最多占窗口对应边长减 48，保证遮罩可点）、`sheet_default_w() = 384`（左/右默认深）、`sheet_default_h() = 320`（上/下默认深）、`sheet_padding() = 20`（内容内边距）、`sheet_gap_inner() = 16`（内容列间距）；
+- **停靠与尺寸**：`SheetSide { Left, Right, Top, Bottom }`（默认 Right）；`set_side`/`set_size(size)`（0 表示按边取默认）；`resolved_depth()` 把深度夹到 `max(min(depth, 对应边长 - 48), 0)`；`panel_x/y/w/h()`：600x400 窗口 200 深时 Right `(392, 8, 200, 384)`、Left `(8, 8, 200, 384)`、Top `(8, 8, 584, 200)`、Bottom `(8, 192, 584, 200)`；
+- **滑入**：`slide_offset(shown)` 为 `away = 1 - shown` 乘 `深度 + 8`，左/上取负、右/下取正（`shown = 0` 时完全在窗外 208px）；`set_shown(shown)` 夹到 0..1；
+- **开关与关闭**：`show(opener)` 打开并完全停靠、记录打开它的控件；`key_escape()`、`click_at(x, y)`（面板外即遮罩上关闭，面板内返回 false 交给内容）、`click_done()` 关闭；关闭置 `open = false`、`shown = 0`、`closed_now = true`、累加 `closed_count` 并 `focus_returned = true`；`begin_frame()` 清 `closed_now`；
+- **遮罩与下层**：`blocks_underlying()` 在打开时为 true（下层按钮被遮罩挡住，点同一位置只关面板不重开）；`on_scrim(x, y)`/`inside_panel(x, y)`；
+- **无障碍与焦点**：`a11y_role() = "dialog"`、`a11y_label()` 为标题；`focus_target()` 打开时为面板标题、关闭后回到 `opener`；
+- **内容底部**：`padding() = 20`、`content_bottom() = panel_y + panel_h - 20`、`bottom_gap() = 20`（spacer 把按钮推到底部，距面板底边 20 < 30）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_sheet/`（`sheet=ok`，覆盖四边位置、滑入偏移、Escape/遮罩/自身按钮关闭、面板内点击不关闭、遮罩下点击不穿透不重开、底部留白、关闭后焦点回到 "Open"）与 `crates/lx/tests/lxui.rs::stage8_sheet_ports_cpui_sheet_assertions` 回归；
+- 边界：本模块为纯状态机（与 `drawer.lx`/`floating_panel.lx` 同层），不依赖 `Widget`/`paint`；遮罩绘制、面板内容列布局与控件级接线留待后续批次。
+
+### 7.155 下拉菜单状态机（触发器开合 / 按住松开选中 / 选项与 Escape 关闭归还焦点 / 方向键跳过禁用 / 勾选项保持打开 / 高亮滑动动画与变高行）
+
+对照 cpui `menu.rs`（`menu_body`/`menu_scope`/`menu_row`）、`popup.rs`（`DropdownMenu`/`menu_toggle`/`menu_released_on`）、`indicator.rs`（高亮滑动）与集成测试 `dropdown_menu.rs`（9 个测试：`a_click_opens_it_and_a_choice_closes_it` / `a_second_click_or_escape_closes_it` / `arrows_move_between_items_and_enter_chooses` / `a_checked_item_switches_and_leaves_the_menu_open` / `a_disabled_item_cannot_be_chosen` / `letting_go_on_an_item_after_pressing_the_trigger_chooses_it` / `the_highlight_follows_the_focused_item_and_enter_chooses_it_at_once` / `reversing_retargets_the_highlight_from_where_it_is` / `the_highlight_fits_rows_of_different_heights_without_motion`），新增 `packages/lxui/dropdown_menu.lx`：
+
+- **常量**：`menu_min_width() = 192`、`menu_row_h() = 28`（普通行）、`menu_row_desc_h() = 48`（带描述两行）、`menu_motion() = 0.12`、`menu_reveal() = 5/3`、`menu_slide_seconds() = 0.2`（整段滑动时长）、`menu_switch_delay() = 0.3`、`menu_travel_limit() = 0.6`；`menu_ease_out(t) = 1 - (1 - t)^2`（二次缓出，0.5 → 0.75）；
+- **选项**：`add(label)` 普通项、`add_description(label, description)` 带描述项、`add_toggled(label, description, on)` 可勾选开关项、`add_checked(label, on)` 选择项；`set_danger(i)`/`set_disabled(i)`；`count`/`label_of`/`description_of`/`toggled_of`（-1/0/1）/`checked_of`/`is_disabled`/`is_danger`；`row_h(i)`（48 或 28）、`row_y(i)`、`row_x`/`row_w`、`panel_h()`；
+- **开合**：`press_trigger()` 按住即打开（`held`），`release_trigger()` 松开时若按下前已打开则关闭（点击开合），`click_trigger()` 等价于一次按下+松开；`release_on_item(i)` 按住后移到可用项松开即选中并关闭；`click_item(i)`/`a11y_click(i)` 激活：禁用项无效并保持打开，可勾选项翻转 `toggled` 并保持打开，普通项选中（`last_chosen`/`chosen_count`）并关闭；`key_escape()` 关闭；`dismiss()` 置 `open = false`、清焦点与高亮、`closed_count++`、`focus_returned = true`；
+- **键盘**：`key_down()`/`key_up()` 在可用项间循环移动（跳过禁用项，无焦点时 Down 到首个、Up 到末个可用项）；`key_enter()` 立即选中当前焦点项（不等高亮滑到）；`hover_item(i)` 指针悬停让焦点跟随；
+- **高亮滑动**：`update_highlight()` 首次直接出现（`highlight_valid`）；换行且 `motion` 开启时从当前显示位置滑向目标行（`hl_from`/`hl_to`/`hl_progress`），`advance(dt)` 按 `dt / 0.2` 推进进度并以缓出插值，`needs_redraw` 标记动画中；反向时以当前显示位置为新起点继续滑；同一行布局移动或无动效时直接落位；`highlight_x/y/w/h`、`highlight_sliding()`；
+- **无障碍与焦点**：`a11y_role() = "menu"`、`a11y_label()` 为触发器名；`item_role(i)` 为 `"listboxoption"`/`"menuitemcheckbox"`/`"menuitem"`；`item_supports_focus(i)`、`item_check_mark(i)`（已选或已开）；`focused_name()` 打开时为焦点项名、关闭后为触发器名；
+- **验证**：新增示例 `packages/lxui/examples/stage8_dropdown_menu/`（`dropdown_menu=ok`，覆盖九组断言：点击开合与选择关闭归还焦点、二次点击与 Escape、方向键跳过禁用与 Enter 选中、勾选项切换保持打开与无障碍、禁用项不可选、按住松开选中、高亮首次直落与 Enter 立即选中、50ms 中途反向从当前位置继续、无动效变高行落位）与 `crates/lx/tests/lxui.rs::stage8_dropdown_menu_ports_cpui_dropdown_menu_assertions` 回归；
+- 边界：本模块为纯状态机（与 `sheet.lx`/`submenu.lx` 同层），不依赖 `Widget`/`paint`；面板锚定翻转、子菜单三角区延时与指针移动高亮（`menu_hover_acts`）留待后续批次。
+
+### 7.156 选择器状态机（长列表虚拟化 / 焦点项越界保留 / 按下松开选中 / 宽度随标签 / 禁用项跳过保留 / 列表无障碍计数）
+
+对照 cpui `select.rs`、`list.rs` 的 `Culled` 与集成测试 `select.rs`（7 个测试：`a_long_select_builds_the_options_near_view_and_its_ends` / `scrolling_a_long_select_builds_the_options_it_reaches` / `a_press_opens_the_select_and_letting_go_on_an_option_chooses_it` / `the_width_follows_the_labels_as_they_change` / `the_focused_option_keeps_its_place_when_scrolled_out_of_view` / `assistive_technology_hears_how_many_options_there_are` / `disabled_choices_are_passed_over_and_kept`），新增 `packages/lxui/select.lx`：
+
+- **常量**：`select_chevron_w() = 10`、`select_chevron_h() = 6`、`select_gap() = 8`、`select_row_h() = 28`、`select_field_h() = 32`、`select_padding() = 12`（spacing * 1.75 * 12/14）、`select_border() = 2`、`select_font() = 14`、`select_char_em() = 0.55`、`select_cull_margin() = 300`；
+- **选项**：`add(label)`、`set_label(i, label)`、`set_disabled(i, on)`、`set_selected(i)`（允许选中禁用项，禁用只约束交互）；`count`/`label_of`/`is_disabled`/`selected_label`；
+- **宽度**：`field_width()` 固定宽度优先，否则 `最长标签估算宽 + 2*12 + 2*8 + 10 + 2`（标签变化后随之变化）；`set_field(x, y, w)`（w < 0 恢复自动）、`set_view(h)`、`set_window_h(h)`；`list_y() = field_y + 32 + 4`、`list_h()`；
+- **开合与选择**：`press_field()` 按住即打开，`release_field()` 松开（按下前已打开则关闭），`click_field()` 开合切换；`release_on_option(i)` 按住后移到可用项松开即选中并关闭；`click_option(i)`/`choose(i)` 选中可用项、记录 `last_changed`/`changed_count` 并关闭；禁用项无效并保持打开；`dismiss()` 清焦点、`closed_count++`、`focus_returned = true`；
+- **键盘**：关闭时 `key_down()`/`key_up()` 从当前选中项跳过禁用项切换选择；打开时 `key_down()`/`key_up()` 在列表内移动焦点（首次从首/尾可用项进入，之后循环、跳过禁用项）；`key_enter()` 打开时选中焦点项（即使已滚出视口）、关闭时打开列表；`key_escape()` 关闭并归还焦点；
+- **虚拟化**：`scroll_by(dy)` 夹在 `[0, max(0, count*28 - view_h)]`；`cull_top() = scroll - window_h`、`cull_bottom() = scroll + view_h + window_h`；`built(i)` 在裁剪窗口内或为当前选中项、首/尾可用项、焦点项及其前后相邻可用项时为 true；`built_count()`、`built_labels()`、`built_has(label)`；
+- **无障碍**：`field_role() = "combobox"`、`field_label()` 为选中项文本、`list_expanded()`、`list_role() = "listbox"`、`option_role() = "listboxoption"`、`list_size() = count`（含未构建行）、`option_position(i) = i`、`option_checked(i)`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_select/`（`select=ok`，覆盖七组断言：1000 项只构建 <60 且含 0/1/500/999、Up 从首项回绕到 999；滚动 5600px 后含 Option 210 且 <60；按住打开松开 Option 3 选中；标签变长后字段宽增 >50；焦点项滚出视口仍保持且 Enter 选中；列表总数 1000 与位置 500；禁用项跳过、可保留、点击无效）与 `crates/lx/tests/lxui.rs::stage8_select_ports_cpui_select_assertions` 回归；
+- 边界：本模块为纯状态机（与 `combobox.lx`/`dropdown_menu.lx` 同层），不依赖 `Widget`/`paint`；`tabs`/`multi_combobox` 的禁用项行为分别由 `choice_group.lx`/`combobox.lx` 覆盖，弹出锚定翻转与真实字形测量留待后续批次。
+
+### 7.157 粘性滚动状态机（粘性起始在末尾 / 跟随新增内容 / 滚离停止跟随 / 滚回或 scroll_to_end 恢复 / 不足一像素逐帧滚离 / 内容不足一屏视为在末尾 / 横向同轴 / 请求幂等不重绘）
+
+对照 cpui `context.rs` 的 `ScrollState`（`offset`/`laid`/`detached`/`seen`/`at_end`）与布局结算逻辑（`to_end`/`moved_away`/`moved_toward`/`END_SLACK`）及集成测试 `stick_to_end.rs`（9 个测试：`a_sticky_area_starts_at_its_end_and_follows_new_lines_in_the_same_frame` / `scrolling_away_stops_following_and_scrolling_back_follows_again` / `an_area_that_does_not_stick_keeps_its_place` / `scroll_to_end_reaches_lines_added_in_the_same_frame` / `content_that_fits_is_at_its_end` / `a_sticky_list_builds_and_shows_its_last_rows` / `a_horizontal_area_sticks_to_its_right_end` / `scrolling_away_by_less_than_a_pixel_a_frame_stops_following` / `the_offset_reads_how_far_an_area_is_scrolled_and_sets_it_in_the_same_frame`），新增 `packages/lxui/stick_to_end.lx`：
+
+- **常量**：`end_slack() = 1.0`（偏移在 `max - 1` 以内视为在末尾）；
+- **状态**：`new_stick_to_end_state(sticky)` 新建；字段含 `offset`/`viewport`/`extent`/`laid`/`detached`/`seen` 及本帧请求（`asked`/`asked_offset`/`end_requested`）；`set_sticky(on)`、`is_sticky()`；`offset()`/`viewport()`/`extent()`/`laid()`/`is_detached()`/`seen()`/`max_offset()`/`overflows()`；
+- **请求**：`set_offset(v)` 请求偏移（负值按 0 处理）并清除滚到末尾请求；`scroll_to_end()` 请求滚到末尾并清除偏移请求；`wheel(dy)` 在当前偏移上累加 `dy`（正数朝末尾）；请求在下次 `layout` 结算，同帧生效；
+- **布局结算**：`layout(viewport, extent)` 先按旧状态算 `at_end()`（`!detached && !backed_up && offset >= max - 1`，未布局视为在末尾），再算 `moved_away = !first && wanted < laid`、`moved_toward = !first && wanted > laid`；`to_end = end_requested || (sticky && !moved_away && was_at_end)`；有偏移请求取 `min(asked, max)`，否则 `to_end` 取 `max`、其余夹在 `[0, max]`；`detached` 在 `to_end || offset >= max` 时清 false，`moved_away` 时置 true，`moved_toward && offset >= max - 1` 时清 false，否则保持；`laid` 更新为本次偏移、`seen++`、清本帧请求；
+- **重绘**：`needs_repaint()` 在偏移或脱离状态变化、或尺寸变化且可滚动/曾溢出时为 true；已在末尾时重复 `scroll_to_end`/`set_offset` 不触发重绘；
+- **验证**：新增示例 `packages/lxui/examples/stage8_stick_to_end/`（`stick_to_end=ok`，覆盖九组断言：粘性起始在末尾并跟随 21/30/31 行、滚离停止跟随与滚回恢复、非粘保持原位、scroll_to_end 到达同帧新增行且重复请求不重绘且粘性恢复跟随、内容不足一屏在末尾、粘性长列表 10000/10050/10060 行、横向粘在右端、每帧 -0.5 滚离停止跟随与滚回恢复、偏移读取与设置同帧生效及超末尾夹紧）与 `crates/lx/tests/lxui.rs::stage8_stick_to_end_ports_cpui_stick_to_end_assertions` 回归；
+- 边界：本模块为纯状态机（与 `select.lx` 同层），不依赖 `Widget`/`paint`；虚拟列表按行高滚动跟随（`ListRows`/`follow`）已做；惯性甩动与吸附（`inertia`/`snap_start`）、滚动条显隐与留白（`Scrollbar`/`scrollbar_gutter`）已由 §7.163 `scrollbars.lx` 覆盖。
+
+### 7.158 模态焦点状态机（打开提名一次 / 默认按钮与 Tab 循环 / 遮罩与内边距点击保持焦点 / Enter 确认与取消区分 / 嵌套对话框逐层归还 / 关闭后显式 focus 生效 / 背景 autofocus 等待模态关闭 / 无障碍树保留）
+
+对照 cpui 集成测试 `modal_focus.rs`（6 个测试：`presses_on_an_alert_dialogs_blank_space_keep_its_button_focused` / `a_dialog_inside_an_accordion_or_a_table_stays_in_the_access_tree` / `focus_requested_right_after_closing_a_dialog` / `nested_dialogs_return_focus` / `a_background_autofocus_request_waits_for_the_modal_to_close` / `a_dialog_nominates_focus_once_per_opening`），新增 `packages/lxui/modal_focus.lx`：
+
+- **控件与对话框**：`new_modal_focus_state()` 新建；`add_control(name, dialog)` 注册可聚焦控件（`dialog` 为空串表示背景）并返回下标；`set_disabled`/`set_autofocus`/`set_role`（`"confirm"`/`"cancel"`/`"close"`/空）/`set_text_input`；`open_dialog(key, opener_name)` 压栈并记录打开者；`focus_on_open(name)`/`set_default_focus(name)` 设置最上层对话框的提名目标与默认按钮；`reopen(key, opener_name)` 同帧关闭再打开并保留提名目标；
+- **提名**：`layout()` 对每个未提名的对话框提名一次——`focus_on_open` 优先，其次默认按钮，其次首个可用控件；目标禁用或不在该对话框内时焦点置无且不重试（启用后也不补）；无模态时落地背景 autofocus（首个可用背景 autofocus 控件）；`nominated_count` 记录提名次数；
+- **焦点移动**：`tab()`/`shift_tab()` 在当前作用域（有模态时为最上层对话框，否则背景）内循环跳过禁用项；`focus(name)` 显式请求仅在目标属于当前作用域且可用时生效；`click_background()` 在模态打开时返回 true 且不改变焦点；
+- **关闭与归还**：`close_dialog(key)` 弹出对话框并归还焦点给打开者（记录 `focus_returned`、`closed_count++`），随后落地待处理的背景 autofocus；`escape()` 关闭最上层并 `dismissed++`；`confirm()` 关闭最上层并 `confirmed++`（应用答案，不计入 dismissed）；`press_enter()` 按焦点控件角色触发确认/取消并返回控件名；
+- **无障碍**：`in_access_tree(name)` 对背景与已打开对话框内的控件返回 true（嵌套布局中的对话框仍保留）；`a11y_dialog_count()` 为打开对话框数；
+- **验证**：新增示例 `packages/lxui/examples/stage8_modal_focus/`（`modal_focus=ok`，覆盖六组断言：警告对话框默认按钮与 Tab 循环、遮罩点击保持焦点、Enter 取消/确认区分与焦点归还；嵌套布局对话框无障碍树；关闭后显式 focus；嵌套对话框逐层归还；背景 autofocus 等待模态关闭；每次打开只提名一次、显式覆盖、禁用与越界提名不重试）与 `crates/lx/tests/lxui.rs::stage8_modal_focus_ports_cpui_modal_focus_assertions` 回归；
+- 边界：本模块为纯状态机（与 `sheet.lx`/`file_dialog.lx` 同层），不依赖 `Widget`/`paint`；对话框绘制、遮罩层与滚动视口可见性（`focus_on_open` 滚动跟随）留待后续批次。
+
+### 7.159 数字输入状态机（步进按钮三种位置 / 按住重复 400ms 后每 80ms / 移开不补步 / 松开停止 / 触摸取消不步进抬起步进一次 / 两端禁用 / 方向键止于边界 / 内容宽度估算 / 无按钮仍可键盘步进）
+
+对照 cpui `number.rs`（`REPEAT_AFTER = 400ms`、`REPEAT_EVERY = 80ms`、`stepper_steps`、`Steppers::{Start,End,Around,None}`、`widest().min(font * 6.0)`）与集成测试 `number.rs`（7 个测试：`the_buttons_sit_where_asked` / `a_button_before_the_field_steps_it` / `holding_a_button_steps_at_once_then_again_and_again_until_let_go` / `a_button_is_disabled_at_the_end_it_steps_toward` / `arrow_keys_still_stop_at_the_ends` / `a_field_in_a_row_sized_to_its_content_fits_its_values` / `a_number_input_without_steppers_keeps_typing_and_arrow_stepping`），新增 `packages/lxui/number_input.lx`：
+
+- **常量**：`number_repeat_after() = 0.4`、`number_repeat_every() = 0.08`、`number_button_w() = 32`、`number_gap() = 4`、`number_padding() = 12`、`number_font() = 14`、`number_char_em() = 0.55`；
+- **配置**：`new_number_input_state(value, lo, hi)` 初值夹在范围内；`set_step(s)`（非正值忽略）、`set_decimals(d)`、`set_steppers(StepperPlace)`（`Start`/`End`/`Around`/`None`）、`set_width(w)`（固定宽度）、`set_touch(on)`、`set_value(v)`；`value()`/`text()`/`is_touch()`/`has_steppers()`/`is_held()`；
+- **布局**：`field_width()` 固定宽度优先，否则 `widest() + 2*12`，`widest()` 取 `min(最宽取值字符数 * 14 * 0.55, 14 * 6)`；`button_w()`；`minus_x()`/`field_x()`/`plus_x()` 按位置给出左边缘（无按钮为 -1）；
+- **步进**：`click_minus()`/`click_plus()` 直接点击（端点禁用时无效）；`press_minus(t)`/`press_plus(t)` 按下即步进并置 `hold_next = t + 0.4`（触摸只记录按住）；`advance(dt)` 累计时间，按住且指针在按钮上时在每个到点（间隔 0.08）步进，返回步进次数；`move_off()` 停止重复且不补步，`move_on()` 若已到点只步进一次并重置节拍；`release()` 停止按住（触摸在按钮上抬起时步进一次）；`cancel()` 触摸取消不改变值；
+- **禁用与键盘**：`minus_disabled() = value <= min`、`plus_disabled() = value >= max`；`focus()`/`blur()`/`is_focused()`；`key_up()`/`key_down()` 仅在聚焦时步进并夹在范围内；
+- **无障碍**：`a11y_role() = "spinbutton"`、`a11y_value()` 为当前文本；
+- **验证**：新增示例 `packages/lxui/examples/stage8_number_input/`（`number_input=ok`，覆盖七组断言：三种按钮位置、字段前按钮步进与文本即时刷新、按住重复/移开不补步/移回单步/松开停止/触摸取消与抬起、两端禁用、方向键止于边界、内容宽度估算、无按钮仍可键盘步进与 spinbutton 语义）与 `crates/lx/tests/lxui.rs::stage8_number_input_ports_cpui_number_assertions` 回归；
+- 边界：本模块为纯状态机（与 `select.lx` 同层），以整数取值建模，小数位仅影响文本格式与宽度估算；半输入文本解析、`interpolate` 滑块映射与真实控件绘制留待后续批次。
+
+### 7.160 颜色选择器状态机（hex 3/6/8 位解析与大写格式化 / HSV 往返 / 面板开合与 Escape 不改色 / 区域点击与方向键 1% 与 Shift 10% / Hue 0..360 / 可选 Opacity 0..100 / 预设按钮与 Tab 顺序 / changed 仅变色时置真）
+
+对照 cpui `ui/color_picker.rs`（`AREA = (224, 140)`、`BAR = 10`、`KNOB = 8`、`SWATCH = 20`、`FLOAT_GAP = 4`、`Hsv::of`/`hsv()`/`key()`、`Hex` 大写 `#RRGGBB` 与带透明度的 `#RRGGBBAA`、`parse` 支持 3/6/8 位）与集成测试 `color_picker.rs`（7 个测试：`opening_changes_nothing` / `a_hex_code_typed_into_the_field_sets_the_color` / `a_press_in_the_area_sets_saturation_and_brightness` / `escape_closes_the_panel` / `the_area_and_the_hue_bar_are_sliders_moved_by_arrows` / `a_preset_is_a_button_chosen_with_the_keyboard` / `the_opacity_bar_steps_by_a_percent`；单元测试 `colors_survive_the_trip_through_hue_saturation_and_brightness` 与 `hex_codes_are_read_in_three_six_and_eight_digits`），新增 `packages/lxui/color_picker.lx`：
+
+- **常量与纯函数**：`color_picker_float_gap() = 4`、`color_picker_panel_pad() = 13`、`color_picker_area_w() = 224`、`color_picker_area_h() = 140`、`color_picker_bar() = 10`、`color_picker_knob() = 8`、`color_picker_swatch() = 20`；`Rgba`/`Hsv`/`ParsedHex` 拷贝结构；`color_byte(c)`、`rgb_key(r,g,b)`、`hsv_to_rgb(h,s,v)`、`rgb_to_hsv(r,g,b)`、`format_hex_rgb`/`format_hex_rgba`（大写）、`parse_hex(text)`（`RGB`/`RRGGBB`/`RRGGBBAA`，可带 `#` 与空白，8 位才带透明度，非法返回 `Option::None`）；
+- **状态与配置**：`new_color_picker_state(rgb)` 初始不透明且 HSV 由颜色算出；`set_alpha(on)` 启用透明度条与 8 位按钮 hex；`add_preset(rgb)`/`preset_count()`/`preset_color(i)`/`preset_name(i)`；`set_color(rgb)`/`set_color_rgba(r,g,b,a)` 外部改色并重置 HSV（非输入中时刷新输入框）；`color_key()`/`rgba()`/`alpha_value()`/`hex_code()`；
+- **开合与变化计数**：`open_panel()`/`close_panel()`/`click_button()`/`escape()`/`is_open()`；打开与 Escape 都不改色且 `changed()` 为 false；`changed()` 仅在选中且颜色（含透明度字节）真的变化时为 true，`changes()` 累计变化次数；
+- **区域与滑块**：`panel_x() = 13`、`panel_y() = 17`；`click_area(x, y, w, h)` 取 `s = clamp(x/w)`、`v = clamp(1 - y/h)`；`click_hue(at, w)` 取 `at/w * 360`；`click_opacity(at, w)` 取 `at/w`；`area_value()` 形如 `"84%, 92%"`，`saturation_percent()`/`brightness_percent()` 四舍五入；`hue_value()`/`hue_max() = 360`、`opacity_value()`/`opacity_max() = 100`；
+- **焦点与键盘**：Tab 顺序为区域 → 色相 →（启用透明度时）透明度 → hex 输入框 → 预设按钮，`tab()`/`shift_tab()` 循环，`focus(name)` 显式聚焦，`focused()`/`focus_index()`/`focus_slot_count()`；`press_key(key, shift)` 处理 Escape、Tab、Space/Enter（激活焦点预设）、方向键（区域 1%/Shift 10%，色相条 1 度/Shift 10 度，透明度条 1%/Shift 10%，色相条与透明度条 Down/Up 同 Left/Right）与 Home/End（色相条 0/360、透明度条 0/1）；
+- **hex 输入与预设**：`type_hex(text)` 聚焦输入框、保留半截文本，能解析就立即改色并规范化为大写；`hex_text()`/`is_typing_hex()`；`select_preset(i)` 或焦点预设上 Space/Enter 选中（启用透明度时预设不透明）；`focused_preset()`；
+- **无障碍**：`button_role() = "ComboBox"`；`focused_role()` 为 `Slider`（区域/色相/透明度）、`TextInput`（hex）、`Button`（预设）或空；`focused_label()` 为 `"Saturation and brightness"`/`"Hue"`/`"Opacity"`/输入框文本/预设 hex；`focused_value()` 为区域 `"s%, v%"`、色相整数度、透明度整数百分比、输入框文本；
+- **验证**：新增示例 `packages/lxui/examples/stage8_color_picker/`（`color_picker=ok`，覆盖八组断言：打开不改色、输入 hex 改色与半截文本保留、区域左上角近白、Escape 关闭不改色、区域与色相条方向键/Shift/Home/End、预设 Tab 与 Space、透明度条 1% 步进与 Home、外部改色重置 HSV 与 HSV 往返及 3/6/8 位解析）与 `crates/lx/tests/lxui.rs::stage8_color_picker_ports_cpui_color_picker_assertions` 回归；
+- 边界：本模块为纯状态机（与 `number_input.lx` 同层），不依赖 `Widget`/`paint`；面板绘制、圆角裁切与色块预览、浮层动画与真实指针拖拽留待后续批次。
+
+### 7.161 表格选择与列宽状态机（点击单选 / Command 切换 / Shift 从锚点扩展 / 键盘移动与扩展 / SelectAll 幂等 / 行消失清理 / 次要点击保留 / 拖出源 / 列宽拖拽与最小 40 / 双击恢复 / 键盘 16px 与 Enter / 绑定宽度 -1 / Splitter 无障碍）
+
+对照 cpui 集成测试 `table_selection.rs`（11 个测试：`clicks_select_one_row_toggle_with_command_and_extend_with_shift` / `a_row_is_a_drag_out_source_and_the_table_keeps_its_clicks` / `the_keyboard_moves_extends_and_selects_all` / `rows_that_are_gone_leave_the_selection` / `a_secondary_click_keeps_a_selection_it_lands_on` / `dragging_a_header_edge_resizes_the_column` / `column_widths_can_be_bound_to_the_application` / `a_column_after_a_filling_one_narrows_as_far_as_the_pointer_moves` / `columns_wider_than_the_table_scroll_across_with_their_headers` / `without_a_selection_keys_start_from_the_end_they_point_to` / `the_keyboard_resizes_a_column_from_its_edge`），新增 `packages/lxui/table_selection.lx`：
+
+- **常量**：`table_min_column_w() = 40`、`table_max_column_w() = 2000`、`table_resize_step() = 16`、`table_border_pad() = 13`（边框 1 + 内边距 12）、`table_gap() = 12`、`table_handle_w() = 7`、`table_handle_half() = 6.5`、`table_drag_threshold() = 6`；
+- **行选择**：`new_table_selection_state(rows)`；`click_row(row, command, shift)`——普通点击只选该行、Command 切换并移动锚点、Shift 从锚点扩展到目标（锚点不存在时只选目标并重设锚点）；`secondary_click_row(row)` 落在已选行上保持选择、否则只选该行；`set_rows(n)` 清理越界选中与锚点并计一次变化；`clear_selection()`；`picked_rows()`/`picked_count()`/`is_selected(row)`/`anchor()`/`active_row()`/`changes()`/`changed()`；
+- **键盘**：`key(key, shift)` 处理 Down/Up/Home/End/PageDown/PageUp（无选中时朝末尾的键从首行开始、朝开头的键从末行开始；有选中时按 `set_page_size` 翻页）与 SelectAll（重复不报告变化）；Shift 从锚点扩展；`activate()` 在无选中时返回 -1；
+- **行拖出**：`press_row(row)`/`move_row(dx)`/`release_row()`——水平拖动超过阈值成为拖出源（`is_dragging_out()`、`drag_out_files() = 1`、`drag_out_label() = "1 file"`），松开不算点击；未过阈值松开按普通点击选中；
+- **列宽**：`add_column(name, declared_w, resizable)`；`column_width(i)` 取绑定宽（≥0）否则声明宽；`set_bound_width(i, w)`（负值恢复声明宽）；`column_x(i) = 13 + Σ(前序列宽 + 12)`；`handle_x(i) = column_x(i) + 列宽 + 6.5`；`content_width() = Σ列宽 + 12*(n-1) + 24`、`scroll_extent(viewport)` 取内容宽与视口宽较大者；
+- **拖拽与键盘调宽**：`press_handle(i, x)` 开始拖拽（按下本身不记录宽度）、`move_handle(x)` 宽度跟随指针并夹在 `[40, 2000]`、`release_handle()`、`double_click_handle(i)` 恢复声明宽；`resize_key(i, key)` Left/Right 步进 16px、Enter 恢复；`is_resizing()`/`resizing_column()`；
+- **无障碍**：`splitter_value(i)`/`splitter_min()`/`splitter_max()`/`splitter_label(i)`/`splitter_role() = "Splitter"`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_table_selection/`（`table_selection=ok`，覆盖十一组断言：点击/Command/Shift 与 selected 状态、行拖出源、键盘移动与 Shift 与 SelectAll 幂等、行消失清理与 Enter 不激活、次要点击、拖拽表头与最小宽与双击恢复、列宽绑定与外部写入、填充列之后的列收窄、内容宽与横向滚动范围、无选中按键起始端、键盘调宽与 Splitter 语义）与 `crates/lx/tests/lxui.rs::stage8_table_selection_ports_cpui_table_selection_assertions` 回归；
+- 边界：本模块为纯状态机（与 `select.lx` 同层），不依赖 `Widget`/`paint`；表头/行绘制、横向滚动条与真实指针事件、填充列宽分配与列排序/过滤留待后续批次。
+
+### 7.162 焦点归还与展开动画状态机（弹出层归还触发器 / 触发器移除清空 / Escape 只关最上层 / 遮罩关闭 / Reveal 淡出惰性 / 淡出中重开续进度 / 隐藏后不构建 / 无动效立即关闭 / 内部归还外部保留）
+
+对照 cpui 集成测试 `focus_return.rs`（8 个测试：`escape_from_a_select_list_entered_with_the_arrows_returns_to_the_select` / `escape_from_a_popover_returns_to_its_trigger` / `a_dialog_returns_focus_to_its_trigger_however_it_closes` / `a_dialog_whose_trigger_is_gone_leaves_focus_alone` / `an_alert_dialog_and_a_drawer_return_focus_to_their_triggers` / `a_reveal_closes_inert_while_drawn_and_resumes_from_its_progress` / `a_reveal_restores_focus_inside_and_preserves_it_outside` / `a_reveal_without_motion_closes_at_once`），新增 `packages/lxui/focus_return.lx`：
+
+- **常量**：`reveal_duration() = 0.15`（秒）；
+- **焦点归还栈**：`new_focus_return_state()`；`add_control(name, layer_key)`（空串为背景）与 `remove_control(name)`（触发器被拿掉，若正聚焦则清空）；`has_control(name)`、`layer_of(name)`；`focus(name)`/`focused()`；`open_layer(key, opener, restore)`、`is_open(key)`、`layer_count()`、`top_key()`；`close_layer(key)` 弹出该层及其上嵌套层，焦点在被关层内时按 `restore` 且触发器仍在则归还触发器、否则清空，焦点在外部则保留；`escape()` 只关最上层；`click_scrim()` 同样关闭并归还；
+- **展开区域**：`new_reveal_state(motion)`；`set_trigger(name)`/`remove_trigger()`、`add_outside(name)`、`add_inside(name)`、`set_restore(on)`；`set_open(open)` 关闭时处理内部焦点（`restore` 且触发器存在归还触发器，否则清空；外部焦点保留；无动效立即把进度置 0/1）；`advance(dt)` 有动效时按比例逼近目标（淡出中重开从当前进度继续，单步 ≥ 时长直接到位）；`frame()` 绘制时 `builds++`，`settle()` 推进到结束并构建一帧；`shown()` 完全隐藏返回 `Option::None`；`is_drawn()`/`is_inert()`（绘制中且已关闭）；`builds()`/`clicks()`；
+- **惰性与可达性**：`focus(name)`/`click(name)`/`a11y_click(name)` 对内部控件在关闭时（含淡出惰性）一律不可达，`click` 仅打开时计数内部点击；`tab()` 在触发器 → 外部控件 →（打开时）内部控件间循环，惰性时跳过内部；
+- **验证**：新增示例 `packages/lxui/examples/stage8_focus_return/`（`focus_return=ok`，覆盖八组断言：选择列表 Escape 归还、弹出框归还、对话框 Escape/按钮/遮罩三种关闭归还、触发器移除后清空、警告框与抽屉归还、嵌套弹出层逐层关闭、展开淡出惰性与续进度与隐藏不构建、还原焦点规则与无动效立即关闭）与 `crates/lx/tests/lxui.rs::stage8_focus_return_ports_cpui_focus_return_assertions` 回归；
+- 边界：本模块为纯状态机（与 `modal_focus.lx` 同层），不依赖 `Widget`/`paint`；淡出绘制、透明度与真实动画曲线、无障碍树节点移除留待后续批次。
+
+### 7.163 滚动条显隐与吸附状态机（Hover 悬停显示并保留 1s / Scroll 滚动后保留 0.9s 与贴边显示 / Auto 溢出常显 / Never 不显示但滚轮仍滚 / gutter 预留 14px / 贴边报告变化与按下抓取 / 吸附延迟 0.3s 对齐行 / 代码设置偏移不吸附 / 触摸甩动单调前进并落到行上 / 换行区域偏移与视口裁剪及隐藏后 None）
+
+对照 cpui 集成测试 `scrollbars.rs`（3 个测试：`scrollbars_show_as_asked_and_a_gutter_keeps_the_far_edge_clear` / `snapping_areas_and_lists_rest_on_a_row_after_scrolling_and_a_fling_lands_on_one` / `an_area_that_wraps_its_rows_scrolls_down`），新增 `packages/lxui/scrollbars.lx`：
+
+- **常量**：`scrollbar_hover_hold() = 1.0`、`scrollbar_scroll_hold() = 0.9`、`scrollbar_edge() = 12`、`scrollbar_width() = 14`、`scrollbar_snap_delay() = 0.3`、`scrollbar_fling_friction() = 0.95`、`scrollbar_fling_stop() = 20`；
+- **模式与配置**：`ScrollbarMode::{Hover, Scroll, Auto, Never}`；`new_scrollbar_state(mode, viewport_w, viewport_h, content_h)`；`set_gutter(on)`/`has_gutter()`/`content_width()`（gutter 时 `viewport_w - 14`）；`set_snapping(on)`/`snaps()`/`set_row_height(h)`；
+- **显隐与抓取**：`pointer_move(x, y)`/`pointer_leave()`/`pointer_over()`/`at_edge()`；`is_shown()`——Hover 在区域内或进入后 1 秒内显示；Scroll 贴边或滚动后 0.9 秒内显示；Auto 内容高于视口常显；Never 从不显示；`hover_changed()`/`clear_hover_changed()` 在贴边/离开变化时置真；`press(x, y)` 仅在显示中且落在右侧 14px 条上返回 true 并置 `is_dragging()`，`release()` 松开；
+- **滚动与吸附**：`scroll_event(dy, dt, touch)` 更新偏移（不小于 0）、刷新滚动显示期限、记录触摸速度并安排吸附；`set_offset(v)` 由代码设置偏移并取消吸附与甩动；`release_touch()` 有正速度即开始惯性；`advance(dt)` 推进惯性（每帧衰减 0.95，低于 20px/s 停止）并在停止 0.3 秒后吸附——普通滚动四舍五入到最近行，甩动向上取整到下一行（绝不后退）；`offset()`/`is_flinging()`；
+- **滚动区域**：`ScrollAreaState`/`Viewport`；`new_scroll_area_state(w, h)`；`set_offset(v)`/`offset()`；`set_window(w, h)`/`resize(w, h)` 使视口按窗口裁剪而 frame 不变；`frame_w()`/`frame_h()`；`content_y(base)` 给出内容与 overlay 滚动后的位置；`hide()`/`is_present()`；`viewport()` 在区域消失后返回 `Option::None`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_scrollbars/`（`scrollbars=ok`，覆盖六组断言：Hover 悬停与离开保留、Scroll 滚动保留与贴边变化与抓取、Auto 常显与 Never 不抓取但滚轮滚动及视口裁剪、gutter 预留与显隐不移动、吸附等待与代码偏移保持与甩动单调落到行上、换行区域偏移与 overlay 跟随及隐藏后 None）与 `crates/lx/tests/lxui.rs::stage8_scrollbars_ports_cpui_scrollbars_assertions` 回归；
+- 边界：本模块为纯状态机（与 `stick_to_end.lx` 同层），不依赖 `Widget`/`paint`；滚动条绘制、滑块拖拽位置映射、平台滚轮/触控板事件与真实布局换行留待后续批次。
+
+### 7.164 文本光标闪烁与失焦按键状态机（聚焦即显示 / 0.53s 亮暗交替且不逐帧重绘 / 输入与移动重启半周期 / IME 组合持续显示 / 窗口失焦隐藏 / 焦点恢复立即显示 / 失焦清空按键并结束拖动 / 恢复后移动不再拖动）
+
+对照 cpui 集成测试 `caret.rs`（5 个测试：`the_caret_shows_and_hides_in_turn_while_focus_stays` / `typing_and_moving_the_caret_show_it_at_once` / `an_input_method_shows_the_caret_through_a_composition_and_after_it` / `a_window_that_loses_focus_shows_no_caret` / `a_window_that_loses_focus_keeps_no_press_or_drag`），新增 `packages/lxui/caret.lx`：
+
+- **常量**：`caret_blink() = 0.53`（秒，亮/暗半周期）；
+- **光标状态**：`new_caret_state()`；`focus()` 立即显示并从亮半周期开始、`blur()` 隐藏；`set_window_focused(on)` 失焦隐藏且不闪烁、恢复时若输入仍聚焦立即显示；`compose(active)` 组合期间持续显示、结束时立即显示并重启亮半周期；`touch()` 输入字符或移动光标立即显示并重启亮半周期；`advance(dt)` 推进时间并返回显隐是否变化（组合中或失焦时不变）；`is_shown()`/`is_composing()`/`is_focused()`/`window_focused()`；`needs_repaint()` 恒为 false（闪烁按截止时间跳变，不逐帧请求重绘）；
+- **按键与选区**：`new_input_press_state()`；`press(at)` 置按下/按下中/拖动并设选区起点与末端；`move_to(at)` 仅拖动中更新选区末端；`release(at)` 结束拖动并置抬起；`window_blur()` 清空按下/按下中/抬起并结束拖动（选区保留）；`is_down()`/`was_pressed()`/`was_released()`/`is_dragging()`/`anchor()`/`caret()`/`has_selection()`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_caret/`（`caret=ok`，覆盖五组断言：聚焦亮暗交替与不逐帧重绘、输入与移动重启半周期、IME 组合持续显示与结束后闪烁、窗口失焦隐藏与恢复立即显示、失焦清空按键并结束拖动且恢复后移动不改变选区）与 `crates/lx/tests/lxui.rs::stage8_caret_ports_cpui_caret_assertions` 回归；
+- 边界：本模块为纯状态机（与 `focus_return.lx` 同层），不依赖 `Widget`/`paint`；光标绘制、主题 accent 像素、真实文本布局与 IME 预编辑内容留待后续批次。
+
+### 7.165 控件局部状态存储状态机（按 key 跨帧保留 / 同帧读取同值 / 帧内声明 / 未声明帧末丢弃并计守卫 / 不重复丢弃 / 多实例互不干扰）
+
+对照 cpui 集成测试 `local.rs`（2 个测试：`each_instance_keeps_its_own_state_across_frames` / `state_is_dropped_once_it_is_no_longer_declared`），新增 `packages/lxui/local_state.lx`：
+
+- **存储**：`new_local_store()`；`begin_frame()` 把所有条目置为未声明；`local(key, init)` 读取局部值（不存在时以 `init` 创建）并标记本帧已声明；`local_guard(key, init)` 声明带 Drop 守卫的局部值；`set(key, value)` 更新已存在条目；`local_add(key, init, delta)` 读取加增量后写回；`end_frame()` 丢弃本帧未声明的条目，带守卫的条目 `drops++`；
+- **查询**：`count()`/`has(key)`/`value(key)`（不存在返回 -1）/`drops()`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_local_state/`（`local_state=ok`，覆盖三组断言：两个计数器实例各自跨帧计数且互不干扰、同帧重复读取同值与 set/local_add、守卫在不再声明时只丢弃一次）与 `crates/lx/tests/lxui.rs::stage8_local_state_ports_cpui_local_assertions` 回归；
+- 边界：本模块为纯状态机（与 `caret.lx` 同层），不依赖 `Widget`/`paint`；真实控件树中的局部状态挂载、类型擦除与 Drop 守卫对象留待后续批次。
+
+### 7.166 应用请求状态机（焦点请求同帧先于文本生效 / 禁用目标丢弃 / Tab 下一可用 / 复制文本与图片只写一次且后者覆盖 / 同帧读回 / 定时重绘取最早截止 / 聚焦滚动入视口 / inset 收缩重新入视口 / 指针按下不滚动）
+
+对照 cpui 集成测试 `requests.rs`（7 个测试：`focus_moves_to_the_widget_within_the_same_frame` / `copy_text_reaches_the_frame_output` / `a_timed_redraw_waits_for_the_earliest_request` / `the_clipboard_returns_what_was_copied_earlier_in_the_frame` / `focusing_a_widget_scrolls_it_into_view` / `a_shrinking_window_keeps_the_focused_input_in_view` / `a_pointer_press_does_not_scroll`），新增 `packages/lxui/requests.lx`：
+
+- **焦点请求**：`new_request_state()`；`begin_frame()`/`end_frame()`；`request_focus(name)` 排队，`declare_widget(name, enabled)` 在声明时处理——目标可用则焦点立即移过去（同帧后续 `type_text` 投递到新焦点），禁用则请求丢弃；`tab()` 移到下一个可用控件（循环）；`focused()`/`widget_text(name)`/`type_text(s)`；
+- **剪贴板**：`copy_text(s)`/`copy_image(name)` 写入本帧剪贴板（后复制的覆盖前者）；`has_clipboard_text()`/`clipboard_text()`/`has_clipboard_image()`/`clipboard_image()` 同帧读回；`end_frame()` 把本帧写入作为输出交给宿主（`output_text()`/`output_image()`/`output_has_image()`），下一帧清空（只写一次）；
+- **定时重绘**：`request_repaint_after(secs)` 保留最早截止时间；`wake_in()` 返回剩余秒数（无请求 -1）；`advance(dt)` 到点置 `wants_repaint()` 并清除截止时间；
+- **聚焦滚动**：`new_focus_scroll_state(view_h)`；`push_item(y, h)`；`set_insets(top, bottom)`；`item_y(i)`/`item_bottom(i)`/`is_visible(i)`（扣除 inset）；`focus_item(i)` 聚焦并滚动入可见区；`press_item(i)` 只聚焦不滚动；`reveal_focused()` 在 inset 变化后重新滚入；`focused()`/`offset()`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_requests/`（`requests=ok`，覆盖五组断言：焦点请求同帧生效与禁用目标保持焦点、复制文本只写一次、定时重绘取最早截止且到点前不重绘、剪贴板同帧读回与图片覆盖文本、聚焦滚动入视口与 inset 收缩重新入视口及指针按下不滚动）与 `crates/lx/tests/lxui.rs::stage8_requests_ports_cpui_requests_assertions` 回归；
+- 边界：本模块为纯状态机（与 `local_state.lx` 同层），不依赖 `Widget`/`paint`；真实快捷键分发、系统剪贴板桥接、平台定时器与布局滚动留待后续批次。
+
+### 7.167 嵌套弹层与焦点隔离状态机（弹出框内选择只关列表 / 外部点击关闭弹出框 / Escape 只关最上层 / 菜单切换焦点不落同位置 / 无障碍聚焦表格而非行 / 长选择列表留在窗口并滚动揭示）
+
+对照 cpui 集成测试 `nesting.rs`（5 个测试：`choosing_from_a_select_inside_a_popover_keeps_the_popover_open` / `escape_closes_only_the_topmost_popup` / `switching_menus_does_not_carry_focus_to_the_same_position` / `assistive_technology_focuses_the_table_not_a_row` / `a_long_select_list_stays_inside_the_window`），新增 `packages/lxui/nesting.lx`：
+
+- **嵌套弹层**：`new_nested_popup_state()`；`open_popover()`/`is_popover_open()`、`open_dialog()`/`is_dialog_open()`、`open_select_list()`/`is_list_expanded()`；`choose(i)` 选中选项（越界返回 false）并只关闭选择列表，外层弹出框/对话框保持打开；`escape()` 先关展开的列表、否则关最上层弹层；`click_outside()` 关闭全部弹层；`value()`/`option_name(i)`/`option_count()`；
+- **菜单切换**：`new_menu_switch_state()`；`tab()` 聚焦菜单栏；`key_down()` 未打开时打开第一个菜单并聚焦首项、之后逐项下移；`key_right()` 切到下一个菜单并把焦点重置到新菜单首项（不落到同位置的项）；`open_menu_name()`/`focused()`；
+- **表格无障碍**：`new_table_a11y_state(rows)`；`a11y_focus(target)` 仅 `"table"` 返回 true（行不接受焦点）；`a11y_click_row(row)` 选中该行；`key_down()` 表格聚焦后选择下移（无选中从首行）；`selected()`/`is_table_focused()`；
+- **长选择列表**：`new_long_list_state()`（40 项、行高 28、窗口高 300、列表顶边 10、高度夹在窗口内）；`open_list()`/`is_open()`；`list_top()`/`list_bottom()`/`list_height()`；`key_up()` 焦点在列表外时移到末项、否则上移一项并滚动揭示；`focused_item()`/`scroll()`/`is_item_visible(i)`/`option_name(i)`；
+- **验证**：新增示例 `packages/lxui/examples/stage8_nesting/`（`nesting=ok`，覆盖五组断言：弹出框内选择保持弹出框打开与外部点击关闭、Escape 逐层关闭、菜单切换焦点重置、无障碍聚焦表格与行点击及方向键移动、长列表留在窗口内并滚动揭示末项）与 `crates/lx/tests/lxui.rs::stage8_nesting_ports_cpui_nesting_assertions` 回归；
+- 边界：本模块为纯状态机（与 `focus_return.lx` 同层），不依赖 `Widget`/`paint`；真实弹层定位、无障碍节点树与滚动条绘制留待后续批次。
+
+### 7.168 数值控件奇范围与大整数状态机（SetValue 夹范围与 NaN 拒绝 / 反向范围归一 / 大整数未改前不动与整数步进 / 滑块两端可达与步进吸附 / 越界值保留 / 按住不重复报告变化 / 更高滑块扩大命中区不改墨迹）
+
+对照 cpui 集成测试 `values.rs`（9 个测试），新增 `packages/lxui/values.lx`：
+
+- **整数/浮点/大整数输入**：`new_int_input_state(value, a, b)`、`new_float_input_state(value, a, b)`、`new_big_input_state(value, lo, hi)`；反向范围（`a > b`）归一为 `[min, max]`；浮点 NaN 边界退化为另一端；`set_value`/`set_numeric`/`set_value_f64` 夹进范围并拒绝 NaN（返回 false 且不改变化计数）；`key_up`/`key_down`/`key_home`/`key_end` 步进或到端点；`frame()` 恒返回 false（越界值与 2^53+1 这类大整数在用户改动前保持原值，变化计数为 0）；`BigInputState::key_up()` 按 `u64` 整数加一并止于 `u64::MAX`；
+- **滑块**：`new_slider_state(value, a, b, step)`（`step <= 0` 连续）；`press_at_fraction(f)`/`move_to_fraction(f)`（仅拖动中更新）/`release()`/`key_home`/`key_end`；步进吸附把 `lo + k*step` 与 `hi` 作为候选取更近者（0..=10 step 3 在 0.94 处为 9、0.97 处为 10；0..=1 step 0.3 在 0.94 处为 0.9），两端点可达；按住不动不重复报告变化（`changes` 不变）；`new_big_slider_state(value, lo, hi)` 用 `u64` 端点按分数吸附（`< 0.5` 为 `lo`，否则 `hi`），区分 2^53 与 2^53+1；
+- **滑块命中区**：`new_slider_hit_state(value, lo, hi)`；`ink_height()` 恒为 16、`center_y()` 恒为 24；`set_min_h(h)` 只扩大 `hit_height()`（8 与非有限值仍为 16，40 变 40）；`press_at(x, y)` 仅在命中区内且未禁用时开始拖动并更新值（按轨道 8px 内缩折算分数），`move_to(x, y)` 拖动捕获后可在滑块外继续更新，`release()` 结束；`row_click()` 计数行点击（禁用时仍计数），禁用滑块不响应按下；
+- **验证**：新增示例 `packages/lxui/examples/stage8_values/`（`values=ok`，覆盖九组断言）与 `crates/lx/tests/lxui.rs::stage8_values_ports_cpui_values_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实绘制墨迹与无障碍节点绑定留待后续批次。
+
+### 7.169 行高统一与线宽缩放状态机（侧栏/树/折叠/手风琴/表格/选择选项行高统一取主题 row_height / 同宽线在各缩放 1.0/1.25/1.5/1.75 为 1px、2.0 为 2px 厚度一致）
+
+对照 cpui 集成测试 `design.rs`（2 个测试：`rows_take_the_row_height` / `lines_of_one_width_are_as_thick_wherever_they_are`），新增 `packages/lxui/design.lx`：
+
+- **行高统一**：`design_row_height()` 返回主题默认行高（28，与 `theme.lx` 的 `row_height` 对齐）；`new_row_height_state(row_height)`；`RowKind` 枚举覆盖 `Sidebar`/`Tree`/`Collapsible`/`Accordion`/`Table`/`SelectOption`/`Menu`/`List`；`height_for(kind)` 与 `heights()` 对所有行类型返回同一 `row_height`；`all_equal()` 检查统一；`set_row_height(h)` 修改后所有行同步；
+- **线宽缩放**：`line_thickness(width, scale)` 按 `floor(width * scale)` 计算并至少 1px；`new_line_state(width)`（默认缩放 1.0）；`set_scale(s)`、`thickness()`、`thickness_at(s)`；`runs(count)` 返回 `count` 条同宽线在当前缩放下的厚度列表，`uniform(count)` 检查全部一致（15 条方框边/圆角框边/分隔线在 1.0/1.25/1.5/1.75 下为 1px、2.0 下为 2px）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_design/`（`design=ok`，覆盖两组断言）与 `crates/lx/tests/lxui.rs::stage8_design_ports_cpui_design_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实绘制像素采样留待后续批次。
+
+### 7.170 内置文本与语言标签状态机（默认英文 / 按语言标签选内置 locale / 对话框按钮与提示关闭按钮随 locale / 单条文本可替换 / 内置模式保留占位符）
+
+对照 cpui 集成测试 `locale.rs`（5 个测试：`alert_dialog_buttons_follow_the_locale` / `single_texts_can_be_replaced` / `the_toast_close_button_is_named_by_the_locale` / `language_tags_choose_a_built_in_locale` / `every_built_in_locale_keeps_the_placeholders_of_its_patterns`），新增 `packages/lxui/locale.lx`：
+
+- **内置文本表**：`LocaleKind`（`En`/`ZhCn`/`ZhTw`/`Ja`/`Ko`）；`new_builtin_locale(kind)` 默认英文、`builtin_locale(kind)` 按预设构造；`reset(kind)` 切换预设；`ok()`/`cancel()`/`close_text()`/`month_heading()`/`create()` 读取，`set_ok`/`set_cancel`/`set_close_text` 替换单条文本；
+- **控件文本**：`alert_buttons()` 返回排序后的 `[确定, 取消]`（英文 `["Cancel", "OK"]`，中文 `["取消", "确定"]`，替换 `ok` 后随之变化）；`toast_close()` 返回提示关闭按钮名（英文 `Close`、中文 `关闭`）；
+- **语言标签**：`locale_for_language(tag)` 取主语言并小写化：`en*` → En；`zh` 含 `hans` → ZhCn，含 `hant`/`tw`/`hk` → ZhTw，其余 → ZhCn；`ja*` → Ja、`ko*` → Ko；未知或空标签得 `None`（覆盖 `en-GB`、`zh-Hans-HK`、`zh_HK.UTF-8`、`KO-kr`、`fr-FR`）；
+- **占位符**：`has_placeholders()` 检查 `month_heading` 含 `{month}` 与 `{year}`、`create` 含 `{text}`，五个内置 locale 全部保留；
+- **验证**：新增示例 `packages/lxui/examples/stage8_locale/`（`locale=ok`，覆盖五组断言）与 `crates/lx/tests/lxui.rs::stage8_locale_ports_cpui_locale_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；与 `i18n.lx` 的消息表/复数规则互补，真实控件的 `set_locale` 绑定留待后续批次。
+
+### 7.171 控件变体状态机（不确定态复选框 Mixed 与全选/单项切换 / 线式标签页同高同切换 / 双滑块范围滑块更近拇指与顺序约束与键盘 / 侧栏项 current 与徽标描述与禁用 / 无框输入零内边距）
+
+对照 cpui 集成测试 `variants.rs`（8 个测试：`an_indeterminate_checkbox_reports_mixed_and_checks_when_clicked` / `line_tabs_switch_like_the_default_ones_and_are_as_tall` / `a_range_slider_moves_the_nearer_thumb_and_keeps_them_in_order` / `each_thumb_of_a_range_slider_takes_the_keyboard` / `a_range_slider_names_its_thumbs_and_takes_its_own_name_as_a_whole` / `sidebar_items_select_their_value_and_fill_the_width` / `sidebar_items_are_links_not_tabs` / `an_unframed_input_puts_its_text_at_its_edge_and_stays_an_input`），新增 `packages/lxui/variants.lx`：
+
+- **不确定态复选框**：`CheckToggle`（`True`/`False`/`Mixed`）；`new_indeterminate_check_state(items)`；`toggled()` 全选为 True、部分为 Mixed、全不选为 False；`toggle_all()` 混合或全不选时全选、全选时全不选并计变化；`toggle_item(i)` 单项翻转（越界返回 false）；`item(i)`/`changes()`；
+- **线式标签页**：`new_line_tabs_state(line)`（One/Two/Three）；`height()` 与 `text_middle()` 对默认与线式一致（32 / 16）；`click(label)`、`tab()`、`key_left()`/`key_right()` 切换、`is_selected(label)`；
+- **范围滑块**：`new_range_slider_state(low, high, lo, hi)`；`thumbs()` 返回两个 `ThumbInfo { value, min, max }`（低拇指上限为高拇指、高拇指下限为低拇指）；`names()` 为 `["Minimum", "Maximum"]`；`set_min_h(h)` 扩大命中区（16 起，非有限值仍 16），`group_height()` 跟随；`press_at(f, y)` 禁用或命中区外只计行点击，否则抓取更近的拇指（重合时右侧抓高拇指、左侧抓低拇指）；`move_to(f)` 仅拖动中更新且不越过另一拇指；`release()`；键盘 `tab()`/`focus_low()`/`key_left`/`key_right`/`key_home`/`key_end` 在两个拇指间切换并止于边界；`frame()` 不报告变化；
+- **侧栏导航**：`SidebarNavState`（Inbox 徽标 12、Archive、禁用 Spam）；`is_current(label)` 为 current 语义、`is_selected(label)` 恒 false；`description(label)` 返回徽标文本；`click(label)` 跳过当前项与禁用项；`tab()` + `key_enter()` 用键盘激活；`role()` 为 `"Link"`、`has_tabs()` 为 false、`width()` 200 且 `fills_width()`；`supports_click(label)` 反映禁用；
+- **无框输入**：`new_unframed_input_state()`；`padding()` 为 0、`caret_at_input_origin()` 为 true（光标与输入原点重合）；`click()` 聚焦、`type_text(s)` 追加文本；`is_multiline_input()` 为 true、`framed()` 为 false；
+- **验证**：新增示例 `packages/lxui/examples/stage8_variants/`（`variants=ok`，覆盖八组断言）与 `crates/lx/tests/lxui.rs::stage8_variants_ports_cpui_variants_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实绘制与无障碍节点绑定留待后续批次。
+
+### 7.172 动作与键位映射状态机（按键/按钮触发一次 / 禁用忽略 / 聚焦文本输入保留字符与全选 / 模态隔离 / 同帧报告 / 快捷键解析与显示 / keymap 文本往返与问题报告 / 后绑定覆盖 / 减号键往返 / 未知键保留旧键 / BOM 忽略）
+
+对照 cpui 集成测试 `actions.rs`（15 个测试：`a_key_triggers_its_action_once` / `a_bound_button_triggers_its_action_once` / `a_disabled_action_ignores_keys_and_disables_its_buttons` / `a_focused_text_input_keeps_its_keys` / `ui_shortcut_skips_keys_the_focused_widget_handles` / `a_modal_dialog_keeps_keys_from_actions_outside_it` / `trigger_reports_the_action_within_the_same_frame` / `key_for_gives_the_first_key_of_this_platform` / `shortcuts_parse_and_show` / `keymap_text_round_trips_and_reports_problems` / `a_later_binding_takes_the_key` / `state_changed_by_a_clicked_action_shows_in_the_same_frame` / `a_minus_key_followed_by_more_keys_round_trips` / `a_line_of_unknown_keys_keeps_the_old_keys` / `a_byte_order_mark_is_ignored`），新增 `packages/lxui/actions.lx`：
+
+- **命令与快捷键**：`CommandKind`（`Save`/`Rescan`/`SelectAll`/`Next`，`command_name`/`command_from_name`/`all_commands`）；`Mods`、`NamedKey`、`KeyCode`、`ActionShortcut`；`command_shortcut`/`named_shortcut`/`char_shortcut`/`with_shift`/`shortcut_eq`；
+- **解析与显示**：`parse_shortcut(text)` 支持 `mod`/`cmd`/`ctrl`/`alt`/`shift` 修饰与字符/具名键（`f1`–`f12`、`up`/`down`/`left`/`right`/`home`/`end`/`pageup`/`pagedown`/`escape`/`esc`/`enter`/`tab`/`space`/`backspace`/`delete`），`mod--` 与 `-` 正确解析，空串/`mod-`/`f13`/`super-s`/`mod-shift-enterr`/空格得 `None`；`shortcut_to_text` 写回文本（字符小写，`SelectAll`/空格得 `None`）；`display_shortcut(s, apple)` 在 macOS 输出 `⇧⌘⇞`/`⌃⌥F2`，其它平台输出 `Ctrl+Shift+PageUp`/`Ctrl+Alt+F2`；
+- **keymap**：`Keymap`（`bind`/`keys`/`key_for`/`action_for`/`to_text`）；`keymap_with_overrides(base, text)` 解析逐行覆盖文本，跳过空行与 `#` 注释，去掉开头 BOM；报告 `KeymapProblem`（`Taken`/`Syntax`/`UnknownAction`/`UnknownKey`，带 1 起始行号）；后绑定从先前命令手里拿走键；一行里未知键报告后保留有效键，整行都无效时保留旧键；空值清空该命令；`platform_key_for(km, cmd, apple)` 在非 apple 平台跳过带 Command 的键；
+- **动作分发**：`ActionState`——`begin_frame` 清空本帧报告并计一次构建；`key_pressed` 与 `click_button` 经 `trigger` 报告（禁用或模态外忽略）；`focused_text_input` 为真时 `text_input_handles` 吃掉字符键与全选，但放行 ⌘S；`open_modal`/`allow_modal_action`/`close_modal` 隔离模态外动作；`deliver` 每帧只交付一次并累计计数；`trigger` 同帧报告、下一帧不重复；
+- **验证**：新增示例 `packages/lxui/examples/stage8_actions/`（`actions=ok`，覆盖十五组断言）与 `crates/lx/tests/lxui.rs::stage8_actions_ports_cpui_actions_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实按键事件与菜单/按钮绑定接入 `dispatch` 留待后续批次。
+
+### 7.173 自定义控件与绘制区状态机（画布 Tab 停靠与按键 / 画布无障碍自描述 / 自定义区域聚焦与禁用 / 提示延迟与跟随指针 / 布局与绘制文本度量一致 / 跟踪指针请求重绘）
+
+对照 cpui 集成测试 `custom_widgets.rs`（6 个测试：`a_canvas_is_a_tab_stop_and_takes_its_keys` / `a_canvas_describes_itself` / `a_custom_area_takes_focus_and_keys_unless_disabled` / `a_tooltip_can_follow_the_pointer` / `layout_measures_text_as_the_frame_draws_it_at_any_scale` / `an_area_that_tracks_the_pointer_asks_for_a_frame_on_every_move`），新增 `packages/lxui/custom_widgets.lx`：
+
+- **自绘星标画布**：`StarsState`（`new_stars_state(value, max)`、`set_max` 链式上限、`width`/`height`/`rounded`、`role` 为 `"Slider"`、`aria_value_text` 为 `"N of M stars"`、`aria_min`/`aria_max`、`focus`/`blur`/`is_focused`、`key_right`/`key_left` 仅聚焦时吃掉并止于边界、`changed`/`take_changed`）；
+- **提示跟随**：`TooltipFollowState`（`new_tooltip_follow_state(x, y, w, h)`，默认延迟 300ms；`move_pointer` 进入区域开始计时、提示已显示时立即跟随更新、移出隐藏；`advance(ms)` 超过延迟后显示 `"Point N"`，N 为 `floor((x - chart_x) / 20)`；`tooltip_text` 未显示得 `None`）；
+- **自定义区域**：`CustomAreaState`（`new_custom_area_state(label, x, y, w, h)`、角色 `"Image"`、`set_disabled` 禁用后清焦点且不是 Tab 停靠、`key_right` 仅聚焦且启用时吃掉）；
+- **页面编排**：`CustomWidgetsPage`——Tab 顺序为 Quality → Price → Map（Chart 不是停靠、禁用的 Map 跳过并循环）；窗口右键先给聚焦控件，没人吃才落到窗口；点击空白清焦点；`quality_*`/`price_*`/`chart_*`/`map_*` 读取无障碍与几何；
+- **文本度量**：`TextMeasures`、`measure_text(scale, drawn)`、`measures_equal`、`TextMeasureState`——布局与绘制两处度量在 1.0/2.0 缩放下一致，光标索引停在分段起点，末簇到达文本末尾；
+- **跟踪指针**：`TrackPointerState`（`new_track_pointer_state(tracked, x, y, w, h)`、`set_tracked`、`move_to` 在区域内且开启跟踪时请求重绘、`pointer_moved`）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_custom_widgets/`（`custom_widgets=ok`，覆盖六组断言）与 `crates/lx/tests/lxui.rs::stage8_custom_widgets_ports_cpui_custom_widgets_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实自绘与指针事件接入 `dispatch` 留待后续批次。
+
+### 7.174 控件集成状态机（开关扩大命中区不拉伸轨道 / 单选 / 折叠仅展开构建与高度动画 / 数字输入步进解析夹取 / 表格可见行与点击与方向键与翻页与滚动可见 / 禁用作用域 / 填充宽度 / 双击与 Enter 激活 / 次要点击菜单 / 行悬停提示 / 列表悬停与菜单）
+
+对照 cpui 集成测试 `controls.rs`（16 个测试），新增 `packages/lxui/controls.lx`：
+
+- **开关**：`SwitchState`（`new_switch_state(label)`、`set_large` 44×20→72×40、`has_ink_at` 轨道墨迹固定半宽 18/半高 10 不随命中区拉伸、`press_at`/`release_at`/`click_at` 按下在内部且松开在内部才切换、`key_space`、`set_disabled` 禁用忽略、`aria_label`、`changes`/`row_clicks`）；
+- **折叠面板**：`CollapsingState`（`new_collapsing_state`、`click_header` 开合、`step(ms)` 200ms 线性高度动画、`open` 在收起动画结束前保持为真、`body_built` 只在展开或动画期间每帧加一、`height`/`below_y` 末帧无跳变）；
+- **数字输入**：`NumberInputState`（`new_number_input_state(value, min, max, step)`、`increase`/`decrease`/`key_down`/`key_up`、`set_text` 解析十进制非法保留旧值、越界夹取、`value_text`/`numeric_value`/`min_numeric`/`max_numeric`、`changes`）；
+- **表格**：`TableState`（`new_table_state(rows)`、`visible_count` 由视口 120 减表头 20 与线 1 除以行高 20、`visible_rows`/`cells_contain` 只构建可见行两列、`click_row` 同行连续点击第二次激活、`selection_changes` 只记选中变化、`secondary_click_row` 选中并开菜单不算点击、`click_menu_item` 记录 `removed` 并关菜单、`key_down`/`key_up`/`key_home`/`key_end`/`key_page_down`/`key_page_up` 滚动保持可见、`key_enter` 激活且 `enter_leaked` 为假、`set_picked` 应用设置选择也保持可见）；
+- **行悬停提示**：`TableState` 的 `move_to_row`/`leave`/`advance(ms)`——延迟 300ms 后显示 `"第 N 行"`，已显示时移到下一行立即跟随，离开后等待恢复；
+- **页面编排**：`ControlsPage`（`new_controls_page`：单选 免费/专业/团队、折叠、数字输入 5∈0..10、100 行表格）；
+- **禁用作用域**：`LockedScopeState`（`new_locked_scope_state`、`set_off` 后 7 个槽位均禁用且无 Tab 停靠、点击/空格/输入全部忽略、单独停用的复选框始终禁用；启用后复选框与单选响应、`boxes_disabled` 为 `[false, true]`）；
+- **填充宽度**：`FillWidthsState`（按钮/文本/滑块/选择器 300、数字输入 260）；
+- **列表**：`ListMenuState`（`new_list_menu_state`、高 200、`move_to` 行内按钮也算悬停、`secondary_click_at` 打开菜单）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_controls/`（`controls=ok`，覆盖 16 组断言）与 `crates/lx/tests/lxui.rs::stage8_controls_ports_cpui_controls_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实布局/绘制接入留待后续批次。
+
+### 7.175 基础控件集成状态机（滑块跟随指针并吸附步长 / 标签页点击与同帧导航键顺序 / 进度条分数与未知长度移动 / 位图尺寸校验与未变不重绘 / 位图缩小平均像素与滚动保持平均 / 位图图标等比缩放 / 可关闭标签页滚动到选中与关闭 / 标签变化保持选中可见）
+
+对照 cpui 集成测试 `widgets.rs`（11 个测试），新增 `packages/lxui/widgets.lx`：
+
+- **滑块**：`SliderState`（`new_slider_state(min, max, step)`、`press_at`/`move_to`/`release` 仅在按下拖动时跟随指针、按 `(x - rect_x - 8) / (rect_w - 16)` 映射并吸附步长、`changed_count` 只记值变化）；
+- **标签页**：`TabsState`（`new_tabs_state(tab)`、`click_at(frac)` 按三等分选标签、`key_home`/`key_left`/`key_right`/`key_end` 按调用顺序生效、`changes`）；
+- **进度条**：`ProgressState`（`new_progress_state(fraction)`、`new_indeterminate_progress_state`、`advance(ms)` 未知长度每帧移动并 `repaint`/`damaged` 为真、已知分数静止、`numeric_value` 未知得 `None`、`is_accent_at` 左侧填充）；
+- **位图**：`BitmapData`、`bitmap_from_rgba` 长度不符返回 `None`、`bitmap_draw_nearest` 最近邻缩放、`bitmap_draw_averaged` 按覆盖面积平均并合成到白底（不透明通道四舍五入、半透明截断）、`BitmapState` 同一位图帧间 `frame_damaged` 为 0、`scroll_averaged_ok` 6×6 棋盘缩到 3×3 后每步像素既非全黑也非全白；
+- **图标**：`icon_scaled_extent(bw, bh, side)` 等比缩放进方框不拉伸；
+- **可关闭标签页**：`ClosableTabsState`（`new_closable_tabs_state`：8 个文件、选中 1、视口 240；`key_end` 滚动到选中且右边缘不超视口、`key_delete` 请求关闭选中、`remove_id` 移除选中后前一个接替、`close_button_x`/`click_at` 点关闭按钮只请求关闭不改变选中）；
+- **标签变化可见性**：`TabsChangeState`（`new_tabs_change_state`：A..F 选中 4；`rename`/`remove_id`/`set_selected` 后 `ensure_visible` 保持选中右边缘在视口内）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_widgets/`（`widgets=ok`，覆盖 11 组断言）与 `crates/lx/tests/lxui.rs::stage8_widgets_ports_cpui_widgets_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实位图与标签布局接入留待后续批次。
+
+### 7.176 帧流程与交互状态机（同帧标题 / 连续点击与双击 / 辅助点击计一次 / 悬停文本光标 / 次要点击菜单 / 中键在按下控件上松开 / 方向键与 Enter 选菜单 / 置顶请求同帧到达 / 焦点与注意请求 / 标题与徽标变化才送达 / 拖放文件与全屏请求 / 滚动条拖拽滚动 / 唤醒退出与标题 / 横向滚轮两轴滚动）
+
+对照 cpui 集成测试 `frame.rs`（14 个测试），新增 `packages/lxui/frame_flow.lx`：
+
+- **计数按钮**：`ClickCounterState`（`new_click_counter_state`、`advance(ms)` 推进时间、`click_at` 间隔 ≤400ms 续计数否则重置为 1、`runs`/`double` 双击计数、`assistive_click`/`key_space` 总是计一次且重置序列、`middle_press_at`/`middle_release_at` 只在按下控件上松开才计、`heading` 为 `"计数 N"` 同帧反映状态）；
+- **光标**：`CursorState`（`new_cursor_state`、`hover_text_input` 得 `"Text"`、`hover_other` 得 `"Default"`、`pointer_grabbed` 为假）；
+- **菜单**：`MenuState`（`new_menu_state`、`secondary_click_at` 在指针处打开、`menu_y1` 高 48、`click_at` 按 24px 行高选 `"复制"`/`"删除"` 并关闭、`key_down`/`key_enter` 方向键与 Enter 选择、`is_open`/`highlight`/`choice`）；
+- **置顶请求**：`AlwaysOnTopState`（`new_always_on_top_state`、`set_always_on_top`、`frame` 同帧到达只发一次、`last_sent`）；
+- **焦点与注意**：`AttentionState`（`new_attention_state`、`request_attention`/`cancel_attention`/`focus_window`、`frame_attention`/`frame_focus` 同帧到达只发一次、`last_attention`/`last_focus`）；
+- **标题与徽标**：`TitleBadgeState`（`new_title_badge_state`、`set_title`/`set_badge`/`clear_badge`、`frame_title`/`frame_badge` 只在变化时送达，清空徽标发 `Some(None)` 一次）；
+- **拖放**：`DropState`（`new_drop_state`、`set_file_hover`、`drop_file`/`drop_text`、`frame` 文件与文本只报告一帧且拖入文件请求全屏、`app_hovering`/`app_files`/`app_text`/`last_fullscreen`）；
+- **滚动条**：`ScrollbarState`（`new_scrollbar_state`：1000 行、行高 20、视口 100、轨道 96、拇指 24、行程 72；`move_to` 在轨道上 grabbed、`press`/`release` 拖拽按 `delta / travel * max_scroll` 滚动、`first_row` 保持对应行）；
+- **唤醒与退出**：`WakerState`（`new_waker_state`、`wake` 计数、`quit` 只报告一帧、`frame` 标题 `"第 N 帧"` 变化才出、`woken`/`frame_quit`/`frame_title`）；
+- **横向滚轮**：`StripScrollState`（`new_strip_scroll_state`、`scroll_at(dx, dy)` 任一轴非零都横向滚动并夹在 0..690、`first_x` 为 `20 - scroll_x`）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_frame_flow/`（`frame_flow=ok`，覆盖 14 组断言）与 `crates/lx/tests/lxui.rs::stage8_frame_flow_ports_cpui_frame_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实窗口层请求与菜单绘制接入留待后续批次。
+
+### 7.177 窗口与标题栏状态机（窗口打开与关闭请求 / 宿主报告与窗口自身界面 / 位置与尺寸与点击穿透请求 / 标题栏内边距与控件避让 / 拖动空白标题栏移动窗口 / 双击与右键菜单 / 仅移动窗口保留点击 / 禁用标题栏 / 最小化最大化与焦点 / 装饰请求末次生效）
+
+对照 cpui 集成测试 `windows.rs`（11 个测试），新增 `packages/lxui/window_flow.lx`：
+
+- **窗口请求**：`WindowRequestState`（`new_window_request_state`、`host_set_windows`/`host_focus_window` 宿主报告与当前构建窗口、`frame` 派发一次性的打开/关闭请求、`click_open_settings` 请求打开 `"settings"` 标题 `"设置"` 尺寸 300×200、`click_done` 请求关闭当前窗口、`built_window`/`settings_open`/`frame_open`/`frame_close`/`frame_open_name`/`frame_open_title`/`frame_open_w`/`frame_open_h`/`open_requests`）；
+- **位置与尺寸**：`WindowPlaceState`（`new_window_place_state`、`host_set_position` 宿主报告位置、`lock` 请求点击穿透并设置位置/尺寸、`frame` 输出本帧请求、`has_seen_position`/`seen_x`/`seen_y`/`frame_click_through`/`frame_has_move`/`frame_move_x`/`frame_move_y`/`frame_has_size`/`frame_size_w`/`frame_size_h`）；
+- **标题栏**：`TitleBarState`（`new_title_bar_state`：内边距 78/12/28、按钮 Sidebar 位于 x 78..150；`title_bar_widget_at` 按钮占位空白不占、`press_at`/`move_to` 空白处移动超过 2px 请求拖动一次、按钮保留拖动、`release`/`click_at` 按钮计点击且 400ms 内空白双击请求双击一次、`secondary_click_at` 空白显示窗口菜单按钮不显示、`set_disabled` 禁用后不处理双击与拖动、`advance` 推进时间、`frame` 派发一次性请求）；
+- **主体拖动**：`BodyDragState`（`new_body_drag_state`、`press_at`/`move_to` 2px 内不算拖动、超过 2px 请求拖动一次且松开不算点击、`release`/`frame`/`secondary_click_at` 右键归主体且无窗口菜单）；
+- **标题栏按钮**：`WindowButtonsState`（`new_window_buttons_state` 默认聚焦未最大化、`host_set_maximized`/`host_set_focused`、`maximize_label` 在 `"Maximize"`/`"Restore"` 间切换、`maximize_button_x`/`y` 与 Snap Layout 位置一致、`click_maximize`/`click_minimize`、`frame` 输出一次性请求）；
+- **装饰请求**：`DecorationState`（`new_decoration_state`、`set_decorations` 同帧多次设置取末次、`frame` 输出 `Option<bool>`、`last`）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_window_flow/`（`window_flow=ok`，覆盖 11 组断言）与 `crates/lx/tests/lxui.rs::stage8_window_flow_ports_cpui_windows_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实窗口层与平台标题栏接入留待后续批次。
+
+### 7.178 交互与滚动状态机（点击计数与松开目标 / 输入聚焦与按字素编辑 / 点击他处失焦 / 虚拟列表可见行与滚动夹取 / 滚动到行 / 变高行与键控列表保持位置 / 列表重开位置 / 滚动入视口 / 甩动与接住 / 滚轮滑行与按下停止 / 关闭滑行 / 边缘停止 / 手势区域与斜向 / 触控板窗格与手势丢弃 / 捏合 / 覆盖层指针优先 / 同帧点击计数 / 重复聚焦空闲 / 消失滚动区忘偏移 / 锚定覆盖层跟随与边缘）
+
+对照 cpui 集成测试 `interaction.rs`（29 个测试），新增 `packages/lxui/interaction.lx`：
+
+- **点击与焦点**：`ClickState`（`new_click_state`：按下与松开须在同一目标才计一次、`press_at`/`release_at`/`press_release_same_frame` 同帧按下松开算一次、`release_then_press` 同帧松开再按下计两次、`clicks`）；`FocusState`（`new_focus_state`：`click_input`/`tap_input` 聚焦并开启 IME 与输入区、`click_elsewhere`/`tap_elsewhere` 失焦、`type_text` 按字素簇插入、`key_left`/`key_backspace` 按字素退格、`key_enter` 提交、`key_escape` 失焦、`text`/`ime_enabled`/`ime_area_present`/`submitted`/`focused`）；
+- **虚拟列表**：`ListScrollState`（`new_list_scroll_state`：只构建可见行与前后一行、`scroll_by` 夹取滚动、`scroll_to_row` 已可见不重绘/上方顶部对齐/下方底部对齐/比视口高的行顶部对齐/越界停末尾、`built_first`/`built_count`/`built_last`/`built_contains`/`row_top`/`row_bottom`/`offset`/`repaint`/`focus_changed`）；
+- **变高与键控列表**：`VariableListState`（`new_variable_list_state`：行高按 id 1..4 行、`jump_to_row`、`scroll_by`、`set_offset`、`set_top_row` 重开位置与越界夹取、`top_row_index`/`top_row_offset`、`message_top`/`message_bottom`、`host_set_ids` 增删行保持顶部键控行位置且粘性列表跟随末尾、空列表空闲、`id_at`/`id_count`/`built_count`/`offset`/`repaint`）；
+- **滚动动力学**：`ScrollPhysicsState`（`new_scroll_physics_state`：`touch_drag_step` 触摸拖动、`release_touch` 甩动滑行、`press` 接住/停止、`wheel_notches` 滚轮刻度滑行与迟到刻度、`step`/`step_repaint` 推进帧、`set_motion` 关闭动效时滑行落地并直接滚动、边缘停止、`offset`/`first_row`/`repaint`）；
+- **手势路由**：`NestedGestureState`（`new_nested_gesture_state`：内层滚到边缘不外溢、停顿后新手势移动外层、`scroll_began` 从最内层有空间处开始）；`SheetGestureState`（`new_sheet_gesture_state`：双轴斜向拖动与滑行）；`PaneGestureState`（`new_pane_gesture_state`：触控板手势跨兄弟窗格保持、滚轮刻度按指针路由、窗格关闭或被覆盖丢弃剩余手势、`set_left_open`/`set_cover`）；`PinchState`（`new_pinch_state`：命令+滚轮在画布上捏合 `factor = exp(-scroll*0.005)` 且不滚动页面、别处滚动页面）；
+- **层与锚定**：`LayerHitState`（`new_layer_hit_state`：浮层先于底层命中、`set_scrim` 遮罩挡住下层）；`IdleFocusState`（`new_idle_focus_state`：每帧聚焦已聚焦控件不重绘）；`ScrollAreaLifecycleState`（`new_scroll_area_lifecycle_state`：消失后忘掉偏移）；`UnrelatedAnchorState`（`new_unrelated_anchor_state`：无关锚点滚动每帧只构建一次）；`AnchorFollowState`（`new_anchor_follow_state`：锚定覆盖层跟随程序滚动与滚轮滑行且间隙恒定、越界不动且每帧只构建一次）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_interaction/`（`interaction=ok`，覆盖 29 组断言）与 `crates/lx/tests/lxui.rs::stage8_interaction_ports_cpui_interaction_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实布局、滚动条与平台手势接入留待后续批次。
+
+### 7.179 API 与文本布局状态机（条件标签不抢输入焦点 / 键控项重排保持焦点 / 画布记录绘制与未变跳过 / 半透明画布混合 / 长标签换行 / 列表行单行省略 / 行高设置 / 行数限制 / 换行对齐 / 按需帧计时 / 焦点检查器历史与原因 / 检查器绘制与关闭覆盖）
+
+对照 cpui 集成测试 `api.rs`（14 个测试），新增 `packages/lxui/api.lx`：
+
+- **焦点与键控**：`HintFocusState`（`new_hint_focus_state`：控件 id 按种类计数，条件标签出现不抢输入焦点、`frame`/`click_input`/`type_text`/`name`/`ime`/`focused`/`show_hint`）；`KeyedFocusState`（`new_keyed_focus_state`：`frame` 更新键集合、`click_index` 聚焦、`swap` 重排仍跟随键、`type_text` 写入聚焦项、`text_of_key`/`focused_key`）；
+- **画布与混合**：`CanvasRecordState`（`new_canvas_record_state`：首帧记录布局尺寸与真实尺寸且不请求重绘、未变帧损坏面积为 0、值变化时损坏面积有界、`pixel` 返回填充/背景色、`sizes_len`/`size_w`/`size_h`/`repaint`/`damaged`）；`faded_canvas_pixel`（透明度小于 1 时 `opaque` 不起作用，实心时起效）；
+- **文本布局**：`paragraph_after_y`（换行后至少多两行）；`LongRowState`（`new_long_row_state`：单行省略、按钮留在行内、文本不溢出、固定行高 30）；`line_height_of`（一行/富文本 30、自带行高 12、长文本多行 90、标题与侧栏标签保留自己的）；`clamped_height`（按宽 160 与行高 20 夹到指定行数）；`last_line_start`（Start/Center/End 最后一行最左墨迹位置递增）；
+- **帧计时与焦点检查器**：`FrameTimingState`（`new_frame_timing_state`：默认关闭、打开计时的当帧不计、之后每帧保留且 total ≥ 各阶段之和、trace JSON 输出、关闭即清空）；`FocusInspectorState`（`new_focus_inspector_state`：默认关闭、记录每次聚焦的控件与原因 Other/Tab/BackTab、Shift+Tab 回到前一个、`frame_hash` 在开启时画在聚焦控件之上且关闭后重画覆盖）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_api/`（`api=ok`，覆盖 14 组断言）与 `crates/lx/tests/lxui.rs::stage8_api_ports_cpui_api_assertions` 回归；
+- 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实布局与像素渲染接入留待后续批次。
+
+### 7.180 增量重绘与并行光栅状态机（复用像素重建位图重绘 / 部分帧与全量帧一致 / 透明部分帧保持 alpha / 挤压文本溢出全清 / 紧排文字变色全清 / 移动阴影无残留 / 自定义绘制仅重画脏区 / 滚动与虚拟列表与对角与半像素复制 / 串行与多线程条带像素一致）
+
+对照 cpui 集成测试 `partial.rs`（11 个测试）与 `parallel.rs`（2 个测试），新增 `packages/lxui/partial_parallel.lx`：
+
+- **画布与复用**：`Canvas`（`new_canvas`/`fill`/`rect`/`px_at`/`dup`/`equals`/`diff_count`/`has_clear_pixel`）；`ReusedBitmapState`（`new_reused_bitmap_state`：像素内容变化必须重绘，`frame`/`pixel`/`repaint`）；
+- **部分重绘场景**：`PartialSceneState`（`new_partial_scene_state(transparent)`：按钮/复选框/输入框/列表四块，按变化计算脏矩形与损坏面积，首帧与主题变化全量，其余从上一帧复制后只重画脏区；`frame(hover, click, check, add_char, scroll_dy, dark)` 返回后 `damaged`/`matches_full`/`count`/`agree`/`name_len`/`has_clear_pixel`，覆盖不透明与透明部分帧、滚动、虚拟列表、对角与半像素滚动）；
+- **文本与阴影**：`SqueezedTextState`（`new_squeezed_text_state`：换文本时按新旧墨迹宽度清除，`stale_pixels` 为 0）；`TightTextState`（`new_tight_text_state`：变色时清除超出行的墨迹，`stale_pixels` 为 0）；`ShadowMoveState`（`new_shadow_move_state`：悬停移动阴影、滚出裁剪、隐藏阴影，损坏面积小于半窗且与全量一致，`left_px`/`above_px` 随移动与扩散变化）；
+- **自定义绘制**：`CustomPaintState`（`new_custom_paint_state`：只有 revision 变化、方块进入或离开区域时才重画，`painted`/`reset_painted`）；
+- **并行条带**：`StripParallelState`（`new_strip_parallel_state(rows, cols, threads)`：按行切条带，串行与多线程像素逐点一致，条带不重叠且覆盖全部行，`identical`/`covered_rows`/`strips`）；
+- **验证**：新增示例 `packages/lxui/examples/stage8_partial_parallel/`（`partial_parallel=ok`，覆盖 13 组断言）与 `crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归；
+- 边界：本模块以纯状态机模拟像素缓冲与脏区/条带划分，不依赖真实 `Bitmap`/`Offscreen` 渲染器；真实渲染接入留待后续批次。

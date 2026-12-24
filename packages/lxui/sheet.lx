@@ -1,0 +1,322 @@
+// 侧边面板（sheet）状态机（对照 cpui popup.rs 的 sheet 与集成测试 sheet.rs）：
+// 模态面板贴在窗口四边之一，距窗口边 8px、至少留出 48px 给遮罩；默认右侧/左侧深 384、
+// 上/下深 320；Escape、遮罩点击与自身按钮都能关闭，打开时下层控件收不到点击；
+// 关闭后焦点回到打开它的按钮；内容列有内边距 20，spacer 把按钮推到面板底部。
+
+/// 面板与窗口边缘的间距。
+pub fn sheet_gap(): f32 {
+    return 8.0f32
+}
+
+/// 面板至少给窗口留出的未覆盖宽度（供遮罩点击关闭）。
+pub fn sheet_margin(): f32 {
+    return 48.0f32
+}
+
+/// 左/右侧面板的默认深度。
+pub fn sheet_default_w(): f32 {
+    return 384.0f32
+}
+
+/// 上/下侧面板的默认深度。
+pub fn sheet_default_h(): f32 {
+    return 320.0f32
+}
+
+/// 面板内容内边距（spacing * 2.5）。
+pub fn sheet_padding(): f32 {
+    return 20.0f32
+}
+
+/// 面板内容列间距（spacing * 2）。
+pub fn sheet_gap_inner(): f32 {
+    return 16.0f32
+}
+
+/// 面板停靠的窗口边。
+pub copy enum SheetSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+fn min_f(a: f32, b: f32): f32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_f(a: f32, b: f32): f32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// 侧边面板状态：键、标题/描述、停靠边、深度、开关与动画进度、焦点归还。
+pub struct SheetState {
+    /// 对话框键（用于打开/关闭与焦点归还）。
+    pub key: str,
+    pub title: str,
+    pub description: str,
+    pub side: SheetSide,
+    /// 显式指定的深度；0 表示按停靠边取默认值。
+    pub size: f32,
+    pub window_w: f32,
+    pub window_h: f32,
+    /// 是否打开（关闭后滑出期间仍可绘制，但不再接收输入）。
+    pub open: bool,
+    /// 滑入进度 0..1（1 为完全停靠）。
+    pub shown: f32,
+    /// 打开它的控件名（关闭后焦点回到这里）。
+    pub opener: str,
+    /// 本帧是否刚关闭（供应用做后续清理）。
+    pub closed_now: bool,
+    /// 累计关闭次数。
+    pub closed_count: i64,
+    /// 关闭后焦点是否已归还给 opener。
+    pub focus_returned: bool,
+}
+
+impl SheetState {
+    fn new(key: str, window_w: f32, window_h: f32): SheetState {
+        return SheetState {
+            key: key,
+            title: "",
+            description: "",
+            side: SheetSide::Right,
+            size: 0.0f32,
+            window_w: window_w,
+            window_h: window_h,
+            open: false,
+            shown: 0.0f32,
+            opener: "",
+            closed_now: false,
+            closed_count: 0i64,
+            focus_returned: false,
+        }
+    }
+
+    fn set_title(&mut self, title: str) {
+        self.title = title
+    }
+
+    fn set_description(&mut self, description: str) {
+        self.description = description
+    }
+
+    fn set_side(&mut self, side: SheetSide) {
+        self.side = side
+    }
+
+    /// 指定面板沿停靠边的深度。
+    fn set_size(&mut self, size: f32) {
+        self.size = size
+    }
+
+    fn set_window(&mut self, w: f32, h: f32) {
+        self.window_w = w
+        self.window_h = h
+    }
+
+    /// 打开面板：记录打开它的控件，完全停靠。
+    fn show(&mut self, opener: str) {
+        self.open = true
+        self.shown = 1.0f32
+        self.opener = opener
+        self.closed_now = false
+        self.focus_returned = false
+    }
+
+    /// 每帧开始：清掉上一帧的 closed_now。
+    fn begin_frame(&mut self) {
+        self.closed_now = false
+    }
+
+    /// 推进滑入/滑出动画到 `shown`（0..1）。
+    fn set_shown(&mut self, shown: f32) {
+        if shown < 0.0f32 {
+            self.shown = 0.0f32
+            return
+        }
+        if shown > 1.0f32 {
+            self.shown = 1.0f32
+            return
+        }
+        self.shown = shown
+    }
+
+    /// 是否横向停靠（左/右）。
+    fn horizontal(&self): bool {
+        match self.side {
+            SheetSide::Left => { return true }
+            SheetSide::Right => { return true }
+            _ => { return false }
+        }
+    }
+
+    /// 未夹取的深度：显式指定优先，否则左/右 384、上/下 320。
+    fn depth(&self): f32 {
+        if self.size > 0.0f32 {
+            return self.size
+        }
+        if self.horizontal() {
+            return sheet_default_w()
+        }
+        return sheet_default_h()
+    }
+
+    /// 夹取后的深度：不超过窗口对应边长减去 48px 留白（至少 0）。
+    fn resolved_depth(&self): f32 {
+        let limit = if self.horizontal() {
+            self.window_w - sheet_margin()
+        } else {
+            self.window_h - sheet_margin()
+        }
+        return max_f(min_f(self.depth(), limit), 0.0f32)
+    }
+
+    /// 面板停靠时的 x。
+    fn panel_x(&self): f32 {
+        let depth = self.resolved_depth()
+        match self.side {
+            SheetSide::Left => { return sheet_gap() }
+            SheetSide::Right => { return self.window_w - depth - sheet_gap() }
+            _ => { return sheet_gap() }
+        }
+    }
+
+    /// 面板停靠时的 y。
+    fn panel_y(&self): f32 {
+        let depth = self.resolved_depth()
+        match self.side {
+            SheetSide::Top => { return sheet_gap() }
+            SheetSide::Bottom => { return self.window_h - depth - sheet_gap() }
+            _ => { return sheet_gap() }
+        }
+    }
+
+    /// 面板停靠时的宽度。
+    fn panel_w(&self): f32 {
+        if self.horizontal() {
+            return self.resolved_depth()
+        }
+        return max_f(self.window_w - 2.0f32 * sheet_gap(), 0.0f32)
+    }
+
+    /// 面板停靠时的高度。
+    fn panel_h(&self): f32 {
+        if self.horizontal() {
+            return max_f(self.window_h - 2.0f32 * sheet_gap(), 0.0f32)
+        }
+        return self.resolved_depth()
+    }
+
+    /// 滑入进度为 `shown` 时相对停靠位置的偏移：从窗口外滑入，0 时完全在窗外。
+    fn slide_offset(&self, shown: f32): f32 {
+        let away = 1.0f32 - shown
+        let travel = self.resolved_depth() + sheet_gap()
+        match self.side {
+            SheetSide::Left => { return -away * travel }
+            SheetSide::Top => { return -away * travel }
+            _ => { return away * travel }
+        }
+    }
+
+    /// 无障碍：面板角色名。
+    fn a11y_role(&self): str {
+        return "dialog"
+    }
+
+    /// 无障碍：面板由标题命名。
+    fn a11y_label(&self): str {
+        return self.title
+    }
+
+    /// 面板内容列的内边距。
+    fn padding(&self): f32 {
+        return sheet_padding()
+    }
+
+    /// 面板内容列底部 y（面板底边减去内边距）。
+    fn content_bottom(&self): f32 {
+        return self.panel_y() + self.panel_h() - sheet_padding()
+    }
+
+    /// spacer 把按钮推到内容列底部时，按钮底边到面板底边的距离（等于内边距）。
+    fn bottom_gap(&self): f32 {
+        return sheet_padding()
+    }
+
+    /// 点 (x, y) 是否落在面板内。
+    fn inside_panel(&self, x: f32, y: f32): bool {
+        let px = self.panel_x()
+        let py = self.panel_y()
+        return x >= px && x <= px + self.panel_w() && y >= py && y <= py + self.panel_h()
+    }
+
+    /// 点 (x, y) 是否落在遮罩上（面板外）。
+    fn on_scrim(&self, x: f32, y: f32): bool {
+        return !self.inside_panel(x, y)
+    }
+
+    /// 关闭面板（Escape、遮罩点击或自身按钮）：焦点归还给打开它的控件。
+    fn dismiss(&mut self) {
+        if !self.open {
+            return
+        }
+        self.open = false
+        self.shown = 0.0f32
+        self.closed_now = true
+        self.closed_count = self.closed_count + 1i64
+        self.focus_returned = true
+    }
+
+    /// Escape：打开时关闭并返回 true。
+    fn key_escape(&mut self): bool {
+        if !self.open {
+            return false
+        }
+        self.dismiss()
+        return true
+    }
+
+    /// 指针点击 (x, y)：打开时点在遮罩上关闭并返回 true；点在面板内由面板内容处理，返回 false。
+    fn click_at(&mut self, x: f32, y: f32): bool {
+        if !self.open {
+            return false
+        }
+        if self.inside_panel(x, y) {
+            return false
+        }
+        self.dismiss()
+        return true
+    }
+
+    /// 点面板自身的 "Done" 按钮：关闭并返回 true。
+    fn click_done(&mut self): bool {
+        if !self.open {
+            return false
+        }
+        self.dismiss()
+        return true
+    }
+
+    /// 面板打开时下层控件是否被遮罩挡住（收不到点击）。
+    fn blocks_underlying(&self): bool {
+        return self.open
+    }
+
+    /// 当前焦点所在：打开时在面板内，关闭后回到打开它的控件名。
+    fn focus_target(&self): str {
+        if self.open {
+            return self.title
+        }
+        if self.focus_returned {
+            return self.opener
+        }
+        return ""
+    }
+}

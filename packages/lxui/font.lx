@@ -353,10 +353,63 @@ pub fn squeezable(c: u32): bool {
     return (c >= 0x2018u32 && c <= 0x201Fu32) || (c >= 0x3001u32 && c <= 0x303Fu32) || (c >= 0xFF01u32 && c <= 0xFF0Fu32) || (c >= 0xFF1Au32 && c <= 0xFF1Fu32) || (c >= 0xFF3Bu32 && c <= 0xFF3Du32) || (c >= 0xFF5Bu32 && c <= 0xFF65u32)
 }
 
+/// 平台全角标点墨迹条目（em 单位，`x0 < x1` 且在 0..1 字格内）。
+pub copy struct PunctInkEntry {
+    pub c: u32,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+let mut punct_ink_table: Vec<PunctInkEntry> = Vec::new()
+
+/// 注册平台字体给出的全角标点墨迹水平范围（em 单位）；越界或 `x1 <= x0` 返回 false。
+/// 同码点覆盖旧条目；未注册的码点回退内置标点类别占位表。
+pub fn register_punct_ink(c: u32, x0: f32, x1: f32): bool {
+    if x0 < 0.0f32 || x1 > 1.0f32 || x1 <= x0 {
+        return false
+    }
+    let mut i: usize = 0
+    while i < punct_ink_table.len() {
+        if punct_ink_table[i].c == c {
+            let _ = punct_ink_table.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    punct_ink_table.push(PunctInkEntry { c: c, x0: x0, x1: x1 })
+    return true
+}
+
+/// 清空平台标点墨迹表（恢复内置占位墨迹范围）。
+pub fn clear_punct_ink_table() {
+    punct_ink_table.truncate(0)
+}
+
+/// 当前已注册的平台标点墨迹条目数。
+pub fn punct_ink_table_len(): i32 {
+    return punct_ink_table.len() as i32
+}
+
+fn platform_punct_ink(c: u32): (f32, f32) {
+    let mut i: usize = 0
+    while i < punct_ink_table.len() {
+        if punct_ink_table[i].c == c {
+            return (punct_ink_table[i].x0, punct_ink_table[i].x1)
+        }
+        i = i + 1
+    }
+    return (-1.0f32, -1.0f32)
+}
+
 /// 全角标点在 1em 字格内的墨迹水平范围 `(x0, x1)`（em 单位；未知返回 `(-1, -1)`）。
-/// 对齐 cpui `GlyphCache::blank` 的墨迹口径：点阵占位字形没有真实轮廓，按标点类别给出
-/// 墨迹范围，再由 `blank_of_ink` 用与 cpui `blank_of` 相同的 6% 阈值判定空白半边。
+/// 优先返回平台注册的墨迹范围；未注册时回退内置占位表——点阵占位字形没有真实轮廓，
+/// 按标点类别给出墨迹范围，再由 `blank_of_ink` 用与 cpui `blank_of` 相同的 6% 阈值
+/// 判定空白半边。
 pub fn punct_ink(c: u32): (f32, f32) {
+    let plat = platform_punct_ink(c)
+    if plat.0 >= 0.0f32 {
+        return plat
+    }
     if c == 0x2018u32 || c == 0x201Cu32 || c == 0xFF08u32 || c == 0x3008u32 || c == 0x300Au32 || c == 0x300Cu32 || c == 0x300Eu32 || c == 0x3010u32 || c == 0x3014u32 || c == 0x3016u32 || c == 0x3018u32 || c == 0x301Au32 || c == 0xFF3Bu32 || c == 0xFF5Bu32 {
         return (0.55f32, 0.95f32)
     }
@@ -453,10 +506,71 @@ fn is_kern_pair(a: u32, b: u32): bool {
     return false
 }
 
-/// ASCII 字偶间距（负数，物理像素）：经典成对字母如 AV/To/Wa 收紧字距。
+/// 平台字偶间距条目：`em` 为相对字号的比例（负值收紧，0 表示显式禁用该对的内置字距）。
+pub copy struct KernEntry {
+    pub a: u32,
+    pub b: u32,
+    pub em: f32,
+}
+
+let mut kern_table: Vec<KernEntry> = Vec::new()
+
+/// 注册平台字体给出的字偶间距（em 比例）；同码点对覆盖旧条目。
+/// 未注册的对回退内置经典成对表。
+pub fn register_kerning(a: u32, b: u32, em: f32): bool {
+    let mut i: usize = 0
+    while i < kern_table.len() {
+        if kern_table[i].a == a && kern_table[i].b == b {
+            let _ = kern_table.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    kern_table.push(KernEntry { a: a, b: b, em: em })
+    return true
+}
+
+/// 清空平台字偶间距表（恢复内置经典成对表）。
+pub fn clear_kerning_table() {
+    kern_table.truncate(0)
+}
+
+/// 当前已注册的平台字偶间距条目数。
+pub fn kerning_table_len(): i32 {
+    return kern_table.len() as i32
+}
+
+/// 该码点对是否有平台注册的字偶间距（含显式 0）。
+pub fn has_platform_kerning(a: u32, b: u32): bool {
+    let mut i: usize = 0
+    while i < kern_table.len() {
+        if kern_table[i].a == a && kern_table[i].b == b {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn platform_kerning(a: u32, b: u32): f32 {
+    let mut i: usize = 0
+    while i < kern_table.len() {
+        if kern_table[i].a == a && kern_table[i].b == b {
+            return kern_table[i].em
+        }
+        i = i + 1
+    }
+    return 0.0f32
+}
+
+/// 字偶间距（负数，物理像素）：优先使用平台注册的 kerning 表；未注册的对回退
+/// 内置经典成对表（AV/To/Wa 等收紧 -0.06em）。
 pub fn kern_between(a: str, b: str, size: f32, scale: f32): f32 {
     let ca = first_codepoint(a)
     let cb = first_codepoint(b)
+    if has_platform_kerning(ca, cb) {
+        return platform_kerning(ca, cb) * size * scale
+    }
     if is_kern_pair(ca, cb) {
         return -0.06f32 * size * scale
     }

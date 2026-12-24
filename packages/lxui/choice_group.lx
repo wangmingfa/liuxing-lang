@@ -1,0 +1,405 @@
+// 单选/切换/多选组状态机（对照 cpui radio_group.rs 与 toggle.rs 核心语义）：
+// 单选组（radio/segmented）点击保持已选项、方向键循环选择并跳过禁用/隐藏项；
+// 切换组（toggle_group）单选但可再次按下释放，方向键只移动焦点不按下；
+// 多选组（multi_toggle_group）按选择顺序记录已按下项；整组只有一个 Tab 停靠点。
+
+/// 组模式：单选（radio/segmented）、单选可释放（toggle_group）、多选（multi_toggle_group）。
+pub copy enum GroupMode {
+    Radio,
+    Toggle,
+    Multi,
+}
+
+/// 组内一项：标签、可选徽标、禁用与隐藏。
+pub struct GroupItem {
+    pub label: str,
+    pub badge: str,
+    pub disabled: bool,
+    pub hidden: bool,
+}
+
+pub struct ChoiceGroupState {
+    pub mode: GroupMode,
+    pub items: Vec<GroupItem>,
+    /// 单选/切换模式下选中的下标；-1 表示未选。
+    pub selected: i64,
+    /// 多选模式下各项是否按下。
+    pub pressed: Vec<bool>,
+    /// 多选模式下按下的下标（按选择顺序）。
+    pub order: Vec<usize>,
+    /// 键盘焦点下标；-1 表示无焦点。
+    pub focus: i64,
+    /// 选择变化次数（对齐 cpui changed 计数）。
+    pub changes: i64,
+    /// 最近一次激活的项；-1 表示无。
+    pub last_activated: i64,
+}
+
+fn copy_s(src: &str): str {
+    let mut out = ""
+    for ch in src.chars() {
+        let mut buf: Vec<u32> = Vec::new()
+        buf.push(ch as u32)
+        out = out + str::from_chars(buf)
+    }
+    return out
+}
+
+impl ChoiceGroupState {
+    fn new(mode: GroupMode): ChoiceGroupState {
+        return ChoiceGroupState {
+            mode: mode,
+            items: Vec::new(),
+            selected: -1i64,
+            pressed: Vec::new(),
+            order: Vec::new(),
+            focus: -1i64,
+            changes: 0i64,
+            last_activated: -1i64,
+        }
+    }
+
+    /// 追加一项，返回其下标。
+    fn add(&mut self, label: str): usize {
+        let index = self.items.len()
+        self.items.push(GroupItem { label: copy_s(&label), badge: "", disabled: false, hidden: false })
+        self.pressed.push(false)
+        return index
+    }
+
+    /// 追加带徽标的项。
+    fn add_badge(&mut self, label: str, badge: str): usize {
+        let index = self.items.len()
+        self.items.push(GroupItem { label: copy_s(&label), badge: copy_s(&badge), disabled: false, hidden: false })
+        self.pressed.push(false)
+        return index
+    }
+
+    fn is_radio(&self): bool {
+        return match self.mode {
+            GroupMode::Radio => true,
+            _ => false,
+        }
+    }
+
+    fn is_toggle(&self): bool {
+        return match self.mode {
+            GroupMode::Toggle => true,
+            _ => false,
+        }
+    }
+
+    fn is_multi(&self): bool {
+        return match self.mode {
+            GroupMode::Multi => true,
+            _ => false,
+        }
+    }
+
+    fn count(&self): usize {
+        return self.items.len()
+    }
+
+    fn disable(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.items[index].disabled = true
+        }
+    }
+
+    fn enable(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.items[index].disabled = false
+        }
+    }
+
+    fn hide(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.items[index].hidden = true
+        }
+    }
+
+    fn show(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.items[index].hidden = false
+        }
+    }
+
+    /// 该项是否可聚焦/可操作（未禁用且未隐藏）。
+    fn usable(&self, index: usize): bool {
+        if index >= self.items.len() {
+            return false
+        }
+        return !self.items[index].disabled && !self.items[index].hidden
+    }
+
+    /// 该项是否按下/选中。
+    fn is_pressed(&self, index: usize): bool {
+        if index >= self.items.len() {
+            return false
+        }
+        if self.is_multi() {
+            return self.pressed[index]
+        }
+        return self.selected == index as i64
+    }
+
+    /// 单选/切换模式当前选中下标（-1 未选）。
+    fn selected_index(&self): i64 {
+        return self.selected
+    }
+
+    /// 多选模式下已按下项的标签（按选择顺序）。
+    fn pressed_labels(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let mut i: usize = 0
+        while i < self.order.len() {
+            let idx = self.order[i]
+            if idx < self.items.len() {
+                out.push(copy_s(&self.items[idx].label))
+            }
+            i = i + 1
+        }
+        return out
+    }
+
+    /// 点击/激活一项：禁用或隐藏项无效；单选点已选项不报告变化；
+    /// 切换组再按已选项释放为未选；多选组切换按下态并维护选择顺序。
+    fn click(&mut self, index: usize): bool {
+        if !self.usable(index) {
+            return false
+        }
+        self.last_activated = index as i64
+        if self.is_radio() {
+            if self.selected == index as i64 {
+                return false
+            }
+            self.selected = index as i64
+            self.changes = self.changes + 1i64
+            return true
+        }
+        if self.is_toggle() {
+            if self.selected == index as i64 {
+                self.selected = -1i64
+            } else {
+                self.selected = index as i64
+            }
+            self.changes = self.changes + 1i64
+            return true
+        }
+        if self.pressed[index] {
+            self.pressed[index] = false
+            self.remove_order(index)
+        } else {
+            self.pressed[index] = true
+            self.order.push(index)
+        }
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    fn remove_order(&mut self, index: usize) {
+        let mut kept: Vec<usize> = Vec::new()
+        let mut i: usize = 0
+        while i < self.order.len() {
+            if self.order[i] != index {
+                kept.push(self.order[i])
+            }
+            i = i + 1
+        }
+        self.order = kept
+    }
+
+    /// 按当前模式把选中/按下值设为指定项（应用受控绑定，不记变化）。
+    fn set_selected(&mut self, index: i64) {
+        if self.is_multi() {
+            return
+        }
+        if index < 0i64 || index >= self.items.len() as i64 {
+            self.selected = -1i64
+        } else {
+            self.selected = index
+        }
+    }
+
+    /// 多选模式设置按下项（按给定顺序）。
+    fn set_pressed(&mut self, indices: Vec<usize>) {
+        if !self.is_multi() {
+            return
+        }
+        let mut i: usize = 0
+        while i < self.pressed.len() {
+            self.pressed[i] = false
+            i = i + 1
+        }
+        let mut kept: Vec<usize> = Vec::new()
+        let mut k: usize = 0
+        while k < indices.len() {
+            let idx = indices[k]
+            if idx < self.pressed.len() && !self.pressed[idx] {
+                self.pressed[idx] = true
+                kept.push(idx)
+            }
+            k = k + 1
+        }
+        self.order = kept
+    }
+
+    /// 整组唯一 Tab 停靠点：已选项（单选/切换）或首个已按下项（多选）可用时优先，
+    /// 否则退到首个可用项；无可用项返回 -1。
+    fn tab_stop(&self): i64 {
+        if self.is_multi() {
+            let mut i: usize = 0
+            while i < self.order.len() {
+                let idx = self.order[i]
+                if self.usable(idx) {
+                    return idx as i64
+                }
+                i = i + 1
+            }
+        } else if self.selected >= 0i64 && self.usable(self.selected as usize) {
+            return self.selected
+        }
+        return self.first_usable()
+    }
+
+    fn first_usable(&self): i64 {
+        let mut i: usize = 0
+        while i < self.items.len() {
+            if self.usable(i) {
+                return i as i64
+            }
+            i = i + 1
+        }
+        return -1i64
+    }
+
+    fn last_usable(&self): i64 {
+        let mut i: usize = self.items.len()
+        while i > 0usize {
+            i = i - 1usize
+            if self.usable(i) {
+                return i as i64
+            }
+        }
+        return -1i64
+    }
+
+    /// Tab 进入组：焦点落到停靠点。
+    fn focus_enter(&mut self): i64 {
+        self.focus = self.tab_stop()
+        return self.focus
+    }
+
+    /// 从 `from` 起按步进找下一个可用项（循环，跳过禁用/隐藏），找不到返回 -1。
+    fn next_usable(&self, from: usize, forward: bool): i64 {
+        let n = self.items.len()
+        if n == 0usize {
+            return -1i64
+        }
+        let mut step: usize = 0usize
+        while step < n {
+            let idx = if forward {
+                (from + 1usize + step) % n
+            } else {
+                (from + n - 1usize - step) % n
+            }
+            if self.usable(idx) {
+                return idx as i64
+            }
+            step = step + 1usize
+        }
+        return -1i64
+    }
+
+    /// 方向键移动：单选组同时选中新项；切换/多选组只移动焦点不按下。
+    fn move_focus(&mut self, forward: bool): i64 {
+        if self.focus < 0i64 {
+            self.focus = self.tab_stop()
+            return self.focus
+        }
+        let from = self.focus as usize
+        let to = self.next_usable(from, forward)
+        if to < 0i64 {
+            return self.focus
+        }
+        self.focus = to
+        if self.is_radio() {
+            self.select_from_key(to as usize)
+        }
+        return self.focus
+    }
+
+    fn select_from_key(&mut self, index: usize) {
+        if self.selected != index as i64 {
+            self.selected = index as i64
+            self.last_activated = index as i64
+            self.changes = self.changes + 1i64
+        }
+    }
+
+    fn key_right(&mut self): i64 {
+        return self.move_focus(true)
+    }
+
+    fn key_down(&mut self): i64 {
+        return self.move_focus(true)
+    }
+
+    fn key_left(&mut self): i64 {
+        return self.move_focus(false)
+    }
+
+    fn key_up(&mut self): i64 {
+        return self.move_focus(false)
+    }
+
+    /// Home：首个可用项（单选组同时选中）。
+    fn key_home(&mut self): i64 {
+        let to = self.first_usable()
+        if to < 0i64 {
+            return self.focus
+        }
+        self.focus = to
+        if self.is_radio() {
+            self.select_from_key(to as usize)
+        }
+        return self.focus
+    }
+
+    /// End：末个可用项（单选组同时选中）。
+    fn key_end(&mut self): i64 {
+        let to = self.last_usable()
+        if to < 0i64 {
+            return self.focus
+        }
+        self.focus = to
+        if self.is_radio() {
+            self.select_from_key(to as usize)
+        }
+        return self.focus
+    }
+
+    /// Space/Enter：激活当前焦点项（切换/多选按下，单选保持）。
+    fn key_activate(&mut self): bool {
+        if self.focus < 0i64 {
+            return false
+        }
+        let at = self.focus as usize
+        return self.click(at)
+    }
+
+    /// 组的无障碍/描述标签（aria_label 由调用方保存，这里提供便捷存取）。
+    fn item_label(&self, index: usize): str {
+        if index >= self.items.len() {
+            return ""
+        }
+        return self.items[index].label
+    }
+
+    fn item_badge(&self, index: usize): str {
+        if index >= self.items.len() {
+            return ""
+        }
+        return self.items[index].badge
+    }
+}

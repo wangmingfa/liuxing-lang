@@ -1,0 +1,83 @@
+// lxui 阶段 8 测试移植：行高统一与线宽缩放状态机
+// （对照 cpui design.rs：rows_take_the_row_height / lines_of_one_width_are_as_thick_wherever_they_are）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_design/main.lx
+
+use lxui::design::design_row_height
+use lxui::design::line_thickness
+use lxui::design::new_line_state
+use lxui::design::new_row_height_state
+use lxui::design::LineState
+use lxui::design::RowHeightState
+use lxui::design::RowKind
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("design check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 侧栏/树/折叠/手风琴/表格/选择选项/菜单/列表的行高统一取主题 row_height。
+    let row = design_row_height()
+    let rh = new_row_height_state(row)
+    check(rh.row_height() == row, "theme row height is used")
+    check(rh.height_for(RowKind::Sidebar) == row, "sidebar row height")
+    check(rh.height_for(RowKind::Tree) == row, "tree row height")
+    check(rh.height_for(RowKind::Collapsible) == row, "collapsible row height")
+    check(rh.height_for(RowKind::Accordion) == row, "accordion row height")
+    check(rh.height_for(RowKind::Table) == row, "table row height")
+    check(rh.height_for(RowKind::SelectOption) == row, "select option row height")
+    check(rh.height_for(RowKind::Menu) == row, "menu row height")
+    check(rh.height_for(RowKind::List) == row, "list row height")
+    check(rh.heights().len() == 8usize, "eight row kinds")
+    check(rh.all_equal(), "all rows share one height")
+    let mut rh2 = new_row_height_state(30.0f32)
+    check(rh2.all_equal() && rh2.height_for(RowKind::Table) == 30.0f32, "custom row height applies to all")
+
+    // 2. 同宽线条在各缩放下的厚度一致：1.0/1.25/1.5/1.75 为 1px，2.0 为 2px。
+    let mut line = new_line_state(1.0f32)
+    check(line.width() == 1.0f32 && line.scale() == 1.0f32, "default width and scale")
+    check(line.thickness() == 1.0f32, "1px at scale 1.0")
+    line.set_scale(1.25f32)
+    check(line.thickness() == 1.0f32, "1px at scale 1.25")
+    line.set_scale(1.5f32)
+    check(line.thickness() == 1.0f32, "1px at scale 1.5")
+    line.set_scale(1.75f32)
+    check(line.thickness() == 1.0f32, "1px at scale 1.75")
+    line.set_scale(2.0f32)
+    check(line.thickness() == 2.0f32, "2px at scale 2.0")
+    check(line.thickness_at(1.0f32) == 1.0f32, "thickness_at 1.0")
+    check(line.thickness_at(1.5f32) == 1.0f32, "thickness_at 1.5")
+    check(line.thickness_at(2.0f32) == 2.0f32, "thickness_at 2.0")
+
+    // 15 条同宽线（方框边、圆角框边、分隔线）在同一缩放下厚度一致。
+    let scales: Vec<f32> = Vec::new()
+    let mut ss = scales
+    ss.push(1.0f32)
+    ss.push(1.25f32)
+    ss.push(1.5f32)
+    ss.push(1.75f32)
+    ss.push(2.0f32)
+    let mut i = 0usize
+    while i < ss.len() {
+        let s = ss[i]
+        line.set_scale(s)
+        check(line.uniform(15i64), "15 lines share one thickness")
+        let rs = line.runs(15i64)
+        let want = if s == 2.0f32 { 2.0f32 } else { 1.0f32 }
+        check(rs.len() == 15usize && rs[0] == want && rs[14] == want, "line thickness matches scale")
+        i = i + 1usize
+    }
+
+    // 更宽与更细的线：floor 且至少 1px。
+    let mut thick = new_line_state(2.0f32)
+    check(thick.thickness() == 2.0f32, "2px line at scale 1.0")
+    thick.set_scale(1.5f32)
+    check(thick.thickness() == 3.0f32, "2px line at scale 1.5 is 3px")
+    let thin = new_line_state(0.5f32)
+    check(thin.thickness() == 1.0f32, "half-pixel line stays 1px")
+    check(line_thickness(1.0f32, 1.75f32) == 1.0f32, "helper floors 1.75")
+    check(line_thickness(1.0f32, 2.0f32) == 2.0f32, "helper rounds 2.0 to 2")
+
+    println("design=ok")
+}

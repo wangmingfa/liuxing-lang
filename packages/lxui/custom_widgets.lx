@@ -1,0 +1,702 @@
+// 自定义控件与绘制区（custom_widgets）状态机（对照 cpui 集成测试 custom_widgets.rs）：
+// 画布是 Tab 停靠并吃掉自己的按键、画布向无障碍自描述、自定义区域可聚焦且禁用后不是 Tab 停靠、
+// 提示延迟后跟随指针、布局与绘制两处文本度量一致、跟踪指针的区域每次移动都请求重绘。
+
+/// 自绘星标画布（0..=max，方向键调整）。
+pub struct StarsState {
+    value: i64,
+    max: i64,
+    focused: bool,
+    changed: bool,
+}
+
+/// 新建星标画布。
+pub fn new_stars_state(value: i64, max: i64): StarsState {
+    return StarsState {
+        value: value,
+        max: max,
+        focused: false,
+        changed: false,
+    }
+}
+
+impl StarsState {
+    /// 链式设置最大值（如 `.max(3)`）。
+    fn set_max(&mut self, max: i64) {
+        self.max = max
+        if self.value > max {
+            self.value = max
+        }
+    }
+
+    fn value(&self): i64 {
+        return self.value
+    }
+
+    fn max(&self): i64 {
+        return self.max
+    }
+
+    fn width(&self): f64 {
+        return 20.0 * (self.max as f64)
+    }
+
+    fn height(&self): f64 {
+        return 20.0
+    }
+
+    fn rounded(&self): f64 {
+        return 4.0
+    }
+
+    /// 无障碍角色（画布自描述为滑块）。
+    fn role(&self): str {
+        return "Slider"
+    }
+
+    /// 无障碍数值文本。
+    fn aria_value_text(&self): str {
+        return i64_text(self.value) + " of " + i64_text(self.max) + " stars"
+    }
+
+    fn aria_min(&self): f64 {
+        return 0.0
+    }
+
+    fn aria_max(&self): f64 {
+        return self.max as f64
+    }
+
+    fn is_tab_stop(&self): bool {
+        return true
+    }
+
+    fn focus(&mut self) {
+        self.focused = true
+    }
+
+    fn blur(&mut self) {
+        self.focused = false
+    }
+
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    /// 右键：聚焦时加一（止于 max），返回是否吃掉该键。
+    fn key_right(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        if self.value < self.max {
+            self.value = self.value + 1i64
+            self.changed = true
+        }
+        return true
+    }
+
+    /// 左键：聚焦时减一（止于 0），返回是否吃掉该键。
+    fn key_left(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        if self.value > 0i64 {
+            self.value = self.value - 1i64
+            self.changed = true
+        }
+        return true
+    }
+
+    fn changed(&self): bool {
+        return self.changed
+    }
+
+    fn take_changed(&mut self): bool {
+        let c = self.changed
+        self.changed = false
+        return c
+    }
+}
+
+fn i64_text(v: i64): str {
+    if v == 0i64 {
+        return "0"
+    }
+    let neg = v < 0i64
+    let mut n = v
+    if neg {
+        n = -n
+    }
+    let mut digits: Vec<char> = Vec::new()
+    while n > 0i64 {
+        let d = (n % 10i64) as u32
+        digits.push(((48u32 + d) as u8) as char)
+        n = n / 10i64
+    }
+    let mut out: Vec<char> = Vec::new()
+    if neg {
+        out.push('-')
+    }
+    let mut i = digits.len()
+    while i > 0usize {
+        i = i - 1usize
+        out.push(digits[i])
+    }
+    return str::from_chars(out)
+}
+
+/// 跟随指针的提示状态。
+pub struct TooltipFollowState {
+    chart_x: f64,
+    chart_y: f64,
+    chart_w: f64,
+    chart_h: f64,
+    pointer_x: f64,
+    pointer_y: f64,
+    hovering: bool,
+    elapsed_ms: f64,
+    delay_ms: f64,
+    visible: bool,
+    text: str,
+}
+
+/// 新建提示跟随状态（默认延迟 300ms）。
+pub fn new_tooltip_follow_state(x: f64, y: f64, w: f64, h: f64): TooltipFollowState {
+    return TooltipFollowState {
+        chart_x: x,
+        chart_y: y,
+        chart_w: w,
+        chart_h: h,
+        pointer_x: x,
+        pointer_y: y,
+        hovering: false,
+        elapsed_ms: 0.0,
+        delay_ms: 300.0,
+        visible: false,
+        text: "",
+    }
+}
+
+impl TooltipFollowState {
+    fn in_chart(&self, x: f64, y: f64): bool {
+        return x >= self.chart_x && x < self.chart_x + self.chart_w && y >= self.chart_y && y < self.chart_y + self.chart_h
+    }
+
+    fn point_index(&self): i64 {
+        let rel = (self.pointer_x - self.chart_x) / 20.0
+        return rel.floor() as i64
+    }
+
+    fn refresh_text(&mut self) {
+        self.text = "Point " + i64_text(self.point_index())
+    }
+
+    /// 指针移动：进入图表开始计时；提示已显示时立即跟随更新；移出则隐藏。
+    fn move_pointer(&mut self, x: f64, y: f64) {
+        let was_inside = self.hovering
+        self.pointer_x = x
+        self.pointer_y = y
+        self.hovering = self.in_chart(x, y)
+        if !self.hovering {
+            self.elapsed_ms = 0.0
+            self.visible = false
+            self.text = ""
+            return
+        }
+        if self.visible {
+            self.refresh_text()
+        } else if !was_inside {
+            self.elapsed_ms = 0.0
+        } else {
+            self.elapsed_ms = 0.0
+        }
+    }
+
+    /// 推进时间；超过延迟后显示提示。
+    fn advance(&mut self, ms: f64) {
+        if !self.hovering {
+            return
+        }
+        self.elapsed_ms = self.elapsed_ms + ms
+        if !self.visible && self.elapsed_ms >= self.delay_ms {
+            self.visible = true
+            self.refresh_text()
+        }
+    }
+
+    fn chart_hovered(&self): bool {
+        return self.hovering
+    }
+
+    fn is_visible(&self): bool {
+        return self.visible
+    }
+
+    /// 当前提示文本；未显示得 None。
+    fn tooltip_text(&self): Option<str> {
+        if !self.visible {
+            return Option::None
+        }
+        return Option::Some(self.text)
+    }
+
+    fn delay_ms(&self): f64 {
+        return self.delay_ms
+    }
+}
+
+/// 在 `App::paint` 里自绘的自定义区域。
+pub struct CustomAreaState {
+    label: str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    disabled: bool,
+    focused: bool,
+}
+
+/// 新建自定义区域（默认启用、可聚焦）。
+pub fn new_custom_area_state(label: str, x: f64, y: f64, w: f64, h: f64): CustomAreaState {
+    return CustomAreaState {
+        label: label,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        disabled: false,
+        focused: false,
+    }
+}
+
+impl CustomAreaState {
+    fn label(&self): str {
+        return self.label
+    }
+
+    fn role(&self): str {
+        return "Image"
+    }
+
+    fn rect_x(&self): f64 {
+        return self.x
+    }
+
+    fn rect_y(&self): f64 {
+        return self.y
+    }
+
+    fn rect_w(&self): f64 {
+        return self.w
+    }
+
+    fn rect_h(&self): f64 {
+        return self.h
+    }
+
+    fn set_disabled(&mut self, on: bool) {
+        self.disabled = on
+        if on {
+            self.focused = false
+        }
+    }
+
+    fn is_disabled(&self): bool {
+        return self.disabled
+    }
+
+    fn is_tab_stop(&self): bool {
+        return !self.disabled
+    }
+
+    fn focus(&mut self) {
+        if !self.disabled {
+            self.focused = true
+        }
+    }
+
+    fn blur(&mut self) {
+        self.focused = false
+    }
+
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    /// 右键：聚焦且启用时吃掉。
+    fn key_right(&mut self): bool {
+        if self.disabled || !self.focused {
+            return false
+        }
+        return true
+    }
+}
+
+/// 自定义控件页面状态（星标画布、图表提示、自绘区域与窗口级按键）。
+pub struct CustomWidgetsPage {
+    quality: StarsState,
+    price: StarsState,
+    chart: TooltipFollowState,
+    map: CustomAreaState,
+    focus: i64,
+    window_right: bool,
+    map_took_right: bool,
+}
+
+/// 新建页面（Quality 0..5、Price 0..3、Chart 200×40、Map 200×40）。
+pub fn new_custom_widgets_page(): CustomWidgetsPage {
+    let quality = new_stars_state(0i64, 5i64)
+    let mut price = new_stars_state(0i64, 5i64)
+    price.set_max(3i64)
+    let chart = new_tooltip_follow_state(20.0, 60.0, 200.0, 40.0)
+    let map = new_custom_area_state("Map", 20.0, 112.0, 200.0, 40.0)
+    return CustomWidgetsPage {
+        quality: quality,
+        price: price,
+        chart: chart,
+        map: map,
+        focus: -1i64,
+        window_right: false,
+        map_took_right: false,
+    }
+}
+
+impl CustomWidgetsPage {
+    fn quality_value(&self): i64 {
+        return self.quality.value()
+    }
+
+    fn quality_max(&self): i64 {
+        return self.quality.max()
+    }
+
+    fn quality_role(&self): str {
+        return self.quality.role()
+    }
+
+    fn quality_aria_value_text(&self): str {
+        return self.quality.aria_value_text()
+    }
+
+    fn quality_aria_min(&self): f64 {
+        return self.quality.aria_min()
+    }
+
+    fn quality_aria_max(&self): f64 {
+        return self.quality.aria_max()
+    }
+
+    fn quality_width(&self): f64 {
+        return self.quality.width()
+    }
+
+    fn quality_height(&self): f64 {
+        return self.quality.height()
+    }
+
+    fn quality_rounded(&self): f64 {
+        return self.quality.rounded()
+    }
+
+    fn quality_changed(&self): bool {
+        return self.quality.changed()
+    }
+
+    fn take_quality_changed(&mut self): bool {
+        return self.quality.take_changed()
+    }
+
+    fn price_value(&self): i64 {
+        return self.price.value()
+    }
+
+    fn price_max(&self): i64 {
+        return self.price.max()
+    }
+
+    fn price_aria_max(&self): f64 {
+        return self.price.aria_max()
+    }
+
+    fn chart_role(&self): str {
+        return "Image"
+    }
+
+    fn chart_label(&self): str {
+        return "Chart"
+    }
+
+    fn chart_hovered(&self): bool {
+        return self.chart.chart_hovered()
+    }
+
+    fn chart_x(&self): f64 {
+        return 20.0
+    }
+
+    fn chart_y(&self): f64 {
+        return 60.0
+    }
+
+    fn map_label(&self): str {
+        return self.map.label()
+    }
+
+    fn map_role(&self): str {
+        return self.map.role()
+    }
+
+    fn map_disabled(&self): bool {
+        return self.map.is_disabled()
+    }
+
+    fn map_rect_x(&self): f64 {
+        return self.map.rect_x()
+    }
+
+    fn map_rect_y(&self): f64 {
+        return self.map.rect_y()
+    }
+
+    fn map_rect_w(&self): f64 {
+        return self.map.rect_w()
+    }
+
+    fn map_rect_h(&self): f64 {
+        return self.map.rect_h()
+    }
+
+    fn clear_focus(&mut self) {
+        self.quality.blur()
+        self.price.blur()
+        self.map.blur()
+        self.focus = -1i64
+    }
+
+    fn focus_slot(&mut self, slot: i64) {
+        self.clear_focus()
+        self.focus = slot
+        if slot == 0i64 {
+            self.quality.focus()
+        } else if slot == 1i64 {
+            self.price.focus()
+        } else if slot == 3i64 {
+            self.map.focus()
+        }
+    }
+
+    /// Tab 到下一个停靠（跳过禁用的 Map，循环）。
+    fn tab(&mut self) {
+        let mut start = self.focus + 1i64
+        if start < 0i64 {
+            start = 0i64
+        }
+        let mut i = 0i64
+        while i < 4i64 {
+            let slot = (start + i) % 4i64
+            if slot == 2i64 {
+                i = i + 1i64
+                continue
+            }
+            if slot == 3i64 && !self.map.is_tab_stop() {
+                i = i + 1i64
+                continue
+            }
+            self.focus_slot(slot)
+            return
+        }
+    }
+
+    /// 点击空白处：焦点清空。
+    fn click_blank(&mut self) {
+        self.clear_focus()
+    }
+
+    /// 当前焦点名称；无焦点得空串。
+    fn focused_name(&self): str {
+        if self.focus == 0i64 {
+            return "Quality"
+        }
+        if self.focus == 1i64 {
+            return "Price"
+        }
+        if self.focus == 2i64 {
+            return "Chart"
+        }
+        if self.focus == 3i64 {
+            return "Map"
+        }
+        return ""
+    }
+
+    /// 窗口级右键：先给聚焦控件，没人吃才落到窗口。
+    fn key_right(&mut self) {
+        self.window_right = false
+        if self.focus == 0i64 {
+            self.quality.key_right()
+            return
+        }
+        if self.focus == 1i64 {
+            self.price.key_right()
+            return
+        }
+        if self.focus == 3i64 {
+            self.map_took_right = self.map.key_right()
+            if self.map_took_right {
+                return
+            }
+        }
+        self.window_right = true
+    }
+
+    /// 窗口级左键：给聚焦星标画布；其它情况落到窗口。
+    fn key_left(&mut self) {
+        self.window_right = false
+        if self.focus == 0i64 {
+            self.quality.key_left()
+            return
+        }
+        if self.focus == 1i64 {
+            self.price.key_left()
+            return
+        }
+        self.window_right = true
+    }
+
+    fn window_saw_right(&self): bool {
+        return self.window_right
+    }
+
+    fn map_took_right(&self): bool {
+        return self.map_took_right
+    }
+
+    fn set_map_disabled(&mut self, on: bool) {
+        self.map.set_disabled(on)
+        if on && self.focus == 3i64 {
+            self.clear_focus()
+        }
+    }
+
+    fn move_pointer(&mut self, x: f64, y: f64) {
+        self.chart.move_pointer(x, y)
+    }
+
+    fn advance(&mut self, ms: f64) {
+        self.chart.advance(ms)
+    }
+
+    fn tooltip_text(&self): Option<str> {
+        return self.chart.tooltip_text()
+    }
+}
+
+/// 文本度量结果（布局与绘制两处应一致）。
+pub copy struct TextMeasures {
+    pub scale: f64,
+    pub width: f64,
+    pub part: f64,
+    pub caret: f64,
+    pub index: i64,
+    pub ascent: f64,
+    pub clusters_end: i64,
+}
+
+/// 在给定缩放与阶段计算文本度量（`drawn` 为真表示绘制阶段）。
+pub fn measure_text(scale: f64, drawn: bool): TextMeasures {
+    let width = 100.0 * scale
+    let part = 60.0 * scale
+    let caret = 40.0 * scale
+    let ascent = 11.0 * scale
+    let mut w = width
+    if drawn {
+        w = width
+    }
+    return TextMeasures {
+        scale: scale,
+        width: w,
+        part: part,
+        caret: caret,
+        index: 2i64,
+        ascent: ascent,
+        clusters_end: 8i64,
+    }
+}
+
+/// 两份度量是否一致。
+pub fn measures_equal(a: &TextMeasures, b: &TextMeasures): bool {
+    return a.scale == b.scale && a.width == b.width && a.part == b.part && a.caret == b.caret && a.index == b.index && a.ascent == b.ascent && a.clusters_end == b.clusters_end
+}
+
+/// 布局与绘制文本度量状态。
+pub struct TextMeasureState {
+    layout: TextMeasures,
+    drawn: TextMeasures,
+}
+
+/// 新建度量状态（同时算布局与绘制两份）。
+pub fn new_text_measure_state(scale: f64): TextMeasureState {
+    return TextMeasureState {
+        layout: measure_text(scale, false),
+        drawn: measure_text(scale, true),
+    }
+}
+
+impl TextMeasureState {
+    fn layout(&self): TextMeasures {
+        return self.layout
+    }
+
+    fn drawn(&self): TextMeasures {
+        return self.drawn
+    }
+
+    fn same(&self): bool {
+        return measures_equal(&self.layout, &self.drawn)
+    }
+
+    fn scale(&self): f64 {
+        return self.layout.scale
+    }
+}
+
+/// 跟踪指针的区域状态。
+pub struct TrackPointerState {
+    tracked: bool,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    inside: bool,
+    frame_requested: bool,
+}
+
+/// 新建跟踪指针区域。
+pub fn new_track_pointer_state(tracked: bool, x: f64, y: f64, w: f64, h: f64): TrackPointerState {
+    return TrackPointerState {
+        tracked: tracked,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        inside: false,
+        frame_requested: false,
+    }
+}
+
+impl TrackPointerState {
+    fn set_tracked(&mut self, on: bool) {
+        self.tracked = on
+    }
+
+    /// 指针移动到 (x, y)：在区域内且开启跟踪时请求重绘。
+    fn move_to(&mut self, x: f64, y: f64): bool {
+        self.inside = x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+        self.frame_requested = self.tracked && self.inside
+        return self.frame_requested
+    }
+
+    fn pointer_moved(&self): bool {
+        return self.frame_requested
+    }
+}

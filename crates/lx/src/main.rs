@@ -211,6 +211,22 @@ lx — Liuxing 编译器（流星）
   reference [-o <输出.md>] [--check]
         从 core/*.lx 与 sema.rs 生成完整参考手册（默认 docs/tutorial/22.reference.md）
         API 表自动抽取；--check 只比对不写文件（内容不一致退出码 1）
+  bench <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--ignored]
+        [--samples N] [--warmup-ms N] [--sample-ms N] [--verbose]
+        [--json <路径>] [--save-baseline <路径>] [--baseline <路径>] [--threshold <百分比>] [--allocs]
+        运行标了 `#[bench]` 的函数；每个 `#[bench]` 单独起进程，默认 `LX_OPT_LEVEL=2`（显式设置优先）
+        每个 bench 用 `b.bench(“名字”, ...)` 登记一项或多项，`lx bench` 汇总成一张表
+        目录展开/过滤/`--list`/`--ignored`/`-j` 语义同 `lx test`；并行时输出仍按声明顺序重放
+        --samples N      采样批数，默认 10（对应 `LX_BENCH_SAMPLES`）
+        --warmup-ms N    稳定热身毫秒数，默认 100（对应 `LX_BENCH_WARMUP_MS`）
+        --sample-ms N    单批采样目标毫秒数，默认 50（对应 `LX_BENCH_SAMPLE_MS`）
+        --verbose        表格追加 median / MAD / IQR 列
+        --allocs         额外统计每迭代分配次数（需平台支持 `alloc_count`）
+        --json <路径>    把本次结果写成 JSON 数组
+        --save-baseline <路径>  把本次 JSON 存作基线（格式同 `--json`）
+        --baseline <路径>       与基线按 name 对齐比较 median_ns，结果表加 change 列
+        --threshold <百分比>    配合 `--baseline`：变慢超过该百分比时退出码非 0（如 `5` 表示 5%）
+        `lx bench` 先编译再运行，编译阶段较慢时会先在 stderr 打印进度
   test  <文件.lx|目录>... [-j N] [--filter <子串>] [--list] [--update]
         运行标了 `#[test]` 的函数；每个测试单独起进程，`assert`/`panic` 失败互不影响
         `///` / `//!` 注释里的 ```lx 块也当测试跑（`no-run` 跳过、`should-fail` 反向判）
@@ -316,6 +332,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("run") => ExitCode::from(run_cmd(&args[1..])),
         Some("target") => ExitCode::from(target_cmd(&args[1..])),
         Some("fmt") => ExitCode::from(fmt_cmd(&args[1..])),
+        Some("bench") => ExitCode::from(bench_cmd(&args[1..])),
         Some("test") => ExitCode::from(test_cmd(&args[1..])),
         Some("new") => ExitCode::from(newpkg::run(&args[1..])),
         Some("doc") => ExitCode::from(docgen::run(&args[1..])),
@@ -5268,6 +5285,1019 @@ fn collect_tests_in(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<T
             _ => {}
         }
     }
+}
+
+// ===========================================================================
+// `lx bench`：收集 #[bench] → 驱动编译 → 一 bench 一进程 → 汇总表格 / JSON
+// ===========================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BenchInfo {
+    name: String,
+    ignored: bool,
+}
+
+/// 递归收集 `#[bench]` 自由函数，名字带模块路径（与 `collect_tests` 同口径）。
+fn collect_benches(items: &[ast::Item]) -> Vec<BenchInfo> {
+    fn walk(items: &[ast::Item], path: &mut Vec<String>, out: &mut Vec<BenchInfo>) {
+        for it in items {
+            match it {
+                ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name == "bench") => {
+                    let mut segs = path.clone();
+                    segs.push(f.name.clone());
+                    out.push(BenchInfo {
+                        name: segs.join("::"),
+                        ignored: f.attrs.iter().any(|a| a.name == "ignore"),
+                    });
+                }
+                ast::Item::Mod(m) => {
+                    if let Some(inner) = &m.items {
+                        path.push(m.name.clone());
+                        walk(inner, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
+fn bench_list_line(b: &BenchInfo) -> String {
+    let extra = if b.ignored { "（忽略）" } else { "" };
+    format!("{}: bench{extra}", b.name)
+}
+
+enum BenchPrepared {
+    Ready {
+        path: String,
+        exe: std::path::PathBuf,
+        benches: Vec<BenchInfo>,
+        stderr: String,
+        cleanup: Vec<std::path::PathBuf>,
+    },
+    Quiet {
+        stdout: String,
+        stderr: String,
+        ignored: usize,
+    },
+    Failed {
+        stdout: String,
+        stderr: String,
+        rc: u8,
+        cleanup: Vec<std::path::PathBuf>,
+    },
+}
+
+#[derive(Default)]
+struct BenchOpts {
+    samples: Option<u64>,
+    warmup_ms: Option<u64>,
+    sample_ms: Option<u64>,
+    verbose: bool,
+    allocs: bool,
+}
+
+struct BenchRow {
+    name: String,
+    samples: i64,
+    iters: i64,
+    mean_ns: f64,
+    stddev_ns: f64,
+    min_ns: f64,
+    max_ns: f64,
+    median_ns: f64,
+    mad_ns: f64,
+    q1_ns: f64,
+    q3_ns: f64,
+    throughput: Option<(f64, String)>,
+    allocs_per_iter: Option<f64>,
+    /// 子进程写出的原始 JSON 对象行（`--json` / `--save-baseline` 原样复用）
+    raw: String,
+}
+
+struct BenchOutcome {
+    ok: bool,
+    rows: Vec<BenchRow>,
+    stderr: String,
+    stdout: String,
+}
+
+fn bench_json_f64(j: &lsp::Json) -> Option<f64> {
+    match j {
+        lsp::Json::Num(s) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_bench_row(line: &str) -> Option<BenchRow> {
+    let j = lsp::json_parse(line).ok()?;
+    let name = j.get("name")?.as_str()?.to_string();
+    let num = |k: &str| j.get(k).and_then(bench_json_f64);
+    let throughput = match (
+        j.get("throughput_value").and_then(bench_json_f64),
+        j.get("throughput_unit").and_then(|x| x.as_str()),
+    ) {
+        (Some(v), Some(u)) => Some((v, u.to_string())),
+        _ => None,
+    };
+    Some(BenchRow {
+        name,
+        samples: j.get("samples")?.as_i64()?,
+        iters: j.get("iters")?.as_i64()?,
+        mean_ns: num("mean_ns")?,
+        stddev_ns: num("stddev_ns")?,
+        min_ns: num("min_ns")?,
+        max_ns: num("max_ns")?,
+        median_ns: num("median_ns")?,
+        mad_ns: num("mad_ns")?,
+        q1_ns: num("q1_ns")?,
+        q3_ns: num("q3_ns")?,
+        throughput,
+        allocs_per_iter: j.get("allocs_per_iter").and_then(bench_json_f64),
+        raw: line.trim().to_string(),
+    })
+}
+
+/// 显示宽度：CJK 全角字符按 2 列算，其余按 1 列（与终端近似对齐）。
+fn bench_disp_width(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let u = c as u32;
+            if (0x1100..=0x115F).contains(&u)
+                || (0x2E80..=0xA4CF).contains(&u)
+                || (0xAC00..=0xD7A3).contains(&u)
+                || (0xF900..=0xFAFF).contains(&u)
+                || (0xFE30..=0xFE4F).contains(&u)
+                || (0xFF00..=0xFF60).contains(&u)
+                || (0xFFE0..=0xFFE6).contains(&u)
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+fn bench_pad(s: &str, width: usize) -> String {
+    let w = bench_disp_width(s);
+    if w >= width {
+        s.to_string()
+    } else {
+        format!("{}{}", s, " ".repeat(width - w))
+    }
+}
+
+fn bench_fmt_ns(v: f64) -> String {
+    if v >= 1_000_000_000.0 {
+        format!("{:.2} s", v / 1_000_000_000.0)
+    } else if v >= 1_000_000.0 {
+        format!("{:.2} ms", v / 1_000_000.0)
+    } else if v >= 1000.0 {
+        format!("{:.2} µs", v / 1000.0)
+    } else {
+        format!("{:.2} ns", v)
+    }
+}
+
+fn bench_fmt_rate(v: f64, unit: &str) -> String {
+    if unit == "MiB/s" {
+        return format!("{:.2} MiB/s", v);
+    }
+    if v >= 1_000_000_000.0 {
+        format!("{:.2} Gops/s", v / 1_000_000_000.0)
+    } else if v >= 1_000_000.0 {
+        format!("{:.2} Mops/s", v / 1_000_000.0)
+    } else if v >= 1000.0 {
+        format!("{:.2} kops/s", v / 1000.0)
+    } else {
+        format!("{:.2} ops/s", v)
+    }
+}
+
+fn bench_fmt_change(pct: f64) -> String {
+    if pct > 0.0 {
+        format!("+{:.2}%", pct)
+    } else {
+        format!("{:.2}%", pct)
+    }
+}
+
+/// 基准子进程的优化级别：未设置 `LX_OPT_LEVEL` 时补默认 O2（与 `lx build` 默认 O1 不同）。
+fn bench_opt_level() -> (&'static str, &'static str) {
+    match std::env::var("LX_OPT_LEVEL").as_deref() {
+        Ok("0") => ("0", "-O0"),
+        Ok("2") => ("2", "-O2"),
+        Ok("3") => ("3", "-O3"),
+        Ok("s") => ("s", "-Os"),
+        Ok(_) => ("1", "-O1"),
+        Err(_) => ("2", "-O2"),
+    }
+}
+
+fn bench_build_spec() -> BuildSpec {
+    let (_, flag) = bench_opt_level();
+    BuildSpec::default_for(flag, Target::resolve(None))
+}
+
+fn prepare_bench_file(
+    path: &str,
+    filter: Option<&str>,
+    list: bool,
+    ignored_only: bool,
+    idx: usize,
+) -> BenchPrepared {
+    let failed = |stderr: String, rc: u8| BenchPrepared::Failed {
+        stdout: String::new(),
+        stderr,
+        rc,
+        cleanup: Vec::new(),
+    };
+    let quiet = |stdout: String, stderr: String, ignored: usize| BenchPrepared::Quiet {
+        stdout,
+        stderr,
+        ignored,
+    };
+    if is_markdown(path) {
+        return failed(
+            format!("error: `bench` 不支持 Markdown 文件（{path}）\n"),
+            2,
+        );
+    }
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => return failed(format!("error: 无法读取 `{path}`: {e}\n"), 2),
+    };
+    // 白盒文件（`X_wbtest.lx`）拼进 `mod X`，与 `lx test` 同口径
+    let mut extras: Vec<module::ExtraPart> = Vec::new();
+    let raw = match whitebox_module(path) {
+        None => raw,
+        Some(module_name) => {
+            let lib = sibling_file(path, &format!("{module_name}.lx"));
+            if !crate::paths::is_file(&lib) {
+                return failed(
+                    format!(
+                        "error: 白盒文件 `{path}` 缺少同目录的 `{module_name}.lx`\n       \
+                         它会被拼进 `mod {module_name}`；没有这个模块就无处可拼\n"
+                    ),
+                    2,
+                );
+            }
+            extras.push(module::ExtraPart {
+                module: module_name.clone(),
+                path: path.to_string(),
+                src: raw,
+            });
+            format!(
+                "// 白盒基准入口：`{}` 的内容拼进 `mod {module_name}`\n",
+                file_name(path)
+            )
+        }
+    };
+    let man = match manifest::load_graph(path) {
+        Ok(m) => m,
+        Err(e) => {
+            return failed(
+                format!("error[{}]: {}\n  --> {}\n", e.code, e.msg, e.path),
+                2,
+            );
+        }
+    };
+    let (src, sm) =
+        match module::expand_file_with_extra(&raw, path, &module::FsResolver, &man, &extras) {
+            Ok(v) => v,
+            Err(e) => {
+                let d = diagnostics::Diag::new(e.code, e.msg, e.span);
+                return failed(
+                    format!("{}\n", diagnostics::render_terminal(&e.path, &e.src, &d)),
+                    1,
+                );
+            }
+        };
+    let scopes = dslcfg::DslScopes::load(&module::FsResolver, &sm.file_paths());
+    if scopes.has_errors() {
+        let mut s = String::new();
+        for block in render_scopes_diags(&scopes) {
+            s.push_str(block.trim_end());
+            s.push('\n');
+        }
+        return failed(s, 1);
+    }
+    let mut diags = Vec::new();
+    let fe_enabled = !cache_env_on("LX_NO_FRONTEND_CACHE");
+    let mut pc = pcache::Session::new(&sm, &compiler_fingerprint(), fe_enabled);
+    let tokens = if fe_enabled {
+        Vec::new()
+    } else {
+        lexer::lex(&src, &mut diags)
+    };
+    let mut program = if fe_enabled {
+        pc.parse(&scopes, man.prefixes.clone(), &mut diags)
+    } else {
+        parser::parse_program_with_scopes_and_prefixes(
+            &tokens,
+            &mut diags,
+            &scopes,
+            &sm,
+            man.prefixes.clone(),
+        )
+    };
+    pc.report();
+    program.pkg_deps = man.root_aliases();
+    program.pkg_prefixes = man.prefixes.clone();
+    if diagnostics::error_count(&diags) > 0 {
+        let mut s = String::new();
+        for d in &diags {
+            s.push_str(&sm.render_terminal(d));
+            s.push('\n');
+        }
+        return failed(s, 1);
+    }
+    let (upper, sema_diags) = sema::check_and_lower(&program);
+    diags.extend(sema_diags);
+    lint::audit_expanded(&mut diags, &sm);
+    let mut warn = String::new();
+    for d in diags.iter().filter(|d| d.is_warning()) {
+        warn.push_str(&sm.render_terminal(d));
+        warn.push('\n');
+    }
+    if diagnostics::error_count(&diags) > 0 {
+        for d in diags.iter().filter(|d| !d.is_warning()) {
+            warn.push_str(&sm.render_terminal(d));
+            warn.push('\n');
+        }
+        return failed(warn, 1);
+    }
+    let program = upper;
+    let all = collect_benches(&program.items);
+    if all.is_empty() {
+        return quiet(String::new(), warn, 0);
+    }
+    let filtered: Vec<BenchInfo> = all
+        .into_iter()
+        .filter(|b| filter.map_or(true, |f| b.name.contains(f)))
+        .collect();
+    if list {
+        let mut out = String::new();
+        for b in &filtered {
+            if ignored_only && !b.ignored {
+                continue;
+            }
+            out.push_str(&bench_list_line(b));
+            out.push('\n');
+        }
+        return quiet(out, warn, 0);
+    }
+    let selected: Vec<BenchInfo> = filtered
+        .iter()
+        .filter(|b| b.ignored == ignored_only)
+        .cloned()
+        .collect();
+    let skipped = if ignored_only {
+        0
+    } else {
+        filtered.iter().filter(|b| b.ignored).count()
+    };
+    if selected.is_empty() {
+        let stdout = if skipped > 0 {
+            format!("{path}: {skipped} 个基准被 `#[ignore]` 跳过（加 `--ignored` 运行）\n")
+        } else if ignored_only {
+            format!("{path}: 没有标 `#[ignore]` 的基准\n")
+        } else {
+            format!("{path}: 没有匹配 `{}` 的基准\n", filter.unwrap_or(""))
+        };
+        return quiet(stdout, warn, skipped);
+    }
+    // 驱动里要全部 `#[bench]` 名（与 `lx test` 用 all names 一致），执行时由父进程挑选。
+    let names: Vec<String> = filtered.iter().map(|b| b.name.clone()).collect();
+    let (c_src, cg_diags) =
+        codegen::generate_benches_located(&program, &names, &|off| sm.locate(off));
+    if !cg_diags.is_empty() {
+        for d in &cg_diags {
+            warn.push_str(&sm.render_terminal(d));
+            warn.push('\n');
+        }
+        return failed(warn, 1);
+    }
+    let src_path = std::path::Path::new(path);
+    let stem = src_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".to_string());
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let pid = std::process::id();
+    let c_path = std::env::temp_dir().join(format!("lx-bench-{idx}-{stem}-{pid}.c"));
+    note_temp_path(&c_path);
+    if let Err(e) = std::fs::write(&c_path, &c_src) {
+        return failed(
+            format!("error: 写入临时文件 `{}` 失败: {e}\n", c_path.display()),
+            1,
+        );
+    }
+    let exe_path = std::env::temp_dir().join(temp_exe_file_name(
+        &format!("bench-{idx}-{stem}"),
+        pid,
+        cfg!(windows),
+    ));
+    note_temp_path(&exe_path);
+    let spec = bench_build_spec();
+    let status = std::process::Command::new(&spec.cc)
+        .args(&spec.cflags)
+        .arg("-o")
+        .arg(&exe_path)
+        .arg(&c_path)
+        .args(&spec.ldflags)
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            return BenchPrepared::Failed {
+                stdout: String::new(),
+                stderr: format!(
+                    "{warn}error: `{cc}` 编译基准失败（退出码 {:?}）\n       中间 C 源码保留在 `{}`\n",
+                    s.code(),
+                    c_path.display()
+                ),
+                rc: 1,
+                cleanup: vec![exe_path],
+            };
+        }
+        Err(e) => {
+            return failed(format!("{warn}error: 无法执行 `{cc}`: {e}\n"), 1);
+        }
+    }
+    BenchPrepared::Ready {
+        path: path.to_string(),
+        exe: exe_path.clone(),
+        benches: selected,
+        stderr: warn,
+        cleanup: vec![c_path, exe_path],
+    }
+}
+
+fn run_one_bench(
+    exe: &std::path::Path,
+    name: &str,
+    task_idx: usize,
+    opts: &BenchOpts,
+) -> BenchOutcome {
+    let pid = std::process::id();
+    let report = std::env::temp_dir().join(format!("lx-bench-row-{task_idx}-{pid}.jsonl"));
+    let _ = std::fs::remove_file(&report);
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(name);
+    cmd.env("LX_BENCH_REPORT", &report);
+    if let Some(n) = opts.samples {
+        cmd.env("LX_BENCH_SAMPLES", n.to_string());
+    }
+    if let Some(n) = opts.warmup_ms {
+        cmd.env("LX_BENCH_WARMUP_MS", n.to_string());
+    }
+    if let Some(n) = opts.sample_ms {
+        cmd.env("LX_BENCH_SAMPLE_MS", n.to_string());
+    }
+    if opts.verbose {
+        cmd.env("LX_BENCH_VERBOSE", "1");
+    }
+    if opts.allocs {
+        cmd.env("LX_ALLOC_STATS", "1");
+        cmd.env("LX_BENCH_ALLOCS", "1");
+    }
+    let out = cmd.output();
+    let mut rows = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(&report) {
+        for line in text.lines() {
+            if let Some(r) = parse_bench_row(line) {
+                rows.push(r);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&report);
+    match out {
+        Ok(o) => BenchOutcome {
+            ok: o.status.success(),
+            rows,
+            stderr: String::from_utf8_lossy(&o.stderr).to_string(),
+            stdout: String::from_utf8_lossy(&o.stdout).to_string(),
+        },
+        Err(e) => BenchOutcome {
+            ok: false,
+            rows,
+            stderr: format!("error: 无法启动基准进程: {e}\n"),
+            stdout: String::new(),
+        },
+    }
+}
+
+fn load_bench_baseline(path: &str) -> Result<HashMap<String, f64>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("error: 无法读取基线文件 `{path}`: {e}"))?;
+    let j = lsp::json_parse(&text)
+        .map_err(|e| format!("error: 基线文件 `{path}` 不是合法 JSON: {e}"))?;
+    let arr = match j {
+        lsp::Json::Arr(a) => a,
+        _ => return Err(format!("error: 基线文件 `{path}` 应为 JSON 数组")),
+    };
+    let mut map = HashMap::new();
+    for item in arr {
+        let name = item
+            .get("name")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| format!("error: 基线文件 `{path}` 有缺少 name 的项"))?;
+        let med = item
+            .get("median_ns")
+            .and_then(bench_json_f64)
+            .ok_or_else(|| format!("error: 基线文件 `{path}` 的 `{name}` 缺少 median_ns"))?;
+        map.insert(name.to_string(), med);
+    }
+    Ok(map)
+}
+
+fn bench_rows_json(rows: &[BenchRow]) -> String {
+    let mut out = String::from("[\n");
+    for (i, r) in rows.iter().enumerate() {
+        out.push_str("  ");
+        out.push_str(&r.raw);
+        if i + 1 < rows.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("]\n");
+    out
+}
+
+/// `bench`：收集 `#[bench]` 函数 → 编出按名分发的驱动 → 一 bench 一进程 → 汇总表格。
+fn bench_cmd(args: &[String]) -> u8 {
+    let mut filter: Option<String> = None;
+    let mut list = false;
+    let mut ignored_only = false;
+    let mut jobs: Option<usize> = None;
+    let mut opts = BenchOpts::default();
+    let mut json_path: Option<String> = None;
+    let mut save_baseline: Option<String> = None;
+    let mut baseline_path: Option<String> = None;
+    let mut threshold: Option<f64> = None;
+    let mut paths: Vec<String> = Vec::new();
+    let need_val = |args: &[String], i: &mut usize, opt: &str| -> Result<String, ()> {
+        *i += 1;
+        match args.get(*i) {
+            Some(v) => Ok(v.clone()),
+            None => {
+                eprintln!("error: `{opt}` 需要一个参数");
+                Err(())
+            }
+        }
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--filter" => match need_val(args, &mut i, "--filter") {
+                Ok(v) => filter = Some(v),
+                Err(_) => return 2,
+            },
+            "-j" | "--jobs" => match need_val(args, &mut i, "-j") {
+                Ok(v) => match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                },
+                Err(_) => return 2,
+            },
+            "--list" => list = true,
+            "--ignored" => ignored_only = true,
+            "--verbose" => opts.verbose = true,
+            "--allocs" => opts.allocs = true,
+            "--samples" => match need_val(args, &mut i, "--samples") {
+                Ok(v) => match v.parse::<u64>() {
+                    Ok(n) if n >= 1 => opts.samples = Some(n),
+                    _ => {
+                        eprintln!("error: `--samples` 需要一个正整数");
+                        return 2;
+                    }
+                },
+                Err(_) => return 2,
+            },
+            "--warmup-ms" => match need_val(args, &mut i, "--warmup-ms") {
+                Ok(v) => match v.parse::<u64>() {
+                    Ok(n) => opts.warmup_ms = Some(n),
+                    _ => {
+                        eprintln!("error: `--warmup-ms` 需要一个非负整数");
+                        return 2;
+                    }
+                },
+                Err(_) => return 2,
+            },
+            "--sample-ms" => match need_val(args, &mut i, "--sample-ms") {
+                Ok(v) => match v.parse::<u64>() {
+                    Ok(n) => opts.sample_ms = Some(n),
+                    _ => {
+                        eprintln!("error: `--sample-ms` 需要一个非负整数");
+                        return 2;
+                    }
+                },
+                Err(_) => return 2,
+            },
+            "--json" => match need_val(args, &mut i, "--json") {
+                Ok(v) => json_path = Some(v),
+                Err(_) => return 2,
+            },
+            "--save-baseline" => match need_val(args, &mut i, "--save-baseline") {
+                Ok(v) => save_baseline = Some(v),
+                Err(_) => return 2,
+            },
+            "--baseline" => match need_val(args, &mut i, "--baseline") {
+                Ok(v) => baseline_path = Some(v),
+                Err(_) => return 2,
+            },
+            "--threshold" => match need_val(args, &mut i, "--threshold") {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(n) if n.is_finite() && n >= 0.0 => threshold = Some(n),
+                    _ => {
+                        eprintln!("error: `--threshold` 需要一个非负百分比（如 `5`）");
+                        return 2;
+                    }
+                },
+                Err(_) => return 2,
+            },
+            other if other.starts_with("-j") || other.starts_with("--jobs=") => {
+                let v = other
+                    .strip_prefix("--jobs=")
+                    .or_else(|| other.strip_prefix("-j"))
+                    .unwrap_or("");
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => jobs = Some(n),
+                    _ => {
+                        eprintln!("error: `-j` 需要一个正整数（如 `-j 4`）");
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: 未知选项 `{other}`");
+                return 2;
+            }
+            _ => paths.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        eprintln!("error: `bench` 需要一个源文件或目录");
+        return 2;
+    }
+    if threshold.is_some() && baseline_path.is_none() {
+        eprintln!("error: `--threshold` 需要同时指定 `--baseline <路径>`");
+        return 2;
+    }
+    let baseline = match &baseline_path {
+        Some(p) => match load_bench_baseline(p) {
+            Ok(m) => Some(m),
+            Err(msg) => {
+                eprintln!("{msg}");
+                return 2;
+            }
+        },
+        None => None,
+    };
+
+    let mut files: Vec<String> = Vec::new();
+    for p in &paths {
+        let path = std::path::Path::new(p);
+        if path.is_dir() {
+            match expand_test_dir(p) {
+                Ok(v) => files.extend(v),
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    return 2;
+                }
+            }
+        } else {
+            files.push(p.clone());
+        }
+    }
+    let jobs = jobs.unwrap_or_else(default_jobs).clamp(1, MAX_JOBS);
+    let (opt_label, _) = bench_opt_level();
+
+    if !list {
+        eprintln!(
+            "lx bench: 正在检查并编译 {} 个文件（-O{}）…",
+            files.len(),
+            opt_label
+        );
+    }
+    let prepared: Vec<BenchPrepared> = parallel_map(files.len(), jobs, |i| {
+        prepare_bench_file(&files[i], filter.as_deref(), list, ignored_only, i)
+    });
+
+    let mut tasks: Vec<(usize, usize)> = Vec::new();
+    for (fi, p) in prepared.iter().enumerate() {
+        if let BenchPrepared::Ready { benches, .. } = p {
+            for bi in 0..benches.len() {
+                tasks.push((fi, bi));
+            }
+        }
+    }
+    if !list && !tasks.is_empty() {
+        eprintln!("lx bench: 运行 {} 个基准（-j {}）…", tasks.len(), jobs);
+    }
+    let results: Vec<BenchOutcome> = parallel_map(tasks.len(), jobs, |k| {
+        let (fi, bi) = tasks[k];
+        match &prepared[fi] {
+            BenchPrepared::Ready { exe, benches, .. } => {
+                run_one_bench(exe, &benches[bi].name, k, &opts)
+            }
+            _ => unreachable!("bench 任务只从 Ready 文件生成"),
+        }
+    });
+
+    let mut rc = 0u8;
+    let mut skipped = 0usize;
+    let mut entries: Vec<Option<BenchRow>> = Vec::new(); // None = FAILED 占位（见 failed_names）
+    let mut failed_names: Vec<String> = Vec::new();
+    let mut all_rows: Vec<BenchRow> = Vec::new();
+    let mut failure_details: Vec<(String, String)> = Vec::new();
+    let mut failed_tasks = 0usize;
+    let mut detail_lines: Vec<String> = Vec::new();
+    let mut k = 0usize;
+    for p in &prepared {
+        match p {
+            BenchPrepared::Failed {
+                stdout,
+                stderr,
+                rc: frc,
+                cleanup,
+            } => {
+                detail_lines.push(stdout.clone());
+                eprint!("{stderr}");
+                rc = rc.max(*frc);
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            BenchPrepared::Quiet {
+                stdout,
+                stderr,
+                ignored,
+            } => {
+                detail_lines.push(stdout.clone());
+                eprint!("{stderr}");
+                skipped += *ignored;
+            }
+            BenchPrepared::Ready {
+                benches,
+                stderr,
+                cleanup,
+                ..
+            } => {
+                eprint!("{stderr}");
+                for b in benches {
+                    let o = &results[k];
+                    k += 1;
+                    for r in &o.rows {
+                        all_rows.push(BenchRow {
+                            name: r.name.clone(),
+                            samples: r.samples,
+                            iters: r.iters,
+                            mean_ns: r.mean_ns,
+                            stddev_ns: r.stddev_ns,
+                            min_ns: r.min_ns,
+                            max_ns: r.max_ns,
+                            median_ns: r.median_ns,
+                            mad_ns: r.mad_ns,
+                            q1_ns: r.q1_ns,
+                            q3_ns: r.q3_ns,
+                            throughput: r.throughput.clone(),
+                            allocs_per_iter: r.allocs_per_iter,
+                            raw: r.raw.clone(),
+                        });
+                        entries.push(Some(BenchRow {
+                            name: r.name.clone(),
+                            samples: r.samples,
+                            iters: r.iters,
+                            mean_ns: r.mean_ns,
+                            stddev_ns: r.stddev_ns,
+                            min_ns: r.min_ns,
+                            max_ns: r.max_ns,
+                            median_ns: r.median_ns,
+                            mad_ns: r.mad_ns,
+                            q1_ns: r.q1_ns,
+                            q3_ns: r.q3_ns,
+                            throughput: r.throughput.clone(),
+                            allocs_per_iter: r.allocs_per_iter,
+                            raw: r.raw.clone(),
+                        }));
+                    }
+                    if !o.ok {
+                        failed_tasks += 1;
+                        entries.push(None);
+                        failed_names.push(b.name.clone());
+                        let mut d = String::new();
+                        if !o.stderr.trim().is_empty() {
+                            d.push_str(o.stderr.trim_end());
+                            d.push('\n');
+                        }
+                        if !o.stdout.trim().is_empty() {
+                            d.push_str(o.stdout.trim_end());
+                            d.push('\n');
+                        }
+                        failure_details.push((b.name.clone(), d));
+                    }
+                }
+                for f in cleanup {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+        }
+    }
+    // 按文件顺序重放 Quiet 输出（如过滤掉全部基准的提示）
+    for line in &detail_lines {
+        print!("{line}");
+    }
+    let task_count = tasks.len();
+    if list {
+        // `--list` 的输出来自 Quiet，上面已打印；不编译不运行。
+    } else if task_count > 0 {
+        println!("lx bench · -O{} · {} benches", opt_label, task_count);
+        println!();
+        // 计算基线变化
+        let change_of = |r: &BenchRow| -> Option<f64> {
+            let base = baseline.as_ref()?;
+            let b = *base.get(&r.name)?;
+            if b <= 0.0 {
+                return None;
+            }
+            Some((r.median_ns - b) / b * 100.0)
+        };
+        let any_tp = entries.iter().flatten().any(|r| r.throughput.is_some());
+        let any_allocs = entries
+            .iter()
+            .flatten()
+            .any(|r| r.allocs_per_iter.is_some());
+        let mut headers: Vec<String> = vec![
+            "name".into(),
+            "mean ± σ".into(),
+            "min … max".into(),
+            "samples".into(),
+        ];
+        if opts.verbose {
+            headers.push("median / MAD / IQR".into());
+        }
+        if any_tp {
+            headers.push("throughput".into());
+        }
+        if any_allocs {
+            headers.push("allocs".into());
+        }
+        if baseline.is_some() {
+            headers.push("change".into());
+        }
+        let mut table: Vec<Vec<String>> = Vec::new();
+        let mut fail_at = 0usize;
+        for e in &entries {
+            match e {
+                Some(r) => {
+                    let mut cells = vec![
+                        r.name.clone(),
+                        format!(
+                            "{} ± {}",
+                            bench_fmt_ns(r.mean_ns),
+                            bench_fmt_ns(r.stddev_ns)
+                        ),
+                        format!("{} … {}", bench_fmt_ns(r.min_ns), bench_fmt_ns(r.max_ns)),
+                        format!("{} × {} iters", r.samples, r.iters),
+                    ];
+                    if opts.verbose {
+                        cells.push(format!(
+                            "{} / {} / {}",
+                            bench_fmt_ns(r.median_ns),
+                            bench_fmt_ns(r.mad_ns),
+                            bench_fmt_ns(r.q3_ns - r.q1_ns)
+                        ));
+                    }
+                    if any_tp {
+                        cells.push(match &r.throughput {
+                            Some((v, u)) => bench_fmt_rate(*v, u),
+                            None => "-".into(),
+                        });
+                    }
+                    if any_allocs {
+                        cells.push(match r.allocs_per_iter {
+                            Some(a) => format!("{:.2}", a),
+                            None => "-".into(),
+                        });
+                    }
+                    if baseline.is_some() {
+                        cells.push(match change_of(r) {
+                            Some(pct) => bench_fmt_change(pct),
+                            None => "-".into(),
+                        });
+                    }
+                    table.push(cells);
+                }
+                None => {
+                    let mut cells = vec![failed_names[fail_at].clone(), "FAILED".into()];
+                    fail_at += 1;
+                    while cells.len() < headers.len() {
+                        cells.push(String::new());
+                    }
+                    table.push(cells);
+                }
+            }
+        }
+        let name_w = table
+            .iter()
+            .map(|c| bench_disp_width(&c[0]))
+            .max()
+            .unwrap_or(0)
+            .max(20)
+            + 2;
+        let mut widths: Vec<usize> = vec![name_w];
+        for col in 1..headers.len() {
+            let w = table
+                .iter()
+                .map(|c| bench_disp_width(&c[col]))
+                .max()
+                .unwrap_or(0)
+                .max(bench_disp_width(&headers[col]))
+                + 2;
+            widths.push(w);
+        }
+        let print_row = |cells: &[String]| {
+            let mut line = String::new();
+            for (ci, c) in cells.iter().enumerate() {
+                line.push_str(&bench_pad(c, widths[ci]));
+            }
+            println!("{}", line.trim_end());
+        };
+        print_row(&headers);
+        for row in &table {
+            print_row(row);
+        }
+        // 阈值检查（仅对成功产出、能与基线对齐的行）
+        let mut regressions: Vec<(String, f64)> = Vec::new();
+        if let Some(th) = threshold {
+            for r in &all_rows {
+                if let Some(pct) = change_of(r) {
+                    if pct > th + 1e-9 {
+                        regressions.push((r.name.clone(), pct));
+                    }
+                }
+            }
+        }
+        if failed_tasks == 0 && regressions.is_empty() && rc == 0 {
+            println!("\nbench result: ok. {} benches", task_count);
+        } else if failed_tasks > 0 || !regressions.is_empty() {
+            println!(
+                "\nbench result: FAILED. {} benches, {} failed, {} over threshold",
+                task_count,
+                failed_tasks,
+                regressions.len()
+            );
+        } else {
+            println!("\nbench result: FAILED. {} benches", task_count);
+        }
+        if !failure_details.is_empty() {
+            for (name, d) in &failure_details {
+                eprintln!("--- 基准 `{name}` 失败输出 ---");
+                eprint!("{d}");
+            }
+        }
+        if !regressions.is_empty() {
+            let th = threshold.unwrap_or(0.0);
+            eprintln!("error: {} 项基准变慢超过阈值 {}%：", regressions.len(), th);
+            for (n, pct) in &regressions {
+                eprintln!("  {n}: {}（阈值 {}%）", bench_fmt_change(*pct), th);
+            }
+            rc = rc.max(1);
+        }
+        if failed_tasks > 0 {
+            rc = rc.max(1);
+        }
+    } else if rc == 0 && !list && skipped == 0 && !ignored_only {
+        println!("没有找到任何 `#[bench]` 函数");
+    }
+
+    // 机器可读输出：`--json` 与 `--save-baseline` 用同一份 JSON 数组（按声明顺序）
+    let json_text = bench_rows_json(&all_rows);
+    if let Some(p) = &json_path {
+        if let Err(e) = std::fs::write(p, &json_text) {
+            eprintln!("error: 写入 `{p}` 失败: {e}");
+            rc = rc.max(1);
+        }
+    }
+    if let Some(p) = &save_baseline {
+        if let Err(e) = std::fs::write(p, &json_text) {
+            eprintln!("error: 写入基线 `{p}` 失败: {e}");
+            rc = rc.max(1);
+        }
+    }
+    rc
 }
 
 #[cfg(test)]

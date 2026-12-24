@@ -1,0 +1,396 @@
+// 数字输入（number input）状态机（对照 cpui number.rs 与集成测试 number.rs）：
+// 数字输入框带 − 与 + 两个步进按钮，可放在字段之后（End）、之前（Start）、两侧各一（Around）
+// 或不显示（None）。按钮按下立即步进，按住 400ms 后每 80ms 再步进一次；指针移开后不补步，
+// 移回时只步进一次；松开停止；触摸按下不步进、抬起步进一次、取消不改变值。到达范围的端点时
+// 对应按钮禁用；方向键在聚焦时步进并止于边界。内容宽度按最宽取值估算（上限 6em）。
+
+/// 按住多久后开始重复步进（秒）。
+pub fn number_repeat_after(): f64 {
+    return 0.4f64
+}
+
+/// 重复步进的间隔（秒）。
+pub fn number_repeat_every(): f64 {
+    return 0.08f64
+}
+
+/// 步进按钮宽（control_height）。
+pub fn number_button_w(): f32 {
+    return 32.0f32
+}
+
+/// 步进按钮与字段之间的间距（spacing / 2）。
+pub fn number_gap(): f32 {
+    return 4.0f32
+}
+
+/// 字段水平内边距（每侧 12）。
+pub fn number_padding(): f32 {
+    return 12.0f32
+}
+
+/// 默认字号。
+pub fn number_font(): f32 {
+    return 14.0f32
+}
+
+/// 每字符宽度估算系数。
+pub fn number_char_em(): f32 {
+    return 0.55f32
+}
+
+/// 步进按钮位置。
+pub copy enum StepperPlace {
+    Start,
+    End,
+    Around,
+    None,
+}
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn min_f(a: f32, b: f32): f32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn str_len(s: str): i64 {
+    let mut n = 0i64
+    for ch in s.chars() {
+        n = n + 1i64
+    }
+    return n
+}
+
+fn zeros(n: i64): str {
+    let mut s = ""
+    let mut i = 0i64
+    while i < n {
+        s = s + "0"
+        i = i + 1i64
+    }
+    return s
+}
+
+/// 按小数位格式化取值：整数部分为取值本身，小数部分补零（decimals=2 时 1 显示 "1.00"）。
+fn format_value(v: i64, decimals: i64): str {
+    if decimals <= 0i64 {
+        return to_string(v)
+    }
+    return to_string(v) + "." + zeros(decimals)
+}
+
+/// 数字输入状态：范围、步长、小数位、取值、文本、按钮位置与宽度、聚焦、按住重复状态。
+pub struct NumberInputState {
+    pub min: i64,
+    pub max: i64,
+    pub step: i64,
+    pub decimals: i64,
+    pub value: i64,
+    pub text: str,
+    pub place: StepperPlace,
+    /// 固定宽度；<= 0 时按最宽取值估算。
+    pub width: f32,
+    pub focused: bool,
+    pub touch: bool,
+    /// 当前按住的按钮：-1 无，0 减，1 加。
+    pub held: i64,
+    pub hovered: bool,
+    pub now: f64,
+    pub hold_next: f64,
+}
+
+impl NumberInputState {
+    fn new(value: i64, lo: i64, hi: i64): NumberInputState {
+        let v = clamp_i(value, lo, hi)
+        return NumberInputState {
+            min: lo,
+            max: hi,
+            step: 1i64,
+            decimals: 0i64,
+            value: v,
+            text: format_value(v, 0i64),
+            place: StepperPlace::End,
+            width: 0.0f32,
+            focused: false,
+            touch: false,
+            held: -1i64,
+            hovered: false,
+            now: 0.0f64,
+            hold_next: 0.0f64,
+        }
+    }
+
+    fn set_step(&mut self, step: i64) {
+        if step > 0i64 {
+            self.step = step
+        }
+    }
+
+    fn set_decimals(&mut self, decimals: i64) {
+        if decimals >= 0i64 {
+            self.decimals = decimals
+            self.text = format_value(self.value, self.decimals)
+        }
+    }
+
+    fn set_steppers(&mut self, place: StepperPlace) {
+        self.place = place
+    }
+
+    fn set_width(&mut self, w: f32) {
+        self.width = w
+    }
+
+    fn set_touch(&mut self, on: bool) {
+        self.touch = on
+    }
+
+    fn set_value(&mut self, v: i64) {
+        self.value = clamp_i(v, self.min, self.max)
+        self.text = format_value(self.value, self.decimals)
+    }
+
+    fn value(&self): i64 {
+        return self.value
+    }
+
+    fn text(&self): str {
+        return self.text
+    }
+
+    fn is_touch(&self): bool {
+        return self.touch
+    }
+
+    fn has_steppers(&self): bool {
+        return match self.place {
+            StepperPlace::None => false,
+            _ => true,
+        }
+    }
+
+    fn minus_disabled(&self): bool {
+        return self.value <= self.min
+    }
+
+    fn plus_disabled(&self): bool {
+        return self.value >= self.max
+    }
+
+    /// 最宽取值的估算宽度（上限 6em）。
+    fn widest(&self): f32 {
+        let a = str_len(format_value(self.min, self.decimals))
+        let b = str_len(format_value(self.max, self.decimals))
+        let mut chars = a
+        if b > chars {
+            chars = b
+        }
+        let w = chars as f32 * number_font() * number_char_em()
+        return min_f(w, number_font() * 6.0f32)
+    }
+
+    /// 字段宽度：固定宽度优先，否则最宽取值估算 + 两侧内边距。
+    fn field_width(&self): f32 {
+        if self.width > 0.0f32 {
+            return self.width
+        }
+        return self.widest() + 2.0f32 * number_padding()
+    }
+
+    fn button_w(&self): f32 {
+        return number_button_w()
+    }
+
+    /// 减号按钮左边缘；无按钮时为 -1。
+    fn minus_x(&self): f32 {
+        return match self.place {
+            StepperPlace::Start => 0.0f32,
+            StepperPlace::Around => 0.0f32,
+            StepperPlace::End => self.field_width() + number_gap(),
+            StepperPlace::None => -1.0f32,
+        }
+    }
+
+    /// 字段左边缘。
+    fn field_x(&self): f32 {
+        return match self.place {
+            StepperPlace::Start => 2.0f32 * number_button_w() + 2.0f32 * number_gap(),
+            StepperPlace::Around => number_button_w() + number_gap(),
+            StepperPlace::End => 0.0f32,
+            StepperPlace::None => 0.0f32,
+        }
+    }
+
+    /// 加号按钮左边缘；无按钮时为 -1。
+    fn plus_x(&self): f32 {
+        return match self.place {
+            StepperPlace::Start => number_button_w() + number_gap(),
+            StepperPlace::Around => number_button_w() + number_gap() + self.field_width() + number_gap(),
+            StepperPlace::End => self.field_x() + self.field_width() + number_gap() + number_button_w() + number_gap(),
+            StepperPlace::None => -1.0f32,
+        }
+    }
+
+    fn a11y_role(&self): str {
+        return "spinbutton"
+    }
+
+    fn a11y_value(&self): str {
+        return self.text
+    }
+
+    fn focus(&mut self) {
+        self.focused = true
+    }
+
+    fn blur(&mut self) {
+        self.focused = false
+    }
+
+    fn is_focused(&self): bool {
+        return self.focused
+    }
+
+    fn step_by(&mut self, up: bool): bool {
+        let old = self.value
+        let mut next = self.value + self.step
+        if !up {
+            next = self.value - self.step
+        }
+        self.value = clamp_i(next, self.min, self.max)
+        self.text = format_value(self.value, self.decimals)
+        return self.value != old
+    }
+
+    /// 方向键上：聚焦时步进并止于上界。
+    fn key_up(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        return self.step_by(true)
+    }
+
+    /// 方向键下：聚焦时步进并止于下界。
+    fn key_down(&mut self): bool {
+        if !self.focused {
+            return false
+        }
+        return self.step_by(false)
+    }
+
+    /// 直接点击减号按钮。
+    fn click_minus(&mut self): bool {
+        if self.minus_disabled() {
+            return false
+        }
+        return self.step_by(false)
+    }
+
+    /// 直接点击加号按钮。
+    fn click_plus(&mut self): bool {
+        if self.plus_disabled() {
+            return false
+        }
+        return self.step_by(true)
+    }
+
+    fn press(&mut self, up: bool, t: f64) {
+        self.now = t
+        self.hovered = true
+        self.held = if up { 1i64 } else { 0i64 }
+        if self.touch {
+            return
+        }
+        let disabled = if up { self.plus_disabled() } else { self.minus_disabled() }
+        if !disabled {
+            let _ = self.step_by(up)
+        }
+        self.hold_next = t + number_repeat_after()
+    }
+
+    fn press_minus(&mut self, t: f64) {
+        self.press(false, t)
+    }
+
+    fn press_plus(&mut self, t: f64) {
+        self.press(true, t)
+    }
+
+    /// 推进时间：按住且指针在按钮上时在到点后重复步进（不补帧），返回本次步进次数。
+    fn advance(&mut self, dt: f64): i64 {
+        self.now = self.now + dt
+        let mut steps = 0i64
+        if self.held >= 0i64 && self.hovered && !self.touch {
+            while self.now >= self.hold_next {
+                let up = self.held == 1i64
+                let disabled = if up { self.plus_disabled() } else { self.minus_disabled() }
+                if !disabled {
+                    let _ = self.step_by(up)
+                }
+                steps = steps + 1i64
+                self.hold_next = self.hold_next + number_repeat_every()
+            }
+        }
+        return steps
+    }
+
+    /// 指针移开按钮：不再重复步进，也不补错过的步。
+    fn move_off(&mut self) {
+        self.hovered = false
+    }
+
+    /// 指针移回按钮：若已到点只步进一次，不补错过的步。
+    fn move_on(&mut self) {
+        self.hovered = true
+        if self.held >= 0i64 && !self.touch && self.now >= self.hold_next {
+            let up = self.held == 1i64
+            let disabled = if up { self.plus_disabled() } else { self.minus_disabled() }
+            if !disabled {
+                let _ = self.step_by(up)
+            }
+            self.hold_next = self.now + number_repeat_every()
+        }
+    }
+
+    /// 松开按钮：触摸在按钮上抬起时步进一次，其余停止按住。
+    fn release(&mut self) {
+        if self.held < 0i64 {
+            return
+        }
+        if self.touch && self.hovered {
+            let up = self.held == 1i64
+            let disabled = if up { self.plus_disabled() } else { self.minus_disabled() }
+            if !disabled {
+                let _ = self.step_by(up)
+            }
+        }
+        self.held = -1i64
+        self.hovered = false
+    }
+
+    /// 触摸手势被取消（转为滚动）：不改变值。
+    fn cancel(&mut self) {
+        self.held = -1i64
+        self.hovered = false
+    }
+
+    fn is_held(&self): bool {
+        return self.held >= 0i64
+    }
+}
+
+/// 新建数字输入状态；初值夹在 [lo, hi] 内。
+pub fn new_number_input_state(value: i64, lo: i64, hi: i64): NumberInputState {
+    return NumberInputState::new(value, lo, hi)
+}

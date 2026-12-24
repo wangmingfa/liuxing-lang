@@ -236,8 +236,9 @@ pub enum Content {
     ContextMenu,
     /// 菜单栏容器：paint 在底边画 1px border 横线。
     MenuBar,
-    /// 菜单容器：paint 画 1px border 外框。
-    Menu,
+    /// 菜单容器：`label` 为空时 paint 画 1px border 外框（独立面板）；`label` 非空时为
+    /// 菜单栏标题（paint 画标题文本，展开时高亮）。
+    Menu { label: str },
     /// 悬停卡片容器：paint 画 1px border 外框。
     HoverCard,
     /// 浮动面板容器：`title` 非空时顶部 32px 标题带画 14px 标题 + 底部分隔线，子节点下移。
@@ -346,7 +347,7 @@ impl Content {
             Content::DropdownMenu => (0.0f32, 0.0f32),
             Content::ContextMenu => (0.0f32, 0.0f32),
             Content::MenuBar => (0.0f32, 0.0f32),
-            Content::Menu => (0.0f32, 0.0f32),
+            Content::Menu { label } => if label.len() > 0usize { (text_width(label, 14.0f32, 1.0f32), 32.0f32) } else { (0.0f32, 0.0f32) },
             Content::HoverCard => (0.0f32, 0.0f32),
             Content::FloatingPanel { title } => (0.0f32, 0.0f32),
             Content::Resizable => (0.0f32, 0.0f32),
@@ -2202,13 +2203,24 @@ impl Widget {
     /// 菜单栏（`menu-bar`），水平容器；paint 在底边画 1px border 横线。
     fn menu_bar(children: Vec<Widget>): Widget {
         let style = Style::row().w_fill().h(32.0f32)
-        return Widget::new(style, Content::MenuBar, children)
+        let mut w = Widget::new(style, Content::MenuBar, children)
+        w.focusable = true
+        return w
+    }
+
+    /// 菜单栏标题（对照 cpui `ui.menu(label).children(...)`）：`items` 为下拉面板的
+    /// `MenuNode` 树；paint 画标题文本，展开/悬停时高亮，面板由 MenuBar 覆盖层绘制。
+    fn menu_title(label: str, items: Vec<MenuNode>): Widget {
+        let style = Style::row().h(32.0f32).px(10.0f32)
+        let mut w = Widget::new(style, Content::Menu { label: label }, Vec::new())
+        w.menu_items = items
+        return w
     }
 
     /// 菜单（`menu`），垂直容器；paint 画 1px border 外框。
     fn menu(children: Vec<Widget>): Widget {
         let style = Style::column().bg(Color::rgba(1.0f32, 1.0f32, 1.0f32, 1.0f32)).rounded(8.0f32).shadow(12.0f32, 2.0f32, Color::rgba(0.0f32, 0.0f32, 0.0f32, 0.16f32)).p(4.0f32)
-        return Widget::new(style, Content::Menu, children)
+        return Widget::new(style, Content::Menu { label: "" }, children)
     }
 
     /// 菜单项（`menu-item`），label 文本；paint 画左对齐 14px 文本。

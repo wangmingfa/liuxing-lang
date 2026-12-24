@@ -1,0 +1,438 @@
+// 滚动条显隐与吸附（scrollbars / snap）状态机（对照 cpui 集成测试 scrollbars.rs）：
+// 滚动条按模式显示——Hover 指针在区域内显示、离开后保留到进入后 1 秒；Scroll 滚动后保留 0.9 秒、
+// 指针靠近右缘 12px 内也显示并报告 hover_changed、在滚动条上按下被它抓取；Auto 内容溢出时常显；
+// Never 从不显示也不抓取，但滚轮仍滚动。gutter 为滚动条预留 14px，内容右缘始终让开。
+// 吸附：滚动停止 0.3 秒后对齐到行高倍数（等待连续事件），代码设置偏移不被吸附；触摸甩动按
+// 16ms 帧的惯性单调前进并落在行上（向上取整不后退）。换行区域滚动时内容与 overlay 一起移动，
+// 区域隐藏后视口读取为 None，窗口缩小时视口裁剪而 frame 不变。
+
+/// Hover 模式下滚动条在指针进入后保留的秒数。
+pub fn scrollbar_hover_hold(): f64 {
+    return 1.0f64
+}
+
+/// Scroll 模式下滚动后滚动条保留的秒数。
+pub fn scrollbar_scroll_hold(): f64 {
+    return 0.9f64
+}
+
+/// 指针距右缘多近算靠近滚动条。
+pub fn scrollbar_edge(): f32 {
+    return 12.0f32
+}
+
+/// 滚动条占用的留白宽度。
+pub fn scrollbar_width(): f32 {
+    return 14.0f32
+}
+
+/// 滚动停止后等待多久才吸附到行。
+pub fn scrollbar_snap_delay(): f64 {
+    return 0.3f64
+}
+
+/// 甩动每帧（16ms）速度衰减系数。
+pub fn scrollbar_fling_friction(): f32 {
+    return 0.95f32
+}
+
+/// 甩动停止的速度阈值（px/s）。
+pub fn scrollbar_fling_stop(): f32 {
+    return 20.0f32
+}
+
+/// 滚动条显示模式。
+pub copy enum ScrollbarMode {
+    Hover,
+    Scroll,
+    Auto,
+    Never,
+}
+
+fn min_f(a: f32, b: f32): f32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn round_row(v: f32, row: f32): f32 {
+    return ((v / row) + 0.5f32).floor() * row
+}
+
+fn ceil_row(v: f32, row: f32): f32 {
+    return ((v / row) + 0.999f32).floor() * row
+}
+
+/// 滚动条显隐、抓取、滚动偏移与吸附状态。
+pub struct ScrollbarState {
+    kind: ScrollbarMode,
+    gutter_on: bool,
+    snapping: bool,
+    row_h: f32,
+    pos: f32,
+    extent_h: f32,
+    view_w: f32,
+    view_h: f32,
+    clock: f64,
+    over: bool,
+    near_edge: bool,
+    hover_active: bool,
+    hover_until: f64,
+    scrolled: bool,
+    scroll_until: f64,
+    hover_moved: bool,
+    grabbing: bool,
+    touch: bool,
+    vel: f32,
+    flinging: bool,
+    snap_pending: bool,
+    snap_time: f64,
+    fling_landing: bool,
+}
+
+/// 新建滚动条状态。
+pub fn new_scrollbar_state(kind: ScrollbarMode, viewport_w: f32, viewport_h: f32, content_h: f32): ScrollbarState {
+    return ScrollbarState {
+        kind: kind,
+        gutter_on: false,
+        snapping: false,
+        row_h: 40.0f32,
+        pos: 0.0f32,
+        extent_h: content_h,
+        view_w: viewport_w,
+        view_h: viewport_h,
+        clock: 0.0f64,
+        over: false,
+        near_edge: false,
+        hover_active: false,
+        hover_until: 0.0f64,
+        scrolled: false,
+        scroll_until: 0.0f64,
+        hover_moved: false,
+        grabbing: false,
+        touch: false,
+        vel: 0.0f32,
+        flinging: false,
+        snap_pending: false,
+        snap_time: 0.0f64,
+        fling_landing: false,
+    }
+}
+
+impl ScrollbarState {
+    /// 显示模式。
+    fn mode(&self): ScrollbarMode {
+        return self.kind
+    }
+
+    /// 是否预留滚动条留白。
+    fn has_gutter(&self): bool {
+        return self.gutter_on
+    }
+
+    /// 设置预留留白。
+    fn set_gutter(&mut self, on: bool) {
+        self.gutter_on = on
+    }
+
+    /// 是否启用吸附。
+    fn snaps(&self): bool {
+        return self.snapping
+    }
+
+    /// 设置吸附开关。
+    fn set_snapping(&mut self, on: bool) {
+        self.snapping = on
+        if !on {
+            self.snap_pending = false
+            self.fling_landing = false
+        }
+    }
+
+    /// 设置吸附行高。
+    fn set_row_height(&mut self, h: f32) {
+        if h > 0.0f32 {
+            self.row_h = h
+        }
+    }
+
+    /// 内容可用宽度：预留留白时减去滚动条宽。
+    fn content_width(&self): f32 {
+        if self.gutter_on {
+            return self.view_w - scrollbar_width()
+        }
+        return self.view_w
+    }
+
+    /// 当前滚动偏移。
+    fn offset(&self): f32 {
+        return self.pos
+    }
+
+    /// 由代码设置偏移：不吸附、不甩动。
+    fn set_offset(&mut self, v: f32) {
+        if v < 0.0f32 {
+            self.pos = 0.0f32
+        } else {
+            self.pos = v
+        }
+        self.snap_pending = false
+        self.fling_landing = false
+        self.flinging = false
+        self.vel = 0.0f32
+        self.touch = false
+    }
+
+    /// 指针移到 (x, y)。
+    fn pointer_move(&mut self, x: f32, y: f32) {
+        let inside = x >= 0.0f32 && x <= self.view_w && y >= 0.0f32 && y <= self.view_h
+        let edge = inside && x >= self.view_w - scrollbar_edge()
+        if edge != self.near_edge {
+            self.hover_moved = true
+        }
+        self.near_edge = edge
+        if inside {
+            if !self.over {
+                self.hover_active = true
+            }
+            self.over = true
+            self.hover_until = self.clock + scrollbar_hover_hold()
+        } else {
+            self.over = false
+        }
+    }
+
+    /// 指针离开区域。
+    fn pointer_leave(&mut self) {
+        if self.over {
+            self.over = false
+            self.hover_moved = true
+        }
+        self.near_edge = false
+    }
+
+    /// 指针是否在区域内。
+    fn pointer_over(&self): bool {
+        return self.over
+    }
+
+    /// 指针是否靠近右缘。
+    fn at_edge(&self): bool {
+        return self.near_edge
+    }
+
+    /// 自上次读取以来悬停/贴边状态是否变化（窗口据此重绘）。
+    fn hover_changed(&self): bool {
+        return self.hover_moved
+    }
+
+    /// 清除变化标记。
+    fn clear_hover_changed(&mut self) {
+        self.hover_moved = false
+    }
+
+    /// 滚动条此刻是否显示。
+    fn is_shown(&self): bool {
+        match self.kind {
+            ScrollbarMode::Never => { return false }
+            ScrollbarMode::Auto => { return self.extent_h > self.view_h }
+            ScrollbarMode::Hover => {
+                if self.over {
+                    return true
+                }
+                return self.hover_active && self.clock < self.hover_until
+            }
+            ScrollbarMode::Scroll => {
+                if self.near_edge {
+                    return true
+                }
+                return self.scrolled && self.clock < self.scroll_until
+            }
+        }
+    }
+
+    /// 在 (x, y) 按下：落在显示中的滚动条上则抓取。
+    fn press(&mut self, x: f32, y: f32): bool {
+        if !self.is_shown() {
+            return false
+        }
+        if x >= self.view_w - scrollbar_width() && y >= 0.0f32 && y <= self.view_h {
+            self.grabbing = true
+            return true
+        }
+        return false
+    }
+
+    /// 松开抓取。
+    fn release(&mut self) {
+        self.grabbing = false
+    }
+
+    /// 是否正被抓取。
+    fn is_dragging(&self): bool {
+        return self.grabbing
+    }
+
+    /// 一次滚动事件：`dy` 为偏移增量，`dt` 为距上次的秒数，`touch` 表示触摸/触控板手势。
+    fn scroll_event(&mut self, dy: f32, dt: f64, touch: bool) {
+        self.pos = self.pos + dy
+        if self.pos < 0.0f32 {
+            self.pos = 0.0f32
+        }
+        self.scrolled = true
+        self.scroll_until = self.clock + scrollbar_scroll_hold()
+        if touch {
+            if dt > 0.0f64 {
+                self.vel = dy / (dt as f32)
+            } else {
+                self.vel = 0.0f32
+            }
+            self.touch = true
+            self.flinging = false
+        } else {
+            self.vel = 0.0f32
+            self.touch = false
+            self.flinging = false
+        }
+        if self.snapping {
+            self.snap_pending = true
+            self.snap_time = self.clock
+            self.fling_landing = false
+        }
+    }
+
+    /// 触摸手势松手：有速度则开始惯性甩动。
+    fn release_touch(&mut self) {
+        if self.touch && self.vel > 0.0f32 {
+            self.flinging = true
+            self.snap_pending = false
+            self.fling_landing = false
+        }
+        self.touch = false
+    }
+
+    /// 推进时间：惯性甩动、等待后吸附到行。
+    fn advance(&mut self, dt: f64) {
+        self.clock = self.clock + dt
+        if self.flinging {
+            self.pos = self.pos + self.vel * (dt as f32)
+            self.vel = self.vel * scrollbar_fling_friction()
+            if self.vel < scrollbar_fling_stop() {
+                self.vel = 0.0f32
+                self.flinging = false
+                if self.snapping {
+                    self.snap_pending = true
+                    self.snap_time = self.clock
+                    self.fling_landing = true
+                }
+            }
+            return
+        }
+        if self.snap_pending && self.clock - self.snap_time >= scrollbar_snap_delay() {
+            if self.fling_landing {
+                self.pos = ceil_row(self.pos, self.row_h)
+            } else {
+                self.pos = round_row(self.pos, self.row_h)
+            }
+            self.snap_pending = false
+            self.fling_landing = false
+        }
+    }
+
+    /// 是否正在惯性甩动。
+    fn is_flinging(&self): bool {
+        return self.flinging
+    }
+}
+
+/// 滚动区域视口尺寸。
+pub copy struct Viewport {
+    pub w: f32,
+    pub h: f32,
+}
+
+/// 滚动区域（含换行布局）的偏移、视口与存续状态。
+pub struct ScrollAreaState {
+    frame_w: f32,
+    frame_h: f32,
+    win_w: f32,
+    win_h: f32,
+    present: bool,
+    pos: f32,
+}
+
+/// 新建滚动区域状态（frame 与窗口同尺寸）。
+pub fn new_scroll_area_state(w: f32, h: f32): ScrollAreaState {
+    return ScrollAreaState {
+        frame_w: w,
+        frame_h: h,
+        win_w: w,
+        win_h: h,
+        present: true,
+        pos: 0.0f32,
+    }
+}
+
+impl ScrollAreaState {
+    /// 设置偏移（不小于 0）。
+    fn set_offset(&mut self, v: f32) {
+        if v < 0.0f32 {
+            self.pos = 0.0f32
+        } else {
+            self.pos = v
+        }
+    }
+
+    /// 当前偏移。
+    fn offset(&self): f32 {
+        return self.pos
+    }
+
+    /// 区域 frame 宽（不随窗口缩小）。
+    fn frame_w(&self): f32 {
+        return self.frame_w
+    }
+
+    /// 区域 frame 高。
+    fn frame_h(&self): f32 {
+        return self.frame_h
+    }
+
+    /// 窗口尺寸变化：视口按窗口裁剪。
+    fn set_window(&mut self, w: f32, h: f32) {
+        self.win_w = w
+        self.win_h = h
+    }
+
+    /// 窗口尺寸变化的别名。
+    fn resize(&mut self, w: f32, h: f32) {
+        self.set_window(w, h)
+    }
+
+    /// 区域从界面消失。
+    fn hide(&mut self) {
+        self.present = false
+    }
+
+    /// 区域是否仍在界面中。
+    fn is_present(&self): bool {
+        return self.present
+    }
+
+    /// 内容基线 `base` 在滚动后的位置。
+    fn content_y(&self, base: f32): f32 {
+        return base - self.pos
+    }
+
+    /// 当前视口：区域消失后返回 None。
+    fn viewport(&self): Option<Viewport> {
+        if !self.present {
+            return Option::None
+        }
+        return Option::Some(Viewport {
+            w: min_f(self.frame_w, self.win_w),
+            h: min_f(self.frame_h, self.win_h),
+        })
+    }
+}

@@ -1,0 +1,161 @@
+// 增量重绘与并行光栅状态机演示（对照 cpui partial.rs / parallel.rs）：
+// 运行：lx run（输出 partial_parallel=ok）
+
+use lxui::partial_parallel::new_custom_paint_state
+use lxui::partial_parallel::new_partial_scene_state
+use lxui::partial_parallel::new_reused_bitmap_state
+use lxui::partial_parallel::new_shadow_move_state
+use lxui::partial_parallel::new_squeezed_text_state
+use lxui::partial_parallel::new_strip_parallel_state
+use lxui::partial_parallel::new_tight_text_state
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("断言失败：" + what)
+    }
+}
+
+fn main() {
+    // 1. 复用像素重建位图：内容变化必须重绘。
+    let mut bmp = new_reused_bitmap_state()
+    bmp.frame(0i64)
+    check(bmp.pixel() == 0i64, "bitmap first pixel")
+    bmp.frame(255i64)
+    check(bmp.repaint() && bmp.pixel() == 255i64, "bitmap rebuilt")
+
+    // 2. 不透明部分帧与全量帧一致。
+    let mut p = new_partial_scene_state(false)
+    p.frame(false, false, false, false, 0i64, false)
+    p.frame(false, false, false, false, 0i64, false)
+    p.frame(false, false, false, false, 0i64, false)
+    p.frame(false, false, false, false, 0i64, false)
+    check(p.damaged() == 0i64, "idle damaged")
+    p.frame(true, false, false, false, 0i64, false)
+    check(p.damaged() > 0i64 && p.damaged() < 1728i64 * 5i64 / 100i64, "hover damaged")
+    p.frame(true, true, false, false, 0i64, false)
+    check(p.count() == 1i64, "click count")
+    p.frame(false, false, true, false, 0i64, false)
+    check(p.agree(), "checkbox")
+    p.frame(false, false, true, true, 0i64, false)
+    check(p.name_len() == 1i64, "input char")
+    p.frame(false, false, true, true, 37i64, false)
+    p.frame(false, false, true, true, -15i64, false)
+    check(p.matches_full(), "opaque partial matches full")
+    p.frame(false, false, true, true, 0i64, true)
+    check(p.matches_full(), "dark partial matches full")
+    p.frame(false, false, true, true, 0i64, false)
+    check(p.matches_full(), "light partial matches full")
+
+    // 3. 透明部分帧保持 alpha 且与全量帧一致。
+    let mut tp = new_partial_scene_state(true)
+    tp.frame(false, false, false, false, 0i64, false)
+    check(tp.has_clear_pixel(), "transparent keeps clear pixels")
+    tp.frame(true, false, false, false, 0i64, false)
+    tp.frame(true, true, false, false, 0i64, false)
+    check(tp.matches_full(), "transparent partial matches full")
+
+    // 4. 挤压文本溢出：换文本后旧行不残留。
+    let mut sq = new_squeezed_text_state()
+    sq.frame(1i64, 16i64)
+    sq.frame(2i64, 12i64)
+    check(sq.stale_pixels() == 0i64, "squeezed text no stale pixels")
+
+    // 5. 紧排文字变色：墨迹超出行的部分也重画。
+    let mut tight = new_tight_text_state()
+    tight.frame(0x111111u32)
+    tight.frame(0x2563ebu32)
+    check(tight.stale_pixels() == 0i64, "tight text no stale pixels")
+
+    // 6. 移动的盒阴影：悬停移动与滚出裁剪都不留旧像素。
+    let mut sh = new_shadow_move_state()
+    sh.frame(false, 0i64, false)
+    let left0 = sh.left_px()
+    let above0 = sh.above_px()
+    sh.frame(true, 0i64, false)
+    check(sh.damaged() < 384i64, "shadow partial redraw")
+    check(sh.matches_full(), "shadow matches full")
+    check(sh.left_px() != left0, "shadow moves")
+    check(sh.above_px() != above0, "shadow spread changes")
+    sh.frame(true, 34i64, false)
+    check(sh.top() < 0i64, "card crosses scroll clip")
+    check(sh.matches_full(), "scrolled shadow matches full")
+    sh.frame(false, 34i64, true)
+    check(sh.matches_full(), "hidden shadow matches full")
+
+    // 7. 自定义绘制区：只有自身 revision 变化或被覆盖时才重画。
+    let mut cp = new_custom_paint_state()
+    cp.frame(12i64, 7i64, 0i64)
+    check(cp.painted() == 1i64, "custom first paint")
+    cp.reset_painted()
+    cp.frame(12i64, 7i64, 0i64)
+    check(cp.painted() == 0i64, "custom apart no paint")
+    cp.reset_painted()
+    cp.frame(4i64, 3i64, 0i64)
+    check(cp.painted() == 1i64, "custom square into area repaints")
+    cp.reset_painted()
+    cp.frame(12i64, 7i64, 0i64)
+    check(cp.painted() == 1i64, "custom square leaving repaints")
+    cp.reset_painted()
+    cp.frame(12i64, 7i64, 1i64)
+    check(cp.painted() == 1i64, "custom revision repaints")
+
+    // 8. 滚动内容复制：损坏面积有界且与全量帧一致。
+    let mut sc = new_partial_scene_state(false)
+    sc.frame(false, false, false, false, 0i64, false)
+    let scrolls = [30i64, 45i64, -20i64, 60i64]
+    let mut si = 0usize
+    while si < scrolls.len() {
+        sc.frame(false, false, false, false, scrolls[si], false)
+        check(sc.damaged() < 1728i64 * 45i64 / 100i64, "scroll damaged")
+        check(sc.matches_full(), "scroll matches full")
+        si = si + 1usize
+    }
+
+    // 9. 虚拟列表跨行复制。
+    let mut vl = new_partial_scene_state(false)
+    vl.frame(false, false, false, false, 0i64, false)
+    vl.frame(false, false, false, false, 700i64, false)
+    let steps = [7i64, 7i64, 14i64, 35i64, -7i64, -28i64, -14i64]
+    let mut vi = 0usize
+    while vi < steps.len() {
+        vl.frame(false, false, false, false, steps[vi], false)
+        check(vl.damaged() < 1728i64 * 45i64 / 100i64, "virtual list damaged")
+        check(vl.matches_full(), "virtual list matches full")
+        vi = vi + 1usize
+    }
+
+    // 10. 双向滚动对角复制。
+    let mut dg = new_partial_scene_state(false)
+    dg.frame(false, false, false, false, 0i64, false)
+    let diags = [13i64, -5i64, 40i64, 7i64]
+    let mut di = 0usize
+    while di < diags.len() {
+        dg.frame(false, false, false, false, diags[di], false)
+        check(dg.damaged() < 1728i64 / 2i64, "diagonal damaged")
+        check(dg.matches_full(), "diagonal matches full")
+        di = di + 1usize
+    }
+
+    // 11. 半像素滚动：每次 1.5px 的小步也只重画窄条。
+    let mut hp = new_partial_scene_state(false)
+    hp.frame(false, false, false, false, 0i64, false)
+    let mut hi = 0i64
+    while hi < 32i64 {
+        hp.frame(false, false, false, false, 1i64, false)
+        check(hp.damaged() < 1728i64 / 10i64, "half pixel damaged")
+        check(hp.matches_full(), "half pixel matches full")
+        hi = hi + 1i64
+    }
+
+    // 12. 串行与多线程条带绘制：像素一致且条带覆盖全部行。
+    let t1 = new_strip_parallel_state(40i64, 20i64, 1i64)
+    let t4 = new_strip_parallel_state(40i64, 20i64, 4i64)
+    check(t1.identical() && t4.identical(), "text list parallel identical")
+    check(t4.covered_rows() == 40i64 && t4.strips() == 4i64, "text list strips cover rows")
+    let g1 = new_strip_parallel_state(60i64, 24i64, 1i64)
+    let g4 = new_strip_parallel_state(60i64, 24i64, 4i64)
+    check(g1.identical() && g4.identical(), "gallery parallel identical")
+    check(g4.covered_rows() == 60i64 && g4.strips() == 4i64, "gallery strips cover rows")
+
+    println("partial_parallel=ok")
+}

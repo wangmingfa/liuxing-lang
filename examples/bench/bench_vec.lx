@@ -1,0 +1,39 @@
+// `Vec<i64>` 基准：构造/排序。`lx bench examples/bench/bench_vec.lx`。
+use core::bench::Bench
+
+fn build_vec(n: i64): Vec<i64> {
+    let mut v: Vec<i64> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        v.push((i * 1103515245 + 12345) % 2147483647)
+        i = i + 1
+    }
+    return v
+}
+
+#[bench]
+fn bench_vec_fill(b: &mut Bench) {
+    let _ = b.bench_batched("vec/push 1k i64", (): Vec<i64> => Vec::filled(0, 0i64), (v: Vec<i64>) => {
+        let mut xs = v
+        let mut i: i64 = 0
+        while i < 1000 {
+            xs.push(i)
+            i = i + 1
+        }
+        xs.len()
+    })
+}
+
+#[bench]
+fn bench_vec_sort(b: &mut Bench) {
+    let _ = b.bench_batched("vec/sort 256 i64", (): Vec<i64> => build_vec(256), (v: Vec<i64>) => {
+        let mut xs = v
+        xs.sort()
+        xs[0]
+    })
+    let _ = b.bench_batched("vec/sort 1k i64", (): Vec<i64> => build_vec(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        xs.sort()
+        xs[0]
+    })
+}

@@ -1,0 +1,1159 @@
+// 动作与键位映射（actions）状态机（对照 cpui 集成测试 actions.rs）：
+// 按键触发动作一次、绑定按钮触发一次、禁用动作忽略按键与按钮、聚焦文本输入保留字符与全选、
+// 模态对话框隔离外部动作、trigger 同帧报告；快捷键解析与显示、keymap 文本往返与问题报告、
+// 后绑定覆盖、减号键往返、未知键保留旧键、BOM 忽略。
+
+/// 应用命令（对照 cpui `actions! { enum Command }`）。
+pub copy enum CommandKind {
+    Save,
+    Rescan,
+    SelectAll,
+    Next,
+}
+
+/// 命令名（keymap 文本里的名字）。
+pub fn command_name(cmd: CommandKind): str {
+    return match cmd {
+        CommandKind::Save => "save",
+        CommandKind::Rescan => "rescan",
+        CommandKind::SelectAll => "select-all",
+        CommandKind::Next => "next",
+    }
+}
+
+/// 名字 → 命令；不认识得 Option::None。
+pub fn command_from_name(name: str): Option<CommandKind> {
+    if name == "save" {
+        return Option::Some(CommandKind::Save)
+    }
+    if name == "rescan" {
+        return Option::Some(CommandKind::Rescan)
+    }
+    if name == "select-all" {
+        return Option::Some(CommandKind::SelectAll)
+    }
+    if name == "next" {
+        return Option::Some(CommandKind::Next)
+    }
+    return Option::None
+}
+
+/// 全部命令（声明顺序）。
+pub fn all_commands(): Vec<CommandKind> {
+    let mut out: Vec<CommandKind> = Vec::new()
+    out.push(CommandKind::Save)
+    out.push(CommandKind::Rescan)
+    out.push(CommandKind::SelectAll)
+    out.push(CommandKind::Next)
+    return out
+}
+
+fn command_index(cmd: CommandKind): i64 {
+    return match cmd {
+        CommandKind::Save => 0i64,
+        CommandKind::Rescan => 1i64,
+        CommandKind::SelectAll => 2i64,
+        CommandKind::Next => 3i64,
+    }
+}
+
+/// 修饰键。
+pub copy struct Mods {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// 具名按键（快捷键可用的非字符键）。
+pub copy enum NamedKey {
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Escape,
+    Enter,
+    Tab,
+    Space,
+    Backspace,
+    Delete,
+    SelectAll,
+}
+
+/// 按键码：字符或具名键。
+pub copy enum KeyCode {
+    Ch { c: char },
+    Named { key: NamedKey },
+}
+
+/// 带修饰键的快捷键。
+pub copy struct ActionShortcut {
+    pub mods: Mods,
+    pub key: KeyCode,
+}
+
+fn no_mods(): Mods {
+    return Mods { cmd: false, ctrl: false, alt: false, shift: false }
+}
+
+/// 主修饰键（Command）加字符键。
+pub fn command_shortcut(c: char): ActionShortcut {
+    return ActionShortcut {
+        mods: Mods { cmd: true, ctrl: false, alt: false, shift: false },
+        key: KeyCode::Ch { c: c },
+    }
+}
+
+/// 无修饰键的具名键。
+pub fn named_shortcut(key: NamedKey): ActionShortcut {
+    return ActionShortcut {
+        mods: no_mods(),
+        key: KeyCode::Named { key: key },
+    }
+}
+
+/// 无修饰键的字符键。
+pub fn char_shortcut(c: char): ActionShortcut {
+    return ActionShortcut {
+        mods: no_mods(),
+        key: KeyCode::Ch { c: c },
+    }
+}
+
+/// 加 Shift 的同键快捷键。
+pub fn with_shift(s: ActionShortcut): ActionShortcut {
+    let m = Mods { cmd: s.mods.cmd, ctrl: s.mods.ctrl, alt: s.mods.alt, shift: true }
+    return ActionShortcut { mods: m, key: s.key }
+}
+
+fn mods_eq(a: &Mods, b: &Mods): bool {
+    return a.cmd == b.cmd && a.ctrl == b.ctrl && a.alt == b.alt && a.shift == b.shift
+}
+
+fn keycode_eq(a: &KeyCode, b: &KeyCode): bool {
+    return match a {
+        KeyCode::Ch { c: ca } => match b {
+            KeyCode::Ch { c: cb } => ca == cb,
+            _ => false,
+        },
+        KeyCode::Named { key: ka } => match b {
+            KeyCode::Named { key: kb } => named_text(&ka) == named_text(&kb),
+            _ => false,
+        },
+    }
+}
+
+fn named_eq(a: &NamedKey, b: &NamedKey): bool {
+    return named_text(a) == named_text(b)
+}
+
+/// 快捷键相等。
+pub fn shortcut_eq(a: &ActionShortcut, b: &ActionShortcut): bool {
+    return mods_eq(&a.mods, &b.mods) && keycode_eq(&a.key, &b.key)
+}
+
+fn lower_ascii(s: str): str {
+    let mut out: Vec<char> = Vec::new()
+    for ch in s.chars() {
+        let c = ch as u32
+        if c >= 65u32 && c <= 90u32 {
+            out.push(((c + 32u32) as u8) as char)
+        } else {
+            out.push(ch)
+        }
+    }
+    return str::from_chars(out)
+}
+
+fn trim_text(s: str): str {
+    let mut start = 0usize
+    let mut end = 0usize
+    let mut i = 0usize
+    let mut started = false
+    for ch in s.chars() {
+        let blank = ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
+        if !blank {
+            if !started {
+                start = i
+                started = true
+            }
+            end = i + 1usize
+        }
+        i = i + 1usize
+    }
+    if !started {
+        return ""
+    }
+    let mut out: Vec<char> = Vec::new()
+    let mut j = 0usize
+    for ch in s.chars() {
+        if j >= start && j < end {
+            out.push(ch)
+        }
+        j = j + 1usize
+    }
+    return str::from_chars(out)
+}
+
+fn copy_chars(src: &Vec<char>): Vec<char> {
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn split_char(s: str, sep: char): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut cur: Vec<char> = Vec::new()
+    for ch in s.chars() {
+        if ch == sep {
+            out.push(str::from_chars(copy_chars(&cur)))
+            cur = Vec::new()
+        } else {
+            cur.push(ch)
+        }
+    }
+    out.push(str::from_chars(copy_chars(&cur)))
+    return out
+}
+
+fn split_bindings(s: str): Vec<str> {
+    let cs = copy_chars(& {
+        let mut v: Vec<char> = Vec::new()
+        for ch in s.chars() {
+            v.push(ch)
+        }
+        v
+    })
+    let mut out: Vec<str> = Vec::new()
+    let mut cur: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() {
+        let ch = cs[i]
+        if ch == ',' && i + 1usize < cs.len() && (cs[i + 1usize] == ' ' || cs[i + 1usize] == '\t') {
+            out.push(str::from_chars(copy_chars(&cur)))
+            cur = Vec::new()
+        } else {
+            cur.push(ch)
+        }
+        i = i + 1usize
+    }
+    out.push(str::from_chars(copy_chars(&cur)))
+    return out
+}
+
+fn char_count(s: str): i64 {
+    let mut n = 0i64
+    for _ch in s.chars() {
+        n = n + 1i64
+    }
+    return n
+}
+
+fn first_char(s: str): char {
+    for ch in s.chars() {
+        return ch
+    }
+    return '\0'
+}
+
+fn named_from_text(text: str): Option<NamedKey> {
+    let low = lower_ascii(text)
+    if low == "f1" {
+        return Option::Some(NamedKey::F1)
+    }
+    if low == "f2" {
+        return Option::Some(NamedKey::F2)
+    }
+    if low == "f3" {
+        return Option::Some(NamedKey::F3)
+    }
+    if low == "f4" {
+        return Option::Some(NamedKey::F4)
+    }
+    if low == "f5" {
+        return Option::Some(NamedKey::F5)
+    }
+    if low == "f6" {
+        return Option::Some(NamedKey::F6)
+    }
+    if low == "f7" {
+        return Option::Some(NamedKey::F7)
+    }
+    if low == "f8" {
+        return Option::Some(NamedKey::F8)
+    }
+    if low == "f9" {
+        return Option::Some(NamedKey::F9)
+    }
+    if low == "f10" {
+        return Option::Some(NamedKey::F10)
+    }
+    if low == "f11" {
+        return Option::Some(NamedKey::F11)
+    }
+    if low == "f12" {
+        return Option::Some(NamedKey::F12)
+    }
+    if low == "up" {
+        return Option::Some(NamedKey::Up)
+    }
+    if low == "down" {
+        return Option::Some(NamedKey::Down)
+    }
+    if low == "left" {
+        return Option::Some(NamedKey::Left)
+    }
+    if low == "right" {
+        return Option::Some(NamedKey::Right)
+    }
+    if low == "home" {
+        return Option::Some(NamedKey::Home)
+    }
+    if low == "end" {
+        return Option::Some(NamedKey::End)
+    }
+    if low == "pageup" {
+        return Option::Some(NamedKey::PageUp)
+    }
+    if low == "pagedown" {
+        return Option::Some(NamedKey::PageDown)
+    }
+    if low == "escape" || low == "esc" {
+        return Option::Some(NamedKey::Escape)
+    }
+    if low == "enter" {
+        return Option::Some(NamedKey::Enter)
+    }
+    if low == "tab" {
+        return Option::Some(NamedKey::Tab)
+    }
+    if low == "space" {
+        return Option::Some(NamedKey::Space)
+    }
+    if low == "backspace" {
+        return Option::Some(NamedKey::Backspace)
+    }
+    if low == "delete" {
+        return Option::Some(NamedKey::Delete)
+    }
+    return Option::None
+}
+
+fn named_text(key: &NamedKey): str {
+    return match key {
+        NamedKey::F1 => "f1",
+        NamedKey::F2 => "f2",
+        NamedKey::F3 => "f3",
+        NamedKey::F4 => "f4",
+        NamedKey::F5 => "f5",
+        NamedKey::F6 => "f6",
+        NamedKey::F7 => "f7",
+        NamedKey::F8 => "f8",
+        NamedKey::F9 => "f9",
+        NamedKey::F10 => "f10",
+        NamedKey::F11 => "f11",
+        NamedKey::F12 => "f12",
+        NamedKey::Up => "up",
+        NamedKey::Down => "down",
+        NamedKey::Left => "left",
+        NamedKey::Right => "right",
+        NamedKey::Home => "home",
+        NamedKey::End => "end",
+        NamedKey::PageUp => "pageup",
+        NamedKey::PageDown => "pagedown",
+        NamedKey::Escape => "escape",
+        NamedKey::Enter => "enter",
+        NamedKey::Tab => "tab",
+        NamedKey::Space => "space",
+        NamedKey::Backspace => "backspace",
+        NamedKey::Delete => "delete",
+        NamedKey::SelectAll => "",
+    }
+}
+
+fn parse_mod_token(low: str, mods: &mut Mods): bool {
+    if low == "mod" || low == "cmd" || low == "command" {
+        mods.cmd = true
+        return true
+    }
+    if low == "ctrl" || low == "control" {
+        mods.ctrl = true
+        return true
+    }
+    if low == "alt" || low == "option" {
+        mods.alt = true
+        return true
+    }
+    if low == "shift" {
+        mods.shift = true
+        return true
+    }
+    return false
+}
+
+fn parse_key_text(text: str): Option<KeyCode> {
+    if text == "" {
+        return Option::None
+    }
+    if char_count(text) == 1 {
+        let c = first_char(text)
+        if c == ' ' {
+            return Option::None
+        }
+        return Option::Some(KeyCode::Ch { c: c.to_lowercase() })
+    }
+    let named = named_from_text(text)
+    return match named {
+        Option::Some(key) => Option::Some(KeyCode::Named { key: key }),
+        Option::None => Option::None,
+    }
+}
+
+/// 解析快捷键文本（如 `mod-s`、`f5`、`mod--`、`Alt-Up`）；不合法得 Option::None。
+pub fn parse_shortcut(text: str): Option<ActionShortcut> {
+    if text == "" {
+        return Option::None
+    }
+    let mut mods = no_mods()
+    if text == "-" {
+        return Option::Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
+    }
+    // 以 `--` 结尾：最后一个 `-` 是键本身。
+    let mut cs: Vec<char> = Vec::new()
+    for ch in text.chars() {
+        cs.push(ch)
+    }
+    let n = cs.len()
+    if n >= 2usize && cs[n - 1usize] == '-' && cs[n - 2usize] == '-' {
+        let mut prefix: Vec<char> = Vec::new()
+        let mut i = 0usize
+        while i + 2usize < n {
+            prefix.push(cs[i])
+            i = i + 1usize
+        }
+        let prefix_text = str::from_chars(prefix)
+        if prefix_text != "" {
+            let parts = split_char(prefix_text, '-')
+            for p in parts {
+                let low = lower_ascii(p)
+                if low == "" {
+                    return Option::None
+                }
+                if !parse_mod_token(low, &mut mods) {
+                    return Option::None
+                }
+            }
+        }
+        return Option::Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
+    }
+    let parts = split_char(text, '-')
+    let count = parts.len() as i64
+    if count < 1i64 {
+        return Option::None
+    }
+    let last = parts[(count - 1i64) as usize]
+    if last == "" {
+        return Option::None
+    }
+    let mut i = 0i64
+    while i < count - 1i64 {
+        let p = parts[i as usize]
+        let low = lower_ascii(p)
+        if low == "" {
+            return Option::None
+        }
+        if !parse_mod_token(low, &mut mods) {
+            return Option::None
+        }
+        i = i + 1i64
+    }
+    let key = parse_key_text(last)
+    return match key {
+        Option::Some(k) => Option::Some(ActionShortcut { mods: mods, key: k }),
+        Option::None => Option::None,
+    }
+}
+
+fn char_to_text(c: char): str {
+    let mut v: Vec<char> = Vec::new()
+    v.push(c)
+    return str::from_chars(v)
+}
+
+/// 快捷键写回文本（与解析互逆）；不可写的键（SelectAll、空格）得 Option::None。
+pub fn shortcut_to_text(s: &ActionShortcut): Option<str> {
+    let key_text = match s.key {
+        KeyCode::Ch { c } => {
+            if c == ' ' {
+                return Option::None
+            }
+            char_to_text(c.to_lowercase())
+        }
+        KeyCode::Named { key } => {
+            let t = named_text(&key)
+            if t == "" {
+                return Option::None
+            }
+            t
+        }
+    }
+    let mut out = ""
+    let mut first = true
+    if s.mods.cmd {
+        out = out + "mod"
+        first = false
+    }
+    if s.mods.ctrl {
+        if !first {
+            out = out + "-"
+        }
+        out = out + "ctrl"
+        first = false
+    }
+    if s.mods.alt {
+        if !first {
+            out = out + "-"
+        }
+        out = out + "alt"
+        first = false
+    }
+    if s.mods.shift {
+        if !first {
+            out = out + "-"
+        }
+        out = out + "shift"
+        first = false
+    }
+    if !first {
+        out = out + "-"
+    }
+    out = out + key_text
+    return Option::Some(out)
+}
+
+fn upper_char_text(c: char): str {
+    return char_to_text(c.to_uppercase())
+}
+
+fn named_display(key: &NamedKey, apple: bool): str {
+    return match key {
+        NamedKey::F1 => "F1",
+        NamedKey::F2 => "F2",
+        NamedKey::F3 => "F3",
+        NamedKey::F4 => "F4",
+        NamedKey::F5 => "F5",
+        NamedKey::F6 => "F6",
+        NamedKey::F7 => "F7",
+        NamedKey::F8 => "F8",
+        NamedKey::F9 => "F9",
+        NamedKey::F10 => "F10",
+        NamedKey::F11 => "F11",
+        NamedKey::F12 => "F12",
+        NamedKey::Up => match apple { true => "↑", false => "Up" },
+        NamedKey::Down => match apple { true => "↓", false => "Down" },
+        NamedKey::Left => match apple { true => "←", false => "Left" },
+        NamedKey::Right => match apple { true => "→", false => "Right" },
+        NamedKey::Home => match apple { true => "↖", false => "Home" },
+        NamedKey::End => match apple { true => "↘", false => "End" },
+        NamedKey::PageUp => match apple { true => "⇞", false => "PageUp" },
+        NamedKey::PageDown => match apple { true => "⇟", false => "PageDown" },
+        NamedKey::Escape => match apple { true => "⎋", false => "Escape" },
+        NamedKey::Enter => match apple { true => "↩", false => "Enter" },
+        NamedKey::Tab => match apple { true => "⇥", false => "Tab" },
+        NamedKey::Space => match apple { true => "␣", false => "Space" },
+        NamedKey::Backspace => match apple { true => "⌫", false => "Backspace" },
+        NamedKey::Delete => match apple { true => "⌦", false => "Delete" },
+        NamedKey::SelectAll => "",
+    }
+}
+
+/// 快捷键的显示文本（`apple` 为真走 macOS 符号，否则走 Ctrl+Shift+… 形式）。
+pub fn display_shortcut(s: &ActionShortcut, apple: bool): str {
+    let key_text = match s.key {
+        KeyCode::Ch { c } => upper_char_text(c),
+        KeyCode::Named { key } => named_display(&key, apple),
+    }
+    if apple {
+        let mut out = ""
+        if s.mods.ctrl {
+            out = out + "⌃"
+        }
+        if s.mods.alt {
+            out = out + "⌥"
+        }
+        if s.mods.shift {
+            out = out + "⇧"
+        }
+        if s.mods.cmd {
+            out = out + "⌘"
+        }
+        out = out + key_text
+        return out
+    }
+    let mut out = ""
+    let mut first = true
+    if s.mods.cmd || s.mods.ctrl {
+        out = out + "Ctrl"
+        first = false
+    }
+    if s.mods.alt {
+        if !first {
+            out = out + "+"
+        }
+        out = out + "Alt"
+        first = false
+    }
+    if s.mods.shift {
+        if !first {
+            out = out + "+"
+        }
+        out = out + "Shift"
+        first = false
+    }
+    if !first {
+        out = out + "+"
+    }
+    out = out + key_text
+    return out
+}
+
+/// keymap 文本里的问题。
+pub copy enum KeymapProblemKind {
+    Taken,
+    Syntax,
+    UnknownAction,
+    UnknownKey,
+}
+
+/// keymap 文本问题（带行号与相关文本）。
+pub struct KeymapProblem {
+    pub kind: KeymapProblemKind,
+    pub line: i64,
+    pub key: str,
+    pub other: str,
+}
+
+/// 一条按键绑定。
+pub struct KeyBinding {
+    pub shortcut: ActionShortcut,
+    pub command: CommandKind,
+}
+
+/// 命令 → 快捷键集合。
+pub struct Keymap {
+    bindings: Vec<KeyBinding>,
+}
+
+/// 新建空 keymap。
+pub fn new_keymap(): Keymap {
+    return Keymap { bindings: Vec::new() }
+}
+
+/// 复制 keymap。
+pub fn copy_keymap(src: &Keymap): Keymap {
+    let mut out = new_keymap()
+    let mut i = 0usize
+    while i < src.bindings.len() {
+        let b = &src.bindings[i]
+        out.bindings.push(KeyBinding { shortcut: b.shortcut, command: b.command })
+        i = i + 1usize
+    }
+    return out
+}
+
+impl Keymap {
+    fn remove_shortcut(&mut self, s: &ActionShortcut) {
+        let mut i = 0usize
+        while i < self.bindings.len() {
+            if shortcut_eq(&self.bindings[i].shortcut, s) {
+                let _ = self.bindings.remove(i)
+            } else {
+                i = i + 1usize
+            }
+        }
+    }
+
+    fn remove_command(&mut self, cmd: CommandKind) {
+        let target = command_index(cmd)
+        let mut i = 0usize
+        while i < self.bindings.len() {
+            if command_index(self.bindings[i].command) == target {
+                let _ = self.bindings.remove(i)
+            } else {
+                i = i + 1usize
+            }
+        }
+    }
+
+    fn bind_shortcut(&mut self, s: ActionShortcut, cmd: CommandKind) {
+        self.remove_shortcut(&s)
+        self.bindings.push(KeyBinding { shortcut: s, command: cmd })
+    }
+
+    /// 绑定文本快捷键；解析失败得 false。
+    fn bind(&mut self, text: str, cmd: CommandKind): bool {
+        let parsed = parse_shortcut(text)
+        if parsed.is_none() {
+            return false
+        }
+        let s = parsed.expect("parse_shortcut checked")
+        self.bind_shortcut(s, cmd)
+        return true
+    }
+
+    /// 某命令的全部快捷键（绑定顺序）。
+    fn keys(&self, cmd: CommandKind): Vec<ActionShortcut> {
+        let target = command_index(cmd)
+        let mut out: Vec<ActionShortcut> = Vec::new()
+        let mut i = 0usize
+        while i < self.bindings.len() {
+            if command_index(self.bindings[i].command) == target {
+                out.push(self.bindings[i].shortcut)
+            }
+            i = i + 1usize
+        }
+        return out
+    }
+
+    /// 某命令的第一个快捷键。
+    fn key_for(&self, cmd: CommandKind): Option<ActionShortcut> {
+        let keys = self.keys(cmd)
+        if keys.len() == 0usize {
+            return Option::None
+        }
+        return Option::Some(keys[0usize])
+    }
+
+    /// 快捷键对应的命令（后绑定的优先）。
+    fn action_for(&self, s: &ActionShortcut): Option<CommandKind> {
+        let mut i = self.bindings.len()
+        while i > 0usize {
+            i = i - 1usize
+            if shortcut_eq(&self.bindings[i].shortcut, s) {
+                return Option::Some(self.bindings[i].command)
+            }
+        }
+        return Option::None
+    }
+
+    /// 写成 keymap 文本（每个命令一行，空命令也写）。
+    fn to_text(&self): str {
+        let mut out = ""
+        let cmds = all_commands()
+        let mut i = 0usize
+        while i < cmds.len() {
+            let cmd = cmds[i]
+            out = out + command_name(cmd) + " ="
+            let keys = self.keys(cmd)
+            if keys.len() > 0usize {
+                out = out + " "
+            }
+            let mut j = 0usize
+            while j < keys.len() {
+                if j > 0usize {
+                    out = out + ", "
+                }
+                let t = shortcut_to_text(&keys[j])
+                if t.is_some() {
+                    out = out + t.expect("shortcut_to_text checked")
+                }
+                j = j + 1usize
+            }
+            out = out + "\n"
+            i = i + 1usize
+        }
+        return out
+    }
+}
+
+/// 某命令在当前平台可用的第一个快捷键（非 apple 平台跳过带 Command 的键）。
+pub fn platform_key_for(km: &Keymap, cmd: CommandKind, apple: bool): Option<ActionShortcut> {
+    let keys = km.keys(cmd)
+    let mut i = 0usize
+    while i < keys.len() {
+        let s = keys[i]
+        if apple || !s.mods.cmd {
+            return Option::Some(s)
+        }
+        i = i + 1usize
+    }
+    return Option::None
+}
+
+/// keymap 覆盖结果。
+pub struct KeymapResult {
+    pub keymap: Keymap,
+    pub problems: Vec<KeymapProblem>,
+}
+
+fn find_char(s: str, target: char): i64 {
+    let mut i = 0i64
+    for ch in s.chars() {
+        if ch == target {
+            return i
+        }
+        i = i + 1i64
+    }
+    return -1i64
+}
+
+fn slice_chars(s: str, from: i64, to: i64): str {
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0i64
+    for ch in s.chars() {
+        if i >= from && i < to {
+            out.push(ch)
+        }
+        i = i + 1i64
+    }
+    return str::from_chars(out)
+}
+
+fn strip_bom(s: str): str {
+    let mut out: Vec<char> = Vec::new()
+    let mut first = true
+    for ch in s.chars() {
+        if first && ch == '\u{feff}' {
+            first = false
+            continue
+        }
+        first = false
+        out.push(ch)
+    }
+    return str::from_chars(out)
+}
+
+/// 在 `base` 上应用 keymap 覆盖文本，返回新 keymap 与问题列表（`base` 不变）。
+pub fn keymap_with_overrides(base: &Keymap, text: str): KeymapResult {
+    let mut km = copy_keymap(base)
+    let mut problems: Vec<KeymapProblem> = Vec::new()
+    let lines = split_char(text, '\n')
+    let mut li = 0usize
+    while li < lines.len() {
+        let line_no = (li + 1usize) as i64
+        let mut raw = lines[li]
+        if li == 0usize {
+            raw = strip_bom(raw)
+        }
+        let line = trim_text(raw)
+        li = li + 1usize
+        if line == "" {
+            continue
+        }
+        if first_char(line) == '#' {
+            continue
+        }
+        let eq = find_char(line, '=')
+        if eq < 0i64 {
+            problems.push(KeymapProblem {
+                kind: KeymapProblemKind::Syntax,
+                line: line_no,
+                key: "",
+                other: "",
+            })
+            continue
+        }
+        let name = trim_text(slice_chars(line, 0i64, eq))
+        let value = trim_text(slice_chars(line, eq + 1i64, char_count(line)))
+        let cmd_opt = command_from_name(name)
+        let cmd = match cmd_opt {
+            Option::Some(c) => c,
+            Option::None => {
+                problems.push(KeymapProblem {
+                    kind: KeymapProblemKind::UnknownAction,
+                    line: line_no,
+                    key: "",
+                    other: name,
+                })
+                continue
+            }
+        }
+        if value == "" {
+            km.remove_command(cmd)
+            continue
+        }
+        let parts = split_bindings(value)
+        let mut valid: Vec<ActionShortcut> = Vec::new()
+        let mut pi = 0usize
+        while pi < parts.len() {
+            let part = trim_text(parts[pi])
+            pi = pi + 1usize
+            if part == "" {
+                continue
+            }
+            let parsed = parse_shortcut(part)
+            match parsed {
+                Option::Some(s) => valid.push(s),
+                Option::None => problems.push(KeymapProblem {
+                    kind: KeymapProblemKind::UnknownKey,
+                    line: line_no,
+                    key: part,
+                    other: "",
+                }),
+            }
+        }
+        if valid.len() == 0usize {
+            continue
+        }
+        km.remove_command(cmd)
+        let target = command_index(cmd)
+        let mut vi = 0usize
+        while vi < valid.len() {
+            let s = valid[vi]
+            vi = vi + 1usize
+            // 后绑定覆盖：先从别的命令手里拿走该键，并报告 Taken。
+            let mut bi = 0usize
+            let mut taken_other = ""
+            while bi < km.bindings.len() {
+                if shortcut_eq(&km.bindings[bi].shortcut, &s) {
+                    let other_cmd = km.bindings[bi].command
+                    if command_index(other_cmd) != target {
+                        taken_other = command_name(other_cmd)
+                    }
+                    let _ = km.bindings.remove(bi)
+                } else {
+                    bi = bi + 1usize
+                }
+            }
+            if taken_other != "" {
+                let kt = shortcut_to_text(&s)
+                let key_text = match kt {
+                    Option::Some(t) => t,
+                    Option::None => "",
+                }
+                problems.push(KeymapProblem {
+                    kind: KeymapProblemKind::Taken,
+                    line: line_no,
+                    key: key_text,
+                    other: taken_other,
+                })
+            }
+            km.bindings.push(KeyBinding { shortcut: s, command: cmd })
+        }
+    }
+    return KeymapResult { keymap: km, problems: problems }
+}
+
+/// 聚焦文本输入是否自己处理该快捷键（字符键与全选）。
+pub fn text_input_handles(s: &ActionShortcut): bool {
+    return match s.key {
+        KeyCode::Ch { c } => {
+            if !s.mods.cmd && !s.mods.ctrl && !s.mods.alt {
+                return true
+            }
+            if (s.mods.cmd || s.mods.ctrl) && !s.mods.alt && !s.mods.shift && c.to_lowercase() == 'a' {
+                return true
+            }
+            return false
+        }
+        KeyCode::Named { key } => {
+            return match key {
+                NamedKey::SelectAll => true,
+                _ => false,
+            }
+        },
+    }
+}
+
+fn commands_contain(list: &Vec<CommandKind>, cmd: CommandKind): bool {
+    let target = command_index(cmd)
+    let mut i = 0usize
+    while i < list.len() {
+        if command_index(list[i]) == target {
+            return true
+        }
+        i = i + 1usize
+    }
+    return false
+}
+
+/// 动作分发状态：键位映射、启用状态、聚焦文本输入与模态隔离。
+pub struct ActionState {
+    keymap: Keymap,
+    enabled: Vec<bool>,
+    counts: Vec<i64>,
+    reported: Vec<CommandKind>,
+    delivered: bool,
+    focused_text_input: bool,
+    modal_open: bool,
+    modal_actions: Vec<CommandKind>,
+    passes: i64,
+}
+
+/// 新建动作状态（全部命令启用、空 keymap）。
+pub fn new_action_state(): ActionState {
+    let mut enabled: Vec<bool> = Vec::new()
+    let mut counts: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < 4usize {
+        enabled.push(true)
+        counts.push(0i64)
+        i = i + 1usize
+    }
+    return ActionState {
+        keymap: new_keymap(),
+        enabled: enabled,
+        counts: counts,
+        reported: Vec::new(),
+        delivered: false,
+        focused_text_input: false,
+        modal_open: false,
+        modal_actions: Vec::new(),
+        passes: 0i64,
+    }
+}
+
+impl ActionState {
+    /// 绑定快捷键文本。
+    fn bind(&mut self, text: str, cmd: CommandKind): bool {
+        return self.keymap.bind(text, cmd)
+    }
+
+    /// 某命令的快捷键列表。
+    fn keys(&self, cmd: CommandKind): Vec<ActionShortcut> {
+        return self.keymap.keys(cmd)
+    }
+
+    /// 某命令的第一个快捷键。
+    fn key_for(&self, cmd: CommandKind): Option<ActionShortcut> {
+        return self.keymap.key_for(cmd)
+    }
+
+    /// 启用/禁用动作。
+    fn set_enabled(&mut self, cmd: CommandKind, on: bool) {
+        let idx = command_index(cmd) as usize
+        self.enabled[idx] = on
+    }
+
+    /// 动作是否启用。
+    fn is_enabled(&self, cmd: CommandKind): bool {
+        return self.enabled[command_index(cmd) as usize]
+    }
+
+    /// 设置文本输入是否聚焦。
+    fn set_focused_text_input(&mut self, on: bool) {
+        self.focused_text_input = on
+    }
+
+    /// 文本输入是否聚焦。
+    fn focused_text_input(&self): bool {
+        return self.focused_text_input
+    }
+
+    /// 打开模态对话框。
+    fn open_modal(&mut self) {
+        self.modal_open = true
+    }
+
+    /// 关闭模态对话框。
+    fn close_modal(&mut self) {
+        self.modal_open = false
+    }
+
+    /// 允许模态对话框内的动作接收按键。
+    fn allow_modal_action(&mut self, cmd: CommandKind) {
+        let present = commands_contain(&self.modal_actions, cmd)
+        if !present {
+            self.modal_actions.push(cmd)
+        }
+    }
+
+    /// 开始一帧：清空本帧报告并计一次构建。
+    fn begin_frame(&mut self) {
+        self.reported = Vec::new()
+        self.delivered = false
+        self.passes = self.passes + 1i64
+    }
+
+    /// 触发动作（本帧内报告；禁用或模态外忽略）。
+    fn trigger(&mut self, cmd: CommandKind): bool {
+        if !self.is_enabled(cmd) {
+            return false
+        }
+        if self.modal_open && !commands_contain(&self.modal_actions, cmd) {
+            return false
+        }
+        let present = commands_contain(&self.reported, cmd)
+        if !present {
+            self.reported.push(cmd)
+        }
+        return true
+    }
+
+    /// 按键触发（聚焦文本输入先吃掉字符与全选；禁用与模态外忽略）。
+    fn key_pressed(&mut self, s: &ActionShortcut): bool {
+        if self.focused_text_input && text_input_handles(s) {
+            return false
+        }
+        let cmd_opt = self.keymap.action_for(s)
+        if cmd_opt.is_none() {
+            return false
+        }
+        let cmd = cmd_opt.expect("shortcut_to_text checked")
+        return self.trigger(cmd)
+    }
+
+    /// 绑定按钮被点击。
+    fn click_button(&mut self, cmd: CommandKind): bool {
+        return self.trigger(cmd)
+    }
+
+    /// 应用取走本帧报告的动作（每个动作只交付一次，并计数）。
+    fn deliver(&mut self): Vec<CommandKind> {
+        let mut out: Vec<CommandKind> = Vec::new()
+        if self.delivered {
+            return out
+        }
+        self.delivered = true
+        let mut i = 0usize
+        while i < self.reported.len() {
+            let cmd = self.reported[i]
+            out.push(cmd)
+            let idx = command_index(cmd) as usize
+            self.counts[idx] = self.counts[idx] + 1i64
+            i = i + 1usize
+        }
+        return out
+    }
+
+    /// 某命令累计交付次数。
+    fn count(&self, cmd: CommandKind): i64 {
+        return self.counts[command_index(cmd) as usize]
+    }
+
+    /// 本帧报告的动作。
+    fn reported(&self): Vec<CommandKind> {
+        let mut out: Vec<CommandKind> = Vec::new()
+        let mut i = 0usize
+        while i < self.reported.len() {
+            out.push(self.reported[i])
+            i = i + 1usize
+        }
+        return out
+    }
+
+    /// 累计构建帧数。
+    fn passes(&self): i64 {
+        return self.passes
+    }
+}

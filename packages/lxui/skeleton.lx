@@ -1,0 +1,104 @@
+// 骨架屏状态机（对照 cpui skeleton.rs 核心语义）：占位块默认一行正文高、满宽；
+// 仅在主题开启动态效果时脉冲（1 与 0.5 强度间 2 秒一个来回）并持续请求下一帧；
+// 关闭动态效果时静止在满强度且不请求重绘；可指定圆角或全圆角（圆形头像占位）。
+
+const SKELETON_PI: f32 = 3.14159265f32
+
+/// 余弦近似（范围归约到 [-π, π] 后取 8 阶泰勒），避免依赖平台数学库。
+fn cos_approx(x: f32): f32 {
+    let two_pi = SKELETON_PI * 2.0f32
+    let mut y = x
+    while y > SKELETON_PI {
+        y = y - two_pi
+    }
+    while y < - SKELETON_PI {
+        y = y + two_pi
+    }
+    let y2 = y * y
+    let mut term = 1.0f32
+    let mut sum = 1.0f32
+    let mut k = 1i64
+    while k <= 8 {
+        term = -term * y2 / ((2 * k - 1) as f32 * (2 * k) as f32)
+        sum = sum + term
+        k = k + 1
+    }
+    return sum
+}
+
+/// 骨架屏状态：动态效果开关、已过时间、默认行高与圆角。
+pub struct SkeletonState {
+    /// 主题是否开启动态效果（`MotionEffect::Feedback`）。
+    pub motion: bool,
+    /// 已过时间（秒）。
+    pub elapsed: f32,
+    /// 默认高度：一行正文文本高。
+    pub line_height: f32,
+    /// 默认圆角（控件圆角）。
+    pub radius: f32,
+    pub rounded_full: bool,
+}
+
+impl SkeletonState {
+    fn new(motion: bool): SkeletonState {
+        return SkeletonState {
+            motion: motion,
+            elapsed: 0.0f32,
+            line_height: 16.0f32,
+            radius: 6.0f32,
+            rounded_full: false,
+        }
+    }
+
+    fn set_line_height(&mut self, h: f32) {
+        self.line_height = h
+    }
+
+    fn set_radius(&mut self, r: f32) {
+        self.radius = r
+    }
+
+    fn set_rounded_full(&mut self) {
+        self.rounded_full = true
+    }
+
+    /// 推进时间（毫秒）。
+    fn advance(&mut self, ms: f32) {
+        self.elapsed = self.elapsed + ms / 1000.0f32
+    }
+
+    /// 是否请求下一帧：仅动态效果开启时持续重绘。
+    fn repaint(&self): bool {
+        return self.motion
+    }
+
+    /// 脉冲强度：动态效果开启时在 1 与 0.5 间按 2 秒周期往返，否则恒为 1。
+    fn strength(&self): f32 {
+        if !self.motion {
+            return 1.0f32
+        }
+        return 0.75f32 + 0.25f32 * cos_approx(self.elapsed * SKELETON_PI)
+    }
+
+    /// 按基础透明度换算当前填充透明度。
+    fn alpha(&self, base: f32): f32 {
+        return base * self.strength()
+    }
+
+    /// 未指定高度时的高度：一行正文文本高。
+    fn height_for(&self, h: f32): f32 {
+        if h <= 0.0f32 {
+            return self.line_height
+        }
+        return h
+    }
+
+    /// 指定高度与是否全圆角时的实际圆角。
+    fn corner_radius(&self, h: f32): f32 {
+        let resolved = self.height_for(h)
+        if self.rounded_full {
+            return resolved / 2.0f32
+        }
+        return self.radius
+    }
+}

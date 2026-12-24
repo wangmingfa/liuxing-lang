@@ -1,0 +1,614 @@
+// 选择器（select）状态机（对照 cpui select.rs 与集成测试 select.rs）：
+// 按钮下方列出选项的单选控件。选项很多时只构建视口上下各一屏范围内的行，以及首尾可用项、
+// 当前选中项、焦点项及其相邻可用项；滚动后构建新进入视口的行。按下按钮即打开，按住移到
+// 选项上松开即选中，点击选项选中并关闭；关闭时上下键跳过禁用项切换选择，打开时上下键在
+// 列表内移动焦点（从首/尾可用项进入、循环、跳过禁用项），Enter 选中焦点项（即使已滚出视口）；
+// Escape 关闭并把焦点还给按钮。未指定宽度时按最长标签估算宽度，标签变化后宽度跟随。
+
+/// 字段末尾箭头宽。
+pub fn select_chevron_w(): f32 {
+    return 10.0f32
+}
+
+/// 字段末尾箭头高。
+pub fn select_chevron_h(): f32 {
+    return 6.0f32
+}
+
+/// 字段内容与箭头之间的间距。
+pub fn select_gap(): f32 {
+    return 8.0f32
+}
+
+/// 选项行高（theme.row_height）。
+pub fn select_row_h(): f32 {
+    return 28.0f32
+}
+
+/// 字段高度（theme.control_height）。
+pub fn select_field_h(): f32 {
+    return 32.0f32
+}
+
+/// 字段水平内边距（spacing * 1.75 * 12 / 14）。
+pub fn select_padding(): f32 {
+    return 12.0f32
+}
+
+/// 字段边框（每侧 1px）。
+pub fn select_border(): f32 {
+    return 2.0f32
+}
+
+/// 默认字号（theme.font_size）。
+pub fn select_font(): f32 {
+    return 14.0f32
+}
+
+/// 文本宽估算系数（每字符占字号的 0.55）。
+pub fn select_char_em(): f32 {
+    return 0.55f32
+}
+
+/// 虚拟化裁剪视口外各保留一屏（窗口高）的行。
+pub fn select_cull_margin(): f32 {
+    return 300.0f32
+}
+
+fn text_chars(s: str): i64 {
+    let mut n = 0i64
+    for ch in s.chars() {
+        n = n + 1i64
+    }
+    return n
+}
+
+/// 选择器状态：选项标签与禁用标记、选中项、开合与焦点、滚动偏移、虚拟化裁剪窗口。
+pub struct SelectState {
+    labels: Vec<str>,
+    disabled: Vec<bool>,
+    /// 当前选中项下标；-1 表示无。
+    pub selected: i64,
+    /// 未指定宽度时按最长标签估算；> 0 时为固定宽度。
+    pub field_w: f32,
+    pub field_x: f32,
+    pub field_y: f32,
+    /// 列表视口高度。
+    pub view_h: f32,
+    /// 窗口高度（裁剪窗口上下各一屏）。
+    pub window_h: f32,
+    /// 是否打开。
+    pub open: bool,
+    /// 按钮是否被按住（按住时列表打开）。
+    pub held: bool,
+    opened_by_press: bool,
+    /// 焦点所在：-1 在按钮上，>= 0 为列表内选项下标。
+    pub focused: i64,
+    /// 列表滚动偏移。
+    pub scroll: f32,
+    pub changed_count: i64,
+    pub closed_count: i64,
+    pub last_changed: i64,
+    /// 关闭后焦点是否已回到按钮。
+    pub focus_returned: bool,
+}
+
+impl SelectState {
+    fn new(selected: i64): SelectState {
+        return SelectState {
+            labels: Vec::new(),
+            disabled: Vec::new(),
+            selected: selected,
+            field_w: 0.0f32,
+            field_x: 0.0f32,
+            field_y: 0.0f32,
+            view_h: 200.0f32,
+            window_h: select_cull_margin(),
+            open: false,
+            held: false,
+            opened_by_press: false,
+            focused: -1i64,
+            scroll: 0.0f32,
+            changed_count: 0i64,
+            closed_count: 0i64,
+            last_changed: -1i64,
+            focus_returned: false,
+        }
+    }
+
+    fn add(&mut self, label: str): i64 {
+        self.labels.push(label)
+        self.disabled.push(false)
+        return self.labels.len() as i64 - 1i64
+    }
+
+    fn set_label(&mut self, index: i64, label: str) {
+        if index < 0i64 || index >= self.count() {
+            return
+        }
+        let at = index as usize
+        self.labels[at] = label
+    }
+
+    fn set_disabled(&mut self, index: i64, on: bool) {
+        if index < 0i64 || index >= self.count() {
+            return
+        }
+        let at = index as usize
+        self.disabled[at] = on
+    }
+
+    /// 应用直接设置选中项（可选中禁用项，禁用只约束交互）。
+    fn set_selected(&mut self, index: i64) {
+        if index < - 1i64 || index >= self.count() {
+            return
+        }
+        self.selected = index
+    }
+
+    fn set_field(&mut self, x: f32, y: f32, w: f32) {
+        self.field_x = x
+        self.field_y = y
+        if w < 0.0f32 {
+            self.field_w = 0.0f32
+            return
+        }
+        self.field_w = w
+    }
+
+    fn set_view(&mut self, h: f32) {
+        if h < 0.0f32 {
+            self.view_h = 0.0f32
+            return
+        }
+        self.view_h = h
+    }
+
+    fn set_window_h(&mut self, h: f32) {
+        if h < 0.0f32 {
+            self.window_h = 0.0f32
+            return
+        }
+        self.window_h = h
+    }
+
+    fn count(&self): i64 {
+        return self.labels.len() as i64
+    }
+
+    fn label_of(&self, index: i64): str {
+        if index < 0i64 || index >= self.count() {
+            return ""
+        }
+        let at = index as usize
+        return self.labels[at]
+    }
+
+    fn is_disabled(&self, index: i64): bool {
+        if index < 0i64 || index >= self.count() {
+            return true
+        }
+        let at = index as usize
+        return self.disabled[at]
+    }
+
+    /// 当前选中项的标签。
+    fn selected_label(&self): str {
+        return self.label_of(self.selected)
+    }
+
+    fn text_width(&self, s: str): f32 {
+        return text_chars(s) as f32 * select_font() * select_char_em()
+    }
+
+    /// 最长标签的估算宽度。
+    fn widest(&self): f32 {
+        let mut w = 0.0f32
+        let mut i = 0i64
+        while i < self.count() {
+            let lw = self.text_width(self.label_of(i))
+            if lw > w {
+                w = lw
+            }
+            i = i + 1i64
+        }
+        return w
+    }
+
+    /// 字段宽度：固定宽度优先，否则最长标签 + 两侧内边距 + 两侧间距 + 箭头 + 边框。
+    fn field_width(&self): f32 {
+        if self.field_w > 0.0f32 {
+            return self.field_w
+        }
+        return self.widest() + 2.0f32 * select_padding() + 2.0f32 * select_gap() + select_chevron_w() + select_border()
+    }
+
+    /// 列表最大滚动偏移。
+    fn max_scroll(&self): f32 {
+        let total = self.count() as f32 * select_row_h()
+        let max = total - self.view_h
+        if max < 0.0f32 {
+            return 0.0f32
+        }
+        return max
+    }
+
+    /// 列表高度（不超过视口高度）。
+    fn list_h(&self): f32 {
+        let total = self.count() as f32 * select_row_h()
+        if total < self.view_h {
+            return total
+        }
+        return self.view_h
+    }
+
+    /// 列表相对窗口的 y（字段下方 4px 间距）。
+    fn list_y(&self): f32 {
+        return self.field_y + select_field_h() + 4.0f32
+    }
+
+    /// 无障碍：字段角色。
+    fn field_role(&self): str {
+        return "combobox"
+    }
+
+    /// 无障碍：字段标签为当前选中项文本。
+    fn field_label(&self): str {
+        return self.selected_label()
+    }
+
+    /// 无障碍：列表是否展开。
+    fn list_expanded(&self): bool {
+        return self.open
+    }
+
+    /// 无障碍：列表角色。
+    fn list_role(&self): str {
+        return "listbox"
+    }
+
+    /// 无障碍：选项角色。
+    fn option_role(&self): str {
+        return "listboxoption"
+    }
+
+    /// 无障碍：列表内选项总数（含未构建的行）。
+    fn list_size(&self): i64 {
+        return self.count()
+    }
+
+    /// 无障碍：选项在列表中的位置。
+    fn option_position(&self, index: i64): i64 {
+        return index
+    }
+
+    /// 无障碍：选项是否当前选中。
+    fn option_checked(&self, index: i64): bool {
+        return index == self.selected
+    }
+
+    fn open_list(&mut self) {
+        self.open = true
+        self.focused = -1i64
+        self.focus_returned = false
+        self.last_changed = -1i64
+    }
+
+    fn dismiss(&mut self) {
+        if !self.open {
+            return
+        }
+        self.open = false
+        self.held = false
+        self.opened_by_press = false
+        self.focused = -1i64
+        self.closed_count = self.closed_count + 1i64
+        self.focus_returned = true
+    }
+
+    /// 按下字段：列表打开（按住期间保持打开）；按下前已打开则松开时关闭。
+    fn press_field(&mut self) {
+        self.held = true
+        if !self.open {
+            self.open_list()
+            self.opened_by_press = true
+            return
+        }
+        self.opened_by_press = false
+    }
+
+    /// 松开字段：本次按下新打开的保持打开；按下前已打开的关闭。
+    fn release_field(&mut self) {
+        if !self.held {
+            return
+        }
+        self.held = false
+        if !self.opened_by_press {
+            self.dismiss()
+            return
+        }
+        self.opened_by_press = false
+    }
+
+    /// 点击字段：开合切换。
+    fn click_field(&mut self) {
+        self.press_field()
+        self.release_field()
+    }
+
+    fn first_enabled(&self): i64 {
+        let mut i = 0i64
+        while i < self.count() {
+            if !self.is_disabled(i) {
+                return i
+            }
+            i = i + 1i64
+        }
+        return -1i64
+    }
+
+    fn last_enabled(&self): i64 {
+        let mut i = self.count() - 1i64
+        while i >= 0i64 {
+            if !self.is_disabled(i) {
+                return i
+            }
+            i = i - 1i64
+        }
+        return -1i64
+    }
+
+    fn next_enabled(&self, from: i64): i64 {
+        let n = self.count()
+        if n <= 0i64 {
+            return -1i64
+        }
+        let mut step = 0i64
+        let mut i = from
+        while step < n {
+            i = i + 1i64
+            if i >= n {
+                i = 0i64
+            }
+            if !self.is_disabled(i) {
+                return i
+            }
+            step = step + 1i64
+        }
+        return -1i64
+    }
+
+    fn prev_enabled(&self, from: i64): i64 {
+        let n = self.count()
+        if n <= 0i64 {
+            return -1i64
+        }
+        let mut step = 0i64
+        let mut i = from
+        while step < n {
+            i = i - 1i64
+            if i < 0i64 {
+                i = n - 1i64
+            }
+            if !self.is_disabled(i) {
+                return i
+            }
+            step = step + 1i64
+        }
+        return -1i64
+    }
+
+    /// 选中选项 `index`：记录变化并关闭列表，焦点回到字段。
+    fn choose(&mut self, index: i64): bool {
+        if !self.open || index < 0i64 || index >= self.count() {
+            return false
+        }
+        if self.is_disabled(index) {
+            return false
+        }
+        let changed = index != self.selected
+        self.selected = index
+        self.last_changed = index
+        if changed {
+            self.changed_count = self.changed_count + 1i64
+        }
+        self.dismiss()
+        return true
+    }
+
+    /// 在选项 `index` 上松开（按住字段后移上来）：可用项被选中并关闭。
+    fn release_on_option(&mut self, index: i64): bool {
+        if !self.held {
+            return false
+        }
+        self.held = false
+        self.opened_by_press = false
+        return self.choose(index)
+    }
+
+    /// 点击选项：可用项被选中并关闭；禁用项无效并保持打开。
+    fn click_option(&mut self, index: i64): bool {
+        return self.choose(index)
+    }
+
+    /// 上下键：关闭时跳过禁用项切换选择；打开时在列表内移动焦点（从首/尾可用项进入、循环）。
+    fn key_down(&mut self) {
+        if self.count() <= 0i64 {
+            return
+        }
+        if !self.open {
+            let from = if self.selected < 0i64 { -1i64 } else { self.selected }
+            let next = self.next_enabled(from)
+            if next >= 0i64 && next != self.selected {
+                self.selected = next
+                self.last_changed = next
+                self.changed_count = self.changed_count + 1i64
+            }
+            return
+        }
+        if self.focused < 0i64 {
+            self.focused = self.first_enabled()
+            return
+        }
+        let next = self.next_enabled(self.focused)
+        if next >= 0i64 {
+            self.focused = next
+        }
+    }
+
+    /// 上下键向上：规则同 `key_down`。
+    fn key_up(&mut self) {
+        if self.count() <= 0i64 {
+            return
+        }
+        if !self.open {
+            let from = if self.selected < 0i64 { 0i64 } else { self.selected }
+            let prev = self.prev_enabled(from)
+            if prev >= 0i64 && prev != self.selected {
+                self.selected = prev
+                self.last_changed = prev
+                self.changed_count = self.changed_count + 1i64
+            }
+            return
+        }
+        if self.focused < 0i64 {
+            self.focused = self.last_enabled()
+            return
+        }
+        let prev = self.prev_enabled(self.focused)
+        if prev >= 0i64 {
+            self.focused = prev
+        }
+    }
+
+    /// Enter：打开时选中焦点项（即使已滚出视口）；关闭时打开列表。
+    fn key_enter(&mut self): bool {
+        if !self.open {
+            self.open_list()
+            return false
+        }
+        if self.focused < 0i64 {
+            return false
+        }
+        let at = self.focused
+        return self.choose(at)
+    }
+
+    /// Escape：关闭列表，焦点回到字段。
+    fn key_escape(&mut self): bool {
+        if !self.open {
+            return false
+        }
+        self.dismiss()
+        return true
+    }
+
+    /// 滚动列表 `dy` 像素并夹在合法范围内。
+    fn scroll_by(&mut self, dy: f32) {
+        if !self.open {
+            return
+        }
+        let mut s = self.scroll + dy
+        if s < 0.0f32 {
+            s = 0.0f32
+        }
+        let max = self.max_scroll()
+        if s > max {
+            s = max
+        }
+        self.scroll = s
+    }
+
+    /// 裁剪窗口上沿（相对列表内容顶部）：视口上沿减一屏。
+    fn cull_top(&self): f32 {
+        return self.scroll - self.window_h
+    }
+
+    /// 裁剪窗口下沿：视口下沿加一屏。
+    fn cull_bottom(&self): f32 {
+        return self.scroll + self.view_h + self.window_h
+    }
+
+    /// 选项行是否被构建：在裁剪窗口内，或属于必须保留的项（首/尾可用项、当前选中项、
+    /// 焦点项及其前后相邻可用项）。
+    fn built(&self, index: i64): bool {
+        if index < 0i64 || index >= self.count() {
+            return false
+        }
+        let top = index as f32 * select_row_h()
+        let bottom = top + select_row_h()
+        if bottom > self.cull_top() && top < self.cull_bottom() {
+            return true
+        }
+        if index == self.selected {
+            return true
+        }
+        if index == self.first_enabled() || index == self.last_enabled() {
+            return true
+        }
+        if self.focused >= 0i64 {
+            if index == self.focused {
+                return true
+            }
+            if index == self.prev_enabled(self.focused) {
+                return true
+            }
+            if index == self.next_enabled(self.focused) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 本帧构建的选项行数。
+    fn built_count(&self): i64 {
+        let mut n = 0i64
+        let mut i = 0i64
+        while i < self.count() {
+            if self.built(i) {
+                n = n + 1i64
+            }
+            i = i + 1i64
+        }
+        return n
+    }
+
+    /// 本帧构建的选项标签（按顺序）。
+    fn built_labels(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let mut i = 0i64
+        while i < self.count() {
+            if self.built(i) {
+                out.push(self.label_of(i))
+            }
+            i = i + 1i64
+        }
+        return out
+    }
+
+    /// 本帧构建的选项里是否有标签为 `want` 的项。
+    fn built_has(&self, want: str): bool {
+        let mut i = 0i64
+        while i < self.count() {
+            if self.built(i) && self.label_of(i) == want {
+                return true
+            }
+            i = i + 1i64
+        }
+        return false
+    }
+
+    /// 当前焦点项的名字：打开且焦点在列表内时为该选项名，关闭后为字段选中项，否则空。
+    fn focused_name(&self): str {
+        if self.open {
+            if self.focused >= 0i64 {
+                return self.label_of(self.focused)
+            }
+            return ""
+        }
+        if self.focus_returned {
+            return self.selected_label()
+        }
+        return ""
+    }
+}

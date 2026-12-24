@@ -1,0 +1,234 @@
+// lxui 阶段 8 测试移植：基础控件集成状态机
+// （对照 cpui widgets.rs：sliders_follow_the_pointer_and_snap_to_steps / tabs_select_the_clicked_label /
+//  tabs_apply_navigation_keys_in_order_within_one_frame / progress_fills_its_fraction /
+//  progress_of_unknown_length_moves_until_it_has_a_fraction /
+//  bitmaps_check_their_size_and_draw_without_redrawing_when_unchanged /
+//  bitmaps_drawn_smaller_average_the_pixels_they_cover /
+//  bitmaps_drawn_smaller_stay_averaged_as_they_scroll /
+//  a_bitmap_icon_is_scaled_into_the_icon_square_without_stretching /
+//  closable_tabs_scroll_to_the_selection_and_close /
+//  tabs_keep_the_selection_in_view_when_tabs_change）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_widgets/main.lx
+
+use lxui::widgets::BitmapState
+use lxui::widgets::ClosableTabsState
+use lxui::widgets::ProgressState
+use lxui::widgets::SliderState
+use lxui::widgets::TabsChangeState
+use lxui::widgets::TabsState
+use lxui::widgets::bitmap_draw_averaged
+use lxui::widgets::bitmap_from_rgba
+use lxui::widgets::icon_scaled_extent
+use lxui::widgets::new_bitmap_state
+use lxui::widgets::new_closable_tabs_state
+use lxui::widgets::new_indeterminate_progress_state
+use lxui::widgets::new_progress_state
+use lxui::widgets::new_slider_state
+use lxui::widgets::new_tabs_change_state
+use lxui::widgets::new_tabs_state
+use lxui::widgets::scroll_averaged_ok
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("widgets check failed: " + what)
+    }
+}
+
+fn gray_bytes(v: u8, n: i64): Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = 0i64
+    while i < n {
+        out.push(v)
+        out.push(v)
+        out.push(v)
+        out.push(255u8)
+        i = i + 1i64
+    }
+    return out
+}
+
+fn apply_key(tabs: &mut TabsState, key: i64) {
+    if key == 0i64 {
+        tabs.key_home()
+    } else if key == 1i64 {
+        tabs.key_left()
+    } else if key == 2i64 {
+        tabs.key_right()
+    } else {
+        tabs.key_end()
+    }
+}
+
+fn abs_i(v: i64): i64 {
+    if v < 0i64 {
+        return -v
+    }
+    return v
+}
+
+fn main() {
+    // 1. 滑块跟随指针并吸附步长。
+    let mut slider = new_slider_state(0.0, 10.0, 1.0)
+    let sx = slider.rect_x()
+    let sw = slider.rect_w()
+    slider.press_at(sx + sw - 1.0, 8.0)
+    check(slider.value() == 10.0, "press at right end reaches max")
+    slider.move_to(sx + 8.0 + (sw - 16.0) * 0.43)
+    check(slider.value() == 4.0, "move snaps to step 4")
+    slider.release()
+    slider.move_to(sx + 1.0)
+    check(slider.value() == 4.0, "move after release ignored")
+    check(slider.changed_count() == 2i64, "two changes reported")
+
+    // 2. 标签页点击选中。
+    let mut tabs = new_tabs_state(0i64)
+    tabs.click_at(0.85)
+    check(tabs.selected() == 2i64 && tabs.changes() == 1i64, "click third tab")
+
+    // 3. 同一帧内导航键按顺序生效。
+    let mut s1 = new_tabs_state(1i64)
+    apply_key(&mut s1, 0i64)
+    apply_key(&mut s1, 2i64)
+    check(s1.selected() == 1i64, "Home then Right lands on 1")
+    let mut s2 = new_tabs_state(1i64)
+    apply_key(&mut s2, 2i64)
+    apply_key(&mut s2, 0i64)
+    check(s2.selected() == 0i64, "Right then Home lands on 0")
+    let mut s3 = new_tabs_state(1i64)
+    apply_key(&mut s3, 3i64)
+    apply_key(&mut s3, 1i64)
+    check(s3.selected() == 1i64, "End then Left lands on 1")
+    let mut s4 = new_tabs_state(1i64)
+    apply_key(&mut s4, 1i64)
+    apply_key(&mut s4, 3i64)
+    check(s4.selected() == 2i64, "Left then End lands on 2")
+
+    // 4. 进度条按分数填充。
+    let progress = new_progress_state(0.5)
+    check(progress.is_accent_at(0.45), "left half accent")
+    check(!progress.is_accent_at(0.55), "right half track")
+    check(progress.damaged() == 0.0, "known fraction rests")
+
+    // 5. 未知长度进度条持续移动，有分数后停下。
+    let mut unknown = new_indeterminate_progress_state()
+    unknown.advance(300.0)
+    check(unknown.damaged() > 0.0 && unknown.repaint(), "unknown length keeps moving")
+    check(unknown.numeric_value().is_none(), "unknown tells no value")
+    unknown.set_fraction(0.5)
+    unknown.advance(16.0)
+    check(!unknown.repaint(), "known fraction comes to rest")
+
+    // 6. 位图尺寸校验与未变不重绘。
+    let short: Vec<u8> = gray_bytes(0u8, 3i64)
+    check(bitmap_from_rgba(2i64, 2i64, &short).is_none(), "2x2 needs 16 bytes")
+    let mut rg: Vec<u8> = Vec::new()
+    rg.push(255u8)
+    rg.push(0u8)
+    rg.push(0u8)
+    rg.push(255u8)
+    rg.push(0u8)
+    rg.push(255u8)
+    rg.push(0u8)
+    rg.push(255u8)
+    let bm = bitmap_from_rgba(2i64, 1i64, &rg)
+    check(bm.is_some(), "2x1 with 8 bytes is valid")
+    let bitmap = bm.expect("bitmap")
+    check(bitmap.width() == 2i64 && bitmap.height() == 1i64, "bitmap size 2x1")
+    let mut bstate = new_bitmap_state()
+    bstate.set_bitmap(bitmap)
+    check(bstate.frame_damaged() == 0.0 && !bstate.redrawn(), "same bitmap not redrawn")
+    let scaled = bstate.scaled_colors(4i64, 2i64)
+    let mut reds = 0i64
+    let mut greens = 0i64
+    let mut i = 0usize
+    while i < scaled.len() {
+        if scaled[i] == 0xff0000u32 {
+            reds = reds + 1i64
+        }
+        if scaled[i] == 0x00ff00u32 {
+            greens = greens + 1i64
+        }
+        i = i + 1usize
+    }
+    check(reds == 4i64 && greens == 4i64, "scaled 4x2 left red right green")
+
+    // 7. 位图缩小按覆盖面积平均像素。
+    let mut thirds: Vec<u8> = Vec::new()
+    thirds.push(0u8)
+    thirds.push(0u8)
+    thirds.push(0u8)
+    thirds.push(255u8)
+    thirds.push(255u8)
+    thirds.push(255u8)
+    thirds.push(255u8)
+    thirds.push(255u8)
+    thirds.push(0u8)
+    thirds.push(0u8)
+    thirds.push(0u8)
+    thirds.push(255u8)
+    let tb = bitmap_from_rgba(3i64, 1i64, &thirds).expect("thirds")
+    let tpx = bitmap_draw_averaged(&tb, 2i64, 1i64)
+    check(tpx[0] == 0x555555u32 && tpx[1] == 0x555555u32, "thirds average to 0x55")
+    let mut board_bytes: Vec<u8> = Vec::new()
+    let mut k = 0i64
+    while k < 16i64 {
+        let row = k / 4i64
+        let col = k % 4i64
+        let v = if (row + col) % 2i64 == 0i64 { 255u8 } else { 0u8 }
+        board_bytes.push(v)
+        board_bytes.push(v)
+        board_bytes.push(v)
+        board_bytes.push(255u8)
+        k = k + 1i64
+    }
+    let bb = bitmap_from_rgba(4i64, 4i64, &board_bytes).expect("board")
+    let bpx = bitmap_draw_averaged(&bb, 2i64, 2i64)
+    check(bpx[0] == 0x808080u32 && bpx[1] == 0x808080u32 && bpx[2] == 0x808080u32 && bpx[3] == 0x808080u32, "checkerboard average 0x80")
+    let mut edge_bytes: Vec<u8> = Vec::new()
+    edge_bytes.push(255u8)
+    edge_bytes.push(0u8)
+    edge_bytes.push(0u8)
+    edge_bytes.push(255u8)
+    edge_bytes.push(0u8)
+    edge_bytes.push(0u8)
+    edge_bytes.push(0u8)
+    edge_bytes.push(0u8)
+    let eb = bitmap_from_rgba(2i64, 1i64, &edge_bytes).expect("edge")
+    let epx = bitmap_draw_averaged(&eb, 1i64, 1i64)
+    check(epx[0] == 0xff7f7fu32, "half red over white")
+
+    // 8. 缩小位图在滚动中保持平均。
+    check(scroll_averaged_ok(24i64), "averaged pixels stay mid-gray while scrolling")
+
+    // 9. 位图图标等比缩放进图标方框。
+    let ext = icon_scaled_extent(64i64, 32i64, 15i64)
+    check(ext.0 == 15i64, "icon fills square width")
+    check(abs_i(ext.1 - 7i64) <= 1i64, "icon keeps aspect ratio")
+
+    // 10. 可关闭标签页滚动到选中并关闭。
+    let mut files = new_closable_tabs_state()
+    files.key_tab()
+    files.key_end()
+    check(files.tab_x1(8i64) <= 240.0, "selection shown")
+    files.key_delete()
+    check(files.asked() == 8i64 && files.selected() == 8i64, "delete asks to close selected")
+    files.remove_id(8i64)
+    check(files.selected() == 7i64, "previous tab takes its place")
+    let bx = files.close_button_x(6i64)
+    files.click_at(bx)
+    check(files.asked() == 6i64 && files.selected() == 7i64, "close button asks for that tab without selecting")
+
+    // 11. 标签变化保持选中可见。
+    let mut change = new_tabs_change_state()
+    check(change.visible("D"), "D visible initially")
+    change.rename(1i64, "a considerably longer file name")
+    check(change.visible("D"), "D stays visible after rename before it")
+    let mut change2 = new_tabs_change_state()
+    change2.rename(5i64, "A longer file name")
+    check(change2.visible("D"), "D visible with longer tab")
+    change2.remove_id(4i64)
+    change2.set_selected(5i64)
+    check(change2.visible("A longer file name"), "new selection kept in view")
+
+    println("widgets=ok")
+}

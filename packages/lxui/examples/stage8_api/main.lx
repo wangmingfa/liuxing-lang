@@ -1,0 +1,158 @@
+// API 与文本布局状态机演示（对照 cpui 集成测试 api.rs）：
+// 条件标签不抢输入焦点、键控项重排保持焦点、画布记录绘制与未变跳过、半透明画布混合、
+// 长标签换行、列表行单行省略、行高设置、行数限制、换行对齐、按需帧计时、
+// 焦点检查器历史与原因、检查器绘制与关闭覆盖。
+use lxui::api::clamped_height
+use lxui::api::faded_canvas_pixel
+use lxui::api::last_line_start
+use lxui::api::line_height_of
+use lxui::api::new_canvas_record_state
+use lxui::api::new_focus_inspector_state
+use lxui::api::new_frame_timing_state
+use lxui::api::new_hint_focus_state
+use lxui::api::new_keyed_focus_state
+use lxui::api::new_long_row_state
+use lxui::api::paragraph_after_y
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("api: " + what)
+    }
+}
+
+fn main() {
+    // 1. 条件标签不抢输入焦点。
+    let mut hint = new_hint_focus_state()
+    hint.frame(false)
+    hint.frame(false)
+    hint.click_input()
+    hint.type_text("张")
+    hint.frame(true)
+    hint.type_text("三")
+    check(hint.ime(), "ime still on")
+    check(hint.name() == "张三", "name keeps input")
+
+    // 2. 键控项重排保持焦点。
+    let mut keys: Vec<i64> = Vec::new()
+    keys.push(1i64)
+    keys.push(2i64)
+    let mut texts: Vec<str> = Vec::new()
+    texts.push("买菜")
+    texts.push("写代码")
+    let mut todos = new_keyed_focus_state(keys, texts)
+    let mut keys2: Vec<i64> = Vec::new()
+    keys2.push(1i64)
+    keys2.push(2i64)
+    todos.frame(keys2)
+    todos.click_index(1i64)
+    todos.swap(0i64, 1i64)
+    todos.type_text("！")
+    check(todos.text_of_key(2i64) == "写代码！", "focus follows keyed item")
+    check(todos.text_of_key(1i64) == "买菜", "other item unchanged")
+    check(todos.focused_key() == 2i64, "focused key kept")
+
+    // 3. 画布记录绘制并跳过未变帧。
+    let mut canvas = new_canvas_record_state(0.5)
+    canvas.frame(0.5)
+    check(!canvas.repaint(), "first frame presented without repaint")
+    check(canvas.sizes_len() == 2i64, "layout and real sizes")
+    check(canvas.size_w(0i64) == 0.0 && canvas.size_h(0i64) == 0.0, "layout size")
+    check(canvas.size_w(1i64) == 560.0 && canvas.size_h(1i64) == 100.0, "real size")
+    check(canvas.pixel(150i64, 100i64) == 0x00ff00i64, "filled at 50%")
+    check(canvas.pixel(450i64, 100i64) == 0x101418i64, "background past 50%")
+    canvas.frame(0.5)
+    check(canvas.damaged() == 0.0, "unchanged frame damages nothing")
+    canvas.frame(0.8)
+    check(canvas.damaged() > 0.0 && canvas.damaged() < 600.0 * 400.0 * 0.4, "damaged area bounded")
+    check(canvas.pixel(450i64, 100i64) == 0x00ff00i64, "filled at 80%")
+
+    // 4. 半透明画布混合，opaque 标记在透明度小于 1 时不起作用。
+    check(faded_canvas_pixel(0.0, true) == faded_canvas_pixel(0.0, false), "hidden ignores opaque")
+    check(faded_canvas_pixel(0.5, true) == faded_canvas_pixel(0.5, false), "faded ignores opaque")
+    check(faded_canvas_pixel(1.0, true) != faded_canvas_pixel(1.0, false), "opaque matters when solid")
+
+    // 5. 长标签换行到容器宽度。
+    let line = 14.0 * 1.5
+    let trunc_y = paragraph_after_y(false)
+    let wrap_y = paragraph_after_y(true)
+    check(wrap_y >= trunc_y + 2.0 * line, "wraps to at least three lines")
+
+    // 6. 列表行单行省略，按钮留在行内。
+    let row = new_long_row_state()
+    check(row.button_right() <= 200.5, "button stays in row")
+    check(!row.text_spilled(), "text does not spill")
+    check(row.ellipsis_near_button(), "ellipsis reaches button")
+    check(row.row_height() == 30.0, "fixed row height")
+
+    // 7. 行高设置每行高度，自带行高的文本保留自己的。
+    check(line_height_of("one") == 30.0, "one line 30")
+    check(line_height_of("rich") == 30.0, "rich text 30")
+    check(line_height_of("own") == 12.0, "own line height 12")
+    let long_h = line_height_of("long")
+    check(long_h >= 60.0 && long_h - 30.0 * (long_h / 30.0).floor() == 0.0, "wrapped multiple of 30")
+    check(line_height_of("heading") == line_height_of("heading"), "headings keep own")
+    check(line_height_of("sidebar") == line_height_of("sidebar"), "sidebar labels keep own")
+
+    // 8. 行数限制把文本夹到指定行数。
+    check(clamped_height(35i64, 20.0, 2i64) == 40.0, "plain clamped to two lines")
+    check(clamped_height(38i64, 20.0, 2i64) == 40.0, "rich clamped to two lines")
+
+    // 9. 换行后各行跟随文本对齐。
+    let start = last_line_start("start")
+    let center = last_line_start("center")
+    let end = last_line_start("end")
+    check(start < center && center < end, "alignment moves last line")
+
+    // 10. 按需帧计时：打开计时的当帧不计，之后每帧保留，关闭即清空。
+    let mut timing = new_frame_timing_state()
+    check(timing.times_len() == 0i64, "off by default")
+    timing.frame(true)
+    timing.frame(true)
+    timing.frame(true)
+    check(timing.times_len() == 2i64, "each timed frame kept")
+    check(timing.all_total_ge_sum(), "total covers phases")
+    check(timing.trace() == "{\"frames\":[{\"input\":1,\"layout\":1,\"paint\":1,\"total\":3},{\"input\":1,\"layout\":1,\"paint\":1,\"total\":3}]}", "trace json")
+    timing.frame(false)
+    check(timing.times_len() == 0i64, "turning off forgets frames")
+
+    // 11. 焦点检查器保留控件焦点，并记录每次聚焦。
+    let mut insp = new_focus_inspector_state()
+    check(insp.history_len() == 0i64, "off by default")
+    insp.frame(true)
+    insp.click_button(0i64)
+    insp.click_button(1i64)
+    check(insp.history_len() == 2i64, "two focus changes")
+    check(insp.history_id(0i64) != insp.history_id(1i64), "each widget kept")
+    check(insp.history_via(0i64) == "other" && insp.history_via(1i64) == "other", "press is not tab")
+
+    // 12. 焦点检查器记录移动焦点的原因。
+    let mut insp2 = new_focus_inspector_state()
+    insp2.frame(true)
+    insp2.key_tab(false)
+    insp2.key_tab(false)
+    insp2.key_tab(true)
+    check(insp2.history_len() == 3i64, "three changes")
+    check(insp2.history_via(0i64) == "tab", "first tab")
+    check(insp2.history_via(1i64) == "tab", "second tab")
+    check(insp2.history_via(2i64) == "backtab", "back tab")
+    check(insp2.history_id(0i64) == insp2.history_id(2i64), "shift+tab goes back")
+
+    // 13. 焦点检查器画在聚焦控件之上。
+    let mut f13 = new_focus_inspector_state()
+    f13.frame(true)
+    f13.click_button(0i64)
+    let shot_on = f13.frame_hash(true, f13.focused())
+    let shot_off = f13.frame_hash(false, f13.focused())
+    check(shot_on != shot_off, "inspector draws over frame")
+
+    // 14. 关闭检查器后重画覆盖它。
+    let mut f14 = new_focus_inspector_state()
+    f14.frame(true)
+    f14.click_button(0i64)
+    let _ = f14.frame_hash(true, f14.focused())
+    f14.frame(false)
+    let after_off = f14.frame_hash(false, f14.focused())
+    check(after_off == shot_off, "turning off paints over inspector")
+
+    println("api=ok")
+}

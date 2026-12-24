@@ -1,0 +1,121 @@
+// lxui 阶段 8 测试移植：应用请求状态机
+// （对照 cpui requests.rs：focus_moves_to_the_widget_within_the_same_frame /
+//  copy_text_reaches_the_frame_output / a_timed_redraw_waits_for_the_earliest_request /
+//  the_clipboard_returns_what_was_copied_earlier_in_the_frame /
+//  focusing_a_widget_scrolls_it_into_view /
+//  a_shrinking_window_keeps_the_focused_input_in_view /
+//  a_pointer_press_does_not_scroll）
+// 运行：./target/debug/lx run packages/lxui/examples/stage8_requests/main.lx
+
+use lxui::requests::new_focus_scroll_state
+use lxui::requests::new_request_state
+use lxui::requests::FocusScrollState
+use lxui::requests::RequestState
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("requests check failed: " + what)
+    }
+}
+
+fn main() {
+    // 1. 焦点请求在同帧内先于文本投递生效；禁用目标请求丢弃。
+    let mut r = new_request_state()
+    r.begin_frame()
+    let _ = r.declare_widget("other", true)
+    let _ = r.declare_widget("search", true)
+    r.type_text("lost")
+    check(r.widget_text("other") == "" && r.widget_text("search") == "", "no focus drops text")
+    r.tab()
+    check(r.focused() == "other", "tab focuses the first widget")
+    r.begin_frame()
+    r.request_focus("search")
+    r.declare_widget("other", true)
+    r.declare_widget("search", false)
+    r.type_text("kept")
+    r.end_frame()
+    check(r.widget_text("search") == "" && r.widget_text("other") == "kept", "disabled target keeps focus")
+    r.begin_frame()
+    r.request_focus("search")
+    r.declare_widget("other", true)
+    r.declare_widget("search", true)
+    r.type_text("db")
+    r.end_frame()
+    check(r.widget_text("search") == "db" && r.widget_text("other") == "kept", "valid request moves focus before text")
+
+    // 2. 复制文本写入本帧输出且只写一次。
+    let mut r = new_request_state()
+    r.begin_frame()
+    r.end_frame()
+    check(r.output_text() == "" && !r.output_has_image(), "nothing copied yet")
+    r.begin_frame()
+    r.copy_text("copied 0")
+    r.end_frame()
+    check(r.output_text() == "copied 0", "copy reaches the frame output")
+    r.begin_frame()
+    r.end_frame()
+    check(r.output_text() == "", "written only once")
+
+    // 3. 定时重绘取最早截止时间，到点前不重绘。
+    let mut r = new_request_state()
+    r.begin_frame()
+    r.request_repaint_after(60.0f64)
+    r.request_repaint_after(1.0f64)
+    r.end_frame()
+    check(r.wake_in() == 1.0f64, "earliest request wins")
+    check(!r.wants_repaint(), "no frame before it")
+    r.advance(0.5f64)
+    check(!r.wants_repaint(), "still waiting")
+    r.advance(0.5f64)
+    check(r.wants_repaint(), "the timer asks for a frame")
+
+    // 4. 剪贴板同帧读回；后复制的图片覆盖文本。
+    let mut r = new_request_state()
+    r.begin_frame()
+    r.copy_text("first\nsecond")
+    check(r.has_clipboard_text() && r.clipboard_text() == "first\nsecond", "text read back")
+    check(!r.has_clipboard_image(), "no image yet")
+    r.end_frame()
+    check(r.output_text() == "first\nsecond", "text output")
+    r.begin_frame()
+    r.copy_text("first\nsecond")
+    r.copy_image("png")
+    check(!r.has_clipboard_text() && r.has_clipboard_image(), "image takes its place")
+    check(r.clipboard_image() == "png", "image read back")
+    r.end_frame()
+    check(r.output_text() == "" && r.output_has_image() && r.output_image() == "png", "image output")
+
+    // 5. 聚焦控件滚动入视口；窗口底部 inset 收缩后重新入视口；指针按下不滚动。
+    let mut s = new_focus_scroll_state(300.0f32)
+    let mut i = 0i64
+    while i < 20i64 {
+        let _ = s.push_item((i as f32) * 44.0f32, 36.0f32)
+        i = i + 1i64
+    }
+    check(!s.is_visible(15i64), "item 15 starts out of view")
+    s.focus_item(15i64)
+    check(s.is_visible(15i64), "focus scrolls it into view")
+    let mut s2 = new_focus_scroll_state(300.0f32)
+    let mut j = 0i64
+    while j < 20i64 {
+        let _ = s2.push_item((j as f32) * 44.0f32, 36.0f32)
+        j = j + 1i64
+    }
+    s2.focus_item(6i64)
+    check(s2.is_visible(6i64), "item 6 visible")
+    s2.set_insets(0.0f32, 200.0f32)
+    check(!s2.is_visible(6i64), "the keyboard covers it")
+    s2.reveal_focused()
+    check(s2.is_visible(6i64), "shrinking window keeps it in view")
+    let mut s3 = new_focus_scroll_state(300.0f32)
+    let mut k = 0i64
+    while k < 20i64 {
+        let _ = s3.push_item((k as f32) * 44.0f32, 36.0f32)
+        k = k + 1i64
+    }
+    let before = s3.offset()
+    s3.press_item(7i64)
+    check(s3.offset() == before, "no scrolling when focus comes from the pointer")
+
+    println("requests=ok")
+}

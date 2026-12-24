@@ -466,7 +466,7 @@ xml`
 | `LX0362` | DSL 内容语法错误（标签未闭合、属性缺值等；`xml` 与配置 `base = "xml"` 共用；`ui` 的 spread/`{}`/`::` 路径语法错误同码） |
 | `LX0363` | 多根元素 / 无根元素（`xml` 与配置 `base = "xml"` 的 `single` 模式；`ui` 与 `fragment` 合法） |
 | `LX0364` | 不支持的 XML 特性（DOCTYPE / CDATA / 命名空间；`xml` 与配置 `base = "xml"` 共用；`ui` 单冒号标签同码） |
-| `LX0365` | `ui` / 配置基座展开失败且没有专属码：找不到对应符号（函数/类型/关联函数）、标签未在 `[[dsl.node]]` 登记、属性不在该标签 `attrs` 白名单里、重复属性、`content` 同时来自属性与文本、目标没有 `children` 形参却收到元素子节点、spread 重复/目标不支持、多 spread 根无类型锚、struct 缺无法补常量的字段、空片段；`str` 基座 fragment 无非空段或 `render` 无返回类型 |
+| `LX0365` | `ui` / 配置基座展开失败且没有专属码：找不到对应符号（函数/类型/关联函数）、标签未在 `[[dsl.node]]` 登记、属性不在该标签 `attrs` 白名单里、重复属性、`content` 同时来自属性与文本、目标没有 `children` 形参却收到元素子节点、spread 重复/目标不支持、多 spread 根无类型锚、struct 缺无法补常量的字段；`str` 基座 fragment 无非空段或 `render` 无返回类型 |
 | `LX0366` | `lx.dsl.toml` 配置不合法（TOML 形状/字段/取值错误，含值类型不符、`attrs` 非法/重复、`sep` 用法不合法，阶段 4 新增） |
 
 **「表达式后多余记号」不占新码（P15）**：它是 parser 缺陷（见 §12.1），实际实现复用了 `LX0336`（`6d39481`）。`LX1002` 的推荐保留为「语义位置未定时的兜底」，但已不再是本条的必要动作。
@@ -493,7 +493,7 @@ xml`
 - `LX0354`（`ui` 里出现 DOCTYPE/命名空间）——lxui 稿自己注明「沿用 DSL 稿 `LX0364` 口径」，所以 `ui` 的单冒号标签与 DOCTYPE 仍报 `LX0364`，该码不再使用；
 - `LX0355`–`LX0359` 保持未分配。
 
-未搬走的场景仍报 `LX0365`：找不到符号、标签未在 `[[dsl.node]]` 登记、`attrs` 白名单外属性、重复属性、`content` 双来源、目标没有 `children` 形参、spread 重复/目标不支持、struct 缺无法补常量的字段、多纯 spread 根无类型锚、空片段、`str` 基座 fragment 空段与 `render` 无返回类型。
+未搬走的场景仍报 `LX0365`：找不到符号、标签未在 `[[dsl.node]]` 登记、`attrs` 白名单外属性、重复属性、`content` 双来源、目标没有 `children` 形参、spread 重复/目标不支持、struct 缺无法补常量的字段、多纯 spread 根无类型锚、`str` 基座 fragment 空段与 `render` 无返回类型。
 
 ### 8.3 工具链
 
@@ -568,7 +568,7 @@ xml`
 | 子节点（MoonUI 教训 3） | 元素子节点 → `children~: Vec<T>`，块表达式 `{ let mut __dsl_N_c: Vec<T> = Vec::new(); ...push(...) ; tmp }`；spread 子节点 `...${expr}`/`...{expr}` 生成 `for v in expr { push(v) }`（消耗 expr），可与元素子节点混排；纯文本子节点 → 有 `content` 形参则合并成 `content = ...`（支持 `${expr}`/`{expr}` 插值），没有则生成 `text(content = ...)` 子元素 | `content` 同时来自属性与文本子节点报 `LX0365`；目标无 `children` 形参却收到元素子节点报 `LX0365`；目标 `children` 形参不是 `Vec<T>`、缺类型标注或子标签返回类型不是 `T` 报 `LX0349`；spread 语法非法报 `LX0362` |
 | 属性 spread | `<Tag ...${base}/>`/`<Tag ...{base}/>` 展开为 struct 字面量 rest `Tag { 显式字段..., ..base }`，显式属性覆盖 spread 字段、缺字段不再补常量；最多一次，且仅 struct 字面量目标支持，函数/`Type::new` 目标报 `LX0365` | 语言层无 Fn/Ctor 目标的字段反射，`Fn`/`Ctor` 目标属性 spread 暂不支持并入已知未做 |
 | struct 字面量目标 | 缺字段优先走字段默认值（`field~: T = default`，P14=B 已落地）；无默认值的字段按声明顺序用常量兜底（整型 0、浮点 0.0、`bool` false、`str` ""、`char` '\0'、`Option` `None`、`Vec<T>` 空块、`&str` `&""`）；用户类型字段等无默认值且无法补常量报 `LX0365`；有属性 spread 时缺字段由 `..base` 提供；struct 字面量目标不接受子节点 | P14=B 字段默认值已落地（12-20）；P14=C 常量兜底为无默认值字段的回退 |
-| 多根/片段（P4=B） | `ui` 允许任意根元素与根级文本，产物恒为 `Vec<T>` 块（元素类型取第一个根的目标返回类型）；根级 spread `...${expr}` 可与标签/文本混排，恰好单个 spread 根时直接透传该表达式；多个纯 spread 根且无标签/文本锚（或混合多根）时无类型锚报 `LX0365`；空片段报 `LX0365`；混合不同根返回类型由 sema 报 `LX0211` | `parse_doc` 维持 `xml` 单根 `LX0363`；`xml` 保持严格 XML 子集，不接受无值属性/`{expr}`/spread |
+| 多根/片段（P4=B） | `ui` 允许任意根元素与根级文本，产物恒为 `Vec<T>` 块（元素类型取第一个根的目标返回类型）；根级 spread `...${expr}` 可与标签/文本混排，恰好单个 spread 根时直接透传该表达式；多个纯 spread 根且无标签/文本锚（或混合多根）时无类型锚报 `LX0365`；空片段展开为无类型标注的 `Vec::new()`，元素类型由 sema 从上下文推断（无上下文报 `LX0252`）；混合不同根返回类型由 sema 报 `LX0211` | `parse_doc` 维持 `xml` 单根 `LX0363`；`xml` 保持严格 XML 子集，不接受无值属性/`{expr}`/spread |
 | 错误码 | 2026-12-19 起拆分：`LX0346`（未知属性）、`LX0347`（枚举值不匹配）、`LX0348`（未知 `on_*`）、`LX0349`（子节点/`children` 类型不匹配）、`LX0351`（属性值形态不匹配）、`LX0352`（`&mut str` 绑定目标不是位置），见 §8.2.1；其余展开失败仍是 `LX0365`（+ 复用 `LX0362/0363/0364` 解析错误与 sema 的 `LX0340/0341/0344/0211` 等）；`LX0350`/`LX0353` 留给 lxui 运行时，`LX0354` 不占用（沿用 `LX0364`） | 编号与 lxui 稿 §5.10 对齐，不新开码段 |
 | `LX0361` | 阶段 2 时未注册前缀仍是普通标识符（`foo`...`` 走 `LX0336`/普通模板语义） | **阶段 3 已更新**：标识符紧跟反引号一律按 DSL 前缀识别，未注册前缀统一报 `LX0361`，见 §11.2 |
 | 轻量存在性检查 | 展开期自建声明符号表（按模块路径 + `use` 解析函数/类型/关联函数/字段/枚举变体），错误映射回宿主源码行列，一处 `ui` 片段内尽量收集多处诊断（`LX0346`–`LX0352` 与 `LX0365`） | 不依赖 sema；只读 `lx check` 与 build 同一口径 |
@@ -578,7 +578,7 @@ xml`
 
 - lxui 稿 `LX0346`–`LX0352` 已拆分（2026-12-19，见 §8.2.1）；`LX0350`（列表插值缺 key、W 级）与 `LX0353`（`class` 在 `Theme` 里查不到）仍留待 lxui 运行时，`LX0354` 不占用（DOCTYPE/命名空间沿用 `LX0364`）；
 - 函数 / `Type::new` 目标的属性 spread（`<FnTarget ...${base}/>` 无字段反射，暂报 `LX0365`；只有 struct 字面量目标支持）；
-- 依赖包 / `@` 标签路径已落地（见 §11.4）；空 `ui` 片段仍报 `LX0365`（无法推断 `Vec<T>`）。
+- 依赖包 / `@` 标签路径已落地（见 §11.4）；空 `ui` / 配置 xml 片段已支持上下文推断 `Vec<T>`（展开为无标注 `Vec::new()`，无上下文由 sema 报 `LX0252`）。
 
 ### 11.2 阶段 3 落地记录
 
@@ -600,7 +600,7 @@ xml`
 | --- | --- | --- |
 | 配置文件与作用域 | `lx.dsl.toml` 用 `[[dsl]]` + `[[dsl.node]]` 声明；TOML 子集解析（`#` 注释、双引号转义/单引号字面量、整数/浮点/布尔、可跨行且允许尾逗号的数组、无尾逗号的内联表），不引第三方依赖；`find_config` 从源文件目录向上找，遇 `lx.toml` 停并只看包根同目录；`DslScopes` 对一次展开涉及的每个源文件（`SourceMap::file_paths`）各自按目录解析配置、按配置路径去重，`dsl.rs` 按 `SourceMap::origin(span.start)` 选作用域配置（入口包、同包子模块、依赖包互不泄漏） | 单文件与包模式作用域一致；`CheckCache` 键纳入所有作用域配置内容（`lx-check-cache-v2`，配置读取经 `RecordingResolver` 进 `deps`） |
 | `base = "str"` | 复用 `parser::template_parts`：按普通模板语义拼字符串（`${}` 插值、`` \` ``/`\$`/`\\` 转义），不校验内容；可选 `render` 作为唯一实参包一层调用（`fn`/`mod::fn`/`Type::new`）；`roots = "fragment"` + `sep` 见下一行 | 与普通模板共用同一套插值与转义，`LX1009` 一致；`str` 基座写 `text_render`/`[[dsl.node]]` 报 `LX0366` |
-| `base = "xml"` | 复用内建 XML 子集解析器（`LX0362/0363/0364` 口径不变），标签必须在 `[[dsl.node]]` 里登记，未登记报 `LX0365`；`roots = "single"` 单根产物 `T`，`roots = "fragment"` 多根/根级文本产物 `Vec<T>`（空片段 `LX0365`）；`text_render` 默认 `text` | 展开引擎复用 `ui` 的 `expand_ui_element_full`/`expand_ui_text`；`cfg_nodes` 模式按 tag 精确匹配渲染函数 |
+| `base = "xml"` | 复用内建 XML 子集解析器（`LX0362/0363/0364` 口径不变），标签必须在 `[[dsl.node]]` 里登记，未登记报 `LX0365`；`roots = "single"` 单根产物 `T`，`roots = "fragment"` 多根/根级文本产物 `Vec<T>`（空片段展开为无标注 `Vec::new()`，上下文推断，无上下文报 `LX0252`）；`text_render` 默认 `text` | 展开引擎复用 `ui` 的 `expand_ui_element_full`/`expand_ui_text`；`cfg_nodes` 模式按 tag 精确匹配渲染函数 |
 | 子标签类型检查 | 父 `render` 最后一个形参若是 `children~: Vec<T>`，子元素渲染函数（或 `text_render`）的返回类型必须等于 `T`，否则在子标签位置报 `LX0349`；别名/泛型/不可解析类型跳过交 sema `LX0211` 兜底 | 作者要求不加 `parent` 配置、由 `children: Vec<T>` 推出允许的子标签；文本子节点同口径（父无 `content` 形参时） |
 | `ui` 同步启用 | `ui` 转换器也做子标签返回类型检查（复用同一套 `check_child_ret`），既有 `ui_dsl` 回归不破 | 口径统一 |
 | 合成调用 span | `UiCtx::synth_span()` 给展开器合成的每次调用（`text(...)`、`Vec::new()`、`children` 调用等）分配彼此不同、也不与源码 span 相撞的 span | sema 命名实参归一表按调用点 `span.start` 索引，共用起点会让 lower 把外层实参错套到嵌套调用（表现为 `LX0251` 或 C 编译失败） |

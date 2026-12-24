@@ -1,0 +1,10 @@
+[package]
+name = "stage8_tree_virtual"
+version = "0.1.0"
+
+[[bin]]
+name = "stage8_tree_virtual"
+path = "main.lx"
+
+[deps]
+lxui = { path = "../.." }

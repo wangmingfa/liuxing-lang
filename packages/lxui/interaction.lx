@@ -1,0 +1,1273 @@
+// 交互与滚动（interaction）状态机（对照 cpui 集成测试 interaction.rs）：
+// 点击计数与松开目标、输入聚焦与按字素编辑、点击/轻触他处失焦、虚拟列表可见行与滚动夹取、
+// 滚动到行、变高行与键控列表保持位置、列表重开位置、比视口高的行、滚动入视口、
+// 甩动/接住/滚轮滑行/按下停止/关闭滑行/边缘停止、手势区域与斜向、触控板窗格与手势丢弃、
+// 捏合、覆盖层指针优先、同帧点击计数、重复聚焦空闲、消失滚动区忘偏移、锚定覆盖层跟随与边缘。
+
+fn copy_strs_it(src: &Vec<str>): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn copy_i64s_it(src: &Vec<i64>): Vec<i64> {
+    let mut out: Vec<i64> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn clamp_f_it(v: f64, lo: f64, hi: f64): f64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn max_f_it(a: f64, b: f64): f64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn round_f_it(v: f64): f64 {
+    if v >= 0.0 {
+        return (v + 0.5).floor()
+    }
+    return -((-v + 0.5).floor())
+}
+
+fn abs_f_it(v: f64): f64 {
+    if v < 0.0 {
+        return -v
+    }
+    return v
+}
+
+pub fn exp_neg_it(x: f64): f64 {
+    // e^x，x 为负小量；泰勒级数足够。
+    let mut sum = 1.0
+    let mut term = 1.0
+    let mut n = 1i64
+    while n <= 16i64 {
+        term = term * x / (n as f64)
+        sum = sum + term
+        n = n + 1i64
+    }
+    return sum
+}
+
+/// 点击计数状态（按下与松开须在同一目标上；同帧按下松开算一次）。
+pub struct ClickState {
+    pressed: bool,
+    pressed_on: bool,
+    clicks: i64,
+}
+
+/// 新建点击状态。
+pub fn new_click_state(): ClickState {
+    return ClickState {
+        pressed: false,
+        pressed_on: false,
+        clicks: 0i64,
+    }
+}
+
+impl ClickState {
+    fn press_at(&mut self, on_target: bool) {
+        self.pressed = true
+        self.pressed_on = on_target
+    }
+
+    fn release_at(&mut self, on_target: bool) {
+        if self.pressed && self.pressed_on && on_target {
+            self.clicks = self.clicks + 1i64
+        }
+        self.pressed = false
+    }
+
+    /// 同帧按下并松开：算一次点击。
+    fn press_release_same_frame(&mut self, on_target: bool) {
+        if on_target {
+            self.clicks = self.clicks + 1i64
+        }
+    }
+
+    /// 同帧先松开再按下：旧按下结算一次，再开始新的按下。
+    fn release_then_press(&mut self, on_target: bool) {
+        self.release_at(on_target)
+        self.press_at(on_target)
+    }
+
+    fn clicks(&self): i64 {
+        return self.clicks
+    }
+}
+
+/// 输入聚焦与按字素编辑状态。
+pub struct FocusState {
+    focused: bool,
+    clusters: Vec<str>,
+    cursor: usize,
+    submitted: i64,
+}
+
+/// 新建输入状态（未聚焦）。
+pub fn new_focus_state(): FocusState {
+    return FocusState {
+        focused: false,
+        clusters: Vec::new(),
+        cursor: 0usize,
+        submitted: 0i64,
+    }
+}
+
+fn copy_chars_it(src: &Vec<char>): Vec<char> {
+    let mut out: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1usize
+    }
+    return out
+}
+
+fn split_graphemes_it(text: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let mut cur: Vec<char> = Vec::new()
+    let mut join_next = false
+    for ch in text.chars() {
+        let c = ch as u32
+        let is_skin = c >= 0x1f3fb && c <= 0x1f3ff
+        let is_vs = c == 0xfe0f
+        let is_combining = c >= 0x0300 && c <= 0x036f
+        let is_zwj = c == 0x200d
+        if cur.len() > 0usize && !join_next && !is_skin && !is_vs && !is_combining && !is_zwj {
+            out.push(str::from_chars(copy_chars_it(&cur)))
+            cur = Vec::new()
+        }
+        cur.push(ch)
+        join_next = is_zwj
+    }
+    if cur.len() > 0usize {
+        out.push(str::from_chars(copy_chars_it(&cur)))
+    }
+    return out
+}
+
+impl FocusState {
+    fn click_input(&mut self) {
+        self.focused = true
+    }
+
+    fn click_elsewhere(&mut self) {
+        self.focused = false
+    }
+
+    fn tap_input(&mut self) {
+        self.focused = true
+    }
+
+    fn tap_elsewhere(&mut self) {
+        self.focused = false
+    }
+
+    fn type_text(&mut self, text: str) {
+        if !self.focused {
+            return
+        }
+        let parts = split_graphemes_it(text)
+        let mut i = 0usize
+        while i < parts.len() {
+            self.clusters.insert(self.cursor, parts[i])
+            self.cursor = self.cursor + 1usize
+            i = i + 1usize
+        }
+    }
+
+    fn key_left(&mut self) {
+        if self.cursor > 0usize {
+            self.cursor = self.cursor - 1usize
+        }
+    }
+
+    fn key_backspace(&mut self) {
+        if self.cursor > 0usize {
+            let _ = self.clusters.remove(self.cursor - 1usize)
+            self.cursor = self.cursor - 1usize
+        }
+    }
+
+    fn key_enter(&mut self) {
+        if self.focused {
+            self.submitted = self.submitted + 1i64
+        }
+    }
+
+    fn key_escape(&mut self) {
+        self.focused = false
+    }
+
+    fn text(&self): str {
+        let mut out: Vec<char> = Vec::new()
+        let mut i = 0usize
+        while i < self.clusters.len() {
+            for ch in self.clusters[i].chars() {
+                out.push(ch)
+            }
+            i = i + 1usize
+        }
+        return str::from_chars(out)
+    }
+
+    fn ime_enabled(&self): bool {
+        return self.focused
+    }
+
+    fn ime_area_present(&self): bool {
+        return self.focused
+    }
+
+    fn submitted(&self): i64 {
+        return self.submitted
+    }
+
+    fn focused(&self): bool {
+        return self.focused
+    }
+}
+
+/// 固定行高虚拟列表滚动状态。
+pub struct ListScrollState {
+    count: i64,
+    row_h: f64,
+    viewport_h: f64,
+    offset: f64,
+    first: i64,
+    built: i64,
+    last_repaint: bool,
+    focus_changed: bool,
+}
+
+/// 新建固定行高列表状态。
+pub fn new_list_scroll_state(count: i64, row_h: f64, viewport_h: f64): ListScrollState {
+    let mut s = ListScrollState {
+        count: count,
+        row_h: row_h,
+        viewport_h: viewport_h,
+        offset: 0.0,
+        first: 0i64,
+        built: 0i64,
+        last_repaint: true,
+        focus_changed: false,
+    }
+    s.rebuild(0.0)
+    return s
+}
+
+impl ListScrollState {
+    fn max_offset(&self): f64 {
+        return max_f_it(0.0, self.count as f64 * self.row_h - self.viewport_h)
+    }
+
+    fn rebuild(&mut self, target: f64) {
+        let clamped = clamp_f_it(target, 0.0, self.max_offset())
+        let changed = clamped != self.offset
+        self.offset = clamped
+        if self.count <= 0i64 {
+            self.first = 0i64
+            self.built = 0i64
+        } else {
+            let f = (self.offset / self.row_h).floor() as i64
+            let visible = (self.viewport_h / self.row_h).ceil() as i64 + 1i64
+            let mut first = f
+            if first < 0i64 {
+                first = 0i64
+            }
+            if first > self.count - 1i64 {
+                first = self.count - 1i64
+            }
+            let mut n = visible
+            if first + n > self.count {
+                n = self.count - first
+            }
+            self.first = first
+            self.built = n
+        }
+        self.last_repaint = changed
+    }
+
+    fn set_offset(&mut self, v: f64) {
+        self.rebuild(v)
+    }
+
+    fn scroll_by(&mut self, dy: f64) {
+        let target = self.offset + dy
+        self.rebuild(target)
+    }
+
+    /// 滚动到某行：已完整可见则不动；比视口高或在上方则顶部对齐，否则底部对齐。
+    fn scroll_to_row(&mut self, row: i64) {
+        if self.count <= 0i64 {
+            self.rebuild(0.0)
+            return
+        }
+        let mut r = row
+        if r < 0i64 {
+            r = 0i64
+        }
+        if r > self.count - 1i64 {
+            r = self.count - 1i64
+        }
+        let top = r as f64 * self.row_h - self.offset
+        let bottom = top + self.row_h
+        if top >= 0.0 && bottom <= self.viewport_h {
+            self.last_repaint = false
+            return
+        }
+        let rh = self.row_h
+        let vh = self.viewport_h
+        if rh >= vh {
+            self.rebuild(r as f64 * rh)
+        } else if top < 0.0 {
+            self.rebuild(r as f64 * rh)
+        } else {
+            self.rebuild((r + 1i64) as f64 * rh - vh)
+        }
+    }
+
+    fn built_first(&self): i64 {
+        return self.first
+    }
+
+    fn built_count(&self): i64 {
+        return self.built
+    }
+
+    fn built_last(&self): i64 {
+        return self.first + self.built - 1i64
+    }
+
+    fn built_contains(&self, i: i64): bool {
+        return i >= self.first && i < self.first + self.built
+    }
+
+    fn row_top(&self, i: i64): f64 {
+        return i as f64 * self.row_h - self.offset
+    }
+
+    fn row_bottom(&self, i: i64): f64 {
+        return self.row_top(i) + self.row_h
+    }
+
+    fn offset(&self): f64 {
+        return self.offset
+    }
+
+    fn repaint(&self): bool {
+        return self.last_repaint
+    }
+
+    fn focus_changed(&self): bool {
+        return self.focus_changed
+    }
+}
+
+/// 变高/键控/粘性列表状态。
+pub struct VariableListState {
+    ids: Vec<i64>,
+    offset: f64,
+    viewport_h: f64,
+    fixed: bool,
+    stick: bool,
+    last_repaint: bool,
+    top_index: i64,
+    top_within: f64,
+}
+
+/// 新建变高列表状态（stick 时从末尾开始）。
+pub fn new_variable_list_state(ids: Vec<i64>, fixed: bool, stick: bool, viewport_h: f64): VariableListState {
+    let mut s = VariableListState {
+        ids: copy_i64s_it(&ids),
+        offset: 0.0,
+        viewport_h: viewport_h,
+        fixed: fixed,
+        stick: stick,
+        last_repaint: true,
+        top_index: 0i64,
+        top_within: 0.0,
+    }
+    if stick {
+        let m = s.max_offset()
+        s.rebuild(m)
+    } else {
+        s.rebuild(0.0)
+    }
+    return s
+}
+
+impl VariableListState {
+    fn row_height(&self, id: i64): f64 {
+        if self.fixed {
+            return 20.0
+        }
+        return 20.0 * (1.0 + (id % 4i64) as f64)
+    }
+
+    fn total_height(&self): f64 {
+        let mut sum = 0.0
+        let mut i = 0usize
+        while i < self.ids.len() {
+            sum = sum + self.row_height(self.ids[i])
+            i = i + 1usize
+        }
+        return sum
+    }
+
+    fn height_before(&self, index: usize): f64 {
+        let mut sum = 0.0
+        let mut i = 0usize
+        while i < index {
+            sum = sum + self.row_height(self.ids[i])
+            i = i + 1usize
+        }
+        return sum
+    }
+
+    fn max_offset(&self): f64 {
+        return max_f_it(0.0, self.total_height() - self.viewport_h)
+    }
+
+    fn rebuild(&mut self, target: f64) {
+        let clamped = clamp_f_it(target, 0.0, self.max_offset())
+        let changed = clamped != self.offset
+        self.offset = clamped
+        if self.ids.len() == 0usize {
+            self.top_index = 0i64
+            self.top_within = 0.0
+        } else {
+            let mut acc = 0.0
+            let mut idx = 0usize
+            while idx < self.ids.len() {
+                let h = self.row_height(self.ids[idx])
+                if acc + h > self.offset {
+                    break
+                }
+                acc = acc + h
+                idx = idx + 1usize
+            }
+            if idx >= self.ids.len() {
+                idx = self.ids.len() - 1usize
+                acc = self.height_before(idx)
+            }
+            self.top_index = idx as i64
+            self.top_within = self.offset - acc
+        }
+        self.last_repaint = changed
+    }
+
+    fn set_offset(&mut self, v: f64) {
+        self.rebuild(v)
+    }
+
+    fn scroll_by(&mut self, dy: f64) {
+        let target = self.offset + dy
+        self.rebuild(target)
+    }
+
+    fn jump_to_row(&mut self, row: i64) {
+        if self.ids.len() == 0usize {
+            self.rebuild(0.0)
+            return
+        }
+        let mut r = row
+        if r < 0i64 {
+            r = 0i64
+        }
+        if r > self.ids.len() as i64 - 1i64 {
+            r = self.ids.len() as i64 - 1i64
+        }
+        let target = self.height_before((r + 1i64) as usize) - self.viewport_h
+        self.rebuild(target)
+    }
+
+    fn set_top_row(&mut self, row: i64, within: f64) {
+        if self.ids.len() == 0usize {
+            self.rebuild(0.0)
+            return
+        }
+        let mut r = row
+        if r < 0i64 {
+            r = 0i64
+        }
+        if r > self.ids.len() as i64 - 1i64 {
+            r = self.ids.len() as i64 - 1i64
+        }
+        let target = self.height_before(r as usize) + within
+        self.rebuild(target)
+    }
+
+    fn top_row_index(&self): i64 {
+        return self.top_index
+    }
+
+    fn top_row_offset(&self): f64 {
+        return self.top_within
+    }
+
+    fn built_count(&self): i64 {
+        let mut n = 0i64
+        let mut acc = 0.0
+        let mut i = 0usize
+        while i < self.ids.len() {
+            let h = self.row_height(self.ids[i])
+            let top = acc - self.offset
+            let bottom = top + h
+            if bottom > 0.0 && top < self.viewport_h {
+                n = n + 1i64
+            }
+            acc = acc + h
+            i = i + 1usize
+        }
+        return n
+    }
+
+    fn index_of(&self, id: i64): i64 {
+        let mut i = 0usize
+        while i < self.ids.len() {
+            if self.ids[i] == id {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn message_top(&self, id: i64): f64 {
+        let idx = self.index_of(id)
+        if idx < 0i64 {
+            return 0.0
+        }
+        return self.height_before(idx as usize) - self.offset
+    }
+
+    fn message_bottom(&self, id: i64): f64 {
+        let idx = self.index_of(id)
+        if idx < 0i64 {
+            return 0.0
+        }
+        return self.height_before(idx as usize + 1usize) - self.offset
+    }
+
+    /// 宿主更新行集合：保持顶部键控行位置（粘性列表或已滚动时），粘性在末尾时跟随末尾。
+    fn host_set_ids(&mut self, ids: Vec<i64>) {
+        let was_at_end = self.stick && self.offset >= self.max_offset() - 0.001
+        let keep_anchor = self.stick || self.offset > 0.0
+        let anchor_index = self.top_index
+        let anchor_within = self.top_within
+        let mut anchor_id = -1i64
+        if anchor_index >= 0i64 && (anchor_index as usize) < self.ids.len() {
+            anchor_id = self.ids[anchor_index as usize]
+        }
+        self.ids = copy_i64s_it(&ids)
+        if self.ids.len() == 0usize {
+            self.rebuild(0.0)
+            return
+        }
+        if self.stick && was_at_end {
+            let m = self.max_offset()
+            self.rebuild(m)
+            return
+        }
+        if keep_anchor && anchor_id >= 0i64 {
+            let new_idx = self.index_of(anchor_id)
+            if new_idx >= 0i64 {
+                let target = self.height_before(new_idx as usize) + anchor_within
+                self.rebuild(target)
+                return
+            }
+        }
+        let cur = self.offset
+        self.rebuild(cur)
+    }
+
+    fn offset(&self): f64 {
+        return self.offset
+    }
+
+    fn repaint(&self): bool {
+        return self.last_repaint
+    }
+
+    fn id_count(&self): i64 {
+        return self.ids.len() as i64
+    }
+
+    fn id_at(&self, index: i64): i64 {
+        if index < 0i64 || index >= self.ids.len() as i64 {
+            return -1i64
+        }
+        return self.ids[index as usize]
+    }
+}
+
+/// 滚动动力学状态（甩动、滚轮滑行、关闭动效直接滚动）。
+pub struct ScrollPhysicsState {
+    offset: f64,
+    max_offset: f64,
+    velocity: f64,
+    gliding: bool,
+    wheel_active: bool,
+    wheel_start: f64,
+    wheel_target: f64,
+    wheel_progress: f64,
+    motion_on: bool,
+    last_repaint: bool,
+}
+
+/// 新建滚动动力学状态。
+pub fn new_scroll_physics_state(max_offset: f64): ScrollPhysicsState {
+    return ScrollPhysicsState {
+        offset: 0.0,
+        max_offset: max_offset,
+        velocity: 0.0,
+        gliding: false,
+        wheel_active: false,
+        wheel_start: 0.0,
+        wheel_target: 0.0,
+        wheel_progress: 0.0,
+        motion_on: true,
+        last_repaint: false,
+    }
+}
+
+impl ScrollPhysicsState {
+    fn clamp(&mut self, v: f64) {
+        self.offset = clamp_f_it(v, 0.0, self.max_offset)
+    }
+
+    fn set_motion(&mut self, on: bool) {
+        self.motion_on = on
+    }
+
+    /// 触摸拖动一帧（16ms）。
+    fn touch_drag_step(&mut self, dy: f64) {
+        let next = self.offset + dy
+        self.clamp(next)
+        self.velocity = dy / 0.016
+        self.wheel_active = false
+        self.last_repaint = false
+    }
+
+    /// 抬起手指：还有速度且未到边缘则开始滑行。
+    fn release_touch(&mut self) {
+        if self.velocity > 20.0 && self.offset < self.max_offset {
+            self.gliding = true
+        } else if self.velocity < - 20.0 && self.offset > 0.0 {
+            self.gliding = true
+        } else {
+            self.gliding = false
+        }
+    }
+
+    fn press(&mut self) {
+        self.gliding = false
+        self.wheel_active = false
+        self.velocity = 0.0
+        self.last_repaint = false
+    }
+
+    /// 滚轮刻度：delay_ms 是刻度距本帧开始的时间。
+    fn wheel_notches(&mut self, total_dy: f64, delay_ms: f64) {
+        if !self.motion_on {
+            let next = self.offset + total_dy
+            self.clamp(next)
+            self.last_repaint = false
+            return
+        }
+        if self.wheel_active {
+            self.wheel_target = self.wheel_target + total_dy
+        } else {
+            self.wheel_active = true
+            self.wheel_start = self.offset
+            self.wheel_target = self.offset + total_dy
+        }
+        self.wheel_progress = clamp_f_it(delay_ms / 80.0, 0.0, 1.0)
+        let span = self.wheel_target - self.wheel_start
+        let next = self.wheel_start + span * self.wheel_progress
+        self.clamp(next)
+        if self.wheel_progress >= 1.0 {
+            self.wheel_active = false
+            self.last_repaint = false
+        } else {
+            self.last_repaint = true
+        }
+    }
+
+    /// 推进一帧（ms 毫秒）。
+    fn step(&mut self, ms: f64) {
+        if self.wheel_active {
+            if !self.motion_on {
+                let wt = self.wheel_target
+                self.clamp(wt)
+                self.wheel_active = false
+                self.last_repaint = false
+                return
+            }
+            self.wheel_progress = clamp_f_it(self.wheel_progress + 0.5, 0.0, 1.0)
+            let span = self.wheel_target - self.wheel_start
+            let next = self.wheel_start + span * self.wheel_progress
+            self.clamp(next)
+            if self.wheel_progress >= 1.0 {
+                self.wheel_active = false
+                self.last_repaint = false
+            } else {
+                self.last_repaint = true
+            }
+            return
+        }
+        if self.gliding {
+            let dt = ms / 1000.0
+            let next = self.offset + self.velocity * dt
+            self.velocity = self.velocity - self.velocity * (dt / 0.475)
+            let clamped = clamp_f_it(next, 0.0, self.max_offset)
+            let hit_edge = clamped != next
+            self.offset = clamped
+            if hit_edge || abs_f_it(self.velocity) < 20.0 {
+                self.gliding = false
+                self.last_repaint = false
+            } else {
+                self.last_repaint = true
+            }
+            return
+        }
+        self.last_repaint = false
+    }
+
+    fn step_repaint(&mut self, ms: f64): bool {
+        self.step(ms)
+        return self.last_repaint
+    }
+
+    fn offset(&self): f64 {
+        return self.offset
+    }
+
+    fn first_row(&self, row_h: f64): i64 {
+        return round_f_it(self.offset / row_h) as i64
+    }
+
+    fn repaint(&self): bool {
+        return self.last_repaint
+    }
+}
+
+/// 嵌套滚动区手势路由状态（内层与页面）。
+pub struct NestedGestureState {
+    page_offset: f64,
+    inner_offset: f64,
+    inner_max: f64,
+    page_max: f64,
+    active: i64,
+    last_ms: f64,
+    has_last: bool,
+}
+
+/// 新建嵌套手势状态。
+pub fn new_nested_gesture_state(): NestedGestureState {
+    return NestedGestureState {
+        page_offset: 0.0,
+        inner_offset: 0.0,
+        inner_max: 300.0,
+        page_max: 800.0,
+        active: 0i64,
+        last_ms: 0.0,
+        has_last: false,
+    }
+}
+
+impl NestedGestureState {
+    fn can_move(&self, area: i64, dy: f64): bool {
+        if area == 1i64 {
+            if dy > 0.0 {
+                return self.inner_offset < self.inner_max
+            }
+            if dy < 0.0 {
+                return self.inner_offset > 0.0
+            }
+            return true
+        }
+        if dy > 0.0 {
+            return self.page_offset < self.page_max
+        }
+        if dy < 0.0 {
+            return self.page_offset > 0.0
+        }
+        return true
+    }
+
+    fn choose_area(&self, dy: f64): i64 {
+        if self.can_move(1i64, dy) {
+            return 1i64
+        }
+        return 2i64
+    }
+
+    fn apply(&mut self, area: i64, dy: f64) {
+        if area == 1i64 {
+            self.inner_offset = clamp_f_it(self.inner_offset + dy, 0.0, self.inner_max)
+        } else if area == 2i64 {
+            self.page_offset = clamp_f_it(self.page_offset + dy, 0.0, self.page_max)
+        }
+    }
+
+    /// 一帧手势：scroll_began 表示新的直接手势开始；触摸拖动结束后的惯性留在原区域。
+    fn frame(&mut self, ms: f64, scroll: f64, touch: bool, released: bool, scroll_began: bool) {
+        if self.has_last && ms - self.last_ms > 300.0 {
+            self.active = 0i64
+        }
+        self.has_last = true
+        self.last_ms = ms
+        if scroll_began {
+            self.active = self.choose_area(scroll)
+        }
+        if scroll != 0.0 {
+            if self.active == 0i64 {
+                self.active = self.choose_area(scroll)
+            }
+            let area = self.active
+            self.apply(area, scroll)
+        }
+        if released && !touch {
+            self.active = 0i64
+        }
+    }
+
+    fn page_offset(&self): f64 {
+        return self.page_offset
+    }
+
+    fn inner_offset(&self): f64 {
+        return self.inner_offset
+    }
+}
+
+/// 双轴滚动区状态（斜向拖动与斜向滑行）。
+pub struct SheetGestureState {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    gliding: bool,
+    max_x: f64,
+    max_y: f64,
+}
+
+/// 新建双轴滚动状态。
+pub fn new_sheet_gesture_state(): SheetGestureState {
+    return SheetGestureState {
+        x: 0.0,
+        y: 0.0,
+        vx: 0.0,
+        vy: 0.0,
+        gliding: false,
+        max_x: 400.0,
+        max_y: 500.0,
+    }
+}
+
+impl SheetGestureState {
+    fn frame(&mut self, dx: f64, dy: f64, touch: bool, released: bool) {
+        if touch {
+            self.x = clamp_f_it(self.x + dx, 0.0, self.max_x)
+            self.y = clamp_f_it(self.y + dy, 0.0, self.max_y)
+            self.vx = dx / 0.016
+            self.vy = dy / 0.016
+            self.gliding = false
+        } else if dx != 0.0 || dy != 0.0 {
+            self.x = clamp_f_it(self.x + dx, 0.0, self.max_x)
+            self.y = clamp_f_it(self.y + dy, 0.0, self.max_y)
+        }
+        if released && !touch {
+            self.gliding = self.vx > 20.0 || self.vy > 20.0
+        }
+    }
+
+    fn step(&mut self, ms: f64) {
+        if !self.gliding {
+            return
+        }
+        let dt = ms / 1000.0
+        self.x = clamp_f_it(self.x + self.vx * dt, 0.0, self.max_x)
+        self.y = clamp_f_it(self.y + self.vy * dt, 0.0, self.max_y)
+        self.vx = self.vx - self.vx * (dt / 0.475)
+        self.vy = self.vy - self.vy * (dt / 0.475)
+        if abs_f_it(self.vx) < 20.0 && abs_f_it(self.vy) < 20.0 {
+            self.gliding = false
+        }
+    }
+
+    fn x(&self): f64 {
+        return self.x
+    }
+
+    fn y(&self): f64 {
+        return self.y
+    }
+}
+
+/// 触控板手势窗格路由状态（左右窗格）。
+pub struct PaneGestureState {
+    left_offset: f64,
+    right_offset: f64,
+    left_open: bool,
+    cover: bool,
+    active: i64,
+    max_offset: f64,
+}
+
+/// 新建窗格手势状态（左窗格打开）。
+pub fn new_pane_gesture_state(): PaneGestureState {
+    return PaneGestureState {
+        left_offset: 0.0,
+        right_offset: 0.0,
+        left_open: true,
+        cover: false,
+        active: 0i64,
+        max_offset: 400.0,
+    }
+}
+
+impl PaneGestureState {
+    fn set_left_open(&mut self, open: bool) {
+        self.left_open = open
+        if !open {
+            self.active = 0i64
+        }
+    }
+
+    fn set_cover(&mut self, on: bool) {
+        self.cover = on
+        if on {
+            self.active = 0i64
+        }
+    }
+
+    fn pane_at(&self, pointer_x: f64): i64 {
+        if pointer_x < 200.0 && self.left_open {
+            return 1i64
+        }
+        return 2i64
+    }
+
+    fn apply(&mut self, pane: i64, dy: f64) {
+        if pane == 1i64 {
+            self.left_offset = clamp_f_it(self.left_offset + dy, 0.0, self.max_offset)
+        } else if pane == 2i64 {
+            self.right_offset = clamp_f_it(self.right_offset + dy, 0.0, self.max_offset)
+        }
+    }
+
+    /// 一帧：ended 表示手指离开，动量继续沿用原窗格；滚轮刻度按指针所在窗格路由并结束手势。
+    fn frame(&mut self, pointer_x: f64, scroll: f64, notches: bool, began: bool, ended: bool) {
+        if self.cover {
+            self.active = 0i64
+            return
+        }
+        if ended {
+            // 手指离开后仍可能到来动量，保持原窗格直到下一次滚轮刻度或新手势。
+        }
+        if began {
+            self.active = self.pane_at(pointer_x)
+        }
+        if notches {
+            self.active = 0i64
+            if scroll != 0.0 {
+                let p = self.pane_at(pointer_x)
+                self.apply(p, scroll)
+            }
+            return
+        }
+        if scroll != 0.0 {
+            if self.active != 0i64 {
+                let p = self.active
+                self.apply(p, scroll)
+            }
+        }
+    }
+
+    fn left_offset(&self): f64 {
+        return self.left_offset
+    }
+
+    fn right_offset(&self): f64 {
+        return self.right_offset
+    }
+}
+
+/// 捏合状态（命令+滚轮在画布上捏合，其余滚动页面）。
+pub struct PinchState {
+    page_offset: f64,
+    pinch_active: bool,
+    factor: f64,
+    center_x: f64,
+    center_y: f64,
+}
+
+/// 新建捏合状态。
+pub fn new_pinch_state(): PinchState {
+    return PinchState {
+        page_offset: 0.0,
+        pinch_active: false,
+        factor: 1.0,
+        center_x: 0.0,
+        center_y: 0.0,
+    }
+}
+
+impl PinchState {
+    fn wheel(&mut self, pointer_x: f64, pointer_y: f64, scroll: f64, command: bool) {
+        let on_canvas = pointer_x >= 0.0 && pointer_x <= 100.0 && pointer_y >= 0.0 && pointer_y <= 100.0
+        if command && on_canvas {
+            self.pinch_active = true
+            self.factor = exp_neg_it(-scroll * 0.005)
+            self.center_x = pointer_x
+            self.center_y = pointer_y
+        } else {
+            self.pinch_active = false
+            self.page_offset = self.page_offset + scroll
+        }
+    }
+
+    fn pinch_active(&self): bool {
+        return self.pinch_active
+    }
+
+    fn factor(&self): f64 {
+        return self.factor
+    }
+
+    fn center_x(&self): f64 {
+        return self.center_x
+    }
+
+    fn center_y(&self): f64 {
+        return self.center_y
+    }
+
+    fn page_offset(&self): f64 {
+        return self.page_offset
+    }
+}
+
+/// 覆盖层与底层命中状态。
+pub struct LayerHitState {
+    menu_open: bool,
+    scrim: bool,
+    menu_clicks: i64,
+    base_clicks: i64,
+}
+
+/// 新建分层命中状态（菜单打开）。
+pub fn new_layer_hit_state(): LayerHitState {
+    return LayerHitState {
+        menu_open: true,
+        scrim: false,
+        menu_clicks: 0i64,
+        base_clicks: 0i64,
+    }
+}
+
+impl LayerHitState {
+    fn set_scrim(&mut self, on: bool) {
+        self.scrim = on
+    }
+
+    /// 点击：遮罩挡住一切；浮层先于底层命中。
+    fn click_at(&mut self, x: f64, y: f64) {
+        if self.scrim {
+            return
+        }
+        if self.menu_open && x >= 20.0 && x <= 120.0 && y >= 54.0 && y <= 84.0 {
+            self.menu_clicks = self.menu_clicks + 1i64
+            return
+        }
+        if x >= 20.0 && x <= 120.0 && y >= 68.0 && y <= 98.0 {
+            self.base_clicks = self.base_clicks + 1i64
+        }
+    }
+
+    fn menu_clicks(&self): i64 {
+        return self.menu_clicks
+    }
+
+    fn base_clicks(&self): i64 {
+        return self.base_clicks
+    }
+}
+
+/// 重复聚焦空闲状态（每帧聚焦同一控件不请求重绘）。
+pub struct IdleFocusState {
+    focused: bool,
+    passes: i64,
+}
+
+/// 新建空闲聚焦状态。
+pub fn new_idle_focus_state(): IdleFocusState {
+    return IdleFocusState {
+        focused: false,
+        passes: 0i64,
+    }
+}
+
+impl IdleFocusState {
+    /// 每帧请求聚焦：返回本帧是否需要重绘。
+    fn request_focus(&mut self): bool {
+        self.passes = self.passes + 1i64
+        if self.focused {
+            return false
+        }
+        self.focused = true
+        return true
+    }
+
+    fn passes(&self): i64 {
+        return self.passes
+    }
+}
+
+/// 滚动区显隐生命周期状态（消失后忘掉偏移）。
+pub struct ScrollAreaLifecycleState {
+    was_shown: bool,
+    offset: f64,
+    base_y: f64,
+    max_offset: f64,
+}
+
+/// 新建滚动区生命周期状态。
+pub fn new_scroll_area_lifecycle_state(): ScrollAreaLifecycleState {
+    return ScrollAreaLifecycleState {
+        was_shown: false,
+        offset: 0.0,
+        base_y: 0.0,
+        max_offset: 1000.0,
+    }
+}
+
+impl ScrollAreaLifecycleState {
+    fn frame(&mut self, shown: bool, scroll_dy: f64) {
+        if !shown {
+            self.was_shown = false
+            self.offset = 0.0
+            return
+        }
+        if !self.was_shown {
+            self.offset = 0.0
+            self.was_shown = true
+        }
+        self.offset = clamp_f_it(self.offset + scroll_dy, 0.0, self.max_offset)
+    }
+
+    fn first_item_y(&self): f64 {
+        return self.base_y - self.offset
+    }
+}
+
+/// 无关锚点滚动构建状态（每帧只构建一次）。
+pub struct UnrelatedAnchorState {
+    builds: i64,
+    row0_y: f64,
+    offset: f64,
+}
+
+/// 新建无关锚点状态。
+pub fn new_unrelated_anchor_state(): UnrelatedAnchorState {
+    return UnrelatedAnchorState {
+        builds: 0i64,
+        row0_y: 100.0,
+        offset: 0.0,
+    }
+}
+
+impl UnrelatedAnchorState {
+    fn scroll_by(&mut self, dy: f64) {
+        self.builds = self.builds + 1i64
+        self.offset = self.offset + dy
+        self.row0_y = 100.0 - self.offset
+    }
+
+    fn builds(&self): i64 {
+        return self.builds
+    }
+
+    fn row0_y(&self): f64 {
+        return self.row0_y
+    }
+}
+
+/// 锚定覆盖层跟随状态（间隙恒定，到边缘不动）。
+pub struct AnchorFollowState {
+    offset: f64,
+    max_offset: f64,
+    gap: f64,
+    builds: i64,
+    last_repaint: bool,
+}
+
+/// 新建锚定覆盖层状态（间隙 8）。
+pub fn new_anchor_follow_state(gap: f64): AnchorFollowState {
+    return AnchorFollowState {
+        offset: 0.0,
+        max_offset: 1000.0,
+        gap: gap,
+        builds: 0i64,
+        last_repaint: false,
+    }
+}
+
+impl AnchorFollowState {
+    fn frame(&mut self, offset_cmd: Option<f64>, wheel_dy: f64) {
+        self.builds = self.builds + 1i64
+        let mut target = self.offset
+        if offset_cmd.is_some() {
+            target = offset_cmd.expect("offset")
+        }
+        if wheel_dy != 0.0 {
+            target = target + wheel_dy
+        }
+        let clamped = clamp_f_it(target, 0.0, self.max_offset)
+        self.last_repaint = clamped != self.offset
+        self.offset = clamped
+    }
+
+    fn button_y(&self): f64 {
+        return 200.0 - self.offset
+    }
+
+    fn hint_y(&self): f64 {
+        return self.button_y() + self.gap
+    }
+
+    fn gap(&self): f64 {
+        return self.gap
+    }
+
+    fn builds(&self): i64 {
+        return self.builds
+    }
+
+    fn repaint(&self): bool {
+        return self.last_repaint
+    }
+}

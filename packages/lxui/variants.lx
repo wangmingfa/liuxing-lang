@@ -1,0 +1,693 @@
+// 控件变体（variants）状态机（对照 cpui 集成测试 variants.rs）：
+// 不确定态复选框报告 Mixed 并在点击后全选/全不选；线式标签页与默认标签页同高、同样切换且文字
+// 垂直居中；双滑块范围滑块拖动更近的拇指并保持顺序，两个拇指各自接受键盘；侧栏项以 current
+// 而非 selected 表示当前项、徽标作为描述、禁用项不可点击；无框输入零内边距、光标贴输入原点。
+
+/// 复选框三态。
+pub copy enum CheckToggle {
+    True,
+    False,
+    Mixed,
+}
+
+/// 不确定态复选框组状态。
+pub struct IndeterminateCheckState {
+    items: Vec<bool>,
+    changes: i64,
+}
+
+/// 新建不确定态复选框组状态。
+pub fn new_indeterminate_check_state(items: Vec<bool>): IndeterminateCheckState {
+    return IndeterminateCheckState {
+        items: items,
+        changes: 0i64,
+    }
+}
+
+impl IndeterminateCheckState {
+    fn len(&self): i64 {
+        return self.items.len() as i64
+    }
+
+    fn checked_count(&self): i64 {
+        let mut n = 0i64
+        let mut i = 0usize
+        while i < self.items.len() {
+            if self.items[i] {
+                n = n + 1i64
+            }
+            i = i + 1usize
+        }
+        return n
+    }
+
+    fn all_checked(&self): bool {
+        return self.checked_count() == self.len()
+    }
+
+    fn some_checked(&self): bool {
+        let n = self.checked_count()
+        return n > 0i64 && n < self.len()
+    }
+
+    fn toggled(&self): CheckToggle {
+        let n = self.checked_count()
+        if n == self.len() {
+            return CheckToggle::True
+        }
+        if n > 0i64 {
+            return CheckToggle::Mixed
+        }
+        return CheckToggle::False
+    }
+
+    fn toggle_all(&mut self): bool {
+        let on = !self.all_checked()
+        let mut i = 0usize
+        while i < self.items.len() {
+            self.items[i] = on
+            i = i + 1usize
+        }
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    fn toggle_item(&mut self, index: i64): bool {
+        if index < 0i64 || index >= self.len() {
+            return false
+        }
+        let i = index as usize
+        self.items[i] = !self.items[i]
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    fn item(&self, index: i64): bool {
+        if index < 0i64 || index >= self.len() {
+            return false
+        }
+        return self.items[index as usize]
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+}
+
+/// 标签页（默认或线式）状态。
+pub struct LineTabsState {
+    page: i64,
+    line: bool,
+    tabs: Vec<str>,
+    focused: bool,
+}
+
+/// 新建标签页状态（三个标签 One/Two/Three）。
+pub fn new_line_tabs_state(line: bool): LineTabsState {
+    let mut tabs: Vec<str> = Vec::new()
+    tabs.push("One")
+    tabs.push("Two")
+    tabs.push("Three")
+    return LineTabsState {
+        page: 0i64,
+        line: line,
+        tabs: tabs,
+        focused: false,
+    }
+}
+
+impl LineTabsState {
+    fn is_line(&self): bool {
+        return self.line
+    }
+
+    fn height(&self): f64 {
+        return 32.0f64
+    }
+
+    fn text_middle(&self): f64 {
+        return 16.0f64
+    }
+
+    fn page(&self): i64 {
+        return self.page
+    }
+
+    fn index_of(&self, label: str): i64 {
+        let mut i = 0usize
+        while i < self.tabs.len() {
+            if self.tabs[i] == label {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn click(&mut self, label: str): bool {
+        let i = self.index_of(label)
+        if i < 0i64 {
+            return false
+        }
+        if i == self.page {
+            return false
+        }
+        self.page = i
+        return true
+    }
+
+    fn tab(&mut self) {
+        self.focused = true
+    }
+
+    fn key_left(&mut self): bool {
+        if !self.focused || self.page <= 0i64 {
+            return false
+        }
+        self.page = self.page - 1i64
+        return true
+    }
+
+    fn key_right(&mut self): bool {
+        if !self.focused || self.page >= (self.tabs.len() as i64) - 1i64 {
+            return false
+        }
+        self.page = self.page + 1i64
+        return true
+    }
+
+    fn is_selected(&self, label: str): bool {
+        return self.index_of(label) == self.page
+    }
+}
+
+/// 范围滑块拇指。
+pub copy enum Thumb {
+    Low,
+    High,
+}
+
+/// 拇指信息（值、最小、最大）。
+pub copy struct ThumbInfo {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+fn abs_f(v: f64): f64 {
+    if v < 0.0f64 {
+        return -v
+    }
+    return v
+}
+
+fn is_nan(v: f64): bool {
+    return v != v
+}
+
+fn clamp_i(v: i64, lo: i64, hi: i64): i64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+/// 双滑块范围滑块状态。
+pub struct RangeSliderState {
+    low: i64,
+    high: i64,
+    lo: i64,
+    hi: i64,
+    dragging: bool,
+    drag_thumb: Thumb,
+    focus: Thumb,
+    changes: i64,
+    row_clicks: i64,
+    min_h: f64,
+    disabled: bool,
+}
+
+/// 新建范围滑块状态。
+pub fn new_range_slider_state(low: i64, high: i64, lo: i64, hi: i64): RangeSliderState {
+    return RangeSliderState {
+        low: low,
+        high: high,
+        lo: lo,
+        hi: hi,
+        dragging: false,
+        drag_thumb: Thumb::Low,
+        focus: Thumb::Low,
+        changes: 0i64,
+        row_clicks: 0i64,
+        min_h: 0.0f64,
+        disabled: false,
+    }
+}
+
+impl RangeSliderState {
+    fn low(&self): i64 {
+        return self.low
+    }
+
+    fn high(&self): i64 {
+        return self.high
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn row_clicks(&self): i64 {
+        return self.row_clicks
+    }
+
+    fn is_disabled(&self): bool {
+        return self.disabled
+    }
+
+    fn set_disabled(&mut self, on: bool) {
+        self.disabled = on
+    }
+
+    fn set_min_h(&mut self, h: f64) {
+        self.min_h = h
+    }
+
+    fn hit_height(&self): f64 {
+        if is_nan(self.min_h) || self.min_h > 1.0e300f64 {
+            return 16.0f64
+        }
+        if self.min_h > 16.0f64 {
+            return self.min_h
+        }
+        return 16.0f64
+    }
+
+    fn group_height(&self): f64 {
+        return self.hit_height()
+    }
+
+    fn in_hit(&self, y: f64): bool {
+        let half = self.hit_height() / 2.0f64
+        return y >= 24.0f64 - half && y <= 24.0f64 + half
+    }
+
+    fn thumbs(&self): Vec<ThumbInfo> {
+        let mut out: Vec<ThumbInfo> = Vec::new()
+        out.push(ThumbInfo {
+            value: self.low as f64,
+            min: self.lo as f64,
+            max: self.high as f64,
+        })
+        out.push(ThumbInfo {
+            value: self.high as f64,
+            min: self.low as f64,
+            max: self.hi as f64,
+        })
+        return out
+    }
+
+    fn names(&self): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        out.push("Minimum")
+        out.push("Maximum")
+        return out
+    }
+
+    fn fraction_of(&self, v: i64): f64 {
+        let span = self.hi - self.lo
+        if span <= 0i64 {
+            return 0.0f64
+        }
+        return (v - self.lo) as f64 / span as f64
+    }
+
+    fn value_from_fraction(&self, f: f64): i64 {
+        let span = (self.hi - self.lo) as f64
+        return clamp_i(self.lo + (f * span + 0.5f64).floor() as i64, self.lo, self.hi)
+    }
+
+    fn pick_thumb(&self, f: f64): Thumb {
+        let lf = self.fraction_of(self.low)
+        let hf = self.fraction_of(self.high)
+        if self.low == self.high {
+            if f >= lf {
+                return Thumb::High
+            }
+            return Thumb::Low
+        }
+        if abs_f(f - lf) <= abs_f(f - hf) {
+            return Thumb::Low
+        }
+        return Thumb::High
+    }
+
+    fn set_thumb(&mut self, thumb: Thumb, v: i64): bool {
+        match thumb {
+            Thumb::Low => {
+                let c = clamp_i(v, self.lo, self.high)
+                if c != self.low {
+                    self.low = c
+                    self.changes = self.changes + 1i64
+                    return true
+                }
+                return false
+            }
+            Thumb::High => {
+                let c = clamp_i(v, self.low, self.hi)
+                if c != self.high {
+                    self.high = c
+                    self.changes = self.changes + 1i64
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
+    fn press_at(&mut self, f: f64, y: f64): bool {
+        if self.disabled || !self.in_hit(y) {
+            self.row_clicks = self.row_clicks + 1i64
+            return false
+        }
+        self.dragging = true
+        let t = self.pick_thumb(f)
+        self.drag_thumb = t
+        let v = self.value_from_fraction(f)
+        let _ = self.set_thumb(t, v)
+        return true
+    }
+
+    fn move_to(&mut self, f: f64): bool {
+        if !self.dragging {
+            return false
+        }
+        let t = self.drag_thumb
+        let v = self.value_from_fraction(f)
+        return self.set_thumb(t, v)
+    }
+
+    fn release(&mut self) {
+        self.dragging = false
+    }
+
+    fn focused(&self): Thumb {
+        return self.focus
+    }
+
+    fn tab(&mut self) {
+        match self.focus {
+            Thumb::Low => {
+                self.focus = Thumb::High
+            }
+            Thumb::High => {
+                self.focus = Thumb::Low
+            }
+        }
+    }
+
+    fn focus_low(&mut self) {
+        self.focus = Thumb::Low
+    }
+
+    fn key_right(&mut self): bool {
+        let f = self.focus
+        match f {
+            Thumb::Low => {
+                let v = self.low + 1i64
+                return self.set_thumb(Thumb::Low, v)
+            }
+            Thumb::High => {
+                let v = self.high + 1i64
+                return self.set_thumb(Thumb::High, v)
+            }
+        }
+    }
+
+    fn key_left(&mut self): bool {
+        let f = self.focus
+        match f {
+            Thumb::Low => {
+                let v = self.low - 1i64
+                return self.set_thumb(Thumb::Low, v)
+            }
+            Thumb::High => {
+                let v = self.high - 1i64
+                return self.set_thumb(Thumb::High, v)
+            }
+        }
+    }
+
+    fn key_home(&mut self): bool {
+        let f = self.focus
+        match f {
+            Thumb::Low => {
+                let lo = self.lo
+                return self.set_thumb(Thumb::Low, lo)
+            }
+            Thumb::High => {
+                let low = self.low
+                return self.set_thumb(Thumb::High, low)
+            }
+        }
+    }
+
+    fn key_end(&mut self): bool {
+        let f = self.focus
+        match f {
+            Thumb::Low => {
+                let high = self.high
+                return self.set_thumb(Thumb::Low, high)
+            }
+            Thumb::High => {
+                let hi = self.hi
+                return self.set_thumb(Thumb::High, hi)
+            }
+        }
+    }
+
+    fn frame(&self): bool {
+        return false
+    }
+}
+
+/// 侧栏项。
+pub copy struct SidebarItem {
+    pub label: str,
+    pub badge: i64,
+    pub disabled: bool,
+}
+
+/// 侧栏导航状态。
+pub struct SidebarNavState {
+    page: i64,
+    changes: i64,
+    items: Vec<SidebarItem>,
+    focused: i64,
+    width: f64,
+}
+
+/// 新建侧栏导航状态（Inbox 带徽标 12、Archive、禁用项 Spam）。
+pub fn new_sidebar_nav_state(): SidebarNavState {
+    let mut items: Vec<SidebarItem> = Vec::new()
+    items.push(SidebarItem {
+        label: "Inbox",
+        badge: 12i64,
+        disabled: false,
+    })
+    items.push(SidebarItem {
+        label: "Archive",
+        badge: 0i64,
+        disabled: false,
+    })
+    items.push(SidebarItem {
+        label: "Spam",
+        badge: 0i64,
+        disabled: true,
+    })
+    return SidebarNavState {
+        page: 0i64,
+        changes: 0i64,
+        items: items,
+        focused: 0i64,
+        width: 200.0f64,
+    }
+}
+
+impl SidebarNavState {
+    fn page(&self): i64 {
+        return self.page
+    }
+
+    fn changes(&self): i64 {
+        return self.changes
+    }
+
+    fn width(&self): f64 {
+        return self.width
+    }
+
+    fn fills_width(&self): bool {
+        return true
+    }
+
+    fn role(&self): str {
+        return "Link"
+    }
+
+    fn has_tabs(&self): bool {
+        return false
+    }
+
+    fn index_of(&self, label: str): i64 {
+        let mut i = 0usize
+        while i < self.items.len() {
+            if self.items[i].label == label {
+                return i as i64
+            }
+            i = i + 1usize
+        }
+        return -1i64
+    }
+
+    fn is_current(&self, label: str): bool {
+        let i = self.index_of(label)
+        return i >= 0i64 && i == self.page
+    }
+
+    fn is_selected(&self, label: str): bool {
+        let _ = label
+        return false
+    }
+
+    fn description(&self, label: str): str {
+        let i = self.index_of(label)
+        if i < 0i64 {
+            return ""
+        }
+        let badge = self.items[i as usize].badge
+        if badge > 0i64 {
+            return to_string(badge)
+        }
+        return ""
+    }
+
+    fn supports_click(&self, label: str): bool {
+        let i = self.index_of(label)
+        if i < 0i64 {
+            return false
+        }
+        return !self.items[i as usize].disabled
+    }
+
+    fn click(&mut self, label: str): bool {
+        let i = self.index_of(label)
+        if i < 0i64 {
+            return false
+        }
+        if self.items[i as usize].disabled {
+            return false
+        }
+        if i == self.page {
+            return false
+        }
+        self.page = i
+        self.changes = self.changes + 1i64
+        return true
+    }
+
+    fn tab(&mut self) {
+        let mut i = 0usize
+        while i < self.items.len() {
+            if !self.items[i].disabled {
+                self.focused = i as i64
+                return
+            }
+            i = i + 1usize
+        }
+    }
+
+    fn key_enter(&mut self): bool {
+        let f = self.focused
+        if f < 0i64 || f >= self.items.len() as i64 {
+            return false
+        }
+        let label = self.items[f as usize].label
+        return self.click(label)
+    }
+}
+
+/// 无框输入状态：零内边距，光标贴在输入原点，仍是多行输入。
+pub struct UnframedInputState {
+    text: str,
+    focused: bool,
+    input_x: f64,
+    input_y: f64,
+    caret_x: f64,
+    caret_y: f64,
+    padding: f64,
+}
+
+/// 新建无框输入状态。
+pub fn new_unframed_input_state(): UnframedInputState {
+    return UnframedInputState {
+        text: "",
+        focused: false,
+        input_x: 8.0f64,
+        input_y: 8.0f64,
+        caret_x: 8.0f64,
+        caret_y: 8.0f64,
+        padding: 0.0f64,
+    }
+}
+
+impl UnframedInputState {
+    fn click(&mut self) {
+        self.focused = true
+    }
+
+    fn type_text(&mut self, s: str) {
+        if self.focused {
+            self.text = self.text + s
+        }
+    }
+
+    fn text(&self): str {
+        return self.text
+    }
+
+    fn padding(&self): f64 {
+        return self.padding
+    }
+
+    fn input_x(&self): f64 {
+        return self.input_x
+    }
+
+    fn input_y(&self): f64 {
+        return self.input_y
+    }
+
+    fn caret_x(&self): f64 {
+        return self.caret_x
+    }
+
+    fn caret_y(&self): f64 {
+        return self.caret_y
+    }
+
+    fn caret_at_input_origin(&self): bool {
+        return self.caret_x == self.input_x && self.caret_y == self.input_y
+    }
+
+    fn is_multiline_input(&self): bool {
+        return true
+    }
+
+    fn framed(&self): bool {
+        return false
+    }
+}

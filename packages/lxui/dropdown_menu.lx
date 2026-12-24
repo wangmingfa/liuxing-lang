@@ -1,0 +1,718 @@
+// 下拉菜单（dropdown menu）状态机（对照 cpui menu.rs / popup.rs 的 DropdownMenu 与集成测试 dropdown_menu.rs）：
+// 点击触发器开合（按住触发器时菜单保持打开，移到选项上松开即选中）；选中普通项或
+// Escape 关闭并把焦点还给触发器；方向键在可用项间移动（跳过禁用项），Enter 立即选中
+// 当前焦点项；勾选项切换后菜单保持打开；高亮背景跟随焦点行，换行时按 0.2s 缓出滑动，
+// 反向时从当前位置继续；无动效时直接落到目标行；带描述的选项行更高。
+
+/// 菜单面板最小宽度。
+pub fn menu_min_width(): f32 {
+    return 192.0f32
+}
+
+/// 单行选项的行高（theme.row_height）。
+pub fn menu_row_h(): f32 {
+    return 28.0f32
+}
+
+/// 带描述（两行）的选项行高。
+pub fn menu_row_desc_h(): f32 {
+    return 48.0f32
+}
+
+/// 主题默认动效时长（秒）。
+pub fn menu_motion(): f32 {
+    return 0.12f32
+}
+
+/// 高亮滑动相对主题动效的倍率（REVEAL = 5/3）。
+pub fn menu_reveal(): f32 {
+    return 1.6666667f32
+}
+
+/// 高亮滑过整段距离的时长（秒）：0.12 * 5/3 = 0.2。
+pub fn menu_slide_seconds(): f32 {
+    return 0.2f32
+}
+
+/// 指针停在另一行上接管子菜单的延时（秒）。
+pub fn menu_switch_delay(): f32 {
+    return 0.3f32
+}
+
+/// 指针穿过三角区飞向已开子菜单的最长时限（秒）。
+pub fn menu_travel_limit(): f32 {
+    return 0.6f32
+}
+
+/// 二次缓出：进度 t（0..1）对应的缓动值。
+pub fn menu_ease_out(t: f32): f32 {
+    let mut p = t
+    if p < 0.0f32 {
+        p = 0.0f32
+    }
+    if p > 1.0f32 {
+        p = 1.0f32
+    }
+    let inv = 1.0f32 - p
+    return 1.0f32 - inv * inv
+}
+
+/// 下拉菜单状态：选项列表、开合与焦点、高亮滑动动画。
+pub struct DropdownMenuState {
+    /// 触发按钮名（关闭后焦点回到这里）。
+    pub trigger: str,
+    pub panel_x: f32,
+    pub panel_y: f32,
+    pub panel_w: f32,
+    /// 是否启用动效（主题 motion 开启）。
+    pub motion: bool,
+    labels: Vec<str>,
+    descriptions: Vec<str>,
+    has_desc: Vec<bool>,
+    /// 可勾选项的开关状态：-1 不是可勾选项，0 关，1 开。
+    toggled: Vec<i64>,
+    /// 选择项（listbox option）的选中状态：-1 不是选择项，0 未选，1 已选。
+    checked: Vec<i64>,
+    danger: Vec<bool>,
+    disabled: Vec<bool>,
+    /// 是否打开。
+    pub open: bool,
+    /// 面板不透明度（打开为 1，关闭为 0）。
+    pub shown: f32,
+    /// 触发器是否被按住（按住时菜单打开）。
+    pub held: bool,
+    opened_by_press: bool,
+    /// 键盘焦点所在选项下标；-1 表示无。
+    pub focused: i64,
+    pub chosen_count: i64,
+    pub closed_count: i64,
+    /// 最近一次选中的选项下标。
+    pub last_chosen: i64,
+    /// 关闭后焦点是否已回到触发器。
+    pub focus_returned: bool,
+    hl_valid: bool,
+    hl_active: i64,
+    hl_x: f32,
+    hl_y: f32,
+    hl_w: f32,
+    hl_h: f32,
+    hl_from_x: f32,
+    hl_from_y: f32,
+    hl_from_w: f32,
+    hl_from_h: f32,
+    hl_to_x: f32,
+    hl_to_y: f32,
+    hl_to_w: f32,
+    hl_to_h: f32,
+    hl_progress: f32,
+    hl_sliding: bool,
+    /// 本帧是否还有高亮动画在动（需要继续重绘）。
+    pub needs_redraw: bool,
+}
+
+impl DropdownMenuState {
+    fn new(trigger: str): DropdownMenuState {
+        return DropdownMenuState {
+            trigger: trigger,
+            panel_x: 0.0f32,
+            panel_y: 0.0f32,
+            panel_w: menu_min_width(),
+            motion: true,
+            labels: Vec::new(),
+            descriptions: Vec::new(),
+            has_desc: Vec::new(),
+            toggled: Vec::new(),
+            checked: Vec::new(),
+            danger: Vec::new(),
+            disabled: Vec::new(),
+            open: false,
+            shown: 0.0f32,
+            held: false,
+            opened_by_press: false,
+            focused: -1i64,
+            chosen_count: 0i64,
+            closed_count: 0i64,
+            last_chosen: -1i64,
+            focus_returned: false,
+            hl_valid: false,
+            hl_active: -1i64,
+            hl_x: 0.0f32,
+            hl_y: 0.0f32,
+            hl_w: 0.0f32,
+            hl_h: 0.0f32,
+            hl_from_x: 0.0f32,
+            hl_from_y: 0.0f32,
+            hl_from_w: 0.0f32,
+            hl_from_h: 0.0f32,
+            hl_to_x: 0.0f32,
+            hl_to_y: 0.0f32,
+            hl_to_w: 0.0f32,
+            hl_to_h: 0.0f32,
+            hl_progress: 1.0f32,
+            hl_sliding: false,
+            needs_redraw: false,
+        }
+    }
+
+    /// 设置面板位置与宽度（宽度不小于 192）。
+    fn set_panel(&mut self, x: f32, y: f32, w: f32) {
+        self.panel_x = x
+        self.panel_y = y
+        if w < menu_min_width() {
+            self.panel_w = menu_min_width()
+            return
+        }
+        self.panel_w = w
+    }
+
+    /// 开关动效。
+    fn set_motion(&mut self, on: bool) {
+        self.motion = on
+    }
+
+    fn push_item(&mut self, label: str, description: str, has_description: bool, toggled: i64, checked: i64): i64 {
+        self.labels.push(label)
+        self.descriptions.push(description)
+        self.has_desc.push(has_description)
+        self.toggled.push(toggled)
+        self.checked.push(checked)
+        self.danger.push(false)
+        self.disabled.push(false)
+        return self.labels.len() as i64 - 1i64
+    }
+
+    /// 追加普通菜单项。
+    fn add(&mut self, label: str): i64 {
+        return self.push_item(label, "", false, -1i64, -1i64)
+    }
+
+    /// 追加带第二行描述（行更高）的菜单项。
+    fn add_description(&mut self, label: str, description: str): i64 {
+        return self.push_item(label, description, true, -1i64, -1i64)
+    }
+
+    /// 追加可勾选（开关）项：点击切换后菜单保持打开。
+    fn add_toggled(&mut self, label: str, description: str, on: bool): i64 {
+        let mut has_desc = false
+        if description != "" {
+            has_desc = true
+        }
+        let value = if on { 1i64 } else { 0i64 }
+        return self.push_item(label, description, has_desc, value, -1i64)
+    }
+
+    /// 追加选择项（listbox option）。
+    fn add_checked(&mut self, label: str, on: bool): i64 {
+        let value = if on { 1i64 } else { 0i64 }
+        return self.push_item(label, "", false, -1i64, value)
+    }
+
+    fn set_danger(&mut self, index: i64) {
+        if index < 0i64 || index >= self.count() {
+            return
+        }
+        let at = index as usize
+        self.danger[at] = true
+    }
+
+    fn set_disabled(&mut self, index: i64) {
+        if index < 0i64 || index >= self.count() {
+            return
+        }
+        let at = index as usize
+        self.disabled[at] = true
+    }
+
+    fn count(&self): i64 {
+        return self.labels.len() as i64
+    }
+
+    fn label_of(&self, index: i64): str {
+        if index < 0i64 || index >= self.count() {
+            return ""
+        }
+        let at = index as usize
+        return self.labels[at]
+    }
+
+    fn description_of(&self, index: i64): str {
+        if index < 0i64 || index >= self.count() {
+            return ""
+        }
+        let at = index as usize
+        return self.descriptions[at]
+    }
+
+    fn toggled_of(&self, index: i64): i64 {
+        if index < 0i64 || index >= self.count() {
+            return -1i64
+        }
+        let at = index as usize
+        return self.toggled[at]
+    }
+
+    fn checked_of(&self, index: i64): i64 {
+        if index < 0i64 || index >= self.count() {
+            return -1i64
+        }
+        let at = index as usize
+        return self.checked[at]
+    }
+
+    fn is_disabled(&self, index: i64): bool {
+        if index < 0i64 || index >= self.count() {
+            return true
+        }
+        let at = index as usize
+        return self.disabled[at]
+    }
+
+    fn is_danger(&self, index: i64): bool {
+        if index < 0i64 || index >= self.count() {
+            return false
+        }
+        let at = index as usize
+        return self.danger[at]
+    }
+
+    /// 选项行高：带描述为 48，否则 28。
+    fn row_h(&self, index: i64): f32 {
+        if index < 0i64 || index >= self.count() {
+            return 0.0f32
+        }
+        let at = index as usize
+        if self.has_desc[at] {
+            return menu_row_desc_h()
+        }
+        return menu_row_h()
+    }
+
+    /// 选项行相对面板顶部的 y。
+    fn row_y(&self, index: i64): f32 {
+        let mut y = 0.0f32
+        let mut i = 0i64
+        while i < index && i < self.count() {
+            y = y + self.row_h(i)
+            i = i + 1i64
+        }
+        return y
+    }
+
+    /// 选项行相对面板左边的 x。
+    fn row_x(&self, index: i64): f32 {
+        return self.panel_x
+    }
+
+    /// 选项行宽。
+    fn row_w(&self, index: i64): f32 {
+        return self.panel_w
+    }
+
+    /// 面板高度（所有行高之和）。
+    fn panel_h(&self): f32 {
+        let mut h = 0.0f32
+        let mut i = 0i64
+        while i < self.count() {
+            h = h + self.row_h(i)
+            i = i + 1i64
+        }
+        return h
+    }
+
+    /// 无障碍：面板角色名。
+    fn a11y_role(&self): str {
+        return "menu"
+    }
+
+    /// 无障碍：面板由触发器命名。
+    fn a11y_label(&self): str {
+        return self.trigger
+    }
+
+    /// 无障碍：选项角色（选择项 / 可勾选项 / 普通菜单项）。
+    fn item_role(&self, index: i64): str {
+        if index < 0i64 || index >= self.count() {
+            return ""
+        }
+        let at = index as usize
+        if self.checked[at] >= 0i64 {
+            return "listboxoption"
+        }
+        if self.toggled[at] >= 0i64 {
+            return "menuitemcheckbox"
+        }
+        return "menuitem"
+    }
+
+    /// 无障碍：选项是否可聚焦（禁用项不可聚焦）。
+    fn item_supports_focus(&self, index: i64): bool {
+        return !self.is_disabled(index)
+    }
+
+    /// 选项末尾是否画勾（已选或已开）。
+    fn item_check_mark(&self, index: i64): bool {
+        if index < 0i64 || index >= self.count() {
+            return false
+        }
+        let at = index as usize
+        return self.checked[at] == 1i64 || self.toggled[at] == 1i64
+    }
+
+    fn open_menu(&mut self) {
+        self.open = true
+        self.shown = 1.0f32
+        self.focused = -1i64
+        self.focus_returned = false
+        self.last_chosen = -1i64
+        self.hl_valid = false
+        self.hl_active = -1i64
+        self.hl_sliding = false
+        self.needs_redraw = false
+    }
+
+    /// 关闭菜单：焦点回到触发器，清掉高亮。
+    fn dismiss(&mut self) {
+        if !self.open {
+            return
+        }
+        self.open = false
+        self.shown = 0.0f32
+        self.held = false
+        self.opened_by_press = false
+        self.focused = -1i64
+        self.hl_valid = false
+        self.hl_active = -1i64
+        self.hl_sliding = false
+        self.needs_redraw = false
+        self.closed_count = self.closed_count + 1i64
+        self.focus_returned = true
+    }
+
+    /// 按下触发器：菜单打开（按住期间保持打开）；若按下前已打开，松开时关闭。
+    fn press_trigger(&mut self) {
+        self.held = true
+        if !self.open {
+            self.open_menu()
+            self.opened_by_press = true
+            return
+        }
+        self.opened_by_press = false
+    }
+
+    /// 松开触发器：本次按下新打开的保持打开；按下前已打开的关闭。
+    fn release_trigger(&mut self) {
+        if !self.held {
+            return
+        }
+        self.held = false
+        if !self.opened_by_press {
+            self.dismiss()
+            return
+        }
+        self.opened_by_press = false
+    }
+
+    /// 点击触发器：开合切换。
+    fn click_trigger(&mut self) {
+        self.press_trigger()
+        self.release_trigger()
+    }
+
+    /// 在选项 `index` 上松开（按住触发器后移上来）：可用项被选中并关闭菜单。
+    fn release_on_item(&mut self, index: i64): bool {
+        if !self.held {
+            return false
+        }
+        self.held = false
+        self.opened_by_press = false
+        return self.activate(index)
+    }
+
+    /// 激活选项：禁用项无效；可勾选项切换并保持打开；普通项选中并关闭。
+    fn activate(&mut self, index: i64): bool {
+        if !self.open || index < 0i64 || index >= self.count() {
+            return false
+        }
+        let at = index as usize
+        if self.disabled[at] {
+            return false
+        }
+        if self.toggled[at] >= 0i64 {
+            if self.toggled[at] == 1i64 {
+                self.toggled[at] = 0i64
+            } else {
+                self.toggled[at] = 1i64
+            }
+            return false
+        }
+        self.last_chosen = index
+        self.chosen_count = self.chosen_count + 1i64
+        self.dismiss()
+        return true
+    }
+
+    /// 点击选项：返回是否选中并关闭（勾选项切换后返回 false 且保持打开）。
+    fn click_item(&mut self, index: i64): bool {
+        return self.activate(index)
+    }
+
+    /// 无障碍动作（对可勾选项的切换等）：返回动作是否生效。
+    fn a11y_click(&mut self, index: i64): bool {
+        if !self.open || index < 0i64 || index >= self.count() {
+            return false
+        }
+        let at = index as usize
+        if self.disabled[at] {
+            return false
+        }
+        let _ = self.activate(index)
+        return true
+    }
+
+    /// 指针移到选项上：焦点跟随指针（键盘未动时高亮跟指针）。
+    fn hover_item(&mut self, index: i64) {
+        if !self.open || index < 0i64 || index >= self.count() {
+            return
+        }
+        let at = index as usize
+        if self.disabled[at] {
+            return
+        }
+        self.focused = index
+        self.update_highlight()
+    }
+
+    fn first_enabled(&self): i64 {
+        let mut i = 0i64
+        while i < self.count() {
+            if !self.is_disabled(i) {
+                return i
+            }
+            i = i + 1i64
+        }
+        return -1i64
+    }
+
+    fn last_enabled(&self): i64 {
+        let mut i = self.count() - 1i64
+        while i >= 0i64 {
+            if !self.is_disabled(i) {
+                return i
+            }
+            i = i - 1i64
+        }
+        return -1i64
+    }
+
+    /// 方向键向下：焦点移到下一个可用项（循环）。
+    fn key_down(&mut self) {
+        if !self.open {
+            return
+        }
+        let n = self.count()
+        if n <= 0i64 {
+            return
+        }
+        if self.focused < 0i64 {
+            self.focused = self.first_enabled()
+            self.update_highlight()
+            return
+        }
+        let mut step = 0i64
+        let mut i = self.focused
+        while step < n {
+            i = i + 1i64
+            if i >= n {
+                i = 0i64
+            }
+            if !self.is_disabled(i) {
+                self.focused = i
+                self.update_highlight()
+                return
+            }
+            step = step + 1i64
+        }
+    }
+
+    /// 方向键向上：焦点移到上一个可用项（循环）。
+    fn key_up(&mut self) {
+        if !self.open {
+            return
+        }
+        let n = self.count()
+        if n <= 0i64 {
+            return
+        }
+        if self.focused < 0i64 {
+            self.focused = self.last_enabled()
+            self.update_highlight()
+            return
+        }
+        let mut step = 0i64
+        let mut i = self.focused
+        while step < n {
+            i = i - 1i64
+            if i < 0i64 {
+                i = n - 1i64
+            }
+            if !self.is_disabled(i) {
+                self.focused = i
+                self.update_highlight()
+                return
+            }
+            step = step + 1i64
+        }
+    }
+
+    /// Enter：立即选中当前焦点项（不等高亮滑到）。
+    fn key_enter(&mut self): bool {
+        if !self.open || self.focused < 0i64 {
+            return false
+        }
+        let at = self.focused
+        return self.activate(at)
+    }
+
+    /// Escape：关闭菜单，焦点回到触发器。
+    fn key_escape(&mut self): bool {
+        if !self.open {
+            return false
+        }
+        self.dismiss()
+        return true
+    }
+
+    fn snap_highlight(&mut self, index: i64) {
+        let x = self.row_x(index)
+        let y = self.row_y(index)
+        let w = self.row_w(index)
+        let h = self.row_h(index)
+        self.hl_x = x
+        self.hl_y = y
+        self.hl_w = w
+        self.hl_h = h
+        self.hl_from_x = x
+        self.hl_from_y = y
+        self.hl_from_w = w
+        self.hl_from_h = h
+        self.hl_to_x = x
+        self.hl_to_y = y
+        self.hl_to_w = w
+        self.hl_to_h = h
+        self.hl_progress = 1.0f32
+        self.hl_sliding = false
+        self.hl_active = index
+        self.hl_valid = true
+        self.needs_redraw = false
+    }
+
+    /// 按当前焦点更新高亮：首次直接出现；换行时从当前位置滑向目标行（无动效直接落位）；
+    /// 同一行因布局移动直接跟随。
+    fn update_highlight(&mut self) {
+        if self.focused < 0i64 {
+            self.hl_valid = false
+            self.hl_active = -1i64
+            self.hl_sliding = false
+            return
+        }
+        let index = self.focused
+        let tx = self.row_x(index)
+        let ty = self.row_y(index)
+        let tw = self.row_w(index)
+        let th = self.row_h(index)
+        if !self.hl_valid {
+            self.snap_highlight(index)
+            return
+        }
+        if self.hl_active != index {
+            if !self.motion {
+                self.snap_highlight(index)
+                return
+            }
+            self.hl_from_x = self.hl_x
+            self.hl_from_y = self.hl_y
+            self.hl_from_w = self.hl_w
+            self.hl_from_h = self.hl_h
+            self.hl_to_x = tx
+            self.hl_to_y = ty
+            self.hl_to_w = tw
+            self.hl_to_h = th
+            self.hl_progress = 0.0f32
+            self.hl_sliding = true
+            self.hl_active = index
+            self.needs_redraw = true
+            return
+        }
+        if ty != self.hl_to_y || th != self.hl_to_h || tx != self.hl_to_x || tw != self.hl_to_w {
+            self.snap_highlight(index)
+        }
+    }
+
+    /// 推进高亮滑动 `dt` 秒（缓出，整段 0.2s）。
+    fn advance(&mut self, dt: f32) {
+        self.needs_redraw = false
+        if !self.hl_sliding {
+            return
+        }
+        let mut p = self.hl_progress + dt / menu_slide_seconds()
+        if p >= 1.0f32 {
+            self.hl_x = self.hl_to_x
+            self.hl_y = self.hl_to_y
+            self.hl_w = self.hl_to_w
+            self.hl_h = self.hl_to_h
+            self.hl_progress = 1.0f32
+            self.hl_sliding = false
+            return
+        }
+        if p < 0.0f32 {
+            p = 0.0f32
+        }
+        self.hl_progress = p
+        let eased = menu_ease_out(p)
+        self.hl_x = self.hl_from_x + (self.hl_to_x - self.hl_from_x) * eased
+        self.hl_y = self.hl_from_y + (self.hl_to_y - self.hl_from_y) * eased
+        self.hl_w = self.hl_from_w + (self.hl_to_w - self.hl_from_w) * eased
+        self.hl_h = self.hl_from_h + (self.hl_to_h - self.hl_from_h) * eased
+        self.needs_redraw = true
+    }
+
+    /// 高亮是否可见（有焦点项时）。
+    fn highlight_valid(&self): bool {
+        return self.hl_valid
+    }
+
+    fn highlight_x(&self): f32 {
+        return self.hl_x
+    }
+
+    fn highlight_y(&self): f32 {
+        return self.hl_y
+    }
+
+    fn highlight_w(&self): f32 {
+        return self.hl_w
+    }
+
+    fn highlight_h(&self): f32 {
+        return self.hl_h
+    }
+
+    /// 高亮是否正在滑动。
+    fn highlight_sliding(&self): bool {
+        return self.hl_sliding
+    }
+
+    /// 当前焦点项的名字：打开且聚焦某选项时为该选项名，关闭后为触发器名，否则空。
+    fn focused_name(&self): str {
+        if self.open {
+            if self.focused >= 0i64 {
+                return self.label_of(self.focused)
+            }
+            return ""
+        }
+        if self.focus_returned {
+            return self.trigger
+        }
+        return ""
+    }
+}

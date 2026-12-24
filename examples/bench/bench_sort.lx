@@ -1,0 +1,43 @@
+// 排序基准：256/1k i64 与字符串排序。`lx bench examples/bench/bench_sort.lx`。
+use core::bench::Bench
+
+fn build_data(n: i64): Vec<i64> {
+    let mut v: Vec<i64> = Vec::new()
+    let mut i: i64 = 0
+    while i < n {
+        v.push((i * 1103515245 + 12345) % 2147483647)
+        i = i + 1
+    }
+    return v
+}
+
+#[bench]
+fn bench_sort_i64(b: &mut Bench) {
+    let _ = b.bench_batched("sort/256 i64", (): Vec<i64> => build_data(256), (v: Vec<i64>) => {
+        let mut xs = v
+        xs.sort()
+        xs[0]
+    })
+    let _ = b.bench_batched("sort/1k i64", (): Vec<i64> => build_data(1000), (v: Vec<i64>) => {
+        let mut xs = v
+        xs.sort()
+        xs[0]
+    })
+}
+
+#[bench]
+fn bench_sort_str(b: &mut Bench) {
+    let _ = b.bench_batched("sort/256 str", (): Vec<str> => {
+        let mut v: Vec<str> = Vec::new()
+        let mut i: i64 = 0
+        while i < 256 {
+            v.push("item-" + to_string((i * 7919) % 1000))
+            i = i + 1
+        }
+        v
+    }, (v: Vec<str>) => {
+        let mut xs = v
+        xs.sort()
+        xs[0]
+    })
+}

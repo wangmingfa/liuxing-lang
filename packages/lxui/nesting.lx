@@ -1,0 +1,404 @@
+// 嵌套弹层与焦点隔离（nesting）状态机（对照 cpui 集成测试 nesting.rs）：
+// 弹出框里的选择列表展开后选中选项只关闭列表本身，外层弹出框保持打开；点击外部才关闭弹出框。
+// 嵌套弹层（对话框里的下拉列表）按 Escape 只关最上层：第一次关列表，第二次关对话框。
+// 菜单栏里左右切换菜单时焦点重置到新菜单首项，不落到同一位置的项上。无障碍聚焦表格而非行，
+// 行不接受焦点但可点击选中，表格聚焦后方向键移动选择。长选择列表夹在窗口内，方向键移到
+// 视口外的项时滚动揭示它。
+
+/// 嵌套弹层（弹出框/对话框/选择列表）状态。
+pub struct NestedPopupState {
+    layers: Vec<str>,
+    picked: i64,
+    options: Vec<str>,
+    expanded: bool,
+}
+
+/// 新建嵌套弹层状态（默认六个水果选项，选中第 0 项）。
+pub fn new_nested_popup_state(): NestedPopupState {
+    let mut options: Vec<str> = Vec::new()
+    options.push("Apple")
+    options.push("Banana")
+    options.push("Cherry")
+    options.push("Date")
+    options.push("Elder")
+    options.push("Fig")
+    return NestedPopupState {
+        layers: Vec::new(),
+        picked: 0i64,
+        options: options,
+        expanded: false,
+    }
+}
+
+impl NestedPopupState {
+    fn has_layer(&self, key: str): bool {
+        let mut i = 0usize
+        while i < self.layers.len() {
+            if self.layers[i] == key {
+                return true
+            }
+            i = i + 1usize
+        }
+        return false
+    }
+
+    /// 打开弹出框。
+    fn open_popover(&mut self) {
+        self.layers.push("popover")
+    }
+
+    /// 弹出框是否打开。
+    fn is_popover_open(&self): bool {
+        return self.has_layer("popover")
+    }
+
+    /// 打开对话框。
+    fn open_dialog(&mut self) {
+        self.layers.push("dialog")
+    }
+
+    /// 对话框是否打开。
+    fn is_dialog_open(&self): bool {
+        return self.has_layer("dialog")
+    }
+
+    /// 打开选择列表（压入最上层）。
+    fn open_select_list(&mut self) {
+        self.layers.push("list")
+        self.expanded = true
+    }
+
+    /// 选择列表是否展开。
+    fn is_list_expanded(&self): bool {
+        return self.expanded
+    }
+
+    /// 选中选项：只关闭选择列表，外层弹出框/对话框保持打开。
+    fn choose(&mut self, option: i64): bool {
+        if option < 0i64 || option >= self.options.len() as i64 {
+            return false
+        }
+        self.picked = option
+        self.expanded = false
+        let mut i = self.layers.len() as i64 - 1i64
+        while i >= 0i64 {
+            if self.layers[i as usize] == "list" {
+                let _ = self.layers.remove(i as usize)
+                return true
+            }
+            i = i - 1i64
+        }
+        return true
+    }
+
+    /// Escape：先关展开的列表，否则关最上层弹层。
+    fn escape(&mut self) {
+        if self.expanded {
+            self.expanded = false
+            let mut i = self.layers.len() as i64 - 1i64
+            while i >= 0i64 {
+                if self.layers[i as usize] == "list" {
+                    let _ = self.layers.remove(i as usize)
+                    return
+                }
+                i = i - 1i64
+            }
+            return
+        }
+        let n = self.layers.len()
+        if n > 0usize {
+            let _ = self.layers.remove(n - 1usize)
+        }
+    }
+
+    /// 点击外部：关闭全部弹层。
+    fn click_outside(&mut self) {
+        self.layers = Vec::new()
+        self.expanded = false
+    }
+
+    /// 当前选中项下标。
+    fn value(&self): i64 {
+        return self.picked
+    }
+
+    /// 选项名。
+    fn option_name(&self, i: i64): str {
+        return self.options[i as usize]
+    }
+
+    /// 选项数。
+    fn option_count(&self): i64 {
+        return self.options.len() as i64
+    }
+}
+
+/// 菜单栏切换状态（切换菜单时焦点不留在同一位置）。
+pub struct MenuSwitchState {
+    menu: i64,
+    item: i64,
+    bar_focused: bool,
+}
+
+/// 新建菜单栏状态（无菜单打开）。
+pub fn new_menu_switch_state(): MenuSwitchState {
+    return MenuSwitchState {
+        menu: -1i64,
+        item: -1i64,
+        bar_focused: false,
+    }
+}
+
+impl MenuSwitchState {
+    fn menu_name(&self, m: i64): str {
+        if m == 0i64 {
+            return "File"
+        }
+        return "Edit"
+    }
+
+    fn item_name(&self, m: i64, i: i64): str {
+        if m == 0i64 {
+            if i == 0i64 {
+                return "New"
+            }
+            return "Open"
+        }
+        if i == 0i64 {
+            return "Undo"
+        }
+        return "Redo"
+    }
+
+    fn item_count(&self, m: i64): i64 {
+        return 2i64
+    }
+
+    /// Tab 把焦点放到菜单栏。
+    fn tab(&mut self) {
+        self.bar_focused = true
+    }
+
+    /// Down：未打开时打开第一个菜单并聚焦首项，之后逐项下移。
+    fn key_down(&mut self) {
+        if !self.bar_focused {
+            return
+        }
+        if self.menu < 0i64 {
+            self.menu = 0i64
+            self.item = 0i64
+            return
+        }
+        let last = self.item_count(self.menu) - 1i64
+        if self.item < last {
+            self.item = self.item + 1i64
+        }
+    }
+
+    /// Right：切到下一个菜单，焦点重置到新菜单首项（不落到同位置的项）。
+    fn key_right(&mut self) {
+        if !self.bar_focused || self.menu < 0i64 {
+            return
+        }
+        self.menu = (self.menu + 1i64) % 2i64
+        self.item = 0i64
+    }
+
+    /// 当前打开的菜单名（无则空串）。
+    fn open_menu_name(&self): str {
+        if self.menu < 0i64 {
+            return ""
+        }
+        return self.menu_name(self.menu)
+    }
+
+    /// 当前焦点名（菜单项或菜单名，无则空串）。
+    fn focused(&self): str {
+        if self.menu < 0i64 {
+            if self.bar_focused {
+                return "MenuBar"
+            }
+            return ""
+        }
+        if self.item < 0i64 {
+            return self.menu_name(self.menu)
+        }
+        return self.item_name(self.menu, self.item)
+    }
+}
+
+/// 表格无障碍聚焦状态（行不接受焦点，表格接受）。
+pub struct TableA11yState {
+    rows: i64,
+    selected: i64,
+    table_focused: bool,
+}
+
+/// 新建表格无障碍状态。
+pub fn new_table_a11y_state(rows: i64): TableA11yState {
+    return TableA11yState {
+        rows: rows,
+        selected: -1i64,
+        table_focused: false,
+    }
+}
+
+impl TableA11yState {
+    /// 无障碍聚焦请求：只有表格接受，行不接受。
+    fn a11y_focus(&mut self, target: str): bool {
+        if target == "table" {
+            self.table_focused = true
+            return true
+        }
+        return false
+    }
+
+    /// 无障碍点击行：选中该行。
+    fn a11y_click_row(&mut self, row: i64): bool {
+        if row < 0i64 || row >= self.rows {
+            return false
+        }
+        self.selected = row
+        return true
+    }
+
+    /// Down：表格聚焦后选择下移（无选中时从首行开始）。
+    fn key_down(&mut self) {
+        if !self.table_focused {
+            return
+        }
+        if self.selected < 0i64 {
+            self.selected = 0i64
+            return
+        }
+        if self.selected + 1i64 < self.rows {
+            self.selected = self.selected + 1i64
+        }
+    }
+
+    /// 当前选中行（无则 -1）。
+    fn selected(&self): i64 {
+        return self.selected
+    }
+
+    /// 表格是否聚焦。
+    fn is_table_focused(&self): bool {
+        return self.table_focused
+    }
+}
+
+/// 长选择列表状态（夹在窗口内并滚动揭示方向键移到的项）。
+pub struct LongListState {
+    count: i64,
+    row_h: f32,
+    window_h: f32,
+    top: f32,
+    height: f32,
+    shown: bool,
+    focus: i64,
+    pos: f32,
+}
+
+/// 新建长选择列表状态（40 项，行高 28，窗口高 300，列表顶边 10）。
+pub fn new_long_list_state(): LongListState {
+    let count = 40i64
+    let row_h = 28.0f32
+    let window_h = 300.0f32
+    let top = 10.0f32
+    let max_h = window_h - 20.0f32
+    let full = (count as f32) * row_h
+    let height = if full < max_h {
+        full
+    } else {
+        max_h
+    }
+    return LongListState {
+        count: count,
+        row_h: row_h,
+        window_h: window_h,
+        top: top,
+        height: height,
+        shown: false,
+        focus: -1i64,
+        pos: 0.0f32,
+    }
+}
+
+impl LongListState {
+    /// 打开列表。
+    fn open_list(&mut self) {
+        self.shown = true
+        self.focus = -1i64
+        self.pos = 0.0f32
+    }
+
+    /// 列表是否打开。
+    fn is_open(&self): bool {
+        return self.shown
+    }
+
+    /// 列表顶边（窗口内）。
+    fn list_top(&self): f32 {
+        return self.top
+    }
+
+    /// 列表底边（窗口内）。
+    fn list_bottom(&self): f32 {
+        return self.top + self.height
+    }
+
+    /// 列表高度。
+    fn list_height(&self): f32 {
+        return self.height
+    }
+
+    /// 选项名。
+    fn option_name(&self, i: i64): str {
+        return "Option " + to_string(i)
+    }
+
+    /// Up：焦点在列表外时移到末项，否则上移一项；随后滚动揭示焦点项。
+    fn key_up(&mut self) {
+        if !self.shown {
+            return
+        }
+        if self.focus < 0i64 {
+            self.focus = self.count - 1i64
+        } else if self.focus > 0i64 {
+            self.focus = self.focus - 1i64
+        }
+        self.reveal()
+    }
+
+    /// 滚动使焦点项完全在列表视口内。
+    fn reveal(&mut self) {
+        if self.focus < 0i64 {
+            return
+        }
+        let y0 = (self.focus as f32) * self.row_h - self.pos
+        if y0 < 0.0f32 {
+            self.pos = (self.focus as f32) * self.row_h
+        }
+        let y1 = (self.focus as f32) * self.row_h + self.row_h - self.pos
+        if y1 > self.height {
+            self.pos = (self.focus as f32) * self.row_h + self.row_h - self.height
+        }
+    }
+
+    /// 焦点项下标（无则 -1）。
+    fn focused_item(&self): i64 {
+        return self.focus
+    }
+
+    /// 当前滚动偏移。
+    fn scroll(&self): f32 {
+        return self.pos
+    }
+
+    /// 选项是否完全在列表视口内。
+    fn is_item_visible(&self, i: i64): bool {
+        let y0 = (i as f32) * self.row_h - self.pos
+        let y1 = y0 + self.row_h
+        return y0 >= 0.0f32 && y1 <= self.height
+    }
+}
