@@ -12398,6 +12398,66 @@ impl Checker {
                         }),
                     };
                 }
+                "file_mkdir" | "file_remove_file" | "file_remove_dir" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "file_rename" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str, Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
+                "file_metadata" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Str],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![
+                                Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Int(IntTy::I64)],
+                                },
+                                Ty::Str,
+                            ],
+                        }),
+                    };
+                }
+                "file_seek_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                            Ty::Int(IntTy::I64),
+                        ],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Int(IntTy::I64), Ty::Str],
+                        }),
+                    };
+                }
+                "file_flush_fd" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![Ty::Int(IntTy::I64)],
+                        ret: Box::new(Ty::Named {
+                            name: "Result".into(),
+                            args: vec![Ty::Unit, Ty::Str],
+                        }),
+                    };
+                }
                 // 同步 Unix domain socket 底层原语（core::net::UnixStream/Listener 包装）
                 "net_unix_connect_fd" | "net_unix_listen_fd" => {
                     return Ty::Fn {

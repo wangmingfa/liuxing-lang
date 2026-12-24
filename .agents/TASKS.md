@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 标准库文件 I/O 扩展：`create_dir(_all)`、`remove_dir`/`remove_file`、`rename`、`copy_file`、`metadata`、`read_bytes`/`write_bytes`、`File::seek`/`flush`（新增 `file_mkdir`/`file_remove_*`/`file_rename`/`file_metadata`/`file_seek_fd`/`file_flush_fd` 内建） | wangmingfa | feat/std-fileio | 12-24 | core/file.lx、crates/lx/src/{sema,codegen}.rs、tests/core/fileio_core.lx、crates/lx/tests/fileio.rs、examples/std/fileio.lx、docs/tutorial/17.resources.md、PROGRESS.md |
 
 
 
@@ -42,7 +43,6 @@
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端/服务端与 mTLS 阶段 1、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项、UDP `UdpSocket`/`AsyncUdpSocket`、Unix domain socket `UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`、Unix `SOCK_DGRAM` `UnixDatagram`/`AsyncUnixDatagram`、TLS over Unix socket、HTTP over Unix socket 与 HTTP/2 over Unix socket、Unix 抽象命名空间（Linux `@name`）、Unix socket 凭据（`peer_credentials` + Linux 同步/异步 `SCM_CREDENTIALS`）均已落地，见已完成）：Windows AF_UNIX | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/design/流星语言TLS服务端与mTLS设计-v1.md`、`docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`docs/design/流星语言UDP组播广播设计-v1.md` | 12-21 TLS 服务端/mTLS 阶段 1、阶段 2a（ALPN/对端信息）、HTTPS 服务端阶段 2b（`core::http_server`）、UDP 组播/广播与 Unix 抽象命名空间已归档；验收沿用设计 v2 §6.2/§6.3、TLS 设计 v1 与 UDP/Unix 设计 v1 剩余边界 |
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
-| P1 | 标准库文件 I/O 扩展：`create_dir(_all)`、`remove_dir`/`remove_file`、`rename`、`copy`、`metadata`、`read_bytes`/`write_bytes`、`seek`、`flush` | 中 | `core/file.lx`、`crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs` | 12-24 标准库盘点新增；现 `core/file.lx` 仅 open/create/read/write/close + list_dir/is_dir/is_file/read_to_string/write_string；需内建/FFI（FFI v1 剩余边界已拍板暂不扩，走内建）；验收：文件读写/目录操作完整回归 |
 | P2 | 标准库 `core/fmt.lx`：简易格式化（`format`、数值定点、左对齐填充、JSON 字符串转义），替换 `core/bench.lx:139-219` 的手写实现 | 小 | `core/fmt.lx`（新）、`core/bench.lx` | 12-24 标准库盘点新增；纯 lx 可落地，不需先做 `format!` 宏；验收：`fmt_fixed`/`fmt_ns`/`pad_right`/`json_quote` 迁入且输出逐字节一致 |
 | P2 | 标准库集合边角补齐：`Map` 的 `entry`/`from_entries`/`get_key_value`，`Set` 的 `is_superset`/`symmetric_difference`，`Vec` 的 `split_off`/`partition`/`resize`/`splice` | 中 | `core/map.lx`、`core/set.lx`、`core/vec.lx` | 12-24 标准库盘点新增；纯 lx 可落地；验收：与 Rust collections / Go slices 同名语义对齐 + 回归 |
 | P2 | 标准库 `core/xml.lx` 解析与序列化：现仅有 `XmlItem`/`XmlNode` 两个空数据结构，无任何解析/序列化 | 中 | `core/xml.lx` | 12-24 标准库盘点新增；对照 Go `encoding/xml`，先定属性/命名空间/转义口径；验收：XML 往返解析 + 转义与非法标签报错 |

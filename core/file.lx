@@ -14,6 +14,19 @@ pub struct DirEntry {
     pub is_file: bool,
 }
 
+/// 路径元数据：类型、字节长度与最后修改时间（Unix 秒）。
+pub struct Metadata {
+    pub is_dir: bool,
+    pub is_file: bool,
+    pub len: i64,
+    pub modified_sec: i64,
+}
+
+/// `File::seek` 的 whence 取值（与 POSIX `SEEK_SET`/`SEEK_CUR`/`SEEK_END` 一致）。
+pub const SEEK_SET: i64 = 0
+pub const SEEK_CUR: i64 = 1
+pub const SEEK_END: i64 = 2
+
 fn valid_utf8_cont(b: u8): bool {
     return b >= 128u8 && b <= 191u8
 }
@@ -138,6 +151,135 @@ pub fn write_string(path: str, text: str): Result<(), str> {
     }
 }
 
+/// 读取整个文件为原始字节（不做 UTF-8 校验）。
+pub fn read_bytes(path: str): Result<Vec<u8>, str> {
+    let mut f = match File::open(path) {
+        Result::Ok(f) => f,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    defer f.close()
+    let mut out: Vec<u8> = Vec::new()
+    loop {
+        let chunk = match f.read(65536) {
+            Result::Ok(c) => c,
+            Result::Err(e) => { return Result::Err(e) },
+        }
+        if chunk.len() == 0 {
+            break
+        }
+        out.extend(chunk)
+    }
+    return Result::Ok(out)
+}
+
+/// 以原始字节覆盖写入整个文件；成功返回 `Ok(())`，失败返回 `Err(消息)`。
+pub fn write_bytes(path: str, data: &[u8]): Result<(), str> {
+    let mut f = match File::create(path) {
+        Result::Ok(f) => f,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    defer f.close()
+    return f.write(data)
+}
+
+/// 复制文件内容到目标路径（覆盖目标）；成功返回复制的字节数。
+pub fn copy_file(from: str, to: str): Result<i64, str> {
+    let mut src = match File::open(from) {
+        Result::Ok(f) => f,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    defer src.close()
+    let mut dst = match File::create(to) {
+        Result::Ok(f) => f,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    defer dst.close()
+    let mut total: i64 = 0
+    loop {
+        let chunk = match src.read(65536) {
+            Result::Ok(c) => c,
+            Result::Err(e) => { return Result::Err(e) },
+        }
+        if chunk.len() == 0 {
+            break
+        }
+        match dst.write(&chunk[..]) {
+            Result::Ok(_) => {},
+            Result::Err(e) => { return Result::Err(e) },
+        }
+        total = total + chunk.len() as i64
+    }
+    return Result::Ok(total)
+}
+
+/// 创建单个目录（父目录必须已存在）；已存在或失败返回 `Err(消息)`。
+pub fn create_dir(path: str): Result<(), str> {
+    return file_mkdir(path)
+}
+
+/// 递归创建目录（父目录不存在时逐级创建）；目录已存在视为成功。
+pub fn create_dir_all(path: str): Result<(), str> {
+    let p = core::path::clean(path)
+    if is_dir(p) {
+        return Result::Ok(())
+    }
+    let parent = core::path::dirname(p)
+    if parent != "." && parent != p {
+        match create_dir_all(parent) {
+            Result::Ok(_) => {},
+            Result::Err(e) => {
+                if !is_dir(parent) {
+                    return Result::Err(e)
+                }
+            },
+        }
+    }
+    match file_mkdir(p) {
+        Result::Ok(_) => { return Result::Ok(()) },
+        Result::Err(e) => {
+            if is_dir(p) {
+                return Result::Ok(())
+            }
+            return Result::Err(e)
+        },
+    }
+}
+
+/// 删除普通文件；不存在或失败返回 `Err(消息)`。
+pub fn remove_file(path: str): Result<(), str> {
+    return file_remove_file(path)
+}
+
+/// 删除空目录（非空目录失败）；不存在或失败返回 `Err(消息)`。
+pub fn remove_dir(path: str): Result<(), str> {
+    return file_remove_dir(path)
+}
+
+/// 重命名/移动文件或目录（目标已存在时替换）；失败返回 `Err(消息)`。
+pub fn rename(from: str, to: str): Result<(), str> {
+    return file_rename(from, to)
+}
+
+/// 读取路径元数据（跟随符号链接）；失败返回 `Err(消息)`。
+pub fn metadata(path: str): Result<Metadata, str> {
+    let res: Result<Vec<i64>, str> = file_metadata(path)
+    match res {
+        Result::Ok(v) => {
+            if v.len() < 3 {
+                return Result::Err("metadata: 结果长度非法")
+            }
+            let k = v[0]
+            return Result::Ok(Metadata {
+                is_dir: k == 1,
+                is_file: k == 0,
+                len: v[1],
+                modified_sec: v[2],
+            })
+        },
+        Result::Err(e) => { return Result::Err(e) },
+    }
+}
+
 pub struct File {
     fd: i64,
     closed: bool,
@@ -170,6 +312,22 @@ impl File {
             return Result::Err("File: 已关闭")
         }
         file_write_fd(self.fd, data)
+    }
+
+    // 调整读写偏移（whence：0 起始 / 1 当前 / 2 末尾），返回新偏移
+    fn seek(&mut self, offset: i64, whence: i64): Result<i64, str> {
+        if self.closed {
+            return Result::Err("File: 已关闭")
+        }
+        file_seek_fd(self.fd, offset, whence)
+    }
+
+    // 把已写数据刷到存储设备（fsync）；已关闭返回已关闭错误
+    fn flush(&mut self): Result<(), str> {
+        if self.closed {
+            return Result::Err("File: 已关闭")
+        }
+        file_flush_fd(self.fd)
     }
 
     // 幂等关闭；已关闭直接 Ok；之后 read/write 返回已关闭错误

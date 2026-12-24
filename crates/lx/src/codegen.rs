@@ -7028,6 +7028,7 @@ impl Codegen {
              #include <ws2tcpip.h>\n\
              #include <windows.h>\n\
              #include <io.h>\n\
+             #include <direct.h>\n\
              #include <fcntl.h>\n\
              #include <sys/stat.h>\n\
              #endif\n\n\
@@ -8222,6 +8223,74 @@ static int32_t lx_file_close(int64_t fd, lx_str *msg) {
     return 0;
 }
 
+
+static int32_t lx_io_mkdir(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("mkdir", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("mkdir", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (_mkdir(p) != 0) { int e = errno; *msg = lx_io_msg("mkdir", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_remove_file(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("remove", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("remove", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (_unlink(p) != 0) { int e = errno; *msg = lx_io_msg("remove", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_remove_dir(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("rmdir", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("rmdir", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (_rmdir(p) != 0) { int e = errno; *msg = lx_io_msg("rmdir", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_rename(lx_str from, lx_str to, lx_str *msg) {
+    if (from.len <= 0 || to.len <= 0) { *msg = lx_io_msg("rename", from, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(from.data, '\0', (size_t)from.len) || memchr(to.data, '\0', (size_t)to.len)) {
+        *msg = lx_io_msg("rename", from, EINVAL); return lx_io_class(EINVAL);
+    }
+    char *pf = lx_io_cstr(from);
+    char *pt = lx_io_cstr(to);
+    if (!MoveFileExA(pf, pt, MOVEFILE_REPLACE_EXISTING)) {
+        DWORD le = GetLastError();
+        int e = (le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) ? ENOENT
+              : (le == ERROR_ACCESS_DENIED ? EACCES : EIO);
+        *msg = lx_io_msg("rename", from, e);
+        return lx_io_class(e);
+    }
+    return 0;
+}
+static int32_t lx_io_metadata(lx_str path, int64_t *out_kind, int64_t *out_len, int64_t *out_mtime, lx_str *msg) {
+    *out_kind = 2; *out_len = 0; *out_mtime = 0;
+    if (path.len <= 0) { *msg = lx_io_msg("stat", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("stat", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    struct _stat64 st;
+    if (_stat64(p, &st) != 0) { int e = errno; *msg = lx_io_msg("stat", path, e); return lx_io_class(e); }
+    unsigned int mk = (unsigned int)(st.st_mode & _S_IFMT);
+    if (mk == _S_IFDIR) *out_kind = 1;
+    else if (mk == _S_IFREG) *out_kind = 0;
+    else *out_kind = 2;
+    *out_len = (int64_t)st.st_size;
+    *out_mtime = (int64_t)st.st_mtime;
+    return 0;
+}
+static int32_t lx_file_seek(int64_t fd, int64_t offset, int64_t whence, int64_t *out_pos, lx_str *msg) {
+    *out_pos = -1;
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (whence < 0 || whence > 2) { *msg = lx_net_lit("File: whence 必须是 0/1/2"); return 1; }
+    int64_t pos = _lseeki64((int)fd, offset, (int)whence);
+    if (pos < 0) { int e = errno; *msg = lx_net_detail("File seek", strerror(e)); return 2; }
+    *out_pos = pos;
+    return 0;
+}
+static int32_t lx_file_flush(int64_t fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (_commit((int)fd) != 0) { int e = errno; *msg = lx_net_detail("File flush", strerror(e)); return 2; }
+    return 0;
+}
+
 static int32_t lx_net_wsa(void) {
     static int ready = 0;
     if (!ready) {
@@ -9012,6 +9081,67 @@ static int32_t lx_file_close(int64_t fd, lx_str *msg) {
         *msg = lx_net_detail("File close", strerror(e));
         return 2;
     }
+    return 0;
+}
+
+static int32_t lx_io_mkdir(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("mkdir", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("mkdir", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (mkdir(p, 0755) != 0) { int e = errno; *msg = lx_io_msg("mkdir", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_remove_file(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("remove", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("remove", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (unlink(p) != 0) { int e = errno; *msg = lx_io_msg("remove", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_remove_dir(lx_str path, lx_str *msg) {
+    if (path.len <= 0) { *msg = lx_io_msg("rmdir", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("rmdir", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    if (rmdir(p) != 0) { int e = errno; *msg = lx_io_msg("rmdir", path, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_rename(lx_str from, lx_str to, lx_str *msg) {
+    if (from.len <= 0 || to.len <= 0) { *msg = lx_io_msg("rename", from, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(from.data, '\0', (size_t)from.len) || memchr(to.data, '\0', (size_t)to.len)) {
+        *msg = lx_io_msg("rename", from, EINVAL); return lx_io_class(EINVAL);
+    }
+    char *pf = lx_io_cstr(from);
+    char *pt = lx_io_cstr(to);
+    if (rename(pf, pt) != 0) { int e = errno; *msg = lx_io_msg("rename", from, e); return lx_io_class(e); }
+    return 0;
+}
+static int32_t lx_io_metadata(lx_str path, int64_t *out_kind, int64_t *out_len, int64_t *out_mtime, lx_str *msg) {
+    *out_kind = 2; *out_len = 0; *out_mtime = 0;
+    if (path.len <= 0) { *msg = lx_io_msg("stat", path, ENOENT); return lx_io_class(ENOENT); }
+    if (memchr(path.data, '\0', (size_t)path.len)) { *msg = lx_io_msg("stat", path, EINVAL); return lx_io_class(EINVAL); }
+    char *p = lx_io_cstr(path);
+    struct stat st;
+    if (stat(p, &st) != 0) { int e = errno; *msg = lx_io_msg("stat", path, e); return lx_io_class(e); }
+    unsigned int mk = (unsigned int)(st.st_mode & S_IFMT);
+    if (mk == S_IFDIR) *out_kind = 1;
+    else if (mk == S_IFREG) *out_kind = 0;
+    else *out_kind = 2;
+    *out_len = (int64_t)st.st_size;
+    *out_mtime = (int64_t)st.st_mtime;
+    return 0;
+}
+static int32_t lx_file_seek(int64_t fd, int64_t offset, int64_t whence, int64_t *out_pos, lx_str *msg) {
+    *out_pos = -1;
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (whence < 0 || whence > 2) { *msg = lx_net_lit("File: whence 必须是 0/1/2"); return 1; }
+    off_t pos = lseek((int)fd, (off_t)offset, (int)whence);
+    if (pos < 0) { int e = errno; *msg = lx_net_detail("File seek", strerror(e)); return 2; }
+    *out_pos = (int64_t)pos;
+    return 0;
+}
+static int32_t lx_file_flush(int64_t fd, lx_str *msg) {
+    if (fd < 0) { *msg = lx_net_lit("File: 无效句柄"); return 1; }
+    if (fsync((int)fd) != 0) { int e = errno; *msg = lx_net_detail("File flush", strerror(e)); return 2; }
     return 0;
 }
 
@@ -32613,6 +32743,16 @@ static void __N___clear(__N__ *m) {
                         "file_list_dir_names" => self
                             .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::Str)), CTy::Str])
                             .map(CTy::Named),
+                        "file_mkdir" | "file_remove_file" | "file_remove_dir" | "file_rename"
+                        | "file_flush_fd" => self
+                            .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
+                            .map(CTy::Named),
+                        "file_metadata" => self
+                            .instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::I64)), CTy::Str])
+                            .map(CTy::Named),
+                        "file_seek_fd" => self
+                            .instantiate_enum("Result", &[CTy::I64, CTy::Str])
+                            .map(CTy::Named),
                         "net_tls_ctx_add_alpn" => self
                             .instantiate_enum("Result", &[CTy::Unit, CTy::Str])
                             .map(CTy::Named),
@@ -38094,7 +38234,14 @@ static void __N___clear(__N__ *m) {
             | "file_write_fd"
             | "file_close_fd"
             | "file_kind"
-            | "file_list_dir_names" => {
+            | "file_list_dir_names"
+            | "file_mkdir"
+            | "file_remove_file"
+            | "file_remove_dir"
+            | "file_rename"
+            | "file_metadata"
+            | "file_seek_fd"
+            | "file_flush_fd" => {
                 return self.gen_file_builtin(&name, args, span);
             }
             "net_send_fd" => {
@@ -39313,6 +39460,111 @@ static void __N___clear(__N__ *m) {
                          lx_str _ne = (lx_str){{ _nb.data + _ns, _ni - _ns }}; {vname}_push(&_nv, _ne); \
                          _ni += 1; }} _nr.tag = 0; _nr.u.Ok.f0 = _nv; }} \
                          else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_mkdir" | "file_remove_file" | "file_remove_dir" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建文件操作结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (p, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let p = self.coerce(&pt, &CTy::Str, p);
+                let call = if name == "file_mkdir" {
+                    "lx_io_mkdir"
+                } else if name == "file_remove_file" {
+                    "lx_io_remove_file"
+                } else {
+                    "lx_io_remove_dir"
+                };
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {p}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = {call}(_np, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_rename" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建文件重命名结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (a, at) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let a = self.coerce(&at, &CTy::Str, a);
+                let (b, bt) = match args.get(1) {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let b = self.coerce(&bt, &CTy::Str, b);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _nfrom = {a}; lx_str _nto = {b}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_io_rename(_nfrom, _nto, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_metadata" => {
+                let Some(rname) =
+                    self.instantiate_enum("Result", &[CTy::Vec(Box::new(CTy::I64)), CTy::Str])
+                else {
+                    self.err("LX0250", "内建文件元数据结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let (p, pt) = match args.first() {
+                    Some(a) => self.expr_expect(a, Some(CTy::Str)),
+                    None => ("((lx_str){ \"\", INT64_C(0) })".to_string(), Some(CTy::Str)),
+                };
+                let p = self.coerce(&pt, &CTy::Str, p);
+                let vname = self.ensure_vec(&CTy::I64);
+                (
+                    format!(
+                        "__extension__ ({{ lx_str _np = {p}; int64_t _nk = 2, _nl = 0, _nt = 0; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_io_metadata(_np, &_nk, &_nl, &_nt, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ {vname} _nv = {vname}_new(); {vname}_push(&_nv, _nk); {vname}_push(&_nv, _nl); {vname}_push(&_nv, _nt); \
+                         _nr.tag = 0; _nr.u.Ok.f0 = _nv; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_seek_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::I64, CTy::Str]) else {
+                    self.err("LX0250", "内建文件定位结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                let off = i64_arg(self, 1);
+                let wh = i64_arg(self, 2);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; int64_t _noff = {off}; int64_t _nw = {wh}; int64_t _npos = -1; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_file_seek(_nf, _noff, _nw, &_npos, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; _nr.u.Ok.f0 = _npos; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
+                    ),
+                    Some(CTy::Named(rname)),
+                )
+            }
+            "file_flush_fd" => {
+                let Some(rname) = self.instantiate_enum("Result", &[CTy::Unit, CTy::Str]) else {
+                    self.err("LX0250", "内建文件刷新结果类型实例化失败", span);
+                    return ("0".to_string(), Some(CTy::Unit));
+                };
+                let f = i64_arg(self, 0);
+                (
+                    format!(
+                        "__extension__ ({{ int64_t _nf = {f}; lx_str _nm = (lx_str){{ NULL, 0 }}; \
+                         int32_t _nc = lx_file_flush(_nf, &_nm); {rname} _nr; \
+                         if (_nc == 0) {{ _nr.tag = 0; }} else {{ _nr.tag = 1; _nr.u.Err.f0 = _nm; }} _nr; }})"
                     ),
                     Some(CTy::Named(rname)),
                 )

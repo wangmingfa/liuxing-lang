@@ -1,0 +1,40 @@
+// core::file 文件 I/O 扩展：目录、字节读写、metadata、copy_file/rename、seek/flush
+// 运行方式：lx run examples/std/fileio.lx
+
+use core::file::File
+use core::file::SEEK_SET
+use core::file::create_dir_all
+use core::file::remove_dir
+use core::file::remove_file
+use core::file::rename
+use core::file::copy_file
+use core::file::metadata
+use core::file::read_bytes
+use core::file::write_bytes
+
+fn main() {
+    let dir = "/tmp/lx_example_fileio"
+    let p = dir + "/a.bin"
+    println(create_dir_all(dir).is_ok())          // 输出 true
+    let data = "hi".to_bytes()
+    println(write_bytes(p, &data[..]).is_ok())    // 输出 true
+    println(read_bytes(p).unwrap_or(Vec::new()).len() as i64) // 输出 2
+    match metadata(p) {
+        Result::Ok(m) => {
+            println(m.is_file)                    // 输出 true
+            println(m.len as i64)                 // 输出 2
+        },
+        Result::Err(e) => println(e),
+    }
+    println(copy_file(p, dir + "/b.bin").unwrap_or(-1)) // 输出 2
+    println(rename(dir + "/b.bin", dir + "/c.bin").is_ok()) // 输出 true
+    let mut f = match File::open(p) {
+        Result::Ok(f) => f,
+        Result::Err(e) => { println(e); return },
+    }
+    println(f.seek(1, SEEK_SET).unwrap_or(-1))    // 输出 1
+    let _ = f.close()
+    println(remove_file(p).is_ok())               // 输出 true
+    println(remove_file(dir + "/c.bin").is_ok())  // 输出 true
+    println(remove_dir(dir).is_ok())              // 输出 true
+}
