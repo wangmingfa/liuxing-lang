@@ -5,7 +5,7 @@
 ## 在架构中的位置
 
 ```text
-应用 / 编辑器（packages/winc）
+应用 / 编辑器（packages/linc）
         │  用 lxui 描述界面、用 lxpf 开窗口收事件
         ▼
 packages/lxui（纯 lx UI 框架：Widget / 布局 / 事件分发 / 绘制 / ui DSL）
@@ -19,7 +19,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 
 - `core/` 是语言标准库（与 GUI 无关），不放窗口和驱动代码。
 - `lxui` 保持纯 lx，由宿主或上层把 `lxpf` 的事件和窗口传进来。
-- `winc` 同时依赖 `lxui` 和 `lxpf`；入口包还会在自己的 `lx.toml` 里声明 `../lxpf/ffi/platform.c` 与 macOS 链接 flags。
+- `linc` 同时依赖 `lxui` 和 `lxpf`；入口包还会在自己的 `lx.toml` 里声明 `../lxpf/ffi/platform.c` 与 macOS 链接 flags。
 
 ## 模块
 
@@ -37,7 +37,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | `watch.lx` | 文件监视元数据（`file_mtime_ns`/`file_size`，缺失返回 -1），走 `platform.c` 跨平台 `stat` |
 | `ocr.lx` | 系统 OCR `ocr_rgba(data, width, height)`：macOS Vision 对预乘 RGBA8 位图做文字识别，按行返回 UTF-8；其它平台返回空串（运行时 dlopen Vision，无硬链接依赖） |
 | `process.lx` | 双向管道子进程（`proc_spawn`/`proc_spawn_argv`/`proc_last_error`/`proc_write`/`proc_read`/`proc_is_alive`/`proc_terminate`/`proc_close`/`proc_sandbox_kind`/`proc_abs_path`），面向 LSP over stdio 与插件/远端通道；`proc_spawn` 走 `/bin/sh -c`，`proc_spawn_argv` 用 `execvp` 直启不经 shell（避免参数注入）；`proc_sandbox_kind` 暴露 macOS sandbox-exec 可用性，`proc_abs_path` 做 realpath；POSIX 实现，Windows 为 stub |
-| `pty.lx` | 伪终端（`pty_spawn`/`pty_last_error`/`pty_write`/`pty_read`/`pty_resize`/`pty_is_alive`/`pty_terminate`/`pty_close`），面向 Winc 内置终端；POSIX 用 `openpty` + `fork` + `setsid`/`TIOCSCTTY`，子进程 `execvp` 直启、`TERM=xterm-256color`，非阻塞读写、`TIOCSWINSZ` + `SIGWINCH` 同步窗口尺寸；Windows 分支为 ConPTY（`CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、PeekNamedPipe 超时、TerminateProcess/ClosePseudoConsole 生命周期；Windows 实机尚未验证） |
+| `pty.lx` | 伪终端（`pty_spawn`/`pty_last_error`/`pty_write`/`pty_read`/`pty_resize`/`pty_is_alive`/`pty_terminate`/`pty_close`），面向 Linc 内置终端；POSIX 用 `openpty` + `fork` + `setsid`/`TIOCSCTTY`，子进程 `execvp` 直启、`TERM=xterm-256color`，非阻塞读写、`TIOCSWINSZ` + `SIGWINCH` 同步窗口尺寸；Windows 分支为 ConPTY（`CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、PeekNamedPipe 超时、TerminateProcess/ClosePseudoConsole 生命周期；Windows 实机尚未验证） |
 | `ffi/platform.c` | 所有平台原语的 C shim；macOS 走 Objective-C runtime，非 Apple 平台目前是 stub（`log`/`watch` 元数据等无平台依赖的小工具跨平台可用） |
 | `examples/platform_demo/` | 平台原语冒烟示例 |
 
@@ -52,7 +52,7 @@ FFI 约定：字符串和 `Vec<T>` 返回值由 C 侧给出视图或 C 字符串
 ./target/debug/lx run packages/lxpf/examples/platform_demo/main.lx
 
 # 相关回归测试
-cargo test -p lx --test platform_ffi --test winc
+cargo test -p lx --test platform_ffi --test linc
 ```
 
 在业务包中使用：
@@ -73,7 +73,7 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口（可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`；标题栏/交通灯/边框鼠标事件分流给 `NSApp sendEvent:`（含全屏时位于独立 `NSToolbarFullScreenWindow` 覆盖窗口的交通灯事件），关闭/最小化/全屏/拖动可用；`windowWill/DidEnterFullScreen:` 与 `windowWill/DidExitFullScreen:` 期间合并窗口 resize，过渡结束再投递一次 `EVENT_RESIZE` 供宿主按最终尺寸重绘）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`；`finishLaunching` 前设置进程名以正确显示应用名）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Winc 有损 WebP 预览）与 OCR（macOS Vision，供 Winc PDF 扫描件预览）均已实现。
+- **macOS**：窗口（可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`；标题栏/交通灯/边框鼠标事件分流给 `NSApp sendEvent:`（含全屏时位于独立 `NSToolbarFullScreenWindow` 覆盖窗口的交通灯事件），关闭/最小化/全屏/拖动可用；`windowWill/DidEnterFullScreen:` 与 `windowWill/DidExitFullScreen:` 期间合并窗口 resize，过渡结束再投递一次 `EVENT_RESIZE` 供宿主按最终尺寸重绘）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`；`finishLaunching` 前设置进程名以正确显示应用名）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Linc 有损 WebP 预览）与 OCR（macOS Vision，供 Linc PDF 扫描件预览）均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做；`lxpf::process` 与 `lxpf::pty` 在 POSIX（macOS/Linux）可用（Linux 链接 `-lutil`），Windows 上 `proc_spawn` 仍为 stub 返回 null，`pty_spawn` 已实现 ConPTY 分支但未在 Windows 实机验证。
 - `a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA；其余 macOS 平台事件/窗口/IME 能力已齐备。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。

@@ -1,6 +1,6 @@
 // 文件监视元数据（L0 平台薄层）——FFI 声明 + C shim。
 //
-// 供上层（如 Winc watcher）轮询判断文件是否被外部修改：mtime 纳秒 + 字节大小。
+// 供上层（如 Linc watcher）轮询判断文件是否被外部修改：mtime 纳秒 + 字节大小。
 // macOS/Linux 走 stat（纳秒精度）；Windows 走 _stat64（秒级 mtime，靠 size 兜底）。
 // 缺失/无权限返回 -1。跨平台实现均在 platform.c（非 Apple 平台也可编译）。
 

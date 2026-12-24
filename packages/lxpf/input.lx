@@ -96,7 +96,7 @@ pub extern fn event_scroll_delta(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_event_scroll_dy", borrow = ["window"])]
 pub extern fn event_scroll_dy(window: Ptr<()>): f32;
 
-/// 滚轮/触摸板横向未取整增量（f32；Winc 当前仅用纵向，预留给横向滚动/预览）。
+/// 滚轮/触摸板横向未取整增量（f32；Linc 当前仅用纵向，预留给横向滚动/预览）。
 #[ffi(symbol = "lxpf_event_scroll_dx", borrow = ["window"])]
 pub extern fn event_scroll_dx(window: Ptr<()>): f32;
 

@@ -1,0 +1,99 @@
+// Linc 工作区状态：维护显式打开的文件列表、活动下标，以及根目录的直接子项
+// （侧栏文件树数据源，由 core::file::list_dir 扫描得到）。
+
+use core::file::DirEntry
+use core::file::list_dir
+
+pub struct TreeEntry {
+    pub name: str,
+    pub path: str,
+    pub is_dir: bool,
+    pub is_file: bool,
+}
+
+pub struct Workspace {
+    pub root: str,
+    pub files: Vec<str>,
+    pub active: usize,
+    pub tree: Vec<TreeEntry>,
+}
+
+impl Workspace {
+    fn new(root: str): Workspace {
+        return Workspace { root: root, files: Vec::new(), active: 0usize, tree: Vec::new() }
+    }
+
+    /// 扫描工作区根目录的直接子项（目录在前、同类按名字升序）；失败保留空树。
+    fn refresh_tree(&mut self) {
+        let mut entries: Vec<TreeEntry> = Vec::new()
+        // 先落到局部量：match 分支块里的枚举载荷绑定目前不会被代码生成为
+        // GC 根，直接在该分支里分配 Vec 会触发回收把目录项回收掉。
+        let listed = list_dir(self.root)
+        let items: Vec<DirEntry> = match listed {
+            Result::Ok(v) => v,
+            Result::Err(_) => Vec::new(),
+        }
+        let mut i = 0usize
+        while i < items.len() {
+            let it = &items[i]
+            entries.push(TreeEntry {
+                name: it.name,
+                path: it.path,
+                is_dir: it.is_dir,
+                is_file: it.is_file,
+            })
+            i = i + 1usize
+        }
+        entries.sort_by((a, b) => {
+            if a.is_dir != b.is_dir {
+                return a.is_dir
+            }
+            return a.name < b.name
+        })
+        self.tree = entries
+    }
+
+    fn add_file(&mut self, path: str): usize {
+        let mut i = 0usize
+        while i < self.files.len() {
+            if self.files[i] == path {
+                self.active = i
+                return i
+            }
+            i = i + 1
+        }
+        self.files.push(path)
+        self.active = self.files.len() - 1
+        return self.active
+    }
+
+    fn active_path(&self): str {
+        if self.active < self.files.len() {
+            return self.files[self.active]
+        }
+        return ""
+    }
+
+    fn file_count(&self): usize {
+        return self.files.len()
+    }
+}
+
+pub fn short_name(path: str): str {
+    match path.rsplit_once("/") {
+        Option::Some(pair) => { return pair.1 }
+        Option::None => { return path }
+    }
+}
+
+pub fn parent_dir(path: str): str {
+    match path.rsplit_once("/") {
+        Option::Some(pair) => {
+            if pair.0.len() == 0 {
+                return "/"
+            }
+            return pair.0
+        },
+        Option::None => { return "." },
+    }
+}

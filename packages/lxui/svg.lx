@@ -3,7 +3,7 @@
 // polygon/path（M/L/H/V/C/S/Q/T/Z 绝对与相对命令），输出预乘 RGBA8 位图。
 //
 // 安全边界：不执行脚本、事件属性、foreignObject、外部资源或字体渲染；调用方应先经
-// Winc 的 svg_is_safe 判定。限制元素数 512、输出边长 1024、路径命令 4096。
+// Linc 的 svg_is_safe 判定。限制元素数 512、输出边长 1024、路径命令 4096。
 
 use @bitmap::Bitmap
 use @color::Color

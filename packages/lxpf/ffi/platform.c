@@ -1422,7 +1422,7 @@ static void lxpf_menu_install_delegate(void) {
 void lxpf_menu_begin(const char* app_name, int64_t app_name_len) {
 #ifdef __APPLE__
     if (!app_name || app_name_len <= 0) {
-        app_name = "Winc";
+        app_name = "Linc";
         app_name_len = 4;
     }
     if (g_main_menu) {
@@ -2240,7 +2240,7 @@ int32_t lxpf_event_mouse_y(void* window) {
     SEL sel_loc = sel_registerName("locationInWindow");
     NSPoint pt = ((NSPoint(*)(id, SEL))objc_msgSend)(g_last_event, sel_loc);
     int32_t h = lxpf_window_height(window);
-    /* NSWindow 坐标原点在左下；Winc/lxui 位图以左上为原点。 */
+    /* NSWindow 坐标原点在左下；Linc/lxui 位图以左上为原点。 */
     int32_t y = h - (int32_t)pt.y;
     if (y < 0) y = 0;
     if (h > 0 && y > h) y = h;
@@ -2284,7 +2284,7 @@ float lxpf_event_scroll_dy(void* window) {
 #endif
 }
 
-/* 滚轮/触摸板横向增量（未取整；当前 Winc 仅用纵向，保留给横向滚动/预览）。 */
+/* 滚轮/触摸板横向增量（未取整；当前 Linc 仅用纵向，保留给横向滚动/预览）。 */
 float lxpf_event_scroll_dx(void* window) {
 #ifdef __APPLE__
     (void)window;

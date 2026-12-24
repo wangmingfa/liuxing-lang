@@ -676,7 +676,7 @@
 //! - `paint.lx` 为 `Content::RichText` 绘制选区高亮（`paint_text_selection`）；
 //! - `accessibility.lx` 的 `A11yNode` 新增 `selection_start`/`selection_end`/`selected_text`，
 //!   `extract_accessibility_state` 导出当前选区（密码隐藏时不导出明文与偏移）；
-//! - `winc/editor.lx` 接入 `WordLeft`/`WordRight`；
+//! - `linc/editor.lx` 接入 `WordLeft`/`WordRight`；
 //! - 新增 `examples/stage8_selection_remaining/`（11 行断言）与 `crates/lx/tests/lxui.rs` 回归。
 //!
 //! 阶段 8 测试移植第十七批（设计稿 §7.90）：

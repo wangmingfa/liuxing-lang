@@ -1,0 +1,11 @@
+id = "demo"
+name = "Linc Demo Plugin"
+version = "1.0.0"
+entry = ["python3", "plugin.py"]
+activation = "startup"
+capabilities = ["editor", "fs.read"]
+
+[[contributes.commands]]
+id = "demo.hello"
+title = "Demo: Hello from Plugin"
+group = "Demo"

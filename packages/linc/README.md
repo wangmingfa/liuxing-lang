@@ -1,0 +1,206 @@
+# Linc
+
+`linc` 是在 `packages/linc/` 中用流星语言复刻 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 桌面代码编辑器的包。界面尽量使用 `ui` DSL 编写，输入/窗口/呈现走 `lxpf`，渲染与布局走 `lxui`。上游基线为 `dev` 分支 `835384e`。
+
+Linc 取自 lx + Winc（L + INC），是用 lx 实现的 Winc 复刻编辑器。
+
+## 架构与数据流
+
+```text
+命令行入口 main.lx
+   │ 解析文件/目录、--headless、--root、--query、--open、--keys、--out、--width/--height、--theme、--config、--lsp、--remote/--ssh-prog、--shell、--vim/--terminal
+   ▼
+Editor（editor.lx）───────────────┐
+   │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
+   ├─ document.lx / text.lx / selection.lx / editing.lx
+   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx
+   ├─ terminal_panel.lx（PTY 面板）/ vim_state.lx+vim.lx（Vim 模式）/ plugin_state.lx+plugin.lx（插件宿主）/ remote.lx（SFTP/SSH 工作区）
+   │
+   ├─ 默认 GUI 模式：app.lx 通过 lxpf 开窗口、等事件
+   └─ --headless 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
+         │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键/IME 预编辑与提交）→ keymap.lx / Editor
+         │ 鼠标：hit_test_in / editor_pos_at_in / 拖拽选区 / 滚轮滚动 / resize 事件
+         │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
+```
+
+- `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较。
+- `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
+- `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`lsp.lx` 通过 `lxpf::process` 与语言服务器通信并由 `Editor` 驱动同步/诊断/请求；`git.lx` 通过同一进程层同步执行 git CLI，解析 porcelain 状态、差异、暂存/提交与历史，编辑器状态栏/浮层展示分支、改动计数、差异视图、文件历史与冲突标记；`view.lx` 以叠放浮层渲染查询框与候选/命中列表、LSP 补全/悬浮/签名帮助面板、诊断面板、代码动作选择器、符号面板、Git 状态/差异/提交/历史面板与行尾 inlay hints，项目替换面板额外显示替换输入行，编辑区 gutter/状态栏显示诊断与 Git 摘要；M6 在编辑区右侧增加预览分栏（Markdown/CSV/HTML/SVG 文本化/安全栅格化预览、PNG/BMP/GIF/JPEG/WebP（VP8L 无损、有损 VP8 与纯 lx 动画逐帧合成）/SVG（含 `<use>/<text>/clipPath/mask` 与高级滤镜）/PDF（矢量页、嵌入图像/裁剪、Type3 嵌入字形轮廓、ExtGState 软蒙版、扫描件 macOS Vision OCR）/Office（docx/pptx/xlsx 多页分页/注册字形缓存；docx/pptx/xlsx 像素级版式）预览图用 `ui` DSL `<image fit="contain" sampling="bilinear"/>` 渲染、PDF 文本抽取（含 ToUnicode CMap）与 Office 文本抽取/富摘要与安全提示），状态栏显示预览类型，`hit_test_in`/`editor_pos_at_in` 会吞掉预览区点击。
+- 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
+
+## 模块
+
+| 文件 | 职责 |
+| --- | --- |
+| `main.lx` | 包入口与命令行：默认启动 GUI 窗口；`--headless` 切换无头摘要/快照，`--window` 兼容旧脚本；支持文件/目录、`--root`/`--query`/`--open`/`--keys`/`--out`/`--width`/`--height`/`--theme`/`--config`/`--lsp`/`--remote`/`--ssh-prog`/`--shell`/`--vim`/`--terminal`；无头摘要输出（含 `theme=`/`sidebar=`/`lsp=`/`diagnostics=`/`git=`/`preview=`/`vim=`/`vim_mode=`/`terminal=`/`terminal_alive=`/`terminal_summary=`/`plugins=`/`plugin_summary=`/`remote=`）与进度日志；`--keys` 支持 `Preview*`/`Term*`/`Vim*`/`Plugin*`/`Remote*` |
+| `app.lx` | 真实窗口事件循环：等待事件、键盘映射、IME 预编辑/提交、鼠标点击/拖拽、滚轮、`EVENT_RESIZE` 重排与终端尺寸同步、每 500ms 轮询文件监视、每轮驱动 `lsp_tick`/`plugin_tick`/终端 pump 并只在有变化时 damage 重绘送帧；终端聚焦优先键盘/IME/剪贴板/滚轮，Vim 模式路由键位，退出时关闭终端与插件 |
+| `view.lx` | `ui` DSL 壳布局、主题/语法着色（跟随 `Editor.theme_name`）、隐藏侧栏的几何/命中自适应、快速打开/命令面板/符号面板浮层、LSP 补全/悬浮/签名帮助浮层、诊断/代码动作浮层、行尾 inlay hints 与诊断 gutter/状态栏、`render_frame` 与 damage 帧缓存 `render_frame_cached` |
+| `editor.lx` | 交互控制器：M7 新增终端/`vim`/插件宿主/远端工作区状态与动作（`terminal_toggle`/`terminal_new`/`terminal_close`/`terminal_clear`/`vim_toggle`/`remote_disconnect`/`remote_reconnect`、远端文件树/打开/保存/预览、插件命令合并命令面板）；多标签、视口滚动与光标跟随、选区/剪贴板、查找替换、编辑命令、快捷键 `shortcut_ex`（按 `keymap` 查表分发）、快速打开/命令面板状态与执行、主题与配置应用（`apply_config`/`set_theme`/`cycle_theme`）、命令提示 `action_hint`、文件监视基线 `init_watcher` 与轮询 `poll_watch`、LSP 会话管理 `lsp_start`/`lsp_stop`/`lsp_tick`、文档全文同步、异步请求/取消/超时与诊断/补全/悬浮/跳转/重命名/格式化/代码动作/签名帮助/文档符号/工作区符号/inlay hints 处理、补全/悬浮/签名帮助浮层键盘导航（上下/Enter/Tab/Escape、前缀过滤与退格重筛、接受时替换前缀）、重命名输入浮层 `PALETTE_RENAME`、诊断跳转/诊断面板 `PALETTE_DIAGNOSTICS`、多代码动作选择器 `PALETTE_CODE_ACTIONS`、文档/工作区符号面板 `PALETTE_SYMBOLS` 与 `format_on_save` 保存时格式化；M6 新增预览状态 `preview_visible`/`preview_doc`、`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`（打开/切换/保存/外部重载时自动刷新），二进制图片/PDF/Office 以只读占位文档打开（`binary_preview`，禁止编辑与保存） |
+| `keymap.lx` | 键码 + 修饰键 + 文本 → `shortcut_ex` 查表分发与剪贴板动作分类（`clipboard_action_for` 跟随键位改绑；含面板内 Alt+C/W/R 选项切换） |
+| `scroll.lx` | 离散滚轮与触摸板精确滚动增量换算（`ScrollAccumulator`） |
+| `document.lx` | 文档状态：选区替换、撤销/重做、查找、脏标记与保存；M6 新增 `binary_preview` 只读占位文档（拒绝编辑/替换/保存，避免覆盖二进制预览文件） |
+| `text.lx` | UTF-8 文本缓冲、CRLF 归一、码点列与字节偏移换算、插入/删除 |
+| `selection.lx` | 锚点/光标 `Selection` 与 `Position` |
+| `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
+| `search.lx` | 非重叠子串查找、计数与区间；项目搜索 `ProjectHit`/`search_text`/`search_files`/`search_workspace`（行/码点列/预览）；项目替换 `replace_all_text`/`replace_in_file`；带选项版本 `*_opts`（大小写、整词、正则子集） |
+| `syntax.lx` | 单行词法 token（关键字/标识符/数字/字符串/字符/注释/标点/空白） |
+| `workspace.lx` | 工作区根、目录文件树 `tree`、活动文件列表 |
+| `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（36 个命令：编辑器命令、三套主题切换、14 个 LSP 命令、6 个 Git 命令与 2 个预览命令 `preview_toggle`/`preview_refresh`）与标题/默认快捷键提示
+| `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、44 个 action、默认键位（含 `mod+shift+t` 重开、14 个 LSP 快捷键、5 个 Git 快捷键：`⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L` 与 2 个预览快捷键 `⇧⌘V`/`⌥⇧V`）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖
+| `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name` |
+| `config.lx` | 工作区 `.linc/config.json` 加载：`Config { theme, show_sidebar, lsp, format_on_save, keymap, vim_enabled, terminal_shell, terminal_scrollback, remote_hosts }`、`ConfigRead`、JSON 解析与错误说明、`config_path` |
+| `watcher.lx` | 文件监视：`WATCH_INTERVAL_MS`、`FileStamp`/`Watcher`、元数据快照、根目录树签名 `tree_signature` 与文档快照基线；M7 增加远端 SFTP 轮询 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`（共用 `FileStamp`/`Watcher`） |
+| `lsp.lx` | LSP 客户端：JSON-RPC over stdio framing（`FrameBuffer`/`encode_message`/`parse_frame`）、URI 百分号编解码、UTF-16 坐标换算、initialize/文档同步/补全/悬浮/签名帮助/文档与工作区符号/inlay hints/跳转/重命名/格式化/代码动作消息构造与响应解析、`lsp_byte_offset_of_position`/`lsp_apply_text_edits` 位置换算与编辑应用、`LspClient` 子进程传输/阻塞初始化/优雅关闭/取消请求、`publishDiagnostics` 缓存、`lsp_disabled` 占位客户端 |
+| `git.lx` | Git CLI 数据层：POSIX `/bin/sh` 同步执行与退出码解析、`parse_git_status`（porcelain v1 分支/ahead/behind/暂存/未暂存/冲突/重命名）、`git_status_summary`、`git_diff_text`/`git_diff_lines`（含未跟踪文件回退）、`git_stage`/`git_unstage`/`git_commit`/`git_log`、`is_conflict_marker_line`/`count_conflict_markers` |
+| `fileio.lx` | 基于 `core::file` 的文本读写（严格 UTF-8）与二进制读取 `read_bytes`（M6 预览 PNG/BMP/GIF/JPEG/WebP/SVG/PDF/Office 使用） |
+| `terminal_panel.lx` | M7-1c 终端面板：封装 `lxpf::pty` 会话与 shell 生命周期，`TerminalPanel` 状态、启动/关闭/pump/写入/粘贴/键盘转义（Enter/Tab/Backspace/Esc/方向/Home/End/PgUp/PgDn/Delete/Ctrl/Alt/IME/括号粘贴）/resize/滚动/选区复制/摘要，默认 `/bin/sh`、退出提示 `[process exited]`；远端终端经 `remote_terminal_argv` 跑 `ssh -tt`，`terminal_panel_spawn_remote` 直接启动远端会话；pump 自动把终端尺寸/DSR 应答写回 PTY；`terminal_panel_mouse_at` 把窗口鼠标坐标换算为单元格并上报 |
+| `vim_state.lx` / `vim.lx` | M7-2 模态 Vim 引擎：Normal/Insert/Visual/VisualLine/VisualBlock/Command、计数/移动/操作符 `d/c/y/>/</=`/文本对象/寄存器/`p/P/x/X/r/u/Ctrl+R/.`/`f/F/t/T/;/,`/搜索与 `:w/:q/:e/:s/:set vim` 等命令行；Visual Block `Ctrl+V` 矩形选择/删除/复制/修改，宏 `q{reg}` 录制、`@{reg}`/`@@` 回放（支持计数与嵌套上限）；`vim_feed_key`/`vim_feed_text`/`vim_status_label` |
+| `plugin_state.lx` / `plugin.lx` | M7-3 插件协议：`plugin.toml` manifest 与 `.linc/plugins` 发现、`proc_spawn_argv` 启动（macOS 经 `sandbox-exec` 施加禁网络/禁全局写盘/按 `fs.read`/`fs.write` 限制工作区读写的 OS 级沙箱）、`Content-Length` JSON-RPC 帧与 initialize/initialized 握手、命令注册、workspace/editor/UI/status 宿主 API、能力声明检查、命令面板合并、超时/崩溃/restart/shutdown |
+| `remote.lx` | M7-4 SSH remote：SFTP v3 二进制客户端（REALPATH/STAT/LSTAT/OPENDIR/READDIR/OPEN/READ/WRITE/MKDIR/REMOVE/RENAME，标准 attrs 含 mtime 解析与分块读写）、`SftpClient` 连接/重连/断开、`remote_parse_target`/`remote_summary`、`remote_terminal_argv`/`remote_lsp_command`、`WorkspaceBackend` 本地/SSH 分派 |
+| `terminal_paint.lx` | M7 终端自绘：把可见 `Terminal` 网格快照为模块级只读数据，经 `lxui::paint` painter API（`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`）按 cell 背景/反显/前景色（256 色/真彩/默认色）分组绘制文本并画光标；`view.lx` 终端面板改用 `Widget::canvas(...).on_paint(terminal_paint_callback)` |
+| `terminal.lx` | M7 内置终端模型与增量 VT 解析器（纯 lx、无平台依赖）：`Terminal` 网格/宽字符占位（width 2 + 占位 0）/主备屏/回滚上限/选区/光标与 SGR 颜色（`TermColor` 默认/256 色/真彩色，`TermAttr` 粗体等属性）；`feed` 增量解析跨块 UTF-8、C0、ESC（保存/恢复光标、`D/M/E`、`c` 重置、字符集跳过）、CSI（光标定位与移动、擦除 `J/K/X`、插入删除 `@/P/L/M`、滚动 `S/T`、SGR、滚动区 `r`、DEC 私有模式 1/7/25/47/1047/1049/2004、鼠标模式 9/1000/1002/1003 与编码 1005/1006/1015、CSI 18/14/21/16 `t` 尺寸应答、CSI 5/6 `n` DSR）、OSC 标题 0/2 与 cwd 7（`file://` 去 host）；提供活动屏/完整缓冲/视口行快照、选区文本、resize、鼠标上报 `terminal_mouse_report`/`terminal_mouse_enabled`、应答取走 `terminal_take_replies` 与自由函数入口 `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/`terminal_screen_cell`/`terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/`terminal_clear_selection`/`terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom` |
+| `preview.lx` | M6 预览数据层：按扩展名识别 Markdown/Image/SVG/PDF/Office/Spreadsheet/HTML；Markdown 标题/列表/引用/代码/表格解析与行内标记清洗；CSV/TSV 引号转义与表格行；HTML 危险标签/事件属性识别与纯文本转义（`html_strip_to_lines`/`html_preview_lines` 永不注入原始标签）；SVG 安全判定与元素/尺寸摘要；PNG/BMP/GIF/JPEG/WebP 尺寸与解码（BMP 未压缩 8/24/32 位；GIF 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0；WebP VP8L 无损、有损 VP8 经 `lxpf::image::decode_image_rgba` 调 macOS ImageIO 解码；动画 WebP 优先由纯 lx `webp.decode_animation` 按 ANMF 偏移/blend/dispose 逐帧合成，失败再回退平台逐帧解码）；SVG 安全栅格化落 PNG 预览图；PDF 版本/页数/标题元数据、未压缩/FlateDecode 流文本抽取与 ToUnicode CMap CJK 解码（`Tj`/`TJ` 括号与 UTF-16BE 十六进制字符串）、矢量页面栅格化（含嵌入图像 XObject、裁剪路径、Type3 嵌入字形轮廓与 ExtGState 软蒙版）落 PNG 预览图；扫描件经 macOS Vision `lxpf::ocr::ocr_rgba` 识别文字追加到预览；Office（docx/xlsx/pptx/odt/ods/odp）ZIP 中央目录解析、stored/raw-deflate 条目解压、XML 文本抽取与标题/表格行列/单元格/图片/幻灯片/工作表计数摘要，docx/pptx/xlsx 首屏版式栅格化（含多页分页与注册字形缓存）落 PNG 预览图；`build_preview` 统一产出 `PreviewDoc`（行样式/警告/安全标记） |
+| `textfont.lx` | 启动时用 `lxpf::font`（CoreText）光栅化系统等宽字体（SFMono/Menlo）并把 ASCII 字形注册进 `lxui::paint::glyph_cache`，替代内置 8×8 点阵字体；失败静默回退 |
+| `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写）与 M7-1b 终端模型回归（基础输出/自动换行/宽字符、SGR 颜色与属性、光标与擦除/插入删除、回滚与滚动区、主备屏与光标保存、DEC 模式、OSC 标题/cwd、跨块 CSI/UTF-8/OSC、选区、resize、reset、自由函数入口） |
+| `examples/m7_mouse_check/` | M7 终端鼠标上报与尺寸应答回归（SGR 1006 按下/松开/修饰键、1002 拖拽、1003 移动、滚轮、X10、UTF-8 1005、urxvt 1015、CSI 18/14/16 尺寸应答、DSR、resize 后尺寸应答） |
+| `examples/vim_check/` | M7-2 Vim 引擎回归（移动/操作符/文本对象/Visual/Visual Block/宏/替换/搜索/写盘） |
+| `examples/plugin_check/` | M7-3 插件端到端示例（`.linc/plugins/demo` manifest + Python JSON-RPC 插件，握手/动态命令/applyEdits/装饰/消息） |
+| `examples/m7_plugin_sandbox/` | M7 插件 OS 级沙箱回归（profile 规则、sandbox-exec argv 包装、真实进程内写放行/外写拒绝/未授权读拒绝） |
+| `examples/remote_check/` | M7-4 SSH remote 示例（`fake_ssh` 桥接内存 SFTP v3 服务，覆盖 SFTP 文件操作、WorkspaceBackend、断线重连与远端文件监视轮询） |
+| `examples/real_ssh_check/` | 真实 OpenSSH 端到端验证：`real_ssh_check.sh` 临时启动仅监听 localhost 的 sshd，包装系统 ssh 经真实 SFTP v3 完成连接/stat/list/read/write/mkdir/rename/remove/远端监视，输出 `real_ssh_check=ok` |
+| `examples/interaction_check/` | M2/M3/M4/M5/M6 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手与 `fake_lsp_server.py` 驱动的编辑器集成、Git 解析/差异/暂存/提交/历史/冲突渲染、预览纯解析/HTML 与 SVG 安全边界/PNG/BMP/GIF/JPEG/WebP 预览/SVG 与 PDF 栅格化/PDF 与 Office 文本抽取及元数据/SVG 与 PDF 图像裁剪栅格化/Office 版式栅格化/有损 WebP 端到端预览/`read_bytes`/Editor 预览分栏切换与刷新/命中排除/渲染） |
+
+## 快速开始
+
+在仓库根目录（先按需 `source env.sh`）。下面统一用 `./lx.sh`，与 `./target/debug/lx` 等价。
+
+**默认启动 GUI 窗口**（macOS 通过 `lxpf` 开真实窗口；`--` 之后才是 Linc 的参数）：
+
+```sh
+# 启动 Linc（默认打开内置演示文件）
+./lx.sh run packages/linc
+
+# 打开指定文件；文件所在目录自动作为工作区根
+./lx.sh run packages/linc -- packages/linc/main.lx
+
+# 指定工作区根 / 追加打开多个文件 / 初始窗口尺寸
+./lx.sh run packages/linc -- packages/linc/main.lx --root packages/linc
+./lx.sh run packages/linc -- packages/linc/main.lx --open packages/linc/editor.lx
+./lx.sh run packages/linc -- packages/linc/main.lx --width 1200 --height 800
+
+# 主题与配置：命令行覆盖 / 显式配置文件（也可写 <root>/.linc/config.json）
+./lx.sh run packages/linc -- packages/linc/main.lx --theme light
+./lx.sh run packages/linc -- packages/linc/main.lx --config /tmp/linc-config.json
+# 键位覆盖示例配置
+printf '{"keymap":{"save":"mod+alt+s","close":"none","theme_light":"mod+1"}}' > /tmp/linc-keymap.json
+./lx.sh run packages/linc -- packages/linc/main.lx --config /tmp/linc-keymap.json
+
+# LSP 接入（命令经 /bin/sh -c 启动；也可写入 .linc/config.json 的 "lsp" 字段）
+./lx.sh run packages/linc -- packages/linc/main.lx \
+  --lsp "python3 packages/linc/examples/interaction_check/fake_lsp_server.py /tmp/target.lx"
+
+# M7：终端面板（Cmd+` 切换）、Vim 模式（Cmd+Alt+V）、SSH remote（--remote <user@host:/path>）
+./lx.sh run packages/linc -- packages/linc/main.lx --vim
+./lx.sh run packages/linc -- packages/linc/main.lx --terminal
+./lx.sh run packages/linc -- packages/linc/main.lx --remote user@host:/remote/path
+```
+
+**无头模式**：加上 `--headless` 后不打开窗口，执行摘要/按键脚本/导出 PNG 后退出（回归测试与脚本都走这一模式）：
+
+```sh
+# 无头摘要（不渲染 PNG，很快）
+./lx.sh run packages/linc -- --headless
+
+# 打开指定文件并设置查找词
+./lx.sh run packages/linc -- --headless packages/linc/main.lx --query fn
+
+# 输出 320×200 快照 PNG（stderr 打印渲染/PNG 编码进度；大图 PNG 编码较慢）
+./lx.sh run packages/linc -- --headless --width 320 --height 200 --out /tmp/linc.png
+
+# 无头下只查看主题/配置解析结果
+./lx.sh run packages/linc -- --headless --theme light
+./lx.sh run packages/linc -- --headless packages/linc/main.lx --config /tmp/linc-config.json
+
+# 无头按键脚本：多标签/编辑/保存/预览切换等
+./lx.sh run packages/linc -- --headless packages/linc/main.lx --keys Right,Right,End
+
+# 预览分栏：打开 Markdown 并切换预览（再按一次隐藏）
+./lx.sh run packages/linc -- --headless README.md --keys PreviewToggle
+./lx.sh run packages/linc -- --headless README.md --keys PreviewToggle,PreviewRefresh
+
+# M7 无头示例
+./lx.sh run packages/linc -- --headless --vim packages/linc/main.lx --keys "Vim:ggdG,Vim:iabc"
+./lx.sh run packages/linc -- --headless --terminal --shell /bin/sh --keys "Term:echo hi,TermEnter,TermWait:800"
+./lx.sh run packages/linc -- --headless --root packages/linc/examples/plugin_check --keys "PluginTick,PluginTick,PluginTick,Plugin:demo.hello"
+./lx.sh run packages/linc -- --headless --remote u@host:/remote --ssh-prog packages/linc/examples/remote_check/fake_ssh --keys "RemoteDisconnect,RemoteReconnect"
+
+# 回归测试
+cargo test -p lx --test linc
+./lx.sh run packages/linc/examples/model_check/main.lx
+./lx.sh run packages/linc/examples/interaction_check/main.lx
+./lx.sh run packages/linc/examples/vim_check/main.lx
+./lx.sh run packages/linc/examples/plugin_check/main.lx
+./lx.sh run packages/linc/examples/remote_check/main.lx
+```
+
+**Linc 命令行参数**（写在 `--` 之后）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `[文件\|目录]` | 位置参数：文件则打开并把所在目录作为根；目录则作为工作区根并打开内置演示文件；缺省打开 `packages/linc/main.lx` 演示文本 |
+| `--headless` | 无头模式：不打开窗口，打印摘要/执行 `--keys`/按 `--out` 导出 PNG 后退出（`--out`/`--keys`/回归脚本都应带它） |
+| `--window` | 兼容旧脚本：显式要求 GUI（默认已是 GUI） |
+| `--root <目录>` | 指定工作区根目录（优先于位置参数推导） |
+| `--query <文本>` | 初始查找词（默认 `fn`） |
+| `--open <文件>` | 追加打开文件，可重复 |
+| `--keys <脚本>` | 逗号分隔的无头按键脚本（方向/Home/End/Enter/Backspace/Delete/PageUp/PageDown、`TabNext`/`TabPrev`/`Close`/`Reopen`/`Undo`/`Redo`/`Copy`/`Paste`/`Find`、`QuickOpen`/`CommandPalette`/`ProjectSearch`/`ProjectReplace`、`Theme*`、`Lsp*`/`Git*`/`Preview*`、`Term*`（Toggle/New/Close/Clear/Paste/`Term:<文本>`/Enter/Pump/Wait:<ms>）、`Vim*`（Toggle/Esc/Enter/`Vim:<按键序列>`）、`Plugin:<id>`/`PluginTick`、`RemoteDisconnect`/`RemoteReconnect`、`Char:<文本>` 等） |
+| `--out <文件>` | 无头模式下渲染并写出 PNG 快照；同时打印 `snapshot=` 与 `png_bytes=` |
+| `--width <像素>` / `--height <像素>` | 初始窗口尺寸或无头快照尺寸（默认 960×600） |
+| `--theme <名称>` | 主题：`dark`（默认）/`light`/`contrast`（支持 `high-contrast`/`hc` 等别名） |
+| `--config <文件>` | 显式配置文件路径（优先于工作区 `.linc/config.json`） |
+| `--lsp <命令>` | 语言服务器启动命令（经 `/bin/sh -c` 执行；优先于配置里的 `lsp` 字段） |
+| `--vim` | 启动时启用 Vim 模式（等效配置 `vim.enabled` / `vim_toggle` 命令） |
+| `--terminal` | 启动时打开底部终端面板（默认 shell 或 `--shell` 指定） |
+| `--shell <路径>` | 终端面板使用的 shell（默认 `/bin/sh`） |
+| `--remote <user@host:path>` | 启动时经 SFTP 连接远端工作区（文件树/打开/save/预览走远端，状态栏显示 `SSH`） |
+| `--ssh-prog <路径>` | 覆盖 SFTP/远端终端使用的 ssh 程序（默认 `ssh`；示例/测试用 fake ssh） |
+
+真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
+
+## 当前状态与路线
+
+- **M1 无头垂直切片**：已完成（文本/选区/编辑事务/撤销、查找、单行词法、文件树、无头 `ui` DSL 视图与 PNG 快照、模型测试）。
+- **M2 交互编辑器壳**：已完成（八批）——`Editor` 控制器、真实目录文件树、真实窗口循环、鼠标命中/拖拽/滚轮、独立 resize 事件、`ui` DSL `<span>` 富文本片段、`lxpf` 键盘文本/修饰键/完整 IME 与 Linc 快捷键接线、damage 帧缓存。
+- **M3 工作区与命令**：第一批已完成快速打开（fuzzy）与命令面板；第二批已完成项目搜索（多文件结果面板、回车跳转并选中命中）；第三批已完成项目替换（查询/替换双输入框、磁盘写回、干净标签重载、dirty 标签跳过）；第四批已完成搜索/替换选项（默认大小写无关、Alt+C 大小写敏感、Alt+W 整词、Alt+R 正则子集，选项行展示与替换共用规则）；第五批已完成主题与配置（`dark`/`light`/`contrast` 三套主题、命令面板主题命令与 `Cmd/Ctrl+Alt+T` 循环、`<root>/.linc/config.json` 的 `theme`/`show_sidebar`、CLI `--theme`/`--config`、隐藏侧栏几何/命中自适应与主题切换整帧重绘）；第六批已完成键位表（`keys.lx`、配置 `keymap` 逐项改绑/`none` 解绑、重复键位与未知 action 校验、命令面板动态提示、默认新增 `Cmd/Ctrl+Shift+T` 重开、剪贴板桥接跟随改绑）；第七批已完成文件监视（`lxpf::watch` 跨平台 mtime/size 元数据、`watcher.lx` 根目录树签名与打开文档快照、窗口循环每 500ms 轮询：树变化刷新侧栏、干净文档自动重载、脏文档保留缓冲并提示 `External change`、删除提示 `Deleted on disk`、自身保存只更新快照不重载，变化时触发 damage 重绘）；M3 计划项已全部落地。**M4 LSP** 第一批已完成：新增 `lxpf::process` 双向管道子进程（POSIX `/bin/sh -c`）与 `lsp.lx` 协议层（`Content-Length` 增量帧缓存、JSON-RPC 请求/通知/响应/错误/取消、initialize 能力协商、`didOpen`/`didChange` 全文/`didSave`/`didClose`、诊断/补全/悬浮/跳转/重命名/格式化/代码动作解析、`LspClient` 阻塞握手与关闭），`interaction_check` 覆盖协议解析、URI/UTF-16 与 `cat` 回显/预写响应握手。**M4 LSP 第二批已完成编辑器接入**：`Editor` 持有 LSP 会话与文档同步表，启动时 `initialize` 后自动对打开文档发 `didOpen`，编辑/关闭/保存按全文同步发 `didChange`/`didClose`/`didSave` 并维护版本号；支持异步补全/悬浮/跳转/重命名/格式化/代码动作请求，响应按 id 匹配，超时自动 `$/cancelRequest` 并支持主动取消；结果应用包括补全插入、hover 文本、跳转自动打开目标文件并定位 UTF-16 位置、格式化与代码动作应用 `TextEdit`、重命名跨打开/磁盘文件应用 `WorkspaceEdit`；`view.lx` 用 `ui` DSL 叠放补全/悬浮浮层并在 gutter/状态栏显示诊断，`app.lx` 每轮驱动 `lsp_tick`，`main.lx` 新增 `--lsp`、LSP 按键脚本与摘要 `lsp=`/`diagnostics=`；`config.lx` 支持 `lsp` 命令字段；`fake_lsp_server.py` 驱动的 `interaction_check` 与 `linc.rs` CLI 回归覆盖上述路径。**M4 LSP 第三批已完成交互入口**：7 个 LSP action（补全/悬浮/跳转定义/重命名/格式化/代码动作/取消）接入 `keys.lx` 键位表与命令面板（命令面板扩到 21 个命令），`dispatch_action` 按动作分发，`Alt+Space`/`Alt+H`/`Alt+D`/`Alt+N`/`Alt+Shift+F`/`Alt+.`/`Alt+\\` 可直接触发并支持配置改绑；补全浮层接入键盘导航（Up/Down 选择、Enter/Tab 接受、Escape/其它输入/点击关闭，输入关闭后继续落字），hover 浮层任一键/Escape/点击关闭；重命名新增 `PALETTE_RENAME` 输入浮层（`Alt+N` 或命令面板打开，输入新名字 Enter 提交，Esc 取消，`view.lx` 显示标题/提示/输入前缀），`interaction_check` 改为通过快捷键与浮层走完整交互路径并覆盖命令面板计数/键位提示。**M4 LSP 第四批已完成诊断与补全收口**：诊断导航 `Alt+]`/`Alt+[`、诊断面板 `Alt+E`（汇总缓存、过滤、回车跳转）、补全完整候选缓存与前缀过滤/退格重筛/接受替换前缀、多代码动作选择器与 `format_on_save` 保存后格式化落盘。**M4 LSP 第五批已完成 LSP 能力收尾**：新增签名帮助（`Alt+K`，`PALETTE` 浮层风格展示签名/文档/活动参数，任意键关闭）、文档符号（`Cmd/Ctrl+Shift+O`）与工作区符号（`Cmd/Ctrl+T`）过滤跳转面板 `PALETTE_SYMBOLS`、inlay hints（`Alt+I` 开关，按行尾灰字展示）；`lsp.lx` 能力协商扩展 `signatureHelpProvider`/`documentSymbolProvider`/`workspaceSymbolProvider`/`inlayHintProvider`，请求构造与响应解析覆盖签名帮助、`documentSymbol`（`DocumentSymbol` 层级展平含 `children` 与 `SymbolInformation` location）、`workspace/symbol`（SymbolInformation/WorkspaceSymbol）与 `inlayHint`（字符串/分段 label）；`fake_lsp_server.py`、`view.lx`、`main.lx` 与 `interaction_check` 全链路覆盖并同步 37 action/28 命令计数。**M4 计划项全部落地。** **M5 Git 集成第一批已完成（M5 计划项全部落地）**：新增 `git.lx`（`lxpf::process` 同步执行 git CLI，porcelain 状态解析、摘要/差异行、暂存/取消暂存/提交、最近 30 条文件历史、冲突标记检测），`keys.lx`/`palette.lx` 增加 5 个 Git action 与 6 个命令（同步为 42 action/34 命令，默认 `⇧⌘G` 源码管理、`⌥G` 当前文件差异、`⌥S` 暂存/取消暂存、`⌥M` 提交、`⌥L` 文件历史）；`Editor` 持有 Git 状态，`new` 自动探测仓库并在保存后刷新，新增 `PALETTE_GIT_STATUS`/`PALETTE_GIT_DIFF`/`PALETTE_COMMIT`/`PALETTE_GIT_HISTORY` 面板（状态列表过滤/跳转、差异滚动与 +/-/@@ 着色、提交信息输入框、历史列表过滤），`dispatch_action` 接入 `git_status`/`git_diff`/`git_stage`/`git_commit`/`git_history`/`git_refresh`；`view.lx` 状态栏追加 `git <branch> +N ~N !N ↑N ↓N` 摘要、编辑行冲突标记高亮提示、Git 面板标题/页脚/差异行配色；`main.lx --keys` 增加 `GitStatus`/`GitDiff`/`GitStage`/`GitCommitPrompt`/`GitHistory`/`GitRefresh`/`GitCommit:<msg>` 与摘要 `git=`；`interaction_check` 覆盖解析/摘要/差异/冲突、真实临时仓库状态→差异→暂存→提交→历史闭环与冲突文档渲染。边界：Git 调用同步阻塞 UI、Windows `lxpf::process` 为 stub、仅整文件暂存与冲突标记提示（无逐 hunk 暂存/合并界面）。**M6 预览已落地**：新增 `preview.lx` 数据层与 `fileio.read_bytes`；`Editor` 新增 `preview_visible`/`preview_doc`/`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`（打开、切换标签、保存与外部重载自动刷新；二进制图片/PDF/Office 以 `Document.binary_preview` 只读占位文档打开，禁止编辑和保存）；`keys.lx`/`palette.lx` 增加 2 个 action/命令（`⇧⌘V` 切换预览、`⌥⇧V` 刷新预览，同步为 44 action/36 命令）；`view.lx` 在编辑区右侧渲染预览分栏（宽度约 42% 钳制 180–360，Markdown/SVG/CSV/HTML 行样式着色，HTML 永不注入原始标签只显示转义纯文本，PNG 用 `ui` DSL `<image src=... fit="contain" sampling="bilinear"/>` 渲染（`lxui::dsl::image` 已支持 fit/sampling 属性）），`hit_test_in`/`editor_pos_at_in` 带窗口宽吞掉预览区点击；`app.lx` 鼠标命中改用带窗口宽版本；`main.lx --keys` 增加 `PreviewToggle`/`PreviewRefresh` 与摘要 `preview=`/`preview_kind=`；`interaction_check` 覆盖 Markdown/CSV/HTML 安全/SVG/PNG/PDF/Office 解析、`read_bytes`、二进制只读、预览切换/刷新/命中排除/渲染与不安全 HTML 降级。12-23 第二批：PDF 增加文本抽取（未压缩与 FlateDecode 流，`Tj`/`TJ` 括号与 UTF-16BE 十六进制字符串）；Office docx/xlsx/pptx/odt/ods/odp 增加 ZIP 文本抽取（stored 与 raw deflate；docx/pptx 段落、xlsx sharedStrings/单元格值、ODF 文本段落）；`lxui::png` 导出 `inflate_zlib_stream`/`inflate_raw_deflate` 供复用；`ui` DSL `<image>` 支持 `fit`/`sampling`，预览图改回 DSL 标签。12-23 第七批：SVG 增加线性/径向渐变与 `feGaussianBlur` 简单滤镜；PDF 增加 Form XObject 递归（`/Matrix` + `q/Q`）与轴向/径向 Shading（`sh`）；Office 增加 ODF（odt/ods/odp）首屏版式与嵌入 PNG/JPEG/BMP 图片绘制；WebP 增加 `frames`/`frame_count`/`decode_first_frame`（动画元数据与首帧 VP8L 解码），预览对动画 WebP 标注帧数并落首帧 PNG 预览图。12-23 第八批：SVG 支持 `<use>`/`<text>`/`clipPath`/`mask` 与 feOffset/feColorMatrix/feComponentTransfer 图层滤镜；PDF 支持 Type3 嵌入字形轮廓与 ExtGState 软蒙版，扫描件接入 macOS Vision OCR；Office docx/pptx/xlsx 多页分页与 CoreText 注册字形绘制；WebP 动画由纯 lx 逐帧合成（失败回退平台解码）。仍有限制：PDF 未实现 TrueType/CFF FontFile2 解析，软蒙版仅覆盖常用灰度路径子集，OCR 仅 macOS Vision（非 Apple 返回空），ODF 仍单页。
+
+## 配置
+
+工作区根目录可放 `.linc/config.json`（未知键忽略；非法配置回退默认值并把 `Config error: …` 写到状态栏）：
+
+```json
+{
+  "theme": "light",
+  "show_sidebar": false,
+  "lsp": "lx lsp --stdio",
+  "format_on_save": false,
+  "keymap": { "save": "mod+alt+s", "close": "none", "theme_light": "mod+1" },
+  "vim": { "enabled": false },
+  "terminal": { "shell": "", "scrollback": 5000 },
+  "remote": { "hosts": [] }
+}
+```
+
+- `theme`：`dark`（默认）、`light`、`contrast`（高对比度），也接受 `high-contrast`/`hc` 等别名与大小写。
+- `show_sidebar`：布尔值，默认 `true`；隐藏后编辑区从窗口左侧展开，点击/坐标换算同步。
+- `lsp`：语言服务器启动命令（经 `/bin/sh -c`），字符串或 `null`，默认空串（不启动）；CLI `--lsp <cmd>` 优先于配置。POSIX 管道，Windows 目前为 stub（启动失败写入 `status`/`lsp_error`）。
+- `format_on_save`：布尔值，默认 `false`；开启且服务器支持 `formatting` 时，保存成功后自动请求格式化并应用，结果写回磁盘触发 `didSave`（无改动时保持已保存状态）。
+- LSP 符号面板支持文档符号与工作区符号过滤跳转；inlay hints 需手动 `Alt+I` 开启/关闭（当前按行尾展示，非精确列内联）。
+- `keymap`：对象，键为 action（如 `save`/`close`/`reopen`/`copy`/`cycle_theme`/`panel_case`/`lsp_completion`/`lsp_rename`/`lsp_next_diagnostic`/`lsp_diagnostics`），值为键位字符串或 `none`/空串解绑；`mod`/`cmd`/`ctrl` 统一表示 Cmd（macOS）或 Ctrl，可加 `alt`/`shift`，字符键支持单字符与 `space`/`minus`/`equal`/`slash` 等名称；未知 action、非法键位或与其他绑定重复（`duplicate shortcut`）会回退默认配置并显示 `Config error`；`panel_*` 仅在项目搜索/替换面板打开时生效。功能键/方向键/回车等非字符键仍固定路由，暂不支持改绑。
+- 优先级：`--theme` > `--config <path>` > 工作区 `.linc/config.json` > 默认。
+- 命令面板搜索 `Theme:` 可直接切三套主题；`Cmd/Ctrl+Alt+T` 循环切换。
+
+设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
+
+- **GUI 清晰度与原生菜单栏**：窗口按 macOS `backingScaleFactor` 渲染并设置 layer `contentsScale`（跨屏变化触发 `EVENT_RESIZE` 重绘），启动时注册 CoreText 系统等宽字形；macOS 顶栏通过 `lxpf` 的 `NSMenu` API 安装 Linc 自己的应用菜单与 File/Edit/Find/View/Help（菜单动作复用 `Editor::dispatch_action` 与剪贴板桥接）。
+
+M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)。M7-1a（`lxpf::pty` POSIX PTY + `proc_spawn_argv`）、M7-1b（`terminal.lx` 模型/增量 VT）、M7-1c（`terminal_panel.lx` 真实 PTY 面板、键位/IME/剪贴板/滚动/resize、命令与配置）、M7-2（`vim_state.lx`/`vim.lx` 核心模态 Vim 与 Editor/app 接线、`:w/:q/:s` 等命令行）、M7-3（`plugin_state.lx`/`plugin.lx` 外部进程 JSON-RPC 插件、能力声明、命令面板合并与示例插件）与 M7-4（`remote.lx` SFTP v3/SSH 工作区、远端终端/LSP argv、断线重连提示与 fake ssh 端到端示例）均已落地。12-23 M7 剩余边界收口：lxui 新增 painter 自绘 API（`PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，`Content::Drawing` 回调回放），Linc 终端改由 `terminal_paint.lx` 自绘；Vim 增加 Visual Block（`Ctrl+V` 矩形选择/删除/复制/修改）与宏（`q{reg}`/`@{reg}`/`@@`）；远端文件监视接入 SFTP 轮询并在 `Editor.poll_watch` 重载/提示；新增 `examples/real_ssh_check/` 以临时 sshd + 真实 OpenSSH 验证 SFTP 与监视；`platform.c` 为 Windows 补 ConPTY 实现（CreatePseudoConsole/ResizePseudoConsole/管道/进程生命周期，本机 macOS 无法编译验证，标记 Windows 待实测）。12-23 终端鼠标/尺寸收口：`terminal.lx` 支持 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006/UTF-8 1005/urxvt 1015 上报、CSI 18/14/21/16 尺寸应答与 DSR；`terminal_panel_pump` 把应答写回 PTY；`app.lx` 接通终端区域按下/松开/拖拽/移动/滚轮上报（鼠标模式开启时滚轮优先上报）；`--remote ... --terminal` 可启动 `ssh -tt` 远端终端并通过本地 PTY→ssh SIGWINCH 透传尺寸；新增 `examples/m7_mouse_check/` 与 `linc.rs` 回归。12-23 插件 OS 级沙箱：macOS 插件子进程经 `sandbox-exec -p` 包装，默认禁网络与全局写盘，`fs.write` 放开工作区写、未声明 `fs.read` 禁止读工作区（插件目录仍可读），工作区/插件目录先 realpath 规范化；新增 `examples/m7_plugin_sandbox/` 与 `linc.rs` 回归。仍保留：Windows ConPTY 实机验证、Linux/Windows 对应沙箱机制。

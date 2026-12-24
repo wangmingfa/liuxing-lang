@@ -1,0 +1,6 @@
+// Linc 编辑器复刻包入口（M1）。
+// 子模块按路径加载：`linc::document`、`linc::text`、`linc::view` 等。
+
+pub fn version(): str {
+    return "0.1.0"
+}

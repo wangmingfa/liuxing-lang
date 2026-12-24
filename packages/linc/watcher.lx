@@ -1,0 +1,229 @@
+// Linc 文件监视（M3 第七批）：轻量轮询工作区目录与已打开文档的外部改动。
+//
+// 不依赖平台递归事件循环：用 lxpf::watch 的 mtime/size 元数据 + core::file::list_dir
+// 在工作区根和已打开文档上做快照比较；窗口事件循环每 WATCH_INTERVAL_MS 调一次
+// Editor.poll_watch()，无变化时不触发重绘。已知边界：深度子目录暂未递归监视
+// （侧栏当前也只展示根目录直接子项），文件内容变化通过打开文档的路径监视。
+
+use core::file::list_dir
+use lxpf::watch::file_mtime_ns
+use lxpf::watch::file_size
+use @remote::SftpClient
+use @remote::sftp_stat
+use @remote::sftp_list_dir
+
+/// 窗口模式下轮询文件改动的间隔（毫秒）。
+pub const WATCH_INTERVAL_MS: i64 = 500
+
+/// 单个路径的元数据快照：是否存在、mtime（纳秒）与字节大小。
+pub struct FileStamp {
+    pub path: str,
+    pub exists: bool,
+    pub mtime_ns: i64,
+    pub size: i64,
+}
+
+/// 工作区监视状态：根目录直接子项签名 + 已打开文档的最近一次快照。
+pub struct Watcher {
+    pub tree_sig: Vec<str>,
+    pub docs: Vec<FileStamp>,
+}
+
+pub fn file_stamp(path: str): FileStamp {
+    let mt = file_mtime_ns(path)
+    if mt < 0 {
+        return FileStamp { path: path, exists: false, mtime_ns: 0i64, size: 0i64 }
+    }
+    let sz = file_size(path)
+    if sz < 0 {
+        return FileStamp { path: path, exists: false, mtime_ns: 0i64, size: 0i64 }
+    }
+    return FileStamp { path: path, exists: true, mtime_ns: mt, size: sz }
+}
+
+pub fn same_stamp(a: &FileStamp, b: &FileStamp): bool {
+    if a.exists != b.exists {
+        return false
+    }
+    if !a.exists {
+        return true
+    }
+    return a.mtime_ns == b.mtime_ns && a.size == b.size
+}
+
+/// 工作区根目录直接子项的签名（`d:名字` / `f:名字` / `o:名字`，list_dir 已按名排序）。
+pub fn tree_signature(root: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    let listed = list_dir(root)
+    match listed {
+        Result::Ok(items) => {
+            let mut i = 0usize
+            while i < items.len() {
+                let it = &items[i]
+                let kind = if it.is_dir {
+                    "d:"
+                } else if it.is_file {
+                    "f:"
+                } else {
+                    "o:"
+                }
+                out.push(kind + it.name)
+                i = i + 1usize
+            }
+        },
+        Result::Err(_) => {},
+    }
+    return out
+}
+
+pub fn same_tree_signature(a: &Vec<str>, b: &Vec<str>): bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let mut i = 0usize
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1usize
+    }
+    return true
+}
+
+pub fn watcher_new(root: str): Watcher {
+    return Watcher { tree_sig: tree_signature(root), docs: Vec::new() }
+}
+
+/// 找到某路径在文档快照表中的下标；不存在返回 -1。
+pub fn find_doc_stamp(w: &Watcher, path: str): i64 {
+    let mut i = 0usize
+    while i < w.docs.len() {
+        if w.docs[i].path == path {
+            return i as i64
+        }
+        i = i + 1usize
+    }
+    return -1i64
+}
+
+/// 记录/刷新一个路径的文档快照。
+pub fn remember_doc(w: &mut Watcher, path: str) {
+    let stamp = file_stamp(path)
+    let mut idx = -1i64
+    let mut i = 0usize
+    while i < w.docs.len() {
+        if w.docs[i].path == path {
+            idx = i as i64
+            break
+        }
+        i = i + 1usize
+    }
+    if idx >= 0 {
+        let ui = idx as usize
+        w.docs[ui] = stamp
+    } else {
+        w.docs.push(stamp)
+    }
+}
+
+/// 重置监视基线（工作区根与当前打开文档）。
+pub fn reset_watcher(w: &mut Watcher, root: str, doc_paths: &Vec<str>) {
+    w.tree_sig = tree_signature(root)
+    w.docs = Vec::new()
+    let mut i = 0usize
+    while i < doc_paths.len() {
+        w.docs.push(file_stamp(doc_paths[i]))
+        i = i + 1usize
+    }
+}
+
+// ============================================================================
+// 远端 SFTP 轮询监视（M7 剩余边界）：与本地 watcher 共用 FileStamp/Watcher。
+// 仅按根目录直接子项与已打开文档的 size/mtime（SFTP attrs，秒级）比较；
+// 连接断开或 STAT 失败视为不存在，由 Editor.poll_watch 提示 Deleted on remote。
+// ============================================================================
+
+pub fn remote_file_stamp(c: &mut SftpClient, path: str): FileStamp {
+    match sftp_stat(&mut * c, path, true) {
+        Result::Ok(a) => {
+            return FileStamp { path: path, exists: true, mtime_ns: a.mtime * 1000000000i64, size: a.size }
+        },
+        Result::Err(_) => {
+            return FileStamp { path: path, exists: false, mtime_ns: 0i64, size: 0i64 }
+        },
+    }
+}
+
+/// SFTP 根目录直接子项签名，按名字排序保证重复轮询可比。
+pub fn remote_tree_signature(c: &mut SftpClient, root: str): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    match sftp_list_dir(&mut * c, root) {
+        Result::Ok(items) => {
+            let mut i = 0usize
+            while i < items.len() {
+                let it = &items[i]
+                let kind = if it.is_dir {
+                    "d:"
+                } else if it.is_file {
+                    "f:"
+                } else {
+                    "o:"
+                }
+                out.push(kind + it.name)
+                i = i + 1usize
+            }
+        },
+        Result::Err(_) => {},
+    }
+    // 插入排序（SFTP READDIR 顺序由服务端决定，不保证跨次稳定）。
+    let mut a = 1usize
+    while a < out.len() {
+        let key = out[a] + ""
+        let mut j = a
+        while j > 0usize && out[j - 1usize] > key {
+            out[j] = out[j - 1usize] + ""
+            j = j - 1usize
+        }
+        out[j] = key
+        a = a + 1usize
+    }
+    return out
+}
+
+pub fn remote_tree_changed(w: &mut Watcher, c: &mut SftpClient, root: str): bool {
+    let sig = remote_tree_signature(&mut * c, root)
+    let changed = !same_tree_signature(&sig, &w.tree_sig)
+    if changed {
+        w.tree_sig = sig
+    }
+    return changed
+}
+
+pub fn remember_remote_doc(w: &mut Watcher, c: &mut SftpClient, path: str) {
+    let stamp = remote_file_stamp(&mut * c, path)
+    let mut idx = -1i64
+    let mut i = 0usize
+    while i < w.docs.len() {
+        if w.docs[i].path == path {
+            idx = i as i64
+            break
+        }
+        i = i + 1usize
+    }
+    if idx >= 0i64 {
+        let ui = idx as usize
+        w.docs[ui] = stamp
+    } else {
+        w.docs.push(stamp)
+    }
+}
+
+pub fn reset_remote_watcher(w: &mut Watcher, c: &mut SftpClient, root: str, doc_paths: &Vec<str>) {
+    w.tree_sig = remote_tree_signature(&mut * c, root)
+    w.docs = Vec::new()
+    let mut i = 0usize
+    while i < doc_paths.len() {
+        w.docs.push(remote_file_stamp(&mut * c, doc_paths[i]))
+        i = i + 1usize
+    }
+}

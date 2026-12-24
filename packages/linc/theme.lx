@@ -1,0 +1,95 @@
+// Linc 主题注册表（M3 第五批）：内置暗色、亮色与高对比度三套主题，
+// 通过名称解析成 `lxui::theme::Theme`，供视图层、damage 与配置共用。
+
+use lxui::color::Color
+use lxui::theme::Theme
+
+pub const THEME_DARK: str = "dark"
+pub const THEME_LIGHT: str = "light"
+pub const THEME_CONTRAST: str = "contrast"
+
+/// 内置主题名（按循环切换顺序）。
+pub fn theme_names(): Vec<str> {
+    let mut out: Vec<str> = Vec::new()
+    out.push(THEME_DARK)
+    out.push(THEME_LIGHT)
+    out.push(THEME_CONTRAST)
+    return out
+}
+
+/// 归一化主题名：去首尾空白、转小写、`_`/空格折算成 `-`；未知名称返回空串。
+pub fn normalize_theme_name(name: str): str {
+    let s = name.trim().to_lower().replace("_", "-").replace(" ", "-")
+    if s == "dark" || s == "default" {
+        return THEME_DARK
+    }
+    if s == "light" {
+        return THEME_LIGHT
+    }
+    if s == "contrast" || s == "high-contrast" || s == "hc" {
+        return THEME_CONTRAST
+    }
+    return ""
+}
+
+/// 人类可读的主题标题。
+pub fn theme_label(name: str): str {
+    let n = normalize_theme_name(name)
+    if n == THEME_LIGHT {
+        return "Light"
+    }
+    if n == THEME_CONTRAST {
+        return "High Contrast"
+    }
+    return "Dark"
+}
+
+/// 循环顺序中的下一套主题（未知名称回落到暗色后的亮色）。
+pub fn next_theme_name(name: str): str {
+    let n = normalize_theme_name(name)
+    if n == THEME_DARK {
+        return THEME_LIGHT
+    }
+    if n == THEME_LIGHT {
+        return THEME_CONTRAST
+    }
+    return THEME_DARK
+}
+
+/// 高对比度主题：纯黑背景、纯白前景、黄色强调，提高语法着色与选区对比度。
+fn contrast_theme(): Theme {
+    let mut t = Theme::dark()
+    t.background = Color::hex(0x000000)
+    t.foreground = Color::hex(0xffffff)
+    t.surface = Color::hex(0x0a0a0a)
+    t.muted = Color::hex(0x1c1c1c)
+    t.muted_foreground = Color::hex(0xd4d4d8)
+    t.border = Color::hex(0x52525b)
+    t.border_strong = Color::hex(0xa1a1aa)
+    t.accent = Color::hex(0xfacc15)
+    t.accent_hover = Color::hex(0xfde047)
+    t.accent_active = Color::hex(0xeab308)
+    t.accent_foreground = Color::hex(0x000000)
+    t.secondary = Color::hex(0x27272a)
+    t.secondary_foreground = Color::hex(0xffffff)
+    t.success = Color::hex(0x4ade80)
+    t.success_foreground = Color::hex(0x000000)
+    t.warning = Color::hex(0xfacc15)
+    t.warning_foreground = Color::hex(0x000000)
+    t.danger = Color::hex(0xff6b6b)
+    t.danger_foreground = Color::hex(0x000000)
+    t.selection = Color::hex(0xfacc15).alpha(0.55f32)
+    return t
+}
+
+/// 按名称取主题；未知名回落到暗色主题。
+pub fn theme_for(name: str): Theme {
+    let n = normalize_theme_name(name)
+    if n == THEME_LIGHT {
+        return Theme::light()
+    }
+    if n == THEME_CONTRAST {
+        return contrast_theme()
+    }
+    return Theme::dark()
+}

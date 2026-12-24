@@ -1,0 +1,256 @@
+// Linc M7 终端自绘：把终端模型可见网格快照到模块全局，通过 lxui painter 回调
+// （`Widget::on_paint` + painter_fill_rect/painter_draw_text/painter_draw_line）
+// 按 cell 背景色/前景色/反显/宽字符与光标位置绘制。纯 lx，无平台依赖。
+
+use @terminal::TermCell
+use @terminal::TermColor
+use @terminal::Terminal
+use lxui::color::Color
+use lxui::paint::painter_draw_text
+use lxui::paint::painter_fill_rect
+
+pub const TERM_PAINT_CELL_W: f32 = 7.6f32
+pub const TERM_PAINT_CELL_H: f32 = 16.0f32
+pub const TERM_PAINT_FONT_SIZE: f32 = 12.0f32
+
+let mut snap_cells: Vec<TermCell> = Vec::new()
+let mut snap_cols: usize = 0usize
+let mut snap_rows: usize = 0usize
+let mut snap_cursor_row: i32 = -1i32
+let mut snap_cursor_col: i32 = -1i32
+
+fn blank_cell(): TermCell {
+    return TermCell {
+        ch: ' ',
+        width: 1u8,
+        fg: TermColor::Default,
+        bg: TermColor::Default,
+        attr: TermAttrDefault(),
+    }
+}
+
+fn TermAttrDefault(): TermAttr {
+    return TermAttr {
+        bold: false, dim: false, italic: false, underline: false,
+        blink: false, reverse: false, hidden: false, strike: false,
+    }
+}
+
+fn clamp_u8(v: i32): u8 {
+    if v < 0i32 { return 0u8 }
+    if v > 255i32 { return 255u8 }
+    return v as u8
+}
+
+fn cube_level(i: i32): i32 {
+    if i <= 0i32 { return 0i32 }
+    if i == 1i32 { return 95i32 }
+    if i == 2i32 { return 135i32 }
+    if i == 3i32 { return 175i32 }
+    if i == 4i32 { return 215i32 }
+    return 255i32
+}
+
+fn chars_to_str(cs: &Vec<char>): str {
+    let mut cp: Vec<char> = Vec::new()
+    let mut i = 0usize
+    while i < cs.len() {
+        cp.push(cs[i])
+        i = i + 1usize
+    }
+    return str::from_chars(cp)
+}
+
+fn indexed_rgb(i: i32): (i32, i32, i32) {
+    if i < 0i32 { return (220, 220, 220) }
+    if i == 0i32 { return (0, 0, 0) }
+    if i == 1i32 { return (205, 49, 49) }
+    if i == 2i32 { return (13, 188, 121) }
+    if i == 3i32 { return (229, 229, 16) }
+    if i == 4i32 { return (36, 114, 200) }
+    if i == 5i32 { return (211, 56, 211) }
+    if i == 6i32 { return (17, 168, 205) }
+    if i == 7i32 { return (229, 229, 229) }
+    if i == 8i32 { return (102, 102, 102) }
+    if i == 9i32 { return (241, 76, 76) }
+    if i == 10i32 { return (35, 209, 139) }
+    if i == 11i32 { return (245, 245, 67) }
+    if i == 12i32 { return (59, 142, 234) }
+    if i == 13i32 { return (214, 112, 214) }
+    if i == 14i32 { return (41, 184, 219) }
+    if i == 15i32 { return (255, 255, 255) }
+    if i >= 232i32 {
+        let g = 8i32 + (i - 232i32) * 10i32
+        return (g, g, g)
+    }
+    let mut n = i - 16i32
+    if n < 0i32 { n = 0i32 }
+    if n > 215i32 { n = 215i32 }
+    let ri = n / 36i32
+    let gi = (n % 36i32) / 6i32
+    let bi = n % 6i32
+    return (cube_level(ri), cube_level(gi), cube_level(bi))
+}
+
+fn term_color(c: TermColor, def_r: i32, def_g: i32, def_b: i32): Color {
+    match c {
+        TermColor::Default => {
+            return Color::from_u8(clamp_u8(def_r), clamp_u8(def_g), clamp_u8(def_b), 255u8)
+        }
+        TermColor::Indexed(i) => {
+            let rgb = indexed_rgb(i)
+            return Color::from_u8(clamp_u8(rgb.0), clamp_u8(rgb.1), clamp_u8(rgb.2), 255u8)
+        }
+        TermColor::Rgb(r, g, b) => {
+            return Color::from_u8(clamp_u8(r), clamp_u8(g), clamp_u8(b), 255u8)
+        }
+    }
+}
+
+/// 同步终端可见网格快照（由 `build_terminal_panel` 在构造绘制回调前调用）。
+/// 若历史区有内容或 `scroll_offset > 0`，按 `scroll_offset` 取对应视口行。
+pub fn terminal_paint_sync(term: &Terminal) {
+    snap_cols = term.cols
+    snap_rows = term.rows
+    snap_cells = Vec::new()
+    snap_cursor_row = -1i32
+    snap_cursor_col = -1i32
+    if snap_cols == 0usize || snap_rows == 0usize {
+        return
+    }
+    let total = term.scrollback.len() + term.lines.len()
+    let mut off = term.scroll_offset
+    if off > term.scrollback.len() {
+        off = term.scrollback.len()
+    }
+    let mut bottom = total
+    if bottom > off {
+        bottom = bottom - off
+    } else {
+        bottom = 0usize
+    }
+    if bottom < snap_rows {
+        bottom = snap_rows
+    }
+    if bottom > total {
+        bottom = total
+    }
+    let mut start = 0usize
+    if bottom > snap_rows {
+        start = bottom - snap_rows
+    }
+    let mut r = 0usize
+    while r < snap_rows {
+        let gidx = start + r
+        let mut c = 0usize
+        let has_row = gidx < total
+        let use_scroll = gidx < term.scrollback.len()
+        while c < snap_cols {
+            if !has_row {
+                snap_cells.push(blank_cell())
+            } else if use_scroll {
+                if c < term.scrollback[gidx].len() {
+                    snap_cells.push(term.scrollback[gidx][c])
+                } else {
+                    snap_cells.push(blank_cell())
+                }
+            } else if gidx - term.scrollback.len() < term.lines.len() && c < term.lines[gidx - term.scrollback.len()].len() {
+                snap_cells.push(term.lines[gidx - term.scrollback.len()][c])
+            } else {
+                snap_cells.push(blank_cell())
+            }
+            c = c + 1usize
+        }
+        r = r + 1usize
+    }
+    if term.scroll_offset == 0usize && term.cursor_visible && term.cursor_row < snap_rows && term.cursor_col < snap_cols {
+        let gcur = term.scrollback.len() + term.cursor_row
+        if gcur >= start && gcur < start + snap_rows {
+            snap_cursor_row = (gcur - start) as i32
+            snap_cursor_col = term.cursor_col as i32
+        }
+    }
+}
+
+/// 当前快照所需的逻辑绘制尺寸（供 canvas 节点尺寸与测试使用）。
+pub fn terminal_paint_size(): (f32, f32) {
+    return ((snap_cols as f32) * TERM_PAINT_CELL_W, (snap_rows as f32) * TERM_PAINT_CELL_H)
+}
+
+/// `Widget::on_paint` 回调：按快照逐行画背景、按前景色分段画文本、最后画光标。
+pub fn terminal_paint_callback() {
+    if snap_cols == 0usize || snap_rows == 0usize || snap_cells.len() < snap_cols * snap_rows {
+        return
+    }
+    let bg_def = Color::from_u8(24u8, 24u8, 28u8, 255u8)
+    let fg_def = Color::from_u8(222u8, 222u8, 226u8, 255u8)
+    painter_fill_rect(0.0f32, 0.0f32, (snap_cols as f32) * TERM_PAINT_CELL_W, (snap_rows as f32) * TERM_PAINT_CELL_H, bg_def)
+    let mut r = 0usize
+    while r < snap_rows {
+        let base = r * snap_cols
+        // 1) 背景色（reverse 时取反显后的背景）
+        let mut c = 0usize
+        while c < snap_cols {
+            let cell = snap_cells[base + c]
+            if cell.width != 0u8 {
+                let bg = term_color(cell.bg, 24, 24, 28)
+                let fg = term_color(cell.fg, 222, 222, 226)
+                let mut draw_bg = bg
+                if cell.attr.reverse {
+                    draw_bg = fg
+                }
+                let same = draw_bg.r > 0.08f32 && draw_bg.r < 0.11f32 && draw_bg.g > 0.08f32 && draw_bg.g < 0.11f32 && draw_bg.b > 0.09f32 && draw_bg.b < 0.12f32
+                if !same {
+                    painter_fill_rect((c as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, TERM_PAINT_CELL_W, TERM_PAINT_CELL_H, draw_bg)
+                }
+            }
+            c = c + 1usize
+        }
+        // 2) 文本：同前景色的连续单元合并成一次绘制
+        let mut run: Vec<char> = Vec::new()
+        let mut run_col = 0usize
+        let mut has_run = false
+        let mut run_color = fg_def
+        c = 0usize
+        while c < snap_cols {
+            let cell = snap_cells[base + c]
+            if cell.width != 0u8 && !cell.attr.hidden {
+                let fg = term_color(cell.fg, 222, 222, 226)
+                let bg = term_color(cell.bg, 24, 24, 28)
+                let mut draw_fg = fg
+                if cell.attr.reverse {
+                    draw_fg = bg
+                }
+                if cell.attr.dim {
+                    draw_fg = Color::from_u8((draw_fg.r * 160.0f32) as u8, (draw_fg.g * 160.0f32) as u8, (draw_fg.b * 160.0f32) as u8, 255u8)
+                }
+                let same_color = has_run && draw_fg.r == run_color.r && draw_fg.g == run_color.g && draw_fg.b == run_color.b
+                if has_run && !same_color {
+                    painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str(&run), TERM_PAINT_FONT_SIZE, run_color)
+                    run.clear()
+                    has_run = false
+                }
+                if !has_run {
+                    run_col = c
+                    run_color = draw_fg
+                    has_run = true
+                }
+                if cell.ch != ' ' {
+                    run.push(cell.ch)
+                } else {
+                    run.push(' ')
+                }
+            }
+            c = c + 1usize
+        }
+        if has_run && run.len() > 0usize {
+            painter_draw_text((run_col as f32) * TERM_PAINT_CELL_W, (r as f32) * TERM_PAINT_CELL_H, chars_to_str(&run), TERM_PAINT_FONT_SIZE, run_color)
+        }
+        r = r + 1usize
+    }
+    if snap_cursor_row >= 0i32 && snap_cursor_col >= 0i32 {
+        painter_fill_rect((snap_cursor_col as f32) * TERM_PAINT_CELL_W,
+            (snap_cursor_row as f32) * TERM_PAINT_CELL_H + TERM_PAINT_CELL_H - 2.0f32,
+            TERM_PAINT_CELL_W, 2.0f32, Color::from_u8(235u8, 235u8, 240u8, 255u8))
+    }
+}

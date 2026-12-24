@@ -1,0 +1,21 @@
+[package]
+name = "linc_m7_plugin_sandbox"
+version = "0.1.0"
+
+[[bin]]
+name = "m7_plugin_sandbox"
+path = "main.lx"
+
+[deps]
+linc = { path = "../.." }
+lxpf = { path = "../../../lxpf" }
+
+[[ffi]]
+source = "../../../lxpf/ffi/platform.c"
+cflags = ["-std=c99"]
+
+[ffi.build.target."cfg(os=macos)"]
+ldflags = ["-framework", "Cocoa", "-framework", "ApplicationServices", "-framework", "CoreText"]
+
+[ffi.build.target."cfg(os=linux)"]
+ldflags = ["-lutil"]

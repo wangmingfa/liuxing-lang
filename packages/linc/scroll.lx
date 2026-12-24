@@ -1,0 +1,52 @@
+// Linc 滚动输入换算（M2）：鼠标滚轮的离散增量与触摸板/精确滚动的像素增量。
+// 正数向上滚动（视图行号减小），负数向下滚动（视图行号增大）。
+
+/// 触摸板精确滚动每行对应的像素数。
+pub const PRECISE_LINE_PX: f32 = 12.0f32
+
+/// 精确滚动累积器：把连续的小数像素增量累积成整行，避免触摸板每次只滚 1 像素
+/// 或因为四舍五入把轻推吞掉。
+pub struct ScrollAccumulator {
+    pub acc: f32,
+}
+
+impl ScrollAccumulator {
+    fn new(): ScrollAccumulator {
+        return ScrollAccumulator { acc: 0.0f32 }
+    }
+
+    /// 喂入一次未取整的纵向增量（像素，正上负下），返回本次应滚动的整行数。
+    fn push_precise(&mut self, dy: f32): i64 {
+        // 过滤 0 与 NaN：只有严格正/负的增量才累积。
+        if !(dy > 0.0f32) && !(dy < 0.0f32) {
+            return 0i64
+        }
+        self.acc = self.acc + dy
+        let mut steps: i64 = 0
+        while self.acc >= PRECISE_LINE_PX {
+            self.acc = self.acc - PRECISE_LINE_PX
+            steps = steps - 1i64
+        }
+        while self.acc <= -PRECISE_LINE_PX {
+            self.acc = self.acc + PRECISE_LINE_PX
+            steps = steps + 1i64
+        }
+        return steps
+    }
+
+    fn reset(&mut self) {
+        self.acc = 0.0f32
+    }
+}
+
+/// 离散鼠标滚轮增量（整数，正上负下）→ 行滚动步数；保持旧有灵敏度。
+pub fn discrete_scroll_lines(delta: i32): i64 {
+    if delta == 0 {
+        return 0i64
+    }
+    let steps = if delta > 0 { delta / 12 + 1 } else { (-delta) / 12 + 1 }
+    if delta > 0 {
+        return -(steps as i64)
+    }
+    return steps as i64
+}

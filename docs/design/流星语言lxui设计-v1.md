@@ -1277,7 +1277,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **新 API（`packages/lxui/png.lx`）**：新增 `pub fn encode_with_progress(bitmap: &Bitmap, progress: fn(i32, str)): Vec<u8>`；与原 `encode` 共享 `encode_impl`，`encode`/`encode_16bit`/`encode_quantized` 传空回调 `noop_progress`，不改变既有行为与调用方。
 - **进度点**：`encode_impl` 在分析图像、生成各候选扫描线、收集调色板、写入 zlib/IDAT 时回报 0..100 百分比与中文阶段说明；`zlib_best` 及其 `deflate_fixed`/`deflate_dynamic`/`deflate_optimal` 链路细分候选压缩阶段，`tokenize` 每 25% 子阶段、`tokenize_optimal` 每 10% 子阶段回报，长耗时 DP 搜索期间也能持续看到进展。回调为同步调用，不引入后台线程或平台依赖。
-- **验证**：`crates/lx/tests/winc.rs::winc_headless_snapshot_outputs_png` 断言 stderr 含开始渲染、开始编码、100% 完成与写入提示，且 stdout 摘要与 PNG 尺寸不变；`winc_summary_without_out_skips_png_encoding` 断言无 `--out` 时不输出编码进度。Winc 侧每 ≥5% 节流打印到 stderr。
+- **验证**：`crates/lx/tests/linc.rs::linc_headless_snapshot_outputs_png` 断言 stderr 含开始渲染、开始编码、100% 完成与写入提示，且 stdout 摘要与 PNG 尺寸不变；`linc_summary_without_out_skips_png_encoding` 断言无 `--out` 时不输出编码进度。Linc 侧每 ≥5% 节流打印到 stderr。
 - **边界（明确不做）**：不改变 PNG 编码算法与耗时（优化另见看板 P2 PNG 编码性能条目）；不提供取消/中断或异步回调；不承诺固定刷新间隔（回调次数随图像尺寸/候选路径变化）。
 
 ### 7.86 阶段 8 测试移植第十三批：主题运行时与控件高度接线（2026-12-22）
@@ -1322,7 +1322,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `rich_text.rs` / `rich.rs` 的多样式文本能力，补齐 `TextSpan` 样式与 `ui` DSL 入口：
 
-- `widget.lx`：`TextSpan` 新增 `bold: bool`、`underline: bool`、`background: Option<Color>` 字段；因 `Option<Color>` 是 Move 类型，`TextSpan` 从 `pub copy struct` 改为 `pub struct`（现有构造点 `packages/winc/view.lx`、`examples/stage8_text_metrics/main.lx` 同步补默认字段）。
+- `widget.lx`：`TextSpan` 新增 `bold: bool`、`underline: bool`、`background: Option<Color>` 字段；因 `Option<Color>` 是 Move 类型，`TextSpan` 从 `pub copy struct` 改为 `pub struct`（现有构造点 `packages/linc/view.lx`、`examples/stage8_text_metrics/main.lx` 同步补默认字段）。
 - `paint.lx`：新增 `paint_codepoint` 统一字形分派；`paint_rich_text` 逐字素按 span 绘制背景色（span 内包含字距，末字素不越界）、粗体（水平偏移 `max(scale, 1)` 重复绘制）与下划线（行高内底部 `max(scale, 1)` 粗线）；截断省略号仍取末行最后一个字素颜色。
 - `damage.lx`：`hash_content` 对 `RichText` 每个 span 追加 `bold`/`underline`/`background` 哈希，样式变化会触发重绘。
 - `dsl.lx`：新增扩展标签 `<rich-spans>`（`rich_spans(children~: Vec<TextSpan>, size~, wrap~, line_clamp~)`）与 `<span>`（`span(text~, color~, bold~, underline~, background~: Option<Color>)`）；DSL 属性绑定对 `Option<T>` 自动包 `Some`，因此写 `background="${color}"` 即可。标签总数 84 → 86（原 84 个设计稿标签不变，新增 2 个富文本扩展标签）。
@@ -1339,7 +1339,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - `dispatch.lx`：新增 `handle_text_editing` 处理聚焦文本编辑控件的按键序列——方向/Home/End/Word 移动（Shift 保留 anchor 扩展，非 Shift 折叠；有选区时 Left/Right 折叠到选区边缘；密码框 Word 跳 0/len；单行 Up/Down 跳 0/len；多行 Up/Down 按列、Home/End 行首尾）、Backspace/Delete（有选区删选区，否则删前/后字素）、Enter（多行插 `\n`，单行不插入仅触发 submit）、Space/字符输入与粘贴（替换选区；单行把 `\r`/`\n` 折叠为空格；未注入 `state.text` 且装了桥时读宿主剪贴板）、全选/剪切（密码框禁复制剪切）与选区替换；复制由末尾统一按 `SelCtx.text` 写 `state.clipboard` 与宿主桥；`claim_editing` 增加 `WordLeft`/`WordRight`；`update_selection` 支持 Shift+点击扩展选区、密码框双击全选（不选词）且 `copyable=false`；`Content::RichText` 可选中；滚动容器内按住拖到边缘按固定步长 16 自动滚动 `scroll_y`/`scroll_x`。
 - `paint.lx`：`Content::RichText` 在 `sel_start < sel_end` 时用 `spans_text` 调 `paint_text_selection` 绘制选区高亮；密码框隐藏时不画选区高亮。
 - `accessibility.lx`：`A11yNode` 新增 `selection_start`/`selection_end`/`selected_text`；`extract_accessibility_state` 按 `state.selection` 导出当前选区纯文本与字节偏移，密码隐藏时不导出明文与偏移。
-- `winc/editor.lx`：`handle_key` 接入 `WordLeft`/`WordRight`。
+- `linc/editor.lx`：`handle_key` 接入 `WordLeft`/`WordRight`。
 - 新增 `packages/lxui/examples/stage8_selection_remaining/`（11 行断言：全选替换、Shift+Word/字符选择与替换、复制/剪切/无选区不复制/单行粘贴折叠换行、多行 Enter/Home/End/Up/Down、密码框禁复制剪切与双击全选、Shift+点击扩展选区、富文本选区高亮与纯文本复制、拖拽自动滚动、无障碍导出选区、系统剪贴板桥写读与卸载）与 `crates/lx/tests/lxui.rs::stage8_selection_remaining_ports_cpui_editing_assertions`。
 - 边界：未做 `read_only`/`max_length` 字段与粘贴空文本时 `Response.changed` 口径；拖拽自动滚动为每帧固定步长而非按时间速度；无障碍选区仅导出当前单节点选区；`state.text` 不按帧清空（由平台/测试在粘贴时注入）。
 
@@ -1378,7 +1378,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 ### 7.93 PNG 编码大图性能（2026-12-22）
 
-针对 Winc M1 大图快照编码慢（960×600 约 60s、320×200 约 5s）的优化，保持输出字节不变：
+针对 Linc M1 大图快照编码慢（960×600 约 60s、320×200 约 5s）的优化，保持输出字节不变：
 
 - `tokenize_optimal`：由「每个位置遍历所有匹配长度做 DP」改为两遍：首遍用哈希链预计算每个位置的 `mlen`/`mdist`（带上一位置续比与最长匹配提前退出），第二遍按长度码分段（29 段）维护单调队列滑动窗口做代价 DP，`lit_cost`/`dist_cost` 预计算；单次 optimal 解析约 4–6× 提速。
 - 调色板：`collect_palette` 与 `make_indexed_scanlines` 改用 1024 槽开放寻址哈希表定色/定索引（`pal_hash`），去掉逐像素线性扫描。
@@ -1419,34 +1419,34 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **dsl**（`packages/lxui/dsl.lx`）：`image` 标签新增 `fit`（`fill`/`contain`/`cover`/`none`/`tile`/`tile-mirror`）与 `sampling`（`nearest`/`bilinear`/`bicubic`/`lanczos`/`area`/`bilinear-linear`/`mipmap`）字符串属性，分别映射到 `ImageFit`/`ImageScale` 并调用 `Widget::image_scaled`；缺省仍为 `fill` + `nearest` 保持旧行为。
 - **png**（`packages/lxui/png.lx`）：导出 `inflate_zlib_stream(data, limit)` 与 `inflate_raw_deflate(data, limit)`，把既有 zlib inflate 解析器复用于文档压缩流（PDF FlateDecode 与 ZIP 条目裸 deflate）。
 - **示例与回归**：`packages/lxui/examples/dsl/main.lx` 追加 `<image fit="contain" sampling="bilinear"/>` 与默认值断言（输出 `dsl image fit=true sampling=true default=true`），`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步 19 行断言。
-- **Winc 接线**：`packages/winc/view.lx` 预览 PNG 改回 `ui` DSL `<image ... fit="contain" sampling="bilinear"/>`，移除 §6 该缺口。
+- **Linc 接线**：`packages/linc/view.lx` 预览 PNG 改回 `ui` DSL `<image ... fit="contain" sampling="bilinear"/>`，移除 §6 该缺口。
 
 ### 7.97 BMP/GIF 图片解码（2026-12-23）
 
 - **bmp**（`packages/lxui/bmp.lx`）：新增 `is_bmp`/`dimensions`/`decode`；支持未压缩 BI_RGB 的 8 位调色板、24 位 BGR 与 32 位 BGRA（`compression=3` 同样按 BGRA 接受），正高度自下而上与负高度自上而下两种行序、行 4 字节对齐，尺寸上限 16384×16384 且像素总数 ≤64M；32 位 alpha 全 0 时按不透明处理；不支持 RLE 压缩与 BI_BITFIELDS 自定义掩码，损坏/截断返回 `None`。
 - **gif**（`packages/lxui/gif.lx`）：新增 `is_gif`/`dimensions`/`decode`；支持 GIF87a/GIF89a、全局/局部调色板、Graphic Control Extension 透明色索引、四遍隔行扫描、LZW 解码（clear/eoi、`code==next` KwKwK、码宽增长到 12 位上限），多帧顺序合成到逻辑屏幕最多 64 帧；不做动画时序/延迟/DISPOSAL 处理与帧间清屏。
 - **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按魔数分派 `BM` → `bmp::decode`、`GIF` → `gif::decode`，其余走 PNG 解码，图片缓存路径不变。
-- **示例与回归**：新增 `packages/lxui/examples/bmp_gif_demo/`（硬编码 2×2 24 位 BMP 与 2×2 GIF 调色板/多 clear 码 LZW，断言尺寸与四角预乘像素），`crates/lx/tests/lxui.rs::bmp_gif_demo_decodes_dimensions_and_pixels` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第三批。
+- **示例与回归**：新增 `packages/lxui/examples/bmp_gif_demo/`（硬编码 2×2 24 位 BMP 与 2×2 GIF 调色板/多 clear 码 LZW，断言尺寸与四角预乘像素），`crates/lx/tests/lxui.rs::bmp_gif_demo_decodes_dimensions_and_pixels` 逐行断言；Linc 预览接线见 Linc 设计稿 §M6 第三批。
 
 ### 7.98 Baseline JPEG 解码（2026-12-23）
 
 - **jpeg**（`packages/lxui/jpeg.lx`）：新增 `is_jpeg`/`dimensions`/`decode`；支持 Baseline Sequential DCT（SOF0）8 位灰度与 YCbCr、4:4:4/4:2:2/4:2:0 等采样因子、DHT/DQT、DRI 重启间隔与字节填充/重启标记剥离；IDCT 用预计算 8×8 余弦基表做可分离变换，输出预乘 RGBA8 位图（Y 采样近邻上采样）。尺寸上限 16384×16384 且像素总数 ≤64M。
 - **边界**：不支持 Progressive（SOF2）、算术编码、12 位精度、多扫描非交错与 CMYK；损坏/截断数据返回 `None`。
 - **paint 分派**（`packages/lxui/paint.lx`）：`load_image` 读取文件后按 `FF D8 FF` 魔数分派 JPEG 解码；BMP/GIF/PNG 路径不变。
-- **示例与回归**：新增 `packages/lxui/examples/jpeg_demo/`（硬编码 8×8 四象限 4:4:4 与 4:2:0 JPEG，断言尺寸、颜色容差与非法数据返回 `None`），`crates/lx/tests/lxui.rs::jpeg_demo_decodes_baseline_fixtures` 逐行断言；Winc 预览接线见 Winc 设计稿 §M6 第四批。
+- **示例与回归**：新增 `packages/lxui/examples/jpeg_demo/`（硬编码 8×8 四象限 4:4:4 与 4:2:0 JPEG，断言尺寸、颜色容差与非法数据返回 `None`），`crates/lx/tests/lxui.rs::jpeg_demo_decodes_baseline_fixtures` 逐行断言；Linc 预览接线见 Linc 设计稿 §M6 第四批。
 
 ### 7.99 SVG / WebP VP8L / PDF 矢量栅格化（2026-12-23）
 
 - **svg**（`packages/lxui/svg.lx`）：新增 `dimensions(text)` 与 `rasterize(text, max_dim): Option<Bitmap>`；支持静态安全子集与 `translate/scale/rotate/matrix` 变换、`rect/circle/ellipse/line/polyline/polygon/path`（`M/L/H/V/C/S/Q/T/Z`）、常见颜色写法（`#rgb`/`#rrggbb`/命名色/`rgb()`）。安全上限：元素数 512、路径命令 4096、最长边 1024，拒绝脚本/事件属性等非静态元素；解析失败返回 `None`。示例 `packages/lxui/examples/svg_demo/` 断言矩形/圆/路径关键像素。
 - **webp**（`packages/lxui/webp.lx`）：新增 `is_webp`/`dimensions`/`has_lossless`/`decode`；实现 RIFF/WEBP 容器解析与 VP8L 无损比特流（简单/规范前缀码、元前缀熵图、LZ77 回引用、颜色缓存、predictor/color/subtract-green/color-indexing 逆变换、alpha 预乘）。`dimensions` 同时支持 VP8L/VP8X；有损 VP8 与动画明确返回 `None`。示例 `packages/lxui/examples/webp_demo/` 用 2×2 VP8L 夹具断言像素。
-- **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Option<Bitmap>`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Winc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
+- **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Option<Bitmap>`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Linc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
 
 ### 7.100 PDF 嵌入图像与裁剪、Office 首屏版式栅格化、WebP 有损尺寸（2026-12-23）
 
-- **webp**（`packages/lxui/webp.lx`）：`dimensions` 补 VP8 关键帧头解析（`VP8 ` 块，校验 `9d 01 2a` 起始码，读取 14 位宽高）；修复 `find_chunk` 32 位大端块长度只取低/高字节导致后续块定位错误的问题。VP8L 无损解码不变；有损 VP8 的像素解码由 Winc 预览层经 `lxpf::image::decode_image_rgba` 调用 macOS ImageIO 完成。
+- **webp**（`packages/lxui/webp.lx`）：`dimensions` 补 VP8 关键帧头解析（`VP8 ` 块，校验 `9d 01 2a` 起始码，读取 14 位宽高）；修复 `find_chunk` 32 位大端块长度只取低/高字节导致后续块定位错误的问题。VP8L 无损解码不变；有损 VP8 的像素解码由 Linc 预览层经 `lxpf::image::decode_image_rgba` 调用 macOS ImageIO 完成。
 - **pdf**（`packages/lxui/pdf.lx`）：新增 `ClipEdge`/`ClipRegion` 与 `flatten_clip`/`clip_contains`，填充/描边先画到临时 `Bitmap` 再按裁剪区域合成；支持 `W`/`W*` 裁剪路径并在 `q`/`Q` 状态栈中保存恢复；解析资源 `/XObject` 与 `/Name Do`，支持 `/Subtype /Image` 嵌入图像（DCTDecode 走 `lxui::jpeg::decode` 或 FlateDecode 8 位 DeviceGray/DeviceRGB/CMYK 原始样本），按逆 CTM 采样单位方形并翻转 v 坐标。扫描件 OCR、嵌入字体轮廓/渐变/软蒙版与 Form XObject 仍不在本模块范围。
 - **office**（`packages/lxui/office.lx`）：纯 lx 读取 OOXML ZIP（EOCD、中央目录、stored/raw-deflate），新增 `rasterize(data, ext, max_dim): Option<Bitmap>` 支持 `docx`/`pptx`/`xlsx` 首屏版式：docx 段落/Heading1-3/`<w:tbl>` 表格网格与浅灰表头；pptx `slide1.xml` 标题/正文与左侧橙色强调条（16:9）；xlsx `sheet1.xml` + `sharedStrings.xml` 单元格/表头/网格；文本使用内置 8×8 点阵字形（非 ASCII 占位框）与贪心折行。ODF 像素版式、嵌入图片像素与字体轮廓仍待后续。
-- **示例与回归**：`pdf_demo` 增加内嵌 2×1 RGB 图像与裁剪蓝矩形断言（`pdf_image=ok`/`pdf_clip=ok`）；新增 `packages/lxui/examples/office_demo/` 与 `crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts`；`webp_demo` 增加 VP8 关键帧 550×368 尺寸断言；Winc 预览接线见 Winc 设计稿 §M6 第六批。
+- **示例与回归**：`pdf_demo` 增加内嵌 2×1 RGB 图像与裁剪蓝矩形断言（`pdf_image=ok`/`pdf_clip=ok`）；新增 `packages/lxui/examples/office_demo/` 与 `crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts`；`webp_demo` 增加 VP8 关键帧 550×368 尺寸断言；Linc 预览接线见 Linc 设计稿 §M6 第六批。
 
 ### 7.101 SVG 渐变/滤镜、PDF Form/渐变、Office ODF 与嵌入图片、WebP 动画首帧（2026-12-23）
 
@@ -1454,7 +1454,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **pdf**（`packages/lxui/pdf.lx`）：`FormXRef`/`expand_forms` 递归（深度上限 8）扫描内容流中的 `/Name Do` 并内联 Form XObject（包装 `q` + `/Matrix` 的 `cm` + 递归展开内容 + `Q`），主循环跳过 `/Subtype /Form` 独立流；修复小型 PDF 中 `back` 初始值错误导致流前字典扫描为空、Form/Image 流未跳过的问题；`Shading` 解析 `/Shading` 资源与 `/ShadingType 2` 轴向、`3` 径向（`Coords`、`Function` 内联或间接对象 `C0`/`C1`/`N`），`sh` 操作符按当前 CTM 与裁剪区域绘制渐变（`pdf_form=ok`/`pdf_shading=ok`）。嵌入字体轮廓仍未实现（文本层/回退边界）。
 - **office**（`packages/lxui/office.lx`）：`read_zip_prefix` 按中央目录前缀读取媒体条目；`decode_embedded_image` 按魔数分派 PNG/JPEG/BMP 解码并在 OOXML（`word/media/`、`ppt/media/`、`xl/media/`）/ODF（`Pictures/`）预览页底部等比绘制首张嵌入图片；新增 `odt`（`content.xml` 的 `<text:h>`/`<text:p>` 与 `text:span/tab/line-break` 纯文本抽取）、`ods`（`<table:table-row>`/`<table:table-cell>` 含 `table:number-columns-repeated` 重复列），`odp`（首个 `<draw:page>` 的 `<text:p>` 标题/正文）首屏版式栅格化；`rasterize` 分派六种扩展名（`office_embed=ok`/`office_odt=ok`/`office_ods=ok`/`office_odp=ok`）。
 - **webp**（`packages/lxui/webp.lx`）：`WebpFrame` 解析 RIFF 顶层 `ANMF`（24 位 x/y/宽高/duration、blend/dispose 标志、首个子块偏移/长度），新增 `frames`、`frame_count`、`decode_first_frame`（静态 VP8L 或动画首帧 VP8L 解码并按 ANMF 偏移合成到 VP8X 画布；有损动画仍交平台解码首帧）。`webp_demo` 断言 2 帧动画元数据与首帧像素（`anim_first=ok`）。
-- **Winc 预览接线**：`preview.lx` 图片分支对动画 WebP 输出“Animated WebP · N frame(s)”元信息，优先用 `decode_first_frame` 落 PNG 首帧预览图，成功时跳过有损回退；`interaction_check` 增加 2 帧动画 WebP 预览断言；Office 预览已自动覆盖 `.odt/.ods/.odp` 栅格化与嵌入图片。
+- **Linc 预览接线**：`preview.lx` 图片分支对动画 WebP 输出“Animated WebP · N frame(s)”元信息，优先用 `decode_first_frame` 落 PNG 首帧预览图，成功时跳过有损回退；`interaction_check` 增加 2 帧动画 WebP 预览断言；Office 预览已自动覆盖 `.odt/.ods/.odp` 栅格化与嵌入图片。
 
 ## 8. 明确不做（省得下次重复讨论）
 
@@ -1474,12 +1474,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 ### 7.104 painter 自绘 API 与富预览边界收口（2026-12-23）
 
-- **painter 自绘**（`packages/lxui/paint.lx`）：新增 `PaintCmd` 与 `painter_queue`/`painter_clear_queue`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`。`Content::Drawing` 渲染时先调用节点的 `on_paint` 回调，再按节点 rect 与缩放回放队列并清空，解决 `Widget::canvas` 无位图画制能力的问题；`custom_widget_demo` 新增 `painter_selfdraw=true` 像素回归，Winc 终端面板改为自绘。
-- **WebP 动画**（`packages/lxui/webp.lx`）：新增 `WebpFrame.end`、`frame_container(data, idx)` 与 `decode_animation(data)`，对全 VP8L 动画按 ANMF 偏移/blend/dispose 逐帧合成到画布；Winc 预览优先纯 lx 合成，失败回退平台逐帧解码。
+- **painter 自绘**（`packages/lxui/paint.lx`）：新增 `PaintCmd` 与 `painter_queue`/`painter_clear_queue`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`。`Content::Drawing` 渲染时先调用节点的 `on_paint` 回调，再按节点 rect 与缩放回放队列并清空，解决 `Widget::canvas` 无位图画制能力的问题；`custom_widget_demo` 新增 `painter_selfdraw=true` 像素回归，Linc 终端面板改为自绘。
+- **WebP 动画**（`packages/lxui/webp.lx`）：新增 `WebpFrame.end`、`frame_container(data, idx)` 与 `decode_animation(data)`，对全 VP8L 动画按 ANMF 偏移/blend/dispose 逐帧合成到画布；Linc 预览优先纯 lx 合成，失败回退平台逐帧解码。
 - **SVG 边界**（`packages/lxui/svg.lx`）：支持 `<use>`、`<text>`（复用 `draw_text_at`/`draw_glyph_at`）、`clipPath`、`mask` 与图层化滤镜（`feOffset`/`feColorMatrix`/`feComponentTransfer`），`svg_demo` 新增 5 组断言。
 - **PDF 边界**（`packages/lxui/pdf.lx`）：支持 Type3 嵌入字形轮廓（迷你内容流解释器 `render_glyph_stream` + BT/ET/Tf/Tm/Td/TD/T*/Tj/TJ 等文本操作符）、ExtGState `/SMask` 软蒙版（`masked_composite`）。`pdf_demo` 新增 `pdf_type3=ok`/`pdf_softmask=ok`。限制：未实现 TrueType/CFF FontFile2 解析，软蒙版仅覆盖常用灰度 Form 路径子集。
 - **Office 边界**（`packages/lxui/office.lx`）：docx/pptx/xlsx 支持多页分页（公开 `pages`/`page_count`/`rasterize_page`）、CoreText 注册字形优先绘制并缓存；ODF 仍单页。
-- **OCR**（`packages/lxpf/ocr.lx`）：macOS Vision 识别预乘 RGBA 位图并按行返回文字，接入 Winc PDF 扫描件预览；非 Apple 平台返回空串。
+- **OCR**（`packages/lxpf/ocr.lx`）：macOS Vision 识别预乘 RGBA 位图并按行返回文字，接入 Linc PDF 扫描件预览；非 Apple 平台返回空串。
 
 ## 9. 必须作者拍板的问题
 
@@ -1546,20 +1546,20 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | P-15 | `p26_fnty.lx` | `fn(&Ui)` 闭包尾是 `println` | ❌ **缺陷 D-1**：生成 `return printf(...)` |
 | P-16 | `p32_final.lx` | `&mut 结构体字段` 作实参 | ✅ 该处无报错（借用本身合法） |
 
-### 7.102 Widget 填充/裁剪链式方法与 Winc 视图修复（2026-12-23）
+### 7.102 Widget 填充/裁剪链式方法与 Linc 视图修复（2026-12-23）
 
 - **Widget 链式方法**（`packages/lxui/widget.lx`）：新增 `w_fill()` / `h_fill()` / `overflow_hidden()`，把对应的 `Style` 配置暴露到 Widget 层，便于 `Widget::scroll(...)` 等构造函数产物继续声明尺寸与裁剪。
-- **Winc 应用**（`packages/winc/view.lx`）：侧栏、编辑区、预览区的 `Widget::scroll(...)` 统一加 `.w_fill().h_fill().overflow_hidden()`，修复滚动容器宽度为 0（侧栏文件树整块不可见）与内容高度未约束（主行被撑高导致状态栏被挤出窗口）的问题；侧栏/标签/状态栏标记改 ASCII（`*`/`>`），避免内置 8×8 点阵字体把非 ASCII 符号画成占位块。
+- **Linc 应用**（`packages/linc/view.lx`）：侧栏、编辑区、预览区的 `Widget::scroll(...)` 统一加 `.w_fill().h_fill().overflow_hidden()`，修复滚动容器宽度为 0（侧栏文件树整块不可见）与内容高度未约束（主行被撑高导致状态栏被挤出窗口）的问题；侧栏/标签/状态栏标记改 ASCII（`*`/`>`），避免内置 8×8 点阵字体把非 ASCII 符号画成占位块。
 - **字形位序修正**（`packages/lxui/font.lx`）：`glyph_pixel` 按 font8x8_basic 原始位序改为 bit0 最左，修复全部字形水平镜像；`font_demo` 断言与 §7.25 描述同步。
 
 ### 7.103 大位图渲染快路径（2026-12-23）
 
-- **背景**：Winc 全屏 2× Retina 重绘 5120×2832 位图时，`fill_rect`/`Bitmap::blend_pixel` 逐像素调用 `over`/`clamp01`/`unit_to_u8`，且裁剪图层用 `Vec::filled` 逐元素 push 清零，单帧耗时约 5.9s，阻塞主线程导致全屏过渡卡顿。
+- **背景**：Linc 全屏 2× Retina 重绘 5120×2832 位图时，`fill_rect`/`Bitmap::blend_pixel` 逐像素调用 `over`/`clamp01`/`unit_to_u8`，且裁剪图层用 `Vec::filled` 逐元素 push 清零，单帧耗时约 5.9s，阻塞主线程导致全屏过渡卡顿。
 - **改动**（`packages/lxui/bitmap.lx`、`raster.lx`）：
   - `Bitmap::new` 用 `RawBuf<u8>::zeroed(n).to_vec()` 连续分配/清零，替代 `Vec::filled` 逐元素 push；
   - 新增 `Bitmap::fill_solid_rect` 不透明矩形快速路径（按行直写预乘 RGBA8），`fill_rect` 对整数对齐不透明矩形整块直写、对不透明矩形的满覆盖内部块直写，仅亚像素边界保留逐像素覆盖率混合；
   - `clear`/`fill_solid_rect` 循环按 8/4 像素展开，降低循环回边 GC safepoint 频率；`Bitmap::composite` 用连续偏移索引替代每像素 `index()` 调用，并增加源 alpha=255、opacity=1 的直接拷贝快路径。
-- **语义与验证**：透明/半透明、亚像素边界与缩放覆盖语义保持不变；`cargo test -p lx --test lxui` 54 项全过；Winc 无头 2× 渲染从 5916ms 降至约 320ms（debug lx）。
+- **语义与验证**：透明/半透明、亚像素边界与缩放覆盖语义保持不变；`cargo test -p lx --test lxui` 54 项全过；Linc 无头 2× 渲染从 5916ms 降至约 320ms（debug lx）。
 
 ### 7.105 lxui 文本输入/富文本/省略号剩余边界收口（2026-12-23）
 
@@ -1824,7 +1824,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **平台标点墨迹表**（`font.lx`）：新增 `PunctInkEntry`/`register_punct_ink(c, x0, x1)`（校验 `0 <= x0 < x1 <= 1`）/`clear_punct_ink_table`/`punct_ink_table_len`；`punct_ink` 优先返回平台注册范围，未注册码点回退内置标点类别占位表，`blank_of_ink` 的 ±6% 判定口径不变；
 - **平台字形样式查询**（`paint.lx`）：新增 `has_platform_glyph_style(cp, weight, italic)` 暴露 `glyph_cache` 查询；回退口径明确为：未注册时 ASCII 走内置点阵（粗体/斜体可取独立点阵，否则合成加厚/斜切），非 ASCII 走 `paint_missing_glyph` 几何占位块（正体圆角块、斜体斜切、粗体加宽）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_font_metrics/`（`font_metrics=ok`，覆盖 kerning 回退/覆盖/显式 0/清空、标点墨迹回退/覆盖/非法范围拒绝/清空、字形样式查询与注册真实粗斜体位图前后像素差、清空缓存恢复占位块）与 `crates/lx/tests/lxui.rs::stage8_font_metrics_ports_platform_metric_hooks_and_fallbacks` 回归；
-- 边界：lxui 仍为纯 lx 包，不自行加载系统字体；平台度量与真实字形由上层（如 lxpf/Winc）通过上述注册接口注入，未注入时按回退口径渲染。
+- 边界：lxui 仍为纯 lx 包，不自行加载系统字体；平台度量与真实字形由上层（如 lxpf/Linc）通过上述注册接口注入，未注入时按回退口径渲染。
 
 ### 7.140 IME 组合过滤（组合期间编辑键 / 导航键 / 粘贴 / 剪切 / 全选 / 复制 / 字符输入抑制）
 
@@ -2316,7 +2316,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 ### 7.181 真实渲染接入阶段 0 基线（模拟像素格式 ↔ 预乘 RGBA8 转换 / 像素 diff / 模拟模块盘点）
 
-真实渲染栈已具备（`bitmap` 预乘 RGBA8、`raster`、`paint`、`damage`，Winc 已走 `render_frame_cached → render_widget → present_frame_rgba`），阶段 8 中仍用模拟像素/脏区的模块如下：
+真实渲染栈已具备（`bitmap` 预乘 RGBA8、`raster`、`paint`、`damage`，Linc 已走 `render_frame_cached → render_widget → present_frame_rgba`），阶段 8 中仍用模拟像素/脏区的模块如下：
 
 | 模块 | 模拟内容 | 像素格式 | 真实化阶段 |
 | --- | --- | --- | --- |
@@ -2370,7 +2370,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 ### 7.186 真实渲染接入阶段 5 窗口端到端冒烟（离屏 render_frame_cached + present_frame_rgba）
 
-补 lxui 离屏帧缓存入口与 lxpf 窗口呈现的端到端冒烟，不依赖 winc 即可回归「渲染 → 像素 → 送帧」主路径：
+补 lxui 离屏帧缓存入口与 lxpf 窗口呈现的端到端冒烟，不依赖 linc 即可回归「渲染 → 像素 → 送帧」主路径：
 
 - **离屏帧缓存**：`damage.lx` 新增 `render_frame_cached(root, width, height, theme, scale, state, bmp)`——按逻辑尺寸与倍率计算像素尺寸，尺寸变化时重建 `Bitmap::filled(..., theme.background)`，求解布局后调用 `render_frame` 走既有 damage 跳过逻辑，返回 `FrameOutput`；
 - **lxui 冒烟**：新增示例 `packages/lxui/examples/stage8_window_e2e/`（`window_e2e=ok`），覆盖首帧全量重绘并输出真实像素、未变帧 `redrawn=false`/`damaged=0` 且 `bitmap_damage == 0`、控件变色增量重绘更新像素、窗口尺寸变化全量重绘并重建位图；

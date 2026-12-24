@@ -102,7 +102,7 @@ pub fn span_kind_code(k: &SpanKind): u64 {
 }
 
 /// 富文本样式片段：一段同色文本，可带粗体、下划线、斜体、删除线、背景色与片段类别
-/// （Winc 语法高亮等按 token 着色用）。
+/// （Linc 语法高亮等按 token 着色用）。
 pub struct TextSpan {
     pub text: str,
     pub color: Color,
@@ -2380,7 +2380,7 @@ impl Widget {
         return Widget::new(style, Content::Text { text: wrapped, size: size, color: color, wrap: true, line_clamp: 0 }, Vec::new())
     }
 
-    /// 多样式富文本节点（按 span 着色/字重/下划线/背景；Winc 等代码视图用）。
+    /// 多样式富文本节点（按 span 着色/字重/下划线/背景；Linc 等代码视图用）。
     /// `ui` DSL 对应 `<rich-spans>` + `<span>` 标签（见 `dsl.lx`）。
     fn rich_spans(spans: Vec<TextSpan>, size: f32, wrap: bool, line_clamp: u32): Widget {
         let style = Style::default().w_fill()

@@ -200,7 +200,7 @@ fn vec_push_roots_temporary_value_across_gc() {
     let p = dir.join("p.lx");
     std::fs::write(
         &p,
-        "fn make(i: i64): str {\n    return \"packages/winc/item_\" + to_string(i) + \".lx\"\n}\nfn main() {\n    let mut v: Vec<str> = Vec::new()\n    let mut i: i64 = 0\n    while i < 200 {\n        v.push(make(i))\n        i += 1\n    }\n    let mut bad: i64 = 0\n    let mut j: usize = 0\n    while j < v.len() {\n        let s = v[j]\n        if !s.starts_with(\"packages/winc/item_\") || !s.ends_with(\".lx\") { bad += 1 }\n        j += 1\n    }\n    println(bad)\n}\n",
+        "fn make(i: i64): str {\n    return \"packages/linc/item_\" + to_string(i) + \".lx\"\n}\nfn main() {\n    let mut v: Vec<str> = Vec::new()\n    let mut i: i64 = 0\n    while i < 200 {\n        v.push(make(i))\n        i += 1\n    }\n    let mut bad: i64 = 0\n    let mut j: usize = 0\n    while j < v.len() {\n        let s = v[j]\n        if !s.starts_with(\"packages/linc/item_\") || !s.ends_with(\".lx\") { bad += 1 }\n        j += 1\n    }\n    println(bad)\n}\n",
     )
     .expect("写临时文件失败");
     let (ok, stdout, stderr) = run_entry(&p, &[], &[("LX_GC_THRESHOLD", "1")]);

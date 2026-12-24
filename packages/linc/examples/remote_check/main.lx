@@ -1,0 +1,133 @@
+// Linc M7 SSH remote / SFTP 回归示例：用示例目录的可执行 fake ssh（桥接内存 SFTP v3
+// 服务）走完整 ssh 启动路径，覆盖 realpath/stat/list_dir/read/write/mkdir/rename/remove
+// 与 WorkspaceBackend、远端终端/LSP 命令，以及断线状态。运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/linc/examples/remote_check/main.lx
+// 成功只输出 remote_check=ok。
+
+use linc::remote::backend_list_dir
+use linc::remote::backend_read_text
+use linc::remote::backend_ssh
+use linc::remote::backend_stat
+use linc::remote::backend_write_text
+use linc::remote::remote_connect
+use linc::remote::remote_lsp_command
+use linc::remote::remote_parse_target
+use linc::remote::remote_reconnect
+use linc::remote::remote_summary
+use linc::remote::remote_terminal_argv
+use linc::remote::sftp_disconnect
+use linc::remote::sftp_list_dir
+use linc::remote::sftp_mkdir
+use linc::remote::sftp_new
+use linc::remote::sftp_read_text
+use linc::remote::sftp_remove
+use linc::remote::sftp_rename
+use linc::remote::sftp_stat
+use linc::remote::sftp_write_text
+use linc::watcher::watcher_new
+use linc::watcher::reset_remote_watcher
+use linc::watcher::remote_tree_changed
+use linc::watcher::remote_file_stamp
+use linc::watcher::same_stamp
+
+fn remote_tree_change_seen(w: &mut linc::watcher::Watcher, c: &mut linc::remote::SftpClient): bool {
+    let _ = sftp_write_text(&mut * c, "/remote/watched.txt", "v1\n")
+    return remote_tree_changed(&mut * w, &mut * c, "/remote")
+}
+
+fn remember_remote_doc_for_check(w: &mut linc::watcher::Watcher, c: &mut linc::remote::SftpClient) {
+    linc::watcher::remember_remote_doc(&mut * w, &mut * c, "/remote/hello.txt")
+}
+
+fn main() {
+    let pair = remote_parse_target("u@host:/remote")
+    assert(pair.0 == "u@host")
+    assert(pair.1 == "/remote")
+    let argv = remote_terminal_argv("u@host")
+    assert(argv[0] == "ssh")
+    assert(remote_lsp_command("u@host", "lx lsp").contains("u@host"))
+
+    let fake_ssh = "packages/linc/examples/remote_check/fake_ssh"
+    let mut c = sftp_new()
+    let ok = remote_connect(&mut c, "u@host:/remote", fake_ssh)
+    assert(ok)
+    assert(c.connected)
+    assert(c.root == "/remote")
+    assert(remote_summary(&c).contains("connected u@host:/remote"))
+
+    match sftp_stat(&mut c, "/remote/hello.txt", true) {
+        Result::Ok(st) => {
+            assert(st.is_file)
+            assert(st.size == 13i64)
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    let entries = match sftp_list_dir(&mut c, "/remote") {
+        Result::Ok(v) => v,
+        Result::Err(_) => Vec::new(),
+    }
+    let mut names = ""
+    let mut i = 0usize
+    while i < entries.len() {
+        names = names + entries[i].name + ","
+        i = i + 1usize
+    }
+    assert(names.contains("hello.txt"))
+    assert(names.contains("sub"))
+
+    let txt = sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("")
+    assert(txt == "remote hello\n")
+
+    assert(sftp_write_text(&mut c, "/remote/new.txt", "abc\ndef\n").is_ok())
+    let back = sftp_read_text(&mut c, "/remote/new.txt").unwrap_or("")
+    assert(back == "abc\ndef\n")
+
+    assert(sftp_mkdir(&mut c, "/remote/dir").is_ok())
+    assert(sftp_rename(&mut c, "/remote/new.txt", "/remote/dir/moved.txt").is_ok())
+    let moved = sftp_read_text(&mut c, "/remote/dir/moved.txt").unwrap_or("")
+    assert(moved == "abc\ndef\n")
+    assert(sftp_remove(&mut c, "/remote/dir/moved.txt").is_ok())
+
+    // WorkspaceBackend SSH 封装
+    let mut c2 = sftp_new()
+    assert(remote_connect(&mut c2, "u@host:/remote", fake_ssh))
+    let mut b = backend_ssh(c2)
+    let br = backend_read_text(&mut b, "hello.txt")
+    assert(match br { Result::Ok(s) => s == "remote hello\n", Result::Err(_) => false })
+    assert(backend_stat(&mut b, "hello.txt").is_ok())
+    let bl = backend_list_dir(&mut b, "")
+    assert(match bl { Result::Ok(v) => v.len() >= 2usize, Result::Err(_) => false })
+    assert(backend_write_text(&mut b, "be.txt", "backend\n").is_ok())
+
+    // 断开与重连状态：fake server 每个连接重建内存树，重连后根目录仍可用。
+    sftp_disconnect(&mut c)
+    assert(c.disconnected)
+    assert(!c.connected)
+    let re = remote_reconnect(&mut c)
+    assert(re)
+    assert(c.connected)
+    assert(sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("") == "remote hello\n")
+    sftp_disconnect(&mut c)
+
+    // 远端文件监视轮询：根目录子项签名变化与打开文档 stamp 变化。
+    let mut cw = sftp_new()
+    assert(remote_connect(&mut cw, "u@host:/remote", fake_ssh))
+    let mut w = watcher_new(".")
+    let mut paths: Vec<str> = Vec::new()
+    paths.push("/remote/hello.txt")
+    reset_remote_watcher(&mut w, &mut cw, "/remote", &paths)
+    assert(!remote_tree_changed(&mut w, &mut cw, "/remote"))
+    assert(remote_tree_change_seen(&mut w, &mut cw))
+    let st0 = remote_file_stamp(&mut cw, "/remote/hello.txt")
+    assert(st0.exists)
+    let before = w.docs[0]
+    assert(sftp_write_text(&mut cw, "/remote/hello.txt", "remote hello changed\n").is_ok())
+    let st1 = remote_file_stamp(&mut cw, "/remote/hello.txt")
+    assert(st1.exists)
+    assert(!same_stamp(&before, &st1))
+    remember_remote_doc_for_check(&mut w, &mut cw)
+    sftp_disconnect(&mut cw)
+
+    println("remote_check=ok")
+}

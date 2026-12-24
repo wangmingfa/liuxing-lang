@@ -1,0 +1,549 @@
+// Linc 编辑器入口。
+//
+// 运行方式（仓库根目录）：
+//   默认启动 GUI 窗口：
+//     ./lx.sh run packages/linc
+//     ./lx.sh run packages/linc -- <file.lx>
+//   无头摘要/快照/按键脚本需加 `--headless`：
+//     ./lx.sh run packages/linc -- --headless
+//     ./lx.sh run packages/linc -- --headless --out /tmp/linc.png
+//     ./lx.sh run packages/linc -- --headless <file.lx> --query fn --out /tmp/linc.png
+//     ./lx.sh run packages/linc -- --headless <a.lx> --open <b.lx> --keys Right,Right --out /tmp/linc.png
+//     ./lx.sh run packages/linc -- --headless --root packages/lxui
+//   兼容旧脚本：显式 `--window` 仍强制 GUI（默认已启用）。
+
+use @config::default_config
+use @config::load_config_file
+use @config::load_workspace_config
+use @editor::Editor
+use @fileio::write_bytes
+use @plugin::plugin_execute_command
+use @plugin::plugin_load_all
+use @plugin::plugin_shutdown_all
+use @plugin::plugin_summary
+use @plugin::plugin_tick
+use @terminal_panel::terminal_panel_paste
+use @terminal_panel::terminal_panel_pump
+use @terminal_panel::terminal_panel_summary
+use @terminal_panel::terminal_panel_write_text
+use @vim::vim_feed_text
+use @vim_state::vim_mode_name
+use @search::count_matches
+use @textfont::setup_default_font
+use @theme::normalize_theme_name
+use @theme::THEME_CONTRAST
+use @theme::THEME_DARK
+use @theme::THEME_LIGHT
+use @workspace::parent_dir
+use @workspace::short_name
+use core::file::is_dir
+use core::file::is_file
+use lxpf::log::log_stderr
+use lxui::event::Key
+use lxui::png::encode_with_progress
+
+fn demo_text(): str {
+    return "// Linc M1 demo\nfn main() {\n    let name = \"Linc\"\n    println(\"hello, \" + name)\n}\n"
+}
+
+fn demo_path(): str {
+    return "packages/linc/main.lx"
+}
+
+let mut PNG_LAST_PCT: i32 = -1
+
+fn log_png_progress(pct: i32, msg: str) {
+    if pct < PNG_LAST_PCT {
+        PNG_LAST_PCT = -1
+    }
+    if pct == 100 || PNG_LAST_PCT < 0 || pct - PNG_LAST_PCT >= 5 {
+        PNG_LAST_PCT = pct
+        let _ = log_stderr("linc: PNG 编码 " + to_string(pct as i64) + "% — " + msg)
+    }
+}
+
+fn parse_dim(s: str, fallback: f32): f32 {
+    let mut n: i64 = 0
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return fallback
+        }
+        n = n * 10 + (b as i64 - 48)
+        i = i + 1
+    }
+    if n <= 0 {
+        return fallback
+    }
+    return n as f32
+}
+
+fn parse_step(s: str): i64 {
+    let mut n: i64 = 0
+    let mut i = 0usize
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return 0i64
+        }
+        n = n * 10 + (b as i64 - 48)
+        i = i + 1
+    }
+    return n
+}
+
+fn flush_plugin_command(ed: &mut Editor) {
+    if ed.plugin_host.pending_command.len() > 0 {
+        let cmd = ed.plugin_host.pending_command + ""
+        ed.plugin_host.pending_command = ""
+        let _ = plugin_execute_command(&mut * ed, cmd)
+    }
+}
+
+fn main() {
+    let _ = setup_default_font()
+    let argv = args()
+    let mut path = ""
+    let mut root_arg = ""
+    let mut config_arg = ""
+    let mut theme_arg = ""
+    let mut lsp_arg = ""
+    let mut query = "fn"
+    let mut out_path = ""
+    let mut script = ""
+    let mut window_mode = true
+    let mut open_extra: Vec<str> = Vec::new()
+    let mut remote_arg = ""
+    let mut ssh_prog_arg = ""
+    let mut shell_arg = ""
+    let mut vim_arg = false
+    let mut terminal_arg = false
+    let mut width = 960.0f32
+    let mut height = 600.0f32
+    let mut i = 0usize
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--query" && i + 1 < argv.len() {
+            query = argv[i + 1]
+            i = i + 1
+        } else if a == "--out" && i + 1 < argv.len() {
+            out_path = argv[i + 1]
+            i = i + 1
+        } else if a == "--keys" && i + 1 < argv.len() {
+            script = argv[i + 1]
+            i = i + 1
+        } else if a == "--open" && i + 1 < argv.len() {
+            open_extra.push(argv[i + 1])
+            i = i + 1
+        } else if a == "--root" && i + 1 < argv.len() {
+            root_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--config" && i + 1 < argv.len() {
+            config_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--theme" && i + 1 < argv.len() {
+            theme_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--lsp" && i + 1 < argv.len() {
+            lsp_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--remote" && i + 1 < argv.len() {
+            remote_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--ssh-prog" && i + 1 < argv.len() {
+            ssh_prog_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--shell" && i + 1 < argv.len() {
+            shell_arg = argv[i + 1]
+            i = i + 1
+        } else if a == "--vim" {
+            vim_arg = true
+        } else if a == "--terminal" {
+            terminal_arg = true
+        } else if a == "--headless" {
+            window_mode = false
+        } else if a == "--window" {
+            window_mode = true
+        } else if a == "--width" && i + 1 < argv.len() {
+            width = parse_dim(argv[i + 1], 960.0f32)
+            i = i + 1
+        } else if a == "--height" && i + 1 < argv.len() {
+            height = parse_dim(argv[i + 1], 600.0f32)
+            i = i + 1
+        } else if a.starts_with("--") {
+            // 暂未支持的选项忽略
+        } else if path.len() == 0 {
+            path = a
+        }
+        i = i + 1
+    }
+
+    let mut root = "."
+    if root_arg.len() > 0 {
+        root = root_arg
+    } else if path.len() > 0 {
+        let parent = parent_dir(path)
+        if is_dir(parent) && is_file(path) {
+            root = parent
+        }
+    }
+    if path.len() > 0 && is_dir(path) {
+        root = path
+        path = ""
+    }
+    // 配置优先级：`--theme` > `--config` 显式文件 > 工作区 `.linc/config.json` > 默认。
+    let mut cfg = default_config()
+    let mut cfg_note = ""
+    if config_arg.len() > 0 {
+        match load_config_file(config_arg) {
+            Result::Ok(c) => { cfg = c },
+            Result::Err(e) => { cfg_note = "Config error: " + e },
+        }
+    } else {
+        let read = load_workspace_config(root)
+        cfg = read.config
+        if read.error.len() > 0 {
+            cfg_note = "Config error: " + read.error
+        }
+    }
+    if theme_arg.len() > 0 {
+        let tn = normalize_theme_name(theme_arg)
+        if tn.len() > 0 {
+            cfg.theme = tn
+        } else {
+            cfg_note = "Unknown theme: " + theme_arg
+        }
+    }
+    if lsp_arg.len() > 0 {
+        cfg.lsp = lsp_arg
+    }
+    let mut ed = Editor::new(root)
+    let _ = ed.apply_config(&cfg)
+    if ssh_prog_arg.len() > 0 {
+        ed.remote.ssh_program = ssh_prog_arg
+    }
+    if shell_arg.len() > 0 {
+        ed.terminal_shell = shell_arg
+    }
+    if vim_arg {
+        ed.vim_enabled = true
+    }
+    if remote_arg.len() > 0 {
+        let _ = ed.remote_connect_action(remote_arg)
+    }
+    plugin_load_all(&mut ed)
+    if terminal_arg {
+        if ed.remote.connected {
+            let host = ed.remote.host
+            let _ = ed.terminal_start_remote(host)
+        } else {
+            let _ = ed.dispatch_action("terminal_toggle")
+        }
+    }
+    ed.refresh_tree()
+    if path.len() > 0 {
+        match ed.open_file(path) {
+            Result::Ok(_) => {},
+            Result::Err(e) => {
+                println("linc: 无法打开 " + path + ": " + e)
+                return
+            },
+        }
+    } else {
+        let _ = ed.open_text(demo_path(), demo_text())
+    }
+    let mut oi = 0usize
+    while oi < open_extra.len() {
+        match ed.open_file(open_extra[oi]) {
+            Result::Ok(_) => {},
+            Result::Err(e) => {
+                println("linc: 无法打开 " + open_extra[oi] + ": " + e)
+                return
+            },
+        }
+        oi = oi + 1
+    }
+    if cfg_note.len() > 0 {
+        ed.status = cfg_note
+    }
+    ed.init_watcher()
+    ed.query = query
+    if cfg.lsp.len() > 0 {
+        let _ = ed.lsp_start(cfg.lsp)
+    }
+    // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
+    // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
+    // QuickOpen/CommandPalette/ProjectSearch/ProjectReplace/ThemeDark/ThemeLight/
+    // ThemeContrast/CycleTheme 与 Char:<文本>。用于无窗口回归。
+    if script.len() > 0 {
+        let parts: Vec<str> = script.split(",").collect()
+        let mut si = 0usize
+        while si < parts.len() {
+            let k = parts[si]
+            if k == "Right" {
+                let _ = ed.handle_key(&Key::Right, false)
+            } else if k == "Left" {
+                let _ = ed.handle_key(&Key::Left, false)
+            } else if k == "Up" {
+                let _ = ed.handle_key(&Key::Up, false)
+            } else if k == "Down" {
+                let _ = ed.handle_key(&Key::Down, false)
+            } else if k == "Home" {
+                let _ = ed.handle_key(&Key::Home, false)
+            } else if k == "End" {
+                let _ = ed.handle_key(&Key::End, false)
+            } else if k == "Enter" {
+                let _ = ed.handle_key(&Key::Enter, false)
+            } else if k == "Backspace" {
+                let _ = ed.handle_key(&Key::Backspace, false)
+            } else if k == "Delete" {
+                let _ = ed.handle_key(&Key::Delete, false)
+            } else if k == "PageUp" {
+                let _ = ed.handle_key(&Key::PageUp, false)
+            } else if k == "PageDown" {
+                let _ = ed.handle_key(&Key::PageDown, false)
+            } else if k == "TabNext" {
+                let _ = ed.next_tab()
+            } else if k == "TabPrev" {
+                let _ = ed.prev_tab()
+            } else if k == "Close" {
+                let _ = ed.close_active()
+            } else if k == "Reopen" {
+                let _ = ed.reopen_closed()
+            } else if k == "Undo" {
+                let _ = ed.undo()
+            } else if k == "Redo" {
+                let _ = ed.redo()
+            } else if k == "Copy" {
+                let _ = ed.copy_selection()
+            } else if k == "Paste" {
+                let _ = ed.paste_clipboard()
+            } else if k == "Find" {
+                let _ = ed.find_next()
+            } else if k == "ScrollDown" {
+                let _ = ed.scroll_by(3i64)
+            } else if k == "ScrollUp" {
+                let _ = ed.scroll_by(-3i64)
+            } else if k == "Sidebar" {
+                ed.toggle_sidebar()
+            } else if k == "QuickOpen" {
+                let _ = ed.open_quick_open()
+            } else if k == "CommandPalette" {
+                let _ = ed.open_command_palette()
+            } else if k == "ProjectSearch" {
+                let _ = ed.open_project_search()
+            } else if k == "ProjectReplace" {
+                let _ = ed.open_project_replace()
+            } else if k == "ThemeDark" {
+                let _ = ed.set_theme(THEME_DARK)
+            } else if k == "ThemeLight" {
+                let _ = ed.set_theme(THEME_LIGHT)
+            } else if k == "ThemeContrast" {
+                let _ = ed.set_theme(THEME_CONTRAST)
+            } else if k == "CycleTheme" {
+                let _ = ed.cycle_theme()
+            } else if k == "LspCompletion" {
+                let _ = ed.lsp_request_completion()
+            } else if k == "LspHover" {
+                let _ = ed.lsp_request_hover()
+            } else if k == "LspDefinition" {
+                let _ = ed.lsp_request_definition()
+            } else if k == "LspFormat" {
+                let _ = ed.lsp_request_formatting()
+            } else if k == "LspCodeAction" {
+                let _ = ed.lsp_request_code_action()
+            } else if k == "LspCancel" {
+                ed.lsp_cancel_pending()
+            } else if k == "LspAccept" {
+                let _ = ed.lsp_accept_completion()
+            } else if k == "LspClosePopup" {
+                let _ = ed.lsp_close_completion()
+            } else if k == "LspNextDiagnostic" {
+                let _ = ed.lsp_next_diagnostic()
+            } else if k == "LspPrevDiagnostic" {
+                let _ = ed.lsp_prev_diagnostic()
+            } else if k == "LspDiagnostics" {
+                let _ = ed.open_diagnostics_panel()
+            } else if k == "LspSignature" {
+                let _ = ed.lsp_request_signature_help()
+            } else if k == "LspDocumentSymbols" {
+                let _ = ed.lsp_request_document_symbols()
+            } else if k == "LspWorkspaceSymbols" {
+                let _ = ed.open_workspace_symbols()
+            } else if k == "LspInlayHints" {
+                let _ = ed.lsp_toggle_inlay_hints()
+            } else if k == "LspTick" {
+                let _ = ed.lsp_tick()
+            } else if k == "LspWait" {
+                let _ = ed.lsp_wait_for_pending(10000i64)
+                let _ = ed.lsp_wait_for_diagnostics(10000i64)
+            } else if k.starts_with("LspRename:") {
+                let rest = k[10..]
+                let _ = ed.lsp_request_rename(rest)
+            } else if k == "GitStatus" {
+                let _ = ed.dispatch_action("git_status")
+            } else if k == "GitDiff" {
+                let _ = ed.dispatch_action("git_diff")
+            } else if k == "GitStage" {
+                let _ = ed.dispatch_action("git_stage")
+            } else if k == "GitCommitPrompt" {
+                let _ = ed.dispatch_action("git_commit")
+            } else if k == "GitHistory" {
+                let _ = ed.dispatch_action("git_history")
+            } else if k == "GitRefresh" {
+                let _ = ed.dispatch_action("git_refresh")
+            } else if k.starts_with("GitCommit:") {
+                let rest = k[10..]
+                let _ = ed.dispatch_action("git_commit")
+                let _ = ed.palette_type_text(rest)
+                let _ = ed.palette_accept()
+            } else if k == "PreviewToggle" {
+                let _ = ed.dispatch_action("preview_toggle")
+            } else if k == "PreviewRefresh" {
+                let _ = ed.dispatch_action("preview_refresh")
+            } else if k == "TerminalToggle" {
+                let _ = ed.dispatch_action("terminal_toggle")
+            } else if k == "TerminalNew" {
+                let _ = ed.dispatch_action("terminal_new")
+            } else if k == "TerminalClose" {
+                let _ = ed.dispatch_action("terminal_close")
+            } else if k == "TerminalClear" {
+                let _ = ed.dispatch_action("terminal_clear")
+            } else if k == "TerminalPaste" {
+                let clip = ed.clipboard + ""
+                if clip.len() > 0 {
+                    let _ = terminal_panel_paste(&mut ed.terminal, clip)
+                }
+            } else if k.starts_with("Term:") {
+                let rest = k[5..]
+                let _ = terminal_panel_write_text(&mut ed.terminal, rest)
+            } else if k == "TermEnter" {
+                let _ = terminal_panel_write_text(&mut ed.terminal, "\r")
+            } else if k == "TermPump" {
+                let _ = terminal_panel_pump(&mut ed.terminal, 200)
+            } else if k.starts_with("TermWait:") {
+                let ms = parse_step(k[9..]) as i32
+                let _ = terminal_panel_pump(&mut ed.terminal, ms)
+            } else if k == "VimToggle" {
+                let _ = ed.dispatch_action("vim_toggle")
+            } else if k == "VimEsc" {
+                let _ = vim_feed_text(&mut ed, "<Esc>")
+            } else if k == "VimEnter" {
+                let _ = vim_feed_text(&mut ed, "<Enter>")
+            } else if k.starts_with("Vim:") {
+                let rest = k[4..]
+                let _ = vim_feed_text(&mut ed, rest)
+            } else if k.starts_with("Plugin:") {
+                let rest = k[7..]
+                let _ = ed.dispatch_action(rest)
+            } else if k == "PluginTick" {
+                let _ = plugin_tick(&mut ed, 120)
+            } else if k == "RemoteDisconnect" {
+                let _ = ed.dispatch_action("remote_disconnect")
+            } else if k == "RemoteReconnect" {
+                let _ = ed.dispatch_action("remote_reconnect")
+            } else if k == "Escape" {
+                let _ = ed.key_escape()
+            } else if k.starts_with("Char:") {
+                let rest = k[5..]
+                let _ = ed.insert_text(rest)
+            }
+            flush_plugin_command(&mut ed)
+            si = si + 1
+        }
+    }
+
+    if ed.lsp_enabled {
+        let _ = ed.lsp_tick()
+    }
+    if window_mode {
+        let done = @app::run_window(ed, width as i32, height as i32)
+        println("linc=" + @lib::version())
+        println("window=closed")
+        println("status=" + done.status)
+        return
+    }
+    // 无头模式只有请求 `--out` 时才渲染并编码 PNG：摘要不需要位图；`png::encode`
+    // 在 960×600 上仍受已知性能缺口影响（看板 P2），避免无谓等待。
+    let mut png_bytes: usize = 0usize
+    if out_path.len() > 0 {
+        let _ = log_stderr(
+            "linc: 开始渲染 " + to_string(width as i64) + "x" + to_string(height as i64) + " 快照…",
+        )
+        let bmp = @view::render_frame(&ed, width, height, 1.0)
+        let _ = log_stderr("linc: 渲染完成，开始编码 PNG（大图较慢，下面输出进度）…")
+        let png = encode_with_progress(&bmp, log_png_progress)
+        png_bytes = png.len()
+        let _ = log_stderr("linc: PNG 编码完成，写入 " + out_path + "…")
+        match write_bytes(out_path, &png[..]) {
+            Result::Ok(_) => println("snapshot=" + out_path),
+            Result::Err(e) => println("snapshot_error=" + e),
+        }
+    }
+
+    println("linc=" + @lib::version())
+    println("tabs=" + to_string(ed.docs.len() as i64))
+    if ed.has_active() {
+        let doc = &ed.docs[ed.workspace.active]
+        let cursor = doc.selection.cursor
+        println("file=" + short_name(doc.path))
+        println("language=" + doc.language)
+        println("lines=" + to_string(doc.line_count() as i64))
+        println("cursor=" + to_string(cursor.line as i64) + ":" + to_string(cursor.col as i64))
+        println("dirty=" + to_string(doc.is_dirty()))
+        println("matches=" + to_string(count_matches(doc.text(), ed.query) as i64))
+        println("viewport=" + to_string(ed.viewport_top as i64) + "+" + to_string(ed.viewport_lines as i64))
+        println("tree=" + to_string(ed.workspace.tree.len() as i64))
+        println("clipboard=" + ed.clipboard)
+    } else {
+        println("file=")
+        println("language=")
+        println("lines=0")
+        println("cursor=0:0")
+        println("dirty=false")
+        println("matches=0")
+        println("viewport=0+24")
+        println("tree=" + to_string(ed.workspace.tree.len() as i64))
+        println("clipboard=")
+    }
+    println("theme=" + ed.theme_name)
+    let side = if ed.show_sidebar { "on" } else { "off" }
+    println("sidebar=" + side)
+    let lsp_state = if ed.lsp_enabled { "on" } else { "off" }
+    println("lsp=" + lsp_state)
+    let fos = if ed.format_on_save { "on" } else { "off" }
+    println("format_on_save=" + fos)
+    let diag_count = ed.active_diagnostics().len()
+    println("diagnostics=" + to_string(diag_count as i64))
+    println("lsp_error=" + ed.lsp_last_error)
+    println("status=" + ed.status)
+    if ed.git.available {
+        println("git=" + @git::git_status_summary(&ed.git))
+    }
+    let pv = if ed.preview_visible { "on" } else { "off" }
+    println("preview=" + pv)
+    println("preview_kind=" + @preview::preview_kind_name(ed.preview_doc.kind))
+    println("vim=" + if ed.vim_enabled { "on" } else { "off" })
+    println("vim_mode=" + vim_mode_name(ed.vim.mode))
+    println("terminal=" + if ed.terminal.visible { "on" } else { "off" })
+    println("terminal_alive=" + to_string(ed.terminal.alive))
+    println("terminal_summary=" + terminal_panel_summary(&ed.terminal))
+    println("plugins=" + to_string(ed.plugin_host.plugins.len() as i64))
+    println("plugin_summary=" + plugin_summary(&ed))
+    let mut rstate = "local"
+    if ed.remote.connected {
+        rstate = "connected:" + ed.remote.host + ":" + ed.remote.root
+    } else if ed.remote.disconnected {
+        rstate = "disconnected:" + ed.remote.host
+    }
+    println("remote=" + rstate)
+    println("png_bytes=" + to_string(png_bytes as i64))
+    if ed.terminal.handle != null {
+        @terminal_panel::terminal_panel_kill(&mut ed.terminal)
+    }
+    plugin_shutdown_all(&mut ed)
+    if ed.lsp_enabled {
+        ed.lsp_stop(true)
+    }
+}

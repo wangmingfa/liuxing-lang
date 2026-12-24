@@ -35,7 +35,7 @@
 **规模口径**：小 ≈ 半天内、只动一两个函数；中 ≈ 一天、跨 sema+codegen；大 ≈ 要多轮 + 设计稿。
 | 优先级 | 任务 | 规模 | 涉及文件 | 备注（坑 / 验收） |
 | --- | --- | --- | --- | --- |
-| P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译） | 中 | `packages/lxpf/ffi/platform.c` | 12-23 远端终端鼠标/尺寸与插件 OS 级沙箱（macOS sandbox-exec）已收口（`m7_mouse_check`/`m7_plugin_sandbox` 与 `winc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端 |
+| P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译） | 中 | `packages/lxpf/ffi/platform.c` | 12-23 远端终端鼠标/尺寸与插件 OS 级沙箱（macOS sandbox-exec）已收口（`m7_mouse_check`/`m7_plugin_sandbox` 与 `linc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端 |
 | P3 | Winc M6 预览富渲染剩余边界：PDF Type3/TrueType/CFF（Type1C、OTTO、CID-keyed CIDFontType0、Type2 全套曲线与 hintmask、实数与定点数）、Type0/CIDFontType2、软蒙版（Alpha/Luminosity、嵌套 Form、/BC、/TR 线性与任意指数、遮罩内图像 XObject）均已落地；仅剩非 macOS OCR 与已知简化边界 | 小 | `packages/lxui/pdf.lx`、`packages/lxpf/ocr.lx` | 12-23 第十四～二十一批收口；验收：pdf_demo 新增 PDF 回归全绿 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端/服务端与 mTLS 阶段 1、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项、UDP `UdpSocket`/`AsyncUdpSocket`、Unix domain socket `UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`、Unix `SOCK_DGRAM` `UnixDatagram`/`AsyncUnixDatagram`、TLS over Unix socket、HTTP over Unix socket 与 HTTP/2 over Unix socket、Unix 抽象命名空间（Linux `@name`）、Unix socket 凭据（`peer_credentials` + Linux 同步/异步 `SCM_CREDENTIALS`）均已落地，见已完成）：Windows AF_UNIX | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/design/流星语言TLS服务端与mTLS设计-v1.md`、`docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`docs/design/流星语言UDP组播广播设计-v1.md` | 12-21 TLS 服务端/mTLS 阶段 1、阶段 2a（ALPN/对端信息）、HTTPS 服务端阶段 2b（`core::http_server`）、UDP 组播/广播与 Unix 抽象命名空间已归档；验收沿用设计 v2 §6.2/§6.3、TLS 设计 v1 与 UDP/Unix 设计 v1 剩余边界 |
@@ -89,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc 复刻包改名 Linc（`packages/winc`→`packages/linc`，包名/可执行名、`use linc::`、`.linc` 配置/插件目录与协议、CLI/应用名、测试文件与文档同步；README 注明 lx + Winc 来源，上游 Winc 与设计稿文件名保留） | doubao-agent | `chore/rename-winc-to-linc` | 12-24 | `4d7cad5` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪、控件级 paint/dispatch 路由）已收口；Winc M7 终端鼠标/尺寸/插件沙箱、lxpf macOS 事件模型剩余缺口已清零 | doubao-agent | `feat/winc-ui-remaining` | 12-24 | `fcf2dd0` |
 | benchmark 20% 保底优化：json 字符串快路径、scalar-let 空帧放宽、str.split.collect 直通、JSON 栈缓冲 builder、GC always_inline/1MB 增长/入口 TLS 初始化、Vec push 向量化；四语言 12 项全部 ≤ Rust×1.2（PROGRESS 247） | doubao-agent | `perf/bench-rust-20pct` | 12-24 | `98a5ea3` |
 | lxui 真实渲染接入-阶段 5 窗口端到端冒烟（`damage::render_frame_cached` 离屏帧缓存 + `lxpf::present::present_frame_rgba` 送帧，`stage8_window_e2e`/`lxpf window_e2e` 示例与回归，设计稿 §7.186） | wangmingfa | `feat/lxui-render-stage5` | 12-24 | `232ddb1` |
@@ -102,7 +103,7 @@
 | benchmark 根因优化四步（基准口径对齐；热循环放宽空帧去每轮 GC scope/状态机；Vec i64/str C 级单态化排序 + join 单次分配 + JSON builder；str memchr/split/JSON parse 快路径 + GC 分配单线程 fast path；PROGRESS 245） | doubao-agent | `perf/bench-root-causes` | 12-24 | `0f6cbe0` |
 | DSL 空片段上下文推断（`ui` 与配置 xml fragment 空片段展开为无标注 `Vec::new()`，上下文推断 `Vec<T>`，无上下文 sema 报 `LX0252`；Fn/Ctor spread 仍按设计不支持） | wangmingfa | `feat/dsl-empty-fragment` | 12-24 | `fbca07d` |
 | Rust vs Lx benchmark 对比（Rust 同名 12 项基准 + 同协议校准/采样/统计 + 根目录 `bench-compare.sh` 并排表格与快/慢百分比 + PROGRESS 243） | doubao-agent | `feat/bench-compare` | 12-24 | `7a30eda` |
-| `winc_lsp_cli_connects_editor_and_shows_diagnostics` 并行门禁抖动（LspWait 轮询到诊断出现并放宽等待预算） | wangmingfa | `fix/winc-lsp-wait` | 12-24 | `981eb8c` |
+| `linc_lsp_cli_connects_editor_and_shows_diagnostics` 并行门禁抖动（LspWait 轮询到诊断出现并放宽等待预算） | wangmingfa | `fix/winc-lsp-wait` | 12-24 | `981eb8c` |
 | lxui 增量重绘与并行光栅状态机（复用像素重建位图重绘/部分帧与全量帧一致/透明部分帧保持 alpha/挤压文本溢出全清/紧排文字变色全清/移动阴影无残留/自定义绘制仅重画脏区/滚动与虚拟列表与对角与半像素复制/串行与多线程条带像素一致）（§7.180） | wangmingfa | `feat/lxui-partial-parallel` | 12-24 | `1cd6bbc` |
 | lxui API 与文本布局状态机（条件标签不抢输入焦点/键控项重排保持焦点/画布记录绘制与未变跳过/半透明画布混合/长标签换行/列表行单行省略/行高设置/行数限制/换行对齐/按需帧计时/焦点检查器历史与原因/检查器绘制与关闭覆盖）（§7.179） | wangmingfa | `feat/lxui-api` | 12-24 | `0ec95d0` |
 | lxui 交互与滚动状态机（点击计数与松开目标/输入聚焦与按字素编辑/点击他处失焦/虚拟列表可见行与滚动夹取/滚动到行/变高行/键控列表保持位置/列表重开位置/滚动入视口/甩动与接住/滚轮滑行与按下停止/关闭滑行/边缘停止/手势区域与斜向/触控板窗格/手势丢弃/捏合/覆盖层指针优先/同帧点击计数/重复聚焦空闲/消失滚动区忘偏移/锚定覆盖层跟随）（§7.178） | wangmingfa | `feat/lxui-interaction` | 12-24 | `229e471` |

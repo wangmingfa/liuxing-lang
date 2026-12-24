@@ -45,11 +45,11 @@
 | 缺口 | 影响 | 处理批次 | 落点 |
 | --- | --- | --- | --- |
 | 没有 PTY/伪终端与 `argv` 直启 | 无法跑真实 shell/TUI、无法传窗口尺寸与 Ctrl-C/作业控制；shell 拼接有注入风险 | M7-1 / M7-4 | 新增 `packages/lxpf/pty.lx`、扩展 `process.lx` 与 `platform.c` |
-| 没有终端屏幕模型与 VT 解析器 | 不能把字节流渲染成网格、颜色、光标和回滚 | M7-1 | 新增 `packages/winc/terminal.lx` |
+| 没有终端屏幕模型与 VT 解析器 | 不能把字节流渲染成网格、颜色、光标和回滚 | M7-1 | 新增 `packages/linc/terminal.lx` |
 | `ui` DSL 没有终端网格控件 | 终端区域需要逐格字形绘制与局部脏区 | M7-1 | 优选用 `<canvas>` + `on_paint` 自绘，缺口记录到 §6 与看板 |
-| 文件读写/文件树/LSP 直接走本地 `core::file` | 无法切到远端工作区 | M7-4 | 抽出 `WorkspaceBackend`，新增 `packages/winc/remote.lx` |
-| 编辑器没有模态按键状态机 | Vim 模式需要独立模式/操作符/计数/寄存器层 | M7-2 | 新增 `packages/winc/vim.lx`，接入 `Editor`/`app.lx` |
-| 没有插件清单、JSON-RPC 宿主与扩展点 | 无法注册第三方命令与装饰 | M7-3 | 新增 `packages/winc/plugin.lx` 与插件示例 |
+| 文件读写/文件树/LSP 直接走本地 `core::file` | 无法切到远端工作区 | M7-4 | 抽出 `WorkspaceBackend`，新增 `packages/linc/remote.lx` |
+| 编辑器没有模态按键状态机 | Vim 模式需要独立模式/操作符/计数/寄存器层 | M7-2 | 新增 `packages/linc/vim.lx`，接入 `Editor`/`app.lx` |
+| 没有插件清单、JSON-RPC 宿主与扩展点 | 无法注册第三方命令与装饰 | M7-3 | 新增 `packages/linc/plugin.lx` 与插件示例 |
 | `lxpf::process` 只能按 shell 命令启动、阻塞读超时 | 插件/远端通道需要 argv 直启与持续非阻塞泵 | M7-3 / M7-4 | 扩展 `lxpf::process`（`proc_spawn_argv`、非阻塞/小超时读） |
 
 ## 3. 方案比较与推荐
@@ -73,7 +73,7 @@
     `pty_is_alive`、`pty_terminate`（先 `SIGHUP`/`SIGTERM` 进程组再兜底 `SIGKILL`）、
     `pty_close`、`pty_last_error`。
   - 句柄用 `Ptr<()>`，生命周期调用方管理；Windows 分支先 stub，留 `TODO(win32): ConPTY`。
-- `packages/winc/terminal.lx` 纯 lx 模型：
+- `packages/linc/terminal.lx` 纯 lx 模型：
   - 屏幕网格：`TermCell { ch/rune, width, fg, bg, attr }`，主/备用屏、光标位置与可见性、
     回滚环形缓冲（默认上限 5000 行）、选区与滚动偏移。
   - 增量 VT 解析状态机：UTF-8 字节解码、C0（BEL/BS/HT/LF/VT/FF/CR）、ESC 序列（保存/恢复光标、
@@ -104,7 +104,7 @@
 
 **推荐 B，具体设计：**
 
-- `packages/winc/vim.lx`：`VimState { mode, pending_count, pending_operator, pending_register,
+- `packages/linc/vim.lx`：`VimState { mode, pending_count, pending_operator, pending_register,
   pending_key, visual_anchor, last_change }` 与 `vim_feed_key(state, editor, key)` 状态机。
 - v1 范围（按批递进）：
   - 模式：Normal、Insert、Visual（字符）、Visual Line、Command-line；`Esc` 回 Normal，
@@ -135,7 +135,7 @@
 
 **推荐 C，具体设计：**
 
-- 统一工作区后端 `WorkspaceBackend`（`packages/winc/remote.lx` 或 `workspace.lx` 内抽象）：
+- 统一工作区后端 `WorkspaceBackend`（`packages/linc/remote.lx` 或 `workspace.lx` 内抽象）：
   `list_dir`、`read_file`、`write_file`、`exists`、`stat`、`canonicalize`、`spawn_lsp`、
   `open_terminal`；`LocalBackend` 包装现有 `core::file`/`lxpf` 行为，`SshBackend` 实现远端；
   `Workspace`/`Editor`/`Document`/`preview` 通过后端取文件，所有本地路径默认走 `LocalBackend`，
@@ -155,7 +155,7 @@
   - 断线：SFTP 子进程 EOF/退出后状态置 `disconnected`，正在进行的读写返回错误并提示重连；
     重连由用户命令或打开文件时触发，v1 不做后台自动重连队列。
 - 命令/配置与 UI：
-  - 配置 `remote.hosts` 或直接从命令行 `winc --remote user@host:/path`；命令面板
+  - 配置 `remote.hosts` 或直接从命令行 `linc --remote user@host:/path`；命令面板
     “Connect to Host…”、“Disconnect”；状态栏显示 `SSH user@host:path`；文件树与标题栏显示远端标记。
   - 远程文件保存仍遵守 dirty/外部修改提示；远端预览先把字节读到本地再走现有 `preview.lx` 解码；
     远端文件监视 v1 用打开/保存/手动刷新，不做轮询 watcher（登记待认领）。
@@ -172,10 +172,10 @@
 
 **推荐 B，具体设计：**
 
-- 插件包：`.winc/plugins/<id>/plugin.toml`（或用户目录 `~/.winc/plugins/<id>/`），字段：
+- 插件包：`.linc/plugins/<id>/plugin.toml`（或用户目录 `~/.linc/plugins/<id>/`），字段：
   `id`、`name`、`version`、`entry`（可执行 + args，相对插件目录）、`activation`（`startup`/`onCommand`/
   `onLanguage`）、`capabilities`（声明需要的宿主能力）、`contributes.commands`（命令 id/标题/分组）。
-- 协议：`winc-plugin/1`，JSON-RPC 2.0 over stdio，采用与 LSP 相同的 `Content-Length: N\r\n\r\n`
+- 协议：`linc-plugin/1`，JSON-RPC 2.0 over stdio，采用与 LSP 相同的 `Content-Length: N\r\n\r\n`
   帧；启动后 `initialize` 握手（host 版本、工作区根、能力列表），`initialized` 通知后进入服务。
 - 宿主 API（v1 最小集）：
   - 插件 → 宿主请求：`commands/register`、`workspace/readFile`、`workspace/writeFile`、
@@ -191,8 +191,8 @@
   - 能力声明：宿主在 API 调用前检查 manifest 的 `fs.read`/`fs.write`/`net`/`process` 等声明并拒绝
     未声明能力；macOS 启动时由 `sandbox-exec` 施加 OS 级网络/写盘/工作区读取边界，Linux/Windows 当前仍以能力声明为主。
   - 密钥/环境变量不注入插件；工作区路径按宿主 API 传入。
-- 实现与测试：`packages/winc/plugin.lx`（manifest 解析、帧传输、JSON-RPC 路由、命令注册、
-  Editor API 桥）；`keys.lx`/`palette.lx` 动态合并命令；示例插件放 `packages/winc/examples/plugin_demo/`；
+- 实现与测试：`packages/linc/plugin.lx`（manifest 解析、帧传输、JSON-RPC 路由、命令注册、
+  Editor API 桥）；`keys.lx`/`palette.lx` 动态合并命令；示例插件放 `packages/linc/examples/plugin_demo/`；
   `interaction_check`/`plugin_check` 用本地假插件脚本覆盖握手、命令执行、编辑应用、装饰、超时、崩溃。
 
 ## 4. 分阶段实施与验收
@@ -209,7 +209,7 @@
 | M7-2a | `vim.lx` 模式状态机 + 移动/操作符/文本对象/寄存器/计数/重复；模型回归 | `vim_check` 覆盖 Normal/Insert/Visual/操作符+文本对象/计数/寄存器/`.`，事务与撤销不回归 |
 | M7-2b | Editor/app 接线、模式状态栏、`vim.enabled`、命令模式最小集与搜索 | `interaction_check` 键位路由与 `:w/:q/:s` 断言；未支持命令明确报错 |
 | M7-3a | `plugin.lx` manifest + JSON-RPC 传输 + 生命周期 + 假插件脚本；命令/编辑/消息/装饰 API | `plugin_check` 握手、命令、applyEdits、装饰、超时、崩溃/退出回归 |
-| M7-3b | 配置/插件发现、命令面板合并、键位/动作接线、示例插件与文档 | `interaction_check`/`winc.rs` 插件命令端到端；README/设计稿/看板同步 |
+| M7-3b | 配置/插件发现、命令面板合并、键位/动作接线、示例插件与文档 | `interaction_check`/`linc.rs` 插件命令端到端；README/设计稿/看板同步 |
 | M7-4a | `WorkspaceBackend` 抽象、`LocalBackend` 回归、`proc_spawn_argv`、`remote.lx` SFTP 客户端与 fake 测试 | 本地工作区行为不变；SFTP 指令/错误映射/大文件分块读写可断言 |
 | M7-4b | `SshBackend` 连接/文件树/打开保存/预览、CLI `--remote`、配置与状态栏 | fake ssh/SFTP 端到端；本地回归全绿；真实 SSH 手工验证记录 |
 | M7-4c | 远端终端（PTY 跑 `ssh -tt`）与远端 LSP 隧道、断线提示与文档 | `interaction_check` fake 隧道；真实远端手工验证；边界回写看板 |
@@ -225,7 +225,7 @@
   `proc_spawn_argv`（`execvp` 直启不经 shell）；Linux 链接补 `-lutil`；`platform_demo` 新增 argv/PTY
   真实调用（tty、resize 后 `stty size`、写入读取、cwd/TERM、终止）并由 `platform_ffi.rs` 覆盖。
   剩余：Windows PTY stub 后续待认领。
-- **M7-1b（12-23 已落地）**：新增 `packages/winc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器
+- **M7-1b（12-23 已落地）**：新增 `packages/linc/terminal.lx` 纯 lx 终端模型与增量 VT 解析器
   （无平台依赖）：`TermColor` 默认/256 色/真彩色、`TermAttr` 粗体等属性、`TermCell`/`TermPoint`/
   `TermSelection`/`Terminal` 网格（宽字符 width 2 + 占位 0）、主备屏、回滚缓冲上限、选区（完整行号
   坐标、跨行 `\n`、宽字符占位不重复）、光标/视口滚动、resize 与 reset；`feed` 增量解析跨块 UTF-8、
@@ -237,36 +237,36 @@
   `terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom`。`model_check` 新增 8 组
   录制字节流快照回归（基础输出/自动换行/宽字符、SGR、光标与擦除/插入删除、回滚与滚动区、主备屏与
   光标保存/DEC 模式、OSC 与跨块序列、选区/resize/reset、自由函数入口）。
-- **M7-1c（12-23 已落地）**：新增 `packages/winc/terminal_panel.lx` 封装 `lxpf::pty` 会话（默认 `/bin/sh`，
+- **M7-1c（12-23 已落地）**：新增 `packages/linc/terminal_panel.lx` 封装 `lxpf::pty` 会话（默认 `/bin/sh`，
   `start/spawn_argv/pump/write_text/write_bytes/paste/handle_key/resize/scroll/select/copy/clear_selection/
   summary`），键盘转义覆盖 Enter/Tab/Backspace/Esc/方向/Home/End/PgUp/PgDn/Delete/Ctrl/Alt/IME 提交/括号粘贴；
   `view.lx` 以 `ui` DSL 底部面板呈现终端（当前用 rich-spans 行回退，`<canvas>/on_paint` 位图自绘暂缺并在
   代码留 TODO + 看板登记），状态栏显示 `Terminal`；`app.lx` 接入终端焦点优先的键盘/IME/剪贴板/滚轮/尺寸
   同步/pump 与退出清理；`editor.lx`/`keys.lx`/`palette.lx`/`config.lx` 增加 `terminal_toggle`/`terminal_new`/
   `terminal_close`/`terminal_clear`（`mod+\`` 等）、`terminal.shell`/`terminal.scrollback`、命令面板与菜单；
-  `main.lx` 增加 `--terminal`/`--shell`、`Term*` 按键脚本与 `terminal=` 摘要；`winc.rs` 用真实 `/bin/sh` PTY
+  `main.lx` 增加 `--terminal`/`--shell`、`Term*` 按键脚本与 `terminal=` 摘要；`linc.rs` 用真实 `/bin/sh` PTY
   覆盖 `echo hi`。
-- **M7-2（12-23 已落地）**：新增 `packages/winc/vim_state.lx` 与 `vim.lx`（约 2100 行）实现核心模态引擎：
+- **M7-2（12-23 已落地）**：新增 `packages/linc/vim_state.lx` 与 `vim.lx`（约 2100 行）实现核心模态引擎：
   Normal/Insert/Visual/VisualLine/Command、计数、移动、操作符 `d/c/y/>/</=`/`dd/cc/yy`、文本对象、寄存器、
   `p/P/x/X/r/u/Ctrl+R/.`、`f/F/t/T/;/,`、搜索 `/ ? n N` 与命令行 `:w/:q/:q!/:wq/:e/:s/:%s/:set vim/novim/...`；
   `app.lx` 非终端时先经 Vim 路由（Insert 仅 Esc 归 Vim）、状态栏 `VIM <mode>`、配置 `vim.enabled` 与 CLI
   `--vim`、`vim_toggle` action/菜单；`examples/vim_check` 覆盖移动/操作符/文本对象/Visual/替换/搜索/写盘；
-  `winc.rs` 增加 `--vim --keys Vim:...` 回归。
-- **M7-3（12-23 已落地）**：新增 `packages/winc/plugin_state.lx` 与 `plugin.lx`：类 TOML manifest（`id/name/
-  version/entry/activation/capabilities` + `[[contributes.commands]]`）、`.winc/plugins` 发现、`proc_spawn_argv`
+  `linc.rs` 增加 `--vim --keys Vim:...` 回归。
+- **M7-3（12-23 已落地）**：新增 `packages/linc/plugin_state.lx` 与 `plugin.lx`：类 TOML manifest（`id/name/
+  version/entry/activation/capabilities` + `[[contributes.commands]]`）、`.linc/plugins` 发现、`proc_spawn_argv`
   启动、`Content-Length` JSON-RPC 帧、initialize/initialized 握手、`commands/register`、workspace 文件 API、
   editor `getActiveText/applyEdits/setDecorations`、`ui/showMessage`、`status/set`、能力声明检查、命令合并到
   命令面板、命令执行等待/超时/崩溃状态、restart/shutdown；`editor.lx`/`app.lx`/`view.lx` 接入插件加载、tick、
   装饰渲染（`[text]`/`●` 警告色）；`examples/plugin_check`（Python 示例插件）端到端覆盖握手、动态命令、
-  applyEdits、装饰与 `[info]` 消息；`winc.rs` 增加插件 CLI 回归。
-- **M7-4（12-23 已落地）**：新增 `packages/winc/remote.lx`：SFTP v3 二进制客户端（INIT/VERSION/REALPATH/STAT/
+  applyEdits、装饰与 `[info]` 消息；`linc.rs` 增加插件 CLI 回归。
+- **M7-4（12-23 已落地）**：新增 `packages/linc/remote.lx`：SFTP v3 二进制客户端（INIT/VERSION/REALPATH/STAT/
   LSTAT/OPENDIR/READDIR/CLOSE/OPEN/READ/WRITE/MKDIR/REMOVE/RENAME、标准 attrs flags 解析、handle hex 编码、
   分块读写）、`remote_parse_target/connect/reconnect/terminal_argv/lsp_command/summary` 与
   `WorkspaceBackend`（Local/SSH 分派）；`editor.lx`/`app.lx`/`main.lx` 接入远端工作区文件树/打开/保存/预览、
   CLI `--remote <target>`/`--ssh-prog`、配置 `remote.hosts`、状态栏 `SSH host:root`/`SSH disconnected`、
   `remote_disconnect`/`remote_reconnect` 与菜单；远端终端以 `ssh -tt` argv 桥接、远端 LSP 以 `ssh <host> <cmd>`
   隧道；`examples/remote_check` 提供可执行 fake ssh（内存 SFTP v3 服务）并覆盖 realpath/stat/list/read/write/
-  mkdir/rename/remove/backend/断线重连；`winc.rs` 增加远端 CLI 回归。
+  mkdir/rename/remove/backend/断线重连；`linc.rs` 增加远端 CLI 回归。
   剩余边界：Windows PTY stub；lxui `<canvas>/on_paint` 位图自绘落地后替换终端 rich-spans 回退；Vim 宏/块选择
   与远程文件监视按 §7 待认领；真实远端 OpenSSH 手工验证记录待补（当前由 fake ssh/SFTP 端到端覆盖）。
 
@@ -342,12 +342,12 @@
 
 ## 7. 实施进展（12-23 M7 剩余边界收口）
 
-- **终端自绘**：`lxui::paint` 增加 `PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，`Widget::canvas(...).on_paint(...)` 回调后按节点 rect/scale 回放；`packages/winc/terminal_paint.lx` 把可见终端网格按背景/前景色与反显分组绘制并画光标，`view.lx` 终端面板切换为自绘。
+- **终端自绘**：`lxui::paint` 增加 `PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，`Widget::canvas(...).on_paint(...)` 回调后按节点 rect/scale 回放；`packages/linc/terminal_paint.lx` 把可见终端网格按背景/前景色与反显分组绘制并画光标，`view.lx` 终端面板切换为自绘。
 - **Vim 剩余边界**：`vim_state.lx` 新增 `VIM_VISUAL_BLOCK`、宏状态与 `vim_status_label` 的 `REC @x`；`vim.lx` 支持 `Ctrl+V` 矩形选择与 `d/y/c`、`q{reg}` 录制、`@{reg}`/`@@`/计数回放（深度上限 32），`vim_check` 新增 `check_visual_block`/`check_macros`。
 - **远端文件监视**：`remote.lx` 的 `SftpAttrs` 解析 mtime；`watcher.lx` 新增 `remote_file_stamp`/`remote_tree_signature`/`remote_tree_changed`/`remember_remote_doc`/`reset_remote_watcher`；`document.lx` 新增 `reload_from_remote_text`；`Editor.poll_watch` 在远端会话下轮询树签名与文档 mtime，处理删除、外部修改提示与干净文档重载；`remote_check` 补监视断言。
 - **真实 OpenSSH 验证**：新增 `examples/real_ssh_check/`，脚本临时生成主机/客户端密钥并启动仅监听 127.0.0.1 的 `sshd`，经包装后的系统 `ssh` 以真实 SFTP v3 完成连接/读写/列举/目录操作与监视签名校验（`real_ssh_check=ok`）。
 - **Windows ConPTY**：`platform.c` 的 `_WIN32` 分支实现 `CreatePseudoConsole`/`ResizePseudoConsole`、管道读写、`PeekNamedPipe` 超时读、进程生命周期与关闭；本机 macOS 只能做非 Windows 语法检查，标注为 Windows 实机待验证。
-- **终端鼠标上报与窗口尺寸应答**：`terminal.lx` 解析 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006、UTF-8 1005、urxvt 1015 编码，新增 `terminal_mouse_report`/`terminal_mouse_enabled`/`terminal_take_replies`；解析 CSI 18/14/21/16 `t` 窗口/单元格尺寸查询与 CSI 5/6 `n` DSR 并写入 `replies`；`terminal_panel_pump` 自动把应答写回 PTY，窗口缩放经 `pty_resize`（本地）或本地 PTY → ssh SIGWINCH（远端）透传。`terminal_panel.lx` 新增 `terminal_panel_spawn_remote` 与 `terminal_panel_mouse_at`（窗口坐标→单元格→上报）；`app.lx` 将终端区域的按下/松开/拖拽/移动/滚轮接 `terminal_panel_mouse_at`（鼠标模式开启时滚轮优先上报，否则本地回滚）；`editor.lx`/`main.lx` 支持 `--remote ... --terminal` 直接启动 `ssh -tt` 终端；新增 `examples/m7_mouse_check/` 与 `winc.rs` 回归。
-- **插件 OS 级沙箱**：`lxpf::process` 新增 `proc_sandbox_kind`（macOS sandbox-exec 可用返回 1）与 `proc_abs_path`；`plugin_state.lx` 新增 `plugin_sandbox_profile`/`plugin_sandbox_argv`，macOS 启动插件时包装为 `/usr/bin/sandbox-exec -p <profile> <entry...>`，配置禁网络与全局写盘、仅 `fs.write` 允许写工作区根、未声明 `fs.read` 时禁读工作区根并保留插件目录读权限；`plugin.lx` 在发现插件时记录工作区根，路径经 realpath 规范化为绝对路径。新增 `examples/m7_plugin_sandbox/` 与 `winc.rs` 回归（profile、argv、真实 sandbox-exec 内外读写断言）。
+- **终端鼠标上报与窗口尺寸应答**：`terminal.lx` 解析 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006、UTF-8 1005、urxvt 1015 编码，新增 `terminal_mouse_report`/`terminal_mouse_enabled`/`terminal_take_replies`；解析 CSI 18/14/21/16 `t` 窗口/单元格尺寸查询与 CSI 5/6 `n` DSR 并写入 `replies`；`terminal_panel_pump` 自动把应答写回 PTY，窗口缩放经 `pty_resize`（本地）或本地 PTY → ssh SIGWINCH（远端）透传。`terminal_panel.lx` 新增 `terminal_panel_spawn_remote` 与 `terminal_panel_mouse_at`（窗口坐标→单元格→上报）；`app.lx` 将终端区域的按下/松开/拖拽/移动/滚轮接 `terminal_panel_mouse_at`（鼠标模式开启时滚轮优先上报，否则本地回滚）；`editor.lx`/`main.lx` 支持 `--remote ... --terminal` 直接启动 `ssh -tt` 终端；新增 `examples/m7_mouse_check/` 与 `linc.rs` 回归。
+- **插件 OS 级沙箱**：`lxpf::process` 新增 `proc_sandbox_kind`（macOS sandbox-exec 可用返回 1）与 `proc_abs_path`；`plugin_state.lx` 新增 `plugin_sandbox_profile`/`plugin_sandbox_argv`，macOS 启动插件时包装为 `/usr/bin/sandbox-exec -p <profile> <entry...>`，配置禁网络与全局写盘、仅 `fs.write` 允许写工作区根、未声明 `fs.read` 时禁读工作区根并保留插件目录读权限；`plugin.lx` 在发现插件时记录工作区根，路径经 realpath 规范化为绝对路径。新增 `examples/m7_plugin_sandbox/` 与 `linc.rs` 回归（profile、argv、真实 sandbox-exec 内外读写断言）。
 - **仍保留边界**：Windows ConPTY 实机运行验证；`lxpf::process` 的 Windows 分支仍为 stub。
 

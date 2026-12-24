@@ -931,7 +931,7 @@ pub fn set_shift(state: &mut InputState, on: bool) {
 }
 
 /// 安装宿主剪贴板桥：复制/剪切时调 `write` 写系统剪贴板，粘贴且无注入文本时调 `read` 读取。
-/// 宿主（如 winc 用 lxpf 剪贴板）把 `lxpf::clipboard::clipboard_read`/`clipboard_write`
+/// 宿主（如 linc 用 lxpf 剪贴板）把 `lxpf::clipboard::clipboard_read`/`clipboard_write`
 /// 包成 `fn(): str` / `fn(str)` 传入；未安装时只读写 `InputState.clipboard`（纯内存模式）。
 pub fn set_clipboard_hooks(state: &mut InputState, read: fn(): str, write: fn(str)) {
     state.clipboard_read = read

@@ -1,0 +1,66 @@
+// Linc M7 插件协议回归示例：从工作区 `.linc/plugins/demo` 发现并启动插件，
+// 完成 initialize → commands/register → commands/execute，校验编辑器写入、
+// 装饰与消息桥接。运行方式（仓库根目录）：
+//   ./target/debug/lx run packages/linc/examples/plugin_check/main.lx
+// 成功只输出 plugin_check=ok。
+
+use linc::editor::Editor
+use linc::plugin::plugin_all_commands
+use linc::plugin::plugin_execute_command
+use linc::plugin::plugin_load_all
+use linc::plugin::plugin_shutdown_all
+use linc::plugin::plugin_summary
+use linc::plugin::plugin_tick
+use linc::plugin_state::plugin_title_lookup
+
+fn pump_until_ready(ed: &mut Editor) {
+    let mut i = 0usize
+    while i < 50usize {
+        let _ = plugin_tick(&mut * ed, 100)
+        if ed.plugin_host.plugins.len() > 0 && ed.plugin_host.plugins[0].initialized {
+            return
+        }
+        i = i + 1usize
+    }
+}
+
+fn main() {
+    let mut ed = Editor::new("packages/linc/examples/plugin_check")
+    let _ = ed.open_text("doc.txt", "hello\n")
+    plugin_load_all(&mut ed)
+    assert(ed.plugin_host.plugins.len() == 1usize)
+    pump_until_ready(&mut ed)
+    assert(ed.plugin_host.plugins[0].initialized)
+    assert(ed.plugin_host.plugins[0].status == "running")
+
+    let cmds = plugin_all_commands(&ed.plugin_host)
+    let mut found_dynamic = false
+    let mut found_static = false
+    let mut i = 0usize
+    while i < cmds.len() {
+        if cmds[i].id == "demo.dynamic" {
+            found_dynamic = true
+        }
+        if cmds[i].id == "demo.hello" {
+            found_static = true
+        }
+        i = i + 1usize
+    }
+    assert(found_dynamic)
+    assert(found_static)
+    let _ = ed.open_command_palette()
+    assert(plugin_title_lookup("demo.hello") == "Demo: Hello from Plugin")
+    let _ = ed.close_palette()
+
+    let _ = ed.dispatch_action("demo.hello")
+    assert(ed.plugin_host.pending_command == "demo.hello")
+    let ok = plugin_execute_command(&mut ed, "demo.hello")
+    assert(ok)
+    assert(ed.docs[0].buffer.line(0) == "[plugin] hello")
+    assert(ed.plugin_host.decorations.len() == 1usize)
+    assert(ed.plugin_host.messages.len() == 1usize)
+    assert(plugin_summary(&ed).contains("demo:running"))
+
+    plugin_shutdown_all(&mut ed)
+    println("plugin_check=ok")
+}

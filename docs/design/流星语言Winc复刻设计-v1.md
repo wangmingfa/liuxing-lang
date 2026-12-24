@@ -1,10 +1,12 @@
 # 流星语言 Winc 复刻设计-v1
 
+> 项目名：Linc（取自 lx + Winc，L + INC），当前包路径为 `packages/linc/`；本稿文件名沿用复刻设计标题，文中的 Winc 指上游复刻目标。
+
 > 状态：第一阶段（垂直切片）启动中，2026-12-22。
 > 上游基线：<https://github.com/DEEIX-AI/Winc> `dev` 分支 `835384e`（2026-12-21
 > `Merge pull request #2461 ... font-menu-preview`），此时 `crates/` 下 21 个 crate、
 > 1584 个 `.rs` 文件、约 54.5 万行 Rust。
-> 目标：在 `packages/winc/` 中用流星语言 + `lxui` 分阶段复刻 Winc 桌面编辑器的核心体验；
+> 目标：在 `packages/linc/` 中用流星语言 + `lxui` 分阶段复刻 Winc 桌面编辑器的核心体验；
 > **界面尽可能使用 `ui` DSL 编写**，只有 DSL 当前覆盖不到的能力才直接落到 `lxui` 的
 > Widget/Style/布局 API，并在本文档与 `.agents/TASKS.md` 记录缺口、在对应代码位置留 `TODO`。
 
@@ -16,7 +18,7 @@
 
 ### 1.1 目标形态
 
-- 一个用流星语言实现的桌面代码编辑器（包名 `winc`），具备多文件工作区、标签页、文件树、
+- 一个用流星语言实现的桌面代码编辑器（包名 `linc`），具备多文件工作区、标签页、文件树、
   编辑区、状态栏、命令面板、主题与设置。
 - 核心编辑能力优先对齐 Winc：文本缓冲、字符/选区模型、插入/删除、撤销/重做、查找替换、
   语法高亮、项目搜索、快速打开。
@@ -32,7 +34,7 @@
 
 ## 2. 上游 crate 与流星模块映射
 
-| 上游 crate | 职责 | 流星模块（`packages/winc/`） | 阶段 |
+| 上游 crate | 职责 | 流星模块（`packages/linc/`） | 阶段 |
 | --- | --- | --- | --- |
 | `winc-core` | 文本缓冲、选区、编辑事务、撤销/重做、基础搜索 | `text.lx`、`selection.lx`、`editing.lx`、`document.lx`、`search.lx` | M1 |
 | `winc-syntax` | 词法切分、语法高亮、语言配置 | `syntax.lx`（先做单行词法）；后续接增量解析 | M1 / M3 |
@@ -57,7 +59,7 @@
 目标：用纯 lx 模块打通「打开文件 → 文本缓冲/选区/编辑事务/撤销重做/搜索/词法着色 →
 `ui` DSL 视图 → 布局/渲染/PNG 快照 → 回归测试」的端到端链路。
 
-- `packages/winc/` 包：`lx.toml`、`lib.lx`、`main.lx`。
+- `packages/linc/` 包：`lx.toml`、`lib.lx`、`main.lx`。
 - `text.lx`：`Position`（行/字符列）、`TextBuffer`（行数组、UTF-8 按码点列转换、插入/删除、
   位置前后移动、全文导出）。
 - `selection.lx`：`Selection`（锚点/光标、归一化、比较、选区范围）。
@@ -72,7 +74,7 @@
 - `main.lx`：CLI 演示入口：`[<file>] [--query <str>] [--out <png>] [--width <px>] [--height <px>]`；
   默认打开内置演示文本（或给定文件）并渲染一帧 960×600 快照，可调视口尺寸；
   打印文档状态摘要（版本、文件名、语言、行数、光标、dirty、搜索命中数与 PNG 字节数）。
-- 测试：`crates/lx/tests/winc.rs` 运行模型与快照断言；核心纯函数也可在包内提供 `winc`
+- 测试：`crates/lx/tests/linc.rs` 运行模型与快照断言；核心纯函数也可在包内提供 `linc`
   可执行入口供测试驱动。
 
 M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫描、多标签、LSP、终端。
@@ -87,14 +89,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 **M2 进展（12-22 第一批）**：
 
-- 已落地 `packages/winc/editor.lx`：`Editor` 控制器（多标签打开/切换/关闭/重开栈、视口滚动与
+- 已落地 `packages/linc/editor.lx`：`Editor` 控制器（多标签打开/切换/关闭/重开栈、视口滚动与
   光标跟随、基础光标/Shift 选区/跨行文本提取/目标列垂直移动、剪贴板 copy/cut/paste、
   查找回绕与替换、`handle_key`/`handle_shortcut`）；`editing.lx` 合并连续同位置输入为一条
   撤销记录；`view.lx` 用 `Editor` 绘制多标签/侧栏/视口裁剪编辑行/状态栏（行号列号、选区、
   语言、UTF-8、dirty、查找命中、tokens 数、状态消息）。
 - 已补 `lxui::widget::TextSpan` 与 `Content::RichText` + `Widget::rich_spans`，`paint.lx`
   按 span 着色，Winc 编辑行按 `syntax::tokenize_line` 映射主题色。
-- 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/winc/app.lx`
+- 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/linc/app.lx`
   默认通过 `app::run_window` 运行真实窗口循环（`--headless` 切回无头摘要/快照，`--window` 保留兼容；macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
   resize 等仍受 lxpf 缺口限制，见 §6 与看板）。
 - 已落地真实文件树（M2 第二批）：`core::file` 新增 `DirEntry`/`list_dir`/`is_dir`/`is_file`/
@@ -163,7 +165,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 进展（12-22 第一批）：快速打开（`Cmd/Ctrl+P`，基于工作区文件遍历与 ASCII 大小写无关
   子序列模糊匹配）与命令面板（`Cmd/Ctrl+Shift+P`，9 个命令：保存/关闭/重开/撤销/重做/查找下一个/
-  切换侧栏/快速打开/命令面板）已落地；`packages/winc/palette.lx` 提供工作区文件遍历
+  切换侧栏/快速打开/命令面板）已落地；`packages/linc/palette.lx` 提供工作区文件遍历
   （跳过隐藏目录与 `target`/`node_modules`/`dist`/`build`）、模糊打分排序与命令注册表；
   `Editor` 新增浮层状态（`palette_kind`/`palette_query`/`palette_all`/`palette_items`/
   `palette_selected`）与 `open_quick_open`/`open_command_palette`/`close_palette`/
@@ -206,7 +208,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `contrast`（高对比度：纯黑底、纯白字、黄色强调）三套主题，`normalize_theme_name`
   支持去空白、小写与别名（`high-contrast`/`high_contrast`/`hc`/`default`），
   `theme_for`/`theme_label`/`next_theme_name`/`theme_names` 供视图与编辑器共用；
-  `config.lx` 加载工作区 `<root>/.winc/config.json`，支持 `theme` 与 `show_sidebar`
+  `config.lx` 加载工作区 `<root>/.linc/config.json`，支持 `theme` 与 `show_sidebar`
   两个字段，未知键忽略，类型错误/未知主题/JSON 语法错误返回中文错误并回退默认配置
   （`Config`/`ConfigRead`/`parse_config`/`load_config_file`/`load_workspace_config`/
   `config_path`）；`Editor` 新增 `theme_name` 字段与 `apply_config`/`set_theme`/
@@ -216,7 +218,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   跟随 `show_sidebar`）；`main.lx` 新增 `--theme`、`--config`（优先级 `--theme` >
   `--config` > 工作区配置 > 默认）、`--keys` 新增 `ThemeDark`/`ThemeLight`/
   `ThemeContrast`/`CycleTheme`，摘要输出新增 `theme=`/`sidebar=`；主题切换会因
-  `damage` 的主题哈希变化触发整帧重绘；`interaction_check` 与 `crates/lx/tests/winc.rs`
+  `damage` 的主题哈希变化触发整帧重绘；`interaction_check` 与 `crates/lx/tests/linc.rs`
   覆盖主题归一化/配色、配置解析与错误、CLI 覆盖与回退、隐藏侧栏坐标/命中、主题像素差异
   与整帧重绘。边界：配置目前只有 `theme`/`show_sidebar`/`keymap`，暂不支持自定义色表
   与运行时重载（改配置后重开生效）。
@@ -243,7 +245,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   命令面板提示改为读取 `ed.action_hint`；`keymap.lx` 新增
   `clipboard_action_for` 让复制/剪切/粘贴的系统剪贴板桥接跟随改绑，`app.lx` 改用该
   函数，所有修饰键组合先送入 `shortcut_ex` 再按 Cmd/Ctrl 未命中不插入文本、Alt/Shift
-  未命中回落文本输入；`interaction_check` 与 `crates/lx/tests/winc.rs` 覆盖解析/提示/
+  未命中回落文本输入；`interaction_check` 与 `crates/lx/tests/linc.rs` 覆盖解析/提示/
   默认表/上下文/覆盖与冲突/配置校验/关后重开/改绑生效与剪贴板桥接/非法配置保留旧值。
   边界：功能键/方向键/回车等非字符键仍由 `keymap.lx` 固定路由，暂不支持改绑；配置
   修改后重开生效；运行时按键文本仍依赖布局。
@@ -272,7 +274,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 进展（12-22 第一批）：协议层与 stdio 传输基础已落地。`lxpf` 新增 `process.lx` +
   `platform.c` 双向管道子进程（`lxpf_proc_spawn` 经 `/bin/sh -c` 启动、stdin/stdout
   管道、stderr 继承；`write`/`read(timeout)`/`is_alive`/`terminate`/`close`；POSIX 实现，
-  Windows stub；lx 导出名用 `proc_terminate` 避开内建 `proc_kill`）；新增 `packages/winc/lsp.lx`：
+  Windows stub；lx 导出名用 `proc_terminate` 避开内建 `proc_kill`）；新增 `packages/linc/lsp.lx`：
   `FrameBuffer` 按字节增量解析 `Content-Length` 帧（半包/粘包/UTF-8 多字节/非法头），
   `encode_message`；JSON-RPC 请求/通知/响应/错误/`$/cancelRequest` 构造与 `rpc_*` 读取；
   `uri_from_path`/`path_from_uri` 百分号编解码；`utf16_col_from_cp`/`cp_col_from_utf16`
@@ -297,7 +299,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   `lsp=`/`diagnostics=`/`lsp_error=` 摘要；`app.lx` 每轮驱动 `lsp_tick` 并以 damage 重绘，
   退出时优雅关闭；`view.lx` 用 `ui` DSL 叠放补全/悬浮浮层、gutter 诊断标记与状态栏诊断摘要；
   `interaction_check` 用 `fake_lsp_server.py` 覆盖文档同步版本与诊断/保存通知、补全接受、
-  悬浮、格式化、代码动作、跨文件重命名、跳转、主动取消与超时；`winc.rs` 覆盖 `--lsp` CLI。
+  悬浮、格式化、代码动作、跨文件重命名、跳转、主动取消与超时；`linc.rs` 覆盖 `--lsp` CLI。
 - 进展（12-22 第三批）：补齐用户侧交互入口。`keys.lx` 新增 7 个 LSP action
   （`lsp_completion`/`lsp_hover`/`lsp_definition`/`lsp_rename`/`lsp_format`/
   `lsp_code_action`/`lsp_cancel`，默认 `Alt+Space`、`Alt+H`、`Alt+D`、`Alt+N`、
@@ -360,13 +362,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - 状态栏分支/改动计数、差异视图、暂存与提交、冲突标记、文件历史入口。
 
-进展（12-22 第一批，M5 计划项落地）：新增 `packages/winc/git.lx`，经 `lxpf::process` 同步执行 git CLI，解析 `git status --porcelain=v1 -b`（分支/ahead/behind/暂存/未暂存/冲突/重命名）、差异行、暂存/取消暂存/提交、最近 30 条文件历史与冲突标记检测；`keys.lx`/`palette.lx` 增加 5 个 Git action 与 6 个命令（42 action/34 命令，默认 `⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L`）；`Editor` 自动探测仓库、保存后刷新，提供源码管理（过滤/回车跳转）、差异视图（`+`/`-`/`@@` 配色）、提交输入（仅存在暂存改动时）、文件历史面板与整文件暂存/取消暂存；`view.lx` 状态栏追加 `git <branch> +N ~N !N ↑N ↓N`、冲突标记行高亮提示与 Git 面板 UI；`main.lx --keys` 增加 Git 脚本入口并输出 `git=` 摘要；`interaction_check` 覆盖纯解析与真实临时仓库的状态→差异→暂存→提交→历史闭环及冲突渲染。边界：Git CLI 同步调用可能阻塞 UI；Windows `lxpf::process` 目前为 stub；未做逐 hunk 暂存、三方合并 UI 与远程操作。
+进展（12-22 第一批，M5 计划项落地）：新增 `packages/linc/git.lx`，经 `lxpf::process` 同步执行 git CLI，解析 `git status --porcelain=v1 -b`（分支/ahead/behind/暂存/未暂存/冲突/重命名）、差异行、暂存/取消暂存/提交、最近 30 条文件历史与冲突标记检测；`keys.lx`/`palette.lx` 增加 5 个 Git action 与 6 个命令（42 action/34 命令，默认 `⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L`）；`Editor` 自动探测仓库、保存后刷新，提供源码管理（过滤/回车跳转）、差异视图（`+`/`-`/`@@` 配色）、提交输入（仅存在暂存改动时）、文件历史面板与整文件暂存/取消暂存；`view.lx` 状态栏追加 `git <branch> +N ~N !N ↑N ↓N`、冲突标记行高亮提示与 Git 面板 UI；`main.lx --keys` 增加 Git 脚本入口并输出 `git=` 摘要；`interaction_check` 覆盖纯解析与真实临时仓库的状态→差异→暂存→提交→历史闭环及冲突渲染。边界：Git CLI 同步调用可能阻塞 UI；Windows `lxpf::process` 目前为 stub；未做逐 hunk 暂存、三方合并 UI 与远程操作。
 
 ### M6：预览
 
 - Markdown/图片/SVG/PDF/Office/表格预览；预览分栏与刷新；HTML 渲染安全边界。
 
-进展（12-22 第一批，M6 计划项落地）：新增 `packages/winc/preview.lx` 数据层（`PreviewDoc`/`PreviewLine`、类型常量与 `preview_kind_for_path`；Markdown 标题/列表/引用/代码/表格解析与行内 `**`/反引号清洗；CSV/TSV 引号转义表格行；HTML 危险标签/事件属性检测与 `html_strip_to_lines` 去标签/跳过 script/style/实体解码并保留 UTF-8，`html_preview_lines` 不安全时先输出 `WARNING` 且永不注入原始 HTML；SVG `svg_is_safe` 与尺寸/元素计数安全摘要；PNG 签名与 IHDR 宽高解析；PDF 版本/页数近似/标题元数据；Office 容器/大小元数据与限制提示；`build_preview` 产出 `PreviewDoc`）；`fileio.lx` 新增 `read_bytes`（`File::open` + 64KiB 循环读取）；`Editor` 新增 `preview_visible`/`preview_doc`/`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`，打开/切换标签/保存/外部重载自动刷新，图片/PDF/Office 以 `Document.binary_preview` 只读占位文档打开并拒绝编辑/替换/保存；`keys.lx`/`palette.lx` 增加 `preview_toggle`/`preview_refresh` 2 个 action/命令（默认 `⇧⌘V`/`⌥⇧V`，同步为 44 action/36 命令）；`view.lx` 在编辑区右侧增加预览分栏（`preview_pane_width` 约 42% 钳制 180–360 并保留编辑区至少 260px；Markdown 行样式按标题/代码/引用/列表/表头/警告/元信息着色；PNG 用 `Widget::image_scaled(..., ImageFit::Contain, ImageScale::Bilinear)` 渲染并注明 DSL `<image>` 仅 Fill/Nearest 的原因；状态栏追加 `Preview <kind>`；`hit_test_in`/`editor_pos_at_in` 带窗口宽排除预览区点击以兼容旧 `hit_test`/`editor_pos_at`）；`app.lx` 改用带窗口宽命中与拖拽定位；`main.lx --keys` 增加 `PreviewToggle`/`PreviewRefresh`，摘要新增 `preview=`/`preview_kind=`；`interaction_check` 覆盖预览纯解析、HTML/SVG 安全边界、PNG/PDF/Office 元数据、`read_bytes`、二进制只读与预览切换/刷新/命中/视图渲染，`crates/lx/tests/winc.rs` 新增 CLI 预览摘要回归。边界：PDF 仅元数据、SVG 仅安全摘要不栅格化、Office 仅容器/大小元数据、非 PNG 图片缺解码器；`ui` DSL `<image>` 缺 fit/sampling 属性，已分别登记 `.agents/TASKS.md` 待认领与 §6 缺口表。
+进展（12-22 第一批，M6 计划项落地）：新增 `packages/linc/preview.lx` 数据层（`PreviewDoc`/`PreviewLine`、类型常量与 `preview_kind_for_path`；Markdown 标题/列表/引用/代码/表格解析与行内 `**`/反引号清洗；CSV/TSV 引号转义表格行；HTML 危险标签/事件属性检测与 `html_strip_to_lines` 去标签/跳过 script/style/实体解码并保留 UTF-8，`html_preview_lines` 不安全时先输出 `WARNING` 且永不注入原始 HTML；SVG `svg_is_safe` 与尺寸/元素计数安全摘要；PNG 签名与 IHDR 宽高解析；PDF 版本/页数近似/标题元数据；Office 容器/大小元数据与限制提示；`build_preview` 产出 `PreviewDoc`）；`fileio.lx` 新增 `read_bytes`（`File::open` + 64KiB 循环读取）；`Editor` 新增 `preview_visible`/`preview_doc`/`refresh_preview`/`preview_toggle_action`/`preview_refresh_action`，打开/切换标签/保存/外部重载自动刷新，图片/PDF/Office 以 `Document.binary_preview` 只读占位文档打开并拒绝编辑/替换/保存；`keys.lx`/`palette.lx` 增加 `preview_toggle`/`preview_refresh` 2 个 action/命令（默认 `⇧⌘V`/`⌥⇧V`，同步为 44 action/36 命令）；`view.lx` 在编辑区右侧增加预览分栏（`preview_pane_width` 约 42% 钳制 180–360 并保留编辑区至少 260px；Markdown 行样式按标题/代码/引用/列表/表头/警告/元信息着色；PNG 用 `Widget::image_scaled(..., ImageFit::Contain, ImageScale::Bilinear)` 渲染并注明 DSL `<image>` 仅 Fill/Nearest 的原因；状态栏追加 `Preview <kind>`；`hit_test_in`/`editor_pos_at_in` 带窗口宽排除预览区点击以兼容旧 `hit_test`/`editor_pos_at`）；`app.lx` 改用带窗口宽命中与拖拽定位；`main.lx --keys` 增加 `PreviewToggle`/`PreviewRefresh`，摘要新增 `preview=`/`preview_kind=`；`interaction_check` 覆盖预览纯解析、HTML/SVG 安全边界、PNG/PDF/Office 元数据、`read_bytes`、二进制只读与预览切换/刷新/命中/视图渲染，`crates/lx/tests/linc.rs` 新增 CLI 预览摘要回归。边界：PDF 仅元数据、SVG 仅安全摘要不栅格化、Office 仅容器/大小元数据、非 PNG 图片缺解码器；`ui` DSL `<image>` 缺 fit/sampling 属性，已分别登记 `.agents/TASKS.md` 待认领与 §6 缺口表。
 
 进展（12-23 第二批）：PDF 预览新增文本抽取——扫描 `stream`/`endstream` 区间，按字典 `/FlateDecode` 调 `lxui::png::inflate_zlib_stream` 解压或直接读未压缩流，`pdf_strings` 解析 `(...)` 转义/嵌套括号/八进制与 `<FEFF...>` UTF-16BE 十六进制字符串，输出 `Extracted text` 行（找不到文本时回退“扫描件/不支持编码”提示）；Office 预览新增 ZIP 文本抽取——解析 EOCD 与中央目录，对 docx（`word/document.xml`）、pptx（`ppt/slides/slide*.xml`）、xlsx（`xl/sharedStrings.xml` 与 `xl/worksheets/sheet*.xml`）、odt/ods/odp（`content.xml`）按 stored 或 raw deflate（`lxui::png::inflate_raw_deflate`）解压，`xml_text_lines` 按 OOXML/ODF 模式抽取文本段落/单元格值并输出；`lxui::png` 导出两个 inflate 函数；`ui` DSL `<image>` 新增 `fit`/`sampling` 属性（见 lxui 设计稿 §7.96），Winc 预览 PNG 改用 `<image ... fit="contain" sampling="bilinear"/>`；`interaction_check` 追加 PDF `Tj` 文本抽取、docx stored 与 raw deflate 文本抽取断言。边界：SVG 不栅格化、PDF 矢量渲染/CJK 字体解码与 OCR 未做、非 PNG 图片缺解码器、Office 无版式/图片渲染；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
@@ -374,7 +376,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 进展（12-23 第四批）：JPEG 预览接入——新增 `packages/lxui/jpeg.lx`（Baseline SOF0 8 位灰度/YCbCr、4:4:4/4:2:2/4:2:0、DHT/DQT/DRI、可分离 IDCT），`paint.lx` 按 `FF D8 FF` 魔数分派，`preview.lx` 图片分支识别 `.jpg/.jpeg` 并读取 SOF 尺寸与 `JPEG · W × H` 副标题，未支持格式告警改为仅剩 WebP 等；`interaction_check` 增加 JPEG 预览头断言，新增 `packages/lxui/examples/jpeg_demo/` 与 `crates/lx/tests/lxui.rs` 回归；lxui 设计稿新增 §7.98。边界：Progressive JPEG、算术编码、12 位与 CMYK 不支持，WebP 仍缺解码器；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
-进展（12-23 第五批）：M6 富预览剩余收口——新增 `lxui::svg`（静态安全子集 SVG 栅格化，元素 512/路径命令 4096/边长 1024 上限）、`lxui::webp`（RIFF/WEBP 与 VP8L 无损解码，有损 VP8/动画返回 `None`）与 `lxui::pdf`（MediaBox、未压缩/FlateDecode 内容流、路径填充/描边、颜色/线宽/`q/Q/cm` 矢量栅格化）；`paint.lx` 按 RIFF/WEBP 魔数分派 WebP 并在解码失败时回退 SVG 文本栅格化；`preview.lx` 图片分支接入 WebP 尺寸/无损判定（有损给出 warning 且 `safe=false`），SVG 安全分支栅格化落 `/tmp/winc_svg_preview_<hash>.png` 并设置预览图字段，PDF 分支调用矢量栅格化落 `/tmp/winc_pdf_preview_<hash>.png`，PDF 文本抽取新增 ToUnicode CMap（`bfchar`/`bfrange`、UTF-16BE、多字节码）以覆盖 CJK 文本，Office 分支新增样式/标题/表格行列与单元格/图片引用/幻灯片/工作表计数摘要；`view.lx` 预览图条件扩为 IMAGE/SVG/PDF 共用 `<image fit="contain" sampling="bilinear"/>`；`interaction_check` 增加 SVG/PDF/WebP 栅格与安全断言；新增 `packages/lxui/examples/{svg_demo,webp_demo,pdf_demo}/` 与 `crates/lx/tests/lxui.rs` 三项回归；lxui 设计稿新增 §7.99。边界：PDF OCR 无离线可用引擎，扫描件仅文本层与矢量形状预览；有损 WebP/动画、PDF 嵌入图像/裁剪路径/嵌入字体轮廓渲染、Office 像素级版式渲染不在本批，PDF 文本抽取依赖流内 ToUnicode 或可解码字符串；剩余边界已登记 `.agents/TASKS.md` 待认领。
+进展（12-23 第五批）：M6 富预览剩余收口——新增 `lxui::svg`（静态安全子集 SVG 栅格化，元素 512/路径命令 4096/边长 1024 上限）、`lxui::webp`（RIFF/WEBP 与 VP8L 无损解码，有损 VP8/动画返回 `None`）与 `lxui::pdf`（MediaBox、未压缩/FlateDecode 内容流、路径填充/描边、颜色/线宽/`q/Q/cm` 矢量栅格化）；`paint.lx` 按 RIFF/WEBP 魔数分派 WebP 并在解码失败时回退 SVG 文本栅格化；`preview.lx` 图片分支接入 WebP 尺寸/无损判定（有损给出 warning 且 `safe=false`），SVG 安全分支栅格化落 `/tmp/linc_svg_preview_<hash>.png` 并设置预览图字段，PDF 分支调用矢量栅格化落 `/tmp/linc_pdf_preview_<hash>.png`，PDF 文本抽取新增 ToUnicode CMap（`bfchar`/`bfrange`、UTF-16BE、多字节码）以覆盖 CJK 文本，Office 分支新增样式/标题/表格行列与单元格/图片引用/幻灯片/工作表计数摘要；`view.lx` 预览图条件扩为 IMAGE/SVG/PDF 共用 `<image fit="contain" sampling="bilinear"/>`；`interaction_check` 增加 SVG/PDF/WebP 栅格与安全断言；新增 `packages/lxui/examples/{svg_demo,webp_demo,pdf_demo}/` 与 `crates/lx/tests/lxui.rs` 三项回归；lxui 设计稿新增 §7.99。边界：PDF OCR 无离线可用引擎，扫描件仅文本层与矢量形状预览；有损 WebP/动画、PDF 嵌入图像/裁剪路径/嵌入字体轮廓渲染、Office 像素级版式渲染不在本批，PDF 文本抽取依赖流内 ToUnicode 或可解码字符串；剩余边界已登记 `.agents/TASKS.md` 待认领。
 
 进展（12-23 第六批）：PDF/Office/有损 WebP 剩余边界收口——`lxui::pdf` 增加嵌入图像 XObject（DCTDecode 经 `lxui::jpeg`、FlateDecode 8 位 DeviceGray/RGB/CMYK）与 `W`/`W*` 裁剪路径（临时位图合成、`q/Q` 栈保存恢复）；新增 `lxui::office` 首屏 OOXML 版式栅格化（docx 段落/Heading/表格网格、pptx 标题正文与强调条、xlsx 单元格/表头/网格，内置点阵字形与折行）；`lxui::webp` 补 VP8 关键帧尺寸解析并修复 RIFF 块长度读取；`lxpf::image::decode_image_rgba`（macOS ImageIO 预乘 RGBA8）接入 `preview.lx` 有损 WebP 预览，落 PNG 预览图；Office 预览调用 `office_rasterize` 落 PNG 预览图，`view.lx` 预览图条件加入 `PREVIEW_OFFICE`；`model_check` 补 FFI 配置；`interaction_check` 增加有损 WebP 与 Office 预览图断言；新增 `office_demo` 并扩展 `pdf_demo`/`webp_demo`/`lxui.rs` 回归。边界：OCR 无离线引擎、WebP 动画、PDF 嵌入字体轮廓/渐变/Form XObject、Office ODF/嵌入图片/字体轮廓、SVG 滤镜/渐变仍未做，已收窄登记 `.agents/TASKS.md`。
 
@@ -433,12 +435,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 ## 7. M1 验收清单
 
-- `packages/winc` 可被 `lx check` 检查、`lx run packages/winc` 默认启动 GUI（`--headless` 无头运行、`--window` 兼容旧脚本），README 列有完整使用命令与参数表。
+- `packages/linc` 可被 `lx check` 检查、`lx run packages/linc` 默认启动 GUI（`--headless` 无头运行、`--window` 兼容旧脚本），README 列有完整使用命令与参数表。
 - 模型测试覆盖：多行插入/删除/换行、UTF-8 多字节列位置、选区替换、连续编辑后的撤销重做、
   撤销后新编辑清空 redo、查找与替换全部、词法 token 分类。
 - 视图测试覆盖：`ui` DSL 壳生成菜单/侧栏/标签/编辑行/状态栏；可布局并渲染为非空位图；
   `--out` 能输出合法 PNG 签名（测试用 `--width 320 --height 200` 控制耗时，默认 960×600）。
-- `crates/lx/tests/winc.rs` 接入并通过；文档、示例与看板同笔提交。
+- `crates/lx/tests/linc.rs` 接入并通过；文档、示例与看板同笔提交。
 
 ## 8. 风险与明确限制
 
@@ -452,13 +454,13 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 ## 9. 2026-12-23 GUI 可用性修复
 
 - **macOS 交通灯**：`packages/lxpf/ffi/platform.c` 的窗口 `styleMask` 补 `NSClosableWindowMask`/`NSMiniaturizableWindowMask`（关闭/最小化按钮不再置灰）；调整 `setActivationPolicy:Regular` → `activateIgnoringOtherApps:` → `makeKeyAndOrderFront:` 顺序并设置 `setReleasedWhenClosed:NO`；`LxpfWindowDelegate` 新增 `windowShouldClose:` 置关闭标志，`wait_event` 返回 `EVENT_QUIT` 走既有安全销毁路径。
-- **文本可读性**：`packages/lxui/font.lx::glyph_pixel` 修正 bit0/bit7 位序错误（水平镜像），`packages/winc/view.lx` 中暗色主题下的 `text` 标签全部改为显式主题色的 `plain_span_widget`；侧栏树、编辑区、预览区滚动容器补 `w_fill/h_fill/overflow_hidden`，恢复侧栏文件树与底部状态栏；标记符号改 ASCII 避免点阵字体缺字占位块。
-- **回归**：`font_demo` 断言同步；`./lx.sh run packages/winc -- --headless --width 960 --height 600 --out ...` 渲染出可读菜单/侧栏/编辑区/状态栏。
+- **文本可读性**：`packages/lxui/font.lx::glyph_pixel` 修正 bit0/bit7 位序错误（水平镜像），`packages/linc/view.lx` 中暗色主题下的 `text` 标签全部改为显式主题色的 `plain_span_widget`；侧栏树、编辑区、预览区滚动容器补 `w_fill/h_fill/overflow_hidden`，恢复侧栏文件树与底部状态栏；标记符号改 ASCII 避免点阵字体缺字占位块。
+- **回归**：`font_demo` 断言同步；`./lx.sh run packages/linc -- --headless --width 960 --height 600 --out ...` 渲染出可读菜单/侧栏/编辑区/状态栏。
 
 ## 10. 2026-12-23 高 DPI 清晰度与 macOS 原生顶栏菜单
 
 - **Retina / HiDPI 渲染**：`lxpf::window` 新增 `window_scale(window): f32`（读取 NSWindow `backingScaleFactor`，无窗口或非法值回退 1.0，钳制上限 8.0）；`platform.c::lxpf_present_frame` 把 CALayer 的 `contentsScale` 设为窗口缩放因子并设置 `contentsGravity="resize"`，避免 1× 位图在 Retina 屏被系统放大 2× 发虚；`LxpfWindowDelegate` 监听 `windowDidChangeBackingProperties:` 触发 `EVENT_RESIZE`，窗口跨屏时重新取 scale 重绘。`app.lx::run_window` 用 `cur_scale` 传给 `render_frame_cached`，resize 时同时更新尺寸与 scale。
-- **原生等宽字形接入**：新增 `packages/winc/textfont.lx`，启动时用 `lxpf::font` 通过 CoreText 加载系统等宽字体（`SFNSMono.ttf` 优先，回退 `Menlo.ttc`），将 ASCII 0x20–0x7E 光栅化为 64px 高字形并注册到 `lxui::paint::glyph_cache`（`register_glyph`），替代内置 8×8 点阵放大后的糊边文字；加载失败静默回退点阵字体。`main.lx` 在 GUI 与无头路径开头都调用 `setup_default_font()`。
+- **原生等宽字形接入**：新增 `packages/linc/textfont.lx`，启动时用 `lxpf::font` 通过 CoreText 加载系统等宽字体（`SFNSMono.ttf` 优先，回退 `Menlo.ttc`），将 ASCII 0x20–0x7E 光栅化为 64px 高字形并注册到 `lxui::paint::glyph_cache`（`register_glyph`），替代内置 8×8 点阵放大后的糊边文字；加载失败静默回退点阵字体。`main.lx` 在 GUI 与无头路径开头都调用 `setup_default_font()`。
 - **macOS 原生菜单栏**：`lxpf::window` 新增 `menu_begin(app_name)` / `menu_add_submenu(title)` / `menu_add_item(title, key, modifiers, action_id)` / `menu_add_separator()` / `menu_end()` 与 `MENU_ACTION_*`、`MENU_MOD_*` 常量；`platform.c` 通过 Objective-C runtime 构建 `NSMenu` + 动态 `LxpfMenuDelegate`，设置 `NSProcessInfo.processName`，调用 `finishLaunching` 后 `setMainMenu:` 安装到 `NSApp.mainMenu` 并激活。应用菜单为 **Winc**（About Winc / Hide Winc / Hide Others / Show All / Quit Winc），顶级子菜单为 File / Edit / Find / View / Help；标准应用动作由负数 tag 在 shim 内处理（Quit 置关闭标志走 `EVENT_QUIT` 安全退出），宿主动作写入 `g_menu_action`。
 - **菜单事件与动作派发**：`lxpf::input` 新增 `EVENT_MENU = 9` 与 `window::event_menu_action(window)`（读取并清空动作 id）；`app.lx::install_app_menu` 构建菜单，`EVENT_MENU` 分支把 id 映射为 `quick_open`/`save`/`close`/`undo`/`redo`/`cut`/`copy`/`paste`/`select_all`/`find_next`/`project_search`/`project_replace`/`command_palette`/`toggle_sidebar`/`cycle_theme`/`preview_toggle` 并复用到 `Editor::dispatch_action`；cut/copy/paste 与键盘路径一致桥接系统剪贴板，动作返回变更后按当前 scale 重绘送帧。快捷键与 `keys.lx::default_keymap` 对齐，原生菜单项触发时不会重复落字。
 - **验证**：`lx check`、`lx fmt` 与无头快照通过；真实 Retina 窗口启动后文字清晰无发虚（窗口从终端/后台启动时由系统决定是否抢占前台焦点，菜单栏内容随应用激活切换为 Winc）。
@@ -477,7 +479,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `Bitmap::new` 改用 `RawBuf<u8>::zeroed(n).to_vec()` 连续分配/清零，替代逐元素 push 的 `Vec::filled`，消除全屏裁剪层的上百毫秒分配开销。
   - 新增 `Bitmap::fill_solid_rect(x0, y0, x1, y1, color)`：不透明矩形（像素对齐或内部满覆盖区）直接按行写预乘 RGBA8，只对亚像素边界走原逐像素覆盖率混合；`clear` 与 `fill_solid_rect` 按 8/4 像素展开循环，摊薄循环回边 GC safepoint 开销。
   - `Bitmap::composite` 改为行内连续索引，取消每像素 `index()` 函数调用，并为「源 alpha=255、opacity=1」提供直接拷贝快路径；半透明/裁剪语义保持不变。
-  - 实测 `render_frame(ed, 2560, 1416, 2.0)`（debug lx，5120×2832）从 5916ms 降至约 320ms（layout 1ms / filled 33ms / paint 285ms）；`lxui` 54 项与 `winc` 12 项回归全绿。
+  - 实测 `render_frame(ed, 2560, 1416, 2.0)`（debug lx，5120×2832）从 5916ms 降至约 320ms（layout 1ms / filled 33ms / paint 285ms）；`lxui` 54 项与 `linc` 12 项回归全绿。
 - **全屏过渡期延后重绘**：`platform.c` 的 `LxpfWindowDelegate` 注册 `windowWillEnterFullScreen:` / `windowDidEnterFullScreen:` / `windowWillExitFullScreen:` / `windowDidExitFullScreen:`；过渡期间 `windowDidResize:` 不再置 `g_resize_pending`，避免 `EVENT_RESIZE` 触发同步重绘打断 AppKit 动画；过渡结束回调再置 `g_resize_pending = 1`，由事件循环按最终尺寸与 `backingScaleFactor` 重绘一次。全屏/退出全屏动画本身可流畅完成，动画结束后约 0.3 秒完成高清帧刷新。
 - **验证**：进程内 `NSEvent` 点击绿色按钮 + `lxpf_wait_event` 计时 harness 确认过渡期间（约 925ms）无 `EVENT_RESIZE`，过渡结束只收到一次最终尺寸（2560×1440）的 `EVENT_RESIZE`；无头 2× 渲染计时如上；六条门禁通过。
 

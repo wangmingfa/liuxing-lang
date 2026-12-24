@@ -38,7 +38,7 @@ pub const MENU_MOD_ALT: i32 = 524288
 pub const MENU_MOD_CMD: i32 = 1048576
 
 /// 开始构建原生应用菜单（macOS `NSApp.mainMenu`；其他平台 stub）。
-/// 第一项为应用菜单，标题即系统顶栏显示的应用名（如 `Winc`）；`menu_end` 后安装到顶栏。
+/// 第一项为应用菜单，标题即系统顶栏显示的应用名（如 `Linc`）；`menu_end` 后安装到顶栏。
 #[ffi(symbol = "lxpf_menu_begin", borrow = ["app_name"])]
 pub extern fn menu_begin(app_name: str);
 

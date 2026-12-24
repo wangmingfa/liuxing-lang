@@ -1,0 +1,2754 @@
+// Linc M2 交互控制器回归示例：多标签、选区/剪贴板、跨行选择、垂直移动保留目标列、
+// 查找回绕、视口滚动、快捷键、关闭/重开标签。
+
+use linc::config::config_path
+use linc::config::default_config
+use linc::config::load_config_file
+use linc::config::load_workspace_config
+use linc::config::parse_config
+use linc::config::Config
+use linc::config::CONFIG_REL_PATH
+use linc::editor::Editor
+use linc::fileio::read_bytes
+use linc::fileio::read_text
+use linc::fileio::write_bytes
+use linc::fileio::write_text
+use linc::keymap::clipboard_action
+use linc::keymap::clipboard_action_for
+use linc::keymap::handle_key_event
+use linc::keymap::CLIPBOARD_COPY
+use linc::keymap::CLIPBOARD_CUT
+use linc::keymap::CLIPBOARD_NONE
+use linc::keymap::CLIPBOARD_PASTE
+use linc::keys::action_hint
+use linc::keys::action_ids
+use linc::keys::apply_keymap_overrides
+use linc::keys::chord_equal
+use linc::keys::chord_label
+use linc::keys::chord_text
+use linc::keys::default_keymap
+use linc::keys::find_action
+use linc::keys::is_known_action
+use linc::keys::parse_chord
+use linc::keys::KeyChord
+use linc::palette::fuzzy_score
+use linc::palette::join_path
+use linc::palette::rank_commands
+use linc::palette::rank_paths
+use linc::git::count_conflict_markers
+use linc::git::git_diff_lines
+use linc::git::git_staged_count
+use linc::git::git_status_summary
+use linc::git::is_conflict_marker_line
+use linc::git::parse_git_status
+use linc::git::run_shell
+use linc::palette::PALETTE_CODE_ACTIONS
+use linc::palette::PALETTE_COMMANDS
+use linc::palette::PALETTE_COMMIT
+use linc::palette::PALETTE_DIAGNOSTICS
+use linc::palette::PALETTE_GIT_DIFF
+use linc::palette::PALETTE_GIT_HISTORY
+use linc::palette::PALETTE_GIT_STATUS
+use linc::palette::PALETTE_SYMBOLS
+use linc::palette::PALETTE_NONE
+use linc::palette::PALETTE_PROJECT_REPLACE
+use linc::palette::PALETTE_PROJECT_SEARCH
+use linc::palette::PALETTE_QUICK_OPEN
+use linc::palette::PALETTE_RENAME
+use linc::scroll::discrete_scroll_lines
+use linc::scroll::ScrollAccumulator
+use linc::scroll::PRECISE_LINE_PX
+use linc::search::replace_all_text
+use linc::search::replace_all_text_opts
+use linc::search::search_text
+use linc::search::search_text_opts
+use linc::search::SearchOptions
+use linc::selection::Position
+use linc::theme::next_theme_name
+use linc::theme::normalize_theme_name
+use linc::theme::theme_for
+use linc::theme::theme_label
+use linc::theme::theme_names
+use linc::theme::THEME_CONTRAST
+use linc::theme::THEME_DARK
+use linc::theme::THEME_LIGHT
+use linc::lsp::cancel_notification
+use linc::lsp::code_action_params
+use linc::lsp::completion_params
+use linc::lsp::cp_col_from_utf16
+use linc::lsp::definition_params
+use linc::lsp::did_change_full_params
+use linc::lsp::did_close_params
+use linc::lsp::did_open_params
+use linc::lsp::did_save_params
+use linc::lsp::encode_message
+use linc::lsp::error_response_message
+use linc::lsp::format_diagnostic
+use linc::lsp::formatting_params
+use linc::lsp::frame_buffer_new
+use linc::lsp::hover_params
+use linc::lsp::initialize_params
+use linc::lsp::json_field_str
+use linc::lsp::lsp_apply_text_edits
+use linc::lsp::lsp_byte_offset_of_position
+use linc::lsp::lsp_range
+use linc::lsp::lsp_spawn
+use linc::lsp::notification_message
+use linc::lsp::parse_code_actions_response
+use linc::lsp::parse_completion_response
+use linc::lsp::parse_definition_response
+use linc::lsp::parse_diagnostics_notification
+use linc::lsp::parse_formatting_response
+use linc::lsp::parse_frame
+use linc::lsp::parse_hover_response
+use linc::lsp::parse_initialize_response
+use linc::lsp::parse_rename_response
+use linc::lsp::path_from_uri
+use linc::lsp::rename_params
+use linc::lsp::request_message
+use linc::lsp::response_message
+use linc::lsp::rpc_error_text
+use linc::lsp::rpc_has_error
+use linc::lsp::rpc_id
+use linc::lsp::rpc_method
+use linc::lsp::uri_from_path
+use linc::lsp::utf16_col_from_cp
+use linc::lsp::FrameBuffer
+use linc::lsp::LspClient
+use linc::lsp::LspCompletionItem
+use linc::lsp::LspDiagnostic
+use linc::lsp::LspFileEdit
+use linc::lsp::LspLocation
+use linc::lsp::LspPosition
+use linc::lsp::LspRange
+use linc::lsp::LspTextEdit
+use linc::lsp::ServerCapabilities
+use core::json::parse
+use core::json::Json
+use linc::view::editor_pos_at
+use linc::view::editor_pos_at_in
+use linc::view::frame_bitmap_new
+use linc::view::frame_state_new
+use linc::view::render_frame
+use linc::view::render_frame_cached
+use linc::view::hit_test
+use linc::view::hit_test_in
+use linc::view::preview_pane_width
+use linc::view::viewport_lines_for
+use linc::view::HitTarget
+use linc::watcher::file_stamp
+use linc::watcher::same_tree_signature
+use linc::watcher::tree_signature
+use linc::watcher::WATCH_INTERVAL_MS
+use linc::view::CHAR_WIDTH
+use linc::view::EDITOR_GAP
+use linc::view::EDITOR_PAD
+use linc::view::LINE_HEIGHT
+use linc::view::LINE_TEXT_OFFSET
+use linc::view::MENU_HEIGHT
+use linc::view::SEP_WIDTH
+use linc::view::SIDEBAR_GAP
+use linc::view::SIDEBAR_HEADER_H
+use linc::view::SIDEBAR_ITEM_H
+use linc::view::SIDEBAR_PAD
+use linc::view::SIDEBAR_WIDTH
+use linc::view::STATUS_HEIGHT
+use linc::view::TAB_BAR_HEIGHT
+use linc::view::TAB_WIDTH
+use linc::workspace::TreeEntry
+use linc::preview::build_preview
+use linc::preview::html_preview_lines
+use linc::preview::html_strip_to_lines
+use linc::preview::html_unsafe_reasons
+use linc::preview::parse_csv_rows
+use linc::preview::parse_markdown
+use linc::preview::pdf_preview_lines
+use linc::preview::png_dimensions
+use linc::preview::png_is_valid
+use linc::preview::preview_kind_for_path
+use linc::preview::spreadsheet_preview_lines
+use linc::preview::svg_is_safe
+use linc::preview::svg_preview_lines
+use linc::preview::PREVIEW_HTML
+use linc::preview::PREVIEW_IMAGE
+use linc::preview::PREVIEW_LINE_CODE
+use linc::preview::PREVIEW_LINE_H1
+use linc::preview::PREVIEW_LINE_H2
+use linc::preview::PREVIEW_LINE_LIST
+use linc::preview::PREVIEW_LINE_META
+use linc::preview::PREVIEW_LINE_NORMAL
+use linc::preview::PREVIEW_LINE_QUOTE
+use linc::preview::PREVIEW_LINE_TABLE_HEADER
+use linc::preview::PREVIEW_LINE_WARNING
+use linc::preview::PREVIEW_MARKDOWN
+use linc::preview::PREVIEW_OFFICE
+use linc::preview::PREVIEW_PDF
+use linc::preview::PREVIEW_SPREADSHEET
+use linc::preview::PREVIEW_SVG
+
+fn check_tabs() {
+    let mut ed = Editor::new(".")
+    assert(ed.docs.len() == 0 && !ed.has_active())
+    let a = ed.open_text("/tmp/a.lx", "aaa")
+    let b = ed.open_text("/tmp/b.lx", "bbb")
+    assert(a == 0 && b == 1 && ed.docs.len() == 2 && ed.workspace.file_count() == 2)
+    assert(ed.workspace.active == 1)
+    assert(ed.next_tab())
+    assert(ed.workspace.active == 0)
+    assert(ed.prev_tab())
+    assert(ed.workspace.active == 1)
+    assert(!ed.switch_to(9))
+    assert(ed.switch_to(0))
+    assert(ed.close_active())
+    assert(ed.docs.len() == 1 && ed.workspace.active == 0)
+    assert(ed.close_active())
+    assert(ed.docs.len() == 0 && ed.workspace.file_count() == 0)
+    assert(ed.reopen_closed())
+    assert(ed.docs.len() == 1 && ed.docs[0].text() == "bbb")
+    assert(ed.reopen_closed())
+    assert(ed.docs.len() == 2)
+}
+
+fn check_editing_selection_clipboard() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/edit.lx", "ab\ncd\nef")
+    assert(ed.key_right(false))
+    assert(ed.docs[0].selection.cursor.col == 1)
+    assert(ed.key_end(true))
+    assert(ed.docs[0].selection.start().col == 1 && ed.docs[0].selection.end().col == 2)
+    assert(ed.copy_selection() == "b")
+    assert(ed.clipboard == "b")
+    assert(ed.cut_selection() == "b")
+    assert(ed.docs[0].text() == "a\ncd\nef")
+    assert(ed.paste_clipboard())
+    assert(ed.docs[0].text() == "ab\ncd\nef")
+    assert(ed.select_range(Position::new(0, 1), Position::new(1, 1)))
+    assert(ed.docs[0].selected_text() == "b\nc")
+    assert(ed.key_escape())
+    assert(ed.docs[0].selection.is_empty())
+
+    // 垂直移动在短行保留目标列
+    let _ = ed.open_text("/tmp/goal.lx", "abcdef\nx\nabcdef")
+    let _ = ed.switch_to(1)
+    ed.docs[1].set_caret(Position::new(0, 4))
+    assert(ed.key_down(false))
+    assert(ed.docs[1].selection.cursor.line == 1 && ed.docs[1].selection.cursor.col == 1)
+    assert(ed.key_down(false))
+    assert(ed.docs[1].selection.cursor.line == 2 && ed.docs[1].selection.cursor.col == 4)
+    assert(ed.key_up(false))
+    assert(ed.docs[1].selection.cursor.col == 1)
+
+    // 撤销 / 重做
+    let _ = ed.switch_to(0)
+    let _ = ed.select_range(Position::new(0, 0), Position::new(0, 0))
+    assert(ed.key_char('Z'))
+    assert(ed.docs[0].text() == "Zab\ncd\nef")
+    assert(ed.shortcut(true, false, 'z'))
+    assert(ed.docs[0].text() == "ab\ncd\nef")
+    assert(ed.shortcut(true, true, 'z'))
+    assert(ed.docs[0].text() == "Zab\ncd\nef")
+    assert(ed.shortcut(true, false, 'z'))
+
+    // 连续同位置输入合并为一条撤销记录
+    let _ = ed.open_text("/tmp/typing.lx", "x")
+    let tidx = ed.find_tab("/tmp/typing.lx") as usize
+    let _ = ed.switch_to(tidx)
+    assert(ed.key_char('A'))
+    assert(ed.key_char('B'))
+    assert(ed.key_char('C'))
+    assert(ed.docs[tidx].text() == "ABCx")
+    assert(ed.undo())
+    assert(ed.docs[tidx].text() == "x")
+    assert(ed.redo())
+    assert(ed.docs[tidx].text() == "ABCx")
+    assert(ed.undo())
+}
+
+fn check_find_scroll_sidebar() {
+    let mut ed = Editor::new(".")
+    let mut text = ""
+    let mut i = 0usize
+    while i < 30usize {
+        text = text + "line " + to_string(i as i64) + "\n"
+        i = i + 1
+    }
+    let _ = ed.open_text("/tmp/long.txt", text)
+    ed.viewport_lines = 5usize
+    ed.ensure_cursor_visible()
+    assert(ed.viewport_top == 0)
+    assert(ed.scroll_by(10i64))
+    assert(ed.viewport_top == 10)
+    assert(ed.scroll_by(100i64))
+    assert(ed.viewport_top == 26)
+    assert(ed.scroll_by(-100i64))
+    assert(ed.viewport_top == 0)
+    // 光标移到底部时视口跟随
+    ed.docs[0].set_caret(Position::new(29, 0))
+    ed.ensure_cursor_visible()
+    assert(ed.viewport_top == 25)
+
+    // 查找：先向后找到，再回绕
+    let _ = ed.open_text("/tmp/find.txt", "alpha fn one\nbeta fn two\n")
+    let idx = ed.find_tab("/tmp/find.txt") as usize
+    let _ = ed.switch_to(idx)
+    ed.query = "fn"
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 0 && ed.docs[idx].selection.start().col == 6)
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 1 && ed.docs[idx].selection.start().col == 5)
+    assert(ed.find_next())
+    assert(ed.docs[idx].selection.start().line == 0 && ed.docs[idx].selection.start().col == 6)
+    assert(ed.shortcut(true, false, 'a'))
+    assert(!ed.docs[idx].selection.is_empty())
+    ed.query = "zzz"
+    assert(ed.replace_all("X") == 0)
+    ed.query = "fn"
+    // 替换前先重新选中一个匹配
+    assert(ed.find_next())
+    assert(ed.replace_all("function") == 2)
+    assert(ed.docs[idx].text() == "alpha function one\nbeta function two\n")
+
+    let before = ed.show_sidebar
+    assert(ed.shortcut(true, false, 'b'))
+    assert(ed.show_sidebar != before)
+}
+
+fn check_click_and_scroll_edges() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/click.lx", "hello world")
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    assert(ed.extend_selection_to(Position::new(0, 9)))
+    assert(ed.docs[0].selected_text() == "llo wor")
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    let _ = ed.key_left(false)
+    assert(ed.docs[0].selection.cursor.col == 2 && ed.docs[0].selection.is_empty())
+    assert(ed.select_range(Position::new(0, 2), Position::new(0, 5)))
+    let _ = ed.key_right(false)
+    assert(ed.docs[0].selection.cursor.col == 5 && ed.docs[0].selection.is_empty())
+    assert(ed.select_all())
+    assert(ed.docs[0].selected_text() == "hello world")
+}
+
+fn check_keymap_text_modifiers() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/key_a.lx", "abc")
+    let _ = ed.open_text("/tmp/key_b.lx", "xyz")
+    assert(ed.switch_to(0))
+
+    // Shift+Right 扩展选区；Cmd+C 复制且不把 "c" 当文本插入。
+    assert(handle_key_event(&mut ed, 124, true, false, false, false, ""))
+    assert(ed.docs[0].selection.start().col == 0 && ed.docs[0].selection.end().col == 1)
+    assert(handle_key_event(&mut ed, 8, false, false, false, true, "c"))
+    assert(ed.clipboard == "a" && ed.docs[0].text() == "abc")
+
+    // Cmd+A 全选，随后 UTF-8 文本替换选区（含中文与空格）。
+    assert(handle_key_event(&mut ed, 0, false, false, false, true, "a"))
+    assert(ed.docs[0].selected_text() == "abc")
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "你好 Linc"))
+    assert(ed.docs[0].text() == "你好 Linc")
+
+    // Cmd+Z 撤销 / Cmd+Shift+Z 重做。
+    assert(handle_key_event(&mut ed, 6, false, false, false, true, "z"))
+    assert(ed.docs[0].text() == "abc")
+    assert(handle_key_event(&mut ed, 6, true, false, false, true, "z"))
+    assert(ed.docs[0].text() == "你好 Linc")
+
+    // Cmd+B 切侧栏；未绑定 Cmd 组合不插入字符。
+    let before_sidebar = ed.show_sidebar
+    assert(handle_key_event(&mut ed, 11, false, false, false, true, "b"))
+    assert(ed.show_sidebar != before_sidebar)
+    assert(!handle_key_event(&mut ed, 12, false, false, false, true, "q"))
+    assert(ed.docs[0].text() == "你好 Linc")
+
+    // Shift+Tab / Tab 在标签间前后切换。
+    assert(handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
+    assert(ed.workspace.active == 1)
+    assert(handle_key_event(&mut ed, 48, false, false, false, false, "\t"))
+    assert(ed.workspace.active == 0)
+
+    // Option 组合产生的实际文本按 UTF-8 插入。
+    assert(handle_key_event(&mut ed, 0, false, false, true, false, "å"))
+    assert(ed.docs[0].text() == "你好 Lincå")
+}
+
+fn check_scroll_and_clipboard_classification() {
+    let mut acc = ScrollAccumulator::new()
+    assert(PRECISE_LINE_PX == 12.0f32)
+    // 触摸板小像素增量累积：5 + 5 不足一行，再 +2 恰好一行（向上 = -1 行）。
+    assert(acc.push_precise(5.0f32) == 0i64)
+    assert(acc.push_precise(5.0f32) == 0i64)
+    assert(acc.push_precise(2.0f32) == -1i64)
+    assert(acc.acc == 0.0f32)
+    // 向下大增量一次多行并保留余量。
+    assert(acc.push_precise(-30.0f32) == 2i64)
+    assert(acc.acc == -6.0f32)
+    assert(acc.push_precise(0.0f32) == 0i64)
+    acc.reset()
+    assert(acc.acc == 0.0f32)
+    // 离散滚轮保持原灵敏度。
+    assert(discrete_scroll_lines(0) == 0i64)
+    assert(discrete_scroll_lines(1) == -1i64)
+    assert(discrete_scroll_lines(12) == -2i64)
+    assert(discrete_scroll_lines(-12) == 2i64)
+    // Cmd/Ctrl + C/X/V 分类，Alt 组合不触发。
+    assert(clipboard_action(8, false, false, true) == CLIPBOARD_COPY)
+    assert(clipboard_action(7, true, false, false) == CLIPBOARD_CUT)
+    assert(clipboard_action(9, false, false, true) == CLIPBOARD_PASTE)
+    assert(clipboard_action(8, false, true, true) == CLIPBOARD_NONE)
+    assert(clipboard_action(8, false, false, false) == CLIPBOARD_NONE)
+    // 外部剪贴板文本写入内部剪贴板后可正常粘贴。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/clipboard_ext.lx", "ab")
+    ed.clipboard = "外部"
+    assert(ed.paste_clipboard())
+    assert(ed.docs[0].text() == "外部ab")
+}
+
+fn check_damage_redraw() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/damage_a.lx", "fn main() {\n  let x = 1\n}\n")
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    assert(first.damaged == 64000.0f32)
+    assert(bmp.width == 320 && bmp.height == 200)
+    // 同一状态重复渲染：damage=0，不重绘、不送帧。
+    let settled = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!settled.redrawn && settled.damaged == 0.0f32)
+    // 编辑一行：只重绘变化面积，不是全窗口。
+    let _ = ed.insert_text("x")
+    let edited = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(edited.redrawn && edited.damaged > 0.0f32 && edited.damaged < 64000.0f32)
+    // 尺寸变化触发全量重绘。
+    let resized = render_frame_cached(&ed, 400.0f32, 220.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(resized.redrawn && resized.damaged == 88000.0f32)
+    assert(bmp.width == 400 && bmp.height == 220)
+}
+
+fn check_ime_composition() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/ime_a.lx", "abc")
+    assert(ed.click_at(0usize, 1usize))
+
+    // 开始组合：只更新预编辑，不改文档。
+    assert(ed.apply_ime("ni", "", 2))
+    assert(ed.ime_preedit == "ni" && ed.ime_cursor == 2usize)
+    assert(ed.docs[0].text() == "abc")
+    // 相同状态重复应用不触发重绘。
+    assert(!ed.apply_ime("ni", "", 2))
+
+    // 非 ASCII 预编辑：光标按 UTF-8 字节偏移（n=1 + ǐ=2 → 3），越界会钳制。
+    assert(ed.apply_ime("nǐ", "", 3))
+    assert(ed.ime_preedit == "nǐ" && ed.ime_cursor == 3usize)
+    assert(!ed.apply_ime("nǐ", "", 99))
+
+    // 预编辑变化会触发局部 damage 重绘。
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    let settled = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!settled.redrawn && settled.damaged == 0.0f32)
+    assert(ed.apply_ime("n", "", 1))
+    let composed = render_frame_cached(&ed, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(composed.redrawn && composed.damaged > 0.0f32 && composed.damaged < 64000.0f32)
+
+    // 候选提交：文本落到光标处并清空预编辑。
+    assert(ed.apply_ime("", "你", 0))
+    assert(ed.ime_preedit == "" && ed.ime_cursor == 0usize)
+    assert(ed.docs[0].text() == "a你bc")
+    assert(!ed.clear_ime())
+
+    // 取消组合路径（unmarkText → 空预编辑）会清空预编辑并触发重绘。
+    assert(ed.apply_ime("xyz", "", 2))
+    assert(ed.clear_ime())
+    assert(ed.ime_preedit == "" && ed.ime_cursor == 0usize)
+}
+
+fn check_palette() {
+    // 模糊匹配：子序列命中、大小写无关、未命中返回 -1。
+    assert(fuzzy_score("lne", "packages/linc/editor.lx") > 0)
+    assert(fuzzy_score("LE", "packages/linc/editor.lx") > 0)
+    assert(fuzzy_score("xyz", "packages/linc/editor.lx") < 0)
+    assert(fuzzy_score("", "anything") == 0)
+    assert(join_path(".", "a/b.lx") == "a/b.lx" && join_path(".", "") == ".")
+    assert(join_path("/tmp", "a.lx") == "/tmp/a.lx")
+    assert(join_path("/tmp/", "a.lx") == "/tmp/a.lx")
+
+    // 排序：连续/路径分隔符后的命中更靠前。
+    let mut files: Vec<str> = Vec::new()
+    files.push("docs/notes.md")
+    files.push("packages/linc/main.lx")
+    files.push("src/main.rs")
+    let ranked = rank_paths(&files, "sm", 10usize)
+    assert(ranked.len() == 3usize)
+    let mut cmds: Vec<str> = Vec::new()
+    cmds.push("save")
+    cmds.push("toggle_sidebar")
+    let cr = rank_commands(&cmds, "sidebar", 10usize)
+    assert(cr.len() == 1usize && cr[0] == "toggle_sidebar")
+
+    // 命令面板：输入过滤、上下移动、Enter 执行并关闭。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 43usize)
+    assert(ed.palette_type_text("sidebar"))
+    assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
+    let before_side = ed.show_sidebar
+    assert(ed.key_enter())
+    assert(ed.palette_kind == PALETTE_NONE && ed.show_sidebar != before_side)
+    assert(ed.docs[0].text() == "abc")
+
+    // Escape 取消、Backspace 改查询、Cmd+P 再次按下关闭面板。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_type_text("abc"))
+    assert(ed.key_backspace())
+    assert(ed.palette_query == "ab")
+    assert(ed.key_escape())
+    assert(ed.palette_kind == PALETTE_NONE)
+    // 面板打开时普通文本只进查询框，不改文档。
+    assert(ed.shortcut(true, false, 'p'))
+    assert(handle_key_event(&mut ed, 0, false, false, false, false, "palette"))
+    assert(ed.palette_query == "palette" && ed.docs[0].text() == "abc")
+    assert(ed.shortcut(true, false, 'p'))
+    assert(ed.palette_kind == PALETTE_NONE)
+
+    // 快速打开：遍历工作区文件，过滤后 Enter 打开真实文件。
+    let mut qed = Editor::new(".")
+    assert(qed.open_quick_open())
+    assert(qed.palette_kind == PALETTE_QUICK_OPEN && qed.palette_items.len() > 0usize)
+    assert(qed.palette_type_text("lincpalette"))
+    assert(qed.palette_items.len() > 0usize)
+    assert(qed.palette_items[0].ends_with("packages/linc/palette.lx"))
+    assert(qed.key_enter())
+    assert(qed.palette_kind == PALETTE_NONE && qed.has_active())
+    assert(qed.docs[0].path.ends_with("packages/linc/palette.lx"))
+
+    // 面板浮层渲染与 damage：打开/输入/关闭都会重绘，静止不重绘。
+    let mut red = Editor::new(".")
+    let _ = red.open_text("/tmp/palette_view.lx", "abc")
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let base = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(base.redrawn)
+    let base_idle = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!base_idle.redrawn && base_idle.damaged == 0.0f32)
+    assert(red.open_quick_open())
+    let opened = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(opened.redrawn && opened.damaged > 0.0f32)
+    let opened_idle = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!opened_idle.redrawn && opened_idle.damaged == 0.0f32)
+    assert(red.palette_type_text("pa"))
+    let typed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(typed.redrawn && typed.damaged > 0.0f32)
+    assert(red.close_palette())
+    let closed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(closed.redrawn && closed.damaged > 0.0f32)
+    assert(red.open_project_replace())
+    let rep_open = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(rep_open.redrawn && rep_open.damaged > 0.0f32)
+    assert(red.palette_toggle_field())
+    assert(red.palette_type_text("x"))
+    let rep_typed = render_frame_cached(&red, 640.0f32, 400.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(rep_typed.redrawn && rep_typed.damaged > 0.0f32)
+    assert(red.close_palette())
+
+    // 项目搜索：多行/UTF-8 列号（码点）与行预览。
+    let text = "abc你好xyz\nfn search_workspace() {}\n"
+    let hits = search_text(text, "你", "demo.lx", 10usize)
+    assert(hits.len() == 1usize)
+    assert(hits[0].path == "demo.lx" && hits[0].line == 0usize && hits[0].col == 3usize && hits[0].length == 1usize)
+    assert(hits[0].preview == "abc你好xyz")
+    let hits2 = search_text(text, "search_workspace", "demo.lx", 10usize)
+    assert(hits2.len() == 1usize && hits2[0].line == 1usize && hits2[0].col == 3usize)
+
+    // 项目搜索面板：Cmd/Ctrl+Shift+F 打开、输入查询、回车跳转并选中命中。
+    let mut ped = Editor::new("packages/linc")
+    assert(ped.shortcut_ex(true, false, false, true, 'f'))
+    assert(ped.palette_kind == PALETTE_PROJECT_SEARCH && ped.palette_items.len() == 0usize)
+    let pq = "pub fn search_" + "workspace("
+    assert(ped.palette_type_text(pq))
+    assert(ped.search_hits.len() == 1usize && ped.palette_items.len() == 1usize)
+    let hit0 = ped.search_hits[0]
+    assert(hit0.path == "search.lx" && hit0.line > 0usize)
+    assert(ped.key_enter())
+    assert(ped.palette_kind == PALETTE_NONE && ped.has_active())
+    assert(ped.docs[0].path == "packages/linc/search.lx")
+    assert(ped.docs[0].selected_text() == pq)
+    assert(ped.docs[0].selection.cursor.line == hit0.line)
+
+    // 项目替换：纯文本替换计数与 UTF-8 保留。
+    let (rt, rc) = replace_all_text("foo foo 你好foo", "foo", "bar")
+    assert(rc == 3usize && rt == "bar bar 你好bar")
+    let (rt0, rc0) = replace_all_text("foo", "foo", "foobar")
+    assert(rc0 == 1usize && rt0 == "foobar")
+    let (rte, rce) = replace_all_text("abc", "", "x")
+    assert(rce == 0usize && rte == "abc")
+
+    // 项目替换面板：Cmd/Ctrl+Shift+H 打开、查询、Tab 切到替换框、Enter 写回磁盘并重载干净标签。
+    let fa = "/tmp/linc_replace_a.lx"
+    let fb = "/tmp/linc_replace_b.lx"
+    let old_a = "alpha beta\nalpha\n"
+    let old_b = "beta alpha\n"
+    match write_text(fa, old_a) {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write a failed: " + e),
+    }
+    match write_text(fb, old_b) {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write b failed: " + e),
+    }
+    let mut red2 = Editor::new(".")
+    let _ = red2.open_text(fa, old_a)
+    assert(red2.shortcut_ex(true, false, false, true, 'h'))
+    assert(red2.palette_kind == PALETTE_PROJECT_REPLACE && red2.palette_items.len() == 0usize)
+    let mut pfiles: Vec<str> = Vec::new()
+    pfiles.push(fa)
+    pfiles.push(fb)
+    red2.palette_all = pfiles
+    assert(red2.palette_type_text("alpha"))
+    assert(red2.search_hits.len() == 3usize)
+    assert(red2.palette_toggle_field())
+    assert(red2.palette_type_text("bar"))
+    assert(red2.palette_backspace())
+    assert(red2.replace_text == "ba")
+    assert(red2.palette_type_text("r"))
+    assert(red2.replace_text == "bar")
+    assert(red2.key_enter())
+    assert(red2.status == "Replaced 3 in 2 files")
+    assert(red2.docs[0].text() == "bar beta\nbar\n")
+    match read_text(fa) {
+        Result::Ok(t) => {
+            assert(t == "bar beta\nbar\n")
+        },
+        Result::Err(e) => {
+            panic("read a failed: " + e)
+        },
+    }
+    match read_text(fb) {
+        Result::Ok(t) => {
+            assert(t == "beta bar\n")
+        },
+        Result::Err(e) => {
+            panic("read b failed: " + e)
+        },
+    }
+    // 有未保存改动的打开标签跳过磁盘替换，避免覆盖缓冲。
+    assert(red2.key_escape())
+    assert(red2.insert_text("!"))
+    assert(red2.open_project_replace())
+    let mut pfiles2: Vec<str> = Vec::new()
+    pfiles2.push(fa)
+    pfiles2.push(fb)
+    red2.palette_all = pfiles2
+    assert(red2.palette_type_text("bar"))
+    assert(red2.palette_toggle_field())
+    assert(red2.palette_type_text("baz"))
+    assert(red2.key_enter())
+    assert(red2.status.contains("dirty skipped"))
+    assert(red2.docs[0].text() == "!bar beta\nbar\n")
+    match read_text(fa) {
+        Result::Ok(t) => {
+            assert(t == "bar beta\nbar\n")
+        },
+        Result::Err(e) => {
+            panic("read a failed: " + e)
+        },
+    }
+    match read_text(fb) {
+        Result::Ok(t) => {
+            assert(t == "beta baz\n")
+        },
+        Result::Err(e) => {
+            panic("read b failed: " + e)
+        },
+    }
+
+    // 搜索/替换选项：大小写、整词。
+    let opt_ci = SearchOptions { case_sensitive: false, whole_word: false, regex: false }
+    let opt_cs = SearchOptions { case_sensitive: true, whole_word: false, regex: false }
+    let opt_ww = SearchOptions { case_sensitive: true, whole_word: true, regex: false }
+    let opt_rx = SearchOptions { case_sensitive: false, whole_word: false, regex: true }
+    let mixed = "Alpha alpha ALPHA\nbeta Alpha\n"
+    let ci_hits = search_text_opts(mixed, "alpha", "d.lx", 20usize, opt_ci)
+    assert(ci_hits.len() == 4usize && ci_hits[0].line == 0usize && ci_hits[0].col == 0usize && ci_hits[0].length == 5usize)
+    let cs_hits = search_text_opts(mixed, "alpha", "d.lx", 20usize, opt_cs)
+    assert(cs_hits.len() == 1usize && cs_hits[0].line == 0usize && cs_hits[0].col == 6usize)
+    let ww_hits = search_text_opts("cat scatter cat_ cat\n", "cat", "d.lx", 20usize, opt_ww)
+    assert(ww_hits.len() == 2usize && ww_hits[0].col == 0usize && ww_hits[1].col == 17usize)
+
+    // 正则子集：\d+/\w+/类/锚点/选择/量词回溯。
+    let regex_text = "a12 b345 c6\nfn main()\nfoo bar baz bar\nA1 A22"
+    let d_hits = search_text_opts(regex_text, "\\d+", "d.lx", 20usize, opt_rx)
+    assert(d_hits.len() == 5usize)
+    assert(d_hits[0].line == 0usize && d_hits[0].col == 1usize && d_hits[0].length == 2usize)
+    assert(d_hits[1].col == 5usize && d_hits[1].length == 3usize)
+    assert(d_hits[2].col == 10usize && d_hits[2].length == 1usize)
+    let alt_hits = search_text_opts("foo bar baz bar", "foo|bar", "d.lx", 20usize, opt_rx)
+    assert(alt_hits.len() == 3usize)
+    let cls_hits = search_text_opts("A1 B22 C333 x9", "[A-C][0-9]+", "d.lx", 20usize, opt_rx)
+    assert(cls_hits.len() == 3usize && cls_hits[2].col == 7usize && cls_hits[2].length == 4usize)
+    let anc_hits = search_text_opts("fn a\nfn b\nx fn c", "^fn\\s+\\w+", "d.lx", 20usize, opt_rx)
+    assert(anc_hits.len() == 2usize && anc_hits[0].line == 0usize && anc_hits[0].length == 4usize)
+    let end_hits = search_text_opts("a1 b22\nc333", "\\d+$", "d.lx", 20usize, opt_rx)
+    assert(end_hits.len() == 2usize && end_hits[0].length == 2usize && end_hits[1].length == 3usize)
+    let dot_hits = search_text_opts("abc123", "a.*3", "d.lx", 20usize, opt_rx)
+    assert(dot_hits.len() == 1usize && dot_hits[0].length == 6usize)
+    let back_hits = search_text_opts("aaab", "a+ab", "d.lx", 20usize, opt_rx)
+    assert(back_hits.len() == 1usize && back_hits[0].length == 4usize)
+    let ci_rx = search_text_opts("FOO bar", "foo", "d.lx", 20usize, opt_rx)
+    assert(ci_rx.len() == 1usize)
+
+    // 带选项替换：正则/大小写/整词与行尾换行保留。
+    let (rr1, rc1) = replace_all_text_opts("a12 b3\nc45", "\\d+", "#", opt_rx)
+    assert(rc1 == 3usize && rr1 == "a# b#\nc#")
+    let (rr2, rc2) = replace_all_text_opts(mixed, "alpha", "x", opt_ci)
+    assert(rc2 == 4usize && rr2 == "x x x\nbeta x\n")
+    let (rr3, rc3) = replace_all_text_opts(mixed, "alpha", "x", opt_cs)
+    assert(rc3 == 1usize && rr3 == "Alpha x ALPHA\nbeta Alpha\n")
+    let (rr4, rc4) = replace_all_text_opts("cat scatter cat_ cat", "cat", "dog", opt_ww)
+    assert(rc4 == 2usize && rr4 == "dog scatter cat_ dog")
+    let (rr5, rc5) = replace_all_text_opts("foo\nbar\n", "foo", "x", opt_ci)
+    assert(rc5 == 1usize && rr5 == "x\nbar\n")
+
+    // 面板选项切换：Alt+C / Alt+W / Alt+R。
+    let fc = "/tmp/linc_opts_a.lx"
+    match write_text(fc, "Alpha alpha ALPHA\ncat scatter cat_ cat\n") {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write c failed: " + e),
+    }
+    let mut oed = Editor::new(".")
+    assert(oed.open_project_search())
+    let mut ofiles: Vec<str> = Vec::new()
+    ofiles.push(fc)
+    oed.palette_all = ofiles
+    assert(oed.palette_type_text("alpha"))
+    assert(oed.search_hits.len() == 3usize)
+    assert(handle_key_event(&mut oed, 8, false, false, true, false, ""))
+    assert(oed.search_case_sensitive && oed.search_hits.len() == 1usize)
+    assert(handle_key_event(&mut oed, 13, false, false, true, false, ""))
+    assert(oed.search_whole_word && oed.search_hits.len() == 1usize)
+    assert(handle_key_event(&mut oed, 15, false, false, true, false, ""))
+    assert(oed.search_regex && oed.search_hits.len() == 1usize)
+    assert(oed.key_escape())
+    assert(!oed.search_case_sensitive && !oed.search_whole_word && !oed.search_regex)
+
+    // 面板正则替换：Alt+R 开启正则、Tab 到替换框、Enter 写回并重载。
+    let fd = "/tmp/linc_opts_b.lx"
+    match write_text(fd, "foo1 foo2 bar\n") {
+        Result::Ok(_) => {},
+        Result::Err(e) => panic("write d failed: " + e),
+    }
+    let mut red3 = Editor::new(".")
+    let _ = red3.open_text(fd, "foo1 foo2 bar\n")
+    assert(red3.shortcut_ex(true, false, false, true, 'h'))
+    let mut rfiles: Vec<str> = Vec::new()
+    rfiles.push(fd)
+    red3.palette_all = rfiles
+    assert(handle_key_event(&mut red3, 15, false, false, true, false, ""))
+    assert(red3.search_regex)
+    assert(red3.palette_type_text("foo[0-9]"))
+    assert(red3.search_hits.len() == 2usize)
+    assert(red3.palette_toggle_field())
+    assert(red3.palette_type_text("X"))
+    assert(red3.key_enter())
+    assert(red3.status == "Replaced 2 in 1 files")
+    assert(red3.docs[0].text() == "X X bar\n")
+    match read_text(fd) {
+        Result::Ok(t) => {
+            assert(t == "X X bar\n")
+        },
+        Result::Err(e) => {
+            panic("read d failed: " + e)
+        },
+    }
+}
+
+fn check_mouse_hit_test() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/mouse_a.lx", "abc\ndef ghi\njkl")
+    let _ = ed.open_text("/tmp/mouse_b.lx", "second tab")
+    assert(ed.switch_to(0))
+    let mut entries: Vec<TreeEntry> = Vec::new()
+    entries.push(TreeEntry { name: "mouse_a.lx", path: "/tmp/mouse_a.lx", is_dir: false, is_file: true })
+    entries.push(TreeEntry { name: "dir", path: "/tmp/dir", is_dir: true, is_file: false })
+    ed.workspace.tree = entries
+
+    let side_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
+    let side0 = hit_test(&ed, 20.0f32, side_y)
+    match side0 {
+        HitTarget::Sidebar(i) => {
+            assert(i == 0usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    let side1 = hit_test(&ed, 20.0f32, side_y + SIDEBAR_ITEM_H)
+    match side1 {
+        HitTarget::Sidebar(i) => {
+            assert(i == 1usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    let tab_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT * 0.5f32
+    let tab_x0 = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 10.0f32
+    let tab0 = hit_test(&ed, tab_x0, tab_y)
+    match tab0 {
+        HitTarget::Tab(i) => {
+            assert(i == 0usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+    let tab1 = hit_test(&ed, tab_x0 + TAB_WIDTH, tab_y)
+    match tab1 {
+        HitTarget::Tab(i) => {
+            assert(i == 1usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let text_x = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    let on_edit = hit_test(&ed, text_x, line_y)
+    match on_edit {
+        HitTarget::Editor(pos) => {
+            assert(pos.line == 0usize && pos.col == 2usize)
+        }
+        _ => {
+            assert(false)
+        }
+    }
+
+    // 点击 + 拖拽选区（与 app.lx 鼠标事件分支同一套 API）。
+    assert(ed.click_at(0usize, 1usize))
+    assert(ed.docs[0].selection.is_empty())
+    assert(ed.extend_selection_to(Position::new(1usize, 2usize)))
+    assert(ed.docs[0].selected_text() == "bc\nde")
+
+    // 视口滚动后同一屏幕坐标映射到后续行。
+    let mut ed2 = Editor::new(".")
+    let mut text = ""
+    let mut i = 0usize
+    while i < 30usize {
+        text = text + "row" + to_string(i as i64) + "\n"
+        i = i + 1
+    }
+    let _ = ed2.open_text("/tmp/mouse_long.lx", text)
+    ed2.viewport_lines = 5usize
+    assert(ed2.scroll_by(10i64))
+    assert(ed2.viewport_top == 10usize)
+    let scrolled_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 1.5f32
+    match editor_pos_at(&ed2, text_x, scrolled_y) {
+        Option::Some(pos) => {
+            assert(pos.line == 11usize && pos.col == 2usize)
+        }
+        Option::None => {
+            assert(false)
+        }
+    }
+
+    // 窗口高度换算可见行数并更新 Editor 视口。
+    assert(viewport_lines_for(270.0f32) == 10usize)
+    let old_lines = ed2.viewport_lines
+    assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
+    assert(ed2.viewport_lines == 10usize && old_lines == 5usize)
+    // 光标不在视口内时 resize 会把它拉回可见范围。
+    ed2.docs[0].set_caret(Position::new(29usize, 0usize))
+    ed2.viewport_top = 0usize
+    let _ = ed2.set_viewport_lines(6usize)
+    assert(ed2.viewport_lines == 6usize && ed2.viewport_top == 24usize)
+
+    // 状态栏高度常量参与布局换算（避免未使用告警）。
+    assert(STATUS_HEIGHT == 24.0f32)
+}
+
+fn check_theme_config() {
+    // 主题注册表：名称归一化、别名与非法值。
+    assert(theme_names().len() == 3usize)
+    assert(normalize_theme_name(" Dark ") == THEME_DARK)
+    assert(normalize_theme_name("DEFAULT") == THEME_DARK)
+    assert(normalize_theme_name("Light") == THEME_LIGHT)
+    assert(normalize_theme_name("high contrast") == THEME_CONTRAST)
+    assert(normalize_theme_name("high_contrast") == THEME_CONTRAST)
+    assert(normalize_theme_name("HC") == THEME_CONTRAST)
+    assert(normalize_theme_name("solarized").len() == 0)
+    assert(theme_label("dark") == "Dark" && theme_label("light") == "Light")
+    assert(theme_label("high-contrast") == "High Contrast")
+    assert(next_theme_name(THEME_DARK) == THEME_LIGHT)
+    assert(next_theme_name(THEME_LIGHT) == THEME_CONTRAST)
+    assert(next_theme_name(THEME_CONTRAST) == THEME_DARK)
+    let t_dark = theme_for("dark")
+    let t_light = theme_for("light")
+    let t_hc = theme_for("contrast")
+    assert(t_dark.background.r < 0.5f32 && t_light.background.r > 0.5f32)
+    assert(t_light.foreground.r < 0.5f32)
+    assert(t_hc.background.r == 0.0f32 && t_hc.foreground.r == 1.0f32)
+    assert(theme_for("bogus").background.r == t_dark.background.r)
+
+    // 配置解析：默认值、合法字段、忽略未知键、错误类别。
+    let def = default_config()
+    assert(def.theme == THEME_DARK && def.show_sidebar && def.lsp == "" && !def.format_on_save)
+    match parse_config("{\"format_on_save\":true,\"lsp\":\"lx lsp\"}") {
+        Result::Ok(c) => { assert(c.format_on_save && c.lsp == "lx lsp") },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"format_on_save\":\"yes\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("format_on_save must be a boolean")) },
+    }
+    match parse_config("{\"lsp\":\"lx lsp --stdio\"}") {
+        Result::Ok(c) => { assert(c.lsp == "lx lsp --stdio") },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"lsp\":123}") {
+        Result::Err(e) => { assert(e.contains("lsp must be a string")) },
+        _ => { assert(false) },
+    }
+    match parse_config("{\"theme\":\"Light\",\"show_sidebar\":false,\"future_key\":123}") {
+        Result::Ok(c) => { assert(c.theme == THEME_LIGHT && !c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"theme\":\"high contrast\"}") {
+        Result::Ok(c) => { assert(c.theme == THEME_CONTRAST && c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse_config("{\"theme\":\"nope\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("unknown theme: nope")) },
+    }
+    match parse_config("{\"theme\":7}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("theme must be a string")) },
+    }
+    match parse_config("{\"show_sidebar\":\"yes\"}") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("show_sidebar must be a boolean")) },
+    }
+    match parse_config("[1, 2]") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("config root must be a JSON object")) },
+    }
+    match parse_config("{bad") {
+        Result::Ok(_) => { assert(false) },
+        Result::Err(e) => { assert(e.contains("invalid JSON")) },
+    }
+    assert(CONFIG_REL_PATH == ".linc/config.json")
+    assert(config_path(".") == ".linc/config.json")
+    assert(config_path("") == ".linc/config.json")
+    assert(config_path("/tmp/proj") == "/tmp/proj/.linc/config.json")
+    assert(config_path("/tmp/proj/") == "/tmp/proj/.linc/config.json")
+    let missing = load_workspace_config("/tmp/linc_no_such_cfg_dir_xyz")
+    assert(!missing.found && missing.error.len() == 0 && missing.config.theme == THEME_DARK)
+
+    // 配置文件读取（临时 JSON 文件）。
+    let _ = write_text("/tmp/linc_cfg_test.json", "{\"theme\":\"contrast\",\"show_sidebar\":false}")
+    match load_config_file("/tmp/linc_cfg_test.json") {
+        Result::Ok(c) => { assert(c.theme == THEME_CONTRAST && !c.show_sidebar) },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // Editor：应用配置、主题命令、快捷键循环与非法主题不改状态。
+    let mut ed = Editor::new(".")
+    let cfg = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: true, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    assert(ed.apply_config(&cfg))
+    assert(ed.theme_name == THEME_LIGHT && !ed.show_sidebar && ed.format_on_save)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_CONTRAST)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_DARK)
+    assert(ed.cycle_theme())
+    assert(ed.theme_name == THEME_LIGHT && ed.status == "Theme: Light")
+    assert(!ed.set_theme("bogus"))
+    assert(ed.theme_name == THEME_LIGHT && ed.status.contains("Unknown theme"))
+    assert(ed.shortcut_ex(true, false, true, false, 't'))
+    assert(ed.theme_name == THEME_CONTRAST && ed.status == "Theme: High Contrast")
+    assert(handle_key_event(&mut ed, 17, false, false, true, true, ""))
+    assert(ed.theme_name == THEME_DARK)
+    // 非法配置：应用侧栏但主题保持旧值，并记录错误。
+    let bad_cfg = Config { theme: "bogus", show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    assert(!ed.apply_config(&bad_cfg))
+    assert(ed.theme_name == THEME_DARK && ed.show_sidebar && ed.status.contains("Unknown theme"))
+
+    // 命令面板包含主题命令并可直接执行。
+    assert(ed.shortcut(true, true, 'p'))
+    assert(ed.palette_type_text("Theme: High Contrast"))
+    assert(ed.palette_items.len() >= 1usize && ed.palette_items[0] == "theme_contrast")
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && ed.theme_name == THEME_CONTRAST)
+
+    // 视图：隐藏侧栏后编辑区原点左移，命中测试与坐标换算跟随。
+    let mut ed2 = Editor::new(".")
+    let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
+    let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    assert(ed2.apply_config(&cfg2))
+    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    match editor_pos_at(&ed2, line_x, line_y) {
+        Option::Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
+        Option::None => { assert(false) },
+    }
+    match hit_test(&ed2, line_x, line_y) {
+        HitTarget::Editor(pos) => { assert(pos.col == 2usize) },
+        _ => { assert(false) },
+    }
+    // 隐藏侧栏时原侧栏区域不再产生 Sidebar 命中。
+    assert(linc::view::sidebar_index_at(&ed2, 10.0f32, MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + 4.0f32) == -1i64)
+
+    // 主题渲染：亮/暗背景像素不同；切换主题触发整帧重绘。
+    let bmp_light = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
+    assert(bmp_light.pixels.len() > 4usize && bmp_light.pixels[0] > 200u8)
+    assert(ed2.set_theme(THEME_DARK))
+    let bmp_dark = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
+    assert(bmp_dark.pixels[0] < 64u8)
+
+    let mut state = frame_state_new()
+    let mut bmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(first.redrawn)
+    let idle = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(!idle.redrawn && idle.damaged == 0.0f32)
+    assert(ed2.set_theme(THEME_LIGHT))
+    let themed = render_frame_cached(&ed2, 320.0f32, 200.0f32, 1.0f32, &mut state, &mut bmp)
+    assert(themed.redrawn && themed.damaged == 64000.0f32)
+    assert(bmp.pixels[0] > 200u8)
+}
+
+fn check_keymap_table() {
+    // 键位字符串解析：大小写/空白/别名与错误类别。
+    let c_ps = match parse_chord(" MOD + Shift + P ") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_ps.mod_key && c_ps.shift && !c_ps.alt && c_ps.key == "p")
+    assert(chord_text(&c_ps) == "mod+shift+p" && chord_label(&c_ps) == "⇧⌘P")
+    let c_cmd = match parse_chord("cmd+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    let c_ctrl = match parse_chord("ctrl+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    let c_mod = match parse_chord("mod+p") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(chord_equal(&c_cmd, &c_ctrl) && chord_equal(&c_cmd, &c_mod))
+    let c_alt_c = match parse_chord("Option+C") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_alt_c.alt && !c_alt_c.mod_key && !c_alt_c.shift && c_alt_c.key == "c")
+    assert(chord_text(&c_alt_c) == "alt+c" && chord_label(&c_alt_c) == "⌥C")
+    let c_space = match parse_chord("mod+space") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(c_space.key == " " && chord_text(&c_space) == "mod+space" && chord_label(&c_space) == "⌘Space")
+    let c_theme = match parse_chord("mod+alt+t") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(chord_label(&c_theme) == "⌥⌘T")
+    match parse_chord("") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("empty shortcut")),
+    }
+    match parse_chord("s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("needs a modifier")),
+    }
+    match parse_chord("hyper+s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown modifier")),
+    }
+    match parse_chord("mod+") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("missing key")),
+    }
+    match parse_chord("mod+shift") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("key")),
+    }
+    match parse_chord("mod+mod+s") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate modifier")),
+    }
+
+    // 默认键位表：action 列表、提示与面板上下文。
+    assert(action_ids().len() == 51usize)
+    assert(is_known_action("terminal_toggle") && is_known_action("terminal_new") && is_known_action("terminal_close") && is_known_action("terminal_clear"))
+    assert(is_known_action("vim_toggle") && is_known_action("remote_disconnect") && is_known_action("remote_reconnect"))
+    assert(is_known_action("save") && is_known_action("panel_regex") && !is_known_action("bogus"))
+    assert(is_known_action("lsp_completion") && is_known_action("lsp_cancel"))
+    assert(is_known_action("lsp_next_diagnostic") && is_known_action("lsp_diagnostics"))
+    assert(is_known_action("lsp_signature") && is_known_action("lsp_document_symbols"))
+    assert(is_known_action("lsp_workspace_symbols") && is_known_action("lsp_inlay_hints"))
+    assert(is_known_action("git_status") && is_known_action("git_diff") && is_known_action("git_stage"))
+    assert(is_known_action("git_commit") && is_known_action("git_history"))
+    assert(is_known_action("preview_toggle") && is_known_action("preview_refresh"))
+    let km = default_keymap()
+    assert(action_hint(&km, "terminal_toggle") == "⌘`" && action_hint(&km, "vim_toggle") == "⌥⌘V")
+    assert(action_hint(&km, "save") == "⌘S" && action_hint(&km, "redo") == "⇧⌘Z")
+    assert(action_hint(&km, "command_palette") == "⇧⌘P")
+    assert(action_hint(&km, "cycle_theme") == "⌥⌘T")
+    assert(action_hint(&km, "panel_case") == "⌥C")
+    assert(action_hint(&km, "lsp_completion") == "⌥Space")
+    assert(action_hint(&km, "lsp_format") == "⌥⇧F")
+    assert(action_hint(&km, "lsp_cancel") == "⌥\\")
+    assert(action_hint(&km, "lsp_next_diagnostic") == "⌥]")
+    assert(action_hint(&km, "lsp_prev_diagnostic") == "⌥[")
+    assert(action_hint(&km, "lsp_diagnostics") == "⌥E")
+    assert(action_hint(&km, "lsp_signature") == "⌥K")
+    assert(action_hint(&km, "lsp_document_symbols") == "⇧⌘O")
+    assert(action_hint(&km, "lsp_workspace_symbols") == "⌘T")
+    assert(action_hint(&km, "lsp_inlay_hints") == "⌥I")
+    assert(action_hint(&km, "git_status") == "⇧⌘G")
+    assert(action_hint(&km, "git_diff") == "⌥G")
+    assert(action_hint(&km, "git_stage") == "⌥S")
+    assert(action_hint(&km, "git_commit") == "⌥M")
+    assert(action_hint(&km, "git_history") == "⌥L")
+    assert(action_hint(&km, "preview_toggle") == "⇧⌘V")
+    assert(action_hint(&km, "preview_refresh") == "⌥⇧V")
+    assert(action_hint(&km, "theme_light").len() == 0)
+    assert(find_action(&km, &c_mod, false) == "quick_open")
+    assert(find_action(&km, &c_ps, false) == "command_palette")
+    assert(find_action(&km, &c_alt_c, false).len() == 0)
+    assert(find_action(&km, &c_alt_c, true) == "panel_case")
+    assert(find_action(&km, &c_theme, false) == "cycle_theme")
+    let c_y = match parse_chord("mod+y") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_y, false) == "redo")
+    let c_alt_space = match parse_chord("alt+space") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_space, false) == "lsp_completion")
+    let c_alt_n = match parse_chord("alt+n") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_n, false) == "lsp_rename")
+    let c_alt_rb = match parse_chord("alt+]") {
+        Result::Ok(c) => c,
+        Result::Err(_) => KeyChord { mod_key: false, alt: false, shift: false, key: "" },
+    }
+    assert(find_action(&km, &c_alt_rb, false) == "lsp_next_diagnostic")
+
+    // 覆盖：改绑、解绑、给未绑定 action 加键、释放冲突键后复用。
+    let mut ov: Vec<(str, str)> = Vec::new()
+    ov.push(("save", "mod+alt+s"))
+    ov.push(("close", "none"))
+    ov.push(("theme_light", "mod+1"))
+    match apply_keymap_overrides(default_keymap(), &ov) {
+        Result::Ok(km2) => {
+            assert(action_hint(&km2, "save") == "⌥⌘S")
+            assert(action_hint(&km2, "close").len() == 0)
+            assert(action_hint(&km2, "theme_light") == "⌘1")
+            assert(find_action(&km2, &c_alt_c, true) == "panel_case")
+        },
+        Result::Err(_) => assert(false),
+    }
+    let mut ov_free: Vec<(str, str)> = Vec::new()
+    ov_free.push(("quick_open", "none"))
+    ov_free.push(("save", "mod+p"))
+    match apply_keymap_overrides(default_keymap(), &ov_free) {
+        Result::Ok(km3) => {
+            assert(find_action(&km3, &c_mod, false) == "save")
+        },
+        Result::Err(_) => assert(false),
+    }
+    let mut ov_dup: Vec<(str, str)> = Vec::new()
+    ov_dup.push(("save", "mod+p"))
+    match apply_keymap_overrides(default_keymap(), &ov_dup) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate shortcut: mod+p")),
+    }
+    let mut ov_unknown: Vec<(str, str)> = Vec::new()
+    ov_unknown.push(("bogus", "mod+x"))
+    match apply_keymap_overrides(default_keymap(), &ov_unknown) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown keymap action: bogus")),
+    }
+    let mut ov_badchord: Vec<(str, str)> = Vec::new()
+    ov_badchord.push(("save", "s"))
+    match apply_keymap_overrides(default_keymap(), &ov_badchord) {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap save:")),
+    }
+
+    // 配置 JSON 中的 keymap 字段校验。
+    match parse_config("{\"keymap\":{\"save\":\"mod+alt+s\",\"close\":\"none\",\"theme_light\":\"mod+1\"}}") {
+        Result::Ok(c) => {
+            assert(c.theme == THEME_DARK && c.keymap.len() == 3usize)
+            assert(c.keymap[0].0 == "save" && c.keymap[0].1 == "mod+alt+s")
+        },
+        Result::Err(_) => assert(false),
+    }
+    match parse_config("{\"keymap\":[]}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap must be an object")),
+    }
+    match parse_config("{\"keymap\":{\"save\":1}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("keymap value must be a string")),
+    }
+    match parse_config("{\"keymap\":{\"bogus\":\"mod+x\"}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("unknown keymap action")),
+    }
+    match parse_config("{\"keymap\":{\"save\":\"mod+p\"}}") {
+        Result::Ok(_) => assert(false),
+        Result::Err(e) => assert(e.contains("duplicate shortcut")),
+    }
+
+    // 默认关闭后可用 Cmd/Ctrl+Shift+T 重开（新加入键位表的默认绑定）。
+    let mut re = Editor::new(".")
+    let _ = re.open_text("/tmp/linc_reopen_key.lx", "abc")
+    assert(re.shortcut(true, false, 'w'))
+    assert(re.docs.len() == 0usize)
+    assert(re.shortcut_ex(true, false, false, true, 't'))
+    assert(re.docs.len() == 1usize && re.docs[0].text() == "abc")
+
+    // Editor 应用键位覆盖：提示、旧键失效、新键生效、剪贴板桥接跟随。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/linc_keymap_a.lx", "keep")
+    let mut ov_ed: Vec<(str, str)> = Vec::new()
+    ov_ed.push(("save", "mod+alt+s"))
+    ov_ed.push(("close", "none"))
+    ov_ed.push(("copy", "mod+shift+c"))
+    ov_ed.push(("theme_light", "mod+1"))
+    let kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: ov_ed, vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    assert(ed.apply_config(&kcfg))
+    assert(ed.action_hint("save") == "⌥⌘S" && ed.action_hint("close").len() == 0)
+    assert(ed.action_hint("copy") == "⇧⌘C" && ed.action_hint("theme_light") == "⌘1")
+    assert(!ed.shortcut(true, false, 'w'))
+    assert(ed.docs.len() == 1usize)
+    assert(ed.shortcut(true, false, 'a'))
+    assert(clipboard_action_for(&ed, 8, false, false, false, true) == CLIPBOARD_NONE)
+    assert(clipboard_action_for(&ed, 8, true, false, false, true) == CLIPBOARD_COPY)
+    assert(handle_key_event(&mut ed, 8, true, false, false, true, ""))
+    assert(ed.clipboard == "keep")
+    assert(ed.shortcut_ex(true, false, true, false, 's'))
+    assert(ed.status.contains("Saved "))
+    assert(handle_key_event(&mut ed, 18, false, false, false, true, "1"))
+    assert(ed.theme_name == THEME_LIGHT)
+    // 非法覆盖不修改已有键位表。
+    let mut bad_kcfg = Config { theme: THEME_DARK, show_sidebar: true, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
+    bad_kcfg.keymap.push(("save", "mod+p"))
+    assert(!ed.apply_config(&bad_kcfg))
+    assert(ed.status.contains("Keymap error"))
+    assert(ed.action_hint("save") == "⌥⌘S")
+}
+
+fn check_file_watch() {
+    assert(WATCH_INTERVAL_MS == 500i64)
+    let missing = file_stamp("/tmp/linc_watch_missing_xyz.lx")
+    assert(!missing.exists && missing.mtime_ns == 0i64 && missing.size == 0i64)
+    let sig = tree_signature("/tmp/linc_watch_missing_root")
+    assert(sig.len() == 0usize)
+    assert(same_tree_signature(&sig, &tree_signature("/tmp/linc_watch_missing_root")))
+
+    // 外部改写干净文档：轮询自动重载并触发重绘；静止时 poll_watch 返回 false。
+    let doc = "/tmp/linc_watch_doc.lx"
+    match write_text(doc, "one\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let mut ed = Editor::new("/tmp/linc_watch_missing_root")
+    match ed.open_file(doc) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    ed.init_watcher()
+    assert(!ed.poll_watch())
+    let mut fstate = frame_state_new()
+    let mut fbmp = frame_bitmap_new()
+    let first = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(first.redrawn)
+    let idle = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(!idle.redrawn)
+    match write_text(doc, "one\ntwo\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed.poll_watch())
+    assert(ed.docs[0].text() == "one\ntwo\n")
+    assert(ed.status == "Reloaded " + doc)
+    assert(!ed.poll_watch())
+    let redrawn = render_frame_cached(&ed, 640.0f32, 400.0f32, 1.0f32, &mut fstate, &mut fbmp)
+    assert(redrawn.redrawn && redrawn.damaged > 0.0f32)
+
+    // 脏文档被外部改写：保留缓冲、只提示 External change，再次轮询不重复提示。
+    assert(ed.insert_text("X"))
+    assert(ed.docs[0].is_dirty())
+    match write_text(doc, "external content longer\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed.poll_watch())
+    assert(ed.docs[0].text() == "Xone\ntwo\n")
+    assert(ed.docs[0].is_dirty())
+    assert(ed.status == "External change: linc_watch_doc.lx")
+    assert(!ed.poll_watch())
+
+    // 编辑器保存后磁盘内容与缓冲一致：轮询只更新快照，不重载/不覆盖状态。
+    assert(ed.save_active())
+    assert(ed.status == "Saved " + doc)
+    assert(!ed.poll_watch())
+    assert(ed.status == "Saved " + doc)
+    assert(ed.docs[0].text() == "Xone\ntwo\n")
+
+    // 工作区根新增文件：轮询刷新侧栏树并返回变化。
+    let mut ed2 = Editor::new("/tmp")
+    ed2.refresh_tree()
+    ed2.init_watcher()
+    let probe = "/tmp/linc_watch_probe_" + to_string(monotonic_ms() as i64) + ".lx"
+    match write_text(probe, "probe\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    assert(ed2.poll_watch())
+    assert(ed2.status == "Workspace updated")
+    let mut found = false
+    let mut ti = 0usize
+    while ti < ed2.workspace.tree.len() {
+        if ed2.workspace.tree[ti].path == probe {
+            found = true
+        }
+        ti = ti + 1usize
+    }
+    assert(found)
+    assert(!ed2.poll_watch())
+}
+
+fn lsp_test_json_i64(v: &Json, key: str): i64 {
+    let opt = v.get(key)
+    match opt {
+        Option::Some(x) => {
+            let nopt = x.as_i64()
+            match nopt {
+                Option::Some(n) => { return n },
+                Option::None => { return -999999i64 },
+            }
+        },
+        Option::None => { return -999999i64 },
+    }
+}
+
+fn lsp_test_take(res: Result<Option<str>, str>): str {
+    match res {
+        Result::Ok(Option::Some(s)) => { return s },
+        Result::Ok(Option::None) => { return "<none>" },
+        Result::Err(e) => { return "<err:" + e + ">" },
+    }
+}
+
+fn check_lsp_protocol() {
+    // 1. Content-Length framing：UTF-8 多字节按字节计数，逐字节半包不丢失。
+    let payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"你好😀\"}}"
+    let framed = encode_message(payload)
+    assert(framed.starts_with("Content-Length: "))
+    let prefix_len = "Content-Length: ".len()
+    let crlf = framed.index_of("\r\n\r\n")
+    assert(crlf > prefix_len as i64)
+    let num_text = framed[prefix_len..crlf]
+    let mut expect_bytes = 0i64
+    let mut pi = 0usize
+    while pi < payload.len() {
+        expect_bytes = expect_bytes + 1i64
+        pi = pi + 1usize
+    }
+    assert(num_text.trim().to_i64().unwrap_or(-1i64) == expect_bytes)
+    let mut fb = frame_buffer_new()
+    let bs = framed.to_bytes()
+    let mut bi = 0usize
+    let mut got: Option<str> = Option::None
+    while bi < bs.len() {
+        let mut one: Vec<u8> = Vec::new()
+        one.push(bs[bi])
+        fb.push_bytes(&one[..])
+        match fb.take_message() {
+            Result::Ok(Option::Some(m)) => { got = Option::Some(m) },
+            Result::Ok(Option::None) => {},
+            Result::Err(_) => { assert(false) },
+        }
+        bi = bi + 1usize
+    }
+    match got {
+        Option::Some(m) => { assert(m == payload) },
+        Option::None => { assert(false) },
+    }
+    // 两帧粘包一次取完；空缓存返回 None。
+    let frame1 = encode_message(payload)
+    let frame2 = encode_message("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}")
+    fb.push_str(frame1 + frame2)
+    assert(lsp_test_take(fb.take_message()) == payload)
+    assert(lsp_test_take(fb.take_message()) == "{\"jsonrpc\":\"2.0\",\"method\":\"x\"}")
+    match fb.take_message() {
+        Result::Ok(Option::None) => {},
+        _ => { assert(false) },
+    }
+    // 非法头：缺 Content-Length、非数字、非法头部行。
+    let mut bad1 = frame_buffer_new()
+    bad1.push_str("Content-Type: application/vscode-jsonrpc\r\n\r\n{}")
+    match bad1.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    let mut bad2 = frame_buffer_new()
+    bad2.push_str("Content-Length: abc\r\n\r\n{}")
+    match bad2.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    let mut bad3 = frame_buffer_new()
+    bad3.push_str("garbage\r\n\r\n")
+    match bad3.take_message() {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+    // 头部大小写不敏感 + 多余头忽略。
+    let mut mixed = frame_buffer_new()
+    mixed.push_str("content-length: 2\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{}")
+    match mixed.take_message() {
+        Result::Ok(Option::Some(m)) => { assert(m == "{}") },
+        _ => { assert(false) },
+    }
+    // parse_frame 校验 jsonrpc 2.0 与对象形态。
+    let mut pf = frame_buffer_new()
+    pf.push_str(encode_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":null}"))
+    match parse_frame(&mut pf) {
+        Result::Ok(Option::Some(msg)) => {
+            assert(rpc_id(&msg).unwrap_or(-1i64) == 5i64)
+            assert(!rpc_has_error(&msg))
+        },
+        _ => { assert(false) },
+    }
+    let mut bad_pf = frame_buffer_new()
+    bad_pf.push_str(encode_message("{\"jsonrpc\":\"1.0\",\"id\":1}"))
+    match parse_frame(&mut bad_pf) {
+        Result::Err(_) => {},
+        _ => { assert(false) },
+    }
+
+    // 2. URI 与 UTF-16 坐标换算。
+    let uri = uri_from_path("/tmp/a b/流星.lx")
+    assert(uri == "file:///tmp/a%20b/%E6%B5%81%E6%98%9F.lx")
+    assert(path_from_uri(uri) == "/tmp/a b/流星.lx")
+    assert(path_from_uri("file:///tmp/plain_-.~") == "/tmp/plain_-.~")
+    let line = "a😀b"
+    assert(utf16_col_from_cp(line, 0usize) == 0i64)
+    assert(utf16_col_from_cp(line, 1usize) == 1i64)
+    assert(utf16_col_from_cp(line, 2usize) == 3i64)
+    assert(utf16_col_from_cp(line, 3usize) == 4i64)
+    assert(cp_col_from_utf16(line, 0i64) == 0usize)
+    assert(cp_col_from_utf16(line, 1i64) == 1usize)
+    assert(cp_col_from_utf16(line, 2i64) == 1usize)
+    assert(cp_col_from_utf16(line, 3i64) == 2usize)
+    assert(cp_col_from_utf16(line, 4i64) == 3usize)
+    assert(cp_col_from_utf16(line, 99i64) == 3usize)
+
+    // 3. JSON-RPC 构造/错误读取/取消通知。
+    let req = request_message(7i64, "textDocument/hover", hover_params("file:///tmp/a.lx", 2i64, 4i64))
+    match parse(req) {
+        Result::Ok(msg) => {
+            assert(json_field_str(&msg, "jsonrpc") == "2.0")
+            assert(rpc_id(&msg).unwrap_or(-1i64) == 7i64)
+            assert(rpc_method(&msg) == "textDocument/hover")
+            match msg.get("params") {
+                Option::Some(p) => {
+                    match p.get("position") {
+                        Option::Some(pos) => {
+                            assert(json_field_str(p, "textDocument").len() == 0)
+                            let mut line_ok = false
+                            match pos.get("line") {
+                                Option::Some(n) => { line_ok = n.as_i64().unwrap_or(-999999i64) == 2i64 },
+                                Option::None => {},
+                            }
+                            assert(line_ok)
+                        },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let note = notification_message("initialized", Json::Object(Vec::new()))
+    match parse(note) {
+        Result::Ok(msg) => { assert(rpc_id(&msg).is_none() && rpc_method(&msg) == "initialized") },
+        Result::Err(_) => { assert(false) },
+    }
+    let err = error_response_message(9i64, -32601i64, "boom")
+    match parse(err) {
+        Result::Ok(msg) => {
+            assert(rpc_has_error(&msg))
+            let t = rpc_error_text(&msg)
+            assert(t == "boom (code -32601)")
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let cancel = cancel_notification(12i64)
+    match parse(cancel) {
+        Result::Ok(msg) => {
+            assert(rpc_method(&msg) == "$/cancelRequest")
+            match msg.get("params") {
+                Option::Some(p) => { assert(lsp_test_json_i64(p, "id") == 12i64) },
+                Option::None => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 4. initialize 参数与能力协商。
+    let init_params = initialize_params("/tmp/ws")
+    match init_params.get("rootUri") {
+        Option::Some(v) => { assert(v.as_str().unwrap_or("") == "file:///tmp/ws") },
+        Option::None => { assert(false) },
+    }
+    match init_params.get("capabilities") {
+        Option::Some(caps) => {
+            assert(json_field_str(caps, "hoverProvider").len() == 0)
+            assert(caps.get("completionProvider").is_some())
+            match caps.get("textDocumentSync") {
+                Option::Some(sync) => {
+                    match sync.get("change") {
+                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 1i64) },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let open_params = did_open_params("file:///tmp/a.lx", "lx", 3i64, "let x = 1")
+    match open_params.get("textDocument") {
+        Option::Some(td) => {
+            assert(json_field_str(td, "languageId") == "lx")
+            match td.get("version") {
+                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                Option::None => { assert(false) },
+            }
+            assert(json_field_str(td, "text") == "let x = 1")
+        },
+        Option::None => { assert(false) },
+    }
+    let change_params = did_change_full_params("file:///tmp/a.lx", 4i64, "hello")
+    match change_params.get("contentChanges") {
+        Option::Some(arr) => {
+            assert(arr.len().unwrap_or(999999usize) == 1usize)
+            match arr.at(0usize) {
+                Option::Some(c) => { assert(json_field_str(c, "text") == "hello") },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let save_params = did_save_params("file:///tmp/a.lx")
+    match save_params.get("textDocument") {
+        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        Option::None => { assert(false) },
+    }
+    let close_params = did_close_params("file:///tmp/a.lx")
+    match close_params.get("textDocument") {
+        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        Option::None => { assert(false) },
+    }
+    let ren_params = rename_params("file:///tmp/a.lx", 1i64, 2i64, "bar")
+    assert(json_field_str(&ren_params, "newName") == "bar")
+    let fmt_params = formatting_params("file:///tmp/a.lx", 4i64, true)
+    match fmt_params.get("options") {
+        Option::Some(o) => {
+            assert(json_field_str(o, "tabSize").len() == 0)
+            match o.get("tabSize") {
+                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 4i64) },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+    let ca_params = code_action_params("file:///tmp/a.lx", lsp_range(0i64, 0i64, 0i64, 3i64))
+    match ca_params.get("range") {
+        Option::Some(r) => {
+            match r.get("end") {
+                Option::Some(e) => {
+                    match e.get("character") {
+                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                        Option::None => { assert(false) },
+                    }
+                },
+                Option::None => { assert(false) },
+            }
+        },
+        Option::None => { assert(false) },
+    }
+
+    // 5. initialize 响应解析（对象形态 sync / bool 形态 sync）。
+    let init_json = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"fake-lsp\",\"version\":\"1.0\"},\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"completionProvider\":{},\"hoverProvider\":true,\"definitionProvider\":true,\"renameProvider\":true,\"documentFormattingProvider\":true,\"codeActionProvider\":true}}}"
+    match parse(init_json) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Ok(caps) => {
+                    assert(caps.server_name == "fake-lsp")
+                    assert(caps.completion)
+                    assert(caps.hover)
+                    assert(caps.definition)
+                    assert(caps.rename)
+                    assert(caps.formatting)
+                    assert(caps.code_action)
+                    assert(caps.sync_kind == 2i64)
+                    assert(caps.open_close)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let caps_bool = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":false}}}"
+    match parse(caps_bool) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Ok(caps) => {
+                    assert(caps.sync_kind == 1i64 && caps.open_close)
+                    assert(!caps.hover)
+                    assert(!caps.completion)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let init_err = "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32603,\"message\":\"init failed\"}}"
+    match parse(init_err) {
+        Result::Ok(resp) => {
+            match parse_initialize_response(&resp) {
+                Result::Err(e) => { assert(e == "init failed (code -32603)") },
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 6. completion（数组 / {items} / textEdit 回退）。
+    let comp1 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"label\":\"println\",\"kind\":3,\"detail\":\"fn\",\"insertText\":\"println\"},{\"label\":\"push\",\"textEdit\":{\"newText\":\"push(1)\"}}]}"
+    match parse(comp1) {
+        Result::Ok(resp) => {
+            match parse_completion_response(&resp) {
+                Result::Ok(items) => {
+                    assert(items.len() == 2usize)
+                    assert(items[0usize].label == "println")
+                    assert(items[0usize].detail == "fn")
+                    assert(items[0usize].kind == 3i64)
+                    assert(items[1usize].insert_text == "push(1)")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let comp2 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"var\",\"kind\":6}]}}"
+    match parse(comp2) {
+        Result::Ok(resp) => {
+            match parse_completion_response(&resp) {
+                Result::Ok(items) => {
+                    assert(items.len() == 1usize)
+                    assert(items[0usize].label == "var")
+                    assert(items[0usize].insert_text == "var")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 7. hover：字符串 / {value} / 数组。
+    let hov1 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":\"fn main()\"}"
+    let hov2 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"contents\":[{\"kind\":\"markdown\",\"value\":\"aaa\"},\"bbb\"]}}"
+    let hov3 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null}"
+    match parse(hov1) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t == "fn main()") },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse(hov2) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t == "aaa\nbbb") },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    match parse(hov3) {
+        Result::Ok(resp) => {
+            match parse_hover_response(&resp) {
+                Result::Ok(t) => { assert(t.len() == 0) },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 8. definition：单 Location 与 LocationLink 数组，URI 解码为路径。
+    let def1 = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"uri\":\"file:///tmp/a%20b.lx\",\"range\":{\"start\":{\"line\":3,\"character\":2},\"end\":{\"line\":3,\"character\":8}}}}"
+    match parse(def1) {
+        Result::Ok(resp) => {
+            match parse_definition_response(&resp) {
+                Result::Ok(locs) => {
+                    assert(locs.len() == 1usize)
+                    assert(locs[0usize].path == "/tmp/a b.lx")
+                    assert(locs[0usize].range.start.line == 3i64)
+                    assert(locs[0usize].range.end.character == 8i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let def2 = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[{\"targetUri\":\"file:///tmp/lib.lx\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":9}}}]}"
+    match parse(def2) {
+        Result::Ok(resp) => {
+            match parse_definition_response(&resp) {
+                Result::Ok(locs) => {
+                    assert(locs.len() == 1usize)
+                    assert(locs[0usize].path == "/tmp/lib.lx")
+                    assert(locs[0usize].range.start.character == 5i64)
+                    assert(locs[0usize].range.end.character == 9i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 9. rename：changes 与 documentChanges 两种 WorkspaceEdit 形态。
+    let ren1 = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"changes\":{\"file:///tmp/a%20b.lx\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"bar\"}]}}}"
+    match parse(ren1) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Ok(files) => {
+                    assert(files.len() == 1usize)
+                    assert(files[0usize].path == "/tmp/a b.lx")
+                    assert(files[0usize].edits.len() == 1usize)
+                    assert(files[0usize].edits[0usize].new_text == "bar")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let ren2 = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///tmp/b.lx\",\"version\":2},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":1},\"end\":{\"line\":1,\"character\":2}},\"newText\":\"x\"},{\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":1}},\"newText\":\"y\"}]}]}}"
+    match parse(ren2) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Ok(files) => {
+                    assert(files.len() == 1usize)
+                    assert(files[0usize].path == "/tmp/b.lx")
+                    assert(files[0usize].edits.len() == 2usize)
+                    assert(files[0usize].edits[1usize].new_text == "y")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let ren_null = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":null}"
+    match parse(ren_null) {
+        Result::Ok(resp) => {
+            match parse_rename_response(&resp) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 10. formatting：TextEdit 数组 / null / 非法类型。
+    let fmt1 = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":4}},\"newText\":\"    \"}]}"
+    match parse(fmt1) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Ok(edits) => {
+                    assert(edits.len() == 1usize)
+                    assert(edits[0usize].new_text == "    ")
+                    assert(edits[0usize].range.end.character == 4i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let fmt_null = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":null}"
+    match parse(fmt_null) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Ok(edits) => { assert(edits.len() == 0usize) },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let fmt_bad = "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":\"oops\"}"
+    match parse(fmt_bad) {
+        Result::Ok(resp) => {
+            match parse_formatting_response(&resp) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 11. codeAction：标题/kind/edit。
+    let ca1 = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":[{\"title\":\"Fix name\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\"file:///tmp/a.lx\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"v\"}]}}}]}"
+    match parse(ca1) {
+        Result::Ok(resp) => {
+            match parse_code_actions_response(&resp) {
+                Result::Ok(actions) => {
+                    assert(actions.len() == 1usize)
+                    assert(actions[0usize].title == "Fix name")
+                    assert(actions[0usize].kind == "quickfix")
+                    assert(actions[0usize].edits.len() == 1usize)
+                    assert(actions[0usize].edits[0usize].path == "/tmp/a.lx")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 12. publishDiagnostics 通知：code 数字/字符串、severity 缺省、格式化文本。
+    let diag_json = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///tmp/a.lx\",\"version\":5,\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":4}},\"severity\":2,\"code\":\"E1\",\"source\":\"lx\",\"message\":\"unused\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"code\":2339,\"message\":\"cannot find\"}]}}"
+    match parse(diag_json) {
+        Result::Ok(msg) => {
+            match parse_diagnostics_notification(&msg) {
+                Result::Ok(report) => {
+                    assert(report.uri == "file:///tmp/a.lx")
+                    assert(report.version == 5i64)
+                    assert(report.diagnostics.len() == 2usize)
+                    let d0 = report.diagnostics[0usize]
+                    let d1 = report.diagnostics[1usize]
+                    assert(d0.severity == 2i64)
+                    assert(d0.code == "E1")
+                    assert(d0.source == "lx")
+                    assert(d1.severity == 1i64)
+                    assert(d1.code == "2339")
+                    let text = format_diagnostic(&d0)
+                    assert(text.index_of("Warning") >= 0i64)
+                    assert(text.index_of("2:3") >= 0i64)
+                    assert(text.index_of("[lx] unused") >= 0i64)
+                },
+                Result::Err(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+    let wrong_note = "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{}}"
+    match parse(wrong_note) {
+        Result::Ok(msg) => {
+            match parse_diagnostics_notification(&msg) {
+                Result::Err(_) => {},
+                Result::Ok(_) => { assert(false) },
+            }
+        },
+        Result::Err(_) => { assert(false) },
+    }
+}
+
+fn check_lsp_stdio_transport() {
+    // `cat` 回显作为最简 stdio LSP 服务端：验证写入/读取/帧解析/关闭。
+    let spawned = lsp_spawn("cat")
+    match spawned {
+        Result::Ok(c0) => {
+            let mut client = c0
+            assert(!client.closed && !client.initialized)
+            let id = match client.send_request("textDocument/hover", hover_params("file:///tmp/a.lx", 0i64, 1i64)) {
+                Result::Ok(v) => { v },
+                Result::Err(_) => { assert(false); -1i64 },
+            }
+            assert(id == 1i64)
+            assert(client.next_id == 2i64)
+            match client.send_notification("custom/ping", Json::Object(Vec::new())) {
+                Result::Ok(_) => {},
+                Result::Err(_) => { assert(false) },
+            }
+            // 第一帧是请求回显，第二帧是通知回显。
+            let mut seen_req = false
+            let mut seen_note = false
+            let mut guard = 0usize
+            while guard < 8usize && (!seen_req || !seen_note) {
+                match client.poll_message(1000i32) {
+                    Result::Ok(Option::Some(msg)) => {
+                        if rpc_method(&msg) == "textDocument/hover" {
+                            assert(rpc_id(&msg).unwrap_or(-1i64) == 1i64)
+                            seen_req = true
+                        } else if rpc_method(&msg) == "custom/ping" {
+                            assert(rpc_id(&msg).is_none())
+                            seen_note = true
+                        }
+                    },
+                    Result::Ok(Option::None) => {},
+                    Result::Err(_) => {
+                        assert(false)
+                        break
+                    },
+                }
+                guard = guard + 1usize
+            }
+            assert(seen_req && seen_note)
+            client.close()
+            assert(client.closed && client.proc == null)
+            client.close()
+            match client.poll_message(1i32) {
+                Result::Err(_) => {},
+                _ => { assert(false) },
+            }
+        },
+        Result::Err(_) => {
+            // Windows 等无 POSIX 管道的平台：仅协议层测试，传输层跳过。
+        },
+    }
+
+    // 预写一帧 initialize 响应，客户端完成握手并读取能力。
+    let resp_payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"},\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"completionProvider\":{},\"hoverProvider\":true}}}"
+    let resp_frame = encode_message(resp_payload)
+    let init_file = "/tmp/linc_lsp_init_" + to_string(monotonic_ms() as i64) + ".dat"
+    match write_text(init_file, resp_frame) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let cmd = "cat \"" + init_file + "\"; exec sleep 5"
+    let init_spawned = lsp_spawn(cmd)
+    match init_spawned {
+        Result::Ok(c1) => {
+            let mut client = c1
+            let init_res = client.initialize_blocking("/tmp/ws", 2000i32)
+            match init_res {
+                Result::Ok(caps) => {
+                    assert(client.initialized)
+                    assert(caps.server_name == "fake")
+                    assert(caps.completion)
+                    assert(caps.hover)
+                    assert(!caps.definition)
+                    assert(caps.sync_kind == 1i64)
+                    assert(caps.open_close)
+                    assert(client.caps.server_name == "fake")
+                },
+                Result::Err(_) => { assert(false) },
+            }
+            client.close()
+            assert(client.closed)
+        },
+        Result::Err(_) => {},
+    }
+}
+
+fn check_lsp_editor_integration() {
+    // 文本编辑与 UTF-16 位置换算：代理对占 2 个 UTF-16 码元，范围按原文计算后从后往前应用。
+    let sample = "a😀b\ncd\n"
+    let pos = LspPosition { line: 0i64, character: 3i64 }
+    assert(lsp_byte_offset_of_position(sample, pos) == 5usize)
+    let mut edits: Vec<LspTextEdit> = Vec::new()
+    edits.push(LspTextEdit {
+        range: lsp_range(0i64, 0i64, 0i64, 1i64),
+        new_text: "X",
+    })
+    edits.push(LspTextEdit {
+        range: lsp_range(1i64, 1i64, 1i64, 2i64),
+        new_text: "Y",
+    })
+    let applied = lsp_apply_text_edits(sample, &edits)
+    assert(applied == "X😀b\ncY\n")
+
+    // POSIX 管道不可用（Windows stub）时跳过编辑器集成；协议层仍由前一函数覆盖。
+    let probe = lsp_spawn("cat")
+    match probe {
+        Result::Ok(c0) => {
+            let mut probe_client = c0
+            probe_client.close()
+        },
+        Result::Err(_) => { return },
+    }
+
+    let stamp = to_string(monotonic_ms() as i64)
+    let main_path = "/tmp/linc_lsp_ed_main_" + stamp + ".lx"
+    let target_path = "/tmp/linc_lsp_ed_target_" + stamp + ".lx"
+    match write_text(main_path, "abc\ndef\nghi\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    match write_text(target_path, "line0\n  target\nline2\n") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let cmd = "python3 packages/linc/examples/interaction_check/fake_lsp_server.py \"" + target_path + "\""
+    let mut ed = Editor::new(".")
+    match ed.open_file(main_path) {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let started = ed.lsp_start(cmd)
+    assert(started && ed.lsp_enabled)
+    assert(ed.lsp.caps.completion && ed.lsp.caps.hover && ed.lsp.caps.definition)
+    assert(ed.lsp.caps.rename && ed.lsp.caps.formatting && ed.lsp.caps.code_action)
+    assert(ed.lsp_docs.len() == 1usize && ed.lsp_docs[0].version == 1i64)
+
+    // didOpen 触发的诊断通知。
+    let mut got_diag = false
+    let mut guard = 0usize
+    while guard < 12usize && !got_diag {
+        let _ = ed.lsp_pump(500i64)
+        let ds = ed.active_diagnostics()
+        if ds.len() > 0usize {
+            got_diag = true
+        }
+        guard = guard + 1usize
+    }
+    assert(got_diag)
+    let ds0 = ed.active_diagnostics()
+    assert(ds0[0].message == "unused" && ds0[0].severity == 2i64)
+    assert(ed.diagnostic_severity_at(0usize) == 2i64)
+    assert(ed.diagnostic_severity_at(1usize) == 0i64)
+
+    // 编辑后同步 didChange 全文（版本递增），服务端随后推送两条诊断。
+    let _ = ed.insert_text("X")
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_docs[0].version == 2i64)
+    let _ = ed.lsp_pump(500i64)
+    let ds1 = ed.active_diagnostics()
+    assert(ds1.len() == 2usize)
+    assert(ds1[0].message == "changed" && ds1[0].severity == 1i64)
+    assert(ds1[1].message == "changed-later" && ds1[1].severity == 2i64)
+
+    // 诊断跳转：从光标位置找下一条 / 上一条，回绕并更新状态栏。
+    assert(ed.dispatch_action("lsp_next_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.docs[ed.workspace.active].selection.cursor.col == 0usize)
+    assert(ed.status == "Diagnostic 2/2: changed-later")
+    assert(ed.dispatch_action("lsp_next_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 0usize)
+    assert(ed.status == "Diagnostic 1/2: changed")
+    assert(ed.dispatch_action("lsp_prev_diagnostic"))
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status == "Diagnostic 2/2: changed-later")
+
+    // 诊断面板：打开列表、按文本过滤、选中后跳转到对应诊断。
+    assert(ed.dispatch_action("lsp_diagnostics"))
+    assert(ed.palette_kind == PALETTE_DIAGNOSTICS && ed.palette_items.len() == 2usize)
+    let diag_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(diag_bmp.width == 480i32)
+    assert(ed.palette_type_text("later"))
+    assert(ed.palette_items.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status.contains("Diagnostic 2/2: changed-later"))
+
+    // 保存触发 didSave。
+    assert(ed.save_active())
+    let _ = ed.lsp_pump(500i64)
+    let ds2 = ed.active_diagnostics()
+    assert(ds2.len() == 1usize && ds2[0].message == "saved" && ds2[0].severity == 2i64)
+
+    // 补全：快捷键请求、上下键选择第二项、Enter 接受。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    let popup_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(popup_bmp.width == 320i32)
+    assert(ed.key_down(false))
+    assert(ed.lsp_completion_index == 1usize)
+    assert(ed.key_enter())
+    assert(ed.docs[ed.workspace.active].text().starts_with("printXabc"))
+
+    // 悬浮显示：快捷键请求、Escape 关闭。
+    assert(ed.shortcut_ex(false, false, true, false, 'h'))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_hover.contains("fake") && ed.lsp_hover.contains("hover"))
+    let hover_bmp = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(hover_bmp.width == 320i32)
+    assert(ed.key_escape())
+    assert(ed.lsp_hover == "")
+
+    // 补全前缀过滤：弹层打开时键入字符只过滤候选，不回退到普通输入。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 0usize))
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('p'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('r'))
+    assert(ed.key_char('i'))
+    assert(ed.key_char('n'))
+    assert(ed.key_char('t'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_char('l'))
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.lsp_completions[0].label == "println")
+    assert(ed.key_enter())
+    assert(!ed.lsp_completion_open)
+    assert(ed.docs[ed.workspace.active].text().starts_with("printlnprintXabc"))
+    assert(ed.status == "Completion: println")
+
+    // 补全退格：缩短前缀时重新过滤，前缀为空则关闭弹层。
+    ed.docs[ed.workspace.active].set_caret(Position::new(0usize, 7usize))
+    assert(ed.shortcut_ex(false, false, true, false, ' '))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.key_backspace())
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 1usize)
+    assert(ed.key_backspace())
+    assert(ed.lsp_completion_open && ed.lsp_completions.len() == 2usize)
+    assert(ed.key_escape())
+    assert(!ed.lsp_completion_open)
+    assert(ed.docs[ed.workspace.active].text().starts_with("printprintXabc"))
+
+    // 格式化：快捷键触发全文编辑。
+    assert(ed.shortcut_ex(false, false, true, true, 'f'))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("// fmt\nprintprintXabc"))
+
+    // 代码动作：多个候选打开选择器，过滤后选中第二项应用。
+    assert(ed.shortcut_ex(false, false, true, false, '.'))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.palette_kind == PALETTE_CODE_ACTIONS && ed.palette_items.len() == 2usize)
+    let actions_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(actions_bmp.width == 480i32)
+    assert(ed.palette_type_text("fix"))
+    assert(ed.palette_items.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].text().starts_with("FIX// fmt\n"))
+    assert(ed.status.contains("Insert FIX"))
+
+    // 重命名：action 打开输入浮层，输入新名字后 Enter 提交跨文件 WorkspaceEdit。
+    assert(ed.dispatch_action("lsp_rename"))
+    assert(ed.palette_kind == PALETTE_RENAME && ed.palette_items.len() == 0usize)
+    assert(ed.palette_type_text("renamed"))
+    let rename_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(rename_bmp.width == 480i32)
+    assert(ed.key_enter())
+    assert(ed.palette_kind == PALETTE_NONE)
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.docs[ed.workspace.active].text().starts_with("renamed// fmt\n"))
+    match read_text(target_path) {
+        Result::Ok(target_text) => { assert(target_text.contains("  renamed")) },
+        Result::Err(_) => { assert(false) },
+    }
+
+    // 主动取消在途请求：快捷键触发。
+    assert(ed.dispatch_action("lsp_hover"))
+    assert(ed.lsp_pending.len() == 1usize)
+    assert(ed.shortcut_ex(false, false, true, false, '\\'))
+    assert(ed.lsp_pending.len() == 0usize && ed.status.contains("cancelled"))
+    let _ = ed.lsp_pump(500i64)
+
+    // 超时取消：服务端对第 3 行 hover 延迟 350ms，客户端 20ms 截止。
+    ed.docs[ed.workspace.active].set_caret(Position::new(2usize, 0usize))
+    ed.lsp_request_timeout_ms = 20i64
+    assert(ed.lsp_request_hover())
+    let wait_start = monotonic_ms() as i64
+    while (monotonic_ms() as i64) - wait_start < 40i64 {}
+    let _ = ed.lsp_tick()
+    assert(ed.lsp_pending.len() == 0usize && ed.status.contains("LSP timeout: hover"))
+    ed.lsp_request_timeout_ms = 5000i64
+
+    // 跳转定义：快捷键自动打开未加载的目标文件并定位到 UTF-16 位置（0 基 line1/char2）。
+    assert(ed.shortcut_ex(false, false, true, false, 'd'))
+    let _ = ed.lsp_wait_for_pending(3000i64)
+    assert(ed.docs[ed.workspace.active].path == target_path)
+    let cur = ed.docs[ed.workspace.active].selection.cursor
+    assert(cur.line == 1usize && cur.col == 2usize)
+    assert(ed.status.contains("Definition:"))
+
+    // 关闭目标标签：同步表移除并发送 didClose。
+    let _ = ed.close_active()
+    assert(ed.lsp_docs.len() == 1usize)
+
+    // 保存时格式化：开启 format_on_save 后保存触发 formatting，结果先写回文档再落盘。
+    ed.format_on_save = true
+    let before_fos = ed.docs[ed.workspace.active].text()
+    assert(before_fos.starts_with("renamed// fmt\n"))
+    assert(ed.save_active())
+    let _ = ed.lsp_wait_for_pending(3000i64)
+    let _ = ed.lsp_pump(300i64)
+    let after_fos = ed.docs[ed.workspace.active].text()
+    assert(after_fos.starts_with("// fmt\nrenamed// fmt\n"))
+    assert(ed.status.contains("Saved (formatted)"))
+    match read_text(main_path) {
+        Result::Ok(disk_text) => { assert(disk_text.starts_with("// fmt\nrenamed// fmt\n")) },
+        Result::Err(_) => { assert(false) },
+    }
+    ed.format_on_save = false
+
+    // 签名帮助：浮层展示签名/文档与活动参数，任意键关闭。
+    ed.docs[ed.workspace.active].set_caret(Position::new(1usize, 0usize))
+    assert(ed.dispatch_action("lsp_signature"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_signature.contains("fn greet(name: string, count: int)"))
+    assert(ed.lsp_signature.contains("▸ count: int — times"))
+    assert(ed.status == "LSP signature")
+    let sig_bmp = render_frame(&ed, 360.0f32, 220.0f32, 1.0f32)
+    assert(sig_bmp.width == 360i32)
+    assert(ed.key_escape())
+    assert(ed.lsp_signature == "")
+
+    // 文档符号：层级展平、面板过滤后跳转。
+    assert(ed.dispatch_action("lsp_document_symbols"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.palette_kind == PALETTE_SYMBOLS && !ed.lsp_symbol_workspace)
+    assert(ed.lsp_symbol_all.len() == 3usize && ed.palette_items.len() == 3usize)
+    let sym_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(sym_bmp.width == 480i32)
+    assert(ed.palette_type_text("beta"))
+    assert(ed.palette_items.len() == 1usize && ed.lsp_symbol_entries.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].path == main_path)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 2usize)
+    assert(ed.status == "Symbol: Beta")
+
+    // 工作区符号：请求后填充面板，过滤后跨文件跳转到目标文件。
+    assert(ed.dispatch_action("lsp_workspace_symbols"))
+    assert(ed.palette_kind == PALETTE_SYMBOLS && ed.lsp_symbol_workspace)
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_symbol_all.len() == 2usize && ed.palette_items.len() == 2usize)
+    assert(ed.palette_type_text("target"))
+    assert(ed.palette_items.len() == 1usize && ed.lsp_symbol_entries.len() == 1usize)
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE)
+    assert(ed.docs[ed.workspace.active].path == target_path)
+    assert(ed.docs[ed.workspace.active].selection.cursor.line == 1usize)
+    assert(ed.docs[ed.workspace.active].selection.cursor.col == 2usize)
+    assert(ed.status == "Symbol: target_symbol")
+    let _ = ed.close_active()
+    assert(ed.docs[ed.workspace.active].path == main_path)
+
+    // inlay hints：请求缓存并在视图渲染，再切换一次关闭清空。
+    assert(ed.dispatch_action("lsp_inlay_hints"))
+    let _ = ed.lsp_wait_for_pending(2000i64)
+    assert(ed.lsp_inlays_enabled && ed.lsp_inlay_hints.len() == 2usize)
+    assert(ed.lsp_inlay_hints[0].label == " : str" && ed.lsp_inlay_hints[1].label == "n=int")
+    assert(ed.status == "Inlay hints: 2")
+    let inlay_bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(inlay_bmp.width == 480i32)
+    assert(ed.dispatch_action("lsp_inlay_hints"))
+    assert(!ed.lsp_inlays_enabled && ed.lsp_inlay_hints.len() == 0usize)
+    assert(ed.status == "Inlay hints: off")
+
+    ed.lsp_stop(true)
+    assert(!ed.lsp_enabled && ed.lsp.closed)
+}
+
+fn check_git_integration() {
+    // 纯解析：分支/ahead/behind、暂存/未暂存/冲突/未跟踪/重命名与摘要。
+    let sample = "## main...origin/main [ahead 2, behind 1]\nM  a.lx\n M b.lx\nMM c.lx\n?? d.lx\nUU e.lx\nR  old.lx -> new.lx\n"
+    let st = parse_git_status(sample)
+    assert(st.available && st.branch == "main" && st.ahead == 2i64 && st.behind == 1i64)
+    assert(st.files.len() == 6usize)
+    assert(st.files[0].staged && !st.files[0].unstaged && !st.files[0].conflicted)
+    assert(!st.files[1].staged && st.files[1].unstaged)
+    assert(st.files[2].staged && st.files[2].unstaged)
+    assert(!st.files[3].staged && st.files[3].unstaged && st.files[3].path == "d.lx")
+    assert(st.files[4].conflicted && !st.files[4].staged)
+    assert(st.files[5].path == "new.lx" && st.files[5].staged)
+    assert(git_staged_count(&st) == 3i64)
+    assert(git_status_summary(&st) == "git main +3 ~3 !1 ↑2 ↓1")
+
+    // 差异行与冲突标记辅助函数。
+    let dl = git_diff_lines("\n@@ -1 +1 @@\n-old\n+new\n")
+    assert(dl.len() == 3usize && dl[0] == "@@ -1 +1 @@" && dl[1] == "-old" && dl[2] == "+new")
+    assert(is_conflict_marker_line("<<<<<<< HEAD"))
+    assert(is_conflict_marker_line("======="))
+    assert(!is_conflict_marker_line("======= 文本"))
+    assert(count_conflict_markers("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n") == 3i64)
+
+    // 真实临时仓库：状态、差异、暂存、提交、历史与冲突渲染。
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/linc_git_check_" + stamp
+    match run_shell("mkdir -p '" + tmp + "'; echo __LINC_EXIT__$?") {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let _ = write_text(tmp + "/a.lx", "one\ntwo\n")
+    let init_cmd = "cd '" + tmp + "' && git init -q && git config user.name linc && git config user.email linc@example.com && git add a.lx && git commit -q -m init; echo __LINC_EXIT__$?"
+    match run_shell(init_cmd) {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let mut ed = Editor::new(tmp)
+    assert(ed.git.available && ed.git.branch.len() > 0usize)
+    assert(ed.open_file(tmp + "/a.lx").is_ok())
+    let _ = write_text(tmp + "/a.lx", "one\ntwo\nthree\n")
+    assert(ed.dispatch_action("git_status"))
+    assert(ed.palette_kind == PALETTE_GIT_STATUS && ed.palette_items.len() == 1usize)
+    assert(ed.git_status_entries[0].path == "a.lx")
+    let _ = ed.key_escape()
+    assert(ed.dispatch_action("git_diff"))
+    assert(ed.palette_kind == PALETTE_GIT_DIFF && ed.git_diff_lines.len() > 0usize)
+    let mut has_added = false
+    let mut i = 0usize
+    while i < ed.git_diff_lines.len() {
+        if ed.git_diff_lines[i].contains("three") {
+            has_added = true
+        }
+        i = i + 1usize
+    }
+    assert(has_added)
+    let _ = ed.key_escape()
+    assert(ed.dispatch_action("git_stage"))
+    assert(git_staged_count(&ed.git) == 1i64)
+    assert(ed.dispatch_action("git_commit"))
+    assert(ed.palette_kind == PALETTE_COMMIT)
+    assert(ed.palette_type_text("second"))
+    assert(ed.palette_accept())
+    assert(ed.palette_kind == PALETTE_NONE && git_staged_count(&ed.git) == 0i64)
+    assert(ed.status == "Committed: second")
+    assert(ed.dispatch_action("git_history"))
+    assert(ed.palette_kind == PALETTE_GIT_HISTORY && ed.palette_items.len() == 2usize)
+    let _ = ed.key_escape()
+    let conflict_text = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n"
+    let _ = ed.open_text(tmp + "/conf.lx", conflict_text)
+    let cbmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(cbmp.width == 480i32)
+    match run_shell("rm -rf '" + tmp + "'") {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+}
+
+fn zip_push16(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+}
+
+fn zip_push32(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255i64) as u8)
+    v.push(((x >> 8) & 255i64) as u8)
+    v.push(((x >> 16) & 255i64) as u8)
+    v.push(((x >> 24) & 255i64) as u8)
+}
+
+fn zip_append(dst: &mut Vec<u8>, src: &[u8]) {
+    let mut i = 0usize
+    while i < src.len() {
+        dst.push(src[i])
+        i = i + 1usize
+    }
+}
+
+fn zip_single_entry(name: str, data: &[u8], method: i64, uncomp_size: i64): Vec<u8> {
+    let nb: Vec<u8> = name.to_bytes()
+    let mut local: Vec<u8> = Vec::new()
+    local.push(80u8); local.push(75u8); local.push(3u8); local.push(4u8)
+    zip_push16(&mut local, 20i64)
+    zip_push16(&mut local, 0i64)
+    zip_push16(&mut local, method)
+    zip_push16(&mut local, 0i64)
+    zip_push16(&mut local, 0i64)
+    zip_push32(&mut local, 0i64)
+    zip_push32(&mut local, data.len() as i64)
+    zip_push32(&mut local, uncomp_size)
+    zip_push16(&mut local, nb.len() as i64)
+    zip_push16(&mut local, 0i64)
+    zip_append(&mut local, &nb[..])
+    zip_append(&mut local, data)
+    let mut central: Vec<u8> = Vec::new()
+    central.push(80u8); central.push(75u8); central.push(1u8); central.push(2u8)
+    zip_push16(&mut central, 20i64)
+    zip_push16(&mut central, 20i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, method)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_push32(&mut central, data.len() as i64)
+    zip_push32(&mut central, uncomp_size)
+    zip_push16(&mut central, nb.len() as i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push16(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_push32(&mut central, 0i64)
+    zip_append(&mut central, &nb[..])
+    let mut out: Vec<u8> = Vec::new()
+    zip_append(&mut out, &local[..])
+    zip_append(&mut out, &central[..])
+    out.push(80u8); out.push(75u8); out.push(5u8); out.push(6u8)
+    zip_push16(&mut out, 0i64)
+    zip_push16(&mut out, 0i64)
+    zip_push16(&mut out, 1i64)
+    zip_push16(&mut out, 1i64)
+    zip_push32(&mut out, central.len() as i64)
+    zip_push32(&mut out, local.len() as i64)
+    zip_push16(&mut out, 0i64)
+    return out
+}
+
+fn check_preview_integration() {
+    // 纯解析：Markdown 标题/列表/引用/代码/表格与行内标记去除。
+    let md = "# Title **one**\n\n## Sub\n\n- item **bold**\n\n> quote `code`\n\n```lx\nlet x = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"
+    let lines = parse_markdown(md)
+    let mut saw_h1 = false
+    let mut saw_h2 = false
+    let mut saw_list = false
+    let mut saw_quote = false
+    let mut saw_code = false
+    let mut saw_table = false
+    let mut i = 0usize
+    while i < lines.len() {
+        let ln = lines[i]
+        if ln.kind == PREVIEW_LINE_H1 {
+            saw_h1 = true
+            assert(ln.text == "Title one")
+        }
+        if ln.kind == PREVIEW_LINE_H2 {
+            saw_h2 = true
+            assert(ln.text == "Sub")
+        }
+        if ln.kind == PREVIEW_LINE_LIST {
+            saw_list = true
+            assert(ln.text.contains("item bold") && !ln.text.contains("**"))
+        }
+        if ln.kind == PREVIEW_LINE_QUOTE {
+            saw_quote = true
+            assert(ln.text.contains("quote code") && !ln.text.contains("`"))
+        }
+        if ln.kind == PREVIEW_LINE_CODE {
+            saw_code = true
+            assert(ln.text == "let x = 1")
+        }
+        if ln.kind == PREVIEW_LINE_TABLE_HEADER {
+            saw_table = true
+            assert(ln.text.contains("A") && ln.text.contains("B"))
+        }
+        i = i + 1usize
+    }
+    assert(saw_h1 && saw_h2 && saw_list && saw_quote && saw_code && saw_table)
+
+    // CSV 引号转义与表格预览行。
+    let rows = parse_csv_rows("name,note\n\"a,b\",\"he said \"\"hi\"\"\"\n", ',')
+    assert(rows.len() == 2usize)
+    assert(rows[0].len() == 2usize && rows[0][0] == "name")
+    assert(rows[1].len() == 2usize && rows[1][0] == "a,b")
+    assert(rows[1][1] == "he said \"hi\"")
+    let srows = spreadsheet_preview_lines("a\tb\n1\t2\n", '\t')
+    assert(srows.len() == 2usize && srows[0].kind == PREVIEW_LINE_TABLE_HEADER)
+
+    // HTML 安全边界：危险标签被识别并降级为纯文本摘要；实体与 UTF-8 保留。
+    let bad_html = "<html><body><p onclick=\"x\">Hi &amp; 世界</p><script>alert(1)</script></body></html>"
+    let reasons = html_unsafe_reasons(bad_html)
+    assert(reasons.len() >= 2usize)
+    let plain = html_strip_to_lines(bad_html)
+    assert(plain.len() == 1usize && plain[0] == "Hi & 世界")
+    let hlines = html_preview_lines(bad_html)
+    assert(hlines.len() >= 2usize && hlines[0].kind == PREVIEW_LINE_WARNING)
+    assert(html_unsafe_reasons("<p>safe</p>").len() == 0usize)
+
+    // SVG 安全性：静态图形通过，script/事件属性拒绝并输出警告。
+    assert(svg_is_safe("<svg width=\"10\" height=\"20\"><rect/></svg>"))
+    assert(!svg_is_safe("<svg onload=\"x\"><script>1</script></svg>"))
+    let svg_lines = svg_preview_lines("<svg width=\"10\" height=\"20\" onclick=\"x\"><rect/></svg>")
+    let mut has_warn = false
+    let mut j = 0usize
+    while j < svg_lines.len() {
+        if svg_lines[j].kind == PREVIEW_LINE_WARNING {
+            has_warn = true
+        }
+        j = j + 1usize
+    }
+    assert(has_warn)
+
+    // PDF/Office 元数据与 PNG 头解析。
+    let pdf_text = "%PDF-1.7\n1 0 obj /Type /Page 2 0 obj /Type /Pages /Count 2\n"
+    let pdf_data: Vec<u8> = pdf_text.to_bytes()
+    let plines = pdf_preview_lines(&pdf_data[..])
+    assert(plines.len() >= 2usize && plines[0].text.contains("PDF 1.7"))
+    // PDF 文本抽取：未压缩 content stream 的 Tj 字符串。
+    let pdf_text2 = "%PDF-1.4\n1 0 obj << /Length 44 >>\nstream\nBT /F1 12 Tf (Hello PDF) Tj ET\nendstream\nendobj\n"
+    let pdf_data2: Vec<u8> = pdf_text2.to_bytes()
+    let plines2 = pdf_preview_lines(&pdf_data2[..])
+    let mut pdf_saw_text = false
+    let mut pi = 0usize
+    while pi < plines2.len() {
+        if plines2[pi].text.contains("Hello PDF") {
+            pdf_saw_text = true
+        }
+        pi = pi + 1usize
+    }
+    assert(pdf_saw_text)
+    // Office docx：ZIP stored 条目与 raw deflate 条目均能抽取 XML 文本。
+    let docx_xml = "<w:document><w:body><w:p><w:t>Hello Office</w:t></w:p></w:body></w:document>"
+    let docx_xml_bytes: Vec<u8> = docx_xml.to_bytes()
+    let docx_zip = zip_single_entry("word/document.xml", &docx_xml_bytes[..], 0i64, docx_xml_bytes.len() as i64)
+    let odoc = build_preview("/tmp/a.docx", "", &docx_zip[..])
+    let mut office_saw_text = false
+    let mut oi = 0usize
+    while oi < odoc.lines.len() {
+        if odoc.lines[oi].text.contains("Hello Office") {
+            office_saw_text = true
+        }
+        oi = oi + 1usize
+    }
+    assert(office_saw_text)
+    assert(odoc.image_width > 0i64 && odoc.image_height > 0i64 && odoc.image_path.len() > 0usize)
+    let mut deflated: Vec<u8> = Vec::new()
+    deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8); deflated.push(201u8); deflated.push(79u8); deflated.push(46u8); deflated.push(205u8)
+    deflated.push(77u8); deflated.push(205u8); deflated.push(43u8); deflated.push(177u8); deflated.push(179u8); deflated.push(41u8); deflated.push(183u8); deflated.push(74u8)
+    deflated.push(202u8); deflated.push(79u8); deflated.push(169u8); deflated.push(4u8); deflated.push(209u8); deflated.push(5u8); deflated.push(32u8); deflated.push(162u8)
+    deflated.push(196u8); deflated.push(206u8); deflated.push(35u8); deflated.push(53u8); deflated.push(39u8); deflated.push(39u8); deflated.push(95u8); deflated.push(193u8)
+    deflated.push(63u8); deflated.push(45u8); deflated.push(45u8); deflated.push(51u8); deflated.push(57u8); deflated.push(213u8); deflated.push(70u8); deflated.push(31u8)
+    deflated.push(36u8); deflated.push(2u8); deflated.push(34u8); deflated.push(11u8); deflated.push(192u8); deflated.push(36u8); deflated.push(68u8); deflated.push(169u8)
+    deflated.push(62u8); deflated.push(146u8); deflated.push(126u8); deflated.push(0u8)
+    let docx_deflate = zip_single_entry("word/document.xml", &deflated[..], 8i64, docx_xml_bytes.len() as i64)
+    let odoc2 = build_preview("/tmp/b.docx", "", &docx_deflate[..])
+    let mut office_deflate_ok = false
+    let mut oi2 = 0usize
+    while oi2 < odoc2.lines.len() {
+        if odoc2.lines[oi2].text.contains("Hello Office") {
+            office_deflate_ok = true
+        }
+        oi2 = oi2 + 1usize
+    }
+    assert(office_deflate_ok)
+    let office = build_preview("/tmp/doc.docx", "", &pdf_data[..])
+    assert(office.kind == PREVIEW_OFFICE && office.lines.len() >= 2usize && office.warnings.len() > 0usize)
+    let mut png: Vec<u8> = Vec::new()
+    png.push(137u8)
+    png.push(80u8)
+    png.push(78u8)
+    png.push(71u8)
+    png.push(13u8)
+    png.push(10u8)
+    png.push(26u8)
+    png.push(10u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(13u8)
+    png.push(73u8)
+    png.push(72u8)
+    png.push(68u8)
+    png.push(82u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(3u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(0u8)
+    png.push(2u8)
+    assert(png_is_valid(&png[..]))
+    assert(png_dimensions(&png[..]).0 == 3i64 && png_dimensions(&png[..]).1 == 2i64)
+    let pdoc = build_preview("/tmp/x.png", "", &png[..])
+    assert(pdoc.kind == PREVIEW_IMAGE && pdoc.safe && pdoc.image_width == 3i64 && pdoc.image_height == 2i64)
+    // BMP/GIF 头识别与其余图片格式的告警路径。
+    let mut bmp: Vec<u8> = Vec::new()
+    bmp.push(66u8); bmp.push(77u8)
+    let mut bi = 2usize
+    while bi < 18usize { bmp.push(0u8); bi = bi + 1usize }
+    bmp.push(2u8); bmp.push(0u8); bmp.push(0u8); bmp.push(0u8)
+    bmp.push(2u8); bmp.push(0u8); bmp.push(0u8); bmp.push(0u8)
+    let bdoc = build_preview("/tmp/x.bmp", "", &bmp[..])
+    assert(bdoc.kind == PREVIEW_IMAGE && bdoc.safe && bdoc.image_width == 2i64 && bdoc.image_height == 2i64)
+    let mut gif: Vec<u8> = Vec::new()
+    gif.push(71u8); gif.push(73u8); gif.push(70u8); gif.push(56u8); gif.push(57u8); gif.push(97u8)
+    gif.push(2u8); gif.push(0u8); gif.push(2u8); gif.push(0u8); gif.push(0u8); gif.push(0u8); gif.push(0u8)
+    let gdoc = build_preview("/tmp/x.gif", "", &gif[..])
+    assert(gdoc.kind == PREVIEW_IMAGE && gdoc.safe && gdoc.image_width == 2i64 && gdoc.image_height == 2i64)
+    let mut jpg: Vec<u8> = Vec::new()
+    jpg.push(255u8); jpg.push(216u8); jpg.push(255u8); jpg.push(192u8)
+    jpg.push(0u8); jpg.push(11u8); jpg.push(8u8); jpg.push(0u8); jpg.push(2u8); jpg.push(0u8); jpg.push(2u8)
+    jpg.push(1u8); jpg.push(1u8); jpg.push(17u8); jpg.push(0u8)
+    let jdoc = build_preview("/tmp/x.jpg", "", &jpg[..])
+    assert(jdoc.kind == PREVIEW_IMAGE && jdoc.safe && jdoc.image_width == 2i64 && jdoc.image_height == 2i64)
+    let mut webp: Vec<u8> = Vec::new()
+    webp.push(82u8); webp.push(73u8); webp.push(70u8); webp.push(70u8)
+    let wdoc = build_preview("/tmp/x.webp", "", &webp[..])
+    assert(wdoc.kind == PREVIEW_IMAGE && !wdoc.safe && wdoc.warnings.len() > 0usize)
+    // 第五批：SVG 安全栅格化、PDF 矢量页栅格化、WebP VP8L 无损解码。
+    let svg_text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\" viewBox=\"0 0 4 4\"><rect width=\"4\" height=\"4\" fill=\"#ff0000\"/></svg>"
+    let svg_doc = build_preview("/tmp/ok.svg", "", &svg_text.to_bytes()[..])
+    assert(svg_doc.kind == PREVIEW_SVG && svg_doc.safe && svg_doc.image_width == 4i64 && svg_doc.image_height == 4i64 && svg_doc.image_path.len() > 0usize)
+    let pdf_vec = "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] >> endobj\n4 0 obj << /Length 60 >>\nstream\n1 0 0 rg 0 0 4 4 re f\nendstream\nendobj\n"
+    let pdf_vec_data: Vec<u8> = pdf_vec.to_bytes()
+    let pdf_doc = build_preview("/tmp/ok.pdf", "", &pdf_vec_data[..])
+    assert(pdf_doc.kind == PREVIEW_PDF && pdf_doc.safe && pdf_doc.image_width > 0i64 && pdf_doc.image_height > 0i64 && pdf_doc.image_path.len() > 0usize)
+    let webp_arr = [82u8, 73u8, 70u8, 70u8, 29u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 76u8, 17u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 0u8, 56u8, 192u8, 255u8, 1u8, 254u8, 15u8, 240u8, 223u8, 255u8, 2u8, 72u8, 45u8]
+    let mut webp_ok: Vec<u8> = Vec::new()
+    let mut wi = 0usize
+    while wi < webp_arr.len() { webp_ok.push(webp_arr[wi]); wi = wi + 1usize }
+    let webp_doc = build_preview("/tmp/ok.webp", "", &webp_ok[..])
+    assert(webp_doc.kind == PREVIEW_IMAGE && webp_doc.safe && webp_doc.image_width == 2i64 && webp_doc.image_height == 2i64)
+    // 第七批：动画 WebP 预览标注帧数并解码首帧（VP8L 2×2）。
+    let mut anim: Vec<u8> = Vec::new()
+    anim.push(82u8); anim.push(73u8); anim.push(70u8); anim.push(70u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(87u8); anim.push(69u8); anim.push(66u8); anim.push(80u8)
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(88u8)
+    anim.push(10u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(2u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8); anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(65u8); anim.push(78u8); anim.push(73u8); anim.push(77u8)
+    anim.push(6u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(65u8); anim.push(78u8); anim.push(77u8); anim.push(70u8)
+    anim.push(42u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    anim.push(1u8); anim.push(0u8); anim.push(0u8); anim.push(1u8); anim.push(0u8); anim.push(0u8)
+    anim.push(100u8); anim.push(0u8); anim.push(0u8); anim.push(2u8)
+    anim.push(86u8); anim.push(80u8); anim.push(56u8); anim.push(76u8)
+    anim.push(17u8); anim.push(0u8); anim.push(0u8); anim.push(0u8)
+    let mut api = 20usize
+    while api < 37usize { anim.push(webp_ok[api]); api = api + 1usize }
+    anim.push(0u8)
+    let a_start = anim.len() - 50usize
+    let mut ad = 0usize
+    while ad < 50usize { let ab = anim[a_start + ad]; anim.push(ab); ad = ad + 1usize }
+    let arl = (anim.len() as i64) - 8i64
+    anim[4usize] = (arl & 255i64) as u8
+    anim[5usize] = ((arl >> 8) & 255i64) as u8
+    anim[6usize] = ((arl >> 16) & 255i64) as u8
+    anim[7usize] = ((arl >> 24) & 255i64) as u8
+    let adoc = build_preview("/tmp/anim.webp", "", &anim[..])
+    let mut saw_anim = false
+    let mut ai = 0usize
+    while ai < adoc.lines.len() {
+        if adoc.lines[ai].text.contains("Animated WebP") { saw_anim = true }
+        ai = ai + 1usize
+    }
+    assert(adoc.kind == PREVIEW_IMAGE && saw_anim && adoc.image_width == 2i64 && adoc.image_height == 2i64 && adoc.image_path.len() > 0usize)
+    // 有损 VP8 WebP（4×4 纯红小帧，78 字节）：尺寸由 VP8 关键帧头解析，像素走 macOS ImageIO。
+    let lossy_arr = [82u8, 73u8, 70u8, 70u8, 70u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 32u8, 57u8, 0u8, 0u8, 0u8, 240u8, 2u8, 0u8, 157u8, 1u8, 42u8, 4u8, 0u8, 4u8, 0u8, 0u8, 71u8, 8u8, 133u8, 133u8, 136u8, 133u8, 132u8, 136u8, 2u8, 2u8, 2u8, 117u8, 170u8, 3u8, 248u8, 3u8, 250u8, 2u8, 92u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let mut lossy: Vec<u8> = Vec::new()
+    let mut li = 0usize
+    while li < lossy_arr.len() { lossy.push(lossy_arr[li]); li = li + 1usize }
+    let ldoc = build_preview("/tmp/lossy.webp", "", &lossy[..])
+    assert(ldoc.kind == PREVIEW_IMAGE && ldoc.image_width == 4i64 && ldoc.image_height == 4i64)
+    if ldoc.safe {
+        assert(ldoc.image_path.len() > 0usize)
+    } else {
+        assert(ldoc.warnings.len() > 0usize)
+    }
+    assert(preview_kind_for_path("a.md") == PREVIEW_MARKDOWN && preview_kind_for_path("a.svg") == PREVIEW_SVG)
+    assert(preview_kind_for_path("a.pdf") == PREVIEW_PDF && preview_kind_for_path("a.csv") == PREVIEW_SPREADSHEET)
+    assert(preview_kind_for_path("a.html") == PREVIEW_HTML)
+
+    // fileio::read_bytes 读取二进制。
+    let stamp = to_string(monotonic_ms() as i64)
+    let tmp = "/tmp/linc_preview_check_" + stamp
+    match run_shell("mkdir -p '" + tmp + "'; echo __LINC_EXIT__$?") {
+        Result::Ok(r) => assert(r.code == 0i64),
+        Result::Err(_) => assert(false),
+    }
+    let png_path = tmp + "/dot.png"
+    match write_bytes(png_path, &png[..]) {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+    match read_bytes(png_path) {
+        Result::Ok(b) => assert(b.len() == png.len() && b[0] == 137u8),
+        Result::Err(_) => assert(false),
+    }
+    let md_path = tmp + "/notes.md"
+    let _ = write_text(md_path, md)
+
+    // Editor 预览开关/刷新/切换与视图分栏命中边界。
+    let mut ed = Editor::new(tmp)
+    assert(ed.open_file(md_path).is_ok())
+    assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 0usize)
+    assert(ed.status.contains("Preview"))
+    assert(preview_pane_width(&ed, 960.0f32) >= 180.0f32 && preview_pane_width(&ed, 960.0f32) <= 360.0f32)
+    let vp_top = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 4.0f32
+    let right_x = 960.0f32 - 8.0f32
+    assert(preview_pane_width(&ed, 960.0f32) > 0.0f32)
+    match hit_test_in(&ed, right_x, vp_top, 960.0f32) {
+        HitTarget::None => assert(true),
+        _ => assert(false),
+    }
+    match editor_pos_at_in(&ed, right_x, vp_top, 960.0f32) {
+        Option::None => assert(true),
+        Option::Some(_) => assert(false),
+    }
+    let vbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(vbmp.width == 960i32 && vbmp.height == 600i32)
+    // 编辑后刷新预览。
+    assert(ed.insert_text("\n# Added\n"))
+    assert(ed.dispatch_action("preview_refresh"))
+    let mut has_added = false
+    let mut k = 0usize
+    while k < ed.preview_doc.lines.len() {
+        if ed.preview_doc.lines[k].text == "Added" {
+            has_added = true
+        }
+        k = k + 1usize
+    }
+    assert(has_added)
+
+    // PNG 文件预览（含图像组件渲染路径）与 HTML 不安全降级。
+    assert(ed.open_file(png_path).is_ok())
+    assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_IMAGE && ed.preview_doc.image_width == 3i64)
+    assert(ed.docs[ed.workspace.active].binary_preview)
+    assert(!ed.insert_text("x"))
+    assert(!ed.dispatch_action("save"))
+    let ibmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(ibmp.width == 960i32)
+    let html_path = tmp + "/bad.html"
+    let _ = write_text(html_path, bad_html)
+    assert(ed.open_file(html_path).is_ok())
+    assert(ed.preview_doc.kind == PREVIEW_HTML && !ed.preview_doc.safe && ed.preview_doc.warnings.len() >= 2usize)
+    let hbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
+    assert(hbmp.width == 960i32)
+    // 关闭预览并清理。
+    assert(ed.shortcut_ex(true, false, false, true, 'v'))
+    assert(!ed.preview_visible && preview_pane_width(&ed, 960.0f32) == 0.0f32)
+    match run_shell("rm -rf '" + tmp + "'") {
+        Result::Ok(_) => {},
+        Result::Err(_) => assert(false),
+    }
+}
+
+fn main() {
+    check_tabs()
+    check_editing_selection_clipboard()
+    check_find_scroll_sidebar()
+    check_click_and_scroll_edges()
+    check_mouse_hit_test()
+    check_keymap_text_modifiers()
+    check_scroll_and_clipboard_classification()
+    check_damage_redraw()
+    check_ime_composition()
+    check_palette()
+    check_theme_config()
+    check_keymap_table()
+    check_file_watch()
+    check_lsp_protocol()
+    check_lsp_stdio_transport()
+    check_lsp_editor_integration()
+    check_git_integration()
+    check_preview_integration()
+    println("interaction_check=ok")
+}

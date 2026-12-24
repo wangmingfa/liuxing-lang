@@ -1,0 +1,90 @@
+// Linc M7 真实 OpenSSH 验证：通过系统 ssh 子进程连接临时 sshd，走真实 SFTP v3
+// 协议验证连接、realpath、stat、目录列表、读写、mkdir/rename/remove 与远端文件监视。
+// 由同目录的 real_ssh_check.sh 启动临时 sshd 并传入包装 ssh 程序与目标路径。
+// 成功只输出 real_ssh_check=ok。
+
+use linc::remote::remote_connect
+use linc::remote::sftp_disconnect
+use linc::remote::sftp_list_dir
+use linc::remote::sftp_mkdir
+use linc::remote::sftp_new
+use linc::remote::sftp_read_text
+use linc::remote::sftp_remove
+use linc::remote::sftp_rename
+use linc::remote::sftp_stat
+use linc::remote::sftp_write_text
+use linc::watcher::remote_file_stamp
+use linc::watcher::remote_tree_changed
+use linc::watcher::remote_tree_signature
+use linc::watcher::reset_remote_watcher
+use linc::watcher::same_stamp
+use linc::watcher::watcher_new
+
+fn main() {
+    let argv = args()
+    assert(argv.len() >= 2usize)
+    let prog = argv[0] + ""
+    let target = argv[1] + ""
+    let mut c = sftp_new()
+    let connected = remote_connect(&mut c, target, prog)
+    if !connected {
+        let err = c.last_error
+        println("real_ssh_connect_error=" + err)
+        assert(false)
+    }
+    assert(c.connected)
+    let root = c.root
+    assert(root.len() > 0)
+
+    assert(sftp_write_text(&mut c, root + "/real.txt", "real openssh\n").is_ok())
+    match sftp_stat(&mut c, root + "/real.txt", true) {
+        Result::Ok(st) => {
+            assert(st.is_file)
+            assert(st.size == 13i64)
+        },
+        Result::Err(e) => {
+            println("real_ssh_stat_error=" + e)
+            assert(false)
+        },
+    }
+    let entries = match sftp_list_dir(&mut c, root) {
+        Result::Ok(v) => v,
+        Result::Err(e) => {
+            println("real_ssh_list_error=" + e)
+            Vec::new()
+        },
+    }
+    let mut seen = false
+    let mut i = 0usize
+    while i < entries.len() {
+        if entries[i].name == "real.txt" {
+            seen = true
+        }
+        i = i + 1usize
+    }
+    assert(seen)
+    assert(sftp_read_text(&mut c, root + "/real.txt").unwrap_or("") == "real openssh\n")
+
+    assert(sftp_mkdir(&mut c, root + "/sub").is_ok())
+    assert(sftp_rename(&mut c, root + "/real.txt", root + "/sub/moved.txt").is_ok())
+    assert(sftp_read_text(&mut c, root + "/sub/moved.txt").unwrap_or("") == "real openssh\n")
+    assert(sftp_remove(&mut c, root + "/sub/moved.txt").is_ok())
+
+    // 远端文件监视使用同一条真实 SFTP 连接。
+    let mut w = watcher_new(".")
+    let mut paths: Vec<str> = Vec::new()
+    paths.push(root + "/watch.txt")
+    reset_remote_watcher(&mut w, &mut c, root, &paths)
+    assert(!remote_tree_changed(&mut w, &mut c, root))
+    let before = w.docs[0]
+    assert(sftp_write_text(&mut c, root + "/watch.txt", "watch\n").is_ok())
+    let after = remote_file_stamp(&mut c, root + "/watch.txt")
+    assert(after.exists)
+    assert(!same_stamp(&before, &after))
+    assert(remote_tree_changed(&mut w, &mut c, root))
+    assert(remote_tree_signature(&mut c, root).len() >= 2usize)
+
+    sftp_disconnect(&mut c)
+    assert(c.disconnected)
+    println("real_ssh_check=ok")
+}
