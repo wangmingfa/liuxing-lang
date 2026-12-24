@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| bench-compare 对比表非 Lx 列 ±X% 左对齐（按语言列先对齐耗时子列，再让百分比从固定起点左对齐） | doubao-agent | `fix/bench-table-pct-align` | 12-24 | `bench-compare.sh`、`.agents/TASKS.md` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
@@ -97,6 +96,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| bench-compare 对比表非 Lx 列百分比左对齐：每语言列先按最大耗时宽度补齐，±X% 从固定起点左对齐（着色/纯文本一致） | doubao-agent | `fix/bench-table-pct-align` | 12-24 | `051fda4` |
 | Go/MoonBit benchmark 补充 + bench-compare 多语言对比表：Go 1.27.5 安装、Go/MoonBit 同名 12 项同协议基准、四方对比表去掉相对列改为「耗时 ±X%」四色着色（绿/青/黄/红）、PROGRESS 246 | doubao-agent | `feat/bench-go-moonbit` | 12-24 | `4d93f1c` |
 | benchmark 根因优化四步（基准口径对齐；热循环放宽空帧去每轮 GC scope/状态机；Vec i64/str C 级单态化排序 + join 单次分配 + JSON builder；str memchr/split/JSON parse 快路径 + GC 分配单线程 fast path；PROGRESS 245） | doubao-agent | `perf/bench-root-causes` | 12-24 | `0f6cbe0` |
 | DSL 空片段上下文推断（`ui` 与配置 xml fragment 空片段展开为无标注 `Vec::new()`，上下文推断 `Vec<T>`，无上下文 sema 报 `LX0252`；Fn/Ctor spread 仍按设计不支持） | wangmingfa | `feat/dsl-empty-fragment` | 12-24 | `fbca07d` |
