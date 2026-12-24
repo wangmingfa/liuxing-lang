@@ -3,6 +3,15 @@
 // 长标签换行、列表行单行省略、行高设置、行数限制、换行对齐、按需帧计时、
 // 焦点检查器历史与原因、检查器绘制与关闭覆盖。
 
+use @bitmap::Bitmap
+use @bitmap::bitmap_to_rgb
+use @color::Color
+use @damage::bitmap_damage_rect
+use @paint::painter_fill_rect
+use @paint::render_widget
+use @theme::Theme
+use @widget::Widget
+
 fn copy_strs_api(src: &Vec<str>): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     let mut i = 0usize
@@ -21,13 +30,6 @@ fn copy_i64s_api(src: &Vec<i64>): Vec<i64> {
         i = i + 1usize
     }
     return out
-}
-
-fn abs_f_api(v: f64): f64 {
-    if v < 0.0 {
-        return -v
-    }
-    return v
 }
 
 /// 条件标签不抢输入焦点：控件 id 按种类计数，前面多出的文字不改变输入框的 id。
@@ -161,6 +163,32 @@ impl KeyedFocusState {
     }
 }
 
+let mut canvas_record_value: f32 = 0.0f32
+
+fn canvas_record_bg(): Color {
+    return Color::from_u8(0x10u8, 0x14u8, 0x18u8, 255u8)
+}
+
+/// `Widget::canvas` 的 `on_paint` 回调：先铺背景，再按当前值填绿色进度。
+fn canvas_record_paint() {
+    painter_fill_rect(0.0f32, 0.0f32, 560.0f32, 100.0f32, canvas_record_bg())
+    let filled_w = 560.0f32 * canvas_record_value
+    if filled_w > 0.0f32 {
+        painter_fill_rect(0.0f32, 0.0f32, filled_w, 100.0f32, Color::from_u8(0u8, 255u8, 0u8, 255u8))
+    }
+}
+
+/// 用真实 `Widget::canvas` + `on_paint` + `render_widget` 渲染 600×140 窗口（画布位于 (20,20)）。
+fn render_canvas_record(value: f64): Bitmap {
+    canvas_record_value = value as f32
+    let canvas = Widget::canvas(560.0f32, 100.0f32).on_paint(canvas_record_paint)
+    let mut children: Vec<Widget> = Vec::new()
+    children.push(canvas)
+    let root = Widget::column(0.0f32, 20.0f32, children)
+    let theme = Theme::light()
+    return render_widget(&root, 600.0f32, 140.0f32, canvas_record_bg(), &theme, 1.0f32)
+}
+
 /// 画布记录绘制与未变跳过状态。
 pub struct CanvasRecordState {
     value: f64,
@@ -170,6 +198,8 @@ pub struct CanvasRecordState {
     last_value: f64,
     last_repaint: bool,
     damaged: f64,
+    bmp: Bitmap,
+    renders: i64,
 }
 
 /// 新建画布记录状态。
@@ -182,6 +212,8 @@ pub fn new_canvas_record_state(value: f64): CanvasRecordState {
         last_value: value,
         last_repaint: false,
         damaged: 0.0,
+        bmp: Bitmap::filled(1, 1, canvas_record_bg()),
+        renders: 0i64,
     }
 }
 
@@ -189,7 +221,7 @@ impl CanvasRecordState {
     fn frame(&mut self, value: f64) {
         self.frames = self.frames + 1i64
         if self.frames == 1i64 {
-            // 第一帧先记录布局尺寸，再记录实际尺寸。
+            // 第一帧先记录布局尺寸，再记录实际尺寸，并真实渲染一次。
             self.sizes_w.push(0.0)
             self.sizes_h.push(0.0)
             self.sizes_w.push(560.0)
@@ -198,12 +230,26 @@ impl CanvasRecordState {
             self.value = value
             self.last_repaint = false
             self.damaged = 0.0
+            self.bmp = render_canvas_record(value)
+            self.renders = self.renders + 1i64
             return
         }
         let changed = value != self.last_value
         if changed {
-            self.damaged = 560.0 * 100.0 * abs_f_api(value - self.last_value)
+            // 值变化才重新渲染，并按真实位图差异包围矩形计脏区面积。
+            let next = render_canvas_record(value)
+            self.renders = self.renders + 1i64
+            match bitmap_damage_rect(&self.bmp, &next) {
+                Option::Some(r) => {
+                    self.damaged = (r.width * r.height) as f64
+                }
+                Option::None => {
+                    self.damaged = 0.0
+                }
+            }
+            self.bmp = next
         } else {
+            // 未变帧跳过重绘。
             self.damaged = 0.0
         }
         self.last_repaint = changed
@@ -231,31 +277,41 @@ impl CanvasRecordState {
         return self.damaged
     }
 
-    /// 画布在窗口 (20,20) 起 560×100；返回该像素颜色（无文本区域）。
+    /// 真实渲染次数（未变帧跳过重绘时不增加）。
+    fn render_count(&self): i64 {
+        return self.renders
+    }
+
+    /// 画布在窗口 (20,20) 起 560×100；返回真实渲染位图该像素颜色（无文本区域）。
     fn pixel(&self, x: i64, y: i64): i64 {
-        let cx = x - 20i64
-        let cy = y - 20i64
-        if cx >= 0i64 && cx < 560i64 && cy >= 0i64 && cy < 100i64 {
-            if (cx as f64) < 560.0 * self.value {
-                return 0x00ff00i64
-            }
-            return 0x101418i64
+        if x >= 0i64 && x < 600i64 && y >= 0i64 && y < 140i64 {
+            let rgb = bitmap_to_rgb(&self.bmp)
+            let idx = (y * 600i64 + x) as usize
+            return rgb[idx] as i64
         }
         return 0x101418i64
     }
 }
 
-/// 半透明画布混合：透明度小于 1 时 `opaque` 标记不起作用。
+/// 半透明画布混合：把红色按 `opacity` 真实合成到 `0x101418` 背景位图上；
+/// 透明度小于 1 时 `opaque` 标记不起作用，满不透明时 `opaque` 保留 cpui 的低位标记。
 pub fn faded_canvas_pixel(opacity: f64, opaque: bool): i64 {
-    let a = opacity
-    let r = 0x10 as f64 * (1.0 - a) + 255.0 * a
-    let g = 0x14 as f64 * (1.0 - a)
-    let b = 0x18 as f64 * (1.0 - a)
-    let mut extra = 0i64
-    if opacity >= 1.0 && opaque {
-        extra = 1i64
+    let a = if opacity < 0.0 {
+        0.0f64
+    } else if opacity > 1.0 {
+        1.0f64
+    } else {
+        opacity
     }
-    return ((r as i64) << 16) | ((g as i64) << 8) | (b as i64) | extra
+    let mut bmp = Bitmap::filled(1, 1, canvas_record_bg())
+    let alpha_u8 = (a * 255.0) as u8
+    bmp.blend_pixel(0, 0, Color::from_u8(255u8, 0u8, 0u8, alpha_u8), 1.0f32)
+    let rgb = bitmap_to_rgb(&bmp)
+    let mut v = rgb[0] as i64
+    if opacity >= 1.0 && opaque {
+        v = v | 1i64
+    }
+    return v
 }
 
 /// 长标签换行：换行后高度至少多两行（行高 = 字号 × 1.5 = 21）。

@@ -1115,6 +1115,12 @@
 //!   改走 `paint_bitmap_scaled` 的最近邻/面积平均采样并保持既有像素语义；
 //! - `examples/stage8_widgets/` 补充最近邻逐像素位置断言。
 
+//! 真实渲染接入阶段 3 画布记录真实化（设计稿 §7.184）：
+//! - `api.lx` 的 `CanvasRecordState` 改用 `Widget::canvas` + `on_paint` + `render_widget`
+//!   渲染真实位图，未变帧跳过重绘，值变化按 `bitmap_damage_rect` 计脏区面积；
+//! - `faded_canvas_pixel` 改用真实 `Bitmap::blend_pixel` 合成红色半透明像素；
+//! - `examples/stage8_api/` 补充渲染次数与半透明真实像素断言。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

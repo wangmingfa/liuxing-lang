@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| lxui 真实渲染接入-阶段 3 画布记录真实化：`api.lx` 的 `CanvasRecordState`/`faded_canvas_pixel` 改用真实 `Bitmap`/`paint` 路径 | wangmingfa | `feat/lxui-render-stage3` | 12-24 | `packages/lxui/api.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
@@ -38,7 +39,6 @@
 | --- | --- | --- | --- | --- |
 | P2 | Winc M7 剩余边界：Windows ConPTY 实机验证（代码已写，本机 macOS 未编译） | 中 | `packages/lxpf/ffi/platform.c` | 12-23 远端终端鼠标/尺寸与插件 OS 级沙箱（macOS sandbox-exec）已收口（`m7_mouse_check`/`m7_plugin_sandbox` 与 `winc.rs` 回归）；验收：Windows 上 ConPTY 跑通交互终端 |
 | P3 | Winc M6 预览富渲染剩余边界：PDF Type3/TrueType/CFF（Type1C、OTTO、CID-keyed CIDFontType0、Type2 全套曲线与 hintmask、实数与定点数）、Type0/CIDFontType2、软蒙版（Alpha/Luminosity、嵌套 Form、/BC、/TR 线性与任意指数、遮罩内图像 XObject）均已落地；仅剩非 macOS OCR 与已知简化边界 | 小 | `packages/lxui/pdf.lx`、`packages/lxpf/ocr.lx` | 12-23 第十四～二十一批收口；验收：pdf_demo 新增 PDF 回归全绿 |
-| P3 | lxui 真实渲染接入-阶段 3 画布记录真实化：`api.lx` 的 `CanvasRecordState`/`faded_canvas_pixel` 改用 `Widget::canvas`+`on_paint`+`render_widget` | 小 | `packages/lxui/api.lx`、`packages/lxui/paint.lx`、`crates/lx/tests/lxui.rs` | 验收：未变跳过重绘、半透明混合真实像素断言 |
 | P3 | lxui 真实渲染接入-阶段 4 并行条带真实化：`StripParallelState` 用真实 `Bitmap` 分条带并行光栅，与串行逐像素一致 | 中 | `packages/lxui/partial_parallel.lx`、`packages/lxui/raster.lx`、`crates/lx/tests/lxui.rs` | 验收：串行/并行像素一致；记录 lx 共享缓冲约束；依赖阶段 0 |
 | P3 | lxui 真实渲染接入-阶段 5 窗口端到端（可选）：最小窗口/离屏 `render_frame_cached`+`present_frame_rgba` 冒烟 | 中 | `packages/lxui/damage.lx`、`packages/lxpf/present.lx`、`crates/lx/tests/lxui.rs` | 验收：Winc 已覆盖主路径，按需补端到端像素/呈现回归 |
 | P2 | lxpf Linux/Windows 平台实现（GTK/Cairo 与 Win32/DirectWrite）：`packages/lxpf/ffi/platform.c` 非 `__APPLE__` 分支目前为 stub，需补齐窗口/事件/剪贴板/字体度量与光栅化等平台实现（本机仅 macOS，标记待办不做） | 大 | `packages/lxpf/ffi/platform.c`、`packages/lxpf/*.lx`、`packages/lxpf/lx.toml` | 12-22 用户指示：非 macOS 平台实现标记为待办任务、本机不做；验收：Linux/Windows 上 `lxpf` 平台 API 与 macOS 行为一致、对应测试通过 |

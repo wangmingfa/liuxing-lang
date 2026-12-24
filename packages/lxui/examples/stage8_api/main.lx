@@ -58,18 +58,25 @@ fn main() {
     check(canvas.sizes_len() == 2i64, "layout and real sizes")
     check(canvas.size_w(0i64) == 0.0 && canvas.size_h(0i64) == 0.0, "layout size")
     check(canvas.size_w(1i64) == 560.0 && canvas.size_h(1i64) == 100.0, "real size")
+    check(canvas.render_count() == 1i64, "first frame renders once")
     check(canvas.pixel(150i64, 100i64) == 0x00ff00i64, "filled at 50%")
     check(canvas.pixel(450i64, 100i64) == 0x101418i64, "background past 50%")
     canvas.frame(0.5)
     check(canvas.damaged() == 0.0, "unchanged frame damages nothing")
+    check(canvas.render_count() == 1i64, "unchanged frame skips repaint")
     canvas.frame(0.8)
     check(canvas.damaged() > 0.0 && canvas.damaged() < 600.0 * 400.0 * 0.4, "damaged area bounded")
+    check(canvas.render_count() == 2i64, "changed frame repaints once")
     check(canvas.pixel(450i64, 100i64) == 0x00ff00i64, "filled at 80%")
 
     // 4. 半透明画布混合，opaque 标记在透明度小于 1 时不起作用。
     check(faded_canvas_pixel(0.0, true) == faded_canvas_pixel(0.0, false), "hidden ignores opaque")
     check(faded_canvas_pixel(0.5, true) == faded_canvas_pixel(0.5, false), "faded ignores opaque")
     check(faded_canvas_pixel(1.0, true) != faded_canvas_pixel(1.0, false), "opaque matters when solid")
+    check(faded_canvas_pixel(0.0, false) == 0x101418i64, "hidden keeps background")
+    check(faded_canvas_pixel(0.5, false) == 0x870a0ci64, "half-blended real pixel")
+    check(faded_canvas_pixel(1.0, false) == 0xff0000i64, "solid blended pixel")
+    check(faded_canvas_pixel(1.0, true) == 0xff0001i64, "opaque solid marker kept")
 
     // 5. 长标签换行到容器宽度。
     let line = 14.0 * 1.5

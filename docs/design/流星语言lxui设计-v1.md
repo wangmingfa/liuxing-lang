@@ -2323,7 +2323,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1（已完成，见 §7.182） |
 | `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4 |
 | `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2（已完成，见 §7.183） |
-| `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3 |
+| `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3（已完成，见 §7.184） |
 
 - **格式适配**：`bitmap.lx` 新增 `bitmap_from_argb`（`0xAARRGGBB` 直线 alpha → 预乘 RGBA8）、`bitmap_from_rgb`（`0xRRGGBB` 不透明）、`bitmap_to_argb`、`bitmap_to_rgb`（预乘 RGBA8 → 直线/不透明 `u32`）、`bitmap_diff_count`（差异像素数，尺寸不同按较大面积计）、`bitmap_diff_rect`（差异包围矩形，尺寸不同按整张变化）；
 - **画布互转**：`partial_parallel.lx` 新增 `Canvas::to_bitmap(opaque)` 与 `canvas_from_bitmap(bmp, opaque)`，不透明画布走 `0xRRGGBB`、透明画布走 `0xAARRGGBB`；
@@ -2347,3 +2347,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **位图数据**：`BitmapData` 在保留 `0xRRGGBBAA` 像素打包（`pixel` 语义不变）的同时持有真实 `Bitmap`（`bitmap_from_rgba` 逐像素写入 `Color::from_u8` 预乘位图）；
 - **缩放**：`bitmap_draw_nearest` 走 `paint_bitmap_scaled(..., ImageScale::Nearest)`、`bitmap_draw_averaged` 走 `ImageScale::Area`，结果经 `bitmap_to_rgb` 转回 `0xRRGGBB`；`BitmapState::scaled_colors` 沿用最近邻真实路径；
 - **验证**：`examples/stage8_widgets/` 保留原有位图尺寸校验/未变不重绘/最近邻红绿分布/3→2 平均 `0x55`/4×4 棋盘 `0x80`/半透明红合成白底 `0xff7f7f`/滚动平均断言，并补充最近邻逐像素位置断言；`crates/lx/tests/lxui.rs::stage8_widgets_ports_cpui_widgets_assertions` 回归通过。
+
+### 7.184 真实渲染接入阶段 3 画布记录真实化（Widget::canvas + on_paint + render_widget / 未变跳过重绘）
+
+把 `api.lx` 的 `CanvasRecordState` 与 `faded_canvas_pixel` 从硬编码 `i64` 像素/公式改为真实 `Widget::canvas` + `on_paint` + `render_widget` 与真实 `Bitmap` 半透明合成：
+
+- **画布记录**：`CanvasRecordState` 持有真实渲染位图（600×140 窗口，画布在 `(20,20)` 起 560×100，`on_paint` 回调先铺 `0x101418` 背景再按当前值填绿色进度）；`pixel(x,y)` 读取真实位图像素（越界回退背景色）；
+- **未变跳过重绘**：首帧渲染一次（`repaint=false`、`damaged=0`）；值未变帧跳过 `render_widget` 且 `damaged=0`；值变化帧重新渲染并以 `bitmap_damage_rect` 的真实差异包围矩形面积计 `damaged`；新增 `render_count()` 供断言；
+- **半透明混合**：`faded_canvas_pixel` 在 1×1 真实位图上用 `blend_pixel` 把红色按 `opacity` 合成到 `0x101418` 背景，再经 `bitmap_to_rgb` 读回；`opaque` 仅在满不透明时保留低位标记，0.5 混合得 `0x870a0c`、满不透明得 `0xff0000`/`0xff0001`；
+- **验证**：`examples/stage8_api/` 保留原有 14 组断言，并补充首帧/未变/变化帧渲染次数、半透明真实像素值断言；`crates/lx/tests/lxui.rs::stage8_api_ports_cpui_api_assertions` 回归通过。
