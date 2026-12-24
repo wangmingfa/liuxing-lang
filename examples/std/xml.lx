@@ -1,0 +1,25 @@
+// core/xml.lx 示例：parse / serialize / escape_xml / unescape_xml。
+// 运行方式：lx run examples/std/xml.lx
+
+fn main() {
+    // 解析 XML
+    let xml_src = "<book title=\"lx\"><chapter num=\"1\">intro</chapter></book>"
+    match core::xml::parse(xml_src) {
+        Result::Ok(node) => {
+            println(node.name)                     // book
+            println(core::xml::serialize(&node))  // <book title="lx"><chapter num="1">intro</chapter></book>
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 转义与反转义
+    println(core::xml::escape_xml("<tag>&\"'"))    // &lt;tag&gt;&amp;&quot;&apos;
+    println(core::xml::unescape_xml("&lt;&gt;&amp;&quot;&apos;")) // <>&"'
+    println(core::xml::unescape_xml("&#65;"))       // A
+
+    // 自闭合标签
+    match core::xml::parse("<br/>") {
+        Result::Ok(node) => println(core::xml::serialize(&node)),  // <br/>
+        Result::Err(e) => println("err: " + e)
+    }
+}

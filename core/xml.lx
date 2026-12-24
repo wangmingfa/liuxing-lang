@@ -4,6 +4,10 @@
 // - 元素节点是 `XmlNode`，属性用 `Vec<(str, str)>` 保序保存；
 // - 子节点是 `Vec<XmlItem>`，元素与文本可区分；
 // - 不依赖 Map/解析器，纯数据、可遍历、可比较、可序列化。
+//
+// 运行时解析与序列化：`parse(s)` 把 XML 字符串解析为 `XmlNode`，
+// `serialize(node)` 把 `XmlNode` 序列化回字符串。
+// 转义：`escape_xml` / `unescape_xml` 处理五个基本实体。
 
 /// 元素节点或文本节点。
 pub enum XmlItem {
@@ -13,7 +17,373 @@ pub enum XmlItem {
 
 /// XML 元素：标签名、属性（保序）、子节点。
 pub struct XmlNode {
-    name: str,
-    attrs: Vec<(str, str)>,
-    children: Vec<XmlItem>
+    pub name: str,
+    pub attrs: Vec<(str, str)>,
+    pub children: Vec<XmlItem>
+}
+
+impl XmlNode {
+    /// 所有文本子节点拼接。
+    fn text(&self): str {
+        let mut out: str = ""
+        let n = self.children.len()
+        let mut i: usize = 0
+        while i < n {
+            match self.children[i] {
+                XmlItem::Text(s) => { out = out + s }
+                XmlItem::Element(_) => {}
+            }
+            i = i + 1
+        }
+        return out
+    }
+}
+
+// ---- 转义 ----
+
+// XML 特殊字符转义：& < > " '
+pub fn escape_xml(s: str): str {
+    let mut out: str = ""
+    let n = s.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        let b = s[i]
+        if b == b'&' {
+            out = out + "&amp;"
+        } else if b == b'<' {
+            out = out + "&lt;"
+        } else if b == b'>' {
+            out = out + "&gt;"
+        } else if b == b'"' {
+            out = out + "&quot;"
+        } else if b == b'\'' {
+            out = out + "&apos;"
+        } else {
+            out = out + to_string(b as char)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// 解码数字实体 &#65; / &#x41;，返回字符或空串
+fn decode_numeric_entity(entity: str): str {
+    let num_str = entity[1..]
+    let is_hex = num_str.len() >= 1 && (num_str[0] == b'x' || num_str[0] == b'X')
+    let code = parse_digits(entity, is_hex)
+    if code >= 0 && code <= 0x10FFFF {
+        return code_point_to_utf8(code as u32)
+    }
+    return entity
+}
+
+// 手动解析数字字符串为 i64（十进制或十六进制）
+fn parse_digits(entity: str, is_hex: bool): i64 {
+    let num_str = entity[1..]
+    let mut start: i64 = 0
+    if is_hex {
+        start = 1
+    }
+    let n = num_str.len() as i64
+    let mut i: i64 = start
+    let mut result: i64 = 0
+    while i < n {
+        let b = num_str[i]
+        let mut d: i64 = 0
+        if b >= b'0' && b <= b'9' {
+            d = (b - b'0') as i64
+        } else {
+            if b >= b'a' && b <= b'f' {
+                d = (b - b'a' + 10) as i64
+            } else {
+                if b >= b'A' && b <= b'F' {
+                    d = (b - b'A' + 10) as i64
+                } else {
+                    return -1
+                }
+            }
+        }
+        if is_hex {
+            result = result * 16 + d
+        } else {
+            result = result * 10 + d
+        }
+        i = i + 1
+    }
+    return result
+}
+
+// XML 实体解码：五个基本实体 + 数字实体 &#65; / &#x41;
+pub fn unescape_xml(s: str): str {
+    let mut out: str = ""
+    let n = s.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        if s[i] == b'&' {
+            let mut j: i64 = i + 1
+            while j < n && s[j] != b';' {
+                j = j + 1
+            }
+            if j < n {
+                let entity = s[(i + 1)..j]
+                if entity == "lt" {
+                    out = out + "<"
+                    i = j + 1
+                    continue
+                }
+                if entity == "gt" {
+                    out = out + ">"
+                    i = j + 1
+                    continue
+                }
+                if entity == "amp" {
+                    out = out + "&"
+                    i = j + 1
+                    continue
+                }
+                if entity == "quot" {
+                    out = out + "\""
+                    i = j + 1
+                    continue
+                }
+                if entity == "apos" {
+                    out = out + "'"
+                    i = j + 1
+                    continue
+                }
+                if entity.len() >= 2 && entity[0] == b'#' {
+                    out = out + decode_numeric_entity(entity)
+                    i = j + 1
+                    continue
+                }
+                out = out + s[i..=j]
+                i = j + 1
+                continue
+            }
+        }
+        out = out + to_string(s[i] as char)
+        i = i + 1
+    }
+    return out
+}
+
+// 码点转 UTF-8 字符串
+fn code_point_to_utf8(cp: u32): str {
+    if cp < 0x80 {
+        return to_string(cp as u8 as char)
+    }
+    if cp < 0x800 {
+        let b1 = (0xC0 | (cp >> 6)) as u8
+        let b2 = (0x80 | (cp & 0x3F)) as u8
+        return to_string(b1 as char) + to_string(b2 as char)
+    }
+    if cp < 0x10000 {
+        let b1 = (0xE0 | (cp >> 12)) as u8
+        let b2 = (0x80 | ((cp >> 6) & 0x3F)) as u8
+        let b3 = (0x80 | (cp & 0x3F)) as u8
+        return to_string(b1 as char) + to_string(b2 as char) + to_string(b3 as char)
+    }
+    let b1 = (0xF0 | (cp >> 18)) as u8
+    let b2 = (0x80 | ((cp >> 12) & 0x3F)) as u8
+    let b3 = (0x80 | ((cp >> 6) & 0x3F)) as u8
+    let b4 = (0x80 | (cp & 0x3F)) as u8
+    return to_string(b1 as char) + to_string(b2 as char) + to_string(b3 as char) + to_string(b4 as char)
+}
+
+// ---- 解析 ----
+
+// 解析 XML 字符串为 XmlNode。
+pub fn parse(s: str): Result<XmlNode, str> {
+    let mut pos: i64 = 0
+    let n = s.len() as i64
+    while pos < n && is_ws(s[pos]) {
+        pos = pos + 1
+    }
+    let result = parse_element(s, pos)
+    match result {
+        Option::Some((node, end_pos)) => {
+            let mut p = end_pos
+            while p < n && is_ws(s[p]) {
+                p = p + 1
+            }
+            if p != n {
+                return Result::Err("XML 尾部有多余内容")
+            }
+            return Result::Ok(node)
+        }
+        Option::None => {
+            return Result::Err("空 XML 文档或解析失败")
+        }
+    }
+}
+
+// 解析一个元素；返回 (XmlNode, 新 pos)。
+fn parse_element(s: str, pos: i64): Option<(XmlNode, i64)> {
+    let n = s.len() as i64
+    if pos >= n || s[pos] != b'<' {
+        return Option::None
+    }
+    let mut pos = pos + 1
+    let name_start = pos
+    while pos < n && !is_ws(s[pos]) && s[pos] != b'>' && s[pos] != b'/' {
+        pos = pos + 1
+    }
+    if pos == name_start {
+        return Option::None
+    }
+    let name = s[name_start..pos]
+    let mut attrs: Vec<(str, str)> = Vec::new()
+    while pos < n {
+        while pos < n && is_ws(s[pos]) {
+            pos = pos + 1
+        }
+        if pos >= n {
+            return Option::None
+        }
+        if s[pos] == b'>' {
+            pos = pos + 1
+            break
+        }
+        if s[pos] == b'/' && pos + 1 < n && s[pos + 1] == b'>' {
+            pos = pos + 2
+            return Option::Some((XmlNode { name: name, attrs: attrs, children: Vec::new() }, pos))
+        }
+        let attr_name_start = pos
+        while pos < n && s[pos] != b'=' && !is_ws(s[pos]) {
+            pos = pos + 1
+        }
+        if pos == attr_name_start || pos >= n || s[pos] != b'=' {
+            return Option::None
+        }
+        let attr_name = s[attr_name_start..pos]
+        pos = pos + 1
+        while pos < n && is_ws(s[pos]) {
+            pos = pos + 1
+        }
+        if pos >= n || (s[pos] != b'"' && s[pos] != b'\'') {
+            return Option::None
+        }
+        let quote = s[pos]
+        pos = pos + 1
+        let val_start = pos
+        while pos < n && s[pos] != quote {
+            pos = pos + 1
+        }
+        if pos >= n {
+            return Option::None
+        }
+        let val = unescape_xml(s[val_start..pos])
+        pos = pos + 1
+        attrs.push((attr_name, val))
+    }
+    let mut children: Vec<XmlItem> = Vec::new()
+    let preserve = attr_has_preserve(&attrs)
+    loop {
+        while pos < n && is_ws(s[pos]) {
+            pos = pos + 1
+        }
+        if pos >= n {
+            return Option::None
+        }
+        if s[pos] == b'<' {
+            if pos + 3 < n && s[pos + 1] == b'!' && s[pos + 2] == b'-' && s[pos + 3] == b'-' {
+                pos = pos + 4
+                while pos + 2 < n && !(s[pos] == b'-' && s[pos + 1] == b'-' && s[pos + 2] == b'>') {
+                    pos = pos + 1
+                }
+                if pos + 2 >= n {
+                    return Option::None
+                }
+                pos = pos + 3
+                continue
+            }
+            if pos + 1 < n && s[pos + 1] == b'/' {
+                pos = pos + 2
+                let close_start = pos
+                while pos < n && s[pos] != b'>' {
+                    pos = pos + 1
+                }
+                if pos >= n {
+                    return Option::None
+                }
+                let close_name = s[close_start..pos]
+                if close_name != name {
+                    return Option::None
+                }
+                pos = pos + 1
+                return Option::Some((XmlNode { name: name, attrs: attrs, children: children }, pos))
+            }
+            let child_result = parse_element(s, pos)
+            match child_result {
+                Option::Some((child_node, child_end)) => {
+                    children.push(XmlItem::Element(child_node))
+                    pos = child_end
+                }
+                Option::None => { return Option::None }
+            }
+        } else {
+            let text_start = pos
+            while pos < n && s[pos] != b'<' {
+                pos = pos + 1
+            }
+            let text = s[text_start..pos]
+            let trimmed = text.trim()
+            if !preserve && trimmed.len() == 0 {
+                continue
+            }
+            if !preserve {
+                children.push(XmlItem::Text(trimmed))
+            } else {
+                children.push(XmlItem::Text(text))
+            }
+        }
+    }
+}
+
+fn attr_has_preserve(attrs: &Vec<(str, str)>): bool {
+    let n = attrs.len()
+    let mut i: usize = 0
+    while i < n {
+        if attrs[i].0 == "xml:space" && attrs[i].1 == "preserve" {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn is_ws(b: u8): bool {
+    return b == b' ' || b == b'\t' || b == b'\n' || b == b'\r'
+}
+
+// ---- 序列化 ----
+
+pub fn serialize(node: &XmlNode): str {
+    return serialize_node(node)
+}
+
+fn serialize_node(node: &XmlNode): str {
+    let mut result: str = "<" + node.name
+    let n = node.attrs.len()
+    let mut i: usize = 0
+    while i < n {
+        result = result + " " + node.attrs[i].0 + "=\"" + escape_xml(node.attrs[i].1) + "\""
+        i = i + 1
+    }
+    let child_count = node.children.len()
+    if child_count == 0 {
+        result = result + "/>"
+        return result
+    }
+    result = result + ">"
+    let mut i: usize = 0
+    while i < child_count {
+        match node.children[i] {
+            XmlItem::Element(child) => { result = result + serialize_node(&child) }
+            XmlItem::Text(s) => { result = result + escape_xml(s) }
+        }
+        i = i + 1
+    }
+    result = result + "</" + node.name + ">"
+    return result
 }

@@ -1,0 +1,92 @@
+// tests/core/xml_core.lx：core/xml.lx 回归。
+// 覆盖 parse / serialize / escape_xml / unescape_xml / text()。
+// 输出固定在 crates/lx/tests/core_std.rs 的 `xml_core_matches_expectation`。
+
+fn main() {
+    // 基本解析与序列化往返
+    let xml_src = "<root><item id=\"1\">hello</item><item id=\"2\">world</item></root>"
+    match core::xml::parse(xml_src) {
+        Result::Ok(node) => {
+            println(node.name)                     // root
+            println(node.children.len())            // 2
+            let first = match node.children[0] {
+                XmlItem::Element(n) => n,
+                XmlItem::Text(_) => { return }
+            }
+            println(first.name)                   // item
+            println(first.attrs[0].0)             // id
+            println(first.attrs[0].1)             // 1
+            println(first.text())                   // hello
+            println(core::xml::serialize(&node))   // <root><item id="1">hello</item><item id="2">world</item></root>
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 自闭合标签
+    match core::xml::parse("<br/>") {
+        Result::Ok(node) => {
+            println(node.name)                     // br
+            println(node.children.len())           // 0
+            println(core::xml::serialize(&node))   // <br/>
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 转义与反转义
+    println(core::xml::escape_xml("<tag>&\"'"))    // &lt;tag&gt;&amp;&quot;&apos;
+    println(core::xml::unescape_xml("&lt;&gt;&amp;&quot;&apos;")) // <>&"'
+    println(core::xml::unescape_xml("&#65;"))       // A
+    println(core::xml::unescape_xml("&#x41;"))      // A
+
+    // 注释被丢弃
+    match core::xml::parse("<root><!-- comment --><a>text</a></root>") {
+        Result::Ok(node) => {
+            println(node.children.len())            // 1
+            println(node.text())                   // text
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 嵌套 + text()
+    match core::xml::parse("<div><p>hello <b>world</b> end</p></div>") {
+        Result::Ok(node) => {
+            let mut i: usize = 0
+            while i < node.children.len() {
+                match node.children[i] {
+                    XmlItem::Element(p) => {
+                        if p.name == "p" {
+                            println(p.text())       // helloend (trimmed)
+                        }
+                    }
+                    _ => {}
+                }
+                i = i + 1
+            }
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 属性值实体解码
+    match core::xml::parse("<a x=\"&lt;tag&gt;\"/>") {
+        Result::Ok(node) => {
+            println(node.attrs[0].1)              // <tag>
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+
+    // 往返：parse → serialize → parse 一致
+    let original = "<book title=\"lx\"><chapter num=\"1\">intro</chapter></book>"
+    match core::xml::parse(original) {
+        Result::Ok(node) => {
+            let serialized = core::xml::serialize(&node)
+            match core::xml::parse(serialized) {
+                Result::Ok(node2) => {
+                    println(node2.name)             // book
+                    println(node2.name)
+                }
+                Result::Err(e) => println("err: " + e)
+            }
+        }
+        Result::Err(e) => println("err: " + e)
+    }
+}

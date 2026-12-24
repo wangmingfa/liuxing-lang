@@ -43,7 +43,6 @@
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P2 | 标准库集合边角补齐：`Map` 的 `entry`/`from_entries`/`get_key_value`，`Set` 的 `is_superset`/`symmetric_difference`，`Vec` 的 `split_off`/`partition`/`resize`/`splice` | 中 | `core/map.lx`、`core/set.lx`、`core/vec.lx` | 12-24 标准库盘点新增；纯 lx 可落地；验收：与 Rust collections / Go slices 同名语义对齐 + 回归 |
-| P2 | 标准库 `core/xml.lx` 解析与序列化：现仅有 `XmlItem`/`XmlNode` 两个空数据结构，无任何解析/序列化 | 中 | `core/xml.lx` | 12-24 标准库盘点新增；对照 Go `encoding/xml`，先定属性/命名空间/转义口径；验收：XML 往返解析 + 转义与非法标签报错 |
 | P3 | 标准库时间与数学扩展：结构化时间/Duration/RFC3339，浮点 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp`，整数 `checked_*`/`wrapping_*`/`div_ceil`/`count_ones`/`leading_zeros`/`from_str_radix` | 大 | `core/time.lx`（新）、`core/math.lx`（新）、`crates/lx/src/{sema,codegen}.rs` | 12-24 标准库盘点新增；现仅 unix_sec/unix_ms/monotonic_*/utc_iso + abs/min/max/clamp/pow/sqrt/floor/ceil/powf；libm 三角/指数需内建，时间口径受「Unicode 排 v1 还是 v1.5」待决项影响；设计先行 |
 | P3 | 标准库正则/压缩/哈希/CSV：以 `packages/` 独立包提供，不进 `core/` | 大 | `packages/`（新包）、`packages/linc/search.lx` | 12-24 标准库盘点新增；对照 Go `regexp`/`compress`/`crypto`/`encoding/csv`，`linc/search.lx` 已有正则实用子集可提炼；建议拆成多轮独立任务，设计先行 |
 
@@ -94,6 +93,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 标准库 `core/xml.lx` 解析与序列化：`parse`/`serialize`/`escape_xml`/`unescape_xml` + `XmlNode.text()`；注册进 CORE_BASE；新增 xml_core.lx + core_std 20 项断言、examples/std/xml.lx、22.reference.md 同步 | WorkBuddy | `feat/std-xml` | 12-24 | `feat/std-xml`（已合入 main） |
 | 标准库 `core/fmt.lx`（简易格式化：`fmt_fixed`/`fmt_ns`/`pad_left`/`pad_right`/`json_quote`，替换 bench.lx 手写实现） | WorkBuddy | `feat/std-fmt` | 12-24 | `9069207` |
 | 标准库文件 I/O 扩展（`create_dir(_all)`/`remove_dir`/`remove_file`/`rename`/`copy_file`/`metadata`/`read_bytes`/`write_bytes`、`File::seek`/`flush`；新增 `file_mkdir`/`file_remove_*`/`file_rename`/`file_metadata`/`file_seek_fd`/`file_flush_fd` 内建与双平台实现；新增 `fileio_core.lx` + `fileio.rs` 回归、`examples/std/fileio.lx`、教程 §17.13） | wangmingfa | `feat/std-fileio` | 12-24 | `d0c6a97` |
 | 标准库 `core/path.lx`（公开 `join_path` 并让 file.lx 复用；`dirname`/`basename`/`extension`/`clean`/`is_absolute`，POSIX/Windows 分隔符、盘符/UNC 根、`.`/`..` 归一化；新增 `path_core.lx` + `path.rs` 回归、`examples/std/path.lx`、教程 §5.15） | wangmingfa | `feat/std-path` | 12-24 | `7d790a0` |

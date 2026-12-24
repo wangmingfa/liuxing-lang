@@ -447,7 +447,7 @@ const CORE_ROOT: &str = "core";
 /// `tests/doc_core_subset.rs` 会扫 core 源码里的 `core::x::` 引用，断言基础层闭包不变。
 pub const CORE_BASE: &[&str] = &[
     "str", "vec", "ord", "char", "map", "set", "ffi", "file", "bench", "option", "result",
-    "encoding", "path", "fmt",
+    "encoding", "path", "fmt", "xml",
 ];
 
 /// 序列化层：只有 `json` 章节的示例用到（`core/json.lx` 1974 行，占全量 32%）。

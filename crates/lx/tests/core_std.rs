@@ -3110,3 +3110,42 @@ hi
 "#;
     assert_eq!(stdout, want, "fmt_core 输出不符");
 }
+/// core/xml.lx 回归：parse / serialize / escape_xml / unescape_xml / text()。
+#[test]
+fn xml_core_matches_expectation() {
+    let entry = repo_root().join("tests/core/xml_core.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = r#"root
+2
+item
+id
+1
+hello
+<root><item id="1">hello</item><item id="2">world</item></root>
+br
+0
+<br/>
+&lt;tag&gt;&amp;&quot;&apos;
+<>&"'
+A
+A
+1
+
+helloend
+<tag>
+book
+book
+"#;
+    assert_eq!(stdout, want, "xml_core 输出不符");
+}
