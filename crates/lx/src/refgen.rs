@@ -546,6 +546,41 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
         doc: "字符串转浮点。",
     },
     BuiltinRow {
+        name: "to_u8",
+        sig: "s.to_u8(): u8",
+        doc: "字符串转无符号 8 位整数。",
+    },
+    BuiltinRow {
+        name: "to_u16",
+        sig: "s.to_u16(): u16",
+        doc: "字符串转无符号 16 位整数。",
+    },
+    BuiltinRow {
+        name: "to_u32",
+        sig: "s.to_u32(): u32",
+        doc: "字符串转无符号 32 位整数。",
+    },
+    BuiltinRow {
+        name: "to_u64",
+        sig: "s.to_u64(): u64",
+        doc: "字符串转无符号 64 位整数。",
+    },
+    BuiltinRow {
+        name: "to_f32",
+        sig: "s.to_f32(): f32",
+        doc: "字符串转 32 位浮点。",
+    },
+    BuiltinRow {
+        name: "to_bool",
+        sig: "s.to_bool(): bool",
+        doc: "字符串转布尔（只认 \"true\"/\"false\"）。",
+    },
+    BuiltinRow {
+        name: "to_hex",
+        sig: "s.to_hex(): i64",
+        doc: "十六进制字符串转整数（允许 0x 前缀）。",
+    },
+    BuiltinRow {
         name: "abs",
         sig: "x.abs(): T",
         doc: "绝对值（整数/浮点）。",

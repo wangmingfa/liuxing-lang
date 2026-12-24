@@ -400,8 +400,120 @@ impl str {
         return true
     }
 
-    // `repeat` 不在这里实现：它是原语层的内建方法（codegen 直接发 `lx_str_repeat`，一次分配 + memcpy，O(n)）。这里再写一个同名 impl 会盖住内建方法，把“一次分配”变成 n 次拼接的 O(n²) 分配风暴。
+    // `repeat` 不在这里实现：它是原语层的内建方法（codegen 直接发 `lx_str_repeat`，一次分配 + memcpy，O(n)）。这里再写一个同名 impl 会盖住内建方法，把"一次分配"变成 n 次拼接的 O(n²) 分配风暴。
     // 语义以 `lx_str_repeat` 为准：n <= 0 得空串。
+
+    // 替换前 n 次出现（Rust `replace` 不限次，这里限 n 次）。
+    // n == 0 直接返回原串；from 为空串直接返回原串（避免无限循环）。
+    fn replace_n(&self, from: str, to: str, n: usize): str {
+        let total = n as i64
+        if total <= 0 {
+            return self
+        }
+        let m = from.len() as i64
+        if m == 0 {
+            return self
+        }
+        let n_bytes = self.len() as i64
+        let mut out: str = ""
+        let mut pos: i64 = 0
+        let mut left: i64 = total
+        while pos <= n_bytes && left > 0 {
+            let rest = self[pos..n_bytes]
+            let j = core_index_of(rest, from)
+            if j < 0 {
+                out = out + rest
+                pos = n_bytes
+                break
+            }
+            out = out + self[pos..pos + j] + to
+            pos = pos + j + m
+            left = left - 1
+        }
+        if pos < n_bytes {
+            out = out + self[pos..n_bytes]
+        }
+        return out
+    }
+
+    // 左侧补 ch 到 len_chars 宽（按码点数，不是字节数）。
+    // 已够宽直接返回；ch 转成 UTF-8 字节后逐码点前置。
+    fn pad_left(&self, len: usize, ch: char): str {
+        let w = len as i64
+        let cur = self.len_chars() as i64
+        if cur >= w {
+            return self
+        }
+        let need = w - cur
+        let mut out: str = ""
+        let mut i: i64 = 0
+        while i < need {
+            out = out + to_string(ch)
+            i = i + 1
+        }
+        return out + self
+    }
+
+    // 右侧补 ch 到 len_chars 宽（按码点数，不是字节数）。
+    fn pad_right(&self, len: usize, ch: char): str {
+        let w = len as i64
+        let cur = self.len_chars() as i64
+        if cur >= w {
+            return self
+        }
+        let need = w - cur
+        let mut out: str = self
+        let mut i: i64 = 0
+        while i < need {
+            out = out + to_string(ch)
+            i = i + 1
+        }
+        return out
+    }
+
+    // 按 sep 切分但不在末尾产生空段（Rust `split_terminator` 语义）。
+    // "a,b,c,".split_terminator(",") → ["a","b","c"]（末尾空段被吞）。
+    // ",".split_terminator(",") → []（只有空段，全吞）。
+    fn split_terminator(&self, sep: str): Vec<str> {
+        let mut out: Vec<str> = Vec::new()
+        let n = self.len() as i64
+        let m = sep.len() as i64
+        if m == 0 {
+            // 空分隔符按码点切；空串得空数组
+            if n == 0 {
+                return out
+            }
+            let mut i: i64 = 0
+            while i < n {
+                let (_, step) = core_utf8_decode(self, i)
+                out.push(self[i..i + step])
+                i = i + step
+            }
+            return out
+        }
+        let mut i: i64 = 0
+        while i <= n {
+            let rest = self[i..n]
+            let j = core_index_of(rest, sep)
+            if j < 0 {
+                // 最后一段：空且已有前置段则吞掉（split_terminator 语义）
+                if rest.len() == 0 && !out.is_empty() {
+                    break
+                }
+                out.push(rest)
+                break
+            }
+            out.push(self[i..i + j])
+            i = i + j + m
+        }
+        // 末尾空段（仅出现在串以 sep 开头且只有空段时，如 ","）
+        let mut last = out.len()
+        while last > 0 && out[last - 1].len() == 0 {
+            let _ = out.pop()
+            last = out.len()
+        }
+        return out
+    }
 }
 
 // 解出一个码点，返回 (码点, 消耗字节数)；形状校验与内建 `lx_utf8_decode` 一致

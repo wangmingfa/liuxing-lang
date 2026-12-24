@@ -7000,6 +7000,7 @@ impl Codegen {
              #include <unistd.h>\n\
              #include <time.h>\n\
              #include <signal.h>\n\
+#include <float.h>\n\
              /* 同步 socket / TCP 客户端（core::net）：POSIX 头；Windows 在下面用 winsock */\n\
              #ifndef _WIN32\n\
              #include <stddef.h>\n\
@@ -7576,7 +7577,124 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  p[k] = '\\0';\n\
                  return (lx_str){ p, total };\n\
              }\n\
-             static uint8_t lx_str_at(lx_str s, int64_t i) {\n\
+             /* 字节数组 → UTF-8 字符串（`str::from_utf8`）。严格校验：非法 UTF-8 落 None。 */
+             static bool lx_str_from_utf8(const uint8_t *data, int64_t n, lx_str *out) {\n\
+                 int64_t i = 0;\n\
+                 while (i < n) {\n\
+                     uint8_t c = data[i];\n\
+                     if (c < 0x80) { i += 1; continue; }\n\
+                     int len = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 0;\n\
+                     if (len == 0 || i + len > n) return false;\n\
+                     if (c == 0xC0 || c == 0xC1) return false;\n\
+                     if (len == 2 && c > 0xDF) return false;\n\
+                     if (len == 3 && (c < 0xE0 || c > 0xEF)) return false;\n\
+                     if (len == 4 && (c < 0xF0 || c > 0xF4)) return false;\n\
+                     for (int k = 1; k < len; k += 1) {\n\
+                         uint8_t _b = data[i + k];\n\
+                     if (_b < 0x80 || _b > 0xBF) return false;\n\
+                     }\n\
+                     if (len == 2) {\n\
+                         uint16_t cp = ((uint16_t)(c & 0x1F) << 6) | (uint16_t)(data[i+1] & 0x3F);\n\
+                         if (cp < 0x80) return false;\n\
+                     } else if (len == 3) {\n\
+                         uint16_t cp = ((uint16_t)(c & 0x0F) << 12) | ((uint16_t)(data[i+1] & 0x3F) << 6) | (uint16_t)(data[i+2] & 0x3F);\n\
+                         if (cp < 0x800) return false;\n\
+                         if (cp >= 0xD800 && cp <= 0xDFFF) return false;\n\
+                     } else if (len == 4) {\n\
+                         uint32_t cp = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(data[i+1] & 0x3F) << 12) | ((uint32_t)(data[i+2] & 0x3F) << 6) | (uint32_t)(data[i+3] & 0x3F);\n\
+                         if (cp < 0x10000 || cp > 0x10FFFF) return false;\n\
+                     }\n\
+                     i += len;\n\
+                 }\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
+                 if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+                 if (n > 0) memcpy(p, data, (size_t)n);\n\
+                 p[n] = '\\0';\n\
+                 *out = (lx_str){ p, n };\n\
+                 return true;\n\
+             }\n\
+             /* 无符号整数解析（与 lx_str_parse_i64 同口径：整串消费完，不允许空白）。 */\n\
+             static bool lx_str_parse_u64(lx_str s, uint64_t *out) {\n\
+                 int64_t i = 0;\n\
+                 if (s.len == 0) return false;\n\
+                 if (s.data[0] == '+' || s.data[0] == '-') return false;\n\
+                 uint64_t acc = 0;\n\
+                 for (; i < s.len; i += 1) {\n\
+                     unsigned char c = (unsigned char)s.data[i];\n\
+                     if (c < '0' || c > '9') return false;\n\
+                     unsigned d = (unsigned)(c - '0');\n\
+                     if (acc > (UINT64_MAX - d) / 10u) return false;\n\
+                     acc = acc * 10u + d;\n\
+                 }\n\
+                 *out = acc;\n\
+                 return true;\n\
+             }\n\
+             static bool lx_str_parse_u32(lx_str s, uint32_t *out) {\n\
+                 uint64_t v = 0;\n\
+                 if (!lx_str_parse_u64(s, &v)) return false;\n\
+                 if (v > (uint64_t)UINT32_MAX) return false;\n\
+                 *out = (uint32_t)v;\n\
+                 return true;\n\
+             }\n\
+             static bool lx_str_parse_u16(lx_str s, uint16_t *out) {\n\
+                 uint64_t v = 0;\n\
+                 if (!lx_str_parse_u64(s, &v)) return false;\n\
+                 if (v > (uint64_t)UINT16_MAX) return false;\n\
+                 *out = (uint16_t)v;\n\
+                 return true;\n\
+             }\n\
+             static bool lx_str_parse_u8(lx_str s, uint8_t *out) {\n\
+                 uint64_t v = 0;\n\
+                 if (!lx_str_parse_u64(s, &v)) return false;\n\
+                 if (v > (uint64_t)UINT8_MAX) return false;\n\
+                 *out = (uint8_t)v;\n\
+                 return true;\n\
+             }\n\
+             /* 十六进制解析（`to_hex` 系列）：允许前缀 0x / 0X。 */\n\
+             static bool lx_str_parse_hex_u64(lx_str s, uint64_t *out) {\n\
+                 int64_t i = 0;\n\
+                 if (s.len == 0) return false;\n\
+                 if (s.data[0] == '+' || s.data[0] == '-') return false;\n\
+                 if (s.len >= 2 && s.data[0] == '0' && (s.data[1] == 'x' || s.data[1] == 'X')) i = 2;\n\
+                 if (i >= s.len) return false;\n\
+                 uint64_t acc = 0;\n\
+                 for (; i < s.len; i += 1) {\n\
+                     unsigned char c = (unsigned char)s.data[i];\n\
+                     unsigned d;\n\
+                     if (c >= '0' && c <= '9') d = (unsigned)(c - '0');\n\
+                     else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);\n\
+                     else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10);\n\
+                     else return false;\n\
+                     if (acc > (UINT64_MAX - d) / 16u) return false;\n\
+                     acc = acc * 16u + d;\n\
+                 }\n\
+                 *out = acc;\n\
+                 return true;\n\
+             }\n\
+             static bool lx_str_parse_hex_i64(lx_str s, int64_t *out) {\n\
+                 uint64_t v = 0;\n\
+                 if (!lx_str_parse_hex_u64(s, &v)) return false;\n\
+                 if (v > (uint64_t)INT64_MAX) return false;\n\
+                 *out = (int64_t)v;\n\
+                 return true;\n\
+             }\n\
+             /* 前向声明：lx_str_parse_f64 定义在后面 */\n\
+             static bool lx_str_parse_f64(lx_str s, double *out);\n\
+             /* f32 解析：转 f64 再检查范围。 */\n\
+             static bool lx_str_parse_f32(lx_str s, float *out) {\n\
+                 double v = 0;\n\
+                 if (!lx_str_parse_f64(s, &v)) return false;\n\
+                 if (v < -FLT_MAX || v > FLT_MAX) return false;\n\
+                 *out = (float)v;\n\
+                 return true;\n\
+             }\n\
+             /* bool 解析：只认 \"true\" / \"false\"（大小写敏感，与 Rust 同口径）。 */\n\
+             static bool lx_str_parse_bool(lx_str s, bool *out) {\n\
+                 if (s.len == 4 && memcmp(s.data, \"true\", 4) == 0) { *out = true; return true; }\n\
+                 if (s.len == 5 && memcmp(s.data, \"false\", 5) == 0) { *out = false; return true; }\n\
+                 return false;\n\
+             }\n\
+static uint8_t lx_str_at(lx_str s, int64_t i) {\n\
                  if (i < 0 || i >= s.len) { fprintf(stderr, \"panic: string index out of bounds\\n\"); exit(1); }\n\
                  return (uint8_t)s.data[i];\n\
              }\n\n",
@@ -40269,6 +40387,34 @@ static void __N___clear(__N__ *m) {
                     Some(CTy::Str),
                 ));
             }
+            // 内建 `str::from_utf8(bytes)`：严格 UTF-8 校验，非法字节落 None。
+            if p.len() == 2 && p[0] == "str" && p[1] == "from_utf8" {
+                if args.len() != 1 {
+                    self.err("LX0251", "`str::from_utf8` 需要 1 个参数", span);
+                    return Some(("((lx_str){ \"\", 0 })".into(), Some(CTy::Str)));
+                }
+                let (x, xt) = self.expr(&args[0]);
+                let Some(vty) = xt.filter(|t| matches!(t, CTy::Vec(_))) else {
+                    self.err("LX0211", "`str::from_utf8` 需要一个 `Vec<u8>`", span);
+                    return Some(("((lx_str){ \"\", 0 })".into(), Some(CTy::Str)));
+                };
+                let id = self.block_id;
+                self.block_id += 1;
+                let tmp = format!("_vb{id}");
+                let Some(cname) = self.instantiate_enum("Option", &[CTy::Str.clone()]) else {
+                    self.err("LX0250", "`str::from_utf8` 生成 Option 失败", span);
+                    return Some(("((lx_str){ \"\", 0 })".into(), Some(CTy::Str)));
+                };
+                return Some((
+                    format!(
+                        "__extension__ ({{ {} {tmp} = {x}; lx_str _r; \
+                         bool _ok = lx_str_from_utf8({tmp}.data, {tmp}.len, &_r); \
+                         {cname} _o; if (_ok) {{ _o.tag = 0; _o.u.Some.f0 = _r; }} else {{ _o.tag = 1; }} _o; }})",
+                        vty.c()
+                    ),
+                    Some(CTy::Named(cname)),
+                ));
+            }
         }
         None
     }
@@ -41100,6 +41246,31 @@ static void __N___clear(__N__ *m) {
                         "to_i32" => (CTy::I32, "lx_str_parse_i32"),
                         "to_i64" => (CTy::I64, "lx_str_parse_i64"),
                         _ => (CTy::F64, "lx_str_parse_f64"),
+                    };
+                    let Some(cname) = self.instantiate_enum("Option", &[ity.clone()]) else {
+                        self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);
+                        return Some((arg, Some(CTy::Str)));
+                    };
+                    let ct = ity.c();
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_str _s = {arg}; {ct} _v = 0; {cname} _o; \
+                             if ({parse}(_s, &_v)) {{ _o.tag = 0; _o.u.Some.f0 = _v; }} \
+                             else {{ _o.tag = 1; }} _o; }})"
+                        ),
+                        Some(CTy::Named(cname)),
+                    ));
+                }
+                // str 常用补齐：无符号整数 / f32 / bool / hex 解析
+                "to_u8" | "to_u16" | "to_u32" | "to_u64" | "to_f32" | "to_bool" | "to_hex" => {
+                    let (ity, parse) = match name.as_str() {
+                        "to_u8" => (CTy::U8, "lx_str_parse_u8"),
+                        "to_u16" => (CTy::U16, "lx_str_parse_u16"),
+                        "to_u32" => (CTy::U32, "lx_str_parse_u32"),
+                        "to_u64" => (CTy::U64, "lx_str_parse_u64"),
+                        "to_f32" => (CTy::F32, "lx_str_parse_f32"),
+                        "to_bool" => (CTy::Bool, "lx_str_parse_bool"),
+                        _ => (CTy::I64, "lx_str_parse_hex_i64"),
                     };
                     let Some(cname) = self.instantiate_enum("Option", &[ity.clone()]) else {
                         self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);

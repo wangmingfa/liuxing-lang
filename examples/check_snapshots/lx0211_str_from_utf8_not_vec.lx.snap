@@ -1,0 +1,14 @@
+# @lx-check-diagnostic-snapshot v1
+# 由 `lx check --update examples/check_snapshots/lx0211_str_from_utf8_not_vec.lx` 刷新，别手工改。
+# 源文件路径已规范化为 <FILE>；退出码见下，stdout 汇总与耗时不纳入。
+
+# 退出码：1
+<<< lx0211_str_from_utf8_not_vec.lx >>>
+error[LX0211]: `str::from_utf8` 需要一个 `Vec<u8>`：期望 Vec<u8>，实际 i32
+ --> <FILE>:3:11
+  |
+3 |     match str::from_utf8(x) { Option::Some(s) => println(s), Option::None => println("bad") }
+  |           ^^^^^^^^^^^^^^^^^
+
+
+1 个错误

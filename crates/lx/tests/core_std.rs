@@ -2998,3 +2998,74 @@ pear
 ";
     assert_eq!(stdout, want, "iter_consumers 输出不符");
 }
+
+/// str 常用补齐回归：replace_n / pad_left / pad_right / split_terminator /
+/// to_u8/u16/u32/u64 / to_f32 / to_bool / to_hex / str::from_utf8。
+#[test]
+fn str_common_matches_expectation() {
+    let entry = repo_root().join("tests/core/str_common.lx");
+    assert!(entry.exists(), "找不到用例：{}", entry.display());
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("启动 lx 失败");
+
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let want = "\
+a;b;c,d
+a,b,c,d
+a;b;c;d
+abc
+bba
+   hi
+hi   
+hi
+00a
+a**
+3
+a
+c
+0
+1
+x
+1
+abc
+42
+-1
+0
+65535
+-1
+4294967295
+-1
+18446744073709551615
+-1
+-1
+-1
+3.14
+-1
+-1
+true
+false
+-1
+-1
+-1
+255
+255
+255
+26
+-1
+-1
+-1
+hi
+bad
+😀
+
+bad
+";
+    assert_eq!(stdout, want, "str_common 输出不符");
+}

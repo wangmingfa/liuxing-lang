@@ -13721,6 +13721,32 @@ impl Checker {
                 }
                 return Ty::Str;
             }
+            // 内建 `str::from_utf8(bytes)`：严格 UTF-8 校验，非法字节落 None。
+            if p.len() == 2 && p[0] == "str" && p[1] == "from_utf8" {
+                if args.len() != 1 {
+                    self.err("LX0210", "`str::from_utf8` 需要 1 个参数");
+                    for a in args {
+                        let _ = self.expr(a, None);
+                    }
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![Ty::Str],
+                    };
+                }
+                let want = Ty::Named {
+                    name: "Vec".into(),
+                    args: vec![Ty::Int(IntTy::U8)],
+                };
+                let got = self.expr(&args[0], Some(&want));
+                if !matches!(&got, Ty::Named { name, args } if name == "Vec" && args.len() == 1 && args[0] == Ty::Int(IntTy::U8))
+                {
+                    self.eq_or_report(&got, &want, "`str::from_utf8` 需要一个 `Vec<u8>`");
+                }
+                return Ty::Named {
+                    name: "Option".into(),
+                    args: vec![Ty::Str],
+                };
+            }
             if p.len() == 2 && p[0] == "Map" && p[1] == "new" {
                 if !args.is_empty() {
                     self.err("LX0210", "`Map::new` 不接受参数");
@@ -15312,6 +15338,31 @@ impl Checker {
                         "to_i32" => Ty::Int(IntTy::I32),
                         "to_i64" => Ty::Int(IntTy::I64),
                         _ => Ty::Float(FloatTy::F64),
+                    };
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![inner],
+                    };
+                }
+                // str 常用补齐：无符号整数 / f32 / bool / hex 解析
+                "to_u8" | "to_u16" | "to_u32" | "to_u64" | "to_f32" | "to_bool" | "to_hex" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                        for a in args {
+                            let _ = self.expr_nc(a, None);
+                        }
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    let inner = match name {
+                        "to_u8" => Ty::Int(IntTy::U8),
+                        "to_u16" => Ty::Int(IntTy::U16),
+                        "to_u32" => Ty::Int(IntTy::U32),
+                        "to_u64" => Ty::Int(IntTy::U64),
+                        "to_f32" => Ty::Float(FloatTy::F32),
+                        "to_bool" => Ty::Bool,
+                        _ => Ty::Int(IntTy::I64),
                     };
                     return Ty::Named {
                         name: "Option".into(),
