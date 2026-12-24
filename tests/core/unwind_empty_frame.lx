@@ -32,7 +32,8 @@ fn kept(n: i64): i64 {
     let mut s = P { x: 0_i64 }
     let mut i = 0_i64
     while i < n {
-        let step = 2_i64
+        let tag = "x" + "y"
+        let step = 2_i64 + (tag.len() as i64) - 2_i64
         k = k + step
         s.x = s.x + step + 1_i64
         i += 1_i64
@@ -59,8 +60,9 @@ fn bare_return(x: i64): i64 {
 // 循环体里有 `let` 与调用，panic 从这里展开时必须越过那层没压过的帧。
 fn crossed(start: i64): i64 {
     while start < 3_i64 {
+        let tag = "x" + "y"
         let mut t = start
-        t += 1_i64
+        t += (tag.len() as i64) - 1_i64
         println(t)
         panic("boom")
     }

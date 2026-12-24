@@ -90,6 +90,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| benchmark 20% 保底优化：json 字符串快路径、scalar-let 空帧放宽、str.split.collect 直通、JSON 栈缓冲 builder、GC always_inline/1MB 增长/入口 TLS 初始化、Vec push 向量化；四语言 12 项全部 ≤ Rust×1.2（PROGRESS 247） | doubao-agent | `perf/bench-rust-20pct` | 12-24 | `98a5ea3` |
 | lxui 真实渲染接入-阶段 5 窗口端到端冒烟（`damage::render_frame_cached` 离屏帧缓存 + `lxpf::present::present_frame_rgba` 送帧，`stage8_window_e2e`/`lxpf window_e2e` 示例与回归，设计稿 §7.186） | wangmingfa | `feat/lxui-render-stage5` | 12-24 | `232ddb1` |
 | lxui 真实渲染接入-阶段 4 并行条带真实化（`StripParallelState` 改走真实 `Bitmap` 分条带 `spawn_thread` 光栅 + 主线程 `composite` 拼接，串行/并行逐像素一致，记录 lx 共享缓冲约束，设计稿 §7.185） | wangmingfa | `feat/lxui-render-stage4` | 12-24 | `ee10a3e` |
 | lxui 真实渲染接入-阶段 3 画布记录真实化（`CanvasRecordState` 改走 `Widget::canvas`+`on_paint`+`render_widget` 真实位图与未变跳过重绘，`faded_canvas_pixel` 改走真实 `Bitmap::blend_pixel` 合成，设计稿 §7.184） | wangmingfa | `feat/lxui-render-stage3` | 12-24 | `130140a` |

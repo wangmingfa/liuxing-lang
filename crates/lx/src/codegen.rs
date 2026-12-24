@@ -3042,6 +3042,60 @@ fn scalar_of(name: &str) -> Option<CTy> {
     })
 }
 
+/// 循环体无帧 `let` 白名单：纯标量类型不会登记 GC 根、也没有 drop 清理。
+fn loop_plain_scalar(t: &CTy) -> bool {
+    matches!(
+        t,
+        CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::Isize
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::U64
+            | CTy::Usize
+            | CTy::F32
+            | CTy::F64
+            | CTy::Bool
+            | CTy::Char
+            | CTy::Unit
+    )
+}
+
+/// `try_gen_vec_push_while` 用：实参/边界只含无副作用、不能触发分配或 panic 的纯标量表达式。
+fn expr_pure_scalar(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Path(_) => true,
+        ExprKind::Unary { op, expr } => {
+            !matches!(op, UnOp::Ref | UnOp::RefMut | UnOp::Deref) && expr_pure_scalar(expr)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => expr_pure_scalar(lhs) && expr_pure_scalar(rhs),
+        ExprKind::Cast { expr, .. } => expr_pure_scalar(expr),
+        ExprKind::Group(inner) => expr_pure_scalar(inner),
+        _ => false,
+    }
+}
+
+fn expr_mentions_path(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Path(p) => p.len() == 1 && p[0] == name,
+        ExprKind::Unary { expr, .. } => expr_mentions_path(expr, name),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_mentions_path(lhs, name) || expr_mentions_path(rhs, name)
+        }
+        ExprKind::Cast { expr, .. } => expr_mentions_path(expr, name),
+        ExprKind::Group(inner) => expr_mentions_path(inner, name),
+        _ => false,
+    }
+}
+
 impl Codegen {
     fn err(&mut self, code: &'static str, msg: impl Into<String>, span: Span) {
         self.diags.push(Diag::new(code, msg, span));
@@ -6531,6 +6585,7 @@ impl Codegen {
              }\n\
              static void lx_gc_root_add(void *p);
 static void *lx_gc_new(size_t n);\n\
+             static void *lx_gc_new_raw(size_t n);\n\
              /* §9.3 站点表项：记录里只存编号，字符串都指向静态存储 */\n\
              /* 第 i 条明细渲染成一行：`<kind> <file>:<line> <type>.<path> code=<c>`。\n\
                 越界返回空串；site 编号越界（0 或超出当前表）落到 0 号「未知」条目。 */\n\
@@ -6558,7 +6613,7 @@ static void *lx_gc_new(size_t n);\n\
                  if (i < 0 || (uint32_t)i >= (uint32_t)r->len) { return (lx_str){ \"\", INT64_C(0) }; }\n\
                  char buf[256];\n\
                  int n = lx_cleanup_fmt_rec(&r->slot[i], buf, (int)sizeof buf);\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -6640,7 +6695,7 @@ static void *lx_gc_new(size_t n);\n\
                  if (!rec) { return (lx_str){ \"\", INT64_C(0) }; }\n\
                  char buf[256];\n\
                  int n = lx_cleanup_fmt_rec(rec, buf, (int)sizeof buf);\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -6826,6 +6881,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              /* 后面的字符串/切片 helper 要用托管分配口，而 GC 运行时更靠后输出，\n\
                 这里先行声明。 */\n\
              static void *lx_gc_new(size_t n);\n\
+             static void *lx_gc_new_raw(size_t n);\n\
              static int64_t lx_str_len(lx_str s) { return s.len; }\n\
              static bool lx_str_eq(lx_str a, lx_str b) {\n\
                  if (a.len != b.len) return false;\n\
@@ -6863,7 +6919,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              /* 阶段 3：C 回调的 str/&str 形参拷贝到托管堆，回调返回后不依赖 C 缓冲寿命 */\n\
              static lx_str lx_ffi_str_copy(const char *data, int64_t len) {\n\
                  if (len <= 0) return (lx_str){ \"\", 0 };\n\
-                 char *p = lx_gc_new((size_t)len + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)len + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, data, (size_t)len);\n\
                  p[len] = 0;\n\
@@ -6894,7 +6950,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
 \
              static lx_str lx_str_concat(lx_str a, lx_str b) {\n\
                  int64_t n = a.len + b.len;\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, a.data, (size_t)a.len);\n\
                  memcpy(p + a.len, b.data, (size_t)b.len);\n\
@@ -6908,7 +6964,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static lx_str lx_str_from_i64(int64_t v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%lld\", (long long)v);\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -6916,7 +6972,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static lx_str lx_str_from_u64(uint64_t v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%llu\", (unsigned long long)v);\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -6924,7 +6980,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              static lx_str lx_str_from_f64(double v) {\n\
                  char buf[32];\n\
                  int n = snprintf(buf, sizeof buf, \"%g\", v);\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n + 1);\n\
                  return (lx_str){ p, n };\n\
@@ -6952,7 +7008,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                      buf[3] = (char)(0x80 | (cp & 0x3F));\n\
                      n = 4;\n\
                  }\n\
-                 char *p = lx_gc_new((size_t)n + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)n + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  memcpy(p, buf, (size_t)n);\n\
                  p[n] = '\\0';\n\
@@ -6967,7 +7023,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                      if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;\n\
                      total += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;\n\
                  }\n\
-                 char *p = lx_gc_new((size_t)total + 1);\n\
+                 char *p = lx_gc_new_raw((size_t)total + 1);\n\
                  if (!p) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
                  for (i = 0; i < n; i++) {\n\
                      uint32_t cp = cs[i];\n\
@@ -7003,7 +7059,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
             r#"
 /* 路径拷成 C 字符串：lx_str 允许来自切片（不保证 NUL 结尾） */
 static char *lx_io_cstr(lx_str s) {
-    char *p = lx_gc_new((size_t)s.len + 1);
+    char *p = lx_gc_new_raw((size_t)s.len + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     if (s.len > 0) memcpy(p, s.data, (size_t)s.len);
     p[s.len] = '\0';
@@ -7023,7 +7079,7 @@ static lx_str lx_io_msg(const char *what, lx_str path, int32_t e) {
     int64_t wn = (int64_t)strlen(what);
     int64_t dn = (int64_t)strlen(d);
     int64_t n = wn + 2 + dn + 2 + path.len;
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, what, (size_t)wn);
     memcpy(p + wn + 2, d, (size_t)dn);
@@ -7146,7 +7202,7 @@ static int32_t lx_io_list_dir(lx_str path, lx_str *out, lx_str *msg) {
     closedir(d);
 #endif
     {
-        char *g = lx_gc_new(len + 1);
+        char *g = lx_gc_new_raw(len + 1);
         if (!g) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
         if (len > 0) memcpy(g, buf, len);
         g[len] = '\0';
@@ -7178,7 +7234,7 @@ static int32_t lx_io_read_file(lx_str path, lx_str *out, lx_str *msg) {
     fclose(f);
     if (e != 0) { free(buf); *msg = lx_io_msg("read", path, e); return lx_io_class(e); }
     {
-        char *p = lx_gc_new(len + 1);
+        char *p = lx_gc_new_raw(len + 1);
         if (!p) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
         if (len > 0) memcpy(p, buf, len);
         p[len] = '\0';
@@ -7227,7 +7283,7 @@ static int32_t lx_io_read_line(lx_str *out, lx_str *msg) {
     if (c == EOF && len == 0) { free(buf); return 1; }
     if (len > 0 && buf[len - 1] == '\r') len -= 1;
     {
-        char *p = lx_gc_new(len + 1);
+        char *p = lx_gc_new_raw(len + 1);
         if (!p) { free(buf); fprintf(stderr, "panic: out of memory\n"); exit(1); }
         if (len > 0) memcpy(p, buf, len);
         p[len] = '\0';
@@ -7422,7 +7478,7 @@ static void lx_gc_wait_block_begin(void);
 static void lx_gc_wait_block_end(void);
 static lx_str lx_net_lit(const char *s) {
     int64_t n = (int64_t)strlen(s);
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, s, (size_t)n + 1);
     return (lx_str){ p, n };
@@ -7431,7 +7487,7 @@ static lx_str lx_net_detail(const char *what, const char *d) {
     if (!d) d = "unknown error";
     int64_t wn = (int64_t)strlen(what);
     int64_t dn = (int64_t)strlen(d);
-    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    char *p = lx_gc_new_raw((size_t)(wn + 2 + dn) + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, what, (size_t)wn);
     p[wn] = ':'; p[wn + 1] = ' ';
@@ -7444,7 +7500,7 @@ static lx_str lx_net_err_win(const char *what, int code) {
     int n = snprintf(buf, sizeof buf, "%s 失败 (WSA=%d)", what, code);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, buf, (size_t)n);
     p[n] = '\0';
@@ -7860,7 +7916,7 @@ static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
 }
 
 static lx_str lx_net_strdup(const char *s, int64_t n) {
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     if (n > 0) memcpy(p, s, (size_t)n);
     p[n] = '\0';
@@ -8212,7 +8268,7 @@ static void lx_gc_wait_block_begin(void);
 static void lx_gc_wait_block_end(void);
 static lx_str lx_net_lit(const char *s) {
     int64_t n = (int64_t)strlen(s);
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, s, (size_t)n + 1);
     return (lx_str){ p, n };
@@ -8222,7 +8278,7 @@ static lx_str lx_net_err(const char *what, int32_t e) {
     if (!d) d = "unknown error";
     int64_t wn = (int64_t)strlen(what);
     int64_t dn = (int64_t)strlen(d);
-    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    char *p = lx_gc_new_raw((size_t)(wn + 2 + dn) + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, what, (size_t)wn);
     p[wn] = ':'; p[wn + 1] = ' ';
@@ -8234,7 +8290,7 @@ static lx_str lx_net_detail(const char *what, const char *d) {
     if (!d) d = "unknown error";
     int64_t wn = (int64_t)strlen(what);
     int64_t dn = (int64_t)strlen(d);
-    char *p = lx_gc_new((size_t)(wn + 2 + dn) + 1);
+    char *p = lx_gc_new_raw((size_t)(wn + 2 + dn) + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     memcpy(p, what, (size_t)wn);
     p[wn] = ':'; p[wn + 1] = ' ';
@@ -8648,7 +8704,7 @@ static int32_t lx_net_peer_port(int64_t fd, int32_t *out_port, lx_str *msg) {
 }
 
 static lx_str lx_net_strdup(const char *s, int64_t n) {
-    char *p = lx_gc_new((size_t)n + 1);
+    char *p = lx_gc_new_raw((size_t)n + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     if (n > 0) memcpy(p, s, (size_t)n);
     p[n] = '\0';
@@ -9652,12 +9708,14 @@ static void lx_cleanup_flush(lx_cleanup_report *r) {
 /* C11.3 按 DESIGN §19.2 改成自适应：回收后按存活堆比例抬阈值，
    H_next = L + max(L × G, M)。比较口径是"已提交字节"而非存活字节
    （§24.7 P1-07：非移动 GC 的堆不缩，只看存活会低估）。
-   G = 50%、M = 256KB。§24.7 给 M 的建议初值是 16MiB，那是按服务端堆算的，
-   本实现的典型工作集在几 MB 量级，M 取 16MiB 等于永远不回收，所以收敛到
-   与初值同量级；G 落在 §24.7 允许的 0.25–1.0 区间内。
+   G = 50%、M = 1MB。§24.7 给 M 的建议初值是 16MiB，那是按服务端堆算的，
+   本实现的典型工作集在几 MB 量级，M 取 16MiB 等于永远不回收；早期取 256KB
+   时小工作集（benchmark 的 put/push/json 场景）GC 频次过高，实测调到 1MB 后
+   分配压力与峰值内存更平衡（vec/push 1k i64 约 400ns 级）；G 落在 §24.7 允许的
+   0.25–1.0 区间内。
    初值可由编译期环境变量 LX_GC_THRESHOLD 覆盖（单位字节，见 parse_gc_threshold）。 */
 #define LX_GC_THRESHOLD __LX_GC_THRESHOLD__
-#define LX_GC_MIN_GROWTH (1 << 18)
+#define LX_GC_MIN_GROWTH (1 << 20)
 #define LX_GC_GROWTH_PCT 50
 
 /* C11.4：对象头压到一个 size_t（原来 next + size + marked 占 24 字节，是海量
@@ -9668,10 +9726,14 @@ typedef struct lx_gc_hdr {
     size_t size;
 } lx_gc_hdr;
 #define LX_GC_MARK 1u
-#define LX_GC_BYTES(h) ((h)->size & ~(size_t)LX_GC_MARK)
+/* bit1：payload 不含 GC 指针（字符串字节、Vec<标量> 缓冲等），清扫时不扫描；
+   配合 lx_gc_alloc_raw 还跳过整块清零，省掉"先清零再逐个写入"的双写。 */
+#define LX_GC_NOPTR 2u
+#define LX_GC_BYTES(h) ((h)->size & ~(size_t)3u)
 #define LX_GC_MARKED(h) (((h)->size & (size_t)LX_GC_MARK) != 0)
 #define LX_GC_SET_MARKED(h) ((h)->size |= (size_t)LX_GC_MARK)
 #define LX_GC_CLR_MARKED(h) ((h)->size &= ~(size_t)LX_GC_MARK)
+#define LX_GC_NOPTR_P(h) (((h)->size & (size_t)LX_GC_NOPTR) != 0)
 #define LX_GC_PAYLOAD(o) ((void *)((unsigned char *)(o) + sizeof(lx_gc_hdr)))
 
 static lx_gc_hdr **lx_gc_objs;
@@ -9773,11 +9835,40 @@ typedef struct lx_gc_tls {
     int blocking;            /* §24.8 阻塞点嵌套计数 */
     const void *ret_base;    /* 正在返回的值：作用域 pop 后仍要按值保活 */
     size_t ret_bytes;
+    size_t ret_depth;        /* 全部函数内作用域弹完后的 msp 深度：只在最后一次 pop 时保活 */
+    int ret_kept;
+    int ready;               /* 本线程已初始化并登记进线程表 */
     struct lx_gc_tls *next;  /* 线程注册表链 */
 } lx_gc_tls;
 
-static __thread lx_gc_tls lx_gc_t;
-static __thread int lx_gc_tls_ready;
+/* 单线程快路径：主线程状态放普通全局变量，避免 macOS 上每次读 `__thread`
+   都走 `_tlv_get_addr`（JSON 解析等高频 scope push/pop 实测占 13% 以上）。
+   第二个线程登记后切到每线程 TLS；主线程仍用全局槽，靠平台的主线程判定
+   分流，worker 用各自的 `lx_gc_thread_state`。 */
+static lx_gc_tls lx_gc_main_state;
+static __thread lx_gc_tls lx_gc_thread_state;
+static volatile int lx_gc_mt;
+static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
+static int lx_gc_thread_is_main(void) {
+#if defined(__APPLE__)
+    return pthread_main_np();
+#elif defined(__linux__)
+    return gettid() == getpid();
+#elif defined(_WIN32)
+    return 1; /* Windows 暂保持单线程快路径（原有线程实现另行验证） */
+#else
+    return 1;
+#endif
+}
+static inline lx_gc_tls *lx_gc_cur(void) {
+    if (__builtin_expect(!lx_gc_mt_load(), 1)) return &lx_gc_main_state;
+    return lx_gc_thread_is_main() ? &lx_gc_main_state : &lx_gc_thread_state;
+}
+static inline lx_gc_tls *lx_gc_cur_thread(void) {
+    return lx_gc_thread_is_main() ? &lx_gc_main_state : &lx_gc_thread_state;
+}
+#define lx_gc_t (*lx_gc_cur())
+#define lx_gc_tls_ready (lx_gc_cur()->ready)
 static pthread_mutex_t lx_gc_alloc_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t lx_gc_park_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lx_gc_park_cv = PTHREAD_COND_INITIALIZER;
@@ -9794,8 +9885,6 @@ static pthread_once_t lx_gc_once = PTHREAD_ONCE_INIT;
    注册写可以真并发，volatile 只保证可见性不保证原子性（TSAN 手跑抓过），
    这里用 GCC/Clang 内建原子（C99 没有 _Atomic）。单线程程序永远读到 0，
    走无锁快路径。 */
-static volatile int lx_gc_mt;
-static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
 /* GC 堆 payload 地址范围（近似上界）：返回临时量跨作用域 pop 保活时，用区间过滤
    非指针字段（整数/浮点位型）避免把 keepbuf 塞满，同时能认出切片/字段等内部指针。 */
 static uintptr_t lx_gc_heap_lo = (uintptr_t)-1;
@@ -9882,29 +9971,31 @@ static void lx_gc_boot_shared(void) {
 }
 
 static void lx_gc_tls_init(void) {
-    if (lx_gc_tls_ready) return;
-    lx_gc_tls_ready = 1;
+    lx_gc_tls *t0 = lx_gc_cur_thread();
+    if (t0->ready) return;
+    if (!lx_gc_thread_is_main())
+        __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);
+    t0->ready = 1;
     pthread_once(&lx_gc_once, lx_gc_boot_shared);
-    lx_gc_t.rcap = 128;
-    lx_gc_t.rb = (void **)malloc(lx_gc_t.rcap * sizeof(void *));
-    lx_gc_t.rw = (size_t *)malloc(lx_gc_t.rcap * sizeof(size_t));
-    lx_gc_t.keep_cap = 64;
-    lx_gc_t.keepbuf = (void **)malloc(lx_gc_t.keep_cap * sizeof(void *));
+    t0->rcap = 128;
+    t0->rb = (void **)malloc(t0->rcap * sizeof(void *));
+    t0->rw = (size_t *)malloc(t0->rcap * sizeof(void *));
+    t0->keep_cap = 64;
+    t0->keepbuf = (void **)malloc(t0->keep_cap * sizeof(void *));
     /* 注册进线程表：回收要扫每个线程的根栈与 keepbuf。注册一律持真锁、
        与 mt 开关无关——两个线程同时首次触碰 GC 时，注册表不能写歪。 */
     pthread_mutex_lock(&lx_gc_park_mtx);
-    lx_gc_t.next = lx_gc_threads;
-    lx_gc_threads = &lx_gc_t;
+    t0->next = lx_gc_threads;
+    lx_gc_threads = t0;
     lx_gc_nthreads += 1;
     if (lx_gc_nthreads > 1) __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&lx_gc_park_mtx);
 }
-
 /* 工作线程退出前调用：先响应可能在途的停世请求（否则回收者会等一个
    永远不会停车的线程），再从注册表摘链、释放私有缓冲。
    之后本线程不得再碰 GC。 */
 static void lx_gc_thread_exit(void) {
-    if (!lx_gc_tls_ready) return;
+    if (!lx_gc_cur_thread()->ready) return;
     pthread_mutex_lock(&lx_gc_park_mtx);
     while (lx_gc_want_stop) {
         lx_gc_parked += 1;
@@ -9934,7 +10025,7 @@ static void lx_gc_thread_exit(void) {
    C 里已停稳」而边扫根边被写入。退出时按原计数恢复 waiter 标记。 */
 static int lx_ffi_thread_enter(int *saved_blocking) {
     int registered = 0;
-    if (!lx_gc_tls_ready) {
+    if (!lx_gc_cur_thread()->ready) {
         lx_gc_tls_init();
         registered = 1;
     }
@@ -9961,7 +10052,7 @@ static void lx_ffi_thread_leave(int registered, int saved_blocking) {
    lx_ffi_thread_unregister(token)。token 为 1 表示本次调用完成了登记，
    0 表示线程已登记（例如在 lx 线程里误调，注销时无操作）。 */
 int lx_ffi_thread_register(void) {
-    if (!lx_gc_tls_ready) {
+    if (!lx_gc_cur_thread()->ready) {
         lx_gc_tls_init();
         return 1;
     }
@@ -9985,45 +10076,75 @@ static void lx_gc_leave(lx_gc_mark m) {
     if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
 }
 
-static void lx_gc_keep_raw(void *payload) {
-    if (!LX_GC_ON || !payload) return;
+static void lx_gc_keep_raw_slow(void *payload) {
     lx_gc_tls_init();
-    if (lx_gc_t.keep_n == lx_gc_t.keep_cap) {
-        lx_gc_t.keep_cap *= 2;
-        lx_gc_t.keepbuf = (void **)realloc(lx_gc_t.keepbuf, lx_gc_t.keep_cap * sizeof(void *));
+    lx_gc_tls *t = &lx_gc_t;
+    if (t->keep_n == t->keep_cap) {
+        t->keep_cap *= 2;
+        t->keepbuf = (void **)realloc(t->keepbuf, t->keep_cap * sizeof(void *));
     }
-    lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+    t->keepbuf[t->keep_n++] = payload;
+}
+static inline __attribute__((always_inline)) void lx_gc_keep_raw(void *payload) {
+    if (!LX_GC_ON || !payload) return;
+    lx_gc_tls *t = &lx_gc_t;
+    if (lx_gc_tls_ready && t->keep_n < t->keep_cap) {
+        t->keepbuf[t->keep_n++] = payload;
+        return;
+    }
+    lx_gc_keep_raw_slow(payload);
 }
 
 /* 把一段值里的 GC 堆指针（含内部视图指针）登记进 keepbuf；不触发安全点，
    由调用方在所有登记完成后统一 safepoint。 */
-static void lx_gc_keep_region(const void *base, size_t bytes) {
+static inline void lx_gc_keep_region(const void *base, size_t bytes) {
     if (!LX_GC_ON || !base || bytes < sizeof(void *)) return;
     const unsigned char *p = (const unsigned char *)base;
+    uintptr_t lo = lx_gc_heap_lo, hi = lx_gc_heap_hi;
+    if (!lx_gc_tls_ready) {
+        for (size_t i = 0; i + sizeof(void *) <= bytes; i += sizeof(void *)) {
+            void *w;
+            memcpy(&w, p + i, sizeof(w));
+            if (!w) continue;
+            uintptr_t u = (uintptr_t)w;
+            if (u >= lo && u < hi) lx_gc_keep_raw_slow(w);
+        }
+        return;
+    }
+    lx_gc_tls *t = &lx_gc_t;
     for (size_t i = 0; i + sizeof(void *) <= bytes; i += sizeof(void *)) {
         void *w;
         memcpy(&w, p + i, sizeof(w));
         if (!w) continue;
         uintptr_t u = (uintptr_t)w;
-        if (u >= lx_gc_heap_lo && u < lx_gc_heap_hi) lx_gc_keep_raw(w);
+        if (u >= lo && u < hi) {
+            if (t->keep_n < t->keep_cap) t->keepbuf[t->keep_n++] = w;
+            else lx_gc_keep_raw_slow(w);
+        }
     }
 }
 
 /* 函数返回前调用：记下返回值位置；后续每次 GC 作用域 pop（恢复 keep/top）
    都会把返回值里的堆指针重新保活到外层作用域，直到 lx_gc_clear_ret。 */
-static void lx_gc_set_ret(const void *base, size_t bytes) {
+static void lx_gc_set_ret(const void *base, size_t bytes, size_t pops) {
     if (!LX_GC_ON) return;
-    lx_gc_tls_init();
-    lx_gc_t.ret_base = base;
-    lx_gc_t.ret_bytes = bytes;
-    lx_gc_keep_region(base, bytes);
-    lx_gc_safepoint();
+    lx_gc_tls *t = &lx_gc_t;
+    if (!lx_gc_tls_ready) lx_gc_tls_init();
+    t->ret_base = base;
+    t->ret_bytes = bytes;
+    t->ret_depth = t->msp >= pops ? t->msp - pops : 0;
+    t->ret_kept = 0;
+    if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
 static void lx_gc_clear_ret(void) {
     if (!LX_GC_ON) return;
-    lx_gc_t.ret_base = 0;
-    lx_gc_t.ret_bytes = 0;
+    lx_gc_tls *t = &lx_gc_t;
+    if (t->ret_base && !t->ret_kept) lx_gc_keep_region(t->ret_base, t->ret_bytes);
+    t->ret_base = 0;
+    t->ret_bytes = 0;
+    t->ret_depth = 0;
+    t->ret_kept = 0;
 }
 
 static void lx_gc_scope_push_slow(void) {
@@ -10036,28 +10157,35 @@ static void lx_gc_scope_push_slow(void) {
     lx_gc_safepoint();
 }
 
-static inline void lx_gc_scope_push(void) {
+static inline __attribute__((always_inline)) void lx_gc_scope_push(void) {
     if (!LX_GC_ON) return;
-    if (!lx_gc_tls_ready || lx_gc_t.msp == lx_gc_t.mcap) { lx_gc_scope_push_slow(); return; }
+    lx_gc_tls *t = &lx_gc_t;
+    if (!lx_gc_tls_ready || t->msp == t->mcap) { lx_gc_scope_push_slow(); return; }
     lx_gc_mark m;
-    m.keep = lx_gc_t.keep_n;
-    m.top = lx_gc_t.top;
-    lx_gc_t.mstack[lx_gc_t.msp++] = m;
+    m.keep = t->keep_n;
+    m.top = t->top;
+    t->mstack[t->msp++] = m;
     if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
 static void lx_gc_scope_pop_extra(void) {
-    if (lx_gc_t.ret_base) lx_gc_keep_region(lx_gc_t.ret_base, lx_gc_t.ret_bytes);
-    lx_gc_safepoint();
+    lx_gc_tls *t = &lx_gc_t;
+    if (t->ret_base && t->msp == t->ret_depth) {
+        lx_gc_keep_region(t->ret_base, t->ret_bytes);
+        t->ret_kept = 1;
+    }
+    if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
-static inline void lx_gc_scope_pop(void) {
-    if (!LX_GC_ON || lx_gc_t.msp == 0) return;
-    lx_gc_t.msp -= 1;
-    lx_gc_mark m = lx_gc_t.mstack[lx_gc_t.msp];
-    if (m.keep < lx_gc_t.keep_n) lx_gc_t.keep_n = m.keep;
-    if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
-    if (lx_gc_t.ret_base || lx_gc_mt_load()) lx_gc_scope_pop_extra();
+static inline __attribute__((always_inline)) void lx_gc_scope_pop(void) {
+    if (!LX_GC_ON) return;
+    lx_gc_tls *t = &lx_gc_t;
+    if (!lx_gc_tls_ready || t->msp == 0) return;
+    t->msp -= 1;
+    lx_gc_mark m = t->mstack[t->msp];
+    if (m.keep < t->keep_n) t->keep_n = m.keep;
+    if (m.top < t->top) t->top = m.top;
+    if (t->ret_base || lx_gc_mt_load()) lx_gc_scope_pop_extra();
 }
 
 /* 按值保留：对象刚分配出来、还没落进任何已登记的栈槽时用它兜住。
@@ -10074,7 +10202,7 @@ static void lx_gc_keep_slow(void *payload) {
     if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
-static inline void lx_gc_keep(void *payload) {
+static inline __attribute__((always_inline)) void lx_gc_keep(void *payload) {
     if (!LX_GC_ON || !payload) return;
     if (lx_gc_tls_ready && lx_gc_t.keep_n < lx_gc_t.keep_cap) {
         lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
@@ -10140,7 +10268,50 @@ static int lx_gc_cmp_start(const void *a, const void *b) {
 }
 
 static void lx_gc_build_starts(void) {
-    if (lx_gc_objs_n > 1) qsort(lx_gc_objs, lx_gc_objs_n, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
+    size_t n = lx_gc_objs_n;
+    if (n <= 1) return;
+    /* 指针起点索引：按地址做 LSD 基数排序（低字节优先），只排地址差异覆盖到的
+       字节，比 qsort + 间接比较器快数倍；分配失败时退回 qsort。 */
+    uintptr_t mn = (uintptr_t)LX_GC_PAYLOAD(lx_gc_objs[0]);
+    uintptr_t mx = mn;
+    for (size_t i = 1; i < n; i += 1) {
+        uintptr_t v = (uintptr_t)LX_GC_PAYLOAD(lx_gc_objs[i]);
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+    }
+    uintptr_t diff = mn ^ mx;
+    int passes = 0;
+    while (diff) { passes += 1; diff >>= 8; }
+    if (!passes) return;
+    static lx_gc_hdr **tmp;
+    static size_t tmpcap;
+    if (tmpcap < n) {
+        size_t nc = tmpcap ? tmpcap : 256;
+        while (nc < n) nc *= 2;
+        lx_gc_hdr **nt = (lx_gc_hdr **)realloc(tmp, nc * sizeof(lx_gc_hdr *));
+        if (!nt) { qsort(lx_gc_objs, n, sizeof(lx_gc_hdr *), lx_gc_cmp_start); return; }
+        tmp = nt;
+        tmpcap = nc;
+    }
+    lx_gc_hdr **a = lx_gc_objs;
+    lx_gc_hdr **b = tmp;
+    for (int pass = 0; pass < passes; pass += 1) {
+        int shift = pass * 8;
+        size_t cnt[256] = {0};
+        for (size_t i = 0; i < n; i += 1) {
+            size_t key = (size_t)(((uintptr_t)LX_GC_PAYLOAD(a[i]) >> shift) & 0xff);
+            cnt[key] += 1;
+        }
+        size_t pos[256];
+        size_t acc = 0;
+        for (int k = 0; k < 256; k += 1) { pos[k] = acc; acc += cnt[k]; }
+        for (size_t i = 0; i < n; i += 1) {
+            size_t key = (size_t)(((uintptr_t)LX_GC_PAYLOAD(a[i]) >> shift) & 0xff);
+            b[pos[key]++] = a[i];
+        }
+        lx_gc_hdr **sw = a; a = b; b = sw;
+    }
+    if (a != lx_gc_objs) memcpy(lx_gc_objs, a, n * sizeof(lx_gc_hdr *));
 }
 
 static lx_gc_hdr *lx_gc_find_containing(void *w) {
@@ -10160,10 +10331,13 @@ static lx_gc_hdr *lx_gc_find_containing(void *w) {
 
 static void lx_gc_mark_word(void *w) {
     if (!w) return;
+    uintptr_t u = (uintptr_t)w;
+    if (u < lx_gc_heap_lo || u >= lx_gc_heap_hi) return;
     lx_gc_hdr *h = *lx_gc_slot(w);
     if (!h) h = lx_gc_find_containing(w);
     if (!h || LX_GC_MARKED(h)) return;
     LX_GC_SET_MARKED(h);
+    if (LX_GC_NOPTR_P(h)) return;
     if (lx_gc_wl_n == lx_gc_wl_cap) {
         lx_gc_wl_cap *= 2;
         lx_gc_wl = (lx_gc_hdr **)realloc(lx_gc_wl, lx_gc_wl_cap * sizeof(lx_gc_hdr *));
@@ -10211,6 +10385,8 @@ static void lx_gc_mark_all(void) {
         lx_gc_scan(t->keepbuf, t->keep_n);
         for (size_t i = 0; i < t->top; i += 1)
             lx_gc_scan(t->rb[i], t->rw[i]);
+        if (t->ret_base && t->ret_bytes >= sizeof(void *))
+            lx_gc_scan(t->ret_base, t->ret_bytes / sizeof(void *));
     }
     /* M7：挂起任务的持久根（定义与 API 在任务运行时区，这里只扫） */
     pthread_mutex_lock(&lx_gc_proots_mtx);
@@ -10352,26 +10528,40 @@ static void lx_gc_free_all(void) {
 
 static size_t lx_gc_live_count(void) { return lx_gc_live; }
 
-static size_t lx_gc_push(void *base, size_t words) {
-    size_t top = lx_gc_t.top;
-    if (!LX_GC_ON || words == 0) return top;
+static size_t lx_gc_push_slow(void *base, size_t words) {
     lx_gc_tls_init();
-    if (lx_gc_t.top == lx_gc_t.rcap) {
-        lx_gc_t.rcap *= 2;
-        lx_gc_t.rb = (void **)realloc(lx_gc_t.rb, lx_gc_t.rcap * sizeof(void *));
-        lx_gc_t.rw = (size_t *)realloc(lx_gc_t.rw, lx_gc_t.rcap * sizeof(size_t));
+    lx_gc_tls *t = &lx_gc_t;
+    if (!LX_GC_ON || words == 0) return t->top;
+    if (t->top == t->rcap) {
+        t->rcap *= 2;
+        t->rb = (void **)realloc(t->rb, t->rcap * sizeof(void *));
+        t->rw = (size_t *)realloc(t->rw, t->rcap * sizeof(size_t));
     }
-    lx_gc_t.rb[lx_gc_t.top] = base;
-    lx_gc_t.rw[lx_gc_t.top] = words;
-    lx_gc_t.top += 1;
+    t->rb[t->top] = base;
+    t->rw[t->top] = words;
+    t->top += 1;
     /* 同 keep：根区间登记完成之后才允许停车 */
-    lx_gc_safepoint();
-    return lx_gc_t.top;
+    if (lx_gc_mt_load()) lx_gc_safepoint();
+    return t->top;
 }
 
-static void lx_gc_pop_to(size_t top) {
-    if (top < lx_gc_t.top) lx_gc_t.top = top;
-    lx_gc_safepoint();
+static inline __attribute__((always_inline)) size_t lx_gc_push(void *base, size_t words) {
+    if (!LX_GC_ON || words == 0) return lx_gc_t.top;
+    lx_gc_tls *t = &lx_gc_t;
+    if (lx_gc_tls_ready && t->top < t->rcap) {
+        t->rb[t->top] = base;
+        t->rw[t->top] = words;
+        t->top += 1;
+        if (lx_gc_mt_load()) lx_gc_safepoint();
+        return t->top;
+    }
+    return lx_gc_push_slow(base, words);
+}
+
+static inline void lx_gc_pop_to(size_t top) {
+    lx_gc_tls *t = &lx_gc_t;
+    if (top < t->top) t->top = top;
+    if (lx_gc_mt_load()) lx_gc_safepoint();
 }
 
 /* FFI 稿 P11：读取本线程 errno。`last_error()` 内建发射到这里；不做隐式捕获。 */
@@ -10412,17 +10602,18 @@ void lx_gc_blocking_exit(void) {
 
 /* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
    省得两处写歪——复用块上一轮留下的还是老数据，必须重刷。 */
-static inline void *lx_gc_finish(lx_gc_hdr *h) {
+static inline void *lx_gc_finish(lx_gc_hdr *h, int raw) {
     if (!lx_gc_obj_reserve()) {
         fprintf(stderr, "panic: out of memory\n");
         exit(1);
     }
     size_t size = LX_GC_BYTES(h);
+    h->size = size | (raw ? (size_t)LX_GC_NOPTR : 0);
     void *p = LX_GC_PAYLOAD(h);
     uintptr_t hp = (uintptr_t)p;
     if (hp < lx_gc_heap_lo) lx_gc_heap_lo = hp;
     if (hp + size > lx_gc_heap_hi) lx_gc_heap_hi = hp + size;
-    memset(p, 0, size);
+    if (!raw) memset(p, 0, size);
     lx_gc_objs[lx_gc_objs_n++] = h;
     lx_gc_live += 1;
     if (!LX_GC_ON) return p;
@@ -10434,7 +10625,7 @@ static inline void *lx_gc_finish(lx_gc_hdr *h) {
     return p;
 }
 
-static void *lx_gc_alloc_slow(size_t size) {
+static void *lx_gc_alloc_slow(size_t size, int raw) {
     lx_gc_tls_init();
     /* 一律向上取到 16 的倍数：标记位借用最低位，尺寸必须保证低位为空
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
@@ -10504,12 +10695,8 @@ static void *lx_gc_alloc_slow(size_t size) {
                 lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
                 f->size = size;
                 lx_gc_reused += 1;
-                void *r = lx_gc_finish(f);
+                void *r = lx_gc_finish(f, raw);
                 lx_gc_unlock();
-                /* 注意：alloc 不设出口安全点——分配与紧随其后的 keep 之间
-                   是"对象已进共享表、还没进任何根集合"的空窗，在此停车
-                   回收方会把新对象当垃圾收掉。停车点统一收敛到 keep/push/
-                   scope 的出口（TSAN 手跑抓出的 UAF）。 */
                 return r;
             }
         } else if (LX_GC_REUSE && big >= 0 && lx_gc_free_big[big]) {
@@ -10517,7 +10704,7 @@ static void *lx_gc_alloc_slow(size_t size) {
             lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
             f->size = size;
             lx_gc_reused += 1;
-            void *r = lx_gc_finish(f);
+            void *r = lx_gc_finish(f, raw);
             lx_gc_unlock();
             return r;
         }
@@ -10533,48 +10720,74 @@ static void *lx_gc_alloc_slow(size_t size) {
     if (!h) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     h->size = size;
     lx_gc_pool_bytes += total;
-    void *r = lx_gc_finish(h);
+    void *r = lx_gc_finish(h, raw);
     lx_gc_unlock();
     return r;
 }
 
-/* 单线程分配快路径：跳过安全点/锁/TLS 初始化/大对象分档，
-   命中阈值前直接贴小对象档位并复用空闲链或 malloc；其余情况回落到
-   完整路径（多线程、阻塞中、触发回收、大对象、malloc 失败重试）。 */
-static inline void *lx_gc_alloc(size_t size) {
+/* 单线程分配快路径：跳过安全点/锁/TLS 初始化，小/中/大对象都直接贴档位并
+   复用空闲链或 malloc；命中阈值前不回落完整路径（多线程、阻塞中、触发回收、
+   malloc 失败重试仍走 slow）。raw=1 时跳过清零并标记 payload 无指针。 */
+static inline void *lx_gc_alloc_impl(size_t size, int raw) {
     lx_alloc_note();
-    if (LX_GC_ON && lx_gc_tls_ready && !lx_gc_t.blocking && !lx_gc_mt_load()) {
-        size_t sz = (size + 15) & ~(size_t)15;
-        if (sz < (size_t)LX_GC_CLASS_MIN) sz = (size_t)LX_GC_CLASS_MIN;
-        if (sz <= (size_t)LX_GC_CLASS_MAX) {
+    if (LX_GC_ON) {
+        lx_gc_tls *t = &lx_gc_t;
+        if (lx_gc_tls_ready && !t->blocking && !lx_gc_mt_load()) {
+            size_t sz = (size + 15) & ~(size_t)15;
+            if (sz < (size_t)LX_GC_CLASS_MIN) sz = (size_t)LX_GC_CLASS_MIN;
+            int big = -1;
+            if (sz > (size_t)LX_GC_CLASS_MAX && sz <= LX_GC_BIG_MAX) {
+                size_t want = 0;
+                big = lx_gc_big_class(sz, &want);
+                if (big >= 0) sz = want;
+            }
             size_t total = sizeof(lx_gc_hdr) + sz;
             if (lx_gc_committed + total < lx_gc_threshold
                 && total * 2 < lx_gc_threshold
                 && (!lx_gc_max_heap || lx_gc_committed + total <= lx_gc_max_heap)) {
-                int cls = (int)((sz - (size_t)LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
-                lx_gc_hdr *f = lx_gc_free[cls];
-                if (f) {
-                    lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
-                    f->size = sz;
-                    lx_gc_reused += 1;
-                    return lx_gc_finish(f);
+                if (sz <= (size_t)LX_GC_CLASS_MAX) {
+                    int cls = (int)((sz - (size_t)LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+                    lx_gc_hdr *f = lx_gc_free[cls];
+                    if (f) {
+                        lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+                        f->size = sz;
+                        lx_gc_reused += 1;
+                        return lx_gc_finish(f, raw);
+                    }
+                } else if (big >= 0) {
+                    lx_gc_hdr *f = lx_gc_free_big[big];
+                    if (f) {
+                        lx_gc_free_big[big] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+                        f->size = sz;
+                        lx_gc_reused += 1;
+                        return lx_gc_finish(f, raw);
+                    }
                 }
                 lx_gc_hdr *h = (lx_gc_hdr *)lx_alloc_real_malloc(total);
                 if (h) {
                     h->size = sz;
                     lx_gc_pool_bytes += total;
-                    return lx_gc_finish(h);
+                    return lx_gc_finish(h, raw);
                 }
             }
         }
     }
-    return lx_gc_alloc_slow(size);
+    return lx_gc_alloc_slow(size, raw);
 }
+
+static inline void *lx_gc_alloc(size_t size) { return lx_gc_alloc_impl(size, 0); }
+static inline void *lx_gc_alloc_raw(size_t size) { return lx_gc_alloc_impl(size, 1); }
 
 /* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
    缓冲的分配点全部走这里，否则中途一次回收就能把刚分配的块收走。 */
 static void *lx_gc_new(size_t n) {
     void *p = lx_gc_alloc(n);
+    lx_gc_keep(p);
+    return p;
+}
+/* 纯字节/无指针 payload：不清零、不入标记工作区；仍由 GC 统一回收。 */
+static void *lx_gc_new_raw(size_t n) {
+    void *p = lx_gc_alloc_raw(n);
     lx_gc_keep(p);
     return p;
 }
@@ -18496,7 +18709,7 @@ static int64_t lx_utf8_put(uint32_t cp, char *p) {
 /* 逐码点映射并重新编码。输出上界 2*len+4：ASCII 只映射到 ASCII（1 字节对 1 字节），
    其余码点至少占 2 字节、最多编码成 4 字节。 */
 static lx_str lx_str_case(lx_str s, const lx_case_rec *t, int n) {
-    char *p = lx_gc_new((size_t)s.len * 2 + 4);
+    char *p = lx_gc_new_raw((size_t)s.len * 2 + 4);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     int64_t out = 0, i = 0, step = 0;
     while (i < s.len) {
@@ -18556,7 +18769,7 @@ static int64_t lx_str_count(lx_str s, lx_str sub) {
 static lx_str lx_str_repeat(lx_str s, int64_t n) {
     if (n < 0) n = 0;
     int64_t total = s.len * n;
-    char *p = lx_gc_new((size_t)total + 1);
+    char *p = lx_gc_new_raw((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     for (int64_t k = 0; k < n; k += 1) memcpy(p + k * s.len, s.data, (size_t)s.len);
     p[total] = '\0';
@@ -18564,10 +18777,26 @@ static lx_str lx_str_repeat(lx_str s, int64_t n) {
 }
 static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     if (from.len == 0) return (lx_str){ s.data, s.len };
+    if (to.len <= from.len) {
+        /* 替换串不更长时输出不超过原串：单遍扫描直接写，省掉第一遍计数扫描。 */
+        char *p = lx_gc_new_raw((size_t)s.len + 1);
+        if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        int64_t w = 0, pos = 0;
+        for (;;) {
+            int64_t j = lx_str_find_from(s, from, pos);
+            if (j < 0) break;
+            if (j > pos) { memcpy(p + w, s.data + pos, (size_t)(j - pos)); w += j - pos; }
+            if (to.len > 0) { memcpy(p + w, to.data, (size_t)to.len); w += to.len; }
+            pos = j + from.len;
+        }
+        if (pos < s.len) { memcpy(p + w, s.data + pos, (size_t)(s.len - pos)); w += s.len - pos; }
+        p[w] = '\0';
+        return (lx_str){ p, w };
+    }
     int64_t cnt = lx_str_count(s, from);
     if (cnt == 0) return (lx_str){ s.data, s.len };
     int64_t total = (s.len - cnt * from.len) + cnt * to.len;
-    char *p = lx_gc_new((size_t)total + 1);
+    char *p = lx_gc_new_raw((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
     int64_t w = 0, pos = 0;
     for (;;) {
@@ -18895,6 +19124,185 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                             vec![
                                 "lx_json_pat_obj_get".to_string(),
                                 "lx_json_pat_obj_only".to_string(),
+                            ],
+                            chunk,
+                        ));
+                    } else {
+                        self.out.push_str(&chunk);
+                    }
+                }
+            }
+            let tag = |v: &str| def.variants.iter().position(|x| x.name == v);
+            if let (
+                Some(t_null),
+                Some(t_bool),
+                Some(t_num),
+                Some(t_str),
+                Some(t_arr),
+                Some(t_obj),
+            ) = (
+                tag("Null"),
+                tag("Bool"),
+                tag("Number"),
+                tag("Str"),
+                tag("Array"),
+                tag("Object"),
+            ) {
+                let bool_v = def.variants.iter().find(|x| x.name == "Bool");
+                let arr_vec = def
+                    .variants
+                    .iter()
+                    .find(|x| x.name == "Array")
+                    .and_then(|x| x.tuple.first());
+                let obj_pair = def
+                    .variants
+                    .iter()
+                    .find(|x| x.name == "Object")
+                    .and_then(|x| x.tuple.first())
+                    .and_then(|t| match t {
+                        CTy::Vec(pair) => Some((**pair).clone()),
+                        _ => None,
+                    });
+                let obj_vec = def
+                    .variants
+                    .iter()
+                    .find(|x| x.name == "Object")
+                    .and_then(|x| x.tuple.first());
+                let has_fields = bool_v.is_some_and(|x| x.tuple.len() == 1 && x.named.is_empty())
+                    && def
+                        .variants
+                        .iter()
+                        .find(|x| x.name == "Number")
+                        .is_some_and(|x| x.tuple.len() == 2)
+                    && def
+                        .variants
+                        .iter()
+                        .find(|x| x.name == "Str")
+                        .is_some_and(|x| x.tuple.len() == 1);
+                if let (true, Some(CTy::Vec(_)), Some(pair_c), Some(CTy::Vec(_))) =
+                    (has_fields, arr_vec, obj_pair, obj_vec)
+                {
+                    let json_c = "core__json__Json";
+                    let arr_vec_c = arr_vec.expect("checked").c();
+                    let pair_c = pair_c.c();
+                    let obj_vec_c = obj_vec.expect("checked").c();
+                    let tpl = r###"typedef struct { char *p; size_t len, cap; char stack[8192]; } lx_json_fast_buf;
+static void lx_json_fast_reserve_slow(lx_json_fast_buf *b, size_t need) {
+    size_t nc = b->cap ? b->cap : 256;
+    while (nc < need) { if (nc > (size_t)-1 / 2) { nc = need; break; } nc *= 2; }
+    char *np;
+    if (b->p == b->stack) {
+        np = (char *)malloc(nc);
+        if (np && b->len) memcpy(np, b->p, b->len);
+    } else {
+        np = (char *)realloc(b->p, nc);
+    }
+    if (!np) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    b->p = np; b->cap = nc;
+}
+static inline __attribute__((always_inline)) void lx_json_fast_reserve(lx_json_fast_buf *b, size_t need) {
+    if (need > b->cap) lx_json_fast_reserve_slow(b, need);
+}
+static inline __attribute__((always_inline)) void lx_json_fast_bytes(lx_json_fast_buf *b, const char *p, size_t n) {
+    if (n == 0) return;
+    lx_json_fast_reserve(b, b->len + n);
+    memcpy(b->p + b->len, p, n); b->len += n;
+}
+static inline __attribute__((always_inline)) void lx_json_fast_putc(lx_json_fast_buf *b, char c) {
+    lx_json_fast_reserve(b, b->len + 1);
+    b->p[b->len++] = c;
+}
+static inline void lx_json_fast_quote(lx_str s, lx_json_fast_buf *b) {
+    lx_json_fast_putc(b, '"');
+    int64_t seg = 0;
+    for (int64_t i = 0; i < s.len; i += 1) {
+        unsigned char c = (unsigned char)s.data[i];
+        const char *esc = NULL;
+        char ubuf[6];
+        switch (c) {
+            case '"': esc = "\\\""; break;
+            case '\\': esc = "\\\\"; break;
+            case 8: esc = "\\b"; break;
+            case 12: esc = "\\f"; break;
+            case 10: esc = "\\n"; break;
+            case 13: esc = "\\r"; break;
+            case 9: esc = "\\t"; break;
+            default: break;
+        }
+        if (esc) {
+            if (i > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(i - seg));
+            lx_json_fast_putc(b, esc[0]); lx_json_fast_putc(b, esc[1]); seg = i + 1;
+        } else if (c < 0x20) {
+            static const char hex[] = "0123456789abcdef";
+            if (i > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(i - seg));
+            ubuf[0] = '\\'; ubuf[1] = 'u'; ubuf[2] = '0'; ubuf[3] = '0';
+            ubuf[4] = hex[(c >> 4) & 15]; ubuf[5] = hex[c & 15];
+            lx_json_fast_bytes(b, ubuf, 6); seg = i + 1;
+        }
+    }
+    if (s.len > seg) lx_json_fast_bytes(b, s.data + seg, (size_t)(s.len - seg));
+    lx_json_fast_putc(b, '"');
+}
+static void lx_json_fast_value(const __JSON_C__ *v, lx_json_fast_buf *b) {
+    switch (v->tag) {
+        case __T_NULL__: lx_json_fast_bytes(b, "null", 4); break;
+        case __T_BOOL__: if (v->u.Bool.f0) lx_json_fast_bytes(b, "true", 4); else lx_json_fast_bytes(b, "false", 5); break;
+        case __T_NUM__: lx_json_fast_bytes(b, v->u.Number.f1.data, (size_t)v->u.Number.f1.len); break;
+        case __T_STR__: lx_json_fast_quote(v->u.Str.f0, b); break;
+        case __T_ARR__: {
+            const __ARR_VEC_C__ a = v->u.Array.f0;
+            lx_json_fast_putc(b, '[');
+            for (int64_t i = 0; i < a.len; i += 1) {
+                if (i) lx_json_fast_putc(b, ',');
+                lx_json_fast_value(((const __JSON_C__ *)a.data) + i, b);
+            }
+            lx_json_fast_putc(b, ']');
+            break;
+        }
+        case __T_OBJ__: {
+            const __OBJ_VEC_C__ o = v->u.Object.f0;
+            lx_json_fast_putc(b, '{');
+            for (int64_t i = 0; i < o.len; i += 1) {
+                if (i) lx_json_fast_putc(b, ',');
+                const __PAIR_C__ *p = ((const __PAIR_C__ *)o.data) + i;
+                lx_json_fast_quote(p->f0, b);
+                lx_json_fast_putc(b, ':');
+                lx_json_fast_value(&p->f1, b);
+            }
+            lx_json_fast_putc(b, '}');
+            break;
+        }
+        default: break;
+    }
+}
+static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
+    lx_json_fast_buf b;
+    b.p = b.stack; b.len = 0; b.cap = sizeof(b.stack);
+    lx_json_fast_value(v, &b);
+    char *p = (char *)lx_gc_new_raw(b.len + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (b.len) memcpy(p, b.p, b.len);
+    p[b.len] = '\0';
+    if (b.p != b.stack) free(b.p);
+    return (lx_str){ p, (int64_t)b.len };
+}
+"###;
+                    let chunk = tpl
+                        .replace("__JSON_C__", json_c)
+                        .replace("__T_NULL__", &t_null.to_string())
+                        .replace("__T_BOOL__", &t_bool.to_string())
+                        .replace("__T_NUM__", &t_num.to_string())
+                        .replace("__T_STR__", &t_str.to_string())
+                        .replace("__T_ARR__", &t_arr.to_string())
+                        .replace("__T_OBJ__", &t_obj.to_string())
+                        .replace("__ARR_VEC_C__", &arr_vec_c)
+                        .replace("__OBJ_VEC_C__", &obj_vec_c)
+                        .replace("__PAIR_C__", &pair_c);
+                    if self.split {
+                        self.split_json_pat_chunks.push((
+                            vec![
+                                "lx_json_stringify_fast".to_string(),
+                                "lx_json_fast_value".to_string(),
                             ],
                             chunk,
                         ));
@@ -19447,11 +19855,11 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             }
             if let Some((err_tag, retc)) = main_err {
                 self.out.push_str(&format!(
-                    "int main(int argc, char **argv) {{\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    {retc} _lx_main_r = lx_main();\n    int _lx_rc = 0;\n    if (_lx_main_r.tag == {err_tag}) {{\n        lx_str _lx_err = _lx_main_r.u.Err.f0;\n        fprintf(stderr, \"error: %.*s\\n\", (int)_lx_err.len, _lx_err.data ? _lx_err.data : \"\");\n        _lx_rc = 1;\n    }}\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return _lx_rc;\n}}\n"
+                    "int main(int argc, char **argv) {{\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_gc_tls_init();\n    {retc} _lx_main_r = lx_main();\n    int _lx_rc = 0;\n    if (_lx_main_r.tag == {err_tag}) {{\n        lx_str _lx_err = _lx_main_r.u.Err.f0;\n        fprintf(stderr, \"error: %.*s\\n\", (int)_lx_err.len, _lx_err.data ? _lx_err.data : \"\");\n        _lx_rc = 1;\n    }}\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return _lx_rc;\n}}\n"
                 ));
             } else {
                 self.out.push_str(
-                    "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
+                    "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_gc_tls_init();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n    lx_gc_report();\n    lx_gc_free_all();\n    return 0;\n}\n",
                 );
             }
         } else {
@@ -19538,27 +19946,79 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
             );
             let _ = writeln!(vb, "    {name}_push_slow(v, x);");
             let _ = writeln!(vb, "}}");
+            let elem_needs_root = self.needs_root(&elem);
+            let _ = writeln!(
+                vb,
+                "static void {name}_reserve({name} *v, int64_t additional) {{"
+            );
+            let _ = writeln!(vb, "    if (additional <= 0) return;");
+            let _ = writeln!(
+                vb,
+                "    if (v->len > INT64_MAX - additional) {{ fprintf(stderr, \"panic: vec size overflow\\n\"); exit(1); }}"
+            );
+            let _ = writeln!(vb, "    int64_t need = v->len + additional;");
+            let _ = writeln!(vb, "    if (need <= v->cap) return;");
+            let _ = writeln!(vb, "    int64_t nc = v->cap ? v->cap * 2 : 4;");
+            let _ = writeln!(
+                vb,
+                "    while (nc < need) {{ if (nc > INT64_MAX / 2) {{ nc = need; break; }} nc *= 2; }}"
+            );
+            let _ = writeln!(vb, "    void *nd;");
+            if elem_needs_root {
+                let _ = writeln!(
+                    vb,
+                    "    if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
+                    if (v->data) memcpy(nd, v->data, (size_t)v->len * sizeof({e})); \
+                    lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
+                );
+            } else {
+                let _ = writeln!(
+                    vb,
+                    "    if (LX_GC_ON) {{ nd = lx_gc_alloc_raw((size_t)nc * sizeof({e})); \
+                    if (v->data) memcpy(nd, v->data, (size_t)v->len * sizeof({e})); \
+                    lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
+                );
+            }
+            let _ = writeln!(
+                vb,
+                "    if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+            );
+            let _ = writeln!(vb, "    v->data = nd; v->cap = nc;");
+            let _ = writeln!(vb, "}}");
             let _ = writeln!(vb, "static void {name}_push_slow({name} *v, {e} x) {{");
             let _ = writeln!(vb, "    int64_t nc = v->cap ? v->cap * 2 : 4;");
             // 扩容分配可能触发 GC；x 是调用方传进来的值，可能只存在于 C 形参里，
             // 形参不会被根栈扫描。先把 x 登记为根，避免 x 指向的堆对象在
             // lx_gc_alloc 回收时被收走（如 `v.push(make_string())`）。这里只
             // 回退根栈顶，不用 scope_push/pop，避免顺手截断 keepbuf 把 nd 丢掉。
+            // 标量元素（i64/u8/f64 等）不需要登记，缓冲也走 raw 分配：不清零、
+            // 不扫描指针，扩容只拷贝有效 len 个元素。
             let _ = writeln!(vb, "    size_t _root_top = lx_gc_t.top;");
-            let _ = writeln!(
-                vb,
-                "    if (LX_GC_ON) lx_gc_push(&x, sizeof(x) / sizeof(void *));"
-            );
+            if elem_needs_root {
+                let _ = writeln!(
+                    vb,
+                    "    if (LX_GC_ON) lx_gc_push(&x, sizeof(x) / sizeof(void *));"
+                );
+            }
             // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
             // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
             // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
             let _ = writeln!(vb, "    void *nd;");
-            let _ = writeln!(
-                vb,
-                "    if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
-                if (v->data) memcpy(nd, v->data, (size_t)v->cap * sizeof({e})); \
-                lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
-            );
+            if elem_needs_root {
+                let _ = writeln!(
+                    vb,
+                    "    if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
+                    if (v->data) memcpy(nd, v->data, (size_t)v->len * sizeof({e})); \
+                    lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
+                );
+            } else {
+                let _ = writeln!(
+                    vb,
+                    "    if (LX_GC_ON) {{ nd = lx_gc_alloc_raw((size_t)nc * sizeof({e})); \
+                    if (v->data) memcpy(nd, v->data, (size_t)v->len * sizeof({e})); \
+                    lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
+                );
+            }
             let _ = writeln!(
                 vb,
                 "    if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
@@ -19588,53 +20048,90 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(vb, "}}\n");
             }
 
-            if matches!(elem, CTy::I64 | CTy::Str) {
+            if elem == CTy::I64 {
+                let sort = r#"static void __NAME___sort(__NAME__ *v) {
+    int64_t n = v->len;
+    if (n < 2) return;
+    int64_t *a = (int64_t *)v->data;
+    /* 有符号 i64 转无符号键（翻转符号位）；先看所有元素到底在哪几个字节上
+       有差异，只跑必要的 LSD 基数字节，已经是升序时直接返回。 */
+    uint64_t first = ((uint64_t)a[0]) ^ (UINT64_C(1) << 63);
+    uint64_t diff = 0;
+    for (int64_t i = 1; i < n; i += 1)
+        diff |= ((((uint64_t)a[i]) ^ (UINT64_C(1) << 63)) ^ first);
+    if (diff == 0) return;
+    int bytes = 0;
+    while (diff) { bytes += 1; diff >>= 8; }
+    int64_t stack_tmp[1024];
+    int64_t *tmp = n <= 1024 ? stack_tmp : (int64_t *)malloc((size_t)n * sizeof(int64_t));
+    if (!tmp) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    int64_t *src = a, *dst = tmp;
+    for (int pass = 0; pass < bytes; pass += 1) {
+        size_t cnt[256];
+        memset(cnt, 0, sizeof(cnt));
+        int shift = pass * 8;
+        for (int64_t i = 0; i < n; i += 1) {
+            uint64_t key = ((uint64_t)src[i]) ^ (UINT64_C(1) << 63);
+            cnt[(key >> shift) & 255u] += 1;
+        }
+        size_t sum = 0;
+        for (int d = 0; d < 256; d += 1) { size_t c = cnt[d]; cnt[d] = sum; sum += c; }
+        for (int64_t i = 0; i < n; i += 1) {
+            uint64_t key = ((uint64_t)src[i]) ^ (UINT64_C(1) << 63);
+            dst[cnt[(key >> shift) & 255u]++] = src[i];
+        }
+        int64_t *t = src; src = dst; dst = t;
+    }
+    if (src != a) memcpy(a, src, (size_t)n * sizeof(int64_t));
+    if (tmp != stack_tmp) free(tmp);
+}
+"#
+                .replace("__NAME__", &name);
+                vb.push_str(&sort);
+            } else if elem == CTy::Str {
                 let cmpf = format!("{name}_sort_cmp");
-                let cmp_body = if elem == CTy::I64 {
-                    "return a < b ? -1 : (a > b ? 1 : 0);"
-                } else {
-                    "return lx_str_cmp(a, b);"
-                };
                 let _ = writeln!(
                     vb,
-                    "static inline int {cmpf}({e} a, {e} b) {{ {cmp_body} }}"
+                    "static inline int {cmpf}({e} a, {e} b) {{ return lx_str_cmp(a, b); }}"
                 );
-                let sort = "static void __NAME___sort(__NAME__ *v) {\n\
-    int64_t n = v->len;\n\
-    if (n < 2) return;\n\
-    __E__ *a = (__E__ *)v->data;\n\
-    __E__ *tmp = (__E__ *)malloc((size_t)n * sizeof(__E__));\n\
-    if (!tmp) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
-    const int64_t run = 16;\n\
-    for (int64_t i = 0; i < n; i += run) {\n\
-        int64_t hi = i + run < n ? i + run : n;\n\
-        for (int64_t j = i + 1; j < hi; j += 1) {\n\
-            __E__ x = a[j];\n\
-            int64_t k = j - 1;\n\
-            while (k >= i && __CMP__(a[k], x) > 0) { a[k + 1] = a[k]; k -= 1; }\n\
-            a[k + 1] = x;\n\
-        }\n\
-    }\n\
-    __E__ *src = a, *dst = tmp;\n\
-    for (int64_t width = run; width < n; ) {\n\
-        for (int64_t lo = 0; lo < n; lo += 2 * width) {\n\
-            int64_t mid = lo + width < n ? lo + width : n;\n\
-            int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;\n\
-            int64_t i = lo, j = mid, k = lo;\n\
-            while (i < mid && j < hi) {\n\
-                if (__CMP__(src[i], src[j]) <= 0) dst[k++] = src[i++];\n\
-                else dst[k++] = src[j++];\n\
-            }\n\
-            while (i < mid) dst[k++] = src[i++];\n\
-            while (j < hi) dst[k++] = src[j++];\n\
-        }\n\
-        __E__ *t = src; src = dst; dst = t;\n\
-        if (width > n / 2) break;\n\
-        width *= 2;\n\
-    }\n\
-    if (src != a) memcpy(a, src, (size_t)n * sizeof(__E__));\n\
-    free(tmp);\n\
-}\n"
+                let sort = r#"static void __NAME___sort(__NAME__ *v) {
+    int64_t n = v->len;
+    if (n < 2) return;
+    __E__ *a = (__E__ *)v->data;
+    __E__ stack_tmp[1024];
+    __E__ *tmp = n <= 1024 ? stack_tmp : (__E__ *)malloc((size_t)n * sizeof(__E__));
+    if (!tmp) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    const int64_t run = 16;
+    for (int64_t i = 0; i < n; i += run) {
+        int64_t hi = i + run < n ? i + run : n;
+        for (int64_t j = i + 1; j < hi; j += 1) {
+            __E__ x = a[j];
+            int64_t k = j - 1;
+            while (k >= i && __CMP__(a[k], x) > 0) { a[k + 1] = a[k]; k -= 1; }
+            a[k + 1] = x;
+        }
+    }
+    __E__ *src = a, *dst = tmp;
+    for (int64_t width = run; width < n; ) {
+        for (int64_t lo = 0; lo < n; lo += 2 * width) {
+            int64_t mid = lo + width < n ? lo + width : n;
+            int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int64_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (__CMP__(src[i], src[j]) <= 0) dst[k++] = src[i++];
+                else dst[k++] = src[j++];
+            }
+            while (i < mid) dst[k++] = src[i++];
+            while (j < hi) dst[k++] = src[j++];
+        }
+        __E__ *t = src; src = dst; dst = t;
+        if (width > n / 2) break;
+        width *= 2;
+    }
+    if (src != a) memcpy(a, src, (size_t)n * sizeof(__E__));
+    if (tmp != stack_tmp) free(tmp);
+}
+"#
                 .replace("__NAME__", &name)
                 .replace("__E__", &e)
                 .replace("__CMP__", &cmpf);
@@ -19649,7 +20146,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     for (int64_t i = 0; i < n; i += 1) total += a[i].len;
     size_t _rt = lx_gc_t.top;
     if (LX_GC_ON) { lx_gc_push((void *)&v->data, 1); lx_gc_push(&sep, sizeof(sep) / sizeof(void *)); }
-    char *p = lx_gc_new((size_t)total + 1);
+    char *p = lx_gc_new_raw((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
     if (LX_GC_ON) lx_gc_t.top = _rt;
     int64_t w = 0;
@@ -27771,10 +28268,11 @@ static void __N___clear(__N__ *m) {
                     {
                         let _ = writeln!(
                             out,
-                            "{}lx_gc_set_ret((const void *)&{}, sizeof({}));",
+                            "{}lx_gc_set_ret((const void *)&{}, sizeof({}), {});",
                             self.indent(),
                             t,
-                            t
+                            t,
+                            gc
                         );
                     }
                     self.gc_pops_for_return(out);
@@ -27812,7 +28310,7 @@ static void __N___clear(__N__ *m) {
                         if keep {
                             let _ = writeln!(
                                 out,
-                                "{ind}lx_gc_set_ret((const void *)&{tmp}, sizeof({tmp}));"
+                                "{ind}lx_gc_set_ret((const void *)&{tmp}, sizeof({tmp}), {gc});"
                             );
                         }
                         self.gc_pops_for_return(out);
@@ -27862,10 +28360,11 @@ static void __N___clear(__N__ *m) {
                 if keep {
                     let _ = writeln!(
                         out,
-                        "{}lx_gc_set_ret((const void *)&{}, sizeof({}));",
+                        "{}lx_gc_set_ret((const void *)&{}, sizeof({}), {});",
                         self.indent(),
                         tmp,
-                        tmp
+                        tmp,
+                        self.gc_pending()
                     );
                 }
                 self.append_defers(0, out);
@@ -28184,6 +28683,276 @@ static void __N___clear(__N__ *m) {
     /// `value_out = Some((dest, ty))`：块尾表达式求值后赋给 `dest`（match 臂块
     /// 在直接语句模式下用它代替 `gen_block_value` 的语句表达式包装，好让块内
     /// 嵌套循环/分支继续走函数级单帧）。
+    /// 放宽版循环体空帧判据（允许 `let` 绑定纯标量）：仅当绑定名未被闭包捕获、
+    /// 类型是纯标量且初始化表达式本身满足 loop-fast 时，`let` 不登记清理也不登记
+    /// GC 根，因而不会破坏无帧块省掉的 scope push/pop。
+    fn block_needs_frame_loop(&mut self, b: &Block) -> bool {
+        !b.stmts.iter().all(|st| self.stmt_is_loop_fast(st))
+    }
+
+    fn block_is_loop_fast(&mut self, b: &Block) -> bool {
+        b.stmts.iter().all(|st| self.stmt_is_loop_fast(st))
+    }
+
+    fn stmt_is_loop_fast(&mut self, st: &Stmt) -> bool {
+        match &st.kind {
+            StmtKind::Let {
+                pat: Pat::Binding(name, _),
+                ty,
+                init,
+                ..
+            } => {
+                if self.captured_now.contains(name) {
+                    return false;
+                }
+                let t = match ty {
+                    Some(ty) => match self.cty_of(ty) {
+                        Some(t) => t,
+                        None => return false,
+                    },
+                    None => match self.peek_ty(init) {
+                        Some(t) => t,
+                        None => return false,
+                    },
+                };
+                if !loop_plain_scalar(&t) {
+                    return false;
+                }
+                self.expr_is_loop_fast(init)
+            }
+            StmtKind::Let { .. }
+            | StmtKind::Defer(_)
+            | StmtKind::ErrDefer(_)
+            | StmtKind::For { .. }
+            | StmtKind::Loop(_) => false,
+            StmtKind::While { .. } => false,
+            StmtKind::Assign { place, value, .. } => {
+                self.expr_is_loop_fast(place) && self.expr_is_loop_fast(value)
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                e.as_ref().is_none_or(|e| self.expr_is_loop_fast(e))
+            }
+            StmtKind::Continue => true,
+            StmtKind::Expr { expr, .. } => self.expr_is_loop_fast(expr),
+        }
+    }
+
+    fn expr_is_loop_fast(&mut self, e: &Expr) -> bool {
+        // 递归处理 if 分支里的块（块内也可能含标量 let），其余形状沿用原有白名单。
+        match &e.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                if !self.expr_is_loop_fast(cond) || !self.block_is_loop_fast(then_block) {
+                    return false;
+                }
+                if let Some(el) = else_ {
+                    return match &el.kind {
+                        ExprKind::If { .. } => self.expr_is_loop_fast(el),
+                        ExprKind::Block(b) => self.block_is_loop_fast(b),
+                        _ => false,
+                    };
+                }
+                return true;
+            }
+            ExprKind::Call { callee, args, .. } => {
+                if matches!(callee.kind, ExprKind::Closure { .. }) {
+                    return false;
+                }
+                return self.expr_is_loop_fast(callee)
+                    && args.iter().all(|a| self.expr_is_loop_fast(a));
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                return self.expr_is_loop_fast(lhs) && self.expr_is_loop_fast(rhs);
+            }
+            ExprKind::Unary { expr, .. } => return self.expr_is_loop_fast(expr),
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => {
+                return self.expr_is_loop_fast(expr);
+            }
+            ExprKind::Field { base, .. } => return self.expr_is_loop_fast(base),
+            ExprKind::Index { base, index } => {
+                return self.expr_is_loop_fast(base) && self.expr_is_loop_fast(index);
+            }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                return self.expr_is_loop_fast(base)
+                    && lo.as_ref().is_none_or(|x| self.expr_is_loop_fast(x))
+                    && hi.as_ref().is_none_or(|x| self.expr_is_loop_fast(x));
+            }
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfExpr => return true,
+            ExprKind::Path(p) => return p.len() <= 2,
+            _ => return false,
+        }
+    }
+
+    /// 非循环块的放宽版空帧判据：允许控制流块里的调用/切片/结构体字面量等
+    /// 表达式（临时根落在外层作用域，离开函数/外层块时统一弹掉），但仍要求
+    /// let 只绑定纯标量、禁止 defer/errdefer/for，避免漏登记根或清理动作。
+    fn block_needs_frame_general(&mut self, b: &Block) -> bool {
+        !self.block_is_general_fast(b)
+    }
+
+    fn block_is_general_fast(&mut self, b: &Block) -> bool {
+        // 顺序扫描时把前面已判定的标量 let 临时绑进 env，后面的语句才能
+        // 通过 `peek_ty` 认出 `let j = i` 这类纯标量拷贝；分支块各自恢复，
+        // 不让块内绑定泄漏到块外。
+        let saved_env = self.env.clone();
+        let mut ok = true;
+        for st in &b.stmts {
+            if !self.stmt_is_general_fast(st) {
+                ok = false;
+                break;
+            }
+            if let StmtKind::Let {
+                pat: Pat::Binding(name, _),
+                ty,
+                init,
+                ..
+            } = &st.kind
+            {
+                let t = match ty {
+                    Some(ty) => self.cty_of(ty),
+                    None => self.peek_ty(init),
+                };
+                if let Some(t) = t {
+                    if loop_plain_scalar(&t) {
+                        self.env.insert(name.clone(), t);
+                    }
+                }
+            }
+        }
+        self.env = saved_env;
+        ok
+    }
+
+    fn stmt_is_general_fast(&mut self, st: &Stmt) -> bool {
+        match &st.kind {
+            StmtKind::Let {
+                pat: Pat::Binding(name, _),
+                ty,
+                init,
+                ..
+            } => {
+                if self.captured_now.contains(name) {
+                    return false;
+                }
+                let t = match ty {
+                    Some(ty) => match self.cty_of(ty) {
+                        Some(t) => t,
+                        None => return false,
+                    },
+                    None => match self.peek_ty(init) {
+                        Some(t) => t,
+                        None => return false,
+                    },
+                };
+                if !loop_plain_scalar(&t) {
+                    return false;
+                }
+                self.expr_is_general_fast(init)
+            }
+            StmtKind::Let { .. }
+            | StmtKind::Defer(_)
+            | StmtKind::ErrDefer(_)
+            | StmtKind::For { .. } => false,
+            StmtKind::While { cond, .. } => self.expr_is_general_fast(cond),
+            StmtKind::Loop(_) => true,
+            StmtKind::Assign { place, value, .. } => {
+                self.expr_is_general_fast(place) && self.expr_is_general_fast(value)
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                e.as_ref().is_none_or(|e| self.expr_is_general_fast(e))
+            }
+            StmtKind::Continue => true,
+            StmtKind::Expr { expr, .. } => self.expr_is_general_fast(expr),
+        }
+    }
+
+    fn expr_is_general_fast(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                if !self.expr_is_general_fast(cond) || !self.block_is_general_fast(then_block) {
+                    return false;
+                }
+                if let Some(el) = else_ {
+                    return match &el.kind {
+                        ExprKind::If { .. } => self.expr_is_general_fast(el),
+                        ExprKind::Block(b) => self.block_is_general_fast(b),
+                        _ => false,
+                    };
+                }
+                true
+            }
+            ExprKind::Call { callee, args, .. } => {
+                if matches!(callee.kind, ExprKind::Closure { .. }) {
+                    return false;
+                }
+                self.expr_is_general_fast(callee)
+                    && args.iter().all(|a| self.expr_is_general_fast(a))
+            }
+            ExprKind::StructLit { fields, rest, .. } => {
+                fields.iter().all(|f| {
+                    f.value
+                        .as_ref()
+                        .is_none_or(|v| self.expr_is_general_fast(v))
+                }) && rest.as_ref().is_none_or(|r| self.expr_is_general_fast(r))
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                if !self.expr_is_general_fast(scrutinee) {
+                    return false;
+                }
+                arms.iter().all(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_none_or(|g| self.expr_is_general_fast(g))
+                        && match &arm.body.kind {
+                            ExprKind::Block(b) => self.block_is_general_fast(b),
+                            _ => self.expr_is_general_fast(&arm.body),
+                        }
+                })
+            }
+            ExprKind::Tuple(items) => items.iter().all(|x| self.expr_is_general_fast(x)),
+            ExprKind::Array(items) => items.iter().all(|x| self.expr_is_general_fast(x)),
+            ExprKind::ArrayRepeat { elem, count } => {
+                self.expr_is_general_fast(elem) && self.expr_is_general_fast(count)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr_is_general_fast(lhs) && self.expr_is_general_fast(rhs)
+            }
+            ExprKind::Unary { expr, .. } => self.expr_is_general_fast(expr),
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => self.expr_is_general_fast(expr),
+            ExprKind::Field { base, .. } => self.expr_is_general_fast(base),
+            ExprKind::Index { base, index } => {
+                self.expr_is_general_fast(base) && self.expr_is_general_fast(index)
+            }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                self.expr_is_general_fast(base)
+                    && lo.as_ref().is_none_or(|x| self.expr_is_general_fast(x))
+                    && hi.as_ref().is_none_or(|x| self.expr_is_general_fast(x))
+            }
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfExpr => true,
+            ExprKind::Path(p) => p.len() <= 2,
+            _ => false,
+        }
+    }
+
     fn gen_block_impl_ctx(
         &mut self,
         b: &Block,
@@ -28200,9 +28969,9 @@ static void __N___clear(__N__ *m) {
         let pending_arm_drops = std::mem::take(&mut self.pending_arm_drops);
         let fast_loop = self.relaxed_loop && self.sm.is_none();
         let no_frame = if fast_loop {
-            !block_needs_frame_loop(b)
+            !self.block_needs_frame_loop(b)
         } else {
-            !block_needs_frame(b)
+            !self.block_needs_frame_general(b)
         };
         let frameless = no_frame && pending_body_drops.is_empty() && pending_arm_drops.is_empty();
         // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
@@ -28866,6 +29635,10 @@ static void __N___clear(__N__ *m) {
             StmtKind::Return(e) => self.gen_return(e.as_ref(), &mut s),
             StmtKind::Expr { .. } => s = self.gen_stmt_expr(st),
             StmtKind::While { cond, body } => {
+                if let Some(fast) = self.try_gen_vec_push_while(cond, body) {
+                    s.push_str(&fast);
+                    return s;
+                }
                 let (pre, c) = self.hoist_scope(|cg| cg.cond_string(cond));
                 if pre.is_empty() {
                     let _ = writeln!(s, "{}while {} {{", self.indent(), c);
@@ -28948,6 +29721,214 @@ static void __N___clear(__N__ *m) {
             }
         }
         s
+    }
+
+    /// 简单 `while i < N { v.push(x); i = i + 1; }` 的批量写入快路径。
+    ///
+    /// 普通代码生成里 `v_xs` 被登记为 GC 根（取地址）并每轮从内存读写
+    /// len/cap，C 编译器无法提升字段，1000 次 push 形成 store→load 依赖链。
+    /// 这里把 Vec 句柄拷进不取址的局部 `_v`，快路径只改 `_v` 的寄存器字段，
+    /// 仅在扩容（slow）与循环结束同步回 `v_xs`；语义与逐次 push 完全一致。
+    /// 只匹配纯标量条件/实参、无 defer/break/continue/嵌套绑定的循环，其余回落。
+    fn try_gen_vec_push_while(&mut self, cond: &Expr, body: &Block) -> Option<String> {
+        if self.sm.is_some() {
+            return None;
+        }
+        // 条件：i < bound 或 i <= bound
+        let ExprKind::Binary { op, lhs, rhs } = &cond.kind else {
+            return None;
+        };
+        if !matches!(op, BinOp::Lt | BinOp::Le) {
+            return None;
+        }
+        let ExprKind::Path(lp) = &lhs.kind else {
+            return None;
+        };
+        if lp.len() != 1 {
+            return None;
+        }
+        let i_name = lp[0].clone();
+        // while 体：恰好两条语句：vec.push(arg) 与 i = i + 1（支持 1i64 字面量）
+        if body.stmts.len() != 2 {
+            return None;
+        }
+        let StmtKind::Expr { expr: push_e, .. } = &body.stmts[0].kind else {
+            return None;
+        };
+        let ExprKind::Call {
+            callee,
+            args,
+            labels,
+        } = &push_e.kind
+        else {
+            return None;
+        };
+        if labels.iter().any(|l| l.is_some()) || args.len() != 1 {
+            return None;
+        }
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return None;
+        };
+        if name != "push" {
+            return None;
+        }
+        let ExprKind::Path(vp) = &base.kind else {
+            return None;
+        };
+        if vp.len() != 1 {
+            return None;
+        }
+        let v_name = vp[0].clone();
+        if v_name == i_name {
+            return None;
+        }
+        // 第二句必须是 i = i + 1 / i += 1
+        let StmtKind::Assign {
+            place,
+            op: aop,
+            value,
+        } = &body.stmts[1].kind
+        else {
+            return None;
+        };
+        let ExprKind::Path(ap) = &place.kind else {
+            return None;
+        };
+        if ap.len() != 1 || ap[0] != i_name {
+            return None;
+        }
+        let inc_ok = match aop {
+            AssignOp::Add => {
+                matches!(&value.kind, ExprKind::Int { raw, suffix: None } if raw == "1")
+            }
+            AssignOp::Assign => {
+                match &value.kind {
+                    ExprKind::Binary {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs,
+                    } => {
+                        let lhs_i = matches!(&lhs.kind, ExprKind::Path(p) if p.len() == 1 && p[0] == i_name);
+                        let rhs_i = matches!(&rhs.kind, ExprKind::Path(p) if p.len() == 1 && p[0] == i_name);
+                        let rhs_1 =
+                            matches!(&rhs.kind, ExprKind::Int { raw, suffix: None } if raw == "1");
+                        let lhs_1 =
+                            matches!(&lhs.kind, ExprKind::Int { raw, suffix: None } if raw == "1");
+                        (lhs_i && rhs_1) || (rhs_i && lhs_1)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !inc_ok {
+            return None;
+        }
+        // 计数器与 Vec 都必须是普通局部量（未捕获进闭包单元、无常量折叠别名）
+        if self.captured_now.contains(&i_name)
+            || self.captured_now.contains(&v_name)
+            || self.var_cell.contains_key(&i_name)
+            || self.var_cell.contains_key(&v_name)
+        {
+            return None;
+        }
+        let i_slot = match self.var_expr.get(&i_name) {
+            Some(e) if e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => e.clone(),
+            Some(_) => return None,
+            None => format!("v_{i_name}"),
+        };
+        let v_slot = match self.var_expr.get(&v_name) {
+            Some(e) if e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => e.clone(),
+            Some(_) => return None,
+            None => format!("v_{v_name}"),
+        };
+        let elem = match self.env.get(&v_name) {
+            Some(CTy::Vec(e)) => (**e).clone(),
+            _ => return None,
+        };
+        let it = self.env.get(&i_name).cloned();
+        if !matches!(
+            it,
+            Some(CTy::I64 | CTy::Isize | CTy::Usize | CTy::I32 | CTy::U32)
+        ) {
+            return None;
+        }
+        // 条件右值与 push 实参只允许纯标量表达式（不调用可能导致 GC/panic 的函数）
+        if !expr_pure_scalar(rhs) || !expr_pure_scalar(&args[0]) {
+            return None;
+        }
+        if expr_mentions_path(rhs, &i_name)
+            || expr_mentions_path(rhs, &v_name)
+            || expr_mentions_path(&args[0], &v_name)
+        {
+            return None;
+        }
+        // 用现有表达式生成路径拿 C 文本（禁止它产生 hoist 语句）
+        let (bpre, (bc, _bt)) = self.hoist_scope(|cg| cg.expr(rhs));
+        if !bpre.is_empty() {
+            return None;
+        }
+        let (apre, (ax, at)) = self.hoist_scope(|cg| {
+            let (x, t) = cg.expr_expect(&args[0], Some(elem.clone()));
+            let x = cg.coerce(&t, &elem, x);
+            (x, t)
+        });
+        let _ = at;
+        if !apre.is_empty() {
+            return None;
+        }
+        let vname = format!("lx_vec_{}", self.mangle(&elem));
+        let et = elem.c();
+        self.block_id += 1;
+        let id = self.block_id;
+        let ind = self.indent();
+        let mut out = String::new();
+        let _ = writeln!(out, "{}{{", ind);
+        let ind2 = format!("{}    ", ind);
+        let ind3 = format!("{}        ", ind);
+        let ind4 = format!("{}            ", ind);
+        let cmp = if matches!(op, BinOp::Lt) { "<" } else { "<=" };
+        let _ = writeln!(out, "{}{vname} _v{id} = {v_slot};", ind2);
+        let _ = writeln!(out, "{}int64_t _lim{id} = (int64_t)({bc});", ind2);
+        let _ = writeln!(out, "{}if ({i_slot} {cmp} _lim{id}) {{", ind2);
+        let need_expr = if matches!(op, BinOp::Lt) {
+            format!("_lim{id} - {i_slot}")
+        } else {
+            format!("_lim{id} - {i_slot} + 1")
+        };
+        let _ = writeln!(out, "{}{v_slot} = _v{id};", ind3);
+        let _ = writeln!(out, "{}{vname}_reserve(&{v_slot}, {need_expr});", ind3);
+        let _ = writeln!(out, "{}_v{id} = {v_slot};", ind3);
+        let _ = writeln!(out, "{}int64_t _need{id} = {need_expr};", ind3);
+        let _ = writeln!(
+            out,
+            "{}{et} *_p{id} = ({et} *)_v{id}.data + _v{id}.len;",
+            ind3
+        );
+        let push_is_i =
+            matches!(&args[0].kind, ExprKind::Path(p) if p.len() == 1 && p[0] == i_name);
+        if push_is_i {
+            let _ = writeln!(out, "{}int64_t _i0{id} = {i_slot};", ind3);
+            let _ = writeln!(
+                out,
+                "{}for (int64_t _k{id} = 0; _k{id} < _need{id}; _k{id} += 1) {{",
+                ind3
+            );
+            let _ = writeln!(out, "{}_p{id}[_k{id}] = ({et})(_i0{id} + _k{id});", ind4);
+            let _ = writeln!(out, "{}}}", ind3);
+            let _ = writeln!(out, "{}{i_slot} = _i0{id} + _need{id};", ind3);
+        } else {
+            let _ = writeln!(out, "{}while ({i_slot} {cmp} _lim{id}) {{", ind3);
+            let _ = writeln!(out, "{}{et} _x{id} = {ax};", ind4);
+            let _ = writeln!(out, "{}*_p{id}++ = _x{id};", ind4);
+            let _ = writeln!(out, "{}{i_slot} = {i_slot} + 1;", ind4);
+            let _ = writeln!(out, "{}}}", ind3);
+        }
+        let _ = writeln!(out, "{}_v{id}.len += _need{id};", ind3);
+        let _ = writeln!(out, "{}{v_slot} = _v{id};", ind3);
+        let _ = writeln!(out, "{}}}", ind2);
+        let _ = writeln!(out, "{}}}", ind);
+        Some(out)
     }
 
     fn gen_stmt_let(&mut self, st: &Stmt) -> String {
@@ -30294,6 +31275,8 @@ static void __N___clear(__N__ *m) {
             }
             ExprKind::Index { base, .. } => match self.peek_ty(base)?.deref() {
                 CTy::Array(elem, _) | CTy::Vec(elem) | CTy::Slice(elem) => Some(*elem),
+                // str 的 `s[i]` 按字节取 u8（越界由 lx_str_at 检查）
+                CTy::Str => Some(CTy::U8),
                 _ => None,
             },
             ExprKind::Closure { params, ret, body } => {
@@ -38113,6 +39096,35 @@ static void __N___clear(__N__ *m) {
         expected: Option<CTy>,
     ) -> Option<(String, Option<CTy>)> {
         if let ExprKind::Path(p) = &callee.kind {
+            // core::json::stringify 的快速序列化：直接走 C 级 builder，避免
+            // 每层 Json 递归都压 GC 根/作用域。等价于核心库原实现。
+            let is_json_stringify = (p.len() == 1
+                && (p[0] == "core__json__stringify" || p[0] == "core__json__json_stringify_fast"))
+                || (p.len() == 3
+                    && p[0] == "core"
+                    && p[1] == "json"
+                    && (p[2] == "stringify" || p[2] == "json_stringify_fast"));
+            if is_json_stringify
+                && args.len() == 1
+                && self.enums.contains_key("core__json__Json")
+                && matches!(
+                    self.peek_ty(&args[0]),
+                    Some(CTy::Ref(ref t, _)) if **t == CTy::Named("core__json__Json".into())
+                )
+            {
+                let want = CTy::Ref(Box::new(CTy::Named("core__json__Json".into())), true);
+                let (x, xt) = self.expr_expect(&args[0], Some(want.clone()));
+                if let Some(t) = xt {
+                    if let CTy::Ref(inner, _) = &t {
+                        if **inner == CTy::Named("core__json__Json".into()) {
+                            return Some((format!("lx_json_stringify_fast({x})"), Some(CTy::Str)));
+                        }
+                    }
+                    if t == CTy::Named("core__json__Json".into()) {
+                        return Some((format!("lx_json_stringify_fast(&({x}))"), Some(CTy::Str)));
+                    }
+                }
+            }
             if p.len() == 2 && p[0] == "Vec" && p[1] == "new" {
                 if !args.is_empty() {
                     self.err("LX0251", "`Vec::new` 不接受参数", span);
@@ -38624,6 +39636,105 @@ static void __N___clear(__N__ *m) {
         Some((call, Some(out_ty)))
     }
 
+    /// `str.split(sep).collect()` 的直通快路径：单字节分隔符时跳过惰性
+    /// 迭代器状态分配与逐段回调，先数段数再一次 reserve 后直接填 Vec；
+    /// 其他分隔符退回原惰性迭代器路径（复用已求值的源串/分隔符）。
+    fn try_gen_str_split_collect(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        args: &[Expr],
+        _span: Span,
+    ) -> Option<(String, Option<CTy>)> {
+        if name != "collect" || !args.is_empty() {
+            return None;
+        }
+        let ExprKind::Call {
+            callee,
+            args: split_args,
+            ..
+        } = &base.kind
+        else {
+            return None;
+        };
+        if split_args.len() != 1 {
+            return None;
+        }
+        let ExprKind::Field {
+            base: src_expr,
+            name: sname,
+        } = &callee.kind
+        else {
+            return None;
+        };
+        if sname != "split" {
+            return None;
+        }
+        if !matches!(self.peek_ty(src_expr), Some(CTy::Str)) {
+            return None;
+        }
+        let (src, src_ty) = self.expr(src_expr);
+        if src_ty != Some(CTy::Str) {
+            return None;
+        }
+        let (sep, sep_ty) = self.expr_expect(&split_args[0], Some(CTy::Str));
+        let sep = self.coerce(&sep_ty, &CTy::Str, sep);
+        let vname = self.ensure_vec(&CTy::Str);
+        let hname = self.ensure_iter(&CTy::Str);
+        self.block_id += 1;
+        let id = self.block_id;
+        let fallback_fields = "lx_str src; lx_str sep; int64_t st; int64_t i";
+        let fallback_body = format!(
+            "if (s->sep.len == 0) {{ \
+             if (s->st == 3) {{ return false; }} \
+             if (s->st == 0) {{ *out = (lx_str){{ s->src.data, 0 }}; \
+             s->st = (s->src.len == 0) ? 2 : 1; return true; }} \
+             if (s->st == 1) {{ \
+             if (s->i >= s->src.len) {{ s->st = 2; }} else {{ \
+             int64_t _n = 0; uint32_t _cp = lx_utf8_decode(s->src, s->i, &_n); \
+             *out = (lx_str){{ s->src.data + s->i, _n }}; s->i += _n; return true; }} }} \
+             if (s->st == 2) {{ *out = (lx_str){{ s->src.data + s->src.len, 0 }}; \
+             s->st = 3; return true; }} \
+             if (s->st > s->src.len) {{ return false; }} }} \
+             if (s->st > s->src.len) {{ return false; }} \
+             lx_str _r = (lx_str){{ s->src.data + s->st, s->src.len - s->st }}; \
+             int64_t _j = -1; \
+             if (s->sep.len == 1) {{ const char *_q = (const char *)memchr(_r.data, (unsigned char)s->sep.data[0], (size_t)_r.len); \
+             if (_q) _j = (int64_t)(_q - _r.data); }} else {{ _j = lx_str_index_of(_r, s->sep); }} \
+             if (_j < 0) {{ *out = _r; s->st = s->src.len + 1; return true; }} \
+             *out = (lx_str){{ s->src.data + s->st, _j }}; \
+             s->st += _j + s->sep.len; return true;"
+        );
+        let fallback = self.iter_state_expr(
+            id,
+            fallback_fields,
+            &format!("lx_str _s0 = _s{id}; lx_str _sep0 = _sep{id};"),
+            &format!("_sp{id}->src = _s0; _sp{id}->sep = _sep0; _sp{id}->st = 0; _sp{id}->i = 0;"),
+            &CTy::Str,
+            &fallback_body,
+        );
+        let mut e = String::new();
+        e.push_str(&format!(
+            "__extension__ ({{ {vname} _o{id} = {vname}_new(); lx_str _s{id} = {src}; lx_str _sep{id} = {sep}; \
+             if (_sep{id}.len == 1) {{ \
+             int64_t _cap{id} = _s{id}.len / 8 + 1; \
+             if (_cap{id} > 1024) _cap{id} = 1024; \
+             if (_cap{id} < 4) _cap{id} = 4; \
+             lx_gc_keep((void *)_s{id}.data); \
+             {vname}_reserve(&_o{id}, _cap{id}); \
+             {{ int64_t _st{id} = 0; const char *_p{id} = _s{id}.data; int64_t _rem{id} = _s{id}.len; \
+             while (_rem{id} > 0) {{ const char *_f{id} = (const char *)memchr(_p{id}, (unsigned char)_sep{id}.data[0], (size_t)_rem{id}); \
+             if (!_f{id}) break; int64_t _j{id} = (int64_t)(_f{id} - _s{id}.data); \
+             {vname}_push(&_o{id}, (lx_str){{ _s{id}.data + _st{id}, _j{id} - _st{id} }}); \
+             _st{id} = _j{id} + 1; _p{id} = _s{id}.data + _st{id}; _rem{id} = _s{id}.len - _st{id}; }} \
+             {vname}_push(&_o{id}, (lx_str){{ _s{id}.data + _st{id}, _s{id}.len - _st{id} }}); }} \
+             }} else {{ {hname} _h{id} = {fallback}; lx_str _x{id}; \
+             while (_h{id}.nx(_h{id}.st, &_x{id})) {{ {vname}_push(&_o{id}, _x{id}); }} }} \
+             _o{id}; }})"
+        ));
+        Some((e, Some(CTy::Vec(Box::new(CTy::Str)))))
+    }
+
     fn call_field(
         &mut self,
         base: &Expr,
@@ -38631,6 +39742,9 @@ static void __N___clear(__N__ *m) {
         args: &[Expr],
         span: Span,
     ) -> Option<(String, Option<CTy>)> {
+        if let Some(r) = self.try_gen_str_split_collect(base, &name, args, span) {
+            return Some(r);
+        }
         let (b, bt) = self.expr(base);
         if let Some(t) = bt.as_ref() {
             if matches!(t, CTy::DynRef(..) | CTy::DynOwned(..)) {
@@ -44111,10 +45225,9 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("m_if"), "if 值应借用语句表达式承接");
         assert!(
-            c.contains("_ret") && c.contains("__extension__"),
-            "块尾 if 应作为返回值（先落临时量再弹 GC 根）"
+            c.contains("return __extension__") && c.contains("m_if"),
+            "块尾 if 应直接作为返回值（无临时 _ret）"
         );
-        assert!(c.contains("return _ret"), "块尾 if 应作为返回值");
     }
 
     #[test]
@@ -44710,9 +45823,9 @@ b"""
                 .join(" ")
         );
         assert!(
-            c.contains("#define LX_GC_BYTES(h) ((h)->size & ~(size_t)LX_GC_MARK)")
+            c.contains("#define LX_GC_BYTES(h) ((h)->size & ~(size_t)3u)")
                 && c.contains("size = (size + 15) & ~(size_t)15;"),
-            "标记位需要 16 对齐的尺寸才成立"
+            "标记位/无指针位需要 16 对齐的尺寸才成立"
         );
         // 侵入式链表去掉后，登记数组是唯一对象表
         assert!(
@@ -44738,7 +45851,7 @@ b"""
         );
         // 新建块与复用块共用同一段收尾，登记不可能只写一半
         assert!(
-            c.contains("lx_gc_finish(f)") && c.contains("lx_gc_finish(h)"),
+            c.contains("lx_gc_finish(f, raw)") && c.contains("lx_gc_finish(h, raw)"),
             "两条分配路径没有共用收尾"
         );
         // 退出时清空空闲链，ASan 才只剩真问题
@@ -44835,7 +45948,7 @@ b"""
         // §19.2：H_next = L + max(L × G, M)
         assert!(
             c.contains("#define LX_GC_GROWTH_PCT 50")
-                && c.contains("#define LX_GC_MIN_GROWTH (1 << 18)")
+                && c.contains("#define LX_GC_MIN_GROWTH (1 << 20)")
                 && c.contains("size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;")
                 && c.contains(
                     "if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;"
@@ -45063,16 +46176,17 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         // 根栈 / keepbuf / 影子标记栈 / 阻塞计数都搬进 per-thread 状态
         assert!(
-            c.contains("static __thread lx_gc_tls lx_gc_t;")
+            c.contains("static lx_gc_tls lx_gc_main_state;")
+                && c.contains("static __thread lx_gc_tls lx_gc_thread_state;")
                 && c.contains("void **keepbuf;")
                 && c.contains("lx_gc_mark *mstack;")
                 && c.contains("int blocking;"),
-            "每线程私有状态没有搬进 TLS"
+            "每线程私有状态没有搬进 TLS（主线程单线程快路径槽 + worker TLS）"
         );
         // 线程注册表：回收扫的是"每个线程"的根栈与 keepbuf，不再是全局一份
         assert!(
             c.contains("for (lx_gc_tls *t = lx_gc_threads; t; t = t->next)")
-                && c.contains("lx_gc_threads = &lx_gc_t;")
+                && c.contains("lx_gc_threads = t0;")
                 && c.contains("lx_gc_thread_exit(void)"),
             "缺少线程注册表与扫描"
         );
@@ -46322,7 +47436,9 @@ fn main() {
             "GC 阈值未按已提交字节累计"
         );
         assert!(
-            c.contains("nd = lx_gc_alloc((size_t)nc * sizeof") && c.contains("lx_gc_keep(nd)"),
+            (c.contains("nd = lx_gc_alloc((size_t)nc * sizeof")
+                || c.contains("nd = lx_gc_alloc_raw((size_t)nc * sizeof"))
+                && c.contains("lx_gc_keep(nd)"),
             "Vec 缓冲区未纳入 GC"
         );
         // 托管分支只换块，不释放旧块（旧块成了垃圾，下一轮回收处理）；
@@ -46338,7 +47454,7 @@ fn main() {
         assert!(
             c.contains("(int32_t *)lx_gc_new((size_t)nc * sizeof(int32_t))")
                 && c.contains("(unsigned char *)lx_gc_new((size_t)nc)")
-                && c.contains("char *p = lx_gc_new((size_t)n + 1);"),
+                && c.contains("char *p = lx_gc_new_raw((size_t)n + 1);"),
             "Map 的键表/状态表与字符串缓冲未纳入 GC"
         );
         assert!(c.contains("lx_gc_free_all();"), "main 末尾没有回收残留对象");
@@ -47930,7 +49046,7 @@ fn main() {{}}"
         assert!(c.contains("    lx_cleanup_spill(&_lx_rep);\n"), "{c}");
         assert!(
             c.contains(
-                "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
+                "int main(int argc, char **argv) {\n    lx_runtime_init();\n    lx_args_capture(argc, argv);\n    lx_init_globals();\n    lx_gc_tls_init();\n    lx_main();\n    lx_cleanup_exit_hook();\n    lx_cleanup_spill_free();\n"
             ),
             "{c}"
         );

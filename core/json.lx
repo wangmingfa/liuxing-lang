@@ -408,11 +408,10 @@ impl Parser {
         }
         let b = self.src[self.pos]
         if b == b'"' {
-            let s: str = match self.string() {
-                Result::Ok(x) => x,
-                Result::Err(e) => { return Result::Err(e) }
+            return match self.string() {
+                Result::Ok(x) => Result::Ok(Json::Str(x)),
+                Result::Err(e) => Result::Err(e)
             }
-            return Result::Ok(Json::Str(s))
         }
         if b == b'{' {
             return self.object()
@@ -442,12 +441,10 @@ impl Parser {
             return Result::Ok(Json::Null)
         }
         if b == b'-' || (b >= b'0' && b <= b'9') {
-            let raw: str = match self.number() {
-                Result::Ok(x) => x,
-                Result::Err(e) => { return Result::Err(e) }
+            return match self.number() {
+                Result::Ok(raw) => Result::Ok(Json::Number(json_number_value(raw), raw)),
+                Result::Err(e) => Result::Err(e)
             }
-            let num: f64 = json_number_value(raw)
-            return Result::Ok(Json::Number(num, raw))
         }
         return Result::Err(self.error("意外的字符"))
     }
@@ -582,25 +579,21 @@ impl Parser {
         let start = self.pos + 1
         let n = self.src.len() as i64
         let mut i = start
-        let mut esc_pos: i64 = -1
-        let mut b: u8 = 0
-        let mut step: i64 = 0
         while i < n {
-            b = self.src[i]
+            let b = self.src[i]
             if b == b'"' {
                 self.pos = i + 1
                 return Result::Ok(self.src[start..i])
             }
             if b == b'\\' {
-                esc_pos = i
-                break
+                return self.string_escaped(start, quote_pos, i)
             }
             if b < 0x20 {
                 self.pos = i
                 return Result::Err(self.error("字符串中有未转义的控制字符"))
             }
             if b >= 0x80 {
-                step = json_utf8_step(self.src, i)
+                let step = json_utf8_step(self.src, i)
                 if step == 0 {
                     self.pos = i
                     return Result::Err(self.error("字符串不是合法 UTF-8"))
@@ -610,10 +603,12 @@ impl Parser {
                 i = i + 1
             }
         }
-        if esc_pos < 0 {
-            self.pos = quote_pos
-            return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
-        }
+        self.pos = quote_pos
+        return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
+    }
+
+    fn string_escaped(&mut self, start: i64, quote_pos: i64, esc_pos: i64): Result<str, JsonError> {
+        let n = self.src.len() as i64
         let mut pieces: Vec<str> = Vec::new()
         let mut seg = start
         self.pos = esc_pos

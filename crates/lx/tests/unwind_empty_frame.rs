@@ -251,11 +251,11 @@ fn function_level_empty_frame_is_trimmed() {
 fn block_frames_cost_no_extra_setjmp() {
     let empty = emit_c_src(
         "empty",
-        "fn main() {\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        k = k + 1_i64\n        i += 1_i64\n    }\n    println(k)\n}\n",
+        "fn main() {\n    let outer = \"o\"\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        k = k + 1_i64\n        i += 1_i64\n    }\n    println(k)\n}\n",
     );
     let kept = emit_c_src(
         "kept",
-        "fn main() {\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        let step = 1_i64\n        k = k + step\n        i += 1_i64\n    }\n    println(k)\n}\n",
+        "fn main() {\n    let outer = \"o\"\n    let mut i = 0_i64\n    let mut k = 0_i64\n    while i < 3 {\n        let tag = \"x\"\n        let step = 1_i64\n        k = k + step\n        i += 1_i64\n    }\n    println(k)\n}\n",
     );
     assert_eq!(
         setjmps(&kept),
@@ -290,7 +290,7 @@ fn bench_hot_paths_emit_c_fast_paths() {
     assert!(
         c.contains("static void lx_vec_i64_push_slow(")
             && c.contains("static void lx_vec_i64_sort(lx_vec_i64 *v)")
-            && c.contains("static inline int lx_vec_i64_sort_cmp("),
+            && c.contains("int64_t stack_tmp[1024];"),
         "Vec<i64>::push 慢路径/单态化排序 helper 缺失"
     );
     assert!(
@@ -303,18 +303,22 @@ fn bench_hot_paths_emit_c_fast_paths() {
         "Vec<str>::join 应走单次分配 C helper"
     );
     assert!(
-        c.contains("static inline void *lx_gc_alloc(size_t size) {")
+        c.contains("static inline void *lx_gc_alloc_impl(size_t size, int raw) {")
             && c.contains("lx_gc_free[cls]")
-            && c.contains("lx_gc_alloc_slow(size)"),
+            && c.contains("lx_gc_alloc_slow(size, raw)"),
         "GC 单线程分配快路径缺失（会退回到每次 safepoint/加锁）"
     );
     let loop_start = c
-        .find("while (v_i < INT64_C(10)) {")
-        .expect("找不到基准热循环");
-    let loop_end = c[loop_start..].find("lx_brk_").unwrap() + loop_start;
+        .find("for (int64_t _k")
+        .expect("找不到基准热循环（向量化 push 循环）");
+    let loop_end = c[loop_start..]
+        .find("v_xs = _v")
+        .map(|i| loop_start + i)
+        .unwrap_or(c.len());
     let loop_src = &c[loop_start..loop_end];
     assert!(
-        loop_src.contains("lx_vec_i64_push(&v_xs, v_i);")
+        loop_src.contains("_p")
+            && loop_src.contains("_i0")
             && !loop_src.contains("lx_gc_scope_push")
             && !loop_src.contains("_lx_st")
             && !loop_src.contains("lx_cleanup_flush"),
