@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| lxui 真实渲染接入-阶段 4 并行条带真实化：`StripParallelState` 用真实 `Bitmap` 分条带并行光栅，与串行逐像素一致 | wangmingfa | `feat/lxui-render-stage4` | 12-24 | `packages/lxui/partial_parallel.lx`、`packages/lxui/raster.lx`、`crates/lx/tests/lxui.rs` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪已收口，Winc M7 终端鼠标/尺寸/插件沙箱已收口） | doubao-agent | `feat/winc-ui-remaining` | 12-23 | `packages/winc/`、`packages/lxui/`、`packages/lxpf/`、`crates/lx/tests/`、`docs/design/`、`PROGRESS.md` |
 
 
@@ -92,6 +91,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| lxui 真实渲染接入-阶段 4 并行条带真实化（`StripParallelState` 改走真实 `Bitmap` 分条带 `spawn_thread` 光栅 + 主线程 `composite` 拼接，串行/并行逐像素一致，记录 lx 共享缓冲约束，设计稿 §7.185） | wangmingfa | `feat/lxui-render-stage4` | 12-24 | `ee10a3e` |
 | lxui 真实渲染接入-阶段 3 画布记录真实化（`CanvasRecordState` 改走 `Widget::canvas`+`on_paint`+`render_widget` 真实位图与未变跳过重绘，`faded_canvas_pixel` 改走真实 `Bitmap::blend_pixel` 合成，设计稿 §7.184） | wangmingfa | `feat/lxui-render-stage3` | 12-24 | `130140a` |
 | lxui 真实渲染接入-阶段 2 位图缩放真实化（`BitmapData` 持有真实 `Bitmap`，`bitmap_draw_nearest`/`bitmap_draw_averaged` 改走 `paint_bitmap_scaled` 最近邻/面积平均采样，设计稿 §7.183） | wangmingfa | `feat/lxui-render-stage2` | 12-24 | `7527e08` |
 | lxui 真实渲染接入-阶段 1 增量重绘真实化（六个状态改走真实 `Bitmap`+`raster`/`damage`，真实像素/alpha/脏区矩形断言，设计稿 §7.182） | wangmingfa | `feat/lxui-render-stage1` | 12-24 | `fb6d8f9` |
