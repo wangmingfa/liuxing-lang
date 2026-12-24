@@ -91,6 +91,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| benchmark 根因优化四步（基准口径对齐；热循环放宽空帧去每轮 GC scope/状态机；Vec i64/str C 级单态化排序 + join 单次分配 + JSON builder；str memchr/split/JSON parse 快路径 + GC 分配单线程 fast path；PROGRESS 245） | doubao-agent | `perf/bench-root-causes` | 12-24 | `0f6cbe0` |
 | DSL 空片段上下文推断（`ui` 与配置 xml fragment 空片段展开为无标注 `Vec::new()`，上下文推断 `Vec<T>`，无上下文 sema 报 `LX0252`；Fn/Ctor spread 仍按设计不支持） | wangmingfa | `feat/dsl-empty-fragment` | 12-24 | `fbca07d` |
 | Rust vs Lx benchmark 对比（Rust 同名 12 项基准 + 同协议校准/采样/统计 + 根目录 `bench-compare.sh` 并排表格与快/慢百分比 + PROGRESS 243） | doubao-agent | `feat/bench-compare` | 12-24 | `7a30eda` |
 | `winc_lsp_cli_connects_editor_and_shows_diagnostics` 并行门禁抖动（LspWait 轮询到诊断出现并放宽等待预算） | wangmingfa | `fix/winc-lsp-wait` | 12-24 | `981eb8c` |

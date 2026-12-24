@@ -928,6 +928,8 @@ pub struct Codegen {
     fr_seq: usize,
     /// ③ §9 阶段 5：当前 C 函数的函数级单帧上下文（`switch (_lx_st)` 分派）
     fn_frame: FnFrame,
+    /// 当前在 while/loop 体内：允许放宽版空帧判据（仅非状态机函数）
+    relaxed_loop: bool,
     /// ③ §5.1：本函数里「defer 体里按值读」的源码名（进入函数体时的预扫描结果）
     unwind_byval: HashSet<String>,
     /// 函数体顶层生成前暂存「函数骨架作用域」（形参）的析构项：
@@ -1471,6 +1473,109 @@ fn expr_is_cleanup_free(e: &Expr) -> bool {
     true
 }
 
+/// 热循环体的放宽版空帧判据：比 `block_needs_frame` 多收方法/函数调用、
+/// 下标、切片、字段读取和 `if` 分支，但仍然拒绝 `let` / `defer` / 嵌套 `for` /
+/// `match` / `?` / 闭包等会向当前块登记根或清理的语句。仅用于 while/loop 体，
+/// 且要求本函数不是状态机（async）形态；命中后循环体不再每轮压/弹 GC 作用域、
+/// 不再写 `_lx_st` 分派号。
+fn block_needs_frame_loop(b: &Block) -> bool {
+    !b.stmts.iter().all(stmt_is_loop_fast)
+}
+
+fn stmt_is_loop_fast(st: &Stmt) -> bool {
+    match &st.kind {
+        StmtKind::Let { .. }
+        | StmtKind::Defer(_)
+        | StmtKind::ErrDefer(_)
+        | StmtKind::For { .. }
+        | StmtKind::Loop(_) => false,
+        // 嵌套 while 自己会在 gen_loop_body 里单独套用放宽判据；外层保守当有帧。
+        StmtKind::While { .. } => false,
+        StmtKind::Assign { place, value, .. } => {
+            expr_is_loop_fast(place) && expr_is_loop_fast(value)
+        }
+        StmtKind::Return(e) | StmtKind::Break(e) => e.as_ref().is_none_or(expr_is_loop_fast),
+        StmtKind::Continue => true,
+        StmtKind::Expr { expr, .. } => expr_is_loop_fast(expr),
+    }
+}
+
+fn block_is_loop_fast(b: &Block) -> bool {
+    b.stmts.iter().all(stmt_is_loop_fast)
+}
+
+fn expr_is_loop_fast(e: &Expr) -> bool {
+    let mut stack: Vec<&Expr> = vec![e];
+    while let Some(cur) = stack.pop() {
+        match &cur.kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfExpr => {}
+            ExprKind::Path(p) => {
+                if p.len() > 2 {
+                    return false;
+                }
+            }
+            ExprKind::Unary { expr, .. } => stack.push(expr),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                stack.push(rhs);
+                stack.push(lhs);
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => stack.push(expr),
+            ExprKind::Field { base, .. } => stack.push(base),
+            ExprKind::Index { base, index } => {
+                stack.push(base);
+                stack.push(index);
+            }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                stack.push(base);
+                if let Some(x) = lo {
+                    stack.push(x);
+                }
+                if let Some(x) = hi {
+                    stack.push(x);
+                }
+            }
+            ExprKind::Call { callee, args, .. } => {
+                if matches!(callee.kind, ExprKind::Closure { .. }) {
+                    return false;
+                }
+                stack.push(callee);
+                for a in args {
+                    stack.push(a);
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                stack.push(cond);
+                if !block_is_loop_fast(then_block) {
+                    return false;
+                }
+                if let Some(el) = else_ {
+                    match &el.kind {
+                        ExprKind::If { .. } => stack.push(el),
+                        ExprKind::Block(b) => {
+                            if !block_is_loop_fast(b) {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// 槽位名 → 源码名：`v_k` 和遮蔽重命名后的 `v_k_r37` 都还原成 `k`。
 fn slot_source_name(slot: &str) -> Option<&str> {
     let rest = slot.strip_prefix("v_")?;
@@ -1850,6 +1955,7 @@ fn generate_inner_full(
         fr_stack: Vec::new(),
         fr_seq: 0,
         fn_frame: FnFrame::default(),
+        relaxed_loop: false,
         loop_unwind: Vec::new(),
         init_id: 0,
         block_flags: Vec::new(),
@@ -6746,10 +6852,9 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
              }\n\
              static int32_t lx_str_cmp(lx_str a, lx_str b) {\n\
                  int64_t n = a.len < b.len ? a.len : b.len;\n\
-                 for (int64_t i = 0; i < n; i += 1) {\n\
-                     unsigned char x = (unsigned char)a.data[i];\n\
-                     unsigned char y = (unsigned char)b.data[i];\n\
-                     if (x != y) return x < y ? -1 : 1;\n\
+                 if (n > 0) {\n\
+                     int c = memcmp(a.data, b.data, (size_t)n);\n\
+                     if (c != 0) return c < 0 ? -1 : 1;\n\
                  }\n\
                  if (a.len < b.len) return -1;\n\
                  if (a.len > b.len) return 1;\n\
@@ -9921,8 +10026,7 @@ static void lx_gc_clear_ret(void) {
     lx_gc_t.ret_bytes = 0;
 }
 
-static void lx_gc_scope_push(void) {
-    if (!LX_GC_ON) return;
+static void lx_gc_scope_push_slow(void) {
     lx_gc_tls_init();
     if (lx_gc_t.msp == lx_gc_t.mcap) {
         lx_gc_t.mcap = lx_gc_t.mcap * 2 + 16;
@@ -9932,18 +10036,33 @@ static void lx_gc_scope_push(void) {
     lx_gc_safepoint();
 }
 
-static void lx_gc_scope_pop(void) {
-    if (!LX_GC_ON || lx_gc_t.msp == 0) return;
-    lx_gc_t.msp -= 1;
-    lx_gc_leave(lx_gc_t.mstack[lx_gc_t.msp]);
+static inline void lx_gc_scope_push(void) {
+    if (!LX_GC_ON) return;
+    if (!lx_gc_tls_ready || lx_gc_t.msp == lx_gc_t.mcap) { lx_gc_scope_push_slow(); return; }
+    lx_gc_mark m;
+    m.keep = lx_gc_t.keep_n;
+    m.top = lx_gc_t.top;
+    lx_gc_t.mstack[lx_gc_t.msp++] = m;
+    if (lx_gc_mt_load()) lx_gc_safepoint();
+}
+
+static void lx_gc_scope_pop_extra(void) {
     if (lx_gc_t.ret_base) lx_gc_keep_region(lx_gc_t.ret_base, lx_gc_t.ret_bytes);
     lx_gc_safepoint();
 }
 
+static inline void lx_gc_scope_pop(void) {
+    if (!LX_GC_ON || lx_gc_t.msp == 0) return;
+    lx_gc_t.msp -= 1;
+    lx_gc_mark m = lx_gc_t.mstack[lx_gc_t.msp];
+    if (m.keep < lx_gc_t.keep_n) lx_gc_t.keep_n = m.keep;
+    if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
+    if (lx_gc_t.ret_base || lx_gc_mt_load()) lx_gc_scope_pop_extra();
+}
+
 /* 按值保留：对象刚分配出来、还没落进任何已登记的栈槽时用它兜住。
    缓冲本身在堆上，所以条目永不悬垂，最多是超额存活。 */
-static void lx_gc_keep(void *payload) {
-    if (!LX_GC_ON || !payload) return;
+static void lx_gc_keep_slow(void *payload) {
     lx_gc_tls_init();
     if (lx_gc_t.keep_n == lx_gc_t.keep_cap) {
         lx_gc_t.keep_cap *= 2;
@@ -9951,8 +10070,18 @@ static void lx_gc_keep(void *payload) {
     }
     lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
     /* 出口安全点：写完再停车。alloc→keep 之间没有安全点，本函数若在
-       写入前停车，回收者会把刚分配、还没进任何根集合的对象收掉。 */
-    lx_gc_safepoint();
+       写入前停车，回收者会把刚分配、还没进任何根集合的对象收走。 */
+    if (lx_gc_mt_load()) lx_gc_safepoint();
+}
+
+static inline void lx_gc_keep(void *payload) {
+    if (!LX_GC_ON || !payload) return;
+    if (lx_gc_tls_ready && lx_gc_t.keep_n < lx_gc_t.keep_cap) {
+        lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+        if (lx_gc_mt_load()) lx_gc_safepoint();
+        return;
+    }
+    lx_gc_keep_slow(payload);
 }
 
 static size_t lx_gc_hash(const void *payload) {
@@ -10283,7 +10412,7 @@ void lx_gc_blocking_exit(void) {
 
 /* 分配收尾：登记对象表、清零 payload、挂进哈希。新建块和复用块走同一条路，
    省得两处写歪——复用块上一轮留下的还是老数据，必须重刷。 */
-static void *lx_gc_finish(lx_gc_hdr *h) {
+static inline void *lx_gc_finish(lx_gc_hdr *h) {
     if (!lx_gc_obj_reserve()) {
         fprintf(stderr, "panic: out of memory\n");
         exit(1);
@@ -10305,8 +10434,7 @@ static void *lx_gc_finish(lx_gc_hdr *h) {
     return p;
 }
 
-static void *lx_gc_alloc(size_t size) {
-    lx_alloc_note();
+static void *lx_gc_alloc_slow(size_t size) {
     lx_gc_tls_init();
     /* 一律向上取到 16 的倍数：标记位借用最低位，尺寸必须保证低位为空
        （lx_gc_new(17) 这类奇数字节数请求不取整就会串位）；16 也是
@@ -10408,6 +10536,39 @@ static void *lx_gc_alloc(size_t size) {
     void *r = lx_gc_finish(h);
     lx_gc_unlock();
     return r;
+}
+
+/* 单线程分配快路径：跳过安全点/锁/TLS 初始化/大对象分档，
+   命中阈值前直接贴小对象档位并复用空闲链或 malloc；其余情况回落到
+   完整路径（多线程、阻塞中、触发回收、大对象、malloc 失败重试）。 */
+static inline void *lx_gc_alloc(size_t size) {
+    lx_alloc_note();
+    if (LX_GC_ON && lx_gc_tls_ready && !lx_gc_t.blocking && !lx_gc_mt_load()) {
+        size_t sz = (size + 15) & ~(size_t)15;
+        if (sz < (size_t)LX_GC_CLASS_MIN) sz = (size_t)LX_GC_CLASS_MIN;
+        if (sz <= (size_t)LX_GC_CLASS_MAX) {
+            size_t total = sizeof(lx_gc_hdr) + sz;
+            if (lx_gc_committed + total < lx_gc_threshold
+                && total * 2 < lx_gc_threshold
+                && (!lx_gc_max_heap || lx_gc_committed + total <= lx_gc_max_heap)) {
+                int cls = (int)((sz - (size_t)LX_GC_CLASS_MIN) / LX_GC_CLASS_STEP);
+                lx_gc_hdr *f = lx_gc_free[cls];
+                if (f) {
+                    lx_gc_free[cls] = *(lx_gc_hdr **)LX_GC_PAYLOAD(f);
+                    f->size = sz;
+                    lx_gc_reused += 1;
+                    return lx_gc_finish(f);
+                }
+                lx_gc_hdr *h = (lx_gc_hdr *)lx_alloc_real_malloc(total);
+                if (h) {
+                    h->size = sz;
+                    lx_gc_pool_bytes += total;
+                    return lx_gc_finish(h);
+                }
+            }
+        }
+    }
+    return lx_gc_alloc_slow(size);
 }
 
 /* 分配即兜根：对象还没落进任何已登记的栈槽之前，靠 keepbuf 撑到本作用域结束。
@@ -11713,7 +11874,7 @@ static void lx_tim_push(lx_timer_ent *e) {
     if (lx_tim_len == lx_tim_cap) {
         int64_t cap = lx_tim_cap ? lx_tim_cap * 2 : 8;
         lx_timer_ent **p = (lx_timer_ent **)realloc(lx_tim_heap, (size_t)cap * sizeof(*p));
-        if (!p) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
+        if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
         lx_tim_heap = p;
         lx_tim_cap = cap;
     }
@@ -18358,20 +18519,37 @@ static bool lx_str_starts_with(lx_str s, lx_str pre) {
 static bool lx_str_ends_with(lx_str s, lx_str suf) {
     return suf.len <= s.len && memcmp(s.data + (s.len - suf.len), suf.data, (size_t)suf.len) == 0;
 }
-static int64_t lx_str_index_of(lx_str s, lx_str sub) {
-    if (sub.len == 0) return 0;
-    if (sub.len > s.len) return -1;
-    for (int64_t i = 0; i + sub.len <= s.len; i += 1)
-        if (memcmp(s.data + i, sub.data, (size_t)sub.len) == 0) return i;
+static int64_t lx_str_find_from(lx_str s, lx_str sub, int64_t start) {
+    if (sub.len == 0) return start <= s.len ? start : -1;
+    if (start < 0) start = 0;
+    if (start > s.len || sub.len > s.len - start) return -1;
+    const char *p = s.data + start;
+    int64_t avail = s.len - sub.len - start + 1;
+    if (sub.len == 1) {
+        const char *q = (const char *)memchr(p, (unsigned char)sub.data[0], (size_t)avail);
+        return q ? (int64_t)(q - s.data) : -1;
+    }
+    unsigned char first = (unsigned char)sub.data[0];
+    while (avail > 0) {
+        const char *q = (const char *)memchr(p, first, (size_t)avail);
+        if (!q) return -1;
+        if (memcmp(q, sub.data, (size_t)sub.len) == 0) return (int64_t)(q - s.data);
+        int64_t skip = (int64_t)(q - p) + 1;
+        p = q + 1;
+        avail -= skip;
+    }
     return -1;
 }
+static int64_t lx_str_index_of(lx_str s, lx_str sub) { return lx_str_find_from(s, sub, 0); }
 static bool lx_str_contains(lx_str s, lx_str sub) { return lx_str_index_of(s, sub) >= 0; }
 static int64_t lx_str_count(lx_str s, lx_str sub) {
     if (sub.len == 0) return 0;
-    int64_t n = 0;
-    for (int64_t i = 0; i + sub.len <= s.len; ) {
-        if (memcmp(s.data + i, sub.data, (size_t)sub.len) == 0) { n += 1; i += sub.len; }
-        else { i += 1; }
+    int64_t n = 0, pos = 0;
+    for (;;) {
+        int64_t i = lx_str_find_from(s, sub, pos);
+        if (i < 0) break;
+        n += 1;
+        pos = i + sub.len;
     }
     return n;
 }
@@ -18386,20 +18564,20 @@ static lx_str lx_str_repeat(lx_str s, int64_t n) {
 }
 static lx_str lx_str_replace(lx_str s, lx_str from, lx_str to) {
     if (from.len == 0) return (lx_str){ s.data, s.len };
-    int64_t cnt = 0;
-    for (int64_t i = 0; i + from.len <= s.len; ) {
-        if (memcmp(s.data + i, from.data, (size_t)from.len) == 0) { cnt += 1; i += from.len; }
-        else { i += 1; }
-    }
+    int64_t cnt = lx_str_count(s, from);
+    if (cnt == 0) return (lx_str){ s.data, s.len };
     int64_t total = (s.len - cnt * from.len) + cnt * to.len;
     char *p = lx_gc_new((size_t)total + 1);
     if (!p) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-    int64_t w = 0;
-    for (int64_t i = 0; i < s.len; ) {
-        if (i + from.len <= s.len && memcmp(s.data + i, from.data, (size_t)from.len) == 0) {
-            memcpy(p + w, to.data, (size_t)to.len); w += to.len; i += from.len;
-        } else { p[w] = s.data[i]; w += 1; i += 1; }
+    int64_t w = 0, pos = 0;
+    for (;;) {
+        int64_t j = lx_str_find_from(s, from, pos);
+        if (j < 0) break;
+        if (j > pos) { memcpy(p + w, s.data + pos, (size_t)(j - pos)); w += j - pos; }
+        if (to.len > 0) { memcpy(p + w, to.data, (size_t)to.len); w += to.len; }
+        pos = j + from.len;
     }
+    if (pos < s.len) { memcpy(p + w, s.data + pos, (size_t)(s.len - pos)); w += s.len - pos; }
     p[total] = '\0';
     return (lx_str){ p, total };
 }
@@ -18452,13 +18630,21 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
     if (s.len == 0) return false;
     /* strtod 会跳过前导空白，这里显式拒绝，口径与 to_i32/to_i64 一致 */
     if (lx_str_is_ws(s.data[0])) return false;
-    char *buf = lx_gc_new((size_t)s.len + 1);
-    if (!buf) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    char stackbuf[128];
+    char *buf = stackbuf;
+    int heap = 0;
+    if (s.len >= (int64_t)sizeof stackbuf) {
+        buf = (char *)malloc((size_t)s.len + 1);
+        if (!buf) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        heap = 1;
+    }
     memcpy(buf, s.data, (size_t)s.len);
     buf[s.len] = '\0';
     char *end = NULL;
     double v = strtod(buf, &end);
-    if (!end || end != buf + s.len) return false;
+    int ok = end && end == buf + s.len;
+    if (heap) free(buf);
+    if (!ok) return false;
     *out = v;
     return true;
 }
@@ -19342,35 +19528,43 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 vb,
                 "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
             );
-            let _ = writeln!(vb, "static void {name}_push({name} *v, {e} x) {{");
-            let _ = writeln!(vb, "    if (v->len == v->cap) {{");
-            let _ = writeln!(vb, "        int64_t nc = v->cap ? v->cap * 2 : 4;");
+            // 快路径内联（容量足够时只做一次比较+写入），扩容走独立 slow 函数，
+            // 避免把 GC/分配/拷贝那大段代码塞进每个 push 调用点的内联体。
+            let _ = writeln!(vb, "static void {name}_push_slow({name} *v, {e} x);");
+            let _ = writeln!(vb, "static inline void {name}_push({name} *v, {e} x) {{");
+            let _ = writeln!(
+                vb,
+                "    if (v->len < v->cap) {{ (({e} *)v->data)[v->len++] = x; return; }}"
+            );
+            let _ = writeln!(vb, "    {name}_push_slow(v, x);");
+            let _ = writeln!(vb, "}}");
+            let _ = writeln!(vb, "static void {name}_push_slow({name} *v, {e} x) {{");
+            let _ = writeln!(vb, "    int64_t nc = v->cap ? v->cap * 2 : 4;");
             // 扩容分配可能触发 GC；x 是调用方传进来的值，可能只存在于 C 形参里，
             // 形参不会被根栈扫描。先把 x 登记为根，避免 x 指向的堆对象在
             // lx_gc_alloc 回收时被收走（如 `v.push(make_string())`）。这里只
             // 回退根栈顶，不用 scope_push/pop，避免顺手截断 keepbuf 把 nd 丢掉。
-            let _ = writeln!(vb, "        size_t _root_top = lx_gc_t.top;");
+            let _ = writeln!(vb, "    size_t _root_top = lx_gc_t.top;");
             let _ = writeln!(
                 vb,
-                "        if (LX_GC_ON) lx_gc_push(&x, sizeof(x) / sizeof(void *));"
+                "    if (LX_GC_ON) lx_gc_push(&x, sizeof(x) / sizeof(void *));"
             );
             // C11.2：托管模式下数据缓冲是 GC 对象，不能再用 realloc——换一块会
             // 让对象起点变化，切片/字符串视图指向的旧区间就成了悬垂指针。这里
             // 改成"新块 + 拷贝"，旧块不再被引用，下一轮回收自然释放。
-            let _ = writeln!(vb, "        void *nd;");
+            let _ = writeln!(vb, "    void *nd;");
             let _ = writeln!(
                 vb,
-                "        if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
+                "    if (LX_GC_ON) {{ nd = lx_gc_alloc((size_t)nc * sizeof({e})); \
                 if (v->data) memcpy(nd, v->data, (size_t)v->cap * sizeof({e})); \
                 lx_gc_keep(nd); }} else {{ nd = realloc(v->data, (size_t)nc * sizeof({e})); }}"
             );
             let _ = writeln!(
                 vb,
-                "        if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
+                "    if (!nd) {{ fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }}"
             );
-            let _ = writeln!(vb, "        v->data = nd; v->cap = nc;");
-            let _ = writeln!(vb, "        if (LX_GC_ON) lx_gc_pop_to(_root_top);");
-            let _ = writeln!(vb, "    }}");
+            let _ = writeln!(vb, "    v->data = nd; v->cap = nc;");
+            let _ = writeln!(vb, "    if (LX_GC_ON) lx_gc_pop_to(_root_top);");
             let _ = writeln!(vb, "    (({e} *)v->data)[v->len++] = x;");
             let _ = writeln!(vb, "}}");
             if let Some(opt) = self.instantiate_enum("Option", &[elem.clone()]) {
@@ -19394,14 +19588,96 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 let _ = writeln!(vb, "}}\n");
             }
 
+            if matches!(elem, CTy::I64 | CTy::Str) {
+                let cmpf = format!("{name}_sort_cmp");
+                let cmp_body = if elem == CTy::I64 {
+                    "return a < b ? -1 : (a > b ? 1 : 0);"
+                } else {
+                    "return lx_str_cmp(a, b);"
+                };
+                let _ = writeln!(
+                    vb,
+                    "static inline int {cmpf}({e} a, {e} b) {{ {cmp_body} }}"
+                );
+                let sort = "static void __NAME___sort(__NAME__ *v) {\n\
+    int64_t n = v->len;\n\
+    if (n < 2) return;\n\
+    __E__ *a = (__E__ *)v->data;\n\
+    __E__ *tmp = (__E__ *)malloc((size_t)n * sizeof(__E__));\n\
+    if (!tmp) { fprintf(stderr, \"panic: out of memory\\n\"); exit(1); }\n\
+    const int64_t run = 16;\n\
+    for (int64_t i = 0; i < n; i += run) {\n\
+        int64_t hi = i + run < n ? i + run : n;\n\
+        for (int64_t j = i + 1; j < hi; j += 1) {\n\
+            __E__ x = a[j];\n\
+            int64_t k = j - 1;\n\
+            while (k >= i && __CMP__(a[k], x) > 0) { a[k + 1] = a[k]; k -= 1; }\n\
+            a[k + 1] = x;\n\
+        }\n\
+    }\n\
+    __E__ *src = a, *dst = tmp;\n\
+    for (int64_t width = run; width < n; ) {\n\
+        for (int64_t lo = 0; lo < n; lo += 2 * width) {\n\
+            int64_t mid = lo + width < n ? lo + width : n;\n\
+            int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;\n\
+            int64_t i = lo, j = mid, k = lo;\n\
+            while (i < mid && j < hi) {\n\
+                if (__CMP__(src[i], src[j]) <= 0) dst[k++] = src[i++];\n\
+                else dst[k++] = src[j++];\n\
+            }\n\
+            while (i < mid) dst[k++] = src[i++];\n\
+            while (j < hi) dst[k++] = src[j++];\n\
+        }\n\
+        __E__ *t = src; src = dst; dst = t;\n\
+        if (width > n / 2) break;\n\
+        width *= 2;\n\
+    }\n\
+    if (src != a) memcpy(a, src, (size_t)n * sizeof(__E__));\n\
+    free(tmp);\n\
+}\n"
+                .replace("__NAME__", &name)
+                .replace("__E__", &e)
+                .replace("__CMP__", &cmpf);
+                vb.push_str(&sort);
+            }
+            if elem == CTy::Str {
+                let join = r#"static lx_str lx_vec_s_join_parts(const lx_vec_s *v, lx_str sep) {
+    int64_t n = v->len;
+    if (n <= 0) return (lx_str){ "", INT64_C(0) };
+    const lx_str *a = (const lx_str *)v->data;
+    int64_t total = (n - 1) * sep.len;
+    for (int64_t i = 0; i < n; i += 1) total += a[i].len;
+    size_t _rt = lx_gc_t.top;
+    if (LX_GC_ON) { lx_gc_push((void *)&v->data, 1); lx_gc_push(&sep, sizeof(sep) / sizeof(void *)); }
+    char *p = lx_gc_new((size_t)total + 1);
+    if (!p) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
+    if (LX_GC_ON) lx_gc_t.top = _rt;
+    int64_t w = 0;
+    for (int64_t i = 0; i < n; i += 1) {
+        if (i > 0 && sep.len > 0) { memcpy(p + w, sep.data, (size_t)sep.len); w += sep.len; }
+        if (a[i].len > 0) { memcpy(p + w, a[i].data, (size_t)a[i].len); w += a[i].len; }
+    }
+    p[total] = '\0';
+    return (lx_str){ p, total };
+}
+"#;
+                vb.push_str(join);
+            }
             if self.split {
-                let idents = vec![
+                let mut idents = vec![
                     format!("{name}_new"),
                     format!("{name}_len"),
                     format!("{name}_check"),
                     format!("{name}_push"),
+                    format!("{name}_push_slow"),
                     format!("{name}_pop"),
                 ];
+                if matches!(elem, CTy::I64 | CTy::Str) {
+                    idents.push(format!("{name}_sort"));
+                }
+                if elem == CTy::Str {
+                    idents.push("lx_vec_s_join_parts".to_string());
+                }
                 self.split_vec_helper_chunks.push((idents, vb));
             } else {
                 self.out.push_str(&vb);
@@ -27659,9 +27935,11 @@ static void __N___clear(__N__ *m) {
     /// 返回 `(体代码, 标签号)`；体末尾已经发好 `lx_cont_<id>: ;`，调用方在右花括号
     /// 之后补 `lx_brk_<id>: ;`。`break` / `continue` 一律走 `goto`，避免 `match`
     /// 的 `switch` 把 `break` 抢走（§13.x）。
-    fn gen_loop_body(&mut self, b: &Block) -> (String, usize) {
+    fn gen_loop_body(&mut self, b: &Block, relaxed: bool) -> (String, usize) {
         let id = self.label_seq;
         self.label_seq += 1;
+        let saved_relaxed = self.relaxed_loop;
+        self.relaxed_loop = relaxed && self.sm.is_none();
         let saved = std::mem::replace(&mut self.ret, CTy::Unit);
         self.loop_defers.push(self.defers.len());
         self.loop_cleanups.push(self.cleanups.len());
@@ -27678,6 +27956,7 @@ static void __N___clear(__N__ *m) {
         self.loop_cleanups.pop();
         self.loop_unwind.pop();
         self.ret = saved;
+        self.relaxed_loop = saved_relaxed;
         (s, id)
     }
 
@@ -27919,8 +28198,13 @@ static void __N___clear(__N__ *m) {
         // 会在生成途中调 `restore_unwind_to`，它得知道本层到底压没压栈。
         let pending_body_drops = std::mem::take(&mut self.pending_body_drops);
         let pending_arm_drops = std::mem::take(&mut self.pending_arm_drops);
-        let frameless =
-            !block_needs_frame(b) && pending_body_drops.is_empty() && pending_arm_drops.is_empty();
+        let fast_loop = self.relaxed_loop && self.sm.is_none();
+        let no_frame = if fast_loop {
+            !block_needs_frame_loop(b)
+        } else {
+            !block_needs_frame(b)
+        };
+        let frameless = no_frame && pending_body_drops.is_empty() && pending_arm_drops.is_empty();
         // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
         // （GNU 语句表达式内部：`goto` 不能跳进去）仍旧逐块压栈。
         let one_frame = self.fn_frame.single && self.fn_frame.region == 0;
@@ -28051,11 +28335,14 @@ static void __N___clear(__N__ *m) {
                     .map(|(n, _)| n.as_str())
                     .collect::<Vec<_>>()
             );
-            // 收尾与不裁时是同一段代码：对「没有清理」的报告是空操作，
-            // 只是本块没有帧要出链。
-            let indent = self.indent();
-            let _ = writeln!(clean, "{indent}lx_cleanup_flush(&_lx_rep);");
-            let _ = writeln!(clean, "{indent}LX_RETHROW_IF_PANICKING();");
+            // 热循环体的放宽空帧：块内没有任何 defer/drop/`?`/match，正常走到
+            // 体尾时不可能留下待刷的新清理项或 Panic，尾部 flush/rethrow 是纯开销，
+            // 直接省掉（return/break/continue 各自出口仍会照常检查）。
+            if !fast_loop {
+                let indent = self.indent();
+                let _ = writeln!(clean, "{indent}lx_cleanup_flush(&_lx_rep);");
+                let _ = writeln!(clean, "{indent}LX_RETHROW_IF_PANICKING();");
+            }
         } else {
             let rel = if fr.fields.is_empty() {
                 None
@@ -28583,7 +28870,7 @@ static void __N___clear(__N__ *m) {
                 if pre.is_empty() {
                     let _ = writeln!(s, "{}while {} {{", self.indent(), c);
                     self.depth += 1;
-                    let (lb, brk_id) = self.gen_loop_body(body);
+                    let (lb, brk_id) = self.gen_loop_body(body, true);
                     s.push_str(&lb);
                     self.depth -= 1;
                     let _ = writeln!(s, "{}}}", self.indent());
@@ -28595,7 +28882,7 @@ static void __N___clear(__N__ *m) {
                     self.depth += 1;
                     s.push_str(&pre);
                     let _ = writeln!(s, "{}if (!{}) break;", self.indent(), c);
-                    let (lb, brk_id) = self.gen_loop_body(body);
+                    let (lb, brk_id) = self.gen_loop_body(body, true);
                     s.push_str(&lb);
                     self.depth -= 1;
                     let _ = writeln!(s, "{}}}", self.indent());
@@ -28605,7 +28892,7 @@ static void __N___clear(__N__ *m) {
             StmtKind::Loop(body) => {
                 let _ = writeln!(s, "{}while (1) {{", self.indent());
                 self.depth += 1;
-                let (lb, brk_id) = self.gen_loop_body(body);
+                let (lb, brk_id) = self.gen_loop_body(body, true);
                 s.push_str(&lb);
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
@@ -29069,7 +29356,7 @@ static void __N___clear(__N__ *m) {
             return false;
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body);
+        let (lb, brk_id) = self.gen_loop_body(body, false);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -29159,7 +29446,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body);
+            let (lb, brk_id) = self.gen_loop_body(body, false);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -29240,7 +29527,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body);
+            let (lb, brk_id) = self.gen_loop_body(body, false);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -29371,7 +29658,7 @@ static void __N___clear(__N__ *m) {
             self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body);
+        let (lb, brk_id) = self.gen_loop_body(body, false);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -35227,6 +35514,29 @@ static void __N___clear(__N__ *m) {
         match name.as_str() {
             "print" => (self.print_call(args, false), Some(CTy::Unit)),
             "println" => (self.print_call(args, true), Some(CTy::Unit)),
+            // 内部原语：core `Vec<str>::join` 的单次分配拼接。
+            "_lx_join_parts" => {
+                if args.len() != 2 {
+                    self.err("LX0210", "`_lx_join_parts` 需要 2 个实参", span);
+                    for a in args {
+                        let _ = self.expr(a);
+                    }
+                    return ("((lx_str){ \"\", 0 })".into(), Some(CTy::Str));
+                }
+                let _ = self.ensure_vec(&CTy::Str);
+                let (p, pt) = self.expr(&args[0]);
+                let parg = match pt {
+                    Some(CTy::Ref(inner, _)) if matches!(inner.as_ref(), CTy::Vec(_)) => p,
+                    Some(CTy::Vec(_)) => format!("&({p})"),
+                    _ => format!("&({p})"),
+                };
+                let (sep, st) = self.expr_expect(&args[1], Some(CTy::Str));
+                let sep = self.coerce(&st, &CTy::Str, sep);
+                (
+                    format!("lx_vec_s_join_parts({parg}, {sep})"),
+                    Some(CTy::Str),
+                )
+            }
             // §17.7：协作式取消检查点（TLS 读当前任务/组的取消标志）
             "check_cancelled" => ("lx_check_cancelled()".into(), Some(CTy::Bool)),
             // 系统接口：环境变量。读不到给 None（空值是 Some），写入返回是否成功。
@@ -38706,7 +39016,9 @@ static void __N___clear(__N__ *m) {
                          if (s->st > s->src.len) {{ return false; }} }} \
                          if (s->st > s->src.len) {{ return false; }} \
                          lx_str _r = (lx_str){{ s->src.data + s->st, s->src.len - s->st }}; \
-                         int64_t _j = lx_str_index_of(_r, s->sep); \
+                         int64_t _j = -1; \
+                         if (s->sep.len == 1) {{ const char *_q = (const char *)memchr(_r.data, (unsigned char)s->sep.data[0], (size_t)_r.len); \
+                         if (_q) _j = (int64_t)(_q - _r.data); }} else {{ _j = lx_str_index_of(_r, s->sep); }} \
                          if (_j < 0) {{ *out = _r; s->st = s->src.len + 1; return true; }} \
                          *out = (lx_str){{ s->src.data + s->st, _j }}; \
                          s->st += _j + s->sep.len; return true;"
@@ -39543,6 +39855,20 @@ static void __N___clear(__N__ *m) {
                     let opt = self.instantiate_enum("Option", &[elem.clone()]);
                     let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
                     return Some((format!("{vname}_pop({recv_arg})"), opt.map(CTy::Named)));
+                }
+                "sort" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", "`sort` 不接受参数", span);
+                    }
+                    if matches!(elem, CTy::I64 | CTy::Str) {
+                        // 用户具体 impl（`impl Vec<i64> { fn sort }`）优先，不拦截；
+                        // core 的 `impl<T: Ord> Vec<T>` 才走 C 级单态化归并排序。
+                        let fp = impl_key_fingerprint("Vec", &[elem.clone()]);
+                        if !self.generic_methods.contains_key(&(fp, "sort".to_string())) {
+                            let recv_arg = if by_ref { b.clone() } else { format!("&{b}") };
+                            return Some((format!("{vname}_sort({recv_arg})"), Some(CTy::Unit)));
+                        }
+                    }
                 }
                 // ---- B9.2c：组合子交给公共实现（Vec 与切片共用同一份展开）----
                 "for_each" | "any" | "all" | "filter" | "map" | "take" | "skip" | "enumerate"

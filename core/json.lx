@@ -216,13 +216,17 @@ pub fn parse(src: str): Result<Json, JsonError> {
 
 /// 序列化为紧凑 JSON 文本：保留对象/数组顺序，字符串按 JSON 规则转义。
 pub fn stringify(value: &Json): str {
-    return stringify_value(value)
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_value_into(value, &mut pieces)
+    return pieces.join("")
 }
 
 /// 序列化为带缩进的 JSON 文本：每层两个空格，对象冒号后加一个空格；
 /// 空数组/空对象仍写 `[]` / `{}`，其余键顺序与转义规则同 `stringify`。
 pub fn stringify_pretty(value: &Json): str {
-    return stringify_pretty_value(value, 0)
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_pretty_value_into(value, 0, &mut pieces)
+    return pieces.join("")
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +321,64 @@ fn json_cp_to_str(cp: u32): str {
     return str::from_chars(cs)
 }
 
+fn json_number_value(raw: str): f64 {
+    let n = raw.len() as i64
+    if n == 0 {
+        return 0.0
+    }
+    let mut i: i64 = 0
+    let mut neg = false
+    if raw[0] == b'-' {
+        neg = true
+        i = 1
+    }
+    let mut mantissa: f64 = 0.0
+    let mut digits: i64 = 0
+    while i < n && raw[i] >= b'0' && raw[i] <= b'9' {
+        mantissa = mantissa * 10.0 + ((raw[i] - b'0') as f64)
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 || digits > 15 {
+        let v: f64 = match raw.to_f64() {
+            Option::Some(x) => x,
+            Option::None => 0.0
+        }
+        return v
+    }
+    let mut frac_digits: i64 = 0
+    if i < n && raw[i] == b'.' {
+        i = i + 1
+        while i < n && raw[i] >= b'0' && raw[i] <= b'9' {
+            mantissa = mantissa * 10.0 + ((raw[i] - b'0') as f64)
+            frac_digits = frac_digits + 1
+            digits = digits + 1
+            i = i + 1
+        }
+    }
+    if i != n || digits > 15 {
+        let v: f64 = match raw.to_f64() {
+            Option::Some(x) => x,
+            Option::None => 0.0
+        }
+        return v
+    }
+    let mut scale: f64 = 1.0
+    let mut k: i64 = 0
+    while k < frac_digits {
+        scale = scale * 10.0
+        k = k + 1
+    }
+    let mut val: f64 = mantissa
+    if frac_digits > 0 {
+        val = mantissa / scale
+    }
+    if neg {
+        val = 0.0 - val
+    }
+    return val
+}
+
 impl Parser {
     fn error(&self, msg: str): JsonError {
         return JsonError { offset: self.pos as usize, msg: msg }
@@ -384,10 +446,7 @@ impl Parser {
                 Result::Ok(x) => x,
                 Result::Err(e) => { return Result::Err(e) }
             }
-            let num: f64 = match raw.to_f64() {
-                Option::Some(x) => x,
-                Option::None => 0.0
-            }
+            let num: f64 = json_number_value(raw)
             return Result::Ok(Json::Number(num, raw))
         }
         return Result::Err(self.error("意外的字符"))
@@ -520,10 +579,44 @@ impl Parser {
 
     fn string(&mut self): Result<str, JsonError> {
         let quote_pos = self.pos
-        self.pos = self.pos + 1
+        let start = self.pos + 1
         let n = self.src.len() as i64
+        let mut i = start
+        let mut esc_pos: i64 = -1
+        let mut b: u8 = 0
+        let mut step: i64 = 0
+        while i < n {
+            b = self.src[i]
+            if b == b'"' {
+                self.pos = i + 1
+                return Result::Ok(self.src[start..i])
+            }
+            if b == b'\\' {
+                esc_pos = i
+                break
+            }
+            if b < 0x20 {
+                self.pos = i
+                return Result::Err(self.error("字符串中有未转义的控制字符"))
+            }
+            if b >= 0x80 {
+                step = json_utf8_step(self.src, i)
+                if step == 0 {
+                    self.pos = i
+                    return Result::Err(self.error("字符串不是合法 UTF-8"))
+                }
+                i = i + step
+            } else {
+                i = i + 1
+            }
+        }
+        if esc_pos < 0 {
+            self.pos = quote_pos
+            return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
+        }
         let mut pieces: Vec<str> = Vec::new()
-        let mut seg = self.pos
+        let mut seg = start
+        self.pos = esc_pos
         while self.pos < n {
             let b = self.src[self.pos]
             if b == b'"' {
@@ -537,10 +630,10 @@ impl Parser {
                 if self.pos > seg {
                     pieces.push(self.src[seg..self.pos])
                 }
-                let esc_pos = self.pos
+                let esc = self.pos
                 self.pos = self.pos + 1
                 if self.pos >= n {
-                    return Result::Err(self.error_at(esc_pos, "字符串中的转义不完整"))
+                    return Result::Err(self.error_at(esc, "字符串中的转义不完整"))
                 }
                 let e = self.src[self.pos]
                 self.pos = self.pos + 1
@@ -559,29 +652,29 @@ impl Parser {
                 } else if e == b'u' {
                     let cp: u32 = match self.hex4() {
                         Result::Ok(x) => x,
-                        Result::Err(e) => { return Result::Err(e) }
+                        Result::Err(err) => { return Result::Err(err) }
                     }
                     if cp >= 0xD800 && cp <= 0xDBFF {
                         if self.pos + 1 >= n || self.src[self.pos] != b'\\' || self.src[self.pos + 1] != b'u' {
-                            return Result::Err(self.error_at(esc_pos, "高代理项后缺少低代理项 `\\uXXXX`"))
+                            return Result::Err(self.error_at(esc, "高代理项后缺少低代理项 `\\uXXXX`"))
                         }
                         self.pos = self.pos + 2
                         let lo: u32 = match self.hex4() {
                             Result::Ok(x) => x,
-                            Result::Err(e) => { return Result::Err(e) }
+                            Result::Err(err) => { return Result::Err(err) }
                         }
                         if lo < 0xDC00 || lo > 0xDFFF {
-                            return Result::Err(self.error_at(esc_pos, "代理对不合法"))
+                            return Result::Err(self.error_at(esc, "代理对不合法"))
                         }
                         let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
                         pieces.push(json_cp_to_str(full))
                     } else if cp >= 0xDC00 && cp <= 0xDFFF {
-                        return Result::Err(self.error_at(esc_pos, "孤立的低代理项"))
+                        return Result::Err(self.error_at(esc, "孤立的低代理项"))
                     } else {
                         pieces.push(json_cp_to_str(cp))
                     }
                 } else {
-                    return Result::Err(self.error_at(esc_pos, "无意义的转义字符"))
+                    return Result::Err(self.error_at(esc, "无意义的转义字符"))
                 }
                 seg = self.pos
                 continue
@@ -1518,16 +1611,19 @@ fn json_hex_digit(n: u32): str {
     return "0123456789abcdef"[(n + 87) as usize..(n + 88) as usize]
 }
 
-fn json_quote(s: str): str {
-    let mut pieces: Vec<str> = Vec::new()
-    pieces.push("\"")
+fn json_quote_into(s: str, out: &mut Vec<str>) {
+    out.push("\"")
     let n = s.len() as i64
     let mut seg: i64 = 0
     let mut i: i64 = 0
+    let mut b: u8 = 0
+    let mut esc: str = ""
+    let mut has_esc: bool = false
+    let mut u: u32 = 0
     while i < n {
-        let b = s[i]
-        let mut esc = ""
-        let mut has_esc = false
+        b = s[i]
+        esc = ""
+        has_esc = false
         if b == b'"' {
             esc = "\\\""
             has_esc = true
@@ -1552,19 +1648,19 @@ fn json_quote(s: str): str {
         }
         if has_esc {
             if i > seg {
-                pieces.push(s[seg..i])
+                out.push(s[seg..i])
             }
-            pieces.push(esc)
+            out.push(esc)
             i = i + 1
             seg = i
         } else if b < 0x20 {
             if i > seg {
-                pieces.push(s[seg..i])
+                out.push(s[seg..i])
             }
-            let u = b as u32
-            pieces.push("\\u00")
-            pieces.push(json_hex_digit((u >> 4) & 0xF))
-            pieces.push(json_hex_digit(u & 0xF))
+            u = b as u32
+            out.push("\\u00")
+            out.push(json_hex_digit((u >> 4) & 0xF))
+            out.push(json_hex_digit(u & 0xF))
             i = i + 1
             seg = i
         } else {
@@ -1572,132 +1668,154 @@ fn json_quote(s: str): str {
         }
     }
     if n > seg {
-        pieces.push(s[seg..n])
+        out.push(s[seg..n])
     }
-    pieces.push("\"")
-    return pieces.join("")
+    out.push("\"")
 }
 
-fn json_bool_text(b: bool): str {
-    if b {
-        return "true"
-    }
-    return "false"
-}
-
-fn stringify_array(items: &Vec<Json>): str {
-    let mut pieces: Vec<str> = Vec::new()
-    pieces.push("[")
+fn stringify_array_into(items: &Vec<Json>, out: &mut Vec<str>) {
+    out.push("[")
     let n = items.len() as i64
     let mut i: i64 = 0
     while i < n {
         if i > 0 {
-            pieces.push(",")
+            out.push(",")
         }
-        pieces.push(stringify_value(&items[i as usize]))
+        stringify_value_into(&items[i as usize], &mut * out)
         i = i + 1
     }
-    pieces.push("]")
+    out.push("]")
+}
+
+fn stringify_object_into(items: &Vec<(str, Json)>, out: &mut Vec<str>) {
+    out.push("{")
+    let n = items.len() as i64
+    let mut i: i64 = 0
+    while i < n {
+        if i > 0 {
+            out.push(",")
+        }
+        json_quote_into(items[i as usize].0, &mut * out)
+        out.push(":")
+        stringify_value_into(&items[i as usize].1, &mut * out)
+        i = i + 1
+    }
+    out.push("}")
+}
+
+fn stringify_value_into(value: &Json, out: &mut Vec<str>) {
+    match value {
+        Json::Null => out.push("null"),
+        Json::Bool(b) => {
+            if b {
+                out.push("true")
+            } else {
+                out.push("false")
+            }
+        },
+        Json::Number(_, raw) => out.push(raw),
+        Json::Str(s) => json_quote_into(s, &mut * out),
+        Json::Array(items) => stringify_array_into(&items, &mut * out),
+        Json::Object(items) => stringify_object_into(&items, &mut * out)
+    }
+}
+
+fn stringify_array(items: &Vec<Json>): str {
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_array_into(items, &mut pieces)
     return pieces.join("")
 }
 
 fn stringify_object(items: &Vec<(str, Json)>): str {
     let mut pieces: Vec<str> = Vec::new()
-    pieces.push("{")
-    let n = items.len() as i64
-    let mut i: i64 = 0
-    while i < n {
-        if i > 0 {
-            pieces.push(",")
-        }
-        let pair = &items[i as usize]
-        pieces.push(json_quote(pair.0))
-        pieces.push(":")
-        pieces.push(stringify_value(&pair.1))
-        i = i + 1
-    }
-    pieces.push("}")
+    stringify_object_into(items, &mut pieces)
     return pieces.join("")
 }
 
 fn stringify_value(value: &Json): str {
-    match value {
-        Json::Null => "null",
-        Json::Bool(b) => json_bool_text(b),
-        Json::Number(_, raw) => raw,
-        Json::Str(s) => json_quote(s),
-        Json::Array(items) => stringify_array(&items),
-        Json::Object(items) => stringify_object(&items)
-    }
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_value_into(value, &mut pieces)
+    return pieces.join("")
 }
 
-fn json_indent(depth: i64): str {
-    let mut out = ""
+fn json_indent_into(depth: i64, out: &mut Vec<str>) {
     let mut i: i64 = 0
     while i < depth {
-        out = out + "  "
+        out.push("  ")
         i = i + 1
     }
-    return out
 }
 
-fn stringify_pretty_array(items: &Vec<Json>, depth: i64): str {
+fn stringify_pretty_array_into(items: &Vec<Json>, depth: i64, out: &mut Vec<str>) {
     let n = items.len() as i64
     if n == 0 {
-        return "[]"
+        out.push("[]")
+        return
     }
-    let mut pieces: Vec<str> = Vec::new()
-    pieces.push("[\n")
-    let child_indent = json_indent(depth + 1)
+    out.push("[\n")
     let mut i: i64 = 0
     while i < n {
-        pieces.push(child_indent)
-        pieces.push(stringify_pretty_value(&items[i as usize], depth + 1))
+        json_indent_into(depth + 1, &mut * out)
+        stringify_pretty_value_into(&items[i as usize], depth + 1, &mut * out)
         if i + 1 < n {
-            pieces.push(",\n")
+            out.push(",\n")
         } else {
-            pieces.push("\n")
+            out.push("\n")
         }
         i = i + 1
     }
-    pieces.push(json_indent(depth))
-    pieces.push("]")
+    json_indent_into(depth, &mut * out)
+    out.push("]")
+}
+
+fn stringify_pretty_object_into(items: &Vec<(str, Json)>, depth: i64, out: &mut Vec<str>) {
+    let n = items.len() as i64
+    if n == 0 {
+        out.push("{}")
+        return
+    }
+    out.push("{\n")
+    let mut i: i64 = 0
+    while i < n {
+        json_indent_into(depth + 1, &mut * out)
+        json_quote_into(items[i as usize].0, &mut * out)
+        out.push(": ")
+        stringify_pretty_value_into(&items[i as usize].1, depth + 1, &mut * out)
+        if i + 1 < n {
+            out.push(",\n")
+        } else {
+            out.push("\n")
+        }
+        i = i + 1
+    }
+    json_indent_into(depth, &mut * out)
+    out.push("}")
+}
+
+fn stringify_pretty_value_into(value: &Json, depth: i64, out: &mut Vec<str>) {
+    match value {
+        Json::Array(items) => stringify_pretty_array_into(&items, depth, &mut * out),
+        Json::Object(items) => stringify_pretty_object_into(&items, depth, &mut * out),
+        _ => stringify_value_into(value, &mut * out)
+    }
+}
+
+fn stringify_pretty_array(items: &Vec<Json>, depth: i64): str {
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_pretty_array_into(items, depth, &mut pieces)
     return pieces.join("")
 }
 
 fn stringify_pretty_object(items: &Vec<(str, Json)>, depth: i64): str {
-    let n = items.len() as i64
-    if n == 0 {
-        return "{}"
-    }
     let mut pieces: Vec<str> = Vec::new()
-    pieces.push("{\n")
-    let child_indent = json_indent(depth + 1)
-    let mut i: i64 = 0
-    while i < n {
-        let pair = &items[i as usize]
-        pieces.push(child_indent)
-        pieces.push(json_quote(pair.0))
-        pieces.push(": ")
-        pieces.push(stringify_pretty_value(&pair.1, depth + 1))
-        if i + 1 < n {
-            pieces.push(",\n")
-        } else {
-            pieces.push("\n")
-        }
-        i = i + 1
-    }
-    pieces.push(json_indent(depth))
-    pieces.push("}")
+    stringify_pretty_object_into(items, depth, &mut pieces)
     return pieces.join("")
 }
 
 fn stringify_pretty_value(value: &Json, depth: i64): str {
-    match value {
-        Json::Array(items) => stringify_pretty_array(&items, depth),
-        Json::Object(items) => stringify_pretty_object(&items, depth),
-        _ => stringify_value(value)
-    }
+    let mut pieces: Vec<str> = Vec::new()
+    stringify_pretty_value_into(value, depth, &mut pieces)
+    return pieces.join("")
 }
 
 fn json_eq(a: &Json, b: &Json): bool {

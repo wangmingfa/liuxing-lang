@@ -685,17 +685,7 @@ impl<T: Ord> Vec<T> {
 // 空向量得空串；单元素不加分隔符
 impl Vec<str> {
     fn join(&self, sep: str): str {
-        let mut out: str = ""
-        let n = self.len() as i64
-        let mut i: i64 = 0
-        while i < n {
-            if i > 0 {
-                out = out + sep
-            }
-            out = out + self[i]
-            i = i + 1
-        }
-        return out
+        return _lx_join_parts(self, sep)
     }
 }
 

@@ -49,6 +49,17 @@ pub fn externalize_runtime(rt: &str) -> RuntimeSplit {
             i = end + 1;
             continue;
         }
+        // `static inline` 函数必须把定义留在头文件里，供每个编译单元内联；
+        // 只留原型会退化成 C99 的 inline 外部定义语义（链接期缺符号）。
+        if t.starts_with("static inline ") {
+            let end = consume_construct(&chunks, i);
+            for l in &chunks[i..=end] {
+                header.push_str(l);
+                header.push('\n');
+            }
+            i = end + 1;
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("static ") {
             if let Some(sig) = function_signature(rest).or_else(|| multiline_signature(&chunks, i))
             {

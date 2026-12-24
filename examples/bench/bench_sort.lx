@@ -38,6 +38,6 @@ fn bench_sort_str(b: &mut Bench) {
     }, (v: Vec<str>) => {
         let mut xs = v
         xs.sort()
-        xs[0]
+        xs[0].len()
     })
 }

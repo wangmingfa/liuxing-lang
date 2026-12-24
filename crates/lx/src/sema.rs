@@ -13012,6 +13012,23 @@ impl Checker {
                         ret: Box::new(Ty::Unit),
                     };
                 }
+                // 内部原语：core `Vec<str>::join` 的单分配实现入口；不进参考手册。
+                "_lx_join_parts" => {
+                    return Ty::Fn {
+                        is_mut: false,
+                        params: vec![
+                            Ty::Ref {
+                                mutable: false,
+                                inner: Box::new(Ty::Named {
+                                    name: "Vec".into(),
+                                    args: vec![Ty::Str],
+                                }),
+                            },
+                            Ty::Str,
+                        ],
+                        ret: Box::new(Ty::Str),
+                    };
+                }
                 "assert_eq" => {
                     return Ty::Fn {
                         is_mut: false,

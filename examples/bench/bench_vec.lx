@@ -13,7 +13,7 @@ fn build_vec(n: i64): Vec<i64> {
 
 #[bench]
 fn bench_vec_fill(b: &mut Bench) {
-    let _ = b.bench_batched("vec/push 1k i64", (): Vec<i64> => Vec::filled(0, 0i64), (v: Vec<i64>) => {
+    let _ = b.bench_batched("vec/push 1k i64", (): Vec<i64> => Vec::filled(1000, 0i64), (v: Vec<i64>) => {
         let mut xs = v
         let mut i: i64 = 0
         while i < 1000 {

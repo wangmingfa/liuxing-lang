@@ -1228,7 +1228,7 @@ fn split_vec_slice_change_stays_out_of_public_header() {
     let ua = std::fs::read_to_string(cdir.join("u_a.c")).expect("读 u_a.c 失败");
     assert!(
         ua.contains("typedef struct lx_vec_f64")
-            && ua.contains("static void lx_vec_f64_push(")
+            && ua.contains("static inline void lx_vec_f64_push(")
             && ua.contains("static lx_vec_f64 lx_vec_f64_new("),
         "A 单元应注入 Vec<f64> typedef 与 helper"
     );

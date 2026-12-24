@@ -39,5 +39,7 @@ Lx 以 `-j 1` 串行运行），在 stdout 打印并排表格，并逐项给出 
 脚本默认预算与 `lx bench` 一致（samples=10、warmup-ms=100、sample-ms=50）；
 Rust 侧是独立 Cargo 包（`examples/bench/rust/`），默认使用 `release` 配置
 （`opt-level=2`、`codegen-units=1`），避免污染根工作区的 `Cargo.lock`。
+两侧口径逐项对齐：`vec/push` 的 setup 都用容量 1000 的零填充 `Vec<i64>`
+（Lx 为 `Vec::filled(1000, 0i64)`），`sort/256 str` 都用字符串长度作为标量结果。
 
 `bench_str.lx` 等文件也可由 `lx test` 之外的 `lx check examples/bench` 正常检查；`#[bench]` 函数不会被 `lx run` 调用。

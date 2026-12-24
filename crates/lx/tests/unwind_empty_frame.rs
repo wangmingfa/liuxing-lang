@@ -2,8 +2,9 @@
 //!
 //! `while` 体这类块里没有任何清理可跑，那套 `lx_unwind_frame` + `setjmp`
 //! 降落垫对语义没有贡献。阶段 4 用**语法判据**（`block_needs_frame`）把它们
-//! 整层省掉：不压帧、不发 `setjmp`、不登记 GC 作用域，块尾只剩
-//! `lx_cleanup_flush` + `LX_RETHROW_IF_PANICKING`。
+//! 整层省掉：不压帧、不发 `setjmp`、不登记 GC 作用域；放宽后的热循环体
+//! （无 `let`/清理/`?`/match）连块尾的 `lx_cleanup_flush` +
+//! `LX_RETHROW_IF_PANICKING` 也一并省掉。
 //!
 //! 这里守两件事：
 //!
@@ -172,11 +173,23 @@ fn frameless_loop_body_has_no_landing_pad() {
     // 注意：std 的泛型实例里也有 `while (v_i < v_n)`（名字是碰巧），
     // 所以断言必须先裁到目标函数里面。
     let frameless = fn_body(&c, "static int64_t lx_frameless(int64_t a0) {");
-    let trimmed_body = "while (v_i < v_n) {\n        v_k = (v_k + INT64_C(2));\n        v_s.x = (v_s.x + INT64_C(3));\n        v_i += INT64_C(1);\n        lx_cleanup_flush(&_lx_rep);\n        LX_RETHROW_IF_PANICKING();\n";
+    // 放宽后的无帧循环：不仅没有 scope/状态机插桩，连尾部的
+    // cleanup_flush / rethrow 也一并省掉（体内无清理项、无 `?`/match）。
+    let trimmed_body = "while (v_i < v_n) {\n        v_k = (v_k + INT64_C(2));\n        v_s.x = (v_s.x + INT64_C(3));\n        v_i += INT64_C(1);\n        lx_cont_";
     assert_eq!(
         frameless.matches(trimmed_body).count(),
         1,
         "空帧循环体里还留着帧装置：\n{frameless}"
+    );
+    let loop_start = frameless.find("while (v_i < v_n) {").unwrap();
+    let loop_end = frameless[loop_start..].find("lx_brk_").unwrap() + loop_start;
+    let loop_src = &frameless[loop_start..loop_end];
+    assert!(
+        !loop_src.contains("lx_gc_scope_push")
+            && !loop_src.contains("_lx_st")
+            && !loop_src.contains("lx_cleanup_flush")
+            && !loop_src.contains("LX_RETHROW_IF_PANICKING"),
+        "放宽后的无帧循环仍带每轮插桩：\n{loop_src}"
     );
     // 函数体块自己还带一个（它有 `let`）：循环体一个都没贡献
     assert_eq!(
@@ -261,5 +274,50 @@ fn block_frames_cost_no_extra_setjmp() {
         kept.matches("lx_gc_scope_push();").count(),
         empty.matches("lx_gc_scope_push();").count() + 1,
         "空帧裁剪失效：空体也登记了 GC 作用域"
+    );
+}
+
+/// benchmark 热路径护栏：生成 C 必须保留循环无帧插桩、Vec push 内联、
+/// i64/str 单态化排序、Vec<str>::join 单次分配以及 GC 单线程分配快路径。
+#[test]
+fn bench_hot_paths_emit_c_fast_paths() {
+    let src = "fn main() {\n    let mut xs: Vec<i64> = Vec::new()\n    xs.push(3)\n    xs.sort()\n    let mut parts: Vec<str> = Vec::new()\n    parts.push(\"a\")\n    let joined = parts.join(\",\")\n    let mut i: i64 = 0\n    while i < 10 {\n        xs.push(i)\n        i = i + 1\n    }\n    println(joined.len() + xs.len())\n}\n";
+    let c = emit_c_src("bench_hot", src);
+    assert!(
+        c.contains("static inline void lx_vec_i64_push("),
+        "Vec push 快路径应保留 static inline"
+    );
+    assert!(
+        c.contains("static void lx_vec_i64_push_slow(")
+            && c.contains("static void lx_vec_i64_sort(lx_vec_i64 *v)")
+            && c.contains("static inline int lx_vec_i64_sort_cmp("),
+        "Vec<i64>::push 慢路径/单态化排序 helper 缺失"
+    );
+    assert!(
+        c.contains("lx_vec_i64_sort(&v_xs)"),
+        "Vec<i64>::sort() 应直接调用 C 级单态化排序"
+    );
+    assert!(
+        c.contains("static lx_str lx_vec_s_join_parts(const lx_vec_s *v, lx_str sep)")
+            && c.contains("lx_vec_s_join_parts("),
+        "Vec<str>::join 应走单次分配 C helper"
+    );
+    assert!(
+        c.contains("static inline void *lx_gc_alloc(size_t size) {")
+            && c.contains("lx_gc_free[cls]")
+            && c.contains("lx_gc_alloc_slow(size)"),
+        "GC 单线程分配快路径缺失（会退回到每次 safepoint/加锁）"
+    );
+    let loop_start = c
+        .find("while (v_i < INT64_C(10)) {")
+        .expect("找不到基准热循环");
+    let loop_end = c[loop_start..].find("lx_brk_").unwrap() + loop_start;
+    let loop_src = &c[loop_start..loop_end];
+    assert!(
+        loop_src.contains("lx_vec_i64_push(&v_xs, v_i);")
+            && !loop_src.contains("lx_gc_scope_push")
+            && !loop_src.contains("_lx_st")
+            && !loop_src.contains("lx_cleanup_flush"),
+        "benchmark 热循环仍带每轮帧插桩：\n{loop_src}"
     );
 }
