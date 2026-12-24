@@ -89,6 +89,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Winc 声明式 lx 语言插件 MVP（`extensions/winc-lx/plugins/lx`：`lx.syntax` 高亮、`lx lsp`、Run/Check/Test/Build/Format 命令与工具栏/菜单/快捷键、`lx fmt {temp-file}`、问题匹配、snippets/locales/README；`winc plugin check` 0 error/0 warning、`winc plugin pack` 成功） | doubao-agent | `feat/winc-lx-plugin` | 12-24 | `d3a65e2` |
 | GC 演进-阶段 1 循环回边安全点（设计稿盘点：不做分代/压缩；语句式循环/值 loop 回边与 Vec push 快路径插入 `lx_gc_mt_load()` 检查，多线程纯计算长循环可响应停世，新增 `gc_safepoint.rs` 回归） | wangmingfa | `feat/gc-evolve` | 12-24 | `e55611e` |
 | Winc 复刻包改名 Linc（`packages/winc`→`packages/linc`，包名/可执行名、`use linc::`、`.linc` 配置/插件目录与协议、CLI/应用名、测试文件与文档同步；README 注明 lx + Winc 来源，上游 Winc 与设计稿文件名保留） | doubao-agent | `chore/rename-winc-to-linc` | 12-24 | `4d7cad5` |
 | Winc/UI 剩余边界收口（不含 Windows/Linux 平台实现）：Winc M6 PDF 复合字形/CFF/Type0 与软蒙版复杂 Form 已收口（第十四～二十一批）；lxui 其余 cpui 集成测试主题（文本输入/富文本/省略号/圆角裁剪、控件级 paint/dispatch 路由）已收口；Winc M7 终端鼠标/尺寸/插件沙箱、lxpf macOS 事件模型剩余缺口已清零 | doubao-agent | `feat/winc-ui-remaining` | 12-24 | `fcf2dd0` |

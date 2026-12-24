@@ -5,6 +5,7 @@
 - `tree-sitter-lx/`：Liuxing 的 Tree-sitter 语法源与生成结果（Zed 用）
 - `zed-lx/`：Zed 扩展（语言配置、高亮/大纲/括号/缩进查询、LSP 启动代码）
 - `vscode-lx/`：VSCode 扩展（TextMate 语法高亮 + 零依赖 `lx lsp` 客户端）
+- `winc-lx/`：Winc（上游 `DEEIX-AI/Winc`）声明式插件（`.syntax` 高亮 + `lx lsp` + 运行/检查/测试/构建/格式化命令）
 - `.grammar-repo/`：本地开发用的 grammar Git 镜像（已被主仓库忽略）
 
 ## 本地安装
@@ -33,6 +34,19 @@ ln -sfn "$PWD/extensions/vscode-lx" ~/.vscode/extensions/wmf.liuxing-lang-0.0.1
 ```
 
 它复用同一个 `lx lsp`：先找设置 `lx.languageServer.path`，再找 PATH 里的 `lx`，最后回退到仓库根的 `lx.sh`。详见 `vscode-lx/README.md`。
+
+## Winc 本地安装
+
+`winc-lx/` 是上游 Winc 的声明式插件，插件目录为 `extensions/winc-lx/plugins/lx/`。先把 `lx` 装进 PATH（仓库根执行 `./lx.sh install`），然后在 Winc 的「设置 › 模块」开启「插件」，再到「设置 › 插件 › 添加插件」选择该目录（或加载开发插件）。确保插件已启用并允许启动 `lx`；打开 `.lx` 文件后语言应显示为 `Liuxing`，工具栏会出现运行/检查/测试/构建按钮。
+
+校验与打包：
+
+```sh
+winc plugin check extensions/winc-lx/plugins/lx
+winc plugin pack extensions/winc-lx/plugins/lx -o /tmp/liuxing-lx.zip
+```
+
+详见 `winc-lx/README.md` 和插件自身的 `plugins/lx/README.md`。
 
 要生成可分发的 VSIX：`cd extensions/vscode-lx && npm run package`，产物 `liuxing-lang-<版本>.vsix` 被 git 忽略。
 

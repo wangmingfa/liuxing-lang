@@ -1,0 +1,80 @@
+# Liuxing (lx) syntax for Winc declarative plugins.
+
+language lx
+name Liuxing
+extensions lx
+comment line "//"
+comment block "/*" "*/" nested
+indent-after "{(["
+indent-unit "    "
+editor single-quotes backticks triple-quotes
+
+keywords keyword
+  fn let mut struct enum impl trait copy mod use pub const defer errdefer return if else
+  match while loop for in break continue as is dyn move ref where async await unsafe
+  spawn_thread spawn spawn_blocking task_group blocking or catch extern
+
+keywords builtin
+  true false Some None Ok Err
+
+keywords type
+  i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 bool char str Vec Map Set Option Result
+
+keywords variable
+  self Self
+
+role word capitalized -> type
+role word before ( -> function
+role word after . -> property
+
+mode code
+  @spaces
+  /\/\/.*/   comment
+  /\/\*/     comment push block-comment
+  /"""/      string push triple-double
+  /"/        string push double
+  /'/        string push single
+  /`/        string push template
+  /#\[/      decorator push attribute
+  /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?)(?:i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64)?/   number
+  /[A-Za-z_][A-Za-z0-9_]*/   word
+  /(?:\?|=>|::|\.\.=|\.\.|==|!=|<=|>=|&&|\|\||<<|>>|\+=|-=|\*=|\/=|\+|-|\*|\/|%|<|>|=|!|&|\||\^|~)/   operator
+  /[{}\[\]();,.:]/   separator
+
+mode block-comment kind comment
+  /\/\*/   comment push block-comment
+  /\*\//   comment pop
+  /[^*\/]+/   comment
+
+mode double kind string
+  /\\./   escape
+  /"/   string pop
+  /[^"\\]+/   string
+
+mode triple-double kind string
+  /\\./   escape
+  /"""/   string pop
+  /[^"\\]+/   string
+
+mode single kind string
+  /\\./   escape
+  /'/   string pop
+  /[^'\\]+/   string
+
+mode template kind string
+  /\\./   escape
+  /\$\{/   interpolation push template-code
+  /`/   string pop
+  /[^`$\\]+/   string
+
+mode template-code base code
+  /\}/   interpolation pop
+
+mode attribute kind decorator
+  /\\./   escape
+  /"/   string push double
+  /\]/   decorator pop
+  /[^\[\]"\\]+/   decorator
+
+fragment spaces
+  /[ \t]+/   skip

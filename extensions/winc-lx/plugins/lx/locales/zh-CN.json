@@ -1,0 +1,12 @@
+{
+  "plugin.name": "Liuxing (lx)",
+  "plugin.description": "Liuxing（lx）语言支持：语法高亮、语言服务器，以及运行、检查、测试、构建和格式化命令。",
+  "requires.lx": "请先安装 lx 并加入 PATH（或用仓库的 lx.sh 安装）。",
+  "languageServer.title": "lx lsp",
+  "formatter.title": "lx fmt",
+  "command.runFile": "运行文件",
+  "command.checkFile": "检查文件",
+  "command.testFile": "测试文件",
+  "command.buildFile": "构建文件",
+  "command.formatFile": "格式化文件"
+}

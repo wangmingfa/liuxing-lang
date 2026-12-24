@@ -1,0 +1,322 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "declarative",
+  "id": "liuxing.lx",
+  "name": "%plugin.name%",
+  "description": "%plugin.description%",
+  "version": "0.1.0",
+  "winc": ">=0.2.713",
+  "license": "MIT",
+  "platforms": [
+    "macos",
+    "linux",
+    "windows"
+  ],
+  "requires": [
+    {
+      "program": "lx",
+      "message": "%requires.lx%"
+    }
+  ],
+  "permissions": [
+    {
+      "kind": "process",
+      "command": "lx"
+    },
+    {
+      "kind": "process",
+      "command": "${plugin:dir}/scripts/lx-check.sh"
+    }
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lx",
+        "name": "Liuxing",
+        "extensions": [
+          "lx"
+        ],
+        "grammar": "lx.syntax",
+        "lineComments": [
+          "//"
+        ],
+        "blockComments": [
+          [
+            "/*",
+            "*/"
+          ]
+        ],
+        "nestedComments": true,
+        "indentUnit": "    ",
+        "indentAfter": [
+          "{",
+          "(",
+          "["
+        ],
+        "singleQuotes": true,
+        "backticks": true,
+        "tripleQuotes": true,
+        "surround": [
+          "{",
+          "[",
+          "(",
+          "\"",
+          "'",
+          "`"
+        ],
+        "editor": {
+          "tabWidth": 4,
+          "insertSpaces": true,
+          "rulers": [
+            100
+          ]
+        },
+        "folding": {
+          "imports": "^\\s*use\\s+"
+        }
+      }
+    ],
+    "languageServers": [
+      {
+        "language": "lx",
+        "command": "lx",
+        "args": [
+          "lsp"
+        ]
+      }
+    ],
+    "formatters": [
+      {
+        "language": "lx",
+        "command": "lx fmt {temp-file}"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lx",
+        "path": "snippets/lx.json"
+      }
+    ],
+    "commands": [
+      {
+        "id": "run-file",
+        "title": "%command.runFile%",
+        "command": "lx",
+        "args": [
+          "run",
+          "${file:path}"
+        ],
+        "cwd": "${file:dir}",
+        "save": "file",
+        "in": "terminal",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "id": "check-file",
+        "title": "%command.checkFile%",
+        "command": {
+          "default": "lx",
+          "macos": "${plugin:dir}/scripts/lx-check.sh",
+          "linux": "${plugin:dir}/scripts/lx-check.sh"
+        },
+        "args": [
+          "${file:path}"
+        ],
+        "cwd": "${file:dir}",
+        "save": "all",
+        "in": "terminal",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        },
+        "problemPattern": [
+          {
+            "regexp": "^(.+):([0-9]+):([0-9]+): ((?:error|warning)\\[LX[0-9]+\\]: .*)$",
+            "file": 1,
+            "line": 2,
+            "column": 3,
+            "message": 4
+          }
+        ],
+        "shell": false
+      },
+      {
+        "id": "test-file",
+        "title": "%command.testFile%",
+        "command": "lx",
+        "args": [
+          "test",
+          "${file:path}"
+        ],
+        "cwd": "${file:dir}",
+        "save": "all",
+        "in": "terminal",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "id": "build-file",
+        "title": "%command.buildFile%",
+        "command": "lx",
+        "args": [
+          "build",
+          "${file:path}"
+        ],
+        "cwd": "${file:dir}",
+        "save": "all",
+        "in": "terminal",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "id": "format-file",
+        "title": "%command.formatFile%",
+        "command": "lx",
+        "args": [
+          "fmt",
+          "${file:path}"
+        ],
+        "cwd": "${file:dir}",
+        "save": "file",
+        "in": "terminal",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      }
+    ],
+    "keybindings": [
+      {
+        "key": "ctrl+alt+n",
+        "command": "run-file",
+        "language": "lx"
+      }
+    ],
+    "buttons": [
+      {
+        "command": "run-file",
+        "where": "toolbar",
+        "title": "%command.runFile%",
+        "icon": "winc:run",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "check-file",
+        "where": "toolbar",
+        "title": "%command.checkFile%",
+        "icon": "winc:check",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "test-file",
+        "where": "toolbar",
+        "title": "%command.testFile%",
+        "icon": "winc:test",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "build-file",
+        "where": "toolbar",
+        "title": "%command.buildFile%",
+        "icon": "winc:build",
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      }
+    ],
+    "menus": [
+      {
+        "command": "run-file",
+        "where": [
+          "file",
+          "tab",
+          "editor"
+        ],
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "check-file",
+        "where": [
+          "file",
+          "tab",
+          "editor"
+        ],
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "test-file",
+        "where": [
+          "file",
+          "tab",
+          "editor"
+        ],
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "build-file",
+        "where": [
+          "file",
+          "tab",
+          "editor"
+        ],
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      },
+      {
+        "command": "format-file",
+        "where": [
+          "file",
+          "tab",
+          "editor"
+        ],
+        "when": {
+          "languages": [
+            "lx"
+          ]
+        }
+      }
+    ]
+  }
+}

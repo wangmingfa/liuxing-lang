@@ -1,0 +1,12 @@
+{
+  "plugin.name": "Liuxing (lx)",
+  "plugin.description": "Language support for Liuxing (lx): syntax highlighting, language server, and run, check, test, build and format commands.",
+  "requires.lx": "Install lx and put it on PATH (or install it with the repository's lx.sh).",
+  "languageServer.title": "lx lsp",
+  "formatter.title": "lx fmt",
+  "command.runFile": "Run File",
+  "command.checkFile": "Check File",
+  "command.testFile": "Test File",
+  "command.buildFile": "Build File",
+  "command.formatFile": "Format File"
+}
