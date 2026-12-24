@@ -69,3 +69,13 @@ __pycache__/
 !/examples/bench/rust/Cargo.toml
 !/examples/bench/rust/Cargo.lock
 /examples/bench/rust/target/
+
+# ---- Go / MoonBit benchmark（examples/bench/go、examples/bench/moonbit）----
+!/examples/bench/go/
+!/examples/bench/go/**/*.go
+!/examples/bench/go/go.mod
+!/examples/bench/moonbit/
+!/examples/bench/moonbit/**/*.mbt
+!/examples/bench/moonbit/moon.mod
+!/examples/bench/moonbit/moon.pkg
+/examples/bench/moonbit/_build/

@@ -1,0 +1,10 @@
+import {
+  "moonbitlang/core/bench",
+  "moonbitlang/core/json",
+  "moonbitlang/core/hashmap",
+  "moonbitlang/core/env",
+  "moonbitlang/core/ref",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "executable")

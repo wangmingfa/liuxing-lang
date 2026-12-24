@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 运行 Rust 与 Lx 的同名 benchmark 套件，并在 stdout 打印并排对比表。
+# 运行 Lx 与 Rust / Go / MoonBit 的同名 benchmark 套件，并在 stdout 打印并排对比表。
 # 用法：./bench-compare.sh [--samples N] [--warmup-ms N] [--sample-ms N]
 set -euo pipefail
 
@@ -14,8 +14,15 @@ usage() {
     cat <<'USAGE'
 用法: ./bench-compare.sh [选项]
 
-运行 examples/bench/ 下的 Lx 基准与 examples/bench/rust/ 下的 Rust 基准，
-逐项比较 median_ns 并打印 Rust 相对 Lx 快/慢的百分比。
+运行 examples/bench/ 下的 Lx 基准，以及 examples/bench/{rust,go,moonbit}
+下的 Rust / Go / MoonBit 同名基准，逐项比较 median_ns 并打印并排对比表。
+
+非 Lx 语言单元格格式为「该语言中位数 ±X%」：该语言耗时 × (1 ± X%) = Lx 中位数。
+  - X%（绿色）表示 Lx 比该语言快；
+  + 0–10%（青色）表示 Lx 慢 10% 以内，轻微提醒；
+  + 10–30%（黄色）表示 Lx 慢 10% 到 30%；
+  + >30%（红色）表示 Lx 慢超过 30%。
+颜色仅在 stdout 是终端时启用；NO_COLOR=1 关闭，FORCE_COLOR=1 强制启用。
 
 选项:
   --samples N      采样批数（默认 10，与 lx bench 一致）
@@ -68,12 +75,32 @@ if [ -f "$ROOT/env.sh" ]; then
     source "$ROOT/env.sh"
 fi
 
+# Go 与 MoonBit 的常见安装位置兜底（不覆盖用户显式 PATH / 环境变量）。
+if [ -d "$HOME/program-language/go/bin" ]; then
+    PATH="$PATH:$HOME/program-language/go/bin"
+fi
+if [ -d "$HOME/.moon/bin" ]; then
+    PATH="$PATH:$HOME/.moon/bin"
+fi
+export PATH
+
 if ! command -v cargo >/dev/null 2>&1; then
     echo "error: 找不到 cargo，请先配置 Rust 工具链或 source env.sh" >&2
     exit 1
 fi
 if ! command -v python3 >/dev/null 2>&1; then
     echo "error: 找不到 python3，无法生成对比表格" >&2
+    exit 1
+fi
+
+GO_BIN="${BENCH_GO_BIN:-go}"
+if ! command -v "$GO_BIN" >/dev/null 2>&1; then
+    echo "error: 找不到 go，请安装 Go（或设置 BENCH_GO_BIN 指向 go 可执行文件）" >&2
+    exit 1
+fi
+MOON_BIN="${BENCH_MOON_BIN:-moon}"
+if ! command -v "$MOON_BIN" >/dev/null 2>&1; then
+    echo "error: 找不到 moon，请安装 MoonBit（或设置 BENCH_MOON_BIN 指向 moon 可执行文件）" >&2
     exit 1
 fi
 
@@ -91,6 +118,9 @@ RUST_BIN="$RUST_TARGET_DIR/release/lx-bench-rs"
 if [ ! -x "$RUST_BIN" ] && [ -x "$RUST_BIN.exe" ]; then
     RUST_BIN="$RUST_BIN.exe"
 fi
+GO_BENCH_BIN="$TMP_DIR/lx-bench-go"
+MOON_TARGET_DIR="${BENCH_MOON_TARGET_DIR:-$ROOT/target/bench-moonbit}"
+GO_CACHE_DIR="${BENCH_GO_CACHE_DIR:-$ROOT/target/bench-go-cache}"
 
 progress "构建 lx 与 Rust benchmark（Rust: release / opt-level=2）…"
 if ! cargo build -p lx >"$TMP_DIR/lx-build.out" 2>"$TMP_DIR/lx-build.err"; then
@@ -109,6 +139,40 @@ if ! CARGO_TARGET_DIR="$RUST_TARGET_DIR" cargo build --release \
 fi
 if [ ! -x "$RUST_BIN" ]; then
     echo "error: 未找到 Rust benchmark 二进制：$RUST_BIN" >&2
+    exit 1
+fi
+
+progress "构建 Go benchmark（release）…"
+mkdir -p "$GO_CACHE_DIR"
+if ! (cd "$ROOT/examples/bench/go" && \
+        GOCACHE="$GO_CACHE_DIR" "$GO_BIN" build -trimpath -o "$GO_BENCH_BIN" .) \
+        >"$TMP_DIR/go-build.out" 2>"$TMP_DIR/go-build.err"; then
+    cat "$TMP_DIR/go-build.err" >&2
+    cat "$TMP_DIR/go-build.out" >&2
+    exit 1
+fi
+if [ ! -x "$GO_BENCH_BIN" ]; then
+    echo "error: 未找到 Go benchmark 二进制：$GO_BENCH_BIN" >&2
+    exit 1
+fi
+
+progress "构建 MoonBit benchmark（native / release）…"
+if ! (cd "$ROOT/examples/bench/moonbit" && \
+        "$MOON_BIN" build . --target native --release --target-dir "$MOON_TARGET_DIR") \
+        >"$TMP_DIR/moonbit-build.out" 2>"$TMP_DIR/moonbit-build.err"; then
+    cat "$TMP_DIR/moonbit-build.err" >&2
+    cat "$TMP_DIR/moonbit-build.out" >&2
+    exit 1
+fi
+MOONBENCH_BIN="$(awk '$2 == "native" {print $NF}' "$TMP_DIR/moonbit-build.out" | tail -n 1)"
+if [ -z "$MOONBENCH_BIN" ] || [ ! -x "$MOONBENCH_BIN" ]; then
+    MOONBENCH_BIN="$(find "$MOON_TARGET_DIR/native/release/build" -type f \
+        \( -name 'bench-moonbit.exe' -o -name 'bench-moonbit' \) 2>/dev/null | head -n 1 || true)"
+fi
+if [ -z "$MOONBENCH_BIN" ] || [ ! -x "$MOONBENCH_BIN" ]; then
+    cat "$TMP_DIR/moonbit-build.out" >&2
+    cat "$TMP_DIR/moonbit-build.err" >&2
+    echo "error: 未找到 MoonBit benchmark 可执行文件（target-dir: $MOON_TARGET_DIR）" >&2
     exit 1
 fi
 
@@ -131,14 +195,40 @@ if ! "$RUST_BIN" --samples "$SAMPLES" --warmup-ms "$WARMUP_MS" --sample-ms "$SAM
     exit 1
 fi
 
+progress "运行 Go benchmark（samples=${SAMPLES}，warmup=${WARMUP_MS}ms，sample=${SAMPLE_MS}ms）…"
+if ! "$GO_BENCH_BIN" --samples "$SAMPLES" --warmup-ms "$WARMUP_MS" --sample-ms "$SAMPLE_MS" \
+        --json "$TMP_DIR/go.json" \
+        >"$TMP_DIR/go.out" 2>"$TMP_DIR/go.err"; then
+    cat "$TMP_DIR/go.err" >&2
+    cat "$TMP_DIR/go.out" >&2
+    exit 1
+fi
+
+progress "运行 MoonBit benchmark（samples=${SAMPLES}，warmup=${WARMUP_MS}ms，sample=${SAMPLE_MS}ms）…"
+if ! "$MOONBENCH_BIN" --samples "$SAMPLES" --warmup-ms "$WARMUP_MS" --sample-ms "$SAMPLE_MS" \
+        >"$TMP_DIR/moonbit.json" 2>"$TMP_DIR/moonbit.err"; then
+    cat "$TMP_DIR/moonbit.err" >&2
+    cat "$TMP_DIR/moonbit.json" >&2
+    exit 1
+fi
+
 progress "生成对比表格…"
-python3 - "$TMP_DIR/lx.json" "$TMP_DIR/rust.json" "$SAMPLES" "$WARMUP_MS" "$SAMPLE_MS" <<'PY'
+python3 - "$TMP_DIR/lx.json" "$TMP_DIR/rust.json" "$TMP_DIR/go.json" "$TMP_DIR/moonbit.json" \
+    "$SAMPLES" "$WARMUP_MS" "$SAMPLE_MS" <<'PY'
 import json
 import math
+import os
 import sys
 import unicodedata
 
-lx_path, rust_path, samples, warmup_ms, sample_ms = sys.argv[1:6]
+
+lx_path, rust_path, go_path, moonbit_path, samples, warmup_ms, sample_ms = sys.argv[1:8]
+
+LANGUAGES = [
+    ("Rust", rust_path),
+    ("Go", go_path),
+    ("MoonBit", moonbit_path),
+]
 
 
 def load(path, label):
@@ -164,19 +254,22 @@ def load(path, label):
 
 
 lx = load(lx_path, "Lx")
-rust = load(rust_path, "Rust")
+results = {}
+for label, path in LANGUAGES:
+    data = load(path, label)
+    results[label] = data
+    lx_names = list(lx.keys())
+    missing = [name for name in lx_names if name not in data]
+    extra = [name for name in data if name not in lx]
+    if missing or extra:
+        lines = [f"error: Lx 与 {label} 的基准项集合不一致"]
+        if missing:
+            lines.append(f"  {label} 缺少: " + ", ".join(missing))
+        if extra:
+            lines.append(f"  Lx 缺少: " + ", ".join(extra))
+        raise SystemExit("\n".join(lines))
 
 lx_names = list(lx.keys())
-rust_names = set(rust.keys())
-missing_rust = [name for name in lx_names if name not in rust_names]
-missing_lx = [name for name in rust_names if name not in lx]
-if missing_rust or missing_lx:
-    lines = ["error: Lx 与 Rust 的基准项集合不一致"]
-    if missing_rust:
-        lines.append("  Rust 缺少: " + ", ".join(missing_rust))
-    if missing_lx:
-        lines.append("  Lx 缺少: " + ", ".join(missing_lx))
-    raise SystemExit("\n".join(lines))
 if not lx_names:
     raise SystemExit("error: 没有可比较的基准项")
 
@@ -202,32 +295,109 @@ def fmt_ns(ns):
     return f"{ns:.2f} ns"
 
 
-def fmt_change(lx_ns, rust_ns):
-    pct = (rust_ns - lx_ns) / lx_ns * 100.0
-    if abs(pct) < 0.005:
-        return "持平（0.00%）"
+def color_enabled():
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    force = os.environ.get("FORCE_COLOR", "")
+    if force not in ("", "0", "false", "False"):
+        return True
+    if os.environ.get("CLICOLOR_FORCE", "") not in ("", "0"):
+        return True
+    return sys.stdout.isatty()
+
+
+USE_COLOR = color_enabled()
+RESET = "\x1b[0m"
+GREEN = "\x1b[32m"   # Lx 比该语言快
+CYAN = "\x1b[36m"    # Lx 慢 0–10%（轻微提醒）
+YELLOW = "\x1b[33m"  # Lx 慢 10–30%
+RED = "\x1b[31m"     # Lx 慢 >30%
+
+
+def paint(text, color):
+    if not USE_COLOR:
+        return text
+    return f"{color}{text}{RESET}"
+
+
+def fmt_delta_pct(lx_ns, other_ns):
+    """该语言耗时 × (1 + pct/100) = Lx 中位数。"""
+    pct = (lx_ns - other_ns) / other_ns * 100.0
+    if abs(pct) < 0.05:
+        pct = 0.0
+    sign = "+" if pct >= 0.0 else "-"
+    value = abs(pct)
+    if abs(value - round(value)) < 0.05:
+        return pct, f"{sign} {value:.0f}%"
+    return pct, f"{sign} {value:.1f}%"
+
+
+def delta_color(pct):
     if pct < 0.0:
-        return f"Rust 快 {-pct:.2f}%"
-    return f"Rust 慢 {pct:.2f}%"
+        return GREEN
+    if pct <= 10.0:
+        return CYAN
+    if pct <= 30.0:
+        return YELLOW
+    return RED
 
 
-headers = ["基准项", "Lx 中位数", "Rust 中位数", "Rust 相对 Lx"]
+def fmt_other_cell(lx_ns, other_ns):
+    pct, pct_text = fmt_delta_pct(lx_ns, other_ns)
+    plain = f"{fmt_ns(other_ns)} {pct_text}"
+    colored = f"{fmt_ns(other_ns)} {paint(pct_text, delta_color(pct))}"
+    return plain, colored
+
+
+headers = ["基准项", "Lx 中位数"] + [f"{label} 中位数" for label, _ in LANGUAGES]
 table = []
 for name in lx_names:
     lx_ns = float(lx[name]["median_ns"])
-    rust_ns = float(rust[name]["median_ns"])
-    table.append([name, fmt_ns(lx_ns), fmt_ns(rust_ns), fmt_change(lx_ns, rust_ns)])
+    cells = [(name, name), (fmt_ns(lx_ns), fmt_ns(lx_ns))]
+    for label, _ in LANGUAGES:
+        other_ns = float(results[label][name]["median_ns"])
+        cells.append(fmt_other_cell(lx_ns, other_ns))
+    table.append(cells)
 
-widths = [max(disp_width(headers[i]), *(disp_width(row[i]) for row in table)) for i in range(4)]
+widths = [
+    max(disp_width(headers[i]), *(disp_width(row[i][0]) for row in table))
+    for i in range(len(headers))
+]
+
+
+def render_row(cells):
+    parts = []
+    for i, (plain, colored) in enumerate(cells):
+        if i == len(cells) - 1:
+            parts.append(colored)
+        else:
+            parts.append(colored + " " * max(0, widths[i] - disp_width(plain)))
+    return "  ".join(parts).rstrip()
+
+
 print(
-    f"Rust vs Lx benchmark 对比（median_ns，越低越快；Lx -j 1；"
+    f"Rust / Go / MoonBit vs Lx benchmark 对比（median_ns，越低越快；Lx -j 1；"
     f"samples={samples}，warmup={warmup_ms}ms，sample={sample_ms}ms）"
 )
 print()
-print("  ".join(pad(h, widths[i]) for i, h in enumerate(headers)).rstrip())
-print("  ".join("-" * widths[i] for i in range(4)))
+print(render_row([(h, h) for h in headers]))
+print("  ".join("-" * widths[i] for i in range(len(headers))))
 for row in table:
-    print("  ".join(pad(cell, widths[i]) for i, cell in enumerate(row)).rstrip())
+    print(render_row(row))
 print()
-print("注：百分比 = (Rust 中位数 - Lx 中位数) / Lx 中位数；Rust 数值更小为“快”，更大为“慢”。")
+print(
+    "注：非 Lx 单元格格式为「该语言中位数 ±X%」，满足 该语言 × (1 ± X%) = Lx 中位数；"
+    "负号表示 Lx 更快。"
+)
+print(
+    "    "
+    + paint("- X%", GREEN)
+    + "：Lx 比该语言快；"
+    + paint("+ 0–10%", CYAN)
+    + "：Lx 慢 10% 以内（轻微提醒）；"
+    + paint("+ 10–30%", YELLOW)
+    + "：Lx 慢 10% 到 30%；"
+    + paint("+ >30%", RED)
+    + "：Lx 慢超过 30%。"
+)
 PY

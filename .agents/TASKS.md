@@ -91,6 +91,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Go/MoonBit benchmark 补充 + bench-compare 多语言对比表：Go 1.27.5 安装、Go/MoonBit 同名 12 项同协议基准、四方对比表去掉相对列改为「耗时 ±X%」四色着色（绿/青/黄/红）、PROGRESS 246 | doubao-agent | `feat/bench-go-moonbit` | 12-24 | `4d93f1c` |
 | benchmark 根因优化四步（基准口径对齐；热循环放宽空帧去每轮 GC scope/状态机；Vec i64/str C 级单态化排序 + join 单次分配 + JSON builder；str memchr/split/JSON parse 快路径 + GC 分配单线程 fast path；PROGRESS 245） | doubao-agent | `perf/bench-root-causes` | 12-24 | `0f6cbe0` |
 | DSL 空片段上下文推断（`ui` 与配置 xml fragment 空片段展开为无标注 `Vec::new()`，上下文推断 `Vec<T>`，无上下文 sema 报 `LX0252`；Fn/Ctor spread 仍按设计不支持） | wangmingfa | `feat/dsl-empty-fragment` | 12-24 | `fbca07d` |
 | Rust vs Lx benchmark 对比（Rust 同名 12 项基准 + 同协议校准/采样/统计 + 根目录 `bench-compare.sh` 并排表格与快/慢百分比 + PROGRESS 243） | doubao-agent | `feat/bench-compare` | 12-24 | `7a30eda` |

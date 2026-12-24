@@ -20,7 +20,7 @@ Liuxing 的设计借鉴了 Rust、MoonBit 等语言的优秀理念，也受益�
 - **错误处理三通道**：`Result`/`Option` + `?` 传播 + `catch`/`or` 兜底；静默丢弃 `Result`/`Option` 会告警。
 - **惰性迭代器链**：`v.iter().map(f).filter(g).take(3)` 一路链式接下去，句柄是小结构、可复制。
 - **模块系统 v2**：目录即模块树、`@` 包根、全路径符号键、跨模块重名、`use ... as`、`lx.toml [deps]` 本地路径 / git 仓库依赖 + `lx.lock` 锁定。
-- **工具链一体**：`check` / `build` / `run` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出。
+- **工具链一体**：`check` / `build` / `run` / `fmt` / `doc` / `test` / `bench` / `lsp`（根目录 `./bench-compare.sh` 可并排对比 Lx 与 Rust / Go / MoonBit 同名基准）；教程与设计稿里的代码块是活的——真的编译、运行并逐行核对输出。
 - **标准库用 lx 自己写**：`core/` 的算法层（字符串、`Vec`、`Map`、`Set`、JSON）用 lx 实现，与内建逐项对齐。
 
 ## 当前进度与开发细节
