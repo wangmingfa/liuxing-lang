@@ -142,6 +142,8 @@ enum CTy {
     RawBuf(Box<CTy>),
     /// 哈希表句柄：`lx_map_<key>_<val>`（Set 复用同一句柄，值恒为 bool）
     Map(Box<CTy>, Box<CTy>),
+    /// `Map::entry` 句柄：`lx_entry_<key>_<val>`（持有表指针与待查键）
+    Entry(Box<CTy>, Box<CTy>),
     /// 元组：按元素类型单态化成 `lx_tup_<mangle...>`
     Tuple(Vec<CTy>),
     /// §17.4 spawn_thread 的句柄：`lx_thread_handle *`，内参是结果类型
@@ -183,6 +185,8 @@ enum TdItem {
     /// Map 的 struct」、后于「键/值本身是 struct 时的那个 struct」——交给同一套依赖
     /// 排序解决（否则 `struct S { m: Map<str, i64> }` 会先引用 `lx_map_s_i64`）。
     Map(CTy, CTy),
+    /// `Map::entry` 句柄的 typedef，依赖对应的 Map 句柄。
+    Entry(CTy, CTy),
     /// 定长数组的返回值包装结构体（`typedef struct { T a[N]; } lx_retarr_…`）。
     /// 见 `retarr_name`：数组不能整体返回，凡把数组当值带出函数的位置都用它。
     RetArr(CTy),
@@ -222,6 +226,7 @@ impl CTy {
             CTy::RawBuf(elem) => format!("lx_rawbuf_{}", mangle_ty(elem)),
             CTy::Slice(elem) => format!("lx_slice_{}", mangle_ty(elem)),
             CTy::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
+            CTy::Entry(k, v) => format!("lx_entry_{}_{}", mangle_ty(k), mangle_ty(v)),
             CTy::Tuple(items) => tuple_name(items),
             CTy::ThreadHandle(_) => "lx_thread_handle *".into(),
             CTy::ProcHandle => "lx_proc_handle *".into(),
@@ -850,6 +855,8 @@ pub struct Codegen {
     iter_elem: HashMap<String, CTy>,
     map_order: Vec<(CTy, CTy)>,
     maps: std::collections::HashSet<String>,
+    entry_order: Vec<(CTy, CTy)>,
+    entries: std::collections::HashSet<String>,
     key_helpers: std::collections::HashSet<String>,
     tuple_order: Vec<Vec<CTy>>,
     tuples: std::collections::HashSet<String>,
@@ -2445,6 +2452,8 @@ fn generate_inner_full(
         iter_elem: HashMap::new(),
         map_order: Vec::new(),
         maps: std::collections::HashSet::new(),
+        entry_order: Vec::new(),
+        entries: std::collections::HashSet::new(),
         key_helpers: std::collections::HashSet::new(),
         tuple_order: Vec::new(),
         tuples: std::collections::HashSet::new(),
@@ -3509,6 +3518,7 @@ fn mangle_ty(t: &CTy) -> String {
         CTy::RawBuf(e) => format!("rb{}", mangle_ty(e)),
         CTy::Slice(e) => format!("sl{}", mangle_ty(e)),
         CTy::Map(k, v) => format!("mp{}_{}", mangle_ty(k), mangle_ty(v)),
+        CTy::Entry(k, v) => format!("en{}_{}", mangle_ty(k), mangle_ty(v)),
         CTy::Tuple(items) => format!(
             "t{}",
             items.iter().map(mangle_ty).collect::<Vec<_>>().join("_")
@@ -4179,6 +4189,12 @@ impl Codegen {
                     let v = self.cty_of(&args[1])?;
                     self.ensure_map(&k, &v);
                     return Some(CTy::Map(Box::new(k), Box::new(v)));
+                }
+                if name == "MapEntry" && args.len() == 2 {
+                    let k = self.cty_of(&args[0])?;
+                    let v = self.cty_of(&args[1])?;
+                    self.ensure_entry(&k, &v);
+                    return Some(CTy::Entry(Box::new(k), Box::new(v)));
                 }
                 if name == "Set" && args.len() == 1 {
                     // Set<T> 复用 Map<T, bool> 句柄，值恒为 true
@@ -20103,6 +20119,7 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                 TdItem::Tuple(items) => tuple_name(items),
                 TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
                 TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
+                TdItem::Entry(k, v) => format!("lx_entry_{}_{}", mangle_ty(k), mangle_ty(v)),
             };
             let mut chunk = String::new();
             match item {
@@ -20146,6 +20163,17 @@ static bool lx_str_parse_f64(lx_str s, double *out) {
                         "typedef struct {name} {{ {} *keys; {} *vals; unsigned char *st; {} *ord; int64_t ordlen; int64_t ordcap; int64_t len; int64_t filled; int64_t cap; }} {name};",
                         k.c(),
                         v.c(),
+                        k.c()
+                    );
+                }
+                TdItem::Entry(k, v) => {
+                    let mk = mangle_ty(&k);
+                    let mv = mangle_ty(&v);
+                    let name = format!("lx_entry_{mk}_{mv}");
+                    let mname = format!("lx_map_{mk}_{mv}");
+                    let _ = writeln!(
+                        chunk,
+                        "typedef struct {name} {{ {mname} *m; {} key; }} {name};",
                         k.c()
                     );
                 }
@@ -21754,6 +21782,9 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         for (k, v) in self.map_order.clone() {
             self.td_visit(TdItem::Map(k, v), &mut order, &mut done);
         }
+        for (k, v) in self.entry_order.clone() {
+            self.td_visit(TdItem::Entry(k, v), &mut order, &mut done);
+        }
         order
     }
 
@@ -21763,6 +21794,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             TdItem::Tuple(items) => tuple_name(items),
             TdItem::Enum(n) => format!("enum {n}"),
             TdItem::Map(k, v) => format!("lx_map_{}_{}", mangle_ty(k), mangle_ty(v)),
+            TdItem::Entry(k, v) => format!("lx_entry_{}_{}", mangle_ty(k), mangle_ty(v)),
             TdItem::RetArr(t) => retarr_name(t).unwrap_or_default(),
         };
         if !done.insert(key) {
@@ -21810,6 +21842,12 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 self.td_deps(v, &mut out);
                 out
             }
+            TdItem::Entry(k, v) => {
+                let mut out = vec![TdItem::Map(k.clone(), v.clone())];
+                self.td_deps(k, &mut out);
+                self.td_deps(v, &mut out);
+                out
+            }
             TdItem::RetArr(t) => match t {
                 CTy::Array(elem, _) => {
                     let mut out = Vec::new();
@@ -21838,6 +21876,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             CTy::Array(elem, _) => self.td_deps(elem, out),
             // struct 字段 / 枚举载荷 / 元组元素里直接写 Map/Set 时，句柄 typedef 必须先发
             CTy::Map(k, v) => out.push(TdItem::Map((**k).clone(), (**v).clone())),
+            CTy::Entry(k, v) => out.push(TdItem::Entry((**k).clone(), (**v).clone())),
             _ => {}
         }
     }
@@ -25766,6 +25805,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         name
     }
 
+    fn ensure_entry(&mut self, k: &CTy, v: &CTy) -> String {
+        let name = format!("lx_entry_{}_{}", self.mangle(k), self.mangle(v));
+        if self.entries.insert(name.clone()) {
+            self.entry_order.push((k.clone(), v.clone()));
+        }
+        name
+    }
+
     /// 为某个键类型生成一次性哈希/相等 helper（按 mangle 去重）。
     /// 只覆盖整数 / bool / char / str；其它键类型在语义层前不会走到这里。
     fn emit_key_helpers(&mut self, k: &CTy) -> String {
@@ -26893,6 +26940,33 @@ static void __N___clear(__N__ *m) {
             (Type::Array { elem, .. }, CTy::Array(e, _)) => {
                 self.unify_type(elem, e, generics, map);
             }
+            (Type::Slice(elem), CTy::Slice(e)) => {
+                self.unify_type(elem, e, generics, map);
+            }
+            // 内建容器的类型实参也要能反推：`Map::from_entries(Vec<(K, V)>)`
+            // 的 `K`/`V` 藏在 `Vec` 与元组两层里，`CTy::Vec`/`CTy::Tuple`
+            // 不是 `CTy::Named`，下面的 `inst_args` 分支接不住。
+            (Type::Path { path, args }, CTy::Vec(e))
+                if path.len() == 1 && path[0] == "Vec" && args.len() == 1 =>
+            {
+                self.unify_type(&args[0], e, generics, map);
+            }
+            (Type::Path { path, args }, CTy::Map(k, v))
+                if path.len() == 1 && path[0] == "Map" && args.len() == 2 =>
+            {
+                self.unify_type(&args[0], k, generics, map);
+                self.unify_type(&args[1], v, generics, map);
+            }
+            (Type::Path { path, args }, CTy::Map(k, _))
+                if path.len() == 1 && path[0] == "Set" && args.len() == 1 =>
+            {
+                self.unify_type(&args[0], k, generics, map);
+            }
+            (Type::Tuple(ts), CTy::Tuple(cs)) => {
+                for (t, a) in ts.iter().zip(cs.iter()) {
+                    self.unify_type(t, a, generics, map);
+                }
+            }
             (Type::Path { path, args }, CTy::Ptr(ai))
                 if path.len() == 1 && path[0] == "Ptr" && args.len() == 1 =>
             {
@@ -27297,6 +27371,7 @@ static void __N___clear(__N__ *m) {
             | CTy::Str
             | CTy::Vec(_)
             | CTy::Map(..)
+            | CTy::Entry(..)
             | CTy::Slice(_)
             | CTy::Ref(..)
             | CTy::ThreadHandle(_)
@@ -41317,6 +41392,11 @@ static void __N___clear(__N__ *m) {
         {
             return Some(r);
         }
+        if let Some(r) =
+            self.call_field_entry(recv.clone(), name.clone(), args, span, b.clone(), by_ref)
+        {
+            return Some(r);
+        }
         // S5：`impl Vec<T>` / `impl Map<K,V>` / `impl Set<T>` 的方法（内建分支没接住的）
         if matches!(recv, CTy::Vec(_) | CTy::Map(..))
             && let Some((prefix, sig)) = self.instantiate_container_method(&recv, &name, args, span)
@@ -43602,6 +43682,111 @@ static void __N___clear(__N__ *m) {
         Some((opt, some, none))
     }
 
+    fn call_field_entry(
+        &mut self,
+        recv: CTy,
+        name: String,
+        args: &[Expr],
+        span: Span,
+        b: String,
+        _by_ref: bool,
+    ) -> Option<(String, Option<CTy>)> {
+        let CTy::Entry(k, v) = &recv else {
+            return None;
+        };
+        let (k, v) = ((**k).clone(), (**v).clone());
+        let ename = self.ensure_entry(&k, &v);
+        let mname = self.ensure_map(&k, &v);
+        match name.as_str() {
+            "or_insert" => {
+                if args.len() != 1 {
+                    self.err("LX0251", "`or_insert` 需要 1 个参数", span);
+                    return Some(("0".into(), Some(CTy::Ref(Box::new(v), true))));
+                }
+                let (vv, vt) = self.expr_expect(&args[0], Some(v.clone()));
+                let vv = self.coerce(&vt, &v, vv);
+                self.block_id += 1;
+                let id = self.block_id;
+                let (e, f, i) = (format!("_e{id}"), format!("_ef{id}"), format!("_ei{id}"));
+                return Some((
+                    format!(
+                        "__extension__ ({{ {ename} {e} = {b}; int {f} = 0; int64_t {i} = 0; \
+                         if ({e}.m->cap != 0) {{ {i} = {mname}_slot({e}.m, {e}.key, &{f}); }} \
+                         if (!{f}) {{ {mname}_insert({e}.m, {e}.key, {vv}); {i} = {mname}_slot({e}.m, {e}.key, &{f}); }} \
+                         &{e}.m->vals[{i}]; }})"
+                    ),
+                    Some(CTy::Ref(Box::new(v), true)),
+                ));
+            }
+            "or_insert_with" => {
+                if args.len() != 1 {
+                    self.err(
+                        "LX0251",
+                        "`or_insert_with` 需要 1 个参数（默认值闭包）",
+                        span,
+                    );
+                    return Some(("0".into(), Some(CTy::Ref(Box::new(v), true))));
+                }
+                let (fc, ft) = self.expr_expect(
+                    &args[0],
+                    Some(CTy::Closure {
+                        params: vec![],
+                        ret: Box::new(v.clone()),
+                    }),
+                );
+                let fc = self.closure_arg_value(&args[0], fc);
+                self.block_id += 1;
+                let id = self.block_id;
+                let (e, f, i) = (format!("_e{id}"), format!("_ef{id}"), format!("_ei{id}"));
+                let call = self.closure_call(&format!("_f{id}"), &ft, &[], &v.c(), &[]);
+                return Some((
+                    format!(
+                        "__extension__ ({{ {ename} {e} = {b}; lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                         if ({e}.m->cap != 0) {{ {i} = {mname}_slot({e}.m, {e}.key, &{f}); }} \
+                         if (!{f}) {{ {mname}_insert({e}.m, {e}.key, {call}); {i} = {mname}_slot({e}.m, {e}.key, &{f}); }} \
+                         &{e}.m->vals[{i}]; }})"
+                    ),
+                    Some(CTy::Ref(Box::new(v), true)),
+                ));
+            }
+            "and_modify" => {
+                if args.len() != 1 {
+                    self.err("LX0251", "`and_modify` 需要 1 个参数（闭包）", span);
+                    return Some(("0".into(), Some(CTy::Entry(Box::new(k), Box::new(v)))));
+                }
+                let payload = CTy::Ref(Box::new(v.clone()), true);
+                let (fc, ft) = self.expr_expect(
+                    &args[0],
+                    Some(CTy::Closure {
+                        params: vec![payload.clone()],
+                        ret: Box::new(CTy::Unit),
+                    }),
+                );
+                let fc = self.closure_arg_value(&args[0], fc);
+                self.block_id += 1;
+                let id = self.block_id;
+                let (e, f, i) = (format!("_e{id}"), format!("_ef{id}"), format!("_ei{id}"));
+                let call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    &[payload],
+                    "void",
+                    &[format!("&{e}.m->vals[{i}]")],
+                );
+                return Some((
+                    format!(
+                        "__extension__ ({{ {ename} {e} = {b}; lx_closure _f{id} = {fc}; int {f} = 0; int64_t {i} = 0; \
+                         if ({e}.m->cap != 0) {{ {i} = {mname}_slot({e}.m, {e}.key, &{f}); }} \
+                         if ({f}) {{ {call}; }} {e}; }})"
+                    ),
+                    Some(CTy::Entry(Box::new(k), Box::new(v))),
+                ));
+            }
+            _ => {}
+        }
+        None
+    }
+
     fn call_field_map(
         &mut self,
         recv: CTy,
@@ -43798,6 +43983,57 @@ static void __N___clear(__N__ *m) {
                              if ({f}) {{ {call}; }} {f} != 0; }})"
                         ),
                         Some(CTy::Bool),
+                    ));
+                }
+                // 键值一起借出：命中给 `Option<(&K, &V)>`，两个引用都指向表内槽位
+                "get_key_value" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`get_key_value` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = self.coerce(&kt, &k, kk);
+                    let pt = vec![
+                        CTy::Ref(Box::new(k.clone()), false),
+                        CTy::Ref(Box::new(v.clone()), false),
+                    ];
+                    let tn = self.ensure_tuple(&pt);
+                    let payload = CTy::Tuple(pt);
+                    let Some(opt) = self.instantiate_enum("Option", &[payload]) else {
+                        self.err("LX0251", "`get_key_value` 需要 Option 枚举", span);
+                        return Some(("0".into(), Some(v)));
+                    };
+                    let def = self.enums.get(&opt).cloned();
+                    let some = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "Some"))
+                        .unwrap_or(0);
+                    let none = def
+                        .as_ref()
+                        .and_then(|d| d.variants.iter().position(|x| x.name == "None"))
+                        .unwrap_or(1);
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let (o, f, i) = (format!("_gk{id}"), format!("_gkf{id}"), format!("_gki{id}"));
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {opt} {o}; {o}.tag = {none}; if (({recv_arg})->cap != 0) {{ int {f} = 0; int64_t {i} = {mname}_slot(({recv_arg}), {kk}, &{f}); if ({f}) {{ {o}.tag = {some}; {o}.u.Some.f0 = (({tn}){{ .f0 = &({recv_arg})->keys[{i}], .f1 = &({recv_arg})->vals[{i}] }}); }} }} {o}; }})"
+                        ),
+                        Some(CTy::Named(opt)),
+                    ));
+                }
+                // 条目入口：返回持有表指针与待查键的句柄，后续用 Entry 方法链式操作
+                "entry" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`entry` 需要 1 个参数", span);
+                        return Some(("0".into(), Some(v)));
+                    }
+                    let (kk, kt) = self.expr_expect(&args[0], Some(k.clone()));
+                    let kk = self.coerce(&kt, &k, kk);
+                    let ename = self.ensure_entry(&k, &v);
+                    return Some((
+                        format!("(({ename}){{ .m = ({recv_arg}), .key = {kk} }})"),
+                        Some(CTy::Entry(Box::new(k), Box::new(v))),
                     ));
                 }
                 "get_or" => {

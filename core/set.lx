@@ -34,6 +34,12 @@ impl<T: Ord> Set<T> {
         return true
     }
 
+    /// `self` 是否包含 `other` 的全部元素（`other` 是 `self` 的子集，与 Rust 的
+    /// `HashSet::is_superset` 同口径）
+    fn is_superset(&self, other: &Set<T>): bool {
+        return other.is_subset(self)
+    }
+
     /// 两个集合是否没有公共元素（任一为空即为真）
     fn is_disjoint(&self, other: &Set<T>): bool {
         let it = self.iter()
@@ -79,5 +85,13 @@ impl<T: Ord> Set<T> {
     fn intersection(&self, other: &Set<T>): Set<T> {
         let only_self = self.difference(other)
         return self.difference(&only_self)
+    }
+
+    /// 对称差：只属于其中一个集合的元素，即 `(self \ other) ∪ (other \ self)`
+    /// （与 Rust 的 `HashSet::symmetric_difference` 同口径；结果顺序不保证）
+    fn symmetric_difference(&self, other: &Set<T>): Set<T> {
+        let only_self = self.difference(other)
+        let only_other = other.difference(self)
+        return only_self.union(&only_other)
     }
 }

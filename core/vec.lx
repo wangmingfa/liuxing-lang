@@ -310,6 +310,61 @@ impl Vec<T> {
         return out
     }
 
+    // 在 `at` 处把向量切成两半：`self` 留下 `[0, at)`，返回 `[at, len)` 的新向量
+    // （对标 Rust 的 `Vec::split_off`）。`at` 超过长度时按长度处理（返回空表），
+    // 不 panic
+    fn split_off(&mut self, at: usize): Vec<T> {
+        let n = self.len() as i64
+        let mut k = at as i64
+        if k > n {
+            k = n
+        }
+        return self.drain(k as usize, n as usize)
+    }
+
+    // 用 `other` 替换 `[begin, end)` 这段元素，返回被替换下来的旧元素（保持原顺序）
+    // （对标 Rust 的 `Vec::splice(range, replace_with)`，返回的迭代器在 lx 里直接
+    // 落成 `Vec<T>`）。`end` 超过长度按长度处理，`begin` 不小于 `end` 时只插入不删；
+    // 越界一律夹到长度，不 panic
+    fn splice(&mut self, begin: usize, end: usize, other: Vec<T>): Vec<T> {
+        let n = self.len() as i64
+        let mut lo = begin as i64
+        let mut hi = end as i64
+        if lo > n {
+            lo = n
+        }
+        if hi > n {
+            hi = n
+        }
+        if hi < lo {
+            hi = lo
+        }
+        let removed = self.drain(lo as usize, hi as usize)
+        let mut pos = lo as usize
+        for x in other {
+            self.insert(pos, x)
+            pos = pos + 1
+        }
+        return removed
+    }
+
+    // 按谓词把向量拆成两个新向量并消费原向量：谓词为真的进 `.0`，其余进 `.1`
+    // （与 `Iter::partition` 同口径，对应 Rust `Iterator::partition`）。
+    // 元素判完直接搬进结果，不拷贝；闭包收 `&T`，判完再决定去向
+    fn partition(self, mut f: fn mut(&T): bool): (Vec<T>, Vec<T>) {
+        let mut yes: Vec<T> = Vec::new()
+        let mut no: Vec<T> = Vec::new()
+        for x in self {
+            let keep = f(&x)
+            if keep {
+                yes.push(x)
+            } else {
+                no.push(x)
+            }
+        }
+        return (yes, no)
+    }
+
     // 只保留前 `n` 个；`n` 不小于当前长度时不动
     fn truncate(&mut self, n: usize) {
         while self.len() > n {
@@ -709,6 +764,22 @@ impl<T> Vec<T> {
 }
 
 impl<T: Copy> Vec<T> {
+    // 把长度改成 `new_len`：变短就截掉尾部，变长就用 `x` 的副本补满
+    // （对标 Rust 的 `Vec::resize`，`T: Copy` 对应 Rust 的 `T: Clone`）
+    fn resize(&mut self, new_len: usize, x: T) {
+        let n = self.len() as i64
+        let target = new_len as i64
+        if target < n {
+            self.truncate(new_len)
+        } else {
+            let mut i = n
+            while i < target {
+                self.push(x)
+                i = i + 1
+            }
+        }
+    }
+
     // 长度 `n` 的向量，每个元素都是 `x` 的副本；`n == 0` 得空表。
     // `T` 须为 Copy/Share（整数、浮点、`bool`、`char`、`str`、定长数组/元组、
     // `copy struct|enum`），否则报 LX0249，改用 `from_fn`

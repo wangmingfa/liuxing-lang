@@ -316,6 +316,31 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
         doc: "Map 是否含该键。",
     },
     BuiltinRow {
+        name: "get_key_value",
+        sig: "m.get_key_value(k): Option<(&K, &V)>",
+        doc: "Map 按键取键值引用；命中给 `Some((&K, &V))`，两个引用都指向表内槽位。",
+    },
+    BuiltinRow {
+        name: "entry",
+        sig: "m.entry(k): MapEntry<K, V>",
+        doc: "Map 条目句柄：持有表的可变借用，配合 `or_insert` / `or_insert_with` / `and_modify` 链式操作。",
+    },
+    BuiltinRow {
+        name: "or_insert",
+        sig: "e.or_insert(v): &mut V",
+        doc: "Entry 未命中则插入 `v`，返回槽位可变引用。",
+    },
+    BuiltinRow {
+        name: "or_insert_with",
+        sig: "e.or_insert_with(f): &mut V",
+        doc: "Entry 未命中才调用 `fn(): V` 算默认值并插入，返回槽位可变引用。",
+    },
+    BuiltinRow {
+        name: "and_modify",
+        sig: "e.and_modify(f): MapEntry<K, V>",
+        doc: "Entry 命中才调用 `fn(&mut V)` 就地改，返回句柄可继续链式 `or_insert`；Map 上的两参形式 `m.and_modify(k, f)` 返回是否命中。",
+    },
+    BuiltinRow {
         name: "contains",
         sig: "c.contains(x): bool",
         doc: "Set 是否含元素；str 判断是否含子串。",

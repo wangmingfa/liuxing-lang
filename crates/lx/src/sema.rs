@@ -7180,6 +7180,21 @@ impl Checker {
                             args: vec![t],
                         };
                     }
+                    // 表条目句柄（`Map::entry` 的返回值）：只在 `m.entry(k)` 之后
+                    // 用方法链操作，类型标注里可写 `MapEntry<K, V>`。它内部持有表的
+                    // 可变借用，按 Unique 算（不能复制）
+                    "MapEntry" => {
+                        if args.len() != 2 {
+                            self.err_at("LX0238", "`MapEntry<K, V>` 需要 2 个类型实参", span);
+                            return Ty::Error;
+                        }
+                        let k = self.lower_ty_at(&args[0], generics, span, depth + 1);
+                        let v = self.lower_ty_at(&args[1], generics, span, depth + 1);
+                        return Ty::Named {
+                            name: "MapEntry".into(),
+                            args: vec![k, v],
+                        };
+                    }
                     // 任务句柄（§17.3 / §17.4）：spawn / spawn_blocking / spawn_thread
                     // 返回的句柄类型，允许在类型标注位置书写（结果类型为 T）。
                     "TaskHandle" | "JoinHandle" => {
@@ -7586,7 +7601,7 @@ impl Checker {
                 if name == "Iter" {
                     return Class::Copy;
                 }
-                if name == "Map" || name == "Set" {
+                if name == "Map" || name == "Set" || name == "MapEntry" {
                     return Class::Unique;
                 }
                 if name == "str" {
@@ -8741,6 +8756,64 @@ impl Checker {
                 expr,
             } => self.root_local(expr),
             _ => None,
+        }
+    }
+
+    /// `Entry` 句柄背后被独占借用的表变量：链式 `m.entry(k)` 取 `m`，
+    /// 已绑定的 `e` 则顺着借用载体找回 `m`。
+    fn entry_guard_roots(&self, base: &Expr) -> Vec<usize> {
+        let mut roots = Vec::new();
+        if let Some(r) = self.root_local(base) {
+            roots.push(r);
+        }
+        if let Some((local, _)) = self.place_path(base) {
+            if let Some(ids) = self.carriers.get(&local).cloned() {
+                for id in ids {
+                    if let Some(b) = self.borrows.get(id) {
+                        if !roots.contains(&b.local) {
+                            roots.push(b.local);
+                        }
+                    }
+                }
+            }
+        }
+        roots
+    }
+
+    /// 求值 `Entry` 方法的实参期间，不许改写句柄独占借用的那张表。
+    fn check_entry_arg_writes(&mut self, roots: &[usize], before: usize, what: &str) {
+        let hit = self.accesses[before..].iter().any(|acc| {
+            matches!(acc.kind, AccessKind::Write | AccessKind::Move) && roots.contains(&acc.local)
+        });
+        if hit {
+            self.err(
+                "LX0217",
+                format!(
+                    "`{what}` 的实参不能改写这张表：调用期间它正被独占借用（插/删会重排桶数组）"
+                ),
+            );
+        }
+    }
+
+    /// `Entry` 方法的闭包实参不能捕获句柄背后的表。
+    fn check_entry_captures(&mut self, roots: &[usize], caps: &[(usize, bool)], what: &str) {
+        for (c, mutated) in caps {
+            if roots.contains(c) {
+                if *mutated {
+                    self.err(
+                        "LX0217",
+                        format!(
+                            "`{what}` 的闭包不能改这张表：调用它的时候槽位地址还活着，插/删会重排桶数组"
+                        ),
+                    );
+                } else {
+                    self.err(
+                        "LX0216",
+                        format!("`{what}` 的闭包不能引用这张表：调用它的时候它正被独占借用"),
+                    );
+                }
+                break;
+            }
         }
     }
 
@@ -16355,6 +16428,61 @@ impl Checker {
                             }],
                         };
                     }
+                    // 键值一起借出（Rust `HashMap::get_key_value`）：命中给
+                    // `Option<(&K, &V)>`，两个引用都指向表内槽位，借用挂到结果上
+                    "get_key_value" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`get_key_value` 需要 1 个参数");
+                        }
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Read);
+                        }
+                        self.borrow_escape(base, false);
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`get_key_value` 的键类型不匹配");
+                        }
+                        return Ty::Named {
+                            name: "Option".into(),
+                            args: vec![Ty::Tuple(vec![
+                                Ty::Ref {
+                                    mutable: false,
+                                    inner: Box::new(key),
+                                },
+                                Ty::Ref {
+                                    mutable: false,
+                                    inner: Box::new(val),
+                                },
+                            ])],
+                        };
+                    }
+                    // 条目入口（Rust `HashMap::entry`）：拿一个持有表可变借用的
+                    // 句柄，后续用 `or_insert` / `or_insert_with` / `and_modify`
+                    // 链式操作。纯 lx 写不出来——`&mut` 不能放进枚举/结构体字段
+                    // （LX0303），所以句柄是内建类型 `MapEntry<K, V>`。
+                    "entry" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`entry` 需要 1 个参数");
+                        }
+                        self.require_base_writable(base);
+                        self.point += 1;
+                        if let Some((local, path)) = self.place_path(base) {
+                            self.access(local, path, AccessKind::Write);
+                        }
+                        self.point += 1;
+                        let _ = self.borrow(base, true);
+                        let roots = self.entry_guard_roots(base);
+                        let before = self.accesses.len();
+                        if let Some(a) = args.first() {
+                            let kt = self.expr(a, Some(&key));
+                            self.eq_or_report(&kt, &key, "`entry` 的键类型不匹配");
+                        }
+                        self.check_entry_arg_writes(&roots, before, "entry");
+                        return Ty::Named {
+                            name: "MapEntry".into(),
+                            args: vec![key, val],
+                        };
+                    }
                     // 「查不到就插」：值槽地址直接给出来，`*r = …` 就地写表内。
                     // 可能会插入 → 先按写访问记账，再让借用挂到结果上；
                     // 结果活多久，期间的表结构改动就都被 LX0217 拦住。
@@ -16598,6 +16726,90 @@ impl Checker {
                         return Ty::Named {
                             name: "Iter".into(),
                             args: vec![key],
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if tname == "MapEntry" && targs.len() == 2 {
+                let key = targs[0].clone();
+                let val = targs[1].clone();
+                // 句柄持有表的可变借用；结果（`&mut V` 或新句柄）要把这份借用
+                // 接着挂到绑定上，否则 `let r = e.or_insert(v)` 之后还能改表
+                if let Some((local, path)) = self.place_path(base) {
+                    self.access(local, path, AccessKind::Read);
+                    if let Some(ids) = self.carriers.get(&local).cloned() {
+                        self.pending_borrows.extend(ids);
+                    }
+                }
+                let roots = self.entry_guard_roots(base);
+                match name {
+                    "or_insert" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`or_insert` 需要 1 个参数");
+                        }
+                        let before = self.accesses.len();
+                        if let Some(a) = args.first() {
+                            let vt = self.expr(a, Some(&val));
+                            self.eq_or_report(&vt, &val, "`or_insert` 的值类型不匹配");
+                        }
+                        self.check_entry_arg_writes(&roots, before, "or_insert");
+                        return Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(val),
+                        };
+                    }
+                    "or_insert_with" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`or_insert_with` 需要 1 个参数（默认值闭包）");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![],
+                            ret: Box::new(val.clone()),
+                        };
+                        self.pending_captures.clear();
+                        let before = self.accesses.len();
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`or_insert_with` 需要一个 `fn(): V` 闭包");
+                            }
+                        }
+                        let caps = std::mem::take(&mut self.pending_captures);
+                        self.check_entry_captures(&roots, &caps, "or_insert_with");
+                        self.check_entry_arg_writes(&roots, before, "or_insert_with");
+                        return Ty::Ref {
+                            mutable: true,
+                            inner: Box::new(val),
+                        };
+                    }
+                    "and_modify" => {
+                        if args.len() != 1 {
+                            self.err("LX0210", "`and_modify` 需要 1 个参数（闭包）");
+                        }
+                        let want = Ty::Fn {
+                            is_mut: false,
+                            params: vec![Ty::Ref {
+                                mutable: true,
+                                inner: Box::new(val.clone()),
+                            }],
+                            ret: Box::new(Ty::Unit),
+                        };
+                        self.pending_captures.clear();
+                        let before = self.accesses.len();
+                        if let Some(a) = args.first() {
+                            let at = self.expr(a, Some(&want));
+                            if !self.fn_shape_ok(&at, &want) {
+                                self.err("LX0211", "`and_modify` 需要一个 `fn(&mut V)` 闭包");
+                            }
+                        }
+                        let caps = std::mem::take(&mut self.pending_captures);
+                        self.check_entry_captures(&roots, &caps, "and_modify");
+                        self.check_entry_arg_writes(&roots, before, "and_modify");
+                        return Ty::Named {
+                            name: "MapEntry".into(),
+                            args: vec![key, val],
                         };
                     }
                     _ => {}
@@ -19711,6 +19923,9 @@ impl Checker {
 fn ret_borrow_kind(t: &Ty) -> Option<bool> {
     match t {
         Ty::Ref { mutable, .. } => Some(*mutable),
+        // `Map::entry(k)` 的句柄持有表的可变借用：绑成具名变量后按借用载体处理，
+        // 句柄活着期间改表要报 LX0217
+        Ty::Named { name, .. } if name == "MapEntry" => Some(true),
         Ty::Named { args, .. } | Ty::Tuple(args) => {
             let mut shared = false;
             for a in args {

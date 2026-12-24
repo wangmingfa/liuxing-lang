@@ -26,6 +26,16 @@
 // 拿不到指向槽位的地址。
 
 impl Map<K, V> {
+    // 从 `(K, V)` 序列构造一张表（对应 Rust 的 `HashMap::from_iter` / `collect`，
+    // 这里给显式入口，类型参数从实参推断）。同键后者覆盖前者，与 `insert` 同口径
+    fn from_entries(entries: Vec<(K, V)>): Map<K, V> {
+        let mut m: Map<K, V> = Map::new()
+        for e in entries {
+            m.insert(e.0, e.1)
+        }
+        return m
+    }
+
     // 逐个条目调用闭包，返回空（`Vec::for_each` 的 Map 版）
     fn for_each(&self, mut f: fn mut(K, V)) {
         for p in self.pairs() {

@@ -1,0 +1,196 @@
+// tests/core/collections_edges.lx：集合边角补齐的回归用例。
+//   - Vec：split_off / splice / partition / resize
+//   - Set：is_superset / symmetric_difference
+//   - Map：from_entries / get_key_value / entry（or_insert / or_insert_with / and_modify）
+// 输出固定在 crates/lx/tests/collections.rs 的期望串里。
+
+struct Item {
+    n: i32,
+    tag: str
+}
+
+fn dump_int(s: &Set<i32>) {
+    let mut v: Vec<i32> = Vec::new()
+    let it = s.iter()
+    for x in it {
+        v.push(x)
+    }
+    v.sort()
+    let mut i: usize = 0
+    let n = v.len()
+    while i < n {
+        println(v[i])
+        i = i + 1
+    }
+}
+
+fn seven(): i32 {
+    7
+}
+
+fn main() {
+    // 1) split_off：在 at 处切开，self 留前半，返回后半
+    let mut v: Vec<i32> = Vec::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
+    let tail = v.split_off(2)
+    println(v.len())        // 2
+    println(v[1])           // 2
+    println(tail.len())     // 2
+    println(tail[0])        // 3
+    println(tail[1])        // 4
+    // at >= len 返回空表、self 不动；at == 0 返回整表
+    let none = v.split_off(9)
+    println(none.len())     // 0
+    println(v.len())        // 2
+    let all = v.split_off(0)
+    println(all.len())      // 2
+    println(v.len())        // 0
+
+    // 2) splice：用 other 替换 [begin, end)，返回被换下的旧段
+    let mut s: Vec<i32> = Vec::new()
+    s.push(1)
+    s.push(2)
+    s.push(3)
+    s.push(4)
+    let mut rep: Vec<i32> = Vec::new()
+    rep.push(8)
+    rep.push(9)
+    let old = s.splice(1, 3, rep)
+    println(old.len())      // 2
+    println(old[0])         // 2
+    println(old[1])         // 3
+    println(s.len())        // 4
+    println(s[0])           // 1
+    println(s[1])           // 8
+    println(s[2])           // 9
+    println(s[3])           // 4
+    // begin >= end：只插入不删；越界夹到长度
+    let mut only: Vec<i32> = Vec::new()
+    only.push(5)
+    let none2 = s.splice(2, 0, only)
+    println(none2.len())    // 0
+    println(s.len())        // 5
+    println(s[2])           // 5
+    let mut empty: Vec<i32> = Vec::new()
+    let gone = s.splice(10, 20, empty)
+    println(gone.len())     // 0
+    println(s.len())        // 5
+
+    // 3) partition：按谓词拆成 (真, 假) 两组并消费原向量
+    let mut pv: Vec<i32> = Vec::new()
+    for i in 0..6 {
+        pv.push(i)
+    }
+    let parts = pv.partition((x) => *x % 2 == 0)
+    println(parts.0.len())  // 3
+    println(parts.0[0])     // 0
+    println(parts.0[2])     // 4
+    println(parts.1.len())  // 3
+    println(parts.1[0])     // 1
+    println(parts.1[2])     // 5
+
+    // 4) resize：变长用副本补齐，变短截尾
+    let mut rv: Vec<i32> = Vec::new()
+    rv.push(1)
+    rv.resize(4, 9)
+    println(rv.len())       // 4
+    println(rv[0])          // 1
+    println(rv[3])          // 9
+    rv.resize(2, 0)
+    println(rv.len())       // 2
+    println(rv[1])          // 1
+    rv.resize(0, 0)
+    println(rv.len())       // 0
+
+    // 5) Set：is_superset 与 symmetric_difference
+    let mut a: Set<i32> = Set::new()
+    a.insert(1)
+    a.insert(2)
+    a.insert(3)
+    let mut b: Set<i32> = Set::new()
+    b.insert(2)
+    b.insert(3)
+    println(a.is_superset(&b))       // true
+    println(b.is_superset(&a))       // false
+    println(a.is_superset(&a))       // true
+    let sd = a.symmetric_difference(&b)
+    println(sd.len())                // 1
+    dump_int(&sd)                    // 1
+    let sd2 = b.symmetric_difference(&a)
+    println(sd2.len())               // 1
+    dump_int(&sd2)                   // 1
+    // 空集边界
+    let empty_set: Set<i32> = Set::new()
+    println(a.is_superset(&empty_set))     // true
+    println(empty_set.is_superset(&a))     // false
+    let sd3 = empty_set.symmetric_difference(&a)
+    println(sd3.len())               // 3
+
+    // 6) Map::from_entries：从 (K, V) 向量建表，同键后者覆盖前者
+    let mut es: Vec<(str, i32)> = Vec::new()
+    es.push(("a", 1))
+    es.push(("b", 2))
+    es.push(("a", 3))
+    let m: Map<str, i32> = Map::from_entries(es)
+    println(m.len())         // 2
+    println(m.get_or("a", 0)) // 3
+    println(m.get_or("b", 0)) // 2
+    let no_es: Vec<(str, i32)> = Vec::new()
+    let m0: Map<str, i32> = Map::from_entries(no_es)
+    println(m0.len())        // 0
+
+    // 7) get_key_value：命中给 (&K, &V)，未命中 None
+    let mut g: Map<i32, str> = Map::new()
+    g.insert(7, "seven")
+    match g.get_key_value(7) {
+        Option::Some(kv) => {
+            println(*kv.0)
+            println(*kv.1)
+        }
+        Option::None => println("none"),
+    }
+    match g.get_key_value(8) {
+        Option::Some(kv) => println(*kv.0),
+        Option::None => println("none"),
+    }
+
+    // 8) entry：or_insert / or_insert_with / and_modify 链式
+    let mut e: Map<str, i32> = Map::new()
+    let r1 = e.entry("k").or_insert(5)
+    *r1 = *r1 + 1
+    println(e.get_or("k", 0))        // 6
+    let r2 = e.entry("k").or_insert(99)
+    println(*r2)                     // 6（已存在不覆盖）
+    let r3 = e.entry("z").or_insert_with(() => 42)
+    println(*r3)                     // 42
+    let mut calls = 0
+    let r4 = e.entry("z").or_insert_with(() => { calls = calls + 1; 0 })
+    println(*r4)                     // 42
+    println(calls)                   // 0（命中不调闭包）
+    let r5 = e.entry("n").or_insert_with(seven)
+    println(*r5)                     // 7
+    // and_modify 命中才改，返回句柄可继续链式 or_insert
+    e.entry("k").and_modify((x) => { *x = *x * 10 }).or_insert(0)
+    println(e.get_or("k", 0))        // 60
+    e.entry("new").and_modify((x) => { *x = *x + 1 }).or_insert(8)
+    println(e.get_or("new", 0))      // 8
+    // 绑成变量后再调方法
+    let ent = e.entry("k")
+    ent.and_modify((x) => { *x = *x + 1 })
+    println(e.get_or("k", 0))        // 61
+    // 结构体值
+    let mut items: Map<str, Item> = Map::new()
+    let slot = items.entry("p").or_insert(Item { n: 1, tag: "a" })
+    slot.n = slot.n + 2
+    items.entry("p").and_modify((it) => { it.tag = "b" }).or_insert(Item { n: 0, tag: "?" })
+    let got = items.get_or("p", Item { n: -1, tag: "?" })
+    println(got.n)                   // 3
+    println(got.tag)                 // b
+    // 语句结束后借用释放，可以继续改表
+    e.entry("after").or_insert(1)
+    e.insert("tail", 2)
+    println(e.len())                 // 6
+}
