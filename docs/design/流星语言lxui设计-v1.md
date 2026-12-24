@@ -2312,7 +2312,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **自定义绘制**：`CustomPaintState`（`new_custom_paint_state`：只有 revision 变化、方块进入或离开区域时才重画，`painted`/`reset_painted`）；
 - **并行条带**：`StripParallelState`（`new_strip_parallel_state(rows, cols, threads)`：按行切条带，串行与多线程像素逐点一致，条带不重叠且覆盖全部行，`identical`/`covered_rows`/`strips`）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_partial_parallel/`（`partial_parallel=ok`，覆盖 13 组断言）与 `crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归；
-- 边界：本模块最初以纯状态机模拟像素缓冲与脏区/条带划分；阶段 0 已补格式适配与盘点（见 §7.181），阶段 1 已把六个增量重绘状态改走真实 `Bitmap`/`raster`/`damage`（见 §7.182），`StripParallelState` 条带并行仍为模拟像素，留待阶段 4。
+- 边界：本模块最初以纯状态机模拟像素缓冲与脏区/条带划分；阶段 0 已补格式适配与盘点（见 §7.181），阶段 1 已把六个增量重绘状态改走真实 `Bitmap`/`raster`/`damage`（见 §7.182），阶段 4 已把 `StripParallelState` 条带并行改走真实 `Bitmap` 分条带光栅（见 §7.185）。
 
 ### 7.181 真实渲染接入阶段 0 基线（模拟像素格式 ↔ 预乘 RGBA8 转换 / 像素 diff / 模拟模块盘点）
 
@@ -2321,7 +2321,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 | 模块 | 模拟内容 | 像素格式 | 真实化阶段 |
 | --- | --- | --- | --- |
 | `partial_parallel.lx` | `Canvas`、`ReusedBitmapState`、`PartialSceneState`、`SqueezedTextState`、`TightTextState`、`ShadowMoveState`、`CustomPaintState` | `u32`（不透明 `0xRRGGBB` / 透明 `0xAARRGGBB`） | 阶段 1（已完成，见 §7.182） |
-| `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4 |
+| `partial_parallel.lx` | `StripParallelState` 条带并行光栅 | 同上 | 阶段 4（已完成，见 §7.185） |
 | `widgets.lx` | `BitmapData`/`BitmapState` 位图缩放（最近邻/覆盖面积平均） | `u32` 打包 `0xRRGGBBAA`，输出 `0xRRGGBB` | 阶段 2（已完成，见 §7.183） |
 | `api.lx` | `CanvasRecordState` 画布记录与 `faded_canvas_pixel` 半透明混合 | 硬编码 560×100 画布 `i64` 像素 | 阶段 3（已完成，见 §7.184） |
 
@@ -2356,3 +2356,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **未变跳过重绘**：首帧渲染一次（`repaint=false`、`damaged=0`）；值未变帧跳过 `render_widget` 且 `damaged=0`；值变化帧重新渲染并以 `bitmap_damage_rect` 的真实差异包围矩形面积计 `damaged`；新增 `render_count()` 供断言；
 - **半透明混合**：`faded_canvas_pixel` 在 1×1 真实位图上用 `blend_pixel` 把红色按 `opacity` 合成到 `0x101418` 背景，再经 `bitmap_to_rgb` 读回；`opaque` 仅在满不透明时保留低位标记，0.5 混合得 `0x870a0c`、满不透明得 `0xff0000`/`0xff0001`；
 - **验证**：`examples/stage8_api/` 保留原有 14 组断言，并补充首帧/未变/变化帧渲染次数、半透明真实像素值断言；`crates/lx/tests/lxui.rs::stage8_api_ports_cpui_api_assertions` 回归通过。
+
+### 7.185 真实渲染接入阶段 4 并行条带真实化（真实 Bitmap 分条带 spawn_thread 光栅 / 共享缓冲约束）
+
+把 `partial_parallel.lx` 的 `StripParallelState` 从模拟 `Canvas` 改为真实预乘 RGBA8 `Bitmap` 分条带并行光栅，串行与并行结果逐像素一致：
+
+- **串行基线**：`serial` 为真实 `Bitmap`，按行逐像素走 `raster::fill_rect`（`fill_px`）绘制；
+- **并行条带**：按 `rows * t / strips` 切条带，每条 `spawn_thread` 线程各自渲染独立条带 `Bitmap`（只写自己的缓冲），主线程 `await` 后用 `Bitmap::composite` 拼进整张 `parallel` 位图；`covered_rows` 累计条带行数，`identical` 走 `bitmap_damage == 0`；
+- **lx 共享缓冲约束**：`spawn_thread` 按值捕获、可变捕获报 E0503，不能把同一个 `&mut Bitmap` 交给多条线程并发写；因此采用「每线程独立条带位图 + 主线程拼接」，不共享可变像素缓冲；
+- **新增 getter**：`diff_pixels()`（真实 `bitmap_damage` 差异像素数）、`pixel(row, col)`（并行真实像素 `0xRRGGBB`）、`serial_pixel(row, col)`（串行真实像素）；
+- **验证**：`examples/stage8_partial_parallel/` 保留原有条带覆盖/一致性断言，并补充串行与并行 `diff_pixels == 0`、条带边界行（row 10）真实像素 `72` 与首尾像素一致断言；`crates/lx/tests/lxui.rs::stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions` 回归通过。

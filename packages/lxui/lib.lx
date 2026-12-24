@@ -1121,6 +1121,13 @@
 //! - `faded_canvas_pixel` 改用真实 `Bitmap::blend_pixel` 合成红色半透明像素；
 //! - `examples/stage8_api/` 补充渲染次数与半透明真实像素断言。
 
+//! 真实渲染接入阶段 4 并行条带真实化（设计稿 §7.185）：
+//! - `partial_parallel.lx` 的 `StripParallelState` 改用真实 `Bitmap`：串行走 `raster::fill_rect`，
+//!   并行按条带 `spawn_thread` 各自渲染独立条带位图后由主线程 `Bitmap::composite` 拼接
+//!   （lx 不允许跨线程共享可变缓冲），`identical` 走 `bitmap_damage == 0`；
+//! - 新增 `diff_pixels`/`pixel`/`serial_pixel` getter；`examples/stage8_partial_parallel/`
+//!   补充串行/并行像素一致与条带边界真实像素断言。
+
 /// 包版本（与 `lx.toml` 对齐）。
 pub fn version(): str {
     return "0.1.0"

@@ -188,6 +188,11 @@ fn main() {
     let g4 = new_strip_parallel_state(60i64, 24i64, 4i64)
     check(g1.identical() && g4.identical(), "gallery parallel identical")
     check(g4.covered_rows() == 60i64 && g4.strips() == 4i64, "gallery strips cover rows")
+    check(t4.diff_pixels() == 0i64 && g4.diff_pixels() == 0i64, "serial and parallel bitmaps match")
+    check(g4.pixel(0i64, 0i64) == g4.serial_pixel(0i64, 0i64), "corner pixel matches serial")
+    check(g4.pixel(10i64, 0i64) == 72u32, "strip boundary pixel is rasterized")
+    check(g4.pixel(10i64, 0i64) == g4.serial_pixel(10i64, 0i64), "strip boundary matches serial")
+    check(g4.pixel(59i64, 23i64) == g4.serial_pixel(59i64, 23i64), "last pixel matches serial")
 
     println("partial_parallel=ok")
 }

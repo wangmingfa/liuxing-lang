@@ -739,13 +739,17 @@ impl CustomPaintState {
     }
 }
 
-/// 串行与多线程条带绘制：按行切条带，像素逐点一致且条带不重叠覆盖全部行。
+/// 串行与多线程条带绘制：按行切条带，真实 `Bitmap` 逐像素光栅，像素逐点一致且条带不重叠覆盖全部行。
+///
+/// lx 共享缓冲约束：`spawn_thread` 按值捕获且可变捕获报 E0503，不能把同一个 `&mut Bitmap`
+/// 交给多条线程并发写；因此每个条带线程各自渲染独立的条带 `Bitmap`，回到主线程后再用
+/// `Bitmap::composite` 拼进整张并行位图。
 pub struct StripParallelState {
     rows: i64,
     cols: i64,
     strips: i64,
-    serial: Canvas,
-    parallel: Canvas,
+    serial: Bitmap,
+    parallel: Bitmap,
     identical: bool,
     covered: i64,
 }
@@ -756,8 +760,8 @@ pub fn new_strip_parallel_state(rows: i64, cols: i64, threads: i64): StripParall
         rows: rows,
         cols: cols,
         strips: threads,
-        serial: new_canvas(cols, rows, 0u32),
-        parallel: new_canvas(cols, rows, 0u32),
+        serial: Bitmap::filled(cols as i32, rows as i32, Color::black()),
+        parallel: Bitmap::filled(cols as i32, rows as i32, Color::black()),
         identical: true,
         covered: 0i64,
     }
@@ -771,12 +775,12 @@ fn row_pixel(row: i64, col: i64): u32 {
 }
 
 impl StripParallelState {
-    fn draw_rows(c: &mut Canvas, start: i64, end: i64, cols: i64) {
+    fn draw_rows(bmp: &mut Bitmap, start: i64, end: i64, cols: i64, y_base: i64) {
         let mut row = start
         while row < end {
             let mut col = 0i64
             while col < cols {
-                c.rect(col, row, 1i64, 1i64, row_pixel(row, col))
+                fill_px(bmp, col, row - y_base, 1i64, 1i64, row_pixel(row, col))
                 col = col + 1i64
             }
             row = row + 1i64
@@ -784,18 +788,27 @@ impl StripParallelState {
     }
 
     fn draw(&mut self) {
-        StripParallelState::draw_rows(&mut self.serial, 0i64, self.rows, self.cols)
+        StripParallelState::draw_rows(&mut self.serial, 0i64, self.rows, self.cols, 0i64)
         let mut t = 0i64
         let mut covered = 0i64
         while t < self.strips {
             let start = self.rows * t / self.strips
             let end = self.rows * (t + 1i64) / self.strips
-            StripParallelState::draw_rows(&mut self.parallel, start, end, self.cols)
-            covered = covered + (end - start)
+            let strip_h = end - start
+            let cols = self.cols
+            // 每条线程只写自己的条带位图，避免跨线程共享可变缓冲。
+            let h = spawn_thread {
+                let mut strip = Bitmap::filled(cols as i32, strip_h as i32, Color::black())
+                StripParallelState::draw_rows(&mut strip, start, end, cols, start)
+                strip
+            }
+            let strip_bmp = h.await
+            self.parallel.composite(&strip_bmp, 0, start as i32, 1.0f32)
+            covered = covered + strip_h
             t = t + 1i64
         }
         self.covered = covered
-        self.identical = self.serial.equals(&self.parallel)
+        self.identical = bitmap_damage(&self.serial, &self.parallel) == 0i64
     }
 
     fn identical(&self): bool {
@@ -808,5 +821,20 @@ impl StripParallelState {
 
     fn strips(&self): i64 {
         return self.strips
+    }
+
+    /// 串行与并行位图的差异像素数（真实 `bitmap_damage`）。
+    fn diff_pixels(&self): i64 {
+        return bitmap_damage(&self.serial, &self.parallel)
+    }
+
+    /// 并行位图 `(row, col)` 的真实像素（`0xRRGGBB`）。
+    fn pixel(&self, row: i64, col: i64): u32 {
+        return pixel_rgb(&self.parallel, col, row)
+    }
+
+    /// 串行位图 `(row, col)` 的真实像素（`0xRRGGBB`）。
+    fn serial_pixel(&self, row: i64, col: i64): u32 {
+        return pixel_rgb(&self.serial, col, row)
     }
 }
