@@ -342,10 +342,22 @@ def delta_color(pct):
     return RED
 
 
-def fmt_other_cell(lx_ns, other_ns):
+# 每个语言列内先把耗时左对齐到该列最大宽度，使后面的 ±X% 从同一列起点左对齐。
+time_widths = {
+    label: max(
+        disp_width(fmt_ns(float(results[label][name]["median_ns"])))
+        for name in lx_names
+    )
+    for label, _ in LANGUAGES
+}
+
+
+def fmt_other_cell(lx_ns, other_ns, label):
+    time_text = fmt_ns(other_ns)
     pct, pct_text = fmt_delta_pct(lx_ns, other_ns)
-    plain = f"{fmt_ns(other_ns)} {pct_text}"
-    colored = f"{fmt_ns(other_ns)} {paint(pct_text, delta_color(pct))}"
+    time_pad = " " * max(0, time_widths[label] - disp_width(time_text))
+    plain = f"{time_text}{time_pad} {pct_text}"
+    colored = f"{time_text}{time_pad} {paint(pct_text, delta_color(pct))}"
     return plain, colored
 
 
@@ -356,7 +368,7 @@ for name in lx_names:
     cells = [(name, name), (fmt_ns(lx_ns), fmt_ns(lx_ns))]
     for label, _ in LANGUAGES:
         other_ns = float(results[label][name]["median_ns"])
-        cells.append(fmt_other_cell(lx_ns, other_ns))
+        cells.append(fmt_other_cell(lx_ns, other_ns, label))
     table.append(cells)
 
 widths = [
