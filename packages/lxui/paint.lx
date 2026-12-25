@@ -864,7 +864,7 @@ fn rasterize_scaled_glyph(cp: i32, bucket: i32, gw: i32, gh: i32, alpha: &Vec<u8
         let top = a00 + (a10 - a00) * fax
         let bot = a01 + (a11 - a01) * fax
         let v = top + (bot - top) * fay
-        out.push((v / 255.0f32) as u8)
+        out.push((v + 0.5f32) as u8)
         k = k + 1
     }
     glyph_scaled_cache.push(ScaledGlyph { cp: cp, bucket: bucket, w: bucket, h: bucket, alpha: out })
