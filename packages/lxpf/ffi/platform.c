@@ -1012,6 +1012,9 @@ static int32_t g_fullscreen_transition = 0;
 /* AppKit 的缩放热区会向窗口外延伸几个点（光标在窗口外缘也显示缩放箭头），
  * 点在外侧时 hitTest 返回 nil，这里允许外扩一段距离，避免漏进 AppKit 跟踪循环。 */
 #define LXPF_RESIZE_OUTER 8.0
+/* 角热区比边热区大得多（AppKit 约 16pt，右下角 19pt），光标在整个角区都显示斜向双箭头；
+ * 回退几何按 16pt 判定，保证光标显示斜箭头的位置都能同时拖宽高。 */
+#define LXPF_RESIZE_CORNER 16.0
 static int32_t g_resize_edge = 0;
 static void* g_resize_window = NULL;
 static CGRect g_resize_start_frame;
@@ -2205,14 +2208,51 @@ static void lxpf_layer_set_gravity(void* window, const char* name) {
     ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
 }
 
-/* 判定窗口边缘缩放热区（与 AppKit 一致约 4pt，支持角上双方向）。 */
+/* 用 AppKit 自己的缩放热区矩形判定方向：NSWindow 的 _getEdgeResizingRects: 返回
+ * 8 个窗口坐标矩形（四边 + 四角，含窗口外约 4pt 外扩），与光标变成缩放箭头的
+ * 区域完全一致；角矩形 16x16（右下 19x19），避免光标显示斜箭头却只判到单边。
+ * 返回 -1 表示该 NSWindow 不提供此方法，由调用方退回几何判定。 */
+static int32_t lxpf_resize_edge_from_appkit(void* window, NSPoint p, CGRect fr) {
+    SEL sel = sel_registerName("_getEdgeResizingRects:");
+    if (!((BOOL(*)(id, SEL, SEL))objc_msgSend)((id)window, sel_registerName("respondsToSelector:"), sel)) return -1;
+    CGRect rects[8];
+    memset(rects, 0, sizeof(rects));
+    ((void(*)(id, SEL, CGRect*))objc_msgSend)((id)window, sel, rects);
+    int any = 0;
+    for (int i = 0; i < 8; i++) {
+        CGRect r = rects[i];
+        if (r.size.width <= 0 || r.size.height <= 0) continue;
+        any = 1;
+        if (p.x < r.origin.x || p.x > r.origin.x + r.size.width ||
+            p.y < r.origin.y || p.y > r.origin.y + r.size.height) continue;
+        int32_t edge = 0;
+        if (r.origin.x + r.size.width >= fr.size.width - 0.5) edge |= LXPF_RESIZE_RIGHT;
+        if (r.origin.x <= 0.5) edge |= LXPF_RESIZE_LEFT;
+        if (r.origin.y + r.size.height >= fr.size.height - 0.5) edge |= LXPF_RESIZE_TOP;
+        if (r.origin.y <= 0.5) edge |= LXPF_RESIZE_BOTTOM;
+        if (edge) return edge;
+    }
+    return any ? 0 : -1;
+}
+
+/* 判定窗口边缘缩放热区（优先用 AppKit 热区矩形，回退 4pt 边 / 16pt 角 + 外扩容差）。 */
 static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
     if (!window) return 0;
     NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
     if (!(mask & NSResizableWindowMask)) return 0;
     CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    int32_t appkit = lxpf_resize_edge_from_appkit(window, p, fr);
+    if (appkit >= 0) return appkit;
     if (p.x < -LXPF_RESIZE_OUTER || p.y < -LXPF_RESIZE_OUTER ||
         p.x > fr.size.width + LXPF_RESIZE_OUTER || p.y > fr.size.height + LXPF_RESIZE_OUTER) return 0;
+    int left = p.x < LXPF_RESIZE_CORNER, right = p.x > fr.size.width - LXPF_RESIZE_CORNER;
+    int bottom = p.y < LXPF_RESIZE_CORNER, top = p.y > fr.size.height - LXPF_RESIZE_CORNER;
+    if ((left || right) && (top || bottom)) {
+        int32_t edge = 0;
+        edge |= (p.x < fr.size.width / 2) ? LXPF_RESIZE_LEFT : LXPF_RESIZE_RIGHT;
+        edge |= (p.y < fr.size.height / 2) ? LXPF_RESIZE_BOTTOM : LXPF_RESIZE_TOP;
+        return edge;
+    }
     int32_t edge = 0;
     if (p.x < LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_LEFT;
     else if (p.x > fr.size.width - LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_RIGHT;
