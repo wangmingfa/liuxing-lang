@@ -142,6 +142,7 @@ use linc::watcher::same_tree_signature
 use linc::watcher::tree_signature
 use linc::watcher::WATCH_INTERVAL_MS
 use linc::view::CHAR_WIDTH
+use linc::view::EDITOR_FONT_SIZE
 use linc::view::EDITOR_GAP
 use linc::view::EDITOR_PAD
 use linc::view::LINE_HEIGHT
@@ -1049,6 +1050,84 @@ fn check_ui_scrollbar_cursor_menu() {
     let cy2 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
     assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
+
+    // 插入符垂直居中：高度 12、行顶偏移 0.5，中心与 13px 字形行盒中心对齐。
+    let line_top = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i32
+    let mut caret_top = 0i32
+    let mut caret_bottom = -1i32
+    let mut caret_count = 0i32
+    let mut scan_y = line_top - 2i32
+    while scan_y <= line_top + 16i32 {
+        let si = (((scan_y as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
+        if cb0.pixels[si] == 59u8 && cb0.pixels[si + 1] == 130u8 && cb0.pixels[si + 2] == 246u8 {
+            if caret_count == 0i32 {
+                caret_top = scan_y
+            }
+            caret_bottom = scan_y
+            caret_count = caret_count + 1i32
+        }
+        scan_y = scan_y + 1i32
+    }
+    assert(caret_count >= 10i32 && caret_count <= 13i32)
+    let caret_center = (caret_top + caret_bottom) as f32 * 0.5f32 + 0.5f32
+    let text_center = (line_top as f32) + EDITOR_FONT_SIZE * 0.5f32
+    let center_delta = caret_center - text_center
+    assert(center_delta >= -0.5f32 && center_delta <= 0.5f32)
+
+    // 当前行淡色背景：整行（含 gutter 与右侧空白）高亮，光标移到第 2 行后高亮跟着移动。
+    let bg_x_right = 300i64
+    let bg_x_left = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 2.0f32) as i64
+    let bg_y0 = (line_top + 14) as i64
+    let bg_y1 = (line_top as f32 + LINE_HEIGHT + 14.0f32) as i64
+    let bg_r0 = (((bg_y0 * (cb0.width as i64) + bg_x_right) * 4i64)) as usize
+    let bg_r1 = (((bg_y1 * (cb0.width as i64) + bg_x_right) * 4i64)) as usize
+    assert(!(cb0.pixels[bg_r0] == cb0.pixels[bg_r1] && cb0.pixels[bg_r0 + 1] == cb0.pixels[bg_r1 + 1] && cb0.pixels[bg_r0 + 2] == cb0.pixels[bg_r1 + 2]))
+    let bg_l0 = (((bg_y0 * (cb0.width as i64) + bg_x_left) * 4i64)) as usize
+    let bg_l1 = (((bg_y1 * (cb0.width as i64) + bg_x_left) * 4i64)) as usize
+    assert(!(cb0.pixels[bg_l0] == cb0.pixels[bg_l1] && cb0.pixels[bg_l0 + 1] == cb0.pixels[bg_l1 + 1] && cb0.pixels[bg_l0 + 2] == cb0.pixels[bg_l1 + 2]))
+    // 背景差异要克制（淡色高亮，不是整行反白）：任一通道增量不超过 40。
+    let dr0 = cb0.pixels[bg_r0] as i32 - cb0.pixels[bg_r1] as i32
+    let dg0 = cb0.pixels[bg_r0 + 1] as i32 - cb0.pixels[bg_r1 + 1] as i32
+    let db0 = cb0.pixels[bg_r0 + 2] as i32 - cb0.pixels[bg_r1 + 2] as i32
+    assert(dr0 >= -40i32 && dr0 <= 40i32 && dg0 >= -40i32 && dg0 <= 40i32 && db0 >= -40i32 && db0 <= 40i32)
+    // cb2 光标已到第 2 行：亮点从第 1 行换到第 2 行，且颜色一致。
+    let bg2_r0 = (((bg_y0 * (cb2.width as i64) + bg_x_right) * 4i64)) as usize
+    let bg2_r1 = (((bg_y1 * (cb2.width as i64) + bg_x_right) * 4i64)) as usize
+    assert(cb2.pixels[bg2_r0] == cb0.pixels[bg_r1] && cb2.pixels[bg2_r0 + 1] == cb0.pixels[bg_r1 + 1] && cb2.pixels[bg2_r0 + 2] == cb0.pixels[bg_r1 + 2])
+    assert(cb2.pixels[bg2_r1] == cb0.pixels[bg_r0] && cb2.pixels[bg2_r1 + 1] == cb0.pixels[bg_r0 + 1] && cb2.pixels[bg2_r1 + 2] == cb0.pixels[bg_r0 + 2])
+
+    // 闪烁相位关闭时插入符不绘制，但当前行背景仍在；重新打开后恢复。
+    ced.cursor_blink_on = false
+    let cb_off = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    let off_i = (((cy2 as i64) * (cb_off.width as i64) + (cx2 as i64)) * 4i64) as usize
+    assert(!(cb_off.pixels[off_i] == 59u8 && cb_off.pixels[off_i + 1] == 130u8 && cb_off.pixels[off_i + 2] == 246u8))
+    let off_bg_h = (((bg_y1 * (cb_off.width as i64) + bg_x_right) * 4i64)) as usize
+    let off_bg_n = (((bg_y0 * (cb_off.width as i64) + bg_x_right) * 4i64)) as usize
+    assert(!(cb_off.pixels[off_bg_h] == cb_off.pixels[off_bg_n] && cb_off.pixels[off_bg_h + 1] == cb_off.pixels[off_bg_n + 1] && cb_off.pixels[off_bg_h + 2] == cb_off.pixels[off_bg_n + 2]))
+    ced.cursor_blink_on = true
+    let cb_on = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    let on_i = (((cy2 as i64) * (cb_on.width as i64) + (cx2 as i64)) * 4i64) as usize
+    assert(cb_on.pixels[on_i] == 59u8 && cb_on.pixels[on_i + 1] == 130u8 && cb_on.pixels[on_i + 2] == 246u8)
+    // 缓存帧路径：闪烁相位翻转必须产生 damage 并更新位图，稳态帧不重绘。
+    let mut bstate = frame_state_new()
+    let mut bbmp = frame_bitmap_new()
+    let b_on = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
+    assert(b_on.redrawn)
+    let b_same = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
+    assert(!b_same.redrawn)
+    ced.cursor_blink_on = false
+    let b_off = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
+    assert(b_off.redrawn)
+    let boi = (((cy2 as i64) * (bbmp.width as i64) + (cx2 as i64)) * 4i64) as usize
+    assert(!(bbmp.pixels[boi] == 59u8 && bbmp.pixels[boi + 1] == 130u8 && bbmp.pixels[boi + 2] == 246u8))
+    let b_off_same = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
+    assert(!b_off_same.redrawn)
+    ced.cursor_blink_on = true
+    let b_back = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
+    assert(b_back.redrawn)
+    let bbi = (((cy2 as i64) * (bbmp.width as i64) + (cx2 as i64)) * 4i64) as usize
+    assert(bbmp.pixels[bbi] == 59u8 && bbmp.pixels[bbi + 1] == 130u8 && bbmp.pixels[bbi + 2] == 246u8)
+
     // 聚焦行 gutter 必须与非聚焦行等宽（不能依赖字体里缺失的 `›`，否则行号漂移
     // 且正文右移，光标会压在右侧字符上）；光标右侧不应再有当前行的正文像素。
     let mut ged = Editor::new(".")

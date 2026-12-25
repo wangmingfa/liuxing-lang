@@ -524,3 +524,11 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `view.lx`：新增 `sidebar_index_at_height(ed, x, y, height)`（`rel = y - sidebar_items_top() + sidebar_scroll`，`height > 0` 时排除视口下方），`sidebar_index_at` 委托之；新增 `hit_test_in_height`，`hit_test_in` 委托之；`build_shell` 侧栏行按 `depth` 缩进，目录行首用 `Widget::icon` 绘制 `lxui` 内置矢量图标 `chevron_down`（已展开）/`chevron_right`（折叠），文件行留等宽占位，行高保持 `SIDEBAR_ITEM_H`。
   - `app.lx`：`MOUSE_DOWN` 改用 `hit_test_in_height`；`HitTarget::Sidebar` 目录分支调用 `toggle_expanded` + `refresh_tree`，钳制 `sidebar_scroll` 并更新状态栏 `Expanded/Collapsed <path>`。
 - **回归**：`interaction_check` 新增 `check_sidebar_tree_expand`（临时目录 `alpha/sub`、`beta`、`root.lx`：初始 3 项、展开 `alpha` 5 项且 `sub` 在 `a.lx` 前、展开 `alpha/sub` 6 项、折叠/再展开、40 行滚动后 `sidebar_index_at_height`/`hit_test_in_height` 命中第 2 项且视口下方返回 -1）；`interaction_check=ok`，无头快照正常。
+
+## 16. 2026-12-25 Linc 插入符闪烁、垂直居中与当前行高亮
+
+- **现象**：编辑区插入符不闪烁；插入符比正文偏高/偏低、与 `}` 等字符没有垂直居中；当前行没有背景提示，很难一眼定位光标所在行。
+- **垂直居中**：`view.lx` 新增 `EDITOR_FONT_SIZE = 13.0`、`CARET_WIDTH = 2.0`、`CARET_HEIGHT = 12.0`；点阵字形占 13px 行盒上部，因此插入符改为 `top = 行顶 + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5`（0.5px），中心落在 `行顶 + 6.5px`，与字形行盒中心一致（取代 §14 的 `top + 1`、`高 LINE_HEIGHT - 2` 方案）。`cursor_blink_on = false` 时插入符盒仍保留，但 `accent` alpha 置 0，保证缓存帧只重绘插入符区域且能擦除上一相位。
+- **闪烁**：`Editor` 新增 `cursor_blink_on: bool`（默认 `true`）；`app.lx` 事件循环常量 `CURSOR_BLINK_MS = 530`，空闲 `EVENT_NONE` 节拍翻转相位并走 `render_frame_cached`（有 damage 才 `present_frame_rgba`）；键盘、IME、菜单、滚轮与非移动类鼠标事件重置为显示并刷新时间戳，终端聚焦或无文档/IME 组合时只更新时间戳不翻转；隐藏相位被输入唤醒时补一次重绘。缓存路径下开关相位均触发 damage，稳态帧不重绘。
+- **当前行背景**：`build_shell` 在编辑区 stack 最底层（文字层之前）放绝对定位盒 `left(0).right(0).top(行顶).h(LINE_HEIGHT)`，颜色 `theme.accent.alpha(CURRENT_LINE_ALPHA = 0.10)`，覆盖整行含 gutter 与右侧空白；光标行滚出视口时不绘制，光标换行后高亮跟随。暗色主题下相对背景 RGB 增量约 `(4, 11, 22)`，克制但可辨认，三套主题均复用 accent。
+- **回归**：`packages/linc/examples/interaction_check/main.lx` 的 `check_ui_scrollbar_cursor_menu` 新增像素断言：插入符扫描行中心与 13px 行盒中心偏差 ≤0.5px；当前行左侧 gutter 与右侧空白均出现淡色背景、与相邻行不同且单通道增量 ≤40；光标移到第 2 行后高亮交换；`cursor_blink_on=false` 时插入符像素消失但当前行高亮保留，`render_frame_cached` 开关相位均 `redrawn=true`、稳态 `redrawn=false`。`interaction_check=ok`；无头 960×600 快照确认当前行整行淡蓝背景与居中插入符。

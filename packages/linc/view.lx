@@ -91,6 +91,13 @@ pub const STATUS_HEIGHT: f32 = 24.0f32
 pub const SEP_WIDTH: f32 = 1.0f32
 pub const LINE_TEXT_OFFSET: f32 = 54.6f32
 pub const CHAR_WIDTH: f32 = 7.8f32
+/// 编辑区正文点阵字号（与 `<rich-spans size="13">` 一致，用于插入符垂直居中）。
+pub const EDITOR_FONT_SIZE: f32 = 13.0f32
+/// 插入符尺寸：高度比字号略矮，上下留白后与正文点阵字形垂直居中。
+pub const CARET_WIDTH: f32 = 2.0f32
+pub const CARET_HEIGHT: f32 = 12.0f32
+/// 当前行背景高亮透明度：以 accent 轻染，暗色/亮色/高对比度主题下都可辨认。
+pub const CURRENT_LINE_ALPHA: f32 = 0.10f32
 pub const SCROLLBAR_W: f32 = 4.0f32
 pub const SCROLLBAR_INSET: f32 = 4.0f32
 pub const SCROLLBAR_RIGHT: f32 = 6.0f32
@@ -1027,6 +1034,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut cursor_line: usize = 0usize
     let mut cursor_col: usize = 0usize
     let mut cursor_visible: bool = false
+    let mut current_line_visible: bool = false
     let mut token_total: usize = 0usize
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
@@ -1039,7 +1047,8 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             }
             cursor_col = cursor_col + ed.ime_preedit[..ic].len_chars()
         }
-        cursor_visible = !ed.terminal.focused && cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
+        current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
+        cursor_visible = !ed.terminal.focused && current_line_visible
         let total = doc.line_count()
         let first = ed.viewport_top
         let mut last = first + ed.viewport_lines
@@ -1187,15 +1196,23 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     editor_children.push(tabs_widget)
     let ed_geom = editor_scrollbar_geom(ed, width, height)
     let mut ed_stack: Vec<Widget> = Vec::new()
+    if current_line_visible {
+        // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制。
+        let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT
+        ed_stack.push(Widget::boxed(
+                Style::default().absolute().left(0.0f32).right(0.0f32).top(line_top).h(LINE_HEIGHT).bg(theme.accent.alpha(CURRENT_LINE_ALPHA)),
+            ))
+    }
     ed_stack.push(Widget::container(
             Style::column().w_fill().h_fill().overflow_hidden(),
             line_nodes,
         ).scroll_both(true))
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + (cursor_col as f32) * CHAR_WIDTH
-        let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + 1.0f32
+        let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
+        let caret_color = if ed.cursor_blink_on { theme.accent } else { theme.accent.alpha(0.0f32) }
         ed_stack.push(Widget::boxed(
-                Style::default().absolute().left(caret_x).top(caret_y).w(2.0f32).h(LINE_HEIGHT - 2.0f32).bg(theme.accent),
+                Style::default().absolute().left(caret_x).top(caret_y).w(CARET_WIDTH).h(CARET_HEIGHT).bg(caret_color),
             ))
     }
     if ed_geom.max_scroll > 0i32 {

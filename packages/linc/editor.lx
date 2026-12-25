@@ -336,6 +336,8 @@ pub struct Editor {
     pub docs: Vec<Document>,
     pub viewport_top: usize,
     pub viewport_lines: usize,
+    /// 插入符闪烁相位：true 表示当前显示（输入/点击会重置为 true，事件循环每 530ms 翻转）。
+    pub cursor_blink_on: bool,
     pub clipboard: str,
     pub status: str,
     pub closed: Vec<ClosedTab>,
@@ -432,6 +434,7 @@ impl Editor {
             docs: Vec::new(),
             viewport_top: 0usize,
             viewport_lines: 24usize,
+            cursor_blink_on: true,
             clipboard: "",
             status: "",
             closed: Vec::new(),

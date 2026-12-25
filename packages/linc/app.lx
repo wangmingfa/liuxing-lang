@@ -137,6 +137,8 @@ const MENU_ID_TERMINAL_TOGGLE: i32 = 17
 const MENU_ID_TERMINAL_NEW: i32 = 18
 const MENU_ID_VIM_TOGGLE: i32 = 19
 const MENU_ID_REMOTE_RECONNECT: i32 = 20
+/// 插入符闪烁半周期（毫秒）：显示 530ms、隐藏 530ms；输入/点击后立即重置为显示。
+const CURSOR_BLINK_MS: i64 = 530i64
 
 fn menu_action_name(id: i32): str {
     return match id {
@@ -307,9 +309,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
     let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
     let mut last_watch_ms = monotonic_ms()
+    let mut last_blink_ms = monotonic_ms()
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
+        let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_SCROLL
+        if ev == EVENT_MOUSE && event_mouse_kind(window) != MOUSE_MOVE {
+            blink_activity = true
+        }
+        let mut blink_redraw_needed = false
+        if blink_activity {
+            last_blink_ms = monotonic_ms()
+            if !ed.cursor_blink_on {
+                ed.cursor_blink_on = true
+                blink_redraw_needed = true
+            }
+        }
 
         if ev == EVENT_QUIT {
             running = false
@@ -658,6 +673,27 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                         let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
                     }
                 }
+            }
+            // 空闲节拍：插入符相位翻转（无文档/终端聚焦/IME 组合时只更新时间戳，不闪烁）。
+            if now - last_blink_ms >= CURSOR_BLINK_MS {
+                last_blink_ms = now
+                if ed.has_active() && !ed.terminal.focused && ed.ime_preedit.len() == 0 {
+                    ed.cursor_blink_on = !ed.cursor_blink_on
+                    let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+                    if out.redrawn {
+                        let bw = fbmp.width
+                        let bh = fbmp.height
+                        let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                    }
+                }
+            }
+        }
+        if blink_redraw_needed {
+            let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+            if out.redrawn {
+                let bw = fbmp.width
+                let bh = fbmp.height
+                let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
             }
         }
         if ed.lsp_enabled {
