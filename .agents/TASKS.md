@@ -96,8 +96,9 @@
 | --- | --- | --- | --- | --- |
 <<<<<<< HEAD
 | Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 293 | wangmingfa | `perf/linc-render-opt` | 12-25 | `be94b82` |
-=======
 | Linc 滚动条 hover 降亮与拖拽跟手：hover 色改 `border_strong.mix(muted_foreground, 0.6)`（暗色 #7d7d85）不再发白；`lxpf_coalesce_motion_event` 在 macOS 事件循环合并连续拖动/移动事件只留最新（mouseUp/按键放回队首），解决慢帧下滚动条拖动积压滞后；新增 `docs/pitfalls/linc-scrollbar-drag-latency-v1.md`，同步 lxpf/linc README、Winc 设计稿 §23、PROGRESS 294 | wangmingfa | `fix/linc-scrollbar-drag` | 12-25 | `HASH` |
+=======
+| Linc 滚动条 hover 降亮与拖拽跟手：hover 色改 `border_strong.mix(muted_foreground, 0.6)`（暗色 #7d7d85）不再发白；`lxpf_coalesce_motion_event` 在 macOS 事件循环合并连续拖动/移动事件只留最新（mouseUp/按键放回队首），解决慢帧下滚动条拖动积压滞后；新增 `docs/pitfalls/linc-scrollbar-drag-latency-v1.md`，同步 lxpf/linc README、Winc 设计稿 §23、PROGRESS 294 | wangmingfa | `fix/linc-scrollbar-drag` | 12-25 | `df198c0` |
 | Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 292 | wangmingfa | `perf/linc-render-opt` | 12-25 | `05f3694` |
 >>>>>>> fix/linc-scrollbar-drag
 | Linc 滚动条滑块 hover 反馈：hover 滑块再加宽 2px（6→8px，右缘保持贴右 2px 向左扩）且颜色 `border_strong`→`muted_foreground`；新增 `Editor.scrollbar_hover`、`scrollbar_thumb_hover_at`、`SCROLLBAR_HOVER_W`，app.lx 鼠标事件维护；interaction_check 补 hover 命中/加宽/变色像素回归；同步 linc README、Winc 设计稿 §22、PROGRESS 291 | wangmingfa | `fix/linc-scrollbar-hover` | 12-25 | `30f92ac` |
