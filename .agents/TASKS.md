@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 消除 `#pragma clang loop unroll_count(4)` 无法展开时的 `-Wpass-failed` 编译警告：默认 cflags 与文档块编译参数加 `-Wno-pass-failed`；同步 PROGRESS 269 | wangmingfa | `fix/loop-unroll-warning` | 12-25 | `fd02647` |
 | 窗口位置 API：`window_create` 命名参数默认值（title/width/height/x/y，x/y 成对可选，不传默认居中）；新增 `window_set_position`/`window_x`/`window_y`/`window_center`；Linc 支持 `--x`/`--y`；同步 README/PROGRESS 268 | wangmingfa | `feat/window-position-api` | 12-25 | `dca7b29` |
 | Linc 点 Dock 图标立即回到前台：`lxpf_activate_app` 改用 `activateIgnoringOtherApps:YES` 替代 macOS 14 协作式 `activate`，消除约 1 秒延迟；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v1.md` 与索引、PROGRESS 265 | wangmingfa | `fix/linc-dock-activate-fast` | 12-25 | `57b2d90` |
 | Linc 点 Dock 图标回到前台：`lxpf` 安装 `NSApplication` delegate（`applicationDidBecomeActive:` / `applicationShouldHandleReopen:hasVisibleWindows:`），恢复最小化/隐藏的主窗口并置前；同步 lxpf/linc README、PROGRESS 264 | wangmingfa | `fix/linc-dock-activate` | 12-25 | `e264d7c` |
