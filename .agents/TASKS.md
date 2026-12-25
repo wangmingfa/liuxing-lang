@@ -89,6 +89,12 @@
   FFI 绑系统 shaping 还是 lx 自研（直接决定 B 档能不能达）；③widget 表示用封闭 `enum Widget` 还是先修
   `LX0246` 走 trait + 泛型；④几何是全 `f64` 还是先补 `f32` 与无托管数据块。**未定之前不要动 `parser.rs`
   的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
+- **可选值 `T?` 表面语法重构**（`docs/design/流星语言可选值设计-v1.md` §12 P1–P9）：把 `Option<T>` 统一成
+  `T?`、`Option::Some/None` 改成裸 `Some/None`、期望类型为 `T?` 时 `T` 自动提升、`label?: T` 可选命名参数、
+  `or` 右侧支持表达式；逐条待作者拍板：`Some/None` 预置构造器 vs 关键字、提升范围、可选参数语法、`or`
+  右值、旧 `Option` 兼容期、`T?` Copy 分类、嵌套提升、`return None` 与 `errdefer`、闭包内 `?`。
+  **未拍板前不要动 `sema.rs` 的预置类型/推断入口与 `core/*.lx`**；本稿只覆盖 Option 半边，Result/`raise`
+  另行设计，不合并推进。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
