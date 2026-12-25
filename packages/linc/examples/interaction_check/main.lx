@@ -613,7 +613,7 @@ fn check_palette() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/cmd_a.lx", "abc")
     assert(ed.shortcut(true, true, 'p'))
-    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 43usize)
+    assert(ed.palette_kind == PALETTE_COMMANDS && ed.palette_items.len() == 45usize)
     assert(ed.palette_type_text("sidebar"))
     assert(ed.palette_items.len() == 1usize && ed.palette_items[0] == "toggle_sidebar")
     let before_side = ed.show_sidebar

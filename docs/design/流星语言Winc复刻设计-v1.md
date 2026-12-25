@@ -37,7 +37,7 @@
 | 上游 crate | 职责 | 流星模块（`packages/linc/`） | 阶段 |
 | --- | --- | --- | --- |
 | `winc-core` | 文本缓冲、选区、编辑事务、撤销/重做、基础搜索 | `text.lx`、`selection.lx`、`editing.lx`、`document.lx`、`search.lx` | M1 |
-| `winc-syntax` | 词法切分、语法高亮、语言配置 | `syntax.lx`（先做单行词法）；后续接增量解析 | M1 / M3 |
+| `winc-syntax` | 词法切分、语法高亮、语言配置 | `syntax.lx`（LX 完整支持：跨行状态机覆盖嵌套块注释/三引号串/模板串插值/属性/文档注释/全量关键字/类型/内建值） | M1 / M3 |
 | `winc-search` | 文件内/项目内搜索替换、快速打开与命令面板 | `search.lx` + `workspace.lx` + `palette.lx` | M1 / M3 |
 | `winc-config` / `winc-theme` / `winc-keymap` | 配置、主题、键位 | `config.lx`、`theme.lx`、`keymap.lx` | M3 |
 | `winc-editor` | 文档状态、编辑器协调、命令与缓冲区管理 | `document.lx`、`workspace.lx`、`editor.lx` | M1 / M2 |
@@ -66,7 +66,7 @@
 - `editing.lx`：`Change`/`Transaction`/`History`，撤销/重做栈，新编辑清空 redo。
 - `document.lx`：文档状态、插入/删除、选区替换、撤销/重做、保存/脏标记、查找替换入口。
 - `search.lx`：非重叠子串查找、替换全部计数。
-- `syntax.lx`：单行词法（关键字/字符串/注释/数字/标识符/标点/空白），为后续高亮着色提供
+- `syntax.lx`：LX 完整词法——`tokenize_line_in` 带 `SyntaxState` 跨行状态机（嵌套块注释 `/* */`、`"""` 三引号串、反引号模板串含 `${}` 插值、`#[...]`/`#![...]` 属性、`///`/`//!` 文档注释），加全量关键字（fn/let/mut/.../spawn*/task_group/blocking 等）、内建值（true/false/Some/None/Ok/Err/self/Self）、类型名（i8..usize/f32/f64/bool/char/str/Vec/Map/Set/Option/Result）与数字（0x/0b/0o 与 i8..f64 后缀），为高亮着色提供
   稳定的 token 流与字节区间。
 - `workspace.lx`：已打开文件集合、活动文件与根目录直接子项 `tree`（M2 起由 `core::file::list_dir` 扫描）。
 - `view.lx`：用 `ui` DSL 声明应用壳（菜单栏、侧栏、标签、编辑行、状态栏），
@@ -95,7 +95,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   撤销记录；`view.lx` 用 `Editor` 绘制多标签/侧栏/视口裁剪编辑行/状态栏（行号列号、选区、
   语言、UTF-8、dirty、查找命中、tokens 数、状态消息）。
 - 已补 `lxui::widget::TextSpan` 与 `Content::RichText` + `Widget::rich_spans`，`paint.lx`
-  按 span 着色，Winc 编辑行按 `syntax::tokenize_line` 映射主题色。
+  按 span 着色，Winc 编辑行按 `syntax::tokenize_line_in`（跨行状态机）映射主题色：关键字/内建值 accent、类型 success、字符串/字符 success、数字 warning、注释/文档注释 muted、属性 warning。
 - 已补 `lxpf` 的 `wait_event(window, timeout_ms)` 与 `present_frame_rgba`，`packages/linc/app.lx`
   默认通过 `app::run_window` 运行真实窗口循环（`--headless` 切回无头摘要/快照，`--window` 保留兼容；macOS 虚拟键码映射基础编辑与 Tab 切换；键位/IME/鼠标/
   resize 等仍受 lxpf 缺口限制，见 §6 与看板）。
@@ -264,7 +264,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   刷新，`platform_demo` + `platform_ffi.rs` 覆盖 FFI 元数据读写。边界：只监视根目录直接
   子项与已打开文档，不递归子目录；配置运行时重载仍待后续任务。
 - M3 计划项已全部落地（下一阶段 M4 LSP）。
-- 语法高亮扩展到多行字符串/注释、括号配对、缩进与自动补全基础。
+- 语法高亮已支持多行字符串/注释（跨行状态机：嵌套块注释、三引号串、模板串 `${}` 插值、属性）；后续做括号配对、缩进与自动补全基础。
 - 外部格式化调用与保存时格式化。
 
 ### M4：LSP

@@ -62,6 +62,8 @@ pub const CMD_TERMINAL_CLEAR: str = "terminal_clear"
 pub const CMD_VIM_TOGGLE: str = "vim_toggle"
 pub const CMD_REMOTE_DISCONNECT: str = "remote_disconnect"
 pub const CMD_REMOTE_RECONNECT: str = "remote_reconnect"
+pub const CMD_LX_RUN: str = "lx_run"
+pub const CMD_LX_CHECK: str = "lx_check"
 
 pub fn command_ids(): Vec<str> {
     let mut out: Vec<str> = Vec::new()
@@ -108,6 +110,8 @@ pub fn command_ids(): Vec<str> {
     out.push(CMD_VIM_TOGGLE)
     out.push(CMD_REMOTE_DISCONNECT)
     out.push(CMD_REMOTE_RECONNECT)
+    out.push(CMD_LX_RUN)
+    out.push(CMD_LX_CHECK)
     return out
 }
 
@@ -160,6 +164,8 @@ pub fn command_title(id: str): str {
         "vim_toggle" => "Vim: Toggle",
         "remote_disconnect" => "Remote: Disconnect",
         "remote_reconnect" => "Remote: Reconnect",
+        "lx_run" => "LX: Run File",
+        "lx_check" => "LX: Check File",
         _ => id,
     }
 }
@@ -204,6 +210,8 @@ pub fn command_hint(id: str): str {
         "vim_toggle" => "⌥⌘V",
         "remote_disconnect" => "",
         "remote_reconnect" => "",
+        "lx_run" => "Run active .lx",
+        "lx_check" => "Check active .lx",
         _ => "",
     }
 }

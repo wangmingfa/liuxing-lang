@@ -45,8 +45,10 @@ use @preview::PREVIEW_LINE_QUOTE
 use @preview::PREVIEW_LINE_TABLE_HEADER
 use @preview::PREVIEW_LINE_WARNING
 use @search::count_matches
-use @syntax::tokenize_line
+use @syntax::syntax_state_new
+use @syntax::tokenize_line_in
 use @syntax::TokenKind
+use @syntax::SyntaxState
 use @selection::Position
 use @theme::theme_for
 use @workspace::short_name
@@ -667,20 +669,10 @@ fn token_color(kind: TokenKind, theme: &Theme): Color {
         TokenKind::Comment => theme.muted_foreground,
         TokenKind::Punctuation => theme.foreground,
         TokenKind::Whitespace => theme.foreground,
-    }
-}
-
-fn append_token_spans(spans: &mut Vec<TextSpan>, src: str, theme: &Theme) {
-    let toks = tokenize_line(src)
-    let mut tk = 0usize
-    while tk < toks.len() {
-        let t = toks[tk]
-        let tc = token_color(t.kind, theme)
-        let frag = ui`<span text="${t.text}" color="${tc}"/>`
-        for sp in frag {
-            spans.push(sp)
-        }
-        tk = tk + 1
+        TokenKind::Type => theme.success,
+        TokenKind::Builtin => theme.accent,
+        TokenKind::Decorator => theme.warning,
+        TokenKind::DocComment => theme.muted_foreground,
     }
 }
 
@@ -1276,9 +1268,17 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             last = total
         }
         let mut li = first
+        let mut st = syntax_state_new()
         while li < last {
             let src = doc.buffer.line(li)
-            token_total = token_total + @syntax::code_token_count(src)
+            let toks = tokenize_line_in(src, &mut st)
+            let mut tk0 = 0usize
+            while tk0 < toks.len() {
+                if toks[tk0].kind != TokenKind::Whitespace {
+                    token_total = token_total + 1
+                }
+                tk0 = tk0 + 1
+            }
             let prefix = line_label(li + 1)
             let mark = if li == cursor_line { "> " } else { "  " }
             let sev = ed.diagnostic_severity_at(li)
@@ -1332,7 +1332,32 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 if b > src.len() {
                     b = src.len()
                 }
-                append_token_spans(&mut spans, src[..b], &theme)
+                let mut tk = 0usize
+                while tk < toks.len() {
+                    let t = toks[tk]
+                    if t.start >= b {
+                        break
+                    }
+                    if t.end > b {
+                        let left = t.text[..b - t.start]
+                        let right = t.text[b - t.start..]
+                        let lf = ui`<span text="${left}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in lf {
+                            spans.push(sp)
+                        }
+                        let rf = ui`<span text="${right}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in rf {
+                            spans.push(sp)
+                        }
+                        tk = tk + 1
+                    } else {
+                        let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                        for sp in frag {
+                            spans.push(sp)
+                        }
+                    }
+                    tk = tk + 1
+                }
                 let pre = ed.ime_preedit
                 let mut c = ed.ime_cursor
                 if c > pre.len() {
@@ -1353,9 +1378,29 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                         spans.push(sp)
                     }
                 }
-                append_token_spans(&mut spans, src[b..], &theme)
+                let mut tk2 = 0usize
+                while tk2 < toks.len() {
+                    let t = toks[tk2]
+                    if t.start < b {
+                        tk2 = tk2 + 1
+                        continue
+                    }
+                    let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                    for sp in frag {
+                        spans.push(sp)
+                    }
+                    tk2 = tk2 + 1
+                }
             } else {
-                append_token_spans(&mut spans, src, &theme)
+                let mut tk = 0usize
+                while tk < toks.len() {
+                    let t = toks[tk]
+                    let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                    for sp in frag {
+                        spans.push(sp)
+                    }
+                    tk = tk + 1
+                }
             }
             if sel_has && !show_ime {
                 let gutter_len = prefix_text.len_chars()

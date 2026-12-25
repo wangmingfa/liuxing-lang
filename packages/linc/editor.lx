@@ -2415,6 +2415,31 @@ impl Editor {
         return true
     }
 
+    /// 以 argv 启动 `lx run|check <活动 .lx 文件>` 并把终端面板切到输出；
+    /// 不经 shell，避免注入；argv 显式传参由 terminal_panel_spawn_argv 承载。
+    fn lx_run_action(&mut self, mode: str): bool {
+        let path = self.workspace.active_path()
+        let plen = path.len()
+        let is_lx = plen >= 3usize && path[plen - 3usize] == 46u8 && path[plen - 2usize] == 108u8 && path[plen - 1usize] == 120u8
+        if !is_lx {
+            self.status = "LX: active file is not .lx"
+            return false
+        }
+        let cols = terminal_cols_for_width(960usize)
+        let rows = terminal_rows_for_height(200usize)
+        let mut argv: Vec<str> = Vec::new()
+        argv.push("lx")
+        argv.push(mode)
+        argv.push(path)
+        let ok = terminal_panel_spawn_argv(&mut self.terminal, &argv, self.workspace.root, cols, rows, self.terminal_scrollback)
+        if ok {
+            self.status = "LX " + mode + ": " + path
+        } else {
+            self.status = "LX " + mode + ": " + self.terminal.exit_note
+        }
+        return ok
+    }
+
     fn terminal_clear_action(&mut self): bool {
         if !self.terminal.visible {
             return false
@@ -2585,6 +2610,12 @@ impl Editor {
         }
         if action == "terminal_clear" {
             return self.terminal_clear_action()
+        }
+        if action == "lx_run" {
+            return self.lx_run_action("run")
+        }
+        if action == "lx_check" {
+            return self.lx_run_action("check")
         }
         if action == "vim_toggle" {
             self.vim_enabled = !self.vim_enabled

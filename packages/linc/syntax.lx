@@ -1,8 +1,15 @@
-// Linc 语法高亮基础（M1）：单行词法切分。
+// Linc 语法高亮（LX 完整支持）：带跨行状态的单行词法切分。
 //
-// 只输出 token 流与行内字节区间，不跨行解析注释/字符串；`view.lx` 目前只把这些
-// token 用于状态摘要。真正按 token 着色依赖 lxui 的多样式文本 span 能力（缺口
-// 已登记看板，TODO 在 `packages/lxui/widget.lx` 的 `rich_text` 附近）。
+// 覆盖 LX 全部词法构造：`//` 行注释、`///`/`//!` 文档注释、嵌套块注释 `/* */`、
+// `"""` 三引号串、反引号模板串（含 `${}` 插值）、`"..."`/`'...'` 转义字符串、
+// `#[...]`/`#![...]` 属性（含嵌套方括号与内部字符串）、数字（含 0x/0b/0o 与
+// i8..f64 后缀）、全量关键字、内建值（true/false/Some/None/Ok/Err/self/Self）、
+// 类型名（i8..usize/f32/f64/bool/char/str/Vec/Map/Set/Option/Result）。
+//
+// 状态机口径：`tokenize_line_in(line, &mut state)` 按行推进并更新 `SyntaxState`，
+// 因此块注释/三引号串/模板串/属性可以跨行；`tokenize_line` 是无状态单行包装，
+// 仅用于不含跨行构造的场合。模板插值内部按代码近似扫描（识别 `"`、`'`、
+// `//` 与字符串），嵌套模板串与插值内块注释属已知近似。
 
 #[derive(Eq)]
 pub copy enum TokenKind {
@@ -14,6 +21,10 @@ pub copy enum TokenKind {
     Comment,
     Punctuation,
     Whitespace,
+    Type,
+    Builtin,
+    Decorator,
+    DocComment,
 }
 
 pub copy struct Token {
@@ -21,6 +32,19 @@ pub copy struct Token {
     pub start: usize,
     pub end: usize,
     pub text: str,
+}
+
+/// 跨行语法状态：块注释嵌套深度、是否在三引号串/模板串/属性内及其深度。
+pub copy struct SyntaxState {
+    pub block_depth: i32,
+    pub triple: bool,
+    pub tmpl: bool,
+    pub tmpl_depth: i32,
+    pub attr_depth: i32,
+}
+
+pub fn syntax_state_new(): SyntaxState {
+    return SyntaxState { block_depth: 0i32, triple: false, tmpl: false, tmpl_depth: 0i32, attr_depth: 0i32 }
 }
 
 fn utf8_width(b: u8): usize {
@@ -54,7 +78,23 @@ fn is_keyword(word: str): bool {
         word == "struct" || word == "enum" || word == "impl" || word == "trait" || word == "pub" ||
         word == "use" || word == "const" || word == "type" || word == "async" || word == "await" ||
         word == "true" || word == "false" || word == "extern" || word == "copy" || word == "defer" ||
-        word == "or" || word == "catch" || word == "break" || word == "continue" || word == "as")
+        word == "or" || word == "catch" || word == "break" || word == "continue" || word == "as" ||
+        word == "mod" || word == "errdefer" || word == "loop" || word == "self" || word == "is" ||
+        word == "dyn" || word == "move" || word == "ref" || word == "where" || word == "unsafe" ||
+        word == "spawn_thread" || word == "spawn" || word == "spawn_blocking" ||
+        word == "task_group" || word == "blocking")
+}
+
+fn is_builtin(word: str): bool {
+    return (word == "true" || word == "false" || word == "Some" || word == "None" ||
+        word == "Ok" || word == "Err" || word == "self" || word == "Self")
+}
+
+fn is_type(word: str): bool {
+    return (word == "i8" || word == "i16" || word == "i32" || word == "i64" || word == "isize" ||
+        word == "u8" || word == "u16" || word == "u32" || word == "u64" || word == "usize" ||
+        word == "f32" || word == "f64" || word == "bool" || word == "char" || word == "str" ||
+        word == "Vec" || word == "Map" || word == "Set" || word == "Option" || word == "Result")
 }
 
 pub fn kind_name(kind: TokenKind): str {
@@ -67,13 +107,200 @@ pub fn kind_name(kind: TokenKind): str {
         TokenKind::Comment => "comment",
         TokenKind::Punctuation => "punct",
         TokenKind::Whitespace => "space",
+        TokenKind::Type => "type",
+        TokenKind::Builtin => "builtin",
+        TokenKind::Decorator => "decorator",
+        TokenKind::DocComment => "doc",
     }
 }
 
-pub fn tokenize_line(line: str): Vec<Token> {
+fn push(tokens: &mut Vec<Token>, kind: TokenKind, start: usize, end: usize, line: str) {
+    tokens.push(Token { kind: kind, start: start, end: end, text: line[start..end] })
+}
+
+/// 扫描一个经典字符串（`"` 或 `'` 定界，delim 为定界字节），返回结束位置；
+/// 找不到定界符时返回 n（状态由调用方按语境处理）。
+fn scan_quoted(line: str, i: usize, delim: u8): usize {
+    let n = line.len()
+    let mut j = i + 1
+    let mut escaped = false
+    while j < n {
+        let c = line[j]
+        if escaped {
+            escaped = false
+            j = j + 1
+        } else if c == 92u8 {
+            escaped = true
+            j = j + 1
+        } else if c == delim {
+            return j + 1
+        } else {
+            j = j + 1
+        }
+    }
+    return n
+}
+
+/// 模板串插值内的近似扫描：识别 `"`、`'` 与 `//`，在 `}`、`` ` ``、`${`
+/// 等特殊字节前停下交由调用方按深度状态处理；嵌套模板串与插值内块注释
+/// 属已知近似。
+fn scan_interp(line: str, i: usize): usize {
+    let n = line.len()
+    let mut j = i
+    while j < n {
+        let b = line[j]
+        if b == 34u8 {
+            j = scan_quoted(line, j, 34u8)
+        } else if b == 39u8 {
+            j = scan_quoted(line, j, 39u8)
+        } else if b == 47u8 && j + 1 < n && line[j + 1] == 47u8 {
+            return n
+        } else if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+            return j
+        } else if b == 125u8 || b == 96u8 {
+            return j
+        } else if b >= 128u8 {
+            j = j + utf8_width(b)
+        } else {
+            j = j + 1
+        }
+    }
+    return j
+}
+
+/// 属性 `#[...]`/`#![...]` 延续行扫描：从 i 起跟踪方括号深度（内部字符串里的
+/// 括号不计入），返回 `]` 归零后的位置；未闭合时返回 n。
+fn scan_attr(line: str, i: usize): usize {
+    let n = line.len()
+    let mut j = i
+    let mut depth = 1i32
+    while j < n {
+        let b = line[j]
+        if b == 34u8 {
+            j = scan_quoted(line, j, 34u8)
+        } else if b == 39u8 {
+            j = scan_quoted(line, j, 39u8)
+        } else if b == 91u8 {
+            depth = depth + 1
+            j = j + 1
+        } else if b == 93u8 {
+            depth = depth - 1
+            j = j + 1
+            if depth <= 0 {
+                return j
+            }
+        } else if b >= 128u8 {
+            j = j + utf8_width(b)
+        } else {
+            j = j + 1
+        }
+    }
+    return j
+}
+
+pub fn tokenize_line_in(line: str, st: &mut SyntaxState): Vec<Token> {
     let mut tokens: Vec<Token> = Vec::new()
     let n = line.len()
     let mut i = 0usize
+    // 1) 延续态：嵌套块注释
+    while st.block_depth > 0 && i < n {
+        if line[i] == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
+            st.block_depth = st.block_depth + 1
+            i = i + 2
+        } else if line[i] == 42u8 && i + 1 < n && line[i + 1] == 47u8 {
+            st.block_depth = st.block_depth - 1
+            i = i + 2
+        } else {
+            let start = i
+            i = i + 1
+            while i < n && !(line[i] == 42u8 && i + 1 < n && line[i + 1] == 47u8) && !(line[i] == 47u8 && i + 1 < n && line[i + 1] == 42u8) {
+                i = i + 1
+            }
+            push(&mut tokens, TokenKind::Comment, start, i, line)
+        }
+    }
+    // 2) 延续态：三引号串
+    if st.triple {
+        let start = 0usize
+        let mut j = i
+        let mut closed = false
+        while j < n {
+            if line[j] == 34u8 && j + 2 < n && line[j + 1] == 34u8 && line[j + 2] == 34u8 {
+                j = j + 3
+                closed = true
+                break
+            }
+            j = j + 1
+        }
+        if closed {
+            push(&mut tokens, TokenKind::StringLit, start, j, line)
+            st.triple = false
+            i = j
+        } else {
+            push(&mut tokens, TokenKind::StringLit, start, n, line)
+            i = n
+        }
+        return tokens
+    }
+    // 3) 延续态：模板串
+    if st.tmpl {
+        let mut start = 0usize
+        let mut j = i
+        let mut closed = false
+        while j < n {
+            let b = line[j]
+            if b == 92u8 && j + 1 < n {
+                j = j + 2
+            } else if st.tmpl_depth > 0 {
+                if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                    st.tmpl_depth = st.tmpl_depth + 1
+                    j = j + 2
+                } else if b == 125u8 {
+                    if st.tmpl_depth > 0 {
+                        st.tmpl_depth = st.tmpl_depth - 1
+                    }
+                    j = j + 1
+                } else {
+                    let k = scan_interp(line, j)
+                    push(&mut tokens, TokenKind::Identifier, j, k, line)
+                    j = k
+                }
+            } else {
+                if b == 36u8 && j + 1 < n && line[j + 1] == 123u8 {
+                    st.tmpl_depth = 1
+                    push(&mut tokens, TokenKind::StringLit, start, j, line)
+                    push(&mut tokens, TokenKind::Punctuation, j, j + 2, line)
+                    j = j + 2
+                } else if b == 96u8 {
+                    push(&mut tokens, TokenKind::StringLit, start, j, line)
+                    st.tmpl = false
+                    st.tmpl_depth = 0
+                    closed = true
+                    j = j + 1
+                } else {
+                    j = j + 1
+                }
+            }
+        }
+        // 插值未闭合时各段已推过；仅在模板文本态且未闭合时补行尾段。
+        if !closed && st.tmpl_depth == 0 {
+            push(&mut tokens, TokenKind::StringLit, start, n, line)
+        }
+        return tokens
+    }
+    // 4) 延续态：属性
+    if st.attr_depth > 0 {
+        let k = scan_attr(line, i)
+        push(&mut tokens, TokenKind::Decorator, 0usize, k, line)
+        if k < n {
+            st.attr_depth = 0
+            i = k
+        } else {
+            i = n
+        }
+        return tokens
+    }
+    // 5) 常规模式
     while i < n {
         let b = line[i]
         if b == 32u8 || b == 9u8 {
@@ -81,58 +308,132 @@ pub fn tokenize_line(line: str): Vec<Token> {
             while i < n && (line[i] == 32u8 || line[i] == 9u8) {
                 i = i + 1
             }
-            tokens.push(Token { kind: TokenKind::Whitespace, start: start, end: i, text: line[start..i] })
+            push(&mut tokens, TokenKind::Whitespace, start, i, line)
         } else if b == 47u8 && i + 1 < n && line[i + 1] == 47u8 {
-            let start = i
+            // `///` / `//!` 文档注释按文档着色，其余行注释。
+            let d = line[i + 2]
+            let kind = if (d == 47u8 || d == 33u8) && i + 2 < n { TokenKind::DocComment } else { TokenKind::Comment }
+            push(&mut tokens, kind, i, n, line)
             i = n
-            tokens.push(Token { kind: TokenKind::Comment, start: start, end: i, text: line[start..i] })
+        } else if b == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
+            st.block_depth = 1
+            let start = i
+            i = i + 2
+            while i < n && st.block_depth > 0 {
+                if line[i] == 47u8 && i + 1 < n && line[i + 1] == 42u8 {
+                    st.block_depth = st.block_depth + 1
+                    i = i + 2
+                } else if line[i] == 42u8 && i + 1 < n && line[i + 1] == 47u8 {
+                    st.block_depth = st.block_depth - 1
+                    i = i + 2
+                } else {
+                    i = i + 1
+                }
+            }
+            push(&mut tokens, TokenKind::Comment, start, i, line)
+        } else if b == 35u8 && i + 1 < n && (line[i + 1] == 91u8 || (line[i + 1] == 33u8 && i + 2 < n && line[i + 2] == 91u8)) {
+            let start = i
+            i = i + 2
+            st.attr_depth = 1
+            while i < n && st.attr_depth > 0 {
+                if line[i] == 34u8 {
+                    i = scan_quoted(line, i, 34u8)
+                } else if line[i] == 39u8 {
+                    i = scan_quoted(line, i, 39u8)
+                } else if line[i] == 91u8 {
+                    st.attr_depth = st.attr_depth + 1
+                    i = i + 1
+                } else if line[i] == 93u8 {
+                    st.attr_depth = st.attr_depth - 1
+                    i = i + 1
+                } else {
+                    i = i + 1
+                }
+            }
+            push(&mut tokens, TokenKind::Decorator, start, i, line)
+        } else if b == 34u8 && i + 2 < n && line[i + 1] == 34u8 && line[i + 2] == 34u8 {
+            let start = i
+            i = i + 3
+            let mut closed = false
+            while i < n {
+                if line[i] == 34u8 && i + 2 < n && line[i + 1] == 34u8 && line[i + 2] == 34u8 {
+                    i = i + 3
+                    closed = true
+                    break
+                }
+                i = i + 1
+            }
+            if closed {
+                st.triple = false
+            } else {
+                st.triple = true
+            }
+            push(&mut tokens, TokenKind::StringLit, start, i, line)
+        } else if b == 96u8 {
+            let mut start = i
+            i = i + 1
+            let mut closed = false
+            while i < n {
+                let c = line[i]
+                if c == 92u8 && i + 1 < n {
+                    i = i + 2
+                } else if c == 36u8 && i + 1 < n && line[i + 1] == 123u8 {
+                    st.tmpl_depth = 1
+                    push(&mut tokens, TokenKind::StringLit, start, i, line)
+                    push(&mut tokens, TokenKind::Punctuation, i, i + 2, line)
+                    i = i + 2
+                    while i < n && st.tmpl_depth > 0 {
+                        let d = line[i]
+                        if d == 92u8 && i + 1 < n {
+                            i = i + 2
+                        } else if d == 36u8 && i + 1 < n && line[i + 1] == 123u8 {
+                            st.tmpl_depth = st.tmpl_depth + 1
+                            i = i + 2
+                        } else if d == 125u8 {
+                            st.tmpl_depth = st.tmpl_depth - 1
+                            i = i + 1
+                        } else {
+                            let k = scan_interp(line, i)
+                            push(&mut tokens, TokenKind::Identifier, i, k, line)
+                            i = k
+                        }
+                    }
+                    if st.tmpl_depth <= 0 {
+                        st.tmpl_depth = 0
+                    }
+                    // 插值收尾后，模板文本从当前位置继续，避免整段重复推送。
+                    start = i
+                } else if c == 96u8 {
+                    i = i + 1
+                    closed = true
+                    break
+                } else {
+                    i = i + 1
+                }
+            }
+            if closed {
+                st.tmpl = false
+            } else {
+                st.tmpl = true
+            }
+            if st.tmpl_depth == 0 {
+                push(&mut tokens, TokenKind::StringLit, start, i, line)
+            }
         } else if b == 34u8 {
             let start = i
-            i = i + 1
-            let mut escaped = false
-            while i < n {
-                let c = line[i]
-                if escaped {
-                    escaped = false
-                    i = i + 1
-                } else if c == 92u8 {
-                    escaped = true
-                    i = i + 1
-                } else if c == 34u8 {
-                    i = i + 1
-                    break
-                } else {
-                    i = i + 1
-                }
-            }
-            tokens.push(Token { kind: TokenKind::StringLit, start: start, end: i, text: line[start..i] })
+            i = scan_quoted(line, i, 34u8)
+            push(&mut tokens, TokenKind::StringLit, start, i, line)
         } else if b == 39u8 {
             let start = i
-            i = i + 1
-            let mut escaped = false
-            while i < n {
-                let c = line[i]
-                if escaped {
-                    escaped = false
-                    i = i + 1
-                } else if c == 92u8 {
-                    escaped = true
-                    i = i + 1
-                } else if c == 39u8 {
-                    i = i + 1
-                    break
-                } else {
-                    i = i + 1
-                }
-            }
-            tokens.push(Token { kind: TokenKind::CharLit, start: start, end: i, text: line[start..i] })
+            i = scan_quoted(line, i, 39u8)
+            push(&mut tokens, TokenKind::CharLit, start, i, line)
         } else if is_digit(b) {
             let start = i
             i = i + 1
             while i < n && (is_ident_continue(line[i]) || line[i] == 46u8) {
                 i = i + 1
             }
-            tokens.push(Token { kind: TokenKind::Number, start: start, end: i, text: line[start..i] })
+            push(&mut tokens, TokenKind::Number, start, i, line)
         } else if is_ident_start(b) || b >= 128u8 {
             let start = i
             while i < n {
@@ -151,8 +452,11 @@ pub fn tokenize_line(line: str): Vec<Token> {
                 }
             }
             let word = line[start..i]
-            let kind = if is_keyword(word) { TokenKind::Keyword } else { TokenKind::Identifier }
-            tokens.push(Token { kind: kind, start: start, end: i, text: word })
+            let kind = if is_keyword(word) { TokenKind::Keyword }
+                else if is_builtin(word) { TokenKind::Builtin }
+                else if is_type(word) { TokenKind::Type }
+                else { TokenKind::Identifier }
+            push(&mut tokens, kind, start, i, line)
         } else {
             let start = i
             if b >= 128u8 {
@@ -165,15 +469,32 @@ pub fn tokenize_line(line: str): Vec<Token> {
             } else {
                 i = i + 1
             }
-            tokens.push(Token { kind: TokenKind::Punctuation, start: start, end: i, text: line[start..i] })
+            push(&mut tokens, TokenKind::Punctuation, start, i, line)
         }
     }
     return tokens
 }
 
+/// 无状态单行包装：不含跨行构造时使用（行为与旧版一致）。
+pub fn tokenize_line(line: str): Vec<Token> {
+    let mut st = syntax_state_new()
+    return tokenize_line_in(line, &mut st)
+}
+
 pub fn code_token_count(line: str): usize {
     let mut count = 0usize
     for t in tokenize_line(line) {
+        if t.kind != TokenKind::Whitespace {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+/// 带状态版本：跨行 token（块注释/字符串等）同样计入。
+pub fn code_token_count_in(line: str, st: &mut SyntaxState): usize {
+    let mut count = 0usize
+    for t in tokenize_line_in(line, st) {
         if t.kind != TokenKind::Whitespace {
             count = count + 1
         }
