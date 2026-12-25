@@ -521,6 +521,6 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **改动**：
   - `workspace.lx`：`TreeEntry` 新增 `depth`；`Workspace` 新增 `expanded: Vec<str>`、`is_expanded`/`toggle_expanded`；新增 `expanded_contains` 与 `flatten_dir(dir_path, depth, expanded)`（目录在前、同类按名升序，对已展开目录递归子项，深度上限 8）；`refresh_tree` 按 `expanded` 扁平化。
   - `editor.lx`：新增 `flatten_remote_dir`，远端工作区 `refresh_tree` 同样按 `expanded` 递归列出 SFTP 目录。
-  - `view.lx`：新增 `sidebar_index_at_height(ed, x, y, height)`（`rel = y - sidebar_items_top() + sidebar_scroll`，`height > 0` 时排除视口下方），`sidebar_index_at` 委托之；新增 `hit_test_in_height`，`hit_test_in` 委托之；`build_shell` 侧栏行按 `depth` 缩进，目录行首加 `v `（已展开）/`> `（折叠）标记。
+  - `view.lx`：新增 `sidebar_index_at_height(ed, x, y, height)`（`rel = y - sidebar_items_top() + sidebar_scroll`，`height > 0` 时排除视口下方），`sidebar_index_at` 委托之；新增 `hit_test_in_height`，`hit_test_in` 委托之；`build_shell` 侧栏行按 `depth` 缩进，目录行首用 `Widget::icon` 绘制 `lxui` 内置矢量图标 `chevron_down`（已展开）/`chevron_right`（折叠），文件行留等宽占位，行高保持 `SIDEBAR_ITEM_H`。
   - `app.lx`：`MOUSE_DOWN` 改用 `hit_test_in_height`；`HitTarget::Sidebar` 目录分支调用 `toggle_expanded` + `refresh_tree`，钳制 `sidebar_scroll` 并更新状态栏 `Expanded/Collapsed <path>`。
 - **回归**：`interaction_check` 新增 `check_sidebar_tree_expand`（临时目录 `alpha/sub`、`beta`、`root.lx`：初始 3 项、展开 `alpha` 5 项且 `sub` 在 `a.lx` 前、展开 `alpha/sub` 6 项、折叠/再展开、40 行滚动后 `sidebar_index_at_height`/`hit_test_in_height` 命中第 2 项且视口下方返回 -1）；`interaction_check=ok`，无头快照正常。
