@@ -2814,6 +2814,22 @@ fn stage8_partial_parallel_ports_cpui_partial_and_parallel_assertions() {
 }
 
 #[test]
+fn quit_demo_covers_default_intercept_and_on_quit() {
+    run_lxui_demo(
+        "quit_demo",
+        &[
+            "shortcut=true,true,true,false,false,false,false",
+            "default=true,requests=1,allowed=true,on_quit=1",
+            "deny=false,pending=false,cancels=1",
+            "allow=true,allowed_state=true,on_quit=2",
+            "intercept=false,pending=true,confirmed=true,pending_after=false,on_quit=3",
+            "cancel=false,allowed=false,cancels=1",
+            "quit_demo=ok",
+        ],
+    );
+}
+
+#[test]
 fn stage8_render_baseline_converts_pixels_and_diffs_bitmaps() {
     run_lxui_demo("stage8_render_baseline", &["render_baseline=ok"]);
 }

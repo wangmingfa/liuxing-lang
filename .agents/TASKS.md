@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 每帧慢帧优化：`Bitmap` 裁剪矩形 + `paint_widget_clipped` 脏矩形局部重绘、`paint_node` 子树裁剪、`clip_direct` 裁剪直绘（消除侧栏 node#6 每帧离屏图层）；补齐 damage 的 look 哈希与覆盖层 ink；新增踩坑记录 `docs/pitfalls/linc-paint-partial-repaint-v1.md`，同步 lxui README、设计稿 §7.188、PROGRESS 299 | wangmingfa | `fix/linc-paint-opt` | 12-25 | `e5875e0` |
 | Linc 文字不可见热修：字形预缩放 alpha 截断为 0（正文消失），改 `(v + 0.5f32) as u8`；interaction_check 新增 `check_text_render_pixels` 强像素回归（双向验证） | wangmingfa | `fix/linc-text-invisible` | 12-25 | `7ef01a0` |
 | Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 293 | wangmingfa | `perf/linc-render-opt` | 12-25 | `be94b82` |
 | Linc 沉浸式顶栏 / 侧栏折叠 / 标签胶囊（参照 Winc）：macOS 全尺寸内容视图 + 透明标题栏隐藏标题去分隔线，交通灯浮在深色顶栏；`build_chrome`（CHROME_H=36）含折叠按钮、EXPLORER、文件图标 + 自适应宽度活动胶囊标签（关闭 ×、非活动降对比、+ 打开快速选择）；`lxpf_window_begin_drag` 顶栏空白原生拖窗；`Editor.close_tab_at`；新增 `check_immersive_chrome` 回归，同步 README/设计稿 §24/PROGRESS 298/踩坑文档 | wangmingfa | `feat/linc-immersive-chrome` | 12-25 | `35766ca` |

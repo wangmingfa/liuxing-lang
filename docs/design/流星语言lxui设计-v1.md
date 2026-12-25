@@ -2392,3 +2392,12 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **em 口径字形与基线对齐**：`GlyphEntry` 增 `em_px`/`baseline_px`，新增 `register_glyph_em_family`/`register_em_glyph`。`em_px > 0` 时绘制按 `目标字号 / em_px` 缩放位图，并以 `0.86em` 为该字体的目标基线（`draw_y = y + cell_h*0.86 - baseline_px*scale`），使 13px 文本按真实 13px em 渲染，而不是把 ascent+descent 整条行盒压进 13px；`em_px == 0` 的旧字形仍走整图映射字号的原逻辑。
 - **采样**：`paint_glyph_bitmap` 由最近邻改为 4×4 超采样 + 双线性插值，缩放后的平台字形边缘更平滑；`lookup_glyph` 在缓存缺失且无内置字形时触发宿主注入的 `glyph_provider`。
 - **验证**：既有 `lxui` 118 项回归全绿（未注入比例表/em 字形时像素行为不变）；Linc `interaction_check=ok`；`lx run packages/linc -- --headless` 960×600 快照确认侧栏 SF Pro 比例字距、行高 24、编辑区 SF Mono Regular 13px 基线对齐，中文注释与字符串无白块。
+
+### 7.188 局部重绘与裁剪快路径（脏矩形裁剪绘制 / 子树裁剪 / clip 直绘）
+
+针对 Linc 插入符闪烁等「单节点变化触发整窗重绘」的慢帧，lxui 在既有 damage 判定之上补齐真正的局部重绘：
+
+- **Bitmap 裁剪**（`bitmap.lx`）：`Bitmap` 增加半开裁剪矩形 `clip_x0/clip_y0/clip_x1/clip_y1`，`set_raw`/`blend_pixel`/`fill_solid_rect`/`composite` 全部遵守裁剪；提供 `in_clip`/`clip_empty`/`intersect_clip`/`reset_clip`。
+- **裁剪绘制**（`paint.lx`）：新增 `paint_widget_clipped(bmp, root, tree, theme, scale, cx0, cy0, cx1, cy1)` 只绘制物理裁剪矩形内像素（节点树 + 覆盖层）；`paint_node` 对裁剪矩形外的子树按 `subtree_paint_bounds`（含阴影、文本溢出、祖先缩放/平移，Overlay 重置变换）整棵跳过；`style.clip && opacity>=1 && 无圆角` 走 `clip_direct` 直接收紧位图裁剪绘制，跳过离屏图层分配/合成，圆角或半透明裁剪仍走图层并与当前裁剪求交。
+- **局部重绘**（`damage.lx`）：非全量帧收集变化节点新旧 ink 并集为脏矩形，外扩 2px 转设备像素，先以 `theme.background` 清脏区再 `paint_widget_clipped`；背景半透明时回退全量。`node_ink` 并入覆盖层（组合框候选/子菜单/菜单栏下拉/悬停提示）包围盒；`node_look`/`hash_style`/`hash_content` 补齐绘制相关 Widget 字段、字体字重/斜体/字族/缩放平移与 `Content::Menu` 标签。
+- **验证**：`stage8_window_e2e=ok`、`stage8_demo` 输出不变、`interaction_check=ok`、`lxui` 118 项全绿；Linc 960×600 scale=2 每帧绘制 0~1ms、整帧 1~4ms，`慢图层` 与 `慢绘制明细` 不再出现。

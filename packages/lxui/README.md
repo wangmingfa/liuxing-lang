@@ -67,6 +67,7 @@ cargo test -p lx --test lxui
 - **输出**：每行带 `[lxui] ` 前缀，由宿主通过 `lxui::log::set_log_sink(sink)` 注入（例如 linc 注入 `lxpf::log::log_stderr` 写 stderr）；未注入 sink 时为空操作，不影响只做布局/渲染的库调用方。
 - **打点**：`damage.lx::render_frame` 首帧开始/绘制完成/首帧完成，以及耗时 ≥ 100ms 的慢帧；`layout.lx::layout_widget_themed` 耗时 ≥ 100ms 的慢布局。业务侧可用 `lxui::log::log(msg)` 追加自己的里程碑，`log_slow(tag, start_ms, threshold_ms, detail)` 只在超阈值时输出。
 - **慢绘制明细**：`paint.lx::paint_widget` 在单帧耗时 ≥ 100ms 时输出 `慢绘制明细`（按需字形提供器调用次数/耗时、离屏图层次数/耗时/总像素、圆角裁剪耗时），并对 ≥ 20ms 的图层输出 `慢图层`（节点下标、Content 类别、分配/内容/合成三段耗时）、对 ≥ 20ms 的节点输出 `慢节点`（节点下标、Content 类别、尺寸、耗时，最多 16 条）；慢绘制明细另输出跳过的图层数。正常帧仅做整数自增，无日志输出。
+- **局部重绘与裁剪**：`damage.lx::render_frame` 在非全量帧只重绘变化节点新旧 ink 并集（外扩 2px）对应的脏矩形：先按 `theme.background` 清脏区，再走 `paint_widget_clipped` 裁剪绘制；`paint_node` 对裁剪矩形外的子树整棵跳过，`style.clip` 且不透明无圆角时走 `clip_direct` 直接收紧位图裁剪、不分配离屏图层。`Bitmap` 所有写像素原语遵守裁剪矩形。背景半透明时回退全量重绘。
 - **图标与字形降采样缓存**：`icons.lx::paint_icon` 按（名字、字号桶 12~64px）缓存目标尺寸 alpha 蒙版（桶内直接描边，几何与整像素对齐同直接绘制），命中后 1:1 着色 blit，消除侧栏等场景每帧数十次矢量重栅格化；`paint.lx` 对明显降采样（目标 < 源 90%）的平台字形走 `glyph_scaled_cache`（按目标字号桶一次性双线性预缩放），每帧 1:1 中心采样拷贝。中文/emoji 密集文档单帧 300ms → 约 50ms。
 
 ### 退出与拦截
