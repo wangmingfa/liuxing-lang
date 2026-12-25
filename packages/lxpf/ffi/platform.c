@@ -1001,6 +1001,18 @@ static int32_t g_window_h = 0;
 static void* g_window_delegate = NULL;
 static int32_t g_resize_pending = 0;
 static int32_t g_fullscreen_transition = 0;
+/* 自绘边缘缩放会话：AppKit 原生 live-resize 在跟踪循环里阻塞宿主事件循环，
+ * 期间只能把旧位图按 contentsGravity="resize" 拉伸；改为自己跟踪鼠标拖动，
+ * 每步 setFrame 后向上层投递 EVENT_RESIZE，让宿主按新尺寸重绘，内容不再拉伸。 */
+#define LXPF_RESIZE_LEFT   1
+#define LXPF_RESIZE_RIGHT  2
+#define LXPF_RESIZE_BOTTOM 4
+#define LXPF_RESIZE_TOP    8
+#define LXPF_RESIZE_BORDER 4.0
+static int32_t g_resize_edge = 0;
+static void* g_resize_window = NULL;
+static CGRect g_resize_start_frame;
+static CGPoint g_resize_start_mouse;
 static int32_t g_window_closed = 0;
 static id g_main_menu = NULL;
 static id g_current_menu = NULL;
@@ -2060,6 +2072,8 @@ int32_t lxpf_window_destroy(void* window) {
     g_ime_changed = 0;
     g_resize_pending = 0;
     g_fullscreen_transition = 0;
+    g_resize_edge = 0;
+    g_resize_window = NULL;
     g_window_closed = 0;
     g_menu_action = 0;
     return 0;
@@ -2175,6 +2189,135 @@ static int lxpf_event_is_mouse_button(unsigned long type) {
            type == NSOtherMouseDragged;
 }
 
+/* 设置内容视图 layer 的 contentsGravity（"resize" 拉伸 / "topLeft" 不缩放）。 */
+static void lxpf_layer_set_gravity(void* window, const char* name) {
+    if (!window) return;
+    id contentView = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("contentView"));
+    if (!contentView) return;
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(contentView, sel_registerName("setWantsLayer:"), 1);
+    id layer = ((id(*)(id, SEL))objc_msgSend)(contentView, sel_registerName("layer"));
+    if (!layer) return;
+    Class strClass = objc_getClass("NSString");
+    id gravity = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), name);
+    ((void(*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContentsGravity:"), gravity);
+}
+
+/* 判定窗口边缘缩放热区（与 AppKit 一致约 4pt，支持角上双方向）。 */
+static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
+    if (!window) return 0;
+    NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
+    if (!(mask & NSResizableWindowMask)) return 0;
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    if (p.x < 0.0 || p.y < 0.0 || p.x > fr.size.width || p.y > fr.size.height) return 0;
+    int32_t edge = 0;
+    if (p.x < LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_LEFT;
+    else if (p.x > fr.size.width - LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_RIGHT;
+    if (p.y < LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_BOTTOM;
+    else if (p.y > fr.size.height - LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_TOP;
+    return edge;
+}
+
+/* 按事件里的鼠标位置更新窗口 frame；返回 1 表示 frame 有变化。 */
+static int32_t lxpf_resize_apply(void* window, id event) {
+    if (!window || !event || g_resize_edge == 0) return 0;
+    NSPoint p = ((NSPoint(*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
+    CGRect now = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    NSPoint cur;
+    cur.x = now.origin.x + p.x;
+    cur.y = now.origin.y + p.y;
+    double dx = cur.x - g_resize_start_mouse.x;
+    double dy = cur.y - g_resize_start_mouse.y;
+    CGRect start = g_resize_start_frame;
+    CGRect fr = start;
+    if (g_resize_edge & LXPF_RESIZE_RIGHT) fr.size.width += dx;
+    if (g_resize_edge & LXPF_RESIZE_LEFT) { fr.origin.x += dx; fr.size.width -= dx; }
+    if (g_resize_edge & LXPF_RESIZE_TOP) fr.size.height += dy;
+    if (g_resize_edge & LXPF_RESIZE_BOTTOM) { fr.origin.y += dy; fr.size.height -= dy; }
+    double min_w = 120.0, min_h = 100.0;
+    CGSize min_size = ((CGSize(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("minSize"));
+    if (min_size.width > min_w) min_w = min_size.width;
+    if (min_size.height > min_h) min_h = min_size.height;
+    if (fr.size.width < min_w) {
+        if (g_resize_edge & LXPF_RESIZE_LEFT) fr.origin.x = start.origin.x + start.size.width - min_w;
+        fr.size.width = min_w;
+    }
+    if (fr.size.height < min_h) {
+        if (g_resize_edge & LXPF_RESIZE_BOTTOM) fr.origin.y = start.origin.y + start.size.height - min_h;
+        fr.size.height = min_h;
+    }
+    CGRect now2 = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    if (fr.origin.x == now2.origin.x && fr.origin.y == now2.origin.y &&
+        fr.size.width == now2.size.width && fr.size.height == now2.size.height) {
+        return 0;
+    }
+    /* 先切到 topLeft 再改 frame：setFrame:display: 会立即用旧位图绘制一次，
+     * 用 resize 会把旧帧拉伸一瞬；topLeft 保持原尺寸、不缩放。 */
+    lxpf_layer_set_gravity(window, "topLeft");
+    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)window, sel_registerName("setFrame:display:"), fr, 1);
+    g_resize_pending = 1;
+    return 1;
+}
+
+/* 缩放会话事件处理：1=已处理（应报 EVENT_RESIZE），0=忽略，-1=会话异常结束需按普通事件处理。
+ * 除 -1 外本函数负责释放传入的 event 及合并过程中取出的排队事件。 */
+static int32_t lxpf_resize_step(void* window, id event) {
+    if (!event) return 0;
+    SEL sel_release = sel_registerName("release");
+    if (!g_resize_window) {
+        ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+        return 0;
+    }
+    SEL sel_type = sel_registerName("type");
+    unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_type);
+    if (type != NSLeftMouseDragged && type != NSLeftMouseUp) {
+        if (type == NSLeftMouseDown || type == NSRightMouseDown) {
+            g_resize_edge = 0;
+            g_resize_window = NULL;
+            return -1;
+        }
+        ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+        return 0;
+    }
+    /* 合并队列里连续到达的拖动事件，只按最新位置重绘一帧，慢帧时也不滞后。 */
+    if (type == NSLeftMouseDragged) {
+        Class appClass = objc_getClass("NSApplication");
+        id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+        Class dateClass = objc_getClass("NSDate");
+        id past = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_registerName("distantPast"));
+        Class strClass = objc_getClass("NSString");
+        id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "kCFRunLoopDefaultMode");
+        SEL sel_next = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+        SEL sel_post = sel_registerName("postEvent:atStart:");
+        for (;;) {
+            id next = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(app, sel_next, NSAnyEventMask, past, mode, 1);
+            if (!next) break;
+            unsigned long nt = ((unsigned long(*)(id, SEL))objc_msgSend)(next, sel_type);
+            if (nt == NSLeftMouseDragged) {
+                ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+                event = next;
+                continue;
+            }
+            if (nt == NSLeftMouseUp) {
+                ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+                event = next;
+                type = NSLeftMouseUp;
+                break;
+            }
+            /* 其它事件放回队首，留给后续正常处理。 */
+            ((void(*)(id, SEL, id, BOOL))objc_msgSend)(app, sel_post, next, 1);
+            ((void(*)(id, SEL))objc_msgSend)(next, sel_release);
+            break;
+        }
+    }
+    int32_t changed = lxpf_resize_apply(window, event);
+    ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+    if (type == NSLeftMouseUp) {
+        g_resize_edge = 0;
+        g_resize_window = NULL;
+    }
+    return changed ? 1 : 0;
+}
+
 static int lxpf_route_window_chrome_event(void* window, id event, unsigned long type) {
 #ifdef __APPLE__
     if (!window || !event || !g_content_view) return 0;
@@ -2222,6 +2365,22 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
             }
         }
         return 0;
+    }
+    if (type == NSLeftMouseDown) {
+        int32_t edge = lxpf_resize_edge_at(window, p);
+        if (edge != 0) {
+            BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
+            if (!is_key) {
+                lxpf_activate_app(app);
+                ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("makeKeyAndOrderFront:"), app);
+            }
+            g_resize_edge = edge;
+            g_resize_window = window;
+            g_resize_start_frame = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+            g_resize_start_mouse.x = g_resize_start_frame.origin.x + p.x;
+            g_resize_start_mouse.y = g_resize_start_frame.origin.y + p.y;
+            return 1;
+        }
     }
     ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("sendEvent:"), event);
     return 1;
@@ -2299,6 +2458,14 @@ int32_t lxpf_poll_event(void* window) {
             return PLATFORM_EVENT_IME;
         }
         return PLATFORM_EVENT_NONE;
+    }
+    if (g_resize_edge != 0) {
+        int32_t r = lxpf_resize_step(window, event);
+        if (r == 1) {
+            g_resize_pending = 0;
+            return PLATFORM_EVENT_RESIZE;
+        }
+        if (r == 0) return PLATFORM_EVENT_NONE;
     }
     if (g_ime_changed && !g_ime_in_interpret) {
         g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
@@ -2415,6 +2582,14 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
             return PLATFORM_EVENT_IME;
         }
         return PLATFORM_EVENT_NONE;
+    }
+    if (g_resize_edge != 0) {
+        int32_t r = lxpf_resize_step(window, event);
+        if (r == 1) {
+            g_resize_pending = 0;
+            return PLATFORM_EVENT_RESIZE;
+        }
+        if (r == 0) return PLATFORM_EVENT_NONE;
     }
     if (g_ime_changed && !g_ime_in_interpret) {
         g_deferred_event = ((id(*)(id, SEL))objc_msgSend)(event, sel_registerName("retain"));
