@@ -727,7 +727,7 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         while i < n && i < start + max_rows {
             let item = ed.palette_items[i]
             let selected = i == ed.palette_selected
-            let prefix = if selected { "› " } else { "  " }
+            let prefix = if selected { "> " } else { "  " }
             if ed.palette_kind == PALETTE_GIT_DIFF {
                 kids.push(git_diff_row_widget(prefix, item, selected, theme))
             } else {
@@ -777,7 +777,7 @@ fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget 
         while i < n && i < start + max_rows {
             let item = ed.lsp_completions[i]
             let selected = i == ed.lsp_completion_index
-            let prefix = if selected { "› " } else { "  " }
+            let prefix = if selected { "> " } else { "  " }
             kids.push(palette_row_widget(prefix, item.label, item.detail, selected, theme))
             shown = shown + 1usize
             i = i + 1usize
@@ -1048,7 +1048,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             let src = doc.buffer.line(li)
             token_total = token_total + @syntax::code_token_count(src)
             let prefix = line_label(li + 1)
-            let mark = if li == cursor_line { "› " } else { "  " }
+            let mark = if li == cursor_line { "> " } else { "  " }
             let sev = ed.diagnostic_severity_at(li)
             let diag_mark = if sev == 1i64 { "✕" } else if sev == 2i64 { "!" } else if sev > 0i64 { "·" } else { " " }
             let mut spans: Vec<TextSpan> = Vec::new()

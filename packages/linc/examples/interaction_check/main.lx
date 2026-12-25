@@ -1049,6 +1049,29 @@ fn check_ui_scrollbar_cursor_menu() {
     let cy2 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
     assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
+    // 聚焦行 gutter 必须与非聚焦行等宽（不能依赖字体里缺失的 `›`，否则行号漂移
+    // 且正文右移，光标会压在右侧字符上）；光标右侧不应再有当前行的正文像素。
+    let mut ged = Editor::new(".")
+    let _ = ged.open_text("/tmp/gutter_ui.lx", "}\n")
+    let _ = ged.set_viewport_lines(viewport_lines_for(200.0f32))
+    ged.docs[0].set_caret(Position::new(0usize, 1usize))
+    let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
+    let gx0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 2.0f32) as i64
+    let gy0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 1.0f32) as i64
+    let gy1 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT - 1.0f32) as i64
+    let mut gy = gy0
+    while gy < gy1 {
+        let mut gx = gx0
+        while gx < gx0 + 16i64 {
+            let gi = ((gy * (gb.width as i64) + gx) * 4i64) as usize
+            let r = gb.pixels[gi]
+            let g = gb.pixels[gi + 1]
+            let b = gb.pixels[gi + 2]
+            assert(!(r > 120u8 && g > 120u8 && b > 120u8))
+            gx = gx + 1i64
+        }
+        gy = gy + 1i64
+    }
 }
 
 fn check_theme_config() {
