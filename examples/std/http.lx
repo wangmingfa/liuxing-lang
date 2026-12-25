@@ -14,8 +14,8 @@ fn fetch(url: str) {
         Result::Ok(resp) => {
             println("status=" + to_string(resp.status))
             match resp.header("Content-Type") {
-                Option::Some(v) => println("content-type=" + v),
-                Option::None => println("content-type: <none>"),
+                Some(v) => println("content-type=" + v),
+                None => println("content-type: <none>"),
             }
             println(resp.text())
         }

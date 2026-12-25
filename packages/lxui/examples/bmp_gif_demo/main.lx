@@ -41,7 +41,7 @@ fn main() {
     let dims = bmp_dimensions(&bd[..])
     assert(dims.0 == 2i64 && dims.1 == 2i64)
     match decode_bmp(&bd[..]) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 2 && bmp.height == 2)
             assert(px_is(&bmp, 0, 0, 255u8, 0u8, 0u8, 255u8))
             assert(px_is(&bmp, 1, 0, 0u8, 255u8, 0u8, 255u8))
@@ -50,13 +50,13 @@ fn main() {
             println(`bmp_dims=${dims.0 as i32}x${dims.1 as i32}`)
             println("bmp=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let gd = gif_data()
     let gdims = gif_dimensions(&gd[..])
     assert(gdims.0 == 2i64 && gdims.1 == 2i64)
     match decode_gif(&gd[..]) {
-        Option::Some(gif) => {
+        Some(gif) => {
             assert(gif.width == 2 && gif.height == 2)
             assert(px_is(&gif, 0, 0, 255u8, 0u8, 0u8, 255u8))
             assert(px_is(&gif, 1, 0, 0u8, 0u8, 255u8, 255u8))
@@ -65,6 +65,6 @@ fn main() {
             println(`gif_dims=${gdims.0 as i32}x${gdims.1 as i32}`)
             println("gif=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 }

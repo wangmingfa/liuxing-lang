@@ -356,8 +356,8 @@ fn main() {
     // ---- 7. 富文本选区高亮 + 纯文本复制 ----
     let mut st7 = InputState::new()
     let mut spans7: Vec<TextSpan> = Vec::new()
-    spans7.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
-    spans7.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    spans7.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
+    spans7.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
     let mut kids7: Vec<Widget> = Vec::new()
     kids7.push(Widget::rich_spans(spans7, 14.0f32, false, 0u32).selectable())
     let mut root7 = Widget::column(0.0f32, 10.0f32, kids7)

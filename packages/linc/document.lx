@@ -404,7 +404,7 @@ impl Document {
 
     fn undo(&mut self): bool {
         match self.history.pop_undo() {
-            Option::Some(tx) => {
+            Some(tx) => {
                 let mut k = tx.changes.len()
                 while k > 0 {
                     k = k - 1
@@ -415,13 +415,13 @@ impl Document {
                 self.history.push_redo(tx)
                 return true
             },
-            Option::None => { return false }
+            None => { return false }
         }
     }
 
     fn redo(&mut self): bool {
         match self.history.pop_redo() {
-            Option::Some(tx) => {
+            Some(tx) => {
                 let mut k = 0usize
                 let n = tx.changes.len()
                 while k < n {
@@ -433,17 +433,17 @@ impl Document {
                 self.history.push_undone(tx)
                 return true
             },
-            Option::None => { return false }
+            None => { return false }
         }
     }
 
-    fn find_next(&self, query: str, from: Position): Option<Selection> {
+    fn find_next(&self, query: str, from: Position): Selection? {
         if query.len() == 0 {
-            return Option::None
+            return None
         }
         let count = self.buffer.line_count()
         if from.line >= count {
-            return Option::None
+            return None
         }
         let mut li = from.line
         while li < count {
@@ -455,11 +455,11 @@ impl Document {
                 let b = start_byte + (found as usize)
                 let c0 = self.buffer.col_at_byte(li, b)
                 let c1 = self.buffer.col_at_byte(li, b + query.len())
-                return Option::Some(Selection::between(Position::new(li, c0), Position::new(li, c1)))
+                return Some(Selection::between(Position::new(li, c0), Position::new(li, c1)))
             }
             li = li + 1
         }
-        return Option::None
+        return None
     }
 
     fn replace_all(&mut self, query: str, replacement: str): usize {

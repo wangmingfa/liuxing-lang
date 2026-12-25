@@ -15,9 +15,9 @@ fn log_and_ok(): Result<i32, str> {
     Result::Ok(1)
 }
 
-fn log_and_some(): Option<i32> {
+fn log_and_some(): i32? {
     println("调用了 Option 版本")
-    Option::Some(2)
+    Some(2)
 }
 
 fn main() {

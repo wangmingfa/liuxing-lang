@@ -357,11 +357,11 @@ impl RevealState {
     }
 
     /// 当前显示进度：完全隐藏时为 `Option::None`。
-    fn shown(&self): Option<f32> {
+    fn shown(&self): f32? {
         if self.open || self.shown > 0.0f64 {
-            return Option::Some(self.shown as f32)
+            return Some(self.shown as f32)
         }
-        return Option::None
+        return None
     }
 
     /// 是否仍在绘制（打开或淡出中）。

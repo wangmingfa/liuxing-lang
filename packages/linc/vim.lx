@@ -542,32 +542,32 @@ fn vn_word_end(doc: &Document, from: Position, count: i64, big: bool): Position 
     return p
 }
 
-fn vn_find_in_line(doc: &Document, line: usize, from_col: usize, target: char, forward: bool, till: bool, count: i64): Option<Position> {
+fn vn_find_in_line(doc: &Document, line: usize, from_col: usize, target: char, forward: bool, till: bool, count: i64): Position? {
     let cs = vn_line_chars(& * doc, line)
     let mut p = from_col
     let mut k = 0i64
     while k < count {
         if forward {
             if p + 1usize >= cs.len() {
-                return Option::None
+                return None
             }
             p = p + 1usize
             while p < cs.len() && cs[p] != target {
                 p = p + 1usize
             }
             if p >= cs.len() {
-                return Option::None
+                return None
             }
         } else {
             if p == 0usize {
-                return Option::None
+                return None
             }
             p = p - 1usize
             while p > 0usize && cs[p] != target {
                 p = p - 1usize
             }
             if cs[p] != target {
-                return Option::None
+                return None
             }
         }
         k = k + 1i64
@@ -575,17 +575,17 @@ fn vn_find_in_line(doc: &Document, line: usize, from_col: usize, target: char, f
     if till {
         if forward {
             if p == 0usize {
-                return Option::None
+                return None
             }
             p = p - 1usize
         } else {
             if p + 1usize >= cs.len() {
-                return Option::None
+                return None
             }
             p = p + 1usize
         }
     }
-    return Option::Some(Position::new(line, p))
+    return Some(Position::new(line, p))
 }
 
 fn vn_paragraph_down(doc: &Document, from: Position, count: i64): Position {
@@ -777,8 +777,8 @@ fn vn_motion_target(ed: &mut Editor, v: &VimState, key: str, count: i64, find_ch
         let forward = key == "f" || key == "t"
         let till = key == "t" || key == "T"
         match vn_find_in_line(& * doc, line, col, t[0], forward, till, count) {
-            Option::Some(p) => { return p },
-            Option::None => { return cur },
+            Some(p) => { return p },
+            None => { return cur },
         }
     }
     if key == "<Del>" {
@@ -1250,21 +1250,21 @@ fn vn_search(ed: &mut Editor, v: &mut VimState, query: str, backward: bool): boo
     if !backward {
         let mut start = vn_next_pos(& * doc, cur)
         match doc.find_next(query, start) {
-            Option::Some(sel) => {
+            Some(sel) => {
                 doc.set_caret(sel.start())
                 v.last_search = query
                 v.last_search_backward = false
                 return true
             },
-            Option::None => {
+            None => {
                 match doc.find_next(query, zero) {
-                    Option::Some(sel) => {
+                    Some(sel) => {
                         doc.set_caret(sel.start())
                         v.last_search = query
                         v.last_search_backward = false
                         return true
                     },
-                    Option::None => {},
+                    None => {},
                 }
             },
         }

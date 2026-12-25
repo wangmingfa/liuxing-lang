@@ -42,29 +42,29 @@ fn check(ok: bool, what: str) {
     }
 }
 
-fn same_opt_bool(o: &Option<bool>, want: bool): bool {
+fn same_opt_bool(o: &bool?, want: bool): bool {
     if o.is_none() {
         return false
     }
     return o.expect("some bool") == want
 }
 
-fn none_opt_bool(o: &Option<bool>): bool {
+fn none_opt_bool(o: &bool?): bool {
     return o.is_none()
 }
 
-fn same_opt_str(o: &Option<str>, want: str): bool {
+fn same_opt_str(o: &str?, want: str): bool {
     if o.is_none() {
         return false
     }
     return o.expect("some text") == want
 }
 
-fn none_opt_str(o: &Option<str>): bool {
+fn none_opt_str(o: &str?): bool {
     return o.is_none()
 }
 
-fn same_att(o: &Option<Option<str>>, want: str): bool {
+fn same_att(o: &(str?)?, want: str): bool {
     if o.is_none() {
         return false
     }
@@ -75,18 +75,18 @@ fn same_att(o: &Option<Option<str>>, want: str): bool {
     return inner.expect("inner") == want
 }
 
-fn cancel_att(o: &Option<Option<str>>): bool {
+fn cancel_att(o: &(str?)?): bool {
     if o.is_none() {
         return false
     }
     return o.expect("outer").is_none()
 }
 
-fn none_att(o: &Option<Option<str>>): bool {
+fn none_att(o: &(str?)?): bool {
     return o.is_none()
 }
 
-fn same_opt_opt(o: &Option<Option<str>>, want: str): bool {
+fn same_opt_opt(o: &(str?)?, want: str): bool {
     if o.is_none() {
         return false
     }
@@ -97,14 +97,14 @@ fn same_opt_opt(o: &Option<Option<str>>, want: str): bool {
     return inner.expect("inner") == want
 }
 
-fn cancel_opt_opt(o: &Option<Option<str>>): bool {
+fn cancel_opt_opt(o: &(str?)?): bool {
     if o.is_none() {
         return false
     }
     return o.expect("outer").is_none()
 }
 
-fn none_opt_opt(o: &Option<Option<str>>): bool {
+fn none_opt_opt(o: &(str?)?): bool {
     return o.is_none()
 }
 

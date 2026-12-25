@@ -72,9 +72,9 @@ fn interlaced_y(row: i32, height: i32): i32 {
     return 1i32 + r3 * 2i32
 }
 
-fn decode_lzw(data: &[u8], min_code_size: i32): Option<Vec<u8>> {
+fn decode_lzw(data: &[u8], min_code_size: i32): Vec<u8>? {
     if min_code_size < 2i32 || min_code_size > 11i32 {
-        return Option::None
+        return None
     }
     let clear = 1i32 << min_code_size
     let eoi = clear + 1i32
@@ -117,12 +117,12 @@ fn decode_lzw(data: &[u8], min_code_size: i32): Option<Vec<u8>> {
             break
         }
         if code > next {
-            return Option::None
+            return None
         }
         stack.clear()
         if code == next {
             if prev < 0i32 {
-                return Option::None
+                return None
             }
             let mut c = prev
             while c >= 0i32 {
@@ -131,8 +131,8 @@ fn decode_lzw(data: &[u8], min_code_size: i32): Option<Vec<u8>> {
             }
             while stack.len() > 0usize {
                 match stack.pop() {
-                    Option::Some(v) => out.push(v),
-                    Option::None => {}
+                    Some(v) => out.push(v),
+                    None => {}
                 }
             }
             out.push(first[prev as usize])
@@ -144,8 +144,8 @@ fn decode_lzw(data: &[u8], min_code_size: i32): Option<Vec<u8>> {
             }
             while stack.len() > 0usize {
                 match stack.pop() {
-                    Option::Some(v) => out.push(v),
-                    Option::None => {}
+                    Some(v) => out.push(v),
+                    None => {}
                 }
             }
         }
@@ -164,23 +164,23 @@ fn decode_lzw(data: &[u8], min_code_size: i32): Option<Vec<u8>> {
         }
         prev = code
         if out.len() > 33554432usize {
-            return Option::None
+            return None
         }
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 /// 解码 GIF 为预乘 RGBA8 位图（取逻辑屏幕尺寸，多帧顺序合成）。
-pub fn decode(data: &[u8]): Option<Bitmap> {
+pub fn decode(data: &[u8]): Bitmap? {
     if !is_gif(data) {
-        return Option::None
+        return None
     }
     let dims = dimensions(data)
     if dims.0 <= 0i64 || dims.1 <= 0i64 {
-        return Option::None
+        return None
     }
     if dims.0 * dims.1 > 67108864i64 {
-        return Option::None
+        return None
     }
     let width = dims.0 as i32
     let height = dims.1 as i32
@@ -266,7 +266,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             }
             pos = pos + n
             if lzw.len() > 16777216usize {
-                return Option::None
+                return None
             }
         }
         let indices = decode_lzw(&lzw[..], min_code_size)?
@@ -296,5 +296,5 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         }
         frames = frames + 1i32
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }

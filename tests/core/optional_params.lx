@@ -1,0 +1,32 @@
+// 可选命名参数 `name?: T`：省略为 None，传入 T 自动提升或直接传 T?；
+// 与 `name~: T? = None` 等价，调用时必须全部命名。
+
+fn greet(name~: str = "world", note?: str, level?: i32): str {
+    return name + ":" + (note or "none") + ":" + to_string(level or -1)
+}
+
+fn only_optional(flag?: bool): str {
+    return match flag {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unset",
+    }
+}
+
+fn pass_through(note?: str): str? {
+    return note
+}
+
+fn main() {
+    println(greet())
+    println(greet(note = "hi"))
+    println(greet(name = "lx", level = 3))
+    println(greet(name = "lx", note = Some("yo"), level = Some(4)))
+    println(greet(name = "lx", note = None, level = None))
+    println(only_optional())
+    println(only_optional(flag = true))
+    println(only_optional(flag = Some(false)))
+    println(only_optional(flag = None))
+    println(pass_through() or "empty")
+    println(pass_through(note = "ok") or "empty")
+}

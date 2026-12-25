@@ -240,10 +240,10 @@ impl CanvasRecordState {
             let next = render_canvas_record(value)
             self.renders = self.renders + 1i64
             match bitmap_damage_rect(&self.bmp, &next) {
-                Option::Some(r) => {
+                Some(r) => {
                     self.damaged = (r.width * r.height) as f64
                 }
-                Option::None => {
+                None => {
                     self.damaged = 0.0
                 }
             }

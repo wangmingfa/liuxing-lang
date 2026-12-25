@@ -108,6 +108,12 @@ impl<'a> Enc<'a> {
                 self.u8(2);
                 self.vec(fs, |e, f| e.field_init(f));
             }
+            Lowered::Lift(inner) => {
+                self.u8(3);
+                self.opt(inner, |e, x| e.lowered(x));
+            }
+            Lowered::OrBase(OrBase::Result) => self.u8(4),
+            Lowered::OrBase(OrBase::Option) => self.u8(5),
         }
     }
 
@@ -462,6 +468,7 @@ impl<'a> Enc<'a> {
         self.opt(&p.ty, |e, t| e.ty(t));
         self.span(p.span);
         self.bool(p.label);
+        self.bool(p.optional);
         self.opt(&p.default, |e, x| e.expr(x));
     }
 
@@ -1066,6 +1073,9 @@ impl<'a> Dec<'a> {
             0 => Lowered::Args(self.vec(|d| d.expr())?),
             1 => Lowered::Block(Box::new(self.expr()?)),
             2 => Lowered::Fields(self.vec(|d| d.field_init())?),
+            3 => Lowered::Lift(self.opt(|d| Some(Box::new(d.lowered()?)))?),
+            4 => Lowered::OrBase(OrBase::Result),
+            5 => Lowered::OrBase(OrBase::Option),
             _ => return None,
         })
     }
@@ -1239,6 +1249,7 @@ impl<'a> Dec<'a> {
         let ty = self.opt(|d| d.ty())?;
         let span = self.span()?;
         let label = self.bool()?;
+        let optional = self.bool()?;
         let default = self.opt(|d| Some(Box::new(d.expr()?)))?;
         Some(Param {
             name,
@@ -1247,6 +1258,7 @@ impl<'a> Dec<'a> {
             ty,
             span,
             label,
+            optional,
             default,
         })
     }

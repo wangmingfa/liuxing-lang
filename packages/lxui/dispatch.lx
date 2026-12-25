@@ -69,17 +69,17 @@ pub const MAX_STABLE_PASSES: i32 = 8
 /// 节点父链哨兵（`LayoutTree` 用 `0xFFFFFFFF` 表示无父）。
 const NO_PARENT: u32 = 4294967295u32
 
-fn copy_opt_usize(o: &Option<usize>): Option<usize> {
+fn copy_opt_usize(o: &usize?): usize? {
     return match o {
-        Option::Some(v) => Option::Some(v),
-        Option::None => Option::None,
+        Some(v) => Some(v),
+        None => None,
     }
 }
 
-fn opt_eq(a: &Option<u64>, b: u64): bool {
+fn opt_eq(a: &u64?, b: u64): bool {
     return match a {
-        Option::Some(v) => v == b,
-        Option::None => false,
+        Some(v) => v == b,
+        None => false,
     }
 }
 
@@ -98,26 +98,26 @@ fn chain_has(chain: &Vec<u64>, id: u64): bool {
 impl LayoutTree {
     /// 命中测试：返回包含点 `(x, y)` 的最上层节点索引（兄弟靠后者在上，最深者胜出）。
     /// 浮层/角标按值树顺序排在流内内容之后，自然盖在上层；裁剪区（滚动视口）暂不参与命中。
-    fn hit_test(&self, x: f32, y: f32): Option<u32> {
+    fn hit_test(&self, x: f32, y: f32): u32? {
         if self.nodes.len() == 0 {
-            return Option::None
+            return None
         }
         return self.hit_at(0u32, x, y)
     }
 
     /// 指针命中：与 `hit_at` 相同但跳过 `ignores_pointer` 节点（图标不吞按钮点击）。
-    fn hit_test_pointer(&self, x: f32, y: f32): Option<u32> {
+    fn hit_test_pointer(&self, x: f32, y: f32): u32? {
         if self.nodes.len() == 0 {
-            return Option::None
+            return None
         }
         return self.hit_at_pointer(0u32, x, y)
     }
 
-    fn hit_at_pointer(&self, idx: u32, x: f32, y: f32): Option<u32> {
+    fn hit_at_pointer(&self, idx: u32, x: f32, y: f32): u32? {
         let node = &self.nodes[idx as usize]
         let p = Point::new(x, y)
         if !node.rect.contains(&p) {
-            return Option::None
+            return None
         }
         let n = node.children.len()
         let mut k: usize = n
@@ -130,16 +130,16 @@ impl LayoutTree {
             }
         }
         if node.ignores_pointer {
-            return Option::None
+            return None
         }
-        return Option::Some(idx)
+        return Some(idx)
     }
 
-    fn hit_at(&self, idx: u32, x: f32, y: f32): Option<u32> {
+    fn hit_at(&self, idx: u32, x: f32, y: f32): u32? {
         let node = &self.nodes[idx as usize]
         let p = Point::new(x, y)
         if !node.rect.contains(&p) {
-            return Option::None
+            return None
         }
         // 后画的子节点在上：倒序下钻，第一个命中即最深最上层。
         let n = node.children.len()
@@ -152,7 +152,7 @@ impl LayoutTree {
                 return h
             }
         }
-        return Option::Some(idx)
+        return Some(idx)
     }
 
     /// 命中链：自命中节点沿 `parent` 到根，供 `hovered`/焦点回退/滚轮冒泡使用。
@@ -173,44 +173,44 @@ impl LayoutTree {
     }
 }
 
-fn hit_id(tree: &LayoutTree, x: f32, y: f32): Option<u64> {
+fn hit_id(tree: &LayoutTree, x: f32, y: f32): u64? {
     let hit = tree.hit_test_pointer(x, y)
     return match hit {
-        Option::Some(i) => Option::Some(tree.nodes[i as usize].id.raw),
-        Option::None => Option::None,
+        Some(i) => Some(tree.nodes[i as usize].id.raw),
+        None => None,
     }
 }
 
-fn same_opt(a: &Option<u64>, b: &Option<u64>): bool {
+fn same_opt(a: &u64?, b: &u64?): bool {
     return match a {
-        Option::Some(v) => match b {
-            Option::Some(w) => v == w,
-            Option::None => false,
+        Some(v) => match b {
+            Some(w) => v == w,
+            None => false,
         },
-        Option::None => false,
+        None => false,
     }
 }
 
 /// 模态打开时，命中不属于模态子树（或落在空白处）则视为被背景遮罩挡住。
-fn modal_blocked(state: &InputState, tree: &LayoutTree, hit: &Option<u64>): bool {
+fn modal_blocked(state: &InputState, tree: &LayoutTree, hit: &u64?): bool {
     if !state.modal_active {
         return false
     }
     let mut mid = 0u64
     let mut has = false
     match &state.modal_id {
-        Option::Some(v) => {
+        Some(v) => {
             mid = v
             has = true
         }
-        Option::None => {}
+        None => {}
     }
     if !has {
         return false
     }
     return match hit {
-        Option::Some(h) => !is_within(tree, mid, h),
-        Option::None => true,
+        Some(h) => !is_within(tree, mid, h),
+        None => true,
     }
 }
 
@@ -227,7 +227,7 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
             Event::Press { button, x, y, time } => {
                 let raw_hit = hit_id(tree, px, py)
                 let blocked = modal_blocked(& * state, tree, &raw_hit)
-                let hit: Option<u64> = if blocked { Option::None } else { raw_hit }
+                let hit: u64? = if blocked { None } else { raw_hit }
                 if !blocked {
                     match button {
                         MouseButton::Left => {
@@ -255,11 +255,11 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
             Event::Release { button, x, y, time } => {
                 let raw_hit = hit_id(tree, px, py)
                 let blocked = modal_blocked(& * state, tree, &raw_hit)
-                let hit: Option<u64> = if blocked { Option::None } else { raw_hit }
+                let hit: u64? = if blocked { None } else { raw_hit }
                 if blocked {
-                    state.press = Option::None
-                    state.press_secondary = Option::None
-                    state.press_middle = Option::None
+                    state.press = None
+                    state.press_secondary = None
+                    state.press_middle = None
                 } else {
                     match button {
                         MouseButton::Left => {
@@ -269,21 +269,21 @@ pub fn process_events(state: &mut InputState, tree: &LayoutTree, events: &Vec<Ev
                                 state.register_click(&state.press)
                             } else {
                                 state.clicks = 0
-                                state.click_id = Option::None
+                                state.click_id = None
                             }
-                            state.press = Option::None
+                            state.press = None
                         }
                         MouseButton::Right => {
                             if same_opt(&state.press_secondary, &hit) {
                                 state.sec_target = copy_opt(&state.press_secondary)
                             }
-                            state.press_secondary = Option::None
+                            state.press_secondary = None
                         }
                         MouseButton::Middle => {
                             if same_opt(&state.press_middle, &hit) {
                                 state.mid_target = copy_opt(&state.press_middle)
                             }
-                            state.press_middle = Option::None
+                            state.press_middle = None
                         }
                     }
                 }
@@ -338,7 +338,7 @@ fn node_rect(tree: &LayoutTree, target: u64): Rect {
 fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
     if !state.drag_active {
         match &state.drag_start {
-            Option::Some(sid) => {
+            Some(sid) => {
                 if (state.buttons & 1) != 0 {
                     let dx = state.px - state.drag_start_x
                     let dy = state.py - state.drag_start_y
@@ -348,16 +348,16 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
                         if m.0 && m.1.len() > 0 {
                             state.drag_active = true
                             state.drag_payload = m.1
-                            state.drag_source_id = Option::Some(sid)
+                            state.drag_source_id = Some(sid)
                         }
                     }
                 }
             }
-            Option::None => {}
+            None => {}
         }
         if !state.drag_active {
             if state.released_left {
-                state.drag_start = Option::None
+                state.drag_start = None
             }
             return
         }
@@ -365,20 +365,20 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
     // Escape 取消当前拖拽，不触发放置。
     let mut cancel = false
     match &state.last_key {
-        Option::Some(k) => if state.key_down && k.is_escape() { cancel = true },
-        Option::None => {}
+        Some(k) => if state.key_down && k.is_escape() { cancel = true },
+        None => {}
     }
     if cancel {
         state.drag_active = false
-        state.drag_start = Option::None
+        state.drag_start = None
         state.drag_payload = ""
-        state.drag_source_id = Option::None
+        state.drag_source_id = None
         state.clicked = false
-        state.click_id = Option::None
+        state.click_id = None
         return
     }
     // 查找指针命中的放置目标（取命中最深的）。
-    let mut hover_t: Option<u64> = Option::None
+    let mut hover_t: u64? = None
     let hn = state.hover.len()
     let mut hi: usize = 0
     while hi < hn {
@@ -386,20 +386,20 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
         let mut cur: u32 = 0u32
         let m = widget_drag_meta(root, tree, &mut cur, hid)
         if m.0 && m.2 {
-            hover_t = Option::Some(hid)
+            hover_t = Some(hid)
         }
         hi = hi + 1
     }
     state.drag_hover = copy_opt(&hover_t)
     match hover_t {
-        Option::Some(tid) => {
+        Some(tid) => {
             let r = node_rect(tree, tid)
             if r.width > 0.0f32 && r.height > 0.0f32 {
                 state.drag_rel_x = (state.px - r.x) / r.width
                 state.drag_rel_y = (state.py - r.y) / r.height
             }
         }
-        Option::None => {}
+        None => {}
     }
     let wr = if tree.nodes.len() > 0 { tree.nodes[0].rect } else { Rect::new(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
     let outside = state.px < wr.x || state.py < wr.y || state.px > wr.x + wr.width || state.py > wr.y + wr.height
@@ -412,12 +412,12 @@ fn update_drag(state: &mut InputState, root: &Widget, tree: &LayoutTree) {
             state.drag_drop_to = copy_opt(&hover_t)
         }
         state.drag_active = false
-        state.drag_start = Option::None
+        state.drag_start = None
         state.drag_payload = ""
-        state.drag_source_id = Option::None
+        state.drag_source_id = None
         state.clicked = false
-        state.click_id = Option::None
-        state.released_id = Option::None
+        state.click_id = None
+        state.released_id = None
     }
 }
 
@@ -533,10 +533,10 @@ fn advance_glide(state: &mut InputState, root: &mut Widget, tree: &LayoutTree) {
 pub fn update_hover(state: &mut InputState, tree: &LayoutTree) {
     let hit = tree.hit_test(state.px, state.py)
     match hit {
-        Option::Some(i) => {
+        Some(i) => {
             state.hover = tree.hover_chain(i)
         }
-        Option::None => {
+        None => {
             state.hover = Vec::new()
         }
     }
@@ -620,32 +620,32 @@ fn collect_marks(w: &Widget, tree: &LayoutTree, cursor: &mut u32, focusables: &m
 }
 
 /// 焦点沿命中链回退：从最上层往下找第一个可聚焦节点。
-fn focus_from_chain(chain: &Vec<u64>, order: &Vec<u64>): Option<u64> {
+fn focus_from_chain(chain: &Vec<u64>, order: &Vec<u64>): u64? {
     let n = chain.len()
     let mut k: usize = 0
     while k < n {
         if chain_has(order, chain[k]) {
-            return Option::Some(chain[k])
+            return Some(chain[k])
         }
         k = k + 1
     }
-    return Option::None
+    return None
 }
 
 /// 滚轮目标：命中链里最靠上且挂了 `on_wheel` 的节点（向上冒泡，只派发一次）。
-fn wheel_target(state: &InputState, holders: &Vec<u64>): Option<u64> {
+fn wheel_target(state: &InputState, holders: &Vec<u64>): u64? {
     if !state.wheel {
-        return Option::None
+        return None
     }
     let n = state.hover.len()
     let mut k: usize = 0
     while k < n {
         if chain_has(holders, state.hover[k]) {
-            return Option::Some(state.hover[k])
+            return Some(state.hover[k])
         }
         k = k + 1
     }
-    return Option::None
+    return None
 }
 
 /// Tab / Backtab 在焦点序列里循环（序列来自上一帧；空序列不动焦点）。
@@ -658,12 +658,12 @@ pub fn cycle_focus(state: &mut InputState, back: bool) {
     let mut k: usize = 0
     while k < n {
         match &state.focus {
-            Option::Some(v) => {
+            Some(v) => {
                 if state.focus_order[k] == v {
                     at = k as i64
                 }
             }
-            Option::None => {}
+            None => {}
         }
         k = k + 1
     }
@@ -680,13 +680,13 @@ pub fn cycle_focus(state: &mut InputState, back: bool) {
         next = at + step
     }
     next = (next % nn + nn) % nn
-    state.focus = Option::Some(state.focus_order[next as usize])
+    state.focus = Some(state.focus_order[next as usize])
 }
 
 fn entered(state: &InputState): bool {
     return match &state.last_key {
-        Option::Some(k) => state.key_down && k.is_enter(),
-        Option::None => false,
+        Some(k) => state.key_down && k.is_enter(),
+        None => false,
     }
 }
 
@@ -729,13 +729,13 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     state.shortcuts = copy_shortcuts(&state.pending_shortcuts)
     state.pending_shortcuts = Vec::new()
     if state.replay_active && state.replay_frame <= state.frame {
-        state.replay_focus = Option::None
+        state.replay_focus = None
         state.replay_active = false
     }
     let kn = state.keys.len()
     let mut ki: usize = 0
     while ki < kn {
-        state.last_key = Option::Some(state.keys[ki])
+        state.last_key = Some(state.keys[ki])
         state.key_down = true
         ki = ki + 1
     }
@@ -751,20 +751,20 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     // 模态对话框：打开时保存先前焦点并清空焦点，关闭后恢复先前焦点。
     let modal_now = find_modal(& * root, Id::root())
     match &modal_now {
-        Option::Some(mid) => {
+        Some(mid) => {
             if !state.modal_active {
                 state.modal_active = true
                 state.modal_prev_focus = copy_opt(&state.focus)
-                state.focus = Option::None
+                state.focus = None
             }
-            state.modal_id = Option::Some(mid)
+            state.modal_id = Some(mid)
         }
-        Option::None => {
+        None => {
             if state.modal_active {
                 state.modal_active = false
-                state.modal_id = Option::None
+                state.modal_id = None
                 state.focus = copy_opt(&state.modal_prev_focus)
-                state.modal_prev_focus = Option::None
+                state.modal_prev_focus = None
             }
         }
     }
@@ -785,7 +785,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     if state.modal_active {
         let mut filtered: Vec<u64> = Vec::new()
         match &state.modal_id {
-            Option::Some(mid) => {
+            Some(mid) => {
                 let n = focusables.len()
                 let mut i: usize = 0
                 while i < n {
@@ -795,7 +795,7 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
                     i = i + 1
                 }
             }
-            Option::None => {}
+            None => {}
         }
         focusables = filtered
     }
@@ -805,86 +805,86 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
         state.focus = focus_from_chain(&state.hover, &focusables)
     }
     match &state.last_key {
-        Option::Some(k) => {
+        Some(k) => {
             if k.is_tab() {
                 cycle_focus(&mut * state, k.is_backtab())
             }
         }
-        Option::None => {}
+        None => {}
     }
     // 辅助技术 Click：等效一次目标节点点击并取焦。
-    let mut a11y_click: Option<u64> = Option::None
+    let mut a11y_click: u64? = None
     match &state.a11y_click {
-        Option::Some(v) => {
-            a11y_click = Option::Some(v)
+        Some(v) => {
+            a11y_click = Some(v)
         }
-        Option::None => {}
+        None => {}
     }
-    state.a11y_click = Option::None
+    state.a11y_click = None
     match &a11y_click {
-        Option::Some(v) => {
-            state.click_id = Option::Some(v)
+        Some(v) => {
+            state.click_id = Some(v)
             state.clicked = true
-            state.focus = Option::Some(v)
+            state.focus = Some(v)
         }
-        Option::None => {}
+        None => {}
     }
     // 模态打开时 Escape 触发模态对话框的 on_close（应用据此关闭）。
     if state.modal_active {
         let esc = match &state.last_key {
-            Option::Some(k) => state.key_down && k.is_escape(),
-            Option::None => false,
+            Some(k) => state.key_down && k.is_escape(),
+            None => false,
         }
         if esc {
             match &state.modal_id {
-                Option::Some(mid) => {
+                Some(mid) => {
                     let mut mfired = false
                     let mut found = fire_modal_close(&mut * root, Id::root(), mid, &mut mfired)
                 }
-                Option::None => {}
+                None => {}
             }
         }
     }
     // Enter 在焦点节点上等效一次点击（对齐 cpui `Response::clicked` 的键盘口径）。
     if entered(& * state) {
         match &state.focus {
-            Option::Some(v) => {
-                state.click_id = Option::Some(v)
+            Some(v) => {
+                state.click_id = Some(v)
                 state.clicked = true
             }
-            Option::None => {}
+            None => {}
         }
     }
     state.focus_gained = match &state.focus {
-        Option::Some(v) => match &state.prev_focus {
-            Option::Some(old) => old != v,
-            Option::None => true,
+        Some(v) => match &state.prev_focus {
+            Some(old) => old != v,
+            None => true,
         },
-        Option::None => false,
+        None => false,
     }
     let wt = wheel_target(& * state, &holders)
 
     let mut out: Vec<Response> = Vec::new()
     let mut cursor: u32 = 0u32
     let mut fired = a11y_fired
-    let root_sw = SortWalk { bound: false, table_id: 0u64, sort: Option::None }
+    let root_sw = SortWalk { bound: false, table_id: 0u64, sort: None }
     let mut sort_changed = false
-    let mut sort_changed_table: Option<u64> = Option::None
+    let mut sort_changed_table: u64? = None
     let mut sc = SelCtx { text: "", copyable: false, seen: false, touched: false }
     walk_dispatch(&mut * state, &mut * root, tree, &mut cursor, &mut out, &mut fired, wt, &root_sw, 0usize, &mut sort_changed, &mut sort_changed_table, &mut sc, false)
     // 选区目标节点已不在树里则清除；本帧按在非可选区域则清除旧选区。
     let mut sel_keep = true
     match &state.selection {
-        Option::Some(sel) => if !sc.seen {
+        Some(sel) => if !sc.seen {
             sel_keep = false
         },
-        Option::None => {}
+        None => {}
     }
     if !sel_keep {
-        state.selection = Option::None
+        state.selection = None
     }
     if state.pressed_left && !sc.touched {
-        state.selection = Option::None
+        state.selection = None
     }
     // 复制快捷键：有非空选区时写入本帧剪贴板并消费快捷键（对齐 cpui `Key::Copy`）。
     let sn2 = state.shortcuts.len()
@@ -902,18 +902,18 @@ pub fn dispatch(state: &mut InputState, root: &mut Widget, tree: &LayoutTree, ev
     if state.preedit.len() > 0 {
         let mut keep = false
         match &state.preedit_owner {
-            Option::Some(pid) => {
+            Some(pid) => {
                 match &state.focus {
-                    Option::Some(f) => if f == pid { keep = true },
-                    Option::None => {}
+                    Some(f) => if f == pid { keep = true },
+                    None => {}
                 }
             }
-            Option::None => {}
+            None => {}
         }
         if !keep {
             state.preedit = ""
             state.preedit_cursor = 0usize
-            state.preedit_owner = Option::None
+            state.preedit_owner = None
         }
     }
     route_controls(&mut * state, &mut * root, tree)
@@ -941,15 +941,15 @@ fn update_ime_walk(state: &mut InputState, w: &Widget, tree: &LayoutTree, cursor
             hit = true
             let editable = (is_text_editing(w) || w.ime_enabled) && !w.read_only && !disabled
             state.ime_active = editable
-            state.ime_area = Option::None
+            state.ime_area = None
             if editable {
                 let mut area = node.rect
                 match &w.ime_caret {
-                    Option::Some(cr) => { area = cr }
-                    Option::None => {}
+                    Some(cr) => { area = cr }
+                    None => {}
                 }
                 if rect_visible(tree, i, &area) {
-                    state.ime_area = Option::Some(area)
+                    state.ime_area = Some(area)
                 }
             }
         }
@@ -993,13 +993,13 @@ fn rect_visible(tree: &LayoutTree, idx: u32, rect: &Rect): bool {
 
 fn child_id(parent: Id, w: &Widget, index: usize): Id {
     return match &w.key {
-        Option::Some(key) => parent.with_u64(key),
-        Option::None => parent.with_usize(index),
+        Some(key) => parent.with_u64(key),
+        None => parent.with_usize(index),
     }
 }
 
 /// 在值树里查找模态对话框节点 id（`modal == true` 的 Dialog/AlertDialog）。
-fn find_modal(w: &Widget, id: Id): Option<u64> {
+fn find_modal(w: &Widget, id: Id): u64? {
     if w.modal {
         let is_dialog = match &w.content {
             Content::Dialog { .. } => true,
@@ -1007,7 +1007,7 @@ fn find_modal(w: &Widget, id: Id): Option<u64> {
             _ => false,
         }
         if is_dialog {
-            return Option::Some(id.raw)
+            return Some(id.raw)
         }
     }
     let n = w.children.len()
@@ -1020,7 +1020,7 @@ fn find_modal(w: &Widget, id: Id): Option<u64> {
         }
         i = i + 1
     }
-    return Option::None
+    return None
 }
 
 /// 触发模态对话框节点的 `on_close` 回调。
@@ -1028,11 +1028,11 @@ fn fire_modal_close(w: &mut Widget, id: Id, modal_id: u64, fired: &mut bool): bo
     if id.raw == modal_id {
         let cb = take(&mut w.on_close)
         match cb {
-            Option::Some(g) => {
+            Some(g) => {
                 g()
                 *fired = true
             }
-            Option::None => {}
+            None => {}
         }
         return true
     }
@@ -1052,25 +1052,25 @@ fn fire_modal_close(w: &mut Widget, id: Id, modal_id: u64, fired: &mut bool): bo
 fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
     let mut fired = false
     match &state.a11y_focus {
-        Option::Some(v) => {
-            state.focus = Option::Some(v)
+        Some(v) => {
+            state.focus = Some(v)
         }
-        Option::None => {}
+        None => {}
     }
-    state.a11y_focus = Option::None
+    state.a11y_focus = None
 
     let mut has_text = false
     let mut text_id = 0u64
     let mut text_val = ""
     match &state.a11y_text {
-        Option::Some(p) => {
+        Some(p) => {
             has_text = true
             text_id = p.id
             text_val = p.text
         }
-        Option::None => {}
+        None => {}
     }
-    state.a11y_text = Option::None
+    state.a11y_text = None
     if has_text {
         if apply_text_rec(&mut * w, id, text_id, text_val, false) {
             fired = true
@@ -1081,14 +1081,14 @@ fn apply_a11y_requests(state: &mut InputState, w: &mut Widget, id: Id): bool {
     let mut step_id = 0u64
     let mut step_delta = 0.0f32
     match &state.a11y_step {
-        Option::Some(p) => {
+        Some(p) => {
             has_step = true
             step_id = p.id
             step_delta = p.delta
         }
-        Option::None => {}
+        None => {}
     }
-    state.a11y_step = Option::None
+    state.a11y_step = None
     if has_step {
         if apply_step_rec(&mut * w, id, step_id, step_delta, false) {
             fired = true
@@ -1106,10 +1106,10 @@ fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str, inh_disabled: 
         let multi = is_multiline(& * w)
         let mut next_text = normalize_newlines(text, multi)
         match &w.max_length {
-            Option::Some(lim) => {
+            Some(lim) => {
                 next_text = take_chars(next_text, lim)
             }
-            Option::None => {}
+            None => {}
         }
         let mut cur_text = ""
         match &w.content {
@@ -1124,35 +1124,35 @@ fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str, inh_disabled: 
         if next_text == cur_text {
             return false
         }
-        let mut next: Option<Content> = Option::None
+        let mut next: Content? = None
         match &w.content {
             Content::TextInput { placeholder, .. } => {
-                next = Option::Some(Content::TextInput { text: next_text, placeholder: placeholder })
+                next = Some(Content::TextInput { text: next_text, placeholder: placeholder })
             }
             Content::Textarea { placeholder, .. } => {
-                next = Option::Some(Content::Textarea { text: next_text, placeholder: placeholder })
+                next = Some(Content::Textarea { text: next_text, placeholder: placeholder })
             }
             Content::NumberInput { placeholder, .. } => {
-                next = Option::Some(Content::NumberInput { text: next_text, placeholder: placeholder })
+                next = Some(Content::NumberInput { text: next_text, placeholder: placeholder })
             }
             Content::Select { placeholder, .. } => {
-                next = Option::Some(Content::Select { text: next_text, placeholder: placeholder })
+                next = Some(Content::Select { text: next_text, placeholder: placeholder })
             }
             Content::Combobox { placeholder, .. } => {
-                next = Option::Some(Content::Combobox { text: next_text, placeholder: placeholder })
+                next = Some(Content::Combobox { text: next_text, placeholder: placeholder })
             }
             Content::TimeInput { placeholder, .. } => {
-                next = Option::Some(Content::TimeInput { text: next_text, placeholder: placeholder })
+                next = Some(Content::TimeInput { text: next_text, placeholder: placeholder })
             }
             _ => {}
         }
         let mut ok = false
         match next {
-            Option::Some(c) => {
+            Some(c) => {
                 w.content = c
                 ok = true
             }
-            Option::None => {}
+            None => {}
         }
         if ok {
             call(take(&mut w.on_change))
@@ -1173,7 +1173,7 @@ fn apply_text_rec(w: &mut Widget, id: Id, target: u64, text: str, inh_disabled: 
 fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32, inh_disabled: bool): bool {
     let disabled = inh_disabled || w.disabled
     if id.raw == target && !disabled {
-        let mut next: Option<Content> = Option::None
+        let mut next: Content? = None
         let mut new_value = 0.0f32
         match &w.content {
             Content::Slider { value, max } => {
@@ -1189,17 +1189,17 @@ fn apply_step_rec(w: &mut Widget, id: Id, target: u64, delta: f32, inh_disabled:
                     nv = max
                 }
                 new_value = nv
-                next = Option::Some(Content::Slider { value: nv, max: max })
+                next = Some(Content::Slider { value: nv, max: max })
             }
             _ => {}
         }
         let mut ok = false
         match next {
-            Option::Some(c) => {
+            Some(c) => {
                 w.content = c
                 ok = true
             }
-            Option::None => {}
+            None => {}
         }
         if ok {
             call(take(&mut w.on_value))
@@ -1230,10 +1230,10 @@ struct SelCtx {
 struct SortWalk {
     bound: bool,
     table_id: u64,
-    sort: Option<Sort>,
+    sort: Sort?,
 }
 
-fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
+fn fire(slot: &mut (fn())?, on: bool, fired: &mut bool) {
     if !on {
         return
     }
@@ -1243,7 +1243,7 @@ fn fire(slot: &mut Option<fn()>, on: bool, fired: &mut bool) {
     call(take(slot))
 }
 
-fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: Option<u64>, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut Option<u64>, sc: &mut SelCtx, inh_disabled: bool) {
+fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor: &mut u32, out: &mut Vec<Response>, fired: &mut bool, wt: u64?, sw: &SortWalk, col: usize, sort_changed: &mut bool, sort_changed_table: &mut u64?, sc: &mut SelCtx, inh_disabled: bool) {
     let i = *cursor
     let disabled = inh_disabled || w.disabled
     *cursor = i + 1u32
@@ -1266,15 +1266,15 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         col_local = 0usize
     }
     w.sort_header = false
-    w.sort_dir = Option::None
+    w.sort_dir = None
     w.sel_start = 0usize
     w.sel_end = 0usize
-    w.span_hover = Option::None
+    w.span_hover = None
     w.span_hover_vals = Vec::new()
-    w.span_pressed = Option::None
-    w.span_focus = Option::None
-    w.span_clicked = Option::None
-    w.span_middle_clicked = Option::None
+    w.span_pressed = None
+    w.span_focus = None
+    w.span_clicked = None
+    w.span_middle_clicked = None
     if !is_table {
         let mut sortable = false
         match &w.content {
@@ -1287,10 +1287,10 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             w.sort_header = true
             w.focusable = true
             match &sw_local.sort {
-                Option::Some(s) => if s.column == col_local {
-                    w.sort_dir = Option::Some(s.direction)
+                Some(s) => if s.column == col_local {
+                    w.sort_dir = Some(s.direction)
                 },
-                Option::None => {}
+                None => {}
             }
         }
     }
@@ -1334,11 +1334,11 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         w.focused = r.foc
     }
     // 富文本链接/标签：逐片段 hover/pressed/焦点环、点击/中键/键盘激活与无障碍 Click。
-    let mut span_click: Option<usize> = Option::None
-    let mut span_mid: Option<usize> = Option::None
-    let mut span_focus_i: Option<usize> = Option::None
-    let mut span_hover_i: Option<usize> = Option::None
-    let mut span_press_i: Option<usize> = Option::None
+    let mut span_click: usize? = None
+    let mut span_mid: usize? = None
+    let mut span_focus_i: usize? = None
+    let mut span_hover_i: usize? = None
+    let mut span_press_i: usize? = None
     match &w.content {
         Content::RichText { spans, size, wrap, line_clamp } => {
             if !disabled {
@@ -1365,17 +1365,17 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                     if opt_eq(&state.focus, sid) {
                         match &spans[si].kind {
                             SpanKind::Link => {
-                                span_focus_i = Option::Some(si)
+                                span_focus_i = Some(si)
                             }
                             SpanKind::Tag => {
-                                span_focus_i = Option::Some(si)
+                                span_focus_i = Some(si)
                             }
                             _ => {}
                         }
                     }
                     si = si + 1
                 }
-                let mut clicked_si: Option<usize> = Option::None
+                let mut clicked_si: usize? = None
                 if state.clicked {
                     if opt_eq(&state.click_id, id) {
                         clicked_si = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
@@ -1386,10 +1386,10 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                             if opt_eq(&state.click_id, sid) {
                                 match &spans[sj].kind {
                                     SpanKind::Link => {
-                                        clicked_si = Option::Some(sj)
+                                        clicked_si = Some(sj)
                                     }
                                     SpanKind::Tag => {
-                                        clicked_si = Option::Some(sj)
+                                        clicked_si = Some(sj)
                                     }
                                     _ => {}
                                 }
@@ -1400,38 +1400,38 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                 }
                 if span_focus_i.is_some() {
                     let act = match &state.last_key {
-                        Option::Some(k) => state.key_down && (k.is_enter() || k.is_space()),
-                        Option::None => false,
+                        Some(k) => state.key_down && (k.is_enter() || k.is_space()),
+                        None => false,
                     }
                     if act {
                         match &span_focus_i {
-                            Option::Some(v) => {
-                                clicked_si = Option::Some(v)
+                            Some(v) => {
+                                clicked_si = Some(v)
                             }
-                            Option::None => {}
+                            None => {}
                         }
                     }
                 }
                 if clicked_si.is_some() {
                     match &clicked_si {
-                        Option::Some(v) => {
-                            span_click = Option::Some(v)
+                        Some(v) => {
+                            span_click = Some(v)
                             let sid = Id::from_raw(id).with_str("span").with_usize(v).raw
-                            state.focus = Option::Some(sid)
-                            span_focus_i = Option::Some(v)
+                            state.focus = Some(sid)
+                            span_focus_i = Some(v)
                         }
-                        Option::None => {}
+                        None => {}
                     }
                     r.clk = false
                 }
                 if opt_eq(&state.mid_target, id) {
                     let m = rich_span_at(&cr, &spans, sz, wr, cl, &align, sp, lh, state.px, state.py)
                     match &m {
-                        Option::Some(v) => {
-                            span_mid = Option::Some(v)
+                        Some(v) => {
+                            span_mid = Some(v)
                             r.mid = false
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
@@ -1457,22 +1457,22 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     w.span_clicked = span_click
     w.span_middle_clicked = span_mid
     match &span_focus_i {
-        Option::Some(_v) => {
+        Some(_v) => {
             w.focused = false
         }
-        Option::None => {}
+        None => {}
     }
     match &span_click {
-        Option::Some(_v) => {
+        Some(_v) => {
             fire(&mut w.on_span_click, true, &mut * fired)
         }
-        Option::None => {}
+        None => {}
     }
     match &span_mid {
-        Option::Some(_v) => {
+        Some(_v) => {
             fire(&mut w.on_span_middle_click, true, &mut * fired)
         }
-        Option::None => {}
+        None => {}
     }
     if closable && r.clk {
         r.cls = true
@@ -1585,7 +1585,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             if state.pressed_left && opt_eq(&state.press_started_id, id) && state.preedit.len() > 0 {
                 state.preedit = ""
                 state.preedit_cursor = 0usize
-                state.preedit_owner = Option::None
+                state.preedit_owner = None
             }
             let mut text_changed = false
             if handle_text_editing(&mut * state, &mut * w, id, etext, pw, multi, ro, &max_len, wrap_w, &mut * sc) {
@@ -1597,10 +1597,10 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                 w.preedit = state.preedit
                 let mut pat = etext.len()
                 match &state.selection {
-                    Option::Some(sel) => if sel.id == id {
+                    Some(sel) => if sel.id == id {
                         pat = sel.caret
                     },
-                    Option::None => {}
+                    None => {}
                 }
                 w.preedit_at = pat
             } else {
@@ -1637,10 +1637,10 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                 }
                 let mut caret_pos = final_text.len()
                 match &state.selection {
-                    Option::Some(sel) => if sel.id == id {
+                    Some(sel) => if sel.id == id {
                         caret_pos = sel.caret
                     },
-                    Option::None => {}
+                    None => {}
                 }
                 if caret_pos > final_text.len() {
                     caret_pos = final_text.len()
@@ -1652,12 +1652,12 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                     sy = fit_scroll(cy, lh, sy, total_h, view_h)
                 } else if !wheeled {
                     match prev_caret {
-                        Option::Some(pc) => if pc != caret_pos {
+                        Some(pc) => if pc != caret_pos {
                             let ci = visual_row_at(final_text, caret_pos, wrap_w)
                             let cy = (ci.row as f32) * lh
                             sy = fit_scroll(cy, lh, sy, total_h, view_h)
                         },
-                        Option::None => {}
+                        None => {}
                     }
                 }
                 caret_memo_set(&mut * state, id, caret_pos)
@@ -1680,7 +1680,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                 }
                 let mut caret_pos = shown.len()
                 match &state.selection {
-                    Option::Some(sel) => if sel.id == id {
+                    Some(sel) => if sel.id == id {
                         let mut c = sel.caret
                         if c > final_text.len() {
                             c = final_text.len()
@@ -1691,7 +1691,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
                             caret_pos = c
                         }
                     },
-                    Option::None => {}
+                    None => {}
                 }
                 if caret_pos > shown.len() {
                     caret_pos = shown.len()
@@ -1712,7 +1712,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             if state.pressed_left && opt_eq(&state.press_started_id, id) && state.preedit.len() > 0 {
                 state.preedit = ""
                 state.preedit_cursor = 0usize
-                state.preedit_owner = Option::None
+                state.preedit_owner = None
             }
             if state.preedit.len() > 0 && opt_eq(&state.preedit_owner, id) {
                 w.preedit = state.preedit
@@ -1724,7 +1724,7 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
             if state.commit_text.len() > 0 {
                 state.ime_text = state.ime_text + state.commit_text
                 state.commit_text = ""
-                state.ime_committed_owner = Option::Some(id)
+                state.ime_committed_owner = Some(id)
             }
         }
         if is_activation(& * w) {
@@ -1750,13 +1750,13 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
         let next = Sort::toggled(&cur, col_local)
         state.set_sort(sw_local.table_id, next)
         match &next {
-            Option::Some(s) => if s.column == col_local {
-                w.sort_dir = Option::Some(s.direction)
+            Some(s) => if s.column == col_local {
+                w.sort_dir = Some(s.direction)
             },
-            Option::None => {}
+            None => {}
         }
         *sort_changed = true
-        *sort_changed_table = Option::Some(sw_local.table_id)
+        *sort_changed_table = Some(sw_local.table_id)
     }
 
     fire(&mut w.on_click, r.clk, &mut * fired)
@@ -1788,12 +1788,12 @@ fn walk_dispatch(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, curs
     if is_scroll && (state.buttons & 1) != 0 {
         let mut dragging = false
         match &state.press {
-            Option::Some(pid) => {
+            Some(pid) => {
                 if is_within(tree, id, pid) {
                     dragging = true
                 }
             }
-            Option::None => {}
+            None => {}
         }
         if dragging {
             let mut dt = state.dt
@@ -1908,54 +1908,54 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     if state.pressed_left && opt_eq(&state.press_started_id, id) {
         pressed_here = true
         sc.touched = true
-        state.goal_col = Option::None
+        state.goal_col = None
         let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         let mut anchor = pos
         if state.shift {
             match &state.selection {
-                Option::Some(sel) => if sel.id == id {
+                Some(sel) => if sel.id == id {
                     anchor = sel.anchor
                 },
-                Option::None => {}
+                None => {}
             }
         }
-        state.selection = Option::Some(TextSelection { id: id, anchor: anchor, caret: pos })
+        state.selection = Some(TextSelection { id: id, anchor: anchor, caret: pos })
     }
     if state.clicked && opt_eq(&state.click_id, id) && state.clicks >= 2 {
         sc.touched = true
-        state.goal_col = Option::None
+        state.goal_col = None
         let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         if state.clicks == 2 && !password {
             let (ws, we) = word_range(text, pos)
-            state.selection = Option::Some(TextSelection { id: id, anchor: ws, caret: we })
+            state.selection = Some(TextSelection { id: id, anchor: ws, caret: we })
         } else {
-            state.selection = Option::Some(TextSelection { id: id, anchor: 0usize, caret: text.len() })
+            state.selection = Some(TextSelection { id: id, anchor: 0usize, caret: text.len() })
         }
     }
     if !pressed_here && opt_eq(&state.press, id) && (state.buttons & 1) != 0 {
         let pos = text_offset_ex(rect, text, size, wrap, &align, state.px + scroll_x, state.py, 1.0f32, spacing, line_h, clamp)
         let mut anchor = pos
         match &state.selection {
-            Option::Some(sel) => if sel.id == id {
+            Some(sel) => if sel.id == id {
                 anchor = sel.anchor
             },
-            Option::None => {}
+            None => {}
         }
-        state.selection = Option::Some(TextSelection { id: id, anchor: anchor, caret: pos })
+        state.selection = Some(TextSelection { id: id, anchor: anchor, caret: pos })
     }
     // Escape 折叠选区（保留游标端）。
     if keys_contain(&state.keys, &Key::Escape) {
         let mut collapse = false
         let mut caret = 0usize
         match &state.selection {
-            Option::Some(sel) => if sel.id == id && sel.anchor != sel.caret {
+            Some(sel) => if sel.id == id && sel.anchor != sel.caret {
                 collapse = true
                 caret = sel.caret
             },
-            Option::None => {}
+            None => {}
         }
         if collapse {
-            state.selection = Option::Some(TextSelection { id: id, anchor: caret, caret: caret })
+            state.selection = Some(TextSelection { id: id, anchor: caret, caret: caret })
             claim_key(&mut * state, Key::Escape)
         }
     }
@@ -1964,12 +1964,12 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     let mut a = 0usize
     let mut c = 0usize
     match &state.selection {
-        Option::Some(sel) => if sel.id == id {
+        Some(sel) => if sel.id == id {
             has = true
             a = sel.anchor
             c = sel.caret
         },
-        Option::None => {}
+        None => {}
     }
     if !has {
         return
@@ -1980,7 +1980,7 @@ fn update_selection(state: &mut InputState, w: &mut Widget, id: u64, text: str, 
     if c > text.len() {
         c = text.len()
     }
-    state.selection = Option::Some(TextSelection { id: id, anchor: a, caret: c })
+    state.selection = Some(TextSelection { id: id, anchor: a, caret: c })
     let mut s = a
     let mut e = c
     if s > e {
@@ -2157,11 +2157,11 @@ fn take_chars(s: str, limit: usize): str {
 
 /// 计算一次插入在 `max_length` 下的可用结果：返回 (是否执行替换, 截断后的插入文本)。
 /// 已超长且无选区时拒绝增长；替换选区会释放空间；选区非空时即使截断为空也删除选区（对齐 cpui）。
-fn cap_insert(cur: str, s: usize, e: usize, ins: str, limit: &Option<usize>): (bool, str) {
+fn cap_insert(cur: str, s: usize, e: usize, ins: str, limit: &usize?): (bool, str) {
     let mut ok = true
     let mut out = ins
     match limit {
-        Option::Some(lim) => {
+        Some(lim) => {
             let total = char_count(cur)
             let selected = char_count(cur[s..e])
             let kept = total - selected
@@ -2181,7 +2181,7 @@ fn cap_insert(cur: str, s: usize, e: usize, ins: str, limit: &Option<usize>): (b
                 out = take_chars(ins, room)
             }
         }
-        Option::None => {}
+        None => {}
     }
     return (ok, out)
 }
@@ -2238,35 +2238,35 @@ fn fit_scroll(pos: f32, len: f32, scroll: f32, extent: f32, view: f32): f32 {
 }
 
 fn set_content_text(w: &mut Widget, next: str): bool {
-    let mut next_content: Option<Content> = Option::None
+    let mut next_content: Content? = None
     match &w.content {
         Content::TextInput { placeholder, .. } => {
-            next_content = Option::Some(Content::TextInput { text: next, placeholder: placeholder })
+            next_content = Some(Content::TextInput { text: next, placeholder: placeholder })
         }
         Content::Textarea { placeholder, .. } => {
-            next_content = Option::Some(Content::Textarea { text: next, placeholder: placeholder })
+            next_content = Some(Content::Textarea { text: next, placeholder: placeholder })
         }
         Content::NumberInput { placeholder, .. } => {
-            next_content = Option::Some(Content::NumberInput { text: next, placeholder: placeholder })
+            next_content = Some(Content::NumberInput { text: next, placeholder: placeholder })
         }
         Content::Select { placeholder, .. } => {
-            next_content = Option::Some(Content::Select { text: next, placeholder: placeholder })
+            next_content = Some(Content::Select { text: next, placeholder: placeholder })
         }
         Content::Combobox { placeholder, .. } => {
-            next_content = Option::Some(Content::Combobox { text: next, placeholder: placeholder })
+            next_content = Some(Content::Combobox { text: next, placeholder: placeholder })
         }
         Content::TimeInput { placeholder, .. } => {
-            next_content = Option::Some(Content::TimeInput { text: next, placeholder: placeholder })
+            next_content = Some(Content::TimeInput { text: next, placeholder: placeholder })
         }
         _ => {}
     }
     let mut ok = false
     match next_content {
-        Option::Some(c) => {
+        Some(c) => {
             w.content = c
             ok = true
         }
-        Option::None => {}
+        None => {}
     }
     return ok
 }
@@ -2427,14 +2427,14 @@ fn history_record(state: &mut InputState, id: u64, old_text: str, anchor: usize,
     state.histories[idx].last_op = op as i32
 }
 
-fn history_undo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): Option<HistoryEntry> {
+fn history_undo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): HistoryEntry? {
     let at = history_index(& * state, id)
     if at < 0i64 {
-        return Option::None
+        return None
     }
     let idx = at as usize
     if state.histories[idx].undo.len() == 0 {
-        return Option::None
+        return None
     }
     let last = state.histories[idx].undo.len() - 1usize
     let etext = state.histories[idx].undo[last].text
@@ -2446,17 +2446,17 @@ fn history_undo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, c
     // 当前状态压入重做栈（保留被撤销操作的 op 供再次分组判断）。
     state.histories[idx].redo.push(@event::HistoryEntry { text: cur_text, anchor: anchor, caret: caret, op: eop })
     state.histories[idx].last_op = -1i32
-    return Option::Some(entry)
+    return Some(entry)
 }
 
-fn history_redo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): Option<HistoryEntry> {
+fn history_redo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, caret: usize): HistoryEntry? {
     let at = history_index(& * state, id)
     if at < 0i64 {
-        return Option::None
+        return None
     }
     let idx = at as usize
     if state.histories[idx].redo.len() == 0 {
-        return Option::None
+        return None
     }
     let last = state.histories[idx].redo.len() - 1usize
     let etext = state.histories[idx].redo[last].text
@@ -2467,19 +2467,19 @@ fn history_redo(state: &mut InputState, id: u64, cur_text: str, anchor: usize, c
     let entry = @event::HistoryEntry { text: etext, anchor: eanchor, caret: ecaret, op: eop }
     state.histories[idx].undo.push(@event::HistoryEntry { text: cur_text, anchor: anchor, caret: caret, op: eop })
     state.histories[idx].last_op = -1i32
-    return Option::Some(entry)
+    return Some(entry)
 }
 
-fn caret_memo_get(state: &InputState, id: u64): Option<usize> {
+fn caret_memo_get(state: &InputState, id: u64): usize? {
     let n = state.caret_memos.len()
     let mut i: usize = 0
     while i < n {
         if state.caret_memos[i].id == id {
-            return Option::Some(state.caret_memos[i].caret)
+            return Some(state.caret_memos[i].caret)
         }
         i = i + 1
     }
-    return Option::None
+    return None
 }
 
 fn caret_memo_set(state: &mut InputState, id: u64, caret: usize) {
@@ -2498,19 +2498,19 @@ fn caret_memo_set(state: &mut InputState, id: u64, caret: usize) {
 /// 处理聚焦文本编辑控件的键盘编辑：方向/Home/End/Word 移动、Shift 扩展选区、
 /// Backspace/Delete/Enter/Space/字符输入、粘贴（单行折叠换行）、全选/复制/剪切。
 /// 返回文本是否变化；选区写回 `state.selection` 与 `Widget.sel_start/sel_end`。
-fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, read_only: bool, max_len: &Option<usize>, wrap_w: f32, sc: &mut SelCtx): bool {
+fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: str, password: bool, multiline: bool, read_only: bool, max_len: &usize?, wrap_w: f32, sc: &mut SelCtx): bool {
     let mut changed = false
     let mut cur = text
     let mut anchor = cur.len()
     let mut caret = cur.len()
     let mut had_sel = false
     match &state.selection {
-        Option::Some(sel) => if sel.id == id {
+        Some(sel) => if sel.id == id {
             had_sel = true
             anchor = sel.anchor
             caret = sel.caret
         },
-        Option::None => {}
+        None => {}
     }
     if anchor > cur.len() {
         anchor = cur.len()
@@ -2538,29 +2538,29 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         if sh.undoes() && state.preedit.len() == 0 {
             claim_shortcut(&mut * state, sh)
             match history_undo(&mut * state, id, cur, anchor, caret) {
-                Option::Some(e) => {
+                Some(e) => {
                     cur = e.text
                     anchor = e.anchor
                     caret = e.caret
                     changed = true
                     did_undo = true
-                    state.goal_col = Option::None
+                    state.goal_col = None
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if sh.redoes() && state.preedit.len() == 0 {
             claim_shortcut(&mut * state, sh)
             match history_redo(&mut * state, id, cur, anchor, caret) {
-                Option::Some(e) => {
+                Some(e) => {
                     cur = e.text
                     anchor = e.anchor
                     caret = e.caret
                     changed = true
                     did_undo = true
-                    state.goal_col = Option::None
+                    state.goal_col = None
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if sh.select_all() && !composing {
@@ -2589,7 +2589,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         let mut do_insert = false
         match &kk {
             Key::Left => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 let s = min_usize(anchor, caret)
                 if anchor != caret && !shift {
                     caret = s
@@ -2602,7 +2602,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::Right => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 let e = max_usize(anchor, caret)
                 if anchor != caret && !shift {
                     caret = e
@@ -2615,7 +2615,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::WordLeft => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 if password {
                     caret = 0usize
                 } else {
@@ -2626,7 +2626,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::WordRight => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 if password {
                     caret = cur.len()
                 } else {
@@ -2637,7 +2637,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::Home => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 if multiline {
                     if wrap_w > 0.0f32 {
                         let info = visual_row_at(cur, caret, wrap_w)
@@ -2653,7 +2653,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                 }
             }
             Key::End => {
-                state.goal_col = Option::None
+                state.goal_col = None
                 if multiline {
                     if wrap_w > 0.0f32 {
                         let info = visual_row_at(cur, caret, wrap_w)
@@ -2674,11 +2674,11 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                     let mut has_goal = false
                     if state.goal_id == id {
                         match &state.goal_col {
-                            Option::Some(g) => {
+                            Some(g) => {
                                 goal = g
                                 has_goal = true
                             }
-                            Option::None => {}
+                            None => {}
                         }
                     }
                     if wrap_w > 0.0f32 {
@@ -2686,7 +2686,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         if !has_goal {
                             goal = if info.gidx > info.start_g { info.gidx - info.start_g } else { 0usize }
                             state.goal_id = id
-                            state.goal_col = Option::Some(goal)
+                            state.goal_col = Some(goal)
                         }
                         if info.row == 0usize {
                             caret = 0usize
@@ -2698,7 +2698,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         if !has_goal {
                             goal = graphemes(cur[ls..caret]).len()
                             state.goal_id = id
-                            state.goal_col = Option::Some(goal)
+                            state.goal_col = Some(goal)
                         }
                         if ls == 0usize {
                             caret = 0usize
@@ -2709,7 +2709,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         }
                     }
                 } else {
-                    state.goal_col = Option::None
+                    state.goal_col = None
                     caret = 0usize
                 }
                 if !shift {
@@ -2722,11 +2722,11 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                     let mut has_goal = false
                     if state.goal_id == id {
                         match &state.goal_col {
-                            Option::Some(g) => {
+                            Some(g) => {
                                 goal = g
                                 has_goal = true
                             }
-                            Option::None => {}
+                            None => {}
                         }
                     }
                     if wrap_w > 0.0f32 {
@@ -2734,7 +2734,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         if !has_goal {
                             goal = if info.gidx > info.start_g { info.gidx - info.start_g } else { 0usize }
                             state.goal_id = id
-                            state.goal_col = Option::Some(goal)
+                            state.goal_col = Some(goal)
                         }
                         if info.row + 1usize >= info.rows {
                             caret = cur.len()
@@ -2747,7 +2747,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         if !has_goal {
                             goal = graphemes(cur[ls..caret]).len()
                             state.goal_id = id
-                            state.goal_col = Option::Some(goal)
+                            state.goal_col = Some(goal)
                         }
                         if le >= cur.len() {
                             caret = cur.len()
@@ -2758,7 +2758,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                         }
                     }
                 } else {
-                    state.goal_col = Option::None
+                    state.goal_col = None
                     caret = cur.len()
                 }
                 if !shift {
@@ -2767,7 +2767,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             }
             Key::Backspace => {
                 if !read_only {
-                    state.goal_col = Option::None
+                    state.goal_col = None
                     let s = min_usize(anchor, caret)
                     let e = max_usize(anchor, caret)
                     if e > s {
@@ -2790,7 +2790,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             }
             Key::Delete => {
                 if !read_only {
-                    state.goal_col = Option::None
+                    state.goal_col = None
                     let s = min_usize(anchor, caret)
                     let e = max_usize(anchor, caret)
                     if e > s {
@@ -2813,30 +2813,30 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             Key::Undo => {
                 if state.preedit.len() == 0 {
                     match history_undo(&mut * state, id, cur, anchor, caret) {
-                        Option::Some(e) => {
+                        Some(e) => {
                             cur = e.text
                             anchor = e.anchor
                             caret = e.caret
                             changed = true
                             did_undo = true
-                            state.goal_col = Option::None
+                            state.goal_col = None
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
             Key::Redo => {
                 if state.preedit.len() == 0 {
                     match history_redo(&mut * state, id, cur, anchor, caret) {
-                        Option::Some(e) => {
+                        Some(e) => {
                             cur = e.text
                             anchor = e.anchor
                             caret = e.caret
                             changed = true
                             did_undo = true
-                            state.goal_col = Option::None
+                            state.goal_col = None
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
@@ -2864,7 +2864,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
             _ => {}
         }
         if do_insert {
-            state.goal_col = Option::None
+            state.goal_col = None
             let s = min_usize(anchor, caret)
             let e = max_usize(anchor, caret)
             let pair = cap_insert(cur, s, e, insert, max_len)
@@ -2881,7 +2881,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     }
     // 粘贴文本替换选区/插入。
     if paste_text.len() > 0 {
-        state.goal_col = Option::None
+        state.goal_col = None
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
         let pair = cap_insert(cur, s, e, paste_text, max_len)
@@ -2903,7 +2903,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         state.commit_text = ""
         if !read_only {
             let ins = normalize_newlines(pending_commit, multiline)
-            state.goal_col = Option::None
+            state.goal_col = None
             let s = min_usize(anchor, caret)
             let e = max_usize(anchor, caret)
             let pair = cap_insert(cur, s, e, ins, max_len)
@@ -2921,8 +2921,8 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
     // 本帧字符输入（Event::Char）。预编辑非空时等待输入法提交，不直接插入。
     if !read_only && state.preedit.len() == 0 {
         match &state.last_char {
-            Option::Some(c) => {
-                state.goal_col = Option::None
+            Some(c) => {
+                state.goal_col = None
                 let ins = char_str(c)
                 let s = min_usize(anchor, caret)
                 let e = max_usize(anchor, caret)
@@ -2937,7 +2937,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
                     }
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
     // 剪切快捷键（有选区且非密码框、非只读）；复制由 dispatch 末尾按 sc.text 统一处理。
@@ -2951,7 +2951,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
         if sh.cuts() && e > s && !password && !read_only && !composing {
-            state.goal_col = Option::None
+            state.goal_col = None
             let picked = cur[s..e]
             state.clipboard = picked
             state.copied = true
@@ -2991,7 +2991,7 @@ fn handle_text_editing(state: &mut InputState, w: &mut Widget, id: u64, text: st
         if caret > cur.len() {
             caret = cur.len()
         }
-        state.selection = Option::Some(TextSelection { id: id, anchor: anchor, caret: caret })
+        state.selection = Some(TextSelection { id: id, anchor: anchor, caret: caret })
         let s = min_usize(anchor, caret)
         let e = max_usize(anchor, caret)
         w.sel_start = s
@@ -3114,24 +3114,24 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
     let id = tree.nodes[i as usize].id.raw
     let mut has_hover = false
     match &w.hover_look {
-        Option::Some(l) => {
+        Some(l) => {
             has_hover = !l.is_empty()
         }
-        Option::None => {}
+        None => {}
     }
     let mut has_active = false
     match &w.active_look {
-        Option::Some(l) => {
+        Some(l) => {
             has_active = !l.is_empty()
         }
-        Option::None => {}
+        None => {}
     }
     let mut has_focus = false
     match &w.focus_look {
-        Option::Some(l) => {
+        Some(l) => {
             has_focus = !l.is_empty()
         }
-        Option::None => {}
+        None => {}
     }
     if has_hover || has_active || has_focus {
         let mut st = w.style.dup()
@@ -3146,23 +3146,23 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
             }
             let t = anim_step(&mut * state, id, 0u8, target, seconds)
             match &w.hover_look {
-                Option::Some(l) => {
+                Some(l) => {
                     let next = l.blend(&st, t)
                     st = next
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if has_active {
             let mut on = false
             if !disabled {
                 match &state.press {
-                    Option::Some(v) => {
+                    Some(v) => {
                         if is_within(& * tree, id, v) {
                             on = true
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
             let mut target = 0.0f32
@@ -3171,23 +3171,23 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
             }
             let t = anim_step(&mut * state, id, 1u8, target, seconds)
             match &w.active_look {
-                Option::Some(l) => {
+                Some(l) => {
                     let next = l.blend(&st, t)
                     st = next
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if has_focus {
             let mut on = false
             if !disabled {
                 match &state.focus {
-                    Option::Some(f) => {
+                    Some(f) => {
                         if is_within(& * tree, id, f) {
                             on = true
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
             let mut target = 0.0f32
@@ -3196,11 +3196,11 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
             }
             let t = anim_step(&mut * state, id, 2u8, target, seconds)
             match &w.focus_look {
-                Option::Some(l) => {
+                Some(l) => {
                     let next = l.blend(&st, t)
                     st = next
                 }
-                Option::None => {}
+                None => {}
             }
         }
         tree.nodes[i as usize].style = st
@@ -3222,10 +3222,10 @@ fn walk_states(state: &mut InputState, w: &mut Widget, tree: &mut LayoutTree, cu
             let mut target = 0.0f32
             if !disabled {
                 match &w.span_hover {
-                    Option::Some(v) => if v == si {
+                    Some(v) => if v == si {
                         target = 1.0f32
                     },
-                    Option::None => {}
+                    None => {}
                 }
             }
             let t = anim_step(&mut * state, sid, 3u8, target, seconds)
@@ -3307,14 +3307,14 @@ pub fn run_stable_themed<T>(ctx: &mut BuildCtx, state: &mut InputState, app: &mu
 }
 
 /// 在响应序列里按节点 id 查询（先序收集后宿主常按 `Id` 取用）。
-pub fn find_response(responses: &Vec<Response>, id: u64): Option<Response> {
+pub fn find_response(responses: &Vec<Response>, id: u64): Response? {
     let n = responses.len()
     let mut k: usize = 0
     while k < n {
         if responses[k].id_raw == id {
-            return Option::Some(responses[k])
+            return Some(responses[k])
         }
         k = k + 1
     }
-    return Option::None
+    return None
 }

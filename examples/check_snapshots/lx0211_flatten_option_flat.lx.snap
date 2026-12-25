@@ -4,7 +4,7 @@
 
 # 退出码：1
 <<< lx0211_flatten_option_flat.lx >>>
-error[LX0211]: `Option::flatten` 只能用于 `Option<Option<T>>`
+error[LX0211]: `Option::flatten` 只能用于 `(T?)?`
  --> <FILE>:4:13
   |
 4 |     let _ = o.flatten()

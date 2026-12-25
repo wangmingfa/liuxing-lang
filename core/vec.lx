@@ -21,44 +21,44 @@
 
 impl Vec<T> {
     // 首个元素；空表得 None
-    fn first(&self): Option<T> {
+    fn first(&self): T? {
         if self.len() == 0 {
-            return Option::None
+            return None
         }
-        return Option::Some(self[0])
+        return Some(self[0])
     }
 
     // 末个元素；空表得 None
-    fn last(&self): Option<T> {
+    fn last(&self): T? {
         let n = self.len() as i64
         if n == 0 {
-            return Option::None
+            return None
         }
-        return Option::Some(self[n - 1])
+        return Some(self[n - 1])
     }
 
     // 越界返回 None，否则给出元素的借用（对标 Rust 的 `Vec::get`）
-    fn get(&self, i: i64): Option<&T> {
+    fn get(&self, i: i64): (&T)? {
         if i < 0 || i >= self.len() as i64 {
-            return Option::None
+            return None
         }
-        return Option::Some(&self[i])
+        return Some(&self[i])
     }
 
     // 越界返回 None，否则给出元素的可变借用（对标 Rust 的 `Vec::get_mut`）
-    fn get_mut(&mut self, i: i64): Option<&mut T> {
+    fn get_mut(&mut self, i: i64): (&mut T)? {
         if i < 0 || i >= self.len() as i64 {
-            return Option::None
+            return None
         }
-        return Option::Some(&mut self[i])
+        return Some(&mut self[i])
     }
 
     // 首 / 末个元素的可变借用（对标 Rust 的 `first_mut` / `last_mut`）
-    fn first_mut(&mut self): Option<&mut T> {
+    fn first_mut(&mut self): (&mut T)? {
         return self.get_mut(0)
     }
 
-    fn last_mut(&mut self): Option<&mut T> {
+    fn last_mut(&mut self): (&mut T)? {
         let n = self.len() as i64
         return self.get_mut(n - 1)
     }
@@ -235,11 +235,11 @@ impl Vec<T> {
 
     // 删掉下标 `at` 的元素并返回它（保持顺序）；越界得 `None`。
     // 先把它一路 swap 到末尾再 `pop`——`pop` 正好返回被搬走的那个元素
-    fn remove(&mut self, at: usize): Option<T> {
+    fn remove(&mut self, at: usize): T? {
         let n = self.len() as i64
         let mut i: i64 = at as i64
         if i >= n {
-            return Option::None
+            return None
         }
         let mut s = &mut self[..]
         let mut j: i64 = i
@@ -254,11 +254,11 @@ impl Vec<T> {
     // 与 `remove` 的差别只在代价与顺序——`remove` 保序但要挪 O(n) 个元素，
     // 这里只换一次、O(1)；代价是剩余元素的相对顺序会变。
     // 越界得 `None`（与 `remove` 同口径，不 panic）。
-    fn swap_remove(&mut self, at: usize): Option<T> {
+    fn swap_remove(&mut self, at: usize): T? {
         let n = self.len() as i64
         let i = at as i64
         if i >= n {
-            return Option::None
+            return None
         }
         let last = n - 1
         if i != last {
@@ -292,14 +292,14 @@ impl Vec<T> {
             let mut tail: Vec<T> = Vec::new()
             while self.len() as i64 > hi {
                 match self.pop() {
-                    Option::Some(x) => tail.push(x),
-                    Option::None => {}
+                    Some(x) => tail.push(x),
+                    None => {}
                 }
             }
             while k > 0 {
                 match self.pop() {
-                    Option::Some(x) => out.push(x),
-                    Option::None => {}
+                    Some(x) => out.push(x),
+                    None => {}
                 }
                 k = k - 1
             }
@@ -580,10 +580,10 @@ impl Vec<T> {
     // 用三态比较器挑出最小 / 最大的元素（返回借用）。
     // 与 Rust 的 `min_by` / `max_by` 同签名口径：比较器收两个元素，
     // 返回 `Ordering::Less` 表示第一个更小。相等时保留先出现的那个。
-    fn min_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): Option<&T> {
+    fn min_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): (&T)? {
         let n = self.len() as i64
         if n == 0 {
-            return Option::None
+            return None
         }
         let mut best: i64 = 0
         let mut i: i64 = 1
@@ -599,10 +599,10 @@ impl Vec<T> {
         return self.get(best)
     }
 
-    fn max_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): Option<&T> {
+    fn max_by(&self, mut cmp: fn mut(&T, &T): core::ord::Ordering): (&T)? {
         let n = self.len() as i64
         if n == 0 {
-            return Option::None
+            return None
         }
         let mut best: i64 = 0
         let mut i: i64 = 1
@@ -677,10 +677,10 @@ impl<T: Ord> Vec<T> {
 
     // 最小 / 最大元素（返回借用），空表得 None。与 Rust 的 `min` / `max` 同口径：
     // 相等时保留先出现的那个。只需要 Ord，不需要 Copy——比较是读值借比较
-    fn min(&self): Option<&T> {
+    fn min(&self): (&T)? {
         let n = self.len() as i64
         if n == 0 {
-            return Option::None
+            return None
         }
         let mut best: i64 = 0
         let mut i: i64 = 1
@@ -693,10 +693,10 @@ impl<T: Ord> Vec<T> {
         return self.get(best)
     }
 
-    fn max(&self): Option<&T> {
+    fn max(&self): (&T)? {
         let n = self.len() as i64
         if n == 0 {
-            return Option::None
+            return None
         }
         let mut best: i64 = 0
         let mut i: i64 = 1

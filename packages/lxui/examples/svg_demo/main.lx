@@ -10,7 +10,7 @@ fn main() {
     let dims = dimensions(text)
     assert(dims.0 == 8i64 && dims.1 == 8i64)
     match rasterize(text, 512i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 8 && bmp.height == 8)
             let p0 = bmp.get_raw(1, 1)
             assert(p0.0 == 255u8 && p0.1 == 0u8 && p0.2 == 0u8 && p0.3 == 255u8)
@@ -22,14 +22,14 @@ fn main() {
             println("svg_circle=ok")
             println("svg_path=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     println(`svg_dims=${{dims.0 as i32}}x${{dims.1 as i32}}`)
 
     // 第七批：线性/径向渐变与 feGaussianBlur 简单滤镜。
     let grad = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><linearGradient id="lg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="8" y2="0"><stop offset="0%" stop-color="#ff0000"/><stop offset="100%" stop-color="#0000ff"/></linearGradient><radialGradient id="rg" gradientUnits="userSpaceOnUse" cx="4" cy="6" r="3"><stop offset="0%" stop-color="#ffff00"/><stop offset="100%" stop-color="#000000"/></radialGradient></defs><rect x="0" y="0" width="8" height="4" fill="url(#lg)"/><circle cx="4" cy="6" r="2" fill="url(#rg)"/></svg>`
     match rasterize(grad, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let gl = bmp.get_raw(0, 0)
             let gr = bmp.get_raw(7, 0)
             let gc = bmp.get_raw(4, 6)
@@ -40,11 +40,11 @@ fn main() {
             assert(ge.0 < 90u8 && ge.1 < 90u8)
             println("svg_gradient=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let filt = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs><rect x="2" y="2" width="4" height="4" fill="#000000" filter="url(#blur)"/></svg>`
     match rasterize(filt, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let c = bmp.get_raw(4, 4)
             let e = bmp.get_raw(2, 2)
             let o = bmp.get_raw(1, 4)
@@ -53,13 +53,13 @@ fn main() {
             assert(o.3 > 0u8 && o.3 < 200u8)
             println("svg_filter=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // M6 边界：<use>/<symbol>、<text>、clipPath/mask 与 feOffset/灰度滤镜。
     let use_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><defs><rect id="base" x="0" y="0" width="3" height="3"/><symbol id="sym"><rect x="0" y="0" width="2" height="2" fill="#00ff00"/></symbol></defs><use href="#base" x="1" y="1" fill="#0000ff"/><use href="#sym" x="8" y="8"/></svg>`
     match rasterize(use_svg, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let u = bmp.get_raw(2, 2)
             assert(u.2 > 200u8 && u.0 < 80u8)
             let sy = bmp.get_raw(9, 9)
@@ -68,11 +68,11 @@ fn main() {
             assert(empty.3 == 0u8)
             println("svg_use=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let text_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="14" font-size="12" fill="#ff0000">A</text></svg>`
     match rasterize(text_svg, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let mut hit = 0i32
             let mut yy = 0i32
             while yy < bmp.height {
@@ -87,33 +87,33 @@ fn main() {
             assert(hit > 5i32)
             println("svg_text=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let clip_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><clipPath id="cp"><rect x="0" y="0" width="4" height="8"/></clipPath></defs><rect x="0" y="0" width="8" height="8" fill="#ff0000" clip-path="url(#cp)"/></svg>`
     match rasterize(clip_svg, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(2, 4)
             let outside = bmp.get_raw(6, 4)
             assert(inside.0 > 200u8 && inside.3 == 255u8)
             assert(outside.3 == 0u8)
             println("svg_clip=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let mask_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><mask id="mk"><rect x="0" y="0" width="4" height="8" fill="#ffffff"/><rect x="4" y="0" width="4" height="8" fill="#000000"/></mask></defs><g mask="url(#mk)"><rect x="0" y="0" width="8" height="8" fill="#ff0000"/></g></svg>`
     match rasterize(mask_svg, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(2, 4)
             let outside = bmp.get_raw(6, 4)
             assert(inside.0 > 200u8 && inside.3 > 200u8)
             assert(outside.3 < 30u8)
             println("svg_mask=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let adv_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><defs><filter id="off"><feOffset dx="4" dy="4"/></filter><filter id="gray"><feColorMatrix type="grayscale"/></filter></defs><rect x="0" y="0" width="2" height="2" fill="#000000" filter="url(#off)"/><rect x="8" y="0" width="3" height="3" fill="#ff0000" filter="url(#gray)"/></svg>`
     match rasterize(adv_svg, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let before = bmp.get_raw(1, 1)
             let after = bmp.get_raw(5, 5)
             assert(before.3 == 0u8 && after.3 == 255u8)
@@ -121,6 +121,6 @@ fn main() {
             assert(g.0 == g.1 && g.1 == g.2 && g.0 > 50u8 && g.0 < 80u8)
             println("svg_filter_adv=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 }

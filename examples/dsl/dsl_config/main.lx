@@ -15,18 +15,18 @@ fn sql_parse(src: str): Query {
     let mut table = ""
     let mut limit: i64 = 0
     let body = match text.split_once(" from ") {
-        Option::Some(p) => p.1,
-        Option::None => ""
+        Some(p) => p.1,
+        None => ""
     }
     match body.split_once(" limit ") {
-        Option::Some(p) => {
+        Some(p) => {
             table = p.0
             let n = p.1.to_i64()
             if n.is_some() {
                 limit = n.unwrap_or(0)
             }
         },
-        Option::None => {
+        None => {
             table = body
         }
     }

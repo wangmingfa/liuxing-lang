@@ -170,19 +170,19 @@ impl Workspace {
 
 pub fn short_name(path: str): str {
     match path.rsplit_once("/") {
-        Option::Some(pair) => { return pair.1 }
-        Option::None => { return path }
+        Some(pair) => { return pair.1 }
+        None => { return path }
     }
 }
 
 pub fn parent_dir(path: str): str {
     match path.rsplit_once("/") {
-        Option::Some(pair) => {
+        Some(pair) => {
             if pair.0.len() == 0 {
                 return "/"
             }
             return pair.0
         },
-        Option::None => { return "." },
+        None => { return "." },
     }
 }

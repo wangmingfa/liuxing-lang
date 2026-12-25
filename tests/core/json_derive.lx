@@ -14,9 +14,9 @@ struct Profile {
     active: bool,
     score: f64,
     big: u64,
-    email: Option<str>,
+    email: str?,
     tags: Vec<str>,
-    home: Option<Point>,
+    home: Point?,
     points: Vec<Point>,
     extra: core::json::Json
 }
@@ -28,7 +28,7 @@ enum Shape {
     Rect(i32, i32),
     Label {
         text: str,
-        size: Option<i32>
+        size: i32?
     }
 }
 
@@ -56,13 +56,13 @@ fn show_profile(p: &Profile) {
     println(p.score)
     println(p.big)
     match p.email {
-        Option::Some(e) => println("email:" + e),
-        Option::None => println("email:none")
+        Some(e) => println("email:" + e),
+        None => println("email:none")
     }
     println(p.tags.len())
     match p.home {
-        Option::Some(x) => println("home:" + to_string(x.x) + "," + to_string(x.y)),
-        Option::None => println("home:none")
+        Some(x) => println("home:" + to_string(x.x) + "," + to_string(x.y)),
+        None => println("home:none")
     }
     println(p.points.len())
     println(stringify(&p.extra))
@@ -81,9 +81,9 @@ fn main() {
         active: true,
         score: 1.5,
         big: 18446744073709551615,
-        email: Option::Some("a@b"),
+        email: Some("a@b"),
         tags: tags,
-        home: Option::Some(Point { x: 7, y: 8 }),
+        home: Some(Point { x: 7, y: 8 }),
         points: points,
         extra: core::json::Json::Str("extra")
     }
@@ -102,12 +102,12 @@ fn main() {
         Result::Ok(v) => {
             println(v.id)
             match v.email {
-                Option::Some(_) => println("email:bad"),
-                Option::None => println("email:none")
+                Some(_) => println("email:bad"),
+                None => println("email:none")
             }
             match v.home {
-                Option::Some(_) => println("home:bad"),
-                Option::None => println("home:none")
+                Some(_) => println("home:bad"),
+                None => println("home:none")
             }
         },
         Result::Err(e) => println("ERR:" + e.describe())
@@ -117,8 +117,8 @@ fn main() {
     shapes.push(Shape::Empty)
     shapes.push(Shape::Circle(2.5))
     shapes.push(Shape::Rect(3, 4))
-    shapes.push(Shape::Label { text: "hi", size: Option::None })
-    shapes.push(Shape::Label { text: "yo", size: Option::Some(7) })
+    shapes.push(Shape::Label { text: "hi", size: None })
+    shapes.push(Shape::Label { text: "yo", size: Some(7) })
     let mut i: usize = 0
     while i < shapes.len() {
         let sj = shapes[i].to_json()

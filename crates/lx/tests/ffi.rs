@@ -477,11 +477,11 @@ fn main() {
     println(c_len_val("abc"))
     println(c_first(&"A"))
     if c_fail() < 0 {
-        let e = FfiError { code: last_error(), msg: Option::Some("no such file") }
+        let e = FfiError { code: last_error(), msg: Some("no such file") }
         println(e.code)
         match e.msg {
-            Option::Some(m) => println(m),
-            Option::None => println("none"),
+            Some(m) => println(m),
+            None => println("none"),
         }
     }
 }
@@ -516,12 +516,12 @@ extern fn box_add(p: Ptr<()>, d: i32): ();
 #[ffi(symbol = "lx_ffi_box_free", owned = ["p"])]
 extern fn box_free(p: Ptr<()>): ();
 
-fn make_checked(flag: i32): Option<Ptr<()>> {
+fn make_checked(flag: i32): Ptr<()>? {
     let p = box_make_or_null(flag)
     if box_is_null(p) {
-        Option::None
+        None
     } else {
-        Option::Some(p)
+        Some(p)
     }
 }
 
@@ -532,15 +532,15 @@ fn main() {
     println(box_get(p))
     println(p == p)
     match make_checked(1) {
-        Option::Some(q) => {
+        Some(q) => {
             println(box_get(q))
             box_free(q)
         }
-        Option::None => println(-1),
+        None => println(-1),
     }
     match make_checked(0) {
-        Option::Some(_) => println(-2),
-        Option::None => println(0),
+        Some(_) => println(-2),
+        None => println(0),
     }
     box_free(p)
 }

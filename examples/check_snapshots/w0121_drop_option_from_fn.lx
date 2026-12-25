@@ -9,7 +9,7 @@ fn push_frame(stack: &mut Vec<Frame>, name: str, depth: i32) {
     stack.push(Frame { name, depth })
 }
 
-fn pop_frame(stack: &mut Vec<Frame>): Option<Frame> {
+fn pop_frame(stack: &mut Vec<Frame>): Frame? {
     stack.pop()
 }
 

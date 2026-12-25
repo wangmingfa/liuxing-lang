@@ -151,12 +151,12 @@ fn step_resp(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Ve
     let mut pst = false
     let mut sub = false
     match find_response(&rs, id) {
-        Option::Some(r) => {
+        Some(r) => {
             chg = r.changed()
             pst = r.pasted()
             sub = r.submitted()
         }
-        Option::None => {}
+        None => {}
     }
     return (chg, pst, sub)
 }
@@ -208,15 +208,15 @@ fn input_value(root: &Widget): str {
 
 fn sel_caret(st: &InputState): usize {
     return match &st.selection {
-        Option::Some(sel) => sel.caret,
-        Option::None => 0usize,
+        Some(sel) => sel.caret,
+        None => 0usize,
     }
 }
 
 fn sel_anchor(st: &InputState): usize {
     return match &st.selection {
-        Option::Some(sel) => sel.anchor,
-        Option::None => 0usize,
+        Some(sel) => sel.anchor,
+        None => 0usize,
     }
 }
 
@@ -517,10 +517,10 @@ fn main() {
     // ---- 9. 富文本多节点无障碍选区导出（链接/标签子节点按交集导出局部偏移） ----
     let mut st9 = InputState::new()
     let mut spans9: Vec<TextSpan> = Vec::new()
-    spans9.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
-    spans9.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Link })
-    spans9.push(TextSpan { text: " ", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
-    spans9.push(TextSpan { text: "tag", color: Color::black(), bold: false, underline: false, background: Option::Some(Color::hex(0xeeeeee)), italic: false, strike: false, kind: SpanKind::Tag })
+    spans9.push(TextSpan { text: "Hello ", color: Color::black(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
+    spans9.push(TextSpan { text: "world", color: Color::hex(0x2563eb), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Link })
+    spans9.push(TextSpan { text: " ", color: Color::black(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
+    spans9.push(TextSpan { text: "tag", color: Color::black(), bold: false, underline: false, background: Some(Color::hex(0xeeeeee)), italic: false, strike: false, kind: SpanKind::Tag })
     let mut kids9: Vec<Widget> = Vec::new()
     kids9.push(Widget::rich_spans(spans9, 14.0f32, false, 0u32).selectable())
     let mut root9 = Widget::column(0.0f32, 10.0f32, kids9)

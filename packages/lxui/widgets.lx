@@ -209,7 +209,7 @@ impl TabsState {
 
 /// 进度条（已知分数或未知长度）。
 pub struct ProgressState {
-    fraction: Option<f64>,
+    fraction: f64?,
     phase: f64,
     damaged: f64,
     repaint: bool,
@@ -218,7 +218,7 @@ pub struct ProgressState {
 /// 新建已知分数的进度条。
 pub fn new_progress_state(fraction: f64): ProgressState {
     return ProgressState {
-        fraction: Option::Some(fraction),
+        fraction: Some(fraction),
         phase: 0.0,
         damaged: 0.0,
         repaint: false,
@@ -228,7 +228,7 @@ pub fn new_progress_state(fraction: f64): ProgressState {
 /// 新建未知长度的进度条。
 pub fn new_indeterminate_progress_state(): ProgressState {
     return ProgressState {
-        fraction: Option::None,
+        fraction: None,
         phase: 0.0,
         damaged: 0.0,
         repaint: false,
@@ -237,11 +237,11 @@ pub fn new_indeterminate_progress_state(): ProgressState {
 
 impl ProgressState {
     fn set_fraction(&mut self, f: f64) {
-        self.fraction = Option::Some(f)
+        self.fraction = Some(f)
     }
 
     fn set_unknown(&mut self) {
-        self.fraction = Option::None
+        self.fraction = None
     }
 
     /// 推进一帧：未知长度持续移动并请求重绘，已知分数静止。
@@ -267,11 +267,11 @@ impl ProgressState {
         return self.repaint
     }
 
-    fn numeric_value(&self): Option<f64> {
+    fn numeric_value(&self): f64? {
         if self.fraction.is_none() {
-            return Option::None
+            return None
         }
-        return Option::Some(self.fraction.expect("known fraction"))
+        return Some(self.fraction.expect("known fraction"))
     }
 
     /// 比例位置 `frac_x` 处是否为强调色（左侧填充）。
@@ -293,13 +293,13 @@ pub struct BitmapData {
 }
 
 /// 从 RGBA8 字节构造位图；长度不符返回 None。
-pub fn bitmap_from_rgba(w: i64, h: i64, bytes: &Vec<u8>): Option<BitmapData> {
+pub fn bitmap_from_rgba(w: i64, h: i64, bytes: &Vec<u8>): BitmapData? {
     if w <= 0i64 || h <= 0i64 {
-        return Option::None
+        return None
     }
     let need = w * h * 4i64
     if (bytes.len() as i64) != need {
-        return Option::None
+        return None
     }
     let mut pixels: Vec<u32> = Vec::new()
     let mut bmp = Bitmap::new(w as i32, h as i32)
@@ -314,7 +314,7 @@ pub fn bitmap_from_rgba(w: i64, h: i64, bytes: &Vec<u8>): Option<BitmapData> {
         bmp.set_pixel((idx % w) as i32, (idx / w) as i32, Color::from_u8(r, g, b, a))
         i = i + 4usize
     }
-    return Option::Some(BitmapData {
+    return Some(BitmapData {
         w: w,
         h: h,
         pixels: pixels,
@@ -365,21 +365,21 @@ fn max_f(a: f64, b: f64): f64 {
 
 /// 位图绘制状态（尺寸校验与未变不重绘）。
 pub struct BitmapState {
-    bitmap: Option<BitmapData>,
+    bitmap: BitmapData?,
     damaged: f64,
 }
 
 /// 新建位图状态（无位图）。
 pub fn new_bitmap_state(): BitmapState {
     return BitmapState {
-        bitmap: Option::None,
+        bitmap: None,
         damaged: 0.0,
     }
 }
 
 impl BitmapState {
     fn set_bitmap(&mut self, b: BitmapData) {
-        self.bitmap = Option::Some(b)
+        self.bitmap = Some(b)
         self.damaged = 0.0
     }
 

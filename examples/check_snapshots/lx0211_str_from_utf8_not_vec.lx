@@ -1,4 +1,4 @@
 fn main() {
     let x: i32 = 42
-    match str::from_utf8(x) { Option::Some(s) => println(s), Option::None => println("bad") }
+    match str::from_utf8(x) { Some(s) => println(s), None => println("bad") }
 }

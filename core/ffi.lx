@@ -6,5 +6,5 @@
 
 pub struct FfiError {
     code: i32,
-    msg: Option<str>,
+    msg: str?,
 }

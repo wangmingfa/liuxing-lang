@@ -7,7 +7,7 @@
 error[LX0211]: `str::from_utf8` 需要一个 `Vec<u8>`：期望 Vec<u8>，实际 i32
  --> <FILE>:3:11
   |
-3 |     match str::from_utf8(x) { Option::Some(s) => println(s), Option::None => println("bad") }
+3 |     match str::from_utf8(x) { Some(s) => println(s), None => println("bad") }
   |           ^^^^^^^^^^^^^^^^^
 
 

@@ -10,8 +10,8 @@ struct Holder {
 
 impl Holder {
     // 关联函数（没有 self）：返回 Option<U>
-    fn wrap<U>(x: U): Option<U> {
-        Option::Some(x)
+    fn wrap<U>(x: U): U? {
+        Some(x)
     }
 
     // 方法自带泛型 + 方法级界限 `K: Display`
@@ -45,21 +45,21 @@ struct Pair<T> {
 
 // 泛型 impl 目标上的泛型方法：目标实参和自带实参都要单态化
 impl Pair<T> {
-    fn map<U>(&self, f: fn(&T): U): Option<U> {
-        Option::Some(f(&self.a))
+    fn map<U>(&self, f: fn(&T): U): U? {
+        Some(f(&self.a))
     }
 }
 
 // 内建目标上的泛型方法：接收者是 `str` / `char`（值语义，C 里不能取址）
 impl str {
-    fn tag<U>(&self, x: U): Option<U> {
-        Option::Some(x)
+    fn tag<U>(&self, x: U): U? {
+        Some(x)
     }
 }
 
 impl char {
-    fn tag<U>(&self, x: U): Option<U> {
-        Option::Some(x)
+    fn tag<U>(&self, x: U): U? {
+        Some(x)
     }
 }
 
@@ -75,27 +75,27 @@ fn main() {
     let p = h.pair(1, 2)
     println(p[0] + p[1])
 
-    let q: Option<str> = Holder::wrap("s")
+    let q: str? = Holder::wrap("s")
     match q {
-        Option::Some(x) => println(x),
-        Option::None => println("none"),
+        Some(x) => println(x),
+        None => println("none"),
     }
 
     // 泛型 impl 目标 + 方法自带泛型（闭包给键）
     let pr = Pair { a: 2, b: 3 }
     let r = pr.map((x) => *x * 10)
     match r {
-        Option::Some(x) => println(x),
-        Option::None => println(0),
+        Some(x) => println(x),
+        None => println(0),
     }
 
     // 内建目标上的泛型方法（self 按值传，符号 `lx_impl_str_*`）
     match "hi".tag(9) {
-        Option::Some(n) => println(n),
-        Option::None => println("none"),
+        Some(n) => println(n),
+        None => println("none"),
     }
     match 'z'.tag("ch") {
-        Option::Some(s) => println(s),
-        Option::None => println("none"),
+        Some(s) => println(s),
+        None => println("none"),
     }
 }

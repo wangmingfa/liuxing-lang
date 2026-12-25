@@ -340,9 +340,9 @@ impl Bitmap {
 
     /// 与另一张同尺寸位图比较，返回差异像素的包围矩形；完全相同得 `None`。
     /// 尺寸不同按整张位图都变化处理。
-    fn changed_rect(&self, other: &Bitmap): Option<Rect> {
+    fn changed_rect(&self, other: &Bitmap): Rect? {
         if self.width != other.width || self.height != other.height {
-            return Option::Some(Rect::new(0.0f32, 0.0f32, self.width as f32, self.height as f32))
+            return Some(Rect::new(0.0f32, 0.0f32, self.width as f32, self.height as f32))
         }
         let mut min_x = self.width
         let mut min_y = self.height
@@ -365,9 +365,9 @@ impl Bitmap {
             y = y + 1
         }
         if max_x < 0 {
-            return Option::None
+            return None
         }
-        return Option::Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
+        return Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
     }
 }
 
@@ -505,9 +505,9 @@ pub fn bitmap_diff_count(a: &Bitmap, b: &Bitmap): i64 {
 }
 
 /// 两张同尺寸位图的差异包围矩形；完全相同得 `None`，尺寸不同按整张位图变化。
-pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Option<Rect> {
+pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Rect? {
     if a.width != b.width || a.height != b.height {
-        return Option::Some(Rect::from_ltrb(0.0f32, 0.0f32, a.width as f32, a.height as f32))
+        return Some(Rect::from_ltrb(0.0f32, 0.0f32, a.width as f32, a.height as f32))
     }
     let mut min_x = a.width
     let mut min_y = a.height
@@ -530,9 +530,9 @@ pub fn bitmap_diff_rect(a: &Bitmap, b: &Bitmap): Option<Rect> {
         y = y + 1
     }
     if max_x < 0 {
-        return Option::None
+        return None
     }
-    return Option::Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
+    return Some(Rect::from_ltrb(min_x as f32, min_y as f32, (max_x + 1) as f32, (max_y + 1) as f32))
 }
 
 /// 复制一张位图（独立像素缓冲，供部分帧复用上一帧内容）。

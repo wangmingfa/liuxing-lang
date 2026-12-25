@@ -406,18 +406,18 @@ fn next_hop(
     has_body: bool,
     resp: &core::http::HttpResponse,
     remaining: i64,
-): Result<Option<(str, str, bool)>, str> {
+): Result<(str, str, bool)?, str> {
     if !core::http::is_redirect(resp.status) {
-        return Result::Ok(Option::None)
+        return Result::Ok(None)
     }
     let mut location = ""
     let mut has_loc = false
     match resp.header("Location") {
-        Option::Some(v) => {
+        Some(v) => {
             location = v
             has_loc = true
         },
-        Option::None => {},
+        None => {},
     }
     if !has_loc {
         return Result::Err("HTTP: 重定向响应缺少 Location")
@@ -437,7 +437,7 @@ fn next_hop(
             next_has_body = false
         }
     }
-    return Result::Ok(Option::Some((next_method, next_url, next_has_body)))
+    return Result::Ok(Some((next_method, next_url, next_has_body)))
 }
 
 // 第 11 跳（最末跳，remaining 必为 0）：再遇重定向由 next_hop 报超限。
@@ -457,13 +457,13 @@ async fn hop10(method: str, url: str, headers: &Vec<(str, str)>, content_type: s
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -481,13 +481,13 @@ async fn hop9(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -505,13 +505,13 @@ async fn hop8(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -529,13 +529,13 @@ async fn hop7(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -553,13 +553,13 @@ async fn hop6(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -577,13 +577,13 @@ async fn hop5(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -601,13 +601,13 @@ async fn hop4(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -625,13 +625,13 @@ async fn hop3(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -649,13 +649,13 @@ async fn hop2(method: str, url: str, headers: &Vec<(str, str)>, content_type: st
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)
@@ -689,13 +689,13 @@ async fn hop1(
     let mut next_has_body = false
     let mut go_on = false
     match nr {
-        Option::Some(n) => {
+        Some(n) => {
             next_method = n.0
             next_url = n.1
             next_has_body = n.2
             go_on = true
         },
-        Option::None => {},
+        None => {},
     }
     if !go_on {
         return Result::Ok(resp)

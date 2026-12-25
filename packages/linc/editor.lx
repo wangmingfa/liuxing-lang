@@ -1479,11 +1479,11 @@ impl Editor {
             let removed = self.lsp_code_actions.remove(action_idx)
             let _ = self.close_palette()
             match removed {
-                Option::Some(action) => {
+                Some(action) => {
                     let title = action.title
                     return self.lsp_apply_code_action_edits(title, &action.edits)
                 },
-                Option::None => {
+                None => {
                     self.status = "Code action unavailable"
                     return true
                 },
@@ -1866,24 +1866,24 @@ impl Editor {
         let cur = self.docs[idx].selection
         let from = if cur.is_empty() { cur.cursor } else { cur.end() }
         match self.docs[idx].find_next(q, from) {
-            Option::Some(sel) => {
+            Some(sel) => {
                 self.docs[idx].selection = sel
                 self.docs[idx].clear_preferred()
                 self.ensure_cursor_visible()
                 self.status = "Match at " + to_string(sel.start().line as i64 + 1) + ":" + to_string(sel.start().col as i64 + 1)
                 return true
             },
-            Option::None => {
+            None => {
                 // 从文首回绕再找一次。
                 match self.docs[idx].find_next(q, Position::zero()) {
-                    Option::Some(sel) => {
+                    Some(sel) => {
                         self.docs[idx].selection = sel
                         self.docs[idx].clear_preferred()
                         self.ensure_cursor_visible()
                         self.status = "Match (wrapped) at " + to_string(sel.start().line as i64 + 1) + ":" + to_string(sel.start().col as i64 + 1)
                         return true
                     },
-                    Option::None => {
+                    None => {
                         self.status = "Not found: " + q
                         return false
                     },
@@ -3784,8 +3784,8 @@ impl Editor {
                     if actions[ri].edits.len() > 0usize {
                         let removed = actions.remove(ri)
                         match removed {
-                            Option::Some(a) => { chosen.push(a) },
-                            Option::None => {},
+                            Some(a) => { chosen.push(a) },
+                            None => {},
                         }
                     }
                 }
@@ -4161,10 +4161,10 @@ impl Editor {
     fn lsp_process_one(&mut self, msg: &Json): bool {
         let mid = rpc_id(msg)
         match mid {
-            Option::Some(id) => {
+            Some(id) => {
                 return self.lsp_dispatch_response(id, msg)
             },
-            Option::None => {
+            None => {
                 self.lsp.ingest_notification(msg)
                 return true
             },
@@ -4203,12 +4203,12 @@ impl Editor {
             match polled {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             if self.lsp_process_one(&msg) {
                                 changed = true
                             }
                         },
-                        Option::None => { break },
+                        None => { break },
                     }
                 },
                 Result::Err(e) => {
@@ -4241,12 +4241,12 @@ impl Editor {
             match polled {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             if self.lsp_process_one(&msg) {
                                 changed = true
                             }
                         },
-                        Option::None => {},
+                        None => {},
                     }
                 },
                 Result::Err(e) => {
@@ -4262,12 +4262,12 @@ impl Editor {
             match polled {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             if self.lsp_process_one(&msg) {
                                 changed = true
                             }
                         },
-                        Option::None => { break },
+                        None => { break },
                     }
                 },
                 Result::Err(e) => {
@@ -4300,12 +4300,12 @@ impl Editor {
             match polled {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             if self.lsp_process_one(&msg) {
                                 changed = true
                             }
                         },
-                        Option::None => {},
+                        None => {},
                     }
                 },
                 Result::Err(e) => {
@@ -4333,11 +4333,11 @@ impl Editor {
             match polled {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             let _ = self.lsp_process_one(&msg)
                             return true
                         },
-                        Option::None => {},
+                        None => {},
                     }
                 },
                 Result::Err(e) => {

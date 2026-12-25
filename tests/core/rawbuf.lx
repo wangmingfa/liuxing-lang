@@ -173,10 +173,10 @@ fn main() {
     println(bf32[0])
 
     // 10. Option / Result 局部量持有
-    let opt: Option<RawBuf<f32>> = Option::Some(RawBuf<f32>::filled(1, 4.0))
+    let opt: RawBuf<f32>? = Some(RawBuf<f32>::filled(1, 4.0))
     match opt {
-        Option::Some(x) => println(x[0]),
-        Option::None => println(0.0),
+        Some(x) => println(x[0]),
+        None => println(0.0),
     }
     let f2 = RawBuf<f32>::filled(2, 1.0)
     let res: Result<i32, i32> = Result::Ok(3)

@@ -21,14 +21,14 @@ fn check(ok: bool, what: str) {
     }
 }
 
-fn same_text(o: &Option<str>, want: str): bool {
+fn same_text(o: &str?, want: str): bool {
     if o.is_none() {
         return false
     }
     return o.expect("some text") == want
 }
 
-fn none_text(o: &Option<str>): bool {
+fn none_text(o: &str?): bool {
     return o.is_none()
 }
 

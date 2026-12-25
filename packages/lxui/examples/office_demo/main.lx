@@ -89,7 +89,7 @@ fn main() {
     dn.push("word/document.xml"); dd.push(docx_xml.to_bytes())
     let docx = zip_entries(&dn, &dd)
     match rasterize(&docx[..], "docx", 400i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width > 100 && bmp.height == 400)
             let white = bmp.get_raw(2, 2)
             assert(white.0 == 255u8 && white.1 == 255u8 && white.2 == 255u8)
@@ -99,7 +99,7 @@ fn main() {
             assert(g.0 == 160u8 && g.1 == 170u8 && g.2 == 180u8)
             println("office_docx=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // pptx：标题 + 正文线条、左侧强调条。
@@ -108,7 +108,7 @@ fn main() {
     pn.push("ppt/slides/slide1.xml"); pd.push(pptx_xml.to_bytes())
     let pptx = zip_entries(&pn, &pd)
     match rasterize(&pptx[..], "pptx", 320i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 320 && bmp.height == 180)
             let a = bmp.get_raw(0, 0)
             assert(a.0 == 218u8 && a.1 == 88u8 && a.2 == 38u8)
@@ -116,7 +116,7 @@ fn main() {
             assert(count_ink(&bmp, 20, 62, 260, 24) > 10)
             println("office_pptx=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // xlsx：共享字符串 + 数值单元格 + 网格。
@@ -127,14 +127,14 @@ fn main() {
     xn.push("xl/worksheets/sheet1.xml"); xd.push(sheet_xml.to_bytes())
     let xlsx = zip_entries(&xn, &xd)
     match rasterize(&xlsx[..], "xlsx", 384i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 384 && bmp.height == 240)
             let g = bmp.get_raw(16, 16)
             assert(g.0 == 180u8 && g.1 == 188u8 && g.2 == 196u8)
             assert(count_ink(&bmp, 18, 22, 160, 20) > 8)
             println("office_xlsx=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第七批：docx 嵌入 PNG 图片（word/media/image1.png）绘制到预览页。
@@ -145,12 +145,12 @@ fn main() {
     en.push("word/media/image1.png"); ed.push(imgpng)
     let docx_img = zip_entries(&en, &ed)
     match rasterize(&docx_img[..], "docx", 400i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let p = bmp.get_raw(30, 270)
             assert(p.0 > 170u8 && p.1 < 90u8 && p.2 < 100u8)
             println("office_embed=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第七批：ODF 版式（odt 标题/正文、ods 表格、odp 幻灯片）。
@@ -159,39 +159,39 @@ fn main() {
     on.push("content.xml"); od.push(odt_xml.to_bytes())
     let odt = zip_entries(&on, &od)
     match rasterize(&odt[..], "odt", 300i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(count_ink(&bmp, 18, 16, 230, 40) > 20)
             assert(count_ink(&bmp, 18, 56, 230, 24) > 12)
             println("office_odt=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let ods_xml = "<office:document-content><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>Name</text:p></table:table-cell><table:table-cell><text:p>42</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Ada</text:p></table:table-cell><table:table-cell><text:p>7</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
     let mut sn: Vec<str> = Vec::new(); let mut sd: Vec<Vec<u8>> = Vec::new()
     sn.push("content.xml"); sd.push(ods_xml.to_bytes())
     let ods = zip_entries(&sn, &sd)
     match rasterize(&ods[..], "ods", 320i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(count_ink(&bmp, 18, 20, 180, 22) > 8)
             let g = bmp.get_raw(16, 16)
             assert(g.0 == 180u8 && g.1 == 188u8 && g.2 == 196u8)
             println("office_ods=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let odp_xml = "<office:document-content><office:body><office:presentation><draw:page><draw:frame><draw:text-box><text:p>Slide One</text:p><text:p>Bullet</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"
     let mut qn: Vec<str> = Vec::new(); let mut qd: Vec<Vec<u8>> = Vec::new()
     qn.push("content.xml"); qd.push(odp_xml.to_bytes())
     let odp = zip_entries(&qn, &qd)
     match rasterize(&odp[..], "odp", 320i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 320 && bmp.height == 180)
             let ac = bmp.get_raw(2, 90)
             assert(ac.0 == 218u8 && ac.1 == 88u8 && ac.2 == 38u8)
             assert(count_ink(&bmp, 24, 18, 260, 44) > 20)
             println("office_odp=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // M6 边界：docx 显式分页、pptx 多 slide、xlsx 行分页与注册字形（字体轮廓）渲染。
@@ -201,11 +201,11 @@ fn main() {
     let pdocx = zip_entries(&pdn, &pdd)
     assert(page_count(&pdocx[..], "docx", 300i64) == 2i64)
     match rasterize_page(&pdocx[..], "docx", 1i64, 300i64) {
-        Option::Some(p2) => {
+        Some(p2) => {
             assert(count_ink(&p2, 18, 16, 220, 40) > 15)
             println("office_docx_pages=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     let slide2 = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Two</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
@@ -238,11 +238,11 @@ fn main() {
     let odt_pages = zip_entries(&opn, &opd)
     assert(page_count(&odt_pages[..], "odt", 200i64) == 2i64)
     match rasterize_page(&odt_pages[..], "odt", 1i64, 200i64) {
-        Option::Some(p2) => {
+        Some(p2) => {
             assert(count_ink(&p2, 18, 14, 130, 30) > 12)
             println("office_odt_pages=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let ods_pages_xml = "<office:document-content><office:body><office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>Sheet1</text:p></table:table-cell></table:table-row></table:table><table:table><table:table-row><table:table-cell><text:p>Sheet2</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Row3</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
     let mut osn: Vec<str> = Vec::new(); let mut osd: Vec<Vec<u8>> = Vec::new()
@@ -257,12 +257,12 @@ fn main() {
     let odp_pages = zip_entries(&oqn, &oqd)
     assert(page_count(&odp_pages[..], "odp", 200i64) == 2i64)
     match rasterize_page(&odp_pages[..], "odp", 1i64, 200i64) {
-        Option::Some(p2) => {
+        Some(p2) => {
             assert(p2.width == 200 && p2.height == 112)
             assert(count_ink(&p2, 20, 14, 160, 30) > 12)
             println("office_odp_pages=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     clear_glyph_cache()
@@ -276,11 +276,11 @@ fn main() {
     gn.push("word/document.xml"); gd.push(glyph_xml.to_bytes())
     let gdocx = zip_entries(&gn, &gd)
     match rasterize(&gdocx[..], "docx", 300i64) {
-        Option::Some(gb) => {
+        Some(gb) => {
             assert(count_ink(&gb, 22, 20, 12, 12) > 20)
             println("office_glyph_cache=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     clear_glyph_cache()
 }

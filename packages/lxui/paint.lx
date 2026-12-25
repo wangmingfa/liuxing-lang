@@ -491,15 +491,15 @@ fn paint_gradient(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, g: &Gradient
 fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
     let corners = scorners(&st.radius, scale)
     match &st.background {
-        Option::Some(c) => fill_box(&mut * bmp, rect, &corners, c),
-        Option::None => {}
+        Some(c) => fill_box(&mut * bmp, rect, &corners, c),
+        None => {}
     }
     match &st.gradient {
-        Option::Some(g) => paint_gradient(&mut * bmp, rect, &corners, &g),
-        Option::None => {}
+        Some(g) => paint_gradient(&mut * bmp, rect, &corners, &g),
+        None => {}
     }
     match &st.border {
-        Option::Some(b) => {
+        Some(b) => {
             let bw = b.width * scale
             match &st.border_style {
                 BorderStyle::Solid => stroke_box(&mut * bmp, rect, &corners, bw, b.color),
@@ -507,7 +507,7 @@ fn paint_box(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
                 BorderStyle::Dotted => stroke_box_dashed(&mut * bmp, rect, &corners, bw, b.color, true),
             }
         }
-        Option::None => {}
+        None => {}
     }
 }
 
@@ -753,7 +753,7 @@ fn stroke_box_dashed(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, width: f3
 
 fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
     match &st.ring {
-        Option::Some(r) => {
+        Some(r) => {
             let w = r.width * scale
             if w <= 0.0f32 {
                 return
@@ -772,7 +772,7 @@ fn paint_ring(bmp: &mut Bitmap, st: &Style, rect: &Rect, scale: f32) {
             append_rounded_ccw(&mut p, rect, &oc)
             fill_path(&mut * bmp, &p, r.color)
         }
-        Option::None => {}
+        None => {}
     }
 }
 
@@ -877,16 +877,16 @@ fn rasterize_scaled_glyph(cp: i32, family: i8, weight: i32, italic: bool, bucket
 
 /// 按需字形提供器：绘制遇到未注册且无内置点阵的字形（如 CJK）时调用一次，
 /// 由平台字体层光栅化并 `register_glyph` 后重新查找；返回 false/未注册则回退占位块。
-let mut glyph_provider: Option<fn(i32)> = Option::None
+let mut glyph_provider: (fn(i32))? = None
 
 /// 注册按需字形提供器（用 `clear_glyph_provider()` 解除）。
 pub fn set_glyph_provider(f: fn(i32)) {
-    glyph_provider = Option::Some(f)
+    glyph_provider = Some(f)
 }
 
 /// 清除按需字形提供器。
 pub fn clear_glyph_provider() {
-    glyph_provider = Option::None
+    glyph_provider = None
 }
 
 /// 清空已注册的平台字形位图（恢复内置 8×8 点阵字形）。
@@ -1063,14 +1063,14 @@ fn lookup_glyph(cp: i32, weight: i32, italic: bool, family: i8): i32 {
     let mut gi = find_glyph_family(cp, weight, italic, family)
     if gi < 0 && !has_glyph(cp as u32) {
         match glyph_provider {
-            Option::Some(provide) => {
+            Some(provide) => {
                 let pt0 = monotonic_ms()
                 prof_provider_calls = prof_provider_calls + 1
                 provide(cp)
                 prof_provider_ms = prof_provider_ms + (monotonic_ms() - pt0)
                 gi = find_glyph_family(cp, weight, italic, family)
             }
-            Option::None => {}
+            None => {}
         }
     }
     return gi
@@ -1786,9 +1786,9 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
 }
 
 /// 富文本命中：返回逻辑坐标 `(px, py)` 下的链接/标签片段下标（与 `paint_rich_text` 同口径）。
-pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, spacing: f32, line_h: f32, px: f32, py: f32): Option<usize> {
+pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, spacing: f32, line_h: f32, px: f32, py: f32): usize? {
     if rect.is_empty() {
-        return Option::None
+        return None
     }
     let mut gs: Vec<str> = Vec::new()
     let mut owners: Vec<usize> = Vec::new()
@@ -1856,7 +1856,7 @@ pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, c
                         _ => {}
                     }
                     if is_link {
-                        return Option::Some(oi)
+                        return Some(oi)
                     }
                 }
                 k = k + 1
@@ -1865,10 +1865,10 @@ pub fn rich_span_at(rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, c
         y = y + lh
         li = li + 1
     }
-    return Option::None
+    return None
 }
 
-fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &Option<usize>, span_pressed: &Option<usize>, span_focus: &Option<usize>, span_hover_vals: &Vec<f32>, disabled: bool, inh_weight: u16, inh_italic: bool, mono: bool) {
+fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f32, wrap: bool, clamp: u32, align: &Align, theme: &Theme, scale: f32, spacing: f32, line_h: f32, hovered: bool, pressed: bool, focused: bool, span_hover: &usize?, span_pressed: &usize?, span_focus: &usize?, span_hover_vals: &Vec<f32>, disabled: bool, inh_weight: u16, inh_italic: bool, mono: bool) {
     let prev_mono = get_text_mono_metrics()
     set_text_mono_metrics(mono)
     defer set_text_mono_metrics(prev_mono)
@@ -1898,22 +1898,22 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         let mut sp = pressed
         let mut sf = focused
         match span_hover {
-            Option::Some(v) => {
+            Some(v) => {
                 sh = v == si
             }
-            Option::None => {}
+            None => {}
         }
         match span_pressed {
-            Option::Some(v) => {
+            Some(v) => {
                 sp = v == si
             }
-            Option::None => {}
+            None => {}
         }
         match span_focus {
-            Option::Some(v) => {
+            Some(v) => {
                 sf = v == si
             }
-            Option::None => {}
+            None => {}
         }
         let mut hv = 0.0f32
         if sh {
@@ -1931,11 +1931,11 @@ fn paint_rich_text(bmp: &mut Bitmap, rect: &Rect, spans: &Vec<TextSpan>, size: f
         let mut bgc = Color::black()
         let mut hb = false
         match &spans[si].background {
-            Option::Some(c) => {
+            Some(c) => {
                 bgc = c
                 hb = true
             }
-            Option::None => {}
+            None => {}
         }
         let mut ul = spans[si].underline
         let mut rad = 0.0f32
@@ -2988,16 +2988,16 @@ fn clone_bitmap(src: &Bitmap): Bitmap {
     return out
 }
 
-fn load_image(src: str): Option<Bitmap> {
+fn load_image(src: str): Bitmap? {
     let mut i: usize = 0
     while i < image_cache.len() {
         if image_cache[i].path == src {
             image_cache_hit_total = image_cache_hit_total + 1
-            return Option::Some(clone_bitmap(&image_cache[i].bmp))
+            return Some(clone_bitmap(&image_cache[i].bmp))
         }
         i = i + 1
     }
-    let mut out: Option<Bitmap> = Option::None
+    let mut out: Bitmap? = None
     match read_file(src) {
         Result::Ok(data) => {
             let bytes = data.to_bytes()
@@ -3019,16 +3019,16 @@ fn load_image(src: str): Option<Bitmap> {
         Result::Err(_) => {}
     }
     match out {
-        Option::Some(b) => {
+        Some(b) => {
             if image_cache.len() >= IMAGE_CACHE_MAX {
                 let _ = image_cache.remove(0)
             }
             image_cache.push(ImageCacheEntry { path: src, bmp: clone_bitmap(&b) })
-            return Option::Some(b)
+            return Some(b)
         }
-        Option::None => {}
+        None => {}
     }
-    return Option::None
+    return None
 }
 
 fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: ImageFit, sampling: ImageScale, theme: &Theme, scale: f32, ax: f32, ay: f32) {
@@ -3037,11 +3037,11 @@ fn paint_image(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, src: str, fit: 
     }
     let mut drawn = false
     match load_image(src) {
-        Option::Some(img) => {
+        Some(img) => {
             paint_decoded_image(&mut * bmp, rect, corners, &img, fit, sampling, scale, ax, ay)
             drawn = true
         }
-        Option::None => {}
+        None => {}
     }
     if drawn {
         return
@@ -3736,7 +3736,7 @@ fn paint_table_frame(bmp: &mut Bitmap, rect: &Rect, corners: &Corners, theme: &T
     stroke_box(&mut * bmp, rect, corners, 1.0f32 * scale, theme.border)
 }
 
-fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &Option<SortDirection>, theme: &Theme, scale: f32) {
+fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &SortDirection?, theme: &Theme, scale: f32) {
     let cx = rect.right() - 12.0f32 * scale
     let cy = rect.y + 12.0f32 * scale
     let aw = 4.0f32 * scale
@@ -3744,7 +3744,7 @@ fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &Option<SortDirection>, 
     let mut up = true
     let mut strong = false
     match dir {
-        Option::Some(d) => {
+        Some(d) => {
             strong = true
             match d {
                 SortDirection::Ascending => {
@@ -3755,7 +3755,7 @@ fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &Option<SortDirection>, 
                 }
             }
         }
-        Option::None => {}
+        None => {}
     }
     let mut color = theme.muted_foreground
     if strong {
@@ -3771,7 +3771,7 @@ fn paint_sort_arrow(bmp: &mut Bitmap, rect: &Rect, dir: &Option<SortDirection>, 
     }
 }
 
-fn paint_table_column_title(bmp: &mut Bitmap, rect: &Rect, title: str, active_header: bool, dir: &Option<SortDirection>, theme: &Theme, scale: f32) {
+fn paint_table_column_title(bmp: &mut Bitmap, rect: &Rect, title: str, active_header: bool, dir: &SortDirection?, theme: &Theme, scale: f32) {
     if title.len() == 0 || rect.is_empty() {
         return
     }
@@ -3985,10 +3985,10 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
                 painter_hover_value = w.hovered
                 painter_queue.clear()
                 match &w.on_paint {
-                    Option::Some(f) => {
+                    Some(f) => {
                         f()
                     }
-                    Option::None => {}
+                    None => {}
                 }
                 painter_replay(&mut * bmp, rect, scale)
                 painter_queue.clear()
@@ -4197,10 +4197,10 @@ fn paint_content(bmp: &mut Bitmap, w: &Widget, st: &Style, rect: &Rect, theme: &
             if has_icon(src) {
                 let mut color = theme.foreground
                 match &w.text_color {
-                    Option::Some(c) => {
+                    Some(c) => {
                         color = c
                     }
-                    Option::None => {}
+                    None => {}
                 }
                 let _ = paint_icon(&mut * bmp, &content, src, color)
             } else {
@@ -4244,8 +4244,8 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
 /// 节点自身可能落墨的逻辑包围盒（不含祖先变换）：rect 外扩环宽 + 2px、文本墨迹尺寸与阴影。
 fn node_paint_bounds_logical(w: &Widget, node: &LayoutNode, scale: f32): Rect {
     let ring_w = match &node.style.ring {
-        Option::Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
-        Option::None => 0.0f32
+        Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
+        None => 0.0f32
     }
     let st = &node.style
     let pad = ring_w + 2.0f32
@@ -4263,12 +4263,12 @@ fn node_paint_bounds_logical(w: &Widget, node: &LayoutNode, scale: f32): Rect {
     }
     r = r.inset(-pad, -pad)
     match &st.shadow {
-        Option::Some(sh) => {
+        Some(sh) => {
             let e = sh.blur + sh.offset.abs() + st.shadow_offset_x.abs() + st.shadow_spread.abs() + 2.0f32
             let sr = node.rect.inset(-e, -e).translate(st.shadow_offset_x, sh.offset)
             r = r.union(&sr)
         }
-        Option::None => {}
+        None => {}
     }
     return r
 }
@@ -4343,10 +4343,10 @@ fn subtree_paint_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale
 fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
-        Option::Some(t) => {
+        Some(t) => {
             local_theme = t
         }
-        Option::None => {}
+        None => {}
     }
     let theme = &local_theme
     let idx = *cursor
@@ -4450,10 +4450,10 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let eff_f_code = if st.font_family != 0i8 { st.font_family } else { base_f }
     let eff_mono = eff_f_code == 1i8
     match &st.shadow {
-        Option::Some(sh) => {
+        Some(sh) => {
             paint_shadow(&mut * bmp, &rect, &corners, &sh, st.shadow_offset_x, st.shadow_spread, scale)
         }
-        Option::None => {}
+        None => {}
     }
     let mut eff_opacity = st.opacity
     if dim_here {
@@ -4749,11 +4749,11 @@ fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, curso
     // 悬停提示覆盖层
     if w.tooltip_shown {
         match &w.tooltip_rect {
-            Option::Some(r) => {
+            Some(r) => {
                 let pr = srect(&r, scale, 0.0f32, 0.0f32)
                 paint_tooltip(&mut * bmp, &pr, w.tooltip, scale)
             },
-            Option::None => {}
+            None => {}
         }
     }
     let mut k: usize = 0

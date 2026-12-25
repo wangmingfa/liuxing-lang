@@ -15,8 +15,8 @@ fn padded(gap~: i32 = 8, align~: i32 = gap + 1): i32 {
 
 fn image(width~: i32?, height~: i32?): i32 {
     match width {
-        Option::Some(w) => match height { Option::Some(h) => w + h, Option::None => w },
-        Option::None => 0,
+        Some(w) => match height { Some(h) => w + h, None => w },
+        None => 0,
     }
 }
 
@@ -67,8 +67,8 @@ fn main() {
 
     // 3. `T?` 缺省 None；显式给 Option
     println(image())
-    println(image(width = Option::Some(4)))
-    println(image(height = Option::Some(6), width = Option::Some(4)))
+    println(image(width = Some(4)))
+    println(image(height = Some(6), width = Some(4)))
 
     // 4. 默认值引用前参
     let p = pair(a = 5)

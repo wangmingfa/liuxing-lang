@@ -104,7 +104,7 @@ const FILES: &[(&str, &str)] = &[
     // 警告：语句位置裸丢弃 `Option` → W0121
     (
         "warn.lx",
-        "fn find(): Option<i32> {\n    return Option::Some(1)\n}\n\nfn main() {\n    find()\n}\n",
+        "fn find(): i32? {\n    return Some(1)\n}\n\nfn main() {\n    find()\n}\n",
     ),
     // 内联 `mod core`（极罕见）：基线里有同名键，靠用户项后注册覆盖
     (
@@ -178,7 +178,7 @@ fn core_source_uses_std_prelude_and_matches_full() {
         "core-std",
         &[(
             "core/str.lx",
-            "pub fn std_borrow(x: &mut i32): Option<&mut i32> {\n    return Option::Some(x)\n}\n",
+            "pub fn std_borrow(x: &mut i32): (&mut i32)? {\n    return Some(x)\n}\n",
         )],
     );
     let reuse = assert_same(&dir, &["--verbose", "core"]);

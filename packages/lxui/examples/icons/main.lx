@@ -51,15 +51,15 @@ fn main() {
     assert(!has_icon("user.png"))
     let mut check_paths = 0usize
     match icon_paths("check") {
-        Option::Some(ps) => {
+        Some(ps) => {
             check_paths = ps.len()
         }
-        Option::None => {}
+        None => {}
     }
     let mut unknown_none = false
     match icon_paths("nope") {
-        Option::Some(ps) => {}
-        Option::None => {
+        Some(ps) => {}
+        None => {
             unknown_none = true
         }
     }

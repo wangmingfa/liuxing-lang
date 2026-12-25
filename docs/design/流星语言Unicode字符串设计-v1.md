@@ -54,7 +54,7 @@ $ ./target/debug/lx run /tmp/u1.lx
 error: `cc` 编译失败（退出码 Some(1)）
 ```
 
-lexer 侧其实是好的——`char_lit()`（`lexer.rs:695`）用 `next_char()` 读**完整 UTF-8 字符**，`value: Option<char>` 装的是真 Rust `char`。问题只出在 codegen 把 32 位码点往 8 位类型里塞。
+lexer 侧其实是好的——`char_lit()`（`lexer.rs:695`）用 `next_char()` 读**完整 UTF-8 字符**，`value: char?` 装的是真 Rust `char`。问题只出在 codegen 把 32 位码点往 8 位类型里塞。
 
 ### 2.2 字符串全按字节
 
@@ -208,8 +208,8 @@ error[LX0235]: 不能从 u32 转换到 str
 **补充**：为码点访问提供显式 API，把 O(n) 摆在名字上：
 
 ```lx no-run
-s.char_at(i: usize): Option<char>   // 第 i 个码点；越界 None
-s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
+s.char_at(i: usize): char?   // 第 i 个码点；越界 None
+s.byte_at(i: usize): u8?     // 等价于 get，只是名字更明确
 ```
 
 `char_at` 的 O(n) 由名字和文档一起说明，不做隐式加速（不加索引缓存）。
@@ -299,8 +299,8 @@ s.byte_at(i: usize): Option<u8>     // 等价于 get，只是名字更明确
 | `s.chars()` | `Vec<u32>` | `Vec<char>` |
 | `s.to_bytes()` | `Vec<u32>` | `Vec<u8>` |
 | `str::from_chars(cs)` | 不存在 | `Vec<char>` → `str`（UTF-8 编码） |
-| `s.char_at(i)` | 不存在 | `Option<char>`，O(n) |
-| `s.byte_at(i)` | 不存在 | `Option<u8>`，O(1) |
+| `s.char_at(i)` | 不存在 | `char?`，O(n) |
+| `s.byte_at(i)` | 不存在 | `u8?`，O(1) |
 | `trim*` 空白集 | 4 个 ASCII | Unicode White_Space 25 个码点（11 条判定） |
 | `to_upper`/`to_lower` | 仅 ASCII | 简单大小写映射 1329 条区间（`ß` 保持原样） |
 | `split("")` | 整串一段 | 按码点切（对齐 Rust） |

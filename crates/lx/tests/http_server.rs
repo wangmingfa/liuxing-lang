@@ -226,8 +226,8 @@ fn logReq(req: &HttpServerRequest) {{
         line = line + " body=" + req.text()
     }}
     match req.header("x-test") {{
-        Option::Some(hv) => {{ line = line + " xtest=" + hv }},
-        Option::None => {{}},
+        Some(hv) => {{ line = line + " xtest=" + hv }},
+        None => {{}},
     }}
     println(line)
 }}
@@ -236,8 +236,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr1 = conn.recv_request().await
     let rv1 = rr1?
     let req1: HttpServerRequest = match rv1 {{
-        Option::Some(x1) => x1,
-        Option::None => {{
+        Some(x1) => x1,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -250,8 +250,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr2 = conn.recv_request().await
     let rv2 = rr2?
     let req2: HttpServerRequest = match rv2 {{
-        Option::Some(x2) => x2,
-        Option::None => {{
+        Some(x2) => x2,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -264,8 +264,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr3 = conn.recv_request().await
     let rv3 = rr3?
     let req3: HttpServerRequest = match rv3 {{
-        Option::Some(x3) => x3,
-        Option::None => {{
+        Some(x3) => x3,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -278,8 +278,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr4 = conn.recv_request().await
     let rv4 = rr4?
     let req4: HttpServerRequest = match rv4 {{
-        Option::Some(x4) => x4,
-        Option::None => {{
+        Some(x4) => x4,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -292,8 +292,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr5 = conn.recv_request().await
     let rv5 = rr5?
     let req5: HttpServerRequest = match rv5 {{
-        Option::Some(x5) => x5,
-        Option::None => {{
+        Some(x5) => x5,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -306,8 +306,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr6 = conn.recv_request().await
     let rv6 = rr6?
     let req6: HttpServerRequest = match rv6 {{
-        Option::Some(x6) => x6,
-        Option::None => {{
+        Some(x6) => x6,
+        None => {{
             println("unexpected-none")
             return Result::Ok(())
         }},
@@ -320,8 +320,8 @@ async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
     let rr7 = conn.recv_request().await
     let rv7 = rr7?
     match rv7 {{
-        Option::Some(x7) => println("unexpected-after-close"),
-        Option::None => println("recv-none"),
+        Some(x7) => println("unexpected-after-close"),
+        None => println("recv-none"),
     }}
     let qr = conn.quiesce().await
     qr?
@@ -334,8 +334,8 @@ async fn runHttp10(conn: &mut HttpServerConn): Result<(), str> {{
     let rr = conn.recv_request().await
     let rv = rr?
     let req: HttpServerRequest = match rv {{
-        Option::Some(x) => x,
-        Option::None => {{
+        Some(x) => x,
+        None => {{
             println("unexpected-http10")
             return Result::Ok(())
         }},
@@ -347,8 +347,8 @@ async fn runHttp10(conn: &mut HttpServerConn): Result<(), str> {{
     let rr2 = conn.recv_request().await
     let rv2 = rr2?
     match rv2 {{
-        Option::Some(x2) => println("unexpected-http10-after-close"),
-        Option::None => println("http10-none"),
+        Some(x2) => println("unexpected-http10-after-close"),
+        None => println("http10-none"),
     }}
     let qr = conn.quiesce().await
     qr?
@@ -475,8 +475,8 @@ async fn handleErr(listener: &mut HttpListener): Result<(), str> {{
     defer conn.close()
     let rr = conn.recv_request().await
     match rr {{
-        Result::Ok(Option::Some(req)) => println("ok " + req.target),
-        Result::Ok(Option::None) => println("eof"),
+        Result::Ok(Some(req)) => println("ok " + req.target),
+        Result::Ok(None) => println("eof"),
         Result::Err(e) => println("err " + e),
     }}
     let qr = conn.quiesce().await
@@ -627,8 +627,8 @@ async fn serve(): Result<(), str> {{
     let rr1 = c1.recv_request().await
     let rv1 = rr1?
     let req1: HttpServerRequest = match rv1 {{
-        Option::Some(x1) => x1,
-        Option::None => {{
+        Some(x1) => x1,
+        None => {{
             println("unexpected-get")
             return Result::Ok(())
         }},
@@ -661,8 +661,8 @@ async fn serve(): Result<(), str> {{
     let rr2 = c2.recv_request().await
     let rv2 = rr2?
     let req2: HttpServerRequest = match rv2 {{
-        Option::Some(x2) => x2,
-        Option::None => {{
+        Some(x2) => x2,
+        None => {{
             println("unexpected-mtls")
             return Result::Ok(())
         }},

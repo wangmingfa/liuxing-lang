@@ -99,8 +99,8 @@ async fn serve(cert: str, key: str, ca: str): Result<(), str> {
     let rr = conn.recv_request().await
     let rv = rr?
     let req: HttpServerRequest = match rv {
-        Option::Some(x) => x,
-        Option::None => {
+        Some(x) => x,
+        None => {
             println("connection closed before request")
             return Result::Ok(())
         },

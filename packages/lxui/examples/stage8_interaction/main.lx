@@ -418,42 +418,42 @@ fn main() {
 
     // 28. 锚定覆盖层跟随程序滚动与滚轮滑行，间隙不变。
     let mut af = new_anchor_follow_state(8.0)
-    af.frame(Option::None, 0.0)
+    af.frame(None, 0.0)
     let gap = af.hint_y() - af.button_y()
     check(gap == 8.0, "gap 8")
-    af.frame(Option::Some(32.0), 0.0)
+    af.frame(Some(32.0), 0.0)
     check(af.button_y() == 168.0 && af.hint_y() - af.button_y() == gap, "programmatic scroll keeps gap")
-    af.frame(Option::None, 80.0)
+    af.frame(None, 80.0)
     check(af.button_y() == 88.0 && af.hint_y() - af.button_y() == gap, "wheel keeps gap")
     let _ = af.repaint()
     let mut afd = new_anchor_follow_state(11.0)
-    afd.frame(Option::None, 0.0)
+    afd.frame(None, 0.0)
     check(afd.gap() == 11.0 && afd.hint_y() - afd.button_y() == 11.0, "derived gap 11")
 
     // 29. 滚轮越过边缘时锚定覆盖层不动，每帧仍只构建一次。
     let mut edge = new_anchor_follow_state(8.0)
-    edge.frame(Option::Some(24.0), 0.0)
-    edge.frame(Option::Some(0.0), 0.0)
-    edge.frame(Option::None, 0.0)
+    edge.frame(Some(24.0), 0.0)
+    edge.frame(Some(0.0), 0.0)
+    edge.frame(None, 0.0)
     let edge_button = edge.button_y()
     let edge_hint = edge.hint_y()
     let mut e = 0i64
     while e < 8i64 {
         let builds = edge.builds()
-        edge.frame(Option::None, -40.0)
+        edge.frame(None, -40.0)
         check(edge.button_y() == edge_button && edge.hint_y() == edge_hint, "top edge stays put")
         check(edge.builds() == builds + 1i64, "one build at top edge")
         e = e + 1i64
     }
     let mut edge2 = new_anchor_follow_state(8.0)
-    edge2.frame(Option::Some(1000.0), 0.0)
-    edge2.frame(Option::None, 0.0)
+    edge2.frame(Some(1000.0), 0.0)
+    edge2.frame(None, 0.0)
     let bot_button = edge2.button_y()
     let bot_hint = edge2.hint_y()
     let mut e2 = 0i64
     while e2 < 8i64 {
         let builds = edge2.builds()
-        edge2.frame(Option::None, 40.0)
+        edge2.frame(None, 40.0)
         check(edge2.button_y() == bot_button && edge2.hint_y() == bot_hint, "bottom edge stays put")
         check(edge2.builds() == builds + 1i64, "one build at bottom edge")
         e2 = e2 + 1i64

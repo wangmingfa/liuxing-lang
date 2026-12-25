@@ -68,11 +68,11 @@ fn main() {
 
     // ---- 与 match 配合（Option 直接解）----
     match v.iter().nth(2) {
-        Option::Some(x) => println(x), // 30
-        Option::None => println(-1),
+        Some(x) => println(x), // 30
+        None => println(-1),
     }
     match v.iter().nth(9) {
-        Option::Some(x) => println(x),
-        Option::None => println(-1), // -1
+        Some(x) => println(x),
+        None => println(-1), // -1
     }
 }

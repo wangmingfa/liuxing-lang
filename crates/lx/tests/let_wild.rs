@@ -41,7 +41,7 @@ fn check(name: &str, src: &str) -> (bool, String) {
 }
 
 const RESULT_FN: &str = "fn may_fail(): Result<i32, str> {\n    Result::Ok(1)\n}\n";
-const OPTION_FN: &str = "fn maybe(): Option<i32> {\n    Option::Some(2)\n}\n";
+const OPTION_FN: &str = "fn maybe(): i32? {\n    Some(2)\n}\n";
 
 #[test]
 fn let_wild_runs_and_keeps_side_effects() {
@@ -76,7 +76,10 @@ fn dropped_option_warns() {
     let (ok, err) = check("drop-option", &src);
     assert!(ok, "告警不该阻断编译：\n{err}");
     assert!(err.contains("W0121"), "期望 W0121，实际：\n{err}");
-    assert!(err.contains("`Option`"), "消息应点明 Option：\n{err}");
+    assert!(
+        err.contains("可选值 `T?`"),
+        "消息应点明可选值 `T?`：\n{err}"
+    );
 }
 
 #[test]

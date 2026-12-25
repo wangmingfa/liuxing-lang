@@ -51,18 +51,18 @@ pub fn dimensions(data: &[u8]): (i64, i64) {
 }
 
 /// 解码 BMP 为预乘 RGBA8 位图。
-pub fn decode(data: &[u8]): Option<Bitmap> {
+pub fn decode(data: &[u8]): Bitmap? {
     if !is_bmp(data) || data.len() < 54usize {
-        return Option::None
+        return None
     }
     let dims = dimensions(data)
     if dims.0 <= 0i64 || dims.1 <= 0i64 {
-        return Option::None
+        return None
     }
     let width = dims.0 as i32
     let height = dims.1 as i32
     if (width as i64) * (height as i64) > 67108864i64 {
-        return Option::None
+        return None
     }
     let offset = le32(data, 10usize)
     let dib = le32(data, 14usize)
@@ -74,19 +74,19 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         height_signed = -height_signed
     }
     if bpp != 8i32 && bpp != 24i32 && bpp != 32i32 {
-        return Option::None
+        return None
     }
     if compression != 0i64 && !(bpp == 32i32 && compression == 3i64) {
-        return Option::None
+        return None
     }
     if offset < 14i64 + dib || offset >= data.len() as i64 {
-        return Option::None
+        return None
     }
     let bytes_pp = (bpp / 8i32) as usize
     let row_stride = (((width as i64) * (bpp as i64) + 31i64) / 32i64) * 4i64
     let need = offset + row_stride * (height as i64)
     if need > data.len() as i64 {
-        return Option::None
+        return None
     }
     let mut palette: Vec<u8> = Vec::new()
     if bpp == 8i32 {
@@ -104,7 +104,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             pi = pi + 1i64
         }
         if palette.len() < 3usize {
-            return Option::None
+            return None
         }
     }
     let mut bmp = Bitmap::new(width, height)
@@ -121,7 +121,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             if bpp == 8i32 {
                 let idx = data[row_base + x as usize] as usize
                 if idx * 3usize + 2usize >= palette.len() {
-                    return Option::None
+                    return None
                 }
                 b = palette[idx * 3usize]
                 g = palette[idx * 3usize + 1usize]
@@ -143,5 +143,5 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         }
         y = y + 1i32
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }

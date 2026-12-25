@@ -99,21 +99,21 @@ fn check_find_replace() {
     assert(count_matches(doc.text(), "fn") == 3)
     assert(find_all(doc.text(), "fn").len() == 3)
     match doc.find_next("fn", Position::new(0, 0)) {
-        Option::Some(sel) => {
+        Some(sel) => {
             assert(sel.start().line == 0 && sel.start().col == 0)
             assert(sel.end().line == 0 && sel.end().col == 2)
         },
-        Option::None => panic("first find failed"),
+        None => panic("first find failed"),
     }
     match doc.find_next("fn", Position::new(0, 1)) {
-        Option::Some(sel) => {
+        Some(sel) => {
             assert(sel.start().line == 1 && sel.start().col == 0)
         },
-        Option::None => panic("second find failed"),
+        None => panic("second find failed"),
     }
     match doc.find_next("zzz", Position::new(0, 0)) {
-        Option::Some(_) => panic("unexpected match"),
-        Option::None => {},
+        Some(_) => panic("unexpected match"),
+        None => {},
     }
     assert(doc.replace_all("fn", "func") == 3)
     assert(doc.text() == "func a\nfunc b\n// func")

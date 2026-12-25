@@ -138,60 +138,60 @@ fn find_attr(tag: str, key: str): str {
     return ""
 }
 
-fn parse_color(s: str): Option<Color> {
+fn parse_color(s: str): Color? {
     let t = s.trim().to_lower()
     if t.len() == 0usize || t == "none" || t == "transparent" {
-        return Option::None
+        return None
     }
     if t[0] == 35u8 {
         if t.len() == 7usize {
             let r = hex_pair(t[1usize], t[2usize])
             let g = hex_pair(t[3usize], t[4usize])
             let b = hex_pair(t[5usize], t[6usize])
-            return Option::Some(Color::from_u8(r, g, b, 255u8))
+            return Some(Color::from_u8(r, g, b, 255u8))
         }
         if t.len() == 4usize {
             let r = hex_digit(t[1usize]) * 17u8
             let g = hex_digit(t[2usize]) * 17u8
             let b = hex_digit(t[3usize]) * 17u8
-            return Option::Some(Color::from_u8(r, g, b, 255u8))
+            return Some(Color::from_u8(r, g, b, 255u8))
         }
-        return Option::None
+        return None
     }
     if t == "black" {
-        return Option::Some(Color::from_u8(0u8, 0u8, 0u8, 255u8))
+        return Some(Color::from_u8(0u8, 0u8, 0u8, 255u8))
     }
     if t == "white" {
-        return Option::Some(Color::from_u8(255u8, 255u8, 255u8, 255u8))
+        return Some(Color::from_u8(255u8, 255u8, 255u8, 255u8))
     }
     if t == "red" {
-        return Option::Some(Color::from_u8(255u8, 0u8, 0u8, 255u8))
+        return Some(Color::from_u8(255u8, 0u8, 0u8, 255u8))
     }
     if t == "green" {
-        return Option::Some(Color::from_u8(0u8, 128u8, 0u8, 255u8))
+        return Some(Color::from_u8(0u8, 128u8, 0u8, 255u8))
     }
     if t == "lime" {
-        return Option::Some(Color::from_u8(0u8, 255u8, 0u8, 255u8))
+        return Some(Color::from_u8(0u8, 255u8, 0u8, 255u8))
     }
     if t == "blue" {
-        return Option::Some(Color::from_u8(0u8, 0u8, 255u8, 255u8))
+        return Some(Color::from_u8(0u8, 0u8, 255u8, 255u8))
     }
     if t == "yellow" {
-        return Option::Some(Color::from_u8(255u8, 255u8, 0u8, 255u8))
+        return Some(Color::from_u8(255u8, 255u8, 0u8, 255u8))
     }
     if t == "cyan" || t == "aqua" {
-        return Option::Some(Color::from_u8(0u8, 255u8, 255u8, 255u8))
+        return Some(Color::from_u8(0u8, 255u8, 255u8, 255u8))
     }
     if t == "magenta" || t == "fuchsia" {
-        return Option::Some(Color::from_u8(255u8, 0u8, 255u8, 255u8))
+        return Some(Color::from_u8(255u8, 0u8, 255u8, 255u8))
     }
     if t == "gray" || t == "grey" {
-        return Option::Some(Color::from_u8(128u8, 128u8, 128u8, 255u8))
+        return Some(Color::from_u8(128u8, 128u8, 128u8, 255u8))
     }
     if t == "orange" {
-        return Option::Some(Color::from_u8(255u8, 165u8, 0u8, 255u8))
+        return Some(Color::from_u8(255u8, 165u8, 0u8, 255u8))
     }
-    return Option::None
+    return None
 }
 
 fn hex_digit(b: u8): u8 {
@@ -789,10 +789,10 @@ fn parse_gradients(text: str): Vec<SvgGradient> {
                 }
             }
             match parse_color(c_s) {
-                Option::Some(c) => {
+                Some(c) => {
                     stops.push(SvgStop { offset: off, color: c })
                 }
-                Option::None => {}
+                None => {}
             }
             sf = sgt + 1usize
         }
@@ -1078,7 +1078,7 @@ fn blur_bitmap(src: &Bitmap, sigma: f32): Bitmap {
     return out
 }
 
-fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option<Color>, stroke_col: Option<Color>, fill_grad: i32, grads: &Vec<SvgGradient>, sw: f32) {
+fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Color?, stroke_col: Color?, fill_grad: i32, grads: &Vec<SvgGradient>, sw: f32) {
     if name == "rect" {
         let x = parse_num(find_attr(xattr, "x"))
         let y = parse_num(find_attr(xattr, "y"))
@@ -1090,17 +1090,17 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
             fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
         } else {
             match fill_col {
-                Option::Some(c) => {
+                Some(c) => {
                     let mut p = rect_path(t, x, y, w, h)
                     p.close()
                     fill_path(&mut * bmp, &p, c)
                 }
-                Option::None => {}
+                None => {}
             }
         }
         match stroke_col {
-            Option::Some(c) => stroke_rect(t, &mut * bmp, x, y, w, h, sw, c),
-            Option::None => {}
+            Some(c) => stroke_rect(t, &mut * bmp, x, y, w, h, sw, c),
+            None => {}
         }
     } else if name == "circle" {
         let cx = parse_num(find_attr(xattr, "cx"))
@@ -1112,17 +1112,17 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
             fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
         } else {
             match fill_col {
-                Option::Some(c) => {
+                Some(c) => {
                     let mut p = ellipse_path(t, cx, cy, r, r)
                     p.close()
                     fill_path(&mut * bmp, &p, c)
                 }
-                Option::None => {}
+                None => {}
             }
         }
         match stroke_col {
-            Option::Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, r, r, sw, c),
-            Option::None => {}
+            Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, r, r, sw, c),
+            None => {}
         }
     } else if name == "ellipse" {
         let cx = parse_num(find_attr(xattr, "cx"))
@@ -1135,25 +1135,25 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
             fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
         } else {
             match fill_col {
-                Option::Some(c) => {
+                Some(c) => {
                     let mut p = ellipse_path(t, cx, cy, rx, ry)
                     p.close()
                     fill_path(&mut * bmp, &p, c)
                 }
-                Option::None => {}
+                None => {}
             }
         }
         match stroke_col {
-            Option::Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, rx, ry, sw, c),
-            Option::None => {}
+            Some(c) => circle_stroke_points(t, &mut * bmp, cx, cy, rx, ry, sw, c),
+            None => {}
         }
     } else if name == "line" {
         let mut pts: Vec<(f32, f32)> = Vec::new()
         pts.push((parse_num(find_attr(xattr, "x1")), parse_num(find_attr(xattr, "y1"))))
         pts.push((parse_num(find_attr(xattr, "x2")), parse_num(find_attr(xattr, "y2"))))
         match stroke_col {
-            Option::Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
-            Option::None => {}
+            Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
+            None => {}
         }
     } else if name == "polyline" || name == "polygon" {
         let mut pts = parse_points(find_attr(xattr, "points"))
@@ -1176,7 +1176,7 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
                 fill_path_gradient(&mut * bmp, &mut p, &grads[fill_grad as usize], t)
             } else {
                 match fill_col {
-                    Option::Some(c) => {
+                    Some(c) => {
                         let mut p = Path::new()
                         p.move_to(pts[0].0, pts[0].1)
                         let mut pi = 1usize
@@ -1187,13 +1187,13 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
                         p.close()
                         fill_path(&mut * bmp, &p, c)
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
         match stroke_col {
-            Option::Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
-            Option::None => {}
+            Some(c) => stroke_points(t, &mut * bmp, &pts, sw, c),
+            None => {}
         }
     } else if name == "path" {
         let d = find_attr(xattr, "d")
@@ -1204,8 +1204,8 @@ fn paint_shape(bmp: &mut Bitmap, name: str, t: &Xf, xattr: str, fill_col: Option
         } else {
             p.close()
             match fill_col {
-                Option::Some(c) => fill_path(&mut * bmp, &p, c),
-                Option::None => {}
+                Some(c) => fill_path(&mut * bmp, &p, c),
+                None => {}
             }
         }
     }
@@ -1289,14 +1289,14 @@ fn svg_parse_url_ref(s: str): str {
     return low[hs..he]
 }
 
-fn svg_find_by_id(text: str, id: str): Option<SvgElemRef> {
-    if id.len() == 0usize { return Option::None }
+fn svg_find_by_id(text: str, id: str): SvgElemRef? {
+    if id.len() == 0usize { return None }
     let mut i = 0usize
     while i < text.len() {
         if text[i] == 60u8 {
             if i + 3usize < text.len() && text[i + 1usize] == 33u8 && text[i + 2usize] == 45u8 && text[i + 3usize] == 45u8 {
                 let ce = svg_find(text, "-->", i + 4usize)
-                if ce < 0i64 { return Option::None }
+                if ce < 0i64 { return None }
                 i = (ce as usize) + 3usize
                 continue
             }
@@ -1310,10 +1310,10 @@ fn svg_find_by_id(text: str, id: str): Option<SvgElemRef> {
                     let nm = svg_tag_name(t)
                     let self_close = t[t.len() - 1usize] == 47u8
                     if self_close || nm == "rect" || nm == "circle" || nm == "ellipse" || nm == "line" || nm == "polyline" || nm == "polygon" || nm == "path" || nm == "image" {
-                        return Option::Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: j + 1usize, after: j + 1usize })
+                        return Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: j + 1usize, after: j + 1usize })
                     }
                     let close = svg_matching_close(text, nm, j + 1usize)
-                    return Option::Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: close, after: svg_close_end(text, close) })
+                    return Some(SvgElemRef { name: nm, tag: t, body_start: j + 1usize, body_end: close, after: svg_close_end(text, close) })
                 }
             }
             i = j + 1usize
@@ -1321,7 +1321,7 @@ fn svg_find_by_id(text: str, id: str): Option<SvgElemRef> {
             i = i + 1usize
         }
     }
-    return Option::None
+    return None
 }
 
 fn svg_shift_xf(base: &Xf, dx: f32, dy: f32): Xf {
@@ -1400,20 +1400,20 @@ fn svg_apply_filter(mut layer: Bitmap, f: &SvgFilterDef, scale: f32): Bitmap {
     return layer
 }
 
-fn svg_render_mask(text: str, ref_id: str, w: i32, h: i32, base: &Xf, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, scale: f32, force_white: bool, depth: i32): Option<Bitmap> {
-    if ref_id.len() == 0usize { return Option::None }
+fn svg_render_mask(text: str, ref_id: str, w: i32, h: i32, base: &Xf, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, scale: f32, force_white: bool, depth: i32): Bitmap? {
+    if ref_id.len() == 0usize { return None }
     match svg_find_by_id(text, ref_id) {
-        Option::Some(e) => {
+        Some(e) => {
             let mut mb = Bitmap::new(w, h)
             let mut cnt = 0i32
             paint_svg_range(&mut mb, text, e.body_start, e.body_end, base, grads, filters, scale, depth + 1i32, &mut cnt, 512i32, force_white)
-            return Option::Some(mb)
+            return Some(mb)
         }
-        Option::None => { return Option::None }
+        None => { return None }
     }
 }
 
-fn svg_paint_shape_eff(bmp: &mut Bitmap, text: str, name: str, cur: &Xf, t: str, fill_col: Option<Color>, stroke_col: Option<Color>, fill_grad: i32, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, sw: f32, scale: f32, depth: i32): bool {
+fn svg_paint_shape_eff(bmp: &mut Bitmap, text: str, name: str, cur: &Xf, t: str, fill_col: Color?, stroke_col: Color?, fill_grad: i32, grads: &Vec<SvgGradient>, filters: &Vec<SvgFilterDef>, sw: f32, scale: f32, depth: i32): bool {
     let clip_id = svg_parse_url_ref(find_attr(t, "clip-path"))
     let mask_id = svg_parse_url_ref(find_attr(t, "mask"))
     let fref = filter_for_ref(find_attr(t, "filter"), filters)
@@ -1425,14 +1425,14 @@ fn svg_paint_shape_eff(bmp: &mut Bitmap, text: str, name: str, cur: &Xf, t: str,
     paint_shape(&mut layer, name, cur, t, fill_col, stroke_col, fill_grad, grads, sw)
     if clip_id.len() > 0usize {
         match svg_render_mask(text, clip_id, bmp.width, bmp.height, cur, grads, filters, scale, true, depth) {
-            Option::Some(cm) => svg_apply_mask(&mut layer, &cm),
-            Option::None => {}
+            Some(cm) => svg_apply_mask(&mut layer, &cm),
+            None => {}
         }
     }
     if mask_id.len() > 0usize {
         match svg_render_mask(text, mask_id, bmp.width, bmp.height, cur, grads, filters, scale, false, depth) {
-            Option::Some(mm) => svg_apply_mask(&mut layer, &mm),
-            Option::None => {}
+            Some(mm) => svg_apply_mask(&mut layer, &mm),
+            None => {}
         }
     }
     if fref >= 0i32 && fref < filters.len() as i32 {
@@ -1490,14 +1490,14 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                     *count = *count + sub
                     if clip_id.len() > 0usize {
                         match svg_render_mask(text, clip_id, bmp.width, bmp.height, &cur, grads, filters, scale_avg, true, depth) {
-                            Option::Some(cm) => svg_apply_mask(&mut layer, &cm),
-                            Option::None => {}
+                            Some(cm) => svg_apply_mask(&mut layer, &cm),
+                            None => {}
                         }
                     }
                     if mask_id.len() > 0usize {
                         match svg_render_mask(text, mask_id, bmp.width, bmp.height, &cur, grads, filters, scale_avg, false, depth) {
-                            Option::Some(mm) => svg_apply_mask(&mut layer, &mm),
-                            Option::None => {}
+                            Some(mm) => svg_apply_mask(&mut layer, &mm),
+                            None => {}
                         }
                     }
                     let mut fop = op
@@ -1528,7 +1528,7 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                 let uy = parse_num(find_attr(t, "y"))
                 let curu = svg_shift_xf(&cur, ux, uy)
                 match svg_find_by_id(text, uid) {
-                    Option::Some(target) => {
+                    Some(target) => {
                         let tname = target.name
                         if tname == "rect" || tname == "circle" || tname == "ellipse" || tname == "line" || tname == "polyline" || tname == "polygon" || tname == "path" || tname == "image" {
                             let ttag = target.tag
@@ -1541,10 +1541,10 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                             let mut fc = parse_color(f_s)
                             if f_s.len() == 0usize { fc = parse_color("black") }
                             let fg = if gradient_for_fill(f_s, grads) >= 0i32 { gradient_for_fill(f_s, grads) } else { gradient_for_fill(find_attr(t, "fill"), grads) }
-                            if fg >= 0i32 { fc = Option::None }
+                            if fg >= 0i32 { fc = None }
                             let sc = parse_color(s_s)
-                            let fcol = match fc { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
-                            let scol = match sc { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                            let fcol = match fc { Some(c) => Some(alpha_color(c, op)), None => None }
+                            let scol = match sc { Some(c) => Some(alpha_color(c, op)), None => None }
                             let mut sw = parse_num(find_attr(ttag, "stroke-width"))
                             if sw <= 0.0f32 { sw = parse_num(find_attr(t, "stroke-width")) }
                             if sw <= 0.0f32 { sw = 1.0f32 }
@@ -1560,7 +1560,7 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                             paint_svg_range(bmp, text, target.body_start, target.body_end, &tcur, grads, filters, scale_avg, depth + 1i32, count, limit, force_white)
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
                 continue
             }
@@ -1582,7 +1582,7 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                     let fill_s = find_attr(t, "fill")
                     let mut tc = parse_color(fill_s)
                     if fill_s.len() == 0usize { tc = parse_color("black") }
-                    let col = match tc { Option::Some(c) => alpha_color(c, op), Option::None => Color::black() }
+                    let col = match tc { Some(c) => alpha_color(c, op), None => Color::black() }
                     let mut c2 = col
                     if force_white { c2 = Color::white() }
                     let p = xf_apply(&cur, tx, ty)
@@ -1602,17 +1602,17 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
                 let mut fill_opt = parse_color(fill_s)
                 if fill_s.len() == 0usize { fill_opt = parse_color("black") }
                 let fill_grad = gradient_for_fill(fill_s, grads)
-                if fill_grad >= 0i32 { fill_opt = Option::None }
+                if fill_grad >= 0i32 { fill_opt = None }
                 let stroke_opt = parse_color(stroke_s)
                 let mut sw = parse_num(find_attr(t, "stroke-width"))
                 if sw <= 0.0f32 { sw = 1.0f32 }
                 sw = sw * scale_avg
-                let mut fill_col = match fill_opt { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
-                let mut stroke_col = match stroke_opt { Option::Some(c) => Option::Some(alpha_color(c, op)), Option::None => Option::None }
+                let mut fill_col = match fill_opt { Some(c) => Some(alpha_color(c, op)), None => None }
+                let mut stroke_col = match stroke_opt { Some(c) => Some(alpha_color(c, op)), None => None }
                 let mut fgrad = fill_grad
                 if force_white {
-                    fill_col = Option::Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
-                    stroke_col = Option::Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
+                    fill_col = Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
+                    stroke_col = Some(Color::rgba(1.0f32, 1.0f32, 1.0f32, op))
                     fgrad = -1i32
                 }
                 if svg_paint_shape_eff(bmp, text, name, &cur, t, fill_col, stroke_col, fgrad, grads, filters, sw, scale_avg, depth) {
@@ -1631,10 +1631,10 @@ fn paint_svg_range(bmp: &mut Bitmap, text: str, start: usize, end: usize, base: 
 }
 
 /// 栅格化安全静态 SVG 子集到预乘位图；`max_dim` 限制最长边（<=0 按原尺寸）。
-pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
+pub fn rasterize(text: str, max_dim: i64): Bitmap? {
     let dims = dimensions(text)
     if dims.0 <= 0i64 || dims.1 <= 0i64 {
-        return Option::None
+        return None
     }
     let mut out_w = dims.0
     let mut out_h = dims.1
@@ -1687,7 +1687,7 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
     let sy = (out_h as f32) / vb_h
     let base = Xf { a: sx, b: 0.0f32, c: 0.0f32, d: sy, e: -vb_x * sx, f: -vb_y * sy }
     let scale_avg = (sx + sy) / 2.0f32
-    if scale_avg <= 0.0f32 { return Option::None }
+    if scale_avg <= 0.0f32 { return None }
     let mut bmp = Bitmap::new(out_w as i32, out_h as i32)
     let grads = parse_gradients(text)
     let filters = parse_filters(text)
@@ -1710,5 +1710,5 @@ pub fn rasterize(text: str, max_dim: i64): Option<Bitmap> {
     }
     let end = text.len()
     paint_svg_range(&mut bmp, text, body, end, &base, &grads, &filters, scale_avg, 0i32, &mut count, 512i32, false)
-    return Option::Some(bmp)
+    return Some(bmp)
 }

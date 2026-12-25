@@ -33,15 +33,15 @@ fn take_err(): Result<i32, Token> {
     Result::Ok(v + 1)
 }
 
-fn mk_some(): Option<Token> {
-    Option::Some(Token { id: 3 })
+fn mk_some(): Token? {
+    Some(Token { id: 3 })
 }
 
-fn take_some(): Option<i32> {
+fn take_some(): i32? {
     let o = mk_some()
     let t = o?
     println("got " + to_string(t.id))
-    Option::Some(t.id)
+    Some(t.id)
 }
 
 fn main() {
@@ -54,7 +54,7 @@ fn main() {
         Result::Err(e) => println("err " + to_string(e.id)),
     }
     match take_some() {
-        Option::Some(v) => println(v),
-        Option::None => println(-1),
+        Some(v) => println(v),
+        None => println(-1),
     }
 }

@@ -146,15 +146,15 @@ fn main() {
     let mut g: Map<i32, str> = Map::new()
     g.insert(7, "seven")
     match g.get_key_value(7) {
-        Option::Some(kv) => {
+        Some(kv) => {
             println(*kv.0)
             println(*kv.1)
         }
-        Option::None => println("none"),
+        None => println("none"),
     }
     match g.get_key_value(8) {
-        Option::Some(kv) => println(*kv.0),
-        Option::None => println("none"),
+        Some(kv) => println(*kv.0),
+        None => println("none"),
     }
 
     // 8) entry：or_insert / or_insert_with / and_modify 链式

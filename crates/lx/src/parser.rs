@@ -1295,6 +1295,7 @@ impl Parser<'_, '_> {
                 ty: None,
                 span: start.merge(self.prev_span()),
                 label: false,
+                optional: false,
                 default: None,
             });
         }
@@ -1309,6 +1310,7 @@ impl Parser<'_, '_> {
                     ty: None,
                     span: start.merge(self.prev_span()),
                     label: false,
+                    optional: false,
                     default: None,
                 });
             }
@@ -1321,6 +1323,7 @@ impl Parser<'_, '_> {
                     ty: None,
                     span: start.merge(self.prev_span()),
                     label: false,
+                    optional: false,
                     default: None,
                 });
             }
@@ -1328,18 +1331,56 @@ impl Parser<'_, '_> {
         let is_mut = self.eat(&Tok::Mut);
         let name_span = self.span();
         let name = self.ident("参数名")?;
-        // `name~`：命名参数标签。`~` 必须紧跟在形参名后（新语法，无历史写法冲突）。
-        let label = self.eat(&Tok::Tilde);
-        let ty = if self.eat(&Tok::Colon) {
+        // `name~`：命名参数标签；`name?`：可选命名参数（类型自动是 `T?`，缺省即 None）。
+        let tilde = self.eat(&Tok::Tilde);
+        let optional = if tilde && self.at(&Tok::Question) {
+            self.diags.push(Diag::new(
+                "LX0333",
+                "不能同时写 `~` 和 `?`：可选命名参数写成 `name?: T`，普通命名参数写成 `name~: T`"
+                    .to_string(),
+                name_span,
+            ));
+            self.bump();
+            true
+        } else {
+            self.eat(&Tok::Question)
+        };
+        let label = tilde || optional;
+        let payload_ty = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {
+            if optional {
+                self.diags.push(Diag::new(
+                    "LX0333",
+                    "可选命名参数 `name?: T` 必须写类型；缺省时类型就是 `T?`，实参可省略（值为 None）"
+                        .to_string(),
+                    name_span,
+                ));
+            }
             None
         };
+        let ty = payload_ty.map(|t| {
+            if optional {
+                Type::Path {
+                    path: vec!["Option".to_string()],
+                    args: vec![t],
+                }
+            } else {
+                t
+            }
+        });
         if self.at(&Tok::Eq) {
-            if !label {
+            if optional {
+                self.diags.push(Diag::new(
+                    "LX0333",
+                    "可选命名参数 `name?: T` 不能带默认值：省略实参就是 None；要自定义默认值请写 `name~: T? = 默认值` 或 `name~: T = 默认值`"
+                        .to_string(),
+                    name_span,
+                ));
+            } else if !label {
                 self.diags.push(Diag::new(
                     "LX0343",
-                    "只有命名形参（`name~: T`）才能带默认值；请写成 `name~: T = 默认值`"
+                    "只有命名形参（`name~: T`）或可选命名参数（`name?: T`）才能带默认值"
                         .to_string(),
                     name_span,
                 ));
@@ -1353,6 +1394,7 @@ impl Parser<'_, '_> {
                 ty,
                 span: name_span,
                 label,
+                optional,
                 default: Some(Box::new(default)),
             });
         }
@@ -1363,6 +1405,7 @@ impl Parser<'_, '_> {
             ty,
             span: name_span,
             label,
+            optional,
             default: None,
         })
     }
@@ -1763,6 +1806,14 @@ impl Parser<'_, '_> {
         let start = self.span();
         self.expect(Tok::Use, "`use`")?;
         let path = self.path()?;
+        if path.first().map(String::as_str) == Some("Option") && path.len() >= 2 {
+            self.diags.push(Diag::new(
+                "LX0233",
+                "`use Option::...` 已移除：`Some`/`None` 是预置构造器，无需 `use`（配合 `T?` 类型）"
+                    .to_string(),
+                start.merge(self.prev_span()),
+            ));
+        }
         let alias = if self.eat(&Tok::As) {
             Some(self.ident("别名")?)
         } else {
@@ -2037,10 +2088,7 @@ impl Parser<'_, '_> {
         let base = self.ty_core()?;
         if self.eat(&Tok::Question) {
             if self.at(&Tok::Question) {
-                return self.error(
-                    "LX1006",
-                    "类型位置不能连续叠加 `?`；要写两层请用 `Option<Option<T>>`",
-                );
+                return self.error("LX1006", "类型位置不能连续叠加 `?`；要写两层请用 `(T?)?`");
             }
             return Ok(Type::Path {
                 path: vec!["Option".to_string()],
@@ -2173,8 +2221,17 @@ impl Parser<'_, '_> {
             }
             // 类型位置也允许 `@`/`self::`/`super::` 路径：`let r: @shape::Rect`
             Tok::Ident(_) | Tok::At => {
+                let sp = self.span();
                 let path = self.path()?;
                 let args = self.generic_args()?;
+                let span = sp.merge(self.prev_span());
+                if path.len() == 1 && path[0] == "Option" {
+                    self.diags.push(Diag::new(
+                        "LX0225",
+                        "`Option<T>` 写法已移除，请改写为 `T?`：如 `Option<i32>` → `i32?`、`Option<Option<T>>` → `(T?)?`；内层是引用/函数/元组等复杂类型时加括号（`(&T)?`、`(fn(): T)?`）。`Option` 枚举仍保留，仅供 `T?` 与 `Some`/`None` 内部使用",
+                        span,
+                    ));
+                }
                 Ok(Type::Path { path, args })
             }
             other => {
@@ -2243,6 +2300,20 @@ impl Parser<'_, '_> {
         Ok(segs)
     }
 
+    /// 旧 `Option::Some` / `Option::None` 写法一律报错并给出新写法建议（硬切，不做兼容别名）。
+    fn reject_legacy_option_path(&mut self, path: &Path, span: Span) {
+        if path.first().map(String::as_str) == Some("Option") && path.len() >= 2 {
+            let msg = match path.last().map(String::as_str) {
+                Some("Some") => {
+                    "`Option::Some(...)` 已移除，请直接写 `Some(...)`（配合 `T?` 类型）"
+                }
+                Some("None") => "`Option::None` 已移除，请直接写 `None`（配合 `T?` 类型）",
+                _ => "`Option::...` 已移除，请直接写 `Some(...)` 或 `None`（配合 `T?` 类型）",
+            };
+            self.diags.push(Diag::new("LX0233", msg.to_string(), span));
+        }
+    }
+
     // ---- 表达式 ----------------------------------------------------------
 
     fn cond_expr(&mut self) -> PResult<Expr> {
@@ -2261,7 +2332,24 @@ impl Parser<'_, '_> {
         loop {
             if self.at(&Tok::Or) {
                 self.bump();
-                let block = self.block()?;
+                // 右侧可以是块 `or { … }`，也可以是单个表达式 `or 默认值`。
+                // 按设计稿右结合且惰性：表达式右侧直接调 `expr()` 会把后面的
+                // `or`/`catch` 收进右侧，形成右结合链；块保持既有语义。
+                let block = if self.at(&Tok::LBrace) {
+                    self.block()?
+                } else {
+                    let span = self.span();
+                    let rhs = self.expr()?;
+                    Block {
+                        stmts: vec![Stmt {
+                            kind: StmtKind::Expr {
+                                expr: rhs,
+                                semi: false,
+                            },
+                            span,
+                        }],
+                    }
+                };
                 let span = e.span;
                 e = self.node(
                     ExprKind::OrElse {
@@ -2976,7 +3064,13 @@ impl Parser<'_, '_> {
             }
             Tok::Ident(_) => {
                 let sp = self.span();
-                let path = self.path()?;
+                let mut path = self.path()?;
+                self.reject_legacy_option_path(&path, sp.merge(self.prev_span()));
+                // 裸 `Some` / `None` 是可选值的预置构造器，内部归一成 `Option::Some` / `Option::None`。
+                // 用户自己的 enum 变体同名时仍写 `Enum::Some` / `Enum::None`（或按 scrutinee 短写模式）。
+                if path.len() == 1 && (path[0] == "Some" || path[0] == "None") {
+                    path = vec!["Option".to_string(), path[0].clone()];
+                }
                 // 泛型路径特判：`RawBuf<f32>::zeroed(...)`。只在 `<...>` 后面紧跟
                 // `::` 时才成立；否则回退把 `<` 留给二元比较解析（`a < b`）。
                 if path.len() == 1 && self.at(&Tok::Lt) {
@@ -3845,6 +3939,7 @@ impl Parser<'_, '_> {
             Tok::Ident(_) | Tok::At => {
                 let pspan = self.span();
                 let path = self.path()?;
+                self.reject_legacy_option_path(&path, pspan.merge(self.prev_span()));
                 if self.eat(&Tok::LParen) {
                     let mut fields = Vec::new();
                     let mut rest = false;

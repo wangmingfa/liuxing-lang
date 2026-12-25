@@ -32,7 +32,7 @@ fn shape_score(s: Shape): i32 {
     }
 }
 
-fn opt_or(o: Option<i32>): i32 {
+fn opt_or(o: i32?): i32 {
     if o is Some(v) && v > 3 {
         v * 2
     } else if o is Some(v) {
@@ -76,7 +76,7 @@ fn main() {
     println(shape_score(Shape::Circle(0.5)))
     println(shape_score(Shape::Rect(3, 2)))
     println(shape_score(Shape::Rect(2, 3)))
-    println(opt_or(Option::Some(4)))
-    println(opt_or(Option::Some(2)))
-    println(opt_or(Option::None))
+    println(opt_or(Some(4)))
+    println(opt_or(Some(2)))
+    println(opt_or(None))
 }

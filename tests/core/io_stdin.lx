@@ -5,8 +5,8 @@ fn main() {
     let mut running = true
     while running {
         match read_line() {
-            Option::Some(line) => println(line),
-            Option::None => {
+            Some(line) => println(line),
+            None => {
                 println("eof")
                 running = false
             }

@@ -37,7 +37,7 @@ impl History {
     fn push_typing(&mut self, tx: Transaction, allow_merge: bool) {
         let popped = self.undo_stack.pop()
         match popped {
-            Option::Some(top) => {
+            Some(top) => {
                 let top_n = top.changes.len()
                 let tx_n = tx.changes.len()
                 let mut merged = false
@@ -63,11 +63,11 @@ impl History {
                     self.push_undo(tx)
                 }
             },
-            Option::None => { self.push_undo(tx) }
+            None => { self.push_undo(tx) }
         }
     }
 
-    fn pop_undo(&mut self): Option<Transaction> {
+    fn pop_undo(&mut self): Transaction? {
         return self.undo_stack.pop()
     }
 
@@ -75,7 +75,7 @@ impl History {
         self.redo_stack.push(tx)
     }
 
-    fn pop_redo(&mut self): Option<Transaction> {
+    fn pop_redo(&mut self): Transaction? {
         return self.redo_stack.pop()
     }
 

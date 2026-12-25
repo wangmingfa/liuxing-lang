@@ -63,7 +63,7 @@ fn main() {
     // 8. focusable 状态
     let mut fbtn = Widget::new(Style::default(), Content::Text { text: "Focus", size: 14.0f32, color: Color::black(), wrap: false, line_clamp: 0 }, Vec::new())
     fbtn.focusable = true
-    fbtn.a11y_role = Option::Some(ROLE_BUTTON)
+    fbtn.a11y_role = Some(ROLE_BUTTON)
     let tree = extract_accessibility(&fbtn)
     println(`s=focusable focusable=${tree[0].states.focusable}`)
 }

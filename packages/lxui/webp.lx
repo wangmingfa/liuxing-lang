@@ -411,9 +411,9 @@ fn read_color_cache(b: &mut Bits): usize {
     return 1usize << bits
 }
 
-fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Option<Vec<u32>> {
+fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Vec<u32>? {
     if b.ok == 0i32 || w == 0usize || h == 0usize || w > max_w || h > 1024usize || w * h > 4194304usize {
-        return Option::None
+        return None
     }
     let mut cur_w = w
     let mut trans: Vec<Transform> = Vec::new()
@@ -421,7 +421,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         while true {
             let has_tr = read_bits(&mut * b, 1usize)
             if b.ok == 0i32 {
-                return Option::None
+                return None
             }
             if has_tr == 0u32 {
                 break
@@ -433,10 +433,10 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
                 let tw = (cur_w + bs - 1usize) / bs
                 let th = (h + bs - 1usize) / bs
                 match decode_stream(&mut * b, tw, th, level + 1i32, max_w) {
-                    Option::Some(img) => {
+                    Some(img) => {
                         trans.push(Transform { kind: typ, bits: sb, data: img, tw: tw, th: th, palette: Vec::new() })
                     }
-                    Option::None => { return Option::None }
+                    None => { return None }
                 }
             } else if typ == 2i32 {
                 trans.push(Transform { kind: 2i32, bits: 0i32, data: Vec::new(), tw: 0usize, th: 0usize, palette: Vec::new() })
@@ -444,7 +444,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
                 let size = (read_bits(&mut * b, 8usize) as usize) + 1usize
                 let mut pal: Vec<u32> = Vec::new()
                 match decode_stream(&mut * b, size, 1usize, level + 1i32, max_w) {
-                    Option::Some(img) => {
+                    Some(img) => {
                         let mut prev = 0u32
                         let mut pi = 0usize
                         while pi < img.len() {
@@ -453,7 +453,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
                             pi = pi + 1usize
                         }
                     }
-                    Option::None => { return Option::None }
+                    None => { return None }
                 }
                 let mut wb = 0i32
                 if size <= 2usize {
@@ -470,11 +470,11 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         }
     }
     if b.ok == 0i32 {
-        return Option::None
+        return None
     }
     let cache_size = read_color_cache(&mut * b)
     if b.ok == 0i32 {
-        return Option::None
+        return None
     }
     let mut prefix_bits = 0i32
     let mut entropy: Vec<u32> = Vec::new()
@@ -487,8 +487,8 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
             ent_w = (cur_w + bs - 1usize) / bs
             let ent_h = (h + bs - 1usize) / bs
             match decode_stream(&mut * b, ent_w, ent_h, 1i32, max_w) {
-                Option::Some(e) => { entropy = e },
-                Option::None => { return Option::None }
+                Some(e) => { entropy = e },
+                None => { return None }
             }
         }
     }
@@ -505,7 +505,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         }
         groups = (mx as i32) + 1i32
         if groups > 1024i32 {
-            return Option::None
+            return None
         }
     }
     let mut hs: Vec<Huff> = Vec::new()
@@ -519,7 +519,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         g = g + 1i32
     }
     if b.ok == 0i32 {
-        return Option::None
+        return None
     }
     let cache_bits = if cache_size > 0usize { trailing_bits(cache_size) } else { 0usize }
     let mut cache: Vec<u32> = Vec::new()
@@ -543,11 +543,11 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         }
         let base = (gi * 5i32) as usize
         if base + 4usize >= hs.len() {
-            return Option::None
+            return None
         }
         let s = decode_sym(&mut * b, &hs[base])
         if b.ok == 0i32 {
-            return Option::None
+            return None
         }
         if s < 256i32 {
             let r = decode_sym(&mut * b, &hs[base + 1usize])
@@ -574,7 +574,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
                 dist = dcode - 120i32
             }
             if dist <= 0i32 || (dist as usize) > out.len() {
-                return Option::None
+                return None
             }
             let mut copied = 0usize
             while copied < len && out.len() < total {
@@ -590,7 +590,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         } else {
             let idx = (s - 280i32) as usize
             if idx >= cache_size {
-                return Option::None
+                return None
             }
             let px = cache[idx]
             out.push(px)
@@ -598,7 +598,7 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         }
     }
     if out.len() != total || b.ok == 0i32 {
-        return Option::None
+        return None
     }
     let mut ti = trans.len() as i32 - 1i32
     while ti >= 0i32 {
@@ -612,19 +612,19 @@ fn decode_stream(b: &mut Bits, w: usize, h: usize, level: i32, max_w: usize): Op
         } else {
             let res = apply_indexing(&mut out, cur_w, h, t)
             match res {
-                Option::Some(expanded) => {
+                Some(expanded) => {
                     out = expanded
                     cur_w = cur_w * (1usize << (t.bits as u32))
                     if cur_w > w {
                         cur_w = w
                     }
                 }
-                Option::None => { return Option::None }
+                None => { return None }
             }
         }
         ti = ti - 1i32
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 fn sb_for_wb(wb: i32, packed: usize): i32 {
@@ -868,7 +868,7 @@ fn apply_sub_green(out: &mut Vec<u32>) {
     }
 }
 
-fn apply_indexing(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform): Option<Vec<u32>> {
+fn apply_indexing(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform): Vec<u32>? {
     let wb = t.bits
     let mut expanded: Vec<u32> = Vec::new()
     let mut y = 0usize
@@ -901,19 +901,19 @@ fn apply_indexing(out: &mut Vec<u32>, w: usize, h: usize, t: &Transform): Option
         }
         y = y + 1usize
     }
-    return Option::Some(expanded)
+    return Some(expanded)
 }
 
-fn find_chunk(data: &Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8): Option<(usize, usize)> {
+fn find_chunk(data: &Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8): (usize, usize)? {
     let mut i = 12usize
     while i + 8usize <= data.len() {
         let sz = (data[i + 4usize] as usize) | ((data[i + 5usize] as usize) << 8usize) | ((data[i + 6usize] as usize) << 16usize) | ((data[i + 7usize] as usize) << 24usize)
         if data[i] == c0 && data[i + 1usize] == c1 && data[i + 2usize] == c2 && data[i + 3usize] == c3 {
-            return Option::Some((i + 8usize, sz))
+            return Some((i + 8usize, sz))
         }
         i = i + 8usize + sz + (sz & 1usize)
     }
-    return Option::None
+    return None
 }
 
 /// 动画 WebP 的单帧元数据（ANMF 头；offset/size 指向该帧载荷内首个 VP8/VP8L 子块）。
@@ -988,17 +988,17 @@ pub fn frame_count(data: &Vec<u8>): i64 {
 
 /// 解码静态 VP8L 或动画首帧（首帧为 VP8L 时；有损帧仍交给平台解码器）；
 /// 动画首帧按 ANMF 偏移合成到画布尺寸。
-pub fn decode_first_frame(data: &Vec<u8>): Option<Bitmap> {
-    if !is_webp(data) { return Option::None }
+pub fn decode_first_frame(data: &Vec<u8>): Bitmap? {
+    if !is_webp(data) { return None }
     let fs = frames(data)
     if fs.len() == 0usize { return decode(data) }
     let f = &fs[0]
-    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return Option::None }
+    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return None }
     if data[f.offset] != 86u8 || data[f.offset + 1usize] != 80u8 || data[f.offset + 2usize] != 56u8 || data[f.offset + 3usize] != 76u8 {
-        return Option::None
+        return None
     }
     let start = f.offset + 8usize
-    if start + 5usize > data.len() || data[start] != 47u8 { return Option::None }
+    if start + 5usize > data.len() || data[start] != 47u8 { return None }
     let mut br = new_bits(data, start)
     let _ = read_bits(&mut br, 8usize)
     let w = (read_bits(&mut br, 14usize) as usize) + 1usize
@@ -1006,13 +1006,13 @@ pub fn decode_first_frame(data: &Vec<u8>): Option<Bitmap> {
     let _alpha = read_bits(&mut br, 1usize)
     let ver = read_bits(&mut br, 3usize)
     if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
-        return Option::None
+        return None
     }
     let dims = dimensions(data)
     let cw = if dims.0 > 0i64 { dims.0 as i32 } else { w as i32 }
     let ch = if dims.1 > 0i64 { dims.1 as i32 } else { h as i32 }
     match decode_stream(&mut br, w, h, 0i32, 16384usize) {
-        Option::Some(px) => {
+        Some(px) => {
             let mut bmp = Bitmap::new(cw, ch)
             let mut i = 0usize
             while i < px.len() {
@@ -1029,17 +1029,17 @@ pub fn decode_first_frame(data: &Vec<u8>): Option<Bitmap> {
                 }
                 i = i + 1usize
             }
-            return Option::Some(bmp)
+            return Some(bmp)
         }
-        Option::None => { return Option::None }
+        None => { return None }
     }
 }
 
 /// 是否包含 VP8L 无损块（有损 VP8 / 动画仅元数据可见）。
 pub fn has_lossless(data: &Vec<u8>): bool {
     match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
-        Option::Some(_) => { return true }
-        Option::None => { return false }
+        Some(_) => { return true }
+        None => { return false }
     }
 }
 
@@ -1063,7 +1063,7 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
         return (-1i64, -1i64)
     }
     match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
-        Option::Some(c) => {
+        Some(c) => {
             let start = c.0
             if start + 4usize > data.len() || data[start] != 47u8 {
                 return (-1i64, -1i64)
@@ -1078,9 +1078,9 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
             }
             return (w, h)
         }
-        Option::None => {
+        None => {
             match find_chunk(data, 86u8, 80u8, 56u8, 88u8) {
-                Option::Some(c) => {
+                Some(c) => {
                     let p = c.0
                     if p + 10usize > data.len() {
                         return (-1i64, -1i64)
@@ -1089,9 +1089,9 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
                     let h = 1i64 + (data[p + 7usize] as i64) + ((data[p + 8usize] as i64) << 8i64) + ((data[p + 9usize] as i64) << 16i64)
                     return (w, h)
                 }
-                Option::None => {
+                None => {
                     match find_chunk(data, 86u8, 80u8, 56u8, 32u8) {
-                        Option::Some(c) => {
+                        Some(c) => {
                             let p = c.0
                             if p + 10usize > data.len() || data[p + 3usize] != 157u8 || data[p + 4usize] != 1u8 || data[p + 5usize] != 42u8 {
                                 return (-1i64, -1i64)
@@ -1103,7 +1103,7 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
                             }
                             return (w, h)
                         }
-                        Option::None => { return (-1i64, -1i64) }
+                        None => { return (-1i64, -1i64) }
                     }
                 }
             }
@@ -1112,15 +1112,15 @@ pub fn dimensions(data: &Vec<u8>): (i64, i64) {
 }
 
 /// 解码 VP8L 无损 WebP 为预乘位图；有损 VP8、动画、非法数据返回 None。
-pub fn decode(data: &Vec<u8>): Option<Bitmap> {
+pub fn decode(data: &Vec<u8>): Bitmap? {
     if !is_webp(data) {
-        return Option::None
+        return None
     }
     match find_chunk(data, 86u8, 80u8, 56u8, 76u8) {
-        Option::Some(c) => {
+        Some(c) => {
             let start = c.0
             if start + 5usize > data.len() || data[start] != 47u8 {
-                return Option::None
+                return None
             }
             let mut br = new_bits(data, start)
             let _ = read_bits(&mut br, 8usize)
@@ -1129,10 +1129,10 @@ pub fn decode(data: &Vec<u8>): Option<Bitmap> {
             let _alpha = read_bits(&mut br, 1usize)
             let ver = read_bits(&mut br, 3usize)
             if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
-                return Option::None
+                return None
             }
             match decode_stream(&mut br, w, h, 0i32, 16384usize) {
-                Option::Some(px) => {
+                Some(px) => {
                     let mut bmp = Bitmap::new(w as i32, h as i32)
                     let mut i = 0usize
                     while i < px.len() {
@@ -1145,12 +1145,12 @@ pub fn decode(data: &Vec<u8>): Option<Bitmap> {
                         bmp.set_pixel((i % w) as i32, (i / w) as i32, c)
                         i = i + 1usize
                     }
-                    return Option::Some(bmp)
+                    return Some(bmp)
                 }
-                Option::None => { return Option::None }
+                None => { return None }
             }
         }
-        Option::None => { return Option::None }
+        None => { return None }
     }
 }
 
@@ -1163,11 +1163,11 @@ fn le32_push(out: &mut Vec<u8>, v: usize) {
 
 /// 把动画中第 `idx` 帧的 VP8/VP8L(+ALPH) 子块重新封装成静态 WebP RIFF，
 /// 供平台图像解码器（如 ImageIO）逐帧解码有损/无损动画。
-pub fn frame_container(data: &Vec<u8>, idx: usize): Option<Vec<u8>> {
+pub fn frame_container(data: &Vec<u8>, idx: usize): Vec<u8>? {
     let fs = frames(data)
-    if idx >= fs.len() { return Option::None }
+    if idx >= fs.len() { return None }
     let f = &fs[idx]
-    if f.size == 0usize || f.end <= f.offset || f.end > data.len() { return Option::None }
+    if f.size == 0usize || f.end <= f.offset || f.end > data.len() { return None }
     let mut chunks: Vec<u8> = Vec::new()
     let mut i = f.offset
     while i + 8usize <= f.end {
@@ -1181,7 +1181,7 @@ pub fn frame_container(data: &Vec<u8>, idx: usize): Option<Vec<u8>> {
         }
         i = i + total
     }
-    if chunks.len() == 0usize { return Option::None }
+    if chunks.len() == 0usize { return None }
     let mut out: Vec<u8> = Vec::new()
     out.push(82u8); out.push(73u8); out.push(70u8); out.push(70u8)
     le32_push(&mut out, 4usize + chunks.len())
@@ -1191,16 +1191,16 @@ pub fn frame_container(data: &Vec<u8>, idx: usize): Option<Vec<u8>> {
         out.push(chunks[ci])
         ci = ci + 1usize
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
-fn decode_vp8l_frame(data: &Vec<u8>, f: &WebpFrame): Option<Vec<u32>> {
-    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return Option::None }
+fn decode_vp8l_frame(data: &Vec<u8>, f: &WebpFrame): Vec<u32>? {
+    if f.size == 0usize || f.offset + 8usize + f.size > data.len() { return None }
     if data[f.offset] != 86u8 || data[f.offset + 1usize] != 80u8 || data[f.offset + 2usize] != 56u8 || data[f.offset + 3usize] != 76u8 {
-        return Option::None
+        return None
     }
     let start = f.offset + 8usize
-    if start + 5usize > data.len() || data[start] != 47u8 { return Option::None }
+    if start + 5usize > data.len() || data[start] != 47u8 { return None }
     let mut br = new_bits(data, start)
     let _ = read_bits(&mut br, 8usize)
     let w = (read_bits(&mut br, 14usize) as usize) + 1usize
@@ -1208,7 +1208,7 @@ fn decode_vp8l_frame(data: &Vec<u8>, f: &WebpFrame): Option<Vec<u32>> {
     let _alpha = read_bits(&mut br, 1usize)
     let ver = read_bits(&mut br, 3usize)
     if ver != 0u32 || br.ok == 0i32 || w == 0usize || h == 0usize || w > 16384usize || h > 16384usize {
-        return Option::None
+        return None
     }
     return decode_stream(&mut br, w, h, 0i32, 16384usize)
 }
@@ -1270,12 +1270,12 @@ fn draw_frame_pixels(c: &mut Bitmap, px: &Vec<u32>, f: &WebpFrame, blend: bool) 
 
 /// 解码纯 VP8L 动画 WebP 的全部帧：按 ANMF 偏移/混合/销毁标志逐帧合成，
 /// 返回每一帧合成后的画布快照；含损帧或非法数据返回 None。
-pub fn decode_animation(data: &Vec<u8>): Option<Vec<Bitmap>> {
-    if !is_webp(data) { return Option::None }
+pub fn decode_animation(data: &Vec<u8>): Vec<Bitmap>? {
+    if !is_webp(data) { return None }
     let fs = frames(data)
-    if fs.len() == 0usize { return Option::None }
+    if fs.len() == 0usize { return None }
     let dims = dimensions(data)
-    if dims.0 <= 0i64 || dims.1 <= 0i64 || dims.0 > 4096i64 || dims.1 > 4096i64 { return Option::None }
+    if dims.0 <= 0i64 || dims.1 <= 0i64 || dims.0 > 4096i64 || dims.1 > 4096i64 { return None }
     let mut canvas = Bitmap::new(dims.0 as i32, dims.1 as i32)
     let mut out: Vec<Bitmap> = Vec::new()
     let mut prev_dispose = false
@@ -1291,10 +1291,10 @@ pub fn decode_animation(data: &Vec<u8>): Option<Vec<Bitmap>> {
             clear_frame_rect(&mut canvas, &pf)
         }
         match decode_vp8l_frame(data, f) {
-            Option::Some(px) => {
+            Some(px) => {
                 draw_frame_pixels(&mut canvas, &px, f, f.blend && fi > 0usize)
             },
-            Option::None => { return Option::None },
+            None => { return None },
         }
         out.push(copy_bitmap(&canvas))
         prev_dispose = f.dispose
@@ -1304,5 +1304,5 @@ pub fn decode_animation(data: &Vec<u8>): Option<Vec<Bitmap>> {
         prev_h = f.height
         fi = fi + 1usize
     }
-    return Option::Some(out)
+    return Some(out)
 }

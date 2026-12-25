@@ -192,12 +192,12 @@ pub enum Event {
 
 impl Event {
     /// 事件携带的指针位置（无位置的事件返回当前值哨兵 `None`）。
-    fn position(&self): Option<Point> {
+    fn position(&self): Point? {
         return match self {
-            Event::Move { x, y, time } => Option::Some(Point::new(x, y)),
-            Event::Press { button, x, y, time } => Option::Some(Point::new(x, y)),
-            Event::Release { button, x, y, time } => Option::Some(Point::new(x, y)),
-            _ => Option::None,
+            Event::Move { x, y, time } => Some(Point::new(x, y)),
+            Event::Press { button, x, y, time } => Some(Point::new(x, y)),
+            Event::Release { button, x, y, time } => Some(Point::new(x, y)),
+            _ => None,
         }
     }
 }
@@ -244,16 +244,16 @@ pub struct InputState {
     pub prev_hover: Vec<u64>,
 
     /// 当前键盘焦点节点。
-    pub focus: Option<u64>,
+    pub focus: u64?,
     /// 上一帧焦点（`lost_focus` 判定用）。
-    pub prev_focus: Option<u64>,
+    pub prev_focus: u64?,
     /// 本帧焦点刚建立（`on_focus` 触发沿）。
     pub focus_gained: bool,
 
     /// 各键按下时的目标节点（按住期间不变，抬起/点击沿它算）。
-    pub press: Option<u64>,
-    pub press_secondary: Option<u64>,
-    pub press_middle: Option<u64>,
+    pub press: u64?,
+    pub press_secondary: u64?,
+    pub press_middle: u64?,
 
     /// 本帧边沿：按下 / 抬起 / 完成点击（主键）。
     pub pressed_left: bool,
@@ -265,12 +265,12 @@ pub struct InputState {
     /// 主键点击在本帧完成（按下与抬起同帧也算）。
     pub clicked: bool,
     /// 本帧主键开始按下的目标节点（`press_started()` 判定；同帧按下又抬起时 `press` 已清空，单独留档）。
-    pub press_started_id: Option<u64>,
+    pub press_started_id: u64?,
     /// 本帧主键按压结束的目标节点（`released()` 判定；抬起后 `press` 已清空，单独留档）。
-    pub released_id: Option<u64>,
+    pub released_id: u64?,
     /// 本帧右键/中键点击完成的目标节点（抬起且与按下同目标才算）。
-    pub sec_target: Option<u64>,
-    pub mid_target: Option<u64>,
+    pub sec_target: u64?,
+    pub mid_target: u64?,
     /// 本帧是否触发过任何 `on_*` 回调（稳定帧重建 P13 的重跑信号）。
     pub fired: bool,
     /// 最近一帧的 build 轮数（`run_stable` 写入；无重建时为 1）。
@@ -278,7 +278,7 @@ pub struct InputState {
 
     /// 连续点击计数（同一目标且窗口内累加，对齐 cpui `Response::clicks`）。
     pub clicks: u32,
-    pub click_id: Option<u64>,
+    pub click_id: u64?,
     pub click_time: f64,
 
     /// 本帧滚轮增量与是否滚动。
@@ -286,8 +286,8 @@ pub struct InputState {
     pub wheel_y: f32,
     pub wheel: bool,
     /// 本帧最后收到的字符 / 按键 / 粘贴边沿。
-    pub last_char: Option<char>,
-    pub last_key: Option<Key>,
+    pub last_char: char?,
+    pub last_key: Key?,
     pub key_down: bool,
     pub key_up: bool,
     pub pasted: bool,
@@ -317,17 +317,17 @@ pub struct InputState {
     /// 当前是否有模态对话框打开（由 `dispatch` 按值树维护）。
     pub modal_active: bool,
     /// 当前模态对话框节点 id。
-    pub modal_id: Option<u64>,
+    pub modal_id: u64?,
     /// 模态打开前的焦点（关闭后恢复）。
-    pub modal_prev_focus: Option<u64>,
+    pub modal_prev_focus: u64?,
     /// 待应用的辅助技术 Click 动作目标。
-    pub a11y_click: Option<u64>,
+    pub a11y_click: u64?,
     /// 待应用的辅助技术 Focus 动作目标。
-    pub a11y_focus: Option<u64>,
+    pub a11y_focus: u64?,
     /// 待应用的辅助技术 SetValue 动作。
-    pub a11y_text: Option<PendingText>,
+    pub a11y_text: PendingText?,
     /// 待应用的辅助技术 Increment/Decrement 动作。
-    pub a11y_step: Option<PendingStep>,
+    pub a11y_step: PendingStep?,
     /// 本帧原始按键（`KeyDown` 事件或 `push_key` 注入；未消费查询用）。
     pub keys: Vec<Key>,
     /// 下一帧待注入的按键（`push_key` 写入，`dispatch` 开头搬入 `keys`）。
@@ -341,7 +341,7 @@ pub struct InputState {
     /// 本帧声明了专属按键的控件（`key_pressed_on` 查询）。
     pub key_holders: Vec<KeyHolder>,
     /// 本帧焦点重放目标（`request_focus` 写入；同帧 `key_pressed_on`/`pasted_on` 用）。
-    pub replay_focus: Option<u64>,
+    pub replay_focus: u64?,
     /// 焦点重放是否待下一帧清除（跨帧保持一帧）。
     pub replay_active: bool,
     /// 已完成的派发帧计数（`request_focus` 用帧号决定重放何时清除）。
@@ -355,16 +355,16 @@ pub struct InputState {
     /// 预编辑光标（字节偏移，供平台摆放候选窗）。
     pub preedit_cursor: usize,
     /// 预编辑所属控件 id（焦点移走时自动取消组合）。
-    pub preedit_owner: Option<u64>,
+    pub preedit_owner: u64?,
     /// 本帧待提交的输入法文本（逐帧消费后清空）。
     pub commit_text: str,
     /// 组合框控制状态：当前打开节点、查询词、高亮下标与各节点已选项记忆。
-    pub combo_open_id: Option<u64>,
+    pub combo_open_id: u64?,
     pub combo_query: str,
     pub combo_active: i64,
     pub combo_memos: Vec<ComboMemo>,
     /// 自包含子菜单控制状态：当前激活节点与展开链/焦点/最近选择。
-    pub menu_id: Option<u64>,
+    pub menu_id: u64?,
     pub menu_open: Vec<str>,
     pub menu_focus: str,
     pub menu_chosen: str,
@@ -376,18 +376,18 @@ pub struct InputState {
     pub tree_selected: str,
     /// 悬停工具提示运行状态与当前归属节点。
     pub tip_state: TooltipState,
-    pub tip_owner: Option<u64>,
+    pub tip_owner: u64?,
     pub tip_visible: bool,
     pub tip_last_time: f64,
     pub has_tip_time: bool,
     /// 当前聚焦控件是否启用输入法（文本输入或显式 `.ime()` 的自绘控件）。
     pub ime_active: bool,
     /// 输入法候选窗锚点（光标矩形，已被裁剪祖先裁掉时为 None）。
-    pub ime_area: Option<Rect>,
+    pub ime_area: Rect?,
     /// 本帧 `.ime()` 自绘控件收到的提交文本（帧首清空）。
     pub ime_text: str,
     /// 本帧提交文本归属的 `.ime()` 控件 id。
-    pub ime_committed_owner: Option<u64>,
+    pub ime_committed_owner: u64?,
     /// 文本控件撤销/重做历史（按节点 id 登记）。
     pub histories: Vec<TextHistory>,
     /// 多行输入框上次光标位置表（按节点 id 登记）。
@@ -395,24 +395,24 @@ pub struct InputState {
     /// 当前焦点是否在文本编辑控件上（`shortcut_pressed` 排除全选）。
     pub editing_focus: bool,
     /// 当前文本选择（可选中标签或文本输入，按节点 id 归属；无选区为 None）。
-    pub selection: Option<TextSelection>,
+    pub selection: TextSelection?,
     /// 多行垂直移动的首选列（按字素列计数；跨帧保持，直到横向移动/编辑/指针按下清空）。
-    pub goal_col: Option<usize>,
+    pub goal_col: usize?,
     /// 拖放候选：左键按下目标与起点坐标。
-    pub drag_start: Option<u64>,
+    pub drag_start: u64?,
     pub drag_start_x: f32,
     pub drag_start_y: f32,
     /// 拖放是否已越过阈值、拖拽载荷与源节点。
     pub drag_active: bool,
     pub drag_payload: str,
-    pub drag_source_id: Option<u64>,
+    pub drag_source_id: u64?,
     /// 本帧悬停的放置目标与相对坐标（0..1）。
-    pub drag_hover: Option<u64>,
+    pub drag_hover: u64?,
     pub drag_rel_x: f32,
     pub drag_rel_y: f32,
     /// 本帧完成的放置结果。
     pub drag_dropped_from: str,
-    pub drag_drop_to: Option<u64>,
+    pub drag_drop_to: u64?,
     /// 拖拽中指针是否移出窗口。
     pub dragging_outside: bool,
     /// 在窗口外释放的拖出载荷。
@@ -445,7 +445,7 @@ pub struct InputState {
 /// 跨帧表格排序条目（`InputState.sorts` 用）。
 pub struct SortEntry {
     pub id: u64,
-    pub sort: Option<Sort>,
+    pub sort: Sort?,
 }
 
 /// 待写入的文本值（辅助技术 SetValue）。
@@ -470,12 +470,12 @@ impl InputState {
             moved: false,
             hover: Vec::new(),
             prev_hover: Vec::new(),
-            focus: Option::None,
-            prev_focus: Option::None,
+            focus: None,
+            prev_focus: None,
             focus_gained: false,
-            press: Option::None,
-            press_secondary: Option::None,
-            press_middle: Option::None,
+            press: None,
+            press_secondary: None,
+            press_middle: None,
             pressed_left: false,
             released_left: false,
             pressed_right: false,
@@ -483,20 +483,20 @@ impl InputState {
             pressed_mid: false,
             released_mid: false,
             clicked: false,
-            press_started_id: Option::None,
-            released_id: Option::None,
-            sec_target: Option::None,
-            mid_target: Option::None,
+            press_started_id: None,
+            released_id: None,
+            sec_target: None,
+            mid_target: None,
             fired: false,
             passes: 1,
             clicks: 0,
-            click_id: Option::None,
+            click_id: None,
             click_time: 0.0,
             wheel_x: 0.0f32,
             wheel_y: 0.0f32,
             wheel: false,
-            last_char: Option::None,
-            last_key: Option::None,
+            last_char: None,
+            last_key: None,
             key_down: false,
             key_up: false,
             pasted: false,
@@ -512,32 +512,32 @@ impl InputState {
             repaint: false,
             zoom: 1.0f32,
             modal_active: false,
-            modal_id: Option::None,
-            modal_prev_focus: Option::None,
-            a11y_click: Option::None,
-            a11y_focus: Option::None,
-            a11y_text: Option::None,
-            a11y_step: Option::None,
+            modal_id: None,
+            modal_prev_focus: None,
+            a11y_click: None,
+            a11y_focus: None,
+            a11y_text: None,
+            a11y_step: None,
             keys: Vec::new(),
             pending_keys: Vec::new(),
             shortcuts: Vec::new(),
             pending_shortcuts: Vec::new(),
             claimed_keys: Vec::new(),
             key_holders: Vec::new(),
-            replay_focus: Option::None,
+            replay_focus: None,
             replay_active: false,
             frame: 0u64,
             replay_frame: 0u64,
             text: "",
             preedit: "",
             preedit_cursor: 0usize,
-            preedit_owner: Option::None,
+            preedit_owner: None,
             commit_text: "",
-            combo_open_id: Option::None,
+            combo_open_id: None,
             combo_query: "",
             combo_active: 0i64,
             combo_memos: Vec::new(),
-            menu_id: Option::None,
+            menu_id: None,
             menu_open: Vec::new(),
             menu_focus: "",
             menu_chosen: "",
@@ -546,30 +546,30 @@ impl InputState {
             tree_expanded: Vec::new(),
             tree_selected: "",
             tip_state: TooltipState::new(),
-            tip_owner: Option::None,
+            tip_owner: None,
             tip_visible: false,
             tip_last_time: 0.0,
             has_tip_time: false,
             ime_active: false,
-            ime_area: Option::None,
+            ime_area: None,
             ime_text: "",
-            ime_committed_owner: Option::None,
+            ime_committed_owner: None,
             histories: Vec::new(),
             caret_memos: Vec::new(),
             editing_focus: false,
-            selection: Option::None,
-            goal_col: Option::None,
-            drag_start: Option::None,
+            selection: None,
+            goal_col: None,
+            drag_start: None,
             drag_start_x: 0.0f32,
             drag_start_y: 0.0f32,
             drag_active: false,
             drag_payload: "",
-            drag_source_id: Option::None,
-            drag_hover: Option::None,
+            drag_source_id: None,
+            drag_hover: None,
             drag_rel_x: 0.0f32,
             drag_rel_y: 0.0f32,
             drag_dropped_from: "",
-            drag_drop_to: Option::None,
+            drag_drop_to: None,
             dragging_outside: false,
             drag_detached: "",
             glide_active: false,
@@ -635,7 +635,7 @@ impl InputState {
     }
 
     /// 读取表格当前排序状态（未登记返回 None）。
-    fn sort_of(&self, id: u64): Option<Sort> {
+    fn sort_of(&self, id: u64): Sort? {
         let n = self.sorts.len()
         let mut k: usize = 0
         while k < n {
@@ -644,11 +644,11 @@ impl InputState {
             }
             k = k + 1
         }
-        return Option::None
+        return None
     }
 
     /// 写入表格排序状态（未登记则新建条目）。
-    fn set_sort(&mut self, id: u64, sort: Option<Sort>) {
+    fn set_sort(&mut self, id: u64, sort: Sort?) {
         let n = self.sorts.len()
         let mut at: i64 = -1i64
         let mut k: usize = 0
@@ -700,16 +700,16 @@ impl InputState {
         self.pressed_mid = false
         self.released_mid = false
         self.clicked = false
-        self.press_started_id = Option::None
-        self.released_id = Option::None
-        self.sec_target = Option::None
-        self.mid_target = Option::None
+        self.press_started_id = None
+        self.released_id = None
+        self.sec_target = None
+        self.mid_target = None
         self.fired = false
         self.wheel_x = 0.0f32
         self.wheel_y = 0.0f32
         self.wheel = false
-        self.last_char = Option::None
-        self.last_key = Option::None
+        self.last_char = None
+        self.last_key = None
         self.key_down = false
         self.key_up = false
         self.pasted = false
@@ -720,15 +720,15 @@ impl InputState {
         self.key_holders = Vec::new()
         self.editing_focus = false
         self.ime_active = false
-        self.ime_area = Option::None
+        self.ime_area = None
         self.ime_text = ""
-        self.ime_committed_owner = Option::None
+        self.ime_committed_owner = None
         self.clipboard = ""
         self.copied = false
         self.claimed_shortcuts = Vec::new()
         self.drag_dropped_from = ""
-        self.drag_drop_to = Option::None
-        self.drag_hover = Option::None
+        self.drag_drop_to = None
+        self.drag_hover = None
         self.dragging_outside = false
         self.drag_detached = ""
     }
@@ -783,15 +783,15 @@ impl InputState {
                 self.wheel = true
             }
             Event::KeyDown { key } => {
-                self.last_key = Option::Some(key)
+                self.last_key = Some(key)
                 self.key_down = true
             }
             Event::KeyUp { key } => {
-                self.last_key = Option::Some(key)
+                self.last_key = Some(key)
                 self.key_up = true
             }
             Event::Char { c } => {
-                self.last_char = Option::Some(c)
+                self.last_char = Some(c)
             }
             Event::Paste => {
                 self.pasted = true
@@ -804,20 +804,20 @@ impl InputState {
             Event::Commit { text } => {
                 self.preedit = ""
                 self.preedit_cursor = 0usize
-                self.preedit_owner = Option::None
+                self.preedit_owner = None
                 self.commit_text = self.commit_text + text
             }
         }
     }
 
     /// 主键点击完成时更新连击计数（同目标且窗口内累加，否则重置为 1）。
-    fn register_click(&mut self, id: &Option<u64>) {
+    fn register_click(&mut self, id: &u64?) {
         let same = match id {
-            Option::Some(v) => match &self.click_id {
-                Option::Some(old) => old == v,
-                Option::None => false,
+            Some(v) => match &self.click_id {
+                Some(old) => old == v,
+                None => false,
             },
-            Option::None => false,
+            None => false,
         }
         if same && self.time - self.click_time <= DOUBLE_CLICK_GAP {
             self.clicks = self.clicks + 1
@@ -854,10 +854,10 @@ pub fn set_zoom(state: &mut InputState, value: f32) {
 }
 
 /// 复制一个 `Option<u64>`（lx 里 `Option<T>` 不按 Copy 处理，跨字段赋值要显式拷）。
-pub fn copy_opt(o: &Option<u64>): Option<u64> {
+pub fn copy_opt(o: &u64?): u64? {
     return match o {
-        Option::Some(v) => Option::Some(v),
-        Option::None => Option::None,
+        Some(v) => Some(v),
+        None => None,
     }
 }
 
@@ -874,18 +874,18 @@ pub fn copy_ids(src: &Vec<u64>): Vec<u64> {
 }
 
 /// 从 `Option` 槽里取走值并留下 `None`（lx 没有 `Option::take`，回调派发要它把闭包搬出来调一次）。
-pub fn take<T>(slot: &mut Option<T>): Option<T> {
+pub fn take<T>(slot: &mut T?): T? {
     let old = *slot
-    *slot = Option::None
+    *slot = None
     return old
 }
 
 /// 调用一个可空回调（空则什么都不做）。回调按值 move 出后只能调一次，帧末值树重建——对齐
 /// 设计稿 §5.4「一次性动作；闭包每帧重建」。
-pub fn call(f: Option<fn()>) {
+pub fn call(f: (fn())?) {
     match f {
-        Option::Some(g) => { g() }
-        Option::None => {}
+        Some(g) => { g() }
+        None => {}
     }
 }
 
@@ -906,7 +906,7 @@ pub fn ime_set_preedit(state: &mut InputState, text: str, cursor: usize) {
     if state.preedit.len() > 0 {
         state.preedit_owner = copy_opt(&state.focus)
     } else {
-        state.preedit_owner = Option::None
+        state.preedit_owner = None
     }
 }
 
@@ -914,7 +914,7 @@ pub fn ime_set_preedit(state: &mut InputState, text: str, cursor: usize) {
 pub fn ime_commit(state: &mut InputState, text: str) {
     state.preedit = ""
     state.preedit_cursor = 0usize
-    state.preedit_owner = Option::None
+    state.preedit_owner = None
     state.commit_text = state.commit_text + text
 }
 
@@ -922,7 +922,7 @@ pub fn ime_commit(state: &mut InputState, text: str) {
 pub fn ime_cancel(state: &mut InputState) {
     state.preedit = ""
     state.preedit_cursor = 0usize
-    state.preedit_owner = Option::None
+    state.preedit_owner = None
 }
 
 /// 设置 Shift 修饰键按住状态（跨帧；Shift+点击扩展选区）。
@@ -1064,12 +1064,12 @@ pub fn key_pressed_on(state: &InputState, target: u64, key: Key): bool {
         return false
     }
     let focused = match &state.focus {
-        Option::Some(v) => v == target,
-        Option::None => false,
+        Some(v) => v == target,
+        None => false,
     }
     let replay = match &state.replay_focus {
-        Option::Some(v) => v == target,
-        Option::None => false,
+        Some(v) => v == target,
+        None => false,
     }
     if !focused && !replay {
         return false
@@ -1083,20 +1083,20 @@ pub fn pasted_on(state: &InputState, target: u64): bool {
         return false
     }
     let focused = match &state.focus {
-        Option::Some(v) => v == target,
-        Option::None => false,
+        Some(v) => v == target,
+        None => false,
     }
     let replay = match &state.replay_focus {
-        Option::Some(v) => v == target,
-        Option::None => false,
+        Some(v) => v == target,
+        None => false,
     }
     return focused || replay
 }
 
 /// 请求把焦点移到 `id`（本帧生效并重放当前输入，对齐 cpui `Ui::focus`）。
 pub fn request_focus(state: &mut InputState, id: u64) {
-    state.focus = Option::Some(id)
-    state.replay_focus = Option::Some(id)
+    state.focus = Some(id)
+    state.replay_focus = Some(id)
     state.replay_active = true
     state.replay_frame = state.frame + 1u64
     state.repaint = true

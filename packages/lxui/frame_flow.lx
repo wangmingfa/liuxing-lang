@@ -61,14 +61,14 @@ fn copy_strs(src: &Vec<str>): Vec<str> {
     return out
 }
 
-fn copy_opt_str(o: &Option<str>): Option<str> {
+fn copy_opt_str(o: &str?): str? {
     if o.is_none() {
-        return Option::None
+        return None
     }
-    return Option::Some(o.expect("some text"))
+    return Some(o.expect("some text"))
 }
 
-fn same_opt_str(a: &Option<str>, b: &Option<str>): bool {
+fn same_opt_str(a: &str?, b: &str?): bool {
     if a.is_none() && b.is_none() {
         return true
     }
@@ -313,11 +313,11 @@ impl MenuState {
         return self.highlight
     }
 
-    fn choice(&self): Option<str> {
+    fn choice(&self): str? {
         if !self.has_choice {
-            return Option::None
+            return None
         }
-        return Option::Some(self.choice)
+        return Some(self.choice)
     }
 }
 
@@ -345,54 +345,54 @@ impl AlwaysOnTopState {
         self.pending = pinned
     }
 
-    fn frame(&mut self): Option<bool> {
+    fn frame(&mut self): bool? {
         if !self.has_pending {
             self.last_has = false
-            return Option::None
+            return None
         }
         let v = self.pending
         self.has_pending = false
         self.last_has = true
         self.last_val = v
-        return Option::Some(v)
+        return Some(v)
     }
 
-    fn last_sent(&self): Option<bool> {
+    fn last_sent(&self): bool? {
         if !self.last_has {
-            return Option::None
+            return None
         }
-        return Option::Some(self.last_val)
+        return Some(self.last_val)
     }
 }
 
 /// 焦点与注意请求状态。
 pub struct AttentionState {
-    pending_attention: Option<Option<str>>,
+    pending_attention: (str?)?,
     has_attention_request: bool,
     pending_focus: bool,
-    last_attention: Option<Option<str>>,
+    last_attention: (str?)?,
     last_focus: bool,
 }
 
 /// 新建焦点与注意请求状态。
 pub fn new_attention_state(): AttentionState {
     return AttentionState {
-        pending_attention: Option::None,
+        pending_attention: None,
         has_attention_request: false,
         pending_focus: false,
-        last_attention: Option::None,
+        last_attention: None,
         last_focus: false,
     }
 }
 
 impl AttentionState {
     fn request_attention(&mut self, kind: str) {
-        self.pending_attention = Option::Some(Option::Some(kind))
+        self.pending_attention = Some(Some(kind))
         self.has_attention_request = true
     }
 
     fn cancel_attention(&mut self) {
-        self.pending_attention = Option::Some(Option::None)
+        self.pending_attention = Some(None)
         self.has_attention_request = true
     }
 
@@ -400,14 +400,14 @@ impl AttentionState {
         self.pending_focus = true
     }
 
-    fn frame_attention(&mut self): Option<Option<str>> {
+    fn frame_attention(&mut self): (str?)? {
         if !self.has_attention_request {
-            self.last_attention = Option::None
-            return Option::None
+            self.last_attention = None
+            return None
         }
         self.has_attention_request = false
         let out = copy_opt_opt(&self.pending_attention)
-        self.pending_attention = Option::None
+        self.pending_attention = None
         self.last_attention = copy_opt_opt(&out)
         return out
     }
@@ -419,7 +419,7 @@ impl AttentionState {
         return f
     }
 
-    fn last_attention(&self): Option<Option<str>> {
+    fn last_attention(&self): (str?)? {
         return copy_opt_opt(&self.last_attention)
     }
 
@@ -428,37 +428,37 @@ impl AttentionState {
     }
 }
 
-fn copy_opt_opt(o: &Option<Option<str>>): Option<Option<str>> {
+fn copy_opt_opt(o: &(str?)?): (str?)? {
     if o.is_none() {
-        return Option::None
+        return None
     }
     let inner = o.expect("outer")
-    return Option::Some(copy_opt_str(&inner))
+    return Some(copy_opt_str(&inner))
 }
 
 /// 标题与徽标状态（每帧设置，只在变化时送达窗口）。
 pub struct TitleBadgeState {
     current_title: str,
-    current_badge: Option<str>,
+    current_badge: str?,
     has_badge_request: bool,
     last_title: str,
-    last_badge: Option<str>,
+    last_badge: str?,
     has_last_badge: bool,
-    last_title_out: Option<str>,
-    last_badge_out: Option<Option<str>>,
+    last_title_out: str?,
+    last_badge_out: (str?)?,
 }
 
 /// 新建标题与徽标状态。
 pub fn new_title_badge_state(): TitleBadgeState {
     return TitleBadgeState {
         current_title: "",
-        current_badge: Option::None,
+        current_badge: None,
         has_badge_request: false,
         last_title: "",
-        last_badge: Option::None,
+        last_badge: None,
         has_last_badge: false,
-        last_title_out: Option::None,
-        last_badge_out: Option::None,
+        last_title_out: None,
+        last_badge_out: None,
     }
 }
 
@@ -468,49 +468,49 @@ impl TitleBadgeState {
     }
 
     fn set_badge(&mut self, n: i64) {
-        self.current_badge = Option::Some(i64_text(n))
+        self.current_badge = Some(i64_text(n))
         self.has_badge_request = true
     }
 
     fn clear_badge(&mut self) {
-        self.current_badge = Option::None
+        self.current_badge = None
         self.has_badge_request = true
     }
 
-    fn frame_title(&mut self): Option<str> {
+    fn frame_title(&mut self): str? {
         if self.current_title != self.last_title {
             self.last_title = self.current_title
-            let out = Option::Some(self.current_title)
-            self.last_title_out = Option::Some(self.current_title)
+            let out = Some(self.current_title)
+            self.last_title_out = Some(self.current_title)
             return out
         }
-        self.last_title_out = Option::None
-        return Option::None
+        self.last_title_out = None
+        return None
     }
 
-    fn frame_badge(&mut self): Option<Option<str>> {
+    fn frame_badge(&mut self): (str?)? {
         if !self.has_badge_request {
-            self.last_badge_out = Option::None
-            return Option::None
+            self.last_badge_out = None
+            return None
         }
         self.has_badge_request = false
         let same = same_opt_str(&self.current_badge, &self.last_badge)
         if same {
-            self.last_badge_out = Option::None
-            return Option::None
+            self.last_badge_out = None
+            return None
         }
         self.last_badge = copy_opt_str(&self.current_badge)
         self.has_last_badge = true
-        let out = Option::Some(copy_opt_str(&self.current_badge))
-        self.last_badge_out = Option::Some(copy_opt_str(&self.current_badge))
+        let out = Some(copy_opt_str(&self.current_badge))
+        self.last_badge_out = Some(copy_opt_str(&self.current_badge))
         return out
     }
 
-    fn last_title_out(&self): Option<str> {
+    fn last_title_out(&self): str? {
         return copy_opt_str(&self.last_title_out)
     }
 
-    fn last_badge_out(&self): Option<Option<str>> {
+    fn last_badge_out(&self): (str?)? {
         return copy_opt_opt(&self.last_badge_out)
     }
 }
@@ -519,7 +519,7 @@ impl TitleBadgeState {
 pub struct DropState {
     file_hover: bool,
     dropped_files: Vec<str>,
-    dropped_text: Option<str>,
+    dropped_text: str?,
     has_pending_fs: bool,
     pending_fs: bool,
     app_files: Vec<str>,
@@ -534,7 +534,7 @@ pub fn new_drop_state(): DropState {
     return DropState {
         file_hover: false,
         dropped_files: Vec::new(),
-        dropped_text: Option::None,
+        dropped_text: None,
         has_pending_fs: false,
         pending_fs: false,
         app_files: Vec::new(),
@@ -555,7 +555,7 @@ impl DropState {
     }
 
     fn drop_text(&mut self, text: str) {
-        self.dropped_text = Option::Some(text)
+        self.dropped_text = Some(text)
     }
 
     /// 推进一帧：文件与文本只报告一帧，有文件则请求全屏。
@@ -568,7 +568,7 @@ impl DropState {
             let copied = copy_opt_str(&self.dropped_text)
             let t = copied.expect("dropped text")
             self.app_text.push(t)
-            self.dropped_text = Option::None
+            self.dropped_text = None
         }
         if files.len() > 0usize {
             self.has_pending_fs = true
@@ -600,11 +600,11 @@ impl DropState {
         return copy_strs(&self.app_text)
     }
 
-    fn last_fullscreen(&self): Option<bool> {
+    fn last_fullscreen(&self): bool? {
         if !self.last_has_fs {
-            return Option::None
+            return None
         }
-        return Option::Some(self.last_fs)
+        return Some(self.last_fs)
     }
 }
 
@@ -684,7 +684,7 @@ pub struct WakerState {
     woken: i64,
     pending_quit: bool,
     last_title: str,
-    last_title_out: Option<str>,
+    last_title_out: str?,
     last_quit: bool,
 }
 
@@ -695,7 +695,7 @@ pub fn new_waker_state(): WakerState {
         woken: 0i64,
         pending_quit: false,
         last_title: "",
-        last_title_out: Option::None,
+        last_title_out: None,
         last_quit: false,
     }
 }
@@ -714,9 +714,9 @@ impl WakerState {
         let title = "第 " + i64_text(self.frame_no) + " 帧"
         if title != self.last_title {
             self.last_title = title
-            self.last_title_out = Option::Some(title)
+            self.last_title_out = Some(title)
         } else {
-            self.last_title_out = Option::None
+            self.last_title_out = None
         }
         self.last_quit = self.pending_quit
         self.pending_quit = false
@@ -730,7 +730,7 @@ impl WakerState {
         return self.last_quit
     }
 
-    fn frame_title(&self): Option<str> {
+    fn frame_title(&self): str? {
         return copy_opt_str(&self.last_title_out)
     }
 }

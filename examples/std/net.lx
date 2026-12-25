@@ -30,8 +30,8 @@ fn main() {
         host = a[0]
         let parsed = a[1].to_i32()
         match parsed {
-            Option::Some(v) => { port = v },
-            Option::None => {},
+            Some(v) => { port = v },
+            None => {},
         }
     }
     // 端口非法（含默认 0）时 connect 直接返回 Err，消息说明原因

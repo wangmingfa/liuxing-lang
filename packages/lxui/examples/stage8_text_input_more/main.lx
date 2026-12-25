@@ -37,8 +37,8 @@ fn input_value(root: &Widget): str {
 
 fn sel_caret(st: &InputState): usize {
     return match &st.selection {
-        Option::Some(sel) => sel.caret,
-        Option::None => 0usize,
+        Some(sel) => sel.caret,
+        None => 0usize,
     }
 }
 
@@ -193,8 +193,8 @@ fn main() {
     let _ = dispatch(&mut st1d, &mut root1d, &tree1d, &block_evs)
     let block_kept = input_value(&root1d)
     let block_sel = match &st1d.selection {
-        Option::Some(sel) => sel.anchor == 0usize && sel.caret == 5usize,
-        Option::None => false,
+        Some(sel) => sel.anchor == 0usize && sel.caret == 5usize,
+        None => false,
     }
     let block_copied = st1d.copied
     ime_cancel(&mut st1d)
@@ -249,20 +249,20 @@ fn main() {
     let tree3 = layout_widget(&root3, 320.0f32, 140.0f32)
     let id3 = find_role(&extract_accessibility(&root3), ROLE_MULTILINE_TEXT_INPUT)
     request_focus(&mut st3, id3)
-    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    st3.selection = Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
     let h_ev = key_ev(Key::Home)
     let _ = dispatch(&mut st3, &mut root3, &tree3, &h_ev)
     let home_pos = sel_caret(&st3)
     let e_ev = key_ev(Key::End)
     let _ = dispatch(&mut st3, &mut root3, &tree3, &e_ev)
     let end_pos = sel_caret(&st3)
-    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
-    st3.goal_col = Option::None
+    st3.selection = Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    st3.goal_col = None
     let up_ev = key_ev(Key::Up)
     let _ = dispatch(&mut st3, &mut root3, &tree3, &up_ev)
     let up_pos = sel_caret(&st3)
-    st3.selection = Option::Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
-    st3.goal_col = Option::None
+    st3.selection = Some(TextSelection { id: id3, anchor: 25usize, caret: 25usize })
+    st3.goal_col = None
     let dn_ev = key_ev(Key::Down)
     let _ = dispatch(&mut st3, &mut root3, &tree3, &dn_ev)
     let dn_pos = sel_caret(&st3)
@@ -301,7 +301,7 @@ fn main() {
     let tree5 = layout_widget(&root5, 240.0f32, 120.0f32)
     let id5 = find_role(&extract_accessibility(&root5), ROLE_MULTILINE_TEXT_INPUT)
     request_focus(&mut st5, id5)
-    st5.selection = Option::Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
+    st5.selection = Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
     let r5 = node_rect(&tree5, id5)
     let mut move_evs: Vec<Event> = Vec::new()
     move_evs.push(Event::Move { x: r5.x + 20.0f32, y: r5.y + 20.0f32, time: 0.0 })
@@ -311,10 +311,10 @@ fn main() {
     let _ = dispatch(&mut st5, &mut root5, &tree5, &wheel_evs)
     let wheel_y = root5.children[0].scroll_y
     let caret_after_wheel = sel_caret(&st5)
-    st5.selection = Option::Some(TextSelection { id: id5, anchor: 0usize, caret: 0usize })
+    st5.selection = Some(TextSelection { id: id5, anchor: 0usize, caret: 0usize })
     let _ = dispatch(&mut st5, &mut root5, &tree5, &no_evs)
     let top_y = root5.children[0].scroll_y
-    st5.selection = Option::Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
+    st5.selection = Some(TextSelection { id: id5, anchor: lines.len(), caret: lines.len() })
     let _ = dispatch(&mut st5, &mut root5, &tree5, &no_evs)
     let bottom_y = root5.children[0].scroll_y
     let scroll_ok = wheel_y == 40 && caret_after_wheel == lines.len() && top_y == 0 && bottom_y > 200

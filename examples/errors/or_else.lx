@@ -19,11 +19,11 @@ fn read(n: i32): Result<i32, str> {
     Result::Ok(n)
 }
 
-fn maybe(n: i32): Option<i32> {
+fn maybe(n: i32): i32? {
     if n < 0 {
-        return Option::None
+        return None
     }
-    Option::Some(n)
+    Some(n)
 }
 
 fn main() {

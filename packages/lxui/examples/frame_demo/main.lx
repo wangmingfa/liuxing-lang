@@ -88,16 +88,16 @@ fn main() {
 
     let tree = layout_widget(&root, 160.0f32, 120.0f32)
     let rr = match root_rect(&tree) {
-        Option::Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
-        Option::None => "none",
+        Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
+        None => "none",
     }
     let nr = match node_rect(&tree, 1) {
-        Option::Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
-        Option::None => "none",
+        Some(r) => `${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`,
+        None => "none",
     }
     let oor = match node_rect(&tree, 99) {
-        Option::Some(_) => "some",
-        Option::None => "none",
+        Some(_) => "some",
+        None => "none",
     }
     println(`layout=nodes=${count_layout_nodes(&tree)}|root=${rr}|node1=${nr}|oob=${oor}`)
 
@@ -109,17 +109,17 @@ fn main() {
     let mut same = false
     let mut diff0 = -1
     match decode_snapshot(enc) {
-        Option::Some(old) => {
+        Some(old) => {
             roundtrip = true
             let d = diff_bitmaps(&bmp, &old)
             same = d.same
             diff0 = d.diff_pixels as i32
         }
-        Option::None => {}
+        None => {}
     }
     let bad_ok = match decode_snapshot("not a snapshot") {
-        Option::Some(_) => false,
-        Option::None => true,
+        Some(_) => false,
+        None => true,
     }
     println(`roundtrip=ok=${roundtrip}|same=${same}|diff=${diff0}|bad=${bad_ok}`)
 
@@ -135,8 +135,8 @@ fn main() {
     }
     let matches_ok = snapshot_matches(path, &bmp)
     let read_ok = match read_snapshot(path) {
-        Option::Some(_) => true,
-        Option::None => false,
+        Some(_) => true,
+        None => false,
     }
     println(`file=missing=${missing_ok}|wrote=${wrote}|match=${match_ok}|matches=${matches_ok}|read=${read_ok}`)
 

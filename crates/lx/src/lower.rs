@@ -9,6 +9,11 @@
 
 use std::collections::HashMap;
 
+/// 归一表键：表达式的 `(span.start, span.end)`。
+/// 不能用单个 `span.start`——`a or b` 与左侧调用、`T?` 提升与外层表达式可能同起点，
+/// 只按起点会把父节点的动作和子节点的动作互相覆盖。
+pub type LowerKey = (usize, usize);
+
 use crate::ast::*;
 
 /// 一个调用点或结构体字面量的归一结果。
@@ -20,6 +25,42 @@ pub enum Lowered {
     Block(Box<Expr>),
     /// struct 字面量：缺字段已从默认值补齐，替换 `fields`。
     Fields(Vec<FieldInit>),
+    /// 期望类型是 `T?` 而表达式类型是 `T`：把该节点包成 `Option::Some(<原节点>)`。
+    /// 可与 `Args`/`Block`/`Fields` 叠加（`Lift(Some(inner))`）。
+    Lift(Option<Box<Lowered>>),
+    /// `expr or ...`：sema 已判定左侧是 `Result` 还是可选值，lower 阶段直接展开成
+    /// `match`，避免 codegen 再靠 `peek_ty` 反推（方法调用等左侧表达式无类型实参）。
+    OrBase(OrBase),
+}
+
+/// 从表里取出一个节点的归一动作，并剥掉可能叠在上面的 `Lift` 包装。
+fn take_lowered(table: &mut HashMap<LowerKey, Lowered>, key: LowerKey) -> (bool, Option<Lowered>) {
+    let mut lift = false;
+    let mut cur = table.remove(&key);
+    while let Some(Lowered::Lift(inner)) = cur {
+        lift = true;
+        cur = inner.map(|b| *b);
+    }
+    (lift, cur)
+}
+
+fn is_lifted(table: &HashMap<LowerKey, Lowered>, key: LowerKey) -> bool {
+    matches!(table.get(&key), Some(Lowered::Lift(_)))
+}
+
+fn wrap_some(e: Expr) -> Expr {
+    let span = e.span;
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Expr::new(
+                ExprKind::Path(vec!["Option".to_string(), "Some".to_string()]),
+                span,
+            )),
+            args: vec![e],
+            labels: vec![None],
+        },
+        span,
+    )
 }
 
 /// 按 sema 给出的归一表改写整棵程序的调用点。
@@ -28,7 +69,7 @@ pub enum Lowered {
 /// 同 span」造成的自递归。
 pub fn lower_calls(
     prog: &mut Program,
-    lowered: &mut HashMap<usize, Lowered>,
+    lowered: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
     for item in &mut prog.items {
@@ -350,7 +391,7 @@ fn visit_block_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
 
 fn lower_item(
     item: &mut Item,
-    table: &mut HashMap<usize, Lowered>,
+    table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
     match item {
@@ -397,7 +438,7 @@ fn lower_item(
 
 fn lower_sig(
     sig: &mut FnSig,
-    table: &mut HashMap<usize, Lowered>,
+    table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
     for p in &mut sig.params {
@@ -408,7 +449,11 @@ fn lower_sig(
     }
 }
 
-fn lower_fn(f: &mut FnDecl, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+fn lower_fn(
+    f: &mut FnDecl,
+    table: &mut HashMap<LowerKey, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     for p in &mut f.params {
         lower_param(p, table, let_types);
     }
@@ -422,7 +467,7 @@ fn lower_fn(f: &mut FnDecl, table: &mut HashMap<usize, Lowered>, let_types: &Has
 
 fn lower_param(
     p: &mut Param,
-    table: &mut HashMap<usize, Lowered>,
+    table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
     if let Some(t) = &mut p.ty {
@@ -433,7 +478,11 @@ fn lower_param(
     }
 }
 
-fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+fn lower_ty(
+    t: &mut Type,
+    table: &mut HashMap<LowerKey, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     match t {
         Type::Path { args, .. } => {
             for a in args {
@@ -475,7 +524,7 @@ fn lower_ty(t: &mut Type, table: &mut HashMap<usize, Lowered>, let_types: &HashM
 
 fn lower_block(
     b: &mut Block,
-    table: &mut HashMap<usize, Lowered>,
+    table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
     for s in &mut b.stmts {
@@ -483,7 +532,11 @@ fn lower_block(
     }
 }
 
-fn lower_stmt(s: &mut Stmt, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+fn lower_stmt(
+    s: &mut Stmt,
+    table: &mut HashMap<LowerKey, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     // 泛型函数作值且调用点已反推类型：把合成的 `fn(...)` 标注补到 `let` 上。
     if let Some(t) = let_types.get(&s.span.start) {
         if let StmtKind::Let { ty, .. } = &mut s.kind {
@@ -533,7 +586,11 @@ fn lower_stmt(s: &mut Stmt, table: &mut HashMap<usize, Lowered>, let_types: &Has
     }
 }
 
-fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+fn lower_pat(
+    p: &mut Pat,
+    table: &mut HashMap<LowerKey, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     match p {
         Pat::Literal(e) => lower_expr(e, table, let_types),
         Pat::Tuple(ps) | Pat::Or(ps) => {
@@ -574,13 +631,19 @@ fn lower_pat(p: &mut Pat, table: &mut HashMap<usize, Lowered>, let_types: &HashM
     }
 }
 
-fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &HashMap<usize, Type>) {
+fn lower_expr(
+    e: &mut Expr,
+    table: &mut HashMap<LowerKey, Lowered>,
+    let_types: &HashMap<usize, Type>,
+) {
     // 左结合二元链（`x + x + ...`）会叠出很深的 AST；用显式工作栈按前序
     // （先左后右）走 Binary 节点，避免递归 `lower_expr` 在 1MB 工作线程栈上
     // 溢出。非 Binary 节点仍复用 lower_expr_node，保持原有语义与遍历顺序。
     let mut stack: Vec<&mut Expr> = vec![e];
     while let Some(cur) = stack.pop() {
-        if matches!(cur.kind, ExprKind::Binary { .. }) {
+        if matches!(cur.kind, ExprKind::Binary { .. })
+            && !is_lifted(table, (cur.span.start, cur.span.end))
+        {
             let ExprKind::Binary { lhs, rhs, .. } = &mut cur.kind else {
                 unreachable!()
             };
@@ -594,10 +657,32 @@ fn lower_expr(e: &mut Expr, table: &mut HashMap<usize, Lowered>, let_types: &Has
 
 fn lower_expr_node(
     e: &mut Expr,
-    table: &mut HashMap<usize, Lowered>,
+    table: &mut HashMap<LowerKey, Lowered>,
     let_types: &HashMap<usize, Type>,
 ) {
-    let key = e.span.start;
+    let key = (e.span.start, e.span.end);
+    let (lift_flag, action) = take_lowered(table, key);
+    // `or`：sema 已确定左侧基底；先递归归一下操作数/兜底块，再展开成普通 match
+    if let (ExprKind::OrElse { .. }, Some(Lowered::OrBase(base))) = (&e.kind, &action) {
+        let base = *base;
+        let span = e.span;
+        let kind = std::mem::replace(&mut e.kind, ExprKind::Tuple(Vec::new()));
+        let ExprKind::OrElse {
+            mut operand,
+            mut block,
+        } = kind
+        else {
+            unreachable!()
+        };
+        lower_expr(&mut operand, table, let_types);
+        lower_block(&mut block, table, let_types);
+        *e = desugar_or(*operand, block, base, span);
+        if lift_flag {
+            let inner = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
+            *e = wrap_some(inner);
+        }
+        return;
+    }
     match &mut e.kind {
         ExprKind::Int { .. }
         | ExprKind::Float { .. }
@@ -614,8 +699,10 @@ fn lower_expr_node(
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
         | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types),
-        // Binary 节点由 lower_expr 的工作栈处理；这里保留空分支以防直接调用。
-        ExprKind::Binary { .. } => {}
+        ExprKind::Binary { lhs, rhs, .. } => {
+            lower_expr(lhs, table, let_types);
+            lower_expr(rhs, table, let_types);
+        }
         ExprKind::Index { base, index } => {
             lower_expr(base, table, let_types);
             lower_expr(index, table, let_types);
@@ -692,7 +779,7 @@ fn lower_expr_node(
         | ExprKind::SpawnBlocking { body } => lower_expr(body, table, let_types),
         ExprKind::StructLit { fields, rest, .. } => {
             // P14=B：sema 已把缺字段从默认值补齐，替换 fields。
-            match table.remove(&key) {
+            match action {
                 Some(Lowered::Fields(new_fields)) => {
                     *fields = new_fields;
                     for f in fields.iter_mut() {
@@ -701,7 +788,10 @@ fn lower_expr_node(
                         }
                     }
                 }
-                Some(Lowered::Args(_)) | Some(Lowered::Block(_)) => {
+                Some(Lowered::Args(_))
+                | Some(Lowered::Block(_))
+                | Some(Lowered::Lift(_))
+                | Some(Lowered::OrBase(_)) => {
                     // 不应出现在 struct 字面量上；按原字段遍历兜底。
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
@@ -744,7 +834,7 @@ fn lower_expr_node(
             // 产出的新实参表替换 `args`（其中是原实参/注入默认值的克隆，span 不变）。
             // 若先遍历旧 args 再遍历新 args，嵌套调用点的表项会在第一次被摘掉，
             // 第二次克隆体就永远配不上——嵌套的命名调用会漏归一。
-            match table.remove(&key) {
+            match action {
                 Some(Lowered::Args(new_args)) => {
                     *args = new_args;
                     *labels = vec![None; args.len()];
@@ -758,7 +848,7 @@ fn lower_expr_node(
                     // 实参表归一好，这里不再向下遍历（遍历会撞上同一个 key）。
                     *e = *block;
                 }
-                Some(Lowered::Fields(_)) => {
+                Some(Lowered::Fields(_)) | Some(Lowered::Lift(_)) | Some(Lowered::OrBase(_)) => {
                     // 不应出现在调用点上；按原实参遍历兜底。
                     for a in args.iter_mut() {
                         lower_expr(a, table, let_types);
@@ -771,5 +861,10 @@ fn lower_expr_node(
                 }
             }
         }
+    }
+    if lift_flag {
+        let span = e.span;
+        let inner = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
+        *e = wrap_some(inner);
     }
 }

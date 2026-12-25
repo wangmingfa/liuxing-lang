@@ -147,10 +147,10 @@ pub fn pframe_push(frame: &mut PFrame, bytes: &[u8]) {
 }
 
 /// 从帧缓存取出一个完整 JSON 文本；半包 Ok(None)，非法头/超长 Err。
-pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
+pub fn pframe_take(frame: &mut PFrame): Result<str?, str> {
     let n = frame.buf.len()
     if n < 4usize {
-        return Result::Ok(Option::None)
+        return Result::Ok(None)
     }
     let mut he = -1i64
     let mut i = 0usize
@@ -162,7 +162,7 @@ pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
         i = i + 1usize
     }
     if he < 0i64 {
-        return Result::Ok(Option::None)
+        return Result::Ok(None)
     }
     let hend = he as usize
     let header = p_decode_utf8(&frame.buf[0..hend])
@@ -173,12 +173,12 @@ pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
         let l = lines[li].trim()
         if l.len() > 0 {
             match l.split_once(":") {
-                Option::Some(pair) => {
+                Some(pair) => {
                     if pair.0.trim().ascii_case_eq("content-length") {
                         clen = p_parse_ascii(&pair.1)
                     }
                 },
-                Option::None => { return Result::Err("plugin framing: bad header") },
+                None => { return Result::Err("plugin framing: bad header") },
             }
         }
         li = li + 1usize
@@ -192,7 +192,7 @@ pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
     let body_start = hend + 4usize
     let body_len = clen as usize
     if n < body_start + body_len {
-        return Result::Ok(Option::None)
+        return Result::Ok(None)
     }
     let body = p_decode_utf8(&frame.buf[body_start..body_start + body_len])
     let mut rest: Vec<u8> = Vec::new()
@@ -202,7 +202,7 @@ pub fn pframe_take(frame: &mut PFrame): Result<Option<str>, str> {
         ri = ri + 1usize
     }
     frame.buf = rest
-    return Result::Ok(Option::Some(body))
+    return Result::Ok(Some(body))
 }
 
 pub struct PluginInstance {
@@ -263,32 +263,32 @@ pub fn plugin_host_new(): PluginHost {
 
 pub fn plugin_json_str_field(v: &Json, key: str): str {
     match v.get(key) {
-        Option::Some(x) => {
+        Some(x) => {
             match x.as_str() {
-                Option::Some(s) => { return s },
-                Option::None => { return "" },
+                Some(s) => { return s },
+                None => { return "" },
             }
         },
-        Option::None => { return "" },
+        None => { return "" },
     }
 }
 
 pub fn plugin_json_i64_field(v: &Json, key: str): i64 {
     match v.get(key) {
-        Option::Some(x) => {
+        Some(x) => {
             match x.as_i64() {
-                Option::Some(n) => { return n },
-                Option::None => { return 0i64 },
+                Some(n) => { return n },
+                None => { return 0i64 },
             }
         },
-        Option::None => { return 0i64 },
+        None => { return 0i64 },
     }
 }
 
 pub fn plugin_json_has(v: &Json, key: str): bool {
     match v.get(key) {
-        Option::Some(_) => { return true },
-        Option::None => { return false },
+        Some(_) => { return true },
+        None => { return false },
     }
 }
 
@@ -315,15 +315,15 @@ pub fn plugin_send_frame(inst: &mut PluginInstance, json_text: str): bool {
     return plugin_write_raw(&mut * inst, header + json_text)
 }
 
-pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<Option<str>, str> {
+pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<str?, str> {
     // 先看是否已有完整消息
     match pframe_take(&mut inst.frame) {
-        Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+        Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
         Result::Err(e) => { return Result::Err(e) },
-        Result::Ok(Option::None) => {},
+        Result::Ok(None) => {},
     }
     if inst.proc == null || !inst.alive {
-        return Result::Ok(Option::None)
+        return Result::Ok(None)
     }
     let mut buf: Vec<u8> = Vec::filled(8192usize, 0u8)
     let mut first = true
@@ -337,9 +337,9 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<Opti
             let k = n as usize
             pframe_push(&mut inst.frame, &buf[0..k])
             match pframe_take(&mut inst.frame) {
-                Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+                Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
                 Result::Err(e) => { return Result::Err(e) },
-                Result::Ok(Option::None) => { continue },
+                Result::Ok(None) => { continue },
             }
         }
         if n < 0i64 {
@@ -348,11 +348,11 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<Opti
             inst.last_error = "plugin process exited"
             let _ = proc_close(inst.proc)
             inst.proc = null
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         break
     }
-    return Result::Ok(Option::None);
+    return Result::Ok(None);
 }
 
 pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {

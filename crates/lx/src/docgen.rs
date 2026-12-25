@@ -683,12 +683,25 @@ fn param_text(p: &Param) -> String {
             SelfKind::Static => "Self".to_string(),
         };
     }
-    // 命名参数：`name~: T`，有默认值时再带 `= expr`
+    // 命名参数：`name~: T`；可选命名参数 `name?: T`（类型存的是 `Option<T>`，展示用内层 `T`）
     let mut name = p.name.clone().unwrap_or_else(|| "_".to_string());
-    if p.label {
+    if p.optional {
+        name.push('?');
+    } else if p.label {
         name.push('~');
     }
     let mut s = match &p.ty {
+        Some(t) if p.optional => {
+            let shown = match t {
+                crate::ast::Type::Path { path, args }
+                    if path.len() == 1 && path[0] == "Option" && args.len() == 1 =>
+                {
+                    args[0].render()
+                }
+                _ => t.render(),
+            };
+            format!("{}: {}", name, shown)
+        }
         Some(t) => format!("{}: {}", name, t.render()),
         None => name,
     };

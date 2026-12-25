@@ -1237,7 +1237,7 @@ pub fn new_anchor_follow_state(gap: f64): AnchorFollowState {
 }
 
 impl AnchorFollowState {
-    fn frame(&mut self, offset_cmd: Option<f64>, wheel_dy: f64) {
+    fn frame(&mut self, offset_cmd: f64?, wheel_dy: f64) {
         self.builds = self.builds + 1i64
         let mut target = self.offset
         if offset_cmd.is_some() {

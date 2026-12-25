@@ -120,12 +120,12 @@ fn main() {
     assert(item.min_height == light.row_height)
     let focused = Style::row().focus_ring(&light, 0.5f32)
     match &focused.ring {
-        Option::Some(r) => {
+        Some(r) => {
             assert(r.width == 3.0f32)
             let ring_alpha_ok = r.color.a > 0.13f32 && r.color.a < 0.15f32
             assert(ring_alpha_ok)
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let dim = Style::row().dimmed(&light, true)
     assert(dim.opacity == 0.5f32)
@@ -330,7 +330,7 @@ fn main() {
     // 命中测试与 hover 进入/离开（先移到 A 上，再移到空白处）。
     let itree = layout_widget(&make_itree(), 200.0f32, 100.0f32)
     let hit = itree.hit_test(10.0f32, 10.0f32)
-    let hit_idx = match hit { Option::Some(v) => v as i32, Option::None => -1i32 }
+    let hit_idx = match hit { Some(v) => v as i32, None => -1i32 }
     let mut ev1: Vec<Event> = Vec::new()
     ev1.push(Event::Move { x: 10.0f32, y: 10.0f32, time: 0.0f64 })
     let _r1 = isend(&mut ist, ev1)
@@ -347,10 +347,10 @@ fn main() {
     let rclick = isend(&mut ist, ev3)
     let mut iresp = "0,0,0,0"
     match find_response(&rclick, aid) {
-        Option::Some(r) => {
+        Some(r) => {
             iresp = `1,1,1,${r.focus_ring() as i32}`
         }
-        Option::None => {}
+        None => {}
     }
     println(`iclick=${i_clicks},${i_presses},${i_releases},${i_focuses},${ist.clicks}`)
 
@@ -395,7 +395,7 @@ fn main() {
     let mut ev10: Vec<Event> = Vec::new()
     ev10.push(Event::KeyDown { key: Key::Tab })
     let _r10 = isend(&mut ist, ev10)
-    let at_b = match &ist.focus { Option::Some(v) => v == bid, Option::None => false }
+    let at_b = match &ist.focus { Some(v) => v == bid, None => false }
     println(`itab=${i_blurs},${at_b} iresp=${iresp}`)
 
     // 稳定帧重建（P13 拍板 A）：点击回调触发后重跑 build，直到无触发（passes=2）。

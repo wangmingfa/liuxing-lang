@@ -2303,8 +2303,8 @@ const COMPLETION_BUILTINS: &[(&str, i64, &str)] = &[
     ("Set", CK_INTERFACE, "集合"),
     ("Option", CK_INTERFACE, "可选值"),
     ("Result", CK_INTERFACE, "结果"),
-    ("Some", CK_ENUM_MEMBER, "Option::Some"),
-    ("None", CK_ENUM_MEMBER, "Option::None"),
+    ("Some", CK_ENUM_MEMBER, "Some"),
+    ("None", CK_ENUM_MEMBER, "None"),
     ("Ok", CK_ENUM_MEMBER, "Result::Ok"),
     ("Err", CK_ENUM_MEMBER, "Result::Err"),
     ("print", CK_FUNCTION, "打印"),
@@ -3285,7 +3285,7 @@ mod tests {
     #[test]
     fn warning_code_publishes_warning_severity() {
         let mut srv = Server::new();
-        let src = "fn maybe(): Option<i32> {\n    Option::Some(2)\n}\nfn main() {\n    maybe()\n    println(\"ok\")\n}\n";
+        let src = "fn maybe(): i32? {\n    Some(2)\n}\nfn main() {\n    maybe()\n    println(\"ok\")\n}\n";
         let notify = open_src(&mut srv, src);
         let (_, params) = &notify[0];
         let xs = match params.get("diagnostics").expect("diagnostics") {
@@ -3853,7 +3853,8 @@ mod tests {
     /// 误报成 LX0303，而 `lx check core/*.lx` 全过；同一份代码放普通文件仍须报。
     #[test]
     fn core_source_diagnostics_exempt_lx0303() {
-        let src = "pub struct V {}\nimpl V { fn get_mut(&mut self): Option<&mut i32> { return Option::None } }\n";
+        let src =
+            "pub struct V {}\nimpl V { fn get_mut(&mut self): (&mut i32)? { return None } }\n";
         let open = |path: &str| {
             let uri = path_to_uri(path);
             let mut files = std::collections::HashMap::new();

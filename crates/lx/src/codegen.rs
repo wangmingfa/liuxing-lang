@@ -39,6 +39,7 @@ fn builtin_intoiterator_sig() -> crate::ast::FnSig {
             ty: None,
             span: Span::default(),
             label: false,
+            optional: false,
             default: None,
         }],
         ret: Some(crate::ast::Type::Path {
@@ -40162,7 +40163,7 @@ static void __N___clear(__N__ *m) {
         self.mark_moves_in_expr(inner);
         let (x, xt) = self.expr(inner);
         let Some(CTy::Named(oname)) = xt.clone() else {
-            self.err("LX0250", "`?` 的操作数不是 Option 或 Result", e.span);
+            self.err("LX0250", "`?` 的操作数不是可选值 `T?` 或 Result", e.span);
             return ("0".into(), Some(CTy::I32));
         };
         let Some(args) = self.inst_args.get(&oname).cloned() else {
@@ -40178,7 +40179,11 @@ static void __N___clear(__N__ *m) {
         // 用 `fn_ret` 而不是 `ret`：循环体/块生成时 `ret` 会被临时置成
         // Unit（表示块不产出值），但 `?` 提前返回的出口始终是所在函数（§4.2）
         let CTy::Named(rname) = self.fn_ret.clone() else {
-            self.err("LX0250", "`?` 只能用于返回 Option 或 Result 的函数", e.span);
+            self.err(
+                "LX0250",
+                "`?` 只能用于返回可选值 `T?` 或 Result 的函数",
+                e.span,
+            );
             return ("0".into(), Some(elem));
         };
         let id = self.block_id;
@@ -41248,7 +41253,7 @@ static void __N___clear(__N__ *m) {
         let Some(base) = base else {
             self.err(
                 "LX0308",
-                "`or` 的左侧必须是 Result 或 Option（代码生成拿不到类型实参）",
+                "`or` 的左侧必须是 Result 或可选值 `T?`（代码生成拿不到类型实参）",
                 e.span,
             );
             return ("0".into(), Some(CTy::I32));
@@ -41580,7 +41585,7 @@ static void __N___clear(__N__ *m) {
                 let (k, kt) = self.expr_expect(&args[0], Some(CTy::Str));
                 let k = self.coerce(&kt, &CTy::Str, k);
                 let Some(cname) = self.instantiate_enum("Option", &[CTy::Str]) else {
-                    self.err("LX0250", "`env` 生成 `Option<str>` 失败", span);
+                    self.err("LX0250", "`env` 生成 `str?` 失败", span);
                     return ("0".into(), None);
                 };
                 (
@@ -42586,7 +42591,7 @@ static void __N___clear(__N__ *m) {
             // 读 stdin 一行：EOF（没有内容）给 `None`，读失败直接 panic
             "read_line" => {
                 let Some(ona) = self.instantiate_enum("Option", &[CTy::Str]) else {
-                    self.err("LX0250", "内建 `Option<str>` 实例化失败", span);
+                    self.err("LX0250", "内建 `str?` 实例化失败", span);
                     return ("0".to_string(), Some(CTy::Unit));
                 };
                 (
@@ -44437,8 +44442,8 @@ static void __N___clear(__N__ *m) {
                         cast_params.join(", "),
                     );
                     for (i, a) in args.iter().enumerate() {
-                        let (x, at) = self.expr(a);
                         let want = params.get(i).cloned().unwrap_or(CTy::I32);
+                        let (x, at) = self.expr_expect(a, Some(want.clone()));
                         out.push_str(", ");
                         out.push_str(&self.coerce(&at, &want, x));
                     }
@@ -45607,11 +45612,7 @@ static void __N___clear(__N__ *m) {
                                 return Some(("0".into(), Some(CTy::I32)));
                             }
                             let CTy::Named(inner_name) = &elem else {
-                                self.err(
-                                    "LX0251",
-                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
-                                    span,
-                                );
+                                self.err("LX0251", "`Option::flatten` 只能用于 `(T?)?`", span);
                                 return Some(("0".into(), Some(CTy::I32)));
                             };
                             let Some(inner_args) = self.inst_args.get(inner_name).cloned() else {
@@ -45626,11 +45627,7 @@ static void __N___clear(__N__ *m) {
                                 || self.inst_base.get(inner_name).map(String::as_str)
                                     != Some("Option")
                             {
-                                self.err(
-                                    "LX0251",
-                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
-                                    span,
-                                );
+                                self.err("LX0251", "`Option::flatten` 只能用于 `(T?)?`", span);
                                 return Some(("0".into(), Some(CTy::I32)));
                             }
                             let inner_none = inner_def
@@ -47145,7 +47142,7 @@ static void __N___clear(__N__ *m) {
                     _ => None,
                 };
                 let Some(u) = u else {
-                    self.err("LX0251", "`find_map` 的闭包必须返回 `Option<U>`", span);
+                    self.err("LX0251", "`find_map` 的闭包必须返回 `U?`", span);
                     return Some(("0".into(), Some(CTy::Unit)));
                 };
                 let Some((opt, some, none)) = self.iter_option_shape(&u) else {
@@ -50256,14 +50253,14 @@ mod tests {
             "struct Holder<T> { v: T }\n\
              impl Holder<T> {\n\
                  fn peek(&self): T { self.v }\n\
-                 fn wrap<U>(&self, x: U): Option<U> { Option::Some(x) }\n\
+                 fn wrap<U>(&self, x: U): U? { Some(x) }\n\
              }\n\
              fn main() {\n\
                  let h = Holder { v: 7 }\n\
                  print(h.peek())\n\
                  match h.wrap(\"abc\") {\n\
-                     Option::Some(x) => print(x),\n\
-                     Option::None => print(0),\n\
+                     Some(x) => print(x),\n\
+                     None => print(0),\n\
                  }\n\
              }",
         );
@@ -50282,12 +50279,12 @@ mod tests {
         // 单态化后的名字要在同一族里，且原型与函数体都要落地
         let (c, d) = gen_c(
             "impl str {\n\
-                 fn tag<U>(&self, x: U): Option<U> { Option::Some(x) }\n\
+                 fn tag<U>(&self, x: U): U? { Some(x) }\n\
              }\n\
              fn main() {\n\
                  match \"hi\".tag(9) {\n\
-                     Option::Some(n) => print(n),\n\
-                     Option::None => print(0),\n\
+                     Some(n) => print(n),\n\
+                     None => print(0),\n\
                  }\n\
              }",
         );
@@ -50656,11 +50653,11 @@ b"""
     fn literal_pattern_in_variant_uses_comparison() {
         let (c, d) = gen_c(
             "fn main() {\n\
-                 let x: Option<i32> = Option::Some(1)\n\
+                 let x: i32? = Some(1)\n\
                  match x {\n\
-                     Option::Some(0) => { println(\"zero\") },\n\
-                     Option::Some(n) => { println(n) },\n\
-                     Option::None => { println(\"none\") }\n\
+                     Some(0) => { println(\"zero\") },\n\
+                     Some(n) => { println(n) },\n\
+                     None => { println(\"none\") }\n\
                  }\n\
              }",
         );
@@ -51070,9 +51067,9 @@ b"""
     fn struct_generic_enum_field_infers_from_expected() {
         // 字段声明 `Option<i32>`；构造时裸 `Option::None` 依期望类型落地
         let (c, d) = gen_c(
-            "struct Cfg { opt: Option<i32> }\n\
+            "struct Cfg { opt: i32? }\n\
              fn main() {\n\
-                 let c = Cfg { opt: Option::None }\n\
+                 let c = Cfg { opt: None }\n\
                  println(c.opt.unwrap_or(3))\n\
              }",
         );
@@ -51294,7 +51291,7 @@ b"""
                  let mut v: Vec<i32> = Vec::new()\n\
                  v.push(1)\n\
                  let o = v.pop()\n\
-                 match o { Option::Some(x) => println(x), Option::None => println(0) }\n\
+                 match o { Some(x) => println(x), None => println(0) }\n\
                  let mut a = [1, 2, 3]\n\
                  let s = &mut a[..]\n\
                  s.fill(7)\n\
@@ -51316,9 +51313,9 @@ b"""
     #[test]
     fn option_methods_and_question_are_emitted() {
         let (c, d) = gen_c(
-            "fn take(v: &mut Vec<i32>): Option<i32> {\n\
+            "fn take(v: &mut Vec<i32>): i32? {\n\
                  let x = v.pop()?\n\
-                 Option::Some(x + 1)\n\
+                 Some(x + 1)\n\
              }\n\
              fn main() {\n\
                  let mut v: Vec<i32> = Vec::new()\n\
@@ -51415,8 +51412,8 @@ b"""
              }\n\
              fn main() {\n\
                  let a: Result<i32, str> = Result::Ok(3)\n\
-                 match a.ok() { Option::Some(x) => println(x), Option::None => println(-1) }\n\
-                 match get(-1).err() { Option::Some(e) => println(e), Option::None => println(\"none\") }\n\
+                 match a.ok() { Some(x) => println(x), None => println(-1) }\n\
+                 match get(-1).err() { Some(e) => println(e), None => println(\"none\") }\n\
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
@@ -51477,8 +51474,8 @@ b"""
                  println(e.len())\n\
                  println(z.len())\n\
                  match r {\n\
-                     Option::Some(x) => println(x),\n\
-                     Option::None => println(0),\n\
+                     Some(x) => println(x),\n\
+                     None => println(0),\n\
                  }\n\
              }",
         );
@@ -52048,10 +52045,10 @@ fn main() {
         let src = r#"
 async fn f(): i32 {
     sleep(1.ms).await
-    let o = Option::Some(5)
+    let o = Some(5)
     match o {
-        Option::Some(v) => v,
-        Option::None => 0,
+        Some(v) => v,
+        None => 0,
     }
 }
 fn main() {
@@ -52296,7 +52293,7 @@ fn main() {
         // `?` 提前返回同样是一次函数出口：只跑 defer/cleanup 就 `return` 会把
         // 展开帧留在链上（payload 帧不回收，arena 水位不归零）。
         let (c, d) = gen_c(
-            "struct P { x: i64 }\nfn wrap(n: i64): Option<i64> {\n    if n < 0 { Option::None } else { Option::Some(n) }\n}\nfn f(n: i64): Option<i64> {\n    let mut s = P { x: 0_i64 }\n    defer println(s.x)\n    s.x = n\n    let v = wrap(n)?\n    Option::Some(v + s.x)\n}\nfn main() {\n    let _r = f(-1)\n}\n",
+            "struct P { x: i64 }\nfn wrap(n: i64): i64? {\n    if n < 0 { None } else { Some(n) }\n}\nfn f(n: i64): i64? {\n    let mut s = P { x: 0_i64 }\n    defer println(s.x)\n    s.x = n\n    let v = wrap(n)?\n    Some(v + s.x)\n}\nfn main() {\n    let _r = f(-1)\n}\n",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         let line = c
@@ -53389,11 +53386,11 @@ fn main() {
     #[test]
     fn try_propagation_restores_gc_scope() {
         let (c, d) = gen_c(
-            "fn maybe(): Option<i32> { Option::None }\n\
-             fn f(): Option<i32> {\n\
+            "fn maybe(): i32? { None }\n\
+             fn f(): i32? {\n\
                  let g = mk()\n\
                  let v = maybe()?\n\
-                 Option::Some(v)\n\
+                 Some(v)\n\
              }\n\
              fn mk(): fn(i32): i32 { (x: i32) => x }",
         );
@@ -53477,11 +53474,11 @@ fn main() {
     #[test]
     fn try_operator_on_option_runs_defer() {
         let (c, d) = gen_c(
-            "fn none(): Option<i32> { Option::None }\n\
-             fn g(): Option<i32> {\n\
+            "fn none(): i32? { None }\n\
+             fn g(): i32? {\n\
                  defer println(\"opt-cleanup\")\n\
                  let x = none()?\n\
-                 Option::Some(x)\n\
+                 Some(x)\n\
              }\n\
              fn main() { println(g().is_none()) }",
         );
@@ -54456,11 +54453,11 @@ fn main() {{}}"
     #[test]
     fn try_exit_drop_re_registers_target_as_gc_root() {
         let (c, d) = gen_c(&format!(
-            "{DROP_GC_SRC}fn maybe(): Option<i32> {{ Option::None }}\n\
-             fn f(): Option<i32> {{\n\
+            "{DROP_GC_SRC}fn maybe(): i32? {{ None }}\n\
+             fn f(): i32? {{\n\
                  let a = G {{ tag: \"x\" }}\n\
                  let v = maybe()?\n\
-                 Option::Some(v)\n\
+                 Some(v)\n\
              }}"
         ));
         assert!(d.is_empty(), "实际：{d:?}");
@@ -54643,9 +54640,9 @@ fn main() {{}}"
     fn enum_field_in_struct_is_released_via_glue() {
         // 结构体字段里放枚举时，字段释放必须走枚举 glue（不能逐字段展开 inactive 载荷）
         let (c, d) = gen_c(&format!(
-            "{DROP_SRC}struct Wrap {{ o: Option<L>, n: i32 }}\n\
+            "{DROP_SRC}struct Wrap {{ o: L?, n: i32 }}\n\
              fn main() {{\n\
-                 let w = Wrap {{ o: Option::Some(L {{ n: 1 }}), n: 0 }}\n\
+                 let w = Wrap {{ o: Some(L {{ n: 1 }}), n: 0 }}\n\
              }}"
         ));
         assert!(d.is_empty(), "实际：{d:?}");
@@ -54662,11 +54659,11 @@ fn main() {{}}"
         // §7.2：被匹配值是临时值时，载荷搬进绑定变量后必须有人释放，不能像以前那样
         // 整个 match 结束就丢掉
         let (c, d) = gen_c(&format!(
-            "{DROP_SRC}fn mk(): Option<L> {{ Option::Some(L {{ n: 1 }}) }}\n\
+            "{DROP_SRC}fn mk(): L? {{ Some(L {{ n: 1 }}) }}\n\
              fn main() {{\n\
                  match mk() {{\n\
-                     Option::Some(v) => println(1),\n\
-                     Option::None => println(0),\n\
+                     Some(v) => println(1),\n\
+                     None => println(0),\n\
                  }}\n\
              }}"
         ));
@@ -54693,10 +54690,10 @@ fn main() {{}}"
         // 被匹配值是局部量时，绑定搬走的载荷在那个局部量的析构里用掩码跳过
         let (c, d) = gen_c(&format!(
             "{DROP_SRC}fn main() {{\n\
-                 let o: Option<L> = Option::Some(L {{ n: 1 }})\n\
+                 let o: L? = Some(L {{ n: 1 }})\n\
                  match o {{\n\
-                     Option::Some(v) => println(1),\n\
-                     Option::None => println(0),\n\
+                     Some(v) => println(1),\n\
+                     None => println(0),\n\
                  }}\n\
              }}"
         ));

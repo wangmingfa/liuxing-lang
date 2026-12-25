@@ -232,7 +232,7 @@ fn hex_val(ch: u32): i64 {
 }
 
 /// 解析 `RGB`、`RRGGBB` 或 `RRGGBBAA`，可带 `#` 与首尾空白；透明度只在 8 位时出现。
-pub fn parse_hex(text: str): Option<ParsedHex> {
+pub fn parse_hex(text: str): ParsedHex? {
     let mut digits: Vec<u32> = Vec::new()
     for ch in text.chars() {
         let c = ch as u32
@@ -243,13 +243,13 @@ pub fn parse_hex(text: str): Option<ParsedHex> {
             continue
         }
         if hex_val(c) < 0i64 {
-            return Option::None
+            return None
         }
         digits.push(c)
     }
     let n = digits.len() as i64
     if n != 3i64 && n != 6i64 && n != 8i64 {
-        return Option::None
+        return None
     }
     let mut value = 0i64
     let mut i = 0usize
@@ -261,7 +261,7 @@ pub fn parse_hex(text: str): Option<ParsedHex> {
         let r = ((value >> 8i64) & 15i64) * 17i64
         let g = ((value >> 4i64) & 15i64) * 17i64
         let b = (value & 15i64) * 17i64
-        return Option::Some(ParsedHex {
+        return Some(ParsedHex {
             r: (r as f32) / 255.0f32,
             g: (g as f32) / 255.0f32,
             b: (b as f32) / 255.0f32,
@@ -273,7 +273,7 @@ pub fn parse_hex(text: str): Option<ParsedHex> {
         let r = (value >> 16i64) & 255i64
         let g = (value >> 8i64) & 255i64
         let b = value & 255i64
-        return Option::Some(ParsedHex {
+        return Some(ParsedHex {
             r: (r as f32) / 255.0f32,
             g: (g as f32) / 255.0f32,
             b: (b as f32) / 255.0f32,
@@ -285,7 +285,7 @@ pub fn parse_hex(text: str): Option<ParsedHex> {
     let g = (value >> 16i64) & 255i64
     let b = (value >> 8i64) & 255i64
     let a = value & 255i64
-    return Option::Some(ParsedHex {
+    return Some(ParsedHex {
         r: (r as f32) / 255.0f32,
         g: (g as f32) / 255.0f32,
         b: (b as f32) / 255.0f32,
@@ -791,7 +791,7 @@ impl ColorPickerState {
         self.hex_typing = true
         self.hex_text = text
         match parse_hex(text) {
-            Option::Some(p) => {
+            Some(p) => {
                 let hsv = rgb_to_hsv(p.r, p.g, p.b)
                 self.h = hsv.h
                 self.s = hsv.s
@@ -802,7 +802,7 @@ impl ColorPickerState {
                 self.apply_touched()
                 return true
             }
-            Option::None => {
+            None => {
                 return false
             }
         }

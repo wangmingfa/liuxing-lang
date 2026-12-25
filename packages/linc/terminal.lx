@@ -292,10 +292,10 @@ fn csi_param(nums: &Vec<i64>, idx: usize, def: i64): i64 {
 
 fn remove_line(lines: &mut Vec<Vec<TermCell>>, idx: usize): Vec<TermCell> {
     match lines.remove(idx) {
-        Option::Some(row) => {
+        Some(row) => {
             return row
         },
-        Option::None => {
+        None => {
             return Vec::new()
         },
     }

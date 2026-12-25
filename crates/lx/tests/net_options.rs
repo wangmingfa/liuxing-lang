@@ -143,8 +143,8 @@ fn main() {
     let a = args()
     let mut port: i32 = -1
     match a[0].to_i32() {
-        Option::Some(v0) => { port = v0 },
-        Option::None => {},
+        Some(v0) => { port = v0 },
+        None => {},
     }
     let c = TcpStream::connect("127.0.0.1", port)
     let mut s: TcpStream = match c {

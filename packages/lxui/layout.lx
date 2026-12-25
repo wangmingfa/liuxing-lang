@@ -68,9 +68,9 @@ pub struct LayoutNode {
     pub frozen: bool,
     pub baseline: f32,
     /// 浮层位置：不占父流内空间。
-    pub float_place: Option<Place>,
+    pub float_place: Place?,
     /// 固定角标：不占流内空间且不随父滚动。
-    pub pin: Option<Pin>,
+    pub pin: Pin?,
     /// 双栏布局模式。
     pub pairs: PairLayout,
     /// 换行行首断开标记。
@@ -152,10 +152,10 @@ fn align_code(a: &Align): i32 {
     }
 }
 
-fn opt_align_code(opt: &Option<Align>, fallback: i32): i32 {
+fn opt_align_code(opt: &Align?, fallback: i32): i32 {
     return match opt {
-        Option::Some(a) => align_code(&a),
-        Option::None => fallback,
+        Some(a) => align_code(&a),
+        None => fallback,
     }
 }
 
@@ -243,18 +243,18 @@ fn inset_info(inset: &Inset, axis: i32): (bool, f32, bool, f32) {
     let mut has_far = false
     let mut far_v = 0.0f32
     match near {
-        Option::Some(v) => {
+        Some(v) => {
             has_near = true
             near_v = v
         }
-        Option::None => {}
+        None => {}
     }
     match far {
-        Option::Some(v) => {
+        Some(v) => {
             has_far = true
             far_v = v
         }
-        Option::None => {}
+        None => {}
     }
     return (has_near, near_v, has_far, far_v)
 }
@@ -302,17 +302,17 @@ fn grow_align_code(st: &Style, cst: &Style, stacked: bool, axis: i32): i32 {
     return opt_align_code(&cst.align_self, align_code(&st.cross))
 }
 
-fn place_dup(opt: &Option<Place>): Option<Place> {
+fn place_dup(opt: &Place?): Place? {
     return match opt {
-        Option::Some(p) => Option::Some(p.dup()),
-        Option::None => Option::None,
+        Some(p) => Some(p.dup()),
+        None => None,
     }
 }
 
-fn pin_dup(opt: &Option<Pin>): Option<Pin> {
+fn pin_dup(opt: &Pin?): Pin? {
     return match opt {
-        Option::Some(p) => Option::Some(p.dup()),
-        Option::None => Option::None,
+        Some(p) => Some(p.dup()),
+        None => None,
     }
 }
 
@@ -499,10 +499,10 @@ impl LayoutTree {
         let sz = w.content_size()
         let mut cur_theme = theme
         match &w.theme_override {
-            Option::Some(t) => {
+            Some(t) => {
                 cur_theme = t
             }
-            Option::None => {}
+            None => {}
         }
         let mut st = w.style.dup()
         if w.control_size > 0u8 {
@@ -552,8 +552,8 @@ impl LayoutTree {
         while k < n {
             let child = &w.children[k]
             let child_id = match &child.key {
-                Option::Some(key) => id.with_u64(key),
-                Option::None => id.with_usize(k),
+                Some(key) => id.with_u64(key),
+                None => id.with_usize(k),
             }
             let ci = self.add_widget_themed(child, idx, child_id, cur_theme)
             self.nodes[idx as usize].children.push(ci)
@@ -609,16 +609,16 @@ impl LayoutTree {
         let n = &self.nodes[i as usize]
         let mut has_float = false
         match &n.float_place {
-            Option::Some(p) => { has_float = true }
-            Option::None => {}
+            Some(p) => { has_float = true }
+            None => {}
         }
         if has_float {
             return true
         }
         let mut has_pin = false
         match &n.pin {
-            Option::Some(p) => { has_pin = true }
-            Option::None => {}
+            Some(p) => { has_pin = true }
+            None => {}
         }
         if has_pin {
             return true
@@ -629,32 +629,32 @@ impl LayoutTree {
     fn has_float(&self, i: u32): bool {
         let n = &self.nodes[i as usize]
         return match &n.float_place {
-            Option::Some(p) => true,
-            Option::None => false,
+            Some(p) => true,
+            None => false,
         }
     }
 
     fn float_of(&self, i: u32): Place {
         let n = &self.nodes[i as usize]
         return match &n.float_place {
-            Option::Some(p) => p.dup(),
-            Option::None => Place::Fill,
+            Some(p) => p.dup(),
+            None => Place::Fill,
         }
     }
 
     fn has_pin(&self, i: u32): bool {
         let n = &self.nodes[i as usize]
         return match &n.pin {
-            Option::Some(p) => true,
-            Option::None => false,
+            Some(p) => true,
+            None => false,
         }
     }
 
     fn pin_of(&self, i: u32): Pin {
         let n = &self.nodes[i as usize]
         return match &n.pin {
-            Option::Some(p) => p.dup(),
-            Option::None => Pin::Right { right: 0.0f32, top: 0.0f32 },
+            Some(p) => p.dup(),
+            None => Pin::Right { right: 0.0f32, top: 0.0f32 },
         }
     }
 
@@ -857,12 +857,12 @@ impl LayoutTree {
             let mut ratio = 0.0f32
             if scode == SIZING_FIT {
                 match &st.aspect_ratio {
-                    Option::Some(r) => {
+                    Some(r) => {
                         if r > 0.0f32 {
                             ratio = r
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
             let mut has_fixed = false
@@ -1994,8 +1994,8 @@ impl BuildCtx {
 
 fn widget_has_key(w: &Widget, key: u64): bool {
     return match &w.key {
-        Option::Some(k) => k == key,
-        Option::None => false,
+        Some(k) => k == key,
+        None => false,
     }
 }
 

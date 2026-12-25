@@ -527,7 +527,7 @@ fn regex_seq_match(toks: &Vec<ReTok>, ti: usize, end_ti: usize, line: &Vec<char>
     return -1i64
 }
 
-fn regex_find_from(toks: &Vec<ReTok>, line: &Vec<char>, from: usize, opts: &SearchOptions): Option<MatchRange> {
+fn regex_find_from(toks: &Vec<ReTok>, line: &Vec<char>, from: usize, opts: &SearchOptions): MatchRange? {
     let mut s = from
     while s <= line.len() {
         let mut bs = 0usize
@@ -540,7 +540,7 @@ fn regex_find_from(toks: &Vec<ReTok>, line: &Vec<char>, from: usize, opts: &Sear
             if end > (s as i64) {
                 let e = end as usize
                 if !opts.whole_word || word_bounded(line, s, e) {
-                    return Option::Some(MatchRange { start: s, end: e })
+                    return Some(MatchRange { start: s, end: e })
                 }
             }
             if be >= toks.len() {
@@ -550,7 +550,7 @@ fn regex_find_from(toks: &Vec<ReTok>, line: &Vec<char>, from: usize, opts: &Sear
         }
         s = s + 1usize
     }
-    return Option::None
+    return None
 }
 
 fn regex_matches_line(toks: &Vec<ReTok>, line: &Vec<char>, opts: &SearchOptions): Vec<MatchRange> {
@@ -558,7 +558,7 @@ fn regex_matches_line(toks: &Vec<ReTok>, line: &Vec<char>, opts: &SearchOptions)
     let mut from = 0usize
     while from <= line.len() {
         match regex_find_from(toks, line, from, opts) {
-            Option::Some(r) => {
+            Some(r) => {
                 out.push(r)
                 let next = r.end
                 if next <= from {
@@ -567,7 +567,7 @@ fn regex_matches_line(toks: &Vec<ReTok>, line: &Vec<char>, opts: &SearchOptions)
                     from = next
                 }
             },
-            Option::None => {
+            None => {
                 break
             },
         }

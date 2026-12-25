@@ -224,13 +224,13 @@ fn idct_block(coeffs: &Vec<i32>): Vec<u8> {
 }
 
 /// 解码 Baseline JPEG 为预乘 RGBA8 位图。
-pub fn decode(data: &[u8]): Option<Bitmap> {
+pub fn decode(data: &[u8]): Bitmap? {
     let dinfo = sof_dimensions(data)
     if dinfo.2 != 0xC0i32 {
-        return Option::None
+        return None
     }
     if dinfo.0 <= 0i64 || dinfo.1 <= 0i64 || dinfo.0 > 16384i64 || dinfo.1 > 16384i64 || dinfo.0 * dinfo.1 > 67108864i64 {
-        return Option::None
+        return None
     }
     let width = dinfo.0 as i32
     let height = dinfo.1 as i32
@@ -286,11 +286,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         let end = pos + (seg_len as usize)
         if m == 0xC0i32 {
             if payload + 6usize > end || data[payload] != 8u8 {
-                return Option::None
+                return None
             }
             ncomp = data[payload + 5usize] as i32
             if ncomp < 1i32 || ncomp > 3i32 || payload + 6usize + (ncomp as usize) * 3usize > end {
-                return Option::None
+                return None
             }
             let mut c = 0i32
             while c < ncomp {
@@ -300,7 +300,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 let h = hv >> 4
                 let v = hv & 15
                 if h < 1i32 || v < 1i32 || h > 4i32 || v > 4i32 {
-                    return Option::None
+                    return None
                 }
                 comp_id.push(id)
                 comp_h.push(h)
@@ -318,7 +318,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             }
             saw_sof = true
         } else if m == 0xC2i32 {
-            return Option::None
+            return None
         } else if m == 0xDBi32 {
             let mut p = payload
             while p < end {
@@ -327,7 +327,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 let prec = info >> 4
                 let id = info & 15
                 if prec != 0i32 || id > 3i32 || p + 64usize > end {
-                    return Option::None
+                    return None
                 }
                 let mut k = 0usize
                 while k < 64usize {
@@ -341,13 +341,13 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             let mut p = payload
             while p < end {
                 if p + 17usize > end {
-                    return Option::None
+                    return None
                 }
                 let info = data[p] as i32
                 let cls = info >> 4
                 let id = info & 15
                 if (cls != 0i32 && cls != 1i32) || id > 3i32 {
-                    return Option::None
+                    return None
                 }
                 let mut total = 0i32
                 let mut k = 0i32
@@ -363,7 +363,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 }
                 p = p + 17usize
                 if total > 256i32 || p + (total as usize) > end {
-                    return Option::None
+                    return None
                 }
                 let mut j = 0i32
                 while j < total {
@@ -387,11 +387,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             }
         } else if m == 0xDAi32 {
             if !saw_sof || payload + 1usize > end {
-                return Option::None
+                return None
             }
             let ns = data[payload] as i32
             if ns < 1i32 || ns != ncomp || payload + 1usize + (ns as usize) * 2usize + 3usize > end {
-                return Option::None
+                return None
             }
             let mut scan_order: Vec<i32> = Vec::new()
             let mut s = 0i32
@@ -409,10 +409,10 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                     c = c + 1i32
                 }
                 if ci < 0i32 || dc_id > 3i32 || ac_id > 3i32 {
-                    return Option::None
+                    return None
                 }
                 if !dc_set[dc_id as usize] || !ac_set[ac_id as usize] {
-                    return Option::None
+                    return None
                 }
                 comp_dc[ci as usize] = dc_id
                 comp_ac[ci as usize] = ac_id
@@ -424,7 +424,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             let se = data[spec + 1usize] as i32
             let ahal = data[spec + 2usize] as i32
             if ss != 0i32 || se != 63i32 || ahal != 0i32 {
-                return Option::None
+                return None
             }
             let entropy_start = pos + (seg_len as usize)
             let mut scan: Vec<u8> = Vec::new()
@@ -450,7 +450,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
             let mut c = 0i32
             while c < ncomp {
                 if !qt_set[comp_tq[c as usize] as usize] {
-                    return Option::None
+                    return None
                 }
                 c = c + 1i32
             }
@@ -498,11 +498,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                             while bx < comp_h[ci as usize] {
                                 let cat = huff_decode(&mut br, &dc_lens, &dc_syms, dc_id * 16usize, dc_id * 256usize)
                                 if cat < 0i32 || cat > 11i32 {
-                                    return Option::None
+                                    return None
                                 }
                                 let diff = extend(br.read_bits(cat), cat)
                                 if br.failed {
-                                    return Option::None
+                                    return None
                                 }
                                 pred[ci as usize] = pred[ci as usize] + diff
                                 let mut coeffs: Vec<i32> = Vec::filled(64usize, 0i32)
@@ -511,7 +511,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                                 while k < 64i32 {
                                     let rs = huff_decode(&mut br, &ac_lens, &ac_syms, ac_id * 16usize, ac_id * 256usize)
                                     if rs < 0i32 {
-                                        return Option::None
+                                        return None
                                     }
                                     let run = rs >> 4
                                     let size = rs & 15
@@ -524,11 +524,11 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                                     }
                                     k = k + run
                                     if k >= 64i32 {
-                                        return Option::None
+                                        return None
                                     }
                                     let v = extend(br.read_bits(size), size)
                                     if br.failed {
-                                        return Option::None
+                                        return None
                                     }
                                     coeffs[zig[k as usize] as usize] = v * (qt[tq * 64usize + (k as usize)] as i32)
                                     k = k + 1i32
@@ -559,7 +559,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 my = my + 1i32
             }
             if br.failed {
-                return Option::None
+                return None
             }
             let mut bmp = Bitmap::new(width, height)
             let mut y = 0i32
@@ -588,9 +588,9 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
                 }
                 y = y + 1i32
             }
-            return Option::Some(bmp)
+            return Some(bmp)
         }
         pos = end
     }
-    return Option::None
+    return None
 }

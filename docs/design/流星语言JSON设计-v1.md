@@ -47,7 +47,7 @@ JSON 本身没有整数精度上限，也没有规定小数必须是 IEEE-754 do
 
 ### 2.2 为什么对象是 `Vec<(str, Json)>` 而不是 `Map<str, Json>`
 
-- 保留**键出现顺序**：JSON 文本顺序在读取、日志、签名、往返时都有意义；内建 `Map` 迭代序取决于哈希桶，且 `Map` 没有直接保序的 `get` 返回方式——用 `Vec` 反而能同时支持 `get` 返回 `Option<&Json>` 与按序 `stringify`。
+- 保留**键出现顺序**：JSON 文本顺序在读取、日志、签名、往返时都有意义；内建 `Map` 迭代序取决于哈希桶，且 `Map` 没有直接保序的 `get` 返回方式——用 `Vec` 反而能同时支持 `get` 返回 `(&Json)?` 与按序 `stringify`。
 - 重复键：`parse` 原样保留所有键值对（`stringify` 也保留），`Json::get(key)` 按常见解析器习惯**以最后一次出现为准**。
 - JSON 往返不依赖哈希表——`Map` 的迭代序取决于哈希桶，`stringify` 要保序，`Vec` 是唯一两者都满足的载体。**注**：`Map` 作结构体/枚举字段的 codegen 缺口已在 12-17 修复（`TdItem::Map` 并入 typedef 依赖排序，`lx_map_*` 句柄声明排在用它的 struct 之前，回归见 `tests/core/map_field.lx`），本条不再以「编不过」为由。
 
@@ -110,8 +110,8 @@ pub struct JsonError {
 ## 4.2 深比较与读取辅助
 
 - `Json::eq(&self, other: &Json) -> bool`：递归深比较。`Null`/`Bool`/`Number`/`Str` 标量按类型和原值比较（`Number` 按数值比较（`1 == 1.0`））；`Array` 长度相同且逐元素相等；`Object` 忽略键顺序，重复键按键值**多重集合**配对（同一键值出现次数一致即相等）。
-- `Json::at(&self, index: usize) -> Option<&Json>`：仅 `Array` 且 `index < items.len()` 返回值引用，越界或非数组得 `None`。
-- `Json::len(&self) -> Option<usize>`：数组元素个数或对象键值对个数（重复键也计数）；标量得 `None`。
+- `Json::at(&self, index: usize) -> (&Json)?`：仅 `Array` 且 `index < items.len()` 返回值引用，越界或非数组得 `None`。
+- `Json::len(&self) -> usize?`：数组元素个数或对象键值对个数（重复键也计数）；标量得 `None`。
 - `Json::as_bool` / `Json::as_str`：类型匹配返回值（`str` 为借用视图），否则 `None`。
 - 不提供返回 `&Vec<...>` 的 `as_array` / `as_object`：需要遍历容器时直接 `match` 枚举变体或配合 `at` / `get` / `len`（避免把 match 绑定里的容器句柄副本地址返回出去）。
 
@@ -130,8 +130,8 @@ fn main() {
         Result::Ok(v) => {
             println(stringify(&v))
             match v.get("name") {
-                Option::Some(name) => println(stringify(name)),
-                Option::None => println("missing"),
+                Some(name) => println(stringify(name)),
+                None => println("missing"),
             }
         },
         Result::Err(e) => println(e.describe()),
@@ -284,7 +284,7 @@ fn describe(j: core::json::Json) {
 | `i8`/`i16`/`i32`/`i64`/`isize`、`u8`/`u16`/`u32`/`u64`/`usize` | `Json::Number`，按原始文本解析整数并做目标宽度范围检查；拒绝小数/指数/负号（无符号） |
 | `f32`/`f64` | `Json::Number`，取数值字段 |
 | `str` | `Json::Str` |
-| `Option<T>` | `None` → `null`；`Some(v)` → `v`；字段缺失视为 `None` |
+| `T?` | `None` → `null`；`Some(v)` → `v`；字段缺失视为 `None` |
 | `Vec<T>` | `Json::Array`，逐元素递归 |
 | `core::json::Json` | 原样深拷贝 |
 | 其他无实参具名类型 | 必须同样 `#[derive(Json)]`，递归调其 `to_json` / `from_json_at` |
@@ -294,7 +294,7 @@ fn describe(j: core::json::Json) {
   - 无载荷变体（`Empty`、空元组/空结构体变体）↔ 字符串 `"Empty"`；
   - 单字段元组变体 `Circle(f64)` ↔ `{"Circle": 2.5}`；
   - 多字段元组变体 `Rect(i32, i32)` ↔ `{"Rect": [3, 4]}`（数组长度必须精确匹配）；
-  - 结构体变体 `Label { text: str, size: Option<i32> }` ↔ `{"Label": {"text": "...", "size": 7}}`（`Option` 字段缺失按 `None`）。
+  - 结构体变体 `Label { text: str, size: i32? }` ↔ `{"Label": {"text": "...", "size": 7}}`（`Option` 字段缺失按 `None`）。
   解码对象变体时要求恰好一个键（多于/少于都报错），未知标记报 `"未知枚举变体"`。
 - 错误：新增 `JsonDecodeError { path, msg }`（`describe()` 返回 `路径: 消息`），错误路径形如 `$.user.tags[2]`、`$.Rect`；语法解析错误仍用 `JsonError`，两者分开。核心辅助 `decode_bool`/`decode_i8`/…/`decode_f64`/`decode_u64`/`decode_str`、`number_u64`、`clone_json`、`decode_error` 由 `core::json` 提供。
 - 诊断：泛型类型、元组结构体、`#[derive(Json)]` 不支持字段类型（如 `char`、引用、数组、元组、泛型字段）报 `LX0311`；未知派生名仍 `LX0310`。不支持 `rename`/`default`/`flatten` 等字段属性（v1 无属性支持）。

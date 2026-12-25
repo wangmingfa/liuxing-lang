@@ -31,7 +31,7 @@ fn main() {
     let text = "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] >> endobj\n4 0 obj << /Length 120 >>\nstream\n1 0 0 rg 0 0 4 4 re f 0 0 1 RG 2 w 5 1 m 7 1 l S\nendstream\nendobj\n"
     let data: Vec<u8> = text.to_bytes()
     match rasterize(&data, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 64 && bmp.height == 64)
             let p = bmp.get_raw(30, 40)
             assert(p.0 == 255u8 && p.1 == 0u8 && p.2 == 0u8 && p.3 == 255u8)
@@ -40,7 +40,7 @@ fn main() {
             println("pdf_fill=ok")
             println("pdf_stroke=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 2×1 DeviceRGB 图像（左红右绿），放大到 4×4 左下象限；随后裁剪到左下 4×4 画红矩形。
@@ -49,7 +49,7 @@ fn main() {
     pdf.push(255u8); pdf.push(0u8); pdf.push(0u8); pdf.push(0u8); pdf.push(255u8); pdf.push(0u8)
     append_str(&mut pdf, "\nendstream\nendobj\n")
     match rasterize(&pdf, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let il = bmp.get_raw(8, 16)
             let ir = bmp.get_raw(24, 16)
             let out = bmp.get_raw(50, 10)
@@ -61,14 +61,14 @@ fn main() {
             println("pdf_image=ok")
             println("pdf_clip=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第七批：Form XObject 递归（/Matrix 平移 + 独立 Form 流）。
     let mut fp: Vec<u8> = Vec::new()
     append_str(&mut fp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /XObject << /Fm1 5 0 R >> >> >> endobj\n4 0 obj << /Length 18 >>\nstream\nq /Fm1 Do Q\nendstream\nendobj\n5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 2 0] /Length 29 >>\nstream\n0 0 1 rg 0 0 2 2 re f\nendstream\nendobj\n")
     match rasterize(&fp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(20, 60)
             let outside = bmp.get_raw(8, 60)
             let o2 = bmp.get_raw(40, 60)
@@ -76,14 +76,14 @@ fn main() {
             assert(outside.3 == 0u8)
             println("pdf_form=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第七批：轴向/径向渐变 Shading（sh + Function C0/C1）。
     let mut sp: Vec<u8> = Vec::new()
     append_str(&mut sp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Shading << /Sh1 5 0 R /Sh2 6 0 R >> >> >> endobj\n4 0 obj << /Length 54 >>\nstream\nq 0 0 8 8 re W n /Sh1 sh Q q 4 0 4 4 re W n /Sh2 sh Q\nendstream\nendobj\n5 0 obj << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 8 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> endobj\n6 0 obj << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [6 2 0 6 2 1.2] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [1 1 0] /N 1 >> >> endobj\n")
     match rasterize(&sp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let lr = bmp.get_raw(8, 16)
             let lb = bmp.get_raw(56, 16)
             let rc = bmp.get_raw(48, 48)
@@ -94,35 +94,35 @@ fn main() {
             assert(re.0 > 180u8 && re.1 > 180u8)
             println("pdf_shading=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第八批：Type3 嵌入字形轮廓（CharProcs 内容流按文本矩阵/FontMatrix 渲染）。
     let mut tp: Vec<u8> = Vec::new()
     append_str(&mut tp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length 46 >>\nstream\nBT /F1 12 Tf 1 0 0 1 1 1 Tm (A) Tj ET\nendstream\nendobj\n5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 6 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1000] >> endobj\n6 0 obj << /Length 29 >>\nstream\n0 0 1000 700 re f\nendstream\nendobj\n")
     match rasterize(&tp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(18, 48)
             let outside = bmp.get_raw(60, 60)
             assert(inside.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_type3=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第八批：ExtGState 软蒙版（Luminosity SMask 只让左半矩形 50% 显示）。
     let mut mp: Vec<u8> = Vec::new()
     append_str(&mut mp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
     match rasterize(&mp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16, 32)
             let right = bmp.get_raw(48, 32)
             assert(left.0 > 100u8 && left.0 < 180u8 && left.3 > 100u8 && left.3 < 180u8)
             assert(right.3 == 0u8)
             println("pdf_softmask=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第九批：TrueType FontFile2 嵌入字形（cmap format4 + loca/glyf 方形轮廓）。
@@ -131,28 +131,28 @@ fn main() {
     append_hex(&mut fp, "000100000007004000010010636d6170000000000000007c0000002c676c796600000000000000a8000000226865616400000000000000cc0000003668686561000000000000010400000024686d74780000000000000128000000086c6f63610000000000000130000000066d61787000000000000001380000000600000001000300010000000c00040020000000040004000100000041ffff00000041ffffffc000010000000000010064000002bc02bc0003000001010101006402580000fda80000000002bc000000000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000064000002bc02bc000000080002000000000000000100000320ff38000003e80000000002bc00010000000000000000000000000000000202bc000003e8000000000000001100000001000000020000")
     append_str(&mut fp, "\nendstream\nendobj\n")
     match rasterize(&fp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(20i32, 48i32)
             let outside = bmp.get_raw(60i32, 60i32)
             assert(inside.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_truetype=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十批：Alpha 软蒙版按 alpha 通道取遮罩，暗色不降低强度。
     let mut ap: Vec<u8> = Vec::new()
     append_str(&mut ap, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 0 1 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Alpha /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.2 g 0 0 4 8 re f\nendstream\nendobj\n")
     match rasterize(&ap, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             let right = bmp.get_raw(48i32, 32i32)
             assert(left.1 > 240u8 && left.3 == 255u8)
             assert(right.3 == 0u8)
             println("pdf_softmask_alpha=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十一批：TrueType 复合字形（两个组件 + 偏移）。
@@ -161,14 +161,14 @@ fn main() {
     append_hex(&mut cp, "000100000007004000010010636d6170000000000000007c00000034676c796600000000000000b00000003c6865616400000000000000ec0000003668686561000000000000012400000024686d747800000000000001480000000c6c6f63610000000000000154000000086d617870000000000000015c0000000600000001000300010000000c000400280000000600060001000000410042ffff000000410042ffffffc0ffc0000100000000000000010064000002bc02bc0003000001010101006402580000fda80000000002bc0000ffff0064000003e802bc002300010000000000030001012c00000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000064000002bc02bc000000080002000000000000000100000320ff38000003e80000000002bc00010000000000000000000000000000000302bc000003e8000003e80000000000000011001e0001000000030000")
     append_str(&mut cp, "\nendstream\nendobj\n")
     match rasterize(&cp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let right = bmp.get_raw(36i32, 48i32)
             let outside = bmp.get_raw(52i32, 52i32)
             assert(right.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_truetype_composite=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十二批：Type0 / CIDFontType2（Identity-H 双字节码直映 gid）。
@@ -179,52 +179,52 @@ fn main() {
     append_hex(&mut cp, "000100000007004000010010636d6170000000000000007c0000002c676c796600000000000000a8000000226865616400000000000000cc0000003668686561000000000000010400000024686d74780000000000000128000000086c6f63610000000000000130000000066d61787000000000000001380000000600000001000300010000000c00040020000000040004000100000041ffff00000041ffffffc000010000000000010064000002bc02bc0003000001010101006402580000fda80000000002bc000000000001000000010000000000005f0f3cf5000003e8000000000000000000000000000000000064000002bc02bc000000080002000000000000000100000320ff38000003e80000000002bc00010000000000000000000000000000000202bc000003e8000000000000001100000001000000020000")
     append_str(&mut cp, "\nendstream\nendobj\n")
     match rasterize(&cp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(20i32, 48i32)
             let outside = bmp.get_raw(60i32, 60i32)
             assert(inside.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_type0_cid=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十二批：软蒙版内嵌套 Form XObject。
     let mut np: Vec<u8> = Vec::new()
     append_str(&mut np, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Resources << /XObject << /Fm2 10 0 R >> >> /Length 8 >>\nstream\n/Fm2 Do\nendstream\nendobj\n10 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
     match rasterize(&np, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             let right = bmp.get_raw(48i32, 32i32)
             assert(left.0 > 100u8 && left.0 < 180u8 && left.3 > 100u8 && left.3 < 180u8)
             assert(right.3 == 0u8)
             println("pdf_softmask_nested=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十二批：软蒙版 /BC 背景色（白色背景使未绘制区域保持不透明）。
     let mut bp: Vec<u8> = Vec::new()
     append_str(&mut bp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 0 1 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /BC [1 1 1] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n")
     match rasterize(&bp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let right = bmp.get_raw(48i32, 32i32)
             assert(right.1 > 240u8 && right.3 == 255u8)
             println("pdf_softmask_bc=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十二批：软蒙版 /TR 线性传递函数（0.5 亮度映射为 0.2+0.8*0.5=0.6）。
     let mut tp: Vec<u8> = Vec::new()
     append_str(&mut tp, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R /TR 11 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n11 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0.2] /C1 [1] /N 1 >> endobj\n")
     match rasterize(&tp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             assert(left.0 > 140u8 && left.0 < 175u8 && left.3 > 140u8 && left.3 < 175u8)
             println("pdf_softmask_tr=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十三批：Type0 CID /W 宽度与 /CIDToGIDMap 流（CID 2 → gid 1）。
@@ -237,26 +237,26 @@ fn main() {
     mp.push(0u8); mp.push(0u8); mp.push(0u8); mp.push(0u8); mp.push(0u8); mp.push(1u8)
     append_str(&mut mp, "\nendstream\nendobj\n")
     match rasterize(&mp, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let second = bmp.get_raw(36i32, 48i32)
             let outside = bmp.get_raw(52i32, 52i32)
             assert(second.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_type0_cid_map=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十三批：软蒙版 /TR N=2（0.5 亮度平方映射为 0.25）。
     let mut n2: Vec<u8> = Vec::new()
     append_str(&mut n2, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R /TR 11 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n11 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >> endobj\n")
     match rasterize(&n2, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             assert(left.0 > 50u8 && left.0 < 80u8 && left.3 > 50u8 && left.3 < 80u8)
             println("pdf_softmask_tr_n2=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十四批：CFF Type1C FontFile3（Type2 CharString 方形轮廓 + Differences /A）。
@@ -265,14 +265,14 @@ fn main() {
     append_hex(&mut cp2, "0100040100010101054d696e6900010101091c001e0f1c002111000000000000220002010102120eef8b15f8ec8b058bf95005fcec8b050e")
     append_str(&mut cp2, "\nendstream\nendobj\n")
     match rasterize(&cp2, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let inside = bmp.get_raw(20i32, 48i32)
             let outside = bmp.get_raw(60i32, 60i32)
             assert(inside.3 == 255u8)
             assert(outside.3 == 0u8)
             println("pdf_cff=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十五批：OpenType OTTO 包装的 CFF 表。
@@ -281,12 +281,12 @@ fn main() {
     append_hex(&mut cp3, "4f54544f000100000000000043464620000000000000001c000000380100040100010101054d696e6900010101091c001e0f1c002111000000000000220002010102120eef8b15f8ec8b058bf95005fcec8b050e")
     append_str(&mut cp3, "\nendstream\nendobj\n")
     match rasterize(&cp3, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.get_raw(20i32, 48i32).3 == 255u8)
             assert(bmp.get_raw(60i32, 60i32).3 == 0u8)
             println("pdf_cff_otto=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十六批：Type0 / CIDFontType0 + CID-keyed CFF（ROS + charset CID）。
@@ -297,12 +297,12 @@ fn main() {
     append_hex(&mut cp4, "0100040100010101054d696e69000101010e1c00230f1c0026118b8b8b0c1e000000000000410002010102120eef8b15f8ec8b058bf95005fcec8b050e")
     append_str(&mut cp4, "\nendstream\nendobj\n")
     match rasterize(&cp4, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.get_raw(20i32, 48i32).3 == 255u8)
             assert(bmp.get_raw(60i32, 60i32).3 == 0u8)
             println("pdf_cidfonttype0_cff=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十七批：CFF Type2 剩余曲线操作（hhcurveto / vvcurveto / rcurveline 等）。
@@ -311,24 +311,24 @@ fn main() {
     append_hex(&mut cp5, "0100040100010101054d696e6900010101091c001e0f1c002111000000000000220002010102200eef8b158bf75cf75c8bf7c01b8bf75c8bf75cf7c01afc888b058bfd50050e")
     append_str(&mut cp5, "\nendstream\nendobj\n")
     match rasterize(&cp5, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.get_raw(20i32, 48i32).3 > 200u8)
             assert(bmp.get_raw(60i32, 60i32).3 == 0u8)
             println("pdf_cff_curves=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十八批：软蒙版 /TR 任意指数（N=0.5，0.5 亮度平方根映射约 0.707）。
     let mut n05: Vec<u8> = Vec::new()
     append_str(&mut n05, "%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 8 8] /Resources << /ExtGState << /GS1 5 0 R >> >> >> endobj\n4 0 obj << /Length 40 >>\nstream\nq /GS1 gs 1 0 0 rg 0 0 8 8 re f Q\nendstream\nendobj\n5 0 obj << /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R /TR 11 0 R >> >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Matrix [1 0 0 1 0 0] /Length 26 >>\nstream\n0.5 g 0 0 4 8 re f\nendstream\nendobj\n11 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 0.5 >> endobj\n")
     match rasterize(&n05, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             assert(left.3 > 170u8 && left.3 < 190u8)
             println("pdf_softmask_tr_n05=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第十九批：软蒙版 Form 内的图像 XObject（1x1 灰度图铺左半页）。
@@ -337,14 +337,14 @@ fn main() {
     mi.push(128u8)
     append_str(&mut mi, "\nendstream\nendobj\n")
     match rasterize(&mi, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let left = bmp.get_raw(16i32, 32i32)
             let right = bmp.get_raw(48i32, 32i32)
             assert(left.3 > 110u8 && left.3 < 145u8)
             assert(right.3 == 0u8)
             println("pdf_softmask_image=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第二十批：Type2 茎提示与 hintmask 字节跳过。
@@ -353,12 +353,12 @@ fn main() {
     append_hex(&mut hm, "0100040100010101054d696e6900010101091c001e0f1c0021110000000000002200020101021b0e8bef0113ffef8b15f8ec8b058bf95005fcec8b058bfd50050e")
     append_str(&mut hm, "\nendstream\nendobj\n")
     match rasterize(&hm, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.get_raw(20i32, 48i32).3 == 255u8)
             assert(bmp.get_raw(60i32, 60i32).3 == 0u8)
             println("pdf_cff_hintmask=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 
     // 第二十一批：Type2 255 定点数（16.16）与 CFF DICT 实数解析。
@@ -367,11 +367,11 @@ fn main() {
     append_hex(&mut fx, "0100040100010101054d696e6900010101091c001e0f1c0021110000000000002200020101021e0eff00640000ff0000000015f8ec8b058bf95005fcec8b058bfd50050e")
     append_str(&mut fx, "\nendstream\nendobj\n")
     match rasterize(&fx, 64i64) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.get_raw(20i32, 48i32).3 == 255u8)
             assert(bmp.get_raw(60i32, 60i32).3 == 0u8)
             println("pdf_cff_fixed=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
 }

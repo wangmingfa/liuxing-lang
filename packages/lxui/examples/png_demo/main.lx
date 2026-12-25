@@ -69,10 +69,10 @@ fn main() {
     a.set_pixel(1, 2, Color::from_u8(255, 0, 0, 255))
     let diff = b.changed_rect(&a)
     match diff {
-        Option::Some(r) => {
+        Some(r) => {
             println(`diff=${r.x as i32},${r.y as i32},${r.width as i32},${r.height as i32}`)
         }
-        Option::None => println("diff=none")
+        None => println("diff=none")
     }
 
     println(`lxui=${lxui::version()}`)

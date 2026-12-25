@@ -70,24 +70,24 @@ pub fn decode_error(path: str, msg: str): JsonDecodeError {
 
 impl Json {
     /// 对象中按键取值；重复键以最后一次出现为准，非对象或键不存在得 None
-    fn get(&self, key: str): Option<&Json> {
+    fn get(&self, key: str): (&Json)? {
         match self {
             Json::Object(items) => json_object_last(&items, key),
-            _ => Option::None
+            _ => None
         }
     }
 
     /// 数组按下标取值；非数组或越界得 None
-    fn at(&self, index: usize): Option<&Json> {
+    fn at(&self, index: usize): (&Json)? {
         match self {
             Json::Array(items) => {
                 if index < items.len() {
-                    Option::Some(&items[index])
+                    Some(&items[index])
                 } else {
-                    Option::None
+                    None
                 }
             },
-            _ => Option::None
+            _ => None
         }
     }
 
@@ -106,65 +106,65 @@ impl Json {
     }
 
     /// 布尔值；非 Bool 得 None
-    fn as_bool(&self): Option<bool> {
+    fn as_bool(&self): bool? {
         match self {
-            Json::Bool(b) => Option::Some(b),
-            _ => Option::None
+            Json::Bool(b) => Some(b),
+            _ => None
         }
     }
 
     /// 字符串值；非 Str 得 None
-    fn as_str(&self): Option<str> {
+    fn as_str(&self): str? {
         match self {
-            Json::Str(s) => Option::Some(s),
-            _ => Option::None
+            Json::Str(s) => Some(s),
+            _ => None
         }
     }
 
     /// 数组元素个数或对象键值对个数（重复键也计数）；标量得 None
-    fn len(&self): Option<usize> {
+    fn len(&self): usize? {
         match self {
-            Json::Array(items) => Option::Some(items.len()),
-            Json::Object(items) => Option::Some(items.len()),
-            _ => Option::None
+            Json::Array(items) => Some(items.len()),
+            Json::Object(items) => Some(items.len()),
+            _ => None
         }
     }
 
     /// 数字文本解析为 i64；非数字、小数/指数写法或越界得 None
-    fn as_i64(&self): Option<i64> {
+    fn as_i64(&self): i64? {
         match self {
             Json::Number(_, raw) => raw.to_i64(),
-            _ => Option::None
+            _ => None
         }
     }
 
     /// 数字文本解析为 u64；非数字、带负号/小数/指数写法或越界得 None
-    fn as_u64(&self): Option<u64> {
+    fn as_u64(&self): u64? {
         match self {
             Json::Number(_, raw) => json_parse_u64(raw),
-            _ => Option::None
+            _ => None
         }
     }
 
     /// 数字文本解析为 f64；非数字得 None（溢出成无穷/NaN 由调用方按需判断）
-    fn as_f64(&self): Option<f64> {
+    fn as_f64(&self): f64? {
         match self {
             Json::Number(_, raw) => raw.to_f64(),
-            _ => Option::None
+            _ => None
         }
     }
 }
 
-fn json_object_last(items: &Vec<(str, Json)>, key: str): Option<&Json> {
+fn json_object_last(items: &Vec<(str, Json)>, key: str): (&Json)? {
     let mut i = items.len() as i64 - 1
     while i >= 0 {
         let pair = &items[i as usize]
         if pair.0 == key {
-            return Option::Some(&pair.1)
+            return Some(&pair.1)
         }
         i = i - 1
     }
-    return Option::None
+    return None
 }
 
 /// 把 i64 包成 JSON 数字。
@@ -328,8 +328,8 @@ fn json_number_value(raw: str): f64 {
     }
     if digits == 0 || digits > 15 {
         let v: f64 = match raw.to_f64() {
-            Option::Some(x) => x,
-            Option::None => 0.0
+            Some(x) => x,
+            None => 0.0
         }
         return v
     }
@@ -345,8 +345,8 @@ fn json_number_value(raw: str): f64 {
     }
     if i != n || digits > 15 {
         let v: f64 = match raw.to_f64() {
-            Option::Some(x) => x,
-            Option::None => 0.0
+            Some(x) => x,
+            None => 0.0
         }
         return v
     }
@@ -885,31 +885,31 @@ impl JsonStream {
         let idx = n - 1
         let kind = self.frame_kind[idx]
         match self.frame_kind.remove(idx as usize) {
-            Option::Some(_) => {},
-            Option::None => {}
+            Some(_) => {},
+            None => {}
         }
         match self.frame_keys.remove(idx as usize) {
-            Option::Some(_) => {},
-            Option::None => {}
+            Some(_) => {},
+            None => {}
         }
         if kind == 0 {
             let items: Vec<Json> = match self.frame_arrs.remove(idx as usize) {
-                Option::Some(x) => x,
-                Option::None => Vec::new()
+                Some(x) => x,
+                None => Vec::new()
             }
             match self.frame_objs.remove(idx as usize) {
-                Option::Some(_) => {},
-                Option::None => {}
+                Some(_) => {},
+                None => {}
             }
             return self.push_completed(Json::Array(items))
         }
         let items: Vec<(str, Json)> = match self.frame_objs.remove(idx as usize) {
-            Option::Some(x) => x,
-            Option::None => Vec::new()
+            Some(x) => x,
+            None => Vec::new()
         }
         match self.frame_arrs.remove(idx as usize) {
-            Option::Some(_) => {},
-            Option::None => {}
+            Some(_) => {},
+            None => {}
         }
         return self.push_completed(Json::Object(items))
     }
@@ -995,8 +995,8 @@ impl JsonStream {
         let raw = self.num_raw
         self.num_raw = ""
         let num: f64 = match raw.to_f64() {
-            Option::Some(x) => x,
-            Option::None => 0.0
+            Some(x) => x,
+            None => 0.0
         }
         return self.push_completed(Json::Number(num, raw))
     }
@@ -1904,10 +1904,10 @@ pub fn clone_json(value: &Json): Json {
 }
 
 /// 解析十进制无符号 64 位整数文本（仅供 u64 反序列化）。
-fn json_parse_u64(raw: str): Option<u64> {
+fn json_parse_u64(raw: str): u64? {
     let n = raw.len() as i64
     if n == 0 {
-        return Option::None
+        return None
     }
     let mut i: i64 = 0
     let mut acc: u64 = 0
@@ -1915,16 +1915,16 @@ fn json_parse_u64(raw: str): Option<u64> {
     while i < n {
         let b = raw[i]
         if b < b'0' || b > b'9' {
-            return Option::None
+            return None
         }
         let d: u64 = (b - b'0') as u64
         if acc > (max - d) / 10 {
-            return Option::None
+            return None
         }
         acc = acc * 10 + d
         i = i + 1
     }
-    return Option::Some(acc)
+    return Some(acc)
 }
 
 /// 反序列化 bool。
@@ -1938,8 +1938,8 @@ pub fn decode_bool(v: &Json, path: str): Result<bool, JsonDecodeError> {
 /// 反序列化 i64（整数文本，拒绝小数/指数写法）。
 pub fn decode_i64(v: &Json, path: str): Result<i64, JsonDecodeError> {
     match v.as_i64() {
-        Option::Some(n) => Result::Ok(n),
-        Option::None => Result::Err(decode_error(path, "期望整数"))
+        Some(n) => Result::Ok(n),
+        None => Result::Err(decode_error(path, "期望整数"))
     }
 }
 
@@ -1991,8 +1991,8 @@ pub fn decode_isize(v: &Json, path: str): Result<isize, JsonDecodeError> {
 /// 反序列化 u64（拒绝负号/小数/指数写法）。
 pub fn decode_u64(v: &Json, path: str): Result<u64, JsonDecodeError> {
     match v.as_u64() {
-        Option::Some(n) => Result::Ok(n),
-        Option::None => Result::Err(decode_error(path, "期望整数"))
+        Some(n) => Result::Ok(n),
+        None => Result::Err(decode_error(path, "期望整数"))
     }
 }
 

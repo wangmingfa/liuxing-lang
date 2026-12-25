@@ -23,7 +23,7 @@ use lxui::widget::TextSpan
 use lxui::widget::Widget
 
 fn make_span(text: str, color: Color, bold: bool, kind: SpanKind): TextSpan {
-    return TextSpan { text: text, color: color, bold: bold, underline: false, background: Option::None, italic: false, strike: false, kind: kind }
+    return TextSpan { text: text, color: color, bold: bold, underline: false, background: None, italic: false, strike: false, kind: kind }
 }
 
 fn render_spans(spans: Vec<TextSpan>, w: f32, h: f32, theme: &Theme, hovered: bool, pressed: bool, focused: bool): Bitmap {

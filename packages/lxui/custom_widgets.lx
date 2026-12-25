@@ -233,11 +233,11 @@ impl TooltipFollowState {
     }
 
     /// 当前提示文本；未显示得 None。
-    fn tooltip_text(&self): Option<str> {
+    fn tooltip_text(&self): str? {
         if !self.visible {
-            return Option::None
+            return None
         }
-        return Option::Some(self.text)
+        return Some(self.text)
     }
 
     fn delay_ms(&self): f64 {
@@ -586,7 +586,7 @@ impl CustomWidgetsPage {
         self.chart.advance(ms)
     }
 
-    fn tooltip_text(&self): Option<str> {
+    fn tooltip_text(&self): str? {
         return self.chart.tooltip_text()
     }
 }

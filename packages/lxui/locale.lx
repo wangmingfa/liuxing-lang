@@ -67,28 +67,28 @@ fn language_part(tag: str): str {
 }
 
 /// 语言标签 → 内置 locale；不认识的标签得 None。
-pub fn locale_for_language(tag: str): Option<LocaleKind> {
+pub fn locale_for_language(tag: str): LocaleKind? {
     let low = lower_ascii(tag)
     let lang = language_part(tag)
     if lang == "en" {
-        return Option::Some(LocaleKind::En)
+        return Some(LocaleKind::En)
     }
     if lang == "zh" {
         if low.contains("hans") {
-            return Option::Some(LocaleKind::ZhCn)
+            return Some(LocaleKind::ZhCn)
         }
         if low.contains("hant") || low.contains("tw") || low.contains("hk") {
-            return Option::Some(LocaleKind::ZhTw)
+            return Some(LocaleKind::ZhTw)
         }
-        return Option::Some(LocaleKind::ZhCn)
+        return Some(LocaleKind::ZhCn)
     }
     if lang == "ja" {
-        return Option::Some(LocaleKind::Ja)
+        return Some(LocaleKind::Ja)
     }
     if lang == "ko" {
-        return Option::Some(LocaleKind::Ko)
+        return Some(LocaleKind::Ko)
     }
-    return Option::None
+    return None
 }
 
 impl BuiltinLocale {

@@ -16,27 +16,27 @@ fn main() {
     v.push(9)
     v.push(3)
     match v.min() {
-        Option::Some(r) => println(*r),
-        Option::None => println(-1),
+        Some(r) => println(*r),
+        None => println(-1),
     }
     match v.max() {
-        Option::Some(r) => println(*r),
-        Option::None => println(-1),
+        Some(r) => println(*r),
+        None => println(-1),
     }
 
     let mut w: Vec<str> = Vec::new()
     w.push("pear")
     w.push("apple")
     match w.max() {
-        Option::Some(s) => println(*s),
-        Option::None => println("none"),
+        Some(s) => println(*s),
+        None => println("none"),
     }
 
     // 2) 空表：都落 None
     let e: Vec<i32> = Vec::new()
     match e.min() {
-        Option::Some(r) => println(*r),
-        Option::None => println("empty"),
+        Some(r) => println(*r),
+        None => println("empty"),
     }
 
     // 3) 结构体元素按字段字典序（impl Ord）
@@ -44,18 +44,18 @@ fn main() {
     ps.push(Pt { x: 2, y: 20 })
     ps.push(Pt { x: 1, y: 30 })
     match ps.min() {
-        Option::Some(p) => println(p.x),
-        Option::None => println(-1),
+        Some(p) => println(p.x),
+        None => println(-1),
     }
 
     // 4) min_by / max_by：换个比较口径，按 y 挑
     match ps.min_by((a, b) => a.y.cmp(&b.y)) {
-        Option::Some(p) => println(p.y),
-        Option::None => println(-1),
+        Some(p) => println(p.y),
+        None => println(-1),
     }
     match ps.max_by((a, b) => a.y.cmp(&b.y)) {
-        Option::Some(p) => println(p.y),
-        Option::None => println(-1),
+        Some(p) => println(p.y),
+        None => println(-1),
     }
 
     // 5) 相等时保留先出现的那个
@@ -63,8 +63,8 @@ fn main() {
     tie.push(1)
     tie.push(1)
     match tie.min() {
-        Option::Some(r) => println(*r),
-        Option::None => println(-1),
+        Some(r) => println(*r),
+        None => println(-1),
     }
 
     // 6) binary_search_by：命中得 Ok(下标)，未命中得 Err(插入位置)

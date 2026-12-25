@@ -37,7 +37,7 @@ struct Arr {
 }
 
 struct Wrap {
-    o: Option<i32>,
+    o: i32?,
     b: bool,
 }
 
@@ -77,11 +77,11 @@ fn main() {
     println(s.xs[2])
 
     // 含 Move 字段的结构体不是 copy：基值被部分移动后只剩显式覆盖的字段可读
-    let w = Wrap { o: Option::Some(5), b: true };
+    let w = Wrap { o: Some(5), b: true };
     let v = Wrap { b: false, ..w };
     println(v.b)
     match v.o {
-        Option::Some(n) => println(n)
-        Option::None => println(0)
+        Some(n) => println(n)
+        None => println(0)
     }
 }

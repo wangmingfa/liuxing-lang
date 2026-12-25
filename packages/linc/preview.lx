@@ -981,20 +981,20 @@ fn utf16be_to_str(raw: &[u8]): str {
     return chars_to_str(&cs)
 }
 
-fn cmap_lookup(cmap: &Vec<(str, str)>, key: str): Option<str> {
+fn cmap_lookup(cmap: &Vec<(str, str)>, key: str): str? {
     let mut i = 0usize
     while i < cmap.len() {
         if cmap[i].0 == key {
-            return Option::Some(cmap[i].1)
+            return Some(cmap[i].1)
         }
         i = i + 1usize
     }
-    return Option::None
+    return None
 }
 
-fn pdf_cmap_decode(raw: &[u8], cmap: &Vec<(str, str)>): Option<str> {
+fn pdf_cmap_decode(raw: &[u8], cmap: &Vec<(str, str)>): str? {
     if cmap.len() == 0usize || raw.len() == 0usize {
-        return Option::None
+        return None
     }
     let mut out = ""
     let mut i = 0usize
@@ -1003,27 +1003,27 @@ fn pdf_cmap_decode(raw: &[u8], cmap: &Vec<(str, str)>): Option<str> {
         if i + 2usize <= raw.len() {
             let key = bytes_to_hex(&raw[i..(i + 2usize)])
             match cmap_lookup(cmap, key) {
-                Option::Some(t) => {
+                Some(t) => {
                     out = out + t
                     i = i + 2usize
                     matched = true
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if !matched {
             let key1 = bytes_to_hex(&raw[i..(i + 1usize)])
             match cmap_lookup(cmap, key1) {
-                Option::Some(t) => {
+                Some(t) => {
                     out = out + t
                     i = i + 1usize
                     matched = true
                 }
-                Option::None => { return Option::None }
+                None => { return None }
             }
         }
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 fn increment_be(dst: &Vec<u8>, delta: i32): Vec<u8> {
@@ -1193,8 +1193,8 @@ fn pdf_tounicode_pairs(data: &[u8]): Vec<(str, str)> {
         let comp = bytes_slice_copy(data, ds, de)
         if flate {
             match inflate_zlib_stream(&comp[..], 8388608usize) {
-                Option::Some(buf) => { cmap_scan_buffer(&buf[..], &mut pairs) }
-                Option::None => {}
+                Some(buf) => { cmap_scan_buffer(&buf[..], &mut pairs) }
+                None => {}
             }
         } else {
             cmap_scan_buffer(&comp[..], &mut pairs)
@@ -1228,8 +1228,8 @@ fn pdf_strings(stream: &[u8], cmap: &Vec<(str, str)>): Vec<str> {
             if ok && j < stream.len() && stream[j] == 62u8 && raw.len() > 0usize {
                 let mut s = ""
                 match pdf_cmap_decode(&raw[..], cmap) {
-                    Option::Some(t) => { s = t },
-                    Option::None => { s = pdf_segment_string(&raw[..]) }
+                    Some(t) => { s = t },
+                    None => { s = pdf_segment_string(&raw[..]) }
                 }
                 let tr = s.trim()
                 if tr.len() > 0usize {
@@ -1299,8 +1299,8 @@ fn pdf_strings(stream: &[u8], cmap: &Vec<(str, str)>): Vec<str> {
             if raw.len() > 0usize {
                 let mut s = ""
                 match pdf_cmap_decode(&raw[..], cmap) {
-                    Option::Some(t) => { s = t },
-                    Option::None => { s = pdf_segment_string(&raw[..]) }
+                    Some(t) => { s = t },
+                    None => { s = pdf_segment_string(&raw[..]) }
                 }
                 let tr = s.trim()
                 if tr.len() > 0usize {
@@ -1359,14 +1359,14 @@ fn pdf_extracted_lines(data: &[u8]): Vec<PreviewLine> {
         }
         from = end_idx as usize + 9usize
         let comp = bytes_slice_copy(data, ds, de)
-        let mut decoded: Option<Vec<u8>> = Option::None
+        let mut decoded: Vec<u8>? = None
         if flate {
             decoded = inflate_zlib_stream(&comp[..], 8388608usize)
         } else {
-            decoded = Option::Some(comp)
+            decoded = Some(comp)
         }
         match decoded {
-            Option::Some(buf) => {
+            Some(buf) => {
                 let looks_text = bytes_find(&buf[..], &bt_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_pat[..], 0) >= 0i64 || bytes_find(&buf[..], &tj_arr_pat[..], 0) >= 0i64
                 if looks_text {
                     let strs = pdf_strings(&buf[..], &cmap)
@@ -1390,7 +1390,7 @@ fn pdf_extracted_lines(data: &[u8]): Vec<PreviewLine> {
                     }
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
     return out
@@ -1583,14 +1583,14 @@ fn office_extract_text(data: &[u8], ext: str): Vec<str> {
             let ds = local_off + 30usize + lname + lextra
             if ds + comp_size <= data.len() {
                 let comp = bytes_slice_copy(data, ds, ds + comp_size)
-                let mut decoded: Option<Vec<u8>> = Option::None
+                let mut decoded: Vec<u8>? = None
                 if method == 0i64 {
-                    decoded = Option::Some(comp)
+                    decoded = Some(comp)
                 } else if method == 8i64 {
                     decoded = inflate_raw_deflate(&comp[..], 8388608usize)
                 }
                 match decoded {
-                    Option::Some(buf) => {
+                    Some(buf) => {
                         let xml = decode_utf8_bytes(&buf[..])
                         let mode = if ext == "xlsx" {
                             1i32
@@ -1606,7 +1606,7 @@ fn office_extract_text(data: &[u8], ext: str): Vec<str> {
                             li = li + 1usize
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
@@ -1658,14 +1658,14 @@ fn office_rich_summary(data: &[u8], ext: str): Vec<PreviewLine> {
             let ds = local_off + 30usize + lname + lextra
             if ds + comp_size <= data.len() {
                 let comp = bytes_slice_copy(data, ds, ds + comp_size)
-                let mut decoded: Option<Vec<u8>> = Option::None
+                let mut decoded: Vec<u8>? = None
                 if method == 0i64 {
-                    decoded = Option::Some(comp)
+                    decoded = Some(comp)
                 } else if method == 8i64 {
                     decoded = inflate_raw_deflate(&comp[..], 8388608usize)
                 }
                 match decoded {
-                    Option::Some(buf) => {
+                    Some(buf) => {
                         let low = decode_utf8_bytes(&buf[..]).to_lower()
                         tables = tables + count_occurrences(low, "<w:tbl") + count_occurrences(low, "<a:tbl") + count_occurrences(low, "<table:table")
                         rows = rows + count_occurrences(low, "<w:tr") + count_occurrences(low, "<a:tr") + count_occurrences(low, "<table:table-row")
@@ -1676,7 +1676,7 @@ fn office_rich_summary(data: &[u8], ext: str): Vec<PreviewLine> {
                         slides = slides + count_occurrences(low, "<p:sld")
                         sheets = sheets + count_occurrences(low, "<worksheet")
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
@@ -1868,10 +1868,10 @@ fn webp_clear_rect(c: &mut Bitmap, x: i64, y: i64, w: i64, h: i64) {
 
 /// 有损/混合动画 WebP：逐帧重新封装成静态 RIFF 交给平台解码，再按 ANMF 的
 /// 偏移/blend/dispose 合成全部帧。纯 VP8L 动画由 lxui::webp::decode_animation 处理。
-fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Option<Vec<Bitmap>> {
+fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Vec<Bitmap>? {
     let fs = webp_frames(data)
     if fs.len() == 0usize || cw <= 0i32 || ch <= 0i32 || cw > 4096i32 || ch > 4096i32 {
-        return Option::None
+        return None
     }
     let mut canvas = Bitmap::new(cw, ch)
     let mut out: Vec<Bitmap> = Vec::new()
@@ -1887,14 +1887,14 @@ fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Option<Vec<Bitmap>
             webp_clear_rect(&mut canvas, px, py, pw, ph)
         }
         let fc = match webp_frame_container(data, fi) {
-            Option::Some(v) => v,
-            Option::None => { return Option::None },
+            Some(v) => v,
+            None => { return None },
         }
         let fw = f.width as i32
         let fh = f.height as i32
         let rgba = decode_image_rgba(&fc[..], fw, fh)
         if rgba.len() != ((f.width * f.height * 4i64) as usize) {
-            return Option::None
+            return None
         }
         let src = Bitmap { width: fw, height: fh, pixels: rgba, clip_x0: 0, clip_y0: 0, clip_x1: fw, clip_y1: fh }
         let mut yy = 0i32
@@ -1924,7 +1924,7 @@ fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Option<Vec<Bitmap>
         ph = f.height
         fi = fi + 1usize
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
@@ -1975,11 +1975,11 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                     doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP · " + to_string(wc) + " frame(s), first frame preview"))
                     let mut anim_frames: Vec<Bitmap> = Vec::new()
                     match webp_decode_animation(&ws0) {
-                        Option::Some(v) => { anim_frames = v }
-                        Option::None => {
+                        Some(v) => { anim_frames = v }
+                        None => {
                             match webp_platform_animation(&ws0, dims.0 as i32, dims.1 as i32) {
-                                Option::Some(v) => { anim_frames = v }
-                                Option::None => {}
+                                Some(v) => { anim_frames = v }
+                                None => {}
                             }
                         }
                     }
@@ -2045,7 +2045,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
             doc.warnings.push("unsafe SVG markup")
         } else {
             match svg_rasterize(svg_text, 512i64) {
-                Option::Some(bmp) => {
+                Some(bmp) => {
                     let mut op = ""
                     let mut ow = 0i64
                     let mut oh = 0i64
@@ -2069,7 +2069,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                         doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "SVG rasterization produced no preview image; summary only."))
                     }
                 }
-                Option::None => {
+                None => {
                     doc.lines.push(preview_line(PREVIEW_LINE_WARNING, "SVG header could not be rasterized; summary only."))
                 }
             }
@@ -2078,7 +2078,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
         doc.lines = pdf_preview_lines(data)
         doc.safe = true
         match pdf_rasterize(&preview_slice(data), 512i64) {
-            Option::Some(bmp) => {
+            Some(bmp) => {
                 let p = "/tmp/linc_pdf_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                 let png = png_encode(&bmp)
                 match write_bytes(p, &png[..]) {
@@ -2101,7 +2101,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                     Result::Err(_) => {}
                 }
             }
-            Option::None => {}
+            None => {}
         }
     } else if kind == PREVIEW_OFFICE {
         let size = data.len()
@@ -2121,7 +2121,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
             }
             let office_slice = preview_slice(data)
             match office_rasterize(&office_slice[..], ext, 512i64) {
-                Option::Some(bmp) => {
+                Some(bmp) => {
                     let p = "/tmp/linc_office_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                     let png = png_encode(&bmp)
                     match write_bytes(p, &png[..]) {
@@ -2135,7 +2135,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                         Result::Err(_) => {}
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         } else {
             doc.lines.push(preview_line(PREVIEW_LINE_META, "Office document (. " + ext + "), " + to_string(size as i64) + " bytes"))

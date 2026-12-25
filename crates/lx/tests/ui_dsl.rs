@@ -391,10 +391,10 @@ fn text(content~: str = ""): W { W { kind: content, kids: Vec::new() } }
 fn column(gap~: i64 = 8, children~: Vec<W> = Vec::new()): W {
     W { kind: "c:" + to_string(children.len()), kids: children }
 }
-fn bell(active~: bool? = Option::None): str {
+fn bell(active~: bool? = None): str {
     match active {
-        Option::Some(v) => to_string(v),
-        Option::None => "none"
+        Some(v) => to_string(v),
+        None => "none"
     }
 }
 fn main() {

@@ -182,12 +182,12 @@ pub fn count_nodes(root: &Widget): usize {
 pub fn count_key(root: &Widget, key: u64): usize {
     let mut n: usize = 0
     match root.key {
-        Option::Some(k) => {
+        Some(k) => {
             if k == key {
                 n = n + 1
             }
         }
-        Option::None => {}
+        None => {}
     }
     let k = root.children.len()
     let mut i: usize = 0
@@ -334,10 +334,10 @@ pub fn count_closable(root: &Widget): usize {
 pub fn count_clickable(root: &Widget): usize {
     let mut n: usize = 0
     match root.on_click {
-        Option::Some(_) => {
+        Some(_) => {
             n = n + 1
         }
-        Option::None => {}
+        None => {}
     }
     let k = root.children.len()
     let mut i: usize = 0
@@ -369,17 +369,17 @@ pub fn count_layout_nodes(tree: &LayoutTree): usize {
 }
 
 /// 布局树第 `index` 个节点（前序）的矩形；越界给 `None`。
-pub fn node_rect(tree: &LayoutTree, index: usize): Option<Rect> {
+pub fn node_rect(tree: &LayoutTree, index: usize): Rect? {
     if index >= tree.nodes.len() {
-        return Option::None
+        return None
     }
-    return Option::Some(tree.nodes[index].rect)
+    return Some(tree.nodes[index].rect)
 }
 
 /// 布局树根矩形；空树给 `None`。
-pub fn root_rect(tree: &LayoutTree): Option<Rect> {
+pub fn root_rect(tree: &LayoutTree): Rect? {
     if tree.nodes.is_empty() {
-        return Option::None
+        return None
     }
-    return Option::Some(tree.nodes[0].rect)
+    return Some(tree.nodes[0].rect)
 }

@@ -19,11 +19,11 @@ fn sql_parse(src: str): Result<Query, str> {
     let mut fields_text = ""
     let mut tail = ""
     match rest.split_once(" from ") {
-        Option::Some(p) => {
+        Some(p) => {
             fields_text = p.0
             tail = p.1
         },
-        Option::None => {
+        None => {
             return Result::Err("sql error: missing `from`")
         }
     }
@@ -34,14 +34,14 @@ fn sql_parse(src: str): Result<Query, str> {
     let table = ws[0]
     let mut limit: i64 = 0
     match tail.split_once(" limit ") {
-        Option::Some(p) => {
+        Some(p) => {
             let parsed = p.1.trim().to_i64()
             if parsed.is_none() {
                 return Result::Err("sql error: bad limit")
             }
             limit = parsed.unwrap_or(0)
         },
-        Option::None => {}
+        None => {}
     }
     let mut fields: Vec<str> = Vec::new()
     for f in fields_text.split(",") {

@@ -35,16 +35,16 @@ async fn serve(): Result<(), str> {
     let rr = conn.recv_request().await
     let rv = rr?
     let req: HttpServerRequest = match rv {
-        Option::Some(x) => x,
-        Option::None => {
+        Some(x) => x,
+        None => {
             println("connection closed before request")
             return Result::Ok(())
         },
     }
     let mut host = ""
     match req.header("host") {
-        Option::Some(hv) => { host = hv },
-        Option::None => {},
+        Some(hv) => { host = hv },
+        None => {},
     }
     println("server req " + req.method + " " + req.path + " query=" + req.query + " host=" + host)
     let resp = HttpServerResponse::text(200, "hello from HttpListener")

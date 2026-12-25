@@ -426,11 +426,11 @@ impl ScrollAreaState {
     }
 
     /// 当前视口：区域消失后返回 None。
-    fn viewport(&self): Option<Viewport> {
+    fn viewport(&self): Viewport? {
         if !self.present {
-            return Option::None
+            return None
         }
-        return Option::Some(Viewport {
+        return Some(Viewport {
             w: min_f(self.frame_w, self.win_w),
             h: min_f(self.frame_h, self.win_h),
         })

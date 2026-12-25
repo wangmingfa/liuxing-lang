@@ -45,8 +45,8 @@ pub struct QuitState {
     allowed: bool,
     requests: i64,
     cancels: i64,
-    handler: Option<fn(): bool>,
-    on_quit: Option<fn()>,
+    handler: (fn(): bool)?,
+    on_quit: (fn())?,
 }
 
 /// 新建退出状态：默认不拦截，收到请求即允许退出。
@@ -57,30 +57,30 @@ pub fn new_quit_state(): QuitState {
         allowed: false,
         requests: 0i64,
         cancels: 0i64,
-        handler: Option::None,
-        on_quit: Option::None,
+        handler: None,
+        on_quit: None,
     }
 }
 
 impl QuitState {
     /// 安装拦截回调：返回 true 允许退出，false 取消退出。回调内可执行自定义操作。
     fn set_handler(&mut self, handler: fn(): bool) {
-        self.handler = Option::Some(handler)
+        self.handler = Some(handler)
     }
 
     /// 移除拦截回调（恢复默认允许退出）。
     fn clear_handler(&mut self) {
-        self.handler = Option::None
+        self.handler = None
     }
 
     /// 安装退出时执行的自定义动作（仅在确认退出时调用一次）。
     fn set_on_quit(&mut self, action: fn()) {
-        self.on_quit = Option::Some(action)
+        self.on_quit = Some(action)
     }
 
     /// 移除退出动作。
     fn clear_on_quit(&mut self) {
-        self.on_quit = Option::None
+        self.on_quit = None
     }
 
     /// 开启/关闭挂起式拦截：开启后 `request()` 只挂起请求，由宿主 `confirm()`/`cancel()`。
@@ -98,7 +98,7 @@ impl QuitState {
             return false
         }
         match self.handler {
-            Option::Some(h) => {
+            Some(h) => {
                 if h() {
                     self.pending = false
                     self.allowed = true
@@ -110,7 +110,7 @@ impl QuitState {
                 self.cancels = self.cancels + 1i64
                 return false
             },
-            Option::None => {
+            None => {
                 self.pending = false
                 self.allowed = true
                 self.run_on_quit()
@@ -139,10 +139,10 @@ impl QuitState {
 
     fn run_on_quit(&mut self) {
         match self.on_quit {
-            Option::Some(f) => {
+            Some(f) => {
                 f()
             },
-            Option::None => {},
+            None => {},
         }
     }
 

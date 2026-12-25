@@ -10,7 +10,7 @@ error[LX0210]: `to_u8` 不接受参数
 4 |     println("42".to_u8(v))
   |             ^^^^
 
-error[LX0247]: Option<u8> 没有实现 Display，不能 `println`
+error[LX0247]: u8? 没有实现 Display，不能 `println`
  --> <FILE>:4:5
   |
 4 |     println("42".to_u8(v))

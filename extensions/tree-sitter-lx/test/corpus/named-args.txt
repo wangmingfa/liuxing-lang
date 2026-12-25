@@ -47,3 +47,38 @@ fn column(gap~: i32, align~: i32 = gap + 1): i32 {
           arguments: (arguments
             (labelled_argument
               label: (identifier))))))))
+
+==================
+可选命名参数 name?: T
+==================
+
+fn span(text~: str, bg?: Color, on_click?: fn()): i32 {
+    0
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (type
+          (primitive_type)))
+      (parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (path
+              (identifier)))))
+      (parameter
+        name: (identifier)
+        type: (type
+          (function_type))))
+    return_type: (type
+      (primitive_type))
+    body: (block
+      (expression_statement
+        (literal
+          (number_literal))))))

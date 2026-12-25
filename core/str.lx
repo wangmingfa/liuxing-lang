@@ -76,26 +76,26 @@ fn core_index_of(s: str, pat: str): i64 {
 impl str {
     // 首次出现分隔符处切成两半（`"a=1=2".split_once("=")` → `Some(("a", "1=2"))`）；
     // 没有则 `None`。空分隔符对齐 Rust：`Some(("", 全串))`
-    fn split_once(&self, sep: str): Option<(str, str)> {
+    fn split_once(&self, sep: str): (str, str)? {
         let i = core_index_of(self, sep)
         if i < 0 {
-            return Option::None
+            return None
         }
         let n = self.len() as i64
         let m = sep.len() as i64
-        return Option::Some((self[0..i], self[i + m..n]))
+        return Some((self[0..i], self[i + m..n]))
     }
 
     // 最后一次出现处切成两半（`"a=1=2".rsplit_once("=")` → `Some(("a=1", "2"))`）；
     // 空分隔符对齐 Rust：`Some((全串, ""))`
-    fn rsplit_once(&self, sep: str): Option<(str, str)> {
+    fn rsplit_once(&self, sep: str): (str, str)? {
         let i = self.rindex_of(sep)
         if i < 0 {
-            return Option::None
+            return None
         }
         let n = self.len() as i64
         let m = sep.len() as i64
-        return Option::Some((self[0..i], self[i + m..n]))
+        return Some((self[0..i], self[i + m..n]))
     }
 
     // 最多切出 `count` 段，剩下的整段留在最后一段（Rust `splitn`）；
@@ -310,22 +310,22 @@ impl str {
     }
 
     // 去掉前缀/后缀，没有就 None（Rust `strip_prefix`/`strip_suffix` 语义）
-    fn strip_prefix(&self, pat: str): Option<str> {
+    fn strip_prefix(&self, pat: str): str? {
         if !self.starts_with(pat) {
-            return Option::None
+            return None
         }
         let n = self.len() as i64
         let m = pat.len() as i64
-        return Option::Some(self[m..n])
+        return Some(self[m..n])
     }
 
-    fn strip_suffix(&self, pat: str): Option<str> {
+    fn strip_suffix(&self, pat: str): str? {
         if !self.ends_with(pat) {
-            return Option::None
+            return None
         }
         let n = self.len() as i64
         let m = pat.len() as i64
-        return Option::Some(self[0..n - m])
+        return Some(self[0..n - m])
     }
 
     // 最后一次出现的位置；空模式得 len（对齐 Rust `rfind`）

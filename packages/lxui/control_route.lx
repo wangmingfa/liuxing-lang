@@ -53,10 +53,10 @@ fn has_id(v: &Vec<u64>, id: u64): bool {
     return false
 }
 
-fn opt_is(v: &Option<u64>, id: u64): bool {
+fn opt_is(v: &u64?, id: u64): bool {
     match v {
-        Option::Some(x) => { return x == id },
-        Option::None => { return false },
+        Some(x) => { return x == id },
+        None => { return false },
     }
 }
 
@@ -148,7 +148,7 @@ fn menu_choose(state: &mut InputState, items: &Vec<MenuNode>, label: &str, panel
         state.menu_toggled = copy_s(&node.label)
     }
     state.menu_chosen = copy_s(&node.label)
-    state.menu_id = Option::None
+    state.menu_id = None
     state.menu_open = Vec::new()
     state.menu_focus = ""
 }
@@ -181,7 +181,7 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
     // 未激活时：点击按钮打开顶层面板。
     if !active {
         if state.pressed_left && inside(rect, state.px, state.py) {
-            state.menu_id = Option::Some(id)
+            state.menu_id = Some(id)
             let mut open: Vec<str> = Vec::new()
             open.push(copy_s(&root))
             state.menu_open = open
@@ -212,12 +212,12 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
             let label = copy_s(&panel[row as usize].label)
             menu_choose(&mut * state, &w.menu_items, &label, &panel)
         } else if inside(rect, state.px, state.py) {
-            state.menu_id = Option::None
+            state.menu_id = None
             state.menu_open = Vec::new()
             state.menu_focus = ""
         } else if !inside(&pr, state.px, state.py) {
             // 点面板外关闭（祖先面板命中由下一帧展开链决定，简单关闭最深层）。
-            state.menu_id = Option::None
+            state.menu_id = None
             state.menu_open = Vec::new()
             state.menu_focus = ""
         }
@@ -228,7 +228,7 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
     // 键盘：仅当前激活且聚焦（或菜单打开）时处理。
     let mut kk: i64 = 0i64
     match &state.last_key {
-        Option::Some(k) => { if state.key_down {
+        Some(k) => { if state.key_down {
                 match k {
                     Key::Escape => { kk = 1i64 },
                     Key::Down => { kk = 2i64 },
@@ -239,18 +239,18 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
                     _ => {}
                 }
             } },
-        Option::None => {}
+        None => {}
     }
     if kk != 0i64 && state.menu_open.len() > 0usize {
         if kk == 1i64 {
             if state.menu_open.len() > 1usize {
                 let mut open = copy_vec(&state.menu_open)
                 let mut popped = ""
-                match open.pop() { Option::Some(s) => { popped = s }, Option::None => {} }
+                match open.pop() { Some(s) => { popped = s }, None => {} }
                 state.menu_open = open
                 state.menu_focus = copy_s(&popped)
             } else {
-                state.menu_id = Option::None
+                state.menu_id = None
                 state.menu_open = Vec::new()
                 state.menu_focus = ""
             }
@@ -296,7 +296,7 @@ fn route_menu(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
             if state.menu_open.len() > 1usize {
                 let mut open = copy_vec(&state.menu_open)
                 let mut popped = ""
-                match open.pop() { Option::Some(s) => { popped = s }, Option::None => {} }
+                match open.pop() { Some(s) => { popped = s }, None => {} }
                 state.menu_open = open
                 state.menu_focus = copy_s(&popped)
             }
@@ -386,7 +386,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
             let k = clicked_k as usize
             if !w.children[k].disabled {
                 let lbl = bar_title_label(& * w, k)
-                state.menu_id = Option::Some(id)
+                state.menu_id = Some(id)
                 let mut open: Vec<str> = Vec::new()
                 open.push(lbl)
                 state.menu_open = open
@@ -409,14 +409,14 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
         if focused && state.key_down {
             let mut dir: i64 = 0i64
             match &state.last_key {
-                Option::Some(k) => {
+                Some(k) => {
                     match k {
                         Key::Down => { dir = 1i64 },
                         Key::Up => { dir = -1i64 },
                         _ => {}
                     }
                 }
-                Option::None => {}
+                None => {}
             }
             if dir != 0i64 {
                 let mut target: i64 = -1i64
@@ -440,7 +440,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
                 if target >= 0i64 {
                     let k = target as usize
                     let lbl = bar_title_label(& * w, k)
-                    state.menu_id = Option::Some(id)
+                    state.menu_id = Some(id)
                     let mut open: Vec<str> = Vec::new()
                     open.push(lbl)
                     state.menu_open = open
@@ -462,7 +462,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
     // 激活：open[0] 为展开的标题。
     let open = copy_vec(&state.menu_open)
     if open.len() == 0usize {
-        state.menu_id = Option::None
+        state.menu_id = None
         w.menu_open = Vec::new()
         return
     }
@@ -474,7 +474,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
         k = k + 1
     }
     if tidx < 0i64 || w.children[tidx as usize].disabled || w.disabled {
-        state.menu_id = Option::None
+        state.menu_id = None
         state.menu_open = Vec::new()
         state.menu_focus = ""
         w.menu_open = Vec::new()
@@ -517,7 +517,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
             if !w.children[k].disabled {
                 let lbl = bar_title_label(& * w, k)
                 if lbl == title {
-                    state.menu_id = Option::None
+                    state.menu_id = None
                     state.menu_open = Vec::new()
                     state.menu_focus = ""
                 } else {
@@ -542,7 +542,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
                 let lbl = copy_s(&panel[hit as usize].label)
                 menu_choose(&mut * state, &items, &lbl, &panel)
             } else if !opt_is(&state.click_id, id) && !inside(rect, state.px, state.py) {
-                state.menu_id = Option::None
+                state.menu_id = None
                 state.menu_open = Vec::new()
                 state.menu_focus = ""
             }
@@ -587,7 +587,7 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
             if state.key_down {
                 let mut kk: i64 = 0i64
                 match &state.last_key {
-                    Option::Some(k) => {
+                    Some(k) => {
                         match k {
                             Key::Escape => { kk = 1i64 },
                             Key::Down => { kk = 2i64 },
@@ -598,10 +598,10 @@ fn route_menu_bar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, 
                             _ => {}
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
                 if kk == 1i64 {
-                    state.menu_id = Option::None
+                    state.menu_id = None
                     state.menu_open = Vec::new()
                     state.menu_focus = ""
                     claim(&mut * state, Key::Escape)
@@ -723,25 +723,25 @@ fn route_combo(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
         let ly = rect.y + rect.height + 2.0f32
         if state.pressed_left {
             if inside(rect, state.px, state.py) {
-                state.combo_open_id = Option::None
+                state.combo_open_id = None
                 state.combo_active = 0i64
             } else if state.px >= rect.x && state.px < rect.x + rect.width && state.py >= ly && (state.py - ly) < 24.0f32 * (n as f32) {
                 let ri = ((state.py - ly) / 24.0f32) as i64
                 if ri >= 0i64 && ri < n {
                     let chosen = copy_s(&matches[ri as usize])
                     text = chosen
-                    state.combo_open_id = Option::None
+                    state.combo_open_id = None
                     state.combo_active = 0i64
                     w.content = Content::Combobox { text: copy_s(&text), placeholder: copy_s(&placeholder) }
                 }
             } else {
-                state.combo_open_id = Option::None
+                state.combo_open_id = None
                 state.combo_active = 0i64
             }
         }
         let mut kk: i64 = 0i64
         match &state.last_key {
-            Option::Some(k) => { if state.key_down {
+            Some(k) => { if state.key_down {
                     match k {
                         Key::Down => { kk = 1i64 },
                         Key::Up => { kk = 2i64 },
@@ -750,7 +750,7 @@ fn route_combo(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
                         _ => {}
                     }
                 } },
-            Option::None => {}
+            None => {}
         }
         if kk == 1i64 || kk == 2i64 {
             if n > 0i64 {
@@ -763,13 +763,13 @@ fn route_combo(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
             if n > 0i64 && state.combo_active >= 0i64 && state.combo_active < n {
                 let chosen = copy_s(&matches[state.combo_active as usize])
                 text = chosen
-                state.combo_open_id = Option::None
+                state.combo_open_id = None
                 state.combo_active = 0i64
                 w.content = Content::Combobox { text: copy_s(&text), placeholder: copy_s(&placeholder) }
             }
             claim(&mut * state, Key::Enter)
         } else if kk == 4i64 {
-            state.combo_open_id = Option::None
+            state.combo_open_id = None
             state.combo_active = 0i64
             claim(&mut * state, Key::Escape)
         }
@@ -786,12 +786,12 @@ fn route_combo(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) {
         let focused = opt_is(&state.focus, id)
         let mut open_now = false
         if state.pressed_left && inside(rect, state.px, state.py) {
-            state.combo_open_id = Option::Some(id)
+            state.combo_open_id = Some(id)
             state.combo_query = copy_s(&text)
             state.combo_active = 0i64
             open_now = true
         } else if focused && state.last_char.is_some() {
-            state.combo_open_id = Option::Some(id)
+            state.combo_open_id = Some(id)
             state.combo_query = copy_s(&text)
             state.combo_active = 0i64
             open_now = true
@@ -868,7 +868,7 @@ fn route_calendar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) 
     if focused {
         let mut kk: i64 = 0i64
         match &state.last_key {
-            Option::Some(k) => { if state.key_down {
+            Some(k) => { if state.key_down {
                     match k {
                         Key::Left => { kk = 1i64 },
                         Key::Right => { kk = 2i64 },
@@ -880,7 +880,7 @@ fn route_calendar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) 
                         _ => {}
                     }
                 } },
-            Option::None => {}
+            None => {}
         }
         if kk != 0i64 {
             if kk == 1i64 { let ok = state.calendars[ci].state.move_days(-1i32) }
@@ -894,8 +894,8 @@ fn route_calendar(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect) 
                 let ok = state.calendars[ci].state.click(sel)
             }
             match &state.last_key {
-                Option::Some(k) => { claim(&mut * state, k) },
-                Option::None => {}
+                Some(k) => { claim(&mut * state, k) },
+                None => {}
             }
         }
     }
@@ -1017,13 +1017,13 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
     let focused = opt_is(&state.focus, id)
     let mut key_claimed = false
     match &state.last_key {
-        Option::Some(k) => { if has_key(&state.claimed_keys, &k) { key_claimed = true } },
-        Option::None => {}
+        Some(k) => { if has_key(&state.claimed_keys, &k) { key_claimed = true } },
+        None => {}
     }
     if focused && !key_claimed {
         let mut kk: i64 = 0i64
         match &state.last_key {
-            Option::Some(k) => { if state.key_down {
+            Some(k) => { if state.key_down {
                     match k {
                         Key::Up => { kk = 1i64 },
                         Key::Down => { kk = 2i64 },
@@ -1035,26 +1035,26 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
                         _ => {}
                     }
                 } },
-            Option::None => {}
+            None => {}
         }
         if kk == 1i64 || kk == 2i64 {
             let mut ni = idx
             if kk == 1i64 { ni = ni - 1i64 } else { ni = ni + 1i64 }
             if ni >= 0i64 && ni < ids.len() as i64 {
-                state.focus = Option::Some(ids[ni as usize])
+                state.focus = Some(ids[ni as usize])
                 state.tree_selected = copy_s(&labels[ni as usize])
                 reveal_tree_row(&mut * tctx, tree, ids[ni as usize])
             }
         } else if kk == 6i64 {
             if ids.len() > 0usize {
-                state.focus = Option::Some(ids[0usize])
+                state.focus = Some(ids[0usize])
                 state.tree_selected = copy_s(&labels[0usize])
                 reveal_tree_row(&mut * tctx, tree, ids[0usize])
             }
         } else if kk == 7i64 {
             if ids.len() > 0usize {
                 let last = ids.len() - 1usize
-                state.focus = Option::Some(ids[last])
+                state.focus = Some(ids[last])
                 state.tree_selected = copy_s(&labels[last])
                 reveal_tree_row(&mut * tctx, tree, ids[last])
             }
@@ -1079,8 +1079,8 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
         }
         if kk != 0i64 {
             match &state.last_key {
-                Option::Some(k) => { claim(&mut * state, k) },
-                Option::None => {}
+                Some(k) => { claim(&mut * state, k) },
+                None => {}
             }
         }
     }
@@ -1092,16 +1092,16 @@ fn route_tree(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, id: u64
 /// 悬停工具提示路由：悬停延迟显示、按下隐藏、焦点立即显示、Escape 关闭、锚点丢失隐藏。
 fn route_tooltip(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, win: &Rect, dt: u64) {
     w.tooltip_shown = false
-    w.tooltip_rect = Option::None
+    w.tooltip_rect = None
     if w.tooltip.len() == 0usize { return }
     let hovered = has_id(&state.hover, id)
     let owner = opt_is(&state.tip_owner, id)
     if hovered && !owner {
-        state.tip_owner = Option::Some(id)
+        state.tip_owner = Some(id)
         state.tip_state.hover(w.tooltip, 600u64)
     } else if !hovered && owner {
         state.tip_state.leave()
-        state.tip_owner = Option::None
+        state.tip_owner = None
         return
     }
     if !opt_is(&state.tip_owner, id) { return }
@@ -1113,8 +1113,8 @@ fn route_tooltip(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, w
     }
     let mut esc = false
     match &state.last_key {
-        Option::Some(k) => { if state.key_down { match k { Key::Escape => { esc = true }, _ => {} } } },
-        Option::None => {}
+        Some(k) => { if state.key_down { match k { Key::Escape => { esc = true }, _ => {} } } },
+        None => {}
     }
     if esc {
         let done = state.tip_state.escape()
@@ -1129,7 +1129,7 @@ fn route_tooltip(state: &mut InputState, w: &mut Widget, id: u64, rect: &Rect, w
         let th = 24.0f32
         let r = place_tip(rect, tw, th, win)
         w.tooltip_shown = true
-        w.tooltip_rect = Option::Some(r)
+        w.tooltip_rect = Some(r)
     }
 }
 
@@ -1171,7 +1171,7 @@ fn route_walk(state: &mut InputState, w: &mut Widget, tree: &LayoutTree, cursor:
     }
     // 先重置视图字段，再按控件类型路由并回写。
     w.tooltip_shown = false
-    w.tooltip_rect = Option::None
+    w.tooltip_rect = None
     w.combo_open = false
     w.combo_matches = Vec::new()
     route_combo(&mut * state, &mut * w, id, &rect)

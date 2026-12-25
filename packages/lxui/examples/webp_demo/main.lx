@@ -16,13 +16,13 @@ fn main() {
     let dim = dimensions(&raw)
     println(dim.0); println(dim.1)
     match decode(&raw) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             let p0 = bmp.get_raw(0, 0)
             let p2 = bmp.get_raw(0, 1)
             println(p0.0); println(p0.1); println(p0.2); println(p0.3)
             println(p2.0); println(p2.1); println(p2.2); println(p2.3)
         }
-        Option::None => println("decode-none")
+        None => println("decode-none")
     }
     // 有损 VP8 关键帧头：宽 550、高 368（仅解析尺寸，像素解码走平台 ImageIO）。
     let vp8 = [82u8, 73u8, 70u8, 70u8, 24u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 32u8, 10u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 157u8, 1u8, 42u8, 38u8, 2u8, 112u8, 1u8]
@@ -71,22 +71,22 @@ fn main() {
     anim[7usize] = ((riff_len >> 24) & 255i64) as u8
     println(frame_count(&anim))
     match decode_animation(&anim) {
-        Option::Some(aframes) => println("anim_frames=" + to_string(aframes.len() as i64)),
-        Option::None => println("anim_frames=none"),
+        Some(aframes) => println("anim_frames=" + to_string(aframes.len() as i64)),
+        None => println("anim_frames=none"),
     }
     match frame_container(&anim, 1usize) {
-        Option::Some(fc) => println("anim_frame1_riff=" + to_string(fc.len() as i64)),
-        Option::None => println("anim_frame1_riff=none"),
+        Some(fc) => println("anim_frame1_riff=" + to_string(fc.len() as i64)),
+        None => println("anim_frame1_riff=none"),
     }
     let af = frames(&anim)
     println(af[0].width)
     println(af[0].height)
     match decode_first_frame(&anim) {
-        Option::Some(ab) => {
+        Some(ab) => {
             let p = ab.get_raw(0, 0)
             println(p.0); println(p.1); println(p.2); println(p.3)
             println("anim_first=ok")
         }
-        Option::None => println("anim_first=none")
+        None => println("anim_first=none")
     }
 }

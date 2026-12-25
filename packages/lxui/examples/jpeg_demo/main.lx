@@ -117,7 +117,7 @@ fn main() {
     assert(dm.0 == 8i64 && dm.1 == 8i64)
     println(`jpeg_dims=${dm.0 as i32}x${dm.1 as i32}`)
     match decode(&d4[..]) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 8 && bmp.height == 8)
             assert(px_near(&bmp, 1, 1, 255, 0, 0, 20))
             assert(px_near(&bmp, 6, 1, 0, 255, 0, 20))
@@ -125,11 +125,11 @@ fn main() {
             assert(px_near(&bmp, 6, 6, 255, 255, 255, 20))
             println("jpeg444=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let d2 = jpeg_420()
     match decode(&d2[..]) {
-        Option::Some(bmp) => {
+        Some(bmp) => {
             assert(bmp.width == 8 && bmp.height == 8)
             assert(px_near(&bmp, 1, 1, 255, 0, 0, 28))
             assert(px_near(&bmp, 6, 1, 0, 255, 0, 28))
@@ -137,12 +137,12 @@ fn main() {
             assert(px_near(&bmp, 6, 6, 255, 255, 255, 28))
             println("jpeg420=ok")
         }
-        Option::None => assert(false)
+        None => assert(false)
     }
     let mut bad: Vec<u8> = Vec::new()
     bad.push(255u8); bad.push(216u8); bad.push(255u8); bad.push(217u8)
     match decode(&bad[..]) {
-        Option::Some(_) => assert(false),
-        Option::None => println("jpeg_bad=ok")
+        Some(_) => assert(false),
+        None => println("jpeg_bad=ok")
     }
 }

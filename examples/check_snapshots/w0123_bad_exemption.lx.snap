@@ -4,7 +4,7 @@
 
 # 退出码：0
 <<< w0123_bad_exemption.lx >>>
-warning[W0121]: 丢弃了 `Result`：用 `?` 传播、`or { … }` 就地兜底，或 `let _ = …` 显式丢弃
+warning[W0121]: 丢弃了`Result`：用 `?` 传播、`or { … }` 或 `or 默认值` 就地兜底，或 `let _ = …` 显式丢弃
  --> <FILE>:6:5
   |
 6 |     may_fail() // ok-to-drop: whatever

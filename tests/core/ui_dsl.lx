@@ -67,10 +67,10 @@ fn toggle(flag~: bool = false, ratio~: f64 = 0.0): str {
     to_string(flag) + "/" + to_string(ratio)
 }
 
-fn opt(gap~: i64? = Option::None): str {
+fn opt(gap~: i64? = None): str {
     match gap {
-        Option::Some(v) => to_string(v),
-        Option::None => "none"
+        Some(v) => to_string(v),
+        None => "none"
     }
 }
 
@@ -86,10 +86,10 @@ fn pos(a: i64, b: &str): i64 {
     a + b.len() as i64
 }
 
-fn bell(active~: bool? = Option::None): str {
+fn bell(active~: bool? = None): str {
     match active {
-        Option::Some(v) => to_string(v),
-        Option::None => "none"
+        Some(v) => to_string(v),
+        None => "none"
     }
 }
 

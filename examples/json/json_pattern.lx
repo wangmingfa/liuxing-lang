@@ -37,7 +37,7 @@ fn or_pick(j: &core::json::Json): str {
     }
 }
 
-fn opt_default(o: Option<i32>): i32 {
+fn opt_default(o: i32?): i32 {
     match o {
         Some(x) | (None with x = 0) => x,
     }
@@ -108,7 +108,7 @@ fn main() {
     show(&o)
     let orv: Json = ["a", "z"]
     println(or_pick(&orv))
-    println(opt_default(Option::None))
+    println(opt_default(None))
     let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { Json::Null }
     as_native(&nj)
     let jr: Json = [10, 20, 30, 40]

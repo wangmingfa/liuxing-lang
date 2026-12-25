@@ -116,15 +116,15 @@ fn array_value_try_and_task_group() {
     let path = dir.join("try_tg.lx");
     std::fs::write(
         &path,
-        "fn pick(x: Option<[i32; 3]>): Option<[i32; 3]> {\n\
+        "fn pick(x: [i32; 3]?): [i32; 3]? {\n\
              let v = x?\n\
-             Option::Some(v)\n\
+             Some(v)\n\
          }\n\
          fn main() {\n\
-             let a = pick(Option::Some([1, 2, 3]))\n\
+             let a = pick(Some([1, 2, 3]))\n\
              match a {\n\
-                 Option::Some(v) => println(v[1]),\n\
-                 Option::None => println(0),\n\
+                 Some(v) => println(v[1]),\n\
+                 None => println(0),\n\
              }\n\
              let b = task_group {\n\
                  [4, 5, 6]\n\

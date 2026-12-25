@@ -48,7 +48,7 @@ fn dark_count(b: &Bitmap): i32 {
     return n
 }
 
-fn plain_span(text: str, color: Color, bold: bool, underline: bool, bg: Option<Color>): TextSpan {
+fn plain_span(text: str, color: Color, bold: bool, underline: bool, bg: Color?): TextSpan {
     return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg, italic: false, strike: false, kind: SpanKind::Text }
 }
 
@@ -74,10 +74,10 @@ fn main() {
                 bold = spans[1].bold
                 underline = spans[1].underline
                 match &spans[1].background {
-                    Option::Some(c) => {
+                    Some(c) => {
                         bg = true
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
@@ -93,9 +93,9 @@ fn main() {
     let h_plain = ptree.nodes[1].rect.height
 
     let mut rspans: Vec<TextSpan> = Vec::new()
-    rspans.push(plain_span("A", Color::black(), false, false, Option::None))
-    rspans.push(plain_span("A A", red, true, false, Option::Some(yellow)))
-    rspans.push(plain_span("A", Color::black(), false, true, Option::None))
+    rspans.push(plain_span("A", Color::black(), false, false, None))
+    rspans.push(plain_span("A A", red, true, false, Some(yellow)))
+    rspans.push(plain_span("A", Color::black(), false, true, None))
     let mut rkids: Vec<Widget> = Vec::new()
     rkids.push(Widget::new(Style::default().w(40.0f32), Content::RichText { spans: rspans, size: 18.0f32, wrap: true, line_clamp: 0u32 }, Vec::new()))
     let rroot = Widget::container(Style::column().w(200.0f32), rkids)
@@ -106,13 +106,13 @@ fn main() {
     // ---- 3. 背景色 / 下划线绘制 ----
     let theme = Theme::light()
     let mut bgspans: Vec<TextSpan> = Vec::new()
-    bgspans.push(plain_span("BB", Color::black(), false, false, Option::Some(yellow)))
+    bgspans.push(plain_span("BB", Color::black(), false, false, Some(yellow)))
     let bgw = Widget::new(Style::default().w(100.0f32), Content::RichText { spans: bgspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
     let bgbmp = render_widget(&bgw, 100.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
     let bgpx = px(&bgbmp, 15, 20)
 
     let mut ulspans: Vec<TextSpan> = Vec::new()
-    ulspans.push(plain_span("AA", Color::black(), false, true, Option::None))
+    ulspans.push(plain_span("AA", Color::black(), false, true, None))
     let ulw = Widget::new(Style::default().w(100.0f32), Content::RichText { spans: ulspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
     let ulbmp = render_widget(&ulw, 100.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
     let ulpx = px(&ulbmp, 5, 19)
@@ -121,11 +121,11 @@ fn main() {
 
     // ---- 4. 粗体加粗绘制（重复偏移一像素，暗像素更多）----
     let mut pspans: Vec<TextSpan> = Vec::new()
-    pspans.push(plain_span("A", Color::black(), false, false, Option::None))
+    pspans.push(plain_span("A", Color::black(), false, false, None))
     let pw = Widget::new(Style::default().w(40.0f32), Content::RichText { spans: pspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
     let pbmp = render_widget(&pw, 40.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
     let mut bspans: Vec<TextSpan> = Vec::new()
-    bspans.push(plain_span("A", Color::black(), true, false, Option::None))
+    bspans.push(plain_span("A", Color::black(), true, false, None))
     let bw = Widget::new(Style::default().w(40.0f32), Content::RichText { spans: bspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
     let bbmp = render_widget(&bw, 40.0f32, 30.0f32, Color::white(), &theme, 1.0f32)
     println(`bold=${dark_count(&bbmp) > dark_count(&pbmp)}`)

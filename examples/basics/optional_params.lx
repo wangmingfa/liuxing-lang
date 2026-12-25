@@ -1,0 +1,13 @@
+// 可选命名参数 `name?: T`：省略自动填 None，传入 T 自动提升，也可显式传 T?。
+// 运行：lx run examples/basics/optional_params.lx
+
+fn greet(name~: str = "world", title?: str, level?: i32): str {
+    return name + ":" + (title or "none") + ":" + to_string(level or 0)
+}
+
+fn main() {
+    println(greet())
+    println(greet(title = "dr"))
+    println(greet(name = "lin", level = 3))
+    println(greet(name = "lin", title = Some("prof"), level = None))
+}

@@ -39,7 +39,7 @@ pub struct TrafficLightLayout {
     pub spacing: f32,
 }
 
-let mut traffic_light_applier: Option<fn(f32, f32, f32): i32> = Option::None
+let mut traffic_light_applier: (fn(f32, f32, f32): i32)? = None
 let mut traffic_light_x: f32 = TRAFFIC_LIGHT_DEFAULT_X
 let mut traffic_light_y: f32 = TRAFFIC_LIGHT_DEFAULT_Y
 let mut traffic_light_spacing: f32 = TRAFFIC_LIGHT_DEFAULT_SPACING
@@ -111,19 +111,19 @@ pub fn traffic_light_aligned(layout: &TrafficLightLayout, center_y: f32): bool {
 /// 注入平台 applier：参数为 (x, y, spacing)，返回 0 成功、-1 失败/未实现。
 /// 通常传入 `lxpf::window::window_set_traffic_lights_current`（作用于当前主窗口）。
 pub fn set_traffic_light_applier(applier: fn(f32, f32, f32): i32) {
-    traffic_light_applier = Option::Some(applier)
+    traffic_light_applier = Some(applier)
 }
 
 /// 清空平台 applier（恢复纯布局计算，应用类 API 返回 -1）。
 pub fn clear_traffic_light_applier() {
-    traffic_light_applier = Option::None
+    traffic_light_applier = None
 }
 
 /// 是否已注入平台 applier。
 pub fn has_traffic_light_applier(): bool {
     match traffic_light_applier {
-        Option::Some(_) => { return true }
-        Option::None => { return false }
+        Some(_) => { return true }
+        None => { return false }
     }
 }
 
@@ -134,8 +134,8 @@ pub fn set_traffic_light_layout(x: f32, y: f32, spacing: f32): i32 {
     traffic_light_y = y
     traffic_light_spacing = sp
     match traffic_light_applier {
-        Option::Some(f) => { return f(x, y, sp) }
-        Option::None => { return -1 }
+        Some(f) => { return f(x, y, sp) }
+        None => { return -1 }
     }
 }
 

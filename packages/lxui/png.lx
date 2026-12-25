@@ -303,7 +303,7 @@ fn pal_hash(k: u32): usize {
 }
 
 /// 收集调色板；唯一颜色超过 256 返回 None。
-fn collect_palette(bitmap: &Bitmap): Option<Vec<u32>> {
+fn collect_palette(bitmap: &Bitmap): Vec<u32>? {
     let n = (bitmap.width as i64) * (bitmap.height as i64)
     let mut pal: Vec<u32> = Vec::new()
     let mut hkeys: Vec<u32> = Vec::filled(1024usize, 0u32)
@@ -322,7 +322,7 @@ fn collect_palette(bitmap: &Bitmap): Option<Vec<u32>> {
         }
         if !found {
             if pal.len() >= 256 {
-                return Option::None
+                return None
             }
             pal.push(k)
             hkeys[h] = k
@@ -330,7 +330,7 @@ fn collect_palette(bitmap: &Bitmap): Option<Vec<u32>> {
         }
         i = i + 1
     }
-    return Option::Some(pal)
+    return Some(pal)
 }
 
 fn palette_index(pal: &Vec<u32>, k: u32): u8 {
@@ -1733,7 +1733,7 @@ pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
         }
         let opt = boxes.swap_remove(best as usize)
         match opt {
-            Option::Some(bx0) => {
+            Some(bx0) => {
                 let mut bx = bx0
                 bx.sort_by((a, b) => color_channel(*a, best_ch) < color_channel(*b, best_ch))
                 let mid = (bx.len() / 2) as usize
@@ -1747,7 +1747,7 @@ pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8> {
                 boxes.push(bx)
                 boxes.push(hi)
             }
-            Option::None => {}
+            None => {}
         }
     }
     let mut pal: Vec<u32> = Vec::new()
@@ -1893,13 +1893,13 @@ fn choose_encoding(
     }
     let mut plte: Vec<u8> = Vec::new()
     let mut trns: Vec<u8> = Vec::new()
-    let mut pal_opt: Option<Vec<u32>> = Option::None
+    let mut pal_opt: Vec<u32>? = None
     if !sixteen {
         progress(86, "收集调色板候选")
         pal_opt = collect_palette(bitmap)
     }
     match &pal_opt {
-        Option::Some(pal) => {
+        Some(pal) => {
             let pb = if pal.len() <= 2 {
                 1
             } else if pal.len() <= 4 {
@@ -1961,7 +1961,7 @@ fn choose_encoding(
                 }
             }
         }
-        Option::None => {}
+        None => {}
     }
     if prune {
         let mut best_raw: Vec<u8> = Vec::new()
@@ -1975,10 +1975,10 @@ fn choose_encoding(
             best_raw = make_gray_scanlines(bitmap, best_pbits)
         } else {
             match &pal_opt {
-                Option::Some(pal) => {
+                Some(pal) => {
                     best_raw = make_indexed_scanlines(bitmap, &pal, best_pbits)
                 }
-                Option::None => {}
+                None => {}
             }
         }
         progress(70, "最优 Huffman 解析")
@@ -2121,13 +2121,13 @@ struct Huff {
     symbol: Vec<i32>,
 }
 
-fn build_huff(lengths: &[i32], n: usize): Option<Huff> {
+fn build_huff(lengths: &[i32], n: usize): Huff? {
     let mut count: Vec<i32> = Vec::filled(16, 0i32)
     let mut i: usize = 0
     while i < n {
         let l = lengths[i]
         if l < 0 || l > 15 {
-            return Option::None
+            return None
         }
         count[l as usize] = count[l as usize] + 1
         i = i + 1
@@ -2137,7 +2137,7 @@ fn build_huff(lengths: &[i32], n: usize): Option<Huff> {
     while len <= 15 {
         left = left * 2 - count[len]
         if left < 0 {
-            return Option::None
+            return None
         }
         len = len + 1
     }
@@ -2154,14 +2154,14 @@ fn build_huff(lengths: &[i32], n: usize): Option<Huff> {
         if l != 0 {
             let o = offs[l as usize] as usize
             if o >= n {
-                return Option::None
+                return None
             }
             symbol[o] = sym as i32
             offs[l as usize] = offs[l as usize] + 1
         }
         sym = sym + 1
     }
-    return Option::Some(Huff { count: count, symbol: symbol })
+    return Some(Huff { count: count, symbol: symbol })
 }
 
 fn huff_decode(h: &Huff, br: &mut BitReader): i32 {
@@ -2188,7 +2188,7 @@ fn huff_decode(h: &Huff, br: &mut BitReader): i32 {
     return -1
 }
 
-fn fixed_tables(): Option<(Huff, Huff)> {
+fn fixed_tables(): (Huff, Huff)? {
     let mut lit_lens: Vec<i32> = Vec::filled(288, 8i32)
     let mut i: usize = 144
     while i < 256 {
@@ -2203,7 +2203,7 @@ fn fixed_tables(): Option<(Huff, Huff)> {
     let dist_lens: Vec<i32> = Vec::filled(32, 5i32)
     let lit_h = build_huff(&lit_lens[..], 288)?
     let dist_h = build_huff(&dist_lens[..], 32)?
-    return Option::Some((lit_h, dist_h))
+    return Some((lit_h, dist_h))
 }
 
 fn cl_order(i: usize): usize {
@@ -2230,12 +2230,12 @@ fn cl_order(i: usize): usize {
     }
 }
 
-fn read_dynamic_tables(br: &mut BitReader): Option<(Huff, Huff)> {
+fn read_dynamic_tables(br: &mut BitReader): (Huff, Huff)? {
     let hlit = br.read_bits(5) + 257
     let hdist = br.read_bits(5) + 1
     let hclen = br.read_bits(4) + 4
     if hlit > 286 || hdist > 30 {
-        return Option::None
+        return None
     }
     let mut cl_lens: Vec<i32> = Vec::filled(19, 0i32)
     let mut i: usize = 0
@@ -2250,21 +2250,21 @@ fn read_dynamic_tables(br: &mut BitReader): Option<(Huff, Huff)> {
     while k < total {
         let sym = huff_decode(&cl_huff, br)
         if sym < 0 {
-            return Option::None
+            return None
         }
         if sym < 16 {
             lens[k] = sym
             k = k + 1
         } else if sym == 16 {
             if k == 0 {
-                return Option::None
+                return None
             }
             let prev = lens[k - 1]
             let rep = br.read_bits(2) + 3
             let mut r = 0
             while r < rep {
                 if k >= total {
-                    return Option::None
+                    return None
                 }
                 lens[k] = prev
                 k = k + 1
@@ -2275,7 +2275,7 @@ fn read_dynamic_tables(br: &mut BitReader): Option<(Huff, Huff)> {
             let mut r = 0
             while r < rep {
                 if k >= total {
-                    return Option::None
+                    return None
                 }
                 lens[k] = 0
                 k = k + 1
@@ -2286,19 +2286,19 @@ fn read_dynamic_tables(br: &mut BitReader): Option<(Huff, Huff)> {
             let mut r = 0
             while r < rep {
                 if k >= total {
-                    return Option::None
+                    return None
                 }
                 lens[k] = 0
                 k = k + 1
                 r = r + 1
             }
         } else {
-            return Option::None
+            return None
         }
     }
     let lit_h = build_huff(&lens[0..hlit as usize], hlit as usize)?
     let dist_h = build_huff(&lens[hlit as usize..total], hdist as usize)?
-    return Option::Some((lit_h, dist_h))
+    return Some((lit_h, dist_h))
 }
 
 fn len_pair(sym: i32): (i32, i32) {
@@ -2416,20 +2416,20 @@ fn inflate_block(br: &mut BitReader, lit_h: &Huff, dist_h: &Huff, out: &mut Vec<
     return true
 }
 
-fn inflate_zlib(zdata: &[u8], limit: usize): Option<Vec<u8>> {
+fn inflate_zlib(zdata: &[u8], limit: usize): Vec<u8>? {
     if zdata.len() < 6 {
-        return Option::None
+        return None
     }
     let cmf = zdata[0] as i32
     let flg = zdata[1] as i32
     if (cmf & 0x0F) != 8 {
-        return Option::None
+        return None
     }
     if ((cmf * 256 + flg) % 31) != 0 {
-        return Option::None
+        return None
     }
     if (flg & 0x20) != 0 {
-        return Option::None
+        return None
     }
     let end = zdata.len() - 4
     let mut payload: Vec<u8> = Vec::new()
@@ -2449,14 +2449,14 @@ fn inflate_zlib(zdata: &[u8], limit: usize): Option<Vec<u8>> {
             let len = br.read_bits(16)
             let nlen = br.read_bits(16)
             if ((len ^ 0xFFFF) & 0xFFFF) != nlen {
-                return Option::None
+                return None
             }
             let mut k = 0
             while k < len {
                 out.push(br.read_bits(8) as u8)
                 k = k + 1
                 if out.len() > limit {
-                    return Option::None
+                    return None
                 }
             }
         } else if btype == 1 || btype == 2 {
@@ -2465,27 +2465,27 @@ fn inflate_zlib(zdata: &[u8], limit: usize): Option<Vec<u8>> {
             let lit_h = t.0
             let dist_h = t.1
             if !inflate_block(&mut br, &lit_h, &dist_h, &mut out, limit) {
-                return Option::None
+                return None
             }
         } else {
-            return Option::None
+            return None
         }
     }
     let want = (((zdata[end] as u32) << 24) | ((zdata[end + 1] as u32) << 16) | ((zdata[end + 2] as u32) << 8) | (zdata[end + 3] as u32))
     if adler32(&out[..]) != want {
-        return Option::None
+        return None
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 /// 解压 zlib 包装的 deflate 流（zlib 头 + Adler-32 校验，含 `limit` 输出上限）。
 /// 供文档/预览等上层读取压缩内容复用。
-pub fn inflate_zlib_stream(data: &[u8], limit: usize): Option<Vec<u8>> {
+pub fn inflate_zlib_stream(data: &[u8], limit: usize): Vec<u8>? {
     return inflate_zlib(data, limit)
 }
 
 /// 解压裸 deflate 流（无 zlib 头与 Adler-32，ZIP 条目压缩格式使用），含 `limit` 输出上限。
-pub fn inflate_raw_deflate(data: &[u8], limit: usize): Option<Vec<u8>> {
+pub fn inflate_raw_deflate(data: &[u8], limit: usize): Vec<u8>? {
     let mut payload: Vec<u8> = Vec::new()
     let mut pi = 0usize
     while pi < data.len() {
@@ -2503,14 +2503,14 @@ pub fn inflate_raw_deflate(data: &[u8], limit: usize): Option<Vec<u8>> {
             let len = br.read_bits(16)
             let nlen = br.read_bits(16)
             if ((len ^ 0xFFFF) & 0xFFFF) != nlen {
-                return Option::None
+                return None
             }
             let mut k = 0
             while k < len {
                 out.push(br.read_bits(8) as u8)
                 k = k + 1
                 if out.len() > limit {
-                    return Option::None
+                    return None
                 }
             }
         } else if btype == 1 || btype == 2 {
@@ -2519,13 +2519,13 @@ pub fn inflate_raw_deflate(data: &[u8], limit: usize): Option<Vec<u8>> {
             let lit_h = t.0
             let dist_h = t.1
             if !inflate_block(&mut br, &lit_h, &dist_h, &mut out, limit) {
-                return Option::None
+                return None
             }
         } else {
-            return Option::None
+            return None
         }
     }
-    return Option::Some(out)
+    return Some(out)
 }
 
 fn paeth(a: i32, b: i32, c: i32): i32 {
@@ -2757,7 +2757,7 @@ fn interlaced_expected(width: i32, height: i32, channels: usize, bits: usize): u
     return total
 }
 
-fn decode_plain(raw: &Vec<u8>, width: i32, height: i32, color_type: i32, bits: usize, channels: usize, palette: &Vec<u8>, trns: &Vec<u8>): Option<Bitmap> {
+fn decode_plain(raw: &Vec<u8>, width: i32, height: i32, color_type: i32, bits: usize, channels: usize, palette: &Vec<u8>, trns: &Vec<u8>): Bitmap? {
     let mut bmp = Bitmap::new(width, height)
     let stride = row_len(width, channels, bits) + 1
     let mut y: i32 = 0
@@ -2767,17 +2767,17 @@ fn decode_plain(raw: &Vec<u8>, width: i32, height: i32, color_type: i32, bits: u
         while x < width {
             let (r, g, b, a) = read_pixel(&raw[..], rs, x, color_type, bits, channels, &palette[..], &trns[..])
             if a < 0 {
-                return Option::None
+                return None
             }
             put_pixel(&mut bmp, x, y, r, g, b, a)
             x = x + 1
         }
         y = y + 1
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }
 
-fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bits: usize, channels: usize, bpp: usize, palette: &Vec<u8>, trns: &Vec<u8>): Option<Bitmap> {
+fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bits: usize, channels: usize, bpp: usize, palette: &Vec<u8>, trns: &Vec<u8>): Bitmap? {
     let mut bmp = Bitmap::new(width, height)
     let mut offset: usize = 0
     let mut pass = 0
@@ -2786,7 +2786,7 @@ fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bit
         let ph = pass_dim(height, pass_y0(pass), pass_dy(pass))
         if pw > 0 && ph > 0 {
             if !unfilter_pass(&mut * raw, offset, pw, ph, channels, bits, bpp) {
-                return Option::None
+                return None
             }
             let pstride = row_len(pw, channels, bits) + 1
             let mut py: i32 = 0
@@ -2796,7 +2796,7 @@ fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bit
                 while px < pw {
                     let (r, g, b, a) = read_pixel(&raw[..], rs, px, color_type, bits, channels, &palette[..], &trns[..])
                     if a < 0 {
-                        return Option::None
+                        return None
                     }
                     let dx = pass_x0(pass) + px * pass_dx(pass)
                     let dy = pass_y0(pass) + py * pass_dy(pass)
@@ -2809,22 +2809,22 @@ fn decode_adam7(raw: &mut Vec<u8>, width: i32, height: i32, color_type: i32, bit
         }
         pass = pass + 1
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }
 
 /// 解码 PNG 字节流为预乘 RGBA8 位图：支持 1/2/4/8/16 位深度（灰度与调色板支持
 /// 1/2/4 位打包样本）、非隔行与 Adam7 隔行，颜色类型 0/2/3/4/6，tRNS 透明
 /// （灰度/RGB 色键、调色板 alpha）。校验签名、chunk CRC 与 zlib Adler-32；
 /// 16 位与低位深样本缩放到 8 位。
-pub fn decode(data: &[u8]): Option<Bitmap> {
+pub fn decode(data: &[u8]): Bitmap? {
     if data.len() < 8 {
-        return Option::None
+        return None
     }
     if data[0] != 0x89u8 || data[1] != 0x50u8 || data[2] != 0x4Eu8 || data[3] != 0x47u8 {
-        return Option::None
+        return None
     }
     if data[4] != 0x0Du8 || data[5] != 0x0Au8 || data[6] != 0x1Au8 || data[7] != 0x0Au8 {
-        return Option::None
+        return None
     }
     let table = make_crc_table()
     let mut pos: usize = 8
@@ -2843,16 +2843,16 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         let tag = be32(data, pos + 4)
         let dstart = pos + 8
         if len > data.len() || dstart + len + 4 > data.len() {
-            return Option::None
+            return None
         }
         let mut c: u32 = 0xFFFFFFFFu32
         c = crc_range(c, data, pos + 4, dstart + len, &table)
         if (c ^ 0xFFFFFFFFu32) != be32(data, dstart + len) {
-            return Option::None
+            return None
         }
         if tag == 0x49484452u32 {
             if len < 13 {
-                return Option::None
+                return None
             }
             width = be32(data, dstart) as i32
             height = be32(data, dstart + 4) as i32
@@ -2884,7 +2884,7 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         pos = dstart + len + 4
     }
     if !seen_ihdr || width <= 0 || height <= 0 || interlace < 0 || interlace > 1 {
-        return Option::None
+        return None
     }
     let channels: usize = match color_type {
         0 => 1,
@@ -2895,14 +2895,14 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         _ => 0,
     }
     if channels == 0 {
-        return Option::None
+        return None
     }
     let bits: usize = bit_depth as usize
     if !valid_depth(color_type, bits) {
-        return Option::None
+        return None
     }
     if color_type == 3 && palette.len() < 3 {
-        return Option::None
+        return None
     }
     let bpp = filter_bpp(channels, bits)
     let expected = if interlace == 1 {
@@ -2911,17 +2911,17 @@ pub fn decode(data: &[u8]): Option<Bitmap> {
         (height as usize) * (row_len(width, channels, bits) + 1)
     }
     if expected > 64usize * 1024usize * 1024usize {
-        return Option::None
+        return None
     }
     let mut raw = inflate_zlib(&idat[..], expected)?
     if raw.len() < expected {
-        return Option::None
+        return None
     }
     if interlace == 1 {
         return decode_adam7(&mut raw, width, height, color_type, bits, channels, bpp, &palette, &trns)
     }
     if !unfilter_pass(&mut raw, 0, width, height, channels, bits, bpp) {
-        return Option::None
+        return None
     }
     return decode_plain(&raw, width, height, color_type, bits, channels, &palette, &trns)
 }

@@ -43,7 +43,7 @@ fn diff_count(a: &Bitmap, b: &Bitmap): i32 {
     return n
 }
 
-fn make_span(text: str, color: Color, bold: bool, underline: bool, bg: Option<Color>, italic: bool, strike: bool, kind: SpanKind): TextSpan {
+fn make_span(text: str, color: Color, bold: bool, underline: bool, bg: Color?, italic: bool, strike: bool, kind: SpanKind): TextSpan {
     return TextSpan { text: text, color: color, bold: bold, underline: underline, background: bg, italic: italic, strike: strike, kind: kind }
 }
 
@@ -80,19 +80,19 @@ fn main() {
     println(`dsl code=${is_code} italic=${is_italic} strike=${is_strike}`)
 
     // ---- 2. 斜体：字形逐行右倾，与正体像素不同 ----
-    let upright = render_one(make_span("A", Color::black(), false, false, Option::None, false, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
-    let slanted = render_one(make_span("A", Color::black(), false, false, Option::None, true, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
+    let upright = render_one(make_span("A", Color::black(), false, false, None, false, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
+    let slanted = render_one(make_span("A", Color::black(), false, false, None, true, false, SpanKind::Text), 40.0f32, 30.0f32, &theme)
     println(`italic diff=${diff_count(&upright, &slanted) > 0}`)
 
     // ---- 3. 删除线：字高中线处画横线 ----
-    let struck = render_one(make_span("AA", Color::black(), false, false, Option::None, false, true, SpanKind::Text), 60.0f32, 30.0f32, &theme)
+    let struck = render_one(make_span("AA", Color::black(), false, false, None, false, true, SpanKind::Text), 60.0f32, 30.0f32, &theme)
     let sp = struck.get_raw(5, 9)
     println(`strike dark=${(sp.0 as i32) < 128 && (sp.1 as i32) < 128 && (sp.2 as i32) < 128}`)
 
     // ---- 4. 行内代码 / 链接 / 标签样式 ----
-    let code_bmp = render_one(make_span("  ", Color::black(), false, false, Option::None, false, false, SpanKind::Code), 60.0f32, 30.0f32, &theme)
-    let link_bmp = render_one(make_span("AA", Color::black(), false, false, Option::None, false, false, SpanKind::Link), 60.0f32, 30.0f32, &theme)
-    let tag_bmp = render_one(make_span("  ", Color::black(), false, false, Option::None, false, false, SpanKind::Tag), 60.0f32, 30.0f32, &theme)
+    let code_bmp = render_one(make_span("  ", Color::black(), false, false, None, false, false, SpanKind::Code), 60.0f32, 30.0f32, &theme)
+    let link_bmp = render_one(make_span("AA", Color::black(), false, false, None, false, false, SpanKind::Link), 60.0f32, 30.0f32, &theme)
+    let tag_bmp = render_one(make_span("  ", Color::black(), false, false, None, false, false, SpanKind::Tag), 60.0f32, 30.0f32, &theme)
     let code_bg = px(&code_bmp, 5, 10)
     let link_ul = px(&link_bmp, 5, 19)
     let tag_bg = px(&tag_bmp, 5, 10)
@@ -100,9 +100,9 @@ fn main() {
 
     // ---- 5. 无障碍：链接与标签片段导出为 ROLE_LINK 子节点 ----
     let mut aspans: Vec<TextSpan> = Vec::new()
-    aspans.push(make_span("see ", Color::black(), false, false, Option::None, false, false, SpanKind::Text))
-    aspans.push(make_span("the plan", Color::black(), false, false, Option::None, false, false, SpanKind::Link))
-    aspans.push(make_span(" @alice", Color::black(), false, false, Option::None, false, false, SpanKind::Tag))
+    aspans.push(make_span("see ", Color::black(), false, false, None, false, false, SpanKind::Text))
+    aspans.push(make_span("the plan", Color::black(), false, false, None, false, false, SpanKind::Link))
+    aspans.push(make_span(" @alice", Color::black(), false, false, None, false, false, SpanKind::Tag))
     let arich = Widget::new(Style::default().w(200.0f32), Content::RichText { spans: aspans, size: 18.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
     let mut aroot_kids: Vec<Widget> = Vec::new()
     aroot_kids.push(arich)

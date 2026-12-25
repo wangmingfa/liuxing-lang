@@ -432,30 +432,30 @@ fn check_editor_mouse_drag_selection() {
     // 命中换算：ASCII 按 0.6em、中文按 1em 前进宽度。
     let p0 = editor_pos_at_in(&ed, text_x + 2.0f32 * CHAR_WIDTH + 1.0f32, top + 2.0f32, 0.0f32)
     match p0 {
-        Option::Some(p) => assert(p.line == 0 && p.col == 2),
-        Option::None => assert(false),
+        Some(p) => assert(p.line == 0 && p.col == 2),
+        None => assert(false),
     }
     let p1 = editor_pos_at_in(&ed, text_x + 2.0f32 * 13.0f32 + 1.0f32, top + LINE_HEIGHT + 2.0f32, 0.0f32)
     match p1 {
-        Option::Some(p) => assert(p.line == 1 && p.col == 2),
-        Option::None => assert(false),
+        Some(p) => assert(p.line == 1 && p.col == 2),
+        None => assert(false),
     }
     let p2 = editor_pos_at_in(&ed, text_x + 3.0f32 * 13.0f32 + 1.0f32, top + LINE_HEIGHT + 2.0f32, 0.0f32)
     match p2 {
-        Option::Some(p) => assert(p.line == 1 && p.col == 3),
-        Option::None => assert(false),
+        Some(p) => assert(p.line == 1 && p.col == 3),
+        None => assert(false),
     }
 
     // 拖拽越界：上下钳制到可见行，列按行尾钳制。
     let d0 = editor_drag_pos_at_in(&ed, text_x + 500.0f32, top - 20.0f32, 0.0f32)
     match d0 {
-        Option::Some(p) => assert(p.line == 0 && p.col == 11),
-        Option::None => assert(false),
+        Some(p) => assert(p.line == 0 && p.col == 11),
+        None => assert(false),
     }
     let d1 = editor_drag_pos_at_in(&ed, 0.0f32, top + 1000.0f32, 0.0f32)
     match d1 {
-        Option::Some(p) => assert(p.line == 3 && p.col == 0),
-        Option::None => assert(false),
+        Some(p) => assert(p.line == 3 && p.col == 0),
+        None => assert(false),
     }
 
     // 按下 + 拖动扩展选区：方向反转（向左拖）仍按 anchor 保持正向选区。
@@ -1008,10 +1008,10 @@ fn check_mouse_hit_test() {
     assert(ed2.viewport_top == 10usize)
     let scrolled_y = lines_top() + LINE_HEIGHT * 1.5f32
     match editor_pos_at(&ed2, text_x, scrolled_y) {
-        Option::Some(pos) => {
+        Some(pos) => {
             assert(pos.line == 11usize && pos.col == 2usize)
         }
-        Option::None => {
+        None => {
             assert(false)
         }
     }
@@ -1679,8 +1679,8 @@ fn check_theme_config() {
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     match editor_pos_at(&ed2, line_x, line_y) {
-        Option::Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
-        Option::None => { assert(false) },
+        Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
+        None => { assert(false) },
     }
     match hit_test(&ed2, line_x, line_y) {
         HitTarget::Editor(pos) => { assert(pos.col == 2usize) },
@@ -2022,21 +2022,21 @@ fn check_file_watch() {
 fn lsp_test_json_i64(v: &Json, key: str): i64 {
     let opt = v.get(key)
     match opt {
-        Option::Some(x) => {
+        Some(x) => {
             let nopt = x.as_i64()
             match nopt {
-                Option::Some(n) => { return n },
-                Option::None => { return -999999i64 },
+                Some(n) => { return n },
+                None => { return -999999i64 },
             }
         },
-        Option::None => { return -999999i64 },
+        None => { return -999999i64 },
     }
 }
 
-fn lsp_test_take(res: Result<Option<str>, str>): str {
+fn lsp_test_take(res: Result<str?, str>): str {
     match res {
-        Result::Ok(Option::Some(s)) => { return s },
-        Result::Ok(Option::None) => { return "<none>" },
+        Result::Ok(Some(s)) => { return s },
+        Result::Ok(None) => { return "<none>" },
         Result::Err(e) => { return "<err:" + e + ">" },
     }
 }
@@ -2060,21 +2060,21 @@ fn check_lsp_protocol() {
     let mut fb = frame_buffer_new()
     let bs = framed.to_bytes()
     let mut bi = 0usize
-    let mut got: Option<str> = Option::None
+    let mut got: str? = None
     while bi < bs.len() {
         let mut one: Vec<u8> = Vec::new()
         one.push(bs[bi])
         fb.push_bytes(&one[..])
         match fb.take_message() {
-            Result::Ok(Option::Some(m)) => { got = Option::Some(m) },
-            Result::Ok(Option::None) => {},
+            Result::Ok(Some(m)) => { got = Some(m) },
+            Result::Ok(None) => {},
             Result::Err(_) => { assert(false) },
         }
         bi = bi + 1usize
     }
     match got {
-        Option::Some(m) => { assert(m == payload) },
-        Option::None => { assert(false) },
+        Some(m) => { assert(m == payload) },
+        None => { assert(false) },
     }
     // 两帧粘包一次取完；空缓存返回 None。
     let frame1 = encode_message(payload)
@@ -2083,7 +2083,7 @@ fn check_lsp_protocol() {
     assert(lsp_test_take(fb.take_message()) == payload)
     assert(lsp_test_take(fb.take_message()) == "{\"jsonrpc\":\"2.0\",\"method\":\"x\"}")
     match fb.take_message() {
-        Result::Ok(Option::None) => {},
+        Result::Ok(None) => {},
         _ => { assert(false) },
     }
     // 非法头：缺 Content-Length、非数字、非法头部行。
@@ -2109,14 +2109,14 @@ fn check_lsp_protocol() {
     let mut mixed = frame_buffer_new()
     mixed.push_str("content-length: 2\r\nContent-Type: application/vscode-jsonrpc\r\n\r\n{}")
     match mixed.take_message() {
-        Result::Ok(Option::Some(m)) => { assert(m == "{}") },
+        Result::Ok(Some(m)) => { assert(m == "{}") },
         _ => { assert(false) },
     }
     // parse_frame 校验 jsonrpc 2.0 与对象形态。
     let mut pf = frame_buffer_new()
     pf.push_str(encode_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":null}"))
     match parse_frame(&mut pf) {
-        Result::Ok(Option::Some(msg)) => {
+        Result::Ok(Some(msg)) => {
             assert(rpc_id(&msg).unwrap_or(-1i64) == 5i64)
             assert(!rpc_has_error(&msg))
         },
@@ -2154,21 +2154,21 @@ fn check_lsp_protocol() {
             assert(rpc_id(&msg).unwrap_or(-1i64) == 7i64)
             assert(rpc_method(&msg) == "textDocument/hover")
             match msg.get("params") {
-                Option::Some(p) => {
+                Some(p) => {
                     match p.get("position") {
-                        Option::Some(pos) => {
+                        Some(pos) => {
                             assert(json_field_str(p, "textDocument").len() == 0)
                             let mut line_ok = false
                             match pos.get("line") {
-                                Option::Some(n) => { line_ok = n.as_i64().unwrap_or(-999999i64) == 2i64 },
-                                Option::None => {},
+                                Some(n) => { line_ok = n.as_i64().unwrap_or(-999999i64) == 2i64 },
+                                None => {},
                             }
                             assert(line_ok)
                         },
-                        Option::None => { assert(false) },
+                        None => { assert(false) },
                     }
                 },
-                Option::None => { assert(false) },
+                None => { assert(false) },
             }
         },
         Result::Err(_) => { assert(false) },
@@ -2192,8 +2192,8 @@ fn check_lsp_protocol() {
         Result::Ok(msg) => {
             assert(rpc_method(&msg) == "$/cancelRequest")
             match msg.get("params") {
-                Option::Some(p) => { assert(lsp_test_json_i64(p, "id") == 12i64) },
-                Option::None => { assert(false) },
+                Some(p) => { assert(lsp_test_json_i64(p, "id") == 12i64) },
+                None => { assert(false) },
             }
         },
         Result::Err(_) => { assert(false) },
@@ -2202,85 +2202,85 @@ fn check_lsp_protocol() {
     // 4. initialize 参数与能力协商。
     let init_params = initialize_params("/tmp/ws")
     match init_params.get("rootUri") {
-        Option::Some(v) => { assert(v.as_str().unwrap_or("") == "file:///tmp/ws") },
-        Option::None => { assert(false) },
+        Some(v) => { assert(v.as_str().unwrap_or("") == "file:///tmp/ws") },
+        None => { assert(false) },
     }
     match init_params.get("capabilities") {
-        Option::Some(caps) => {
+        Some(caps) => {
             assert(json_field_str(caps, "hoverProvider").len() == 0)
             assert(caps.get("completionProvider").is_some())
             match caps.get("textDocumentSync") {
-                Option::Some(sync) => {
+                Some(sync) => {
                     match sync.get("change") {
-                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 1i64) },
-                        Option::None => { assert(false) },
+                        Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 1i64) },
+                        None => { assert(false) },
                     }
                 },
-                Option::None => { assert(false) },
+                None => { assert(false) },
             }
         },
-        Option::None => { assert(false) },
+        None => { assert(false) },
     }
     let open_params = did_open_params("file:///tmp/a.lx", "lx", 3i64, "let x = 1")
     match open_params.get("textDocument") {
-        Option::Some(td) => {
+        Some(td) => {
             assert(json_field_str(td, "languageId") == "lx")
             match td.get("version") {
-                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
-                Option::None => { assert(false) },
+                Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                None => { assert(false) },
             }
             assert(json_field_str(td, "text") == "let x = 1")
         },
-        Option::None => { assert(false) },
+        None => { assert(false) },
     }
     let change_params = did_change_full_params("file:///tmp/a.lx", 4i64, "hello")
     match change_params.get("contentChanges") {
-        Option::Some(arr) => {
+        Some(arr) => {
             assert(arr.len().unwrap_or(999999usize) == 1usize)
             match arr.at(0usize) {
-                Option::Some(c) => { assert(json_field_str(c, "text") == "hello") },
-                Option::None => { assert(false) },
+                Some(c) => { assert(json_field_str(c, "text") == "hello") },
+                None => { assert(false) },
             }
         },
-        Option::None => { assert(false) },
+        None => { assert(false) },
     }
     let save_params = did_save_params("file:///tmp/a.lx")
     match save_params.get("textDocument") {
-        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
-        Option::None => { assert(false) },
+        Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        None => { assert(false) },
     }
     let close_params = did_close_params("file:///tmp/a.lx")
     match close_params.get("textDocument") {
-        Option::Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
-        Option::None => { assert(false) },
+        Some(td) => { assert(json_field_str(td, "uri") == "file:///tmp/a.lx") },
+        None => { assert(false) },
     }
     let ren_params = rename_params("file:///tmp/a.lx", 1i64, 2i64, "bar")
     assert(json_field_str(&ren_params, "newName") == "bar")
     let fmt_params = formatting_params("file:///tmp/a.lx", 4i64, true)
     match fmt_params.get("options") {
-        Option::Some(o) => {
+        Some(o) => {
             assert(json_field_str(o, "tabSize").len() == 0)
             match o.get("tabSize") {
-                Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 4i64) },
-                Option::None => { assert(false) },
+                Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 4i64) },
+                None => { assert(false) },
             }
         },
-        Option::None => { assert(false) },
+        None => { assert(false) },
     }
     let ca_params = code_action_params("file:///tmp/a.lx", lsp_range(0i64, 0i64, 0i64, 3i64))
     match ca_params.get("range") {
-        Option::Some(r) => {
+        Some(r) => {
             match r.get("end") {
-                Option::Some(e) => {
+                Some(e) => {
                     match e.get("character") {
-                        Option::Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
-                        Option::None => { assert(false) },
+                        Some(n) => { assert(n.as_i64().unwrap_or(-999999i64) == 3i64) },
+                        None => { assert(false) },
                     }
                 },
-                Option::None => { assert(false) },
+                None => { assert(false) },
             }
         },
-        Option::None => { assert(false) },
+        None => { assert(false) },
     }
 
     // 5. initialize 响应解析（对象形态 sync / bool 形态 sync）。
@@ -2582,7 +2582,7 @@ fn check_lsp_stdio_transport() {
             let mut guard = 0usize
             while guard < 8usize && (!seen_req || !seen_note) {
                 match client.poll_message(1000i32) {
-                    Result::Ok(Option::Some(msg)) => {
+                    Result::Ok(Some(msg)) => {
                         if rpc_method(&msg) == "textDocument/hover" {
                             assert(rpc_id(&msg).unwrap_or(-1i64) == 1i64)
                             seen_req = true
@@ -2591,7 +2591,7 @@ fn check_lsp_stdio_transport() {
                             seen_note = true
                         }
                     },
-                    Result::Ok(Option::None) => {},
+                    Result::Ok(None) => {},
                     Result::Err(_) => {
                         assert(false)
                         break
@@ -3375,8 +3375,8 @@ fn check_preview_integration() {
         _ => assert(false),
     }
     match editor_pos_at_in(&ed, right_x, vp_top, 960.0f32) {
-        Option::None => assert(true),
-        Option::Some(_) => assert(false),
+        None => assert(true),
+        Some(_) => assert(false),
     }
     let vbmp = render_frame(&ed, 960.0f32, 600.0f32, 1.0f32)
     assert(vbmp.width == 960i32 && vbmp.height == 600i32)

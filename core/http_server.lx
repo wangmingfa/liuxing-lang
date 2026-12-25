@@ -21,17 +21,17 @@ pub struct HttpServerRequest {
 
 impl HttpServerRequest {
     // 按名称查请求头（ASCII 大小写不敏感），返回第一个匹配的值。
-    fn header(&self, name: str): Option<str> {
+    fn header(&self, name: str): str? {
         let n = self.headers.len() as i64
         let mut i: i64 = 0
         while i < n {
             let k = self.headers[i as usize].0
             if k.ascii_case_eq(name) {
-                return Option::Some(self.headers[i as usize].1)
+                return Some(self.headers[i as usize].1)
             }
             i = i + 1
         }
-        return Option::None
+        return None
     }
 
     // 请求体按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
@@ -200,8 +200,8 @@ fn request_framing(headers: &Vec<(str, str)>, version: str): Result<(bool, i64),
         if k.ascii_case_eq("content-length") {
             let mut n: i64 = 0
             match v.trim().to_i64() {
-                Option::Some(x) => { n = x },
-                Option::None => { return Result::Err("HTTP: Content-Length 非法") },
+                Some(x) => { n = x },
+                None => { return Result::Err("HTTP: Content-Length 非法") },
             }
             if n < 0 {
                 return Result::Err("HTTP: Content-Length 为负")
@@ -399,7 +399,7 @@ pub struct HttpServerConn {
 
 impl HttpServerConn {
     // 读取下一条请求；Ok(None) 表示对端正常断开或上一条响应要求关闭连接。
-    async fn recv_request(&mut self): Result<Option<HttpServerRequest>, str> {
+    async fn recv_request(&mut self): Result<HttpServerRequest?, str> {
         if self.closed {
             return Result::Err("HttpServerConn: 已关闭")
         }
@@ -407,7 +407,7 @@ impl HttpServerConn {
             return Result::Err("HttpServerConn: 连接已损坏")
         }
         if self.done || self.close_after {
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         if self.pending_response {
             return Result::Err("HttpServerConn: 上一个请求尚未发送响应")
@@ -426,7 +426,7 @@ impl HttpServerConn {
         }
         if head_buf.len() == 0 {
             self.done = true
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         let he = core::http::find_header_end(&head_buf)
         if he.0 < 0 {
@@ -552,7 +552,7 @@ impl HttpServerConn {
             body: body,
             keep_alive_flag: keep,
         }
-        return Result::Ok(Option::Some(req))
+        return Result::Ok(Some(req))
     }
 
     // 发送响应（自动补 Content-Length/Connection；HEAD 与 1xx/204/304 不发 body）

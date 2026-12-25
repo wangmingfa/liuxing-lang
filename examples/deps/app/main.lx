@@ -7,13 +7,13 @@ fn main() {
     let doc = parse("{\"n\": 21, \"name\": \"lx\"}").unwrap_or(core::json::Json::Null)
     println(stringify(&doc))        // {"n":21,"name":"lx"}
     match doc.get("n") {
-        Option::Some(v) => {
+        Some(v) => {
             match v.as_i64() {
-                Option::Some(x) => println(two(x as i32)),   // 42
-                Option::None => println("n 不是整数")
+                Some(x) => println(two(x as i32)),   // 42
+                None => println("n 不是整数")
             }
         },
-        Option::None => println("缺少 n")
+        None => println("缺少 n")
     }
     println(two(5))                 // 10
     println(json::util::twice(7))   // 14

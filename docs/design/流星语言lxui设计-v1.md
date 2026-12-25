@@ -604,10 +604,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **标签提取**：`Content::Text { text }` → label；其余 → 空串。
 - **状态推断**：`focusable`（Widget.focusable）、`checked`（Check.checked / Switch.on / Radio.on）。
 - **装饰性跳过**：`ROLE_NONE` 且无子节点 → 跳过（不入树）；`ROLE_NONE` 有子节点 → 只递归子节点（装饰性容器不入树但子节点保留）。
-- **Widget 改动**：`Widget` 加 `a11y_role: Option<u32>` 字段（默认 None），`Widget::new` 补 `a11y_role: Option::None`，`with_a11y_role` 链式 setter（`self` + `let mut w = self` 模式，同 `scroll_to`）。
+- **Widget 改动**：`Widget` 加 `a11y_role: u32?` 字段（默认 None），`Widget::new` 补 `a11y_role: None`，`with_a11y_role` 链式 setter（`self` + `let mut w = self` 模式，同 `scroll_to`）。
 - **边界（明确不做）**：平台 API 绑定（AT-SPI / UIA / NSAccessibility）、屏幕阅读器冒烟、实时焦点跟踪（focused 是静态推断非运行时事件）、ARIA live region、键盘导航树（只导出语义不导出导航顺序）。
 - 示例 `packages/lxui/examples/accessibility_demo/`（文本/按钮/复选框/开关/容器/装饰跳过/嵌套/focusable）；回归 `crates/lx/tests/lxui.rs::accessibility_demo_role_inference_and_tree`。
-- 踩坑：lx 无 `assert_eq!` 宏（demo 只用 println，由 Rust 测试验证）；lx `match` 分支不能 `return`（改纯表达式）；lx 不支持 `if let`（改 match）；lx `mut self` 参数不可用（改 `self` + `let mut w`）；lx 不能从 `&Vec` 迭代也不能从借用 move（改索引遍历 `for i in 0..n` + `&w.children[i]`）；lx `&mut Vec` 传函数后不能再调方法（改返回值模式 `extract_rec` 返回 `Vec<A11yNode>`）；`Vec::new()` 需类型标注；`*r` 解引用不适用于非引用（match `&Option<u32>` 得 `r: &u32` 但 lx `*` 只作用于引用，改 match 直接取值）；children 只存直接子节点首节点索引（非全部后代）；`Content::Box` 有子节点 → `ROLE_CONTAINER`（非装饰跳过）。
+- 踩坑：lx 无 `assert_eq!` 宏（demo 只用 println，由 Rust 测试验证）；lx `match` 分支不能 `return`（改纯表达式）；lx 不支持 `if let`（改 match）；lx `mut self` 参数不可用（改 `self` + `let mut w`）；lx 不能从 `&Vec` 迭代也不能从借用 move（改索引遍历 `for i in 0..n` + `&w.children[i]`）；lx `&mut Vec` 传函数后不能再调方法（改返回值模式 `extract_rec` 返回 `Vec<A11yNode>`）；`Vec::new()` 需类型标注；`*r` 解引用不适用于非引用（match `&u32?` 得 `r: &u32` 但 lx `*` 只作用于引用，改 match 直接取值）；children 只存直接子节点首节点索引（非全部后代）；`Content::Box` 有子节点 → `ROLE_CONTAINER`（非装饰跳过）。
 
 ### 7.23 平台 FFI 骨架（`lxpf` 包，L0 薄层接口面）
 
@@ -656,7 +656,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **位图快照**（`frame/snapshot.lx`）：确定性 RLE 文本编码 `LXSNAP 1`（头两行 `LXSNAP 1` + `<w> <h>`，第三行 `<count>x<rrggbbaa>,...`，预乘 RGBA8 行主序、小写十六进制）；`encode_snapshot`/`decode_snapshot`（格式不符给 `None`）；`diff_bitmaps` 返回 `SnapshotDiff { same, diff_pixels, total_pixels, max_channel_delta, first_x, first_y }`（尺寸不同按全图差异、`max_channel_delta=255`、首差坐标 -1）；`write_snapshot`/`read_snapshot`/`snapshot_matches`；`check_snapshot` 三态 `SnapshotCheck::Match`/`Missing`/`Mismatch { diff }`（坏文件按全图差异报告）。
 - **边界（明确不做）**：快照文件存文本 RLE 不存 PNG（纯 ASCII、无二进制 I/O 依赖）；不做自动更新（`--update`）与目录式批量快照管理（由调用方用 `write_snapshot` 写基线）；不做像素容差阈值（`diff_bitmaps` 给原始差值，由测试自行判定）；element 断言暂不支持按路径/选择器定位（只给计数与存在性查询）。
 - **示例** `packages/lxui/examples/frame_demo/`（10 节点树：节点/文本/key/种类/交互标记/深度/布局矩形断言 + 编码解码往返、坏输入拒绝、文件 Missing→写→Match→改 1 像素→Mismatch 三态）；回归 `crates/lx/tests/lxui.rs::frame_demo_element_assertions_and_snapshot`。
-- **踩坑**：`match` 分支内不能直接 `return`（要包 `{ ... }` 块，且块内 `return` 合法）；`str::split` 返回惰性 `Iter<str>`，要 `.collect()` 成 `Vec<str>` 才能下标/取长度；`to_i64()` 返回 `Option<i64>` 不是 `i64`；`match` 表达式直接赋给 `let` 且分支含提前 `return` 时 codegen 推不出类型，改成语句式 `match` 给外部 `let mut` 赋值；`lx check` 单给文件时包根是文件所在目录，检查包内子模块要经由入口包文件（如示例）走 `lx.toml` 依赖解析。
+- **踩坑**：`match` 分支内不能直接 `return`（要包 `{ ... }` 块，且块内 `return` 合法）；`str::split` 返回惰性 `Iter<str>`，要 `.collect()` 成 `Vec<str>` 才能下标/取长度；`to_i64()` 返回 `i64?` 不是 `i64`；`match` 表达式直接赋给 `let` 且分支含提前 `return` 时 codegen 推不出类型，改成语句式 `match` 给外部 `let mut` 赋值；`lx check` 单给文件时包根是文件所在目录，检查包内子模块要经由入口包文件（如示例）走 `lx.toml` 依赖解析。
 
 ### 7.27 阶段 3 第六批：文本排版接入绘制（UAX #14 像素断行 + bidi 重排 + 文本对齐，2026-12-21）
 
@@ -673,7 +673,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 按 §1.1「`cpui-icons` 数据表 lx 可写」与 §4.2 `icons.lx` 落地图标几何表起步集；完整 cpui-icons（3,205 行）数据源当前不可用，先内置 18 个常用线性图标，后续替换/扩充表数据即可。
 
-- **模块**（`packages/lxui/icons.lx`）：`IconPath { points: Vec<f32>, closed: bool }`（24×24 视图框内扁平 x,y 对）；`icon_names(): Vec<str>`（固定顺序 18 个：`check`/`close`/`plus`/`minus`/`menu`/`search`/`home`/`user`/`settings`/`info`/`warning`/`error`/`chevron_left`/`chevron_right`/`chevron_up`/`chevron_down`/`arrow_left`/`arrow_right`）、`icon_count()`、`find_icon(name): i32`（找不到 -1）、`has_icon(name)`、`icon_paths(name): Option<Vec<IconPath>>`（未知名字 `None`）、`paint_icon(bmp, rect, name, color): bool`（按 `min(w,h)/24` 等比缩放，线宽固定 2 个视图框单位，`stroke_line` 圆头描边；未知名字不画返回 false）。
+- **模块**（`packages/lxui/icons.lx`）：`IconPath { points: Vec<f32>, closed: bool }`（24×24 视图框内扁平 x,y 对）；`icon_names(): Vec<str>`（固定顺序 18 个：`check`/`close`/`plus`/`minus`/`menu`/`search`/`home`/`user`/`settings`/`info`/`warning`/`error`/`chevron_left`/`chevron_right`/`chevron_up`/`chevron_down`/`arrow_left`/`arrow_right`）、`icon_count()`、`find_icon(name): i32`（找不到 -1）、`has_icon(name)`、`icon_paths(name): Vec<IconPath>?`（未知名字 `None`）、`paint_icon(bmp, rect, name, color): bool`（按 `min(w,h)/24` 等比缩放，线宽固定 2 个视图框单位，`stroke_line` 圆头描边；未知名字不画返回 false）。
 - **paint 接入**（`packages/lxui/paint.lx`）：`Content::Image` 的 `src` 命中 `has_icon` 时用 `theme.foreground` 画图标（`Widget::icon("home", 24)` 直接生效），否则仍走 `paint_image`（`avatar("user.png")`、`image("a.png")` 等路径在 §7.44 起按路径读 PNG 解码绘制，读取/解码失败回退占位框）。
 - **边界（明确不做）**：完整 cpui-icons 几何表移植（2026-12-22 第四十一批已从上游源码移植 313 个并保留 13 个兼容名，共 326 个，见 §7.71）；填充图标/多色图标（仅单色描边）；SVG 路径语法解析（表内直接存折线点）；图标缓存/图集（每次按路径描边）；旋转/镜像。
 - **示例** `packages/lxui/examples/icons/` 扩展（表查询：数量/下标/存在性/路径数/未知名字；`paint_icon` 与 `render_widget` 逐像素；未知名字回退占位框）；回归 `crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 扩到 5 行断言。
@@ -819,7 +819,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **辅助构造**：新增 `poly4`/`poly5`/`poly6`/`poly10`（开折线）、`rect_path`（闭合矩形）、`closed_path`（把开路径标记为闭合），避免逐图标手写 `Vec::push`。
 - **拆分与回归**：`icon_paths` 新增 42 个分支拆成 `icon_paths_extra1`..`icon_paths_extra4` 四个辅助函数依次回退，避免单个 `if/else if` 链过长触发 lx codegen 栈溢出；`examples/icons/` 更新 `icon_count() == 60`、`arrow_up=18`/`shield=59` 断言并追加 `play` 图标描边逐像素断言（`paint_new=0,0,0,255|255,255,255,255`）；`crates/lx/tests/lxui.rs::icons_demo_icon_grid_layouts_and_prints_expected_rects` 同步 6 行输出。
 - **边界（明确不做）**：完整 cpui-icons 几何表（当前 100 个常用图标，见 §7.68）；填充/多色图标；SVG 路径语法；图标缓存/图集；旋转/镜像。
-- **踩坑**：单个 `icon_paths` 函数塞入 60 个 `else if` 分支会让 lx codegen 在 debug 下栈溢出（编译 `icons` 示例时 `thread '<unknown>' has overflowed its stack`），拆成 4 个辅助函数并串联回退即可；拆分时每个辅助函数首分支要写成 `if` 而非 `} else if`，且最后一个辅助函数的 `else` 才返回 `Option::None`；图标是纯描边不填充，逐像素断言要取线段上的点（如 `play` 左边线 `(7,12)`）而非三角形内部。
+- **踩坑**：单个 `icon_paths` 函数塞入 60 个 `else if` 分支会让 lx codegen 在 debug 下栈溢出（编译 `icons` 示例时 `thread '<unknown>' has overflowed its stack`），拆成 4 个辅助函数并串联回退即可；拆分时每个辅助函数首分支要写成 `if` 而非 `} else if`，且最后一个辅助函数的 `else` 才返回 `None`；图标是纯描边不填充，逐像素断言要取线段上的点（如 `play` 左边线 `(7,12)`）而非三角形内部。
 
 ### 7.42 绘制通道细化第十二批：虚线/点线边框真实绘制（2026-12-21）
 
@@ -847,8 +847,8 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 `Content::Image` 此前只有图标名（`has_icon`）走真实描边，文件路径一律画占位框；本批给 `lxui::png` 补完整解码，并让 `paint_image` 按 `src` 路径读 PNG 真实绘制。
 
-- **PNG 解码**（`packages/lxui/png.lx`）：新增 `pub fn decode(data: &[u8]): Option<Bitmap>`，校验 8 字节签名后遍历 chunk（IHDR/PLTE/IDAT/IEND），要求 `bit_depth == 8 && interlace == 0`，支持 color_type 0（灰度）/2（RGB）/3（调色板 + PLTE）/4（灰度+alpha）/6（RGBA）；zlib 流由 `inflate_zlib` 解压（校验 CMF/FLG、`(cmf*256+flg)%31`、FDICT 拒绝、stored/fixed/dynamic 三种 DEFLATE 块、Adler-32），Huffman 解码走 `BitReader`/`build_huff`/`huff_decode`/`fixed_tables`/`read_dynamic_tables`/`inflate_block`；解压后按行反滤波（filter 0–4，含 Paeth 预测 `paeth`）；逐像素转预乘 RGBA8 写入 `Bitmap::new(width, height)`；解压后原始字节上限 64 MiB，不校验 chunk CRC。
-- **paint 接入**（`packages/lxui/paint.lx`）：新增 `corner_radius_at`（按像素位置取四角半径，支持 `Corners` 非均匀圆角）、`paint_decoded_image`（最近邻缩放采样 + `rounded_coverage` 圆角裁剪 + `blend_pixel` source-over 合成）、`load_image(src: str): Option<Bitmap>`（`read_file` → `to_bytes` → `decode`）；`paint_image` 签名改为 `(bmp, rect, corners, src, theme, scale)`，先 `load_image`，成功即 `paint_decoded_image` 并返回，失败保留原占位框（muted 底 + border 外框 + 两条对角线）。
+- **PNG 解码**（`packages/lxui/png.lx`）：新增 `pub fn decode(data: &[u8]): Bitmap?`，校验 8 字节签名后遍历 chunk（IHDR/PLTE/IDAT/IEND），要求 `bit_depth == 8 && interlace == 0`，支持 color_type 0（灰度）/2（RGB）/3（调色板 + PLTE）/4（灰度+alpha）/6（RGBA）；zlib 流由 `inflate_zlib` 解压（校验 CMF/FLG、`(cmf*256+flg)%31`、FDICT 拒绝、stored/fixed/dynamic 三种 DEFLATE 块、Adler-32），Huffman 解码走 `BitReader`/`build_huff`/`huff_decode`/`fixed_tables`/`read_dynamic_tables`/`inflate_block`；解压后按行反滤波（filter 0–4，含 Paeth 预测 `paeth`）；逐像素转预乘 RGBA8 写入 `Bitmap::new(width, height)`；解压后原始字节上限 64 MiB，不校验 chunk CRC。
+- **paint 接入**（`packages/lxui/paint.lx`）：新增 `corner_radius_at`（按像素位置取四角半径，支持 `Corners` 非均匀圆角）、`paint_decoded_image`（最近邻缩放采样 + `rounded_coverage` 圆角裁剪 + `blend_pixel` source-over 合成）、`load_image(src: str): Bitmap?`（`read_file` → `to_bytes` → `decode`）；`paint_image` 签名改为 `(bmp, rect, corners, src, theme, scale)`，先 `load_image`，成功即 `paint_decoded_image` 并返回，失败保留原占位框（muted 底 + border 外框 + 两条对角线）。
 - **边界（明确不做）**：非 8-bit 位深、Adam7 交错 PNG、16-bit 通道、灰度/RGB 的 tRNS 透明块、chunk CRC 校验（以上已于 §7.46 支持）、JPEG/WebP/SVG 等其它格式；图像缓存与解码结果复用（每次绘制重新读文件解码）；双线性/双三次缩放（仅最近邻）；`Content::Image` 的 `fit`/object-fit 模式与保留宽高比（拉伸填满 rect；2026-12-21 已支持 Fill/Contain/Cover/None，见 §7.45）；异步/后台解码。
 - **示例** `packages/lxui/examples/paint_demo/` 新增三张 fixture（`fixture_rgba.png` 4×5 RGBA 覆盖 filter 0–4 与半透明/全透明像素、`fixture_gray.png` 2×2 灰度、`fixture_palette.png` 2×2 调色板），追加 X 段（解码像素断言、`encode` 后 `decode` 往返、坏数据返回 None、`Widget::image`/`Widget::avatar` 按路径真实绘制逐像素断言、缺失文件回退占位框，输出 `png_decode=...`、`image_paint=...` 两行）；回归 `crates/lx/tests/lxui.rs::paint_demo_renders_boxes_gradients_controls_clip_opacity_scale_scroll` 同步（测试通过 `lx run demo -- <三个 fixture 绝对路径>` 传参）。
 - **踩坑**：`args()` 不含程序名（第一个用户参数是 `argv[0]`）；`lx run` 传给程序的参数必须写在 `--` 之后，否则被当成源文件尝试读取（二进制 PNG 会报 UTF-8 错误）；`match` arm 里不能写裸 `return`（LX1009），用 `?` 传播或把判断提到 `match` 前；`&mut br` 传给 `&mut BitReader` 形参要写 `&mut *br`（LX0201）；定长数组转切片写 `&[...][..]`；`usize` 与整数字面量比较需显式 `64usize * 1024usize * 1024usize`（LX0211）；`read_file` 是二进制安全的（`str` 带长度），但 `s.to_bytes()` 才能还原完整字节。
@@ -962,7 +962,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 在 §7.49–§7.54 的编码管线之上补 8 位调色板（类型 3）编码与 PLTE/tRNS 写出，按体积与既有候选比较。
 
-- **png**（`packages/lxui/png.lx`）：新增 `pixel_key(bitmap, i): u32`（直线 RGBA 键 `r<<24|g<<16|b<<8|a`，`a == 0` 归一到 0）、`collect_palette(bitmap): Option<Vec<u32>>`（按首次出现顺序收集唯一颜色，超过 256 返回 `Option::None`）、`palette_index(pal, k): u8`（线性查表）、`make_indexed_scanlines(bitmap, pal)`（每像素 1 字节索引，逐行自适应滤波 0–4，邻域步长 1）；`encode` 在 RGBA 回退比较之后计算调色板候选：`rawp`/`idatp`，`last_alpha` 为最后一个 `a != 255` 的调色板下标，`extra = 12 + pal.len()*3`，若 `last_alpha >= 0` 再 `+ 12 + (last_alpha + 1) as usize`，仅当 `idatp.len() + extra < idat.len()` 时切到 `ct = 3` 并填 `plte`（每色 3 字节 RGB）与 `trns`（`0..=last_alpha` 的 alpha 字节，全不透明为空）；IHDR 之后 `ct == 3` 先写 `PLTE`，`trns` 非空再写 `tRNS`，然后 `IDAT`。解码侧 `read_pixel` 已支持类型 3 的 `palette`/`trns`，往返一致。
+- **png**（`packages/lxui/png.lx`）：新增 `pixel_key(bitmap, i): u32`（直线 RGBA 键 `r<<24|g<<16|b<<8|a`，`a == 0` 归一到 0）、`collect_palette(bitmap): Vec<u32>?`（按首次出现顺序收集唯一颜色，超过 256 返回 `None`）、`palette_index(pal, k): u8`（线性查表）、`make_indexed_scanlines(bitmap, pal)`（每像素 1 字节索引，逐行自适应滤波 0–4，邻域步长 1）；`encode` 在 RGBA 回退比较之后计算调色板候选：`rawp`/`idatp`，`last_alpha` 为最后一个 `a != 255` 的调色板下标，`extra = 12 + pal.len()*3`，若 `last_alpha >= 0` 再 `+ 12 + (last_alpha + 1) as usize`，仅当 `idatp.len() + extra < idat.len()` 时切到 `ct = 3` 并填 `plte`（每色 3 字节 RGB）与 `trns`（`0..=last_alpha` 的 alpha 字节，全不透明为空）；IHDR 之后 `ct == 3` 先写 `PLTE`，`trns` 非空再写 `tRNS`，然后 `IDAT`。解码侧 `read_pixel` 已支持类型 3 的 `palette`/`trns`，往返一致。
 - **边界（明确不做）**：16 位通道编码；灰度+alpha（类型 4）编码已于 §7.57 支持；低位深 1/2/4 位编码已于 §7.56 支持；多 IDAT 分块（已于 §7.64 支持，每块上限 8192 字节）与调色板量化（已于 §7.65 支持；颜色 >256 直接放弃调色板）；代价搜索/最优 LZ77 解析；编码器参数配置。
 - **体积与验证**：`png_demo` 160×120 帧 1704 → 971 字节（IHDR ct=3、PLTE 46 色 138 字节、IDAT 764 字节、无 tRNS）；200×100 纯色 324 → 113 字节（ct=3，1 色）；16×16 两色含半透明棋盘 103 字节（ct=3、PLTE 2 色、tRNS `[128]`）；32×16 三色半透明棋盘仍回退 ct=6 145 字节（调色板额外开销 > IDAT 节省）；64×64 灰度渐变仍 ct=0 106 字节。Python `zlib.decompress` + CRC 交叉验证五张输出均解压成功，`decode` 往返像素一致。
 - **示例** `packages/lxui/examples/paint_demo/` X 段追加 `png_palette=...` 断言（16×16 双色半透明棋盘 ct=3、偏移 55 为 `tRNS` 类型字节 `116`、解码像素 `10,20,30,128`/`200,40,60,255`），`comp_png` 断言 ct 改为 3；`png_demo` 帧断言 ct=3 与 chunk 序列 `IHDR/PLTE/IDAT/IEND`；回归 `crates/lx/tests/lxui.rs` 同步（`png_bytes=971`）。
@@ -1063,7 +1063,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **png**（`packages/lxui/png.lx`）：新增 `use @color::Color`、`color_channel(k, ch)`（取 RGBA 键的 8 位通道）、`make_key(r, g, b, a)`、`pub fn encode_quantized(bitmap: &Bitmap, max_colors: i32): Vec<u8>`。唯一色 ≤ `max_colors` 直接 `encode`；否则按首次出现收集唯一色，中位切分（每轮取通道范围最大的盒，按该通道排序后对半切，直到盒数达到 `max_colors` 或无法再切），每盒取均值色作调色板，逐像素按 RGBA 四通道平方距离找最近色重写位图，最后强制走调色板编码（`encode_impl(&out, true)`，IHDR `ct=3`）。`encode` 拆为 `encode`（`force_palette=false`）与 `encode_impl(bitmap, force_palette)`，调色板候选在 `force_palette` 时无条件胜出。
 - **边界（明确不做）**：代价搜索/最优 LZ77 解析已于 §7.67 支持；16 位编码已于 §7.69 支持；抖动（dithering）与感知色差（仅 RGBA 欧氏距离）；编码器参数配置。
 - **验证**：32×32 渐变图（`(qx*8, qy*8, (qx+qy)*4, 255)`）`encode_quantized(&bmp, 16)` 输出 IHDR `ct=3`、解码后唯一色数 16、左上/右下像素 `28,28,28,255` / `220,220,220,255`；`paint_demo` 末尾追加 `png_quantize=3|16|28,28,28,255|220,220,220,255` 断言，`crates/lx/tests/lxui.rs` 同步。
-- **踩坑**：`encode` 的调色板候选按 `idatp.len() + extra < idat.len()` 与 RGB/RGBA 比大小，量化后的渐变图 RGB 压缩反而更小会回退 `ct=2`，所以必须用 `force_palette` 强制 `ct=3`；`Color::from_u8(color_channel(...))` 嵌套调用报 LX0250，要先存局部变量；`match` 里不能写 `Option::Some(mut bx)`（LX1010），要 `Option::Some(bx0) => { let mut bx = bx0 ... }`；`Color.r` 是 `f32`，demo 统计唯一色要用 `to_rgba8()` 而不是 `c.r as u32`。
+- **踩坑**：`encode` 的调色板候选按 `idatp.len() + extra < idat.len()` 与 RGB/RGBA 比大小，量化后的渐变图 RGB 压缩反而更小会回退 `ct=2`，所以必须用 `force_palette` 强制 `ct=3`；`Color::from_u8(color_channel(...))` 嵌套调用报 LX0250，要先存局部变量；`match` 里不能写 `Some(mut bx)`（LX1010），要 `Some(bx0) => { let mut bx = bx0 ... }`；`Color.r` 是 `f32`，demo 统计唯一色要用 `to_rgba8()` 而不是 `c.r as u32`。
 
 ### 7.66 绘制通道细化第三十六批：Image mipmap 三线性采样（2026-12-21）
 
@@ -1100,7 +1100,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **png**（`packages/lxui/png.lx`）：新增 `pub fn encode_16bit(bitmap: &Bitmap): Vec<u8>`；`make_raw_scanlines(bitmap, ct, sixteen)` 增加 `sixteen` 参数，每通道写两个相同字节、`bpc = 2`、滤波左邻步长 `ch * bpc`；`encode_impl(bitmap, force_palette, sixteen)` 在 16 位模式下初始 `bits = 16`、跳过灰度低位深与调色板候选，仍自动在灰度(0)/RGB(2)/灰度+alpha(4)/RGBA(6) 间按 IDAT 长度取较小者；`encode`/`encode_quantized` 传 `sixteen = false`。
 - **边界（明确不做）**：16 位调色板（非法）；16 位源数据（`Bitmap` 仅 8 位通道，16 位样本为 8 位值的 `v*257` 复制）；sBIT/gAMA/iCCP 等色彩管理 chunk；编码器参数配置。
 - **验证**：2×1 RGB 图（`10,20,30,255` / `200,100,50,255`）编码 IHDR 位深 16、ct=2，解码往返一致；16×16 灰度+alpha 棋盘图编码位深 16、ct=4，解码 `100,100,100,128`；Python `zlib.decompress` 与 CRC 交叉验证扫描线为 Sub 滤波后的 `10,10,20,20,30,30,190,190,80,80,20,20`；`examples/paint_demo/` 追加 `png_16bit=16|2|10,20,30,255|200,100,50,255|4|100,100,100,128`，`crates/lx/tests/lxui.rs` 同步。
-- **踩坑**：`if sixteen { Option::None } else { collect_palette(bitmap) }` 会报 LX0252（`if` 分支不能产生 `Option` 值），改成先声明 `let mut pal_opt: Option<Vec<u32>> = Option::None` 再 `if !sixteen { pal_opt = collect_palette(bitmap) }`；1×1 灰度+alpha 图因 ct=4 与 ct=6 的 IDAT 等长（严格 `<` 比较）会保留 ct=6，断言 ct=4 要用 16×16 棋盘图让类型 4 明显更小；16 位滤波的 `left`/`upleft` 偏移必须用 `ch * bpc`（每像素字节数），仍用 `ch` 会把高字节当左邻算错预测值。
+- **踩坑**：`if sixteen { None } else { collect_palette(bitmap) }` 会报 LX0252（`if` 分支不能产生 `Option` 值），改成先声明 `let mut pal_opt: Vec<u32>? = None` 再 `if !sixteen { pal_opt = collect_palette(bitmap) }`；1×1 灰度+alpha 图因 ct=4 与 ct=6 的 IDAT 等长（严格 `<` 比较）会保留 ct=6，断言 ct=4 要用 16×16 棋盘图让类型 4 明显更小；16 位滤波的 `left`/`upleft` 偏移必须用 `ch * bpc`（每像素字节数），仍用 `ch` 会把高字节当左邻算错预测值。
 
 ### 7.70 绘制通道细化第四十批：lxui 绘制接入平台字形光栅接口（2026-12-21）
 
@@ -1159,20 +1159,20 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `tests/integration/icons.rs` 剩余 4 条断言与 cpui-icons `place.rs`，补齐图标默认尺寸/颜色/hover/按钮内点击穿透/icon-only 按钮名称与 tooltip，并移植直线整像素 placement。
 
-- **`theme.lx` / `widget.lx`**：`Theme::icon_size() = font_size + 2.0`；`Widget` 新增字段 `text_color: Option<Color>`、`ignores_pointer: bool`、`icon: str`、`icon_only: bool`、`tooltip: str`，链式方法 `text_color(color)`、`ignores_pointer(on)`、`with_icon(src)`、`icon_only()`（`w(h).p(0)` 方形零内边距，`h` 取当前固定高度否则 32）、`with_tooltip(text)`；新增 `Widget::icon_themed(src, &Theme)` 取 `icon_size()` 与主题前景色；`Widget::icon` 仍返回 `Content::Image` 但置 `ignores_pointer = true`（兼容旧示例的 `src` 读取）。
+- **`theme.lx` / `widget.lx`**：`Theme::icon_size() = font_size + 2.0`；`Widget` 新增字段 `text_color: Color?`、`ignores_pointer: bool`、`icon: str`、`icon_only: bool`、`tooltip: str`，链式方法 `text_color(color)`、`ignores_pointer(on)`、`with_icon(src)`、`icon_only()`（`w(h).p(0)` 方形零内边距，`h` 取当前固定高度否则 32）、`with_tooltip(text)`；新增 `Widget::icon_themed(src, &Theme)` 取 `icon_size()` 与主题前景色；`Widget::icon` 仍返回 `Content::Image` 但置 `ignores_pointer = true`（兼容旧示例的 `src` 读取）。
 - **命中与 hover（`layout.lx` / `dispatch.lx`）**：`LayoutNode` 新增 `ignores_pointer`；`LayoutTree` 新增 `hit_test_pointer`/`hit_at_pointer` 跳过忽略指针的节点，`hit_id`（按下/抬起/点击目标）改用指针命中；`hit_test` 仍包含图标节点，因此 hover 链含图标（`Response::hov` 为真），但点击穿透到父按钮；独立图标不接收点击。
 - **绘制（`paint.lx`）**：`Content::Image` 命中内置图标名时颜色取 `w.text_color`（否则 `theme.foreground`）；`paint_button` 增加 `icon`/`icon_only` 参数——`icon_only` 时居中画 16px 图标，普通按钮有图标时左内边距至少 14、图标与文本 gap 6、文本 `Align::Start`，无图标保持居中；按钮文本仍是无障碍名称。
 - **无障碍（`accessibility.lx`）**：`Widget::tooltip` 非空时写入 `A11yNode.description`；icon-only 按钮保留 `Content::Button` 的 `label`，无障碍名称列表仍为 `["新建", "文字", "刷新"]`。
 - **整像素 placement（`icons.lx`）**：移植 cpui-icons `Placement`/`fit`/`Stems::place`/`Pixels`——`IconPlacement { side, ox, oy }`、`IconStem { at, length }`、`IconStems { across, down, min_x/max_x/min_y/max_y }`；`floor_px`/`ceil_px`/`round_px`；`collect_stems` 收集竖直线（`x0 == x1`）与水平线（`y0 == y1`）及闭合段，包围盒取全部点极值；`stem_blur` 按边到整像素的模糊量 `(edge-floor)*(ceil-edge)` 加权长度，`place_stems` 试每条边 `round_px(edge)-edge` 并夹在 `room` 内，差 `<1e-3` 取 `|by|` 更小；`icon_placement` 在 `[1.0, 0.99, 1.01, 0.98, 1.02]` 中仅取 `|size-1|*side <= 1`，按 `inset`/`half` 夹住图形，`blur` 改善超过 10% 才换尺寸；`paint_icon` 用原矩形最小边 `m`、线宽 `2*m/24`、`placed = Rect(rect.x+ox, rect.y+oy, place.side, place.side)`、步长 `place.side/24` 描边，签名不变（直接调用方兼容）。
 - **验证**：`examples/stage8_icons/main.lx` 扩为 6 行——`icons_count=326 bad_ink=0 bad_outside=0`、`icons_color red=true`、`icon_size ok=true red=true`、`icon_hover=true`、`button_icon square=true names=true tooltip=true clicks=1`、`line_whole x1=true x125=true`；`crates/lx/tests/lxui.rs::stage8_icons_ports_cpui_icon_geometry_assertions` 同步 6 行期望；另用临时脚本扫 326 图标 × side 12..40 步长 2 验证 `bad_outside=0`。
 - **边界（明确不做）**：placement 只对轴对齐直线段计 stem，离散曲线只参与包围盒夹取；tooltip 只进无障碍描述、不画浮层；icon-only 按钮高度仍取样式固定高度（32），未接 `Theme::control_height`；未加 cpui 的「icon-only 需 tooltip」debug 断言；按钮图标尺寸固定 16，不随字号缩放。
-- **踩坑**：`let mut has_icon` 与函数 `has_icon` 同名会遮蔽函数（改名 `has_glyph`）；`paint_button` 的 `icon` 形参写 `&str` 会与调用处 `w.icon`（`str`）冲突，统一用 `str`；lx 没有 `vec!` 宏，示例里用 `Vec::new()` + `push` 辅助函数；`match &Option<Color>` 的 `Some(c)` 中 `c` 已是 `Color`，写 `*c` 报 LX0228；cpui 直线测试显式 `text_color(0x000000)`，用主题前景色 `0x18181b` 时满覆盖像素是 24 而非 0，断言会误判。
+- **踩坑**：`let mut has_icon` 与函数 `has_icon` 同名会遮蔽函数（改名 `has_glyph`）；`paint_button` 的 `icon` 形参写 `&str` 会与调用处 `w.icon`（`str`）冲突，统一用 `str`；lx 没有 `vec!` 宏，示例里用 `Vec::new()` + `push` 辅助函数；`match &Color?` 的 `Some(c)` 中 `c` 已是 `Color`，写 `*c` 报 LX0228；cpui 直线测试显式 `text_color(0x000000)`，用主题前景色 `0x18181b` 时满覆盖像素是 24 而非 0，断言会误判。
 
 ### 7.76 阶段 8 测试移植第四批：password reveal 与 Textarea 角色（2026-12-22）
 
 对照 cpui `tests/integration/password.rs`（`the_button_shows_the_password_and_hides_it_again`、`a_text_area_has_three_rows`）与 `ui/text_input.rs`，补齐密码显示/隐藏按钮、掩码绘制与无障碍 `PasswordInput`/`MultilineTextInput` 角色。
 
-- **`widget.lx`**：`Widget` 新增字段 `password: bool`、`revealable: bool`、`revealed: bool`、`on_reveal: Option<fn()>`，链式方法 `password()`、`revealable()`、`on_reveal(f)`；新增 `shows_reveal()`（仅 `password && revealable` 且内容为 `TextInput` 时为真）、顶层 `mask_text(text)`（按字素簇每个输出一个 `•`，对齐 cpui `editor.rs::masked`）、`reveal_button_rect(rect, scale)`（输入框右侧 28 逻辑像素）、`Widget::textarea_default(placeholder)`（高 96 = 3 行，对齐 cpui `textarea` 默认 3 行；原 `textarea(placeholder, h)` 签名不变）。
+- **`widget.lx`**：`Widget` 新增字段 `password: bool`、`revealable: bool`、`revealed: bool`、`on_reveal: (fn())?`，链式方法 `password()`、`revealable()`、`on_reveal(f)`；新增 `shows_reveal()`（仅 `password && revealable` 且内容为 `TextInput` 时为真）、顶层 `mask_text(text)`（按字素簇每个输出一个 `•`，对齐 cpui `editor.rs::masked`）、`reveal_button_rect(rect, scale)`（输入框右侧 28 逻辑像素）、`Widget::textarea_default(placeholder)`（高 96 = 3 行，对齐 cpui `textarea` 默认 3 行；原 `textarea(placeholder, h)` 签名不变）。
 - **跨帧切换状态（`event.lx` / `dispatch.lx`）**：`InputState` 新增 `toggles: Vec<u64>`（开启态节点 id，默认关闭不登记）与 `is_toggled`/`set_toggled`；`walk_dispatch` 每帧把 `w.revealed` 同步为 `state.is_toggled(id)`；当 `shows_reveal()` 且本帧点击落在 `reveal_button_rect(rect, 1.0)` 内时翻转状态、写回 `w.revealed`、清掉输入框自身的 `r.clk`（不触发 `on_click`）并触发 `on_reveal`。`revealed` 不持久化在值树里，宿主每帧重建仍由 `InputState` 保持。
 - **绘制（`paint.lx`）**：`paint_text_input` 增加 `w: &Widget` 参数；`shows_reveal()` 时右侧留出 28px 按钮区并画 16px `eye`/`eye_off` 图标（取 `theme.muted_foreground`）；`password && !revealed` 时用 `mask_text(text)` 作为绘制文本，空文本仍显示 placeholder。
 - **无障碍（`accessibility.lx`）**：新增角色常量 `ROLE_PASSWORD_INPUT = 30`、`ROLE_MULTILINE_TEXT_INPUT = 31`；`infer_role` 改为接 `&Widget`：`TextInput` 按 `w.password` 分流 `PasswordInput`/`TextBox`，`Textarea` 固定 `MultilineTextInput`；`A11yNode` 新增 `value: str`（文本类控件取 `text`，密码隐藏时取 `mask_text(text)`）；`shows_reveal()` 的输入节点额外导出一个 `ROLE_BUTTON` 子节点，标签 `"Show password"`/`"Hide password"`，`states.checked = w.revealed`（对应 cpui `toggled`），`focusable = true`。
@@ -1199,19 +1199,19 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **阴影可见性口径**：`visible_shadow` 要求 `blur >= 0`、`blur/offset_x/offset_y/spread` 全有限、`color.a > 0` 且 `blur > 0 || offset_x != 0 || offset_y != 0 || spread > 0`；`shadow_caster` 要求 `rect.inset(-spread,-spread).translate(offset_x, offset_y)` 宽高均 > 0 且四条 `x-blur/y-blur/right+blur/bottom+blur` 有限；`shadow_ink` 在 caster 外扩 `blur + 2/scale`。不可见阴影（全透明或负 spread 塌缩）既不改变 `ink` 也不进入哈希，因此样式切换无墨阴影时 `damaged == 0`。
 - **验证**：`examples/stage8_demo/main.lx` 追加第 10 节，输出 `damaged first=true settled=0 repaint=false alpha=0 spread=0 visible=true`（首帧重绘；静止帧 `damaged = 0` 且 `redrawn = false`；透明色阴影与 `spread(-2)` 塌缩阴影 `damaged = 0`；换成可见阴影后 `damaged > 0`），`crates/lx/tests/lxui.rs::stage8_demo_ports_cpui_layout_model_assertions` 期望输出同步。
 - **边界（明确不做）**：不接滚动区域局部像素搬移（`moved_area`）与渲染层 damage 矩形列表（`FrameOutput` 只给总面积与是否重绘）；未实现 `is_invalidated`/焦点检查器全量重绘；样式过渡中的中间帧按每帧样式哈希自然产生 damage；哈希中 f32 量化到 1/1024 精度（lx 无 `to_bits`）；`node_ink` 不做 cpui `boxed` 的带边框像素吸附。
-- **踩坑**：lx 无 `f32::to_bits`，哈希用 `(clamp(v)*1024.0) as i64` 量化并单独处理 NaN；`match` 分支无逗号分隔；`&Option<T>` 解构出的 copy 值可直接传 `&`。
+- **踩坑**：lx 无 `f32::to_bits`，哈希用 `(clamp(v)*1024.0) as i64` 量化并单独处理 NaN；`match` 分支无逗号分隔；`&T?` 解构出的 copy 值可直接传 `&`。
 
 ### 7.79 阶段 8 测试移植第七批：状态样式与过渡动画（hover / active / focus_within）（2026-12-22）
 
 对照 cpui `tests/integration/states.rs`、`ui/container.rs`（`hover`/`active`/`focus_within` 与 `Look::blend` 写回）、`style.rs`（`Look::diff`/`blend` 与颜色/线/阴影/渐变混合）、`context.rs`（`Transition`/`animate_seconds`）与 `theme.rs`（`MotionEffect`/`motion_enabled`），补齐状态样式与按帧推进的过渡动画。
 
-- **状态样式（`style.lx` / `widget.lx`）**：新增 `pub struct Look`（记录 `background`/`gradient`/`border`/`border_style`/`radius`/`shadow`/`ring`/`opacity` 与阴影偏移/扩散的差异，字段私有），`Look::diff(base, changed)` 逐字段比较取变化值（`is_empty()` 判断无变化），`Look::blend(base, t)` 按 `t` 混合：背景/渐变/边框/焦点环用 `blend_color`（两端都在 `mix`；仅一端在则另一端透明度乘 `t` 或 `1-t`）、`blend_line`（宽度线性插值，缺省端取另一端宽度）、`blend_shadow`（两端都在线性插值几何与颜色；仅一端在则透明度乘 `1-t`/`t`；`t>=1` 直接取目标）、`blend_gradient`（形状不同按 `t<0.5` 取端点，同形状线性插值角度/颜色/位置）；`border_style` 仅 `t>=0.5` 切换；圆角逐角线性插值；阴影偏移/扩散与 `opacity` 线性插值。`Widget` 新增 `hover_look`/`active_look`/`focus_look: Option<Look>` 与链式方法 `hover(fn(Style): Style)`/`active(...)`/`focus_within(...)`（用 `Look::diff(&w.style, &f(w.style.dup()))` 记录差异）。
+- **状态样式（`style.lx` / `widget.lx`）**：新增 `pub struct Look`（记录 `background`/`gradient`/`border`/`border_style`/`radius`/`shadow`/`ring`/`opacity` 与阴影偏移/扩散的差异，字段私有），`Look::diff(base, changed)` 逐字段比较取变化值（`is_empty()` 判断无变化），`Look::blend(base, t)` 按 `t` 混合：背景/渐变/边框/焦点环用 `blend_color`（两端都在 `mix`；仅一端在则另一端透明度乘 `t` 或 `1-t`）、`blend_line`（宽度线性插值，缺省端取另一端宽度）、`blend_shadow`（两端都在线性插值几何与颜色；仅一端在则透明度乘 `1-t`/`t`；`t>=1` 直接取目标）、`blend_gradient`（形状不同按 `t<0.5` 取端点，同形状线性插值角度/颜色/位置）；`border_style` 仅 `t>=0.5` 切换；圆角逐角线性插值；阴影偏移/扩散与 `opacity` 线性插值。`Widget` 新增 `hover_look`/`active_look`/`focus_look: Look?` 与链式方法 `hover(fn(Style): Style)`/`active(...)`/`focus_within(...)`（用 `Look::diff(&w.style, &f(w.style.dup()))` 记录差异）。
 - **动效开关（`theme.lx` / `damage.lx`）**：新增 `pub copy enum MotionEffect { Scroll, Reorder, Popup, Feedback }`；`Theme` 新增 `motion_scroll`/`motion_reorder`/`motion_popup`/`motion_feedback: bool`（`light()`/`dark()` 均 true）与 `motion_enabled(effect)`（`motion <= 0` 返回 false，否则按类别取开关）、`with_motion_effect(effect, on)`、`with_motion(motion)`；`damage.lx::theme_hash` 纳入 4 个开关。
 - **动画状态（`event.lx`）**：新增 `pub struct Anim { id, slot, from, to, progress, shown }`（slot 0 hover / 1 active / 2 focus_within）；`InputState` 新增 `anims: Vec<Anim>`、`last_time: f64`、`has_time: bool`、`dt: f32`、`repaint: bool`；新增 `pub fn advance(state, seconds)` 推进状态时钟。
 - **按帧推进（`dispatch.lx`）**：新增 `pub fn apply_states(state, root, tree, theme)`：按 `state.time - state.last_time` 计算 `dt`（首帧 0，负值夹 0），`seconds = if theme.motion_enabled(Feedback) { theme.motion } else { 0 }`；先序对位遍历值树与布局树，对带非空状态样式的节点分别计算 hover（`state.is_hovered(id)`）、active（`state.press` 目标在节点子树内，`is_within` 沿 parent 链上溯）、focus_within（`state.focus` 在节点子树内）的动画目标，`anim_step` 按 `(id, slot)` 维护 `Transition`（新条目直接落在目标；目标变化时 `from = shown`、`progress = 0`；`length = seconds * |to - from|`，`progress += dt / length` 夹到 1；缓动 `EaseOut = 1 - (1-t)^2`；未到位置 `state.repaint = true`），链式 `blend` 后写回 `tree.nodes[i].style`（`paint_widget`/`render_frame` 直接读节点样式，无需改 `paint.lx`）。
 - **验证**：新增 `examples/stage8_states/`（`lx.toml` + `main.lx`），输出 11 行：`state_hover base=16777215`、`state_hover hover=1056816`、`state_child_hover card=1056816`、`state_press active=4214880`、`state_release hover=1056816`、`state_leave base=16777215`、`state_focus_within edge=16711680`、`state_motion midway=true in_flight=true settled=1056816`、`state_scroll_off hover_mid=true hover_end=1056816 focus_mid=true focus_end=16711680`、`state_feedback_off immediate=1056816 repaint=false`、`state_feedback_on repaint=true`；`crates/lx/tests/lxui.rs::stage8_states_ports_cpui_state_style_assertions` 逐行断言。
 - **边界（明确不做）**：状态样式只支持 `hover`/`active`/`focus_within` 三类（不做 `focus`/`disabled`/`selected` 等）；`apply_states` 只处理 `Feedback` 类动效（Scroll/Reorder/Popup 仅保留主题开关与 `motion_enabled` 查询，未接滚动/重排/弹层动画）；不做帧间隔上限（1/15、1/60）与 `repaint` 驱动的宿主调度；不做 `Look` 的 `ring` 绘制差异以外的新绘制路径（`ring` 混合在样式上生效，paint 仍按原字段绘制）；不做 `active` 的 `touched` 语义与多指/右键状态样式；渐变混合仅按 `kind` 与字段线性插值，不做色标数量变化。
-- **踩坑**：`blend_line` 用元组 `match` 返回 `Option<Color>` 在代码生成期报 `LX0250`（泛型 enum 无载荷变体无法推断实参），改为显式标注类型的可变变量与 `match` 语句；`dispatch`/`apply_states`/`paint_widget` 在辅助函数里传 `&mut`/`&` 形参后不能再次整体使用，需 `&mut *st`、`& *root` 重借用；`InputState::new()` 指针默认在 `(0,0)`，若卡片位于原点首帧就会 hover，示例首帧需先把指针移到卡片外。
+- **踩坑**：`blend_line` 用元组 `match` 返回 `Color?` 在代码生成期报 `LX0250`（泛型 enum 无载荷变体无法推断实参），改为显式标注类型的可变变量与 `match` 语句；`dispatch`/`apply_states`/`paint_widget` 在辅助函数里传 `&mut`/`&` 形参后不能再次整体使用，需 `&mut *st`、`& *root` 重借用；`InputState::new()` 指针默认在 `(0,0)`，若卡片位于原点首帧就会 hover，示例首帧需先把指针移到卡片外。
 
 
 ### 7.80 阶段 8 测试移植第八批：界面缩放 zoom（2026-12-22）
@@ -1231,13 +1231,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `tests/integration/access.rs`、`tests/integration/modal_focus.rs` 与 `src/access.rs`，把无障碍语义层从静态导出扩展到运行时动作、模态隔离与动态焦点。
 
-- **Widget 语义字段（`widget.lx`）**：`Widget` 新增 `a11y_label: str`（显式 aria-label，优先于内容文本）、`alt: str`（图片替代文本）、`modal: bool`（模态对话框标记）、`on_change: Option<fn()>` / `on_value: Option<fn()>`（辅助技术 SetValue / 步进回调）；链式方法 `with_a11y_label`、`with_alt`、`modal(on)`、`on_change(f)`、`on_value(f)`；`heading()` 自动标 `a11y_role = 11`（`ROLE_HEADING`）。
+- **Widget 语义字段（`widget.lx`）**：`Widget` 新增 `a11y_label: str`（显式 aria-label，优先于内容文本）、`alt: str`（图片替代文本）、`modal: bool`（模态对话框标记）、`on_change: (fn())?` / `on_value: (fn())?`（辅助技术 SetValue / 步进回调）；链式方法 `with_a11y_label`、`with_alt`、`modal(on)`、`on_change(f)`、`on_value(f)`；`heading()` 自动标 `a11y_role = 11`（`ROLE_HEADING`）。
 - **无障碍节点与导出（`accessibility.lx`）**：`A11yNode` 新增 `id: u64`（与布局节点 id 一致）、`focused: bool`、`modal: bool`、`has_numeric`/`numeric_value`/`numeric_min`/`numeric_max`；`label_of` 改为按 `Widget` 取标签（aria-label → Image alt/src → 各 Content 文本）；新增 `numeric_of` 提取滑块/进度条数值范围；新增 `extract_accessibility_state(widget, state)`：按 `state.focus` 标 `focused`、按 `state.zoom` 设 `transform_scale`，模态打开时用 `extract_modal_rec` 只导出模态子树；`extract_rec` 用 `child_id` 派生节点 id（与 `dispatch` 一致）。
 - **辅助技术动作（`accessibility.lx`）**：新增 `A11yAction { Click, Focus, SetValue { text }, Increment, Decrement }`、`action_supported(role, focusable, action)`（对齐 cpui `actions(role)` 口径）与 `accessibility_action(state, root, target, action): bool`：目标必须在当前无障碍树中（模态打开时只含模态子树）且未禁用、角色支持该动作；通过则排队到 `state.a11y_click`/`a11y_focus`/`a11y_text`/`a11y_step`，下一帧 `dispatch` 应用。
 - **模态与焦点（`event.lx` / `dispatch.lx`）**：`InputState` 新增 `modal_active`、`modal_id`、`modal_prev_focus` 与 4 个 a11y 待办槽；`dispatch` 开头用 `find_modal` 维护模态状态（打开时保存先前焦点并清空焦点，关闭后恢复）；`modal_blocked` 在模态打开时阻止命中不在模态子树或空白处的 Press/Release（清空 press 状态）；`focusables` 过滤为模态子树内；模态打开时 Escape 调 `fire_modal_close` 触发模态 `on_close`；`apply_a11y_requests` 应用 Focus/SetValue/Increment/Decrement（写文本并调 `on_change`、按 `max/10` 步进并调 `on_value`），Click 在焦点转移后置 `click_id`/`clicked`/`focus`。
 - **验证**：新增 `examples/stage8_a11y/`（`lx.toml` + `main.lx`），输出 7 行：`a11y_static heading=设置 text=说明文字 input=original button=提交表单`、`a11y_numeric slider=4 min=0 max=10`、`a11y_alt image=公司标志`、`a11y_actions click=1 value=张三 change=1 slider=5 values=1 focus=true`、`a11y_action_ok click=true set=true step=true focus=true`、`a11y_modal dialog=1 buttons=1 inputs=0 bg_click=1 bg_chars=0 bg_action=false`、`a11y_modal_close escaped=true restored=true modal_off=true value=original`；`crates/lx/tests/lxui.rs::stage8_a11y_ports_cpui_access_assertions` 逐行断言。
 - **边界（明确不做）**：平台无障碍 API 绑定（AT-SPI / UIA / NSAccessibility）与屏幕阅读器冒烟；ARIA live region；键盘导航树；`text_inside_a_widget_is_not_listed_twice` 的 Label 去重与 `keys_and_alerts_are_read_once` 的 Kbd/Alert 合并口径；辅助技术动作一次只排队一个目标（同帧多次调用后者覆盖前者）。
-- **踩坑**：`Option<fn(str)>` / `Option<fn(f32)>` 字段解构后调用会生成 `lx_closure` 调用签名（`too many arguments to function call, expected 1, have 2`），`take<T>` 泛型同样受影响；回调改为无参 `fn()`（示例通过无障碍树回读新值断言），缺陷已回写待认领池；`accessibility_action` 的 Click 会覆盖 Focus，同帧排队时示例分两帧派发；`Widget::heading` 原映射 `Content::Text`，需显式标 `a11y_role` 才能导出 `ROLE_HEADING`。
+- **踩坑**：`(fn(str))?` / `(fn(f32))?` 字段解构后调用会生成 `lx_closure` 调用签名（`too many arguments to function call, expected 1, have 2`），`take<T>` 泛型同样受影响；回调改为无参 `fn()`（示例通过无障碍树回读新值断言），缺陷已回写待认领池；`accessibility_action` 的 Click 会覆盖 Focus，同帧排队时示例分两帧派发；`Widget::heading` 原映射 `Content::Text`，需显式标 `a11y_role` 才能导出 `ROLE_HEADING`。
 
 ### 7.82 阶段 8 测试移植第十批：键盘消费与快捷键（focus replay / 模态 Escape）（2026-12-22）
 
@@ -1248,7 +1248,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **派发消费（`dispatch.lx`）**：`Event::KeyDown` 也推入 `state.keys`；模态打开时 `claimed_keys` 加入 Escape；聚焦文本编辑控件（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput）消费编辑键（Backspace/Delete/方向/Home/End/Enter/Space/字符键）但不吞 Escape，Backspace 按 UTF-8 字符边界删除前一个字符，`Char` 追加字符、粘贴快捷键把 `state.text` 追加到文本；聚焦可激活控件（Button/Toggle/Check/Radio/Switch/SidebarItem/MenuItem/Submenu/TreeItem）消费 Space/Enter 并触发点击；声明 `widget_keys` 的控件消费其声明的键；`request_focus` 的焦点重放跨一帧保持（`key_pressed_on`/`pasted_on` 可命中，应用级 `key_pressed` 因已消费不重复触发）。
 - **验证**：新增 `examples/stage8_keys/`（`lx.toml` + `main.lx`），输出 7 行：`keys_unfocused backspace=true enter=true text=张三`、`keys_input backspace=false text=张 left=false escape=true`、`keys_button clicks=1 enter=false space=false after=3 backspace=true`、`keys_move first=false second=true text=张`、`keys_modal escape=false closed=true after=true`、`replay_key actions=1 raw=true received=true app=false`、`replay_paste actions=1 raw=true received=true text=abc`；`crates/lx/tests/lxui.rs::stage8_keys_ports_cpui_keys_assertions` 逐行断言。
 - **边界（明确不做）**：完整 `KeySet`（WordLeft/WordRight/SelectAll/Cut/Undo/Redo 等编辑动作与文本选区/剪贴板）、IME 组合输入、按键重复与长按、平台键码映射；文本编辑仅支持尾部追加与尾字符删除，光标移动键只消费不移动插入点。
-- **踩坑**：lx 里 `&mut Widget` 传给 `&Widget`/`&mut Widget` 形参前必须显式重借用（`& *w` / `&mut *w`），否则整体被移动（`LX0201`）；`match &w.content` 分支内直接给 `w.content` 赋值会与共享借用冲突（`LX0217`），需先构造 `Option<Content>` 再在 match 外赋值；`claimed_keys` 的 `keys_contain` 判断与 `push` 相邻会触发共享借用冲突，改为手写循环；`Widget` 的 `on_*` 回调是每帧一次性 `take` 消费，示例复用值树时需每帧重建控件树（对齐 cpui 每帧重建 UI）才能重复触发回调。
+- **踩坑**：lx 里 `&mut Widget` 传给 `&Widget`/`&mut Widget` 形参前必须显式重借用（`& *w` / `&mut *w`），否则整体被移动（`LX0201`）；`match &w.content` 分支内直接给 `w.content` 赋值会与共享借用冲突（`LX0217`），需先构造 `Content?` 再在 match 外赋值；`claimed_keys` 的 `keys_contain` 判断与 `push` 相邻会触发共享借用冲突，改为手写循环；`Widget` 的 `on_*` 回调是每帧一次性 `take` 消费，示例复用值树时需每帧重建控件树（对齐 cpui 每帧重建 UI）才能重复触发回调。
 
 ### 7.83 阶段 8 测试移植第十一批：表格排序（2026-12-22）
 
@@ -1269,7 +1269,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 对照 cpui `tests/integration/selection.rs`、`context/text.rs::select_text`、`edit.rs::Cursor/word_at` 与 `ui/text_input/editor.rs::pointer`，给 lxui 补上可选中文本标签与文本输入的选区、复制与高亮。
 
 - **选择辅助（新增 `selection.lx`）**：`TextSelection { id, anchor, caret }`（节点 id + 字节偏移锚点/游标）、`selection_start`/`selection_end`/`has_selection`；`word_range(text, pos)` 按字素边界与词字符（ASCII 字母/数字/下划线、全部非 ASCII）取 `pos` 所在词，末尾取最后一个词（对齐 cpui `edit::word_at`）；`text_offset(rect, text, size, wrap, align, x, y, scale)` 按 `layout_lines` + `line_height` 定位行、按 `Align` 求行起点、逐字素 `grapheme_advance` 取最近边界（对齐 `context/text.rs::text_offset`）。独立模块避免 `event.lx` ↔ `dispatch.lx` 循环依赖。
-- **跨帧状态与快捷键（`event.lx`）**：`Shortcut::copies()`（Cmd/Ctrl+C）；`InputState` 新增 `selection: Option<TextSelection>`、`clipboard: str`、`copied: bool`、`claimed_shortcuts: Vec<Shortcut>`；`begin_frame` 清空本帧 `clipboard`/`copied`/`claimed_shortcuts`；`shortcut_pressed` 排除已消费快捷键（应用层复制后不再重复处理）。
+- **跨帧状态与快捷键（`event.lx`）**：`Shortcut::copies()`（Cmd/Ctrl+C）；`InputState` 新增 `selection: TextSelection?`、`clipboard: str`、`copied: bool`、`claimed_shortcuts: Vec<Shortcut>`；`begin_frame` 清空本帧 `clipboard`/`copied`/`claimed_shortcuts`；`shortcut_pressed` 排除已消费快捷键（应用层复制后不再重复处理）。
 - **值树与绘制（`widget.lx` / `paint.lx`）**：`Widget` 新增 `selectable: bool`、`sel_start`/`sel_end`（每帧由派发写回本节点选区字节区间）与链式 `.selectable()`；`paint_text_selection` 按行与视觉顺序逐字素画 `theme.selection` 高亮，`paint_content` 的 `Content::Text`、`paint_text_input` 与 `paint_textarea` 在 `sel_start < sel_end` 时先画高亮再画文字（密码未显示时不画）。
 - **派发（`dispatch.lx`）**：`walk_dispatch` 对 `selectable` 的 `Content::Text` 与 `is_text_editing` 的输入框（TextInput/Textarea/NumberInput/Select/Combobox/TimeInput）共用 `update_selection`：按下命中节点起选（`anchor = caret = text_offset`），按住左键拖动扩展 `caret`，双击按 `word_range` 选词，三击全选，Escape 折叠选区并消费按键；选区写回 `w.sel_start`/`w.sel_end` 并收集到 `SelCtx`（可复制文本）；帧尾若选区目标消失或按下非可选区域则清空 `state.selection`；有非空选区且收到 Cmd/Ctrl+C 时写 `state.clipboard`、`state.copied = true` 并 `claim_shortcut`。
 - **验证**：新增 `examples/stage8_selection/`（`lx.toml` + `main.lx`），输出 6 行：`selection_drag copied=hello world 你好 consumed=true empty=true empty_consumed=false`、`selection_clicks word=hello all=hello world 你好 span=0:5 all_span=0:18`、`selection_plain copied=true consumed=false`、`selection_input word=alpha consumed=true`、`selection_wrap copied=AA`、`selection_escape collapsed=true`；`crates/lx/tests/lxui.rs::stage8_selection_ports_cpui_selection_assertions` 逐行断言。
@@ -1292,11 +1292,11 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **主题运行时（`theme.lx`）**：新增 `Appearance { System, Light, Dark }`、`blend_theme(a, b, t)`（按进度混合全部颜色与尺寸令牌）与 `ThemeRuntime`：`new(theme)`（单主题，忽略外观模式）、`set_themes(light, dark)`、`set_theme(theme)`、`set_appearance(app)`、`set_system_dark(dark)`（仅 `System` 时影响选择）、`set_system_text_scale(scale)`、`set_text_scale_fixed(scale)`、`use_system_text_scale()`、`advance(dt)`（按目标主题 `motion` 时长 EaseOutCubic 渐入，结束精确落到目标主题）、`theme()`/`target()`/`is_dark()`/`is_animating()`。系统文字缩放经 `with_text_scale` 替换主题缩放（不叠加），固定缩放覆盖系统缩放。
 - **控件尺寸档位（`widget.lx` / `layout.lx`）**：`Widget` 新增 `control_size: u8`（0=非控件，1=small，2=medium，3=large）与链式 `.small()`/`.large()`；`button`/`toggle`/`text_input`/`number_input`/`select`/`combobox`/`time_input`/`tabs` 默认标为 `2`。`layout.lx` 新增 `layout_widget_themed(root, w, h, scale, theme)`，按当前主题把控件节点高度覆写为 `control_height_sm`/`control_height`/`control_height_lg`；`layout_widget_scaled` 以 `Theme::light()` 为默认主题，`render_widget`/`render_widget_zoomed` 改用传入主题求解布局。
-- **局部主题（scoped theme）**：`Widget` 新增 `theme_override: Option<Theme>` 与 `.with_theme(theme)`；布局 `add_widget_themed` 与绘制 `paint_node` 进入节点时切换当前主题并传给子树（子节点可再覆盖），不影响兄弟/祖先。
-- **painter hover 状态**：`Widget` 新增 `hovered: bool`（`dispatch.lx` 每帧把 `Response.hov` 写回）与 `on_paint: Option<fn()>`（`.on_paint(f)`）；`paint.lx` 新增 `painter_hovered()`，绘制 `Content::Drawing` 时把 `w.hovered` 写入全局并在回调期间暴露，回调结束后复位。
+- **局部主题（scoped theme）**：`Widget` 新增 `theme_override: Theme?` 与 `.with_theme(theme)`；布局 `add_widget_themed` 与绘制 `paint_node` 进入节点时切换当前主题并传给子树（子节点可再覆盖），不影响兄弟/祖先。
+- **painter hover 状态**：`Widget` 新增 `hovered: bool`（`dispatch.lx` 每帧把 `Response.hov` 写回）与 `on_paint: (fn())?`（`.on_paint(f)`）；`paint.lx` 新增 `painter_hovered()`，绘制 `Content::Drawing` 时把 `w.hovered` 写入全局并在回调期间暴露，回调结束后复位。
 - **验证**：新增 `examples/stage8_theme_runtime/`（`lx.toml` + `main.lx`），输出 14 行：appearance 选择 6 行（`sys_dark=true dark=true`、`light=true`、`dark=true`、`system=dark`、`sys_dark=false light=true`、`ignores=true`）、`appearance_anim start_light=true mid=true end_dark=true animating=false`、`controls_theme 24,32,40,32,24,32,32,32`、`controls_compact 22,28,36,28,22,28,28,28`、`system_scale font=21 h=40 controls=32,40,48,40,32,40,40,40`、`fixed_scale font=14 h=32`、`system_again font=21`、`scoped_theme h=32,28 colors=true,true`、`painter_hover inside=true outside=false`；`crates/lx/tests/lxui.rs::stage8_theme_runtime_ports_cpui_theme_runtime_assertions` 逐行断言。
 - **边界（明确不做）**：同帧重建/重排管线见 §7.90（`build_frame_themed`/`run_stable_themed`）；不做控件高度过渡动画、主题切换跨帧持久化上下文（`ThemeRuntime` 由宿主持有）、`Painter` 完整绘制命令集与 `response()` 其余字段（只暴露 `hovered`）。
-- **踩坑**：`ThemeRuntime` 的 `impl` 方法不能写 `pub`（`LX1002`）；`Appearance` 无 `Eq`，比较用 `match`；`match &Option<Theme>` 分支里 `t` 已解引用，不能再写 `*t`（`LX0228`）；`match &Option<fn()>` 分支里 `f` 已是 `fn()`，直接 `f()`；示例里 `Theme::light().background` 等临时字段取 `&` 会被 C 后端拒绝（rvalue 取址），需先落到局部变量再传 `&`；scoped button 中心像素会命中文字字形，采样点取 `x + 10`。
+- **踩坑**：`ThemeRuntime` 的 `impl` 方法不能写 `pub`（`LX1002`）；`Appearance` 无 `Eq`，比较用 `match`；`match &Theme?` 分支里 `t` 已解引用，不能再写 `*t`（`LX0228`）；`match &(fn())?` 分支里 `f` 已是 `fn()`，直接 `f()`；示例里 `Theme::light().background` 等临时字段取 `&` 会被 C 后端拒绝（rvalue 取址），需先落到局部变量再传 `&`；scoped button 中心像素会命中文字字形，采样点取 `x + 10`。
 
 ### 7.87 阶段 8 测试移植第十四批：文本排版测量（2026-12-22）
 
@@ -1328,10 +1328,10 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `rich_text.rs` / `rich.rs` 的多样式文本能力，补齐 `TextSpan` 样式与 `ui` DSL 入口：
 
-- `widget.lx`：`TextSpan` 新增 `bold: bool`、`underline: bool`、`background: Option<Color>` 字段；因 `Option<Color>` 是 Move 类型，`TextSpan` 从 `pub copy struct` 改为 `pub struct`（现有构造点 `packages/linc/view.lx`、`examples/stage8_text_metrics/main.lx` 同步补默认字段）。
+- `widget.lx`：`TextSpan` 新增 `bold: bool`、`underline: bool`、`background: Color?` 字段；因 `Color?` 是 Move 类型，`TextSpan` 从 `pub copy struct` 改为 `pub struct`（现有构造点 `packages/linc/view.lx`、`examples/stage8_text_metrics/main.lx` 同步补默认字段）。
 - `paint.lx`：新增 `paint_codepoint` 统一字形分派；`paint_rich_text` 逐字素按 span 绘制背景色（span 内包含字距，末字素不越界）、粗体（水平偏移 `max(scale, 1)` 重复绘制）与下划线（行高内底部 `max(scale, 1)` 粗线）；截断省略号仍取末行最后一个字素颜色。
 - `damage.lx`：`hash_content` 对 `RichText` 每个 span 追加 `bold`/`underline`/`background` 哈希，样式变化会触发重绘。
-- `dsl.lx`：新增扩展标签 `<rich-spans>`（`rich_spans(children~: Vec<TextSpan>, size~, wrap~, line_clamp~)`）与 `<span>`（`span(text~, color~, bold~, underline~, background~: Option<Color>)`）；DSL 属性绑定对 `Option<T>` 自动包 `Some`，因此写 `background="${color}"` 即可。标签总数 84 → 86（原 84 个设计稿标签不变，新增 2 个富文本扩展标签）。
+- `dsl.lx`：新增扩展标签 `<rich-spans>`（`rich_spans(children~: Vec<TextSpan>, size~, wrap~, line_clamp~)`）与 `<span>`（`span(text~, color~, bold~, underline~, background~: Color?)`）；DSL 属性绑定对 `T?` 自动包 `Some`，因此写 `background="${color}"` 即可。标签总数 84 → 86（原 84 个设计稿标签不变，新增 2 个富文本扩展标签）。
 - 跨 span 折行与纯文本共用同一套字素簇排版（`layout_lines_ex`），同文本不同切分与纯文本高度一致。
 - 新增 `packages/lxui/examples/stage8_rich_text/`（4 行断言）与 `crates/lx/tests/lxui.rs::stage8_rich_text_ports_cpui_rich_text_assertions`。
 - 边界：粗体是偏移重绘而非独立字重字形；斜体、删除线、行内代码/链接/标签样式与无障碍链接角色见 §7.92。
@@ -1406,8 +1406,8 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `editing.rs` 剩余断言，补齐文本输入剩余能力：
 
-- `widget.lx`：`Widget` 新增 `read_only: bool` 与 `max_length: Option<usize>` 字段及链式方法 `read_only()`/`max_length(n)`。
-- `event.lx`：`InputState` 新增 `goal_col: Option<usize>`/`goal_id: u64`，跨帧保持多行垂直移动的首选列，横向移动/编辑/指针按下时清空。
+- `widget.lx`：`Widget` 新增 `read_only: bool` 与 `max_length: usize?` 字段及链式方法 `read_only()`/`max_length(n)`。
+- `event.lx`：`InputState` 新增 `goal_col: usize?`/`goal_id: u64`，跨帧保持多行垂直移动的首选列，横向移动/编辑/指针按下时清空。
 - `dispatch.lx`：
   - 只读输入可聚焦、选中、复制、单行 Enter 提交，但键入/删除/粘贴/剪切不改内容，`on_change` 不触发，粘贴事件不被消费；
   - `max_length` 按 Unicode 字符计数：键入/粘贴/替换选区时截断超出部分，无空位时拒绝（选区非空则删除选区）；`apply_states` 路径同样受 `read_only`/`max_length` 约束；
@@ -1443,15 +1443,15 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 ### 7.99 SVG / WebP VP8L / PDF 矢量栅格化（2026-12-23）
 
-- **svg**（`packages/lxui/svg.lx`）：新增 `dimensions(text)` 与 `rasterize(text, max_dim): Option<Bitmap>`；支持静态安全子集与 `translate/scale/rotate/matrix` 变换、`rect/circle/ellipse/line/polyline/polygon/path`（`M/L/H/V/C/S/Q/T/Z`）、常见颜色写法（`#rgb`/`#rrggbb`/命名色/`rgb()`）。安全上限：元素数 512、路径命令 4096、最长边 1024，拒绝脚本/事件属性等非静态元素；解析失败返回 `None`。示例 `packages/lxui/examples/svg_demo/` 断言矩形/圆/路径关键像素。
+- **svg**（`packages/lxui/svg.lx`）：新增 `dimensions(text)` 与 `rasterize(text, max_dim): Bitmap?`；支持静态安全子集与 `translate/scale/rotate/matrix` 变换、`rect/circle/ellipse/line/polyline/polygon/path`（`M/L/H/V/C/S/Q/T/Z`）、常见颜色写法（`#rgb`/`#rrggbb`/命名色/`rgb()`）。安全上限：元素数 512、路径命令 4096、最长边 1024，拒绝脚本/事件属性等非静态元素；解析失败返回 `None`。示例 `packages/lxui/examples/svg_demo/` 断言矩形/圆/路径关键像素。
 - **webp**（`packages/lxui/webp.lx`）：新增 `is_webp`/`dimensions`/`has_lossless`/`decode`；实现 RIFF/WEBP 容器解析与 VP8L 无损比特流（简单/规范前缀码、元前缀熵图、LZ77 回引用、颜色缓存、predictor/color/subtract-green/color-indexing 逆变换、alpha 预乘）。`dimensions` 同时支持 VP8L/VP8X；有损 VP8 与动画明确返回 `None`。示例 `packages/lxui/examples/webp_demo/` 用 2×2 VP8L 夹具断言像素。
-- **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Option<Bitmap>`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Linc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
+- **pdf**（`packages/lxui/pdf.lx`）：新增 `rasterize(data, max_dim): Bitmap?`；解析 MediaBox、未压缩/FlateDecode 内容流、路径 `m/l/c/re/h`、填充/描边 `f/F/f*/S/s/B/b/n`、颜色 `rg/RG/g/G`、线宽 `w` 与 `q/Q/cm` 变换。文本与嵌入图像 XObject、裁剪路径不在该模块范围；OCR 无离线引擎，由 Linc 文本层 + ToUnicode 处理。示例 `packages/lxui/examples/pdf_demo/` 断言红色填充与蓝色描边像素。
 
 ### 7.100 PDF 嵌入图像与裁剪、Office 首屏版式栅格化、WebP 有损尺寸（2026-12-23）
 
 - **webp**（`packages/lxui/webp.lx`）：`dimensions` 补 VP8 关键帧头解析（`VP8 ` 块，校验 `9d 01 2a` 起始码，读取 14 位宽高）；修复 `find_chunk` 32 位大端块长度只取低/高字节导致后续块定位错误的问题。VP8L 无损解码不变；有损 VP8 的像素解码由 Linc 预览层经 `lxpf::image::decode_image_rgba` 调用 macOS ImageIO 完成。
 - **pdf**（`packages/lxui/pdf.lx`）：新增 `ClipEdge`/`ClipRegion` 与 `flatten_clip`/`clip_contains`，填充/描边先画到临时 `Bitmap` 再按裁剪区域合成；支持 `W`/`W*` 裁剪路径并在 `q`/`Q` 状态栈中保存恢复；解析资源 `/XObject` 与 `/Name Do`，支持 `/Subtype /Image` 嵌入图像（DCTDecode 走 `lxui::jpeg::decode` 或 FlateDecode 8 位 DeviceGray/DeviceRGB/CMYK 原始样本），按逆 CTM 采样单位方形并翻转 v 坐标。扫描件 OCR、嵌入字体轮廓/渐变/软蒙版与 Form XObject 仍不在本模块范围。
-- **office**（`packages/lxui/office.lx`）：纯 lx 读取 OOXML ZIP（EOCD、中央目录、stored/raw-deflate），新增 `rasterize(data, ext, max_dim): Option<Bitmap>` 支持 `docx`/`pptx`/`xlsx` 首屏版式：docx 段落/Heading1-3/`<w:tbl>` 表格网格与浅灰表头；pptx `slide1.xml` 标题/正文与左侧橙色强调条（16:9）；xlsx `sheet1.xml` + `sharedStrings.xml` 单元格/表头/网格；文本使用内置 8×8 点阵字形（非 ASCII 占位框）与贪心折行。ODF 像素版式、嵌入图片像素与字体轮廓仍待后续。
+- **office**（`packages/lxui/office.lx`）：纯 lx 读取 OOXML ZIP（EOCD、中央目录、stored/raw-deflate），新增 `rasterize(data, ext, max_dim): Bitmap?` 支持 `docx`/`pptx`/`xlsx` 首屏版式：docx 段落/Heading1-3/`<w:tbl>` 表格网格与浅灰表头；pptx `slide1.xml` 标题/正文与左侧橙色强调条（16:9）；xlsx `sheet1.xml` + `sharedStrings.xml` 单元格/表头/网格；文本使用内置 8×8 点阵字形（非 ASCII 占位框）与贪心折行。ODF 像素版式、嵌入图片像素与字体轮廓仍待后续。
 - **示例与回归**：`pdf_demo` 增加内嵌 2×1 RGB 图像与裁剪蓝矩形断言（`pdf_image=ok`/`pdf_clip=ok`）；新增 `packages/lxui/examples/office_demo/` 与 `crates/lx/tests/lxui.rs::office_demo_rasterizes_ooxml_layouts`；`webp_demo` 增加 VP8 关键帧 550×368 尺寸断言；Linc 预览接线见 Linc 设计稿 §M6 第六批。
 
 ### 7.101 SVG 渐变/滤镜、PDF Form/渐变、Office ODF 与嵌入图片、WebP 动画首帧（2026-12-23）
@@ -1750,7 +1750,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 对照 cpui `ime.rs` 补齐自绘控件 IME 语义与候选锚点上报：
 
 - `Widget` 新增 `ime_enabled`（`.ime()` 显式启用并置可聚焦）与 `ime_caret`（`.ime_caret(rect)` 绝对逻辑坐标光标矩形）；文本输入控件默认启用；
-- `InputState` 新增帧结果字段 `ime_active`（当前聚焦控件是否可输入法）、`ime_area: Option<Rect>`（候选窗锚点，优先显式 caret，否则节点矩形；被裁剪祖先完全遮住时为 None，但 `ime_active` 保持 true）、`ime_text`/`ime_committed_owner`（`.ime()` 自绘控件本帧提交文本与归属）；
+- `InputState` 新增帧结果字段 `ime_active`（当前聚焦控件是否可输入法）、`ime_area: Rect?`（候选窗锚点，优先显式 caret，否则节点矩形；被裁剪祖先完全遮住时为 None，但 `ime_active` 保持 true）、`ime_text`/`ime_committed_owner`（`.ime()` 自绘控件本帧提交文本与归属）；
 - 聚焦画布：预编辑写入节点 `preedit` 供绘制；提交文本消费到 `ime_text` 不落到其他控件；编辑键由画布认领（`key_pressed` 不触发）；同控件再次点击清除预编辑；焦点移走取消预编辑并关闭 IME；
 - 新增示例 `packages/lxui/examples/stage8_ime`（`ime=ok`）与回归。
 
@@ -1763,7 +1763,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **hover 渐入动画**：`widget.lx` 新增 `span_hover_vals: Vec<f32>`（每帧 `walk_dispatch` 清空）；`dispatch.lx` 的 `walk_states` 改为接收 `&mut Widget`，对每个富文本片段以派生 id（`id.with_str("span").with_usize(si)`）调用 `anim_step(state, sid, 3u8, target, seconds)` 推进 0..1 过渡（非禁用且 `span_hover == Some(si)` 时 target=1.0）；`paint_rich_text` 新增 `span_hover_vals` 参数，Link 按 `hv` 插值前景色（混白 0.22）、`accent` 底色 alpha（0.12）与左右内边距（2.0*scale），Tag 按 `hv` 混白 0.12；`apply_states` 签名由 `&Widget` 改为 `&mut Widget`（同步 `stage8_states`/`stage8_selection_remaining`/`stage8_text_input_remaining` 示例）；
 - **禁用态链接不可达**：`widget.lx` 新增 `disabled: bool` 字段与链式 `disabled(on)`；`dispatch.lx` 禁用时清零节点 `hov/prs/prs_start/clk/mid/rel/foc` 与 `hovered/pressed/focused`，跳过整个富文本片段交互块与 `is_label` 选区，`collect_marks` 不把控件与 link/tag 加入焦点序列，Enter 因焦点不在链接上不被消费并透传应用；`accessibility.lx` 导出 `disabled` 且 `focusable=false`，`A11yAction::Click` 对禁用链接返回 false；`paint_rich_text` 禁用时 `hv=0`、不画 hover/pressed/focus 态；
 - 新增示例 `packages/lxui/examples/stage8_rich_text_gaps/`（4 行断言：`italic_face`、`cursor`、`hover_fade`、`disabled_links`）与 `crates/lx/tests/lxui.rs` 回归；
-- 踩坑：`match &Option<usize>` 的 `Some(v)` 中 `v` 已是 `usize`，不能写 `*v`（`LX0228`）；`Event::Move/Press/Release` 的 `time` 会写入 `state.time`，渐入测试需给事件传递增时间（`time: 0.06`），否则 `dt=0` 动画不走；`apply_states` 改 `&mut Widget` 后所有调用点需同步；
+- 踩坑：`match &usize?` 的 `Some(v)` 中 `v` 已是 `usize`，不能写 `*v`（`LX0228`）；`Event::Move/Press/Release` 的 `time` 会写入 `state.time`，渐入测试需给事件传递增时间（`time: 0.06`），否则 `dt=0` 动画不走；`apply_states` 改 `&mut Widget` 后所有调用点需同步；
 - 边界：独立斜体点阵仅覆盖 ASCII 可打印字符，非 ASCII 斜体仍走平台字形切变回退；`disabled` 目前主要约束富文本链接/标签与焦点收集，尚未扩展为所有控件类型的统一禁用绘制语义。
 
 
@@ -2070,7 +2070,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 对照 cpui `ui/color_picker.rs`（`AREA = (224, 140)`、`BAR = 10`、`KNOB = 8`、`SWATCH = 20`、`FLOAT_GAP = 4`、`Hsv::of`/`hsv()`/`key()`、`Hex` 大写 `#RRGGBB` 与带透明度的 `#RRGGBBAA`、`parse` 支持 3/6/8 位）与集成测试 `color_picker.rs`（7 个测试：`opening_changes_nothing` / `a_hex_code_typed_into_the_field_sets_the_color` / `a_press_in_the_area_sets_saturation_and_brightness` / `escape_closes_the_panel` / `the_area_and_the_hue_bar_are_sliders_moved_by_arrows` / `a_preset_is_a_button_chosen_with_the_keyboard` / `the_opacity_bar_steps_by_a_percent`；单元测试 `colors_survive_the_trip_through_hue_saturation_and_brightness` 与 `hex_codes_are_read_in_three_six_and_eight_digits`），新增 `packages/lxui/color_picker.lx`：
 
-- **常量与纯函数**：`color_picker_float_gap() = 4`、`color_picker_panel_pad() = 13`、`color_picker_area_w() = 224`、`color_picker_area_h() = 140`、`color_picker_bar() = 10`、`color_picker_knob() = 8`、`color_picker_swatch() = 20`；`Rgba`/`Hsv`/`ParsedHex` 拷贝结构；`color_byte(c)`、`rgb_key(r,g,b)`、`hsv_to_rgb(h,s,v)`、`rgb_to_hsv(r,g,b)`、`format_hex_rgb`/`format_hex_rgba`（大写）、`parse_hex(text)`（`RGB`/`RRGGBB`/`RRGGBBAA`，可带 `#` 与空白，8 位才带透明度，非法返回 `Option::None`）；
+- **常量与纯函数**：`color_picker_float_gap() = 4`、`color_picker_panel_pad() = 13`、`color_picker_area_w() = 224`、`color_picker_area_h() = 140`、`color_picker_bar() = 10`、`color_picker_knob() = 8`、`color_picker_swatch() = 20`；`Rgba`/`Hsv`/`ParsedHex` 拷贝结构；`color_byte(c)`、`rgb_key(r,g,b)`、`hsv_to_rgb(h,s,v)`、`rgb_to_hsv(r,g,b)`、`format_hex_rgb`/`format_hex_rgba`（大写）、`parse_hex(text)`（`RGB`/`RRGGBB`/`RRGGBBAA`，可带 `#` 与空白，8 位才带透明度，非法返回 `None`）；
 - **状态与配置**：`new_color_picker_state(rgb)` 初始不透明且 HSV 由颜色算出；`set_alpha(on)` 启用透明度条与 8 位按钮 hex；`add_preset(rgb)`/`preset_count()`/`preset_color(i)`/`preset_name(i)`；`set_color(rgb)`/`set_color_rgba(r,g,b,a)` 外部改色并重置 HSV（非输入中时刷新输入框）；`color_key()`/`rgba()`/`alpha_value()`/`hex_code()`；
 - **开合与变化计数**：`open_panel()`/`close_panel()`/`click_button()`/`escape()`/`is_open()`；打开与 Escape 都不改色且 `changed()` 为 false；`changed()` 仅在选中且颜色（含透明度字节）真的变化时为 true，`changes()` 累计变化次数；
 - **区域与滑块**：`panel_x() = 13`、`panel_y() = 17`；`click_area(x, y, w, h)` 取 `s = clamp(x/w)`、`v = clamp(1 - y/h)`；`click_hue(at, w)` 取 `at/w * 360`；`click_opacity(at, w)` 取 `at/w`；`area_value()` 形如 `"84%, 92%"`，`saturation_percent()`/`brightness_percent()` 四舍五入；`hue_value()`/`hue_max() = 360`、`opacity_value()`/`opacity_max() = 100`；
@@ -2100,7 +2100,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 
 - **常量**：`reveal_duration() = 0.15`（秒）；
 - **焦点归还栈**：`new_focus_return_state()`；`add_control(name, layer_key)`（空串为背景）与 `remove_control(name)`（触发器被拿掉，若正聚焦则清空）；`has_control(name)`、`layer_of(name)`；`focus(name)`/`focused()`；`open_layer(key, opener, restore)`、`is_open(key)`、`layer_count()`、`top_key()`；`close_layer(key)` 弹出该层及其上嵌套层，焦点在被关层内时按 `restore` 且触发器仍在则归还触发器、否则清空，焦点在外部则保留；`escape()` 只关最上层；`click_scrim()` 同样关闭并归还；
-- **展开区域**：`new_reveal_state(motion)`；`set_trigger(name)`/`remove_trigger()`、`add_outside(name)`、`add_inside(name)`、`set_restore(on)`；`set_open(open)` 关闭时处理内部焦点（`restore` 且触发器存在归还触发器，否则清空；外部焦点保留；无动效立即把进度置 0/1）；`advance(dt)` 有动效时按比例逼近目标（淡出中重开从当前进度继续，单步 ≥ 时长直接到位）；`frame()` 绘制时 `builds++`，`settle()` 推进到结束并构建一帧；`shown()` 完全隐藏返回 `Option::None`；`is_drawn()`/`is_inert()`（绘制中且已关闭）；`builds()`/`clicks()`；
+- **展开区域**：`new_reveal_state(motion)`；`set_trigger(name)`/`remove_trigger()`、`add_outside(name)`、`add_inside(name)`、`set_restore(on)`；`set_open(open)` 关闭时处理内部焦点（`restore` 且触发器存在归还触发器，否则清空；外部焦点保留；无动效立即把进度置 0/1）；`advance(dt)` 有动效时按比例逼近目标（淡出中重开从当前进度继续，单步 ≥ 时长直接到位）；`frame()` 绘制时 `builds++`，`settle()` 推进到结束并构建一帧；`shown()` 完全隐藏返回 `None`；`is_drawn()`/`is_inert()`（绘制中且已关闭）；`builds()`/`clicks()`；
 - **惰性与可达性**：`focus(name)`/`click(name)`/`a11y_click(name)` 对内部控件在关闭时（含淡出惰性）一律不可达，`click` 仅打开时计数内部点击；`tab()` 在触发器 → 外部控件 →（打开时）内部控件间循环，惰性时跳过内部；
 - **验证**：新增示例 `packages/lxui/examples/stage8_focus_return/`（`focus_return=ok`，覆盖八组断言：选择列表 Escape 归还、弹出框归还、对话框 Escape/按钮/遮罩三种关闭归还、触发器移除后清空、警告框与抽屉归还、嵌套弹出层逐层关闭、展开淡出惰性与续进度与隐藏不构建、还原焦点规则与无动效立即关闭）与 `crates/lx/tests/lxui.rs::stage8_focus_return_ports_cpui_focus_return_assertions` 回归；
 - 边界：本模块为纯状态机（与 `modal_focus.lx` 同层），不依赖 `Widget`/`paint`；淡出绘制、透明度与真实动画曲线、无障碍树节点移除留待后续批次。
@@ -2113,7 +2113,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **模式与配置**：`ScrollbarMode::{Hover, Scroll, Auto, Never}`；`new_scrollbar_state(mode, viewport_w, viewport_h, content_h)`；`set_gutter(on)`/`has_gutter()`/`content_width()`（gutter 时 `viewport_w - 14`）；`set_snapping(on)`/`snaps()`/`set_row_height(h)`；
 - **显隐与抓取**：`pointer_move(x, y)`/`pointer_leave()`/`pointer_over()`/`at_edge()`；`is_shown()`——Hover 在区域内或进入后 1 秒内显示；Scroll 贴边或滚动后 0.9 秒内显示；Auto 内容高于视口常显；Never 从不显示；`hover_changed()`/`clear_hover_changed()` 在贴边/离开变化时置真；`press(x, y)` 仅在显示中且落在右侧 14px 条上返回 true 并置 `is_dragging()`，`release()` 松开；
 - **滚动与吸附**：`scroll_event(dy, dt, touch)` 更新偏移（不小于 0）、刷新滚动显示期限、记录触摸速度并安排吸附；`set_offset(v)` 由代码设置偏移并取消吸附与甩动；`release_touch()` 有正速度即开始惯性；`advance(dt)` 推进惯性（每帧衰减 0.95，低于 20px/s 停止）并在停止 0.3 秒后吸附——普通滚动四舍五入到最近行，甩动向上取整到下一行（绝不后退）；`offset()`/`is_flinging()`；
-- **滚动区域**：`ScrollAreaState`/`Viewport`；`new_scroll_area_state(w, h)`；`set_offset(v)`/`offset()`；`set_window(w, h)`/`resize(w, h)` 使视口按窗口裁剪而 frame 不变；`frame_w()`/`frame_h()`；`content_y(base)` 给出内容与 overlay 滚动后的位置；`hide()`/`is_present()`；`viewport()` 在区域消失后返回 `Option::None`；
+- **滚动区域**：`ScrollAreaState`/`Viewport`；`new_scroll_area_state(w, h)`；`set_offset(v)`/`offset()`；`set_window(w, h)`/`resize(w, h)` 使视口按窗口裁剪而 frame 不变；`frame_w()`/`frame_h()`；`content_y(base)` 给出内容与 overlay 滚动后的位置；`hide()`/`is_present()`；`viewport()` 在区域消失后返回 `None`；
 - **验证**：新增示例 `packages/lxui/examples/stage8_scrollbars/`（`scrollbars=ok`，覆盖六组断言：Hover 悬停与离开保留、Scroll 滚动保留与贴边变化与抓取、Auto 常显与 Never 不抓取但滚轮滚动及视口裁剪、gutter 预留与显隐不移动、吸附等待与代码偏移保持与甩动单调落到行上、换行区域偏移与 overlay 跟随及隐藏后 None）与 `crates/lx/tests/lxui.rs::stage8_scrollbars_ports_cpui_scrollbars_assertions` 回归；
 - 边界：本模块为纯状态机（与 `stick_to_end.lx` 同层），不依赖 `Widget`/`paint`；滚动条绘制、滑块拖拽位置映射、平台滚轮/触控板事件与真实布局换行留待后续批次。
 
@@ -2280,7 +2280,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **标题栏**：`TitleBarState`（`new_title_bar_state`：内边距 78/12/28、按钮 Sidebar 位于 x 78..150；`title_bar_widget_at` 按钮占位空白不占、`press_at`/`move_to` 空白处移动超过 2px 请求拖动一次、按钮保留拖动、`release`/`click_at` 按钮计点击且 400ms 内空白双击请求双击一次、`secondary_click_at` 空白显示窗口菜单按钮不显示、`set_disabled` 禁用后不处理双击与拖动、`advance` 推进时间、`frame` 派发一次性请求）；
 - **主体拖动**：`BodyDragState`（`new_body_drag_state`、`press_at`/`move_to` 2px 内不算拖动、超过 2px 请求拖动一次且松开不算点击、`release`/`frame`/`secondary_click_at` 右键归主体且无窗口菜单）；
 - **标题栏按钮**：`WindowButtonsState`（`new_window_buttons_state` 默认聚焦未最大化、`host_set_maximized`/`host_set_focused`、`maximize_label` 在 `"Maximize"`/`"Restore"` 间切换、`maximize_button_x`/`y` 与 Snap Layout 位置一致、`click_maximize`/`click_minimize`、`frame` 输出一次性请求）；
-- **装饰请求**：`DecorationState`（`new_decoration_state`、`set_decorations` 同帧多次设置取末次、`frame` 输出 `Option<bool>`、`last`）；
+- **装饰请求**：`DecorationState`（`new_decoration_state`、`set_decorations` 同帧多次设置取末次、`frame` 输出 `bool?`、`last`）；
 - **验证**：新增示例 `packages/lxui/examples/stage8_window_flow/`（`window_flow=ok`，覆盖 11 组断言）与 `crates/lx/tests/lxui.rs::stage8_window_flow_ports_cpui_windows_assertions` 回归；
 - 边界：本模块为纯状态机，不依赖 `Widget`/`paint`；真实窗口层与平台标题栏接入留待后续批次。
 

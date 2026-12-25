@@ -213,7 +213,7 @@ fn reuse_path_matches_full_prelude_byte_for_byte() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 复用路径的两条边界：块内重定义软内建 `enum Option<T>`（用户定义优先，不能撞
+/// 复用路径的两条边界：块内重定义软内建 `enum Timeout`（用户定义优先，不能撞
 /// LX0231）；块自带 `mod core { … }` 时必须回退旧拼接路径。两者都要与全量一致。
 #[test]
 fn reuse_handles_soft_builtin_and_mod_core_block() {
@@ -228,16 +228,14 @@ fn main() {
 ```
 
 ```lx
-enum Option<T> {
-    None,
-    Some(T),
+enum Timeout {
+    Done,
 }
 
 fn main() {
-    let a: Option<i32> = Option::Some(3)
+    let a: Timeout = Timeout::Done
     match a {
-        Option::Some(x) => println(x),
-        Option::None => println(0),
+        Timeout::Done => println(1),
     }
 }
 ```

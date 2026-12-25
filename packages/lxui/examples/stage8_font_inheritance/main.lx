@@ -31,7 +31,7 @@ fn text_in(style: Style): Widget {
 
 fn rich_node(style: Style): Widget {
     let mut sp: Vec<lxui::widget::TextSpan> = Vec::new()
-    sp.push(lxui::widget::TextSpan { text: "Total", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: lxui::widget::SpanKind::Text })
+    sp.push(lxui::widget::TextSpan { text: "Total", color: Color::black(), bold: false, underline: false, background: None, italic: false, strike: false, kind: lxui::widget::SpanKind::Text })
     return wrap(style, Widget::rich_spans(sp, 20.0f32, false, 0u32))
 }
 

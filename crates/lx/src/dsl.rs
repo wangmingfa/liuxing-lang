@@ -1907,18 +1907,10 @@ fn convert_bare_bool(cx: &mut UiCtx, ty: &Option<Type>, attr: &str, span: Span) 
         );
         return unit_expr(span);
     };
-    let (inner, wrap_opt) = match option_inner(ty) {
-        Some(inner) => (inner, true),
-        None => (ty, false),
-    };
+    let inner = option_inner(ty).unwrap_or(ty);
     if is_bool_ty(inner) {
-        let e = Expr::new(ExprKind::Bool(true), span);
-        if wrap_opt {
-            let ispan = Span::new(span.end, span.end);
-            variant_call(&["Option", "Some"], vec![e], ispan)
-        } else {
-            e
-        }
+        // 可选 `Option<bool>` 只生成 `true`，由 sema 提升成 `Some(true)`。
+        Expr::new(ExprKind::Bool(true), span)
     } else {
         cx.err_at(
             "LX0351",
@@ -1945,9 +1937,9 @@ fn convert_value(
         return segs_str_expr(segs, span);
     };
     if let Some(inner) = option_inner(ty) {
-        let v = convert_value(cx, segs, &Some(inner.clone()), owner_mod, span, attr);
-        let ispan = Span::new(span.end, span.end);
-        return variant_call(&["Option", "Some"], vec![v], ispan);
+        // 可选类型不再由 DSL 自动包 `Some`：按内层类型转换值，交给 sema 在
+        // 期望类型 `T?` 处做单层提升（值本身已是 `T?` 时原样透传）。
+        return convert_value(cx, segs, &Some(inner.clone()), owner_mod, span, attr);
     }
     match ty {
         Type::Ref { mutable, inner } if is_str_ty(inner) => {

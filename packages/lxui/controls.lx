@@ -74,7 +74,7 @@ fn f64_text(v: f64): str {
     return out
 }
 
-fn parse_f64(s: str): Option<f64> {
+fn parse_f64(s: str): f64? {
     let mut i = 0i64
     let mut neg = false
     let mut seen_digit = false
@@ -104,13 +104,13 @@ fn parse_f64(s: str): Option<f64> {
         i = i + 1i64
     }
     if bad || !seen_digit {
-        return Option::None
+        return None
     }
     let mut v = whole + frac
     if neg {
         v = -v
     }
-    return Option::Some(v)
+    return Some(v)
 }
 
 /// 开关（扩大命中区但不拉伸轨道）。
@@ -696,11 +696,11 @@ impl TableState {
         return self.tooltip_visible
     }
 
-    fn tooltip_text(&self): Option<str> {
+    fn tooltip_text(&self): str? {
         if !self.tooltip_visible {
-            return Option::None
+            return None
         }
-        return Option::Some(self.tooltip_text)
+        return Some(self.tooltip_text)
     }
 }
 
@@ -919,7 +919,7 @@ impl ControlsPage {
         return self.table.tooltip_visible()
     }
 
-    fn tooltip_text(&self): Option<str> {
+    fn tooltip_text(&self): str? {
         return self.table.tooltip_text()
     }
 }

@@ -131,45 +131,45 @@ fn hex_pair(hi: u8, lo: u8): i32 {
 }
 
 /// 从快照文本解码位图；格式不符给 `None`。
-pub fn decode_snapshot(text: str): Option<Bitmap> {
+pub fn decode_snapshot(text: str): Bitmap? {
     let lines = text.split("\n").collect()
     if lines.len() < 3 {
-        return Option::None
+        return None
     }
     if lines[0] != "LXSNAP 1" {
-        return Option::None
+        return None
     }
     let dims = lines[1].split(" ").collect()
     if dims.len() != 2 {
-        return Option::None
+        return None
     }
     let ws = dims[0]
     let hs = dims[1]
     let mut w: i32 = -1
     let mut h: i32 = -1
     match ws.to_i64() {
-        Option::Some(v) => {
+        Some(v) => {
             w = v as i32
         }
-        Option::None => {
-            return Option::None
+        None => {
+            return None
         }
     }
     match hs.to_i64() {
-        Option::Some(v) => {
+        Some(v) => {
             h = v as i32
         }
-        Option::None => {
-            return Option::None
+        None => {
+            return None
         }
     }
     if w < 0 || h < 0 {
-        return Option::None
+        return None
     }
     let mut bmp = Bitmap::new(w, h)
     let total = (w as i64) * (h as i64)
     if total == 0 {
-        return Option::Some(bmp)
+        return Some(bmp)
     }
     let runs = lines[2].split(",").collect()
     let mut idx: i64 = 0
@@ -180,30 +180,30 @@ pub fn decode_snapshot(text: str): Option<Bitmap> {
         let mut hex_s = ""
         let mut split_ok = false
         match r.split_once("x") {
-            Option::Some(p) => {
+            Some(p) => {
                 cnt_s = p.0
                 hex_s = p.1
                 split_ok = true
             }
-            Option::None => {}
+            None => {}
         }
         if !split_ok {
-            return Option::None
+            return None
         }
         let mut count: i64 = 0
         match cnt_s.to_i64() {
-            Option::Some(v) => {
+            Some(v) => {
                 count = v
             }
-            Option::None => {
-                return Option::None
+            None => {
+                return None
             }
         }
         if count <= 0 {
-            return Option::None
+            return None
         }
         if hex_s.len() != 8 {
-            return Option::None
+            return None
         }
         let bs = hex_s.to_bytes()
         let rv = hex_pair(bs[0], bs[1])
@@ -211,12 +211,12 @@ pub fn decode_snapshot(text: str): Option<Bitmap> {
         let bv = hex_pair(bs[4], bs[5])
         let av = hex_pair(bs[6], bs[7])
         if rv < 0 || gv < 0 || bv < 0 || av < 0 {
-            return Option::None
+            return None
         }
         let mut k: i64 = 0
         while k < count {
             if idx >= total {
-                return Option::None
+                return None
             }
             let x = (idx % (w as i64)) as i32
             let y = (idx / (w as i64)) as i32
@@ -227,9 +227,9 @@ pub fn decode_snapshot(text: str): Option<Bitmap> {
         i = i + 1
     }
     if idx != total {
-        return Option::None
+        return None
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }
 
 fn channel_delta(a: u8, b: u8): u32 {
@@ -313,13 +313,13 @@ pub fn write_snapshot(path: str, bmp: &Bitmap): bool {
 }
 
 /// 读快照文件并解码；文件缺失或格式不符给 `None`。
-pub fn read_snapshot(path: str): Option<Bitmap> {
+pub fn read_snapshot(path: str): Bitmap? {
     match read_file(path) {
         Result::Ok(text) => {
             return decode_snapshot(text)
         }
         Result::Err(_) => {
-            return Option::None
+            return None
         }
     }
 }
@@ -341,14 +341,14 @@ pub fn check_snapshot(path: str, bmp: &Bitmap): SnapshotCheck {
     match read_file(path) {
         Result::Ok(text) => {
             match decode_snapshot(text) {
-                Option::Some(old) => {
+                Some(old) => {
                     let d = diff_bitmaps(&old, bmp)
                     if d.same {
                         return SnapshotCheck::Match
                     }
                     return SnapshotCheck::Mismatch { diff: d }
                 }
-                Option::None => {
+                None => {
                     let n = if bmp.width * bmp.height > 0 { (bmp.width * bmp.height) as usize } else { 0 }
                     let d = SnapshotDiff {
                         same: false,

@@ -311,7 +311,7 @@ static inline int64_t lx_bb_i64(int64_t v) {
 - 模块路径 `core::bench`（文件 `core/bench.lx`，改完按约定 `touch crates/lx/src/module.rs` 重新嵌入）。
 - 结构：
   - `pub struct Bench`（字段私有）：`rows: Vec<...>`、`samples: usize`、`warmup_ms: i64`、`sample_ms: i64`、
-    `overhead_ns: f64`、`report_path: Option<str>`、`reported: bool`。
+    `overhead_ns: f64`、`report_path: str?`、`reported: bool`。
   - `pub struct Stats`（字段 `pub`，见 §4.3）。
   - 内部工具：`now_ns()` 包装 `monotonic_ns()`；`calibrate`、`measure_samples`、`stats_from_samples`、
     `fmt_ns(f64): str`、JSON 行拼装（名字按 JSON 字符串转义，`core::json` 可用则复用之）。

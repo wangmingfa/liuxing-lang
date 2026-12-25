@@ -4,7 +4,7 @@
 
 # 退出码：1
 <<< lx0343_missing_required.lx >>>
-error[LX0343]: 只有命名形参（`name~: T`）才能带默认值；请写成 `name~: T = 默认值`
+error[LX0343]: 只有命名形参（`name~: T`）或可选命名参数（`name?: T`）才能带默认值
  --> <FILE>:2:14
   |
 2 | fn f(x: i32, y: i32 = 2): i32 { x + y }

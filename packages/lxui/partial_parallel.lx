@@ -424,11 +424,11 @@ impl PartialSceneState {
         self.has_damage_rect = false
         self.damage_rect = Rect::zero()
         match bitmap_damage_rect(&self.prev, &partial) {
-            Option::Some(r) => {
+            Some(r) => {
                 self.has_damage_rect = true
                 self.damage_rect = r
             }
-            Option::None => {}
+            None => {}
         }
         self.prev = partial
         self.cur = full_bmp

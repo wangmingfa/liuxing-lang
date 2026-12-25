@@ -18,17 +18,17 @@ fn approx(a: f64, b: f64): bool {
 
 fn get_f64(j: &Json, key: str): f64 {
     match j.get(key) {
-        Option::Some(v) => {
+        Some(v) => {
             match v.as_f64() {
-                Option::Some(x) => {
+                Some(x) => {
                     return x
                 }
-                Option::None => {
+                None => {
                     assert(false)
                 }
             }
         }
-        Option::None => {
+        None => {
             assert(false)
         }
     }
@@ -37,17 +37,17 @@ fn get_f64(j: &Json, key: str): f64 {
 
 fn get_i64(j: &Json, key: str): i64 {
     match j.get(key) {
-        Option::Some(v) => {
+        Some(v) => {
             match v.as_i64() {
-                Option::Some(x) => {
+                Some(x) => {
                     return x
                 }
-                Option::None => {
+                None => {
                     assert(false)
                 }
             }
         }
-        Option::None => {
+        None => {
             assert(false)
         }
     }
@@ -56,17 +56,17 @@ fn get_i64(j: &Json, key: str): i64 {
 
 fn get_str(j: &Json, key: str): str {
     match j.get(key) {
-        Option::Some(v) => {
+        Some(v) => {
             match v.as_str() {
-                Option::Some(x) => {
+                Some(x) => {
                     return x
                 }
-                Option::None => {
+                None => {
                     assert(false)
                 }
             }
         }
-        Option::None => {
+        None => {
             assert(false)
         }
     }
@@ -196,8 +196,8 @@ fn bench_report_jsonl_rows_and_fields() {
     assert(get_f64(&r0, "mad_ns") >= 0.0)
     // 没有吞吐/分配测量时，不写对应字段（as_f64 得 None）
     match r0.get("throughput_unit") {
-        Option::Some(_) => assert(false),
-        Option::None => {}
+        Some(_) => assert(false),
+        None => {}
     }
     let r1 = parse_line(lines[1])
     assert(get_str(&r1, "throughput_unit") == "MiB/s")
@@ -246,8 +246,8 @@ fn bench_allocs_counts_iteration_allocations() {
         assert(a1 <= 0.0)
     } else {
         match r0.get("allocs_per_iter") {
-            Option::Some(_) => assert(false),
-            Option::None => {}
+            Some(_) => assert(false),
+            None => {}
         }
     }
 }

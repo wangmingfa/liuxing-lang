@@ -54,13 +54,13 @@ S5 有个坑：基线是用 `module::expand_core_only()` 生成的「与拼接�
 ```rust
 pub(crate) const MIN_UNITS: usize = 8;              // md 可查块数 + 非 core 的 .lx 文件数
 static ELIGIBLE: AtomicBool = AtomicBool::new(false);
-static ENV: OnceLock<Option<Arc<sema::PreludeEnv>>> = OnceLock::new();
+static ENV: OnceLock<Arc<sema::PreludeEnv>?> = OnceLock::new();
 static CORE_TOKENS: OnceLock<usize> = OnceLock::new();
 
 pub(crate) fn configure(units: usize);              // check() 入口按本次要查的单位数配置
 pub(crate) fn full_requested() -> bool;             // LX_FULL_PRELUDE（兼容旧 LX_DOC_FULL_PRELUDE）
 pub(crate) fn reuse_enabled() -> bool;              // LX_PRELUDE_REUSE（兼容旧 LX_DOC_PRELUDE_REUSE），未设则看阈值
-pub(crate) fn baseline() -> Option<Arc<sema::PreludeEnv>>;  // = 非 full 且 enabled
+pub(crate) fn baseline() -> Arc<sema::PreludeEnv>?;  // = 非 full 且 enabled
 pub(crate) fn core_token_count() -> usize;          // 基线记号数（已去掉 Eof），给 --verbose 对齐
 ```
 

@@ -63,16 +63,16 @@ fn main() {
     match obj {
         Result::Ok(v) => {
             match v.get("k") {
-                Option::Some(x) => println(stringify(x)),
-                Option::None => println("missing"),
+                Some(x) => println(stringify(x)),
+                None => println("missing"),
             }
             match v.get("z") {
-                Option::Some(x) => println(x.is_null()),
-                Option::None => println("missing"),
+                Some(x) => println(x.is_null()),
+                None => println("missing"),
             }
             match v.get("nope") {
-                Option::Some(_) => println("bad"),
-                Option::None => println("none"),
+                Some(_) => println("bad"),
+                None => println("none"),
             }
             println(stringify(&v))
         },
@@ -107,43 +107,43 @@ fn main() {
     // 7. 读取辅助：at / len / as_bool / as_str
     let arr: Json = [true, "hi", { "k": 1 }, []]
     match arr.at(0) {
-        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
-        Option::None => println("missing"),
+        Some(v) => println(v.as_bool().unwrap_or(false)),
+        None => println("missing"),
     }
     match arr.at(1) {
-        Option::Some(v) => println(v.as_str().unwrap_or("")),
-        Option::None => println("missing"),
+        Some(v) => println(v.as_str().unwrap_or("")),
+        None => println("missing"),
     }
     match arr.at(99) {
-        Option::Some(_) => println("bad"),
-        Option::None => println("none"),
+        Some(_) => println("bad"),
+        None => println("none"),
     }
     match arr.at(2) {
-        Option::Some(v) => match v.get("k") {
-            Option::Some(n) => println(n.as_i64().unwrap_or(0)),
-            Option::None => println("missing"),
+        Some(v) => match v.get("k") {
+            Some(n) => println(n.as_i64().unwrap_or(0)),
+            None => println("missing"),
         },
-        Option::None => println("missing"),
+        None => println("missing"),
     }
     match arr.len() {
-        Option::Some(n) => println(n),
-        Option::None => println("none"),
+        Some(n) => println(n),
+        None => println("none"),
     }
     println(arr.as_bool().is_none())
     let record: Json = { "name": "lx", "flag": true, "n": 3 }
     println(record.len().unwrap_or(0))
     println(record.as_bool().is_none())
     match record.as_str() {
-        Option::Some(s) => println(s),
-        Option::None => println("none"),
+        Some(s) => println(s),
+        None => println("none"),
     }
     match record.get("name") {
-        Option::Some(v) => println(v.as_str().unwrap_or("")),
-        Option::None => println("missing"),
+        Some(v) => println(v.as_str().unwrap_or("")),
+        None => println("missing"),
     }
     match record.get("flag") {
-        Option::Some(v) => println(v.as_bool().unwrap_or(false)),
-        Option::None => println("missing"),
+        Some(v) => println(v.as_bool().unwrap_or(false)),
+        None => println("missing"),
     }
 
     // 8. eq 深比较（对象忽略键序，重复键按次数配对；数字按数值，1 == 1.0）

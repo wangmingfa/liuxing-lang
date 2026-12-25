@@ -388,11 +388,11 @@ pub fn has_icon(name: str): bool {
 }
 
 /// 取图标子路径表；未知名字返回 `None`。
-pub fn icon_paths(name: str): Option<Vec<IconPath>> {
+pub fn icon_paths(name: str): Vec<IconPath>? {
     return icon_paths_cpui1(name)
 }
 
-fn icon_paths_cpui1(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui1(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "alarm_clock" {
         add(&mut paths, mk_path(&[19.5f32, 13.0f32, 19.356f32, 14.463f32, 18.929f32, 15.87f32, 18.236f32, 17.167f32, 17.303f32, 18.303f32, 16.167f32, 19.236f32, 14.87f32, 19.929f32, 13.463f32, 20.356f32, 12.0f32, 20.5f32, 10.537f32, 20.356f32, 9.13f32, 19.929f32, 7.833f32, 19.236f32, 6.697f32, 18.303f32, 5.764f32, 17.167f32, 5.071f32, 15.87f32, 4.644f32, 14.463f32, 4.5f32, 13.0f32, 4.644f32, 11.537f32, 5.071f32, 10.13f32, 5.764f32, 8.833f32, 6.697f32, 7.697f32, 7.833f32, 6.764f32, 9.13f32, 6.071f32, 10.537f32, 5.644f32, 12.0f32, 5.5f32, 13.463f32, 5.644f32, 14.87f32, 6.071f32, 16.167f32, 6.764f32, 17.303f32, 7.697f32, 18.236f32, 8.833f32, 18.929f32, 10.13f32, 19.356f32, 11.537f32][..], true))
@@ -733,10 +733,10 @@ fn icon_paths_cpui1(name: str): Option<Vec<IconPath>> {
     } else {
         return icon_paths_cpui2(name)
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
-fn icon_paths_cpui2(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui2(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "coffee" {
         add(&mut paths, mk_path(&[3.643f32, 10.714f32, 16.5f32, 10.714f32][..], false))
@@ -1237,10 +1237,10 @@ fn icon_paths_cpui2(name: str): Option<Vec<IconPath>> {
     } else {
         return icon_paths_cpui3(name)
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
-fn icon_paths_cpui3(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui3(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "file_test" {
         add(&mut paths, mk_path(&[4.875f32, 7.5f32, 4.892f32, 7.108f32, 4.943f32, 6.719f32, 5.028f32, 6.335f32, 5.146f32, 5.961f32, 5.297f32, 5.598f32, 5.478f32, 5.25f32, 5.689f32, 4.919f32, 5.928f32, 4.607f32, 6.193f32, 4.318f32, 6.482f32, 4.053f32, 6.794f32, 3.814f32, 7.125f32, 3.603f32, 7.473f32, 3.422f32, 7.836f32, 3.271f32, 8.21f32, 3.153f32, 8.594f32, 3.068f32, 8.983f32, 3.017f32, 9.375f32, 3.0f32][..], false))
@@ -1702,10 +1702,10 @@ fn icon_paths_cpui3(name: str): Option<Vec<IconPath>> {
     } else {
         return icon_paths_cpui4(name)
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
-fn icon_paths_cpui4(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui4(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "leaf" {
         add(&mut paths, mk_path(&[6.005f32, 18.007f32, 5.861f32, 17.005f32, 5.802f32, 15.995f32, 5.828f32, 14.983f32, 5.939f32, 13.977f32, 6.135f32, 12.984f32, 6.414f32, 12.01f32, 6.774f32, 11.064f32, 7.212f32, 10.152f32, 7.726f32, 9.28f32, 8.311f32, 8.454f32, 8.964f32, 7.68f32, 9.68f32, 6.964f32, 10.454f32, 6.311f32, 11.28f32, 5.726f32, 12.152f32, 5.212f32, 13.064f32, 4.774f32, 14.01f32, 4.414f32, 14.984f32, 4.135f32, 15.977f32, 3.939f32, 16.983f32, 3.828f32, 17.995f32, 3.802f32, 19.005f32, 3.861f32, 20.007f32, 4.005f32][..], false))
@@ -2120,10 +2120,10 @@ fn icon_paths_cpui4(name: str): Option<Vec<IconPath>> {
     } else {
         return icon_paths_cpui5(name)
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
-fn icon_paths_cpui5(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui5(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "printer" {
         add(&mut paths, mk_path(&[7.0f32, 8.0f32, 7.0f32, 4.0f32, 17.0f32, 4.0f32, 17.0f32, 8.0f32][..], false))
@@ -2492,10 +2492,10 @@ fn icon_paths_cpui5(name: str): Option<Vec<IconPath>> {
     } else {
         return icon_paths_cpui6(name)
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
-fn icon_paths_cpui6(name: str): Option<Vec<IconPath>> {
+fn icon_paths_cpui6(name: str): Vec<IconPath>? {
     let mut paths: Vec<IconPath> = Vec::new()
     if name == "text" {
         add(&mut paths, mk_path(&[3.757f32, 5.659f32, 20.243f32, 5.659f32][..], false))
@@ -2831,9 +2831,9 @@ fn icon_paths_cpui6(name: str): Option<Vec<IconPath>> {
         add(&mut paths, mk_path(&[20.0f32, 15.0f32, 15.0f32, 15.0f32, 15.0f32, 20.0f32][..], false))
         add(&mut paths, mk_path(&[9.0f32, 20.0f32, 9.0f32, 15.0f32, 4.0f32, 15.0f32][..], false))
     } else {
-        return Option::None
+        return None
     }
-    return Option::Some(paths)
+    return Some(paths)
 }
 
 fn stroke_path(bmp: &mut Bitmap, rect: &Rect, pts: &Vec<f32>, closed: bool, s: f32, sw: f32, color: Color) {
@@ -3082,11 +3082,11 @@ fn rasterize_icon_mask(name: str, bucket: i32): i64 {
     let mut paths: Vec<IconPath> = Vec::new()
     let mut found = false
     match icon_paths(name) {
-        Option::Some(p) => {
+        Some(p) => {
             paths = p
             found = true
         }
-        Option::None => {}
+        None => {}
     }
     if !found {
         return -1
@@ -3233,11 +3233,11 @@ pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool 
     let mut paths: Vec<IconPath> = Vec::new()
     let mut found = false
     match icon_paths(name) {
-        Option::Some(p) => {
+        Some(p) => {
             paths = p
             found = true
         }
-        Option::None => {}
+        None => {}
     }
     if !found {
         return false

@@ -192,7 +192,7 @@ let tport = tls_listener.local_port()?
 | `pub version: str` | `HTTP/1.1` 或 `HTTP/1.0` |
 | `pub headers: Vec<(str, str)>` | 头名/值（值已 trim），保留原始大小写与顺序 |
 | `pub body: Vec<u8>` | 已解定界的请求体字节（chunked 已解码） |
-| `header(name): Option<str>` | ASCII 大小写不敏感，返回第一个匹配头 |
+| `header(name): str?` | ASCII 大小写不敏感，返回第一个匹配头 |
 | `text(): str` | 请求体按 UTF-8 解码，非法字节替换 U+FFFD |
 | `keep_alive(): bool` | 本连接在该请求后是否保持 keep-alive |
 
@@ -202,8 +202,8 @@ let tport = tls_listener.local_port()?
 let rr = conn.recv_request().await
 let rv = rr?
 let req: HttpServerRequest = match rv {
-    Option::Some(x) => x,
-    Option::None => {
+    Some(x) => x,
+    None => {
         // 对端正常断开，或上一条响应声明了 Connection: close
         let qr = conn.quiesce().await
         qr?
@@ -221,7 +221,7 @@ sr?
 
 | 方法 | 返回 | 语义 |
 | --- | --- | --- |
-| `recv_request().await` | `Result<Option<HttpServerRequest>, str>` | `Ok(None)` = 对端正常断开或上一条响应要求关闭；读到请求后置“待响应”状态 |
+| `recv_request().await` | `Result<HttpServerRequest?, str>` | `Ok(None)` = 对端正常断开或上一条响应要求关闭；读到请求后置“待响应”状态 |
 | `send_response(&resp).await` | `Result<(), str>` | 自动补 `Content-Length`/`Connection`；必须对应一条已读请求，否则 `HttpServerConn: 当前没有待响应的请求` |
 | `quiesce().await` | `Result<(), str>` | 异步半关闭写方向并标记完成；幂等 |
 | `close()` | `Result<(), str>` | 同步幂等关闭；未 quiesce 返回 `HttpServerConn: 未完成 quiesce` |
@@ -282,7 +282,7 @@ r3.set_body("text/plain; charset=utf-8", &body[..])
   `let x = conn.recv_request().await` 后另起 `match`，不要写
   `match conn.recv_request().await { ... }` 或把 `.await` 放进 `if`/`while`/`match`；
 - `match` 臂里若需要早退，用块臂 `=> { return ... }`；
-- async 函数内多个 `match` 尽量用不同的 `Option::Some(x1)` / `Result::Err(e1)` 绑定名
+- async 函数内多个 `match` 尽量用不同的 `Some(x1)` / `Result::Err(e1)` 绑定名
   （避免 codegen 重复成员限制）；
 - 普通 `&mut` 局部变量调用 `async fn f(&mut T)` 时传 `&mut conn` 可多次调用；把
   `&mut` 形参直接转发给另一个 async 函数会移动引用，需在调用方内联或重新组织。

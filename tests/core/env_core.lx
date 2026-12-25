@@ -25,20 +25,20 @@ fn main() {
 
     // match 与 ? 两条常用路径
     match env("LX_TEST_ENV_A") {
-        Option::Some(v) => println(v),
-        Option::None => println("none"),
+        Some(v) => println(v),
+        None => println("none"),
     }
     println(read_len().unwrap_or("none"))
     println(missing().is_none())
 }
 
-fn read_len(): Option<str> {
+fn read_len(): str? {
     let v = env("LX_TEST_ENV_A")?
-    Option::Some(v)
+    Some(v)
 }
 
 /// 缺键时 `?` 提前返回 None，不 panic
-fn missing(): Option<str> {
+fn missing(): str? {
     let v = env("LX_TEST_ENV_ABSENT_7C1")?
-    Option::Some(v)
+    Some(v)
 }

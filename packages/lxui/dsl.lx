@@ -120,7 +120,7 @@ pub fn rich_text(content~: str = "", size~: f32 = 14.0f32, max_chars~: usize = 4
 
 /// 富文本样式片段（`span`）：`rich-spans` 的子标签，支持颜色/粗体/下划线/斜体/删除线/背景色
 /// 与片段类别（`kind`：`code` / `link` / `tag`，其余按普通文本）。
-pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false, underline~: bool = false, background~: Option<Color> = Option::None, italic~: bool = false, strike~: bool = false, kind~: str = ""): TextSpan {
+pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false, underline~: bool = false, background?: Color, italic~: bool = false, strike~: bool = false, kind~: str = ""): TextSpan {
     let mut k = SpanKind::Text
     if kind == "code" {
         k = SpanKind::Code

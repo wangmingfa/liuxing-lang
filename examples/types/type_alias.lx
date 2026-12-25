@@ -61,10 +61,10 @@ fn main() {
     let f: Filter = (s: str): bool => non_empty(s)
     println(@text::keep_ok("hi", f))
     println(run_check(f, ""))
-    let opt: Pred? = Option::Some(make_positive())
+    let opt: Pred? = Some(make_positive())
     match opt {
-        Option::Some(p) => println(p(0)),
-        Option::None => println(false),
+        Some(p) => println(p(0)),
+        None => println(false),
     }
     // `type` 是上下文关键字，仍可当普通标识符用
     let type = 5

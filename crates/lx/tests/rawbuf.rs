@@ -286,16 +286,16 @@ fn main() {
     assert_stats_clean("stats_struct", struct_fields, "2.5\n");
 
     let option_result = "\
-fn maybe(flag: bool): Option<RawBuf<i32>> {
+fn maybe(flag: bool): RawBuf<i32>? {
     if flag {
-        return Option::Some(RawBuf<i32>::filled(2, 5))
+        return Some(RawBuf<i32>::filled(2, 5))
     }
-    Option::None
+    None
 }
 fn main() {
     match maybe(true) {
-        Option::Some(x) => println(x[1]),
-        Option::None => println(0),
+        Some(x) => println(x[1]),
+        None => println(0),
     }
     let y = maybe(false)
     println(y.is_none())
@@ -324,14 +324,14 @@ fn with_param(p: RawBuf<f32>) {
 }
 fn main() {
     let h = Holder { a: RawBuf<i32>::filled(1, 1), b: RawBuf<f32>::filled(2, 2.0) }
-    let opt: Option<RawBuf<i32>> = Option::Some(RawBuf<i32>::filled(1, 3))
+    let opt: RawBuf<i32>? = Some(RawBuf<i32>::filled(1, 3))
     match opt {
-        Option::Some(x) => {
+        Some(x) => {
             println(x[0])
             let param = RawBuf<f32>::filled(1, 4.0)
             with_param(param)
         }
-        Option::None => println(0),
+        None => println(0),
     }
     println(h.b[0])
 }

@@ -53,8 +53,8 @@ fn main() {
         title = "hello",
         width = 320,
         height = 480,
-        x = Option::Some(120),
-        y = Option::Some(140),
+        x = Some(120),
+        y = Some(140),
     )
     println(`s=window w=${w == null}`)
     println(`s=window width=${window_width(w)} height=${window_height(w)}`)

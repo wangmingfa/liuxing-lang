@@ -124,10 +124,10 @@ impl FrameBuffer {
     }
 
     /// 取出下一条完整消息的 JSON 文本；半包返回 Ok(None)；协议头错误返回 Err。
-    fn take_message(&mut self): Result<Option<str>, str> {
+    fn take_message(&mut self): Result<str?, str> {
         let n = self.buf.len()
         if n < 4usize {
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         // 找 \r\n\r\n（字节 13 10 13 10）
         let mut header_end = -1i64
@@ -140,7 +140,7 @@ impl FrameBuffer {
             i = i + 1usize
         }
         if header_end < 0 {
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         let he = header_end as usize
         let header_bytes = &self.buf[0..he]
@@ -152,13 +152,13 @@ impl FrameBuffer {
             let line = lines[li].trim()
             if line.len() > 0 {
                 match line.split_once(":") {
-                    Option::Some(pair) => {
+                    Some(pair) => {
                         let name = pair.0.trim()
                         if name.ascii_case_eq("content-length") {
                             content_length = ascii_to_i64(&pair.1)
                         }
                     },
-                    Option::None => {
+                    None => {
                         return Result::Err("LSP framing: 非法头部行: " + line)
                     },
                 }
@@ -171,7 +171,7 @@ impl FrameBuffer {
         let body_start = he + 4usize
         let body_len = content_length as usize
         if self.buf.len() < body_start + body_len {
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         let body_bytes = &self.buf[body_start..body_start + body_len]
         let body = decode_utf8(body_bytes)
@@ -182,7 +182,7 @@ impl FrameBuffer {
             ri = ri + 1usize
         }
         self.buf = rest
-        return Result::Ok(Option::Some(body))
+        return Result::Ok(Some(body))
     }
 }
 
@@ -192,9 +192,9 @@ pub fn encode_message(payload: str): str {
 }
 
 /// 从帧缓存中解析出下一条 JSON-RPC 消息；无完整帧时 Ok(None)。
-pub fn parse_frame(frames: &mut FrameBuffer): Result<Option<Json>, str> {
+pub fn parse_frame(frames: &mut FrameBuffer): Result<Json?, str> {
     match frames.take_message() {
-        Result::Ok(Option::Some(payload)) => {
+        Result::Ok(Some(payload)) => {
             match parse(payload) {
                 Result::Ok(v) => {
                     match v {
@@ -202,7 +202,7 @@ pub fn parse_frame(frames: &mut FrameBuffer): Result<Option<Json>, str> {
                             if json_field_str(&v, "jsonrpc") != "2.0" {
                                 return Result::Err("JSON-RPC: jsonrpc 必须为 2.0")
                             }
-                            return Result::Ok(Option::Some(v))
+                            return Result::Ok(Some(v))
                         },
                         _ => { return Result::Err("JSON-RPC: 消息必须是对象") },
                     }
@@ -210,7 +210,7 @@ pub fn parse_frame(frames: &mut FrameBuffer): Result<Option<Json>, str> {
                 Result::Err(e) => { return Result::Err("JSON-RPC parse: " + e.describe()) },
             }
         },
-        Result::Ok(Option::None) => { return Result::Ok(Option::None) },
+        Result::Ok(None) => { return Result::Ok(None) },
         Result::Err(e) => { return Result::Err(e) },
     }
 }
@@ -263,7 +263,7 @@ fn hex_val(b: u8): i64 {
 /// `file://` URI → 本地路径（百分号解码 UTF-8）。
 pub fn path_from_uri(uri: str): str {
     match uri.strip_prefix("file://") {
-        Option::Some(rest) => {
+        Some(rest) => {
             let bs = rest.to_bytes()
             let mut out: Vec<u8> = Vec::new()
             let mut i = 0usize
@@ -282,7 +282,7 @@ pub fn path_from_uri(uri: str): str {
             }
             return decode_utf8(&out[..])
         },
-        Option::None => { return uri },
+        None => { return uri },
     }
 }
 
@@ -429,82 +429,82 @@ pub fn lsp_apply_text_edits(text: str, edits: &Vec<LspTextEdit>): str {
 pub fn json_field_str(value: &Json, key: str): str {
     let opt = value.get(key)
     match opt {
-        Option::Some(v) => {
+        Some(v) => {
             match v {
                 Json::Str(s) => { return s },
                 _ => { return "" },
             }
         },
-        Option::None => { return "" },
+        None => { return "" },
     }
 }
 
 fn json_field_i64(value: &Json, key: str, fallback: i64): i64 {
     let opt = value.get(key)
     match opt {
-        Option::Some(n) => {
+        Some(n) => {
             let nopt = n.as_i64()
             match nopt {
-                Option::Some(v) => { return v },
-                Option::None => { return fallback },
+                Some(v) => { return v },
+                None => { return fallback },
             }
         },
-        Option::None => { return fallback },
+        None => { return fallback },
     }
 }
 
 fn json_field_bool(value: &Json, key: str, fallback: bool): bool {
     let opt = value.get(key)
     match opt {
-        Option::Some(b) => {
+        Some(b) => {
             let bopt = b.as_bool()
             match bopt {
-                Option::Some(v) => { return v },
-                Option::None => { return fallback },
+                Some(v) => { return v },
+                None => { return fallback },
             }
         },
-        Option::None => { return fallback },
+        None => { return fallback },
     }
 }
 
 fn json_has_non_null(value: &Json, key: str): bool {
     let opt = value.get(key)
     match opt {
-        Option::Some(v) => {
+        Some(v) => {
             match v {
                 Json::Null => { return false },
                 _ => { return true },
             }
         },
-        Option::None => { return false },
+        None => { return false },
     }
 }
 
 fn json_cap_enabled(value: &Json, key: str): bool {
     let opt = value.get(key)
     match opt {
-        Option::Some(v) => {
+        Some(v) => {
             match v {
                 Json::Bool(b) => { return b },
                 Json::Null => { return false },
                 _ => { return true },
             }
         },
-        Option::None => { return false },
+        None => { return false },
     }
 }
 
 fn json_code_text(value: &Json, key: str): str {
     let opt = value.get(key)
     match opt {
-        Option::Some(v) => {
+        Some(v) => {
             match v {
                 Json::Str(s) => { return s },
                 Json::Number(_, raw) => { return raw },
                 _ => { return "" },
             }
         },
-        Option::None => { return "" },
+        None => { return "" },
     }
 }
 
@@ -668,13 +668,13 @@ fn parse_range(v: &Json): LspRange {
     let mut finish = LspPosition { line: 0i64, character: 0i64 }
     let start_opt = v.get("start")
     match start_opt {
-        Option::Some(s) => { start = parse_position(s) },
-        Option::None => {},
+        Some(s) => { start = parse_position(s) },
+        None => {},
     }
     let end_opt = v.get("end")
     match end_opt {
-        Option::Some(e) => { finish = parse_position(e) },
-        Option::None => {},
+        Some(e) => { finish = parse_position(e) },
+        None => {},
     }
     return LspRange { start: start, end: finish }
 }
@@ -755,17 +755,17 @@ pub fn cancel_notification(id: i64): str {
     return notification_message("$/cancelRequest", Json::Object(p))
 }
 
-pub fn rpc_id(msg: &Json): Option<i64> {
+pub fn rpc_id(msg: &Json): i64? {
     let opt = msg.get("id")
     match opt {
-        Option::Some(v) => {
+        Some(v) => {
             let iopt = v.as_i64()
             match iopt {
-                Option::Some(id) => { return Option::Some(id) },
-                Option::None => { return Option::None },
+                Some(id) => { return Some(id) },
+                None => { return None },
             }
         },
-        Option::None => { return Option::None },
+        None => { return None },
     }
 }
 
@@ -780,7 +780,7 @@ pub fn rpc_has_error(msg: &Json): bool {
 pub fn rpc_error_text(msg: &Json): str {
     let opt = msg.get("error")
     match opt {
-        Option::Some(err) => {
+        Some(err) => {
             match err {
                 Json::Str(s) => { return s },
                 Json::Object(_) => {
@@ -794,7 +794,7 @@ pub fn rpc_error_text(msg: &Json): str {
                 _ => { return "未知 JSON-RPC 错误" },
             }
         },
-        Option::None => { return "" },
+        None => { return "" },
     }
 }
 
@@ -963,15 +963,15 @@ pub fn parse_initialize_response(msg: &Json): Result<ServerCapabilities, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let caps_opt = result.get("capabilities")
             match caps_opt {
-                Option::Some(caps) => {
+                Some(caps) => {
                     let mut caps_out = default_server_capabilities()
                     let si_opt = result.get("serverInfo")
                     match si_opt {
-                        Option::Some(info) => { caps_out.server_name = json_field_str(info, "name") },
-                        Option::None => {},
+                        Some(info) => { caps_out.server_name = json_field_str(info, "name") },
+                        None => {},
                     }
                     caps_out.completion = json_cap_enabled(caps, "completionProvider")
                     caps_out.hover = json_cap_enabled(caps, "hoverProvider")
@@ -985,7 +985,7 @@ pub fn parse_initialize_response(msg: &Json): Result<ServerCapabilities, str> {
                     caps_out.inlay_hints = json_cap_enabled(caps, "inlayHintProvider")
                     let sync_opt = caps.get("textDocumentSync")
                     match sync_opt {
-                        Option::Some(sync) => {
+                        Some(sync) => {
                             match sync {
                                 Json::Number(_, _) => {
                                     caps_out.sync_kind = json_field_i64(caps, "textDocumentSync", 0i64)
@@ -998,14 +998,14 @@ pub fn parse_initialize_response(msg: &Json): Result<ServerCapabilities, str> {
                                 _ => {},
                             }
                         },
-                        Option::None => {},
+                        None => {},
                     }
                     return Result::Ok(caps_out)
                 },
-                Option::None => { return Result::Err("initialize 响应缺少 capabilities") },
+                None => { return Result::Err("initialize 响应缺少 capabilities") },
             }
         },
-        Option::None => { return Result::Err("initialize 响应缺少 result") },
+        None => { return Result::Err("initialize 响应缺少 result") },
     }
 }
 
@@ -1016,13 +1016,13 @@ fn parse_completion_item(v: &Json): LspCompletionItem {
     if insert_text.len() == 0 {
         let te_opt = v.get("textEdit")
         match te_opt {
-            Option::Some(te) => {
+            Some(te) => {
                 match te {
                     Json::Object(_) => { insert_text = json_field_str(te, "newText") },
                     _ => {},
                 }
             },
-            Option::None => {},
+            None => {},
         }
     }
     if insert_text.len() == 0 {
@@ -1062,14 +1062,14 @@ pub fn parse_completion_response(msg: &Json): Result<Vec<LspCompletionItem>, str
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let items_opt = result.get("items")
             match items_opt {
-                Option::Some(it) => { return parse_completion_list(it) },
-                Option::None => { return parse_completion_list(result) },
+                Some(it) => { return parse_completion_list(it) },
+                None => { return parse_completion_list(result) },
             }
         },
-        Option::None => { return Result::Err("completion 响应缺少 result") },
+        None => { return Result::Err("completion 响应缺少 result") },
     }
 }
 
@@ -1097,8 +1097,8 @@ fn hover_contents_text(v: &Json): str {
             }
             let contents_opt = v.get("contents")
             match contents_opt {
-                Option::Some(c) => { return hover_contents_text(c) },
-                Option::None => { return "" },
+                Some(c) => { return hover_contents_text(c) },
+                None => { return "" },
             }
         },
         _ => { return "" },
@@ -1111,56 +1111,56 @@ pub fn parse_hover_response(msg: &Json): Result<str, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             match result {
                 Json::Null => { return Result::Ok("") },
                 _ => { return Result::Ok(hover_contents_text(result)) },
             }
         },
-        Option::None => { return Result::Err("hover 响应缺少 result") },
+        None => { return Result::Err("hover 响应缺少 result") },
     }
 }
 
-fn parse_location(v: &Json): Option<LspLocation> {
+fn parse_location(v: &Json): LspLocation? {
     match v {
         Json::Object(_) => {},
-        _ => { return Option::None },
+        _ => { return None },
     }
     let mut uri = json_field_str(v, "uri")
     if uri.len() == 0 {
         uri = json_field_str(v, "targetUri")
     }
     if uri.len() == 0 {
-        return Option::None
+        return None
     }
     let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
     let mut found = false
     let range_opt = v.get("range")
     match range_opt {
-        Option::Some(r) => {
+        Some(r) => {
             range = parse_range(r)
             found = true
         },
-        Option::None => {},
+        None => {},
     }
     if !found {
         let sel_opt = v.get("targetSelectionRange")
         match sel_opt {
-            Option::Some(r) => {
+            Some(r) => {
                 range = parse_range(r)
                 found = true
             },
-            Option::None => {},
+            None => {},
         }
     }
     if !found {
         let tr_opt = v.get("targetRange")
         match tr_opt {
-            Option::Some(r) => { range = parse_range(r) },
-            Option::None => {},
+            Some(r) => { range = parse_range(r) },
+            None => {},
         }
     }
-    return Option::Some(LspLocation { uri: uri, path: path_from_uri(uri), range: range })
+    return Some(LspLocation { uri: uri, path: path_from_uri(uri), range: range })
 }
 
 pub fn parse_definition_response(msg: &Json): Result<Vec<LspLocation>, str> {
@@ -1169,7 +1169,7 @@ pub fn parse_definition_response(msg: &Json): Result<Vec<LspLocation>, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let mut out: Vec<LspLocation> = Vec::new()
             match result {
                 Json::Null => {},
@@ -1178,8 +1178,8 @@ pub fn parse_definition_response(msg: &Json): Result<Vec<LspLocation>, str> {
                     while i < arr.len() {
                         let loc_opt = parse_location(&arr[i])
                         match loc_opt {
-                            Option::Some(loc) => { out.push(loc) },
-                            Option::None => {},
+                            Some(loc) => { out.push(loc) },
+                            None => {},
                         }
                         i = i + 1usize
                     }
@@ -1187,15 +1187,15 @@ pub fn parse_definition_response(msg: &Json): Result<Vec<LspLocation>, str> {
                 Json::Object(_) => {
                     let loc_opt = parse_location(result)
                     match loc_opt {
-                        Option::Some(loc) => { out.push(loc) },
-                        Option::None => { return Result::Err("definition 响应缺少 uri") },
+                        Some(loc) => { out.push(loc) },
+                        None => { return Result::Err("definition 响应缺少 uri") },
                     }
                 },
                 _ => { return Result::Err("definition 响应格式非法") },
             }
             return Result::Ok(out)
         },
-        Option::None => { return Result::Err("definition 响应缺少 result") },
+        None => { return Result::Err("definition 响应缺少 result") },
     }
 }
 
@@ -1203,8 +1203,8 @@ fn parse_text_edit(v: &Json): LspTextEdit {
     let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
     let r_opt = v.get("range")
     match r_opt {
-        Option::Some(r) => { range = parse_range(r) },
-        Option::None => {},
+        Some(r) => { range = parse_range(r) },
+        None => {},
     }
     return LspTextEdit { range: range, new_text: json_field_str(v, "newText") }
 }
@@ -1239,7 +1239,7 @@ fn parse_workspace_edit(result: &Json): Vec<LspFileEdit> {
         Json::Object(_) => {
             let ch_opt = result.get("changes")
             match ch_opt {
-                Option::Some(changes) => {
+                Some(changes) => {
                     match changes {
                         Json::Object(pairs) => {
                             let mut i = 0usize
@@ -1252,11 +1252,11 @@ fn parse_workspace_edit(result: &Json): Vec<LspFileEdit> {
                         _ => {},
                     }
                 },
-                Option::None => {},
+                None => {},
             }
             let dc_opt = result.get("documentChanges")
             match dc_opt {
-                Option::Some(changes) => {
+                Some(changes) => {
                     match changes {
                         Json::Array(arr) => {
                             let mut i = 0usize
@@ -1266,15 +1266,15 @@ fn parse_workspace_edit(result: &Json): Vec<LspFileEdit> {
                                     Json::Object(_) => {
                                         let td_opt = item.get("textDocument")
                                         match td_opt {
-                                            Option::Some(td) => {
+                                            Some(td) => {
                                                 let uri = json_field_str(td, "uri")
                                                 let ed_opt = item.get("edits")
                                                 match ed_opt {
-                                                    Option::Some(ed) => { push_file_edit(&mut out, uri, ed) },
-                                                    Option::None => {},
+                                                    Some(ed) => { push_file_edit(&mut out, uri, ed) },
+                                                    None => {},
                                                 }
                                             },
-                                            Option::None => {},
+                                            None => {},
                                         }
                                     },
                                     _ => {},
@@ -1285,7 +1285,7 @@ fn parse_workspace_edit(result: &Json): Vec<LspFileEdit> {
                         _ => {},
                     }
                 },
-                Option::None => {},
+                None => {},
             }
         },
         _ => {},
@@ -1299,14 +1299,14 @@ pub fn parse_rename_response(msg: &Json): Result<Vec<LspFileEdit>, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             match result {
                 Json::Null => { return Result::Err("重命名不可用：服务端返回 null") },
                 Json::Object(_) => { return Result::Ok(parse_workspace_edit(result)) },
                 _ => { return Result::Err("rename 响应应为 WorkspaceEdit") },
             }
         },
-        Option::None => { return Result::Err("rename 响应缺少 result") },
+        None => { return Result::Err("rename 响应缺少 result") },
     }
 }
 
@@ -1316,14 +1316,14 @@ pub fn parse_formatting_response(msg: &Json): Result<Vec<LspTextEdit>, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             match result {
                 Json::Null => { return Result::Ok(Vec::new()) },
                 Json::Array(_) => { return Result::Ok(parse_edits_array(result)) },
                 _ => { return Result::Err("formatting 响应应为 TextEdit 数组") },
             }
         },
-        Option::None => { return Result::Err("formatting 响应缺少 result") },
+        None => { return Result::Err("formatting 响应缺少 result") },
     }
 }
 
@@ -1333,7 +1333,7 @@ pub fn parse_code_actions_response(msg: &Json): Result<Vec<LspCodeAction>, str> 
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let mut out: Vec<LspCodeAction> = Vec::new()
             match result {
                 Json::Null => {},
@@ -1349,8 +1349,8 @@ pub fn parse_code_actions_response(msg: &Json): Result<Vec<LspCodeAction>, str> 
                                     let mut edits: Vec<LspFileEdit> = Vec::new()
                                     let ed_opt = item.get("edit")
                                     match ed_opt {
-                                        Option::Some(ed) => { edits = parse_workspace_edit(ed) },
-                                        Option::None => {},
+                                        Some(ed) => { edits = parse_workspace_edit(ed) },
+                                        None => {},
                                     }
                                     out.push(LspCodeAction { title: title, kind: kind, edits: edits })
                                 }
@@ -1364,7 +1364,7 @@ pub fn parse_code_actions_response(msg: &Json): Result<Vec<LspCodeAction>, str> 
             }
             return Result::Ok(out)
         },
-        Option::None => { return Result::Err("codeAction 响应缺少 result") },
+        None => { return Result::Err("codeAction 响应缺少 result") },
     }
 }
 
@@ -1388,7 +1388,7 @@ fn parse_signature_item(v: &Json): LspSignature {
     let mut params: Vec<LspParameter> = Vec::new()
     let p_opt = v.get("parameters")
     match p_opt {
-        Option::Some(pv) => {
+        Some(pv) => {
             match pv {
                 Json::Array(arr) => {
                     let mut i = 0usize
@@ -1403,7 +1403,7 @@ fn parse_signature_item(v: &Json): LspSignature {
                 _ => {},
             }
         },
-        Option::None => {},
+        None => {},
     }
     return LspSignature { label: label, documentation: doc, parameters: params }
 }
@@ -1414,14 +1414,14 @@ pub fn parse_signature_help_response(msg: &Json): Result<LspSignatureHelp, str> 
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             match result {
                 Json::Null => { return Result::Err("signatureHelp 不可用：服务端返回 null") },
                 Json::Object(_) => {
                     let mut sigs: Vec<LspSignature> = Vec::new()
                     let arr_opt = result.get("signatures")
                     match arr_opt {
-                        Option::Some(sv) => {
+                        Some(sv) => {
                             match sv {
                                 Json::Array(arr) => {
                                     let mut i = 0usize
@@ -1436,7 +1436,7 @@ pub fn parse_signature_help_response(msg: &Json): Result<LspSignatureHelp, str> 
                                 _ => {},
                             }
                         },
-                        Option::None => {},
+                        None => {},
                     }
                     if sigs.len() == 0usize {
                         return Result::Err("signatureHelp 响应缺少 signatures")
@@ -1450,7 +1450,7 @@ pub fn parse_signature_help_response(msg: &Json): Result<LspSignatureHelp, str> 
                 _ => { return Result::Err("signatureHelp 响应应为对象") },
             }
         },
-        Option::None => { return Result::Err("signatureHelp 响应缺少 result") },
+        None => { return Result::Err("signatureHelp 响应缺少 result") },
     }
 }
 
@@ -1471,7 +1471,7 @@ fn collect_document_symbols(arr: &Json, fallback_uri: str, depth: i64, out: &mut
                             let mut line = 0i64
                             let mut character = 0i64
                             match loc_opt {
-                                Option::Some(loc) => {
+                                Some(loc) => {
                                     match loc {
                                         Json::Object(_) => {
                                             let u = json_field_str(loc, "uri")
@@ -1480,29 +1480,29 @@ fn collect_document_symbols(arr: &Json, fallback_uri: str, depth: i64, out: &mut
                                             }
                                             let r_opt = loc.get("range")
                                             match r_opt {
-                                                Option::Some(rv) => {
+                                                Some(rv) => {
                                                     let range = parse_range(rv)
                                                     line = range.start.line
                                                     character = range.start.character
                                                 },
-                                                Option::None => {},
+                                                None => {},
                                             }
                                         },
                                         _ => {},
                                     }
                                 },
-                                Option::None => {
+                                None => {
                                     let mut r_opt = item.get("selectionRange")
                                     if !json_has_non_null(item, "selectionRange") {
                                         r_opt = item.get("range")
                                     }
                                     match r_opt {
-                                        Option::Some(rv) => {
+                                        Some(rv) => {
                                             let range = parse_range(rv)
                                             line = range.start.line
                                             character = range.start.character
                                         },
-                                        Option::None => {},
+                                        None => {},
                                     }
                                 },
                             }
@@ -1519,8 +1519,8 @@ fn collect_document_symbols(arr: &Json, fallback_uri: str, depth: i64, out: &mut
                         }
                         let ch_opt = item.get("children")
                         match ch_opt {
-                            Option::Some(ch) => { collect_document_symbols(ch, fallback_uri, depth + 1i64, out) },
-                            Option::None => {},
+                            Some(ch) => { collect_document_symbols(ch, fallback_uri, depth + 1i64, out) },
+                            None => {},
                         }
                     },
                     _ => {},
@@ -1538,7 +1538,7 @@ pub fn parse_document_symbols_response(msg: &Json, fallback_uri: str): Result<Ve
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             match result {
                 Json::Null => { return Result::Ok(Vec::new()) },
                 Json::Array(_) => {
@@ -1549,7 +1549,7 @@ pub fn parse_document_symbols_response(msg: &Json, fallback_uri: str): Result<Ve
                 _ => { return Result::Err("documentSymbol 响应应为数组") },
             }
         },
-        Option::None => { return Result::Err("documentSymbol 响应缺少 result") },
+        None => { return Result::Err("documentSymbol 响应缺少 result") },
     }
 }
 
@@ -1559,7 +1559,7 @@ pub fn parse_workspace_symbols_response(msg: &Json): Result<Vec<LspSymbol>, str>
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let mut out: Vec<LspSymbol> = Vec::new()
             match result {
                 Json::Null => {},
@@ -1583,24 +1583,24 @@ pub fn parse_workspace_symbols_response(msg: &Json): Result<Vec<LspSymbol>, str>
                                     let mut character = 0i64
                                     let loc_opt = item.get("location")
                                     match loc_opt {
-                                        Option::Some(loc) => {
+                                        Some(loc) => {
                                             match loc {
                                                 Json::Object(_) => {
                                                     sym_uri = json_field_str(loc, "uri")
                                                     let r_opt = loc.get("range")
                                                     match r_opt {
-                                                        Option::Some(rv) => {
+                                                        Some(rv) => {
                                                             let range = parse_range(rv)
                                                             line = range.start.line
                                                             character = range.start.character
                                                         },
-                                                        Option::None => {},
+                                                        None => {},
                                                     }
                                                 },
                                                 _ => {},
                                             }
                                         },
-                                        Option::None => {},
+                                        None => {},
                                     }
                                     out.push(LspSymbol {
                                         name: name,
@@ -1623,7 +1623,7 @@ pub fn parse_workspace_symbols_response(msg: &Json): Result<Vec<LspSymbol>, str>
             }
             return Result::Ok(out)
         },
-        Option::None => { return Result::Err("workspace/symbol 响应缺少 result") },
+        None => { return Result::Err("workspace/symbol 响应缺少 result") },
     }
 }
 
@@ -1651,7 +1651,7 @@ pub fn parse_inlay_hints_response(msg: &Json): Result<Vec<LspInlayHint>, str> {
     }
     let res_opt = msg.get("result")
     match res_opt {
-        Option::Some(result) => {
+        Some(result) => {
             let mut out: Vec<LspInlayHint> = Vec::new()
             match result {
                 Json::Null => {},
@@ -1665,7 +1665,7 @@ pub fn parse_inlay_hints_response(msg: &Json): Result<Vec<LspInlayHint>, str> {
                                 let mut character = 0i64
                                 let p_opt = item.get("position")
                                 match p_opt {
-                                    Option::Some(pos) => {
+                                    Some(pos) => {
                                         match pos {
                                             Json::Object(_) => {
                                                 line = json_field_i64(pos, "line", 0i64)
@@ -1674,13 +1674,13 @@ pub fn parse_inlay_hints_response(msg: &Json): Result<Vec<LspInlayHint>, str> {
                                             _ => {},
                                         }
                                     },
-                                    Option::None => {},
+                                    None => {},
                                 }
                                 let mut label = ""
                                 let l_opt = item.get("label")
                                 match l_opt {
-                                    Option::Some(lv) => { label = inlay_label_text(lv) },
-                                    Option::None => {},
+                                    Some(lv) => { label = inlay_label_text(lv) },
+                                    None => {},
                                 }
                                 if label.len() > 0 {
                                     out.push(LspInlayHint {
@@ -1700,7 +1700,7 @@ pub fn parse_inlay_hints_response(msg: &Json): Result<Vec<LspInlayHint>, str> {
             }
             return Result::Ok(out)
         },
-        Option::None => { return Result::Err("inlayHint 响应缺少 result") },
+        None => { return Result::Err("inlayHint 响应缺少 result") },
     }
 }
 
@@ -1710,7 +1710,7 @@ pub fn parse_diagnostics_notification(msg: &Json): Result<DiagnosticReport, str>
     }
     let params_opt = msg.get("params")
     match params_opt {
-        Option::Some(params) => {
+        Some(params) => {
             let uri = json_field_str(params, "uri")
             if uri.len() == 0 {
                 return Result::Err("publishDiagnostics 缺少 uri")
@@ -1719,7 +1719,7 @@ pub fn parse_diagnostics_notification(msg: &Json): Result<DiagnosticReport, str>
             let mut out: Vec<LspDiagnostic> = Vec::new()
             let diags_opt = params.get("diagnostics")
             match diags_opt {
-                Option::Some(diags) => {
+                Some(diags) => {
                     match diags {
                         Json::Array(arr) => {
                             let mut i = 0usize
@@ -1730,8 +1730,8 @@ pub fn parse_diagnostics_notification(msg: &Json): Result<DiagnosticReport, str>
                                         let mut range = lsp_range(0i64, 0i64, 0i64, 0i64)
                                         let r_opt = d.get("range")
                                         match r_opt {
-                                            Option::Some(r) => { range = parse_range(r) },
-                                            Option::None => {},
+                                            Some(r) => { range = parse_range(r) },
+                                            None => {},
                                         }
                                         out.push(LspDiagnostic {
                                             range: range,
@@ -1749,11 +1749,11 @@ pub fn parse_diagnostics_notification(msg: &Json): Result<DiagnosticReport, str>
                         _ => {},
                     }
                 },
-                Option::None => {},
+                None => {},
             }
             return Result::Ok(DiagnosticReport { uri: uri, version: version, diagnostics: out })
         },
-        Option::None => { return Result::Err("publishDiagnostics 缺少 params") },
+        None => { return Result::Err("publishDiagnostics 缺少 params") },
     }
 }
 
@@ -1858,21 +1858,21 @@ impl LspClient {
     }
 
     /// 非阻塞/限时读取一条消息：无消息返回 Ok(None)；连接 EOF 或帧格式错误返回 Err。
-    fn poll_message(&mut self, timeout_ms: i32): Result<Option<Json>, str> {
+    fn poll_message(&mut self, timeout_ms: i32): Result<Json?, str> {
         match parse_frame(&mut self.frames) {
-            Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
+            Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
             Result::Err(e) => {
                 self.error = e
                 return Result::Err(e)
             },
-            Result::Ok(Option::None) => {},
+            Result::Ok(None) => {},
         }
         if self.closed {
             return Result::Err("LSP 连接已关闭")
         }
         let n = proc_read(self.proc, &mut self.read_buf[..], timeout_ms)
         if n == 0i64 {
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         if n < 0i64 {
             self.closed = true
@@ -1891,8 +1891,8 @@ impl LspClient {
         }
         self.frames.push_bytes(&chunk[..])
         match parse_frame(&mut self.frames) {
-            Result::Ok(Option::Some(m)) => { return Result::Ok(Option::Some(m)) },
-            Result::Ok(Option::None) => { return Result::Ok(Option::None) },
+            Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
+            Result::Ok(None) => { return Result::Ok(None) },
             Result::Err(e) => {
                 self.error = e
                 return Result::Err(e)
@@ -1940,10 +1940,10 @@ impl LspClient {
             match poll_res {
                 Result::Ok(next) => {
                     match next {
-                        Option::Some(msg) => {
+                        Some(msg) => {
                             let msg_id = rpc_id(&msg)
                             match msg_id {
-                                Option::Some(mid) => {
+                                Some(mid) => {
                                     if mid == id {
                                         if rpc_has_error(&msg) {
                                             let err = rpc_error_text(&msg)
@@ -1953,10 +1953,10 @@ impl LspClient {
                                         return Result::Ok(msg)
                                     }
                                 },
-                                Option::None => { self.ingest_notification(&msg) },
+                                None => { self.ingest_notification(&msg) },
                             }
                         },
-                        Option::None => {},
+                        None => {},
                     }
                 },
                 Result::Err(e) => { return Result::Err(e) },

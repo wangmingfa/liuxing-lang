@@ -284,10 +284,10 @@ fn tick_services(ed: &mut Editor): bool {
 /// 设置 Dock 图标：优先用 `lx run` 注入的包根目录，回退到仓库内相对路径。
 fn apply_app_icon() {
     match env("LX_PACKAGE_ROOT") {
-        Option::Some(root) => {
+        Some(root) => {
             let _ = app_set_icon(root + "/assets/linc.icns")
         }
-        Option::None => {
+        None => {
             let _ = app_set_icon("packages/linc/assets/linc.icns")
         }
     }
@@ -348,7 +348,7 @@ fn handle_quit_request(quit_state: &mut QuitState, ed: &mut Editor): bool {
 
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 /// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
-pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Option<i32>): Editor {
+pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Editor {
     init_log()
     init_window_chrome()
     log("run_window 开始：加载插件与终端尺寸")
@@ -804,12 +804,12 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                     }
                 }
                 match editor_drag_pos_at_in(&ed, mx, my, cur_w as f32) {
-                    Option::Some(pos) => {
+                    Some(pos) => {
                         if ed.extend_selection_to(pos) {
                             changed = true
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             } else if kind == MOUSE_UP {
                 dragging = false

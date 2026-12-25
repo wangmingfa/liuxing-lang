@@ -46,7 +46,7 @@ fn run(c: &dyn Convert<i64>) {
 语法沿用现有尖括号泛型写法：
 - trait 声明：`trait Trait<T, U: Bound> { ... }`（`TraitDecl.generics: Vec<GenericParam>`）。
 - trait 引用统一为 `TraitRef { path: Path, args: Vec<Type> }`：
-  - `impl Trait<A, B> for Type` 的 `trait_path: Option<TraitRef>`；
+  - `impl Trait<A, B> for Type` 的 `trait_path: TraitRef?`；
   - `GenericParam.bounds` / `AssocDecl.bounds` 改成 `Vec<TraitRef>`；
   - `TraitDecl.supers` 改成 `Vec<TraitRef>`；
   - `Type::Dyn(path, args, bindings)` 增加 trait 泛型实参 `args`（`dyn Trait<A, B>`；`<Assoc = Ty>` 仍作为关联绑定，二者可共存，用「标识符后是否紧跟 `=`」区分）。
@@ -57,7 +57,7 @@ fn run(c: &dyn Convert<i64>) {
 ### 3.1 泛型 trait 键与实例化
 
 - trait 声明登记在 `traits` / `trait_method_sigs` / `trait_assocs` / `trait_defaults` 的基键（模块全路径键）上；新增 `trait_generics` 记录基键 → 泛型参数列表（名字、约束），`trait_super_refs` 记录父 trait 的 `TraitRef` 模板。
-- 所有 trait 引用（impl、约束、父 trait、dyn、关联类型界限）统一走 `resolve_trait_ref(path, args_ast, generics, span) -> Option<String>`：
+- 所有 trait 引用（impl、约束、父 trait、dyn、关联类型界限）统一走 `resolve_trait_ref(path, args_ast, generics, span) -> String?`：
   - 解析基键、校验可见性；
   - 校验实参个数（泛型 trait 少/多给报 `LX0238`；非泛型 trait 给实参报 `LX0238`）；
   - 把实参按当前泛型上下文降级为 `Ty`，生成规范化实例键 `基键<arg1, arg2>`（`Ty::render()` 作为规范化文本；非泛型 trait 仍用基键，保持既有键和诊断不变）；

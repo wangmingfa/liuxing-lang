@@ -46,11 +46,11 @@ fn main() {
 
     // 转换方法：Result -> Option
     match get(2).ok() {
-        Option::Some(x) => println(x),
-        Option::None => println(-1),
+        Some(x) => println(x),
+        None => println(-1),
     }
     match get(-1).err() {
-        Option::Some(e) => println(e),
-        Option::None => println("none"),
+        Some(e) => println(e),
+        None => println("none"),
     }
 }

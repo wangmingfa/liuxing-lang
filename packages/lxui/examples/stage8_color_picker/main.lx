@@ -157,31 +157,31 @@ fn main() {
     check(format_hex_rgb(1.0f32, 1.0f32, 1.0f32) == "#FFFFFF", "white hex")
     check(format_hex_rgba(0.0f32, 0.0f32, 0.0f32, 0.5f32) == "#00000080", "alpha hex")
     match parse_hex("#fff") {
-        Option::Some(p) => {
+        Some(p) => {
             check(rgb_key(p.r, p.g, p.b) == 0xffffff && !p.has_alpha, "three digits")
         }
-        Option::None => { check(false, "three digits parse") }
+        None => { check(false, "three digits parse") }
     }
     match parse_hex("2563EB") {
-        Option::Some(p) => {
+        Some(p) => {
             check(rgb_key(p.r, p.g, p.b) == 0x2563eb && !p.has_alpha, "six digits without hash")
         }
-        Option::None => { check(false, "six digits parse") }
+        None => { check(false, "six digits parse") }
     }
     match parse_hex("#00000080") {
-        Option::Some(p) => {
+        Some(p) => {
             check(rgb_key(p.r, p.g, p.b) == 0 && p.has_alpha, "eight digits")
             check((p.a - 0.5f32).abs() < 0.01f32, "alpha byte is half")
         }
-        Option::None => { check(false, "eight digits parse") }
+        None => { check(false, "eight digits parse") }
     }
     match parse_hex("#12") {
-        Option::Some(_) => { check(false, "two digits rejected") }
-        Option::None => { check(true, "two digits rejected") }
+        Some(_) => { check(false, "two digits rejected") }
+        None => { check(true, "two digits rejected") }
     }
     match parse_hex("#zzzzzz") {
-        Option::Some(_) => { check(false, "non hex rejected") }
-        Option::None => { check(true, "non hex rejected") }
+        Some(_) => { check(false, "non hex rejected") }
+        None => { check(true, "non hex rejected") }
     }
 
     println("color_picker=ok")

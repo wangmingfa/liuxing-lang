@@ -5,8 +5,8 @@ fn fail(): Result<i32, str> {
     Result::Err("失败")
 }
 
-fn none_i32(): Option<i32> {
-    Option::None
+fn none_i32(): i32? {
+    None
 }
 
 fn run_ok(): Result<i32, str> {
@@ -25,11 +25,11 @@ fn run_err(): Result<i32, str> {
     Result::Ok(v)
 }
 
-fn run_option(): Option<i32> {
+fn run_option(): i32? {
     errdefer println("errdefer:option")
     defer println("defer:option")
     let v = none_i32()?
-    Option::Some(v)
+    Some(v)
 }
 
 fn run_return(): Result<i32, str> {

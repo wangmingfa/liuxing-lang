@@ -153,13 +153,13 @@ impl StickToEndState {
             if a > max {
                 a = max
             }
-            Option::Some(a)
+            Some(a)
         } else {
-            Option::None
+            None
         }
         let wanted = match asked {
-            Option::Some(a) => a,
-            Option::None => self.offset,
+            Some(a) => a,
+            None => self.offset,
         }
         let first = self.seen == 0i64
         let moved_away = !first && wanted < self.laid
@@ -168,8 +168,8 @@ impl StickToEndState {
         // 布局前已在末尾的粘性区域随内容增长继续贴底，除非输入已把它移开。
         let to_end = end_requested || (self.sticky && !moved_away && was_at_end)
         let offset = match asked {
-            Option::Some(a) => a,
-            Option::None => {
+            Some(a) => a,
+            None => {
                 if to_end {
                     max
                 } else {

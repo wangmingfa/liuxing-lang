@@ -110,7 +110,7 @@ module.exports = grammar({
     parameter: $ => seq(
       optional('mut'),
       field('name', $.identifier),
-      optional('~'),
+      optional(choice('~', '?')),
       ':',
       field('type', $.type),
       optional(seq('=', field('default', $._expression))),

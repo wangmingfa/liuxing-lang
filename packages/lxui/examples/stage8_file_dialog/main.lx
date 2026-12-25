@@ -63,8 +63,8 @@ fn main() {
     check(state.deliver("open", paths), "right key delivered")
     check(state.has_result("open"), "result available")
     match state.outcome_of("save") {
-        Option::None => check(true, "other key has no outcome"),
-        Option::Some(_) => check(false, "other key has no outcome"),
+        None => check(true, "other key has no outcome"),
+        Some(_) => check(false, "other key has no outcome"),
     }
     let got = state.result_paths("open")
     check(got.len() == 2usize, "two paths")
@@ -81,8 +81,8 @@ fn main() {
     let mut empty: Vec<str> = Vec::new()
     check(state.deliver("open", empty), "cancel delivered")
     match state.outcome_of("open") {
-        Option::Some(o) => check(outcome_is_cancelled(o), "cancelled outcome"),
-        Option::None => panic("missing cancel outcome"),
+        Some(o) => check(outcome_is_cancelled(o), "cancelled outcome"),
+        None => panic("missing cancel outcome"),
     }
     check(!state.has_result("open"), "cancel has no result")
     state.end_frame()
@@ -93,8 +93,8 @@ fn main() {
     state.end_frame()
     check(state.unavailable("save"), "unavailable delivered")
     match state.outcome_of("save") {
-        Option::Some(o) => check(outcome_is_unavailable(o), "unavailable outcome"),
-        Option::None => panic("missing unavailable outcome"),
+        Some(o) => check(outcome_is_unavailable(o), "unavailable outcome"),
+        None => panic("missing unavailable outcome"),
     }
     check(!state.has_result("save"), "unavailable has no result")
     state.end_frame()

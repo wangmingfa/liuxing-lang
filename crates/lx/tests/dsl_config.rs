@@ -1048,7 +1048,7 @@ render = "opt_item"
     let src3 = r#"
 struct Node { tag: str, kids: Vec<Node> }
 fn form_new(children~: Vec<Node> = Vec::new()): Node { Node { tag: "f", kids: children } }
-fn opt_item(): Node? { Option::None }
+fn opt_item(): Node? { None }
 fn main() {
     let a = form`<Form><Item/></Form>`
 }

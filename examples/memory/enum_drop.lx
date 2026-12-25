@@ -21,6 +21,6 @@ fn main() {
     let e = Slot::Empty
     // 嵌套枚举：Option 的活跃变体是 Some，其载荷是 Slot::One，递归释放 4
     let inner = Slot::One(Log { tag: 4 })
-    let opt: Option<Slot> = Option::Some(inner)
+    let opt: Slot? = Some(inner)
     println("body")
 }

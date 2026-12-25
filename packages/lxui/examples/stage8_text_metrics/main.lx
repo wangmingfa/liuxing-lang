@@ -82,7 +82,7 @@ fn main() {
     let h_default = label_height(14.0f32, 0.0f32, 0u32, 70.0f32)
     // 富文本同样按折行宽度测量高度。
     let mut spans: Vec<TextSpan> = Vec::new()
-    spans.push(TextSpan { text: "AA AA", color: Color::black(), bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    spans.push(TextSpan { text: "AA AA", color: Color::black(), bold: false, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
     let mut rkids: Vec<Widget> = Vec::new()
     rkids.push(Widget::new(Style::default().w(70.0f32), Content::RichText { spans: spans, size: 18.0f32, wrap: true, line_clamp: 0u32 }, Vec::new()).letter_spacing(14.0f32).line_height(24.0f32))
     let rroot = Widget::container(Style::column().w(200.0f32), rkids)

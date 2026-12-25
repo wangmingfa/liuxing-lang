@@ -3,7 +3,7 @@
 //! 覆盖：
 //! - 运行 `tests/core/option_suffix.lx`：各类型位置都归一成 Option 并正常执行
 //! - `lx fmt` 保留 `T?` 不展开、`?` 前不留空格、幂等
-//! - 连续 `i32??` 报 LX1006，文案引导写 `Option<Option<T>>`
+//! - 连续 `i32??` 报 LX1006，文案引导写 `(T?)?`
 //! - 优先级口径锁：`&i32?` = `&Option<i32>`、`fn(): i32?` = 返回 Option 的函数
 //! - `lx doc` 按归一后的类型渲染（显示 `Option<str>`）
 
@@ -53,13 +53,13 @@ fn ref_builtin_methods_on_option_and_result_run() {
     let path = write_temp(
         "refmeth",
         "fn main() {\n\
-             let o: Option<i32> = Option::Some(5)\n\
-             let ro: &Option<i32> = &o\n\
+             let o: i32? = Some(5)\n\
+             let ro: &i32? = &o\n\
              println(ro.is_some())\n\
              println(ro.is_none())\n\
              println(ro.unwrap_or(0))\n\
-             let n: Option<i32> = Option::None\n\
-             let rn: &Option<i32> = &n\n\
+             let n: i32? = None\n\
+             let rn: &i32? = &n\n\
              println(rn.is_none())\n\
              println(rn.unwrap_or(9))\n\
              let r: Result<i32, str> = Result::Ok(7)\n\
@@ -90,18 +90,18 @@ fn array_payload_in_option_constructs_matches_and_rejects_consuming_methods() {
         "arr_opt",
         "struct S { a: [i32; 3] }\n\
          fn main() {\n\
-             let opt: [i32; 3]? = Option::Some([1, 2, 3])\n\
+             let opt: [i32; 3]? = Some([1, 2, 3])\n\
              let hit = match opt {\n\
-                 Option::Some(v) => v[1],\n\
-                 Option::None => -1,\n\
+                 Some(v) => v[1],\n\
+                 None => -1,\n\
              }\n\
              println(hit)\n\
              println(opt.is_none())\n\
              let base: [i32; 3] = [4, 5, 6]\n\
-             let other: [i32; 3]? = Option::Some(base)\n\
+             let other: [i32; 3]? = Some(base)\n\
              match other {\n\
-                 Option::Some(v) => println(v[2]),\n\
-                 Option::None => println(-1),\n\
+                 Some(v) => println(v[2]),\n\
+                 None => println(-1),\n\
              }\n\
              let s = S { a: [7, 8, 9] }\n\
              let b = s.a\n\
@@ -122,7 +122,7 @@ fn array_payload_in_option_constructs_matches_and_rejects_consuming_methods() {
     // 会把载荷复制进临时量的内建方法明确拒绝，而不是产出非法 C
     let bad = write_temp(
         "arr_opt_bad",
-        "fn main() {\n    let opt: [i32; 3]? = Option::Some([1, 2, 3])\n    let x = opt.unwrap_or([0, 0, 0])\n    println(x[0])\n}\n",
+        "fn main() {\n    let opt: [i32; 3]? = Some([1, 2, 3])\n    let x = opt.unwrap_or([0, 0, 0])\n    println(x[0])\n}\n",
     );
     let out = run_lx(&["run", bad.to_str().unwrap()]);
     let _ = std::fs::remove_file(&bad);
@@ -138,9 +138,9 @@ fn array_payload_in_option_constructs_matches_and_rejects_consuming_methods() {
 fn fmt_keeps_question_suffix() {
     let path = write_temp(
         "fmt",
-        "fn head( s : str ) : str? {   Option::Some(s) }\n\
+        "fn head( s : str ) : str? {   Some(s) }\n\
          struct E{name:str?,tags:Vec<str?>}\n\
-         fn cb(f:fn():i32?):(fn():i32)?{Option::Some(f)}\n",
+         fn cb(f:fn():i32?):(fn():i32)?{Some(f)}\n",
     );
     let first = run_lx(&["fmt", path.to_str().unwrap()]);
     assert!(
@@ -151,9 +151,9 @@ fn fmt_keeps_question_suffix() {
     let once = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         once,
-        "fn head(s: str): str? { Option::Some(s) }\n\
+        "fn head(s: str): str? { Some(s) }\n\
          struct E { name: str?, tags: Vec<str?> }\n\
-         fn cb(f: fn(): i32?): (fn(): i32)? { Option::Some(f) }\n"
+         fn cb(f: fn(): i32?): (fn(): i32)? { Some(f) }\n"
     );
     assert!(!once.contains("Option<"), "fmt 不能把糖展开：{once}");
 
@@ -166,16 +166,13 @@ fn fmt_keeps_question_suffix() {
 
 #[test]
 fn double_question_in_type_is_rejected() {
-    let path = write_temp("double", "fn f(): i32?? { Option::None }\nfn main() {}\n");
+    let path = write_temp("double", "fn f(): i32?? { None }\nfn main() {}\n");
     let out = run_lx(&["check", path.to_str().unwrap()]);
     let _ = std::fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(1), "连续 `??` 应报语法错误");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("LX1006"), "stderr：{stderr}");
-    assert!(
-        stderr.contains("Option<Option<T>>"),
-        "文案要引导写两层：{stderr}"
-    );
+    assert!(stderr.contains("(T?)?"), "文案要引导写两层：{stderr}");
 }
 
 #[test]
@@ -183,19 +180,19 @@ fn precedence_binds_to_nearest_type() {
     let ok = write_temp(
         "prio_ok",
         "fn main() {\n\
-             let opt: Option<i32> = Option::Some(5)\n\
+             let opt: i32? = Some(5)\n\
              let r: &i32? = &opt\n\
              let n = 6\n\
              // `or` 12-15 起是关键字（`expr or { }`），不能再当绑定名
-             let alt: (&i32)? = Option::Some(&n)\n\
-             let f: fn(): i32? = () => Option::Some(1)\n\
-             let g: (fn(): i32)? = Option::Some(() => 2)\n\
+             let alt: (&i32)? = Some(&n)\n\
+             let f: fn(): i32? = () => Some(1)\n\
+             let g: (fn(): i32)? = Some(() => 2)\n\
              println(r.is_some())\n\
              println(alt.is_some())\n\
              println(f().unwrap_or(0))\n\
              match g {\n\
-                 Option::Some(h) => println(h()),\n\
-                 Option::None => println(-1),\n\
+                 Some(h) => println(h()),\n\
+                 None => println(-1),\n\
              }\n\
          }\n",
     );
@@ -203,7 +200,7 @@ fn precedence_binds_to_nearest_type() {
     let _ = std::fs::remove_file(&ok);
     assert!(
         out.status.success(),
-        "`&i32?` 应是 `&Option<i32>`、`fn(): i32?` 应是返回 Option：{}",
+        "`&i32?` 应是 `&i32?`、`fn(): i32?` 应是返回 Option：{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -216,31 +213,28 @@ fn precedence_binds_to_nearest_type() {
     let _ = std::fs::remove_file(&bad_ref);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "stderr：{stderr}");
-    assert!(
-        stderr.contains("&Option<i32>"),
-        "反例应说明期望是 &Option<i32>：{stderr}"
-    );
+    assert!(stderr.contains("&i32?"), "反例应说明期望是 &i32?：{stderr}");
 
-    // `fn(): i32?` 的 `?` 在返回类型上，不是 Option<fn>
-    let bad_fn = write_temp(
+    // `fn(): i32?` 的 `?` 在返回类型上，不是 Option<fn>；闭包尾表达式按期待 `i32?` 提升
+    let ok_fn = write_temp(
         "prio_fn",
-        "fn main() {\n    let bad: fn(): i32? = () => 1\n}\n",
+        "fn main() {\n    let f: fn(): i32? = () => 1\n    println(f().unwrap_or(0))\n}\n",
     );
-    let out = run_lx(&["check", bad_fn.to_str().unwrap()]);
-    let _ = std::fs::remove_file(&bad_fn);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "stderr：{stderr}");
+    let out = run_lx(&["run", ok_fn.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&ok_fn);
     assert!(
-        stderr.contains("Option<i32>"),
-        "反例应说明返回类型是 Option<i32>：{stderr}"
+        out.status.success(),
+        "闭包返回应按期待 `i32?` 提升：{}",
+        String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
 }
 
 #[test]
 fn doc_renders_expanded_option() {
     let path = write_temp(
         "doc",
-        "/// 取第一个。\npub fn head(s: str): str? {\n    Option::Some(s)\n}\n",
+        "/// 取第一个。\npub fn head(s: str): str? {\n    Some(s)\n}\n",
     );
     let out = run_lx(&["doc", path.to_str().unwrap()]);
     let _ = std::fs::remove_file(&path);
@@ -251,7 +245,7 @@ fn doc_renders_expanded_option() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        stdout.contains("### pub fn head(s: str): Option<str>"),
+        stdout.contains("### pub fn head(s: str): str?"),
         "手册按归一后的类型渲染：{stdout}"
     );
 }

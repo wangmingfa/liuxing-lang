@@ -2,9 +2,9 @@
 // sum / product / min / max / take_while / skip_while / peekable / peek / flatten）。
 // 运行方式：lx run examples/std/iter_consumers.lx
 
-fn maybe_double(x: i32): Option<i32> {
-    if x > 2 { return Option::Some(x * 2) }
-    return Option::None
+fn maybe_double(x: i32): i32? {
+    if x > 2 { return Some(x * 2) }
+    return None
 }
 
 fn main() {

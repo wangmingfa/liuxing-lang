@@ -72,14 +72,14 @@ fn main() {
     check(bitmap_diff_count(&a, &b) == 1i64, "diff count")
     check(bitmap_diff_count(&a, &a) == 0i64, "same diff count")
     match bitmap_diff_rect(&a, &b) {
-        Option::Some(r) => {
+        Some(r) => {
             check(r.x == 1.0f32 && r.y == 1.0f32 && r.width == 1.0f32 && r.height == 1.0f32, "diff rect")
         }
-        Option::None => { check(false, "diff rect expected") }
+        None => { check(false, "diff rect expected") }
     }
     match bitmap_diff_rect(&a, &a) {
-        Option::Some(_) => { check(false, "same diff rect expected none") }
-        Option::None => {}
+        Some(_) => { check(false, "same diff rect expected none") }
+        None => {}
     }
     // 4b. 阶段 1 辅助：bitmap_clone 独立拷贝、damage 包装函数。
     let mut clone = bitmap_clone(&a)
@@ -88,18 +88,18 @@ fn main() {
     check(bitmap_diff_count(&clone, &a) == 1i64, "clone independent")
     check(bitmap_damage(&a, &b) == 1i64, "damage count")
     match bitmap_damage_rect(&a, &b) {
-        Option::Some(r) => {
+        Some(r) => {
             check(r.x == 1.0f32 && r.y == 1.0f32 && r.width == 1.0f32 && r.height == 1.0f32, "damage rect")
         }
-        Option::None => { check(false, "damage rect expected") }
+        None => { check(false, "damage rect expected") }
     }
     let tiny = bitmap_from_rgb(1, 1, &rgb)
     check(bitmap_diff_count(&a, &tiny) == 4i64, "size mismatch diff count")
     match bitmap_diff_rect(&a, &tiny) {
-        Option::Some(r) => {
+        Some(r) => {
             check(r.x == 0.0f32 && r.y == 0.0f32 && r.width == 2.0f32 && r.height == 2.0f32, "size mismatch diff rect")
         }
-        Option::None => { check(false, "size mismatch rect expected") }
+        None => { check(false, "size mismatch rect expected") }
     }
 
     // 5. Canvas ↔ Bitmap 往返：不透明走 0xRRGGBB，透明走 0xAARRGGBB。

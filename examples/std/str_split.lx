@@ -1,12 +1,12 @@
 // core/str.lx：split_once / rsplit_once / splitn / trim_matches 族。
 // 语义对齐 Rust 同名方法：切一次（首次 / 末次）、最多切 n 段、按谓词修剪两端。
 
-fn show(o: Option<(str, str)>) {
+fn show(o: (str, str)?) {
     match o {
-        Option::Some((a, b)) => {
+        Some((a, b)) => {
             println(a + "|" + b)
         }
-        Option::None => {
+        None => {
             println("<none>")
         }
     }

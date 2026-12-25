@@ -178,11 +178,11 @@ impl FileDialogState {
         self.delivered_paths = Vec::new()
         if self.pending.len() > 0 {
             match self.pending.remove(0) {
-                Option::Some(p) => {
+                Some(p) => {
                     self.in_flight.push(p)
                     self.requests = self.requests + 1i64
                 }
-                Option::None => {}
+                None => {}
             }
         }
     }
@@ -223,20 +223,20 @@ impl FileDialogState {
     }
 
     /// 本帧回传的结果类型（key 不一致或无结果时为 Option::None）。
-    fn outcome_of(&self, key: str): Option<FileDialogOutcome> {
+    fn outcome_of(&self, key: str): FileDialogOutcome? {
         if self.delivered_key != key {
-            return Option::None
+            return None
         }
         if self.delivered_code == 0i64 {
-            return Option::Some(FileDialogOutcome::Chosen)
+            return Some(FileDialogOutcome::Chosen)
         }
         if self.delivered_code == 1i64 {
-            return Option::Some(FileDialogOutcome::Cancelled)
+            return Some(FileDialogOutcome::Cancelled)
         }
         if self.delivered_code == 2i64 {
-            return Option::Some(FileDialogOutcome::Unavailable)
+            return Some(FileDialogOutcome::Unavailable)
         }
-        return Option::None
+        return None
     }
 
     /// 本帧是否选中了路径（取消/不可用/无结果/其他 key 均为 false）。

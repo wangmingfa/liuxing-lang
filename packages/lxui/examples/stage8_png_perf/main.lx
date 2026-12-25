@@ -64,28 +64,28 @@ fn main() {
     let png = encode(&bmp)
     let mut roundtrip = false
     match decode(&png[..]) {
-        Option::Some(dec) => {
+        Some(dec) => {
             roundtrip = same_pixels(&bmp, &dec)
         }
-        Option::None => {}
+        None => {}
     }
     println(`big roundtrip=${roundtrip} size=${png.len()}`)
     let q = encode_quantized(&bmp, 16)
     let mut q_ok = false
     match decode(&q[..]) {
-        Option::Some(qd) => {
+        Some(qd) => {
             q_ok = qd.width == 960 && qd.height == 600
         }
-        Option::None => {}
+        None => {}
     }
     println(`quantized ok=${q_ok} size=${q.len()}`)
     let p16 = encode_16bit(&bmp)
     let mut p16_ok = false
     match decode(&p16[..]) {
-        Option::Some(d16) => {
+        Some(d16) => {
             p16_ok = same_pixels(&bmp, &d16)
         }
-        Option::None => {}
+        None => {}
     }
     println(`bit16 roundtrip=${p16_ok} size=${p16.len()}`)
 }

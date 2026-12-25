@@ -226,8 +226,8 @@ impl A11yNode {
 /// 从 Content 推断无障碍角色；显式 a11y_role 优先。
 fn infer_role(w: &Widget): u32 {
     match &w.a11y_role {
-        Option::Some(r) => r,
-        Option::None => match &w.content {
+        Some(r) => r,
+        None => match &w.content {
             Content::Box => ROLE_NONE,
             Content::Text { .. } => ROLE_TEXT,
             Content::RichText { .. } => ROLE_TEXT,
@@ -392,14 +392,14 @@ fn numeric_of(w: &Widget): (bool, f32, f32, f32) {
 /// 返回 Vec<A11yNode>，children 存索引（指向同一 Vec 的后续节点）。
 /// 装饰性节点（ROLE_NONE）被跳过，不出现在树里。
 pub fn extract_accessibility(widget: &Widget): Vec<A11yNode> {
-    return extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false, false)
+    return extract_rec(widget, 0, Id::root(), None, false, 0usize, None, 0usize, false, false)
 }
 
 /// 带界面缩放的无障碍导出：所有节点的 `transform_scale` 设为钳制后的缩放因子
 /// （对齐 cpui 无障碍根节点 transform 的 scale 分量）。
 pub fn extract_accessibility_zoomed(widget: &Widget, zoom: f32): Vec<A11yNode> {
     let z = zoom_within(zoom)
-    let mut nodes = extract_rec(widget, 0, Id::root(), Option::None, false, 0usize, Option::None, 0usize, false, false)
+    let mut nodes = extract_rec(widget, 0, Id::root(), None, false, 0usize, None, 0usize, false, false)
     let n = nodes.len()
     for i in 0..n {
         nodes[i].transform_scale = z
@@ -413,12 +413,12 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
     let focus = copy_opt(&state.focus)
     let z = zoom_within(state.zoom)
     let mut nodes = match &state.modal_id {
-        Option::Some(mid) => if state.modal_active {
+        Some(mid) => if state.modal_active {
             extract_modal_rec(widget, Id::root(), mid, 0, focus, false)
         } else {
-            extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false, false)
+            extract_rec(widget, 0, Id::root(), focus, false, 0usize, None, 0usize, false, false)
         },
-        Option::None => extract_rec(widget, 0, Id::root(), focus, false, 0usize, Option::None, 0usize, false, false),
+        None => extract_rec(widget, 0, Id::root(), focus, false, 0usize, None, 0usize, false, false),
     }
     let n = nodes.len()
     for i in 0..n {
@@ -426,7 +426,7 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
     }
     // 导出当前文本选区（密码隐藏时不导出明文与偏移）。
     match &state.selection {
-        Option::Some(sel) => {
+        Some(sel) => {
             let mut s = sel.anchor
             let mut e = sel.caret
             if s > e {
@@ -450,7 +450,7 @@ pub fn extract_accessibility_state(widget: &Widget, state: &InputState): Vec<A11
                 }
             }
         }
-        Option::None => {}
+        None => {}
     }
     return nodes
 }
@@ -563,25 +563,25 @@ fn export_span_selections(w: &Widget, id: Id, target: u64, s: usize, e: usize, n
     }
 }
 
-fn copy_opt(o: &Option<u64>): Option<u64> {
+fn copy_opt(o: &u64?): u64? {
     return match o {
-        Option::Some(v) => Option::Some(v),
-        Option::None => Option::None,
+        Some(v) => Some(v),
+        None => None,
     }
 }
 
 fn child_id(parent: Id, w: &Widget, index: usize): Id {
     return match &w.key {
-        Option::Some(key) => parent.with_u64(key),
-        Option::None => parent.with_usize(index),
+        Some(key) => parent.with_u64(key),
+        None => parent.with_usize(index),
     }
 }
 
 /// 在值树里定位模态对话框节点，只导出该子树（child_base 偏移在找到后生效）。
-fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: Option<u64>, inh_disabled: bool): Vec<A11yNode> {
+fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: u64?, inh_disabled: bool): Vec<A11yNode> {
     let disabled = inh_disabled || w.disabled
     if id.raw == modal_id {
-        return extract_rec(w, child_base, id, focus, false, 0usize, Option::None, 0usize, false, disabled)
+        return extract_rec(w, child_base, id, focus, false, 0usize, None, 0usize, false, disabled)
     }
     let mut result: Vec<A11yNode> = Vec::new()
     let n = w.children.len()
@@ -638,7 +638,7 @@ fn a11y_bar_panel(items: &Vec<MenuNode>, path: &Vec<str>, out: &mut Vec<MenuNode
     return true
 }
 
-fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_bound: bool, sort_col: usize, sort_dir: Option<u32>, col: usize, req: bool, inh_disabled: bool): Vec<A11yNode> {
+fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: u64?, sort_bound: bool, sort_col: usize, sort_dir: u32?, col: usize, req: bool, inh_disabled: bool): Vec<A11yNode> {
     let disabled = inh_disabled || w.disabled
     let field_req = match &w.content {
         Content::Field { .. } => w.field_required,
@@ -657,13 +657,13 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
         bound = true
         my_col = 0usize
         match &w.sort {
-            Option::Some(s) => {
+            Some(s) => {
                 cur_sort_col = s.column
-                cur_dir = Option::Some(s.direction.code())
+                cur_dir = Some(s.direction.code())
             }
-            Option::None => {
+            None => {
                 cur_sort_col = 0usize
-                cur_dir = Option::None
+                cur_dir = None
             }
         }
     }
@@ -726,10 +726,10 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
         my_node.role = ROLE_COLUMN_HEADER
         my_node.states.focusable = !disabled
         match cur_dir {
-            Option::Some(d) => if cur_sort_col == my_col {
+            Some(d) => if cur_sort_col == my_col {
                 my_node.sort_direction = d
             },
-            Option::None => {}
+            None => {}
         }
     }
     my_node.value = value_of(w)
@@ -740,8 +740,8 @@ fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: Option<u64>, sort_b
     my_node.numeric_min = num.2
     my_node.numeric_max = num.3
     my_node.focused = match &focus {
-        Option::Some(v) => v == id.raw,
-        Option::None => false,
+        Some(v) => v == id.raw,
+        None => false,
     }
     if w.tooltip.len() > 0 {
         my_node.description = w.tooltip
@@ -928,19 +928,19 @@ pub fn accessibility_action(state: &mut InputState, root: &Widget, target: u64, 
     }
     match action {
         A11yAction::Click => {
-            state.a11y_click = Option::Some(target)
+            state.a11y_click = Some(target)
         }
         A11yAction::Focus => {
-            state.a11y_focus = Option::Some(target)
+            state.a11y_focus = Some(target)
         }
         A11yAction::SetValue { text } => {
-            state.a11y_text = Option::Some(PendingText { id: target, text: text })
+            state.a11y_text = Some(PendingText { id: target, text: text })
         }
         A11yAction::Increment => {
-            state.a11y_step = Option::Some(PendingStep { id: target, delta: 1.0f32 })
+            state.a11y_step = Some(PendingStep { id: target, delta: 1.0f32 })
         }
         A11yAction::Decrement => {
-            state.a11y_step = Option::Some(PendingStep { id: target, delta: -1.0f32 })
+            state.a11y_step = Some(PendingStep { id: target, delta: -1.0f32 })
         }
     }
     return true

@@ -1,0 +1,40 @@
+// 可选值 `T?` 的基本用法：变量、结构体字段、容器、自动提升与 `or` 兜底。
+// 运行：lx run examples/basics/optional_values.lx
+
+struct Profile {
+    name: str,
+    age: i32?,
+}
+
+fn find_even(xs: &Vec<i32>): i32? {
+    for x in xs.iter() {
+        if x % 2 == 0 {
+            return x
+        }
+    }
+    return None
+}
+
+fn main() {
+    let a: i32? = 7
+    let b: i32? = None
+    println(a or 0)
+    println(b or 9)
+
+    let p = Profile { name: "lin", age: 18 }
+    let q = Profile { name: "none", age: None }
+    println(p.age or 0)
+    println(q.age or -1)
+
+    let mut xs: Vec<i32> = Vec::new()
+    xs.push(1)
+    xs.push(3)
+    xs.push(4)
+    xs.push(6)
+    println(find_even(&xs) or -1)
+
+    let first: i32? = 3
+    let second: i32? = None
+    let fallback = second or first or 10
+    println(fallback)
+}

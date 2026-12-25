@@ -63,39 +63,39 @@ impl Sort {
     }
 
     /// 点击表头后的下一状态：同列升→降→关闭，其他列或未排序→升序（对齐 cpui `Sort::toggled`）。
-    fn toggled(current: &Option<Sort>, column: usize): Option<Sort> {
+    fn toggled(current: &Sort?, column: usize): Sort? {
         return match current {
-            Option::Some(s) => if s.column == column {
+            Some(s) => if s.column == column {
                 match s.direction {
-                    SortDirection::Ascending => Option::Some(Sort::descending(column)),
-                    SortDirection::Descending => Option::None,
+                    SortDirection::Ascending => Some(Sort::descending(column)),
+                    SortDirection::Descending => None,
                 }
             } else {
-                Option::Some(Sort::ascending(column))
+                Some(Sort::ascending(column))
             },
-            Option::None => Option::Some(Sort::ascending(column)),
+            None => Some(Sort::ascending(column)),
         }
     }
 }
 
 /// 复制排序状态（`Option<Sort>` 的字段拷贝辅助）。
-pub fn copy_sort(o: &Option<Sort>): Option<Sort> {
+pub fn copy_sort(o: &Sort?): Sort? {
     return match o {
-        Option::Some(s) => Option::Some(Sort { column: s.column, direction: s.direction }),
-        Option::None => Option::None,
+        Some(s) => Some(Sort { column: s.column, direction: s.direction }),
+        None => None,
     }
 }
 
 /// 排序方向比较（None 不参与；用于测试断言）。
-pub fn sort_eq(a: &Option<Sort>, b: &Option<Sort>): bool {
+pub fn sort_eq(a: &Sort?, b: &Sort?): bool {
     return match a {
-        Option::Some(x) => match b {
-            Option::Some(y) => x.column == y.column && x.direction.code() == y.direction.code(),
-            Option::None => false,
+        Some(x) => match b {
+            Some(y) => x.column == y.column && x.direction.code() == y.direction.code(),
+            None => false,
         },
-        Option::None => match b {
-            Option::Some(_) => false,
-            Option::None => true,
+        None => match b {
+            Some(_) => false,
+            None => true,
         },
     }
 }

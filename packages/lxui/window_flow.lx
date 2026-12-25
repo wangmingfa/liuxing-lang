@@ -230,11 +230,11 @@ impl WindowPlaceState {
         return self.pos_y
     }
 
-    fn frame_click_through(&self): Option<bool> {
+    fn frame_click_through(&self): bool? {
         if !self.frame_has_ct {
-            return Option::None
+            return None
         }
-        return Option::Some(self.frame_ct)
+        return Some(self.frame_ct)
     }
 
     fn frame_has_move(&self): bool {
@@ -614,11 +614,11 @@ impl WindowButtonsState {
         return self.last_minimize
     }
 
-    fn frame_maximize(&self): Option<bool> {
+    fn frame_maximize(&self): bool? {
         if !self.last_has_max {
-            return Option::None
+            return None
         }
-        return Option::Some(self.last_max_val)
+        return Some(self.last_max_val)
     }
 }
 
@@ -646,21 +646,21 @@ impl DecorationState {
         self.req_val = system
     }
 
-    fn frame(&mut self): Option<bool> {
+    fn frame(&mut self): bool? {
         if !self.has_req {
             self.last_has = false
-            return Option::None
+            return None
         }
         self.has_req = false
         self.last_has = true
         self.last_val = self.req_val
-        return Option::Some(self.req_val)
+        return Some(self.req_val)
     }
 
-    fn last(&self): Option<bool> {
+    fn last(&self): bool? {
         if !self.last_has {
-            return Option::None
+            return None
         }
-        return Option::Some(self.last_val)
+        return Some(self.last_val)
     }
 }

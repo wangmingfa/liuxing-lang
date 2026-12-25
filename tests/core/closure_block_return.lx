@@ -46,12 +46,12 @@ fn inferred_closure_check() {
 
 // 经函数指针返回 Vec、以及 Option<fn(str)> 取出的带参函数指针调用。
 struct CallbackSlot {
-    cb: Option<fn(str)>,
+    cb: (fn(str))?,
 }
 
-fn take<T>(slot: &mut Option<T>): Option<T> {
+fn take<T>(slot: &mut T?): T? {
     let old = *slot
-    *slot = Option::None
+    *slot = None
     return old
 }
 
@@ -68,18 +68,18 @@ fn fn_pointer_value_check() {
     let b = call_vec(g, 9)
     println(b.len())
     println(b[0])
-    let mut s = CallbackSlot { cb: Option::Some((text) => { println(text) }) }
+    let mut s = CallbackSlot { cb: Some((text) => { println(text) }) }
     match take(&mut s.cb) {
-        Option::Some(cb) => { cb("cb-ok") }
-        Option::None => {}
+        Some(cb) => { cb("cb-ok") }
+        None => {}
     }
-    let mut num: Option<fn(f32): f32> = Option::Some((x) => x * 2.0f32)
+    let mut num: (fn(f32): f32)? = Some((x) => x * 2.0f32)
     match take(&mut num) {
-        Option::Some(cb) => {
+        Some(cb) => {
             if cb(2.5f32) >= 5.0f32 {
                 println("f32-ok")
             }
         }
-        Option::None => {}
+        None => {}
     }
 }

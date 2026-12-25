@@ -89,17 +89,12 @@
   FFI 绑系统 shaping 还是 lx 自研（直接决定 B 档能不能达）；③widget 表示用封闭 `enum Widget` 还是先修
   `LX0246` 走 trait + 泛型；④几何是全 `f64` 还是先补 `f32` 与无托管数据块。**未定之前不要动 `parser.rs`
   的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
-- **可选值 `T?` 表面语法重构**（`docs/design/流星语言可选值设计-v1.md` §12 P1–P9）：把 `Option<T>` 统一成
-  `T?`、`Option::Some/None` 改成裸 `Some/None`、期望类型为 `T?` 时 `T` 自动提升、`label?: T` 可选命名参数、
-  `or` 右侧支持表达式；逐条待作者拍板：`Some/None` 预置构造器 vs 关键字、提升范围、可选参数语法、`or`
-  右值、旧 `Option` 兼容期、`T?` Copy 分类、嵌套提升、`return None` 与 `errdefer`、闭包内 `?`。
-  **未拍板前不要动 `sema.rs` 的预置类型/推断入口与 `core/*.lx`**；本稿只覆盖 Option 半边，Result/`raise`
-  另行设计，不合并推进。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 可选值表面语法重构（Option 半边）：`T?` 唯一可选类型、裸 `Some/None`、`T→T?` 单层提升、`label?: T` 可选命名参数、`or` 表达式/块惰性右结合、DSL 不再包 `Some`；旧 `Option<T>`/`Option::Some`/`Option::None` 硬切报错并给建议；全仓迁移 + tree-sitter + `option_surface` 回归。按用户要求跳过完整 `test-fast`/CI 直接合入；已局部验证 `cargo test -p lx --bin lx`、`option_surface`、`let_wild`、`check_snapshots`、`lx check docs --verify-output`、`reference --check`、`lx fmt`、`cargo fmt`、AIGC 门禁，完整套件待补跑 | wangmingfa | `feat/optional-type` | 12-25 | `20e75e2` |
 | Linc 插入符白色化与失焦/非编辑区隐藏：`view.lx` 暗色插入符改纯白 `#ffffff`（亮色 `theme.foreground`）；`lxpf` 新增 `window_is_active`（NSApp isActive 且 window isKeyWindow）；`Editor` 新增 `window_active`/`editor_focused`/`caret_focused()`，`app.lx` 每轮轮询激活态、失活/失焦/点击终端侧栏/palette 打开隐藏插入符，恢复焦点重绘并重置闪烁；`interaction_check`/`window_e2e` 回归与 README/设计稿 §28/PROGRESS 304 同步 | wangmingfa | `fix/linc-caret-color-focus` | 12-25 | `647d99f` |
 | Linc 无溢出内容空滚滚轮不打断插入符闪烁：`app.lx` 的 `blink_activity` 移除无条件 `EVENT_SCROLL`，仅 `EVENT_SCROLL` 实际滚动（`scrolled=true`）时重置闪烁计时并显示插入符；新增 `check_no_overflow_scroll_is_noop` 回归 `scroll_by`/`scroll_sidebar_by` 空滚返回 false；同步 README、设计稿 §27、PROGRESS 303 | wangmingfa | `fix/linc-caret-blink` | 12-25 | `0a77525` |
 | Linc 岛式浮起面板（island 布局，参照 Winc）：`view.lx` 改为窗口底上两座圆角浮岛（`ISLAND_MARGIN/GAP/RADIUS/TOP=6`、`CHROME_EVENT_H=38`、`TABS_TOP=10`），左岛侧栏、右岛统一容纳标签/编辑/预览/终端（同岛色），状态栏移至岛外底部去分隔线，新增 `editor_origin_x`/`main_island_width`/`workspace_height`/`main_content_height`/`in_sidebar_x`/`island_background`/`preview_pane_left`/`terminal_top`；`app.lx` 适配终端顶与鼠标局部坐标；`interaction_check` 坐标断言与岛边界/滚动条/关闭 ×/文件图标回归同步；同步 README、设计稿 §26、PROGRESS 302 | wangmingfa | `feat/linc-island-panels` | 12-25 | `81eeee2` |

@@ -174,10 +174,10 @@ fn main() {
     let hres = dispatch(&mut hst, &mut hroot, &htree, &hev)
     let mut hovered = false
     match find_response(&hres, hid) {
-        Option::Some(r) => {
+        Some(r) => {
             hovered = r.hov
         }
-        Option::None => {}
+        None => {}
     }
     println(`icon_hover=${hovered}`)
 

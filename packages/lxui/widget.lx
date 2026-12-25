@@ -110,7 +110,7 @@ pub struct TextSpan {
     pub color: Color,
     pub bold: bool,
     pub underline: bool,
-    pub background: Option<Color>,
+    pub background: Color?,
     pub italic: bool,
     pub strike: bool,
     pub kind: SpanKind,
@@ -377,10 +377,10 @@ impl Content {
     }
 }
 
-fn copy_opt_usize(o: &Option<usize>): Option<usize> {
+fn copy_opt_usize(o: &usize?): usize? {
     return match o {
-        Option::Some(v) => Option::Some(v),
-        Option::None => Option::None,
+        Some(v) => Some(v),
+        None => None,
     }
 }
 
@@ -397,11 +397,11 @@ pub fn editing_text_with_preedit(text: str, preedit: str, at: usize): str {
 }
 
 /// 多行文本域自动高度（`.max_rows(n)`）：按宽度折行后取 min_rows..max_rows 行数。
-fn textarea_auto_height(text: str, size: f32, style: &Style, min_rows: usize, max_rows: Option<usize>): Option<f32> {
+fn textarea_auto_height(text: str, size: f32, style: &Style, min_rows: usize, max_rows: usize?): f32? {
     match max_rows {
-        Option::Some(cap) => {
+        Some(cap) => {
             if cap == 0usize {
-                return Option::None
+                return None
             }
             let mut wrap_w = 0.0f32
             match &style.width {
@@ -439,11 +439,11 @@ fn textarea_auto_height(text: str, size: f32, style: &Style, min_rows: usize, ma
             if rows > cap {
                 rows = cap
             }
-            return Option::Some((rows as f32) * line_height_with(size, 1.0f32, 0.0f32) + 12.0f32 + style.padding.top + style.padding.bottom)
+            return Some((rows as f32) * line_height_with(size, 1.0f32, 0.0f32) + 12.0f32 + style.padding.top + style.padding.bottom)
         }
-        Option::None => {}
+        None => {}
     }
-    return Option::None
+    return None
 }
 
 /// 界面节点：样式 + 内容 + 子节点（按值树组织，父节点拥有 `Vec<Widget>`）。
@@ -452,13 +452,13 @@ pub struct Widget {
     pub content: Content,
     pub children: Vec<Widget>,
     /// 显式稳定 key（为空时布局按兄弟位置派生 `Id`）。
-    pub key: Option<u64>,
+    pub key: u64?,
     /// 覆盖内容固有尺寸（文本测量结果或显式占位）。
-    pub measured: Option<(f32, f32)>,
+    pub measured: (f32, f32)?,
     /// 浮层位置：设置后不占父节点流内空间。
-    pub float_place: Option<Place>,
+    pub float_place: Place?,
     /// 固定角标：不占流内空间且不随父滚动。
-    pub pin: Option<Pin>,
+    pub pin: Pin?,
     /// 双栏布局模式。
     pub pairs: PairLayout,
     /// 换行行首断开标记（本身也应 absolute）。
@@ -486,7 +486,7 @@ pub struct Widget {
     /// 可关闭标记（`closed()` / `on_close` 生效，告警、徽标类控件）。
     pub closable: bool,
     /// 覆盖内容颜色（图标取 `text_color`，对齐 cpui `Element::text_color`）。
-    pub text_color: Option<Color>,
+    pub text_color: Color?,
     /// 指针穿透：命中测试跳过本节点（图标不吞按钮点击，对齐 cpui `icon_leaf`）。
     pub ignores_pointer: bool,
     /// 按钮前置图标名（对齐 cpui `Button::icon`）。
@@ -524,11 +524,11 @@ pub struct Widget {
     /// 只读输入：可聚焦、可选中、可复制，但键入/删除/粘贴/剪切不改内容（对齐 cpui `TextInput::read_only`）。
     pub read_only: bool,
     /// 最大字符数限制（按 Unicode 字符计数；`Option::None` 为不限，对齐 cpui `TextInput::max_length`）。
-    pub max_length: Option<usize>,
+    pub max_length: usize?,
     /// 多行文本域最少显示行数（`.multiline(rows)` 设置；0 按 1 行）。
     pub min_rows: usize,
     /// 多行文本域最大显示行数（`.max_rows(n)` 设置并切换为自动高度）。
-    pub max_rows: Option<usize>,
+    pub max_rows: usize?,
     /// 控件选项列表（组合框候选等，供控件级路由与覆盖层绘制）。
     pub options: Vec<str>,
     /// 组合框本帧打开态、当前高亮下标与过滤后的候选。
@@ -550,12 +550,12 @@ pub struct Widget {
     pub menu_toggled: str,
     /// 悬停提示本帧可见与覆盖层矩形（dispatch 写入，paint 绘制）。
     pub tooltip_shown: bool,
-    pub tooltip_rect: Option<Rect>,
+    pub tooltip_rect: Rect?,
     /// 显式启用输入法（对齐 cpui `Canvas::ime` / `CustomArea::ime`）：聚焦时接受
     /// 预编辑与提交文本，并由 dispatch 上报 `ime_active`/`ime_area`。
     pub ime_enabled: bool,
     /// 自绘控件输入法候选窗光标矩形（绝对逻辑坐标；None 用节点矩形）。
-    pub ime_caret: Option<Rect>,
+    pub ime_caret: Rect?,
     /// 输入法预编辑文本（未提交组合，绘制与度量时插在 `preedit_at` 处）。
     pub preedit: str,
     /// 预编辑插入位置（字节偏移；超出文本尾夹到文本尾）。
@@ -572,67 +572,67 @@ pub struct Widget {
     /// 表格排序绑定：为真时 sortable 列的表头可点击/键盘排序（对齐 cpui `Table::sort` 绑定）。
     pub sort_bound: bool,
     /// 表格当前排序状态（绑定后由 dispatch 更新；应用据此排序行）。
-    pub sort: Option<Sort>,
+    pub sort: Sort?,
     /// 本帧表格排序是否变化（dispatch 每帧重置，表头触发时置真）。
     pub sort_changed: bool,
     /// 本节点是生效的可排序表头（所属表格已绑定排序且列标记 sortable；dispatch 写入）。
     pub sort_header: bool,
     /// 本表头当前排序方向（仅当前排序列为 Some；dispatch 写入，绘制箭头/无障碍导出用）。
-    pub sort_dir: Option<SortDirection>,
+    pub sort_dir: SortDirection?,
     /// 主键点击完成。
-    pub on_click: Option<fn()>,
+    pub on_click: (fn())?,
     /// 右键点击完成。
-    pub on_secondary_click: Option<fn()>,
+    pub on_secondary_click: (fn())?,
     /// 中键点击完成。
-    pub on_middle_click: Option<fn()>,
+    pub on_middle_click: (fn())?,
     /// 双击（连击达到 2 次且本帧点击）。
-    pub on_dblclick: Option<fn()>,
+    pub on_dblclick: (fn())?,
     /// 主键在本控件上开始按下。
-    pub on_press: Option<fn()>,
+    pub on_press: (fn())?,
     /// 本控件上的按压结束（抬起或取消）。
-    pub on_release: Option<fn()>,
+    pub on_release: (fn())?,
     /// 指针进入本控件（首次进入命中链）。
-    pub on_hover: Option<fn()>,
+    pub on_hover: (fn())?,
     /// 指针离开本控件（上一帧在命中链、本帧不在）。
-    pub on_leave: Option<fn()>,
+    pub on_leave: (fn())?,
     /// 获得键盘焦点。
-    pub on_focus: Option<fn()>,
+    pub on_focus: (fn())?,
     /// 失去键盘焦点（对齐 HTML `on_blur` ← cpui `lost_focus`）。
-    pub on_blur: Option<fn()>,
+    pub on_blur: (fn())?,
     /// 滚轮命中（沿祖先链冒泡到第一个有回调的节点）。
-    pub on_wheel: Option<fn()>,
+    pub on_wheel: (fn())?,
     /// 键盘按下且焦点在本控件。
-    pub on_key: Option<fn()>,
+    pub on_key: (fn())?,
     /// 收到字符且焦点在本控件。
-    pub on_char: Option<fn()>,
+    pub on_char: (fn())?,
     /// 焦点在本控件时按下 Enter（提交）。
-    pub on_submit: Option<fn()>,
+    pub on_submit: (fn())?,
     /// 焦点在本控件时收到粘贴。
-    pub on_paste: Option<fn()>,
+    pub on_paste: (fn())?,
     /// 可关闭控件的关闭按钮被点击。
-    pub on_close: Option<fn()>,
+    pub on_close: (fn())?,
     /// 明文/密文切换按钮被点击。
-    pub on_reveal: Option<fn()>,
+    pub on_reveal: (fn())?,
     /// 无障碍 SetValue 动作写入新文本后的回调。
-    pub on_change: Option<fn()>,
+    pub on_change: (fn())?,
     /// 表格排序状态变化回调（表头点击/键盘排序触发）。
-    pub on_sort_change: Option<fn()>,
+    pub on_sort_change: (fn())?,
     /// 无障碍 Increment/Decrement 步进后的回调。
-    pub on_value: Option<fn()>,
+    pub on_value: (fn())?,
     /// 无障碍角色（None=从 Content 自动推断；Some(r)=显式角色，见 accessibility.lx）。
-    pub a11y_role: Option<u32>,
+    pub a11y_role: u32?,
     /// 指针悬停（含子节点）时的外观差异。
-    pub hover_look: Option<Look>,
+    pub hover_look: Look?,
     /// 主键按在本节点或子节点上时的外观差异。
-    pub active_look: Option<Look>,
+    pub active_look: Look?,
     /// 焦点在本节点或子节点内时的外观差异。
-    pub focus_look: Option<Look>,
+    pub focus_look: Look?,
     /// 控件聚焦时自行处理的按键（对齐 cpui `Canvas::keys`）。
     pub widget_keys: Vec<Key>,
     /// 控件尺寸档位（0=非控件，1=small，2=medium，3=large；高度取自主题 control_height_*）。
     pub control_size: u8,
     /// 局部主题覆盖（scoped theme）：非空时本节点及子树按该主题布局/绘制。
-    pub theme_override: Option<Theme>,
+    pub theme_override: Theme?,
     /// 本帧指针是否悬停在本节点（dispatch 写入；绘制回调读取）。
     pub hovered: bool,
     /// 本帧主键是否在本节点按下（dispatch 写入；富文本链接/标签按压态读取）。
@@ -640,23 +640,23 @@ pub struct Widget {
     /// 本帧是否持有键盘焦点（dispatch 写入；富文本焦点环读取）。
     pub focused: bool,
     /// 富文本本帧悬停的链接/标签片段下标（dispatch 写入；None 回退到控件级 hovered）。
-    pub span_hover: Option<usize>,
+    pub span_hover: usize?,
     /// 富文本逐片段 hover 渐入值（0..1，长度与 spans 一致；`apply_states` 按帧推进写入）。
     pub span_hover_vals: Vec<f32>,
     /// 富文本本帧按下的链接/标签片段下标（dispatch 写入；None 回退到控件级 pressed）。
-    pub span_pressed: Option<usize>,
+    pub span_pressed: usize?,
     /// 富文本当前持有键盘焦点的链接/标签片段下标（dispatch 写入；None 回退到控件级 focused）。
-    pub span_focus: Option<usize>,
+    pub span_focus: usize?,
     /// 富文本本帧主键激活的链接/标签片段下标（dispatch 每帧重置；应用读取后自行处理）。
-    pub span_clicked: Option<usize>,
+    pub span_clicked: usize?,
     /// 富文本本帧中键激活的链接/标签片段下标（dispatch 每帧重置）。
-    pub span_middle_clicked: Option<usize>,
+    pub span_middle_clicked: usize?,
     /// 富文本链接/标签主键激活回调（点击、Enter/Space 或无障碍 Click；下标见 `span_clicked`）。
-    pub on_span_click: Option<fn()>,
+    pub on_span_click: (fn())?,
     /// 富文本链接/标签中键激活回调（下标见 `span_middle_clicked`）。
-    pub on_span_middle_click: Option<fn()>,
+    pub on_span_middle_click: (fn())?,
     /// 绘制回调（canvas/painter 自绘入口；绘制时调用，可读取 `painter_hovered()`）。
-    pub on_paint: Option<fn()>,
+    pub on_paint: (fn())?,
 }
 
 /// 文本节点固有尺寸：`wrap` 且样式宽度为 `Fixed` 时按内容区宽度折行（含 `line_clamp`
@@ -702,10 +702,10 @@ impl Widget {
             style: style,
             content: content,
             children: children,
-            key: Option::None,
-            measured: Option::None,
-            float_place: Option::None,
-            pin: Option::None,
+            key: None,
+            measured: None,
+            float_place: None,
+            pin: None,
             pairs: PairLayout::None,
             breaks: false,
             shrink_leaf: false,
@@ -719,7 +719,7 @@ impl Widget {
             focusable: false,
             disabled: false,
             closable: false,
-            text_color: Option::None,
+            text_color: None,
             ignores_pointer: false,
             icon: "",
             icon_only: false,
@@ -738,9 +738,9 @@ impl Widget {
             revealable: false,
             revealed: false,
             read_only: false,
-            max_length: Option::None,
+            max_length: None,
             min_rows: 0usize,
-            max_rows: Option::None,
+            max_rows: None,
             options: Vec::new(),
             combo_open: false,
             combo_active: 0i64,
@@ -756,9 +756,9 @@ impl Widget {
             menu_chosen: "",
             menu_toggled: "",
             tooltip_shown: false,
-            tooltip_rect: Option::None,
+            tooltip_rect: None,
             ime_enabled: false,
-            ime_caret: Option::None,
+            ime_caret: None,
             preedit: "",
             preedit_at: 0usize,
             selectable: false,
@@ -767,49 +767,49 @@ impl Widget {
             letter_spacing: 0.0f32,
             line_height: 0.0f32,
             sort_bound: false,
-            sort: Option::None,
+            sort: None,
             sort_changed: false,
             sort_header: false,
-            sort_dir: Option::None,
-            on_click: Option::None,
-            on_secondary_click: Option::None,
-            on_middle_click: Option::None,
-            on_dblclick: Option::None,
-            on_press: Option::None,
-            on_release: Option::None,
-            on_hover: Option::None,
-            on_leave: Option::None,
-            on_focus: Option::None,
-            on_blur: Option::None,
-            on_wheel: Option::None,
-            on_key: Option::None,
-            on_char: Option::None,
-            on_submit: Option::None,
-            on_paste: Option::None,
-            on_close: Option::None,
-            on_reveal: Option::None,
-            on_change: Option::None,
-            on_sort_change: Option::None,
-            on_value: Option::None,
-            a11y_role: Option::None,
-            hover_look: Option::None,
-            active_look: Option::None,
-            focus_look: Option::None,
+            sort_dir: None,
+            on_click: None,
+            on_secondary_click: None,
+            on_middle_click: None,
+            on_dblclick: None,
+            on_press: None,
+            on_release: None,
+            on_hover: None,
+            on_leave: None,
+            on_focus: None,
+            on_blur: None,
+            on_wheel: None,
+            on_key: None,
+            on_char: None,
+            on_submit: None,
+            on_paste: None,
+            on_close: None,
+            on_reveal: None,
+            on_change: None,
+            on_sort_change: None,
+            on_value: None,
+            a11y_role: None,
+            hover_look: None,
+            active_look: None,
+            focus_look: None,
             widget_keys: Vec::new(),
             control_size: 0u8,
-            theme_override: Option::None,
+            theme_override: None,
             hovered: false,
             pressed: false,
             focused: false,
-            span_hover: Option::None,
+            span_hover: None,
             span_hover_vals: Vec::new(),
-            span_pressed: Option::None,
-            span_focus: Option::None,
-            span_clicked: Option::None,
-            span_middle_clicked: Option::None,
-            on_span_click: Option::None,
-            on_span_middle_click: Option::None,
-            on_paint: Option::None,
+            span_pressed: None,
+            span_focus: None,
+            span_clicked: None,
+            span_middle_clicked: None,
+            on_span_click: None,
+            on_span_middle_click: None,
+            on_paint: None,
         }
     }
 
@@ -818,7 +818,7 @@ impl Widget {
     fn hover(self, f: fn(Style): Style): Widget {
         let mut w = self
         let changed = f(w.style.dup())
-        w.hover_look = Option::Some(Look::diff(&w.style, &changed))
+        w.hover_look = Some(Look::diff(&w.style, &changed))
         return w
     }
 
@@ -826,7 +826,7 @@ impl Widget {
     fn active(self, f: fn(Style): Style): Widget {
         let mut w = self
         let changed = f(w.style.dup())
-        w.active_look = Option::Some(Look::diff(&w.style, &changed))
+        w.active_look = Some(Look::diff(&w.style, &changed))
         return w
     }
 
@@ -834,14 +834,14 @@ impl Widget {
     fn focus_within(self, f: fn(Style): Style): Widget {
         let mut w = self
         let changed = f(w.style.dup())
-        w.focus_look = Option::Some(Look::diff(&w.style, &changed))
+        w.focus_look = Some(Look::diff(&w.style, &changed))
         return w
     }
 
     /// 设无障碍角色（覆盖 Content 自动推断）。
     fn with_a11y_role(self, role: u32): Widget {
         let mut w = self
-        w.a11y_role = Option::Some(role)
+        w.a11y_role = Some(role)
         return w
     }
 
@@ -869,14 +869,14 @@ impl Widget {
     /// 无障碍 SetValue 动作写入新文本后的回调。
     fn on_change(self, f: fn()): Widget {
         let mut w = self
-        w.on_change = Option::Some(f)
+        w.on_change = Some(f)
         return w
     }
 
     /// 无障碍 Increment/Decrement 步进后的回调。
     fn on_value(self, f: fn()): Widget {
         let mut w = self
-        w.on_value = Option::Some(f)
+        w.on_value = Some(f)
         return w
     }
 
@@ -918,7 +918,7 @@ impl Widget {
 
     /// 绑定表格排序状态（对齐 cpui `Table::sort`）：`initial` 为当前排序状态；
     /// 绑定后 sortable 列的表头可点击/键盘排序，并在无障碍树中导出 ColumnHeader。
-    fn sort(self, initial: Option<Sort>): Widget {
+    fn sort(self, initial: Sort?): Widget {
         let mut w = self
         w.sort_bound = true
         w.sort = initial
@@ -927,32 +927,32 @@ impl Widget {
     }
 
     /// 当前排序状态副本（绑定排序的表格用）。
-    fn sort_state(&self): Option<Sort> {
+    fn sort_state(&self): Sort? {
         return copy_sort(&self.sort)
     }
 
     /// 表格排序状态变化回调（表头点击/键盘排序触发）。
     fn on_sort_change(self, f: fn()): Widget {
         let mut w = self
-        w.on_sort_change = Option::Some(f)
+        w.on_sort_change = Some(f)
         return w
     }
 
     /// 标记表格列可排序（对齐 cpui `TableColumn::sortable`）；仅在所属表格绑定排序状态时生效。
     fn sortable(self): Widget {
         let mut w = self
-        let mut next: Option<Content> = Option::None
+        let mut next: Content? = None
         match &w.content {
             Content::TableColumn { title, .. } => {
-                next = Option::Some(Content::TableColumn { title: title, sortable: true })
+                next = Some(Content::TableColumn { title: title, sortable: true })
             }
             _ => {}
         }
         match next {
-            Option::Some(c) => {
+            Some(c) => {
                 w.content = c
             }
-            Option::None => {}
+            None => {}
         }
         return w
     }
@@ -1115,21 +1115,21 @@ impl Widget {
     /// 固定角标节点：固定尺寸 + 角标锚定（对应 cpui `pinned`）。
     fn pinned(style: Style, width: f32, height: f32, pin: Pin): Widget {
         let mut w = Widget::boxed(style.w(width).h(height))
-        w.pin = Option::Some(pin)
+        w.pin = Some(pin)
         return w
     }
 
     /// 设为浮层，按 `place` 相对窗口/锚点定位。
     fn float(self, place: Place): Widget {
         let mut w = self
-        w.float_place = Option::Some(place)
+        w.float_place = Some(place)
         return w
     }
 
     /// 设为固定角标。
     fn pin(self, pin: Pin): Widget {
         let mut w = self
-        w.pin = Option::Some(pin)
+        w.pin = Some(pin)
         return w
     }
 
@@ -1239,7 +1239,7 @@ impl Widget {
     /// 覆盖内容颜色（图标取 `text_color`，对齐 cpui `Element::text_color`）。
     fn text_color(self, color: Color): Widget {
         let mut w = self
-        w.text_color = Option::Some(color)
+        w.text_color = Some(color)
         return w
     }
 
@@ -1396,7 +1396,7 @@ impl Widget {
     /// 最大字符数限制（按 Unicode 字符计数，对齐 cpui `TextInput::max_length`）。
     fn max_length(self, n: usize): Widget {
         let mut w = self
-        w.max_length = Option::Some(n)
+        w.max_length = Some(n)
         return w
     }
 
@@ -1412,7 +1412,7 @@ impl Widget {
     /// 多行文本域最大显示行数（`.max_rows(n)` 自动增高，对齐 cpui `Textarea::max_rows`）。
     fn max_rows(self, n: usize): Widget {
         let mut w = self
-        w.max_rows = Option::Some(n)
+        w.max_rows = Some(n)
         w.style = w.style.dup()
         w.style.height = Sizing::Fit
         return w
@@ -1455,7 +1455,7 @@ impl Widget {
     /// 设置输入法候选窗光标矩形（绝对逻辑坐标；对齐 cpui `set_ime_caret`）。
     fn ime_caret(self, rect: Rect): Widget {
         let mut w = self
-        w.ime_caret = Option::Some(rect)
+        w.ime_caret = Some(rect)
         return w
     }
 
@@ -1470,7 +1470,7 @@ impl Widget {
     /// 明文/密文切换按钮点击回调。
     fn on_reveal(self, f: fn()): Widget {
         let mut w = self
-        w.on_reveal = Option::Some(f)
+        w.on_reveal = Some(f)
         return w
     }
 
@@ -1487,111 +1487,111 @@ impl Widget {
 
     fn on_click(self, f: fn()): Widget {
         let mut w = self
-        w.on_click = Option::Some(f)
+        w.on_click = Some(f)
         return w
     }
 
     fn on_secondary_click(self, f: fn()): Widget {
         let mut w = self
-        w.on_secondary_click = Option::Some(f)
+        w.on_secondary_click = Some(f)
         return w
     }
 
     fn on_middle_click(self, f: fn()): Widget {
         let mut w = self
-        w.on_middle_click = Option::Some(f)
+        w.on_middle_click = Some(f)
         return w
     }
 
     fn on_dblclick(self, f: fn()): Widget {
         let mut w = self
-        w.on_dblclick = Option::Some(f)
+        w.on_dblclick = Some(f)
         return w
     }
 
     fn on_press(self, f: fn()): Widget {
         let mut w = self
-        w.on_press = Option::Some(f)
+        w.on_press = Some(f)
         return w
     }
 
     fn on_release(self, f: fn()): Widget {
         let mut w = self
-        w.on_release = Option::Some(f)
+        w.on_release = Some(f)
         return w
     }
 
     fn on_hover(self, f: fn()): Widget {
         let mut w = self
-        w.on_hover = Option::Some(f)
+        w.on_hover = Some(f)
         return w
     }
 
     fn on_leave(self, f: fn()): Widget {
         let mut w = self
-        w.on_leave = Option::Some(f)
+        w.on_leave = Some(f)
         return w
     }
 
     fn on_focus(self, f: fn()): Widget {
         let mut w = self
-        w.on_focus = Option::Some(f)
+        w.on_focus = Some(f)
         return w
     }
 
     fn on_blur(self, f: fn()): Widget {
         let mut w = self
-        w.on_blur = Option::Some(f)
+        w.on_blur = Some(f)
         return w
     }
 
     fn on_wheel(self, f: fn()): Widget {
         let mut w = self
-        w.on_wheel = Option::Some(f)
+        w.on_wheel = Some(f)
         return w
     }
 
     fn on_key(self, f: fn()): Widget {
         let mut w = self
-        w.on_key = Option::Some(f)
+        w.on_key = Some(f)
         return w
     }
 
     fn on_char(self, f: fn()): Widget {
         let mut w = self
-        w.on_char = Option::Some(f)
+        w.on_char = Some(f)
         return w
     }
 
     fn on_submit(self, f: fn()): Widget {
         let mut w = self
-        w.on_submit = Option::Some(f)
+        w.on_submit = Some(f)
         return w
     }
 
     fn on_paste(self, f: fn()): Widget {
         let mut w = self
-        w.on_paste = Option::Some(f)
+        w.on_paste = Some(f)
         return w
     }
 
     fn on_close(self, f: fn()): Widget {
         let mut w = self
-        w.on_close = Option::Some(f)
+        w.on_close = Some(f)
         return w
     }
 
     /// 富文本链接/标签主键激活回调（点击、Enter/Space 或无障碍 Click）。
     fn on_span_click(self, f: fn()): Widget {
         let mut w = self
-        w.on_span_click = Option::Some(f)
+        w.on_span_click = Some(f)
         return w
     }
 
     /// 富文本链接/标签中键激活回调。
     fn on_span_middle_click(self, f: fn()): Widget {
         let mut w = self
-        w.on_span_middle_click = Option::Some(f)
+        w.on_span_middle_click = Some(f)
         return w
     }
 
@@ -1612,14 +1612,14 @@ impl Widget {
     /// 局部主题覆盖（对齐 cpui `ui.with_theme`）：本节点及子树按该主题布局与绘制。
     fn with_theme(self, theme: Theme): Widget {
         let mut w = self
-        w.theme_override = Option::Some(theme)
+        w.theme_override = Some(theme)
         return w
     }
 
     /// 挂绘制回调（canvas / painter 自绘入口，对齐 cpui `Canvas::paint`）。
     fn on_paint(self, f: fn()): Widget {
         let mut w = self
-        w.on_paint = Option::Some(f)
+        w.on_paint = Some(f)
         return w
     }
 
@@ -1644,14 +1644,14 @@ impl Widget {
     /// 设置显式稳定 key。
     fn key(self, key: u64): Widget {
         let mut w = self
-        w.key = Option::Some(key)
+        w.key = Some(key)
         return w
     }
 
     /// 设置内容固有尺寸（文本测量结果或容量占位）。
     fn measure(self, width: f32, height: f32): Widget {
         let mut w = self
-        w.measured = Option::Some((width, height))
+        w.measured = Some((width, height))
         return w
     }
 
@@ -1659,13 +1659,13 @@ impl Widget {
     /// `line_height` 测量；`wrap` 且样式宽度为 `Fixed` 时按内容区宽度折行（含 `line_clamp`
     /// 截断）计算高度与最大行宽。
     fn content_size(&self): (f32, f32) {
-        let m: Option<(f32, f32)> = match &self.measured {
-            Option::Some(v) => Option::Some(v),
-            Option::None => Option::None
+        let m: (f32, f32)? = match &self.measured {
+            Some(v) => Some(v),
+            None => None
         }
         return match m {
-            Option::Some(v) => v,
-            Option::None => self.intrinsic_content_size(),
+            Some(v) => v,
+            None => self.intrinsic_content_size(),
         }
     }
 
@@ -1685,7 +1685,7 @@ impl Widget {
                 }
                 let full = editing_text_with_preedit(shown, self.preedit, self.preedit_at)
                 match textarea_auto_height(full, 14.0f32, &self.style, self.min_rows, copy_opt_usize(&self.max_rows)) {
-                    Option::Some(h) => {
+                    Some(h) => {
                         let mut w = 0.0f32
                         match &self.style.width {
                             Sizing::Fixed(v) => {
@@ -1695,7 +1695,7 @@ impl Widget {
                         }
                         return (w, h)
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
             _ => {}
@@ -1829,7 +1829,7 @@ impl Widget {
     fn icon_themed(src: str, theme: &Theme): Widget {
         let size = theme.icon_size()
         let mut w = Widget::icon(src, size)
-        w.text_color = Option::Some(theme.foreground)
+        w.text_color = Some(theme.foreground)
         return w
     }
 

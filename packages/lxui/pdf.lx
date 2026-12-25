@@ -433,24 +433,24 @@ fn find_object(data: &Vec<u8>, obj: i64): (usize, usize) {
     return (0usize, 0usize)
 }
 
-fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
+fn image_from_obj(data: &Vec<u8>, obj: i64): Bitmap? {
     let r = find_object(data, obj)
     if r.0 == 0usize || r.1 <= r.0 {
-        return Option::None
+        return None
     }
     let start = r.0
     let end = r.1
     if !bytes_contains(data, start, end, &str_to_bytes("/Image")) {
-        return Option::None
+        return None
     }
     let w = dict_int(data, start, end, "Width")
     let h = dict_int(data, start, end, "Height")
     if w <= 0i64 || h <= 0i64 || w > 4096i64 || h > 4096i64 {
-        return Option::None
+        return None
     }
     let st = bytes_find(data, &str_to_bytes("stream"), end)
     if st < 0i64 {
-        return Option::None
+        return None
     }
     let mut ds = (st as usize) + 6usize
     while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) {
@@ -458,7 +458,7 @@ fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
     }
     let en = bytes_find(data, &str_to_bytes("endstream"), ds)
     if en < 0i64 {
-        return Option::None
+        return None
     }
     let mut de = en as usize
     while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8) {
@@ -476,14 +476,14 @@ fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
     let mut samples: Vec<u8> = Vec::new()
     if bytes_contains(data, start, end, &str_to_bytes("/FlateDecode")) {
         match inflate_zlib_stream(&raw[..], 16777216usize) {
-            Option::Some(buf) => {
+            Some(buf) => {
                 let mut bi = 0usize
                 while bi < buf.len() {
                     samples.push(buf[bi])
                     bi = bi + 1usize
                 }
             }
-            Option::None => { return Option::None }
+            None => { return None }
         }
     } else {
         samples = raw
@@ -496,7 +496,7 @@ fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
     }
     let need = ((w * h * comps) as usize)
     if samples.len() < need {
-        return Option::None
+        return None
     }
     let mut bmp = Bitmap::new(w as i32, h as i32)
     let mut y = 0i64
@@ -524,7 +524,7 @@ fn image_from_obj(data: &Vec<u8>, obj: i64): Option<Bitmap> {
         }
         y = y + 1i64
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }
 
 fn draw_image_clipped(bmp: &mut Bitmap, img: &Bitmap, ca: f32, cb: f32, cc: f32, cd: f32, ce: f32, cf: f32, clips: &Vec<ClipRegion>) {
@@ -594,10 +594,10 @@ fn load_resources(data: &Vec<u8>): Vec<LoadedImage> {
     while i < refs.len() {
         let r = &refs[i]
         match image_from_obj(data, r.obj) {
-            Option::Some(b) => {
+            Some(b) => {
                 out.push(LoadedImage { name: r.name, ok: true, bmp: b })
             }
-            Option::None => {
+            None => {
                 out.push(LoadedImage { name: r.name, ok: false, bmp: Bitmap::new(1, 1) })
             }
         }
@@ -822,13 +822,13 @@ fn dict_floats(data: &Vec<u8>, start: usize, end: usize, key: str, max_n: usize)
     return out
 }
 
-fn stream_bytes_of_obj(data: &Vec<u8>, obj: i64, dict_end: usize, dict_start: usize): Option<Vec<u8>> {
+fn stream_bytes_of_obj(data: &Vec<u8>, obj: i64, dict_end: usize, dict_start: usize): Vec<u8>? {
     let st = bytes_find(data, &str_to_bytes("stream"), dict_end)
-    if st < 0i64 { return Option::None }
+    if st < 0i64 { return None }
     let mut ds = (st as usize) + 6usize
     while ds < data.len() && (data[ds] == 13u8 || data[ds] == 10u8) { ds = ds + 1usize }
     let en = bytes_find(data, &str_to_bytes("endstream"), ds)
-    if en < 0i64 { return Option::None }
+    if en < 0i64 { return None }
     let mut de = en as usize
     while de > ds && (data[de - 1usize] == 13u8 || data[de - 1usize] == 10u8) { de = de - 1usize }
     let mut raw: Vec<u8> = Vec::new()
@@ -839,19 +839,19 @@ fn stream_bytes_of_obj(data: &Vec<u8>, obj: i64, dict_end: usize, dict_start: us
     }
     if bytes_contains(data, dict_start, dict_end, &str_to_bytes("/FlateDecode")) {
         match inflate_zlib_stream(&raw[..], 8388608usize) {
-            Option::Some(buf) => {
+            Some(buf) => {
                 let mut out: Vec<u8> = Vec::new()
                 let mut bi = 0usize
                 while bi < buf.len() {
                     out.push(buf[bi])
                     bi = bi + 1usize
                 }
-                return Option::Some(out)
+                return Some(out)
             }
-            Option::None => { return Option::None }
+            None => { return None }
         }
     }
-    return Option::Some(raw)
+    return Some(raw)
 }
 
 fn load_forms(data: &Vec<u8>): Vec<FormXRef> {
@@ -863,11 +863,11 @@ fn load_forms(data: &Vec<u8>): Vec<FormXRef> {
         let sp = object_span(data, r.obj)
         if sp.0 > 0usize && sp.1 > sp.0 && bytes_contains(data, sp.0, sp.1, &str_to_bytes("/Form")) {
             match stream_bytes_of_obj(data, r.obj, sp.1, sp.0) {
-                Option::Some(c) => {
+                Some(c) => {
                     let matrix = dict_floats(data, sp.0, sp.1, "Matrix", 6usize)
                     out.push(FormXRef { name: r.name, content: c, matrix: matrix })
                 }
-                Option::None => {}
+                None => {}
             }
         }
         i = i + 1usize
@@ -1604,8 +1604,8 @@ fn load_mask_images(data: &Vec<u8>, start: usize, end: usize): Vec<MaskImage> {
         if k < end && data[k] >= 48u8 && data[k] <= 57u8 {
             let obj = parse_int_at(data, k, end)
             match image_from_obj(data, obj) {
-                Option::Some(im) => out.push(MaskImage { name: name, bmp: im }),
-                Option::None => {}
+                Some(im) => out.push(MaskImage { name: name, bmp: im }),
+                None => {}
             }
             while k < end && data[k] != 47u8 && data[k] != 62u8 { k = k + 1usize }
         }
@@ -1620,7 +1620,7 @@ fn render_soft_mask_bitmap(data: &Vec<u8>, mask_obj: i64, w: i32, h: i32,
     let sp = object_span(data, mask_obj)
     if sp.0 == 0usize || sp.1 <= sp.0 { return bmp }
     match stream_bytes_of_obj(data, mask_obj, sp.1, sp.0) {
-        Option::Some(content) => {
+        Some(content) => {
             let mut mm = dict_floats(data, sp.0, sp.1, "Matrix", 6usize)
             let mut a = p0; let mut b = p1; let mut c2 = p2; let mut d = p3; let mut e = p4; let mut f = p5
             if mm.len() >= 6usize {
@@ -1651,7 +1651,7 @@ fn render_soft_mask_bitmap(data: &Vec<u8>, mask_obj: i64, w: i32, h: i32,
             let mask_images = load_mask_images(data, sp.0, sp.1)
             render_glyph_stream(&mut bmp, &expanded, a, b, c2, d, e, f, Color::from_u8(255u8, 255u8, 255u8, 255u8), &clips, &mask_images)
         }
-        Option::None => {}
+        None => {}
     }
     return bmp
 }
@@ -1755,7 +1755,7 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
                 let osp = object_span(data, gobj)
                 if osp.0 > 0usize && osp.1 > osp.0 {
                     match stream_bytes_of_obj(data, gobj, osp.1, osp.0) {
-                        Option::Some(gc) => {
+                        Some(gc) => {
                             let tm_mat = mat_mul(ta, tb, tc, td, out_e, out_f,
                                 fs * fm0, fs * fm1, fs * fm2, fs * fm3, fs * fm4, fs * fm5)
                             let r = mat_mul(ca, cb, cc, cd, ce, cf, tm_mat.0, tm_mat.1, tm_mat.2, tm_mat.3, tm_mat.4, tm_mat.5)
@@ -1767,7 +1767,7 @@ fn paint_pdf_text(bmp: &mut Bitmap, data: &Vec<u8>, fonts: &Vec<Type3Font>, soft
                                 render_glyph_stream(&mut * bmp, &gc, r.0, r.1, r.2, r.3, r.4, r.5, fill, clips, &no_imgs)
                             }
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
@@ -1979,7 +1979,7 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
             if ff_obj > 0i64 {
                 let fsp = object_span(data, ff_obj)
                 match stream_bytes_of_obj(data, ff_obj, fsp.1, fsp.0) {
-                    Option::Some(font) => {
+                    Some(font) => {
                         let head = tt_table(&font, &str_to_bytes("head"))
                         let maxp = tt_table(&font, &str_to_bytes("maxp"))
                         let cmap = tt_table(&font, &str_to_bytes("cmap"))
@@ -2040,8 +2040,8 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
                                         let mapobj = parse_int_at(data, ck, desc_end)
                                         let msp0 = object_span(data, mapobj)
                                         match stream_bytes_of_obj(data, mapobj, msp0.1, msp0.0) {
-                                            Option::Some(mb) => { cid_map = mb }
-                                            Option::None => {}
+                                            Some(mb) => { cid_map = mb }
+                                            None => {}
                                         }
                                     }
                                 }
@@ -2049,7 +2049,7 @@ fn load_truetype_fonts(data: &Vec<u8>): Vec<TrueTypeFont> {
                             out.push(TrueTypeFont { name: r.name, data: font, units: units, loca: offsets, glyf_off: glyf.0, gids: gids, widths: if widths.len() > 0usize { widths } else { fw }, first_char: first, cid: is_type0, cid_widths: cid_widths, cid_default: cid_default, cid_map: cid_map })
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
@@ -2306,7 +2306,7 @@ fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
             if ff_obj > 0i64 {
                 let fsp = object_span(data, ff_obj)
                 match stream_bytes_of_obj(data, ff_obj, fsp.1, fsp.0) {
-                    Option::Some(font_bytes) => {
+                    Some(font_bytes) => {
                         let cff = cff_unwrap(&font_bytes)
                         if cff.len() > 8usize && cff[0] == 1u8 {
                             let hdr = cff[2] as usize
@@ -2439,7 +2439,7 @@ fn load_cff_fonts(data: &Vec<u8>): Vec<CffFont> {
                             }
                         }
                     }
-                    Option::None => {}
+                    None => {}
                 }
             }
         }
@@ -3050,15 +3050,15 @@ fn paint_pdf_tt(bmp: &mut Bitmap, fonts: &Vec<TrueTypeFont>, soft_masks: &Vec<So
     return (out_e, out_f)
 }
 
-pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
+pub fn rasterize(data: &Vec<u8>, max_dim: i64): Bitmap? {
     if data.len() < 5usize || data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 {
-        return Option::None
+        return None
     }
     let mb = find_media_box(data)
     let pw = mb.2 - mb.0
     let ph = mb.3 - mb.1
     if pw <= 0.0f32 || ph <= 0.0f32 {
-        return Option::None
+        return None
     }
     let limit = if max_dim <= 0i64 { 512i64 } else { max_dim }
     let mut out_w = limit
@@ -3177,14 +3177,14 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
         let mut content: Vec<u8> = Vec::new()
         if flate {
             match inflate_zlib_stream(&comp[..], 8388608usize) {
-                Option::Some(buf) => {
+                Some(buf) => {
                     let mut bi = 0usize
                     while bi < buf.len() {
                         content.push(buf[bi])
                         bi = bi + 1usize
                     }
                 }
-                Option::None => { continue }
+                None => { continue }
             }
         } else {
             content = comp
@@ -3555,7 +3555,7 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Option<Bitmap> {
             i = i + 1usize
         }
     }
-    return Option::Some(bmp)
+    return Some(bmp)
 }
 
 fn clamp_u8(v: f32): u8 {

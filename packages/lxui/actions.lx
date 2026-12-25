@@ -22,20 +22,20 @@ pub fn command_name(cmd: CommandKind): str {
 }
 
 /// 名字 → 命令；不认识得 Option::None。
-pub fn command_from_name(name: str): Option<CommandKind> {
+pub fn command_from_name(name: str): CommandKind? {
     if name == "save" {
-        return Option::Some(CommandKind::Save)
+        return Some(CommandKind::Save)
     }
     if name == "rescan" {
-        return Option::Some(CommandKind::Rescan)
+        return Some(CommandKind::Rescan)
     }
     if name == "select-all" {
-        return Option::Some(CommandKind::SelectAll)
+        return Some(CommandKind::SelectAll)
     }
     if name == "next" {
-        return Option::Some(CommandKind::Next)
+        return Some(CommandKind::Next)
     }
-    return Option::None
+    return None
 }
 
 /// 全部命令（声明顺序）。
@@ -276,87 +276,87 @@ fn first_char(s: str): char {
     return '\0'
 }
 
-fn named_from_text(text: str): Option<NamedKey> {
+fn named_from_text(text: str): NamedKey? {
     let low = lower_ascii(text)
     if low == "f1" {
-        return Option::Some(NamedKey::F1)
+        return Some(NamedKey::F1)
     }
     if low == "f2" {
-        return Option::Some(NamedKey::F2)
+        return Some(NamedKey::F2)
     }
     if low == "f3" {
-        return Option::Some(NamedKey::F3)
+        return Some(NamedKey::F3)
     }
     if low == "f4" {
-        return Option::Some(NamedKey::F4)
+        return Some(NamedKey::F4)
     }
     if low == "f5" {
-        return Option::Some(NamedKey::F5)
+        return Some(NamedKey::F5)
     }
     if low == "f6" {
-        return Option::Some(NamedKey::F6)
+        return Some(NamedKey::F6)
     }
     if low == "f7" {
-        return Option::Some(NamedKey::F7)
+        return Some(NamedKey::F7)
     }
     if low == "f8" {
-        return Option::Some(NamedKey::F8)
+        return Some(NamedKey::F8)
     }
     if low == "f9" {
-        return Option::Some(NamedKey::F9)
+        return Some(NamedKey::F9)
     }
     if low == "f10" {
-        return Option::Some(NamedKey::F10)
+        return Some(NamedKey::F10)
     }
     if low == "f11" {
-        return Option::Some(NamedKey::F11)
+        return Some(NamedKey::F11)
     }
     if low == "f12" {
-        return Option::Some(NamedKey::F12)
+        return Some(NamedKey::F12)
     }
     if low == "up" {
-        return Option::Some(NamedKey::Up)
+        return Some(NamedKey::Up)
     }
     if low == "down" {
-        return Option::Some(NamedKey::Down)
+        return Some(NamedKey::Down)
     }
     if low == "left" {
-        return Option::Some(NamedKey::Left)
+        return Some(NamedKey::Left)
     }
     if low == "right" {
-        return Option::Some(NamedKey::Right)
+        return Some(NamedKey::Right)
     }
     if low == "home" {
-        return Option::Some(NamedKey::Home)
+        return Some(NamedKey::Home)
     }
     if low == "end" {
-        return Option::Some(NamedKey::End)
+        return Some(NamedKey::End)
     }
     if low == "pageup" {
-        return Option::Some(NamedKey::PageUp)
+        return Some(NamedKey::PageUp)
     }
     if low == "pagedown" {
-        return Option::Some(NamedKey::PageDown)
+        return Some(NamedKey::PageDown)
     }
     if low == "escape" || low == "esc" {
-        return Option::Some(NamedKey::Escape)
+        return Some(NamedKey::Escape)
     }
     if low == "enter" {
-        return Option::Some(NamedKey::Enter)
+        return Some(NamedKey::Enter)
     }
     if low == "tab" {
-        return Option::Some(NamedKey::Tab)
+        return Some(NamedKey::Tab)
     }
     if low == "space" {
-        return Option::Some(NamedKey::Space)
+        return Some(NamedKey::Space)
     }
     if low == "backspace" {
-        return Option::Some(NamedKey::Backspace)
+        return Some(NamedKey::Backspace)
     }
     if low == "delete" {
-        return Option::Some(NamedKey::Delete)
+        return Some(NamedKey::Delete)
     }
-    return Option::None
+    return None
 }
 
 fn named_text(key: &NamedKey): str {
@@ -411,32 +411,32 @@ fn parse_mod_token(low: str, mods: &mut Mods): bool {
     return false
 }
 
-fn parse_key_text(text: str): Option<KeyCode> {
+fn parse_key_text(text: str): KeyCode? {
     if text == "" {
-        return Option::None
+        return None
     }
     if char_count(text) == 1 {
         let c = first_char(text)
         if c == ' ' {
-            return Option::None
+            return None
         }
-        return Option::Some(KeyCode::Ch { c: c.to_lowercase() })
+        return Some(KeyCode::Ch { c: c.to_lowercase() })
     }
     let named = named_from_text(text)
     return match named {
-        Option::Some(key) => Option::Some(KeyCode::Named { key: key }),
-        Option::None => Option::None,
+        Some(key) => Some(KeyCode::Named { key: key }),
+        None => None,
     }
 }
 
 /// 解析快捷键文本（如 `mod-s`、`f5`、`mod--`、`Alt-Up`）；不合法得 Option::None。
-pub fn parse_shortcut(text: str): Option<ActionShortcut> {
+pub fn parse_shortcut(text: str): ActionShortcut? {
     if text == "" {
-        return Option::None
+        return None
     }
     let mut mods = no_mods()
     if text == "-" {
-        return Option::Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
+        return Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
     }
     // 以 `--` 结尾：最后一个 `-` 是键本身。
     let mut cs: Vec<char> = Vec::new()
@@ -457,40 +457,40 @@ pub fn parse_shortcut(text: str): Option<ActionShortcut> {
             for p in parts {
                 let low = lower_ascii(p)
                 if low == "" {
-                    return Option::None
+                    return None
                 }
                 if !parse_mod_token(low, &mut mods) {
-                    return Option::None
+                    return None
                 }
             }
         }
-        return Option::Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
+        return Some(ActionShortcut { mods: mods, key: KeyCode::Ch { c: '-' } })
     }
     let parts = split_char(text, '-')
     let count = parts.len() as i64
     if count < 1i64 {
-        return Option::None
+        return None
     }
     let last = parts[(count - 1i64) as usize]
     if last == "" {
-        return Option::None
+        return None
     }
     let mut i = 0i64
     while i < count - 1i64 {
         let p = parts[i as usize]
         let low = lower_ascii(p)
         if low == "" {
-            return Option::None
+            return None
         }
         if !parse_mod_token(low, &mut mods) {
-            return Option::None
+            return None
         }
         i = i + 1i64
     }
     let key = parse_key_text(last)
     return match key {
-        Option::Some(k) => Option::Some(ActionShortcut { mods: mods, key: k }),
-        Option::None => Option::None,
+        Some(k) => Some(ActionShortcut { mods: mods, key: k }),
+        None => None,
     }
 }
 
@@ -501,18 +501,18 @@ fn char_to_text(c: char): str {
 }
 
 /// 快捷键写回文本（与解析互逆）；不可写的键（SelectAll、空格）得 Option::None。
-pub fn shortcut_to_text(s: &ActionShortcut): Option<str> {
+pub fn shortcut_to_text(s: &ActionShortcut): str? {
     let key_text = match s.key {
         KeyCode::Ch { c } => {
             if c == ' ' {
-                return Option::None
+                return None
             }
             char_to_text(c.to_lowercase())
         }
         KeyCode::Named { key } => {
             let t = named_text(&key)
             if t == "" {
-                return Option::None
+                return None
             }
             t
         }
@@ -548,7 +548,7 @@ pub fn shortcut_to_text(s: &ActionShortcut): Option<str> {
         out = out + "-"
     }
     out = out + key_text
-    return Option::Some(out)
+    return Some(out)
 }
 
 fn upper_char_text(c: char): str {
@@ -736,24 +736,24 @@ impl Keymap {
     }
 
     /// 某命令的第一个快捷键。
-    fn key_for(&self, cmd: CommandKind): Option<ActionShortcut> {
+    fn key_for(&self, cmd: CommandKind): ActionShortcut? {
         let keys = self.keys(cmd)
         if keys.len() == 0usize {
-            return Option::None
+            return None
         }
-        return Option::Some(keys[0usize])
+        return Some(keys[0usize])
     }
 
     /// 快捷键对应的命令（后绑定的优先）。
-    fn action_for(&self, s: &ActionShortcut): Option<CommandKind> {
+    fn action_for(&self, s: &ActionShortcut): CommandKind? {
         let mut i = self.bindings.len()
         while i > 0usize {
             i = i - 1usize
             if shortcut_eq(&self.bindings[i].shortcut, s) {
-                return Option::Some(self.bindings[i].command)
+                return Some(self.bindings[i].command)
             }
         }
-        return Option::None
+        return None
     }
 
     /// 写成 keymap 文本（每个命令一行，空命令也写）。
@@ -787,17 +787,17 @@ impl Keymap {
 }
 
 /// 某命令在当前平台可用的第一个快捷键（非 apple 平台跳过带 Command 的键）。
-pub fn platform_key_for(km: &Keymap, cmd: CommandKind, apple: bool): Option<ActionShortcut> {
+pub fn platform_key_for(km: &Keymap, cmd: CommandKind, apple: bool): ActionShortcut? {
     let keys = km.keys(cmd)
     let mut i = 0usize
     while i < keys.len() {
         let s = keys[i]
         if apple || !s.mods.cmd {
-            return Option::Some(s)
+            return Some(s)
         }
         i = i + 1usize
     }
-    return Option::None
+    return None
 }
 
 /// keymap 覆盖结果。
@@ -877,8 +877,8 @@ pub fn keymap_with_overrides(base: &Keymap, text: str): KeymapResult {
         let value = trim_text(slice_chars(line, eq + 1i64, char_count(line)))
         let cmd_opt = command_from_name(name)
         let cmd = match cmd_opt {
-            Option::Some(c) => c,
-            Option::None => {
+            Some(c) => c,
+            None => {
                 problems.push(KeymapProblem {
                     kind: KeymapProblemKind::UnknownAction,
                     line: line_no,
@@ -903,8 +903,8 @@ pub fn keymap_with_overrides(base: &Keymap, text: str): KeymapResult {
             }
             let parsed = parse_shortcut(part)
             match parsed {
-                Option::Some(s) => valid.push(s),
-                Option::None => problems.push(KeymapProblem {
+                Some(s) => valid.push(s),
+                None => problems.push(KeymapProblem {
                     kind: KeymapProblemKind::UnknownKey,
                     line: line_no,
                     key: part,
@@ -938,8 +938,8 @@ pub fn keymap_with_overrides(base: &Keymap, text: str): KeymapResult {
             if taken_other != "" {
                 let kt = shortcut_to_text(&s)
                 let key_text = match kt {
-                    Option::Some(t) => t,
-                    Option::None => "",
+                    Some(t) => t,
+                    None => "",
                 }
                 problems.push(KeymapProblem {
                     kind: KeymapProblemKind::Taken,
@@ -1035,7 +1035,7 @@ impl ActionState {
     }
 
     /// 某命令的第一个快捷键。
-    fn key_for(&self, cmd: CommandKind): Option<ActionShortcut> {
+    fn key_for(&self, cmd: CommandKind): ActionShortcut? {
         return self.keymap.key_for(cmd)
     }
 

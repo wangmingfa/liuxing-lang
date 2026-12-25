@@ -103,12 +103,12 @@ static BUILTIN_GLOBALS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "read_line",
-        sig: "read_line(): Option<str>",
+        sig: "read_line(): str?",
         doc: "从 stdin 读一行；EOF 得 None。",
     },
     BuiltinRow {
         name: "env",
-        sig: "env(key: str): Option<str>",
+        sig: "env(key: str): str?",
         doc: "读环境变量。",
     },
     BuiltinRow {
@@ -287,7 +287,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "pop",
-        sig: "v.pop(): Option<T>",
+        sig: "v.pop(): T?",
         doc: "弹出尾部；空得 None。",
     },
     BuiltinRow {
@@ -302,7 +302,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "get",
-        sig: "m.get(k): Option<V>",
+        sig: "m.get(k): V?",
         doc: "Map 按键取值（需 V: Copy 的口径见教程）。",
     },
     BuiltinRow {
@@ -317,7 +317,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "get_key_value",
-        sig: "m.get_key_value(k): Option<(&K, &V)>",
+        sig: "m.get_key_value(k): (&K, &V)?",
         doc: "Map 按键取键值引用；命中给 `Some((&K, &V))`，两个引用都指向表内槽位。",
     },
     BuiltinRow {
@@ -347,7 +347,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "remove",
-        sig: "m.remove(k): Option<V>",
+        sig: "m.remove(k): V?",
         doc: "按键删并返回旧值；Set 同理。",
     },
     BuiltinRow {
@@ -377,7 +377,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "next",
-        sig: "it.next(): Option<T>",
+        sig: "it.next(): T?",
         doc: "迭代器取下一个。",
     },
     BuiltinRow {
@@ -427,27 +427,27 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "nth",
-        sig: "it.nth(n): Option<T>",
+        sig: "it.nth(n): T?",
         doc: "取第 n 个。",
     },
     BuiltinRow {
         name: "last",
-        sig: "it.last(): Option<T>",
+        sig: "it.last(): T?",
         doc: "取最后一个。",
     },
     BuiltinRow {
         name: "find",
-        sig: "it.find(f): Option<T>",
+        sig: "it.find(f): T?",
         doc: "找第一个满足谓词的元素。",
     },
     BuiltinRow {
         name: "find_map",
-        sig: "it.find_map(f): Option<U>",
+        sig: "it.find_map(f): U?",
         doc: "找第一个返回 `Some` 的映射结果。",
     },
     BuiltinRow {
         name: "position",
-        sig: "it.position(f): Option<usize>",
+        sig: "it.position(f): usize?",
         doc: "找第一个满足谓词的元素下标。",
     },
     BuiltinRow {
@@ -457,7 +457,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "reduce",
-        sig: "it.reduce(f): Option<T>",
+        sig: "it.reduce(f): T?",
         doc: "以首元素为初值折叠；空流得 None。",
     },
     BuiltinRow {
@@ -472,12 +472,12 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "min",
-        sig: "it.min(): Option<T>",
+        sig: "it.min(): T?",
         doc: "最小元素（需 `Ord`）；空流得 None。",
     },
     BuiltinRow {
         name: "max",
-        sig: "it.max(): Option<T>",
+        sig: "it.max(): T?",
         doc: "最大元素（需 `Ord`）；空流得 None。",
     },
     BuiltinRow {
@@ -497,7 +497,7 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
     },
     BuiltinRow {
         name: "peek",
-        sig: "it.peek(): Option<T>",
+        sig: "it.peek(): T?",
         doc: "预取下一个元素而不消耗游标。",
     },
     BuiltinRow {
@@ -949,12 +949,25 @@ fn param_text(p: &Param) -> String {
             SelfKind::Static => "Self".to_string(),
         };
     }
-    // 命名参数：`name~: T`，有默认值时再带 `= expr`
+    // 命名参数：`name~: T`；可选命名参数 `name?: T`（类型存的是 `Option<T>`，展示用内层 `T`）
     let mut name = p.name.clone().unwrap_or_else(|| "_".to_string());
-    if p.label {
+    if p.optional {
+        name.push('?');
+    } else if p.label {
         name.push('~');
     }
     let mut s = match &p.ty {
+        Some(t) if p.optional => {
+            let shown = match t {
+                crate::ast::Type::Path { path, args }
+                    if path.len() == 1 && path[0] == "Option" && args.len() == 1 =>
+                {
+                    args[0].render()
+                }
+                _ => t.render(),
+            };
+            format!("{}: {}", name, shown)
+        }
         Some(t) => format!("{}: {}", name, t.render()),
         None => name,
     };
@@ -1324,17 +1337,14 @@ mod tests {
 
     #[test]
     fn sig_method_renders_self_and_generics() {
-        let src = "impl<T: Ord> Vec<T> { fn get(&self, i: i64): Option<&T> { Option::None } }";
+        let src = "impl<T: Ord> Vec<T> { fn get(&self, i: i64): (&T)? { None } }";
         let mut diags = Vec::new();
         let toks = lexer::lex(src, &mut diags);
         let p = parser::parse_program(&toks, &mut diags);
         assert_eq!(diagnostics::error_count(&diags), 0);
         if let Item::Impl(imp) = &p.items[0] {
             assert_eq!(impl_head(imp), "impl<T: Ord> Vec<T>");
-            assert_eq!(
-                sig_method(&imp.methods[0]),
-                "fn get(&self, i: i64): Option<&T>"
-            );
+            assert_eq!(sig_method(&imp.methods[0]), "fn get(&self, i: i64): (&T)?");
         } else {
             panic!("应是 impl 块");
         }

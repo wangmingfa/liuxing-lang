@@ -3,76 +3,76 @@
 // 这里只补通过纯 lx 泛型目标 impl 可落地的高阶组合子。
 // 所有方法按值消费 `self`，与 `Option` 非 Copy 的口径一致。
 
-impl<T> Option<T> {
+impl<T> T? {
     /// 有值时用 `f` 变换载荷，空值透传 `None`。
-    fn map<U>(self, f: fn(T): U): Option<U> {
+    fn map<U>(self, f: fn(T): U): U? {
         match self {
-            Option::Some(v) => Option::Some(f(v)),
-            Option::None => Option::None,
+            Some(v) => Some(f(v)),
+            None => None,
         }
     }
 
     /// 有值时用 `f` 变换载荷，空值返回 `default`。
     fn map_or<U>(self, default: U, f: fn(T): U): U {
         match self {
-            Option::Some(v) => f(v),
-            Option::None => default,
+            Some(v) => f(v),
+            None => default,
         }
     }
 
     /// 有值时用 `f` 变换载荷，空值调用 `default()` 生成兜底。
     fn map_or_else<U>(self, default: fn(): U, f: fn(T): U): U {
         match self {
-            Option::Some(v) => f(v),
-            Option::None => default(),
+            Some(v) => f(v),
+            None => default(),
         }
     }
 
     /// 有值时交给可能失败的 `f`，空值透传 `None`。
-    fn and_then<U>(self, f: fn(T): Option<U>): Option<U> {
+    fn and_then<U>(self, f: fn(T): U?): U? {
         match self {
-            Option::Some(v) => f(v),
-            Option::None => Option::None,
+            Some(v) => f(v),
+            None => None,
         }
     }
 
     /// 有值则保留自身，空值则调用 `f()` 生成替补。
-    fn or_else(self, f: fn(): Option<T>): Option<T> {
+    fn or_else(self, f: fn(): T?): T? {
         match self {
-            Option::Some(v) => Option::Some(v),
-            Option::None => f(),
+            Some(v) => Some(v),
+            None => f(),
         }
     }
 
     /// 有值且满足谓词 `p` 时保留，否则返回 `None`。
     /// 谓词收 `&T`，避免为了判断而移动载荷。
-    fn filter(self, p: fn(&T): bool): Option<T> {
+    fn filter(self, p: fn(&T): bool): T? {
         match self {
-            Option::Some(v) => {
+            Some(v) => {
                 let keep = p(&v)
                 if keep {
-                    Option::Some(v)
+                    Some(v)
                 } else {
-                    Option::None
+                    None
                 }
             }
-            Option::None => Option::None,
+            None => None,
         }
     }
 
     /// 有值且满足谓词 `p` 时为 `true`。
     fn is_some_and(self, p: fn(&T): bool): bool {
         match self {
-            Option::Some(v) => p(&v),
-            Option::None => false,
+            Some(v) => p(&v),
+            None => false,
         }
     }
 
     /// 空值或满足谓词 `p` 时为 `true`。
     fn is_none_or(self, p: fn(&T): bool): bool {
         match self {
-            Option::Some(v) => p(&v),
-            Option::None => true,
+            Some(v) => p(&v),
+            None => true,
         }
     }
 }

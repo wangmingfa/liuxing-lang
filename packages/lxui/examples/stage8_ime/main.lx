@@ -116,8 +116,8 @@ fn main() {
     click_at(&mut st2, &mut root2, &tree2, vx, vy)
     if !st2.ime_active { ok = false }
     match &st2.ime_area {
-        Option::Some(a) => if a.x != cr.x || a.y != cr.y { ok = false },
-        Option::None => { ok = false }
+        Some(a) => if a.x != cr.x || a.y != cr.y { ok = false },
+        None => { ok = false }
     }
     root2.children[0usize].scroll_y = 100
     let tree3 = layout_widget(&root2, 200.0f32, 100.0f32)
@@ -136,15 +136,15 @@ fn main() {
     let mut st3 = InputState::new()
     click_at(&mut st3, &mut root3, &tree4, r3.x + 20.0f32, r3.y + 15.0f32)
     match &st3.ime_area {
-        Option::Some(a) => if a.x != 77.0f32 || a.y != 33.0f32 { ok = false },
-        Option::None => { ok = false }
+        Some(a) => if a.x != 77.0f32 || a.y != 33.0f32 { ok = false },
+        None => { ok = false }
     }
     if ok { println("ime=ok") } else { println("ime=bad") }
 }
 
-fn opt_eq_id(o: &Option<u64>, v: u64): bool {
+fn opt_eq_id(o: &u64?, v: u64): bool {
     return match o {
-        Option::Some(x) => x == v,
-        Option::None => false
+        Some(x) => x == v,
+        None => false
     }
 }

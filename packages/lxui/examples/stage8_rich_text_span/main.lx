@@ -55,7 +55,7 @@ fn on_widget() {
 }
 
 fn make_span(text: str, color: Color, kind: SpanKind): TextSpan {
-    return TextSpan { text: text, color: color, bold: false, underline: false, background: Option::None, italic: false, strike: false, kind: kind }
+    return TextSpan { text: text, color: color, bold: false, underline: false, background: None, italic: false, strike: false, kind: kind }
 }
 
 fn spans_fixture(): Vec<TextSpan> {
@@ -74,7 +74,7 @@ fn rich_widget(width: f32, height: f32): Widget {
     return Widget::new(Style::default().w(width).h(height), Content::RichText { spans: spans, size: 16.0f32, wrap: false, line_clamp: 0u32 }, Vec::new()).on_span_click(on_span).on_span_middle_click(on_span_mid).on_click(on_widget)
 }
 
-fn render_state(span_hover: Option<usize>, span_focus: Option<usize>): Bitmap {
+fn render_state(span_hover: usize?, span_focus: usize?): Bitmap {
     let theme = Theme::light()
     let spans = spans_fixture()
     let mut wd = Widget::new(Style::default().w(360.0f32).h(40.0f32), Content::RichText { spans: spans, size: 16.0f32, wrap: false, line_clamp: 0u32 }, Vec::new())
@@ -128,7 +128,7 @@ fn span_x_range(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (i32, i32) {
     while x < rect.right() {
         let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
         match &hit {
-            Option::Some(v) => {
+            Some(v) => {
                 if v == target {
                     let xi = x as i32
                     if xi < lo {
@@ -139,7 +139,7 @@ fn span_x_range(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (i32, i32) {
                     }
                 }
             }
-            Option::None => {}
+            None => {}
         }
         x = x + 1.0f32
     }
@@ -153,29 +153,29 @@ fn find_point(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (f32, f32) {
     while x < rect.right() {
         let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
         match &hit {
-            Option::Some(v) => {
+            Some(v) => {
                 if v == target {
                     return (x, y)
                 }
             }
-            Option::None => {}
+            None => {}
         }
         x = x + 1.0f32
     }
     return (rect.x, rect.y)
 }
 
-fn is_span(o: &Option<usize>, want: usize): bool {
+fn is_span(o: &usize?, want: usize): bool {
     return match o {
-        Option::Some(v) => v == want,
-        Option::None => false,
+        Some(v) => v == want,
+        None => false,
     }
 }
 
-fn is_none_span(o: &Option<usize>): bool {
+fn is_none_span(o: &usize?): bool {
     return match o {
-        Option::Some(_v) => false,
-        Option::None => true,
+        Some(_v) => false,
+        None => true,
     }
 }
 
@@ -184,9 +184,9 @@ fn span_id(widget_id: u64, si: usize): u64 {
 }
 
 fn rearm(root: &mut Widget) {
-    root.on_span_click = Option::Some(on_span)
-    root.on_span_middle_click = Option::Some(on_span_mid)
-    root.on_click = Option::Some(on_widget)
+    root.on_span_click = Some(on_span)
+    root.on_span_middle_click = Some(on_span_mid)
+    root.on_click = Some(on_widget)
 }
 
 fn step(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, evs: &Vec<Event>) {
@@ -228,15 +228,15 @@ fn main() {
     let link_x = span_x_range(&rect, &spans, 3usize)
 
     // ---- 1. 逐片段 hover：只有指针下的片段变色 ----
-    let base = render_state(Option::None, Option::None)
-    let h_tag = render_state(Option::Some(1usize), Option::None)
-    let h_link = render_state(Option::Some(3usize), Option::None)
+    let base = render_state(None, None)
+    let h_tag = render_state(Some(1usize), None)
+    let h_link = render_state(Some(3usize), None)
     let iso_h = diff_in_x(&base, &h_tag, tag_x.0, tag_x.1) > 0 && diff_in_x(&base, &h_tag, link_x.0, link_x.1) == 0 && diff_in_x(&base, &h_link, link_x.0, link_x.1) > 0 && diff_in_x(&base, &h_link, tag_x.0, tag_x.1) == 0
     println(`span_hover_iso=${iso_h} diff=${diff_count(&h_tag, &h_link) > 0}`)
 
     // ---- 2. 逐片段焦点环：只有持有焦点的片段画环 ----
-    let f_tag = render_state(Option::None, Option::Some(1usize))
-    let f_link = render_state(Option::None, Option::Some(3usize))
+    let f_tag = render_state(None, Some(1usize))
+    let f_link = render_state(None, Some(3usize))
     let iso_f = diff_in_x(&base, &f_tag, tag_x.0, tag_x.1) > 0 && diff_in_x(&base, &f_tag, link_x.0, link_x.1) == 0 && diff_in_x(&base, &f_link, link_x.0, link_x.1) > 0 && diff_in_x(&base, &f_link, tag_x.0, tag_x.1) == 0
     println(`span_focus_iso=${iso_f} diff=${diff_count(&f_tag, &f_link) > 0}`)
 
@@ -266,8 +266,8 @@ fn main() {
     click_at(&mut st, &mut root, &tree, MouseButton::Left, p_link.0, p_link.1)
     let clicked_link = is_span(&root.span_clicked, 3usize) && is_span(&root.span_focus, 3usize) && g_span_clicks == 1 && g_widget_clicks == 0
     let focus_on_link = match &st.focus {
-        Option::Some(v) => v == span_id(wid, 3usize),
-        Option::None => false,
+        Some(v) => v == span_id(wid, 3usize),
+        None => false,
     }
     click_at(&mut st, &mut root, &tree, MouseButton::Left, p_tag.0, p_tag.1)
     let clicked_tag = is_span(&root.span_clicked, 1usize) && g_span_clicks == 2 && g_widget_clicks == 0
@@ -284,8 +284,8 @@ fn main() {
     click_at(&mut st_m, &mut root_m, &tree_m, MouseButton::Middle, p_tag.0, p_tag.1)
     let mid_ok = is_span(&root_m.span_middle_clicked, 1usize) && g_span_mids == 1 && is_none_span(&root_m.span_clicked)
     let mid_no_focus = match &st_m.focus {
-        Option::Some(_v) => false,
-        Option::None => true,
+        Some(_v) => false,
+        None => true,
     }
     println(`middle_span=${mid_ok && mid_no_focus}`)
 
@@ -299,8 +299,8 @@ fn main() {
     push_key(&mut st_k, Key::Tab)
     step(&mut st_k, &mut root_k, &tree_k, &empty)
     let tab_tag = match &st_k.focus {
-        Option::Some(v) => v == span_id(wid, 1usize),
-        Option::None => false,
+        Some(v) => v == span_id(wid, 1usize),
+        None => false,
     }
     push_key(&mut st_k, Key::Enter)
     step(&mut st_k, &mut root_k, &tree_k, &empty)
@@ -308,8 +308,8 @@ fn main() {
     push_key(&mut st_k, Key::Tab)
     step(&mut st_k, &mut root_k, &tree_k, &empty)
     let tab_link = match &st_k.focus {
-        Option::Some(v) => v == span_id(wid, 3usize),
-        Option::None => false,
+        Some(v) => v == span_id(wid, 3usize),
+        None => false,
     }
     push_key(&mut st_k, Key::Space)
     step(&mut st_k, &mut root_k, &tree_k, &empty)

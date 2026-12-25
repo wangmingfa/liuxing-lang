@@ -75,10 +75,10 @@ fn main() {
     let mut it = u.iter_mut()
     let first = it.next()
     match first {
-        Option::Some(r) => {
+        Some(r) => {
             *r = 99
         }
-        Option::None => {}
+        None => {}
     }
     println(u[0])
     println(u[1])

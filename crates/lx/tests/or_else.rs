@@ -75,7 +75,7 @@ fn or_else_block_type_must_match_payload() {
 fn option_branch_has_no_payload_binding() {
     check_err(
         "noe",
-        "fn none(): Option<i32> {\n    Option::None\n}\n\
+        "fn none(): i32? {\n    None\n}\n\
          fn main() {\n    let a = none() or { println(e); 0 }\n    println(a)\n}\n",
         "未定义的名字 `e`",
     );

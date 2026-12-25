@@ -100,10 +100,10 @@ fn hash_color(h: u64, c: &Color): u64 {
     return hash_f32(h3, c.a)
 }
 
-fn hash_opt_color(h: u64, c: &Option<Color>): u64 {
+fn hash_opt_color(h: u64, c: &Color?): u64 {
     return match c {
-        Option::Some(v) => hash_color(mix(h, 1u64), &v)
-        Option::None => mix(h, 0u64)
+        Some(v) => hash_color(mix(h, 1u64), &v)
+        None => mix(h, 0u64)
     }
 }
 
@@ -139,10 +139,10 @@ fn hash_f32_vec(h0: u64, items: &Vec<f32>): u64 {
     return h
 }
 
-fn hash_opt_usize(h0: u64, v: &Option<usize>): u64 {
+fn hash_opt_usize(h0: u64, v: &usize?): u64 {
     return match v {
-        Option::Some(n) => mix(mix(h0, 1u64), n as u64)
-        Option::None => mix(h0, 0u64)
+        Some(n) => mix(mix(h0, 1u64), n as u64)
+        None => mix(h0, 0u64)
     }
 }
 
@@ -217,46 +217,46 @@ fn sampling_tag(v: &ImageScale): u64 {
 
 /// 可见阴影（对齐 cpui `Style::outer_shadow` + `visible_shadow`）：
 /// 有限参数、`blur >= 0`、颜色非全透明且确实向外扩散/偏移。
-fn visible_shadow(st: &Style): Option<Shadow> {
+fn visible_shadow(st: &Style): Shadow? {
     return match &st.shadow {
-        Option::Some(sh) => {
+        Some(sh) => {
             let blur = sh.blur
             let ox = st.shadow_offset_x
             let oy = sh.offset
             let spread = st.shadow_spread
             if blur >= 0.0f32 && finite(blur) && finite(ox) && finite(oy) && finite(spread) && sh.color.a > 0.0f32 && (blur > 0.0f32 || ox != 0.0f32 || oy != 0.0f32 || spread > 0.0f32) {
-                Option::Some(Shadow { blur: blur, offset: oy, color: sh.color })
+                Some(Shadow { blur: blur, offset: oy, color: sh.color })
             } else {
-                Option::None
+                None
             }
         }
-        Option::None => Option::None
+        None => None
     }
 }
 
 /// 阴影投射盒（对齐 cpui `BoxShadow::caster`）。
-fn shadow_caster(rect: &Rect, sh: &Shadow, ox: f32, spread: f32): Option<Rect> {
+fn shadow_caster(rect: &Rect, sh: &Shadow, ox: f32, spread: f32): Rect? {
     let caster = rect.inset(-spread, -spread).translate(ox, sh.offset)
     let edges_ok = finite(caster.x - sh.blur) && finite(caster.y - sh.blur) && finite(caster.right() + sh.blur) && finite(caster.bottom() + sh.blur)
     if caster.width > 0.0f32 && caster.height > 0.0f32 && edges_ok {
-        return Option::Some(caster)
+        return Some(caster)
     }
-    return Option::None
+    return None
 }
 
 /// 阴影 ink（对齐 cpui `shadow_ink`）：投射盒外扩 `blur + 2/scale`。
-fn shadow_ink(rect: &Rect, st: &Style, scale: f32): Option<Rect> {
+fn shadow_ink(rect: &Rect, st: &Style, scale: f32): Rect? {
     return match visible_shadow(st) {
-        Option::Some(sh) => {
+        Some(sh) => {
             match shadow_caster(rect, &sh, st.shadow_offset_x, st.shadow_spread) {
-                Option::Some(caster) => {
+                Some(caster) => {
                     let blur = sh.blur + 2.0f32 / scale
-                    Option::Some(caster.inset(-blur, -blur))
+                    Some(caster.inset(-blur, -blur))
                 }
-                Option::None => Option::None
+                None => None
             }
         }
-        Option::None => Option::None
+        None => None
     }
 }
 
@@ -269,7 +269,7 @@ fn hash_style(h0: u64, st: &Style): u64 {
     let mut h = h0
     h = hash_opt_color(h, &st.background)
     h = match &st.gradient {
-        Option::Some(g) => {
+        Some(g) => {
             let g1 = mix(h, g.kind as u64)
             let g2 = hash_f32(g1, g.angle)
             let g3 = hash_color(g2, &g.from)
@@ -280,31 +280,31 @@ fn hash_style(h0: u64, st: &Style): u64 {
             let g8 = hash_f32(g7, g.via_at)
             hash_f32(g8, g.to_at)
         }
-        Option::None => mix(h, 0u64)
+        None => mix(h, 0u64)
     }
     h = hash_f32(h, st.radius.top_left)
     h = hash_f32(h, st.radius.top_right)
     h = hash_f32(h, st.radius.bottom_right)
     h = hash_f32(h, st.radius.bottom_left)
     h = match &st.border {
-        Option::Some(b) => hash_border(mix(h, 1u64), &b)
-        Option::None => mix(h, 0u64)
+        Some(b) => hash_border(mix(h, 1u64), &b)
+        None => mix(h, 0u64)
     }
     h = mix(h, border_style_tag(&st.border_style))
     h = hash_bool(h, st.clip)
     h = match visible_shadow(st) {
-        Option::Some(s) => {
+        Some(s) => {
             let s1 = hash_f32(h, s.blur)
             let s2 = hash_f32(s1, st.shadow_offset_x)
             let s3 = hash_f32(s2, s.offset)
             let s4 = hash_f32(s3, st.shadow_spread)
             hash_color(s4, &s.color)
         }
-        Option::None => mix(h, 0u64)
+        None => mix(h, 0u64)
     }
     h = match &st.ring {
-        Option::Some(r) => hash_border(mix(h, 1u64), &r)
-        Option::None => mix(h, 0u64)
+        Some(r) => hash_border(mix(h, 1u64), &r)
+        None => mix(h, 0u64)
     }
     h = hash_f32(h, st.opacity)
     h = hash_f32(h, st.padding.left)
@@ -697,10 +697,10 @@ fn overlay_ink(w: &Widget, tree: &LayoutTree, idx: usize): Rect {
     }
     if w.tooltip_shown {
         match &w.tooltip_rect {
-            Option::Some(tr) => {
+            Some(tr) => {
                 r = r.union(&tr)
             }
-            Option::None => {}
+            None => {}
         }
     }
     if r.width > 0.0f32 && r.height > 0.0f32 {
@@ -713,8 +713,8 @@ fn overlay_ink(w: &Widget, tree: &LayoutTree, idx: usize): Rect {
 fn node_ink(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, window: &Rect): Rect {
     let node = &tree.nodes[idx]
     let ring_w = match &node.style.ring {
-        Option::Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
-        Option::None => 0.0f32
+        Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
+        None => 0.0f32
     }
     let pad = ring_w + 2.0f32
     let mut r = node.rect
@@ -731,10 +731,10 @@ fn node_ink(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, window: &Rect
     }
     r = r.inset(-pad, -pad)
     match shadow_ink(&node.rect, &node.style, scale) {
-        Option::Some(ink) => {
+        Some(ink) => {
             r = r.union(&ink)
         }
-        Option::None => {}
+        None => {}
     }
     let ov = overlay_ink(w, tree, idx)
     if ov.width > 0.0f32 && ov.height > 0.0f32 {
@@ -767,13 +767,13 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     h = hash_str(h, &w.tooltip)
     h = hash_bool(h, w.tooltip_shown)
     h = match &w.tooltip_rect {
-        Option::Some(r) => {
+        Some(r) => {
             let h1 = hash_f32(h, r.x)
             let h2 = hash_f32(h1, r.y)
             let h3 = hash_f32(h2, r.width)
             hash_f32(h3, r.height)
         }
-        Option::None => mix(h, 0u64)
+        None => mix(h, 0u64)
     }
     h = hash_bool(h, w.combo_open)
     h = mix(h, w.combo_active as u64)
@@ -794,17 +794,17 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     h = hash_f32(h, w.line_height)
     h = hash_bool(h, w.sort_bound)
     h = match &w.sort {
-        Option::Some(s) => {
+        Some(s) => {
             let h1 = mix(h, s.column as u64)
             mix(h1, s.direction.code() as u64)
         }
-        Option::None => mix(h, 0u64)
+        None => mix(h, 0u64)
     }
     h = hash_bool(h, w.sort_changed)
     h = hash_bool(h, w.sort_header)
     h = match &w.sort_dir {
-        Option::Some(d) => mix(h, d.code() as u64)
-        Option::None => mix(h, 0u64)
+        Some(d) => mix(h, d.code() as u64)
+        None => mix(h, 0u64)
     }
     h = hash_bool(h, w.hovered)
     h = hash_bool(h, w.pressed)
@@ -816,8 +816,8 @@ fn hash_widget_look(h0: u64, w: &Widget): u64 {
     h = hash_opt_usize(h, &w.max_length)
     h = mix(h, w.min_rows as u64)
     h = match &w.max_rows {
-        Option::Some(v) => mix(mix(h, 1u64), v as u64)
-        Option::None => mix(h, 0u64)
+        Some(v) => mix(mix(h, 1u64), v as u64)
+        None => mix(h, 0u64)
     }
     match &w.content {
         Content::MenuBar => {
@@ -864,11 +864,11 @@ fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32,
     let mut local_theme_key = inh_theme_key
     let mut local_disabled_opacity = inh_disabled_opacity
     match &w.theme_override {
-        Option::Some(t) => {
+        Some(t) => {
             local_theme_key = theme_hash(&t)
             local_disabled_opacity = t.disabled_opacity
         }
-        Option::None => {}
+        None => {}
     }
     let mut base_w = inh_weight
     let mut base_i = inh_italic
@@ -1080,6 +1080,6 @@ pub fn bitmap_damage(prev: &Bitmap, cur: &Bitmap): i64 {
 }
 
 /// 真实位图帧间 damage 包围矩形；无变化得 `None`。
-pub fn bitmap_damage_rect(prev: &Bitmap, cur: &Bitmap): Option<Rect> {
+pub fn bitmap_damage_rect(prev: &Bitmap, cur: &Bitmap): Rect? {
     return bitmap_diff_rect(prev, cur)
 }

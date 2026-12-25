@@ -18,8 +18,8 @@
 /// BCP 47 语言标签的主语言子标签（小写归一）；空标签返回空串。
 pub fn language_of(tag: str): str {
     return match tag.split_once("-") {
-        Option::Some(p) => p.0.to_lower(),
-        Option::None => tag.to_lower(),
+        Some(p) => p.0.to_lower(),
+        None => tag.to_lower(),
     }
 }
 

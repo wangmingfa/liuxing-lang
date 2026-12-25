@@ -38,12 +38,12 @@ fn main() {
     bag.counts.insert("y", 20)
     bag.tags.insert("red")
     match bag.counts.get("x") {
-        Option::Some(v) => println(*v),
-        Option::None => println(-1),
+        Some(v) => println(*v),
+        None => println(-1),
     }
     match bag.counts.get("y") {
-        Option::Some(v) => println(*v),
-        Option::None => println(-1),
+        Some(v) => println(*v),
+        None => println(-1),
     }
     println(bag.tags.contains("red"))
     println(bag.tags.contains("blue"))
@@ -69,8 +69,8 @@ fn main() {
     let mut o = Outer { inner: Inner { m: Map::new() }, tag: 5 }
     o.inner.m.insert("k", 42)
     match o.inner.m.get("k") {
-        Option::Some(v) => println(*v),
-        Option::None => println(-1),
+        Some(v) => println(*v),
+        None => println(-1),
     }
     println(o.tag)
 
@@ -78,8 +78,8 @@ fn main() {
     let m = make()
     println(m.len() as i64)
     match m.get("b") {
-        Option::Some(v) => println(*v),
-        Option::None => println(-1),
+        Some(v) => println(*v),
+        None => println(-1),
     }
     for k, v in m {
         print(k)

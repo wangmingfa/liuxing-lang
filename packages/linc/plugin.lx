@@ -57,8 +57,8 @@ fn pl_parse_array(s: str): Vec<str> {
             let mut i = 0usize
             while i < items.len() {
                 match items[i].as_str() {
-                    Option::Some(v) => { out.push(v) },
-                    Option::None => {},
+                    Some(v) => { out.push(v) },
+                    None => {},
                 }
                 i = i + 1usize
             }
@@ -124,7 +124,7 @@ fn pl_resolve_entry(dir: str, raw: &Vec<str>): Vec<str> {
     return out
 }
 
-pub fn plugin_parse_manifest(text: str, dir: str): Option<PluginInstance> {
+pub fn plugin_parse_manifest(text: str, dir: str): PluginInstance? {
     let mut id = ""
     let mut name = ""
     let mut version = "0.0.0"
@@ -166,7 +166,7 @@ pub fn plugin_parse_manifest(text: str, dir: str): Option<PluginInstance> {
             continue
         }
         match line.split_once("=") {
-            Option::Some(pair) => {
+            Some(pair) => {
                 let key = pair.0.trim()
                 let val = pair.1.trim()
                 if in_cmd {
@@ -193,28 +193,28 @@ pub fn plugin_parse_manifest(text: str, dir: str): Option<PluginInstance> {
                     caps = pl_parse_array(val)
                 }
             },
-            Option::None => {},
+            None => {},
         }
     }
     if in_cmd && cmd_id.len() > 0 {
         contributes.push(PluginCommand { id: cmd_id, title: cmd_title, plugin_id: id, group: cmd_group })
     }
     if id.len() == 0 {
-        return Option::None
+        return None
     }
     if name.len() == 0 {
         name = id
     }
     let mut entry = pl_resolve_entry(dir, &entry_raw)
     if entry.len() == 0 {
-        return Option::None
+        return None
     }
     let mut ci = 0usize
     while ci < contributes.len() {
         contributes[ci].plugin_id = id
         ci = ci + 1usize
     }
-    return Option::Some(PluginInstance {
+    return Some(PluginInstance {
         id: id,
         name: name,
         version: version,
@@ -239,11 +239,11 @@ pub fn plugin_parse_manifest(text: str, dir: str): Option<PluginInstance> {
     })
 }
 
-fn pl_load_manifest(dir: str): Option<PluginInstance> {
+fn pl_load_manifest(dir: str): PluginInstance? {
     let path = pl_join_dir(dir, "plugin.toml")
     match read_text(path) {
         Result::Ok(text) => { return plugin_parse_manifest(text, dir) },
-        Result::Err(_) => { return Option::None },
+        Result::Err(_) => { return None },
     }
 }
 
@@ -268,7 +268,7 @@ pub fn plugin_load_all(ed: &mut Editor) {
     let mut i = 0usize
     while i < dirs.len() {
         match pl_load_manifest(dirs[i]) {
-            Option::Some(inst) => {
+            Some(inst) => {
                 let mut inst = inst
                 inst.workspace_root = ed.workspace.root + ""
                 let iid = inst.id + ""
@@ -288,7 +288,7 @@ pub fn plugin_load_all(ed: &mut Editor) {
                     }
                 }
             },
-            Option::None => {},
+            None => {},
         }
         i = i + 1usize
     }
@@ -351,14 +351,14 @@ fn pl_rpc_result(id_text: str, result_json: str): str {
 
 fn pl_id_json(msg: &Json): str {
     match msg.get("id") {
-        Option::Some(idv) => {
+        Some(idv) => {
             match idv {
                 Json::Number(_, raw) => { return raw + "" },
                 Json::Str(s) => { return plugin_quote(s) },
                 _ => { return "null" },
             }
         },
-        Option::None => { return "null" },
+        None => { return "null" },
     }
 }
 
@@ -412,13 +412,13 @@ fn pl_apply_edits(ed: &mut Editor, params: &Json): Result<str, str> {
     let arr_opt = params.get("edits")
     let mut edits_arr: Vec<Json> = Vec::new()
     match arr_opt {
-        Option::Some(v) => {
+        Some(v) => {
             edits_arr = match clone_json(v) {
                 Json::Array(items) => items,
                 _ => { return Result::Err("editor/applyEdits requires edits array") },
             }
         },
-        Option::None => { return Result::Err("editor/applyEdits requires edits array") },
+        None => { return Result::Err("editor/applyEdits requires edits array") },
     }
     // 简化：逐条按给定顺序应用；每条支持 {start:{line,character},end:{...},newText} 或 {line,col,endLine,endCol,text}。
     let mut applied = 0i64
@@ -435,18 +435,18 @@ fn pl_apply_edits(ed: &mut Editor, params: &Json): Result<str, str> {
             nt = plugin_json_str_field(e, "text")
         }
         match e.get("start") {
-            Option::Some(st) => {
+            Some(st) => {
                 sl = plugin_json_i64_field(st, "line") as usize
                 sc = plugin_json_i64_field(st, "character") as usize
                 match e.get("end") {
-                    Option::Some(en) => {
+                    Some(en) => {
                         el = plugin_json_i64_field(en, "line") as usize
                         ec = plugin_json_i64_field(en, "character") as usize
                     },
-                    Option::None => {},
+                    None => {},
                 }
             },
-            Option::None => {
+            None => {
                 sl = plugin_json_i64_field(e, "line") as usize
                 sc = plugin_json_i64_field(e, "col") as usize
                 el = plugin_json_i64_field(e, "endLine") as usize
@@ -579,14 +579,14 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         let dec_opt = params.get("decorations")
         let mut dec_items: Vec<Json> = Vec::new()
         match dec_opt {
-            Option::Some(v) => {
+            Some(v) => {
                 let jv = clone_json(v)
                 match jv {
                     Json::Array(items) => { dec_items = items },
                     _ => {},
                 }
             },
-            Option::None => {},
+            None => {},
         }
         let path = plugin_json_str_field(params, "path")
         let mut i = 0usize
@@ -695,8 +695,8 @@ fn pl_pump_initialized(ed: &mut Editor, idx: usize, msg_text: str): bool {
                 let id_text = pl_id_json(&msg)
                 let empty = Json::Object(Vec::new())
                 let params: &Json = match msg.get("params") {
-                    Option::Some(p) => p,
-                    Option::None => &empty,
+                    Some(p) => p,
+                    None => &empty,
                 }
                 match pl_handle_request(&mut * ed, idx, method, params) {
                     Result::Ok(res) => {
@@ -731,12 +731,12 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
             let res = plugin_read_message(&mut ed.plugin_host.plugins[i], w)
             w = 0i32
             match res {
-                Result::Ok(Option::Some(txt)) => {
+                Result::Ok(Some(txt)) => {
                     did = true
                     changed = true
                     let _ = pl_pump_initialized(&mut * ed, i, txt);
                 },
-                Result::Ok(Option::None) => {
+                Result::Ok(None) => {
                     let alive = ed.plugin_host.plugins[i].alive
                     let status = ed.plugin_host.plugins[i].status
                     if !alive && status != "stopped" && status != "shutdown" && status != "crashed" {

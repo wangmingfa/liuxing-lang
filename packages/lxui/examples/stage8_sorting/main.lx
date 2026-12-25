@@ -39,7 +39,7 @@ struct Step {
 }
 
 let mut rows: Vec<Row> = Vec::new()
-let mut sort: Option<Sort> = Option::None
+let mut sort: Sort? = None
 let mut sort_changes: u32 = 0
 
 fn reset_files() {
@@ -47,11 +47,11 @@ fn reset_files() {
     rows.push(Row { name: "b.txt", size: 20u64 })
     rows.push(Row { name: "c.txt", size: 5u64 })
     rows.push(Row { name: "a.txt", size: 10u64 })
-    sort = Option::None
+    sort = None
     sort_changes = 0
 }
 
-fn build_page(rs: &Vec<Row>, s: Option<Sort>): Widget {
+fn build_page(rs: &Vec<Row>, s: Sort?): Widget {
     let mut name_kids: Vec<Widget> = Vec::new()
     let mut size_kids: Vec<Widget> = Vec::new()
     let mut notes_kids: Vec<Widget> = Vec::new()
@@ -84,9 +84,9 @@ fn build_plain(): Widget {
     return Widget::container(Style::column().p(10.0f32).w(300.0f32), page_kids)
 }
 
-fn apply_sort(s: Option<Sort>) {
+fn apply_sort(s: Sort?) {
     match &s {
-        Option::Some(v) => {
+        Some(v) => {
             if v.column == 0usize {
                 match v.direction {
                     SortDirection::Ascending => {
@@ -107,20 +107,20 @@ fn apply_sort(s: Option<Sort>) {
                 }
             }
         }
-        Option::None => {}
+        None => {}
     }
 }
 
-fn sort_text(s: &Option<Sort>): str {
+fn sort_text(s: &Sort?): str {
     match s {
-        Option::Some(v) => {
+        Some(v) => {
             let d = match v.direction {
                 SortDirection::Ascending => "asc",
                 SortDirection::Descending => "desc",
             }
             return `${v.column}:${d}`
         }
-        Option::None => {
+        None => {
             return "none"
         }
     }
@@ -229,12 +229,12 @@ fn sync_after(st: &InputState, root: &Widget, responses: &Vec<Response>) {
     let table_id = find_role(&nodes, ROLE_TABLE)
     let mut changed = false
     match find_response(responses, table_id) {
-        Option::Some(r) => {
+        Some(r) => {
             if r.sort_changed() {
                 changed = true
             }
         }
-        Option::None => {}
+        None => {}
     }
     if changed {
         sort_changes = sort_changes + 1u32

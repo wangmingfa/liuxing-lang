@@ -22,7 +22,7 @@
 3. **ABI 映射表是核心交付物，且大部分是现成的。** lx 后端本就吐 C99，整数是定宽 `intN_t`，字符串是 `lx_str { const char *data; int64_t len; }`（首尾都能对上 MoonUI 的 `Bytes + len` 分开传）。真正要拍板的是 bool 的表示、字符串是拆两段还是传整个结构、以及 `*T` 的所有权标注。
 4. **三条已定案护栏不能推翻**：外部库内存不属托管堆、必须 `defer` 释放（DESIGN §24.6）；FFI 指针默认不 `share`，跨线程要 `unsafe share` 显式担责（资源规范 §17.2）；持有裸指针的类型必须在类型文档声明所有权且 `drop()` 只释放一次（§7.5）。**另有一条常被误当护栏、实际未实现**：阻塞在 FFI 的线程「GC 不等待」——`lx_gc_blocking_enter/exit` 定义了但无人调用，见 P15（§8.1）。
 5. **分期落地**：阶段 0 构建配置基建（前置）→ 阶段 1 只做 C99 声明生成 + 符号重命名 + 标量 ABI（跑通 `getpid`/`abs`；**不能用 `printf`，lx 无变参支持**）→ 阶段 2 字符串/指针 ABI + 所有权注解 → 阶段 3 闭包交互 + 线程注册 + 函数指针兼容（DESIGN §23.1/23.3/23.5 三个待定）。先验证通路，难的所有权/回调后置。
-6. **成本判断**：TASKS.md 标「大」。标量通路在 ABI 层成本低（后端已是 C99），但语法层不低：`FnDecl.body` 是 `Block` 而非 `Option<Block>`，`extern fn` 无函数体要先把它改可选，波及全部读该字段的位置。成本集中在「配置基建 + 声明/属性语法 + sema 所有权契约 + codegen 全调用点按名重排」四块；闭包/线程/回调是另一个量级，别和前两阶段捆绑。
+6. **成本判断**：TASKS.md 标「大」。标量通路在 ABI 层成本低（后端已是 C99），但语法层不低：`FnDecl.body` 是 `Block` 而非 `Block?`，`extern fn` 无函数体要先把它改可选，波及全部读该字段的位置。成本集中在「配置基建 + 声明/属性语法 + sema 所有权契约 + codegen 全调用点按名重排」四块；闭包/线程/回调是另一个量级，别和前两阶段捆绑。
 7. **本轮又挖出七处没被标记的空白，其中三处比 P1–P7 更根本**：①`*T` 在语法层根本不存在（`Type`/`Ty` 都没有指针种类），但 §3.2/§4 都在引用它（P8，**已定稿 `Ptr<T>` 方案**）；②GC 虽是**非移动** mark-sweep，但「不搬家」≠「不回收」，`borrow` 实参必须跨 extern 调用压 GC 根（P9，**v1.1 重写**：`lx_gc_scope_push` 不产生根，真正的缺口是视图跨块存活）；③「阻塞在 FFI 的线程 GC 不等待」只是 DESIGN 的设计意图，运行时的 `lx_gc_blocking_enter/exit` **定义但从未被调用**，STW 等式只认 `mark_waiter`（P15，v1.1 新增）。另有 `owned` 与 move/`defer` 的边界（P10）、错误映射细则（P11）、struct 按值 ABI 白名单（P12）、symbol 去重（P13），以及两份设计文档对 GC 的口径矛盾（P14，**已裁决以 DESIGN 为准**）。详见 §8.1。
 
 ## 1. 现状与护栏
@@ -32,7 +32,7 @@
 | 层 | 现状 | 位置 |
 | --- | --- | --- |
 | 词法 | 无 `extern` token（`keyword()` 全表无此关键字） | `crates/lx/src/lexer.rs:251` |
-| AST | `Param { name: Option<String>, self_kind, is_mut, ty }`，无 default、无所有权注解字段；`FnDecl.body: Block` 是**必填**，没有无函数体的形态 | `crates/lx/src/ast.rs:79`、`:51` |
+| AST | `Param { name: String?, self_kind, is_mut, ty }`，无 default、无所有权注解字段；`FnDecl.body: Block` 是**必填**，没有无函数体的形态 | `crates/lx/src/ast.rs:79`、`:51` |
 | 属性 | `Attr { span, name, args: Vec<String> }`；白名单只有 `derive/test/should_panic/snapshot/ignore`，除 `derive` 外带参数一律 `LX0282` | `crates/lx/src/parser.rs:479`、`:688` |
 | 语义 | 用户函数调用唯一 arity 检查 `args.len() != params.len()`；无默认参数、无按名匹配 | `crates/lx/src/sema.rs:6214` |
 | 代码生成 | 所有调用点按位置发射 `for (i, a) in args.iter().enumerate()`，函数/方法/闭包/关联函数十几处 | `crates/lx/src/codegen.rs`（多处） |
@@ -127,10 +127,10 @@ extern "c" fn c_send_key_in_window(
 extern fn send_key(title: &str, key: &str, mods: i32, down: i32) -> i32;
 ```
 
-- `extern fn`：FunctionDecl 加一个 `is_extern` 标记，`body` 改成 `Option<Block>`。**这不是「只加一个布尔字段」**：`FnDecl.body` 当前是必填 `Block`（`ast.rs:51`），`fn_decl` 无条件调 `self.block()`（`parser.rs:737`），改可选后所有读 `body` 的位置都要处理 `None`（sema 函数体检查、codegen 函数发射、`lx doc`）。声明以 `;` 结尾——lx 的 `Tok::Semi` 目前只出现在语句层，item 不跟分号，这是 FFI 引入的第一条 item 级分号。
+- `extern fn`：FunctionDecl 加一个 `is_extern` 标记，`body` 改成 `Block?`。**这不是「只加一个布尔字段」**：`FnDecl.body` 当前是必填 `Block`（`ast.rs:51`），`fn_decl` 无条件调 `self.block()`（`parser.rs:737`），改可选后所有读 `body` 的位置都要处理 `None`（sema 函数体检查、codegen 函数发射、`lx doc`）。声明以 `;` 结尾——lx 的 `Tok::Semi` 目前只出现在语句层，item 不跟分号，这是 FFI 引入的第一条 item 级分号。
 - 属性实参**是新增语法**，不是「复用现有属性路径」：`Attr.args` 是 `Vec<String>` 裸标识符，除 `derive` 外任何属性带参数都报 `LX0282`（`parser.rs:479/505/688`）。要支持 `abi = "c"`（`key = "字符串"`）、`borrow = ["title"]`（数组字面量）和无名字符串（`extern "c"` 若要保留），解析器要新增：`key = value` 形态、字符串/数组字面量、按属性名分派的白名单。`abi = "c"`：v1 只支持 `"c"`；其他值报 unsupported。
 - `symbol = "..."`：缺省时按 lx 函数名原样链接；给了就用给定符号（MoonUI 的加前缀策略）。
-- 参数表：`name: Type`，与现有 `param = [ "mut" ] ident ":" type` 保持一致，先不加默认值（另见「参数默认值」评估）。**`borrow`/`owned` 用形参名引用，而 `Param.name` 是 `Option<String>`**（`ast.rs:79`）：匿名形参（`fn f(i64)`）无法被引用，拼错的形参名、重复列名都需要各自的诊断码——P13 要覆盖这一条。
+- 参数表：`name: Type`，与现有 `param = [ "mut" ] ident ":" type` 保持一致，先不加默认值（另见「参数默认值」评估）。**`borrow`/`owned` 用形参名引用，而 `Param.name` 是 `String?`**（`ast.rs:79`）：匿名形参（`fn f(i64)`）无法被引用，拼错的形参名、重复列名都需要各自的诊断码——P13 要覆盖这一条。
 - **`extern` 调用是否要求 `unsafe`**：本稿明确取「**不要求**」，理由与 v1 的 `borrow` 弱落地（P2）一致——FFI 的不健全性已经由 `borrow`/`owned` 契约声明显式承担，再加一层 `unsafe` 只是重复背书。若后续 `borrow` 改为强落地（P2 方案 B），这条要重议。
 
 **为什么不另起 `#borrow(...)` 独立注解**：lx 已有统一属性体系，把 `borrow`/`owned`/`abi`/`symbol` 收进 `#[ffi(...)]` 一处声明，省 parser 分叉，也让「这条 extern 的全部契约」可读地聚在一起。备选是保留 MoonBit 式独立 `#borrow`，但要多一套 token/语法，收益不明显。**成本平手**：两种形态都要新写属性实参解析，`#[ffi(...)]` 只是把新语法收在一处、白名单更容易维护。
@@ -324,7 +324,7 @@ BuildSpec {
 | P8 | 指针/句柄类型表示 | A) 新 `Ptr<T>` 不透明句柄；B) `u64` 承载；C) `#[ffi]` 内隐式 `void*` | **A**：`Ty::Ptr` 独立、parser 零改动；完整规格见 §8.1（v1.1 已定，拍板确认） |
 | P9 | `borrow` 实参的调用期 GC 根 | A) 调用点自动压根；B) sema 拒绝非变量实参 | **A+C**：调用点压根（视图跨块时），且与 P15 叠加——keep 必须在 `blocking_enter` 之前（§8.1 v1.1 重写） |
 | P10 | `owned` 与 move/`defer` 边界 | 见 §8.1 四个子问题 | **全套**：按已移动处理、拒 Copy、复用 `LX0201`、禁双重释放（原建议即此） |
-| P11 | FFI 错误映射细则 | 见 §8.1 四行表 | **全套**：不自动映射返回码；`NULL`→`Option<Ptr<T>>`；标准 `FfiError`；`last_error()` 读 errno（原建议即此） |
+| P11 | FFI 错误映射细则 | 见 §8.1 四行表 | **全套**：不自动映射返回码；`NULL`→`Ptr<T>?`；标准 `FfiError`；`last_error()` 读 errno（原建议即此） |
 | P12 | struct/枚举按值跨 FFI | A) 只允许纯标量字段；B) 一律禁止 | **A**：只允许字段全为标量/定长数组的 struct 按值传，其余 sema 拒绝并提示 `Ptr<T>`（原建议即此） |
 | P13 | `extern fn` 可见性与符号去重 | 见 §8.1 四行表 | **全套**：沿用可见性；按 symbol 去重；异签名同符号报错；缺省用 lx 函数名；形参名校验 `LX0319`；borrow/owned 互斥（原建议即此） |
 | P14 | GC 口径裁决（P2 的前提） | 以 DESIGN（非移动 tracing）为准 / 以资源规范为准 | **以 DESIGN 为准**（v1.1 已裁决落地，§1.4；拍板确认） |
@@ -346,7 +346,7 @@ BuildSpec {
 
 **语法：`Ptr<T>` 复用泛型路径，parser 与 tree-sitter 零改动。**
 
-这是本轮最重要的实现洞察：`Vec<T>`/`Option<T>`/`Result<T,E>` 在语法层都只是普通的 `Type::Path { path:["Vec"], args:[T] }`，识别发生在 sema 里按名字特判（`sema.rs:2836` 的 `"Vec"` 分支、`:741` 的 `install_builtin_types`）。`Ptr<T>` 走同一条路径即可，**不需要新关键字、不需要动 `ty_core`、不需要动 `grammar.js`**（`grammar.js` 的 `type_arguments` 已能解析任意泛型实参）。
+这是本轮最重要的实现洞察：`Vec<T>`/`T?`/`Result<T,E>` 在语法层都只是普通的 `Type::Path { path:["Vec"], args:[T] }`，识别发生在 sema 里按名字特判（`sema.rs:2836` 的 `"Vec"` 分支、`:741` 的 `install_builtin_types`）。`Ptr<T>` 走同一条路径即可，**不需要新关键字、不需要动 `ty_core`、不需要动 `grammar.js`**（`grammar.js` 的 `type_arguments` 已能解析任意泛型实参）。
 
 **v1 适用范围（v1.1 补，原论证过强）**：`T` 必须是 sema 已知类型。`Ptr<sqlite3>` 会报 `LX0207: 未知类型`（实测），`Ptr<Unit>` 同样非法（lx 的 unit 写作 `()`）。所以：
 
@@ -361,7 +361,7 @@ BuildSpec {
 | 能力 | 允许 | 说明 |
 | --- | --- | --- |
 | 传参 / 返回 | ✅ | extern 声明的参数与返回类型 |
-| 比较相等 / 判空 | ✅ | 判空走 `Option<Ptr<T>>` |
+| 比较相等 / 判空 | ✅ | 判空走 `Ptr<T>?` |
 | 存入 struct 字段 / 容器元素 | ✅ | `Vec<Ptr<T>>` 合法 |
 | 移动 | ✅ | 不 `Copy`，见下 |
 | 解引用 `*p` | ❌ `LX0316` | 不透明句柄不暴露 pointee |
@@ -373,7 +373,7 @@ BuildSpec {
 - **`Copy`**：`Ptr<T>` **不是 `Copy`**。C 里复制 `FILE*` 是常见操作，但 lx 无法知道哪个副本负责释放，默认 Copy 会直接埋双重释放。v1 不提供 `.dup()`；需要共享就传 `&Ptr<T>`。
 - **`share`**：`is_share` 加 `Ty::Ptr(_) => false`，与资源规范 §17.2「FFI 指针默认不 share」一致；跨线程必须 `unsafe share`。
 - **codegen**：`CTy::Ptr` 统一发 `void*`（擦掉 `T`）。不用 `T*` 的理由：泛型实参在 C 侧未必有对应类型，且不完全类型本就是个不透明名字；`void*` 免去隐式转换告警。`Ptr<()>` 与 `Ptr<T>` 在 C 侧同形，靠 lx 侧类型区分。
-- **可空**：C 的 `NULL` 用 `Option<Ptr<T>>` 表达；v1 不做 niche 优化（`None`/`Some` 仍是两级 enum），布局代价交给后续。**但 `extern fn` 本身只返回 `Ptr<T>`，不返回 `Option<Ptr<T>>`**——否则 C 侧就要返回 lx 的 `Option` 结构，与 §4/§5「只承诺标量 + `lx_str`/`void*`」冲突。`Option` 由 lx 侧的包装 fn 判断 `NULL` 后构造（P11）。
+- **可空**：C 的 `NULL` 用 `Ptr<T>?` 表达；v1 不做 niche 优化（`None`/`Some` 仍是两级 enum），布局代价交给后续。**但 `extern fn` 本身只返回 `Ptr<T>`，不返回 `Ptr<T>?`**——否则 C 侧就要返回 lx 的 `Option` 结构，与 §4/§5「只承诺标量 + `lx_str`/`void*`」冲突。`Option` 由 lx 侧的包装 fn 判断 `NULL` 后构造（P11）。
 - **释放**：包装类型持有 `Ptr<X>`，`close()`/`defer` 里调 `extern fn x_free(p: Ptr<X>)`；`owned` 参数传出去后 lx 侧不再负责（P10）。
 
 **实现时机：FFI 阶段 2。** 本稿定的是口径；按本仓库「口径未定的语法别先写 parser」（TASKS.md 第 50 行 P2 条同一原则）的规矩，代码与 extern 通路一起落，不单独先加一个无产出路径的类型。
@@ -429,8 +429,8 @@ BuildSpec {
 | 子问题 | 建议结论 |
 | --- | --- |
 | 返回码怎么变 `Result` | v1 **不自动映射**：不猜「0 成功」还是「负值错误」，由包装 fn 手写 |
-| `NULL` 怎么表达 | `Option<Ptr<T>>`（依赖 P8） |
-| `E` 用什么类型 | 标准类型 `FfiError { code: i32, msg: Option<str> }`；`msg` 由库自己的 `*_strerror` 填，不假设 strerror 语义 |
+| `NULL` 怎么表达 | `Ptr<T>?`（依赖 P8） |
+| `E` 用什么类型 | 标准类型 `FfiError { code: i32, msg: str? }`；`msg` 由库自己的 `*_strerror` 填，不假设 strerror 语义 |
 | errno | 提供 `last_error()` 读取入口，不做隐式捕获 |
 
 #### P12 struct / 枚举按值跨 FFI
@@ -475,7 +475,7 @@ DESIGN 把 `lx_gc_blocking_enter/exit` 当成「阻塞线程不被 GC 等待」�
 ## 9. 分期落地路径（成本从低到高）
 
 - **阶段 0（前置基建）**：target 选择器 + manifest 配置节 + `BuildSpec` 收拢 + **新增外部 C 产物缓存**。工作量含：`manifest.rs` 要能读数组字面量与带引号的嵌套表名（当前解析器读不了，见 §6.3）；缓存是从零加（当前无任何构建缓存，见 §6.4）。先把 §6 立起来，哪怕此时还没有 extern。**已完整交付（12-20）**：除上述基建外，target CLI/交叉编译入口补齐——`--target` 覆盖到 `run`、`--sysroot`/`--cc` 两个交叉入口（进 cflags 与缓存键）、`lx target` 汇报子命令、交叉目标 + 默认 cc 的工具链提示、产物名按目标判 `.exe`；回归见 `crates/lx/tests/build_target.rs` 与 `buildcfg.rs` 单测。
-- **阶段 1（标量通路）**：词法 `extern` token → 无函数体的 `extern fn`（`FnDecl.body` 改 `Option<Block>`，全链路处理 `None`）→ 属性实参语法（`key = "v"` / 数组 / 无名串，见 §3.1）→ `symbol` 重命名与去重（P13）→ codegen 生成 C 声明与调用 → 用 **`getpid`/`abs`/`puts`** 验证通路。**不要用 `printf`**：lx 没有变参支持，`extern fn printf(fmt: &str, ...)` 表达不出来。此阶段不碰 sema 所有权契约、不需要 `Ptr<T>`。
+- **阶段 1（标量通路）**：词法 `extern` token → 无函数体的 `extern fn`（`FnDecl.body` 改 `Block?`，全链路处理 `None`）→ 属性实参语法（`key = "v"` / 数组 / 无名串，见 §3.1）→ `symbol` 重命名与去重（P13）→ codegen 生成 C 声明与调用 → 用 **`getpid`/`abs`/`puts`** 验证通路。**不要用 `printf`**：lx 没有变参支持，`extern fn printf(fmt: &str, ...)` 表达不出来。此阶段不碰 sema 所有权契约、不需要 `Ptr<T>`。
 - **阶段 2（字符串/指针 + 所有权）**：先落 **P8 `Ptr<T>`**（§3.2/§4 的表要等它）→ 字符串传法（B 为主、A 可选）+ NUL 终止约定 → P9 调用期根保护（视图跨块 + 返回值窗口）→ **P15 阻塞期停世协议**（阶段 1 的同步 C 调用已经会踩）→ `borrow`/`owned` 契约 + P10 边界 → P11 错误映射 → P12 struct 白名单 → 托管内存 `defer` 释放落地。
 - **阶段 3（DESIGN §23.1/23.3/23.5 三待定）**：闭包/函数指针/线程注册，单独出设计稿。
 

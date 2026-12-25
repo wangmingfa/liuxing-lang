@@ -156,8 +156,8 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                                     let mut hi = 0usize
                                     while hi < items.len() {
                                         match items[hi].as_str() {
-                                            Option::Some(s) => { cfg.remote_hosts.push(s) },
-                                            Option::None => { return Result::Err("remote.hosts entries must be strings") },
+                                            Some(s) => { cfg.remote_hosts.push(s) },
+                                            None => { return Result::Err("remote.hosts entries must be strings") },
                                         }
                                         hi = hi + 1usize
                                     }

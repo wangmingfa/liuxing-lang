@@ -83,7 +83,7 @@ fn dim_hover(s: Style): Style {
 }
 
 fn make_span(text: str, color: Color, italic: bool, kind: SpanKind): TextSpan {
-    return TextSpan { text: text, color: color, bold: false, underline: false, background: Option::None, italic: italic, strike: false, kind: kind }
+    return TextSpan { text: text, color: color, bold: false, underline: false, background: None, italic: italic, strike: false, kind: kind }
 }
 
 fn link_spans(): Vec<TextSpan> {
@@ -146,12 +146,12 @@ fn find_point(rect: &Rect, spans: &Vec<TextSpan>, target: usize): (f32, f32) {
     while x < rect.right() {
         let hit = rich_span_at(rect, spans, 16.0f32, false, 0u32, &Align::Start, 0.0f32, 0.0f32, x, y)
         match &hit {
-            Option::Some(v) => {
+            Some(v) => {
                 if v == target {
                     return (x, y)
                 }
             }
-            Option::None => {}
+            None => {}
         }
         x = x + 1.0f32
     }
@@ -162,10 +162,10 @@ fn span_id(widget_id: u64, si: usize): u64 {
     return Id::from_raw(widget_id).with_str("span").with_usize(si).raw
 }
 
-fn is_none_span(o: &Option<usize>): bool {
+fn is_none_span(o: &usize?): bool {
     return match o {
-        Option::Some(_v) => false,
-        Option::None => true,
+        Some(_v) => false,
+        None => true,
     }
 }
 
@@ -173,18 +173,18 @@ fn move_to(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y:
     let mut evs: Vec<Event> = Vec::new()
     evs.push(Event::Move { x: x, y: y, time: 0.0 })
     let _ = dispatch(&mut * st, &mut * root, tree, &evs)
-    root.on_span_click = Option::Some(on_span)
+    root.on_span_click = Some(on_span)
 }
 
 fn click_at(st: &mut InputState, root: &mut Widget, tree: &LayoutTree, x: f32, y: f32): bool {
     let mut evp: Vec<Event> = Vec::new()
     evp.push(Event::Press { button: MouseButton::Left, x: x, y: y, time: 0.0 })
     let _ = dispatch(&mut * st, &mut * root, tree, &evp)
-    root.on_span_click = Option::Some(on_span)
+    root.on_span_click = Some(on_span)
     let mut evr: Vec<Event> = Vec::new()
     evr.push(Event::Release { button: MouseButton::Left, x: x, y: y, time: 0.0 })
     let out = dispatch(&mut * st, &mut * root, tree, &evr)
-    root.on_span_click = Option::Some(on_span)
+    root.on_span_click = Some(on_span)
     return out[0].clicked()
 }
 
@@ -303,7 +303,7 @@ fn main() {
     let mut ev_m: Vec<Event> = Vec::new()
     ev_m.push(Event::Move { x: p_h.0, y: p_h.1, time: 0.06 })
     let _ = dispatch(&mut st_h, &mut root_h, &tree_h, &ev_m)
-    root_h.on_span_click = Option::Some(on_span)
+    root_h.on_span_click = Some(on_span)
     apply_states(&mut st_h, &mut root_h, &mut tree_h, &theme)
     let mut mid = 0.0f32
     if root_h.span_hover_vals.len() == 2usize {
@@ -313,7 +313,7 @@ fn main() {
     let b_mid = render_widget(&root_h, 240.0f32, 40.0f32, Color::white(), &theme, 1.0f32)
     advance(&mut st_h, 0.1)
     let _ = dispatch(&mut st_h, &mut root_h, &tree_h, &empty)
-    root_h.on_span_click = Option::Some(on_span)
+    root_h.on_span_click = Some(on_span)
     apply_states(&mut st_h, &mut root_h, &mut tree_h, &theme)
     let mut full = 0.0f32
     if root_h.span_hover_vals.len() == 2usize {
@@ -332,20 +332,20 @@ fn main() {
     let p_x = find_point(&wr_x, &spans, 1usize)
     let mut st_x = InputState::new()
     let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
-    root_x.on_span_click = Option::Some(on_span)
+    root_x.on_span_click = Some(on_span)
     push_key(&mut st_x, Key::Tab)
     let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
-    root_x.on_span_click = Option::Some(on_span)
+    root_x.on_span_click = Some(on_span)
     let tab_unreach = match &st_x.focus {
-        Option::Some(v) => v != span_id(wid_x, 1usize),
-        Option::None => true,
+        Some(v) => v != span_id(wid_x, 1usize),
+        None => true,
     }
     let clicked = click_at(&mut st_x, &mut root_x, &tree_x, p_x.0, p_x.1)
     let click_blocked = !clicked && is_none_span(&root_x.span_clicked) && g_span_clicks == 0
-    st_x.focus = Option::Some(span_id(wid_x, 1usize))
+    st_x.focus = Some(span_id(wid_x, 1usize))
     push_key(&mut st_x, Key::Enter)
     let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
-    root_x.on_span_click = Option::Some(on_span)
+    root_x.on_span_click = Some(on_span)
     let enter_blocked = is_none_span(&root_x.span_clicked) && g_span_clicks == 0
     let enter_pass = key_pressed(&st_x, Key::Enter)
     let nodes = extract_accessibility_state(&root_x, &st_x)
@@ -363,7 +363,7 @@ fn main() {
     }
     let a11y_queued = accessibility_action(&mut st_x, &root_x, link_node, A11yAction::Click)
     let _ = dispatch(&mut st_x, &mut root_x, &tree_x, &empty)
-    root_x.on_span_click = Option::Some(on_span)
+    root_x.on_span_click = Some(on_span)
     let a11y_blocked = !a11y_queued && is_none_span(&root_x.span_clicked) && g_span_clicks == 0
     println(`disabled_links tab=${tab_unreach} click=${click_blocked} enter=${enter_blocked && enter_pass} a11y=${link_node != 0u64 && link_disabled && !link_focusable && a11y_blocked}`)
 
@@ -373,7 +373,7 @@ fn main() {
     let mut cji: Vec<TextSpan> = Vec::new()
     cji.push(make_span("中", Color::black(), true, SpanKind::Text))
     let mut cjb: Vec<TextSpan> = Vec::new()
-    cjb.push(TextSpan { text: "中", color: Color::black(), bold: true, underline: false, background: Option::None, italic: false, strike: false, kind: SpanKind::Text })
+    cjb.push(TextSpan { text: "中", color: Color::black(), bold: true, underline: false, background: None, italic: false, strike: false, kind: SpanKind::Text })
     let bcu = render_spans(cju, 60.0f32, 30.0f32)
     let bci = render_spans(cji, 60.0f32, 30.0f32)
     let bcb = render_spans(cjb, 60.0f32, 30.0f32)
@@ -414,7 +414,7 @@ fn main() {
     let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &w_evs)
     let wheel_blocked = g_wheels == 0
     // 输入：强制残留焦点后打字/粘贴/Enter 均不改文本、不报 chg/pst/sub
-    st_dc.focus = Option::Some(in_id)
+    st_dc.focus = Some(in_id)
     let mut t_evs: Vec<Event> = Vec::new()
     t_evs.push(Event::Char { c: 'z' })
     t_evs.push(Event::Paste)
@@ -443,15 +443,15 @@ fn main() {
         }
         oi2 = oi2 + 1
     }
-    st_dc.focus = Option::None
+    st_dc.focus = None
     let input_blocked = typed_text == "abc" && g_changes == 0 && sub_ok
     // 焦点：Tab 跳过全部禁用控件
     let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
     push_key(&mut st_dc, Key::Tab)
     let _ = dispatch(&mut st_dc, &mut root_dc, &tree_dc, &no_evs)
     let tab_skipped = match &st_dc.focus {
-        Option::Some(_v) => false,
-        Option::None => true,
+        Some(_v) => false,
+        None => true,
     }
     // 无障碍：节点导出 disabled 且不可聚焦，Click/SetValue/Increment 均被拒
     let dn = extract_accessibility_state(&root_dc, &st_dc)
@@ -488,8 +488,8 @@ fn main() {
     push_key(&mut st_p, Key::Tab)
     let _ = dispatch(&mut st_p, &mut root_p, &tree_p, &no_evs)
     let p_tab = match &st_p.focus {
-        Option::Some(_v) => false,
-        Option::None => true,
+        Some(_v) => false,
+        None => true,
     }
     let pn = extract_accessibility_state(&root_p, &st_p)
     let pc = find_role_node(&pn, ROLE_BUTTON)

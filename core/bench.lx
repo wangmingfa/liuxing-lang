@@ -88,7 +88,7 @@ pub struct Bench {
     warmup_ms: i64,
     sample_ms: i64,
     overhead_ns: f64,
-    report_path: Option<str>,
+    report_path: str?,
     allocs_on: bool,
 }
 
@@ -98,28 +98,28 @@ pub struct Bench {
 
 fn env_i64(name: str, def: i64, min: i64): i64 {
     match env(name) {
-        Option::Some(s) => {
+        Some(s) => {
             let parsed = s.trim().to_i64()
             match parsed {
-                Option::Some(v) => {
+                Some(v) => {
                     if v >= min {
                         return v
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         }
-        Option::None => {}
+        None => {}
     }
     return def
 }
 
 fn env_flag(name: str): bool {
     match env(name) {
-        Option::Some(s) => {
+        Some(s) => {
             return s != "" && s != "0"
         }
-        Option::None => {
+        None => {
             return false
         }
     }
@@ -459,10 +459,10 @@ fn bench_batched_tp<S, R>(
 fn record_row(b: &mut Bench, row: Row): Stats {
     let st = row.stats
     match &b.report_path {
-        Option::Some(p) => {
+        Some(p) => {
             let _ = append_file(p, row_json(&row) + "\n")
         }
-        Option::None => {}
+        None => {}
     }
     b.rows.push(row)
     return st
@@ -476,14 +476,14 @@ impl Bench {
         let samples = env_i64("LX_BENCH_SAMPLES", 10, 1) as usize
         let warmup_ms = env_i64("LX_BENCH_WARMUP_MS", 100, 0)
         let sample_ms = env_i64("LX_BENCH_SAMPLE_MS", 50, 0)
-        let mut report_path: Option<str> = Option::None
+        let mut report_path: str? = None
         match env("LX_BENCH_REPORT") {
-            Option::Some(p) => {
+            Some(p) => {
                 if p != "" {
-                    report_path = Option::Some(p)
+                    report_path = Some(p)
                 }
             }
-            Option::None => {}
+            None => {}
         }
         // 连续两次读时钟的中位数作为每批计时的固定开销
         let mut overhead: Vec<f64> = Vec::new()
@@ -578,10 +578,10 @@ impl Bench {
     /// 独立使用（`Bench::new()`）时把已登记的项按 §4.5 的表格打到 stdout。
     fn report(&self) {
         match &self.report_path {
-            Option::Some(_) => {
+            Some(_) => {
                 return
             }
-            Option::None => {}
+            None => {}
         }
         let n = self.rows.len()
         if n == 0 {

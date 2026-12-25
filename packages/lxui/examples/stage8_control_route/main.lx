@@ -166,8 +166,8 @@ fn main() {
     let _ = dispatch(&mut st5, &mut root5, &tree5, &mv2)
     if !root5.children[0usize].tooltip_shown { ok = false }
     match &root5.children[0usize].tooltip_rect {
-        Option::Some(r) => if r.width <= 0.0f32 { ok = false },
-        Option::None => { ok = false }
+        Some(r) => if r.width <= 0.0f32 { ok = false },
+        None => { ok = false }
     }
     let bmp5 = render_widget(&root5, 300.0f32, 160.0f32, Color::white(), &Theme::light(), 1.0f32)
     if bmp5.width <= 0 { ok = false }

@@ -199,6 +199,7 @@ fn self_param() -> Param {
         ty: None,
         span: Span::default(),
         label: false,
+        optional: false,
         default: None,
     }
 }
@@ -214,6 +215,7 @@ fn other_param(type_name: &str) -> Param {
         }),
         span: Span::default(),
         label: false,
+        optional: false,
         default: None,
     }
 }
@@ -308,6 +310,7 @@ fn seed_param() -> Param {
         ty: Some(type_path("u64")),
         span: Span::default(),
         label: false,
+        optional: false,
         default: None,
     }
 }
@@ -880,7 +883,14 @@ impl JsonTy {
             JsonTy::F64 => "f64".to_string(),
             JsonTy::Str => "str".to_string(),
             JsonTy::Json => "core::json::Json".to_string(),
-            JsonTy::Option(inner) => format!("Option<{}>", inner.lx_type()),
+            JsonTy::Option(inner) => {
+                let t = inner.lx_type();
+                if t.ends_with('?') {
+                    format!("({t})?")
+                } else {
+                    format!("{t}?")
+                }
+            }
             JsonTy::Vec(inner) => format!("Vec<{}>", inner.lx_type()),
             JsonTy::Named(name) => name.clone(),
         }
@@ -928,7 +938,7 @@ impl JsonGen {
             let b = self.fresh("some");
             let inner_expr = self.encode(inner, &b);
             return format!(
-                "match &{val} {{\n    Option::Some({b}) => {inner_expr},\n    Option::None => core::json::Json::Null\n}}"
+                "match &{val} {{\n    Some({b}) => {inner_expr},\n    None => core::json::Json::Null\n}}"
             );
         }
         if let Some(inner) = ty_vec(ty) {
@@ -961,7 +971,7 @@ impl JsonGen {
         if let Some(inner) = ty_opt(ty) {
             let inner_expr = self.decode(inner, val, path);
             return format!(
-                "match {val} {{\n    core::json::Json::Null => Option::None,\n    _ => Option::Some({inner_expr})\n}}"
+                "match {val} {{\n    core::json::Json::Null => None,\n    _ => Some({inner_expr})\n}}"
             );
         }
         if let Some(inner) = ty_vec(ty) {
@@ -1074,12 +1084,12 @@ fn json_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
         let tyname = ty.lx_type();
         let expr = g.decode(ty, &fv, &p);
         let missing = if matches!(ty, JsonTy::Option(_)) {
-            "Option::None".to_string()
+            "None".to_string()
         } else {
             format!("{{ return Result::Err(core::json::decode_error({p}, \"缺少字段\")) }}")
         };
         dec.push_str(&format!(
-            "                let {p}: str = __lx_path + \".{fname}\"\n                let {field}: {tyname} = match __lx_v.get(\"{fname}\") {{\n                    Option::Some({fv}) => {expr},\n                    Option::None => {missing}\n                }}\n"
+            "                let {p}: str = __lx_path + \".{fname}\"\n                let {field}: {tyname} = match __lx_v.get(\"{fname}\") {{\n                    Some({fv}) => {expr},\n                    None => {missing}\n                }}\n"
         ));
         init.push_str(&format!("{fname}: {field}, "));
     }
@@ -1293,14 +1303,14 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                     let tyname = ty.lx_type();
                     let expr = g.decode(ty, &fv, &fp);
                     let missing = if matches!(ty, JsonTy::Option(_)) {
-                        "Option::None".to_string()
+                        "None".to_string()
                     } else {
                         format!(
                             "{{ return Result::Err(core::json::decode_error({fp}, \"缺少字段\")) }}"
                         )
                     };
                     lines.push_str(&format!(
-                        "                                let {fp}: str = {p} + \".{fname}\"\n                                let {field}: {tyname} = match __lx_payload.get(\"{fname}\") {{\n                                    Option::Some({fv}) => {expr},\n                                    Option::None => {missing}\n                                }}\n"
+                        "                                let {fp}: str = {p} + \".{fname}\"\n                                let {field}: {tyname} = match __lx_payload.get(\"{fname}\") {{\n                                    Some({fv}) => {expr},\n                                    None => {missing}\n                                }}\n"
                     ));
                     init.push_str(&format!("{fname}: {field}, "));
                 }

@@ -249,9 +249,9 @@ fn is_conflict_pair(x: str, y: str): bool {
     return (x == "U" && y == "U") || (x == "A" && y == "A") || (x == "D" && y == "D") || (x == "A" && y == "U") || (x == "U" && y == "A") || (x == "D" && y == "U") || (x == "U" && y == "D")
 }
 
-fn parse_status_line(line: str): Option<GitFile> {
+fn parse_status_line(line: str): GitFile? {
     if line.len() < 3usize {
-        return Option::None
+        return None
     }
     let mut xcs: Vec<char> = Vec::new()
     xcs.push(line[0] as char)
@@ -260,7 +260,7 @@ fn parse_status_line(line: str): Option<GitFile> {
     ycs.push(line[1] as char)
     let y = str::from_chars(ycs)
     if x == "!" && y == "!" {
-        return Option::None
+        return None
     }
     let mut path = line[3..].trim()
     let arrow = path.index_of(" -> ")
@@ -273,7 +273,7 @@ fn parse_status_line(line: str): Option<GitFile> {
     if !conflicted {
         unstaged = y != " " || x == "?"
     }
-    return Option::Some(GitFile {
+    return Some(GitFile {
         path: path,
         index_status: x,
         worktree_status: y,
@@ -328,8 +328,8 @@ pub fn parse_git_status(text: str): GitStatus {
         } else {
             let parsed = parse_status_line(line)
             match parsed {
-                Option::Some(f) => { st.files.push(f) },
-                Option::None => {},
+                Some(f) => { st.files.push(f) },
+                None => {},
             }
         }
         i = i + 1usize

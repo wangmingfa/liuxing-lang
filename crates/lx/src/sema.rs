@@ -282,6 +282,16 @@ impl Ty {
             Ty::Int(k) => k.name().into(),
             Ty::Float(k) => k.name().into(),
             Ty::Str => "str".into(),
+            Ty::Named { name, args } if name == "Option" && args.len() == 1 => {
+                let inner = args[0].render();
+                let paren = matches!(args[0], Ty::Ref { .. } | Ty::Fn { .. } | Ty::Dyn { .. })
+                    || matches!(&args[0], Ty::Named { name, .. } if name == "Option");
+                if paren {
+                    format!("({inner})?")
+                } else {
+                    format!("{inner}?")
+                }
+            }
             Ty::Named { name, args } => {
                 if args.is_empty() {
                     name.clone()
@@ -641,7 +651,7 @@ pub struct Checker {
     diags: Vec<Diag>,
     /// 命名实参归一的结果：调用点 span.start -> 按声明顺序排好、已补默认值的实参。
     /// `check_and_lower` 按这张表改写 AST；只读 `check` 直接忽略。
-    lowered: HashMap<usize, crate::lower::Lowered>,
+    lowered: HashMap<crate::lower::LowerKey, crate::lower::Lowered>,
     /// 泛型函数作值的候选局部：局部下标 -> (泛型参数名, `let` 语句 span)。
     /// 调用点从实参反推具体类型后，回填一条 `let` 类型标注（`inferred_let_types`）。
     fn_value_generics: HashMap<usize, (Vec<String>, Span)>,
@@ -1108,7 +1118,7 @@ impl Checker {
                 self.err_at(
                     "LX0344",
                     format!(
-                        "{target} 的形参带 `~`，实参必须全部命名（P2=B）：写成 `{lab_name} = 值`",
+                        "{target} 的形参带 `~` 或 `?`，实参必须全部命名（P2=B）：写成 `{lab_name} = 值`",
                         lab_name = meta
                             .names
                             .get(i)
@@ -4154,7 +4164,7 @@ impl Checker {
         let unit_edges_map = std::mem::replace(&mut self.suspend_edges, saved_edges);
         let unit_sites = std::mem::replace(&mut self.await_sites, saved_sites);
 
-        let unit_lowered: Vec<(usize, crate::lower::Lowered)> = unit_lowered_map
+        let unit_lowered: Vec<(crate::lower::LowerKey, crate::lower::Lowered)> = unit_lowered_map
             .iter()
             .map(|(k, v)| (*k, v.clone()))
             .collect();
@@ -6017,9 +6027,14 @@ impl Checker {
         if !discarded_call {
             return;
         }
+        let shown = if name == "Option" {
+            "可选值 `T?`".to_string()
+        } else {
+            "`Result`".to_string()
+        };
         self.diags.push(Diag::new(
             "W0121",
-            format!("丢弃了 `{name}`：用 `?` 传播、`or {{ … }}` 就地兜底，或 `let _ = …` 显式丢弃"),
+            format!("丢弃了{shown}：用 `?` 传播、`or {{ … }}` 或 `or 默认值` 就地兜底，或 `let _ = …` 显式丢弃"),
             span,
         ));
     }
@@ -8082,9 +8097,32 @@ impl Checker {
             );
             return;
         }
+        let nested_hint = match want {
+            Ty::Named { name, args }
+                if name == "Option"
+                    && args.len() == 1
+                    && !matches!(got, Ty::Named { name: g, .. } if g == "Option") =>
+            {
+                match &args[0] {
+                    Ty::Named { name, args }
+                        if name == "Option"
+                            && args.len() == 1
+                            && self.compatible(got, &args[0]) =>
+                    {
+                        "；嵌套可选只提升一层，需要显式写 `Some(...)`（如 `Some(5)` 或 `Some(Some(5))`）"
+                    }
+                    _ => "",
+                }
+            }
+            _ => "",
+        };
         self.err(
             "LX0211",
-            format!("{what}：期望 {}，实际 {}", want.render(), got.render()),
+            format!(
+                "{what}：期望 {}，实际 {}{nested_hint}",
+                want.render(),
+                got.render()
+            ),
         );
     }
 
@@ -8355,7 +8393,7 @@ impl Checker {
                 if matches!(st.kind, StmtKind::ErrDefer(_)) {
                     self.diags.push(Diag::new(
                         "W0122",
-                        "`errdefer` 在本作用域没有错误退出路径（返回类型不是 Result/Option 且块内没有 `?`，panic 展开仍会触发）",
+                        "`errdefer` 在本作用域没有错误退出路径（返回类型不是 Result 或可选值 `T?` 且块内没有 `?`，panic 展开仍会触发）",
                         st.span,
                     ));
                 }
@@ -10538,12 +10576,25 @@ impl Checker {
 
     // ---- 表达式 --------------------------------------------------------
 
-    fn expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
-        // 诊断定位到子表达式本身，而不是整条语句
-        let saved = self.cur_span;
-        self.cur_span = e.span;
-        let mut ty = self.expr_inner(e, expected);
-        // 无参数构造（如 `Maybe::None`）靠期望类型补齐泛型实参
+    /// `T?` / `Option<T>` 的期望内层类型；其它期望类型原样返回。
+    /// 只用于「该表达式不可能自己产出 Option」的位置（数字字面量、元组/数组/结构体字面量、
+    /// 内建构造器）——让它们仍按内层类型落字面量/推断泛型，外层再由 `maybe_lift` 包 Some。
+    fn value_expected(expected: Option<&Ty>) -> Option<&Ty> {
+        match expected {
+            Some(Ty::Named { name, args }) if name == "Option" && args.len() == 1 => Some(&args[0]),
+            _ => expected,
+        }
+    }
+
+    /// 在 `self.lowered` 里给表达式挂一个「提升」标记（与调用归一/字段补齐可叠加）。
+    fn mark_lift(&mut self, e: &Expr) {
+        let key = (e.span.start, e.span.end);
+        let prev = self.lowered.remove(&key).map(Box::new);
+        self.lowered.insert(key, crate::lower::Lowered::Lift(prev));
+    }
+
+    /// 无参数枚举构造靠期望类型补齐实参；实参仍无法确定的泛型 enum 尽早报错。
+    fn fix_enum_expected(&mut self, e: &Expr, mut ty: Ty, expected: Option<&Ty>) -> Ty {
         if let (Ty::Named { name, args }, Some(Ty::Named { name: en, args: ea })) = (&ty, expected)
         {
             if args.is_empty() && name == en && !ea.is_empty() {
@@ -10553,7 +10604,6 @@ impl Checker {
                 };
             }
         }
-        // 泛型 enum 的实参确实无法确定时尽早报错（典型是 `let x = Maybe::None`）
         if let Ty::Named { name, args } = &ty {
             if args.is_empty()
                 && name != "Self"
@@ -10564,13 +10614,55 @@ impl Checker {
                     .unwrap_or(false)
             {
                 self.cur_span = e.span;
-                self.err(
-                    "LX0252",
-                    format!("无法推断 `{name}` 的泛型实参，请写出类型标注"),
-                );
+                if name == "Option" {
+                    self.err(
+                        "LX0252",
+                        "无法推断 `None` 的内层类型，请写出类型标注（如 `let x: i32? = None`）",
+                    );
+                } else {
+                    self.err(
+                        "LX0252",
+                        format!("无法推断 `{name}` 的泛型实参，请写出类型标注"),
+                    );
+                }
                 ty = Ty::Error;
             }
         }
+        ty
+    }
+
+    /// 期望类型是 `T?`；如果表达式本身不是 `T?` 而是 `T`，标记提升并返回 `T?`。
+    /// 只提升一层：`Option<T>` 不会被自动包成 `Option<Option<T>>`（嵌套要显式 `Some`）。
+    fn maybe_lift(&mut self, e: &Expr, ty: Ty, expected: Option<&Ty>) -> Ty {
+        let Some(Ty::Named { name: en, args: ea }) = expected else {
+            return ty;
+        };
+        if en != "Option" || ea.len() != 1 {
+            return ty;
+        }
+        let inner = &ea[0];
+        if ty.is_error()
+            || matches!(ty, Ty::Never)
+            || inner.is_error()
+            || is_option_ty(&ty)
+            || !self.compatible(&ty, inner)
+        {
+            return ty;
+        }
+        self.mark_lift(e);
+        Ty::Named {
+            name: "Option".into(),
+            args: ea.clone(),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+        // 诊断定位到子表达式本身，而不是整条语句
+        let saved = self.cur_span;
+        self.cur_span = e.span;
+        let ty = self.expr_inner(e, expected);
+        let mut ty = self.fix_enum_expected(e, ty, expected);
+        let access_ty = ty.clone();
         if let Some((local, path)) = self.place_path(e) {
             // 经引用访问字段是“重借用”，不是移动句柄；移出非 Copy 字段则不允许。
             // 唯一例外是 §7.1：`drop` 体内允许把 `self` 的静态字段路径 move 成局部量，
@@ -10583,15 +10675,18 @@ impl Checker {
                 && !path.is_empty()
                 && !self_move_in_drop;
             let kind = if through_ref {
-                if !self.class(&ty).is_copy() && !ty.is_error() && !ty.has_param() {
+                if !self.class(&access_ty).is_copy()
+                    && !access_ty.is_error()
+                    && !access_ty.has_param()
+                {
                     self.cur_span = e.span;
                     self.err(
                         "LX0217",
-                        format!("不能从借用中移出 {} 类型的值", ty.render()),
+                        format!("不能从借用中移出 {} 类型的值", access_ty.render()),
                     );
                 }
                 AccessKind::Read
-            } else if self.class(&ty).is_copy() {
+            } else if self.class(&access_ty).is_copy() {
                 AccessKind::Read
             } else {
                 AccessKind::Move
@@ -10600,8 +10695,9 @@ impl Checker {
             self.access(local, path, kind);
         } else if let Some((gkey, _)) = self.global_root_expr(e) {
             self.cur_span = e.span;
-            self.check_global_move(&gkey, &ty);
+            self.check_global_move(&gkey, &access_ty);
         }
+        ty = self.maybe_lift(e, ty, expected);
         self.cur_span = saved;
         ty
     }
@@ -10628,7 +10724,9 @@ impl Checker {
 
     fn expr_nc(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         self.cur_span = e.span;
-        self.expr_inner(e, expected)
+        let ty = self.expr_inner(e, expected);
+        let ty = self.fix_enum_expected(e, ty, expected);
+        self.maybe_lift(e, ty, expected)
     }
 
     fn consume(&mut self, e: &Expr) {
@@ -10733,6 +10831,7 @@ impl Checker {
         }
         match &e.kind {
             ExprKind::Int { raw, suffix } => {
+                let expected = Self::value_expected(expected);
                 let kind =
                     suffix
                         .as_deref()
@@ -10756,6 +10855,7 @@ impl Checker {
                 Ty::Int(kind)
             }
             ExprKind::Float { raw, suffix } => {
+                let expected = Self::value_expected(expected);
                 let kind = match suffix.as_deref() {
                     Some("f32") => FloatTy::F32,
                     Some("f64") => FloatTy::F64,
@@ -10811,7 +10911,7 @@ impl Checker {
                     Ty::Error
                 }
             }
-            ExprKind::Unary { op, expr } => self.unary(*op, expr, expected),
+            ExprKind::Unary { op, expr } => self.unary(*op, expr, Self::value_expected(expected)),
             ExprKind::Binary { .. } => self.binary(e),
             ExprKind::Call {
                 callee,
@@ -10878,6 +10978,17 @@ impl Checker {
                 // `expr or { … }` 是 `match` 的糖：拿到操作数类型后展开成
                 // 一棵普通 `match` 再走既有检查（§6.1/§6.2）。这样移动/借用/
                 // 分支汇合全部复用 match 的记账，不新增一套。
+                // 先探测左侧类型决定按 Result 还是 T? 展开；探测会记录一次
+                // 位置访问（例如 `x.flatten()` 会移动 x），若不回滚，展开后的
+                // match 再次检查操作数就会误报 LX0201 / 重复诊断。
+                let saved_locals = self.locals.clone();
+                let saved_accesses = self.accesses.clone();
+                let saved_borrows = self.borrows.clone();
+                let saved_pending_borrows = self.pending_borrows.clone();
+                let saved_pending_captures = self.pending_captures.clone();
+                let saved_point = self.point;
+                let saved_diags = self.diags.len();
+                let saved_refs = self.local_syms.refs.len();
                 let t = self.expr_nc(operand, None);
                 let base = match &t {
                     Ty::Named { name, .. } if name == "Result" => Some(OrBase::Result),
@@ -10888,13 +10999,33 @@ impl Checker {
                     if !matches!(t, Ty::Error) {
                         self.err(
                             "LX0308",
-                            format!("`or` 的左侧必须是 Result 或 Option，实际是 {}", t.render()),
+                            format!(
+                                "`or` 的左侧必须是 Result 或可选值 `T?`，实际是 {}",
+                                t.render()
+                            ),
                         );
                     }
                     return Ty::Error;
                 };
+                self.locals = saved_locals;
+                self.accesses = saved_accesses;
+                self.borrows = saved_borrows;
+                self.pending_borrows = saved_pending_borrows;
+                self.pending_captures = saved_pending_captures;
+                self.point = saved_point;
+                self.diags.truncate(saved_diags);
+                self.local_syms.refs.truncate(saved_refs);
+                // 把基底交给 lower 阶段直接展开成 match（codegen 不再反推）
+                self.lowered.insert(
+                    (e.span.start, e.span.end),
+                    crate::lower::Lowered::OrBase(base),
+                );
+                // 先按自然类型检查展开后的 match（返回 `T`），再让外层 `expr`
+                // 根据 `expected` 对整个 `or` 做一次单层提升——不能把 `expected`
+                // 直接传给 match，否则每条臂会被各自抬成 `T?`，`or` 的结果变成
+                // 嵌套且 lowering 会只包在兜底臂上。
                 let m = desugar_or((**operand).clone(), block.clone(), base, e.span);
-                self.expr(&m, expected)
+                self.expr(&m, None)
             }
             ExprKind::Catch {
                 operand,
@@ -10992,7 +11123,7 @@ impl Checker {
                             other => self.err(
                                 "LX0224",
                                 format!(
-                                    "`?` 只能用于返回 Option 的函数，当前返回 {}",
+                                    "`?` 只能用于返回可选值 `T?` 的函数，当前返回 {}",
                                     other.render()
                                 ),
                             ),
@@ -11003,7 +11134,10 @@ impl Checker {
                     other => {
                         self.err(
                             "LX0224",
-                            format!("`?` 只能用于 Result 或 Option，实际是 {}", other.render()),
+                            format!(
+                                "`?` 只能用于 Result 或可选值 `T?`，实际是 {}",
+                                other.render()
+                            ),
                         );
                         Ty::Error
                     }
@@ -11032,6 +11166,7 @@ impl Checker {
                 to
             }
             ExprKind::Tuple(items) => {
+                let expected = Self::value_expected(expected);
                 let want = match expected {
                     Some(Ty::Tuple(ts)) if ts.len() == items.len() => Some(ts.clone()),
                     _ => None,
@@ -11044,6 +11179,7 @@ impl Checker {
                 Ty::Tuple(tys)
             }
             ExprKind::Array(items) => {
+                let expected = Self::value_expected(expected);
                 let want = match expected {
                     Some(Ty::Array(e, n)) if *n == items.len() => Some((**e).clone()),
                     _ => None,
@@ -11068,6 +11204,7 @@ impl Checker {
             ExprKind::ArrayRepeat { elem, count } => {
                 // 标注给了元素类型就传下去：`let b: [u8; 4] = [7; 4]` 的 `7` 应是 u8，
                 // 否则初值推断成 i32，和标注不符报 LX0211
+                let expected = Self::value_expected(expected);
                 let want = match expected {
                     Some(Ty::Array(e, _)) => Some((**e).clone()),
                     _ => None,
@@ -11502,9 +11639,12 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::StructLit { path, fields, rest } => {
-                self.struct_lit(path, fields, rest.as_deref(), expected)
-            }
+            ExprKind::StructLit { path, fields, rest } => self.struct_lit(
+                path,
+                fields,
+                rest.as_deref(),
+                Self::value_expected(expected),
+            ),
             ExprKind::Range { lo, hi, inclusive } => {
                 let _ = inclusive;
                 let want = match expected {
@@ -13771,7 +13911,7 @@ impl Checker {
                     }
                     return Ty::Error;
                 }
-                let arg_expected = match expected {
+                let arg_expected = match Self::value_expected(expected) {
                     Some(Ty::Named { name, args: ts }) if name == "Box" && ts.len() == 1 => {
                         Some(&ts[0])
                     }
@@ -13812,7 +13952,7 @@ impl Checker {
                         let _ = self.expr(a, None);
                     }
                 }
-                return match expected {
+                return match Self::value_expected(expected) {
                     Some(Ty::Named { name, args: ts }) if name == "Vec" && ts.len() == 1 => {
                         Ty::Named {
                             name: "Vec".into(),
@@ -13887,7 +14027,7 @@ impl Checker {
                         let _ = self.expr(a, None);
                     }
                 }
-                return match expected {
+                return match Self::value_expected(expected) {
                     Some(Ty::Named { name, args: ts }) if name == "Map" && ts.len() == 2 => {
                         Ty::Named {
                             name: "Map".into(),
@@ -13910,7 +14050,7 @@ impl Checker {
                         let _ = self.expr(a, None);
                     }
                 }
-                return match expected {
+                return match Self::value_expected(expected) {
                     Some(Ty::Named { name, args: ts }) if name == "Set" && ts.len() == 1 => {
                         Ty::Named {
                             name: "Set".into(),
@@ -14485,7 +14625,8 @@ impl Checker {
                             pre: pre_types,
                             lowered,
                         } => {
-                            self.lowered.insert(call_span.start, lowered);
+                            self.lowered
+                                .insert((call_span.start, call_span.end), lowered);
                             owned_args = normalized;
                             pre = pre_types;
                         }
@@ -15169,10 +15310,7 @@ impl Checker {
                                 return elem.clone();
                             }
                             _ => {
-                                self.err(
-                                    "LX0211",
-                                    "`Option::flatten` 只能用于 `Option<Option<T>>`",
-                                );
+                                self.err("LX0211", "`Option::flatten` 只能用于 `(T?)?`");
                                 return Ty::Error;
                             }
                         }
@@ -16214,7 +16352,7 @@ impl Checker {
                                 self.err(
                                     "LX0211",
                                     format!(
-                                        "`find_map` 的闭包必须返回 `Option<U>`，实际是 `{}`",
+                                        "`find_map` 的闭包必须返回 `U?`，实际是 `{}`",
                                         other.render()
                                     ),
                                 );
@@ -17344,7 +17482,8 @@ impl Checker {
                     pre: pre_types,
                     lowered,
                 } => {
-                    self.lowered.insert(call_span.start, lowered);
+                    self.lowered
+                        .insert((call_span.start, call_span.end), lowered);
                     owned_args = normalized;
                     pre = pre_types;
                 }
@@ -17487,7 +17626,8 @@ impl Checker {
                     pre: pre_types,
                     lowered,
                 } => {
-                    self.lowered.insert(call_span.start, lowered);
+                    self.lowered
+                        .insert((call_span.start, call_span.end), lowered);
                     owned_args = normalized;
                     pre = pre_types;
                 }
@@ -17799,8 +17939,10 @@ impl Checker {
                 }
             }
             if let Some(complete) = injected_fields {
-                self.lowered
-                    .insert(self.cur_span.start, crate::lower::Lowered::Fields(complete));
+                self.lowered.insert(
+                    (self.cur_span.start, self.cur_span.end),
+                    crate::lower::Lowered::Fields(complete),
+                );
             }
             return Ty::Named { name, args };
         }
@@ -20165,6 +20307,7 @@ fn builtin_intoiterator_sig() -> FnSig {
             ty: None,
             span: Span::default(),
             label: false,
+            optional: false,
             default: None,
         }],
         ret: Some(Type::Path {
@@ -21943,7 +22086,7 @@ mod tests {
     fn share_derives_through_fields_and_containers() {
         let c = share_checker(
             "struct Cfg { name: str, level: i32 }\n\
-             struct App { cfg: Cfg, tag: Option<str>, nums: Vec<i32> }\n\
+             struct App { cfg: Cfg, tag: str?, nums: Vec<i32> }\n\
              struct Bad { r: &i32 }\n\
              struct Wrap { b: Bad }",
         );
@@ -22704,9 +22847,9 @@ fn main() {
     #[test]
     fn match_option_needs_none_arm() {
         let c = codes(
-            "fn f(o: Option<i32>): i32 {\n\
+            "fn f(o: i32?): i32 {\n\
                  match o {\n\
-                     Option::Some(x) => { x },\n\
+                     Some(x) => { x },\n\
                  }\n\
              }",
         );
@@ -23130,7 +23273,7 @@ fn main() {
     #[test]
     fn nested_mut_ref_diagnostic_is_emitted_once() {
         let diags = diags_of(
-            "struct S { x: i32 }\nimpl S {\n    fn get_mut(&mut self): Option<&mut i32> {\n        return Option::Some(&mut self.x)\n    }\n}\nfn main() { println(0) }",
+            "struct S { x: i32 }\nimpl S {\n    fn get_mut(&mut self): (&mut i32)? {\n        return Some(&mut self.x)\n    }\n}\nfn main() { println(0) }",
         );
         let n = diags.iter().filter(|d| d.code == "LX0303").count();
         assert_eq!(n, 1, "同一处 LX0303 只应报一次：{diags:?}");
@@ -23186,7 +23329,7 @@ fn main() {
                  let mut k = end - begin\n\
                  while k > 0 {\n\
                      match self.pop() {\n\
-                         Option::Some(x) => out.push(x),\n                         Option::None => {}\n\
+                         Some(x) => out.push(x),\n                         None => {}\n\
                      }\n                    k = k - 1\n                }\n\
                  return out\n    }\n}\nfn main() { println(0) }",
         );
@@ -23382,8 +23525,8 @@ fn main() {
                  let r = m.get(\"a\")\n\
                  m.insert(\"b\", 2)\n\
                  match r {\n\
-                     Option::Some(v) => println(*v),\n\
-                     Option::None => println(\"none\"),\n\
+                     Some(v) => println(*v),\n\
+                     None => println(\"none\"),\n\
                  }\n\
              }",
         );
@@ -23395,8 +23538,8 @@ fn main() {
                  let mut m: Map<str, i32> = Map::new()\n\
                  m.insert(\"a\", 1)\n\
                  match m.get(\"a\") {\n\
-                     Option::Some(v) => println(*v),\n\
-                     Option::None => println(-1),\n\
+                     Some(v) => println(*v),\n\
+                     None => println(-1),\n\
                  }\n\
                  m.insert(\"b\", 2)\n\
                  println(m.len() as i64)\n\
@@ -24031,8 +24174,8 @@ fn main() {
     v.push(1)
     let o = v.pop()
     match o {
-        Option::Some(x) => println(x),
-        Option::None => println(0),
+        Some(x) => println(x),
+        None => println(0),
     }
 }
 "#;
@@ -24069,9 +24212,9 @@ fn main() {
     #[test]
     fn option_fallbacks_and_question_are_ok() {
         let src = r#"
-fn first_plus_one(v: &mut Vec<i32>): Option<i32> {
+fn first_plus_one(v: &mut Vec<i32>): i32? {
     let x = v.pop()?
-    Option::Some(x + 1)
+    Some(x + 1)
 }
 fn main() {
     let mut v: Vec<i32> = Vec::new()
@@ -24086,8 +24229,8 @@ fn main() {
     println(c)
     println(v.pop().is_some())
     match first_plus_one(&mut v) {
-        Option::Some(x) => println(x),
-        Option::None => println(-1),
+        Some(x) => println(x),
+        None => println(-1),
     }
 }
 "#;
@@ -24242,12 +24385,12 @@ fn get(n: i32): Result<i32, str> {
 fn main() {
     let a: Result<i32, str> = Result::Ok(3)
     match a.ok() {
-        Option::Some(x) => println(x),
-        Option::None => println(-1),
+        Some(x) => println(x),
+        None => println(-1),
     }
     match get(-1).err() {
-        Option::Some(e) => println(e),
-        Option::None => println("none"),
+        Some(e) => println(e),
+        None => println("none"),
     }
 }
 "#;
@@ -24410,14 +24553,11 @@ fn main() {
     #[test]
     fn str_parse_returns_option_of_expected_scalar() {
         assert!(
-            diags_of("fn main(){ let v: Option<i32> = \"1\".to_i32(); match v { Option::Some(n) => println(n), Option::None => println(-1), } }")
+            diags_of("fn main(){ let v: i32? = \"1\".to_i32(); match v { Some(n) => println(n), None => println(-1), } }")
                 .is_empty()
         );
         // 类型对不上要报错，不能悄悄当成 i64
-        assert!(
-            codes("fn main(){ let v: Option<i64> = \"1\".to_i32(); println(1) }")
-                .contains(&"LX0211")
-        );
+        assert!(codes("fn main(){ let v: i64? = \"1\".to_i32(); println(1) }").contains(&"LX0211"));
     }
 
     #[test]
@@ -24738,7 +24878,7 @@ fn main() {
     fn reduce_and_zip_combinator_types() {
         // reduce 返回 Option<T>，空表不报错
         let ok = codes(&format!(
-            "{} let r: Option<i32> = v.reduce((a, b) => a + b) }}",
+            "{} let r: i32? = v.reduce((a, b) => a + b) }}",
             vec_decl()
         ));
         assert!(ok.is_empty(), "实际：{ok:?}");

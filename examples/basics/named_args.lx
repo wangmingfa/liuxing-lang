@@ -13,8 +13,8 @@ fn padded(gap~: i32 = 8, align~: i32 = gap + 1): i32 {
 // `T?` 形参缺省即 `None`（不再新增 `label?` 语法）
 fn area(width~: i32, height~: i32?): i32 {
     let h = match height {
-        Option::Some(h) => h,
-        Option::None => width,
+        Some(h) => h,
+        None => width,
     }
     width * h
 }
@@ -33,5 +33,5 @@ fn main() {
 
     // `T?` 形参给不给都行
     println(area(width = 3))
-    println(area(width = 3, height = Option::Some(5)))
+    println(area(width = 3, height = Some(5)))
 }

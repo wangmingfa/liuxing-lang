@@ -11,7 +11,7 @@
 // `lxpf::log::log_stderr`）；未注入时日志为 no-op，保持 lxui 纯 lx、不依赖平台 FFI。
 // 每行统一加 `[lxui] ` 前缀。
 
-let mut LOG_SINK: Option<fn(str)> = Option::None
+let mut LOG_SINK: (fn(str))? = None
 let mut LOG_ENABLED_CACHE: i32 = -1
 
 fn is_truthy(v: str): bool {
@@ -24,26 +24,26 @@ fn is_falsy(v: str): bool {
 
 fn env_is_truthy(name: str): bool {
     match env(name) {
-        Option::Some(v) => { return is_truthy(v) }
-        Option::None => { return false }
+        Some(v) => { return is_truthy(v) }
+        None => { return false }
     }
 }
 
 fn env_is_release(name: str): bool {
     match env(name) {
-        Option::Some(v) => { return v == "release" }
-        Option::None => { return false }
+        Some(v) => { return v == "release" }
+        None => { return false }
     }
 }
 
 /// 注入日志输出函数（通常写 stderr 并立即 flush）。传空函数可恢复 no-op。
 pub fn set_log_sink(sink: fn(str)) {
-    LOG_SINK = Option::Some(sink)
+    LOG_SINK = Some(sink)
 }
 
 /// 清空日志输出函数（恢复 no-op）。
 pub fn clear_log_sink() {
-    LOG_SINK = Option::None
+    LOG_SINK = None
 }
 
 /// 当前是否输出日志：默认非 release 开启；`LXUI_LOG` 显式值优先。
@@ -53,14 +53,14 @@ pub fn log_enabled(): bool {
     }
     let mut on = !(env_is_truthy("LX_RELEASE") || env_is_release("LX_PROFILE"))
     match env("LXUI_LOG") {
-        Option::Some(v) => {
+        Some(v) => {
             if is_falsy(v) {
                 on = false
             } else if is_truthy(v) {
                 on = true
             }
         }
-        Option::None => {}
+        None => {}
     }
     if on {
         LOG_ENABLED_CACHE = 1
@@ -76,8 +76,8 @@ pub fn log(msg: str) {
         return
     }
     match LOG_SINK {
-        Option::Some(f) => { f("[lxui] " + msg) }
-        Option::None => {}
+        Some(f) => { f("[lxui] " + msg) }
+        None => {}
     }
 }
 

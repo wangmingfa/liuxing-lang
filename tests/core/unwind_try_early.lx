@@ -5,25 +5,25 @@
 
 struct P { x: i64 }
 
-fn wrap(n: i64): Option<i64> {
-    if n < 0 { Option::None } else { Option::Some(n) }
+fn wrap(n: i64): i64? {
+    if n < 0 { None } else { Some(n) }
 }
 
-fn f(n: i64): Option<i64> {
+fn f(n: i64): i64? {
     let mut s = P { x: 0_i64 }
     defer println(s.x)
     s.x = n
     let v = wrap(n)?
-    Option::Some(v + s.x)
+    Some(v + s.x)
 }
 
 fn main() {
     match f(-1) {
-        Option::Some(v) => println(v),
-        Option::None => println(-1),
+        Some(v) => println(v),
+        None => println(-1),
     }
     match f(4) {
-        Option::Some(v) => println(v),
-        Option::None => println(-1),
+        Some(v) => println(v),
+        None => println(-1),
     }
 }

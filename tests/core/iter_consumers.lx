@@ -11,9 +11,9 @@ struct Pt {
 
 impl Ord for Pt {}
 
-fn maybe_ten(x: i32): Option<i32> {
-    if x > 3 { return Option::Some(x * 10) }
-    return Option::None
+fn maybe_ten(x: i32): i32? {
+    if x > 3 { return Some(x * 10) }
+    return None
 }
 
 fn main() {
@@ -40,11 +40,11 @@ fn main() {
 
     // ---- find_map：闭包返回 Option<U>，首个 Some 即停 ----
     println(v.iter().find_map(maybe_ten).unwrap_or(-1)); // 40
-    println(v.iter().find_map((x) => if x > 4 { Option::Some(x * 2) } else { Option::None }).unwrap_or(-1)); // 10
-    println(v.iter().find_map((x) => if x > 99 { Option::Some(x) } else { Option::None }).unwrap_or(-1)); // -1
-    match v.iter().find_map((x) => if x == 2 { Option::Some("two") } else { Option::None }) {
-        Option::Some(s) => println(s), // two
-        Option::None => println("none"),
+    println(v.iter().find_map((x) => if x > 4 { Some(x * 2) } else { None }).unwrap_or(-1)); // 10
+    println(v.iter().find_map((x) => if x > 99 { Some(x) } else { None }).unwrap_or(-1)); // -1
+    match v.iter().find_map((x) => if x == 2 { Some("two") } else { None }) {
+        Some(s) => println(s), // two
+        None => println("none"),
     }
 
     // ---- partition：真进 .0，假进 .1，顺序不变 ----

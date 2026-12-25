@@ -30,17 +30,17 @@ pub fn window_create(
     let mut px = 0
     let mut py = 0
     match x {
-        Option::Some(vx) => {
+        Some(vx) => {
             match y {
-                Option::Some(vy) => {
+                Some(vy) => {
                     px = vx
                     py = vy
                     has_position = 1
                 },
-                Option::None => {},
+                None => {},
             }
         },
-        Option::None => {},
+        None => {},
     }
     return window_create_native(title, width, height, px, py, has_position)
 }

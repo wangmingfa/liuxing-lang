@@ -2504,7 +2504,7 @@ has-kind
         ),
         (
             "or-binding-mismatch",
-            "fn main() {\n    let o: Option<i32> = Option::Some(1)\n    let y = match o {\n        Some(x) | None => x,\n    }\n    println(y)\n}\n",
+            "fn main() {\n    let o: i32? = Some(1)\n    let y = match o {\n        Some(x) | None => x,\n    }\n    println(y)\n}\n",
             "LX0251",
         ),
         (

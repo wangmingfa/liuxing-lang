@@ -22,17 +22,17 @@ pub struct HttpResponse {
 
 impl HttpResponse {
     /// 按名称查响应头（ASCII 大小写不敏感），返回第一个匹配的值。
-    fn header(&self, name: str): Option<str> {
+    fn header(&self, name: str): str? {
         let n = self.headers.len() as i64
         let mut i: i64 = 0
         while i < n {
             let k = self.headers[i as usize].0
             if k.ascii_case_eq(name) {
-                return Option::Some(self.headers[i as usize].1)
+                return Some(self.headers[i as usize].1)
             }
             i = i + 1
         }
-        return Option::None
+        return None
     }
 
     /// 把响应体按 UTF-8 解码为字符串（非法字节替换为 U+FFFD）。
@@ -102,8 +102,8 @@ pub fn bytes_to_str(data: &[u8]): str {
 fn parse_port(s: str): Result<i32, str> {
     let mut p: i32 = 0
     match s.to_i32() {
-        Option::Some(v) => { p = v },
-        Option::None => { return Result::Err("HTTP: URL 端口非法") },
+        Some(v) => { p = v },
+        None => { return Result::Err("HTTP: URL 端口非法") },
     }
     if p <= 0 || p > 65535 {
         return Result::Err("HTTP: URL 端口必须在 1..65535")
@@ -709,8 +709,8 @@ pub fn parse_response_head(head_bytes: &[u8]): Result<(i32, Vec<(str, str)>), st
     }
     let mut status: i32 = 0
     match status_parts[1].to_i32() {
-        Option::Some(v) => { status = v },
-        Option::None => { return Result::Err("HTTP: 响应状态码非法") },
+        Some(v) => { status = v },
+        None => { return Result::Err("HTTP: 响应状态码非法") },
     }
     let mut headers_out: Vec<(str, str)> = Vec::new()
     let mut li: i64 = 1
@@ -740,13 +740,13 @@ pub fn response_framing(headers: &Vec<(str, str)>): Result<(bool, i64), str> {
         }
         if k.ascii_case_eq("content-length") {
             match v.trim().to_i64() {
-                Option::Some(n) => {
+                Some(n) => {
                     if n < 0 {
                         return Result::Err("HTTP: Content-Length 为负")
                     }
                     clen = n
                 }
-                Option::None => { return Result::Err("HTTP: Content-Length 非法") },
+                None => { return Result::Err("HTTP: Content-Length 非法") },
             }
         }
         ri = ri + 1
@@ -1081,11 +1081,11 @@ impl HttpRequest {
             let mut location = ""
             let mut has_loc = false
             match resp.header("Location") {
-                Option::Some(v) => {
+                Some(v) => {
                     location = v
                     has_loc = true
                 }
-                Option::None => {},
+                None => {},
             }
             if !has_loc {
                 return Result::Err("HTTP: 重定向响应缺少 Location")

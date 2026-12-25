@@ -31,8 +31,8 @@ pub fn folder_icon_color(theme: &Theme): Color {
 
 fn ext_of(n: str): str {
     match n.rsplit_once(".") {
-        Option::Some(pair) => { return pair.1 },
-        Option::None => { return "" },
+        Some(pair) => { return pair.1 },
+        None => { return "" },
     }
 }
 

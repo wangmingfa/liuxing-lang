@@ -1,0 +1,30 @@
+// 嵌套可选 `(T?)?`：显式 `Some(Some(v))`/`Some(None)`/`None`，模式匹配与 flatten。
+
+fn classify(x: (i32?)?): str {
+    return match x {
+        Some(Some(v)) => "some:" + to_string(v),
+        Some(None) => "inner-none",
+        None => "none",
+    }
+}
+
+fn wrap(flag: bool, inner: bool): (i32?)? {
+    if flag {
+        if inner { return Some(5) }
+        return Some(None)
+    }
+    return None
+}
+
+fn main() {
+    println(classify(Some(Some(7))))
+    println(classify(Some(None)))
+    println(classify(None))
+    println(classify(wrap(true, true)))
+    println(classify(wrap(true, false)))
+    println(classify(wrap(false, true)))
+    let x: (i32?)? = Some(Some(8))
+    println(x.flatten() or 0)
+    let y: (i32?)? = Some(None)
+    println(to_string(y.flatten().is_none()))
+}

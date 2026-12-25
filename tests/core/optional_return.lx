@@ -1,0 +1,54 @@
+// 可选值返回：`return T`/尾表达式自动提升，`?` 传播，`or` 表达式/块惰性且右结合，
+// `or { return None }` 直接从外层函数退出。
+
+fn make(flag: bool): i32? {
+    if flag {
+        return 7
+    }
+    return None
+}
+
+fn tail(flag: bool): i32? {
+    if flag { 3 } else { None }
+}
+
+fn inc(x: i32): i32 { x + 1 }
+
+fn via_try(flag: bool): i32? {
+    let a = make(flag)?
+    let b = make(true)?
+    return a + b + inc(1)
+}
+
+fn via_or_return(flag: bool): i32? {
+    let v = make(flag) or { return None }
+    return v * 2
+}
+
+fn side(n: &mut i32): i32 {
+    *n = *n + 1
+    return 50
+}
+
+fn main() {
+    println(make(true) or 0)
+    println(make(false) or 9)
+    println(tail(true) or 0)
+    println(tail(false) or 4)
+    println(via_try(true) or -1)
+    println(via_try(false) or -1)
+    println(via_or_return(true) or -1)
+    println(via_or_return(false) or -1)
+
+    let mut n = 0
+    let a: i32? = Some(1)
+    let b: i32? = None
+    println(a or side(&mut n))
+    println(n)
+    println(b or side(&mut n))
+    println(n)
+    println(a or b or 11)
+    println(b or b or 12)
+    let c: i32? = Some(13)
+    println(b or c or 14)
+}

@@ -25,15 +25,15 @@ fn abs_f(v: f32): f32 {
 
 fn view_is(a: &ScrollAreaState, w: f32, h: f32): bool {
     match a.viewport() {
-        Option::Some(v) => { return v.w == w && v.h == h }
-        Option::None => { return false }
+        Some(v) => { return v.w == w && v.h == h }
+        None => { return false }
     }
 }
 
 fn no_view(a: &ScrollAreaState): bool {
     match a.viewport() {
-        Option::Some(_) => { return false }
-        Option::None => { return true }
+        Some(_) => { return false }
+        None => { return true }
     }
 }
 

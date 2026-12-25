@@ -71,7 +71,7 @@ impl char {
     // 'a'..'z' / 'A'..'Z' → 10..35；值必须小于 `radix`，否则 None。
     // `radix == 0` 一律 None；`radix > 36` 不 panic（Rust 会），因为数字值本来 ≤ 35，
     // 结果与按 36 算完全一致
-    fn to_digit(&self, radix: u32): Option<u32> {
+    fn to_digit(&self, radix: u32): u32? {
         let b = self as u32
         let mut v: u32 = 0
         let mut known = true
@@ -85,8 +85,8 @@ impl char {
             known = false
         }
         if !known || radix == 0 || v >= radix {
-            return Option::None
+            return None
         }
-        return Option::Some(v)
+        return Some(v)
     }
 }

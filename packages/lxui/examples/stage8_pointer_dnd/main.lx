@@ -85,8 +85,8 @@ fn main() {
     dispatch(&mut st2, &mut row, &tree, &b)
     if !st2.drag_active || st2.drag_payload != "tab0" { ok = false }
     match &st2.drag_hover {
-        Option::Some(h) => if h != id2 { ok = false },
-        Option::None => { ok = false }
+        Some(h) => if h != id2 { ok = false },
+        None => { ok = false }
     }
     if st2.drag_rel_x < 0.3f32 || st2.drag_rel_x > 0.7f32 || st2.drag_rel_y < 0.3f32 || st2.drag_rel_y > 0.7f32 { ok = false }
     let mut rel: Vec<Event> = Vec::new()
@@ -94,8 +94,8 @@ fn main() {
     dispatch(&mut st2, &mut row, &tree, &rel)
     if st2.drag_dropped_from != "tab0" { ok = false }
     match &st2.drag_drop_to {
-        Option::Some(t) => if t != id2 { ok = false },
-        Option::None => { ok = false }
+        Some(t) => if t != id2 { ok = false },
+        None => { ok = false }
     }
     if st2.clicked { ok = false }
 

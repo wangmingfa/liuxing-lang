@@ -10,12 +10,12 @@ fn main() {
     println(v[0])
     println(v[2])
     match v.pop() {
-        Option::Some(x) => println(x),
-        Option::None => println(0),
+        Some(x) => println(x),
+        None => println(0),
     }
     match v.pop() {
-        Option::Some(x) => println(x),
-        Option::None => println(0),
+        Some(x) => println(x),
+        None => println(0),
     }
     println(v.len())
 

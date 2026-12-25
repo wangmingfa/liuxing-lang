@@ -85,9 +85,9 @@ fn main() {
     println("locale=ok")
 }
 
-fn is_kind(o: Option<LocaleKind>, k: LocaleKind): bool {
+fn is_kind(o: LocaleKind?, k: LocaleKind): bool {
     return match o {
-        Option::Some(v) => match v {
+        Some(v) => match v {
             LocaleKind::En => match k {
                 LocaleKind::En => true,
                 _ => false,
@@ -109,13 +109,13 @@ fn is_kind(o: Option<LocaleKind>, k: LocaleKind): bool {
                 _ => false,
             },
         },
-        Option::None => false,
+        None => false,
     }
 }
 
-fn is_none(o: Option<LocaleKind>): bool {
+fn is_none(o: LocaleKind?): bool {
     return match o {
-        Option::Some(_) => false,
-        Option::None => true,
+        Some(_) => false,
+        None => true,
     }
 }

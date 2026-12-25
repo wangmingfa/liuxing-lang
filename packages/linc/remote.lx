@@ -313,7 +313,7 @@ fn rm_send_packet(c: &mut SftpClient, payload: &Vec<u8>): bool {
     return rm_write_all(&mut * c, &out[..])
 }
 
-fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Option<Vec<u8>>, str> {
+fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Vec<u8>?, str> {
     let mut tries = 0usize
     let mut first = true
     let mut buf: Vec<u8> = Vec::filled(32768usize, 0u8)
@@ -336,12 +336,12 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Option<Vec<u8>>, 
                     ri = ri + 1usize
                 }
                 c.inbuf = rest
-                return Result::Ok(Option::Some(payload))
+                return Result::Ok(Some(payload))
             }
         }
         if c.proc == null {
             c.disconnected = true
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         let t = if first { timeout_ms } else { 0i32 }
         first = false
@@ -363,11 +363,11 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Option<Vec<u8>>, 
                 let _ = proc_close(c.proc)
                 c.proc = null
             }
-            return Result::Ok(Option::None)
+            return Result::Ok(None)
         }
         break
     }
-    return Result::Ok(Option::None)
+    return Result::Ok(None)
 }
 
 fn rm_next_id(c: &mut SftpClient): u32 {
@@ -381,7 +381,7 @@ fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result
     while guard < 64usize {
         guard = guard + 1usize
         match rm_read_packet(&mut * c, timeout_ms) {
-            Result::Ok(Option::Some(pkt)) => {
+            Result::Ok(Some(pkt)) => {
                 if pkt.len() == 0usize {
                     continue
                 }
@@ -404,7 +404,7 @@ fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result
                     }
                 }
             },
-            Result::Ok(Option::None) => {
+            Result::Ok(None) => {
                 if c.disconnected {
                     return Result::Err("SSH disconnected")
                 }
@@ -489,7 +489,7 @@ fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
     while guard < 16usize {
         guard = guard + 1usize
         match rm_read_packet(&mut * c, 1000) {
-            Result::Ok(Option::Some(p)) => {
+            Result::Ok(Some(p)) => {
                 if p.len() >= 5usize && p[0] == SFTP_VERSION {
                     let ver = rm_get_u32(&p[..], 1usize)
                     if ver == 3u32 {
@@ -500,7 +500,7 @@ fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
                     return false
                 }
             },
-            Result::Ok(Option::None) => {
+            Result::Ok(None) => {
                 if !c.last_error.starts_with("timeout") {
                     break
                 }
@@ -796,8 +796,8 @@ pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Result<Vec<u8>, str> {
         }
         let read_res = rm_read_packet(&mut * c, 2000)
         let r = match read_res {
-            Result::Ok(Option::Some(p)) => p,
-            Result::Ok(Option::None) => {
+            Result::Ok(Some(p)) => p,
+            Result::Ok(None) => {
                 rm_close_handle(&mut * c, handle);
                 return Result::Err("read timeout")
             },

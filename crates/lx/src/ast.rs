@@ -137,6 +137,8 @@ pub struct Param {
     pub span: Span,
     /// `name~: T`：该形参是命名参数（P2=B：有 `~` 的函数，实参必须全命名）
     pub label: bool,
+    /// `name?: T`：可选命名参数（类型为 `T?`，缺省即 `None`，不能写默认值）
+    pub optional: bool,
     /// `name~: T = expr`：缺省实参表达式；`None` 表示无默认值
     pub default: Option<Box<Expr>>,
 }
@@ -932,6 +934,18 @@ impl Type {
     pub fn render(&self) -> String {
         match self {
             Type::Path { path, args } => {
+                if path.len() == 1 && path[0] == "Option" && args.len() == 1 {
+                    let inner = args[0].render();
+                    let paren = matches!(
+                        args[0],
+                        Type::Ref { .. } | Type::Fn { .. } | Type::Dyn(_)
+                    ) || matches!(&args[0], Type::Path { path, .. } if path.len() == 1 && path[0] == "Option");
+                    return if paren {
+                        format!("({inner})?")
+                    } else {
+                        format!("{inner}?")
+                    };
+                }
                 let mut s = path.join("::");
                 if !args.is_empty() {
                     s.push('<');
@@ -1765,6 +1779,7 @@ pub fn normalize_lifecycle_methods(prog: Program) -> Program {
             ty: None,
             span: Span::default(),
             label: false,
+            optional: false,
             default: None,
         });
     }

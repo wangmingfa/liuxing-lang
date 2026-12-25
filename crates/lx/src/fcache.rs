@@ -19,7 +19,7 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC004";
+const MAGIC: &[u8; 8] = b"LXFEC007";
 
 struct Fnv64(u64);
 
@@ -127,7 +127,7 @@ pub struct BorrowConflictData {
 #[derive(Clone, Debug, Default)]
 pub struct UnitCache {
     pub diags: Vec<CacheDiag>,
-    pub lowered: Vec<(usize, Lowered)>,
+    pub lowered: Vec<(crate::lower::LowerKey, Lowered)>,
     pub let_types: Vec<(usize, Type)>,
     pub suspend_edges: Vec<(String, Vec<String>)>,
     pub await_sites: Vec<AwaitSiteData>,
@@ -886,9 +886,9 @@ fn encode_unit(enc: &mut Enc<'_>, u: &UnitCache) {
         e.span(d.span);
     });
     enc.usize(u.lowered.len());
-    for (k, l) in &u.lowered {
+    for ((ks, ke), l) in &u.lowered {
         // key 与 value 内部 span 都通过同一个 Enc 的 SourceMap 转换
-        enc.span(Span::new(*k, *k));
+        enc.span(Span::new(*ks, *ke));
         enc.lowered(l);
     }
     enc.usize(u.let_types.len());
@@ -946,9 +946,9 @@ fn decode_unit(dec: &mut Dec<'_>) -> Option<UnitCache> {
     let mut lowered = Vec::new();
     let n = dec.usize()?;
     for _ in 0..n {
-        let k = dec.span()?.start;
+        let sp = dec.span()?;
         let l = dec.lowered()?;
-        lowered.push((k, l));
+        lowered.push(((sp.start, sp.end), l));
     }
     let mut let_types = Vec::new();
     let n = dec.usize()?;
