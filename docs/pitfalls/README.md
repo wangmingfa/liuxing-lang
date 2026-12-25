@@ -23,4 +23,6 @@
 ## 文档索引
 
 - [benchmark性能优化-v1.md](benchmark性能优化-v1.md)：24 项四语 benchmark 相对 Rust 压到 10% 以内的根因、优化、失败尝试与验证记录。
+- [linc-dock-activation-v1.md](linc-dock-activation-v1.md)：Linc 点 Dock 图标回到前台延迟约 1 秒——`[NSApp activate]` 协作式激活的延迟与改用 `activateIgnoringOtherApps:` 的验证记录。
+- [linc-dock-activation-v2.md](linc-dock-activation-v2.md)：Linc 点 Dock 图标回到前台延迟约 1 秒的真正根因——事件循环丢弃 AppKit 激活事件（type 13/14），需交回 `[NSApp sendEvent:]`；含日志证据与 opt-in 调试日志用法。
 - [benchmark性能优化-v2.md](benchmark性能优化-v2.md)：四语 24 项 benchmark 相对 Rust/Go/MoonBit 全部压到 +10% 以内——`-std=c11` 循环自动展开、堆排洞式下滤统一、GC 提前摘根的后缀分配门控与验证记录。

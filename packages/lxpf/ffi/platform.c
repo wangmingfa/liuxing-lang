@@ -18,7 +18,11 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/time.h>
+#endif
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -39,6 +43,36 @@
 #else
 #include <pty.h>
 #endif
+#endif
+
+/* 调试日志：写 `$LXPF_DEBUG_LOG`（默认 `/tmp/linc-dock.log`）并同步到 stderr。
+ * 用于排查点 Dock 图标激活延迟；每条带毫秒时间戳，逐条 flush。 */
+#ifdef __APPLE__
+static long long lxpf_dbg_now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000LL + (long long)tv.tv_usec / 1000LL;
+}
+
+static void lxpf_dbg(const char* fmt, ...) {
+    const char* path = getenv("LXPF_DEBUG_LOG");
+    if (!path || !*path) return;
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    FILE* f = fopen(path, "a");
+    if (f) {
+        fprintf(f, "%lld %s\n", lxpf_dbg_now_ms(), msg);
+        fclose(f);
+    }
+    fprintf(stderr, "[lxpf-dbg] %s\n", msg);
+    fflush(stderr);
+}
+#else
+static long long lxpf_dbg_now_ms(void) { return 0; }
+static void lxpf_dbg(const char* fmt, ...) { (void)fmt; }
 #endif
 
 /* 文件监视元数据：mtime 纳秒 + 大小，供上层轮询判断外部改动（跨平台 stat）。
@@ -973,6 +1007,9 @@ static id g_current_menu = NULL;
 static id g_menu_delegate = NULL;
 static int32_t g_menu_action = 0;
 static int32_t g_app_finished_launching = 0;
+/* 主窗口与 NSApplication delegate：点 Dock 图标时把窗口带回前台。 */
+static void* g_main_window = NULL;
+static void* g_app_delegate = NULL;
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
 
@@ -1291,6 +1328,34 @@ static int32_t lxpf_window_should_close(void* self, void* cmd, void* sender) {
     return 1;
 }
 
+static void lxpf_window_did_become_key(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("window: didBecomeKey");
+}
+
+static void lxpf_window_did_become_main(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("window: didBecomeMain");
+}
+
+static void lxpf_window_did_miniaturize(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("window: didMiniaturize");
+}
+
+static void lxpf_window_did_deminiaturize(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("window: didDeminiaturize");
+}
+
 static void lxpf_install_resize_delegate(void* window) {
     Class base = objc_getClass("NSObject");
     Class cls = objc_getClass("LxpfWindowDelegate");
@@ -1311,6 +1376,14 @@ static void lxpf_install_resize_delegate(void* window) {
                             (IMP)lxpf_window_will_fullscreen, "v@:@");
             class_addMethod(cls, sel_registerName("windowDidExitFullScreen:"),
                             (IMP)lxpf_window_did_fullscreen, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidBecomeKey:"),
+                            (IMP)lxpf_window_did_become_key, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidBecomeMain:"),
+                            (IMP)lxpf_window_did_become_main, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidMiniaturize:"),
+                            (IMP)lxpf_window_did_miniaturize, "v@:@");
+            class_addMethod(cls, sel_registerName("windowDidDeminiaturize:"),
+                            (IMP)lxpf_window_did_deminiaturize, "v@:@");
             objc_registerClassPair(cls);
         }
     }
@@ -1362,14 +1435,144 @@ static id lxpf_nsstring_len(const char* s, int64_t len) {
         (const void*)s, (NSUInteger)len, (NSUInteger)4);
 }
 
+static void lxpf_dbg_state(const char* tag) {
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    id keyWin = ((id(*)(id, SEL))objc_msgSend)(app, sel_registerName("keyWindow"));
+    id mainWin = ((id(*)(id, SEL))objc_msgSend)(app, sel_registerName("mainWindow"));
+    BOOL active = ((BOOL(*)(id, SEL))objc_msgSend)(app, sel_registerName("isActive"));
+    long policy = ((long(*)(id, SEL))objc_msgSend)(app, sel_registerName("activationPolicy"));
+    if (g_main_window) {
+        id w = (id)g_main_window;
+        BOOL vis = ((BOOL(*)(id, SEL))objc_msgSend)(w, sel_registerName("isVisible"));
+        BOOL key = ((BOOL(*)(id, SEL))objc_msgSend)(w, sel_registerName("isKeyWindow"));
+        BOOL main = ((BOOL(*)(id, SEL))objc_msgSend)(w, sel_registerName("isMainWindow"));
+        BOOL mini = ((BOOL(*)(id, SEL))objc_msgSend)(w, sel_registerName("isMiniaturized"));
+        long num = ((long(*)(id, SEL))objc_msgSend)(w, sel_registerName("windowNumber"));
+        long level = ((long(*)(id, SEL))objc_msgSend)(w, sel_registerName("level"));
+        lxpf_dbg("%s: appActive=%d policy=%ld keyWin=%p mainWin=%p win=%p vis=%d key=%d main=%d mini=%d num=%ld level=%ld",
+                 tag, (int)active, policy, keyWin, mainWin, g_main_window, (int)vis, (int)key, (int)main, (int)mini, num, level);
+    } else {
+        lxpf_dbg("%s: appActive=%d policy=%ld keyWin=%p mainWin=%p win=NULL",
+                 tag, (int)active, policy, keyWin, mainWin);
+    }
+}
+
+/* AppKit 的激活/系统事件（type 13/14）必须交回 NSApp 处理，否则 NSApp 的
+ * isActive / keyWindow / mainWindow 不会更新，窗口要等约 1 秒后的 reopen
+ * AppleEvent 才真正置前。返回 1 表示已转发。 */
+static int lxpf_forward_appkit_event(id event, unsigned long type) {
+    if (type != 13 && type != 14) return 0;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    lxpf_dbg("forward_appkit_event: sendEvent type=%lu", type);
+    ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("sendEvent:"), event);
+    lxpf_dbg_state("forward_appkit_event: after sendEvent");
+    return 1;
+}
+
 static void lxpf_activate_app(id app) {
     if (!app) return;
-    SEL sel_activate = sel_registerName("activate");
-    if (((BOOL(*)(id, SEL, SEL))objc_msgSend)(app, sel_registerName("respondsToSelector:"), sel_activate)) {
-        ((void(*)(id, SEL))objc_msgSend)(app, sel_activate);
-        return;
-    }
+    lxpf_dbg("activate_app: begin");
+    lxpf_dbg_state("activate_app: before");
     ((void(*)(id, SEL, BOOL))objc_msgSend)(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+    lxpf_dbg_state("activate_app: after");
+    lxpf_dbg("activate_app: end");
+}
+
+static void lxpf_bring_window_front(int activate) {
+    lxpf_dbg("bring_front: enter activate=%d window=%p", activate, g_main_window);
+    lxpf_dbg_state("bring_front: before");
+    if (!g_main_window) return;
+    BOOL mini = ((BOOL(*)(id, SEL))objc_msgSend)((id)g_main_window, sel_registerName("isMiniaturized"));
+    lxpf_dbg("bring_front: isMiniaturized=%d", (int)mini);
+    if (mini) {
+        ((void(*)(id, SEL, id))objc_msgSend)((id)g_main_window, sel_registerName("deminiaturize:"), NULL);
+        lxpf_dbg("bring_front: deminiaturize sent");
+    }
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    ((void(*)(id, SEL, id))objc_msgSend)((id)g_main_window, sel_registerName("makeKeyAndOrderFront:"), app);
+    lxpf_dbg("bring_front: makeKeyAndOrderFront sent");
+    if (activate) lxpf_activate_app(app);
+    lxpf_dbg_state("bring_front: after");
+    lxpf_dbg("bring_front: done");
+}
+
+static void lxpf_app_did_become_active(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("delegate: applicationDidBecomeActive");
+    lxpf_dbg_state("delegate: didBecomeActive");
+    lxpf_bring_window_front(0);
+}
+
+static BOOL lxpf_app_should_handle_reopen(void* self, void* cmd, void* sender, BOOL has_visible) {
+    (void)self;
+    (void)cmd;
+    (void)sender;
+    lxpf_dbg("delegate: applicationShouldHandleReopen hasVisible=%d", (int)has_visible);
+    lxpf_dbg_state("delegate: reopen");
+    lxpf_bring_window_front(1);
+    return 1;
+}
+
+static void lxpf_app_will_become_active(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("delegate: applicationWillBecomeActive");
+}
+
+static void lxpf_app_did_resign_active(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("delegate: applicationDidResignActive");
+}
+
+static void lxpf_app_did_hide(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("delegate: applicationDidHide");
+}
+
+static void lxpf_app_did_unhide(void* self, void* cmd, void* notification) {
+    (void)self;
+    (void)cmd;
+    (void)notification;
+    lxpf_dbg("delegate: applicationDidUnhide");
+}
+
+static void lxpf_install_app_delegate(id app) {
+    if (g_app_delegate || !app) return;
+    Class base = objc_getClass("NSObject");
+    Class cls = objc_getClass("LxpfAppDelegate");
+    if (!cls && base) {
+        cls = objc_allocateClassPair(base, "LxpfAppDelegate", 0);
+        if (cls) {
+            class_addMethod(cls, sel_registerName("applicationDidBecomeActive:"),
+                            (IMP)lxpf_app_did_become_active, "v@:@");
+            class_addMethod(cls, sel_registerName("applicationWillBecomeActive:"),
+                            (IMP)lxpf_app_will_become_active, "v@:@");
+            class_addMethod(cls, sel_registerName("applicationDidResignActive:"),
+                            (IMP)lxpf_app_did_resign_active, "v@:@");
+            class_addMethod(cls, sel_registerName("applicationDidHide:"),
+                            (IMP)lxpf_app_did_hide, "v@:@");
+            class_addMethod(cls, sel_registerName("applicationDidUnhide:"),
+                            (IMP)lxpf_app_did_unhide, "v@:@");
+            class_addMethod(cls, sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:"),
+                            (IMP)lxpf_app_should_handle_reopen, "B@:@B");
+            objc_registerClassPair(cls);
+        }
+    }
+    if (!cls) return;
+    id obj = ((id(*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
+    g_app_delegate = ((id(*)(id, SEL))objc_msgSend)(obj, sel_registerName("init"));
+    if (!g_app_delegate) return;
+    ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setDelegate:"), g_app_delegate);
 }
 
 static void lxpf_set_process_name_len(const char* name, int64_t name_len) {
@@ -1715,13 +1918,19 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
     lxpf_install_content_view(windowInit, w, h);
+    lxpf_dbg("window_create: setActivationPolicy Regular");
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
+    lxpf_install_app_delegate(app);
     if (!g_app_finished_launching) {
         g_app_finished_launching = 1;
+        lxpf_dbg("window_create: finishLaunching begin");
         ((void(*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
+        lxpf_dbg("window_create: finishLaunching end");
     }
+    g_main_window = windowInit;
     lxpf_activate_app(app);
     SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
+    lxpf_dbg("window_create: makeKeyAndOrderFront");
     ((void(*)(id, SEL, id))objc_msgSend)(windowInit, sel_makeKey, app);
     lxpf_install_resize_delegate(windowInit);
     g_resize_pending = 0;
@@ -1770,6 +1979,7 @@ int32_t lxpf_window_destroy(void* window) {
         ((void(*)(id, SEL))objc_msgSend)((id)g_deferred_event, sel_release);
         g_deferred_event = NULL;
     }
+    if (g_main_window == window) g_main_window = NULL;
     g_content_view = NULL;
     lxpf_clear_marked();
     g_ime_commit[0] = '\0';
@@ -1946,6 +2156,7 @@ int32_t lxpf_poll_event(void* window) {
     }
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
+    if (lxpf_forward_appkit_event(event, type)) return PLATFORM_EVENT_NONE;
     if (lxpf_route_window_chrome_event(window, event, type)) {
         return PLATFORM_EVENT_NONE;
     }
@@ -1983,6 +2194,12 @@ int32_t lxpf_poll_event(void* window) {
 int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
 #ifdef __APPLE__
     (void)window;
+    static long long last_wait_enter = 0;
+    long long wait_t0 = lxpf_dbg_now_ms();
+    if (last_wait_enter != 0 && wait_t0 - last_wait_enter > 100) {
+        lxpf_dbg("wait_event: main thread gap %lldms", wait_t0 - last_wait_enter);
+    }
+    last_wait_enter = wait_t0;
     if (g_window_closed) {
         g_window_closed = 0;
         return PLATFORM_EVENT_QUIT;
@@ -2035,6 +2252,8 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
         return PLATFORM_EVENT_MENU;
     }
     if (!event) {
+        long long waited = lxpf_dbg_now_ms() - wait_t0;
+        if (waited > 50) lxpf_dbg("wait_event: timeout after %lldms", waited);
         if (g_resize_pending) {
             g_resize_pending = 0;
             return PLATFORM_EVENT_RESIZE;
@@ -2052,6 +2271,9 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     }
 
     unsigned long type = ((unsigned long(*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
+    if (type != 5) lxpf_dbg("wait_event: event type=%lu waited=%lldms", type, lxpf_dbg_now_ms() - wait_t0);
+    if (type == 13 || type == 14) lxpf_dbg_state("wait_event: system event");
+    if (lxpf_forward_appkit_event(event, type)) return PLATFORM_EVENT_NONE;
     if (lxpf_route_window_chrome_event(window, event, type)) {
         return PLATFORM_EVENT_NONE;
     }

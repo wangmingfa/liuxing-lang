@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| Linc 点 Dock 图标立即回到前台（真正根因）：`lxpf` 事件循环把 `NSEventTypeAppKitDefined`(13)/`NSEventTypeSystemDefined`(14) 交回 `[NSApp sendEvent:]`，修复 `NSApp isActive`/keyWindow/mainWindow 不更新导致窗口等约 1 秒 reopen 才置前；调试日志改 opt-in `LXPF_DEBUG_LOG`；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v2.md` 与索引、PROGRESS 266 | wangmingfa | `fix/linc-dock-event-forward` | 12-25 | `a4bdb3b` |
 
 
 
@@ -92,6 +93,8 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 点 Dock 图标立即回到前台：`lxpf_activate_app` 改用 `activateIgnoringOtherApps:YES` 替代 macOS 14 协作式 `activate`，消除约 1 秒延迟；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v1.md` 与索引、PROGRESS 265 | wangmingfa | `fix/linc-dock-activate-fast` | 12-25 | `57b2d90` |
+| Linc 点 Dock 图标回到前台：`lxpf` 安装 `NSApplication` delegate（`applicationDidBecomeActive:` / `applicationShouldHandleReopen:hasVisibleWindows:`），恢复最小化/隐藏的主窗口并置前；同步 lxpf/linc README、PROGRESS 264 | wangmingfa | `fix/linc-dock-activate` | 12-25 | `e264d7c` |
 | Linc 应用名与 Dock 图标：`lx run` 包入口临时可执行文件改为 `lx-run-<pid>/<BinName 首字母大写>`（Dock 显示 `Linc`）、`lxpf_window_create` 在 `sharedApplication` 前设进程名、新增 `lxpf::window::app_set_icon` 并加载改色自 Winc 的 `packages/linc/assets/linc.icns`；`lx run` 注入 `LX_PACKAGE_ROOT`；同步 README/教程 §24.4/设计稿/PROGRESS 263 | wangmingfa | `feat/linc-app-identity` | 12-25 | `4904475` |
 | benchmark 24 项相对 Rust/Go/MoonBit 三列全部 ≤ +10%：默认 C 标准 `-std=c11`（sieve 循环自动展开）、四语 `sort/heap` 统一洞式下滤、codegen 提前摘根按 `suffix_alloc` 门控 + `core/json.lx` skip_ws 前置（`json/parse` 20.4→16.0–16.4µs）；踩坑记录 `docs/pitfalls/benchmark性能优化-v2.md` 与索引、`PROGRESS.md` 262 同步 | doubao-agent | `perf/bench-all-langs-10pct` | 12-25 | `8052a78` |
 | AGENTS.md 新增规则：疑难问题解决、踩坑与优化经验必须记录到 `docs/pitfalls/`（触发条件、写法、索引、提交与看板要求） | doubao-agent | `docs/agents-pitfalls-rule` | 12-25 | `4ed5933` |
