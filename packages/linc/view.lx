@@ -86,13 +86,32 @@ use lxui::widget::Widget
 // 应用壳几何常量：build_shell 的固定布局与 hit_test/坐标换算共用，避免两套数字漂移。
 // macOS 使用系统原生菜单栏，窗口内不再绘制自绘菜单条；保留常量供几何/测试统一扣减。
 pub const MENU_HEIGHT: f32 = 0.0f32
+/// 沉浸式顶栏高度：内容一直铺到窗口顶部，系统交通灯（红黄绿）浮在顶栏左侧；
+/// 顶栏同时承载侧栏折叠按钮、侧栏标题与编辑区标签页，外观参照 Winc。
+pub const CHROME_H: f32 = 36.0f32
+pub const CHROME_TOGGLE_X: f32 = 70.0f32
+pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
+/// 顶栏 hover 区域：0=无，1=侧栏折叠按钮，2=新建/打开标签按钮（+）。
+pub const CHROME_HOVER_NONE: i32 = 0i32
+pub const CHROME_HOVER_TOGGLE: i32 = 1i32
+pub const CHROME_HOVER_NEW_TAB: i32 = 2i32
+/// 侧栏隐藏时标签栏的起始 x：让开交通灯与折叠按钮（约 104px）。
+pub const CHROME_TABS_LEFT_HIDDEN: f32 = 104.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
 pub const SIDEBAR_PAD: f32 = 8.0f32
-pub const SIDEBAR_GAP: f32 = 2.0f32
-pub const SIDEBAR_HEADER_H: f32 = 14.4f32
 pub const SIDEBAR_ITEM_H: f32 = 24.0f32
-pub const TAB_BAR_HEIGHT: f32 = 32.0f32
-pub const TAB_WIDTH: f32 = 120.0f32
+/// 标签胶囊高度（在顶栏内垂直居中）与宽度约束；宽度按文件名长度自适应（Winc 风格）。
+pub const TAB_BAR_HEIGHT: f32 = 28.0f32
+pub const TAB_MIN_W: f32 = 96.0f32
+pub const TAB_MAX_W: f32 = 220.0f32
+pub const TAB_GAP: f32 = 2.0f32
+pub const TAB_PAD_L: f32 = 8.0f32
+pub const TAB_PAD_R: f32 = 6.0f32
+pub const TAB_ICON_W: f32 = 16.0f32
+pub const TAB_INNER_GAP: f32 = 5.0f32
+pub const TAB_CLOSE_W: f32 = 18.0f32
+pub const TAB_CLOSE_H: f32 = 18.0f32
+pub const NEW_TAB_W: f32 = 24.0f32
 pub const EDITOR_PAD: f32 = 8.0f32
 pub const EDITOR_GAP: f32 = 4.0f32
 pub const LINE_HEIGHT: f32 = 15.6f32
@@ -130,16 +149,19 @@ fn editor_origin_x(ed: &Editor): f32 {
     return 0.0f32
 }
 
+/// 标签栏在顶栏内的顶部 y（胶囊在 CHROME_H 中垂直居中）。
 fn tabs_top(): f32 {
-    return MENU_HEIGHT + EDITOR_PAD
+    return (CHROME_H - TAB_BAR_HEIGHT) * 0.5f32
 }
 
+/// 编辑区正文首行顶部 y：顶栏 + 编辑区上内边距。
 pub fn lines_top(): f32 {
-    return MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP
+    return CHROME_H + EDITOR_PAD
 }
 
+/// 侧栏文件树首行顶部 y：顶栏 + 侧栏上内边距。
 pub fn sidebar_items_top(): f32 {
-    return MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP
+    return CHROME_H + SIDEBAR_PAD
 }
 
 fn line_text_x(ed: &Editor): f32 {
@@ -148,7 +170,7 @@ fn line_text_x(ed: &Editor): f32 {
 
 /// 按窗口高度计算编辑区可见行数（窗口 resize 后同步到 `Editor.viewport_lines`）。
 pub fn viewport_lines_for(height: f32): usize {
-    let avail = height - MENU_HEIGHT - SEP_WIDTH - STATUS_HEIGHT - EDITOR_PAD * 2.0f32 - TAB_BAR_HEIGHT - EDITOR_GAP
+    let avail = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
@@ -158,8 +180,11 @@ pub fn viewport_lines_for(height: f32): usize {
 /// 点击命中目标。
 pub copy enum HitTarget {
     None,
-    Sidebar(usize),
+    SidebarToggle,
     Tab(usize),
+    TabClose(usize),
+    NewTab,
+    Sidebar(usize),
     Editor(Position),
 }
 
@@ -187,16 +212,161 @@ pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
     return sidebar_index_at_height(ed, x, y, 0.0f32)
 }
 
-/// 坐标换算：标签栏第几个标签（每个固定 `TAB_WIDTH`）。
+/// 顶栏侧栏折叠按钮命中（固定位于交通灯右侧，侧栏显示/隐藏时都可用）。
+pub fn chrome_toggle_hit(x: f32, y: f32): bool {
+    let top = (CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32
+    return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
+}
+
+/// 标签栏起始 x：侧栏显示时紧跟侧栏分割线，隐藏时让开交通灯与折叠按钮。
+pub fn tabs_left(ed: &Editor): f32 {
+    if ed.show_sidebar {
+        return editor_origin_x(ed) + 8.0f32
+    }
+    return CHROME_TABS_LEFT_HIDDEN
+}
+
+fn tab_text_width_13(s: str): f32 {
+    let cs: Vec<char> = s.chars().collect()
+    let mut w = 0.0f32
+    let mut i = 0usize
+    while i < cs.len() {
+        let cp = cs[i] as u32
+        if cp > 0x2E80u32 {
+            w = w + 13.0f32
+        } else {
+            w = w + 7.3f32
+        }
+        i = i + 1usize
+    }
+    return w
+}
+
+/// 单个标签胶囊宽度（Winc 风格按文件名自适应）：左侧文件图标 + 文件名 + 活动标签的关闭按钮。
+pub fn tab_width_for(name: str, active: bool, dirty: bool): f32 {
+    let mut label = name
+    if dirty {
+        label = name + " *"
+    }
+    let mut w = TAB_PAD_L + TAB_ICON_W + TAB_INNER_GAP + tab_text_width_13(label) + TAB_PAD_R
+    if active {
+        w = w + TAB_INNER_GAP + TAB_CLOSE_W
+    }
+    if w < TAB_MIN_W {
+        w = TAB_MIN_W
+    }
+    if w > TAB_MAX_W {
+        w = TAB_MAX_W
+    }
+    return w
+}
+
+/// 第 idx 个标签的胶囊宽度（按当前文档名/活动态/脏标记）。
+pub fn tab_width_at(ed: &Editor, idx: usize): f32 {
+    if idx >= ed.docs.len() {
+        return 0.0f32
+    }
+    let name = short_name(ed.docs[idx].path)
+    let active = idx == ed.workspace.active
+    return tab_width_for(name, active, ed.docs[idx].is_dirty())
+}
+
+/// 第 idx 个标签胶囊左边界（窗口坐标）。
+pub fn tab_x_at(ed: &Editor, idx: usize): f32 {
+    let mut x = tabs_left(ed)
+    let mut i = 0usize
+    while i < idx && i < ed.docs.len() {
+        x = x + tab_width_at(ed, i) + TAB_GAP
+        i = i + 1usize
+    }
+    return x
+}
+
+/// 最后一个标签右侧的新建/打开标签（+）按钮左边界。
+pub fn new_tab_x(ed: &Editor): f32 {
+    let mut x = tabs_left(ed)
+    let mut i = 0usize
+    while i < ed.docs.len() {
+        x = x + tab_width_at(ed, i) + TAB_GAP
+        i = i + 1usize
+    }
+    return x
+}
+
+/// 坐标换算：标签栏第几个标签（按各自自适应宽度命中）。
 pub fn tab_index_at(ed: &Editor, x: f32, y: f32): i64 {
-    if x < editor_origin_x(ed) + EDITOR_PAD || y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
+    if y < tabs_top() || y >= tabs_top() + TAB_BAR_HEIGHT {
         return -1i64
     }
-    let idx = ((x - editor_origin_x(ed) - EDITOR_PAD) / TAB_WIDTH) as i64
-    if idx < 0i64 || idx >= ed.docs.len() as i64 {
+    let mut tx = tabs_left(ed)
+    let mut idx = 0usize
+    while idx < ed.docs.len() {
+        let tw = tab_width_at(ed, idx)
+        if x >= tx && x < tx + tw {
+            return idx as i64
+        }
+        tx = tx + tw + TAB_GAP
+        idx = idx + 1usize
+    }
+    return -1i64
+}
+
+/// 命中活动标签上的关闭（×）按钮：返回标签索引，否则 -1。
+/// 仅活动标签显示关闭按钮（与 Winc 一致），命中区域为胶囊右端的 18×18 方块。
+pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
+    if !ed.has_active() || ed.docs.len() == 0usize {
         return -1i64
     }
-    return idx
+    let idx = ed.workspace.active
+    if idx >= ed.docs.len() {
+        return -1i64
+    }
+    let tx = tab_x_at(ed, idx)
+    let tw = tab_width_at(ed, idx)
+    let cx = tx + tw - TAB_PAD_R - TAB_CLOSE_W
+    let cy = tabs_top() + (TAB_BAR_HEIGHT - TAB_CLOSE_H) * 0.5f32
+    if x >= cx && x < cx + TAB_CLOSE_W && y >= cy && y < cy + TAB_CLOSE_H {
+        return idx as i64
+    }
+    return -1i64
+}
+
+/// 标签尾部“+”按钮命中。
+pub fn new_tab_hit(ed: &Editor, x: f32, y: f32): bool {
+    let bx = new_tab_x(ed)
+    let top = (CHROME_H - NEW_TAB_W) * 0.5f32
+    return x >= bx && x < bx + NEW_TAB_W && y >= top && y < top + NEW_TAB_W
+}
+
+/// 顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮）。
+pub fn chrome_hover_at(ed: &Editor, x: f32, y: f32): i32 {
+    if chrome_toggle_hit(x, y) {
+        return CHROME_HOVER_TOGGLE
+    }
+    if new_tab_hit(ed, x, y) {
+        return CHROME_HOVER_NEW_TAB
+    }
+    return CHROME_HOVER_NONE
+}
+
+/// 顶栏 hover 的标签索引（-1 = 不在任何标签上）。
+pub fn tab_hover_at(ed: &Editor, x: f32, y: f32): i32 {
+    let idx = tab_index_at(ed, x, y)
+    if idx >= 0i64 {
+        return idx as i32
+    }
+    return -1i32
+}
+
+/// 顶栏空白拖拽区：顶栏内且不在折叠按钮/标签/关闭/+ 按钮上；点击时启动原生窗口拖动。
+pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
+    if y < 0.0f32 || y >= CHROME_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
+        return false
+    }
+    if chrome_toggle_hit(x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
+        return false
+    }
+    return true
 }
 
 /// 预览分栏宽度：可用宽约 42%，钳制在 180–360，并给编辑区保留至少 260 像素。
@@ -223,8 +393,8 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
 
 /// 侧栏文件树滚动视口高度（与 build_shell 的侧栏列布局一致）。
 pub fn sidebar_scroll_height(height: f32): f32 {
-    let main_h = height - SEP_WIDTH - STATUS_HEIGHT
-    let inner = main_h - SIDEBAR_PAD * 2.0f32 - SIDEBAR_HEADER_H - SIDEBAR_GAP
+    let main_h = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT
+    let inner = main_h - SIDEBAR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
     }
@@ -247,8 +417,8 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
 
 /// 编辑区行视口高度（扣掉标签栏与内边距）。
 pub fn editor_scroll_height(height: f32): f32 {
-    let main_h = height - SEP_WIDTH - STATUS_HEIGHT
-    let inner = main_h - EDITOR_PAD * 2.0f32 - TAB_BAR_HEIGHT - EDITOR_GAP
+    let main_h = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT
+    let inner = main_h - EDITOR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
     }
@@ -644,6 +814,23 @@ pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
 
 /// 带窗口高度的统一命中测试：侧栏命中会排除视口下方（状态栏等）区域。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    if y >= 0.0f32 && y < CHROME_H {
+        if chrome_toggle_hit(x, y) {
+            return HitTarget::SidebarToggle
+        }
+        let close_idx = tab_close_hit(ed, x, y)
+        if close_idx >= 0i64 {
+            return HitTarget::TabClose(close_idx as usize)
+        }
+        let tab = tab_index_at(ed, x, y)
+        if tab >= 0i64 {
+            return HitTarget::Tab(tab as usize)
+        }
+        if new_tab_hit(ed, x, y) {
+            return HitTarget::NewTab
+        }
+        return HitTarget::None
+    }
     let side = sidebar_index_at_height(ed, x, y, window_height)
     if side >= 0i64 {
         return HitTarget::Sidebar(side as usize)
@@ -1159,6 +1346,90 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     )
 }
 
+/// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
+/// 侧栏标题 EXPLORER（侧栏显示时）与编辑区标签胶囊；标签采用自适应宽度、文件类型图标、
+/// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，几何与命中函数共用常量。
+fn build_chrome(ed: &Editor, theme: &Theme): Widget {
+    let mut kids: Vec<Widget> = Vec::new()
+    if ed.show_sidebar {
+        // 顶栏里延续侧栏右侧的 1px 分割线，与下方主区域对齐。
+        kids.push(Widget::boxed(
+                Style::default().absolute().left(SIDEBAR_WIDTH).top(0.0f32).w(SEP_WIDTH).h(CHROME_H).bg(theme.border),
+            ))
+    }
+    // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
+    let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
+    let mut toggle_style = Style::row().absolute().left(CHROME_TOGGLE_X).top((CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32).w(CHROME_TOGGLE_SIZE).h(CHROME_TOGGLE_SIZE).justify_center().rounded(6.0f32)
+    if toggle_hovered {
+        toggle_style.background = Option::Some(theme.foreground.alpha(0.08f32))
+    }
+    let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
+    let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
+    let mut toggle_kids: Vec<Widget> = Vec::new()
+    toggle_kids.push(Widget::icon(toggle_icon, 16.0f32).text_color(toggle_color))
+    kids.push(Widget::container(toggle_style, toggle_kids))
+
+    if ed.show_sidebar {
+        let mut label_kids: Vec<Widget> = Vec::new()
+        label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground, 11.0f32))
+        kids.push(Widget::container(
+                Style::row().absolute().left(102.0f32).top(0.0f32).w(88.0f32).h(CHROME_H),
+                label_kids,
+            ))
+    }
+
+    let mut tx = tabs_left(ed)
+    let mut ti = 0usize
+    while ti < ed.docs.len() {
+        let name = short_name(ed.docs[ti].path)
+        let active = ti == ed.workspace.active
+        let dirty = ed.docs[ti].is_dirty()
+        let tw = tab_width_at(ed, ti)
+        let mut tab_kids: Vec<Widget> = Vec::new()
+        let mono = file_icon_monogram(name)
+        let icon_color = file_icon_color(name, theme)
+        if mono.len() > 0usize {
+            tab_kids.push(file_monogram_widget(mono, icon_color))
+        } else {
+            tab_kids.push(Widget::icon(file_icon_name(name), TAB_ICON_W).text_color(icon_color))
+        }
+        let label = if dirty { name + " *" } else { name }
+        let text_color = if active { theme.foreground } else { theme.muted_foreground }
+        tab_kids.push(plain_span_widget(label, text_color, 13.0f32))
+        if active {
+            let mut close_kids: Vec<Widget> = Vec::new()
+            close_kids.push(Widget::icon("close", 12.0f32).text_color(theme.muted_foreground))
+            tab_kids.push(Widget::container(
+                    Style::row().w(TAB_CLOSE_W).h(TAB_CLOSE_H).justify_center().rounded(4.0f32),
+                    close_kids,
+                ))
+        }
+        let mut tab_style = Style::row().absolute().left(tx).top(tabs_top()).w(tw).h(TAB_BAR_HEIGHT).pl(TAB_PAD_L).pr(TAB_PAD_R).gap(TAB_INNER_GAP).rounded(6.0f32).overflow_hidden()
+        if active {
+            // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
+            tab_style.background = Option::Some(theme.foreground.alpha(0.09f32))
+        } else if ed.tab_hover == ti as i32 {
+            tab_style.background = Option::Some(theme.foreground.alpha(0.045f32))
+        }
+        kids.push(Widget::container(tab_style, tab_kids))
+        tx = tx + tw + TAB_GAP
+        ti = ti + 1usize
+    }
+
+    // 标签尾部的“+”按钮（打开快速选择面板，在新标签中打开文件）。
+    let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
+    let mut new_style = Style::row().absolute().left(new_tab_x(ed)).top((CHROME_H - NEW_TAB_W) * 0.5f32).w(NEW_TAB_W).h(NEW_TAB_W).justify_center().rounded(6.0f32)
+    if new_hovered {
+        new_style.background = Option::Some(theme.foreground.alpha(0.08f32))
+    }
+    let new_color = if new_hovered { theme.foreground } else { theme.muted_foreground }
+    let mut new_kids: Vec<Widget> = Vec::new()
+    new_kids.push(Widget::icon("plus", 14.0f32).text_color(new_color))
+    kids.push(Widget::container(new_style, new_kids))
+
+    return Widget::container(Style::stack().w_fill().h(CHROME_H).overflow_hidden(), kids)
+}
+
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let theme = theme_for(ed.theme_name)
 
@@ -1206,7 +1477,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     }
 
     let mut side_children: Vec<Widget> = Vec::new()
-    side_children.push(plain_span_widget("EXPLORER", theme.muted_foreground, 12.0f32))
+    // “EXPLORER”标题移到沉浸式顶栏（与交通灯/折叠按钮同一行），文件树从顶栏下方直接开始。
     let sb_geom = sidebar_scrollbar_geom(ed, height)
     let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
     let side_content = Widget::container(
@@ -1217,36 +1488,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     side_stack.push(side_content)
     side_children.push(Widget::container(Style::stack().w_fill().h_fill(), side_stack))
     let sidebar = Widget::container(
-        Style::column().gap(SIDEBAR_GAP).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
+        Style::column().gap(0.0f32).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
         side_children,
     )
-
-    let mut tab_nodes: Vec<Widget> = Vec::new()
-    let mut ti = 0usize
-    while ti < ed.docs.len() {
-        let name = short_name(ed.docs[ti].path)
-        // 活动标签由 tabs 组件自身的高亮表示，不再用 "* " 字符标记；末尾 "*" 仍表示未保存。
-        let dirty = if ed.docs[ti].is_dirty() { " *" } else { "" }
-        let mut tab_kids: Vec<Widget> = Vec::new()
-        tab_kids.push(plain_span_widget("  " + name + dirty, theme.foreground, 13.0f32))
-        tab_nodes.push(Widget::container(
-                Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
-                tab_kids,
-            ))
-        ti = ti + 1
-    }
-    if tab_nodes.len() == 0 {
-        let mut tab_kids: Vec<Widget> = Vec::new()
-        tab_kids.push(plain_span_widget("No tabs", theme.muted_foreground, 13.0f32))
-        tab_nodes.push(Widget::container(
-                Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
-                tab_kids,
-            ))
-    }
-    // Widget::tabs 默认 vertical column；标签命中 tab_index_at_point 按水平排列，
-    // 这里显式改为固定高度的 row，避免多标签竖排溢出到正文区造成文字重叠。
-    let mut tabs_widget = Widget::tabs(tab_nodes)
-    tabs_widget.style = Style::row().w_fill().h(TAB_BAR_HEIGHT).overflow_hidden()
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
@@ -1541,7 +1785,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     }
 
     let mut editor_children: Vec<Widget> = Vec::new()
-    editor_children.push(tabs_widget)
     let ed_geom = editor_scrollbar_geom(ed, width, height)
     let mut ed_stack: Vec<Widget> = Vec::new()
     if current_line_visible {
@@ -1565,7 +1808,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     }
     editor_children.push(Widget::container(Style::stack().w_fill().h_fill(), ed_stack))
     let editor = Widget::container(
-        Style::column().gap(EDITOR_GAP).p(EDITOR_PAD).w_fill().h_fill(),
+        Style::column().gap(0.0f32).p(EDITOR_PAD).w_fill().h_fill(),
         editor_children,
     )
     let vsep = Widget::container(
@@ -1604,7 +1847,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
+                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y - CHROME_H).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
             ))
     }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
@@ -1617,12 +1860,13 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
+                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y - CHROME_H).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
             ))
     }
     let main_row = Widget::container(Style::stack().w_fill().h_fill(), main_row_kids)
 
     let mut shell_children: Vec<Widget> = Vec::new()
+    shell_children.push(build_chrome(ed, &theme))
     shell_children.push(main_row)
     if ed.terminal.visible {
         shell_children.push(Widget::container(

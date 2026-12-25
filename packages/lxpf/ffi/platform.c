@@ -969,6 +969,7 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 #include <dlfcn.h>
 
 #define NSTitledWindowMask         1
+#define NSFullSizeContentViewWindowMask (1UL << 15)
 #define NSClosableWindowMask       2
 #define NSMiniaturizableWindowMask 4
 #define NSResizableWindowMask      8
@@ -1984,10 +1985,21 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     rect.size.width = (double)w;
     rect.size.height = (double)h;
     SEL sel_init = sel_registerName("initWithContentRect:styleMask:backing:defer:");
+    /* 沉浸式标题栏：NSFullSizeContentView 让内容视图铺满整个窗口（延伸到标题栏下方），
+     * 标题栏透明且隐藏标题文字，交通灯由系统直接浮在宿主自绘的深色顶栏上；
+     * 标题栏分隔线去掉，避免内容区顶部出现系统白线。 */
     id windowInit = ((id(*)(id, SEL, CGRect, NSUInteger, NSUInteger, BOOL))objc_msgSend)(
         window, sel_init, rect,
-        NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask,
+        NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask | NSFullSizeContentViewWindowMask,
         NSBackingStoreBuffered, 0);
+    ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_registerName("setTitlebarAppearsTransparent:"), 1);
+    ((void(*)(id, SEL, long))objc_msgSend)(windowInit, sel_registerName("setTitleVisibility:"), 1);
+    {
+        SEL sel_sep = sel_registerName("setTitlebarSeparatorStyle:");
+        if (((BOOL(*)(id, SEL, SEL))objc_msgSend)(windowInit, sel_registerName("respondsToSelector:"), sel_sep)) {
+            ((void(*)(id, SEL, long))objc_msgSend)(windowInit, sel_sep, 0);
+        }
+    }
 
     if (title) {
         Class strClass = objc_getClass("NSString");
@@ -2031,6 +2043,19 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 #else
     (void)title; (void)width; (void)height; (void)x; (void)y; (void)has_position;
     return NULL;
+#endif
+}
+
+/* 让 AppKit 用最近一次鼠标按下事件启动原生窗口拖动（用于自绘的沉浸式顶栏空白处）。
+ * 必须在处理 EVENT_MOUSE 的 MOUSE_DOWN 期间调用；非 macOS 或没有按下事件返回 -1。 */
+int32_t lxpf_window_begin_drag(void* window) {
+#ifdef __APPLE__
+    if (!window || !g_last_event) return -1;
+    ((void(*)(id, SEL, id))objc_msgSend)((id)window, sel_registerName("performWindowDragWithEvent:"), g_last_event);
+    return 0;
+#else
+    (void)window;
+    return -1;
 #endif
 }
 

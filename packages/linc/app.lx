@@ -40,6 +40,10 @@ use @view::LINE_HEIGHT
 use @view::editor_scrollbar_hit
 use @view::scrollbar_grab_offset
 use @view::scroll_hover_region_at
+use @view::scrollbar_thumb_hover_at
+use @view::chrome_drag_at
+use @view::chrome_hover_at
+use @view::tab_hover_at
 use @view::scrollbar_offset_for_y
 use @view::sidebar_index_at_height
 use @view::sidebar_items_top
@@ -115,6 +119,7 @@ use lxpf::window::MENU_MOD_CMD
 use lxpf::window::MENU_MOD_CTRL
 use lxpf::window::MENU_MOD_SHIFT
 use lxpf::window::menu_end
+use lxpf::window::window_begin_drag
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
@@ -571,6 +576,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 if ed.set_scroll_hover(down_region) {
                     changed = true
                 }
+                let down_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scrollbar_hover(down_thumb) {
+                    changed = true
+                }
                 if ed.terminal.visible && my >= term_top {
                     ed.terminal.focused = true
                     dragging = false
@@ -613,6 +622,24 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                         }
                         let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
                         match target {
+                            HitTarget::SidebarToggle => {
+                                dragging = false
+                                let _ = ed.dispatch_action("toggle_sidebar")
+                                let _ = ed.set_chrome_hover(chrome_hover_at(&ed, mx, my))
+                                let _ = ed.set_tab_hover(-1i32)
+                                changed = true
+                            }
+                            HitTarget::TabClose(idx) => {
+                                dragging = false
+                                let _ = ed.close_tab_at(idx)
+                                let _ = ed.set_tab_hover(-1i32)
+                                changed = true
+                            }
+                            HitTarget::NewTab => {
+                                dragging = false
+                                let _ = ed.open_quick_open()
+                                changed = true
+                            }
                             HitTarget::Sidebar(idx) => {
                                 dragging = false
                                 if idx < ed.workspace.tree.len() {
@@ -661,6 +688,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                             }
                             HitTarget::None => {
                                 dragging = false
+                                // 沉浸式顶栏空白处：用最近一次按下事件启动 AppKit 原生窗口拖动。
+                                if chrome_drag_at(&ed, mx, my, cur_w as f32) {
+                                    let _ = window_begin_drag(window)
+                                }
                             }
                         }
                     }
@@ -668,6 +699,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             } else if kind == MOUSE_MOVE && scroll_drag_mode == 0i32 {
                 let move_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
                 if ed.set_scroll_hover(move_region) {
+                    changed = true
+                }
+                let move_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scrollbar_hover(move_thumb) {
+                    changed = true
+                }
+                let move_chrome = chrome_hover_at(&ed, mx, my)
+                if ed.set_chrome_hover(move_chrome) {
+                    changed = true
+                }
+                let move_tab = tab_hover_at(&ed, mx, my)
+                if ed.set_tab_hover(move_tab) {
                     changed = true
                 }
                 if !dragging {
@@ -679,6 +722,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
                 let drag_region = if scroll_drag_mode == 1i32 { 1i32 } else { 2i32 }
                 if ed.set_scroll_hover(drag_region) {
+                    changed = true
+                }
+                if ed.set_scrollbar_hover(drag_region) {
                     changed = true
                 }
                 if scroll_drag_mode == 1i32 {
@@ -723,6 +769,18 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 if ed.set_scroll_hover(up_region) {
                     changed = true
                 }
+                let up_thumb = scrollbar_thumb_hover_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scrollbar_hover(up_thumb) {
+                    changed = true
+                }
+                let up_chrome = chrome_hover_at(&ed, mx, my)
+                if ed.set_chrome_hover(up_chrome) {
+                    changed = true
+                }
+                let up_tab = tab_hover_at(&ed, mx, my)
+                if ed.set_tab_hover(up_tab) {
+                    changed = true
+                }
             }
             if changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
@@ -740,7 +798,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 discrete_scroll_lines(event_scroll_delta(window))
             }
             let mut term_wheel_sent = false
-            let scroll_hover_changed = ed.set_scroll_hover(scroll_hover_region_at(&ed, event_mouse_x(window) as f32, event_mouse_y(window) as f32, cur_w as f32, cur_h as f32))
+            let wheel_x = event_mouse_x(window) as f32
+            let wheel_y = event_mouse_y(window) as f32
+            let wheel_hover = ed.set_scroll_hover(scroll_hover_region_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
+            let wheel_thumb = ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
+            let scroll_hover_changed = wheel_hover || wheel_thumb
             if lines != 0 && ed.terminal.visible && ed.terminal.focused {
                 let term_top = cur_h as f32 - 236.0f32
                 let wx = event_mouse_x(window) as f32

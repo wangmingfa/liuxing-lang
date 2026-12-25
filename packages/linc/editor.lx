@@ -348,6 +348,12 @@ pub struct Editor {
     pub sidebar_hover: i32,
     /// 鼠标所在滚动区域：0=无，1=侧栏文件树，2=编辑区；只有悬停区域才显示滚动条滑块。
     pub scroll_hover: i32,
+    /// 鼠标悬停在滚动条滑块上：0=无，1=侧栏，2=编辑区；用于滑块加宽 2px 与变色反馈。
+    pub scrollbar_hover: i32,
+    /// 沉浸式顶栏 hover：0=无，1=侧栏折叠按钮，2=+ 按钮（与 view 的 CHROME_HOVER_* 对齐）。
+    pub chrome_hover: i32,
+    /// 鼠标悬停的标签索引（-1 = 无）；用于非活动标签的轻微悬停底色。
+    pub tab_hover: i32,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -446,6 +452,9 @@ impl Editor {
             sidebar_scroll: 0i32,
             sidebar_hover: -1i32,
             scroll_hover: 0i32,
+            scrollbar_hover: 0i32,
+            chrome_hover: 0i32,
+            tab_hover: -1i32,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -847,6 +856,16 @@ impl Editor {
             return false
         }
         let idx = self.workspace.active
+        return self.close_tab_at(idx)
+    }
+
+    /// 关闭指定标签（活动标签的 × 按钮或 Cmd+W 经 close_active 进入）：
+    /// 关闭活动标签时选中右邻（到末尾则左邻）；关闭非活动标签时保持当前活动文档不跳变。
+    fn close_tab_at(&mut self, idx: usize): bool {
+        if idx >= self.docs.len() {
+            return false
+        }
+        let old_active = self.workspace.active
         let path = self.docs[idx].path
         let text = self.docs[idx].text()
         self.closed.push(ClosedTab { path: path, text: text })
@@ -855,10 +874,16 @@ impl Editor {
         let n = self.docs.len()
         if n == 0 {
             self.workspace.active = 0usize
-        } else if idx >= n {
-            self.workspace.active = n - 1usize
+        } else if idx < old_active {
+            self.workspace.active = old_active - 1usize
+        } else if idx == old_active {
+            if idx >= n {
+                self.workspace.active = n - 1usize
+            } else {
+                self.workspace.active = idx
+            }
         } else {
-            self.workspace.active = idx
+            self.workspace.active = old_active
         }
         self.viewport_top = 0usize
         self.ensure_cursor_visible()
@@ -1919,6 +1944,51 @@ impl Editor {
             return false
         }
         self.scroll_hover = next
+        return true
+    }
+
+    /// 设置鼠标悬停的滚动条滑块区域（0=无，1=侧栏，2=编辑区）；返回是否变化。
+    fn set_scrollbar_hover(&mut self, region: i32): bool {
+        let mut next = region
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > 2i32 {
+            next = 2i32
+        }
+        if next == self.scrollbar_hover {
+            return false
+        }
+        self.scrollbar_hover = next
+        return true
+    }
+
+    /// 设置沉浸式顶栏 hover 区域（0=无，1=折叠按钮，2=+ 按钮）；返回是否变化。
+    fn set_chrome_hover(&mut self, region: i32): bool {
+        let mut next = region
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > 2i32 {
+            next = 2i32
+        }
+        if next == self.chrome_hover {
+            return false
+        }
+        self.chrome_hover = next
+        return true
+    }
+
+    /// 设置悬停的标签索引（-1 = 无）；返回是否变化。
+    fn set_tab_hover(&mut self, idx: i32): bool {
+        let mut next = idx
+        if next < -1i32 {
+            next = -1i32
+        }
+        if next == self.tab_hover {
+            return false
+        }
+        self.tab_hover = next
         return true
     }
 

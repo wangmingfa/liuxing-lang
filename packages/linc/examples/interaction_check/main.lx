@@ -157,8 +157,6 @@ use linc::view::LINE_HEIGHT
 use linc::view::LINE_TEXT_OFFSET
 use linc::view::MENU_HEIGHT
 use linc::view::SEP_WIDTH
-use linc::view::SIDEBAR_GAP
-use linc::view::SIDEBAR_HEADER_H
 use linc::view::SIDEBAR_ITEM_H
 use linc::view::SIDEBAR_PAD
 use linc::view::SIDEBAR_WIDTH
@@ -182,7 +180,27 @@ use linc::view::sidebar_max_scroll
 use linc::view::sidebar_scrollbar_geom
 use linc::view::sidebar_scrollbar_hit
 use linc::view::TAB_BAR_HEIGHT
-use linc::view::TAB_WIDTH
+use linc::view::TAB_MIN_W
+use linc::view::TAB_MAX_W
+use linc::view::TAB_PAD_R
+use linc::view::TAB_CLOSE_W
+use linc::view::CHROME_H
+use linc::view::CHROME_TOGGLE_X
+use linc::view::CHROME_HOVER_NONE
+use linc::view::CHROME_HOVER_TOGGLE
+use linc::view::CHROME_HOVER_NEW_TAB
+use linc::view::CHROME_TABS_LEFT_HIDDEN
+use linc::view::TAB_GAP
+use linc::view::tabs_left
+use linc::view::tab_x_at
+use linc::view::tab_width_at
+use linc::view::new_tab_x
+use linc::view::chrome_toggle_hit
+use linc::view::tab_close_hit
+use linc::view::new_tab_hit
+use linc::view::chrome_drag_at
+use linc::view::chrome_hover_at
+use linc::view::tab_hover_at
 use linc::workspace::TreeEntry
 use linc::preview::build_preview
 use linc::preview::html_preview_lines
@@ -249,7 +267,7 @@ fn check_tabs_layout() {
     let b1 = render_frame(&one, 480.0f32, 320.0f32, 1.0f32)
     let b3 = render_frame(&many, 480.0f32, 320.0f32, 1.0f32)
     let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
-    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y0 = (lines_top()) as i64
     let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
     let mut yy = y0
     while yy < y1 {
@@ -899,7 +917,7 @@ fn check_mouse_hit_test() {
     entries.push(TreeEntry { name: "dir", path: "/tmp/dir", is_dir: true, is_file: false, depth: 0usize })
     ed.workspace.tree = entries
 
-    let side_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
+    let side_y = sidebar_items_top() + SIDEBAR_ITEM_H * 0.5f32
     let side0 = hit_test(&ed, 20.0f32, side_y)
     match side0 {
         HitTarget::Sidebar(i) => {
@@ -919,8 +937,8 @@ fn check_mouse_hit_test() {
         }
     }
 
-    let tab_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT * 0.5f32
-    let tab_x0 = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 10.0f32
+    let tab_y = CHROME_H * 0.5f32
+    let tab_x0 = tab_x_at(&ed, 0usize) + 10.0f32
     let tab0 = hit_test(&ed, tab_x0, tab_y)
     match tab0 {
         HitTarget::Tab(i) => {
@@ -930,7 +948,7 @@ fn check_mouse_hit_test() {
             assert(false)
         }
     }
-    let tab1 = hit_test(&ed, tab_x0 + TAB_WIDTH, tab_y)
+    let tab1 = hit_test(&ed, tab_x_at(&ed, 1usize) + 10.0f32, tab_y)
     match tab1 {
         HitTarget::Tab(i) => {
             assert(i == 1usize)
@@ -940,7 +958,7 @@ fn check_mouse_hit_test() {
         }
     }
 
-    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let text_x = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     let on_edit = hit_test(&ed, text_x, line_y)
     match on_edit {
@@ -970,7 +988,7 @@ fn check_mouse_hit_test() {
     ed2.viewport_lines = 5usize
     assert(ed2.scroll_by(10i64))
     assert(ed2.viewport_top == 10usize)
-    let scrolled_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 1.5f32
+    let scrolled_y = lines_top() + LINE_HEIGHT * 1.5f32
     match editor_pos_at(&ed2, text_x, scrolled_y) {
         Option::Some(pos) => {
             assert(pos.line == 11usize && pos.col == 2usize)
@@ -1051,7 +1069,7 @@ fn check_sidebar_tree_expand() {
     sed.workspace.tree = rows
     // 滚两行：行高 24（对齐 Winc 文件树），偏移 = 2 * SIDEBAR_ITEM_H。
     let _ = sed.set_sidebar_scroll((SIDEBAR_ITEM_H as i32) * 2i32, 1000i32)
-    let top_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
+    let top_y = sidebar_items_top() + SIDEBAR_ITEM_H * 0.5f32
     assert(sidebar_index_at_height(&sed, 20.0f32, top_y, 600.0f32) == 2i64)
     assert(sidebar_index_at_height(&sed, 20.0f32, 590.0f32, 600.0f32) == -1i64)
     match hit_test_in_height(&sed, 20.0f32, top_y, 960.0f32, 600.0f32) {
@@ -1388,7 +1406,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let _ = ced.set_viewport_lines(viewport_lines_for(200.0f32))
     let cb0 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     let cx = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + 1.0f32) as i32
-    let cy = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 1.0f32 + 5.0f32) as i32
+    let cy = (lines_top() + 1.0f32 + 5.0f32) as i32
     let ci = (((cy as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
     assert(cb0.pixels[ci] == 59u8 && cb0.pixels[ci + 1] == 130u8 && cb0.pixels[ci + 2] == 246u8)
     ced.terminal.focused = true
@@ -1398,12 +1416,12 @@ fn check_ui_scrollbar_cursor_menu() {
     ced.docs[0].set_caret(Position::new(1usize, 2usize))
     let cb2 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     let cx2 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32) as i32
-    let cy2 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
+    let cy2 = (lines_top() + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
     assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
 
     // 插入符垂直居中：高度 12、行顶偏移 0.5，中心与 13px 字形行盒中心对齐。
-    let line_top = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i32
+    let line_top = (lines_top()) as i32
     let mut caret_top = 0i32
     let mut caret_bottom = -1i32
     let mut caret_count = 0i32
@@ -1487,8 +1505,8 @@ fn check_ui_scrollbar_cursor_menu() {
     ged.docs[0].set_caret(Position::new(0usize, 1usize))
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
     let gx0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 2.0f32) as i64
-    let gy0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 1.0f32) as i64
-    let gy1 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT - 1.0f32) as i64
+    let gy0 = (lines_top() + 1.0f32) as i64
+    let gy1 = (lines_top() + LINE_HEIGHT - 1.0f32) as i64
     let mut gy = gy0
     while gy < gy1 {
         let mut gx = gx0
@@ -1623,7 +1641,7 @@ fn check_theme_config() {
     let _ = ed2.open_text("/tmp/theme_view.lx", "abcdef")
     let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed2.apply_config(&cfg2))
-    let line_y = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT * 0.5f32
+    let line_y = lines_top() + LINE_HEIGHT * 0.5f32
     let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     match editor_pos_at(&ed2, line_x, line_y) {
         Option::Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
@@ -1634,7 +1652,7 @@ fn check_theme_config() {
         _ => { assert(false) },
     }
     // 隐藏侧栏时原侧栏区域不再产生 Sidebar 命中。
-    assert(linc::view::sidebar_index_at(&ed2, 10.0f32, MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + 4.0f32) == -1i64)
+    assert(linc::view::sidebar_index_at(&ed2, 10.0f32, sidebar_items_top() + 4.0f32) == -1i64)
 
     // 主题渲染：亮/暗背景像素不同；切换主题触发整帧重绘。
     let bmp_light = render_frame(&ed2, 320.0f32, 200.0f32, 1.0f32)
@@ -3314,7 +3332,7 @@ fn check_preview_integration() {
     assert(ed.preview_visible && ed.preview_doc.kind == PREVIEW_MARKDOWN && ed.preview_doc.lines.len() > 0usize)
     assert(ed.status.contains("Preview"))
     assert(preview_pane_width(&ed, 960.0f32) >= 180.0f32 && preview_pane_width(&ed, 960.0f32) <= 360.0f32)
-    let vp_top = MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 4.0f32
+    let vp_top = lines_top() + 4.0f32
     let right_x = 960.0f32 - 8.0f32
     assert(preview_pane_width(&ed, 960.0f32) > 0.0f32)
     match hit_test_in(&ed, right_x, vp_top, 960.0f32) {
@@ -3373,7 +3391,7 @@ fn check_color_emoji_glyph() {
     let _ = ed.open_text("/tmp/linc_emoji_check.md", "✅ 完成\n")
     let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
     let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
-    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y0 = (lines_top()) as i64
     let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
     let mut green = 0usize
     let mut yy = y0
@@ -3404,7 +3422,7 @@ fn check_text_render_pixels() {
     let _ = ed.open_text("/tmp/linc_text_check.lx", "fn add(x: i32, y: i32): i32 {\n    return x + y\n}\n")
     let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
     let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
-    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y0 = (lines_top()) as i64
     let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
     let mut fg = 0usize
     let mut yy = y0
@@ -3427,9 +3445,146 @@ fn check_text_render_pixels() {
     assert(fg >= 500usize)
 }
 
+/// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、活动标签关闭 ×、+ 与空白拖拽区。
+fn check_immersive_chrome() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/a.lx", "a")
+    let _ = ed.open_text("/tmp/a_longer_name.lx", "b")
+    let _ = ed.open_text("/tmp/c.py", "c")
+    assert(ed.docs.len() == 3usize && ed.workspace.active == 2usize)
+    // 标签宽度按文件名自适应：活动标签额外含关闭按钮，均落在 [TAB_MIN_W, TAB_MAX_W]。
+    let w0 = tab_width_at(&ed, 0usize)
+    let w1 = tab_width_at(&ed, 1usize)
+    let w2 = tab_width_at(&ed, 2usize)
+    assert(w0 >= TAB_MIN_W && w0 <= TAB_MAX_W && w1 > w0 && w2 >= TAB_MIN_W && w2 <= TAB_MAX_W)
+    assert(tabs_left(&ed) == SIDEBAR_WIDTH + SEP_WIDTH + 8.0f32)
+    assert(tab_x_at(&ed, 0usize) == tabs_left(&ed))
+    assert(tab_x_at(&ed, 1usize) == tabs_left(&ed) + w0 + TAB_GAP)
+    assert(tab_x_at(&ed, 2usize) == tab_x_at(&ed, 1usize) + w1 + TAB_GAP)
+    assert(new_tab_x(&ed) == tab_x_at(&ed, 2usize) + w2 + TAB_GAP)
+
+    // 标签命中：按自适应宽度区分各标签。
+    let tab_y = CHROME_H * 0.5f32
+    match hit_test(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) {
+        HitTarget::Tab(i) => { assert(i == 1usize) },
+        _ => { assert(false) },
+    }
+    // 非活动标签不显示关闭按钮，右端不产生 TabClose 命中；活动标签右端命中 TabClose。
+    let w1_right = tab_x_at(&ed, 1usize) + w1 - TAB_PAD_R - TAB_CLOSE_W * 0.5f32
+    assert(tab_close_hit(&ed, w1_right, tab_y) == -1i64)
+    let close_x = tab_x_at(&ed, 2usize) + w2 - TAB_PAD_R - TAB_CLOSE_W * 0.5f32
+    assert(tab_close_hit(&ed, close_x, tab_y) == 2i64)
+    match hit_test(&ed, close_x, tab_y) {
+        HitTarget::TabClose(i) => { assert(i == 2usize) },
+        _ => { assert(false) },
+    }
+    // 折叠按钮固定在交通灯右侧，显示/隐藏侧栏时都命中 SidebarToggle。
+    assert(chrome_toggle_hit(CHROME_TOGGLE_X + 4.0f32, tab_y))
+    match hit_test(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) {
+        HitTarget::SidebarToggle => {},
+        _ => { assert(false) },
+    }
+    assert(chrome_hover_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y) == CHROME_HOVER_TOGGLE)
+    assert(chrome_hover_at(&ed, 150.0f32, 10.0f32) == CHROME_HOVER_NONE)
+
+    // “+”按钮位于最后一个标签右侧，悬停/命中 NewTab。
+    let nx = new_tab_x(&ed)
+    assert(new_tab_hit(&ed, nx + 6.0f32, tab_y))
+    assert(chrome_hover_at(&ed, nx + 6.0f32, tab_y) == CHROME_HOVER_NEW_TAB)
+    match hit_test(&ed, nx + 6.0f32, tab_y) {
+        HitTarget::NewTab => {},
+        _ => { assert(false) },
+    }
+    assert(tab_hover_at(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y) == 1i32)
+
+    // 顶栏空白拖拽区：不在按钮/标签上时为 true；按钮、标签和正文区域为 false。
+    assert(chrome_drag_at(&ed, 150.0f32, tab_y, 960.0f32))
+    assert(chrome_drag_at(&ed, nx + 30.0f32, tab_y, 960.0f32))
+    assert(!chrome_drag_at(&ed, CHROME_TOGGLE_X + 4.0f32, tab_y, 960.0f32))
+    assert(!chrome_drag_at(&ed, tab_x_at(&ed, 1usize) + 12.0f32, tab_y, 960.0f32))
+    assert(!chrome_drag_at(&ed, 150.0f32, CHROME_H + 4.0f32, 960.0f32))
+
+    // 关闭活动标签（最后一个）后选中左邻；关闭非活动标签保持当前活动文档不跳变。
+    assert(ed.close_tab_at(2usize))
+    assert(ed.docs.len() == 2usize && ed.workspace.active == 1usize && ed.docs[1].text() == "b")
+    assert(ed.close_tab_at(0usize))
+    assert(ed.docs.len() == 1usize && ed.workspace.active == 0usize && ed.docs[0].text() == "b")
+
+    // 侧栏折叠：执行 toggle_sidebar 后标签左移到交通灯/折叠按钮右侧；
+    // 原侧栏区域不再拦点击，折叠按钮仍可展开。
+    assert(ed.show_sidebar)
+    let visible = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    assert(ed.dispatch_action("toggle_sidebar"))
+    assert(!ed.show_sidebar)
+    assert(tabs_left(&ed) == CHROME_TABS_LEFT_HIDDEN)
+    assert(tab_x_at(&ed, 0usize) == CHROME_TABS_LEFT_HIDDEN)
+    assert(chrome_drag_at(&ed, CHROME_TABS_LEFT_HIDDEN - 2.0f32, tab_y, 480.0f32))
+    assert(!chrome_drag_at(&ed, 50.0f32, 100.0f32, 480.0f32))
+    let hidden = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    // 隐藏后侧栏分割线消失（原 x=SIDEBAR_WIDTH 处由 border 变为编辑区底色）。
+    let side_i = ((120i64 * 480i64 + SIDEBAR_WIDTH as i64) * 4i64) as usize
+    let mut side_diff = (visible.pixels[side_i] as i32 - hidden.pixels[side_i] as i32).abs() + (visible.pixels[side_i + 1] as i32 - hidden.pixels[side_i + 1] as i32).abs() + (visible.pixels[side_i + 2] as i32 - hidden.pixels[side_i + 2] as i32).abs()
+    assert(side_diff > 10i32)
+    // 折叠按钮图标切换（sidebar -> sidebar_collapsed）：按钮 24×24 区域内若干像素发生变化。
+    let mut tog_diff = 0i32
+    let mut tyy = ((CHROME_H - 24.0f32) * 0.5f32) as i64
+    while tyy < ((CHROME_H - 24.0f32) * 0.5f32 + 24.0f32) as i64 {
+        let mut txx = CHROME_TOGGLE_X as i64
+        while txx < (CHROME_TOGGLE_X + 24.0f32) as i64 {
+            let ti = ((tyy * 480i64 + txx) * 4i64) as usize
+            if visible.pixels[ti] != hidden.pixels[ti] || visible.pixels[ti + 1] != hidden.pixels[ti + 1] || visible.pixels[ti + 2] != hidden.pixels[ti + 2] {
+                tog_diff = tog_diff + 1i32
+            }
+            txx = txx + 1i64
+        }
+        tyy = tyy + 1i64
+    }
+    assert(tog_diff >= 8i32)
+    assert(ed.dispatch_action("toggle_sidebar"))
+    assert(ed.show_sidebar && tabs_left(&ed) == SIDEBAR_WIDTH + SEP_WIDTH + 8.0f32)
+
+    // 标签样式像素：活动标签有圆角胶囊底色，非活动标签透明（与顶栏背景一致）；
+    // 活动标签右端显示关闭 ×（该处存在图标像素），非活动标签对应位置是纯背景。
+    let _ = ed.close_tab_at(0usize)
+    let _ = ed.close_tab_at(0usize)
+    assert(ed.docs.len() == 0usize)
+    let _ = ed.open_text("/tmp/a.lx", "a")
+    let _ = ed.open_text("/tmp/second_long_name.lx", "bb")
+    assert(ed.docs.len() == 2usize && ed.workspace.active == 1usize)
+    let fr = render_frame(&ed, 640.0f32, 320.0f32, 1.0f32)
+    let pa = tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - 4.0f32
+    let pi = tab_x_at(&ed, 0usize) + tab_width_at(&ed, 0usize) - 4.0f32
+    let py = (CHROME_H * 0.5f32) as i64
+    let ai = ((py * 640i64 + (pa as i64)) * 4i64) as usize
+    let ii = ((py * 640i64 + (pi as i64)) * 4i64) as usize
+    let bi = ((30i64 * 640i64 + 625i64) * 4i64) as usize
+    let mut act_diff = (fr.pixels[ai] as i32 - fr.pixels[bi] as i32).abs() + (fr.pixels[ai + 1] as i32 - fr.pixels[bi + 1] as i32).abs() + (fr.pixels[ai + 2] as i32 - fr.pixels[bi + 2] as i32).abs()
+    assert(act_diff > 8i32)
+    assert(fr.pixels[ii] == fr.pixels[bi] && fr.pixels[ii + 1] == fr.pixels[bi + 1] && fr.pixels[ii + 2] == fr.pixels[bi + 2])
+    // 关闭 × 图标画在活动标签右端（关闭按钮中心附近存在与胶囊底色不同的像素）。
+    let close_cx = (tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
+    let close_cy = (CHROME_H * 0.5f32) as i64
+    let mut close_diff = 0i32
+    let mut dy = -5i32
+    while dy <= 5i32 {
+        let mut dx = -5i32
+        while dx <= 5i32 {
+            let ci = (((close_cy + dy as i64) * 640i64 + (close_cx + dx as i64)) * 4i64) as usize
+            let d = (fr.pixels[ci] as i32 - fr.pixels[ai] as i32).abs() + (fr.pixels[ci + 1] as i32 - fr.pixels[ai + 1] as i32).abs() + (fr.pixels[ci + 2] as i32 - fr.pixels[ai + 2] as i32).abs()
+            if d > 12i32 {
+                close_diff = close_diff + 1i32
+            }
+            dx = dx + 1i32
+        }
+        dy = dy + 1i32
+    }
+    assert(close_diff > 4i32)
+}
+
 fn main() {
     check_tabs()
     check_tabs_layout()
+    check_immersive_chrome()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()

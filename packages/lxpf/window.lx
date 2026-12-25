@@ -70,6 +70,12 @@ pub extern fn window_x(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_y", borrow = ["window"])]
 pub extern fn window_y(window: Ptr<()>): i32;
 
+/// 用最近一次鼠标按下事件启动原生窗口拖动（macOS `performWindowDragWithEvent:`）。
+/// 供宿主自绘的沉浸式顶栏空白区域使用；须在处理鼠标按下事件期间调用。
+/// 返回 0 成功，-1 失败或非 macOS。
+#[ffi(symbol = "lxpf_window_begin_drag", borrow = ["window"])]
+pub extern fn window_begin_drag(window: Ptr<()>): i32;
+
 /// 把窗口重新居中到所在屏幕可用区域（visibleFrame，避开菜单栏与 Dock）。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_window_center", borrow = ["window"])]

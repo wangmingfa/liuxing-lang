@@ -28,3 +28,4 @@
 - [linc-window-edge-resize-v1.md](linc-window-edge-resize-v1.md)：Linc 窗口边缘有缩放光标却拖不动——chrome 事件分流按内容视图 frame 判定，把 `NSThemeFrame` 的约 4pt 缩放热区吞成内容区事件；改用 `NSThemeFrame hitTest:`。
 - [linc-window-resize-live-v1.md](linc-window-resize-live-v1.md)：Linc 拖动窗口尺寸时内容被拉伸/压缩——AppKit live-resize 跟踪循环阻塞宿主事件循环 + layer `contentsGravity="resize"` 拉伸旧帧；改为平台自跟踪边缘拖动、每步投递 `EVENT_RESIZE` 实时重绘，改 frame 前切 `topLeft`。
 - [benchmark性能优化-v2.md](benchmark性能优化-v2.md)：四语 24 项 benchmark 相对 Rust/Go/MoonBit 全部压到 +10% 以内——`-std=c11` 循环自动展开、堆排洞式下滤统一、GC 提前摘根的后缀分配门控与验证记录。- [linc-scrollbar-drag-latency-v1.md](linc-scrollbar-drag-latency-v1.md)：Linc 滚动条/选区拖拽滞后——单帧重绘约 82ms 时 AppKit 连续拖动事件逐条处理造成队列积压；在 lxpf 事件源合并同类运动事件只保留最新位置。
+- [linc-immersive-titlebar-v1.md](linc-immersive-titlebar-v1.md)：Linc 用 NSFullSizeContentView + 透明标题栏/隐藏标题/去掉分隔线实现沉浸式交通灯；顶栏自绘折叠按钮、标签胶囊与 `+`，窗口拖动走显式 `window_begin_drag`（performWindowDragWithEvent:），记录 main_row 滚动条浮层 y 偏移与不启用 movableByWindowBackground 等坑。

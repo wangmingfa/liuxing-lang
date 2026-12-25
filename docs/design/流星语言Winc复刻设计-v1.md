@@ -611,3 +611,26 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`lxpf/ffi/platform.c` 新增 `lxpf_coalesce_motion_event`：macOS 侧在 `lxpf_poll_event` / `lxpf_wait_event` 取出运动事件（左/右/其他拖动、`NSMouseMoved`）后，用 `nextEventMatchingMask`（`distantPast` 非阻塞）把队列里连续的同类运动事件抽出，只保留最新位置；遇到其它事件（mouseUp、按键等）用 `postEvent:atStart:` 放回队首，保证事件顺序和 mouseUp 不丢。拖拽期间每帧直接反映最新指针位置，不再按旧队列逐帧追赶。
 - **回归**：`interaction_check` 断言 `SCROLLBAR_HOVER_MIX == 0.6` 并保留 hover 加宽/变色/间距像素断言；`platform.c` 参与 `interaction_check`/`linc` 套件编译与运行；踩坑记录见 `docs/pitfalls/linc-scrollbar-drag-latency-v1.md`。
 - **验证**：`interaction_check=ok`；无头快照确认 hover 中灰不再偏白；实机拖拽手感按用户验证为准。
+
+## 24. 2026-12-25 沉浸式顶栏 / 侧栏折叠 / 标签胶囊（参照 Winc）
+
+- **需求**（用户红框标注，对照 Winc 截图）：① 沉浸式交通灯——去掉白色系统标题栏与居中标题，红黄绿交通灯直接浮在深色界面左上；② 侧栏折叠——交通灯旁提供折叠按钮，隐藏侧栏后仍可展开；③ 标签页样式对齐 Winc——顶栏内标签按文件名自适应宽度、带文件图标、活动标签圆角胶囊高亮 + 关闭 ×、非活动标签降对比、尾部 `+`。
+
+- **窗口层（`packages/lxpf`）**：
+  - `platform.c::lxpf_window_create`：`styleMask` 加 `NSFullSizeContentViewWindowMask (1<<15)`；`setTitlebarAppearsTransparent:`=YES、`setTitleVisibility:`=1（hidden）、`respondsToSelector("setTitlebarSeparatorStyle:")` 时设 `NSTitlebarSeparatorStyleNone`，去掉标题栏白底与分隔线；内容视图（宿主自绘）铺满整个窗口。标题文字被隐藏，Dock/顶栏应用名仍为 Linc。
+  - 交通灯：系统 `NSStandardWindowButton` 仍由 AppKit 绘制在内容左上角；`lxpf_route_window_chrome_event` 的 `NSThemeFrame hitTest:` 分流保持有效——命中交通灯/边缘缩放热区时交给 `NSApp sendEvent:`，命中自绘内容时才进宿主事件队列，因此红黄绿与最小化/全屏/缩放热区行为不变。
+  - 新增 `lxpf_window_begin_drag(window)`（`window.lx::window_begin_drag`）：处理 `MOUSE_DOWN` 期间调用 `[window performWindowDragWithEvent:lastEvent]` 原生拖动窗口；非 macOS 或没有按下事件返回 -1。供自绘顶栏空白拖拽区使用。
+
+- **布局层（`packages/linc/view.lx`）**：
+  - 壳改为 `column`：顶部 `build_chrome` 高 `CHROME_H=36`，下面才是原 `main_row`（侧栏 + 编辑区）+ 终端 + 状态栏；所有几何函数同步减/加 `CHROME_H`：`lines_top()=CHROME_H+EDITOR_PAD`、`sidebar_items_top()=CHROME_H+SIDEBAR_PAD`、`editor_scroll_height`/`sidebar_scroll_height`/`viewport_lines_for` 减 `CHROME_H`；`main_row` 内的滚动条浮层 `top` 使用 `geom.thumb_y - CHROME_H`（`geom` 仍为窗口坐标，命中与像素回归继续用窗口坐标）。编辑区不再放标签栏，正文从 `CHROME_H+EDITOR_PAD=44` 开始。
+  - 顶栏（stack + 绝对定位，几何与命中共享常量）：交通灯由系统占 x≈0..65；折叠按钮 `CHROME_TOGGLE_X=70`、24×24 居中、圆角 6、悬停 8% 前景色底，图标 `sidebar`（显示）/`sidebar_collapsed`（隐藏）；侧栏显示时 `left=102` 显示 `EXPLORER`（11px muted），并在 `x=SIDEBAR_WIDTH` 延续 1px 垂直分割线；侧栏隐藏时标签起始 `CHROME_TABS_LEFT_HIDDEN=104` 让开交通灯与按钮。
+  - 标签胶囊：`TAB_BAR_HEIGHT=28` 在顶栏内垂直居中；宽度 `tab_width_for(name, active, dirty)` = `8 + 16(图标) + 5 + 13px 文本宽 + 6`，活动标签再加 `5 + 18(关闭)`，钳制 `[96, 220]`；活动标签底色 `theme.foreground.alpha(0.09)` + `rounded(6)` + 亮字 + 关闭 `×`（12px `close` 图标），非活动透明 + `muted_foreground` + 悬停在 `tab_hover` 时 `alpha(0.045)`；未保存保留 ` *` 文本；每个标签显示文件类型图标（`file_icon_monogram` 语言缩写或 `file_icon_name` 语义图标 + 配色）；尾部 `+` 按钮位于 `new_tab_x(ed)`，点击 `open_quick_open()`；`HitTarget` 增加 `SidebarToggle`、`TabClose(usize)`、`NewTab`；`tabs_left`/`tab_x_at`/`tab_width_at`/`new_tab_x`/`tab_index_at`/`tab_close_hit`/`new_tab_hit`/`chrome_toggle_hit`/`chrome_hover_at`/`tab_hover_at`/`chrome_drag_at` 导出供 app 与回归使用。
+  - 顶栏空白拖拽：`chrome_drag_at(ed,x,y,width)` 在顶栏内且不在折叠按钮/标签/关闭 ×/+ 上时为 true；`MOUSE_DOWN` 命中 `HitTarget::None` 且满足时调用 `window_begin_drag(window)`。
+
+- **控制器与事件（`packages/linc/editor.lx` / `app.lx`）**：
+  - `Editor` 新增 `chrome_hover`（0 无 / 1 折叠按钮 / 2 `+`）与 `tab_hover`（-1 无）；`set_chrome_hover`/`set_tab_hover` 只在变化时返回 true；`app.lx` 在 `MOUSE_MOVE`/`MOUSE_UP`/点击后维护，驱动 damage 重绘。
+  - `close_tab_at(idx)`：与 `close_active` 共用实现；关闭活动标签选右邻（末尾选左邻），关闭非活动标签时当前活动文档索引随之前移、不切换选中文档；关闭后仍走 `closed` 栈、LSP 同步、预览刷新与状态栏 `Closed <name>`。
+  - `MOUSE_DOWN`：`SidebarToggle` → `dispatch_action("toggle_sidebar")`；`TabClose` → `close_tab_at`；`NewTab` → `open_quick_open()`；空白顶栏 → `window_begin_drag`。其余侧栏/标签/编辑区/滚动条/终端/浮层优先级不变。
+
+- **回归（`packages/linc/examples/interaction_check/main.lx`）**：现有几何公式改用 `lines_top()`/`sidebar_items_top()`/`tab_x_at`；新增 `check_immersive_chrome`：自适应宽度与位置、标签命中、仅活动标签有 `TabClose` 命中、折叠按钮命中与 `SidebarToggle`、`+` 命中与 `NewTab`、顶栏空白拖拽区、关闭活动/非活动标签的活动索引语义、隐藏侧栏后 `tabs_left()==104`、分割线消失与折叠图标像素变化、活动标签胶囊底色 vs 非活动透明 vs 顶栏背景像素、活动标签关闭 × 图标像素、多标签不溢出正文。
+- **验证**：`interaction_check=ok`；`cargo test -p lx --test linc -- --test-threads=1` 19 passed；真实 GUI 启动截图确认窗口无白色标题栏、交通灯嵌入深色顶栏左侧、折叠按钮与 `EXPLORER` 同排、标签胶囊/图标/关闭 ×/+ 符合 Winc 布局（`lx.toml` 打开正常）；六条门禁通过。平台层沉浸式标题栏细节记入 `docs/pitfalls/linc-immersive-titlebar-v1.md`。
