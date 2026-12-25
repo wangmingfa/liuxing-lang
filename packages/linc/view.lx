@@ -110,6 +110,8 @@ pub const CURRENT_LINE_ALPHA: f32 = 0.10f32
 /// 滚动条滑块宽度（比旧 4px 加宽 2px），仅绘制滑块、不绘制轨道。
 pub const SCROLLBAR_W: f32 = 6.0f32
 pub const SCROLLBAR_INSET: f32 = 4.0f32
+/// 鼠标悬停在滑块上时再加宽 2px（右缘保持贴右 2px，向左扩展）。
+pub const SCROLLBAR_HOVER_W: f32 = 8.0f32
 /// 滑块右缘与所在窗格右边界/分割线的间距。
 pub const SCROLLBAR_RIGHT: f32 = 2.0f32
 pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
@@ -411,6 +413,22 @@ pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32
         return false
     }
     return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+/// 鼠标是否悬停在滚动条滑块上（含悬停加宽后的左侧 2px 区域）；返回对应区域。
+pub fn scrollbar_thumb_hover_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    let extra = SCROLLBAR_HOVER_W - SCROLLBAR_W
+    if ed.show_sidebar {
+        let sg = sidebar_scrollbar_geom(ed, height)
+        if sg.max_scroll > 0i32 && x >= sg.track_x - extra && x <= sg.track_x + SCROLLBAR_W && y >= sg.thumb_y && y <= sg.thumb_y + sg.thumb_h {
+            return SCROLL_HOVER_SIDEBAR
+        }
+    }
+    let eg = editor_scrollbar_geom(ed, width, height)
+    if eg.max_scroll > 0i32 && x >= eg.track_x - extra && x <= eg.track_x + SCROLLBAR_W && y >= eg.thumb_y && y <= eg.thumb_y + eg.thumb_h {
+        return SCROLL_HOVER_EDITOR
+    }
+    return SCROLL_HOVER_NONE
 }
 
 /// 按下时拇指内的抓取偏移（点在轨道空白处则取拇指中心，直接跳到该位置）。
@@ -1392,14 +1410,34 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                     tk2 = tk2 + 1
                 }
             } else {
+                // 相邻同色 token 合并成一个 span，减少绘制调用（标识符+标点等
+                // 同为前景色的片段合并）。
                 let mut tk = 0usize
+                let mut run_text = ""
+                let mut run_color = Color { r: -1.0f32, g: -1.0f32, b: -1.0f32, a: -1.0f32 }
                 while tk < toks.len() {
                     let t = toks[tk]
-                    let frag = ui`<span text="${t.text}" color="${token_color(t.kind, &theme)}"/>`
+                    let tc = token_color(t.kind, &theme)
+                    if run_text.len() == 0 {
+                        run_text = t.text
+                        run_color = tc
+                    } else if tc.r == run_color.r && tc.g == run_color.g && tc.b == run_color.b && tc.a == run_color.a {
+                        run_text = run_text + t.text
+                    } else {
+                        let frag = ui`<span text="${run_text}" color="${run_color}"/>`
+                        for sp in frag {
+                            spans.push(sp)
+                        }
+                        run_text = t.text
+                        run_color = tc
+                    }
+                    tk = tk + 1
+                }
+                if run_text.len() > 0 {
+                    let frag = ui`<span text="${run_text}" color="${run_color}"/>`
                     for sp in frag {
                         spans.push(sp)
                     }
-                    tk = tk + 1
                 }
             }
             if sel_has && !show_ime {
@@ -1554,13 +1592,29 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut main_row_kids: Vec<Widget> = Vec::new()
     main_row_kids.push(main_row_content)
     if ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
+        let mut sb_w = SCROLLBAR_W
+        let mut sb_x = sb_geom.track_x
+        let mut sb_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR {
+            sb_w = SCROLLBAR_HOVER_W
+            sb_x = sb_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            sb_color = theme.muted_foreground
+        }
         main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(sb_geom.track_x).top(sb_geom.thumb_y).w(SCROLLBAR_W).h(sb_geom.thumb_h).bg(theme.border_strong).rounded(SCROLLBAR_W * 0.5f32),
+                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
             ))
     }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
+        let mut ed_w = SCROLLBAR_W
+        let mut ed_x = ed_geom.track_x
+        let mut ed_color = theme.border_strong
+        if ed.scrollbar_hover == SCROLL_HOVER_EDITOR {
+            ed_w = SCROLLBAR_HOVER_W
+            ed_x = ed_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
+            ed_color = theme.muted_foreground
+        }
         main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(ed_geom.track_x).top(ed_geom.thumb_y).w(SCROLLBAR_W).h(ed_geom.thumb_h).bg(theme.border_strong).rounded(SCROLLBAR_W * 0.5f32),
+                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
             ))
     }
     let main_row = Widget::container(Style::stack().w_fill().h_fill(), main_row_kids)

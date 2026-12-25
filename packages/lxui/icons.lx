@@ -3055,7 +3055,181 @@ fn icon_placement(paths: &Vec<IconPath>, side: f32, width: f32): IconPlacement {
 
 /// 把命名图标按目标矩形等比描边画进位图；未知名字不画并返回 false。
 /// 线宽固定 2 个视图框单位（随图标尺寸缩放），颜色由调用方给出。
+const ICON_MASK_MIN: i32 = 12
+const ICON_MASK_MAX: i32 = 64
+
+pub struct IconMaskEntry {
+    pub name: str,
+    pub side: i32,
+    pub alpha: Vec<u8>,
+}
+
+let mut icon_mask_cache: Vec<IconMaskEntry> = Vec::new()
+
+fn icon_mask_index(name: str, side: i32): i64 {
+    let mut i = 0usize
+    while i < icon_mask_cache.len() {
+        if icon_mask_cache[i].name == name && icon_mask_cache[i].side == side {
+            return i as i64
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// 把图标路径在 bucket×bucket 画布上以白色描边并抽出 alpha 蒙版入缓存。
+fn rasterize_icon_mask(name: str, bucket: i32): i64 {
+    let mut paths: Vec<IconPath> = Vec::new()
+    let mut found = false
+    match icon_paths(name) {
+        Option::Some(p) => {
+            paths = p
+            found = true
+        }
+        Option::None => {}
+    }
+    if !found {
+        return -1
+    }
+    let side = bucket
+    let sw = 2.0f32 * (side as f32) / 24.0f32
+    let place = icon_placement(&paths, side as f32, sw)
+    let s = place.side / 24.0f32
+    let placed = Rect::new(place.ox, place.oy, place.side, place.side)
+    let mut mbm = Bitmap::new(side, side)
+    let tint = Color { r: 255.0f32, g: 255.0f32, b: 255.0f32, a: 1.0f32 }
+    for p in paths {
+        stroke_path(&mut mbm, &placed, &p.points, p.closed, s, sw, tint)
+    }
+    let mut alpha: Vec<u8> = Vec::new()
+    let n = (side as usize) * (side as usize)
+    let mut k = 0usize
+    while k < n {
+        alpha.push(mbm.pixels[k * 4usize + 3usize])
+        k = k + 1
+    }
+    icon_mask_cache.push(IconMaskEntry { name: name, side: side, alpha: alpha })
+    return (icon_mask_cache.len() - 1) as i64
+}
+
+/// 蒙版取像素（越界为 0）。
+fn mask_px(alpha: &Vec<u8>, side: i32, x: i32, y: i32): f32 {
+    if x < 0 || y < 0 || x >= side || y >= side {
+        return 0.0f32
+    }
+    return alpha[(y * side + x) as usize] as f32
+}
+
+/// 蒙版双线性采样。
+fn mask_bilinear(alpha: &Vec<u8>, side: i32, fx: f32, fy: f32): f32 {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let a00 = mask_px(alpha, side, x0, y0)
+    let a10 = mask_px(alpha, side, x0 + 1, y0)
+    let a01 = mask_px(alpha, side, x0, y0 + 1)
+    let a11 = mask_px(alpha, side, x0 + 1, y0 + 1)
+    let top = a00 + (a10 - a00) * tx
+    let bot = a01 + (a11 - a01) * tx
+    return top + (bot - top) * ty
+}
+
+/// 把缓存的 alpha 蒙版按 2×2 超采样双线性着色 blit 到目标矩形。
+fn blit_icon_mask(bmp: &mut Bitmap, rect: &Rect, alpha: &Vec<u8>, side: i32, color: Color) {
+    let w = rect.width
+    let h = rect.height
+    if w <= 0.0f32 || h <= 0.0f32 {
+        return
+    }
+    // 桶尺寸与目标一致时直接 1:1 拷贝（保整像素线对齐，不做超采样）。
+    let one_to_one = (side as f32) - w <= 0.5f32 && (side as f32) - h <= 0.5f32 && (side as f32) - w >= -0.5f32 && (side as f32) - h >= -0.5f32
+    if one_to_one {
+        let ix0 = rect.x.floor() as i32
+        let iy0 = rect.y.floor() as i32
+        let ix1 = (rect.x + w).ceil() as i32
+        let iy1 = (rect.y + h).ceil() as i32
+        let mut iy = iy0
+        while iy < iy1 {
+            let mut ix = ix0
+            while ix < ix1 {
+                let mut cov = 0.0f32
+                let sx = ((ix as f32) + 0.5f32 - rect.x) / w * (side as f32)
+                let sy = ((iy as f32) + 0.5f32 - rect.y) / h * (side as f32)
+                let sxi = sx.floor() as i32
+                let syi = sy.floor() as i32
+                if sxi >= 0 && syi >= 0 && sxi < side && syi < side {
+                    cov = alpha[(syi * side + sxi) as usize] as f32
+                }
+                if cov > 0.0f32 {
+                    bmp.blend_pixel(ix, iy, color, cov / 255.0f32)
+                }
+                ix = ix + 1
+            }
+            iy = iy + 1
+        }
+        return
+    }
+    let ix0 = rect.x.floor() as i32
+    let iy0 = rect.y.floor() as i32
+    let ix1 = (rect.x + w).ceil() as i32
+    let iy1 = (rect.y + h).ceil() as i32
+    let mut iy = iy0
+    while iy < iy1 {
+        let mut ix = ix0
+        while ix < ix1 {
+            let mut sa = 0.0f32
+            let mut sy = 0
+            while sy < 2 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.5f32
+                let fy = ((py - rect.y) / h * (side as f32)) - 0.5f32
+                let mut sx = 0
+                while sx < 2 {
+                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.5f32
+                    let fx = ((px - rect.x) / w * (side as f32)) - 0.5f32
+                    sa = sa + mask_bilinear(alpha, side, fx, fy)
+                    sx = sx + 1
+                }
+                sy = sy + 1
+            }
+            let cov = sa / (4.0f32 * 255.0f32)
+            if cov > 0.0f32 {
+                bmp.blend_pixel(ix, iy, color, cov)
+            }
+            ix = ix + 1
+        }
+        iy = iy + 1
+    }
+}
+
+/// 把命名图标按目标矩形等比描边画进位图；未知名字不画并返回 false。
+/// 线宽固定 2 个视图框单位（随图标尺寸缩放），颜色由调用方给出。
+/// 目标尺寸落入 [12,64] 时走 (名字, 字号桶) alpha 蒙版缓存：桶内按目标尺寸
+/// 直接描边（几何/整像素对齐同直接绘制），命中后 1:1 着色 blit，避免每帧
+/// 重复栅格化矢量路径（侧栏每帧数十个图标）；桶外保持直接描边。
 pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool {
+    if rect.is_empty() {
+        return true
+    }
+    let m = if rect.width < rect.height { rect.width } else { rect.height }
+    // 目标尺寸落入 [12, 64] 时走字号桶缓存（小图标直接描边成本高、大图标
+    // 相对便宜，桶外保持直接描边）。
+    let mut mi = -1i64
+    if m >= ICON_MASK_MIN as f32 && m <= ICON_MASK_MAX as f32 {
+        let mut bucket = (m / 4.0f32 + 0.5f32).floor() as i32 * 4
+        if bucket < ICON_MASK_MIN { bucket = ICON_MASK_MIN }
+        if bucket > ICON_MASK_MAX { bucket = ICON_MASK_MAX }
+        mi = icon_mask_index(name, bucket)
+        if mi < 0 {
+            mi = rasterize_icon_mask(name, bucket)
+        }
+    }
+    if mi >= 0 {
+        let e = &icon_mask_cache[mi as usize]
+        blit_icon_mask(bmp, rect, &e.alpha, e.side, color)
+        return true
+    }
+    // 未命中（未知图标名）：回退直接描边，保持旧行为。
     let mut paths: Vec<IconPath> = Vec::new()
     let mut found = false
     match icon_paths(name) {
@@ -3067,9 +3241,6 @@ pub fn paint_icon(bmp: &mut Bitmap, rect: &Rect, name: str, color: Color): bool 
     }
     if !found {
         return false
-    }
-    if rect.is_empty() {
-        return true
     }
     let m = if rect.width < rect.height { rect.width } else { rect.height }
     let sw = 2.0f32 * m / 24.0f32
