@@ -1,0 +1,121 @@
+// 窗口标题栏交通灯布局与自定义位置 API 演示（lxui::window_chrome）：
+// 默认布局/居中布局/自定义位置、applier 注入与调用参数、无 applier 返回 -1。
+//
+// 运行方式（在仓库根目录）：
+//   ./target/debug/lx run packages/lxui/examples/stage8_window_chrome/main.lx
+
+use lxui::window_chrome::center_traffic_lights
+use lxui::window_chrome::center_traffic_lights_at
+use lxui::window_chrome::clear_traffic_light_applier
+use lxui::window_chrome::default_traffic_light_layout
+use lxui::window_chrome::has_traffic_light_applier
+use lxui::window_chrome::new_traffic_light_layout
+use lxui::window_chrome::set_default_traffic_light_layout
+use lxui::window_chrome::set_traffic_light_applier
+use lxui::window_chrome::set_traffic_light_layout
+use lxui::window_chrome::traffic_light_aligned
+use lxui::window_chrome::traffic_light_center_x
+use lxui::window_chrome::traffic_light_center_y
+use lxui::window_chrome::traffic_light_layout
+use lxui::window_chrome::traffic_light_layout_centered_y
+use lxui::window_chrome::traffic_light_left
+use lxui::window_chrome::TRAFFIC_LIGHT_DEFAULT_SPACING
+use lxui::window_chrome::TRAFFIC_LIGHT_DEFAULT_X
+use lxui::window_chrome::TRAFFIC_LIGHT_DEFAULT_Y
+use lxui::window_chrome::TRAFFIC_LIGHT_H
+use lxui::window_chrome::TRAFFIC_LIGHT_W
+
+let mut mock_calls: i64 = 0
+let mut mock_x: f32 = 0.0f32
+let mut mock_y: f32 = 0.0f32
+let mut mock_spacing: f32 = 0.0f32
+
+fn mock_applier(x: f32, y: f32, spacing: f32): i32 {
+    mock_calls = mock_calls + 1i64
+    mock_x = x
+    mock_y = y
+    mock_spacing = spacing
+    return 0
+}
+
+fn check(ok: bool, what: str) {
+    if !ok {
+        panic("window_chrome: " + what)
+    }
+}
+
+fn main() {
+    // 1. 默认布局与几何：x=7、y=6、spacing=20，三圆中心 x=14/34/54、中心 y=14。
+    let d = default_traffic_light_layout()
+    check(TRAFFIC_LIGHT_W == 14.0f32 && TRAFFIC_LIGHT_H == 16.0f32, "button size")
+    check(TRAFFIC_LIGHT_DEFAULT_X == 7.0f32, "default x")
+    check(TRAFFIC_LIGHT_DEFAULT_Y == 6.0f32, "default y")
+    check(TRAFFIC_LIGHT_DEFAULT_SPACING == 20.0f32, "default spacing")
+    check(d.x == 7.0f32 && d.y == 6.0f32 && d.spacing == 20.0f32, "default layout")
+    check(traffic_light_left(&d, 0i32) == 7.0f32, "close left")
+    check(traffic_light_left(&d, 1i32) == 27.0f32, "mini left")
+    check(traffic_light_left(&d, 2i32) == 47.0f32, "zoom left")
+    check(traffic_light_center_x(&d, 0i32) == 14.0f32, "close center x")
+    check(traffic_light_center_x(&d, 2i32) == 54.0f32, "zoom center x")
+    check(traffic_light_center_y(&d) == 14.0f32, "default center y")
+    check(traffic_light_aligned(&d, 14.0f32), "aligned default")
+    check(!traffic_light_aligned(&d, 18.0f32), "not aligned 18")
+    let cur0 = traffic_light_layout()
+    check(cur0.x == d.x && cur0.y == d.y && cur0.spacing == d.spacing, "initial current is default")
+
+    // 2. 垂直居中：36px 顶栏取 center_y=18 → y=10，三圆中心 y=18。
+    let c = traffic_light_layout_centered_y(18.0f32)
+    check(c.x == 7.0f32 && c.y == 10.0f32 && c.spacing == 20.0f32, "centered layout")
+    check(traffic_light_center_y(&c) == 18.0f32, "centered center y")
+    check(traffic_light_aligned(&c, 18.0f32), "aligned 18")
+    check(traffic_light_center_y(&new_traffic_light_layout(12.0f32, 22.0f32, 24.0f32)) == 30.0f32, "custom center y")
+
+    // 3. 无 applier：记录布局并返回 -1。
+    check(!has_traffic_light_applier(), "no applier initially")
+    check(set_traffic_light_layout(10.0f32, 8.0f32, 22.0f32) == -1, "no applier returns -1")
+    let cur1 = traffic_light_layout()
+    check(cur1.x == 10.0f32 && cur1.y == 8.0f32 && cur1.spacing == 22.0f32, "layout recorded without applier")
+
+    // 4. 注入 applier：应用自定义位置并校验参数与返回码。
+    set_traffic_light_applier(mock_applier)
+    check(has_traffic_light_applier(), "applier installed")
+    check(set_traffic_light_layout(12.0f32, 10.0f32, 24.0f32) == 0, "custom apply ok")
+    check(mock_calls == 1i64, "one applier call")
+    check(mock_x == 12.0f32 && mock_y == 10.0f32 && mock_spacing == 24.0f32, "custom args")
+    let cur2 = traffic_light_layout()
+    check(cur2.x == 12.0f32 && cur2.y == 10.0f32 && cur2.spacing == 24.0f32, "custom recorded")
+    check(traffic_light_left(&cur2, 1i32) == 36.0f32, "custom mini left")
+    check(traffic_light_center_x(&cur2, 2i32) == 67.0f32, "custom zoom center x")
+
+    // 5. 垂直居中应用：center_y=18 → y=10。
+    check(center_traffic_lights(18.0f32) == 0, "center apply ok")
+    check(mock_calls == 2i64, "second applier call")
+    check(mock_x == 7.0f32 && mock_y == 10.0f32 && mock_spacing == 20.0f32, "center args")
+    check(traffic_light_center_y(&traffic_light_layout()) == 18.0f32, "center recorded y")
+
+    // 6. 自定义水平位置 + 垂直居中 + 间距。
+    check(center_traffic_lights_at(12.0f32, 36.0f32, 22.0f32) == 0, "center at ok")
+    check(mock_calls == 3i64, "third applier call")
+    check(mock_x == 12.0f32 && mock_y == 28.0f32 && mock_spacing == 22.0f32, "center at args")
+    let cur3 = traffic_light_layout()
+    check(traffic_light_left(&cur3, 0i32) == 12.0f32, "center at left")
+    check(traffic_light_aligned(&cur3, 36.0f32), "center at aligned")
+
+    // 7. spacing<=0 / NaN 回退默认 20；恢复默认布局。
+    check(set_traffic_light_layout(7.0f32, 6.0f32, 0.0f32) == 0, "zero spacing ok")
+    check(mock_spacing == 20.0f32, "zero spacing fallback")
+    check(set_traffic_light_layout(7.0f32, 6.0f32, -8.0f32) == 0, "negative spacing ok")
+    check(mock_spacing == 20.0f32, "negative spacing fallback")
+    check(set_default_traffic_light_layout() == 0, "default apply ok")
+    let cur4 = traffic_light_layout()
+    check(cur4.x == 7.0f32 && cur4.y == 6.0f32 && cur4.spacing == 20.0f32, "default restored")
+
+    // 8. 清空 applier 后再次应用返回 -1。
+    clear_traffic_light_applier()
+    check(!has_traffic_light_applier(), "applier cleared")
+    let before = mock_calls
+    check(set_traffic_light_layout(9.0f32, 9.0f32, 18.0f32) == -1, "cleared returns -1")
+    check(mock_calls == before, "cleared applier not called")
+
+    println("window_chrome=ok")
+}

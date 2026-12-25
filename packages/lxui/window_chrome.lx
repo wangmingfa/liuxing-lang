@@ -1,0 +1,168 @@
+// 窗口标题栏交通灯（macOS 关闭/最小化/全屏标准按钮）的布局与自定义位置 API。
+//
+// lxui 保持纯 lx、不依赖平台窗口库：原生交通灯的移动由宿主注入 applier 实际执行
+// （如 Linc 注入 `lxpf::window::window_set_traffic_lights`），未注入时本模块仍会
+// 记录目标布局并返回 -1，便于纯 UI 测试与跨平台占位。
+//
+// 坐标口径：内容区左上角为原点（x 向右、y 向下，单位逻辑点）；`x`/`y` 是第一个
+// （关闭）按钮外框左上角，`spacing` 是相邻按钮中心水平间距。按钮外框默认 14×16，
+// 默认布局为 x=7、y=6、spacing=20（按钮中心 y=14）。
+// `traffic_light_layout_centered_y(center_y)` / `center_traffic_lights` 按顶栏中心
+// 垂直居中：例如 36px 顶栏取 center_y=18 → y=10，三个按钮中心都落在 y=18。
+//
+// 典型用法（宿主启动时，以 lxpf 单主窗口为例）：
+//   set_traffic_light_applier(window_set_traffic_lights_current)
+//   let w = window_create(...)
+//   let _ = center_traffic_lights(18.0f32)
+// 自定义位置：
+//   let _ = set_traffic_light_layout(12.0f32, 10.0f32, 22.0f32)
+//   let _ = center_traffic_lights_at(12.0f32, 18.0f32, 22.0f32)
+
+/// 交通灯单个按钮的外框宽度（逻辑点）。
+pub const TRAFFIC_LIGHT_W: f32 = 14.0f32
+/// 交通灯单个按钮的外框高度（逻辑点）；按钮中心 y = 外框 y + TRAFFIC_LIGHT_H * 0.5。
+pub const TRAFFIC_LIGHT_H: f32 = 16.0f32
+/// 默认布局：关闭按钮外框左上角 x（逻辑点）。
+pub const TRAFFIC_LIGHT_DEFAULT_X: f32 = 7.0f32
+/// 默认布局：关闭按钮外框左上角 y（逻辑点，对应按钮中心 y=14）。
+pub const TRAFFIC_LIGHT_DEFAULT_Y: f32 = 6.0f32
+/// 默认布局：相邻按钮中心水平间距（逻辑点）。
+pub const TRAFFIC_LIGHT_DEFAULT_SPACING: f32 = 20.0f32
+
+/// 交通灯布局：关闭（红）/最小化（黄）/全屏（绿）三个按钮共用同一 y 与间距。
+pub struct TrafficLightLayout {
+    /// 关闭按钮外框左上角 x（相对内容区左上角，向右为正）。
+    pub x: f32,
+    /// 三个按钮外框左上角 y（相对内容区左上角，向下为正）。
+    pub y: f32,
+    /// 相邻按钮中心水平间距；<=0 时回退默认 20。
+    pub spacing: f32,
+}
+
+let mut traffic_light_applier: Option<fn(f32, f32, f32): i32> = Option::None
+let mut traffic_light_x: f32 = TRAFFIC_LIGHT_DEFAULT_X
+let mut traffic_light_y: f32 = TRAFFIC_LIGHT_DEFAULT_Y
+let mut traffic_light_spacing: f32 = TRAFFIC_LIGHT_DEFAULT_SPACING
+
+fn normalize_traffic_spacing(spacing: f32): f32 {
+    if !(spacing > 0.0f32) {
+        return TRAFFIC_LIGHT_DEFAULT_SPACING
+    }
+    return spacing
+}
+
+/// 默认布局（x=7、y=6、spacing=20，中心 y=14）。
+pub fn default_traffic_light_layout(): TrafficLightLayout {
+    return new_traffic_light_layout(
+        TRAFFIC_LIGHT_DEFAULT_X,
+        TRAFFIC_LIGHT_DEFAULT_Y,
+        TRAFFIC_LIGHT_DEFAULT_SPACING,
+    )
+}
+
+/// 新建布局；`spacing <= 0`（或 NaN）回退默认 20。
+pub fn new_traffic_light_layout(x: f32, y: f32, spacing: f32): TrafficLightLayout {
+    return TrafficLightLayout {
+        x: x,
+        y: y,
+        spacing: normalize_traffic_spacing(spacing),
+    }
+}
+
+/// 按垂直中心生成布局：默认 x 与 spacing，三个按钮中心落在 `center_y`。
+/// 例如顶栏高 36 → `traffic_light_layout_centered_y(18.0f32)` 得 y=10。
+pub fn traffic_light_layout_centered_y(center_y: f32): TrafficLightLayout {
+    return new_traffic_light_layout(
+        TRAFFIC_LIGHT_DEFAULT_X,
+        center_y - TRAFFIC_LIGHT_H * 0.5f32,
+        TRAFFIC_LIGHT_DEFAULT_SPACING,
+    )
+}
+
+/// 最近一次通过 `set_traffic_light_layout` 系列 API 设置的布局；未设置时为默认布局。
+pub fn traffic_light_layout(): TrafficLightLayout {
+    return TrafficLightLayout {
+        x: traffic_light_x,
+        y: traffic_light_y,
+        spacing: traffic_light_spacing,
+    }
+}
+
+/// 第 `index` 个按钮（0=关闭、1=最小化、2=全屏）的外框左边缘 x。
+pub fn traffic_light_left(layout: &TrafficLightLayout, index: i32): f32 {
+    return layout.x + layout.spacing * (index as f32)
+}
+
+/// 第 `index` 个按钮的中心 x（`left + TRAFFIC_LIGHT_W * 0.5`）。
+pub fn traffic_light_center_x(layout: &TrafficLightLayout, index: i32): f32 {
+    return traffic_light_left(layout, index) + TRAFFIC_LIGHT_W * 0.5f32
+}
+
+/// 三个按钮的共同中心 y（`y + TRAFFIC_LIGHT_H * 0.5`）。
+pub fn traffic_light_center_y(layout: &TrafficLightLayout): f32 {
+    return layout.y + TRAFFIC_LIGHT_H * 0.5f32
+}
+
+/// 第 `index` 个按钮与顶栏按钮对齐的垂直中心是否一致（便捷判定）。
+pub fn traffic_light_aligned(layout: &TrafficLightLayout, center_y: f32): bool {
+    return !(layout.y + TRAFFIC_LIGHT_H * 0.5f32 != center_y)
+}
+
+/// 注入平台 applier：参数为 (x, y, spacing)，返回 0 成功、-1 失败/未实现。
+/// 通常传入 `lxpf::window::window_set_traffic_lights_current`（作用于当前主窗口）。
+pub fn set_traffic_light_applier(applier: fn(f32, f32, f32): i32) {
+    traffic_light_applier = Option::Some(applier)
+}
+
+/// 清空平台 applier（恢复纯布局计算，应用类 API 返回 -1）。
+pub fn clear_traffic_light_applier() {
+    traffic_light_applier = Option::None
+}
+
+/// 是否已注入平台 applier。
+pub fn has_traffic_light_applier(): bool {
+    match traffic_light_applier {
+        Option::Some(_) => { return true }
+        Option::None => { return false }
+    }
+}
+
+/// 应用布局到宿主窗口：记录布局并调用 applier；未注入返回 -1。
+pub fn set_traffic_light_layout(x: f32, y: f32, spacing: f32): i32 {
+    let sp = normalize_traffic_spacing(spacing)
+    traffic_light_x = x
+    traffic_light_y = y
+    traffic_light_spacing = sp
+    match traffic_light_applier {
+        Option::Some(f) => { return f(x, y, sp) }
+        Option::None => { return -1 }
+    }
+}
+
+/// 恢复默认布局并应用（x=7、y=6、spacing=20）。
+pub fn set_default_traffic_light_layout(): i32 {
+    return set_traffic_light_layout(
+        TRAFFIC_LIGHT_DEFAULT_X,
+        TRAFFIC_LIGHT_DEFAULT_Y,
+        TRAFFIC_LIGHT_DEFAULT_SPACING,
+    )
+}
+
+/// 默认水平布局（x=7、spacing=20），垂直中心对齐 `center_y` 并应用。
+pub fn center_traffic_lights(center_y: f32): i32 {
+    return set_traffic_light_layout(
+        TRAFFIC_LIGHT_DEFAULT_X,
+        center_y - TRAFFIC_LIGHT_H * 0.5f32,
+        TRAFFIC_LIGHT_DEFAULT_SPACING,
+    )
+}
+
+/// 自定义水平位置/间距，并把三个按钮的垂直中心对齐 `center_y`。
+/// 例如 `center_traffic_lights_at(12.0f32, 18.0f32, 22.0f32)`。
+pub fn center_traffic_lights_at(x: f32, center_y: f32, spacing: f32): i32 {
+    return set_traffic_light_layout(
+        x,
+        center_y - TRAFFIC_LIGHT_H * 0.5f32,
+        spacing,
+    )
+}
