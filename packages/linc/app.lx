@@ -39,7 +39,9 @@ use @view::lines_top
 use @view::LINE_HEIGHT
 use @view::editor_scrollbar_hit
 use @view::scrollbar_grab_offset
+use @view::scroll_hover_region_at
 use @view::scrollbar_offset_for_y
+use @view::sidebar_index_at_height
 use @view::sidebar_items_top
 use @view::sidebar_max_scroll
 use @view::sidebar_scroll_height
@@ -145,6 +147,22 @@ const MENU_ID_VIM_TOGGLE: i32 = 19
 const MENU_ID_REMOTE_RECONNECT: i32 = 20
 /// 插入符闪烁半周期（毫秒）：显示 530ms、隐藏 530ms；输入/点击后立即重置为显示。
 const CURSOR_BLINK_MS: i64 = 530i64
+
+/// 指针位置对应的侧栏悬停行索引；不在侧栏文件树视口内或侧栏隐藏时返回 -1。
+fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, height: f32): i32 {
+    if !ed.show_sidebar || mx < 0.0f32 || mx >= SIDEBAR_WIDTH {
+        return -1i32
+    }
+    let top = sidebar_items_top()
+    if my < top || my >= top + sidebar_scroll_height(height) {
+        return -1i32
+    }
+    let idx = sidebar_index_at_height(ed, mx, my, height)
+    if idx < 0i64 {
+        return -1i32
+    }
+    return idx as i32
+}
 
 fn menu_action_name(id: i32): str {
     return match id {
@@ -549,6 +567,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 }
             }
             if kind == MOUSE_DOWN && button == MOUSE_BUTTON_LEFT {
+                let down_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scroll_hover(down_region) {
+                    changed = true
+                }
                 if ed.terminal.visible && my >= term_top {
                     ed.terminal.focused = true
                     dragging = false
@@ -607,6 +629,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                                         } else {
                                             ed.status = "Collapsed " + ent_path
                                         }
+                                        // 展开/折叠会改变扁平行索引，按当前指针位置重算悬停行。
+                                        let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, mx, my, cur_h as f32))
                                         changed = true
                                     } else {
                                         let opened = ed.open_file(ent_path)
@@ -641,7 +665,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                         }
                     }
                 }
+            } else if kind == MOUSE_MOVE && scroll_drag_mode == 0i32 {
+                let move_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scroll_hover(move_region) {
+                    changed = true
+                }
+                if !dragging {
+                    let hover_idx = sidebar_hover_index(&ed, mx, my, cur_h as f32)
+                    if ed.set_sidebar_hover(hover_idx) {
+                        changed = true
+                    }
+                }
             } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
+                let drag_region = if scroll_drag_mode == 1i32 { 1i32 } else { 2i32 }
+                if ed.set_scroll_hover(drag_region) {
+                    changed = true
+                }
                 if scroll_drag_mode == 1i32 {
                     let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
                     let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
@@ -680,6 +719,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             } else if kind == MOUSE_UP {
                 dragging = false
                 scroll_drag_mode = 0i32
+                let up_region = scroll_hover_region_at(&ed, mx, my, cur_w as f32, cur_h as f32)
+                if ed.set_scroll_hover(up_region) {
+                    changed = true
+                }
             }
             if changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
@@ -697,6 +740,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 discrete_scroll_lines(event_scroll_delta(window))
             }
             let mut term_wheel_sent = false
+            let scroll_hover_changed = ed.set_scroll_hover(scroll_hover_region_at(&ed, event_mouse_x(window) as f32, event_mouse_y(window) as f32, cur_w as f32, cur_h as f32))
             if lines != 0 && ed.terminal.visible && ed.terminal.focused {
                 let term_top = cur_h as f32 - 236.0f32
                 let wx = event_mouse_x(window) as f32
@@ -716,14 +760,17 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 let wy = event_mouse_y(window) as f32
                 if ed.show_sidebar && wx >= 0.0f32 && wx < SIDEBAR_WIDTH && wy >= sidebar_items_top() && wy < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
-                    ed.scroll_sidebar_by((lines * SIDEBAR_ITEM_H as i64) as i32, max_scroll)
+                    let did_scroll = ed.scroll_sidebar_by((lines * SIDEBAR_ITEM_H as i64) as i32, max_scroll)
+                    // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。
+                    let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, wx, wy, cur_h as f32))
+                    did_scroll
                 } else {
                     ed.scroll_by(lines)
                 }
             } else {
                 false
             }
-            if scrolled {
+            if scrolled || scroll_hover_changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
                     let bw = fbmp.width

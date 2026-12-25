@@ -7,7 +7,9 @@
 
 use @editor::Editor
 use @fileicons::file_icon_color
+use @fileicons::file_icon_monogram
 use @fileicons::file_icon_name
+use @fileicons::folder_icon_color
 use @fileicons::folder_icon_name
 use @git::git_status_summary
 use @git::is_conflict_marker_line
@@ -103,10 +105,16 @@ pub const CARET_WIDTH: f32 = 2.0f32
 pub const CARET_HEIGHT: f32 = 12.0f32
 /// 当前行背景高亮透明度：以 accent 轻染，暗色/亮色/高对比度主题下都可辨认。
 pub const CURRENT_LINE_ALPHA: f32 = 0.10f32
-pub const SCROLLBAR_W: f32 = 4.0f32
+/// 滚动条滑块宽度（比旧 4px 加宽 2px），仅绘制滑块、不绘制轨道。
+pub const SCROLLBAR_W: f32 = 6.0f32
 pub const SCROLLBAR_INSET: f32 = 4.0f32
-pub const SCROLLBAR_RIGHT: f32 = 6.0f32
+/// 滑块右缘与所在窗格右边界/分割线的间距。
+pub const SCROLLBAR_RIGHT: f32 = 2.0f32
 pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
+/// 鼠标悬停滚动区域：0=无，1=侧栏文件树，2=编辑区。
+pub const SCROLL_HOVER_NONE: i32 = 0i32
+pub const SCROLL_HOVER_SIDEBAR: i32 = 1i32
+pub const SCROLL_HOVER_EDITOR: i32 = 2i32
 
 fn editor_origin_x(ed: &Editor): f32 {
     if ed.show_sidebar {
@@ -258,6 +266,33 @@ pub fn editor_scroll_width(ed: &Editor, width: f32): f32 {
     return w
 }
 
+/// 编辑区窗格右边界（窗口坐标；打开预览分栏时扣除预览宽度与分隔线）。
+pub fn editor_pane_right(ed: &Editor, width: f32): f32 {
+    let pw = preview_pane_width(ed, width)
+    if pw > 0.0f32 {
+        return width - pw - SEP_WIDTH
+    }
+    return width
+}
+
+/// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
+pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
+    if ed.show_sidebar && x >= 0.0f32 && x < SIDEBAR_WIDTH && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height(height) {
+        if sidebar_max_scroll(ed, height) > 0i32 {
+            return SCROLL_HOVER_SIDEBAR
+        }
+    }
+    let left = editor_origin_x(ed) + EDITOR_PAD
+    let right = editor_pane_right(ed, width)
+    if x >= left && x < right && y >= lines_top() && y < lines_top() + editor_scroll_height(height) {
+        let eg = editor_scrollbar_geom(ed, width, height)
+        if eg.max_scroll > 0i32 {
+            return SCROLL_HOVER_EDITOR
+        }
+    }
+    return SCROLL_HOVER_NONE
+}
+
 /// 编辑区最大视口顶行（文档行数减去可见行数）。
 pub fn editor_max_top(ed: &Editor): usize {
     if !ed.has_active() {
@@ -330,7 +365,7 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
     let rh = sidebar_scroll_height(height)
     let content = sidebar_content_height(ed)
     let max_scroll = sidebar_max_scroll(ed, height)
-    return make_scrollbar_geom(SIDEBAR_PAD, sidebar_items_top(), SIDEBAR_WIDTH - SIDEBAR_PAD * 2.0f32, rh, content, rh, ed.sidebar_scroll, max_scroll)
+    return make_scrollbar_geom(0.0f32, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll)
 }
 
 /// 编辑区滚动条几何（按文档行数/视口行数）。
@@ -348,7 +383,11 @@ pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeo
         offset = ed.viewport_top as i32
         max_scroll = editor_max_top(ed) as i32
     }
-    return make_scrollbar_geom(editor_scroll_x(ed), lines_top(), editor_scroll_width(ed, width), rh, total, viewport, offset, max_scroll)
+    let mut rw = editor_pane_right(ed, width) - editor_origin_x(ed)
+    if rw < 0.0f32 {
+        rw = 0.0f32
+    }
+    return make_scrollbar_geom(editor_origin_x(ed), lines_top(), rw, rh, total, viewport, offset, max_scroll)
 }
 
 /// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
@@ -652,6 +691,16 @@ fn plain_span_widget(text: str, color: Color, size: f32): Widget {
         spans.push(sp)
     }
     return rich_spans(children = spans, size = size, wrap = false, line_clamp = 0u32)
+}
+
+fn file_monogram_widget(text: str, color: Color): Widget {
+    // 对齐 Winc：语言图标用彩色 2~3 字母缩写（LX/RS/PY/JS/TS/GO/C++ 等）占据 16px 图标位；
+    // 3 字母缩写略缩字号避免溢出。
+    let size = if text.len() >= 3usize { 8.2f32 } else { 9.6f32 }
+    let label = plain_span_widget(text, color, size).font_semibold()
+    let mut kids: Vec<Widget> = Vec::new()
+    kids.push(label)
+    return Widget::container(Style::row().w(16.0f32).h(16.0f32).justify_center().items_center(), kids)
 }
 
 fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme): Widget {
@@ -1117,11 +1166,16 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             let chevron = if expanded { "chevron_down" } else { "chevron_right" }
             row_kids.push(Widget::icon(chevron, 16.0f32).text_color(theme.muted_foreground))
             // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
-            row_kids.push(Widget::icon(folder_icon_name(expanded), 16.0f32).text_color(theme.muted_foreground))
+            row_kids.push(Widget::icon(folder_icon_name(expanded), 16.0f32).text_color(folder_icon_color(&theme)))
         } else {
             // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
             row_pad = row_pad + 18.0f32
-            row_kids.push(Widget::icon(file_icon_name(ent.name), 16.0f32).text_color(file_icon_color(ent.name, &theme)))
+            let mono = file_icon_monogram(ent.name)
+            if mono.len() > 0usize {
+                row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, &theme)))
+            } else {
+                row_kids.push(Widget::icon(file_icon_name(ent.name), 16.0f32).text_color(file_icon_color(ent.name, &theme)))
+            }
         }
         row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
         let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(8.0f32).gap(2.0f32).rounded(6.0f32)
@@ -1148,14 +1202,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     ).scroll_both(true).scroll_to(0, sb_offset_px)
     let mut side_stack: Vec<Widget> = Vec::new()
     side_stack.push(side_content)
-    if sb_geom.max_scroll > 0i32 {
-        side_stack.push(Widget::boxed(
-                Style::default().absolute().right(SCROLLBAR_RIGHT).top(SCROLLBAR_INSET).w(SCROLLBAR_W).h(sb_geom.track_h).bg(theme.border).rounded(2.0f32),
-            ))
-        side_stack.push(Widget::boxed(
-                Style::default().absolute().right(SCROLLBAR_RIGHT).top(sb_geom.thumb_y - sidebar_items_top()).w(SCROLLBAR_W).h(sb_geom.thumb_h).bg(theme.border_strong).rounded(2.0f32),
-            ))
-    }
     side_children.push(Widget::container(Style::stack().w_fill().h_fill(), side_stack))
     let sidebar = Widget::container(
         Style::column().gap(SIDEBAR_GAP).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
@@ -1431,14 +1477,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 Style::default().absolute().left(caret_x).top(caret_y).w(CARET_WIDTH).h(CARET_HEIGHT).bg(caret_color),
             ))
     }
-    if ed_geom.max_scroll > 0i32 {
-        ed_stack.push(Widget::boxed(
-                Style::default().absolute().right(SCROLLBAR_RIGHT).top(SCROLLBAR_INSET).w(SCROLLBAR_W).h(ed_geom.track_h).bg(theme.border).rounded(2.0f32),
-            ))
-        ed_stack.push(Widget::boxed(
-                Style::default().absolute().right(SCROLLBAR_RIGHT).top(ed_geom.thumb_y - lines_top()).w(SCROLLBAR_W).h(ed_geom.thumb_h).bg(theme.border_strong).rounded(2.0f32),
-            ))
-    }
     editor_children.push(Widget::container(Style::stack().w_fill().h_fill(), ed_stack))
     let editor = Widget::container(
         Style::column().gap(EDITOR_GAP).p(EDITOR_PAD).w_fill().h_fill(),
@@ -1462,10 +1500,25 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             ))
         main_children.push(build_preview_panel(ed, width, height, &theme))
     }
-    let main_row = Widget::container(
+    let main_row_content = Widget::container(
         Style::row().gap(0.0f32).p(0.0f32).w_fill().h_fill(),
         main_children,
     )
+    // 滚动条叠在主区域上：只画滑块、不画轨道；右缘距窗格右边界/分割线 2px；
+    // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
+    let mut main_row_kids: Vec<Widget> = Vec::new()
+    main_row_kids.push(main_row_content)
+    if ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
+        main_row_kids.push(Widget::boxed(
+                Style::default().absolute().left(sb_geom.track_x).top(sb_geom.thumb_y).w(SCROLLBAR_W).h(sb_geom.thumb_h).bg(theme.border_strong).rounded(SCROLLBAR_W * 0.5f32),
+            ))
+    }
+    if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
+        main_row_kids.push(Widget::boxed(
+                Style::default().absolute().left(ed_geom.track_x).top(ed_geom.thumb_y).w(SCROLLBAR_W).h(ed_geom.thumb_h).bg(theme.border_strong).rounded(SCROLLBAR_W * 0.5f32),
+            ))
+    }
+    let main_row = Widget::container(Style::stack().w_fill().h_fill(), main_row_kids)
 
     let mut shell_children: Vec<Widget> = Vec::new()
     shell_children.push(main_row)

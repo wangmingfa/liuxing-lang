@@ -133,6 +133,7 @@ use linc::view::lines_top
 use linc::view::frame_bitmap_new
 use linc::view::frame_state_new
 use linc::view::render_frame
+use linc::fileicons::file_icon_monogram
 use linc::fileicons::file_icon_name
 use linc::fileicons::file_icon_color
 use linc::fileicons::folder_icon_name
@@ -162,7 +163,12 @@ use linc::view::SIDEBAR_ITEM_H
 use linc::view::SIDEBAR_PAD
 use linc::view::SIDEBAR_WIDTH
 use linc::view::STATUS_HEIGHT
+use linc::view::SCROLLBAR_RIGHT
 use linc::view::SCROLLBAR_W
+use linc::view::SCROLL_HOVER_EDITOR
+use linc::view::SCROLL_HOVER_NONE
+use linc::view::SCROLL_HOVER_SIDEBAR
+use linc::view::scroll_hover_region_at
 use linc::view::editor_scrollbar_geom
 use linc::view::editor_scrollbar_hit
 use linc::view::scrollbar_grab_offset
@@ -1053,30 +1059,48 @@ fn check_sidebar_tree_expand() {
 }
 
 fn check_file_icons() {
-    // 侧栏图标：常见文件映射到 lxui 内置矢量图标且都真实存在；文件夹折叠/展开用两种图标。
+    // 侧栏图标对齐 Winc：独立语义符号 + 语言字母缩写 + 深/浅成对配色；文件夹折叠/展开双图标。
     assert(folder_icon_name(false) == "folder" && folder_icon_name(true) == "folder_open")
     assert(has_file_icon(folder_icon_name(false)) && has_file_icon(folder_icon_name(true)))
-    assert(file_icon_name("main.lx") == "file_code")
-    assert(file_icon_name("src/lib.rs") == "file_code")
-    assert(file_icon_name("app.py") == "file_code")
-    assert(file_icon_name("index.ts") == "file_code")
-    assert(file_icon_name("Cargo.toml") == "file_package")
-    assert(file_icon_name("lx.toml") == "file_config")
-    assert(file_icon_name("settings.json") == "file_json")
-    assert(file_icon_name("README.md") == "file_info")
-    assert(file_icon_name("AGENTS.md") == "file_markdown")
-    assert(file_icon_name("LICENSE") == "file_license")
-    assert(file_icon_name("run.sh") == "file_shell")
+    assert(file_icon_name("main.lx") == "angle_brackets" && file_icon_monogram("main.lx") == "LX")
+    assert(file_icon_name("src/lib.rs") == "angle_brackets" && file_icon_monogram("src/lib.rs") == "RS")
+    assert(file_icon_name("app.py") == "angle_brackets" && file_icon_monogram("app.py") == "PY")
+    assert(file_icon_name("index.ts") == "angle_brackets" && file_icon_monogram("index.ts") == "TS")
+    assert(file_icon_name("index.js") == "angle_brackets" && file_icon_monogram("index.js") == "JS")
+    assert(file_icon_name("main.go") == "angle_brackets" && file_icon_monogram("main.go") == "GO")
+    assert(file_icon_name("main.c") == "angle_brackets" && file_icon_monogram("main.c") == "C")
+    assert(file_icon_name("main.cpp") == "angle_brackets" && file_icon_monogram("main.cpp") == "C++")
+    assert(file_icon_name("Program.cs") == "angle_brackets" && file_icon_monogram("Program.cs") == "C#")
+    assert(file_icon_name("Main.kt") == "angle_brackets" && file_icon_monogram("Main.kt") == "KT")
+    assert(file_icon_name("App.swift") == "angle_brackets" && file_icon_monogram("App.swift") == "SW")
+    assert(file_icon_name("app.rb") == "angle_brackets" && file_icon_monogram("app.rb") == "RB")
+    assert(file_icon_name("paper.tex") == "angle_brackets" && file_icon_monogram("paper.tex") == "TEX")
+    assert(file_icon_name("Main.java") == "coffee" && file_icon_monogram("Main.java") == "")
+    assert(file_icon_name("main.zig") == "zap" && file_icon_monogram("main.zig") == "")
+    assert(file_icon_name("Cargo.toml") == "cube")
+    assert(file_icon_name("lx.toml") == "gear")
+    assert(file_icon_name("settings.json") == "braces")
+    assert(file_icon_name("README.md") == "info_letter")
+    assert(file_icon_name("AGENTS.md") == "hash")
+    assert(file_icon_name("LICENSE") == "award")
+    assert(file_icon_name("LICENSE.md") == "award")
+    assert(file_icon_name("run.sh") == "prompt")
     assert(file_icon_name("notes.txt") == "file_text")
-    assert(file_icon_name("lx.lock") == "file_lock")
-    assert(file_icon_name("logo.png") == "file_image")
-    assert(file_icon_name("bundle.zip") == "file_archive")
-    assert(file_icon_name("Dockerfile") == "file_docker")
-    assert(file_icon_name(".gitignore") == "file_git")
-    assert(file_icon_name(".env.local") == "file_key")
+    assert(file_icon_name("lx.lock") == "lock")
+    assert(file_icon_name("logo.png") == "image")
+    assert(file_icon_name("bundle.zip") == "zipper")
+    assert(file_icon_name("Dockerfile") == "containers")
+    assert(file_icon_name(".gitignore") == "git_branch")
+    assert(file_icon_name(".env.local") == "key")
+    assert(file_icon_name("config.yaml") == "gear")
+    assert(file_icon_name("doc.pdf") == "file_text")
     assert(file_icon_name("weird.unknown") == "file")
+    // README.rs 仍是代码（文档名只在扩展名说明不了或本身是文档时生效）。
+    assert(file_icon_name("README.rs") == "angle_brackets" && file_icon_monogram("README.rs") == "RS")
+    assert(file_icon_monogram("README.md") == "" && file_icon_monogram("LICENSE") == "")
     let theme = theme_for("dark")
-    let names: [str; 14] = ["main.lx", "Cargo.toml", "settings.json", "README.md", "LICENSE", "run.sh", "notes.txt", "lx.lock", "logo.png", "bundle.zip", "Dockerfile", ".gitignore", ".env.local", "weird.unknown"]
+    let light_theme = theme_for("light")
+    let names: [str; 22] = ["main.lx", "src/lib.rs", "app.py", "index.ts", "Cargo.toml", "lx.toml", "settings.json", "README.md", "LICENSE", "run.sh", "notes.txt", "lx.lock", "logo.png", "bundle.zip", "Dockerfile", ".gitignore", ".env.local", "config.yaml", "doc.pdf", "weird.unknown", "Main.java", "main.zig"]
     let mut ni = 0usize
     while ni < names.len() {
         let icon = file_icon_name(names[ni])
@@ -1085,6 +1109,10 @@ fn check_file_icons() {
         assert(col.a > 0.0f32)
         ni = ni + 1usize
     }
+    // 深/浅主题使用不同明度：Rust 橙在深色/浅色下不应相同。
+    let rs_dark = file_icon_color("lib.rs", &theme)
+    let rs_light = file_icon_color("lib.rs", &light_theme)
+    assert(rs_dark.r != rs_light.r || rs_dark.g != rs_light.g || rs_dark.b != rs_light.b)
 
     // 渲染回归：每个文件行/文件夹图标区域都有实际绘制像素；文件夹折叠↔展开时图标区域像素变化。
     let mut ed = Editor::new(".")
@@ -1208,8 +1236,17 @@ fn check_ui_scrollbar_cursor_menu() {
     let smax = sidebar_max_scroll(&sed, sh)
     assert(smax > 0i32)
     let sg0 = sidebar_scrollbar_geom(&sed, sh)
+    assert(SCROLLBAR_W == 6.0f32 && SCROLLBAR_RIGHT == 2.0f32)
     assert(sg0.track_x >= 0.0f32 && sg0.track_x + sg0.track_w <= SIDEBAR_WIDTH)
+    // 滑块加宽到 6px，右缘紧贴侧栏右分割线并留 2px 间距。
+    assert(sg0.track_x + sg0.track_w == SIDEBAR_WIDTH - SCROLLBAR_RIGHT)
     assert(sg0.track_y >= sidebar_items_top())
+    // 鼠标悬停在文件树区域/编辑区才判定对应滚动区域；无溢出的区域返回 none。
+    assert(scroll_hover_region_at(&sed, 100.0f32, sidebar_items_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_SIDEBAR)
+    assert(scroll_hover_region_at(&sed, SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 10.0f32, lines_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
+    let mut ned = Editor::new(".")
+    let _ = ned.open_text("/tmp/no_overflow.lx", "a\nb\n")
+    assert(scroll_hover_region_at(&ned, 100.0f32, sidebar_items_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
     assert(sidebar_scrollbar_hit(&sed, sg0.track_x + 2.0f32, sg0.track_y + 4.0f32, sh))
     assert(!sidebar_scrollbar_hit(&sed, 20.0f32, sg0.track_y + 4.0f32, sh))
     let sgrab = scrollbar_grab_offset(&sg0, sg0.thumb_y + sg0.thumb_h * 0.5f32)
@@ -1223,7 +1260,33 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(sed.scroll_sidebar_by(-10i32, smax))
     assert(sed.sidebar_scroll == smax - 10i32)
     let _ = sed.set_sidebar_scroll(0i32, smax)
-    let sb_zero = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    let _ = sed.set_scroll_hover(SCROLL_HOVER_NONE)
+    let sb_hidden = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    assert(sed.set_scroll_hover(SCROLL_HOVER_SIDEBAR))
+    let sb_shown = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    // 默认隐藏；悬停后只在 6px 滑块处出现像素，底部无轨道、右侧保留 2px 间距。
+    let smx = (sg0.track_x + SCROLLBAR_W - 1.0f32) as i64
+    let smy = (sg0.thumb_y + sg0.thumb_h * 0.5f32) as i64
+    let spi0 = ((smy * 320i64 + smx) * 4i64) as usize
+    assert(sb_shown.pixels[spi0] != sb_hidden.pixels[spi0] || sb_shown.pixels[spi0 + 1] != sb_hidden.pixels[spi0 + 1] || sb_shown.pixels[spi0 + 2] != sb_hidden.pixels[spi0 + 2])
+    let stx = (sg0.track_x + SCROLLBAR_W * 0.5f32) as i64
+    let sty = (sg0.track_y + sg0.track_h - 3.0f32) as i64
+    let sti = ((sty * 320i64 + stx) * 4i64) as usize
+    assert(sb_shown.pixels[sti] == sb_hidden.pixels[sti] && sb_shown.pixels[sti + 1] == sb_hidden.pixels[sti + 1] && sb_shown.pixels[sti + 2] == sb_hidden.pixels[sti + 2])
+    let sgi = ((smy * 320i64 + (SIDEBAR_WIDTH - 1.0f32) as i64) * 4i64) as usize
+    assert(sb_shown.pixels[sgi] == sb_hidden.pixels[sgi] && sb_shown.pixels[sgi + 1] == sb_hidden.pixels[sgi + 1] && sb_shown.pixels[sgi + 2] == sb_hidden.pixels[sgi + 2])
+    assert(sed.set_scroll_hover(SCROLL_HOVER_NONE))
+    let sb_hidden2 = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    let mut shdiff = 0usize
+    let mut shi = 0usize
+    while shi < sb_hidden.pixels.len() {
+        if sb_hidden.pixels[shi] != sb_hidden2.pixels[shi] {
+            shdiff = shdiff + 1usize
+        }
+        shi = shi + 1usize
+    }
+    assert(shdiff == 0usize)
+    let sb_zero = sb_hidden
     let _ = sed.set_sidebar_scroll(64i32, smax)
     let sb_scrolled = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
     let mut sdiff = 0usize
@@ -1249,6 +1312,8 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(eed.viewport_lines == 7usize)
     let eg = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
     assert(eg.max_scroll == 54i32)
+    assert(eg.track_x + eg.track_w == 320.0f32 - SCROLLBAR_RIGHT)
+    assert(scroll_hover_region_at(&eed, 280.0f32, lines_top() + 10.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
     assert(editor_scrollbar_hit(&eed, eg.track_x + 2.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     assert(!editor_scrollbar_hit(&eed, 20.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     let ebot = scrollbar_offset_for_y(&eg, eg.track_y + eg.track_h, eg.thumb_h * 0.5f32)
@@ -1259,7 +1324,21 @@ fn check_ui_scrollbar_cursor_menu() {
     let eg2 = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
     assert(eg2.thumb_y > eg.thumb_y)
     let _ = eed.scroll_by(-100i64)
-    let eb0 = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    let eb_hidden = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    assert(eed.set_scroll_hover(SCROLL_HOVER_EDITOR))
+    let eb_shown = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    let emx = (eg.track_x + SCROLLBAR_W - 1.0f32) as i64
+    let emy = (eg.thumb_y + eg.thumb_h * 0.5f32) as i64
+    let ep0 = ((emy * 320i64 + emx) * 4i64) as usize
+    assert(eb_shown.pixels[ep0] != eb_hidden.pixels[ep0] || eb_shown.pixels[ep0 + 1] != eb_hidden.pixels[ep0 + 1] || eb_shown.pixels[ep0 + 2] != eb_hidden.pixels[ep0 + 2])
+    let etx = (eg.track_x + SCROLLBAR_W * 0.5f32) as i64
+    let ety = (eg.track_y + eg.track_h - 3.0f32) as i64
+    let eti = ((ety * 320i64 + etx) * 4i64) as usize
+    assert(eb_shown.pixels[eti] == eb_hidden.pixels[eti] && eb_shown.pixels[eti + 1] == eb_hidden.pixels[eti + 1] && eb_shown.pixels[eti + 2] == eb_hidden.pixels[eti + 2])
+    let egi = ((emy * 320i64 + 319i64) * 4i64) as usize
+    assert(eb_shown.pixels[egi] == eb_hidden.pixels[egi] && eb_shown.pixels[egi + 1] == eb_hidden.pixels[egi + 1] && eb_shown.pixels[egi + 2] == eb_hidden.pixels[egi + 2])
+    let _ = eed.set_scroll_hover(SCROLL_HOVER_NONE)
+    let eb0 = eb_hidden
     let _ = eed.scroll_by(10i64)
     let eb1 = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
     let mut ediff = 0usize

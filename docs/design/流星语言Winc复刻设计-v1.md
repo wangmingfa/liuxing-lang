@@ -568,3 +568,26 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **能力检查**：`fileicons::has_file_icon(name)` 包装 `lxui::icons::has_icon`，供回归确认所有映射图标真实存在（未命中会空白）；后续新增文件类型只需扩展映射表。
 - **回归**：`interaction_check` 新增 `check_file_icons`：断言文件夹折叠/展开图标名分别为 `folder`/`folder_open` 且均存在；覆盖 `.lx/.rs/.py/.ts`、`Cargo.toml`、`lx.toml`、JSON、README/AGENTS/LICENSE、shell/txt/lock/图片/压缩包/Dockerfile/.gitignore/.env 与未知扩展名的映射；所有映射图标 `has_file_icon` 为真且颜色 alpha > 0；渲染 4 行（文件夹 + `.lx`/MD/JSON）确认每行图标区域均有绘制像素，切换文件夹展开态后箭头+文件夹图标区域像素发生变化。
 - **验证**：`lx run packages/linc/examples/interaction_check` 输出 `interaction_check=ok`；无头 960×600 快照确认侧栏「箭头+文件夹/文件彩色图标+名称」列对齐、`README.md`/`lx.toml`/`lx.lock`/`.lx` 文件与文件夹图标清晰可辨。
+
+## 20. 2026-12-25 Linc 侧栏文件图标对齐 Winc（独立符号 + 语言缩写 + 成对配色）
+
+- **现象**：§19 首版把全部文件映射到 `file_*` 图标，这些图标都带同一张「折角纸页」外框，只靠纸面上的小记号区分；一列文件看过去全是相似纸页，不如 Winc 文件树一眼可辨。
+- **Winc 口径**：Winc 的文件图标并不套纸页外框，而是按 `winc-theme::file_kind` 选择 cpui-icons 的独立语义符号（`GitBranch` / `Hash` / `Prompt` / `Lock` / `Cube` / `Gear` / `Award` / `InfoLetter` / `Key` / `AngleBrackets` 等）；主流语言在 16px 图标位里画 2~3 字母缩写（TS/JS/PY/GO/RS/C/C++/C#/KT/RB/SW/TEX），其余语言画尖括号并按语种配色；深/浅主题各用一套成对调色板（如 GIT `#F0806A/#C4442E`、DOC `#8FB3D9/#44709E`、PACKAGE RUST `#E79A6C/#B4551E`、PYTHON `#6CA6E0/#2F6FB0`）。cpui-icons 与 lxui 内置图标同源（Apache-2.0），无需引入位图资源，也不复制 Winc 的 GPL 源码。
+- **改动**：
+  - `packages/linc/fileicons.lx` 重写为 `classify(name) -> token` 单入口：整名规则（Docker/Git/锁文件/各生态包清单/构建脚本/版本文件/.env/README/LICENSE）优先于扩展名，README/LICENSE 这类文档名只在扩展名未命中或本身是文档/Markdown 时覆盖（`README.rs` 仍显示 RS）；`file_icon_name` 输出 lxui 独立符号，`file_icon_monogram` 输出语言缩写文本，`file_icon_color` 按 `theme.background` 明暗选择 Winc 深/浅成对色。
+  - 映射对齐 Winc 截图：`.gitignore/.gitattributes/.gitmodules`→`git_branch`（橙红）、`*.md`→`hash`（蓝，README 例外用 `info_letter` `i`）、`LICENSE*`→`award`（金）、`*.sh`/Makefile/构建脚本→`prompt` `>_`（绿）、`*.lock`→`lock`（灰）、`Cargo.toml`/`package.json`/`go.mod` 等包清单→`cube`（按生态 NPM 红/Rust 橙/Go 青/Python 蓝）、`*.toml/*.yaml/*.ini`→`gear`（TOML 橙、YAML 红、INI 灰）、JSON/XML→`braces`（黄）、CSV/XLSX→`table`（绿）、SQL→`database`（黄）、图片→`image`（紫，SVG/矢量黄）、压缩包→`zipper`（棕）、音视频→`music_note`/`play_square`（粉/红）、字体→`font`（红）、二进制→`file_binary`（灰）、证书/密钥→`lock`（金）、Docker→`containers`（蓝）、项目文件→`folders`（蓝）、PDF→`file_text`（红）、纯文本→`file_text`（灰）、未识别→`file`（纸页）。
+  - 语言图标：`.lx`→`LX`（天蓝，本项目扩展）、`.rs`→`RS`（Rust 橙）、`.py`→`PY`（Python 蓝）、`.js/.jsx`→`JS`（黄/React 青）、`.ts/.tsx`→`TS`（蓝/React 青）、`.go`→`GO`（青）、`.c/.cpp`→`C`/`C++`（蓝）、`.cs`→`C#`（紫）、`.kt`→`KT`（紫）、`.swift`→`SW`（橙）、`.rb`→`RB`（红）、`.tex`→`TEX`（绿）、`.java`→`coffee`（橙）、`.zig`→`zap`（橙）；`view.lx::file_monogram_widget` 用 SF Pro Semibold 9.6px（3 字母 8.2px）在 16×16 图标位居中绘制彩色缩写，其余仍用 `Widget::icon` 16px 矢量图标。
+  - 文件夹图标配色从 `theme.accent` 改回 `theme.muted_foreground`，与 Winc `palette.folder = text_muted` 一致；折叠 `folder`、展开 `folder_open` 双图标保持不变。
+- **回归**：`interaction_check::check_file_icons` 更新为 Winc 口径——断言全部语言缩写（LX/RS/PY/JS/TS/GO/C/C++/C#/KT/SW/RB/TEX 与 Java/Zig 特殊图标）、独立符号映射、`README.rs` 不被文档名覆盖、所有映射图标真实存在、深/浅主题色不同；渲染像素回归覆盖文件夹行 + `main.lx` 字母图标 + `README.md` `i` + `settings.json` 花括号，并验证文件夹折叠/展开像素变化。
+- **验证**：`interaction_check=ok`；临时目录 42 种文件的无头 420×960 快照与 Winc 截图逐项对照，git/README/Markdown/shell/lock/Cargo/配置/LICENSE/语言缩写/图片/压缩包等图标形状与色相均可一眼区分；六条门禁通过。
+
+## 21. 2026-12-25 Linc 滚动条样式：加宽滑块 / 无轨道 / 悬停显示
+
+- **需求**：用户反馈滚动条过细、离右侧分割线太远，且有灰色轨道、常驻可见干扰界面；要求：加宽 2px、贴着右边分割线留 2px 间距、不显示轨道只保留滑块、默认隐藏且鼠标移入滚动区域才显示。
+- **改动**：
+  - `view.lx`：`SCROLLBAR_W` 4→6px；`SCROLLBAR_RIGHT` 6→2px；`rounded` 改为宽度一半的胶囊圆角（3px）。滚动条从侧栏/编辑区内部容器移到 `main_row` 栈顶层，使用窗口/主区域坐标直接定位：侧栏滑块 `track_x = SIDEBAR_WIDTH - 2 - 6 = 192..198`（右缘距 x=200 的分割线 2px）；编辑区滑块 `track_x = editor_pane_right - 2 - 6`（无预览时右缘距窗口右边界 2px，打开预览时停靠编辑区/预览分隔线左侧 2px）。`sidebar_scrollbar_geom` / `editor_scrollbar_geom` 同步按窗格完整宽度计算，命中与拖拽映射不变。
+  - 去掉轨道绘制（不再画 `theme.border` 的 4px 轨道矩形），只保留 `theme.border_strong` 滑块；`sb_geom`/`ed_geom` 仍有轨道高度用于滑块比例与拖拽映射，但不可见。
+  - 新增 `Editor.scroll_hover`（0 无 / 1 侧栏文件树 / 2 编辑区）与 `view::scroll_hover_region_at(ed,x,y,width,height)`：侧栏区域 `x∈[0,200)` 且 `y∈[sidebar_items_top, +scroll_height)`、编辑区 `x∈[editor_origin+EDITOR_PAD, editor_pane_right)` 且 `y∈[lines_top, +scroll_height)`，且仅该区域确有滚动溢出时返回对应区域；默认 0（首帧/无鼠标事件时隐藏）。
+  - `app.lx` 鼠标事件维护 `scroll_hover`：`MOUSE_MOVE` 按坐标更新（移出滚动区域恢复 0 隐藏），`MOUSE_DOWN`/滚轮事件同步更新，拖拽滚动条期间保持对应区域可见，`MOUSE_UP` 按指针位置重算；`set_scroll_hover` 返回变化驱动 damage 重绘。
+- **回归**：`interaction_check::check_ui_scrollbar_cursor_menu` 新增断言：`SCROLLBAR_W == 6`、`SCROLLBAR_RIGHT == 2`、侧栏滑块右缘 `== SIDEBAR_WIDTH - 2`、编辑区滑块右缘 `== width - 2`、悬停区域判定（侧栏/编辑区/无溢出 none）；渲染像素断言默认隐藏、悬停后滑块位置出现像素、滑块底部轨道位置与悬停前像素一致（无轨道）、距边界 1px 处像素不变（2px 间距）、取消悬停后帧与初始隐藏帧完全一致。
+- **验证**：`interaction_check=ok`；960×600 无头快照分别确认侧栏 hover 与编辑区 hover 时只出现 6px 胶囊滑块、紧贴右边界/分割线 2px、无轨道；六条门禁通过。

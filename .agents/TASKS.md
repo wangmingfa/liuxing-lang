@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 滚动条样式调整：滑块 4→6px，右缘距侧栏分割线/编辑区右边界 2px，去掉轨道只留胶囊滑块；新增 `Editor.scroll_hover` + `scroll_hover_region_at`，默认隐藏、鼠标进入滚动区域才显示；interaction_check 补几何/隐藏显示/无轨道/间距像素回归；同步 linc README、Winc 设计稿 §21、PROGRESS 289 | wangmingfa | `fix/linc-scrollbar-style` | 12-25 | `HASH` |
 | Linc 拖动窗口尺寸内容被拉伸/压缩修复：`platform.c` 平台自跟踪四边/四角 4pt 缩放会话（吞 mouseDown、消费 dragged/up 并合并到最新、每步 `setFrame:display:` 后投递 `EVENT_RESIZE` 实时重绘），改 frame 前 layer `contentsGravity` 切 `topLeft` 不拉伸旧帧，最小 120×100；新增踩坑记录 `docs/pitfalls/linc-window-resize-live-v1.md`，同步 lxpf README 与 PROGRESS 287 | wangmingfa | `fix/linc-window-resize-live` | 12-25 | `42efaee` |
 | Linc 侧栏文件图标对齐 Winc：`fileicons.lx` 改为独立语义符号（git_branch/hash/info_letter/award/prompt/lock/cube/gear/braces 等）+ 语言彩色缩写（LX/RS/PY/JS/TS/GO/C/C++/C#/KT/SW/RB/TEX，`file_monogram_widget`）+ Winc 深浅成对配色；interaction_check 更新 `check_file_icons`；同步 linc README、Winc 设计稿 §20、PROGRESS 286 | wangmingfa | `fix/linc-file-icon-style` | 12-25 | `ef5d54d` |
 | Linc 慢图层优化：lxui paint_node 新增 clip 图层快路径（子树不溢出则跳过离屏图层），消除侧栏/编辑区滚动容器每帧全视口图层；慢图层日志补节点信息；同步 lxui README、设计稿 §7.70 续二与 PROGRESS 288 | wangmingfa | `perf/linc-layer-skip` | 12-25 | `d702e2b` |

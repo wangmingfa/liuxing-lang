@@ -344,6 +344,10 @@ pub struct Editor {
     pub show_sidebar: bool,
     /// 侧栏文件树滚动偏移（逻辑像素，0 = 顶部）。
     pub sidebar_scroll: i32,
+    /// 鼠标悬停的侧栏树行索引（-1 = 无悬停）；仅在指针位于文件树视口内时有效。
+    pub sidebar_hover: i32,
+    /// 鼠标所在滚动区域：0=无，1=侧栏文件树，2=编辑区；只有悬停区域才显示滚动条滑块。
+    pub scroll_hover: i32,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -440,6 +444,8 @@ impl Editor {
             closed: Vec::new(),
             show_sidebar: true,
             sidebar_scroll: 0i32,
+            sidebar_hover: -1i32,
+            scroll_hover: 0i32,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -1887,6 +1893,32 @@ impl Editor {
             return false
         }
         self.sidebar_scroll = next
+        return true
+    }
+
+    /// 设置侧栏悬停行索引（-1 表示无悬停）；返回是否变化。
+    fn set_sidebar_hover(&mut self, idx: i32): bool {
+        let next = if idx < -1i32 { -1i32 } else { idx }
+        if next == self.sidebar_hover {
+            return false
+        }
+        self.sidebar_hover = next
+        return true
+    }
+
+    /// 设置鼠标所在滚动区域（0=无，1=侧栏，2=编辑区）；返回是否变化。
+    fn set_scroll_hover(&mut self, region: i32): bool {
+        let mut next = region
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > 2i32 {
+            next = 2i32
+        }
+        if next == self.scroll_hover {
+            return false
+        }
+        self.scroll_hover = next
         return true
     }
 
