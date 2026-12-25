@@ -32,8 +32,11 @@ use @keymap::CLIPBOARD_PASTE
 use @scroll::discrete_scroll_lines
 use @scroll::ScrollAccumulator
 use @selection::Position
+use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
 use @view::editor_scrollbar_geom
+use @view::lines_top
+use @view::LINE_HEIGHT
 use @view::editor_scrollbar_hit
 use @view::scrollbar_grab_offset
 use @view::scrollbar_offset_for_y
@@ -654,7 +657,19 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                     }
                 }
             } else if kind == MOUSE_DRAG && dragging {
-                match editor_pos_at_in(&ed, mx, my, cur_w as f32) {
+                // 拖到编辑区上下边缘外时逐事件滚动一行，再按钳制后的位置扩展选区。
+                let top_y = lines_top()
+                let bottom_y = top_y + (ed.viewport_lines as f32) * LINE_HEIGHT
+                if my > bottom_y {
+                    if ed.scroll_by(1i64) {
+                        changed = true
+                    }
+                } else if my < top_y {
+                    if ed.scroll_by(-1i64) {
+                        changed = true
+                    }
+                }
+                match editor_drag_pos_at_in(&ed, mx, my, cur_w as f32) {
                     Option::Some(pos) => {
                         if ed.extend_selection_to(pos) {
                             changed = true

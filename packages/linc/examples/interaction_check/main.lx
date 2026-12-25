@@ -127,6 +127,8 @@ use core::json::parse
 use core::json::Json
 use linc::view::editor_pos_at
 use linc::view::editor_pos_at_in
+use linc::view::editor_drag_pos_at_in
+use linc::view::lines_top
 use linc::view::frame_bitmap_new
 use linc::view::frame_state_new
 use linc::view::render_frame
@@ -366,6 +368,74 @@ fn check_click_and_scroll_edges() {
     assert(ed.docs[0].selection.cursor.col == 5 && ed.docs[0].selection.is_empty())
     assert(ed.select_all())
     assert(ed.docs[0].selected_text() == "hello world")
+}
+
+fn check_editor_mouse_drag_selection() {
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/drag_sel.lx", "hello world\n中文测试abc\n\nend")
+    ed.show_sidebar = false
+    ed.viewport_lines = viewport_lines_for(200.0f32)
+    ed.viewport_top = 0
+    let text_x = EDITOR_PAD + LINE_TEXT_OFFSET
+    let top = lines_top()
+
+    // 命中换算：ASCII 按 0.6em、中文按 1em 前进宽度。
+    let p0 = editor_pos_at_in(&ed, text_x + 2.0f32 * CHAR_WIDTH + 1.0f32, top + 2.0f32, 0.0f32)
+    match p0 {
+        Option::Some(p) => assert(p.line == 0 && p.col == 2),
+        Option::None => assert(false),
+    }
+    let p1 = editor_pos_at_in(&ed, text_x + 2.0f32 * 13.0f32 + 1.0f32, top + LINE_HEIGHT + 2.0f32, 0.0f32)
+    match p1 {
+        Option::Some(p) => assert(p.line == 1 && p.col == 2),
+        Option::None => assert(false),
+    }
+    let p2 = editor_pos_at_in(&ed, text_x + 3.0f32 * 13.0f32 + 1.0f32, top + LINE_HEIGHT + 2.0f32, 0.0f32)
+    match p2 {
+        Option::Some(p) => assert(p.line == 1 && p.col == 3),
+        Option::None => assert(false),
+    }
+
+    // 拖拽越界：上下钳制到可见行，列按行尾钳制。
+    let d0 = editor_drag_pos_at_in(&ed, text_x + 500.0f32, top - 20.0f32, 0.0f32)
+    match d0 {
+        Option::Some(p) => assert(p.line == 0 && p.col == 11),
+        Option::None => assert(false),
+    }
+    let d1 = editor_drag_pos_at_in(&ed, 0.0f32, top + 1000.0f32, 0.0f32)
+    match d1 {
+        Option::Some(p) => assert(p.line == 3 && p.col == 0),
+        Option::None => assert(false),
+    }
+
+    // 按下 + 拖动扩展选区：方向反转（向左拖）仍按 anchor 保持正向选区。
+    assert(ed.click_at(0usize, 1usize))
+    assert(ed.extend_selection_to(Position::new(0, 5)))
+    assert(ed.docs[0].selected_text() == "ello")
+    assert(ed.click_at(0usize, 5usize))
+    assert(ed.extend_selection_to(Position::new(0, 1)))
+    assert(ed.docs[0].selected_text() == "ello")
+    // 跨行与空行选区。
+    assert(ed.click_at(0usize, 8usize))
+    assert(ed.extend_selection_to(Position::new(1, 2)))
+    assert(ed.docs[0].selected_text() == "rld\n中文")
+    assert(ed.click_at(2usize, 0usize))
+    assert(ed.extend_selection_to(Position::new(3, 0)))
+    assert(ed.docs[0].selected_text() == "\n")
+
+    // 选区高亮：选中格背景与未选中时不同，未选中格保持原样。
+    assert(ed.click_at(0usize, 0usize))
+    let plain = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    assert(ed.click_at(0usize, 1usize))
+    assert(ed.extend_selection_to(Position::new(0, 5)))
+    let selected = render_frame(&ed, 320.0f32, 200.0f32, 1.0f32)
+    let py = (top + 1.0f32) as i64 as usize
+    let sel_x = (text_x + CHAR_WIDTH + 1.0f32) as i64 as usize
+    let unsel_x = (text_x + CHAR_WIDTH * 8.0f32 + 1.0f32) as i64 as usize
+    let si = (py * 320usize + sel_x) * 4usize
+    let ui = (py * 320usize + unsel_x) * 4usize
+    assert(!(plain.pixels[si] == selected.pixels[si] && plain.pixels[si + 1] == selected.pixels[si + 1] && plain.pixels[si + 2] == selected.pixels[si + 2]))
+    assert(plain.pixels[ui] == selected.pixels[ui] && plain.pixels[ui + 1] == selected.pixels[ui + 1] && plain.pixels[ui + 2] == selected.pixels[ui + 2])
 }
 
 fn check_keymap_text_modifiers() {
@@ -3046,6 +3116,7 @@ fn main() {
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
+    check_editor_mouse_drag_selection()
     check_mouse_hit_test()
     check_ui_scrollbar_cursor_menu()
     check_sidebar_tree_expand()

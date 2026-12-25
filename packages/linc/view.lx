@@ -67,10 +67,12 @@ use lxui::dsl::sidebar_item
 use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
+use lxui::font::grapheme_advance
 use lxui::paint::render_widget
 use lxui::png::encode
 use lxui::style::Style
 use lxui::theme::Theme
+use lxui::widget::span_kind_code
 use lxui::widget::TextSpan
 use lxui::widget::Widget
 
@@ -114,7 +116,7 @@ fn tabs_top(): f32 {
     return MENU_HEIGHT + EDITOR_PAD
 }
 
-fn lines_top(): f32 {
+pub fn lines_top(): f32 {
     return MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP
 }
 
@@ -395,7 +397,125 @@ pub fn scrollbar_offset_for_y(g: &ScrollbarGeom, y: f32, grab: f32): i32 {
     return (frac * (g.max_scroll as f32) + 0.5f32) as i32
 }
 
-/// 坐标换算：编辑区文本位置（视口内行 + 粗略按等宽字符估算列；Document 会再钳制）。
+fn utf8_byte_width(b: u8): usize {
+    if b < 128u8 {
+        return 1usize
+    }
+    if b < 224u8 {
+        return 2usize
+    }
+    if b < 240u8 {
+        return 3usize
+    }
+    return 4usize
+}
+
+/// 码点列 → 字节偏移（超出则返回串尾）。
+pub fn byte_index_of_col(s: str, col: usize): usize {
+    let mut i = 0usize
+    let mut c = 0usize
+    while i < s.len() && c < col {
+        let w = utf8_byte_width(s[i])
+        if i + w > s.len() {
+            i = i + 1usize
+        } else {
+            i = i + w
+        }
+        c = c + 1usize
+    }
+    return i
+}
+
+/// 行内横坐标 → 码点列：按字形前进宽度累加（ASCII 0.6em、非 ASCII 全角 1em），
+/// 与 `lxui` 富文本排版一致，保证中文/全角标点行的点击与拖拽落点准确。
+fn col_at_x_in_line(line: str, rel_x: f32): usize {
+    if rel_x <= 0.0f32 {
+        return 0usize
+    }
+    let mut i = 0usize
+    let mut col = 0usize
+    let mut x = 0.0f32
+    while i < line.len() {
+        let w = utf8_byte_width(line[i])
+        if i + w > line.len() {
+            break
+        }
+        let adv = grapheme_advance(line[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
+        if rel_x < x + adv {
+            break
+        }
+        x = x + adv
+        i = i + w
+        col = col + 1usize
+    }
+    return col
+}
+
+/// 复制 `Option<Color>`（`Color` 是 copy，`Option` 不是）。
+fn copy_bg(o: &Option<Color>): Option<Color> {
+    return match o {
+        Option::Some(c) => Option::Some(Color { r: c.r, g: c.g, b: c.b, a: c.a }),
+        Option::None => Option::None,
+    }
+}
+
+/// 按原片段样式重建一段文本，可覆盖背景色。
+fn select_frag(sp: &TextSpan, text: str, bg: Option<Color>): TextSpan {
+    let kc = span_kind_code(&sp.kind)
+    let mut k = ""
+    if kc == 1u64 {
+        k = "code"
+    } else if kc == 2u64 {
+        k = "link"
+    } else if kc == 3u64 {
+        k = "tag"
+    }
+    return span(text = text, color = sp.color, bold = sp.bold, underline = sp.underline, background = bg, italic = sp.italic, strike = sp.strike, kind = k)
+}
+
+/// 把行内选区 `[start_col, end_col)`（码点列）套到富文本片段上：跨边界的片段拆开，
+/// 选中部分设置 `background`，其余保持原样式。
+fn apply_selection_bg(spans: &mut Vec<TextSpan>, start_col: usize, end_col: usize, bg: Color) {
+    if end_col <= start_col {
+        return
+    }
+    let mut out: Vec<TextSpan> = Vec::new()
+    let mut col = 0usize
+    let mut si = 0usize
+    while si < spans.len() {
+        let sp = &spans[si]
+        let n = sp.text.len_chars()
+        let a = col
+        let b = col + n
+        col = b
+        if b <= start_col || a >= end_col {
+            out.push(select_frag(sp, sp.text, copy_bg(&sp.background)))
+        } else {
+            let cut_a = if start_col > a { start_col - a } else { 0usize }
+            let cut_b = if end_col < b { end_col - a } else { n }
+            let ba = byte_index_of_col(sp.text, cut_a)
+            let bb = byte_index_of_col(sp.text, cut_b)
+            if ba > 0usize {
+                out.push(select_frag(sp, sp.text[..ba], copy_bg(&sp.background)))
+            }
+            if bb > ba {
+                out.push(select_frag(sp, sp.text[ba..bb], Option::Some(bg)))
+            }
+            if bb < sp.text.len() {
+                out.push(select_frag(sp, sp.text[bb..], copy_bg(&sp.background)))
+            }
+        }
+        si = si + 1usize
+    }
+    spans.clear()
+    let mut oi = 0usize
+    while oi < out.len() {
+        spans.push(out[oi])
+        oi = oi + 1usize
+    }
+}
+
+/// 坐标换算：编辑区文本位置（视口内行 + 按字形宽度换算列；Document 会再钳制）。
 /// `window_width > 0` 时排除右侧预览分栏，避免点击预览误移动光标。
 pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Option<Position> {
     if !ed.has_active() || x < editor_origin_x(ed) + EDITOR_PAD || y < lines_top() {
@@ -412,10 +532,38 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Option<
         return Option::None
     }
     let line = ed.viewport_top + row as usize
-    let mut col = 0usize
-    if x > line_text_x(ed) {
-        col = ((x - line_text_x(ed)) / CHAR_WIDTH) as usize
+    let src = ed.docs[ed.workspace.active].buffer.line(line)
+    let col = col_at_x_in_line(src, x - line_text_x(ed))
+    return Option::Some(Position::new(line, col))
+}
+
+/// 拖拽选区坐标换算：允许指针拖出编辑区，行钳制到视口内、列钳制到行尾。
+/// 仍会排除右侧预览分栏，避免拖到预览区时误改选区。
+pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Option<Position> {
+    if !ed.has_active() || ed.viewport_lines == 0usize {
+        return Option::None
     }
+    if window_width > 0.0f32 {
+        let pw = preview_pane_width(ed, window_width)
+        if pw > 0.0f32 && x >= window_width - pw {
+            return Option::None
+        }
+    }
+    let mut row = if y < lines_top() { 0i64 } else { ((y - lines_top()) / LINE_HEIGHT) as i64 }
+    if row >= ed.viewport_lines as i64 {
+        row = ed.viewport_lines as i64 - 1i64
+    }
+    if row < 0i64 {
+        row = 0i64
+    }
+    let doc = &ed.docs[ed.workspace.active]
+    let total = doc.line_count()
+    let mut line = ed.viewport_top + row as usize
+    if line >= total {
+        line = total - 1usize
+    }
+    let src = doc.buffer.line(line)
+    let col = col_at_x_in_line(src, x - line_text_x(ed))
     return Option::Some(Position::new(line, col))
 }
 
@@ -1051,6 +1199,20 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         }
         current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
         cursor_visible = !ed.terminal.focused && current_line_visible
+        let mut sel_start_line: usize = 0usize
+        let mut sel_start_col: usize = 0usize
+        let mut sel_end_line: usize = 0usize
+        let mut sel_end_col: usize = 0usize
+        let mut has_selection: bool = false
+        if !doc.selection.is_empty() {
+            has_selection = true
+            let s = doc.selection.start()
+            let e = doc.selection.end()
+            sel_start_line = s.line
+            sel_start_col = s.col
+            sel_end_line = e.line
+            sel_end_col = e.col
+        }
         let total = doc.line_count()
         let first = ed.viewport_top
         let mut last = first + ed.viewport_lines
@@ -1070,6 +1232,38 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             let gutter = ui`<span text="${prefix_text}" color="${theme.muted_foreground}"/>`
             for g in gutter {
                 spans.push(g)
+            }
+            // 当前行与选区（码点列）的交集：a..b 为本行选中文本，空行/行尾换行补一格底色。
+            let mut sel_has = false
+            let mut sel_a = 0usize
+            let mut sel_b = 0usize
+            let mut sel_newline = false
+            if has_selection && li >= sel_start_line && li <= sel_end_line {
+                let line_len = src.len_chars()
+                let mut a = 0usize
+                let mut b = line_len
+                if li == sel_start_line {
+                    a = sel_start_col
+                }
+                if li == sel_end_line {
+                    b = sel_end_col
+                }
+                if a > line_len {
+                    a = line_len
+                }
+                if b > line_len {
+                    b = line_len
+                }
+                if a < b {
+                    sel_has = true
+                    sel_a = a
+                    sel_b = b
+                } else if li < sel_end_line {
+                    sel_has = true
+                    sel_a = a
+                    sel_b = a + 1usize
+                    sel_newline = true
+                }
             }
             let show_ime = li == cursor_line && ed.ime_preedit.len() > 0
             if src.len() == 0 && !show_ime {
@@ -1106,6 +1300,16 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 append_token_spans(&mut spans, src[b..], &theme)
             } else {
                 append_token_spans(&mut spans, src, &theme)
+            }
+            if sel_has && !show_ime {
+                let gutter_len = prefix_text.len_chars()
+                apply_selection_bg(&mut spans, gutter_len + sel_a, gutter_len + sel_b, theme.selection)
+                if sel_newline && src.len_chars() > 0usize {
+                    let nf = ui`<span text=" " color="${theme.foreground}" background="${theme.selection}"/>`
+                    for sp in nf {
+                        spans.push(sp)
+                    }
+                }
             }
             if ed.lsp_inlay_hints.len() > 0usize {
                 let mut hi = 0usize
