@@ -15,7 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| benchmark 24 项相对 Rust/Go/MoonBit 全部压到 +10% 内（重点 json/parse、sort/shell、sort/radix、sort/heap、primes/sieve） | doubao-agent | `perf/bench-all-langs-10pct` | 12-25 | `crates/lx/src/codegen.rs`、`examples/bench/`、`docs/pitfalls/`、`.agents/TASKS.md` |
 
 
 
@@ -93,6 +92,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| benchmark 24 项相对 Rust/Go/MoonBit 三列全部 ≤ +10%：默认 C 标准 `-std=c11`（sieve 循环自动展开）、四语 `sort/heap` 统一洞式下滤、codegen 提前摘根按 `suffix_alloc` 门控 + `core/json.lx` skip_ws 前置（`json/parse` 20.4→16.0–16.4µs）；踩坑记录 `docs/pitfalls/benchmark性能优化-v2.md` 与索引、`PROGRESS.md` 262 同步 | doubao-agent | `perf/bench-all-langs-10pct` | 12-25 | `8052a78` |
 | AGENTS.md 新增规则：疑难问题解决、踩坑与优化经验必须记录到 `docs/pitfalls/`（触发条件、写法、索引、提交与看板要求） | doubao-agent | `docs/agents-pitfalls-rule` | 12-25 | `4ed5933` |
 | 新增 `docs/pitfalls/` 踩坑与优化记录目录，记录 benchmark 相对 Rust 10% 的根因、优化与失败尝试（含目录 README 与写法约定，`docs/README.md` 索引入口） | doubao-agent | `docs/pitfalls-benchmark` | 12-25 | `82e50b2` |
 | benchmark 24 项相对 Rust ≤10%（循环安全点倒计数/分块快路径/加法归约、clang unroll+对齐、noinline 防内联寄存器退化；合入 main 分代 GC 后补 `lx_gc_wb_buf`、标量 Map 免写屏障、默认 nursery 1MiB；bench-compare 24 项全部 ≤+10%，最大 json/parse +8.9%） | doubao-agent | `perf/bench-rust-10pct` | 12-24 | `d312754` |
