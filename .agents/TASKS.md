@@ -94,6 +94,9 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 侧栏文件/文件夹图标：新增 `fileicons.lx` 映射常见文件到 `lxui::icons` 并配主题/语言色，文件夹折叠 `folder`/展开 `folder_open` 与行首 chevron 并存，`view.lx` 文件行绘制并对齐；`interaction_check` 新增 `check_file_icons`；同步 linc README、Winc 复刻设计稿 §19、PROGRESS 285 | wangmingfa | `feat/linc-file-icons` | 12-25 | `6ee46d3` |
+| Linc 窗口边缘有缩放光标却拖不动修复：`lxpf_route_window_chrome_event` 改用 `NSThemeFrame hitTest:` 判定内容区/窗口 chrome，缩放热区交回 AppKit；新增踩坑记录 `docs/pitfalls/linc-window-edge-resize-v1.md`，同步 lxpf README 与 PROGRESS 283 | wangmingfa | `fix/linc-window-edge-resize` | 12-25 | `52e1825` |
+| Linc 中文/emoji 密集文档慢帧优化：lxui 平台字形 4×4→2×2 超采样（单帧 300ms→约 110ms），新增慢绘制明细/慢图层/慢节点日志；同步 lxui README、设计稿 §7.70 续与 PROGRESS 284 | wangmingfa | `perf/linc-slow-frame` | 12-25 | `5dbc25a` |
 | Linc markdown checkbox ✅ 白块修复：lxpf 新增 `font_rasterize_rgba`，lxui 增加 RGBA 彩色字形注册与混合路径，linc 按需光栅化彩色 emoji；interaction_check 新增绿色像素回归；同步 README、两份设计稿与 PROGRESS 282 | wangmingfa | `fix/linc-emoji-glyph` | 12-25 | `52e71df` |
 | Linc 编辑区鼠标拖拽选择文字：`view.lx` 字形宽度感知列换算（ASCII 0.6em/中文 1em）、`editor_drag_pos_at_in` 越界钳制、`apply_selection_bg` 选区背景叠加并保留原样式、`build_shell` 行选区交集绘制；`app.lx` 拖出上下边缘自动滚动；`interaction_check` 新增 `check_editor_mouse_drag_selection`；同步 linc README 与 PROGRESS 281 | wangmingfa | `feat/linc-text-select` | 12-25 | `bdc6da0` |
 | Linc 标签栏改为固定高度水平 row，修复多标签竖排溢出到正文导致的文字重叠；interaction_check 新增 `check_tabs_layout` 像素回归；同步 linc README、设计稿 §15 与 PROGRESS 280 | wangmingfa | `fix/linc-tabs-overlap` | 12-25 | `2fe36b6` |

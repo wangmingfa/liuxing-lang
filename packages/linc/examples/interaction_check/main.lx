@@ -133,6 +133,10 @@ use linc::view::lines_top
 use linc::view::frame_bitmap_new
 use linc::view::frame_state_new
 use linc::view::render_frame
+use linc::fileicons::file_icon_name
+use linc::fileicons::file_icon_color
+use linc::fileicons::folder_icon_name
+use linc::fileicons::has_file_icon
 use linc::view::render_frame_cached
 use linc::view::hit_test
 use linc::view::hit_test_in
@@ -1046,6 +1050,95 @@ fn check_sidebar_tree_expand() {
         _ => { assert(false) },
     }
     let _ = run_shell("rm -rf '" + root + "'")
+}
+
+fn check_file_icons() {
+    // 侧栏图标：常见文件映射到 lxui 内置矢量图标且都真实存在；文件夹折叠/展开用两种图标。
+    assert(folder_icon_name(false) == "folder" && folder_icon_name(true) == "folder_open")
+    assert(has_file_icon(folder_icon_name(false)) && has_file_icon(folder_icon_name(true)))
+    assert(file_icon_name("main.lx") == "file_code")
+    assert(file_icon_name("src/lib.rs") == "file_code")
+    assert(file_icon_name("app.py") == "file_code")
+    assert(file_icon_name("index.ts") == "file_code")
+    assert(file_icon_name("Cargo.toml") == "file_package")
+    assert(file_icon_name("lx.toml") == "file_config")
+    assert(file_icon_name("settings.json") == "file_json")
+    assert(file_icon_name("README.md") == "file_info")
+    assert(file_icon_name("AGENTS.md") == "file_markdown")
+    assert(file_icon_name("LICENSE") == "file_license")
+    assert(file_icon_name("run.sh") == "file_shell")
+    assert(file_icon_name("notes.txt") == "file_text")
+    assert(file_icon_name("lx.lock") == "file_lock")
+    assert(file_icon_name("logo.png") == "file_image")
+    assert(file_icon_name("bundle.zip") == "file_archive")
+    assert(file_icon_name("Dockerfile") == "file_docker")
+    assert(file_icon_name(".gitignore") == "file_git")
+    assert(file_icon_name(".env.local") == "file_key")
+    assert(file_icon_name("weird.unknown") == "file")
+    let theme = theme_for("dark")
+    let names: [str; 14] = ["main.lx", "Cargo.toml", "settings.json", "README.md", "LICENSE", "run.sh", "notes.txt", "lx.lock", "logo.png", "bundle.zip", "Dockerfile", ".gitignore", ".env.local", "weird.unknown"]
+    let mut ni = 0usize
+    while ni < names.len() {
+        let icon = file_icon_name(names[ni])
+        assert(has_file_icon(icon))
+        let col = file_icon_color(names[ni], &theme)
+        assert(col.a > 0.0f32)
+        ni = ni + 1usize
+    }
+
+    // 渲染回归：每个文件行/文件夹图标区域都有实际绘制像素；文件夹折叠↔展开时图标区域像素变化。
+    let mut ed = Editor::new(".")
+    let mut rows: Vec<TreeEntry> = Vec::new()
+    rows.push(TreeEntry { name: "src", path: "/tmp/icon_src", is_dir: true, is_file: false, depth: 0usize })
+    rows.push(TreeEntry { name: "main.lx", path: "/tmp/icon_main.lx", is_dir: false, is_file: true, depth: 0usize })
+    rows.push(TreeEntry { name: "README.md", path: "/tmp/icon_README.md", is_dir: false, is_file: true, depth: 0usize })
+    rows.push(TreeEntry { name: "settings.json", path: "/tmp/icon_settings.json", is_dir: false, is_file: true, depth: 0usize })
+    ed.workspace.tree = rows
+    let w = 320i64
+    let h = 240.0f32
+    let top = sidebar_items_top()
+    let bg_frame = render_frame(&ed, w as f32, h, 1.0f32)
+    let bg_i = (((top + 2.0f32) as i64) * w + 180i64) * 4i64
+    let bg_r = bg_frame.pixels[bg_i as usize]
+    let bg_g = bg_frame.pixels[(bg_i + 1i64) as usize]
+    let bg_b = bg_frame.pixels[(bg_i + 2i64) as usize]
+    let mut row_i = 0usize
+    while row_i < 4usize {
+        let cy = (top + SIDEBAR_ITEM_H * (row_i as f32) + SIDEBAR_ITEM_H * 0.5f32) as i64
+        let mut lit = 0i32
+        let mut yy = cy - 7i64
+        while yy <= cy + 7i64 {
+            let mut xx = 28i64
+            while xx <= 44i64 {
+                let pi = ((yy * w + xx) * 4i64) as usize
+                if bg_frame.pixels[pi] != bg_r || bg_frame.pixels[pi + 1] != bg_g || bg_frame.pixels[pi + 2] != bg_b {
+                    lit = lit + 1i32
+                }
+                xx = xx + 1i64
+            }
+            yy = yy + 1i64
+        }
+        assert(lit > 8i32)
+        row_i = row_i + 1usize
+    }
+    // 文件夹折叠（folder + chevron_right）与展开（folder_open + chevron_down）图标区域不同。
+    assert(ed.workspace.toggle_expanded("/tmp/icon_src"))
+    let exp_frame = render_frame(&ed, w as f32, h, 1.0f32)
+    let mut diff = 0i32
+    let cy0 = (top + SIDEBAR_ITEM_H * 0.5f32) as i64
+    let mut yy2 = cy0 - 7i64
+    while yy2 <= cy0 + 7i64 {
+        let mut xx2 = 10i64
+        while xx2 <= 44i64 {
+            let pi = ((yy2 * w + xx2) * 4i64) as usize
+            if exp_frame.pixels[pi] != bg_frame.pixels[pi] || exp_frame.pixels[pi + 1] != bg_frame.pixels[pi + 1] || exp_frame.pixels[pi + 2] != bg_frame.pixels[pi + 2] {
+                diff = diff + 1i32
+            }
+            xx2 = xx2 + 1i64
+        }
+        yy2 = yy2 + 1i64
+    }
+    assert(diff > 10i32)
 }
 
 fn check_sidebar_hover_style() {
@@ -3202,6 +3295,7 @@ fn main() {
     check_ui_scrollbar_cursor_menu()
     check_sidebar_tree_expand()
     check_sidebar_hover_style()
+    check_file_icons()
     check_keymap_text_modifiers()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()

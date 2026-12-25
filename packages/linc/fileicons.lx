@@ -1,0 +1,164 @@
+// 侧栏文件树图标映射：按文件名/扩展名选择 lxui 内置矢量图标与配色，
+// 文件夹区分展开（folder_open）与折叠（folder）两种图标。
+
+use lxui::color::Color
+use lxui::theme::Theme
+use lxui::icons::has_icon
+
+/// 图标名是否存在于 lxui 内置图标表（供回归测试与回退校验）。
+pub fn has_file_icon(name: str): bool {
+    return has_icon(name)
+}
+
+/// 文件夹图标：展开态 `folder_open`，折叠态 `folder`。
+pub fn folder_icon_name(expanded: bool): str {
+    if expanded {
+        return "folder_open"
+    }
+    return "folder"
+}
+
+/// 常见文件名/扩展名 → lxui 内置图标名；未识别回退 `file`。
+pub fn file_icon_name(name: str): str {
+    let n = name.to_lower()
+    // 精确文件名优先（避免 .gitignore 被当成扩展名、README.md 走通用 markdown）。
+    if n == "readme" || n.starts_with("readme.") {
+        return "file_info"
+    }
+    if n == "license" || n == "license.md" || n == "license.txt" || n.starts_with("license.") || n == "copying" {
+        return "file_license"
+    }
+    if n == ".gitignore" || n == ".gitattributes" || n == ".gitmodules" || n == ".gitkeep" {
+        return "file_git"
+    }
+    if n == ".env" || n.starts_with(".env.") {
+        return "file_key"
+    }
+    if n == "dockerfile" || n.starts_with("dockerfile.") || n == ".dockerignore" || n.starts_with("docker-compose") {
+        return "file_docker"
+    }
+    if n == "makefile" || n == "justfile" || n == "cmakelists.txt" {
+        return "file_config"
+    }
+    if n == "cargo.toml" || n == "package.json" || n == "pyproject.toml" || n == "go.mod" {
+        return "file_package"
+    }
+    if n == "cargo.lock" || n == "package-lock.json" || n == "yarn.lock" || n == "pnpm-lock.yaml" || n == "lx.lock" || n.ends_with(".lock") {
+        return "file_lock"
+    }
+    // 扩展名（按从特殊到一般判断）。
+    if n.ends_with(".md") || n.ends_with(".markdown") || n.ends_with(".mdx") {
+        return "file_markdown"
+    }
+    if n.ends_with(".json") || n.ends_with(".jsonc") {
+        // package.json 已在上方按项目清单处理；lock 文件也优先走锁图标。
+        return "file_json"
+    }
+    if n.ends_with(".toml") || n.ends_with(".yaml") || n.ends_with(".yml") || n.ends_with(".ini") || n.ends_with(".cfg") || n.ends_with(".conf") || n.ends_with(".properties") {
+        return "file_config"
+    }
+    if n.ends_with(".sh") || n.ends_with(".bash") || n.ends_with(".zsh") || n.ends_with(".fish") || n.ends_with(".ps1") {
+        return "file_shell"
+    }
+    if n.ends_with(".txt") || n.ends_with(".log") || n.ends_with(".rst") {
+        return "file_text"
+    }
+    if n.ends_with(".pdf") {
+        return "file_binary"
+    }
+    if n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".gif") || n.ends_with(".webp") || n.ends_with(".svg") || n.ends_with(".bmp") || n.ends_with(".ico") || n.ends_with(".tiff") {
+        return "file_image"
+    }
+    if n.ends_with(".zip") || n.ends_with(".tar") || n.ends_with(".gz") || n.ends_with(".tgz") || n.ends_with(".bz2") || n.ends_with(".xz") || n.ends_with(".7z") || n.ends_with(".rar") {
+        return "file_archive"
+    }
+    if n.ends_with(".ttf") || n.ends_with(".otf") || n.ends_with(".woff") || n.ends_with(".woff2") {
+        return "file_font"
+    }
+    if n.ends_with(".mp3") || n.ends_with(".wav") || n.ends_with(".flac") || n.ends_with(".m4a") || n.ends_with(".ogg") {
+        return "file_audio"
+    }
+    if n.ends_with(".mp4") || n.ends_with(".mov") || n.ends_with(".mkv") || n.ends_with(".webm") || n.ends_with(".avi") {
+        return "file_video"
+    }
+    if n.ends_with(".csv") || n.ends_with(".tsv") || n.ends_with(".xml") || n.ends_with(".proto") || n.ends_with(".graphql") {
+        return "file_data"
+    }
+    if n.ends_with(".diff") || n.ends_with(".patch") {
+        return "file_diff"
+    }
+    if n.ends_with(".lx") || n.ends_with(".rs") || n.ends_with(".py") || n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".cjs") || n.ends_with(".jsx") || n.ends_with(".ts") || n.ends_with(".tsx") || n.ends_with(".vue") || n.ends_with(".svelte") || n.ends_with(".c") || n.ends_with(".h") || n.ends_with(".cc") || n.ends_with(".cpp") || n.ends_with(".hpp") || n.ends_with(".go") || n.ends_with(".java") || n.ends_with(".kt") || n.ends_with(".swift") || n.ends_with(".rb") || n.ends_with(".php") || n.ends_with(".lua") || n.ends_with(".sql") || n.ends_with(".html") || n.ends_with(".htm") || n.ends_with(".css") || n.ends_with(".scss") || n.ends_with(".less") {
+        return "file_code"
+    }
+    if n.ends_with(".test") {
+        return "file_test"
+    }
+    return "file"
+}
+
+/// 文件图标配色；未识别用次要前景色，各类别尽量用主题语义色，保证亮/暗主题都清晰。
+pub fn file_icon_color(name: str, theme: &Theme): Color {
+    let n = name.to_lower()
+    let icon = file_icon_name(name)
+    if icon == "file_info" || icon == "file_markdown" {
+        return theme.accent
+    }
+    if icon == "file_license" || icon == "file_json" || icon == "file_key" {
+        return theme.warning
+    }
+    if icon == "file_shell" || icon == "file_data" {
+        return theme.success
+    }
+    if icon == "file_binary" || icon == "file_git" {
+        return theme.danger
+    }
+    if icon == "file_package" {
+        return Color::hex(0xfb923c)
+    }
+    if icon == "file_config" || icon == "file_archive" {
+        return Color::hex(0xfb923c)
+    }
+    if icon == "file_image" || icon == "file_font" {
+        return Color::hex(0xc084fc)
+    }
+    if icon == "file_audio" || icon == "file_video" {
+        return Color::hex(0xf472b6)
+    }
+    if icon == "file_docker" {
+        return Color::hex(0x38bdf8)
+    }
+    if icon == "file_code" {
+        if n.ends_with(".lx") {
+            return Color::hex(0x38bdf8)
+        }
+        if n.ends_with(".rs") {
+            return Color::hex(0xfb923c)
+        }
+        if n.ends_with(".py") {
+            return Color::hex(0x22c55e)
+        }
+        if n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".cjs") || n.ends_with(".jsx") {
+            return Color::hex(0xfacc15)
+        }
+        if n.ends_with(".ts") || n.ends_with(".tsx") {
+            return Color::hex(0x60a5fa)
+        }
+        if n.ends_with(".vue") || n.ends_with(".svelte") {
+            return Color::hex(0x34d399)
+        }
+        if n.ends_with(".html") || n.ends_with(".htm") {
+            return Color::hex(0xfb923c)
+        }
+        if n.ends_with(".css") || n.ends_with(".scss") || n.ends_with(".less") {
+            return Color::hex(0x60a5fa)
+        }
+        if n.ends_with(".go") || n.ends_with(".c") || n.ends_with(".h") || n.ends_with(".cc") || n.ends_with(".cpp") || n.ends_with(".hpp") {
+            return theme.accent
+        }
+        return Color::hex(0xc084fc)
+    }
+    if icon == "file_lock" || icon == "file_text" || icon == "file_test" || icon == "file_diff" {
+        return theme.muted_foreground
+    }
+    return theme.muted_foreground
+}

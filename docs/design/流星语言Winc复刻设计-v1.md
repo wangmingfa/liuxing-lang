@@ -555,3 +555,16 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `packages/linc/app.lx`：新增 `sidebar_hover_index(ed, mx, my, height)`（隐藏侧栏、指针不在侧栏宽度或文件树视口内、越界均为 -1）；`MOUSE_MOVE`（非拖拽、非滚动条拖动）更新悬停并仅在变化时重绘；文件夹展开/折叠和侧栏滚轮滚动后用当前指针位置重算索引，避免行序变化后高亮错行。
   - `packages/linc/examples/interaction_check/main.lx`：新增 `check_sidebar_hover_style`——悬停行背景变亮、随索引移动、离开恢复、重复设置不产生变化、选中行 hover 保持蓝底不变。
 - **验证**：`interaction_check=ok`；既有 `linc` 回归通过。
+
+## 19. 2026-12-25 Linc 侧栏文件/文件夹图标
+
+- **现象**：侧栏文件树里文件行没有图标，仅文件夹行有展开/折叠箭头；用户要求给常见文件类型加图标，文件夹同时支持展开与折叠两种图标（参考 Winc 文件树）。
+- **图标映射**：新增 `packages/linc/fileicons.lx`，复用 `lxui::icons` 内置矢量图标，不新增位图资源：
+  - 文件夹：`folder_icon_name(expanded)` —— 折叠 `folder`、展开 `folder_open`，与行首 `chevron_right`/`chevron_down` 一起构成「箭头 + 文件夹」双图标；
+  - 常见文件名：`README*`→`file_info`、`LICENSE*`/`COPYING`→`file_license`、`.gitignore/.gitattributes/.gitmodules`→`file_git`、`.env*`→`file_key`、`Dockerfile*`/`docker-compose*`→`file_docker`、`Makefile/justfile/CMakeLists.txt`→`file_config`、`Cargo.toml/package.json/pyproject.toml/go.mod`→`file_package`、`*.lock`/`Cargo.lock`/`package-lock.json` 等→`file_lock`；
+  - 扩展名：`.md/.markdown/.mdx`→`file_markdown`、`.json/.jsonc`→`file_json`、`.toml/.yaml/.yml/.ini/.cfg/.conf`→`file_config`、`.sh/.bash/.zsh/.fish/.ps1`→`file_shell`、`.txt/.log/.rst`→`file_text`、`.pdf`→`file_binary`、图片/压缩包/字体/音频/视频→`file_image`/`file_archive`/`file_font`/`file_audio`/`file_video`、`.csv/.tsv/.xml/.proto/.graphql`→`file_data`、`.diff/.patch`→`file_diff`、`.lx/.rs/.py/.js/.ts/.c/.h/.cpp/.go/.java/.swift/.html/.css` 等源码→`file_code`，其余回退 `file`；
+  - 配色：`file_icon_color(name, theme)` 按类别映射主题语义色（Markdown/info `accent`、JSON/license/key `warning`、shell/data `success`、binary/git `danger`、package/config/archive 橙色、image/font 紫色、audio/video 粉色、docker 天蓝）；`file_code` 再按语言细分（`.lx` 天蓝、`.rs` 橙、`.py` 绿、`.js` 黄、`.ts` 蓝、`.vue/.svelte` 青绿、HTML 橙、CSS 蓝、C/C++/Go 用主题 accent），未识别回落 `theme.muted_foreground`。
+- **布局**：`view.lx::build_shell` 的文件行仍保留 18px 箭头列占位，图标与文件夹图标同列（x≈28），文件名与文件夹名同列（x≈46）；文件夹行顺序为 `chevron_* → folder/folder_open → 名称`，文件行 `file_* → 名称`，行高 24、圆角 6px、hover/选中行背景规则沿用 §18。
+- **能力检查**：`fileicons::has_file_icon(name)` 包装 `lxui::icons::has_icon`，供回归确认所有映射图标真实存在（未命中会空白）；后续新增文件类型只需扩展映射表。
+- **回归**：`interaction_check` 新增 `check_file_icons`：断言文件夹折叠/展开图标名分别为 `folder`/`folder_open` 且均存在；覆盖 `.lx/.rs/.py/.ts`、`Cargo.toml`、`lx.toml`、JSON、README/AGENTS/LICENSE、shell/txt/lock/图片/压缩包/Dockerfile/.gitignore/.env 与未知扩展名的映射；所有映射图标 `has_file_icon` 为真且颜色 alpha > 0；渲染 4 行（文件夹 + `.lx`/MD/JSON）确认每行图标区域均有绘制像素，切换文件夹展开态后箭头+文件夹图标区域像素发生变化。
+- **验证**：`lx run packages/linc/examples/interaction_check` 输出 `interaction_check=ok`；无头 960×600 快照确认侧栏「箭头+文件夹/文件彩色图标+名称」列对齐、`README.md`/`lx.toml`/`lx.lock`/`.lx` 文件与文件夹图标清晰可辨。
