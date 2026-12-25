@@ -3394,6 +3394,39 @@ fn check_color_emoji_glyph() {
     assert(green >= 20usize)
 }
 
+/// 单色平台字形文字渲染回归：编辑区正文（非背景像素）必须可见。
+/// 覆盖 glyph_scaled_cache 预缩放缓存——alpha 截断为 0 会让整行文字消失。
+fn check_text_render_pixels() {
+    if !setup_default_font() {
+        return
+    }
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/linc_text_check.lx", "fn add(x: i32, y: i32): i32 {\n    return x + y\n}\n")
+    let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let mut fg = 0usize
+    let mut yy = y0
+    while yy < y1 {
+        let mut xx = x0
+        while xx < bmp.width as i64 {
+            let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
+            let r = bmp.pixels[i] as i32
+            let g = bmp.pixels[i + 1] as i32
+            let b = bmp.pixels[i + 2] as i32
+            // 强文字像素：明显偏离背景（alpha≈1 的字形核心），弱 blend 不计入。
+            if (r - 24).abs() + (g - 24).abs() + (b - 27).abs() > 60i32 {
+                fg = fg + 1usize
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    // 修复后约 880，破坏（alpha 截断为 0）约 40，阈值 500 稳定分离。
+    assert(fg >= 500usize)
+}
+
 fn main() {
     check_tabs()
     check_tabs_layout()
@@ -3420,5 +3453,6 @@ fn main() {
     check_git_integration()
     check_preview_integration()
     check_color_emoji_glyph()
+    check_text_render_pixels()
     println("interaction_check=ok")
 }
