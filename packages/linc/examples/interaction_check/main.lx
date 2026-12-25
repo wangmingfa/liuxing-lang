@@ -3445,6 +3445,40 @@ fn check_text_render_pixels() {
     assert(fg >= 500usize)
 }
 
+/// 等宽 i/l 字形回归：编辑区用 SF Mono 字形，不能误用界面比例字体（SF Pro）的
+/// 预缩放缓存。界面侧栏先渲染 `main.lx` 会缓存 UI 的 `i`/`l`；若 `glyph_scaled_cache`
+/// 只按 (码点, 字号桶) 建键，等宽文本会拿到比例字形的缩放位图并拉满整个等宽格，
+/// `i`/`l` 的细竖笔变成实心高亮条（`i` 的点也并进竖条）。这里渲染 8 个 `i` + 8 个 `l`，
+/// 统计第一行强亮像素：修复后约 160，坏时约 328，阈值 240 稳定分离。
+fn check_mono_glyph_families() {
+    if !setup_default_font() {
+        return
+    }
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/linc_mono_glyph_check.lx", "iiiiiiii llllllll\n")
+    let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let y0 = lines_top() as i64
+    let y1 = y0 + 24i64
+    let mut bright = 0usize
+    let mut yy = y0
+    while yy < y1 {
+        let mut xx = x0
+        while xx < 470i64 {
+            let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
+            let r = bmp.pixels[i] as i32
+            let g = bmp.pixels[i + 1] as i32
+            let b = bmp.pixels[i + 2] as i32
+            if r > 200 && g > 200 && b > 200 {
+                bright = bright + 1usize
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    assert(bright <= 240usize)
+}
+
 /// 沉浸式顶栏回归：侧栏折叠按钮、自适应标签胶囊、活动标签关闭 ×、+ 与空白拖拽区。
 fn check_immersive_chrome() {
     let mut ed = Editor::new(".")
@@ -3609,5 +3643,6 @@ fn main() {
     check_preview_integration()
     check_color_emoji_glyph()
     check_text_render_pixels()
+    check_mono_glyph_families()
     println("interaction_check=ok")
 }

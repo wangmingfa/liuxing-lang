@@ -2401,3 +2401,20 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **裁剪绘制**（`paint.lx`）：新增 `paint_widget_clipped(bmp, root, tree, theme, scale, cx0, cy0, cx1, cy1)` 只绘制物理裁剪矩形内像素（节点树 + 覆盖层）；`paint_node` 对裁剪矩形外的子树按 `subtree_paint_bounds`（含阴影、文本溢出、祖先缩放/平移，Overlay 重置变换）整棵跳过；`style.clip && opacity>=1 && 无圆角` 走 `clip_direct` 直接收紧位图裁剪绘制，跳过离屏图层分配/合成，圆角或半透明裁剪仍走图层并与当前裁剪求交。
 - **局部重绘**（`damage.lx`）：非全量帧收集变化节点新旧 ink 并集为脏矩形，外扩 2px 转设备像素，先以 `theme.background` 清脏区再 `paint_widget_clipped`；背景半透明时回退全量。`node_ink` 并入覆盖层（组合框候选/子菜单/菜单栏下拉/悬停提示）包围盒；`node_look`/`hash_style`/`hash_content` 补齐绘制相关 Widget 字段、字体字重/斜体/字族/缩放平移与 `Content::Menu` 标签。
 - **验证**：`stage8_window_e2e=ok`、`stage8_demo` 输出不变、`interaction_check=ok`、`lxui` 118 项全绿；Linc 960×600 scale=2 每帧绘制 0~1ms、整帧 1~4ms，`慢图层` 与 `慢绘制明细` 不再出现。
+
+### 7.189 窗口标题栏交通灯布局 API（`window_chrome.lx`）
+
+为让宿主（Linc）把 macOS 系统交通灯与自绘顶栏按钮对齐，并把位置口径放进 UI 框架而非平台私有实现，新增纯 lx 模块 `packages/lxui/window_chrome.lx`（不依赖 lxpf）：
+
+- **坐标口径**：内容区左上角为原点（x 向右、y 向下，逻辑点）；`x`/`y` 为关闭按钮外框左上角，`spacing` 为相邻按钮中心水平间距；按钮外框 `TRAFFIC_LIGHT_W=14`、`TRAFFIC_LIGHT_H=16`。默认布局 `x=7`、`y=6`、`spacing=20`（按钮中心 y=14）。
+- **布局 API**：`TrafficLightLayout { x, y, spacing }`、`default_traffic_light_layout()`、`new_traffic_light_layout(x,y,spacing)`（spacing <= 0 或 NaN 回退 20）、`traffic_light_layout_centered_y(center_y)`（y = center_y - 8）、`traffic_light_layout()`（当前记录布局）；几何查询 `traffic_light_left(&layout,index)`、`traffic_light_center_x(&layout,index)`、`traffic_light_center_y(&layout)`、`traffic_light_aligned(&layout,center_y)`。
+- **应用 API**：`set_traffic_light_applier(fn(f32,f32,f32): i32)`、`clear_traffic_light_applier()`、`has_traffic_light_applier()`、`set_traffic_light_layout(x,y,spacing): i32`、`set_default_traffic_light_layout(): i32`、`center_traffic_lights(center_y): i32`、`center_traffic_lights_at(x, center_y, spacing): i32`。applier 与 `log.lx` 同款宿主注入；未注入时仍记录目标布局并返回 -1，便于纯 UI 测试与跨平台占位。applier 不携带窗口句柄（lx 的 `Ptr<()>` 非 Copy，纯 lx 层跨层传句柄会 move/借用冲突），宿主以 `lxpf::window::window_set_traffic_lights_current` 这类单主窗口入口桥接。
+- **示例与回归**：新增 `packages/lxui/examples/stage8_window_chrome/` 覆盖默认布局坐标（left 7/27/47，center x 14/34/54，center y 14）、`traffic_light_layout_centered_y(18)`、`traffic_light_aligned(18)`、未注入返回 -1 但记录布局、mock applier 收到 (x,y,spacing) 与返回码、`center_traffic_lights(18)`、`center_traffic_lights_at(12,36,22)`、spacing 0/负数回退 20、默认恢复、清空 applier 后返回 -1；输出 `window_chrome=ok`，由 `crates/lx/tests/lxui.rs::stage8_window_chrome_layout_and_applier` 回归。
+### 7.190 字形预缩放缓存按字形身份建键与失效（等宽 `i`/`l` 实心粗条修复）
+
+PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶），而同一码点在不同字体族/字重/斜体下是不同字形：Linc 侧栏/标签先渲染 `main.lx` 会把界面比例字体（SF Pro，family 1）的 `i`/`l` 预缩放位图写入缓存，编辑区等宽文本（SF Mono，family 2）随后命中同一缓存，把窄比例字形按整格宽度拉伸，`i`/`l` 的细竖笔变成实心高亮条（`i` 的圆点被并进竖条）；`clear_glyph_cache` 与字形覆盖注册/淘汰也未失效预缩放缓存，斜体快路径还未应用 `shear`。
+
+- **缓存键**（`paint.lx`）：`ScaledGlyph` 与 `glyph_scaled_index`/`rasterize_scaled_glyph` 增 `family`/`weight`/`italic`，`paint_glyph_bitmap` 增 `family`/`weight` 参数并由 `paint_text_styled`/`paint_text`/`paint_codepoint`/`draw_glyph_at` 传入实际 `GlyphEntry` 的族/字重/斜体。
+- **失效**：`clear_glyph_cache` 同时清空 `glyph_scaled_cache`；新增 `drop_scaled_glyph(cp, family, weight, italic)`，在 `register_glyph_em_family`/`register_color_em_glyph` 覆盖旧条目、`GLYPH_CACHE_MAX` 淘汰最旧条目时丢弃对应预缩放条目。斜体（`italic` 为真）不进入预缩放快路径（该路径不做切变），仍走 2×2 双线性 + 切变。
+- **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_mono_glyph_families`（渲染 `iiiiiiii llllllll`，统计编辑行强亮像素，修复约 160、坏时约 328，阈值 240；旧缓存键下该断言失败）。同步 lxui README、PROGRESS 301、踩坑记录 `docs/pitfalls/linc-glyph-scaled-cache-family-v1.md`。
+- **验证**：`interaction_check=ok`、无头快照 `main.lx` 编辑区 `i`/`l` 与慢路径视觉一致；`lxui` 118 项与六条门禁全绿。

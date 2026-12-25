@@ -820,6 +820,9 @@ let mut glyph_cache: Vec<GlyphEntry> = Vec::new()
 /// 每帧按 1:1 中心采样拷贝，避免每像素 4 次跨分辨率双线性采样。
 pub struct ScaledGlyph {
     pub cp: i32,
+    pub family: i8,
+    pub weight: i32,
+    pub italic: bool,
     pub bucket: i32,
     pub w: i32,
     pub h: i32,
@@ -828,10 +831,11 @@ pub struct ScaledGlyph {
 
 let mut glyph_scaled_cache: Vec<ScaledGlyph> = Vec::new()
 
-fn glyph_scaled_index(cp: i32, bucket: i32): i64 {
+fn glyph_scaled_index(cp: i32, family: i8, weight: i32, italic: bool, bucket: i32): i64 {
     let mut i = 0usize
     while i < glyph_scaled_cache.len() {
-        if glyph_scaled_cache[i].cp == cp && glyph_scaled_cache[i].bucket == bucket {
+        let e = &glyph_scaled_cache[i]
+        if e.cp == cp && e.family == family && e.weight == weight && e.italic == italic && e.bucket == bucket {
             return i as i64
         }
         i = i + 1
@@ -840,7 +844,7 @@ fn glyph_scaled_index(cp: i32, bucket: i32): i64 {
 }
 
 /// 把源字形 alpha 双线性缩放到 bucket×bucket 并入缓存。
-fn rasterize_scaled_glyph(cp: i32, bucket: i32, gw: i32, gh: i32, alpha: &Vec<u8>): i64 {
+fn rasterize_scaled_glyph(cp: i32, family: i8, weight: i32, italic: bool, bucket: i32, gw: i32, gh: i32, alpha: &Vec<u8>): i64 {
     if bucket < 8 || bucket > gh || gw <= 0 || gh <= 0 {
         return -1
     }
@@ -867,7 +871,7 @@ fn rasterize_scaled_glyph(cp: i32, bucket: i32, gw: i32, gh: i32, alpha: &Vec<u8
         out.push((v + 0.5f32) as u8)
         k = k + 1
     }
-    glyph_scaled_cache.push(ScaledGlyph { cp: cp, bucket: bucket, w: bucket, h: bucket, alpha: out })
+    glyph_scaled_cache.push(ScaledGlyph { cp: cp, family: family, weight: weight, italic: italic, bucket: bucket, w: bucket, h: bucket, alpha: out })
     return (glyph_scaled_cache.len() - 1) as i64
 }
 
@@ -888,6 +892,7 @@ pub fn clear_glyph_provider() {
 /// 清空已注册的平台字形位图（恢复内置 8×8 点阵字形）。
 pub fn clear_glyph_cache() {
     glyph_cache.truncate(0)
+    glyph_scaled_cache.truncate(0)
 }
 
 /// 当前已注册的平台字形数量。
@@ -932,6 +937,20 @@ pub fn register_glyph_family(cp: i32, family: i8, weight: i32, italic: bool, wid
     return register_glyph_em_family(cp, family, weight, italic, width, height, 0.0f32, 0.0f32, alpha)
 }
 
+/// 丢弃某字形身份对应的预缩放缓存条目（同码点覆盖注册/淘汰或清空缓存后，
+/// 旧的缩放位图不能继续复用）。
+fn drop_scaled_glyph(cp: i32, family: i8, weight: i32, italic: bool) {
+    let mut i = 0usize
+    while i < glyph_scaled_cache.len() {
+        let e = &glyph_scaled_cache[i]
+        if e.cp == cp && e.family == family && e.weight == weight && e.italic == italic {
+            let _ = glyph_scaled_cache.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+}
+
 /// 按字体族注册「em 口径」平台字形位图：位图中 `em_px` 个像素代表 1em（字号），
 /// 基线上方有 `baseline_px` 像素；绘制时按 `目标字号 / em_px` 缩放并保持各字体基线对齐。
 /// 这使 13px 文本真的按 13px em 渲染，而不是把整条 ascent+descent 压缩进 13px。
@@ -947,11 +966,14 @@ pub fn register_glyph_em_family(cp: i32, family: i8, weight: i32, italic: bool, 
     while i < glyph_cache.len() {
         if glyph_cache[i].cp == cp && glyph_cache[i].family == family && glyph_cache[i].weight == weight && glyph_cache[i].italic == italic {
             let _ = glyph_cache.remove(i)
+            drop_scaled_glyph(cp, family, weight, italic)
         } else {
             i = i + 1
         }
     }
     if glyph_cache.len() >= GLYPH_CACHE_MAX {
+        let evicted = &glyph_cache[0]
+        drop_scaled_glyph(evicted.cp, evicted.family, evicted.weight, evicted.italic)
         let _ = glyph_cache.remove(0)
     }
     let mut data: Vec<u8> = Vec::new()
@@ -988,8 +1010,11 @@ pub fn register_color_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, bas
         }
     }
     if glyph_cache.len() >= GLYPH_CACHE_MAX {
+        let evicted = &glyph_cache[0]
+        drop_scaled_glyph(evicted.cp, evicted.family, evicted.weight, evicted.italic)
         let _ = glyph_cache.remove(0)
     }
+    drop_scaled_glyph(cp, 0i8, 0, false)
     let mut data: Vec<u8> = Vec::new()
     let mut j: i64 = 0
     while j < need {
@@ -1168,7 +1193,7 @@ fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_
 /// 平台字形按 64px em 光栅化、目标多为 13~14px：明显降采样时先经 `glyph_scaled_cache`
 /// 预缩放到目标字号桶（一次性），每帧走 1:1 中心采样拷贝；未命中缓存或小降幅时走
 /// 2×2 双线性。中文密集文档单帧 300ms → 约 50ms。
-fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color, italic: bool, bold: bool, mirror: bool, em_px: f32, baseline_px: f32, cp: i32) {
+fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color, italic: bool, bold: bool, mirror: bool, em_px: f32, baseline_px: f32, cp: i32, family: i8, weight: i32) {
     // em 口径：cell_h 是目标字号（em 像素）；按 em_px 缩放，并把基线放在行内固定位置
     // （约 0.86em，使降部落在 1.2 倍行高内，字形在行内视觉居中）。
     let mut draw_y = y
@@ -1180,16 +1205,16 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
     }
     // 目标字号明显小于源字号时，走预缩放缓存（1:1 中心采样拷贝）。
     let mut si = -1i64
-    if em_px > 0.0f32 && cell_h > 0.0f32 && gh > 0 {
+    if em_px > 0.0f32 && cell_h > 0.0f32 && gh > 0 && !italic {
         let target_h = (gh as f32) * (cell_h / em_px)
         if target_h < (gh as f32) * 0.9f32 {
             let bq = target_h / 4.0f32 + 0.5f32
             let mut bucket = (bq.floor() as i32) * 4
             if bucket < 8 { bucket = 8 }
             if bucket > gh { bucket = gh }
-            si = glyph_scaled_index(cp, bucket)
+            si = glyph_scaled_index(cp, family, weight, italic, bucket)
             if si < 0 {
-                si = rasterize_scaled_glyph(cp, bucket, gw, gh, alpha)
+                si = rasterize_scaled_glyph(cp, family, weight, italic, bucket, gw, gh, alpha)
             }
         }
     }
@@ -1551,7 +1576,7 @@ fn paint_text(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color: Color,
             if gi >= 0 {
                 let gw = glyph_cache[gi as usize].width
                 let gh = glyph_cache[gi as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32)
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
             } else if has_glyph(cp) {
                 let mut rows = glyph_rows(cp)
                 if mir {
@@ -1648,7 +1673,7 @@ fn paint_text_styled(bmp: &mut Bitmap, rect: &Rect, text: str, size: f32, color:
             if gi >= 0 {
                 let gw = glyph_cache[gi as usize].width
                 let gh = glyph_cache[gi as usize].height
-                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32)
+                paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mir, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
             } else if has_glyph(cp) {
                 let mut rows = if italic {
                     if bold_on { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }
@@ -1704,7 +1729,7 @@ pub fn draw_glyph_at(bmp: &mut Bitmap, x: i32, y: i32, cp: u32, size: i32, color
     }
     let fh = size as f32
     let fw = fh * (gw as f32) / (gh as f32)
-    paint_glyph_bitmap(bmp, x as f32, y as f32, fw, fh, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, false, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32)
+    paint_glyph_bitmap(bmp, x as f32, y as f32, fw, fh, gw, gh, &glyph_cache[gi as usize].alpha, color, false, false, false, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
     return true
 }
 
@@ -1741,7 +1766,7 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
         if glyph_cache[gi as usize].color {
             paint_color_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, shear, synth_bold, mirror, em_px, baseline_px)
         } else {
-            paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mirror, em_px, baseline_px, cp as i32)
+            paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mirror, em_px, baseline_px, cp as i32, glyph_cache[gi as usize].family, glyph_cache[gi as usize].weight)
         }
     } else if has_glyph(cp) {
         let mut rows = if italic {
@@ -4216,6 +4241,105 @@ fn subtree_bounds(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, ox: f32
     return r
 }
 
+/// 节点自身可能落墨的逻辑包围盒（不含祖先变换）：rect 外扩环宽 + 2px、文本墨迹尺寸与阴影。
+fn node_paint_bounds_logical(w: &Widget, node: &LayoutNode, scale: f32): Rect {
+    let ring_w = match &node.style.ring {
+        Option::Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
+        Option::None => 0.0f32
+    }
+    let st = &node.style
+    let pad = ring_w + 2.0f32
+    let mut r = node.rect
+    match &w.content {
+        Content::Text { .. } | Content::RichText { .. } => {
+            if node.content_w > r.width {
+                r.width = node.content_w
+            }
+            if node.content_h > r.height {
+                r.height = node.content_h
+            }
+        }
+        _ => {}
+    }
+    r = r.inset(-pad, -pad)
+    match &st.shadow {
+        Option::Some(sh) => {
+            let e = sh.blur + sh.offset.abs() + st.shadow_offset_x.abs() + st.shadow_spread.abs() + 2.0f32
+            let sr = node.rect.inset(-e, -e).translate(st.shadow_offset_x, sh.offset)
+            r = r.union(&sr)
+        }
+        Option::None => {}
+    }
+    return r
+}
+
+fn map_bounds(lr: &Rect, scale: f32, ox: f32, oy: f32, map_s: f32, map_tx: f32, map_ty: f32): Rect {
+    let r0 = srect(lr, scale, ox, oy)
+    return Rect::new(r0.x * map_s + map_tx, r0.y * map_s + map_ty, r0.width * map_s, r0.height * map_s)
+}
+
+/// 整棵子树可能落墨的物理包围盒（按布局树先序，与 paint_node 遍历顺序一致；
+/// 逐层套用与 paint_node 相同的祖先缩放/平移，Overlay 重置变换）。
+fn subtree_paint_bounds(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32, ox: f32, oy: f32, ps: f32, ptx: f32, pty: f32): Rect {
+    let idx = *cursor
+    *cursor = idx + 1
+    if idx >= tree.nodes.len() {
+        return Rect::zero()
+    }
+    let node = &tree.nodes[idx]
+    let st = &node.style
+    let mut map_s = ps
+    let mut map_tx = ptx
+    let mut map_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            map_s = 1.0f32
+            map_tx = 0.0f32
+            map_ty = 0.0f32
+        }
+        _ => {}
+    }
+    let lr = node_paint_bounds_logical(w, node, scale)
+    let mut r = map_bounds(&lr, scale, ox, oy, map_s, map_tx, map_ty)
+    let mut eff_s = ps
+    let mut eff_tx = ptx
+    let mut eff_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            eff_s = 1.0f32
+            eff_tx = 0.0f32
+            eff_ty = 0.0f32
+        }
+        _ => {
+            let mut own_s = st.scale
+            if !(own_s == own_s) || own_s <= 0.0f32 || own_s > 1.0e30f32 {
+                own_s = 1.0f32
+            }
+            let mut own_tx = st.translate_x
+            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < - 1.0e30f32 {
+                own_tx = 0.0f32
+            }
+            let mut own_ty = st.translate_y
+            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < - 1.0e30f32 {
+                own_ty = 0.0f32
+            }
+            eff_s = ps * own_s
+            if eff_s < 0.05f32 { eff_s = 0.05f32 }
+            if eff_s > 16.0f32 { eff_s = 16.0f32 }
+            eff_tx = ps * own_tx + ptx
+            eff_ty = ps * own_ty + pty
+        }
+    }
+    let mut k: usize = 0
+    let m = w.children.len()
+    while k < m {
+        let cr = subtree_paint_bounds(&w.children[k], tree, cursor, scale, ox, oy, eff_s, eff_tx, eff_ty)
+        r = r.union(&cr)
+        k = k + 1
+    }
+    return r.inset(-4.0f32, -4.0f32)
+}
+
 fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usize, theme: &Theme, scale: f32, ox: f32, oy: f32, field_invalid: bool, inh_weight: u16, inh_italic: i8, inh_family: i8, ps: f32, ptx: f32, pty: f32, inh_disabled: bool) {
     let mut local_theme = *theme
     match &w.theme_override {
@@ -4233,6 +4357,26 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     let tn0 = monotonic_ms()
     let node = &tree.nodes[idx]
     let st = &node.style
+    // 当前裁剪矩形之外的子树整棵跳过：既避免逐像素裁剪计算，也避免绘制
+    // 滚出可视区的列表项（裁剪容器外不落墨）。带祖先缩放/平移或覆盖层
+    // 坐标特殊时保守起见不做此优化。
+    let mut is_overlay = false
+    match &w.content {
+        Content::Overlay => { is_overlay = true }
+        _ => {}
+    }
+    if !is_overlay && !bmp.clip_empty() {
+        let mut sc = idx
+        let sb = subtree_paint_bounds(w, tree, &mut sc, scale, ox, oy, ps, ptx, pty)
+        let c0x = bmp.clip_x0 as f32
+        let c0y = bmp.clip_y0 as f32
+        let c1x = bmp.clip_x1 as f32
+        let c1y = bmp.clip_y1 as f32
+        if sb.right() <= c0x || sb.bottom() <= c0y || sb.x >= c1x || sb.y >= c1y {
+            *cursor = idx + subtree_count(w)
+            return
+        }
+    }
     // 禁用态：顶层禁用节点把整棵子树按 `theme.disabled_opacity` 降透明度（对齐
     // cpui `Style::dimmed`）；子节点继承 disabled，不再重复降透明度。
     let eff_disabled = inh_disabled || w.disabled
@@ -4315,35 +4459,52 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     if dim_here {
         eff_opacity = st.opacity * theme.disabled_opacity
     }
-    // 快路径：仅 clip、不透明、无圆角时，若子树完全落在节点矩形内，说明没有内容
-    // 会被裁掉，直接绘制即可，跳过离屏图层的分配/内容绘制/合成（滚动容器每帧
-    // 复现的全视口大图层即由此消除）；子树溢出或需要圆角裁剪时仍走图层。
+    // 裁剪快路径：仅 clip、不透明、无圆角时，内容只需落在节点矩形内，不必离屏。
+    // 直接把位图裁剪矩形收紧到节点矩形并就地绘制，省掉整块图层分配/清零/合成
+    // （滚动容器每帧复现的 368x1086 大图层即由此消除）；圆角裁剪或半透明裁剪
+    // 仍走离屏图层（圆角衰减、透明度合成需要完整像素）。
     let mut no_radius = st.radius.top_left <= 0.0f32
     no_radius = no_radius && st.radius.top_right <= 0.0f32
     no_radius = no_radius && st.radius.bottom_right <= 0.0f32
     no_radius = no_radius && st.radius.bottom_left <= 0.0f32
-    let skip_layer = st.clip && eff_opacity >= 1.0f32 && no_radius
-    if skip_layer {
-        let sb = subtree_bounds(w, tree, idx, scale, ox, oy)
-        let eps = 0.5f32
-        if sb.x >= rect.x - eps && sb.y >= rect.y - eps && sb.right() <= rect.right() + eps && sb.bottom() <= rect.bottom() + eps {
-            prof_skip_layers = prof_skip_layers + 1
-            paint_box(&mut * bmp, st, &rect, scale)
-            paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
-            let mut k: usize = 0
-            let m = w.children.len()
-            while k < m {
-                paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
-                k = k + 1
-            }
-            paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
-            paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
-            paint_ring(&mut * bmp, st, &rect, scale)
+    let clip_direct = st.clip && eff_opacity >= 1.0f32 && no_radius
+    if clip_direct {
+        let lx = (rect.x.floor() as i32).max(bmp.clip_x0)
+        let ly = (rect.y.floor() as i32).max(bmp.clip_y0)
+        let rx = (rect.right().ceil() as i32).min(bmp.clip_x1)
+        let ry = (rect.bottom().ceil() as i32).min(bmp.clip_y1)
+        if rx <= lx || ry <= ly {
+            *cursor = idx + subtree_count(w)
             return
         }
+        prof_skip_layers = prof_skip_layers + 1
+        let saved_x0 = bmp.clip_x0
+        let saved_y0 = bmp.clip_y0
+        let saved_x1 = bmp.clip_x1
+        let saved_y1 = bmp.clip_y1
+        bmp.clip_x0 = lx
+        bmp.clip_y0 = ly
+        bmp.clip_x1 = rx
+        bmp.clip_y1 = ry
+        paint_box(&mut * bmp, st, &rect, scale)
+        paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
+        let mut k: usize = 0
+        let m = w.children.len()
+        while k < m {
+            paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
+            k = k + 1
+        }
+        paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
+        paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
+        bmp.clip_x0 = saved_x0
+        bmp.clip_y0 = saved_y0
+        bmp.clip_x1 = saved_x1
+        bmp.clip_y1 = saved_y1
+        paint_ring(&mut * bmp, st, &rect, scale)
+        return
     }
     if st.clip || eff_opacity < 1.0f32 {
-        let bmp_rect = Rect::new(0.0f32, 0.0f32, bmp.width as f32, bmp.height as f32)
+        let bmp_rect = Rect::new(bmp.clip_x0 as f32, bmp.clip_y0 as f32, (bmp.clip_x1 - bmp.clip_x0) as f32, (bmp.clip_y1 - bmp.clip_y0) as f32)
         let mut lr = if st.clip { rect } else { subtree_bounds(w, tree, idx, scale, ox, oy) }
         lr = lr.intersect(&bmp_rect)
         let lx = lr.x.floor().max(0.0f32)
@@ -4602,8 +4763,7 @@ fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, curso
     }
 }
 
-/// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
-pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
+fn paint_widget_run(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32, clipped: bool, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
     let tw0 = monotonic_ms()
     prof_provider_calls = 0
     prof_provider_ms = 0
@@ -4613,11 +4773,26 @@ pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &
     prof_round_ms = 0
     prof_skip_layers = 0
     prof_slow_nodes = Vec::new()
+    bmp.reset_clip()
+    if clipped {
+        if !bmp.intersect_clip(cx0, cy0, cx1, cy1) {
+            return
+        }
+    }
     let mut cursor: usize = 0
     paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false)
+    if clipped {
+        let keep = bmp.intersect_clip(cx0, cy0, cx1, cy1)
+        if !keep {
+            return
+        }
+    } else {
+        bmp.reset_clip()
+    }
     let tn = monotonic_ms()
     let mut oc: usize = 0
     paint_control_overlays(&mut * bmp, root, tree, &mut oc, theme, scale)
+    bmp.reset_clip()
     let total = monotonic_ms() - tw0
     if total >= 100i64 {
         log("慢绘制明细 总" + to_string(total) + "ms 节点" + to_string((tn - tw0)) + "ms 叠加" + to_string((monotonic_ms() - tn)) + "ms | provider=" + to_string(prof_provider_calls) + "次/" + to_string(prof_provider_ms) + "ms layer=" + to_string(prof_layer_count) + "次/" + to_string(prof_layer_ms) + "ms/" + to_string(prof_layer_px) + "px 圆角=" + to_string(prof_round_ms) + "ms 跳过图层=" + to_string(prof_skip_layers) + "个")
@@ -4627,6 +4802,16 @@ pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &
             i = i + 1usize
         }
     }
+}
+
+/// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
+pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
+    paint_widget_run(&mut * bmp, root, tree, theme, scale, false, 0, 0, 0, 0)
+}
+
+/// 仅重绘位图物理裁剪矩形 `[cx0, cx1) × [cy0, cy1)` 内的像素（增量重绘用）。
+pub fn paint_widget_clipped(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32, cx0: i32, cy0: i32, cx1: i32, cy1: i32) {
+    paint_widget_run(&mut * bmp, root, tree, theme, scale, true, cx0, cy0, cx1, cy1)
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

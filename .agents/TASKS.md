@@ -94,6 +94,8 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 顶栏交通灯垂直居中 + lxui 交通灯布局 API：`lxpf_window_set_traffic_lights`/`_current` 保存布局并按未翻转标题栏坐标换算、窗口回调重应用；新增纯 lx `lxui::window_chrome`（默认 x=7/y=6/spacing=20、`center_traffic_lights`/`center_traffic_lights_at`、宿主 applier）；Linc 以顶栏中心 18 对齐折叠按钮；新增 `stage8_window_chrome` 示例与回归、`window_e2e` 断言；同步 README/设计稿 §7.189/§25/踩坑/PROGRESS 300 | wangmingfa | `feat/linc-traffic-light-layout` | 12-25 | `待回填` |
+| Linc 等宽 `i`/`l` 字形实心粗条修复：`glyph_scaled_cache` 键补 family/weight/italic（原只有码点+字号桶，UI SF Pro 字形被 SF Mono 复用），`clear_glyph_cache`/覆盖注册/淘汰同步失效预缩放条目，斜体不走预缩放快路径；interaction_check 新增 `check_mono_glyph_families` 像素回归，新增踩坑记录 `docs/pitfalls/linc-glyph-scaled-cache-family-v1.md`，同步 lxui README、设计稿 §7.190 与 PROGRESS 301 | wangmingfa | `fix/linc-glyph-i` | 12-25 | `cca36bc` |
 | Linc 每帧慢帧优化：`Bitmap` 裁剪矩形 + `paint_widget_clipped` 脏矩形局部重绘、`paint_node` 子树裁剪、`clip_direct` 裁剪直绘（消除侧栏 node#6 每帧离屏图层）；补齐 damage 的 look 哈希与覆盖层 ink；新增踩坑记录 `docs/pitfalls/linc-paint-partial-repaint-v1.md`，同步 lxui README、设计稿 §7.188、PROGRESS 299 | wangmingfa | `fix/linc-paint-opt` | 12-25 | `e5875e0` |
 | Linc 文字不可见热修：字形预缩放 alpha 截断为 0（正文消失），改 `(v + 0.5f32) as u8`；interaction_check 新增 `check_text_render_pixels` 强像素回归（双向验证） | wangmingfa | `fix/linc-text-invisible` | 12-25 | `7ef01a0` |
 | Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 293 | wangmingfa | `perf/linc-render-opt` | 12-25 | `be94b82` |
