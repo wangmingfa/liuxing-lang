@@ -128,8 +128,6 @@ pub struct Manifest {
     pub version: Option<Version>,
     /// `[package] kind`（可选；默认 Auto）
     pub kind: Kind,
-    /// `[package] gui`（可选；默认 false）：声明为 GUI 程序，`lx run` 不施加默认墙钟超时
-    pub gui: bool,
     /// `[lib] path`：依赖根文件，默认 `<目录>/lib.lx`
     pub lib_path: Option<String>,
     /// `[[bin]]` 列表（可以没有）
@@ -310,18 +308,6 @@ pub fn parse(text: &str, path: &str, dir: &str) -> Result<Manifest, ManifestErro
                                     "第 {} 行 `version` 不是语义化版本（要写成 `主.次.修订`，如 `0.3.1`）：{val}",
                                     lineno + 1
                                 ),
-                            ));
-                        }
-                    }
-                } else if key == "gui" {
-                    match val.as_str() {
-                        "true" => m.gui = true,
-                        "false" => m.gui = false,
-                        _ => {
-                            return Err(ManifestError::new(
-                                "LX0278",
-                                path,
-                                format!("第 {} 行 `gui` 只能是 true / false：{val}", lineno + 1),
                             ));
                         }
                     }
@@ -854,8 +840,6 @@ pub struct PkgNode {
     pub name: String,
     /// `[package] version`
     pub version: Option<Version>,
-    /// `[package] gui`：入口包是 GUI 程序时 `lx run` 不施加默认墙钟超时
-    pub gui: bool,
     /// 父包对本包提出的版本要求（原文）
     pub req: Option<String>,
     /// 父节点（入口包为 `None`），环检测与报错定位用
@@ -915,7 +899,6 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
         foreign: Vec::new(),
         name: String::new(),
         version: None,
-        gui: false,
         req: None,
         parent: None,
         git: None,
@@ -938,7 +921,6 @@ pub fn graph_of(root_dir: &str, deps: &[(&str, &str)]) -> PackageGraph {
             foreign: Vec::new(),
             name: String::new(),
             version: None,
-            gui: false,
             req: None,
             parent: Some(parent),
             git: None,
@@ -980,7 +962,6 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
         foreign: Vec::new(),
         name: String::new(),
         version: None,
-        gui: false,
         req: None,
         parent: None,
         git: None,
@@ -994,7 +975,6 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
             g.pkgs[i].name = man.name.clone();
         }
         g.pkgs[i].version = man.version;
-        g.pkgs[i].gui = man.gui;
         if i > 0 {
             g.pkgs[i].lib = man.lib_file(&pkg_dir);
         }
@@ -1065,7 +1045,6 @@ pub fn load_graph_with(entry_path: &str, locked: bool) -> Result<PackageGraph, M
                 foreign: Vec::new(),
                 name: String::new(),
                 version: None,
-                gui: false,
                 req: spec.req.as_ref().map(|r| r.text.clone()),
                 parent: Some(i),
                 git,
@@ -1212,23 +1191,6 @@ mod tests {
         assert_eq!(m.name, "app");
         assert_eq!(m.deps["json"].path().unwrap(), "/json");
         assert_eq!(m.deps["util"].path().unwrap(), "/opt/lx/util");
-    }
-
-    #[test]
-    fn parses_gui_flag() {
-        let m = parse(
-            "[package]\nname = \"app\"\ngui = true\n",
-            "/p/lx.toml",
-            "/p",
-        )
-        .unwrap();
-        assert!(m.gui);
-        let m = parse("[package]\ngui = false\n", "/p/lx.toml", "/p").unwrap();
-        assert!(!m.gui);
-        let m = parse("[package]\nname = \"app\"\n", "/p/lx.toml", "/p").unwrap();
-        assert!(!m.gui);
-        let e = parse("[package]\ngui = 1\n", "/p/lx.toml", "/p").unwrap_err();
-        assert!(e.msg.contains("gui"), "{}", e.msg);
     }
 
     #[test]
