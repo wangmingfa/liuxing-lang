@@ -66,6 +66,7 @@ cargo test -p lx --test lxui
 - **开关**：`LXUI_LOG=0|off|false|no` 关闭，`LXUI_LOG=1|on|true|yes` 强制开启；未设置时默认开启，但 `LX_RELEASE=1` 或 `LX_PROFILE=release` 时默认关闭（release 下需要 `LXUI_LOG=1` 才输出）。
 - **输出**：每行带 `[lxui] ` 前缀，由宿主通过 `lxui::log::set_log_sink(sink)` 注入（例如 linc 注入 `lxpf::log::log_stderr` 写 stderr）；未注入 sink 时为空操作，不影响只做布局/渲染的库调用方。
 - **打点**：`damage.lx::render_frame` 首帧开始/绘制完成/首帧完成，以及耗时 ≥ 100ms 的慢帧；`layout.lx::layout_widget_themed` 耗时 ≥ 100ms 的慢布局。业务侧可用 `lxui::log::log(msg)` 追加自己的里程碑，`log_slow(tag, start_ms, threshold_ms, detail)` 只在超阈值时输出。
+- **慢绘制明细**：`paint.lx::paint_widget` 在单帧耗时 ≥ 100ms 时输出 `慢绘制明细`（按需字形提供器调用次数/耗时、离屏图层次数/耗时/总像素、圆角裁剪耗时），并对 ≥ 20ms 的图层输出 `慢图层`（节点下标、Content 类别、分配/内容/合成三段耗时）、对 ≥ 20ms 的节点输出 `慢节点`（节点下标、Content 类别、尺寸、耗时，最多 16 条）；慢绘制明细另输出跳过的图层数。正常帧仅做整数自增，无日志输出。
 
 ### 退出与拦截
 

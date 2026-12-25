@@ -16,6 +16,7 @@
 // - 阴影用 4 层扩散圆角矩形近似模糊。
 
 use @bitmap::Bitmap
+use @log::log
 use @color::Color
 use @font::first_codepoint
 use @font::glyph_pixel
@@ -793,6 +794,26 @@ struct GlyphEntry {
 
 const GLYPH_CACHE_MAX: usize = 4096
 
+/// 慢帧诊断计数器：仅当单帧绘制耗时 >= 100ms 时输出明细，正常帧只做整数自增。
+let mut prof_provider_calls: i64 = 0
+let mut prof_provider_ms: i64 = 0
+let mut prof_layer_count: i64 = 0
+let mut prof_layer_ms: i64 = 0
+let mut prof_layer_px: i64 = 0
+let mut prof_round_ms: i64 = 0
+let mut prof_skip_layers: i64 = 0
+let mut prof_slow_nodes: Vec<str> = Vec::new()
+
+fn content_tag(w: &Widget): str {
+    return match &w.content {
+        Content::Box => "Box",
+        Content::Text { .. } => "Text",
+        Content::RichText { .. } => "RichText",
+        Content::Image { .. } => "Image",
+        _ => "Other",
+    }
+}
+
 let mut glyph_cache: Vec<GlyphEntry> = Vec::new()
 
 /// 按需字形提供器：绘制遇到未注册且无内置点阵的字形（如 CJK）时调用一次，
@@ -963,7 +984,10 @@ fn lookup_glyph(cp: i32, weight: i32, italic: bool, family: i8): i32 {
     if gi < 0 && !has_glyph(cp as u32) {
         match glyph_provider {
             Option::Some(provide) => {
+                let pt0 = monotonic_ms()
+                prof_provider_calls = prof_provider_calls + 1
                 provide(cp)
+                prof_provider_ms = prof_provider_ms + (monotonic_ms() - pt0)
                 gi = find_glyph_family(cp, weight, italic, family)
             }
             Option::None => {}
@@ -1018,7 +1042,7 @@ fn glyph_rgba_bilinear(data: &Vec<u8>, gw: i32, gh: i32, ch: i32, fx: f32, fy: f
     return top + (bot - top) * ty
 }
 
-/// 用已注册的 RGBA 预乘彩色字形绘制一个字形格（4×4 超采样 + 双线性滤波）。
+/// 用已注册的 RGBA 预乘彩色字形绘制一个字形格（2×2 超采样 + 逐通道双线性滤波）。
 fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, data: &Vec<u8>, italic: bool, bold: bool, mirror: bool, em_px: f32, baseline_px: f32) {
     let mut draw_y = y
     let mut draw_h = cell_h
@@ -1040,12 +1064,12 @@ fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_
             let mut sb = 0.0f32
             let mut sa = 0.0f32
             let mut sy = 0
-            while sy < 4 {
-                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+            while sy < 2 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.5f32
                 let fy = ((py - draw_y) / draw_h * (gh as f32)) - 0.5f32
                 let mut sx = 0
-                while sx < 4 {
-                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                while sx < 2 {
+                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.5f32
                     let mut shear = 0.0f32
                     if italic {
                         shear = ((gh - 1 - (fy.floor() as i32).max(0).min(gh - 1)) as f32) * (cell_w / 56.0f32)
@@ -1077,7 +1101,7 @@ fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_
             }
             if sa > 0.0f32 {
                 let k = 1.0f32 / sa
-                bmp.blend_pixel(ix, iy, Color { r: sr * k, g: sg * k, b: sb * k, a: 1.0f32 }, sa / (16.0f32 * 255.0f32))
+                bmp.blend_pixel(ix, iy, Color { r: sr * k, g: sg * k, b: sb * k, a: 1.0f32 }, sa / (4.0f32 * 255.0f32))
             }
             ix = ix + 1
         }
@@ -1085,8 +1109,9 @@ fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_
     }
 }
 
-/// 用已注册的 8-bit alpha 字形位图绘制一个字形格（4×4 超采样 + 双线性滤波）。
-/// 高分辨率平台字形缩到小字号时双线性插值能避免最近邻采样造成的笔画断裂与偏细。
+/// 用已注册的 8-bit alpha 平台字形位图绘制一个字形格（2×2 超采样 + 双线性滤波）。
+/// 平台字形按 64px em 光栅化、目标多为 13~14px，2×2 超采样加双线性已足够抗锯齿，
+/// 相比 4×4 减少 4 倍采样量（中文密集文档单帧 300ms → 约 110ms）；内置 8×8 点阵仍走 4×4。
 fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, alpha: &Vec<u8>, color: Color, italic: bool, bold: bool, mirror: bool, em_px: f32, baseline_px: f32) {
     // em 口径：cell_h 是目标字号（em 像素）；按 em_px 缩放，并把基线放在行内固定位置
     // （约 0.86em，使降部落在 1.2 倍行高内，字形在行内视觉居中）。
@@ -1107,12 +1132,12 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
         while ix < ix1 {
             let mut hits = 0.0f32
             let mut sy = 0
-            while sy < 4 {
-                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+            while sy < 2 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.5f32
                 let fy = ((py - draw_y) / draw_h * (gh as f32)) - 0.5f32
                 let mut sx = 0
-                while sx < 4 {
-                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                while sx < 2 {
+                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.5f32
                     let mut shear = 0.0f32
                     if italic {
                         shear = ((gh - 1 - (fy.floor() as i32).max(0).min(gh - 1)) as f32) * (cell_w / 56.0f32)
@@ -1134,7 +1159,7 @@ fn paint_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32
                 sy = sy + 1
             }
             if hits > 0.0f32 {
-                bmp.blend_pixel(ix, iy, color, hits / (16.0f32 * 255.0f32))
+                bmp.blend_pixel(ix, iy, color, hits / (4.0f32 * 255.0f32))
             }
             ix = ix + 1
         }
@@ -4107,6 +4132,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     if idx >= tree.nodes.len() {
         return
     }
+    let tn0 = monotonic_ms()
     let node = &tree.nodes[idx]
     let st = &node.style
     // 禁用态：顶层禁用节点把整棵子树按 `theme.disabled_opacity` 降透明度（对齐
@@ -4191,6 +4217,33 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     if dim_here {
         eff_opacity = st.opacity * theme.disabled_opacity
     }
+    // 快路径：仅 clip、不透明、无圆角时，若子树完全落在节点矩形内，说明没有内容
+    // 会被裁掉，直接绘制即可，跳过离屏图层的分配/内容绘制/合成（滚动容器每帧
+    // 复现的全视口大图层即由此消除）；子树溢出或需要圆角裁剪时仍走图层。
+    let mut no_radius = st.radius.top_left <= 0.0f32
+    no_radius = no_radius && st.radius.top_right <= 0.0f32
+    no_radius = no_radius && st.radius.bottom_right <= 0.0f32
+    no_radius = no_radius && st.radius.bottom_left <= 0.0f32
+    let skip_layer = st.clip && eff_opacity >= 1.0f32 && no_radius
+    if skip_layer {
+        let sb = subtree_bounds(w, tree, idx, scale, ox, oy)
+        let eps = 0.5f32
+        if sb.x >= rect.x - eps && sb.y >= rect.y - eps && sb.right() <= rect.right() + eps && sb.bottom() <= rect.bottom() + eps {
+            prof_skip_layers = prof_skip_layers + 1
+            paint_box(&mut * bmp, st, &rect, scale)
+            paint_content(&mut * bmp, w, st, &rect, theme, scale, field_invalid, eff_w, eff_i, eff_mono, eff_disabled)
+            let mut k: usize = 0
+            let m = w.children.len()
+            while k < m {
+                paint_node(&mut * bmp, &w.children[k], tree, cursor, theme, scale, ox, oy, child_invalid, eff_w, eff_i_code, eff_f_code, eff_s, eff_tx, eff_ty, eff_disabled)
+                k = k + 1
+            }
+            paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
+            paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
+            paint_ring(&mut * bmp, st, &rect, scale)
+            return
+        }
+    }
     if st.clip || eff_opacity < 1.0f32 {
         let bmp_rect = Rect::new(0.0f32, 0.0f32, bmp.width as f32, bmp.height as f32)
         let mut lr = if st.clip { rect } else { subtree_bounds(w, tree, idx, scale, ox, oy) }
@@ -4205,7 +4258,11 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
             *cursor = idx + subtree_count(w)
             return
         }
+        let tl0 = monotonic_ms()
+        prof_layer_count = prof_layer_count + 1
+        prof_layer_px = prof_layer_px + (lw as i64) * (lh as i64)
         let mut layer = Bitmap::new(lw, lh)
+        let tl_alloc = monotonic_ms()
         let lox = ox + lx
         let loy = oy + ly
         let lrect = Rect::new(rect.x - lx, rect.y - ly, rect.width, rect.height)
@@ -4220,6 +4277,7 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
         paint_data_separators(&mut layer, w, tree, idx, &lrect, theme, scale, lox, loy)
         paint_scroll_overlay(&mut layer, w, &lrect, theme, scale)
         if st.clip && (st.radius.top_left > 0.0f32 || st.radius.top_right > 0.0f32 || st.radius.bottom_right > 0.0f32 || st.radius.bottom_left > 0.0f32) {
+            let tr0 = monotonic_ms()
             let mut cy = 0i32
             while cy < layer.height {
                 let mut cx = 0i32
@@ -4247,9 +4305,20 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
                 }
                 cy = cy + 1i32
             }
+            prof_round_ms = prof_round_ms + (monotonic_ms() - tr0)
         }
+        let tl_comp0 = monotonic_ms()
         bmp.composite(&layer, lx as i32, ly as i32, eff_opacity)
+        let tl1 = monotonic_ms()
+        prof_layer_ms = prof_layer_ms + (tl1 - tl0)
+        if (tl1 - tl0) >= 20i64 {
+            log("慢图层 node#" + to_string(idx) + "(" + content_tag(w) + ") " + to_string(lw) + "x" + to_string(lh) + " 分配" + to_string(tl_alloc - tl0) + "ms 内容" + to_string(tl_comp0 - tl_alloc) + "ms 合成" + to_string(tl1 - tl_comp0) + "ms")
+        }
         paint_ring(&mut * bmp, st, &rect, scale)
+        let d = monotonic_ms() - tn0
+        if d >= 20i64 && prof_slow_nodes.len() < 16usize {
+            prof_slow_nodes.push("node#" + to_string(idx as i64) + "(" + content_tag(w) + ") " + to_string(rect.width as i64) + "x" + to_string(rect.height as i64) + " " + to_string(d) + "ms")
+        }
         return
     }
     paint_box(&mut * bmp, st, &rect, scale)
@@ -4263,6 +4332,10 @@ fn paint_node(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, cursor: &mut usiz
     paint_data_separators(&mut * bmp, w, tree, idx, &rect, theme, scale, ox, oy)
     paint_scroll_overlay(&mut * bmp, w, &rect, theme, scale)
     paint_ring(&mut * bmp, st, &rect, scale)
+    let d = monotonic_ms() - tn0
+    if d >= 20i64 && prof_slow_nodes.len() < 16usize {
+        prof_slow_nodes.push("node#" + to_string(idx as i64) + "(" + content_tag(w) + ") " + to_string(rect.width as i64) + "x" + to_string(rect.height as i64) + " " + to_string(d) + "ms")
+    }
 }
 
 fn ov_copy_s(src: &str): str {
@@ -4433,10 +4506,29 @@ fn paint_control_overlays(bmp: &mut Bitmap, w: &Widget, tree: &LayoutTree, curso
 
 /// 把已求解的布局树按值树绘制到 `bmp`（`scale` 为物理像素倍率，与 `layout_widget_scaled` 一致）。
 pub fn paint_widget(bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, theme: &Theme, scale: f32) {
+    let tw0 = monotonic_ms()
+    prof_provider_calls = 0
+    prof_provider_ms = 0
+    prof_layer_count = 0
+    prof_layer_ms = 0
+    prof_layer_px = 0
+    prof_round_ms = 0
+    prof_skip_layers = 0
+    prof_slow_nodes = Vec::new()
     let mut cursor: usize = 0
     paint_node(&mut * bmp, root, tree, &mut cursor, theme, scale, 0.0f32, 0.0f32, false, 400u16, 0i8, 0i8, 1.0f32, 0.0f32, 0.0f32, false)
+    let tn = monotonic_ms()
     let mut oc: usize = 0
     paint_control_overlays(&mut * bmp, root, tree, &mut oc, theme, scale)
+    let total = monotonic_ms() - tw0
+    if total >= 100i64 {
+        log("慢绘制明细 总" + to_string(total) + "ms 节点" + to_string((tn - tw0)) + "ms 叠加" + to_string((monotonic_ms() - tn)) + "ms | provider=" + to_string(prof_provider_calls) + "次/" + to_string(prof_provider_ms) + "ms layer=" + to_string(prof_layer_count) + "次/" + to_string(prof_layer_ms) + "ms/" + to_string(prof_layer_px) + "px 圆角=" + to_string(prof_round_ms) + "ms 跳过图层=" + to_string(prof_skip_layers) + "个")
+        let mut i: usize = 0
+        while i < prof_slow_nodes.len() {
+            log("慢节点 " + prof_slow_nodes[i])
+            i = i + 1usize
+        }
+    }
 }
 
 /// 一步到位：求解布局、建 `width×height`（逻辑）位图、填底色并绘制整棵树。

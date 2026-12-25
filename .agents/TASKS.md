@@ -94,6 +94,8 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 侧栏文件图标对齐 Winc：`fileicons.lx` 改为独立语义符号（git_branch/hash/info_letter/award/prompt/lock/cube/gear/braces 等）+ 语言彩色缩写（LX/RS/PY/JS/TS/GO/C/C++/C#/KT/SW/RB/TEX，`file_monogram_widget`）+ Winc 深浅成对配色；interaction_check 更新 `check_file_icons`；同步 linc README、Winc 设计稿 §20、PROGRESS 286 | wangmingfa | `fix/linc-file-icon-style` | 12-25 | `HASH` |
+| Linc 慢图层优化：lxui paint_node 新增 clip 图层快路径（子树不溢出则跳过离屏图层），消除侧栏/编辑区滚动容器每帧全视口图层；慢图层日志补节点信息；同步 lxui README、设计稿 §7.70 续二与 PROGRESS 288 | wangmingfa | `perf/linc-layer-skip` | 12-25 | `d702e2b` |
 | Linc 侧栏文件/文件夹图标：新增 `fileicons.lx` 映射常见文件到 `lxui::icons` 并配主题/语言色，文件夹折叠 `folder`/展开 `folder_open` 与行首 chevron 并存，`view.lx` 文件行绘制并对齐；`interaction_check` 新增 `check_file_icons`；同步 linc README、Winc 复刻设计稿 §19、PROGRESS 285 | wangmingfa | `feat/linc-file-icons` | 12-25 | `6ee46d3` |
 | Linc 窗口边缘有缩放光标却拖不动修复：`lxpf_route_window_chrome_event` 改用 `NSThemeFrame hitTest:` 判定内容区/窗口 chrome，缩放热区交回 AppKit；新增踩坑记录 `docs/pitfalls/linc-window-edge-resize-v1.md`，同步 lxpf README 与 PROGRESS 283 | wangmingfa | `fix/linc-window-edge-resize` | 12-25 | `52e1825` |
 | Linc 中文/emoji 密集文档慢帧优化：lxui 平台字形 4×4→2×2 超采样（单帧 300ms→约 110ms），新增慢绘制明细/慢图层/慢节点日志；同步 lxui README、设计稿 §7.70 续与 PROGRESS 284 | wangmingfa | `perf/linc-slow-frame` | 12-25 | `5dbc25a` |
