@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| benchmark 24 项相对 Rust/Go/MoonBit 全部压到 +10% 内（重点 json/parse、sort/shell、sort/radix、sort/heap、primes/sieve） | doubao-agent | `perf/bench-all-langs-10pct` | 12-25 | `crates/lx/src/codegen.rs`、`examples/bench/`、`docs/pitfalls/`、`.agents/TASKS.md` |
 
 
 

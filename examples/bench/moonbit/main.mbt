@@ -484,25 +484,23 @@ fn insertion_sort(xs : Array[Int64]) -> Unit {
 ///|
 fn sift_down(xs : Array[Int64], start : Int32, last : Int32) -> Unit {
   let mut root = start
+  let tmp = xs[root]
   while root * 2 + 1 <= last {
     let child = root * 2 + 1
-    let mut swap_idx = root
-    if xs[swap_idx] < xs[child] {
-      swap_idx = child
-    }
+    let mut swap_idx = child
     if child + 1 <= last {
-      if xs[swap_idx] < xs[child + 1] {
+      if xs[child] < xs[child + 1] {
         swap_idx = child + 1
       }
     }
-    if swap_idx == root {
-      return
+    if tmp < xs[swap_idx] {
+      xs[root] = xs[swap_idx]
+      root = swap_idx
+    } else {
+      break
     }
-    let tmp = xs[root]
-    xs[root] = xs[swap_idx]
-    xs[swap_idx] = tmp
-    root = swap_idx
   }
+  xs[root] = tmp
 }
 
 ///|

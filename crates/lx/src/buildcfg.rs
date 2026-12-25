@@ -7,8 +7,10 @@
 //! 3. `cache_key`：外部 C 产物缓存键 = 源文件 mtime + 编译器 + flags hash + target 三元组；
 //!    flag 变了键必变（MoonUI T233/T157 的坑：改 flag 没 clean，dead_strip 静默失效）。
 //!
-//! v1 只承诺 GCC/clang 方言（P6）；MSVC 后置。默认 BuildSpec 的参数与旧代码里写死的
-//! `-std=c99 <opt> -pthread` / `-pthread -lm` 完全等价——本模块先保证行为不变，
+//! v1 只承诺 GCC/clang 方言（P6）；MSVC 后置。默认 BuildSpec 的参数是
+//! `-std=c11 <opt> -pthread` / `-pthread -lm`：C 标准从 C99 升到 C11，是为了让
+//! clang 给「迭代次数未知」的循环带上 `llvm.loop.mustprogress`，使循环自动展开
+//! 生效（benchmark 优化实测，见 docs/pitfalls/benchmark性能优化-v2.md）；
 //! 阶段 1 接 extern 时才让真实 [[ffi]] 配置注入 sources/ldflags。
 
 use std::collections::hash_map::DefaultHasher;
@@ -131,7 +133,7 @@ impl BuildSpec {
         BuildSpec {
             cc: std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
             cflags: vec![
-                "-std=c99".to_string(),
+                "-std=c11".to_string(),
                 opt.to_string(),
                 "-pthread".to_string(),
             ],
@@ -269,7 +271,7 @@ mod tests {
         assert_eq!(
             spec.cflags,
             vec![
-                "-std=c99",
+                "-std=c11",
                 "-O1",
                 "-pthread",
                 "-Wall",

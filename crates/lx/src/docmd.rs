@@ -1127,7 +1127,7 @@ fn exec_block(b: &Block, path: &str, idx: usize, cfg: &dslcfg::DslConfig) -> Run
 
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let compiled = std::process::Command::new(&cc)
-        .args(["-std=c99", "-O1", "-o"])
+        .args(["-std=c11", "-O1", "-o"])
         .arg(&exe_path)
         .arg(&c_path)
         .output();

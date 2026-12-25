@@ -206,21 +206,21 @@ fn insertion_sort(xs: &mut [i64]) {
 
 fn sift_down(xs: &mut [i64], start: usize, last: usize) {
     let mut root = start;
+    let tmp = xs[root];
     while root * 2 + 1 <= last {
         let child = root * 2 + 1;
-        let mut swap_idx = root;
-        if xs[swap_idx] < xs[child] {
-            swap_idx = child;
-        }
-        if child + 1 <= last && xs[swap_idx] < xs[child + 1] {
+        let mut swap_idx = child;
+        if child + 1 <= last && xs[child] < xs[child + 1] {
             swap_idx = child + 1;
         }
-        if swap_idx == root {
-            return;
+        if tmp < xs[swap_idx] {
+            xs[root] = xs[swap_idx];
+            root = swap_idx;
+        } else {
+            break;
         }
-        xs.swap(root, swap_idx);
-        root = swap_idx;
     }
+    xs[root] = tmp;
 }
 
 fn heap_sort(xs: &mut [i64]) {

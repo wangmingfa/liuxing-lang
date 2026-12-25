@@ -469,8 +469,8 @@ impl Parser {
         }
         loop {
             let v = self.value()?
-            items.push(v)
             self.skip_ws()
+            items.push(v)
             if self.pos >= n {
                 return Result::Err(self.error("数组没有闭合"))
             }
@@ -520,8 +520,8 @@ impl Parser {
             }
             self.pos = self.pos + 1
             let v = self.value()?
-            items.push((key, v))
             self.skip_ws()
+            items.push((key, v))
             if self.pos >= n {
                 return Result::Err(self.error("对象没有闭合"))
             }

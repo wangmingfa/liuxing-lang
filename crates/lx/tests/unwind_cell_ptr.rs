@@ -20,7 +20,7 @@ fn repo_root() -> PathBuf {
 }
 
 /// `-O` 只认命令行最后一个：包一层 `cc "$@" -O<n>`，让 `lx` 自己那条
-/// `-std=c99 -O1 -pthread` 被后面的旗标盖掉。
+/// `-std=c11 -O1 -pthread` 被后面的旗标盖掉。
 #[cfg(unix)]
 fn cc_with_opt(opt: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;

@@ -174,21 +174,21 @@ func insertionSort(xs []int64) {
 
 func siftDown(xs []int64, start, last int) {
 	root := start
+	tmp := xs[root]
 	for root*2+1 <= last {
 		child := root*2 + 1
-		swapIdx := root
-		if xs[swapIdx] < xs[child] {
-			swapIdx = child
-		}
-		if child+1 <= last && xs[swapIdx] < xs[child+1] {
+		swapIdx := child
+		if child+1 <= last && xs[child] < xs[child+1] {
 			swapIdx = child + 1
 		}
-		if swapIdx == root {
-			return
+		if tmp < xs[swapIdx] {
+			xs[root] = xs[swapIdx]
+			root = swapIdx
+		} else {
+			break
 		}
-		xs[root], xs[swapIdx] = xs[swapIdx], xs[root]
-		root = swapIdx
 	}
+	xs[root] = tmp
 }
 
 func heapSort(xs []int64) {

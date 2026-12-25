@@ -21,5 +21,6 @@
 记录真实踩过的坑、性能优化手段、失败尝试和验证方法；与 `design/` 的设计决策、`tutorial/` 的教学内容分开。入口 [pitfalls/README.md](pitfalls/README.md)。
 
 - [benchmark性能优化-v1.md](pitfalls/benchmark性能优化-v1.md)：24 项四语 benchmark 相对 Rust 压到 10% 以内的根因、优化与失败尝试。
+- [benchmark性能优化-v2.md](pitfalls/benchmark性能优化-v2.md)：四语 24 项 benchmark 相对 Rust/Go/MoonBit 全部 ≤ +10% 的根因与验证（C11 循环展开、洞式下滤、提前摘根后缀分配门控）。
 
 `pitfalls/` 是实践记录，代码片段仅用于说明，不纳入教程/设计稿的 `--verify-output` 门禁。

@@ -2118,6 +2118,55 @@ fn temp_exe_file_name(stem: &str, pid: u32, windows: bool) -> String {
     if windows { format!("{base}.exe") } else { base }
 }
 
+/// 包入口的 `[[bin]]` 显示名：首字母大写，作为 `lx run` 临时可执行文件名，
+/// macOS Dock 标签就会显示应用名（如 `Linc`）而不是 `lx-<stem>-<pid>`。
+fn package_bin_display_name(path: &str) -> Option<String> {
+    let (root, _) = package_context(path)?;
+    let m = manifest::load_dir(&root).ok()?;
+    let norm = paths::normalize(path);
+    let b = m.bins.iter().find(|b| paths::normalize(&b.path) == norm)?;
+    let mut chars = b.name.chars();
+    let first = chars.next()?;
+    let mut name: String = first.to_uppercase().collect();
+    name.push_str(chars.as_str());
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// `lx run` 的临时可执行路径：包入口放进 `lx-run-<pid>/<应用名>`，避免同名并发撞车；
+/// 普通单文件保持 `lx-<stem>-<pid>`。
+fn run_temp_exe_path(path: &str, stem: &str) -> std::path::PathBuf {
+    if let Some(name) = package_bin_display_name(path) {
+        let dir = std::env::temp_dir().join(format!("lx-run-{}", std::process::id()));
+        note_temp_path(&dir);
+        let file = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name
+        };
+        let p = dir.join(file);
+        note_temp_path(&p);
+        let _ = std::fs::create_dir_all(&dir);
+        return p;
+    }
+    let p = std::env::temp_dir().join(temp_exe_file_name(stem, std::process::id(), cfg!(windows)));
+    note_temp_path(&p);
+    p
+}
+
+/// 删除临时可执行文件；包入口的 `lx-run-<pid>/` 目录空了也一并删掉。
+fn remove_temp_exe(p: &std::path::Path) {
+    let _ = std::fs::remove_file(p);
+    if let Some(parent) = p.parent() {
+        if parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("lx-run-"))
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
 /// 子进程被哪个信号终止（Unix）；正常退出或非 Unix 返回 `None`。
 fn exit_status_signal(status: &std::process::ExitStatus) -> Option<i32> {
     #[cfg(unix)]
@@ -2182,9 +2231,14 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
 /// 墙钟超时由 `LX_RUN_TIMEOUT` 指定（秒）：缺省 300，`0` 表示不限制，非法值退回
 /// 缺省并告警。到点杀掉子进程并返回 124（沿用 GNU timeout 的惯例），避免像
 /// `read_line()` 这类等到 EOF 的用例失控后长期占着磁盘与锁。
-fn run_exe(exe: &std::path::Path, prog_args: &[String]) -> u8 {
+fn run_exe(exe: &std::path::Path, prog_args: &[String], package_root: Option<&str>) -> u8 {
     let timeout = run_timeout();
-    let mut child = match std::process::Command::new(exe).args(prog_args).spawn() {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(prog_args);
+    if let Some(root) = package_root {
+        cmd.env("LX_PACKAGE_ROOT", root);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: 无法运行生成的可执行文件: {e}");
@@ -2252,7 +2306,7 @@ struct TempRunExe(std::path::PathBuf);
 
 impl Drop for TempRunExe {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        remove_temp_exe(&self.0);
     }
 }
 
@@ -2572,10 +2626,7 @@ fn build_split_files(
 
     let exe_path = if run {
         // 临时可执行文件在本机执行，后缀按宿主判（交叉目标只影响编译参数）。
-        let p =
-            std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
-        note_temp_path(&p);
-        p
+        run_temp_exe_path(path, &stem)
     } else {
         match &out {
             Some(p) => std::path::PathBuf::from(p),
@@ -2613,8 +2664,9 @@ fn build_split_files(
         // 守卫在作用域退出时删临时 exe；panic / 超时返回也覆盖到。显式删一次是
         // 幂等的，留着让正常路径立即清理，不必等到函数返回。
         let _guard = run.then(|| TempRunExe(exe_path.clone()));
-        let code = run_exe(&exe_path, prog_args);
-        let _ = std::fs::remove_file(&exe_path);
+        let root = package_context(path).map(|(r, _)| r);
+        let code = run_exe(&exe_path, prog_args, root.as_deref());
+        remove_temp_exe(&exe_path);
         return code;
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -2979,10 +3031,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     let exe_path = if run {
         // Windows 下 CreateProcess 拒绝执行无扩展名的文件；临时可执行在本机执行，
         // 后缀按宿主判（交叉目标只影响编译参数）。
-        let p =
-            std::env::temp_dir().join(temp_exe_file_name(&stem, std::process::id(), cfg!(windows)));
-        note_temp_path(&p);
-        p
+        run_temp_exe_path(path, &stem)
     } else {
         match &out {
             Some(p) => std::path::PathBuf::from(p),
@@ -3126,8 +3175,9 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
     if run {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
         let _guard = TempRunExe(exe_path.clone());
-        let code = run_exe(&exe_path, prog_args);
-        let _ = std::fs::remove_file(&exe_path);
+        let root = package_context(path).map(|(r, _)| r);
+        let code = run_exe(&exe_path, prog_args, root.as_deref());
+        remove_temp_exe(&exe_path);
         let _ = std::fs::remove_dir_all(&dir);
         code
     } else {
@@ -4827,7 +4877,7 @@ fn prepare_file(
         note_temp_path(&exe_path);
         let spec = current_build_spec(None);
         let status = std::process::Command::new(&spec.cc)
-            // cflags 默认 = [-std=c99, <opt>, -pthread]，与旧行为逐字等价；
+            // cflags 默认 = [-std=c11, <opt>, -pthread]，与旧行为逐字等价；
             // ldflags 必须排在源文件后，Windows 要靠 -lws2_32 解析运行库 Winsock 符号。
             .args(&spec.cflags)
             .arg("-o")
@@ -5081,7 +5131,7 @@ fn run_doc_test(
     }
     let spec = current_build_spec(None);
     let compiled = std::process::Command::new(&spec.cc)
-        // cflags 默认 = [-std=c99, <opt>, -pthread]，与 `#[test]` 那条路等价；
+        // cflags 默认 = [-std=c11, <opt>, -pthread]，与 `#[test]` 那条路等价；
         // ldflags 排在源文件后（Windows 需要 -lws2_32，Linux 需要 -lm/-ldl）。
         .args(&spec.cflags)
         .arg("-o")

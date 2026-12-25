@@ -737,6 +737,9 @@ pub struct Codegen {
     poll_slots: HashMap<String, usize>,
     methods: HashMap<(String, String), MethodSig>,
     generic_fns: HashMap<String, FnDecl>,
+    /// 所有同简单名定义都「不分配、不调用外部函数」的函数/方法名（见
+    /// `fn_is_pure_no_alloc`）；GC 活跃性收窄用它判断后缀里是否还可能分配。
+    pure_no_alloc_fns: std::collections::HashSet<String>,
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
     generic_methods: HashMap<(String, String), (Vec<String>, FnDecl)>,
@@ -1562,6 +1565,9 @@ struct GcLiveness {
     last_use: HashMap<String, usize>,
     unsafe_names: HashSet<String>,
     disable_all: bool,
+    /// 块内每条顶层语句之后是否还有「可能分配」的延续语句（下标 = 语句下标）。
+    /// 没有分配时提前摘根不会让任何对象在块结束前被回收，纯属热路径开销。
+    suffix_alloc: Vec<bool>,
     cur_stmt: Option<usize>,
     cands: Vec<GcReleaseCand>,
 }
@@ -1586,6 +1592,90 @@ impl GcLiveness {
 
     fn mark_unsafe(&mut self, name: &str) {
         self.unsafe_names.insert(name.to_string());
+    }
+}
+
+/// 表达式是否可能在正常求值路径上分配（保守：认不准一律 true）。
+/// 只用来决定「提前摘根有没有后续分配可受益」，宽松判定只影响优化，不影响语义。
+fn expr_may_alloc_cont(e: &Expr, pure: &std::collections::HashSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Char { .. }
+        | ExprKind::Byte { .. }
+        | ExprKind::Bool { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Path(_)
+        | ExprKind::SelfExpr => false,
+        ExprKind::Group(inner) => expr_may_alloc_cont(inner, pure),
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
+            expr_may_alloc_cont(expr, pure)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_may_alloc_cont(lhs, pure) || expr_may_alloc_cont(rhs, pure)
+        }
+        ExprKind::Field { base, .. } => expr_may_alloc_cont(base, pure),
+        ExprKind::Index { base, index } => {
+            expr_may_alloc_cont(base, pure) || expr_may_alloc_cont(index, pure)
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            expr_may_alloc_cont(base, pure)
+                || lo.as_deref().is_some_and(|x| expr_may_alloc_cont(x, pure))
+                || hi.as_deref().is_some_and(|x| expr_may_alloc_cont(x, pure))
+        }
+        ExprKind::Call { callee, args, .. } => {
+            // 纯标量 `.len()`、以及全定义都「不分配」的同名函数/方法不分配；
+            // 其余调用/方法调用保守算可能分配。
+            let (cname, recv_pure) = match &ast_unwrap_group(callee).kind {
+                ExprKind::Field { base, name } => {
+                    (Some(name.as_str()), !expr_may_alloc_cont(base, pure))
+                }
+                ExprKind::Path(p) => (p.last().map(|s| s.as_str()), true),
+                _ => (None, false),
+            };
+            let pure_call = recv_pure
+                && args.iter().all(|a| !expr_may_alloc_cont(a, pure))
+                && cname.is_some_and(|n| n == "len" && args.is_empty() || pure.contains(n));
+            !pure_call
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            expr_may_alloc_cont(cond, pure)
+                || block_may_alloc_cont(then_block, pure)
+                || else_
+                    .as_deref()
+                    .is_some_and(|x| expr_may_alloc_cont(x, pure))
+        }
+        ExprKind::Block(b) => block_may_alloc_cont(b, pure),
+        _ => true,
+    }
+}
+
+/// 块在「会继续执行下去」的路径上是否可能分配；`return`/`break`/`continue`
+/// 及其分支里的分配发生在离开本块时，不算延续分配。
+fn block_may_alloc_cont(b: &Block, pure: &std::collections::HashSet<String>) -> bool {
+    b.stmts.iter().any(|st| stmt_may_alloc_cont(st, pure))
+}
+
+fn stmt_may_alloc_cont(st: &Stmt, pure: &std::collections::HashSet<String>) -> bool {
+    match &st.kind {
+        StmtKind::Let { init, .. } => expr_may_alloc_cont(init, pure),
+        StmtKind::Assign { place, value, .. } => {
+            expr_may_alloc_cont(place, pure) || expr_may_alloc_cont(value, pure)
+        }
+        StmtKind::Expr { expr, .. } => expr_may_alloc_cont(expr, pure),
+        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => false,
+        StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
+        StmtKind::While { cond, body } => {
+            expr_may_alloc_cont(cond, pure) || block_may_alloc_cont(body, pure)
+        }
+        StmtKind::Loop(body) => block_may_alloc_cont(body, pure),
+        StmtKind::For { iter, body, .. } => {
+            expr_may_alloc_cont(iter, pure) || block_may_alloc_cont(body, pure)
+        }
     }
 }
 
@@ -2445,6 +2535,7 @@ fn generate_inner_full(
         poll_slots: HashMap::new(),
         methods: HashMap::new(),
         generic_fns: HashMap::new(),
+        pure_no_alloc_fns: std::collections::HashSet::new(),
         generic_structs: HashMap::new(),
         generic_enums: HashMap::new(),
         generic_methods: HashMap::new(),
@@ -5964,6 +6055,32 @@ impl Codegen {
     }
 
     fn collect(&mut self, prog: &Program) {
+        // 纯不分配函数名表：同简单名出现多处定义时必须全部纯才算数（保守）。
+        let mut pure_cnt: HashMap<String, (usize, usize)> = HashMap::new();
+        let note = |f: &FnDecl, cnt: &mut HashMap<String, (usize, usize)>| {
+            let simple = f.name.rsplit("::").next().unwrap_or(&f.name).to_string();
+            let e = cnt.entry(simple).or_insert((0, 0));
+            e.0 += 1;
+            if fn_is_pure_no_alloc(f) {
+                e.1 += 1;
+            }
+        };
+        for item in &prog.items {
+            match item {
+                Item::Fn(f) => note(f, &mut pure_cnt),
+                Item::Impl(b) => {
+                    for m in &b.methods {
+                        note(m, &mut pure_cnt);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.pure_no_alloc_fns = pure_cnt
+            .into_iter()
+            .filter(|(_, (total, pure))| *total > 0 && total == pure)
+            .map(|(name, _)| name)
+            .collect();
         // `[T; N]` 的 `N` 可能引用顶层常量（含声明在后面的），`cty_of` 一进来就要用到，
         // 所以先把常量初值登记齐。`prog` 此时已摊平改名，常量名与初值里的路径都是
         // mangle 后的单段绝对名，与 `constint` 的键口径一致。
@@ -28931,6 +29048,11 @@ static void __N___clear(__N__ *m) {
         if !live.active || live.disable_all {
             return;
         }
+        // 最后一次使用之后块内不再有会分配/触发 GC 的语句：提前摘根只会把
+        // 对象在块尾 scope_pop 前提前摘掉不到几条语句的时间，收益为零。
+        if !live.suffix_alloc.get(idx + 1).copied().unwrap_or(true) {
+            return;
+        }
         let mut slots = Vec::new();
         for c in &live.cands {
             if c.decl_idx < idx
@@ -32144,7 +32266,21 @@ static void __N___clear(__N__ *m) {
         self.gc_live.push(if frameless {
             GcLiveness::disabled()
         } else {
-            analyze_gc_liveness(b)
+            let mut live = analyze_gc_liveness(b);
+            // 后缀分配扫描：每条语句之后是否还有会分配（可能触发 GC）的延续语句。
+            // 没有的话提前摘根毫无回收收益，只在热路径上白白多一次
+            // lx_gc_root_release（扫根栈 + keepbuf）。
+            let n = b.stmts.len();
+            live.suffix_alloc = vec![false; n];
+            let mut any = false;
+            for i in (0..n).rev() {
+                let after = any;
+                live.suffix_alloc[i] = after;
+                if stmt_may_alloc_cont(&b.stmts[i], &self.pure_no_alloc_fns) {
+                    any = true;
+                }
+            }
+            live
         });
         // ③ §9 阶段 5：本层走不走「函数级单帧」。函数体默认走；被排除的生成区
         // （GNU 语句表达式内部：`goto` 不能跳进去）仍旧逐块压栈。
