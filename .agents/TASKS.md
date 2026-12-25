@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 窗口默认居中显示：`lxpf_window_create`（macOS）新增 `lxpf_center_window`，按屏幕 `visibleFrame` 把窗口 frame 居中（避开菜单栏/Dock，超大窗口贴左上角），lxui/Linc 默认居中；同步 lxpf/linc README、`window.lx` 注释、PROGRESS 267 | wangmingfa | `feat/window-center` | 12-25 | `4102014` |
 | Linc 点 Dock 图标立即回到前台（真正根因）：`lxpf` 事件循环把 `NSEventTypeAppKitDefined`(13)/`NSEventTypeSystemDefined`(14) 交回 `[NSApp sendEvent:]`，修复 `NSApp isActive`/keyWindow/mainWindow 不更新导致窗口等约 1 秒 reopen 才置前；调试日志改 opt-in `LXPF_DEBUG_LOG`；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v2.md` 与索引、PROGRESS 266 | wangmingfa | `fix/linc-dock-event-forward` | 12-25 | `a4bdb3b` |
 
 
