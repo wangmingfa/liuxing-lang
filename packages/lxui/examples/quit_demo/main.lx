@@ -1,0 +1,65 @@
+// lxui 退出状态机示例：默认退出、拦截回调、挂起确认/取消、退出前自定义动作与快捷键识别。
+// 运行方式（仓库根目录）：./target/debug/lx run packages/lxui/examples/quit_demo/main.lx
+
+use lxui::quit::is_quit_shortcut
+use lxui::quit::new_quit_state
+use lxui::quit::QUIT_KEY_F4_WIN
+use lxui::quit::QUIT_KEY_F4_X11
+use lxui::quit::QUIT_KEY_Q_MAC
+use lxui::quit::QUIT_MOD_ALT
+use lxui::quit::QUIT_MOD_CMD
+use lxui::quit::QUIT_MOD_CTRL
+use lxui::quit::QUIT_MOD_SHIFT
+
+let mut ON_QUIT_COUNT: i64 = 0
+
+fn count_on_quit() {
+    ON_QUIT_COUNT = ON_QUIT_COUNT + 1i64
+}
+
+fn allow_quit(): bool {
+    return true
+}
+
+fn deny_quit(): bool {
+    return false
+}
+
+fn main() {
+    // 快捷键识别：macOS Cmd+Q，Windows/Linux Alt+F4；额外 Shift/Ctrl 不命中。
+    let mac_q = is_quit_shortcut(QUIT_KEY_Q_MAC, QUIT_MOD_CMD)
+    let win_f4 = is_quit_shortcut(QUIT_KEY_F4_WIN, QUIT_MOD_ALT)
+    let x11_f4 = is_quit_shortcut(QUIT_KEY_F4_X11, QUIT_MOD_ALT)
+    let shift_q = is_quit_shortcut(QUIT_KEY_Q_MAC, QUIT_MOD_CMD | QUIT_MOD_SHIFT)
+    let ctrl_q = is_quit_shortcut(QUIT_KEY_Q_MAC, QUIT_MOD_CTRL)
+    let alt_q = is_quit_shortcut(QUIT_KEY_Q_MAC, QUIT_MOD_ALT)
+    let cmd_alt_f4 = is_quit_shortcut(QUIT_KEY_F4_WIN, QUIT_MOD_ALT | QUIT_MOD_CMD)
+    println(`shortcut=${mac_q},${win_f4},${x11_f4},${shift_q},${ctrl_q},${alt_q},${cmd_alt_f4}`)
+
+    // 默认：没有拦截时直接允许退出，并执行 on_quit 动作。
+    let mut s = new_quit_state()
+    s.set_on_quit(count_on_quit)
+    let allowed0 = s.request()
+    println(`default=${allowed0},requests=${s.requests()},allowed=${s.allowed()},on_quit=${ON_QUIT_COUNT}`)
+
+    // 回调拦截：返回 false 取消退出；返回 true 允许退出。
+    s.set_handler(deny_quit)
+    let allowed1 = s.request()
+    println(`deny=${allowed1},pending=${s.pending()},cancels=${s.cancels()}`)
+    s.set_handler(allow_quit)
+    let allowed2 = s.request()
+    println(`allow=${allowed2},allowed_state=${s.allowed()},on_quit=${ON_QUIT_COUNT}`)
+
+    // 挂起式拦截：request() 只挂起，由宿主 confirm()/cancel() 决定。
+    let mut p = new_quit_state()
+    p.set_intercept(true)
+    p.set_on_quit(count_on_quit)
+    let r1 = p.request()
+    let p1 = p.pending()
+    p.confirm()
+    println(`intercept=${r1},pending=${p1},confirmed=${p.allowed()},pending_after=${p.pending()},on_quit=${ON_QUIT_COUNT}`)
+    let r2 = p.request()
+    p.cancel()
+    println(`cancel=${r2},allowed=${p.allowed()},cancels=${p.cancels()}`)
+    println("quit_demo=ok")
+}

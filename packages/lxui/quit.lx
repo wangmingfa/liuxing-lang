@@ -1,0 +1,168 @@
+// 应用退出（quit）状态机：默认允许退出，支持拦截退出请求并在退出前执行自定义操作。
+//
+// 宿主（如 linc）在事件循环中把平台退出请求交给 `QuitState::request`：
+// - 平台退出请求来源：macOS Cmd+Q、Windows Alt+F4、关闭窗口（红叉）、Dock/系统退出；
+// - 默认没有拦截时 `request()` 返回 true，宿主直接退出事件循环；
+// - `set_handler` 安装回调（返回 true 允许退出、false 取消退出），可在回调里做自定义操作；
+// - `set_intercept(true)` 开启拦截后 `request()` 只挂起请求，宿主稍后调用 `confirm()`/`cancel()`；
+// - `set_on_quit` 安装退出时执行的动作（仅在确认退出时调用一次）。
+
+/// macOS Cmd+Q 的虚拟键码（NSEvent keyCode 12）。
+pub const QUIT_KEY_Q_MAC: i32 = 12
+/// Windows F4 的虚拟键码（VK_F4 = 0x73）。
+pub const QUIT_KEY_F4_WIN: i32 = 115
+/// X11/Linux F4 的键码。
+pub const QUIT_KEY_F4_X11: i32 = 70
+
+/// 与 `lxpf::input::MOD_*` 对齐的修饰键位。
+pub const QUIT_MOD_SHIFT: i32 = 1
+pub const QUIT_MOD_CTRL: i32 = 2
+pub const QUIT_MOD_ALT: i32 = 4
+pub const QUIT_MOD_CMD: i32 = 8
+
+/// 判断按键是否为默认退出快捷键：macOS 为 Cmd+Q，Windows 为 Alt+F4（Linux 也接受 Alt+F4）。
+/// 仅当没有额外 Shift/Ctrl 修饰时命中，避免抢占 Cmd+Shift+Q 等组合键。
+pub fn is_quit_shortcut(key_code: i32, modifiers: i32): bool {
+    let extra = modifiers & (QUIT_MOD_SHIFT | QUIT_MOD_CTRL)
+    if extra != 0 {
+        return false
+    }
+    if (modifiers & QUIT_MOD_CMD) != 0 && (modifiers & QUIT_MOD_ALT) == 0 && key_code == QUIT_KEY_Q_MAC {
+        return true
+    }
+    if (modifiers & QUIT_MOD_ALT) != 0 && (modifiers & QUIT_MOD_CMD) == 0 {
+        if key_code == QUIT_KEY_F4_WIN || key_code == QUIT_KEY_F4_X11 {
+            return true
+        }
+    }
+    return false
+}
+
+/// 退出请求状态：默认允许退出；可选拦截回调与退出动作。
+pub struct QuitState {
+    intercept: bool,
+    pending: bool,
+    allowed: bool,
+    requests: i64,
+    cancels: i64,
+    handler: Option<fn(): bool>,
+    on_quit: Option<fn()>,
+}
+
+/// 新建退出状态：默认不拦截，收到请求即允许退出。
+pub fn new_quit_state(): QuitState {
+    return QuitState {
+        intercept: false,
+        pending: false,
+        allowed: false,
+        requests: 0i64,
+        cancels: 0i64,
+        handler: Option::None,
+        on_quit: Option::None,
+    }
+}
+
+impl QuitState {
+    /// 安装拦截回调：返回 true 允许退出，false 取消退出。回调内可执行自定义操作。
+    fn set_handler(&mut self, handler: fn(): bool) {
+        self.handler = Option::Some(handler)
+    }
+
+    /// 移除拦截回调（恢复默认允许退出）。
+    fn clear_handler(&mut self) {
+        self.handler = Option::None
+    }
+
+    /// 安装退出时执行的自定义动作（仅在确认退出时调用一次）。
+    fn set_on_quit(&mut self, action: fn()) {
+        self.on_quit = Option::Some(action)
+    }
+
+    /// 移除退出动作。
+    fn clear_on_quit(&mut self) {
+        self.on_quit = Option::None
+    }
+
+    /// 开启/关闭挂起式拦截：开启后 `request()` 只挂起请求，由宿主 `confirm()`/`cancel()`。
+    fn set_intercept(&mut self, on: bool) {
+        self.intercept = on
+    }
+
+    /// 处理一次退出请求（Cmd+Q/Alt+F4/关闭窗口/系统退出）。
+    /// 返回 true 表示现在可以退出应用；false 表示请求被拦截/挂起，应用继续运行。
+    fn request(&mut self): bool {
+        self.requests = self.requests + 1i64
+        if self.intercept {
+            self.pending = true
+            self.allowed = false
+            return false
+        }
+        match self.handler {
+            Option::Some(h) => {
+                if h() {
+                    self.pending = false
+                    self.allowed = true
+                    self.run_on_quit()
+                    return true
+                }
+                self.pending = false
+                self.allowed = false
+                self.cancels = self.cancels + 1i64
+                return false
+            },
+            Option::None => {
+                self.pending = false
+                self.allowed = true
+                self.run_on_quit()
+                return true
+            },
+        }
+    }
+
+    /// 确认挂起的退出请求：执行退出动作并允许退出。
+    fn confirm(&mut self) {
+        if self.pending {
+            self.pending = false
+            self.allowed = true
+            self.run_on_quit()
+        }
+    }
+
+    /// 取消挂起的退出请求：应用继续运行。
+    fn cancel(&mut self) {
+        if self.pending {
+            self.pending = false
+            self.allowed = false
+            self.cancels = self.cancels + 1i64
+        }
+    }
+
+    fn run_on_quit(&mut self) {
+        match self.on_quit {
+            Option::Some(f) => {
+                f()
+            },
+            Option::None => {},
+        }
+    }
+
+    /// 是否有挂起等待确认的退出请求。
+    fn pending(&self): bool {
+        return self.pending
+    }
+
+    /// 最近一次请求是否已允许退出。
+    fn allowed(&self): bool {
+        return self.allowed
+    }
+
+    /// 累计收到的退出请求次数。
+    fn requests(&self): i64 {
+        return self.requests
+    }
+
+    /// 累计被取消/拦截的次数。
+    fn cancels(&self): i64 {
+        return self.cancels
+    }
+}
