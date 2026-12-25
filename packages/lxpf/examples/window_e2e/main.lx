@@ -38,6 +38,9 @@ fn main() {
 
     let w = window_create(title = "window_e2e", width = 96, height = 64)
     check(w != null, "window created")
+    let traffic = lxpf::window::window_set_traffic_lights(w, 7.0f32, 10.0f32, 20.0f32)
+    let current = lxpf::window::window_set_traffic_lights_current(7.0f32, 10.0f32, 20.0f32)
+    let traffic_null = lxpf::window::window_set_traffic_lights(null, 7.0f32, 10.0f32, 20.0f32)
     let cleared = clear_frame(w, 0, 0, 0)
     let presented = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 4)
     let null_win = present_frame_rgba(null, &bmp.pixels[..], 96, 64, 96 * 4)
@@ -46,12 +49,15 @@ fn main() {
     let short_buf = present_frame_rgba(w, &short[..], 96, 64, 96 * 4)
     let bad_stride = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 2)
     let destroyed = window_destroy(w)
+    let current_after = lxpf::window::window_set_traffic_lights_current(7.0f32, 10.0f32, 20.0f32)
 
+    check(traffic_null == -1, "null window traffic rejected")
+    check(current_after == -1, "no main window after destroy")
     check(cleared == 0, "clear frame")
     check(null_win == -1, "null window rejected")
     check(short_buf == -1, "short buffer rejected")
     check(bad_stride == -1, "bad stride rejected")
     check(destroyed == 0, "window destroyed")
-    println(`present=${presented} invalid=-1,-1,-1 cleared=${cleared} destroyed=${destroyed}`)
+    println(`present=${presented} traffic=${traffic} current=${current} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 cleared=${cleared} destroyed=${destroyed}`)
     println("window_e2e=ok")
 }

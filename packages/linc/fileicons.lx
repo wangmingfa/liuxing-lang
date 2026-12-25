@@ -1,9 +1,15 @@
-// 侧栏文件树图标映射：按文件名/扩展名选择 lxui 内置矢量图标与配色，
-// 文件夹区分展开（folder_open）与折叠（folder）两种图标。
+// 侧栏文件树图标映射：对齐 Winc 文件树风格与配色。
+//
+// Winc 使用 cpui-icons（与 lxui 内置图标同一套 Apache-2.0 图标库）：
+//   - 大部分类型用独立语义符号（git_branch / hash / prompt / lock / cube / gear / award /
+//     info_letter / key / angle_brackets 等），不给每个文件套纸页外框，避免一列文件全是相同灰框；
+//   - 主流语言在 16px 图标位里画 2~3 字母缩写（LX/RS/PY/JS/TS/GO/C/C++/C#/KT/SW/RB/TEX 等），
+//     这里同样用彩色缩写文字渲染；
+//   - 配色取 Winc 深/浅主题成对调色板。
 
 use lxui::color::Color
-use lxui::theme::Theme
 use lxui::icons::has_icon
+use lxui::theme::Theme
 
 /// 图标名是否存在于 lxui 内置图标表（供回归测试与回退校验）。
 pub fn has_file_icon(name: str): bool {
@@ -18,147 +24,667 @@ pub fn folder_icon_name(expanded: bool): str {
     return "folder"
 }
 
-/// 常见文件名/扩展名 → lxui 内置图标名；未识别回退 `file`。
-pub fn file_icon_name(name: str): str {
-    let n = name.to_lower()
-    // 精确文件名优先（避免 .gitignore 被当成扩展名、README.md 走通用 markdown）。
-    if n == "readme" || n.starts_with("readme.") {
-        return "file_info"
-    }
-    if n == "license" || n == "license.md" || n == "license.txt" || n.starts_with("license.") || n == "copying" {
-        return "file_license"
-    }
-    if n == ".gitignore" || n == ".gitattributes" || n == ".gitmodules" || n == ".gitkeep" {
-        return "file_git"
-    }
-    if n == ".env" || n.starts_with(".env.") {
-        return "file_key"
-    }
-    if n == "dockerfile" || n.starts_with("dockerfile.") || n == ".dockerignore" || n.starts_with("docker-compose") {
-        return "file_docker"
-    }
-    if n == "makefile" || n == "justfile" || n == "cmakelists.txt" {
-        return "file_config"
-    }
-    if n == "cargo.toml" || n == "package.json" || n == "pyproject.toml" || n == "go.mod" {
-        return "file_package"
-    }
-    if n == "cargo.lock" || n == "package-lock.json" || n == "yarn.lock" || n == "pnpm-lock.yaml" || n == "lx.lock" || n.ends_with(".lock") {
-        return "file_lock"
-    }
-    // 扩展名（按从特殊到一般判断）。
-    if n.ends_with(".md") || n.ends_with(".markdown") || n.ends_with(".mdx") {
-        return "file_markdown"
-    }
-    if n.ends_with(".json") || n.ends_with(".jsonc") {
-        // package.json 已在上方按项目清单处理；lock 文件也优先走锁图标。
-        return "file_json"
-    }
-    if n.ends_with(".toml") || n.ends_with(".yaml") || n.ends_with(".yml") || n.ends_with(".ini") || n.ends_with(".cfg") || n.ends_with(".conf") || n.ends_with(".properties") {
-        return "file_config"
-    }
-    if n.ends_with(".sh") || n.ends_with(".bash") || n.ends_with(".zsh") || n.ends_with(".fish") || n.ends_with(".ps1") {
-        return "file_shell"
-    }
-    if n.ends_with(".txt") || n.ends_with(".log") || n.ends_with(".rst") {
-        return "file_text"
-    }
-    if n.ends_with(".pdf") {
-        return "file_binary"
-    }
-    if n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".gif") || n.ends_with(".webp") || n.ends_with(".svg") || n.ends_with(".bmp") || n.ends_with(".ico") || n.ends_with(".tiff") {
-        return "file_image"
-    }
-    if n.ends_with(".zip") || n.ends_with(".tar") || n.ends_with(".gz") || n.ends_with(".tgz") || n.ends_with(".bz2") || n.ends_with(".xz") || n.ends_with(".7z") || n.ends_with(".rar") {
-        return "file_archive"
-    }
-    if n.ends_with(".ttf") || n.ends_with(".otf") || n.ends_with(".woff") || n.ends_with(".woff2") {
-        return "file_font"
-    }
-    if n.ends_with(".mp3") || n.ends_with(".wav") || n.ends_with(".flac") || n.ends_with(".m4a") || n.ends_with(".ogg") {
-        return "file_audio"
-    }
-    if n.ends_with(".mp4") || n.ends_with(".mov") || n.ends_with(".mkv") || n.ends_with(".webm") || n.ends_with(".avi") {
-        return "file_video"
-    }
-    if n.ends_with(".csv") || n.ends_with(".tsv") || n.ends_with(".xml") || n.ends_with(".proto") || n.ends_with(".graphql") {
-        return "file_data"
-    }
-    if n.ends_with(".diff") || n.ends_with(".patch") {
-        return "file_diff"
-    }
-    if n.ends_with(".lx") || n.ends_with(".rs") || n.ends_with(".py") || n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".cjs") || n.ends_with(".jsx") || n.ends_with(".ts") || n.ends_with(".tsx") || n.ends_with(".vue") || n.ends_with(".svelte") || n.ends_with(".c") || n.ends_with(".h") || n.ends_with(".cc") || n.ends_with(".cpp") || n.ends_with(".hpp") || n.ends_with(".go") || n.ends_with(".java") || n.ends_with(".kt") || n.ends_with(".swift") || n.ends_with(".rb") || n.ends_with(".php") || n.ends_with(".lua") || n.ends_with(".sql") || n.ends_with(".html") || n.ends_with(".htm") || n.ends_with(".css") || n.ends_with(".scss") || n.ends_with(".less") {
-        return "file_code"
-    }
-    if n.ends_with(".test") {
-        return "file_test"
-    }
-    return "file"
+/// 文件夹图标配色：对齐 Winc 的次要文字色（折叠/展开同色）。
+pub fn folder_icon_color(theme: &Theme): Color {
+    return theme.muted_foreground
 }
 
-/// 文件图标配色；未识别用次要前景色，各类别尽量用主题语义色，保证亮/暗主题都清晰。
-pub fn file_icon_color(name: str, theme: &Theme): Color {
+fn ext_of(n: str): str {
+    match n.rsplit_once(".") {
+        Option::Some(pair) => { return pair.1 },
+        Option::None => { return "" },
+    }
+}
+
+fn is_package_manifest(n: str): str {
+    if n == "package.json" {
+        return "package_npm"
+    }
+    if n == "cargo.toml" {
+        return "package_rust"
+    }
+    if n == "go.mod" || n == "go.work" {
+        return "package_go"
+    }
+    if n == "pyproject.toml" || n == "setup.py" || n == "setup.cfg" || n == "pipfile" || n == "constraints.txt" || n == "requirements.txt" || n == "requirements-dev.txt" || n == "requirements.in" {
+        return "package_py"
+    }
+    if n == "package.swift" || n == "cartfile" {
+        return "package_swift"
+    }
+    if n == "build.zig.zon" || n == "shard.yml" {
+        return "package_yellow"
+    }
+    if n == "composer.json" || n == "gemfile" || n == "podfile" || n == "pubspec.yaml" || n == "mix.exs" || n == "rebar.config" || n == "dune-project" || n == "build.sbt" || n == "build.gradle" || n == "build.gradle.kts" || n == "settings.gradle" || n == "settings.gradle.kts" || n == "pom.xml" {
+        return "package_purple"
+    }
+    if n == "project.toml" {
+        return "package_py"
+    }
+    return ""
+}
+
+fn is_lockfile(n: str): bool {
+    if n == "package-lock.json" || n == "npm-shrinkwrap.json" || n == "pnpm-lock.yaml" || n == "yarn.lock" || n == "bun.lockb" || n == "bun.lock" || n == "deno.lock" || n == "cargo.lock" || n == "poetry.lock" || n == "pdm.lock" || n == "pipfile.lock" || n == "pixi.lock" || n == "composer.lock" || n == "gemfile.lock" || n == "podfile.lock" || n == "package.resolved" || n == "cartfile.resolved" || n == "pubspec.lock" || n == "mix.lock" || n == "rebar.lock" || n == "shard.lock" || n == "go.sum" || n == "go.work.sum" || n == "flake.lock" || n == "uv.lock" || n == "gradle.lockfile" || n == "packages.lock.json" || n == "conan.lock" || n == "manifest.toml" || n == ".terraform.lock.hcl" || n == "lx.lock" {
+        return true
+    }
+    if n.ends_with(".lock") || n.ends_with(".lockb") {
+        return true
+    }
+    return false
+}
+
+fn is_build_script(n: str): bool {
+    if n == "makefile" || n == "gnumakefile" || n == "justfile" || n == "rakefile" || n == "vagrantfile" || n == "brewfile" || n == "procfile" || n == "jenkinsfile" || n == "cmakelists.txt" || n == "meson.build" || n == "meson_options.txt" || n == "build" || n == "build.bazel" || n == "workspace" || n == "workspace.bazel" || n == "module.bazel" || n == "buck" || n == "sconstruct" || n == "sconscript" || n == "dune" || n == "configure" || n == "gradlew" || n == "mvnw" || n == "tiltfile" || n == "earthfile" {
+        return true
+    }
+    return false
+}
+
+fn is_tool_version_file(n: str): bool {
+    if n == ".python-version" || n == ".node-version" || n == ".ruby-version" || n == ".java-version" || n == ".go-version" || n == ".terraform-version" || n == ".tool-versions" || n == "rust-toolchain" || n == "rust-toolchain.toml" {
+        return true
+    }
+    return false
+}
+
+/// 文件名/扩展名 → 图标类别记号；空串表示未识别。
+fn classify_by_extension(ext: str): str {
+    // 代码语言（Winc 给常见语言画字母缩写，其余画尖括号）。
+    if ext == "lx" {
+        return "lx"
+    }
+    if ext == "py" || ext == "pyi" || ext == "pyw" || ext == "pyx" || ext == "ipynb" {
+        return "py"
+    }
+    if ext == "rs" {
+        return "rs"
+    }
+    if ext == "js" || ext == "mjs" || ext == "cjs" {
+        return "js"
+    }
+    if ext == "jsx" {
+        return "jsx"
+    }
+    if ext == "ts" || ext == "mts" || ext == "cts" {
+        return "ts"
+    }
+    if ext == "tsx" {
+        return "tsx"
+    }
+    if ext == "ets" {
+        return "ets"
+    }
+    if ext == "wxs" {
+        return "js"
+    }
+    if ext == "go" {
+        return "go"
+    }
+    if ext == "java" {
+        return "java"
+    }
+    if ext == "kt" || ext == "kts" {
+        return "kt"
+    }
+    if ext == "swift" {
+        return "swift"
+    }
+    if ext == "c" || ext == "h" {
+        return "c"
+    }
+    if ext == "c3" || ext == "c3i" {
+        return "c3"
+    }
+    if ext == "cpp" || ext == "cc" || ext == "hpp" || ext == "cxx" || ext == "hh" || ext == "hxx" || ext == "ino" || ext == "cu" {
+        return "cpp"
+    }
+    if ext == "cs" || ext == "csx" {
+        return "cs"
+    }
+    if ext == "rb" || ext == "erb" || ext == "rake" || ext == "gemspec" {
+        return "rb"
+    }
+    if ext == "zig" {
+        return "zig"
+    }
+    if ext == "tex" || ext == "ltx" || ext == "sty" || ext == "cls" || ext == "dtx" {
+        return "tex"
+    }
+    if ext == "m" || ext == "mm" || ext == "scala" || ext == "sc" || ext == "groovy" || ext == "gradle" || ext == "fs" || ext == "fsx" || ext == "vb" {
+        return "code"
+    }
+    if ext == "html" || ext == "htm" || ext == "xhtml" || ext == "vue" || ext == "svelte" || ext == "astro" || ext == "wxml" || ext == "hbs" || ext == "handlebars" || ext == "mustache" || ext == "ejs" || ext == "pug" || ext == "jade" || ext == "njk" || ext == "nunjucks" || ext == "liquid" || ext == "twig" || ext == "j2" || ext == "jinja" || ext == "jinja2" || ext == "haml" || ext == "slim" || ext == "tmpl" || ext == "tpl" || ext == "gohtml" || ext == "cshtml" || ext == "razor" {
+        return "code_orange"
+    }
+    if ext == "xml" || ext == "xsd" || ext == "xsl" || ext == "xslt" || ext == "plist" || ext == "props" || ext == "targets" || ext == "xib" || ext == "storyboard" || ext == "wsdl" || ext == "xaml" || ext == "axaml" || ext == "rss" || ext == "atom" || ext == "kml" || ext == "gpx" || ext == "manifest" || ext == "xcscheme" || ext == "xcworkspacedata" {
+        return "code_orange"
+    }
+    if ext == "sln" || ext == "csproj" || ext == "fsproj" || ext == "vbproj" || ext == "nuspec" {
+        return "package_purple"
+    }
+    if ext == "pbxproj" || ext == "podspec" {
+        return "package_swift"
+    }
+    if ext == "cabal" || ext == "opam" || ext == "nimble" {
+        return "package_purple"
+    }
+    if ext == "css" || ext == "scss" || ext == "less" || ext == "sass" || ext == "styl" || ext == "pcss" || ext == "wxss" {
+        return "code_blue"
+    }
+    if ext == "sql" || ext == "psql" || ext == "mysql" || ext == "pgsql" {
+        return "database"
+    }
+    if ext == "prisma" || ext == "graphql" || ext == "gql" {
+        return "code_pink"
+    }
+    if ext == "php" || ext == "phtml" {
+        return "code_purple"
+    }
+    if ext == "lua" || ext == "luau" {
+        return "code_blue"
+    }
+    if ext == "dart" || ext == "r" || ext == "rmd" || ext == "jl" {
+        return "code_blue"
+    }
+    if ext == "ex" || ext == "exs" || ext == "heex" || ext == "erl" || ext == "hrl" || ext == "gleam" || ext == "hs" || ext == "lhs" || ext == "elm" || ext == "purs" || ext == "ml" || ext == "mli" || ext == "re" || ext == "res" || ext == "tf" || ext == "tfvars" || ext == "hcl" || ext == "nix" || ext == "dhall" || ext == "bicep" {
+        return "code_purple"
+    }
+    if ext == "clj" || ext == "cljs" || ext == "cljc" || ext == "edn" || ext == "lisp" || ext == "el" || ext == "scm" || ext == "rkt" || ext == "vim" || ext == "vimrc" || ext == "ada" || ext == "adb" || ext == "ads" {
+        return "code_green"
+    }
+    if ext == "jai" || ext == "nim" || ext == "odin" || ext == "d" || ext == "di" || ext == "cj" || ext == "pas" || ext == "pp" || ext == "dpr" || ext == "lpr" || ext == "cr" || ext == "coffee" || ext == "litcoffee" {
+        return "code_yellow"
+    }
+    if ext == "pl" || ext == "pm" || ext == "tcl" || ext == "awk" || ext == "sed" || ext == "f" || ext == "for" || ext == "f77" || ext == "f90" || ext == "f95" || ext == "f03" || ext == "f08" || ext == "cob" || ext == "cbl" || ext == "cpy" {
+        return "code_blue"
+    }
+    if ext == "proto" || ext == "thrift" || ext == "capnp" || ext == "fbs" || ext == "wgsl" || ext == "glsl" || ext == "hlsl" || ext == "metal" || ext == "frag" || ext == "vert" || ext == "shader" || ext == "gd" || ext == "gdshader" || ext == "v" || ext == "vh" || ext == "sv" || ext == "svh" || ext == "vhd" || ext == "vhdl" || ext == "dts" || ext == "dtsi" || ext == "mmd" || ext == "mermaid" || ext == "puml" || ext == "plantuml" || ext == "dot" || ext == "gv" || ext == "d2" {
+        return "code_teal"
+    }
+    if ext == "asm" || ext == "s" || ext == "sol" || ext == "move" || ext == "cairo" {
+        return "code_grey"
+    }
+    if ext == "hx" || ext == "nv" || ext == "nvm" || ext == "nvc" {
+        return "code_orange"
+    }
+
+    // 脚本。
+    if ext == "sh" || ext == "bash" || ext == "zsh" || ext == "fish" || ext == "ksh" || ext == "csh" || ext == "bashrc" || ext == "zshrc" || ext == "profile" || ext == "bash_profile" || ext == "zprofile" || ext == "envrc" || ext == "mk" || ext == "mak" || ext == "cmake" || ext == "just" || ext == "nu" {
+        return "shell"
+    }
+    if ext == "ps1" || ext == "psm1" || ext == "psd1" || ext == "bat" || ext == "cmd" || ext == "vbs" || ext == "vbe" || ext == "wsf" {
+        return "shell_blue"
+    }
+    if ext == "applescript" || ext == "scpt" || ext == "ahk" {
+        return "shell_grey"
+    }
+
+    // 项目文件。
+    if ext == "winc-project" || ext == "code-workspace" || ext == "sublime-project" || ext == "ipr" {
+        return "project"
+    }
+
+    // 配置和数据。
+    if ext == "json" || ext == "jsonc" || ext == "json5" || ext == "jsonl" || ext == "ndjson" || ext == "geojson" || ext == "topojson" || ext == "jsonld" || ext == "har" || ext == "webmanifest" {
+        return "json"
+    }
+    if ext == "yaml" || ext == "yml" {
+        return "config_red"
+    }
+    if ext == "toml" {
+        return "config_toml"
+    }
+    if ext == "ini" || ext == "tscn" || ext == "tres" || ext == "godot" || ext == "cfg" || ext == "conf" || ext == "config" || ext == "properties" || ext == "editorconfig" || ext == "npmrc" || ext == "yarnrc" || ext == "nvmrc" || ext == "prettierrc" || ext == "eslintrc" || ext == "babelrc" || ext == "browserslistrc" || ext == "stylelintrc" || ext == "reg" || ext == "desktop" || ext == "service" || ext == "xcconfig" || ext == "cnf" || ext == "htaccess" || ext == "entitlements" {
+        return "config"
+    }
+    if ext == "env" {
+        return "key"
+    }
+    if ext == "keep" || ext.ends_with("ignore") {
+        return "data"
+    }
+    if ext == "csv" || ext == "tsv" || ext == "psv" || ext == "xls" || ext == "xlsx" || ext == "numbers" || ext == "ods" {
+        return "table"
+    }
+    if ext == "sqlite" || ext == "sqlite3" || ext == "db" || ext == "mdb" || ext == "duckdb" {
+        return "database"
+    }
+    if ext == "parquet" || ext == "arrow" || ext == "feather" || ext == "avro" || ext == "orc" || ext == "h5" || ext == "hdf5" || ext == "npy" || ext == "npz" || ext == "pkl" || ext == "pickle" {
+        return "binary_yellow"
+    }
+
+    // 文档。
+    if ext == "md" || ext == "markdown" || ext == "mdx" || ext == "qmd" {
+        return "markdown"
+    }
+    if ext == "rst" || ext == "adoc" || ext == "asciidoc" || ext == "org" || ext == "bib" || ext == "typ" {
+        return "text_doc"
+    }
+    if ext == "txt" || ext == "text" || ext == "log" || ext == "out" || ext == "rtf" || ext == "nfo" {
+        return "text"
+    }
+    if ext == "pdf" {
+        return "text_red"
+    }
+    if ext == "doc" || ext == "docx" || ext == "pages" || ext == "odt" || ext == "epub" {
+        return "text_blue"
+    }
+    if ext == "ppt" || ext == "pptx" || ext == "odp" {
+        return "text_orange"
+    }
+    if ext == "diff" || ext == "patch" {
+        return "text_green"
+    }
+
+    // 图片。
+    if ext == "png" || ext == "apng" || ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "gif" || ext == "webp" || ext == "bmp" || ext == "dib" || ext == "ico" || ext == "cur" || ext == "icns" || ext == "heic" || ext == "heif" || ext == "avif" || ext == "tif" || ext == "tiff" || ext == "psd" || ext == "raw" || ext == "cr2" || ext == "nef" || ext == "dng" || ext == "tga" || ext == "exr" || ext == "hdr" || ext == "jxl" || ext == "qoi" {
+        return "image"
+    }
+    if ext == "svg" || ext == "svgz" || ext == "ai" || ext == "eps" || ext == "sketch" || ext == "fig" || ext == "xcf" || ext == "drawio" || ext == "excalidraw" {
+        return "image_yellow"
+    }
+
+    // 音视频。
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "aac" || ext == "m4a" || ext == "ogg" || ext == "oga" || ext == "opus" || ext == "aiff" || ext == "aif" || ext == "mid" || ext == "midi" || ext == "wma" || ext == "caf" {
+        return "audio"
+    }
+    if ext == "mp4" || ext == "m4v" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" || ext == "wmv" || ext == "flv" || ext == "mpg" || ext == "mpeg" || ext == "3gp" || ext == "ogv" {
+        return "video"
+    }
+
+    // 字体。
+    if ext == "ttf" || ext == "otf" || ext == "woff" || ext == "woff2" || ext == "ttc" || ext == "eot" || ext == "pfb" {
+        return "font"
+    }
+
+    // 压缩包、安装包。
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" || ext == "bz2" || ext == "tbz2" || ext == "xz" || ext == "txz" || ext == "zst" || ext == "lz4" || ext == "7z" || ext == "rar" || ext == "br" || ext == "lz" || ext == "lzma" || ext == "zstd" || ext == "tzst" || ext == "tbz" || ext == "z" || ext == "lzh" || ext == "lha" || ext == "cab" || ext == "jar" || ext == "war" || ext == "ear" || ext == "whl" || ext == "egg" || ext == "crate" || ext == "gem" || ext == "nupkg" || ext == "vsix" || ext == "apk" || ext == "aab" || ext == "ipa" || ext == "xpi" || ext == "deb" || ext == "rpm" || ext == "pkg" || ext == "dmg" || ext == "iso" || ext == "img" || ext == "msi" || ext == "snap" || ext == "appimage" {
+        return "archive"
+    }
+
+    // 程序、库、目标文件。
+    if ext == "exe" || ext == "dll" || ext == "so" || ext == "dylib" || ext == "a" || ext == "lib" || ext == "o" || ext == "obj" || ext == "bin" || ext == "class" || ext == "pyc" || ext == "pyo" || ext == "pyd" || ext == "wasm" || ext == "elf" || ext == "pdb" || ext == "node" || ext == "rlib" || ext == "rmeta" || ext == "dat" || ext == "beam" || ext == "elc" || ext == "ko" || ext == "jmod" {
+        return "binary"
+    }
+
+    // 证书、密钥。
+    if ext == "pem" || ext == "crt" || ext == "cer" || ext == "der" || ext == "p12" || ext == "pfx" || ext == "pub" || ext == "asc" || ext == "gpg" || ext == "sig" || ext == "keystore" || ext == "jks" || ext == "csr" || ext == "key" || ext == "p7b" || ext == "p7c" || ext == "crl" || ext == "kdbx" {
+        return "lock_yellow"
+    }
+
+    // 翻译字符串（键值对）。
+    if ext == "ftl" || ext == "po" || ext == "pot" || ext == "mo" || ext == "strings" || ext == "stringsdict" || ext == "xcstrings" || ext == "arb" || ext == "resx" || ext == "xlf" || ext == "xliff" {
+        return "data_teal"
+    }
+    return ""
+}
+
+/// 文件名 → 图标类别记号（优先整个文件名规则，其次扩展名，最后 README/LICENSE 等文档名）。
+fn classify(name: str): str {
     let n = name.to_lower()
-    let icon = file_icon_name(name)
-    if icon == "file_info" || icon == "file_markdown" {
-        return theme.accent
+
+    // 容器。
+    if n == "dockerfile" || n == "containerfile" || n == ".dockerignore" || n.starts_with("dockerfile.") || n.ends_with(".dockerfile") {
+        return "docker"
     }
-    if icon == "file_license" || icon == "file_json" || icon == "file_key" {
-        return theme.warning
+    let ext0 = ext_of(n)
+    if (n.starts_with("docker-compose") || n.starts_with("compose.") || n.starts_with("compose-")) && (ext0 == "yml" || ext0 == "yaml") {
+        return "docker"
     }
-    if icon == "file_shell" || icon == "file_data" {
-        return theme.success
+    // Git 自身文件。
+    if n == ".gitignore" || n == ".gitattributes" || n == ".gitmodules" || n == ".gitkeep" || n == ".gitconfig" || n == ".mailmap" || n == ".git-blame-ignore-revs" {
+        return "git"
     }
-    if icon == "file_binary" || icon == "file_git" {
-        return theme.danger
+    // 锁文件优先于 JSON/TOML/YAML。
+    if is_lockfile(n) {
+        return "lock"
     }
-    if icon == "file_package" {
-        return Color::hex(0xfb923c)
+    // 包清单。
+    let pkg = is_package_manifest(n)
+    if pkg.len() > 0 {
+        return pkg
     }
-    if icon == "file_config" || icon == "file_archive" {
-        return Color::hex(0xfb923c)
+    // 构建脚本与 shell 共用提示符。
+    if is_build_script(n) {
+        return "shell"
     }
-    if icon == "file_image" || icon == "file_font" {
-        return Color::hex(0xc084fc)
+    // 工具版本文件。
+    if is_tool_version_file(n) {
+        return "config"
     }
-    if icon == "file_audio" || icon == "file_video" {
-        return Color::hex(0xf472b6)
+    if n == "authors" || n == "changelog" || n == "contributing" || n == "changes" || n == "history" {
+        return "text_doc"
     }
-    if icon == "file_docker" {
-        return Color::hex(0x38bdf8)
+    if n == "codeowners" || n == "owners" {
+        return "data_grey"
     }
-    if icon == "file_code" {
-        if n.ends_with(".lx") {
-            return Color::hex(0x38bdf8)
+    if n.starts_with(".env.") {
+        return "key"
+    }
+
+    let tok = classify_by_extension(ext0)
+    if tok.len() > 0 {
+        // README/LICENSE 这类按名字认的文档：仅当扩展名说明不了或本身是文档/Markdown 时才覆盖。
+        if tok == "markdown" || tok == "text" || tok == "text_doc" || tok == "text_red" || tok == "text_blue" || tok == "text_orange" || tok == "text_green" {
+            if n.starts_with("license") || n.starts_with("licence") || n.starts_with("copying") {
+                return "license"
+            }
+            if n == "notice" || n.starts_with("notice.") {
+                return "text_doc"
+            }
+            if n.starts_with("readme") {
+                return "info"
+            }
         }
-        if n.ends_with(".rs") {
-            return Color::hex(0xfb923c)
-        }
-        if n.ends_with(".py") {
-            return Color::hex(0x22c55e)
-        }
-        if n.ends_with(".js") || n.ends_with(".mjs") || n.ends_with(".cjs") || n.ends_with(".jsx") {
-            return Color::hex(0xfacc15)
-        }
-        if n.ends_with(".ts") || n.ends_with(".tsx") {
-            return Color::hex(0x60a5fa)
-        }
-        if n.ends_with(".vue") || n.ends_with(".svelte") {
-            return Color::hex(0x34d399)
-        }
-        if n.ends_with(".html") || n.ends_with(".htm") {
-            return Color::hex(0xfb923c)
-        }
-        if n.ends_with(".css") || n.ends_with(".scss") || n.ends_with(".less") {
-            return Color::hex(0x60a5fa)
-        }
-        if n.ends_with(".go") || n.ends_with(".c") || n.ends_with(".h") || n.ends_with(".cc") || n.ends_with(".cpp") || n.ends_with(".hpp") {
-            return theme.accent
-        }
-        return Color::hex(0xc084fc)
+        return tok
     }
-    if icon == "file_lock" || icon == "file_text" || icon == "file_test" || icon == "file_diff" {
-        return theme.muted_foreground
+
+    // 无扩展名或扩展名未识别：按文档名认。
+    if n.starts_with("license") || n.starts_with("licence") || n.starts_with("copying") {
+        return "license"
     }
-    return theme.muted_foreground
+    if n == "notice" || n.starts_with("notice.") {
+        return "text_doc"
+    }
+    if n.starts_with("readme") {
+        return "info"
+    }
+    return "plain"
+}
+
+/// 常见文件名/扩展名 → lxui 内置图标名（带字母缩写的语言返回 `angle_brackets`，
+/// 实际渲染请先查 `file_icon_monogram`，非空时用彩色字母）。
+pub fn file_icon_name(name: str): str {
+    let tok = classify(name)
+    if tok == "plain" {
+        return "file"
+    }
+    if tok == "lx" || tok == "py" || tok == "rs" || tok == "js" || tok == "jsx" || tok == "ts" || tok == "tsx" || tok == "ets" || tok == "go" || tok == "kt" || tok == "swift" || tok == "c" || tok == "c3" || tok == "cpp" || tok == "cs" || tok == "rb" || tok == "tex" {
+        return "angle_brackets"
+    }
+    if tok == "java" {
+        return "coffee"
+    }
+    if tok == "zig" {
+        return "zap"
+    }
+    if tok == "text" || tok == "text_doc" || tok == "text_red" || tok == "text_blue" || tok == "text_orange" || tok == "text_green" {
+        return "file_text"
+    }
+    if tok == "data" || tok == "data_grey" || tok == "data_teal" {
+        return "key_value"
+    }
+    if tok == "shell" || tok == "shell_blue" || tok == "shell_grey" {
+        return "prompt"
+    }
+    if tok == "image" || tok == "image_yellow" {
+        return "image"
+    }
+    if tok == "archive" {
+        return "zipper"
+    }
+    if tok == "audio" {
+        return "music_note"
+    }
+    if tok == "video" {
+        return "play_square"
+    }
+    if tok == "font" {
+        return "font"
+    }
+    if tok == "binary" || tok == "binary_yellow" {
+        return "file_binary"
+    }
+    if tok == "lock" || tok == "lock_yellow" {
+        return "lock"
+    }
+    if tok == "json" {
+        return "braces"
+    }
+    if tok == "config" || tok == "config_red" || tok == "config_toml" {
+        return "gear"
+    }
+    if tok == "markdown" {
+        return "hash"
+    }
+    if tok == "docker" {
+        return "containers"
+    }
+    if tok == "git" {
+        return "git_branch"
+    }
+    if tok == "license" {
+        return "award"
+    }
+    if tok == "info" {
+        return "info_letter"
+    }
+    if tok == "key" {
+        return "key"
+    }
+    if tok == "package_npm" || tok == "package_rust" || tok == "package_go" || tok == "package_py" || tok == "package_purple" || tok == "package_grey" || tok == "package_swift" || tok == "package_yellow" {
+        return "cube"
+    }
+    if tok == "table" {
+        return "table"
+    }
+    if tok == "database" {
+        return "database"
+    }
+    if tok == "project" {
+        return "folders"
+    }
+    return "angle_brackets"
+}
+
+/// 需要画成字母缩写的语言图标文本；空串表示使用 `file_icon_name` 的矢量图标。
+pub fn file_icon_monogram(name: str): str {
+    let tok = classify(name)
+    if tok == "lx" {
+        return "LX"
+    }
+    if tok == "py" {
+        return "PY"
+    }
+    if tok == "rs" {
+        return "RS"
+    }
+    if tok == "js" || tok == "jsx" {
+        return "JS"
+    }
+    if tok == "ts" || tok == "tsx" {
+        return "TS"
+    }
+    if tok == "ets" {
+        return "ETS"
+    }
+    if tok == "go" {
+        return "GO"
+    }
+    if tok == "kt" {
+        return "KT"
+    }
+    if tok == "swift" {
+        return "SW"
+    }
+    if tok == "c" {
+        return "C"
+    }
+    if tok == "c3" {
+        return "C3"
+    }
+    if tok == "cpp" {
+        return "C++"
+    }
+    if tok == "cs" {
+        return "C#"
+    }
+    if tok == "rb" {
+        return "RB"
+    }
+    if tok == "tex" {
+        return "TEX"
+    }
+    return ""
+}
+
+fn is_dark_theme(theme: &Theme): bool {
+    let bg = theme.background.to_rgba8()
+    return (bg.0 as i32 + bg.1 as i32 + bg.2 as i32) < 384i32
+}
+
+fn pair(theme: &Theme, dark: u32, light: u32): Color {
+    if is_dark_theme(theme) {
+        return Color::hex(dark)
+    }
+    return Color::hex(light)
+}
+
+/// 文件图标配色：Winc 深/浅主题成对调色板（如 GIT #F0806A/#C4442E、DOC #8FB3D9/#44709E、
+/// PYTHON #6CA6E0/#2F6FB0、RUST #E79A6C/#B4551E）。
+pub fn file_icon_color(name: str, theme: &Theme): Color {
+    let tok = classify(name)
+    if tok == "lx" {
+        return pair(theme, 0x61d0ec, 0x0e8aa8)
+    }
+    if tok == "py" {
+        return pair(theme, 0x6ca6e0, 0x2f6fb0)
+    }
+    if tok == "rs" || tok == "package_rust" {
+        return pair(theme, 0xe79a6c, 0xb4551e)
+    }
+    if tok == "js" {
+        return pair(theme, 0xe6c35c, 0x9a7a0e)
+    }
+    if tok == "jsx" || tok == "tsx" {
+        return pair(theme, 0x61d0ec, 0x0e8aa8)
+    }
+    if tok == "ts" || tok == "ets" {
+        return pair(theme, 0x6c9fe0, 0x2d62b0)
+    }
+    if tok == "go" || tok == "package_go" {
+        return pair(theme, 0x6cc4dc, 0x1c7f99)
+    }
+    if tok == "java" {
+        return pair(theme, 0xe08c5a, 0xa9521d)
+    }
+    if tok == "kt" {
+        return pair(theme, 0xb38be6, 0x7246b5)
+    }
+    if tok == "swift" || tok == "package_swift" {
+        return pair(theme, 0xf0845e, 0xc4441e)
+    }
+    if tok == "c" || tok == "cpp" {
+        return pair(theme, 0x8fa6d6, 0x4a65a0)
+    }
+    if tok == "c3" {
+        return pair(theme, 0x8f97f0, 0x4a54c8)
+    }
+    if tok == "cs" {
+        return pair(theme, 0x9b8be0, 0x5a47b0)
+    }
+    if tok == "rb" {
+        return pair(theme, 0xe57373, 0xb23a3a)
+    }
+    if tok == "tex" {
+        return pair(theme, 0x7cc38a, 0x2e8540)
+    }
+    if tok == "zig" {
+        return pair(theme, 0xf7a41d, 0xc4770b)
+    }
+    if tok == "plain" {
+        return pair(theme, 0x9aa0aa, 0x6b707a)
+    }
+    if tok == "text" || tok == "binary" || tok == "shell_grey" || tok == "code_grey" {
+        return pair(theme, 0x9aa0aa, 0x5f6570)
+    }
+    if tok == "text_doc" || tok == "markdown" || tok == "info" {
+        return pair(theme, 0x8fb3d9, 0x44709e)
+    }
+    if tok == "text_red" {
+        return pair(theme, 0xe57373, 0xb23a3a)
+    }
+    if tok == "text_blue" {
+        return pair(theme, 0x72a8e0, 0x2f68a8)
+    }
+    if tok == "text_orange" || tok == "code_orange" {
+        return pair(theme, 0xe68c66, 0xb04f24)
+    }
+    if tok == "text_green" || tok == "code_green" {
+        return pair(theme, 0x7cc38a, 0x2e8540)
+    }
+    if tok == "data" || tok == "lock" {
+        return pair(theme, 0x80858f, 0x8a8f99)
+    }
+    if tok == "data_grey" || tok == "config" || tok == "package_grey" {
+        return pair(theme, 0x9aa0aa, 0x5f6570)
+    }
+    if tok == "data_teal" || tok == "code_teal" {
+        return pair(theme, 0x5cc6b8, 0x16806f)
+    }
+    if tok == "shell" {
+        return pair(theme, 0x8ccb84, 0x3d7f35)
+    }
+    if tok == "shell_blue" {
+        return pair(theme, 0x72a8e0, 0x2f68a8)
+    }
+    if tok == "image" {
+        return pair(theme, 0xb38be6, 0x7246b5)
+    }
+    if tok == "image_yellow" {
+        return pair(theme, 0xe0bd6a, 0x93700f)
+    }
+    if tok == "archive" {
+        return pair(theme, 0xc9a06a, 0x8a6420)
+    }
+    if tok == "audio" {
+        return pair(theme, 0xe38ac0, 0xa83e7f)
+    }
+    if tok == "video" || tok == "font" {
+        return pair(theme, 0xe57373, 0xb23a3a)
+    }
+    if tok == "binary_yellow" {
+        return pair(theme, 0xe0bd6a, 0x93700f)
+    }
+    if tok == "lock_yellow" || tok == "json" || tok == "license" || tok == "key" || tok == "database" || tok == "code_yellow" || tok == "package_yellow" {
+        return pair(theme, 0xe0bd6a, 0x93700f)
+    }
+    if tok == "config_red" {
+        return pair(theme, 0xe57373, 0xb23a3a)
+    }
+    if tok == "config_toml" {
+        return pair(theme, 0xd89a6a, 0x9a5a25)
+    }
+    if tok == "docker" {
+        return pair(theme, 0x5aa9e6, 0x1d63b8)
+    }
+    if tok == "git" {
+        return pair(theme, 0xf0806a, 0xc4442e)
+    }
+    if tok == "package_npm" {
+        return pair(theme, 0xe57373, 0xc03a3a)
+    }
+    if tok == "package_py" {
+        return pair(theme, 0x6ca6e0, 0x2f6fb0)
+    }
+    if tok == "package_purple" || tok == "code_purple" {
+        return pair(theme, 0xb38be6, 0x7246b5)
+    }
+    if tok == "code_blue" {
+        return pair(theme, 0x72a8e0, 0x2f68a8)
+    }
+    if tok == "code_pink" {
+        return pair(theme, 0xe38ac0, 0xa83e7f)
+    }
+    if tok == "table" {
+        return pair(theme, 0x7cc38a, 0x2e8540)
+    }
+    if tok == "project" {
+        return pair(theme, 0x6fa3ff, 0x1769fc)
+    }
+    if tok == "code" {
+        return pair(theme, 0x9aa0aa, 0x5f6570)
+    }
+    return pair(theme, 0x9aa0aa, 0x6b707a)
 }

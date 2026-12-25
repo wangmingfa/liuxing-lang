@@ -76,6 +76,19 @@ pub extern fn window_y(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_begin_drag", borrow = ["window"])]
 pub extern fn window_begin_drag(window: Ptr<()>): i32;
 
+/// 自定义 macOS 交通灯（关闭/最小化/全屏标准按钮）的位置。
+/// `x`/`y` 是关闭按钮外框左上角在内容区坐标（原点左上、y 向下，逻辑点），
+/// `spacing` 是相邻按钮中心水平间距（<=0 回退默认 20）；默认布局为 x=7、y=6、spacing=20。
+/// 布局会被记住：窗口尺寸变化、退出全屏、再次激活与 lxpf 自跟踪缩放后自动重新应用。
+/// 返回 0 成功，-1 失败（空窗口或非 macOS）。
+#[ffi(symbol = "lxpf_window_set_traffic_lights", borrow = ["window"])]
+pub extern fn window_set_traffic_lights(window: Ptr<()>, x: f32, y: f32, spacing: f32): i32;
+
+/// 对当前主窗口应用交通灯布局（lxpf 单主窗口；供 `lxui::window_chrome` 的纯 lx applier 桥接）。
+/// 返回 0 成功，-1 无主窗口或非 macOS。
+#[ffi(symbol = "lxpf_window_set_traffic_lights_current")]
+pub extern fn window_set_traffic_lights_current(x: f32, y: f32, spacing: f32): i32;
+
 /// 把窗口重新居中到所在屏幕可用区域（visibleFrame，避开菜单栏与 Dock）。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_window_center", borrow = ["window"])]

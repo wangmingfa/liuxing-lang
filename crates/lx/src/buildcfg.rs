@@ -136,6 +136,10 @@ impl BuildSpec {
                 "-std=c11".to_string(),
                 opt.to_string(),
                 "-pthread".to_string(),
+                // codegen 给循环加的 `#pragma clang loop unroll_count(4)` 是尽力而为的
+                // 提示：含调用/复杂控制流的循环 clang 无法展开时会报 -Wpass-failed，
+                // 属预期噪声，统一关掉。
+                "-Wno-pass-failed".to_string(),
             ],
             ldflags,
             sources: Vec::new(),
@@ -274,6 +278,7 @@ mod tests {
                 "-std=c11",
                 "-O1",
                 "-pthread",
+                "-Wno-pass-failed",
                 "-Wall",
                 "-framework",
                 "Cocoa"

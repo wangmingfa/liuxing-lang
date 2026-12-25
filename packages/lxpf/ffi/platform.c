@@ -1029,6 +1029,46 @@ static int32_t g_app_finished_launching = 0;
 /* 主窗口与 NSApplication delegate：点 Dock 图标时把窗口带回前台。 */
 static void* g_main_window = NULL;
 static void* g_app_delegate = NULL;
+/* 沉浸式标题栏交通灯（关闭/最小化/全屏标准窗口按钮）自定义布局：
+ * x/y 为关闭按钮外框左上角在内容区坐标（原点左上，y 向下，逻辑点），spacing 为相邻
+ * 按钮中心水平距。AppKit 在窗口尺寸变化/退出全屏/再次激活后会按默认标题栏规则重置
+ * 按钮位置，所以保存布局并在相关回调里重新应用。仅作用于设置该布局的窗口。 */
+static void* g_traffic_window = NULL;
+static int32_t g_traffic_custom = 0;
+static double g_traffic_x = 7.0;
+static double g_traffic_y = 6.0;
+static double g_traffic_spacing = 20.0;
+
+static void lxpf_traffic_light_apply(void* window) {
+#ifdef __APPLE__
+    if (!window || !g_traffic_custom || g_traffic_window != window) return;
+    /* NSWindowCloseButton=0、NSWindowMiniaturizeButton=1、NSWindowZoomButton=2 */
+    for (int i = 0; i < 3; i++) {
+        id btn = ((id(*)(id, SEL, NSUInteger))objc_msgSend)(
+            (id)window, sel_registerName("standardWindowButton:"), (NSUInteger)i);
+        if (!btn) continue;
+        /* NSView 默认坐标原点在左下（未翻转），而本 API 的 y 是相对内容区顶部的
+         * 向下距离：先换算成 superview 底坐标（按钮高 16，标题栏高 28，默认 y=6
+         * 恰好上下对称，所以默认值看不出差异；y=10 需换算成 28-10-16=2）。 */
+        double y_from_bottom = (double)g_traffic_y;
+        id sup = ((id(*)(id, SEL))objc_msgSend)(btn, sel_registerName("superview"));
+        if (sup) {
+            BOOL flipped = ((BOOL(*)(id, SEL))objc_msgSend)(sup, sel_registerName("isFlipped"));
+            if (!flipped) {
+                CGRect sframe = ((CGRect(*)(id, SEL))objc_msgSend)(sup, sel_registerName("frame"));
+                CGRect bframe = ((CGRect(*)(id, SEL))objc_msgSend)(btn, sel_registerName("frame"));
+                y_from_bottom = (double)sframe.size.height - (double)g_traffic_y - (double)bframe.size.height;
+            }
+        }
+        CGPoint origin;
+        origin.x = g_traffic_x + g_traffic_spacing * (double)i;
+        origin.y = y_from_bottom;
+        ((void(*)(id, SEL, CGPoint))objc_msgSend)(btn, sel_registerName("setFrameOrigin:"), origin);
+    }
+#else
+    (void)window;
+#endif
+}
 /* event_text 的 UTF-8 副本（lx 侧 FFI str 返回会立即深拷贝）。 */
 static char g_event_text[1024];
 
@@ -1320,6 +1360,8 @@ static void lxpf_window_did_resize(void* self, void* cmd, void* notification) {
     (void)cmd;
     (void)notification;
     if (g_fullscreen_transition) return;
+    /* 尺寸变化会触发 AppKit 重新布局标题栏，把交通灯拉回默认位置；这里重新应用自定义布局。 */
+    lxpf_traffic_light_apply(g_main_window);
     g_resize_pending = 1;
 }
 
@@ -1336,6 +1378,7 @@ static void lxpf_window_did_fullscreen(void* self, void* cmd, void* notification
     (void)cmd;
     (void)notification;
     g_fullscreen_transition = 0;
+    lxpf_traffic_light_apply(g_main_window);
     g_resize_pending = 1;
 }
 
@@ -1353,6 +1396,7 @@ static void lxpf_window_did_become_key(void* self, void* cmd, void* notification
     (void)self;
     (void)cmd;
     (void)notification;
+    lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didBecomeKey");
 }
 
@@ -1360,6 +1404,7 @@ static void lxpf_window_did_become_main(void* self, void* cmd, void* notificatio
     (void)self;
     (void)cmd;
     (void)notification;
+    lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didBecomeMain");
 }
 
@@ -1374,6 +1419,7 @@ static void lxpf_window_did_deminiaturize(void* self, void* cmd, void* notificat
     (void)self;
     (void)cmd;
     (void)notification;
+    lxpf_traffic_light_apply(g_main_window);
     lxpf_dbg("window: didDeminiaturize");
 }
 
@@ -1931,6 +1977,7 @@ static void lxpf_center_window(id window) {
     fr.origin.x = x;
     fr.origin.y = y;
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 0);
+    lxpf_traffic_light_apply((void*)window);
 }
 
 /* 主屏高度：lx 侧窗口坐标以主屏左上角为原点（y 向下），Cocoa frame 以左下角为原点，
@@ -1962,6 +2009,7 @@ static void lxpf_set_window_position_raw(id window, double x, double y) {
     fr.origin.x = x;
     fr.origin.y = screen_h - y - fr.size.height;
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 1);
+    lxpf_traffic_light_apply(window);
 }
 
 void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, int32_t height,
@@ -2031,6 +2079,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
         lxpf_dbg("window_create: finishLaunching end");
     }
     g_main_window = windowInit;
+    g_traffic_window = NULL;
+    g_traffic_custom = 0;
     lxpf_activate_app(app);
     SEL sel_makeKey = sel_registerName("makeKeyAndOrderFront:");
     lxpf_dbg("window_create: makeKeyAndOrderFront");
@@ -2055,6 +2105,39 @@ int32_t lxpf_window_begin_drag(void* window) {
     return 0;
 #else
     (void)window;
+    return -1;
+#endif
+}
+
+/* 设置 macOS 交通灯（关闭/最小化/全屏按钮）位置：x/y 为关闭按钮外框左上角在内容区
+ * 坐标（原点左上，y 向下，逻辑点），spacing 为相邻按钮中心水平距（<=0 回退 20）。
+ * 布局会被记住：窗口尺寸变化、退出全屏、再次激活与缩放会话后由 lxpf 自动重新应用。
+ * 返回 0 成功，-1 失败（空窗口或非 macOS）。 */
+int32_t lxpf_window_set_traffic_lights(void* window, float x, float y, float spacing) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    if (!(spacing > 0.0f)) spacing = 20.0f;
+    g_traffic_window = window;
+    g_traffic_custom = 1;
+    g_traffic_x = (double)x;
+    g_traffic_y = (double)y;
+    g_traffic_spacing = (double)spacing;
+    lxpf_traffic_light_apply(window);
+    return 0;
+#else
+    (void)window; (void)x; (void)y; (void)spacing;
+    return -1;
+#endif
+}
+
+/* 对当前主窗口应用交通灯布局（lxpf 单主窗口；lxui 纯 UI applier 不持有窗口句柄时用）。
+ * 返回 0 成功，-1 无主窗口或非 macOS。 */
+int32_t lxpf_window_set_traffic_lights_current(float x, float y, float spacing) {
+#ifdef __APPLE__
+    if (!g_main_window) return -1;
+    return lxpf_window_set_traffic_lights(g_main_window, x, y, spacing);
+#else
+    (void)x; (void)y; (void)spacing;
     return -1;
 #endif
 }
@@ -2096,6 +2179,10 @@ int32_t lxpf_window_destroy(void* window) {
         g_deferred_event = NULL;
     }
     if (g_main_window == window) g_main_window = NULL;
+    if (g_traffic_window == window) {
+        g_traffic_window = NULL;
+        g_traffic_custom = 0;
+    }
     g_content_view = NULL;
     lxpf_clear_marked();
     g_ime_commit[0] = '\0';
@@ -2323,6 +2410,7 @@ static int32_t lxpf_resize_apply(void* window, id event) {
      * 用 resize 会把旧帧拉伸一瞬；topLeft 保持原尺寸、不缩放。 */
     lxpf_layer_set_gravity(window, "topLeft");
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)((id)window, sel_registerName("setFrame:display:"), fr, 1);
+    lxpf_traffic_light_apply(window);
     g_resize_pending = 1;
     return 1;
 }

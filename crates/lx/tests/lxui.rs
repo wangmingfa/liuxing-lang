@@ -2840,6 +2840,11 @@ fn stage8_window_e2e_cached_frames_draw_and_skip() {
 }
 
 #[test]
+fn stage8_window_chrome_layout_and_applier() {
+    run_lxui_demo("stage8_window_chrome", &["window_chrome=ok"]);
+}
+
+#[test]
 fn lxpf_window_e2e_presents_lxui_frame() {
     let root = repo_root();
     let dir = std::env::temp_dir().join(format!("lx-lxpf-window-e2e-{}", std::process::id()));
@@ -2859,7 +2864,8 @@ fn lxpf_window_e2e_presents_lxui_frame() {
         "window_e2e 失败\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let expected_present = if cfg!(target_os = "macos") { "0" } else { "-1" };
-    let expected =
-        format!("present={expected_present} invalid=-1,-1,-1 cleared=0 destroyed=0\nwindow_e2e=ok");
+    let expected = format!(
+        "present={expected_present} traffic={expected_present} current={expected_present} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 cleared=0 destroyed=0\nwindow_e2e=ok"
+    );
     assert_eq!(stdout.trim_end(), expected, "stderr:\n{stderr}");
 }

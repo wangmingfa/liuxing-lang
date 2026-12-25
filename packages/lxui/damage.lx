@@ -13,13 +13,16 @@ use @layout::LayoutTree
 use @layout::layout_widget_themed
 use @log::log
 use @paint::paint_widget
+use @paint::paint_widget_clipped
 use @response::FrameOutput
+use @sort::Sort
 use @sort::SortDirection
 use @style::Align
 use @style::Border
 use @style::BorderStyle
 use @style::Shadow
 use @style::Style
+use @submenu::MenuNode
 use @theme::Theme
 use @widget::Content
 use @widget::ImageFit
@@ -114,6 +117,58 @@ fn hash_str(h0: u64, s: &str): u64 {
         i = i + 1
     }
     return h
+}
+
+fn hash_str_vec(h0: u64, items: &Vec<str>): u64 {
+    let mut h = mix(h0, items.len() as u64)
+    let mut i: usize = 0
+    while i < items.len() {
+        h = hash_str(h, &items[i])
+        i = i + 1
+    }
+    return h
+}
+
+fn hash_f32_vec(h0: u64, items: &Vec<f32>): u64 {
+    let mut h = mix(h0, items.len() as u64)
+    let mut i: usize = 0
+    while i < items.len() {
+        h = hash_f32(h, items[i])
+        i = i + 1
+    }
+    return h
+}
+
+fn hash_opt_usize(h0: u64, v: &Option<usize>): u64 {
+    return match v {
+        Option::Some(n) => mix(mix(h0, 1u64), n as u64)
+        Option::None => mix(h0, 0u64)
+    }
+}
+
+fn hash_menu_nodes(h0: u64, items: &Vec<MenuNode>): u64 {
+    let mut h = mix(h0, items.len() as u64)
+    let mut i: usize = 0
+    while i < items.len() {
+        let n = &items[i]
+        h = hash_str(h, &n.label)
+        h = hash_bool(h, n.enabled)
+        h = hash_bool(h, n.checked)
+        h = hash_bool(h, n.submenu)
+        h = hash_menu_nodes(h, &n.children)
+        i = i + 1
+    }
+    return h
+}
+
+fn menu_nodes_count(items: &Vec<MenuNode>): usize {
+    let mut n: usize = 0
+    let mut i: usize = 0
+    while i < items.len() {
+        n = n + 1 + menu_nodes_count(&items[i].children)
+        i = i + 1
+    }
+    return n
 }
 
 fn border_style_tag(v: &BorderStyle): u64 {
@@ -257,6 +312,12 @@ fn hash_style(h0: u64, st: &Style): u64 {
     h = hash_f32(h, st.padding.top)
     h = hash_f32(h, st.padding.bottom)
     h = mix(h, align_tag(&st.text_align))
+    h = mix(h, st.font_weight as u64)
+    h = mix(h, (st.font_italic as i64) as u64)
+    h = mix(h, (st.font_family as i64) as u64)
+    h = hash_f32(h, st.scale)
+    h = hash_f32(h, st.translate_x)
+    h = hash_f32(h, st.translate_y)
     return h
 }
 
@@ -464,6 +525,7 @@ fn hash_content(h0: u64, c: &Content): u64 {
         }
         Content::Kbd { key } => hash_str(h, &key)
         Content::Empty { text } => hash_str(h, &text)
+        Content::Menu { label } => hash_str(h, &label)
         Content::MenuItem { label } => hash_str(h, &label)
         Content::Submenu { label } => hash_str(h, &label)
         Content::MenuLabel { label } => hash_str(h, &label)
@@ -580,8 +642,76 @@ fn theme_hash(t: &Theme): u64 {
     return h
 }
 
-/// 节点 ink（对齐 cpui `reach(i, 2.0)`）：rect 外扩焦点环 + 2px，并并入可见阴影 ink。
-fn node_ink(w: &Widget, node: &LayoutNode, scale: f32, window: &Rect): Rect {
+/// 覆盖层可能落墨的逻辑包围盒（组合框候选/子菜单面板/菜单栏下拉/悬停提示）。
+fn overlay_ink(w: &Widget, tree: &LayoutTree, idx: usize): Rect {
+    let mut r = Rect::zero()
+    if idx >= tree.nodes.len() {
+        return r
+    }
+    let rect = tree.nodes[idx].rect
+    if w.combo_open && w.combo_matches.len() > 0 {
+        let pr = Rect::new(rect.x, rect.y + rect.height + 2.0f32, rect.width, 24.0f32 * (w.combo_matches.len() as f32))
+        r = r.union(&pr)
+    }
+    let mut is_sub = false
+    match &w.content {
+        Content::Submenu { .. } => { is_sub = true }
+        _ => {}
+    }
+    if is_sub && w.menu_open.len() > 0usize && w.menu_items.len() > 0usize {
+        let cnt = menu_nodes_count(&w.menu_items)
+        let wid = 144.0f32 + ((w.menu_open.len() - 1usize) as f32) * 148.0f32
+        let pr = Rect::new(rect.x, rect.y + rect.height + 2.0f32, wid, 24.0f32 * (cnt as f32))
+        r = r.union(&pr)
+    }
+    match &w.content {
+        Content::MenuBar => {
+            if w.menu_open.len() > 0usize && idx < tree.nodes.len() {
+                let mut oi: i64 = -1i64
+                let mut k: usize = 0
+                while k < w.children.len() {
+                    match &w.children[k].content {
+                        Content::Menu { label } => if label.len() > 0usize && label == w.menu_open[0usize] {
+                            oi = k as i64
+                        },
+                        _ => {}
+                    }
+                    k = k + 1
+                }
+                if oi >= 0i64 {
+                    let owi = oi as usize
+                    let kids = &tree.nodes[idx].children
+                    if owi < kids.len() && owi < w.children.len() {
+                        let cnt = menu_nodes_count(&w.children[owi].menu_items)
+                        if cnt > 0usize {
+                            let tr = tree.nodes[kids[owi] as usize].rect
+                            let wid = 144.0f32 + ((w.menu_open.len() - 1usize) as f32) * 148.0f32
+                            let pr = Rect::new(tr.x, rect.y + rect.height + 2.0f32, wid, 24.0f32 * (cnt as f32))
+                            r = r.union(&pr)
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if w.tooltip_shown {
+        match &w.tooltip_rect {
+            Option::Some(tr) => {
+                r = r.union(&tr)
+            }
+            Option::None => {}
+        }
+    }
+    if r.width > 0.0f32 && r.height > 0.0f32 {
+        return r.inset(-2.0f32, -2.0f32)
+    }
+    return Rect::zero()
+}
+
+/// 节点 ink（对齐 cpui `reach(i, 2.0)`）：rect 外扩焦点环 + 2px，并入可见阴影与覆盖层 ink。
+fn node_ink(w: &Widget, tree: &LayoutTree, idx: usize, scale: f32, window: &Rect): Rect {
+    let node = &tree.nodes[idx]
     let ring_w = match &node.style.ring {
         Option::Some(r) => if r.width > 0.0f32 { r.width } else { 0.0f32 }
         Option::None => 0.0f32
@@ -606,6 +736,10 @@ fn node_ink(w: &Widget, node: &LayoutNode, scale: f32, window: &Rect): Rect {
         }
         Option::None => {}
     }
+    let ov = overlay_ink(w, tree, idx)
+    if ov.width > 0.0f32 && ov.height > 0.0f32 {
+        r = r.union(&ov)
+    }
     r = r.intersect(window)
     if r.width > 0.0f32 && r.height > 0.0f32 {
         return r
@@ -613,36 +747,202 @@ fn node_ink(w: &Widget, node: &LayoutNode, scale: f32, window: &Rect): Rect {
     return Rect::zero()
 }
 
-fn node_look(w: &Widget, node: &LayoutNode): u64 {
-    let mut h: u64 = 1469598103934665603u64
-    h = hash_f32(h, node.rect.width)
-    h = hash_f32(h, node.rect.height)
-    h = hash_style(h, &node.style)
+/// 节点绘制相关字段哈希（覆盖 paint.lx 读取的全部动态状态）。
+fn hash_widget_look(h0: u64, w: &Widget): u64 {
+    let mut h = h0
     h = hash_opt_color(h, &w.text_color)
     h = hash_str(h, &w.icon)
     h = hash_bool(h, w.icon_only)
     h = hash_bool(h, w.password)
     h = hash_bool(h, w.revealed)
-    h = hash_bool(h, w.sort_header)
-    match &w.sort_dir {
-        Option::Some(d) => {
-            h = mix(h, d.code() as u64)
+    h = hash_bool(h, w.revealable)
+    h = hash_bool(h, w.read_only)
+    h = hash_bool(h, w.selectable)
+    h = hash_bool(h, w.both_axes)
+    h = hash_bool(h, w.disabled)
+    h = hash_bool(h, w.field_required)
+    h = hash_bool(h, w.field_error)
+    h = hash_bool(h, w.field_error_frame)
+    h = hash_str(h, &w.field_error_msg)
+    h = hash_str(h, &w.tooltip)
+    h = hash_bool(h, w.tooltip_shown)
+    h = match &w.tooltip_rect {
+        Option::Some(r) => {
+            let h1 = hash_f32(h, r.x)
+            let h2 = hash_f32(h1, r.y)
+            let h3 = hash_f32(h2, r.width)
+            hash_f32(h3, r.height)
         }
-        Option::None => {}
+        Option::None => mix(h, 0u64)
     }
-    h = hash_content(h, &w.content)
+    h = hash_bool(h, w.combo_open)
+    h = mix(h, w.combo_active as u64)
+    h = hash_str_vec(h, &w.combo_matches)
+    h = mix(h, (w.cal_year as i64) as u64)
+    h = mix(h, (w.cal_month as i64) as u64)
+    h = mix(h, (w.cal_day as i64) as u64)
+    h = hash_bool(h, w.cal_has)
+    h = hash_bool(h, w.tree_selected)
+    h = hash_menu_nodes(h, &w.menu_items)
+    h = hash_str_vec(h, &w.menu_open)
+    h = hash_str(h, &w.menu_focus)
+    h = hash_str(h, &w.preedit)
+    h = mix(h, w.preedit_at as u64)
+    h = mix(h, w.sel_start as u64)
+    h = mix(h, w.sel_end as u64)
+    h = hash_f32(h, w.letter_spacing)
+    h = hash_f32(h, w.line_height)
+    h = hash_bool(h, w.sort_bound)
+    h = match &w.sort {
+        Option::Some(s) => {
+            let h1 = mix(h, s.column as u64)
+            mix(h1, s.direction.code() as u64)
+        }
+        Option::None => mix(h, 0u64)
+    }
+    h = hash_bool(h, w.sort_changed)
+    h = hash_bool(h, w.sort_header)
+    h = match &w.sort_dir {
+        Option::Some(d) => mix(h, d.code() as u64)
+        Option::None => mix(h, 0u64)
+    }
+    h = hash_bool(h, w.hovered)
+    h = hash_bool(h, w.pressed)
+    h = hash_bool(h, w.focused)
+    h = hash_opt_usize(h, &w.span_hover)
+    h = hash_opt_usize(h, &w.span_pressed)
+    h = hash_opt_usize(h, &w.span_focus)
+    h = hash_f32_vec(h, &w.span_hover_vals)
+    h = hash_opt_usize(h, &w.max_length)
+    h = mix(h, w.min_rows as u64)
+    h = match &w.max_rows {
+        Option::Some(v) => mix(mix(h, 1u64), v as u64)
+        Option::None => mix(h, 0u64)
+    }
+    match &w.content {
+        Content::MenuBar => {
+            let mut k: usize = 0
+            while k < w.children.len() {
+                h = hash_menu_nodes(h, &w.children[k].menu_items)
+                k = k + 1
+            }
+        }
+        _ => {}
+    }
     return h
 }
 
-fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32, window: &Rect, out: &mut Vec<PaintRecord>) {
+fn node_look(w: &Widget, node: &LayoutNode, eff_w: u16, eff_i_code: i8, eff_f_code: i8, eff_disabled: bool, path_opacity: f32, ps: f32, ptx: f32, pty: f32, eff_theme_key: u64, clip_sig: u64, inh_invalid: bool): u64 {
+    let mut h: u64 = 1469598103934665603u64
+    h = hash_f32(h, node.rect.width)
+    h = hash_f32(h, node.rect.height)
+    h = hash_style(h, &node.style)
+    h = hash_widget_look(h, w)
+    h = hash_content(h, &w.content)
+    h = mix(h, eff_w as u64)
+    h = mix(h, (eff_i_code as i64) as u64)
+    h = mix(h, (eff_f_code as i64) as u64)
+    h = hash_bool(h, eff_disabled)
+    h = hash_f32(h, path_opacity)
+    h = hash_f32(h, ps)
+    h = hash_f32(h, ptx)
+    h = hash_f32(h, pty)
+    h = mix(h, eff_theme_key)
+    h = mix(h, clip_sig)
+    h = hash_bool(h, inh_invalid)
+    return h
+}
+
+fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32, window: &Rect, out: &mut Vec<PaintRecord>, inh_weight: u16, inh_italic: i8, inh_family: i8, inh_disabled: bool, inh_invalid: bool, path_opacity: f32, ps: f32, ptx: f32, pty: f32, inh_theme_key: u64, inh_disabled_opacity: f32, clip_sig: u64) {
     let idx = *cursor
     *cursor = idx + 1
     if idx >= tree.nodes.len() {
         return
     }
     let node = &tree.nodes[idx]
-    let ink = node_ink(w, node, scale, window)
-    let mut hash = node_look(w, node)
+    let st = &node.style
+    let mut local_theme_key = inh_theme_key
+    let mut local_disabled_opacity = inh_disabled_opacity
+    match &w.theme_override {
+        Option::Some(t) => {
+            local_theme_key = theme_hash(&t)
+            local_disabled_opacity = t.disabled_opacity
+        }
+        Option::None => {}
+    }
+    let mut base_w = inh_weight
+    let mut base_i = inh_italic
+    let mut base_f = inh_family
+    match &w.content {
+        Content::Overlay => {
+            base_w = 400u16
+            base_i = 0i8
+            base_f = 0i8
+        }
+        _ => {}
+    }
+    let eff_w = if st.font_weight != 0u16 { st.font_weight } else { base_w }
+    let eff_i_code = if st.font_italic != 0i8 { st.font_italic } else { base_i }
+    let eff_f_code = if st.font_family != 0i8 { st.font_family } else { base_f }
+    let eff_disabled = inh_disabled || w.disabled
+    let dim_here = w.disabled && !inh_disabled
+    let mut own_factor = st.opacity
+    if dim_here {
+        own_factor = st.opacity * local_disabled_opacity
+    }
+    let node_opacity = path_opacity * own_factor
+    let mut child_invalid = inh_invalid
+    match &w.content {
+        Content::Field { .. } => {
+            if w.field_error && w.field_error_frame {
+                child_invalid = true
+            }
+        }
+        _ => {}
+    }
+    let mut eff_s = ps
+    let mut eff_tx = ptx
+    let mut eff_ty = pty
+    match &w.content {
+        Content::Overlay => {
+            eff_s = 1.0f32
+            eff_tx = 0.0f32
+            eff_ty = 0.0f32
+        }
+        _ => {
+            let mut own_s = st.scale
+            if !(own_s == own_s) || own_s <= 0.0f32 || own_s > 1.0e30f32 {
+                own_s = 1.0f32
+            }
+            let mut own_tx = st.translate_x
+            if !(own_tx == own_tx) || own_tx > 1.0e30f32 || own_tx < - 1.0e30f32 {
+                own_tx = 0.0f32
+            }
+            let mut own_ty = st.translate_y
+            if !(own_ty == own_ty) || own_ty > 1.0e30f32 || own_ty < - 1.0e30f32 {
+                own_ty = 0.0f32
+            }
+            eff_s = ps * own_s
+            if eff_s < 0.05f32 { eff_s = 0.05f32 }
+            if eff_s > 16.0f32 { eff_s = 16.0f32 }
+            eff_tx = ps * own_tx + ptx
+            eff_ty = ps * own_ty + pty
+        }
+    }
+    let mut child_clip_sig = clip_sig
+    if st.clip {
+        child_clip_sig = mix(clip_sig, 0x9e3779b97f4a7c15u64)
+        child_clip_sig = hash_f32(child_clip_sig, node.rect.x)
+        child_clip_sig = hash_f32(child_clip_sig, node.rect.y)
+        child_clip_sig = hash_f32(child_clip_sig, node.rect.width)
+        child_clip_sig = hash_f32(child_clip_sig, node.rect.height)
+        child_clip_sig = hash_f32(child_clip_sig, st.radius.top_left)
+        child_clip_sig = hash_f32(child_clip_sig, st.radius.top_right)
+        child_clip_sig = hash_f32(child_clip_sig, st.radius.bottom_right)
+        child_clip_sig = hash_f32(child_clip_sig, st.radius.bottom_left)
+    }
+    let ink = node_ink(w, tree, idx, scale, window)
+    let mut hash = node_look(w, node, eff_w, eff_i_code, eff_f_code, eff_disabled, node_opacity, ps, ptx, pty, local_theme_key, clip_sig, inh_invalid)
     hash = hash_f32(hash, ink.x)
     hash = hash_f32(hash, ink.y)
     hash = hash_f32(hash, ink.width)
@@ -657,7 +957,7 @@ fn collect_paints(w: &Widget, tree: &LayoutTree, cursor: &mut usize, scale: f32,
     let mut k: usize = 0
     let m = w.children.len()
     while k < m {
-        collect_paints(&w.children[k], tree, cursor, scale, window, out)
+        collect_paints(&w.children[k], tree, cursor, scale, window, out, eff_w, eff_i_code, eff_f_code, eff_disabled, child_invalid, node_opacity, eff_s, eff_tx, eff_ty, local_theme_key, local_disabled_opacity, child_clip_sig)
         k = k + 1
     }
 }
@@ -674,7 +974,8 @@ fn rect_area(r: &Rect): f32 {
 }
 
 /// 渲染一帧并做 damaged 跟踪：与上一帧比较节点 ink/哈希，累加变化面积；
-/// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘。
+/// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘；
+/// 局部变化时只重绘脏矩形（变化节点新旧 ink 并集 + 2px 余量），其余像素复用上一帧。
 pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32): FrameOutput {
     let first = !state.has_frame
     let t0 = monotonic_ms()
@@ -685,9 +986,10 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     let window = Rect::new(0.0f32, 0.0f32, width, height)
     let mut paints: Vec<PaintRecord> = Vec::new()
     let mut cursor: usize = 0
-    collect_paints(root, tree, &mut cursor, scale, &window, &mut paints)
+    collect_paints(root, tree, &mut cursor, scale, &window, &mut paints, 400u16, 0i8, 0i8, false, false, 1.0f32, 1.0f32, 0.0f32, 0.0f32, theme_key, theme.disabled_opacity, 0u64)
     let mut damaged = 0.0f32
     let full = !state.has_frame || state.theme_key != theme_key || state.width != width || state.height != height || state.scale != scale
+    let mut dirty = Rect::zero()
     if full {
         damaged = width * height
     } else {
@@ -700,14 +1002,18 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
                 let same = paints[i].hash == state.painted[i].hash
                 if !same {
                     damaged = damaged + rect_area(&paints[i].ink)
+                    dirty = dirty.union(&paints[i].ink)
                     if !rect_eq(&paints[i].ink, &state.painted[i].ink) {
                         damaged = damaged + rect_area(&state.painted[i].ink)
+                        dirty = dirty.union(&state.painted[i].ink)
                     }
                 }
             } else if has_now {
                 damaged = damaged + rect_area(&paints[i].ink)
+                dirty = dirty.union(&paints[i].ink)
             } else if has_before {
                 damaged = damaged + rect_area(&state.painted[i].ink)
+                dirty = dirty.union(&state.painted[i].ink)
             }
             i = i + 1
         }
@@ -715,7 +1021,27 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     let redrawn = damaged > 0.0f32
     if redrawn {
         let tp = monotonic_ms()
-        paint_widget(&mut * bmp, root, tree, theme, scale)
+        if full || theme.background.a < 0.999f32 {
+            paint_widget(&mut * bmp, root, tree, theme, scale)
+        } else {
+            // 脏矩形（逻辑坐标）外扩 2px 后转设备像素，先清成主题背景再裁剪重绘。
+            let dr = dirty.inset(-2.0f32, -2.0f32)
+            let mut x0 = (dr.x * scale).floor() as i32
+            let mut y0 = (dr.y * scale).floor() as i32
+            let mut x1 = (dr.right() * scale).ceil() as i32
+            let mut y1 = (dr.bottom() * scale).ceil() as i32
+            if x0 < 0 { x0 = 0 }
+            if y0 < 0 { y0 = 0 }
+            if x1 > bmp.width { x1 = bmp.width }
+            if y1 > bmp.height { y1 = bmp.height }
+            if x1 > x0 && y1 > y0 {
+                bmp.reset_clip()
+                bmp.fill_solid_rect(x0, y0, x1, y1, theme.background)
+                paint_widget_clipped(&mut * bmp, root, tree, theme, scale, x0, y0, x1, y1)
+            } else {
+                paint_widget(&mut * bmp, root, tree, theme, scale)
+            }
+        }
         let paint_ms = monotonic_ms() - tp
         if first || paint_ms >= 100 {
             log("绘制完成 耗时 " + to_string(paint_ms) + "ms paints=" + to_string(paints.len() as i64) + " redrawn=" + (if redrawn { "true" } else { "false" }))

@@ -1896,7 +1896,7 @@ fn webp_platform_animation(data: &Vec<u8>, cw: i32, ch: i32): Option<Vec<Bitmap>
         if rgba.len() != ((f.width * f.height * 4i64) as usize) {
             return Option::None
         }
-        let src = Bitmap { width: fw, height: fh, pixels: rgba }
+        let src = Bitmap { width: fw, height: fh, pixels: rgba, clip_x0: 0, clip_y0: 0, clip_x1: fw, clip_y1: fh }
         let mut yy = 0i32
         while yy < fh {
             let mut xx = 0i32
@@ -2007,7 +2007,7 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                     let webp_slice = preview_slice(data)
                     let rgba = decode_image_rgba(&webp_slice[..], dims.0 as i32, dims.1 as i32)
                     if rgba.len() == ((dims.0 * dims.1 * 4i64) as usize) {
-                        let bmp = Bitmap { width: dims.0 as i32, height: dims.1 as i32, pixels: rgba }
+                        let bmp = Bitmap { width: dims.0 as i32, height: dims.1 as i32, pixels: rgba, clip_x0: 0, clip_y0: 0, clip_x1: dims.0 as i32, clip_y1: dims.1 as i32 }
                         let p = "/tmp/linc_webp_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                         let png = png_encode(&bmp)
                         match write_bytes(p, &png[..]) {
