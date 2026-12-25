@@ -112,6 +112,9 @@ pub const SCROLLBAR_W: f32 = 6.0f32
 pub const SCROLLBAR_INSET: f32 = 4.0f32
 /// 鼠标悬停在滑块上时再加宽 2px（右缘保持贴右 2px，向左扩展）。
 pub const SCROLLBAR_HOVER_W: f32 = 8.0f32
+/// hover 配色：在常态 border_strong 与 muted_foreground 之间取 60%，
+/// 比 muted_foreground 略收一点，避免暗色主题下过亮发白。
+pub const SCROLLBAR_HOVER_MIX: f32 = 0.6f32
 /// 滑块右缘与所在窗格右边界/分割线的间距。
 pub const SCROLLBAR_RIGHT: f32 = 2.0f32
 pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
@@ -1598,7 +1601,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if ed.scrollbar_hover == SCROLL_HOVER_SIDEBAR {
             sb_w = SCROLLBAR_HOVER_W
             sb_x = sb_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
-            sb_color = theme.muted_foreground
+            sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         main_row_kids.push(Widget::boxed(
                 Style::default().absolute().left(sb_x).top(sb_geom.thumb_y).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
@@ -1611,7 +1614,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if ed.scrollbar_hover == SCROLL_HOVER_EDITOR {
             ed_w = SCROLLBAR_HOVER_W
             ed_x = ed_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
-            ed_color = theme.muted_foreground
+            ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
         main_row_kids.push(Widget::boxed(
                 Style::default().absolute().left(ed_x).top(ed_geom.thumb_y).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),

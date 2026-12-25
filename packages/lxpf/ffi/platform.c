@@ -1009,6 +1009,9 @@ static int32_t g_fullscreen_transition = 0;
 #define LXPF_RESIZE_BOTTOM 4
 #define LXPF_RESIZE_TOP    8
 #define LXPF_RESIZE_BORDER 4.0
+/* AppKit 的缩放热区会向窗口外延伸几个点（光标在窗口外缘也显示缩放箭头），
+ * 点在外侧时 hitTest 返回 nil，这里允许外扩一段距离，避免漏进 AppKit 跟踪循环。 */
+#define LXPF_RESIZE_OUTER 8.0
 static int32_t g_resize_edge = 0;
 static void* g_resize_window = NULL;
 static CGRect g_resize_start_frame;
@@ -2208,7 +2211,8 @@ static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
     NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
     if (!(mask & NSResizableWindowMask)) return 0;
     CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
-    if (p.x < 0.0 || p.y < 0.0 || p.x > fr.size.width || p.y > fr.size.height) return 0;
+    if (p.x < -LXPF_RESIZE_OUTER || p.y < -LXPF_RESIZE_OUTER ||
+        p.x > fr.size.width + LXPF_RESIZE_OUTER || p.y > fr.size.height + LXPF_RESIZE_OUTER) return 0;
     int32_t edge = 0;
     if (p.x < LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_LEFT;
     else if (p.x > fr.size.width - LXPF_RESIZE_BORDER) edge |= LXPF_RESIZE_RIGHT;
@@ -2405,6 +2409,43 @@ static int lxpf_event_is_cmd_q(id event) {
     return keyCode == 12;
 }
 
+#ifdef __APPLE__
+/* 合并队列里连续到达的拖动/移动事件，只保留最新位置。
+ * 高刷鼠标拖动时若逐条处理并各自重绘一帧（慢帧可达几十到上百毫秒），
+ * 旧事件会在队列里越积越多，表现为滚动条/选区拖拽明显滞后于指针。
+ * 这里只合并同类运动事件，其它事件（如 mouseUp、按键）放回队首保持顺序。 */
+static id lxpf_coalesce_motion_event(id event, unsigned long type) {
+    if (type != NSLeftMouseDragged && type != NSRightMouseDragged &&
+        type != NSOtherMouseDragged && type != NSMouseMoved) {
+        return event;
+    }
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    Class dateClass = objc_getClass("NSDate");
+    id past = ((id(*)(Class, SEL))objc_msgSend)(dateClass, sel_registerName("distantPast"));
+    Class strClass = objc_getClass("NSString");
+    id mode = ((id(*)(Class, SEL, const char*))objc_msgSend)(strClass, sel_registerName("stringWithUTF8String:"), "kCFRunLoopDefaultMode");
+    SEL sel_next = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+    SEL sel_post = sel_registerName("postEvent:atStart:");
+    SEL sel_type = sel_registerName("type");
+    SEL sel_release = sel_registerName("release");
+    for (;;) {
+        id next = ((id(*)(id, SEL, NSUInteger, id, id, BOOL))objc_msgSend)(app, sel_next, NSAnyEventMask, past, mode, 1);
+        if (!next) break;
+        unsigned long nt = ((unsigned long(*)(id, SEL))objc_msgSend)(next, sel_type);
+        if (nt == type) {
+            ((void(*)(id, SEL))objc_msgSend)(event, sel_release);
+            event = next;
+            continue;
+        }
+        ((void(*)(id, SEL, id, BOOL))objc_msgSend)(app, sel_post, next, 1);
+        ((void(*)(id, SEL))objc_msgSend)(next, sel_release);
+        break;
+    }
+    return event;
+}
+#endif
+
 int32_t lxpf_poll_event(void* window) {
 #ifdef __APPLE__
     (void)window;
@@ -2478,6 +2519,7 @@ int32_t lxpf_poll_event(void* window) {
     if (lxpf_route_window_chrome_event(window, event, type)) {
         return PLATFORM_EVENT_NONE;
     }
+    event = lxpf_coalesce_motion_event(event, type);
     if (g_last_event) {
         SEL sel_release = sel_registerName("release");
         ((void(*)(id, SEL))objc_msgSend)(g_last_event, sel_release);
@@ -2604,6 +2646,7 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     if (lxpf_route_window_chrome_event(window, event, type)) {
         return PLATFORM_EVENT_NONE;
     }
+    event = lxpf_coalesce_motion_event(event, type);
     if (g_last_event) {
         SEL sel_release = sel_registerName("release");
         ((void(*)(id, SEL))objc_msgSend)(g_last_event, sel_release);

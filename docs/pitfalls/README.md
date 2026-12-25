@@ -26,4 +26,5 @@
 - [linc-dock-activation-v1.md](linc-dock-activation-v1.md)：Linc 点 Dock 图标回到前台延迟约 1 秒——`[NSApp activate]` 协作式激活的延迟与改用 `activateIgnoringOtherApps:` 的验证记录。
 - [linc-dock-activation-v2.md](linc-dock-activation-v2.md)：Linc 点 Dock 图标回到前台延迟约 1 秒的真正根因——事件循环丢弃 AppKit 激活事件（type 13/14），需交回 `[NSApp sendEvent:]`；含日志证据与 opt-in 调试日志用法。
 - [linc-window-edge-resize-v1.md](linc-window-edge-resize-v1.md)：Linc 窗口边缘有缩放光标却拖不动——chrome 事件分流按内容视图 frame 判定，把 `NSThemeFrame` 的约 4pt 缩放热区吞成内容区事件；改用 `NSThemeFrame hitTest:`。
-- [benchmark性能优化-v2.md](benchmark性能优化-v2.md)：四语 24 项 benchmark 相对 Rust/Go/MoonBit 全部压到 +10% 以内——`-std=c11` 循环自动展开、堆排洞式下滤统一、GC 提前摘根的后缀分配门控与验证记录。
+- [linc-window-resize-live-v1.md](linc-window-resize-live-v1.md)：Linc 拖动窗口尺寸时内容被拉伸/压缩——AppKit live-resize 跟踪循环阻塞宿主事件循环 + layer `contentsGravity="resize"` 拉伸旧帧；改为平台自跟踪边缘拖动、每步投递 `EVENT_RESIZE` 实时重绘，改 frame 前切 `topLeft`。
+- [benchmark性能优化-v2.md](benchmark性能优化-v2.md)：四语 24 项 benchmark 相对 Rust/Go/MoonBit 全部压到 +10% 以内——`-std=c11` 循环自动展开、堆排洞式下滤统一、GC 提前摘根的后缀分配门控与验证记录。- [linc-scrollbar-drag-latency-v1.md](linc-scrollbar-drag-latency-v1.md)：Linc 滚动条/选区拖拽滞后——单帧重绘约 82ms 时 AppKit 连续拖动事件逐条处理造成队列积压；在 lxpf 事件源合并同类运动事件只保留最新位置。

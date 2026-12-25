@@ -163,12 +163,15 @@ use linc::view::SIDEBAR_ITEM_H
 use linc::view::SIDEBAR_PAD
 use linc::view::SIDEBAR_WIDTH
 use linc::view::STATUS_HEIGHT
+use linc::view::SCROLLBAR_HOVER_MIX
+use linc::view::SCROLLBAR_HOVER_W
 use linc::view::SCROLLBAR_RIGHT
 use linc::view::SCROLLBAR_W
 use linc::view::SCROLL_HOVER_EDITOR
 use linc::view::SCROLL_HOVER_NONE
 use linc::view::SCROLL_HOVER_SIDEBAR
 use linc::view::scroll_hover_region_at
+use linc::view::scrollbar_thumb_hover_at
 use linc::view::editor_scrollbar_geom
 use linc::view::editor_scrollbar_hit
 use linc::view::scrollbar_grab_offset
@@ -1236,7 +1239,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let smax = sidebar_max_scroll(&sed, sh)
     assert(smax > 0i32)
     let sg0 = sidebar_scrollbar_geom(&sed, sh)
-    assert(SCROLLBAR_W == 6.0f32 && SCROLLBAR_RIGHT == 2.0f32)
+    assert(SCROLLBAR_W == 6.0f32 && SCROLLBAR_RIGHT == 2.0f32 && SCROLLBAR_HOVER_W == 8.0f32 && SCROLLBAR_HOVER_MIX == 0.6f32)
     assert(sg0.track_x >= 0.0f32 && sg0.track_x + sg0.track_w <= SIDEBAR_WIDTH)
     // 滑块加宽到 6px，右缘紧贴侧栏右分割线并留 2px 间距。
     assert(sg0.track_x + sg0.track_w == SIDEBAR_WIDTH - SCROLLBAR_RIGHT)
@@ -1247,6 +1250,11 @@ fn check_ui_scrollbar_cursor_menu() {
     let mut ned = Editor::new(".")
     let _ = ned.open_text("/tmp/no_overflow.lx", "a\nb\n")
     assert(scroll_hover_region_at(&ned, 100.0f32, sidebar_items_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
+    // 滑块悬停命中：含加宽后的左侧 2px；滑块上下方轨道空白处不算悬停。
+    assert(scrollbar_thumb_hover_at(&sed, sg0.track_x + 2.0f32, sg0.thumb_y + sg0.thumb_h * 0.5f32, 320.0f32, sh) == SCROLL_HOVER_SIDEBAR)
+    assert(scrollbar_thumb_hover_at(&sed, sg0.track_x - 1.5f32, sg0.thumb_y + sg0.thumb_h * 0.5f32, 320.0f32, sh) == SCROLL_HOVER_SIDEBAR)
+    assert(scrollbar_thumb_hover_at(&sed, sg0.track_x + 2.0f32, sg0.track_y + sg0.track_h - 2.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
+    assert(scrollbar_thumb_hover_at(&sed, 50.0f32, sg0.thumb_y + 4.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
     assert(sidebar_scrollbar_hit(&sed, sg0.track_x + 2.0f32, sg0.track_y + 4.0f32, sh))
     assert(!sidebar_scrollbar_hit(&sed, 20.0f32, sg0.track_y + 4.0f32, sh))
     let sgrab = scrollbar_grab_offset(&sg0, sg0.thumb_y + sg0.thumb_h * 0.5f32)
@@ -1275,6 +1283,16 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(sb_shown.pixels[sti] == sb_hidden.pixels[sti] && sb_shown.pixels[sti + 1] == sb_hidden.pixels[sti + 1] && sb_shown.pixels[sti + 2] == sb_hidden.pixels[sti + 2])
     let sgi = ((smy * 320i64 + (SIDEBAR_WIDTH - 1.0f32) as i64) * 4i64) as usize
     assert(sb_shown.pixels[sgi] == sb_hidden.pixels[sgi] && sb_shown.pixels[sgi + 1] == sb_hidden.pixels[sgi + 1] && sb_shown.pixels[sgi + 2] == sb_hidden.pixels[sgi + 2])
+    // 悬停在滑块上：再加宽 2px（向左扩展，右缘仍保持 2px 间距）且颜色变为 muted_foreground。
+    assert(sed.set_scrollbar_hover(SCROLL_HOVER_SIDEBAR))
+    let sb_hoverthumb = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    let slx = ((smy * 320i64 + (sg0.track_x - 1.0f32) as i64) * 4i64) as usize
+    let scx = ((smy * 320i64 + (sg0.track_x + 2.0f32) as i64) * 4i64) as usize
+    assert(sb_hoverthumb.pixels[slx] != sb_shown.pixels[slx] || sb_hoverthumb.pixels[slx + 1] != sb_shown.pixels[slx + 1] || sb_hoverthumb.pixels[slx + 2] != sb_shown.pixels[slx + 2])
+    assert(sb_hoverthumb.pixels[scx] != sb_shown.pixels[scx] || sb_hoverthumb.pixels[scx + 1] != sb_shown.pixels[scx + 1] || sb_hoverthumb.pixels[scx + 2] != sb_shown.pixels[scx + 2])
+    assert(sb_hoverthumb.pixels[sgi] == sb_hidden.pixels[sgi] && sb_hoverthumb.pixels[sgi + 1] == sb_hidden.pixels[sgi + 1] && sb_hoverthumb.pixels[sgi + 2] == sb_hidden.pixels[sgi + 2])
+    assert(sb_hoverthumb.pixels[sti] == sb_hidden.pixels[sti] && sb_hoverthumb.pixels[sti + 1] == sb_hidden.pixels[sti + 1] && sb_hoverthumb.pixels[sti + 2] == sb_hidden.pixels[sti + 2])
+    assert(sed.set_scrollbar_hover(SCROLL_HOVER_NONE))
     assert(sed.set_scroll_hover(SCROLL_HOVER_NONE))
     let sb_hidden2 = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
     let mut shdiff = 0usize
@@ -1314,6 +1332,9 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(eg.max_scroll == 54i32)
     assert(eg.track_x + eg.track_w == 320.0f32 - SCROLLBAR_RIGHT)
     assert(scroll_hover_region_at(&eed, 280.0f32, lines_top() + 10.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
+    assert(scrollbar_thumb_hover_at(&eed, eg.track_x + 2.0f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
+    assert(scrollbar_thumb_hover_at(&eed, eg.track_x - 1.5f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
+    assert(scrollbar_thumb_hover_at(&eed, eg.track_x + 2.0f32, eg.track_y + eg.track_h - 2.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_NONE)
     assert(editor_scrollbar_hit(&eed, eg.track_x + 2.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     assert(!editor_scrollbar_hit(&eed, 20.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
     let ebot = scrollbar_offset_for_y(&eg, eg.track_y + eg.track_h, eg.thumb_h * 0.5f32)
@@ -1337,6 +1358,16 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(eb_shown.pixels[eti] == eb_hidden.pixels[eti] && eb_shown.pixels[eti + 1] == eb_hidden.pixels[eti + 1] && eb_shown.pixels[eti + 2] == eb_hidden.pixels[eti + 2])
     let egi = ((emy * 320i64 + 319i64) * 4i64) as usize
     assert(eb_shown.pixels[egi] == eb_hidden.pixels[egi] && eb_shown.pixels[egi + 1] == eb_hidden.pixels[egi + 1] && eb_shown.pixels[egi + 2] == eb_hidden.pixels[egi + 2])
+    // 编辑区滑块悬停：向左扩 2px、变色、右缘 2px 间距与底部无轨道保持不变。
+    assert(eed.set_scrollbar_hover(SCROLL_HOVER_EDITOR))
+    let eb_hoverthumb = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    let elx = ((emy * 320i64 + (eg.track_x - 1.0f32) as i64) * 4i64) as usize
+    let ecx = ((emy * 320i64 + (eg.track_x + 2.0f32) as i64) * 4i64) as usize
+    assert(eb_hoverthumb.pixels[elx] != eb_shown.pixels[elx] || eb_hoverthumb.pixels[elx + 1] != eb_shown.pixels[elx + 1] || eb_hoverthumb.pixels[elx + 2] != eb_shown.pixels[elx + 2])
+    assert(eb_hoverthumb.pixels[ecx] != eb_shown.pixels[ecx] || eb_hoverthumb.pixels[ecx + 1] != eb_shown.pixels[ecx + 1] || eb_hoverthumb.pixels[ecx + 2] != eb_shown.pixels[ecx + 2])
+    assert(eb_hoverthumb.pixels[egi] == eb_hidden.pixels[egi] && eb_hoverthumb.pixels[egi + 1] == eb_hidden.pixels[egi + 1] && eb_hoverthumb.pixels[egi + 2] == eb_hidden.pixels[egi + 2])
+    assert(eb_hoverthumb.pixels[eti] == eb_hidden.pixels[eti] && eb_hoverthumb.pixels[eti + 1] == eb_hidden.pixels[eti + 1] && eb_hoverthumb.pixels[eti + 2] == eb_hidden.pixels[eti + 2])
+    assert(eed.set_scrollbar_hover(SCROLL_HOVER_NONE))
     let _ = eed.set_scroll_hover(SCROLL_HOVER_NONE)
     let eb0 = eb_hidden
     let _ = eed.scroll_by(10i64)

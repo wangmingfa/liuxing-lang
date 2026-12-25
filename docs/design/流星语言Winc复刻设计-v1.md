@@ -591,3 +591,23 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - `app.lx` 鼠标事件维护 `scroll_hover`：`MOUSE_MOVE` 按坐标更新（移出滚动区域恢复 0 隐藏），`MOUSE_DOWN`/滚轮事件同步更新，拖拽滚动条期间保持对应区域可见，`MOUSE_UP` 按指针位置重算；`set_scroll_hover` 返回变化驱动 damage 重绘。
 - **回归**：`interaction_check::check_ui_scrollbar_cursor_menu` 新增断言：`SCROLLBAR_W == 6`、`SCROLLBAR_RIGHT == 2`、侧栏滑块右缘 `== SIDEBAR_WIDTH - 2`、编辑区滑块右缘 `== width - 2`、悬停区域判定（侧栏/编辑区/无溢出 none）；渲染像素断言默认隐藏、悬停后滑块位置出现像素、滑块底部轨道位置与悬停前像素一致（无轨道）、距边界 1px 处像素不变（2px 间距）、取消悬停后帧与初始隐藏帧完全一致。
 - **验证**：`interaction_check=ok`；960×600 无头快照分别确认侧栏 hover 与编辑区 hover 时只出现 6px 胶囊滑块、紧贴右边界/分割线 2px、无轨道；六条门禁通过。
+
+## 22. 2026-12-25 Linc 滚动条滑块 hover 反馈（加宽 2px + 变色）
+
+- **需求**：鼠标 hover 滚动条时要给更明显的反馈：在 6px 基础上再加宽 2px，并改变滑块颜色。
+- **改动**：
+  - `view.lx`：新增 `SCROLLBAR_HOVER_W = 8.0f32`（相对常态 6px 加宽 2px）与 `scrollbar_thumb_hover_at(ed,x,y,width,height)`：仅当指针落在滑块纵向范围且横向位于「常态 6px + 左侧 2px 加宽区」时返回 1（侧栏）/2（编辑区），否则 0；轨道列上下空白处不算悬停。
+  - `editor.lx`：新增 `Editor.scrollbar_hover`（0/1/2，默认 0）与 `set_scrollbar_hover`，与 `scroll_hover` 分离：前者控制滑块加宽/变色，后者控制滚动条显隐。
+  - `view.lx::build_shell` 绘制：`scrollbar_hover == 当前区域` 时滑块宽度 6→8px、`left` 从 `track_x` 左移 2px（右缘保持距窗格边界 2px 不动），圆角随之从 3px 变 4px，颜色由 `theme.border_strong` 切换为 `theme.muted_foreground`（暗色 #46464e→#a1a1aa，浅色 #c4c4cc→#6d6d76，深浅主题均有明显对比）。
+  - `app.lx` 鼠标事件：`MOUSE_MOVE`/`MOUSE_DOWN`/`MOUSE_UP` 与滚轮事件同时更新 `scroll_hover` 与 `scrollbar_hover`；拖动滑块期间保持对应区域为 hover（加宽变色）；移出滑块（即使仍在滚动区域内）恢复 6px 与 `border_strong`。
+- **回归**：`interaction_check::check_ui_scrollbar_cursor_menu` 新增：常量 `SCROLLBAR_HOVER_W == 8`；`scrollbar_thumb_hover_at` 命中常态滑块、左侧 2px 加宽区、轨道空白处/非滑块处返回 0（侧栏与编辑区均覆盖）；像素断言 hover 后左侧扩出的 2px 出现滑块像素、原滑块处颜色相对常态发生变化、右缘 2px 间距与底部无轨道像素保持不变（侧栏与编辑区均覆盖）。
+- **验证**：`interaction_check=ok`；960×600 无头快照确认侧栏/编辑区滑块在 hover 时明显加宽且变亮；六条门禁通过。
+
+## 23. 2026-12-25 滚动条 hover 降亮与拖拽跟手（事件合并）
+
+- **需求**：① 上一版 hover 直接用 `muted_foreground`（暗色 #a1a1aa）偏白，要求稍微降一点；② 上下拖动滚动条时感觉比指针滞后约百毫秒，要求更跟手。
+- **变色**：`view.lx` 新增 `SCROLLBAR_HOVER_MIX = 0.6f32`，hover 色改为 `theme.border_strong.mix(&theme.muted_foreground, 0.6)`：暗色 `#46464e → #7d7d85`（原 `#a1a1aa`），浅色 `#c4c4cc → #909098`，仍明显亮于/暗于常态但不再发白；加宽 2px、右缘 2px 间距不变。
+- **拖拽滞后根因**：Linc 主循环每个事件处理完立即 `render_frame_cached` + `present_frame_rgba`；在 1000×650 scale=2、600 行文档、O1 下实测滚动一步整帧重绘约 **82ms**（临时 bench：20 次 `scroll_by(1)` + `render_frame_cached` 平均）。高刷鼠标拖动时 `NSLeftMouseDragged`/`NSMouseMoved` 以更高频率进队列，而 `lxpf_wait_event`/`poll_event` 每次只取一条，逐条重绘导致队列越积越多，表现为滚动条和选区明显滞后于指针（与窗口边缘 resize 之前「慢帧时滞后」同类问题）。
+- **修复**：`lxpf/ffi/platform.c` 新增 `lxpf_coalesce_motion_event`：macOS 侧在 `lxpf_poll_event` / `lxpf_wait_event` 取出运动事件（左/右/其他拖动、`NSMouseMoved`）后，用 `nextEventMatchingMask`（`distantPast` 非阻塞）把队列里连续的同类运动事件抽出，只保留最新位置；遇到其它事件（mouseUp、按键等）用 `postEvent:atStart:` 放回队首，保证事件顺序和 mouseUp 不丢。拖拽期间每帧直接反映最新指针位置，不再按旧队列逐帧追赶。
+- **回归**：`interaction_check` 断言 `SCROLLBAR_HOVER_MIX == 0.6` 并保留 hover 加宽/变色/间距像素断言；`platform.c` 参与 `interaction_check`/`linc` 套件编译与运行；踩坑记录见 `docs/pitfalls/linc-scrollbar-drag-latency-v1.md`。
+- **验证**：`interaction_check=ok`；无头快照确认 hover 中灰不再偏白；实机拖拽手感按用户验证为准。
