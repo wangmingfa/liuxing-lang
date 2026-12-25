@@ -1,6 +1,7 @@
 // Linc M2 交互控制器回归示例：多标签、选区/剪贴板、跨行选择、垂直移动保留目标列、
 // 查找回绕、视口滚动、快捷键、关闭/重开标签。
 
+use linc::textfont::setup_default_font
 use linc::config::config_path
 use linc::config::default_config
 use linc::config::load_config_file
@@ -1045,6 +1046,55 @@ fn check_sidebar_tree_expand() {
         _ => { assert(false) },
     }
     let _ = run_shell("rm -rf '" + root + "'")
+}
+
+fn check_sidebar_hover_style() {
+    // 侧栏文件行 hover：非选中行叠加约 6% 前景色圆角底（比背景亮），移开恢复；
+    // 选中行保持主题蓝底优先，不被 hover 覆盖。
+    let mut ed = Editor::new(".")
+    let mut rows: Vec<TreeEntry> = Vec::new()
+    let mut ri = 0usize
+    while ri < 4usize {
+        let nm = "h" + to_string(ri as i64) + ".lx"
+        rows.push(TreeEntry { name: nm, path: "/tmp/" + nm, is_dir: false, is_file: true, depth: 0usize })
+        ri = ri + 1usize
+    }
+    ed.workspace.tree = rows
+    assert(ed.sidebar_hover == -1i32)
+    let w = 320i64
+    let base = render_frame(&ed, w as f32, 200.0f32, 1.0f32)
+    let top = sidebar_items_top()
+    let x = 180i64
+    let row0 = ((((top + SIDEBAR_ITEM_H * 0.5f32) as i64) * w + x) * 4i64) as usize
+    let row1 = ((((top + SIDEBAR_ITEM_H * 1.5f32) as i64) * w + x) * 4i64) as usize
+    // 指针移入第 2 行（索引 1）：该行变亮，第 1 行保持背景。
+    assert(ed.set_sidebar_hover(1i32))
+    let hov1 = render_frame(&ed, w as f32, 200.0f32, 1.0f32)
+    assert(hov1.pixels[row1] > base.pixels[row1])
+    assert(hov1.pixels[row1 + 1] > base.pixels[row1 + 1])
+    assert(hov1.pixels[row1 + 2] > base.pixels[row1 + 2])
+    assert(hov1.pixels[row0] == base.pixels[row0] && hov1.pixels[row0 + 1] == base.pixels[row0 + 1] && hov1.pixels[row0 + 2] == base.pixels[row0 + 2])
+    // 悬停切到第 1 行（索引 0）：亮底跟随移动，第 2 行恢复背景。
+    assert(ed.set_sidebar_hover(0i32))
+    let hov0 = render_frame(&ed, w as f32, 200.0f32, 1.0f32)
+    assert(hov0.pixels[row0] > base.pixels[row0])
+    assert(hov0.pixels[row1] == base.pixels[row1] && hov0.pixels[row1 + 1] == base.pixels[row1 + 1] && hov0.pixels[row1 + 2] == base.pixels[row1 + 2])
+    // 指针离开侧栏：恢复无悬停外观；重复设置同一索引返回 false 不触发重绘。
+    assert(ed.set_sidebar_hover(-1i32))
+    assert(!ed.set_sidebar_hover(-1i32))
+    let off = render_frame(&ed, w as f32, 200.0f32, 1.0f32)
+    assert(off.pixels[row0] == base.pixels[row0] && off.pixels[row0 + 1] == base.pixels[row0 + 1] && off.pixels[row0 + 2] == base.pixels[row0 + 2])
+
+    // 选中行（活动文件）hover：保持主题蓝底，与无 hover 的选中帧一致。
+    let mut sel = Editor::new(".")
+    let _ = sel.open_text("/tmp/sel_hover.lx", "fn main() {}");
+    let mut srows: Vec<TreeEntry> = Vec::new()
+    srows.push(TreeEntry { name: "sel_hover.lx", path: "/tmp/sel_hover.lx", is_dir: false, is_file: true, depth: 0usize })
+    sel.workspace.tree = srows
+    let sel_base = render_frame(&sel, w as f32, 200.0f32, 1.0f32)
+    assert(sel.set_sidebar_hover(0i32))
+    let sel_hov = render_frame(&sel, w as f32, 200.0f32, 1.0f32)
+    assert(sel_hov.pixels[row0] == sel_base.pixels[row0] && sel_hov.pixels[row0 + 1] == sel_base.pixels[row0 + 1] && sel_hov.pixels[row0 + 2] == sel_base.pixels[row0 + 2])
 }
 
 fn check_ui_scrollbar_cursor_menu() {
@@ -3110,6 +3160,37 @@ fn check_preview_integration() {
     }
 }
 
+/// 彩色 emoji 字形回归：✅ 应渲染出绿色勾选框，而不是单色/白色实心方块。
+/// 非 macOS 平台平台字体不可用（setup_default_font 返回 false）时跳过。
+fn check_color_emoji_glyph() {
+    if !setup_default_font() {
+        return
+    }
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/linc_emoji_check.md", "✅ 完成\n")
+    let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
+    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let mut green = 0usize
+    let mut yy = y0
+    while yy < y1 {
+        let mut xx = x0
+        while xx < bmp.width as i64 {
+            let i = ((yy * (bmp.width as i64) + xx) * 4i64) as usize
+            let r = bmp.pixels[i] as i32
+            let g = bmp.pixels[i + 1] as i32
+            let b = bmp.pixels[i + 2] as i32
+            if g > r + 40 && g > b + 40 {
+                green = green + 1usize
+            }
+            xx = xx + 1i64
+        }
+        yy = yy + 1i64
+    }
+    assert(green >= 20usize)
+}
+
 fn main() {
     check_tabs()
     check_tabs_layout()
@@ -3120,6 +3201,7 @@ fn main() {
     check_mouse_hit_test()
     check_ui_scrollbar_cursor_menu()
     check_sidebar_tree_expand()
+    check_sidebar_hover_style()
     check_keymap_text_modifiers()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()
@@ -3133,5 +3215,6 @@ fn main() {
     check_lsp_editor_integration()
     check_git_integration()
     check_preview_integration()
+    check_color_emoji_glyph()
     println("interaction_check=ok")
 }

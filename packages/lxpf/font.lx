@@ -65,3 +65,8 @@ pub extern fn font_glyph_info(font: Ptr<Font>, text: str, index: i64): GlyphInfo
 /// macOS：CTFontCreateCopyWithAttributes + CTLineDraw 到 kCGImageAlphaOnly 位图上下文。
 #[ffi(symbol = "lxpf_font_rasterize", borrow = ["font", "text", "out"])]
 pub extern fn font_rasterize(font: Ptr<Font>, text: str, size: i32, out: &mut [u8], width: i32, height: i32): i32;
+
+/// 把文本光栅化成 RGBA 预乘覆盖位图（每像素 4 字节 R,G,B,A，长度 >= width * height * 4）。
+/// 与 font_rasterize 同口径，但保留彩色 emoji 的真实颜色；非 macOS 平台返回 -1。
+#[ffi(symbol = "lxpf_font_rasterize_rgba", borrow = ["font", "text", "out"])]
+pub extern fn font_rasterize_rgba(font: Ptr<Font>, text: str, size: i32, out: &mut [u8], width: i32, height: i32): i32;

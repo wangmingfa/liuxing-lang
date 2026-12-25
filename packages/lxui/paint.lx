@@ -786,6 +786,8 @@ struct GlyphEntry {
     em_px: f32,
     /// 源位图中基线到顶部的像素距离（仅 em_px > 0 时使用）。
     baseline_px: f32,
+    /// true 时 alpha 为 RGBA 预乘位图（每像素 4 字节），绘制保留原色；false 为 8-bit 覆盖位图。
+    color: bool,
     alpha: Vec<u8>,
 }
 
@@ -882,13 +884,44 @@ pub fn register_glyph_em_family(cp: i32, family: i8, weight: i32, italic: bool, 
         data.push(alpha[j as usize])
         j = j + 1
     }
-    glyph_cache.push(GlyphEntry { cp: cp, family: family, weight: weight, italic: italic, width: width, height: height, em_px: em_px, baseline_px: baseline_px, alpha: data })
+    glyph_cache.push(GlyphEntry { cp: cp, family: family, weight: weight, italic: italic, width: width, height: height, em_px: em_px, baseline_px: baseline_px, color: false, alpha: data })
     return true
 }
 
 /// 注册共享（界面与等宽都可回退）em 口径字形；CJK 字形用。
 pub fn register_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, baseline_px: f32, alpha: &[u8]): bool {
     return register_glyph_em_family(cp, 0, 0, false, width, height, em_px, baseline_px, alpha)
+}
+
+/// 注册共享 em 口径「彩色」字形；`rgba` 为行主序 RGBA 预乘位图（长度 >= width * height * 4）。
+/// 用于彩色 emoji（如 ✅），绘制时保留原始 RGB，文本颜色只作占位回退。
+pub fn register_color_em_glyph(cp: i32, width: i32, height: i32, em_px: f32, baseline_px: f32, rgba: &[u8]): bool {
+    if width <= 0 || height <= 0 {
+        return false
+    }
+    let need = (width as i64) * (height as i64) * 4
+    if (rgba.len() as i64) < need {
+        return false
+    }
+    let mut i: usize = 0
+    while i < glyph_cache.len() {
+        if glyph_cache[i].cp == cp && glyph_cache[i].family == 0i8 && glyph_cache[i].weight == 0 && !glyph_cache[i].italic {
+            let _ = glyph_cache.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    if glyph_cache.len() >= GLYPH_CACHE_MAX {
+        let _ = glyph_cache.remove(0)
+    }
+    let mut data: Vec<u8> = Vec::new()
+    let mut j: i64 = 0
+    while j < need {
+        data.push(rgba[j as usize])
+        j = j + 1
+    }
+    glyph_cache.push(GlyphEntry { cp: cp, family: 0i8, weight: 0, italic: false, width: width, height: height, em_px: em_px, baseline_px: baseline_px, color: true, alpha: data })
+    return true
 }
 
 fn find_glyph(cp: i32): i32 {
@@ -960,6 +993,96 @@ fn glyph_alpha_bilinear(alpha: &Vec<u8>, gw: i32, gh: i32, fx: f32, fy: f32): f3
     let top = a00 + (a10 - a00) * tx
     let bot = a01 + (a11 - a01) * tx
     return top + (bot - top) * ty
+}
+
+/// 取 RGBA 预乘字形位图单通道像素（越界为 0）；ch 为 0=R,1=G,2=B,3=A。
+fn glyph_rgba_px(data: &Vec<u8>, gw: i32, gh: i32, ch: i32, x: i32, y: i32): f32 {
+    if x < 0 || y < 0 || x >= gw || y >= gh {
+        return 0.0f32
+    }
+    return data[((y * gw + x) * 4 + ch) as usize] as f32
+}
+
+/// 双线性采样 RGBA 预乘字形位图的单个通道。
+fn glyph_rgba_bilinear(data: &Vec<u8>, gw: i32, gh: i32, ch: i32, fx: f32, fy: f32): f32 {
+    let x0 = fx.floor() as i32
+    let y0 = fy.floor() as i32
+    let tx = fx - (x0 as f32)
+    let ty = fy - (y0 as f32)
+    let a00 = glyph_rgba_px(data, gw, gh, ch, x0, y0)
+    let a10 = glyph_rgba_px(data, gw, gh, ch, x0 + 1, y0)
+    let a01 = glyph_rgba_px(data, gw, gh, ch, x0, y0 + 1)
+    let a11 = glyph_rgba_px(data, gw, gh, ch, x0 + 1, y0 + 1)
+    let top = a00 + (a10 - a00) * tx
+    let bot = a01 + (a11 - a01) * tx
+    return top + (bot - top) * ty
+}
+
+/// 用已注册的 RGBA 预乘彩色字形绘制一个字形格（4×4 超采样 + 双线性滤波）。
+fn paint_color_glyph_bitmap(bmp: &mut Bitmap, x: f32, y: f32, cell_w: f32, cell_h: f32, gw: i32, gh: i32, data: &Vec<u8>, italic: bool, bold: bool, mirror: bool, em_px: f32, baseline_px: f32) {
+    let mut draw_y = y
+    let mut draw_h = cell_h
+    if em_px > 0.0f32 && baseline_px > 0.0f32 && cell_h > 0.0f32 {
+        let sc = cell_h / em_px
+        draw_h = (gh as f32) * sc
+        draw_y = y + cell_h * 0.86f32 - baseline_px * sc
+    }
+    let ix0 = x.floor() as i32
+    let iy0 = draw_y.floor() as i32
+    let ix1 = (x + cell_w).ceil() as i32
+    let iy1 = (draw_y + draw_h).ceil() as i32
+    let mut iy = iy0
+    while iy < iy1 {
+        let mut ix = ix0
+        while ix < ix1 {
+            let mut sr = 0.0f32
+            let mut sg = 0.0f32
+            let mut sb = 0.0f32
+            let mut sa = 0.0f32
+            let mut sy = 0
+            while sy < 4 {
+                let py = (iy as f32) + ((sy as f32) + 0.5f32) * 0.25f32
+                let fy = ((py - draw_y) / draw_h * (gh as f32)) - 0.5f32
+                let mut sx = 0
+                while sx < 4 {
+                    let px = (ix as f32) + ((sx as f32) + 0.5f32) * 0.25f32
+                    let mut shear = 0.0f32
+                    if italic {
+                        shear = ((gh - 1 - (fy.floor() as i32).max(0).min(gh - 1)) as f32) * (cell_w / 56.0f32)
+                    }
+                    let mut fx = ((px - x - shear) / cell_w * (gw as f32)) - 0.5f32
+                    if mirror {
+                        fx = (gw as f32) - 1.0f32 - fx
+                    }
+                    let mut ca = glyph_rgba_bilinear(data, gw, gh, 3, fx, fy)
+                    let mut cr = glyph_rgba_bilinear(data, gw, gh, 0, fx, fy)
+                    let mut cg = glyph_rgba_bilinear(data, gw, gh, 1, fx, fy)
+                    let mut cb = glyph_rgba_bilinear(data, gw, gh, 2, fx, fy)
+                    if bold {
+                        let pa = glyph_rgba_bilinear(data, gw, gh, 3, fx - 1.0f32, fy)
+                        if pa > ca {
+                            ca = pa
+                            cr = glyph_rgba_bilinear(data, gw, gh, 0, fx - 1.0f32, fy)
+                            cg = glyph_rgba_bilinear(data, gw, gh, 1, fx - 1.0f32, fy)
+                            cb = glyph_rgba_bilinear(data, gw, gh, 2, fx - 1.0f32, fy)
+                        }
+                    }
+                    sr = sr + cr
+                    sg = sg + cg
+                    sb = sb + cb
+                    sa = sa + ca
+                    sx = sx + 1
+                }
+                sy = sy + 1
+            }
+            if sa > 0.0f32 {
+                let k = 1.0f32 / sa
+                bmp.blend_pixel(ix, iy, Color { r: sr * k, g: sg * k, b: sb * k, a: 1.0f32 }, sa / (16.0f32 * 255.0f32))
+            }
+            ix = ix + 1
+        }
+        iy = iy + 1
+    }
 }
 
 /// 用已注册的 8-bit alpha 字形位图绘制一个字形格（4×4 超采样 + 双线性滤波）。
@@ -1490,7 +1613,13 @@ fn paint_codepoint(bmp: &mut Bitmap, x: f32, y: f32, adv: f32, fs: f32, cp: u32,
     if gi >= 0 {
         let gw = glyph_cache[gi as usize].width
         let gh = glyph_cache[gi as usize].height
-        paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mirror, glyph_cache[gi as usize].em_px, glyph_cache[gi as usize].baseline_px)
+        let em_px = glyph_cache[gi as usize].em_px
+        let baseline_px = glyph_cache[gi as usize].baseline_px
+        if glyph_cache[gi as usize].color {
+            paint_color_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, shear, synth_bold, mirror, em_px, baseline_px)
+        } else {
+            paint_glyph_bitmap(&mut * bmp, x, y, adv, fs, gw, gh, &glyph_cache[gi as usize].alpha, color, shear, synth_bold, mirror, em_px, baseline_px)
+        }
     } else if has_glyph(cp) {
         let mut rows = if italic {
             if bold { glyph_rows_italic_bold(cp) } else { glyph_rows_italic(cp) }

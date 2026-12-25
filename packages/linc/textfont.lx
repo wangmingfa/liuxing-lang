@@ -12,11 +12,13 @@ use lxpf::font::font_load
 use lxpf::font::font_load_system_ui
 use lxpf::font::font_load_weighted
 use lxpf::font::font_rasterize
+use lxpf::font::font_rasterize_rgba
 use lxpf::font::font_text_ascent
 use lxpf::font::font_text_height
 use lxpf::font::font_text_width
 use lxui::font::register_proportional_advance
 use lxui::paint::has_platform_glyph_style
+use lxui::paint::register_color_em_glyph
 use lxui::paint::register_em_glyph
 use lxui::paint::register_glyph_em_family
 use lxui::paint::set_glyph_provider
@@ -135,8 +137,34 @@ pub fn setup_default_font(): bool {
     return true
 }
 
-/// 按需把非 ASCII 码点（中文/全角标点/符号）用中文字体光栅化成 em 口径全角字形并注册；
-/// 共享字形同时服务界面比例文本与等宽编辑文本。
+/// 尝试把符号/emoji 码点光栅化为 RGBA 彩色字形（如 ✅、❌、⭐）；
+/// CoreText 会自动回退到 Apple Color Emoji，若结果含彩色像素则注册为彩色字形并返回 true。
+fn try_register_color_emoji(cp: i32, s: str): bool {
+    let gw = EM_PX
+    let gh = cjk_gh
+    let need = (gw as i64) * (gh as i64) * 4
+    let mut rgba: Vec<u8> = Vec::new()
+    let mut n: i64 = 0
+    while n < need {
+        rgba.push(0u8)
+        n = n + 1
+    }
+    if font_rasterize_rgba(cjk_font, s, RASTER_SIZE_26_6, &mut rgba[..], gw, gh) != 0 {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < need {
+        if rgba[i as usize] != rgba[(i + 1) as usize] || rgba[(i + 1) as usize] != rgba[(i + 2) as usize] {
+            let _ = register_color_em_glyph(cp, gw, gh, EM_PX as f32, cjk_baseline_px, &rgba[..])
+            return true
+        }
+        i = i + 4
+    }
+    return false
+}
+
+/// 按需把非 ASCII 码点（中文/全角标点/符号/emoji）用中文字体光栅化成 em 口径全角字形并注册；
+/// 共享字形同时服务界面比例文本与等宽编辑文本。彩色 emoji 保留原色，其余走单色覆盖位图。
 pub fn register_missing_glyph(cp: i32) {
     if cjk_font == null || cjk_gh <= 0 || cp < 127 {
         return
@@ -148,6 +176,11 @@ pub fn register_missing_glyph(cp: i32) {
     let u = cp as u32
     cs.push(u as char)
     let s = str::from_chars(cs)
+    if (cp >= 0x2000 && cp <= 0x2BFF) || (cp >= 0x1F000 && cp <= 0x1FAFF) {
+        if try_register_color_emoji(cp, s) {
+            return
+        }
+    }
     let gw = EM_PX
     let gh = cjk_gh
     let need = (gw as i64) * (gh as i64)

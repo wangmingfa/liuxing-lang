@@ -540,7 +540,18 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **改动**：
   - `packages/lxpf/ffi/platform.c` / `font.lx`：新增 `lxpf_font_load_system_ui()`（`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, NULL)` 取 SF Pro Regular）、`lxpf_font_load_weighted(path, weight)`（`CTFontDescriptorCreateCopyWithVariation` 固定 `wght` 轴，SF Mono 400 → Regular）、`lxpf_font_text_ascent()`（26.6 定点像素 ascent）。
   - `packages/lxui/font.lx` / `paint.lx` / `widget.lx`：新增比例前进宽度表与全局等宽/比例口径切换、字形族（0 共享 / 1 界面比例 / 2 等宽）、em 口径字形（`em_px`/`baseline_px`，按目标字号缩放、基线落在 0.86em）、4×4 超采样双线性采样；未注册时保持原画法与像素行为（详见 lxui 设计稿 §7.187）。
-  - `packages/linc/textfont.lx`：启动时分别加载 SF Mono Regular（回退 Menlo）与系统 UI 字体（回退 Helvetica），44×76 左右按 em=64px 光栅化 ASCII 并附基线；UI 字体按码点真实 advance 登记比例表；中文仍用 Hiragino Sans GB 等系统中文字体按需光栅化为 64px em 共享字形。
+  - `packages/linc/textfont.lx`：启动时分别加载 SF Mono Regular（回退 Menlo）与系统 UI 字体（回退 Helvetica），44×76 左右按 em=64px 光栅化 ASCII 并附基线；UI 字体按码点真实 advance 登记比例表；中文仍用 Hiragino Sans GB 等系统中文字体按需光栅化为 64px em 共享字形；符号/emoji 走 RGBA 彩色字形路径以还原 ✅ 等原生颜色。
   - `packages/linc/view.lx`：`SIDEBAR_ITEM_H` 32→24（对齐 Winc `TREE_ROW`），侧栏文件名 14→13（对齐 Winc `UI_FONT`），编辑区 `rich-spans`/空行标签加 `.mono()` 走 SF Mono 等宽族。
   - `packages/linc/examples/interaction_check/main.lx`：侧栏滚动命中期望按行高 24 改为 `2 * SIDEBAR_ITEM_H`。
 - **验证**：`lx run packages/linc -- --headless packages/linc/main.lx --out /tmp/linc_font2.png` 960×600 快照确认侧栏 SF Pro 比例字距/行高 24、编辑区 SF Mono Regular 13px 清晰且基线对齐；中文测试文件快照（中文注释、标识符与字符串）无白块、与拉丁字符同基线；`interaction_check=ok`；`linc` 19 项、`lxui` 118 项回归全绿；六条门禁通过。
+
+## 18. 2026-12-25 Linc 侧栏文件行 hover 背景
+
+- **现象**：鼠标悬停侧栏文件/文件夹行时没有任何视觉反馈；Winc 文件树 hover 行会显示圆角浅灰底。
+- **参考**：对比 Winc 截图采样，暗色主题下文件树背景约 `#282c33`、hover 行约 `#33373d`（约等于在背景上叠加 5% 白色），圆角 6px；选中行仍是蓝色底且优先于 hover。
+- **改动**：
+  - `packages/linc/editor.lx`：`Editor` 新增 `sidebar_hover: i32`（默认 -1）与 `set_sidebar_hover(idx)`（低于 -1 归一为 -1，返回是否变化，避免重复事件触发重绘）。
+  - `packages/linc/view.lx`：文件树行样式在未选中且 `ed.sidebar_hover == fi` 时使用 `theme.foreground.alpha(0.06)`（暗色下约 `#252528`，比 Linc 背景 `#18181b` 略亮；亮色/高对比主题随主题前景色自适应），选中行继续使用 `theme.selection`；行本身 `rounded(6.0)`。
+  - `packages/linc/app.lx`：新增 `sidebar_hover_index(ed, mx, my, height)`（隐藏侧栏、指针不在侧栏宽度或文件树视口内、越界均为 -1）；`MOUSE_MOVE`（非拖拽、非滚动条拖动）更新悬停并仅在变化时重绘；文件夹展开/折叠和侧栏滚轮滚动后用当前指针位置重算索引，避免行序变化后高亮错行。
+  - `packages/linc/examples/interaction_check/main.lx`：新增 `check_sidebar_hover_style`——悬停行背景变亮、随索引移动、离开恢复、重复设置不产生变化、选中行 hover 保持蓝底不变。
+- **验证**：`interaction_check=ok`；既有 `linc` 回归通过。

@@ -28,7 +28,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | `window.lx` | 创建/销毁窗口（`window_create` 命名参数带默认值：title/width/height/x/y，x/y 成对可选，不传默认居中；`window_set_position`/`window_x`/`window_y`/`window_center` 动态设置与查询位置），查询内容区宽高与 `window_scale`（Retina backingScaleFactor）；`app_set_icon(path)` 设置 macOS Dock 图标（`.icns`/`.png`）；构建 macOS 原生顶栏菜单（`menu_begin`/`menu_add_submenu`/`menu_add_item`/`menu_add_separator`/`menu_end`、`event_menu_action`、`MENU_ACTION_*`/`MENU_MOD_*`） |
 | `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮、窗口 resize、IME 预编辑/提交、原生菜单触发（`EVENT_MENU`）、退出请求（`EVENT_QUIT`：Cmd+Q、关闭按钮、系统退出）；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
 | `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），清屏 |
-| `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图 |
+| `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图或 RGBA 预乘彩色位图（`font_rasterize_rgba`，用于彩色 emoji） |
 | `clipboard.lx` | 剪贴板读写（macOS 为 `public.utf8-plain-text`） |
 | `dialog.lx` | 文件打开/保存对话框 |
 | `a11y.lx` | 无障碍节点注册与焦点校验 |
