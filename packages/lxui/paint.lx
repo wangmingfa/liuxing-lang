@@ -849,8 +849,8 @@ fn rasterize_scaled_glyph(cp: i32, bucket: i32, gw: i32, gh: i32, alpha: &Vec<u8
     let mut k = 0i32
     while k < n {
         // 目标像素中心映射到源坐标（2×2 双线性）
-        let tx = ((k / bucket) as f32) + 0.5f32
-        let ty = ((k % bucket) as f32) + 0.5f32
+        let tx = ((k % bucket) as f32) + 0.5f32
+        let ty = ((k / bucket) as f32) + 0.5f32
         let sx = tx / (bucket as f32) * (gw as f32)
         let sy = ty / (bucket as f32) * (gh as f32)
         let x0 = sx.floor() as i32
