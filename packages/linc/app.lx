@@ -32,9 +32,12 @@ use @keymap::CLIPBOARD_PASTE
 use @scroll::discrete_scroll_lines
 use @scroll::ScrollAccumulator
 use @selection::Position
+use @view::CHROME_H
 use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
+use @view::editor_origin_x
 use @view::editor_scrollbar_geom
+use @view::in_sidebar_x
 use @view::lines_top
 use @view::LINE_HEIGHT
 use @view::editor_scrollbar_hit
@@ -51,8 +54,8 @@ use @view::sidebar_max_scroll
 use @view::sidebar_scroll_height
 use @view::sidebar_scrollbar_geom
 use @view::sidebar_scrollbar_hit
+use @view::terminal_top
 use @view::SIDEBAR_ITEM_H
-use @view::SIDEBAR_WIDTH
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
@@ -125,8 +128,11 @@ use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_width
 use lxpf::window::window_scale
+use lxpf::window::window_set_traffic_lights_current
 use lxui::log::log
 use lxui::log::set_log_sink
+use lxui::window_chrome::center_traffic_lights
+use lxui::window_chrome::set_traffic_light_applier
 use lxui::quit::is_quit_shortcut
 use lxui::quit::new_quit_state
 use lxui::quit::QuitState
@@ -155,7 +161,7 @@ const CURSOR_BLINK_MS: i64 = 530i64
 
 /// 指针位置对应的侧栏悬停行索引；不在侧栏文件树视口内或侧栏隐藏时返回 -1。
 fn sidebar_hover_index(ed: &Editor, mx: f32, my: f32, height: f32): i32 {
-    if !ed.show_sidebar || mx < 0.0f32 || mx >= SIDEBAR_WIDTH {
+    if !ed.show_sidebar || !in_sidebar_x(mx) {
         return -1i32
     }
     let top = sidebar_items_top()
@@ -296,6 +302,16 @@ pub fn init_log() {
     set_log_sink(lxui_log_sink)
 }
 
+/// lxui 窗口 chrome 的平台 applier：把交通灯布局交给 lxpf 原生实现（当前主窗口）。
+fn lxui_traffic_light_applier(x: f32, y: f32, spacing: f32): i32 {
+    return window_set_traffic_lights_current(x, y, spacing)
+}
+
+/// 安装 lxui 窗口 chrome 平台桥（交通灯定位等原生能力）。
+pub fn init_window_chrome() {
+    set_traffic_light_applier(lxui_traffic_light_applier)
+}
+
 fn linc_on_quit() {
     log("退出动作：执行退出前自定义操作")
 }
@@ -333,6 +349,7 @@ fn handle_quit_request(quit_state: &mut QuitState, ed: &mut Editor): bool {
 /// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
 pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Option<i32>): Editor {
     init_log()
+    init_window_chrome()
     log("run_window 开始：加载插件与终端尺寸")
     plugin_load_all(&mut ed)
     ed.terminal_sync_size(width as usize, height as usize)
@@ -344,6 +361,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
         return ed
     }
     log("窗口创建完成")
+    // 交通灯垂直居中对齐沉浸式顶栏（CHROME_H=36 → 中心 y=18）：默认 x=7、spacing=20。
+    let _ = center_traffic_lights(CHROME_H * 0.5f32)
     apply_app_icon()
     log("应用图标设置完成")
     install_app_menu()
@@ -549,7 +568,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             let mx = event_mouse_x(window) as f32
             let my = event_mouse_y(window) as f32
             let mut changed = false
-            let term_top = cur_h as f32 - 236.0f32
+            let term_top = terminal_top(cur_h as f32)
             // 终端鼠标上报：应用开启 DEC 鼠标模式后，按下/松开/拖拽/移动换算为单元格序列写入 PTY。
             if ed.terminal.visible && ed.terminal.focused {
                 let modbits = event_modifiers(window)
@@ -566,7 +585,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 else if kind == MOUSE_DRAG { tkind = 2i32 }
                 else if kind == MOUSE_MOVE { tkind = 2i32 }
                 if tkind >= 0i32 && my >= term_top {
-                    if terminal_panel_mouse_at(&mut ed.terminal, tkind, tb, mx, my, term_top, tmods) {
+                    if terminal_panel_mouse_at(&mut ed.terminal, tkind, tb, mx - editor_origin_x(&ed), my, term_top, tmods) {
                         changed = true
                     }
                 }
@@ -804,11 +823,11 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             let wheel_thumb = ed.set_scrollbar_hover(scrollbar_thumb_hover_at(&ed, wheel_x, wheel_y, cur_w as f32, cur_h as f32))
             let scroll_hover_changed = wheel_hover || wheel_thumb
             if lines != 0 && ed.terminal.visible && ed.terminal.focused {
-                let term_top = cur_h as f32 - 236.0f32
+                let term_top = terminal_top(cur_h as f32)
                 let wx = event_mouse_x(window) as f32
                 let wy = event_mouse_y(window) as f32
                 let wk = if lines < 0 { 3i32 } else { 4i32 }
-                if wy >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wx, wy, term_top, 0i32) {
+                if wy >= term_top && terminal_panel_mouse_at(&mut ed.terminal, wk, 0i32, wx - editor_origin_x(&ed), wy, term_top, 0i32) {
                     term_wheel_sent = true
                 }
             }
@@ -820,7 +839,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             } else if lines != 0 {
                 let wx = event_mouse_x(window) as f32
                 let wy = event_mouse_y(window) as f32
-                if ed.show_sidebar && wx >= 0.0f32 && wx < SIDEBAR_WIDTH && wy >= sidebar_items_top() && wy < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
+                if ed.show_sidebar && in_sidebar_x(wx) && wy >= sidebar_items_top() && wy < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
                     let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
                     let did_scroll = ed.scroll_sidebar_by((lines * SIDEBAR_ITEM_H as i64) as i32, max_scroll)
                     // 滚轮滚动后同一指针位置指向别的行，重算悬停高亮。

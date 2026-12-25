@@ -634,3 +634,31 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **回归（`packages/linc/examples/interaction_check/main.lx`）**：现有几何公式改用 `lines_top()`/`sidebar_items_top()`/`tab_x_at`；新增 `check_immersive_chrome`：自适应宽度与位置、标签命中、仅活动标签有 `TabClose` 命中、折叠按钮命中与 `SidebarToggle`、`+` 命中与 `NewTab`、顶栏空白拖拽区、关闭活动/非活动标签的活动索引语义、隐藏侧栏后 `tabs_left()==104`、分割线消失与折叠图标像素变化、活动标签胶囊底色 vs 非活动透明 vs 顶栏背景像素、活动标签关闭 × 图标像素、多标签不溢出正文。
 - **验证**：`interaction_check=ok`；`cargo test -p lx --test linc -- --test-threads=1` 19 passed；真实 GUI 启动截图确认窗口无白色标题栏、交通灯嵌入深色顶栏左侧、折叠按钮与 `EXPLORER` 同排、标签胶囊/图标/关闭 ×/+ 符合 Winc 布局（`lx.toml` 打开正常）；六条门禁通过。平台层沉浸式标题栏细节记入 `docs/pitfalls/linc-immersive-titlebar-v1.md`。
+
+
+## 25. 2026-12-25 交通灯垂直居中与 lxui 交通灯布局 API
+
+- **需求**：Linc 沉浸式顶栏里系统交通灯（红黄绿）比右侧自绘折叠按钮高 4pt，未垂直居中；并要求在 `lxui` 暴露可自定义交通灯位置的 API（不只改 Linc 或写在 lxpf 私有实现）。
+- **原生行为**：AppKit 标准窗口按钮（`standardWindowButton:` 0/1/2）默认 frame 为非翻转 `NSTitlebarView` 坐标 y=6、高 16（高 28 的标题栏中上下对称，中心 y=14）。`lxui::window_chrome` 的 y 口径是内容区左上角向下，因此 `lxpf_traffic_light_apply` 按 `superview.frame.height - y - btn.frame.height` 换算（标题栏 28、y=10 → 原生 y=2，按钮中心落在内容 y=18）；不换算时 y=10 反而把按钮上移 4pt。窗口尺寸变化/全屏进出/激活/恢复及 `setFrame` 后 AppKit 会按默认位置重排按钮，`lxpf` 在这些回调里重新应用已保存布局。
+- **lxpf**：`window.lx` 新增 `window_set_traffic_lights(window, x, y, spacing)`（保存布局并立即应用，空窗口返回 -1）与 `window_set_traffic_lights_current(x, y, spacing)`（作用于当前主窗口，无主窗口或非 macOS 返回 -1）；`spacing <= 0` 回退 20。
+- **lxui**：新增纯 lx 模块 `packages/lxui/window_chrome.lx`（不依赖 lxpf，沿用 `log.lx` 的宿主 applier 注入模式）：`TrafficLightLayout { x, y, spacing }`（默认 x=7、y=6、spacing=20，按钮外框 14×16，默认中心 y=14）、`new_traffic_light_layout`、`traffic_light_layout_centered_y(center_y)`（y=center_y-8）、`default_traffic_light_layout`、`traffic_light_layout`、`traffic_light_left`/`traffic_light_center_x`/`traffic_light_center_y`/`traffic_light_aligned`、`set_traffic_light_applier(fn(f32,f32,f32): i32)`/`clear_traffic_light_applier`/`has_traffic_light_applier`、`set_traffic_light_layout(x,y,spacing)`/`set_default_traffic_light_layout()`/`center_traffic_lights(center_y)`/`center_traffic_lights_at(x,center_y,spacing)`；未注入 applier 时仍记录布局并返回 -1。因 lx 的 `Ptr<()>` 非 Copy、纯 lx applier 无法跨层传窗口句柄，`window_chrome` API 不接收窗口参数，宿主把 `window_set_traffic_lights_current` 作为 applier 注入。
+- **Linc**：`app.lx::init_window_chrome` 注册 applier；`run_window` 在 `window_create` 成功后调用 `center_traffic_lights(CHROME_H * 0.5f32)`（顶栏 `CHROME_H=36` → 中心 y=18 → 外框 y=10），与 24×24 折叠按钮中心 y=18 对齐。
+- **示例与回归**：新增 `packages/lxui/examples/stage8_window_chrome/`（布局坐标/居中/自定义/回退/未注入 -1/mock applier 记录参数/默认恢复/清空，输出 `window_chrome=ok`）；`lxpf/examples/window_e2e` 增加窗口与当前主窗口交通灯设置/销毁后返回 -1 断言；`crates/lx/tests/lxui.rs` 新增 `stage8_window_chrome_layout_and_applier` 并更新 window_e2e 期望。
+- **验证**：`stage8_window_chrome` → `window_chrome=ok`；`window_e2e=ok`（macOS `traffic=0 current=0`）；真实 GUI 启动截图测得红/黄/绿圆心均在窗口内容 y=18（2x 截图像素 56），与折叠按钮中心齐平、x 中心 14/34/54；`cargo test -p lx --test lxui -- stage8_window_chrome lxpf_window_e2e` 2 passed；`cargo test -p lx --test linc -- --test-threads=1` 通过；踩坑记录见 `docs/pitfalls/linc-traffic-light-align-v1.md`。
+## 26. 2026-12-25 岛式浮起面板（island 布局，参照 Winc）
+
+- **需求**（用户两张截图红框标注，对照 Winc）：把 Linc 左侧栏整块与右侧「标签页 + 编辑区」整块改成 Winc 的 island 模式——窗口深色底上两块带外边距的圆角浮起面板，中间留岛间距，状态栏在两岛之外底部。
+- **Winc 参考测量**（3372×2042 截图，2x）：窗口底 `#1e2127`、岛面 `#282c33`、外边距/岛间距/圆角约 12px=6pt；左岛宽约 291pt（含交通灯/项目树）；右岛为一个整体（标签栏 + 编辑区 + 终端，终端在岛内用分隔线隔开）；岛顶 y=12px 到底部状态栏上方；状态栏在岛外窗口底色上且无上分隔线；交通灯位于左岛顶部（圆心 y≈18pt）。
+- **Linc 布局常量与几何（`packages/linc/view.lx`）**：
+  - 新增 `ISLAND_MARGIN=6`、`ISLAND_GAP=6`、`ISLAND_RADIUS=6`、`ISLAND_TOP=6`、`CHROME_EVENT_H=38`、`TABS_TOP=10`；保留原侧栏宽 200、顶栏 `CHROME_H=36`、`TAB_BAR_HEIGHT=28`（标签胶囊顶 = 岛顶 6 + 上边距 4 = 10，胶囊底 38 与 `CHROME_EVENT_H` 齐平）、状态栏 24、终端高 200。
+  - `editor_origin_x(ed)` 改为右岛左界：显示侧栏 `6+200+6=212`、隐藏 `6`；新增 `main_island_width(ed,width)`（`width-origin-6`）、`workspace_height(height)=height-24`、`main_content_height=workspace_height-36`、`in_sidebar_x`（`6..206`）、`island_background(theme)=theme.surface.mix(theme.foreground, 0.03)`（暗色 #1f1f23 上抬约 #252529，比窗口底 #18181b 略亮；亮色主题同样适用）、`preview_pane_left`、`terminal_top(height)=height-225`。
+  - 侧栏滚动条 rect 左界改为 `ISLAND_MARGIN`（贴左岛右缘 2px）；编辑区窗格右界改为 `width-ISLAND_MARGIN`（贴右岛右缘 2px，预览打开时再扣预览宽与 1px 分隔线）；`viewport_lines_for`/`sidebar_scroll_height`/`editor_scroll_height` 去掉 `SEP_WIDTH` 并用 `main_content_height`；`new_tab_hit`/new tab 样式顶对齐 `tabs_top()`；`chrome_drag_at`/`hit_test_in_height` 用 `CHROME_EVENT_H` 判顶栏事件区。
+- **壳结构（`build_shell`）**：
+  - workspace 改为 stack：底层两块绝对定位圆角岛背景（`rounded 6`、`bg=island_color`）——左侧栏岛仅 `show_sidebar` 时绘制在 `x=6,y=6,w=200,h=workspace_height-6`，右岛在 `x=editor_origin_x`、`w=main_island_width`、同高；删除侧栏与主区之间的竖向 `vsep`。
+  - 内容行绝对定位 `left=0, top=36, w=width, h=workspace_height-36, pl=6, pr=6, gap=6`，子项为 `[sidebar?, right_column]`；`right_column` 为 `column`：`main_row`（编辑区 + 可选预览分隔线/预览面板）+ 可选终端分隔线/终端面板，使标签栏、编辑区、终端落在同一右岛内；预览分栏与终端面板背景改为同一 `island_background` 以与右岛无缝融合。
+  - 滚动条滑块作为 workspace stack 子项叠在岛内容上层，`top=thumb_y`（workspace 原点即窗口 0,0）；顶栏用绝对定位包裹容器 `left=0, top=0, w=width, h=CHROME_EVENT_H` 叠在最上层。
+  - root 为 `column`：`workspace(h=height-24)` + 状态栏 `row(h=24, p=4, pl=6, pr=6)`，无上分隔线，背景 `theme.background`。
+  - `build_chrome` 删除原 `x=SIDEBAR_WIDTH` 的竖向分隔线，容器高改 `CHROME_EVENT_H`；折叠按钮、标签胶囊、关闭 ×、`+` 按钮补 `items_center` 修正垂直居中；交通灯仍按 `CHROME_H*0.5=18` 居中（圆心与折叠按钮中心同高），折叠按钮 x=70..94、`EXPLORER` x=102、隐藏侧栏标签起点 104 均不变。
+- **事件与命中适配（`packages/linc/app.lx`）**：侧栏 hover/滚轮改用 `in_sidebar_x`；终端顶两处 `cur_h-236` 改 `terminal_top(cur_h)`；终端面板鼠标坐标改为 `mx - editor_origin_x(&ed)`（右岛内局部坐标）。
+- **回归（`packages/linc/examples/interaction_check/main.lx`）**：旧坐标统一改用 `editor_origin_x(&ed) + ...`（标签/编辑区命中、光标与行号 gutter、滚动条、emoji/text/mono 像素扫描、拖拽选区）；侧栏滚动条按岛边界断言（`track_x>=ISLAND_MARGIN`、右缘=`ISLAND_MARGIN+SIDEBAR_WIDTH-SCROLLBAR_RIGHT`、右侧 2px 留白）；编辑滚动条右缘断言 `320-ISLAND_MARGIN-SCROLLBAR_RIGHT`；`check_immersive_chrome` 的 `tabs_left` 期望改 `editor_origin_x+8`、关闭 × 采样中心 y 改 `TABS_TOP+TAB_BAR_HEIGHT*0.5=24` 并对岛背景比较、折叠像素差异改采样两岛缝隙中心（x=209）；`check_file_icons` 图标扫描窗口随侧栏右移 6px（文件图标 x=34..50、文件夹 16..50）；`check_theme_config` 隐藏侧栏编辑原点加 `ISLAND_MARGIN`。
+- **验证**：`interaction_check=ok`；无头 1000×640 快照与真实 GUI（1040×640、`lx.toml` 工作区）截图确认：窗口底上两块圆角浮岛、外边距与岛间距一致，右岛含标签胶囊 + 编辑区，状态栏在岛外底部无分隔线，交通灯浮在左岛顶部与折叠按钮齐平，滚动条贴岛右缘；六条门禁在 worktree 与 main 各跑一遍通过。

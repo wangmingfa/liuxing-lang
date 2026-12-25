@@ -89,6 +89,16 @@ pub const MENU_HEIGHT: f32 = 0.0f32
 /// 沉浸式顶栏高度：内容一直铺到窗口顶部，系统交通灯（红黄绿）浮在顶栏左侧；
 /// 顶栏同时承载侧栏折叠按钮、侧栏标题与编辑区标签页，外观参照 Winc。
 pub const CHROME_H: f32 = 36.0f32
+/// 岛式布局（参照 Winc）：窗口背景上浮起两块圆角面板（左侧栏岛 + 右编辑区岛），
+/// 面板距窗口左/上/右 6pt、两岛间距 6pt、圆角 6pt；底部贴状态栏。
+pub const ISLAND_MARGIN: f32 = 6.0f32
+pub const ISLAND_GAP: f32 = 6.0f32
+pub const ISLAND_RADIUS: f32 = 6.0f32
+pub const ISLAND_TOP: f32 = 6.0f32
+/// 顶栏可交互高度：右侧标签胶囊底部到 38（岛顶 6 + 上边距 4 + 标签高 28）。
+pub const CHROME_EVENT_H: f32 = 38.0f32
+/// 标签胶囊顶部 y（位于右岛内，距岛顶 4pt）。
+pub const TABS_TOP: f32 = 10.0f32
 pub const CHROME_TOGGLE_X: f32 = 70.0f32
 pub const CHROME_TOGGLE_SIZE: f32 = 24.0f32
 /// 顶栏 hover 区域：0=无，1=侧栏折叠按钮，2=新建/打开标签按钮（+）。
@@ -116,6 +126,7 @@ pub const EDITOR_PAD: f32 = 8.0f32
 pub const EDITOR_GAP: f32 = 4.0f32
 pub const LINE_HEIGHT: f32 = 15.6f32
 pub const STATUS_HEIGHT: f32 = 24.0f32
+pub const TERMINAL_PANEL_H: f32 = 200.0f32
 pub const SEP_WIDTH: f32 = 1.0f32
 pub const LINE_TEXT_OFFSET: f32 = 54.6f32
 pub const CHAR_WIDTH: f32 = 7.8f32
@@ -142,16 +153,55 @@ pub const SCROLL_HOVER_NONE: i32 = 0i32
 pub const SCROLL_HOVER_SIDEBAR: i32 = 1i32
 pub const SCROLL_HOVER_EDITOR: i32 = 2i32
 
-fn editor_origin_x(ed: &Editor): f32 {
+/// 主编辑区岛的左边界（窗口坐标）：侧栏显示时 = 左边距 + 侧栏宽 + 岛间距，
+/// 隐藏时主岛铺到左边距。也是编辑区内容列的原点。
+pub fn editor_origin_x(ed: &Editor): f32 {
     if ed.show_sidebar {
-        return SIDEBAR_WIDTH + SEP_WIDTH
+        return ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP
     }
-    return 0.0f32
+    return ISLAND_MARGIN
 }
 
-/// 标签栏在顶栏内的顶部 y（胶囊在 CHROME_H 中垂直居中）。
+/// 主编辑区岛可用宽度（窗口坐标，扣掉左右外边距与侧栏岛）。
+pub fn main_island_width(ed: &Editor, width: f32): f32 {
+    let mut w = width - editor_origin_x(ed) - ISLAND_MARGIN
+    if w < 0.0f32 {
+        w = 0.0f32
+    }
+    return w
+}
+
+/// 窗口底部状态栏之外的工作区高度（两座岛从 y=ISLAND_TOP 铺到该高度）。
+pub fn workspace_height(height: f32): f32 {
+    let mut h = height - STATUS_HEIGHT
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return h
+}
+
+/// 岛内容区高度（工作区扣掉顶栏 36pt；岛背景本身从 y=6 开始）。
+fn main_content_height(height: f32): f32 {
+    let mut h = workspace_height(height) - CHROME_H
+    if h < 0.0f32 {
+        h = 0.0f32
+    }
+    return h
+}
+
+/// 侧栏岛内 x 范围（含岛左/右边距）。
+pub fn in_sidebar_x(x: f32): bool {
+    return x >= ISLAND_MARGIN && x < ISLAND_MARGIN + SIDEBAR_WIDTH
+}
+
+/// 岛背景色：在主题 surface 上轻抬 3% 前景，形成比窗口背景略亮的浮起面板。
+fn island_background(theme: &Theme): Color {
+    return theme.surface.mix(&theme.foreground, 0.03f32)
+}
+
+/// 标签栏顶部 y（在右岛内距岛顶 4pt）。
 fn tabs_top(): f32 {
-    return (CHROME_H - TAB_BAR_HEIGHT) * 0.5f32
+    return TABS_TOP
 }
 
 /// 编辑区正文首行顶部 y：顶栏 + 编辑区上内边距。
@@ -170,7 +220,7 @@ fn line_text_x(ed: &Editor): f32 {
 
 /// 按窗口高度计算编辑区可见行数（窗口 resize 后同步到 `Editor.viewport_lines`）。
 pub fn viewport_lines_for(height: f32): usize {
-    let avail = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT - EDITOR_PAD * 2.0f32
+    let avail = main_content_height(height) - EDITOR_PAD * 2.0f32
     if avail <= LINE_HEIGHT {
         return 1usize
     }
@@ -190,7 +240,7 @@ pub copy enum HitTarget {
 
 /// 坐标换算：侧栏可见行（文件树扁平行，含滚动偏移）。`height > 0` 时排除视口下方区域。
 pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
-    if !ed.show_sidebar || x < 0.0f32 || x >= SIDEBAR_WIDTH || y < sidebar_items_top() {
+    if !ed.show_sidebar || !in_sidebar_x(x) || y < sidebar_items_top() {
         return -1i64
     }
     if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height(height) {
@@ -218,7 +268,7 @@ pub fn chrome_toggle_hit(x: f32, y: f32): bool {
     return x >= CHROME_TOGGLE_X && x < CHROME_TOGGLE_X + CHROME_TOGGLE_SIZE && y >= top && y < top + CHROME_TOGGLE_SIZE
 }
 
-/// 标签栏起始 x：侧栏显示时紧跟侧栏分割线，隐藏时让开交通灯与折叠按钮。
+/// 标签栏起始 x：侧栏显示时位于右岛内（距岛左 8pt），隐藏时让开交通灯与折叠按钮。
 pub fn tabs_left(ed: &Editor): f32 {
     if ed.show_sidebar {
         return editor_origin_x(ed) + 8.0f32
@@ -334,7 +384,7 @@ pub fn tab_close_hit(ed: &Editor, x: f32, y: f32): i64 {
 /// 标签尾部“+”按钮命中。
 pub fn new_tab_hit(ed: &Editor, x: f32, y: f32): bool {
     let bx = new_tab_x(ed)
-    let top = (CHROME_H - NEW_TAB_W) * 0.5f32
+    let top = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
     return x >= bx && x < bx + NEW_TAB_W && y >= top && y < top + NEW_TAB_W
 }
 
@@ -360,7 +410,7 @@ pub fn tab_hover_at(ed: &Editor, x: f32, y: f32): i32 {
 
 /// 顶栏空白拖拽区：顶栏内且不在折叠按钮/标签/关闭/+ 按钮上；点击时启动原生窗口拖动。
 pub fn chrome_drag_at(ed: &Editor, x: f32, y: f32, width: f32): bool {
-    if y < 0.0f32 || y >= CHROME_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
+    if y < 0.0f32 || y >= CHROME_EVENT_H || x < 0.0f32 || (width > 0.0f32 && x >= width) {
         return false
     }
     if chrome_toggle_hit(x, y) || new_tab_hit(ed, x, y) || tab_index_at(ed, x, y) >= 0i64 {
@@ -391,9 +441,9 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     return pw
 }
 
-/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏列布局一致）。
+/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏岛内容列布局一致）。
 pub fn sidebar_scroll_height(height: f32): f32 {
-    let main_h = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT
+    let main_h = main_content_height(height)
     let inner = main_h - SIDEBAR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
@@ -415,9 +465,9 @@ pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
     return max.ceil() as i32
 }
 
-/// 编辑区行视口高度（扣掉标签栏与内边距）。
+/// 编辑区行视口高度（扣掉顶栏、岛内边距与状态栏）。
 pub fn editor_scroll_height(height: f32): f32 {
-    let main_h = height - CHROME_H - SEP_WIDTH - STATUS_HEIGHT
+    let main_h = main_content_height(height)
     let inner = main_h - EDITOR_PAD * 2.0f32
     if inner < 0.0f32 {
         return 0.0f32
@@ -430,31 +480,45 @@ pub fn editor_scroll_x(ed: &Editor): f32 {
     return editor_origin_x(ed) + EDITOR_PAD
 }
 
-/// 编辑区滚动容器宽度（扣掉侧栏、预览分栏与内边距）。
+/// 编辑区滚动容器宽度（扣掉主岛外边距、预览分栏与内边距）。
 pub fn editor_scroll_width(ed: &Editor, width: f32): f32 {
-    let mut w = width - editor_origin_x(ed) - EDITOR_PAD * 2.0f32
-    let pw = preview_pane_width(ed, width)
-    if pw > 0.0f32 {
-        w = w - SEP_WIDTH - pw
-    }
+    let mut w = editor_pane_right(ed, width) - editor_origin_x(ed) - EDITOR_PAD * 2.0f32
     if w < 0.0f32 {
         return 0.0f32
     }
     return w
 }
 
-/// 编辑区窗格右边界（窗口坐标；打开预览分栏时扣除预览宽度与分隔线）。
+/// 编辑区窗格右边界（窗口坐标；右岛右缘留 ISLAND_MARGIN，打开预览分栏时再扣预览宽度与分隔线）。
 pub fn editor_pane_right(ed: &Editor, width: f32): f32 {
+    let mut right = width - ISLAND_MARGIN
+    if right < 0.0f32 {
+        right = 0.0f32
+    }
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
-        return width - pw - SEP_WIDTH
+        return right - pw - SEP_WIDTH
+    }
+    return right
+}
+
+/// 预览分栏左边界（窗口坐标）；未打开预览时返回 width。
+fn preview_pane_left(ed: &Editor, width: f32): f32 {
+    let pw = preview_pane_width(ed, width)
+    if pw > 0.0f32 {
+        return editor_pane_right(ed, width) + SEP_WIDTH
     }
     return width
 }
 
+/// 终端面板顶部 y（窗口坐标；位于右岛底部，上方有 1px 分隔线）。
+pub fn terminal_top(height: f32): f32 {
+    return height - STATUS_HEIGHT - TERMINAL_PANEL_H - SEP_WIDTH
+}
+
 /// 鼠标坐标所在的滚动区域；仅当该区域确实有滚动溢出时返回对应区域，否则返回 0。
 pub fn scroll_hover_region_at(ed: &Editor, x: f32, y: f32, width: f32, height: f32): i32 {
-    if ed.show_sidebar && x >= 0.0f32 && x < SIDEBAR_WIDTH && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height(height) {
+    if ed.show_sidebar && in_sidebar_x(x) && y >= sidebar_items_top() && y < sidebar_items_top() + sidebar_scroll_height(height) {
         if sidebar_max_scroll(ed, height) > 0i32 {
             return SCROLL_HOVER_SIDEBAR
         }
@@ -542,7 +606,7 @@ pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
     let rh = sidebar_scroll_height(height)
     let content = sidebar_content_height(ed)
     let max_scroll = sidebar_max_scroll(ed, height)
-    return make_scrollbar_geom(0.0f32, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll)
+    return make_scrollbar_geom(ISLAND_MARGIN, sidebar_items_top(), SIDEBAR_WIDTH, rh, content, rh, ed.sidebar_scroll, max_scroll)
 }
 
 /// 编辑区滚动条几何（按文档行数/视口行数）。
@@ -758,7 +822,7 @@ pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Option<
     }
     if window_width > 0.0f32 {
         let pw = preview_pane_width(ed, window_width)
-        if pw > 0.0f32 && x >= window_width - pw {
+        if pw > 0.0f32 && x >= preview_pane_left(ed, window_width) {
             return Option::None
         }
     }
@@ -780,7 +844,7 @@ pub fn editor_drag_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Op
     }
     if window_width > 0.0f32 {
         let pw = preview_pane_width(ed, window_width)
-        if pw > 0.0f32 && x >= window_width - pw {
+        if pw > 0.0f32 && x >= preview_pane_left(ed, window_width) {
             return Option::None
         }
     }
@@ -814,7 +878,7 @@ pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
 
 /// 带窗口高度的统一命中测试：侧栏命中会排除视口下方（状态栏等）区域。
 pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
-    if y >= 0.0f32 && y < CHROME_H {
+    if y >= 0.0f32 && y < CHROME_EVENT_H {
         if chrome_toggle_hit(x, y) {
             return HitTarget::SidebarToggle
         }
@@ -837,7 +901,7 @@ pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window
     }
     if window_width > 0.0f32 {
         let pw = preview_pane_width(ed, window_width)
-        if pw > 0.0f32 && x >= window_width - pw {
+        if pw > 0.0f32 && x >= preview_pane_left(ed, window_width) {
             return HitTarget::None
         }
     }
@@ -1313,12 +1377,10 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     }
     kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
     return Widget::container(
-        Style::column().w(pw).h_fill().p(8.0f32).gap(4.0f32).bg(theme.surface),
+        Style::column().w(pw).h_fill().p(8.0f32).gap(4.0f32).bg(island_background(theme)),
         kids,
     )
 }
-
-const TERMINAL_PANEL_H: f32 = 200.0f32
 
 fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     // M7 终端自绘：lxui painter（Widget::on_paint）按终端 cell 前景/背景/反显/光标绘制。
@@ -1341,7 +1403,7 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     body.push(Widget::canvas(cw, ch).on_paint(terminal_paint_callback))
     kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
     return Widget::container(
-        Style::column().w_fill().h(TERMINAL_PANEL_H).p(8.0f32).gap(4.0f32).bg(theme.surface),
+        Style::column().w_fill().h(TERMINAL_PANEL_H).p(8.0f32).gap(4.0f32).bg(island_background(theme)),
         kids,
     )
 }
@@ -1351,15 +1413,9 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
 /// 活动标签圆角高亮 + 关闭按钮，尾部带“+”按钮。所有元素绝对定位，几何与命中函数共用常量。
 fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     let mut kids: Vec<Widget> = Vec::new()
-    if ed.show_sidebar {
-        // 顶栏里延续侧栏右侧的 1px 分割线，与下方主区域对齐。
-        kids.push(Widget::boxed(
-                Style::default().absolute().left(SIDEBAR_WIDTH).top(0.0f32).w(SEP_WIDTH).h(CHROME_H).bg(theme.border),
-            ))
-    }
     // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
-    let mut toggle_style = Style::row().absolute().left(CHROME_TOGGLE_X).top((CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32).w(CHROME_TOGGLE_SIZE).h(CHROME_TOGGLE_SIZE).justify_center().rounded(6.0f32)
+    let mut toggle_style = Style::row().absolute().left(CHROME_TOGGLE_X).top((CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32).w(CHROME_TOGGLE_SIZE).h(CHROME_TOGGLE_SIZE).justify_center().items_center().rounded(6.0f32)
     if toggle_hovered {
         toggle_style.background = Option::Some(theme.foreground.alpha(0.08f32))
     }
@@ -1400,11 +1456,11 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
             let mut close_kids: Vec<Widget> = Vec::new()
             close_kids.push(Widget::icon("close", 12.0f32).text_color(theme.muted_foreground))
             tab_kids.push(Widget::container(
-                    Style::row().w(TAB_CLOSE_W).h(TAB_CLOSE_H).justify_center().rounded(4.0f32),
+                    Style::row().w(TAB_CLOSE_W).h(TAB_CLOSE_H).justify_center().items_center().rounded(4.0f32),
                     close_kids,
                 ))
         }
-        let mut tab_style = Style::row().absolute().left(tx).top(tabs_top()).w(tw).h(TAB_BAR_HEIGHT).pl(TAB_PAD_L).pr(TAB_PAD_R).gap(TAB_INNER_GAP).rounded(6.0f32).overflow_hidden()
+        let mut tab_style = Style::row().absolute().left(tx).top(tabs_top()).w(tw).h(TAB_BAR_HEIGHT).pl(TAB_PAD_L).pr(TAB_PAD_R).gap(TAB_INNER_GAP).items_center().rounded(6.0f32).overflow_hidden()
         if active {
             // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
             tab_style.background = Option::Some(theme.foreground.alpha(0.09f32))
@@ -1418,7 +1474,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
 
     // 标签尾部的“+”按钮（打开快速选择面板，在新标签中打开文件）。
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
-    let mut new_style = Style::row().absolute().left(new_tab_x(ed)).top((CHROME_H - NEW_TAB_W) * 0.5f32).w(NEW_TAB_W).h(NEW_TAB_W).justify_center().rounded(6.0f32)
+    let mut new_style = Style::row().absolute().left(new_tab_x(ed)).top(tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32).w(NEW_TAB_W).h(NEW_TAB_W).justify_center().items_center().rounded(6.0f32)
     if new_hovered {
         new_style.background = Option::Some(theme.foreground.alpha(0.08f32))
     }
@@ -1427,7 +1483,7 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     new_kids.push(Widget::icon("plus", 14.0f32).text_color(new_color))
     kids.push(Widget::container(new_style, new_kids))
 
-    return Widget::container(Style::stack().w_fill().h(CHROME_H).overflow_hidden(), kids)
+    return Widget::container(Style::stack().w_fill().h(CHROME_EVENT_H).overflow_hidden(), kids)
 }
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
@@ -1811,15 +1867,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         Style::column().gap(0.0f32).p(EDITOR_PAD).w_fill().h_fill(),
         editor_children,
     )
-    let vsep = Widget::container(
-        Style::column().w(SEP_WIDTH).h_fill().bg(theme.border),
-        Vec::new(),
-    )
     let mut main_children: Vec<Widget> = Vec::new()
-    if ed.show_sidebar {
-        main_children.push(sidebar)
-        main_children.push(vsep)
-    }
     main_children.push(editor)
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
@@ -1833,10 +1881,51 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         Style::row().gap(0.0f32).p(0.0f32).w_fill().h_fill(),
         main_children,
     )
-    // 滚动条叠在主区域上：只画滑块、不画轨道；右缘距窗格右边界/分割线 2px；
+    // 滚动条叠在岛内容上：只画滑块、不画轨道；右缘距岛右边 2px；
     // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
-    let mut main_row_kids: Vec<Widget> = Vec::new()
-    main_row_kids.push(main_row_content)
+    let main_row = main_row_content
+
+    // 右岛列：标签页下方的编辑器（含预览分栏）+ 可选终端，共用同一块圆角岛背景。
+    let mut right_kids: Vec<Widget> = Vec::new()
+    right_kids.push(main_row)
+    if ed.terminal.visible {
+        right_kids.push(Widget::container(
+                Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
+                Vec::new(),
+            ))
+        right_kids.push(build_terminal_panel(ed, width, &theme))
+    }
+    let right_column = Widget::container(Style::column().gap(0.0f32).w_fill().h_fill(), right_kids)
+
+    let ws_h = workspace_height(height)
+    let mut island_h = ws_h - ISLAND_TOP
+    if island_h < 0.0f32 {
+        island_h = 0.0f32
+    }
+    let island_color = island_background(&theme)
+
+    // 工作区 stack：底层两块圆角岛背景 → 内容列 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
+    let mut ws_kids: Vec<Widget> = Vec::new()
+    if ed.show_sidebar {
+        ws_kids.push(Widget::boxed(
+                Style::default().absolute().left(ISLAND_MARGIN).top(ISLAND_TOP).w(SIDEBAR_WIDTH).h(island_h).bg(island_color).rounded(ISLAND_RADIUS),
+            ))
+    }
+    ws_kids.push(Widget::boxed(
+            Style::default().absolute().left(editor_origin_x(ed)).top(ISLAND_TOP).w(main_island_width(ed, width)).h(island_h).bg(island_color).rounded(ISLAND_RADIUS),
+        ))
+
+    let content_h = ws_h - CHROME_H
+    let mut content_kids: Vec<Widget> = Vec::new()
+    if ed.show_sidebar {
+        content_kids.push(sidebar)
+    }
+    content_kids.push(right_column)
+    ws_kids.push(Widget::container(
+            Style::row().absolute().left(0.0f32).top(CHROME_H).w(width).h(content_h).pl(ISLAND_MARGIN).pr(ISLAND_MARGIN).gap(ISLAND_GAP),
+            content_kids,
+        ))
+
     if ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
         let mut sb_w = SCROLLBAR_W
         let mut sb_x = sb_geom.track_x
@@ -1846,8 +1935,8 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             sb_x = sb_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
             sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
-        main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y - CHROME_H).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
+        ws_kids.push(Widget::boxed(
+                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
             ))
     }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
@@ -1859,32 +1948,28 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             ed_x = ed_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
             ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
-        main_row_kids.push(Widget::boxed(
-                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y - CHROME_H).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
+        ws_kids.push(Widget::boxed(
+                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
             ))
     }
-    let main_row = Widget::container(Style::stack().w_fill().h_fill(), main_row_kids)
-
-    let mut shell_children: Vec<Widget> = Vec::new()
-    shell_children.push(build_chrome(ed, &theme))
-    shell_children.push(main_row)
-    if ed.terminal.visible {
-        shell_children.push(Widget::container(
-                Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
-                Vec::new(),
-            ))
-        shell_children.push(build_terminal_panel(ed, width, &theme))
-    }
-    shell_children.push(Widget::container(
-            Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
-            Vec::new(),
+    let mut chrome_kids: Vec<Widget> = Vec::new()
+    chrome_kids.push(build_chrome(ed, &theme))
+    ws_kids.push(Widget::container(
+            Style::default().absolute().left(0.0f32).top(0.0f32).w(width).h(CHROME_EVENT_H),
+            chrome_kids,
         ))
+    let workspace = Widget::container(Style::stack().w_fill().h(ws_h), ws_kids)
+
     let mut status_kids: Vec<Widget> = Vec::new()
     status_kids.push(plain_span_widget(status, theme.muted_foreground, 12.0f32))
-    shell_children.push(Widget::container(
-            Style::row().gap(8.0f32).p(4.0f32).w_fill().h(STATUS_HEIGHT),
-            status_kids,
-        ))
+    let status_bar = Widget::container(
+        Style::row().gap(8.0f32).p(4.0f32).pl(ISLAND_MARGIN).pr(ISLAND_MARGIN).w_fill().h(STATUS_HEIGHT),
+        status_kids,
+    )
+
+    let mut shell_children: Vec<Widget> = Vec::new()
+    shell_children.push(workspace)
+    shell_children.push(status_bar)
 
     let root = Widget::container(
         Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background),

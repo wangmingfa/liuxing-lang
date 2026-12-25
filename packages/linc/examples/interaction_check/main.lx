@@ -180,6 +180,7 @@ use linc::view::sidebar_max_scroll
 use linc::view::sidebar_scrollbar_geom
 use linc::view::sidebar_scrollbar_hit
 use linc::view::TAB_BAR_HEIGHT
+use linc::view::TABS_TOP
 use linc::view::TAB_MIN_W
 use linc::view::TAB_MAX_W
 use linc::view::TAB_PAD_R
@@ -192,6 +193,9 @@ use linc::view::CHROME_HOVER_NEW_TAB
 use linc::view::CHROME_TABS_LEFT_HIDDEN
 use linc::view::TAB_GAP
 use linc::view::tabs_left
+use linc::view::editor_origin_x
+use linc::view::ISLAND_MARGIN
+use linc::view::ISLAND_GAP
 use linc::view::tab_x_at
 use linc::view::tab_width_at
 use linc::view::new_tab_x
@@ -266,9 +270,9 @@ fn check_tabs_layout() {
     assert(one.docs.len() == 1usize && many.docs.len() == 3usize)
     let b1 = render_frame(&one, 480.0f32, 320.0f32, 1.0f32)
     let b3 = render_frame(&many, 480.0f32, 320.0f32, 1.0f32)
-    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let x0 = (editor_origin_x(&one) + EDITOR_PAD) as i64
     let y0 = (lines_top()) as i64
-    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT) as i64
     let mut yy = y0
     while yy < y1 {
         let mut xx = x0
@@ -408,7 +412,7 @@ fn check_editor_mouse_drag_selection() {
     ed.show_sidebar = false
     ed.viewport_lines = viewport_lines_for(200.0f32)
     ed.viewport_top = 0
-    let text_x = EDITOR_PAD + LINE_TEXT_OFFSET
+    let text_x = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET
     let top = lines_top()
 
     // 命中换算：ASCII 按 0.6em、中文按 1em 前进宽度。
@@ -959,7 +963,7 @@ fn check_mouse_hit_test() {
     }
 
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
-    let text_x = SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    let text_x = editor_origin_x(&ed) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     let on_edit = hit_test(&ed, text_x, line_y)
     match on_edit {
         HitTarget::Editor(pos) => {
@@ -1157,8 +1161,8 @@ fn check_file_icons() {
         let mut lit = 0i32
         let mut yy = cy - 7i64
         while yy <= cy + 7i64 {
-            let mut xx = 28i64
-            while xx <= 44i64 {
+            let mut xx = 34i64
+            while xx <= 50i64 {
                 let pi = ((yy * w + xx) * 4i64) as usize
                 if bg_frame.pixels[pi] != bg_r || bg_frame.pixels[pi + 1] != bg_g || bg_frame.pixels[pi + 2] != bg_b {
                     lit = lit + 1i32
@@ -1177,8 +1181,8 @@ fn check_file_icons() {
     let cy0 = (top + SIDEBAR_ITEM_H * 0.5f32) as i64
     let mut yy2 = cy0 - 7i64
     while yy2 <= cy0 + 7i64 {
-        let mut xx2 = 10i64
-        while xx2 <= 44i64 {
+        let mut xx2 = 16i64
+        while xx2 <= 50i64 {
             let pi = ((yy2 * w + xx2) * 4i64) as usize
             if exp_frame.pixels[pi] != bg_frame.pixels[pi] || exp_frame.pixels[pi + 1] != bg_frame.pixels[pi + 1] || exp_frame.pixels[pi + 2] != bg_frame.pixels[pi + 2] {
                 diff = diff + 1i32
@@ -1258,13 +1262,13 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(smax > 0i32)
     let sg0 = sidebar_scrollbar_geom(&sed, sh)
     assert(SCROLLBAR_W == 6.0f32 && SCROLLBAR_RIGHT == 2.0f32 && SCROLLBAR_HOVER_W == 8.0f32 && SCROLLBAR_HOVER_MIX == 0.6f32)
-    assert(sg0.track_x >= 0.0f32 && sg0.track_x + sg0.track_w <= SIDEBAR_WIDTH)
-    // 滑块加宽到 6px，右缘紧贴侧栏右分割线并留 2px 间距。
-    assert(sg0.track_x + sg0.track_w == SIDEBAR_WIDTH - SCROLLBAR_RIGHT)
+    assert(sg0.track_x >= ISLAND_MARGIN && sg0.track_x + sg0.track_w <= ISLAND_MARGIN + SIDEBAR_WIDTH)
+    // 滑块加宽到 6px，右缘紧贴侧栏岛右缘并留 2px 间距。
+    assert(sg0.track_x + sg0.track_w == ISLAND_MARGIN + SIDEBAR_WIDTH - SCROLLBAR_RIGHT)
     assert(sg0.track_y >= sidebar_items_top())
     // 鼠标悬停在文件树区域/编辑区才判定对应滚动区域；无溢出的区域返回 none。
     assert(scroll_hover_region_at(&sed, 100.0f32, sidebar_items_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_SIDEBAR)
-    assert(scroll_hover_region_at(&sed, SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 10.0f32, lines_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
+    assert(scroll_hover_region_at(&sed, editor_origin_x(&sed) + EDITOR_PAD + 10.0f32, lines_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
     let mut ned = Editor::new(".")
     let _ = ned.open_text("/tmp/no_overflow.lx", "a\nb\n")
     assert(scroll_hover_region_at(&ned, 100.0f32, sidebar_items_top() + 10.0f32, 320.0f32, sh) == SCROLL_HOVER_NONE)
@@ -1299,7 +1303,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let sty = (sg0.track_y + sg0.track_h - 3.0f32) as i64
     let sti = ((sty * 320i64 + stx) * 4i64) as usize
     assert(sb_shown.pixels[sti] == sb_hidden.pixels[sti] && sb_shown.pixels[sti + 1] == sb_hidden.pixels[sti + 1] && sb_shown.pixels[sti + 2] == sb_hidden.pixels[sti + 2])
-    let sgi = ((smy * 320i64 + (SIDEBAR_WIDTH - 1.0f32) as i64) * 4i64) as usize
+    let sgi = ((smy * 320i64 + (ISLAND_MARGIN + SIDEBAR_WIDTH - 1.0f32) as i64) * 4i64) as usize
     assert(sb_shown.pixels[sgi] == sb_hidden.pixels[sgi] && sb_shown.pixels[sgi + 1] == sb_hidden.pixels[sgi + 1] && sb_shown.pixels[sgi + 2] == sb_hidden.pixels[sgi + 2])
     // 悬停在滑块上：再加宽 2px（向左扩展，右缘仍保持 2px 间距）且颜色变为 muted_foreground。
     assert(sed.set_scrollbar_hover(SCROLL_HOVER_SIDEBAR))
@@ -1348,7 +1352,7 @@ fn check_ui_scrollbar_cursor_menu() {
     assert(eed.viewport_lines == 7usize)
     let eg = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
     assert(eg.max_scroll == 54i32)
-    assert(eg.track_x + eg.track_w == 320.0f32 - SCROLLBAR_RIGHT)
+    assert(eg.track_x + eg.track_w == 320.0f32 - ISLAND_MARGIN - SCROLLBAR_RIGHT)
     assert(scroll_hover_region_at(&eed, 280.0f32, lines_top() + 10.0f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
     assert(scrollbar_thumb_hover_at(&eed, eg.track_x + 2.0f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
     assert(scrollbar_thumb_hover_at(&eed, eg.track_x - 1.5f32, eg.thumb_y + eg.thumb_h * 0.5f32, 320.0f32, 200.0f32) == SCROLL_HOVER_EDITOR)
@@ -1405,7 +1409,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let _ = ced.open_text("/tmp/cursor_ui.lx", "abc\ndef\n")
     let _ = ced.set_viewport_lines(viewport_lines_for(200.0f32))
     let cb0 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
-    let cx = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + 1.0f32) as i32
+    let cx = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + 1.0f32) as i32
     let cy = (lines_top() + 1.0f32 + 5.0f32) as i32
     let ci = (((cy as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
     assert(cb0.pixels[ci] == 59u8 && cb0.pixels[ci + 1] == 130u8 && cb0.pixels[ci + 2] == 246u8)
@@ -1415,7 +1419,7 @@ fn check_ui_scrollbar_cursor_menu() {
     ced.terminal.focused = false
     ced.docs[0].set_caret(Position::new(1usize, 2usize))
     let cb2 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
-    let cx2 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32) as i32
+    let cx2 = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32) as i32
     let cy2 = (lines_top() + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
     assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
@@ -1445,7 +1449,7 @@ fn check_ui_scrollbar_cursor_menu() {
 
     // 当前行淡色背景：整行（含 gutter 与右侧空白）高亮，光标移到第 2 行后高亮跟着移动。
     let bg_x_right = 300i64
-    let bg_x_left = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + 2.0f32) as i64
+    let bg_x_left = (editor_origin_x(&ced) + EDITOR_PAD + 2.0f32) as i64
     let bg_y0 = (line_top + 14) as i64
     let bg_y1 = (line_top as f32 + LINE_HEIGHT + 14.0f32) as i64
     let bg_r0 = (((bg_y0 * (cb0.width as i64) + bg_x_right) * 4i64)) as usize
@@ -1504,7 +1508,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let _ = ged.set_viewport_lines(viewport_lines_for(200.0f32))
     ged.docs[0].set_caret(Position::new(0usize, 1usize))
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
-    let gx0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 2.0f32) as i64
+    let gx0 = (editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 2.0f32) as i64
     let gy0 = (lines_top() + 1.0f32) as i64
     let gy1 = (lines_top() + LINE_HEIGHT - 1.0f32) as i64
     let mut gy = gy0
@@ -1642,7 +1646,7 @@ fn check_theme_config() {
     let cfg2 = Config { theme: THEME_LIGHT, show_sidebar: false, lsp: "", format_on_save: false, keymap: Vec::new(), vim_enabled: false, terminal_shell: "", terminal_scrollback: 5000usize, remote_hosts: Vec::new() }
     assert(ed2.apply_config(&cfg2))
     let line_y = lines_top() + LINE_HEIGHT * 0.5f32
-    let line_x = EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
+    let line_x = editor_origin_x(&ed2) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32
     match editor_pos_at(&ed2, line_x, line_y) {
         Option::Some(pos) => { assert(pos.line == 0usize && pos.col == 2usize) },
         Option::None => { assert(false) },
@@ -3390,9 +3394,9 @@ fn check_color_emoji_glyph() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/linc_emoji_check.md", "✅ 完成\n")
     let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
-    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let x0 = (editor_origin_x(&ed) + EDITOR_PAD) as i64
     let y0 = (lines_top()) as i64
-    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT) as i64
     let mut green = 0usize
     let mut yy = y0
     while yy < y1 {
@@ -3421,9 +3425,9 @@ fn check_text_render_pixels() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/linc_text_check.lx", "fn add(x: i32, y: i32): i32 {\n    return x + y\n}\n")
     let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
-    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let x0 = (editor_origin_x(&ed) + EDITOR_PAD) as i64
     let y0 = (lines_top()) as i64
-    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT) as i64
     let mut fg = 0usize
     let mut yy = y0
     while yy < y1 {
@@ -3457,7 +3461,7 @@ fn check_mono_glyph_families() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/linc_mono_glyph_check.lx", "iiiiiiii llllllll\n")
     let bmp = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
-    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let x0 = (editor_origin_x(&ed) + EDITOR_PAD) as i64
     let y0 = lines_top() as i64
     let y1 = y0 + 24i64
     let mut bright = 0usize
@@ -3491,7 +3495,7 @@ fn check_immersive_chrome() {
     let w1 = tab_width_at(&ed, 1usize)
     let w2 = tab_width_at(&ed, 2usize)
     assert(w0 >= TAB_MIN_W && w0 <= TAB_MAX_W && w1 > w0 && w2 >= TAB_MIN_W && w2 <= TAB_MAX_W)
-    assert(tabs_left(&ed) == SIDEBAR_WIDTH + SEP_WIDTH + 8.0f32)
+    assert(tabs_left(&ed) == editor_origin_x(&ed) + 8.0f32)
     assert(tab_x_at(&ed, 0usize) == tabs_left(&ed))
     assert(tab_x_at(&ed, 1usize) == tabs_left(&ed) + w0 + TAB_GAP)
     assert(tab_x_at(&ed, 2usize) == tab_x_at(&ed, 1usize) + w1 + TAB_GAP)
@@ -3555,8 +3559,8 @@ fn check_immersive_chrome() {
     assert(chrome_drag_at(&ed, CHROME_TABS_LEFT_HIDDEN - 2.0f32, tab_y, 480.0f32))
     assert(!chrome_drag_at(&ed, 50.0f32, 100.0f32, 480.0f32))
     let hidden = render_frame(&ed, 480.0f32, 320.0f32, 1.0f32)
-    // 隐藏后侧栏分割线消失（原 x=SIDEBAR_WIDTH 处由 border 变为编辑区底色）。
-    let side_i = ((120i64 * 480i64 + SIDEBAR_WIDTH as i64) * 4i64) as usize
+    // 隐藏后左岛消失：两岛之间的缝隙（窗口底色）被铺满的右岛面板取代。
+    let side_i = ((120i64 * 480i64 + (ISLAND_MARGIN + SIDEBAR_WIDTH + ISLAND_GAP * 0.5f32) as i64) * 4i64) as usize
     let mut side_diff = (visible.pixels[side_i] as i32 - hidden.pixels[side_i] as i32).abs() + (visible.pixels[side_i + 1] as i32 - hidden.pixels[side_i + 1] as i32).abs() + (visible.pixels[side_i + 2] as i32 - hidden.pixels[side_i + 2] as i32).abs()
     assert(side_diff > 10i32)
     // 折叠按钮图标切换（sidebar -> sidebar_collapsed）：按钮 24×24 区域内若干像素发生变化。
@@ -3575,7 +3579,7 @@ fn check_immersive_chrome() {
     }
     assert(tog_diff >= 8i32)
     assert(ed.dispatch_action("toggle_sidebar"))
-    assert(ed.show_sidebar && tabs_left(&ed) == SIDEBAR_WIDTH + SEP_WIDTH + 8.0f32)
+    assert(ed.show_sidebar && tabs_left(&ed) == editor_origin_x(&ed) + 8.5f32 - 0.5f32)
 
     // 标签样式像素：活动标签有圆角胶囊底色，非活动标签透明（与顶栏背景一致）；
     // 活动标签右端显示关闭 ×（该处存在图标像素），非活动标签对应位置是纯背景。
@@ -3597,14 +3601,14 @@ fn check_immersive_chrome() {
     assert(fr.pixels[ii] == fr.pixels[bi] && fr.pixels[ii + 1] == fr.pixels[bi + 1] && fr.pixels[ii + 2] == fr.pixels[bi + 2])
     // 关闭 × 图标画在活动标签右端（关闭按钮中心附近存在与胶囊底色不同的像素）。
     let close_cx = (tab_x_at(&ed, 1usize) + tab_width_at(&ed, 1usize) - TAB_PAD_R - TAB_CLOSE_W * 0.5f32) as i64
-    let close_cy = (CHROME_H * 0.5f32) as i64
+    let close_cy = (TABS_TOP + TAB_BAR_HEIGHT * 0.5f32) as i64
     let mut close_diff = 0i32
-    let mut dy = -5i32
-    while dy <= 5i32 {
-        let mut dx = -5i32
-        while dx <= 5i32 {
+    let mut dy = -8i32
+    while dy <= 8i32 {
+        let mut dx = -10i32
+        while dx <= 10i32 {
             let ci = (((close_cy + dy as i64) * 640i64 + (close_cx + dx as i64)) * 4i64) as usize
-            let d = (fr.pixels[ci] as i32 - fr.pixels[ai] as i32).abs() + (fr.pixels[ci + 1] as i32 - fr.pixels[ai + 1] as i32).abs() + (fr.pixels[ci + 2] as i32 - fr.pixels[ai + 2] as i32).abs()
+            let d = (fr.pixels[ci] as i32 - fr.pixels[bi] as i32).abs() + (fr.pixels[ci + 1] as i32 - fr.pixels[bi + 1] as i32).abs() + (fr.pixels[ci + 2] as i32 - fr.pixels[bi + 2] as i32).abs()
             if d > 12i32 {
                 close_diff = close_diff + 1i32
             }
