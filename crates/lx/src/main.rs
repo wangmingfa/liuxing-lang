@@ -272,6 +272,7 @@ lx — Liuxing 编译器（流星）
   LX_ALLOC_STATS=1 开启运行期分配计数（内建 alloc_count() 读取；默认关闭不计数）
   LX_GC_REUSE=0    关闭 GC 空闲链复用（调试用，让 ASan 能抓到悬垂读）；缺省启用
   LX_RUN_TIMEOUT   `lx run` 子程序的墙钟超时秒数（默认 300，0 为不限制，非法值告警并退回默认）
+                   `lx.toml` 写 `[package] gui = true` 的 GUI 程序默认不设超时，显式设置仍生效
                    启动时还会清扫 /tmp 里上次异常退出遗留的 lx-* 临时程序
   LX_GIT_CACHE_DIR   git 依赖缓存根目录（默认 $XDG_CACHE_HOME/lx/git 或 ~/.cache/lx/git）
   LX_GIT             指定 git 可执行文件（默认 `git`；git 不在 PATH 时用）
@@ -2231,8 +2232,15 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
 /// 墙钟超时由 `LX_RUN_TIMEOUT` 指定（秒）：缺省 300，`0` 表示不限制，非法值退回
 /// 缺省并告警。到点杀掉子进程并返回 124（沿用 GNU timeout 的惯例），避免像
 /// `read_line()` 这类等到 EOF 的用例失控后长期占着磁盘与锁。
-fn run_exe(exe: &std::path::Path, prog_args: &[String], package_root: Option<&str>) -> u8 {
-    let timeout = run_timeout();
+/// `gui` 为真（`lx.toml [package] gui = true`）时默认不设超时——窗口程序运行到
+/// 用户关闭；显式设置非空 `LX_RUN_TIMEOUT` 时仍按给定秒数看门。
+fn run_exe(
+    exe: &std::path::Path,
+    prog_args: &[String],
+    package_root: Option<&str>,
+    gui: bool,
+) -> u8 {
+    let timeout = run_timeout_for(gui);
     let mut cmd = std::process::Command::new(exe);
     cmd.args(prog_args);
     if let Some(root) = package_root {
@@ -2281,6 +2289,19 @@ fn run_exe(exe: &std::path::Path, prog_args: &[String], package_root: Option<&st
 /// 读 `LX_RUN_TIMEOUT`（秒）。`0` 关闭看门狗；非法值告警并退回缺省 300。
 fn run_timeout() -> Option<Duration> {
     parse_run_timeout(&std::env::var("LX_RUN_TIMEOUT").unwrap_or_default())
+}
+
+/// 按是否 GUI 程序决定看门狗：GUI 且未显式设置 `LX_RUN_TIMEOUT` 时不限时。
+fn run_timeout_for(gui: bool) -> Option<Duration> {
+    parse_run_timeout_for(gui, &std::env::var("LX_RUN_TIMEOUT").unwrap_or_default())
+}
+
+/// `run_timeout_for` 的纯解析：GUI 程序默认不看门，显式非空值仍生效。
+fn parse_run_timeout_for(gui: bool, raw: &str) -> Option<Duration> {
+    if gui && raw.trim().is_empty() {
+        return None;
+    }
+    parse_run_timeout(raw)
 }
 
 /// `LX_RUN_TIMEOUT` 的纯解析：空/非法都退回缺省，`0` 关看门狗。
@@ -2426,6 +2447,7 @@ fn build_split_files(
     target: Option<&str>,
     cc_override: Option<&str>,
     sysroot: Option<&str>,
+    gui: bool,
 ) -> u8 {
     let src_path = std::path::Path::new(path);
     let stem = src_path
@@ -2665,7 +2687,7 @@ fn build_split_files(
         // 幂等的，留着让正常路径立即清理，不必等到函数返回。
         let _guard = run.then(|| TempRunExe(exe_path.clone()));
         let root = package_context(path).map(|(r, _)| r);
-        let code = run_exe(&exe_path, prog_args, root.as_deref());
+        let code = run_exe(&exe_path, prog_args, root.as_deref(), gui);
         remove_temp_exe(&exe_path);
         return code;
     }
@@ -2841,6 +2863,8 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         Some(m) => m,
         None => return 2,
     };
+    // GUI 程序（`[package] gui = true`）`lx run` 默认不设墙钟超时。
+    let gui = man.root().gui;
     // C16：把依赖解析结果落到包根目录的 `lx.lock`（`--locked` 时只校验）
     if let Err(e) = lockfile::sync(path, &man, locked, !run) {
         eprintln!("error[{}]: {}\n  --> {}", e.code, e.msg, e.path);
@@ -2894,6 +2918,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 target.as_deref(),
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
+                gui,
             );
         }
     }
@@ -2981,6 +3006,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
                 target.as_deref(),
                 cc_flag.as_deref(),
                 sysroot.as_deref(),
+                gui,
             );
         }
 
@@ -3176,7 +3202,7 @@ fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
         // 运行 → 清理临时产物 → 透传退出码（被信号杀掉给 128 + 信号）
         let _guard = TempRunExe(exe_path.clone());
         let root = package_context(path).map(|(r, _)| r);
-        let code = run_exe(&exe_path, prog_args, root.as_deref());
+        let code = run_exe(&exe_path, prog_args, root.as_deref(), gui);
         remove_temp_exe(&exe_path);
         let _ = std::fs::remove_dir_all(&dir);
         code
@@ -6466,6 +6492,24 @@ mod tests {
         // 非法值退回缺省；stderr 会有一行 warning，不影响断言
         assert_eq!(
             super::parse_run_timeout("abc"),
+            Some(Duration::from_secs(300))
+        );
+    }
+
+    #[test]
+    fn run_timeout_for_gui_skips_default_only() {
+        use std::time::Duration;
+        // GUI 程序默认不看门（空环境变量），显式设置仍生效
+        assert_eq!(super::parse_run_timeout_for(true, ""), None);
+        assert_eq!(super::parse_run_timeout_for(true, "  "), None);
+        assert_eq!(super::parse_run_timeout_for(true, "0"), None);
+        assert_eq!(
+            super::parse_run_timeout_for(true, "30"),
+            Some(Duration::from_secs(30))
+        );
+        // 非 GUI 程序沿用默认 300 秒
+        assert_eq!(
+            super::parse_run_timeout_for(false, ""),
             Some(Duration::from_secs(300))
         );
     }

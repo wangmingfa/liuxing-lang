@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| `lx run` 对 GUI 程序默认不设 300 秒墙钟超时：`lx.toml [package] gui = true`（linc 启用），显式 `LX_RUN_TIMEOUT` 仍生效；同步 24.build/22.reference/linc README（PROGRESS 272） | wangmingfa | `fix/run-gui-timeout` | 12-25 | `3610226` |
 | Linc 侧栏文件树展开/折叠与点击修复：TreeEntry.depth + Workspace.expanded/flatten_dir（含远端 flatten_remote_dir），侧栏命中计入 sidebar_scroll 偏移并排除视口下方，点击文件夹/箭头切换展开态并缩进显示 v /> 标记；新增 check_sidebar_tree_expand（PROGRESS 271、设计稿 §15） | wangmingfa | `fix/linc-sidebar-tree` | 12-25 | `75e529b` |
 | Linc 界面三项修复：去掉窗口内自绘菜单条（macOS 用原生菜单）、侧栏/编辑区滚动条可拖动且滚轮生效、编辑区绘制可见光标；同步几何/命中测试与回归（PROGRESS 270、设计稿 §14） | wangmingfa | `fix/linc-ui-fixes` | 12-25 | `3c8a9ad` |
 | 消除 `#pragma clang loop unroll_count(4)` 无法展开时的 `-Wpass-failed` 编译警告：默认 cflags 与文档块编译参数加 `-Wno-pass-failed`；同步 PROGRESS 269 | wangmingfa | `fix/loop-unroll-warning` | 12-25 | `fd02647` |

@@ -1,6 +1,7 @@
 [package]
 name = "linc"
 version = "0.1.0"
+gui = true
 
 [[bin]]
 name = "linc"
