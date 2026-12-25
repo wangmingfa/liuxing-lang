@@ -406,6 +406,20 @@ fn check_click_and_scroll_edges() {
     assert(ed.docs[0].selected_text() == "hello world")
 }
 
+fn check_no_overflow_scroll_is_noop() {
+    // 无滚动条的文件（内容不足一屏）里滚轮空滚：scroll_by 必须返回 false，
+    // 事件循环据此不重置插入符闪烁计时、不触发重绘。
+    let mut ed = Editor::new(".")
+    let _ = ed.open_text("/tmp/no_scroll.lx", "one\ntwo\nthree\n")
+    let _ = ed.set_viewport_lines(viewport_lines_for(600.0f32))
+    assert(!ed.scroll_by(3i64))
+    assert(!ed.scroll_by(-3i64))
+    assert(ed.viewport_top == 0usize)
+    // 侧栏无溢出时滚轮同样返回 false。
+    assert(!ed.scroll_sidebar_by(3i32 * 24i32, 0i32))
+    assert(ed.sidebar_scroll == 0i32)
+}
+
 fn check_editor_mouse_drag_selection() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/drag_sel.lx", "hello world\n中文测试abc\n\nend")
@@ -3626,6 +3640,7 @@ fn main() {
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
+    check_no_overflow_scroll_is_noop()
     check_editor_mouse_drag_selection()
     check_mouse_hit_test()
     check_ui_scrollbar_cursor_menu()

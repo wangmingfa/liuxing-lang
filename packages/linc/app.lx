@@ -399,7 +399,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
         let ev = wait_event(window, 16)
         let mut quit_requested = false
         let mut menu_id = 0i32
-        let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_SCROLL
+        // 插入符重置只认真正的用户活动；滚动是否算活动在 EVENT_SCROLL 分支里按实际是否滚动判定。
+        let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU
         if ev == EVENT_MOUSE && event_mouse_kind(window) != MOUSE_MOVE {
             blink_activity = true
         }
@@ -850,6 +851,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 }
             } else {
                 false
+            }
+            if scrolled {
+                // 只有实际发生滚动才重置插入符闪烁；无溢出的文件/侧栏里空滚滚轮不打断闪烁。
+                last_blink_ms = monotonic_ms()
+                if !ed.cursor_blink_on {
+                    ed.cursor_blink_on = true
+                    blink_redraw_needed = true
+                }
             }
             if scrolled || scroll_hover_changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)

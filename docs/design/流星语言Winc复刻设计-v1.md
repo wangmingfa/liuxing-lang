@@ -529,7 +529,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **现象**：编辑区插入符不闪烁；插入符比正文偏高/偏低、与 `}` 等字符没有垂直居中；当前行没有背景提示，很难一眼定位光标所在行。
 - **垂直居中**：`view.lx` 新增 `EDITOR_FONT_SIZE = 13.0`、`CARET_WIDTH = 2.0`、`CARET_HEIGHT = 12.0`；点阵字形占 13px 行盒上部，因此插入符改为 `top = 行顶 + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5`（0.5px），中心落在 `行顶 + 6.5px`，与字形行盒中心一致（取代 §14 的 `top + 1`、`高 LINE_HEIGHT - 2` 方案）。`cursor_blink_on = false` 时插入符盒仍保留，但 `accent` alpha 置 0，保证缓存帧只重绘插入符区域且能擦除上一相位。
-- **闪烁**：`Editor` 新增 `cursor_blink_on: bool`（默认 `true`）；`app.lx` 事件循环常量 `CURSOR_BLINK_MS = 530`，空闲 `EVENT_NONE` 节拍翻转相位并走 `render_frame_cached`（有 damage 才 `present_frame_rgba`）；键盘、IME、菜单、滚轮与非移动类鼠标事件重置为显示并刷新时间戳，终端聚焦或无文档/IME 组合时只更新时间戳不翻转；隐藏相位被输入唤醒时补一次重绘。缓存路径下开关相位均触发 damage，稳态帧不重绘。
+- **闪烁**：`Editor` 新增 `cursor_blink_on: bool`（默认 `true`）；`app.lx` 事件循环常量 `CURSOR_BLINK_MS = 530`，空闲 `EVENT_NONE` 节拍翻转相位并走 `render_frame_cached`（有 damage 才 `present_frame_rgba`）；键盘、IME、菜单、非移动类鼠标事件以及实际发生滚动的滚轮事件重置为显示并刷新时间戳（无溢出的文件/侧栏里空滚滚轮不重置、不打断闪烁，见 §27），终端聚焦或无文档/IME 组合时只更新时间戳不翻转；隐藏相位被输入唤醒时补一次重绘。缓存路径下开关相位均触发 damage，稳态帧不重绘。
 - **当前行背景**：`build_shell` 在编辑区 stack 最底层（文字层之前）放绝对定位盒 `left(0).right(0).top(行顶).h(LINE_HEIGHT)`，颜色 `theme.accent.alpha(CURRENT_LINE_ALPHA = 0.10)`，覆盖整行含 gutter 与右侧空白；光标行滚出视口时不绘制，光标换行后高亮跟随。暗色主题下相对背景 RGB 增量约 `(4, 11, 22)`，克制但可辨认，三套主题均复用 accent。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 的 `check_ui_scrollbar_cursor_menu` 新增像素断言：插入符扫描行中心与 13px 行盒中心偏差 ≤0.5px；当前行左侧 gutter 与右侧空白均出现淡色背景、与相邻行不同且单通道增量 ≤40；光标移到第 2 行后高亮交换；`cursor_blink_on=false` 时插入符像素消失但当前行高亮保留，`render_frame_cached` 开关相位均 `redrawn=true`、稳态 `redrawn=false`。`interaction_check=ok`；无头 960×600 快照确认当前行整行淡蓝背景与居中插入符。
 
@@ -662,3 +662,12 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **事件与命中适配（`packages/linc/app.lx`）**：侧栏 hover/滚轮改用 `in_sidebar_x`；终端顶两处 `cur_h-236` 改 `terminal_top(cur_h)`；终端面板鼠标坐标改为 `mx - editor_origin_x(&ed)`（右岛内局部坐标）。
 - **回归（`packages/linc/examples/interaction_check/main.lx`）**：旧坐标统一改用 `editor_origin_x(&ed) + ...`（标签/编辑区命中、光标与行号 gutter、滚动条、emoji/text/mono 像素扫描、拖拽选区）；侧栏滚动条按岛边界断言（`track_x>=ISLAND_MARGIN`、右缘=`ISLAND_MARGIN+SIDEBAR_WIDTH-SCROLLBAR_RIGHT`、右侧 2px 留白）；编辑滚动条右缘断言 `320-ISLAND_MARGIN-SCROLLBAR_RIGHT`；`check_immersive_chrome` 的 `tabs_left` 期望改 `editor_origin_x+8`、关闭 × 采样中心 y 改 `TABS_TOP+TAB_BAR_HEIGHT*0.5=24` 并对岛背景比较、折叠像素差异改采样两岛缝隙中心（x=209）；`check_file_icons` 图标扫描窗口随侧栏右移 6px（文件图标 x=34..50、文件夹 16..50）；`check_theme_config` 隐藏侧栏编辑原点加 `ISLAND_MARGIN`。
 - **验证**：`interaction_check=ok`；无头 1000×640 快照与真实 GUI（1040×640、`lx.toml` 工作区）截图确认：窗口底上两块圆角浮岛、外边距与岛间距一致，右岛含标签胶囊 + 编辑区，状态栏在岛外底部无分隔线，交通灯浮在左岛顶部与折叠按钮齐平，滚动条贴岛右缘；六条门禁在 worktree 与 main 各跑一遍通过。
+
+
+## 27. 2026-12-25 无溢出内容空滚滚轮不打断插入符闪烁
+
+- **现象**：在没有滚动条的文件内容里（内容不足一屏）持续滚动滚轮，插入符停止闪烁并保持常亮，停手后才恢复；侧栏无溢出时滚轮同理。
+- **根因**：`app.lx` 事件循环把 `EVENT_SCROLL` 无条件计入 `blink_activity`，每条滚轮事件都会 `last_blink_ms = now` 并把 `cursor_blink_on` 置回 `true`；而 `Editor::scroll_by` 在 `max_top == 0`（无溢出）时直接返回 `false`，并未滚动，空滚事件却不断推迟相位翻转；触控板惯性滚动期间事件持续到达，表现为插入符长时间不闪烁。
+- **修复**：`app.lx` 顶部 `blink_activity` 去掉 `EVENT_SCROLL`（只保留键盘/IME/菜单/非移动类鼠标事件）；在 `EVENT_SCROLL` 分支拿到 `scrolled` 结果后，仅 `scrolled == true` 时重置 `last_blink_ms` 并在插入符处于隐藏相位时置回显示（`blink_redraw_needed`）。无溢出编辑区（`scroll_by` 返回 `false`）与无溢出侧栏（`scroll_sidebar_by` 返回 `false`）不再重置计时，滚轮期间插入符照常 530ms 翻转闪烁。
+- **回归**：`interaction_check::check_no_overflow_scroll_is_noop` 断言短文档（`viewport_lines_for(600)`）`scroll_by(±3)` 返回 `false` 且 `viewport_top == 0`，侧栏无溢出 `scroll_sidebar_by` 返回 `false` 且 `sidebar_scroll == 0`（事件循环据此跳过闪烁重置）。
+- **验证**：`interaction_check=ok`；真实 GUI 打开 3 行短文件连续注入滚轮事件（约 22ms/条，3.8s），每 0.12~0.2s 截屏扫描插入符 accent 像素在 159（可见）↔88（仅关键字）之间按 530ms 周期交替，确认滚动期间照常闪烁；六条门禁通过（test-fast 仅基线 `net_udp_unix` 并行抖动 1 例，单独重跑 19 passed）。
