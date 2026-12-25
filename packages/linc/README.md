@@ -70,6 +70,11 @@ Editor（editor.lx）───────────────┐
 | `examples/real_ssh_check/` | 真实 OpenSSH 端到端验证：`real_ssh_check.sh` 临时启动仅监听 localhost 的 sshd，包装系统 ssh 经真实 SFTP v3 完成连接/stat/list/read/write/mkdir/rename/remove/远端监视，输出 `real_ssh_check=ok` |
 | `examples/interaction_check/` | M2/M3/M4/M5/M6 交互与协议回归（多标签、剪贴板、查找、滚动、鼠标命中、键盘文本/修饰键/快捷键、精确滚动与剪贴板分类、键位表、文件监视、LSP framing/解析/stdio 握手与 `fake_lsp_server.py` 驱动的编辑器集成、Git 解析/差异/暂存/提交/历史/冲突渲染、预览纯解析/HTML 与 SVG 安全边界/PNG/BMP/GIF/JPEG/WebP 预览/SVG 与 PDF 栅格化/PDF 与 Office 文本抽取及元数据/SVG 与 PDF 图像裁剪栅格化/Office 版式栅格化/有损 WebP 端到端预览/`read_bytes`/Editor 预览分栏切换与刷新/命中排除/渲染） |
 
+## 应用名与图标
+
+- **应用名**：`lx run packages/linc` 会把包入口的临时可执行文件放到 `$TMPDIR/lx-run-<pid>/Linc`（名字取自 `lx.toml` 的 `[[bin]] name`，首字母大写），macOS Dock 与顶栏因此显示 `Linc` 而不是 `lx-main-<pid>`；`window_create("Linc", ...)` 还会在 `sharedApplication` 之前设置进程名。
+- **图标**：`assets/linc.icns`（1024px，含 16–1024 全套尺寸）与 `assets/linc.png` 由官方 Winc 图标改色而来（保留深灰圆角底与白色 W，蓝色右笔改为青→靛蓝渐变）。启动时 `run_window` 调用 `lxpf::window::app_set_icon` 设置 Dock 图标；`lx run` 会注入 `LX_PACKAGE_ROOT`，图标路径为 `<包根>/assets/linc.icns`，直接运行编译产物时回退到仓库内相对路径 `packages/linc/assets/linc.icns`。
+
 ## 快速开始
 
 在仓库根目录（先按需 `source env.sh`）。下面统一用 `./lx.sh`，与 `./target/debug/lx` 等价。

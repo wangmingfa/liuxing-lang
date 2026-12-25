@@ -6390,6 +6390,28 @@ mod tests {
     }
 
     #[test]
+    fn package_bin_display_name_capitalizes_bin_name() {
+        let dir = std::env::temp_dir().join(format!("lx-bin-display-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lx.toml"),
+            "[package]\nname = \"demo\"\n\n[[bin]]\nname = \"demo\"\npath = \"main.lx\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.lx"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("other.lx"), "fn main() {}\n").unwrap();
+        let main = dir.join("main.lx").to_string_lossy().to_string();
+        assert_eq!(
+            super::package_bin_display_name(&main).as_deref(),
+            Some("Demo")
+        );
+        let other = dir.join("other.lx").to_string_lossy().to_string();
+        assert_eq!(super::package_bin_display_name(&other), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn normal_exit_keeps_its_code() {
         let st = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" })
             .args(if cfg!(windows) {

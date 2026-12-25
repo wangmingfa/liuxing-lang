@@ -1679,6 +1679,8 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 #ifdef __APPLE__
     int32_t w = width;
     int32_t h = height;
+    /* 进程名要在 sharedApplication 之前设，顶栏应用名才不会是临时可执行文件名。 */
+    if (title && title_len > 0) lxpf_set_process_name_len(title, title_len);
     Class appClass = objc_getClass("NSApplication");
     SEL sel_sharedApp = sel_registerName("sharedApplication");
     id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_sharedApp);
@@ -1716,7 +1718,6 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
     if (!g_app_finished_launching) {
         g_app_finished_launching = 1;
-        if (title && title_len > 0) lxpf_set_process_name_len(title, title_len);
         ((void(*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
     }
     lxpf_activate_app(app);
@@ -1730,6 +1731,26 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
 #else
     (void)title; (void)width; (void)height;
     return NULL;
+#endif
+}
+
+int32_t lxpf_app_set_icon(const char* path, int64_t path_len) {
+#ifdef __APPLE__
+    if (!path || path_len <= 0) return -1;
+    Class imgClass = objc_getClass("NSImage");
+    id img = ((id(*)(Class, SEL))objc_msgSend)(imgClass, sel_registerName("alloc"));
+    img = ((id(*)(id, SEL, id))objc_msgSend)(
+        img, sel_registerName("initWithContentsOfFile:"), lxpf_nsstring_len(path, path_len));
+    if (!img) return -1;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    if (!app) return -1;
+    ((void(*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setApplicationIconImage:"), img);
+    return 0;
+#else
+    (void)path;
+    (void)path_len;
+    return -1;
 #endif
 }
 

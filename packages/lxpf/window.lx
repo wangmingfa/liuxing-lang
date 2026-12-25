@@ -24,6 +24,11 @@ pub extern fn window_height(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_scale", borrow = ["window"])]
 pub extern fn window_scale(window: Ptr<()>): f32;
 
+/// 设置应用图标（macOS `NSApp setApplicationIconImage:`；`path` 支持 .icns/.png）。
+/// 返回 0 成功，-1 失败或非 macOS。
+#[ffi(symbol = "lxpf_app_set_icon", borrow = ["path"])]
+pub extern fn app_set_icon(path: str): i32;
+
 /// 原生菜单动作 id：由 `event_menu_action` 返回；正数由宿主自定义，负数保留给标准应用菜单动作。
 pub const MENU_ACTION_ABOUT: i32 = -1
 pub const MENU_ACTION_HIDE: i32 = -2

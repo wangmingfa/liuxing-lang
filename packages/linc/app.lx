@@ -81,6 +81,7 @@ use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_UP
 use lxpf::present::present_frame_rgba
+use lxpf::window::app_set_icon
 use lxpf::window::event_menu_action
 use lxpf::window::menu_add_item
 use lxpf::window::menu_add_separator
@@ -227,6 +228,18 @@ fn tick_services(ed: &mut Editor): bool {
     return changed
 }
 
+/// 设置 Dock 图标：优先用 `lx run` 注入的包根目录，回退到仓库内相对路径。
+fn apply_app_icon() {
+    match env("LX_PACKAGE_ROOT") {
+        Option::Some(root) => {
+            let _ = app_set_icon(root + "/assets/linc.icns")
+        }
+        Option::None => {
+            let _ = app_set_icon("packages/linc/assets/linc.icns")
+        }
+    }
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
     plugin_load_all(&mut ed)
@@ -236,6 +249,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
         ed.status = "Window creation failed"
         return ed
     }
+    apply_app_icon()
     install_app_menu()
     let mut cur_w = width
     let mut cur_h = height

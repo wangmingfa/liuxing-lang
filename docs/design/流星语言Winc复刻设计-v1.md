@@ -469,7 +469,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 
 - **根因**：`lxpf` 的事件循环用 `nextEventMatchingMask:` 直接取走所有事件，内容区鼠标事件交给 Winc 自己处理，但标题栏/边框上的鼠标事件也被一并吞掉，从未调用 `NSApp sendEvent:`；所以关闭/最小化/最大化按钮虽然已显示为可用颜色，点击却不会触发 `NSButton`/`NSWindow` 动作。
 - **事件分流**：`platform.c` 新增 `lxpf_route_window_chrome_event(window, event, type)`：鼠标事件按事件 `windowNumber` 与 `g_content_view` 的 `frame` 判断是否在内容区内；内容区仍按原路径返回 `EVENT_MOUSE`，内容区外（标题栏、交通灯、边框、标题栏拖动/双击）交给 `[NSApp sendEvent:]` 由 AppKit 处理。内容区左键按下时若窗口不是 key window，会调用现代 `NSApplication.activate`（旧系统回退 `activateIgnoringOtherApps:`）并 `makeKeyAndOrderFront:`。
-- **应用菜单名**：`NSApplication` 在 `finishLaunching` 时缓存应用名，之前只在 `menu_begin`（finishLaunching 之后）调用 `NSProcessInfo.setProcessName:`，所以顶栏粗体显示临时可执行文件名 `lx-main-*`。现在 `window_create` 在 `finishLaunching` 之前用窗口标题设置进程名，并在 `menu_begin` 再同步一次；顶栏正确显示 **Winc**。
+- **应用菜单名**：`NSApplication` 在 `finishLaunching` 时缓存应用名，之前只在 `menu_begin`（finishLaunching 之后）调用 `NSProcessInfo.setProcessName:`，所以顶栏粗体显示临时可执行文件名 `lx-main-*`。现在 `window_create` 在 `sharedApplication` 之前用窗口标题设置进程名，并在 `menu_begin` 再同步一次；顶栏正确显示 **Winc**。Dock 标签取可执行文件名，因此 `lx run` 把包入口临时可执行文件命名为 `lx-run-<pid>/<[[bin]] name 首字母大写>`（Linc 为 `Linc`）；Dock 图标由 `lxpf::window::app_set_icon` 加载包内 `assets/linc.icns`（由 Winc 图标改色）。
 - **验证**：进程内构造真实 `NSEvent`（点击 `standardWindowButton` 中心）驱动 `lxpf_wait_event`：关闭按钮触发 `EVENT_QUIT` 且窗口隐藏，最小化按钮使 `isMiniaturized=1`，绿色按钮进入全屏（窗口 frame 变为屏幕尺寸）；真实 GUI 启动后顶栏显示 `Winc File Edit Find View Help`。
 
 ## 12. 2026-12-23 全屏切换卡顿修复（渲染快路径 + 过渡期延后重绘）
