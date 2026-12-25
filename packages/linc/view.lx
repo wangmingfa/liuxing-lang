@@ -961,20 +961,19 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             di = di + 1usize
         }
         let mut row_kids: Vec<Widget> = Vec::new()
-        if active {
-            row_kids.push(plain_span_widget("* ", theme.foreground, 14.0f32))
-        } else if ent.is_dir {
+        if ent.is_dir {
             let icon_name = if ed.workspace.is_expanded(ent.path) { "chevron_down" } else { "chevron_right" }
             row_kids.push(Widget::icon(icon_name, 16.0f32).text_color(theme.muted_foreground))
         } else {
-            // 文件行留出与展开箭头等宽的占位，保证同级名字左对齐。
+            // 文件行留出与展开箭头等宽的占位，保证同级及选中行名字左对齐。
             row_pad = row_pad + 18.0f32
         }
         row_kids.push(plain_span_widget(ent.name, theme.foreground, 14.0f32))
-        file_nodes.push(Widget::container(
-            Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(8.0f32).gap(2.0f32).rounded(6.0f32),
-            row_kids,
-        ))
+        let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(8.0f32).gap(2.0f32).rounded(6.0f32)
+        if active {
+            row_style.background = Option::Some(theme.selection)
+        }
+        file_nodes.push(Widget::container(row_style, row_kids))
         fi = fi + 1
     }
     if file_nodes.len() == 0 {
@@ -1009,10 +1008,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut ti = 0usize
     while ti < ed.docs.len() {
         let name = short_name(ed.docs[ti].path)
-        let marker = if ti == ed.workspace.active { "* " } else { "  " }
+        // 活动标签由 tabs 组件自身的高亮表示，不再用 "* " 字符标记；末尾 "*" 仍表示未保存。
         let dirty = if ed.docs[ti].is_dirty() { " *" } else { "" }
         let mut tab_kids: Vec<Widget> = Vec::new()
-        tab_kids.push(plain_span_widget(marker + name + dirty, theme.foreground, 13.0f32))
+        tab_kids.push(plain_span_widget("  " + name + dirty, theme.foreground, 13.0f32))
         tab_nodes.push(Widget::container(
                 Style::row().w(TAB_WIDTH).h(TAB_BAR_HEIGHT).p(4.0f32),
                 tab_kids,
@@ -1027,7 +1026,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 tab_kids,
             ))
     }
-    let tabs_widget = Widget::tabs(tab_nodes)
+    // Widget::tabs 默认 vertical column；标签命中 tab_index_at_point 按水平排列，
+    // 这里显式改为固定高度的 row，避免多标签竖排溢出到正文区造成文字重叠。
+    let mut tabs_widget = Widget::tabs(tab_nodes)
+    tabs_widget.style = Style::row().w_fill().h(TAB_BAR_HEIGHT).overflow_hidden()
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"

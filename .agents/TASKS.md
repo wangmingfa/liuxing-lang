@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 标签栏改为固定高度水平 row，修复多标签竖排溢出到正文导致的文字重叠；interaction_check 新增 `check_tabs_layout` 像素回归；同步 linc README、设计稿 §15 与 PROGRESS 280 | wangmingfa | `fix/linc-tabs-overlap` | 12-25 | `2fe36b6` |
 | lxui 退出快捷键与退出拦截：`lxui::quit`（`is_quit_shortcut` 识别 Cmd+Q/Alt+F4，`QuitState` 默认退出/回调拦截/挂起确认取消/`on_quit` 自定义动作）；lxpf(macOS) Cmd+Q、`windowShouldClose:`、`applicationShouldTerminate:` 统一转 `EVENT_QUIT`；linc 未保存文档拦截并提示、退出前动作与清理；新增 quit_demo 与回归（PROGRESS 279） | wangmingfa | `feat/lxui-quit` | 12-25 | `0e63040` |
 | Linc 插入符闪烁、垂直居中与当前行高亮：`cursor_blink_on` + 空闲 530ms 翻转（输入/点击重置），插入符高 12/偏移 0.5 对齐 13px 字形行盒中心，当前行 accent 10% 整行淡色背景；interaction_check 增加像素与缓存帧 damage 回归（PROGRESS 277、设计稿 §16） | wangmingfa | `fix/linc-caret-blink` | 12-25 | `a559f4c` |
 | Linc 侧栏/标签栏选中行去 `* ` 改蓝色背景并保持对齐；lxui 增加按需字形提供器、linc 接入系统中文字体按需光栅化非 ASCII 字形消除中文文档白色方块；同步 README、两份设计稿与 PROGRESS 278 | wangmingfa | `fix/linc-sidebar-cjk` | 12-25 | `db18e20` |

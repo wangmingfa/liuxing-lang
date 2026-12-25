@@ -221,6 +221,33 @@ fn check_tabs() {
     assert(ed.docs.len() == 2)
 }
 
+/// 多标签渲染回归：标签栏是水平 row，不得竖排溢出到正文区造成文字重叠。
+fn check_tabs_layout() {
+    let mut one = Editor::new(".")
+    let _ = one.open_text("/tmp/tabs_gamma.lx", "BODY")
+    let mut many = Editor::new(".")
+    let _ = many.open_text("/tmp/tabs_alpha.lx", "ALPHA")
+    let _ = many.open_text("/tmp/tabs_beta.lx", "BETA")
+    let _ = many.open_text("/tmp/tabs_gamma.lx", "BODY")
+    assert(one.docs.len() == 1usize && many.docs.len() == 3usize)
+    let b1 = render_frame(&one, 480.0f32, 320.0f32, 1.0f32)
+    let b3 = render_frame(&many, 480.0f32, 320.0f32, 1.0f32)
+    let x0 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD) as i64
+    let y0 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP) as i64
+    let y1 = (320.0f32 - STATUS_HEIGHT - SEP_WIDTH) as i64
+    let mut yy = y0
+    while yy < y1 {
+        let mut xx = x0
+        while xx < b1.width as i64 {
+            let i1 = ((yy * (b1.width as i64) + xx) * 4i64) as usize
+            let i3 = ((yy * (b3.width as i64) + xx) * 4i64) as usize
+            assert(b1.pixels[i1] == b3.pixels[i3] && b1.pixels[i1 + 1] == b3.pixels[i3 + 1] && b1.pixels[i1 + 2] == b3.pixels[i3 + 2])
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+}
+
 fn check_editing_selection_clipboard() {
     let mut ed = Editor::new(".")
     let _ = ed.open_text("/tmp/edit.lx", "ab\ncd\nef")
@@ -3014,6 +3041,7 @@ fn check_preview_integration() {
 
 fn main() {
     check_tabs()
+    check_tabs_layout()
     check_editing_selection_clipboard()
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()

@@ -60,7 +60,7 @@ Editor（editor.lx）───────────────┐
 | `terminal_paint.lx` | M7 终端自绘：把可见 `Terminal` 网格快照为模块级只读数据，经 `lxui::paint` painter API（`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`）按 cell 背景/反显/前景色（256 色/真彩/默认色）分组绘制文本并画光标；`view.lx` 终端面板改用 `Widget::canvas(...).on_paint(terminal_paint_callback)` |
 | `terminal.lx` | M7 内置终端模型与增量 VT 解析器（纯 lx、无平台依赖）：`Terminal` 网格/宽字符占位（width 2 + 占位 0）/主备屏/回滚上限/选区/光标与 SGR 颜色（`TermColor` 默认/256 色/真彩色，`TermAttr` 粗体等属性）；`feed` 增量解析跨块 UTF-8、C0、ESC（保存/恢复光标、`D/M/E`、`c` 重置、字符集跳过）、CSI（光标定位与移动、擦除 `J/K/X`、插入删除 `@/P/L/M`、滚动 `S/T`、SGR、滚动区 `r`、DEC 私有模式 1/7/25/47/1047/1049/2004、鼠标模式 9/1000/1002/1003 与编码 1005/1006/1015、CSI 18/14/21/16 `t` 尺寸应答、CSI 5/6 `n` DSR）、OSC 标题 0/2 与 cwd 7（`file://` 去 host）；提供活动屏/完整缓冲/视口行快照、选区文本、resize、鼠标上报 `terminal_mouse_report`/`terminal_mouse_enabled`、应答取走 `terminal_take_replies` 与自由函数入口 `terminal_new`/`terminal_feed`/`terminal_resize`/`terminal_screen_lines`/`terminal_screen_cell`/`terminal_snapshot_lines`/`terminal_visible_lines`/`terminal_set_selection`/`terminal_clear_selection`/`terminal_selection_text`/`terminal_scroll_view`/`terminal_scroll_to_bottom` |
 | `preview.lx` | M6 预览数据层：按扩展名识别 Markdown/Image/SVG/PDF/Office/Spreadsheet/HTML；Markdown 标题/列表/引用/代码/表格解析与行内标记清洗；CSV/TSV 引号转义与表格行；HTML 危险标签/事件属性识别与纯文本转义（`html_strip_to_lines`/`html_preview_lines` 永不注入原始标签）；SVG 安全判定与元素/尺寸摘要；PNG/BMP/GIF/JPEG/WebP 尺寸与解码（BMP 未压缩 8/24/32 位；GIF 调色板/透明/隔行/LZW/多帧静态合成；JPEG Baseline SOF0；WebP VP8L 无损、有损 VP8 经 `lxpf::image::decode_image_rgba` 调 macOS ImageIO 解码；动画 WebP 优先由纯 lx `webp.decode_animation` 按 ANMF 偏移/blend/dispose 逐帧合成，失败再回退平台逐帧解码）；SVG 安全栅格化落 PNG 预览图；PDF 版本/页数/标题元数据、未压缩/FlateDecode 流文本抽取与 ToUnicode CMap CJK 解码（`Tj`/`TJ` 括号与 UTF-16BE 十六进制字符串）、矢量页面栅格化（含嵌入图像 XObject、裁剪路径、Type3 嵌入字形轮廓与 ExtGState 软蒙版）落 PNG 预览图；扫描件经 macOS Vision `lxpf::ocr::ocr_rgba` 识别文字追加到预览；Office（docx/xlsx/pptx/odt/ods/odp）ZIP 中央目录解析、stored/raw-deflate 条目解压、XML 文本抽取与标题/表格行列/单元格/图片/幻灯片/工作表计数摘要，docx/pptx/xlsx 首屏版式栅格化（含多页分页与注册字形缓存）落 PNG 预览图；`build_preview` 统一产出 `PreviewDoc`（行样式/警告/安全标记） |
-| `textfont.lx` | 启动时用 `lxpf::font`（CoreText）光栅化系统等宽字体（SFMono/Menlo）并把 ASCII 字形注册进 `lxui::paint::glyph_cache`，替代内置 8×8 点阵字体；失败静默回退 |
+| `textfont.lx` | 启动时用 `lxpf::font`（CoreText）光栅化系统等宽字体（SFMono/Menlo）并把 ASCII 字形注册进 `lxui::paint::glyph_cache`，替代内置 8×8 点阵字体；同时向 `lxui::paint` 注册按需字形提供器，遇到中文/全角标点等非 ASCII 字符时用系统中文字体（Hiragino Sans GB，回退 STHeiti/Arial Unicode）光栅化 64×64 全角字形并注册，消除白色占位块；失败静默回退 |
 | `examples/model_check/` | M1 模型回归（文本、选区、撤销、查找、词法、文件读写）与 M7-1b 终端模型回归（基础输出/自动换行/宽字符、SGR 颜色与属性、光标与擦除/插入删除、回滚与滚动区、主备屏与光标保存、DEC 模式、OSC 标题/cwd、跨块 CSI/UTF-8/OSC、选区、resize、reset、自由函数入口） |
 | `examples/m7_mouse_check/` | M7 终端鼠标上报与尺寸应答回归（SGR 1006 按下/松开/修饰键、1002 拖拽、1003 移动、滚轮、X10、UTF-8 1005、urxvt 1015、CSI 18/14/16 尺寸应答、DSR、resize 后尺寸应答） |
 | `examples/vim_check/` | M7-2 Vim 引擎回归（移动/操作符/文本对象/Visual/Visual Block/宏/替换/搜索/写盘） |
@@ -83,6 +83,14 @@ Linc 启动时通过 `lxui::log` 输出带 `[lxui] ` 前缀的里程碑日志到
 
 - 非 release 模式默认开启；`LXUI_LOG=0` 关闭，`LX_RELEASE=1` 或 `LX_PROFILE=release` 默认关闭（此时 `LXUI_LOG=1` 可强制开启）。
 - 日志只写 stderr，不污染 `--headless` 的 stdout 摘要。
+
+## 退出与拦截
+
+Linc 的窗口退出统一走 `lxui::quit::QuitState`（`app.lx::handle_quit_request`）：
+
+- **默认退出**：macOS 下 `Cmd+Q`（无论是否安装原生菜单）、窗口关闭按钮、Dock/系统退出与菜单「Quit Linc」都转成退出请求；没有未保存文档时直接允许退出，执行 `on_quit` 自定义动作（日志 `退出动作：执行退出前自定义操作`），随后停止插件/终端/LSP 并销毁窗口。
+- **拦截**：存在未保存文档（`Document::is_dirty()`）时取消退出，状态栏提示 `未保存的修改：请先保存（Cmd+S）再退出`，窗口保持运行；保存后可再次退出。
+- **Alt+F4**：`lxui::quit::is_quit_shortcut` 已识别 Windows/Linux 的 `Alt+F4`，宿主事件循环收到对应按键事件时同样走 `handle_quit_request`；当前 `lxpf` 的 Windows/Linux 窗口实现仍是 stub，待平台层落地后生效。
 
 ## 快速开始
 
@@ -181,7 +189,7 @@ cargo test -p lx --test linc
 | `--remote <user@host:path>` | 启动时经 SFTP 连接远端工作区（文件树/打开/save/预览走远端，状态栏显示 `SSH`） |
 | `--ssh-prog <路径>` | 覆盖 SFTP/远端终端使用的 ssh 程序（默认 `ssh`；示例/测试用 fake ssh） |
 
-真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击（侧栏点击命中 `sidebar_index_at_height` 计入 `sidebar_scroll` 偏移并排除视口下方；点击文件打开、点击文件夹或展开箭头切换 `expanded` 并递归展开/折叠，行首用 `lxui` 内置矢量图标 `chevron_down`/`chevron_right` 表示展开/折叠并按层级缩进）、拖拽选区、侧栏与编辑区滚动条的点击/拖拽（按轨道位置跳转、按住拇指拖动、`Editor::sidebar_scroll` 与 `viewport_top` 同步钳制）、离散滚轮与触摸板精确滚动（指针在侧栏区域时滚侧栏文件树，否则滚编辑区）、编辑区可见插入符（随光标列与行高绘制，13px 字号居中、530ms 闪烁、输入/点击重置为显示，终端聚焦或 IME 组合时隐藏/常显；当前行以 accent 10% 淡色背景整行高亮）；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
+真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击（侧栏点击命中 `sidebar_index_at_height` 计入 `sidebar_scroll` 偏移并排除视口下方；点击文件打开、点击文件夹或展开箭头切换 `expanded` 并递归展开/折叠，行首用 `lxui` 内置矢量图标 `chevron_down`/`chevron_right` 表示展开/折叠并按层级缩进，活动文件行用 `theme.selection` 蓝色背景高亮、不再加 `* ` 前缀（标签栏活动标签同样去掉 `* ` 前缀，末尾 `*` 仍表示未保存；标签栏固定 `TAB_BAR_HEIGHT` 水平排布，与 `tab_index_at` 的水平命中一致，多标签不会竖排溢出到正文区））、拖拽选区、侧栏与编辑区滚动条的点击/拖拽（按轨道位置跳转、按住拇指拖动、`Editor::sidebar_scroll` 与 `viewport_top` 同步钳制）、离散滚轮与触摸板精确滚动（指针在侧栏区域时滚侧栏文件树，否则滚编辑区）、编辑区可见插入符（随光标列与行高绘制，13px 字号居中、530ms 闪烁、输入/点击重置为显示，终端聚焦或 IME 组合时隐藏/常显；当前行以 accent 10% 淡色背景整行高亮）；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
 
 ## 当前状态与路线
 
