@@ -33,9 +33,21 @@ use @scroll::discrete_scroll_lines
 use @scroll::ScrollAccumulator
 use @selection::Position
 use @view::editor_pos_at_in
+use @view::editor_scrollbar_geom
+use @view::editor_scrollbar_hit
+use @view::scrollbar_grab_offset
+use @view::scrollbar_offset_for_y
+use @view::sidebar_items_top
+use @view::sidebar_max_scroll
+use @view::sidebar_scroll_height
+use @view::sidebar_scrollbar_geom
+use @view::sidebar_scrollbar_hit
+use @view::SIDEBAR_ITEM_H
+use @view::SIDEBAR_WIDTH
 use @view::frame_bitmap_new
 use @view::frame_state_new
 use @view::hit_test_in
+use @view::hit_test_in_height
 use @view::render_frame_cached
 use @view::viewport_lines_for
 use @view::HitTarget
@@ -266,6 +278,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
         let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
     }
     let mut dragging = false
+    let mut scroll_drag_mode = 0i32
+    let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
     let mut last_watch_ms = monotonic_ms()
     let mut running = true
@@ -286,6 +300,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 cur_h = fh
                 cur_scale = fs
                 let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
+                let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
+                let sb_cur = ed.sidebar_scroll
+                let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
                 ed.terminal_sync_size(cur_w as usize, cur_h as usize)
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                 if out.redrawn {
@@ -444,11 +461,34 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                     dragging = false
                     changed = true
                 } else {
+                    scroll_drag_mode = 0i32
+                    let sb_bar_hit = sidebar_scrollbar_hit(&ed, mx, my, cur_h as f32)
+                    let ed_bar_hit = if sb_bar_hit { false } else { editor_scrollbar_hit(&ed, mx, my, cur_w as f32, cur_h as f32) }
+                    if sb_bar_hit {
+                        let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
+                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                        scroll_drag_mode = 1i32
+                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
+                        if ed.set_sidebar_scroll(off, g.max_scroll) {
+                            changed = true
+                        }
+                        dragging = false
+                    } else if ed_bar_hit {
+                        let g = editor_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
+                        scroll_drag_grab = scrollbar_grab_offset(&g, my)
+                        scroll_drag_mode = 2i32
+                        let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
+                        let delta = off as i64 - ed.viewport_top as i64
+                        if ed.scroll_by(delta) {
+                            changed = true
+                        }
+                        dragging = false
+                    } else {
                     if ed.clear_ime() {
                         let _ = ime_cancel(window)
                         changed = true
                     }
-                    let target = hit_test_in(&ed, mx, my, cur_w as f32)
+                    let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
                     match target {
                         HitTarget::Sidebar(idx) => {
                             dragging = false
@@ -456,8 +496,16 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                                 let ent_path = ed.workspace.tree[idx].path
                                 let ent_is_dir = ed.workspace.tree[idx].is_dir
                                 if ent_is_dir {
+                                    let opened = ed.workspace.toggle_expanded(ent_path)
                                     ed.refresh_tree()
-                                    ed.status = "Dir " + ent_path
+                                    let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
+                                    let sb_cur = ed.sidebar_scroll
+                                    let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
+                                    if opened {
+                                        ed.status = "Expanded " + ent_path
+                                    } else {
+                                        ed.status = "Collapsed " + ent_path
+                                    }
                                     changed = true
                                 } else {
                                     let opened = ed.open_file(ent_path)
@@ -490,6 +538,22 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                             dragging = false
                         }
                     }
+                    }
+                }
+            } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
+                if scroll_drag_mode == 1i32 {
+                    let g = sidebar_scrollbar_geom(&ed, cur_h as f32)
+                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
+                    if ed.set_sidebar_scroll(off, g.max_scroll) {
+                        changed = true
+                    }
+                } else {
+                    let g = editor_scrollbar_geom(&ed, cur_w as f32, cur_h as f32)
+                    let off = scrollbar_offset_for_y(&g, my, scroll_drag_grab)
+                    let delta = off as i64 - ed.viewport_top as i64
+                    if ed.scroll_by(delta) {
+                        changed = true
+                    }
                 }
             } else if kind == MOUSE_DRAG && dragging {
                 match editor_pos_at_in(&ed, mx, my, cur_w as f32) {
@@ -502,6 +566,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 }
             } else if kind == MOUSE_UP {
                 dragging = false
+                scroll_drag_mode = 0i32
             }
             if changed {
                 let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
@@ -534,7 +599,14 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 terminal_panel_scroll(&mut ed.terminal, lines as i32)
                 true
             } else if lines != 0 {
-                ed.scroll_by(lines)
+                let wx = event_mouse_x(window) as f32
+                let wy = event_mouse_y(window) as f32
+                if ed.show_sidebar && wx >= 0.0f32 && wx < SIDEBAR_WIDTH && wy >= sidebar_items_top() && wy < sidebar_items_top() + sidebar_scroll_height(cur_h as f32) {
+                    let max_scroll = sidebar_max_scroll(&ed, cur_h as f32)
+                    ed.scroll_sidebar_by((lines * SIDEBAR_ITEM_H as i64) as i32, max_scroll)
+                } else {
+                    ed.scroll_by(lines)
+                }
             } else {
                 false
             }

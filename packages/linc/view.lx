@@ -59,8 +59,6 @@ use lxui::layout::layout_widget_themed
 use lxui::response::FrameOutput
 use lxui::dsl::column
 use lxui::dsl::image
-use lxui::dsl::menu_bar
-use lxui::dsl::menu_item
 use lxui::dsl::rich_spans
 use lxui::dsl::row
 use lxui::dsl::scroll
@@ -77,7 +75,8 @@ use lxui::widget::TextSpan
 use lxui::widget::Widget
 
 // 应用壳几何常量：build_shell 的固定布局与 hit_test/坐标换算共用，避免两套数字漂移。
-pub const MENU_HEIGHT: f32 = 32.0f32
+// macOS 使用系统原生菜单栏，窗口内不再绘制自绘菜单条；保留常量供几何/测试统一扣减。
+pub const MENU_HEIGHT: f32 = 0.0f32
 pub const SIDEBAR_WIDTH: f32 = 200.0f32
 pub const SIDEBAR_PAD: f32 = 8.0f32
 pub const SIDEBAR_GAP: f32 = 2.0f32
@@ -92,6 +91,10 @@ pub const STATUS_HEIGHT: f32 = 24.0f32
 pub const SEP_WIDTH: f32 = 1.0f32
 pub const LINE_TEXT_OFFSET: f32 = 54.6f32
 pub const CHAR_WIDTH: f32 = 7.8f32
+pub const SCROLLBAR_W: f32 = 4.0f32
+pub const SCROLLBAR_INSET: f32 = 4.0f32
+pub const SCROLLBAR_RIGHT: f32 = 6.0f32
+pub const SCROLLBAR_MIN_THUMB: f32 = 12.0f32
 
 fn editor_origin_x(ed: &Editor): f32 {
     if ed.show_sidebar {
@@ -108,7 +111,7 @@ fn lines_top(): f32 {
     return MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP
 }
 
-fn sidebar_items_top(): f32 {
+pub fn sidebar_items_top(): f32 {
     return MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP
 }
 
@@ -133,16 +136,28 @@ pub copy enum HitTarget {
     Editor(Position),
 }
 
-/// 坐标换算：侧栏行（文件树直接子项）。
-pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
+/// 坐标换算：侧栏可见行（文件树扁平行，含滚动偏移）。`height > 0` 时排除视口下方区域。
+pub fn sidebar_index_at_height(ed: &Editor, x: f32, y: f32, height: f32): i64 {
     if !ed.show_sidebar || x < 0.0f32 || x >= SIDEBAR_WIDTH || y < sidebar_items_top() {
         return -1i64
     }
-    let idx = ((y - sidebar_items_top()) / SIDEBAR_ITEM_H) as i64
+    if height > 0.0f32 && y >= sidebar_items_top() + sidebar_scroll_height(height) {
+        return -1i64
+    }
+    let rel = y - sidebar_items_top() + ed.sidebar_scroll as f32
+    if rel < 0.0f32 {
+        return -1i64
+    }
+    let idx = (rel / SIDEBAR_ITEM_H) as i64
     if idx < 0i64 || idx >= ed.workspace.tree.len() as i64 {
         return -1i64
     }
     return idx
+}
+
+/// 坐标换算：侧栏行（文件树可见行；不裁剪视口底部，兼容旧调用）。
+pub fn sidebar_index_at(ed: &Editor, x: f32, y: f32): i64 {
+    return sidebar_index_at_height(ed, x, y, 0.0f32)
 }
 
 /// 坐标换算：标签栏第几个标签（每个固定 `TAB_WIDTH`）。
@@ -179,6 +194,200 @@ pub fn preview_pane_width(ed: &Editor, width: f32): f32 {
     return pw
 }
 
+/// 侧栏文件树滚动视口高度（与 build_shell 的侧栏列布局一致）。
+pub fn sidebar_scroll_height(height: f32): f32 {
+    let main_h = height - SEP_WIDTH - STATUS_HEIGHT
+    let inner = main_h - SIDEBAR_PAD * 2.0f32 - SIDEBAR_HEADER_H - SIDEBAR_GAP
+    if inner < 0.0f32 {
+        return 0.0f32
+    }
+    return inner
+}
+
+/// 侧栏文件树内容高度（每项固定 `SIDEBAR_ITEM_H`，列间距 0）。
+pub fn sidebar_content_height(ed: &Editor): f32 {
+    return (ed.workspace.tree.len() as f32) * SIDEBAR_ITEM_H
+}
+
+/// 侧栏最大滚动偏移（逻辑像素）。
+pub fn sidebar_max_scroll(ed: &Editor, height: f32): i32 {
+    let max = sidebar_content_height(ed) - sidebar_scroll_height(height)
+    if max <= 0.0f32 {
+        return 0i32
+    }
+    return max.ceil() as i32
+}
+
+/// 编辑区行视口高度（扣掉标签栏与内边距）。
+pub fn editor_scroll_height(height: f32): f32 {
+    let main_h = height - SEP_WIDTH - STATUS_HEIGHT
+    let inner = main_h - EDITOR_PAD * 2.0f32 - TAB_BAR_HEIGHT - EDITOR_GAP
+    if inner < 0.0f32 {
+        return 0.0f32
+    }
+    return inner
+}
+
+/// 编辑区滚动容器左边界（窗口坐标）。
+pub fn editor_scroll_x(ed: &Editor): f32 {
+    return editor_origin_x(ed) + EDITOR_PAD
+}
+
+/// 编辑区滚动容器宽度（扣掉侧栏、预览分栏与内边距）。
+pub fn editor_scroll_width(ed: &Editor, width: f32): f32 {
+    let mut w = width - editor_origin_x(ed) - EDITOR_PAD * 2.0f32
+    let pw = preview_pane_width(ed, width)
+    if pw > 0.0f32 {
+        w = w - SEP_WIDTH - pw
+    }
+    if w < 0.0f32 {
+        return 0.0f32
+    }
+    return w
+}
+
+/// 编辑区最大视口顶行（文档行数减去可见行数）。
+pub fn editor_max_top(ed: &Editor): usize {
+    if !ed.has_active() {
+        return 0usize
+    }
+    let total = ed.docs[ed.workspace.active].line_count()
+    let h = if ed.viewport_lines == 0usize { 1usize } else { ed.viewport_lines }
+    if total > h {
+        return total - h
+    }
+    return 0usize
+}
+
+/// 滚动条几何：轨道与拇指（窗口逻辑坐标），以及当前偏移/最大偏移。
+pub struct ScrollbarGeom {
+    pub track_x: f32,
+    pub track_y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb_y: f32,
+    pub thumb_h: f32,
+    pub max_scroll: i32,
+    pub offset: i32,
+}
+
+fn make_scrollbar_geom(rect_x: f32, rect_y: f32, rect_w: f32, rect_h: f32, content: f32, viewport: f32, offset: i32, max_scroll: i32): ScrollbarGeom {
+    let track_x = rect_x + rect_w - SCROLLBAR_RIGHT - SCROLLBAR_W
+    let track_y = rect_y + SCROLLBAR_INSET
+    let track_w = SCROLLBAR_W
+    let mut track_h = rect_h - SCROLLBAR_INSET * 2.0f32
+    if track_h < 0.0f32 {
+        track_h = 0.0f32
+    }
+    let mut thumb_h = track_h
+    if content > viewport && content > 0.0f32 && track_h > 0.0f32 {
+        thumb_h = track_h * viewport / content
+        if thumb_h < SCROLLBAR_MIN_THUMB {
+            thumb_h = SCROLLBAR_MIN_THUMB
+        }
+        if thumb_h > track_h {
+            thumb_h = track_h
+        }
+    }
+    let mut off = offset
+    if off < 0i32 {
+        off = 0i32
+    }
+    if off > max_scroll {
+        off = max_scroll
+    }
+    let mut thumb_y = track_y
+    if max_scroll > 0i32 && track_h > thumb_h {
+        let frac = (off as f32) / (max_scroll as f32)
+        thumb_y = track_y + (track_h - thumb_h) * frac
+    }
+    return ScrollbarGeom {
+        track_x: track_x,
+        track_y: track_y,
+        track_w: track_w,
+        track_h: track_h,
+        thumb_y: thumb_y,
+        thumb_h: thumb_h,
+        max_scroll: max_scroll,
+        offset: off,
+    }
+}
+
+/// 侧栏滚动条几何。
+pub fn sidebar_scrollbar_geom(ed: &Editor, height: f32): ScrollbarGeom {
+    let rh = sidebar_scroll_height(height)
+    let content = sidebar_content_height(ed)
+    let max_scroll = sidebar_max_scroll(ed, height)
+    return make_scrollbar_geom(SIDEBAR_PAD, sidebar_items_top(), SIDEBAR_WIDTH - SIDEBAR_PAD * 2.0f32, rh, content, rh, ed.sidebar_scroll, max_scroll)
+}
+
+/// 编辑区滚动条几何（按文档行数/视口行数）。
+pub fn editor_scrollbar_geom(ed: &Editor, width: f32, height: f32): ScrollbarGeom {
+    let rh = editor_scroll_height(height)
+    let mut total = 0.0f32
+    let mut viewport = 0.0f32
+    let mut offset = 0i32
+    let mut max_scroll = 0i32
+    if ed.has_active() {
+        let lines = ed.docs[ed.workspace.active].line_count()
+        total = lines as f32
+        let h = if ed.viewport_lines == 0usize { 1usize } else { ed.viewport_lines }
+        viewport = h as f32
+        offset = ed.viewport_top as i32
+        max_scroll = editor_max_top(ed) as i32
+    }
+    return make_scrollbar_geom(editor_scroll_x(ed), lines_top(), editor_scroll_width(ed, width), rh, total, viewport, offset, max_scroll)
+}
+
+/// 坐标是否落在侧栏滚动条轨道上（有溢出时）。
+pub fn sidebar_scrollbar_hit(ed: &Editor, x: f32, y: f32, height: f32): bool {
+    if !ed.show_sidebar {
+        return false
+    }
+    let g = sidebar_scrollbar_geom(ed, height)
+    if g.max_scroll <= 0i32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+/// 坐标是否落在编辑区滚动条轨道上（有溢出时）。
+pub fn editor_scrollbar_hit(ed: &Editor, x: f32, y: f32, width: f32, height: f32): bool {
+    let g = editor_scrollbar_geom(ed, width, height)
+    if g.max_scroll <= 0i32 {
+        return false
+    }
+    return x >= g.track_x - 2.0f32 && x <= g.track_x + g.track_w + 2.0f32 && y >= g.track_y && y <= g.track_y + g.track_h
+}
+
+/// 按下时拇指内的抓取偏移（点在轨道空白处则取拇指中心，直接跳到该位置）。
+pub fn scrollbar_grab_offset(g: &ScrollbarGeom, y: f32): f32 {
+    if y >= g.thumb_y && y <= g.thumb_y + g.thumb_h {
+        return y - g.thumb_y
+    }
+    return g.thumb_h * 0.5f32
+}
+
+/// 按指针 y 计算滚动偏移（与 `make_scrollbar_geom` 的拇指位置映射互逆）。
+pub fn scrollbar_offset_for_y(g: &ScrollbarGeom, y: f32, grab: f32): i32 {
+    if g.max_scroll <= 0i32 {
+        return 0i32
+    }
+    let travel = g.track_h - g.thumb_h
+    if travel <= 0.0f32 {
+        return 0i32
+    }
+    let mut top = y - grab
+    if top < g.track_y {
+        top = g.track_y
+    }
+    if top > g.track_y + travel {
+        top = g.track_y + travel
+    }
+    let frac = (top - g.track_y) / travel
+    return (frac * (g.max_scroll as f32) + 0.5f32) as i32
+}
+
 /// 坐标换算：编辑区文本位置（视口内行 + 粗略按等宽字符估算列；Document 会再钳制）。
 /// `window_width > 0` 时排除右侧预览分栏，避免点击预览误移动光标。
 pub fn editor_pos_at_in(ed: &Editor, x: f32, y: f32, window_width: f32): Option<Position> {
@@ -210,7 +419,12 @@ pub fn editor_pos_at(ed: &Editor, x: f32, y: f32): Option<Position> {
 
 /// 统一命中测试：侧栏文件项 > 预览分栏（吞掉）> 标签页 > 编辑区。
 pub fn hit_test_in(ed: &Editor, x: f32, y: f32, window_width: f32): HitTarget {
-    let side = sidebar_index_at(ed, x, y)
+    return hit_test_in_height(ed, x, y, window_width, 0.0f32)
+}
+
+/// 带窗口高度的统一命中测试：侧栏命中会排除视口下方（状态栏等）区域。
+pub fn hit_test_in_height(ed: &Editor, x: f32, y: f32, window_width: f32, window_height: f32): HitTarget {
+    let side = sidebar_index_at_height(ed, x, y, window_height)
     if side >= 0i64 {
         return HitTarget::Sidebar(side as usize)
     }
@@ -725,23 +939,31 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     )
 }
 
-pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
+pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let theme = theme_for(ed.theme_name)
-    let menus = ui`<menu-item label="File"/><menu-item label="Edit"/><menu-item label="Find"/><menu-item label="View"/><menu-item label="Help"/>`
 
     let mut file_nodes: Vec<Widget> = Vec::new()
     let mut fi = 0usize
     while fi < ed.workspace.tree.len() {
         let ent = &ed.workspace.tree[fi]
         let active = ed.has_active() && ed.workspace.active_path() == ent.path
-        let marker = if active {
-            "* "
+        let mut marker = "  "
+        if active {
+            marker = "* "
         } else if ent.is_dir {
-            "> "
-        } else {
-            "  "
+            if ed.workspace.is_expanded(ent.path) {
+                marker = "v "
+            } else {
+                marker = "> "
+            }
         }
-        let label = marker + ent.name
+        let mut indent = ""
+        let mut di = 0usize
+        while di < ent.depth {
+            indent = indent + "  "
+            di = di + 1usize
+        }
+        let label = indent + marker + ent.name
         file_nodes.push(Widget::sidebar_item(label))
         fi = fi + 1
     }
@@ -751,7 +973,23 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
 
     let mut side_children: Vec<Widget> = Vec::new()
     side_children.push(plain_span_widget("EXPLORER", theme.muted_foreground, 12.0f32))
-    side_children.push(Widget::scroll(file_nodes).w_fill().h_fill().overflow_hidden())
+    let sb_geom = sidebar_scrollbar_geom(ed, height)
+    let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
+    let side_content = Widget::container(
+            Style::column().w_fill().h_fill().overflow_hidden(),
+            file_nodes,
+        ).scroll_both(true).scroll_to(0, sb_offset_px)
+    let mut side_stack: Vec<Widget> = Vec::new()
+    side_stack.push(side_content)
+    if sb_geom.max_scroll > 0i32 {
+        side_stack.push(Widget::boxed(
+                Style::default().absolute().right(SCROLLBAR_RIGHT).top(SCROLLBAR_INSET).w(SCROLLBAR_W).h(sb_geom.track_h).bg(theme.border).rounded(2.0f32),
+            ))
+        side_stack.push(Widget::boxed(
+                Style::default().absolute().right(SCROLLBAR_RIGHT).top(sb_geom.thumb_y - sidebar_items_top()).w(SCROLLBAR_W).h(sb_geom.thumb_h).bg(theme.border_strong).rounded(2.0f32),
+            ))
+    }
+    side_children.push(Widget::container(Style::stack().w_fill().h_fill(), side_stack))
     let sidebar = Widget::container(
         Style::column().gap(SIDEBAR_GAP).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
         side_children,
@@ -784,10 +1022,21 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
     let mut cursor_line: usize = 0usize
+    let mut cursor_col: usize = 0usize
+    let mut cursor_visible: bool = false
     let mut token_total: usize = 0usize
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
         cursor_line = doc.selection.cursor.line
+        cursor_col = doc.selection.cursor.col
+        if ed.ime_preedit.len() > 0 {
+            let mut ic = ed.ime_cursor
+            if ic > ed.ime_preedit.len() {
+                ic = ed.ime_preedit.len()
+            }
+            cursor_col = cursor_col + ed.ime_preedit[..ic].len_chars()
+        }
+        cursor_visible = !ed.terminal.focused && cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
         let total = doc.line_count()
         let first = ed.viewport_top
         let mut last = first + ed.viewport_lines
@@ -933,7 +1182,28 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
 
     let mut editor_children: Vec<Widget> = Vec::new()
     editor_children.push(tabs_widget)
-    editor_children.push(Widget::scroll(line_nodes).w_fill().h_fill().overflow_hidden())
+    let ed_geom = editor_scrollbar_geom(ed, width, height)
+    let mut ed_stack: Vec<Widget> = Vec::new()
+    ed_stack.push(Widget::container(
+            Style::column().w_fill().h_fill().overflow_hidden(),
+            line_nodes,
+        ).scroll_both(true))
+    if cursor_visible {
+        let caret_x = LINE_TEXT_OFFSET + (cursor_col as f32) * CHAR_WIDTH
+        let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + 1.0f32
+        ed_stack.push(Widget::boxed(
+                Style::default().absolute().left(caret_x).top(caret_y).w(2.0f32).h(LINE_HEIGHT - 2.0f32).bg(theme.accent),
+            ))
+    }
+    if ed_geom.max_scroll > 0i32 {
+        ed_stack.push(Widget::boxed(
+                Style::default().absolute().right(SCROLLBAR_RIGHT).top(SCROLLBAR_INSET).w(SCROLLBAR_W).h(ed_geom.track_h).bg(theme.border).rounded(2.0f32),
+            ))
+        ed_stack.push(Widget::boxed(
+                Style::default().absolute().right(SCROLLBAR_RIGHT).top(ed_geom.thumb_y - lines_top()).w(SCROLLBAR_W).h(ed_geom.thumb_h).bg(theme.border_strong).rounded(2.0f32),
+            ))
+    }
+    editor_children.push(Widget::container(Style::stack().w_fill().h_fill(), ed_stack))
     let editor = Widget::container(
         Style::column().gap(EDITOR_GAP).p(EDITOR_PAD).w_fill().h_fill(),
         editor_children,
@@ -962,10 +1232,6 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
     )
 
     let mut shell_children: Vec<Widget> = Vec::new()
-    let menu_frag = ui`<menu-bar>...${menus}</menu-bar>`
-    for w in menu_frag {
-        shell_children.push(w)
-    }
     shell_children.push(main_row)
     if ed.terminal.visible {
         shell_children.push(Widget::container(
@@ -1011,7 +1277,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32): Widget {
 }
 
 pub fn render_frame(ed: &Editor, width: f32, height: f32, scale: f32): Bitmap {
-    let root = build_shell(ed, width, height)
+    let root = build_shell(ed, width, height, scale)
     let theme = theme_for(ed.theme_name)
     let bmp = render_widget(&root, width, height, theme.background, &theme, scale)
     return bmp
@@ -1033,7 +1299,7 @@ pub fn render_frame_cached(ed: &Editor, width: f32, height: f32, scale: f32, sta
     let theme = theme_for(ed.theme_name)
     let pw = (width * scale).ceil() as i32
     let ph = (height * scale).ceil() as i32
-    let root = build_shell(ed, width, height)
+    let root = build_shell(ed, width, height, scale)
     let tree = layout_widget_themed(&root, width, height, scale, &theme)
     if bmp.width != pw || bmp.height != ph {
         *bmp = Bitmap::filled(pw, ph, theme.background)

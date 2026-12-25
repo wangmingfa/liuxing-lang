@@ -94,6 +94,8 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 侧栏文件树展开/折叠与点击修复：TreeEntry.depth + Workspace.expanded/flatten_dir（含远端 flatten_remote_dir），侧栏命中计入 sidebar_scroll 偏移并排除视口下方，点击文件夹/箭头切换展开态并缩进显示 v /> 标记；新增 check_sidebar_tree_expand（PROGRESS 271、设计稿 §15） | wangmingfa | `fix/linc-sidebar-tree` | 12-25 | `75e529b` |
+| Linc 界面三项修复：去掉窗口内自绘菜单条（macOS 用原生菜单）、侧栏/编辑区滚动条可拖动且滚轮生效、编辑区绘制可见光标；同步几何/命中测试与回归（PROGRESS 270、设计稿 §14） | wangmingfa | `fix/linc-ui-fixes` | 12-25 | `3c8a9ad` |
 | 消除 `#pragma clang loop unroll_count(4)` 无法展开时的 `-Wpass-failed` 编译警告：默认 cflags 与文档块编译参数加 `-Wno-pass-failed`；同步 PROGRESS 269 | wangmingfa | `fix/loop-unroll-warning` | 12-25 | `fd02647` |
 | 窗口位置 API：`window_create` 命名参数默认值（title/width/height/x/y，x/y 成对可选，不传默认居中）；新增 `window_set_position`/`window_x`/`window_y`/`window_center`；Linc 支持 `--x`/`--y`；同步 README/PROGRESS 268 | wangmingfa | `feat/window-position-api` | 12-25 | `dca7b29` |
 | Linc 点 Dock 图标立即回到前台：`lxpf_activate_app` 改用 `activateIgnoringOtherApps:YES` 替代 macOS 14 协作式 `activate`，消除约 1 秒延迟；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v1.md` 与索引、PROGRESS 265 | wangmingfa | `fix/linc-dock-activate-fast` | 12-25 | `57b2d90` |

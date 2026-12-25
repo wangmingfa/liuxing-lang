@@ -502,3 +502,25 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - 第二十一批：CFF DICT `30` 实数编码与 Type2 `255` 16.16 定点数。
 
 对应 `pdf_demo`/`lxui.rs` 新增 `pdf_cff`、`pdf_cff_otto`、`pdf_cidfonttype0_cff`、`pdf_cff_curves`、`pdf_softmask_tr_n05`、`pdf_softmask_image`、`pdf_cff_hintmask`、`pdf_cff_fixed` 断言；M6 预览富渲染的 PDF 边界收口。仍排除非 macOS OCR。
+
+## 14. 2026-12-25 Linc 界面三项修复（去自绘菜单条、滚动条、光标）
+
+- **去掉 macOS 下的菜单栏**：macOS 已经有 `lxpf` 安装的原生顶栏菜单（`app.lx::install_app_menu`），窗口内 `view.lx` 又用 `ui` DSL 自绘了一条 File/Edit/Find/View/Help 菜单条，造成重复。移除 `build_shell` 中的 `<menu-bar>` 与 `menu_bar`/`menu_item` import，`MENU_HEIGHT` 由 32 改为 0，所有几何（标签栏、编辑区、侧栏、可见行数）自动上移；原生菜单与 `EVENT_MENU` 动作路径不变。
+- **滚动条可拖动、滚轮可滚**：
+  - 侧栏新增 `Editor::sidebar_scroll` 状态与 `set_sidebar_scroll`/`scroll_sidebar_by`（0..`sidebar_max_scroll` 钳制），`build_shell` 侧栏内容放进 `.scroll_both(true).scroll_to(0, offset)` 的滚动容器并 `.overflow_hidden()`，溢出时在右侧叠加 4px 轨道与按比例计算的拇指盒；编辑区同样用 `.scroll_both(true)` 容器并按 `viewport_top` 平移绘制行，溢出时叠加轨道/拇指。
+  - 关键修复：滚动容器必须 `.scroll_both(true)`，否则 `both_axes=false` 时内容宽度撑大容器、`overflow_hidden` 在 X 轴不裁剪，导致行宽变化触发整列 damage 溢出（`interaction_check` 的 `check_damage_redraw` 曾因此失败）。
+  - `view.lx` 导出 `ScrollbarGeom` 与 `sidebar_scrollbar_geom`/`editor_scrollbar_geom`/`sidebar_scrollbar_hit`/`editor_scrollbar_hit`/`scrollbar_grab_offset`/`scrollbar_offset_for_y`；轨道 x 与绝对定位 `right(SCROLLBAR_RIGHT)` 对齐（`rect_x + rect_w - SCROLLBAR_RIGHT - SCROLLBAR_W`），侧栏隐藏时命中恒为 false。
+  - `app.lx` 事件循环：`MOUSE_DOWN` 先命中滚动条（侧栏优先）→ 记录 `scroll_drag_mode`（1 侧栏 / 2 编辑区）与抓取偏移，按轨道位置跳转；`MOUSE_DRAG` 按抓取偏移换算偏移并写回 `sidebar_scroll` / `viewport_top`（编辑区经 `scroll_by`）；`MOUSE_UP` 结束拖拽。`EVENT_SCROLL` 按指针是否在侧栏区域分流：侧栏按 `lines * SIDEBAR_ITEM_H` 滚 `sidebar_scroll`，否则 `ed.scroll_by(lines)`。`EVENT_RESIZE` 重新钳制 `sidebar_scroll`。
+- **编辑区光标**：`build_shell` 在编辑区叠放层绘制插入符盒（`accent` 色，宽 2、高 `LINE_HEIGHT - 2`），位置由 `doc.selection.cursor`（行/字符列）与 `viewport_top` 计算，考虑 IME 预编辑偏移；光标行不在视口内或终端聚焦（`terminal.focused`）时不绘制。无头渲染下光标像素为 `#3b82f6`。
+- **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_ui_scrollbar_cursor_menu`（`MENU_HEIGHT == 0`、侧栏 40 项滚动几何/命中/抓取/钳制/渲染像素变化、60 行长文档编辑区滚动几何/命中/`scroll_by`/拇指移动/像素变化、光标像素与终端聚焦隐藏、caret 移动后像素位置），`check_mouse_hit_test` 的可见行数期望随 `MENU_HEIGHT=0` 由 10 改为 12；`interaction_check=ok`，无头快照确认无自绘菜单条、有光标、有滚动条。
+
+## 15. 2026-12-25 Linc 侧栏文件树展开与点击修复
+
+- **现象**：侧栏点击文件/文件夹/展开箭头都无反应；侧栏滚动后点击命中错位。
+- **根因**：`view.lx::sidebar_index_at` 用 `y - sidebar_items_top()` 直接除行高，没有加回 `Editor.sidebar_scroll` 的滚动偏移，也没排除视口下方区域，侧栏滚动后点到的是别的行或越界；`TreeEntry` 只有根目录直接子项，`Workspace` 没有展开态，`app.lx` 的文件夹分支只调用 `refresh_tree`，无法展开。
+- **改动**：
+  - `workspace.lx`：`TreeEntry` 新增 `depth`；`Workspace` 新增 `expanded: Vec<str>`、`is_expanded`/`toggle_expanded`；新增 `expanded_contains` 与 `flatten_dir(dir_path, depth, expanded)`（目录在前、同类按名升序，对已展开目录递归子项，深度上限 8）；`refresh_tree` 按 `expanded` 扁平化。
+  - `editor.lx`：新增 `flatten_remote_dir`，远端工作区 `refresh_tree` 同样按 `expanded` 递归列出 SFTP 目录。
+  - `view.lx`：新增 `sidebar_index_at_height(ed, x, y, height)`（`rel = y - sidebar_items_top() + sidebar_scroll`，`height > 0` 时排除视口下方），`sidebar_index_at` 委托之；新增 `hit_test_in_height`，`hit_test_in` 委托之；`build_shell` 侧栏行按 `depth` 缩进，目录行首加 `v `（已展开）/`> `（折叠）标记。
+  - `app.lx`：`MOUSE_DOWN` 改用 `hit_test_in_height`；`HitTarget::Sidebar` 目录分支调用 `toggle_expanded` + `refresh_tree`，钳制 `sidebar_scroll` 并更新状态栏 `Expanded/Collapsed <path>`。
+- **回归**：`interaction_check` 新增 `check_sidebar_tree_expand`（临时目录 `alpha/sub`、`beta`、`root.lx`：初始 3 项、展开 `alpha` 5 项且 `sub` 在 `a.lx` 前、展开 `alpha/sub` 6 项、折叠/再展开、40 行滚动后 `sidebar_index_at_height`/`hit_test_in_height` 命中第 2 项且视口下方返回 -1）；`interaction_check=ok`，无头快照正常。

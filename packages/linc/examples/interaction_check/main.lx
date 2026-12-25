@@ -133,6 +133,7 @@ use linc::view::render_frame
 use linc::view::render_frame_cached
 use linc::view::hit_test
 use linc::view::hit_test_in
+use linc::view::hit_test_in_height
 use linc::view::preview_pane_width
 use linc::view::viewport_lines_for
 use linc::view::HitTarget
@@ -153,6 +154,16 @@ use linc::view::SIDEBAR_ITEM_H
 use linc::view::SIDEBAR_PAD
 use linc::view::SIDEBAR_WIDTH
 use linc::view::STATUS_HEIGHT
+use linc::view::SCROLLBAR_W
+use linc::view::editor_scrollbar_geom
+use linc::view::editor_scrollbar_hit
+use linc::view::scrollbar_grab_offset
+use linc::view::scrollbar_offset_for_y
+use linc::view::sidebar_index_at_height
+use linc::view::sidebar_items_top
+use linc::view::sidebar_max_scroll
+use linc::view::sidebar_scrollbar_geom
+use linc::view::sidebar_scrollbar_hit
 use linc::view::TAB_BAR_HEIGHT
 use linc::view::TAB_WIDTH
 use linc::workspace::TreeEntry
@@ -772,8 +783,8 @@ fn check_mouse_hit_test() {
     let _ = ed.open_text("/tmp/mouse_b.lx", "second tab")
     assert(ed.switch_to(0))
     let mut entries: Vec<TreeEntry> = Vec::new()
-    entries.push(TreeEntry { name: "mouse_a.lx", path: "/tmp/mouse_a.lx", is_dir: false, is_file: true })
-    entries.push(TreeEntry { name: "dir", path: "/tmp/dir", is_dir: true, is_file: false })
+    entries.push(TreeEntry { name: "mouse_a.lx", path: "/tmp/mouse_a.lx", is_dir: false, is_file: true, depth: 0usize })
+    entries.push(TreeEntry { name: "dir", path: "/tmp/dir", is_dir: true, is_file: false, depth: 0usize })
     ed.workspace.tree = entries
 
     let side_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
@@ -858,10 +869,10 @@ fn check_mouse_hit_test() {
     }
 
     // 窗口高度换算可见行数并更新 Editor 视口。
-    assert(viewport_lines_for(270.0f32) == 10usize)
+    assert(viewport_lines_for(270.0f32) == 12usize)
     let old_lines = ed2.viewport_lines
     assert(ed2.set_viewport_lines(viewport_lines_for(270.0f32)))
-    assert(ed2.viewport_lines == 10usize && old_lines == 5usize)
+    assert(ed2.viewport_lines == 12usize && old_lines == 5usize)
     // 光标不在视口内时 resize 会把它拉回可见范围。
     ed2.docs[0].set_caret(Position::new(29usize, 0usize))
     ed2.viewport_top = 0usize
@@ -870,6 +881,174 @@ fn check_mouse_hit_test() {
 
     // 状态栏高度常量参与布局换算（避免未使用告警）。
     assert(STATUS_HEIGHT == 24.0f32)
+}
+
+fn check_sidebar_tree_expand() {
+    // 文件夹展开/折叠：递归列出子项、保留展开态、缩进层级、滚动后点击命中加偏移。
+    let root = "/tmp/linc_tree_expand"
+    let _ = run_shell("rm -rf '" + root + "' && mkdir -p '" + root + "/alpha/sub' '" + root + "/beta'")
+    match write_text(root + "/alpha/a.lx", "a") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    match write_text(root + "/alpha/sub/s.lx", "s") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    match write_text(root + "/beta/b.lx", "b") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    match write_text(root + "/root.lx", "r") {
+        Result::Ok(_) => {},
+        Result::Err(_) => { assert(false) },
+    }
+    let mut ed = Editor::new(root)
+    ed.refresh_tree()
+    assert(ed.workspace.tree.len() == 3usize)
+    assert(ed.workspace.tree[0].is_dir && ed.workspace.tree[0].name == "alpha" && ed.workspace.tree[0].depth == 0usize)
+    assert(ed.workspace.toggle_expanded(root + "/alpha"))
+    ed.refresh_tree()
+    // alpha(0), alpha/sub(1), alpha/a.lx(1), beta(0), root.lx(0)（目录在前）
+    assert(ed.workspace.tree.len() == 5usize)
+    assert(ed.workspace.tree[1].is_dir && ed.workspace.tree[1].name == "sub" && ed.workspace.tree[1].depth == 1usize)
+    assert(ed.workspace.tree[2].name == "a.lx" && ed.workspace.tree[2].depth == 1usize)
+    assert(ed.workspace.toggle_expanded(root + "/alpha/sub"))
+    ed.refresh_tree()
+    assert(ed.workspace.tree.len() == 6usize)
+    assert(ed.workspace.tree[2].name == "s.lx" && ed.workspace.tree[2].depth == 2usize)
+    // 折叠父目录隐藏子项，但子目录展开态保留；再次展开恢复。
+    assert(!ed.workspace.toggle_expanded(root + "/alpha"))
+    ed.refresh_tree()
+    assert(ed.workspace.tree.len() == 3usize)
+    assert(ed.workspace.toggle_expanded(root + "/alpha"))
+    ed.refresh_tree()
+    assert(ed.workspace.tree.len() == 6usize)
+    // 展开后渲染正常（含缩进子项）。
+    let bmp = render_frame(&ed, 320.0f32, 300.0f32, 1.0f32)
+    assert(bmp.width == 320 && bmp.height == 300)
+    // 侧栏滚动后点击命中需加滚动偏移；视口下方返回 -1。
+    let mut sed = Editor::new(".")
+    let mut rows: Vec<TreeEntry> = Vec::new()
+    let mut ri = 0usize
+    while ri < 40usize {
+        let nm = "g" + to_string(ri as i64) + ".lx"
+        rows.push(TreeEntry { name: nm, path: "/tmp/" + nm, is_dir: false, is_file: true, depth: 0usize })
+        ri = ri + 1usize
+    }
+    sed.workspace.tree = rows
+    let _ = sed.set_sidebar_scroll(64i32, 1000i32)
+    let top_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
+    assert(sidebar_index_at_height(&sed, 20.0f32, top_y, 600.0f32) == 2i64)
+    assert(sidebar_index_at_height(&sed, 20.0f32, 590.0f32, 600.0f32) == -1i64)
+    match hit_test_in_height(&sed, 20.0f32, top_y, 960.0f32, 600.0f32) {
+        HitTarget::Sidebar(i) => { assert(i == 2usize) },
+        _ => { assert(false) },
+    }
+    let _ = run_shell("rm -rf '" + root + "'")
+}
+
+fn check_ui_scrollbar_cursor_menu() {
+    // macOS 使用原生菜单栏：窗口内不再保留自绘菜单条高度。
+    assert(MENU_HEIGHT == 0.0f32)
+
+    // 侧栏滚动条：几何、命中、拖拽映射与滚动后重绘。
+    let mut sed = Editor::new(".")
+    let mut entries: Vec<TreeEntry> = Vec::new()
+    let mut ei = 0usize
+    while ei < 40usize {
+        let nm = "f" + to_string(ei as i64) + ".lx"
+        entries.push(TreeEntry { name: nm, path: "/tmp/" + nm, is_dir: false, is_file: true, depth: 0usize })
+        ei = ei + 1usize
+    }
+    sed.workspace.tree = entries
+    let sh = 200.0f32
+    let smax = sidebar_max_scroll(&sed, sh)
+    assert(smax > 0i32)
+    let sg0 = sidebar_scrollbar_geom(&sed, sh)
+    assert(sg0.track_x >= 0.0f32 && sg0.track_x + sg0.track_w <= SIDEBAR_WIDTH)
+    assert(sg0.track_y >= sidebar_items_top())
+    assert(sidebar_scrollbar_hit(&sed, sg0.track_x + 2.0f32, sg0.track_y + 4.0f32, sh))
+    assert(!sidebar_scrollbar_hit(&sed, 20.0f32, sg0.track_y + 4.0f32, sh))
+    let sgrab = scrollbar_grab_offset(&sg0, sg0.thumb_y + sg0.thumb_h * 0.5f32)
+    assert(sgrab > 0.0f32)
+    let sbot = scrollbar_offset_for_y(&sg0, sg0.track_y + sg0.track_h, sgrab)
+    assert(sbot == smax)
+    assert(sed.set_sidebar_scroll(sbot, smax))
+    let sg1 = sidebar_scrollbar_geom(&sed, sh)
+    assert(sg1.offset == smax && sg1.thumb_y > sg0.thumb_y)
+    assert(!sed.scroll_sidebar_by(10i32, smax))
+    assert(sed.scroll_sidebar_by(-10i32, smax))
+    assert(sed.sidebar_scroll == smax - 10i32)
+    let _ = sed.set_sidebar_scroll(0i32, smax)
+    let sb_zero = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    let _ = sed.set_sidebar_scroll(64i32, smax)
+    let sb_scrolled = render_frame(&sed, 320.0f32, 200.0f32, 1.0f32)
+    let mut sdiff = 0usize
+    let mut spi = 0usize
+    while spi < sb_zero.pixels.len() {
+        if sb_zero.pixels[spi] != sb_scrolled.pixels[spi] {
+            sdiff = sdiff + 1usize
+        }
+        spi = spi + 1usize
+    }
+    assert(sdiff > 0usize)
+
+    // 编辑区滚动条：长文档溢出、拖拽映射与视口滚动重绘。
+    let mut eed = Editor::new(".")
+    let mut text = ""
+    let mut li = 0usize
+    while li < 60usize {
+        text = text + "row" + to_string(li as i64) + "\n"
+        li = li + 1usize
+    }
+    let _ = eed.open_text("/tmp/scroll_ui.lx", text)
+    let _ = eed.set_viewport_lines(viewport_lines_for(200.0f32))
+    assert(eed.viewport_lines == 7usize)
+    let eg = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
+    assert(eg.max_scroll == 54i32)
+    assert(editor_scrollbar_hit(&eed, eg.track_x + 2.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
+    assert(!editor_scrollbar_hit(&eed, 20.0f32, eg.track_y + 4.0f32, 320.0f32, 200.0f32))
+    let ebot = scrollbar_offset_for_y(&eg, eg.track_y + eg.track_h, eg.thumb_h * 0.5f32)
+    assert(ebot == 54i32)
+    let edelta = ebot as i64 - eed.viewport_top as i64
+    assert(eed.scroll_by(edelta))
+    assert(eed.viewport_top == 54usize)
+    let eg2 = editor_scrollbar_geom(&eed, 320.0f32, 200.0f32)
+    assert(eg2.thumb_y > eg.thumb_y)
+    let _ = eed.scroll_by(-100i64)
+    let eb0 = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    let _ = eed.scroll_by(10i64)
+    let eb1 = render_frame(&eed, 320.0f32, 200.0f32, 1.0f32)
+    let mut ediff = 0usize
+    let mut epi = 0usize
+    while epi < eb0.pixels.len() {
+        if eb0.pixels[epi] != eb1.pixels[epi] {
+            ediff = ediff + 1usize
+        }
+        epi = epi + 1usize
+    }
+    assert(ediff > 0usize)
+
+    // 编辑区绘制可见光标（暗色主题 accent #3b82f6），终端聚焦时隐藏。
+    let mut ced = Editor::new(".")
+    let _ = ced.open_text("/tmp/cursor_ui.lx", "abc\ndef\n")
+    let _ = ced.set_viewport_lines(viewport_lines_for(200.0f32))
+    let cb0 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    let cx = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + 1.0f32) as i32
+    let cy = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + 1.0f32 + 5.0f32) as i32
+    let ci = (((cy as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
+    assert(cb0.pixels[ci] == 59u8 && cb0.pixels[ci + 1] == 130u8 && cb0.pixels[ci + 2] == 246u8)
+    ced.terminal.focused = true
+    let cb1 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    assert(!(cb1.pixels[ci] == 59u8 && cb1.pixels[ci + 1] == 130u8 && cb1.pixels[ci + 2] == 246u8))
+    ced.terminal.focused = false
+    ced.docs[0].set_caret(Position::new(1usize, 2usize))
+    let cb2 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    let cx2 = (SIDEBAR_WIDTH + SEP_WIDTH + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32) as i32
+    let cy2 = (MENU_HEIGHT + EDITOR_PAD + TAB_BAR_HEIGHT + EDITOR_GAP + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
+    let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
+    assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
 }
 
 fn check_theme_config() {
@@ -2737,6 +2916,8 @@ fn main() {
     check_find_scroll_sidebar()
     check_click_and_scroll_edges()
     check_mouse_hit_test()
+    check_ui_scrollbar_cursor_menu()
+    check_sidebar_tree_expand()
     check_keymap_text_modifiers()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()

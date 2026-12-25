@@ -19,11 +19,11 @@ Editor（editor.lx）───────────────┐
    ├─ 默认 GUI 模式：app.lx 通过 lxpf 开窗口、等事件
    └─ --headless 无头模式：view.lx 用 ui DSL 描述壳布局并绘制到 Bitmap → PNG / 摘要
          │ 键盘：lxpf::input（键码/UTF-8 文本/修饰键/IME 预编辑与提交）→ keymap.lx / Editor
-         │ 鼠标：hit_test_in / editor_pos_at_in / 拖拽选区 / 滚轮滚动 / resize 事件
+         │ 鼠标：hit_test_in / hit_test_in_height / editor_pos_at_in / 拖拽选区 / 滚动条点击与拖拽 / 滚轮（按指针区域分流侧栏与编辑区）/ resize 事件
          │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
 ```
 
-- `view.lx` 负责窗口壳（菜单栏、侧栏文件树、标签栏、编辑区、状态栏）、固定几何常量、命中测试与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较。
+- `view.lx` 负责窗口壳（侧栏文件树、标签栏、编辑区、状态栏；macOS 用原生菜单，窗口内不再自绘菜单条）、固定几何常量、命中测试、侧栏/编辑区滚动条几何与命中、编辑区光标绘制与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较。
 - `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
 - `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`lsp.lx` 通过 `lxpf::process` 与语言服务器通信并由 `Editor` 驱动同步/诊断/请求；`git.lx` 通过同一进程层同步执行 git CLI，解析 porcelain 状态、差异、暂存/提交与历史，编辑器状态栏/浮层展示分支、改动计数、差异视图、文件历史与冲突标记；`view.lx` 以叠放浮层渲染查询框与候选/命中列表、LSP 补全/悬浮/签名帮助面板、诊断面板、代码动作选择器、符号面板、Git 状态/差异/提交/历史面板与行尾 inlay hints，项目替换面板额外显示替换输入行，编辑区 gutter/状态栏显示诊断与 Git 摘要；M6 在编辑区右侧增加预览分栏（Markdown/CSV/HTML/SVG 文本化/安全栅格化预览、PNG/BMP/GIF/JPEG/WebP（VP8L 无损、有损 VP8 与纯 lx 动画逐帧合成）/SVG（含 `<use>/<text>/clipPath/mask` 与高级滤镜）/PDF（矢量页、嵌入图像/裁剪、Type3 嵌入字形轮廓、ExtGState 软蒙版、扫描件 macOS Vision OCR）/Office（docx/pptx/xlsx 多页分页/注册字形缓存；docx/pptx/xlsx 像素级版式）预览图用 `ui` DSL `<image fit="contain" sampling="bilinear"/>` 渲染、PDF 文本抽取（含 ToUnicode CMap）与 Office 文本抽取/富摘要与安全提示），状态栏显示预览类型，`hit_test_in`/`editor_pos_at_in` 会吞掉预览区点击。
 - 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
@@ -44,7 +44,7 @@ Editor（editor.lx）───────────────┐
 | `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
 | `search.lx` | 非重叠子串查找、计数与区间；项目搜索 `ProjectHit`/`search_text`/`search_files`/`search_workspace`（行/码点列/预览）；项目替换 `replace_all_text`/`replace_in_file`；带选项版本 `*_opts`（大小写、整词、正则子集） |
 | `syntax.lx` | 单行词法 token（关键字/标识符/数字/字符串/字符/注释/标点/空白） |
-| `workspace.lx` | 工作区根、目录文件树 `tree`、活动文件列表 |
+| `workspace.lx` | 工作区根、目录文件树 `tree`（扁平行含 `depth` 层级；`expanded` 记录展开目录，`flatten_dir` 递归展开已展开目录，目录在前按名排序）、`is_expanded`/`toggle_expanded`、活动文件列表 |
 | `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（36 个命令：编辑器命令、三套主题切换、14 个 LSP 命令、6 个 Git 命令与 2 个预览命令 `preview_toggle`/`preview_refresh`）与标题/默认快捷键提示
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、44 个 action、默认键位（含 `mod+shift+t` 重开、14 个 LSP 快捷键、5 个 Git 快捷键：`⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L` 与 2 个预览快捷键 `⇧⌘V`/`⌥⇧V`）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖
 | `theme.lx` | 内置主题注册表：`dark`/`light`/`contrast`（高对比度）、名称归一化与别名、`theme_for`/`theme_label`/`next_theme_name` |
@@ -174,7 +174,7 @@ cargo test -p lx --test linc
 | `--remote <user@host:path>` | 启动时经 SFTP 连接远端工作区（文件树/打开/save/预览走远端，状态栏显示 `SSH`） |
 | `--ssh-prog <路径>` | 覆盖 SFTP/远端终端使用的 ssh 程序（默认 `ssh`；示例/测试用 fake ssh） |
 
-真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击、拖拽选区、离散滚轮与触摸板精确滚动；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
+真实窗口下已接通：可拖拽调整窗口尺寸并由 `EVENT_RESIZE` 事件驱动重排、每 500ms 文件监视（外部改动自动重载干净文档、脏文档提示 `External change`、根目录新增/删除文件刷新侧栏）、侧栏文件/标签/编辑区鼠标点击（侧栏点击命中 `sidebar_index_at_height` 计入 `sidebar_scroll` 偏移并排除视口下方；点击文件打开、点击文件夹或展开箭头切换 `expanded` 并递归展开/折叠，行首显示 `v `/`> ` 标记与缩进）、拖拽选区、侧栏与编辑区滚动条的点击/拖拽（按轨道位置跳转、按住拇指拖动、`Editor::sidebar_scroll` 与 `viewport_top` 同步钳制）、离散滚轮与触摸板精确滚动（指针在侧栏区域时滚侧栏文件树，否则滚编辑区）、编辑区可见插入符（随光标列与行高绘制，终端聚焦时隐藏）；Shift 扩展选区、Shift+Tab 切标签、Cmd/Ctrl 快捷键（保存/关闭/撤销/重做/复制/剪切/粘贴/全选/侧栏/查找/替换/快速打开 `Cmd/Ctrl+P`/命令面板 `Cmd/Ctrl+Shift+P`/项目搜索 `Cmd/Ctrl+Shift+F`/项目替换 `Cmd/Ctrl+Shift+H`/循环切换主题 `Cmd/Ctrl+Alt+T`；项目搜索/替换面板内 `Alt+C`/`Alt+W`/`Alt+R` 切换大小写/整词/正则；LSP 动作 `Alt+Space` 补全/`Alt+H` 悬浮/`Alt+D` 跳转定义/`Alt+N` 重命名/`Alt+Shift+F` 格式化/`Alt+.` 代码动作/`Alt+\\` 取消请求）、UTF-8 文本输入与完整 IME 候选/提交（编辑行内联显示下划线预编辑，候选提交落字、取消组合）、系统剪贴板 C/X/V 桥接，快速打开/命令面板/项目搜索/项目替换/重命名输入浮层（查询过滤、上下选择、Enter 打开或执行并选中项目搜索命中、替换面板 Tab 切换查询/替换框并在替换框回车写回磁盘、Alt+C/W/R 切换大小写/整词/正则、Escape/点击关闭；有未保存改动的打开标签在项目替换时跳过），LSP 补全/悬浮浮层支持上下选择、Enter/Tab 接受前缀替换、Escape/点击关闭与输入前缀过滤，以及基于 `lxui::damage` 的帧缓存（无变化不重绘、不送帧）。
 
 ## 当前状态与路线
 
@@ -210,6 +210,6 @@ cargo test -p lx --test linc
 
 设计文档：`../../docs/design/流星语言Winc复刻设计-v1.md`；缺口看板：`../../.agents/TASKS.md`。
 
-- **GUI 清晰度与原生菜单栏**：窗口按 macOS `backingScaleFactor` 渲染并设置 layer `contentsScale`（跨屏变化触发 `EVENT_RESIZE` 重绘），启动时注册 CoreText 系统等宽字形；macOS 顶栏通过 `lxpf` 的 `NSMenu` API 安装 Linc 自己的应用菜单与 File/Edit/Find/View/Help（菜单动作复用 `Editor::dispatch_action` 与剪贴板桥接）。
+- **GUI 清晰度与原生菜单栏**：窗口按 macOS `backingScaleFactor` 渲染并设置 layer `contentsScale`（跨屏变化触发 `EVENT_RESIZE` 重绘），启动时注册 CoreText 系统等宽字形；macOS 顶栏通过 `lxpf` 的 `NSMenu` API 安装 Linc 自己的应用菜单与 File/Edit/Find/View/Help（菜单动作复用 `Editor::dispatch_action` 与剪贴板桥接）；窗口内容区不再绘制自绘菜单条（`MENU_HEIGHT = 0`），避免 macOS 上出现系统顶栏与窗口内菜单重复。
 
 M7（终端、Vim、插件、SSH remote）设计稿见 [`docs/design/流星语言WincM7设计-v1.md`](../../docs/design/流星语言WincM7设计-v1.md)。M7-1a（`lxpf::pty` POSIX PTY + `proc_spawn_argv`）、M7-1b（`terminal.lx` 模型/增量 VT）、M7-1c（`terminal_panel.lx` 真实 PTY 面板、键位/IME/剪贴板/滚动/resize、命令与配置）、M7-2（`vim_state.lx`/`vim.lx` 核心模态 Vim 与 Editor/app 接线、`:w/:q/:s` 等命令行）、M7-3（`plugin_state.lx`/`plugin.lx` 外部进程 JSON-RPC 插件、能力声明、命令面板合并与示例插件）与 M7-4（`remote.lx` SFTP v3/SSH 工作区、远端终端/LSP argv、断线重连提示与 fake ssh 端到端示例）均已落地。12-23 M7 剩余边界收口：lxui 新增 painter 自绘 API（`PaintCmd`/`painter_fill_rect`/`painter_draw_text`/`painter_draw_line`，`Content::Drawing` 回调回放），Linc 终端改由 `terminal_paint.lx` 自绘；Vim 增加 Visual Block（`Ctrl+V` 矩形选择/删除/复制/修改）与宏（`q{reg}`/`@{reg}`/`@@`）；远端文件监视接入 SFTP 轮询并在 `Editor.poll_watch` 重载/提示；新增 `examples/real_ssh_check/` 以临时 sshd + 真实 OpenSSH 验证 SFTP 与监视；`platform.c` 为 Windows 补 ConPTY 实现（CreatePseudoConsole/ResizePseudoConsole/管道/进程生命周期，本机 macOS 无法编译验证，标记 Windows 待实测）。12-23 终端鼠标/尺寸收口：`terminal.lx` 支持 DEC 鼠标模式 9/1000/1002/1003 与 SGR 1006/UTF-8 1005/urxvt 1015 上报、CSI 18/14/21/16 尺寸应答与 DSR；`terminal_panel_pump` 把应答写回 PTY；`app.lx` 接通终端区域按下/松开/拖拽/移动/滚轮上报（鼠标模式开启时滚轮优先上报）；`--remote ... --terminal` 可启动 `ssh -tt` 远端终端并通过本地 PTY→ssh SIGWINCH 透传尺寸；新增 `examples/m7_mouse_check/` 与 `linc.rs` 回归。12-23 插件 OS 级沙箱：macOS 插件子进程经 `sandbox-exec -p` 包装，默认禁网络与全局写盘，`fs.write` 放开工作区写、未声明 `fs.read` 禁止读工作区（插件目录仍可读），工作区/插件目录先 realpath 规范化；新增 `examples/m7_plugin_sandbox/` 与 `linc.rs` 回归。仍保留：Windows ConPTY 实机验证、Linux/Windows 对应沙箱机制。

@@ -44,6 +44,7 @@ use @selection::Selection
 use @plugin_state::plugin_host_new
 use @plugin_state::plugin_title_register
 use @plugin_state::PluginHost
+use @remote::RemoteEntry
 use @remote::SftpClient
 use @remote::sftp_new
 use @remote::sftp_disconnect
@@ -68,6 +69,7 @@ use @vim_state::VimState
 use @vim_state::vim_state_new
 use @vim_state::vim_state_reset
 use @workspace::TreeEntry
+use @workspace::expanded_contains
 use @preview::PREVIEW_IMAGE
 use @theme::next_theme_name
 use @theme::normalize_theme_name
@@ -268,6 +270,67 @@ fn is_binary_preview_kind(kind: i32): bool {
     return kind == PREVIEW_IMAGE || kind == PREVIEW_PDF || kind == PREVIEW_OFFICE
 }
 
+/// 远端目录扁平化为可见行（与 `workspace::flatten_dir` 同规则，目录在前按名排序、展开态递归）。
+fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expanded: &Vec<str>): Result<Vec<TreeEntry>, str> {
+    let listed = sftp_list_dir(&mut *remote, dir_path)
+    let items: Vec<RemoteEntry> = match listed {
+        Result::Ok(v) => v,
+        Result::Err(e) => { return Result::Err(e) },
+    }
+    let mut entries: Vec<TreeEntry> = Vec::new()
+    let mut i = 0usize
+    while i < items.len() {
+        let it = &items[i]
+        entries.push(TreeEntry {
+            name: it.name,
+            path: it.path,
+            is_dir: it.is_dir,
+            is_file: it.is_file,
+            depth: depth,
+        })
+        i = i + 1usize
+    }
+    entries.sort_by((a, b) => {
+        if a.is_dir != b.is_dir {
+            return a.is_dir
+        }
+        return a.name < b.name
+    })
+    if depth >= 8usize {
+        return Result::Ok(entries)
+    }
+    let mut out: Vec<TreeEntry> = Vec::new()
+    let mut j = 0usize
+    while j < entries.len() {
+        let name = entries[j].name
+        let path = entries[j].path
+        let is_dir = entries[j].is_dir
+        let is_file = entries[j].is_file
+        let d = entries[j].depth
+        out.push(TreeEntry { name: name, path: path, is_dir: is_dir, is_file: is_file, depth: d })
+        if is_dir && expanded_contains(expanded, path) {
+            match flatten_remote_dir(&mut *remote, path, depth + 1usize, expanded) {
+                Result::Ok(kids) => {
+                    let mut k = 0usize
+                    while k < kids.len() {
+                        out.push(TreeEntry {
+                            name: kids[k].name,
+                            path: kids[k].path,
+                            is_dir: kids[k].is_dir,
+                            is_file: kids[k].is_file,
+                            depth: kids[k].depth,
+                        })
+                        k = k + 1usize
+                    }
+                },
+                Result::Err(_) => {},
+            }
+        }
+        j = j + 1usize
+    }
+    return Result::Ok(out)
+}
+
 pub struct Editor {
     pub workspace: Workspace,
     pub docs: Vec<Document>,
@@ -277,6 +340,8 @@ pub struct Editor {
     pub status: str,
     pub closed: Vec<ClosedTab>,
     pub show_sidebar: bool,
+    /// 侧栏文件树滚动偏移（逻辑像素，0 = 顶部）。
+    pub sidebar_scroll: i32,
     pub query: str,
     /// IME 预编辑（marked）文本与其中的 UTF-8 字节光标偏移。
     pub ime_preedit: str,
@@ -371,6 +436,7 @@ impl Editor {
             status: "",
             closed: Vec::new(),
             show_sidebar: true,
+            sidebar_scroll: 0i32,
             query: "",
             ime_preedit: "",
             ime_cursor: 0usize,
@@ -434,27 +500,22 @@ impl Editor {
     fn refresh_tree(&mut self) {
         if self.remote.connected {
             let root = self.remote.root
-            let mut tree: Vec<TreeEntry> = Vec::new()
-            match sftp_list_dir(&mut self.remote, root) {
-                Result::Ok(items) => {
-                    let mut i = 0usize
-                    while i < items.len() {
-                        let it = &items[i]
-                        tree.push(TreeEntry { name: it.name, path: it.path, is_dir: it.is_dir, is_file: it.is_file })
-                        i = i + 1usize
-                    }
+            let mut expanded: Vec<str> = Vec::new()
+            let mut ei = 0usize
+            while ei < self.workspace.expanded.len() {
+                expanded.push(self.workspace.expanded[ei])
+                ei = ei + 1usize
+            }
+            let listed = flatten_remote_dir(&mut self.remote, root, 0usize, &expanded)
+            match listed {
+                Result::Ok(tree) => {
+                    self.workspace.tree = tree
                 },
                 Result::Err(e) => {
                     self.status = "Remote list failed: " + e
+                    self.workspace.tree = Vec::new()
                 },
             }
-            tree.sort_by((a, b) => {
-                if a.is_dir != b.is_dir {
-                    return a.is_dir
-                }
-                return a.name < b.name
-            })
-            self.workspace.tree = tree
             let rroot = self.remote.root
             self.watcher.tree_sig = remote_tree_signature(&mut self.remote, rroot)
             return
@@ -1808,6 +1869,28 @@ impl Editor {
         if self.viewport_top > max_top {
             self.viewport_top = max_top
         }
+    }
+
+    /// 设置侧栏滚动偏移（逻辑像素），夹在 `0..=max_scroll`。
+    fn set_sidebar_scroll(&mut self, offset: i32, max_scroll: i32): bool {
+        let mut next = offset
+        if next < 0i32 {
+            next = 0i32
+        }
+        if next > max_scroll {
+            next = max_scroll
+        }
+        if next == self.sidebar_scroll {
+            return false
+        }
+        self.sidebar_scroll = next
+        return true
+    }
+
+    /// 按像素增量滚动侧栏（正数向下）。
+    fn scroll_sidebar_by(&mut self, delta: i32, max_scroll: i32): bool {
+        let next = self.sidebar_scroll + delta
+        return self.set_sidebar_scroll(next, max_scroll)
     }
 
     fn scroll_by(&mut self, delta: i64): bool {
