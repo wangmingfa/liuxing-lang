@@ -194,8 +194,12 @@ fn quick_range(xs: &mut Vec<i64>, lo: i64, hi: i64) {
     let tmp = xs[p]
     xs[p] = xs[hi]
     xs[hi] = tmp
-    quick_range(&mut * xs, lo, p - 1)
-    quick_range(&mut * xs, p + 1, hi)
+    if p > lo {
+        quick_range(&mut * xs, lo, p - 1)
+    }
+    if p < hi {
+        quick_range(&mut * xs, p + 1, hi)
+    }
 }
 
 fn shell_sort(xs: &mut Vec<i64>) {
@@ -239,10 +243,11 @@ fn radix_sort(xs: &mut Vec<i64>, tmp: &mut Vec<i64>, counts: &mut Vec<i64>) {
         }
         let mut j = n - 1
         while j >= 0 {
-            let d = (xs[j] >> shift) & 255
+            let v = xs[j]
+            let d = (v >> shift) & 255
             counts[d] = counts[d] - 1
             let pos = counts[d]
-            tmp[pos] = xs[j]
+            tmp[pos] = v
             j = j - 1
         }
         i = 0

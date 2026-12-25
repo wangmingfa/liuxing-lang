@@ -5517,7 +5517,13 @@ fn bench_opt_level() -> (&'static str, &'static str) {
 
 fn bench_build_spec() -> BuildSpec {
     let (_, flag) = bench_opt_level();
-    BuildSpec::default_for(flag, Target::resolve(None))
+    let mut spec = BuildSpec::default_for(flag, Target::resolve(None));
+    // 与 Rust LLVM 默认的严格浮点契约对齐：不把 `sum + a*b` 收缩成 FMA，
+    // 否则串行依赖链变长、矩阵乘法等数值基准会平白慢 20%~30%。
+    spec.cflags.push("-ffp-contract=off".to_string());
+    // 内层数值循环对齐 16 字节，避免循环跨取指/解码边界造成的稳定额外开销。
+    spec.cflags.push("-falign-loops=16".to_string());
+    spec
 }
 
 fn prepare_bench_file(

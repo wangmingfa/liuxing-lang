@@ -883,6 +883,8 @@ pub struct Codegen {
     /// 切分模式下各单元迭代器状态类型（`lx_is_*`）的独立递增编号。
     iter_unit_seq: HashMap<String, usize>,
     block_id: usize,
+    /// 当前函数是否生成了分块向量化索引循环；此类函数不内联到调用者。
+    chunk_loop_used: bool,
     /// 待前置到当前语句前的降级语句（`match` 子表达式提升成临时量时产生）。
     /// 由 `gen_stmt` 在生成完一条语句后取走并拼到该语句之前；分支/循环/函数体/
     /// 语句表达式等会改变执行条件或时机的生成入口各自用 `hoist_scope` 隔离，
@@ -911,6 +913,18 @@ pub struct Codegen {
     /// `goto lx_brk_<id>` / `goto lx_cont_<id>`，不用 C 的 `break` / `continue`——
     /// `match` 发射成 `switch` 时，臂里的 `break` 会被 C 绑到 switch 上（§13.x）
     loop_labels: Vec<usize>,
+    /// 简单索引循环版本化的快速路径：按栈顶顺序记录
+    /// `(Vec 变量名, 下标变量名, 提升后的 data 指针 C 变量名, 元素类型)`。
+    /// 生成快速循环体时，命中的 `v[j]` 直接走提升指针、不再逐次做边界检查；
+    /// 进入循环前的运行期 guard 已保证整个循环的 `j` 落在 `v.len` 内。
+    unchecked_vec_idx: Vec<(String, String, String, CTy, bool, bool)>,
+    skip_ref_param_roots: bool,
+    branch_trap_check: Option<String>,
+    /// 普通循环内的 Vec 访问提升：按栈顶顺序记录
+    /// `(Vec 变量名, 提升后的 data 指针 C 变量名, 提升后的 len C 变量名, 元素类型)`。
+    /// 循环体内只允许下标读写（无方法调用、不改变长度），把 data/len 提到循环外，
+    /// 下标检查直接比较局部 len，避免每次访问重载 Vec 结构体字段。
+    hoisted_vec_idx: Vec<(String, String, String, CTy)>,
     /// `lx_brk_*` / `lx_cont_*` 标签的全局序号
     label_seq: usize,
     /// §16.6：当前打开的 task_group 的 C 变量名栈；`spawn` 提交给栈顶组
@@ -1341,6 +1355,48 @@ struct FnFrame {
     next_st: u32,
     /// 已登记的分派表：(分派号, 块编号, 本块带不带 `errdefer`)
     cases: Vec<(u32, usize, bool)>,
+    /// 本函数经静态判定不会 panic（无 defer/drop/可 panic 调用），
+    /// 帧收尾时可省掉入口 setjmp 与展开分派表，避免拖慢内层循环优化。
+    no_unwind: bool,
+}
+
+/// 无 panic 函数体白名单：局部类型只能是标量、标量容器或只读借用。
+fn panic_free_local_ty(t: &CTy) -> bool {
+    match t {
+        CTy::Ref(inner, _) => panic_free_local_ty(inner),
+        CTy::Vec(e) | CTy::Array(e, _) => panic_free_scalar(e),
+        CTy::Slice(e) => panic_free_scalar(e),
+        _ => panic_free_scalar(t),
+    }
+}
+
+fn panic_free_scalar(t: &CTy) -> bool {
+    matches!(
+        t,
+        CTy::I8
+            | CTy::I16
+            | CTy::I32
+            | CTy::I64
+            | CTy::Isize
+            | CTy::Usize
+            | CTy::U8
+            | CTy::U16
+            | CTy::U32
+            | CTy::U64
+            | CTy::F32
+            | CTy::F64
+            | CTy::Bool
+            | CTy::Char
+            | CTy::Unit
+    )
+}
+
+fn panic_free_indexable_ty(t: &CTy) -> bool {
+    match t {
+        CTy::Ref(inner, _) => panic_free_indexable_ty(inner),
+        CTy::Vec(e) | CTy::Array(e, _) | CTy::Slice(e) => panic_free_scalar(e),
+        _ => false,
+    }
 }
 
 /// split 模式下每个单元生成稳定符号前缀用的 FNV-1a 哈希。
@@ -2168,7 +2224,7 @@ fn parse_gc_threshold(raw: Option<&str>) -> usize {
     }
 }
 
-/// 阶段 3：新生代触发阈值（字节）。0 = 自动（主阈值的 1/4，下限 16KiB）；
+/// 阶段 3：新生代触发阈值（字节）。0 = 自动（默认 1MiB，下限 16KiB）；
 /// 非法值同样退回自动。测试可用 LX_GC_NURSERY 单独压低 minor 触发线。
 fn parse_gc_nursery(raw: Option<&str>) -> usize {
     let Some(text) = raw else { return 0 };
@@ -2470,6 +2526,7 @@ fn generate_inner_full(
         lambda_unit_seq: HashMap::new(),
         iter_unit_seq: HashMap::new(),
         block_id: 0,
+        chunk_loop_used: false,
         hoist: Vec::new(),
         diags: Vec::new(),
         env: HashMap::new(),
@@ -2482,6 +2539,10 @@ fn generate_inner_full(
         loop_cleanups: Vec::new(),
         break_lvals: Vec::new(),
         loop_labels: Vec::new(),
+        unchecked_vec_idx: Vec::new(),
+        skip_ref_param_roots: false,
+        branch_trap_check: None,
+        hoisted_vec_idx: Vec::new(),
         label_seq: 0,
         task_groups: Vec::new(),
         flat_groups: Vec::new(),
@@ -3632,6 +3693,1511 @@ fn expr_mentions_path(e: &Expr, name: &str) -> bool {
         ExprKind::Cast { expr, .. } => expr_mentions_path(expr, name),
         ExprKind::Group(inner) => expr_mentions_path(inner, name),
         _ => false,
+    }
+}
+
+fn ast_unwrap_group(mut e: &Expr) -> &Expr {
+    while let ExprKind::Group(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// 单段局部路径 `name`（剥掉括号）。
+fn ast_single_path(e: &Expr) -> Option<&str> {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Path(p) if p.len() == 1 => Some(p[0].as_str()),
+        _ => None,
+    }
+}
+
+/// 循环索引版本化的边界/步长：只允许单段局部量的纯标量运算。
+fn expr_pure_scalar_local(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_) => true,
+        ExprKind::Path(p) => p.len() == 1,
+        ExprKind::Unary { op, expr } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_pure_scalar_local(expr)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_pure_scalar_local(lhs) && expr_pure_scalar_local(rhs)
+        }
+        ExprKind::Cast { expr, .. } => expr_pure_scalar_local(expr),
+        ExprKind::Group(inner) => expr_pure_scalar_local(inner),
+        _ => false,
+    }
+}
+
+fn ast_collect_scalar_paths(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Path(p) if p.len() == 1 => out.push(p[0].clone()),
+        ExprKind::Unary { expr, .. } => ast_collect_scalar_paths(expr, out),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            ast_collect_scalar_paths(lhs, out);
+            ast_collect_scalar_paths(rhs, out);
+        }
+        ExprKind::Cast { expr, .. } => ast_collect_scalar_paths(expr, out),
+        ExprKind::Group(inner) => ast_collect_scalar_paths(inner, out),
+        _ => {}
+    }
+}
+
+/// 简单 `while` 索引循环的扫描结果：递增步长与体内出现过的变量。
+struct IndexLoopBodyScan {
+    inc_step: Option<Expr>,
+    assigned: Vec<String>,
+    used: Vec<String>,
+}
+
+fn pat_binds_name(p: &Pat, name: &str) -> bool {
+    matches!(p, Pat::Binding(n, _) if n == name)
+}
+
+fn expr_has_index(e: &Expr) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Index { .. } => true,
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_)
+        | ExprKind::Path(_) => false,
+        ExprKind::Unary { expr, .. } => expr_has_index(expr),
+        ExprKind::Binary { lhs, rhs, .. } => expr_has_index(lhs) || expr_has_index(rhs),
+        ExprKind::Cast { expr, .. } => expr_has_index(expr),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            expr_has_index(cond)
+                || then_block.stmts.iter().any(stmt_has_index)
+                || else_.as_ref().map_or(false, |e2| expr_has_index(e2))
+        }
+        ExprKind::Block(b) => b.stmts.iter().any(stmt_has_index),
+        _ => true,
+    }
+}
+
+fn stmt_has_index(st: &Stmt) -> bool {
+    match &st.kind {
+        StmtKind::Let { init, .. } => expr_has_index(init),
+        StmtKind::Assign { place, value, .. } => expr_has_index(place) || expr_has_index(value),
+        StmtKind::Expr { expr, .. } => expr_has_index(expr),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_has_index(e),
+        StmtKind::Return(None)
+        | StmtKind::Break(None)
+        | StmtKind::Continue
+        | StmtKind::Defer(_)
+        | StmtKind::ErrDefer(_) => false,
+        StmtKind::While { .. } | StmtKind::Loop(_) | StmtKind::For { .. } => true,
+    }
+}
+
+fn scan_index_loop_block(
+    b: &Block,
+    vec_name: &str,
+    idx_name: &str,
+    scan: &mut IndexLoopBodyScan,
+) -> bool {
+    b.stmts
+        .iter()
+        .all(|st| scan_index_loop_stmt(st, vec_name, idx_name, scan))
+}
+
+fn scan_index_loop_stmt(
+    st: &Stmt,
+    vec_name: &str,
+    idx_name: &str,
+    scan: &mut IndexLoopBodyScan,
+) -> bool {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => {
+            if pat_binds_name(pat, vec_name)
+                || pat_binds_name(pat, idx_name)
+                || !matches!(pat, Pat::Binding(_, _) | Pat::Wild)
+            {
+                return false;
+            }
+            scan_index_loop_expr(init, vec_name, idx_name, scan)
+        }
+        StmtKind::Assign { place, op, value } => {
+            if let Some(pn) = ast_single_path(place) {
+                if pn == vec_name {
+                    return false;
+                }
+                if pn == idx_name {
+                    if scan.inc_step.is_some() {
+                        return false;
+                    }
+                    let step = match op {
+                        AssignOp::Add => value.clone(),
+                        AssignOp::Assign => match &ast_unwrap_group(value).kind {
+                            ExprKind::Binary {
+                                op: BinOp::Add,
+                                lhs,
+                                rhs,
+                            } => {
+                                if ast_single_path(lhs) == Some(idx_name) {
+                                    (**rhs).clone()
+                                } else if ast_single_path(rhs) == Some(idx_name) {
+                                    (**lhs).clone()
+                                } else {
+                                    return false;
+                                }
+                            }
+                            _ => return false,
+                        },
+                        _ => return false,
+                    };
+                    if !expr_pure_scalar_local(&step)
+                        || expr_mentions_path(&step, idx_name)
+                        || expr_mentions_path(&step, vec_name)
+                    {
+                        return false;
+                    }
+                    scan.inc_step = Some(step);
+                    return true;
+                }
+                // 其他标量赋值：记录目标名，值走常规扫描
+                scan.assigned.push(pn.to_string());
+                if !scan_index_loop_expr(value, vec_name, idx_name, scan) {
+                    return false;
+                }
+                return true;
+            }
+            if let ExprKind::Index { base, index } = &ast_unwrap_group(place).kind {
+                if ast_single_path(base) == Some(vec_name) {
+                    if ast_single_path(index) != Some(idx_name) {
+                        return false;
+                    }
+                    return scan_index_loop_expr(value, vec_name, idx_name, scan);
+                }
+            }
+            scan_index_loop_expr(place, vec_name, idx_name, scan)
+                && scan_index_loop_expr(value, vec_name, idx_name, scan)
+        }
+        StmtKind::Expr { expr, .. } => scan_index_loop_expr(expr, vec_name, idx_name, scan),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+            scan_index_loop_expr(e, vec_name, idx_name, scan)
+        }
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::Defer(_)
+        | StmtKind::ErrDefer(_)
+        | StmtKind::While { .. }
+        | StmtKind::Loop(_)
+        | StmtKind::For { .. } => false,
+    }
+}
+
+fn scan_index_loop_expr(
+    e: &Expr,
+    vec_name: &str,
+    idx_name: &str,
+    scan: &mut IndexLoopBodyScan,
+) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_) => true,
+        ExprKind::Path(p) => {
+            if p.len() != 1 || p[0] == vec_name {
+                return false;
+            }
+            scan.used.push(p[0].clone());
+            true
+        }
+        ExprKind::Unary { expr, .. } => scan_index_loop_expr(expr, vec_name, idx_name, scan),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            scan_index_loop_expr(lhs, vec_name, idx_name, scan)
+                && scan_index_loop_expr(rhs, vec_name, idx_name, scan)
+        }
+        ExprKind::Cast { expr, .. } => scan_index_loop_expr(expr, vec_name, idx_name, scan),
+        ExprKind::Index { base, index } => {
+            if ast_single_path(base) == Some(vec_name) {
+                // 快速路径只免除 `v[j]` 的检查：下标必须精确是循环变量 j，
+                // 且前面的 guard 已证明 j 全程落在 v.len 内。
+                return ast_single_path(index) == Some(idx_name);
+            }
+            scan_index_loop_expr(base, vec_name, idx_name, scan)
+                && scan_index_loop_expr(index, vec_name, idx_name, scan)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            if !scan_index_loop_expr(cond, vec_name, idx_name, scan)
+                || !scan_index_loop_block(then_block, vec_name, idx_name, scan)
+            {
+                return false;
+            }
+            match else_ {
+                Some(e2) => scan_index_loop_expr(e2, vec_name, idx_name, scan),
+                None => true,
+            }
+        }
+        ExprKind::Block(b) => scan_index_loop_block(b, vec_name, idx_name, scan),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+enum IdxOffset {
+    Const(i64),
+    PosVar(String),
+    NegVar(String),
+}
+
+fn ast_int_lit(e: &Expr) -> Option<i64> {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { raw, .. } => raw
+            .parse::<i64>()
+            .ok()
+            .or_else(|| raw.replace('_', "").parse::<i64>().ok()),
+        _ => None,
+    }
+}
+
+fn parse_idx_offset(e: &Expr, idx: &str) -> Option<IdxOffset> {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Path(p) if p.len() == 1 && p[0] == idx => Some(IdxOffset::Const(0)),
+        ExprKind::Binary { op, lhs, rhs } => match op {
+            BinOp::Add => {
+                if ast_single_path(lhs) == Some(idx) {
+                    if let Some(n) = ast_int_lit(rhs) {
+                        Some(IdxOffset::Const(n))
+                    } else if let Some(v) = ast_single_path(rhs) {
+                        if v != idx {
+                            Some(IdxOffset::PosVar(v.to_string()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else if ast_single_path(rhs) == Some(idx) {
+                    if let Some(n) = ast_int_lit(lhs) {
+                        Some(IdxOffset::Const(n))
+                    } else if let Some(v) = ast_single_path(lhs) {
+                        if v != idx {
+                            Some(IdxOffset::PosVar(v.to_string()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            BinOp::Sub => {
+                if ast_single_path(lhs) != Some(idx) {
+                    return None;
+                }
+                if let Some(n) = ast_int_lit(rhs) {
+                    Some(IdxOffset::Const(-n))
+                } else if let Some(v) = ast_single_path(rhs) {
+                    if v != idx {
+                        Some(IdxOffset::NegVar(v.to_string()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn idx_offset_matches(e: &Expr, idx: &str) -> bool {
+    parse_idx_offset(e, idx).is_some()
+}
+
+struct LoopIdxScan {
+    bases: Vec<String>,
+    assigned: Vec<String>,
+    reads: Vec<String>,
+}
+
+fn idx_scan_expr(e: &Expr, sc: &mut LoopIdxScan) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_) => true,
+        ExprKind::Path(p) => {
+            if p.len() != 1 {
+                return false;
+            }
+            sc.reads.push(p[0].clone());
+            true
+        }
+        ExprKind::Unary { expr, .. } => idx_scan_expr(expr, sc),
+        ExprKind::Binary { lhs, rhs, .. } => idx_scan_expr(lhs, sc) && idx_scan_expr(rhs, sc),
+        ExprKind::Cast { expr, .. } => idx_scan_expr(expr, sc),
+        ExprKind::Index { base, index } => {
+            let Some(b) = ast_single_path(base) else {
+                return false;
+            };
+            sc.bases.push(b.to_string());
+            idx_scan_expr(index, sc)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            if !idx_scan_expr(cond, sc) || !idx_scan_block(then_block, sc) {
+                return false;
+            }
+            match else_ {
+                Some(e2) => idx_scan_expr(e2, sc),
+                None => true,
+            }
+        }
+        ExprKind::Block(b) => idx_scan_block(b, sc),
+        _ => false,
+    }
+}
+
+fn idx_scan_block(b: &Block, sc: &mut LoopIdxScan) -> bool {
+    b.stmts.iter().all(|st| idx_scan_stmt(st, sc))
+}
+
+fn idx_scan_stmt(st: &Stmt, sc: &mut LoopIdxScan) -> bool {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => {
+            match pat {
+                Pat::Binding(n, _) => sc.assigned.push(n.clone()),
+                Pat::Wild => {}
+                _ => return false,
+            }
+            idx_scan_expr(init, sc)
+        }
+        StmtKind::Assign { place, value, .. } => {
+            if let Some(p) = ast_single_path(place) {
+                sc.assigned.push(p.to_string());
+                idx_scan_expr(value, sc)
+            } else if let ExprKind::Index { base, index } = &ast_unwrap_group(place).kind {
+                let Some(b) = ast_single_path(base) else {
+                    return false;
+                };
+                sc.bases.push(b.to_string());
+                idx_scan_expr(index, sc) && idx_scan_expr(value, sc)
+            } else {
+                false
+            }
+        }
+        StmtKind::Expr { expr, .. } => idx_scan_expr(expr, sc),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => idx_scan_expr(e, sc),
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        _ => false,
+    }
+}
+
+fn collect_idx_offsets_expr(e: &Expr, target: &str, idx: &str, offs: &mut Vec<IdxOffset>) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_)
+        | ExprKind::Path(_) => true,
+        ExprKind::Unary { expr, .. } => collect_idx_offsets_expr(expr, target, idx, offs),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_idx_offsets_expr(lhs, target, idx, offs)
+                && collect_idx_offsets_expr(rhs, target, idx, offs)
+        }
+        ExprKind::Cast { expr, .. } => collect_idx_offsets_expr(expr, target, idx, offs),
+        ExprKind::Index { base, index } => {
+            if ast_single_path(base) != Some(target) {
+                return false;
+            }
+            let Some(off) = parse_idx_offset(index, idx) else {
+                return false;
+            };
+            offs.push(off);
+            true
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            if !collect_idx_offsets_expr(cond, target, idx, offs)
+                || !collect_idx_offsets_block(then_block, target, idx, offs)
+            {
+                return false;
+            }
+            match else_ {
+                Some(e2) => collect_idx_offsets_expr(e2, target, idx, offs),
+                None => true,
+            }
+        }
+        ExprKind::Block(b) => collect_idx_offsets_block(b, target, idx, offs),
+        _ => false,
+    }
+}
+
+fn collect_idx_offsets_block(
+    b: &Block,
+    target: &str,
+    idx: &str,
+    offs: &mut Vec<IdxOffset>,
+) -> bool {
+    b.stmts
+        .iter()
+        .all(|st| collect_idx_offsets_stmt(st, target, idx, offs))
+}
+
+fn collect_idx_offsets_stmt(st: &Stmt, target: &str, idx: &str, offs: &mut Vec<IdxOffset>) -> bool {
+    match &st.kind {
+        StmtKind::Let { init, .. } => collect_idx_offsets_expr(init, target, idx, offs),
+        StmtKind::Assign { place, value, .. } => {
+            let ok_place = if ast_single_path(place).is_some() {
+                true
+            } else if let ExprKind::Index { base, index } = &ast_unwrap_group(place).kind {
+                if ast_single_path(base) != Some(target) {
+                    return false;
+                }
+                let Some(off) = parse_idx_offset(index, idx) else {
+                    return false;
+                };
+                offs.push(off);
+                true
+            } else {
+                false
+            };
+            ok_place && collect_idx_offsets_expr(value, target, idx, offs)
+        }
+        StmtKind::Expr { expr, .. } => collect_idx_offsets_expr(expr, target, idx, offs),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => {
+            collect_idx_offsets_expr(e, target, idx, offs)
+        }
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        _ => false,
+    }
+}
+
+fn desc_step_of_stmt(st: &Stmt, idx: &str) -> Option<Expr> {
+    let StmtKind::Assign { place, op, value } = &st.kind else {
+        return None;
+    };
+    if ast_single_path(place) != Some(idx) {
+        return None;
+    }
+    match op {
+        AssignOp::Sub => Some(value.clone()),
+        AssignOp::Assign => match &ast_unwrap_group(value).kind {
+            ExprKind::Binary {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+            } if ast_single_path(lhs) == Some(idx) => Some((**rhs).clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn desc_find_cmp(cond: &Expr, idx: &str) -> Option<(Expr, bool)> {
+    match &ast_unwrap_group(cond).kind {
+        ExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => desc_find_cmp(lhs, idx).or_else(|| desc_find_cmp(rhs, idx)),
+        ExprKind::Binary { op, lhs, rhs } => {
+            let lp = ast_single_path(lhs) == Some(idx);
+            let rp = ast_single_path(rhs) == Some(idx);
+            if lp && !expr_mentions_path(rhs, idx) {
+                match op {
+                    BinOp::Gt => Some(((**rhs).clone(), true)),
+                    BinOp::Ge => Some(((**rhs).clone(), false)),
+                    _ => None,
+                }
+            } else if rp && !expr_mentions_path(lhs, idx) {
+                match op {
+                    BinOp::Lt => Some(((**lhs).clone(), true)),
+                    BinOp::Le => Some(((**lhs).clone(), false)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct AscCondBound {
+    var: String,
+    limit: Expr,
+    strict: bool,
+}
+
+#[derive(Clone)]
+struct AscAccess {
+    vec: String,
+    base: String,
+    /// 下标对循环变量的步长；None 表示 1。仿射下标：stride * base + Σ offsets。
+    stride: Option<Expr>,
+    /// 仿射下标的常数/不变量偏移项：(是否为减项, 表达式)。
+    offsets: Vec<(bool, Expr)>,
+    /// 若下标是 `x & mask` 形式的循环体内局部量，记录上界 mask（下界 0）。
+    bound: Option<i64>,
+    seen_inc: bool,
+}
+
+struct AscScan {
+    accesses: Vec<AscAccess>,
+    inc_counts: HashMap<String, usize>,
+    /// 循环体内被赋值的普通标量（累加器等）：不能作为下标偏移/步长不变量。
+    assigned_scalars: Vec<String>,
+    locals: Vec<String>,
+    /// 循环体内由 `let x = expr & 非负常量掩码` 得到的已知有界局部量：x ∈ [0, mask]。
+    bounded_locals: HashMap<String, i64>,
+    /// 允许未证明边界的访问保持检查版（仅 descend 多向量路径使用）。
+    allow_skip_checked: bool,
+    checked_vecs: Vec<String>,
+    cond_vars: Vec<String>,
+    loop_vars: Vec<String>,
+}
+
+fn asc_split_conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            asc_split_conjuncts(lhs, out);
+            asc_split_conjuncts(rhs, out);
+        }
+        _ => out.push(e),
+    }
+}
+
+fn parse_asc_cond_bounds(cond: &Expr) -> Option<Vec<AscCondBound>> {
+    let mut conj = Vec::new();
+    asc_split_conjuncts(cond, &mut conj);
+    let mut out: Vec<AscCondBound> = Vec::new();
+    for c in conj {
+        let ExprKind::Binary { op, lhs, rhs } = &ast_unwrap_group(c).kind else {
+            return None;
+        };
+        let (var, limit, strict) = match op {
+            BinOp::Lt | BinOp::Le => {
+                let v = ast_single_path(lhs)?;
+                if !expr_pure_scalar_local(rhs) || expr_mentions_path(rhs, v) {
+                    return None;
+                }
+                (v.to_string(), (**rhs).clone(), matches!(op, BinOp::Lt))
+            }
+            BinOp::Gt | BinOp::Ge => {
+                let v = ast_single_path(rhs)?;
+                if !expr_pure_scalar_local(lhs) || expr_mentions_path(lhs, v) {
+                    return None;
+                }
+                (v.to_string(), (**lhs).clone(), matches!(op, BinOp::Gt))
+            }
+            _ => return None,
+        };
+        if out.iter().any(|b| b.var == var) {
+            return None;
+        }
+        out.push(AscCondBound { var, limit, strict });
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn parse_index_base_const(e: &Expr) -> Option<(String, i64)> {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Path(p) if p.len() == 1 => Some((p[0].clone(), 0)),
+        ExprKind::Binary { op, lhs, rhs } => match op {
+            BinOp::Add => {
+                if let Some(v) = ast_single_path(lhs) {
+                    if let Some(n) = ast_int_lit(rhs) {
+                        return Some((v.to_string(), n));
+                    }
+                }
+                if let Some(v) = ast_single_path(rhs) {
+                    if let Some(n) = ast_int_lit(lhs) {
+                        return Some((v.to_string(), n));
+                    }
+                }
+                None
+            }
+            BinOp::Sub => {
+                let v = ast_single_path(lhs)?;
+                let n = ast_int_lit(rhs)?;
+                Some((v.to_string(), -n))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn stmt_is_scalar_dec1(st: &Stmt, name: &str) -> bool {
+    let StmtKind::Assign { place, op, value } = &st.kind else {
+        return false;
+    };
+    if ast_single_path(place) != Some(name) {
+        return false;
+    }
+    match op {
+        AssignOp::Sub => ast_int_lit(value) == Some(1),
+        AssignOp::Assign => match &ast_unwrap_group(value).kind {
+            ExprKind::Binary {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+            } => ast_single_path(lhs) == Some(name) && ast_int_lit(rhs) == Some(1),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn stmt_is_scalar_inc1(st: &Stmt, name: &str) -> bool {
+    let StmtKind::Assign { place, op, value } = &st.kind else {
+        return false;
+    };
+    if ast_single_path(place) != Some(name) {
+        return false;
+    }
+    match op {
+        AssignOp::Add => ast_int_lit(value) == Some(1),
+        AssignOp::Assign => match &ast_unwrap_group(value).kind {
+            ExprKind::Binary {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                (ast_single_path(lhs) == Some(name) && ast_int_lit(rhs) == Some(1))
+                    || (ast_single_path(rhs) == Some(name) && ast_int_lit(lhs) == Some(1))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn asc_flatten_add_terms(e: &Expr, neg: bool, out: &mut Vec<(bool, Expr)>) {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            asc_flatten_add_terms(lhs, neg, out);
+            asc_flatten_add_terms(rhs, neg, out);
+        }
+        ExprKind::Binary {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            asc_flatten_add_terms(lhs, neg, out);
+            asc_flatten_add_terms(rhs, !neg, out);
+        }
+        _ => out.push((neg, e.clone())),
+    }
+}
+
+/// 解析 `stride * base + offset`：base 为循环变量，stride 为不变量（None 表示 1），
+/// 其余加法项归入 offsets。支持 `v`、`v + c`、`base + k*v`、`c + k*v + outer`。
+fn parse_asc_affine_for(e: &Expr, v: &str) -> Option<AscIndex> {
+    let mut terms = Vec::new();
+    asc_flatten_add_terms(e, false, &mut terms);
+    let mut found: Option<Option<Expr>> = None;
+    let mut offsets: Vec<(bool, Expr)> = Vec::new();
+    for (neg, term) in &terms {
+        let t = ast_unwrap_group(term);
+        if ast_single_path(term) == Some(v) {
+            if *neg || found.is_some() {
+                return None;
+            }
+            found = Some(None);
+        } else if let ExprKind::Binary {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } = &t.kind
+        {
+            let other = if ast_single_path(lhs) == Some(v) {
+                Some((**rhs).clone())
+            } else if ast_single_path(rhs) == Some(v) {
+                Some((**lhs).clone())
+            } else {
+                None
+            };
+            if let Some(other) = other {
+                if *neg
+                    || found.is_some()
+                    || !expr_pure_scalar_local(&other)
+                    || expr_mentions_path(&other, v)
+                {
+                    return None;
+                }
+                found = Some(Some(other));
+            } else {
+                if expr_mentions_path(term, v) || !expr_pure_scalar_local(term) {
+                    return None;
+                }
+                offsets.push((*neg, term.clone()));
+            }
+        } else {
+            if expr_mentions_path(term, v) || !expr_pure_scalar_local(term) {
+                return None;
+            }
+            offsets.push((*neg, term.clone()));
+        }
+    }
+    let stride = found?;
+    Some(AscIndex {
+        base: v.to_string(),
+        stride,
+        offsets,
+        bound: None,
+    })
+}
+
+#[derive(Clone)]
+struct AscIndex {
+    base: String,
+    stride: Option<Expr>,
+    offsets: Vec<(bool, Expr)>,
+    bound: Option<i64>,
+}
+
+/// 优先把条件计数器当作 base；没有时再试循环体内自增的辅助计数器。
+fn parse_asc_affine(e: &Expr, cond_vars: &[String], loop_vars: &[String]) -> Option<AscIndex> {
+    let mut cands: Vec<AscIndex> = Vec::new();
+    for v in cond_vars {
+        if let Some(a) = parse_asc_affine_for(e, v) {
+            cands.push(a);
+        }
+    }
+    if cands.is_empty() {
+        for v in loop_vars {
+            if cond_vars.iter().any(|c| c == v) {
+                continue;
+            }
+            if let Some(a) = parse_asc_affine_for(e, v) {
+                cands.push(a);
+            }
+        }
+    }
+    cands.sort_by(|a, b| a.base.cmp(&b.base));
+    cands.dedup_by(|a, b| a.base == b.base);
+    if cands.len() == 1 {
+        Some(cands.remove(0))
+    } else {
+        None
+    }
+}
+
+fn asc_collect_inc_expr(e: &Expr, out: &mut HashSet<String>) {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::If {
+            then_block, else_, ..
+        } => {
+            asc_collect_inc_block(then_block, out);
+            if let Some(e2) = else_ {
+                match &ast_unwrap_group(e2).kind {
+                    ExprKind::Block(b) => asc_collect_inc_block(b, out),
+                    _ => asc_collect_inc_expr(e2, out),
+                }
+            }
+        }
+        ExprKind::Block(b) => asc_collect_inc_block(b, out),
+        _ => {}
+    }
+}
+
+fn asc_collect_inc_block(b: &Block, out: &mut HashSet<String>) {
+    for st in &b.stmts {
+        match &st.kind {
+            StmtKind::Assign { place, .. } => {
+                if let Some(p) = ast_single_path(place) {
+                    if stmt_is_scalar_inc1(st, p) {
+                        out.insert(p.to_string());
+                    }
+                }
+            }
+            StmtKind::Expr { expr, .. } => asc_collect_inc_expr(expr, out),
+            _ => {}
+        }
+    }
+}
+
+fn asc_mask_bound(e: &Expr) -> Option<i64> {
+    if let ExprKind::Binary {
+        op: BinOp::BitAnd,
+        lhs,
+        rhs,
+    } = &ast_unwrap_group(e).kind
+    {
+        let mask = ast_int_lit(rhs).or_else(|| ast_int_lit(lhs))?;
+        if mask >= 0 {
+            return Some(mask);
+        }
+    }
+    None
+}
+
+fn asc_index_of(index: &Expr, sc: &AscScan) -> Option<AscIndex> {
+    if let Some(v) = ast_single_path(index) {
+        if let Some(mx) = sc.bounded_locals.get(v).copied() {
+            return Some(AscIndex {
+                base: String::new(),
+                stride: None,
+                offsets: Vec::new(),
+                bound: Some(mx),
+            });
+        }
+    }
+    parse_asc_affine(index, &sc.cond_vars, &sc.loop_vars)
+}
+
+fn asc_walk_expr(e: &Expr, seen: &mut HashSet<String>, sc: &mut AscScan) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_)
+        | ExprKind::Path(_) => true,
+        ExprKind::Unary { expr, .. } => asc_walk_expr(expr, seen, sc),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            asc_walk_expr(lhs, seen, sc) && asc_walk_expr(rhs, seen, sc)
+        }
+        ExprKind::Cast { expr, .. } => asc_walk_expr(expr, seen, sc),
+        ExprKind::Index { base, index } => {
+            let Some(vec) = ast_single_path(base) else {
+                return false;
+            };
+            let Some(idx) = asc_index_of(index, sc) else {
+                if sc.allow_skip_checked && expr_pure_scalar_local(index) {
+                    sc.checked_vecs.push(vec.to_string());
+                    return true;
+                }
+                return false;
+            };
+            let seen_inc = !idx.base.is_empty() && seen.contains(&idx.base);
+            sc.accesses.push(AscAccess {
+                vec: vec.to_string(),
+                base: idx.base,
+                stride: idx.stride,
+                offsets: idx.offsets,
+                bound: idx.bound,
+                seen_inc,
+            });
+            true
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            if !asc_walk_expr(cond, seen, sc) {
+                return false;
+            }
+            let mut seen_t = seen.clone();
+            if !asc_walk_block(then_block, &mut seen_t, sc) {
+                return false;
+            }
+            let mut seen_e = seen.clone();
+            match else_ {
+                Some(e2) => asc_walk_else_expr(e2, &mut seen_e, sc),
+                None => true,
+            }
+        }
+        ExprKind::Block(b) => asc_walk_block(b, seen, sc),
+        _ => false,
+    }
+}
+
+fn asc_walk_else_expr(e: &Expr, seen: &mut HashSet<String>, sc: &mut AscScan) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Block(b) => asc_walk_block(b, seen, sc),
+        ExprKind::If { .. } => asc_walk_expr(e, seen, sc),
+        _ => asc_walk_expr(e, seen, sc),
+    }
+}
+
+fn asc_walk_block(b: &Block, seen: &mut HashSet<String>, sc: &mut AscScan) -> bool {
+    b.stmts.iter().all(|st| asc_walk_stmt(st, seen, sc))
+}
+
+fn asc_walk_stmt(st: &Stmt, seen: &mut HashSet<String>, sc: &mut AscScan) -> bool {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => {
+            if !asc_walk_expr(init, seen, sc) {
+                return false;
+            }
+            match pat {
+                Pat::Binding(n, _) => {
+                    if let Some(mx) = asc_mask_bound(init) {
+                        sc.bounded_locals.insert(n.clone(), mx);
+                    }
+                    sc.locals.push(n.clone());
+                }
+                Pat::Wild => {}
+                _ => return false,
+            }
+            true
+        }
+        StmtKind::Assign { place, op, value } => {
+            if let Some(p) = ast_single_path(place) {
+                if sc.bounded_locals.contains_key(p) {
+                    return false;
+                }
+                if stmt_is_scalar_inc1(st, p) {
+                    *sc.inc_counts.entry(p.to_string()).or_insert(0) += 1;
+                    seen.insert(p.to_string());
+                    true
+                } else {
+                    // 允许普通标量赋值（如矩阵乘的 sum 累加器），但记录为体
+                    // 内被改写变量，后续禁止它出现在下标步长/偏移里。
+                    if !sc.assigned_scalars.iter().any(|v| v == p) {
+                        sc.assigned_scalars.push(p.to_string());
+                    }
+                    asc_walk_expr(value, seen, sc)
+                }
+            } else if let ExprKind::Index { base, index } = &ast_unwrap_group(place).kind {
+                let Some(vec) = ast_single_path(base) else {
+                    return false;
+                };
+                let Some(idx) = asc_index_of(index, sc) else {
+                    if sc.allow_skip_checked && expr_pure_scalar_local(index) {
+                        sc.checked_vecs.push(vec.to_string());
+                        return asc_walk_expr(value, seen, sc);
+                    }
+                    return false;
+                };
+                let seen_inc = !idx.base.is_empty() && seen.contains(&idx.base);
+                sc.accesses.push(AscAccess {
+                    vec: vec.to_string(),
+                    base: idx.base,
+                    stride: idx.stride,
+                    offsets: idx.offsets,
+                    bound: idx.bound,
+                    seen_inc,
+                });
+                let _ = op;
+                asc_walk_expr(value, seen, sc)
+            } else {
+                false
+            }
+        }
+        StmtKind::Expr { expr, .. } => asc_walk_expr(expr, seen, sc),
+        _ => false,
+    }
+}
+
+fn simple_index_pair(e: &Expr) -> Option<(String, String)> {
+    let ExprKind::Index { base, index } = &ast_unwrap_group(e).kind else {
+        return None;
+    };
+    let v = ast_single_path(base)?.to_string();
+    let i = ast_single_path(index)?.to_string();
+    Some((v, i))
+}
+
+/// 识别纯拷贝循环体（已去掉条件计数器自增）：`dst[d] = src[cv]`，
+/// 可选跟随一条 `d = d + 1`。用于降级为 memmove。
+fn copy_loop_plan(body: &Block, cv: &str) -> Option<(String, String, String, String)> {
+    let mut assign: Option<(String, String, String, String)> = None;
+    for st in &body.stmts {
+        if let StmtKind::Assign { place, value, .. } = &st.kind {
+            if let (Some((dv, di)), Some((sv, si))) =
+                (simple_index_pair(place), simple_index_pair(value))
+            {
+                if assign.is_some() || si != cv {
+                    return None;
+                }
+                assign = Some((dv, di, sv, si));
+                continue;
+            }
+        }
+        let Some((_, di, _, _)) = &assign else {
+            return None;
+        };
+        if !stmt_is_scalar_inc1(st, di) {
+            return None;
+        }
+    }
+    let (dv, di, sv, si) = assign?;
+    if di != cv && !body.stmts.iter().any(|st| stmt_is_scalar_inc1(st, &di)) {
+        return None;
+    }
+    Some((dv, di, sv, si))
+}
+
+fn block_has_top_if(b: &Block) -> bool {
+    b.stmts.iter().any(|st| match &st.kind {
+        StmtKind::Expr { expr, .. } => matches!(ast_unwrap_group(expr).kind, ExprKind::If { .. }),
+        StmtKind::Let { init, .. } => matches!(ast_unwrap_group(init).kind, ExprKind::If { .. }),
+        _ => false,
+    })
+}
+
+fn block_has_early_exit(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_has_early_exit)
+}
+
+fn stmt_has_early_exit(st: &Stmt) -> bool {
+    match &st.kind {
+        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => true,
+        StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
+            block_has_early_exit(body)
+        }
+        StmtKind::Let { init, .. } => expr_has_early_exit(init),
+        StmtKind::Assign { place, value, .. } => {
+            expr_has_early_exit(place) || expr_has_early_exit(value)
+        }
+        StmtKind::Expr { expr, .. } => expr_has_early_exit(expr),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => expr_has_early_exit(e),
+    }
+}
+
+fn expr_has_early_exit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            expr_has_early_exit(cond)
+                || block_has_early_exit(then_block)
+                || else_.as_deref().is_some_and(expr_has_early_exit)
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            block_has_early_exit(b)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_early_exit(scrutinee) || arms.iter().any(|a| expr_has_early_exit(&a.body))
+        }
+        ExprKind::Binary { lhs, rhs, .. } => expr_has_early_exit(lhs) || expr_has_early_exit(rhs),
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Field { base: expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Group(expr)
+        | ExprKind::SpawnThread { body: expr }
+        | ExprKind::Spawn { body: expr }
+        | ExprKind::SpawnBlocking { body: expr }
+        | ExprKind::Await { base: expr } => expr_has_early_exit(expr),
+        ExprKind::Call { callee, args, .. } => {
+            expr_has_early_exit(callee) || args.iter().any(expr_has_early_exit)
+        }
+        ExprKind::Index { base, index } => expr_has_early_exit(base) || expr_has_early_exit(index),
+        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+            expr_has_early_exit(operand) || block_has_early_exit(block)
+        }
+        _ => false,
+    }
+}
+
+fn block_has_if_else_index_store(b: &Block) -> bool {
+    fn is_idx_assign(st: &Stmt) -> bool {
+        matches!(&st.kind, StmtKind::Assign { place, value, .. }
+            if simple_index_pair(place).is_some() || simple_index_pair(value).is_some())
+    }
+    for st in &b.stmts {
+        if let StmtKind::Expr { expr, .. } = &st.kind {
+            if let ExprKind::If {
+                then_block, else_, ..
+            } = &ast_unwrap_group(expr).kind
+            {
+                if let Some(el) = else_ {
+                    let eb = match &ast_unwrap_group(el).kind {
+                        ExprKind::Block(eb) => Some(eb),
+                        ExprKind::If {
+                            then_block: tb,
+                            else_: _,
+                            ..
+                        } => Some(tb),
+                        _ => None,
+                    };
+                    if let Some(eb) = eb {
+                        if then_block.stmts.iter().any(is_idx_assign)
+                            && eb.stmts.iter().any(is_idx_assign)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn stmt_mentions_path_conservative(st: &Stmt, name: &str) -> bool {
+    match &st.kind {
+        StmtKind::Let { init, .. } => expr_mentions_path(init, name),
+        StmtKind::Assign { place, value, .. } => {
+            expr_mentions_path(place, name) || expr_mentions_path(value, name)
+        }
+        StmtKind::Expr { expr, .. } => expr_mentions_path(expr, name),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_mentions_path(e, name),
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => false,
+        _ => true,
+    }
+}
+
+fn direct_cond_inc(st: &Stmt, cond_vars: &HashSet<String>) -> Option<String> {
+    for v in cond_vars {
+        if stmt_is_scalar_inc1(st, v) {
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+fn expr_pure_no_alloc(e: &Expr, self_name: &str) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Path(_)
+        | ExprKind::SelfExpr => true,
+        ExprKind::Unary { expr, .. } => expr_pure_no_alloc(expr, self_name),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_pure_no_alloc(lhs, self_name) && expr_pure_no_alloc(rhs, self_name)
+        }
+        ExprKind::Cast { expr, .. } => expr_pure_no_alloc(expr, self_name),
+        ExprKind::Field { base, .. } => expr_pure_no_alloc(base, self_name),
+        ExprKind::Index { base, index } => {
+            expr_pure_no_alloc(base, self_name) && expr_pure_no_alloc(index, self_name)
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            expr_pure_no_alloc(base, self_name)
+                && lo
+                    .as_deref()
+                    .is_none_or(|x| expr_pure_no_alloc(x, self_name))
+                && hi
+                    .as_deref()
+                    .is_none_or(|x| expr_pure_no_alloc(x, self_name))
+        }
+        ExprKind::Call { callee, args, .. } => {
+            let self_call = ast_single_path(callee) == Some(self_name)
+                && args.iter().all(|a| expr_pure_no_alloc(a, self_name));
+            let len_call = match &ast_unwrap_group(callee).kind {
+                ExprKind::Field { base, name } if name == "len" => {
+                    args.is_empty() && expr_pure_no_alloc(base, self_name)
+                }
+                _ => false,
+            };
+            self_call || len_call
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            expr_pure_no_alloc(cond, self_name)
+                && block_pure_no_alloc(then_block, self_name)
+                && else_
+                    .as_deref()
+                    .is_none_or(|e2| expr_pure_no_alloc(e2, self_name))
+        }
+        ExprKind::Block(b) => block_pure_no_alloc(b, self_name),
+        ExprKind::Group(_) => true,
+        _ => false,
+    }
+}
+
+fn block_pure_no_alloc(b: &Block, self_name: &str) -> bool {
+    b.stmts.iter().all(|st| stmt_pure_no_alloc(st, self_name))
+}
+
+fn stmt_pure_no_alloc(st: &Stmt, self_name: &str) -> bool {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => {
+            matches!(pat, Pat::Binding(_, _) | Pat::Wild) && expr_pure_no_alloc(init, self_name)
+        }
+        StmtKind::Assign { place, value, .. } => {
+            let place_ok = match &ast_unwrap_group(place).kind {
+                ExprKind::Path(_)
+                | ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: UnOp::Deref, ..
+                } => expr_pure_no_alloc(place, self_name),
+                _ => false,
+            };
+            place_ok && expr_pure_no_alloc(value, self_name)
+        }
+        StmtKind::Expr { expr, .. } => expr_pure_no_alloc(expr, self_name),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => expr_pure_no_alloc(e, self_name),
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::While { cond, body } => {
+            expr_pure_no_alloc(cond, self_name) && block_pure_no_alloc(body, self_name)
+        }
+        _ => false,
+    }
+}
+
+/// 函数体是否完全不分配/不调用外部函数（只允许自递归与 `.len()`）：
+/// 这类纯函数里 `&T`/`&mut T` 形参指向的 owner 一定还在调用者帧中并已登记根，
+/// 形参自身无需每调用一次都登记 GC 根（递归排序/堆调整的热路径开销很大）。
+fn fn_is_pure_no_alloc(f: &FnDecl) -> bool {
+    let Some(body) = &f.body else {
+        return false;
+    };
+    block_pure_no_alloc(body, &f.name)
+}
+
+/// 非计数器标量赋值是否全是可向量化的加法归约（如 `count = count + 1`）。
+/// 若循环里出现 checksum 这类跨轮非线性依赖，则保持单层带安全点路径。
+fn expr_pure_scalar_with_vec_read(e: &Expr, vec: &str, idx: &str) -> bool {
+    match &e.kind {
+        ExprKind::Index { base, index } => {
+            ast_single_path(base) == Some(vec) && ast_single_path(index) == Some(idx)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_pure_scalar_with_vec_read(lhs, vec, idx)
+                && expr_pure_scalar_with_vec_read(rhs, vec, idx)
+        }
+        ExprKind::Unary { op, expr } => {
+            matches!(op, UnOp::Neg | UnOp::Not) && expr_pure_scalar_with_vec_read(expr, vec, idx)
+        }
+        ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => {
+            expr_pure_scalar_with_vec_read(expr, vec, idx)
+        }
+        _ => expr_pure_scalar_local(e),
+    }
+}
+
+fn block_non_idx_assigns_are_chunk_safe(b: &Block, idx: &str, vec: &str) -> bool {
+    fn expr_ok(e: &Expr, idx: &str, vec: &str) -> bool {
+        match &ast_unwrap_group(e).kind {
+            ExprKind::If {
+                then_block, else_, ..
+            } => {
+                block_non_idx_assigns_are_chunk_safe(then_block, idx, vec)
+                    && else_.as_ref().is_none_or(|el| expr_ok(el, idx, vec))
+            }
+            ExprKind::Block(bb) => block_non_idx_assigns_are_chunk_safe(bb, idx, vec),
+            ExprKind::Match { arms, .. } => arms.iter().all(|a| expr_ok(&a.body, idx, vec)),
+            _ => true,
+        }
+    }
+    b.stmts.iter().all(|st| match &st.kind {
+        StmtKind::Assign { place, op, value } => {
+            let Some(n) = ast_single_path(place) else {
+                return true;
+            };
+            if n == idx {
+                return true;
+            }
+            match op {
+                AssignOp::Add => expr_pure_scalar_local(value) && !expr_mentions_path(value, n),
+                AssignOp::Assign => match &ast_unwrap_group(value).kind {
+                    ExprKind::Binary {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs,
+                    } => {
+                        (ast_single_path(lhs) == Some(n)
+                            && expr_pure_scalar_local(rhs)
+                            && !expr_mentions_path(rhs, n))
+                            || (ast_single_path(rhs) == Some(n)
+                                && expr_pure_scalar_local(lhs)
+                                && !expr_mentions_path(lhs, n))
+                    }
+                    _ => expr_pure_scalar_with_vec_read(value, vec, idx),
+                },
+                _ => expr_pure_scalar_with_vec_read(value, vec, idx),
+            }
+        }
+        StmtKind::While { body, .. } | StmtKind::Loop(body) | StmtKind::For { body, .. } => {
+            block_non_idx_assigns_are_chunk_safe(body, idx, vec)
+        }
+        StmtKind::Expr { expr, .. } => expr_ok(expr, idx, vec),
+        _ => true,
+    })
+}
+
+fn stmt_is_idx_increment(st: &Stmt, idx: &str) -> bool {
+    match &st.kind {
+        StmtKind::Assign { place, op, value } => {
+            if ast_single_path(place) != Some(idx) {
+                return false;
+            }
+            match op {
+                AssignOp::Add => true,
+                AssignOp::Assign => matches!(
+                    &ast_unwrap_group(value).kind,
+                    ExprKind::Binary { op: BinOp::Add, lhs, rhs }
+                        if ast_single_path(lhs) == Some(idx)
+                            || ast_single_path(rhs) == Some(idx)
+                ),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn stmt_has_loop_exit(st: &Stmt) -> bool {
+    match &st.kind {
+        StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue => true,
+        StmtKind::Let { init, .. } => expr_has_loop_exit(init),
+        StmtKind::Assign { place, value, .. } => {
+            expr_has_loop_exit(place) || expr_has_loop_exit(value)
+        }
+        StmtKind::Expr { expr, .. } => expr_has_loop_exit(expr),
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => expr_has_loop_exit(e),
+        StmtKind::While { cond, body } => expr_has_loop_exit(cond) || block_has_loop_exit(body),
+        StmtKind::Loop(body) => block_has_loop_exit(body),
+        StmtKind::For { .. } => true,
+    }
+}
+
+fn block_has_loop_exit(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_has_loop_exit)
+}
+
+fn expr_has_loop_exit(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            expr_has_loop_exit(cond)
+                || block_has_loop_exit(then_block)
+                || else_.as_ref().map_or(false, |e2| expr_has_loop_exit(e2))
+        }
+        ExprKind::Block(b) => block_has_loop_exit(b),
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => {
+            expr_has_loop_exit(expr)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => expr_has_loop_exit(lhs) || expr_has_loop_exit(rhs),
+        _ => false,
+    }
+}
+
+struct VecHoistScan {
+    index_bases: Vec<String>,
+    bad: Vec<String>,
+}
+
+fn hoist_mark_bad(sc: &mut VecHoistScan, name: &str) {
+    if !sc.bad.iter().any(|x| x == name) {
+        sc.bad.push(name.to_string());
+    }
+}
+
+fn hoist_scan_pat(p: &Pat, sc: &mut VecHoistScan) -> bool {
+    match p {
+        Pat::Wild => true,
+        Pat::Binding(name, _) => {
+            hoist_mark_bad(sc, name);
+            true
+        }
+        Pat::Tuple(items) => items.iter().all(|p| hoist_scan_pat(p, sc)),
+        _ => false,
+    }
+}
+
+fn hoist_scan_expr(e: &Expr, sc: &mut VecHoistScan) -> bool {
+    match &ast_unwrap_group(e).kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Str(_) => true,
+        ExprKind::Path(p) => {
+            if p.len() == 1 {
+                hoist_mark_bad(sc, &p[0]);
+            }
+            true
+        }
+        ExprKind::Unary { op, expr } => {
+            if matches!(op, UnOp::Ref | UnOp::RefMut | UnOp::Deref) {
+                return false;
+            }
+            hoist_scan_expr(expr, sc)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => hoist_scan_expr(lhs, sc) && hoist_scan_expr(rhs, sc),
+        ExprKind::Cast { expr, .. } => hoist_scan_expr(expr, sc),
+        ExprKind::Group(inner) => hoist_scan_expr(inner, sc),
+        ExprKind::Index { base, index } => {
+            if let Some(bn) = ast_single_path(base) {
+                if !sc.index_bases.iter().any(|x| x == bn) {
+                    sc.index_bases.push(bn.to_string());
+                }
+            } else if !hoist_scan_expr(base, sc) {
+                return false;
+            }
+            hoist_scan_expr(index, sc)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            if !hoist_scan_expr(cond, sc)
+                || !then_block.stmts.iter().all(|st| hoist_scan_stmt(st, sc))
+            {
+                return false;
+            }
+            match else_ {
+                Some(e2) => hoist_scan_expr(e2, sc),
+                None => true,
+            }
+        }
+        ExprKind::Block(b) => hoist_scan_block(b, sc),
+        ExprKind::Tuple(items) if items.is_empty() => true,
+        _ => false,
+    }
+}
+
+fn hoist_scan_block(b: &Block, sc: &mut VecHoistScan) -> bool {
+    b.stmts.iter().all(|st| hoist_scan_stmt(st, sc))
+}
+
+fn hoist_scan_stmt(st: &Stmt, sc: &mut VecHoistScan) -> bool {
+    match &st.kind {
+        StmtKind::Let { pat, init, .. } => hoist_scan_pat(pat, sc) && hoist_scan_expr(init, sc),
+        StmtKind::Assign { place, value, .. } => {
+            hoist_scan_expr(place, sc) && hoist_scan_expr(value, sc)
+        }
+        StmtKind::Expr { expr, .. } => hoist_scan_expr(expr, sc),
+        StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => hoist_scan_expr(e, sc),
+        StmtKind::Return(None) | StmtKind::Break(None) | StmtKind::Continue => true,
+        StmtKind::While { cond, body } => hoist_scan_expr(cond, sc) && hoist_scan_block(body, sc),
+        StmtKind::Loop(body) => hoist_scan_block(body, sc),
+        StmtKind::For { .. } | StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
     }
 }
 
@@ -7368,6 +8934,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                  }\n\
              }\n\
              static __thread int lx_panicking;\n\
+             static int lx_any_panicking;\n\
              static __thread lx_str lx_panic_msg;\n\
              static void lx_panic_rethrow(void) {\n\
                  if (lx_unwind_top) longjmp(lx_unwind_top->jb, 1);\n\
@@ -7381,6 +8948,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                      fprintf(stderr, \"panic during cleanup: %.*s\\n\", (int)msg.len, msg.data);\n\
                      abort();\n\
                  }\n\
+                 __atomic_store_n(&lx_any_panicking, 1, __ATOMIC_RELAXED);\n\
                  lx_panicking = 1;\n\
                  lx_panic_msg = msg;\n\
                  if (msg.data) lx_gc_root_add((void *)msg.data);\n\
@@ -7404,7 +8972,7 @@ static void lx_slot_exit(lx_unwind_frame *f) {\n\
                      else { lx_unwind_top = _lx_g.prev; lx_cleanup_caught(&(rep), (site)); } \\\n\
                  } while (0)\n\
              /* 清理计划跑完后，把延迟的 Panic 继续向上抛（§5.2） */\n\
-             #define LX_RETHROW_IF_PANICKING() do { if (lx_panicking) lx_panic_rethrow(); } while (0)\n\
+             #define LX_RETHROW_IF_PANICKING() do { if (__builtin_expect(__atomic_load_n(&lx_any_panicking, __ATOMIC_RELAXED), 0) && lx_panicking) lx_panic_rethrow(); } while (0)\n\
              /* ② §5.1：非 void 函数体的正常出口是块尾的 `return`，展开出口必
 \
                 走 rethrow——函数末尾永远到不了。包成宏，以后换实现只改一处。 */\n\
@@ -10535,7 +12103,8 @@ typedef struct lx_gc_hdr {
 #define LX_GC_SET_OLD(h) ((h)->size |= (size_t)LX_GC_OLD)
 #define LX_GC_CLR_OLD(h) ((h)->size &= ~(size_t)LX_GC_OLD)
 #define LX_GC_PAYLOAD(o) ((void *)((unsigned char *)(o) + sizeof(lx_gc_hdr)))
-/* 新生代触发阈值：默认取主阈值的 1/4（下限 16KiB），可由编译期环境变量
+/* 新生代触发阈值：默认 1MiB（小堆启动阶段避免 64KiB 级频繁 minor，
+   major 阈值自适应增长后再由 minor 承担每轮短停顿），可由编译期环境变量
    LX_GC_NURSERY 覆盖；minor 只清新生代，major 仍由 LX_GC_THRESHOLD 驱动。 */
 #define LX_GC_NURSERY __LX_GC_NURSERY__
 /* 原始缓冲的物理容量（只对 lx_gc_alloc_raw* 分配的块调用）。 */
@@ -10561,10 +12130,11 @@ static lx_gc_hdr *lx_gc_free[LX_GC_NCLASSES];
    下限段用 1.25–1.5 倍级差（640/768/1024/…），避免把 600B 的对象舍入成 4KiB
    ——那是 6 倍内部碎片，比不回收还糟；4KiB 以上一律整页，所以上限段就是
    字面意义的按页分配。超过 32KiB 走独立大对象路径：不 Pool、清扫即 free。 */
-#define LX_GC_BIG_MAX ((size_t)32 * 1024)
+#define LX_GC_BIG_MAX ((size_t)128 * 1024)
 static const size_t lx_gc_big_sizes[] = { 640, 768, 1024, 1280, 1536, 2048, 3072,
-                                          4096, 6144, 8192, 12288, 16384, 24576, 32768 };
-#define LX_GC_NBIG 14 /* 与上面 lx_gc_big_sizes 的元素个数一致 */
+                                          4096, 6144, 8192, 12288, 16384, 24576, 32768,
+                                          65536, 131072 };
+#define LX_GC_NBIG 16 /* 与上面 lx_gc_big_sizes 的元素个数一致 */
 static lx_gc_hdr *lx_gc_free_big[LX_GC_NBIG];
 
 /* 请求大小 → 能装下它的最小档位；超出 32KiB 返回 -1（走大对象路径） */
@@ -10613,7 +12183,7 @@ static size_t lx_gc_wl_cap;
 static lx_gc_hdr **lx_gc_old;
 static size_t lx_gc_old_n;
 static size_t lx_gc_old_cap;
-static size_t lx_gc_nursery_threshold = LX_GC_THRESHOLD / 4;
+static size_t lx_gc_nursery_threshold = (size_t)1048576;
 static size_t lx_gc_young_alloc;
 static int lx_gc_minor_mode;
 static size_t lx_gc_minors;
@@ -10675,7 +12245,9 @@ typedef struct lx_gc_tls {
 static lx_gc_tls lx_gc_main_state;
 static __thread lx_gc_tls lx_gc_thread_state;
 static volatile int lx_gc_mt;
+static int lx_gc_mt_hint;
 static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
+static int lx_gc_mt_fast(void) { return __atomic_load_n(&lx_gc_mt_hint, __ATOMIC_RELAXED); }
 static int lx_gc_thread_is_main(void) {
 #if defined(__APPLE__)
     return pthread_main_np();
@@ -10723,7 +12295,17 @@ static void lx_gc_unlock(void) { if (lx_gc_mt_load()) pthread_mutex_unlock(&lx_g
 /* 安全点：mutator 在这里响应停世请求。请求在就停车，等回收者放行。
    调用约定：安全点必须放在"该操作全部写入完成之后"——停车即承诺
    之前的写对回收者可见（HB 经 park_mtx）。 */
-static void __attribute__((noinline)) lx_gc_safepoint(void) {
+#if defined(__clang__)
+#define LX_SAFEPOINT_ATTR __attribute__((noinline, preserve_all))
+#else
+#define LX_SAFEPOINT_ATTR __attribute__((noinline))
+#endif
+#if defined(__clang__) || defined(__GNUC__)
+#define LX_NOINLINE_ATTR __attribute__((noinline))
+#else
+#define LX_NOINLINE_ATTR
+#endif
+static void LX_SAFEPOINT_ATTR lx_gc_safepoint(void) {
     if (!lx_gc_mt_load() || !lx_gc_tls_ready) return;
     pthread_mutex_lock(&lx_gc_park_mtx);
     if (lx_gc_want_stop) {
@@ -10797,7 +12379,7 @@ static void lx_gc_boot_shared(void) {
     }
     lx_gc_nursery_threshold = (size_t)LX_GC_NURSERY;
     if (lx_gc_nursery_threshold == 0) {
-        lx_gc_nursery_threshold = (size_t)LX_GC_THRESHOLD / 4;
+        lx_gc_nursery_threshold = (size_t)1048576;
         if (lx_gc_nursery_threshold < 16384) lx_gc_nursery_threshold = 16384;
     }
 }
@@ -10806,7 +12388,7 @@ static void lx_gc_tls_init(void) {
     lx_gc_tls *t0 = lx_gc_cur_thread();
     if (t0->ready) return;
     if (!lx_gc_thread_is_main())
-        __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE); lx_gc_mt_hint = 1;
     t0->ready = 1;
     pthread_once(&lx_gc_once, lx_gc_boot_shared);
     t0->rcap = 128;
@@ -10820,7 +12402,7 @@ static void lx_gc_tls_init(void) {
     t0->next = lx_gc_threads;
     lx_gc_threads = t0;
     lx_gc_nthreads += 1;
-    if (lx_gc_nthreads > 1) __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);
+    if (lx_gc_nthreads > 1) __atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE); lx_gc_mt_hint = 1;
     pthread_mutex_unlock(&lx_gc_park_mtx);
 }
 /* 工作线程退出前调用：先响应可能在途的停世请求（否则回收者会等一个
@@ -11153,7 +12735,27 @@ static void lx_gc_build_starts(void) {
     if (a != lx_gc_objs) memcpy(lx_gc_objs, a, n * sizeof(lx_gc_hdr *));
 }
 
+static int lx_gc_starts_ready;
+static int lx_gc_fc_queries;
 static lx_gc_hdr *lx_gc_find_containing(void *w) {
+    /* 根槽是保守扫描的：栈上早已失效的旧指针、恰好落进堆地址区间的整数
+       都会走到这里。这类误报每轮只有个别几个，为它排序全部对象太贵；先
+       做几次线性扫描，命中不了就直接返回未找到。只有真的出现大量内部指
+       针（字符串切片视图）时才重建排序索引，供后续二分查找。 */
+    if (!lx_gc_starts_ready) {
+        if (lx_gc_fc_queries < 8) {
+            lx_gc_fc_queries += 1;
+            unsigned char *p = (unsigned char *)w;
+            for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
+                lx_gc_hdr *h = lx_gc_objs[i];
+                unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
+                if (p >= base && p < base + LX_GC_BYTES(h)) return h;
+            }
+            return 0;
+        }
+        lx_gc_build_starts();
+        lx_gc_starts_ready = 1;
+    }
     size_t lo = 0;
     size_t hi = lx_gc_objs_n;
     while (lo < hi) {
@@ -11226,8 +12828,18 @@ static void lx_gc_wb_add(lx_gc_hdr *h) {
 static inline void lx_gc_wb_region(void *base, size_t bytes) {
     (void)bytes;
     if (!LX_GC_ON || !base || lx_gc_old_n == 0) return;
+    uintptr_t bp = (uintptr_t)base;
+    if (bp < lx_gc_heap_lo || bp >= lx_gc_heap_hi) return;
     lx_gc_hdr *h = lx_gc_old_owner(base);
     if (h) lx_gc_wb_add(h);
+}
+
+/* 已知缓冲区由 GC 持有时（Vec 的 data、Map 的 keys/vals/ord）直接看它
+   自己的头部 OLD 位，免去按槽位地址二分老年代集合。 */
+static inline void lx_gc_wb_buf(void *payload) {
+    if (!LX_GC_ON || !payload) return;
+    lx_gc_hdr *h = ((lx_gc_hdr *)payload) - 1;
+    if (LX_GC_OLD_P(h)) lx_gc_wb_add(h);
 }
 
 static void lx_gc_rebuild_old(void) {
@@ -11245,6 +12857,7 @@ static void lx_gc_rebuild_old(void) {
     size_t k = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1)
         if (LX_GC_OLD_P(lx_gc_objs[i])) lx_gc_old[k++] = lx_gc_objs[i];
+    if (k > 1) qsort(lx_gc_old, k, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
     lx_gc_old_n = k;
 }
 
@@ -11355,9 +12968,13 @@ static void lx_gc_collect_minor_locked(void) {
     lx_gc_runs += 1;
     lx_gc_minors += 1;
     int64_t t0 = lx_now_ns();
+    /* 起点索引改为按需构建：只有真的出现指向对象内部的指针（字符串切片/视图）
+       才需要排序，常规对象指针用哈希表精确命中。标记期间有新对象追加，所以每轮
+       在这里作废，下次 find_containing 时重建。 */
+    lx_gc_starts_ready = 0;
+    lx_gc_fc_queries = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
     lx_gc_wl_n = 0;
-    lx_gc_build_starts();
     lx_gc_minor_mode = 1;
     lx_gc_mark_all();
     /* 记忆集里的老对象：只扫这些，不扫整个老年代 */
@@ -11411,12 +13028,14 @@ static void lx_gc_collect_locked(void) {
     lx_gc_runs += 1;
     lx_gc_majors += 1;
     int64_t t0 = lx_now_ns();
+    /* 起点索引改为按需构建：只有真的出现指向对象内部的指针（字符串切片/视图）
+       才需要排序，常规对象指针用哈希表精确命中。标记期间有新对象追加，所以每轮
+       在这里作废，下次 find_containing 时重建。 */
+    lx_gc_starts_ready = 0;
+    lx_gc_fc_queries = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
     lx_gc_wl_n = 0;
     lx_gc_minor_mode = 0;
-    /* 标记之前重建起点索引：上一轮回收之后新分配的对象还没进索引，而视图指针
-       要靠它解析；标记结束后不再查这份表，残留的已释放项无害。 */
-    lx_gc_build_starts();
     lx_gc_mark_all();
     size_t alive = 0;
     size_t dead = 0;
@@ -11565,12 +13184,13 @@ static size_t lx_gc_push_slow(void *base, size_t words) {
 
 static inline __attribute__((always_inline)) size_t lx_gc_push(void *base, size_t words) {
     if (!LX_GC_ON || words == 0) return lx_gc_t.top;
-    lx_gc_tls *t = &lx_gc_t;
-    if (lx_gc_tls_ready && t->top < t->rcap) {
+    int mt = lx_gc_mt_load();
+    lx_gc_tls *t = mt ? lx_gc_cur() : &lx_gc_main_state;
+    if (__builtin_expect(t->ready && t->top < t->rcap, 1)) {
         t->rb[t->top] = base;
         t->rw[t->top] = words;
         t->top += 1;
-        if (lx_gc_mt_load()) lx_gc_safepoint();
+        if (__builtin_expect(mt != 0, 0)) lx_gc_safepoint();
         return t->top;
     }
     return lx_gc_push_slow(base, words);
@@ -21043,7 +22663,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             );
             let _ = writeln!(
                 vb,
-                "static void {name}_check(const {name} *v, int64_t i) {{ if (i < 0 || i >= v->len) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
+                "static inline __attribute__((always_inline)) void {name}_check(const {name} *v, int64_t i) {{ if (__builtin_expect((uint64_t)i >= (uint64_t)v->len, 0)) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} }}"
             );
             // 快路径内联（容量足够时只做一次比较+写入），扩容走独立 slow 函数，
             // 避免把 GC/分配/拷贝那大段代码塞进每个 push 调用点的内联体。
@@ -21054,10 +22674,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             let _ = writeln!(vb, "        int64_t _i = v->len++;");
             let _ = writeln!(vb, "        (({e} *)v->data)[_i] = x;");
             if elem_needs_root {
-                let _ = writeln!(
-                    vb,
-                    "        lx_gc_wb_region((void *)&(({e} *)v->data)[_i], sizeof({e}));"
-                );
+                let _ = writeln!(vb, "        lx_gc_wb_buf(v->data);");
             }
             let _ = writeln!(vb, "        return;");
             let _ = writeln!(vb, "    }}");
@@ -21156,10 +22773,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 "    {{ int64_t _i = v->len++; (({e} *)v->data)[_i] = x;"
             );
             if elem_needs_root {
-                let _ = writeln!(
-                    vb,
-                    "      lx_gc_wb_region((void *)&(({e} *)v->data)[_i], sizeof({e}));"
-                );
+                let _ = writeln!(vb, "      lx_gc_wb_buf(v->data);");
             }
             let _ = writeln!(vb, "    }}");
             let _ = writeln!(vb, "}}");
@@ -21286,9 +22900,17 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
     if (!p) { fprintf(stderr, "panic: out of memory\\n"); exit(1); }
     if (LX_GC_ON) lx_gc_t.top = _rt;
     int64_t w = 0;
-    for (int64_t i = 0; i < n; i += 1) {
-        if (i > 0 && sep.len > 0) { memcpy(p + w, sep.data, (size_t)sep.len); w += sep.len; }
-        if (a[i].len > 0) { memcpy(p + w, a[i].data, (size_t)a[i].len); w += a[i].len; }
+    if (sep.len == 1) {
+        char sc = sep.data[0];
+        for (int64_t i = 0; i < n; i += 1) {
+            if (i > 0) p[w++] = sc;
+            if (a[i].len > 0) { memcpy(p + w, a[i].data, (size_t)a[i].len); w += a[i].len; }
+        }
+    } else {
+        for (int64_t i = 0; i < n; i += 1) {
+            if (i > 0 && sep.len > 0) { memcpy(p + w, sep.data, (size_t)sep.len); w += sep.len; }
+            if (a[i].len > 0) { memcpy(p + w, a[i].data, (size_t)a[i].len); w += a[i].len; }
+        }
     }
     p[total] = '\0';
     return (lx_str){ p, total };
@@ -22092,8 +23714,11 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let saved_fr = std::mem::take(&mut self.fr_stack);
         let saved_loop_unwind = std::mem::take(&mut self.loop_unwind);
         let saved_sm = self.sm.take();
+        let saved_skip_ref_param_roots = self.skip_ref_param_roots;
+        self.skip_ref_param_roots = fn_is_pure_no_alloc(f);
         let saved_sm_flags = std::mem::take(&mut self.sm_flags);
         let saved_block_flags = std::mem::take(&mut self.block_flags);
+        let saved_chunk_loop_used = std::mem::replace(&mut self.chunk_loop_used, false);
         let saved_site = self.site_span.replace(f.span.start);
         self.env.clear();
         self.ret = sig.ret.clone();
@@ -22150,6 +23775,8 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         }
         // ③ §9 阶段 5：函数体走「函数级单帧」——所有块级降落垫并成函数入口一个
         let ff = self.fn_frame_begin();
+        // 无 panic/defer/drop 的纯计算函数：帧收尾省掉入口 setjmp（见 fn_frame_finish）
+        self.fn_frame.no_unwind = self.fn_body_no_unwind(body);
         // 形参值槽映射先预设（块体生成期的 `check_defer_reads` 断言要查它）；
         // 块体生成完按 cases 是否非空回退——无单帧时退回栈槽名
         self.preset_param_slots(&param_info);
@@ -22169,7 +23796,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         }
         let mut fbody = String::new();
         fbody.push_str(&self.gen_block(body));
-        let one_frame = !self.fn_frame.cases.is_empty();
+        let one_frame = !self.fn_frame.cases.is_empty() && !self.fn_frame.no_unwind;
         if !one_frame {
             self.reset_param_slots(&param_info);
         }
@@ -22188,6 +23815,14 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
             s.push_str("    lx_unreachable_end();\n");
         }
         s.push_str("}\n\n");
+        let chunk_loop_used = std::mem::replace(&mut self.chunk_loop_used, saved_chunk_loop_used);
+        if chunk_loop_used {
+            let head = format!("{}{} lx_{}(", self.vis(), retc, cname);
+            if let Some(pos) = s.find(&head) {
+                let repl = format!("{}LX_NOINLINE_ATTR {} lx_{}(", self.vis(), retc, cname);
+                s.replace_range(pos..pos + head.len(), &repl);
+            }
+        }
         self.unwind_byval = saved_byval;
         self.unwind_addr = saved_addr;
         self.unwind_vol = RefCell::new(saved_vol);
@@ -22211,6 +23846,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.fr_stack = saved_fr;
         self.loop_unwind = saved_loop_unwind;
         self.sm = saved_sm;
+        self.skip_ref_param_roots = saved_skip_ref_param_roots;
         self.sm_flags = saved_sm_flags;
         self.block_flags = saved_block_flags;
         self.site_span.set(saved_site);
@@ -23173,7 +24809,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let c = t.c();
         (
             format!(
-                "__extension__ ({{ {c} _bb{id} = ({x}); volatile {c} _bbv{id} = _bb{id}; _bbv{id}; }})"
+                "__extension__ ({{ {c} _bb{id} = ({x}); volatile {c} _bbv{id} = _bb{id}; __asm__ __volatile__(\"\" ::: \"memory\"); _bbv{id}; }})"
             ),
             Some(t),
         )
@@ -24998,7 +26634,7 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         } else {
             fbody.push_str(&self.gen_block(body));
         }
-        let one_frame = !self.fn_frame.cases.is_empty();
+        let one_frame = !self.fn_frame.cases.is_empty() && !self.fn_frame.no_unwind;
         if !one_frame {
             self.reset_param_slots(&param_info);
         }
@@ -25962,12 +27598,12 @@ static void __N___ord_push(__N__ *m, __KC__ k) {
         lx_gc_wb_region((void *)&m->ord, sizeof(m->ord));
     }
     m->ord[m->ordlen] = k;
-    lx_gc_wb_region((void *)&m->ord[m->ordlen], sizeof(m->ord[m->ordlen]));
+__WB_ORD_ELEM__
     m->ordlen += 1;
 }
 static void __N___ord_remove(__N__ *m, __KC__ k) {
     for (int64_t i = 0; i < m->ordlen; i += 1) {
-        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1]; lx_gc_wb_region((void *)&m->ord[i], sizeof(m->ord[i])); m->ordlen -= 1; return; }
+        if (__EQ__(m->ord[i], k)) { m->ord[i] = m->ord[m->ordlen - 1];__WB_ORD_REMOVE__ m->ordlen -= 1; return; }
     }
 }
 static int64_t __N___slot(const __N__ *m, __KC__ k, int *found) {
@@ -26016,8 +27652,7 @@ static int __N___insert(__N__ *m, __KC__ k, __VC__ v) {
     int64_t i = __N___slot(m, k, &found);
     if (m->st[i] == 0) m->filled += 1;
     m->st[i] = 1; m->keys[i] = k; m->vals[i] = v;
-    lx_gc_wb_region((void *)&m->keys[i], sizeof(m->keys[i]));
-    lx_gc_wb_region((void *)&m->vals[i], sizeof(m->vals[i]));
+__WB_KEY_ELEM____WB_VAL_ELEM__
     if (!found) { m->len += 1; __N___ord_push(m, k); }
     return found ? 0 : 1;
 }
@@ -26045,11 +27680,35 @@ static void __N___clear(__N__ *m) {
     m->len = 0; m->filled = 0; m->cap = 0;
 }
 "#;
+        let wb_key = if self.needs_root(k) {
+            "    lx_gc_wb_buf(m->ord);\n"
+        } else {
+            ""
+        };
+        let wb_key_rm = if self.needs_root(k) {
+            " lx_gc_wb_buf(m->ord);"
+        } else {
+            ""
+        };
+        let wb_keys = if self.needs_root(k) {
+            "    lx_gc_wb_buf(m->keys);\n"
+        } else {
+            ""
+        };
+        let wb_vals = if self.needs_root(v) {
+            "    lx_gc_wb_buf(m->vals);\n"
+        } else {
+            ""
+        };
         tpl.replace("__N__", &name)
             .replace("__KC__", &k.c())
             .replace("__VC__", &v.c())
             .replace("__HH__", &format!("lx_hash_{mk}"))
             .replace("__EQ__", &format!("lx_eq_{mk}"))
+            .replace("__WB_ORD_ELEM__", wb_key)
+            .replace("__WB_ORD_REMOVE__", wb_key_rm)
+            .replace("__WB_KEY_ELEM__", wb_keys)
+            .replace("__WB_VAL_ELEM__", wb_vals)
     }
 
     fn mangle(&self, t: &CTy) -> String {
@@ -27350,6 +29009,10 @@ static void __N___clear(__N__ *m) {
         if !self.needs_root(t) {
             return;
         }
+        // 纯局部/全局标识符是栈或静态根槽，每轮回收都会扫根，不需要写屏障。
+        if !slot.is_empty() && slot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return;
+        }
         let _ = writeln!(
             out,
             "{indent}lx_gc_wb_region((void *)&({slot}), sizeof({slot}));"
@@ -27810,6 +29473,9 @@ static void __N___clear(__N__ *m) {
             }
         }
         let slot = format!("v_{name}");
+        if self.skip_ref_param_roots && matches!(t, CTy::Ref(..)) {
+            return;
+        }
         self.gc_root(s, t, &slot);
     }
 
@@ -29730,7 +31396,7 @@ static void __N___clear(__N__ *m) {
     /// 返回 `(体代码, 标签号)`；体末尾已经发好 `lx_cont_<id>: ;`，调用方在右花括号
     /// 之后补 `lx_brk_<id>: ;`。`break` / `continue` 一律走 `goto`，避免 `match`
     /// 的 `switch` 把 `break` 抢走（§13.x）。
-    fn gen_loop_body(&mut self, b: &Block, relaxed: bool) -> (String, usize) {
+    fn gen_loop_body(&mut self, b: &Block, relaxed: bool, sc: &str) -> (String, usize) {
         let id = self.label_seq;
         self.label_seq += 1;
         let saved_relaxed = self.relaxed_loop;
@@ -29741,17 +31407,24 @@ static void __N___clear(__N__ *m) {
         self.loop_unwind.push(self.unwind_depth);
         // 语句式 while/for/loop 不接带值 break
         self.break_lvals.push(None);
+        let is_outer_loop = self.loop_labels.is_empty();
         self.loop_labels.push(id);
         let mut s = self.gen_block(b);
         // `continue` 跳到体尾：while / for 的重新求值、自增都在花括号之后，语义不变。
         // 回边安全点：纯计算循环没有分配/运行时调用，必须在这里响应停世请求，
         // 否则多线程下回收者会一直等不到本线程停车（见 GC 演进设计 §3 阶段 1）。
+        // 只在外层循环回边发射：内层循环没有分配/调用时由外层回边兜底，避免
+        // 每轮原子读+可 clobber 调用阻断内层数值循环的向量化/调度（矩阵、筛法）。
         let _ = writeln!(s, "{}lx_cont_{}: ;", self.indent(), id);
-        let _ = writeln!(
-            s,
-            "{}if (lx_gc_mt_load()) lx_gc_safepoint();",
-            self.indent()
-        );
+        if is_outer_loop && !sc.is_empty() {
+            // 每 1024 轮检查一次停世请求：比逐轮回边少 1023 次原子读，
+            // 同时仍能在微秒级响应 STW（长纯计算循环回归依赖这一点）。
+            let _ = writeln!(
+                s,
+                "{}if (--{sc} == 0) {{ {sc} = 1024; if (lx_gc_mt_load()) lx_gc_safepoint(); }}",
+                self.indent()
+            );
+        }
         self.loop_labels.pop();
         self.break_lvals.pop();
         self.loop_defers.pop();
@@ -29784,6 +31457,7 @@ static void __N___clear(__N__ *m) {
                 region: 0,
                 next_st: 0,
                 cases: Vec::new(),
+                no_unwind: false,
             },
         )
     }
@@ -29792,7 +31466,7 @@ static void __N___clear(__N__ *m) {
     /// 断言在块体生成期跑，那时声明段还没发射）。判据同 `emit_param_decls` 的
     /// hoist 分支——按 `single` 预判（函数级单帧默认启用）。
     fn preset_param_slots(&mut self, params: &[(String, CTy, String)]) {
-        if !self.fn_frame.single {
+        if !self.fn_frame.single || self.fn_frame.no_unwind {
             return;
         }
         for (name, t, _) in params {
@@ -29884,7 +31558,40 @@ static void __N___clear(__N__ *m) {
         if ff.cases.is_empty() {
             // 无块需帧：函数级单帧整段抹掉，形参声明段按旧形态（volatile 栈槽）
             // 由调用方生成——接在 body 之前（形参声明必须在函数体前）
-            return param_decls + &Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
+            let mut plain = Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
+            if ff.no_unwind {
+                // 无 panic 函数（如纯下标/标量运算）：没有可抛出的 panic，
+                // 出口不必再原子读 panic 标志重抛，省掉每次返回的检查分支。
+                plain = plain
+                    .lines()
+                    .filter(|l| {
+                        let t = l.trim();
+                        t != "lx_cleanup_flush(&_lx_rep);" && t != "LX_RETHROW_IF_PANICKING();"
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                plain.push('\n');
+            }
+            return param_decls + &plain;
+        }
+        if ff.no_unwind {
+            // 无 panic 函数：保留 GC 作用域 push/pop 与正常出口清理，但省掉
+            // lx_unwind_frame/setjmp 与 _lx_st 分派表。setjmp 会让 clang 把
+            // 内层循环里的局部量/指针全部保守落栈，纯计算热循环性能掉 2-3 倍。
+            let mut lean = Self::strip_st_placeholders(&body).replace(POP_FN_TOKEN, "");
+            lean = lean
+                .lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    t != "lx_cleanup_flush(&_lx_rep);"
+                        && t != "LX_RETHROW_IF_PANICKING();"
+                        && !t.starts_with("_lx_st = ")
+                        && !(t.starts_with("_lx_clean_") && (t.ends_with(':') || t.ends_with(":;")))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            lean.push('\n');
+            return param_decls + &lean;
         }
         let mut out = String::new();
         // `volatile`：setjmp 早于块入口对它的赋值，C11 7.13.2.1 下非 volatile
@@ -29990,11 +31697,40 @@ static void __N___clear(__N__ *m) {
     /// 类型是纯标量且初始化表达式本身满足 loop-fast 时，`let` 不登记清理也不登记
     /// GC 根，因而不会破坏无帧块省掉的 scope push/pop。
     fn block_needs_frame_loop(&mut self, b: &Block) -> bool {
-        !b.stmts.iter().all(|st| self.stmt_is_loop_fast(st))
+        !self.block_is_loop_fast(b)
     }
 
     fn block_is_loop_fast(&mut self, b: &Block) -> bool {
-        b.stmts.iter().all(|st| self.stmt_is_loop_fast(st))
+        // 与 block_is_general_fast 一样顺序扫描：前面登记的纯标量 let 要临时
+        // 进 env，后面 `let j = i` 这类依赖才能被 peek_ty 认出；分支/嵌套循环
+        // 各自恢复 env，防止内层绑定泄漏到外层。
+        let saved_env = self.env.clone();
+        let mut ok = true;
+        for st in &b.stmts {
+            if !ok || !self.stmt_is_loop_fast(st) {
+                ok = false;
+                break;
+            }
+            if let StmtKind::Let {
+                pat: Pat::Binding(name, _),
+                ty,
+                init,
+                ..
+            } = &st.kind
+            {
+                let t = match ty {
+                    Some(ty) => self.cty_of(ty),
+                    None => self.peek_ty(init),
+                };
+                if let Some(t) = t {
+                    if loop_plain_scalar(&t) {
+                        self.env.insert(name.clone(), t);
+                    }
+                }
+            }
+        }
+        self.env = saved_env;
+        ok
     }
 
     fn stmt_is_loop_fast(&mut self, st: &Stmt) -> bool {
@@ -30023,12 +31759,12 @@ static void __N___clear(__N__ *m) {
                 }
                 self.expr_is_loop_fast(init)
             }
-            StmtKind::Let { .. }
-            | StmtKind::Defer(_)
-            | StmtKind::ErrDefer(_)
-            | StmtKind::For { .. }
-            | StmtKind::Loop(_) => false,
-            StmtKind::While { .. } => false,
+            StmtKind::Let { .. } | StmtKind::Defer(_) | StmtKind::ErrDefer(_) => false,
+            StmtKind::For { .. } => false,
+            StmtKind::Loop(body) => self.block_is_loop_fast(body),
+            StmtKind::While { cond, body } => {
+                self.expr_is_loop_fast(cond) && self.block_is_loop_fast(body)
+            }
             StmtKind::Assign { place, value, .. } => {
                 self.expr_is_loop_fast(place) && self.expr_is_loop_fast(value)
             }
@@ -30092,6 +31828,132 @@ static void __N___clear(__N__ *m) {
             | ExprKind::SelfExpr => return true,
             ExprKind::Path(p) => return p.len() <= 2,
             _ => return false,
+        }
+    }
+
+    /// 判定函数体是否「无 panic、无 defer/drop/RawBuf」的纯计算函数：这类函数
+    /// 的局部标量/容器不可能触发 longjmp，函数级 setjmp 帧可以安全省略。
+    /// 保守白名单：只放行标量、标量 Vec/Array 及其借用、内建 black_box 与
+    /// Vec::filled；任何 defer/errdefer/for/match/切片/Map/未知调用一律拒绝。
+    fn fn_body_no_unwind(&mut self, b: &Block) -> bool {
+        let saved_env = self.env.clone();
+        let ok = self.block_is_panic_free(b);
+        self.env = saved_env;
+        ok
+    }
+
+    fn block_is_panic_free(&mut self, b: &Block) -> bool {
+        let saved_env = self.env.clone();
+        let mut ok = true;
+        for st in &b.stmts {
+            if !self.stmt_is_panic_free(st) {
+                ok = false;
+                break;
+            }
+            if let StmtKind::Let {
+                pat: Pat::Binding(name, _),
+                ty,
+                init,
+                ..
+            } = &st.kind
+            {
+                let t = ty
+                    .as_ref()
+                    .and_then(|ty| self.cty_of(ty))
+                    .or_else(|| self.peek_ty(init));
+                match t {
+                    Some(t) if panic_free_local_ty(&t) => {
+                        self.env.insert(name.clone(), t);
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        self.env = saved_env;
+        ok
+    }
+
+    fn stmt_is_panic_free(&mut self, st: &Stmt) -> bool {
+        match &st.kind {
+            StmtKind::Let { pat, init, .. } => match pat {
+                Pat::Wild => self.expr_is_panic_free(init),
+                Pat::Binding(_, _) => self.expr_is_panic_free(init),
+                _ => false,
+            },
+            StmtKind::Defer(_) | StmtKind::ErrDefer(_) | StmtKind::For { .. } => false,
+            StmtKind::Loop(body) => self.block_is_panic_free(body),
+            StmtKind::While { cond, body } => {
+                self.expr_is_panic_free(cond) && self.block_is_panic_free(body)
+            }
+            StmtKind::Assign { place, value, .. } => {
+                self.expr_is_panic_free(place) && self.expr_is_panic_free(value)
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                e.as_ref().is_none_or(|e| self.expr_is_panic_free(e))
+            }
+            StmtKind::Continue => true,
+            StmtKind::Expr { expr, .. } => self.expr_is_panic_free(expr),
+        }
+    }
+
+    fn expr_is_panic_free(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int { .. }
+            | ExprKind::Float { .. }
+            | ExprKind::Char(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfExpr => true,
+            ExprKind::Str(_) => false,
+            ExprKind::Path(p) => p.len() <= 1,
+            ExprKind::Unary { expr, .. } => self.expr_is_panic_free(expr),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr_is_panic_free(lhs) && self.expr_is_panic_free(rhs)
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => self.expr_is_panic_free(expr),
+            ExprKind::Field { base, .. } => self.expr_is_panic_free(base),
+            ExprKind::Index { base, index } => {
+                let bt = self.peek_ty(base);
+                let elem_ok = bt.as_ref().is_some_and(panic_free_indexable_ty);
+                elem_ok && self.expr_is_panic_free(base) && self.expr_is_panic_free(index)
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let pure = match &callee.kind {
+                    ExprKind::Path(p) | ExprKind::GenericPath { path: p, .. } => {
+                        let last = p.last().map(String::as_str).unwrap_or("");
+                        last == "black_box"
+                            || last.ends_with("__black_box")
+                            || (last == "filled" && p.len() >= 2 && p[p.len() - 2].contains("Vec"))
+                            || (last.contains("Vec")
+                                && last.contains("filled")
+                                && last.ends_with("filled"))
+                    }
+                    _ => false,
+                };
+                pure && args.iter().all(|a| self.expr_is_panic_free(a))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_,
+            } => {
+                if !self.expr_is_panic_free(cond) || !self.block_is_panic_free(then_block) {
+                    return false;
+                }
+                if let Some(el) = else_ {
+                    return match &el.kind {
+                        ExprKind::If { .. } => self.expr_is_panic_free(el),
+                        ExprKind::Block(b) => self.block_is_panic_free(b),
+                        _ => false,
+                    };
+                }
+                true
+            }
+            ExprKind::Block(b) => self.block_is_panic_free(b),
+            _ => false,
         }
     }
 
@@ -30972,33 +32834,32 @@ static void __N___clear(__N__ *m) {
                     s.push_str(&fast);
                     return s;
                 }
-                let (pre, c) = self.hoist_scope(|cg| cg.cond_string(cond));
-                if pre.is_empty() {
-                    let _ = writeln!(s, "{}while {} {{", self.indent(), c);
-                    self.depth += 1;
-                    let (lb, brk_id) = self.gen_loop_body(body, true);
-                    s.push_str(&lb);
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
-                } else {
-                    // 条件里含 `match` 子表达式：条件语句需要前置到条件求值处，
-                    // 且每次迭代都要重新求值；放到 while 体顶部、真实循环体之前
-                    let _ = writeln!(s, "{}while (1) {{", self.indent());
-                    self.depth += 1;
-                    s.push_str(&pre);
-                    let _ = writeln!(s, "{}if (!{}) break;", self.indent(), c);
-                    let (lb, brk_id) = self.gen_loop_body(body, true);
-                    s.push_str(&lb);
-                    self.depth -= 1;
-                    let _ = writeln!(s, "{}}}", self.indent());
-                    let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+                if let Some(fast) = self.try_gen_vec_desc_while(cond, body) {
+                    s.push_str(&fast);
+                    return s;
                 }
+                if let Some(fast) = self.try_gen_vec_desc_multi_while(cond, body) {
+                    s.push_str(&fast);
+                    return s;
+                }
+                if let Some(fast) = self.try_gen_vec_asc_guard_while(cond, body) {
+                    s.push_str(&fast);
+                    return s;
+                }
+                if let Some(fast) = self.try_gen_vec_index_while(cond, body) {
+                    s.push_str(&fast);
+                    return s;
+                }
+                let plain = self.gen_while_plain(cond, body);
+                s.push_str(&plain);
             }
             StmtKind::Loop(body) => {
+                self.block_id += 1;
+                let sc = format!("_lsc{}", self.block_id);
+                let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
                 let _ = writeln!(s, "{}while (1) {{", self.indent());
                 self.depth += 1;
-                let (lb, brk_id) = self.gen_loop_body(body, true);
+                let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
                 s.push_str(&lb);
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
@@ -31054,6 +32915,882 @@ static void __N___clear(__N__ *m) {
             }
         }
         s
+    }
+
+    /// 升序循环的通用边界检查消除：条件可为多个 `a < lim && b < hi`，循环体可访问
+    /// 多个向量的 `v[counter + const]`；除条件计数器外，还支持每轮至多加 1 的
+    /// 辅助计数器（如快排内层 i、归并主循环 k）。守卫一次性证明所有下标在界内，
+    /// 快路径 unchecked，失败回落检查循环。简单单向量循环留给 try_gen_vec_index_while
+    /// 做 1024 分块优化。
+    fn try_gen_vec_asc_guard_while(&mut self, cond: &Expr, body: &Block) -> Option<String> {
+        if self.sm.is_some() {
+            return None;
+        }
+        let bounds = parse_asc_cond_bounds(cond)?;
+        let cond_vars: HashSet<String> = bounds.iter().map(|b| b.var.clone()).collect();
+        if cond_vars.len() != bounds.len() || cond_vars.is_empty() {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let cond_vars_vec: Vec<String> = bounds.iter().map(|b| b.var.clone()).collect();
+        let mut loop_set: HashSet<String> = cond_vars_vec.iter().cloned().collect();
+        asc_collect_inc_block(body, &mut loop_set);
+        let mut loop_vars_vec: Vec<String> = loop_set.into_iter().collect();
+        loop_vars_vec.sort();
+        let mut sc = AscScan {
+            accesses: Vec::new(),
+            inc_counts: HashMap::new(),
+            assigned_scalars: Vec::new(),
+            locals: Vec::new(),
+            bounded_locals: HashMap::new(),
+            allow_skip_checked: false,
+            checked_vecs: Vec::new(),
+            cond_vars: cond_vars_vec,
+            loop_vars: loop_vars_vec,
+        };
+        if !asc_walk_block(body, &mut seen, &mut sc) {
+            return None;
+        }
+        if sc.accesses.is_empty() {
+            return None;
+        }
+        // 局部 let 不能遮蔽向量名
+        let mut vec_names: Vec<String> = Vec::new();
+        for a in &sc.accesses {
+            if sc.locals.iter().any(|l| l == &a.vec) {
+                return None;
+            }
+            if !vec_names.contains(&a.vec) {
+                vec_names.push(a.vec.clone());
+            }
+        }
+        // 条件上界不能被循环体改写
+        for b in &bounds {
+            for inc in sc.inc_counts.keys() {
+                if expr_mentions_path(&b.limit, inc) {
+                    return None;
+                }
+            }
+            for a in &sc.assigned_scalars {
+                if expr_mentions_path(&b.limit, a) {
+                    return None;
+                }
+            }
+            for l in &sc.locals {
+                if expr_mentions_path(&b.limit, l) {
+                    return None;
+                }
+            }
+        }
+        // 条件计数器必须每轮路径至多加 1（单条自增语句）
+        for v in &cond_vars {
+            let c = sc.inc_counts.get(v).copied().unwrap_or(0);
+            if c != 1 {
+                return None;
+            }
+        }
+        // 区分条件计数器与辅助计数器
+        let mut secondary: Vec<String> = Vec::new();
+        let mut pre_inc_map: HashMap<String, bool> = HashMap::new();
+        for a in &sc.accesses {
+            if a.bound.is_some() {
+                continue;
+            }
+            if cond_vars.contains(&a.base) {
+                if a.seen_inc {
+                    return None;
+                }
+            } else {
+                if !secondary.contains(&a.base) {
+                    secondary.push(a.base.clone());
+                }
+                pre_inc_map
+                    .entry(a.base.clone())
+                    .and_modify(|v| {
+                        if *v != a.seen_inc {
+                            *v = false;
+                        }
+                    })
+                    .or_insert(a.seen_inc);
+            }
+        }
+        for sname in &secondary {
+            if sc.inc_counts.get(sname).copied().unwrap_or(0) != 1 {
+                return None;
+            }
+            // 同一辅助计数器所有访问必须同为「自增前」或「自增后」；混合则保守拒绝
+            let mut seen_flags = HashSet::new();
+            for a in &sc.accesses {
+                if a.bound.is_none() && &a.base == sname {
+                    seen_flags.insert(a.seen_inc);
+                }
+            }
+            if seen_flags.len() != 1 {
+                return None;
+            }
+            pre_inc_map.insert(sname.clone(), *seen_flags.iter().next().unwrap());
+        }
+        // 简单单向量精确索引循环交给原有分块快路径
+        if vec_names.len() == 1
+            && bounds.len() == 1
+            && secondary.is_empty()
+            && sc.accesses.iter().all(|a| {
+                a.vec == vec_names[0]
+                    && a.base == bounds[0].var
+                    && a.stride.is_none()
+                    && a.offsets.is_empty()
+                    && a.bound.is_none()
+            })
+            && ast_single_path(&bounds[0].limit).is_some()
+            && body
+                .stmts
+                .last()
+                .is_some_and(|st| stmt_is_scalar_inc1(st, &bounds[0].var))
+        {
+            return None;
+        }
+        // 迭代次数上界（用于辅助计数器）：必须有每轮至少 +1 的条件计数器路径
+        let mut limit_cs: Vec<String> = Vec::new();
+        for b in &bounds {
+            let (lc, _) = self.expr(&b.limit);
+            limit_cs.push(lc);
+        }
+        let direct_inc = body
+            .stmts
+            .iter()
+            .find_map(|st| direct_cond_inc(st, &cond_vars));
+        let total_iters_c = if let Some(u) = direct_inc {
+            let bi = bounds.iter().position(|b| b.var == u)?;
+            let lc = &limit_cs[bi];
+            let v0 = self.var_slot_c(&u);
+            if bounds[bi].strict {
+                format!("((int64_t)({lc}) - (int64_t)({v0}))")
+            } else {
+                format!("((int64_t)({lc}) - (int64_t)({v0}) + 1)")
+            }
+        } else {
+            // 识别顶层 if/else：两个分支各恰好一条条件计数器自增
+            let mut ok = false;
+            let mut branch_incs: Vec<String> = Vec::new();
+            for st in &body.stmts {
+                let StmtKind::Expr { expr, .. } = &st.kind else {
+                    continue;
+                };
+                let ExprKind::If {
+                    then_block, else_, ..
+                } = &ast_unwrap_group(expr).kind
+                else {
+                    continue;
+                };
+                let Some(el) = else_ else { continue };
+                let ExprKind::Block(eb) = &ast_unwrap_group(el).kind else {
+                    continue;
+                };
+                let ti: Vec<String> = then_block
+                    .stmts
+                    .iter()
+                    .filter_map(|s| direct_cond_inc(s, &cond_vars))
+                    .collect();
+                let ei: Vec<String> = eb
+                    .stmts
+                    .iter()
+                    .filter_map(|s| direct_cond_inc(s, &cond_vars))
+                    .collect();
+                if ti.len() == 1 && ei.len() == 1 {
+                    ok = true;
+                    branch_incs.push(ti[0].clone());
+                    branch_incs.push(ei[0].clone());
+                }
+            }
+            if !ok || branch_incs.is_empty() {
+                return None;
+            }
+            // 每轮恰好自增一个条件计数器：总迭代 ≤ Σ 各条件计数器容量
+            let terms: Vec<String> = bounds
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let lc = &limit_cs[i];
+                    let v0 = self.var_slot_c(&b.var);
+                    if b.strict {
+                        format!("((int64_t)({lc}) - (int64_t)({v0}))")
+                    } else {
+                        format!("((int64_t)({lc}) - (int64_t)({v0}) + 1)")
+                    }
+                })
+                .collect();
+            format!("({})", terms.join(" + "))
+        };
+
+        // 仿射下标里的步长/偏移表达式必须是循环不变量：不能引用本循环自增/赋值
+        // 的计数器、体内局部量，且变量必须在当前作用域可见。
+        for a in &sc.accesses {
+            let mut vars = Vec::new();
+            if let Some(st) = &a.stride {
+                ast_collect_scalar_paths(st, &mut vars);
+            }
+            for (_, o) in &a.offsets {
+                ast_collect_scalar_paths(o, &mut vars);
+            }
+            for v in vars {
+                if v == a.base
+                    || sc.inc_counts.contains_key(&v)
+                    || sc.assigned_scalars.iter().any(|x| x == &v)
+                    || sc.locals.iter().any(|l| l == &v)
+                    || !self.env.contains_key(&v)
+                {
+                    return None;
+                }
+            }
+        }
+
+        // 向量类型、长度/数据局部变量
+        struct AInfo {
+            name: String,
+            elem: CTy,
+            struct_c: String,
+            ll: String,
+            ld: String,
+        }
+        let mut infos: Vec<AInfo> = Vec::new();
+        for vn in &vec_names {
+            let vty = self.env.get(vn)?.clone();
+            let (elem, by_ref) = match &vty {
+                CTy::Vec(e) => ((**e).clone(), false),
+                CTy::Ref(inner, _) => match &**inner {
+                    CTy::Vec(e) => ((**e).clone(), true),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if !(panic_free_scalar(&elem) || matches!(elem, CTy::Str)) {
+                return None;
+            }
+            let base_c = self.var_expr.get(vn).cloned().unwrap_or(format!("v_{vn}"));
+            let struct_c = if by_ref {
+                format!("(*{base_c})")
+            } else {
+                base_c.clone()
+            };
+            self.block_id += 1;
+            let id = self.block_id;
+            let ll = format!("_ll{id}");
+            let ld = format!("_ld{id}");
+            infos.push(AInfo {
+                name: vn.clone(),
+                elem,
+                struct_c,
+                ll,
+                ld,
+            });
+        }
+
+        // 守卫：逐访问证明下标在 [0, len)
+        let mut guards: Vec<String> = Vec::new();
+        let push_guard = |g: String, guards: &mut Vec<String>| {
+            if !guards.contains(&g) {
+                guards.push(g);
+            }
+        };
+        for a in &sc.accesses {
+            let info = infos.iter().find(|i| i.name == a.vec)?;
+            if let Some(mx) = a.bound {
+                push_guard(
+                    format!("INT64_C({mx}) < (int64_t)({})", info.ll),
+                    &mut guards,
+                );
+                continue;
+            }
+            let (min_base, max_base) = if let Some(bi) = bounds.iter().position(|b| b.var == a.base)
+            {
+                let b = &bounds[bi];
+                let v0 = self.var_slot_c(&b.var);
+                let lc = &limit_cs[bi];
+                let max_base = if b.strict {
+                    format!("((int64_t)({lc}) - 1)")
+                } else {
+                    format!("((int64_t)({lc}))")
+                };
+                (format!("((int64_t)({v0}))"), max_base)
+            } else {
+                let s0 = self.var_slot_c(&a.base);
+                let pre = *pre_inc_map.get(&a.base)?;
+                let min_val = if pre {
+                    format!("((int64_t)({s0}) + 1)")
+                } else {
+                    format!("((int64_t)({s0}))")
+                };
+                let max_val = if pre {
+                    format!("((int64_t)({s0}) + ({total_iters_c}))")
+                } else {
+                    format!("((int64_t)({s0}) + ({total_iters_c}) - 1)")
+                };
+                (min_val, max_val)
+            };
+            let stride_c = match &a.stride {
+                None => "INT64_C(1)".to_string(),
+                Some(st) => {
+                    if let Some(n) = ast_int_lit(st) {
+                        if n <= 0 {
+                            return None;
+                        }
+                        format!("INT64_C({n})")
+                    } else {
+                        let (pre_s, (sc_s, _)) = self.hoist_scope(|cg| cg.expr(st));
+                        if !pre_s.is_empty() {
+                            return None;
+                        }
+                        push_guard(format!("((int64_t)({sc_s})) > 0"), &mut guards);
+                        format!("((int64_t)({sc_s}))")
+                    }
+                }
+            };
+            let off_c = if a.offsets.is_empty() {
+                "INT64_C(0)".to_string()
+            } else {
+                let mut parts = Vec::new();
+                for (neg, term) in &a.offsets {
+                    let (pre_o, (tc, _)) = self.hoist_scope(|cg| cg.expr(term));
+                    if !pre_o.is_empty() {
+                        return None;
+                    }
+                    if *neg {
+                        parts.push(format!("-((int64_t)({tc}))"));
+                    } else {
+                        parts.push(format!("((int64_t)({tc}))"));
+                    }
+                }
+                format!("({})", parts.join(" + "))
+            };
+            let min_c = format!("(({stride_c}) * ({min_base}) + ({off_c}))");
+            let max_c = format!("(({stride_c}) * ({max_base}) + ({off_c}))");
+            push_guard(format!("({min_c}) >= 0"), &mut guards);
+            push_guard(format!("({max_c}) < (int64_t)({})", info.ll), &mut guards);
+        }
+        let guard = guards.join(" && ");
+
+        // 快路径：把所有向量加入 unchecked 栈
+        for info in &infos {
+            self.unchecked_vec_idx.push((
+                info.name.clone(),
+                String::new(),
+                info.ld.clone(),
+                info.elem.clone(),
+                true,
+                true,
+            ));
+        }
+        let (pre_c, c_fast) = self.hoist_scope(|cg| cg.cond_string(cond));
+        if !pre_c.is_empty() {
+            for _ in &infos {
+                self.unchecked_vec_idx.pop();
+            }
+            return None;
+        }
+        self.block_id += 1;
+        let fast_id = self.block_id;
+        let fast_sc = format!("_lsc{fast_id}_f");
+        let mut fast = String::new();
+        // 单条件、每轮无条件 +1 的循环可改写成 1024 分块 for 循环：
+        // 内层 for 形态便于 clang 自动向量化/消除每轮安全点分支。
+        let mut chunk_body: Option<(Block, String)> = None;
+        if false
+            && bounds.len() == 1
+            && !body.stmts.is_empty()
+            && !body.stmts.iter().any(stmt_has_loop_exit)
+        {
+            let cv = &bounds[0].var;
+            if let Some(pos) = body.stmts.iter().position(|st| stmt_is_scalar_inc1(st, cv)) {
+                let tail_ok = body.stmts[pos + 1..]
+                    .iter()
+                    .all(|st| !stmt_mentions_path_conservative(st, cv));
+                if tail_ok {
+                    let mut trimmed = body.clone();
+                    trimmed.stmts.remove(pos);
+                    // 带分支的短循环（如快排内层）分块开销大于收益，保留逐轮守卫循环；
+                    // 纯拷贝循环和直线循环走分块/向量化快路径。
+                    if copy_loop_plan(&trimmed, cv).is_some() || !block_has_top_if(&trimmed) {
+                        let hi = if bounds[0].strict {
+                            format!("((int64_t)({}))", limit_cs[0])
+                        } else {
+                            format!("((int64_t)({}) + 1)", limit_cs[0])
+                        };
+                        chunk_body = Some((trimmed, hi));
+                    }
+                }
+            }
+        }
+        if let Some((trimmed, hi)) = chunk_body {
+            let cv = &bounds[0].var;
+            let idx_slot = self.var_slot_c(cv);
+            let copy_plan = copy_loop_plan(&trimmed, cv);
+            let _ = writeln!(fast, "{}int64_t _hi{} = {hi};", self.indent(), fast_id);
+            if let Some((dv, di, sv, si)) = copy_plan {
+                let dinfo = infos.iter().find(|i| i.name == dv)?;
+                let sinfo = infos.iter().find(|i| i.name == sv)?;
+                let di_slot = self.var_slot_c(&di);
+                let si_slot = self.var_slot_c(&si);
+                let elem_sz = dinfo.elem.c();
+                let _ = writeln!(
+                    fast,
+                    "{}int64_t _n{} = _hi{} - (int64_t)({si_slot});",
+                    self.indent(),
+                    fast_id,
+                    fast_id
+                );
+                let _ = writeln!(
+                    fast,
+                    "{}if (_n{} > 0) {{ memmove((void *)(&({})[(int64_t)({di_slot})]), (const void *)(&({})[(int64_t)({si_slot})]), (size_t)_n{} * sizeof({elem_sz}));",
+                    self.indent(),
+                    fast_id,
+                    dinfo.ld,
+                    sinfo.ld,
+                    fast_id
+                );
+                let _ = writeln!(
+                    fast,
+                    "{}{si_slot} = _hi{}; {di_slot} += _n{}; if (lx_gc_mt_fast()) lx_gc_safepoint(); }}",
+                    self.indent(),
+                    fast_id,
+                    fast_id
+                );
+            } else {
+                let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+                self.depth += 1;
+                let _ = writeln!(
+                    fast,
+                    "{}int64_t _ce{} = (int64_t)({idx_slot}) + 1024; if (_ce{} > _hi{}) _ce{} = _hi{};",
+                    self.indent(),
+                    fast_id,
+                    fast_id,
+                    fast_id,
+                    fast_id,
+                    fast_id
+                );
+                let _ = writeln!(
+                    fast,
+                    "{}for (; (int64_t)({idx_slot}) < _ce{}; {idx_slot} += 1) {{",
+                    self.indent(),
+                    fast_id
+                );
+                self.depth += 1;
+                let saved_btc = self.branch_trap_check.take();
+                if block_has_if_else_index_store(&trimmed) {
+                    if let Some(a) = sc.accesses.first() {
+                        if let Some(info) = infos.iter().find(|i| i.name == a.vec) {
+                            let sym = self.var_slot_c(&a.base);
+                            self.branch_trap_check =
+                                Some(format!("(uint64_t)({sym}) >= (uint64_t)({})", info.ll));
+                        }
+                    }
+                }
+                let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "");
+                self.branch_trap_check = saved_btc;
+                fast.push_str(&lb);
+                self.depth -= 1;
+                let _ = writeln!(fast, "{}}}", self.indent());
+                let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_id);
+                let _ = writeln!(
+                    fast,
+                    "{}if (_ce{} < _hi{} && lx_gc_mt_fast()) lx_gc_safepoint();",
+                    self.indent(),
+                    fast_id,
+                    fast_id
+                );
+                self.depth -= 1;
+                let _ = writeln!(fast, "{}}}", self.indent());
+            }
+        } else {
+            let trap_on = block_has_if_else_index_store(body);
+            let make_body = |cg: &mut Self, sc_arg: &str, fast: &mut String| {
+                let saved_btc = cg.branch_trap_check.take();
+                if trap_on {
+                    if let Some(a) = sc.accesses.first() {
+                        if let Some(info) = infos.iter().find(|i| i.name == a.vec) {
+                            let sym = cg.var_slot_c(&a.base);
+                            cg.branch_trap_check =
+                                Some(format!("(uint64_t)({sym}) >= (uint64_t)({})", info.ll));
+                        }
+                    }
+                }
+                let (lb, brk_id) = cg.gen_loop_body(body, true, sc_arg);
+                cg.branch_trap_check = saved_btc;
+                fast.push_str(&lb);
+                (brk_id, cg.depth)
+            };
+            // 迭代上界 <1024 的短循环不会触发每 1024 轮一次的安全点检查，
+            // 直接生成无安全点分支的紧凑循环；长循环仍走带检查版本。
+            let small_guard = format!("(({}) < 1024)", total_iters_c);
+            let _ = writeln!(fast, "{}if ({small_guard}) {{", self.indent());
+            self.depth += 1;
+            let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
+            if !block_has_early_exit(body) {
+                let _ = writeln!(fast, "{}#if defined(__clang__)", self.indent());
+                let _ = writeln!(fast, "{}#pragma clang loop unroll_count(4)", self.indent());
+                let _ = writeln!(fast, "{}#endif", self.indent());
+            }
+            let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+            self.depth += 1;
+            let (brk_small, d_after) = make_body(self, "", &mut fast);
+            self.depth = d_after - 1;
+            let _ = writeln!(fast, "{}}}", self.indent());
+            let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_small);
+            self.depth -= 1;
+            let _ = writeln!(fast, "{}}} else {{", self.indent());
+            self.depth += 1;
+            let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
+            let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+            self.depth += 1;
+            let (brk_big, d_after2) = make_body(self, &fast_sc, &mut fast);
+            self.depth = d_after2 - 1;
+            let _ = writeln!(fast, "{}}}", self.indent());
+            let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_big);
+            self.depth -= 1;
+            let _ = writeln!(fast, "{}}}", self.indent());
+        }
+        for _ in &infos {
+            self.unchecked_vec_idx.pop();
+        }
+
+        let fallback = self.gen_while_plain(cond, body);
+        let ind = self.indent();
+        let mut out = String::new();
+        let _ = writeln!(out, "{ind}{{");
+        for info in &infos {
+            let _ = writeln!(
+                out,
+                "{ind}    int64_t {} = (int64_t)(({}).len);",
+                info.ll, info.struct_c
+            );
+        }
+        let guard_in_cond = bounds
+            .iter()
+            .all(|b| ast_single_path(&b.limit).is_some() || ast_int_lit(&b.limit).is_some());
+        if guard_in_cond {
+            let _ = writeln!(out, "{ind}    if ({c_fast}) {{");
+        }
+        let gi = if guard_in_cond { "        " } else { "    " };
+        let _ = writeln!(out, "{ind}    {gi}if ({guard}) {{");
+        for info in &infos {
+            let _ = writeln!(
+                out,
+                "{ind}    {gi}    {} *restrict {} = ({} *)(({}).data);",
+                info.elem.c(),
+                info.ld,
+                info.elem.c(),
+                info.struct_c
+            );
+        }
+        out.push_str(&fast);
+        let _ = writeln!(out, "{ind}    {gi}}} else {{");
+        out.push_str(&fallback);
+        let _ = writeln!(out, "{ind}    {gi}}}");
+        if guard_in_cond {
+            let _ = writeln!(out, "{ind}    }}");
+        }
+        let _ = writeln!(out, "{ind}}}");
+        Some(out)
+    }
+
+    fn var_slot_c(&self, name: &str) -> String {
+        self.var_expr
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| format!("v_{name}"))
+    }
+
+    fn gen_while_plain(&mut self, cond: &Expr, body: &Block) -> String {
+        let mut s = String::new();
+        let mut pre_s = String::new();
+        let hoisted = self.push_loop_vec_hoists(cond, body, &mut pre_s);
+        s.push_str(&pre_s);
+        let (pre, c) = self.hoist_scope(|cg| cg.cond_string(cond));
+        self.block_id += 1;
+        let sc = format!("_lsc{}", self.block_id);
+        let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
+        if pre.is_empty() {
+            if !block_has_early_exit(body) {
+                let _ = writeln!(s, "{}#if defined(__clang__)", self.indent());
+                let _ = writeln!(s, "{}#pragma clang loop unroll_count(4)", self.indent());
+                let _ = writeln!(s, "{}#endif", self.indent());
+            }
+            let _ = writeln!(s, "{}while {} {{", self.indent(), c);
+            self.depth += 1;
+            let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
+            s.push_str(&lb);
+            self.depth -= 1;
+            let _ = writeln!(s, "{}}}", self.indent());
+            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        } else {
+            // 条件里含 `match` 子表达式：条件语句需要前置到条件求值处，
+            // 且每次迭代都要重新求值；放到 while 体顶部、真实循环体之前
+            let _ = writeln!(s, "{}while (1) {{", self.indent());
+            self.depth += 1;
+            s.push_str(&pre);
+            let _ = writeln!(s, "{}if (!{}) break;", self.indent(), c);
+            let (lb, brk_id) = self.gen_loop_body(body, true, &sc);
+            s.push_str(&lb);
+            self.depth -= 1;
+            let _ = writeln!(s, "{}}}", self.indent());
+            let _ = writeln!(s, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        }
+        for _ in 0..hoisted {
+            self.hoisted_vec_idx.pop();
+        }
+        s
+    }
+
+    /// 递减单向量循环（如插入排序内层 `while j > 0` / shell 内层
+    /// `while j >= gap && xs[j-gap] > key`）的边界检查消除快路径：
+    /// 进入循环前用一次运行时守卫证明 `xs[idx+offset]` 全在界内，
+    /// 快路径用 unchecked 访问，守卫失败回落原检查循环。
+    fn try_gen_vec_desc_while(&mut self, cond: &Expr, body: &Block) -> Option<String> {
+        if self.sm.is_some() {
+            return None;
+        }
+        // 条件本身是 `a && b` 的递减循环（如希尔排序内层）：
+        // 每次外层迭代都会执行一次守卫分支，分支与双份循环体带来的开销
+        // 大于去掉边界检查的收益；直接走带提升的单层检查循环更稳。
+        if matches!(
+            &ast_unwrap_group(cond).kind,
+            ExprKind::Binary {
+                op: BinOp::And | BinOp::Or,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let mut sc = LoopIdxScan {
+            bases: Vec::new(),
+            assigned: Vec::new(),
+            reads: Vec::new(),
+        };
+        if !idx_scan_expr(cond, &mut sc) || !idx_scan_block(body, &mut sc) {
+            return None;
+        }
+        let target = sc.bases.first()?.clone();
+        if sc.bases.iter().any(|b| b != &target) {
+            return None;
+        }
+        if sc.reads.iter().any(|r| r == &target) {
+            return None;
+        }
+        // 找递减比较 `idx > low` / `idx >= low` 及其余量
+        let mut idx_name = None;
+        let mut bound_expr = None;
+        let mut strict = false;
+        for cand in sc.reads.iter() {
+            if let Some((b, st)) = desc_find_cmp(cond, cand) {
+                if expr_pure_scalar_local(&b)
+                    && !expr_mentions_path(&b, cand)
+                    && !expr_mentions_path(&b, &target)
+                {
+                    idx_name = Some(cand.clone());
+                    bound_expr = Some(b);
+                    strict = st;
+                    break;
+                }
+            }
+        }
+        let idx_name = idx_name?;
+        let bound_expr = bound_expr?;
+        if sc.assigned.iter().filter(|v| **v == idx_name).count() != 1 {
+            return None;
+        }
+        // 最后一条语句必须递减 idx
+        let last = body.stmts.last()?;
+        let step_expr = desc_step_of_stmt(last, &idx_name)?;
+        if !expr_pure_scalar_local(&step_expr)
+            || expr_mentions_path(&step_expr, &idx_name)
+            || expr_mentions_path(&step_expr, &target)
+        {
+            return None;
+        }
+        let mut offs = Vec::new();
+        if !collect_idx_offsets_expr(cond, &target, &idx_name, &mut offs)
+            || !collect_idx_offsets_block(body, &target, &idx_name, &mut offs)
+        {
+            return None;
+        }
+        if offs.is_empty() {
+            return None;
+        }
+        // 收集越界守卫涉及的变量，确认它们循环体内不被改写
+        let mut pos_vars = Vec::new();
+        let mut neg_vars = Vec::new();
+        let mut min_const = 0i64;
+        let mut max_const = 0i64;
+        let mut first_const = true;
+        for off in &offs {
+            match off {
+                IdxOffset::Const(n) => {
+                    if first_const {
+                        min_const = *n;
+                        max_const = *n;
+                        first_const = false;
+                    } else {
+                        min_const = min_const.min(*n);
+                        max_const = max_const.max(*n);
+                    }
+                }
+                IdxOffset::PosVar(v) => {
+                    if !pos_vars.contains(v) {
+                        pos_vars.push(v.clone());
+                    }
+                }
+                IdxOffset::NegVar(v) => {
+                    if !neg_vars.contains(v) {
+                        neg_vars.push(v.clone());
+                    }
+                }
+            }
+        }
+        if first_const {
+            min_const = 0;
+            max_const = 0;
+        }
+        let guard_vars: Vec<String> = pos_vars.iter().chain(neg_vars.iter()).cloned().collect();
+        for v in &guard_vars {
+            if v == &idx_name || v == &target {
+                return None;
+            }
+            if sc.assigned.iter().any(|a| a == v) {
+                return None;
+            }
+        }
+        // 向量类型与取址方式
+        let vty = self.env.get(&target)?.clone();
+        let (elem, by_ref) = match &vty {
+            CTy::Vec(e) => ((**e).clone(), false),
+            CTy::Ref(inner, _) => match &**inner {
+                CTy::Vec(e) => ((**e).clone(), true),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !(panic_free_scalar(&elem) || matches!(elem, CTy::Str)) {
+            return None;
+        }
+        let base_c = self
+            .var_expr
+            .get(&target)
+            .cloned()
+            .unwrap_or(format!("v_{target}"));
+        let struct_c = if by_ref {
+            format!("(*{base_c})")
+        } else {
+            base_c.clone()
+        };
+        let idx_slot = self
+            .var_expr
+            .get(&idx_name)
+            .cloned()
+            .unwrap_or(format!("v_{idx_name}"));
+
+        let (pre_b, (bound_c, _)) = self.hoist_scope(|cg| cg.expr(&bound_expr));
+        if !pre_b.is_empty() {
+            return None;
+        }
+        let (pre_s, (step_c, _)) = self.hoist_scope(|cg| cg.expr(&step_expr));
+        if !pre_s.is_empty() {
+            return None;
+        }
+        let var_c = |v: &str| {
+            self.var_expr
+                .get(v)
+                .cloned()
+                .unwrap_or_else(|| format!("v_{v}"))
+        };
+        let pos_cs: Vec<String> = pos_vars.iter().map(|v| var_c(v)).collect();
+        let neg_cs: Vec<String> = neg_vars.iter().map(|v| var_c(v)).collect();
+        // 步长必须为正：字面量直接判断，变量加运行时守卫
+        let mut guards: Vec<String> = Vec::new();
+        if let Some(n) = ast_int_lit(&step_expr) {
+            if n <= 0 {
+                return None;
+            }
+        } else {
+            guards.push(format!("(int64_t)({step_c}) > 0"));
+        }
+        for c in &pos_cs {
+            guards.push(format!("(int64_t)({c}) >= 0"));
+        }
+        for c in &neg_cs {
+            guards.push(format!("(int64_t)({c}) > 0"));
+        }
+        // min/max 偏移的 C 表达式（变量偏移按符号给出保守界）
+        let mut min_terms = vec![format!("INT64_C({min_const})")];
+        for c in &neg_cs {
+            min_terms.push(format!("(-(int64_t)({c}))"));
+        }
+        let min_off_c = min_terms.join(" + ");
+        let mut max_terms = vec![format!("INT64_C({max_const})")];
+        for c in &pos_cs {
+            max_terms.push(format!("(int64_t)({c})"));
+        }
+        let max_off_c = max_terms.join(" + ");
+        let min_body = if strict {
+            format!("((int64_t)({bound_c}) + 1)")
+        } else {
+            format!("((int64_t)({bound_c}))")
+        };
+        guards.push(format!("({min_body} + ({min_off_c})) >= 0"));
+        let len_slot = format!("_ll_guard");
+        // 用唯一 id 生成局部名
+        self.block_id += 1;
+        let id = self.block_id;
+        let ll = format!("_ll{id}");
+        let ld = format!("_ld{id}");
+        guards.push(format!(
+            "((int64_t)({idx_slot}) + ({max_off_c})) < (int64_t){ll}"
+        ));
+        let guard = guards.join(" && ");
+
+        // 快路径
+        self.unchecked_vec_idx.push((
+            target.clone(),
+            idx_name.clone(),
+            ld.clone(),
+            elem.clone(),
+            true,
+            false,
+        ));
+        let (pre_c, c_fast) = self.hoist_scope(|cg| cg.cond_string(cond));
+        if !pre_c.is_empty() {
+            self.unchecked_vec_idx.pop();
+            return None;
+        }
+        let fast_sc = format!("_lsc{id}_f");
+        let mut fast = String::new();
+        let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
+        let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+        self.depth += 1;
+        let (lb, brk_id) = self.gen_loop_body(body, true, &fast_sc);
+        fast.push_str(&lb);
+        self.depth -= 1;
+        let _ = writeln!(fast, "{}}}", self.indent());
+        let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        self.unchecked_vec_idx.pop();
+
+        let fallback = self.gen_while_plain(cond, body);
+        let ind = self.indent();
+        let mut out = String::new();
+        let _ = writeln!(out, "{ind}{{");
+        let _ = writeln!(out, "{ind}    int64_t {ll} = (int64_t)(({struct_c}).len);");
+        let _ = writeln!(
+            out,
+            "{ind}    {} *{ld} = ({} *)(({struct_c}).data);",
+            elem.c(),
+            elem.c()
+        );
+        let _ = writeln!(out, "{ind}    if ({guard}) {{");
+        out.push_str(&fast);
+        let _ = writeln!(out, "{ind}    }} else {{");
+        out.push_str(&fallback);
+        let _ = writeln!(out, "{ind}    }}");
+        let _ = writeln!(out, "{ind}}}");
+        let _ = len_slot;
+        Some(out)
     }
 
     /// 简单 `while i < N { v.push(x); i = i + 1; }` 的批量写入快路径。
@@ -31196,6 +33933,7 @@ static void __N___clear(__N__ *m) {
         {
             return None;
         }
+        let dep_i = expr_mentions_path(&args[0], &i_name);
         // 用现有表达式生成路径拿 C 文本（禁止它产生 hoist 语句）
         let (bpre, (bc, _bt)) = self.hoist_scope(|cg| cg.expr(rhs));
         if !bpre.is_empty() {
@@ -31243,52 +33981,779 @@ static void __N___clear(__N__ *m) {
             matches!(&args[0].kind, ExprKind::Path(p) if p.len() == 1 && p[0] == i_name);
         if push_is_i {
             let _ = writeln!(out, "{}int64_t _i0{id} = {i_slot};", ind3);
+            let _ = writeln!(out, "{}int64_t _k{id} = 0;", ind3);
+            let _ = writeln!(out, "{}while (_k{id} < _need{id}) {{", ind3);
             let _ = writeln!(
                 out,
-                "{}for (int64_t _k{id} = 0; _k{id} < _need{id}; _k{id} += 1) {{",
-                ind3
-            );
-            let _ = writeln!(
-                out,
-                "{}if ((_k{id} & 1023) == 0 && lx_gc_mt_load()) lx_gc_safepoint();",
+                "{}int64_t _end{id} = _k{id} + 1024; if (_end{id} > _need{id}) _end{id} = _need{id};",
                 ind4
             );
-            let _ = writeln!(out, "{}_p{id}[_k{id}] = ({et})(_i0{id} + _k{id});", ind4);
             if elem_wb {
                 let _ = writeln!(
                     out,
-                    "{}lx_gc_wb_region((void *)&_p{id}[_k{id}], sizeof({et}));",
+                    "{}for (; _k{id} < _end{id}; _k{id} += 1) {{ _p{id}[_k{id}] = ({et})(_i0{id} + _k{id}); lx_gc_wb_region((void *)&_p{id}[_k{id}], sizeof({et})); }}",
+                    ind4
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{}for (; _k{id} < _end{id}; _k{id} += 1) _p{id}[_k{id}] = ({et})(_i0{id} + _k{id});",
                     ind4
                 );
             }
+            let _ = writeln!(out, "{}if (lx_gc_mt_fast()) lx_gc_safepoint();", ind4);
+            let _ = writeln!(out, "{}}}", ind3);
+            let _ = writeln!(out, "{}{i_slot} = _i0{id} + _need{id};", ind3);
+        } else if dep_i {
+            let _ = writeln!(out, "{}int64_t _i0{id} = {i_slot};", ind3);
+            let _ = writeln!(out, "{}int64_t _k{id} = 0;", ind3);
+            let _ = writeln!(out, "{}while (_k{id} < _need{id}) {{", ind3);
+            let _ = writeln!(
+                out,
+                "{}int64_t _end{id} = _k{id} + 1024; if (_end{id} > _need{id}) _end{id} = _need{id};",
+                ind4
+            );
+            if elem_wb {
+                let _ = writeln!(
+                    out,
+                    "{}for (; _k{id} < _end{id}; _k{id} += 1) {{ {i_slot} = _i0{id} + _k{id}; _p{id}[_k{id}] = ({et})({ax}); lx_gc_wb_region((void *)&_p{id}[_k{id}], sizeof({et})); }}",
+                    ind4
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{}for (; _k{id} < _end{id}; _k{id} += 1) {{ {i_slot} = _i0{id} + _k{id}; _p{id}[_k{id}] = ({et})({ax}); }}",
+                    ind4
+                );
+            }
+            let _ = writeln!(out, "{}if (lx_gc_mt_fast()) lx_gc_safepoint();", ind4);
             let _ = writeln!(out, "{}}}", ind3);
             let _ = writeln!(out, "{}{i_slot} = _i0{id} + _need{id};", ind3);
         } else {
-            let _ = writeln!(out, "{}int64_t _c{id} = 0;", ind3);
-            let _ = writeln!(out, "{}while ({i_slot} {cmp} _lim{id}) {{", ind3);
-            let _ = writeln!(
-                out,
-                "{}if ((_c{id}++ & 1023) == 0 && lx_gc_mt_load()) lx_gc_safepoint();",
-                ind4
-            );
-            let _ = writeln!(out, "{}{et} _x{id} = {ax};", ind4);
-            let _ = writeln!(out, "{}*_p{id} = _x{id};", ind4);
-            if elem_wb {
+            let _ = writeln!(out, "{}{et} _x{id} = {ax};", ind3);
+            let _ = writeln!(out, "{}int64_t _k{id} = 0;", ind3);
+            if !elem_wb && matches!(elem, CTy::U8 | CTy::I8 | CTy::Bool) {
+                let _ = writeln!(out, "{}while (_k{id} < _need{id}) {{", ind3);
                 let _ = writeln!(
                     out,
-                    "{}lx_gc_wb_region((void *)_p{id}, sizeof({et}));",
+                    "{}int64_t _end{id} = _k{id} + 4096; if (_end{id} > _need{id}) _end{id} = _need{id};",
                     ind4
                 );
+                let _ = writeln!(
+                    out,
+                    "{}memset(_p{id} + _k{id}, (int)(unsigned char)_x{id}, (size_t)(_end{id} - _k{id}));",
+                    ind4
+                );
+                let _ = writeln!(out, "{}_k{id} = _end{id};", ind4);
+                let _ = writeln!(out, "{}if (lx_gc_mt_fast()) lx_gc_safepoint();", ind4);
+                let _ = writeln!(out, "{}}}", ind3);
+            } else {
+                let _ = writeln!(out, "{}while (_k{id} < _need{id}) {{", ind3);
+                let _ = writeln!(
+                    out,
+                    "{}int64_t _end{id} = _k{id} + 1024; if (_end{id} > _need{id}) _end{id} = _need{id};",
+                    ind4
+                );
+                if elem_wb {
+                    let _ = writeln!(
+                        out,
+                        "{}for (; _k{id} < _end{id}; _k{id} += 1) {{ *_p{id}++ = _x{id}; lx_gc_wb_region((void *)(_p{id} - 1), sizeof({et})); }}",
+                        ind4
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "{}for (; _k{id} < _end{id}; _k{id} += 1) *_p{id}++ = _x{id};",
+                        ind4
+                    );
+                }
+                let _ = writeln!(out, "{}if (lx_gc_mt_fast()) lx_gc_safepoint();", ind4);
+                let _ = writeln!(out, "{}}}", ind3);
             }
-            let _ = writeln!(out, "{}_p{id} += 1;", ind4);
-            let _ = writeln!(out, "{}{i_slot} = {i_slot} + 1;", ind4);
-            let _ = writeln!(out, "{}}}", ind3);
+            let _ = writeln!(out, "{}{i_slot} = {i_slot} + _need{id};", ind3);
         }
         let _ = writeln!(out, "{}_v{id}.len += _need{id};", ind3);
         let _ = writeln!(out, "{}{v_slot} = _v{id};", ind3);
         let _ = writeln!(out, "{}}}", ind2);
         let _ = writeln!(out, "{}}}", ind);
         Some(out)
+    }
+
+    /// 多向量递减循环（如基数排序的 scatter：`while j >= 0 { ... j = j - 1 }`）
+    /// 的边界检查消除：一次性证明已知仿射下标与 `& mask` 有界局部量的范围；
+    /// 无法证明的访问（如 `tmp[pos]`）保持检查版，其余向量走 unchecked。
+    fn try_gen_vec_desc_multi_while(&mut self, cond: &Expr, body: &Block) -> Option<String> {
+        if self.sm.is_some() {
+            return None;
+        }
+        let ExprKind::Binary { op, lhs, rhs } = &ast_unwrap_group(cond).kind else {
+            return None;
+        };
+        let (var, bound_expr, strict) = match op {
+            BinOp::Ge => (ast_single_path(lhs)?.to_string(), (**rhs).clone(), false),
+            BinOp::Gt => (ast_single_path(lhs)?.to_string(), (**rhs).clone(), true),
+            BinOp::Le => (ast_single_path(rhs)?.to_string(), (**lhs).clone(), false),
+            BinOp::Lt => (ast_single_path(rhs)?.to_string(), (**lhs).clone(), true),
+            _ => return None,
+        };
+        if !expr_pure_scalar_local(&bound_expr) || expr_mentions_path(&bound_expr, &var) {
+            return None;
+        }
+        // 最后一条必须是 `var = var - 1`，且体内部不能再改写 var。
+        let last = body.stmts.last()?;
+        if !stmt_is_scalar_dec1(last, &var) {
+            return None;
+        }
+        let mut trimmed = body.clone();
+        trimmed.stmts.pop();
+        let mut seen = HashSet::new();
+        let mut sc = AscScan {
+            accesses: Vec::new(),
+            inc_counts: HashMap::new(),
+            assigned_scalars: Vec::new(),
+            locals: Vec::new(),
+            bounded_locals: HashMap::new(),
+            allow_skip_checked: true,
+            checked_vecs: Vec::new(),
+            cond_vars: vec![var.clone()],
+            loop_vars: vec![var.clone()],
+        };
+        if !asc_walk_block(&trimmed, &mut seen, &mut sc) {
+            return None;
+        }
+        if sc.accesses.is_empty()
+            || sc.inc_counts.contains_key(&var)
+            || sc.assigned_scalars.iter().any(|x| x == &var)
+        {
+            return None;
+        }
+        // 只处理基础计数器 var 与有界局部量；不处理辅助计数器。
+        for a in &sc.accesses {
+            if a.bound.is_none() && a.base != var {
+                return None;
+            }
+        }
+        let mut vec_names: Vec<String> = Vec::new();
+        for a in &sc.accesses {
+            if sc.locals.iter().any(|l| l == &a.vec) {
+                return None;
+            }
+            if !vec_names.contains(&a.vec) {
+                vec_names.push(a.vec.clone());
+            }
+        }
+        for cv in &sc.checked_vecs {
+            if vec_names.contains(cv) {
+                return None;
+            }
+        }
+        if vec_names.is_empty() {
+            return None;
+        }
+        // 偏移/步长必须是不变量。
+        for a in &sc.accesses {
+            let mut vars = Vec::new();
+            if let Some(st) = &a.stride {
+                ast_collect_scalar_paths(st, &mut vars);
+            }
+            for (_, o) in &a.offsets {
+                ast_collect_scalar_paths(o, &mut vars);
+            }
+            for v in vars {
+                if v == a.base
+                    || sc.inc_counts.contains_key(&v)
+                    || sc.assigned_scalars.iter().any(|x| x == &v)
+                    || sc.locals.iter().any(|l| l == &v)
+                    || !self.env.contains_key(&v)
+                {
+                    return None;
+                }
+            }
+        }
+        // 上界表达式里的变量也必须是循环不变量。
+        let mut bvars = Vec::new();
+        ast_collect_scalar_paths(&bound_expr, &mut bvars);
+        for v in &bvars {
+            if sc.inc_counts.contains_key(v)
+                || sc.assigned_scalars.iter().any(|x| x == v)
+                || sc.locals.iter().any(|l| l == v)
+                || !self.env.contains_key(v)
+            {
+                return None;
+            }
+        }
+        let (pre_b, (bound_c, _)) = self.hoist_scope(|cg| cg.expr(&bound_expr));
+        if !pre_b.is_empty() {
+            return None;
+        }
+        let (pre_c, c_fast) = self.hoist_scope(|cg| cg.cond_string(cond));
+        if !pre_c.is_empty() {
+            return None;
+        }
+        struct AInfo {
+            name: String,
+            elem: CTy,
+            struct_c: String,
+            ll: String,
+            ld: String,
+        }
+        let mut infos: Vec<AInfo> = Vec::new();
+        for vn in &vec_names {
+            let vty = self.env.get(vn)?.clone();
+            let (elem, by_ref) = match &vty {
+                CTy::Vec(e) => ((**e).clone(), false),
+                CTy::Ref(inner, _) => match &**inner {
+                    CTy::Vec(e) => ((**e).clone(), true),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if !(panic_free_scalar(&elem) || matches!(elem, CTy::Str)) {
+                return None;
+            }
+            let base_c = self.var_expr.get(vn).cloned().unwrap_or(format!("v_{vn}"));
+            let struct_c = if by_ref {
+                format!("(*{base_c})")
+            } else {
+                base_c.clone()
+            };
+            self.block_id += 1;
+            let id = self.block_id;
+            infos.push(AInfo {
+                name: vn.clone(),
+                elem,
+                struct_c,
+                ll: format!("_ll{id}"),
+                ld: format!("_ld{id}"),
+            });
+        }
+        let var_slot = self.var_slot_c(&var);
+        let min_base = if strict {
+            format!("((int64_t)({bound_c}) + 1)")
+        } else {
+            format!("((int64_t)({bound_c}))")
+        };
+        let max_base = format!("((int64_t)({var_slot}))");
+        let mut guards: Vec<String> = Vec::new();
+        let push_guard = |g: String, guards: &mut Vec<String>| {
+            if !guards.contains(&g) {
+                guards.push(g);
+            }
+        };
+        for a in &sc.accesses {
+            let info = infos.iter().find(|i| i.name == a.vec)?;
+            if let Some(mx) = a.bound {
+                push_guard(
+                    format!("INT64_C({mx}) < (int64_t)({})", info.ll),
+                    &mut guards,
+                );
+                continue;
+            }
+            let stride_c = match &a.stride {
+                None => "INT64_C(1)".to_string(),
+                Some(st) => {
+                    if let Some(n) = ast_int_lit(st) {
+                        if n <= 0 {
+                            return None;
+                        }
+                        format!("INT64_C({n})")
+                    } else {
+                        let (pre_s, (sc_s, _)) = self.hoist_scope(|cg| cg.expr(st));
+                        if !pre_s.is_empty() {
+                            return None;
+                        }
+                        push_guard(format!("((int64_t)({sc_s})) > 0"), &mut guards);
+                        format!("((int64_t)({sc_s}))")
+                    }
+                }
+            };
+            let off_c = if a.offsets.is_empty() {
+                "INT64_C(0)".to_string()
+            } else {
+                let mut parts = Vec::new();
+                for (neg, term) in &a.offsets {
+                    let (pre_o, (tc, _)) = self.hoist_scope(|cg| cg.expr(term));
+                    if !pre_o.is_empty() {
+                        return None;
+                    }
+                    if *neg {
+                        parts.push(format!("-((int64_t)({tc}))"));
+                    } else {
+                        parts.push(format!("((int64_t)({tc}))"));
+                    }
+                }
+                format!("({})", parts.join(" + "))
+            };
+            let min_c = format!("(({stride_c}) * ({min_base}) + ({off_c}))");
+            let max_c = format!("(({stride_c}) * ({max_base}) + ({off_c}))");
+            push_guard(format!("({min_c}) >= 0"), &mut guards);
+            push_guard(format!("({max_c}) < (int64_t)({})", info.ll), &mut guards);
+        }
+        let guard = if guards.is_empty() {
+            "1".to_string()
+        } else {
+            guards.join(" && ")
+        };
+        for info in &infos {
+            self.unchecked_vec_idx.push((
+                info.name.clone(),
+                String::new(),
+                info.ld.clone(),
+                info.elem.clone(),
+                true,
+                true,
+            ));
+        }
+        let fast_sc = format!("_lsc{}_d", self.block_id);
+        let mut fast = String::new();
+        let iters_guard = format!("((({max_base}) - ({min_base}) + 1) < 1024)");
+        let _ = writeln!(fast, "{}if ({iters_guard}) {{", self.indent());
+        self.depth += 1;
+        let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+        self.depth += 1;
+        let (lb, brk_id) = self.gen_loop_body(body, true, "");
+        self.depth -= 1;
+        fast.push_str(&lb);
+        let _ = writeln!(fast, "{}}}", self.indent());
+        let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk_id);
+        self.depth -= 1;
+        let _ = writeln!(fast, "{}}} else {{", self.indent());
+        self.depth += 1;
+        let _ = writeln!(fast, "{}int64_t {fast_sc} = 1024;", self.indent());
+        let _ = writeln!(fast, "{}while {} {{", self.indent(), c_fast);
+        self.depth += 1;
+        let (lb2, brk2) = self.gen_loop_body(body, true, &fast_sc);
+        self.depth -= 1;
+        fast.push_str(&lb2);
+        let _ = writeln!(fast, "{}}}", self.indent());
+        let _ = writeln!(fast, "{}lx_brk_{}: ;", self.indent(), brk2);
+        self.depth -= 1;
+        let _ = writeln!(fast, "{}}}", self.indent());
+        for _ in &infos {
+            self.unchecked_vec_idx.pop();
+        }
+        let fallback = self.gen_while_plain(cond, body);
+        let ind = self.indent();
+        let mut out = String::new();
+        let _ = writeln!(out, "{ind}{{");
+        for info in &infos {
+            let _ = writeln!(
+                out,
+                "{ind}    int64_t {} = (int64_t)(({}).len);",
+                info.ll, info.struct_c
+            );
+        }
+        let _ = writeln!(out, "{ind}    if ({guard}) {{");
+        for info in &infos {
+            let _ = writeln!(
+                out,
+                "{ind}        {} *restrict {} = ({} *)(({}).data);",
+                info.elem.c(),
+                info.ld,
+                info.elem.c(),
+                info.struct_c
+            );
+        }
+        out.push_str(&fast);
+        let _ = writeln!(out, "{ind}    }} else {{");
+        out.push_str(&fallback);
+        let _ = writeln!(out, "{ind}    }}");
+        let _ = writeln!(out, "{ind}}}");
+        Some(out)
+    }
+
+    /// 简单向量下标 `while j <= n { v[j] = ...; j = j + step }` 的版本化：
+    /// 先提升 `v.data`/`v.len`，在循环入口用一次 guard 证明整个循环的 j 都在
+    /// `v.len` 内，快速路径去掉每次下标的边界检查；guard 不成立时回落到原
+    /// 来的带检查循环（panic 边界语义不变）。
+    fn try_gen_vec_index_while(&mut self, cond: &Expr, body: &Block) -> Option<String> {
+        let ExprKind::Binary { op, lhs, rhs } = &ast_unwrap_group(cond).kind else {
+            return None;
+        };
+        let (bound_cmp, limit) = if matches!(op, BinOp::Le | BinOp::Lt)
+            && ast_single_path(lhs).is_some()
+            && ast_single_path(rhs).is_some()
+        {
+            let idx = ast_single_path(lhs)?;
+            // 先只认单段局部变量下标
+            if self.env.get(idx).is_none() {
+                return None;
+            }
+            (*op, rhs.as_ref())
+        } else if matches!(op, BinOp::Ge | BinOp::Gt)
+            && ast_single_path(lhs).is_some()
+            && ast_single_path(rhs).is_some()
+        {
+            let idx = ast_single_path(rhs)?;
+            if self.env.get(idx).is_none() {
+                return None;
+            }
+            (
+                if matches!(op, BinOp::Ge) {
+                    BinOp::Le
+                } else {
+                    BinOp::Lt
+                },
+                lhs.as_ref(),
+            )
+        } else {
+            return None;
+        };
+        let idx_name = ast_single_path(if matches!(op, BinOp::Le | BinOp::Lt) {
+            lhs
+        } else {
+            rhs
+        })?
+        .to_string();
+        if ast_single_path(limit) == Some(idx_name.as_str())
+            || !expr_pure_scalar_local(limit)
+            || expr_mentions_path(limit, &idx_name)
+        {
+            return None;
+        }
+        let idx_ty = self.env.get(&idx_name).cloned()?;
+        if !matches!(
+            idx_ty,
+            CTy::I8
+                | CTy::I16
+                | CTy::I32
+                | CTy::I64
+                | CTy::Isize
+                | CTy::U8
+                | CTy::U16
+                | CTy::U32
+                | CTy::U64
+                | CTy::Usize
+        ) {
+            return None;
+        }
+        if self.captured_now.contains(&idx_name) || self.var_cell.contains_key(&idx_name) {
+            return None;
+        }
+        // 从 body 里找唯一的 `j = j + step` / `j += step`，并检查 Vec 只以 v[j] 出现
+        let mut scan = IndexLoopBodyScan {
+            inc_step: None,
+            assigned: Vec::new(),
+            used: Vec::new(),
+        };
+        // 先找出被 j 下标的 Vec 基址（要求恰好一个、且为简单局部路径）
+        fn find_index_vec(e: &Expr, idx: &str, out: &mut Vec<String>) -> bool {
+            match &ast_unwrap_group(e).kind {
+                ExprKind::Index { base, index } => {
+                    if let Some(bn) = ast_single_path(base) {
+                        if ast_single_path(index) == Some(idx) {
+                            if !out.iter().any(|x| x == bn) {
+                                out.push(bn.to_string());
+                            }
+                            return true;
+                        }
+                    }
+                    find_index_vec(base, idx, out) && find_index_vec(index, idx, out)
+                }
+                ExprKind::Unary { expr, .. } => find_index_vec(expr, idx, out),
+                ExprKind::Binary { lhs, rhs, .. } => {
+                    find_index_vec(lhs, idx, out) && find_index_vec(rhs, idx, out)
+                }
+                ExprKind::Cast { expr, .. } => find_index_vec(expr, idx, out),
+                ExprKind::Group(inner) => find_index_vec(inner, idx, out),
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_,
+                } => {
+                    if !find_index_vec(cond, idx, out) {
+                        return false;
+                    }
+                    for st in &then_block.stmts {
+                        if !find_index_vec_stmt(st, idx, out) {
+                            return false;
+                        }
+                    }
+                    match else_ {
+                        Some(e2) => find_index_vec(e2, idx, out),
+                        None => true,
+                    }
+                }
+                ExprKind::Block(b) => b.stmts.iter().all(|st| find_index_vec_stmt(st, idx, out)),
+                _ => true,
+            }
+        }
+        fn find_index_vec_stmt(st: &Stmt, idx: &str, out: &mut Vec<String>) -> bool {
+            match &st.kind {
+                StmtKind::Let { init, .. } => find_index_vec(init, idx, out),
+                StmtKind::Assign { place, value, .. } => {
+                    find_index_vec(place, idx, out) && find_index_vec(value, idx, out)
+                }
+                StmtKind::Expr { expr, .. } => find_index_vec(expr, idx, out),
+                StmtKind::Return(Some(e)) | StmtKind::Break(Some(e)) => find_index_vec(e, idx, out),
+                StmtKind::Return(None)
+                | StmtKind::Break(None)
+                | StmtKind::Continue
+                | StmtKind::Defer(_)
+                | StmtKind::ErrDefer(_) => true,
+                StmtKind::While { .. } | StmtKind::Loop(_) | StmtKind::For { .. } => false,
+            }
+        }
+        let mut vecs: Vec<String> = Vec::new();
+        if !body
+            .stmts
+            .iter()
+            .all(|st| find_index_vec_stmt(st, &idx_name, &mut vecs))
+            || vecs.len() != 1
+        {
+            return None;
+        }
+        // 条件里若也出现 Vec 下标，不允许（只处理循环体单 Vec 的简单形态）
+        if expr_has_index(cond) {
+            return None;
+        }
+        let vec_name = vecs[0].clone();
+        if vec_name == idx_name || self.captured_now.contains(&vec_name) {
+            return None;
+        }
+        if !scan_index_loop_block(body, &vec_name, &idx_name, &mut scan) {
+            return None;
+        }
+        let step = scan.inc_step.clone()?;
+        if !expr_pure_scalar_local(&step) || expr_mentions_path(&step, &vec_name) {
+            return None;
+        }
+        let mut boundary_vars = Vec::new();
+        ast_collect_scalar_paths(limit, &mut boundary_vars);
+        ast_collect_scalar_paths(&step, &mut boundary_vars);
+        if boundary_vars
+            .iter()
+            .any(|v| v == &vec_name || v == &idx_name)
+        {
+            return None;
+        }
+        for v in &boundary_vars {
+            if scan.assigned.iter().any(|x| x == v) || scan.used.iter().any(|x| x == v) {
+                return None;
+            }
+        }
+        let v_ty = self.env.get(&vec_name).cloned()?;
+        let (by_ref, elem) = match &v_ty {
+            CTy::Vec(e) => (false, (**e).clone()),
+            CTy::Ref(inner, _) => match inner.as_ref() {
+                CTy::Vec(e) => (true, (**e).clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !(panic_free_scalar(&elem) || matches!(elem, CTy::Str)) {
+            return None;
+        }
+        let simple_slot = |cg: &Self, name: &str| -> Option<String> {
+            if cg.captured_now.contains(name) || cg.var_cell.contains_key(name) {
+                return None;
+            }
+            match cg.var_expr.get(name) {
+                Some(e) if e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                    Some(e.clone())
+                }
+                Some(_) => None,
+                None => Some(format!("v_{name}")),
+            }
+        };
+        let idx_slot = simple_slot(self, &idx_name)?;
+        let v_slot = simple_slot(self, &vec_name)?;
+        let struct_expr = if by_ref {
+            format!("(*{v_slot})")
+        } else {
+            v_slot.clone()
+        };
+        let (cpre, cond_c) = self.hoist_scope(|cg| cg.cond_string(cond));
+        if !cpre.is_empty() {
+            return None;
+        }
+        let (lpre, (limit_c, _)) = self.hoist_scope(|cg| cg.expr(limit));
+        if !lpre.is_empty() {
+            return None;
+        }
+        let (spre, (step_c, _)) = self.hoist_scope(|cg| cg.expr(&step));
+        if !spre.is_empty() {
+            return None;
+        }
+        self.block_id += 1;
+        let id = self.block_id;
+        let ind = self.indent();
+        let ind2 = format!("{}    ", ind);
+        let ind3 = format!("{}        ", ind);
+        let et = elem.c();
+        let guard = match bound_cmp {
+            BinOp::Le => format!(
+                "((int64_t)({idx_slot}) >= 0 && (int64_t)({step_c}) > 0 && (uint64_t)(int64_t)({limit_c}) < (uint64_t)(int64_t)(_ll{id}))"
+            ),
+            BinOp::Lt => format!(
+                "((int64_t)({idx_slot}) >= 0 && (int64_t)({step_c}) > 0 && (uint64_t)(int64_t)({limit_c}) <= (uint64_t)(int64_t)(_ll{id}))"
+            ),
+            _ => return None,
+        };
+        let mut out = String::new();
+        let _ = writeln!(out, "{}{{", ind);
+        let _ = writeln!(
+            out,
+            "{}int64_t _ll{id} = (int64_t)({struct_expr}).len;",
+            ind2
+        );
+        let _ = writeln!(out, "{}if ({guard}) {{", ind2);
+        let _ = writeln!(
+            out,
+            "{}{et} *restrict _ld{id} = ({et} *)({struct_expr}).data;",
+            ind3
+        );
+        let unit_step = matches!(
+            &ast_unwrap_group(&step).kind,
+            ExprKind::Int { raw, .. }
+                if raw.replace('_', "").parse::<i64>().ok() == Some(1)
+        );
+        let chunkable = unit_step
+            && !body.stmts.is_empty()
+            && body
+                .stmts
+                .last()
+                .map_or(false, |st| stmt_is_idx_increment(st, &idx_name))
+            && !body.stmts.iter().any(stmt_has_loop_exit)
+            && block_non_idx_assigns_are_chunk_safe(body, &idx_name, &vec_name);
+        if chunkable {
+            self.chunk_loop_used = true;
+            // 分块快路径：循环体只做标量运算/只读 Vec 下标访问，不含调用与分配；
+            // 去掉循环体里的每轮安全点检查，改为每 1024 轮在外层分块边界检查一次，
+            // 内层 for 循环形态与 Rust/LLVM 一致，便于 clang 自动向量化（如筛法计数）
+            // 或消除逐轮计数开销（如字节校验和）。
+            let hi = if matches!(bound_cmp, BinOp::Le) {
+                format!("((int64_t)({limit_c}) + 1)")
+            } else {
+                format!("((int64_t)({limit_c}))")
+            };
+            let _ = writeln!(out, "{}int64_t _hi{id} = {hi};", ind3);
+            let _ = writeln!(out, "{}while {cond_c} {{", ind3);
+            let ind4 = format!("{}    ", ind3);
+            let _ = writeln!(
+                out,
+                "{}int64_t _ce{id} = (int64_t)({idx_slot}) + 1024; if (_ce{id} > _hi{id}) _ce{id} = _hi{id};",
+                ind4
+            );
+            let _ = writeln!(
+                out,
+                "{}for (; (int64_t)({idx_slot}) < _ce{id}; {idx_slot} += 1) {{",
+                ind4
+            );
+            let mut trimmed = body.clone();
+            trimmed.stmts.pop();
+            self.depth += 1;
+            self.unchecked_vec_idx.push((
+                vec_name.clone(),
+                idx_name.clone(),
+                format!("_ld{id}"),
+                elem.clone(),
+                false,
+                false,
+            ));
+            let (lb, brk_id) = self.gen_loop_body(&trimmed, true, "");
+            self.unchecked_vec_idx.pop();
+            self.depth -= 1;
+            out.push_str(&lb);
+            let _ = writeln!(out, "{}}}", ind4);
+            let _ = writeln!(out, "{}lx_brk_{}: ;", ind4, brk_id);
+            let _ = writeln!(out, "{}if (lx_gc_mt_fast()) lx_gc_safepoint();", ind4);
+            let _ = writeln!(out, "{}}}", ind3);
+        } else {
+            let scf = format!("_lsc{id}_f");
+            let _ = writeln!(out, "{}int64_t {scf} = 1024;", ind3);
+            let _ = writeln!(out, "{}while {cond_c} {{", ind3);
+            self.depth += 1;
+            self.unchecked_vec_idx.push((
+                vec_name.clone(),
+                idx_name.clone(),
+                format!("_ld{id}"),
+                elem.clone(),
+                false,
+                false,
+            ));
+            let (lb, brk_id) = self.gen_loop_body(body, true, &scf);
+            self.unchecked_vec_idx.pop();
+            self.depth -= 1;
+            out.push_str(&lb);
+            let _ = writeln!(out, "{}}}", ind3);
+            let _ = writeln!(out, "{}lx_brk_{}: ;", ind3, brk_id);
+        }
+        let _ = writeln!(out, "{}}} else {{", ind2);
+        let scs = format!("_lsc{id}_s");
+        let _ = writeln!(out, "{}int64_t {scs} = 1024;", ind3);
+        let _ = writeln!(out, "{}while {cond_c} {{", ind3);
+        self.depth += 1;
+        let (lb2, brk_id2) = self.gen_loop_body(body, true, &scs);
+        self.depth -= 1;
+        out.push_str(&lb2);
+        let _ = writeln!(out, "{}}}", ind3);
+        let _ = writeln!(out, "{}lx_brk_{}: ;", ind3, brk_id2);
+        let _ = writeln!(out, "{}}}", ind2);
+        let _ = writeln!(out, "{}}}", ind);
+        Some(out)
+    }
+
+    /// 普通 while 循环的 Vec 访问提升：扫描条件与循环体，挑出只以 `v[...]`
+    /// 形态出现、循环内没有方法调用/重绑的 Vec，把 data/len 提到循环前，
+    /// 循环内下标改用局部 len 检查 + 局部 data 指针（语义与原检查一致）。
+    fn push_loop_vec_hoists(&mut self, cond: &Expr, body: &Block, out: &mut String) -> usize {
+        let mut scan = VecHoistScan {
+            index_bases: Vec::new(),
+            bad: Vec::new(),
+        };
+        if !hoist_scan_expr(cond, &mut scan) || !hoist_scan_block(body, &mut scan) {
+            return 0;
+        }
+        let mut pops = 0usize;
+        let names = scan.index_bases.clone();
+        for name in names {
+            if scan.bad.iter().any(|x| x == &name)
+                || scan.index_bases.iter().filter(|x| **x == name).count() == 0
+            {
+                continue;
+            }
+            if self.captured_now.contains(&name) || self.var_cell.contains_key(&name) {
+                continue;
+            }
+            let ty = match self.env.get(&name).cloned() {
+                Some(t) => t,
+                None => continue,
+            };
+            let (by_ref, elem) = match &ty {
+                CTy::Vec(e) => (false, (**e).clone()),
+                CTy::Ref(inner, _) => match inner.as_ref() {
+                    CTy::Vec(e) => (true, (**e).clone()),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if !(panic_free_scalar(&elem) || matches!(elem, CTy::Str)) {
+                continue;
+            }
+            let base_c = match self.var_expr.get(&name) {
+                Some(e) if e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => e.clone(),
+                Some(_) => continue,
+                None => format!("v_{name}"),
+            };
+            let struct_expr = if by_ref {
+                format!("(*{base_c})")
+            } else {
+                base_c
+            };
+            self.block_id += 1;
+            let id = self.block_id;
+            let ind = self.indent();
+            let ll = format!("_llh{id}");
+            let ld = format!("_ldh{id}");
+            let et = elem.c();
+            let _ = writeln!(out, "{ind}int64_t {ll} = (int64_t)({struct_expr}).len;");
+            let _ = writeln!(out, "{ind}{et} *{ld} = ({et} *)({struct_expr}).data;");
+            self.hoisted_vec_idx
+                .push((name.clone(), ld, ll, elem.clone()));
+            pops += 1;
+        }
+        pops
     }
 
     fn gen_stmt_let(&mut self, st: &Stmt) -> String {
@@ -31680,6 +35145,8 @@ static void __N___clear(__N__ *m) {
         if index_pat.is_some() {
             let _ = writeln!(s, "{}int64_t {idx} = 0;", self.indent());
         }
+        let sc = format!("_lsc{id}");
+        let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
         let _ = writeln!(s, "{}for (;;) {{", self.indent());
         let _ = writeln!(
             s,
@@ -31702,7 +35169,7 @@ static void __N___clear(__N__ *m) {
             return false;
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, false);
+        let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -31765,6 +35232,8 @@ static void __N___clear(__N__ *m) {
             self.block_id += 1;
             let ptr = format!("__a{}", self.block_id);
             let idx = format!("__i{}", self.block_id);
+            let sc = format!("_lsc{}", self.block_id);
+            let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
             self.block_id += 1;
             let (b, _) = self.expr(iter);
             let _ = writeln!(s, "{}{} *{} = ({});", self.indent(), elem.c(), ptr, b);
@@ -31792,7 +35261,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body, false);
+            let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -31844,6 +35313,8 @@ static void __N___clear(__N__ *m) {
             } else {
                 self.ensure_slice(&elem)
             };
+            let sc = format!("_lsc{id}");
+            let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
             let _ = writeln!(s, "{}{} {} = {};", self.indent(), tname, tmp, b);
             if owned {
                 self.gc_root(&mut s, &seq_ty, &tmp);
@@ -31873,7 +35344,7 @@ static void __N___clear(__N__ *m) {
                 return s;
             }
             self.depth += 1;
-            let (lb, brk_id) = self.gen_loop_body(body, false);
+            let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
             s.push_str(&lb);
             self.depth -= 1;
             let _ = writeln!(s, "{}}}", self.indent());
@@ -31982,6 +35453,9 @@ static void __N___clear(__N__ *m) {
         } else {
             String::new()
         };
+        self.block_id += 1;
+        let sc = format!("_lsc{}", self.block_id);
+        let _ = writeln!(s, "{}int64_t {sc} = 1024;", self.indent());
         let _ = writeln!(
             s,
             "{}for ({}{} = {}; {}; {} += 1) {{",
@@ -32004,7 +35478,7 @@ static void __N___clear(__N__ *m) {
             self.bind_captured(&mut s, &indent, &name, &it, &loop_var);
         }
         self.depth += 1;
-        let (lb, brk_id) = self.gen_loop_body(body, false);
+        let (lb, brk_id) = self.gen_loop_body(body, false, &sc);
         s.push_str(&lb);
         self.depth -= 1;
         let _ = writeln!(s, "{}}}", self.indent());
@@ -32075,6 +35549,13 @@ static void __N___clear(__N__ *m) {
         }
         let _ = writeln!(s, "if {} {{", c);
         self.depth += 1;
+        if let Some(chk) = &self.branch_trap_check {
+            let _ = writeln!(
+                s,
+                "{}if (__builtin_expect(({chk}), 0)) __builtin_trap();",
+                self.indent()
+            );
+        }
         s.push_str(&self.gen_stmt_block(then_block));
         self.depth -= 1;
         match else_ {
@@ -32120,6 +35601,13 @@ static void __N___clear(__N__ *m) {
             }) => {
                 let _ = writeln!(s, "{}}} else {{", self.indent());
                 self.depth += 1;
+                if let Some(chk) = &self.branch_trap_check {
+                    let _ = writeln!(
+                        s,
+                        "{}if (__builtin_expect(({chk}), 0)) __builtin_trap();",
+                        self.indent()
+                    );
+                }
                 s.push_str(&self.gen_stmt_block(b));
                 self.depth -= 1;
                 let _ = writeln!(s, "{}}}", self.indent());
@@ -32340,7 +35828,7 @@ static void __N___clear(__N__ *m) {
                 (self.gen_block(b), tail)
             }
         };
-        let one_frame = !self.fn_frame.cases.is_empty();
+        let one_frame = !self.fn_frame.cases.is_empty() && !self.fn_frame.no_unwind;
         if !one_frame {
             self.reset_param_slots(&param_info);
         }
@@ -36718,6 +40206,43 @@ static void __N___clear(__N__ *m) {
         let ExprKind::Index { base, index } = &e.kind else {
             return ("0".into(), None);
         };
+        // 简单索引循环快速路径：v[j] 已由循环入口 guard 证明全程在界内，
+        // 直接用提升后的 data 指针访问，省掉每次下标的结构体拷贝与边界检查。
+        if let Some(bn) = ast_single_path(base) {
+            if let Some((_, in_, dp, elem, allow_off, loose)) = self
+                .unchecked_vec_idx
+                .iter()
+                .rev()
+                .cloned()
+                .find(|(v, _, _, _, _, _)| v == bn)
+            {
+                let exact = ast_single_path(index) == Some(in_.as_str());
+                let offset_ok = allow_off && (in_.is_empty() || idx_offset_matches(index, &in_));
+                if exact || loose || offset_ok {
+                    let (idx_c, _) = self.expr(index);
+                    // 直接下标访问，避免语句表达式阻断 C 编译器的循环向量化分析。
+                    return (format!("(({dp})[(int64_t)({idx_c})])"), Some(elem));
+                }
+            }
+        }
+        if let Some(bn) = ast_single_path(base) {
+            if let Some((_, dp, ll, elem)) = self
+                .hoisted_vec_idx
+                .iter()
+                .rev()
+                .cloned()
+                .find(|(v, _, _, _)| v == bn)
+            {
+                let (idx_c, _) = self.expr(index);
+                let et = elem.c();
+                return (
+                    format!(
+                        "(*( __extension__ ({{ int64_t _hvi = (int64_t)({idx_c}); if (__builtin_expect((uint64_t)_hvi >= (uint64_t)({ll}), 0)) {{ fprintf(stderr, \"panic: vec index out of bounds\\n\"); exit(1); }} &(({et} *)({dp}))[_hvi]; }}) ))"
+                    ),
+                    Some(elem),
+                );
+            }
+        }
         let (b, bt) = self.expr(base);
         // `&self` 收到的下标基址是指针（容器 impl 的指针接收者、`&v[i]` 之类），
         // 先解一层引用，下面的分支才认得它是数组/切片/Vec/str
@@ -48110,8 +51635,8 @@ b"""
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
             c.contains("static const size_t lx_gc_big_sizes[]")
-                && c.contains("32768 }")
-                && c.contains("#define LX_GC_BIG_MAX ((size_t)32 * 1024)"),
+                && c.contains("65536, 131072 }")
+                && c.contains("#define LX_GC_BIG_MAX ((size_t)128 * 1024)"),
             "缺少中对象档位表或大对象阈值"
         );
         // 档位表下限段不能直接按 4KiB 取整，否则 600B 的对象会浪费 6 倍
@@ -48121,7 +51646,7 @@ b"""
         );
         // 4KiB 以上一律整页
         assert!(
-            c.contains("4096, 6144, 8192, 12288, 16384, 24576, 32768"),
+            c.contains("4096, 6144, 8192, 12288, 16384, 24576, 32768,\n                                          65536, 131072"),
             "4KiB 以上没有按整页分档"
         );
         // 分配与清扫两侧都要走档位（只做一侧等于内存泄漏或按错尺寸复用）
@@ -48436,7 +51961,7 @@ fn main() {
         );
         // 多线程开关：第二个线程注册才置位，单线程保持无锁快路径
         assert!(
-            c.contains("__atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE);")
+            c.contains("__atomic_store_n(&lx_gc_mt, 1, __ATOMIC_RELEASE); lx_gc_mt_hint = 1;")
                 && c.contains("static void lx_gc_lock(void) { if (lx_gc_mt_load()) pthread_mutex_lock(&lx_gc_alloc_mtx); }"),
             "缺少 lx_gc_mt 快路径开关"
         );
@@ -48444,7 +51969,8 @@ fn main() {
         // 等 parked + 执行器安全阻塞到齐才开始扫；mutator 在每次 GC 操作
         // 的出口响应请求（写完缓冲再停车，杜绝 alloc→keep 空窗被收）。
         assert!(
-            c.contains("__attribute__((noinline)) lx_gc_safepoint(void)"),
+            c.contains("LX_SAFEPOINT_ATTR lx_gc_safepoint(void)")
+                && c.contains("#define LX_SAFEPOINT_ATTR"),
             "缺少安全点函数"
         );
         assert!(
@@ -49406,6 +52932,10 @@ fn main() {
             c.contains("lx_str v_s = __extension__"),
             "str 的 black_box 返回类型不对：{c}"
         );
+        assert!(
+            c.contains("__asm__ __volatile__(\"\" ::: \"memory\")"),
+            "black_box 缺少内存屏障（只靠 volatile 指针值挡不住指向内存的写入被 DCE）：{c}"
+        );
     }
 
     #[test]
@@ -49664,11 +53194,30 @@ fn main() {
                 && c.contains("h = lx_gc_find_containing(w)"),
             "缺少对象起点二分索引"
         );
-        let mark_at = c.find("lx_gc_mark_all();").unwrap_or(0);
-        let build_at = c.find("lx_gc_build_starts();").unwrap_or(usize::MAX);
+        let find_at = c
+            .find("static lx_gc_hdr *lx_gc_find_containing(void *w)")
+            .unwrap_or(usize::MAX);
+        let lazy_build = c
+            .find("static int lx_gc_starts_ready;")
+            .unwrap_or(usize::MAX);
+        let collect_at = c
+            .find("static void lx_gc_collect_locked(void)")
+            .unwrap_or(usize::MAX);
+        let mark_at = if collect_at == usize::MAX {
+            0
+        } else {
+            c[collect_at..]
+                .find("lx_gc_mark_all();")
+                .map(|i| collect_at + i)
+                .unwrap_or(0)
+        };
         assert!(
-            mark_at != 0 && build_at < mark_at,
-            "索引没有在 marking 之前重建：build={build_at} mark={mark_at}"
+            mark_at != 0 && lazy_build < mark_at && find_at < mark_at,
+            "起点索引应在 find_containing 内按需构建：lazy={lazy_build} find={find_at} mark={mark_at}"
+        );
+        assert!(
+            collect_at != usize::MAX && !c[collect_at..mark_at].contains("lx_gc_build_starts();"),
+            "回收入口不应再无条件重建起点索引"
         );
         assert!(
             c.contains("#define LX_GC_THRESHOLD 262144")

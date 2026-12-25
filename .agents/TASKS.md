@@ -92,6 +92,9 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| AGENTS.md 新增规则：疑难问题解决、踩坑与优化经验必须记录到 `docs/pitfalls/`（触发条件、写法、索引、提交与看板要求） | doubao-agent | `docs/agents-pitfalls-rule` | 12-25 | `4ed5933` |
+| 新增 `docs/pitfalls/` 踩坑与优化记录目录，记录 benchmark 相对 Rust 10% 的根因、优化与失败尝试（含目录 README 与写法约定，`docs/README.md` 索引入口） | doubao-agent | `docs/pitfalls-benchmark` | 12-25 | `82e50b2` |
+| benchmark 24 项相对 Rust ≤10%（循环安全点倒计数/分块快路径/加法归约、clang unroll+对齐、noinline 防内联寄存器退化；合入 main 分代 GC 后补 `lx_gc_wb_buf`、标量 Map 免写屏障、默认 nursery 1MiB；bench-compare 24 项全部 ≤+10%，最大 json/parse +8.9%） | doubao-agent | `perf/bench-rust-10pct` | 12-24 | `d312754` |
 | 标准库集合边角补齐（`Map::from_entries`/`get_key_value`/`entry` + `or_insert`/`or_insert_with`/`and_modify` 与内建句柄 `MapEntry<K, V>`；`Set::is_superset`/`symmetric_difference`；`Vec::split_off`/`splice`/`partition`/`resize`；新增 `collections_edges.lx` + `collections.rs` 回归、`examples/std/collections_edges.lx`、教程 §8.9.2/§8.10.1/§8.16） | wangmingfa | `feat/std-collections` | 12-24 | `4e01765` |
 | 标准库 `core/xml.lx` 解析与序列化：`parse`/`serialize`/`escape_xml`/`unescape_xml` + `XmlNode.text()`；注册进 CORE_BASE；新增 xml_core.lx + core_std 20 项断言、examples/std/xml.lx、22.reference.md 同步 | WorkBuddy | `feat/std-xml` | 12-24 | `feat/std-xml`（已合入 main） |
 | 标准库 `core/fmt.lx`（简易格式化：`fmt_fixed`/`fmt_ns`/`pad_left`/`pad_right`/`json_quote`，替换 bench.lx 手写实现） | WorkBuddy | `feat/std-fmt` | 12-24 | `9069207` |

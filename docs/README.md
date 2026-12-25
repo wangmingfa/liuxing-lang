@@ -15,3 +15,11 @@
 - [流星语言资源、异步与并发设计规范-v1.1.md](design/流星语言资源、异步与并发设计规范-v1.1.md)：资源管理、异步与并发专题
 
 设计文档里的代码块是**规范示意**，片段之间依赖前文定义，不保证独立可编译，因此不纳入 `--verify-output`。
+
+## `pitfalls/` —— 踩坑与优化记录
+
+记录真实踩过的坑、性能优化手段、失败尝试和验证方法；与 `design/` 的设计决策、`tutorial/` 的教学内容分开。入口 [pitfalls/README.md](pitfalls/README.md)。
+
+- [benchmark性能优化-v1.md](pitfalls/benchmark性能优化-v1.md)：24 项四语 benchmark 相对 Rust 压到 10% 以内的根因、优化与失败尝试。
+
+`pitfalls/` 是实践记录，代码片段仅用于说明，不纳入教程/设计稿的 `--verify-output` 门禁。

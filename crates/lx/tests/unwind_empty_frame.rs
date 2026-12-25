@@ -309,7 +309,8 @@ fn bench_hot_paths_emit_c_fast_paths() {
         "GC 单线程分配快路径缺失（会退回到每次 safepoint/加锁）"
     );
     let loop_start = c
-        .find("for (int64_t _k")
+        .find("for (; _k")
+        .or_else(|| c.find("for (int64_t _k"))
         .expect("找不到基准热循环（向量化 push 循环）");
     let loop_end = c[loop_start..]
         .find("v_xs = _v")

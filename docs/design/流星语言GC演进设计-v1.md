@@ -29,7 +29,7 @@
 | 根生命周期 | 词法作用域式：块进入 `scope_push`、每条出口 `scope_pop`；阶段 2 起对块内普通 `let` 绑定做保守活跃性分析，最后一次使用后 `lx_gc_root_release` 提前摘根；函数形参/帧值槽常驻到函数返回 | `gen_block_impl_ctx` / `gc_emit_releases` / `lx_gc_root_release` |
 | 安全点 | 分配、`keep`/`scope_pop`、运行时调用等 GC 操作点；多线程阻塞等待点 | `lx_gc_safepoint` |
 | 停世 | STW：请求 → 等 `parked + safe_blocked >= others` → 持 `alloc_mtx` 回收 → 放行 | `lx_gc_collect_stw` |
-| 触发 | major：自适应阈值 `H_next = committed + max(committed × 50%, 1MiB)`；minor：新生代分配量 `LX_GC_NURSERY`（默认主阈值 1/4，下限 16KiB）；另支持 `LX_GC_MAX_HEAP` | `lx_gc_collect_locked` / `lx_gc_collect_minor_locked` / `lx_gc_alloc_slow` |
+| 触发 | major：自适应阈值 `H_next = committed + max(committed × 50%, 1MiB)`；minor：新生代分配量 `LX_GC_NURSERY`（默认 1MiB，下限 16KiB；小堆启动阶段先走 major，避免频繁 minor）；另支持 `LX_GC_MAX_HEAP` | `lx_gc_collect_locked` / `lx_gc_collect_minor_locked` / `lx_gc_alloc_slow` |
 | 分配器 | 16B 对齐；16B–512B 每 16B 一档；512B–32KiB 细档位；>32KiB 独立路径；空闲链复用 | `lx_gc_alloc_slow` / `lx_gc_alloc_impl` |
 | 统计 | `LX_GC_STATS` 输出 runs/live/committed/freed/peak/threshold/reused/pool/blocked/minor/major/promoted/minor_ns/major_ns | `lx_gc_report` |
 
