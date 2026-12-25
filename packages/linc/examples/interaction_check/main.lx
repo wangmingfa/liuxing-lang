@@ -1418,25 +1418,41 @@ fn check_ui_scrollbar_cursor_menu() {
     }
     assert(ediff > 0usize)
 
-    // 编辑区绘制可见光标（暗色主题 accent #3b82f6），终端聚焦时隐藏。
+    // 编辑区绘制可见光标（暗色主题跟随前景白 #ffffff）；终端聚焦、应用失活、
+    // 编辑区失焦或命令面板打开时隐藏。光标落在行尾空白处，避免与白色文字像素混淆。
     let mut ced = Editor::new(".")
     let _ = ced.open_text("/tmp/cursor_ui.lx", "abc\ndef\n")
     let _ = ced.set_viewport_lines(viewport_lines_for(200.0f32))
+    ced.docs[0].set_caret(Position::new(0usize, 3usize))
     let cb0 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
-    let cx = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + 1.0f32) as i32
+    let cx = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 3.0f32 + 1.0f32) as i32
     let cy = (lines_top() + 1.0f32 + 5.0f32) as i32
     let ci = (((cy as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
-    assert(cb0.pixels[ci] == 59u8 && cb0.pixels[ci + 1] == 130u8 && cb0.pixels[ci + 2] == 246u8)
+    assert(cb0.pixels[ci] == 255u8 && cb0.pixels[ci + 1] == 255u8 && cb0.pixels[ci + 2] == 255u8)
     ced.terminal.focused = true
     let cb1 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
-    assert(!(cb1.pixels[ci] == 59u8 && cb1.pixels[ci + 1] == 130u8 && cb1.pixels[ci + 2] == 246u8))
+    assert(!(cb1.pixels[ci] == 255u8 && cb1.pixels[ci + 1] == 255u8 && cb1.pixels[ci + 2] == 255u8))
     ced.terminal.focused = false
-    ced.docs[0].set_caret(Position::new(1usize, 2usize))
+    ced.window_active = false
+    let cb_inactive = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    assert(!(cb_inactive.pixels[ci] == 255u8 && cb_inactive.pixels[ci + 1] == 255u8 && cb_inactive.pixels[ci + 2] == 255u8))
+    ced.window_active = true
+    ced.editor_focused = false
+    let cb_blur = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    assert(!(cb_blur.pixels[ci] == 255u8 && cb_blur.pixels[ci + 1] == 255u8 && cb_blur.pixels[ci + 2] == 255u8))
+    ced.editor_focused = true
+    ced.palette_kind = PALETTE_QUICK_OPEN
+    let cb_pal = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    assert(!(cb_pal.pixels[ci] == 255u8 && cb_pal.pixels[ci + 1] == 255u8 && cb_pal.pixels[ci + 2] == 255u8))
+    ced.palette_kind = PALETTE_NONE
+    let cb_restored = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
+    assert(cb_restored.pixels[ci] == 255u8 && cb_restored.pixels[ci + 1] == 255u8 && cb_restored.pixels[ci + 2] == 255u8)
+    ced.docs[0].set_caret(Position::new(1usize, 3usize))
     let cb2 = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
-    let cx2 = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 2.0f32 + 1.0f32) as i32
+    let cx2 = (editor_origin_x(&ced) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH * 3.0f32 + 1.0f32) as i32
     let cy2 = (lines_top() + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
-    assert(cb2.pixels[ci2] == 59u8 && cb2.pixels[ci2 + 1] == 130u8 && cb2.pixels[ci2 + 2] == 246u8)
+    assert(cb2.pixels[ci2] == 255u8 && cb2.pixels[ci2 + 1] == 255u8 && cb2.pixels[ci2 + 2] == 255u8)
 
     // 插入符垂直居中：高度 12、行顶偏移 0.5，中心与 13px 字形行盒中心对齐。
     let line_top = (lines_top()) as i32
@@ -1446,7 +1462,7 @@ fn check_ui_scrollbar_cursor_menu() {
     let mut scan_y = line_top - 2i32
     while scan_y <= line_top + 16i32 {
         let si = (((scan_y as i64) * (cb0.width as i64) + (cx as i64)) * 4i64) as usize
-        if cb0.pixels[si] == 59u8 && cb0.pixels[si + 1] == 130u8 && cb0.pixels[si + 2] == 246u8 {
+        if cb0.pixels[si] == 255u8 && cb0.pixels[si + 1] == 255u8 && cb0.pixels[si + 2] == 255u8 {
             if caret_count == 0i32 {
                 caret_top = scan_y
             }
@@ -1487,14 +1503,14 @@ fn check_ui_scrollbar_cursor_menu() {
     ced.cursor_blink_on = false
     let cb_off = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     let off_i = (((cy2 as i64) * (cb_off.width as i64) + (cx2 as i64)) * 4i64) as usize
-    assert(!(cb_off.pixels[off_i] == 59u8 && cb_off.pixels[off_i + 1] == 130u8 && cb_off.pixels[off_i + 2] == 246u8))
+    assert(!(cb_off.pixels[off_i] == 255u8 && cb_off.pixels[off_i + 1] == 255u8 && cb_off.pixels[off_i + 2] == 255u8))
     let off_bg_h = (((bg_y1 * (cb_off.width as i64) + bg_x_right) * 4i64)) as usize
     let off_bg_n = (((bg_y0 * (cb_off.width as i64) + bg_x_right) * 4i64)) as usize
     assert(!(cb_off.pixels[off_bg_h] == cb_off.pixels[off_bg_n] && cb_off.pixels[off_bg_h + 1] == cb_off.pixels[off_bg_n + 1] && cb_off.pixels[off_bg_h + 2] == cb_off.pixels[off_bg_n + 2]))
     ced.cursor_blink_on = true
     let cb_on = render_frame(&ced, 320.0f32, 200.0f32, 1.0f32)
     let on_i = (((cy2 as i64) * (cb_on.width as i64) + (cx2 as i64)) * 4i64) as usize
-    assert(cb_on.pixels[on_i] == 59u8 && cb_on.pixels[on_i + 1] == 130u8 && cb_on.pixels[on_i + 2] == 246u8)
+    assert(cb_on.pixels[on_i] == 255u8 && cb_on.pixels[on_i + 1] == 255u8 && cb_on.pixels[on_i + 2] == 255u8)
     // 缓存帧路径：闪烁相位翻转必须产生 damage 并更新位图，稳态帧不重绘。
     let mut bstate = frame_state_new()
     let mut bbmp = frame_bitmap_new()
@@ -1506,14 +1522,14 @@ fn check_ui_scrollbar_cursor_menu() {
     let b_off = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
     assert(b_off.redrawn)
     let boi = (((cy2 as i64) * (bbmp.width as i64) + (cx2 as i64)) * 4i64) as usize
-    assert(!(bbmp.pixels[boi] == 59u8 && bbmp.pixels[boi + 1] == 130u8 && bbmp.pixels[boi + 2] == 246u8))
+    assert(!(bbmp.pixels[boi] == 255u8 && bbmp.pixels[boi + 1] == 255u8 && bbmp.pixels[boi + 2] == 255u8))
     let b_off_same = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
     assert(!b_off_same.redrawn)
     ced.cursor_blink_on = true
     let b_back = render_frame_cached(&ced, 320.0f32, 200.0f32, 1.0f32, &mut bstate, &mut bbmp)
     assert(b_back.redrawn)
     let bbi = (((cy2 as i64) * (bbmp.width as i64) + (cx2 as i64)) * 4i64) as usize
-    assert(bbmp.pixels[bbi] == 59u8 && bbmp.pixels[bbi + 1] == 130u8 && bbmp.pixels[bbi + 2] == 246u8)
+    assert(bbmp.pixels[bbi] == 255u8 && bbmp.pixels[bbi + 1] == 255u8 && bbmp.pixels[bbi + 2] == 255u8)
 
     // 聚焦行 gutter 必须与非聚焦行等宽（不能依赖字体里缺失的 `›`，否则行号漂移
     // 且正文右移，光标会压在右侧字符上）；光标右侧不应再有当前行的正文像素。
@@ -1522,7 +1538,8 @@ fn check_ui_scrollbar_cursor_menu() {
     let _ = ged.set_viewport_lines(viewport_lines_for(200.0f32))
     ged.docs[0].set_caret(Position::new(0usize, 1usize))
     let gb = render_frame(&ged, 320.0f32, 200.0f32, 1.0f32)
-    let gx0 = (editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 2.0f32) as i64
+    // 跳过白色插入符（宽 2）及其抗锯齿边缘，再确认右侧没有正文像素。
+    let gx0 = (editor_origin_x(&ged) + EDITOR_PAD + LINE_TEXT_OFFSET + CHAR_WIDTH + 4.0f32) as i64
     let gy0 = (lines_top() + 1.0f32) as i64
     let gy1 = (lines_top() + LINE_HEIGHT - 1.0f32) as i64
     let mut gy = gy0

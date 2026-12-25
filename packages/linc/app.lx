@@ -126,6 +126,7 @@ use lxpf::window::window_begin_drag
 use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_height
+use lxpf::window::window_is_active
 use lxpf::window::window_width
 use lxpf::window::window_scale
 use lxpf::window::window_set_traffic_lights_current
@@ -393,18 +394,36 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
     let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
     let mut last_watch_ms = monotonic_ms()
+    ed.window_active = window_is_active(window) != 0
+    let mut caret_focused = ed.caret_focused()
     let mut last_blink_ms = monotonic_ms()
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
         let mut quit_requested = false
         let mut menu_id = 0i32
+        // 应用失活/窗口失焦：每轮轮询窗口激活态，插入符焦点变化时立刻重绘。
+        let active_now = window_is_active(window) != 0
+        let mut focus_changed = false
+        if active_now != ed.window_active {
+            ed.window_active = active_now
+            focus_changed = true
+        }
+        let now_caret_focused = ed.caret_focused()
+        if now_caret_focused != caret_focused {
+            caret_focused = now_caret_focused
+            focus_changed = true
+            if caret_focused {
+                last_blink_ms = monotonic_ms()
+                ed.cursor_blink_on = true
+            }
+        }
         // 插入符重置只认真正的用户活动；滚动是否算活动在 EVENT_SCROLL 分支里按实际是否滚动判定。
         let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU
         if ev == EVENT_MOUSE && event_mouse_kind(window) != MOUSE_MOVE {
             blink_activity = true
         }
-        let mut blink_redraw_needed = false
+        let mut blink_redraw_needed = focus_changed
         if blink_activity {
             last_blink_ms = monotonic_ms()
             if !ed.cursor_blink_on {
@@ -472,6 +491,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             let preedit = event_ime_preedit(window)
             let commit = event_ime_commit(window)
             let cursor = event_ime_cursor(window)
+            if !(ed.terminal.visible && ed.terminal.focused) && !ed.is_palette_open() {
+                ed.editor_focused = true
+            }
             let ime_changed = if ed.terminal.visible && ed.terminal.focused {
                 let mut did = false
                 if commit.len() > 0 && terminal_panel_write_text(&mut ed.terminal, commit) {
@@ -499,6 +521,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             let alt = (mods & MOD_ALT) != 0
             let cmd = (mods & MOD_CMD) != 0
             let text = event_text(window)
+            // 编辑类按键（非 Cmd 快捷键、浮层未打开）把焦点带回编辑区，插入符随之恢复。
+            if !cmd && !ed.is_palette_open() {
+                ed.editor_focused = true
+            }
             let clip = clipboard_action_for(&ed, code, shift, ctrl, alt, cmd)
             // 原始按键（方向/回车/快捷键等）到来时结束残留的 IME 组合。
             let ime_was = ed.clear_ime()
@@ -602,6 +628,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 }
                 if ed.terminal.visible && my >= term_top {
                     ed.terminal.focused = true
+                    ed.editor_focused = false
                     dragging = false
                     changed = true
                 } else if ed.is_palette_open() {
@@ -662,6 +689,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                             }
                             HitTarget::Sidebar(idx) => {
                                 dragging = false
+                                ed.editor_focused = false
                                 if idx < ed.workspace.tree.len() {
                                     let ent_path = ed.workspace.tree[idx].path
                                     let ent_is_dir = ed.workspace.tree[idx].is_dir
@@ -701,6 +729,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                             }
                             HitTarget::Editor(pos) => {
                                 ed.terminal.focused = false
+                                ed.editor_focused = true
                                 if ed.click_at(pos.line, pos.col) {
                                     dragging = true
                                     changed = true
@@ -852,7 +881,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             } else {
                 false
             }
-            if scrolled {
+            if scrolled && ed.caret_focused() {
                 // 只有实际发生滚动才重置插入符闪烁；无溢出的文件/侧栏里空滚滚轮不打断闪烁。
                 last_blink_ms = monotonic_ms()
                 if !ed.cursor_blink_on {
@@ -887,7 +916,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             // 空闲节拍：插入符相位翻转（无文档/终端聚焦/IME 组合时只更新时间戳，不闪烁）。
             if now - last_blink_ms >= CURSOR_BLINK_MS {
                 last_blink_ms = now
-                if ed.has_active() && !ed.terminal.focused && ed.ime_preedit.len() == 0 {
+                if ed.caret_focused() && ed.has_active() && ed.ime_preedit.len() == 0 {
                     ed.cursor_blink_on = !ed.cursor_blink_on
                     let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
                     if out.redrawn {

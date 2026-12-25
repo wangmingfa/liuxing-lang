@@ -99,6 +99,11 @@ pub extern fn window_center(window: Ptr<()>): i32;
 #[ffi(symbol = "lxpf_window_scale", borrow = ["window"])]
 pub extern fn window_scale(window: Ptr<()>): f32;
 
+/// 查询窗口是否处于前台并获得键盘焦点（macOS：NSApp `isActive` 且窗口 `isKeyWindow`）。
+/// 返回 1 表示应用在前台且该窗口为 key window，0 表示失活/失焦/空窗口；非 macOS 非空窗口返回 1。
+#[ffi(symbol = "lxpf_window_is_active", borrow = ["window"])]
+pub extern fn window_is_active(window: Ptr<()>): i32;
+
 /// 设置应用图标（macOS `NSApp setApplicationIconImage:`；`path` 支持 .icns/.png）。
 /// 返回 0 成功，-1 失败或非 macOS。
 #[ffi(symbol = "lxpf_app_set_icon", borrow = ["path"])]

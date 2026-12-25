@@ -2282,6 +2282,22 @@ int32_t lxpf_window_center(void* window) {
 #endif
 }
 
+/* 查询窗口是否处于前台并获得键盘焦点：macOS 需 NSApp isActive 且 window isKeyWindow。
+ * 用于宿主在应用失活/窗口失焦时隐藏插入符；空窗口或非 macOS 返回 0，其他平台无激活态概念返回 1。 */
+int32_t lxpf_window_is_active(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    Class appClass = objc_getClass("NSApplication");
+    id app = ((id(*)(Class, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+    if (!app) return 0;
+    BOOL app_active = ((BOOL(*)(id, SEL))objc_msgSend)(app, sel_registerName("isActive"));
+    BOOL key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
+    return (app_active && key) ? 1 : 0;
+#else
+    return window ? 1 : 0;
+#endif
+}
+
 float lxpf_window_scale(void* window) {
 #ifdef __APPLE__
     if (!window) return 1.0f;

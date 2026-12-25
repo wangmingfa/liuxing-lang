@@ -2865,7 +2865,7 @@ fn lxpf_window_e2e_presents_lxui_frame() {
     );
     let expected_present = if cfg!(target_os = "macos") { "0" } else { "-1" };
     let expected = format!(
-        "present={expected_present} traffic={expected_present} current={expected_present} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 cleared=0 destroyed=0\nwindow_e2e=ok"
+        "present={expected_present} traffic={expected_present} current={expected_present} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 active_ok=true active_null=0 cleared=0 destroyed=0\nwindow_e2e=ok"
     );
     assert_eq!(stdout.trim_end(), expected, "stderr:\n{stderr}");
 }

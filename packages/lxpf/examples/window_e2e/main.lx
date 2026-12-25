@@ -16,6 +16,7 @@ use lxpf::present::clear_frame
 use lxpf::present::present_frame_rgba
 use lxpf::window::window_create
 use lxpf::window::window_destroy
+use lxpf::window::window_is_active
 
 fn check(ok: bool, what: str) {
     if !ok {
@@ -41,6 +42,9 @@ fn main() {
     let traffic = lxpf::window::window_set_traffic_lights(w, 7.0f32, 10.0f32, 20.0f32)
     let current = lxpf::window::window_set_traffic_lights_current(7.0f32, 10.0f32, 20.0f32)
     let traffic_null = lxpf::window::window_set_traffic_lights(null, 7.0f32, 10.0f32, 20.0f32)
+    let active = window_is_active(w)
+    let active_null = window_is_active(null)
+    let active_ok = active == 0 || active == 1
     let cleared = clear_frame(w, 0, 0, 0)
     let presented = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 4)
     let null_win = present_frame_rgba(null, &bmp.pixels[..], 96, 64, 96 * 4)
@@ -52,12 +56,14 @@ fn main() {
     let current_after = lxpf::window::window_set_traffic_lights_current(7.0f32, 10.0f32, 20.0f32)
 
     check(traffic_null == -1, "null window traffic rejected")
+    check(active_ok, "active flag boolean")
+    check(active_null == 0, "null window inactive")
     check(current_after == -1, "no main window after destroy")
     check(cleared == 0, "clear frame")
     check(null_win == -1, "null window rejected")
     check(short_buf == -1, "short buffer rejected")
     check(bad_stride == -1, "bad stride rejected")
     check(destroyed == 0, "window destroyed")
-    println(`present=${presented} traffic=${traffic} current=${current} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 cleared=${cleared} destroyed=${destroyed}`)
+    println(`present=${presented} traffic=${traffic} current=${current} null_traffic=-1 invalid=-1,-1,-1 current_after=-1 active_ok=${active_ok} active_null=${active_null} cleared=${cleared} destroyed=${destroyed}`)
     println("window_e2e=ok")
 }

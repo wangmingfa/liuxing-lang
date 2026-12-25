@@ -511,7 +511,7 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
   - 关键修复：滚动容器必须 `.scroll_both(true)`，否则 `both_axes=false` 时内容宽度撑大容器、`overflow_hidden` 在 X 轴不裁剪，导致行宽变化触发整列 damage 溢出（`interaction_check` 的 `check_damage_redraw` 曾因此失败）。
   - `view.lx` 导出 `ScrollbarGeom` 与 `sidebar_scrollbar_geom`/`editor_scrollbar_geom`/`sidebar_scrollbar_hit`/`editor_scrollbar_hit`/`scrollbar_grab_offset`/`scrollbar_offset_for_y`；轨道 x 与绝对定位 `right(SCROLLBAR_RIGHT)` 对齐（`rect_x + rect_w - SCROLLBAR_RIGHT - SCROLLBAR_W`），侧栏隐藏时命中恒为 false。
   - `app.lx` 事件循环：`MOUSE_DOWN` 先命中滚动条（侧栏优先）→ 记录 `scroll_drag_mode`（1 侧栏 / 2 编辑区）与抓取偏移，按轨道位置跳转；`MOUSE_DRAG` 按抓取偏移换算偏移并写回 `sidebar_scroll` / `viewport_top`（编辑区经 `scroll_by`）；`MOUSE_UP` 结束拖拽。`EVENT_SCROLL` 按指针是否在侧栏区域分流：侧栏按 `lines * SIDEBAR_ITEM_H` 滚 `sidebar_scroll`，否则 `ed.scroll_by(lines)`。`EVENT_RESIZE` 重新钳制 `sidebar_scroll`。
-- **编辑区光标**：`build_shell` 在编辑区叠放层绘制插入符盒（`accent` 色，宽 2、高 `LINE_HEIGHT - 2`），位置由 `doc.selection.cursor`（行/字符列）与 `viewport_top` 计算，考虑 IME 预编辑偏移；光标行不在视口内或终端聚焦（`terminal.focused`）时不绘制。无头渲染下光标像素为 `#3b82f6`。
+- **编辑区光标**：`build_shell` 在编辑区叠放层绘制插入符盒（宽 2、高 `LINE_HEIGHT - 2`，后改为宽 2、高 12 居中与 530ms 闪烁，见 §16；颜色改为暗色纯白 `#ffffff`/亮色主题前景深色，见 §28），位置由 `doc.selection.cursor`（行/字符列）与 `viewport_top` 计算，考虑 IME 预编辑偏移；光标行不在视口内、终端聚焦或应用失活/焦点不在编辑区/浮层打开时不绘制（§28）。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_ui_scrollbar_cursor_menu`（`MENU_HEIGHT == 0`、侧栏 40 项滚动几何/命中/抓取/钳制/渲染像素变化、60 行长文档编辑区滚动几何/命中/`scroll_by`/拇指移动/像素变化、光标像素与终端聚焦隐藏、caret 移动后像素位置），`check_mouse_hit_test` 的可见行数期望随 `MENU_HEIGHT=0` 由 10 改为 12；`interaction_check=ok`，无头快照确认无自绘菜单条、有光标、有滚动条。
 
 ## 15. 2026-12-25 Linc 侧栏文件树展开与点击修复
@@ -671,3 +671,14 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **修复**：`app.lx` 顶部 `blink_activity` 去掉 `EVENT_SCROLL`（只保留键盘/IME/菜单/非移动类鼠标事件）；在 `EVENT_SCROLL` 分支拿到 `scrolled` 结果后，仅 `scrolled == true` 时重置 `last_blink_ms` 并在插入符处于隐藏相位时置回显示（`blink_redraw_needed`）。无溢出编辑区（`scroll_by` 返回 `false`）与无溢出侧栏（`scroll_sidebar_by` 返回 `false`）不再重置计时，滚轮期间插入符照常 530ms 翻转闪烁。
 - **回归**：`interaction_check::check_no_overflow_scroll_is_noop` 断言短文档（`viewport_lines_for(600)`）`scroll_by(±3)` 返回 `false` 且 `viewport_top == 0`，侧栏无溢出 `scroll_sidebar_by` 返回 `false` 且 `sidebar_scroll == 0`（事件循环据此跳过闪烁重置）。
 - **验证**：`interaction_check=ok`；真实 GUI 打开 3 行短文件连续注入滚轮事件（约 22ms/条，3.8s），每 0.12~0.2s 截屏扫描插入符 accent 像素在 159（可见）↔88（仅关键字）之间按 530ms 周期交替，确认滚动期间照常闪烁；六条门禁通过（test-fast 仅基线 `net_udp_unix` 并行抖动 1 例，单独重跑 19 passed）。
+
+
+## 28. 2026-12-25 插入符白色化与失焦/非编辑区隐藏
+
+- **需求**：① 编辑区插入符由蓝色 accent 改成白色；② 应用不在前台，或用户键盘焦点不在编辑区时，不显示插入符。
+- **颜色（`view.lx`）**：插入符色调由 `theme.accent` 改为 `caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }`——暗色主题为纯白 `#ffffff`，亮色主题用深色前景 `#18181b` 保证对比度；闪烁关闭相位仍绘制同色 `alpha=0` 的盒以擦除缓存帧上一相位。
+- **窗口激活查询（`packages/lxpf`）**：`platform.c` 新增 `lxpf_window_is_active(window)`（macOS 需 `NSApp isActive` 且 `[window isKeyWindow]` 同时成立返回 1，空窗口返回 0；非 macOS 非空窗口返回 1），`window.lx` 暴露 `window_is_active(window): i32`；`window_e2e` 增加返回值为 0/1 与空窗口返回 0 的断言（`active_ok`/`active_null`），`crates/lx/tests/lxui.rs` 同步标准输出期望行。
+- **编辑区焦点（`packages/linc`）**：`Editor` 新增 `window_active: bool`、`editor_focused: bool`（默认均 `true`）与 `caret_focused()`；`caret_focused()` 仅在 `window_active && editor_focused && !terminal.focused && palette_kind == PALETTE_NONE` 时为真。`view.lx` 的 `cursor_visible = ed.caret_focused() && current_line_visible`。
+- **事件循环（`app.lx::run_window`）**：启动时与每轮 `wait_event` 后用 `window_is_active(window)` 更新 `Editor.window_active`；`caret_focused()` 变化时置 `blink_redraw_needed` 立即重绘，恢复焦点时重置 `last_blink_ms` 并把 `cursor_blink_on` 置真。空闲 530ms 相位翻转与滚轮重置改为要求 `ed.caret_focused()`；点击终端、点击侧栏置 `editor_focused=false`，点击编辑区置 `editor_focused=true` 并清除 `terminal.focused`；非 Cmd 按键或编辑区 IME 输入在无浮层时把焦点带回编辑区；命令/搜索/符号等 palette 浮层打开时由 `caret_focused()` 自动隐藏。
+- **回归（`interaction_check`）**：光标像素断言由 accent `(59,130,246)` 改为纯白 `(255,255,255)`，测试光标放到行尾空白列避免与白色正文像素混淆；除终端聚焦隐藏外，新增 `window_active=false`、`editor_focused=false`、`palette_kind=PALETTE_QUICK_OPEN` 三种隐藏与恢复后重新显示的像素断言；gutter 扫描跳过插入符抗锯齿边缘（起点 +4px）。
+- **验证**：`interaction_check=ok`；`window_e2e=ok`（`active_ok=true active_null=0`）；真实 GUI 激活时窗口截图扫描到插入符区域 72 个纯白像素（其余文本前景为 `#f4f4f5` 不计入），连续帧 72↔0 交替确认 530ms 闪烁；将另一应用置前使 Linc 失活后同区域纯白像素为 0，插入符隐藏；六条门禁通过。

@@ -272,7 +272,7 @@ fn is_binary_preview_kind(kind: i32): bool {
 
 /// 远端目录扁平化为可见行（与 `workspace::flatten_dir` 同规则，目录在前按名排序、展开态递归）。
 fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expanded: &Vec<str>): Result<Vec<TreeEntry>, str> {
-    let listed = sftp_list_dir(&mut *remote, dir_path)
+    let listed = sftp_list_dir(&mut * remote, dir_path)
     let items: Vec<RemoteEntry> = match listed {
         Result::Ok(v) => v,
         Result::Err(e) => { return Result::Err(e) },
@@ -309,7 +309,7 @@ fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expa
         let d = entries[j].depth
         out.push(TreeEntry { name: name, path: path, is_dir: is_dir, is_file: is_file, depth: d })
         if is_dir && expanded_contains(expanded, path) {
-            match flatten_remote_dir(&mut *remote, path, depth + 1usize, expanded) {
+            match flatten_remote_dir(&mut * remote, path, depth + 1usize, expanded) {
                 Result::Ok(kids) => {
                     let mut k = 0usize
                     while k < kids.len() {
@@ -338,6 +338,10 @@ pub struct Editor {
     pub viewport_lines: usize,
     /// 插入符闪烁相位：true 表示当前显示（输入/点击会重置为 true，事件循环每 530ms 翻转）。
     pub cursor_blink_on: bool,
+    /// 应用是否在前台且本窗口为 key window（`app.lx` 每轮用 lxpf 查询同步）。
+    pub window_active: bool,
+    /// 键盘焦点是否在编辑区：点击编辑区或编辑类按键恢复 true，点击侧栏/终端转 false。
+    pub editor_focused: bool,
     pub clipboard: str,
     pub status: str,
     pub closed: Vec<ClosedTab>,
@@ -445,6 +449,8 @@ impl Editor {
             viewport_top: 0usize,
             viewport_lines: 24usize,
             cursor_blink_on: true,
+            window_active: true,
+            editor_focused: true,
             clipboard: "",
             status: "",
             closed: Vec::new(),
@@ -979,6 +985,21 @@ impl Editor {
 
     fn is_palette_open(&self): bool {
         return self.palette_kind != PALETTE_NONE
+    }
+
+    /// 插入符是否应显示：应用在前台且窗口是 key window、焦点在编辑区、
+    /// 终端未聚焦、命令/搜索浮层未打开。
+    fn caret_focused(&self): bool {
+        if !self.window_active {
+            return false
+        }
+        if !self.editor_focused {
+            return false
+        }
+        if self.terminal.focused {
+            return false
+        }
+        return self.palette_kind == PALETTE_NONE
     }
 
     fn palette_refresh(&mut self) {
@@ -1923,7 +1944,7 @@ impl Editor {
 
     /// 设置侧栏悬停行索引（-1 表示无悬停）；返回是否变化。
     fn set_sidebar_hover(&mut self, idx: i32): bool {
-        let next = if idx < -1i32 { -1i32 } else { idx }
+        let next = if idx < - 1i32 { -1i32 } else { idx }
         if next == self.sidebar_hover {
             return false
         }
@@ -1982,7 +2003,7 @@ impl Editor {
     /// 设置悬停的标签索引（-1 = 无）；返回是否变化。
     fn set_tab_hover(&mut self, idx: i32): bool {
         let mut next = idx
-        if next < -1i32 {
+        if next < - 1i32 {
             next = -1i32
         }
         if next == self.tab_hover {

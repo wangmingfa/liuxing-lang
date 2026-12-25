@@ -1567,7 +1567,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             cursor_col = cursor_col + ed.ime_preedit[..ic].len_chars()
         }
         current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
-        cursor_visible = !ed.terminal.focused && current_line_visible
+        cursor_visible = ed.caret_focused() && current_line_visible
         let mut sel_start_line: usize = 0usize
         let mut sel_start_col: usize = 0usize
         let mut sel_end_line: usize = 0usize
@@ -1857,7 +1857,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + (cursor_col as f32) * CHAR_WIDTH
         let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
-        let caret_color = if ed.cursor_blink_on { theme.accent } else { theme.accent.alpha(0.0f32) }
+        // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
+        let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
+        let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
         ed_stack.push(Widget::boxed(
                 Style::default().absolute().left(caret_x).top(caret_y).w(CARET_WIDTH).h(CARET_HEIGHT).bg(caret_color),
             ))
