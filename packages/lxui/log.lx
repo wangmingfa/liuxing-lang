@@ -1,0 +1,93 @@
+// 轻量运行日志（lxui 默认日志）：默认在非 release 模式下开启，写 stderr 由宿主注入 sink。
+//
+// 目的：GUI/TUI 启动、首帧布局与绘制等耗时阶段默认没有任何输出，卡住时用户只能干等；
+// 在开发/非 release 模式下默认打关键里程碑与慢帧日志，既给用户即时反馈，也方便排查卡点。
+//
+// 开关（运行时，无需重新编译）：
+//   - 未设置 `LXUI_LOG`：默认开启；若 `LX_RELEASE=1` 或 `LX_PROFILE=release` 则默认关闭。
+//   - `LXUI_LOG=0|off|false|no`：关闭；`LXUI_LOG=1|on|true|yes`：强制开启（覆盖 release）。
+//
+// 输出：`lxui::log::set_log_sink(sink)` 注入写 stderr 的函数（如 linc 的
+// `lxpf::log::log_stderr`）；未注入时日志为 no-op，保持 lxui 纯 lx、不依赖平台 FFI。
+// 每行统一加 `[lxui] ` 前缀。
+
+let mut LOG_SINK: Option<fn(str)> = Option::None
+let mut LOG_ENABLED_CACHE: i32 = -1
+
+fn is_truthy(v: str): bool {
+    return v == "1" || v == "on" || v == "true" || v == "yes"
+}
+
+fn is_falsy(v: str): bool {
+    return v == "0" || v == "off" || v == "false" || v == "no"
+}
+
+fn env_is_truthy(name: str): bool {
+    match env(name) {
+        Option::Some(v) => { return is_truthy(v) }
+        Option::None => { return false }
+    }
+}
+
+fn env_is_release(name: str): bool {
+    match env(name) {
+        Option::Some(v) => { return v == "release" }
+        Option::None => { return false }
+    }
+}
+
+/// 注入日志输出函数（通常写 stderr 并立即 flush）。传空函数可恢复 no-op。
+pub fn set_log_sink(sink: fn(str)) {
+    LOG_SINK = Option::Some(sink)
+}
+
+/// 清空日志输出函数（恢复 no-op）。
+pub fn clear_log_sink() {
+    LOG_SINK = Option::None
+}
+
+/// 当前是否输出日志：默认非 release 开启；`LXUI_LOG` 显式值优先。
+pub fn log_enabled(): bool {
+    if LOG_ENABLED_CACHE >= 0 {
+        return LOG_ENABLED_CACHE == 1
+    }
+    let mut on = !(env_is_truthy("LX_RELEASE") || env_is_release("LX_PROFILE"))
+    match env("LXUI_LOG") {
+        Option::Some(v) => {
+            if is_falsy(v) {
+                on = false
+            } else if is_truthy(v) {
+                on = true
+            }
+        }
+        Option::None => {}
+    }
+    if on {
+        LOG_ENABLED_CACHE = 1
+    } else {
+        LOG_ENABLED_CACHE = 0
+    }
+    return on
+}
+
+/// 输出一行日志（自动加 `[lxui] ` 前缀）；关闭或无 sink 时什么都不做。
+pub fn log(msg: str) {
+    if !log_enabled() {
+        return
+    }
+    match LOG_SINK {
+        Option::Some(f) => { f("[lxui] " + msg) }
+        Option::None => {}
+    }
+}
+
+/// 耗时达到 `threshold_ms` 才输出（用于每帧渲染等高频路径，避免刷屏）。
+pub fn log_slow(tag: str, start_ms: i64, threshold_ms: i64, detail: str) {
+    if !log_enabled() {
+        return
+    }
+    let elapsed = monotonic_ms() - start_ms
+    if elapsed >= threshold_ms {
+        log(tag + " 耗时 " + to_string(elapsed) + "ms" + detail)
+    }
+}

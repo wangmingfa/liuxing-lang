@@ -94,11 +94,9 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-<<<<<<< HEAD
 | Linc 聚焦行行号错位与光标重叠：当前行 gutter 标记与面板选中前缀 `› ` 改 ASCII `> `（字体缺 `›` 字形渲染成 tofu 灰块且不等宽，导致行号右移、正文顺移而光标压字）；interaction_check 增加光标右侧正文像素回归（PROGRESS 274） | wangmingfa | `fix/linc-gutter-caret` | 12-25 | `62752ec` |
-=======
-| Linc 侧栏展开/折叠图标改用 `lxui` 内置矢量 `chevron_down`/`chevron_right`，替换 `v `/`> ` 字符标记，保持行高/缩进/点击命中与活动标记不变；同步 linc README、设计稿 §15 与 PROGRESS 274 | wangmingfa | `fix/linc-tree-icons` | 12-25 | `39e1b0b` |
->>>>>>> fix/linc-tree-icons
+| Linc 侧栏展开/折叠图标改用 `lxui` 内置矢量 `chevron_down`/`chevron_right`，替换 `v `/`> ` 字符标记，保持行高/缩进/点击命中与活动标记不变；同步 linc README、设计稿 §15 与 PROGRESS 275 | wangmingfa | `fix/linc-tree-icons` | 12-25 | `9025fc4` |
+| lxui 默认日志：非 release 默认开启 `lxui::log`（宿主注入 sink、`LXUI_LOG` 开关、`LX_RELEASE`/`LX_PROFILE=release` 默认关闭），lxui 首帧/慢帧/慢布局与 linc 启动/窗口流程打点；同步 lxui/linc README、回归测试、PROGRESS 276 | wangmingfa | `feat/lxui-log` | 12-25 | `ac54656` |
 | 撤掉 `[package] gui`，`lx run` 改为按 stdin TTY 判定默认超时：TTY（GUI/TUI/REPL）不设墙钟超时、非交互仍默认 300 秒、显式 `LX_RUN_TIMEOUT` 始终生效；移除 Manifest/PkgNode `gui` 字段与 linc `lx.toml` 配置，同步 24.build/22.reference/linc README（PROGRESS 273） | wangmingfa | `fix/run-timeout-tty` | 12-25 | `3163e09` |
 | `lx run` 对 GUI 程序默认不设 300 秒墙钟超时：`lx.toml [package] gui = true`（linc 启用），显式 `LX_RUN_TIMEOUT` 仍生效；同步 24.build/22.reference/linc README（PROGRESS 272） | wangmingfa | `fix/run-gui-timeout` | 12-25 | `3610226` |
 | Linc 侧栏文件树展开/折叠与点击修复：TreeEntry.depth + Workspace.expanded/flatten_dir（含远端 flatten_remote_dir），侧栏命中计入 sidebar_scroll 偏移并排除视口下方，点击文件夹/箭头切换展开态并缩进显示 v /> 标记；新增 check_sidebar_tree_expand（PROGRESS 271、设计稿 §15） | wangmingfa | `fix/linc-sidebar-tree` | 12-25 | `75e529b` |

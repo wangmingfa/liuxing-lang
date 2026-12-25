@@ -11,6 +11,7 @@ use @geom::Rect
 use @layout::LayoutNode
 use @layout::LayoutTree
 use @layout::layout_widget_themed
+use @log::log
 use @paint::paint_widget
 use @response::FrameOutput
 use @sort::SortDirection
@@ -675,6 +676,11 @@ fn rect_area(r: &Rect): f32 {
 /// 渲染一帧并做 damaged 跟踪：与上一帧比较节点 ink/哈希，累加变化面积；
 /// `damaged == 0` 时跳过绘制（`redrawn == false`），主题/尺寸/倍率变化或首帧全量重绘。
 pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tree: &LayoutTree, width: f32, height: f32, theme: &Theme, scale: f32): FrameOutput {
+    let first = !state.has_frame
+    let t0 = monotonic_ms()
+    if first {
+        log("首帧渲染开始 " + to_string(width as i64) + "x" + to_string(height as i64) + " scale=" + to_string(scale as i64) + " nodes=" + to_string(tree.nodes.len() as i64))
+    }
     let theme_key = theme_hash(theme)
     let window = Rect::new(0.0f32, 0.0f32, width, height)
     let mut paints: Vec<PaintRecord> = Vec::new()
@@ -708,7 +714,12 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     }
     let redrawn = damaged > 0.0f32
     if redrawn {
+        let tp = monotonic_ms()
         paint_widget(&mut * bmp, root, tree, theme, scale)
+        let paint_ms = monotonic_ms() - tp
+        if first || paint_ms >= 100 {
+            log("绘制完成 耗时 " + to_string(paint_ms) + "ms paints=" + to_string(paints.len() as i64) + " redrawn=" + (if redrawn { "true" } else { "false" }))
+        }
         state.painted = paints
     }
     state.theme_key = theme_key
@@ -716,6 +727,12 @@ pub fn render_frame(state: &mut FrameState, bmp: &mut Bitmap, root: &Widget, tre
     state.height = height
     state.scale = scale
     state.has_frame = true
+    let total_ms = monotonic_ms() - t0
+    if first {
+        log("首帧渲染完成 耗时 " + to_string(total_ms) + "ms redrawn=" + (if redrawn { "true" } else { "false" }))
+    } else if total_ms >= 100 {
+        log("慢帧渲染 耗时 " + to_string(total_ms) + "ms redrawn=" + (if redrawn { "true" } else { "false" }))
+    }
     return FrameOutput { damaged: damaged, redrawn: redrawn }
 }
 

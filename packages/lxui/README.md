@@ -33,6 +33,7 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 | 无障碍与国际化 | `accessibility.lx`、`i18n.lx` | 无障碍语义树导出、CLDR 复数子集与消息表插值 |
 | 控件状态机 | `submenu.lx`、`popups.lx`、`combobox.lx`、`calendar.lx`、`tree.lx`、`pagination.lx`、`accordion.lx`、`choice_group.lx`、`resizable.lx`、`steps.lx`、`breadcrumb.lx`、`skeleton.lx`、`drawer.lx`、`file_dialog.lx`、`floating_panel.lx`、`avatar.lx`、`description_list.lx`、`sheet.lx`、`dropdown_menu.lx`、`select.lx`、`stick_to_end.lx`、`modal_focus.lx`、`number_input.lx`、`color_picker.lx`、`table_selection.lx`、`focus_return.lx`、`scrollbars.lx`、`caret.lx`、`local_state.lx`、`requests.lx`、`nesting.lx`、`values.lx`、`design.lx`、`locale.lx`、`variants.lx`、`actions.lx`、`custom_widgets.lx`、`controls.lx`、`widgets.lx`、`frame_flow.lx`、`window_flow.lx`、`interaction.lx`、`api.lx`、`partial_parallel.lx`、`control_route.lx` | 语义状态层（子菜单/提示/组合框/日历/树/分页/手风琴/选择组/可调整分栏/步骤条/面包屑/骨架屏/抽屉/文件对话框）与控件级路由：`route_controls` 把跨帧状态接入 `dispatch` 并回写 `Widget` 视图字段，`paint_widget` 末尾绘制候选/子菜单/提示覆盖层（对照 cpui 集成测试） |
 | DSL | `dsl.lx` | `ui` 模板标签到 lxui 构造函数的绑定（约 86 个标签，含 `<rich-spans>/<span>`；`<image>` 支持 `fit`/`sampling` 属性） |
+| 工具 | `log.lx` | 默认运行日志：非 release 默认开启、`LXUI_LOG` 开关、宿主注入 sink（`set_log_sink`）、`log`/`log_slow` |
 | 测试工具 | `frame/`、`tools/` | 帧断言/快照辅助与对拍脚本 |
 | 示例 | `examples/` | `hello`、`dsl`、`gallery`、`catalog`、`paint_demo`、`png_demo`、`svg_demo`、`webp_demo`、`pdf_demo`、`office_demo`、`stage8_*` 等 40 余个可运行示例 |
 
@@ -56,6 +57,14 @@ Bitmaps / PNG / 无障碍树 / 重绘结果 —— 由上层（如 lxpf 窗口�
 # lxui 回归
 cargo test -p lx --test lxui
 ```
+
+### 默认日志
+
+`lxui` 自带轻量运行日志（`log.lx`），默认在**非 release 模式**下开启，便于观察启动/首帧卡在哪一步：
+
+- **开关**：`LXUI_LOG=0|off|false|no` 关闭，`LXUI_LOG=1|on|true|yes` 强制开启；未设置时默认开启，但 `LX_RELEASE=1` 或 `LX_PROFILE=release` 时默认关闭（release 下需要 `LXUI_LOG=1` 才输出）。
+- **输出**：每行带 `[lxui] ` 前缀，由宿主通过 `lxui::log::set_log_sink(sink)` 注入（例如 linc 注入 `lxpf::log::log_stderr` 写 stderr）；未注入 sink 时为空操作，不影响只做布局/渲染的库调用方。
+- **打点**：`damage.lx::render_frame` 首帧开始/绘制完成/首帧完成，以及耗时 ≥ 100ms 的慢帧；`layout.lx::layout_widget_themed` 耗时 ≥ 100ms 的慢布局。业务侧可用 `lxui::log::log(msg)` 追加自己的里程碑，`log_slow(tag, start_ms, threshold_ms, detail)` 只在超阈值时输出。
 
 ### `ui` DSL 用法
 

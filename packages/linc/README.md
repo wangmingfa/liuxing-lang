@@ -77,6 +77,13 @@ Editor（editor.lx）───────────────┐
 - **点 Dock 图标回到前台**：`lxpf` 事件循环把 AppKit 激活/系统事件（type 13/14）交回 `NSApp sendEvent:`，使应用立即成为 active 并更新 key/main window；`NSApplication` delegate 在 `applicationDidBecomeActive:` / `applicationShouldHandleReopen:hasVisibleWindows:` 中把主窗口 `makeKeyAndOrderFront:`（最小化时先 `deminiaturize:`），隐藏或最小化后点 Dock 图标即可恢复并置前。
 - **图标**：`assets/linc.icns`（1024px，含 16–1024 全套尺寸）与 `assets/linc.png` 由官方 Winc 图标改色而来（保留深灰圆角底与白色 W，蓝色右笔改为青→靛蓝渐变）。启动时 `run_window` 调用 `lxpf::window::app_set_icon` 设置 Dock 图标；`lx run` 会注入 `LX_PACKAGE_ROOT`，图标路径为 `<包根>/assets/linc.icns`，直接运行编译产物时回退到仓库内相对路径 `packages/linc/assets/linc.icns`。
 
+## 启动日志
+
+Linc 启动时通过 `lxui::log` 输出带 `[lxui] ` 前缀的里程碑日志到 stderr（默认字体、参数解析、配置、编辑器、插件、文件树、文件打开、文件监视、LSP、窗口创建/首帧渲染/送帧/事件循环，以及 lxui 的首帧与慢帧/慢布局），`--headless` 也会输出，方便定位「启动很久没反应」卡在哪一步。
+
+- 非 release 模式默认开启；`LXUI_LOG=0` 关闭，`LX_RELEASE=1` 或 `LX_PROFILE=release` 默认关闭（此时 `LXUI_LOG=1` 可强制开启）。
+- 日志只写 stderr，不污染 `--headless` 的 stdout 摘要。
+
 ## 快速开始
 
 在仓库根目录（先按需 `source env.sh`）。下面统一用 `./lx.sh`，与 `./target/debug/lx` 等价。

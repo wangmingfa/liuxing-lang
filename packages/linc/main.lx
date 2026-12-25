@@ -13,6 +13,7 @@
 //     ./lx.sh run packages/linc -- --headless --root packages/lxui
 //   兼容旧脚本：显式 `--window` 仍强制 GUI（默认已启用）。
 
+use @app::init_log
 use @config::default_config
 use @config::load_config_file
 use @config::load_workspace_config
@@ -41,6 +42,7 @@ use core::file::is_dir
 use core::file::is_file
 use lxpf::log::log_stderr
 use lxui::event::Key
+use lxui::log::log
 use lxui::png::encode_with_progress
 
 fn demo_text(): str {
@@ -132,7 +134,10 @@ fn flush_plugin_command(ed: &mut Editor) {
 }
 
 fn main() {
+    init_log()
+    log("linc 启动")
     let _ = setup_default_font()
+    log("默认字体初始化完成")
     let argv = args()
     let mut path = ""
     let mut root_arg = ""
@@ -230,6 +235,7 @@ fn main() {
         root = path
         path = ""
     }
+    log("参数解析完成 root=" + root)
     // 配置优先级：`--theme` > `--config` 显式文件 > 工作区 `.linc/config.json` > 默认。
     let mut cfg = default_config()
     let mut cfg_note = ""
@@ -256,8 +262,10 @@ fn main() {
     if lsp_arg.len() > 0 {
         cfg.lsp = lsp_arg
     }
+    log("配置加载完成 theme=" + cfg.theme)
     let mut ed = Editor::new(root)
     let _ = ed.apply_config(&cfg)
+    log("编辑器初始化完成")
     if ssh_prog_arg.len() > 0 {
         ed.remote.ssh_program = ssh_prog_arg
     }
@@ -271,6 +279,7 @@ fn main() {
         let _ = ed.remote_connect_action(remote_arg)
     }
     plugin_load_all(&mut ed)
+    log("插件加载完成")
     if terminal_arg {
         if ed.remote.connected {
             let host = ed.remote.host
@@ -280,6 +289,7 @@ fn main() {
         }
     }
     ed.refresh_tree()
+    log("文件树刷新完成 tree=" + to_string(ed.workspace.tree.len() as i64))
     if path.len() > 0 {
         match ed.open_file(path) {
             Result::Ok(_) => {},
@@ -305,10 +315,13 @@ fn main() {
     if cfg_note.len() > 0 {
         ed.status = cfg_note
     }
+    log("文件打开完成")
     ed.init_watcher()
+    log("文件监视初始化完成")
     ed.query = query
     if cfg.lsp.len() > 0 {
         let _ = ed.lsp_start(cfg.lsp)
+        log("LSP 启动完成")
     }
     // 简单按键脚本：逗号分隔 Right/Left/Up/Down/Home/End/Enter/Backspace/Delete/PageUp/PageDown，
     // 以及 TabNext/TabPrev/Close/Reopen/Undo/Redo/Copy/Paste/Find/Sidebar/ScrollUp/ScrollDown、
@@ -496,12 +509,15 @@ fn main() {
         let _ = ed.lsp_tick()
     }
     if window_mode {
+        log("进入窗口模式")
         let done = @app::run_window(ed, width as i32, height as i32, x, y)
+        log("窗口循环返回")
         println("linc=" + @lib::version())
         println("window=closed")
         println("status=" + done.status)
         return
     }
+    log("进入无头模式")
     // 无头模式只有请求 `--out` 时才渲染并编码 PNG：摘要不需要位图；`png::encode`
     // 在 960×600 上仍受已知性能缺口影响（看板 P2），避免无谓等待。
     let mut png_bytes: usize = 0usize

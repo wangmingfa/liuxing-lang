@@ -6,6 +6,7 @@
 // layout_priority 收缩，以及 PairLayout 双栏列表、浮层（float）、固定角标（pin）、
 // 滚动偏移（scroll，按块平移保持精度）、基线对齐与 `breaks` 行首换行控制。
 
+use @log::log
 use @font::baseline_offset
 use @geom::Rect
 use @geom::zoom_within
@@ -1899,8 +1900,13 @@ pub fn layout_widget(root: &Widget, width: f32, height: f32): LayoutTree {
 /// 按主题求解布局：控件高度取主题 `control_height_sm/control_height/control_height_lg`，
 /// 子树内 `with_theme` 局部主题覆盖按节点生效。
 pub fn layout_widget_themed(root: &Widget, width: f32, height: f32, scale: f32, theme: &Theme): LayoutTree {
+    let t0 = monotonic_ms()
     let mut tree = LayoutTree::build_themed(root, *theme)
     tree.layout_scaled(width, height, scale)
+    let dt = monotonic_ms() - t0
+    if dt >= 100 {
+        log("布局耗时 " + to_string(dt) + "ms " + to_string(width as i64) + "x" + to_string(height as i64) + " nodes=" + to_string(tree.nodes.len() as i64))
+    }
     return tree
 }
 

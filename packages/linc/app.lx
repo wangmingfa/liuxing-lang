@@ -92,6 +92,7 @@ use lxpf::input::MOUSE_BUTTON_RIGHT
 use lxpf::input::MOUSE_DOWN
 use lxpf::input::MOUSE_DRAG
 use lxpf::input::MOUSE_UP
+use lxpf::log::log_stderr
 use lxpf::present::present_frame_rgba
 use lxpf::window::app_set_icon
 use lxpf::window::event_menu_action
@@ -114,6 +115,8 @@ use lxpf::window::window_destroy
 use lxpf::window::window_height
 use lxpf::window::window_width
 use lxpf::window::window_scale
+use lxui::log::log
+use lxui::log::set_log_sink
 const MENU_ID_QUICK_OPEN: i32 = 1
 const MENU_ID_SAVE: i32 = 2
 const MENU_ID_CLOSE_TAB: i32 = 3
@@ -252,18 +255,35 @@ fn apply_app_icon() {
     }
 }
 
+/// 把 lxui 默认日志接到 stderr（立即 flush），供 `init_log` 注入。
+fn lxui_log_sink(msg: str) {
+    let _ = log_stderr(msg)
+}
+
+/// 安装 lxui 默认日志 sink（非 release 模式默认开启，`LXUI_LOG=0` 关闭）。
+pub fn init_log() {
+    set_log_sink(lxui_log_sink)
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 /// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
 pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Option<i32>): Editor {
+    init_log()
+    log("run_window 开始：加载插件与终端尺寸")
     plugin_load_all(&mut ed)
     ed.terminal_sync_size(width as usize, height as usize)
+    log("创建窗口 " + to_string(width as i64) + "x" + to_string(height as i64))
     let window = window_create(title = "Linc", width = width, height = height, x = x, y = y)
     if window == null {
+        log("窗口创建失败")
         ed.status = "Window creation failed"
         return ed
     }
+    log("窗口创建完成")
     apply_app_icon()
+    log("应用图标设置完成")
     install_app_menu()
+    log("应用菜单安装完成")
     let mut cur_w = width
     let mut cur_h = height
     let mut cur_scale = window_scale(window)
@@ -271,12 +291,17 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
     let _ = ed.set_viewport_lines(viewport_lines_for(cur_h as f32))
     let mut fstate = frame_state_new()
     let mut fbmp = frame_bitmap_new()
+    log("首帧渲染开始")
     let out0 = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+    log("首帧渲染完成 redrawn=" + (if out0.redrawn { "true" } else { "false" }))
     if out0.redrawn {
         let bw = fbmp.width
         let bh = fbmp.height
+        log("首帧送帧开始 " + to_string(bw as i64) + "x" + to_string(bh as i64))
         let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+        log("首帧送帧完成")
     }
+    log("进入事件循环")
     let mut dragging = false
     let mut scroll_drag_mode = 0i32
     let mut scroll_drag_grab = 0.0f32
@@ -646,6 +671,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
             }
         }
     }
+    log("事件循环退出，开始清理")
     plugin_shutdown_all(&mut ed)
     if ed.terminal.handle != null {
         @terminal_panel::terminal_panel_kill(&mut ed.terminal)
@@ -654,5 +680,6 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
         ed.lsp_stop(true)
     }
     let _ = window_destroy(window)
+    log("清理完成")
     return ed
 }

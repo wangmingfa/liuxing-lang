@@ -127,6 +127,87 @@ fn linc_summary_without_out_skips_png_encoding() {
     );
 }
 
+fn run_lx_with_env(args: &[&str], envs: &[(&str, Option<&str>)]) -> (bool, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lx"));
+    cmd.current_dir(repo_root()).args(args);
+    for (k, v) in envs {
+        match v {
+            Some(v) => {
+                cmd.env(k, v);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+    let out = cmd.output().expect("启动 lx 失败");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn linc_logs_default_on_and_respects_env_switches() {
+    let args = ["run", "packages/linc/main.lx", "--", "--headless"];
+    let clean = [
+        ("LXUI_LOG", None),
+        ("LX_RELEASE", None),
+        ("LX_PROFILE", None),
+    ];
+
+    let (ok, _, stderr) = run_lx_with_env(&args, &clean);
+    assert!(ok, "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("[lxui] linc 启动"),
+        "默认应输出日志\nstderr:\n{stderr}"
+    );
+    assert!(stderr.contains("[lxui] 进入无头模式"), "stderr:\n{stderr}");
+
+    let (ok, _, stderr) = run_lx_with_env(
+        &args,
+        &[
+            ("LX_RELEASE", None),
+            ("LX_PROFILE", None),
+            ("LXUI_LOG", Some("0")),
+        ],
+    );
+    assert!(ok, "stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("[lxui]"),
+        "LXUI_LOG=0 应关闭日志\nstderr:\n{stderr}"
+    );
+
+    let (ok, _, stderr) = run_lx_with_env(
+        &args,
+        &[
+            ("LXUI_LOG", None),
+            ("LX_PROFILE", None),
+            ("LX_RELEASE", Some("1")),
+        ],
+    );
+    assert!(ok, "stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("[lxui]"),
+        "release 默认应关闭日志\nstderr:\n{stderr}"
+    );
+
+    let (ok, _, stderr) = run_lx_with_env(
+        &args,
+        &[
+            ("LX_PROFILE", None),
+            ("LX_RELEASE", Some("1")),
+            ("LXUI_LOG", Some("1")),
+        ],
+    );
+    assert!(ok, "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("[lxui] linc 启动"),
+        "release 下显式开启应输出日志\nstderr:\n{stderr}"
+    );
+}
+
 #[test]
 fn linc_opens_utf8_file_and_reports_status() {
     let dir = temp_dir("open");
