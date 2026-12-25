@@ -1,23 +1,79 @@
 // 窗口（L0 拿 surface）——extern 声明 + C shim（macOS NSWindow 已实现，其余平台 stub）。
 
+/// 创建窗口的默认内容区宽度（像素）。
+pub const WINDOW_DEFAULT_WIDTH: i32 = 800
+/// 创建窗口的默认内容区高度（像素）。
+pub const WINDOW_DEFAULT_HEIGHT: i32 = 600
+
+#[ffi(symbol = "lxpf_window_create", borrow = ["title"])]
+pub extern fn window_create_native(
+    title: str, width: i32, height: i32, x: i32, y: i32, has_position: i32
+): Ptr<()>;
+
 /// 创建窗口：返回不透明句柄（Ptr<()>），失败返回 null。
-/// macOS：NSApplication + NSWindow（titled），默认居中到屏幕可用区域（visibleFrame）+ makeKeyAndOrderFront。
+///
+/// 所有参数都是命名参数且带默认值：`window_create()` 打开 800×600 居中窗口；
+/// `width`/`height` 是内容区尺寸（不含标题栏）；`x`/`y` 是窗口外框左上角在屏幕
+/// 坐标系中的位置（原点为主屏左上角，y 向下），两者必须同时给出，只给一个时忽略
+/// 并按默认居中。不传 `x`/`y` 时按屏幕可用区域（visibleFrame）居中。
+/// macOS：NSApplication + NSWindow（titled）+ makeKeyAndOrderFront。
 /// TODO(linux): gtk_window_new + gtk_widget_show
 /// TODO(windows): CreateWindowEx + ShowWindow
-#[ffi(symbol = "lxpf_window_create", borrow = ["title"])]
-pub extern fn window_create(title: str, width: i32, height: i32): Ptr<()>;
+pub fn window_create(
+    title~: str = "Window",
+    width~: i32 = WINDOW_DEFAULT_WIDTH,
+    height~: i32 = WINDOW_DEFAULT_HEIGHT,
+    x~: i32?,
+    y~: i32?,
+): Ptr<()> {
+    let mut has_position = 0
+    let mut px = 0
+    let mut py = 0
+    match x {
+        Option::Some(vx) => {
+            match y {
+                Option::Some(vy) => {
+                    px = vx
+                    py = vy
+                    has_position = 1
+                },
+                Option::None => {},
+            }
+        },
+        Option::None => {},
+    }
+    return window_create_native(title, width, height, px, py, has_position)
+}
 
 /// 销毁窗口。返回 0 成功，-1 未实现。
 #[ffi(symbol = "lxpf_window_destroy", borrow = ["window"])]
 pub extern fn window_destroy(window: Ptr<()>): i32;
 
-/// 查询窗口宽度（像素）。
+/// 查询窗口宽度（内容区，像素）。
 #[ffi(symbol = "lxpf_window_width", borrow = ["window"])]
 pub extern fn window_width(window: Ptr<()>): i32;
 
-/// 查询窗口高度（像素）。
+/// 查询窗口高度（内容区，像素）。
 #[ffi(symbol = "lxpf_window_height", borrow = ["window"])]
 pub extern fn window_height(window: Ptr<()>): i32;
+
+/// 动态移动窗口到屏幕坐标 `(x, y)`（窗口外框左上角，原点为主屏左上角，y 向下）。
+/// 返回 0 成功，-1 失败或非 macOS。
+#[ffi(symbol = "lxpf_window_set_position", borrow = ["window"])]
+pub extern fn window_set_position(window: Ptr<()>, x: i32, y: i32): i32;
+
+/// 查询窗口外框左上角的屏幕 X 坐标（主屏左上角为原点）。
+#[ffi(symbol = "lxpf_window_x", borrow = ["window"])]
+pub extern fn window_x(window: Ptr<()>): i32;
+
+/// 查询窗口外框左上角的屏幕 Y 坐标（主屏左上角为原点，向下为正）。
+#[ffi(symbol = "lxpf_window_y", borrow = ["window"])]
+pub extern fn window_y(window: Ptr<()>): i32;
+
+/// 把窗口重新居中到所在屏幕可用区域（visibleFrame，避开菜单栏与 Dock）。
+/// 返回 0 成功，-1 失败或非 macOS。
+#[ffi(symbol = "lxpf_window_center", borrow = ["window"])]
+pub extern fn window_center(window: Ptr<()>): i32;
 
 /// 查询窗口所在屏幕的缩放因子（macOS backingScaleFactor，Retina 通常 2.0；其他平台 1.0）。
 /// 渲染像素尺寸 = 逻辑尺寸 × scale，呈现时同步设置 CALayer contentsScale，避免 1× 位图被系统放大发虚。

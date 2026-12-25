@@ -36,7 +36,7 @@ fn main() {
     check(out.redrawn && out.damaged == 96.0f32 * 64.0f32, "offscreen frame rendered")
     check(bmp.width == 96 && bmp.height == 64, "offscreen bitmap sized")
 
-    let w = window_create("window_e2e", 96, 64)
+    let w = window_create(title = "window_e2e", width = 96, height = 64)
     check(w != null, "window created")
     let cleared = clear_frame(w, 0, 0, 0)
     let presented = present_frame_rgba(w, &bmp.pixels[..], 96, 64, 96 * 4)

@@ -94,6 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| 窗口位置 API：`window_create` 命名参数默认值（title/width/height/x/y，x/y 成对可选，不传默认居中）；新增 `window_set_position`/`window_x`/`window_y`/`window_center`；Linc 支持 `--x`/`--y`；同步 README/PROGRESS 268 | wangmingfa | `feat/window-position-api` | 12-25 | `dca7b29` |
 | Linc 点 Dock 图标立即回到前台：`lxpf_activate_app` 改用 `activateIgnoringOtherApps:YES` 替代 macOS 14 协作式 `activate`，消除约 1 秒延迟；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v1.md` 与索引、PROGRESS 265 | wangmingfa | `fix/linc-dock-activate-fast` | 12-25 | `57b2d90` |
 | Linc 点 Dock 图标回到前台：`lxpf` 安装 `NSApplication` delegate（`applicationDidBecomeActive:` / `applicationShouldHandleReopen:hasVisibleWindows:`），恢复最小化/隐藏的主窗口并置前；同步 lxpf/linc README、PROGRESS 264 | wangmingfa | `fix/linc-dock-activate` | 12-25 | `e264d7c` |
 | Linc 应用名与 Dock 图标：`lx run` 包入口临时可执行文件改为 `lx-run-<pid>/<BinName 首字母大写>`（Dock 显示 `Linc`）、`lxpf_window_create` 在 `sharedApplication` 前设进程名、新增 `lxpf::window::app_set_icon` 并加载改色自 Winc 的 `packages/linc/assets/linc.icns`；`lx run` 注入 `LX_PACKAGE_ROOT`；同步 README/教程 §24.4/设计稿/PROGRESS 263 | wangmingfa | `feat/linc-app-identity` | 12-25 | `4904475` |

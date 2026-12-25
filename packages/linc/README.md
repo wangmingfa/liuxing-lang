@@ -72,8 +72,8 @@ Editor（editor.lx）───────────────┐
 
 ## 应用名与图标
 
-- **窗口位置**：启动时由 `lxpf::window::window_create` 默认居中到屏幕可用区域（`visibleFrame`，避开菜单栏与 Dock），不再落在屏幕左下角。
-- **应用名**：`lx run packages/linc` 会把包入口的临时可执行文件放到 `$TMPDIR/lx-run-<pid>/Linc`（名字取自 `lx.toml` 的 `[[bin]] name`，首字母大写），macOS Dock 与顶栏因此显示 `Linc` 而不是 `lx-main-<pid>`；`window_create("Linc", ...)` 还会在 `sharedApplication` 之前设置进程名。
+- **窗口位置**：启动时由 `lxpf::window::window_create` 默认居中到屏幕可用区域（`visibleFrame`，避开菜单栏与 Dock）；可用 `--x <px> --y <px>` 指定窗口外框左上角屏幕坐标（原点为主屏左上角，y 向下，支持负数多屏坐标；只给一个时忽略并按默认居中）。运行时可通过 `lxpf::window::window_set_position` / `window_center` 动态移动或重新居中。
+- **应用名**：`lx run packages/linc` 会把包入口的临时可执行文件放到 `$TMPDIR/lx-run-<pid>/Linc`（名字取自 `lx.toml` 的 `[[bin]] name`，首字母大写），macOS Dock 与顶栏因此显示 `Linc` 而不是 `lx-main-<pid>`；`window_create(title = "Linc", ...)` 还会在 `sharedApplication` 之前设置进程名。
 - **点 Dock 图标回到前台**：`lxpf` 事件循环把 AppKit 激活/系统事件（type 13/14）交回 `NSApp sendEvent:`，使应用立即成为 active 并更新 key/main window；`NSApplication` delegate 在 `applicationDidBecomeActive:` / `applicationShouldHandleReopen:hasVisibleWindows:` 中把主窗口 `makeKeyAndOrderFront:`（最小化时先 `deminiaturize:`），隐藏或最小化后点 Dock 图标即可恢复并置前。
 - **图标**：`assets/linc.icns`（1024px，含 16–1024 全套尺寸）与 `assets/linc.png` 由官方 Winc 图标改色而来（保留深灰圆角底与白色 W，蓝色右笔改为青→靛蓝渐变）。启动时 `run_window` 调用 `lxpf::window::app_set_icon` 设置 Dock 图标；`lx run` 会注入 `LX_PACKAGE_ROOT`，图标路径为 `<包根>/assets/linc.icns`，直接运行编译产物时回退到仓库内相对路径 `packages/linc/assets/linc.icns`。
 
@@ -94,6 +94,8 @@ Editor（editor.lx）───────────────┐
 ./lx.sh run packages/linc -- packages/linc/main.lx --root packages/linc
 ./lx.sh run packages/linc -- packages/linc/main.lx --open packages/linc/editor.lx
 ./lx.sh run packages/linc -- packages/linc/main.lx --width 1200 --height 800
+# 指定窗口位置（外框左上角屏幕坐标，原点为主屏左上角）
+./lx.sh run packages/linc -- packages/linc/main.lx --x 100 --y 120
 
 # 主题与配置：命令行覆盖 / 显式配置文件（也可写 <root>/.linc/config.json）
 ./lx.sh run packages/linc -- packages/linc/main.lx --theme light

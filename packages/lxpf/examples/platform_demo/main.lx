@@ -4,6 +4,10 @@ use lxpf::window::window_create
 use lxpf::window::window_destroy
 use lxpf::window::window_width
 use lxpf::window::window_height
+use lxpf::window::window_set_position
+use lxpf::window::window_x
+use lxpf::window::window_y
+use lxpf::window::window_center
 use lxpf::input::poll_event
 use lxpf::input::event_key
 use lxpf::input::event_mouse_x
@@ -45,9 +49,22 @@ use core::http::bytes_to_str
 
 fn main() {
     // 1. 窗口
-    let w = window_create("hello", 320, 480)
+    let w = window_create(
+        title = "hello",
+        width = 320,
+        height = 480,
+        x = Option::Some(120),
+        y = Option::Some(140),
+    )
     println(`s=window w=${w == null}`)
     println(`s=window width=${window_width(w)} height=${window_height(w)}`)
+    println(`s=window pos=${window_x(w)},${window_y(w)}`)
+    println(`s=window set_pos=${window_set_position(w, 200, 180)}`)
+    println(`s=window pos_after=${window_x(w)},${window_y(w)}`)
+    println(`s=window center=${window_center(w)}`)
+    let cx = window_x(w)
+    let cy = window_y(w)
+    println(`s=window centered=${cx != 200 || cy != 180}`)
     println(`s=window destroy=${window_destroy(w)}`)
 
     // 2. 事件

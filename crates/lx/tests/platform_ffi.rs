@@ -44,10 +44,15 @@ fn platform_ffi_macos_impl() {
         tok.split_once('=').unwrap().1.to_string()
     };
 
-    // 窗口：320×480，destroy=0
+    // 窗口：320×480，创建位置 (120,140)，动态移动 (200,180)，居中后位置变化，destroy=0
     assert_eq!(field("window", "w"), "false");
     assert_eq!(field("window", "width"), "320");
     assert_eq!(field("window", "height"), "480");
+    assert_eq!(field("window", "pos"), "120,140");
+    assert_eq!(field("window", "set_pos"), "0");
+    assert_eq!(field("window", "pos_after"), "200,180");
+    assert_eq!(field("window", "center"), "0");
+    assert_eq!(field("window", "centered"), "true");
     assert_eq!(field("window", "destroy"), "0");
 
     // 事件：NONE

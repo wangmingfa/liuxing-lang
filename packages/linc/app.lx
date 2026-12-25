@@ -241,10 +241,11 @@ fn apply_app_icon() {
 }
 
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
-pub fn run_window(mut ed: Editor, width: i32, height: i32): Editor {
+/// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
+pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Option<i32>): Editor {
     plugin_load_all(&mut ed)
     ed.terminal_sync_size(width as usize, height as usize)
-    let window = window_create("Linc", width, height)
+    let window = window_create(title = "Linc", width = width, height = height, x = x, y = y)
     if window == null {
         ed.status = "Window creation failed"
         return ed

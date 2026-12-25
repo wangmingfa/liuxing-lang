@@ -1899,7 +1899,39 @@ static void lxpf_center_window(id window) {
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 0);
 }
 
-void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, int32_t height) {
+/* 主屏高度：lx 侧窗口坐标以主屏左上角为原点（y 向下），Cocoa frame 以左下角为原点，
+ * 两者换算需要主屏高度。 */
+static double lxpf_primary_screen_height(void) {
+    Class screenClass = objc_getClass("NSScreen");
+    id primary = NULL;
+    id screens = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("screens"));
+    if (screens) {
+        primary = ((id(*)(id, SEL))objc_msgSend)(screens, sel_registerName("firstObject"));
+    }
+    if (!primary) {
+        primary = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
+    }
+    if (!primary) return 0.0;
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(primary, sel_registerName("frame"));
+    return fr.size.height;
+}
+
+static int32_t lxpf_round_i32(double v) {
+    return (int32_t)(v >= 0.0 ? v + 0.5 : v - 0.5);
+}
+
+/* 按 lx 侧坐标（主屏左上角原点，y 向下）设置窗口外框左上角位置。 */
+static void lxpf_set_window_position_raw(id window, double x, double y) {
+    if (!window) return;
+    double screen_h = lxpf_primary_screen_height();
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    fr.origin.x = x;
+    fr.origin.y = screen_h - y - fr.size.height;
+    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 1);
+}
+
+void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, int32_t height,
+                         int32_t x, int32_t y, int32_t has_position) {
 #ifdef __APPLE__
     int32_t w = width;
     int32_t h = height;
@@ -1939,7 +1971,11 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
     lxpf_install_content_view(windowInit, w, h);
-    lxpf_center_window(windowInit);
+    if (has_position) {
+        lxpf_set_window_position_raw(windowInit, (double)x, (double)y);
+    } else {
+        lxpf_center_window(windowInit);
+    }
     lxpf_dbg("window_create: setActivationPolicy Regular");
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
     lxpf_install_app_delegate(app);
@@ -1960,7 +1996,7 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     g_window_h = h;
     return windowInit;
 #else
-    (void)title; (void)width; (void)height;
+    (void)title; (void)width; (void)height; (void)x; (void)y; (void)has_position;
     return NULL;
 #endif
 }
@@ -2051,6 +2087,51 @@ int32_t lxpf_window_height(void* window) {
 #else
     (void)window;
     return 0;
+#endif
+}
+
+int32_t lxpf_window_set_position(void* window, int32_t x, int32_t y) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_set_window_position_raw((id)window, (double)x, (double)y);
+    return 0;
+#else
+    (void)window; (void)x; (void)y;
+    return -1;
+#endif
+}
+
+int32_t lxpf_window_x(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    return lxpf_round_i32(fr.origin.x);
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_window_y(void* window) {
+#ifdef __APPLE__
+    if (!window) return 0;
+    double screen_h = lxpf_primary_screen_height();
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    return lxpf_round_i32(screen_h - (fr.origin.y + fr.size.height));
+#else
+    (void)window;
+    return 0;
+#endif
+}
+
+int32_t lxpf_window_center(void* window) {
+#ifdef __APPLE__
+    if (!window) return -1;
+    lxpf_center_window((id)window);
+    return 0;
+#else
+    (void)window;
+    return -1;
 #endif
 }
 

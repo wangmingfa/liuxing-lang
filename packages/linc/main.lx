@@ -4,6 +4,7 @@
 //   默认启动 GUI 窗口：
 //     ./lx.sh run packages/linc
 //     ./lx.sh run packages/linc -- <file.lx>
+//     ./lx.sh run packages/linc -- --x 100 --y 120 --width 1200 --height 800
 //   无头摘要/快照/按键脚本需加 `--headless`：
 //     ./lx.sh run packages/linc -- --headless
 //     ./lx.sh run packages/linc -- --headless --out /tmp/linc.png
@@ -79,6 +80,35 @@ fn parse_dim(s: str, fallback: f32): f32 {
     return n as f32
 }
 
+/// 解析屏幕坐标（允许负数，多屏时窗口可在主屏左侧/上方）。
+fn parse_coord(s: str, fallback: i32): i32 {
+    if s.len() == 0 {
+        return fallback
+    }
+    let mut i = 0usize
+    let mut neg = false
+    if s[0] == 45u8 {
+        neg = true
+        i = 1
+    }
+    if i >= s.len() {
+        return fallback
+    }
+    let mut n: i64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b < 48u8 || b > 57u8 {
+            return fallback
+        }
+        n = n * 10 + (b as i64 - 48)
+        i = i + 1
+    }
+    if neg {
+        n = 0 - n
+    }
+    return n as i32
+}
+
 fn parse_step(s: str): i64 {
     let mut n: i64 = 0
     let mut i = 0usize
@@ -121,6 +151,8 @@ fn main() {
     let mut terminal_arg = false
     let mut width = 960.0f32
     let mut height = 600.0f32
+    let mut x: Option<i32> = Option::None
+    let mut y: Option<i32> = Option::None
     let mut i = 0usize
     while i < argv.len() {
         let a = argv[i]
@@ -170,6 +202,12 @@ fn main() {
             i = i + 1
         } else if a == "--height" && i + 1 < argv.len() {
             height = parse_dim(argv[i + 1], 600.0f32)
+            i = i + 1
+        } else if a == "--x" && i + 1 < argv.len() {
+            x = Option::Some(parse_coord(argv[i + 1], 0))
+            i = i + 1
+        } else if a == "--y" && i + 1 < argv.len() {
+            y = Option::Some(parse_coord(argv[i + 1], 0))
             i = i + 1
         } else if a.starts_with("--") {
             // 暂未支持的选项忽略
@@ -458,7 +496,7 @@ fn main() {
         let _ = ed.lsp_tick()
     }
     if window_mode {
-        let done = @app::run_window(ed, width as i32, height as i32)
+        let done = @app::run_window(ed, width as i32, height as i32, x, y)
         println("linc=" + @lib::version())
         println("window=closed")
         println("status=" + done.status)
