@@ -2192,9 +2192,27 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
         return 1;
     }
     NSPoint p = ((NSPoint(*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
-    CGRect f = ((CGRect(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("frame"));
-    BOOL inside = p.x >= f.origin.x && p.y >= f.origin.y &&
-                  p.x < f.origin.x + f.size.width && p.y < f.origin.y + f.size.height;
+    /* 用 NSThemeFrame 的 hitTest 判定是否落在内容视图上，而不是只看内容视图 frame：
+     * 窗口左右/下边缘约 4pt 的缩放热区仍位于内容视图 frame 内，但 hitTest 返回
+     * NSThemeFrame（光标会显示缩放箭头）。按 frame 判定会把缩放按下事件吞成内容区
+     * 事件，表现为「有缩放光标却拖不动窗口」。 */
+    id themeFrame = ((id(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("superview"));
+    BOOL inside = 0;
+    if (themeFrame) {
+        NSPoint tp = ((NSPoint(*)(id, SEL, NSPoint, id))objc_msgSend)(
+            themeFrame, sel_registerName("convertPoint:fromView:"), p, NULL);
+        id hit = ((id(*)(id, SEL, NSPoint))objc_msgSend)(themeFrame, sel_registerName("hitTest:"), tp);
+        if (hit == (id)g_content_view) {
+            inside = 1;
+        } else if (hit) {
+            inside = ((BOOL(*)(id, SEL, id))objc_msgSend)(
+                hit, sel_registerName("isDescendantOf:"), (id)g_content_view);
+        }
+    } else {
+        CGRect f = ((CGRect(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("frame"));
+        inside = p.x >= f.origin.x && p.y >= f.origin.y &&
+                 p.x < f.origin.x + f.size.width && p.y < f.origin.y + f.size.height;
+    }
     if (inside) {
         if (type == NSLeftMouseDown) {
             BOOL is_key = ((BOOL(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("isKeyWindow"));
