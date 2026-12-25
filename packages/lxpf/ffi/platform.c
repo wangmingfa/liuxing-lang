@@ -1878,6 +1878,27 @@ typedef struct PlatformGlyphInfo {
 
 /* ========== 窗口 ========== */
 
+/* 把窗口放到屏幕可用区域（visibleFrame，避开菜单栏与 Dock）的正中央。
+ * 不设置位置时 NSWindow 会落在左下角；窗口比可用区域大时贴左上角。 */
+static void lxpf_center_window(id window) {
+    if (!window) return;
+    id scr = ((id(*)(id, SEL))objc_msgSend)(window, sel_registerName("screen"));
+    if (!scr) {
+        Class screenClass = objc_getClass("NSScreen");
+        scr = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
+    }
+    if (!scr) return;
+    CGRect vf = ((CGRect(*)(id, SEL))objc_msgSend)(scr, sel_registerName("visibleFrame"));
+    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    double x = vf.origin.x + (vf.size.width - fr.size.width) / 2.0;
+    double y = vf.origin.y + (vf.size.height - fr.size.height) / 2.0;
+    if (fr.size.width >= vf.size.width) x = vf.origin.x;
+    if (fr.size.height >= vf.size.height) y = vf.origin.y;
+    fr.origin.x = x;
+    fr.origin.y = y;
+    ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 0);
+}
+
 void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, int32_t height) {
 #ifdef __APPLE__
     int32_t w = width;
@@ -1918,6 +1939,7 @@ void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, in
     ((void(*)(id, SEL, BOOL))objc_msgSend)(windowInit, sel_accepts, 1);
 
     lxpf_install_content_view(windowInit, w, h);
+    lxpf_center_window(windowInit);
     lxpf_dbg("window_create: setActivationPolicy Regular");
     ((BOOL(*)(id, SEL, long))objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 0L);
     lxpf_install_app_delegate(app);
