@@ -94,7 +94,7 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
-| Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 292 | wangmingfa | `perf/linc-render-opt` | 12-25 | `05f3694` |
+| Linc 慢帧二次优化：图标字号桶 alpha 蒙版缓存 + 平台字形目标字号预缩放缓存 + 相邻同色 span 合并；stage8_icons/interaction_check 像素回归全过；同步 lxui README、设计稿 §7.70 续三与 PROGRESS 293 | wangmingfa | `perf/linc-render-opt` | 12-25 | `be94b82` |
 | Linc 滚动条滑块 hover 反馈：hover 滑块再加宽 2px（6→8px，右缘保持贴右 2px 向左扩）且颜色 `border_strong`→`muted_foreground`；新增 `Editor.scrollbar_hover`、`scrollbar_thumb_hover_at`、`SCROLLBAR_HOVER_W`，app.lx 鼠标事件维护；interaction_check 补 hover 命中/加宽/变色像素回归；同步 linc README、Winc 设计稿 §22、PROGRESS 291 | wangmingfa | `fix/linc-scrollbar-hover` | 12-25 | `30f92ac` |
 | Linc 滚动条样式调整：滑块 4→6px，右缘距侧栏分割线/编辑区右边界 2px，去掉轨道只留胶囊滑块；新增 `Editor.scroll_hover` + `scroll_hover_region_at`，默认隐藏、鼠标进入滚动区域才显示；interaction_check 补几何/隐藏显示/无轨道/间距像素回归；同步 linc README、Winc 设计稿 §21、PROGRESS 289 | wangmingfa | `fix/linc-scrollbar-style` | 12-25 | `e7277aa` |
 | Linc LX 完整内置支持：syntax.lx 跨行状态机（嵌套注释/三引号/模板插值/属性/文档注释/全量关键字/类型/内建值）+ 命令面板 LX Run/Check（argv 启动 lx run/check 进终端）；同步 README、设计稿与 PROGRESS 290 | wangmingfa | `feat/linc-lx-support` | 12-25 | `8324b7a` |
