@@ -94,12 +94,13 @@
 
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
+| Linc 编辑区鼠标拖拽选择文字：`view.lx` 字形宽度感知列换算（ASCII 0.6em/中文 1em）、`editor_drag_pos_at_in` 越界钳制、`apply_selection_bg` 选区背景叠加并保留原样式、`build_shell` 行选区交集绘制；`app.lx` 拖出上下边缘自动滚动；`interaction_check` 新增 `check_editor_mouse_drag_selection`；同步 linc README 与 PROGRESS 281 | wangmingfa | `feat/linc-text-select` | 12-25 | `bdc6da0` |
 | Linc 标签栏改为固定高度水平 row，修复多标签竖排溢出到正文导致的文字重叠；interaction_check 新增 `check_tabs_layout` 像素回归；同步 linc README、设计稿 §15 与 PROGRESS 280 | wangmingfa | `fix/linc-tabs-overlap` | 12-25 | `2fe36b6` |
 | lxui 退出快捷键与退出拦截：`lxui::quit`（`is_quit_shortcut` 识别 Cmd+Q/Alt+F4，`QuitState` 默认退出/回调拦截/挂起确认取消/`on_quit` 自定义动作）；lxpf(macOS) Cmd+Q、`windowShouldClose:`、`applicationShouldTerminate:` 统一转 `EVENT_QUIT`；linc 未保存文档拦截并提示、退出前动作与清理；新增 quit_demo 与回归（PROGRESS 279） | wangmingfa | `feat/lxui-quit` | 12-25 | `0e63040` |
 | Linc 插入符闪烁、垂直居中与当前行高亮：`cursor_blink_on` + 空闲 530ms 翻转（输入/点击重置），插入符高 12/偏移 0.5 对齐 13px 字形行盒中心，当前行 accent 10% 整行淡色背景；interaction_check 增加像素与缓存帧 damage 回归（PROGRESS 277、设计稿 §16） | wangmingfa | `fix/linc-caret-blink` | 12-25 | `a559f4c` |
 | Linc 侧栏/标签栏选中行去 `* ` 改蓝色背景并保持对齐；lxui 增加按需字形提供器、linc 接入系统中文字体按需光栅化非 ASCII 字形消除中文文档白色方块；同步 README、两份设计稿与 PROGRESS 278 | wangmingfa | `fix/linc-sidebar-cjk` | 12-25 | `db18e20` |
 | Linc 聚焦行行号错位与光标重叠：当前行 gutter 标记与面板选中前缀 `› ` 改 ASCII `> `（字体缺 `›` 字形渲染成 tofu 灰块且不等宽，导致行号右移、正文顺移而光标压字）；interaction_check 增加光标右侧正文像素回归（PROGRESS 274） | wangmingfa | `fix/linc-gutter-caret` | 12-25 | `62752ec` |
-| Linc 字体对齐 Winc 默认字体：lxpf 增加系统 UI 字体/weighted 可变字重加载/ascent FFI，lxui 增加比例字宽表、字形族与 em 口径字形（基线对齐 + 双线性采样），linc 侧栏改 SF Pro 13/行高 24、编辑区 SF Mono Regular 13 且中文按需共享 em 字形；无头快照、interaction_check、linc/lxui 回归与文档同步（PROGRESS 280、设计稿 §17、lxui §7.187） | wangmingfa | `feat/linc-winc-font` | 12-25 | 待回填 |
+| Linc 字体对齐 Winc 默认字体：lxpf 增加系统 UI 字体/weighted 可变字重加载/ascent FFI，lxui 增加比例字宽表、字形族与 em 口径字形（基线对齐 + 双线性采样），linc 侧栏改 SF Pro 13/行高 24、编辑区 SF Mono Regular 13 且中文按需共享 em 字形；无头快照、interaction_check、linc/lxui 回归与文档同步（PROGRESS 280、设计稿 §17、lxui §7.187） | wangmingfa | `feat/linc-winc-font` | 12-25 | `d4fc86c` |
 | Linc 侧栏展开/折叠图标改用 `lxui` 内置矢量 `chevron_down`/`chevron_right`，替换 `v `/`> ` 字符标记，保持行高/缩进/点击命中与活动标记不变；同步 linc README、设计稿 §15 与 PROGRESS 275 | wangmingfa | `fix/linc-tree-icons` | 12-25 | `9025fc4` |
 | lxui 默认日志：非 release 默认开启 `lxui::log`（宿主注入 sink、`LXUI_LOG` 开关、`LX_RELEASE`/`LX_PROFILE=release` 默认关闭），lxui 首帧/慢帧/慢布局与 linc 启动/窗口流程打点；同步 lxui/linc README、回归测试、PROGRESS 276 | wangmingfa | `feat/lxui-log` | 12-25 | `ac54656` |
 | 撤掉 `[package] gui`，`lx run` 改为按 stdin TTY 判定默认超时：TTY（GUI/TUI/REPL）不设墙钟超时、非交互仍默认 300 秒、显式 `LX_RUN_TIMEOUT` 始终生效；移除 Manifest/PkgNode `gui` 字段与 linc `lx.toml` 配置，同步 24.build/22.reference/linc README（PROGRESS 273） | wangmingfa | `fix/run-timeout-tty` | 12-25 | `3163e09` |
