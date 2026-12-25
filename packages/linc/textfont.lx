@@ -1,33 +1,155 @@
-// 平台字体接入：启动时把系统等宽字体（CoreText）光栅化成 8-bit alpha 字形并注册到 lxui，
-// 替代内置 8×8 点阵字形在窗口里的放大模糊。失败时静默回退内置点阵。
+// 平台字体接入：启动时把系统字体（CoreText）光栅化成 8-bit alpha 字形并注册到 lxui，
+// 替代内置 8×8 点阵字体在窗口里的放大模糊。字体族与 Winc 默认一致：
+// - 界面文本（文件树、标签、状态栏等）用 macOS 系统界面比例字体 SF Pro Regular，
+//   按各码点真实前进宽度注册比例度量表；
+// - 编辑区等宽文本用 SF Mono Regular（wght=400），保持 0.6em 等宽格。
+// 位图按 em 口径注册（64px = 1em，附基线位置），绘制时按目标字号缩放，13px 文本真的按
+// 13px em 渲染。失败时静默回退内置点阵；非 ASCII（如中文）由 `register_missing_glyph`
+// 按需用中文字体光栅化成共享字形（界面与等宽都可回退使用），替代 lxui 的白色占位块。
 
 use lxpf::font::font_destroy
 use lxpf::font::font_load
+use lxpf::font::font_load_system_ui
+use lxpf::font::font_load_weighted
 use lxpf::font::font_rasterize
+use lxpf::font::font_text_ascent
 use lxpf::font::font_text_height
-use lxui::paint::register_glyph
+use lxpf::font::font_text_width
+use lxui::font::register_proportional_advance
+use lxui::paint::has_platform_glyph_style
+use lxui::paint::register_em_glyph
+use lxui::paint::register_glyph_em_family
+use lxui::paint::set_glyph_provider
 
-const GLYPH_CELL_H: i32 = 64
+/// lxui 字形族编号：1 = 界面比例字体，2 = 等宽字体（0 为共享字形）。
+const FAMILY_UI: i8 = 1i8
+const FAMILY_MONO: i8 = 2i8
+/// 平台字体加载基准字号（pt）；em 26.6 = 12 * 64。
+const BASE_PT: f32 = 12.0f32
+const BASE_PT_26_6: i32 = 768
+/// 光栅化时 1em 对应的像素高度（同时是 CJK 字形宽格）。
+const EM_PX: i32 = 64
+/// 光栅化字号按 64px em 传入（26.6 定点 = 64 * 64）。
+const RASTER_SIZE_26_6: i32 = 4096
 
-/// 注册 ASCII 0x20..0x7E 的原生光栅字形。返回是否成功接入平台字体。
-pub fn setup_default_font(): bool {
-    let mut font = font_load("/System/Library/Fonts/SFNSMono.ttf")
-    if font == null {
-        font = font_load("/System/Library/Fonts/Menlo.ttc")
-    }
-    if font == null {
-        return false
-    }
+let mut cjk_font: Ptr<lxpf::font::Font> = null
+let mut cjk_gh: i32 = 0
+let mut cjk_baseline_px: f32 = 0.0f32
+
+/// 为字体注册 ASCII 0x20..0x7E 的原生光栅字形并销毁字体句柄。
+/// `fixed_ratio > 0` 时按固定比例（等宽 0.6em）填格；否则按真实前进宽度逐字定宽并
+/// 登记到 lxui 比例度量表（比例 = advance / em）。成功返回 true。
+fn register_ascii_font_and_destroy(font: Ptr<lxpf::font::Font>, family: i8, fixed_ratio: f32): bool {
     let h26 = font_text_height(font, "Hg")
-    if h26 <= 0 {
+    let asc26 = font_text_ascent(font, "Hg")
+    if h26 <= 0 || asc26 <= 0 {
         let _ = font_destroy(font)
         return false
     }
-    let line_per_pt = (h26 as f32) / 64.0f32 / 12.0f32
-    let size_pt = (GLYPH_CELL_H as f32) / line_per_pt
-    let size26 = (size_pt * 64.0f32) as i32
-    let gw = (GLYPH_CELL_H as f32 * 0.6f32 + 0.5f32) as i32
-    let gh = GLYPH_CELL_H
+    // 行高/ascent 从 12pt 基准换算到 em=64px 的位图坐标：
+    // 26.6 的 pt 像素数 = value / 64，再乘 64/12 = value / 12。
+    let line_px = (h26 as f32) / BASE_PT
+    let gh = ((line_px + 0.999f32) as i32) + 1
+    let baseline_px = (asc26 as f32) / BASE_PT
+    let mut cp: i32 = 32
+    while cp <= 126 {
+        let mut cs: Vec<char> = Vec::new()
+        let u = cp as u32
+        cs.push(u as char)
+        let s = str::from_chars(cs)
+        let mut ratio = fixed_ratio
+        if ratio <= 0.0f32 {
+            let w26 = font_text_width(font, s)
+            if w26 > 0 {
+                ratio = (w26 as f32) / (BASE_PT_26_6 as f32)
+            }
+        }
+        if ratio <= 0.0f32 {
+            cp = cp + 1
+            continue
+        }
+        let mut gw = (ratio * (EM_PX as f32) + 0.5f32) as i32
+        if gw < 2 {
+            gw = 2
+        }
+        let need = (gw as i64) * (gh as i64)
+        let mut buf: Vec<u8> = Vec::new()
+        let mut n: i64 = 0
+        while n < need {
+            buf.push(0u8)
+            n = n + 1
+        }
+        let rr = font_rasterize(font, s, RASTER_SIZE_26_6, &mut buf[..], gw, gh)
+        if rr == 0 {
+            let _ = register_glyph_em_family(cp, family, 0, false, gw, gh, EM_PX as f32, baseline_px, &buf[..])
+            if fixed_ratio <= 0.0f32 {
+                let _ = register_proportional_advance(cp as u32, ratio)
+            }
+        }
+        cp = cp + 1
+    }
+    let _ = font_destroy(font)
+    return true
+}
+
+/// 注册 ASCII 0x20..0x7E 的原生光栅字形，并挂上按需 CJK 字形提供器。
+/// 返回是否成功接入等宽平台字体；界面比例字体不可用时界面文本回退等宽字形。
+pub fn setup_default_font(): bool {
+    let mut mono = font_load_weighted("/System/Library/Fonts/SFNSMono.ttf", 400.0f32)
+    if mono == null {
+        mono = font_load("/System/Library/Fonts/Menlo.ttc")
+    }
+    if mono == null {
+        return false
+    }
+    if !register_ascii_font_and_destroy(mono, FAMILY_MONO, 0.6f32) {
+        return false
+    }
+
+    let mut ui = font_load_system_ui()
+    if ui == null {
+        ui = font_load("/System/Library/Fonts/Helvetica.ttc")
+    }
+    if ui != null {
+        let _ = register_ascii_font_and_destroy(ui, FAMILY_UI, 0.0f32)
+    }
+
+    cjk_font = font_load("/System/Library/Fonts/Hiragino Sans GB.ttc")
+    if cjk_font == null {
+        cjk_font = font_load("/System/Library/Fonts/STHeiti Light.ttc")
+    }
+    if cjk_font == null {
+        cjk_font = font_load("/System/Library/Fonts/Supplemental/Arial Unicode.ttf")
+    }
+    if cjk_font != null {
+        let ch26 = font_text_height(cjk_font, "Hg")
+        let casc26 = font_text_ascent(cjk_font, "Hg")
+        if ch26 > 0 && casc26 > 0 {
+            cjk_gh = (((ch26 as f32) / BASE_PT + 0.999f32) as i32) + 1
+            cjk_baseline_px = (casc26 as f32) / BASE_PT
+        } else {
+            cjk_font = null
+        }
+    }
+    set_glyph_provider(register_missing_glyph)
+    return true
+}
+
+/// 按需把非 ASCII 码点（中文/全角标点/符号）用中文字体光栅化成 em 口径全角字形并注册；
+/// 共享字形同时服务界面比例文本与等宽编辑文本。
+pub fn register_missing_glyph(cp: i32) {
+    if cjk_font == null || cjk_gh <= 0 || cp < 127 {
+        return
+    }
+    if has_platform_glyph_style(cp, 0, false) {
+        return
+    }
+    let mut cs: Vec<char> = Vec::new()
+    let u = cp as u32
+    cs.push(u as char)
+    let s = str::from_chars(cs)
+    let gw = EM_PX
+    let gh = cjk_gh
     let need = (gw as i64) * (gh as i64)
     let mut buf: Vec<u8> = Vec::new()
     let mut n: i64 = 0
@@ -35,18 +157,8 @@ pub fn setup_default_font(): bool {
         buf.push(0u8)
         n = n + 1
     }
-    let mut cp: i32 = 32
-    while cp <= 126 {
-        let mut cs: Vec<char> = Vec::new()
-        let u = cp as u32
-        cs.push(u as char)
-        let s = str::from_chars(cs)
-        let rr = font_rasterize(font, s, size26, &mut buf[..], gw, gh)
-        if rr == 0 {
-            let _ = register_glyph(cp, gw, gh, &buf[..])
-        }
-        cp = cp + 1
+    let rr = font_rasterize(cjk_font, s, RASTER_SIZE_26_6, &mut buf[..], gw, gh)
+    if rr == 0 {
+        let _ = register_em_glyph(cp, gw, gh, EM_PX as f32, cjk_baseline_px, &buf[..])
     }
-    let _ = font_destroy(font)
-    return true
 }

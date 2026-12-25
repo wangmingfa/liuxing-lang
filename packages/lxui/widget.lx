@@ -13,6 +13,8 @@ use @font::text_height
 use @font::text_height_with
 use @font::text_width
 use @font::text_width_spaced
+use @font::get_text_mono_metrics
+use @font::set_text_mono_metrics
 use @geom::Rect
 use @submenu::MenuNode
 use @linebreak::wrap_to_string
@@ -660,6 +662,11 @@ pub struct Widget {
 /// 文本节点固有尺寸：`wrap` 且样式宽度为 `Fixed` 时按内容区宽度折行（含 `line_clamp`
 /// 截断）计算最大行宽与高度；否则按单行/显式换行测量（含字距与定制行高）。
 fn text_intrinsic(text: str, size: f32, wrap: bool, clamp: u32, spacing: f32, line_h: f32, style: &Style): (f32, f32) {
+    let prev_mono = get_text_mono_metrics()
+    if style.font_family == 1i8 {
+        set_text_mono_metrics(true)
+    }
+    defer set_text_mono_metrics(prev_mono)
     let lh = line_height_with(size, 1.0f32, line_h)
     let mut max_w = 0.0f32
     match &style.width {

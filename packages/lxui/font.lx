@@ -285,9 +285,77 @@ pub fn line_height(size: f32, scale: f32): f32 {
     return size * scale * 1.2f32
 }
 
+/// 平台比例字体前进宽度条目（码点 → 相对字号的比例 `advance / 字号`）。
+pub copy struct ProportionalAdvanceEntry {
+    pub cp: u32,
+    pub ratio: f32,
+}
+
+let mut proportional_advance_table: Vec<ProportionalAdvanceEntry> = Vec::new()
+let mut text_mono_metrics: bool = false
+
+/// 切换排版前进宽度口径：false（默认）在已注册平台比例字体的码点上按真实宽度前进；
+/// true 时所有码点回到内置等宽 0.6em（非 ASCII 1.0em），供代码编辑区等宽文本使用。
+pub fn set_text_mono_metrics(on: bool) {
+    text_mono_metrics = on
+}
+
+/// 当前是否处于等宽前进宽度口径。
+pub fn get_text_mono_metrics(): bool {
+    return text_mono_metrics
+}
+
+/// 注册平台比例字体（界面字体，如 SF Pro）的单码点前进宽度比例；`ratio <= 0` 或非有限值返回 false。
+/// 同码点覆盖旧条目；未注册的平台比例字体码点沿用内置 0.6em/1.0em 口径。
+pub fn register_proportional_advance(cp: u32, ratio: f32): bool {
+    if ratio <= 0.0f32 || ratio != ratio || ratio > 1.0e6f32 {
+        return false
+    }
+    let mut i: usize = 0
+    while i < proportional_advance_table.len() {
+        if proportional_advance_table[i].cp == cp {
+            let _ = proportional_advance_table.remove(i)
+        } else {
+            i = i + 1
+        }
+    }
+    proportional_advance_table.push(ProportionalAdvanceEntry { cp: cp, ratio: ratio })
+    return true
+}
+
+/// 清空平台比例字体前进宽度表（恢复内置 0.6em/1.0em 口径）。
+pub fn clear_proportional_advance_table() {
+    proportional_advance_table.truncate(0)
+}
+
+/// 当前已注册的平台比例字体前进宽度条目数。
+pub fn proportional_advance_table_len(): i32 {
+    return proportional_advance_table.len() as i32
+}
+
+/// 查平台比例字体前进宽度比例；未注册返回 -1。
+pub fn proportional_advance_ratio(cp: u32): f32 {
+    let mut i: usize = 0
+    while i < proportional_advance_table.len() {
+        if proportional_advance_table[i].cp == cp {
+            return proportional_advance_table[i].ratio
+        }
+        i = i + 1
+    }
+    return -1.0f32
+}
+
 /// 单个字素簇的前进宽度（物理像素）。
+/// 等宽口径或未注册平台比例度量时按内置 0.6em（非 ASCII 1.0em）前进；
+/// 比例口径下按已注册的平台真实字宽前进。
 pub fn grapheme_advance(g: str, size: f32, scale: f32): f32 {
     let cp = first_codepoint(g)
+    if !text_mono_metrics && has_glyph(cp) {
+        let ratio = proportional_advance_ratio(cp)
+        if ratio > 0.0f32 {
+            return size * scale * ratio
+        }
+    }
     if has_glyph(cp) {
         return size * scale * 0.6f32
     }

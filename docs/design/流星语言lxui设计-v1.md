@@ -1107,6 +1107,7 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 在 §7.25 内置 8×8 点阵字体与 §7.30 `lxpf::font::font_rasterize` 之上，为 lxui 提供纯 lx 的平台字形注册入口：调用方（如 lxpf 接入层）先把平台光栅化得到的 8-bit alpha 位图注册到 paint 的字形缓存，paint 绘制文本时优先取注册字形，未注册的码点回退内置点阵/占位块。lxui 仍不直接依赖平台 FFI，保持纯 lx 分层。
 
 - **paint**（`packages/lxui/paint.lx`）：新增 `GlyphEntry { cp, width, height, alpha }` 与全局 `glyph_cache`（上限 256，超出淘汰最旧条目）；`pub fn register_glyph(cp: i32, width: i32, height: i32, alpha: &[u8]): bool`（`width/height <= 0` 或缓冲长度不足返回 `false`，同码点覆盖旧条目）、`pub fn clear_glyph_cache()`、`pub fn glyph_cache_len(): i32`；新增 `find_glyph` 与 `paint_glyph_bitmap`（4×4 超采样把 8-bit 覆盖位图缩放到目标字素格，`blend_pixel` 按 alpha 混合）；`paint_text` 每字素先查 `find_glyph(cp)`，命中走平台字形，否则走内置 `has_glyph`/`paint_glyph` 或占位块。
+- **按需字形提供器（后续扩展）**：`paint.lx` 把 `GLYPH_CACHE_MAX` 从 256 提到 4096，并新增 `set_glyph_provider(f: fn(i32))`/`clear_glyph_provider()`；`paint_codepoint` 遇到既无缓存平台字形又无内置点阵的码点时调用一次提供器，由宿主（如 linc `textfont.lx`）按需光栅化并 `register_glyph`，再重新查找缓存，仍失败才回退 `paint_missing_glyph` 占位块。默认无提供器，不影响既有渲染与测试。
 - **边界（明确不做）**：字形度量/前进宽度替换（布局仍用 `grapheme_advance` 等宽前进，注册位图仅缩放填充字素格）；子像素定位；连字/shaping；lxui 内直接调平台 FFI（由调用方注册）；字形磁盘缓存。
 - **验证**：`examples/paint_demo/` 注册 'C'（码点 67）的 2×2 全 255 位图后渲染 `Widget::text("C", 14.0f32)`，`(8,10)` 像素为 `0,0,0,255`，`clear_glyph_cache()` 后恢复内置点阵同像素为 `255,255,255,255`；短缓冲/零宽注册返回 `false`；输出 `glyph_raster=true|1|false|false|0,0,0,255|255,255,255,255|0`，`crates/lx/tests/lxui.rs` 同步。
 - **踩坑**：`register_glyph` 覆盖同码点条目时在遍历中 `remove(i)` 后不能自增下标（否则跳过下一项），用 `else { i = i + 1 }` 写法；`paint_text` 中 `&glyph_cache[gi as usize].alpha` 与 `&mut * bmp` 属于不同全局/参数，借用不冲突；注册字形只替换取字形入口，不改 `grapheme_advance`，所以测试字素格宽度仍为 `size * 0.6`。
@@ -2376,3 +2377,13 @@ lx 的 `Vec`/`str` 都走 GC 托管堆，每帧重建值树 = 每帧垃圾。可
 - **lxui 冒烟**：新增示例 `packages/lxui/examples/stage8_window_e2e/`（`window_e2e=ok`），覆盖首帧全量重绘并输出真实像素、未变帧 `redrawn=false`/`damaged=0` 且 `bitmap_damage == 0`、控件变色增量重绘更新像素、窗口尺寸变化全量重绘并重建位图；
 - **窗口呈现冒烟**：新增示例 `packages/lxpf/examples/window_e2e/`（`window_e2e=ok`），把 `render_frame_cached` 产出的 `bmp.pixels` 经 `present_frame_rgba` 送入真实窗口（macOS 返回 0，其余平台 stub 返回 -1），并验证 null 窗口/缓冲不足/stride 过小均返回 -1、`clear_frame`/`window_destroy` 返回 0；
 - **验证**：`crates/lx/tests/lxui.rs::stage8_window_e2e_cached_frames_draw_and_skip` 与 `lxpf_window_e2e_presents_lxui_frame` 回归通过；`packages/lxpf/present.lx` 注释指向端到端示例。
+
+### 7.187 平台字体族、比例字宽与 em 口径字形（Linc 对齐 Winc 默认字体）
+
+为让 Linc 的界面比例字体（SF Pro 13）与编辑区等宽字体（SF Mono 13）既清晰又与 Winc 字距/字号一致，lxui 在既有字形注册接口上补齐三件事（未注册时行为与原实现完全一致）：
+
+- **比例前进宽度表**（`font.lx`）：新增 `ProportionalAdvanceEntry` 与 `register_proportional_advance(cp, ratio)`/`proportional_advance_ratio`/`clear_proportional_advance_table`/`proportional_advance_table_len`（ratio = 该码点 advance / em），以及全局口径 `set_text_mono_metrics`/`get_text_mono_metrics`；`grapheme_advance` 在非等宽口径且表命中时返回 `size * scale * ratio`，否则保持原 0.6em/1.0em。`widget.lx::text_intrinsic` 对 `.mono()` 样式用 `defer` 临时切到等宽口径，结束恢复；`paint_text_styled`/`paint_rich_text` 按 mono 语义切换，`paint_codepoint` 末尾新增 `mono: bool`。
+- **字形族**（`paint.lx`）：`GlyphEntry` 增 `family`（0 共享 / 1 界面比例 / 2 等宽）；新增 `register_glyph_family(cp, family, weight, italic, width, height, alpha)`、`has_platform_glyph_family`、`find_glyph_family`（按族精确查找，1/2 缺失回退共享族 0）。`paint_text` 默认按族 1 查字形，`paint_text_styled`/`paint_rich_text`/`paint_codepoint` 按 mono 选族 2 或 1。
+- **em 口径字形与基线对齐**：`GlyphEntry` 增 `em_px`/`baseline_px`，新增 `register_glyph_em_family`/`register_em_glyph`。`em_px > 0` 时绘制按 `目标字号 / em_px` 缩放位图，并以 `0.86em` 为该字体的目标基线（`draw_y = y + cell_h*0.86 - baseline_px*scale`），使 13px 文本按真实 13px em 渲染，而不是把 ascent+descent 整条行盒压进 13px；`em_px == 0` 的旧字形仍走整图映射字号的原逻辑。
+- **采样**：`paint_glyph_bitmap` 由最近邻改为 4×4 超采样 + 双线性插值，缩放后的平台字形边缘更平滑；`lookup_glyph` 在缓存缺失且无内置字形时触发宿主注入的 `glyph_provider`。
+- **验证**：既有 `lxui` 118 项回归全绿（未注入比例表/em 字形时像素行为不变）；Linc `interaction_check=ok`；`lx run packages/linc -- --headless` 960×600 快照确认侧栏 SF Pro 比例字距、行高 24、编辑区 SF Mono Regular 13px 基线对齐，中文注释与字符串无白块。

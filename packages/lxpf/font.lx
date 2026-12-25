@@ -1,7 +1,7 @@
 // 字体引擎（L0 解码字形/度量/光栅化）——extern 声明 + C shim（macOS CoreText 已实现，其余平台 stub）。
 
 /// 字体句柄（不透明，平台管理生命周期）。
-extern type Font;
+pub extern type Font;
 
 /// 加载字体文件：返回不透明句柄，失败返回 null。
 /// macOS：CTFontManagerCreateFontDescriptorsFromURL + CTFontCreateWithFontDescriptor（12pt 基准）。
@@ -9,6 +9,16 @@ extern type Font;
 /// TODO(windows): DWriteCreateFactory + CreateFontFileReference
 #[ffi(symbol = "lxpf_font_load", borrow = ["path"])]
 pub extern fn font_load(path: str): Ptr<Font>;
+
+/// 按路径加载字体并把 `wght` 轴固定到指定设计值（如 SFNSMono 400 → Regular）；
+/// `weight <= 0` 等同 `font_load`。失败返回 null。
+#[ffi(symbol = "lxpf_font_load_weighted", borrow = ["path"])]
+pub extern fn font_load_weighted(path: str, weight: f32): Ptr<Font>;
+
+/// 加载系统界面字体（macOS：CTFontCreateUIFontForLanguage 系统字体 SF Pro Regular，12pt 基准）。
+/// 失败返回 null。
+#[ffi(symbol = "lxpf_font_load_system_ui")]
+pub extern fn font_load_system_ui(): Ptr<Font>;
 
 /// 销毁字体句柄（macOS CFRelease CTFont）。返回 0 成功。
 #[ffi(symbol = "lxpf_font_destroy", borrow = ["font"])]
@@ -21,6 +31,10 @@ pub extern fn font_text_width(font: Ptr<Font>, text: str): i32;
 /// 测量文本高度（26.6 定点像素，ascent+descent，用已加载字体）。
 #[ffi(symbol = "lxpf_font_text_height", borrow = ["font", "text"])]
 pub extern fn font_text_height(font: Ptr<Font>, text: str): i32;
+
+/// 测量文本 ascent（26.6 定点像素，口径同 font_text_height）。
+#[ffi(symbol = "lxpf_font_text_ascent", borrow = ["font", "text"])]
+pub extern fn font_text_ascent(font: Ptr<Font>, text: str): i32;
 
 /// 取字形数量（按文本 UTF-8 码点数，非字体 GSUB 后字形数）。
 #[ffi(symbol = "lxpf_font_glyph_count", borrow = ["font", "text"])]

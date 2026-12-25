@@ -1320,12 +1320,14 @@ static void lxpf_window_did_fullscreen(void* self, void* cmd, void* notification
     g_resize_pending = 1;
 }
 
+/* 关闭按钮/系统退出：不直接关窗，只置关闭标志让事件循环返回 EVENT_QUIT，
+ * 宿主可拦截（取消退出时窗口保持打开）或确认后自行清理并 window_destroy。 */
 static int32_t lxpf_window_should_close(void* self, void* cmd, void* sender) {
     (void)self;
     (void)cmd;
     (void)sender;
     g_window_closed = 1;
-    return 1;
+    return 0;
 }
 
 static void lxpf_window_did_become_key(void* self, void* cmd, void* notification) {
@@ -1546,6 +1548,17 @@ static void lxpf_app_did_unhide(void* self, void* cmd, void* notification) {
     lxpf_dbg("delegate: applicationDidUnhide");
 }
 
+/* 系统退出（Dock 退出、AppleEvent quit、菜单走 NSApp terminate: 等）：
+ * 返回 NSTerminateCancel 取消原生退出，改为置关闭标志交给事件循环的 EVENT_QUIT，
+ * 让宿主有机会拦截或执行退出前清理。 */
+static NSInteger lxpf_app_should_terminate(void* self, void* cmd, void* sender) {
+    (void)self;
+    (void)cmd;
+    (void)sender;
+    g_window_closed = 1;
+    return 0;
+}
+
 static void lxpf_install_app_delegate(id app) {
     if (g_app_delegate || !app) return;
     Class base = objc_getClass("NSObject");
@@ -1565,6 +1578,8 @@ static void lxpf_install_app_delegate(id app) {
                             (IMP)lxpf_app_did_unhide, "v@:@");
             class_addMethod(cls, sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:"),
                             (IMP)lxpf_app_should_handle_reopen, "B@:@B");
+            class_addMethod(cls, sel_registerName("applicationShouldTerminate:"),
+                            (IMP)lxpf_app_should_terminate, "q@:@");
             objc_registerClassPair(cls);
         }
     }
@@ -2198,6 +2213,21 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
 #endif
 }
 
+/* 默认退出快捷键 Cmd+Q：事件循环自己 dequeue 键盘事件，不经过 NSApp 的菜单快捷键
+ * 分发，所以在这里直接识别并转成 EVENT_QUIT（有/无原生菜单都能退出）。
+ * 仅匹配无 Shift/Ctrl/Alt 的 Cmd+Q；NSEventModifierFlagCommand=1<<20，
+ * Shift=1<<17、Control=1<<18、Option=1<<19，Q 的 keyCode 为 12。 */
+static int lxpf_event_is_cmd_q(id event) {
+    if (!event) return 0;
+    unsigned long flags = ((unsigned long(*)(id, SEL))objc_msgSend)(
+        event, sel_registerName("modifierFlags"));
+    if (!(flags & (1UL << 20))) return 0;
+    if (flags & ((1UL << 17) | (1UL << 18) | (1UL << 19))) return 0;
+    unsigned short keyCode = ((unsigned short(*)(id, SEL))objc_msgSend)(
+        event, sel_registerName("keyCode"));
+    return keyCode == 12;
+}
+
 int32_t lxpf_poll_event(void* window) {
 #ifdef __APPLE__
     (void)window;
@@ -2269,6 +2299,7 @@ int32_t lxpf_poll_event(void* window) {
     }
     g_last_event = event;
 
+    if (type == NSKeyDown && lxpf_event_is_cmd_q(event)) return PLATFORM_EVENT_QUIT;
     if (type == NSKeyDown) {
         lxpf_ime_interpret_key(event);
         if (g_ime_commit_len > 0 || g_ime_changed || g_ime_marked_len > 0) {
@@ -2386,6 +2417,7 @@ int32_t lxpf_wait_event(void* window, int32_t timeout_ms) {
     }
     g_last_event = event;
 
+    if (type == NSKeyDown && lxpf_event_is_cmd_q(event)) return PLATFORM_EVENT_QUIT;
     if (type == NSKeyDown) {
         lxpf_ime_interpret_key(event);
         if (g_ime_commit_len > 0 || g_ime_changed || g_ime_marked_len > 0) {
@@ -2805,6 +2837,51 @@ void* lxpf_font_load(const char* path, int64_t path_len) {
 #endif
 }
 
+/* 加载 macOS 系统界面字体（CTFontCreateUIFontForLanguage 系统字体，12pt 基准）。
+ * 直接按文件路径打开 SFNS.ttf 会取到变量字体的默认实例（UltraCompressed Ultralight），
+ * 因此界面字体必须走系统 API 拿到 SF Pro Regular。 */
+void* lxpf_font_load_system_ui(void) {
+#ifdef __APPLE__
+    return (void*)CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, NULL);
+#else
+    return NULL;
+#endif
+}
+
+/* 按文件路径加载并把 wght 轴固定到指定设计值（如 SFNSMono.ttf 的 400 → Regular）。
+ * weight <= 0 时等同 lxpf_font_load。 */
+void* lxpf_font_load_weighted(const char* path, int64_t path_len, double weight) {
+#ifdef __APPLE__
+    if (!path || path_len <= 0) return NULL;
+    CFStringRef pathStr = lxpf_cfstr(path, path_len);
+    if (!pathStr) return NULL;
+    CFURLRef url = CFURLCreateWithFileSystemPath(NULL, pathStr, kCFURLPOSIXPathStyle, 0);
+    CFRelease(pathStr);
+    if (!url) return NULL;
+    CFArrayRef descs = CTFontManagerCreateFontDescriptorsFromURL(url);
+    CFRelease(url);
+    if (!descs) return NULL;
+    if (CFArrayGetCount(descs) == 0) { CFRelease(descs); return NULL; }
+    CTFontDescriptorRef desc = (CTFontDescriptorRef)CFArrayGetValueAtIndex(descs, 0);
+    CTFontDescriptorRef varied = NULL;
+    if (weight > 0.0) {
+        uint32_t tag = 0x77676874u; /* 'wght' */
+        CFNumberRef axis = CFNumberCreate(NULL, kCFNumberSInt32Type, &tag);
+        if (axis) {
+            varied = CTFontDescriptorCreateCopyWithVariation(desc, axis, (CGFloat)weight);
+            CFRelease(axis);
+        }
+    }
+    CTFontRef font = CTFontCreateWithFontDescriptor(varied ? varied : desc, 12.0, NULL);
+    if (varied) CFRelease(varied);
+    CFRelease(descs);
+    return (void*)font;
+#else
+    (void)path; (void)path_len; (void)weight;
+    return NULL;
+#endif
+}
+
 int32_t lxpf_font_destroy(void* font) {
 #ifdef __APPLE__
     if (font) CFRelease((CTFontRef)font);
@@ -2825,6 +2902,23 @@ int32_t lxpf_font_text_width(void* font, const char* text, int64_t len) {
     CFRelease(line);
     if (width < 0) width = 0;
     return (int32_t)(width * 64.0 + 0.5);
+#else
+    (void)font; (void)text; (void)len;
+    return 0;
+#endif
+}
+
+/* 文本 ascent（26.6 定点像素，与 font_text_height 同一字号/口径）。 */
+int32_t lxpf_font_text_ascent(void* font, const char* text, int64_t len) {
+#ifdef __APPLE__
+    if (!font || !text) return 0;
+    CTLineRef line = lxpf_make_line(font, text, len, NULL);
+    if (!line) return 0;
+    CGFloat ascent, descent, leading;
+    CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+    CFRelease(line);
+    if (ascent < 0) ascent = 0;
+    return (int32_t)(ascent * 64.0 + 0.5);
 #else
     (void)font; (void)text; (void)len;
     return 0;

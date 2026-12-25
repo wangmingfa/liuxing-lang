@@ -26,7 +26,7 @@ packages/lxpf（平台薄层：FFI 声明 + C shim）
 | 文件 | 职责 |
 | --- | --- |
 | `window.lx` | 创建/销毁窗口（`window_create` 命名参数带默认值：title/width/height/x/y，x/y 成对可选，不传默认居中；`window_set_position`/`window_x`/`window_y`/`window_center` 动态设置与查询位置），查询内容区宽高与 `window_scale`（Retina backingScaleFactor）；`app_set_icon(path)` 设置 macOS Dock 图标（`.icns`/`.png`）；构建 macOS 原生顶栏菜单（`menu_begin`/`menu_add_submenu`/`menu_add_item`/`menu_add_separator`/`menu_end`、`event_menu_action`、`MENU_ACTION_*`/`MENU_MOD_*`） |
-| `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮、窗口 resize、IME 预编辑/提交、原生菜单触发（`EVENT_MENU`）；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
+| `input.lx` | 事件轮询与等待；键盘键码、UTF-8 文本、修饰键位图、鼠标按下/抬起/拖动/移动、滚轮、窗口 resize、IME 预编辑/提交、原生菜单触发（`EVENT_MENU`）、退出请求（`EVENT_QUIT`：Cmd+Q、关闭按钮、系统退出）；`EVENT_*`、`MOD_*`、`MOUSE_*` 常量 |
 | `present.lx` | 把 RGBA8 帧送到窗口（`present_frame` / `present_frame_rgba`），清屏 |
 | `font.lx` | 加载字体、文本宽高、字形数量与字形信息、字形光栅化成 alpha 位图 |
 | `clipboard.lx` | 剪贴板读写（macOS 为 `public.utf8-plain-text`） |
@@ -82,7 +82,7 @@ let _ = window_destroy(window)
 
 ## 当前状态与边界
 
-- **macOS**：窗口（`window_create` 默认 800×600、按屏幕可用区域 `visibleFrame` 居中，避开菜单栏与 Dock；可传 `x`/`y`（`Option::Some` 成对）指定外框左上角屏幕坐标，运行时用 `window_set_position`/`window_x`/`window_y`/`window_center` 动态设置、查询与重新居中；可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`；标题栏/交通灯/边框鼠标事件分流给 `NSApp sendEvent:`（含全屏时位于独立 `NSToolbarFullScreenWindow` 覆盖窗口的交通灯事件），关闭/最小化/全屏/拖动可用；`windowWill/DidEnterFullScreen:` 与 `windowWill/DidExitFullScreen:` 期间合并窗口 resize，过渡结束再投递一次 `EVENT_RESIZE` 供宿主按最终尺寸重绘）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`；`window_create` 在 `sharedApplication` 之前设置进程名以正确显示应用名）、Dock 图标（`app_set_icon` → `NSApp setApplicationIconImage:`）、点 Dock 图标回到前台（事件循环把 `NSEventTypeAppKitDefined`/`NSEventTypeSystemDefined` 交回 `NSApp sendEvent:` 以更新激活态，`NSApplication` delegate 实现 `applicationDidBecomeActive:` 与 `applicationShouldHandleReopen:hasVisibleWindows:`，隐藏/最小化后恢复并置前主窗口）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Linc 有损 WebP 预览）与 OCR（macOS Vision，供 Linc PDF 扫描件预览）均已实现。
+- **macOS**：窗口（`window_create` 默认 800×600、按屏幕可用区域 `visibleFrame` 居中，避开菜单栏与 Dock；可传 `x`/`y`（`Option::Some` 成对）指定外框左上角屏幕坐标，运行时用 `window_set_position`/`window_x`/`window_y`/`window_center` 动态设置、查询与重新居中；可拖拽调整尺寸、HiDPI `contentsScale` 与缩放查询 `window_scale`；标题栏/交通灯/边框鼠标事件分流给 `NSApp sendEvent:`（含全屏时位于独立 `NSToolbarFullScreenWindow` 覆盖窗口的交通灯事件），关闭/最小化/全屏/拖动可用；`windowWill/DidEnterFullScreen:` 与 `windowWill/DidExitFullScreen:` 期间合并窗口 resize，过渡结束再投递一次 `EVENT_RESIZE` 供宿主按最终尺寸重绘）、事件（键盘/文本/修饰键/鼠标/离散滚轮与触摸板精确滚动增量/独立窗口 resize `EVENT_RESIZE`/IME `EVENT_IME` 与 `NSTextInputClient`/原生菜单 `EVENT_MENU`/退出请求 `EVENT_QUIT`）、退出拦截与默认退出（事件循环直接识别 `Cmd+Q` 并转 `EVENT_QUIT`，有/无原生菜单都能退出；`windowShouldClose:` 返回 0 且 `applicationShouldTerminate:` 返回 `NSTerminateCancel`，关闭按钮、Dock/系统退出都只置关闭标志交给 `EVENT_QUIT`，宿主可取消退出保持窗口打开，或确认后清理并 `window_destroy`）、原生 `NSMenu` 顶栏菜单（`NSApp.mainMenu`；`window_create` 在 `sharedApplication` 之前设置进程名以正确显示应用名）、Dock 图标（`app_set_icon` → `NSApp setApplicationIconImage:`）、点 Dock 图标回到前台（事件循环把 `NSEventTypeAppKitDefined`/`NSEventTypeSystemDefined` 交回 `NSApp sendEvent:` 以更新激活态，`NSApplication` delegate 实现 `applicationDidBecomeActive:` 与 `applicationShouldHandleReopen:hasVisibleWindows:`，隐藏/最小化后恢复并置前主窗口）、送帧、字体度量与字形光栅、剪贴板（动态缓冲，上限 16 MiB）、文件对话框、无障碍注册、文件监视元数据（mtime 纳秒 + size）、系统图像解码（macOS ImageIO，供 Linc 有损 WebP 预览）与 OCR（macOS Vision，供 Linc PDF 扫描件预览）均已实现。
 - **Linux / Windows**：`platform.c` 的非 `__APPLE__` 分支仍是 stub，按约定在本机暂不做；`lxpf::process` 与 `lxpf::pty` 在 POSIX（macOS/Linux）可用（Linux 链接 `-lutil`），Windows 上 `proc_spawn` 仍为 stub 返回 null，`pty_spawn` 已实现 ConPTY 分支但未在 Windows 实机验证。
 - `a11y` 目前只做注册表与索引校验，未绑定 NSACCESSIBILITY/AT-SPI/UIA；其余 macOS 平台事件/窗口/IME 能力已齐备。
 - 已知缺口统一记录在仓库 `.agents/TASKS.md`，代码内对应位置保留 `TODO` 注释。
@@ -90,3 +90,4 @@ let _ = window_destroy(window)
 相关文档：`../../docs/design/流星语言lxui设计-v1.md`（§7.23、§7.29、§7.30 等平台层设计）、`../../docs/design/流星语言Winc复刻设计-v1.md`（§6 缺口表）。
 
 `proc_terminate` 对应 C 符号 `lxpf_proc_kill`；lx 内建子进程 API 已占用 `proc_kill` 这个名字，lx 侧导出名因此改用 `proc_terminate`。
+- `lxpf::font`：新增 `font_load_weighted(path, weight)`、`font_load_system_ui()` 与 `font_text_ascent(font, text)`，供 Linc 加载 SF Pro Regular / SF Mono Regular 并按基线对齐渲染。

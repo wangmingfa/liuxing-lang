@@ -532,3 +532,15 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **闪烁**：`Editor` 新增 `cursor_blink_on: bool`（默认 `true`）；`app.lx` 事件循环常量 `CURSOR_BLINK_MS = 530`，空闲 `EVENT_NONE` 节拍翻转相位并走 `render_frame_cached`（有 damage 才 `present_frame_rgba`）；键盘、IME、菜单、滚轮与非移动类鼠标事件重置为显示并刷新时间戳，终端聚焦或无文档/IME 组合时只更新时间戳不翻转；隐藏相位被输入唤醒时补一次重绘。缓存路径下开关相位均触发 damage，稳态帧不重绘。
 - **当前行背景**：`build_shell` 在编辑区 stack 最底层（文字层之前）放绝对定位盒 `left(0).right(0).top(行顶).h(LINE_HEIGHT)`，颜色 `theme.accent.alpha(CURRENT_LINE_ALPHA = 0.10)`，覆盖整行含 gutter 与右侧空白；光标行滚出视口时不绘制，光标换行后高亮跟随。暗色主题下相对背景 RGB 增量约 `(4, 11, 22)`，克制但可辨认，三套主题均复用 accent。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 的 `check_ui_scrollbar_cursor_menu` 新增像素断言：插入符扫描行中心与 13px 行盒中心偏差 ≤0.5px；当前行左侧 gutter 与右侧空白均出现淡色背景、与相邻行不同且单通道增量 ≤40；光标移到第 2 行后高亮交换；`cursor_blink_on=false` 时插入符像素消失但当前行高亮保留，`render_frame_cached` 开关相位均 `redrawn=true`、稳态 `redrawn=false`。`interaction_check=ok`；无头 960×600 快照确认当前行整行淡蓝背景与居中插入符。
+
+## 17. 2026-12-25 Linc 字体对齐 Winc 默认字体
+
+- **现象**：Linc 侧栏文件树用等宽字体、行高 32、字号 14，而 Winc 文件树是系统 UI 比例字体 SF Pro 13、行高 24，Linc 看起来文字间隔明显偏大；同时 Linc 的平台字形位图把 ascent+descent 整条行盒压进目标字号，13px 文本的实际 em 只有约 11px，字形偏小发虚。
+- **上游口径**：Winc UI 默认 `UI_FONT=13`、`TREE_ROW=24`，字体取 `SFNS.ttf` 的 `wdth=100/opsz=28/wght=400`（等价 `.SFNS-Regular`）；编辑区默认 SF Mono `wght=400`（Regular）。直接按路径打开 `SFNS.ttf` 取到的是可变字体默认实例 `.SFNS-UltraCompressedUltralight`，`SFNSMono.ttf` 默认是 Light，必须显式取 Regular 实例。
+- **改动**：
+  - `packages/lxpf/ffi/platform.c` / `font.lx`：新增 `lxpf_font_load_system_ui()`（`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 12.0, NULL)` 取 SF Pro Regular）、`lxpf_font_load_weighted(path, weight)`（`CTFontDescriptorCreateCopyWithVariation` 固定 `wght` 轴，SF Mono 400 → Regular）、`lxpf_font_text_ascent()`（26.6 定点像素 ascent）。
+  - `packages/lxui/font.lx` / `paint.lx` / `widget.lx`：新增比例前进宽度表与全局等宽/比例口径切换、字形族（0 共享 / 1 界面比例 / 2 等宽）、em 口径字形（`em_px`/`baseline_px`，按目标字号缩放、基线落在 0.86em）、4×4 超采样双线性采样；未注册时保持原画法与像素行为（详见 lxui 设计稿 §7.187）。
+  - `packages/linc/textfont.lx`：启动时分别加载 SF Mono Regular（回退 Menlo）与系统 UI 字体（回退 Helvetica），44×76 左右按 em=64px 光栅化 ASCII 并附基线；UI 字体按码点真实 advance 登记比例表；中文仍用 Hiragino Sans GB 等系统中文字体按需光栅化为 64px em 共享字形。
+  - `packages/linc/view.lx`：`SIDEBAR_ITEM_H` 32→24（对齐 Winc `TREE_ROW`），侧栏文件名 14→13（对齐 Winc `UI_FONT`），编辑区 `rich-spans`/空行标签加 `.mono()` 走 SF Mono 等宽族。
+  - `packages/linc/examples/interaction_check/main.lx`：侧栏滚动命中期望按行高 24 改为 `2 * SIDEBAR_ITEM_H`。
+- **验证**：`lx run packages/linc -- --headless packages/linc/main.lx --out /tmp/linc_font2.png` 960×600 快照确认侧栏 SF Pro 比例字距/行高 24、编辑区 SF Mono Regular 13px 清晰且基线对齐；中文测试文件快照（中文注释、标识符与字符串）无白块、与拉丁字符同基线；`interaction_check=ok`；`linc` 19 项、`lxui` 118 项回归全绿；六条门禁通过。

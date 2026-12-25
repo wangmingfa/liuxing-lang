@@ -965,7 +965,8 @@ fn check_sidebar_tree_expand() {
         ri = ri + 1usize
     }
     sed.workspace.tree = rows
-    let _ = sed.set_sidebar_scroll(64i32, 1000i32)
+    // 滚两行：行高 24（对齐 Winc 文件树），偏移 = 2 * SIDEBAR_ITEM_H。
+    let _ = sed.set_sidebar_scroll((SIDEBAR_ITEM_H as i32) * 2i32, 1000i32)
     let top_y = MENU_HEIGHT + SIDEBAR_PAD + SIDEBAR_HEADER_H + SIDEBAR_GAP + SIDEBAR_ITEM_H * 0.5f32
     assert(sidebar_index_at_height(&sed, 20.0f32, top_y, 600.0f32) == 2i64)
     assert(sidebar_index_at_height(&sed, 20.0f32, 590.0f32, 600.0f32) == -1i64)
