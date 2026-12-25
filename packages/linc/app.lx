@@ -117,6 +117,9 @@ use lxpf::window::window_width
 use lxpf::window::window_scale
 use lxui::log::log
 use lxui::log::set_log_sink
+use lxui::quit::is_quit_shortcut
+use lxui::quit::new_quit_state
+use lxui::quit::QuitState
 const MENU_ID_QUICK_OPEN: i32 = 1
 const MENU_ID_SAVE: i32 = 2
 const MENU_ID_CLOSE_TAB: i32 = 3
@@ -267,6 +270,39 @@ pub fn init_log() {
     set_log_sink(lxui_log_sink)
 }
 
+fn linc_on_quit() {
+    log("退出动作：执行退出前自定义操作")
+}
+
+/// 处理一次退出请求（Cmd+Q / Alt+F4 / 关闭窗口 / 系统退出 / 菜单退出）：
+/// 返回 true 表示允许退出；有未保存文档时拦截并提示，返回 false。
+fn handle_quit_request(quit_state: &mut QuitState, ed: &mut Editor): bool {
+    let allowed = quit_state.request()
+    if allowed {
+        return true
+    }
+    if !quit_state.pending() {
+        return false
+    }
+    let mut dirty = false
+    let mut i = 0usize
+    while i < ed.docs.len() {
+        if ed.docs[i].is_dirty() {
+            dirty = true
+            break
+        }
+        i = i + 1usize
+    }
+    if dirty {
+        quit_state.cancel()
+        ed.status = "未保存的修改：请先保存（Cmd+S）再退出"
+        log("退出被拦截：存在未保存的文档")
+        return false
+    }
+    quit_state.confirm()
+    return true
+}
+
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
 /// `x`/`y` 为窗口外框左上角屏幕坐标（`Option::None` 时默认居中）。
 pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Option<i32>): Editor {
@@ -286,6 +322,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
     log("应用图标设置完成")
     install_app_menu()
     log("应用菜单安装完成")
+    let mut quit_state = new_quit_state()
+    quit_state.set_intercept(true)
+    quit_state.set_on_quit(linc_on_quit)
     let mut cur_w = width
     let mut cur_h = height
     let mut cur_scale = window_scale(window)
@@ -313,6 +352,8 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
     let mut running = true
     while running {
         let ev = wait_event(window, 16)
+        let mut quit_requested = false
+        let mut menu_id = 0i32
         let mut blink_activity = ev == EVENT_KEY || ev == EVENT_IME || ev == EVENT_MENU || ev == EVENT_SCROLL
         if ev == EVENT_MOUSE && event_mouse_kind(window) != MOUSE_MOVE {
             blink_activity = true
@@ -325,9 +366,27 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 blink_redraw_needed = true
             }
         }
-
         if ev == EVENT_QUIT {
-            running = false
+            quit_requested = true
+        } else if ev == EVENT_KEY && is_quit_shortcut(event_key(window), event_modifiers(window)) {
+            quit_requested = true
+        } else if ev == EVENT_MENU {
+            menu_id = event_menu_action(window)
+            if menu_id == MENU_ACTION_QUIT {
+                quit_requested = true
+            }
+        }
+        if quit_requested {
+            if handle_quit_request(&mut quit_state, &mut ed) {
+                running = false
+            } else {
+                let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
+                if out.redrawn {
+                    let bw = fbmp.width
+                    let bh = fbmp.height
+                    let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
+                }
+            }
         } else if ev == EVENT_RESIZE {
             let ww = window_width(window)
             let wh = window_height(window)
@@ -352,8 +411,7 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                 }
             }
         } else if ev == EVENT_MENU {
-            let id = event_menu_action(window)
-            let action = menu_action_name(id)
+            let action = menu_action_name(menu_id)
             if action.len() > 0 {
                 if apply_menu_action(&mut ed, action) {
                     let out = render_frame_cached(&ed, cur_w as f32, cur_h as f32, cur_scale, &mut fstate, &mut fbmp)
@@ -524,60 +582,60 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: Option<i32>, y: Op
                         }
                         dragging = false
                     } else {
-                    if ed.clear_ime() {
-                        let _ = ime_cancel(window)
-                        changed = true
-                    }
-                    let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
-                    match target {
-                        HitTarget::Sidebar(idx) => {
-                            dragging = false
-                            if idx < ed.workspace.tree.len() {
-                                let ent_path = ed.workspace.tree[idx].path
-                                let ent_is_dir = ed.workspace.tree[idx].is_dir
-                                if ent_is_dir {
-                                    let opened = ed.workspace.toggle_expanded(ent_path)
-                                    ed.refresh_tree()
-                                    let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
-                                    let sb_cur = ed.sidebar_scroll
-                                    let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
-                                    if opened {
-                                        ed.status = "Expanded " + ent_path
-                                    } else {
-                                        ed.status = "Collapsed " + ent_path
-                                    }
-                                    changed = true
-                                } else {
-                                    let opened = ed.open_file(ent_path)
-                                    match opened {
-                                        Result::Ok(_) => {
-                                            changed = true
+                        if ed.clear_ime() {
+                            let _ = ime_cancel(window)
+                            changed = true
+                        }
+                        let target = hit_test_in_height(&ed, mx, my, cur_w as f32, cur_h as f32)
+                        match target {
+                            HitTarget::Sidebar(idx) => {
+                                dragging = false
+                                if idx < ed.workspace.tree.len() {
+                                    let ent_path = ed.workspace.tree[idx].path
+                                    let ent_is_dir = ed.workspace.tree[idx].is_dir
+                                    if ent_is_dir {
+                                        let opened = ed.workspace.toggle_expanded(ent_path)
+                                        ed.refresh_tree()
+                                        let sb_max = sidebar_max_scroll(&ed, cur_h as f32)
+                                        let sb_cur = ed.sidebar_scroll
+                                        let _ = ed.set_sidebar_scroll(sb_cur, sb_max)
+                                        if opened {
+                                            ed.status = "Expanded " + ent_path
+                                        } else {
+                                            ed.status = "Collapsed " + ent_path
                                         }
-                                        Result::Err(msg) => {
-                                            ed.status = msg
-                                            changed = true
+                                        changed = true
+                                    } else {
+                                        let opened = ed.open_file(ent_path)
+                                        match opened {
+                                            Result::Ok(_) => {
+                                                changed = true
+                                            }
+                                            Result::Err(msg) => {
+                                                ed.status = msg
+                                                changed = true
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        HitTarget::Tab(idx) => {
-                            dragging = false
-                            if ed.switch_to(idx) {
-                                changed = true
+                            HitTarget::Tab(idx) => {
+                                dragging = false
+                                if ed.switch_to(idx) {
+                                    changed = true
+                                }
+                            }
+                            HitTarget::Editor(pos) => {
+                                ed.terminal.focused = false
+                                if ed.click_at(pos.line, pos.col) {
+                                    dragging = true
+                                    changed = true
+                                }
+                            }
+                            HitTarget::None => {
+                                dragging = false
                             }
                         }
-                        HitTarget::Editor(pos) => {
-                            ed.terminal.focused = false
-                            if ed.click_at(pos.line, pos.col) {
-                                dragging = true
-                                changed = true
-                            }
-                        }
-                        HitTarget::None => {
-                            dragging = false
-                        }
-                    }
                     }
                 }
             } else if kind == MOUSE_DRAG && scroll_drag_mode != 0i32 {
