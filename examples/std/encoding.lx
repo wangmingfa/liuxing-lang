@@ -8,27 +8,31 @@ use core::encoding::base64_decode
 use core::encoding::url_encode
 use core::encoding::url_decode
 
+fn no_bytes(): Vec<u8> {
+    Vec::new()
+}
+
 fn main() {
     // hex：小写编码，解码大小写不敏感
     let hello = "Hello".to_bytes()
     let h = hex_encode(&hello[..])
     println(h)                                        // 输出 48656c6c6f
-    let back = hex_decode("48656C6C6F").unwrap_or(Vec::new())
+    let back = hex_decode("48656C6C6F") or { let _ = e; no_bytes() }
     println(back.len())                               // 输出 5
 
     // base64：RFC 4648 标准字母表 + `=` 填充
     let f = "foobar".to_bytes()
     let b = base64_encode(&f[..])
     println(b)                                        // 输出 Zm9vYmFy
-    println(base64_decode(b).unwrap_or(Vec::new()).len()) // 输出 6
+    println((base64_decode(b) or { let _ = e; no_bytes() }).len()) // 输出 6
 
     // URL：unreserved 保留，其余字节 %XX（大写十六进制）
     let q = url_encode("a b/流")
     println(q)                                        // 输出 a%20b%2F%E6%B5%81
-    println(url_decode(q).unwrap_or("bad"))           // 输出 a b/流
+    println(url_decode(q) or { let _ = e; "bad" })           // 输出 a b/流
 
-    // 错误分支返回 Result::Err，不 panic
-    println(hex_decode("abc").is_err())               // 输出 true
-    println(base64_decode("Zm9").is_err())            // 输出 true
-    println(url_decode("%GG").is_err())               // 输出 true
+    // 错误分支用 or 兜底，不 panic
+    println((hex_decode("abc") or { let _ = e; no_bytes() }).len() == 0)               // 输出 true
+    println((base64_decode("Zm9") or { let _ = e; no_bytes() }).len() == 0)            // 输出 true
+    println((url_decode("%GG") or { let _ = e; "" }) == "")               // 输出 true
 }

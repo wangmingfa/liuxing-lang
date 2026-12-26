@@ -94,10 +94,10 @@ pub fn hex_encode(bytes: &[u8]): str {
 }
 
 /// 十六进制字符串解码为字节序列；大小写均可，奇数长度或非法字符返回错误。
-pub fn hex_decode(s: str): Result<Vec<u8>, str> {
+pub fn hex_decode(s: str): Vec<u8> raise str {
     let n = s.len() as i64
     if n % 2 != 0 {
-        return Result::Err("hex: 长度必须是偶数")
+        raise "hex: 长度必须是偶数"
     }
     let mut out: Vec<u8> = Vec::new()
     let mut i: i64 = 0
@@ -105,12 +105,12 @@ pub fn hex_decode(s: str): Result<Vec<u8>, str> {
         let hi = hex_val(s[i])
         let lo = hex_val(s[i + 1])
         if hi < 0 || lo < 0 {
-            return Result::Err("hex: 第 " + to_string(i) + " 个字符非法")
+            raise "hex: 第 " + to_string(i) + " 个字符非法"
         }
         out.push(((hi << 4) | lo) as u8)
         i = i + 2
     }
-    return Result::Ok(out)
+    return out
 }
 
 /// 字节序列编码为标准 base64（RFC 4648，带 `=` 填充）。
@@ -151,10 +151,10 @@ pub fn base64_encode(bytes: &[u8]): str {
 
 /// 标准 base64 解码；长度非 4 的倍数、非法字符、填充位置错误或末尾填充位非零
 /// 均返回错误。
-pub fn base64_decode(s: str): Result<Vec<u8>, str> {
+pub fn base64_decode(s: str): Vec<u8> raise str {
     let n = s.len() as i64
     if n % 4 != 0 {
-        return Result::Err("base64: 长度必须是 4 的倍数")
+        raise "base64: 长度必须是 4 的倍数"
     }
     let mut out: Vec<u8> = Vec::new()
     let mut i: i64 = 0
@@ -165,17 +165,17 @@ pub fn base64_decode(s: str): Result<Vec<u8>, str> {
         let v0 = enc_b64_val(s[i])
         let v1 = enc_b64_val(s[i + 1])
         if v0 < 0 || v1 < 0 {
-            return Result::Err("base64: 第 " + to_string(i) + " 个字符非法")
+            raise "base64: 第 " + to_string(i) + " 个字符非法"
         }
         let mut pad: i64 = 0
         if c2 == b'=' {
             if !last || c3 != b'=' {
-                return Result::Err("base64: 填充符 `=` 位置非法")
+                raise "base64: 填充符 `=` 位置非法"
             }
             pad = 2
         } else if c3 == b'=' {
             if !last {
-                return Result::Err("base64: 填充符 `=` 位置非法")
+                raise "base64: 填充符 `=` 位置非法"
             }
             pad = 1
         }
@@ -184,20 +184,20 @@ pub fn base64_decode(s: str): Result<Vec<u8>, str> {
         if pad < 2 {
             v2 = enc_b64_val(c2)
             if v2 < 0 {
-                return Result::Err("base64: 第 " + to_string(i + 2) + " 个字符非法")
+                raise "base64: 第 " + to_string(i + 2) + " 个字符非法"
             }
         }
         if pad < 1 {
             v3 = enc_b64_val(c3)
             if v3 < 0 {
-                return Result::Err("base64: 第 " + to_string(i + 3) + " 个字符非法")
+                raise "base64: 第 " + to_string(i + 3) + " 个字符非法"
             }
         }
         if pad == 2 && (v1 & 0xF) != 0 {
-            return Result::Err("base64: 末尾填充位非零")
+            raise "base64: 末尾填充位非零"
         }
         if pad == 1 && (v2 & 0x3) != 0 {
-            return Result::Err("base64: 末尾填充位非零")
+            raise "base64: 末尾填充位非零"
         }
         let v = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
         out.push(((v >> 16) & 0xFF) as u8)
@@ -209,7 +209,7 @@ pub fn base64_decode(s: str): Result<Vec<u8>, str> {
         }
         i = i + 4
     }
-    return Result::Ok(out)
+    return out
 }
 
 // RFC 3986 unreserved：A-Z a-z 0-9 - _ . ~
@@ -248,7 +248,7 @@ pub fn url_encode(s: str): str {
 }
 
 /// percent-decode 为原始字节序列；`%` 后不是两位十六进制返回错误。
-pub fn url_decode_bytes(s: str): Result<Vec<u8>, str> {
+pub fn url_decode_bytes(s: str): Vec<u8> raise str {
     let n = s.len() as i64
     let mut out: Vec<u8> = Vec::new()
     let mut i: i64 = 0
@@ -256,12 +256,12 @@ pub fn url_decode_bytes(s: str): Result<Vec<u8>, str> {
         let b = s[i]
         if b == b'%' {
             if i + 2 >= n {
-                return Result::Err("url: `%` 后需要两位十六进制")
+                raise "url: `%` 后需要两位十六进制"
             }
             let hi = hex_val(s[i + 1])
             let lo = hex_val(s[i + 2])
             if hi < 0 || lo < 0 {
-                return Result::Err("url: 第 " + to_string(i) + " 个字符是非法转义")
+                raise "url: 第 " + to_string(i) + " 个字符是非法转义"
             }
             out.push(((hi << 4) | lo) as u8)
             i = i + 3
@@ -270,11 +270,11 @@ pub fn url_decode_bytes(s: str): Result<Vec<u8>, str> {
             i = i + 1
         }
     }
-    return Result::Ok(out)
+    return out
 }
 
 // 严格 UTF-8 解码：拒绝过长编码、代理区、越界码点与截断序列
-fn enc_utf8_decode(data: &[u8]): Result<str, str> {
+fn enc_utf8_decode(data: &[u8]): str raise str {
     let mut cs: Vec<char> = Vec::new()
     let n = data.len() as i64
     let mut i: i64 = 0
@@ -298,14 +298,14 @@ fn enc_utf8_decode(data: &[u8]): Result<str, str> {
             mask = 0x07
         }
         if len == 0 || i + len > n {
-            return Result::Err("url: 解码结果不是有效的 UTF-8")
+            raise "url: 解码结果不是有效的 UTF-8"
         }
         let mut cp: u32 = b0 & mask
         let mut k: i64 = 1
         while k < len {
             let cc = data[i as usize + k as usize] as u32
             if (cc & 0xC0) != 0x80 {
-                return Result::Err("url: 解码结果不是有效的 UTF-8")
+                raise "url: 解码结果不是有效的 UTF-8"
             }
             cp = (cp << 6) | (cc & 0x3F)
             k = k + 1
@@ -313,24 +313,17 @@ fn enc_utf8_decode(data: &[u8]): Result<str, str> {
         let bad3 = len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
         let bad4 = len == 4 && (cp < 0x10000 || cp > 0x10FFFF)
         if bad3 || bad4 {
-            return Result::Err("url: 解码结果不是有效的 UTF-8")
+            raise "url: 解码结果不是有效的 UTF-8"
         }
         cs.push(cp as char)
         i = i + len
     }
-    return Result::Ok(str::from_chars(cs))
+    return str::from_chars(cs)
 }
 
 /// percent-decode 为字符串；解码结果必须是合法 UTF-8，否则返回错误
 /// （需要原始字节时用 `url_decode_bytes`）。
-pub fn url_decode(s: str): Result<str, str> {
-    let res = url_decode_bytes(s)
-    match res {
-        Result::Ok(bs) => {
-            return enc_utf8_decode(&bs[..])
-        }
-        Result::Err(e) => {
-            return Result::Err(e)
-        }
-    }
+pub fn url_decode(s: str): str raise str {
+    let bs = url_decode_bytes(s)
+    enc_utf8_decode(&bs[..])
 }
