@@ -62,9 +62,9 @@
   `git rev-parse main origin/main <分支>` 那个三方一致核对（没有 `origin/main` 可对照）。
 - **基线换成本地 main**：建工位用 `git worktree add "$REPO-<suffix>" -b <branch> main`，
   开工前的同步改成 `git merge main --no-edit`。
-- **仍然要做**：worktree 分支开发 → 六条门禁跑绿 → 合进**本地 `main`** → 合完在 main 上再跑
-  一遍。「main 必须始终是绿的」跟有没有远端无关——别的 agent 可能就是从本机这份 main 开分支，
-  合进去一份红的主干照样污染它。
+- **仍然要做**：worktree 分支开发 → 3 分钟快检跑绿 → 合进**本地 `main`** → 合完在 main 上快检复验。
+  「main 必须始终是绿的」跟有没有远端无关——别的 agent 可能就是从本机这份 main 开分支，
+  合进去一份红的主干照样污染它。（没有远端时 CI 也没有：全量门禁只有此时才在本地合并前补跑一次。）
 - **「分支是活着的真实信号」退化成本地信号**：改用 `git branch --list --no-merged main` 看本地
   还有哪些活，叠加 `git worktree list`。但本机副本**看不见别的机器上的分支**，所以认领与归档
   仍要写进 `.agents/TASKS.md`——没有远端时看板是唯一跟别的机器共享的事实。
@@ -79,19 +79,24 @@
 - 标准流程（在本 worktree 提交完成后）：
 
   ```sh
-  cd "$REPO-<suffix>"                              # 你的 worktree，先把门禁跑完
+  cd "$REPO-<suffix>"                              # 你的 worktree
   source env.sh
-  ./scripts/test-fast.sh                          # 单元 + 集成测试（快轮：并行跑；CI 跑同一脚本的 release + 分片模式）
-  ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output
+
+  # ① 改完源码：3 分钟快检（见下节「门禁分两级」，硬预算 ≤3 分钟）
+  cargo build -p lx
+  cargo test -p lx --test <受影响的套件…>          # 按改动挑，别跑全量 121 套件
+  ./target/debug/lx check <改过的 md…> --verify-output
   ./target/debug/lx reference --check
-  ./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
+  ./target/debug/lx fmt --check <改过的 .lx…>      # 改了 .lx 才跑
   cargo fmt --check
   ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
+  git commit -F <文件>
 
-  cd "$REPO"                                      # 主仓库，跑在 main 上
-  git merge <你的分支> --no-edit
-  ./scripts/test-fast.sh && ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output && ./target/debug/lx reference --check
-  git push origin main                             # 只有上面跑绿才允许 push
+  # ② 合 main 并推送（本地不做全量；全量由 GitHub CI 跑）
+  cd "$REPO"
+  git merge --ff-only <你的分支>                   # 能 ff 就 ff；不能 ff 先在工作区 git merge main 解冲突，回 worktree 跑快检
+  ./target/debug/lx reference --check              # main 上快检复验（便宜四条）
+  git push origin main                             # push 后 CI 自动跑全量（开 PR 则合并前就有 CI 结果）
   cd - && git push origin <你的分支>
   git merge main --no-edit                         # 反合：保持分支与 main 同步
   ```
@@ -100,9 +105,9 @@
 
 - **动手前先同步**：见最上面的「开工前必须把 main 最新代码合入当前 worktree」——每次
   动手编码前都执行一次，不只是会话开始时。
-- 两边都要绿：`main` 上测试没过就不推，分支反合后测试挂了先修再继续干。
+- 两边都要过 3 分钟快检：快检红了不提交、不推；反合后快检挂了先修再继续干；CI 红了同修。
 - 合并冲突在主干侧解决（`git merge <分支>` 时）；反合时如果冲突，说明主干上有人
-  改过同一处，按 main 的意图解，解决后重跑 `cargo test` 再提交。
+  改过同一处，按 main 的意图解，解决后跑一遍 3 分钟快检再提交（全量由合并后的 CI 兜底）。
 - 反合产生的是合并提交，直接 `git merge main --no-edit` 提交即可，不要 rebase
   已推送的分支（会把别人的历史改写掉；完整清单见下节）。
 
@@ -111,10 +116,11 @@
 `main` 是所有人（和人之外的 agent）的共同基线，一次红的 push 会让别人手上的
 `git merge main` 直接带进坏代码，也会让下一个人误以为自己改坏了。所以：
 
-- **只有本地 `main` 上完整门禁跑绿，才允许 `git push origin main`**。注意顺序：
-  先 `git merge`，再在 main 上跑门禁，绿了才 push——不是「先推上去让 CI 看」。
-- **不许把没在自己分支上跑绿的分支合进 main**。典型反例：在自己分支上把
-  `main` 合进来（那个 merge 提交根本没测），然后把这个 merge 提交推到 main，
+- **本地只负责 3 分钟快检；全量门禁全部交给 GitHub CI**（`push main` 与 `pull_request` 都会触发，
+  见 `.github/workflows/ci.yml`）。push 前必须确认 3 分钟快检绿；CI 红了立即就地修（见下）。
+  有权限的话推荐开 PR：CI 在合并前先跑全量，绿了再合 main。
+- **不许把没在自己分支上过 3 分钟快检的分支合进 main**。典型反例：在自己分支上把
+  `main` 合进来（那个 merge 提交根本没验），然后把这个 merge 提交推到 main，
   等于替所有人 commit 了一份未验证状态。
 - **推荐在 GitHub 上开 branch protection**：`Require a pull request before merging`
   + `Require status checks to pass`（选齐 CI 的六个 job）。这样「往 main 推未验证
@@ -124,33 +130,58 @@
   - 别人的：在提交说明里用 `fix(ci): ...` 认领（见下节），尽快修，或者明确
     告知对方由对方修——别一声不响地各自修一遍。
 
-## 门禁清单：合 main 前必须全绿
+## 门禁分两级：本地「3 分钟快检」+ GitHub CI「全量六条」
 
-六条命令，缺一条都不算绿：
+目标：**本地改完源码到看到结论 ≤3 分钟**。全量工作全部留给 GitHub CI，本地只验改动影响面。
+
+### 第一级：本地「3 分钟快检」（改完源码后必做，硬预算 ≤3 分钟）
+
+1. **增量编译**：`cargo build -p lx`（同一 worktree 有热缓存时只编改动；新 worktree 首轮冷编译 ≈10 分钟
+   是一次性成本，不计入 3 分钟，建议开工时先 `cargo build -p lx --tests --no-run` 预热一次）。
+2. **定向测试**：按改动挑受影响的测试二进制，`cargo test -p lx --test <套件…>`（可给多个）：
+   - TLS / HTTPS / HTTP2 → `tls tls_server http_server http2 http_keepalive http_unix`
+   - lxpf / lxui 窗口与平台层 → `platform_ffi lxui`
+   - Linc 编辑器 → `linc`
+   - FFI → `ffi`
+   - GC → `gc_generational gc_safepoint`
+   - 文档块检查 → `doc_verify doc_core_subset`
+   - 其它按 `crates/lx/tests/<名字>.rs` 挑最相关的 1–3 个；完全挑不出相关性 = 主干级大改
+     （`sema.rs`/`codegen.rs` 全局语义），本地跑最相关的代表套件，其余交给 CI 全量。
+3. **只查改过的文档**：`./target/debug/lx check <改过的 md…> --verify-output`（别跑 86 文件全量）。
+4. **便宜的检查（合计 <10 秒）**：`./target/debug/lx reference --check`（改了 `core/` 或 sema/codegen
+   内建/API 必跑）、`./target/debug/lx fmt --check <改过的 .lx…>`（改了 .lx 才跑）、`cargo fmt --check`、
+   `! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/`。
+
+规则：快检红了就地修，绿了才 commit；**超过 3 分钟还没出结果 = 选重了**（多半误跑了全量 tests 或全量 docs），
+停下来改成定向集合，别硬等。全量 `./scripts/test-fast.sh` 与 86 文件全量文档门禁**不在本地跑**。
+
+### 第二级：GitHub CI「全量六条」（唯一权威，本地不做）
+
+`.github/workflows/ci.yml` 在每次 push / PR 时自动跑全量，本地不再重复：
 
 ```sh
-./scripts/test-fast.sh                                        # 单元 + 集成测试（快轮；CI 跑同一脚本的 release + 分片模式）
-./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output    # 文档代码块与行尾输出注释（教程 + 设计稿）
-./target/debug/lx reference --check                          # 22 章 Reference 与 core/sema 源码一致（改了 API 要重跑生成器）
-./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx
-cargo fmt --check
-! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
-                                                              # 项目文件里不许有自动注入的 AIGC front-matter（见下节；有输出就是脏）
+./scripts/test-fast.sh            # → CI test job：四平台 release + 按套件分片（TEST_SHARDS/TEST_SHARD），TEST_TIMEOUT=300
+./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-output   # → CI checks job
+./target/debug/lx reference --check               # → CI checks job
+cargo fmt --check                 # → CI quality job（cargo fmt --all --check，卡死）
+./target/debug/lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx  # CI quality job 目前 continue-on-error（仅报告）→ 本地快检必须查改过的 .lx
+! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/        # 不在 CI 里 → 本地快检每次跑（<1 秒）
 ```
 
-**一轮大概多久**（本机 M4 Max 14 核、12-16 实测；数字随机器和缓存变，别当合同）：六条跑完
-**≈15 秒**——上面第 1 条已换成快轮脚本 `./scripts/test-fast.sh`（≈8s），
-`lx check docs/*.md --verify-output` ≈6s，剩下四条加起来 <1s。
-**新 worktree 首轮**再加 ≈12s 编译（`cargo build -p lx` 3.9s + 48 个测试二进制 8.4s）。
+CI 另外还有：示例冒烟与丢弃豁免审计（checks job）、tree-sitter 语料（grammar job）、clippy（仅报告）。
+**CI 绿才算真绿**；本地 3 分钟快检只是提速自验，不替代 CI。CI 红 → 本地只复现失败的那个套件修正，
+不要再跑全量。
 
-**本地门禁与 CI 的分工**：本地六条第 1 条用快轮脚本，为的是多 agent 并行开发时不互相拖慢；
-它与 `cargo test -p lx` 三个差别——只跑 `-p lx`（不含 workspace 其它 crate）、测试内 `lx`
-用 `-O0`、套件并行启动——但**用例集合和断言完全一致**，退出码口径也一致（任一失败即非 0）。
-权威的**标准路径在 GitHub CI**：四平台各跑 `scripts/test-fast.sh`（`TEST_PROFILE=release` 用
-release 版 lx/测试二进制，按套件耗时 `TEST_SHARDS/TEST_SHARD` 分片到多个并行 runner，各片
-并集覆盖全部套件；单套件 `TEST_TIMEOUT=300` 超时判失败；`LX_OPT_LEVEL=0`），外加独立
-`checks` job 跑文档/参考手册/示例冒烟/丢弃审计。CI 绿才算真绿。所以本地快轮红了一定要修，
-本地绿了也别忘 CI 才是最终裁判。
+**为什么不全量放本地**（wmf 的 Mac Pro：i5-9400F 6 核，12-26 实测；数字随机器和缓存变，别当合同）：
+新 worktree 冷编译 `lx` ≈4.5 分钟 + 测试二进制 ≈5.5 分钟；`test-fast.sh` 121 个测试二进制运行墙钟
+717.3 秒（总耗时 2575.9 秒 ÷ 并行度 3.59×）；全量文档门禁 86 文件 381 块 ≈3.5 分钟。一轮全量
+20–30 分钟。早先「M4 Max 15 秒」的基线不适用于本机，已作废。
+
+**本地快轮与 CI 的分工**：本地定向用 `cargo test -p lx --test …`；`scripts/test-fast.sh` 与
+`cargo test -p lx` 的差别——只跑 `-p lx`（不含 workspace 其它 crate）、测试内 `lx` 用 `-O0`、
+套件并行启动——但**用例集合和断言完全一致**，退出码口径也一致（任一失败即非 0）。
+CI 用同一脚本 `TEST_PROFILE=release` + 分片（`TEST_SHARDS/TEST_SHARD`，各片并集覆盖全部套件；
+单套件 `TEST_TIMEOUT=300` 超时判失败；`LX_OPT_LEVEL=0`）。
 
 > `lx check` 的多文件检查与 `--verify-output` 文档块并行度：默认 CPU 核数，环境变量 `LX_JOBS=N`
 > 可覆盖（1 = 串行），`lx check -j N` 显式值优先。`.lx` 与 `.md` 按文件统一并行
@@ -159,21 +190,22 @@ release 版 lx/测试二进制，按套件耗时 `TEST_SHARDS/TEST_SHARD` 分片
 > 逐字节一致（回归测试：`crates/lx/tests/doc_verify.rs::parallel_check_matches_serial_byte_for_byte`、
 > `crates/lx/tests/check_parallel.rs`）。`LX_JOBS` 同时作用于 `lx test` 的并行度；`lx test -j N` 显式值仍优先。
 
-> 测试快轮：`./scripts/test-fast.sh` 把 48 个测试二进制并行跑（cargo test 是串行启动它们），
-> 并让内部的 `lx` 用 `-O0` 编译生成代码，本机 24s → ≈8s。默认 4 二进制 × 4 线程，
-> `TEST_PARALLEL` / `TEST_THREADS` 可调，退出码与 `cargo test` 一致（任一失败即非 0）。
+> 测试快轮：`./scripts/test-fast.sh` 把 121 个测试二进制并行跑（cargo test 是串行启动它们），
+> 并让内部的 `lx` 用 `-O0` 编译生成代码。默认 4 二进制 × 4 线程，`TEST_PARALLEL` / `TEST_THREADS`
+> 可调（本机 6 核可设 `TEST_PARALLEL=6`），退出码与 `cargo test` 一致（任一失败即非 0）。
+> 全量一轮在本机 ≈12 分钟运行 + 首次编译 ≈5.5 分钟，**只由 CI 跑，本地快检不调用**。
 > `LX_OPT_LEVEL=0|1|2|3|s` 控制编译器 cc 优化级别（默认 1），白名单、不改语义。CI 不受影响。
 
 > 可选的 `CC=gcc-14 lx check …`：本机没装 gcc-14，用 `CC=clang` 代理量的 ≈32s（并行后应同比例降）。
 
-> 另外：`cargo clippy -p lx` ≈3s，**不在这六条里**，但看板基线写的是「clippy 净增 0」——要卡
-> clippy 就单独跑一轮，别以为门禁绿了它也跟着绿了。
+> 另外：`cargo clippy -p lx` **不在门禁里**（CI 的 quality job 里 clippy 也是 `continue-on-error` 仅报告），
+> 但看板基线写的是「clippy 净增 0」——要卡 clippy 就单独跑一轮，别以为快检绿了它也跟着绿了。
 
-> `cargo test -p lx` 的 22s 是纯执行（编译只 0.12s）：48 个测试二进制被 cargo 串行启动，
-> 每个用例都起 `lx` → 生成约 7000 行 C（其中约 4000 行是重复编译的运行时）→ `cc`。根治要把运行时
-> 预编译成静态库，是语言后端重构，另立条目，别塞进门禁优化。
+> `cargo test -p lx` 会串行启动 121 个测试二进制，每个用例都起 `lx` → 生成约 7000 行 C
+> （其中约 4000 行是重复编译的运行时）→ `cc`。根治要把运行时预编译成静态库，是语言后端重构，
+> 另立条目，别塞进门禁优化。
 
-CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，靠上面的门禁兜底。
+CI 还会跑 Tree-sitter 语料和 macos-15-intel，本地复现不了，由 CI 兜底。
 
 **平台差异要提前想**：CI 的 ubuntu / windows 用的是真 GCC，macOS 是 clang，
 两者对 C99 的宽容度不同。踩过的坑：
@@ -216,9 +248,9 @@ CC=gcc-14 ./target/debug/lx check docs/tutorial/*.md docs/design/*.md --verify-o
   你加了特性不写进教程，这道门禁照样绿。所以同步文档是这一节的责任，不是门禁的。
 - **提交规范**：文档和代码**同一笔**提交（见上一节「一个完整单元」），提交说明写清
   「教程 X.Y 同步」；`.agents/TASKS.md` 归档那行也要带上，这是别人核对完成度的依据。
-- **改完自验**：`lx check docs/tutorial/*.md --verify-output` 跑绿，且新增的教程代码块
+- **改完自验**：`lx check <改过的教程/设计稿 md…> --verify-output` 跑绿（86 文件全量文档门禁由 CI 跑），且新增的教程代码块
   真的写了新特性、跑得出输出——不是空壳占位；新语法的 example 能 `lx run` 跑通、
-  tests 回归输出逐行对得上，`lx fmt --check core/*.lx $(find examples -name "*.lx" | sort) tests/core/*.lx`
+  tests 回归输出逐行对得上，`lx fmt --check <改过的 .lx…>` / `cargo fmt --check`
   不红（example/tests 也是格式门禁的覆盖范围）。
 
 ## 踩坑与优化经验必须写进 `docs/pitfalls/`
@@ -370,7 +402,7 @@ grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crat
   `git log --oneline -5 origin/main -- <文件>`，看最近有没有别人在改同一段；
 - 一次提交只碰一个主题：不要在一个提交里同时改 sema 的借用检查和 codegen 的
   Map 模板——冲突时这两种改动混在一起，别人没法按意图解；
-- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑六条门禁；
+- 冲突一律**按 main 的意图解**（别人已经推进的设计优先），解完必须重跑 3 分钟快检（全量由 CI 兜底）；
 - 长期解法是把大文件按职责拆开（如 codegen 里 Map / Vec / str 模板分文件），
   拆之前先把「谁在动哪块」对齐，别两个人同时拆同一个文件。
 
@@ -399,14 +431,14 @@ cargo build -p lx
   的提交、`git reset --hard` 到远端已有提交之前再强推，效果都等于覆盖他人提交，
   同样禁止。
 - **远端 main 已前进时必须合并，不得覆盖**：如果 `origin/main` 上有别人的提交，先把
-  远端 main 合进分支、解决冲突、跑通 `cargo test`，再走标准流程合并推送。禁止用
+  远端 main 合进分支、解决冲突、跑通 3 分钟快检，再走标准流程合并推送。禁止用
   覆盖式推送把自己的版本当成唯一版本。
 
   ```sh
   git fetch origin
   git log --oneline HEAD..origin/main   # 有输出 = 远端前进过，必须先反合
   git merge origin/main --no-edit       # 在 worktree 里反合，解决冲突
-  ./scripts/test-fast.sh                # 绿了再往下走
+  cargo test -p lx --test <受影响的套件…>   # 3 分钟快检，绿了再往下走（全量交给 CI）
   ```
 
   有输出就说明别人推过东西，**先合并、再推**；合并冲突在主干侧按 main 的意图解
