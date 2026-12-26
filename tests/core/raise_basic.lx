@@ -1,0 +1,30 @@
+// `T raise E` 基本调用、自动上抛与同名错误类型回归（错误路径设计稿 v2）。
+fn step(x: i32): i32 raise str {
+    if x < 0 {
+        raise "neg"
+    }
+    x * 2
+}
+
+fn calc(x: i32): i32 raise str {
+    let a = step(x)
+    a + step(3)
+}
+
+fn fail(): i32 raise str {
+    raise "boom"
+}
+
+fn main() {
+    println(calc(2) or { panic(e) })
+    let a = calc(-1) or {
+        println("caught:" + e)
+        0
+    }
+    println(a)
+    let b = fail() or {
+        let _ = e
+        -1
+    }
+    println(b)
+}

@@ -1,0 +1,34 @@
+// `or` 消费 raise 效应、绑定 `e`、嵌套与 `T?` 提升回归（错误路径设计稿 v2 §4.4）。
+fn get(ok: bool): i32 raise str {
+    if ok { 5 } else { raise "no" }
+}
+
+fn pick(ok: bool): i32 raise str {
+    if ok { 7 } else { raise "pick" }
+}
+
+fn main() {
+    let a: i32? = get(false) or {
+        let _ = e
+        None
+    }
+    println(a is None)
+    let b = get(true) or {
+        let _ = e
+        -1
+    }
+    println(b)
+    let c = get(false) or {
+        println("err:" + e)
+        pick(true) or {
+            let _ = e
+            0
+        }
+    }
+    println(c)
+    let d = get(false) or {
+        println("outer:" + e)
+        9
+    }
+    println(d)
+}

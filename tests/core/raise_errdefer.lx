@@ -1,0 +1,17 @@
+// `raise` 早退触发 defer/errdefer LIFO（错误路径设计稿 v2 §6.4）。
+fn work(fail_flag: bool): i32 raise str {
+    defer println("defer")
+    errdefer println("errdefer")
+    if fail_flag {
+        raise "bad"
+    }
+    7
+}
+
+fn main() {
+    println(work(false) or { panic(e) })
+    println(work(true) or {
+        println("caught:" + e)
+        0
+    })
+}

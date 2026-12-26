@@ -375,7 +375,7 @@ fn transform_raise_expr(e: &mut Expr, raise_sites: &HashMap<LowerKey, Ty>, raise
         ExprKind::Raise(_) => unreachable!(),
     }
     // 自动上抛：只包「调用节点」本身。`or` 操作数的根节点已被改成 MAX span。
-    if matches!(e.kind, ExprKind::Call { .. })
+    if matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await { .. })
         && raise_sites.contains_key(&(e.span.start, e.span.end))
     {
         let span = e.span;
@@ -409,7 +409,12 @@ fn transform_raise_stmt(s: &mut Stmt, raise_sites: &HashMap<LowerKey, Ty>, raise
             transform_raise_expr(init, raise_sites, raise_fn);
         }
         StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+            // `defer cleanup()` 的错误进清理报告、不从函数早退：根调用不得包 `Try`。
+            let sp = e.span;
+            e.span.start = usize::MAX;
+            e.span.end = usize::MAX;
             transform_raise_expr(e, raise_sites, raise_fn);
+            e.span = sp;
         }
         StmtKind::Assign { place, value, .. } => {
             transform_raise_expr(place, raise_sites, raise_fn);
@@ -664,7 +669,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
     }
 }
 
-fn walk_block_ro(b: &Block, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnMut(&Stmt)) {
+pub fn walk_block_ro(b: &Block, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnMut(&Stmt)) {
     for s in &b.stmts {
         on_stmt(s);
         match &s.kind {

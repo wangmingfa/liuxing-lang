@@ -1,0 +1,25 @@
+// `async fn ... raise E` 的 `.await` 自动上抛与 `or` 消费（错误路径设计稿 v2 §6.7）。
+async fn add(a: i32, b: i32): i32 raise str {
+    let c = a + b
+    if c < 0 {
+        raise "neg"
+    }
+    c
+}
+
+async fn mid(x: i32): i32 raise str {
+    add(x, 2).await + 1
+}
+
+async fn main() {
+    println(add(1, 2).await or { panic(e) })
+    println(add(-5, 1).await or {
+        let _ = e
+        -1
+    })
+    println(mid(3).await or { panic(e) })
+    println(mid(-10).await or {
+        println("caught:" + e)
+        0
+    })
+}

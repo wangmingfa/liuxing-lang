@@ -1,0 +1,99 @@
+//! `T raise E` 表面与语义诊断（错误路径设计稿 v2 §9）。
+//!
+//! 覆盖：`or` 消费与绑定、纯函数未声明 raise 调用可失败函数 LX0351、
+//! 错误类型不一致 LX0352、`?` 只接受可选值 LX0356、`main` 只允许 raise str LX0357、
+//! 清理位置（defer）禁止直接 raise LX0351。
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn write_temp(name: &str, src: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("lx-raise-{}-{name}.lx", std::process::id()));
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+fn run_lx(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lx"))
+        .args(args)
+        .env("LX_NO_CHECK_CACHE", "1")
+        .env(
+            "LX_CACHE_ROOT",
+            std::env::temp_dir().join(format!("lx-raise-cache-{}", std::process::id())),
+        )
+        .output()
+        .expect("启动 lx 失败")
+}
+
+fn check(name: &str, src: &str) -> (bool, String) {
+    let p = write_temp(name, src);
+    let out = run_lx(&["check", p.to_str().unwrap()]);
+    let mut all = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    all.push_str(&String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"));
+    let _ = std::fs::remove_file(&p);
+    (out.status.success(), all)
+}
+
+fn expect_ok(name: &str, src: &str) {
+    let (ok, out) = check(name, src);
+    assert!(ok, "应当通过：\n{out}");
+}
+
+fn expect_err(name: &str, src: &str, code: &str) {
+    let (ok, out) = check(name, src);
+    assert!(!ok, "应当报错 {code}：\n{out}");
+    assert!(out.contains(code), "期望 {code}，实际：\n{out}");
+}
+
+#[test]
+fn raise_basic_and_or_compile() {
+    expect_ok(
+        "basic",
+        "fn f(x: i32): i32 raise str {\n    if x < 0 { raise \"neg\" }\n    x\n}\n\
+         fn g() raise str { let _ = f(1) }\n\
+         fn main() {\n    let a = f(1) or { panic(e) }\n    let b = f(-1) or { let _ = e; -1 }\n    println(a + b)\n}\n",
+    );
+}
+
+#[test]
+fn raise_errors_and_warnings() {
+    expect_err(
+        "pure_call",
+        "fn f(): i32 raise str { raise \"x\" }\nfn main() {\n    let a = f()\n    println(a)\n}\n",
+        "LX0351",
+    );
+    expect_err(
+        "mismatch",
+        "fn f(): i32 raise str { raise \"x\" }\n\
+         fn g(): i32 raise i32 { f() }\nfn main() {}\n",
+        "LX0352",
+    );
+    expect_err(
+        "qmark",
+        "fn f(): i32 raise str { raise \"x\" }\n\
+         fn g(): i32 raise str { f()? }\nfn main() {}\n",
+        "LX0356",
+    );
+    expect_err("main_bad", "fn main() raise i32 { raise 1 }\n", "LX0357");
+    expect_err(
+        "defer_raise",
+        "fn main() {\n    defer raise \"x\"\n}\n",
+        "LX0351",
+    );
+    let (ok, out) = check(
+        "or_warn",
+        "fn f(): i32 raise str { raise \"x\" }\nfn main() {\n    let a = f() or { 0 }\n    println(a)\n}\n",
+    );
+    assert!(ok, "W0130 只是告警：\n{out}");
+    assert!(out.contains("W0130"), "期望 W0130，实际：\n{out}");
+    let (ok, out) = check(
+        "raise_str_warn",
+        "enum E { Bad }\nfn f(): i32 raise E { raise \"x\" }\nfn main() {}\n",
+    );
+    assert!(!ok, "类型不一致应当报错：\n{out}");
+    assert!(out.contains("LX0352"), "期望 LX0352，实际：\n{out}");
+    assert!(
+        out.contains("W0131"),
+        "期望同时给 W0131 提示，实际：\n{out}"
+    );
+}

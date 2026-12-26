@@ -751,6 +751,8 @@ pub struct Checker {
     pending_call_err: Option<Ty>,
     /// 表达式 span -> 该表达式自身的错误效应（供 lower 插入内部 Result/Try）
     raise_sites: HashMap<(usize, usize), Ty>,
+    /// async 调用表达式 span -> 完成后 `.await` 要上抛的错误类型（P4 async 错误位）
+    async_call_effects: HashMap<(usize, usize), Ty>,
     /// 当前 expr() 调用栈的 span 起点/终点（用于记录 AutoRaise 键）
     expr_key_stack: Vec<(usize, usize)>,
     /// 闭包无声明/期望返回类型、块体含显式 `return` 时，用首个 return 表达式推断返回类型
@@ -841,6 +843,8 @@ pub struct Checker {
     /// 错误路径设计稿 §5.2：已检查到的 `?` 次数，供 `errdefer` 的 `W0122`
     /// 判断「本块内有没有错误退出路径」
     try_count: usize,
+    /// 错误路径 v2：`raise`/自动上抛早退点计数（供 W0122 判断）
+    raise_exit_count: usize,
     /// 正在检查 `drop()` 体（§8.1 P5）：此处的 move 检查用资源规范的 `E0301`，
     /// 而不是核心语言的 `LX0201`——两者的判定条件相同，只是分属两套编号
     in_drop_body: usize,
@@ -1594,6 +1598,7 @@ impl Checker {
             eff_span: None,
             pending_call_err: None,
             raise_sites: HashMap::new(),
+            async_call_effects: HashMap::new(),
             expr_key_stack: Vec::new(),
             infer_closure_ret: false,
             frames: Vec::new(),
@@ -1638,6 +1643,7 @@ impl Checker {
             drop_infos: HashMap::new(),
             in_defer: 0,
             try_count: 0,
+            raise_exit_count: 0,
             in_drop_body: 0,
             in_async: 0,
             awaits_seen: 0,
@@ -1748,6 +1754,7 @@ impl Checker {
         self.cur_generics = Vec::new();
         self.in_defer = 0;
         self.try_count = 0;
+        self.raise_exit_count = 0;
         self.in_drop_body = 0;
         self.in_async = 0;
         self.awaits_seen = 0;
@@ -5521,7 +5528,9 @@ impl Checker {
             if f.name == "main" && impl_target.is_none() {
                 let is_str = matches!(&decl_eff, Eff::Raise(e) if matches!(**e, Ty::Str))
                     || matches!(&decl_eff, Eff::Raise(e) if e.is_error());
-                if !is_str || (ret != Ty::Unit && !ret.is_error()) {
+                let unit_ok = matches!(ret, Ty::Unit | Ty::Error)
+                    || matches!(&ret, Ty::Tuple(v) if v.is_empty());
+                if !is_str || !unit_ok {
                     self.err_at(
                         "LX0357",
                         format!(
@@ -5535,16 +5544,6 @@ impl Checker {
                         f.span,
                     );
                 }
-            }
-            if f.is_async {
-                self.err_at(
-                    "LX0354",
-                    format!(
-                        "`async fn {}` 的 `raise E` 效应暂未实现（async 错误路径在 P4 接入）",
-                        f.name
-                    ),
-                    f.span,
-                );
             }
         }
 
@@ -6115,7 +6114,9 @@ impl Checker {
     /// 按仓库纪律先报告，存量清零后再进 `lx check --strict`。
     fn warn_dropped_result(&mut self, expr: &Expr, ty: &Ty, span: Span) {
         let Ty::Named { name, .. } = ty else { return };
-        if name != "Result" && name != "Option" {
+        // 错误路径 v2：fallible 调用在语句位置会自动上抛，不再存在「静默丢弃 Result」；
+        // W0121 只保留可选值 `T?` 的裸丢弃提示。
+        if name != "Option" {
             return;
         }
         let mut bare = expr;
@@ -6130,11 +6131,7 @@ impl Checker {
         if !discarded_call {
             return;
         }
-        let shown = if name == "Option" {
-            "可选值 `T?`".to_string()
-        } else {
-            "`Result`".to_string()
-        };
+        let shown = "可选值 `T?`".to_string();
         self.diags.push(Diag::new(
             "W0121",
             format!("丢弃了{shown}：用 `?` 传播、`or {{ … }}` 或 `or 默认值` 就地兜底，或 `let _ = …` 显式丢弃"),
@@ -8269,6 +8266,7 @@ impl Checker {
         self.scope_locals.push(self.locals.len());
         self.scopes.push(HashMap::new());
         let try_before = self.try_count;
+        let raise_before_block = self.raise_exit_count;
         let mut value = Ty::Unit;
         let mut no_ft = false;
         let mut exits_fn = false;
@@ -8299,48 +8297,49 @@ impl Checker {
                     self.let_stmt(pat, ty.as_ref(), init, *is_mut);
                     Ty::Unit
                 }
-                StmtKind::Defer(e) => {
+                StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                    let kw = if matches!(&st.kind, StmtKind::Defer(_)) {
+                        "defer"
+                    } else {
+                        "errdefer"
+                    };
                     let is_call = matches!(e.kind, ExprKind::Call { .. });
                     if !is_call {
-                        self.err("LX0210", "`defer` 的参数必须是调用表达式");
+                        self.err("LX0210", format!("`{kw}` 的参数必须是调用表达式"));
                     }
-                    // §6.5：求值期间把实参的 move 当作「捕获」，不触发 E0310
+                    // §6.5：求值期间把实参的 move 当作「捕获」，不触发 E0310。
+                    // 错误路径 v2：清理调用的错误效应被消费进清理报告，不并入外层函数；
+                    // 但嵌套在实参里的未处理可失败调用仍要求先 `or`。
+                    let sites_before: std::collections::HashSet<(usize, usize)> =
+                        self.raise_sites.keys().copied().collect();
+                    let saved_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+                    let saved_eff_span = self.eff_span.take();
+                    let saved_exit = self.raise_exit_count;
                     self.in_defer += 1;
                     let t = self.expr(e, None);
                     self.in_defer -= 1;
-                    // §6.5：`defer conn.close()` 是标准形式，脱糖为
-                    // `if let Err(e) = conn.close() { record_cleanup_error(e) }`，
-                    // 因此返回 `Result` 的调用是允许的（错误进清理报告，不外抛）
+                    let defer_eff = std::mem::replace(&mut self.cur_eff, saved_eff);
+                    self.eff_span = saved_eff_span;
+                    self.raise_exit_count = saved_exit;
+                    let root_key = (e.span.start, e.span.end);
+                    for k in self.raise_sites.keys() {
+                        if !sites_before.contains(k) && *k != root_key {
+                            self.err(
+                                "LX0351",
+                                format!("`{kw}` 的实参求值产生了可恢复错误；请先在实参内用 `or {{ … }}` 处理"),
+                            );
+                            break;
+                        }
+                    }
+                    // §6.5：返回 `Result` 或 `() raise E` 的清理调用合法（错误进清理报告，不外抛）
                     let acceptable = matches!(t, Ty::Unit | Ty::Never | Ty::Error)
-                        || matches!(&t, Ty::Named { name, .. } if name == "Result");
+                        || matches!(&t, Ty::Named { name, .. } if name == "Result")
+                        || matches!(&defer_eff, Eff::Raise(_));
                     if is_call && !acceptable {
                         self.err(
                             "LX0211",
                             format!(
-                                "`defer` 的调用必须返回 `()` 或 `Result<(), E>`（§6.5），实际是 {}",
-                                t.render()
-                            ),
-                        );
-                    }
-                    self.mark_defer_captures(e, st.span);
-                    Ty::Unit
-                }
-                StmtKind::ErrDefer(e) => {
-                    // 设计稿 §5：与 `defer` 同形同约束，区别只在触发路径
-                    let is_call = matches!(e.kind, ExprKind::Call { .. });
-                    if !is_call {
-                        self.err("LX0210", "`errdefer` 的参数必须是调用表达式");
-                    }
-                    self.in_defer += 1;
-                    let t = self.expr(e, None);
-                    self.in_defer -= 1;
-                    let acceptable = matches!(t, Ty::Unit | Ty::Never | Ty::Error)
-                        || matches!(&t, Ty::Named { name, .. } if name == "Result");
-                    if is_call && !acceptable {
-                        self.err(
-                            "LX0211",
-                            format!(
-                                "`errdefer` 的调用必须返回 `()` 或 `Result<(), E>`，实际是 {}",
+                                "`{kw}` 的调用必须返回 `()`、`() raise E` 或 `Result<(), E>`（§6.5），实际是 {}",
                                 t.render()
                             ),
                         );
@@ -8515,12 +8514,17 @@ impl Checker {
             &self.ret_ty,
             Ty::Named { name, .. } if name == "Result" || name == "Option"
         );
-        if !ret_is_result_or_option && self.try_count == try_before {
+        let has_raise_effect = matches!(&self.cur_decl_err, Some(e) if !e.is_pure());
+        if !ret_is_result_or_option
+            && !has_raise_effect
+            && self.try_count == try_before
+            && self.raise_exit_count == raise_before_block
+        {
             for st in &b.stmts {
                 if matches!(st.kind, StmtKind::ErrDefer(_)) {
                     self.diags.push(Diag::new(
                         "W0122",
-                        "`errdefer` 在本作用域没有错误退出路径（返回类型不是 Result 或可选值 `T?` 且块内没有 `?`，panic 展开仍会触发）",
+                        "`errdefer` 在本作用域没有错误退出路径（函数没有 `raise` 效应且返回类型不是可选值 `T?`，块内也没有 `raise`/自动上抛/`?` 早退点；panic 展开仍会触发）",
                         st.span,
                     ));
                 }
@@ -10793,9 +10797,23 @@ impl Checker {
     /// 并入当前区域的 cur_eff，并登记 span 供 lower 插入内部 Result/Try。
     fn record_raise_effect(&mut self, key: (usize, usize), span: Span, err: Ty) {
         self.raise_sites.insert(key, err.clone());
+        self.raise_exit_count += 1;
         let eff = Eff::Raise(Box::new(err));
         // Poly 上下文（P4）里只收集约束，不强制与具体 E 相等；暂时按具体类型合并。
         self.join_eff(eff, span);
+    }
+
+    /// 记录 async 调用的“完成后会 raise E”效应到当前调用表达式 span；
+    /// 不在调用点本身 raise（Future 创建不抛，`.await` 处才抛）。
+    fn note_async_effect(&mut self, eff: &Eff) {
+        if let Eff::Raise(et) = eff {
+            let key = self
+                .expr_key_stack
+                .last()
+                .copied()
+                .unwrap_or((self.cur_span.start, self.cur_span.end));
+            self.async_call_effects.insert(key, (**et).clone());
+        }
     }
 
     /// 校验区域残留效应是否能被声明效应接住：纯区/未声明 raise 报 LX0351，
@@ -11239,12 +11257,15 @@ impl Checker {
                 let saved_point = self.point;
                 let saved_diags = self.diags.len();
                 let saved_refs = self.local_syms.refs.len();
+                let raise_before_or = self.raise_exit_count;
                 let outer_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
                 let outer_eff_span = self.eff_span.take();
                 let t = self.expr(operand, None);
                 let operand_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
                 let probe_eff_span = self.eff_span.take();
                 if let Eff::Raise(err_ty) = operand_eff {
+                    // 操作数的错误效应被本 `or` 消费，不算函数早退点
+                    self.raise_exit_count = raise_before_or;
                     // —— 新错误路径：保留探测状态（已记移动/借用/诊断），继续查兜底块。
                     self.cur_eff = outer_eff;
                     self.eff_span = outer_eff_span;
@@ -11275,6 +11296,14 @@ impl Checker {
                     self.scopes.push(HashMap::new());
                     self.declare_local("e", err_ty, false, false, e.span);
                     let bt = self.block(block, lift_target.as_ref().or(None));
+                    // W0130：兜底块没用 `e` 也没有重抛/早退/panic，提示可简写
+                    if or_block_looks_silent(block) {
+                        self.diags.push(Diag::new(
+                            "W0130",
+                            "`or` 兜底块未使用错误值 `e`，也没有重抛/return/panic；可改用裸表达式兜底，或写 `let _ = e` 明确忽略",
+                            e.span,
+                        ));
+                    }
                     self.scope_locals.pop();
                     self.scopes.pop();
                     if let Some(opt) = lift_target {
@@ -11303,6 +11332,7 @@ impl Checker {
                     return t;
                 }
                 // —— 旧基底路径：恢复探测前的区域效应，再走既有 Result/Option 展开。
+                self.raise_exit_count = raise_before_or;
                 self.cur_eff = outer_eff;
                 self.eff_span = outer_eff_span;
                 let _ = probe_eff_span;
@@ -11398,11 +11428,34 @@ impl Checker {
             ExprKind::Raise(inner) => {
                 // `raise expr`：先按普通表达式检查错误值（自身可失败时其效应照常
                 // 并入），整体类型 `!`，并把 `Raise(E)` 并入当前区域（§3.3/§4）。
+                if self.in_defer > 0 {
+                    self.err(
+                        "LX0351",
+                        "`defer` / `errdefer` 清理位置不允许直接写 `raise`；清理函数可在内部自行 `raise` 并以 `() raise E` 形式被注册（失败进清理报告，不传播）",
+                    );
+                }
                 let et = self.expr(inner, None);
                 if et.is_error() {
                     return Ty::Error;
                 }
                 let span = self.cur_span;
+                // W0131：字符串字面量错误与自定义错误类型不一致（建议性告警，不转换）
+                if matches!(inner.kind, ExprKind::Str(_)) {
+                    if let Some(Eff::Raise(dt)) = &self.cur_decl_err {
+                        if let Ty::Named { name, .. } = &**dt {
+                            if name != "str" {
+                                self.diags.push(Diag::new(
+                                    "W0131",
+                                    format!(
+                                        "当前函数错误类型是 `{name}`，但 `raise` 的是字符串字面量；请构造 `{name}` 或统一错误类型"
+                                    ),
+                                    span,
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.raise_exit_count += 1;
                 self.join_eff(Eff::Raise(Box::new(et)), span);
                 Ty::Never
             }
@@ -11964,6 +12017,15 @@ impl Checker {
                                     task_kind: self.task_kind_stack.last().copied(),
                                     span: self.cur_span,
                                 });
+                            }
+                            let mut key = (base.span.start, base.span.end);
+                            let mut cur: &Expr = base;
+                            while let ExprKind::Group(g) = &cur.kind {
+                                cur = g;
+                                key = (cur.span.start, cur.span.end);
+                            }
+                            if let Some(et) = self.async_call_effects.get(&key).cloned() {
+                                self.pending_call_err = Some(et);
                             }
                             (*inner).clone()
                         }
@@ -15270,6 +15332,9 @@ impl Checker {
                             ),
                         );
                     }
+                    if let Some(info) = callee_fn.as_ref() {
+                        self.note_async_effect(&info.err);
+                    }
                     return Ty::Future(Box::new(*ret));
                 }
                 // 泛型函数作值后的调用：`let f = ident; f(6)`——从实参反推类型实参，
@@ -15451,9 +15516,26 @@ impl Checker {
                 );
             }
         }
-        if let Eff::Raise(et) = &info.err {
-            let sub = self.resolve_projections(substitute(&info.generics, &type_args, et));
-            self.pending_call_err = Some(sub);
+        let sub_err = match &info.err {
+            Eff::Raise(et) => {
+                Some(self.resolve_projections(substitute(&info.generics, &type_args, et)))
+            }
+            other => match self.subst_eff(&info.generics, &type_args, other) {
+                Eff::Raise(et) => Some(*et),
+                _ => None,
+            },
+        };
+        if let Some(sub) = sub_err {
+            if info.is_async {
+                let key = self
+                    .expr_key_stack
+                    .last()
+                    .copied()
+                    .unwrap_or((self.cur_span.start, self.cur_span.end));
+                self.async_call_effects.insert(key, sub);
+            } else {
+                self.pending_call_err = Some(sub);
+            }
         }
         let out = substitute(&info.generics, &type_args, &info.ret);
         self.resolve_projections(out)
@@ -18016,7 +18098,9 @@ impl Checker {
                 self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
             }
-            if let Eff::Raise(et) = &m.err {
+            if m.is_async {
+                self.note_async_effect(&m.err);
+            } else if let Eff::Raise(et) = &m.err {
                 self.pending_call_err = Some((**et).clone());
             }
             return out_ret.clone();
@@ -18044,7 +18128,7 @@ impl Checker {
             err: m.err.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
-            is_async: false,
+            is_async: m.is_async,
             is_extern: false,
             ffi: None,
         };
@@ -18231,10 +18315,10 @@ impl Checker {
                 self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
             }
-            if !m.is_async {
-                if let Eff::Raise(et) = &eff {
-                    self.pending_call_err = Some((**et).clone());
-                }
+            if m.is_async {
+                self.note_async_effect(&eff);
+            } else if let Eff::Raise(et) = &eff {
+                self.pending_call_err = Some((**et).clone());
             }
             return if m.is_async {
                 Ty::Future(Box::new(ret))
@@ -18253,7 +18337,7 @@ impl Checker {
             err: eff,
             span: m.span,
             is_blocking: m.is_blocking,
-            is_async: false,
+            is_async: m.is_async,
             is_extern: false,
             ffi: None,
         };
@@ -21123,6 +21207,40 @@ fn is_test_raise_str_ret(ret: &Option<Type>) -> bool {
             if matches!(&**base, Type::Tuple(ts) if ts.is_empty())
                 && matches!(&**e, Type::Path { path, args } if path.len() == 1 && path[0] == "str" && args.is_empty())
     )
+}
+
+fn or_block_looks_silent(block: &Block) -> bool {
+    let used_e = std::cell::Cell::new(false);
+    let exits = std::cell::Cell::new(false);
+    crate::lower::walk_block_ro(
+        block,
+        &mut |e| {
+            if let ExprKind::Path(p) = &e.kind {
+                if p.len() == 1 && p[0] == "e" {
+                    used_e.set(true);
+                }
+            }
+            if matches!(e.kind, ExprKind::Raise(_)) {
+                exits.set(true);
+            }
+            if let ExprKind::Call { callee, .. } = &e.kind {
+                if let ExprKind::Path(p) = &callee.kind {
+                    if p.last().map(|s| s == "panic").unwrap_or(false) {
+                        exits.set(true);
+                    }
+                }
+            }
+        },
+        &mut |st| {
+            if matches!(
+                st.kind,
+                StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue
+            ) {
+                exits.set(true);
+            }
+        },
+    );
+    !used_e.get() && !exits.get()
 }
 
 fn generic_names(g: &[GenericParam]) -> Vec<String> {
