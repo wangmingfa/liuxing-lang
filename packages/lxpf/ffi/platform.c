@@ -994,6 +994,18 @@ int32_t lxpf_log_stderr(const char* msg, int64_t msg_len) {
 typedef CGPoint NSPoint;
 typedef long NSInteger;
 typedef unsigned long NSUInteger;
+/* x86_64 上 CGRect（32 字节）超出寄存器返回值上限，必须走 objc_msgSend_stret；
+ * arm64 的 objc_msgSend 原生支持结构体返回，直接调用即可。 */
+typedef void (*lxpf_stret_fn)(void*, id, SEL);
+static inline CGRect lxpf_msg_rect(id obj, SEL sel) {
+#if defined(__x86_64__)
+    CGRect r;
+    ((lxpf_stret_fn)(void*)objc_msgSend_stret)(&r, obj, sel);
+    return r;
+#else
+    return ((CGRect(*)(id, SEL))objc_msgSend)(obj, sel);
+#endif
+}
 
 static void* g_last_event = NULL;
 static int32_t g_window_w = 0;
@@ -1055,8 +1067,8 @@ static void lxpf_traffic_light_apply(void* window) {
         if (sup) {
             BOOL flipped = ((BOOL(*)(id, SEL))objc_msgSend)(sup, sel_registerName("isFlipped"));
             if (!flipped) {
-                CGRect sframe = ((CGRect(*)(id, SEL))objc_msgSend)(sup, sel_registerName("frame"));
-                CGRect bframe = ((CGRect(*)(id, SEL))objc_msgSend)(btn, sel_registerName("frame"));
+                CGRect sframe = lxpf_msg_rect(sup, sel_registerName("frame"));
+                CGRect bframe = lxpf_msg_rect(btn, sel_registerName("frame"));
                 y_from_bottom = (double)sframe.size.height - (double)g_traffic_y - (double)bframe.size.height;
             }
         }
@@ -1228,7 +1240,7 @@ static CGRect lxpf_ime_first_rect(void* self, void* cmd, LxpfNSRange range, Lxpf
     r.size.height = 20.0;
     id window = ((id(*)(id, SEL))objc_msgSend)((id)self, sel_registerName("window"));
     if (!window) return r;
-    CGRect wf = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    CGRect wf = lxpf_msg_rect(window, sel_registerName("frame"));
     /* 候选窗放在窗口左上附近（屏幕坐标）；内容区原点翻转不影响候选窗大致位置。 */
     r.origin.x = wf.origin.x + 40.0;
     r.origin.y = wf.origin.y + wf.size.height - 64.0;
@@ -1968,8 +1980,8 @@ static void lxpf_center_window(id window) {
         scr = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
     }
     if (!scr) return;
-    CGRect vf = ((CGRect(*)(id, SEL))objc_msgSend)(scr, sel_registerName("visibleFrame"));
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    CGRect vf = lxpf_msg_rect(scr, sel_registerName("visibleFrame"));
+    CGRect fr = lxpf_msg_rect(window, sel_registerName("frame"));
     double x = vf.origin.x + (vf.size.width - fr.size.width) / 2.0;
     double y = vf.origin.y + (vf.size.height - fr.size.height) / 2.0;
     if (fr.size.width >= vf.size.width) x = vf.origin.x;
@@ -1993,7 +2005,7 @@ static double lxpf_primary_screen_height(void) {
         primary = ((id(*)(Class, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"));
     }
     if (!primary) return 0.0;
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(primary, sel_registerName("frame"));
+    CGRect fr = lxpf_msg_rect(primary, sel_registerName("frame"));
     return fr.size.height;
 }
 
@@ -2005,7 +2017,7 @@ static int32_t lxpf_round_i32(double v) {
 static void lxpf_set_window_position_raw(id window, double x, double y) {
     if (!window) return;
     double screen_h = lxpf_primary_screen_height();
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)(window, sel_registerName("frame"));
+    CGRect fr = lxpf_msg_rect(window, sel_registerName("frame"));
     fr.origin.x = x;
     fr.origin.y = screen_h - y - fr.size.height;
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 1);
@@ -2209,7 +2221,7 @@ static int32_t lxpf_content_dim(void* window, int want_width) {
     id cv = ((id(*)(id, SEL))objc_msgSend)((id)window, sel_contentView);
     if (!cv) return 0;
     SEL sel_bounds = sel_registerName("bounds");
-    CGRect b = ((CGRect(*)(id, SEL))objc_msgSend)(cv, sel_bounds);
+    CGRect b = lxpf_msg_rect(cv, sel_bounds);
     if (want_width) return (int32_t)b.size.width;
     return (int32_t)b.size.height;
 }
@@ -2251,7 +2263,7 @@ int32_t lxpf_window_set_position(void* window, int32_t x, int32_t y) {
 int32_t lxpf_window_x(void* window) {
 #ifdef __APPLE__
     if (!window) return 0;
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    CGRect fr = lxpf_msg_rect((id)window, sel_registerName("frame"));
     return lxpf_round_i32(fr.origin.x);
 #else
     (void)window;
@@ -2263,7 +2275,7 @@ int32_t lxpf_window_y(void* window) {
 #ifdef __APPLE__
     if (!window) return 0;
     double screen_h = lxpf_primary_screen_height();
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    CGRect fr = lxpf_msg_rect((id)window, sel_registerName("frame"));
     return lxpf_round_i32(screen_h - (fr.origin.y + fr.size.height));
 #else
     (void)window;
@@ -2368,7 +2380,7 @@ static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
     if (!window) return 0;
     NSUInteger mask = ((NSUInteger(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("styleMask"));
     if (!(mask & NSResizableWindowMask)) return 0;
-    CGRect fr = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    CGRect fr = lxpf_msg_rect((id)window, sel_registerName("frame"));
     int32_t appkit = lxpf_resize_edge_from_appkit(window, p, fr);
     if (appkit >= 0) return appkit;
     if (p.x < -LXPF_RESIZE_OUTER || p.y < -LXPF_RESIZE_OUTER ||
@@ -2393,7 +2405,7 @@ static int32_t lxpf_resize_edge_at(void* window, NSPoint p) {
 static int32_t lxpf_resize_apply(void* window, id event) {
     if (!window || !event || g_resize_edge == 0) return 0;
     NSPoint p = ((NSPoint(*)(id, SEL))objc_msgSend)(event, sel_registerName("locationInWindow"));
-    CGRect now = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    CGRect now = lxpf_msg_rect((id)window, sel_registerName("frame"));
     NSPoint cur;
     cur.x = now.origin.x + p.x;
     cur.y = now.origin.y + p.y;
@@ -2417,7 +2429,7 @@ static int32_t lxpf_resize_apply(void* window, id event) {
         if (g_resize_edge & LXPF_RESIZE_BOTTOM) fr.origin.y = start.origin.y + start.size.height - min_h;
         fr.size.height = min_h;
     }
-    CGRect now2 = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+    CGRect now2 = lxpf_msg_rect((id)window, sel_registerName("frame"));
     if (fr.origin.x == now2.origin.x && fr.origin.y == now2.origin.y &&
         fr.size.width == now2.size.width && fr.size.height == now2.size.height) {
         return 0;
@@ -2525,7 +2537,7 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
                 hit, sel_registerName("isDescendantOf:"), (id)g_content_view);
         }
     } else {
-        CGRect f = ((CGRect(*)(id, SEL))objc_msgSend)((id)g_content_view, sel_registerName("frame"));
+        CGRect f = lxpf_msg_rect((id)g_content_view, sel_registerName("frame"));
         inside = p.x >= f.origin.x && p.y >= f.origin.y &&
                  p.x < f.origin.x + f.size.width && p.y < f.origin.y + f.size.height;
     }
@@ -2549,7 +2561,7 @@ static int lxpf_route_window_chrome_event(void* window, id event, unsigned long 
             }
             g_resize_edge = edge;
             g_resize_window = window;
-            g_resize_start_frame = ((CGRect(*)(id, SEL))objc_msgSend)((id)window, sel_registerName("frame"));
+            g_resize_start_frame = lxpf_msg_rect((id)window, sel_registerName("frame"));
             g_resize_start_mouse.x = g_resize_start_frame.origin.x + p.x;
             g_resize_start_mouse.y = g_resize_start_frame.origin.y + p.y;
             return 1;

@@ -32,3 +32,4 @@
 - [linc-paint-partial-repaint-v1.md](linc-paint-partial-repaint-v1.md)：Linc 每帧慢帧（125~164ms、侧栏 368x1086 每帧离屏图层）的根因与修复——damage 只判定不裁剪导致整树重绘、裁剪容器无条件走图层；引入 Bitmap 裁剪、clip 直绘快路径、子树裁剪与脏矩形局部重绘，并补齐 look 哈希与覆盖层 ink。
 - [linc-traffic-light-align-v1.md](linc-traffic-light-align-v1.md)：Linc 顶栏交通灯比折叠按钮高 4pt——AppKit 标准按钮在未翻转的 `NSTitlebarView` 坐标系里（y 向上）、窗口缩放/全屏/激活后会被 AppKit 重排回默认位置；改为顶坐标换算 + 保存布局并在回调里重应用，同时在 `lxui::window_chrome` 暴露自定义布局 API。
 - [linc-glyph-scaled-cache-family-v1.md](linc-glyph-scaled-cache-family-v1.md)：Linc 等宽 `i`/`l` 显示成实心高亮条——字形预缩放缓存键只有（码点, 字号桶），UI SF Pro 字形被等宽 SF Mono 复用；补 family/weight/italic 键、覆盖注册/淘汰/清空失效与斜体快路径门控。
+- [lxpf-objc-msg-send-stret-v1.md](lxpf-objc-msg-send-stret-v1.md)：lxpf macOS 在 x86_64 上一创建窗口就崩（`unrecognized selector` / SIGSEGV）——15 处 `CGRect`（32 字节）返回值误用 `objc_msgSend` 而非 `objc_msgSend_stret`；统一收进 `lxpf_msg_rect`，附台前调度导致初始窗口 x 偏移的环境说明。
