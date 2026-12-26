@@ -83,13 +83,9 @@
   source env.sh
 
   # ① 改完源码：3 分钟快检（见下节「门禁分两级」，硬预算 ≤3 分钟）
-  cargo build -p lx
-  cargo test -p lx --test <受影响的套件…>          # 按改动挑，别跑全量 121 套件
-  ./target/debug/lx check <改过的 md…> --verify-output
-  ./target/debug/lx reference --check
-  ./target/debug/lx fmt --check <改过的 .lx…>      # 改了 .lx 才跑
-  cargo fmt --check
-  ! grep -rn '^AIGC:' docs/ README.md AGENTS.md .agents/ core/ examples/ tests/ crates/
+  ./scripts/check-quick.sh <分组或套件…>           # 如 @tls / @platform / linc；只改文档用 --only-checks
+  #   一键串起：增量 cargo build -p lx → 改过的 md 文档块检查 + 便宜四项 →
+  #   定向 cargo test -p lx --test <套件…>（并行、LX_OPT_LEVEL=0，与 test-fast.sh 同口径）
   git commit -F <文件>
 
   # ② 合 main 并推送（本地不做全量；全量由 GitHub CI 跑）
@@ -136,7 +132,12 @@
 
 ### 第一级：本地「3 分钟快检」（改完源码后必做，硬预算 ≤3 分钟）
 
-1. **增量编译**：`cargo build -p lx`（同一 worktree 有热缓存时只编改动；新 worktree 首轮冷编译 ≈10 分钟
+一键跑：`./scripts/check-quick.sh <分组或套件…>`（如 `@tls`、`@platform linc`；`--list` 看全部分组/套件，
+`--only-checks` 只查不改测试的文档/规则改动）。脚本用 git 自动算改过的 md/.lx（基准 `origin/main`
+或 `QUICK_BASE=<ref>`），把下面 1–4 步串起来，结束时对照 180 秒预算——超了直接告警「套件选重了」。
+手写等价命令如下（脚本只是自动化，不改变口径）：
+
+1. **增量编译**：`cargo build -p lx --locked`（同一 worktree 有热缓存时只编改动；新 worktree 首轮冷编译 ≈10 分钟
    是一次性成本，不计入 3 分钟，建议开工时先 `cargo build -p lx --tests --no-run` 预热一次）。
 2. **定向测试**：按改动挑受影响的测试二进制，`cargo test -p lx --test <套件…>`（可给多个）：
    - TLS / HTTPS / HTTP2 → `tls tls_server http_server http2 http_keepalive http_unix`

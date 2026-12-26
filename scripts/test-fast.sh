@@ -7,7 +7,7 @@
 # （实测 CI 最重的 ffi 套件 163s→约 25s、core_std 169s→约 13s），且按二进制分片
 # （TEST_SHARDS/TEST_SHARD）把同一份测试均分到多个并行 runner，所有测试一个不少。
 #
-# 用法（本地标准测试路径，替代 `cargo test -p lx`）：
+# 用法（CI 全量门禁用；本地改完源码的快检用 scripts/check-quick.sh，只跑受影响的套件）：
 #   source env.sh
 #   ./scripts/test-fast.sh              # 默认 debug 二进制，按核数自动定并行度 × threads4
 #   TEST_PARALLEL=2 ./scripts/test-fast.sh
