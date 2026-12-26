@@ -15,6 +15,7 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
+| 新增 `docs/design/流星语言错误路径设计-v2.md`（`T raise E` 错误模型设计稿，P0）：12-26 作者拍板方案 B（`raise` 效应 + 内部降级 `Result` ABI）、就地处理只用 `or {}`、E 为任意普通类型（不做 Error 顶类型/隐式 From/错误并集）、隐式自动上抛（`?` 只留 `T?`）、`raise?` 多态一期同做、语法 `T raise E`/`raise expr`；设计稿 13 节覆盖现状基线（542 个 Result 函数、905 行 `return Result::…`、1597 行尾 Ok/Err、0 处 `raise` 标识符冲突、编译器落点 ast/parser/sema/lower/codegen）、效应 `Eff{Pure,Raise(E),Poly(α)}` 与自动上抛、`or` 双基底先错误后 `T?` 消歧与 `fallible or None` 提升、`raise?` 单效应变量合一与实例化（Pure→T / Raise(E)→内部 Result，mangle/ABI 不变；with_timeout/race v1 内层不抛）、defer/errdefer 清理报告、W0121/W0122/W0130/W0131、硬切迁移规则表、阶段 P0–P6、决策 D1–D12、诊断码 LX0350–LX0358、验收 12 条；关闭 TASKS 待决项 Result→raise；P0 无代码改动，`lx check` 该 md 块、AIGC 与 diff 检查通过；同步 PROGRESS 311 | wangmingfa | `docs/result-raise-design` | 12-26 | `6934730c` |
 | 窗口默认居中显示：`lxpf_window_create`（macOS）新增 `lxpf_center_window`，按屏幕 `visibleFrame` 把窗口 frame 居中（避开菜单栏/Dock，超大窗口贴左上角），lxui/Linc 默认居中；同步 lxpf/linc README、`window.lx` 注释、PROGRESS 267 | wangmingfa | `feat/window-center` | 12-25 | `4102014` |
 | Linc 点 Dock 图标立即回到前台（真正根因）：`lxpf` 事件循环把 `NSEventTypeAppKitDefined`(13)/`NSEventTypeSystemDefined`(14) 交回 `[NSApp sendEvent:]`，修复 `NSApp isActive`/keyWindow/mainWindow 不更新导致窗口等约 1 秒 reopen 才置前；调试日志改 opt-in `LXPF_DEBUG_LOG`；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v2.md` 与索引、PROGRESS 266 | wangmingfa | `fix/linc-dock-event-forward` | 12-25 | `a4bdb3b` |
 
