@@ -27,8 +27,8 @@ pub const MAGIC_CODEGEN_SPLIT: &[u8; 8] = b"LXCGEN02";
 pub const MAGIC_CODEGEN_SPLIT_Z: &[u8; 8] = b"LXCGEZ02";
 pub const MAGIC_PARSE: &[u8; 8] = b"LXFEP002";
 pub const MAGIC_PARSE_Z: &[u8; 8] = b"LXFEZ002";
-pub const MAGIC_SEMA: &[u8; 8] = b"LXFEC007";
-pub const MAGIC_SEMA_Z: &[u8; 8] = b"LXFEZ007";
+pub const MAGIC_SEMA: &[u8; 8] = b"LXFEC008";
+pub const MAGIC_SEMA_Z: &[u8; 8] = b"LXFEZ008";
 
 /// 压缩版本 split 索引的内容标记。
 const SPLIT_INDEX_TAG: &[u8; 8] = b"ZSPLIT01";

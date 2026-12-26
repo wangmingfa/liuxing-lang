@@ -19,8 +19,8 @@ use crate::lexer::{Tok, lex};
 use crate::lower::Lowered;
 use crate::module::SourceMap;
 
-const MAGIC: &[u8; 8] = b"LXFEC007";
-const MAGIC_Z: &[u8; 8] = b"LXFEZ007";
+const MAGIC: &[u8; 8] = b"LXFEC008";
+const MAGIC_Z: &[u8; 8] = b"LXFEZ008";
 
 struct Fnv64(u64);
 
@@ -124,6 +124,10 @@ pub struct UnitCache {
     pub suspend_edges: Vec<(String, Vec<String>)>,
     pub await_sites: Vec<AwaitSiteData>,
     pub borrow_conflicts: Vec<BorrowConflictData>,
+    /// 调用点错误效应（span -> 错误类型），lower 据此插入内部 Result/Try。
+    pub raise_sites: Vec<((usize, usize), crate::sema::Ty)>,
+    /// async 调用点的完成上抛错误类型（await 处用），同样只在 sema 体内收集。
+    pub async_call_effects: Vec<((usize, usize), crate::sema::Ty)>,
     pub dyn_refs: Vec<(String, Vec<(String, crate::sema::Ty)>, Span)>,
     /// 本模块体里合成的多 trait object 交集元数据（key, members, ancestors union）。
     pub dyn_joins: Vec<(String, Vec<String>, Vec<String>)>,
@@ -889,6 +893,16 @@ fn encode_unit(enc: &mut Enc<'_>, u: &UnitCache) {
         enc.span(Span::new(*k, *k));
         enc.ty(t);
     }
+    enc.usize(u.raise_sites.len());
+    for ((ks, ke), t) in &u.raise_sites {
+        enc.span(Span::new(*ks, *ke));
+        enc.tm_ty(t);
+    }
+    enc.usize(u.async_call_effects.len());
+    for ((ks, ke), t) in &u.async_call_effects {
+        enc.span(Span::new(*ks, *ke));
+        enc.tm_ty(t);
+    }
     enc.span_vec(&u.suspend_edges);
     enc.vec(&u.await_sites, |e, a| {
         e.opt_str(&a.callee);
@@ -950,6 +964,20 @@ fn decode_unit(dec: &mut Dec<'_>) -> Option<UnitCache> {
         let t = dec.ty()?;
         let_types.push((k, t));
     }
+    let mut raise_sites = Vec::new();
+    let n = dec.usize()?;
+    for _ in 0..n {
+        let sp = dec.span()?;
+        let t = dec.tm_ty()?;
+        raise_sites.push(((sp.start, sp.end), t));
+    }
+    let mut async_call_effects = Vec::new();
+    let n = dec.usize()?;
+    for _ in 0..n {
+        let sp = dec.span()?;
+        let t = dec.tm_ty()?;
+        async_call_effects.push(((sp.start, sp.end), t));
+    }
     let mut suspend_edges = Vec::new();
     let n = dec.usize()?;
     for _ in 0..n {
@@ -1005,6 +1033,8 @@ fn decode_unit(dec: &mut Dec<'_>) -> Option<UnitCache> {
         suspend_edges,
         await_sites,
         borrow_conflicts,
+        raise_sites,
+        async_call_effects,
         dyn_refs,
         dyn_joins,
         trait_insts,

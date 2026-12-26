@@ -55,3 +55,36 @@ fn raise_errdefer_runs() {
 fn raise_async_runs() {
     assert_eq!(run_core("raise_async.lx"), "3\n-1\n6\ncaught:neg\n0\n");
 }
+
+#[test]
+fn frontend_cache_replays_raise_effects() {
+    // 回归：`raise_sites`/`async_call_effects` 必须随前端 sema 单元缓存落盘并回放，
+    // 否则暖缓存重放（代码生成缓存冷）时 raise 调用不会被降级成内部 Result，
+    // 导致 `let x = raising_call()` 的 x 被当成 Result 而后续切片等代码生成失败。
+    let entry = repo_root().join("tests/core/raise_basic.lx");
+    let cache =
+        std::env::temp_dir().join(format!("lx-raise-frontend-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let exe = env!("CARGO_BIN_EXE_lx");
+    let run = |no_codegen: bool| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("run")
+            .arg(&entry)
+            .env("LX_NO_CHECK_CACHE", "1")
+            .env("LX_CACHE_ROOT", &cache)
+            .env("LX_OPT_LEVEL", "0");
+        if no_codegen {
+            cmd.env("LX_NO_CODEGEN_CACHE", "1")
+                .env("LX_NO_BUILD_CACHE", "1");
+        }
+        let out = cmd.output().expect("启动 lx 失败");
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+        stdout
+    };
+    let first = run(false);
+    let second = run(true);
+    assert_eq!(first, second);
+    let _ = std::fs::remove_dir_all(&cache);
+}
