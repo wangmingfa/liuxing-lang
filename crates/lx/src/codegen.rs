@@ -40175,7 +40175,11 @@ static void __N___clear(__N__ *m) {
         // 源局部量不再拥有它；必须**在生成早退清理之前**记为已移出，否则
         // `append_cleanups` 生成的 Err 早退分支仍会 drop 源副本，err 载荷被析构两次
         self.mark_moves_in_expr(inner);
-        let (x, xt) = self.expr(inner);
+        // 错误路径 v2：lower 把 `raise e` / 自动上抛调用降级成 `Try(Result::Err(..))`
+        // / `Try(call)`。这里把当前函数返回类型作为期望类型传给操作数，让
+        // `Result::Err` 构造器能推断出完整的 `Result<T, E>`。
+        let expected = Some(self.fn_ret.clone());
+        let (x, xt) = self.expr_expect(inner, expected);
         let Some(CTy::Named(oname)) = xt.clone() else {
             self.err("LX0250", "`?` 的操作数不是可选值 `T?` 或 Result", e.span);
             return ("0".into(), Some(CTy::I32));

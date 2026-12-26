@@ -122,6 +122,28 @@ impl FloatTy {
     }
 }
 
+/// 可恢复错误效应（错误路径设计稿 v2 §4.1）：
+/// `Pure` 不抛错；`Raise(E)` 可能以类型 E 失败；`Poly` 为 `raise?` 效应变量（P4 接入）。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Eff {
+    #[default]
+    Pure,
+    Raise(Box<Ty>),
+    Poly,
+}
+
+impl Eff {
+    pub fn is_pure(&self) -> bool {
+        matches!(self, Eff::Pure)
+    }
+    pub fn raise_ty(&self) -> Option<&Ty> {
+        match self {
+            Eff::Raise(t) => Some(t.as_ref()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Unit,
@@ -150,6 +172,8 @@ pub enum Ty {
         is_mut: bool,
         params: Vec<Ty>,
         ret: Box<Ty>,
+        /// 函数值的错误效应（`fn(...): T raise E` 的 `raise E`；纯函数为 `Pure`）
+        err: Eff,
     },
     /// 泛型参数占位（仅在检查泛型签名时出现）
     Param(String),
@@ -318,6 +342,7 @@ impl Ty {
                 is_mut,
                 params,
                 ret,
+                ..
             } => {
                 let inner: Vec<String> = params.iter().map(|t| t.render()).collect();
                 format!(
@@ -423,6 +448,8 @@ struct FnInfo {
     /// 形参默认值表达式（与 `params` 同长）
     param_defaults: Vec<Option<Expr>>,
     ret: Ty,
+    /// 可恢复错误效应（`T raise E` / `raise?`；不抛为 Pure）
+    err: Eff,
     /// 闭包/函数值：无捕获闭包与普通函数都是 `fn`
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
@@ -486,6 +513,8 @@ struct MethodInfo {
     /// 形参默认值表达式（与 `params` 同长）
     param_defaults: Vec<Option<Expr>>,
     ret: Ty,
+    /// 可恢复错误效应（`T raise E` / `raise?`；不抛为 Pure）
+    err: Eff,
     span: Span,
     /// `blocking fn`（§17.5）：drop 内调用报 E0214
     is_blocking: bool,
@@ -712,6 +741,18 @@ pub struct Checker {
     scope_locals: Vec<usize>,
     self_ty: Option<Ty>,
     ret_ty: Ty,
+    /// 当前函数/闭包声明的错误效应（None = 无函数上下文，如常量/全局初始化）
+    cur_decl_err: Option<Eff>,
+    /// 当前区域累计的未处理错误效应（Raise(E) 合并，`or` 消费时隔离/恢复）
+    cur_eff: Eff,
+    /// 当前效应首次出现的位置（LX0351/LX0352 定位用）
+    eff_span: Option<Span>,
+    /// 当前表达式解析出的调用错误效应（expr() 包装器统一并入 cur_eff）
+    pending_call_err: Option<Ty>,
+    /// 表达式 span -> 该表达式自身的错误效应（供 lower 插入内部 Result/Try）
+    raise_sites: HashMap<(usize, usize), Ty>,
+    /// 当前 expr() 调用栈的 span 起点/终点（用于记录 AutoRaise 键）
+    expr_key_stack: Vec<(usize, usize)>,
     /// 闭包无声明/期望返回类型、块体含显式 `return` 时，用首个 return 表达式推断返回类型
     infer_closure_ret: bool,
     frames: Vec<Frame>,
@@ -1016,6 +1057,7 @@ fn ty_to_type(t: &Ty) -> Option<Type> {
             is_mut,
             params,
             ret,
+            ..
         } => Type::Fn {
             is_mut: *is_mut,
             params: params.iter().map(ty_to_type).collect::<Option<Vec<_>>>()?,
@@ -1435,6 +1477,8 @@ fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
     let let_types = std::mem::take(&mut c.inferred_let_types);
     let global_types = std::mem::take(&mut c.inferred_global_types);
     crate::lower::lower_calls(&mut out, &mut table, &let_types);
+    let raise_sites = std::mem::take(&mut c.raise_sites);
+    crate::lower::lower_raise_model(&mut out, &raise_sites);
     fill_global_types(&mut out.items, &global_types);
     (out, diags)
 }
@@ -1545,6 +1589,12 @@ impl Checker {
             scope_locals: vec![0],
             self_ty: None,
             ret_ty: Ty::Unit,
+            cur_decl_err: None,
+            cur_eff: Eff::Pure,
+            eff_span: None,
+            pending_call_err: None,
+            raise_sites: HashMap::new(),
+            expr_key_stack: Vec::new(),
             infer_closure_ret: false,
             frames: Vec::new(),
             cur_span: Span::default(),
@@ -3005,18 +3055,22 @@ impl Checker {
                             }
                         }
                     }
-                    let ret = f
-                        .ret
-                        .as_ref()
-                        .map(|t| {
-                            self.lower_ty_stored(
-                                t,
-                                &generics,
-                                f.span,
-                                &format!("函数 `{}` 的返回类型", f.name),
-                            )
-                        })
-                        .unwrap_or(Ty::Unit);
+                    let (ret, err) = self.split_ret_ann(
+                        f.ret.as_ref(),
+                        &generics,
+                        f.span,
+                        &format!("函数 `{}` 的返回类型", f.name),
+                    );
+                    if !err.is_pure() && (f.is_extern || f.attrs.iter().any(|a| a.name == "ffi")) {
+                        self.err_at(
+                            "LX0355",
+                            format!(
+                                "`extern fn {}` / `#[ffi]` 不能声明 `raise` 效应：跨 C ABI 的错误必须走返回值或显式 `Ptr` 协议",
+                                f.name
+                            ),
+                            f.span,
+                        );
+                    }
                     let ffi = self.analyze_ffi(f, &params, &ret);
                     self.cur_bounds = saved_bounds;
                     let (param_names, param_labels, param_defaults) = param_meta(&f.params);
@@ -3030,6 +3084,7 @@ impl Checker {
                             param_labels,
                             param_defaults,
                             ret,
+                            err,
                             span: f.span,
                             is_blocking: f.is_blocking,
                             is_async: f.is_async,
@@ -3290,18 +3345,12 @@ impl Checker {
                                 }
                             }
                         }
-                        let ret = m
-                            .ret
-                            .as_ref()
-                            .map(|t| {
-                                self.lower_ty_stored(
-                                    t,
-                                    &generics,
-                                    m.span,
-                                    &format!("方法 `{}` 的返回类型", m.name),
-                                )
-                            })
-                            .unwrap_or(Ty::Unit);
+                        let (ret, err) = self.split_ret_ann(
+                            m.ret.as_ref(),
+                            &generics,
+                            m.span,
+                            &format!("方法 `{}` 的返回类型", m.name),
+                        );
                         if let Some(name) = &key {
                             let from_core =
                                 self.mod_path.first().map(|s| s == "core").unwrap_or(false);
@@ -3343,6 +3392,7 @@ impl Checker {
                                     param_labels,
                                     param_defaults,
                                     ret,
+                                    err,
                                     span: m.span,
                                     is_blocking: m.is_blocking,
                                     is_async: m.is_async,
@@ -3389,18 +3439,12 @@ impl Checker {
                                         None => fparams.push(Ty::Error),
                                     }
                                 }
-                                let dret = dsig
-                                    .ret
-                                    .as_ref()
-                                    .map(|t| {
-                                        self.lower_ty_stored(
-                                            t,
-                                            &dgens,
-                                            b.target_span(),
-                                            &format!("默认方法 `{}` 的返回类型", dname),
-                                        )
-                                    })
-                                    .unwrap_or(Ty::Unit);
+                                let (dret, derr) = self.split_ret_ann(
+                                    dsig.ret.as_ref(),
+                                    &dgens,
+                                    b.target_span(),
+                                    &format!("默认方法 `{}` 的返回类型", dname),
+                                );
                                 let (param_names, param_labels, param_defaults) =
                                     param_meta(&dsig.params);
                                 let dtbmounds = self.resolve_bounds(&b.generics, b.target_span());
@@ -3422,6 +3466,7 @@ impl Checker {
                                         param_labels,
                                         param_defaults,
                                         ret: dret,
+                                        err: derr,
                                         span: b.target_span(),
                                         is_blocking: dsig.is_blocking,
                                         is_async: dsig.is_async,
@@ -3599,6 +3644,7 @@ impl Checker {
                                         name: ord_ty,
                                         args: Vec::new(),
                                     },
+                                    err: Eff::Pure,
                                     span: at,
                                     is_blocking: false,
                                     is_async: false,
@@ -4972,6 +5018,7 @@ impl Checker {
                     is_mut,
                     params: cparams,
                     ret: cret,
+                    ..
                 } => {
                     let _ = is_mut;
                     if is_borrow || is_owned {
@@ -5122,7 +5169,7 @@ impl Checker {
                 is_mut: _,
                 params: cparams,
                 ret: cret,
-            } => {
+             ..} => {
                 let mut bad_param: Option<String> = None;
                 let mut rawbuf_param: Option<String> = None;
                 for cp in cparams.iter() {
@@ -5278,11 +5325,11 @@ impl Checker {
                     f.span,
                 );
             }
-            if f.ret.is_some() {
+            if f.ret.is_some() && !is_test_raise_str_ret(&f.ret) {
                 self.err_at(
                     "LX0284",
                     format!(
-                        "`#[test]` 函数 `{}` 不能声明返回类型；失败请用 `assert`",
+                        "`#[test]` 函数 `{}` 不能声明返回类型（除 `raise str` 外）；失败请用 `assert`",
                         f.name
                     ),
                     f.span,
@@ -5453,14 +5500,59 @@ impl Checker {
         let fbounds = self.resolve_bounds(&f.generics, f.span);
         let saved_bounds =
             std::mem::replace(&mut self.cur_bounds, merge_bounds(fbounds, extra_bounds));
-        let ret = f
-            .ret
-            .as_ref()
-            .map(|t| self.lower_ty(t, &generics, f.span))
-            .unwrap_or(Ty::Unit);
+        let (ret, decl_eff) = self.split_ret_ann(
+            f.ret.as_ref(),
+            &generics,
+            f.span,
+            &format!("函数 `{}` 的返回类型", f.name),
+        );
+        if !decl_eff.is_pure() {
+            // 自由函数的 LX0355 已在登记处报过；这里只补方法上的 `#[ffi]`。
+            if impl_target.is_some() && (f.is_extern || f.attrs.iter().any(|a| a.name == "ffi")) {
+                self.err_at(
+                    "LX0355",
+                    format!(
+                        "`extern fn {}` / `#[ffi]` 不能声明 `raise` 效应：跨 C ABI 的错误必须走返回值或显式 `Ptr` 协议",
+                        f.name
+                    ),
+                    f.span,
+                );
+            }
+            if f.name == "main" && impl_target.is_none() {
+                let is_str = matches!(&decl_eff, Eff::Raise(e) if matches!(**e, Ty::Str))
+                    || matches!(&decl_eff, Eff::Raise(e) if e.is_error());
+                if !is_str || (ret != Ty::Unit && !ret.is_error()) {
+                    self.err_at(
+                        "LX0357",
+                        format!(
+                            "`main` 只允许 `raise str`（成功时返回 `()`）；实际声明的是 `{}`",
+                            match &decl_eff {
+                                Eff::Raise(e) => format!("raise {}", e.render()),
+                                Eff::Poly => "raise?".to_string(),
+                                Eff::Pure => String::new(),
+                            }
+                        ),
+                        f.span,
+                    );
+                }
+            }
+            if f.is_async {
+                self.err_at(
+                    "LX0354",
+                    format!(
+                        "`async fn {}` 的 `raise E` 效应暂未实现（async 错误路径在 P4 接入）",
+                        f.name
+                    ),
+                    f.span,
+                );
+            }
+        }
 
         let saved_self = self.self_ty.take();
         let saved_ret = std::mem::replace(&mut self.ret_ty, ret.clone());
+        let saved_decl_err = self.cur_decl_err.replace(decl_eff.clone());
+        let saved_cur_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+        let saved_eff_span = self.eff_span.take();
         let saved_span = self.cur_span;
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
         self.cur_span = f.span;
@@ -5649,6 +5741,17 @@ impl Checker {
                 f.span,
             );
         }
+        let body_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+        let eff_span = self.eff_span.take().unwrap_or(f.span);
+        self.cur_decl_err = saved_decl_err;
+        self.eff_span = saved_eff_span;
+        self.cur_eff = saved_cur_eff;
+        self.check_eff_escape(
+            &decl_eff,
+            &body_eff,
+            eff_span,
+            &format!("函数 `{}`", f.name),
+        );
 
         self.self_ty = saved_self;
         self.ret_ty = saved_ret;
@@ -7353,25 +7456,44 @@ impl Checker {
                 is_mut,
                 params,
                 ret,
-            } => Ty::Fn {
-                is_mut: *is_mut,
-                // 函数类型的形参等价于普通函数形参：顶层允许 `&mut T`（调用点只借用一次），
-                // 其内部仍按嵌套位置收紧（`Vec<&mut T>` 等继续 LX0303）。
-                // 返回类型继续按嵌套位置处理：函数不能返回 `&mut`（生命周期会逃逸）。
-                params: params
-                    .iter()
-                    .map(|t| self.lower_ty_at(t, generics, span, 0))
-                    .collect(),
-                ret: Box::new(
-                    ret.as_ref()
-                        .map(|t| self.lower_ty_at(t, generics, span, depth + 1))
-                        .unwrap_or(Ty::Unit),
-                ),
-            },
+            } => {
+                let (rty, rerr) = match ret.as_deref() {
+                    Some(Type::Raise { base, err }) => {
+                        let rty = self.lower_ty_at(base, generics, span, depth + 1);
+                        let rerr = match err {
+                            RaiseAnn::Concrete(e) => {
+                                Eff::Raise(Box::new(self.lower_ty_at(e, generics, span, depth + 1)))
+                            }
+                            RaiseAnn::Poly => Eff::Poly,
+                        };
+                        (rty, rerr)
+                    }
+                    Some(t) => (self.lower_ty_at(t, generics, span, depth + 1), Eff::Pure),
+                    None => (Ty::Unit, Eff::Pure),
+                };
+                Ty::Fn {
+                    is_mut: *is_mut,
+                    // 函数类型的形参等价于普通函数形参：顶层允许 `&mut T`（调用点只借用一次），
+                    // 其内部仍按嵌套位置收紧（`Vec<&mut T>` 等继续 LX0303）。
+                    // 返回类型继续按嵌套位置处理：函数不能返回 `&mut`（生命周期会逃逸）。
+                    params: params
+                        .iter()
+                        .map(|t| self.lower_ty_at(t, generics, span, 0))
+                        .collect(),
+                    ret: Box::new(rty),
+                    err: rerr,
+                }
+            }
             Type::Dyn(parts) => self.lower_dyn_type(parts, generics, span, depth),
-            // 注意：`T raise E` 只在返回类型位合法；真正的效应拆解在 check_fn /
-            // 函数类型 lowering 里做（P2）。这里兜底只取成功类型，避免级联报错。
-            Type::Raise { base, .. } => self.lower_ty_at(base, generics, span, depth + 1),
+            // `T raise E` 只允许出现在函数/闭包/函数类型的返回类型位；其余位置一律 LX0354。
+            Type::Raise { base, .. } => {
+                self.err_at(
+                    "LX0354",
+                    "`T raise E` / `raise?` 只能写在函数、方法、闭包的返回类型，或函数类型 `fn(...): T raise E` 的返回位置；局部变量、字段、参数、容器元素与类型别名不支持 raise 标注",
+                    span,
+                );
+                self.lower_ty_at(base, generics, span, depth + 1)
+            }
             Type::Never => Ty::Never,
         }
     }
@@ -7949,11 +8071,13 @@ impl Checker {
                     is_mut: m1,
                     params: p1,
                     ret: r1,
+                    ..
                 },
                 Ty::Fn {
                     is_mut: m2,
                     params: p2,
                     ret: r2,
+                    ..
                 },
             ) => {
                 // `fn` 可协变为 `fn mut`：不修改捕获环境的闭包当然能顶替
@@ -10597,6 +10721,119 @@ impl Checker {
     }
 
     /// 无参数枚举构造靠期望类型补齐实参；实参仍无法确定的泛型 enum 尽早报错。
+    /// 把函数/方法/fn 类型返回注解拆成（成功类型 T, 错误效应）。
+    /// `T raise E` → (T, Raise(E))；`T raise?` → (T, Poly)；无标注 → (T, Pure)。
+    fn subst_eff(&self, generics: &[String], args: &[Ty], eff: &Eff) -> Eff {
+        match eff {
+            Eff::Raise(t) => Eff::Raise(Box::new(substitute(generics, args, t))),
+            other => other.clone(),
+        }
+    }
+
+    fn split_ret_ann(
+        &mut self,
+        ret: Option<&Type>,
+        generics: &[String],
+        span: Span,
+        what: &str,
+    ) -> (Ty, Eff) {
+        match ret {
+            None => (Ty::Unit, Eff::Pure),
+            Some(Type::Raise { base, err }) => {
+                let succ = self.lower_ty_stored(base, generics, span, what);
+                let eff = match err {
+                    RaiseAnn::Concrete(e) => {
+                        let et = self.lower_ty_stored(e, generics, span, "raise 的错误类型");
+                        Eff::Raise(Box::new(et))
+                    }
+                    RaiseAnn::Poly => Eff::Poly,
+                };
+                (succ, eff)
+            }
+            Some(t) => (self.lower_ty_stored(t, generics, span, what), Eff::Pure),
+        }
+    }
+
+    fn eff_compatible(&self, a: &Eff, b: &Eff) -> bool {
+        match (a, b) {
+            (Eff::Pure, Eff::Pure) => true,
+            (Eff::Raise(x), Eff::Raise(y)) => self.compatible(x, y),
+            (Eff::Poly, _) | (_, Eff::Poly) => true,
+            _ => false,
+        }
+    }
+
+    fn join_eff(&mut self, e: Eff, span: Span) {
+        let cur = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+        self.cur_eff = match (cur, e) {
+            (Eff::Pure, x) => x,
+            (x, Eff::Pure) => x,
+            (Eff::Poly, _) | (_, Eff::Poly) => Eff::Poly,
+            (Eff::Raise(a), Eff::Raise(b)) => {
+                if !self.compatible(&a, &b) {
+                    self.err_at(
+                        "LX0352",
+                        format!(
+                            "同一个函数/区域里的错误类型不一致：既有 {}，又有 {}；请统一错误类型，或用 `or {{ … }}` 就地处理其中一处",
+                            a.render(),
+                            b.render()
+                        ),
+                        span,
+                    );
+                }
+                Eff::Raise(a)
+            }
+        };
+        if self.eff_span.is_none() {
+            self.eff_span = Some(span);
+        }
+    }
+
+    /// 记录一个表达式的可恢复错误效应（调用 raise 函数/方法、`raise expr` 等）：
+    /// 并入当前区域的 cur_eff，并登记 span 供 lower 插入内部 Result/Try。
+    fn record_raise_effect(&mut self, key: (usize, usize), span: Span, err: Ty) {
+        self.raise_sites.insert(key, err.clone());
+        let eff = Eff::Raise(Box::new(err));
+        // Poly 上下文（P4）里只收集约束，不强制与具体 E 相等；暂时按具体类型合并。
+        self.join_eff(eff, span);
+    }
+
+    /// 校验区域残留效应是否能被声明效应接住：纯区/未声明 raise 报 LX0351，
+    /// 具体错误类型不一致报 LX0352；`raise?`（Poly）留给 P4 约束系统。
+    fn check_eff_escape(&mut self, decl: &Eff, body: &Eff, span: Span, owner: &str) {
+        match (decl, body) {
+            (_, Eff::Pure) => {}
+            (Eff::Pure, _) => {
+                let shown = body
+                    .raise_ty()
+                    .map(|t| t.render())
+                    .unwrap_or_else(|| "E".to_string());
+                self.err_at(
+                    "LX0351",
+                    format!(
+                        "{owner} 没有声明 `raise`，但产生了可恢复错误 `{shown}`；请把返回类型改成 `… raise {shown}`，或用 `or {{ … }}` / `catch` 就地处理"
+                    ),
+                    span,
+                );
+            }
+            (Eff::Raise(a), Eff::Raise(b)) => {
+                if !self.compatible(a, b) {
+                    self.err_at(
+                        "LX0352",
+                        format!(
+                            "{owner} 声明的错误类型是 {}，但函数体产生了 {}；请统一错误类型，或用 `or {{ … }}` 处理",
+                            a.render(),
+                            b.render()
+                        ),
+                        span,
+                    );
+                }
+            }
+            (Eff::Poly, _) => {}
+            (_, Eff::Poly) => {}
+        }
+    }
+
     fn fix_enum_expected(&mut self, e: &Expr, mut ty: Ty, expected: Option<&Ty>) -> Ty {
         if let (Ty::Named { name, args }, Some(Ty::Named { name: en, args: ea })) = (&ty, expected)
         {
@@ -10663,7 +10900,17 @@ impl Checker {
         // 诊断定位到子表达式本身，而不是整条语句
         let saved = self.cur_span;
         self.cur_span = e.span;
+        let saved_pending = self.pending_call_err.take();
+        self.expr_key_stack.push((e.span.start, e.span.end));
         let ty = self.expr_inner(e, expected);
+        let my_call_err = self.pending_call_err.take();
+        self.pending_call_err = saved_pending;
+        let my_key = self.expr_key_stack.pop();
+        if let Some(err) = my_call_err {
+            if let Some(key) = my_key {
+                self.record_raise_effect(key, e.span, err);
+            }
+        }
         let mut ty = self.fix_enum_expected(e, ty, expected);
         let access_ty = ty.clone();
         if let Some((local, path)) = self.place_path(e) {
@@ -10978,12 +11225,12 @@ impl Checker {
                 self.field_ty(&b, name)
             }
             ExprKind::OrElse { operand, block } => {
-                // `expr or { … }` 是 `match` 的糖：拿到操作数类型后展开成
-                // 一棵普通 `match` 再走既有检查（§6.1/§6.2）。这样移动/借用/
-                // 分支汇合全部复用 match 的记账，不新增一套。
-                // 先探测左侧类型决定按 Result 还是 T? 展开；探测会记录一次
-                // 位置访问（例如 `x.flatten()` 会移动 x），若不回滚，展开后的
-                // match 再次检查操作数就会误报 LX0201 / 重复诊断。
+                // `expr or { … }`：错误路径 v2 下有两类基底——
+                //   1) 左侧带可恢复错误效应 `Raise(E)`：先消费错误效应（§4.4），
+                //      兜底块隐式绑定 `e: E`，整体类型是操作数成功类型 T（或期待
+                //      `T?` 时提升）；
+                //   2) 左侧纯且是旧的 `Result` / `Option`：沿用既有 match 糖。
+                // 先隔离效应探测左侧（并保存所有可回滚状态，给旧基底路径用）。
                 let saved_locals = self.locals.clone();
                 let saved_accesses = self.accesses.clone();
                 let saved_borrows = self.borrows.clone();
@@ -10992,7 +11239,73 @@ impl Checker {
                 let saved_point = self.point;
                 let saved_diags = self.diags.len();
                 let saved_refs = self.local_syms.refs.len();
-                let t = self.expr_nc(operand, None);
+                let outer_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+                let outer_eff_span = self.eff_span.take();
+                let t = self.expr(operand, None);
+                let operand_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+                let probe_eff_span = self.eff_span.take();
+                if let Eff::Raise(err_ty) = operand_eff {
+                    // —— 新错误路径：保留探测状态（已记移动/借用/诊断），继续查兜底块。
+                    self.cur_eff = outer_eff;
+                    self.eff_span = outer_eff_span;
+                    let err_ty = *err_ty;
+                    let expected_opt = match expected {
+                        Some(Ty::Named { name, args }) if name == "Option" && args.len() == 1 => {
+                            Some(Ty::Named {
+                                name: name.clone(),
+                                args: args.clone(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    let lift_target = expected_opt.filter(|opt| {
+                        let Ty::Named { args, .. } = opt else {
+                            return false;
+                        };
+                        let inner = &args[0];
+                        !t.is_error() && !is_option_ty(&t) && self.compatible(&t, inner)
+                    });
+                    self.lowered.insert(
+                        (e.span.start, e.span.end),
+                        crate::lower::Lowered::RaiseOr {
+                            lift: lift_target.is_some(),
+                        },
+                    );
+                    self.scope_locals.push(self.locals.len());
+                    self.scopes.push(HashMap::new());
+                    self.declare_local("e", err_ty, false, false, e.span);
+                    let bt = self.block(block, lift_target.as_ref().or(None));
+                    self.scope_locals.pop();
+                    self.scopes.pop();
+                    if let Some(opt) = lift_target {
+                        if !bt.is_error() && !self.compatible(&bt, &opt) {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`or` 兜底块类型 {} 与期待的 {} 不兼容（可写 `None`、`Some(...)`，或写 T 让整体提升）",
+                                    bt.render(),
+                                    opt.render()
+                                ),
+                            );
+                        }
+                        return opt;
+                    }
+                    if !t.is_error() && !bt.is_error() && !self.compatible(&bt, &t) {
+                        self.err(
+                            "LX0211",
+                            format!(
+                                "`or` 兜底块类型 {} 与操作数成功类型 {} 不一致",
+                                bt.render(),
+                                t.render()
+                            ),
+                        );
+                    }
+                    return t;
+                }
+                // —— 旧基底路径：恢复探测前的区域效应，再走既有 Result/Option 展开。
+                self.cur_eff = outer_eff;
+                self.eff_span = outer_eff_span;
+                let _ = probe_eff_span;
                 let base = match &t {
                     Ty::Named { name, .. } if name == "Result" => Some(OrBase::Result),
                     Ty::Named { name, .. } if name == "Option" => Some(OrBase::Option),
@@ -11003,7 +11316,7 @@ impl Checker {
                         self.err(
                             "LX0308",
                             format!(
-                                "`or` 的左侧必须是 Result 或可选值 `T?`，实际是 {}",
+                                "`or` 的左侧必须是可失败表达式或可选值 `T?`，实际是 {}",
                                 t.render()
                             ),
                         );
@@ -11083,13 +11396,34 @@ impl Checker {
                 }
             }
             ExprKind::Raise(inner) => {
-                // P1 占位：语义检查在 P2 实现（类型 !，效应 Raise(E)）。
-                let _ = self.expr(inner, None);
+                // `raise expr`：先按普通表达式检查错误值（自身可失败时其效应照常
+                // 并入），整体类型 `!`，并把 `Raise(E)` 并入当前区域（§3.3/§4）。
+                let et = self.expr(inner, None);
+                if et.is_error() {
+                    return Ty::Error;
+                }
+                let span = self.cur_span;
+                self.join_eff(Eff::Raise(Box::new(et)), span);
                 Ty::Never
             }
             ExprKind::Try(inner) => {
                 self.try_count += 1;
+                let saved_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+                let saved_eff_span = self.eff_span.take();
                 let t = self.expr(inner, None);
+                let inner_eff = std::mem::replace(&mut self.cur_eff, saved_eff);
+                self.eff_span = saved_eff_span;
+                if let Eff::Raise(e) = &inner_eff {
+                    self.err(
+                        "LX0356",
+                        format!(
+                            "`?` 只用于可选值 `T?`；`{}` 是可恢复错误表达式，直接写 `…` 会自动上抛，或用 `or {{ … }}` 就地处理（错误类型 {}）",
+                            "可失败调用",
+                            e.render()
+                        ),
+                    );
+                    return t;
+                }
                 match &t {
                     Ty::Named { name, args } if name == "Result" && args.len() == 2 => {
                         if let Ty::Named { name: rn, args: ra } = &self.ret_ty {
@@ -11833,6 +12167,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 "panic" => {
@@ -11840,6 +12175,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Str],
                         ret: Box::new(Ty::Never),
+                        err: Eff::Pure,
                     };
                 }
                 // §17.x 一次性文件读写 / stdin：失败用 `Result::Err(<消息>)` 回给调用方
@@ -11851,6 +12187,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Str, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "write_file" | "append_file" => {
@@ -11861,6 +12198,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "read_line" => {
@@ -11871,6 +12209,7 @@ impl Checker {
                             name: "Option".into(),
                             args: vec![Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "read_file_or_panic" => {
@@ -11878,6 +12217,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Str],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 // 子进程管理（OS 进程，与 spawn/spawn_thread 的任务/线程区分）：
@@ -11899,6 +12239,7 @@ impl Checker {
                             name: "ProcHandle".into(),
                             args: vec![],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 句柄消费：wait → 退出码、output → stdout、kill → ()
@@ -11913,6 +12254,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I32), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "proc_output" => {
@@ -11932,6 +12274,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "proc_kill" => {
@@ -11945,6 +12288,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // argv 构造：vec_of("a", "b", …) → Vec<str>（参数个数任意，
@@ -11957,6 +12301,7 @@ impl Checker {
                             name: "Vec".into(),
                             args: vec![Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "spawn_process" => {
@@ -11980,6 +12325,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // L2 异步 TCP 内建（core::net::AsyncTcpStream 包装）：返回
@@ -11992,6 +12338,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_tls_connect" => {
@@ -12002,6 +12349,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_tls_connect_with" => {
@@ -12012,6 +12360,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_tls_accept_fd" => {
@@ -12022,6 +12371,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_send_all" => {
@@ -12039,6 +12389,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_recv" => {
@@ -12059,6 +12410,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_accept" => {
@@ -12069,6 +12421,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 // 异步 Unix domain socket 内建（core::net::AsyncUnixStream/Listener 包装）
@@ -12080,6 +12433,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_accept" => {
@@ -12090,6 +12444,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 // 异步 Unix domain datagram 内建（core::net::AsyncUnixDatagram 包装）
@@ -12107,6 +12462,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_send_to" => {
@@ -12124,6 +12480,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_recv" => {
@@ -12140,6 +12497,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_recv_from" => {
@@ -12159,6 +12517,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_recv_cred" => {
@@ -12180,6 +12539,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_recv_cred" => {
@@ -12206,6 +12566,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_send_with_fd" => {
@@ -12223,6 +12584,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_recv_with_fd" => {
@@ -12242,6 +12604,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_send_with_fd" => {
@@ -12259,6 +12622,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_send_to_with_fd" => {
@@ -12277,6 +12641,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_unix_dgram_recv_with_fd" => {
@@ -12301,6 +12666,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 // L2 异步 UDP 内建（core::net::AsyncUdpSocket 包装）
@@ -12312,6 +12678,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_udp_send" => {
@@ -12328,6 +12695,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_udp_send_to" => {
@@ -12346,6 +12714,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_udp_recv" => {
@@ -12362,6 +12731,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_udp_recv_from" => {
@@ -12382,6 +12752,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_recv_until" => {
@@ -12403,6 +12774,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_recv_exact" | "net_async_recv_all" => {
@@ -12423,6 +12795,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_recv_body" => {
@@ -12448,6 +12821,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_h2_request" => {
@@ -12476,6 +12850,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 "net_async_h2_request_unix" => {
@@ -12505,6 +12880,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }))),
+                        err: Eff::Pure,
                     };
                 }
                 // 同步 TCP 底层原语（core::net::TcpStream 包装）：句柄是 fd 整数，
@@ -12517,6 +12893,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_listen_fd" => {
@@ -12527,6 +12904,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_accept_fd" => {
@@ -12537,6 +12915,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 文件句柄底层内建（core::file::File 包装）
@@ -12548,6 +12927,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_read_fd" => {
@@ -12564,6 +12944,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_write_fd" => {
@@ -12580,6 +12961,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_close_fd" => {
@@ -12590,6 +12972,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 路径元数据/目录枚举底层原语（core::file::is_dir/is_file/list_dir 包装）
@@ -12601,6 +12984,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_list_dir_names" => {
@@ -12617,6 +13001,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_mkdir" | "file_remove_file" | "file_remove_dir" => {
@@ -12627,6 +13012,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_rename" => {
@@ -12637,6 +13023,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_metadata" => {
@@ -12653,6 +13040,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_seek_fd" => {
@@ -12667,6 +13055,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "file_flush_fd" => {
@@ -12677,6 +13066,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 同步 Unix domain socket 底层原语（core::net::UnixStream/Listener 包装）
@@ -12688,6 +13078,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_accept_fd" => {
@@ -12698,6 +13089,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 同步 Unix domain datagram 内建（core::net::UnixDatagram 包装）
@@ -12709,6 +13101,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_unbound_fd" => {
@@ -12719,6 +13112,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_send_fd" | "net_unix_dgram_send_to_fd" => {
@@ -12739,6 +13133,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_recv_fd" => {
@@ -12755,6 +13150,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_recv_from_fd" => {
@@ -12774,6 +13170,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // Unix socket 凭据内建（core::net UnixStream/UnixDatagram/Async* 包装）
@@ -12792,6 +13189,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_set_passcred_fd" => {
@@ -12802,6 +13200,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_recv_cred_fd" => {
@@ -12823,6 +13222,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // Unix socket SCM_RIGHTS 传递文件描述符内建（core::net 同步方法）
@@ -12841,6 +13241,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_recv_with_fd" => {
@@ -12860,6 +13261,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_send_with_fd" => {
@@ -12877,6 +13279,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_send_to_with_fd" => {
@@ -12895,6 +13298,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_recv_with_fd" => {
@@ -12919,6 +13323,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_unix_dgram_recv_cred_fd" => {
@@ -12945,6 +13350,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_local_port_fd" | "net_peer_port_fd" => {
@@ -12955,6 +13361,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I32), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // §6.3：关闭 HTTP/2 连接池（0 参数，返回本次关闭的连接数）
@@ -12963,6 +13370,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                        err: Eff::Pure,
                     };
                 }
                 // §6.3：HTTP/1.1 连接池（kind 0=同步 TcpStream / 1=异步 AsyncTcpStream）；
@@ -12977,6 +13385,7 @@ impl Checker {
                             Ty::Int(IntTy::I64),
                         ],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "net_http_pool_put" => {
@@ -12991,6 +13400,7 @@ impl Checker {
                             Ty::Int(IntTy::I64),
                         ],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "net_http_pool_fd" | "net_http_pool_tls" => {
@@ -12998,6 +13408,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "net_http_pool_untrack" => {
@@ -13005,6 +13416,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 "net_http_pool_close_all" => {
@@ -13012,6 +13424,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                        err: Eff::Pure,
                     };
                 }
                 "net_send_fd" => {
@@ -13028,6 +13441,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_recv_fd" => {
@@ -13044,6 +13458,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 同步 UDP 底层原语（core::net::UdpSocket 包装）
@@ -13061,6 +13476,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_udp_bind_fd" | "net_udp_connect_fd" => {
@@ -13071,6 +13487,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_udp_send_fd" => {
@@ -13087,6 +13504,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_udp_send_to_fd" => {
@@ -13105,6 +13523,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_udp_recv_fd" => {
@@ -13121,6 +13540,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_udp_recv_from_fd" => {
@@ -13141,6 +13561,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_shutdown_fd" | "net_close_fd" => {
@@ -13151,6 +13572,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_set_timeout_fd" | "net_set_nodelay_fd" | "net_set_keepalive_fd" => {
@@ -13161,6 +13583,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_start_fd" => {
@@ -13171,6 +13594,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_start_fd_with" => {
@@ -13181,6 +13605,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_ctx_new" => {
@@ -13191,6 +13616,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_ctx_add_alpn" => {
@@ -13201,6 +13627,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_peer_subject" => {
@@ -13211,6 +13638,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Str, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_alpn_selected" => {
@@ -13218,6 +13646,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_ctx_close" => {
@@ -13228,6 +13657,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_accept_fd" => {
@@ -13242,6 +13672,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Int(IntTy::I64), Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_send_fd" => {
@@ -13258,6 +13689,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_recv_fd" => {
@@ -13274,6 +13706,7 @@ impl Checker {
                                 Ty::Str,
                             ],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "net_tls_shutdown_fd" | "net_tls_close_fd" => {
@@ -13284,6 +13717,7 @@ impl Checker {
                             name: "Result".into(),
                             args: vec![Ty::Unit, Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 "assert" => {
@@ -13291,6 +13725,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Bool],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 // 内部原语：core `Vec<str>::join` 的单分配实现入口；不进参考手册。
@@ -13308,6 +13743,7 @@ impl Checker {
                             Ty::Str,
                         ],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 "assert_eq" => {
@@ -13315,6 +13751,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into()), Ty::Param("T".into())],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 // 系统接口：环境变量。缺键返回 `Option::None`，空值是合法值
@@ -13328,6 +13765,7 @@ impl Checker {
                             name: "Option".into(),
                             args: vec![Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 写入侧：成功返回 true（名字为空、含 `=`，或平台拒绝时 false）
@@ -13336,6 +13774,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Str, Ty::Str],
                         ret: Box::new(Ty::Bool),
+                        err: Eff::Pure,
                     };
                 }
                 // 标准库广度：伪随机数。状态是线程私有的（不进 GC、不抢全局锁），
@@ -13345,6 +13784,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "rand_range" => {
@@ -13352,6 +13792,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64), Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "seed" => {
@@ -13359,6 +13800,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 // 标准库广度：命令行参数。`args()` 只给用户参数（不含程序名），
@@ -13371,6 +13813,7 @@ impl Checker {
                             name: "Vec".into(),
                             args: vec![Ty::Str],
                         }),
+                        err: Eff::Pure,
                     };
                 }
                 // 标准库广度：墙钟。`unix_sec`/`unix_ms` 是 UTC epoch（受系统调时
@@ -13381,6 +13824,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 "utc_iso" => {
@@ -13388,6 +13832,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I64)],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 // FFI 稿 P11：读取本线程 errno（不做隐式捕获，失败后显式调）
@@ -13396,6 +13841,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                        err: Eff::Pure,
                     };
                 }
                 // §9.3：清理报告的读取接口（读当前函数的报告）；
@@ -13405,6 +13851,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                        err: Eff::Pure,
                     };
                 }
                 // §17.7：协作式取消检查点——任务体内读当前任务的取消标志，
@@ -13414,6 +13861,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Bool),
+                        err: Eff::Pure,
                     };
                 }
                 // f32/RawBuf 设计 P8=B：分配计数观测——需 LX_ALLOC_STATS=1 开启，
@@ -13423,6 +13871,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 // §17.20：计时器观测（调试用）——当前已注册、尚未触发或取消的计时器数。
@@ -13431,6 +13880,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Int(IntTy::I64)),
+                        err: Eff::Pure,
                     };
                 }
                 // §17.5：池归属观测（调试用）——当前线程是否阻塞池 worker。
@@ -13439,6 +13889,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Bool),
+                        err: Eff::Pure,
                     };
                 }
                 "cleanup_spill" => {
@@ -13446,6 +13897,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Unit),
+                        err: Eff::Pure,
                     };
                 }
                 "cleanup_detail" | "cleanup_spilled_detail" => {
@@ -13453,6 +13905,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Int(IntTy::I32)],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 "cleanup_panic" => {
@@ -13460,6 +13913,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 // §10.4：从保护边界句柄（任务 / 线程）上读回该边界的报告。
@@ -13472,6 +13926,7 @@ impl Checker {
                             inner: Box::new(Ty::Param("T".into())),
                         }],
                         ret: Box::new(Ty::Int(IntTy::I32)),
+                        err: Eff::Pure,
                     };
                 }
                 "cleanup_task_cancelled" | "cleanup_task_panic" => {
@@ -13482,6 +13937,7 @@ impl Checker {
                             inner: Box::new(Ty::Param("T".into())),
                         }],
                         ret: Box::new(Ty::Bool),
+                        err: Eff::Pure,
                     };
                 }
                 "to_string" => {
@@ -13489,6 +13945,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Str),
+                        err: Eff::Pure,
                     };
                 }
                 // benchmark 地基：黑盒屏障，恒等返回实参（类型即实参类型）
@@ -13497,6 +13954,7 @@ impl Checker {
                         is_mut: false,
                         params: vec![Ty::Param("T".into())],
                         ret: Box::new(Ty::Param("T".into())),
+                        err: Eff::Pure,
                     };
                 }
                 _ => {}
@@ -13506,6 +13964,7 @@ impl Checker {
                     is_mut: false,
                     params: f.params.clone(),
                     ret: Box::new(f.ret.clone()),
+                    err: f.err.clone(),
                 };
             }
             self.err("LX0206", format!("未定义的名字 `{name}`"));
@@ -13522,6 +13981,7 @@ impl Checker {
                     is_mut: false,
                     params: f.params.clone(),
                     ret: Box::new(f.ret.clone()),
+                    err: f.err.clone(),
                 };
             }
             if let Some(t) = self.consts.get(&key) {
@@ -13570,6 +14030,7 @@ impl Checker {
                                 name: a.clone(),
                                 args: Vec::new(),
                             }),
+                            err: Eff::Pure,
                         };
                     }
                     VarFields::Struct(_) => {
@@ -14456,6 +14917,7 @@ impl Checker {
                 is_mut,
                 params,
                 ret,
+                err: fn_err,
             } => {
                 // §17.5：blocking fn 的调用点上下文检查——drop 内报 E0214，
                 // async 上下文报 E0520（§16 接线后生效；任务体豁免，见
@@ -14844,6 +15306,9 @@ impl Checker {
                         None => self.err("LX0204", "调用 `fn mut` 需要一个可变的闭包变量"),
                     }
                 }
+                if let Eff::Raise(e) = fn_err {
+                    self.pending_call_err = Some(*e);
+                }
                 (*ret).clone()
             }
             Ty::Error => {
@@ -14877,6 +15342,7 @@ impl Checker {
             is_mut,
             params,
             ret,
+            err: fn_err,
         } = self.locals[idx].ty.clone()
         else {
             return None;
@@ -14911,11 +15377,19 @@ impl Checker {
             .map(|t| substitute(&generics, &type_args, t))
             .collect();
         let new_ret = substitute(&generics, &type_args, &ret);
+        let new_err = match &fn_err {
+            Eff::Raise(et) => Eff::Raise(Box::new(substitute(&generics, &type_args, et))),
+            other => other.clone(),
+        };
         let new_ty = Ty::Fn {
             is_mut,
             params: new_params,
             ret: Box::new(new_ret.clone()),
+            err: new_err.clone(),
         };
+        if let Eff::Raise(et) = new_err {
+            self.pending_call_err = Some(*et);
+        }
         self.locals[idx].ty = new_ty.clone();
         self.fn_value_generics.remove(&idx);
         if let Some(ast_ty) = ty_to_ast(&new_ty) {
@@ -14976,6 +15450,10 @@ impl Checker {
                     ),
                 );
             }
+        }
+        if let Eff::Raise(et) = &info.err {
+            let sub = self.resolve_projections(substitute(&info.generics, &type_args, et));
+            self.pending_call_err = Some(sub);
         }
         let out = substitute(&info.generics, &type_args, &info.ret);
         self.resolve_projections(out)
@@ -15226,6 +15704,7 @@ impl Checker {
                                 is_mut: false,
                                 params: Vec::new(),
                                 ret: Box::new(elem.clone()),
+                                err: Eff::Pure,
                             };
                             let at = self.expr(a, Some(&want));
                             if !self.compatible(&at, &want) {
@@ -15361,6 +15840,7 @@ impl Checker {
                                 is_mut: false,
                                 params: Vec::new(),
                                 ret: Box::new(elem.clone()),
+                                err: Eff::Pure,
                             };
                             let at = self.expr(a, Some(&want));
                             if !self.compatible(&at, &want) {
@@ -16100,6 +16580,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone()],
                             ret: Box::new(Ty::Bool),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16263,6 +16744,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![acc.clone(), elem.clone()],
                             ret: Box::new(acc.clone()),
+                            err: Eff::Pure,
                         };
                         let at = self.expr(&args[1], Some(&want));
                         if !self.fn_shape_ok(&at, &want) {
@@ -16285,6 +16767,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone()],
                             ret: Box::new(Ty::Unit),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16302,6 +16785,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone()],
                             ret: Box::new(Ty::Bool),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16320,6 +16804,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone()],
                             ret: Box::new(Ty::Bool),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16380,6 +16865,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone()],
                             ret: Box::new(Ty::Bool),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16401,6 +16887,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![elem.clone(), elem.clone()],
                             ret: Box::new(elem.clone()),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.first() {
                             let at = self.expr(a, Some(&want));
@@ -16683,6 +17170,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![],
                             ret: Box::new(val.clone()),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.get(1) {
                             let at = self.expr(a, Some(&want));
@@ -16718,6 +17206,7 @@ impl Checker {
                                 inner: Box::new(val.clone()),
                             }],
                             ret: Box::new(Ty::Unit),
+                            err: Eff::Pure,
                         };
                         if let Some(a) = args.get(1) {
                             // 闭包是语句里直接给出的实参（不是先绑成变量），
@@ -16913,6 +17402,7 @@ impl Checker {
                             is_mut: false,
                             params: vec![],
                             ret: Box::new(val.clone()),
+                            err: Eff::Pure,
                         };
                         self.pending_captures.clear();
                         let before = self.accesses.len();
@@ -16941,6 +17431,7 @@ impl Checker {
                                 inner: Box::new(val.clone()),
                             }],
                             ret: Box::new(Ty::Unit),
+                            err: Eff::Pure,
                         };
                         self.pending_captures.clear();
                         let before = self.accesses.len();
@@ -17049,6 +17540,7 @@ impl Checker {
                 is_mut,
                 params,
                 ret,
+                ..
             }) = field_fn
             {
                 if labels.iter().any(|l| l.is_some()) {
@@ -17174,6 +17666,7 @@ impl Checker {
             param_labels: vec![false; n],
             param_defaults: (0..n).map(|_| None).collect(),
             ret,
+            err: Eff::Pure,
             span: call_span,
             is_blocking: false,
             is_async: false,
@@ -17353,6 +17846,7 @@ impl Checker {
             param_labels,
             param_defaults,
             ret,
+            err: Eff::Pure,
             span: sig.span,
             is_blocking: sig.is_blocking,
             is_async: sig.is_async,
@@ -17415,6 +17909,7 @@ impl Checker {
                     .map(|p| substitute(&m.target_generics, &margs, p))
                     .collect();
                 m.ret = substitute(&m.target_generics, &margs, &m.ret);
+                m.err = self.subst_eff(&m.target_generics, &margs, &m.err);
                 // `impl<T: Ord> Vec<T>`：接收者的实参必须满足 impl 头上的约束
                 self.check_target_bounds(&m, &margs);
             }
@@ -17521,6 +18016,9 @@ impl Checker {
                 self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
             }
+            if let Eff::Raise(et) = &m.err {
+                self.pending_call_err = Some((**et).clone());
+            }
             return out_ret.clone();
         }
         // 方法自身的 `U`：从实参推断，检查 bound，再替换签名
@@ -17543,6 +18041,7 @@ impl Checker {
             param_labels: m.param_labels.clone(),
             param_defaults: m.param_defaults.clone(),
             ret: m.ret.clone(),
+            err: m.err.clone(),
             span: m.span,
             is_blocking: m.is_blocking,
             is_async: false,
@@ -17725,11 +18224,17 @@ impl Checker {
             .map(|p| substitute(&m.target_generics, &targs, p))
             .collect();
         let ret = substitute(&m.target_generics, &targs, &m.ret);
+        let eff = self.subst_eff(&m.target_generics, &targs, &m.err);
         self.check_target_bounds(m, &targs);
         if m.own_generics.is_empty() {
             for (a, p) in actual.iter().zip(params.iter()) {
                 self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
+            }
+            if !m.is_async {
+                if let Eff::Raise(et) = &eff {
+                    self.pending_call_err = Some((**et).clone());
+                }
             }
             return if m.is_async {
                 Ty::Future(Box::new(ret))
@@ -17745,6 +18250,7 @@ impl Checker {
             param_labels: m.param_labels.clone(),
             param_defaults: m.param_defaults.clone(),
             ret: ret.clone(),
+            err: eff,
             span: m.span,
             is_blocking: m.is_blocking,
             is_async: false,
@@ -18060,6 +18566,7 @@ impl Checker {
                     is_mut: false,
                     params: vec![elem.clone()],
                     ret: Box::new(Ty::Unit),
+                    err: Eff::Pure,
                 };
                 if let Some(a) = args.first() {
                     let at = self.expr(a, Some(&want));
@@ -18080,6 +18587,7 @@ impl Checker {
                     is_mut: false,
                     params: vec![elem.clone()],
                     ret: Box::new(Ty::Bool),
+                    err: Eff::Pure,
                 };
                 if let Some(a) = args.first() {
                     let at = self.expr(a, Some(&want));
@@ -18100,6 +18608,7 @@ impl Checker {
                     is_mut: false,
                     params: vec![elem.clone()],
                     ret: Box::new(Ty::Bool),
+                    err: Eff::Pure,
                 };
                 if let Some(a) = args.first() {
                     let at = self.expr(a, Some(&want));
@@ -18125,6 +18634,7 @@ impl Checker {
                     is_mut: false,
                     params: vec![acc.clone(), elem.clone()],
                     ret: Box::new(acc.clone()),
+                    err: Eff::Pure,
                 };
                 let at = self.expr(&args[1], Some(&want));
                 if !self.fn_shape_ok(&at, &want) {
@@ -18388,10 +18898,22 @@ impl Checker {
             };
             param_tys.push(ty);
         }
-        let declared_ret = match (
-            ret.map(|t| self.lower_ty(t, &[], self.cur_span)),
-            expected_fn.as_ref(),
-        ) {
+        let (annotated_ret, closure_eff) = match ret {
+            Some(Type::Raise { base, err }) => {
+                let b = self.lower_ty(base, &[], self.cur_span);
+                let eff = match err {
+                    RaiseAnn::Concrete(e) => {
+                        let et = self.lower_ty(e, &[], self.cur_span);
+                        Eff::Raise(Box::new(et))
+                    }
+                    RaiseAnn::Poly => Eff::Poly,
+                };
+                (Some(b), eff)
+            }
+            Some(t) => (Some(self.lower_ty(t, &[], self.cur_span)), Eff::Pure),
+            None => (None, Eff::Pure),
+        };
+        let declared_ret = match (annotated_ret, expected_fn.as_ref()) {
             (Some(t), _) => Some(t),
             (None, Some((_, Some(r)))) => Some(r.clone()),
             _ => None,
@@ -18419,6 +18941,9 @@ impl Checker {
         let saved_infer_ret = std::mem::replace(&mut self.infer_closure_ret, infer_ret);
         let saved_loop = std::mem::replace(&mut self.in_loop, false);
         let saved_breaks = std::mem::take(&mut self.break_stack);
+        let saved_decl_err_c = self.cur_decl_err.replace(closure_eff.clone());
+        let saved_cur_eff_c = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+        let saved_eff_span_c = self.eff_span.take();
         // M7：闭包体是自己的「函数体顶层」——nest_depth 从 0 重新计
         //（否则 spawn 任务体的挂起点会被误判为嵌套块）
         let saved_depth = std::mem::replace(&mut self.nest_depth, 0);
@@ -18430,6 +18955,12 @@ impl Checker {
         self.break_stack = saved_breaks;
         self.in_loop = saved_loop;
         self.infer_closure_ret = saved_infer_ret;
+        let body_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
+        let body_eff_span = self.eff_span.take().unwrap_or(self.cur_span);
+        self.cur_decl_err = saved_decl_err_c;
+        self.cur_eff = saved_cur_eff_c;
+        self.eff_span = saved_eff_span_c;
+        self.check_eff_escape(&closure_eff, &body_eff, body_eff_span, "闭包");
         let inferred_ret = if infer_ret && !self.ret_ty.is_error() {
             Some(self.ret_ty.clone())
         } else {
@@ -18504,6 +19035,7 @@ impl Checker {
             is_mut,
             params: param_tys,
             ret: Box::new(final_ret),
+            err: closure_eff,
         }
     }
 
@@ -18745,11 +19277,13 @@ impl Checker {
             for a in args {
                 let _ = self.expr(a, None);
             }
-            return sig
-                .ret
-                .as_ref()
-                .map(|t| self.lower_ty(t, &self.cur_generics.clone(), call_span))
-                .unwrap_or(Ty::Unit);
+            let (r, _) = self.split_ret_ann(
+                sig.ret.as_ref(),
+                &self.cur_generics.clone(),
+                call_span,
+                "trait 方法返回类型",
+            );
+            return r;
         }
         // 把 trait 方法签名按当前泛型参数降级成 MethodInfo：`Self` 记成 `param`，
         // `Self::Item` 变成 `Projection(param, 声明 trait, Item)`。
@@ -18793,11 +19327,8 @@ impl Checker {
                 None => Ty::Error,
             });
         }
-        let ret = sig
-            .ret
-            .as_ref()
-            .map(|t| self.lower_ty(t, &generics, sig.span))
-            .unwrap_or(Ty::Unit);
+        let (ret, ret_err) =
+            self.split_ret_ann(sig.ret.as_ref(), &generics, sig.span, "trait 方法返回类型");
         self.cur_assoc = saved_assoc;
         self.cur_self_param = saved_self;
         let self_kind = sig.params.iter().find_map(|p| p.self_kind);
@@ -18814,6 +19345,7 @@ impl Checker {
             param_labels,
             param_defaults,
             ret,
+            err: ret_err,
             span: sig.span,
             is_blocking: sig.is_blocking,
             is_async: sig.is_async,
@@ -18940,6 +19472,7 @@ impl Checker {
                 is_mut,
                 params,
                 ret,
+                ..
             } => Ty::Fn {
                 is_mut,
                 params: params
@@ -18947,6 +19480,7 @@ impl Checker {
                     .map(|t| self.resolve_projections(t))
                     .collect(),
                 ret: Box::new(self.resolve_projections(*ret)),
+                err: Eff::Pure,
             },
             Ty::Named { name, args } => Ty::Named {
                 name,
@@ -19733,21 +20267,23 @@ impl Checker {
                 return;
             }
         }
-        let tret = match &tsig.ret {
-            Some(t) => self.lower_ty(&subst_ast_type(t, &rename), &trait_gens, m.span),
-            None => Ty::Unit,
-        };
-        let iret = match &m.ret {
-            Some(t) => self.lower_ty(t, &gens, m.span),
-            None => Ty::Unit,
-        };
-        if tret != iret && !tret.is_error() && !iret.is_error() {
+        let tret_sub = tsig.ret.as_ref().map(|t| subst_ast_type(t, &rename));
+        let (tret, teff) =
+            self.split_ret_ann(tret_sub.as_ref(), &trait_gens, m.span, "trait 方法返回类型");
+        let (iret, ieff) = self.split_ret_ann(m.ret.as_ref(), &gens, m.span, "impl 方法返回类型");
+        let eff_same = self.eff_compatible(&teff, &ieff) && self.eff_compatible(&ieff, &teff);
+        if (tret != iret || !eff_same) && !tret.is_error() && !iret.is_error() {
+            let show_eff = |r: &Ty, e: &Eff| match e {
+                Eff::Pure => r.render(),
+                Eff::Raise(et) => format!("{} raise {}", r.render(), et.render()),
+                Eff::Poly => format!("{} raise?", r.render()),
+            };
             mismatch(
                 self,
                 format!(
                     "返回类型不一致（trait 要求 `{}`，impl 写了 `{}`）",
-                    tret.render(),
-                    iret.render()
+                    show_eff(&tret, &teff),
+                    show_eff(&iret, &ieff)
                 ),
             );
         }
@@ -20497,6 +21033,7 @@ fn ty_to_ast(t: &Ty) -> Option<Type> {
             is_mut,
             params,
             ret,
+            ..
         } => Type::Fn {
             is_mut: *is_mut,
             params: params.iter().map(ty_to_ast).collect::<Option<Vec<_>>>()?,
@@ -20577,6 +21114,15 @@ fn subst_trait_ref(tr: &TraitRef, map: &HashMap<String, Type>) -> TraitRef {
         path: tr.path.clone(),
         args: tr.args.iter().map(|a| subst_ast_type(a, map)).collect(),
     }
+}
+
+fn is_test_raise_str_ret(ret: &Option<Type>) -> bool {
+    matches!(
+        ret,
+        Some(Type::Raise { base, err: RaiseAnn::Concrete(e) })
+            if matches!(&**base, Type::Tuple(ts) if ts.is_empty())
+                && matches!(&**e, Type::Path { path, args } if path.len() == 1 && path[0] == "str" && args.is_empty())
+    )
 }
 
 fn generic_names(g: &[GenericParam]) -> Vec<String> {
@@ -20952,6 +21498,7 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
             is_mut,
             params,
             ret,
+            ..
         } => Ty::Fn {
             is_mut: *is_mut,
             params: params
@@ -20959,6 +21506,7 @@ fn substitute(generics: &[String], args: &[Ty], t: &Ty) -> Ty {
                 .map(|p| substitute(generics, args, p))
                 .collect(),
             ret: Box::new(substitute(generics, args, ret)),
+            err: Eff::Pure,
         },
         Ty::Named { name, args: a } => Ty::Named {
             name: name.clone(),
@@ -21918,10 +22466,12 @@ fn subst_ty(ty: &Ty, bound: &HashMap<String, Ty>) -> Ty {
             is_mut,
             params,
             ret,
+            ..
         } => Ty::Fn {
             is_mut: *is_mut,
             params: params.iter().map(|t| subst_ty(t, bound)).collect(),
             ret: Box::new(subst_ty(ret, bound)),
+            err: Eff::Pure,
         },
         other => other.clone(),
     }

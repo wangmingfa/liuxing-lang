@@ -114,12 +114,27 @@ impl<'a> Enc<'a> {
             }
             Lowered::OrBase(OrBase::Result) => self.u8(4),
             Lowered::OrBase(OrBase::Option) => self.u8(5),
+            Lowered::RaiseOr { lift } => {
+                self.u8(6);
+                self.bool(*lift);
+            }
         }
     }
 
     pub fn field_init(&mut self, f: &FieldInit) {
         self.str(&f.name);
         self.opt(&f.value, |e, v| e.expr(v));
+    }
+
+    fn eff(&mut self, e: &crate::sema::Eff) {
+        match e {
+            crate::sema::Eff::Pure => self.u8(0),
+            crate::sema::Eff::Raise(t) => {
+                self.u8(1);
+                self.tm_ty(t);
+            }
+            crate::sema::Eff::Poly => self.u8(2),
+        }
     }
 
     pub fn tm_ty(&mut self, t: &crate::sema::Ty) {
@@ -183,11 +198,13 @@ impl<'a> Enc<'a> {
                 is_mut,
                 params,
                 ret,
+                err,
             } => {
                 self.u8(13);
                 self.bool(*is_mut);
                 self.vec(params, |e, t| e.tm_ty(t));
                 self.tm_ty(ret);
+                self.eff(err);
             }
             T::Param(name) => {
                 self.u8(14);
@@ -980,6 +997,15 @@ impl<'a> Dec<'a> {
         String::from_utf8(bytes.to_vec()).ok()
     }
 
+    fn eff(&mut self) -> Option<crate::sema::Eff> {
+        match self.u8()? {
+            0 => Some(crate::sema::Eff::Pure),
+            1 => Some(crate::sema::Eff::Raise(Box::new(self.tm_ty()?))),
+            2 => Some(crate::sema::Eff::Poly),
+            _ => None,
+        }
+    }
+
     pub fn tm_ty(&mut self) -> Option<crate::sema::Ty> {
         use crate::sema::{FloatTy as F, IntTy as I, Ty as T};
         let tag = self.u8()?;
@@ -1023,6 +1049,7 @@ impl<'a> Dec<'a> {
                 is_mut: self.bool()?,
                 params: self.vec(|d| d.tm_ty())?,
                 ret: Box::new(self.tm_ty()?),
+                err: self.eff()?,
             },
             14 => T::Param(self.str()?),
             15 => T::Projection {
@@ -1091,6 +1118,7 @@ impl<'a> Dec<'a> {
             3 => Lowered::Lift(self.opt(|d| Some(Box::new(d.lowered()?)))?),
             4 => Lowered::OrBase(OrBase::Result),
             5 => Lowered::OrBase(OrBase::Option),
+            6 => Lowered::RaiseOr { lift: self.bool()? },
             _ => return None,
         })
     }

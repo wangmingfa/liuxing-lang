@@ -15,6 +15,8 @@ use std::collections::HashMap;
 pub type LowerKey = (usize, usize);
 
 use crate::ast::*;
+use crate::diagnostics::Span;
+use crate::sema::Ty;
 
 /// 一个调用点或结构体字面量的归一结果。
 #[derive(Debug, Clone)]
@@ -31,6 +33,10 @@ pub enum Lowered {
     /// `expr or ...`：sema 已判定左侧是 `Result` 还是可选值，lower 阶段直接展开成
     /// `match`，避免 codegen 再靠 `peek_ty` 反推（方法调用等左侧表达式无类型实参）。
     OrBase(OrBase),
+    /// 错误路径 v2 的 `fallible or { … }`：操作数带 `Raise(E)` 效应，lower 先把
+    /// 操作数降级成内部 `Result<T,E>` 再 match；`lift=true` 表示期待 `T?`，
+    /// ok 臂需要包一层 `Option::Some`（兜底臂已按 `T?` 检查）。
+    RaiseOr { lift: bool },
 }
 
 /// 从表里取出一个节点的归一动作，并剥掉可能叠在上面的 `Lift` 包装。
@@ -74,6 +80,460 @@ pub fn lower_calls(
 ) {
     for item in &mut prog.items {
         lower_item(item, lowered, let_types);
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// 错误路径 v2：`T raise E` 表面语法降级到内部 Result / `?`。
+// ──────────────────────────────────────────────────────────────────────────
+
+fn result_ty(base: Type, err: Type) -> Type {
+    Type::Path {
+        path: vec!["Result".to_string()],
+        args: vec![base, err],
+    }
+}
+
+fn result_ctor(ctor: &str, value: Expr, span: Span) -> Expr {
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Expr::new(
+                ExprKind::Path(vec!["Result".to_string(), ctor.to_string()]),
+                span,
+            )),
+            args: vec![value],
+            labels: vec![None],
+        },
+        span,
+    )
+}
+
+fn wrap_result_ok(value: Expr, span: Span) -> Expr {
+    result_ctor("Ok", value, span)
+}
+
+fn unit_expr(span: Span) -> Expr {
+    Expr::new(ExprKind::Tuple(Vec::new()), span)
+}
+
+/// 把任意类型里的 `T raise E` 改写成内部 `Result<T, E>`。
+fn rewrite_raise_ty(t: &mut Type) {
+    match t {
+        Type::Raise { base, err } => {
+            rewrite_raise_ty(base);
+            match err {
+                RaiseAnn::Concrete(e) => {
+                    rewrite_raise_ty(e);
+                    let b = std::mem::replace(&mut **base, Type::Never);
+                    let e = std::mem::replace(&mut **e, Type::Never);
+                    *t = result_ty(b, e);
+                }
+                RaiseAnn::Poly => {}
+            }
+        }
+        Type::Path { args, .. } => {
+            for a in args.iter_mut() {
+                rewrite_raise_ty(a);
+            }
+        }
+        Type::Ref { inner, .. } => rewrite_raise_ty(inner),
+        Type::Array { elem, len } => {
+            rewrite_raise_ty(elem);
+            // len 是表达式，类型不在其中（不需要降级）
+            let _ = len;
+        }
+        Type::Slice(inner) => rewrite_raise_ty(inner),
+        Type::Tuple(ts) => {
+            for x in ts.iter_mut() {
+                rewrite_raise_ty(x);
+            }
+        }
+        Type::Fn { params, ret, .. } => {
+            for p in params.iter_mut() {
+                rewrite_raise_ty(p);
+            }
+            if let Some(r) = ret {
+                rewrite_raise_ty(r);
+            }
+        }
+        Type::Dyn(parts) => {
+            for part in parts.iter_mut() {
+                for a in part.args.iter_mut() {
+                    rewrite_raise_ty(a);
+                }
+                for (_, bt) in part.bindings.iter_mut() {
+                    rewrite_raise_ty(bt);
+                }
+            }
+        }
+        Type::Never => {}
+    }
+}
+
+fn fn_raise_flag(ret: &Option<Type>) -> bool {
+    matches!(
+        ret,
+        Some(Type::Raise {
+            err: RaiseAnn::Concrete(_),
+            ..
+        })
+    )
+}
+
+fn rewrite_params(params: &mut [Param]) {
+    for p in params.iter_mut() {
+        if let Some(t) = &mut p.ty {
+            rewrite_raise_ty(t);
+        }
+    }
+}
+
+fn rewrite_block_tail(b: &mut Block, raise_fn: bool, span: Span) {
+    if !raise_fn {
+        return;
+    }
+    let has_value_tail = matches!(
+        b.stmts.last().map(|s| &s.kind),
+        Some(StmtKind::Expr { semi: false, .. })
+    );
+    if has_value_tail {
+        if let Some(Stmt {
+            kind: StmtKind::Expr { expr, .. },
+            ..
+        }) = b.stmts.last_mut()
+        {
+            let old = std::mem::replace(expr, unit_expr(span));
+            *expr = wrap_result_ok(old, span);
+        }
+        return;
+    }
+    let diverges = matches!(
+        b.stmts.last().map(|s| &s.kind),
+        Some(StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue)
+    );
+    if !diverges {
+        let sp = b.stmts.last().map(|s| s.span).unwrap_or(span);
+        b.stmts.push(Stmt {
+            kind: StmtKind::Expr {
+                expr: wrap_result_ok(unit_expr(sp), sp),
+                semi: false,
+            },
+            span: sp,
+        });
+    }
+}
+
+/// 降级一个表达式：`raise e` → `Try(Result::Err(e))`；自动上抛调用点 → `Try(call)`。
+/// `raise_fn` 表示当前是否处于带 `raise` 的函数/闭包体内（决定 return 是否包 Ok）。
+fn transform_raise_expr(e: &mut Expr, raise_sites: &HashMap<LowerKey, Ty>, raise_fn: bool) {
+    if let ExprKind::Raise(inner) = &mut e.kind {
+        transform_raise_expr(inner, raise_sites, raise_fn);
+        let span = e.span;
+        let old = std::mem::replace(e, Expr::new(ExprKind::Tuple(Vec::new()), span));
+        let ExprKind::Raise(inner) = old.kind else {
+            unreachable!()
+        };
+        let err_call = result_ctor("Err", *inner, span);
+        *e = Expr::new(ExprKind::Try(Box::new(err_call)), span);
+        return;
+    }
+    match &mut e.kind {
+        ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
+        | ExprKind::SelfExpr
+        | ExprKind::Dsl { .. } => {}
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Group(expr)
+        | ExprKind::Await { base: expr } => {
+            transform_raise_expr(expr, raise_sites, raise_fn);
+            if let ExprKind::Cast { ty, .. } = &mut e.kind {
+                rewrite_raise_ty(ty);
+            }
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            transform_raise_expr(lhs, raise_sites, raise_fn);
+            transform_raise_expr(rhs, raise_sites, raise_fn);
+        }
+        ExprKind::Index { base, index } => {
+            transform_raise_expr(base, raise_sites, raise_fn);
+            transform_raise_expr(index, raise_sites, raise_fn);
+        }
+        ExprKind::Slice { base, lo, hi, .. } => {
+            transform_raise_expr(base, raise_sites, raise_fn);
+            if let Some(x) = lo {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+            if let Some(x) = hi {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Field { base, .. } => transform_raise_expr(base, raise_sites, raise_fn),
+        ExprKind::OrElse { operand, block } => {
+            transform_raise_expr(operand, raise_sites, raise_fn);
+            transform_raise_block(block, raise_sites, raise_fn, false, false);
+        }
+        ExprKind::Catch {
+            operand,
+            block,
+            bind: _,
+        } => {
+            transform_raise_expr(operand, raise_sites, raise_fn);
+            transform_raise_block(block, raise_sites, raise_fn, false, false);
+        }
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => {
+            for x in xs.iter_mut() {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::ArrayRepeat { elem, count } => {
+            transform_raise_expr(elem, raise_sites, raise_fn);
+            transform_raise_expr(count, raise_sites, raise_fn);
+        }
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            transform_raise_block(b, raise_sites, raise_fn, false, false)
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_,
+        } => {
+            transform_raise_expr(cond, raise_sites, raise_fn);
+            transform_raise_block(then_block, raise_sites, raise_fn, false, false);
+            if let Some(x) = else_ {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            transform_raise_expr(scrutinee, raise_sites, raise_fn);
+            for arm in arms.iter_mut() {
+                if let Some(g) = &mut arm.guard {
+                    transform_raise_expr(g, raise_sites, raise_fn);
+                }
+                transform_raise_expr(&mut arm.body, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Closure { params, ret, body } => {
+            rewrite_params(params);
+            let has_raise = fn_raise_flag(ret);
+            if let Some(t) = ret {
+                rewrite_raise_ty(t);
+            }
+            match body {
+                ClosureBody::Expr(x) => {
+                    transform_raise_expr(x, raise_sites, has_raise);
+                    if has_raise {
+                        let sp = x.span;
+                        let old = std::mem::replace(&mut **x, unit_expr(sp));
+                        **x = wrap_result_ok(old, sp);
+                    }
+                }
+                ClosureBody::Block(b) => {
+                    transform_raise_block(b, raise_sites, has_raise, true, has_raise)
+                }
+            }
+        }
+        ExprKind::SpawnThread { body }
+        | ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body } => transform_raise_expr(body, raise_sites, raise_fn),
+        ExprKind::StructLit { fields, rest, .. } => {
+            for f in fields.iter_mut() {
+                if let Some(v) = &mut f.value {
+                    transform_raise_expr(v, raise_sites, raise_fn);
+                }
+            }
+            if let Some(r) = rest {
+                transform_raise_expr(r, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::JsonObject(fields) => {
+            for (_, v) in fields.iter_mut() {
+                transform_raise_expr(v, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Range { lo, hi, .. } => {
+            if let Some(x) = lo {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+            if let Some(x) = hi {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Call { callee, args, .. } => {
+            transform_raise_expr(callee, raise_sites, raise_fn);
+            for a in args.iter_mut() {
+                transform_raise_expr(a, raise_sites, raise_fn);
+            }
+        }
+        ExprKind::Raise(_) => unreachable!(),
+    }
+    // 自动上抛：只包「调用节点」本身。`or` 操作数的根节点已被改成 MAX span。
+    if matches!(e.kind, ExprKind::Call { .. })
+        && raise_sites.contains_key(&(e.span.start, e.span.end))
+    {
+        let span = e.span;
+        let old = std::mem::replace(e, Expr::new(ExprKind::Tuple(Vec::new()), span));
+        *e = Expr::new(ExprKind::Try(Box::new(old)), span);
+    }
+}
+
+fn transform_raise_block(
+    b: &mut Block,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    raise_fn: bool,
+    is_fn_body: bool,
+    wrap_tail: bool,
+) {
+    for s in b.stmts.iter_mut() {
+        transform_raise_stmt(s, raise_sites, raise_fn);
+    }
+    if is_fn_body && wrap_tail {
+        rewrite_block_tail(b, true, Span::default());
+    }
+}
+
+fn transform_raise_stmt(s: &mut Stmt, raise_sites: &HashMap<LowerKey, Ty>, raise_fn: bool) {
+    let span = s.span;
+    match &mut s.kind {
+        StmtKind::Let { ty, init, .. } => {
+            if let Some(t) = ty {
+                rewrite_raise_ty(t);
+            }
+            transform_raise_expr(init, raise_sites, raise_fn);
+        }
+        StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+            transform_raise_expr(e, raise_sites, raise_fn);
+        }
+        StmtKind::Assign { place, value, .. } => {
+            transform_raise_expr(place, raise_sites, raise_fn);
+            transform_raise_expr(value, raise_sites, raise_fn);
+        }
+        StmtKind::Return(e) => {
+            if let Some(x) = e {
+                transform_raise_expr(x, raise_sites, raise_fn);
+                if raise_fn {
+                    let sp = x.span;
+                    let old = std::mem::replace(x, unit_expr(sp));
+                    *x = wrap_result_ok(old, sp);
+                }
+            } else if raise_fn {
+                *e = Some(wrap_result_ok(unit_expr(span), span));
+            }
+        }
+        StmtKind::Break(e) => {
+            if let Some(x) = e {
+                transform_raise_expr(x, raise_sites, raise_fn);
+            }
+        }
+        StmtKind::Continue => {}
+        StmtKind::While { cond, body } => {
+            transform_raise_expr(cond, raise_sites, raise_fn);
+            transform_raise_block(body, raise_sites, raise_fn, false, false);
+        }
+        StmtKind::Loop(b) => transform_raise_block(b, raise_sites, raise_fn, false, false),
+        StmtKind::For { iter, body, .. } => {
+            transform_raise_expr(iter, raise_sites, raise_fn);
+            transform_raise_block(body, raise_sites, raise_fn, false, false);
+        }
+        StmtKind::Expr { expr, .. } => transform_raise_expr(expr, raise_sites, raise_fn),
+    }
+}
+
+fn lower_raise_fn(f: &mut FnDecl, raise_sites: &HashMap<LowerKey, Ty>) {
+    let has_raise = fn_raise_flag(&f.ret);
+    rewrite_params(&mut f.params);
+    if let Some(t) = &mut f.ret {
+        rewrite_raise_ty(t);
+    }
+    if let Some(b) = &mut f.body {
+        transform_raise_block(b, raise_sites, has_raise, true, has_raise);
+    }
+}
+
+fn lower_raise_sig(sig: &mut FnSig, raise_sites: &HashMap<LowerKey, Ty>) {
+    let has_raise = fn_raise_flag(&sig.ret);
+    rewrite_params(&mut sig.params);
+    if let Some(t) = &mut sig.ret {
+        rewrite_raise_ty(t);
+    }
+    if let Some(b) = &mut sig.body {
+        transform_raise_block(b, raise_sites, has_raise, true, has_raise);
+    }
+}
+
+pub fn lower_raise_model(prog: &mut Program, raise_sites: &HashMap<LowerKey, Ty>) {
+    for item in &mut prog.items {
+        lower_raise_item(item, raise_sites);
+    }
+}
+
+fn lower_raise_item(item: &mut Item, raise_sites: &HashMap<LowerKey, Ty>) {
+    match item {
+        Item::Fn(f) => lower_raise_fn(f, raise_sites),
+        Item::Struct(s) => {
+            for field in &mut s.fields {
+                rewrite_raise_ty(&mut field.ty);
+            }
+            for m in &mut s.methods {
+                lower_raise_fn(m, raise_sites);
+            }
+        }
+        Item::Enum(e) => {
+            for v in &mut e.variants {
+                match &mut v.fields {
+                    VariantFields::Unit => {}
+                    VariantFields::Tuple(ts) => {
+                        for t in ts.iter_mut() {
+                            rewrite_raise_ty(t);
+                        }
+                    }
+                    VariantFields::Struct(fs) => {
+                        for f in fs.iter_mut() {
+                            rewrite_raise_ty(&mut f.ty);
+                        }
+                    }
+                }
+            }
+        }
+        Item::Trait(t) => {
+            for m in &mut t.methods {
+                lower_raise_sig(m, raise_sites);
+            }
+        }
+        Item::Impl(i) => {
+            for m in &mut i.methods {
+                lower_raise_fn(m, raise_sites);
+            }
+            for a in &mut i.assocs {
+                rewrite_raise_ty(&mut a.ty);
+            }
+        }
+        Item::Mod(m) => {
+            if let Some(items) = &mut m.items {
+                for it in items.iter_mut() {
+                    lower_raise_item(it, raise_sites);
+                }
+            }
+        }
+        Item::Const(c) => {
+            rewrite_raise_ty(&mut c.ty);
+            transform_raise_expr(&mut c.value, raise_sites, false);
+        }
+        Item::GlobalLet(g) => {
+            if let Some(t) = &mut g.ty {
+                rewrite_raise_ty(t);
+            }
+            transform_raise_expr(&mut g.value, raise_sites, false);
+        }
+        Item::TypeAlias(a) => rewrite_raise_ty(&mut a.ty),
+        Item::Use(_) | Item::ExternType(_) => {}
     }
 }
 
@@ -691,6 +1151,39 @@ fn lower_expr_node(
         }
         return;
     }
+    // 错误路径 v2 的 `fallible or { … }`：操作数已按内部 Result 降级，展开成
+    // `match operand { Result::Ok(__or_ok) => __or_ok / Some(__or_ok), Result::Err(e) => block }`。
+    // 给操作数根节点换成合成 span，避免后续 raise 降级把它再包一层 `?`。
+    if let (ExprKind::OrElse { .. }, Some(Lowered::RaiseOr { lift })) = (&e.kind, &action) {
+        let lift = *lift;
+        let span = e.span;
+        let kind = std::mem::replace(&mut e.kind, ExprKind::Tuple(Vec::new()));
+        let ExprKind::OrElse {
+            mut operand,
+            mut block,
+        } = kind
+        else {
+            unreachable!()
+        };
+        lower_expr(&mut operand, table, let_types);
+        lower_block(&mut block, table, let_types);
+        operand.span.start = usize::MAX;
+        operand.span.end = usize::MAX;
+        let mut m = desugar_or(*operand, block, OrBase::Result, span);
+        if lift {
+            if let ExprKind::Match { arms, .. } = &mut m.kind {
+                if let Some(first) = arms.first_mut() {
+                    let body = std::mem::replace(
+                        &mut first.body,
+                        Expr::new(ExprKind::Tuple(Vec::new()), span),
+                    );
+                    first.body = wrap_some(body);
+                }
+            }
+        }
+        *e = m;
+        return;
+    }
     match &mut e.kind {
         ExprKind::Int { .. }
         | ExprKind::Float { .. }
@@ -800,7 +1293,8 @@ fn lower_expr_node(
                 Some(Lowered::Args(_))
                 | Some(Lowered::Block(_))
                 | Some(Lowered::Lift(_))
-                | Some(Lowered::OrBase(_)) => {
+                | Some(Lowered::OrBase(_))
+                | Some(Lowered::RaiseOr { .. }) => {
                     // 不应出现在 struct 字面量上；按原字段遍历兜底。
                     for f in fields.iter_mut() {
                         if let Some(v) = &mut f.value {
@@ -857,7 +1351,10 @@ fn lower_expr_node(
                     // 实参表归一好，这里不再向下遍历（遍历会撞上同一个 key）。
                     *e = *block;
                 }
-                Some(Lowered::Fields(_)) | Some(Lowered::Lift(_)) | Some(Lowered::OrBase(_)) => {
+                Some(Lowered::Fields(_))
+                | Some(Lowered::Lift(_))
+                | Some(Lowered::OrBase(_))
+                | Some(Lowered::RaiseOr { .. }) => {
                     // 不应出现在调用点上；按原实参遍历兜底。
                     for a in args.iter_mut() {
                         lower_expr(a, table, let_types);
