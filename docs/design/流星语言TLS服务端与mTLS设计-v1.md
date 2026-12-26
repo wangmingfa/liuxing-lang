@@ -42,7 +42,7 @@
   异步 `quiesce` 两段收尾、fd waiter 事件驱动 poller；
 - TLS 客户端：`TcpStream::connect_tls(host, port)` / `start_tls(host)` 与
   `AsyncTcpStream::connect_tls` / `start_tls` / `start_tls_if(host, enable)`；运行时动态加载
-  OpenSSL 1.1/3.x，验证服务端证书与主机名，TLS 最低 1.2（协商 1.2/1.3），支持 SNI、
+  OpenSSL 1.1/3.x/4.x，验证服务端证书与主机名，TLS 最低 1.2（协商 1.2/1.3），支持 SNI、
   `LX_TLS_CA_FILE`、ALPN `h2`（HTTP/2 客户端）；
 - `core::http` / `core::http_async` / `core::http2` 的 `https://` 客户端。
 

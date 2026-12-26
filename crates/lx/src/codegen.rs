@@ -18816,7 +18816,7 @@ static int lx_anet_read_poll(void *envv, void *ret, void *w) {
         // TLS 客户端内建运行时（系统 OpenSSL 动态加载；同步 + 异步）
         self.out.push_str(r#"
 /* ===== TLS 客户端内建运行时（系统 OpenSSL 动态加载） =====
-   通过 dlopen/LoadLibrary 加载 libssl/libcrypto（兼容 OpenSSL 1.1/3.x），
+   通过 dlopen/LoadLibrary 加载 libssl/libcrypto（兼容 OpenSSL 1.1/3.x/4.x），
    不依赖编译期 OpenSSL 头文件。首次使用 TLS 时检测依赖，缺失即 panic 并
    给出各平台安装方式；支持 TLS 1.2/1.3、SNI、证书链与主机名/IP 校验。 */
 typedef void *(*lx_tls_fn_meth)(void);
@@ -18928,8 +18928,8 @@ static const char *lx_tls_init_err = NULL;
 static void lx_tls_missing_panic(void) {
     lx_panic_raise(lx_net_lit(
         "TLS 依赖缺失：未找到 OpenSSL 运行时库（libssl/libcrypto）。\n"
-        "https:// 与 TLS 功能需要 OpenSSL 1.1/3.x，请先安装：\n"
-        "  macOS (Homebrew): brew install openssl@3\n"
+        "https:// 与 TLS 功能需要 OpenSSL 1.1/3.x/4.x，请先安装：\n"
+        "  macOS (Homebrew): brew install openssl@3（或 openssl@4）\n"
         "  Ubuntu/Debian:    sudo apt-get install -y libssl3（旧版可用 libssl1.1 或 libssl-dev）\n"
         "  Fedora/RHEL:      sudo dnf install -y openssl-libs\n"
         "  Windows:          winget install ShiningLight.OpenSSL.Light\n"
@@ -18995,9 +18995,13 @@ static void *lx_tls_open_ssl_lib(void) {
     static const char *const names[] = {
         "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
         "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
+        "/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib",
+        "/usr/local/opt/openssl@4/lib/libssl.4.dylib",
         "/opt/homebrew/lib/libssl.3.dylib",
         "/usr/local/lib/libssl.3.dylib",
-        "libssl.3.dylib", "libssl.1.1.dylib", "libssl.dylib"
+        "/opt/homebrew/lib/libssl.4.dylib",
+        "/usr/local/lib/libssl.4.dylib",
+        "libssl.3.dylib", "libssl.4.dylib", "libssl.1.1.dylib", "libssl.dylib"
     };
 #else
     static const char *const names[] = {"libssl.so.3", "libssl.so.1.1", "libssl.so"};
@@ -19013,9 +19017,13 @@ static void *lx_tls_open_crypto_lib(void) {
     static const char *const names[] = {
         "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
         "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+        "/opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib",
+        "/usr/local/opt/openssl@4/lib/libcrypto.4.dylib",
         "/opt/homebrew/lib/libcrypto.3.dylib",
         "/usr/local/lib/libcrypto.3.dylib",
-        "libcrypto.3.dylib", "libcrypto.1.1.dylib", "libcrypto.dylib"
+        "/opt/homebrew/lib/libcrypto.4.dylib",
+        "/usr/local/lib/libcrypto.4.dylib",
+        "libcrypto.3.dylib", "libcrypto.4.dylib", "libcrypto.1.1.dylib", "libcrypto.dylib"
     };
 #else
     static const char *const names[] = {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"};
@@ -19131,8 +19139,10 @@ static int lx_tls_ensure(void) {
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
         "/opt/homebrew/etc/openssl@3/cert.pem",
+        "/opt/homebrew/etc/openssl@4/cert.pem",
         "/opt/homebrew/etc/ca-certificates/cert.pem",
-        "/usr/local/etc/openssl@3/cert.pem"
+        "/usr/local/etc/openssl@3/cert.pem",
+        "/usr/local/etc/openssl@4/cert.pem"
     };
     int ci = 0;
     for (; ci < (int)(sizeof ca_paths / sizeof ca_paths[0]); ci++) {
