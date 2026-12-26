@@ -42,9 +42,9 @@ x86_64 SysV ABI 下，返回值超过 16 字节的结构体不走寄存器，由
 
 ## 失败尝试与边界
 
-- **pos 偏移不是补丁引入的**：`/tmp/probe_win5.c` 复现——`initWithContentRect:rect(120,…)` 后 `frame=(120,460)` 正确，`makeKeyAndOrderFront:` 之后 AppKit 把 x 改成 234（+114）；本机 `defaults read com.apple.WindowManager` 有 `GloballyEnabled = 1`，即台前调度开着。`set_position(200,180)` 后读回仍是 `200,180`，说明是台前调度对新窗口的摆放，与 ABI 补丁无关。关闭台前调度后是否回到 120 属「待验证」（改用户系统设置需先征得同意）。
+- **pos 偏移不是补丁引入的，已证实是台前调度**：`/tmp/probe_win5.c` 复现——`initWithContentRect:rect(120,…)` 后 `frame=(120,460)` 正确，`makeKeyAndOrderFront:` 之后 AppKit 把 x 改成 234（+114）；当时 `defaults read com.apple.WindowManager` 为 `GloballyEnabled = 1`（台前调度开着），`set_position(200,180)` 后读回仍是 `200,180`，说明是台前调度对新窗口的摆放，与 ABI 补丁无关。用户把台前调度关掉（`GloballyEnabled = 0`）后复跑 `cargo test -p lx --test platform_ffi` → **ok（1 passed）**，初始 pos 回到 `120,140`。
 - arm64 分支表达式与改动前完全一致（仅包进 `#else`），不影响 Apple Silicon；Linux/Windows 不编这段。
-- 本次验证时本机（12-26 16:03 起）出现系统异常：**未签名可执行文件 exec 后卡死**，导致 `cargo` / `test-fast` / 仓库 `target/debug/lx` 都跑不了。临时绕过：把 `lx` 复制为 `/tmp/lx_signed` 并 `codesign --force -s -`；用 `CC=/tmp/cc_adhoc.sh`（`exec /usr/bin/cc "$@" -Wl,-adhoc_codesign`）给生成的 C 产物带 adhoc 签名。因此本修复**尚未**在本机重新跑过 `cargo test -p lx --test platform_ffi` / `--test lxui`；系统恢复后需补跑。
+- 验证过程中本机（12-26 16:03 起）曾出现短暂系统异常：**未签名可执行文件 exec 后卡死**，`cargo` / `test-fast` 一度跑不了（当时用已签名 `/tmp/lx_signed` + `CC=/tmp/cc_adhoc.sh` 手工构建验证）。异常恢复后已正常补跑：`cargo test -p lx --test lxui -- lxpf_window_e2e_presents_lxui_frame` ok、`cargo test -p lx --test platform_ffi` 在台前调度关闭时 ok；`test-fast` 121 个二进制 5 失败（4 个 TLS 相关为本机只有 Homebrew `openssl@4` 而 `codegen.rs` 只找 `openssl@3` 的环境问题，1 个是台前调度开着时的 `platform_ffi` pos 断言）。
 
 ## 后续可复用清单
 
