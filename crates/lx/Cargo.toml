@@ -7,3 +7,8 @@ license = "MIT"
 [[bin]]
 name = "lx"
 path = "src/main.rs"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+fs2 = "0.4"
+sha2 = "0.10"

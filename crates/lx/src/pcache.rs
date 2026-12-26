@@ -24,6 +24,7 @@ use crate::module::SourceMap;
 use crate::parser;
 
 const MAGIC: &[u8; 8] = b"LXFEP002";
+const MAGIC_Z: &[u8; 8] = b"LXFEZ002";
 
 struct Fnv64(u64);
 impl Fnv64 {
@@ -83,11 +84,13 @@ impl Session {
         if !self.enabled {
             return None;
         }
-        let data = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
-        if data.len() < 24 || &data[..8] != MAGIC || &data[8..24] != key.as_bytes() {
-            return None;
-        }
-        let mut dec = Dec::new(&data[24..], &self.sm);
+        let data = crate::cachecodec::read_payload(
+            &self.dir.join(format!("{key}.bin")),
+            MAGIC,
+            MAGIC_Z,
+            key,
+        )?;
+        let mut dec = Dec::new(&data, &self.sm);
         let items = dec.items()?;
         let token_count = dec.usize()?;
         let nd = dec.usize()?;
@@ -122,22 +125,16 @@ impl Session {
             e.str(&d.msg);
             e.span(d.span);
         });
-        let mut buf = Vec::with_capacity(24 + enc.buf.len());
-        buf.extend_from_slice(MAGIC);
-        buf.extend_from_slice(key.as_bytes());
-        buf.extend_from_slice(&enc.buf);
         static TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dst_name = format!("{key}.bin");
+        let dst = self.dir.join(&dst_name);
         let tmp = self
             .dir
             .join(format!("{key}.{}.{}.tmp", std::process::id(), seq));
-        if std::fs::write(&tmp, &buf).is_err() {
+        if !crate::cachecodec::write_payload(&dst, &tmp, MAGIC_Z, key, &enc.buf) {
             return;
         }
-        let dst_name = format!("{key}.bin");
-        let dst = self.dir.join(&dst_name);
-        let _ = std::fs::remove_file(&dst);
-        let _ = std::fs::rename(&tmp, &dst);
         crate::cachegc::maybe_prune(
             &self.dir,
             crate::cachegc::DEFAULT_MAX_BYTES_FRONTEND_PARSE,

@@ -7,18 +7,19 @@
 //! 本模块在每次缓存写入后调用 `maybe_prune`：超过目录上限时按 mtime 升序
 //! （最旧优先）删除，同 mtime 按文件名排序保证确定性；跳过当前刚写入的
 //! `protect` 文件与 `.tmp` 临时文件，避免删掉本次产物或打断并发写入。
-//! 只淘汰 mtime 早于 `LX_CACHE_GC_MIN_AGE`（默认 900 秒）的条目：并发构建时
-//! 一个进程可能刚从缓存拿到 `.o` 路径、另一个进程随即触发 GC，保护期避免
-//! 链接阶段遇到 `no such file or directory`；宁可暂时超上限，也不破坏构建。
+//! 并发保护采用文件锁租约（而非时间窗）：整个 `build()` 期间持 `.gc.lock` 的
+//! shared 锁，淘汰前尝试 exclusive `try_lock`；只要还有进程在构建，就跳过
+//! 本次淘汰，从而精确避免删掉别的进程正在使用的 `.o`，无需等待保护期。
 //! 进程内按目录节流（默认 5 秒），高频 put 不会每次全目录扫描。
 //!
 //! 环境变量（见 `USAGE` 与 `docs/tutorial/24.build.md`）：
 //! - `LX_CACHE_GC=0` 关闭淘汰，恢复旧的只增不删行为
 //! - `LX_CACHE_MAX_BYTES` 覆盖各目录默认字节上限（对所有缓存目录生效）
 //! - `LX_CACHE_MAX_FILES` 覆盖各目录默认文件数上限
-//! - `LX_CACHE_GC_MIN_AGE` 可淘汰条目的最小年龄（秒，默认 900）
+//! - `LX_CACHE_GC_MIN_AGE` 可淘汰条目的最小年龄（秒，默认 0）
 //! - `LX_CACHE_GC_STATS=1` 在 stderr 打印每次清理的目录、文件数与释放字节
 
+use fs2::FileExt;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,8 +34,73 @@ pub const DEFAULT_MAX_BYTES_FRONTEND: u64 = 192 * 1024 * 1024;
 pub const DEFAULT_MAX_FILES: usize = 4000;
 
 const GC_INTERVAL: Duration = Duration::from_millis(5000);
-/// 并发构建保护期：只淘汰超过该时长的条目，避免删掉别的进程正在链接的 `.o`。
-const DEFAULT_MIN_AGE_SECS: u64 = 900;
+const LOCK_FILE: &str = ".gc.lock";
+/// 默认无时间保护期：并发安全由 `.gc.lock` 文件锁租约保证。
+const DEFAULT_MIN_AGE_SECS: u64 = 0;
+
+/// 与 `BuildCache::new()` 一致的构建缓存目录。
+pub fn build_cache_dir() -> PathBuf {
+    std::env::var("LX_BUILD_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("target"))
+                .join("lx-build-cache")
+                .join("v1")
+        })
+}
+
+fn open_lock(dir: &Path) -> Option<fs::File> {
+    fs::create_dir_all(dir).ok()?;
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_FILE))
+        .ok()
+}
+
+/// 整个 `build()` 期间持有 shared 锁；GC 的 exclusive `try_lock` 在此期间必然
+/// 失败，因此不会删掉本进程或其他进程正在使用的 `.o`。
+pub fn lock_shared_build() -> Option<fs::File> {
+    let file = open_lock(&build_cache_dir())?;
+    file.lock_shared().ok()?;
+    Some(file)
+}
+
+/// 尝试独占锁；有任何构建正在链接时返回 `None`，调用方跳过本轮淘汰。
+fn try_exclusive(dir: &Path) -> Option<fs::File> {
+    let file = open_lock(dir)?;
+    file.try_lock_exclusive().ok()?;
+    Some(file)
+}
+
+/// 构建收尾时补跑一次 build 目录淘汰（此时本进程已结束全部链接）。
+pub fn prune_after_build() {
+    if !gc_enabled() {
+        return;
+    }
+    let dir = build_cache_dir();
+    let Some(_lock) = try_exclusive(&dir) else {
+        return;
+    };
+    let max_bytes = env_u64("LX_CACHE_MAX_BYTES").unwrap_or(DEFAULT_MAX_BYTES_BUILD);
+    let max_files = env_usize("LX_CACHE_MAX_FILES").unwrap_or(DEFAULT_MAX_FILES);
+    let min_age =
+        Duration::from_secs(env_u64("LX_CACHE_GC_MIN_AGE").unwrap_or(DEFAULT_MIN_AGE_SECS));
+    let (removed, freed) = prune(&dir, max_bytes, max_files, None, min_age);
+    if removed > 0 && env_off("LX_CACHE_GC_STATS", false) {
+        eprintln!(
+            "cache-gc: {} removed {} files, freed {} bytes",
+            dir.display(),
+            removed,
+            freed
+        );
+    }
+}
 
 fn last_gc_map() -> &'static Mutex<HashMap<PathBuf, SystemTime>> {
     static MAP: OnceLock<Mutex<HashMap<PathBuf, SystemTime>>> = OnceLock::new();
@@ -75,6 +141,10 @@ pub fn maybe_prune(dir: &Path, default_max_bytes: u64, protect: Option<&str>) {
         }
         map.insert(dir.to_path_buf(), now);
     }
+    // 有并发构建正在链接时跳过本轮淘汰，避免误删正在使用的 `.o`。
+    let Some(_lock) = try_exclusive(dir) else {
+        return;
+    };
     let max_bytes = env_u64("LX_CACHE_MAX_BYTES").unwrap_or(default_max_bytes);
     let max_files = env_usize("LX_CACHE_MAX_FILES").unwrap_or(DEFAULT_MAX_FILES);
     let min_age =
@@ -111,7 +181,7 @@ pub fn prune(
     let mut all: Vec<(Duration, String, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.ends_with(".tmp") {
+        if name.ends_with(".tmp") || name == LOCK_FILE {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -247,6 +317,35 @@ mod tests {
         let (removed, _) = prune(&d, 0, 0, None, Duration::ZERO);
         assert_eq!(removed, 0);
         assert!(d.join("subdir/nested.bin").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prune_skips_gc_lock_file() {
+        let d = temp_dir("lockskip");
+        write_file(&d, "a.bin", 100, 900);
+        write_file(&d, LOCK_FILE, 100, 900);
+        let (removed, _) = prune(&d, 0, 0, None, Duration::ZERO);
+        assert_eq!(removed, 1);
+        assert!(!d.join("a.bin").exists());
+        assert!(d.join(LOCK_FILE).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_blocked_by_shared_lease() {
+        let d = temp_dir("lease");
+        let path = d.join(LOCK_FILE);
+        let shared = fs::File::create(&path).unwrap();
+        shared.lock_shared().unwrap();
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(exclusive.try_lock_exclusive().is_err());
+        drop(shared);
+        assert!(exclusive.try_lock_exclusive().is_ok());
         fs::remove_dir_all(&d).unwrap();
     }
 }
