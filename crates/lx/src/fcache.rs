@@ -20,6 +20,7 @@ use crate::lower::Lowered;
 use crate::module::SourceMap;
 
 const MAGIC: &[u8; 8] = b"LXFEC007";
+const MAGIC_Z: &[u8; 8] = b"LXFEZ007";
 
 struct Fnv64(u64);
 
@@ -823,12 +824,13 @@ impl Session {
         if !self.enabled {
             return None;
         }
-        let data = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
-        if data.len() < 24 || &data[..8] != MAGIC || &data[8..24] != key.as_bytes() {
-            return None;
-        }
-        let payload = &data[24..];
-        let mut dec = Dec::new(payload, &self.sm);
+        let data = crate::cachecodec::read_payload(
+            &self.dir.join(format!("{key}.bin")),
+            MAGIC,
+            MAGIC_Z,
+            key,
+        )?;
+        let mut dec = Dec::new(&data, &self.sm);
         let unit = decode_unit(&mut dec)?;
         if !dec.done() {
             return None;
@@ -847,18 +849,12 @@ impl Session {
         }
         let mut enc = Enc::new(Some(&self.sm));
         encode_unit(&mut enc, unit);
-        let mut buf = Vec::with_capacity(24 + enc.buf.len());
-        buf.extend_from_slice(MAGIC);
-        buf.extend_from_slice(key.as_bytes());
-        buf.extend_from_slice(&enc.buf);
-        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &buf).is_err() {
-            return;
-        }
         let dst_name = format!("{key}.bin");
         let dst = self.dir.join(&dst_name);
-        let _ = std::fs::remove_file(&dst);
-        let _ = std::fs::rename(&tmp, &dst);
+        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
+        if !crate::cachecodec::write_payload(&dst, &tmp, MAGIC_Z, key, &enc.buf) {
+            return;
+        }
         crate::cachegc::maybe_prune(
             &self.dir,
             crate::cachegc::DEFAULT_MAX_BYTES_FRONTEND,

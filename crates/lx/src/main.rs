@@ -6,6 +6,7 @@
 mod ast;
 mod astcodec;
 mod buildcfg;
+mod cachecodec;
 mod cachegc;
 mod check_snap;
 mod codegen;
@@ -267,7 +268,8 @@ lx — Liuxing 编译器（流星）
   LX_CACHE_GC=0      关闭缓存容量上限与最旧优先淘汰（默认开启）
   LX_CACHE_MAX_BYTES 覆盖各缓存目录的字节上限（默认 check 64M / codegen 512M / build 256M / frontend 各 192M）
   LX_CACHE_MAX_FILES 覆盖各缓存目录的文件数上限（默认 4000）
-  LX_CACHE_GC_MIN_AGE 可淘汰条目的最小年龄（秒，默认 900，避免误删并发构建中的 .o）
+  LX_CACHE_GC_MIN_AGE 可淘汰条目的最小年龄（秒，默认 0，并发安全由 .gc.lock 文件锁保证）
+  LX_CACHE_UNIT_MAX_BYTES 覆盖 codegen 单元池的字节上限（默认 256M）
   LX_CACHE_GC_STATS=1 在 stderr 打印缓存清理统计（目录、文件数与释放字节）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
@@ -757,8 +759,13 @@ impl CodegenCache {
         let mut h = Fnv64::new();
         h.feed_str("lx-codegen-cache-v1");
         h.feed_str(&self.binary_id);
-        h.feed_str(src);
-        let mut deps = deps.to_vec();
+        // 路径归一化：展开源码里的 `// # <path>` 注释与依赖绝对路径不进键，
+        // 换 worktree / 换 checkout 不再使同一份逻辑源码整体失效；内容本身仍进键。
+        h.feed_str(&cachecodec::normalize_expanded_src_for_key(src));
+        let mut deps: Vec<(String, &str)> = deps
+            .iter()
+            .map(|(p, s)| (cachecodec::normalize_cache_key_path(p), s.as_str()))
+            .collect();
         deps.sort_by(|a, b| a.0.cmp(&b.0));
         for (p, s) in &deps {
             h.feed_str(p);
@@ -786,19 +793,20 @@ impl CodegenCache {
         if !self.enabled {
             return None;
         }
-        let data = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
-        if data.len() < 24 || &data[..8] != b"LXCGEN01" {
+        let data = cachecodec::read_payload(
+            &self.dir.join(format!("{key}.bin")),
+            cachecodec::MAGIC_CODEGEN_BIN,
+            cachecodec::MAGIC_CODEGEN_BIN_Z,
+            key,
+        )?;
+        if data.len() < 8 {
             return None;
         }
-        // key 完整校验（16 字节 hex 串），防文件名碰撞
-        if &data[8..24] != key.as_bytes() {
+        let c_len = u64::from_le_bytes(data[..8].try_into().ok()?) as usize;
+        if data.len() != 8 + c_len {
             return None;
         }
-        let c_len = u64::from_le_bytes(data[24..32].try_into().ok()?) as usize;
-        if data.len() != 32 + c_len {
-            return None;
-        }
-        let c_src = std::str::from_utf8(&data[32..]).ok()?.to_string();
+        let c_src = std::str::from_utf8(&data[8..]).ok()?.to_string();
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(c_src)
     }
@@ -811,19 +819,15 @@ impl CodegenCache {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        let mut buf = Vec::with_capacity(32 + c_src.len());
-        buf.extend_from_slice(b"LXCGEN01");
-        buf.extend_from_slice(key.as_bytes());
+        let mut buf = Vec::with_capacity(8 + c_src.len());
         buf.extend_from_slice(&(c_src.len() as u64).to_le_bytes());
         buf.extend_from_slice(c_src.as_bytes());
-        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &buf).is_err() {
-            return;
-        }
         let dst_name = format!("{key}.bin");
         let dst = self.dir.join(&dst_name);
-        let _ = std::fs::remove_file(&dst);
-        let _ = std::fs::rename(&tmp, &dst);
+        let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
+        if !cachecodec::write_payload(&dst, &tmp, cachecodec::MAGIC_CODEGEN_BIN_Z, key, &buf) {
+            return;
+        }
         cachegc::maybe_prune(
             &self.dir,
             cachegc::DEFAULT_MAX_BYTES_CODEGEN,
@@ -831,40 +835,57 @@ impl CodegenCache {
         );
     }
 
-    /// 增量第三批：`--split` 的整份切分产物缓存（`SplitFiles` 四段 + 全部单元）。
+    /// 增量第三批：`--split` 的切分产物缓存。新版存「压缩小索引 + 内容寻址单元池」，
+    /// 公共运行时与未改单元跨键复用；同时兼容旧版整份明文 `.split`。
     /// 未改源码时命中它即可跳过 lex/parse/sema/codegen，直接写 C 文件并走对象/链接缓存。
     fn get_split(&self, key: &str) -> Option<codegen::SplitFiles> {
         if !self.enabled {
             return None;
         }
-        let data = std::fs::read(self.dir.join(format!("{key}.split"))).ok()?;
-        if data.len() < 24 || &data[..8] != b"LXCGEN02" {
-            return None;
-        }
-        if &data[8..24] != key.as_bytes() {
-            return None;
-        }
-        let mut pos = 24;
-        let rt_header = get_cache_str(&data, &mut pos)?;
-        let rt_source = get_cache_str(&data, &mut pos)?;
-        let prog_header = get_cache_str(&data, &mut pos)?;
-        let count = get_cache_u64(&data, &mut pos)? as usize;
-        let mut units = Vec::new();
-        for _ in 0..count {
-            let name = get_cache_str(&data, &mut pos)?;
-            let src = get_cache_str(&data, &mut pos)?;
-            units.push((name, src));
-        }
-        if pos != data.len() {
-            return None;
-        }
+        let data = cachecodec::read_payload(
+            &self.dir.join(format!("{key}.split")),
+            cachecodec::MAGIC_CODEGEN_SPLIT,
+            cachecodec::MAGIC_CODEGEN_SPLIT_Z,
+            key,
+        )?;
+        let files =
+            if let Some((rh, rs, ph, unit_hashes)) = cachecodec::UnitStore::decode_index(&data) {
+                let store = cachecodec::UnitStore::new(&self.dir);
+                let mut units = Vec::with_capacity(unit_hashes.len());
+                for (name, hash) in unit_hashes {
+                    units.push((name, store.get(&hash)?));
+                }
+                codegen::SplitFiles {
+                    rt_header: store.get(&rh)?,
+                    rt_source: store.get(&rs)?,
+                    prog_header: store.get(&ph)?,
+                    units,
+                }
+            } else {
+                // 旧版 LXCGEN02 整份明文格式
+                let mut pos = 0;
+                let rt_header = get_cache_str(&data, &mut pos)?;
+                let rt_source = get_cache_str(&data, &mut pos)?;
+                let prog_header = get_cache_str(&data, &mut pos)?;
+                let count = get_cache_u64(&data, &mut pos)? as usize;
+                let mut units = Vec::new();
+                for _ in 0..count {
+                    let name = get_cache_str(&data, &mut pos)?;
+                    let src = get_cache_str(&data, &mut pos)?;
+                    units.push((name, src));
+                }
+                if pos != data.len() {
+                    return None;
+                }
+                codegen::SplitFiles {
+                    rt_header,
+                    rt_source,
+                    prog_header,
+                    units,
+                }
+            };
         self.hits.fetch_add(1, Ordering::Relaxed);
-        Some(codegen::SplitFiles {
-            rt_header,
-            rt_source,
-            prog_header,
-            units,
-        })
+        Some(files)
     }
 
     fn put_split(&self, key: &str, files: &codegen::SplitFiles) {
@@ -875,32 +896,42 @@ impl CodegenCache {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        let mut buf = Vec::new();
-        buf.extend_from_slice(b"LXCGEN02");
-        buf.extend_from_slice(key.as_bytes());
-        put_cache_str(&mut buf, &files.rt_header);
-        put_cache_str(&mut buf, &files.rt_source);
-        put_cache_str(&mut buf, &files.prog_header);
-        put_cache_u64(&mut buf, files.units.len() as u64);
-        for (name, src) in &files.units {
-            put_cache_str(&mut buf, name);
-            put_cache_str(&mut buf, src);
+        let store = cachecodec::UnitStore::new(&self.dir);
+        let put_text = |text: &str| -> bool {
+            let h = cachecodec::content_hash(text);
+            store.put(text, &h)
+        };
+        if !put_text(&files.rt_header)
+            || !put_text(&files.rt_source)
+            || !put_text(&files.prog_header)
+        {
+            return;
         }
+        for (_, src) in &files.units {
+            if !put_text(src) {
+                return;
+            }
+        }
+        let data = cachecodec::UnitStore::encode_index(
+            &files.rt_header,
+            &files.rt_source,
+            &files.prog_header,
+            &files.units,
+        );
+        let dst_name = format!("{key}.split");
+        let dst = self.dir.join(&dst_name);
         let tmp = self
             .dir
             .join(format!("{key}.{}.split.tmp", std::process::id()));
-        if std::fs::write(&tmp, &buf).is_err() {
+        if !cachecodec::write_payload(&dst, &tmp, cachecodec::MAGIC_CODEGEN_SPLIT_Z, key, &data) {
             return;
         }
-        let dst_name = format!("{key}.split");
-        let dst = self.dir.join(&dst_name);
-        let _ = std::fs::remove_file(&dst);
-        let _ = std::fs::rename(&tmp, &dst);
         cachegc::maybe_prune(
             &self.dir,
             cachegc::DEFAULT_MAX_BYTES_CODEGEN,
             Some(&dst_name),
         );
+        store.maybe_prune(&self.dir);
     }
 
     fn report(&self) {
@@ -944,16 +975,7 @@ enum BuildStepError {
 impl BuildCache {
     fn new() -> Self {
         let enabled = !cache_env_on("LX_NO_BUILD_CACHE");
-        let dir = std::env::var("LX_BUILD_CACHE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
-                    .unwrap_or_else(|| PathBuf::from("target"))
-                    .join("lx-build-cache")
-                    .join("v1")
-            });
+        let dir = cachegc::build_cache_dir();
         BuildCache {
             dir,
             enabled,
@@ -2746,7 +2768,20 @@ fn unit_file_name(key: &str) -> String {
     out
 }
 
+/// 构建收尾时补跑一次 build 缓存淘汰；放在 `build()` 入口由 RAII 保证所有返回路径都执行。
+struct BuildFinishGuard;
+impl Drop for BuildFinishGuard {
+    fn drop(&mut self) {
+        cachegc::prune_after_build();
+    }
+}
+
 fn build(args: &[String], run: bool, prog_args: &[String]) -> u8 {
+    // 先声明收尾守卫、再声明构建租约：Rust 逆序 drop，保证先释放 shared 锁，
+    // 再尝试 exclusive 清理。整个 build 期间持 shared 锁，任何进程的 GC 都
+    // 无法在对象缓存命中与链接之间删掉正在使用的 `.o`。
+    let _finish = BuildFinishGuard;
+    let _build_lease = cachegc::lock_shared_build();
     let mut out: Option<String> = None; // -o：可执行文件名/路径
     let mut c_out: Option<String> = None; // --c：C 源码输出路径
     let mut emit_c = false; // 只吐 C，不编译
