@@ -4,7 +4,7 @@
 
 # 退出码：1
 <<< lx0211_iter_find_map_not_option.lx >>>
-error[LX0211]: `find_map` 的闭包必须返回 `Option<U>`，实际是 `i32`
+error[LX0211]: `find_map` 的闭包必须返回 `U?`，实际是 `i32`
  --> <FILE>:4:13
   |
 4 |     println(v.iter().find_map((x) => x * 2).is_some())
