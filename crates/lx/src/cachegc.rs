@@ -2,7 +2,7 @@
 //!
 //! `check` / `codegen` / `build` / `frontend` 四类缓存此前只增不删：键包含整份
 //! 展开源码、依赖内容与路径，多 worktree / 多 agent 并发编译会不断产生新键，
-//! 旧条目永久留在 `target/` 下（本机实测累积到 7.5 GB）。
+//! 旧条目永久留在缓存目录下（本机实测累积到 7.5 GB）。
 //!
 //! 本模块在每次缓存写入后调用 `maybe_prune`：超过目录上限时按 mtime 升序
 //! （最旧优先）删除，同 mtime 按文件名排序保证确定性；跳过当前刚写入的
@@ -40,16 +40,7 @@ const DEFAULT_MIN_AGE_SECS: u64 = 0;
 
 /// 与 `BuildCache::new()` 一致的构建缓存目录。
 pub fn build_cache_dir() -> PathBuf {
-    std::env::var("LX_BUILD_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("target"))
-                .join("lx-build-cache")
-                .join("v1")
-        })
+    crate::cachepaths::dir("LX_BUILD_CACHE_DIR", "build/v1")
 }
 
 fn open_lock(dir: &Path) -> Option<fs::File> {

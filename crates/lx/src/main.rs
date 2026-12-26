@@ -8,6 +8,7 @@ mod astcodec;
 mod buildcfg;
 mod cachecodec;
 mod cachegc;
+mod cachepaths;
 mod check_snap;
 mod codegen;
 mod constint;
@@ -251,17 +252,18 @@ lx — Liuxing 编译器（流星）
   LX_TARGET          FFI 目标（os / os-arch，别名 darwin→macos、win32→windows）；低于 --target
   LX_OPT_LEVEL       生成 C 的 cc 优化级别 0/1/2/3/s（默认 1；白名单，乱填回退 1）
   LX_JOBS            多文件检查/文档块/测试并行度（默认 CPU 核数；1 = 串行）
+  LX_CACHE_ROOT      所有缓存的统一根目录（默认 $XDG_CACHE_HOME/lx 或 ~/.cache/lx；与 cargo target-dir 解耦）
   LX_NO_CHECK_CACHE=1  关闭检查结果缓存（.lx 与 .md，等价于 --no-cache）
-  LX_CHECK_CACHE_DIR  改缓存目录（默认 lx 二进制所在 target/ 下的 lx-check-cache/v1）
+  LX_CHECK_CACHE_DIR  改缓存目录（默认 <cache_root>/check/v1）
   LX_CHECK_CACHE_STATS=1  在 stderr 打一行 `check-cache: N hit, M miss`（调试用）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
-  LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 target 下的 lx-codegen-cache/v1）
+  LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 <cache_root>/codegen/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
   LX_NO_FRONTEND_CACHE=1 关闭前端缓存（build/run 的 lex/parse + sema 模块/根声明；check 与文档块的 lex/parse）
-  LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 target 下的 lx-frontend-cache/v1）
+  LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 <cache_root>/frontend/v1）
   LX_FRONTEND_CACHE_STATS=1 在 stderr 打 frontend-cache 与 frontend-parse-cache 命中统计（调试用）
   LX_NO_BUILD_CACHE=1 关闭 build/run 的对象 .o 与链接产物缓存
-  LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 target 下的 lx-build-cache/v1）
+  LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 <cache_root>/build/v1）
   LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
@@ -282,7 +284,7 @@ lx — Liuxing 编译器（流星）
   LX_RUN_TIMEOUT   `lx run` 子程序的墙钟超时秒数（默认 300，0 为不限制，非法值告警并退回默认）
                    stdin 是交互式终端（TTY）时默认不设超时（GUI/TUI/REPL），显式设置仍生效
                    启动时还会清扫 /tmp 里上次异常退出遗留的 lx-* 临时程序
-  LX_GIT_CACHE_DIR   git 依赖缓存根目录（默认 $XDG_CACHE_HOME/lx/git 或 ~/.cache/lx/git）
+  LX_GIT_CACHE_DIR   git 依赖缓存根目录（默认 <cache_root>/git）
   LX_GIT             指定 git 可执行文件（默认 `git`；git 不在 PATH 时用）
 
 退出码：
@@ -599,8 +601,8 @@ fn cache_env_on(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `lx check` 的持久化结果缓存。默认放在 `$(current_exe)/../lx-check-cache/v1`
-/// （即 target 下，已被 .gitignore 覆盖），可用 `LX_CHECK_CACHE_DIR` 覆盖。
+/// `lx check` 的持久化结果缓存。默认放在 `<cache_root>/check/v1`
+/// （与 cargo target-dir 解耦，见 `cachepaths`），可用 `LX_CHECK_CACHE_DIR` 覆盖。
 struct CheckCache {
     dir: PathBuf,
     enabled: bool,
@@ -611,16 +613,7 @@ struct CheckCache {
 
 impl CheckCache {
     fn new(enabled: bool) -> Self {
-        let dir = std::env::var("LX_CHECK_CACHE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
-                    .unwrap_or_else(|| PathBuf::from("target"))
-                    .join("lx-check-cache")
-                    .join("v1")
-            });
+        let dir = cachepaths::dir("LX_CHECK_CACHE_DIR", "check/v1");
         CheckCache {
             dir,
             enabled,
@@ -712,8 +705,8 @@ impl CheckCache {
     }
 }
 
-/// `lx build` / `lx run` 的 codegen 产物缓存。默认放在 `$(current_exe)/../lx-codegen-cache/v1`
-/// （即 target 下，已被 .gitignore 覆盖），可用 `LX_CODEGEN_CACHE_DIR` 覆盖。
+/// `lx build` / `lx run` 的 codegen 产物缓存。默认放在 `<cache_root>/codegen/v1`
+/// （与 cargo target-dir 解耦，见 `cachepaths`），可用 `LX_CODEGEN_CACHE_DIR` 覆盖。
 /// 缓存 `generate_located` 的 C 代码产物——命中时跳过 lex+parse+sema+codegen，
 /// 直接用缓存的 C 代码走 cc+link。key 包含源内容 + deps + DSL 配置 + 二进制指纹 +
 /// 构建 flag；任一变化即 miss。`LX_NO_CODEGEN_CACHE=1` 关闭，`LX_CODEGEN_CACHE_STATS=1`
@@ -728,16 +721,7 @@ struct CodegenCache {
 
 impl CodegenCache {
     fn new(enabled: bool) -> Self {
-        let dir = std::env::var("LX_CODEGEN_CACHE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
-                    .unwrap_or_else(|| PathBuf::from("target"))
-                    .join("lx-codegen-cache")
-                    .join("v1")
-            });
+        let dir = cachepaths::dir("LX_CODEGEN_CACHE_DIR", "codegen/v1");
         CodegenCache {
             dir,
             enabled,
@@ -955,7 +939,7 @@ impl CodegenCache {
 /// - **链接产物缓存**：按对象键列表 + FFI 源内容摘要 + cc/ldflags/target 缓存最终
 ///   可执行文件；键不变时 `lx build`/`lx run` 连链接都不重跑（不调用 cc）。
 ///
-/// 默认目录：`$(current_exe)/../lx-build-cache/v1`（target 下，已在 .gitignore）。
+/// 默认目录：`<cache_root>/build/v1`（与 cargo target-dir 解耦，见 `cachepaths`）。
 /// `LX_BUILD_CACHE_DIR` 覆盖目录，`LX_NO_BUILD_CACHE=1` 关闭，
 /// `LX_BUILD_CACHE_STATS=1` 在 stderr 打一行 `build-cache: N hit, M miss`。
 /// 编译/链接失败或缓存目录不可写时自动退回现编现链，不改变原有行为。

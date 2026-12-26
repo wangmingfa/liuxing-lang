@@ -17,32 +17,14 @@ use std::time::{Duration, Instant};
 
 use crate::manifest::GitSpec;
 
-/// 缓存根目录：`LX_GIT_CACHE_DIR` > `$XDG_CACHE_HOME/lx/git` > `$HOME/.cache/lx/git`
-/// （Windows 用 `%USERPROFILE%`）> `<temp>/lx-git-cache`。
+/// 缓存根目录：`LX_GIT_CACHE_DIR` > `<cache_root>/git`（见 `cachepaths`）。
 pub fn cache_root() -> String {
     if let Ok(d) = std::env::var("LX_GIT_CACHE_DIR")
         && !d.trim().is_empty()
     {
         return crate::paths::normalize(&d);
     }
-    if let Ok(d) = std::env::var("XDG_CACHE_HOME")
-        && !d.trim().is_empty()
-    {
-        return crate::paths::join(&crate::paths::normalize(&d), "lx/git");
-    }
-    let home = std::env::var("HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        });
-    if let Some(h) = home {
-        return crate::paths::join(&crate::paths::normalize(&h), ".cache/lx/git");
-    }
-    let tmp = std::env::temp_dir().to_string_lossy().to_string();
-    crate::paths::join(&tmp, "lx-git-cache")
+    crate::paths::join(&crate::cachepaths::root(), "git")
 }
 
 fn url_hash(url: &str) -> String {

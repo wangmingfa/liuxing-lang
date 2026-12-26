@@ -43,19 +43,10 @@ impl Fnv64 {
     }
 }
 
-/// 前端缓存根目录：`LX_FRONTEND_CACHE_DIR` 覆盖，否则 target 调试产物旁的
-/// `lx-frontend-cache/v1`。sema 单元缓存与 parse 缓存分别落在子目录。
+/// 前端缓存根目录：`LX_FRONTEND_CACHE_DIR` 覆盖，否则 `<cache_root>/frontend/v1`。
+/// sema 单元缓存与 parse 缓存分别落在子目录。
 pub fn frontend_cache_root() -> PathBuf {
-    std::env::var("LX_FRONTEND_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().and_then(|d| d.parent()).map(|d| d.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("target"))
-                .join("lx-frontend-cache")
-                .join("v1")
-        })
+    crate::cachepaths::dir("LX_FRONTEND_CACHE_DIR", "frontend/v1")
 }
 
 /// 缓存的诊断（错误码在缓存里是字符串，命中时还原为 `&'static str`）。

@@ -45,9 +45,9 @@ withver = { git = "https://example.com/withver.git", branch = "main", version = 
 缓存根目录按以下优先级确定：
 
 1. 环境变量 `LX_GIT_CACHE_DIR`；
-2. `$XDG_CACHE_HOME/lx/git`；
-3. `$HOME/.cache/lx/git`（Windows 用 `%USERPROFILE%\.cache\lx\git`）；
-4. 都没有时退回 `<系统临时目录>/lx-git-cache`。
+2. `<cache_root>/git`，其中 `<cache_root>` 为 `LX_CACHE_ROOT` > `$XDG_CACHE_HOME/lx` >
+   `$HOME/.cache/lx`（Windows 用 `%USERPROFILE%\.cache\lx`）> `<系统临时目录>/lx-cache`，
+   与其余 lx 缓存共用同一根（见 `cachepaths.rs`）。
 
 布局：
 
