@@ -214,6 +214,7 @@ fn collect_refs_expr(e: &Expr, out: &mut Vec<String>) {
             }
         }
         ExprKind::Dsl { .. } => {}
+        ExprKind::Raise(inner) => collect_refs_expr(inner, out),
     }
 }
 

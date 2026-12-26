@@ -96,6 +96,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
+        | ExprKind::Raise(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
         | ExprKind::Await { base: expr } => walk_ro(expr, on_expr, on_stmt),
@@ -249,6 +250,7 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
+        | ExprKind::Raise(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
         | ExprKind::Await { base: expr } => visit_expr_mut(expr, f),
@@ -518,6 +520,12 @@ fn lower_ty(
                 }
             }
         }
+        Type::Raise { base, err } => {
+            lower_ty(base, table, let_types);
+            if let RaiseAnn::Concrete(e) = err {
+                lower_ty(e, table, let_types);
+            }
+        }
         Type::Never => {}
     }
 }
@@ -696,6 +704,7 @@ fn lower_expr_node(
         | ExprKind::Dsl { .. } => {}
         ExprKind::Unary { expr, .. }
         | ExprKind::Try(expr)
+        | ExprKind::Raise(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
         | ExprKind::Await { base: expr } => lower_expr(expr, table, let_types),

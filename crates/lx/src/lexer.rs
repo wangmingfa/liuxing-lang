@@ -91,6 +91,8 @@ pub enum Tok {
     Catch,
     /// `extern fn`：FFI 外部函数声明（FFI 稿 v1.2，P1=A）
     Extern,
+    /// `raise`：可恢复错误的前缀表达式与签名错误效应（错误路径设计稿 v2）
+    Raise,
 
     // 分隔与标点
     LParen,
@@ -212,6 +214,7 @@ impl Tok {
             Or => "or",
             Catch => "catch",
             Extern => "extern",
+            Raise => "raise",
             LParen => "(",
             RParen => ")",
             LBrace => "{",
@@ -318,6 +321,7 @@ pub(crate) fn keyword(s: &str) -> Option<Tok> {
         "or" => Tok::Or,
         "catch" => Tok::Catch,
         "extern" => Tok::Extern,
+        "raise" => Tok::Raise,
         _ => return None,
     })
 }

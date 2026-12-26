@@ -458,6 +458,17 @@ impl<'a> Enc<'a> {
                 });
             }
             Type::Never => self.u8(7),
+            Type::Raise { base, err } => {
+                self.u8(8);
+                self.ty(base);
+                match err {
+                    RaiseAnn::Concrete(t) => {
+                        self.u8(1);
+                        self.ty(t);
+                    }
+                    RaiseAnn::Poly => self.u8(0),
+                }
+            }
         }
     }
 
@@ -713,6 +724,10 @@ impl<'a> Enc<'a> {
                 self.str(prefix);
                 self.str(raw);
                 self.usize(*content_start);
+            }
+            ExprKind::Raise(x) => {
+                self.u8(37);
+                self.expr(x);
             }
         }
     }
@@ -1230,6 +1245,15 @@ impl<'a> Dec<'a> {
                 })
             })?),
             7 => Type::Never,
+            8 => {
+                let base = Box::new(self.ty()?);
+                let err = match self.u8()? {
+                    0 => RaiseAnn::Poly,
+                    1 => RaiseAnn::Concrete(Box::new(self.ty()?)),
+                    _ => return None,
+                };
+                Type::Raise { base, err }
+            }
             _ => return None,
         })
     }
@@ -1420,6 +1444,7 @@ impl<'a> Dec<'a> {
                 raw: self.str()?,
                 content_start: self.usize()?,
             },
+            37 => ExprKind::Raise(Box::new(self.expr()?)),
             _ => return None,
         };
         Some(Expr { kind, span })

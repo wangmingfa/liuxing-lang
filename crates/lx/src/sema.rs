@@ -7369,6 +7369,9 @@ impl Checker {
                 ),
             },
             Type::Dyn(parts) => self.lower_dyn_type(parts, generics, span, depth),
+            // 注意：`T raise E` 只在返回类型位合法；真正的效应拆解在 check_fn /
+            // 函数类型 lowering 里做（P2）。这里兜底只取成功类型，避免级联报错。
+            Type::Raise { base, .. } => self.lower_ty_at(base, generics, span, depth + 1),
             Type::Never => Ty::Never,
         }
     }
@@ -11078,6 +11081,11 @@ impl Checker {
                     }
                     t
                 }
+            }
+            ExprKind::Raise(inner) => {
+                // P1 占位：语义检查在 P2 实现（类型 !，效应 Raise(E)）。
+                let _ = self.expr(inner, None);
+                Ty::Never
             }
             ExprKind::Try(inner) => {
                 self.try_count += 1;
@@ -20553,6 +20561,13 @@ fn subst_ast_type(t: &Type, map: &HashMap<String, Type>) -> Type {
                 })
                 .collect(),
         ),
+        Type::Raise { base, err } => Type::Raise {
+            base: Box::new(subst_ast_type(base, map)),
+            err: match err {
+                RaiseAnn::Concrete(e) => RaiseAnn::Concrete(Box::new(subst_ast_type(e, map))),
+                RaiseAnn::Poly => RaiseAnn::Poly,
+            },
+        },
         Type::Never => Type::Never,
     }
 }

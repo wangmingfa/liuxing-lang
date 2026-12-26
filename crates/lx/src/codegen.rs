@@ -1171,7 +1171,9 @@ fn unwind_reads_node(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
             }
             _ => unwind_reads(expr, in_defer, out),
         },
-        ExprKind::Group(expr) | ExprKind::Try(expr) => unwind_reads(expr, in_defer, out),
+        ExprKind::Group(expr) | ExprKind::Try(expr) | ExprKind::Raise(expr) => {
+            unwind_reads(expr, in_defer, out)
+        }
         // 展开产物里不应再出现；出现也只当无副作用
         ExprKind::Dsl { .. } => {}
         ExprKind::Await { base } => unwind_reads(base, in_defer, out),
@@ -1811,6 +1813,7 @@ fn liveness_expr(e: &Expr, idx: usize, live: &mut GcLiveness) {
             }
         }
         ExprKind::SelfExpr => live.record_use("self", idx),
+        ExprKind::Raise(inner) => liveness_expr(inner, idx, live),
         ExprKind::Unary { op, expr } => {
             if matches!(op, UnOp::Ref | UnOp::RefMut) {
                 // 取址后指针可能逃出本语句（借用/FFI），保守不提前释放
@@ -1964,7 +1967,8 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
         | ExprKind::Try(expr)
         | ExprKind::Cast { expr, .. }
         | ExprKind::Group(expr)
-        | ExprKind::Field { base: expr, .. } => collect_expr_names(expr, out),
+        | ExprKind::Field { base: expr, .. }
+        | ExprKind::Raise(expr) => collect_expr_names(expr, out),
         ExprKind::Binary { lhs, rhs, .. } => {
             collect_expr_names(lhs, out);
             collect_expr_names(rhs, out);
@@ -55245,6 +55249,12 @@ fn collect_dyn_refs_type(t: &Type, out: &mut Vec<String>) {
             }
         }
         Type::Dyn(parts) => collect_dyn_parts(parts, out),
+        Type::Raise { base, err } => {
+            collect_dyn_refs_type(base, out);
+            if let RaiseAnn::Concrete(e) = err {
+                collect_dyn_refs_type(e, out);
+            }
+        }
         Type::Never => {}
     }
 }

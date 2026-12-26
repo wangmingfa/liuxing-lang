@@ -519,6 +519,7 @@ pub fn expr_text(e: &Expr) -> String {
             format!("{} {{ {} }}", path.join("::"), parts.join(", "))
         }
         ExprKind::Try(inner) => format!("{}?", expr_text(inner)),
+        ExprKind::Raise(inner) => format!("raise {}", expr_text(inner)),
         _ => "…".to_string(),
     }
 }
@@ -647,6 +648,9 @@ pub enum ExprKind {
         operand: Box<Expr>,
         block: Block,
     },
+    /// `raise expr`：可恢复错误的显式抛出（错误路径设计稿 v2 §3.3）。
+    /// 类型 `!`，效应 `Raise(typeof(expr))`；lower 降级为内部 `Try(Result::Err(expr))`。
+    Raise(Box<Expr>),
     /// `expr catch (e) { … }`：panic 边界（错误路径设计稿 §4）。
     /// 左侧正常产出即取该值；左侧 panic 则接住载荷进 `catch` 块，块值成为整体值。
     /// `bind` 是 `catch (e)` 的可省绑定，语义上恒为 `str`（panic 载荷文本）。
@@ -879,6 +883,23 @@ impl Pat {
     }
 }
 
+/// 函数签名的错误效应标注（错误路径设计稿 v2 §3）：
+/// `raise E` 是具体错误类型；`raise?` 是错误多态（效应变量 α，§5）。
+#[derive(Debug, Clone)]
+pub enum RaiseAnn {
+    Concrete(Box<Type>),
+    Poly,
+}
+
+impl RaiseAnn {
+    pub fn render(&self) -> String {
+        match self {
+            RaiseAnn::Concrete(t) => format!("raise {}", t.render()),
+            RaiseAnn::Poly => "raise?".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Type {
     Path {
@@ -903,6 +924,12 @@ pub enum Type {
     /// `dyn Trait<Args...>` / `dyn Trait<Assoc = Ty, ...>` / `dyn A + B`
     Dyn(Vec<DynTrait>),
     Never,
+    /// `T raise E` / `T raise?`：只允许出现在函数返回类型位（解析期保留，
+    /// 语义阶段拆成「成功类型 base + 错误效应 err」，lower 再降级成内部 `Result<base, E>`）。
+    Raise {
+        base: Box<Type>,
+        err: RaiseAnn,
+    },
 }
 
 /// `dyn` 类型里的一个成员：路径 + 泛型实参 + 关联类型绑定。
@@ -1003,10 +1030,20 @@ impl Type {
                 }
                 s.push(')');
                 if let Some(r) = ret {
-                    s.push_str(": ");
-                    s.push_str(&r.render());
+                    // `fn(): () raise E` 的返回位是单位类型时省略 `: ()`，写 `fn() raise E`
+                    if matches!(&**r, Type::Raise { base, .. } if matches!(&**base, Type::Tuple(v) if v.is_empty()))
+                    {
+                        s.push(' ');
+                        s.push_str(&r.render());
+                    } else {
+                        s.push_str(": ");
+                        s.push_str(&r.render());
+                    }
                 }
                 s
+            }
+            Type::Raise { base, err } => {
+                format!("{} {}", base.render(), err.render())
             }
             Type::Dyn(parts) => {
                 let mut out = String::from("dyn ");
@@ -1401,6 +1438,10 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             d.line(depth, "OrElse");
             dump_expr(d, depth + 1, operand);
             dump_block(d, depth + 1, block);
+        }
+        ExprKind::Raise(inner) => {
+            d.line(depth, "Raise");
+            dump_expr(d, depth + 1, inner);
         }
         ExprKind::Catch {
             operand,

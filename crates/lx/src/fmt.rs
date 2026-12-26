@@ -309,6 +309,7 @@ fn kind_of(t: &Tok) -> Kind {
         // 归到 Keyword 让 `or -1` 这类写法把一元号贴住操作数
         | Tok::Or
         | Tok::Catch
+        | Tok::Raise
         | Tok::Is => Kind::Keyword,
         // `<` `>` 不在此列：泛型与比较只靠 token 无法区分。
         // `&` `|` `^` `!` 也不在此列：一元/二元语义要更多上下文，保守保留原样。
@@ -718,6 +719,29 @@ mod tests {
                 continue;
             };
             assert_still_valid(&src);
+        }
+    }
+
+    #[test]
+    fn raise_syntax_spacing_and_idempotence() {
+        for (src, want) in [
+            (
+                "fn f( x : i32 ) : i32 raise str{raise \"x\"}\n",
+                "fn f(x: i32): i32 raise str { raise \"x\" }\n",
+            ),
+            (
+                "fn g( ) raise str{raise \"x\"}\n",
+                "fn g() raise str { raise \"x\" }\n",
+            ),
+            ("fn h(): i32 raise?{1}\n", "fn h(): i32 raise? { 1 }\n"),
+            (
+                "fn main(){let h = ( x : i32 ) : i32 raise str=>x\nprintln(h(1))}\n",
+                "fn main() { let h = (x: i32): i32 raise str => x\n    println(h(1)) }\n",
+            ),
+        ] {
+            let once = f(src);
+            assert_eq!(once, want);
+            assert_eq!(f(&once), once, "raise 格式化需幂等");
         }
     }
 }

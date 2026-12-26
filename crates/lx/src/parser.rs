@@ -1186,6 +1186,7 @@ impl Parser<'_, '_> {
         } else {
             hinted_ret
         };
+        let ret = self.raise_suffix(ret)?;
         // `separators()` 会把 `;` 当普通分隔符吃掉，所以分号必须在这里先探测，
         // 否则合法的 `extern fn f(): i32;` 会被误判成缺分号。
         let had_semi = {
@@ -1673,6 +1674,7 @@ impl Parser<'_, '_> {
             } else {
                 None
             };
+            let ret = self.raise_suffix(ret)?;
             self.separators();
             // `fn m(&self): T { … }` 带默认体；`fn m(&self): T;` 是纯签名（分号可省，换行收尾亦可）。
             let body = if self.at(&Tok::LBrace) {
@@ -2098,6 +2100,65 @@ impl Parser<'_, '_> {
         Ok(base)
     }
 
+    /// 解析返回类型末尾的 `raise E` / `raise?`（错误路径设计稿 v2 §3.1）。
+    /// `base` 是 `:` 后已经解析的成功类型；无返回类型声明（`fn f() raise E`）时为 None，
+    /// 此时成功类型按单位 `()` 处理。`raise?` 是错误多态标注（§5）。
+    fn raise_suffix(&mut self, base: Option<Type>) -> PResult<Option<Type>> {
+        if !self.at(&Tok::Raise) {
+            return Ok(base);
+        }
+        let rspan = self.span();
+        self.bump();
+        let ann = if self.eat(&Tok::Question) {
+            RaiseAnn::Poly
+        } else if matches!(
+            self.tok(),
+            Tok::Semi
+                | Tok::LBrace
+                | Tok::RParen
+                | Tok::Comma
+                | Tok::Eof
+                | Tok::Newline
+                | Tok::FatArrow
+        ) {
+            self.diags.push(Diag::new(
+                "LX0350",
+                "`raise` 后面要跟错误类型 `E` 或 `?`：写 `raise E`（具体错误类型）或 `raise?`（错误多态）",
+                rspan,
+            ));
+            return Ok(base);
+        } else {
+            RaiseAnn::Concrete(Box::new(self.ty()?))
+        };
+        let base = base.unwrap_or(Type::Tuple(Vec::new()));
+        if self.at(&Tok::Raise) {
+            let dup = self.span();
+            self.bump();
+            if self.eat(&Tok::Question) {
+            } else if !matches!(
+                self.tok(),
+                Tok::Semi
+                    | Tok::LBrace
+                    | Tok::RParen
+                    | Tok::Comma
+                    | Tok::Eof
+                    | Tok::Newline
+                    | Tok::FatArrow
+            ) {
+                let _ = self.ty();
+            }
+            self.diags.push(Diag::new(
+                "LX0353",
+                "`raise E` 与 `raise?` 不能同时出现，也不能重复写 `raise`；要具体错误类型写 `raise E`，要透传回调错误写 `raise?`",
+                dup,
+            ));
+        }
+        Ok(Some(Type::Raise {
+            base: Box::new(base),
+            err: ann,
+        }))
+    }
+
     fn ty_core(&mut self) -> PResult<Type> {
         match self.tok().clone() {
             Tok::Amp => {
@@ -2165,11 +2226,12 @@ impl Parser<'_, '_> {
                     self.expect(Tok::RParen, "`)`")?;
                     break;
                 }
-                let ret = if self.eat(&Tok::Colon) {
-                    Some(Box::new(self.ty()?))
+                let base_ret = if self.eat(&Tok::Colon) {
+                    Some(self.ty()?)
                 } else {
                     None
                 };
+                let ret = self.raise_suffix(base_ret)?.map(Box::new);
                 Ok(Type::Fn {
                     is_mut,
                     params,
@@ -2325,6 +2387,36 @@ impl Parser<'_, '_> {
     }
 
     fn expr(&mut self) -> PResult<Expr> {
+        // `raise expr`：最低优先级前缀表达式（错误路径设计稿 v2 §3.3），操作数是
+        // 其后的整个表达式（`raise a or b` 解析成 `raise (a or b)`）；需要嵌进更大
+        // 表达式时加括号：`1 + (raise e)`。
+        if self.at(&Tok::Raise) {
+            let start = self.span();
+            self.bump();
+            if self.at(&Tok::Question) {
+                return self.error(
+                    "LX0350",
+                    "表达式位置写 `raise <表达式>`；`raise?` 只用于函数签名/函数类型的错误多态标注",
+                );
+            }
+            if matches!(
+                self.tok(),
+                Tok::Semi
+                    | Tok::RBrace
+                    | Tok::RParen
+                    | Tok::RBracket
+                    | Tok::Comma
+                    | Tok::Newline
+                    | Tok::Eof
+            ) {
+                return self.error(
+                    "LX0350",
+                    "`raise` 后面缺少要抛出的错误表达式：写 `raise <表达式>`",
+                );
+            }
+            let inner = self.expr()?;
+            return Ok(self.node(ExprKind::Raise(Box::new(inner)), start));
+        }
         // `or` / `catch` 是最低优先级的后缀关键字：绑住它前面整个表达式
         // （设计稿 §4.1 规则 7、§6.1），所以放在所有二元运算之上、
         // `range_expr` 之下收口。两者可选链式混写，但都要求右侧带块。
@@ -3685,7 +3777,7 @@ impl Parser<'_, '_> {
             i += 1;
         }
         match self.toks.get(i).map(|t| &t.tok) {
-            Some(Tok::FatArrow) => true,
+            Some(Tok::FatArrow) | Some(Tok::Raise) => true,
             Some(Tok::Colon) => {
                 i += 1;
                 let mut n = 0;
@@ -3716,6 +3808,7 @@ impl Parser<'_, '_> {
         } else {
             None
         };
+        let ret = self.raise_suffix(ret)?;
         self.expect(Tok::FatArrow, "`=>`")?;
         self.separators();
         let body = if self.at(&Tok::LBrace) {
@@ -4170,6 +4263,81 @@ mod tests {
         ] {
             let got = parse_codes(src);
             assert!(got.is_empty(), "{src}\n实际：{got:?}");
+        }
+    }
+
+    // ---- P1：错误路径 v2 的 raise 表面语法 ----
+
+    fn parse_prog(src: &str) -> (crate::ast::Program, Vec<&'static str>) {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        (prog, diags.into_iter().map(|d| d.code).collect())
+    }
+
+    #[test]
+    fn raise_signatures_parse_cleanly() {
+        for src in [
+            "fn f(x: i32): i32 raise str {\n    if x < 0 { raise \"neg\" }\n    x\n}",
+            "fn f() raise str { raise \"x\" }",
+            "fn f(): () raise str { raise \"x\" }",
+            "fn f(): i32 raise? { 1 }",
+            "struct S { v: i32 }\nimpl S { fn get(&self): i32 raise str { self.v } }",
+            "trait T { fn run(&self): i32 raise str; fn stop(&self) raise str; }",
+            "fn apply(f: fn(i32): i32 raise str): i32 raise str { f(1) }",
+            "fn apply(f: fn(i32) raise str): i32 raise str { 1 }",
+            "fn apply(f: fn(i32) raise?): i32 raise? { 1 }",
+            "fn main() { let h = (x: i32): i32 raise str => x; let _ = h }",
+            "fn main() { let h = (x: i32) raise str => { raise \"x\" }; let _ = h }",
+            "fn main() { let x = 1; let y = raise \"bad\"; println(x) }",
+        ] {
+            let (_, got) = parse_prog(src);
+            assert!(got.is_empty(), "{src}\n实际诊断：{got:?}");
+        }
+    }
+
+    #[test]
+    fn raise_expression_ast_and_precedence() {
+        // `raise a or b`：raise 最低优先级前缀 → raise 的 Child Expression 是 OrElse
+        let (prog, got) = parse_prog("fn f() raise str { let x = raise a or b; x }");
+        assert!(got.is_empty(), "{got:?}");
+        let crate::ast::Item::Fn(f) = &prog.items[0] else {
+            panic!("expected fn");
+        };
+        let body = f.body.as_ref().unwrap();
+        let crate::ast::StmtKind::Let { init, .. } = &body.stmts[0].kind else {
+            panic!("expected let");
+        };
+        assert!(
+            matches!(init.kind, crate::ast::ExprKind::Raise(_)),
+            "raise 应该包住整个 `a or b`：{:?}",
+            init.kind
+        );
+    }
+
+    #[test]
+    fn raise_missing_type_or_operand_reports_lx0350() {
+        for src in [
+            "fn f(): i32 raise { 1 }",
+            "fn f() raise { }",
+            "fn f(): i32 raise? raise str { 1 }",
+            "fn f() raise str raise? { 1 }",
+        ] {
+            let (_, got) = parse_prog(src);
+            if src.contains("raise? raise") || src.contains("raise str raise?") {
+                assert!(got.contains(&"LX0353"), "{src}\n实际：{got:?}");
+            } else {
+                assert!(got.contains(&"LX0350"), "{src}\n实际：{got:?}");
+            }
+        }
+        for src in [
+            "fn main() { raise }",
+            "fn main() { raise; }",
+            "fn main() { let x = raise?; }",
+            "fn main() { if true { raise } else { 1 } }",
+        ] {
+            let (_, got) = parse_prog(src);
+            assert!(got.contains(&"LX0350"), "{src}\n实际：{got:?}");
         }
     }
 }

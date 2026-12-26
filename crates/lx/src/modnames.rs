@@ -271,6 +271,12 @@ impl Renamer {
                     }
                 }
             }
+            Type::Raise { base: success, err } => {
+                self.subst_and_rewrite(success, bound, base);
+                if let RaiseAnn::Concrete(e) = err {
+                    self.subst_and_rewrite(e, bound, base);
+                }
+            }
             Type::Never => {}
         }
     }
@@ -739,6 +745,12 @@ impl Renamer {
                     }
                 }
             }
+            Type::Raise { base: success, err } => {
+                self.rewrite_ty(success, base, gs);
+                if let RaiseAnn::Concrete(e) = err {
+                    self.rewrite_ty(e, base, gs);
+                }
+            }
             Type::Never => {}
         }
     }
@@ -902,9 +914,10 @@ impl Renamer {
             | ExprKind::SelfExpr
             | ExprKind::Dsl { .. } => {}
             ExprKind::Path(p) => self.rewrite_value_path(p, base, scopes),
-            ExprKind::Unary { expr, .. } | ExprKind::Try(expr) | ExprKind::Group(expr) => {
-                self.rewrite_expr(expr, base, scopes)
-            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::Group(expr)
+            | ExprKind::Raise(expr) => self.rewrite_expr(expr, base, scopes),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.rewrite_expr(lhs, base, scopes);
                 self.rewrite_expr(rhs, base, scopes);
