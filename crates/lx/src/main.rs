@@ -6,6 +6,7 @@
 mod ast;
 mod astcodec;
 mod buildcfg;
+mod cachegc;
 mod check_snap;
 mod codegen;
 mod constint;
@@ -263,6 +264,11 @@ lx — Liuxing 编译器（流星）
   LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
   LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
+  LX_CACHE_GC=0      关闭缓存容量上限与最旧优先淘汰（默认开启）
+  LX_CACHE_MAX_BYTES 覆盖各缓存目录的字节上限（默认 check 64M / codegen 512M / build 256M / frontend 各 192M）
+  LX_CACHE_MAX_FILES 覆盖各缓存目录的文件数上限（默认 4000）
+  LX_CACHE_GC_MIN_AGE 可淘汰条目的最小年龄（秒，默认 900，避免误删并发构建中的 .o）
+  LX_CACHE_GC_STATS=1 在 stderr 打印缓存清理统计（目录、文件数与释放字节）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
   LX_PROFILE=release 用 release 构建（仅 lx.sh 用）
@@ -685,9 +691,11 @@ impl CheckCache {
         if std::fs::write(&tmp, buf.encode(key)).is_err() {
             return;
         }
-        let dst = self.dir.join(format!("{key}.bin"));
+        let dst_name = format!("{key}.bin");
+        let dst = self.dir.join(&dst_name);
         let _ = std::fs::remove_file(&dst);
         let _ = std::fs::rename(&tmp, &dst);
+        cachegc::maybe_prune(&self.dir, cachegc::DEFAULT_MAX_BYTES_CHECK, Some(&dst_name));
     }
 
     fn report(&self) {
@@ -812,9 +820,15 @@ impl CodegenCache {
         if std::fs::write(&tmp, &buf).is_err() {
             return;
         }
-        let dst = self.dir.join(format!("{key}.bin"));
+        let dst_name = format!("{key}.bin");
+        let dst = self.dir.join(&dst_name);
         let _ = std::fs::remove_file(&dst);
         let _ = std::fs::rename(&tmp, &dst);
+        cachegc::maybe_prune(
+            &self.dir,
+            cachegc::DEFAULT_MAX_BYTES_CODEGEN,
+            Some(&dst_name),
+        );
     }
 
     /// 增量第三批：`--split` 的整份切分产物缓存（`SplitFiles` 四段 + 全部单元）。
@@ -878,9 +892,15 @@ impl CodegenCache {
         if std::fs::write(&tmp, &buf).is_err() {
             return;
         }
-        let dst = self.dir.join(format!("{key}.split"));
+        let dst_name = format!("{key}.split");
+        let dst = self.dir.join(&dst_name);
         let _ = std::fs::remove_file(&dst);
         let _ = std::fs::rename(&tmp, &dst);
+        cachegc::maybe_prune(
+            &self.dir,
+            cachegc::DEFAULT_MAX_BYTES_CODEGEN,
+            Some(&dst_name),
+        );
     }
 
     fn report(&self) {
@@ -1024,22 +1044,30 @@ impl BuildCache {
             return Ok(out);
         }
         let dst = self.obj_path(key);
-        match std::fs::rename(&out, &dst) {
+        let cached = match std::fs::rename(&out, &dst) {
             Ok(_) => {
                 self.misses.fetch_add(1, Ordering::Relaxed);
-                Ok(dst)
+                true
             }
             Err(_) => {
                 if dst.is_file() {
                     let _ = std::fs::remove_file(&out);
                     self.misses.fetch_add(1, Ordering::Relaxed);
-                    Ok(dst)
+                    true
                 } else {
                     // rename 失败但临时对象可用：不阻塞当前构建
-                    Ok(out)
+                    false
                 }
             }
+        };
+        if cached {
+            cachegc::maybe_prune(
+                &self.dir,
+                cachegc::DEFAULT_MAX_BYTES_BUILD,
+                Some(&format!("obj-{key}.o")),
+            );
         }
+        Ok(if cached { dst } else { out })
     }
 
     fn get_exe(&self, key: &str) -> Option<PathBuf> {
@@ -1063,6 +1091,12 @@ impl BuildCache {
         if std::fs::rename(&tmp, &dst).is_err() && !dst.is_file() {
             let _ = std::fs::remove_file(&tmp);
         }
+        let protect = dst.file_name().map(|s| s.to_string_lossy().to_string());
+        cachegc::maybe_prune(
+            &self.dir,
+            cachegc::DEFAULT_MAX_BYTES_BUILD,
+            protect.as_deref(),
+        );
     }
 }
 

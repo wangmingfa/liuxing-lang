@@ -134,9 +134,15 @@ impl Session {
         if std::fs::write(&tmp, &buf).is_err() {
             return;
         }
-        let dst = self.dir.join(format!("{key}.bin"));
+        let dst_name = format!("{key}.bin");
+        let dst = self.dir.join(&dst_name);
         let _ = std::fs::remove_file(&dst);
         let _ = std::fs::rename(&tmp, &dst);
+        crate::cachegc::maybe_prune(
+            &self.dir,
+            crate::cachegc::DEFAULT_MAX_BYTES_FRONTEND_PARSE,
+            Some(&dst_name),
+        );
     }
 
     /// 按源文件片段缓存拼出原始 Item（未跑 finish 变换），供多作用域与单配置
