@@ -23,16 +23,171 @@ use @widget::ImageScale
 use @widget::TextSpan
 use @widget::SpanKind
 
+/// 解析容器方向属性（`row` / `stack` / 默认竖排）。
+fn direction_base(direction?: str): Style {
+    let d = match direction { Some(v) => v, None => "" }
+    if d == "row" {
+        return Style::row()
+    }
+    if d == "stack" {
+        return Style::stack()
+    }
+    return Style::default()
+}
+
+/// 把通用样式属性叠加到 `base` 上；顺序与手写 Style 链式调用一致。
+fn style_attrs(
+    base: Style,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+): Style {
+    let s = match style {
+        Some(custom) => custom,
+        None => base,
+    }
+    let s = match w { Some(v) => s.w(v), None => s }
+    let s = match h { Some(v) => s.h(v), None => s }
+    let s = match w_fill { Some(true) => s.w_fill(), None => s }
+    let s = match h_fill { Some(true) => s.h_fill(), None => s }
+    let s = match bg { Some(v) => s.bg(v), None => s }
+    let s = match absolute { Some(true) => s.absolute(), None => s }
+    let s = match rounded { Some(v) => s.rounded(v), None => s }
+    let s = match p { Some(v) => s.p(v), None => s }
+    let s = match pl { Some(v) => s.pl(v), None => s }
+    let s = match pr { Some(v) => s.pr(v), None => s }
+    let s = match gap { Some(v) => s.gap(v), None => s }
+    let s = match left { Some(v) => s.left(v), None => s }
+    let s = match top { Some(v) => s.top(v), None => s }
+    let s = match right { Some(v) => s.right(v), None => s }
+    let s = match justify_center { Some(true) => s.justify_center(), None => s }
+    let s = match justify_self_center { Some(true) => s.justify_self_center(), None => s }
+    let s = match items_center { Some(true) => s.items_center(), None => s }
+    let s = match overflow_hidden { Some(true) => s.overflow_hidden(), None => s }
+    let s = match mono { Some(true) => s.mono(), None => s }
+    let s = match font_semibold { Some(true) => s.font_semibold(), None => s }
+    let ox0 = s.offset.0
+    let oy0 = s.offset.1
+    let ox = match offset_x { Some(v) => v, None => ox0 }
+    let oy = match offset_y { Some(v) => v, None => oy0 }
+    let has_offset = match offset_x { Some(_) => true, None => match offset_y { Some(_) => true, None => false } }
+    let s = if has_offset { s.offset(ox, oy) } else { s }
+    return s
+}
+
+/// 把 Widget 级属性叠加到 `w` 上（颜色、滚动偏移/双轴、自绘回调）。
+fn widget_attrs(
+    w: Widget,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let r = match text_color { Some(c) => w.text_color(c), None => w }
+    let r = match scroll_both { Some(v) => r.scroll_both(v), None => r }
+    let sx0 = r.scroll_x
+    let sy0 = r.scroll_y
+    let sx = match scroll_x { Some(v) => v, None => sx0 }
+    let sy = match scroll_y { Some(v) => v, None => sy0 }
+    let has_scroll = match scroll_x { Some(_) => true, None => match scroll_y { Some(_) => true, None => false } }
+    let r = if has_scroll { r.scroll_to(sx, sy) } else { r }
+    let r = match on_paint { Some(f) => r.on_paint(f), None => r }
+    return r
+}
+
 // ---- 布局组（17 标签）----
 
-/// 水平排列容器。
-pub fn row(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
-    return Widget::row(gap, p, children)
+/// 水平排列容器（默认交叉轴居中）。
+pub fn row(
+    gap~: f32 = 8.0f32,
+    p~: f32 = 8.0f32,
+    children~: Vec<Widget> = Vec::new(),
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    pl?: f32,
+    pr?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::row(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = Some(p), gap = Some(gap), pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::container(st, children), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 垂直排列容器。
-pub fn column(gap~: f32 = 8.0f32, p~: f32 = 8.0f32, children~: Vec<Widget> = Vec::new()): Widget {
-    return Widget::column(gap, p, children)
+pub fn column(
+    gap~: f32 = 8.0f32,
+    p~: f32 = 8.0f32,
+    children~: Vec<Widget> = Vec::new(),
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    pl?: f32,
+    pr?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::column(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = Some(p), gap = Some(gap), pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::container(st, children), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 自动换行流式容器。
@@ -51,14 +206,114 @@ pub fn grid_cols(cols~: u32 = 2, children~: Vec<Widget> = Vec::new()): Widget {
 }
 
 /// 层叠容器。
-pub fn stack(children~: Vec<Widget> = Vec::new()): Widget {
-    return Widget::stack(children)
+pub fn stack(
+    children~: Vec<Widget> = Vec::new(),
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::stack(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::container(st, children), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
-/// 通用容器盒。
-pub fn container(gap~: f32 = 0.0f32, children~: Vec<Widget> = Vec::new()): Widget {
-    let style = Style::default().gap(gap)
-    return Widget::container(style, children)
+/// 通用容器盒；其余样式属性直接声明，无需手写 Style 链式调用。
+pub fn container(
+    gap~: f32 = 0.0f32,
+    children~: Vec<Widget> = Vec::new(),
+    direction?: str,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let dir_base = direction_base(direction = direction)
+    let st = style_attrs(base = dir_base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, gap = Some(gap), pl = pl, pr = pr, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::container(st, children), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
+}
+
+/// 空盒节点（对应 `Widget::boxed`），用于绝对定位背景、高亮与插入符。
+pub fn boxed(
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+    direction?: str,
+): Widget {
+    let dir_base = direction_base(direction = direction)
+    let st = style_attrs(base = dir_base, w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::boxed(st), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 卡片容器。
@@ -71,9 +326,42 @@ pub fn resizable(children~: Vec<Widget> = Vec::new()): Widget {
     return Widget::resizable(children)
 }
 
-/// 可滚动容器。
-pub fn scroll(children~: Vec<Widget> = Vec::new()): Widget {
-    return Widget::scroll(children)
+/// 可滚动容器；保留 `Content::Scroll` 语义，样式属性叠加在默认竖排基底上。
+pub fn scroll(
+    children~: Vec<Widget> = Vec::new(),
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::column(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    let w = Widget::scroll(children)
+    let w = Widget { style: st, ..w }
+    return widget_attrs(w = w, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 浮层容器。
@@ -133,13 +421,80 @@ pub fn span(text~: str = "", color~: Color = Color::black(), bold~: bool = false
 }
 
 /// 多样式富文本（`rich-spans`）：子节点为 `span`，跨 span 按字素簇统一折行。
-pub fn rich_spans(children~: Vec<TextSpan> = Vec::new(), size~: f32 = 14.0f32, wrap~: bool = true, line_clamp~: u32 = 0): Widget {
-    return Widget::rich_spans(children, size, wrap, line_clamp)
+pub fn rich_spans(
+    children~: Vec<TextSpan> = Vec::new(),
+    size~: f32 = 14.0f32,
+    wrap~: bool = true,
+    line_clamp~: u32 = 0,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let mut wid = Widget::rich_spans(children, size, wrap, line_clamp)
+    wid.style = style_attrs(base = Style::default().w_fill(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 正文文本。
-pub fn text(content~: str = "", size~: f32 = 14.0f32): Widget {
-    return Widget::text(Style::default(), content, size, Color::black())
+pub fn text(
+    content~: str = "",
+    size~: f32 = 14.0f32,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::default(), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::text(st, content, size, Color::black()), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 标题文本。
@@ -152,9 +507,42 @@ pub fn title(content~: str = "", size~: f32 = 22.0f32): Widget {
     return Widget::title(content, size, Color::black())
 }
 
-/// 图标占位。
-pub fn icon(src~: str = "", size~: f32 = 24.0f32): Widget {
-    return Widget::icon(src, size)
+/// 图标占位；`text_color` 覆盖图标着色，其余样式属性可覆盖默认尺寸。
+pub fn icon(
+    src~: str = "",
+    size~: f32 = 24.0f32,
+    w?: f32,
+    h?: f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let mut wid = Widget::icon(src, size)
+    wid.style = style_attrs(base = Style::default().w(size).h(size), w = w, h = h, w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = wid, text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 解析图像适配模式属性（`fill`/`contain`/`cover`/`none`/`tile`/`tile-mirror`）。
@@ -505,17 +893,82 @@ pub fn floating_panel(children~: Vec<Widget> = Vec::new()): Widget {
 
 // ---- 自绘组（3 标签）----
 
-/// 画布。
-pub fn canvas(w~: f32 = 200.0f32, h~: f32 = 120.0f32): Widget {
-    return Widget::canvas(w, h)
+/// 画布；`on_paint` 挂自绘回调，`w`/`h` 为画布尺寸。
+pub fn canvas(
+    w~: f32 = 200.0f32,
+    h~: f32 = 120.0f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::default(), w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::canvas(w, h), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
-/// 绘制器。
-pub fn painter(w~: f32 = 200.0f32, h~: f32 = 120.0f32): Widget {
-    return Widget::painter(w, h)
+/// 绘制器；`on_paint` 挂自绘回调，`w`/`h` 为绘制区域尺寸。
+pub fn painter(
+    w~: f32 = 200.0f32,
+    h~: f32 = 120.0f32,
+    w_fill?: bool,
+    h_fill?: bool,
+    bg?: Color,
+    absolute?: bool,
+    rounded?: f32,
+    p?: f32,
+    pl?: f32,
+    pr?: f32,
+    gap?: f32,
+    left?: f32,
+    top?: f32,
+    right?: f32,
+    offset_x?: f32,
+    offset_y?: f32,
+    justify_center?: bool,
+    justify_self_center?: bool,
+    items_center?: bool,
+    overflow_hidden?: bool,
+    mono?: bool,
+    font_semibold?: bool,
+    style?: Style,
+    text_color?: Color,
+    scroll_both?: bool,
+    scroll_x?: i32,
+    scroll_y?: i32,
+    on_paint?: fn(),
+): Widget {
+    let st = style_attrs(base = Style::default(), w_fill = w_fill, h_fill = h_fill, bg = bg, absolute = absolute, rounded = rounded, p = p, pl = pl, pr = pr, gap = gap, left = left, top = top, right = right, offset_x = offset_x, offset_y = offset_y, justify_center = justify_center, justify_self_center = justify_self_center, items_center = items_center, overflow_hidden = overflow_hidden, mono = mono, font_semibold = font_semibold, style = style)
+    return widget_attrs(w = Widget::painter(w, h), text_color = text_color, scroll_both = scroll_both, scroll_x = scroll_x, scroll_y = scroll_y, on_paint = on_paint)
 }
 
 /// 自定义控件逃生舱。
 pub fn custom(key~: u64 = 0, revision~: u64 = 0, w~: f32 = 32.0f32, h~: f32 = 32.0f32): Widget {
     return Widget::custom(Style::default(), key, revision, w, h)
+}
+
+/// 把单根 `ui` 片段（`Vec<Widget>`）解包成单个 Widget，便于函数返回。
+pub fn single(frag: Vec<Widget>): Widget {
+    return frag[0]
 }

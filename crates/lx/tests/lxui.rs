@@ -959,6 +959,10 @@ fn dsl_demo_declarative_tags_bindings_and_layouts() {
             "nodes=12",
             "root=320x200",
             "dsl image fit=true sampling=true default=true",
+            "dsl style dir=row w=true h=true pad=6/4 gap=2 abs=true pos=10,20 off=1,2 rad=6 bg=true clip=true fw=600 ff=1 kids=2",
+            "dsl style boxed w=true rad=4 icon=true color=true",
+            "dsl style_escape dir=row w=true pl=7 pt=3",
+            "dsl canvas on_paint=true w=true",
         ],
         "stdout 不符合预期\nstderr:\n{stderr}"
     );

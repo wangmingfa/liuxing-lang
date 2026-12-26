@@ -16,8 +16,16 @@ use lxui::dsl::checkbox
 use lxui::dsl::separator
 use lxui::dsl::list
 use lxui::dsl::canvas
+use lxui::dsl::boxed
+use lxui::dsl::container
+use lxui::dsl::icon
 use lxui::dsl::image
+use lxui::dsl::single
+use lxui::color::Color
 use lxui::layout::layout_widget
+use lxui::style::Direction
+use lxui::style::Sizing
+use lxui::style::Style
 use lxui::widget::Content
 use lxui::widget::ImageFit
 use lxui::widget::ImageScale
@@ -39,6 +47,30 @@ fn text_of(c: &Content): str {
         Content::TableColumn { title, .. } => title,
         Content::TreeItem { label, .. } => label,
         _ => "",
+    }
+}
+
+fn paint_noop() {}
+
+fn dir_name(d: Direction): str {
+    return match d {
+        Direction::Row => "row",
+        Direction::Column => "col",
+        Direction::Stack => "stack",
+    }
+}
+
+fn opt_i(v: f32?): str {
+    return match v {
+        Some(x) => to_string(x as i64),
+        None => "none",
+    }
+}
+
+fn is_fixed(s: Sizing, want: f32): bool {
+    return match s {
+        Sizing::Fixed(v) => v == want,
+        _ => false,
     }
 }
 
@@ -122,4 +154,34 @@ fn main() {
         _ => {}
     }
     println(`dsl image fit=${fit_ok} sampling=${sampling_ok} default=${default_ok}`)
+    // 通用样式属性：容器/图标/画布全部用标签属性声明，无需直接构造 Style/Widget。
+    let styled = single(ui`<container direction="row" w="120" h="32" bg="${Color::rgba(0.1f32, 0.2f32, 0.3f32, 1.0f32)}" rounded="6" p="4" pl="6" gap="2" items_center justify_center overflow_hidden absolute left="10" top="20" offset_x="1" offset_y="2" font_semibold mono><boxed absolute left="0" top="0" w="8" h="8" rounded="4"/><icon src="close" size="16" text_color="${Color::white()}"/></container>`)
+    let s = &styled.style
+    let inset = s.inset.dup()
+    let bg_ok = match s.background {
+        Some(c) => c.b > 0.25f32,
+        None => false,
+    }
+    let icon = &styled.children[1]
+    let icon_size_ok = is_fixed(icon.style.width.dup(), 16.0f32) && is_fixed(icon.style.height.dup(), 16.0f32)
+    let icon_color_ok = match icon.text_color {
+        Some(_) => true,
+        None => false,
+    }
+    println(`dsl style dir=${dir_name(s.direction.dup())} w=${is_fixed(s.width.dup(), 120.0f32)} h=${is_fixed(s.height.dup(), 32.0f32)} pad=${s.padding.left as i64}/${s.padding.right as i64} gap=${s.gap as i64} abs=${s.absolute} pos=${opt_i(inset.left)},${opt_i(inset.top)} off=${s.offset.0 as i64},${s.offset.1 as i64} rad=${s.radius.top_left as i64} bg=${bg_ok} clip=${s.clip} fw=${s.font_weight as i64} ff=${s.font_family as i64} kids=${styled.children.len() as i64}`)
+    println(`dsl style boxed w=${is_fixed(styled.children[0].style.width.dup(), 8.0f32)} rad=${styled.children[0].style.radius.top_left as i64} icon=${icon_size_ok} color=${icon_color_ok}`)
+
+    // `style` 逃生舱：自定义 Style 作基底，其余属性继续逐项叠加。
+    let custom = Style::row().p(3.0f32)
+    let escaped = single(ui`<container style="${custom}" w="50" pl="7"/>`)
+    let es = &escaped.style
+    println(`dsl style_escape dir=${dir_name(es.direction.dup())} w=${is_fixed(es.width.dup(), 50.0f32)} pl=${es.padding.left as i64} pt=${es.padding.top as i64}`)
+
+    // <canvas on_paint=...> 挂自绘回调。
+    let painted = single(ui`<canvas w="24" h="12" on_paint="${paint_noop}"/>`)
+    let paint_ok = match painted.on_paint {
+        Some(_) => true,
+        None => false,
+    }
+    println(`dsl canvas on_paint=${paint_ok} w=${is_fixed(painted.style.width.dup(), 24.0f32)}`)
 }
