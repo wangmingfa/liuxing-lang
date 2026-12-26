@@ -29,6 +29,11 @@ fn run_core(name: &str) -> String {
 }
 
 #[test]
+fn raise_unit_tail_keeps_side_effect() {
+    assert_eq!(run_core("raise_unit_tail.lx"), "a\nb\n");
+}
+
+#[test]
 fn raise_basic_runs() {
     assert_eq!(run_core("raise_basic.lx"), "10\ncaught:neg\n0\n-1\n");
 }

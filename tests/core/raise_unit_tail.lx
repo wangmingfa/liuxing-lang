@@ -1,0 +1,9 @@
+// `() raise E` 函数的尾表达式副作用不能被枚举 Unit 载荷优化吞掉（错误路径设计稿 v2）。
+fn work() raise str {
+    println("a")
+    println("b")
+}
+
+fn main() raise str {
+    work()
+}

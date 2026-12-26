@@ -29251,7 +29251,12 @@ static void __N___clear(__N__ *m) {
     /// 否则带类型声明。
     fn decl_assign(&mut self, indent: &str, ty: &CTy, slot: &str, value: &str) -> String {
         if let Some(pre) = self.unit_pre_stmt(indent, ty, value) {
-            return format!("{pre}{indent}{slot} = 0;\n");
+            let bind = if slot.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                format!("char {slot} = 0;")
+            } else {
+                format!("{slot} = 0;")
+            };
+            return format!("{pre}{indent}{bind}\n");
         }
         if self.sm.is_some() {
             let mut out = format!("{indent}{slot} = {value};\n");
@@ -29297,7 +29302,7 @@ static void __N___clear(__N__ *m) {
         if *ty != CTy::Unit {
             return None;
         }
-        Some(format!("{indent}{value};\n"))
+        Some(format!("{indent}(void)({value});\n"))
     }
 
     fn bind_captured(
@@ -37250,7 +37255,9 @@ static void __N___clear(__N__ *m) {
             let dst = format!("{tmp}.u.{vname}.{f}");
             match t {
                 CTy::Array(..) => body.push_str(&format!(" memcpy({dst}, {v}, sizeof {dst});")),
-                _ if *t == CTy::Unit => body.push_str(&format!(" {dst} = 0;")),
+                _ if *t == CTy::Unit => {
+                    body.push_str(&format!(" (void)({v}); {dst} = 0;"));
+                }
                 _ => body.push_str(&format!(" {dst} = {v};")),
             }
         }
@@ -49068,7 +49075,8 @@ fn arm_value(dest: &str, body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> 
 /// 变体载荷的初始化项：`()` 载荷没有数据，占位字段写 0（C 里没有 `void` 字段）
 fn variant_field_init(name: &str, fty: &CTy, value: String) -> String {
     if *fty == CTy::Unit {
-        format!(".{name} = 0")
+        // `()` 字段不落槽，但实参表达式仍须求值（如 `Ok(println("x"))` 的副作用）
+        format!(".{name} = __extension__ ({{ (void)({value}); 0; }})")
     } else {
         format!(".{name} = {value}")
     }

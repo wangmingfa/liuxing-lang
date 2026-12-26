@@ -193,7 +193,7 @@ fn code_point_to_utf8(cp: u32): str {
 // ---- 解析 ----
 
 // 解析 XML 字符串为 XmlNode。
-pub fn parse(s: str): Result<XmlNode, str> {
+pub fn parse(s: str): XmlNode raise str {
     let mut pos: i64 = 0
     let n = s.len() as i64
     while pos < n && is_ws(s[pos]) {
@@ -207,12 +207,12 @@ pub fn parse(s: str): Result<XmlNode, str> {
                 p = p + 1
             }
             if p != n {
-                return Result::Err("XML 尾部有多余内容")
+                raise "XML 尾部有多余内容"
             }
-            return Result::Ok(node)
+            return node
         }
         None => {
-            return Result::Err("空 XML 文档或解析失败")
+            raise "空 XML 文档或解析失败"
         }
     }
 }
