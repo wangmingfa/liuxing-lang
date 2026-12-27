@@ -261,6 +261,7 @@ lx — Liuxing 编译器（流星）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 <cache_root>/codegen/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
   LX_NO_DEADCODE_TRIM=1 关闭代码生成的可达性死代码裁剪（非 split 程序段函数裁剪与 split 整单元淘汰，保留完整产物便于对比/调试）
+  LX_NO_SECTION_GC=1 关闭编译/链接期 section 死段裁剪（不追加 -ffunction-sections/-fdata-sections 与 -Wl,-dead_strip/--gc-sections）
   LX_NO_FRONTEND_CACHE=1 关闭前端缓存（build/run 的 lex/parse + sema 模块/根声明；check 与文档块的 lex/parse）
   LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 <cache_root>/frontend/v1）
   LX_FRONTEND_CACHE_STATS=1 在 stderr 打 frontend-cache 与 frontend-parse-cache 命中统计（调试用）
@@ -3516,11 +3517,24 @@ fn cc_opt_level() -> &'static str {
     }
 }
 
-/// 当前构建参数（阶段 0）：默认 cflags/ldflags 与旧代码写死的逐字等价，
-/// 所以 4 处 cc 调用改从 BuildSpec 取后行为不变。target 走 --target/LX_TARGET/宿主，
+/// 链接期 section 死段裁剪是否启用：`LX_NO_SECTION_GC` 设真值（非空且不是 0/false/no）时关闭。
+/// 关闭只影响 cflags/ldflags 及其缓存键，不改变生成 C 文本。
+fn section_gc_enabled() -> bool {
+    match std::env::var("LX_NO_SECTION_GC") {
+        Ok(v) => matches!(v.trim(), "" | "0" | "false" | "FALSE" | "no"),
+        Err(_) => true,
+    }
+}
+
+/// 当前构建参数（阶段 0）：默认 cflags/ldflags（含 opt 级别与 section GC）由
+/// [`BuildSpec::default_for_with_section_gc`] 构造，target 走 --target/LX_TARGET/宿主，
 /// 供阶段 1 接 extern 时按 [[ffi]] 配置注入 sources/ldflags。
 fn current_build_spec(cli_target: Option<&str>) -> BuildSpec {
-    BuildSpec::default_for(cc_opt_level(), Target::resolve(cli_target))
+    BuildSpec::default_for_with_section_gc(
+        cc_opt_level(),
+        Target::resolve(cli_target),
+        section_gc_enabled(),
+    )
 }
 
 /// 把 `run` 侧解析出的构建 flag 追加到传给 `build` 的参数列表。
@@ -5898,7 +5912,8 @@ fn bench_opt_level() -> (&'static str, &'static str) {
 
 fn bench_build_spec() -> BuildSpec {
     let (_, flag) = bench_opt_level();
-    let mut spec = BuildSpec::default_for(flag, Target::resolve(None));
+    let mut spec =
+        BuildSpec::default_for_with_section_gc(flag, Target::resolve(None), section_gc_enabled());
     // 与 Rust LLVM 默认的严格浮点契约对齐：不把 `sum + a*b` 收缩成 FMA，
     // 否则串行依赖链变长、矩阵乘法等数值基准会平白慢 20%~30%。
     spec.cflags.push("-ffp-contract=off".to_string());

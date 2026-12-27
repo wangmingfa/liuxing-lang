@@ -8,10 +8,14 @@
 //!    flag 变了键必变（MoonUI T233/T157 的坑：改 flag 没 clean，dead_strip 静默失效）。
 //!
 //! v1 只承诺 GCC/clang 方言（P6）；MSVC 后置。默认 BuildSpec 的参数是
-//! `-std=c11 <opt> -pthread` / `-pthread -lm`：C 标准从 C99 升到 C11，是为了让
+//! `-std=c11 <opt> -pthread -Wno-pass-failed -ffunction-sections -fdata-sections` /
+//! `-pthread -lm <平台库> -Wl,-dead_strip|--gc-sections`：C 标准从 C99 升到 C11，是为了让
 //! clang 给「迭代次数未知」的循环带上 `llvm.loop.mustprogress`，使循环自动展开
 //! 生效（benchmark 优化实测，见 docs/pitfalls/benchmark性能优化-v2.md）；
-//! 阶段 1 接 extern 时才让真实 [[ffi]] 配置注入 sources/ldflags。
+//! 函数/数据分段 + 链接期死段裁剪（macOS `-dead_strip`、Linux/Windows `--gc-sections`）
+//! 让 split 模式的运行库/模块独立 `.o` 只链接真正用到的函数与数据，见
+//! docs/pitfalls/lx-linker-section-gc-v1.md。阶段 1 接 extern 后才让真实 [[ffi]]
+//! 配置注入 sources/ldflags。
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -121,8 +125,17 @@ pub struct BuildSpec {
 }
 
 impl BuildSpec {
-    /// 默认 spec：只为不破坏旧行为。opt 是 `cc_opt_level()` 的返回值。
+    /// 默认 spec（开启 section GC 版本）。opt 是 `cc_opt_level()` 的返回值。
     pub fn default_for(opt: &str, target: Target) -> BuildSpec {
+        Self::default_for_with_section_gc(opt, target, true)
+    }
+
+    /// 默认 spec；`section_gc` 控制是否追加函数/数据分段与链接期死段裁剪：
+    /// 编译 `-ffunction-sections -fdata-sections`，链接 macOS `-Wl,-dead_strip`、
+    /// Linux/Windows `-Wl,--gc-sections`。split 模式下运行库与各模块单元是独立
+    /// `.o`（非 static 函数在编译期删不掉），靠链接器按引用只保留可达函数与数据。
+    /// 这些旗标进 cflags/ldflags，因此自动进所有字节与对象/链接缓存键。
+    pub fn default_for_with_section_gc(opt: &str, target: Target, section_gc: bool) -> BuildSpec {
         let mut ldflags = vec!["-pthread".to_string(), "-lm".to_string()];
         if target.os == "windows" {
             ldflags.push("-lws2_32".to_string());
@@ -130,17 +143,29 @@ impl BuildSpec {
         if target.os == "linux" {
             ldflags.push("-ldl".to_string());
         }
+        if section_gc {
+            match target.os.as_str() {
+                "macos" => ldflags.push("-Wl,-dead_strip".to_string()),
+                "linux" | "windows" => ldflags.push("-Wl,--gc-sections".to_string()),
+                _ => {}
+            }
+        }
+        let mut cflags = vec![
+            "-std=c11".to_string(),
+            opt.to_string(),
+            "-pthread".to_string(),
+            // codegen 给循环加的 `#pragma clang loop unroll_count(4)` 是尽力而为的
+            // 提示：含调用/复杂控制流的循环 clang 无法展开时会报 -Wpass-failed，
+            // 属预期噪声，统一关掉。
+            "-Wno-pass-failed".to_string(),
+        ];
+        if section_gc {
+            cflags.push("-ffunction-sections".to_string());
+            cflags.push("-fdata-sections".to_string());
+        }
         BuildSpec {
             cc: std::env::var("CC").unwrap_or_else(|_| "cc".to_string()),
-            cflags: vec![
-                "-std=c11".to_string(),
-                opt.to_string(),
-                "-pthread".to_string(),
-                // codegen 给循环加的 `#pragma clang loop unroll_count(4)` 是尽力而为的
-                // 提示：含调用/复杂控制流的循环 clang 无法展开时会报 -Wpass-failed，
-                // 属预期噪声，统一关掉。
-                "-Wno-pass-failed".to_string(),
-            ],
+            cflags,
             ldflags,
             sources: Vec::new(),
             target,
@@ -230,12 +255,43 @@ mod tests {
             "{:?}",
             win.ldflags
         );
+        assert!(win.ldflags.contains(&"-Wl,--gc-sections".to_string()));
         let mac = BuildSpec::default_for("-O1", Target::parse("macos-aarch64"));
         assert!(
             !mac.ldflags.contains(&"-lws2_32".to_string()),
             "{:?}",
             mac.ldflags
         );
+        assert!(mac.ldflags.contains(&"-Wl,-dead_strip".to_string()));
+        assert!(!mac.ldflags.contains(&"-Wl,--gc-sections".to_string()));
+    }
+
+    #[test]
+    fn section_gc_flags_are_target_specific_and_switchable() {
+        for (target, ld_flag) in [
+            ("macos-aarch64", "-Wl,-dead_strip"),
+            ("linux-x86_64", "-Wl,--gc-sections"),
+            ("windows-x86_64", "-Wl,--gc-sections"),
+        ] {
+            let spec = BuildSpec::default_for("-O1", Target::parse(target));
+            assert!(spec.cflags.contains(&"-ffunction-sections".to_string()));
+            assert!(spec.cflags.contains(&"-fdata-sections".to_string()));
+            assert!(
+                spec.ldflags.iter().any(|f| f == ld_flag),
+                "{target} {:?}",
+                spec.ldflags
+            );
+            let off = BuildSpec::default_for_with_section_gc("-O1", Target::parse(target), false);
+            assert!(
+                !off.cflags
+                    .iter()
+                    .any(|f| f.starts_with("-ffunction-sections"))
+            );
+            assert!(!off.cflags.iter().any(|f| f.starts_with("-fdata-sections")));
+            assert!(!off.ldflags.iter().any(|f| f.starts_with("-Wl,-dead_strip") || f.starts_with("-Wl,--gc-sections")));
+            let src = Path::new("/nonexistent/ffi.c");
+            assert_ne!(spec.cache_key(src), off.cache_key(src));
+        }
     }
 
     #[test]
@@ -279,6 +335,8 @@ mod tests {
                 "-O1",
                 "-pthread",
                 "-Wno-pass-failed",
+                "-ffunction-sections",
+                "-fdata-sections",
                 "-Wall",
                 "-framework",
                 "Cocoa"
