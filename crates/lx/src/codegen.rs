@@ -2731,6 +2731,9 @@ fn generate_inner_full(
     g.generic_enums
         .insert("Timeout".into(), builtin_timeout_enum());
     g.collect(prog);
+    // B 项 Phase 1：只有真正带入口（用户 `main` 或 test/bench 驱动）的产物才裁剪；
+    // 无 `main` 的生成会补一个空壳 `int main(void)`，原样保留全部函数更保守。
+    let has_entry = g.tests.is_some() || g.fns.contains_key("main");
     g.emit(prog);
     // §9.3：所有站点登记完毕后先按单元稳定分配编号，再改写各段文本里的
     // 旧编号，最后把静态站点表填进运行时占位。
@@ -2771,6 +2774,13 @@ fn generate_inner_full(
         tuple_to_string_chunks: std::mem::take(&mut g.split_tuple_to_string_chunks),
     };
     rewrite_splitout_site_ids(&mut out, &site_map);
+    // B 项 Phase 1：非 split 产物按可达性裁剪程序段死函数（运行库段不动）；
+    // 扫描异常保持原文（fail-open），LX_NO_DEADCODE_TRIM=1 关闭。
+    if !split && has_entry && crate::dce::trim_enabled() {
+        if let Some(trimmed) = crate::dce::trim_program(&out.text) {
+            out.text = trimmed;
+        }
+    }
     out
 }
 
@@ -55229,8 +55239,11 @@ fn main() {{}}"
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("void f0;"), "不该生成 void 字段：{c}");
         assert!(c.contains("unsigned char f0;"), "应落成 1 字节占位：{c}");
-        // 构造时占位字段写 0，而不是 `(void)0`
-        assert!(c.contains(".u.Ok = { .f0 = 0 }"), "{c}");
+        // 构造时先求值 `()` 实参的副作用再写占位 0（P5 起包一层 `(void)(...)`）
+        assert!(
+            c.contains(".u.Ok = { .f0 = __extension__ ({ (void)(0); 0; }) }"),
+            "{c}"
+        );
     }
 
     #[test]
@@ -55560,7 +55573,7 @@ fn main() {{}}"
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_nothing();\n    unsigned char v_r = 0;"),
+            c.contains("(void)(lx_nothing());\n    unsigned char v_r = 0;"),
             "没有拆成「语句 + 占位」：{c}"
         );
         assert!(!c.contains("unsigned char v_r = lx_nothing()"), "{c}");
@@ -55574,7 +55587,7 @@ fn main() {{}}"
                  let r = h.await\n        println(1)\n    }\n}",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("((void)lx_task_wait(v_h));"), "{c}");
+        assert!(c.contains("(void)(((void)lx_task_wait(v_h)));"), "{c}");
         assert!(c.contains("unsigned char v_r = 0;"), "{c}");
         assert!(!c.contains("unsigned char v_r = ((void)"), "{c}");
     }

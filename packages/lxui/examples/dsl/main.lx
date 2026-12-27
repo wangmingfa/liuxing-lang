@@ -20,7 +20,9 @@ use lxui::dsl::boxed
 use lxui::dsl::container
 use lxui::dsl::icon
 use lxui::dsl::image
+use lxui::dsl::radio
 use lxui::dsl::single
+use lxui::dsl::text_input
 use lxui::color::Color
 use lxui::layout::layout_widget
 use lxui::style::Direction
@@ -177,11 +179,21 @@ fn main() {
     let es = &escaped.style
     println(`dsl style_escape dir=${dir_name(es.direction.dup())} w=${is_fixed(es.width.dup(), 50.0f32)} pl=${es.padding.left as i64} pt=${es.padding.top as i64}`)
 
-    // <canvas on_paint=...> 挂自绘回调。
-    let painted = single(ui`<canvas w="24" h="12" on_paint="${paint_noop}"/>`)
+    // `style` 对所有标签生效：构造器标签（按钮/输入框/单选）直接传入覆盖默认样式。
+    let styled_btn = single(ui`<button label="OK" style="${Style::default().w(90.0f32).h(28.0f32)}"/>`)
+    let styled_input = single(ui`<text-input placeholder="q" style="${Style::default().w(180.0f32)}"/>`)
+    let styled_radio = single(ui`<radio style="${Style::default().w(20.0f32)}"/>`)
+    println(`dsl style_tags button=${is_fixed(styled_btn.style.width.dup(), 90.0f32)}/${is_fixed(styled_btn.style.height.dup(), 28.0f32)} input=${is_fixed(styled_input.style.width.dup(), 180.0f32)} radio=${is_fixed(styled_radio.style.width.dup(), 20.0f32)}`)
+
+    // <canvas on_paint=...> 挂自绘回调；通用样式属性与 style 同样生效。
+    let painted = single(ui`<canvas w="24" h="12" bg="${Color::rgba(10.0f32, 20.0f32, 30.0f32, 1.0f32)}" rounded="3" on_paint="${paint_noop}"/>`)
     let paint_ok = match painted.on_paint {
         Some(_) => true,
         None => false,
     }
-    println(`dsl canvas on_paint=${paint_ok} w=${is_fixed(painted.style.width.dup(), 24.0f32)}`)
+    let canvas_bg = match painted.style.background {
+        Some(_) => true,
+        None => false,
+    }
+    println(`dsl canvas on_paint=${paint_ok} w=${is_fixed(painted.style.width.dup(), 24.0f32)} bg=${canvas_bg} rad=${painted.style.radius.top_left as i64}`)
 }

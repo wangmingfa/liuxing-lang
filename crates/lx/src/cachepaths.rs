@@ -5,9 +5,10 @@
 //!
 //! ```text
 //! <cache_root>/check/v1        # lx check 结果
-//! <cache_root>/codegen/v1      # C 源码与压缩单元池
+//! <cache_root>/codegen/v1      # C 源码分块索引 + chunks/ 内容寻址块池 + units/ 单元池
 //! <cache_root>/build/v1        # .o 与链接好的可执行文件
 //! <cache_root>/frontend/v1     # 前端 sema + parse
+//! <cache_root>/rt/v1           # 运行库对象缓存（blob-<sha>.o + rt-<key>.ref）
 //! <cache_root>/git             # git 依赖镜像与工作树
 //! ```
 //!
@@ -18,7 +19,6 @@
 //! 4. `<temp_dir>/lx-cache`
 //!
 //! 各子目录仍可用独立的 `LX_*_CACHE_DIR` 覆盖，语义与旧版一致。
-//! 运行库 `.o` 缓存（`LX_RT_CACHE_DIR`）仍在系统临时目录，由操作系统清理，不在此列。
 
 use std::path::PathBuf;
 
