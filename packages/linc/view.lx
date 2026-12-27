@@ -1,8 +1,6 @@
-// Linc 应用壳视图（M2）：用 `ui` DSL 声明菜单栏、侧栏文件树、多标签、视口裁剪后的
-// 编辑区与状态栏。
-//
-// 视图只读 `Editor` 状态；编辑行按词法 token 用 `ui` DSL 的 `<rich-spans>/<span>`
-// 标签着色，不再直接调用 Widget::rich_spans。
+// Linc 应用壳视图（M2）：100% 用 `ui` DSL 声明菜单栏、侧栏文件树、多标签、视口裁剪后的
+// 编辑区与状态栏；样式、图标、自绘画布与滚动容器全部通过标签属性表达，
+// 不再直接构造 `Widget::*` / `Style::*`。
 // 真实窗口事件循环仍受 lxpf 事件模型缺口限制（见看板 P2 与 `packages/lxpf/input.lx`）。
 
 use @editor::Editor
@@ -64,20 +62,24 @@ use lxui::damage::render_frame as lxui_render_frame
 use lxui::damage::FrameState
 use lxui::layout::layout_widget_themed
 use lxui::response::FrameOutput
+use lxui::dsl::boxed
+use lxui::dsl::canvas
 use lxui::dsl::column
+use lxui::dsl::container
+use lxui::dsl::icon
 use lxui::dsl::image
 use lxui::dsl::rich_spans
 use lxui::dsl::row
 use lxui::dsl::scroll
 use lxui::dsl::separator
 use lxui::dsl::sidebar_item
+use lxui::dsl::single
 use lxui::dsl::span
 use lxui::dsl::tabs
 use lxui::dsl::text
 use lxui::font::grapheme_advance
 use lxui::paint::render_widget
 use lxui::png::encode
-use lxui::style::Style
 use lxui::theme::Theme
 use lxui::widget::span_kind_code
 use lxui::widget::TextSpan
@@ -954,17 +956,30 @@ fn plain_span_widget(text: str, color: Color, size: f32): Widget {
     for sp in frag {
         spans.push(sp)
     }
-    return rich_spans(children = spans, size = size, wrap = false, line_clamp = 0u32)
+    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
+}
+
+fn plain_mono_widget(text: str, color: Color, size: f32): Widget {
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<rich-spans size="${size}" wrap="false" mono>...${spans}</rich-spans>`)
 }
 
 fn file_monogram_widget(text: str, color: Color): Widget {
     // 对齐 Winc：语言图标用彩色 2~3 字母缩写（LX/RS/PY/JS/TS/GO/C++ 等）占据 16px 图标位；
     // 3 字母缩写略缩字号避免溢出。
     let size = if text.len() >= 3usize { 8.2f32 } else { 9.6f32 }
-    let label = plain_span_widget(text, color, size).font_semibold()
-    let mut kids: Vec<Widget> = Vec::new()
-    kids.push(label)
-    return Widget::container(Style::row().w(16.0f32).h(16.0f32).justify_center().items_center(), kids)
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${text}" color="${color}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<container direction="row" w="16" h="16" justify_center items_center>
+        <rich-spans size="${size}" wrap="false" font_semibold>...${spans}</rich-spans>
+    </container>`)
 }
 
 fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme: &Theme): Widget {
@@ -980,13 +995,9 @@ fn palette_row_widget(prefix: str, label: str, hint: str, selected: bool, theme:
             spans.push(sp)
         }
     }
-    let body = rich_spans(children = spans, size = 13.0f32, wrap = false, line_clamp = 0u32)
-    let mut row_kids: Vec<Widget> = Vec::new()
-    row_kids.push(body)
-    return Widget::container(
-        Style::row().w_fill().h(22.0f32).p(3.0f32),
-        row_kids,
-    )
+    return single(ui`<container direction="row" w_fill h="22" p="3">
+        <rich-spans size="13" wrap="false">...${spans}</rich-spans>
+    </container>`)
 }
 
 fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme): Widget {
@@ -1004,13 +1015,9 @@ fn git_diff_row_widget(prefix: str, line: str, selected: bool, theme: &Theme): W
     for sp in frag {
         spans.push(sp)
     }
-    let body = rich_spans(children = spans, size = 12.0f32, wrap = false, line_clamp = 0u32)
-    let mut row_kids: Vec<Widget> = Vec::new()
-    row_kids.push(body)
-    return Widget::container(
-        Style::row().w_fill().h(20.0f32).p(3.0f32),
-        row_kids,
-    )
+    return single(ui`<container direction="row" w_fill h="20" p="3">
+        <rich-spans size="12" wrap="false">...${spans}</rich-spans>
+    </container>`)
 }
 
 fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
@@ -1127,13 +1134,10 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     for sp in qfrag {
         qspans.push(sp)
     }
-    let qw = rich_spans(children = qspans, size = 14.0f32, wrap = false, line_clamp = 0u32)
+    let qw = single(ui`<rich-spans size="14" wrap="false">...${qspans}</rich-spans>`)
     let mut qkids: Vec<Widget> = Vec::new()
     qkids.push(qw)
-    kids.push(Widget::container(
-            Style::row().w_fill().h(30.0f32).p(6.0f32).bg(theme.muted).rounded(4.0f32),
-            qkids,
-        ))
+    kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${qkids}</container>`))
     if ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let rprefix = if ed.replace_field { "> " } else { "  " }
         let mut rspans: Vec<TextSpan> = Vec::new()
@@ -1141,13 +1145,10 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
         for sp in rfrag {
             rspans.push(sp)
         }
-        let rw = rich_spans(children = rspans, size = 14.0f32, wrap = false, line_clamp = 0u32)
+        let rw = single(ui`<rich-spans size="14" wrap="false">...${rspans}</rich-spans>`)
         let mut rkids: Vec<Widget> = Vec::new()
         rkids.push(rw)
-        kids.push(Widget::container(
-                Style::row().w_fill().h(30.0f32).p(6.0f32).bg(theme.muted).rounded(4.0f32),
-                rkids,
-            ))
+        kids.push(single(ui`<container direction="row" w_fill h="30" p="6" bg="${theme.muted}" rounded="4">...${rkids}</container>`))
     }
     if ed.palette_kind == PALETTE_PROJECT_SEARCH || ed.palette_kind == PALETTE_PROJECT_REPLACE {
         let cs = if ed.search_case_sensitive { "ON" } else { "off" }
@@ -1197,19 +1198,7 @@ fn build_palette_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
             i = i + 1usize
         }
     }
-    return Widget::container(
-        Style::column()
-        .absolute()
-        .w(pw)
-        .h(ph)
-        .p(12.0f32)
-        .gap(6.0f32)
-        .bg(theme.surface)
-        .rounded(8.0f32)
-        .justify_self_center()
-        .offset(0.0f32, 64.0f32),
-        kids,
-    )
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${theme.surface}" rounded="8" justify_self_center offset_y="64">...${kids}</container>`)
 }
 
 fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
@@ -1271,19 +1260,7 @@ fn build_lsp_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget 
     if ph < 80.0f32 {
         ph = 80.0f32
     }
-    return Widget::container(
-        Style::column()
-        .absolute()
-        .w(pw)
-        .h(ph)
-        .p(12.0f32)
-        .gap(6.0f32)
-        .bg(theme.surface)
-        .rounded(8.0f32)
-        .justify_self_center()
-        .offset(0.0f32, 96.0f32),
-        kids,
-    )
+    return single(ui`<container absolute w="${pw}" h="${ph}" p="12" gap="6" bg="${theme.surface}" rounded="8" justify_self_center offset_y="96">...${kids}</container>`)
 }
 
 fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
@@ -1321,9 +1298,12 @@ fn preview_line_widget(line: PreviewLine, theme: &Theme): Widget {
     } else if kind != PREVIEW_LINE_NORMAL {
         color = theme.foreground
     }
-    let mut spans: Vec<TextSpan> = Vec::new();
-    spans.push(span(text = line.text, color = color, bold = bold, italic = italic))
-    return rich_spans(children = spans, size = size, wrap = false, line_clamp = 0u32)
+    let mut spans: Vec<TextSpan> = Vec::new()
+    let frag = ui`<span text="${line.text}" color="${color}" bold="${bold}" italic="${italic}"/>`
+    for sp in frag {
+        spans.push(sp)
+    }
+    return single(ui`<rich-spans size="${size}" wrap="false">...${spans}</rich-spans>`)
 }
 
 fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Widget {
@@ -1363,15 +1343,12 @@ fn build_preview_panel(ed: &Editor, width: f32, height: f32, theme: &Theme): Wid
     if body.len() == 0usize {
         body.push(plain_span_widget("No preview content", theme.muted_foreground, 12.0f32))
     }
-    kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
-    return Widget::container(
-        Style::column().w(pw).h_fill().p(8.0f32).gap(4.0f32).bg(island_background(theme)),
-        kids,
-    )
+    kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
+    return single(ui`<container w="${pw}" h_fill p="8" gap="4" bg="${island_background(theme)}">...${kids}</container>`)
 }
 
 fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
-    // M7 终端自绘：lxui painter（Widget::on_paint）按终端 cell 前景/背景/反显/光标绘制。
+    // M7 终端自绘：lxui `<canvas on_paint=...>` 按终端 cell 前景/背景/反显/光标绘制。
     let mut kids: Vec<Widget> = Vec::new()
     let mut header = "TERMINAL"
     if ed.terminal.shell.len() > 0 {
@@ -1388,12 +1365,9 @@ fn build_terminal_panel(ed: &Editor, width: f32, theme: &Theme): Widget {
     let mut body: Vec<Widget> = Vec::new()
     let cw = sz.0
     let ch = if sz.1 < 16.0f32 { 16.0f32 } else { sz.1 }
-    body.push(Widget::canvas(cw, ch).on_paint(terminal_paint_callback))
-    kids.push(Widget::scroll(body).w_fill().h_fill().overflow_hidden())
-    return Widget::container(
-        Style::column().w_fill().h(TERMINAL_PANEL_H).p(8.0f32).gap(4.0f32).bg(island_background(theme)),
-        kids,
-    )
+    body.push(single(ui`<canvas w="${cw}" h="${ch}" on_paint="${terminal_paint_callback}"/>`))
+    kids.push(single(ui`<scroll w_fill h_fill overflow_hidden>...${body}</scroll>`))
+    return single(ui`<container w_fill h="${TERMINAL_PANEL_H}" p="8" gap="4" bg="${island_background(theme)}">...${kids}</container>`)
 }
 
 /// 沉浸式顶栏（参照 Winc）：交通灯（系统绘制在左侧）之后依次是侧栏折叠按钮、
@@ -1403,23 +1377,21 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
     let mut kids: Vec<Widget> = Vec::new()
     // 侧栏折叠/展开按钮（位于交通灯右侧；隐藏侧栏后仍保留，用于重新展开）。
     let toggle_hovered = ed.chrome_hover == CHROME_HOVER_TOGGLE
-    let mut toggle_style = Style::row().absolute().left(CHROME_TOGGLE_X).top((CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32).w(CHROME_TOGGLE_SIZE).h(CHROME_TOGGLE_SIZE).justify_center().items_center().rounded(6.0f32)
+    let mut toggle_bg: Color? = None
     if toggle_hovered {
-        toggle_style.background = Some(theme.foreground.alpha(0.08f32))
+        toggle_bg = Some(theme.foreground.alpha(0.08f32))
     }
+    let toggle_top = (CHROME_H - CHROME_TOGGLE_SIZE) * 0.5f32
     let toggle_icon = if ed.show_sidebar { "sidebar" } else { "sidebar_collapsed" }
     let toggle_color = if toggle_hovered { theme.foreground } else { theme.muted_foreground }
-    let mut toggle_kids: Vec<Widget> = Vec::new()
-    toggle_kids.push(Widget::icon(toggle_icon, 16.0f32).text_color(toggle_color))
-    kids.push(Widget::container(toggle_style, toggle_kids))
+    kids.push(single(ui`<container direction="row" absolute left="${CHROME_TOGGLE_X}" top="${toggle_top}" w="${CHROME_TOGGLE_SIZE}" h="${CHROME_TOGGLE_SIZE}" justify_center items_center rounded="6" bg="${toggle_bg}">
+        <icon src="${toggle_icon}" size="16" text_color="${toggle_color}"/>
+    </container>`))
 
     if ed.show_sidebar {
         let mut label_kids: Vec<Widget> = Vec::new()
         label_kids.push(plain_span_widget("EXPLORER", theme.muted_foreground, 11.0f32))
-        kids.push(Widget::container(
-                Style::row().absolute().left(102.0f32).top(0.0f32).w(88.0f32).h(CHROME_H),
-                label_kids,
-            ))
+        kids.push(single(ui`<container direction="row" absolute left="102" top="0" w="88" h="${CHROME_H}">...${label_kids}</container>`))
     }
 
     let mut tx = tabs_left(ed)
@@ -1435,43 +1407,41 @@ fn build_chrome(ed: &Editor, theme: &Theme): Widget {
         if mono.len() > 0usize {
             tab_kids.push(file_monogram_widget(mono, icon_color))
         } else {
-            tab_kids.push(Widget::icon(file_icon_name(name), TAB_ICON_W).text_color(icon_color))
+            tab_kids.push(single(ui`<icon src="${file_icon_name(name)}" size="${TAB_ICON_W}" text_color="${icon_color}"/>`))
         }
         let label = if dirty { name + " *" } else { name }
         let text_color = if active { theme.foreground } else { theme.muted_foreground }
         tab_kids.push(plain_span_widget(label, text_color, 13.0f32))
         if active {
-            let mut close_kids: Vec<Widget> = Vec::new()
-            close_kids.push(Widget::icon("close", 12.0f32).text_color(theme.muted_foreground))
-            tab_kids.push(Widget::container(
-                    Style::row().w(TAB_CLOSE_W).h(TAB_CLOSE_H).justify_center().items_center().rounded(4.0f32),
-                    close_kids,
-                ))
+            tab_kids.push(single(ui`<container direction="row" w="${TAB_CLOSE_W}" h="${TAB_CLOSE_H}" justify_center items_center rounded="4">
+                <icon src="close" size="12" text_color="${theme.muted_foreground}"/>
+            </container>`))
         }
-        let mut tab_style = Style::row().absolute().left(tx).top(tabs_top()).w(tw).h(TAB_BAR_HEIGHT).pl(TAB_PAD_L).pr(TAB_PAD_R).gap(TAB_INNER_GAP).items_center().rounded(6.0f32).overflow_hidden()
+        let mut tab_bg: Color? = None
         if active {
             // Winc 风格：活动标签是略亮于顶栏的圆角胶囊，非活动标签透明并降低文字对比。
-            tab_style.background = Some(theme.foreground.alpha(0.09f32))
+            tab_bg = Some(theme.foreground.alpha(0.09f32))
         } else if ed.tab_hover == ti as i32 {
-            tab_style.background = Some(theme.foreground.alpha(0.045f32))
+            tab_bg = Some(theme.foreground.alpha(0.045f32))
         }
-        kids.push(Widget::container(tab_style, tab_kids))
+        kids.push(single(ui`<container direction="row" absolute left="${tx}" top="${tabs_top()}" w="${tw}" h="${TAB_BAR_HEIGHT}" pl="${TAB_PAD_L}" pr="${TAB_PAD_R}" gap="${TAB_INNER_GAP}" items_center rounded="6" overflow_hidden bg="${tab_bg}">...${tab_kids}</container>`))
         tx = tx + tw + TAB_GAP
         ti = ti + 1usize
     }
 
     // 标签尾部的“+”按钮（打开快速选择面板，在新标签中打开文件）。
     let new_hovered = ed.chrome_hover == CHROME_HOVER_NEW_TAB
-    let mut new_style = Style::row().absolute().left(new_tab_x(ed)).top(tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32).w(NEW_TAB_W).h(NEW_TAB_W).justify_center().items_center().rounded(6.0f32)
+    let mut new_bg: Color? = None
     if new_hovered {
-        new_style.background = Some(theme.foreground.alpha(0.08f32))
+        new_bg = Some(theme.foreground.alpha(0.08f32))
     }
     let new_color = if new_hovered { theme.foreground } else { theme.muted_foreground }
-    let mut new_kids: Vec<Widget> = Vec::new()
-    new_kids.push(Widget::icon("plus", 14.0f32).text_color(new_color))
-    kids.push(Widget::container(new_style, new_kids))
+    let new_top = tabs_top() + (TAB_BAR_HEIGHT - NEW_TAB_W) * 0.5f32
+    kids.push(single(ui`<container direction="row" absolute left="${new_tab_x(ed)}" top="${new_top}" w="${NEW_TAB_W}" h="${NEW_TAB_W}" justify_center items_center rounded="6" bg="${new_bg}">
+        <icon src="plus" size="14" text_color="${new_color}"/>
+    </container>`))
 
-    return Widget::container(Style::stack().w_fill().h(CHROME_EVENT_H).overflow_hidden(), kids)
+    return single(ui`<container direction="stack" w_fill h="${CHROME_EVENT_H}" overflow_hidden>...${kids}</container>`)
 }
 
 pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
@@ -1492,9 +1462,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         if ent.is_dir {
             let expanded = ed.workspace.is_expanded(ent.path)
             let chevron = if expanded { "chevron_down" } else { "chevron_right" }
-            row_kids.push(Widget::icon(chevron, 16.0f32).text_color(theme.muted_foreground))
+            row_kids.push(single(ui`<icon src="${chevron}" size="16" text_color="${theme.muted_foreground}"/>`))
             // 文件夹图标区分展开（folder_open）与折叠（folder），与 Winc 文件树一致。
-            row_kids.push(Widget::icon(folder_icon_name(expanded), 16.0f32).text_color(folder_icon_color(&theme)))
+            row_kids.push(single(ui`<icon src="${folder_icon_name(expanded)}" size="16" text_color="${folder_icon_color(&theme)}"/>`))
         } else {
             // 文件行留出与展开箭头等宽的占位，使文件图标与文件夹图标同列、名字同列。
             row_pad = row_pad + 18.0f32
@@ -1502,18 +1472,18 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             if mono.len() > 0usize {
                 row_kids.push(file_monogram_widget(mono, file_icon_color(ent.name, &theme)))
             } else {
-                row_kids.push(Widget::icon(file_icon_name(ent.name), 16.0f32).text_color(file_icon_color(ent.name, &theme)))
+                row_kids.push(single(ui`<icon src="${file_icon_name(ent.name)}" size="16" text_color="${file_icon_color(ent.name, &theme)}"/>`))
             }
         }
         row_kids.push(plain_span_widget(ent.name, theme.foreground, 13.0f32))
-        let mut row_style = Style::row().w_fill().h(SIDEBAR_ITEM_H).pl(row_pad).pr(8.0f32).gap(2.0f32).rounded(6.0f32)
+        let mut row_bg: Color? = None
         if active {
-            row_style.background = Some(theme.selection)
+            row_bg = Some(theme.selection)
         } else if ed.sidebar_hover == fi as i32 {
             // 参考 Winc 文件树 hover：非选中行叠加约 6% 前景色的圆角浅底，选中行保持主题蓝底优先。
-            row_style.background = Some(theme.foreground.alpha(0.06f32))
+            row_bg = Some(theme.foreground.alpha(0.06f32))
         }
-        file_nodes.push(Widget::container(row_style, row_kids))
+        file_nodes.push(single(ui`<container direction="row" w_fill h="${SIDEBAR_ITEM_H}" pl="${row_pad}" pr="8" gap="2" rounded="6" bg="${row_bg}">...${row_kids}</container>`))
         fi = fi + 1
     }
     if file_nodes.len() == 0 {
@@ -1524,17 +1494,11 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     // “EXPLORER”标题移到沉浸式顶栏（与交通灯/折叠按钮同一行），文件树从顶栏下方直接开始。
     let sb_geom = sidebar_scrollbar_geom(ed, height)
     let sb_offset_px = (sb_geom.offset as f32 * scale + 0.5f32) as i32
-    let side_content = Widget::container(
-        Style::column().w_fill().h_fill().overflow_hidden(),
-        file_nodes,
-    ).scroll_both(true).scroll_to(0, sb_offset_px)
+    let side_content = single(ui`<container w_fill h_fill overflow_hidden scroll_both="true" scroll_x="0" scroll_y="${sb_offset_px}">...${file_nodes}</container>`)
     let mut side_stack: Vec<Widget> = Vec::new()
     side_stack.push(side_content)
-    side_children.push(Widget::container(Style::stack().w_fill().h_fill(), side_stack))
-    let sidebar = Widget::container(
-        Style::column().gap(0.0f32).p(SIDEBAR_PAD).w(SIDEBAR_WIDTH).h_fill(),
-        side_children,
-    )
+    side_children.push(single(ui`<container direction="stack" w_fill h_fill>...${side_stack}</container>`))
+    let sidebar = single(ui`<container gap="0" p="${SIDEBAR_PAD}" w="${SIDEBAR_WIDTH}" h_fill>...${side_children}</container>`)
 
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
@@ -1777,14 +1741,11 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
                 }
                 spans = ms
             }
-            let rich_line = ui`<rich-spans size="13" wrap="false">...${spans}</rich-spans>`
-            for rw in rich_line {
-                line_nodes.push(rw.mono())
-            }
+            line_nodes.push(single(ui`<rich-spans size="13" wrap="false" mono>...${spans}</rich-spans>`))
             li = li + 1
         }
         if line_nodes.len() == 0 {
-            line_nodes.push(plain_span_widget(" ", theme.foreground, 13.0f32).mono())
+            line_nodes.push(plain_mono_widget(" ", theme.foreground, 13.0f32))
         }
         let cur = doc.selection.cursor
         let dirty = if doc.is_dirty() { "*" } else { "saved" }
@@ -1834,43 +1795,27 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     if current_line_visible {
         // 当前行淡色背景铺满编辑区（含 gutter），作为 stack 底层先于文字绘制。
         let line_top = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT
-        ed_stack.push(Widget::boxed(
-                Style::default().absolute().left(0.0f32).right(0.0f32).top(line_top).h(LINE_HEIGHT).bg(theme.accent.alpha(CURRENT_LINE_ALPHA)),
-            ))
+        ed_stack.push(single(ui`<boxed absolute left="0" right="0" top="${line_top}" h="${LINE_HEIGHT}" bg="${theme.accent.alpha(CURRENT_LINE_ALPHA)}"/>`))
     }
-    ed_stack.push(Widget::container(
-            Style::column().w_fill().h_fill().overflow_hidden(),
-            line_nodes,
-        ).scroll_both(true))
+    ed_stack.push(single(ui`<container w_fill h_fill overflow_hidden scroll_both="true">...${line_nodes}</container>`))
     if cursor_visible {
         let caret_x = LINE_TEXT_OFFSET + (cursor_col as f32) * CHAR_WIDTH
         let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
         // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
         let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }
         let caret_color = if ed.cursor_blink_on { caret_base } else { caret_base.alpha(0.0f32) }
-        ed_stack.push(Widget::boxed(
-                Style::default().absolute().left(caret_x).top(caret_y).w(CARET_WIDTH).h(CARET_HEIGHT).bg(caret_color),
-            ))
+        ed_stack.push(single(ui`<boxed absolute left="${caret_x}" top="${caret_y}" w="${CARET_WIDTH}" h="${CARET_HEIGHT}" bg="${caret_color}"/>`))
     }
-    editor_children.push(Widget::container(Style::stack().w_fill().h_fill(), ed_stack))
-    let editor = Widget::container(
-        Style::column().gap(0.0f32).p(EDITOR_PAD).w_fill().h_fill(),
-        editor_children,
-    )
+    editor_children.push(single(ui`<container direction="stack" w_fill h_fill>...${ed_stack}</container>`))
+    let editor = single(ui`<container gap="0" p="${EDITOR_PAD}" w_fill="true" h_fill>...${editor_children}</container>`)
     let mut main_children: Vec<Widget> = Vec::new()
     main_children.push(editor)
     let pw = preview_pane_width(ed, width)
     if pw > 0.0f32 {
-        main_children.push(Widget::container(
-                Style::column().w(SEP_WIDTH).h_fill().bg(theme.border),
-                Vec::new(),
-            ))
+        main_children.push(single(ui`<container w="${SEP_WIDTH}" h_fill bg="${theme.border}"/>`))
         main_children.push(build_preview_panel(ed, width, height, &theme))
     }
-    let main_row_content = Widget::container(
-        Style::row().gap(0.0f32).p(0.0f32).w_fill().h_fill(),
-        main_children,
-    )
+    let main_row_content = single(ui`<container direction="row" gap="0" p="0" w_fill h_fill>...${main_children}</container>`)
     // 滚动条叠在岛内容上：只画滑块、不画轨道；右缘距岛右边 2px；
     // 默认隐藏，仅鼠标悬停在对应滚动区域时显示（悬停状态由 app.lx 的鼠标事件更新）。
     let main_row = main_row_content
@@ -1879,13 +1824,10 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut right_kids: Vec<Widget> = Vec::new()
     right_kids.push(main_row)
     if ed.terminal.visible {
-        right_kids.push(Widget::container(
-                Style::row().w_fill().h(SEP_WIDTH).bg(theme.border),
-                Vec::new(),
-            ))
+        right_kids.push(single(ui`<container direction="row" w_fill h="${SEP_WIDTH}" bg="${theme.border}"/>`))
         right_kids.push(build_terminal_panel(ed, width, &theme))
     }
-    let right_column = Widget::container(Style::column().gap(0.0f32).w_fill().h_fill(), right_kids)
+    let right_column = single(ui`<container gap="0" w_fill h_fill>...${right_kids}</container>`)
 
     let ws_h = workspace_height(height)
     let mut island_h = ws_h - ISLAND_TOP
@@ -1897,13 +1839,9 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     // 工作区 stack：底层两块圆角岛背景 → 内容列 → 滚动条 → 顶栏覆盖层（交通灯/折叠/标签）。
     let mut ws_kids: Vec<Widget> = Vec::new()
     if ed.show_sidebar {
-        ws_kids.push(Widget::boxed(
-                Style::default().absolute().left(ISLAND_MARGIN).top(ISLAND_TOP).w(SIDEBAR_WIDTH).h(island_h).bg(island_color).rounded(ISLAND_RADIUS),
-            ))
+        ws_kids.push(single(ui`<boxed absolute left="${ISLAND_MARGIN}" top="${ISLAND_TOP}" w="${SIDEBAR_WIDTH}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
     }
-    ws_kids.push(Widget::boxed(
-            Style::default().absolute().left(editor_origin_x(ed)).top(ISLAND_TOP).w(main_island_width(ed, width)).h(island_h).bg(island_color).rounded(ISLAND_RADIUS),
-        ))
+    ws_kids.push(single(ui`<boxed absolute left="${editor_origin_x(ed)}" top="${ISLAND_TOP}" w="${main_island_width(ed, width)}" h="${island_h}" bg="${island_color}" rounded="${ISLAND_RADIUS}"/>`))
 
     let content_h = ws_h - CHROME_H
     let mut content_kids: Vec<Widget> = Vec::new()
@@ -1911,10 +1849,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
         content_kids.push(sidebar)
     }
     content_kids.push(right_column)
-    ws_kids.push(Widget::container(
-            Style::row().absolute().left(0.0f32).top(CHROME_H).w(width).h(content_h).pl(ISLAND_MARGIN).pr(ISLAND_MARGIN).gap(ISLAND_GAP),
-            content_kids,
-        ))
+    ws_kids.push(single(ui`<container direction="row" absolute left="0" top="${CHROME_H}" w="${width}" h="${content_h}" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" gap="${ISLAND_GAP}">...${content_kids}</container>`))
 
     if ed.show_sidebar && sb_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_SIDEBAR {
         let mut sb_w = SCROLLBAR_W
@@ -1925,9 +1860,8 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             sb_x = sb_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
             sb_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
-        ws_kids.push(Widget::boxed(
-                Style::default().absolute().left(sb_x).top(sb_geom.thumb_y).w(sb_w).h(sb_geom.thumb_h).bg(sb_color).rounded(sb_w * 0.5f32),
-            ))
+        let sb_radius = sb_w * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${sb_x}" top="${sb_geom.thumb_y}" w="${sb_w}" h="${sb_geom.thumb_h}" bg="${sb_color}" rounded="${sb_radius}"/>`))
     }
     if ed_geom.max_scroll > 0i32 && ed.scroll_hover == SCROLL_HOVER_EDITOR {
         let mut ed_w = SCROLLBAR_W
@@ -1938,50 +1872,34 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
             ed_x = ed_geom.track_x - (SCROLLBAR_HOVER_W - SCROLLBAR_W)
             ed_color = theme.border_strong.mix(&theme.muted_foreground, SCROLLBAR_HOVER_MIX)
         }
-        ws_kids.push(Widget::boxed(
-                Style::default().absolute().left(ed_x).top(ed_geom.thumb_y).w(ed_w).h(ed_geom.thumb_h).bg(ed_color).rounded(ed_w * 0.5f32),
-            ))
+        let ed_radius = ed_w * 0.5f32
+        ws_kids.push(single(ui`<boxed absolute left="${ed_x}" top="${ed_geom.thumb_y}" w="${ed_w}" h="${ed_geom.thumb_h}" bg="${ed_color}" rounded="${ed_radius}"/>`))
     }
     let mut chrome_kids: Vec<Widget> = Vec::new()
     chrome_kids.push(build_chrome(ed, &theme))
-    ws_kids.push(Widget::container(
-            Style::default().absolute().left(0.0f32).top(0.0f32).w(width).h(CHROME_EVENT_H),
-            chrome_kids,
-        ))
-    let workspace = Widget::container(Style::stack().w_fill().h(ws_h), ws_kids)
+    ws_kids.push(single(ui`<container absolute left="0" top="0" w="${width}" h="${CHROME_EVENT_H}">...${chrome_kids}</container>`))
+    let workspace = single(ui`<container direction="stack" w_fill h="${ws_h}">...${ws_kids}</container>`)
 
     let mut status_kids: Vec<Widget> = Vec::new()
     status_kids.push(plain_span_widget(status, theme.muted_foreground, 12.0f32))
-    let status_bar = Widget::container(
-        Style::row().gap(8.0f32).p(4.0f32).pl(ISLAND_MARGIN).pr(ISLAND_MARGIN).w_fill().h(STATUS_HEIGHT),
-        status_kids,
-    )
+    let status_bar = single(ui`<container direction="row" gap="8" p="4" pl="${ISLAND_MARGIN}" pr="${ISLAND_MARGIN}" w_fill h="${STATUS_HEIGHT}">...${status_kids}</container>`)
 
     let mut shell_children: Vec<Widget> = Vec::new()
     shell_children.push(workspace)
     shell_children.push(status_bar)
 
-    let root = Widget::container(
-        Style::column().w(width).h(height).p(0.0f32).gap(0.0f32).bg(theme.background),
-        shell_children,
-    )
+    let root = single(ui`<container w="${width}" h="${height}" p="0" gap="0" bg="${theme.background}">...${shell_children}</container>`)
     if ed.palette_kind != PALETTE_NONE {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_palette_panel(ed, width, height, &theme))
-        return Widget::container(
-            Style::stack().w(width).h(height),
-            stack_kids,
-        )
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     if ed.lsp_completion_open || ed.lsp_hover.len() > 0 || ed.lsp_signature.len() > 0 {
         let mut stack_kids: Vec<Widget> = Vec::new()
         stack_kids.push(root)
         stack_kids.push(build_lsp_panel(ed, width, height, &theme))
-        return Widget::container(
-            Style::stack().w(width).h(height),
-            stack_kids,
-        )
+        return single(ui`<container direction="stack" w="${width}" h="${height}">...${stack_kids}</container>`)
     }
     return root
 }

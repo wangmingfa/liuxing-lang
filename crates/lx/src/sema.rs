@@ -4249,8 +4249,25 @@ impl Checker {
         let saved_let_types = std::mem::take(&mut self.inferred_let_types);
         let saved_edges = std::mem::take(&mut self.suspend_edges);
         let saved_sites = std::mem::take(&mut self.await_sites);
+        let saved_raise_sites = std::mem::take(&mut self.raise_sites);
+        let saved_async_effects = std::mem::take(&mut self.async_call_effects);
+        let poly_before = (
+            self.poly_calls.len(),
+            self.poly_invokes.len(),
+            self.poly_closures.len(),
+            self.closure_param_types.len(),
+            self.poly_body_constraints.len(),
+        );
 
         check(self);
+        let has_poly = poly_before
+            != (
+                self.poly_calls.len(),
+                self.poly_invokes.len(),
+                self.poly_closures.len(),
+                self.closure_param_types.len(),
+                self.poly_body_constraints.len(),
+            );
 
         let mut unit_trait_insts: Vec<crate::fcache::TraitInstData> = self
             .trait_base_of
@@ -4276,6 +4293,9 @@ impl Checker {
         let unit_let_map = std::mem::replace(&mut self.inferred_let_types, saved_let_types);
         let unit_edges_map = std::mem::replace(&mut self.suspend_edges, saved_edges);
         let unit_sites = std::mem::replace(&mut self.await_sites, saved_sites);
+        let unit_raise_map = std::mem::replace(&mut self.raise_sites, saved_raise_sites);
+        let unit_async_effect_map =
+            std::mem::replace(&mut self.async_call_effects, saved_async_effects);
 
         let unit_lowered: Vec<(crate::lower::LowerKey, crate::lower::Lowered)> = unit_lowered_map
             .iter()
@@ -4304,6 +4324,18 @@ impl Checker {
             .collect();
         self.await_sites.extend(unit_sites);
 
+        let mut unit_raise_sites: Vec<((usize, usize), Ty)> = unit_raise_map
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        unit_raise_sites.sort_by_key(|(k, _)| *k);
+        self.raise_sites.extend(unit_raise_map);
+        let mut unit_async_call_effects: Vec<((usize, usize), Ty)> = unit_async_effect_map
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        unit_async_call_effects.sort_by_key(|(k, _)| *k);
+        self.async_call_effects.extend(unit_async_effect_map);
         let unit_diags: Vec<crate::fcache::CacheDiag> = self.diags[diags_start..]
             .iter()
             .map(|d| crate::fcache::CacheDiag {
@@ -4337,6 +4369,8 @@ impl Checker {
             suspend_edges: unit_edges,
             await_sites: unit_sites_data,
             borrow_conflicts: unit_borrows,
+            raise_sites: unit_raise_sites,
+            async_call_effects: unit_async_call_effects,
             dyn_refs: self.dyn_refs[dyn_start..].to_vec(),
             dyn_joins: self
                 .dyn_join_members
@@ -4355,7 +4389,11 @@ impl Checker {
             point_len: self.point - point_base,
             fn_end_rel: self.fn_end.saturating_sub(point_base),
         };
-        cache.put(key, &unit);
+        // P4 poly 状态（raise? 调用/闭包推导）尚未纳入 UnitCache，含 poly 的单元不落前端缓存，
+        // 避免暖缓存回放丢失多态计划导致 lower/codegen 错配。
+        if !has_poly {
+            cache.put(key, &unit);
+        }
     }
 
     fn apply_unit_cache(&mut self, unit: crate::fcache::UnitCache) {
@@ -4408,6 +4446,8 @@ impl Checker {
                     span: c.span,
                 });
         }
+        self.raise_sites.extend(unit.raise_sites);
+        self.async_call_effects.extend(unit.async_call_effects);
         self.dyn_refs.extend(unit.dyn_refs);
         for (k, members, union) in unit.dyn_joins {
             if !self.dyn_join_members.contains_key(&k) {

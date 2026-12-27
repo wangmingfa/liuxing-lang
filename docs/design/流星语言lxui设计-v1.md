@@ -2418,3 +2418,16 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **失效**：`clear_glyph_cache` 同时清空 `glyph_scaled_cache`；新增 `drop_scaled_glyph(cp, family, weight, italic)`，在 `register_glyph_em_family`/`register_color_em_glyph` 覆盖旧条目、`GLYPH_CACHE_MAX` 淘汰最旧条目时丢弃对应预缩放条目。斜体（`italic` 为真）不进入预缩放快路径（该路径不做切变），仍走 2×2 双线性 + 切变。
 - **回归**：`packages/linc/examples/interaction_check/main.lx` 新增 `check_mono_glyph_families`（渲染 `iiiiiiii llllllll`，统计编辑行强亮像素，修复约 160、坏时约 328，阈值 240；旧缓存键下该断言失败）。同步 lxui README、PROGRESS 301、踩坑记录 `docs/pitfalls/linc-glyph-scaled-cache-family-v1.md`。
 - **验证**：`interaction_check=ok`、无头快照 `main.lx` 编辑区 `i`/`l` 与慢路径视觉一致；`lxui` 118 项与六条门禁全绿。
+
+### 7.191 `ui` DSL 绑定层补全与 `view.lx` 全量迁移（100% DSL）
+
+为达成「UI 代码 100% 用 `ui` DSL 实现」（不手写 `Widget::*`/`Style::*`），补齐 `packages/lxui/dsl.lx` 绑定层并把 `packages/linc/view.lx` 全量迁移。
+
+- **绑定层（`dsl.lx`）**：
+  - 新增 `direction_base(direction?: str)`（`row` → `Style::row()`、`stack` → `Style::stack()`、其余 `Style::default()` 竖排基底）、`style_attrs(base, ...)`（通用样式属性：`w`/`h`/`w_fill`/`h_fill`/`bg`/`absolute`/`rounded`/`p`/`pl`/`pr`/`gap`/`left`/`top`/`right`/`offset_x`/`offset_y`/`justify_center`/`justify_self_center`/`items_center`/`overflow_hidden`/`mono`/`font_semibold`/`style`）、`widget_attrs(w, ...)`（`text_color`/`scroll_both`/`scroll_x`/`scroll_y`/`on_paint`）。`style` 作为逃生舱直接替换基底后再叠加其余属性。
+  - 新增 `<container direction="row|stack" ...>`（通用容器盒，保留 `gap`/`p`）与 `<boxed .../>`（对应 `Widget::boxed(style)`，绝对定位背景片/插入符）；`row`/`column`/`stack`/`scroll`/`rich-spans`/`text`/`icon`/`canvas`/`painter` 统一接入上述通用属性。修复 `row`/`column`/`container` 的 `p`/`gap` 未透传；修复 `icon` 基底为 `Style::default().w(size).h(size)`（原 `w_fill()` 导致 widget 树 `w=Grow(10)` 与手写 `Widget::icon` 不一致）。
+  - `<canvas w=... h=... on_paint="${fn}"/>` 直接挂自绘回调（`Widget::canvas(w,h)` + `on_paint`）；新增 `pub fn single(frag: Vec<Widget>): Widget` 把单根 `ui` 片段解包成 `Widget`。
+  - 布尔属性仍支持无值裸形式（`<container w_fill h_fill overflow_hidden>` 等）；`custom` 仍为占位逃生舱。
+- **迁移（`packages/linc/view.lx`）**：51 处 `Widget::*` + 39 处 `Style::*` 全部改写为 `ui` 模板（`single(ui`...`)` 返回单根 / `ui` 片段 spread 作为子节点）；移除 `Style` 导入，仅保留 `boxed`/`canvas`/`container`/`icon`/`single` 等标签函数导入；`grep -E 'Widget::|Style::' packages/linc/view.lx` 仅剩注释。
+- **语义保持验证**：端到端渲染 default/palette/light 三场景与迁移前 PNG 逐像素对比仅 324–348 像素差异，包围盒均为底部状态栏右侧 git 分支/时间戳区 `(560,381)-(639,392)`（非布局回归）；临时导出 widget 树指纹迁移前后完全一致（diff=0）。
+- **示例与回归**：`packages/lxui/examples/dsl/main.lx` 增加 `<container direction="row" ...>`（含 `bg`/`rounded`/`p`/`pl`/`gap`/`overflow_hidden`/`absolute`/`left`/`top`/`offset_x`/`offset_y`/`mono`/`font_semibold` + `<boxed>` + `<icon text_color>`）、`<container style="${custom}">` 逃生舱与 `<canvas on_paint>`，新增 4 行输出（`dsl style dir=row ...` / `dsl style boxed ...` / `dsl style_escape ...` / `dsl canvas on_paint=true w=true`）；`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步断言。
