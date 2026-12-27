@@ -1,10 +1,13 @@
-//! B 项 Phase 1：非 split 生成 C 的程序段可达性死代码裁剪回归。
+//! B 项 Phase 1/2：代码生成可达性死代码裁剪回归。
 //!
-//! - 默认裁剪后 `--c` 产物明显变小、未用 core 模块被删，运行输出不变；
+//! - Phase 1（非 split）：默认裁剪后 `--c` 产物明显变小、未用 core 模块被删，运行输出不变；
 //! - `LX_NO_DEADCODE_TRIM=1` 恢复完整 C（且与默认产物分开进 codegen 缓存键）；
 //! - `lx test` / `lx bench` 驱动仍保留全部测试与基准；
-//! - Vec/闭包/迭代器等实际用到的 helper 保留。
+//! - Vec/闭包/迭代器等实际用到的 helper 保留；
+//! - Phase 2（split）：整单元淘汰只留可达模块单元、保留的单元文本与完整版逐字节一致，
+//!   split 构建运行输出与整段一致，开关进 split 的 codegen 缓存键。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -61,6 +64,63 @@ fn run_program(cache_root: &Path, src: &Path, trim: bool) -> String {
     }
     let out = run_ok(&mut c, "lx run");
     String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn run_program_split(cache_root: &Path, src: &Path, trim: bool) -> String {
+    let mut c = lx_cmd(cache_root);
+    c.arg("run").arg("--split").arg(src);
+    if !trim {
+        c.env("LX_NO_DEADCODE_TRIM", "1");
+    }
+    let out = run_ok(&mut c, "lx run --split");
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+/// 生成 `--split --emit-c` 目录：返回所有 `.c` 文件（含 `lx_rt.c`）与 stderr。
+fn emit_split_c(
+    cache_root: &Path,
+    src: &Path,
+    out_dir: &Path,
+    trim: bool,
+) -> (BTreeMap<String, String>, String) {
+    let _ = std::fs::remove_dir_all(out_dir);
+    let mut c = lx_cmd(cache_root);
+    c.arg("build")
+        .arg("--split")
+        .arg("--c")
+        .arg(out_dir)
+        .arg(src)
+        .env("LX_CODEGEN_CACHE_STATS", "1");
+    if !trim {
+        c.env("LX_NO_DEADCODE_TRIM", "1");
+    }
+    let out = run_ok(&mut c, "build --split --c");
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(out_dir).expect("读 split 输出目录失败") {
+        let p = entry.expect("遍历 split 输出目录失败").path();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if name.ends_with(".c") {
+            let text = std::fs::read_to_string(&p).expect("读 split 单元失败");
+            files.insert(name, text);
+        }
+    }
+    (files, String::from_utf8_lossy(&out.stderr).to_string())
+}
+
+fn unit_c_names(files: &BTreeMap<String, String>) -> Vec<&str> {
+    files
+        .keys()
+        .filter(|n| n.starts_with("u_"))
+        .map(|n| n.as_str())
+        .collect()
+}
+
+fn unit_c_bytes(files: &BTreeMap<String, String>) -> usize {
+    files
+        .iter()
+        .filter(|(n, _)| n.starts_with("u_"))
+        .map(|(_, t)| t.len())
+        .sum()
 }
 
 #[test]
@@ -244,4 +304,158 @@ fn deadcode_trim_keeps_test_and_bench_drivers() {
         list_trim.contains("bench_one"),
         "bench 驱动缺基准：{list_trim}"
     );
+}
+
+#[test]
+fn split_trim_drops_unused_core_units_and_preserves_output() {
+    let root = temp_root("split-hello");
+    let src = root.join("hello.lx");
+    std::fs::write(
+        &src,
+        "fn main() {\n\
+             println(\"dce-split\")\n\
+             let mut v: Vec<i32> = Vec::new()\n\
+             v.push(7)\n\
+             println(v[0])\n\
+         }\n",
+    )
+    .unwrap();
+    let (trim_files, _) = emit_split_c(&root.join("cache-t"), &src, &root.join("c-t"), true);
+    let (full_files, _) = emit_split_c(&root.join("cache-f"), &src, &root.join("c-f"), false);
+
+    let trim_units = unit_c_names(&trim_files);
+    let full_units = unit_c_names(&full_files);
+    assert!(
+        full_files.contains_key("u_core__net.c") && full_files.contains_key("u_core__json.c"),
+        "完整 split 产物应含未用 core 单元：{full_units:?}"
+    );
+    assert!(trim_files.contains_key("lx_rt.c"));
+    assert!(trim_files.contains_key("u_entry.c"));
+    assert!(trim_files.contains_key("u_root.c"));
+    assert!(
+        !trim_files.contains_key("u_core__net.c"),
+        "未用 core::net 整单元应被淘汰：{trim_units:?}"
+    );
+    assert!(
+        !trim_files.contains_key("u_core__json.c"),
+        "未用 core::json 整单元应被淘汰：{trim_units:?}"
+    );
+    assert!(
+        trim_units.len() * 3 < full_units.len(),
+        "应淘汰大部分未用单元：trim={trim_units:?} full={full_units:?}"
+    );
+    // 保留的单元文本一字不改（跨程序 .o 缓存键不变）
+    for name in &trim_units {
+        assert_eq!(
+            trim_files.get(*name),
+            full_files.get(*name),
+            "保留单元 `{name}` 文本应与完整版一致"
+        );
+    }
+    let trim_bytes = unit_c_bytes(&trim_files);
+    let full_bytes = unit_c_bytes(&full_files);
+    assert!(
+        trim_bytes * 10 < full_bytes * 3,
+        "裁剪后单元 C 总量应明显变小：trim={trim_bytes} full={full_bytes}"
+    );
+
+    let plain = run_program(&root.join("cache-run-plain"), &src, true);
+    let split_trim = run_program_split(&root.join("cache-run-ts"), &src, true);
+    let split_full = run_program_split(&root.join("cache-run-fs"), &src, false);
+    assert_eq!(plain, "dce-split\n7\n");
+    assert_eq!(split_trim, plain);
+    assert_eq!(split_full, plain);
+}
+
+#[test]
+fn split_trim_env_switch_is_part_of_codegen_cache_key() {
+    let root = temp_root("split-cachekey");
+    let src = root.join("hello.lx");
+    std::fs::write(&src, "fn main() {\n    println(42)\n}\n").unwrap();
+    let cache = root.join("cache");
+
+    let (files_a, err_a) = emit_split_c(&cache, &src, &root.join("a"), true);
+    assert!(
+        err_a.contains("codegen-cache: 0 hit, 1 miss"),
+        "首次应 miss：{err_a}"
+    );
+    let (files_b, err_b) = emit_split_c(&cache, &src, &root.join("b"), true);
+    assert!(
+        err_b.contains("codegen-cache: 1 hit, 0 miss"),
+        "同源码同开关应命中 split 缓存：{err_b}"
+    );
+    assert_eq!(files_a, files_b);
+
+    // 同一个缓存根切到关闭开关：必须 miss 并产出完整单元集合，不能命中裁剪版
+    let (files_full, err_full) = emit_split_c(&cache, &src, &root.join("full"), false);
+    assert!(
+        err_full.contains("codegen-cache: 0 hit, 1 miss"),
+        "切开关应 miss：{err_full}"
+    );
+    assert!(files_full.contains_key("u_core__net.c"));
+    assert!(!files_a.contains_key("u_core__net.c"));
+    assert_ne!(files_a, files_full);
+
+    let (files_c, err_c) = emit_split_c(&cache, &src, &root.join("c"), true);
+    assert!(
+        err_c.contains("codegen-cache: 1 hit, 0 miss"),
+        "切回默认应命中裁剪版：{err_c}"
+    );
+    assert_eq!(files_a, files_c);
+}
+
+#[test]
+fn split_trim_keeps_used_modules_globals_and_closures() {
+    let root = temp_root("split-multi");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(proj.join("sub")).expect("建工程目录失败");
+    std::fs::write(
+        proj.join("main.lx"),
+        "use @util::shout\nuse @util::bump\nuse @sub::calc::add\n\n\
+         fn main() {\n\
+             println(shout(\"  hi  \"))\n\
+             println(bump())\n\
+             println(bump())\n\
+             println(add(2, 3))\n\
+             let g = (x: i32) => x + 1\n\
+             println(g(4))\n\
+         }\n",
+    )
+    .expect("写 main.lx 失败");
+    std::fs::write(
+        proj.join("util.lx"),
+        "pub let mut count: i32 = 10\n\n\
+         pub fn shout(s: str): str {\n\
+             return s.trim().to_upper()\n\
+         }\n\n\
+         pub fn bump(): i32 {\n\
+             count = count + 1\n\
+             count\n\
+         }\n",
+    )
+    .expect("写 util.lx 失败");
+    std::fs::write(
+        proj.join("sub").join("calc.lx"),
+        "pub fn add(a: i64, b: i64): i64 {\n    return a + b\n}\n",
+    )
+    .expect("写 calc.lx 失败");
+    let main = proj.join("main.lx");
+
+    let (files, _) = emit_split_c(&root.join("cache-c"), &main, &root.join("c"), true);
+    let names = unit_c_names(&files);
+    assert!(
+        names.iter().any(|n| n.starts_with("u_util")),
+        "用到 util 模块单元应保留：{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.starts_with("u_sub")),
+        "用到子模块单元应保留：{names:?}"
+    );
+    assert!(!files.contains_key("u_core__net.c"));
+    assert!(!files.contains_key("u_core__http.c"));
+
+    let plain = run_program(&root.join("cache-plain"), &main, true);
+    let split_trim = run_program_split(&root.join("cache-split"), &main, true);
+    assert_eq!(plain, "HI\n11\n12\n5\n5\n");
+    assert_eq!(split_trim, plain);
 }

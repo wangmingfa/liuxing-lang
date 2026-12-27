@@ -260,7 +260,7 @@ lx — Liuxing 编译器（流星）
   LX_NO_CODEGEN_CACHE=1 关闭 build/run 的 codegen 产物缓存（增量编译）
   LX_CODEGEN_CACHE_DIR 改 codegen 缓存目录（默认 <cache_root>/codegen/v1）
   LX_CODEGEN_CACHE_STATS=1 在 stderr 打一行 `codegen-cache: N hit, M miss`（调试用）
-  LX_NO_DEADCODE_TRIM=1 关闭非 split 代码生成产物的可达性死代码裁剪（保留完整 C，便于对比/调试）
+  LX_NO_DEADCODE_TRIM=1 关闭代码生成的可达性死代码裁剪（非 split 程序段函数裁剪与 split 整单元淘汰，保留完整产物便于对比/调试）
   LX_NO_FRONTEND_CACHE=1 关闭前端缓存（build/run 的 lex/parse + sema 模块/根声明；check 与文档块的 lex/parse）
   LX_FRONTEND_CACHE_DIR 改前端缓存目录（默认 <cache_root>/frontend/v1）
   LX_FRONTEND_CACHE_STATS=1 在 stderr 打 frontend-cache 与 frontend-parse-cache 命中统计（调试用）
@@ -762,11 +762,9 @@ impl CodegenCache {
         h.feed_str(dsl_cfg);
         h.feed_str(opt);
         h.feed(&[split as u8]);
-        if !split {
-            // B 项 Phase 1：非 split 产物受死代码裁剪开关影响，开关进键避免
-            // 同一源码在裁剪开/关两种产物之间互相命中；split 键保持不变。
-            h.feed(&[crate::dce::trim_enabled() as u8]);
-        }
+        // B 项 Phase 1/2：非 split 程序段函数裁剪与 split 整单元淘汰都受死代码
+        // 裁剪开关影响，开关进键避免裁剪开/关两种产物互相命中。
+        h.feed(&[crate::dce::trim_enabled() as u8]);
         h.feed_str(target);
         // 编译期 GC 口径（阈值/新生代/开关/复用）会写进生成的 C，必须进键，
         // 否则同一份源码改环境变量会命中旧产物。

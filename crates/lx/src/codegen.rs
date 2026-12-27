@@ -3232,7 +3232,7 @@ pub fn generate_split(
             None => units.push((unit, defs)),
         }
     }
-    let units: Vec<(String, String)> = units
+    let mut units: Vec<(String, String)> = units
         .into_iter()
         .map(|(k, body)| {
             // 扫描顺序覆盖 typedef / static 原型 / 函数体 + 单元追加定义；
@@ -3442,10 +3442,27 @@ pub fn generate_split(
             Span::default(),
         ));
     }
+    let rt_header = rt.header;
+    let rt_source = format!("#include \"lx_rt.h\"\n\n{}", rt.body);
+    // B 项 Phase 2：split 整单元淘汰。保留的单元文本一字不改（跨程序 `.o` 缓存继续
+    // 复用同一单元内容），只从产物里去掉既不可达也没有公共头/运行库引用的整单元；
+    // 扫描失败或找不到 `main` 时 fail-open 保留全部单元。
+    if crate::dce::trim_enabled() {
+        if let Some(keep) =
+            crate::dce::trim_split_units(&units, &[&prog.header, &rt_header, &rt_source])
+        {
+            let mut i = 0usize;
+            units.retain(|_| {
+                let k = keep[i];
+                i += 1;
+                k
+            });
+        }
+    }
     (
         SplitFiles {
-            rt_header: rt.header,
-            rt_source: format!("#include \"lx_rt.h\"\n\n{}", rt.body),
+            rt_header,
+            rt_source,
             prog_header: prog.header,
             units,
         },

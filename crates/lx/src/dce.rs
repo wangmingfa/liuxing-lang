@@ -164,6 +164,220 @@ fn starts_with_word(raw: &str, word: &str) -> bool {
     }
 }
 
+/// `trim_split_units` 顶层非函数声明里提取出的定义名。
+enum DeclName {
+    /// 不是对外可见变量定义的声明（预处理行、typedef、static/extern 声明等）。
+    Ignore,
+    /// 对外可见变量定义的名字。
+    Name(String),
+    /// 形状不认识的声明：保守把所属单元当根（整个单元保留），不阻断其它单元淘汰。
+    Unknown,
+}
+
+/// `[:x]` 数组后缀（生成器产物只出 `[]` / `[N]`；复杂下标一律按 Unknown 保守处理）。
+fn strip_array_suffix(mut decl: &str) -> Option<&str> {
+    loop {
+        let d = decl.trim_end();
+        if !d.ends_with(']') {
+            return Some(d);
+        }
+        let open = d.rfind('[')?;
+        let inside = &d[open + 1..d.len() - 1];
+        if !inside
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_whitespace())
+        {
+            return None;
+        }
+        decl = &d[..open];
+    }
+}
+
+/// 顶层 `Decl` 段里的对外变量定义名（split 整单元淘汰用）。
+///
+/// `typedef`/`static`/`extern`/预处理行与空声明不是定义；初始化器在第一个 `=` 处切掉，
+/// 数组后缀与指针后缀按末尾标识符取名；带 `(`/`{`/`,` 等复杂声明形状返回 `Unknown`
+/// （调用方把所属单元整体当根，避免误删）。
+fn external_decl_name(raw: &str) -> DeclName {
+    let code = strip_comments(raw);
+    let t = code.trim();
+    if t.is_empty() || t == ";" || t.starts_with('#') {
+        return DeclName::Ignore;
+    }
+    if starts_with_word(t, "typedef")
+        || starts_with_word(t, "static")
+        || starts_with_word(t, "extern")
+    {
+        return DeclName::Ignore;
+    }
+    let Some(body) = t.strip_suffix(';') else {
+        return DeclName::Unknown;
+    };
+    let body = body.trim_end();
+    let decl = match body.find('=') {
+        Some(i) => body[..i].trim_end(),
+        None => body,
+    };
+    let Some(decl) = strip_array_suffix(decl) else {
+        return DeclName::Unknown;
+    };
+    if decl.contains('(')
+        || decl.contains(')')
+        || decl.contains('{')
+        || decl.contains('}')
+        || decl.contains(',')
+    {
+        return DeclName::Unknown;
+    }
+    let name_start = decl
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    let name = &decl[name_start..];
+    let Some(first) = name.bytes().next() else {
+        return DeclName::Unknown;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_')
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || is_keyword(name)
+    {
+        return DeclName::Unknown;
+    }
+    if decl[..name_start].trim().is_empty() {
+        return DeclName::Unknown;
+    }
+    DeclName::Name(name.to_string())
+}
+
+/// 函数文本里是否带「必须保留该单元」的 `__attribute__`。
+///
+/// 生成器每个单元都有 `static inline __attribute__((always_inline))` 辅助函数，
+/// `unused` 也只是编译提示，都不产生外部可见符号或构造期副作用；其余属性
+/// （如 `used`/`constructor`/`section`）保守把整单元当根。
+fn has_root_attribute(raw: &str) -> bool {
+    let mut rest = raw;
+    while let Some(i) = rest.find("__attribute__") {
+        let after = &rest[i + "__attribute__".len()..];
+        let Some(open) = after.find('(') else {
+            return true;
+        };
+        let bytes = after.as_bytes();
+        let mut depth = 0i32;
+        let mut end = None;
+        for (j, &c) in bytes.iter().enumerate().skip(open) {
+            if c == b'(' {
+                depth += 1;
+            } else if c == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(j + 1);
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else {
+            return true;
+        };
+        let attr = &after[open..end];
+        if attr != "((always_inline))" && attr != "((unused))" {
+            return true;
+        }
+        rest = &after[end..];
+    }
+    false
+}
+
+/// Phase 2：split 模式整单元淘汰。
+///
+/// `units` 是 `(单元键, 单元 .c 文本)`（按输出顺序）；`root_texts` 是始终参与的公共
+/// 文本（公共头、运行库头与 `.c`）。对每个单元解析顶层定义（非 `static` 函数与对外
+/// 变量定义）并收集全文标识符（不剔字符串/注释，保守当引用），以 `main` 所在单元、
+/// 根单元（键 `""`，承载站点表）、带 `__attribute__` 的单元、形状不认识的声明所在
+/// 单元以及 `root_texts` 提到的符号所属单元为根求单元级可达闭包。
+///
+/// 返回与 `units` 等长的保留掩码；找不到 `main` 定义、任一单元扫描失败（注释/字面量
+/// 未闭合或花括号不配平）时返回 `None`（调用方保留全部单元，fail-open）。被保留的
+/// 单元文本不做任何修改，跨程序 `.o` 缓存继续复用。
+pub fn trim_split_units(units: &[(String, String)], root_texts: &[&str]) -> Option<Vec<bool>> {
+    let mut owner: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut refs: Vec<Vec<&str>> = Vec::with_capacity(units.len());
+    let mut roots: Vec<usize> = Vec::new();
+    let mut main_units: Vec<usize> = Vec::new();
+    let mut always_keep = vec![false; units.len()];
+    for (ui, (key, text)) in units.iter().enumerate() {
+        let segments = parse_segments(text, 0)?;
+        for seg in &segments {
+            let raw = &text[seg.start..seg.end];
+            match &seg.kind {
+                SegKind::Func { name } => {
+                    if has_root_attribute(raw) {
+                        always_keep[ui] = true;
+                    }
+                    if !starts_with_word(raw, "static") {
+                        owner.entry(name.clone()).or_default().push(ui);
+                        if name == "main" {
+                            main_units.push(ui);
+                        }
+                    }
+                }
+                SegKind::Decl => match external_decl_name(raw) {
+                    DeclName::Ignore => {}
+                    DeclName::Name(name) => owner.entry(name).or_default().push(ui),
+                    DeclName::Unknown => always_keep[ui] = true,
+                },
+                SegKind::Proto { .. } => {}
+            }
+        }
+        let mut idents = Vec::new();
+        collect_idents(text, &mut idents);
+        refs.push(idents);
+        if key.is_empty() {
+            // 根单元承载站点表 `lx_sites`，始终保留
+            roots.push(ui);
+        }
+    }
+    if main_units.is_empty() {
+        return None;
+    }
+    roots.extend(main_units);
+    roots.extend(
+        always_keep
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &k)| k.then_some(i)),
+    );
+    for text in root_texts {
+        let mut idents = Vec::new();
+        collect_idents(text, &mut idents);
+        for name in idents {
+            if let Some(owners) = owner.get(name) {
+                roots.extend(owners.iter().copied());
+            }
+        }
+    }
+    let mut keep = vec![false; units.len()];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for root in roots {
+        if !keep[root] {
+            keep[root] = true;
+            queue.push_back(root);
+        }
+    }
+    while let Some(ui) = queue.pop_front() {
+        for name in &refs[ui] {
+            if let Some(owners) = owner.get(*name) {
+                for &owner_ui in owners {
+                    if !keep[owner_ui] {
+                        keep[owner_ui] = true;
+                        queue.push_back(owner_ui);
+                    }
+                }
+            }
+        }
+    }
+    Some(keep)
+}
+
 fn is_keyword(name: &str) -> bool {
     matches!(
         name,
@@ -609,5 +823,98 @@ mod tests {
         assert!(!a.contains("dead_inst_foo"));
         // 运行库里的 lx_rt_helper 保留，只删除程序段的死函数
         assert_eq!(a.matches("lx_rt_helper").count(), 1);
+    }
+
+    fn split_unit(key: &str, body: &str) -> (String, String) {
+        (key.to_string(), format!("#include \"lx_prog.h\"\n\n{body}"))
+    }
+
+    #[test]
+    fn split_trim_keeps_reachable_units_and_drops_unused_ones() {
+        let units = vec![
+            split_unit("entry", "int main(void) { return lx_main(); }\n"),
+            split_unit(
+                "",
+                "int lx_main(void) { return lx_a__used() + lx_glob; }\nint lx_glob = 1;\n",
+            ),
+            split_unit(
+                "a",
+                "int lx_a__used(void) { return lx_a__helper(); }\n\
+                 static int lx_a__helper(void) { return 1; }\n\
+                 int lx_a__dead(void) { return 2; }\n",
+            ),
+            split_unit("b", "int lx_b__unused(void) { return 3; }\n"),
+            split_unit("c", "int lx_c__via_header(void) { return 4; }\n"),
+            split_unit("d", "int lx_d__dead(void) { return 5; }\n"),
+        ];
+        let root_texts = ["int lx_c__via_header(void);\n"];
+        let keep = trim_split_units(&units, &root_texts).expect("应能整单元淘汰");
+        assert_eq!(keep, vec![true, true, true, false, true, false]);
+        assert_eq!(
+            trim_split_units(&units, &root_texts).expect("应能整单元淘汰"),
+            keep
+        );
+    }
+
+    #[test]
+    fn split_trim_external_globals_and_attributes_keep_units() {
+        let units = vec![
+            split_unit("entry", "int main(void) { return lx_read_glob(); }\n"),
+            split_unit(
+                "",
+                "int lx_read_glob(void) { return lx_shared_g + lx_tbl[0]; }\n",
+            ),
+            split_unit("g", "int lx_shared_g = 7;\n"),
+            split_unit("tbl", "const int lx_tbl[] = { 1, 2 };\n"),
+            split_unit(
+                "attr",
+                "int __attribute__((used)) lx_ctor(void) { return 0; }\n",
+            ),
+            split_unit("fp", "int (*lx_fp)(void) = 0;\n"),
+            split_unit(
+                "inline",
+                "static inline __attribute__((always_inline)) void lx_inline_h(void) {}\n\
+                 int lx_inline_unused(void) { return 0; }\n",
+            ),
+            split_unit("dead", "static int lx_internal = 1;\n"),
+        ];
+        let keep = trim_split_units(&units, &[]).expect("应能整单元淘汰");
+        assert_eq!(keep, vec![true, true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn split_trim_ignores_prototypes_and_internal_definitions() {
+        let units = vec![
+            split_unit("entry", "int main(void) { return 0; }\n"),
+            split_unit("", "int lx_root(void) { return 0; }\n"),
+            split_unit("proto", "int lx_proto_only(void);\n"),
+            split_unit(
+                "static_def",
+                "static int lx_static_fn(void) { return 1; }\n",
+            ),
+        ];
+        let keep = trim_split_units(&units, &[]).expect("应能整单元淘汰");
+        assert_eq!(keep, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn split_trim_fails_open_on_missing_main_or_malformed_unit() {
+        let no_main = vec![
+            split_unit("", "int lx_root(void) { return 0; }\n"),
+            split_unit("dead", "int lx_dead(void) { return 1; }\n"),
+        ];
+        assert!(trim_split_units(&no_main, &[]).is_none());
+
+        let malformed = vec![
+            split_unit("entry", "int main(void) { return 0;\n"),
+            split_unit("", "int lx_root(void) { return 0; }\n"),
+        ];
+        assert!(trim_split_units(&malformed, &[]).is_none());
+
+        let unterminated = vec![
+            split_unit("entry", "int main(void) { return 0; }\n/* oops\n"),
+            split_unit("", "int lx_root(void) { return 0; }\n"),
+        ];
+        assert!(trim_split_units(&unterminated, &[]).is_none());
     }
 }
