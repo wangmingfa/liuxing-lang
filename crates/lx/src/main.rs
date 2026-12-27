@@ -2370,6 +2370,16 @@ impl Drop for TempRunExe {
     }
 }
 
+/// 运行结束后删掉整个临时产物目录（含临时 exe 与切出的 C 单元文件）。
+/// 失败/编译报错路径不在守卫作用域内，中间产物照旧保留给排查用。
+struct TempRunDir(std::path::PathBuf);
+
+impl Drop for TempRunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// 记一个本次调用产生的临时路径（文件或目录）进清扫清单。`sweep_stale_temp_exes`
 /// 只 stat 清单里记过的路径——不盲扫整个 TMPDIR（实测 11 万条目、盲扫是每次
 /// run 的固定税）。清单是追加式文本、一行一个绝对路径；写失败静默（清扫是卫生
@@ -2721,12 +2731,14 @@ fn build_split_files(
         }
     }
     if run {
-        // 守卫在作用域退出时删临时 exe；panic / 超时返回也覆盖到。显式删一次是
-        // 幂等的，留着让正常路径立即清理，不必等到函数返回。
+        // 守卫在作用域退出时删临时 exe 与整个临时目录（含切出的 C 单元文件）；
+        // panic / 超时返回也覆盖到。显式删一次是幂等的，留着让正常路径立即清理。
         let _guard = run.then(|| TempRunExe(exe_path.clone()));
+        let _dir_guard = TempRunDir(dir.clone());
         let root = package_context(path).map(|(r, _)| r);
         let code = run_exe(&exe_path, prog_args, root.as_deref());
         remove_temp_exe(&exe_path);
+        let _ = std::fs::remove_dir_all(&dir);
         return code;
     }
     let _ = std::fs::remove_dir_all(&dir);

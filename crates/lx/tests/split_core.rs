@@ -267,3 +267,42 @@ fn split_build_matches_plain_for_ord_types() {
         check_split_matches_plain(case, want);
     }
 }
+
+/// `lx run` 的切分路径运行结束后必须删掉自己在 TMPDIR 下创建的 `lx-split-*`
+/// 临时目录（此前 `run` 分支提前 return，只删了 exe，目录要等 24h 清扫才消失）。
+#[test]
+fn split_run_cleans_temp_dir() {
+    let base = std::env::temp_dir().join(format!("lx-split-clean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let work = base.join("work");
+    let tmp = base.join("tmp");
+    std::fs::create_dir_all(&tmp).expect("建临时根目录失败");
+    write_project(&work);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+        .arg("run")
+        .arg("--split")
+        .arg(work.join("main.lx"))
+        .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
+        .env("LX_CACHE_ROOT", base.join("cache"))
+        .output()
+        .expect("启动 lx 失败");
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert!(
+        out.status.success(),
+        "stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout, WANT);
+
+    let leftovers: Vec<String> = std::fs::read_dir(&tmp)
+        .expect("读隔离临时目录失败")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("lx-split-"))
+        .collect();
+    assert!(leftovers.is_empty(), "lx run 遗留了临时目录: {leftovers:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}
