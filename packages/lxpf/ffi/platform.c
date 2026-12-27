@@ -2327,6 +2327,7 @@ float lxpf_window_scale(void* window) {
 /* ========== 事件 ========== */
 
 /* 标题栏/边框/交通灯等窗口 chrome 事件交给 AppKit 处理（按钮、拖动、缩放）；内容区事件留给宿主。 */
+#ifdef __APPLE__
 static int lxpf_event_is_mouse_button(unsigned long type) {
     return type == NSLeftMouseDown || type == NSLeftMouseUp ||
            type == NSRightMouseDown || type == NSRightMouseUp ||
@@ -2589,6 +2590,7 @@ static int lxpf_event_is_cmd_q(id event) {
         event, sel_registerName("keyCode"));
     return keyCode == 12;
 }
+#endif /* __APPLE__ */
 
 #ifdef __APPLE__
 /* 合并队列里连续到达的拖动/移动事件，只保留最新位置。

@@ -538,7 +538,14 @@ async fn main(): () {{
 }}
 "#
     );
-    let (out, err, rc) = run_script("mux.lx", &script, &[("LX_TLS_CA_FILE", ca_s)]);
+    // 三个 fetch 必须同时在跑才能在一条连接上攒成 3 个并发流；CI 双核 runner
+    // 默认工作线程数不足时任务会串行等待、服务端攒不满 3 个流（30s 超时后
+    // 三路一起 EOF）。测试显式给足 3+ 工作线程，不依赖 runner 核数。
+    let (out, err, rc) = run_script(
+        "mux.lx",
+        &script,
+        &[("LX_TLS_CA_FILE", ca_s), ("LX_THREADS", "4")],
+    );
     if rc != 0 && err.contains("TLS 依赖缺失") {
         eprintln!("跳过：本机无 OpenSSL 运行时");
         return;

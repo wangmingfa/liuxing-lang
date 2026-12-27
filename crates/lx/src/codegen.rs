@@ -12453,13 +12453,19 @@ static volatile int lx_gc_mt;
 static int lx_gc_mt_hint;
 static int lx_gc_mt_load(void) { return __atomic_load_n(&lx_gc_mt, __ATOMIC_ACQUIRE); }
 static int lx_gc_mt_fast(void) { return __atomic_load_n(&lx_gc_mt_hint, __ATOMIC_RELAXED); }
+/* 主线程状态必须是真正的进程主线程（constructor 早于 main 记录；不能放顶层
+   #if，csplit 会把顶层条件编译指令拆进头文件导致 .c 里无条件编译）。 */
+static pthread_t lx_gc_main_pthread;
+static void __attribute__((constructor)) lx_gc_capture_main_pthread(void) {
+    lx_gc_main_pthread = pthread_self();
+}
 static int lx_gc_thread_is_main(void) {
 #if defined(__APPLE__)
     return pthread_main_np();
 #elif defined(__linux__)
     return gettid() == getpid();
 #elif defined(_WIN32)
-    return 1; /* Windows 暂保持单线程快路径（原有线程实现另行验证） */
+    return pthread_equal(pthread_self(), lx_gc_main_pthread) ? 1 : 0;
 #else
     return 1;
 #endif
@@ -17087,8 +17093,9 @@ static void lx_anet_cred_dgram_fill_err(void *ret, lx_str msg) {
     lx_anet_res_tup2_cred *r = (lx_anet_res_tup2_cred *)ret;
     if (r) { r->tag = 1; r->u.Err.f0 = msg; lx_gc_wb_region(r, sizeof(*r)); }
 }
-static int32_t lx_anet_msghdr_ucred(struct msghdr *mh, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid) {
+static int32_t lx_anet_msghdr_ucred(void *mh_raw, int32_t *out_pid, int64_t *out_uid, int64_t *out_gid) {
 #ifdef __linux__
+    struct msghdr *mh = (struct msghdr *)mh_raw;
     struct cmsghdr *cm;
     for (cm = CMSG_FIRSTHDR(mh); cm != NULL; cm = CMSG_NXTHDR(mh, cm)) {
         if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS &&
@@ -17102,7 +17109,7 @@ static int32_t lx_anet_msghdr_ucred(struct msghdr *mh, int32_t *out_pid, int64_t
         }
     }
 #else
-    (void)mh; (void)out_pid; (void)out_uid; (void)out_gid;
+    (void)mh_raw; (void)out_pid; (void)out_uid; (void)out_gid;
 #endif
     return 0;
 }
@@ -40410,7 +40417,14 @@ static void __N___clear(__N__ *m) {
         );
         if lt == Some(CTy::Str) && rt == Some(CTy::Str) {
             return match op {
-                BinOp::Add => (format!("lx_str_concat({l}, {r})"), Some(CTy::Str)),
+                // C 函数实参求值顺序未指定（GCC 常从右往左），字符串拼接左右必须按源码顺序
+                // 求值（模板插值等依赖副作用顺序）：用 GNU statement expression 固定先左后右。
+                BinOp::Add => (
+                    format!(
+                        "__extension__ ({{ lx_str _lx_sl = {l}; lx_str _lx_sr = {r}; lx_str_concat(_lx_sl, _lx_sr); }})"
+                    ),
+                    Some(CTy::Str),
+                ),
                 BinOp::Eq => (format!("lx_str_eq({l}, {r})"), Some(CTy::Bool)),
                 BinOp::Ne => (format!("(!lx_str_eq({l}, {r}))"), Some(CTy::Bool)),
                 BinOp::Lt => (format!("(lx_str_cmp({l}, {r}) < 0)"), Some(CTy::Bool)),

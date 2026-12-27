@@ -7,12 +7,13 @@ use core::net::UnixDatagram
 
 fn roundtrip(): bool raise str {
     let path = "@lx_unix_abstract_demo"
+    let client_path = "@lx_unix_abstract_demo_cli"
     let mut server = UnixDatagram::bind(path)
-    let mut client = UnixDatagram::connect(path)
+    let mut client = UnixDatagram::bind(client_path)
     let msg = "ping".to_bytes()
-    client.send(&msg[..])
+    client.send_to(&msg[..], path)
     let (data, peer) = server.recv_from(64)
-    let ok = data.len() as i64 == 4 && peer == path
+    let ok = data.len() as i64 == 4 && peer == client_path
     let _ = client.close()
     let _ = server.close()
     ok
