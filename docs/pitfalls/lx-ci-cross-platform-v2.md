@@ -23,6 +23,7 @@
    - `http_server` 测试的连接 deadline 15s → 60s，避免 Windows 并行负载下误超时。
    - Windows `WORK_STACK_SIZE` 单列为 2MB：2000 项二元链在 Windows 1MB 工作线程栈上溢出；预算单测按平台断言上限。
    - `net_udp_unix::unix_credentials_example_runs` 中 client/server 两行并发打印顺序本就不定，断言改为按行集合 + 汇总行在最后。
+   - **`place_root` 元组下标未归一**：AST 里 `pair.1` 的字段名是 `"1"`，但 drop glue / skip 掩码按 C 字段名 `f1` 记账。`let mut rf = pair.1` 搬出 File 后记不到已移出，元组退出时把 `pair.f1` 再 drop 一次；同一进程多线程下刚释放的 fd 号会被 SCM_RIGHTS 接收复用，陈旧副本再 close 就关掉主线程刚收到的 fd，表现为 `unix_scm_rights_async_roundtrip_and_errors` 偶发 `File close: Bad file descriptor`。`place_root` 把纯数字段名归一成 `fN`；`tests/core/try_move.lx` 增加元组字段搬出回归，验证 drop 只发生一次。
    - CI workflow：`TEST_TIMEOUT` 300s → 900s；Windows 降为 `TEST_PARALLEL=2`/`TEST_THREADS=2` 避免 MinGW `cc1` OOM 与 `collect2` 缺失，Apple 降为 3×2 避免 linc 套件超时，各平台 job timeout 上调。
 5. v1 其余修复（`msghdr`、教程 17 `TEMP`、GC 主线程记录、字符串拼接 statement expression、`unix_abstract` 显式 bind）保持有效。
 
@@ -34,6 +35,7 @@
 - 干净 `LX_CACHE_ROOT` 下 `cargo test -p lx --test linc -- --test-threads=4`：19 passed。
 - `cargo test -p lx --test http2 http2_multiplex_and_reuse_over_tls -- --exact`：单跑通过；4 路并行重复 8 轮（32 次）全部通过，最慢 5.13s，不再出现 30s+ 等待。
 - `cargo test -p lx --test net_udp_unix unix_credentials_example_runs`：通过。
+- `cargo test -p lx --test try_move` 与 `net_udp_unix unix_scm_rights_async_roundtrip_and_errors`：通过；删除 `pair.f1` 已移出后的重复 drop。
 - `cargo fmt --all --check` 通过。
 
 ## 后续可复用清单

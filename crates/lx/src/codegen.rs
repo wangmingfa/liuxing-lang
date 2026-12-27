@@ -49934,7 +49934,16 @@ fn place_root(e: &Expr) -> Option<(String, Vec<String>)> {
         ExprKind::Path(p) if p.len() == 1 => Some((p[0].clone(), Vec::new())),
         ExprKind::Field { base, name } => {
             let (root, mut path) = place_root(base)?;
-            path.push(name.clone());
+            // 元组下标在 AST 里是 `pair.1`（name = "1"），但 drop glue / skip 掩码
+            // 统一按 C 字段名 `f1` 记账；这里不归一，`let f = pair.1` 就记不到
+            // 已移出，源元组退出时会把 f1 再 drop 一次（fd 被二次 close，复用后
+            // 误关别的流，表现为并发下偶发 Bad file descriptor）。
+            let seg = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+                format!("f{name}")
+            } else {
+                name.clone()
+            };
+            path.push(seg);
             Some((root, path))
         }
         ExprKind::Group(x) => place_root(x),
