@@ -35,7 +35,18 @@ pub fn expand(prog: Program, diags: &mut Vec<Diag>) -> Program {
 
 /// 全程序展开，按 `lx.dsl.toml` 的配置分派自定义前缀。
 pub fn expand_with_cfg(prog: Program, diags: &mut Vec<Diag>, cfg: &DslConfig) -> Program {
-    expand_impl(prog, diags, CfgLookup::Single(cfg))
+    expand_impl(prog, diags, CfgLookup::Single(cfg), None)
+}
+
+/// 同 [`expand_with_cfg`]，但带当前 `SourceMap`：合成调用 span 按「源文件路径 +
+/// 文件内偏移」编号，跨入口/文件表顺序保持稳定，前端缓存才能安全复用。
+pub fn expand_with_cfg_map(
+    prog: Program,
+    diags: &mut Vec<Diag>,
+    cfg: &DslConfig,
+    map: &SourceMap,
+) -> Program {
+    expand_impl(prog, diags, CfgLookup::Single(cfg), Some(map))
 }
 
 /// 全程序展开，按多作用域配置分派：每个 DSL 字面量经 `map` 还原到所属源文件，
@@ -46,10 +57,15 @@ pub fn expand_with_scopes(
     scopes: &DslScopes,
     map: &SourceMap,
 ) -> Program {
-    expand_impl(prog, diags, CfgLookup::Scoped { scopes, map })
+    expand_impl(prog, diags, CfgLookup::Scoped { scopes, map }, Some(map))
 }
 
-fn expand_impl(prog: Program, diags: &mut Vec<Diag>, cfg: CfgLookup<'_>) -> Program {
+fn expand_impl(
+    prog: Program,
+    diags: &mut Vec<Diag>,
+    cfg: CfgLookup<'_>,
+    map: Option<&SourceMap>,
+) -> Program {
     let mut syms = collect_symbols(&prog.items);
     syms.pkg_prefixes = prog.pkg_prefixes.clone();
     let mut prog = prog;
@@ -60,6 +76,7 @@ fn expand_impl(prog: Program, diags: &mut Vec<Diag>, cfg: CfgLookup<'_>) -> Prog
         cfg,
         mod_path: Vec::new(),
         synth_seq: HashMap::new(),
+        map,
     };
     for item in &mut prog.items {
         expand_item(item, &mut cx);
@@ -97,6 +114,8 @@ struct Ctx<'d, 's> {
     syms: &'s Symbols,
     /// `lx.dsl.toml` 配置查找（单配置或按偏移多作用域）
     cfg: CfgLookup<'s>,
+    /// 当前程序的源映射（有则用 path+文件内偏移生成稳定的合成 span）
+    map: Option<&'s SourceMap>,
     /// 当前正在展开的模块路径（`ui` 标签/类型的解析视角）
     mod_path: Vec<String>,
     /// 同一源码位置上第几次合成调用（`build_call` 的占位 span 序号）。按源码偏移计数，
@@ -1710,6 +1729,7 @@ struct UiCtx<'a> {
     cfg_nodes: Option<&'a [DslNode]>,
     /// 按源码偏移计数的合成调用序号（见 Ctx::synth_seq）
     synth_seq: &'a mut HashMap<usize, usize>,
+    map: Option<&'a SourceMap>,
 }
 
 /// 子标签返回类型的期望（来自父标签 `children: Vec<T>` 的元素类型 `T`）。
@@ -2423,13 +2443,36 @@ fn build_call(
     // 不能依赖全程序展开顺序的全局计数器：同一模板在不同入口（先生成哪些模块）
     // 展开时计数不同，前端缓存的 lowered 表会把别处调用的提升错套过来。
     // 以源码偏移为基、同偏移调用序号为低位，得到跨入口稳定的唯一 span。
+    // 有 SourceMap 时用「文件路径 + 文件内偏移」做稳定键：不能用全局 span.start，
+    // 那会随文件表顺序/前面文件长度变化；而合成 span 不在任何源文件区间内，
+    // fcache 只能原样存其数值（path 为空），跨入口复用缓存时旧数值会套到别的调用上。
+    let src_key = match cx.map {
+        Some(sm) => {
+            let (path, local) = sm.cache_span(span);
+            if path.is_empty() {
+                span.start
+            } else {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for &b in path
+                    .as_bytes()
+                    .iter()
+                    .chain(local.start.to_le_bytes().iter())
+                {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+                h as usize
+            }
+        }
+        None => span.start,
+    };
     let n = {
-        let e = cx.synth_seq.entry(span.start).or_insert(0);
+        let e = cx.synth_seq.entry(src_key).or_insert(0);
         let n = *e;
         *e += 1;
         n
     };
-    let base = (span.start % ((usize::MAX / 4) / 4096)).saturating_mul(4096);
+    let base = (src_key % ((usize::MAX / 4) / 4096)).saturating_mul(4096);
     let p = usize::MAX / 2 + base + (n % 4096);
     let call_span = Span::new(p, p);
     Expr::new(
@@ -2903,6 +2946,7 @@ fn expand_ui_call(
                                 prefix: &prefix,
                                 cfg_nodes,
                                 synth_seq: &mut cx.synth_seq,
+                                map: cx.map,
                             };
                             let resolved = resolve_render(&mut tcx, &text_fn, txt_span);
                             let tty = target_ret_ty(&tcx, &resolved);
@@ -2917,6 +2961,7 @@ fn expand_ui_call(
                                 prefix: &prefix,
                                 cfg_nodes,
                                 synth_seq: &mut cx.synth_seq,
+                                map: cx.map,
                             };
                             let texpr = expand_ui_text(&mut tcx, segs, txt_span);
                             if let (Some(exp), Some(rt)) = (&child_expect, &tty) {
@@ -3099,6 +3144,7 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         prefix: "ui",
         cfg_nodes: None,
         synth_seq: &mut cx.synth_seq,
+        map: cx.map,
     };
     let root_count = roots.len();
     if root_count == 1 {
@@ -3273,6 +3319,7 @@ fn expand_str_dsl(
                 prefix: &entry.prefix,
                 cfg_nodes: None,
                 synth_seq: &mut cx.synth_seq,
+                map: cx.map,
             };
             let elem_ty = match &entry.render {
                 None => Type::Path {
@@ -3355,6 +3402,7 @@ fn expand_cfg_xml(
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
                 synth_seq: &mut cx.synth_seq,
+                map: cx.map,
             };
             let attr_whitelist = ucx
                 .cfg_nodes
@@ -3382,6 +3430,7 @@ fn expand_cfg_xml(
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
                 synth_seq: &mut cx.synth_seq,
+                map: cx.map,
             };
             let root_count = roots.len();
             if root_count == 1 {

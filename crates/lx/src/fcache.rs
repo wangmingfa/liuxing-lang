@@ -675,11 +675,6 @@ impl Session {
                 h.feed_str("lx-frontend-unit-v6");
                 h.feed_str(binary_id);
                 h.feed_str(&m.name);
-                // UnitCache 里的 lowered/let_types/await_sites/raise_sites/diags 都存的是
-                // 全局 span。同一模块在不同入口/文件表顺序下起始偏移会变；若不把基址
-                // 纳入键，A 入口写下的缓存被 B 入口命中时， lowered 的 Lift 会套到错位
-                // 表达式上（linc 的 view.lx 被包成 Option__f32 就是此因）。
-                h.feed_str(&format!("unit-base:{}", m.span.start));
                 feed_common(&mut h);
                 feed_iface(&mut h, &m.name);
                 let mut refs = BTreeSet::new();
@@ -748,8 +743,6 @@ impl Session {
                 let mut h = Fnv64::new();
                 h.feed_str("lx-frontend-root-v7");
                 h.feed_str(binary_id);
-                // 同上：根项缓存里的 span 是全局偏移，基址变化时不能复用。
-                h.feed_str(&format!("root-item-base:{}", item_span(item).start));
                 // 根文件直接项的缓存产物里保存的是「根文件路径 + 文件内局部 span」。
                 // 两份脚本里逐字相同的根函数（如测试夹具里的 serveOne）必须分开缓存，
                 // 否则跨文件命中会把 span 还原到不存在的旧路径，回放出错位的 let 类型表。

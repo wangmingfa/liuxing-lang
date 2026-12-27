@@ -26,11 +26,12 @@
    - **`place_root` 元组下标未归一**：AST 里 `pair.1` 的字段名是 `"1"`，但 drop glue / skip 掩码按 C 字段名 `f1` 记账。`let mut rf = pair.1` 搬出 File 后记不到已移出，元组退出时把 `pair.f1` 再 drop 一次；同一进程多线程下刚释放的 fd 号会被 SCM_RIGHTS 接收复用，陈旧副本再 close 就关掉主线程刚收到的 fd，表现为 `unix_scm_rights_async_roundtrip_and_errors` 偶发 `File close: Bad file descriptor`。`place_root` 把纯数字段名归一成 `fN`；`tests/core/try_move.lx` 增加元组字段搬出回归，验证 drop 只发生一次。
    - CI workflow：`TEST_TIMEOUT` 300s → 900s；Windows 降为 `TEST_PARALLEL=2`/`TEST_THREADS=2` 避免 MinGW `cc1` OOM 与 `collect2` 缺失，Apple 降为 3×2 避免 linc 套件超时，各平台 job timeout 上调。
 5. v1 其余修复（`msghdr`、教程 17 `TEMP`、GC 主线程记录、字符串拼接 statement expression、`unix_abstract` 显式 bind）保持有效。
-6. **linc 的 `Option__f32` 错位仍有第二层根因：前端单元缓存键缺模块全局基址**
-   - 现象：CI Ubuntu shard3 跑 `linc` 测试套件（libtest 多线程共享同一 `LX_CACHE_ROOT`）时，`interaction_check` 触发编译 `u_linc__view.c` 报大量 `Option__f32`/`Option__usize` 赋给标量、可选参数错位；同轮 `lsp` 用例还多出 `diagnostics=2`。本地清缓存单跑 `linc` 19 用例、或 CI 里未先写坏缓存的其它 linc 用例都通过。
-   - 根因：`fcache::UnitCache` 里的 `lowered` / `let_types` / `await_sites` / `raise_sites` / `borrow_conflicts` / `diags` 存的都是**全程序全局 span**，但模块键只包含模块名/源码/接口，不含该模块在本次编译文件表里的起始偏移。linc 的 `interaction_check` 与 `main.lx` 入口不同，`packages/linc/view.lx` 被拼进 `SourceMap` 的基址不同；先跑的入口把带 Lift 标记的全局 span 写进缓存，后跑入口命中同一模块键，就把 Lift 套到错位偏移的普通表达式上（同理 `let_types`/诊断也串位）。DSL 合成 span 稳定化只解决了 span 编号碰撞，没有解决全局基址漂移。
-   - 修复：`fcache` 模块键加入 `unit-base:{m.span.start}`、根项键加入 `root-item-base:{item_span.start}`，版本升到 `lx-frontend-unit-v6` / `lx-frontend-root-v7`，只有文件表布局一致时才复用带全局 span 的缓存。
-   - 验证：隔离 `LX_CACHE_ROOT`，先跑 `lx run packages/linc/examples/interaction_check/main.lx`（写缓存），再编译 `packages/linc/main.lx --emit-c`；生成的 `view__workspace_height` 不再出现 `Option` 包裹，`editor_pos_at_in` 保持正常返回类型。
+6. **linc 的 `Option__f32` 错位还有第二层根因：DSL 合成 span 仍依赖全局偏移**
+   - 现象：CI Ubuntu shard3 跑 `linc` 测试套件（libtest 多线程共享同一 `LX_CACHE_ROOT`）时，`interaction_check` 触发编译 `u_linc__view.c` 报大量 `Option__f32`/`Option__usize` 赋给标量、可选参数错位；同轮 `lsp` 用例还多出 `diagnostics=2`。隔离清缓存单跑 `linc` 19 用例通过。
+   - 根因：`fcache::UnitCache` 的 span 本来会经 `Enc::span` → `SourceMap::cache_span` 转成「文件路径 + 文件内局部偏移」，再在命中时 `restore_span`；但 DSL 的 `build_call` 合成 span 是 `usize::MAX/2 + (跨入口全局 span.start % M) * 4096 + n`，**不在任何源文件 chunk 内**，`cache_span` 只能原样存裸数值（path 为空）。linc 的 `interaction_check` 与 `main.lx` 入口不同，`view.lx` 在 `SourceMap` 里的全局起址不同，同一 DSL 调用的合成 span 数值也随之变化；A 入口写进缓存的 lowered（含 `Lift`）键在 B 入口命中后套到 B 入口中**数值相同但其实是另一个调用**的表达式上，表现为 `Option__f32`/`Option__usize` 乱包、`let_types`/诊断串位。
+   - 错误尝试：先给 `fcache` 模块键/根项键加入模块全局基址（`unit-base`/`root-item-base`）规避命中，linc 恢复但 `frontend_cache` 四个粒度断言全红——改根文件函数体会让后面所有模块基址变化、全部缓存 miss，等于废掉按模块失效。已回退。
+   - 修复：`dsl::expand` 接收当前 `SourceMap`（`expand_with_scopes` 传 map、`pcache::parse_cfg` 走新增的 `expand_with_cfg_map`）；`build_call` 的合成 span 改用 `sm.cache_span(span)` 得到的「文件路径 + 文件内局部偏移」做 FNV 哈希作基址，再加同位置调用序号。这样合成 span 跨入口/文件表顺序稳定，`fcache` 仍按路径+局部偏移复用；版本仍升到 `lx-frontend-unit-v6` / `lx-frontend-root-v7` 使旧缓存失效。`fcache` 的模块/根项键不放基址。
+   - 验证：隔离 `LX_CACHE_ROOT`，先 `lx run packages/linc/examples/interaction_check/main.lx`（写缓存），再 `lx build --emit-c packages/linc/main.lx`；成功且生成 C 的 `lx_view__workspace_height` 保持普通 `float` 运算，无 `Option__f32` 错位。`cargo test -p lx --test frontend_cache` 8 passed（按模块失效粒度恢复）。
 
 ## 验证
 
@@ -46,7 +47,7 @@
 
 ## 后续可复用清单
 
-- 把带**全局 span** 的前端缓存值按「模块键」复用时，键必须覆盖该模块在 `SourceMap` 中的起始基址（或把缓存 span 统一重映射成文件内相对偏移）；否则不同入口/文件表顺序共享缓存时，span 会静默套到别的表达式上。多线程测试共享默认缓存目录最容易偶发暴露。
+- 前端缓存里任何会被跨入口复用的 span 键（包括 DSL/derive 合成的占位 span）都必须只由「文件路径 + 文件内偏移」决定；落在源文件区间之外的合成 span 不会被 `cache_span` 重映射，会在不同文件表顺序下漂移并串位。不要用「把全局基址塞进缓存键」规避，那会把按模块失效退化成全量失效（`frontend_cache` 测试会抓到）。
 - DSL 生成 AST 的占位 span 必须**只依赖源码位置/结构**，不能依赖全程序展开顺序的全局计数器；否则任何按 span 做键的缓存（sema 前端单元缓存、DSL 命名归一表）都会跨入口/跨 core 子集串位。
 - 并发等待注册「先检查条件、后注册 fd 等待」必须在保护条件的同一把锁内完成，或者在注册后重新校验条件；否则状态变更方在窗口内发出的 wake 会丢失。同时要检查 **`w == NULL` 的阻塞式路径**：`spawn` 任务体是阻塞 poll，没有 waker 可注册，共享 fd 上必须「复查状态 + 有界 poll」双保险，不能无限睡在同一 fd。
 - 不要把 `lx_fdw_register` 挪进业务锁（如 `lx_h2_mtx`）里：fdw 锁与业务锁交叉会死锁，所有用例挂死。
