@@ -158,7 +158,8 @@ fn bench_standalone_returns_stats_and_reports() {
 
 #[test]
 fn bench_report_jsonl_rows_and_fields() {
-    let path = "/tmp/lx_core_bench_report.jsonl"
+    let tmp = env("TMPDIR") or { env("TEMP") or "/tmp" }
+    let path = tmp + "/lx_core_bench_report.jsonl"
     let _ = write_file(path, "") or { let _ = e; -1i64 }
     set_env("LX_BENCH_REPORT", path)
     set_env("LX_BENCH_ALLOCS", "")
@@ -198,7 +199,8 @@ fn bench_report_jsonl_rows_and_fields() {
 
 #[test]
 fn bench_allocs_counts_iteration_allocations() {
-    let path = "/tmp/lx_core_bench_allocs.jsonl"
+    let tmp = env("TMPDIR") or { env("TEMP") or "/tmp" }
+    let path = tmp + "/lx_core_bench_allocs.jsonl"
     let _ = write_file(path, "") or { let _ = e; -1i64 }
     set_env("LX_BENCH_REPORT", path)
     set_env("LX_BENCH_ALLOCS", "1")
