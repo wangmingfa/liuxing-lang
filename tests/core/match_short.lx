@@ -132,7 +132,8 @@ fn main() {
         println("no")
     }
     println(guarded(Kind::Row) * 1 + 0)
-    match None {
+    let maybe_absent: i32? = None
+    match maybe_absent {
         Some(_) => println("有值")
         None => println("空")
     }

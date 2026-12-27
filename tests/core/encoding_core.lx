@@ -86,12 +86,12 @@ fn main() {
 
     // ---- URL：RFC 3986 percent-encoding ----
     println(url_encode("AZaz09-_.~"))                    // AZaz09-_.~
-    println(url_encode("a b/cd=e&f"))                   // a%20b%2Fc%3Fd%3De%26f
+    println(url_encode("a b/c?d=e&f"))                   // a%20b%2Fc%3Fd%3De%26f
     println(url_encode("流"))                            // %E6%B5%81
-    println(url_decode("a%20b%2Fc%3Fd%3De%26f") or { let _ = e; "bad" }) // a b/cd=e&f
+    println(url_decode("a%20b%2Fc%3Fd%3De%26f") or { let _ = e; "bad" }) // a b/c?d=e&f
     println(url_decode("%E6%B5%81") or { let _ = e; "bad" })    // 流
     println(url_decode("a+b") or { let _ = e; "bad" })          // a+b
-    let tricky = "a b/流x=1&y=2~-_."
+    let tricky = "a b/流?x=1&y=2~-_."
     let enc = url_encode(tricky)
     println((url_decode(enc) or { let _ = e; "bad" }) == tricky)  // true
     println((url_decode_bytes("%FF%00") or { let _ = e; no_bytes() }).len()) // 2

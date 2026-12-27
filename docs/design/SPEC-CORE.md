@@ -918,7 +918,7 @@ let cfg = read_config(p) or {
 2. **绑定**：可恢复错误表达式的兜底块隐式绑定 `e: E`（错误载荷）；可选值 `T?` 不绑定（`None` 没有载荷，块里写 `e` 报 `LX0206` 未定义名字）。兜底块未使用 `e` 时给 `W0130`，可直接用裸表达式（`or 0`）。
 3. **实现**：sema 与 codegen 各自把 `OrElse` 展开成等价 `match` 再走既有路径——`match` 的代码生成一行未改，`or` 不是新控制流：
 
-```lx
+```text
 match read_config(p) {
     Ok(v) => v,
     Err(e) => { println("读配置失败：" + e); Config::default() },

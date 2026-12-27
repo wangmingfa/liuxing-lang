@@ -1,6 +1,3 @@
-fn is_err<T>(r: T?): bool { r.is_none() }
-fn is_ok<T>(r: T?): bool { r.is_some() }
-
 // tests/core/fileio_core.lx：core::file 文件 I/O 扩展回归。
 //
 // 覆盖 create_dir(_all)/remove_dir/remove_file/rename/copy/metadata/

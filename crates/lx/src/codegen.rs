@@ -50137,6 +50137,18 @@ mod tests {
         generate(&prog)
     }
 
+    /// 走完整前端（sema + `raise` 降级）再生成 C，供 `T raise E` 表面语法的内部 ABI 用例使用。
+    fn gen_lowered_c(src: &str) -> (String, Vec<Diag>) {
+        let mut diags = Vec::new();
+        let toks = lex(src, &mut diags);
+        let prog = parse_program(&toks, &mut diags);
+        assert!(diags.is_empty(), "语法错误：{diags:?}");
+        let (prog, mut sema_diags) = crate::sema::check_and_lower(&prog);
+        let (c, gen_diags) = generate(&prog);
+        sema_diags.extend(gen_diags);
+        (c, sema_diags)
+    }
+
     /// Windows 的 `_errno()` 返回 `int*`（MinGW/MSVC 同），必须解引用后再转 i32：
     /// 直接 `(int32_t)_errno()` 既把地址截断当 errno 返回（语义错），
     /// 又在 MinGW 上触发 `-Wpointer-to-int-cast`（CI 单元测试把 warning 当失败）。
@@ -52288,11 +52300,8 @@ async fn slow(): i32 {
     1
 }
 async fn use_it(): i32 {
-    let r = with_timeout(deadline_in(10.ms), slow()).await
-    match r {
-        Result::Ok(v) => v,
-        Result::Err(t) => -1,
-    }
+    let r = with_timeout(deadline_in(10.ms), slow()).await or { let _ = e; -1 }
+    r
 }
 fn main() {
     task_group {
@@ -52301,7 +52310,7 @@ fn main() {
     }
 }
 "#;
-        let (c, d) = gen_c(src);
+        let (c, d) = gen_lowered_c(src);
         assert!(d.is_empty(), "实际：{d:?}");
         // 内建单变体类型 + 自己实例化（否则 Result 的 typedef 缺少依赖）
         assert!(
@@ -53838,14 +53847,13 @@ fn main() {
 
     #[test]
     fn try_operator_runs_defer_before_propagating() {
-        let (c, d) = gen_c(
-            "fn inner(): Result<i32, str> { Result::Err(\"bad\") }\n\
-             fn f(): Result<i32, str> {\n\
+        let (c, d) = gen_lowered_c(
+            "fn inner() raise str { raise \"bad\" }\n\
+             fn f() raise str {\n\
                  defer println(\"try-cleanup\")\n\
-                 let x = inner()?\n\
-                 Result::Ok(x)\n\
+                 let x = inner()\n\
              }\n\
-             fn main() { println(f().is_ok()) }",
+             fn main() { let _ = f() or { let _ = e; () }; println(1) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         // 只看 f 的函数体，别的函数里也有 `return ((Result`
@@ -54674,21 +54682,20 @@ fn main() {{}}"
 
     #[test]
     fn try_propagation_drops_initialized_locals_in_reverse() {
-        let (c, d) = gen_c(&format!(
-            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
-             fn f(): Result<i32, str> {{\n\
+        let (c, d) = gen_lowered_c(&format!(
+            "{DROP_SRC}fn g() raise str {{ raise \"x\" }}\n\
+             fn f() raise str {{\n\
                  let a = L {{ n: 1 }}\n\
                  let b = L {{ n: 2 }}\n\
-                 let v = g()?\n\
-                 Result::Ok(v)\n\
+                 let v = g()\n\
              }}\n\
-             fn main() {{ println(1) }}"
+             fn main() {{ let _ = f() or {{ let _ = e; () }}; println(1) }}"
         ));
         assert!(d.is_empty(), "实际：{d:?}");
         // §4.2：`?` 同样是出口，必须先释放已初始化的局部量（b 先于 a），再交出 Err
         let line = c
             .lines()
-            .find(|l| l.contains("_try") && l.contains("return"))
+            .find(|l| l.contains("lx_g()") && l.contains("return"))
             .expect("应生成 `?` 的提前返回分支");
         let b_at = line
             .find("lx_drop_L(&v_b")
@@ -54981,19 +54988,18 @@ fn main() {{}}"
     fn try_inside_loop_uses_function_return_type() {
         // 循环体的 `ret` 会被置成 Unit（块不产出值），但 `?` 的出口是所在函数，
         // 必须按 `fn_ret` 判断能否用 `?`（§4.2）
-        let (c, d) = gen_c(&format!(
-            "{DROP_SRC}fn g(): Result<i32, str> {{ Result::Err(\"x\") }}\n\
-             fn f(): Result<i32, str> {{\n\
+        let (c, d) = gen_lowered_c(&format!(
+            "{DROP_SRC}fn g() raise str {{ raise \"x\" }}\n\
+             fn f() raise str {{\n\
                  let a = L {{ n: 1 }}\n\
                  let mut i = 0\n\
                  while i < 1 {{\n\
                      let b = L {{ n: 2 }}\n\
-                     let v = g()?\n\
+                     let v = g()\n\
                      i += 1\n\
                  }}\n\
-                 Result::Ok(0)\n\
              }}\n\
-             fn main() {{ println(1) }}"
+             fn main() {{ let _ = f() or {{ let _ = e; () }}; println(1) }}"
         ));
         assert!(
             !d.iter().any(|x| x.code == "LX0250"),
@@ -55003,7 +55009,7 @@ fn main() {{}}"
         // 由正常出口释放
         let line = c
             .lines()
-            .find(|l| l.contains("_try") && l.contains("return"))
+            .find(|l| l.contains("lx_g()") && l.contains("return"))
             .expect("应生成 `?` 的提前返回分支");
         assert!(line.contains("lx_drop_L(&v_b"), "`?` 分支应释放 b：{line}");
         assert!(line.contains("lx_drop_L(&v_a"), "`?` 分支应释放 a：{line}");
@@ -55151,13 +55157,11 @@ fn main() {{}}"
     #[test]
     fn unit_payload_result_uses_placeholder_field() {
         // §6.1 的 `close` 返回 `Result<(), CloseError>`：C 里没有 `void` 字段/变量
-        let (c, d) = gen_c(
-            "fn f(): Result<(), str> { Result::Ok(()) }\n\
+        let (c, d) = gen_lowered_c(
+            "fn f() raise str { }\n\
              fn main() {\n\
-                 match f() {\n\
-                     Result::Ok(_) => println(1),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
+                 let _ = f() or { let _ = e; () }\n\
+                 println(1)\n\
              }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
@@ -55172,13 +55176,12 @@ fn main() {{}}"
 
     #[test]
     fn unit_question_does_not_yield_void_expression() {
-        let (c, d) = gen_c(
-            "fn f(): Result<(), str> { Result::Ok(()) }\n\
-             fn g(): Result<(), str> {\n\
-                 f()?\n\
-                 Result::Ok(())\n\
+        let (c, d) = gen_lowered_c(
+            "fn f() raise str { }\n\
+             fn g() raise str {\n\
+                 f()\n\
              }\n\
-             fn main() { match g() { Result::Ok(_) => println(1), Result::Err(e) => println(e) } }",
+             fn main() { let _ = g() or { let _ = e; () }; println(1) }",
         );
         assert!(d.is_empty(), "实际：{d:?}");
         // `?` 的成功值取占位 0，不生成 `void` 表达式
@@ -55391,11 +55394,10 @@ fn main() {{}}"
     fn defer_close_records_failure_with_int_payload() {
         // §6.5：`defer x.close()` 脱糖成「失败写进清理报告」，
         // 而不是把返回值直接丢掉
-        let (c, d) = gen_c(
+        let (c, d) = gen_lowered_c(
             "struct Conn { fd: i32 }\n\
-             impl Conn { fn close(): Result<(), i32> {\n\
-                 if self.fd < 0 { return Result::Err(-7) }\n\
-                 Result::Ok(())\n\
+             impl Conn { fn close(&mut self) raise i32 {\n\
+                 if self.fd < 0 { raise -7 }\n\
              } }\n\
              fn main() { let mut c = Conn { fd: 1 }; defer c.close() }",
         );
@@ -55418,11 +55420,11 @@ fn main() {{}}"
     #[test]
     fn defer_close_takes_code_field_from_struct_payload() {
         // §9.2 的 `code: i32`：`CloseError { code, retryable }` 取 `code`
-        let (c, d) = gen_c(
+        let (c, d) = gen_lowered_c(
             "struct CloseError { code: i32, retryable: bool }\n\
              struct Conn { fd: i32 }\n\
-             impl Conn { fn close(): Result<(), CloseError> {\n\
-                 Result::Err(CloseError { code: -2, retryable: true })\n\
+             impl Conn { fn close(&mut self) raise CloseError {\n\
+                 raise CloseError { code: -2, retryable: true }\n\
              } }\n\
              fn main() { let mut c = Conn { fd: 1 }; defer c.close() }",
         );

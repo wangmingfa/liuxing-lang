@@ -59,11 +59,6 @@ pub fn parse_program_with_scopes_and_prefixes(
 /// `Branch::Ok`（`::` 之后的 Ok/Err 是变体名，不拦）；编译器 lower 生成的内部
 /// `Result` 走 AST 构造、不再经过 parser，因此不受影响。
 fn reject_retired_result_surface(toks: &[Token], diags: &mut Vec<Diag>) {
-    // 旧 Result 内部 ABI 单元测试仍需要解析历史片段；生产二进制（含集成测试
-    // 启动的 lx）与 CLI 一律硬切。外部回归见 crates/lx/tests/raise_surface.rs。
-    if cfg!(test) {
-        return;
-    }
     let mut after_colon2 = false;
     let mut prev_sig: Option<&Tok> = None;
     let mut depth: i32 = 0;

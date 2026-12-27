@@ -125,16 +125,11 @@ use core::json::parse;
 use core::json::stringify;
 
 fn main() {
-    let doc = parse("{\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}")
-    match doc {
-        Result::Ok(v) => {
-            println(stringify(&v))
-            match v.get("name") {
-                Some(name) => println(stringify(name)),
-                None => println("missing"),
-            }
-        },
-        Result::Err(e) => println(e.describe()),
+    let doc = parse("{\"name\":\"lx\",\"tags\":[\"lang\",\"json\"]}") or { println(e.describe()); return }
+    println(stringify(&doc))
+    match doc.get("name") {
+        Some(name) => println(stringify(name)),
+        None => println("missing"),
     }
 }
 ```

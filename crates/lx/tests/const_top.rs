@@ -92,10 +92,7 @@ fn const_top_inlines_by_value() {
         c.contains("((lx_str){") || c.contains("lx_str_lit"),
         "字符串常量没有内联：{c}"
     );
-    assert!(
-        c.contains("INT32_C(7)") || c.contains("(7)"),
-        "没有看到内联的常量值"
-    );
+    assert!(c.contains(".f0 = 7"), "没有看到内联的常量值");
 }
 
 /// 求不出的初值必须在 `lx check` 就报错，而不是拖到 cc 才炸。
