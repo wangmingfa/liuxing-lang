@@ -147,10 +147,10 @@ pub fn pframe_push(frame: &mut PFrame, bytes: &[u8]) {
 }
 
 /// 从帧缓存取出一个完整 JSON 文本；半包 Ok(None)，非法头/超长 Err。
-pub fn pframe_take(frame: &mut PFrame): Result<str?, str> {
+pub fn pframe_take(frame: &mut PFrame): str? raise str {
     let n = frame.buf.len()
     if n < 4usize {
-        return Result::Ok(None)
+        return None
     }
     let mut he = -1i64
     let mut i = 0usize
@@ -162,7 +162,7 @@ pub fn pframe_take(frame: &mut PFrame): Result<str?, str> {
         i = i + 1usize
     }
     if he < 0i64 {
-        return Result::Ok(None)
+        return None
     }
     let hend = he as usize
     let header = p_decode_utf8(&frame.buf[0..hend])
@@ -178,21 +178,21 @@ pub fn pframe_take(frame: &mut PFrame): Result<str?, str> {
                         clen = p_parse_ascii(&pair.1)
                     }
                 },
-                None => { return Result::Err("plugin framing: bad header") },
+                None => { raise "plugin framing: bad header" },
             }
         }
         li = li + 1usize
     }
     if clen < 0i64 {
-        return Result::Err("plugin framing: missing Content-Length")
+        raise "plugin framing: missing Content-Length"
     }
     if clen > 16777216i64 {
-        return Result::Err("plugin framing: message too large")
+        raise "plugin framing: message too large"
     }
     let body_start = hend + 4usize
     let body_len = clen as usize
     if n < body_start + body_len {
-        return Result::Ok(None)
+        return None
     }
     let body = p_decode_utf8(&frame.buf[body_start..body_start + body_len])
     let mut rest: Vec<u8> = Vec::new()
@@ -202,7 +202,7 @@ pub fn pframe_take(frame: &mut PFrame): Result<str?, str> {
         ri = ri + 1usize
     }
     frame.buf = rest
-    return Result::Ok(Some(body))
+    return Some(body)
 }
 
 pub struct PluginInstance {
@@ -315,15 +315,11 @@ pub fn plugin_send_frame(inst: &mut PluginInstance, json_text: str): bool {
     return plugin_write_raw(&mut * inst, header + json_text)
 }
 
-pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<str?, str> {
+pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): str? raise str {
     // 先看是否已有完整消息
-    match pframe_take(&mut inst.frame) {
-        Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
-        Result::Err(e) => { return Result::Err(e) },
-        Result::Ok(None) => {},
-    }
+    match pframe_take(&mut inst.frame) or { { raise e } } { Some(m) => { return Some(m) }, None => {} }
     if inst.proc == null || !inst.alive {
-        return Result::Ok(None)
+        return None
     }
     let mut buf: Vec<u8> = Vec::filled(8192usize, 0u8)
     let mut first = true
@@ -336,11 +332,7 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<str?
         if n > 0i64 {
             let k = n as usize
             pframe_push(&mut inst.frame, &buf[0..k])
-            match pframe_take(&mut inst.frame) {
-                Result::Ok(Some(m)) => { return Result::Ok(Some(m)) },
-                Result::Err(e) => { return Result::Err(e) },
-                Result::Ok(None) => { continue },
-            }
+            match pframe_take(&mut inst.frame) or { { raise e } } { Some(m) => { return Some(m) }, None => { continue } }
         }
         if n < 0i64 {
             inst.alive = false
@@ -348,11 +340,11 @@ pub fn plugin_read_message(inst: &mut PluginInstance, wait_ms: i32): Result<str?
             inst.last_error = "plugin process exited"
             let _ = proc_close(inst.proc)
             inst.proc = null
-            return Result::Ok(None)
+            return None
         }
         break
     }
-    return Result::Ok(None);
+    return None;
 }
 
 pub fn plugin_spawn_instance(inst: &mut PluginInstance): bool {
@@ -410,8 +402,9 @@ pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
     } else {
         root + "/.linc/plugins"
     }
-    match core::file::list_dir(local) {
-        Result::Ok(entries) => {
+    let entries_opt: Vec<core::file::DirEntry>? = core::file::list_dir(local) or { let _ = e; None }
+    match entries_opt {
+        Some(entries) => {
             let mut i = 0usize
             while i < entries.len() {
                 if entries[i].is_dir {
@@ -419,13 +412,14 @@ pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
                 }
                 i = i + 1usize
             }
-        },
-        Result::Err(_) => {},
+        }
+        None => {}
     }
     if home.len() > 0 {
         let user = home + "/.linc/plugins"
-        match core::file::list_dir(user) {
-            Result::Ok(entries) => {
+        let entries_opt: Vec<core::file::DirEntry>? = core::file::list_dir(user) or { let _ = e; None }
+        match entries_opt {
+            Some(entries) => {
                 let mut i = 0usize
                 while i < entries.len() {
                     if entries[i].is_dir {
@@ -433,8 +427,8 @@ pub fn plugin_discover_paths(root: str, home: str): Vec<str> {
                     }
                     i = i + 1usize
                 }
-            },
-            Result::Err(_) => {},
+            }
+            None => {}
         }
     }
     return out

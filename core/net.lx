@@ -19,41 +19,30 @@ pub struct TcpStream {
 
 impl TcpStream {
     // 连接 host:port；支持域名解析（失败返回 Err，消息含原因）
-    fn connect(host: str, port: i32): Result<TcpStream, str> {
-        let fd = net_connect_fd(host, port)?
-        Result::Ok(TcpStream { fd: fd, tls: 0, closed: false })
+    fn connect(host: str, port: i32): TcpStream raise str {
+        let fd = net_connect_fd(host, port)
+        TcpStream { fd: fd, tls: 0, closed: false }
     }
 
     // 连接并立即完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
-    fn connect_tls(host: str, port: i32): Result<TcpStream, str> {
-        let mut s = TcpStream::connect(host, port)?
-        let r = s.start_tls(host)
-        if r.is_err() {
-            let e = r.err().unwrap_or("TLS 握手失败")
-            let _ = s.close()
-            return Result::Err(e)
-        }
+    fn connect_tls(host: str, port: i32): TcpStream raise str {
+        let mut s = TcpStream::connect(host, port)
+        let _ = s.start_tls(host) or { let _ = s.close(); raise e }
         let pair = s.into_pooled()
         let fd = pair.0
         let tls = pair.1
-        Result::Ok(TcpStream { fd: fd, tls: tls, closed: false })
+        TcpStream { fd: fd, tls: tls, closed: false }
     }
 
     // 连接并立即完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
-    fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): Result<TcpStream, str> {
-        let mut s = TcpStream::connect(host, port)?
-        let r = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file)
-        if r.is_err() {
-            let e = r.err().unwrap_or("TLS 握手失败")
-            let _ = s.close()
-            return Result::Err(e)
-        }
-        let h = r.ok().unwrap_or(0)
+    fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): TcpStream raise str {
+        let mut s = TcpStream::connect(host, port)
+        let h = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file) or { let _ = s.close(); raise e }
         s.tls = h
         let pair = s.into_pooled()
         let fd = pair.0
         let tls = pair.1
-        Result::Ok(TcpStream { fd: fd, tls: tls, closed: false })
+        TcpStream { fd: fd, tls: tls, closed: false }
     }
 
     // 空占位流（已关闭、无 fd；仅用于先声明后赋值的场景）
@@ -77,40 +66,40 @@ impl TcpStream {
     }
 
     // 在已连接（或已 accept）的流上升级 TLS；失败保持原流可继续使用
-    fn start_tls(&mut self, host: str): Result<(), str> {
+    fn start_tls(&mut self, host: str) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("TcpStream: 已启用 TLS")
+            raise "TcpStream: 已启用 TLS"
         }
         let r = net_tls_start_fd(self.fd, host)
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 在已连接流上升级 mTLS；失败保持原流可继续使用
-    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("TcpStream: 已启用 TLS")
+            raise "TcpStream: 已启用 TLS"
         }
         let r = net_tls_start_fd_with(self.fd, host, config.cert_file, config.key_file)
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
-    fn tls_peer_subject(&self): Result<str, str> {
+    fn tls_peer_subject(&self): str raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         if self.tls == 0 {
-            return Result::Err("TcpStream: 未启用 TLS")
+            raise "TcpStream: 未启用 TLS"
         }
         net_tls_peer_subject(self.tls)
     }
@@ -124,17 +113,17 @@ impl TcpStream {
     }
 
     // 本地端口（已连接的客户端或服务端 accept 的连接）
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 发送全部字节（循环写到写完；超时/断开返回 Err）
-    fn send(&mut self, data: &[u8]): Result<(), str> {
+    fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         if self.tls != 0 {
             return net_tls_send_fd(self.tls, data)
@@ -143,9 +132,9 @@ impl TcpStream {
     }
 
     // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
-    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         if self.tls != 0 {
             return net_tls_recv_fd(self.tls, max as i64)
@@ -154,26 +143,26 @@ impl TcpStream {
     }
 
     // 关闭写方向（协议级半关闭）；对端读到 EOF
-    fn shutdown(&mut self): Result<(), str> {
+    fn shutdown(&mut self) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         let _ = net_tls_shutdown_fd(self.tls)
         net_shutdown_fd(self.fd)
     }
 
     // 设置读/写超时（毫秒；0 表示不设超时）
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 开关 Nagle 算法（TCP_NODELAY）：true 关闭 Nagle，小包立即发出
-    fn set_nodelay(&mut self, enable: bool): Result<(), str> {
+    fn set_nodelay(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -183,9 +172,9 @@ impl TcpStream {
     }
 
     // 开关 TCP 保活探测（SO_KEEPALIVE）：空闲连接由系统探测对端是否存活
-    fn set_keepalive(&mut self, enable: bool): Result<(), str> {
+    fn set_keepalive(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -195,17 +184,17 @@ impl TcpStream {
     }
 
     // 对端端口（已连接的客户端流或服务端 accept 的连接）
-    fn peer_port(&self): Result<i32, str> {
+    fn peer_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("TcpStream: 已关闭")
+            raise "TcpStream: 已关闭"
         }
         net_peer_port_fd(self.fd)
     }
 
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -222,11 +211,11 @@ impl TcpStream {
         if self.closed {
             return
         }
-        let _ = net_tls_close_fd(self.tls)
+        let _ = net_tls_close_fd(self.tls) or ()
         self.tls = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -238,42 +227,42 @@ pub struct TcpListener {
 impl TcpListener {
     // 绑定 host:port 并开始监听；port 为 0 时由系统分配临时端口，
     // 随后用 `local_port()` 读取实际端口。
-    fn bind(host: str, port: i32): Result<TcpListener, str> {
-        let fd = net_listen_fd(host, port)?
-        Result::Ok(TcpListener { fd: fd, closed: false })
+    fn bind(host: str, port: i32): TcpListener raise str {
+        let fd = net_listen_fd(host, port)
+        TcpListener { fd: fd, closed: false }
     }
 
     // 阻塞等待一个新连接；返回的 TcpStream 需要显式 close（或 defer）
-    fn accept(&mut self): Result<TcpStream, str> {
+    fn accept(&mut self): TcpStream raise str {
         if self.closed {
-            return Result::Err("TcpListener: 已关闭")
+            raise "TcpListener: 已关闭"
         }
-        let fd = net_accept_fd(self.fd)?
+        let fd = net_accept_fd(self.fd)
         let s = TcpStream { fd: fd, tls: 0, closed: false }
-        Result::Ok(s)
+        s
     }
 
     // 实际绑定的本地端口（bind 时传 0 后用于读取临时端口）
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("TcpListener: 已关闭")
+            raise "TcpListener: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 设置 accept 等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
     // 监听器不受影响，之后可继续 accept。
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("TcpListener: 已关闭")
+            raise "TcpListener: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         net_close_fd(self.fd)
@@ -288,7 +277,7 @@ impl TcpListener {
         if self.closed {
             return
         }
-        let _ = net_close_fd(self.fd)
+        let _ = net_close_fd(self.fd) or ()
     }
 }
 
@@ -303,34 +292,34 @@ pub struct AsyncTcpListener {
 impl AsyncTcpListener {
     // 绑定 host:port 并监听；port 为 0 时由系统分配临时端口。
     // 地址解析沿用同步 bind 路径（IP 字面量无 DNS 延迟）。
-    async fn bind(host: str, port: i32): Result<AsyncTcpListener, str> {
+    async fn bind(host: str, port: i32): AsyncTcpListener raise str {
         let r = net_listen_fd(host, port)
-        let fd = r?
-        Result::Ok(AsyncTcpListener { fd: fd, closed: false })
+        let fd = r
+        AsyncTcpListener { fd: fd, closed: false }
     }
 
     // 异步等待一个新连接；返回的 AsyncTcpStream 需要 quiesce + close（或 defer close）。
-    async fn accept(&mut self): Result<AsyncTcpStream, str> {
+    async fn accept(&mut self): AsyncTcpStream raise str {
         if self.closed {
-            return Result::Err("AsyncTcpListener: 已关闭")
+            raise "AsyncTcpListener: 已关闭"
         }
         let r = net_async_accept(self.fd).await
-        let fd = r?
-        Result::Ok(AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false })
+        let fd = r
+        AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false }
     }
 
     // 实际绑定的本地端口（bind 传 0 后读取临时端口）
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("AsyncTcpListener: 已关闭")
+            raise "AsyncTcpListener: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 幂等关闭：已关闭直接 Ok；成功后标记 closed，drop 不再重复关闭
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         self.closed = true
@@ -347,7 +336,7 @@ impl AsyncTcpListener {
         if self.closed {
             return
         }
-        let _ = net_close_fd(self.fd)
+        let _ = net_close_fd(self.fd) or ()
     }
 }
 
@@ -363,83 +352,75 @@ pub struct AsyncTcpStream {
 
 impl AsyncTcpStream {
     // 异步连接 host:port；连接建立由运行时非阻塞 connect + 可写等待完成
-    async fn connect(host: str, port: i32): Result<AsyncTcpStream, str> {
+    async fn connect(host: str, port: i32): AsyncTcpStream raise str {
         let r = net_async_connect(host, port).await
-        let fd = r?
-        Result::Ok(AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false })
+        let fd = r
+        AsyncTcpStream { fd: fd, tls: 0, closed: false, quiesced: false }
     }
 
     // 异步连接并完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
-    async fn connect_tls(host: str, port: i32): Result<AsyncTcpStream, str> {
+    async fn connect_tls(host: str, port: i32): AsyncTcpStream raise str {
         let r = net_async_connect(host, port).await
-        let fd = r?
-        let tr = net_async_tls_connect(fd, host, true).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = r
+        let h: i64 = net_async_tls_connect(fd, host, true).await or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
     // 异步连接并完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
-    async fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): Result<AsyncTcpStream, str> {
+    async fn connect_tls_with(host: str, port: i32, config: &TlsClientConfig): AsyncTcpStream raise str {
         let r = net_async_connect(host, port).await
-        let fd = r?
-        let tr = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = r
+        let h: i64 = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
     // 在已连接的异步流上升级 TLS
-    async fn start_tls(&mut self, host: str): Result<(), str> {
+    async fn start_tls(&mut self, host: str) raise str {
         let r = self.start_tls_if(host, true).await
         r
     }
 
     // 按开关决定是否升级 TLS（enable=false 直接 Ok，供 HTTP 层复用）
-    async fn start_tls_if(&mut self, host: str, enable: bool): Result<(), str> {
+    async fn start_tls_if(&mut self, host: str, enable: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncTcpStream: 已启用 TLS")
+            raise "AsyncTcpStream: 已启用 TLS"
         }
         let r = net_async_tls_connect(self.fd, host, enable).await
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 在已连接的异步流上升级 mTLS
-    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig) raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncTcpStream: 已启用 TLS")
+            raise "AsyncTcpStream: 已启用 TLS"
         }
         let r = net_async_tls_connect_with(self.fd, host, true, config.cert_file, config.key_file).await
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
-    fn tls_peer_subject(&self): Result<str, str> {
+    fn tls_peer_subject(&self): str raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         if self.tls == 0 {
-            return Result::Err("AsyncTcpStream: 未启用 TLS")
+            raise "AsyncTcpStream: 未启用 TLS"
         }
         net_tls_peer_subject(self.tls)
     }
@@ -473,19 +454,19 @@ impl AsyncTcpStream {
         return (fd, tls)
     }
 
-    async fn send(&mut self, data: &[u8]): Result<(), str> {
+    async fn send(&mut self, data: &[u8]) raise str {
         let r = net_async_send_all(self.fd, self.tls, data).await
         r
     }
 
     // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
-    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    async fn recv(&mut self, max: usize): Vec<u8> raise str {
         let r = net_async_recv(self.fd, self.tls, max as i64).await
         r
     }
 
     // 读到包含 needle 为止（返回值含 needle 及可能多读到的后续字节）；上限 max 字节
-    async fn recv_until(&mut self, needle: str, max: i64): Result<Vec<u8>, str> {
+    async fn recv_until(&mut self, needle: str, max: i64): Vec<u8> raise str {
         let r = net_async_recv_until(self.fd, self.tls, needle, max).await
         r
     }
@@ -494,7 +475,7 @@ impl AsyncTcpStream {
     // content_length >= 0 读满该长度即返回（提前 EOF 时返回已读部分，由调用方判错）；
     // content_length 为 -1 读到 EOF，总字节超过 max 返回 Err；
     // content_length 为 -2 按 chunked 定界读到终止块（含 trailer）为止（见 recv_chunked）。
-    async fn recv_body(&mut self, prefix: &[u8], content_length: i64, max: i64): Result<Vec<u8>, str> {
+    async fn recv_body(&mut self, prefix: &[u8], content_length: i64, max: i64): Vec<u8> raise str {
         let r = net_async_recv_body(self.fd, self.tls, prefix, content_length, max).await
         r
     }
@@ -502,7 +483,7 @@ impl AsyncTcpStream {
     // 按 chunked 定界读到终止块（含 trailer）为止并拼接 prefix；返回含终止块与 trailer
     // 的原始字节（终止块之后的字节不丢，由调用方决定是否复用连接）；超 max 返回 Err，
     // 提前 EOF 时返回已读部分（由调用方判错）。走 recv_body 的 chunked 定界（-2）。
-    async fn recv_chunked(&mut self, prefix: &[u8], max: i64): Result<Vec<u8>, str> {
+    async fn recv_chunked(&mut self, prefix: &[u8], max: i64): Vec<u8> raise str {
         let r = net_async_recv_body(self.fd, self.tls, prefix, -2, max).await
         r
     }
@@ -510,31 +491,28 @@ impl AsyncTcpStream {
     // 协议级异步收尾：写方向半关闭并标记完成；显式状态短路——
     // 已 closed 返回 Err 且不改状态；已 quiesced 返回 Ok 且不再打 syscall；
     // shutdown 失败不置 quiesced（可重试）。async 方法体保持单函数级降落垫。
-    async fn quiesce(&mut self): Result<(), str> {
+    async fn quiesce(&mut self) raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         if self.quiesced {
-            return Result::Ok(())
+            return ()
         }
         let _ = net_tls_shutdown_fd(self.tls)
-        let x = net_shutdown_fd(self.fd)
-        match x {
-            Result::Ok(_) => {
-                self.quiesced = true
-                Result::Ok(())
-            }
-            Result::Err(e) => Result::Err(e),
+        net_shutdown_fd(self.fd) or { raise e }
+        {
+            self.quiesced = true
+            ()
         }
     }
 
     // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         if !self.quiesced {
-            return Result::Err("AsyncTcpStream: 未完成 quiesce")
+            raise "AsyncTcpStream: 未完成 quiesce"
         }
         let fd = self.fd
         self.closed = true
@@ -544,14 +522,14 @@ impl AsyncTcpStream {
         net_close_fd(fd)
     }
 
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         net_local_port_fd(self.fd)
     }
 
     // 开关 Nagle 算法（同步设置，非阻塞 fd 上直接生效）
-    fn set_nodelay(&mut self, enable: bool): Result<(), str> {
+    fn set_nodelay(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -561,9 +539,9 @@ impl AsyncTcpStream {
     }
 
     // 对端端口（已连接的流）
-    fn peer_port(&self): Result<i32, str> {
+    fn peer_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("AsyncTcpStream: 已关闭")
+            raise "AsyncTcpStream: 已关闭"
         }
         net_peer_port_fd(self.fd)
     }
@@ -577,9 +555,9 @@ impl AsyncTcpStream {
         if self.closed {
             return
         }
-        let _ = net_tls_close_fd(self.tls)
+        let _ = net_tls_close_fd(self.tls) or ()
         self.tls = 0
-        let _ = net_close_fd(self.fd)
+        let _ = net_close_fd(self.fd) or ()
     }
 }
 
@@ -594,44 +572,44 @@ pub struct UdpSocket {
 }
 
 impl UdpSocket {
-    fn bind(host: str, port: i32): Result<UdpSocket, str> {
+    fn bind(host: str, port: i32): UdpSocket raise str {
         if port < 0 || port > 65535 {
-            return Result::Err("UdpSocket: 端口超出范围")
+            raise "UdpSocket: 端口超出范围"
         }
         let r = net_udp_bind_fd(host, port)
-        let fd = r?
-        Result::Ok(UdpSocket { fd: fd, closed: false, connected: false })
+        let fd = r
+        UdpSocket { fd: fd, closed: false, connected: false }
     }
 
-    fn connect(host: str, port: i32): Result<UdpSocket, str> {
+    fn connect(host: str, port: i32): UdpSocket raise str {
         if port <= 0 || port > 65535 {
-            return Result::Err("UdpSocket: 端口超出范围")
+            raise "UdpSocket: 端口超出范围"
         }
         let r = net_udp_connect_fd(host, port)
-        let fd = r?
-        Result::Ok(UdpSocket { fd: fd, closed: false, connected: true })
+        let fd = r
+        UdpSocket { fd: fd, closed: false, connected: true }
     }
 
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 设置读/写等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
     // socket 不受影响，之后仍可继续收发。
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 开关 UDP 广播（SO_BROADCAST）：true 允许发送广播地址数据报
-    fn set_broadcast(&mut self, enable: bool): Result<(), str> {
+    fn set_broadcast(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -641,25 +619,25 @@ impl UdpSocket {
     }
 
     // 加入 IPv4 组播组（IP_ADD_MEMBERSHIP）；interface 传空串表示 INADDR_ANY
-    fn join_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+    fn join_multicast_v4(&mut self, group: str, interface: str) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         net_udp_option_fd(self.fd, 2, 0, group, interface)
     }
 
     // 退出 IPv4 组播组（IP_DROP_MEMBERSHIP）
-    fn leave_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+    fn leave_multicast_v4(&mut self, group: str, interface: str) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         net_udp_option_fd(self.fd, 3, 0, group, interface)
     }
 
     // 开关 IPv4 组播回环（IP_MULTICAST_LOOP）
-    fn set_multicast_loop_v4(&mut self, enable: bool): Result<(), str> {
+    fn set_multicast_loop_v4(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -669,42 +647,42 @@ impl UdpSocket {
     }
 
     // 设置 IPv4 组播 TTL（IP_MULTICAST_TTL，0..255）
-    fn set_multicast_ttl_v4(&mut self, ttl: i32): Result<(), str> {
+    fn set_multicast_ttl_v4(&mut self, ttl: i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if ttl < 0 || ttl > 255 {
-            return Result::Err("UdpSocket: 组播 TTL 必须在 0..255")
+            raise "UdpSocket: 组播 TTL 必须在 0..255"
         }
         net_udp_option_fd(self.fd, 5, ttl as i64, "", "")
     }
 
     // 加入 IPv6 组播组（IPV6_JOIN_GROUP）；interface_index=0 表示默认接口
-    fn join_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+    fn join_multicast_v6(&mut self, group: str, interface_index: i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if interface_index < 0 {
-            return Result::Err("UdpSocket: 组播接口索引不能为负")
+            raise "UdpSocket: 组播接口索引不能为负"
         }
         net_udp_option_fd(self.fd, 6, interface_index as i64, group, "")
     }
 
     // 退出 IPv6 组播组（IPV6_LEAVE_GROUP）
-    fn leave_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+    fn leave_multicast_v6(&mut self, group: str, interface_index: i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if interface_index < 0 {
-            return Result::Err("UdpSocket: 组播接口索引不能为负")
+            raise "UdpSocket: 组播接口索引不能为负"
         }
         net_udp_option_fd(self.fd, 7, interface_index as i64, group, "")
     }
 
     // 开关 IPv6 组播回环（IPV6_MULTICAST_LOOP）
-    fn set_multicast_loop_v6(&mut self, enable: bool): Result<(), str> {
+    fn set_multicast_loop_v6(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -714,60 +692,60 @@ impl UdpSocket {
     }
 
     // 设置 IPv6 组播跳数上限（IPV6_MULTICAST_HOPS，0..255）
-    fn set_multicast_ttl_v6(&mut self, ttl: i32): Result<(), str> {
+    fn set_multicast_ttl_v6(&mut self, ttl: i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if ttl < 0 || ttl > 255 {
-            return Result::Err("UdpSocket: 组播 TTL 必须在 0..255")
+            raise "UdpSocket: 组播 TTL 必须在 0..255"
         }
         net_udp_option_fd(self.fd, 9, ttl as i64, "", "")
     }
 
     // 向已 connect 的对端发送一个数据报
-    fn send(&mut self, data: &[u8]): Result<(), str> {
+    fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UdpSocket: 未 connect")
+            raise "UdpSocket: 未 connect"
         }
         net_udp_send_fd(self.fd, data)
     }
 
-    fn send_to(&mut self, data: &[u8], host: str, port: i32): Result<(), str> {
+    fn send_to(&mut self, data: &[u8], host: str, port: i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if port <= 0 || port > 65535 {
-            return Result::Err("UdpSocket: 端口超出范围")
+            raise "UdpSocket: 端口超出范围"
         }
         net_udp_send_to_fd(self.fd, data, host, port)
     }
 
     // 在已 connect 的 socket 上接收一个数据报；max 为允许的最大字节数，
     // 数据报超过 max 时整包丢弃并返回 Err("UdpSocket: 数据报超过 max 字节")。
-    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UdpSocket: 未 connect")
+            raise "UdpSocket: 未 connect"
         }
         net_udp_recv_fd(self.fd, max as i64)
     }
 
     // 接收一个数据报并返回 (数据, 来源地址字符串, 来源端口)
-    fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str, i32), str> {
+    fn recv_from(&mut self, max: usize): (Vec<u8>, str, i32) raise str {
         if self.closed {
-            return Result::Err("UdpSocket: 已关闭")
+            raise "UdpSocket: 已关闭"
         }
         net_udp_recv_from_fd(self.fd, max as i64)
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         self.closed = true
@@ -785,7 +763,7 @@ impl UdpSocket {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -799,35 +777,35 @@ pub struct AsyncUdpSocket {
 }
 
 impl AsyncUdpSocket {
-    async fn bind(host: str, port: i32): Result<AsyncUdpSocket, str> {
+    async fn bind(host: str, port: i32): AsyncUdpSocket raise str {
         if port < 0 || port > 65535 {
-            return Result::Err("AsyncUdpSocket: 端口超出范围")
+            raise "AsyncUdpSocket: 端口超出范围"
         }
         let r = net_async_udp_bind(host, port).await
-        let fd = r?
-        Result::Ok(AsyncUdpSocket { fd: fd, closed: false, connected: false })
+        let fd = r
+        AsyncUdpSocket { fd: fd, closed: false, connected: false }
     }
 
-    async fn connect(host: str, port: i32): Result<AsyncUdpSocket, str> {
+    async fn connect(host: str, port: i32): AsyncUdpSocket raise str {
         if port <= 0 || port > 65535 {
-            return Result::Err("AsyncUdpSocket: 端口超出范围")
+            raise "AsyncUdpSocket: 端口超出范围"
         }
         let r = net_async_udp_connect(host, port).await
-        let fd = r?
-        Result::Ok(AsyncUdpSocket { fd: fd, closed: false, connected: true })
+        let fd = r
+        AsyncUdpSocket { fd: fd, closed: false, connected: true }
     }
 
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 开关 UDP 广播（SO_BROADCAST）：true 允许发送广播地址数据报
-    fn set_broadcast(&mut self, enable: bool): Result<(), str> {
+    fn set_broadcast(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -837,25 +815,25 @@ impl AsyncUdpSocket {
     }
 
     // 加入 IPv4 组播组（IP_ADD_MEMBERSHIP）；interface 传空串表示 INADDR_ANY
-    fn join_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+    fn join_multicast_v4(&mut self, group: str, interface: str) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         net_udp_option_fd(self.fd, 2, 0, group, interface)
     }
 
     // 退出 IPv4 组播组（IP_DROP_MEMBERSHIP）
-    fn leave_multicast_v4(&mut self, group: str, interface: str): Result<(), str> {
+    fn leave_multicast_v4(&mut self, group: str, interface: str) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         net_udp_option_fd(self.fd, 3, 0, group, interface)
     }
 
     // 开关 IPv4 组播回环（IP_MULTICAST_LOOP）
-    fn set_multicast_loop_v4(&mut self, enable: bool): Result<(), str> {
+    fn set_multicast_loop_v4(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -865,42 +843,42 @@ impl AsyncUdpSocket {
     }
 
     // 设置 IPv4 组播 TTL（IP_MULTICAST_TTL，0..255）
-    fn set_multicast_ttl_v4(&mut self, ttl: i32): Result<(), str> {
+    fn set_multicast_ttl_v4(&mut self, ttl: i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if ttl < 0 || ttl > 255 {
-            return Result::Err("AsyncUdpSocket: 组播 TTL 必须在 0..255")
+            raise "AsyncUdpSocket: 组播 TTL 必须在 0..255"
         }
         net_udp_option_fd(self.fd, 5, ttl as i64, "", "")
     }
 
     // 加入 IPv6 组播组（IPV6_JOIN_GROUP）；interface_index=0 表示默认接口
-    fn join_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+    fn join_multicast_v6(&mut self, group: str, interface_index: i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if interface_index < 0 {
-            return Result::Err("AsyncUdpSocket: 组播接口索引不能为负")
+            raise "AsyncUdpSocket: 组播接口索引不能为负"
         }
         net_udp_option_fd(self.fd, 6, interface_index as i64, group, "")
     }
 
     // 退出 IPv6 组播组（IPV6_LEAVE_GROUP）
-    fn leave_multicast_v6(&mut self, group: str, interface_index: i32): Result<(), str> {
+    fn leave_multicast_v6(&mut self, group: str, interface_index: i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if interface_index < 0 {
-            return Result::Err("AsyncUdpSocket: 组播接口索引不能为负")
+            raise "AsyncUdpSocket: 组播接口索引不能为负"
         }
         net_udp_option_fd(self.fd, 7, interface_index as i64, group, "")
     }
 
     // 开关 IPv6 组播回环（IPV6_MULTICAST_LOOP）
-    fn set_multicast_loop_v6(&mut self, enable: bool): Result<(), str> {
+    fn set_multicast_loop_v6(&mut self, enable: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         let mut v: i64 = 0
         if enable {
@@ -910,60 +888,60 @@ impl AsyncUdpSocket {
     }
 
     // 设置 IPv6 组播跳数上限（IPV6_MULTICAST_HOPS，0..255）
-    fn set_multicast_ttl_v6(&mut self, ttl: i32): Result<(), str> {
+    fn set_multicast_ttl_v6(&mut self, ttl: i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if ttl < 0 || ttl > 255 {
-            return Result::Err("AsyncUdpSocket: 组播 TTL 必须在 0..255")
+            raise "AsyncUdpSocket: 组播 TTL 必须在 0..255"
         }
         net_udp_option_fd(self.fd, 9, ttl as i64, "", "")
     }
 
-    async fn send(&mut self, data: &[u8]): Result<(), str> {
+    async fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUdpSocket: 未 connect")
+            raise "AsyncUdpSocket: 未 connect"
         }
         let r = net_async_udp_send(self.fd, data).await
         r
     }
 
-    async fn send_to(&mut self, data: &[u8], host: str, port: i32): Result<(), str> {
+    async fn send_to(&mut self, data: &[u8], host: str, port: i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if port <= 0 || port > 65535 {
-            return Result::Err("AsyncUdpSocket: 端口超出范围")
+            raise "AsyncUdpSocket: 端口超出范围"
         }
         let r = net_async_udp_send_to(self.fd, data, host, port).await
         r
     }
 
-    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    async fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUdpSocket: 未 connect")
+            raise "AsyncUdpSocket: 未 connect"
         }
         let r = net_async_udp_recv(self.fd, max as i64).await
         r
     }
 
-    async fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str, i32), str> {
+    async fn recv_from(&mut self, max: usize): (Vec<u8>, str, i32) raise str {
         if self.closed {
-            return Result::Err("AsyncUdpSocket: 已关闭")
+            raise "AsyncUdpSocket: 已关闭"
         }
         let r = net_async_udp_recv_from(self.fd, max as i64).await
         r
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         self.closed = true
@@ -981,7 +959,7 @@ impl AsyncUdpSocket {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1008,41 +986,30 @@ pub struct UnixStream {
 
 impl UnixStream {
     // 连接已 bind + listen 的 Unix socket 路径
-    fn connect(path: str): Result<UnixStream, str> {
-        let fd = net_unix_connect_fd(path)?
-        Result::Ok(UnixStream { fd: fd, tls: 0, closed: false })
+    fn connect(path: str): UnixStream raise str {
+        let fd = net_unix_connect_fd(path)
+        UnixStream { fd: fd, tls: 0, closed: false }
     }
 
     // 连接 Unix socket 并立即完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
-    fn connect_tls(path: str, host: str): Result<UnixStream, str> {
-        let mut s = UnixStream::connect(path)?
-        let r = s.start_tls(host)
-        if r.is_err() {
-            let e = r.err().unwrap_or("TLS 握手失败")
-            let _ = s.close()
-            return Result::Err(e)
-        }
+    fn connect_tls(path: str, host: str): UnixStream raise str {
+        let mut s = UnixStream::connect(path)
+        let _ = s.start_tls(host) or { let _ = s.close(); raise e }
         let pair = s.into_pooled()
         let fd = pair.0
         let tls = pair.1
-        Result::Ok(UnixStream { fd: fd, tls: tls, closed: false })
+        UnixStream { fd: fd, tls: tls, closed: false }
     }
 
     // 连接 Unix socket 并立即完成 mTLS 客户端握手（出示 client 配置里的证书与私钥）
-    fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<UnixStream, str> {
-        let mut s = UnixStream::connect(path)?
-        let r = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file)
-        if r.is_err() {
-            let e = r.err().unwrap_or("TLS 握手失败")
-            let _ = s.close()
-            return Result::Err(e)
-        }
-        let h = r.ok().unwrap_or(0)
+    fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): UnixStream raise str {
+        let mut s = UnixStream::connect(path)
+        let h = net_tls_start_fd_with(s.fd, host, config.cert_file, config.key_file) or { let _ = s.close(); raise e }
         s.tls = h
         let pair = s.into_pooled()
         let fd = pair.0
         let tls = pair.1
-        Result::Ok(UnixStream { fd: fd, tls: tls, closed: false })
+        UnixStream { fd: fd, tls: tls, closed: false }
     }
 
     // 交出 fd 与 TLS 句柄所有权（内部原流标记已关闭，避免 drop 重复释放）
@@ -1056,40 +1023,40 @@ impl UnixStream {
     }
 
     // 在已连接流上升级 TLS；失败保持原流可继续使用
-    fn start_tls(&mut self, host: str): Result<(), str> {
+    fn start_tls(&mut self, host: str) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("UnixStream: 已启用 TLS")
+            raise "UnixStream: 已启用 TLS"
         }
         let r = net_tls_start_fd(self.fd, host)
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 在已连接流上升级 mTLS；失败保持原流可继续使用
-    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+    fn start_tls_with(&mut self, host: str, config: &TlsClientConfig) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("UnixStream: 已启用 TLS")
+            raise "UnixStream: 已启用 TLS"
         }
         let r = net_tls_start_fd_with(self.fd, host, config.cert_file, config.key_file)
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
-    fn tls_peer_subject(&self): Result<str, str> {
+    fn tls_peer_subject(&self): str raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls == 0 {
-            return Result::Err("UnixStream: 未启用 TLS")
+            raise "UnixStream: 未启用 TLS"
         }
         net_tls_peer_subject(self.tls)
     }
@@ -1103,9 +1070,9 @@ impl UnixStream {
     }
 
     // 发送全部字节（循环写到写完；超时/断开返回 Err）
-    fn send(&mut self, data: &[u8]): Result<(), str> {
+    fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
             return net_tls_send_fd(self.tls, data)
@@ -1114,9 +1081,9 @@ impl UnixStream {
     }
 
     // 最多读 max 字节；Ok(vec) 中空 Vec 表示对端已关闭（EOF）
-    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
             return net_tls_recv_fd(self.tls, max as i64)
@@ -1125,81 +1092,81 @@ impl UnixStream {
     }
 
     // 关闭写方向（协议级半关闭）；对端读到 EOF
-    fn shutdown(&mut self): Result<(), str> {
+    fn shutdown(&mut self) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         let _ = net_tls_shutdown_fd(self.tls)
         net_shutdown_fd(self.fd)
     }
 
     // 设置读/写超时（毫秒；0 表示不设超时）
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
-    fn peer_credentials(&self): Result<PeerCredentials, str> {
+    fn peer_credentials(&self): PeerCredentials raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
-        let t = net_unix_peer_credentials(self.fd)?
-        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+        let t = net_unix_peer_credentials(self.fd)
+        PeerCredentials { pid: t.0, uid: t.1, gid: t.2 }
     }
 
     // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
-    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+    fn set_passcred(&mut self, enabled: bool) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         let v: i32 = if enabled { 1 } else { 0 }
         net_unix_set_passcred_fd(self.fd, v)
     }
 
     // 接收数据并附带内核 SCM_CREDENTIALS（需先 set_passcred(true)；EOF 返回空数据 + 零凭据）
-    fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+    fn recv_with_credentials(&mut self, max: usize): (Vec<u8>, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("UnixStream: TLS 流不支持 recv_with_credentials")
+            raise "UnixStream: TLS 流不支持 recv_with_credentials"
         }
-        let t = net_unix_recv_cred_fd(self.fd, max as i64)?
+        let t = net_unix_recv_cred_fd(self.fd, max as i64)
         let cred = PeerCredentials { pid: t.1, uid: t.2, gid: t.3 }
-        Result::Ok((t.0, cred))
+        (t.0, cred)
     }
 
     // 发送数据并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空；发送端保留 fd 所有权）
-    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+    fn send_with_fd(&mut self, data: &[u8], fd: &File) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("UnixStream: TLS 流不支持 send_with_fd")
+            raise "UnixStream: TLS 流不支持 send_with_fd"
         }
         let pass_fd = fd.fd
         net_unix_send_with_fd(self.fd, data, pass_fd)
     }
 
     // 接收数据并附带一个文件描述符；返回的新 File 独立拥有该 fd，需要自行 close
-    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+    fn recv_with_fd(&mut self, max: usize): (Vec<u8>, File) raise str {
         if self.closed {
-            return Result::Err("UnixStream: 已关闭")
+            raise "UnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("UnixStream: TLS 流不支持 recv_with_fd")
+            raise "UnixStream: TLS 流不支持 recv_with_fd"
         }
-        let t = net_unix_recv_with_fd(self.fd, max as i64)?
-        Result::Ok((t.0, File { fd: t.1, closed: false }))
+        let t = net_unix_recv_with_fd(self.fd, max as i64)
+        (t.0, File { fd: t.1, closed: false })
     }
 
     // 幂等关闭：已关闭直接 Ok；不删除绑定的 socket 文件
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -1215,11 +1182,11 @@ impl UnixStream {
         if self.closed {
             return
         }
-        let _ = net_tls_close_fd(self.tls)
+        let _ = net_tls_close_fd(self.tls) or ()
         self.tls = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1231,33 +1198,33 @@ pub struct UnixListener {
 impl UnixListener {
     // 创建 AF_UNIX/SOCK_STREAM 监听 socket 并 bind+listen；
     // 路径已存在时直接返回 Err（不自动 unlink），需调用方自行清理陈旧文件。
-    fn bind(path: str): Result<UnixListener, str> {
-        let fd = net_unix_listen_fd(path)?
-        Result::Ok(UnixListener { fd: fd, closed: false })
+    fn bind(path: str): UnixListener raise str {
+        let fd = net_unix_listen_fd(path)
+        UnixListener { fd: fd, closed: false }
     }
 
     // 阻塞等待一个新连接；返回的 UnixStream 需要显式 close（或 defer）
-    fn accept(&mut self): Result<UnixStream, str> {
+    fn accept(&mut self): UnixStream raise str {
         if self.closed {
-            return Result::Err("UnixListener: 已关闭")
+            raise "UnixListener: 已关闭"
         }
-        let fd = net_unix_accept_fd(self.fd)?
-        Result::Ok(UnixStream { fd: fd, tls: 0, closed: false })
+        let fd = net_unix_accept_fd(self.fd)
+        UnixStream { fd: fd, tls: 0, closed: false }
     }
 
     // 设置 accept 等待超时（毫秒；0 表示不设超时）。超时返回 Err("timeout")，
     // 监听器不受影响，之后可继续 accept。
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("UnixListener: 已关闭")
+            raise "UnixListener: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 幂等关闭：不删除 socket 路径
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let fd = self.fd
@@ -1275,7 +1242,7 @@ impl UnixListener {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1290,51 +1257,43 @@ pub struct UnixTlsListener {
 }
 
 impl UnixTlsListener {
-    fn bind(config: &TlsServerConfig, path: str): Result<UnixTlsListener, str> {
-        let ctx = tlsServerCtxCreate(config)?
-        let fr = net_unix_listen_fd(path)
-        let fd: i64 = match fr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+    fn bind(config: &TlsServerConfig, path: str): UnixTlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_unix_listen_fd(path) or { {
                 let _ = net_tls_ctx_close(ctx)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(UnixTlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 })
+                raise e
+            } }
+        UnixTlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 }
     }
 
     // 阻塞等待一个连接并完成 TLS 握手；失败时关闭本次连接，监听器保持可用
-    fn accept(&mut self): Result<UnixStream, str> {
+    fn accept(&mut self): UnixStream raise str {
         if self.closed {
-            return Result::Err("UnixTlsListener: 已关闭")
+            raise "UnixTlsListener: 已关闭"
         }
-        let fd = net_unix_accept_fd(self.fd)?
-        let tr = net_tls_accept_fd(self.ctx, fd, self.timeout_ms)
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = net_unix_accept_fd(self.fd)
+        let h: i64 = net_tls_accept_fd(self.ctx, fd, self.timeout_ms) or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(UnixStream { fd: fd, tls: h, closed: false })
+                raise e
+            } }
+        UnixStream { fd: fd, tls: h, closed: false }
     }
 
     // 同时约束 accept 等待与新接受连接的握手超时（毫秒；0 表示不设超时）
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("UnixTlsListener: 已关闭")
+            raise "UnixTlsListener: 已关闭"
         }
         let r = net_set_timeout_fd(self.fd, ms)
-        let _ = r?
+        let _ = r
         self.timeout_ms = ms
-        Result::Ok(())
+        ()
     }
 
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let fd = self.fd
@@ -1353,11 +1312,11 @@ impl UnixTlsListener {
         if self.closed {
             return
         }
-        let _ = net_tls_ctx_close(self.ctx)
+        let _ = net_tls_ctx_close(self.ctx) or ()
         self.ctx = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1369,77 +1328,69 @@ pub struct AsyncUnixStream {
 }
 
 impl AsyncUnixStream {
-    async fn connect(path: str): Result<AsyncUnixStream, str> {
+    async fn connect(path: str): AsyncUnixStream raise str {
         let r = net_async_unix_connect(path).await
-        let fd = r?
-        Result::Ok(AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false })
+        let fd = r
+        AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false }
     }
 
     // 异步连接 Unix socket 并完成 TLS 握手（TLS 1.2/1.3、SNI、证书链与主机名校验）
-    async fn connect_tls(path: str, host: str): Result<AsyncUnixStream, str> {
+    async fn connect_tls(path: str, host: str): AsyncUnixStream raise str {
         let r = net_async_unix_connect(path).await
-        let fd = r?
-        let tr = net_async_tls_connect(fd, host, true).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = r
+        let h: i64 = net_async_tls_connect(fd, host, true).await or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
     // 异步连接 Unix socket 并完成 mTLS 客户端握手
-    async fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): Result<AsyncUnixStream, str> {
+    async fn connect_tls_with(path: str, host: str, config: &TlsClientConfig): AsyncUnixStream raise str {
         let r = net_async_unix_connect(path).await
-        let fd = r?
-        let tr = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = r
+        let h: i64 = net_async_tls_connect_with(fd, host, true, config.cert_file, config.key_file).await or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
     // 在已连接的异步流上升级 TLS
-    async fn start_tls(&mut self, host: str): Result<(), str> {
+    async fn start_tls(&mut self, host: str) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncUnixStream: 已启用 TLS")
+            raise "AsyncUnixStream: 已启用 TLS"
         }
         let r = net_async_tls_connect(self.fd, host, true).await
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 在已连接的异步流上升级 mTLS
-    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig): Result<(), str> {
+    async fn start_tls_with(&mut self, host: str, config: &TlsClientConfig) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncUnixStream: 已启用 TLS")
+            raise "AsyncUnixStream: 已启用 TLS"
         }
         let r = net_async_tls_connect_with(self.fd, host, true, config.cert_file, config.key_file).await
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
     // 查询 TLS 对端证书主题（X509_NAME_oneline 形式，如 /CN=localhost）
-    fn tls_peer_subject(&self): Result<str, str> {
+    fn tls_peer_subject(&self): str raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls == 0 {
-            return Result::Err("AsyncUnixStream: 未启用 TLS")
+            raise "AsyncUnixStream: 未启用 TLS"
         }
         net_tls_peer_subject(self.tls)
     }
@@ -1452,52 +1403,52 @@ impl AsyncUnixStream {
         net_tls_alpn_selected(self.tls)
     }
 
-    async fn send(&mut self, data: &[u8]): Result<(), str> {
+    async fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         let r = net_async_send_all(self.fd, self.tls, data).await
         r
     }
 
-    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    async fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         let r = net_async_recv(self.fd, self.tls, max as i64).await
         r
     }
 
     // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
-    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+    fn set_passcred(&mut self, enabled: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         let v: i32 = if enabled { 1 } else { 0 }
         net_unix_set_passcred_fd(self.fd, v)
     }
 
     // 异步接收数据并附带内核 SCM_CREDENTIALS（需先 set_passcred(true)；EOF 返回空数据 + 零凭据）
-    async fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+    async fn recv_with_credentials(&mut self, max: usize): (Vec<u8>, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncUnixStream: TLS 流不支持 recv_with_credentials")
+            raise "AsyncUnixStream: TLS 流不支持 recv_with_credentials"
         }
         let r = net_async_unix_recv_cred(self.fd, max as i64).await
-        let t = r?
+        let t = r
         let cred = PeerCredentials { pid: t.1, uid: t.2, gid: t.3 }
-        Result::Ok((t.0, cred))
+        (t.0, cred)
     }
 
     // 异步发送数据并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空；取消前未发送则不会消费数据/fd）
-    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncUnixStream: TLS 流不支持 send_with_fd")
+            raise "AsyncUnixStream: TLS 流不支持 send_with_fd"
         }
         let pass_fd = fd.fd
         let r = net_async_unix_send_with_fd(self.fd, data, pass_fd).await
@@ -1505,51 +1456,48 @@ impl AsyncUnixStream {
     }
 
     // 异步接收数据并附带一个文件描述符；返回的新 File 独立拥有该 fd
-    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+    async fn recv_with_fd(&mut self, max: usize): (Vec<u8>, File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("AsyncUnixStream: TLS 流不支持 recv_with_fd")
+            raise "AsyncUnixStream: TLS 流不支持 recv_with_fd"
         }
         let r = net_async_unix_recv_with_fd(self.fd, max as i64).await
-        let t = r?
-        Result::Ok((t.0, File { fd: t.1, closed: false }))
+        let t = r
+        (t.0, File { fd: t.1, closed: false })
     }
 
     // 查询对端凭据：Linux 返回 pid/uid/gid；macOS 等 BSD 仅 uid/gid（pid=0）
-    fn peer_credentials(&self): Result<PeerCredentials, str> {
+    fn peer_credentials(&self): PeerCredentials raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
-        let t = net_unix_peer_credentials(self.fd)?
-        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+        let t = net_unix_peer_credentials(self.fd)
+        PeerCredentials { pid: t.0, uid: t.1, gid: t.2 }
     }
 
-    async fn quiesce(&mut self): Result<(), str> {
+    async fn quiesce(&mut self) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixStream: 已关闭")
+            raise "AsyncUnixStream: 已关闭"
         }
         if self.quiesced {
-            return Result::Ok(())
+            return ()
         }
-        let x = net_shutdown_fd(self.fd)
-        match x {
-            Result::Ok(_) => {
-                self.quiesced = true
-                Result::Ok(())
-            }
-            Result::Err(e) => Result::Err(e),
+        net_shutdown_fd(self.fd) or { raise e }
+        {
+            self.quiesced = true
+            ()
         }
     }
 
     // 同步幂等收尾：未完成 quiesce 返回 Err 且不关闭（drop 兜底释放 fd）
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         if !self.quiesced {
-            return Result::Err("AsyncUnixStream: 未完成 quiesce")
+            raise "AsyncUnixStream: 未完成 quiesce"
         }
         let fd = self.fd
         self.closed = true
@@ -1567,7 +1515,7 @@ impl AsyncUnixStream {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1577,24 +1525,24 @@ pub struct AsyncUnixListener {
 }
 
 impl AsyncUnixListener {
-    async fn bind(path: str): Result<AsyncUnixListener, str> {
+    async fn bind(path: str): AsyncUnixListener raise str {
         let r = net_unix_listen_fd(path)
-        let fd = r?
-        Result::Ok(AsyncUnixListener { fd: fd, closed: false })
+        let fd = r
+        AsyncUnixListener { fd: fd, closed: false }
     }
 
-    async fn accept(&mut self): Result<AsyncUnixStream, str> {
+    async fn accept(&mut self): AsyncUnixStream raise str {
         if self.closed {
-            return Result::Err("AsyncUnixListener: 已关闭")
+            raise "AsyncUnixListener: 已关闭"
         }
         let r = net_async_unix_accept(self.fd).await
-        let fd = r?
-        Result::Ok(AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false })
+        let fd = r
+        AsyncUnixStream { fd: fd, tls: 0, closed: false, quiesced: false }
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         self.closed = true
@@ -1612,7 +1560,7 @@ impl AsyncUnixListener {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1629,159 +1577,159 @@ pub struct UnixDatagram {
 
 impl UnixDatagram {
     // 创建并绑定到 path（路径已存在时返回 Err，不自动 unlink）
-    fn bind(path: str): Result<UnixDatagram, str> {
+    fn bind(path: str): UnixDatagram raise str {
         let r = net_unix_dgram_bind_fd(path, 0)
-        let fd = r?
-        Result::Ok(UnixDatagram { fd: fd, connected: false, closed: false })
+        let fd = r
+        UnixDatagram { fd: fd, connected: false, closed: false }
     }
 
     // 创建并连接到对端 path（用于只与固定对端通信的 send/recv）
-    fn connect(path: str): Result<UnixDatagram, str> {
+    fn connect(path: str): UnixDatagram raise str {
         let r = net_unix_dgram_connect_fd(path, 0)
-        let fd = r?
-        Result::Ok(UnixDatagram { fd: fd, connected: true, closed: false })
+        let fd = r
+        UnixDatagram { fd: fd, connected: true, closed: false }
     }
 
     // 创建未绑定 socket（只做 send_to；对端 recv_from 看到的来源路径为空串）
-    fn unbound(): Result<UnixDatagram, str> {
+    fn unbound(): UnixDatagram raise str {
         let r = net_unix_dgram_unbound_fd(0)
-        let fd = r?
-        Result::Ok(UnixDatagram { fd: fd, connected: false, closed: false })
+        let fd = r
+        UnixDatagram { fd: fd, connected: false, closed: false }
     }
 
     // 向 connect 的对端发送一个数据报
-    fn send(&mut self, data: &[u8]): Result<(), str> {
+    fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UnixDatagram: 未 connect")
+            raise "UnixDatagram: 未 connect"
         }
         net_unix_dgram_send_fd(self.fd, data)
     }
 
     // 向指定 Unix socket 路径发送一个数据报（不要求 connect）
-    fn send_to(&mut self, data: &[u8], path: str): Result<(), str> {
+    fn send_to(&mut self, data: &[u8], path: str) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         net_unix_dgram_send_to_fd(self.fd, data, path)
     }
 
     // 读取 connect 对端发来的一个数据报；空 Vec 表示零字节数据报
-    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UnixDatagram: 未 connect")
+            raise "UnixDatagram: 未 connect"
         }
         net_unix_dgram_recv_fd(self.fd, max as i64)
     }
 
     // 读取一个数据报及其来源路径；来源未命名时路径为空串
-    fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str> {
+    fn recv_from(&mut self, max: usize): (Vec<u8>, str) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         net_unix_dgram_recv_from_fd(self.fd, max as i64)
     }
 
     // 设置读/写超时（毫秒；0 表示不设超时）
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
     // 查询连接对端凭据（未 connect 时由系统返回 Err）
-    fn peer_credentials(&self): Result<PeerCredentials, str> {
+    fn peer_credentials(&self): PeerCredentials raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
-        let t = net_unix_peer_credentials(self.fd)?
-        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+        let t = net_unix_peer_credentials(self.fd)
+        PeerCredentials { pid: t.0, uid: t.1, gid: t.2 }
     }
 
     // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
-    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+    fn set_passcred(&mut self, enabled: bool) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         let v: i32 = if enabled { 1 } else { 0 }
         net_unix_set_passcred_fd(self.fd, v)
     }
 
     // 读取已 connect 对端的数据报并附带 SCM_CREDENTIALS（需先 set_passcred(true)）
-    fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+    fn recv_with_credentials(&mut self, max: usize): (Vec<u8>, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UnixDatagram: 未 connect")
+            raise "UnixDatagram: 未 connect"
         }
-        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 0)?
+        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 0)
         let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
-        Result::Ok((t.0, cred))
+        (t.0, cred)
     }
 
     // 读取任意来源的数据报、来源路径与 SCM_CREDENTIALS（需先 set_passcred(true)）
-    fn recv_from_with_credentials(&mut self, max: usize): Result<(Vec<u8>, str, PeerCredentials), str> {
+    fn recv_from_with_credentials(&mut self, max: usize): (Vec<u8>, str, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
-        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 1)?
+        let t = net_unix_dgram_recv_cred_fd(self.fd, max as i64, 1)
         let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
-        Result::Ok((t.0, t.1, cred))
+        (t.0, t.1, cred)
     }
 
     // 向已 connect 对端发送数据报并附带一个文件描述符（POSIX SCM_RIGHTS；data 不能为空）
-    fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+    fn send_with_fd(&mut self, data: &[u8], fd: &File) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UnixDatagram: 未 connect")
+            raise "UnixDatagram: 未 connect"
         }
         let pass_fd = fd.fd
         net_unix_dgram_send_with_fd(self.fd, data, pass_fd)
     }
 
     // 向目标路径发送数据报并附带一个文件描述符（不要求 connect）
-    fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str> {
+    fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         let pass_fd = fd.fd
         net_unix_dgram_send_to_with_fd(self.fd, data, pass_fd, path)
     }
 
     // 读取已 connect 对端的数据报并附带一个文件描述符
-    fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+    fn recv_with_fd(&mut self, max: usize): (Vec<u8>, File) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("UnixDatagram: 未 connect")
+            raise "UnixDatagram: 未 connect"
         }
-        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 0)?
-        Result::Ok((t.0, File { fd: t.2, closed: false }))
+        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 0)
+        (t.0, File { fd: t.2, closed: false })
     }
 
     // 读取任意来源的数据报、来源路径与一个文件描述符
-    fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str> {
+    fn recv_from_with_fd(&mut self, max: usize): (Vec<u8>, str, File) raise str {
         if self.closed {
-            return Result::Err("UnixDatagram: 已关闭")
+            raise "UnixDatagram: 已关闭"
         }
-        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 1)?
-        Result::Ok((t.0, t.1, File { fd: t.2, closed: false }))
+        let t = net_unix_dgram_recv_with_fd(self.fd, max as i64, 1)
+        (t.0, t.1, File { fd: t.2, closed: false })
     }
 
     // 幂等关闭；不删除绑定的 socket 文件
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let fd = self.fd
@@ -1799,7 +1747,7 @@ impl UnixDatagram {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1812,113 +1760,113 @@ pub struct AsyncUnixDatagram {
 }
 
 impl AsyncUnixDatagram {
-    async fn bind(path: str): Result<AsyncUnixDatagram, str> {
+    async fn bind(path: str): AsyncUnixDatagram raise str {
         let r = net_unix_dgram_bind_fd(path, 1)
-        let fd = r?
-        Result::Ok(AsyncUnixDatagram { fd: fd, connected: false, closed: false })
+        let fd = r
+        AsyncUnixDatagram { fd: fd, connected: false, closed: false }
     }
 
-    async fn connect(path: str): Result<AsyncUnixDatagram, str> {
+    async fn connect(path: str): AsyncUnixDatagram raise str {
         let r = net_unix_dgram_connect_fd(path, 1)
-        let fd = r?
-        Result::Ok(AsyncUnixDatagram { fd: fd, connected: true, closed: false })
+        let fd = r
+        AsyncUnixDatagram { fd: fd, connected: true, closed: false }
     }
 
     // 创建未绑定 socket（纯本地操作，同步构造）
-    fn unbound(): Result<AsyncUnixDatagram, str> {
+    fn unbound(): AsyncUnixDatagram raise str {
         let r = net_unix_dgram_unbound_fd(1)
-        let fd = r?
-        Result::Ok(AsyncUnixDatagram { fd: fd, connected: false, closed: false })
+        let fd = r
+        AsyncUnixDatagram { fd: fd, connected: false, closed: false }
     }
 
-    async fn send(&mut self, data: &[u8]): Result<(), str> {
+    async fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUnixDatagram: 未 connect")
+            raise "AsyncUnixDatagram: 未 connect"
         }
         let r = net_async_unix_dgram_send(self.fd, data).await
         r
     }
 
-    async fn send_to(&mut self, data: &[u8], path: str): Result<(), str> {
+    async fn send_to(&mut self, data: &[u8], path: str) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let r = net_async_unix_dgram_send_to(self.fd, data, path).await
         r
     }
 
     // 查询连接对端凭据（未 connect 时由系统返回 Err；不阻塞、无需 await）
-    fn peer_credentials(&self): Result<PeerCredentials, str> {
+    fn peer_credentials(&self): PeerCredentials raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
-        let t = net_unix_peer_credentials(self.fd)?
-        Result::Ok(PeerCredentials { pid: t.0, uid: t.1, gid: t.2 })
+        let t = net_unix_peer_credentials(self.fd)
+        PeerCredentials { pid: t.0, uid: t.1, gid: t.2 }
     }
 
-    async fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    async fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUnixDatagram: 未 connect")
+            raise "AsyncUnixDatagram: 未 connect"
         }
         let r = net_async_unix_dgram_recv(self.fd, max as i64).await
         r
     }
 
-    async fn recv_from(&mut self, max: usize): Result<(Vec<u8>, str), str> {
+    async fn recv_from(&mut self, max: usize): (Vec<u8>, str) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let r = net_async_unix_dgram_recv_from(self.fd, max as i64).await
         r
     }
 
     // 开启/关闭接收 SCM_CREDENTIALS（仅 Linux；非 Linux 返回平台不支持 SCM_CREDENTIALS）
-    fn set_passcred(&mut self, enabled: bool): Result<(), str> {
+    fn set_passcred(&mut self, enabled: bool) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let v: i32 = if enabled { 1 } else { 0 }
         net_unix_set_passcred_fd(self.fd, v)
     }
 
     // 异步读取已 connect 对端的数据报并附带 SCM_CREDENTIALS（需先 set_passcred(true)）
-    async fn recv_with_credentials(&mut self, max: usize): Result<(Vec<u8>, PeerCredentials), str> {
+    async fn recv_with_credentials(&mut self, max: usize): (Vec<u8>, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUnixDatagram: 未 connect")
+            raise "AsyncUnixDatagram: 未 connect"
         }
         let r = net_async_unix_dgram_recv_cred(self.fd, max as i64, 0).await
-        let t = r?
+        let t = r
         let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
-        Result::Ok((t.0, cred))
+        (t.0, cred)
     }
 
     // 异步读取任意来源的数据报、来源路径与 SCM_CREDENTIALS（需先 set_passcred(true)）
-    async fn recv_from_with_credentials(&mut self, max: usize): Result<(Vec<u8>, str, PeerCredentials), str> {
+    async fn recv_from_with_credentials(&mut self, max: usize): (Vec<u8>, str, PeerCredentials) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let r = net_async_unix_dgram_recv_cred(self.fd, max as i64, 1).await
-        let t = r?
+        let t = r
         let cred = PeerCredentials { pid: t.2, uid: t.3, gid: t.4 }
-        Result::Ok((t.0, t.1, cred))
+        (t.0, t.1, cred)
     }
 
     // 异步向已 connect 对端发送数据报并附带一个文件描述符
-    async fn send_with_fd(&mut self, data: &[u8], fd: &File): Result<(), str> {
+    async fn send_with_fd(&mut self, data: &[u8], fd: &File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUnixDatagram: 未 connect")
+            raise "AsyncUnixDatagram: 未 connect"
         }
         let pass_fd = fd.fd
         let r = net_async_unix_dgram_send_with_fd(self.fd, data, pass_fd).await
@@ -1926,9 +1874,9 @@ impl AsyncUnixDatagram {
     }
 
     // 异步向目标路径发送数据报并附带一个文件描述符（不要求 connect）
-    async fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File): Result<(), str> {
+    async fn send_to_with_fd(&mut self, data: &[u8], path: str, fd: &File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let pass_fd = fd.fd
         let r = net_async_unix_dgram_send_to_with_fd(self.fd, data, pass_fd, path).await
@@ -1936,31 +1884,31 @@ impl AsyncUnixDatagram {
     }
 
     // 异步读取已 connect 对端的数据报并附带一个文件描述符
-    async fn recv_with_fd(&mut self, max: usize): Result<(Vec<u8>, File), str> {
+    async fn recv_with_fd(&mut self, max: usize): (Vec<u8>, File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         if !self.connected {
-            return Result::Err("AsyncUnixDatagram: 未 connect")
+            raise "AsyncUnixDatagram: 未 connect"
         }
         let r = net_async_unix_dgram_recv_with_fd(self.fd, max as i64, 0).await
-        let t = r?
-        Result::Ok((t.0, File { fd: t.2, closed: false }))
+        let t = r
+        (t.0, File { fd: t.2, closed: false })
     }
 
     // 异步读取任意来源的数据报、来源路径与一个文件描述符
-    async fn recv_from_with_fd(&mut self, max: usize): Result<(Vec<u8>, str, File), str> {
+    async fn recv_from_with_fd(&mut self, max: usize): (Vec<u8>, str, File) raise str {
         if self.closed {
-            return Result::Err("AsyncUnixDatagram: 已关闭")
+            raise "AsyncUnixDatagram: 已关闭"
         }
         let r = net_async_unix_dgram_recv_with_fd(self.fd, max as i64, 1).await
-        let t = r?
-        Result::Ok((t.0, t.1, File { fd: t.2, closed: false }))
+        let t = r
+        (t.0, t.1, File { fd: t.2, closed: false })
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         self.closed = true
@@ -1978,7 +1926,7 @@ impl AsyncUnixDatagram {
         }
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -1990,40 +1938,32 @@ pub struct AsyncUnixTlsListener {
 }
 
 impl AsyncUnixTlsListener {
-    async fn bind(config: &TlsServerConfig, path: str): Result<AsyncUnixTlsListener, str> {
-        let ctx = tlsServerCtxCreate(config)?
-        let fr = net_unix_listen_fd(path)
-        let fd: i64 = match fr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+    async fn bind(config: &TlsServerConfig, path: str): AsyncUnixTlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_unix_listen_fd(path) or { {
                 let _ = net_tls_ctx_close(ctx)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncUnixTlsListener { fd: fd, ctx: ctx, closed: false })
+                raise e
+            } }
+        AsyncUnixTlsListener { fd: fd, ctx: ctx, closed: false }
     }
 
-    async fn accept(&mut self): Result<AsyncUnixStream, str> {
+    async fn accept(&mut self): AsyncUnixStream raise str {
         if self.closed {
-            return Result::Err("AsyncUnixTlsListener: 已关闭")
+            raise "AsyncUnixTlsListener: 已关闭"
         }
         let ar = net_async_unix_accept(self.fd).await
-        let fd = ar?
-        let tr = net_async_tls_accept_fd(fd, self.ctx).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = ar
+        let h: i64 = net_async_tls_accept_fd(fd, self.ctx).await or { {
                 // 握手 future 在失败/取消时已释放本次已接受 fd 与会话
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncUnixStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不删除 socket 文件，也不关闭已接受连接
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         let ctx = self.ctx
@@ -2042,11 +1982,11 @@ impl AsyncUnixTlsListener {
         if self.closed {
             return
         }
-        let _ = net_tls_ctx_close(self.ctx)
+        let _ = net_tls_ctx_close(self.ctx) or ()
         self.ctx = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -2080,54 +2020,54 @@ pub struct TlsServerConfig {
 }
 
 impl TlsServerConfig {
-    fn new(cert_file: str, key_file: str): Result<TlsServerConfig, str> {
+    fn new(cert_file: str, key_file: str): TlsServerConfig raise str {
         if cert_file.len() <= 0 {
-            return Result::Err("TLS 服务端证书路径为空")
+            raise "TLS 服务端证书路径为空"
         }
         if key_file.len() <= 0 {
-            return Result::Err("TLS 服务端私钥路径为空")
+            raise "TLS 服务端私钥路径为空"
         }
         let protos: Vec<str> = Vec::new()
-        Result::Ok(TlsServerConfig {
+        TlsServerConfig {
             cert_file: cert_file,
             key_file: key_file,
             client_auth: TlsClientAuth::None,
             ca_file: "",
             alpn: protos,
-        })
+        }
     }
 
     // 设置客户端证书校验模式；mode 非 None 时 ca_file 必填（单个 PEM 文件）
-    fn set_client_auth(&mut self, mode: TlsClientAuth, ca_file: str): Result<(), str> {
+    fn set_client_auth(&mut self, mode: TlsClientAuth, ca_file: str) raise str {
         let code = mode.code()
         if code != 0 && ca_file.len() <= 0 {
-            return Result::Err("TLS 服务端 CA 路径为空")
+            raise "TLS 服务端 CA 路径为空"
         }
         self.client_auth = mode
         self.ca_file = ca_file
-        Result::Ok(())
+        ()
     }
 
     // 设置服务端 ALPN 协议列表（按给定顺序优先选择；空列表/空协议/超过 255 字节报错）
-    fn set_alpn(&mut self, protocols: Vec<str>): Result<(), str> {
+    fn set_alpn(&mut self, protocols: Vec<str>) raise str {
         let n = protocols.len()
         if n == 0 {
-            return Result::Err("TLS ALPN 协议列表为空")
+            raise "TLS ALPN 协议列表为空"
         }
         let mut i: usize = 0
         while i < n {
             let p = protocols[i]
             let l = p.len()
             if l <= 0 {
-                return Result::Err("TLS ALPN 协议不能为空")
+                raise "TLS ALPN 协议不能为空"
             }
             if l > 255 {
-                return Result::Err("TLS ALPN 协议过长")
+                raise "TLS ALPN 协议过长"
             }
             i = i + 1
         }
         self.alpn = protocols
-        Result::Ok(())
+        ()
     }
 
     // 读取当前配置的 ALPN 协议列表副本（供上层如 HTTP 服务端做协议约束）
@@ -2144,23 +2084,17 @@ impl TlsServerConfig {
 }
 
 // 由服务端配置创建 SSL_CTX（并逐项登记 ALPN）；失败时清理已创建的 ctx
-fn tlsServerCtxCreate(config: &TlsServerConfig): Result<i64, str> {
+fn tlsServerCtxCreate(config: &TlsServerConfig): i64 raise str {
     let auth = config.client_auth.code()
-    let cr = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
-    let ctx = cr?
+    let ctx = net_tls_ctx_new(config.cert_file, config.key_file, auth, config.ca_file)
     let n = config.alpn.len()
     let mut i: usize = 0
     while i < n {
         let p = config.alpn[i]
-        let ar = net_tls_ctx_add_alpn(ctx, p)
-        if ar.is_err() {
-            let e = ar.err().unwrap_or("TLS ALPN 配置失败")
-            let _ = net_tls_ctx_close(ctx)
-            return Result::Err(e)
-        }
+        let _ = net_tls_ctx_add_alpn(ctx, p) or { let _ = net_tls_ctx_close(ctx); raise e }
         i = i + 1
     }
-    Result::Ok(ctx)
+    ctx
 }
 
 // mTLS 客户端配置（纯数据值对象）
@@ -2170,14 +2104,14 @@ pub struct TlsClientConfig {
 }
 
 impl TlsClientConfig {
-    fn new(cert_file: str, key_file: str): Result<TlsClientConfig, str> {
+    fn new(cert_file: str, key_file: str): TlsClientConfig raise str {
         if cert_file.len() <= 0 {
-            return Result::Err("TLS 客户端证书路径为空")
+            raise "TLS 客户端证书路径为空"
         }
         if key_file.len() <= 0 {
-            return Result::Err("TLS 客户端私钥路径为空")
+            raise "TLS 客户端私钥路径为空"
         }
-        Result::Ok(TlsClientConfig { cert_file: cert_file, key_file: key_file })
+        TlsClientConfig { cert_file: cert_file, key_file: key_file }
     }
 }
 
@@ -2190,58 +2124,50 @@ pub struct TlsListener {
 }
 
 impl TlsListener {
-    fn bind(config: &TlsServerConfig, host: str, port: i32): Result<TlsListener, str> {
-        let ctx = tlsServerCtxCreate(config)?
-        let fr = net_listen_fd(host, port)
-        let fd: i64 = match fr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+    fn bind(config: &TlsServerConfig, host: str, port: i32): TlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_listen_fd(host, port) or { {
                 let _ = net_tls_ctx_close(ctx)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(TlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 })
+                raise e
+            } }
+        TlsListener { fd: fd, ctx: ctx, closed: false, timeout_ms: 0 }
     }
 
     // 阻塞等待一个连接并完成 TLS 握手；失败时关闭本次连接，监听器保持可用
-    fn accept(&mut self): Result<TcpStream, str> {
+    fn accept(&mut self): TcpStream raise str {
         if self.closed {
-            return Result::Err("TlsListener: 已关闭")
+            raise "TlsListener: 已关闭"
         }
-        let fd = net_accept_fd(self.fd)?
-        let tr = net_tls_accept_fd(self.ctx, fd, self.timeout_ms)
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = net_accept_fd(self.fd)
+        let h: i64 = net_tls_accept_fd(self.ctx, fd, self.timeout_ms) or { {
                 let _ = net_close_fd(fd)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(TcpStream { fd: fd, tls: h, closed: false })
+                raise e
+            } }
+        TcpStream { fd: fd, tls: h, closed: false }
     }
 
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("TlsListener: 已关闭")
+            raise "TlsListener: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
     // 同时约束 accept 等待与新接受连接的握手超时（毫秒；0 表示不设超时）
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("TlsListener: 已关闭")
+            raise "TlsListener: 已关闭"
         }
         let r = net_set_timeout_fd(self.fd, ms)
-        let _ = r?
+        let _ = r
         self.timeout_ms = ms
-        Result::Ok(())
+        ()
     }
 
     // 幂等关闭监听 fd 与服务端 SSL_CTX；不关闭已接受连接
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let fd = self.fd
@@ -2260,11 +2186,11 @@ impl TlsListener {
         if self.closed {
             return
         }
-        let _ = net_tls_ctx_close(self.ctx)
+        let _ = net_tls_ctx_close(self.ctx) or ()
         self.ctx = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
@@ -2276,46 +2202,38 @@ pub struct AsyncTlsListener {
 }
 
 impl AsyncTlsListener {
-    async fn bind(config: &TlsServerConfig, host: str, port: i32): Result<AsyncTlsListener, str> {
-        let ctx = tlsServerCtxCreate(config)?
-        let fr = net_listen_fd(host, port)
-        let fd: i64 = match fr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+    async fn bind(config: &TlsServerConfig, host: str, port: i32): AsyncTlsListener raise str {
+        let ctx = tlsServerCtxCreate(config)
+        let fd: i64 = net_listen_fd(host, port) or { {
                 let _ = net_tls_ctx_close(ctx)
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncTlsListener { fd: fd, ctx: ctx, closed: false })
+                raise e
+            } }
+        AsyncTlsListener { fd: fd, ctx: ctx, closed: false }
     }
 
-    async fn accept(&mut self): Result<AsyncTcpStream, str> {
+    async fn accept(&mut self): AsyncTcpStream raise str {
         if self.closed {
-            return Result::Err("AsyncTlsListener: 已关闭")
+            raise "AsyncTlsListener: 已关闭"
         }
         let ar = net_async_accept(self.fd).await
-        let fd = ar?
-        let tr = net_async_tls_accept_fd(fd, self.ctx).await
-        let h: i64 = match tr {
-            Result::Ok(v) => v,
-            Result::Err(e) => {
+        let fd = ar
+        let h: i64 = net_async_tls_accept_fd(fd, self.ctx).await or { {
                 // 握手 future 在失败/取消时已释放本次已接受 fd 与会话
-                return Result::Err(e)
-            },
-        }
-        Result::Ok(AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false })
+                raise e
+            } }
+        AsyncTcpStream { fd: fd, tls: h, closed: false, quiesced: false }
     }
 
-    fn local_port(&self): Result<i32, str> {
+    fn local_port(&self): i32 raise str {
         if self.closed {
-            return Result::Err("AsyncTlsListener: 已关闭")
+            raise "AsyncTlsListener: 已关闭"
         }
         net_local_port_fd(self.fd)
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         let fd = self.fd
         let ctx = self.ctx
@@ -2334,10 +2252,10 @@ impl AsyncTlsListener {
         if self.closed {
             return
         }
-        let _ = net_tls_ctx_close(self.ctx)
+        let _ = net_tls_ctx_close(self.ctx) or ()
         self.ctx = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }

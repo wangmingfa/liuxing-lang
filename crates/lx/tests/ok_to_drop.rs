@@ -1,7 +1,7 @@
 //! 行内豁免 `// ok-to-drop: <原因>` 与丢弃审计（错误路径设计稿 §7.3）端到端回归。
 //!
 //! 覆盖：
-//! - 合法标记（cleanup / error-slot-taken / logging / no-channel）压掉 `W0121`
+//! - 合法标记（cleanup / error-slot-taken / logging / no-channel）压掉 `W0121`（Option 丢弃）
 //! - 没有标记仍报 `W0121`
 //! - 原因不合法 → `W0123`（`W0121` 保留）
 //! - 判据文件（`tests/` 目录、`*_test.lx`）里写标记 → `W0124`（`W0121` 保留）
@@ -53,13 +53,13 @@ fn check(name: &str, src: &str) -> (bool, String) {
     check_path(&p)
 }
 
-const RESULT_FN: &str = "fn may_fail(): Result<i32, str> {\n    Result::Ok(1)\n}\n";
+const OPT_FN: &str = "fn may_opt(): i32? {\n    Some(1)\n}\n";
 
 #[test]
 fn valid_marker_silences_w0121() {
     for kind in ["cleanup", "error-slot-taken", "logging"] {
         let src = format!(
-            "{RESULT_FN}fn main() {{\n    may_fail(); // ok-to-drop: {kind}\n    println(\"ok\")\n}}\n"
+            "{OPT_FN}fn main() {{\n    may_opt(); // ok-to-drop: {kind}\n    println(\"ok\")\n}}\n"
         );
         let (ok, err) = check(&format!("kind-{kind}"), &src);
         assert!(ok, "告警不该阻断编译：\n{err}");
@@ -72,7 +72,7 @@ fn valid_marker_silences_w0121() {
 
 #[test]
 fn missing_marker_still_warns() {
-    let src = format!("{RESULT_FN}fn main() {{\n    may_fail()\n    println(\"ok\")\n}}\n");
+    let src = format!("{OPT_FN}fn main() {{\n    may_opt()\n    println(\"ok\")\n}}\n");
     let (ok, err) = check("no-marker", &src);
     assert!(ok, "告警不该阻断编译：\n{err}");
     assert!(err.contains("W0121"), "没有标记就该报 W0121：\n{err}");
@@ -81,7 +81,7 @@ fn missing_marker_still_warns() {
 #[test]
 fn invalid_kind_reports_w0123() {
     let src = format!(
-        "{RESULT_FN}fn main() {{\n    may_fail(); // ok-to-drop: whatever\n    println(\"ok\")\n}}\n"
+        "{OPT_FN}fn main() {{\n    may_opt(); // ok-to-drop: whatever\n    println(\"ok\")\n}}\n"
     );
     let (ok, err) = check("bad-kind", &src);
     assert!(ok, "告警不该阻断编译：\n{err}");
@@ -92,7 +92,7 @@ fn invalid_kind_reports_w0123() {
 #[test]
 fn criterion_file_marker_reports_w0124() {
     let src = format!(
-        "{RESULT_FN}fn main() {{\n    may_fail(); // ok-to-drop: cleanup\n    println(\"ok\")\n}}\n"
+        "{OPT_FN}fn main() {{\n    may_opt(); // ok-to-drop: cleanup\n    println(\"ok\")\n}}\n"
     );
     let p = write_criterion("criterion", &src);
     let (ok, err) = check_path(&p);
@@ -103,10 +103,10 @@ fn criterion_file_marker_reports_w0124() {
 
 #[test]
 fn too_many_exemptions_reports_w0125() {
-    let mut src = String::from(RESULT_FN);
+    let mut src = String::from(OPT_FN);
     src.push_str("fn main() {\n");
     for _ in 0..4 {
-        src.push_str("    may_fail(); // ok-to-drop: cleanup\n");
+        src.push_str("    may_opt(); // ok-to-drop: cleanup\n");
     }
     src.push_str("    println(\"ok\")\n}\n");
     let (ok, err) = check("too-many", &src);
@@ -117,7 +117,7 @@ fn too_many_exemptions_reports_w0125() {
 #[test]
 fn no_channel_without_report_call_reports_w0126() {
     let src = format!(
-        "{RESULT_FN}fn main() {{\n    may_fail(); // ok-to-drop: no-channel\n    println(\"ok\")\n}}\n"
+        "{OPT_FN}fn main() {{\n    may_opt(); // ok-to-drop: no-channel\n    println(\"ok\")\n}}\n"
     );
     let (ok, err) = check("no-channel", &src);
     assert!(ok, "告警不该阻断编译：\n{err}");
@@ -128,7 +128,7 @@ fn no_channel_without_report_call_reports_w0126() {
 #[test]
 fn no_channel_with_report_call_silences() {
     let src = format!(
-        "fn log_error(m: str) {{}}\n{RESULT_FN}fn main() {{\n    log_error(\"x\");\n    may_fail(); // ok-to-drop: no-channel\n    println(\"ok\")\n}}\n"
+        "fn log_error(m: str) {{}}\n{OPT_FN}fn main() {{\n    log_error(\"x\");\n    may_opt(); // ok-to-drop: no-channel\n    println(\"ok\")\n}}\n"
     );
     let (ok, err) = check("no-channel-ok", &src);
     assert!(ok, "告警不该阻断编译：\n{err}");

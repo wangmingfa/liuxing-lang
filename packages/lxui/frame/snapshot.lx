@@ -302,68 +302,60 @@ pub fn diff_bitmaps(a: &Bitmap, b: &Bitmap): SnapshotDiff {
 
 /// 把位图写成快照文件（覆盖写）；失败给 `false`。
 pub fn write_snapshot(path: str, bmp: &Bitmap): bool {
-    match write_file(path, encode_snapshot(bmp)) {
-        Result::Ok(_) => {
-            return true
-        }
-        Result::Err(_) => {
+    write_file(path, encode_snapshot(bmp)) or { let _ = e; {
             return false
-        }
+        } }
+    {
+        return true
     }
 }
 
 /// 读快照文件并解码；文件缺失或格式不符给 `None`。
 pub fn read_snapshot(path: str): Bitmap? {
-    match read_file(path) {
-        Result::Ok(text) => {
-            return decode_snapshot(text)
-        }
-        Result::Err(_) => {
+    let text = read_file(path) or { let _ = e; {
             return None
-        }
+        } }
+    {
+        return decode_snapshot(text)
     }
 }
 
 /// 快照文件与当前位图是否逐字节一致（文本编码相等）。
 pub fn snapshot_matches(path: str, bmp: &Bitmap): bool {
-    match read_file(path) {
-        Result::Ok(text) => {
-            return text == encode_snapshot(bmp)
-        }
-        Result::Err(_) => {
+    let text = read_file(path) or { let _ = e; {
             return false
-        }
+        } }
+    {
+        return text == encode_snapshot(bmp)
     }
 }
 
 /// 检查快照文件：`Match` / `Missing` / `Mismatch { diff }`。
 pub fn check_snapshot(path: str, bmp: &Bitmap): SnapshotCheck {
-    match read_file(path) {
-        Result::Ok(text) => {
-            match decode_snapshot(text) {
-                Some(old) => {
-                    let d = diff_bitmaps(&old, bmp)
-                    if d.same {
-                        return SnapshotCheck::Match
-                    }
-                    return SnapshotCheck::Mismatch { diff: d }
-                }
-                None => {
-                    let n = if bmp.width * bmp.height > 0 { (bmp.width * bmp.height) as usize } else { 0 }
-                    let d = SnapshotDiff {
-                        same: false,
-                        diff_pixels: n,
-                        total_pixels: n,
-                        max_channel_delta: 255u32,
-                        first_x: -1,
-                        first_y: -1,
-                    }
-                    return SnapshotCheck::Mismatch { diff: d }
-                }
-            }
-        }
-        Result::Err(_) => {
+    let text = read_file(path) or { let _ = e; {
             return SnapshotCheck::Missing
+        } }
+    {
+        match decode_snapshot(text) {
+            Some(old) => {
+                let d = diff_bitmaps(&old, bmp)
+                if d.same {
+                    return SnapshotCheck::Match
+                }
+                return SnapshotCheck::Mismatch { diff: d }
+            }
+            None => {
+                let n = if bmp.width * bmp.height > 0 { (bmp.width * bmp.height) as usize } else { 0 }
+                let d = SnapshotDiff {
+                    same: false,
+                    diff_pixels: n,
+                    total_pixels: n,
+                    max_channel_delta: 255u32,
+                    first_x: -1,
+                    first_y: -1,
+                }
+                return SnapshotCheck::Mismatch { diff: d }
+            }
         }
     }
 }

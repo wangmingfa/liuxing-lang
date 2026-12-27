@@ -1,28 +1,28 @@
 // 错误路径设计稿 §5：`errdefer` 只在错误退出路径（`?` 早退 / panic 展开）执行。
 // 正常块尾、`return`、`break`、`continue` 都只跑 `defer`，不跑 `errdefer`。
 
-fn fail(): Result<i32, str> {
-    Result::Err("失败")
+fn fail(): i32 raise str {
+    raise "失败"
 }
 
 fn none_i32(): i32? {
     None
 }
 
-fn run_ok(): Result<i32, str> {
+fn run_ok(): i32 raise str {
     errdefer println("errdefer:run_ok")
     defer println("defer:run_ok")
     println("commit:run_ok")
-    Result::Ok(1)
+    1
 }
 
-fn run_err(): Result<i32, str> {
+fn run_err(): i32 raise str {
     errdefer println("errdefer:e1")
     errdefer println("errdefer:e2")
     defer println("defer:d1")
     defer println("defer:d2")
-    let v = fail()?
-    Result::Ok(v)
+    let v = fail()
+    v
 }
 
 fn run_option(): i32? {
@@ -32,32 +32,32 @@ fn run_option(): i32? {
     Some(v)
 }
 
-fn run_return(): Result<i32, str> {
+fn run_return(): i32 raise str {
     errdefer println("errdefer:return")
     defer println("defer:return")
-    return Result::Err("direct")
+    raise "direct"
 }
 
-fn nested(): Result<i32, str> {
+fn nested(): i32 raise str {
     errdefer println("outer-errdefer")
     defer println("outer-defer")
     {
         errdefer println("inner-errdefer")
         defer println("inner-defer")
-        let v = fail()?
-        return Result::Ok(v)
+        let v = fail()
+        return v
     }
-    Result::Ok(0)
+    0
 }
 
-fn local_capture(path: str): Result<i32, str> {
+fn local_capture(path: str): i32 raise str {
     let note = "清理：" + path
     errdefer println(note)
-    let v = fail()?
-    Result::Ok(v)
+    let v = fail()
+    v
 }
 
-fn loop_cleanup(): Result<i32, str> {
+fn loop_cleanup(): i32 raise str {
     let mut sum = 0
     for i in 0..4 {
         errdefer println("for-errdefer")
@@ -70,22 +70,22 @@ fn loop_cleanup(): Result<i32, str> {
         }
         sum += i
     }
-    Result::Ok(sum)
+    sum
 }
 
 fn main() {
-    let a = run_ok() or { -1 }
+    let a = run_ok() or -1
     println(a)
-    let b = run_err() or { -2 }
+    let b = run_err() or -2
     println(b)
-    let c = run_option() or { -3 }
+    let c = run_option() or -3
     println(c)
-    let d = run_return() or { -4 }
+    let d = run_return() or -4
     println(d)
-    let e = nested() or { -5 }
+    let e = nested() or -5
     println(e)
-    let f = local_capture("文件") or { -6 }
+    let f = local_capture("文件") or -6
     println(f)
-    let g = loop_cleanup() or { -7 }
+    let g = loop_cleanup() or -7
     println(g)
 }

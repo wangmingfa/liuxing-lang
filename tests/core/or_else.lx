@@ -1,6 +1,6 @@
-// `expr or { … }`：值通道就地兜底（错误路径设计稿 §6）。
+// `expr or { let _ = e; … }`：值通道就地兜底（错误路径设计稿 §6）。
 //
-// 语义是 `match` 的糖：`Result<T, E>` 取 `Ok` 载荷、`Err` 进兜底块并隐式
+// 语义是 `match` 的糖：`T raise E` 取 `Ok` 载荷、`Err` 进兜底块并隐式
 // 绑定 `e: E`；`Option<T>` 取 `Some` 载荷、`None` 进兜底块（没有载荷可绑）。
 // 兜底块的值类型必须等于 `T`。
 //
@@ -12,11 +12,11 @@
 // 7
 // 7
 
-fn read(n: i32): Result<i32, str> {
+fn read(n: i32): i32 raise str {
     if n < 0 {
-        return Result::Err("读不到")
+        raise "读不到"
     }
-    Result::Ok(n)
+    n
 }
 
 fn maybe(n: i32): i32? {
@@ -35,7 +35,7 @@ fn main() {
     println(a);
 
     // 成功的 Result：原样取出载荷，兜底块不跑
-    let b = read(5) or { 0 };
+    let b = read(5) or { let _ = e; 0 };
     println(b);
 
     // Option 的 None：兜底块不绑定 `e`
@@ -47,7 +47,7 @@ fn main() {
     println(d);
 
     // 当函数实参
-    println(add(read(5) or { 0 }, maybe(-1) or { 2 }));
+    println(add(read(5) or { let _ = e; 0 }, maybe(-1) or { 2 }));
 }
 
 fn add(x: i32, y: i32): i32 {

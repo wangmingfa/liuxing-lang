@@ -7,5 +7,5 @@
 warning[W0101]: `core::net::TcpStream` 实现了 `MustClose`，但离开作用域前没有 `close()`（§6.7）；用 `defer` 注册收尾可消除本告警
  --> <FILE>:5:9
   |
-5 |     let s = TcpStream::connect("127.0.0.1", 0)?
+5 |     let s = TcpStream::connect("127.0.0.1", 0)
   |         ^

@@ -8,51 +8,52 @@
 use core::net::AsyncUnixListener
 use core::net::AsyncUnixStream
 
-async fn main(): Result<(), str> {
+async fn accept_opt(l: &mut AsyncUnixListener): AsyncUnixStream? {
+    l.accept().await or { let _ = e; let n: AsyncUnixStream? = None; n }
+}
+
+async fn main() raise str {
     let path = "/tmp/lx_async_unix_demo.sock"
     let b = AsyncUnixListener::bind(path).await
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
 
     // accept 超时取消：只注销等待项，监听器仍可继续 accept
-    let tr = with_timeout(deadline_in(50), listener.accept()).await
-    let timed_out = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let to_opt: AsyncUnixStream? = with_timeout(deadline_in(50), accept_opt(&mut listener)).await or { let _ = e; let n: AsyncUnixStream? = None; n }
+    let timed_out = match to_opt { Some(_) => false, None => true }
     println("accept timeout cancelled " + to_string(timed_out))
 
     let ca = AsyncUnixStream::connect(path).await
-    let mut client = ca?
+    let mut client = ca
     defer client.close()
 
     let aa = listener.accept().await
-    let mut server = aa?
+    let mut server = aa
     defer server.close()
 
     let msg = "ping".to_bytes()
     let sr = client.send(&msg[..]).await
-    sr?
+    sr
     let rr = server.recv(64).await
-    let got = rr?
+    let got = rr
     println("server got " + to_string(got.len() as i64) + " bytes")
 
     let pong = "pong".to_bytes()
     let ss = server.send(&pong[..]).await
-    ss?
+    ss
     let br = client.recv(64).await
-    let back = br?
+    let back = br
     println("client got " + to_string(back.len() as i64) + " bytes")
 
     let qc = client.quiesce().await
-    qc?
+    qc
     let cc = client.close()
-    cc?
+    cc
     let qs = server.quiesce().await
-    qs?
+    qs
     let cs = server.close()
-    cs?
+    cs
     println("client closed " + to_string(client.is_closed()))
     println("server closed " + to_string(server.is_closed()))
-    Result::Ok(())
+    ()
 }

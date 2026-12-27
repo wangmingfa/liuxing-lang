@@ -27,7 +27,7 @@ fn bench_json_parse(b: &mut Bench) {
         "json/parse 64 objects",
         Throughput::Bytes(bytes),
         () => build_json_doc(64),
-        (s: str) => parse(s) or { Json::Null },
+        (s: str) => parse(s) or { let _ = e; Json::Null },
     )
 }
 
@@ -35,7 +35,7 @@ fn bench_json_parse(b: &mut Bench) {
 fn bench_json_stringify(b: &mut Bench) {
     let doc = build_json_doc(64)
     let bytes = doc.len() as i64
-    let parsed: Json = parse(doc) or { Json::Null }
+    let parsed: Json = parse(doc) or { let _ = e; Json::Null }
     let _ = b.bench_with_throughput(
         "json/stringify 64 objects",
         Throughput::Bytes(bytes),

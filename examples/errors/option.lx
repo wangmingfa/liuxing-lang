@@ -1,4 +1,4 @@
-// Option<T>：unwrap_or / unwrap_or_else / expect / is_some / is_none 与 `?` 传播
+// Option<T>：or / match / unwrap_or_else / expect / is_some / is_none 与 `?` 传播
 fn take_two(v: &mut Vec<i32>): i32? {
     let a = v.pop()?
     let b = v.pop()?
@@ -11,7 +11,7 @@ fn main() {
     v.push(2)
     v.push(3)
     v.push(4)
-    println(v.pop().unwrap_or(0))
+    println((v.pop() or 0))
     println(v.pop().unwrap_or_else(() => 99))
     println(v.pop().is_some())
     println(v.pop().expect("need one"))
@@ -30,15 +30,13 @@ fn main() {
         None => println(-1),
     }
 
-    // Option -> Result
+    // Option 兜底：or 与 match
     let mut p: Vec<i32> = Vec::new()
     p.push(5)
-    match p.pop().ok_or("empty") {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-    match p.pop().ok_or_else(() => "empty") {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
+    let x = p.pop() or { let _ = e; println("empty"); -1 }
+    println(x)
+    match p.pop() {
+        Some(v) => println(v),
+        None => println("empty"),
     }
 }

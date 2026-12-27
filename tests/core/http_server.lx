@@ -4,44 +4,40 @@ use core::http_server::HttpServerResponse
 use core::http_server::HttpsListener
 use core::net::TlsServerConfig
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let mut resp = HttpServerResponse::text(200, "ok")
-    match resp.set_header("Content-Length", "10") {
-        Result::Ok(_) => println("managed?"),
-        Result::Err(m1) => println("hdr1 " + m1),
-    }
-    match resp.set_header("Bad Header", "v") {
-        Result::Ok(_) => println("badname?"),
-        Result::Err(m2) => println("hdr2 " + m2),
-    }
-    match resp.set_header("X-Test", "a\r\nb") {
-        Result::Ok(_) => println("crlf?"),
-        Result::Err(m3) => println("hdr3 " + m3),
-    }
-    match resp.set_header("X-Test", "ok") {
-        Result::Ok(_) => println("hdr4 ok"),
-        Result::Err(m4) => println("hdr4 " + m4),
-    }
+    resp.set_header("Content-Length", "10") or { let m1 = e; println("hdr1 " + m1) }
+    println("managed")
+    resp.set_header("Bad Header", "v") or { let m2 = e; println("hdr2 " + m2) }
+    println("badname")
+    resp.set_header("X-Test", "a\r\nb") or { let m3 = e; println("hdr3 " + m3) }
+    println("crlf")
+    resp.set_header("X-Test", "ok") or { let m4 = e; println("hdr4 " + m4) }
+    println("hdr4 ok")
     let body = "replaced".to_bytes()
     resp.set_body("text/plain", &body[..])
     println("set_body ok")
 
-    let c0 = TlsServerConfig::new("dummy.pem", "dummy.key")?
+    let c0 = TlsServerConfig::new("dummy.pem", "dummy.key")
     let mut cfg = c0
     let mut ps: Vec<str> = Vec::new()
     ps.push("h2")
-    cfg.set_alpn(ps)?
+    cfg.set_alpn(ps)
     let protos = cfg.alpn_protocols()
     println("alpn[0]=" + protos[0])
-    let br = HttpsListener::bind(&cfg, "127.0.0.1", 0).await
-    match br {
-        Result::Ok(_) => println("bound?"),
-        Result::Err(m5) => println("https " + m5),
+    let none_v_28: core::http_server::HttpsListener? = HttpsListener::bind(&cfg, "127.0.0.1", 0).await or { let m5 = e; println("https " + m5); let none_v_28: core::http_server::HttpsListener? = None; none_v_28 }
+    match none_v_28 {
+        Some(_) => {
+            println("bound")
+        }
+        None => {}
     }
-    let br2 = HttpListener::bind("127.0.0.1", -1).await
-    match br2 {
-        Result::Ok(_) => println("http bound?"),
-        Result::Err(m6) => println("http " + m6),
+    let none_v_30: core::http_server::HttpListener? = HttpListener::bind("127.0.0.1", -1).await or { let m6 = e; println("http " + m6); let none_v_30: core::http_server::HttpListener? = None; none_v_30 }
+    match none_v_30 {
+        Some(_) => {
+            println("http bound")
+        }
+        None => {}
     }
-    Result::Ok(())
+    ()
 }

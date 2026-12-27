@@ -2427,7 +2427,8 @@ impl Parser<'_, '_> {
                 // 右侧可以是块 `or { … }`，也可以是单个表达式 `or 默认值`。
                 // 按设计稿右结合且惰性：表达式右侧直接调 `expr()` 会把后面的
                 // `or`/`catch` 收进右侧，形成右结合链；块保持既有语义。
-                let block = if self.at(&Tok::LBrace) {
+                let bare_or = !self.at(&Tok::LBrace);
+                let block = if !bare_or {
                     self.block()?
                 } else {
                     let span = self.span();
@@ -2447,6 +2448,7 @@ impl Parser<'_, '_> {
                     ExprKind::OrElse {
                         operand: Box::new(e),
                         block,
+                        bare: bare_or,
                     },
                     span,
                 );

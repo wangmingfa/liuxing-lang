@@ -26,23 +26,23 @@ fn main() {
     let e: Vec<i32> = Vec::new();
 
     // ---- find：首个命中与未命中 ----
-    println(v.iter().find((x) => x > 3).unwrap_or(-1)); // 4
-    println(v.iter().find((x) => x > 99).unwrap_or(-1)); // -1
-    println(e.iter().find((x) => x > 0).unwrap_or(-1)); // -1
+    println((v.iter().find((x) => x > 3) or -1)); // 4
+    println((v.iter().find((x) => x > 99) or -1)); // -1
+    println((e.iter().find((x) => x > 0) or -1)); // -1
 
     // ---- position：0 基下标，短路后游标停在该元素之后 ----
-    println(v.iter().position((x) => x % 3 == 0).unwrap_or(99)); // 2
-    println(v.iter().position((x) => x > 99).unwrap_or(99)); // 99
-    println(e.iter().position((x) => x == 1).unwrap_or(99)); // 99
+    println((v.iter().position((x) => x % 3 == 0) or 99)); // 2
+    println((v.iter().position((x) => x > 99) or 99)); // 99
+    println((e.iter().position((x) => x == 1) or 99)); // 99
     let mut p = v.iter();
-    println(p.position((x) => x == 3).unwrap_or(99)); // 2
-    println(p.next().unwrap_or(-1)); // 4
+    println((p.position((x) => x == 3) or 99)); // 2
+    println((p.next() or -1)); // 4
 
     // ---- find_map：闭包返回 Option<U>，首个 Some 即停 ----
-    println(v.iter().find_map(maybe_ten).unwrap_or(-1)); // 40
-    println(v.iter().find_map((x) => if x > 4 { Some(x * 2) } else { None }).unwrap_or(-1)); // 10
-    println(v.iter().find_map((x) => if x > 99 { Some(x) } else { None }).unwrap_or(-1)); // -1
-    match v.iter().find_map((x) => if x == 2 { Some("two") } else { None }) {
+    println((v.iter().find_map(maybe_ten) or -1)); // 40
+    println((v.iter().find_map((x) => if x > 4 { Some(x * 2) } else { let n: i32? = None; n }) or -1)); // 10
+    println((v.iter().find_map((x) => if x > 99 { Some(x) } else { let n: i32? = None; n }) or -1)); // -1
+    match v.iter().find_map((x) => if x == 2 { Some("two") } else { let n: str? = None; n }) {
         Some(s) => println(s), // two
         None => println("none"),
     }
@@ -60,9 +60,9 @@ fn main() {
     println(ep.1.len()); // 0
 
     // ---- reduce：首元素作初值；空流 / 单元素 ----
-    println(v.iter().reduce((a, b) => a + b).unwrap_or(-1)); // 21
-    println(e.iter().reduce((a, b) => a + b).unwrap_or(-1)); // -1
-    println(v.iter().take(1).reduce((a, b) => a + b).unwrap_or(-1)); // 1
+    println((v.iter().reduce((a, b) => a + b) or -1)); // 21
+    println((e.iter().reduce((a, b) => a + b) or -1)); // -1
+    println((v.iter().take(1).reduce((a, b) => a + b) or -1)); // 1
 
     // ---- sum / product：整数、浮点与空流 ----
     println(v.iter().sum()); // 21
@@ -76,49 +76,49 @@ fn main() {
     println(fs.iter().product()); // 3.75
 
     // ---- min / max：标量、str、impl Ord 结构体、空流、相等保留首个 ----
-    println(v.iter().min().unwrap_or(-1)); // 1
-    println(v.iter().max().unwrap_or(-1)); // 6
-    println(e.iter().min().unwrap_or(-1)); // -1
-    println(e.iter().max().unwrap_or(-1)); // -1
+    println((v.iter().min() or -1)); // 1
+    println((v.iter().max() or -1)); // 6
+    println((e.iter().min() or -1)); // -1
+    println((e.iter().max() or -1)); // -1
     let mut ws: Vec<str> = Vec::new();
     ws.push("pear");
     ws.push("apple");
-    println(ws.iter().min().unwrap_or("?")); // apple
-    println(ws.iter().max().unwrap_or("?")); // pear
+    println((ws.iter().min() or "?")); // apple
+    println((ws.iter().max() or "?")); // pear
     let mut pts: Vec<Pt> = Vec::new();
     pts.push(Pt { x: 2, y: 20 });
     pts.push(Pt { x: 1, y: 30 });
-    println(pts.iter().min().unwrap_or(Pt { x: -1, y: -1 }).x); // 1
-    println(pts.iter().max().unwrap_or(Pt { x: -1, y: -1 }).x); // 2
+    println((pts.iter().min() or Pt { x: -1, y: -1 }).x); // 1
+    println((pts.iter().max() or Pt { x: -1, y: -1 }).x); // 2
     let mut tie: Vec<i32> = Vec::new();
     tie.push(3);
     tie.push(1);
     tie.push(1);
-    println(tie.iter().min().unwrap_or(-1)); // 1
+    println((tie.iter().min() or -1)); // 1
 
     // ---- take_while / skip_while ----
     println(v.iter().take_while((x) => x < 4).collect().len()); // 3
     println(v.iter().take_while((x) => x > 1).count()); // 0
     println(v.iter().take_while((x) => x < 99).sum()); // 21
-    println(v.iter().skip_while((x) => x < 4).next().unwrap_or(-1)); // 4
+    println((v.iter().skip_while((x) => x < 4).next() or -1)); // 4
     println(v.iter().skip_while((x) => x < 99).count()); // 0
     println(v.iter().skip_while((x) => x < 4).sum()); // 15
     println(v.iter().map((x) => x * 2).take_while((x) => x < 6).count()); // 2
 
     // ---- peekable / peek：预取不推进；适配器接管预取槽不重复 ----
     let mut it = v.iter().peekable();
-    println(it.peek().unwrap_or(-1)); // 1
-    println(it.peek().unwrap_or(-1)); // 1
-    println(it.next().unwrap_or(-1)); // 1
-    println(it.peek().unwrap_or(-1)); // 2
+    println((it.peek() or -1)); // 1
+    println((it.peek() or -1)); // 1
+    println((it.next() or -1)); // 1
+    println((it.peek() or -1)); // 2
     println(it.take(2).sum()); // 5（2 + 3）
-    println(it.peek().unwrap_or(-1)); // 4（2、3 已由 take 消费）
+    println((it.peek() or -1)); // 4（2、3 已由 take 消费）
     println(it.collect().len()); // 3（4、5、6）
-    println(e.iter().peekable().peek().unwrap_or(-1)); // -1
+    println((e.iter().peekable().peek() or -1)); // -1
     let mut raw = v.iter();
-    println(raw.peek().unwrap_or(-1)); // 1
-    println(raw.skip_while((x) => x < 3).next().unwrap_or(-1)); // 3（预取槽已移交，无重复）
-    println(raw.peek().unwrap_or(-1)); // 4
+    println((raw.peek() or -1)); // 1
+    println((raw.skip_while((x) => x < 3).next() or -1)); // 3（预取槽已移交，无重复）
+    println((raw.peek() or -1)); // 4
 
     // ---- flatten：Iter<Iter<U>> → Iter<U>，空子链跳过 ----
     let mut a: Vec<i32> = Vec::new();

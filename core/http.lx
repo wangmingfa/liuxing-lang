@@ -99,20 +99,20 @@ pub fn bytes_to_str(data: &[u8]): str {
     return str::from_chars(cs)
 }
 
-fn parse_port(s: str): Result<i32, str> {
+fn parse_port(s: str): i32 raise str {
     let mut p: i32 = 0
     match s.to_i32() {
         Some(v) => { p = v },
-        None => { return Result::Err("HTTP: URL 端口非法") },
+        None => { raise "HTTP: URL 端口非法" },
     }
     if p <= 0 || p > 65535 {
-        return Result::Err("HTTP: URL 端口必须在 1..65535")
+        raise "HTTP: URL 端口必须在 1..65535"
     }
-    return Result::Ok(p)
+    return p
 }
 
 // 拆出 (host, Host 头原文, 路径, 端口)
-pub fn parse_url_tls(url: str): Result<(str, str, str, i32, bool), str> {
+pub fn parse_url_tls(url: str): (str, str, str, i32, bool) raise str {
     let mut rest: str = ""
     let mut tls = false
     if url.starts_with("https://") {
@@ -121,10 +121,10 @@ pub fn parse_url_tls(url: str): Result<(str, str, str, i32, bool), str> {
     } else if url.starts_with("http://") {
         rest = url[7..]
     } else {
-        return Result::Err("HTTP: 仅支持 http:// 或 https:// URL")
+        raise "HTTP: 仅支持 http:// 或 https:// URL"
     }
     if rest.len() == 0 {
-        return Result::Err("HTTP: URL 缺少主机")
+        raise "HTTP: URL 缺少主机"
     }
     let slash = rest.index_of("/")
     let mut hostport = rest
@@ -140,7 +140,7 @@ pub fn parse_url_tls(url: str): Result<(str, str, str, i32, bool), str> {
         }
     }
     if hostport.len() == 0 {
-        return Result::Err("HTTP: URL 缺少主机")
+        raise "HTTP: URL 缺少主机"
     }
     let mut host = hostport
     let mut port: i32 = 80
@@ -150,32 +150,32 @@ pub fn parse_url_tls(url: str): Result<(str, str, str, i32, bool), str> {
     if hostport.starts_with("[") {
         let close = hostport.index_of("]")
         if close < 0 {
-            return Result::Err("HTTP: IPv6 地址缺少 ]")
+            raise "HTTP: IPv6 地址缺少 ]"
         }
         host = hostport[1..close]
         if close + 1 < hostport.len() as i64 {
             let tail = hostport[(close + 1) as usize..]
             if !tail.starts_with(":") {
-                return Result::Err("HTTP: 主机后只允许 :端口")
+                raise "HTTP: 主机后只允许 :端口"
             }
-            port = parse_port(tail[1..])?
+            port = parse_port(tail[1..])
         }
     } else {
         let colon = hostport.rindex_of(":")
         if colon >= 0 {
             host = hostport[0..colon]
-            port = parse_port(hostport[(colon + 1) as usize..])?
+            port = parse_port(hostport[(colon + 1) as usize..])
         }
     }
     if host.len() == 0 {
-        return Result::Err("HTTP: URL 缺少主机")
+        raise "HTTP: URL 缺少主机"
     }
-    return Result::Ok((host, hostport, path, port, tls))
+    return (host, hostport, path, port, tls)
 }
 
-pub fn parse_url(url: str): Result<(str, str, str, i32), str> {
-    let p = parse_url_tls(url)?
-    return Result::Ok((p.0, p.1, p.2, p.3))
+pub fn parse_url(url: str): (str, str, str, i32) raise str {
+    let p = parse_url_tls(url)
+    return (p.0, p.1, p.2, p.3)
 }
 
 // 在缓冲区中找响应头结束位置 (头文本结束, body 起点)；未找到返回 (-1, -1)
@@ -213,39 +213,39 @@ impl HttpConn {
         return HttpConn { fd: fd, tls: tls, closed: false }
     }
 
-    fn connect_tcp(host: str, port: i32): Result<HttpConn, str> {
-        let fd = net_connect_fd(host, port)?
-        Result::Ok(HttpConn { fd: fd, tls: 0, closed: false })
+    fn connect_tcp(host: str, port: i32): HttpConn raise str {
+        let fd = net_connect_fd(host, port)
+        HttpConn { fd: fd, tls: 0, closed: false }
     }
 
-    fn connect_unix(path: str): Result<HttpConn, str> {
-        let fd = net_unix_connect_fd(path)?
-        Result::Ok(HttpConn { fd: fd, tls: 0, closed: false })
+    fn connect_unix(path: str): HttpConn raise str {
+        let fd = net_unix_connect_fd(path)
+        HttpConn { fd: fd, tls: 0, closed: false }
     }
 
-    fn set_timeout(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout(&mut self, ms: i64) raise str {
         if self.closed {
-            return Result::Err("HTTP: 连接已关闭")
+            raise "HTTP: 连接已关闭"
         }
         net_set_timeout_fd(self.fd, ms)
     }
 
-    fn start_tls(&mut self, host: str): Result<(), str> {
+    fn start_tls(&mut self, host: str) raise str {
         if self.closed {
-            return Result::Err("HTTP: 连接已关闭")
+            raise "HTTP: 连接已关闭"
         }
         if self.tls != 0 {
-            return Result::Err("HTTP: 已启用 TLS")
+            raise "HTTP: 已启用 TLS"
         }
         let r = net_tls_start_fd(self.fd, host)
-        let h = r?
+        let h = r
         self.tls = h
-        Result::Ok(())
+        ()
     }
 
-    fn send(&mut self, data: &[u8]): Result<(), str> {
+    fn send(&mut self, data: &[u8]) raise str {
         if self.closed {
-            return Result::Err("HTTP: 连接已关闭")
+            raise "HTTP: 连接已关闭"
         }
         if self.tls != 0 {
             return net_tls_send_fd(self.tls, data)
@@ -253,9 +253,9 @@ impl HttpConn {
         net_send_fd(self.fd, data)
     }
 
-    fn recv(&mut self, max: usize): Result<Vec<u8>, str> {
+    fn recv(&mut self, max: usize): Vec<u8> raise str {
         if self.closed {
-            return Result::Err("HTTP: 连接已关闭")
+            raise "HTTP: 连接已关闭"
         }
         if self.tls != 0 {
             return net_tls_recv_fd(self.tls, max as i64)
@@ -272,9 +272,9 @@ impl HttpConn {
         return (fd, tls)
     }
 
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         let _ = net_tls_close_fd(self.tls)
@@ -287,37 +287,37 @@ impl HttpConn {
             return
         }
         self.closed = true
-        let _ = net_tls_close_fd(self.tls)
+        let _ = net_tls_close_fd(self.tls) or ()
         self.tls = 0
         let fd = self.fd
         self.fd = -1
-        let _ = net_close_fd(fd)
+        let _ = net_close_fd(fd) or ()
     }
 }
 
-fn grow_buf(fd: i64, tls: i64, closed: bool, buf: &mut Vec<u8>): Result<i64, str> {
+fn grow_buf(fd: i64, tls: i64, closed: bool, buf: &mut Vec<u8>): i64 raise str {
     if closed {
-        return Result::Err("HTTP: 连接已关闭")
+        raise "HTTP: 连接已关闭"
     }
     let mut chunk: Vec<u8> = Vec::new()
     if tls != 0 {
         let r = net_tls_recv_fd(tls, 8192)
-        chunk = r?
+        chunk = r
     } else {
         let r = net_recv_fd(fd, 8192)
-        chunk = r?
+        chunk = r
     }
     if chunk.len() == 0 {
-        return Result::Ok(0)
+        return 0
     }
     if (buf.len() + chunk.len()) as i64 > HTTP_MAX_BODY + HTTP_MAX_HEAD {
-        return Result::Err("HTTP: 响应超过 64 MiB 上限")
+        raise "HTTP: 响应超过 64 MiB 上限"
     }
     buf.extend(chunk)
-    return Result::Ok(1)
+    return 1
 }
 
-pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
+pub fn decode_chunked(raw: &[u8]): Vec<u8> raise str {
     let mut out: Vec<u8> = Vec::new()
     let n = raw.len() as i64
     let mut pos: i64 = 0
@@ -332,7 +332,7 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
             i = i + 1
         }
         if line_end < 0 {
-            return Result::Err("HTTP: chunked 块长度行不完整")
+            raise "HTTP: chunked 块长度行不完整"
         }
         let size_text = bytes_to_str(&raw[pos as usize..line_end as usize])
         let mut hex = size_text
@@ -342,7 +342,7 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
         }
         hex = hex.trim()
         if hex.len() == 0 {
-            return Result::Err("HTTP: chunked 块长度为空")
+            raise "HTTP: chunked 块长度为空"
         }
         let mut size: i64 = 0
         let mut k: i64 = 0
@@ -357,11 +357,11 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
                 d = (b - b'A') as i64 + 10
             }
             if d < 0 {
-                return Result::Err("HTTP: chunked 块长度不是十六进制")
+                raise "HTTP: chunked 块长度不是十六进制"
             }
             size = size * 16 + d
             if size > HTTP_MAX_BODY {
-                return Result::Err("HTTP: chunked 块超过 64 MiB 上限")
+                raise "HTTP: chunked 块超过 64 MiB 上限"
             }
             k = k + 1
         }
@@ -370,7 +370,7 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
             break
         }
         if pos + size + 2 > n {
-            return Result::Err("HTTP: chunked 数据不完整")
+            raise "HTTP: chunked 数据不完整"
         }
         let mut j: i64 = 0
         while j < size {
@@ -379,11 +379,11 @@ pub fn decode_chunked(raw: &[u8]): Result<Vec<u8>, str> {
         }
         pos = pos + size
         if raw[pos as usize] != b'\r' || raw[pos as usize + 1] != b'\n' {
-            return Result::Err("HTTP: chunked 块后缺少 CRLF")
+            raise "HTTP: chunked 块后缺少 CRLF"
         }
         pos = pos + 2
     }
-    return Result::Ok(out)
+    return out
 }
 
 // 扫描 chunked 响应体的结束位置（终止块与 trailer 之后的偏移）：
@@ -601,20 +601,20 @@ fn origin_of(url: str): str {
 }
 
 // 解析 3xx Location：支持绝对 URL、//host/...、/绝对路径、?查询、相对当前目录路径。
-pub fn resolve_location(base: str, location: str): Result<str, str> {
+pub fn resolve_location(base: str, location: str): str raise str {
     let loc = location.trim()
     if loc.len() == 0 {
-        return Result::Err("HTTP: 重定向 Location 为空")
+        raise "HTTP: 重定向 Location 为空"
     }
     if loc.starts_with("http://") || loc.starts_with("https://") {
-        return Result::Ok(loc)
+        return loc
     }
     if loc.starts_with("//") {
-        return Result::Ok("http:" + loc)
+        return "http:" + loc
     }
     let origin = origin_of(base)
     if loc.starts_with("/") {
-        return Result::Ok(origin + loc)
+        return origin + loc
     }
     // 取出当前路径部分（去掉 query / fragment）
     let mut start: i64 = 0
@@ -636,14 +636,14 @@ pub fn resolve_location(base: str, location: str): Result<str, str> {
         path = path[0..hash]
     }
     if loc.starts_with("?") {
-        return Result::Ok(origin + path + loc)
+        return origin + path + loc
     }
     let last = path.rindex_of("/")
     let mut dir = "/"
     if last >= 0 {
         dir = path[0..(last + 1) as usize]
     }
-    return Result::Ok(origin + dir + loc)
+    return origin + dir + loc
 }
 
 // 构造请求头文本（含首行、Host、Connection: keep-alive、自定义头、Content-Type/Length）。
@@ -655,14 +655,14 @@ pub fn build_request_head(
     content_type: str,
     body_len: i64,
     has_body: bool,
-): Result<str, str> {
+): str raise str {
     if !valid_method(method) {
-        return Result::Err("HTTP: 请求方法非法")
+        raise "HTTP: 请求方法非法"
     }
     if has_crlf(url) {
-        return Result::Err("HTTP: URL 包含非法换行")
+        raise "HTTP: URL 包含非法换行"
     }
-    let parts = parse_url(url)?
+    let parts = parse_url(url)
     let hostheader = parts.1
     let path = parts.2
     let mut head = method + " " + path + " HTTP/1.1\r\nHost: " + hostheader + "\r\nConnection: keep-alive\r\n"
@@ -672,13 +672,13 @@ pub fn build_request_head(
         let k = headers[hi as usize].0
         let v = headers[hi as usize].1
         if !valid_header_name(k) {
-            return Result::Err("HTTP: 请求头名称非法")
+            raise "HTTP: 请求头名称非法"
         }
         if has_crlf(v) {
-            return Result::Err("HTTP: 请求头值包含非法换行")
+            raise "HTTP: 请求头值包含非法换行"
         }
         if k.ascii_case_eq("host") || k.ascii_case_eq("connection") || k.ascii_case_eq("content-length") || k.ascii_case_eq("transfer-encoding") {
-            return Result::Err("HTTP: 不允许自定义托管请求头 " + k)
+            raise "HTTP: 不允许自定义托管请求头 " + k
         }
         head = head + k + ": " + v + "\r\n"
         if k.ascii_case_eq("content-type") {
@@ -693,24 +693,24 @@ pub fn build_request_head(
         head = head + "Content-Length: " + to_string(body_len) + "\r\n"
     }
     head = head + "\r\n"
-    return Result::Ok(head)
+    return head
 }
 
 // 解析响应头文本（不含结尾空行）：返回 (状态码, 头列表)。
-pub fn parse_response_head(head_bytes: &[u8]): Result<(i32, Vec<(str, str)>), str> {
+pub fn parse_response_head(head_bytes: &[u8]): (i32, Vec<(str, str)>) raise str {
     let head_str = bytes_to_str(head_bytes)
     let lines = head_str.lines().collect()
     if lines.len() == 0 {
-        return Result::Err("HTTP: 响应为空")
+        raise "HTTP: 响应为空"
     }
     let status_parts = lines[0].split_whitespace()
     if status_parts.len() < 2 || !status_parts[0].starts_with("HTTP/") {
-        return Result::Err("HTTP: 响应状态行非法")
+        raise "HTTP: 响应状态行非法"
     }
     let mut status: i32 = 0
     match status_parts[1].to_i32() {
         Some(v) => { status = v },
-        None => { return Result::Err("HTTP: 响应状态码非法") },
+        None => { raise "HTTP: 响应状态码非法" },
     }
     let mut headers_out: Vec<(str, str)> = Vec::new()
     let mut li: i64 = 1
@@ -724,11 +724,11 @@ pub fn parse_response_head(head_bytes: &[u8]): Result<(i32, Vec<(str, str)>), st
         }
         li = li + 1
     }
-    return Result::Ok((status, headers_out))
+    return (status, headers_out)
 }
 
 // 从响应头提取消息体定界：返回 (chunked, content_length)；无 Content-Length 为 -1。
-pub fn response_framing(headers: &Vec<(str, str)>): Result<(bool, i64), str> {
+pub fn response_framing(headers: &Vec<(str, str)>): (bool, i64) raise str {
     let mut chunked = false
     let mut clen: i64 = -1
     let mut ri: i64 = 0
@@ -742,16 +742,16 @@ pub fn response_framing(headers: &Vec<(str, str)>): Result<(bool, i64), str> {
             match v.trim().to_i64() {
                 Some(n) => {
                     if n < 0 {
-                        return Result::Err("HTTP: Content-Length 为负")
+                        raise "HTTP: Content-Length 为负"
                     }
                     clen = n
                 }
-                None => { return Result::Err("HTTP: Content-Length 非法") },
+                None => { raise "HTTP: Content-Length 非法" },
             }
         }
         ri = ri + 1
     }
-    return Result::Ok((chunked, clen))
+    return (chunked, clen)
 }
 
 // 单次请求尝试的状态：reused 表示本条连接来自连接池（供重放判定）；
@@ -772,14 +772,14 @@ fn send_attempt(
     allow_pool: bool,
     unix_path: str,
     st: &mut ExchangeState,
-): Result<HttpResponse, str> {
+): HttpResponse raise str {
     st.reused = false
     st.head_ok = false
-    let parts = parse_url_tls(url)?
+    let parts = parse_url_tls(url)
     let host = parts.0
     let port = parts.3
     let tls_on = parts.4
-    let head = build_request_head(method, url, headers, content_type, body.len() as i64, has_body)?
+    let head = build_request_head(method, url, headers, content_type, body.len() as i64, has_body)
     let mut tls_i: i64 = 0
     if tls_on {
         tls_i = 1
@@ -803,57 +803,43 @@ fn send_attempt(
         st.reused = true
         stream = HttpConn::from_pooled(pfd, ptls)
     } else if unix_path.len() > 0 {
-        let cr = HttpConn::connect_unix(unix_path)
-        match cr {
-            Result::Ok(v) => { stream = v },
-            Result::Err(e) => { return Result::Err(e) },
-        }
+        let v = HttpConn::connect_unix(unix_path) or { { raise e } }
+        { stream = v }
     } else {
-        let cr = HttpConn::connect_tcp(host, port)
-        match cr {
-            Result::Ok(v) => { stream = v },
-            Result::Err(e) => { return Result::Err(e) },
-        }
+        let v = HttpConn::connect_tcp(host, port) or { { raise e } }
+        { stream = v }
     }
     defer stream.close()
     if timeout_ms > 0 {
-        let tr = stream.set_timeout(timeout_ms)
-        if tr.is_err() {
-            let e = tr.err().unwrap_or("HTTP: 设置超时失败")
-            return Result::Err(e)
-        }
+        stream.set_timeout(timeout_ms)
     }
     if tls_on && ph == 0 {
-        let tr = stream.start_tls(host)
-        if tr.is_err() {
-            let e = tr.err().unwrap_or("TLS 握手失败")
-            return Result::Err(e)
-        }
+        stream.start_tls(host)
     }
 
     let hb = head.to_bytes()
-    stream.send(&hb[..])?
+    stream.send(&hb[..])
     if has_body && body.len() > 0 {
-        stream.send(body)?
+        stream.send(body)
     }
 
     let mut buf: Vec<u8> = Vec::new()
     let mut he = find_header_end(&buf)
     while he.0 < 0 {
-        let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
+        let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)
         if got == 0 {
-            return Result::Err("HTTP: 连接在响应头结束前关闭")
+            raise "HTTP: 连接在响应头结束前关闭"
         }
         he = find_header_end(&buf)
         if he.0 < 0 && buf.len() as i64 > HTTP_MAX_HEAD {
-            return Result::Err("HTTP: 响应头超过 64 KiB 上限")
+            raise "HTTP: 响应头超过 64 KiB 上限"
         }
     }
     st.head_ok = true
-    let parsed = parse_response_head(&buf[0..he.0 as usize])?
+    let parsed = parse_response_head(&buf[0..he.0 as usize])
     let status = parsed.0
     let headers_out = parsed.1
-    let framing = response_framing(&headers_out)?
+    let framing = response_framing(&headers_out)
     let chunked = framing.0
     let clen = framing.1
     let body_start = he.1
@@ -871,30 +857,30 @@ fn send_attempt(
         // chunked：读到终止块（含 trailer）为止；keep-alive 下不能等 EOF
         let mut end: i64 = chunked_end(&buf[body_start as usize..])
         while end == -1 {
-            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)
             if got == 0 {
                 break
             }
             end = chunked_end(&buf[body_start as usize..])
         }
         let raw_body = &buf[body_start as usize..]
-        body_out = decode_chunked(raw_body)?
+        body_out = decode_chunked(raw_body)
         if end >= 0 {
             consumed = body_start + end
         }
     } else if clen >= 0 {
         if clen > HTTP_MAX_BODY {
-            return Result::Err("HTTP: 响应体超过 64 MiB 上限")
+            raise "HTTP: 响应体超过 64 MiB 上限"
         }
         let need = he.1 + clen
         while (buf.len() as i64) < need {
-            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)
             if got == 0 {
                 break
             }
         }
         if (buf.len() as i64) < need {
-            return Result::Err("HTTP: 响应体不完整")
+            raise "HTTP: 响应体不完整"
         }
         let mut i: i64 = body_start
         while i < need {
@@ -906,7 +892,7 @@ fn send_attempt(
         // 无定界（读到 EOF 定界）：连接不可复用
         reusable = false
         loop {
-            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)?
+            let got = grow_buf(stream.fd, stream.tls, stream.closed, &mut buf)
             if got == 0 {
                 break
             }
@@ -928,7 +914,7 @@ fn send_attempt(
             let _ = net_close_fd(pfd)
         }
     }
-    return Result::Ok(HttpResponse { status: status, headers: headers_out, body: body_out })
+    return HttpResponse { status: status, headers: headers_out, body: body_out }
 }
 
 // 单次请求（不跟随重定向）。复用池连接在读到响应头前失败时，幂等方法自动
@@ -942,19 +928,16 @@ fn send_once(
     has_body: bool,
     timeout_ms: i64,
     unix_path: str,
-): Result<HttpResponse, str> {
+): HttpResponse raise str {
     let mut st = ExchangeState { reused: false, head_ok: false }
-    let r = send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, true, unix_path, &mut st)
-    match r {
-        Result::Ok(resp) => { return Result::Ok(resp) },
-        Result::Err(e) => {
+    let resp = send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, true, unix_path, &mut st) or { {
             if st.reused && !st.head_ok && is_idempotent_method(method) {
                 let mut st2 = ExchangeState { reused: false, head_ok: false }
                 return send_attempt(method, url, headers, content_type, body, has_body, timeout_ms, false, unix_path, &mut st2)
             }
-            return Result::Err(e)
-        },
-    }
+            raise e
+        } }
+    { return resp }
 }
 
 /// HTTP 请求配置：方法、URL、自定义头、请求体、超时与重定向策略。
@@ -997,52 +980,52 @@ impl HttpRequest {
         return req
     }
 
-    fn set_method(&mut self, method: str): Result<(), str> {
+    fn set_method(&mut self, method: str) raise str {
         if !valid_method(method) {
-            return Result::Err("HTTP: 请求方法非法")
+            raise "HTTP: 请求方法非法"
         }
         self.method = method
-        return Result::Ok(())
+        return ()
     }
 
-    fn set_header(&mut self, name: str, value: str): Result<(), str> {
+    fn set_header(&mut self, name: str, value: str) raise str {
         if !valid_header_name(name) {
-            return Result::Err("HTTP: 请求头名称非法")
+            raise "HTTP: 请求头名称非法"
         }
         if has_crlf(value) {
-            return Result::Err("HTTP: 请求头值包含非法换行")
+            raise "HTTP: 请求头值包含非法换行"
         }
         if name.ascii_case_eq("host") || name.ascii_case_eq("connection") || name.ascii_case_eq("content-length") || name.ascii_case_eq("transfer-encoding") {
-            return Result::Err("HTTP: 不允许自定义托管请求头 " + name)
+            raise "HTTP: 不允许自定义托管请求头 " + name
         }
         self.headers.push((name, value))
-        return Result::Ok(())
+        return ()
     }
 
-    fn set_timeout_ms(&mut self, ms: i64): Result<(), str> {
+    fn set_timeout_ms(&mut self, ms: i64) raise str {
         if ms < 0 {
-            return Result::Err("HTTP: 超时不能为负")
+            raise "HTTP: 超时不能为负"
         }
         self.timeout_ms = ms
-        return Result::Ok(())
+        return ()
     }
 
-    fn set_follow_redirects(&mut self, max: i64): Result<(), str> {
+    fn set_follow_redirects(&mut self, max: i64) raise str {
         if max < 0 || max > 10 {
-            return Result::Err("HTTP: 重定向次数必须在 0..10")
+            raise "HTTP: 重定向次数必须在 0..10"
         }
         self.max_redirects = max
-        return Result::Ok(())
+        return ()
     }
 
     // 指定通过 Unix domain socket 路径连接（忽略 URL 的 host/port 作为连接地址，
     // host 仍用于 Host 头与 https:// 的 TLS SNI/证书校验）；空路径报错。
-    fn set_unix_socket(&mut self, path: str): Result<(), str> {
+    fn set_unix_socket(&mut self, path: str) raise str {
         if path.len() == 0 {
-            return Result::Err("HTTP: Unix socket 路径不能为空")
+            raise "HTTP: Unix socket 路径不能为空"
         }
         self.unix_socket = path
-        return Result::Ok(())
+        return ()
     }
 
     // 清除 Unix socket 配置，恢复按 URL host/port 走 TCP 连接。
@@ -1068,15 +1051,15 @@ impl HttpRequest {
         self.set_body(content_type, &bytes[..])
     }
 
-    fn send(&self): Result<HttpResponse, str> {
+    fn send(&self): HttpResponse raise str {
         let mut method = self.method
         let mut url = self.url
         let mut has_body = self.has_body
-        let mut resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)?
+        let mut resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)
         let mut redirects: i64 = 0
         loop {
             if self.max_redirects == 0 || !is_redirect(resp.status) {
-                return Result::Ok(resp)
+                return resp
             }
             let mut location = ""
             let mut has_loc = false
@@ -1088,12 +1071,12 @@ impl HttpRequest {
                 None => {},
             }
             if !has_loc {
-                return Result::Err("HTTP: 重定向响应缺少 Location")
+                raise "HTTP: 重定向响应缺少 Location"
             }
             if redirects >= self.max_redirects {
-                return Result::Err("HTTP: 重定向次数超过上限")
+                raise "HTTP: 重定向次数超过上限"
             }
-            let next_url = resolve_location(url, location)?
+            let next_url = resolve_location(url, location)
             if resp.status == 303 {
                 method = "GET"
                 has_body = false
@@ -1105,50 +1088,50 @@ impl HttpRequest {
             }
             url = next_url
             redirects = redirects + 1
-            resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)?
+            resp = send_once(method, url, &self.headers, self.content_type, &self.body[..], has_body, self.timeout_ms, self.unix_socket)
         }
     }
 }
 
 /// 发送 HTTP GET 请求（`http://`）。
-pub fn get(url: str): Result<HttpResponse, str> {
+pub fn get(url: str): HttpResponse raise str {
     let req = HttpRequest { method: "GET", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
     return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length）。
-pub fn post_bytes(url: str, content_type: str, body: &[u8]): Result<HttpResponse, str> {
+pub fn post_bytes(url: str, content_type: str, body: &[u8]): HttpResponse raise str {
     let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
     req.set_body(content_type, body)
     return req.send()
 }
 
 /// 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
-pub fn post(url: str, content_type: str, body: str): Result<HttpResponse, str> {
+pub fn post(url: str, content_type: str, body: str): HttpResponse raise str {
     let mut req = HttpRequest { method: "POST", url: url, headers: Vec::new(), content_type: "", body: Vec::new(), has_body: false, timeout_ms: HTTP_DEFAULT_TIMEOUT_MS, max_redirects: 0, unix_socket: "" }
     req.set_body_str(content_type, body)
     return req.send()
 }
 
 /// 通过 Unix domain socket 发送 HTTP GET 请求（普通 http:// 或 https://）。
-pub fn get_unix(socket_path: str, url: str): Result<core::http::HttpResponse, str> {
+pub fn get_unix(socket_path: str, url: str): core::http::HttpResponse raise str {
     let mut req: core::http::HttpRequest = core::http::HttpRequest::get(url)
-    req.set_unix_socket(socket_path)?
+    req.set_unix_socket(socket_path)
     return req.send()
 }
 
 /// 通过 Unix domain socket 发送 HTTP POST 请求，body 为字节切片。
-pub fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str> {
+pub fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): core::http::HttpResponse raise str {
     let mut req: core::http::HttpRequest = core::http::HttpRequest::post(url)
-    req.set_unix_socket(socket_path)?
+    req.set_unix_socket(socket_path)
     req.set_body(content_type, body)
     return req.send()
 }
 
 /// 通过 Unix domain socket 发送 HTTP POST 请求，body 为字符串（按 UTF-8 字节发送）。
-pub fn post_unix(socket_path: str, url: str, content_type: str, body: str): Result<core::http::HttpResponse, str> {
+pub fn post_unix(socket_path: str, url: str, content_type: str, body: str): core::http::HttpResponse raise str {
     let mut req: core::http::HttpRequest = core::http::HttpRequest::post(url)
-    req.set_unix_socket(socket_path)?
+    req.set_unix_socket(socket_path)
     req.set_body_str(content_type, body)
     return req.send()
 }

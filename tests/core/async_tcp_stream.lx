@@ -4,26 +4,26 @@
 // 预期输出：server got: / 5 / client got: / 1 / quiesce twice ok: / true /
 // client closed: / true / quiesce after close: / err
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let b = core::net::TcpListener::bind("127.0.0.1", 0)
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
     let lp = listener.local_port()
-    let port = lp?
+    let port = lp
     let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    let mut client = c?
+    let mut client = c
     defer client.close()
     let a = listener.accept()
-    let mut server = a?
+    let mut server = a
     defer server.close()
 
     let msg = "ping\n".to_bytes()
     let sr = client.send(&msg[..]).await
-    sr?
+    sr
 
     let mut total: usize = 0
     while total < 5 {
-        let chunk = server.recv(64)?
+        let chunk = server.recv(64)
         if chunk.len() == 0 {
             break
         }
@@ -33,34 +33,28 @@ async fn main(): Result<(), str> {
     println(total as i64)
 
     let rep = "P".to_bytes()
-    server.send(&rep[..])?
-    server.shutdown()?
+    server.send(&rep[..])
+    server.shutdown()
 
     let cr = client.recv(64).await
-    let got = cr?
+    let got = cr
     println("client got:")
     println(got.len() as i64)
 
     let q = client.quiesce().await
-    q?
-    let q2 = client.quiesce().await
-    let twice_ok = match q2 {
-        Result::Ok(_) => true,
-        Result::Err(_) => false,
-    }
+    q
+    let q2_opt: ()? = client.quiesce().await or { let _ = e; let n: ()? = None; n }
+    let twice_ok = match q2_opt { Some(_) => true, None => false }
     println("quiesce twice ok:")
     println(twice_ok)
     let cl = client.close()
-    cl?
+    cl
     println("client closed:")
     println(client.is_closed())
-    let q3 = client.quiesce().await
-    let after_close = match q3 {
-        Result::Ok(_) => "ok",
-        Result::Err(_) => "err",
-    }
+    let q3_opt: ()? = client.quiesce().await or { let _ = e; let n3: ()? = None; n3 }
+    let after_close = match q3_opt { Some(_) => "ok", None => "err" }
     println("quiesce after close:")
     println(after_close)
 
-    Result::Ok(())
+    ()
 }

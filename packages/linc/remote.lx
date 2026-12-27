@@ -313,7 +313,7 @@ fn rm_send_packet(c: &mut SftpClient, payload: &Vec<u8>): bool {
     return rm_write_all(&mut * c, &out[..])
 }
 
-fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Vec<u8>?, str> {
+fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Vec<u8>? raise str {
     let mut tries = 0usize
     let mut first = true
     let mut buf: Vec<u8> = Vec::filled(32768usize, 0u8)
@@ -336,12 +336,12 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Vec<u8>?, str> {
                     ri = ri + 1usize
                 }
                 c.inbuf = rest
-                return Result::Ok(Some(payload))
+                return Some(payload)
             }
         }
         if c.proc == null {
             c.disconnected = true
-            return Result::Ok(None)
+            return None
         }
         let t = if first { timeout_ms } else { 0i32 }
         first = false
@@ -363,11 +363,11 @@ fn rm_read_packet(c: &mut SftpClient, timeout_ms: i32): Result<Vec<u8>?, str> {
                 let _ = proc_close(c.proc)
                 c.proc = null
             }
-            return Result::Ok(None)
+            return None
         }
         break
     }
-    return Result::Ok(None)
+    return None
 }
 
 fn rm_next_id(c: &mut SftpClient): u32 {
@@ -376,12 +376,11 @@ fn rm_next_id(c: &mut SftpClient): u32 {
     return id
 }
 
-fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result<Vec<u8>, str> {
+fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Vec<u8> raise str {
     let mut guard = 0usize
     while guard < 64usize {
         guard = guard + 1usize
-        match rm_read_packet(&mut * c, timeout_ms) {
-            Result::Ok(Some(pkt)) => {
+        match rm_read_packet(&mut * c, timeout_ms) or { { raise e } } { Some(pkt) => {
                 if pkt.len() == 0usize {
                     continue
                 }
@@ -391,29 +390,26 @@ fn rm_expect_response(c: &mut SftpClient, want_id: u32, timeout_ms: i32): Result
                     let code = rm_get_u32(&pkt[..], 5usize)
                     if id == want_id {
                         if code == SFTP_FX_OK || (code == SFTP_FX_EOF) {
-                            return Result::Ok(pkt)
+                            return pkt
                         }
                         let msg = rm_status_text(code)
                         c.last_error = msg
-                        return Result::Err(msg)
+                        raise msg
                     }
                 } else {
                     let id = rm_get_u32(&pkt[..], 1usize)
                     if id == want_id {
-                        return Result::Ok(pkt)
+                        return pkt
                     }
                 }
-            },
-            Result::Ok(None) => {
+            }, None => {
                 if c.disconnected {
-                    return Result::Err("SSH disconnected")
+                    raise "SSH disconnected"
                 }
-                return Result::Err("sftp timeout waiting response")
-            },
-            Result::Err(e) => { return Result::Err(e) },
-        }
+                raise "sftp timeout waiting response"
+            } }
     }
-    return Result::Err("sftp response queue overflow")
+    raise "sftp response queue overflow"
 }
 
 fn rm_parse_attrs(buf: &[u8], off: usize): (SftpAttrs, usize) {
@@ -488,8 +484,10 @@ fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
     let mut guard = 0usize
     while guard < 16usize {
         guard = guard + 1usize
-        match rm_read_packet(&mut * c, 1000) {
-            Result::Ok(Some(p)) => {
+        match rm_read_packet(&mut * c, 1000) or { {
+                c.last_error = e
+                return false
+            } } { Some(p) => {
                 if p.len() >= 5usize && p[0] == SFTP_VERSION {
                     let ver = rm_get_u32(&p[..], 1usize)
                     if ver == 3u32 {
@@ -499,18 +497,12 @@ fn rm_handshake(c: &mut SftpClient, unsupported: bool): bool {
                     c.last_error = "unsupported SFTP version: " + to_string(ver as i64)
                     return false
                 }
-            },
-            Result::Ok(None) => {
+            }, None => {
                 if !c.last_error.starts_with("timeout") {
                     break
                 }
                 break
-            },
-            Result::Err(e) => {
-                c.last_error = e
-                return false
-            },
-        }
+            } }
     }
     if c.last_error.len() == 0 {
         c.last_error = "SFTP handshake timeout"
@@ -597,12 +589,12 @@ pub fn sftp_disconnect(c: &mut SftpClient) {
     c.connected = false
 }
 
-pub fn sftp_realpath(c: &mut SftpClient, path: str): Result<str, str> {
+pub fn sftp_realpath(c: &mut SftpClient, path: str): str raise str {
     if !c.connected {
         if c.disconnected {
-            return Result::Err("SSH disconnected; reconnect required")
+            raise "SSH disconnected; reconnect required"
         }
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -610,28 +602,25 @@ pub fn sftp_realpath(c: &mut SftpClient, path: str): Result<str, str> {
     rm_push_u32(&mut pkt, id)
     rm_push_str(&mut pkt, path)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    let resp = match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(p) => p,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let resp = rm_expect_response(&mut * c, id, 2000) or { { raise e } };
     if resp.len() > 0usize && resp[0] == SFTP_NAME {
         let count = rm_get_u32(&resp[..], 5usize)
         if count > 0u32 {
             let pair = rm_get_str(&resp[..], 9usize)
-            return Result::Ok(pair.0)
+            return pair.0
         }
     }
-    return Result::Err("realpath returned no name")
+    raise "realpath returned no name"
 }
 
-pub fn sftp_stat(c: &mut SftpClient, path: str, follow: bool): Result<SftpAttrs, str> {
+pub fn sftp_stat(c: &mut SftpClient, path: str, follow: bool): SftpAttrs raise str {
     if !c.connected {
         if c.disconnected {
-            return Result::Err("SSH disconnected; reconnect required")
+            raise "SSH disconnected; reconnect required"
         }
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -639,25 +628,22 @@ pub fn sftp_stat(c: &mut SftpClient, path: str, follow: bool): Result<SftpAttrs,
     rm_push_u32(&mut pkt, id)
     rm_push_str(&mut pkt, path)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    let resp = match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(p) => p,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let resp = rm_expect_response(&mut * c, id, 2000) or { { raise e } };
     if resp.len() > 0usize && resp[0] == SFTP_ATTRS {
         let parsed = rm_parse_attrs(&resp[..], 5usize)
-        return Result::Ok(parsed.0)
+        return parsed.0
     }
-    return Result::Err("stat failed: unexpected response")
+    raise "stat failed: unexpected response"
 }
 
-pub fn sftp_list_dir(c: &mut SftpClient, path: str): Result<Vec<RemoteEntry>, str> {
+pub fn sftp_list_dir(c: &mut SftpClient, path: str): Vec<RemoteEntry> raise str {
     if !c.connected {
         if c.disconnected {
-            return Result::Err("SSH disconnected; reconnect required")
+            raise "SSH disconnected; reconnect required"
         }
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -665,15 +651,12 @@ pub fn sftp_list_dir(c: &mut SftpClient, path: str): Result<Vec<RemoteEntry>, st
     rm_push_u32(&mut pkt, id)
     rm_push_str(&mut pkt, path)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    let resp = match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(p) => p,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let resp = rm_expect_response(&mut * c, id, 2000) or { { raise e } };
     let handle = rm_pkt_handle(&resp[..])
     if handle.len() == 0 {
-        return Result::Err("opendir failed")
+        raise "opendir failed"
     }
     let mut out: Vec<RemoteEntry> = Vec::new()
     let mut guard = 0usize
@@ -687,11 +670,7 @@ pub fn sftp_list_dir(c: &mut SftpClient, path: str): Result<Vec<RemoteEntry>, st
         if !rm_send_packet(&mut * c, &req) {
             break
         }
-        let rr = rm_expect_response(&mut * c, rid, 2000)
-        let r: Vec<u8> = match rr {
-            Result::Ok(p) => p,
-            Result::Err(_) => Vec::new(),
-        };
+        let r: Vec<u8> = rm_expect_response(&mut * c, rid, 2000) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty };
         if r.len() == 0usize || r[0] != SFTP_NAME {
             break
         }
@@ -730,10 +709,10 @@ pub fn sftp_list_dir(c: &mut SftpClient, path: str): Result<Vec<RemoteEntry>, st
     rm_push_bytes_or_hex(&mut cpkt, handle)
     let _ = rm_send_packet(&mut * c, &cpkt);
     let _ = rm_expect_response(&mut * c, cid, 500);
-    return Result::Ok(out)
+    return out
 }
 
-fn rm_open_want_handle(c: &mut SftpClient, path: str, pflags: u32): Result<str, str> {
+fn rm_open_want_handle(c: &mut SftpClient, path: str, pflags: u32): str raise str {
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
     pkt.push(SFTP_OPEN)
@@ -742,17 +721,14 @@ fn rm_open_want_handle(c: &mut SftpClient, path: str, pflags: u32): Result<str, 
     rm_push_u32(&mut pkt, pflags)
     rm_push_u32(&mut pkt, 0u32) // attrs flags = 0
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    let resp = match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(p) => p,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let resp = rm_expect_response(&mut * c, id, 2000) or { { raise e } };
     let h = rm_pkt_handle(&resp[..])
     if h.len() == 0 {
-        return Result::Err("open failed")
+        raise "open failed"
     }
-    return Result::Ok(h)
+    return h
 }
 
 fn rm_close_handle(c: &mut SftpClient, handle: str) {
@@ -762,20 +738,17 @@ fn rm_close_handle(c: &mut SftpClient, handle: str) {
     rm_push_u32(&mut pkt, id)
     rm_push_bytes_or_hex(&mut pkt, handle)
     let _ = rm_send_packet(&mut * c, &pkt);
-    let _ = rm_expect_response(&mut * c, id, 500);
+    let _ = rm_expect_response(&mut * c, id, 500) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty };
 }
 
-pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Result<Vec<u8>, str> {
+pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Vec<u8> raise str {
     if !c.connected {
         if c.disconnected {
-            return Result::Err("SSH disconnected; reconnect required")
+            raise "SSH disconnected; reconnect required"
         }
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
-    let handle = match rm_open_want_handle(&mut * c, path, 1u32) {
-        Result::Ok(h) => h,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let handle = rm_open_want_handle(&mut * c, path, 1u32) or { { raise e } };
     let mut out: Vec<u8> = Vec::new()
     let mut offset = 0i64
     let chunk = 32768u32
@@ -792,20 +765,15 @@ pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Result<Vec<u8>, str> {
         let sent = rm_send_packet(&mut * c, &req)
         if !sent {
             rm_close_handle(&mut * c, handle);
-            return Result::Err("sftp read request failed")
+            raise "sftp read request failed"
         }
-        let read_res = rm_read_packet(&mut * c, 2000)
-        let r = match read_res {
-            Result::Ok(Some(p)) => p,
-            Result::Ok(None) => {
+        let r = match rm_read_packet(&mut * c, 2000) or { {
                 rm_close_handle(&mut * c, handle);
-                return Result::Err("read timeout")
-            },
-            Result::Err(e) => {
+                raise e
+            } } { Some(p) => p, None => {
                 rm_close_handle(&mut * c, handle);
-                return Result::Err(e)
-            },
-        };
+                raise "read timeout"
+            } };
         if r.len() == 0usize {
             break
         }
@@ -839,32 +807,27 @@ pub fn sftp_read_bytes(c: &mut SftpClient, path: str): Result<Vec<u8>, str> {
             }
             c.last_error = rm_status_text(code)
             rm_close_handle(&mut * c, handle);
-            return Result::Err(c.last_error)
+            raise c.last_error
         }
     }
     rm_close_handle(&mut * c, handle);
-    return Result::Ok(out)
+    return out
 }
 
-pub fn sftp_read_text(c: &mut SftpClient, path: str): Result<str, str> {
-    match sftp_read_bytes(&mut * c, path) {
-        Result::Ok(bs) => { return Result::Ok(rm_decode_utf8(&bs[..])) },
-        Result::Err(e) => { return Result::Err(e) },
-    }
+pub fn sftp_read_text(c: &mut SftpClient, path: str): str raise str {
+    let bs = sftp_read_bytes(&mut * c, path) or { { raise e } }
+    { return rm_decode_utf8(&bs[..]) }
 }
 
-pub fn sftp_write_text(c: &mut SftpClient, path: str, text: str): Result<(), str> {
+pub fn sftp_write_text(c: &mut SftpClient, path: str, text: str) raise str {
     if !c.connected {
         if c.disconnected {
-            return Result::Err("SSH disconnected; reconnect required")
+            raise "SSH disconnected; reconnect required"
         }
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let pflags = 2u32 | 8u32 | 16u32 // WRITE | CREAT | TRUNC
-    let handle = match rm_open_want_handle(&mut * c, path, pflags) {
-        Result::Ok(h) => h,
-        Result::Err(e) => { return Result::Err(e) },
-    };
+    let handle = rm_open_want_handle(&mut * c, path, pflags) or { { raise e } };
     let bs = text.to_bytes()
     let mut offset = 0i64
     let mut pos = 0usize
@@ -894,26 +857,23 @@ pub fn sftp_write_text(c: &mut SftpClient, path: str, text: str): Result<(), str
         let sent = rm_send_packet(&mut * c, &req)
         if !sent {
             rm_close_handle(&mut * c, handle);
-            return Result::Err("sftp write request failed")
+            raise "sftp write request failed"
         }
-        let wr_res = rm_expect_response(&mut * c, id, 2000)
-        match wr_res {
-            Result::Ok(_) => {},
-            Result::Err(e) => {
+        rm_expect_response(&mut * c, id, 2000) or { {
                 rm_close_handle(&mut * c, handle);
-                return Result::Err(e)
-            },
-        }
+                raise e
+            } }
+        {}
         offset = offset + piece.len() as i64
         pos = end
     }
     rm_close_handle(&mut * c, handle);
-    return Result::Ok(())
+    return ()
 }
 
-pub fn sftp_mkdir(c: &mut SftpClient, path: str): Result<(), str> {
+pub fn sftp_mkdir(c: &mut SftpClient, path: str) raise str {
     if !c.connected {
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -922,17 +882,15 @@ pub fn sftp_mkdir(c: &mut SftpClient, path: str): Result<(), str> {
     rm_push_str(&mut pkt, path)
     rm_push_u32(&mut pkt, 0u32)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(_) => { return Result::Ok(()) },
-        Result::Err(e) => { return Result::Err(e) },
-    }
+    rm_expect_response(&mut * c, id, 2000) or { { raise e } }
+    { return () }
 }
 
-pub fn sftp_remove(c: &mut SftpClient, path: str): Result<(), str> {
+pub fn sftp_remove(c: &mut SftpClient, path: str) raise str {
     if !c.connected {
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -940,17 +898,15 @@ pub fn sftp_remove(c: &mut SftpClient, path: str): Result<(), str> {
     rm_push_u32(&mut pkt, id)
     rm_push_str(&mut pkt, path)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(_) => { return Result::Ok(()) },
-        Result::Err(e) => { return Result::Err(e) },
-    }
+    rm_expect_response(&mut * c, id, 2000) or { { raise e } }
+    { return () }
 }
 
-pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str): Result<(), str> {
+pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str) raise str {
     if !c.connected {
-        return Result::Err("SFTP not connected")
+        raise "SFTP not connected"
     }
     let id = rm_next_id(&mut * c)
     let mut pkt: Vec<u8> = Vec::new()
@@ -959,12 +915,10 @@ pub fn sftp_rename(c: &mut SftpClient, old_path: str, new_path: str): Result<(),
     rm_push_str(&mut pkt, old_path)
     rm_push_str(&mut pkt, new_path)
     if !rm_send_packet(&mut * c, &pkt) {
-        return Result::Err(c.last_error)
+        raise c.last_error
     }
-    match rm_expect_response(&mut * c, id, 2000) {
-        Result::Ok(_) => { return Result::Ok(()) },
-        Result::Err(e) => { return Result::Err(e) },
-    }
+    rm_expect_response(&mut * c, id, 2000) or { { raise e } }
+    { return () }
 }
 
 // ============================================================================
@@ -998,19 +952,16 @@ pub fn remote_connect(client: &mut SftpClient, target: str, ssh_program: str): b
     if !sftp_connect(&mut * client, host, ssh_program) {
         return false
     }
-    let rp_res = sftp_realpath(&mut * client, root)
-    match rp_res {
-        Result::Ok(abs) => {
-            client.root = abs
-            client.connected = true
-            client.disconnected = false
-            return true
-        },
-        Result::Err(e) => {
+    let abs = sftp_realpath(&mut * client, root) or { {
             client.last_error = e
             sftp_disconnect(&mut * client);
             return false
-        },
+        } }
+    {
+        client.root = abs
+        client.connected = true
+        client.disconnected = false
+        return true
     }
 }
 
@@ -1028,18 +979,15 @@ pub fn remote_reconnect(client: &mut SftpClient): bool {
     if !sftp_connect(&mut * client, host, ssh_program) {
         return false
     }
-    let rp_res = sftp_realpath(&mut * client, root)
-    match rp_res {
-        Result::Ok(abs) => {
-            client.root = abs
-            client.connected = true
-            client.disconnected = false
-            return true
-        },
-        Result::Err(e) => {
+    let abs = sftp_realpath(&mut * client, root) or { {
             client.last_error = e
             return false
-        },
+        } }
+    {
+        client.root = abs
+        client.connected = true
+        client.disconnected = false
+        return true
     }
 }
 
@@ -1083,27 +1031,25 @@ pub fn backend_ssh(client: SftpClient): WorkspaceBackend {
     return WorkspaceBackend { kind: BACKEND_SSH, root: root, sftp: client }
 }
 
-pub fn backend_list_dir(b: &mut WorkspaceBackend, rel: str): Result<Vec<RemoteEntry>, str> {
+pub fn backend_list_dir(b: &mut WorkspaceBackend, rel: str): Vec<RemoteEntry> raise str {
     let full = rm_join(b.root, rel)
     if b.kind == BACKEND_LOCAL {
-        match list_dir(full) {
-            Result::Ok(items) => {
-                let mut out: Vec<RemoteEntry> = Vec::new()
-                let mut i = 0usize
-                while i < items.len() {
-                    let it = &items[i]
-                    out.push(RemoteEntry { name: it.name, path: it.path, is_dir: it.is_dir, is_file: it.is_file, size: 0i64 })
-                    i = i + 1usize
-                }
-                return Result::Ok(out)
-            },
-            Result::Err(e) => { return Result::Err(e) },
+        let items = list_dir(full) or { { raise e } }
+        {
+            let mut out: Vec<RemoteEntry> = Vec::new()
+            let mut i = 0usize
+            while i < items.len() {
+                let it = &items[i]
+                out.push(RemoteEntry { name: it.name, path: it.path, is_dir: it.is_dir, is_file: it.is_file, size: 0i64 })
+                i = i + 1usize
+            }
+            return out
         }
     }
     return sftp_list_dir(&mut b.sftp, full)
 }
 
-pub fn backend_read_text(b: &mut WorkspaceBackend, rel: str): Result<str, str> {
+pub fn backend_read_text(b: &mut WorkspaceBackend, rel: str): str raise str {
     let full = rm_join(b.root, rel)
     if b.kind == BACKEND_LOCAL {
         return read_text(full)
@@ -1111,7 +1057,7 @@ pub fn backend_read_text(b: &mut WorkspaceBackend, rel: str): Result<str, str> {
     return sftp_read_text(&mut b.sftp, full)
 }
 
-pub fn backend_write_text(b: &mut WorkspaceBackend, rel: str, text: str): Result<(), str> {
+pub fn backend_write_text(b: &mut WorkspaceBackend, rel: str, text: str) raise str {
     let full = rm_join(b.root, rel)
     if b.kind == BACKEND_LOCAL {
         return write_text(full, text)
@@ -1119,19 +1065,17 @@ pub fn backend_write_text(b: &mut WorkspaceBackend, rel: str, text: str): Result
     return sftp_write_text(&mut b.sftp, full, text)
 }
 
-pub fn backend_stat(b: &mut WorkspaceBackend, rel: str): Result<RemoteEntry, str> {
+pub fn backend_stat(b: &mut WorkspaceBackend, rel: str): RemoteEntry raise str {
     let full = rm_join(b.root, rel)
     if b.kind == BACKEND_LOCAL {
         let exists = core::file::is_dir(full) || core::file::is_file(full)
         if !exists {
-            return Result::Err("ENOENT: no such file")
+            raise "ENOENT: no such file"
         }
-        return Result::Ok(RemoteEntry { name: rel, path: full, is_dir: core::file::is_dir(full), is_file: core::file::is_file(full), size: 0i64 })
+        return RemoteEntry { name: rel, path: full, is_dir: core::file::is_dir(full), is_file: core::file::is_file(full), size: 0i64 }
     }
-    match sftp_stat(&mut b.sftp, full, true) {
-        Result::Ok(a) => { return Result::Ok(RemoteEntry { name: rel, path: full, is_dir: a.is_dir, is_file: a.is_file, size: a.size }) },
-        Result::Err(e) => { return Result::Err(e) },
-    }
+    let a = sftp_stat(&mut b.sftp, full, true) or { { raise e } }
+    { return RemoteEntry { name: rel, path: full, is_dir: a.is_dir, is_file: a.is_file, size: a.size } }
 }
 
 /// 供无头测试构造 fake SFTP 的 argv（运行 python 脚本）。

@@ -40,11 +40,7 @@ pub fn flatten_dir(dir_path: str, depth: usize, expanded: &Vec<str>): Vec<TreeEn
     let mut entries: Vec<TreeEntry> = Vec::new()
     // 先落到局部量：match 分支块里的枚举载荷绑定目前不会被代码生成为
     // GC 根，直接在该分支里分配 Vec 会触发回收把目录项回收掉。
-    let listed = list_dir(dir_path)
-    let items: Vec<DirEntry> = match listed {
-        Result::Ok(v) => v,
-        Result::Err(_) => Vec::new(),
-    }
+    let items: Vec<DirEntry> = list_dir(dir_path) or { let _ = e; let empty: Vec<DirEntry> = Vec::new(); empty }
     let mut i = 0usize
     while i < items.len() {
         let it = &items[i]

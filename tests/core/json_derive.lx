@@ -90,27 +90,29 @@ fn main() {
     let j = p.to_json()
     let text = stringify(&j)
     println(text)
-    let back = parse(text).unwrap_or(core::json::Json::Null)
-    match Profile::from_json(&back) {
-        Result::Ok(v) => show_profile(&v),
-        Result::Err(e) => println("ERR:" + e.describe())
+    let back = parse(text) or { let _ = e; core::json::Json::Null }
+    let n: Profile? = Profile::from_json(&back) or { println("ERR:" + e.describe()); let n: Profile? = None; n }
+    match n {
+        Some(v) => show_profile(&v),
+        None => {},
     }
 
     // 可选字段缺失按 None；未知字段忽略
-    let partial = parse("{\"id\": 1, \"name\": \"lx\", \"active\": false, \"score\": 0, \"big\": 0, \"tags\": [], \"points\": [], \"extra\": null, \"future\": 123}").unwrap_or(core::json::Json::Null)
-    match Profile::from_json(&partial) {
-        Result::Ok(v) => {
+    let partial = parse("{\"id\": 1, \"name\": \"lx\", \"active\": false, \"score\": 0, \"big\": 0, \"tags\": [], \"points\": [], \"extra\": null, \"future\": 123}") or { let _ = e; core::json::Json::Null }
+    let n: Profile? = Profile::from_json(&partial) or { println("ERR:" + e.describe()); let n: Profile? = None; n }
+    match n {
+        Some(v) => {
             println(v.id)
             match v.email {
                 Some(_) => println("email:bad"),
-                None => println("email:none")
+                None => println("email:none"),
             }
             match v.home {
                 Some(_) => println("home:bad"),
-                None => println("home:none")
+                None => println("home:none"),
             }
-        },
-        Result::Err(e) => println("ERR:" + e.describe())
+        }
+        None => {},
     }
 
     let mut shapes: Vec<Shape> = Vec::new()
@@ -124,9 +126,10 @@ fn main() {
         let sj = shapes[i].to_json()
         let st = stringify(&sj)
         println(st)
-        match Shape::from_json(&sj) {
-            Result::Ok(s) => println(stringify(&s.to_json()) == st),
-            Result::Err(e) => println("ENUMERR:" + e.describe())
+        let n: Shape? = Shape::from_json(&sj) or { println("ENUMERR:" + e.describe()); let n: Shape? = None; n }
+        match n {
+            Some(s) => println(stringify(&s.to_json()) == st),
+            None => {},
         }
         i = i + 1
     }
@@ -136,45 +139,53 @@ fn main() {
     let boxed = @wrapped::Boxed { pair: pair }
     let bj = boxed.to_json()
     println(stringify(&bj))
-    match @wrapped::Boxed::from_json(&bj) {
-        Result::Ok(v) => println(v.pair.a + v.pair.b),
-        Result::Err(e) => println("MODERR:" + e.describe())
+    let n: @wrapped::Boxed? = @wrapped::Boxed::from_json(&bj) or { println("MODERR:" + e.describe()); let n: @wrapped::Boxed? = None; n }
+    match n {
+        Some(v) => println(v.pair.a + v.pair.b),
+        None => {},
     }
 
     // 错误路径与消息
-    let bad_int = parse("{\"x\": 1.5, \"y\": 2}").unwrap_or(core::json::Json::Null)
-    match Point::from_json(&bad_int) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_int = parse("{\"x\": 1.5, \"y\": 2}") or { let _ = e; core::json::Json::Null }
+    let n: Point? = Point::from_json(&bad_int) or { println(e.describe()); let n: Point? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let missing = parse("{\"x\": 1}").unwrap_or(core::json::Json::Null)
-    match Point::from_json(&missing) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let missing = parse("{\"x\": 1}") or { let _ = e; core::json::Json::Null }
+    let n: Point? = Point::from_json(&missing) or { println(e.describe()); let n: Point? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let bad_u64 = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": -1, \"tags\": [], \"points\": [], \"extra\": null}").unwrap_or(core::json::Json::Null)
-    match Profile::from_json(&bad_u64) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_u64 = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": -1, \"tags\": [], \"points\": [], \"extra\": null}") or { let _ = e; core::json::Json::Null }
+    let n: Profile? = Profile::from_json(&bad_u64) or { println(e.describe()); let n: Profile? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let bad_vec = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": 1, \"tags\": [\"ok\", 2], \"points\": [], \"extra\": null}").unwrap_or(core::json::Json::Null)
-    match Profile::from_json(&bad_vec) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_vec = parse("{\"id\": 1, \"name\": \"x\", \"active\": true, \"score\": 0, \"big\": 1, \"tags\": [\"ok\", 2], \"points\": [], \"extra\": null}") or { let _ = e; core::json::Json::Null }
+    let n: Profile? = Profile::from_json(&bad_vec) or { println(e.describe()); let n: Profile? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let bad_enum = parse("{\"Rect\": [1]}").unwrap_or(core::json::Json::Null)
-    match Shape::from_json(&bad_enum) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_enum = parse("{\"Rect\": [1]}") or { let _ = e; core::json::Json::Null }
+    let n: Shape? = Shape::from_json(&bad_enum) or { println(e.describe()); let n: Shape? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let bad_tag = parse("\"Nope\"").unwrap_or(core::json::Json::Null)
-    match Shape::from_json(&bad_tag) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_tag = parse("\"Nope\"") or { let _ = e; core::json::Json::Null }
+    let n: Shape? = Shape::from_json(&bad_tag) or { println(e.describe()); let n: Shape? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
-    let bad_obj = parse("{\"Empty\": 1, \"Circle\": 2}").unwrap_or(core::json::Json::Null)
-    match Shape::from_json(&bad_obj) {
-        Result::Ok(_) => println("bad"),
-        Result::Err(e) => println(e.describe())
+    let bad_obj = parse("{\"Empty\": 1, \"Circle\": 2}") or { let _ = e; core::json::Json::Null }
+    let n: Shape? = Shape::from_json(&bad_obj) or { println(e.describe()); let n: Shape? = None; n }
+    match n {
+        Some(_) => println("bad"),
+        None => {},
     }
 }

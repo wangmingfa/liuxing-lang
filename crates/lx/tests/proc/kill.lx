@@ -1,7 +1,8 @@
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
 fn main() {
     let h = spawn_process_or_panic("sleep", vec_of("30"), false)
-    match proc_kill(h) {
-        Result::Ok(_) => println("killed"),
-        Result::Err(m) => println(m),
-    }
+    report("killed", proc_kill(h) or { println(e); None })
 }

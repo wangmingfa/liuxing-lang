@@ -3,7 +3,7 @@
 
 fn twice(n: i32): i32 { n * 2 }
 
-fn main(): Result<(), str> {
+fn main() raise str {
     let a: TaskHandle<i32> = spawn_blocking twice(21)
     let b: JoinHandle<i32> = spawn_thread { twice(10) }
     let handles: Vec<TaskHandle<i32>> = Vec::new()
@@ -12,5 +12,5 @@ fn main(): Result<(), str> {
     let y = b.await
     println(x)
     println(y)
-    Result::Ok(())
+    ()
 }

@@ -5,14 +5,14 @@
 // 与裸表达式语句的区别只有一个：写 `let _ =` 是**显式**声明「我知道我在丢」。
 //
 // 输出：
-// 调用了 Result 版本
+// 调用了 raise 版本
 // 调用了 Option 版本
 // 块照常执行
 // 完成
 
-fn log_and_ok(): Result<i32, str> {
-    println("调用了 Result 版本")
-    Result::Ok(1)
+fn log_and_ok(): i32 raise str {
+    println("调用了 raise 版本")
+    1
 }
 
 fn log_and_some(): i32? {
@@ -22,7 +22,7 @@ fn log_and_some(): i32? {
 
 fn main() {
     // Result / Option：右侧的副作用必须发生
-    let _ = log_and_ok()
+    let _ = log_and_ok() or { let _ = e; 0i32 }
     let _ = log_and_some()
 
     // 标量、带类型标注、聚合值、块

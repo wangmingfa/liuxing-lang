@@ -2,9 +2,12 @@
 use core::http::parse_url_tls
 
 fn show(u: str) {
-    match parse_url_tls(u) {
-        Result::Ok(p) => println(`ok ${p.0}|${p.1}|${p.2}|${p.3}|${p.4}`),
-        Result::Err(e) => println("err " + e),
+    let none_p_5: (str, str, str, i32, bool)? = parse_url_tls(u) or { println("err " + e); let none_p_5: (str, str, str, i32, bool)? = None; none_p_5 }
+    match none_p_5 {
+        Some(p) => {
+            println(`ok ${p.0}|${p.1}|${p.2}|${p.3}|${p.4}`)
+        }
+        None => {}
     }
 }
 

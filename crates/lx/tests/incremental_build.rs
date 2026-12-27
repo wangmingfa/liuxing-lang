@@ -341,7 +341,7 @@ fn split_iterator_and_timer_polls_stay_out_of_public_header() {
     .expect("写 a.lx 失败");
     std::fs::write(
         p.join("b.lx"),
-        "pub fn sum(): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(4)\n    v.push(5)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn quick(): i64 { 2 }\n\npub async fn b_wait(): i64 {\n    let r = with_timeout(deadline_in(1000), quick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+        "pub fn sum(): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(4)\n    v.push(5)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn quick(): i64 { 2 }\n\npub async fn b_wait(): i64 {\n    with_timeout(deadline_in(1000), quick()).await or -1i64\n}\n",
     )
     .expect("写 b.lx 失败");
     let main = p.join("main.lx");
@@ -384,7 +384,7 @@ fn split_iterator_and_timer_polls_stay_out_of_public_header() {
     // 步骤 2：A 的 async 函数（已是挂起形态）新增 with_timeout 站点与辅助 async fn。
     std::fs::write(
         &a,
-        "pub fn fa(n: i32): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(n)\n    v.push(n + 1)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn aquick(): i64 { 1 }\n\npub async fn a_wait(): i64 {\n    let r = with_timeout(deadline_in(1000), aquick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+        "pub fn fa(n: i32): i32 {\n    let mut v: Vec<i32> = Vec::new()\n    v.push(n)\n    v.push(n + 1)\n    let mut s: i32 = 0\n    for x in v.iter() {\n        s += x\n    }\n    s\n}\n\nasync fn aquick(): i64 { 1 }\n\npub async fn a_wait(): i64 {\n    with_timeout(deadline_in(1000), aquick()).await or -1i64\n}\n",
     )
     .expect("改 a.lx timeout 失败");
     let mut b3 = Command::new(env!("CARGO_BIN_EXE_lx"));
@@ -457,7 +457,7 @@ fn split_first_timeout_use_keeps_public_header_stable() {
     // 第一步首次使用 with_timeout（此前全工程没有任何 Timeout 实例）。
     std::fs::write(
         &a,
-        "async fn quick(): i64 { 3 }\n\npub async fn aw(): i64 {\n    let r = with_timeout(deadline_in(1000), quick()).await\n    match r {\n        Result::Ok(v) => v,\n        Result::Err(_) => -1,\n    }\n}\n",
+        "async fn quick(): i64 { 3 }\n\npub async fn aw(): i64 {\n    with_timeout(deadline_in(1000), quick()).await or -1i64\n}\n",
     )
     .expect("改 a.lx 加入 with_timeout 失败");
     let mut b2 = Command::new(env!("CARGO_BIN_EXE_lx"));

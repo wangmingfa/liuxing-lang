@@ -5,22 +5,25 @@
 // Windows 上 Unix socket 统一返回 Err("UnixSocket: 当前平台不支持")。
 use core::net::UnixDatagram
 
-fn roundtrip(): Result<bool, str> {
+fn roundtrip(): bool raise str {
     let path = "@lx_unix_abstract_demo"
-    let mut server = UnixDatagram::bind(path)?
-    let mut client = UnixDatagram::connect(path)?
+    let mut server = UnixDatagram::bind(path)
+    let mut client = UnixDatagram::connect(path)
     let msg = "ping".to_bytes()
-    client.send(&msg[..])?
-    let (data, peer) = server.recv_from(64)?
+    client.send(&msg[..])
+    let (data, peer) = server.recv_from(64)
     let ok = data.len() as i64 == 4 && peer == path
     let _ = client.close()
     let _ = server.close()
-    Result::Ok(ok)
+    ok
 }
 
 fn main() {
-    match roundtrip() {
-        Result::Ok(peer_ok) => println("recv 4 peer " + to_string(peer_ok)),
-        Result::Err(e) => println("abstract unavailable: " + e),
+    let peer_ok_opt: bool? = roundtrip() or { println("abstract unavailable: " + e); let none_peer_ok_22: bool? = None; none_peer_ok_22 }
+    match peer_ok_opt {
+        Some(peer_ok) => {
+            println("recv 4 peer " + to_string(peer_ok))
+        }
+        None => {}
     }
 }

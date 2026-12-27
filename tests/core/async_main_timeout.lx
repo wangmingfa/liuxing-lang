@@ -8,11 +8,8 @@ async fn nap(ms: i64, val: i64): i64 {
 }
 
 async fn main() {
-    let r = with_timeout(deadline_in(30), nap(300, 1)).await
-    let timed_out = match r {
-        Result::Ok(_) => false,
-        Result::Err(_) => true,
-    }
+    let to_opt: i64? = with_timeout(deadline_in(30), nap(300, 1)).await or { let _ = e; let n: i64? = None; n }
+    let timed_out = match to_opt { Some(_) => false, None => true }
     println(timed_out)
     println(pending_timers())
     let v = race(nap(300, 7), nap(10, 8)).await

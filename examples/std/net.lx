@@ -4,22 +4,22 @@
 //   lx run examples/std/net.lx -- 127.0.0.1 8080
 use core::net::TcpStream
 
-fn run(host: str, port: i32): Result<(), str> {
-    let mut stream = TcpStream::connect(host, port)?
+fn run(host: str, port: i32) raise str {
+    let mut stream = TcpStream::connect(host, port)
     // 显式 close 幂等；defer 保证提前返回也会关闭，drop 只兜底释放 fd
     defer stream.close()
-    stream.set_timeout(5000)?
+    stream.set_timeout(5000)
     let bytes = "hello\n".to_bytes()
-    stream.send(&bytes[..])?
+    stream.send(&bytes[..])
     println("sent " + to_string(bytes.len()) + " bytes")
-    let data = stream.recv(1024)?
+    let data = stream.recv(1024)
     if data.len() == 0 {
         println("peer closed")
     } else {
         println("recv " + to_string(data.len()) + " bytes")
     }
-    stream.shutdown()?
-    return Result::Ok(())
+    stream.shutdown()
+    return ()
 }
 
 fn main() {
@@ -35,8 +35,6 @@ fn main() {
         }
     }
     // 端口非法（含默认 0）时 connect 直接返回 Err，消息说明原因
-    match run(host, port) {
-        Result::Ok(_) => println("done"),
-        Result::Err(m) => println("error: " + m),
-    }
+    run(host, port) or { let m = e; println("error: " + m) }
+    println("done")
 }

@@ -8,7 +8,7 @@ error[LX0211]: `Option::flatten` 只能用于 `(T?)?`
  --> <FILE>:4:13
   |
 4 |     let _ = o.flatten()
-  |             ^
+  |             ^^^^^^^^^^^
 
 
 1 个错误

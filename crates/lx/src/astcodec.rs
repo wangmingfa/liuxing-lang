@@ -618,10 +618,15 @@ impl<'a> Enc<'a> {
                 self.u8(15);
                 self.expr(x);
             }
-            ExprKind::OrElse { operand, block } => {
+            ExprKind::OrElse {
+                operand,
+                block,
+                bare,
+            } => {
                 self.u8(16);
                 self.expr(operand);
                 self.block(block);
+                self.u8(if *bare { 1 } else { 0 });
             }
             ExprKind::Catch {
                 operand,
@@ -1404,6 +1409,7 @@ impl<'a> Dec<'a> {
             16 => ExprKind::OrElse {
                 operand: Box::new(self.expr()?),
                 block: self.block()?,
+                bare: self.u8()? != 0,
             },
             17 => ExprKind::Catch {
                 operand: Box::new(self.expr()?),

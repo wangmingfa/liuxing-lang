@@ -984,7 +984,7 @@ impl JsonGen {
             let elem_expr = self.decode(inner, &elem_val, &ep);
             let inner_ty = inner.lx_type();
             return format!(
-                "{{\n    match {val} {{\n        core::json::Json::Array({arr}) => {{\n            let mut {out}: Vec<{inner_ty}> = Vec::new()\n            let mut {i}: usize = 0\n            while {i} < {arr}.len() {{\n                let {ep}: str = {path} + \"[\" + to_string({i}) + \"]\"\n                let {el}: {inner_ty} = {elem_expr}\n                {out}.push({el})\n                {i} = {i} + 1\n            }}\n            {out}\n        }},\n        _ => {{ return Result::Err(core::json::decode_error({path}, \"期望数组\")) }}\n    }}\n}}"
+                "{{\n    match {val} {{\n        core::json::Json::Array({arr}) => {{\n            let mut {out}: Vec<{inner_ty}> = Vec::new()\n            let mut {i}: usize = 0\n            while {i} < {arr}.len() {{\n                let {ep}: str = {path} + \"[\" + to_string({i}) + \"]\"\n                let {el}: {inner_ty} = {elem_expr}\n                {out}.push({el})\n                {i} = {i} + 1\n            }}\n            {out}\n        }},\n        _ => {{ raise core::json::decode_error({path}, \"期望数组\") }}\n    }}\n}}"
             );
         }
         if let JsonTy::Json = ty {
@@ -993,16 +993,14 @@ impl JsonGen {
         if let JsonTy::Named(name) = ty {
             let d = self.fresh("d");
             let e = self.fresh("e");
-            return format!(
-                "match {name}::from_json_at({val}, {path}) {{\n    Result::Ok({d}) => {d},\n    Result::Err({e}) => {{ return Result::Err({e}) }}\n}}"
-            );
+            let _ = (d, e);
+            return format!("{name}::from_json_at({val}, {path}) or {{ raise e }}");
         }
         let helper = ty.decode_helper().expect("scalar helper");
         let d = self.fresh("d");
         let e = self.fresh("e");
-        format!(
-            "match core::json::{helper}({val}, {path}) {{\n    Result::Ok({d}) => {d},\n    Result::Err({e}) => {{ return Result::Err({e}) }}\n}}"
-        )
+        let _ = (d, e);
+        format!("core::json::{helper}({val}, {path}) or {{ raise e }}")
     }
 }
 
@@ -1030,11 +1028,15 @@ fn json_impl_from_source(
     diags: &mut Vec<Diag>,
 ) -> Option<Item> {
     let src = format!(
-        "impl {name} {{\n    fn to_json(&self): core::json::Json {{\n{to_json_body}    }}\n    fn from_json(__lx_j: &core::json::Json): Result<{name}, core::json::JsonDecodeError> {{\n        return {name}::from_json_at(__lx_j, \"$\")\n    }}\n    fn from_json_at(__lx_v: &core::json::Json, __lx_path: str): Result<{name}, core::json::JsonDecodeError> {{\n{from_json_at_body}    }}\n}}\n"
+        "impl {name} {{\n    fn to_json(&self): core::json::Json {{\n{to_json_body}    }}\n    fn from_json(__lx_j: &core::json::Json): {name} raise core::json::JsonDecodeError {{\n        return {name}::from_json_at(__lx_j, \"$\") or {{ raise e }}\n    }}\n    fn from_json_at(__lx_v: &core::json::Json, __lx_path: str): {name} raise core::json::JsonDecodeError {{\n{from_json_at_body}    }}\n}}\n"
     );
     let mut toks = crate::lexer::lex(&src, &mut Vec::new());
-    for t in &mut toks {
-        t.span = span;
+    // 合成 token 的起点统一指向原类型声明，但每个 token 给一个唯一的 end：
+    // sema / lower / fcache 有多张表以 span 为键（raise_sites、lowered、
+    // 自动提升等），若所有合成 token 共用同一 span，同一段派生代码里多个
+    // 调用/`or` 会互相覆盖，导致把普通调用误包 Try、`or` 只展开一次等。
+    for (i, t) in toks.iter_mut().enumerate() {
+        t.span = Span::new(span.start, span.end.saturating_add(i));
     }
     let mut items = crate::parser::parse_program_no_derive(&toks, diags).items;
     items.pop()
@@ -1086,7 +1088,7 @@ fn json_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
         let missing = if matches!(ty, JsonTy::Option(_)) {
             "None".to_string()
         } else {
-            format!("{{ return Result::Err(core::json::decode_error({p}, \"缺少字段\")) }}")
+            format!("{{ raise core::json::decode_error({p}, \"缺少字段\") }}")
         };
         dec.push_str(&format!(
             "                let {p}: str = __lx_path + \".{fname}\"\n                let {field}: {tyname} = match __lx_v.get(\"{fname}\") {{\n                    Some({fv}) => {expr},\n                    None => {missing}\n                }}\n"
@@ -1094,7 +1096,7 @@ fn json_impl_struct(s: &StructDecl, diags: &mut Vec<Diag>) -> Option<Item> {
         init.push_str(&format!("{fname}: {field}, "));
     }
     dec.push_str(&format!(
-        "                return Result::Ok({} {{ {init}}})\n            }},\n            _ => {{ return Result::Err(core::json::decode_error(__lx_path, \"期望对象\")) }}\n        }}\n",
+        "                return {} {{ {init}}}\n            }},\n            _ => {{ raise core::json::decode_error(__lx_path, \"期望对象\") }}\n        }}\n",
         s.name
     ));
     json_impl_from_source(&s.name, s.span, &enc, &dec, diags)
@@ -1244,11 +1246,11 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
             _ => continue,
         };
         dec.push_str(&format!(
-            "                    \"{vname}\" => {{ return Result::Ok({ctor}) }},\n"
+            "                    \"{vname}\" => {{ return {ctor} }},\n"
         ));
     }
-    dec.push_str("                    _ => { return Result::Err(core::json::decode_error(__lx_path, \"未知枚举变体\")) }\n                }\n            },\n");
-    dec.push_str("            core::json::Json::Object(__lx_pairs) => {\n                if __lx_pairs.len() != 1 {\n                    return Result::Err(core::json::decode_error(__lx_path, \"期望单键对象\"))\n                }\n                let __lx_pair = &__lx_pairs[0]\n                let __lx_tag: str = __lx_pair.0\n                let __lx_payload: &core::json::Json = &__lx_pair.1\n                match __lx_tag {\n");
+    dec.push_str("                    _ => { raise core::json::decode_error(__lx_path, \"未知枚举变体\") }\n                }\n            },\n");
+    dec.push_str("            core::json::Json::Object(__lx_pairs) => {\n                if __lx_pairs.len() != 1 {\n                    raise core::json::decode_error(__lx_path, \"期望单键对象\")\n                }\n                let __lx_pair = &__lx_pairs[0]\n                let __lx_tag: str = __lx_pair.0\n                let __lx_payload: &core::json::Json = &__lx_pair.1\n                match __lx_tag {\n");
     for (vname, v) in &variants {
         match v {
             JsonVariant::Unit => continue,
@@ -1260,7 +1262,7 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                 let expr = g.decode(&ts[0], "__lx_payload", &p);
                 let tyname = ts[0].lx_type();
                 dec.push_str(&format!(
-                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        let {d}: {tyname} = {expr}\n                        return Result::Ok({}::{vname}({d}))\n                    }},\n",
+                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        let {d}: {tyname} = {expr}\n                        return {}::{vname}({d})\n                    }},\n",
                     e.name
                 ));
             }
@@ -1268,7 +1270,7 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                 let p = g.fresh("p");
                 let arr = g.fresh("items");
                 let mut lines = format!(
-                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        match __lx_payload {{\n                            core::json::Json::Array({arr}) => {{\n                                if {arr}.len() != {} {{\n                                    return Result::Err(core::json::decode_error({p}, \"期望 {} 个元素的数组\"))\n                                }}\n",
+                    "                    \"{vname}\" => {{\n                        let {p}: str = __lx_path + \".{vname}\"\n                        match __lx_payload {{\n                            core::json::Json::Array({arr}) => {{\n                                if {arr}.len() != {} {{\n                                    raise core::json::decode_error({p}, \"期望 {} 个元素的数组\")\n                                }}\n",
                     ts.len(),
                     ts.len()
                 );
@@ -1284,7 +1286,7 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                     el_names.push(el);
                 }
                 lines.push_str(&format!(
-                    "                                return Result::Ok({}::{vname}({}))\n                            }},\n                            _ => {{ return Result::Err(core::json::decode_error({p}, \"期望数组\")) }}\n                        }}\n                    }},\n",
+                    "                                return {}::{vname}({})\n                            }},\n                            _ => {{ raise core::json::decode_error({p}, \"期望数组\") }}\n                        }}\n                    }},\n",
                     e.name,
                     el_names.join(", ")
                 ));
@@ -1305,9 +1307,7 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                     let missing = if matches!(ty, JsonTy::Option(_)) {
                         "None".to_string()
                     } else {
-                        format!(
-                            "{{ return Result::Err(core::json::decode_error({fp}, \"缺少字段\")) }}"
-                        )
+                        format!("{{ raise core::json::decode_error({fp}, \"缺少字段\") }}")
                     };
                     lines.push_str(&format!(
                         "                                let {fp}: str = {p} + \".{fname}\"\n                                let {field}: {tyname} = match __lx_payload.get(\"{fname}\") {{\n                                    Some({fv}) => {expr},\n                                    None => {missing}\n                                }}\n"
@@ -1315,13 +1315,13 @@ fn json_impl_enum(e: &EnumDecl, diags: &mut Vec<Diag>) -> Option<Item> {
                     init.push_str(&format!("{fname}: {field}, "));
                 }
                 lines.push_str(&format!(
-                    "                                return Result::Ok({}::{vname} {{ {init}}})\n                            }},\n                            _ => {{ return Result::Err(core::json::decode_error({p}, \"期望对象\")) }}\n                        }}\n                    }},\n",
+                    "                                return {}::{vname} {{ {init}}}\n                            }},\n                            _ => {{ raise core::json::decode_error({p}, \"期望对象\") }}\n                        }}\n                    }},\n",
                     e.name
                 ));
                 dec.push_str(&lines);
             }
         }
     }
-    dec.push_str("                    _ => { return Result::Err(core::json::decode_error(__lx_path, \"未知枚举变体\")) }\n                }\n            },\n            _ => { return Result::Err(core::json::decode_error(__lx_path, \"期望枚举标记（字符串或单键对象）\")) }\n        }\n");
+    dec.push_str("                    _ => { raise core::json::decode_error(__lx_path, \"未知枚举变体\") }\n                }\n            },\n            _ => { raise core::json::decode_error(__lx_path, \"期望枚举标记（字符串或单键对象）\") }\n        }\n");
     json_impl_from_source(&e.name, e.span, &enc, &dec, diags)
 }

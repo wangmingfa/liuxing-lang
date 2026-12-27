@@ -3,35 +3,38 @@
 //   lx run examples/async/async_udp.lx
 use core::net::AsyncUdpSocket
 
-async fn main(): Result<(), str> {
+// with_timeout 的 v1 口径要求内层 Future 不抛：先用 or 收掉 recv_from 的错误，
+// 再交给超时组合子（超时与内层错误都会表现为 None）。
+async fn recv_from_opt(s: &mut AsyncUdpSocket, max: usize): (Vec<u8>, str, i32)? {
+    s.recv_from(max).await or { let _ = e; let n: (Vec<u8>, str, i32)? = None; n }
+}
+
+async fn main() raise str {
     let b = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let mut server = b?
+    let mut server = b
     defer server.close()
-    let port = server.local_port()?
+    let port = server.local_port()
     let c = AsyncUdpSocket::connect("127.0.0.1", port).await
-    let mut client = c?
+    let mut client = c
     defer client.close()
 
     let msg = "ping".to_bytes()
     let sr = client.send(&msg[..]).await
-    sr?
+    sr
     let gr = server.recv_from(64).await
-    let (data, host, from_port) = gr?
+    let (data, host, from_port) = gr
     println("server got " + to_string(data.len()) + " bytes from " + host)
 
     let pong = "pong".to_bytes()
     let rr = server.send_to(&pong[..], host, from_port).await
-    rr?
+    rr
     let br = client.recv(64).await
-    let back = br?
+    let back = br
     println("client got " + to_string(back.len()) + " bytes")
 
     // 取消等待：超时返回 Err，不关闭 socket，也不消费数据报
-    let tr = with_timeout(deadline_in(50), server.recv_from(64)).await
-    let timed_out = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let to_opt: (Vec<u8>, str, i32)? = with_timeout(deadline_in(50), recv_from_opt(&mut server, 64)).await or { let _ = e; let n: (Vec<u8>, str, i32)? = None; n }
+    let timed_out = match to_opt { Some(_) => false, None => true }
     println("timeout cancelled " + to_string(timed_out))
-    Result::Ok(())
+    ()
 }

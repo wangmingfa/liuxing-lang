@@ -4,51 +4,48 @@ use core::http::post
 use core::http::HttpRequest
 
 fn main() {
-    match get("https://") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_7: core::http::HttpResponse? = get("https://") or { let m = e; println(m); let none_v_7: core::http::HttpResponse? = None; none_v_7 }
+    match none_v_7 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match get("ftp://example.com/") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_9: core::http::HttpResponse? = get("ftp://example.com/") or { let m = e; println(m); let none_v_9: core::http::HttpResponse? = None; none_v_9 }
+    match none_v_9 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match get("http://127.0.0.1:0/") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_11: core::http::HttpResponse? = get("http://127.0.0.1:0/") or { let m = e; println(m); let none_v_11: core::http::HttpResponse? = None; none_v_11 }
+    match none_v_11 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match get("http:///path") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_13: core::http::HttpResponse? = get("http:///path") or { let m = e; println(m); let none_v_13: core::http::HttpResponse? = None; none_v_13 }
+    match none_v_13 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match post("https://", "text/plain", "hi") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_15: core::http::HttpResponse? = post("https://", "text/plain", "hi") or { let m = e; println(m); let none_v_15: core::http::HttpResponse? = None; none_v_15 }
+    match none_v_15 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
     let mut req = HttpRequest::get("http://127.0.0.1/")
-    match req.set_header("Bad Name", "v") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match req.set_header("X-Test", "a\nb") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match req.set_header("Host", "evil") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match req.set_timeout_ms(-1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match req.set_follow_redirects(11) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match req.set_method("BAD METHOD") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
+    req.set_header("Bad Name", "v") or { let m = e; println(m) }
+    req.set_header("X-Test", "a\nb") or { let m = e; println(m) }
+    req.set_header("Host", "evil") or { let m = e; println(m) }
+    req.set_timeout_ms(-1) or { let m = e; println(m) }
+    req.set_follow_redirects(11) or { let m = e; println(m) }
+    req.set_method("BAD METHOD") or { let m = e; println(m) }
     // keep-alive / 连接池离线自测：chunked 终止块扫描、幂等方法、保持连接判定、空池关闭
     println("chunked_end " + to_string(core::http::chunked_end(&"5\r\nHello\r\n0\r\n\r\n".to_bytes()[..])))
     println("chunked_ext " + to_string(core::http::chunked_end(&"5;ext=1\r\nHello\r\n0\r\nX-T: 1\r\n\r\n".to_bytes()[..])))
@@ -56,19 +53,28 @@ fn main() {
     println("chunked_bad " + to_string(core::http::chunked_end(&"zz\r\n".to_bytes()[..])))
     println("idem " + to_string(core::http::is_idempotent_method("GET")) + " " + to_string(core::http::is_idempotent_method("POST")) + " " + to_string(core::http::is_idempotent_method("HEAD")))
     let ka = "HTTP/1.1 200 OK\r\nContent-Length: 2".to_bytes()
-    match core::http::parse_response_head(&ka[..]) {
-        Result::Ok(p1) => println("keep " + to_string(core::http::response_keeps_alive(&ka[..], &p1.1, p1.0))),
-        Result::Err(m) => println(m),
+    let none_p1_37: (i32, Vec<(str, str)>)? = core::http::parse_response_head(&ka[..]) or { let m = e; println(m); let none_p1_37: (i32, Vec<(str, str)>)? = None; none_p1_37 }
+    match none_p1_37 {
+        Some(p1) => {
+            println("keep " + to_string(core::http::response_keeps_alive(&ka[..], &p1.1, p1.0)))
+        }
+        None => {}
     }
     let kc = "HTTP/1.1 200 OK\r\nConnection: close".to_bytes()
-    match core::http::parse_response_head(&kc[..]) {
-        Result::Ok(p2) => println("keep_close " + to_string(core::http::response_keeps_alive(&kc[..], &p2.1, p2.0))),
-        Result::Err(m) => println(m),
+    let none_p2_40: (i32, Vec<(str, str)>)? = core::http::parse_response_head(&kc[..]) or { let m = e; println(m); let none_p2_40: (i32, Vec<(str, str)>)? = None; none_p2_40 }
+    match none_p2_40 {
+        Some(p2) => {
+            println("keep_close " + to_string(core::http::response_keeps_alive(&kc[..], &p2.1, p2.0)))
+        }
+        None => {}
     }
     let k10 = "HTTP/1.0 200 OK\r\nContent-Length: 2".to_bytes()
-    match core::http::parse_response_head(&k10[..]) {
-        Result::Ok(p3) => println("keep_10 " + to_string(core::http::response_keeps_alive(&k10[..], &p3.1, p3.0))),
-        Result::Err(m) => println(m),
+    let none_p3_43: (i32, Vec<(str, str)>)? = core::http::parse_response_head(&k10[..]) or { let m = e; println(m); let none_p3_43: (i32, Vec<(str, str)>)? = None; none_p3_43 }
+    match none_p3_43 {
+        Some(p3) => {
+            println("keep_10 " + to_string(core::http::response_keeps_alive(&k10[..], &p3.1, p3.0)))
+        }
+        None => {}
     }
     println("pool " + to_string(core::http::close_all()))
 }

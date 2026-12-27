@@ -50,11 +50,9 @@ impl Document {
         return doc
     }
 
-    fn from_file(path: str): Result<Document, str> {
-        match read_text(path) {
-            Result::Ok(text) => { return Result::Ok(Document::new(path, text)) }
-            Result::Err(e) => { return Result::Err(e) }
-        }
+    fn from_file(path: str): Document raise str {
+        let text = read_text(path) or { { raise e } }
+        { return Document::new(path, text) }
     }
 
     fn text(&self): str {
@@ -78,17 +76,15 @@ impl Document {
         self.saved_text = self.buffer.text()
     }
 
-    fn save(&mut self): Result<(), str> {
+    fn save(&mut self) raise str {
         if self.binary_preview {
-            return Result::Err("read-only preview document")
+            raise "read-only preview document"
         }
         let text = self.buffer.text()
-        match write_text(self.path, text) {
-            Result::Ok(_) => {
-                self.saved_text = text
-                return Result::Ok(())
-            },
-            Result::Err(e) => { return Result::Err(e) }
+        write_text(self.path, text) or { { raise e } }
+        {
+            self.saved_text = text
+            return ()
         }
     }
 
@@ -131,17 +127,15 @@ impl Document {
         if self.binary_preview {
             return false
         }
-        match read_text(self.path) {
-            Result::Ok(text) => {
-                let norm = normalize_text(text)
-                self.buffer = TextBuffer::from_text(norm)
-                self.saved_text = norm
-                self.selection = Selection::caret(Position::zero())
-                self.history = History::new()
-                self.preferred_active = false
-                return true
-            },
-            Result::Err(_) => { return false },
+        let text = read_text(self.path) or { let _ = e; { return false } }
+        {
+            let norm = normalize_text(text)
+            self.buffer = TextBuffer::from_text(norm)
+            self.saved_text = norm
+            self.selection = Selection::caret(Position::zero())
+            self.history = History::new()
+            self.preferred_active = false
+            return true
         }
     }
 

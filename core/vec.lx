@@ -537,7 +537,7 @@ impl Vec<T> {
 
     // 按闭包算出的键做二分查找（要求已排序）：`binary_search` 的投影版。
     // `binary_search_by_key(k, key)` 等价于「把 `key` 作用在每个元素上再找 k」
-    fn binary_search_by_key<K: Ord>(&self, k: K, key: fn(&T): K): Result<i64, i64> {
+    fn binary_search_by_key<K: Ord>(&self, k: K, key: fn(&T): K): i64 raise i64 {
         let n = self.len() as i64
         let mut lo: i64 = 0
         let mut hi: i64 = n
@@ -553,10 +553,10 @@ impl Vec<T> {
         if lo < n {
             let eq = !(key(&self[lo]) < k) && !(k < key(&self[lo]))
             if eq {
-                return Result::Ok(lo)
+                return lo
             }
         }
-        return Result::Err(lo)
+        raise lo
     }
 
     // 按闭包算出的键去重（相邻口径，同 `dedup`）。键只要 `Eq`
@@ -618,9 +618,9 @@ impl Vec<T> {
         return self.get(best)
     }
 
-    // 用比较器做二分查找（要求按同一比较器排好序）：命中 `Result::Ok(下标)`，
-    // 未命中 `Result::Err(应插入的位置)`。与 Rust 的 `binary_search_by` 同口径
-    fn binary_search_by(&self, mut cmp: fn mut(&T): core::ord::Ordering): Result<i64, i64> {
+    // 用比较器做二分查找（要求按同一比较器排好序）：命中返回下标，
+    // 未命中 `raise` 应插入的位置（错误值即插入下标）。与 Rust 的 `binary_search_by` 同口径
+    fn binary_search_by(&self, mut cmp: fn mut(&T): core::ord::Ordering): i64 raise i64 {
         let n = self.len() as i64
         let mut lo: i64 = 0
         let mut hi: i64 = n
@@ -634,11 +634,11 @@ impl Vec<T> {
                     hi = mid
                 }
                 Ordering::Equal => {
-                    return Result::Ok(mid)
+                    return mid
                 }
             }
         }
-        return Result::Err(lo)
+        raise lo
     }
 }
 
@@ -709,10 +709,10 @@ impl<T: Ord> Vec<T> {
         return self.get(best)
     }
 
-    // 二分查找（要求已排序）：命中得 `Result::Ok(下标)`，未命中得
-    // `Result::Err(应插入的位置)`——与 Rust 的 `binary_search` 同口径。
+    // 二分查找（要求已排序）：命中返回下标，未命中 `raise` 应插入的位置
+    //（错误值即插入下标）——与 Rust 的 `binary_search` 同口径。
     // 元素相等用 `!(a < b) && !(b < a)` 判，所以只需要 Ord
-    fn binary_search(&self, x: &T): Result<i64, i64> {
+    fn binary_search(&self, x: &T): i64 raise i64 {
         let n = self.len() as i64
         let mut lo: i64 = 0
         let mut hi: i64 = n
@@ -729,10 +729,10 @@ impl<T: Ord> Vec<T> {
         if lo < n {
             let eq = !(self[lo] < * x) && !(*x < self[lo])
             if eq {
-                return Result::Ok(lo)
+                return lo
             }
         }
-        return Result::Err(lo)
+        raise lo
     }
 }
 

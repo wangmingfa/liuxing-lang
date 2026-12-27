@@ -8,25 +8,25 @@
 // 失败：失败
 
 fn main() {
-    let r = work();
-    match r {
-        Result::Ok(_) => println("成功"),
-        Result::Err(e) => println("失败：" + e),
+    work() or {
+        println("失败：" + e)
+        return
     }
+    println("成功")
 }
 
-fn work(): Result<(), str> {
+fn work() raise str {
     let mut committed = false;
     defer finish(&mut committed);
     println("提交前");
-    fail()?;
+    fail();
     committed = true;
     println("已提交");
-    Result::Ok(())
+    ()
 }
 
-fn fail(): Result<(), str> {
-    Result::Err("失败")
+fn fail() raise str {
+    raise "失败"
 }
 
 fn finish(c: &mut bool) {

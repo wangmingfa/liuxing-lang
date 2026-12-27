@@ -12,46 +12,48 @@ fn main() {
     let argv = args()
     let base = argv[0]
     println("base_dir=" + to_string(is_dir(base)) + " base_file=" + to_string(is_file(base)))
-    let w1: Result<(), str> = write_string(base + "/b.lx", "fn b() {}\n")
-    match w1 {
-        Result::Ok(_) => println("write_b=ok"),
-        Result::Err(e) => println("write_b=" + e),
+    write_string(base + "/b.lx", "fn b() {}\n") or { println("write_b=" + e) }
+    println("write_b=ok")
+    write_string(base + "/a.txt", "你好") or { println("write_a=" + e) }
+    println("write_a=ok")
+    let none_s_19: str? = read_to_string(base + "/a.txt") or { println("read_err=" + e); let none_s_19: str? = None; none_s_19 }
+    match none_s_19 {
+        Some(s) => {
+            println("read=" + s)
+        }
+        None => {}
     }
-    let w2: Result<(), str> = write_string(base + "/a.txt", "你好")
-    match w2 {
-        Result::Ok(_) => println("write_a=ok"),
-        Result::Err(e) => println("write_a=" + e),
+    let none_v_21: str? = read_to_string(base + "/z_bad.bin") or { let _ = e; println("bad=rejected"); let none_v_21: str? = None; none_v_21 }
+    match none_v_21 {
+        Some(_) => {
+            println("bad=unexpected")
+        }
+        None => {}
     }
-    let back: Result<str, str> = read_to_string(base + "/a.txt")
-    match back {
-        Result::Ok(s) => println("read=" + s),
-        Result::Err(e) => println("read_err=" + e),
+    let none_v_23: str? = read_to_string(base + "/no_such_file.txt") or { let _ = e; println("missing=rejected"); let none_v_23: str? = None; none_v_23 }
+    match none_v_23 {
+        Some(_) => {
+            println("missing=unexpected")
+        }
+        None => {}
     }
-    let bad: Result<str, str> = read_to_string(base + "/z_bad.bin")
-    match bad {
-        Result::Ok(_) => println("bad=unexpected"),
-        Result::Err(_) => println("bad=rejected"),
-    }
-    let missing = read_to_string(base + "/no_such_file.txt")
-    match missing {
-        Result::Ok(_) => println("missing=unexpected"),
-        Result::Err(_) => println("missing=rejected"),
-    }
-    let listed: Result<Vec<DirEntry>, str> = list_dir(base)
-    match listed {
-        Result::Ok(items) => {
+    let none_items_25: Vec<core::file::DirEntry>? = list_dir(base) or { println("list_err=" + e); let none_items_25: Vec<core::file::DirEntry>? = None; none_items_25 }
+    match none_items_25 {
+        Some(items) => {
             let mut i = 0usize
             while i < items.len() {
                 let it = &items[i]
                 println(it.name + ":" + to_string(it.is_dir) + ":" + to_string(it.is_file))
                 i = i + 1usize
             }
-        },
-        Result::Err(e) => println("list_err=" + e),
+        }
+        None => {}
     }
-    let files: Result<Vec<DirEntry>, str> = list_dir(base + "/no_such_dir")
-    match files {
-        Result::Ok(_) => println("list_missing=unexpected"),
-        Result::Err(_) => println("list_missing=rejected"),
+    let none_v_37: Vec<core::file::DirEntry>? = list_dir(base + "/no_such_dir") or { let _ = e; println("list_missing=rejected"); let none_v_37: Vec<core::file::DirEntry>? = None; none_v_37 }
+    match none_v_37 {
+        Some(_) => {
+            println("list_missing=unexpected")
+        }
+        None => {}
     }
 }

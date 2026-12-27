@@ -48,70 +48,46 @@ fn listener_accept_timeout_keeps_listener_and_zero_resets() {
     let src = r#"use core::net::TcpListener
 use core::net::TcpStream
 
-fn clientOnce(port: i32): Result<(), str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+fn clientOnce(port: i32): () raise str {
     let c = TcpStream::connect("127.0.0.1", port)
-    let mut s = c?
+    let mut s = c
     defer s.close()
     let msg = "hi".to_bytes()
     let r = s.send(&msg[..])
-    r?
-    Result::Ok(())
+    r
+
 }
 
 fn main() {
-    let b = TcpListener::bind("127.0.0.1", 0)
-    let mut l: TcpListener = match b {
-        Result::Ok(lv) => lv,
-        Result::Err(m) => {
-            println("bind err " + m)
-            return
-        },
-    }
-    let lp: i32 = match l.local_port() {
-        Result::Ok(pv) => pv,
-        Result::Err(m) => {
-            println("port err " + m)
-            return
-        },
-    }
-    match l.set_timeout(60) {
-        Result::Ok(_) => println("set ok"),
-        Result::Err(m) => println("set err " + m),
-    }
-    match l.accept() {
-        Result::Ok(_) => println("unexpected accept"),
-        Result::Err(m) => println("t1 " + m),
-    }
-    match l.accept() {
-        Result::Ok(_) => println("unexpected accept"),
-        Result::Err(m) => println("t2 " + m),
-    }
-    match l.set_timeout(0) {
-        Result::Ok(_) => println("zero ok"),
-        Result::Err(m) => println("zero err " + m),
-    }
-    let h = spawn_thread { clientOnce(lp) }
-    match l.accept() {
-        Result::Ok(cv) => {
+    let mut l: TcpListener = (TcpListener::bind("127.0.0.1", 0) or { println("bind err " + e)
+            return })
+    let lp: i32 = (l.local_port() or { println("port err " + e)
+            return })
+    report("set ok", l.set_timeout(60) or { println("set err " + e); None })
+    check(l.accept() or { println("t1 " + e); None })
+    check(l.accept() or { println("t2 " + e); None })
+    report("zero ok", l.set_timeout(0) or { println("zero err " + e); None })
+    let h = spawn_thread { clientOnce(lp) or { let _ = e } }
+    let accepted: TcpStream? = l.accept() or { println("acc err " + e); let n: TcpStream? = None; n }
+    match accepted {
+        Some(cv) => {
             let mut conn: TcpStream = cv
-            let clp: i32 = match conn.local_port() {
-                Result::Ok(x1) => x1,
-                Result::Err(m) => {
-                    println("lp err " + m)
-                    -1
-                },
-            }
+            let clp: i32 = (conn.local_port() or { println("lp err " + e)
+                    -1 })
             println("local_matches " + to_string(clp == lp))
-            let _ = conn.close()
+            let _ = conn.close() or { let _ = e }
         },
-        Result::Err(m) => println("acc err " + m),
+        None => {},
     }
-    let jr = h.await
-    match jr {
-        Result::Ok(_) => println("client ok"),
-        Result::Err(m) => println("client err " + m),
-    }
-    let _ = l.close()
+    report("client ok", Some(h.await))
+    let _ = l.close() or { let _ = e }
 }
 "#;
     let (out, err, rc) = run_script("listener_timeout.lx", src, &[]);
@@ -139,6 +115,13 @@ fn stream_options_peer_port_and_closed_errors() {
     });
     let src = r#"use core::net::TcpStream
 
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
 fn main() {
     let a = args()
     let mut port: i32 = -1
@@ -146,58 +129,31 @@ fn main() {
         Some(v0) => { port = v0 },
         None => {},
     }
-    let c = TcpStream::connect("127.0.0.1", port)
-    let mut s: TcpStream = match c {
-        Result::Ok(sv) => sv,
-        Result::Err(m) => {
-            println("conn err " + m)
-            return
-        },
+    let mut s: TcpStream = (TcpStream::connect("127.0.0.1", port) or { println("conn err " + e)
+            return })
+    let lp_o: i32? = s.local_port() or { println("lp err " + e); let n: i32? = None; n }
+    match lp_o {
+        Some(v1) => println("local_n " + to_string(v1)),
+        None => {},
     }
-    let la = s.local_port()
-    match la {
-        Result::Ok(v1) => println("local_n " + to_string(v1)),
-        Result::Err(m) => println("lp err " + m),
+    let pp_o: i32? = s.peer_port() or { println("pp err " + e); let n: i32? = None; n }
+    match pp_o {
+        Some(v2) => println("port_eq " + to_string(v2 == port)),
+        None => {},
     }
-    let pb = s.peer_port()
-    match pb {
-        Result::Ok(v2) => println("port_eq " + to_string(v2 == port)),
-        Result::Err(m) => println("pp err " + m),
+    let rd_o: Vec<u8>? = s.recv(16) or { println("recv err " + e); let n: Vec<u8>? = None; n }
+    match rd_o {
+        Some(d) => println("recv_n " + to_string(d.len())),
+        None => {},
     }
-    let r = s.recv(16)
-    match r {
-        Result::Ok(d) => println("recv_n " + to_string(d.len())),
-        Result::Err(m) => println("recv err " + m),
-    }
-    match s.set_nodelay(true) {
-        Result::Ok(_) => println("nodelay on ok"),
-        Result::Err(m) => println("nodelay err " + m),
-    }
-    match s.set_nodelay(false) {
-        Result::Ok(_) => println("nodelay off ok"),
-        Result::Err(m) => println("nodelay err " + m),
-    }
-    match s.set_keepalive(true) {
-        Result::Ok(_) => println("keepalive on ok"),
-        Result::Err(m) => println("keepalive err " + m),
-    }
-    match s.set_keepalive(false) {
-        Result::Ok(_) => println("keepalive off ok"),
-        Result::Err(m) => println("keepalive err " + m),
-    }
-    let _ = s.close()
-    match s.set_nodelay(true) {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(m) => println("closed " + m),
-    }
-    match s.set_keepalive(true) {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(m) => println("closed " + m),
-    }
-    match s.peer_port() {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(m) => println("closed " + m),
-    }
+    report("nodelay on ok", s.set_nodelay(true) or { println("nodelay err " + e); None })
+    report("nodelay off ok", s.set_nodelay(false) or { println("nodelay err " + e); None })
+    report("keepalive on ok", s.set_keepalive(true) or { println("keepalive err " + e); None })
+    report("keepalive off ok", s.set_keepalive(false) or { println("keepalive err " + e); None })
+    let _ = s.close() or { let _ = e }
+    check(s.set_nodelay(true) or { println("closed " + e); None })
+    check(s.set_keepalive(true) or { println("closed " + e); None })
+    check(s.peer_port() or { println("closed " + e); None })
 }
 "#;
     let (out, err, rc) = run_script("stream_opts.lx", src, &[&port.to_string()]);
@@ -226,60 +182,52 @@ fn main() {
 fn async_stream_options_and_peer_port() {
     let src = r#"use core::net::TcpListener
 
-async fn main(): Result<(), str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+async fn main(): () raise str {
     let b = TcpListener::bind("127.0.0.1", 0)
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
     let lp = listener.local_port()
-    let port = lp?
+    let port = lp
     let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    let mut client = c?
+    let mut client = c
     defer client.close()
     let a = listener.accept()
-    let mut server = a?
+    let mut server = a
     defer server.close()
 
-    let r1 = client.set_nodelay(true)
-    match r1 {
-        Result::Ok(_) => println("async nodelay on ok"),
-        Result::Err(e1) => println("err " + e1),
+    report("async nodelay on ok", client.set_nodelay(true) or { println("err " + e); None })
+    report("async nodelay off ok", client.set_nodelay(false) or { println("err " + e); None })
+    let cpp_o: i32? = client.peer_port() or { println("err " + e); let n: i32? = None; n }
+    match cpp_o {
+        Some(p) => println("async peer_matches " + to_string(p == port)),
+        None => {},
     }
-    let r2 = client.set_nodelay(false)
-    match r2 {
-        Result::Ok(_) => println("async nodelay off ok"),
-        Result::Err(e2) => println("err " + e2),
-    }
-    let r3 = client.peer_port()
-    match r3 {
-        Result::Ok(p) => println("async peer_matches " + to_string(p == port)),
-        Result::Err(e3) => println("err " + e3),
-    }
-    let r4 = server.peer_port()
-    match r4 {
-        Result::Ok(cp) => {
-            let ok: bool = match client.local_port() {
-                Result::Ok(x) => x == cp,
-                Result::Err(_) => false,
+    let spp_o: i32? = server.peer_port() or { println("err " + e); let n: i32? = None; n }
+    match spp_o {
+        Some(cp) => {
+            let clp_o: i32? = client.local_port() or { let _ = e; let n: i32? = None; n }
+            let ok: bool = match clp_o {
+                Some(x) => x == cp,
+                None => false,
             }
             println("pair_matches " + to_string(ok))
         },
-        Result::Err(e4) => println("err " + e4),
+        None => {},
     }
     let q = client.quiesce().await
-    q?
+    q
     let cl = client.close()
-    cl?
-    let r5 = client.set_nodelay(true)
-    match r5 {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(e5) => println("closed " + e5),
-    }
-    let r6 = client.peer_port()
-    match r6 {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(e6) => println("closed " + e6),
-    }
-    Result::Ok(())
+    cl
+    check(client.set_nodelay(true) or { println("closed " + e); None })
+    check(client.peer_port() or { println("closed " + e); None })
+
 }
 "#;
     let (out, err, rc) = run_script("async_stream_opts.lx", src, &[]);

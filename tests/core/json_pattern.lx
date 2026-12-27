@@ -229,7 +229,7 @@ fn obj_partition(j: &core::json::Json): str {
 }
 
 fn main() {
-    let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { Json::Null }
+    let u1: Json = parse("{\"user\":\"wmf\",\"tags\":[\"a\",\"b\"]}") or { let _ = e; Json::Null }
     classify(&u1)
     let u2: Json = { "user": "lx" }
     classify(&u2)
@@ -258,7 +258,7 @@ fn main() {
     let o1: Json = { "k": "v" }
     classify(&o1)
 
-    let dup: Json = parse("{\"a\":1,\"a\":2}") or { Json::Null }
+    let dup: Json = parse("{\"a\":1,\"a\":2}") or { let _ = e; Json::Null }
     exact(&dup)
     let extra: Json = { "a": 1, "b": 2, "c": 3 }
     exact(&extra)
@@ -312,7 +312,7 @@ fn main() {
     println(or_pick(&ob))
     println(opt_default(Some(5)))
     println(opt_default(None))
-    let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { Json::Null }
+    let nj: Json = parse("{\"import\":[\"a\",\"b\"],\"action\":\"synchronize\"}") or { let _ = e; Json::Null }
     as_native(&nj)
     let seven = match 7 {
         7 as x => x,
@@ -344,29 +344,44 @@ fn main() {
     opt_str(&o4)
     let n1: Json = 1.0
     num_lit(&n1)
-    match parse("1e0") {
-        Result::Ok(v) => num_lit(&v),
-        Result::Err(_) => println("parse-err"),
+    let none_v_347: core::json::Json? = parse("1e0") or { let _ = e; println("parse-err"); let none_v_347: core::json::Json? = None; none_v_347 }
+    match none_v_347 {
+        Some(v) => {
+            num_lit(&v)
+        }
+        None => {}
     }
     let n2: Json = 1.5
     num_lit(&n2)
-    match parse("-0") {
-        Result::Ok(v) => num_lit(&v),
-        Result::Err(_) => println("parse-err"),
+    let none_v_351: core::json::Json? = parse("-0") or { let _ = e; println("parse-err"); let none_v_351: core::json::Json? = None; none_v_351 }
+    match none_v_351 {
+        Some(v) => {
+            num_lit(&v)
+        }
+        None => {}
     }
-    match parse("1.50") {
-        Result::Ok(v) => num_bind(&v),
-        Result::Err(_) => println("parse-err"),
+    let none_v_353: core::json::Json? = parse("1.50") or { let _ = e; println("parse-err"); let none_v_353: core::json::Json? = None; none_v_353 }
+    match none_v_353 {
+        Some(v) => {
+            num_bind(&v)
+        }
+        None => {}
     }
     pair_first(Pair::Pair(7, "x", true))
     pair_first(Pair::Pair(9, "y", false))
-    match parse("2.50") {
-        Result::Ok(v) => number_first(&v),
-        Result::Err(_) => println("parse-err"),
+    let none_v_357: core::json::Json? = parse("2.50") or { let _ = e; println("parse-err"); let none_v_357: core::json::Json? = None; none_v_357 }
+    match none_v_357 {
+        Some(v) => {
+            number_first(&v)
+        }
+        None => {}
     }
-    match parse("\"s\"") {
-        Result::Ok(v) => number_first(&v),
-        Result::Err(_) => println("parse-err"),
+    let none_v_359: core::json::Json? = parse("\"s\"") or { let _ = e; println("parse-err"); let none_v_359: core::json::Json? = None; none_v_359 }
+    match none_v_359 {
+        Some(v) => {
+            number_first(&v)
+        }
+        None => {}
     }
     const_key_demo(&o1)
     let ca: Json = { "a": 7, "z": 1 }

@@ -37,8 +37,9 @@ fn pl_strip_quotes(s: str): str {
     if t.len() >= 2usize {
         if t[0] == 34u8 && t[t.len() - 1usize] == 34u8 {
             let inner = t[1..t.len() - 1usize]
-            match parse(inner) {
-                Result::Ok(Json::Str(v)) => { return v },
+            let parsed = parse(inner) or { return inner }
+            match parsed {
+                Json::Str(v) => { return v },
                 _ => { return inner },
             }
         }
@@ -52,8 +53,8 @@ fn pl_strip_quotes(s: str): str {
 fn pl_parse_array(s: str): Vec<str> {
     let mut out: Vec<str> = Vec::new()
     let t = s.trim()
-    match parse(t) {
-        Result::Ok(Json::Array(items)) => {
+    match parse(t) or { let _ = e; Json::Null } {
+        Json::Array(items) => {
             let mut i = 0usize
             while i < items.len() {
                 match items[i].as_str() {
@@ -241,10 +242,8 @@ pub fn plugin_parse_manifest(text: str, dir: str): PluginInstance? {
 
 fn pl_load_manifest(dir: str): PluginInstance? {
     let path = pl_join_dir(dir, "plugin.toml")
-    match read_text(path) {
-        Result::Ok(text) => { return plugin_parse_manifest(text, dir) },
-        Result::Err(_) => { return None },
-    }
+    let text = read_text(path) or { let _ = e; { return None } }
+    { return plugin_parse_manifest(text, dir) }
 }
 
 fn pl_host_has_plugin(host: &PluginHost, id: str): bool {
@@ -405,9 +404,9 @@ fn pl_apply_one_edit(doc: &mut Document, start_line: usize, start_col: usize, en
     return doc.insert_text(new_text)
 }
 
-fn pl_apply_edits(ed: &mut Editor, params: &Json): Result<str, str> {
+fn pl_apply_edits(ed: &mut Editor, params: &Json): str raise str {
     if !ed.has_active() {
-        return Result::Err("no active editor")
+        raise "no active editor"
     }
     let arr_opt = params.get("edits")
     let mut edits_arr: Vec<Json> = Vec::new()
@@ -415,10 +414,10 @@ fn pl_apply_edits(ed: &mut Editor, params: &Json): Result<str, str> {
         Some(v) => {
             edits_arr = match clone_json(v) {
                 Json::Array(items) => items,
-                _ => { return Result::Err("editor/applyEdits requires edits array") },
+                _ => { raise "editor/applyEdits requires edits array" },
             }
         },
-        None => { return Result::Err("editor/applyEdits requires edits array") },
+        None => { raise "editor/applyEdits requires edits array" },
     }
     // 简化：逐条按给定顺序应用；每条支持 {start:{line,character},end:{...},newText} 或 {line,col,endLine,endCol,text}。
     let mut applied = 0i64
@@ -474,31 +473,29 @@ fn pl_apply_edits(ed: &mut Editor, params: &Json): Result<str, str> {
         ed.ensure_cursor_visible()
         ed.status = "Plugin edited document (" + to_string(applied) + " edit(s))"
     }
-    return Result::Ok(to_string(applied))
+    return to_string(applied)
 }
 
-fn pl_list_dir_json(root: str, rel: str): Result<str, str> {
+fn pl_list_dir_json(root: str, rel: str): str raise str {
     let full = pl_resolve_ws_path(root, rel)
-    match core::file::list_dir(full) {
-        Result::Ok(entries) => {
-            let mut out = "["
-            let mut i = 0usize
-            while i < entries.len() {
-                let e = entries[i]
-                if i > 0usize {
-                    out = out + ","
-                }
-                let typ = if e.is_dir { "dir" } else { "file" }
-                out = out + "{\"name\":" + plugin_quote(e.name) + ",\"path\":" + plugin_quote(e.path) + ",\"type\":" + plugin_quote(typ) + "}"
-                i = i + 1usize
+    let entries = core::file::list_dir(full) or { { raise e } }
+    {
+        let mut out = "["
+        let mut i = 0usize
+        while i < entries.len() {
+            let e = entries[i]
+            if i > 0usize {
+                out = out + ","
             }
-            return Result::Ok(out + "]")
-        },
-        Result::Err(e) => { return Result::Err(e) },
+            let typ = if e.is_dir { "dir" } else { "file" }
+            out = out + "{\"name\":" + plugin_quote(e.name) + ",\"path\":" + plugin_quote(e.path) + ",\"type\":" + plugin_quote(typ) + "}"
+            i = i + 1usize
+        }
+        return out + "]"
     }
 }
 
-fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &Json): Result<str, str> {
+fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &Json): str raise str {
     let cap = if method == "workspace/readFile" || method == "workspace/listDir" || method == "workspace/exists" || method == "workspace/stat" {
         "fs.read"
     } else if method == "workspace/writeFile" {
@@ -511,14 +508,14 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         ""
     };
     if cap.len() > 0 && !pl_has_cap(&ed.plugin_host.plugins[plugin_idx], cap) {
-        return Result::Err("capability not declared: " + cap)
+        raise "capability not declared: " + cap
     }
     if method == "commands/register" {
         let id = plugin_json_str_field(params, "id")
         let title = plugin_json_str_field(params, "title")
         let group = plugin_json_str_field(params, "group")
         if id.len() == 0 {
-            return Result::Err("commands/register requires id")
+            raise "commands/register requires id"
         }
         let mut t = title
         if t.len() == 0 {
@@ -526,24 +523,20 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         }
         let pid = ed.plugin_host.plugins[plugin_idx].id
         ed.plugin_host.plugins[plugin_idx].commands.push(PluginCommand { id: id, title: t, plugin_id: pid, group: group })
-        return Result::Ok("true")
+        return "true"
     }
     if method == "workspace/readFile" {
         let p = plugin_json_str_field(params, "path")
         let full = pl_resolve_ws_path(ed.workspace.root, p)
-        match read_text(full) {
-            Result::Ok(t) => { return Result::Ok(plugin_quote(t)) },
-            Result::Err(e) => { return Result::Err(e) },
-        }
+        let t = read_text(full) or { { raise e } }
+        { return plugin_quote(t) }
     }
     if method == "workspace/writeFile" {
         let p = plugin_json_str_field(params, "path")
         let t = plugin_json_str_field(params, "text")
         let full = pl_resolve_ws_path(ed.workspace.root, p)
-        match write_text(full, t) {
-            Result::Ok(_) => { return Result::Ok("true") },
-            Result::Err(e) => { return Result::Err(e) },
-        }
+        write_text(full, t) or { { raise e } }
+        { return "true" }
     }
     if method == "workspace/listDir" {
         let p = plugin_json_str_field(params, "path")
@@ -552,24 +545,24 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
     if method == "workspace/exists" {
         let p = plugin_json_str_field(params, "path")
         let full = pl_resolve_ws_path(ed.workspace.root, p)
-        return Result::Ok(if core::file::is_dir(full) || core::file::is_file(full) { "true" } else { "false" })
+        return if core::file::is_dir(full) || core::file::is_file(full) { "true" } else { "false" }
     }
     if method == "workspace/stat" {
         let p = plugin_json_str_field(params, "path")
         let full = pl_resolve_ws_path(ed.workspace.root, p)
         if !core::file::is_dir(full) && !core::file::is_file(full) {
-            return Result::Err("not found: " + p)
+            raise "not found: " + p
         }
         let isdir = core::file::is_dir(full)
         let kind = if isdir { "dir" } else { "file" }
-        return Result::Ok("{\"path\":" + plugin_quote(p) + ",\"type\":" + plugin_quote(kind) + "}")
+        return "{\"path\":" + plugin_quote(p) + ",\"type\":" + plugin_quote(kind) + "}"
     }
     if method == "editor/getActiveText" {
         if !ed.has_active() {
-            return Result::Ok(plugin_quote(""))
+            return plugin_quote("")
         }
         let idx = ed.workspace.active
-        return Result::Ok(plugin_quote(ed.docs[idx].text()))
+        return plugin_quote(ed.docs[idx].text())
     }
     if method == "editor/applyEdits" {
         return pl_apply_edits(&mut * ed, params)
@@ -606,7 +599,7 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
             i = i + 1usize
         }
         ed.plugin_host.decorations = out
-        return Result::Ok("true")
+        return "true"
     }
     if method == "ui/showMessage" {
         let msg = plugin_json_str_field(params, "message")
@@ -614,15 +607,15 @@ fn pl_handle_request(ed: &mut Editor, plugin_idx: usize, method: str, params: &J
         let line = if level.len() > 0 { "[" + level + "] " + msg } else { msg }
         ed.plugin_host.messages.push(line)
         ed.status = line
-        return Result::Ok("true")
+        return "true"
     }
     if method == "status/set" {
         let text = plugin_json_str_field(params, "text")
         ed.plugin_host.status_message = text
         ed.status = text
-        return Result::Ok("true")
+        return "true"
     }
-    return Result::Err("method not found: " + method)
+    raise "method not found: " + method
 }
 
 fn pl_find_command_plugin(host: &PluginHost, cmd_id: str): i64 {
@@ -663,59 +656,59 @@ fn pl_send_notification(inst: &mut PluginInstance, method: str, params_json: str
 }
 
 fn pl_pump_initialized(ed: &mut Editor, idx: usize, msg_text: str): bool {
-    match parse(msg_text) {
-        Result::Ok(msg) => {
-            if plugin_json_has(&msg, "id") && (plugin_json_has(&msg, "result") || plugin_json_has(&msg, "error")) {
-                let pending = ed.plugin_host.plugins[idx].pending_cmd
-                if pending.len() == 0 && !ed.plugin_host.plugins[idx].initialized {
-                    if plugin_json_has(&msg, "error") {
-                        ed.plugin_host.plugins[idx].last_error = "initialize failed"
-                        ed.plugin_host.plugins[idx].status = "init-failed"
-                        ed.status = "Plugin init failed: " + ed.plugin_host.plugins[idx].id
-                        return false
-                    }
-                    ed.plugin_host.plugins[idx].initialized = true
-                    ed.plugin_host.plugins[idx].status = "running"
-                    pl_send_notification(&mut ed.plugin_host.plugins[idx], "initialized", "{}")
-                    return true
-                }
-                // 命令响应
-                ed.plugin_host.plugins[idx].pending_cmd = ""
-                if plugin_json_has(&msg, "error") {
-                    let e = plugin_json_str_field(&msg, "message")
-                    ed.status = "Plugin command error: " + e
-                    ed.plugin_host.plugins[idx].last_error = e
-                    return false
-                }
-                return true
-            }
-            // 插件 → 宿主请求
-            if plugin_json_has(&msg, "method") && plugin_json_has(&msg, "id") {
-                let method = plugin_json_str_field(&msg, "method")
-                let id_text = pl_id_json(&msg)
-                let empty = Json::Object(Vec::new())
-                let params: &Json = match msg.get("params") {
-                    Some(p) => p,
-                    None => &empty,
-                }
-                match pl_handle_request(&mut * ed, idx, method, params) {
-                    Result::Ok(res) => {
-                        let out = pl_rpc_result(id_text, res)
-                        let _ = plugin_send_frame(&mut ed.plugin_host.plugins[idx], out);
-                    },
-                    Result::Err(e) => {
-                        let out = pl_rpc_error(id_text, -32000i64, e)
-                        let _ = plugin_send_frame(&mut ed.plugin_host.plugins[idx], out);
-                    },
-                }
-                return true
-            }
-            return false
-        },
-        Result::Err(e) => {
+    let msg = parse(msg_text) or { {
             ed.plugin_host.plugins[idx].last_error = "bad plugin json: " + e.describe()
             return false
-        },
+        } }
+    {
+        if plugin_json_has(&msg, "id") && (plugin_json_has(&msg, "result") || plugin_json_has(&msg, "error")) {
+            let pending = ed.plugin_host.plugins[idx].pending_cmd
+            if pending.len() == 0 && !ed.plugin_host.plugins[idx].initialized {
+                if plugin_json_has(&msg, "error") {
+                    ed.plugin_host.plugins[idx].last_error = "initialize failed"
+                    ed.plugin_host.plugins[idx].status = "init-failed"
+                    ed.status = "Plugin init failed: " + ed.plugin_host.plugins[idx].id
+                    return false
+                }
+                ed.plugin_host.plugins[idx].initialized = true
+                ed.plugin_host.plugins[idx].status = "running"
+                pl_send_notification(&mut ed.plugin_host.plugins[idx], "initialized", "{}")
+                return true
+            }
+            // 命令响应
+            ed.plugin_host.plugins[idx].pending_cmd = ""
+            if plugin_json_has(&msg, "error") {
+                let e = plugin_json_str_field(&msg, "message")
+                ed.status = "Plugin command error: " + e
+                ed.plugin_host.plugins[idx].last_error = e
+                return false
+            }
+            return true
+        }
+        // 插件 → 宿主请求
+        if plugin_json_has(&msg, "method") && plugin_json_has(&msg, "id") {
+            let method = plugin_json_str_field(&msg, "method")
+            let id_text = pl_id_json(&msg)
+            let empty = Json::Object(Vec::new())
+            let params: &Json = match msg.get("params") {
+                Some(p) => p,
+                None => &empty,
+            }
+            let res_opt: str? = pl_handle_request(&mut * ed, idx, method, params) or {
+                let out = pl_rpc_error(id_text, -32000i64, e)
+                let _ = plugin_send_frame(&mut ed.plugin_host.plugins[idx], out);
+                None
+            }
+            match res_opt {
+                Some(res) => {
+                    let out = pl_rpc_result(id_text, res)
+                    let _ = plugin_send_frame(&mut ed.plugin_host.plugins[idx], out);
+                }
+                None => {}
+            }
+            return true
+        }
+        return false
     }
 }
 
@@ -728,15 +721,23 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
         let mut guard = 0usize
         while guard < 64usize {
             guard = guard + 1usize
-            let res = plugin_read_message(&mut ed.plugin_host.plugins[i], w)
+            let mut read_failed = false
+            let res: str? = plugin_read_message(&mut ed.plugin_host.plugins[i], w) or {
+                ed.plugin_host.plugins[i].last_error = e
+                ed.status = "Plugin error: " + e
+                read_failed = true
+                let none_msg: str? = None
+                none_msg
+            }
             w = 0i32
-            match res {
-                Result::Ok(Some(txt)) => {
+            if read_failed {
+                break
+            }
+            match res { Some(txt) => {
                     did = true
                     changed = true
                     let _ = pl_pump_initialized(&mut * ed, i, txt);
-                },
-                Result::Ok(None) => {
+                }, None => {
                     let alive = ed.plugin_host.plugins[i].alive
                     let status = ed.plugin_host.plugins[i].status
                     if !alive && status != "stopped" && status != "shutdown" && status != "crashed" {
@@ -747,13 +748,7 @@ fn pl_poll_events(ed: &mut Editor, wait_ms: i32): bool {
                         ed.status = "Plugin crashed: " + pid
                     }
                     break
-                },
-                Result::Err(e) => {
-                    ed.plugin_host.plugins[i].last_error = e
-                    ed.status = "Plugin error: " + e
-                    break
-                },
-            }
+                } }
         }
         let _ = did;
         i = i + 1usize

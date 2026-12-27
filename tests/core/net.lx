@@ -1,38 +1,44 @@
 // 同步 TCP 客户端离线自测：端口校验失败路径不依赖外网或本地服务。
 fn main() {
-    match core::net::TcpStream::connect("127.0.0.1", 0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_3: core::net::TcpStream? = core::net::TcpStream::connect("127.0.0.1", 0) or { let m = e; println(m); let none_v_3: core::net::TcpStream? = None; none_v_3 }
+    match none_v_3 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::TcpStream::connect("127.0.0.1", -1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_5: core::net::TcpStream? = core::net::TcpStream::connect("127.0.0.1", -1) or { let m = e; println(m); let none_v_5: core::net::TcpStream? = None; none_v_5 }
+    match none_v_5 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::TcpListener::bind("127.0.0.1", -1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_7: core::net::TcpListener? = core::net::TcpListener::bind("127.0.0.1", -1) or { let m = e; println(m); let none_v_7: core::net::TcpListener? = None; none_v_7 }
+    match none_v_7 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::TcpListener::bind("", 0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_9: core::net::TcpListener? = core::net::TcpListener::bind("", 0) or { let m = e; println(m); let none_v_9: core::net::TcpListener? = None; none_v_9 }
+    match none_v_9 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
     // socket 选项离线路径：参数校验与已关闭句柄拒绝（只绑回环临时端口）
-    let lb = core::net::TcpListener::bind("127.0.0.1", 0)
-    let mut lst: core::net::TcpListener = match lb {
-        Result::Ok(v1) => v1,
-        Result::Err(m) => {
+    let mut lst: core::net::TcpListener = core::net::TcpListener::bind("127.0.0.1", 0) or { let m = e; {
             println(m)
             return
-        },
+        } }
+    lst.set_timeout(-1) or { let m = e; println(m) }
+    let n: ()? = lst.set_timeout(500) or { let m = e; println(m); let n: ()? = None; n }
+    match n {
+        Some(_) => println("listen_timeout_ok true"),
+        None => println("listen_timeout_ok false"),
     }
-    match lst.set_timeout(-1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    println("listen_timeout_ok " + to_string(lst.set_timeout(500).is_ok()))
-    let _ = lst.close()
-    match lst.set_timeout(500) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
+    let _ = lst.close() or { let _ = e; () }
+    lst.set_timeout(500) or { let m = e; println(m) }
 }

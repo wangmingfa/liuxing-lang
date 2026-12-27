@@ -6,19 +6,20 @@ use core::http::parse_url_tls
 use core::http::get
 
 fn describe(u: str) {
-    match parse_url_tls(u) {
-        Result::Ok(p) => println(`url=${u} host=${p.0} port=${p.3} path=${p.2} tls=${p.4}`),
-        Result::Err(e) => println(`url=${u} error: ${e}`),
-    }
+    let p = parse_url_tls(u) or { println(`url=${u} error: ${e}`); return }
+    println(`url=${u} host=${p.0} port=${p.3} path=${p.2} tls=${p.4}`)
 }
 
 fn main() {
     let a = args()
     if a.len() > 0 {
         let url = a[0]
-        match get(url) {
-            Result::Ok(resp) => println("status=" + to_string(resp.status) + " body_len=" + to_string(resp.body.len())),
-            Result::Err(m) => println("error: " + m),
+        let resp_opt: core::http::HttpResponse? = get(url) or { let m = e; println("error: " + m); let none_resp_17: core::http::HttpResponse? = None; none_resp_17 }
+        match resp_opt {
+            Some(resp) => {
+                println("status=" + to_string(resp.status) + " body_len=" + to_string(resp.body.len()))
+            }
+            None => {}
         }
         return
     }

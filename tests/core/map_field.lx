@@ -50,13 +50,11 @@ fn main() {
     println(bag.label)
 
     // 2. enum 载荷：Map / Set / 空
-    let p = Payload::Table(Map::new())
-    match p {
+    match Payload::Table(Map::new()) {
         Payload::Table(m) => println(m.len() as i64),
         _ => println(-1),
     }
-    let q = Payload::Marks(Set::new())
-    match q {
+    match Payload::Marks(Set::new()) {
         Payload::Marks(s) => println(s.len() as i64),
         _ => println(-2),
     }

@@ -741,8 +741,13 @@ impl Session {
                 let text = &root_texts[&idx];
                 let is_use = matches!(item, Item::Use(_));
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-root-v4");
+                h.feed_str("lx-frontend-root-v5");
                 h.feed_str(binary_id);
+                // 根文件直接项的缓存产物里保存的是「根文件路径 + 文件内局部 span」。
+                // 两份脚本里逐字相同的根函数（如测试夹具里的 serveOne）必须分开缓存，
+                // 否则跨文件命中会把 span 还原到不存在的旧路径，回放出错位的 let 类型表。
+                h.feed_str("root-path");
+                h.feed_str(sm.map_span(item_span(item)).0);
                 feed_common(&mut h);
                 let mut refs = scan_module_refs(text, &known);
                 let use_hits = scan_ident_refs(text, &import_names);

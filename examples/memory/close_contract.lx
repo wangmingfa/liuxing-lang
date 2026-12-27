@@ -13,16 +13,16 @@ struct Conn {
 
 impl Conn {
     // §6.1：同步、`&mut self`、返回 `Result<(), E>`；§6.3：必须幂等
-    fn close(&mut self): Result<(), str> {
+    fn close(&mut self) raise str {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         if self.fd < 0 {
-            return Result::Err("bad fd")
+            raise "bad fd"
         }
         self.closed = true
         println("  close: flushed")
-        Result::Ok(())
+        ()
     }
 
     fn is_closed(&self): bool {
@@ -36,22 +36,22 @@ impl Conn {
 }
 
 // 路径 1：`defer` —— 正常返回与早退都收尾（§6.5 标准形式）
-fn upload(ok: bool): Result<i32, str> {
+fn upload(ok: bool): i32 raise str {
     let mut c = Conn { fd: 1, closed: false }
     defer c.close()
     if !ok {
-        return Result::Err("upload failed")
+        raise "upload failed"
     }
     println("  body: uploaded")
-    Result::Ok(0)
+    0
 }
 
 // 路径 2：显式 `close()?` —— 失败直接上抛（`Result<(), E>` 的 `?` 产出 `()`）
-fn probe(): Result<(), str> {
+fn probe() raise str {
     let mut c = Conn { fd: 2, closed: false }
-    c.close()?
+    c.close()
     println("  closed: yes")
-    Result::Ok(())
+    ()
 }
 
 // 路径 3：`defer` 里 close 失败 —— 错误写进当前作用域的清理报告
@@ -66,36 +66,36 @@ fn upload_bad_fd(): i32 {
 
 fn main() {
     println("--defer, success--")
-    match upload(true) {
-        Result::Ok(v) => println(v),
-        Result::Err(e) => println(e),
+    let v_opt: i32? = upload(true) or { println(e); let none_v_69: i32? = None; none_v_69 }
+    match v_opt {
+        Some(v) => {
+            println(v)
+        }
+        None => {}
     }
 
     println("--defer, early exit--")
-    match upload(false) {
-        Result::Ok(v) => println(v),
-        Result::Err(e) => println(e),
+    let v_opt: i32? = upload(false) or { println(e); let none_v_73: i32? = None; none_v_73 }
+    match v_opt {
+        Some(v) => {
+            println(v)
+        }
+        None => {}
     }
 
     println("--explicit close--")
-    match probe() {
-        Result::Ok(_) => println("  probe ok"),
-        Result::Err(e) => println(e),
-    }
+    probe() or { println(e) }
+    println("  probe ok")
 
     println("--defer, close fails--")
     println(upload_bad_fd())
 
     println("--idempotent--")
     let mut d = Conn { fd: 3, closed: false }
-    match d.close() {
-        Result::Ok(_) => println("  first ok"),
-        Result::Err(e) => println(e),
-    }
-    match d.close() {
-        Result::Ok(_) => println("  second ok"),
-        Result::Err(e) => println(e),
-    }
+    d.close() or { println(e) }
+    println("  first ok")
+    d.close() or { println(e) }
+    println("  second ok")
     println(d.is_closed())
 
     println("--handover--")

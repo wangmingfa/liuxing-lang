@@ -320,11 +320,7 @@ pub fn collect_files(root: str, max: usize): Vec<str> {
         let rel_dir = queue[qi]
         qi = qi + 1usize
         let abs_dir = join_path(root, rel_dir)
-        let listed = list_dir(abs_dir)
-        let items: Vec<DirEntry> = match listed {
-            Result::Ok(v) => v,
-            Result::Err(_) => Vec::new(),
-        }
+        let items: Vec<DirEntry> = list_dir(abs_dir) or { let _ = e; let empty: Vec<DirEntry> = Vec::new(); empty }
         let mut i: usize = 0
         while i < items.len() && out.len() < max {
             let it = &items[i]

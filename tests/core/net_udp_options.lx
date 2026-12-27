@@ -3,46 +3,43 @@
 use core::net::AsyncUdpSocket
 use core::net::UdpSocket
 
-fn show(name: str, r: Result<(), str>) {
-    match r {
-        Result::Ok(_) => println(name + " ok"),
-        Result::Err(m) => println(name + " err " + m),
-    }
+fn show<T>(name: str, r: T?) {
+    if r.is_some() { println(name + " ok") }
 }
 
-async fn main(): Result<(), str> {
-    let mut s = UdpSocket::bind("127.0.0.1", 0)?
-    show("b1", s.set_broadcast(true))
-    show("b0", s.set_broadcast(false))
-    show("l4", s.set_multicast_loop_v4(true))
-    show("t4", s.set_multicast_ttl_v4(1))
-    show("t4hibad", s.set_multicast_ttl_v4(256))
-    show("t4neg", s.set_multicast_ttl_v4(-1))
-    show("t6hibad", s.set_multicast_ttl_v6(256))
-    show("j4", s.join_multicast_v4("239.255.0.1", "127.0.0.1"))
-    show("lv4", s.leave_multicast_v4("239.255.0.1", "127.0.0.1"))
-    show("j4bad", s.join_multicast_v4("not-ip", "127.0.0.1"))
-    show("j4ifbad", s.join_multicast_v4("239.255.0.1", "not-ip"))
-    show("j6bad", s.join_multicast_v6("not-ip", 0))
-    show("j6neg", s.join_multicast_v6("ff02::1", -1))
-    show("lv6neg", s.leave_multicast_v6("ff02::1", -1))
+async fn main() raise str {
+    let mut s = UdpSocket::bind("127.0.0.1", 0)
+    show("b1", s.set_broadcast(true) or { println("b1 err " + e); None })
+    show("b0", s.set_broadcast(false) or { println("b0 err " + e); None })
+    show("l4", s.set_multicast_loop_v4(true) or { println("l4 err " + e); None })
+    show("t4", s.set_multicast_ttl_v4(1) or { println("t4 err " + e); None })
+    show("t4hibad", s.set_multicast_ttl_v4(256) or { println("t4hibad err " + e); None })
+    show("t4neg", s.set_multicast_ttl_v4(-1) or { println("t4neg err " + e); None })
+    show("t6hibad", s.set_multicast_ttl_v6(256) or { println("t6hibad err " + e); None })
+    show("j4", s.join_multicast_v4("239.255.0.1", "127.0.0.1") or { println("j4 err " + e); None })
+    show("lv4", s.leave_multicast_v4("239.255.0.1", "127.0.0.1") or { println("lv4 err " + e); None })
+    show("j4bad", s.join_multicast_v4("not-ip", "127.0.0.1") or { println("j4bad err " + e); None })
+    show("j4ifbad", s.join_multicast_v4("239.255.0.1", "not-ip") or { println("j4ifbad err " + e); None })
+    show("j6bad", s.join_multicast_v6("not-ip", 0) or { println("j6bad err " + e); None })
+    show("j6neg", s.join_multicast_v6("ff02::1", -1) or { println("j6neg err " + e); None })
+    show("lv6neg", s.leave_multicast_v6("ff02::1", -1) or { println("lv6neg err " + e); None })
     let _ = s.close()
-    show("closed", s.set_broadcast(true))
-    show("closed_mcast", s.join_multicast_v4("239.255.0.1", "127.0.0.1"))
+    show("closed", s.set_broadcast(true) or { println("closed err " + e); None })
+    show("closed_mcast", s.join_multicast_v4("239.255.0.1", "127.0.0.1") or { println("closed_mcast err " + e); None })
 
     let ar = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let mut a = ar?
-    show("ab", a.set_broadcast(true))
-    show("al4", a.set_multicast_loop_v4(true))
-    show("at4", a.set_multicast_ttl_v4(1))
-    show("at4bad", a.set_multicast_ttl_v4(300))
-    show("at6bad", a.set_multicast_ttl_v6(-2))
-    show("ajbad", a.join_multicast_v4("bad", "127.0.0.1"))
-    show("ajifbad", a.join_multicast_v4("239.255.0.1", "bad"))
-    show("aj6bad", a.join_multicast_v6("bad", 0))
-    show("aj6neg", a.join_multicast_v6("ff02::1", -1))
+    let mut a = ar
+    show("ab", a.set_broadcast(true) or { println("ab err " + e); None })
+    show("al4", a.set_multicast_loop_v4(true) or { println("al4 err " + e); None })
+    show("at4", a.set_multicast_ttl_v4(1) or { println("at4 err " + e); None })
+    show("at4bad", a.set_multicast_ttl_v4(300) or { println("at4bad err " + e); None })
+    show("at6bad", a.set_multicast_ttl_v6(-2) or { println("at6bad err " + e); None })
+    show("ajbad", a.join_multicast_v4("bad", "127.0.0.1") or { println("ajbad err " + e); None })
+    show("ajifbad", a.join_multicast_v4("239.255.0.1", "bad") or { println("ajifbad err " + e); None })
+    show("aj6bad", a.join_multicast_v6("bad", 0) or { println("aj6bad err " + e); None })
+    show("aj6neg", a.join_multicast_v6("ff02::1", -1) or { println("aj6neg err " + e); None })
     let _ = a.close()
-    show("aclosed", a.set_broadcast(true))
-    show("aclosed_mcast", a.leave_multicast_v4("239.255.0.1", "127.0.0.1"))
-    Result::Ok(())
+    show("aclosed", a.set_broadcast(true) or { println("aclosed err " + e); None })
+    show("aclosed_mcast", a.leave_multicast_v4("239.255.0.1", "127.0.0.1") or { println("aclosed_mcast err " + e); None })
+    ()
 }

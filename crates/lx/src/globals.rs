@@ -149,7 +149,7 @@ fn collect_refs_expr(e: &Expr, out: &mut Vec<String>) {
             }
         }
         ExprKind::Field { base, .. } => collect_refs_expr(base, out),
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             collect_refs_expr(operand, out);
             collect_refs_block(block, out);
         }

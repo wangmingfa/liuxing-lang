@@ -9,16 +9,18 @@ fn main() {
     st.feed("\"scores\": [1, 2")
     st.feed(", 3], \"ok\": tr")
     st.feed("ue}")
-    match st.finish() {
-        Result::Ok(v) => println(stringify(&v)),   // 输出 {"name":"lx","scores":[1,2,3],"ok":true}
-        Result::Err(e) => println(e.describe())
+    let v_opt: core::json::Json? = st.finish() or { println(e.describe()); let n: core::json::Json? = None; n }
+    match v_opt {
+        Some(v) => println(stringify(&v)),
+        None => {},
     }
 
     let mut bad = JsonStream::new()
     bad.feed("[1,")
     bad.feed("]")
-    match bad.finish() {
-        Result::Ok(v) => println(stringify(&v)),
-        Result::Err(e) => println(e.describe())   // 输出 偏移 3: 数组不允许尾随逗号
+    let b_opt: core::json::Json? = bad.finish() or { println(e.describe()); let n: core::json::Json? = None; n }
+    match b_opt {
+        Some(v) => println(stringify(&v)),
+        None => {},
     }
 }

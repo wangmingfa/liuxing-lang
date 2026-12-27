@@ -64,21 +64,30 @@ fn main() {
     bs.push(Point { x: 1, y: 10 })
     bs.push(Point { x: 3, y: 30 })
     bs.push(Point { x: 5, y: 50 })
-    match bs.binary_search_by_key(3, (p) => p.x) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(0 - i as i32),
+    let none_i_67: i64? = bs.binary_search_by_key(3, (p) => p.x) or { let i = e; println(0 - i as i32); let none_i_67: i64? = None; none_i_67 }
+    match none_i_67 {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
-    match bs.binary_search_by_key(4, (p) => p.x) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(i),
+    let none_i_69: i64? = bs.binary_search_by_key(4, (p) => p.x) or { let i = e; println(i); let none_i_69: i64? = None; none_i_69 }
+    match none_i_69 {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
     // 键是 str
     let mut ss: Vec<str> = Vec::new()
     ss.push("a")
     ss.push("bb")
     ss.push("ccc")
-    match ss.binary_search_by_key("bb", (s) => *s) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(0 - i as i32),
+    let none_i_76: i64? = ss.binary_search_by_key("bb", (s) => *s) or { let i = e; println(0 - i as i32); let none_i_76: i64? = None; none_i_76 }
+    match none_i_76 {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
 }

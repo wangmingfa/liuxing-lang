@@ -196,14 +196,14 @@ fn normalize_key(tok: str): str {
 }
 
 /// 解析键位字符串；失败返回中文说明。
-pub fn parse_chord(text: str): Result<KeyChord, str> {
+pub fn parse_chord(text: str): KeyChord raise str {
     let t = text.trim()
     if t.len() == 0 {
-        return Result::Err("empty shortcut")
+        raise "empty shortcut"
     }
     let parts: Vec<str> = t.split("+").collect()
     if parts.len() < 2 {
-        return Result::Err("shortcut needs a modifier: " + t)
+        raise "shortcut needs a modifier: " + t
     }
     let mut mod_key = false
     let mut alt = false
@@ -213,36 +213,36 @@ pub fn parse_chord(text: str): Result<KeyChord, str> {
         let tok = parts[i].trim().to_lower()
         if tok == "mod" || tok == "cmd" || tok == "command" || tok == "ctrl" || tok == "control" {
             if mod_key {
-                return Result::Err("duplicate modifier: " + parts[i])
+                raise "duplicate modifier: " + parts[i]
             }
             mod_key = true
         } else if tok == "alt" || tok == "option" || tok == "opt" {
             if alt {
-                return Result::Err("duplicate modifier: " + parts[i])
+                raise "duplicate modifier: " + parts[i]
             }
             alt = true
         } else if tok == "shift" {
             if shift {
-                return Result::Err("duplicate modifier: " + parts[i])
+                raise "duplicate modifier: " + parts[i]
             }
             shift = true
         } else {
-            return Result::Err("unknown modifier: " + parts[i])
+            raise "unknown modifier: " + parts[i]
         }
         i = i + 1usize
     }
     if !mod_key && !alt && !shift {
-        return Result::Err("shortcut needs a modifier: " + t)
+        raise "shortcut needs a modifier: " + t
     }
     let raw = parts[parts.len() - 1usize].trim().to_lower()
     if raw.len() == 0 {
-        return Result::Err("missing key in shortcut: " + t)
+        raise "missing key in shortcut: " + t
     }
     let k = normalize_key(raw)
     if k.len() == 0 {
-        return Result::Err("unknown key in shortcut: " + raw)
+        raise "unknown key in shortcut: " + raw
     }
-    return Result::Ok(KeyChord { mod_key: mod_key, alt: alt, shift: shift, key: k })
+    return KeyChord { mod_key: mod_key, alt: alt, shift: shift, key: k }
 }
 
 pub fn chord_equal(a: &KeyChord, b: &KeyChord): bool {
@@ -341,7 +341,7 @@ pub fn action_hint(km: &Keymap, action: str): str {
 
 /// 在默认/已有键位表上应用配置覆盖（action → 键位文本；空串或 none 解绑）。
 /// 未知 action、非法键位或覆盖后出现重复键位都返回错误，不修改输入表。
-pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Result<Keymap, str> {
+pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Keymap raise str {
     let mut out: Vec<KeyBinding> = Vec::new()
     let mut bi = 0usize
     while bi < base.bindings.len() {
@@ -353,7 +353,7 @@ pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Result
         let action = overrides[oi].0
         let text = overrides[oi].1
         if !is_known_action(action) {
-            return Result::Err("unknown keymap action: " + action)
+            raise "unknown keymap action: " + action
         }
         let mut kept: Vec<KeyBinding> = Vec::new()
         let mut j = 0usize
@@ -366,13 +366,11 @@ pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Result
         out = kept
         let trimmed = text.trim()
         if trimmed.len() > 0 && trimmed.to_lower() != "none" {
-            match parse_chord(text) {
-                Result::Ok(chord) => {
-                    out.push(KeyBinding { action: action, chord: chord, context: action_context(action) })
-                },
-                Result::Err(e) => {
-                    return Result::Err("keymap " + action + ": " + e)
-                },
+            let chord = parse_chord(text) or { {
+                    raise "keymap " + action + ": " + e
+                } }
+            {
+                out.push(KeyBinding { action: action, chord: chord, context: action_context(action) })
             }
         }
         oi = oi + 1usize
@@ -382,11 +380,11 @@ pub fn apply_keymap_overrides(base: Keymap, overrides: &Vec<(str, str)>): Result
         let mut b = a + 1usize
         while b < out.len() {
             if chord_equal(&out[a].chord, &out[b].chord) {
-                return Result::Err("duplicate shortcut: " + chord_text(&out[a].chord))
+                raise "duplicate shortcut: " + chord_text(&out[a].chord)
             }
             b = b + 1usize
         }
         a = a + 1usize
     }
-    return Result::Ok(Keymap { bindings: out })
+    return Keymap { bindings: out }
 }

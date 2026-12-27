@@ -155,14 +155,14 @@ fn trailing_marker_code(line: str): i64 {
 }
 
 /// 执行一条 shell 命令并捕获 stdout/stderr（最多读 400 次，每次 4KB；同步阻塞）。
-pub fn run_shell(command: str): Result<GitCommandResult, str> {
+pub fn run_shell(command: str): GitCommandResult raise str {
     let p = proc_spawn(command)
     if p == null {
         let reason = proc_last_error()
         if reason.len() == 0 {
-            return Result::Err("无法启动子进程")
+            raise "无法启动子进程"
         }
-        return Result::Err("无法启动子进程: " + reason)
+        raise "无法启动子进程: " + reason
     }
     let mut buf: Vec<u8> = Vec::new()
     let mut i = 0usize
@@ -218,10 +218,10 @@ pub fn run_shell(command: str): Result<GitCommandResult, str> {
     while out.ends_with("\n") {
         out = out[..out.len() - 1usize]
     }
-    return Result::Ok(GitCommandResult { code: code, output: out })
+    return GitCommandResult { code: code, output: out }
 }
 
-fn run_git(root: str, args: str): Result<GitCommandResult, str> {
+fn run_git(root: str, args: str): GitCommandResult raise str {
     let cmd = "cd " + sh_quote(root) + " || { echo \"cd failed\"; echo __LINC_EXIT__1; exit 1; }; git " + args + " 2>&1; echo __LINC_EXIT__$?"
     return run_shell(cmd)
 }
@@ -431,23 +431,20 @@ fn status_file_untracked(f: &GitFile): bool {
 
 /// 读取工作区状态；非仓库/命令失败返回 available=false。
 pub fn git_status(root: str): GitStatus {
-    let res = run_git(root, "status --porcelain=v1 -b")
-    match res {
-        Result::Ok(r) => {
-            if r.code != 0i64 {
-                let mut st = empty_git_status()
-                // 某些 git 版本在非仓库时返回 128；保留分支/文件为空。
-                if r.output.contains("not a git repository") {
-                    return st
-                }
-                part_fill_available(&mut st)
+    let r = run_git(root, "status --porcelain=v1 -b") or { let _ = e; {
+            return empty_git_status()
+        } }
+    {
+        if r.code != 0i64 {
+            let mut st = empty_git_status()
+            // 某些 git 版本在非仓库时返回 128；保留分支/文件为空。
+            if r.output.contains("not a git repository") {
                 return st
             }
-            return parse_git_status(r.output)
-        },
-        Result::Err(_) => {
-            return empty_git_status()
-        },
+            part_fill_available(&mut st)
+            return st
+        }
+        return parse_git_status(r.output)
     }
 }
 
@@ -485,11 +482,11 @@ pub fn git_diff_text(root: str, rel: str, staged: bool): str {
     if staged {
         args = "diff --no-color --cached -- " + sh_quote(rel)
     }
-    let res = run_git(root, args)
     let mut text = ""
-    match res {
-        Result::Ok(r) => { text = r.output },
-        Result::Err(_) => {},
+    let r_opt: GitCommandResult? = run_git(root, args) or { let _ = e; None }
+    match r_opt {
+        Some(r) => { text = r.output }
+        None => {}
     }
     if text.len() == 0 && !staged {
         let st = git_status(root)
@@ -497,63 +494,52 @@ pub fn git_diff_text(root: str, rel: str, staged: bool): str {
         if fi >= 0i64 {
             let f = st.files[fi as usize]
             if status_file_untracked(&f) {
-                let res2 = run_git(root, "diff --no-color --no-index -- /dev/null " + sh_quote(rel))
-                match res2 {
-                    Result::Ok(r2) => { text = r2.output },
-                    Result::Err(_) => {},
-                }
+                let r2 = run_git(root, "diff --no-color --no-index -- /dev/null " + sh_quote(rel)) or { let _ = e; GitCommandResult { code: 1i64, output: "" } }
+                text = r2.output
             }
         }
     }
     return text
 }
 
-pub fn git_stage(root: str, rel: str): Result<(), str> {
-    match run_git(root, "add -- " + sh_quote(rel)) {
-        Result::Ok(r) => {
-            if r.code == 0i64 {
-                return Result::Ok(())
-            }
-            return Result::Err(r.output)
-        },
-        Result::Err(e) => { return Result::Err(e) },
+pub fn git_stage(root: str, rel: str) raise str {
+    let r = run_git(root, "add -- " + sh_quote(rel)) or { { raise e } }
+    {
+        if r.code == 0i64 {
+            return ()
+        }
+        raise r.output
     }
 }
 
-pub fn git_unstage(root: str, rel: str): Result<(), str> {
-    match run_git(root, "reset -q HEAD -- " + sh_quote(rel)) {
-        Result::Ok(r) => {
-            if r.code == 0i64 {
-                return Result::Ok(())
+pub fn git_unstage(root: str, rel: str) raise str {
+    let r = run_git(root, "reset -q HEAD -- " + sh_quote(rel)) or { { raise e } }
+    {
+        if r.code == 0i64 {
+            return ()
+        }
+        // 尚未有 HEAD（首次提交前）时用 rm --cached 取消暂存。
+        let r2 = run_git(root, "rm --cached -q -- " + sh_quote(rel)) or { { raise e } }
+        {
+            if r2.code == 0i64 {
+                return ()
             }
-            // 尚未有 HEAD（首次提交前）时用 rm --cached 取消暂存。
-            match run_git(root, "rm --cached -q -- " + sh_quote(rel)) {
-                Result::Ok(r2) => {
-                    if r2.code == 0i64 {
-                        return Result::Ok(())
-                    }
-                    return Result::Err(r2.output)
-                },
-                Result::Err(e) => { return Result::Err(e) },
-            }
-        },
-        Result::Err(e) => { return Result::Err(e) },
+            raise r2.output
+        }
     }
 }
 
-pub fn git_commit(root: str, message: str): Result<(), str> {
+pub fn git_commit(root: str, message: str) raise str {
     let trimmed = message.trim()
     if trimmed.len() == 0 {
-        return Result::Err("commit message is empty")
+        raise "commit message is empty"
     }
-    match run_git(root, "commit -m " + sh_quote(trimmed)) {
-        Result::Ok(r) => {
-            if r.code == 0i64 {
-                return Result::Ok(())
-            }
-            return Result::Err(r.output)
-        },
-        Result::Err(e) => { return Result::Err(e) },
+    let r = run_git(root, "commit -m " + sh_quote(trimmed)) or { { raise e } }
+    {
+        if r.code == 0i64 {
+            return ()
+        }
+        raise r.output
     }
 }
 
@@ -563,10 +549,10 @@ pub fn git_log(root: str, rel: str): Vec<GitCommit> {
     if rel.len() > 0 {
         args = args + " -- " + sh_quote(rel)
     }
-    let res = run_git(root, args)
     let mut out: Vec<GitCommit> = Vec::new()
-    match res {
-        Result::Ok(r) => {
+    let r_opt: GitCommandResult? = run_git(root, args) or { let _ = e; None }
+    match r_opt {
+        Some(r) => {
             if r.code != 0i64 {
                 return out
             }
@@ -582,8 +568,8 @@ pub fn git_log(root: str, rel: str): Vec<GitCommit> {
                 }
                 i = i + 1usize
             }
-        },
-        Result::Err(_) => {},
+        }
+        None => {}
     }
     return out
 }

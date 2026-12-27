@@ -21,7 +21,7 @@ fn sql_parse(src: str): Query {
             table = p.0
             let n = p.1.to_i64()
             if n.is_some() {
-                limit = n.unwrap_or(0)
+                limit = (n or 0)
             }
         },
         None => {

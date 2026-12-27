@@ -12,54 +12,54 @@ use core::net::TlsClientConfig
 use core::net::TlsListener
 use core::net::TlsServerConfig
 
-fn clientOnce(port: i32, cert_file: str, key_file: str, has_cert: bool): Result<i64, str> {
+fn clientOnce(port: i32, cert_file: str, key_file: str, has_cert: bool): i64 raise str {
     let msg = "ping".to_bytes()
     if has_cert {
-        let ccfg = TlsClientConfig::new(cert_file, key_file)?
-        let mut c = TcpStream::connect_tls_with("localhost", port, &ccfg)?
+        let ccfg = TlsClientConfig::new(cert_file, key_file)
+        let mut c = TcpStream::connect_tls_with("localhost", port, &ccfg)
         defer c.close()
-        c.send(&msg[..])?
-        let got = c.recv(64)?
-        return Result::Ok(got.len() as i64)
+        c.send(&msg[..])
+        let got = c.recv(64)
+        return got.len() as i64
     }
-    let mut c = TcpStream::connect_tls("localhost", port)?
+    let mut c = TcpStream::connect_tls("localhost", port)
     defer c.close()
-    c.send(&msg[..])?
-    let got = c.recv(64)?
-    Result::Ok(got.len() as i64)
+    c.send(&msg[..])
+    let got = c.recv(64)
+    got.len() as i64
 }
 
-fn startClient(port: i32, cert_file: str, key_file: str, has_cert: bool): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(port, cert_file, key_file, has_cert) }
+fn startClient(port: i32, cert_file: str, key_file: str, has_cert: bool): JoinHandle<i64> {
+    spawn_thread { clientOnce(port, cert_file, key_file, has_cert) or { let _ = e; -1i64 } }
 }
 
-fn serve(cert: str, key: str, ca: str): Result<(), str> {
-    let mut cfg = TlsServerConfig::new(cert, key)?
+fn serve(cert: str, key: str, ca: str) raise str {
+    let mut cfg = TlsServerConfig::new(cert, key)
     if ca.len() > 0 {
-        cfg.set_client_auth(TlsClientAuth::Required, ca)?
+        cfg.set_client_auth(TlsClientAuth::Required, ca)
     }
     let mut protos: Vec<str> = Vec::new()
     protos.push("http/1.1")
-    cfg.set_alpn(protos)?
-    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)?
+    cfg.set_alpn(protos)
+    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)
     defer listener.close()
-    let port = listener.local_port()?
+    let port = listener.local_port()
     println("listening " + to_string(port))
     let t = startClient(port, cert, key, ca.len() > 0)
-    let mut conn = listener.accept()?
+    let mut conn = listener.accept()
     defer conn.close()
-    let req = conn.recv(64)?
+    let req = conn.recv(64)
     println("server got " + to_string(req.len() as i64) + " bytes")
     println("alpn selected '" + conn.tls_alpn_selected() + "'")
     if ca.len() > 0 {
-        let sub = conn.tls_peer_subject()?
+        let sub = conn.tls_peer_subject()
         println("peer subject " + sub)
     }
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
+    conn.send(&pong[..])
     let res = t.await
-    let _ = res?
-    Result::Ok(())
+    let _ = res
+    ()
 }
 
 fn main() {
@@ -69,40 +69,42 @@ fn main() {
         if a.len() >= 3 {
             ca = a[2]
         }
-        match serve(a[0], a[1], ca) {
-            Result::Ok(_) => println("done"),
-            Result::Err(m) => println("error: " + m),
-        }
+        serve(a[0], a[1], ca) or { let m = e; println("error: " + m) }
+        println("done")
         return
     }
-    match TlsServerConfig::new("", "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let v_opt_76: core::net::TlsServerConfig? = TlsServerConfig::new("", "") or { let m = e; println(m); let none_v_76: core::net::TlsServerConfig? = None; none_v_76 }
+    match v_opt_76 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
-    match TlsServerConfig::new("server.crt", "server.key") {
-        Result::Ok(c) => {
+    let c_opt: core::net::TlsServerConfig? = TlsServerConfig::new("server.crt", "server.key") or { let m = e; println(m); let none_c_78: core::net::TlsServerConfig? = None; none_c_78 }
+    match c_opt {
+        Some(c) => {
             let mut cfg = c
-            match cfg.set_client_auth(TlsClientAuth::Required, "") {
-                Result::Ok(_) => println("ok?"),
-                Result::Err(m) => println(m),
-            }
-        },
-        Result::Err(m) => println(m),
+            cfg.set_client_auth(TlsClientAuth::Required, "") or { let m = e; println(m) }
+            println("ok?")
+        }
+        None => {}
     }
     let mut protos: Vec<str> = Vec::new()
     protos.push("")
-    match TlsServerConfig::new("server.crt", "server.key") {
-        Result::Ok(c) => {
+    let c_opt: core::net::TlsServerConfig? = TlsServerConfig::new("server.crt", "server.key") or { let m = e; println(m); let none_c_86: core::net::TlsServerConfig? = None; none_c_86 }
+    match c_opt {
+        Some(c) => {
             let mut cfg = c
-            match cfg.set_alpn(protos) {
-                Result::Ok(_) => println("ok?"),
-                Result::Err(m) => println(m),
-            }
-        },
-        Result::Err(m) => println(m),
+            cfg.set_alpn(protos) or { let m = e; println(m) }
+            println("ok?")
+        }
+        None => {}
     }
-    match TlsClientConfig::new("", "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let v_opt_98: core::net::TlsClientConfig? = TlsClientConfig::new("", "") or { let m = e; println(m); let none_v_98: core::net::TlsClientConfig? = None; none_v_98 }
+    match v_opt_98 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
 }

@@ -1394,9 +1394,10 @@ fn vn_execute_command(ed: &mut Editor, v: &mut VimState, raw: str) {
     if cmd.starts_with("e ") {
         let p = cmd[2..].trim()
         let full = vn_join_path(ed.workspace.root, p)
-        match ed.open_file(full) {
-            Result::Ok(_) => { v.status_message = "Vim: opened " + p },
-            Result::Err(e) => { v.status_message = "Vim: open failed: " + e },
+        let opened: usize? = ed.open_file(full) or { v.status_message = "Vim: open failed: " + e; None }
+        match opened {
+            Some(_) => { v.status_message = "Vim: opened " + p }
+            None => {}
         }
         return
     }

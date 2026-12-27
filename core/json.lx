@@ -203,15 +203,15 @@ pub fn number_f64(v: f64): Json {
 }
 
 /// 解析 JSON 文本：成功返回 `Json`，失败返回带字节偏移的 `JsonError`。
-pub fn parse(src: str): Result<Json, JsonError> {
+pub fn parse(src: str): Json raise JsonError {
     let mut p = Parser { src: src, pos: 0, depth: 0 }
     p.skip_ws()
-    let v = p.value()?
+    let v = p.value()
     p.skip_ws()
     if p.pos != src.len() as i64 {
-        return Result::Err(p.error("JSON 末尾有多余内容"))
+        raise p.error("JSON 末尾有多余内容")
     }
-    return Result::Ok(v)
+    return v
 }
 
 /// 序列化为紧凑 JSON 文本：保留对象/数组顺序，字符串按 JSON 规则转义。
@@ -387,18 +387,16 @@ impl Parser {
         }
     }
 
-    fn value(&mut self): Result<Json, JsonError> {
+    fn value(&mut self): Json raise JsonError {
         self.skip_ws()
         let n = self.src.len() as i64
         if self.pos >= n {
-            return Result::Err(self.error("意外的输入结束"))
+            raise self.error("意外的输入结束")
         }
         let b = self.src[self.pos]
         if b == b'"' {
-            return match self.string() {
-                Result::Ok(x) => Result::Ok(Json::Str(x)),
-                Result::Err(e) => Result::Err(e)
-            }
+            return { let x = self.string() or { raise e
+                }; Json::Str(x) }
         }
         if b == b'{' {
             return self.object()
@@ -409,31 +407,29 @@ impl Parser {
         if b == b't' {
             let ok = self.consume_word("true")
             if !ok {
-                return Result::Err(self.error("期待 `true`"))
+                raise self.error("期待 `true`")
             }
-            return Result::Ok(Json::Bool(true))
+            return Json::Bool(true)
         }
         if b == b'f' {
             let ok = self.consume_word("false")
             if !ok {
-                return Result::Err(self.error("期待 `false`"))
+                raise self.error("期待 `false`")
             }
-            return Result::Ok(Json::Bool(false))
+            return Json::Bool(false)
         }
         if b == b'n' {
             let ok = self.consume_word("null")
             if !ok {
-                return Result::Err(self.error("期待 `null`"))
+                raise self.error("期待 `null`")
             }
-            return Result::Ok(Json::Null)
+            return Json::Null
         }
         if b == b'-' || (b >= b'0' && b <= b'9') {
-            return match self.number() {
-                Result::Ok(raw) => Result::Ok(Json::Number(json_number_value(raw), raw)),
-                Result::Err(e) => Result::Err(e)
-            }
+            return { let raw = self.number() or { raise e
+                }; Json::Number(json_number_value(raw), raw) }
         }
-        return Result::Err(self.error("意外的字符"))
+        raise self.error("意外的字符")
     }
 
     fn consume_word(&mut self, word: str): bool {
@@ -452,11 +448,11 @@ impl Parser {
         return true
     }
 
-    fn array(&mut self): Result<Json, JsonError> {
+    fn array(&mut self): Json raise JsonError {
         let start = self.pos
         self.depth = self.depth + 1
         if self.depth > 128 {
-            return Result::Err(self.error_at(start, "嵌套过深（上限 128 层）"))
+            raise self.error_at(start, "嵌套过深（上限 128 层）")
         }
         self.pos = self.pos + 1
         let mut items: Vec<Json> = Vec::new()
@@ -465,37 +461,37 @@ impl Parser {
         if self.pos < n && self.src[self.pos] == b']' {
             self.pos = self.pos + 1
             self.depth = self.depth - 1
-            return Result::Ok(Json::Array(items))
+            return Json::Array(items)
         }
         loop {
-            let v = self.value()?
+            let v = self.value()
             self.skip_ws()
             items.push(v)
             if self.pos >= n {
-                return Result::Err(self.error("数组没有闭合"))
+                raise self.error("数组没有闭合")
             }
             let b = self.src[self.pos]
             if b == b',' {
                 self.pos = self.pos + 1
                 self.skip_ws()
                 if self.pos < n && self.src[self.pos] == b']' {
-                    return Result::Err(self.error("数组不允许尾随逗号"))
+                    raise self.error("数组不允许尾随逗号")
                 }
             } else if b == b']' {
                 self.pos = self.pos + 1
                 self.depth = self.depth - 1
-                return Result::Ok(Json::Array(items))
+                return Json::Array(items)
             } else {
-                return Result::Err(self.error("数组元素之间缺少逗号或右方括号"))
+                raise self.error("数组元素之间缺少逗号或右方括号")
             }
         }
     }
 
-    fn object(&mut self): Result<Json, JsonError> {
+    fn object(&mut self): Json raise JsonError {
         let start = self.pos
         self.depth = self.depth + 1
         if self.depth > 128 {
-            return Result::Err(self.error_at(start, "嵌套过深（上限 128 层）"))
+            raise self.error_at(start, "嵌套过深（上限 128 层）")
         }
         self.pos = self.pos + 1
         let mut items: Vec<(str, Json)> = Vec::new()
@@ -504,64 +500,61 @@ impl Parser {
         if self.pos < n && self.src[self.pos] == b'}' {
             self.pos = self.pos + 1
             self.depth = self.depth - 1
-            return Result::Ok(Json::Object(items))
+            return Json::Object(items)
         }
         loop {
             if self.pos >= n || self.src[self.pos] != b'"' {
-                return Result::Err(self.error("对象的键必须是字符串"))
+                raise self.error("对象的键必须是字符串")
             }
-            let key: str = match self.string() {
-                Result::Ok(x) => x,
-                Result::Err(e) => { return Result::Err(e) }
-            }
+            let key: str = self.string() or { { raise e } }
             self.skip_ws()
             if self.pos >= n || self.src[self.pos] != b':' {
-                return Result::Err(self.error("对象的键后面缺少冒号"))
+                raise self.error("对象的键后面缺少冒号")
             }
             self.pos = self.pos + 1
-            let v = self.value()?
+            let v = self.value()
             self.skip_ws()
             items.push((key, v))
             if self.pos >= n {
-                return Result::Err(self.error("对象没有闭合"))
+                raise self.error("对象没有闭合")
             }
             let b = self.src[self.pos]
             if b == b',' {
                 self.pos = self.pos + 1
                 self.skip_ws()
                 if self.pos < n && self.src[self.pos] == b'}' {
-                    return Result::Err(self.error("对象不允许尾随逗号"))
+                    raise self.error("对象不允许尾随逗号")
                 }
             } else if b == b'}' {
                 self.pos = self.pos + 1
                 self.depth = self.depth - 1
-                return Result::Ok(Json::Object(items))
+                return Json::Object(items)
             } else {
-                return Result::Err(self.error("对象条目之间缺少逗号或右花括号"))
+                raise self.error("对象条目之间缺少逗号或右花括号")
             }
         }
     }
 
-    fn hex4(&mut self): Result<u32, JsonError> {
+    fn hex4(&mut self): u32 raise JsonError {
         let n = self.src.len() as i64
         if self.pos + 4 > n {
-            return Result::Err(self.error("`\\u` 转义需要 4 位十六进制"))
+            raise self.error("`\\u` 转义需要 4 位十六进制")
         }
         let mut v: u32 = 0
         let mut k: i64 = 0
         while k < 4 {
             let d = core::encoding::hex_val(self.src[self.pos + k])
             if d < 0 {
-                return Result::Err(self.error_at(self.pos + k, "`\\u` 转义需要 4 位十六进制"))
+                raise self.error_at(self.pos + k, "`\\u` 转义需要 4 位十六进制")
             }
             v = (v << 4) | (d as u32)
             k = k + 1
         }
         self.pos = self.pos + 4
-        return Result::Ok(v)
+        return v
     }
 
-    fn string(&mut self): Result<str, JsonError> {
+    fn string(&mut self): str raise JsonError {
         let quote_pos = self.pos
         let start = self.pos + 1
         let n = self.src.len() as i64
@@ -570,20 +563,20 @@ impl Parser {
             let b = self.src[i]
             if b == b'"' {
                 self.pos = i + 1
-                return Result::Ok(self.src[start..i])
+                return self.src[start..i]
             }
             if b == b'\\' {
                 return self.string_escaped(start, quote_pos, i)
             }
             if b < 0x20 {
                 self.pos = i
-                return Result::Err(self.error("字符串中有未转义的控制字符"))
+                raise self.error("字符串中有未转义的控制字符")
             }
             if b >= 0x80 {
                 let step = json_utf8_step(self.src, i)
                 if step == 0 {
                     self.pos = i
-                    return Result::Err(self.error("字符串不是合法 UTF-8"))
+                    raise self.error("字符串不是合法 UTF-8")
                 }
                 i = i + step
             } else {
@@ -591,10 +584,10 @@ impl Parser {
             }
         }
         self.pos = quote_pos
-        return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
+        raise self.error_at(quote_pos, "字符串没有闭合")
     }
 
-    fn string_escaped(&mut self, start: i64, quote_pos: i64, esc_pos: i64): Result<str, JsonError> {
+    fn string_escaped(&mut self, start: i64, quote_pos: i64, esc_pos: i64): str raise JsonError {
         let n = self.src.len() as i64
         let mut pieces: Vec<str> = Vec::new()
         let mut seg = start
@@ -606,7 +599,7 @@ impl Parser {
                     pieces.push(self.src[seg..self.pos])
                 }
                 self.pos = self.pos + 1
-                return Result::Ok(pieces.join(""))
+                return pieces.join("")
             }
             if b == b'\\' {
                 if self.pos > seg {
@@ -615,7 +608,7 @@ impl Parser {
                 let esc = self.pos
                 self.pos = self.pos + 1
                 if self.pos >= n {
-                    return Result::Err(self.error_at(esc, "字符串中的转义不完整"))
+                    raise self.error_at(esc, "字符串中的转义不完整")
                 }
                 let e = self.src[self.pos]
                 self.pos = self.pos + 1
@@ -632,65 +625,59 @@ impl Parser {
                 } else if e == b't' {
                     pieces.push("\t")
                 } else if e == b'u' {
-                    let cp: u32 = match self.hex4() {
-                        Result::Ok(x) => x,
-                        Result::Err(err) => { return Result::Err(err) }
-                    }
+                    let cp: u32 = self.hex4() or { let err = e; { raise err } }
                     if cp >= 0xD800 && cp <= 0xDBFF {
                         if self.pos + 1 >= n || self.src[self.pos] != b'\\' || self.src[self.pos + 1] != b'u' {
-                            return Result::Err(self.error_at(esc, "高代理项后缺少低代理项 `\\uXXXX`"))
+                            raise self.error_at(esc, "高代理项后缺少低代理项 `\\uXXXX`")
                         }
                         self.pos = self.pos + 2
-                        let lo: u32 = match self.hex4() {
-                            Result::Ok(x) => x,
-                            Result::Err(err) => { return Result::Err(err) }
-                        }
+                        let lo: u32 = self.hex4() or { let err = e; { raise err } }
                         if lo < 0xDC00 || lo > 0xDFFF {
-                            return Result::Err(self.error_at(esc, "代理对不合法"))
+                            raise self.error_at(esc, "代理对不合法")
                         }
                         let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
                         pieces.push(json_cp_to_str(full))
                     } else if cp >= 0xDC00 && cp <= 0xDFFF {
-                        return Result::Err(self.error_at(esc, "孤立的低代理项"))
+                        raise self.error_at(esc, "孤立的低代理项")
                     } else {
                         pieces.push(json_cp_to_str(cp))
                     }
                 } else {
-                    return Result::Err(self.error_at(esc, "无意义的转义字符"))
+                    raise self.error_at(esc, "无意义的转义字符")
                 }
                 seg = self.pos
                 continue
             }
             if b < 0x20 {
-                return Result::Err(self.error("字符串中有未转义的控制字符"))
+                raise self.error("字符串中有未转义的控制字符")
             }
             if b >= 0x80 {
                 let step = json_utf8_step(self.src, self.pos)
                 if step == 0 {
-                    return Result::Err(self.error("字符串不是合法 UTF-8"))
+                    raise self.error("字符串不是合法 UTF-8")
                 }
                 self.pos = self.pos + step
                 continue
             }
             self.pos = self.pos + 1
         }
-        return Result::Err(self.error_at(quote_pos, "字符串没有闭合"))
+        raise self.error_at(quote_pos, "字符串没有闭合")
     }
 
-    fn number(&mut self): Result<str, JsonError> {
+    fn number(&mut self): str raise JsonError {
         let start = self.pos
         let n = self.src.len() as i64
         if self.src[self.pos] == b'-' {
             self.pos = self.pos + 1
         }
         if self.pos >= n {
-            return Result::Err(self.error_at(start, "数字不完整"))
+            raise self.error_at(start, "数字不完整")
         }
         let b = self.src[self.pos]
         if b == b'0' {
             self.pos = self.pos + 1
             if self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
-                return Result::Err(self.error_at(self.pos, "数字不能有前导零"))
+                raise self.error_at(self.pos, "数字不能有前导零")
             }
         } else if b >= b'1' && b <= b'9' {
             self.pos = self.pos + 1
@@ -698,12 +685,12 @@ impl Parser {
                 self.pos = self.pos + 1
             }
         } else {
-            return Result::Err(self.error_at(self.pos, "数字格式不对"))
+            raise self.error_at(self.pos, "数字格式不对")
         }
         if self.pos < n && self.src[self.pos] == b'.' {
             self.pos = self.pos + 1
             if self.pos >= n || self.src[self.pos] < b'0' || self.src[self.pos] > b'9' {
-                return Result::Err(self.error("小数点后至少需要一位数字"))
+                raise self.error("小数点后至少需要一位数字")
             }
             while self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
                 self.pos = self.pos + 1
@@ -715,13 +702,13 @@ impl Parser {
                 self.pos = self.pos + 1
             }
             if self.pos >= n || self.src[self.pos] < b'0' || self.src[self.pos] > b'9' {
-                return Result::Err(self.error("指数部分至少需要一位数字"))
+                raise self.error("指数部分至少需要一位数字")
             }
             while self.pos < n && self.src[self.pos] >= b'0' && self.src[self.pos] <= b'9' {
                 self.pos = self.pos + 1
             }
         }
-        return Result::Ok(self.src[start..self.pos])
+        return self.src[start..self.pos]
     }
 }
 
@@ -1501,12 +1488,12 @@ impl JsonStream {
 
     /// 结束输入并取回解析结果。若根值仍不完整、容器/字符串/转义未闭合或存在
     /// 语法错误，返回带绝对字节偏移的 `JsonError`（错误具粘性）。
-    fn finish(&mut self): Result<Json, JsonError> {
+    fn finish(&mut self): Json raise JsonError {
         if self.failed {
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.finished {
-            return Result::Ok(clone_json(&self.root))
+            return clone_json(&self.root)
         }
         let total = self.offset
         if self.state == 16 {
@@ -1514,71 +1501,71 @@ impl JsonStream {
             if self.num_sub == 1 {
                 let start = self.num_start
                 self.set_error(start, "数字不完整")
-                return Result::Err(self.error_result())
+                raise self.error_result()
             }
             if self.num_sub == 4 {
                 self.set_error(total, "小数点后至少需要一位数字")
-                return Result::Err(self.error_result())
+                raise self.error_result()
             }
             if self.num_sub == 6 || self.num_sub == 7 {
                 self.set_error(total, "指数部分至少需要一位数字")
-                return Result::Err(self.error_result())
+                raise self.error_result()
             }
             let _ok_num = self.finish_number_token()
             if !_ok_num {
-                return Result::Err(self.error_result())
+                raise self.error_result()
             }
         } else if self.state == 17 {
             let msg = "期待 `" + self.lit_word + "`"
             let start = self.lit_start
             self.set_error(start, msg)
-            return Result::Err(self.error_result())
+            raise self.error_result()
         } else if self.state == 10 {
             let start = self.str_start
             self.set_error(start, "字符串没有闭合")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         } else if self.state == 11 {
             let ep = self.esc_pos
             self.set_error(ep, "字符串中的转义不完整")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         } else if self.state == 12 || self.state == 15 {
             let hs = self.hex_start
             self.set_error(hs, "`\\u` 转义需要 4 位十六进制")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         } else if self.state == 13 || self.state == 14 {
             let ep = self.esc_pos
             self.set_error(ep, "高代理项后缺少低代理项 `\\uXXXX`")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.failed {
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.state == 9 {
             self.finished = true
-            return Result::Ok(clone_json(&self.root))
+            return clone_json(&self.root)
         }
         if self.state == 0 || self.state == 1 || self.state == 2 || self.state == 6 {
             self.set_error(total, "意外的输入结束")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.state == 3 || self.state == 4 {
             self.set_error(total, "对象的键必须是字符串")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.state == 5 {
             self.set_error(total, "对象的键后面缺少冒号")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.state == 7 {
             self.set_error(total, "数组没有闭合")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         if self.state == 8 {
             self.set_error(total, "对象没有闭合")
-            return Result::Err(self.error_result())
+            raise self.error_result()
         }
         self.set_error(total, "内部状态错误")
-        return Result::Err(self.error_result())
+        raise self.error_result()
     }
 }
 
@@ -1928,140 +1915,113 @@ fn json_parse_u64(raw: str): u64? {
 }
 
 /// 反序列化 bool。
-pub fn decode_bool(v: &Json, path: str): Result<bool, JsonDecodeError> {
+pub fn decode_bool(v: &Json, path: str): bool raise JsonDecodeError {
     match v {
-        Json::Bool(b) => Result::Ok(b),
-        _ => Result::Err(decode_error(path, "期望布尔值"))
+        Json::Bool(b) => b,
+        _ => raise decode_error(path, "期望布尔值")
     }
 }
 
 /// 反序列化 i64（整数文本，拒绝小数/指数写法）。
-pub fn decode_i64(v: &Json, path: str): Result<i64, JsonDecodeError> {
+pub fn decode_i64(v: &Json, path: str): i64 raise JsonDecodeError {
     match v.as_i64() {
-        Some(n) => Result::Ok(n),
-        None => Result::Err(decode_error(path, "期望整数"))
+        Some(n) => n,
+        None => raise decode_error(path, "期望整数")
     }
 }
 
 /// 反序列化 i8（范围检查）。
-pub fn decode_i8(v: &Json, path: str): Result<i8, JsonDecodeError> {
-    let n: i64 = match decode_i64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_i8(v: &Json, path: str): i8 raise JsonDecodeError {
+    let n: i64 = decode_i64(v, path) or { { raise e } }
     if n < - 128 || n > 127 {
-        return Result::Err(decode_error(path, "整数超出 i8 范围"))
+        raise decode_error(path, "整数超出 i8 范围")
     }
-    return Result::Ok(n as i8)
+    return n as i8
 }
 
 /// 反序列化 i16（范围检查）。
-pub fn decode_i16(v: &Json, path: str): Result<i16, JsonDecodeError> {
-    let n: i64 = match decode_i64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_i16(v: &Json, path: str): i16 raise JsonDecodeError {
+    let n: i64 = decode_i64(v, path) or { { raise e } }
     if n < - 32768 || n > 32767 {
-        return Result::Err(decode_error(path, "整数超出 i16 范围"))
+        raise decode_error(path, "整数超出 i16 范围")
     }
-    return Result::Ok(n as i16)
+    return n as i16
 }
 
 /// 反序列化 i32（范围检查）。
-pub fn decode_i32(v: &Json, path: str): Result<i32, JsonDecodeError> {
-    let n: i64 = match decode_i64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_i32(v: &Json, path: str): i32 raise JsonDecodeError {
+    let n: i64 = decode_i64(v, path) or { { raise e } }
     if n < - 2147483648 || n > 2147483647 {
-        return Result::Err(decode_error(path, "整数超出 i32 范围"))
+        raise decode_error(path, "整数超出 i32 范围")
     }
-    return Result::Ok(n as i32)
+    return n as i32
 }
 
 /// 反序列化 isize（64 位范围检查）。
-pub fn decode_isize(v: &Json, path: str): Result<isize, JsonDecodeError> {
-    let n: i64 = match decode_i64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
-    return Result::Ok(n as isize)
+pub fn decode_isize(v: &Json, path: str): isize raise JsonDecodeError {
+    let n: i64 = decode_i64(v, path) or { { raise e } }
+    return n as isize
 }
 
 /// 反序列化 u64（拒绝负号/小数/指数写法）。
-pub fn decode_u64(v: &Json, path: str): Result<u64, JsonDecodeError> {
+pub fn decode_u64(v: &Json, path: str): u64 raise JsonDecodeError {
     match v.as_u64() {
-        Some(n) => Result::Ok(n),
-        None => Result::Err(decode_error(path, "期望整数"))
+        Some(n) => n,
+        None => raise decode_error(path, "期望整数")
     }
 }
 
 /// 反序列化 u8（范围检查）。
-pub fn decode_u8(v: &Json, path: str): Result<u8, JsonDecodeError> {
-    let n: u64 = match decode_u64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_u8(v: &Json, path: str): u8 raise JsonDecodeError {
+    let n: u64 = decode_u64(v, path) or { { raise e } }
     if n > 255 {
-        return Result::Err(decode_error(path, "整数超出 u8 范围"))
+        raise decode_error(path, "整数超出 u8 范围")
     }
-    return Result::Ok(n as u8)
+    return n as u8
 }
 
 /// 反序列化 u16（范围检查）。
-pub fn decode_u16(v: &Json, path: str): Result<u16, JsonDecodeError> {
-    let n: u64 = match decode_u64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_u16(v: &Json, path: str): u16 raise JsonDecodeError {
+    let n: u64 = decode_u64(v, path) or { { raise e } }
     if n > 65535 {
-        return Result::Err(decode_error(path, "整数超出 u16 范围"))
+        raise decode_error(path, "整数超出 u16 范围")
     }
-    return Result::Ok(n as u16)
+    return n as u16
 }
 
 /// 反序列化 u32（范围检查）。
-pub fn decode_u32(v: &Json, path: str): Result<u32, JsonDecodeError> {
-    let n: u64 = match decode_u64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
+pub fn decode_u32(v: &Json, path: str): u32 raise JsonDecodeError {
+    let n: u64 = decode_u64(v, path) or { { raise e } }
     if n > 4294967295 {
-        return Result::Err(decode_error(path, "整数超出 u32 范围"))
+        raise decode_error(path, "整数超出 u32 范围")
     }
-    return Result::Ok(n as u32)
+    return n as u32
 }
 
 /// 反序列化 usize（64 位无符号范围）。
-pub fn decode_usize(v: &Json, path: str): Result<usize, JsonDecodeError> {
-    let n: u64 = match decode_u64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
-    return Result::Ok(n as usize)
+pub fn decode_usize(v: &Json, path: str): usize raise JsonDecodeError {
+    let n: u64 = decode_u64(v, path) or { { raise e } }
+    return n as usize
 }
 
 /// 反序列化 f64。
-pub fn decode_f64(v: &Json, path: str): Result<f64, JsonDecodeError> {
+pub fn decode_f64(v: &Json, path: str): f64 raise JsonDecodeError {
     match v {
-        Json::Number(n, _) => Result::Ok(n),
-        _ => Result::Err(decode_error(path, "期望浮点数"))
+        Json::Number(n, _) => n,
+        _ => raise decode_error(path, "期望浮点数")
     }
 }
 
 /// 反序列化 f32。
-pub fn decode_f32(v: &Json, path: str): Result<f32, JsonDecodeError> {
-    let n: f64 = match decode_f64(v, path) {
-        Result::Ok(n) => n,
-        Result::Err(e) => { return Result::Err(e) }
-    }
-    return Result::Ok(n as f32)
+pub fn decode_f32(v: &Json, path: str): f32 raise JsonDecodeError {
+    let n: f64 = decode_f64(v, path) or { { raise e } }
+    return n as f32
 }
 
 /// 反序列化字符串。
-pub fn decode_str(v: &Json, path: str): Result<str, JsonDecodeError> {
+pub fn decode_str(v: &Json, path: str): str raise JsonDecodeError {
     match v {
-        Json::Str(s) => Result::Ok(s),
-        _ => Result::Err(decode_error(path, "期望字符串"))
+        Json::Str(s) => s,
+        _ => raise decode_error(path, "期望字符串")
     }
 }

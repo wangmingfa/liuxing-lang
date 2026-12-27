@@ -99,15 +99,16 @@ pub fn search_files(root: str, files: &Vec<str>, query: str, max_hits: usize): V
     while fi < files.len() && out.len() < max_hits {
         let rel = files[fi] + ""
         let full = @palette::join_path(root, rel)
-        match read_text(full) {
-            Result::Ok(text) => {
+        let text_opt: str? = read_text(full) or { let _ = e; None }
+        match text_opt {
+            Some(text) => {
                 let remaining = max_hits - out.len()
                 let hits = search_text(text, query, rel, remaining)
                 for h in hits {
                     out.push(h)
                 }
-            },
-            Result::Err(_) => {},
+            }
+            None => {}
         }
         fi = fi + 1usize
     }
@@ -149,22 +150,18 @@ pub fn replace_all_text(text: str, query: str, replacement: str): (str, usize) {
 }
 
 /// 对磁盘上的单个文件做替换；无命中不写回，读/写失败返回错误。
-pub fn replace_in_file(path: str, query: str, replacement: str): Result<usize, str> {
+pub fn replace_in_file(path: str, query: str, replacement: str): usize raise str {
     if query.len() == 0 {
-        return Result::Ok(0usize)
+        return 0usize
     }
-    match read_text(path) {
-        Result::Ok(text) => {
-            let (next, count) = replace_all_text(text, query, replacement)
-            if count == 0usize {
-                return Result::Ok(0usize)
-            }
-            match write_text(path, next) {
-                Result::Ok(_) => { return Result::Ok(count) },
-                Result::Err(e) => { return Result::Err(e) },
-            }
-        },
-        Result::Err(e) => { return Result::Err(e) },
+    let text = read_text(path) or { { raise e } }
+    {
+        let (next, count) = replace_all_text(text, query, replacement)
+        if count == 0usize {
+            return 0usize
+        }
+        write_text(path, next) or { { raise e } }
+        { return count }
     }
 }
 
@@ -626,15 +623,16 @@ pub fn search_files_opts(root: str, files: &Vec<str>, query: str, max_hits: usiz
     while fi < files.len() && out.len() < max_hits {
         let rel = files[fi] + ""
         let full = @palette::join_path(root, rel)
-        match read_text(full) {
-            Result::Ok(text) => {
+        let text_opt: str? = read_text(full) or { let _ = e; None }
+        match text_opt {
+            Some(text) => {
                 let remaining = max_hits - out.len()
                 let hits = search_text_opts(text, query, rel, remaining, opts)
                 for h in hits {
                     out.push(h)
                 }
-            },
-            Result::Err(_) => {},
+            }
+            None => {}
         }
         fi = fi + 1usize
     }
@@ -705,21 +703,17 @@ pub fn replace_all_text_opts(text: str, query: str, replacement: str, opts: Sear
 }
 
 /// 带选项的单文件替换；无命中不写回。
-pub fn replace_in_file_opts(path: str, query: str, replacement: str, opts: SearchOptions): Result<usize, str> {
+pub fn replace_in_file_opts(path: str, query: str, replacement: str, opts: SearchOptions): usize raise str {
     if query.len() == 0 {
-        return Result::Ok(0usize)
+        return 0usize
     }
-    match read_text(path) {
-        Result::Ok(text) => {
-            let (next, count) = replace_all_text_opts(text, query, replacement, opts)
-            if count == 0usize {
-                return Result::Ok(0usize)
-            }
-            match write_text(path, next) {
-                Result::Ok(_) => { return Result::Ok(count) },
-                Result::Err(e) => { return Result::Err(e) },
-            }
-        },
-        Result::Err(e) => { return Result::Err(e) },
+    let text = read_text(path) or { { raise e } }
+    {
+        let (next, count) = replace_all_text_opts(text, query, replacement, opts)
+        if count == 0usize {
+            return 0usize
+        }
+        write_text(path, next) or { { raise e } }
+        { return count }
     }
 }

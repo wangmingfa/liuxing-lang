@@ -117,7 +117,7 @@ a == b && c || !d
 x as i64                         // 类型转换
 arr[i]  arr[lo..hi]  p.x
 f(a, b)  p.method()  Type::new()
-Some(x)  Result::Ok(x)
+Some(x)  None
 [1, 2, 3]  [0; 4]               // 数组字面量 / 重复
 (x: i32) => x + 1               // 闭包
 ```
@@ -156,7 +156,6 @@ fn mut(...): R  会修改捕获环境的闭包类型
 type Cb = fn(T): R   函数类型别名；泛型名义别名 `type Name[T] = Target[T]`（不挂方法/不能 impl/不能直接构造）
 Type<T>         泛型实例
 T?              可选值类型（str?；Vec<T?> 表示元素可选；&T? 是 &(T?)，可选引用写 (&T)?）
-Result<T, E>    可失败结果类型
 Iter<T>         惰性迭代器
 Future<T>       异步计算（.await 取结果）
 ThreadHandle / TaskHandle / TaskGroup
@@ -197,52 +196,42 @@ ThreadHandle / TaskHandle / TaskGroup
 
 ---
 
-## 22.6 可选值（`T?`）/ Result
+## 22.6 可选值（`T?`）与 `raise` / `or`
 
 ```lx no-run
 Some(x)  None
 opt.unwrap_or(0)
 opt.unwrap_or_else(() => 0)
-opt.expect("message")
 opt.is_some()  opt.is_none()
-opt.ok_or("err")  opt.ok_or_else(() => "err")
 opt or 0             // 空值兜底（惰性表达式或块）
 opt or { return None }
 
-Result::Ok(x)  Result::Err(e)
-r.is_ok()  r.is_err()
-r.unwrap_or(0)  r.unwrap_or_else(() => 0)
-r.expect("message")
-r.ok()  r.err()
+fn load(): i64 raise str { raise "bad" }
+let v = load() or 0                         // 失败时就地兜底
+let w = load() or { println(e); -1 }        // 兜底块可读错误值 e
+// fn pass(): i64 raise str { load() }      // 自动上抛：把 load() 直接作为尾表达式
 
-let x = opt?       // 在返回 Option 的函数里传播
-let y = res?       // 在返回 Result 的函数里传播
+let x = opt?       // `?` 只在返回 T? 的函数里传播可选值
 ```
 
-不支持裸 `unwrap` / `unwrap_err`，会报 LX0250。
+不支持裸 `unwrap` / `unwrap_err`，会报 LX0250；`raise e` 抛出任意类型错误值，
+`T raise E` 表示成功得 `T`、失败带出 `E`。
 
-`core/option.lx` 与 `core/result.lx` 另提供组合子（按值消费接收者，与 Rust 同名同语义）：
+`core/option.lx` 提供组合子（按值消费接收者，与 Rust 同名同语义）：
 `T?` 有 `map` / `map_or` / `map_or_else` / `and_then` / `or_else` / `filter` /
-`is_some_and` / `is_none_or` / `flatten`；`Result` 有 `map` / `map_err` / `map_or` /
-`map_or_else` / `and_then` / `or_else` / `is_ok_and` / `is_err_and` / `flatten`。
-`flatten` 由编译器内建提供，要求 `(T?)?` 或 `Result<Result<T, E>, E>`
-（两层错误类型须一致），否则报 LX0211。
+`is_some_and` / `is_none_or` / `flatten`。
+`flatten` 由编译器内建提供，要求 `(T?)?`，否则报 LX0211。
 
 ```lx no-run
 fn some(): i64? { 3 }
 fn none(): i64? { None }
 fn inc(x: i64): i64? { x + 1 }
-fn ok(): Result<i64, str> { Result::Ok(10) }
-fn err(): Result<i64, str> { Result::Err("bad") }
-fn recover(e: str): Result<i64, i64> { Result::Ok(e.len() as i64) }
 
 fn main() {
     println(some().map((x) => x + 1).unwrap_or(0))
     println(none().and_then(inc).unwrap_or(0))
     println(some().filter((x) => *x > 2).unwrap_or(0))
     println(none().or_else(() => 8i64).unwrap_or(0))
-    println(err().map_err((e) => e.len()).unwrap_or(0))
-    println(err().or_else(recover).unwrap_or(0))
     let nested: (i64?)? = Some(Some(7))
     println(nested.flatten().unwrap_or(0))
 }

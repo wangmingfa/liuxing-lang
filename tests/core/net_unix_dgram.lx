@@ -1,116 +1,70 @@
-// Unix domain datagram 离线自测：参数校验、未 connect、关闭后拒绝。
-// 不创建 socket 文件；真实回环与超时由 crates/lx/tests/net_udp_unix.rs 覆盖。
 use core::net::AsyncUnixDatagram
 use core::net::UnixDatagram
 
-fn show(name: str, r: Result<(), str>) {
+fn show_unit(name: str, r: ()?) {
+    match r { Some(_) => println(name + " ok"), None => {} }
+}
+
+fn show_vec(name: str, r: Vec<u8>?) {
     match r {
-        Result::Ok(_) => println(name + " ok"),
-        Result::Err(m) => println(name + " " + m),
+        Some(v) => println(name + " ok " + to_string(v.len() as i64)),
+        None => {},
     }
 }
 
-fn show_vec(name: str, r: Result<Vec<u8>, str>) {
+fn show_from(name: str, r: (Vec<u8>, str)?) {
     match r {
-        Result::Ok(v) => println(name + " ok " + to_string(v.len() as i64)),
-        Result::Err(m) => println(name + " " + m),
+        Some(v) => { let (d, p) = v; println(name + " ok " + to_string(d.len() as i64) + " " + to_string(p == "")) },
+        None => {},
     }
 }
 
-fn show_from(name: str, r: Result<(Vec<u8>, str), str>) {
-    match r {
-        Result::Ok(v) => {
-            let (d, p) = v
-            println(name + " ok " + to_string(d.len() as i64) + " " + to_string(p == ""))
-        }
-        Result::Err(m) => println(name + " " + m),
-    }
-}
-
-async fn show_async(name: str, r: Result<(), str>) {
-    match r {
-        Result::Ok(_) => println(name + " ok"),
-        Result::Err(m) => println(name + " " + m),
-    }
-}
-
-async fn show_async_vec(name: str, r: Result<Vec<u8>, str>) {
-    match r {
-        Result::Ok(v) => println(name + " ok " + to_string(v.len() as i64)),
-        Result::Err(m) => println(name + " " + m),
-    }
-}
-
-async fn show_async_from(name: str, r: Result<(Vec<u8>, str), str>) {
-    match r {
-        Result::Ok(v) => {
-            let (d, p) = v
-            println(name + " ok " + to_string(d.len() as i64) + " " + to_string(p == ""))
-        }
-        Result::Err(m) => println(name + " " + m),
-    }
-}
-
-async fn main(): Result<(), str> {
-    match UnixDatagram::bind("") {
-        Result::Ok(_) => println("empty_bind ok?"),
-        Result::Err(ae1) => println("empty_bind " + ae1),
-    }
-    match UnixDatagram::connect("") {
-        Result::Ok(_) => println("empty_connect ok?"),
-        Result::Err(ae2) => println("empty_connect " + ae2),
-    }
+async fn main() raise str {
+    let n: core::net::UnixDatagram? = UnixDatagram::bind("") or { println("empty_bind " + e); let n: core::net::UnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
+    let n: core::net::UnixDatagram? = UnixDatagram::connect("") or { println("empty_connect " + e); let n: core::net::UnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
     let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
-    match UnixDatagram::bind(long) {
-        Result::Ok(_) => println("long_bind ok?"),
-        Result::Err(ae3) => println("long_bind " + ae3),
-    }
-    match UnixDatagram::connect(long) {
-        Result::Ok(_) => println("long_connect ok?"),
-        Result::Err(ae4) => println("long_connect " + ae4),
-    }
+    let n: core::net::UnixDatagram? = UnixDatagram::bind(long) or { println("long_bind " + e); let n: core::net::UnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
+    let n: core::net::UnixDatagram? = UnixDatagram::connect(long) or { println("long_connect " + e); let n: core::net::UnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
     let ur = UnixDatagram::unbound()
-    let mut u = ur?
+    let mut u = ur
     let msg = "x".to_bytes()
-    show("send", u.send(&msg[..]))
-    show_vec("recv", u.recv(16))
-    show("send_to_empty", u.send_to(&msg[..], ""))
-    show_from("recv_from_zero", u.recv_from(0))
-    let _ = u.close()
-    let _ = u.close()
-    show("closed_send", u.send(&msg[..]))
-    show_vec("closed_recv", u.recv(16))
-    show("closed_send_to", u.send_to(&msg[..], "/tmp/x.sock"))
-    show_from("closed_recv_from", u.recv_from(16))
-    show("closed_timeout", u.set_timeout(1))
+    show_unit("send", u.send(&msg[..]) or { println("send " + e); let n: ()? = None; n })
+    show_vec("recv", u.recv(16) or { println("recv " + e); let n: Vec<u8>? = None; n })
+    show_unit("send_to_empty", u.send_to(&msg[..], "") or { println("send_to_empty " + e); let n: ()? = None; n })
+    show_from("recv_from_zero", u.recv_from(0) or { println("recv_from_zero " + e); let n: (Vec<u8>, str)? = None; n })
+    let _ = u.close() or { let _ = e; () }
+    let _ = u.close() or { let _ = e; () }
+    show_unit("closed_send", u.send(&msg[..]) or { println("closed_send " + e); let n: ()? = None; n })
+    show_vec("closed_recv", u.recv(16) or { println("closed_recv " + e); let n: Vec<u8>? = None; n })
+    show_unit("closed_send_to", u.send_to(&msg[..], "/tmp/x.sock") or { println("closed_send_to " + e); let n: ()? = None; n })
+    show_from("closed_recv_from", u.recv_from(16) or { println("closed_recv_from " + e); let n: (Vec<u8>, str)? = None; n })
+    show_unit("closed_timeout", u.set_timeout(1) or { println("closed_timeout " + e); let n: ()? = None; n })
 
-    let eb = AsyncUnixDatagram::bind("").await
-    match eb {
-        Result::Ok(_) => println("a_empty_bind ok?"),
-        Result::Err(ae5) => println("a_empty_bind " + ae5),
-    }
-    let ec = AsyncUnixDatagram::connect("").await
-    match ec {
-        Result::Ok(_) => println("a_empty_connect ok?"),
-        Result::Err(ae6) => println("a_empty_connect " + ae6),
-    }
+    let n: core::net::AsyncUnixDatagram? = AsyncUnixDatagram::bind("").await or { println("a_empty_bind " + e); let n: core::net::AsyncUnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
+    let n: core::net::AsyncUnixDatagram? = AsyncUnixDatagram::connect("").await or { println("a_empty_connect " + e); let n: core::net::AsyncUnixDatagram? = None; n }
+    match n { Some(_) => println("unexpected"), None => {}, }
     let au = AsyncUnixDatagram::unbound()
-    let mut a = au?
-    let sr = a.send(&msg[..]).await
-    show_async("a_send", sr).await
-    let rr = a.recv(16).await
-    show_async_vec("a_recv", rr).await
-    let st = a.send_to(&msg[..], "").await
-    show_async("a_send_to_empty", st).await
-    let rz = a.recv_from(0).await
-    show_async_from("a_recv_from_zero", rz).await
-    let _ = a.close()
+    let mut a = au
+    let n: ()? = a.send(&msg[..]).await or { println("a_send " + e); let n: ()? = None; n }
+    match n { Some(_) => println("a_send ok"), None => {}, }
+    let n: Vec<u8>? = a.recv(16).await or { println("a_recv " + e); let n: Vec<u8>? = None; n }
+    match n { Some(v) => println("a_recv ok " + to_string(v.len() as i64)), None => {}, }
+    let n: ()? = a.send_to(&msg[..], "").await or { println("a_send_to_empty " + e); let n: ()? = None; n }
+    match n { Some(_) => println("a_send_to_empty ok"), None => {}, }
+    let n: (Vec<u8>, str)? = a.recv_from(0).await or { println("a_recv_from_zero " + e); let n: (Vec<u8>, str)? = None; n }
+    match n { Some(v) => { let (d, p) = v; println("a_recv_from_zero ok " + to_string(d.len() as i64) + " " + to_string(p == "")) }, None => {}, }
+    let _ = a.close() or { let _ = e; () }
     println("a_closed " + to_string(a.is_closed()))
-    let cs = a.send(&msg[..]).await
-    show_async("a_closed_send", cs).await
-    let cr = a.recv_from(16).await
-    show_async_from("a_closed_recv_from", cr).await
-    let ct = a.send_to(&msg[..], "/tmp/x.sock").await
-    show_async("a_closed_send_to", ct).await
-    Result::Ok(())
+    let n: ()? = a.send(&msg[..]).await or { println("a_closed_send " + e); let n: ()? = None; n }
+    match n { Some(_) => println("a_closed_send ok"), None => {}, }
+    let n: (Vec<u8>, str)? = a.recv_from(16).await or { println("a_closed_recv_from " + e); let n: (Vec<u8>, str)? = None; n }
+    match n { Some(v) => { let (d, p) = v; println("a_closed_recv_from ok " + to_string(d.len() as i64) + " " + to_string(p == "")) }, None => {}, }
+    let n: ()? = a.send_to(&msg[..], "/tmp/x.sock").await or { println("a_closed_send_to " + e); let n: ()? = None; n }
+    match n { Some(_) => println("a_closed_send_to ok"), None => {}, }
+    ()
 }

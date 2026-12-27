@@ -17,29 +17,39 @@ fn main() {
         if a.len() >= 2 {
             url = a[1]
         }
-        match get_unix(a[0], url) {
-            Result::Ok(r) => println("status=" + to_string(r.status) + " body=" + r.text()),
-            Result::Err(e) => println("error: " + e),
+        let r_opt: core::http::HttpResponse? = get_unix(a[0], url) or { println("error: " + e); let none_r_20: core::http::HttpResponse? = None; none_r_20 }
+        match r_opt {
+            Some(r) => {
+                println("status=" + to_string(r.status) + " body=" + r.text())
+            }
+            None => {}
         }
         return
     }
-    match get_unix("", "http://localhost/") {
-        Result::Ok(_) => println("empty ok?"),
-        Result::Err(m1) => println("empty path: " + m1),
+    let v_opt_24: core::http::HttpResponse? = get_unix("", "http://localhost/") or { let m1 = e; println("empty path: " + m1); let none_v_24: core::http::HttpResponse? = None; none_v_24 }
+    match v_opt_24 {
+        Some(_) => {
+            println("empty ok?")
+        }
+        None => {}
     }
-    match post_unix("", "http://localhost/", "text/plain", "x") {
-        Result::Ok(_) => println("post ok?"),
-        Result::Err(m2) => println("post path: " + m2),
+    let v_opt_26: core::http::HttpResponse? = post_unix("", "http://localhost/", "text/plain", "x") or { let m2 = e; println("post path: " + m2); let none_v_26: core::http::HttpResponse? = None; none_v_26 }
+    match v_opt_26 {
+        Some(_) => {
+            println("post ok?")
+        }
+        None => {}
     }
     let mut req = HttpRequest::get("http://localhost/")
-    match req.set_unix_socket("") {
-        Result::Ok(_) => println("set ok?"),
-        Result::Err(m3) => println("set path: " + m3),
-    }
+    req.set_unix_socket("") or { let m3 = e; println("set path: " + m3) }
+    println("set ok?")
     req.clear_unix_socket()
     println("cleared")
-    match get_unix("/tmp/lx-http-unix-demo.sock", "ftp://localhost/") {
-        Result::Ok(_) => println("bad url ok?"),
-        Result::Err(m4) => println("bad url: " + m4),
+    let v_opt_33: core::http::HttpResponse? = get_unix("/tmp/lx-http-unix-demo.sock", "ftp://localhost/") or { let m4 = e; println("bad url: " + m4); let none_v_33: core::http::HttpResponse? = None; none_v_33 }
+    match v_opt_33 {
+        Some(_) => {
+            println("bad url ok?")
+        }
+        None => {}
     }
 }

@@ -65,9 +65,9 @@ fn or_else_requires_result_or_option() {
 fn or_else_block_type_must_match_payload() {
     check_err(
         "mismatch",
-        "fn ok(): Result<i32, str> {\n    Result::Ok(5)\n}\n\
+        "fn ok(): i32 raise str {\n    5\n}\n\
          fn main() {\n    let a = ok() or { \"x\" }\n    println(a)\n}\n",
-        "各分支类型不一致",
+        "`or` 兜底块类型",
     );
 }
 
@@ -85,7 +85,7 @@ fn option_branch_has_no_payload_binding() {
 fn fmt_normalizes_or_block() {
     let p = write_temp(
         "fmt",
-        "fn f(): Result<i32, str> {\n    Result::Err(\"x\")\n}\nfn main() {\n    let a=f()or{-1}\n    println(a)\n}\n",
+        "fn f(): i32 raise str {\n    raise \"x\"\n}\nfn main() {\n    let a=f()or{-1}\n    println(a)\n}\n",
     );
     let out = run_lx(&["fmt", p.to_str().unwrap()]);
     assert!(

@@ -87,9 +87,9 @@ fn check_insert_and_command() {
     assert(ed.docs[0].selection.cursor.line == 1usize)
     feed(&mut ed, ":w")
     key(&mut ed, "<Enter>")
-    let saved = read_text("/tmp/linc_vim_check.txt").unwrap_or("")
+    let saved = (read_text("/tmp/linc_vim_check.txt") or "")
     assert(saved == "XONE two\nthree\n")
-    let _ = write_text("/tmp/linc_vim_check.txt", "")
+    let _ = write_text("/tmp/linc_vim_check.txt", "") or { let _ = e; panic("write failed") }
 }
 
 fn check_search_and_visual() {

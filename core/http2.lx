@@ -23,7 +23,7 @@ fn copy_bytes(data: &[u8]): Vec<u8> {
     out
 }
 
-fn build_headers(headers: &Vec<(str, str)>, content_type: str, has_body: bool, body_len: i64): Result<str, str> {
+fn build_headers(headers: &Vec<(str, str)>, content_type: str, has_body: bool, body_len: i64): str raise str {
     let mut blob = ""
     let mut has_ct = false
     let mut hi: i64 = 0
@@ -31,10 +31,10 @@ fn build_headers(headers: &Vec<(str, str)>, content_type: str, has_body: bool, b
         let k = headers[hi as usize].0
         let v = headers[hi as usize].1
         if k.ascii_case_eq("host") || k.ascii_case_eq("connection") || k.ascii_case_eq("content-length") || k.ascii_case_eq("transfer-encoding") || k.ascii_case_eq("keep-alive") || k.ascii_case_eq("upgrade") || k.ascii_case_eq("proxy-connection") || k.ascii_case_eq("te") {
-            return Result::Err("HTTP/2: 不允许自定义托管请求头 " + k)
+            raise "HTTP/2: 不允许自定义托管请求头 " + k
         }
         if !core::http::valid_header_name(k) || core::http::has_crlf(v) {
-            return Result::Err("HTTP/2: 请求头非法")
+            raise "HTTP/2: 请求头非法"
         }
         if k.ascii_case_eq("content-type") {
             has_ct = true
@@ -45,21 +45,21 @@ fn build_headers(headers: &Vec<(str, str)>, content_type: str, has_body: bool, b
     if has_body {
         if !has_ct && content_type.len() > 0 {
             if core::http::has_crlf(content_type) {
-                return Result::Err("HTTP/2: Content-Type 非法")
+                raise "HTTP/2: Content-Type 非法"
             }
             blob = blob + "content-type\n" + content_type + "\n"
         }
         blob = blob + "content-length\n" + to_string(body_len) + "\n"
     }
-    return Result::Ok(blob)
+    return blob
 }
 
-fn parse_raw(raw: Vec<u8>): Result<core::http::HttpResponse, str> {
+fn parse_raw(raw: Vec<u8>): core::http::HttpResponse raise str {
     let he = core::http::find_header_end(&raw)
     if he.0 < 0 {
-        return Result::Err("HTTP/2: 响应头不完整")
+        raise "HTTP/2: 响应头不完整"
     }
-    let parsed = core::http::parse_response_head(&raw[0..he.0 as usize])?
+    let parsed = core::http::parse_response_head(&raw[0..he.0 as usize])
     let status = parsed.0
     let headers_out = parsed.1
     let mut body: Vec<u8> = Vec::new()
@@ -69,7 +69,7 @@ fn parse_raw(raw: Vec<u8>): Result<core::http::HttpResponse, str> {
         body.push(raw[i as usize])
         i = i + 1
     }
-    return Result::Ok(core::http::HttpResponse { status: status, headers: headers_out, body: body })
+    return core::http::HttpResponse { status: status, headers: headers_out, body: body }
 }
 
 async fn send_h2(
@@ -80,8 +80,8 @@ async fn send_h2(
     content_type: str,
     body: &[u8],
     has_body: bool,
-): Result<core::http::HttpResponse, str> {
-    let p = core::http::parse_url_tls(url)?
+): core::http::HttpResponse raise str {
+    let p = core::http::parse_url_tls(url)
     let host = p.0
     let authority = p.1
     let path0 = p.2
@@ -92,12 +92,12 @@ async fn send_h2(
         path = "/"
     }
     if !core::http::valid_method(method) {
-        return Result::Err("HTTP/2: 请求方法非法")
+        raise "HTTP/2: 请求方法非法"
     }
     if path.index_of(" ") >= 0 || core::http::has_crlf(path) || core::http::has_crlf(host) || core::http::has_crlf(authority) {
-        return Result::Err("HTTP/2: 请求目标非法")
+        raise "HTTP/2: 请求目标非法"
     }
-    let blob = build_headers(headers, content_type, has_body, body.len() as i64)?
+    let blob = build_headers(headers, content_type, has_body, body.len() as i64)
     // has_body=false 时不发 DATA：即便调用方手上有 body 切片（如重定向把 POST 改写为 GET 后
     // 仍沿用原缓冲），也只发空请求体，避免服务器收到没有 content-length 的多余 DATA。
     let empty: Vec<u8> = Vec::new()
@@ -108,10 +108,10 @@ async fn send_h2(
         net_async_h2_request(host, port, tls, authority, method, path, blob, payload)
     }
     let raw0 = fut.await
-    let raw = raw0?
+    let raw = raw0
     let resp0 = parse_raw(raw)
-    let resp = resp0?
-    return Result::Ok(resp)
+    let resp = resp0
+    return resp
 }
 
 // 重定向状态推进辅助：根据当前响应算下一跳。
@@ -122,9 +122,9 @@ fn next_hop(
     has_body: bool,
     resp: &core::http::HttpResponse,
     remaining: i64,
-): Result<(str, str, bool)?, str> {
+): (str, str, bool)? raise str {
     if !core::http::is_redirect(resp.status) {
-        return Result::Ok(None)
+        return None
     }
     let mut location = ""
     let mut has_loc = false
@@ -136,12 +136,12 @@ fn next_hop(
         None => {},
     }
     if !has_loc {
-        return Result::Err("HTTP/2: 重定向响应缺少 Location")
+        raise "HTTP/2: 重定向响应缺少 Location"
     }
     if remaining <= 0 {
-        return Result::Err("HTTP/2: 重定向次数超过上限")
+        raise "HTTP/2: 重定向次数超过上限"
     }
-    let next_url = core::http::resolve_location(url, location)?
+    let next_url = core::http::resolve_location(url, location)
     let mut next_method = method
     let mut next_has_body = has_body
     if resp.status == 303 {
@@ -153,23 +153,23 @@ fn next_hop(
             next_has_body = false
         }
     }
-    return Result::Ok(Some((next_method, next_url, next_has_body)))
+    return Some((next_method, next_url, next_has_body))
 }
 
 // 重定向链按 hop11..hop1 倒序定义（异步函数要求被调者在先），
 // 因为 `.await` 不能出现在 while/if 等嵌套位置、async 递归也不支持，
 // 跟随次数（上限 10）用跳函数展开表达，与 core::http_async 同一口径。
-async fn hop11(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop11(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let _ = next_hop(method, url, has_body, &resp, remaining)?
-    return Result::Ok(resp)
+    let resp = r
+    let _ = next_hop(method, url, has_body, &resp, remaining)
+    return resp
 }
 
-async fn hop10(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop10(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -184,16 +184,16 @@ async fn hop10(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>,
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop11(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop9(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop9(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -208,16 +208,16 @@ async fn hop9(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop10(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop8(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop8(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -232,16 +232,16 @@ async fn hop8(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop9(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop7(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop7(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -256,16 +256,16 @@ async fn hop7(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop8(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop6(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop6(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -280,16 +280,16 @@ async fn hop6(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop7(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop5(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop5(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -304,16 +304,16 @@ async fn hop5(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop6(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop4(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop4(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -328,16 +328,16 @@ async fn hop4(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop5(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop3(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop3(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -352,16 +352,16 @@ async fn hop3(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop4(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
 }
 
-async fn hop2(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): Result<core::http::HttpResponse, str> {
+async fn hop2(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, content_type: str, body: &[u8], has_body: bool, remaining: i64): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let resp = r
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -376,7 +376,7 @@ async fn hop2(method: str, url: str, unix_path: str, headers: &Vec<(str, str)>, 
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop3(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
@@ -393,13 +393,13 @@ async fn hop1(
     has_body: bool,
     remaining: i64,
     zero_mode: bool,
-): Result<core::http::HttpResponse, str> {
+): core::http::HttpResponse raise str {
     let r = send_h2(unix_path, method, url, headers, content_type, body, has_body).await
-    let resp = r?
+    let resp = r
     if zero_mode {
-        return Result::Ok(resp)
+        return resp
     }
-    let nr = next_hop(method, url, has_body, &resp, remaining)?
+    let nr = next_hop(method, url, has_body, &resp, remaining)
     let mut next_method = ""
     let mut next_url = ""
     let mut next_has_body = false
@@ -414,7 +414,7 @@ async fn hop1(
         None => {},
     }
     if !go_on {
-        return Result::Ok(resp)
+        return resp
     }
     let r2 = hop2(next_method, next_url, unix_path, headers, content_type, body, next_has_body, remaining - 1).await
     r2
@@ -433,9 +433,9 @@ pub async fn request(
     body: &[u8],
     has_body: bool,
     max_redirects: i64,
-): Result<core::http::HttpResponse, str> {
+): core::http::HttpResponse raise str {
     if max_redirects < 0 || max_redirects > 10 {
-        return Result::Err("HTTP/2: 重定向次数必须在 0..10")
+        raise "HTTP/2: 重定向次数必须在 0..10"
     }
     let mut payload: Vec<u8> = Vec::new()
     if has_body {
@@ -458,12 +458,12 @@ pub async fn request_unix(
     body: &[u8],
     has_body: bool,
     max_redirects: i64,
-): Result<core::http::HttpResponse, str> {
+): core::http::HttpResponse raise str {
     if socket_path.len() == 0 {
-        return Result::Err("HTTP/2: Unix socket 路径不能为空")
+        raise "HTTP/2: Unix socket 路径不能为空"
     }
     if max_redirects < 0 || max_redirects > 10 {
-        return Result::Err("HTTP/2: 重定向次数必须在 0..10")
+        raise "HTTP/2: 重定向次数必须在 0..10"
     }
     let mut payload: Vec<u8> = Vec::new()
     if has_body {
@@ -482,7 +482,7 @@ pub fn close_all(): i32 {
 }
 
 /// 发送 HTTP/2 GET 请求（http:// 走 h2c prior knowledge，https:// 走 TLS ALPN h2；不跟随重定向）。
-pub async fn get(url: str): Result<core::http::HttpResponse, str> {
+pub async fn get(url: str): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let body: Vec<u8> = Vec::new()
     let r = request("GET", url, &hs, "", &body[..], false, 0).await
@@ -490,14 +490,14 @@ pub async fn get(url: str): Result<core::http::HttpResponse, str> {
 }
 
 /// 发送 HTTP/2 POST 请求，body 为字节切片（自动设置 Content-Type / Content-Length；不跟随重定向）。
-pub async fn post_bytes(url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str> {
+pub async fn post_bytes(url: str, content_type: str, body: &[u8]): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let r = request("POST", url, &hs, content_type, body, true, 0).await
     r
 }
 
 /// 发送 HTTP/2 POST 请求，body 为字符串（按 UTF-8 字节发送；不跟随重定向）。
-pub async fn post(url: str, content_type: str, body: str): Result<core::http::HttpResponse, str> {
+pub async fn post(url: str, content_type: str, body: str): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let bytes = body.to_bytes()
     let r = request("POST", url, &hs, content_type, &bytes[..], true, 0).await
@@ -505,7 +505,7 @@ pub async fn post(url: str, content_type: str, body: str): Result<core::http::Ht
 }
 
 /// 通过 Unix domain socket 发送 HTTP/2 GET 请求（不跟随重定向）。
-pub async fn get_unix(socket_path: str, url: str): Result<core::http::HttpResponse, str> {
+pub async fn get_unix(socket_path: str, url: str): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let body: Vec<u8> = Vec::new()
     let r = request_unix(socket_path, "GET", url, &hs, "", &body[..], false, 0).await
@@ -513,14 +513,14 @@ pub async fn get_unix(socket_path: str, url: str): Result<core::http::HttpRespon
 }
 
 /// 通过 Unix domain socket 发送 HTTP/2 POST 请求（body 为字节切片；不跟随重定向）。
-pub async fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): Result<core::http::HttpResponse, str> {
+pub async fn post_bytes_unix(socket_path: str, url: str, content_type: str, body: &[u8]): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let r = request_unix(socket_path, "POST", url, &hs, content_type, body, true, 0).await
     r
 }
 
 /// 通过 Unix domain socket 发送 HTTP/2 POST 请求（body 为字符串；不跟随重定向）。
-pub async fn post_unix(socket_path: str, url: str, content_type: str, body: str): Result<core::http::HttpResponse, str> {
+pub async fn post_unix(socket_path: str, url: str, content_type: str, body: str): core::http::HttpResponse raise str {
     let hs: Vec<(str, str)> = Vec::new()
     let bytes = body.to_bytes()
     let r = request_unix(socket_path, "POST", url, &hs, content_type, &bytes[..], true, 0).await

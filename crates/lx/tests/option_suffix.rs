@@ -47,7 +47,7 @@ fn t_question_sugar_runs_like_option() {
 }
 
 #[test]
-fn ref_builtin_methods_on_option_and_result_run() {
+fn ref_builtin_methods_on_option_run() {
     // sema 目前只放行按值读的这几个内建方法（`unwrap_or_else`/`ok`/`err` 仍被移动检查拒），
     // 这里锁住放行路径在 codegen 侧确实按解引用后的值生成。
     let path = write_temp(
@@ -62,15 +62,6 @@ fn ref_builtin_methods_on_option_and_result_run() {
              let rn: &i32? = &n\n\
              println(rn.is_none())\n\
              println(rn.unwrap_or(9))\n\
-             let r: Result<i32, str> = Result::Ok(7)\n\
-             let rr: &Result<i32, str> = &r\n\
-             println(rr.is_ok())\n\
-             println(rr.is_err())\n\
-             println(rr.unwrap_or(0))\n\
-             let e: Result<i32, str> = Result::Err(\"x\")\n\
-             let re: &Result<i32, str> = &e\n\
-             println(re.is_err())\n\
-             println(re.unwrap_or(9))\n\
          }\n",
     );
     let out = run_lx(&["run", path.to_str().unwrap()]);
@@ -78,10 +69,7 @@ fn ref_builtin_methods_on_option_and_result_run() {
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    assert_eq!(
-        stdout, "true\nfalse\n5\ntrue\n9\ntrue\nfalse\n7\ntrue\n9\n",
-        "stderr:\n{stderr}"
-    );
+    assert_eq!(stdout, "true\nfalse\n5\ntrue\n9\n", "stderr:\n{stderr}");
 }
 
 #[test]

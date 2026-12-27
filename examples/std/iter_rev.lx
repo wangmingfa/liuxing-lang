@@ -20,8 +20,8 @@ fn main() {
     for x in a.iter().rev() {
         println(x);                                  // 3 2 1
     }
-    println(a.iter().rev().nth(1).unwrap_or(-1));    // 2
-    println(a.iter().rev().last().unwrap_or(-1));    // 1
+    println((a.iter().rev().nth(1) or -1));    // 2
+    println((a.iter().rev().last() or -1));    // 1
 
     // ---- collect：倒序结果物化成 Vec ----
     let r = a.iter().rev().collect();
@@ -31,7 +31,7 @@ fn main() {
     // ---- 空链 ----
     let mut e: Vec<i32> = Vec::new();
     println(e.iter().rev().count());                 // 0
-    println(e.iter().rev().next().unwrap_or(-1));    // -1
+    println((e.iter().rev().next() or -1));    // -1
 
     // ---- 结构体元素 ----
     let mut ps: Vec<P> = Vec::new();
@@ -42,13 +42,13 @@ fn main() {
     }
 
     // ---- 叠 map / flat_map / chain / step_by / take ----
-    println(a.iter().map((x) => x * 10).rev().nth(0).unwrap_or(-1)); // 30
+    println((a.iter().map((x) => x * 10).rev().nth(0) or -1)); // 30
     let mut b: Vec<i32> = Vec::new();
     b.push(7);
     b.push(8);
     println(a.iter().flat_map((x) => b.iter()).rev().count());       // 6（3 × 2）
-    println(a.iter().flat_map((x) => b.iter()).rev().nth(0).unwrap_or(-1)); // 8
-    println(a.iter().chain(b.iter()).rev().nth(0).unwrap_or(-1));    // 8
+    println((a.iter().flat_map((x) => b.iter()).rev().nth(0) or -1)); // 8
+    println((a.iter().chain(b.iter()).rev().nth(0) or -1));    // 8
     println(a.iter().rev().step_by(2).count());                      // 2（3、1）
     println(a.iter().rev().take(1).count());                         // 1
 
@@ -59,8 +59,8 @@ fn main() {
 
     // ---- 手写 next：游标从尾往前推 ----
     let mut it = a.iter().rev();
-    println(it.next().unwrap_or(-1));                // 3
-    println(it.next().unwrap_or(-1));                // 2
-    println(it.next().unwrap_or(-1));                // 1
-    println(it.next().unwrap_or(-1));                // -1
+    println((it.next() or -1));                // 3
+    println((it.next() or -1));                // 2
+    println((it.next() or -1));                // 1
+    println((it.next() or -1));                // -1
 }

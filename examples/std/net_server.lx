@@ -5,23 +5,23 @@
 //   lx run examples/std/net_server.lx -- 8080
 use core::net::TcpListener
 
-fn serve(port: i32): Result<(), str> {
-    let mut listener = TcpListener::bind("127.0.0.1", port)?
+fn serve(port: i32) raise str {
+    let mut listener = TcpListener::bind("127.0.0.1", port)
     defer listener.close()
-    let actual = listener.local_port()?
-    listener.set_timeout(5000)?
+    let actual = listener.local_port()
+    listener.set_timeout(5000)
     println("listening " + to_string(actual))
     if port == 0 {
-        return Result::Ok(())
+        return ()
     }
-    let mut conn = listener.accept()?
+    let mut conn = listener.accept()
     defer conn.close()
-    let data = conn.recv(4096)?
+    let data = conn.recv(4096)
     if data.len() > 0 {
-        conn.send(&data[..])?
-        conn.shutdown()?
+        conn.send(&data[..])
+        conn.shutdown()
     }
-    return Result::Ok(())
+    return ()
 }
 
 fn main() {
@@ -34,8 +34,6 @@ fn main() {
             None => {},
         }
     }
-    match serve(port) {
-        Result::Ok(_) => println("done"),
-        Result::Err(m) => println("error: " + m),
-    }
+    serve(port) or { let m = e; println("error: " + m) }
+    println("done")
 }

@@ -3,24 +3,24 @@
 // 运行：lx run examples/async/async_early_exit.lx
 // 预期输出：13 / zero / neg / defer / errdefer / drop / boom / u-defer / n-defer / nested
 
-async fn parse(x: i32): Result<i32, str> {
+async fn parse(x: i32): i32 raise str {
     if x < 0 {
-        return Result::Err("neg")
+        raise "neg"
     }
     yield_now().await
     if x == 0 {
-        return Result::Err("zero")
+        raise "zero"
     }
-    Result::Ok(x * 2)
+    x * 2
 }
 
 struct Acc { base: i32 }
 impl Acc {
-    async fn add(&self, x: i32): Result<i32, str> {
+    async fn add(&self, x: i32): i32 raise str {
         let r = parse(x).await
-        let v = r?
+        let v = r
         yield_now().await
-        Result::Ok(self.base + v)
+        self.base + v
     }
 }
 
@@ -31,25 +31,25 @@ impl Buf {
     }
 }
 
-async fn cleanup(): Result<i32, str> {
+async fn cleanup(): i32 raise str {
     let b = Buf { tag: "b" }
     defer println("defer")
     errdefer println("errdefer")
     yield_now().await
-    let r: Result<i32, str> = Result::Err("boom")
-    let v = r?
-    Result::Ok(v)
+    let r = raise "boom"
+    let v = r
+    v
 }
 
-async fn nested_err(flag: bool): Result<i32, str> {
+async fn nested_err(flag: bool): i32 raise str {
     yield_now().await
     if flag {
         defer println("n-defer")
-        let r: Result<i32, str> = Result::Err("nested")
-        let v = r?
-        return Result::Ok(v)
+        let r = raise "nested"
+        let v = r
+        return v
     }
-    Result::Ok(0)
+    0
 }
 
 async fn unit_ret(flag: bool) {
@@ -61,33 +61,43 @@ async fn unit_ret(flag: bool) {
     println("unreachable")
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let acc = Acc { base: 3 }
-    let a = acc.add(5).await
-    match a {
-        Result::Ok(av) => println(av),
-        Result::Err(ae) => println(ae),
+    let none_av_66: i32? = acc.add(5).await or { let ae = e; println(ae); let none_av_66: i32? = None; none_av_66 }
+    match none_av_66 {
+        Some(av) => {
+            println(av)
+        }
+        None => {}
     }
-    let b = acc.add(0).await
-    match b {
-        Result::Ok(bv) => println(bv),
-        Result::Err(be) => println(be),
+    let none_bv_68: i32? = acc.add(0).await or { let be = e; println(be); let none_bv_68: i32? = None; none_bv_68 }
+    match none_bv_68 {
+        Some(bv) => {
+            println(bv)
+        }
+        None => {}
     }
-    let c = acc.add(-1).await
-    match c {
-        Result::Ok(cv) => println(cv),
-        Result::Err(ce) => println(ce),
+    let none_cv_70: i32? = acc.add(-1).await or { let ce = e; println(ce); let none_cv_70: i32? = None; none_cv_70 }
+    match none_cv_70 {
+        Some(cv) => {
+            println(cv)
+        }
+        None => {}
     }
-    let w = cleanup().await
-    match w {
-        Result::Ok(wv) => println(wv),
-        Result::Err(we) => println(we),
+    let none_wv_72: i32? = cleanup().await or { let we = e; println(we); let none_wv_72: i32? = None; none_wv_72 }
+    match none_wv_72 {
+        Some(wv) => {
+            println(wv)
+        }
+        None => {}
     }
     unit_ret(true).await
-    let n = nested_err(true).await
-    match n {
-        Result::Ok(nv) => println(nv),
-        Result::Err(ne) => println(ne),
+    let none_nv_75: i32? = nested_err(true).await or { let ne = e; println(ne); let none_nv_75: i32? = None; none_nv_75 }
+    match none_nv_75 {
+        Some(nv) => {
+            println(nv)
+        }
+        None => {}
     }
-    Result::Ok(())
+    ()
 }

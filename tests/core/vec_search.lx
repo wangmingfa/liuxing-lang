@@ -6,18 +6,10 @@ struct P {
 
 impl Ord for P {}
 
-// 把 `Result<i64, i64>` 打成 "ok 下标" / "err 插入位置"
-fn show(r: Result<i64, i64>) {
-    match r {
-        Result::Ok(i) => {
-            print("ok ")
-            println(i)
-        }
-        Result::Err(i) => {
-            print("err ")
-            println(i)
-        }
-    }
+// 把 `i64 raise i64` 打成 "ok 下标" / "err 插入位置"
+fn show(f: fn(): i64 raise i64) {
+    let i = f() or { println("err " + to_string(e)); return }
+    println("ok " + to_string(i))
 }
 
 fn main() {
@@ -28,22 +20,22 @@ fn main() {
     v.push(5)
     v.push(7)
     let a = 5
-    show(v.binary_search(&a))
+    show(() => v.binary_search(&a))
     let b = 1
-    show(v.binary_search(&b))
+    show(() => v.binary_search(&b))
     let c = 7
-    show(v.binary_search(&c))
+    show(() => v.binary_search(&c))
     let d = 0
-    show(v.binary_search(&d))
+    show(() => v.binary_search(&d))
     let e = 4
-    show(v.binary_search(&e))
+    show(() => v.binary_search(&e))
     let f = 9
-    show(v.binary_search(&f))
+    show(() => v.binary_search(&f))
 
     // ---- 空表：只有 Err(0)
     let empty: Vec<i32> = Vec::new()
     let g = 1
-    show(empty.binary_search(&g))
+    show(() => empty.binary_search(&g))
 
     // ---- str：按字节字典序
     let mut s: Vec<str> = Vec::new()
@@ -51,9 +43,9 @@ fn main() {
     s.push("fig")
     s.push("pear")
     let h = "fig"
-    show(s.binary_search(&h))
+    show(() => s.binary_search(&h))
     let i = "banana"
-    show(s.binary_search(&i))
+    show(() => s.binary_search(&i))
 
     // ---- 结构体（impl Ord）：先比 x 再比 y
     let mut ps: Vec<P> = Vec::new()
@@ -62,9 +54,9 @@ fn main() {
     ps.push(P { x: 3, y: 0 })
     ps.sort()
     let q1 = P { x: 2, y: 1 }
-    show(ps.binary_search(&q1))
+    show(() => ps.binary_search(&q1))
     let q2 = P { x: 2, y: 2 }
-    show(ps.binary_search(&q2))
+    show(() => ps.binary_search(&q2))
 
     // ---- sort_unstable / sort_unstable_by：与 sort / sort_by 同一份实现
     let mut w: Vec<i32> = Vec::new()

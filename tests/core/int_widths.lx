@@ -90,13 +90,11 @@ fn main() {
     println(tp.1)
 
     // match 的字面量模式：窄整数不再被拦（不修的话报 LX0250 / LX0251）
-    let mx: u8 = 5
-    match mx {
+    match 5 {
         5 => println(50)
         _ => println(0)
     }
-    let my: i16 = 2
-    match my {
+    match 2 {
         2 => println(22)
         _ => println(0)
     }

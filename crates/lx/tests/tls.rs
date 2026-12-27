@@ -192,11 +192,12 @@ fn tls_missing_dependency_panics_with_install_hint() {
     });
     let script = format!(
         r#"use core::http::get
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
 fn main() {{
-    match get("https://127.0.0.1:{port}/") {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(e) => println(e),
-    }}
+    report("ok", get("https://127.0.0.1:{port}/") or {{ println(e); None }})
 }}
 "#
     );
@@ -313,17 +314,20 @@ fn script_sync(port_ok: u16, port_bad: u16) -> String {
 use core::http::post
 
 fn main() {{
-    match get("https://localhost:{port_ok}/") {{
-        Result::Ok(r) => println("get " + to_string(r.status) + " " + r.text()),
-        Result::Err(e) => println("get ERR " + e),
+    let g: core::http::HttpResponse? = get("https://localhost:{port_ok}/") or {{ println("get ERR " + e); let n: core::http::HttpResponse? = None; n }}
+    match g {{
+        Some(r) => println("get " + to_string(r.status) + " " + r.text()),
+        None => {{}},
     }}
-    match post("https://127.0.0.1:{port_ok}/", "text/plain", "abc") {{
-        Result::Ok(r) => println("post " + to_string(r.status) + " " + r.text()),
-        Result::Err(e) => println("post ERR " + e),
+    let p: core::http::HttpResponse? = post("https://127.0.0.1:{port_ok}/", "text/plain", "abc") or {{ println("post ERR " + e); let n: core::http::HttpResponse? = None; n }}
+    match p {{
+        Some(r) => println("post " + to_string(r.status) + " " + r.text()),
+        None => {{}},
     }}
-    match get("https://localhost:{port_bad}/") {{
-        Result::Ok(r) => println("bad " + to_string(r.status)),
-        Result::Err(e) => println("bad ERR " + e),
+    let b: core::http::HttpResponse? = get("https://localhost:{port_bad}/") or {{ println("bad ERR " + e); let n: core::http::HttpResponse? = None; n }}
+    match b {{
+        Some(r) => println("bad " + to_string(r.status)),
+        None => {{}},
     }}
 }}
 "#
@@ -412,13 +416,13 @@ fn https_async_get_roundtrip() {
     let script = format!(
         r#"use core::http_async::get
 
-async fn main(): Result<(), str> {{
-    let r = get("https://localhost:{}/").await
+async fn main(): () {{
+    let r: core::http::HttpResponse? = get("https://localhost:{}/").await or {{ println("async ERR " + e); let n: core::http::HttpResponse? = None; n }}
     match r {{
-        Result::Ok(v) => println("async " + to_string(v.status) + " " + v.text()),
-        Result::Err(e) => println("async ERR " + e),
+        Some(v) => println("async " + to_string(v.status) + " " + v.text()),
+        None => {{}},
     }}
-    Result::Ok(())
+
 }}
 "#,
         ok.port

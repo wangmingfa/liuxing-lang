@@ -5,38 +5,38 @@
 use core::http2::get
 use core::http2::request
 
-fn show(label: str, r: Result<core::http::HttpResponse, str>) {
+fn show(label: str, r: core::http::HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label}: ${res.status} ${res.body.len()}`),
-        Result::Err(e) => println(`${label}: ERR ${e}`),
+        Some(res) => { println(`${label}: ${res.status} ${res.body.len()}`) }
+        None => {}
     }
 }
 
-async fn try_real(url: str): Result<(), str> {
+async fn try_real(url: str) raise str {
     if url.len() == 0 {
-        return Result::Ok(())
+        return ()
     }
-    let r = get(url).await
-    show("http2", r)
-    Result::Ok(())
+    let r_opt: core::http::HttpResponse? = get(url).await or { println(`http2: ERR ${e}`); let nr: core::http::HttpResponse? = None; nr }
+    show("http2", r_opt)
+    ()
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let a = args()
     let url = if a.len() > 0 { a[0] } else { "" }
     let one = try_real(url).await
-    one?
-    let r1 = get("ftp://example.com/").await
-    show("scheme", r1)
+    one
+    let r1_opt: core::http::HttpResponse? = get("ftp://example.com/").await or { println(`scheme: ERR ${e}`); let nr1: core::http::HttpResponse? = None; nr1 }
+    show("scheme", r1_opt)
     let hs: Vec<(str, str)> = Vec::new()
     let empty: Vec<u8> = Vec::new()
-    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 0).await
-    show("method", r2)
+    let r2_opt: core::http::HttpResponse? = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 0).await or { println(`method: ERR ${e}`); let nr2: core::http::HttpResponse? = None; nr2 }
+    show("method", r2_opt)
     let mut bad: Vec<(str, str)> = Vec::new()
     bad.push(("Host", "example.com"))
-    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false, 0).await
-    show("header", r3)
-    let r4 = request("GET", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 11).await
-    show("redirect", r4)
-    Result::Ok(())
+    let r3_opt: core::http::HttpResponse? = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false, 0).await or { println(`header: ERR ${e}`); let nr3: core::http::HttpResponse? = None; nr3 }
+    show("header", r3_opt)
+    let r4_opt: core::http::HttpResponse? = request("GET", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 11).await or { println(`redirect: ERR ${e}`); let nr4: core::http::HttpResponse? = None; nr4 }
+    show("redirect", r4_opt)
+    ()
 }

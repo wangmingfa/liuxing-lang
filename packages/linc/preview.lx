@@ -1988,15 +1988,13 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                         let fb = anim_frames[0]
                         let fp = "/tmp/linc_webp_anim_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                         let fpng = png_encode(&fb)
-                        match write_bytes(fp, &fpng[..]) {
-                            Result::Ok(_) => {
-                                doc.image_path = fp
-                                doc.image_width = fb.width as i64
-                                doc.image_height = fb.height as i64
-                                webp_first_done = true
-                                doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP composited " + to_string(nf) + " / " + to_string(wc) + " frame(s) to " + to_string(fb.width as i64) + " × " + to_string(fb.height as i64) + " pixels"))
-                            }
-                            Result::Err(_) => {}
+                        write_bytes(fp, &fpng[..]) or { let _ = e; {} }
+                        {
+                            doc.image_path = fp
+                            doc.image_width = fb.width as i64
+                            doc.image_height = fb.height as i64
+                            webp_first_done = true
+                            doc.lines.push(preview_line(PREVIEW_LINE_META, "Animated WebP composited " + to_string(nf) + " / " + to_string(wc) + " frame(s) to " + to_string(fb.width as i64) + " × " + to_string(fb.height as i64) + " pixels"))
                         }
                     }
                 }
@@ -2010,15 +2008,13 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                         let bmp = Bitmap { width: dims.0 as i32, height: dims.1 as i32, pixels: rgba, clip_x0: 0, clip_y0: 0, clip_x1: dims.0 as i32, clip_y1: dims.1 as i32 }
                         let p = "/tmp/linc_webp_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                         let png = png_encode(&bmp)
-                        match write_bytes(p, &png[..]) {
-                            Result::Ok(_) => {
-                                doc.image_path = p
-                                doc.image_width = dims.0
-                                doc.image_height = dims.1
-                                doc.lines.push(preview_line(PREVIEW_LINE_META, "Lossy WebP decoded to " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels via platform image decoder"))
-                                decoded_ok = true
-                            }
-                            Result::Err(_) => {}
+                        write_bytes(p, &png[..]) or { let _ = e; {} }
+                        {
+                            doc.image_path = p
+                            doc.image_width = dims.0
+                            doc.image_height = dims.1
+                            doc.lines.push(preview_line(PREVIEW_LINE_META, "Lossy WebP decoded to " + to_string(dims.0) + " × " + to_string(dims.1) + " pixels via platform image decoder"))
+                            decoded_ok = true
                         }
                     }
                 }
@@ -2051,13 +2047,11 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                     let mut oh = 0i64
                     let p = "/tmp/linc_svg_preview_" + to_string(preview_text_hash(svg_text)) + ".png"
                     let png = png_encode(&bmp)
-                    match write_bytes(p, &png[..]) {
-                        Result::Ok(_) => {
-                            op = p
-                            ow = bmp.width as i64
-                            oh = bmp.height as i64
-                        }
-                        Result::Err(_) => {}
+                    write_bytes(p, &png[..]) or { let _ = e; {} }
+                    {
+                        op = p
+                        ow = bmp.width as i64
+                        oh = bmp.height as i64
                     }
                     if ow > 0i64 && oh > 0i64 {
                         doc.image_path = op
@@ -2081,24 +2075,22 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
             Some(bmp) => {
                 let p = "/tmp/linc_pdf_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                 let png = png_encode(&bmp)
-                match write_bytes(p, &png[..]) {
-                    Result::Ok(_) => {
-                        doc.image_path = p
-                        doc.image_width = bmp.width as i64
-                        doc.image_height = bmp.height as i64
-                        doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
-                        doc.lines.push(preview_line(PREVIEW_LINE_META, "Vector page rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
-                        let ocr = pdf_ocr_lines(&bmp)
-                        if ocr.len() > 0usize {
-                            doc.lines.push(preview_line(PREVIEW_LINE_H3, "OCR text"))
-                            let mut oi = 0usize
-                            while oi < ocr.len() {
-                                doc.lines.push(ocr[oi])
-                                oi = oi + 1usize
-                            }
+                write_bytes(p, &png[..]) or { let _ = e; {} }
+                {
+                    doc.image_path = p
+                    doc.image_width = bmp.width as i64
+                    doc.image_height = bmp.height as i64
+                    doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
+                    doc.lines.push(preview_line(PREVIEW_LINE_META, "Vector page rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
+                    let ocr = pdf_ocr_lines(&bmp)
+                    if ocr.len() > 0usize {
+                        doc.lines.push(preview_line(PREVIEW_LINE_H3, "OCR text"))
+                        let mut oi = 0usize
+                        while oi < ocr.len() {
+                            doc.lines.push(ocr[oi])
+                            oi = oi + 1usize
                         }
                     }
-                    Result::Err(_) => {}
                 }
             }
             None => {}
@@ -2124,15 +2116,13 @@ pub fn build_preview(path: str, text: str, data: &[u8]): PreviewDoc {
                 Some(bmp) => {
                     let p = "/tmp/linc_office_preview_" + to_string(preview_text_hash(text) + (data.len() as i64)) + ".png"
                     let png = png_encode(&bmp)
-                    match write_bytes(p, &png[..]) {
-                        Result::Ok(_) => {
-                            doc.image_path = p
-                            doc.image_width = bmp.width as i64
-                            doc.image_height = bmp.height as i64
-                            doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
-                            doc.lines.push(preview_line(PREVIEW_LINE_META, "Office layout rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
-                        }
-                        Result::Err(_) => {}
+                    write_bytes(p, &png[..]) or { let _ = e; {} }
+                    {
+                        doc.image_path = p
+                        doc.image_width = bmp.width as i64
+                        doc.image_height = bmp.height as i64
+                        doc.subtitle = doc.subtitle + " · " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64)
+                        doc.lines.push(preview_line(PREVIEW_LINE_META, "Office layout rasterized " + to_string(bmp.width as i64) + " × " + to_string(bmp.height as i64) + " pixels"))
                     }
                 }
                 None => {}

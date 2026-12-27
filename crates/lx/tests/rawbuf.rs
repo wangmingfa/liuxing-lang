@@ -299,14 +299,9 @@ fn main() {
     }
     let y = maybe(false)
     println(y.is_none())
-    let r: Result<RawBuf<f32>, i32> = Result::Ok(RawBuf<f32>::filled(1, 1.5))
-    match r {
-        Result::Ok(v) => println(v[0]),
-        Result::Err(_) => println(0.0),
-    }
 }
 ";
-    assert_stats_clean("stats_option", option_result, "5\ntrue\n1.5\n");
+    assert_stats_clean("stats_option", option_result, "5\ntrue\n");
 }
 
 #[test]

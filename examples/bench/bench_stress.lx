@@ -173,11 +173,11 @@ fn eval_mul(l: i64, r: i64): i64 {
     l * r
 }
 
-fn eval_div(l: i64, r: i64): Result<i64, EvalError> {
+fn eval_div(l: i64, r: i64): i64 raise EvalError {
     if r == 0 {
-        Result::Err(EvalError::Runtime("divide by zero"))
+        raise EvalError::Runtime("divide by zero")
     } else {
-        Result::Ok(l / r)
+        l / r
     }
 }
 
@@ -371,15 +371,15 @@ let d = "dedent";
     println(`mul(6, 7) = ${eval_mul(6, 7)}`);
     println(`not(0) = ${eval_not(0)}`);
     println(`not(5) = ${eval_not(5)}`);
-    let div = eval_div(100, 5);
-    match div {
-        Result::Ok(v) => println(`div(100, 5) = ${v}`),
-        Result::Err(EvalError::Runtime(msg)) => println("div(100, 5) = Err({})", msg),
+    let v_opt: i64? = eval_div(100, 5) or { let EvalError::Runtime(msg) = e; println("div(100, 5) = Err({})", msg); let n: i64? = None; n }
+    match v_opt {
+        Some(v) => println(`div(100, 5) = ${v}`),
+        None => {},
     }
-    let div0 = eval_div(100, 0);
-    match div0 {
-        Result::Ok(v) => println("div(100, 0) = {}", v),
-        Result::Err(EvalError::Runtime(msg)) => println(`div(100, 0) = Err(${msg})`),
+    let z_opt: i64? = eval_div(100, 0) or { let EvalError::Runtime(msg) = e; println(`div(100, 0) = Err(${msg})`); let n: i64? = None; n }
+    match z_opt {
+        Some(v) => println("div(100, 0) = {}", v),
+        None => {},
     }
 
     // 4. 闭包压力

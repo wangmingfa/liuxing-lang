@@ -6,46 +6,57 @@ use core::http::post_bytes_unix
 use core::http::post_unix
 use core::http_async::request_unix
 
-async fn main(): Result<(), str> {
-    match get_unix("", "http://localhost/") {
-        Result::Ok(_) => println("sync get ok?"),
-        Result::Err(m1) => println("sync get " + m1),
+async fn main() raise str {
+    let none_v_10: core::http::HttpResponse? = get_unix("", "http://localhost/") or { let m1 = e; println("sync get " + m1); let none_v_10: core::http::HttpResponse? = None; none_v_10 }
+    match none_v_10 {
+        Some(_) => {
+            println("sync get ok")
+        }
+        None => {}
     }
-    match post_unix("", "http://localhost/", "text/plain", "x") {
-        Result::Ok(_) => println("sync post ok?"),
-        Result::Err(m2) => println("sync post " + m2),
+    let none_v_12: core::http::HttpResponse? = post_unix("", "http://localhost/", "text/plain", "x") or { let m2 = e; println("sync post " + m2); let none_v_12: core::http::HttpResponse? = None; none_v_12 }
+    match none_v_12 {
+        Some(_) => {
+            println("sync post ok")
+        }
+        None => {}
     }
     let body: Vec<u8> = Vec::new()
-    match post_bytes_unix("", "http://localhost/", "text/plain", &body[..]) {
-        Result::Ok(_) => println("sync post_bytes ok?"),
-        Result::Err(m3) => println("sync post_bytes " + m3),
+    let none_v_15: core::http::HttpResponse? = post_bytes_unix("", "http://localhost/", "text/plain", &body[..]) or { let m3 = e; println("sync post_bytes " + m3); let none_v_15: core::http::HttpResponse? = None; none_v_15 }
+    match none_v_15 {
+        Some(_) => {
+            println("sync post_bytes ok")
+        }
+        None => {}
     }
     let mut req = HttpRequest::get("http://localhost/")
-    match req.set_unix_socket("") {
-        Result::Ok(_) => println("set empty ok?"),
-        Result::Err(m4) => println("set empty " + m4),
-    }
-    match req.set_unix_socket("/tmp/lx-http-unix-offline.sock") {
-        Result::Ok(_) => println("set ok"),
-        Result::Err(m5) => println("set fail " + m5),
-    }
+    req.set_unix_socket("") or { let m4 = e; println("set empty " + m4) }
+    req.set_unix_socket("/tmp/lx-http-unix-offline.sock") or { let m5 = e; println("set fail " + m5) }
+    println("set ok")
     req.clear_unix_socket()
     println("cleared")
-    match get_unix("/tmp/lx-http-unix-offline.sock", "ftp://example.com/") {
-        Result::Ok(_) => println("bad url ok?"),
-        Result::Err(m6) => println("bad url " + m6),
+    let none_v_24: core::http::HttpResponse? = get_unix("/tmp/lx-http-unix-offline.sock", "ftp://example.com/") or { let m6 = e; println("bad url " + m6); let none_v_24: core::http::HttpResponse? = None; none_v_24 }
+    match none_v_24 {
+        Some(_) => {
+            println("bad url ok")
+        }
+        None => {}
     }
     let hs: Vec<(str, str)> = Vec::new()
     let bd: Vec<u8> = Vec::new()
-    let ar = request_unix("", "GET", "http://localhost/", &hs, "", &bd[..], false, 0).await
-    match ar {
-        Result::Ok(_) => println("async empty ok?"),
-        Result::Err(m7) => println("async empty " + m7),
+    let none_v_28: core::http::HttpResponse? = request_unix("", "GET", "http://localhost/", &hs, "", &bd[..], false, 0).await or { let m7 = e; println("async empty " + m7); let none_v_28: core::http::HttpResponse? = None; none_v_28 }
+    match none_v_28 {
+        Some(_) => {
+            println("async empty ok")
+        }
+        None => {}
     }
-    let ar2 = request_unix("/tmp/lx-http-unix-offline.sock", "GET", "http://localhost/", &hs, "", &bd[..], false, 11).await
-    match ar2 {
-        Result::Ok(_) => println("async redirects ok?"),
-        Result::Err(m8) => println("async redirects " + m8),
+    let none_v_30: core::http::HttpResponse? = request_unix("/tmp/lx-http-unix-offline.sock", "GET", "http://localhost/", &hs, "", &bd[..], false, 11).await or { let m8 = e; println("async redirects " + m8); let none_v_30: core::http::HttpResponse? = None; none_v_30 }
+    match none_v_30 {
+        Some(_) => {
+            println("async redirects ok")
+        }
+        None => {}
     }
-    Result::Ok(())
+    ()
 }

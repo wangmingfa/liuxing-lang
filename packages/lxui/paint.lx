@@ -2998,8 +2998,9 @@ fn load_image(src: str): Bitmap? {
         i = i + 1
     }
     let mut out: Bitmap? = None
-    match read_file(src) {
-        Result::Ok(data) => {
+    let data_opt: str? = read_file(src) or { let _ = e; None }
+    match data_opt {
+        Some(data) => {
             let bytes = data.to_bytes()
             if bytes.len() >= 2usize && bytes[0] == 66u8 && bytes[1] == 77u8 {
                 out = decode_bmp(&bytes[..])
@@ -3016,7 +3017,7 @@ fn load_image(src: str): Bitmap? {
                 out = svg_rasterize(data, 512i64)
             }
         }
-        Result::Err(_) => {}
+        None => {}
     }
     match out {
         Some(b) => {

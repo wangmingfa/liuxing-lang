@@ -9,13 +9,13 @@ struct Query {
     limit: i64
 }
 
-fn sql_parse(src: str): Result<Query, str> {
+fn sql_parse(src: str): Query raise str {
     let text = src.trim()
     let body = text.strip_prefix("select ")
     if body.is_none() {
-        return Result::Err("sql error: expect `select`")
+        raise "sql error: expect `select`"
     }
-    let rest = body.unwrap_or("")
+    let rest = (body or "")
     let mut fields_text = ""
     let mut tail = ""
     match rest.split_once(" from ") {
@@ -24,12 +24,12 @@ fn sql_parse(src: str): Result<Query, str> {
             tail = p.1
         },
         None => {
-            return Result::Err("sql error: missing `from`")
+            raise "sql error: missing `from`"
         }
     }
     let ws = tail.split_whitespace()
     if ws.len() == 0 {
-        return Result::Err("sql error: missing table")
+        raise "sql error: missing table"
     }
     let table = ws[0]
     let mut limit: i64 = 0
@@ -37,9 +37,9 @@ fn sql_parse(src: str): Result<Query, str> {
         Some(p) => {
             let parsed = p.1.trim().to_i64()
             if parsed.is_none() {
-                return Result::Err("sql error: bad limit")
+                raise "sql error: bad limit"
             }
-            limit = parsed.unwrap_or(0)
+            limit = (parsed or 0)
         },
         None => {}
     }
@@ -52,41 +52,37 @@ fn sql_parse(src: str): Result<Query, str> {
         fields.push(piece)
     }
     if fields.len() == 0 || fields[0] == "" {
-        return Result::Err("sql error: empty fields")
+        raise "sql error: empty fields"
     }
-    Result::Ok(Query { fields: fields, table: table, limit: limit })
+    Query { fields: fields, table: table, limit: limit }
 }
 
-fn show(res: Result<Query, str>) {
-    match res {
-        Result::Ok(q) => {
-            println("table=" + q.table)
-            println("fields=" + q.fields.join(","))
-            println("limit=" + to_string(q.limit))
-        },
-        Result::Err(e) => println(e)
-    }
+fn show(f: fn(): Query raise str) {
+    let q = f() or { println(e); return }
+    println("table=" + q.table)
+    println("fields=" + q.fields.join(","))
+    println("limit=" + to_string(q.limit))
 }
 
 fn main() {
     // 1. 模板字符串传参
     let min = 30
     let sql = `select id, name from users where age > ${min} limit 5`
-    show(sql_parse(sql))
+    show(() => sql_parse(sql))
 
     // 2. 普通字符串传参
-    show(sql_parse("select id from users"))
+    show(() => sql_parse("select id from users"))
 
     // 3. 语法错误在运行期返回 Result
-    show(sql_parse("delete from users"))
-    show(sql_parse("select id from users limit x"))
-    show(sql_parse("select from users"))
+    show(() => sql_parse("delete from users"))
+    show(() => sql_parse("select id from users limit x"))
+    show(() => sql_parse("select from users"))
 
     // 4. d 模板同样产出普通 str，可传给运行时解析器
     let dedent_sql = d`
       select id from logs limit 2
     `
-    show(sql_parse(dedent_sql))
+    show(() => sql_parse(dedent_sql))
 
     // 5. 普通模板不回归（含插值与转义）
     let x = 7
