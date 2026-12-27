@@ -15819,6 +15819,27 @@ static void lx_fdw_block(int64_t fd, int32_t events) {
     }
 #endif
 }
+/* 有界阻塞等待：供没有 waker 的阻塞式任务使用。共享 fd 上先被别的线程消费掉
+   可读事件时，无限 poll 会睡到对端超时；用有限超时兜底，回到调用方复查状态。 */
+static void lx_fdw_block_ms(int64_t fd, int32_t events, int32_t timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD pfd;
+    pfd.fd = (SOCKET)(uintptr_t)fd;
+    pfd.events = (short)(((events & 1) ? LX_FDW_IN : 0) | ((events & 2) ? LX_FDW_OUT : 0));
+    pfd.revents = 0;
+    lx_gc_wait_block_begin();
+    (void)WSAPoll(&pfd, (ULONG)1, timeout_ms);
+    lx_gc_wait_block_end();
+#else
+    struct pollfd pfd;
+    pfd.fd = (int)fd;
+    pfd.events = (short)(((events & 1) ? LX_FDW_IN : 0) | ((events & 2) ? LX_FDW_OUT : 0));
+    pfd.revents = 0;
+    lx_gc_wait_block_begin();
+    (void)poll(&pfd, (nfds_t)1, timeout_ms);
+    lx_gc_wait_block_end();
+#endif
+}
 /* Result 固定布局副本：运行时在用户 enum typedef 之前发射，不能引用
    生成名，按 C 对齐规则与 Result__T__str 同布局。 */
 typedef struct lx_anet_res_i64 {
@@ -21766,7 +21787,14 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
         if (wait_fd < 0) wait_fd = 0;
         if (wait_evt == 0) wait_evt = 1;
         if (!w) {
-            lx_fdw_block(wait_fd, wait_evt);
+            /* 阻塞式任务（spawn 的工作线程、同步入口）没有 waker 可注册，只能直接
+               睡在共享 fd 上；同连接的其他线程可能刚消费掉可读事件并改了状态，
+               睡过去就再也收不到唤醒。先复查等待代，再用有界 poll 兜底竞争窗口。 */
+            pthread_mutex_lock(&lx_h2_mtx);
+            int changed_now = (lx_h2_gen != wait_gen);
+            pthread_mutex_unlock(&lx_h2_mtx);
+            if (changed_now) continue;
+            lx_fdw_block_ms(wait_fd, wait_evt, 20);
             continue;
         }
         e->st = 1;

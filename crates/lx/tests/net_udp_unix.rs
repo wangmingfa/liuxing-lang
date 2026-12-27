@@ -1647,16 +1647,34 @@ fn unix_credentials_example_runs() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stderr.is_empty(), "不应有诊断：{stderr}");
-    let want = if cfg!(target_os = "linux") {
-        "\
-client peer pid_positive=true
-stream len=4 same_uid=true same_gid=true same_pid=true pid_positive=true
-dgram len=5 peer_ok=true cred_matches_stream=true
-"
+    if cfg!(target_os = "linux") {
+        // client 与 server 各自打印一行，谁先拿到调度不确定；按行集合比对，
+        // 只要求 dgram 汇总行在最后（它由主线程在收齐两侧后打印）。
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines.len(), 3, "stdout:\n{stdout}");
+        assert!(
+            lines[0].starts_with("client peer pid_positive=true")
+                || lines[0].starts_with(
+                    "stream len=4 same_uid=true same_gid=true same_pid=true pid_positive=true"
+                ),
+            "stdout:\n{stdout}"
+        );
+        assert!(
+            lines[1].starts_with("client peer pid_positive=true")
+                || lines[1].starts_with(
+                    "stream len=4 same_uid=true same_gid=true same_pid=true pid_positive=true"
+                ),
+            "stdout:\n{stdout}"
+        );
+        assert_ne!(lines[0], lines[1], "stdout:\n{stdout}");
+        assert_eq!(
+            lines[2], "dgram len=5 peer_ok=true cred_matches_stream=true",
+            "stdout:\n{stdout}"
+        );
     } else {
-        "credentials unavailable: UnixSocket: 当前平台不支持 SCM_CREDENTIALS\n"
-    };
-    assert_eq!(stdout, want);
+        let want = "credentials unavailable: UnixSocket: 当前平台不支持 SCM_CREDENTIALS\n";
+        assert_eq!(stdout, want);
+    }
 }
 
 /// 同步 Unix socket SCM_RIGHTS 文件描述符传递：datagram + stream 回环与错误路径（POSIX）。

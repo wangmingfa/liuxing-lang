@@ -11,11 +11,20 @@
 2. **Ubuntu linc `platform.c` 还有一处未保护的 macOS 辅助函数**
    - v1 提交后 Linux 报 `packages/lxpf/ffi/platform.c:1975` 的 `id`/`SEL`/`CGRect` 未定义：`lxpf_center_window`、`lxpf_primary_screen_height`、`lxpf_round_i32`、`lxpf_set_window_position_raw` 在文件前半段、未被之前的 `#ifdef __APPLE__` 覆盖。
    - 修复：把这四个函数整体包进 `#ifdef __APPLE__`；用脚本扫描非 `__APPLE__` 分支中残留的 `id/SEL/CGRect/objc_*` 标记，确认只剩注释。
-3. **v1 对 `http2_multiplex_and_reuse_over_tls` 的判断也不准确：不是工作线程数不足**
-   - 现象：CI Ubuntu 上即使测试已显式设置 `LX_THREADS=4`，仍约 112s 三路 `unexpected eof while reading`；随后 `seq1/seq2` 正常。这符合服务端只接受 1 条 mux 连接、等 3 个 pending 流，客户端只发出 1 个流直到 30s 服务端超时关闭。
-   - 根因：`lx_anet_h2_poll` 在判断同连接无空位（等待对端 SETTINGS/并发上限）或等待流完成而挂起 fd 时，是**先释放 `lx_h2_mtx` 再 `lx_fdw_register`**。竞态窗口里另一个任务拿到锁、读到初始 SETTINGS 或完成流并调用 `lx_fdw_wake_fd`，此时本任务还没注册等待项，唤醒丢失；之后注册的等待项只能等 fd 下一次可读，而服务端在等第 2/3 个流（不会发数据），直到 30s 超时关闭连接，三路一起 EOF。CI 负载/时序下概率高，本地很快通过。
-   - 修复：`codegen.rs` 内嵌运行库把 `lx_fdw_register` 移到仍持有 `lx_h2_mtx` 时执行，保证任何状态变化要么发生在本轮检查之前（本轮能看到），要么发生在注册之后能唤醒本任务；不再有「检查后、注册前」的丢唤醒窗口。`LX_THREADS=4` 保留（让三路请求确实并行），但不再是根因解释。
-4. v1 其余修复（`msghdr`、教程 17 `TEMP`、GC 主线程记录、字符串拼接 statement expression、`unix_abstract` 显式 bind）保持有效。
+3. **`http2_multiplex_and_reuse_over_tls` 是共享 h2 连接上的丢唤醒，不是工作线程数不足**
+   - 现象：CI Ubuntu 上即使测试已显式设置 `LX_THREADS=4`，仍 300s/92s 后三路 `unexpected eof while reading`；服务端只收到不足 3 个流、等 30s 超时关闭，客户端三路一起 EOF；`seq1/seq2` 正常。本地单跑 2–3s 通过，但 4 路并行重复可稳定复现 32s/92s/300s。
+   - 根因分两层：
+     1. `spawn` 的任务体在工作线程里以 **`w = NULL`（阻塞式 poll）** 跑 future，不是注册 waker 的异步模式；`lx_anet_h2_poll` 在 `!w` 分支直接 `lx_fdw_block(fd, evt)` 无限 poll。同一连接有多个任务共用 fd：A 线程读到初始 SETTINGS 或读完某路响应后会 `lx_h2_gen++`，但阻塞式等待者没有可被 `lx_fdw_wake_fd` 唤醒的注册项；如果它在 A 消费掉可读事件之后才进入无限 poll，就会一直睡到服务端 30s 关闭。第二/三路因此没发出请求，服务端 `pending < 3` 死等。
+     2. 第一次改用「持 `lx_h2_mtx` 调 `lx_fdw_register`」会让 poller 线程/唤醒路径在持 fdw 锁时与 h2 锁发生交错，所有 http2 用例挂死，已回退；随后只加 `lx_h2_gen` 等待代校验但只覆盖了 `w != NULL` 的注册路径，阻塞式 `!w` 路径仍丢唤醒，所以 CI 仍红。
+   - 最终修复：保留 `lx_h2_gen` 等待代用于注册式等待者（注册后复查代，变化则取消等待回到循环）；`!w` 阻塞路径在睡之前先持锁复查 `lx_h2_gen`，再调用新增的 `lx_fdw_block_ms(fd, evt, 20)` 有界 poll 兜底「复查后→poll 前」的竞争窗口，醒来回到循环重查状态。`lx_fdw_register` 始终在锁外调用，避免锁序死锁。`LX_THREADS=4` 保留但不是根因。
+4. **其它同批 CI 基线修复**（保持有效）
+   - `tests/core/file_fd.lx` / `crates/lx/tests/file_fd.rs` 不再硬编码 `/tmp`，改用 `TMPDIR`/`TEMP`（Windows 没有 `/tmp`）。
+   - `tls_server` 的 4 个 Unix socket 用例与 `linc` 的 `/bin/sh` PTY 用例加 `#[cfg(unix)]`。
+   - `http_server` 测试的连接 deadline 15s → 60s，避免 Windows 并行负载下误超时。
+   - Windows `WORK_STACK_SIZE` 单列为 2MB：2000 项二元链在 Windows 1MB 工作线程栈上溢出；预算单测按平台断言上限。
+   - `net_udp_unix::unix_credentials_example_runs` 中 client/server 两行并发打印顺序本就不定，断言改为按行集合 + 汇总行在最后。
+   - CI workflow：`TEST_TIMEOUT` 300s → 900s；Windows 降为 `TEST_PARALLEL=2`/`TEST_THREADS=2` 避免 MinGW `cc1` OOM 与 `collect2` 缺失，Apple 降为 3×2 避免 linc 套件超时，各平台 job timeout 上调。
+5. v1 其余修复（`msghdr`、教程 17 `TEMP`、GC 主线程记录、字符串拼接 statement expression、`unix_abstract` 显式 bind）保持有效。
 
 ## 验证
 
@@ -23,12 +32,14 @@
 - `cargo test -p lx --test ui_dsl xml_dsl dsl_config runtime_dsl template_many_interps platform_ffi`：全部通过。
 - `cargo test -p lx --bin lx`：777 passed。
 - 干净 `LX_CACHE_ROOT` 下 `cargo test -p lx --test linc -- --test-threads=4`：19 passed。
-- `cargo test -p lx --test http2 http2_multiplex_and_reuse_over_tls -- --exact`：通过（重复 2 次）。
+- `cargo test -p lx --test http2 http2_multiplex_and_reuse_over_tls -- --exact`：单跑通过；4 路并行重复 8 轮（32 次）全部通过，最慢 5.13s，不再出现 30s+ 等待。
+- `cargo test -p lx --test net_udp_unix unix_credentials_example_runs`：通过。
 - `cargo fmt --all --check` 通过。
 
 ## 后续可复用清单
 
 - DSL 生成 AST 的占位 span 必须**只依赖源码位置/结构**，不能依赖全程序展开顺序的全局计数器；否则任何按 span 做键的缓存（sema 前端单元缓存、DSL 命名归一表）都会跨入口/跨 core 子集串位。
-- 并发等待注册「先检查条件、后注册 fd 等待」必须在保护条件的同一把锁内完成，或者在注册后重新校验条件；否则状态变更方在窗口内发出的 wake 会丢失。
+- 并发等待注册「先检查条件、后注册 fd 等待」必须在保护条件的同一把锁内完成，或者在注册后重新校验条件；否则状态变更方在窗口内发出的 wake 会丢失。同时要检查 **`w == NULL` 的阻塞式路径**：`spawn` 任务体是阻塞 poll，没有 waker 可注册，共享 fd 上必须「复查状态 + 有界 poll」双保险，不能无限睡在同一 fd。
+- 不要把 `lx_fdw_register` 挪进业务锁（如 `lx_h2_mtx`）里：fdw 锁与业务锁交叉会死锁，所有用例挂死。
 - 给缓存键加偏移前先确认缓存值里的 span 是否已有 path+local 重映射；不要用让所有缓存失效的键字段去掩盖真正的 span 生成问题。
 - 排查跨平台 C 编译失败时，按 `_APPLE__` / `_WIN32` / `__linux__` 扫描全文件，而不只看首次报错附近的函数段。
