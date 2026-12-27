@@ -59,7 +59,7 @@ pub fn config_path(root: str): str {
     if root.len() == 0 || root == "." {
         return CONFIG_REL_PATH
     }
-    if root.ends_with("/") {
+    if root.ends_with("/") || root.ends_with("\\") {
         return root + CONFIG_REL_PATH
     }
     return root + "/" + CONFIG_REL_PATH

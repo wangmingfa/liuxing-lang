@@ -165,20 +165,28 @@ impl Workspace {
 }
 
 pub fn short_name(path: str): str {
-    match path.rsplit_once("/") {
-        Some(pair) => { return pair.1 }
-        None => { return path }
+    let mut i = path.len()
+    while i > 0usize {
+        i = i - 1usize
+        let c = path[i]
+        if c == 47u8 || c == 92u8 {
+            return path[i + 1usize..]
+        }
     }
+    return path
 }
 
 pub fn parent_dir(path: str): str {
-    match path.rsplit_once("/") {
-        Some(pair) => {
-            if pair.0.len() == 0 {
-                return "/"
+    let mut i = path.len()
+    while i > 0usize {
+        i = i - 1usize
+        let c = path[i]
+        if c == 47u8 || c == 92u8 {
+            if i == 0usize {
+                return path[..1]
             }
-            return pair.0
-        },
-        None => { return "." },
+            return path[..i]
+        }
     }
+    return "."
 }
