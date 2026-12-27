@@ -2431,3 +2431,12 @@ PROGRESS 293 引入 `glyph_scaled_cache` 时键只有（码点, 目标字号桶�
 - **迁移（`packages/linc/view.lx`）**：51 处 `Widget::*` + 39 处 `Style::*` 全部改写为 `ui` 模板（`single(ui`...`)` 返回单根 / `ui` 片段 spread 作为子节点）；移除 `Style` 导入，仅保留 `boxed`/`canvas`/`container`/`icon`/`single` 等标签函数导入；`grep -E 'Widget::|Style::' packages/linc/view.lx` 仅剩注释。
 - **语义保持验证**：端到端渲染 default/palette/light 三场景与迁移前 PNG 逐像素对比仅 324–348 像素差异，包围盒均为底部状态栏右侧 git 分支/时间戳区 `(560,381)-(639,392)`（非布局回归）；临时导出 widget 树指纹迁移前后完全一致（diff=0）。
 - **示例与回归**：`packages/lxui/examples/dsl/main.lx` 增加 `<container direction="row" ...>`（含 `bg`/`rounded`/`p`/`pl`/`gap`/`overflow_hidden`/`absolute`/`left`/`top`/`offset_x`/`offset_y`/`mono`/`font_semibold` + `<boxed>` + `<icon text_color>`）、`<container style="${custom}">` 逃生舱与 `<canvas on_paint>`，新增 4 行输出（`dsl style dir=row ...` / `dsl style boxed ...` / `dsl style_escape ...` / `dsl canvas on_paint=true w=true`）；`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步断言。
+
+### 7.192 `style` 逃生舱覆盖全部 86 个 DSL 标签
+
+§7.191 之后 `style` 只有 11 个通用样式标签支持，其余 75 个构造器标签（`button`/`text-input`/`list`/`dialog` 等）没有 `style` 形参，且 `<canvas>`/`<painter>` 算出的 `style_attrs` 未写回。本小节补齐并修复：
+
+- **全部标签支持 `style`**：`dsl.lx` 新增 `select_style(style?: Style): Style`（未传回落 `Style::default()`）与 `with_style(w: Widget, style?: Style): Widget`（传了覆盖 `widget.style`，未传保持构造器默认）；75 个构造器标签全部补 `style?: Style` 形参。`radio`/`switch`/`image`/`custom` 直接把 `select_style(style = style)` 作为构造器样式实参；其余经 `with_style(w = Widget::xxx(...), style = style)`。至此 86 个标签（`span`/`single` 除外）全部支持 `style`。
+- **语义**：通用样式标签（`container`/`row`/`column`/`stack`/`boxed`/`scroll`/`rich-spans`/`text`/`icon`/`canvas`/`painter`）沿用 §7.191——`style` 作为基底，其余标签属性逐项叠加；构造器标签（`button`/`text-input`/`radio` 等）——`style` 直接覆盖构造器的默认样式（如 `button` 默认 `w_fill/rounded(6)/h(32)`），未传时完全保持默认。需要保留构造器默认尺寸时在自定义 `Style` 里显式写回即可。
+- **`<canvas>`/`<painter>` 修复**：此前函数内 `let st = style_attrs(...)` 未用到，`bg`/`rounded`/`style` 等属性被静默丢弃；现改为基底 `Style::default().w(w).h(h)`（保留默认尺寸）并通过 `Widget { style: st, ..Widget::canvas(w, h) }` 写回，通用样式属性与 `style` 均生效。
+- **示例与回归**：`packages/lxui/examples/dsl/main.lx` 新增 `<button>`/`<text-input>`/`<radio>` 带 `style` 覆盖（输出 `dsl style_tags button=true/true input=true radio=true`），`<canvas>` 增加 `bg`/`rounded` 断言（输出 `dsl canvas on_paint=true w=true bg=true rad=3`）；`crates/lx/tests/lxui.rs::dsl_demo_declarative_tags_bindings_and_layouts` 同步断言。
