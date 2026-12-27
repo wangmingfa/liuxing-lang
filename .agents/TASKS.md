@@ -15,9 +15,6 @@
 
 | 任务 | owner | 分支 | 开始 | 涉及文件 |
 | --- | --- | --- | --- | --- |
-| 新增 `docs/design/流星语言错误路径设计-v2.md`（`T raise E` 错误模型设计稿，P0）：12-26 作者拍板方案 B（`raise` 效应 + 内部降级 `Result` ABI）、就地处理只用 `or {}`、E 为任意普通类型（不做 Error 顶类型/隐式 From/错误并集）、隐式自动上抛（`?` 只留 `T?`）、`raise?` 多态一期同做、语法 `T raise E`/`raise expr`；设计稿 13 节覆盖现状基线（542 个 Result 函数、905 行 `return Result::…`、1597 行尾 Ok/Err、0 处 `raise` 标识符冲突、编译器落点 ast/parser/sema/lower/codegen）、效应 `Eff{Pure,Raise(E),Poly(α)}` 与自动上抛、`or` 双基底先错误后 `T?` 消歧与 `fallible or None` 提升、`raise?` 单效应变量合一与实例化（Pure→T / Raise(E)→内部 Result，mangle/ABI 不变；with_timeout/race v1 内层不抛）、defer/errdefer 清理报告、W0121/W0122/W0130/W0131、硬切迁移规则表、阶段 P0–P6、决策 D1–D12、诊断码 LX0350–LX0358、验收 12 条；关闭 TASKS 待决项 Result→raise；P0 无代码改动，`lx check` 该 md 块、AIGC 与 diff 检查通过；同步 PROGRESS 311 | wangmingfa | `docs/result-raise-design` | 12-26 | `6934730c` |
-| 窗口默认居中显示：`lxpf_window_create`（macOS）新增 `lxpf_center_window`，按屏幕 `visibleFrame` 把窗口 frame 居中（避开菜单栏/Dock，超大窗口贴左上角），lxui/Linc 默认居中；同步 lxpf/linc README、`window.lx` 注释、PROGRESS 267 | wangmingfa | `feat/window-center` | 12-25 | `4102014` |
-| Linc 点 Dock 图标立即回到前台（真正根因）：`lxpf` 事件循环把 `NSEventTypeAppKitDefined`(13)/`NSEventTypeSystemDefined`(14) 交回 `[NSApp sendEvent:]`，修复 `NSApp isActive`/keyWindow/mainWindow 不更新导致窗口等约 1 秒 reopen 才置前；调试日志改 opt-in `LXPF_DEBUG_LOG`；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v2.md` 与索引、PROGRESS 266 | wangmingfa | `fix/linc-dock-event-forward` | 12-25 | `a4bdb3b` |
 
 
 
@@ -46,14 +43,25 @@
 | P2 | Windows `lxpf_window_e2e_presents_lxui_frame` 失败（platform ffi） | 中 | `packages/lxpf/ffi/platform.c` | 12-27 用户明确 platform ffi 先不用管；暂缓，待后续 Win32 平台层实机处理 |
 | P2 | macOS-latest `linc_m7_terminal_cli_runs_pty_shell` 300s 超时观察：高负载下慢/等待，尚未复现根因 | 小 | `crates/lx/tests/linc.rs`、`packages/linc` | 12-27 记录；验收：本地/CI 无超时，若复现再定位是否是等待循环没有退出 |
 | P3 | 网络剩余缺口（L2 async socket、取消联动与 `quiesce`、异步 DNS resolver、`AsyncTcpListener`、`core::http_async`、事件驱动 poller、TLS 客户端/服务端与 mTLS 阶段 1、HTTP/2 多路复用与连接池、HTTP/1.1 keep-alive 与连接池、socket 选项、UDP `UdpSocket`/`AsyncUdpSocket`、Unix domain socket `UnixStream`/`UnixListener`/`AsyncUnixStream`/`AsyncUnixListener`、Unix `SOCK_DGRAM` `UnixDatagram`/`AsyncUnixDatagram`、TLS over Unix socket、HTTP over Unix socket 与 HTTP/2 over Unix socket、Unix 抽象命名空间（Linux `@name`）、Unix socket 凭据（`peer_credentials` + Linux 同步/异步 `SCM_CREDENTIALS`）均已落地，见已完成）：Windows AF_UNIX | 中 | `core/net.lx`、`core/http_async.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md`、`docs/design/流星语言TLS服务端与mTLS设计-v1.md`、`docs/design/流星语言网络UDP与UnixSocket设计-v1.md`、`docs/design/流星语言UDP组播广播设计-v1.md` | 12-21 TLS 服务端/mTLS 阶段 1、阶段 2a（ALPN/对端信息）、HTTPS 服务端阶段 2b（`core::http_server`）、UDP 组播/广播与 Unix 抽象命名空间已归档；验收沿用设计 v2 §6.2/§6.3、TLS 设计 v1 与 UDP/Unix 设计 v1 剩余边界 |
-| P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
+| P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；git 依赖已于 12-18 落地（前提已满足），仍维持远期 P3（最低）不主动排期；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 标准库正则/压缩/哈希/CSV：以 `packages/` 独立包提供，不进 `core/` | 大 | `packages/`（新包）、`packages/linc/search.lx` | 12-24 标准库盘点新增；对照 Go `regexp`/`compress`/`crypto`/`encoding/csv`，`linc/search.lx` 已有正则实用子集可提炼；建议拆成多轮独立任务，设计先行 |
+| P1 | 复合表达式 `or` 的局部错误路由：含 `raise` 的子表达式组成二元/嵌套运算后整体接 `or`（如 `(f(3) + f(4)) or { ... }`）目前 sema 放行但 codegen 失败，需支持局部路由或先给明确 sema 诊断 | 中 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`tests/core/raise_or.lx`、`crates/lx/tests/raise_codegen.rs`、`docs/design/流星语言错误路径设计-v2.md` | 12-27 对账补登：错误路径 v2 设计稿 §13「P2/P3 已知缺口」与 PROGRESS 313/314 写「复合 `or` 操作数局部路由留待 P4–P6」，但 P4–P6 漏收未销账；实测 `(f(3) + f(4)) or { ... }`（`f: i64 raise str`）报 `LX0250`（`?` 只能用于…）+ `LX0251`（嵌套模式目标不是枚举）。验收：复合 `or` 内 raise 正确进兜底块 `e` 且左右各只求值一次；暂不支持的形式在 sema 给专用诊断而非 LX0250/LX0251；补回归并销设计稿 §13 条目 |
+| P2 | Windows 子进程支持：`spawn_process` / `spawn_process_or_panic` / `proc_wait` / `proc_output` / `proc_kill` 在 Windows 实现 `CreateProcess` + 管道 stdout 捕获与退出码/kill/防僵尸回收 | 大 | `crates/lx/src/codegen.rs`、`crates/lx/tests/proc.rs` | 12-27 对账补登：`codegen.rs` 子进程运行库 Windows 分支目前直接返回错误码 9「`spawn_process: 此平台暂不支持子进程（v1 仅 POSIX）`」，PROGRESS 已知限制 31 记「Windows 的 `CreateProcess` 留待后续」。注意与 `lxpf` Win32 GUI（已有暂缓行）及 ConPTY 终端（PTY 伪终端）是不同层，互不覆盖；认领需有 Windows 实机或靠 GitHub CI Windows job 验证。验收：Windows 上 stdout 捕获、正常/非零退出码、`proc_kill`、未 wait 离开作用域回收均无僵尸/泄漏，POSIX 用例不回归 |
+| P3 | 泛型 `async fn` 与泛型 impl 的 `async` 方法：解除 `LX0301` 对函数/方法自身泛型参数与泛型 impl 目标 async 方法的限制 | 大 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/tutorial/19.concurrency.md`、`docs/design/SPEC-CORE.md` | 12-27 对账补登：`sema.rs`（约 2948/5584 行）对泛型 `async fn` 报 `LX0301`「暂未实现（§16 v0）」，SPEC v0.92/错误码表与教程 19「LX0301 收窄」均有记载。async 状态机与泛型单态化均已落地，认领前先查 `gen_async_poll_key` 对泛型实例的 mangle/env 布局假设。顺手修正教程 19 已过时的「非泛型 trait impl async 报 LX0301」表述（教程 12 与实际实现均已支持非泛型 trait impl async）。验收：泛型 async 单态化、`.await` 真挂起、跨挂起点 GC 根与状态机缓存键正确 |
+| P2 | 时间与数学延后标量方法补齐：浮点 `tan`/`asin`/`acos`/`atan`/`atan2`/`log2`/`log10`/`is_finite`/`is_infinite` 与整数 `trailing_zeros`/`rotate_left`/`rotate_right` | 小 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/tutorial/04.scalars.md`、`tests/core/math_methods.lx` | 12-27 对账补登：上一轮「标准库时间与数学」D2 拍板浮点 P1 只做 7 个、其余「后续按需补」，整数 `trailing_zeros`/`rotate_*` 列在设计稿 §2 延后项，主任务归档后未回写候选。实现沿用 P1 全内联 lowering（f32 走 `*f`、复用 `-lm`、`is_finite`/`is_infinite` 用 `isfinite`/`isinf`、rotate 用无符号移位或 OR 并注意掩码），不新增运行库 helper。验收：NaN/±inf/±0/位宽倍数移位等边界测试、SPEC-CORE 升版、`22.reference.md` 与教程 `--verify-output` 全过 |
+| P3 | `DateTime` 与 `Duration` 线性时间轴运算：`DateTime + Duration` / `DateTime - Duration` 与两时刻差值（UTC 固定时长加减，不含日历月/时区规则） | 中 | `core/time.lx`、`tests/core/time_core.lx`、`docs/tutorial/18.runtime.md` | 12-27 对账补登：时间数学设计稿 §2/§5 写「`DateTime + Duration` 留后续」，而 D1 拍板本地时区/夏令时/tzdb 不做。认领时只按 UTC 线性时间轴（经 `to_unix_sec`/纳秒与 `checked_*`）做固定时长加减，禁止把「加一个月/本地日历日」混进来；结果越界沿用 `utc_iso` 时间域（秒 `-62167219200..=253402300799`）确定性 panic。验收：跨 epoch 0/负秒/纳秒进位与上下限测试、`Duration` 溢出文案一致、时间核心测试与文档 `--verify-output` 通过 |
+| P3 | 错误路径 v2 后续增量（组合子与二期透传）：先拆小块做 `Iter` 组合子抛错闭包（`flat_map` 等）与纯回调→具体 `raise E` 适配闭包；二期项（`with_timeout`/`race` 内层抛错、`raise?` 局部变量/字段/别名位置 `LX0354` 扩展）需先拍板再动 | 大 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`crates/lx/tests/raise_polymorphism.rs`、`docs/design/流星语言错误路径设计-v2.md` | 12-27 对账补登：PROGRESS 319 末尾「剩余」与设计稿 §13 P4 记「`flat_map`（惰性 Iter 版）、`with_timeout`/`race` 与 async Future 显式错误位留待后续」。注意 `async fn raise E` 与 `.await` 上抛已在 PROGRESS 314 补做，§13 那句的 async Future 部分已过时，认领时同步销正设计稿。`with_timeout`/`race` 内层抛错属 D8 拍板留二期的错误并集方向，不要当 v1 缺陷直接改；认领必须切出单一小边界（推荐先只做 `Iter` 组合子抛错闭包） |
+| P3 | GC 记忆集细化：从老对象粒度收窄到卡页/槽位，降低老对象内写大数组时 minor 扫描整个 payload 的成本（移动/并发 GC 仅作远期方向记录） | 大 | `crates/lx/src/codegen.rs`、`docs/design/流星语言GC演进设计-v1.md` | 12-27 对账补登：原 12-24 看板行「GC 分代后续」把 minor O(N) 与记忆集卡页/槽位细化写在一行，minor O(新生代) 阶段 4 归档时整行删除，把卡页细化这半条带丢；GC 演进设计阶段 4「边界与限制」明确「记忆集仍按老对象粒度登记，后续细化不在本阶段」。移动/压缩（PROGRESS 下一步 C11.6）与并发标记/清扫（DESIGN §22.3）同属未做的可选性能向，不捆绑进本行，要做另出设计稿。验收：卡页标记与写屏障正确性、`gc_generational`/`gc_liveness`/`gc_safepoint` 全绿、写入密集型 churn 基准改善且无误收 |
+| P3 | socket 选项可配补齐：语言层暴露 `SO_REUSEADDR` / `SO_REUSEPORT` 配置（当前仅监听路径 C 侧硬编码 `setsockopt(SO_REUSEADDR, 1)`，用户无法配置） | 小 | `core/net.lx`、`crates/lx/src/codegen.rs`、`docs/design/流星语言系统接口分层设计-v2.md` | 12-27 对账补登：UDP/UnixSocket 设计 v1「明确不做（留待后续）」写 `SO_REUSEADDR`/`SO_REUSEPORT` 可配仍留后续，但「网络剩余缺口」行任务列只写了 Windows AF_UNIX 未体现本条。Windows 无 `SO_REUSEPORT` 需定不支持错误/降级口径。验收：bind 前设置生效（调用时机非法有明确行为）、跨平台测试不依赖特权端口、系统接口设计 v2 与教程同步 |
+| P3 | `RawBuf<T>::split_at_mut` 补齐：无托管数据块按中点拆成两个不重叠 `&mut [T]` 借用（顺带核对切片是否需要同名方法） | 小 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`tests/core/rawbuf.lx`、`docs/tutorial/17.resources.md` | 12-27 对账补登：PROGRESS RawBuf 条「已知边界」明确写 `split_at_mut` 未实现（当前 sema/codegen 无此方法，切片上亦未见同名方法；若顺带补切片可同边界一起做，否则只做 RawBuf）。借用期原 `RawBuf` 禁扩容/移动，两个可变切片借用区间互斥须过借用检查。验收：两半内容/地址不重叠、借用期扩容/移走报错、RawBuf 与 FFI 回归全绿 |
+| P3 | 闭包捕获的逃逸分析确定性析构（消除 `W0111` 根因）：仅当捕获环境确认不逃逸出当前生命周期时在作用域退出执行 `drop`，而非一律提升托管堆只回收存储 | 大 | `crates/lx/src/sema.rs`、`crates/lx/src/codegen.rs`、`docs/tutorial/18.runtime.md`、`docs/design/SPEC-CORE.md` | 12-27 对账补登：PROGRESS 已知限制 26 写「按逃逸分析在捕获单元上析构排在后续」，现 `sema.rs` 对一切捕获提升托管堆单元并报 `W0111`。涉嵌套闭包捕获与 GC 根生命周期，认领前先出小设计稿钉死逃逸判据，宁可保守漏析构也不能提前析构。验收：不逃逸捕获在作用域退出精确析构一次、逃逸捕获仍安全由 GC 托管、既有 `W0111`/drop 测试按新口径更新 |
 
 > 12-24 拍板：FFI v1 剩余边界不主动排期（§3 已拍板不放开；§1 均为缺 ABI/生命周期契约的缺口，有适配层绕行，按具体绑定需求再出设计稿），从待认领池移除；清单保留在 `docs/design/流星语言FFI剩余边界-v1.md`。
 > 12-24 拍板：DSL `Fn`/`Type::new` 目标属性 spread 不做（语言层无字段反射，展开期无法校验 `base` 字段；设计稿 §11.1 已记为设计边界），从待认领池移除。
+> 12-27 对账确认维持设计稿「明确不做/非目标」，不进待认领（重启需先拍板）：本地时区/夏令时/tzdb 与格式化本地化（时间数学设计 D1）、Unicode 完整大小写折叠（`ß`→`SS`）与 NFC/NFD 归一化、Unicode 通用类别、字素簇进 `core/str`（Unicode 字符串设计 v1 §9 P3/§10 划为不做或留 v2）、STARTTLS（TLS 服务端设计 v1 非目标）、FFI `Map`/`Set` 映射与 C 返回切片（FFI 剩余边界 §3 已拍板不放开）。
 > 12-24 标准库广度盘点（对照 Rust/Go/MoonBit 标准库，逐模块核 `core/*.lx` 与 `sema.rs` 内建表）：新增 11 条到待认领池，按本表优先级口径（P0 专留给正确性缺陷 / CI 红 / 悬垂指针）定级 P1/P2/P3；注意 `packages/core` 不存在，标准库实际在根 `core/`（15 个 `.lx` 约 1 万行，编译期 `include_str!` 内嵌）。
-> 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号已完成，unit 文案仍在 P2（原文保留）。
+> 表中 xiaobai 12-12 提的三条：`async fn main`、`lx run` 吞信号、unit 文案**均已完成**（12-27 对账核实 unit 文案：`sema.rs` 有专门注释与单测确保「期望 `()`，实际 `()`」自相矛盾诊断不再出现），此前注释误写「仍在 P2」，现更正销账。
 > 其余候选来自 README「已知限制」逐条核对、本会话 `iter_mut` 的遗留（闭包 `&mut` 形参、逃逸收紧）、以及 CI/工具链现状。
 > 12-13「距离完整语言还差什么」盘点：新增 9 条（P1 文件 I/O；P2 trait/整数/教程 match 措辞；P3 标准库广度/FFI/包管理/GC/async drop），备注标「全局差距盘点新增」；已在表的候选（如 P0 `&mut` 逃逸、Unicode、类型转换表）不重复登记。
 > 12-13 同日把「标准库广度」1 条拆成 8 条：P2 argv/env/随机数/墙钟时间（可直接落地），P3 JSON/网络/子进程/系统接口分层设计稿（设计先行）。拆分后本盘点净增 16 条；文件 I/O 最小集仍在上面 P1，不因拆分重复。
@@ -71,17 +79,15 @@
   另给 `sort_by_cmp` 已是现状的折中）。
 - `Set` 是否要从内置迁到 `core/set.lx` 自写（现在全靠代码生成的特殊处理）。
 - `Map::get(k) -> Option<V>` 要不要做：按值给要求 `V: Copy`，否则得给 `Option<&V>`（借用进 `Option` 又是一整套规则）。
-- Unicode 排进 v1 还是 v1.5：影响 `str` 下标、`char` 宽度、`split` 语义，定了才好排 P3 那条；也决定 `char`/`u8` 互转与 `chars()` 返回口径怎么收。
 - ~~错误处理要不要从 `Result` 路线扩到「具名错误类型 + 效应标注」~~ **2026-12-26 已拍板：走方案 B（`T raise E` + `raise`/`or {}` + 隐式自动上抛 + `raise?` 多态一期做），`Result` 表面硬切退役**；设计稿 `docs/design/流星语言错误路径设计-v2.md`（§11 D1–D12 决策记录、§10.3 阶段 P0–P6）；实施按设计稿推进（本条目即关闭，P1 起才动 `sema.rs` 类型表示）。
 - `pub(open)`/默认 sealed 的 trait 可见性要不要引入：MoonBit 用 `pub(open) trait Backend` 显式
   表达「欢迎第三方实现」、内部 trait 默认封闭，对框架类库是刚需；但 lx 当前 trait 一律可实现，
-  收紧是破坏性变更（存量 `impl` 会报错）。与上面 `pub(all)`（已登记 P2）合起来才是完整的
-  可见性体系，建议一并拍板再动。
-- **lxui 复刻的口径与前置条件**（`docs/design/流星语言lxui设计-v1.md` §9 P1–P14）：要作者先拍四条——
-  ①「百分百」取 A（API / 语义等价）还是同时追 B（视觉等价）/ C（内存与帧耗时指标等价）；②文本栈走
-  FFI 绑系统 shaping 还是 lx 自研（直接决定 B 档能不能达）；③widget 表示用封闭 `enum Widget` 还是先修
-  `LX0246` 走 trait + 泛型；④几何是全 `f64` 还是先补 `f32` 与无托管数据块。**未定之前不要动 `parser.rs`
-  的模板词法，也不要开 FFI 阶段 0 的构建配置改动**（会撞 `main.rs` 五处写死的 cc / link flag）。
+  收紧是破坏性变更（存量 `impl` 会报错）。`pub(all)` 已落地（12-27 对账注），本条只剩 `pub(open)`/默认 sealed 本身待拍板。
+- 三个 SPEC 标为「设计草案 / 当前未实现」的语法糖与推断便利要不要做（均有等价现有写法、不阻塞主线，12-27 对账补登待拍板）：
+  ① `fn(a: i32): i32 { ... }` 匿名函数表达式（实测报 `LX1009`，现等价写法是 `(a: i32): i32 => ...` 闭包，SPEC §6.1 标 `no-run` 草案）；
+  ② `Vec::new()` 无类型标注的局部类型推断（实测报 `LX0252`，SPEC §11 注明当前需 `let v: Vec<i32>`；lxui P10 选 A 时亦确认不依赖它）；
+  ③ `Set`/`Map` 集合初始化字面量（lxui P10 备注「集合初始化字面量待做」，现走位置式构造，V 借鉴盘点曾列 P2 后看板丢行）。
+  拍板「不做」的移入上方非目标注释块，拍板「做」的拆进待认领池。
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
