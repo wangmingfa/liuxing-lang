@@ -44,7 +44,14 @@ fn take_some(): i32? {
     Some(t.id)
 }
 
+fn take_tuple_field() {
+    let pair = (10, Token { id: 4 })
+    let t = pair.1
+    println("tuple got " + to_string(t.id))
+}
+
 fn main() {
+    take_tuple_field()
     take_ok() or { let m = e; println("err " + m) }
     println("ok")
     let none_v_50: i32? = take_err() or { println("err " + to_string(e.id)); let none_v_50: i32? = None; none_v_50 }

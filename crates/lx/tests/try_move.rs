@@ -29,6 +29,6 @@ fn try_moves_source_without_double_drop() {
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    let want = "got 1\ndrop 1\nok\nerr 2\ndrop 2\ngot 3\ndrop 3\n3\n";
+    let want = "tuple got 4\ndrop 4\ngot 1\ndrop 1\nok\nerr 2\ndrop 2\ngot 3\ndrop 3\n3\n";
     assert_eq!(stdout, want, "stderr:\n{stderr}");
 }

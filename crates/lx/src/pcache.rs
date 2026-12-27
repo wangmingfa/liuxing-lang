@@ -286,7 +286,7 @@ impl Session {
         let raw = self.parse_raw(diags);
         let p = crate::ast::lower_struct_methods(raw);
         let p = crate::ast::normalize_lifecycle_methods(p);
-        let p = crate::dsl::expand_with_cfg(p, diags, cfg);
+        let p = crate::dsl::expand_with_cfg_map(p, diags, cfg, &self.sm);
         crate::derive::expand(p, diags)
     }
 
