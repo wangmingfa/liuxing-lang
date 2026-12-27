@@ -1,0 +1,190 @@
+// 标准库数值扩展（P1）回归：浮点 round/trunc/is_nan/sin/cos/log/exp，
+// 整数 checked_*/wrapping_*/div_ceil/位计数，以及 str 任意进制解析。
+fn main() {
+    // ---- 浮点：round 半值远离零，trunc 向零 ----
+    let p: f64 = 2.5
+    let n: f64 = -2.9
+    println(p.round())
+    println(n.round())
+    println(p.trunc())
+    println(n.trunc())
+    let p32: f32 = 2.5
+    let n32: f32 = -2.9
+    println(p32.round())
+    println(n32.round())
+    println(p32.trunc())
+    println(n32.trunc())
+
+    // is_nan：0/0 得 NaN；正常值与正无穷不是
+    let zero: f64 = 0.0
+    println((zero / zero).is_nan())
+    println((1.0 / zero).is_nan())
+    println(zero.is_nan())
+    let z32: f32 = 0.0
+    println((z32 / z32).is_nan())
+
+    // sin/cos/log/exp：基本值与特殊值
+    println(zero.sin())
+    println(zero.cos())
+    println(zero.exp())
+    let one: f64 = 1.0
+    println(one.log())
+    println((-one).log().is_nan())
+    let half_pi: f64 = 1.5707963267948966
+    println((half_pi.sin() - 1.0).abs() < 1e-12)
+    println(one.exp() > 2.7)
+    let zero32: f32 = 0.0
+    let one32: f32 = 1.0
+    println(zero32.sin() == 0.0f32)
+    println(zero32.cos() == 1.0f32)
+    println(one32.log() == 0.0f32)
+    println(zero32.exp() == 1.0f32)
+
+    // ---- 整数：i8 / u8 边界 ----
+    let imax: i8 = 127
+    let imin: i8 = -128
+    println(imax.checked_add(1).is_none())
+    println(imax.checked_add(0).unwrap_or(0))
+    println(imin.checked_sub(1).is_none())
+    println(imin.checked_neg().is_none())
+    println(imin.checked_div(-1).is_none())
+    println(imin.checked_rem(-1).is_none())
+    println(imax.checked_mul(2).is_none())
+    println(imax.checked_div(0).is_none())
+    println(10i8.checked_div(3).unwrap_or(0))
+    println(10i8.checked_rem(3).unwrap_or(0))
+    println(imax.wrapping_add(1))
+    println(imin.wrapping_sub(1))
+    println(imax.wrapping_mul(2))
+    println(imin.wrapping_neg())
+    println(imax.checked_shl(0).unwrap_or(0))
+    println(1i8.checked_shl(7).unwrap_or(0))
+    println(1i8.checked_shl(8).is_none())
+    println((-8i8).checked_shr(1).unwrap_or(0))
+    println((-8i8).checked_shr(8).is_none())
+    println(1i8.wrapping_shl(7))
+    println(1i8.wrapping_shl(8))
+    println(1i8.wrapping_shl(15))
+    println((-8i8).wrapping_shr(1))
+    println((-8i8).wrapping_shr(9))
+
+    let umax: u8 = 255
+    println(umax.checked_add(1).is_none())
+    println(0u8.checked_sub(1).is_none())
+    println(umax.checked_mul(2).is_none())
+    println(umax.wrapping_add(1))
+    println(0u8.wrapping_sub(1))
+    println(16u8.wrapping_mul(16))
+    println(1u8.wrapping_shl(7))
+    println(1u8.wrapping_shl(8))
+    println(128u8.wrapping_shr(7))
+
+    // ---- i16 / u16 / i32 / u32 ----
+    let u16max: u16 = 65535
+    println(u16max.checked_mul(2).is_none())
+    println(u16max.wrapping_mul(2))
+    println((32767i16).checked_add(1).is_none())
+    println((32767i16).wrapping_add(1))
+    let i16min: i16 = -32768
+    println(i16min.checked_mul(-1).is_none())
+    println(i16min.wrapping_mul(-1))
+
+    let i32max: i32 = 2147483647
+    println(i32max.checked_add(1).is_none())
+    println(i32max.wrapping_add(1))
+    let u32max: u32 = 4294967295
+    println(u32max.checked_add(1).is_none())
+    println(u32max.wrapping_add(1))
+    let i32min: i32 = -2147483647 - 1
+    println(i32min.checked_div(-1).is_none())
+    println(i32min.wrapping_mul(-1))
+
+    // ---- i64 / u64 / isize / usize ----
+    let i64max: i64 = 9223372036854775807
+    let i64min: i64 = -9223372036854775807i64 - 1
+    println(i64max.checked_add(1).is_none())
+    println(i64max.wrapping_add(1))
+    println(i64min.checked_neg().is_none())
+    println(i64min.checked_div(-1).is_none())
+    println(i64min.checked_rem(-1).is_none())
+    println(i64min.wrapping_neg())
+    println(i64max.checked_mul(2).is_none())
+    println(3037000500i64.checked_mul(3037000500).is_none())
+    let u64max: u64 = 18446744073709551615
+    println(u64max.checked_add(1).is_none())
+    println(u64max.wrapping_add(1))
+    println(u64max.checked_mul(2).is_none())
+    let isz: isize = 9223372036854775807
+    println(isz.checked_add(1).is_none())
+    println(isz.wrapping_add(1))
+    let usz: usize = 18446744073709551615
+    println(usz.wrapping_add(1))
+
+    // ---- div_ceil：四象限符号 + 零除数/溢出 panic ----
+    println(7_i32.div_ceil(2))
+    println((-7_i32).div_ceil(2))
+    println(7_i32.div_ceil(-2))
+    println((-7_i32).div_ceil(-2))
+    println(6_i32.div_ceil(2))
+    println((-6_i32).div_ceil(2))
+    println(7_u32.div_ceil(2))
+    println(255u8.div_ceil(2))
+    println(5_i32.div_ceil(0) catch (e) {
+        if e == "div_ceil: 除数为零" { -1 } else { -2 }
+    })
+    println(imin.div_ceil(-1) catch (e) {
+        if e == "div_ceil: 结果溢出" { -3 } else { -4 }
+    })
+    println(i64min.div_ceil(-1) catch (e) {
+        if e == "div_ceil: 结果溢出" { -5 } else { -6 }
+    })
+
+    // ---- 位计数 ----
+    println(0u8.count_ones())
+    println(255u8.count_ones())
+    println(0u32.count_ones())
+    println(u32max.count_ones())
+    println(u64max.count_ones())
+    println((-1i8).count_ones())
+    println((-1i64).count_ones())
+    println(0u8.leading_zeros())
+    println(1u8.leading_zeros())
+    println(128u8.leading_zeros())
+    println((-1i8).leading_zeros())
+    println(0u64.leading_zeros())
+    println(1u64.leading_zeros())
+    println(0i32.leading_zeros())
+    println(1i32.leading_zeros())
+
+    // ---- str 任意进制解析 ----
+    println("ff".to_i64_radix(16).unwrap_or(-1))
+    println("FF".to_i64_radix(16).unwrap_or(-1))
+    println("101".to_i64_radix(2).unwrap_or(-1))
+    println("-101".to_i64_radix(2).unwrap_or(0))
+    println("+7".to_i64_radix(8).unwrap_or(0))
+    println("zz".to_u64_radix(36).unwrap_or(0))
+    println("0".to_i64_radix(10).unwrap_or(-1))
+    println("9223372036854775807".to_i64_radix(10).unwrap_or(0))
+    println("-9223372036854775808".to_i64_radix(10).unwrap_or(0))
+    println("9223372036854775808".to_i64_radix(10).is_none())
+    println("-9223372036854775809".to_i64_radix(10).is_none())
+    println("9223372036854775808".to_u64_radix(10).unwrap_or(0))
+    println("18446744073709551615".to_u64_radix(10).unwrap_or(0))
+    println("18446744073709551616".to_u64_radix(10).is_none())
+    println("-1".to_u64_radix(10).is_none())
+    println("".to_i64_radix(10).is_none())
+    println("+".to_i64_radix(10).is_none())
+    println("-".to_i64_radix(10).is_none())
+    println("0x10".to_i64_radix(16).is_none())
+    println("1_0".to_i64_radix(10).is_none())
+    println(" 10".to_i64_radix(10).is_none())
+    println("10 ".to_i64_radix(10).is_none())
+    println("12".to_i64_radix(1).is_none())
+    println("12".to_i64_radix(37).is_none())
+    println("2".to_i64_radix(2).is_none())
+    println("z".to_i64_radix(35).is_none())
+    println("z".to_i64_radix(36).unwrap_or(0))
+    println("1".to_i64_radix(2).unwrap_or(0))
+    println("7fffffffffffffff".to_i64_radix(16).unwrap_or(0))
+    println("-8000000000000000".to_i64_radix(16).unwrap_or(0))
+}

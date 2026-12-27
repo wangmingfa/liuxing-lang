@@ -20,6 +20,20 @@ fn core_fold_byte(b: u8): u32 {
     return b
 }
 
+// 进制数字字节转数值：`0-9`→0-9、`a-z`→10-35、`A-Z`→10-35；其他字符得 -1
+fn core_radix_digit(c: u32): i32 {
+    if c >= 48 && c <= 57 {
+        return (c - 48) as i32
+    }
+    if c >= 97 && c <= 122 {
+        return (c - 87) as i32
+    }
+    if c >= 65 && c <= 90 {
+        return (c - 55) as i32
+    }
+    return -1
+}
+
 // 内建 `trim` 系列与 `split_whitespace` 的空白集：Unicode White_Space 的 25 个码点
 // （U+0009..=U+000D、U+0020、U+0085、U+00A0、U+1680、U+2000..=U+200A、U+2028、
 // U+2029、U+202F、U+205F、U+3000），压缩成 11 条判定
@@ -513,6 +527,87 @@ impl str {
             last = out.len()
         }
         return out
+    }
+
+    // 任意进制（2..=36）解析成 `i64?`：可选前导 `+`/`-`；整串必须消费完，
+    // 不接受空白、`0x` 前缀、下划线或空串；越界得 `None`（不做回绕）
+    fn to_i64_radix(&self, radix: u32): i64? {
+        if radix < 2 || radix > 36 {
+            return None
+        }
+        let n = self.len() as i64
+        if n == 0 {
+            return None
+        }
+        let mut i: i64 = 0
+        let mut neg: bool = false
+        if self[0] == b'+' {
+            i = 1
+        } else if self[0] == b'-' {
+            neg = true
+            i = 1
+        }
+        if i >= n {
+            return None
+        }
+        let base = radix as u64
+        let mut limit: u64 = 9223372036854775807
+        if neg {
+            limit = 9223372036854775808
+        }
+        let mut acc: u64 = 0
+        while i < n {
+            let dv = core_radix_digit(self[i] as u32)
+            if dv < 0 || dv >= radix as i32 {
+                return None
+            }
+            let d = dv as u64
+            // 溢出：acc * base + d > limit ⇔ acc > (limit - d) / base
+            if acc > (limit - d) / base {
+                return None
+            }
+            acc = acc * base + d
+            i = i + 1
+        }
+        if neg {
+            return Some((0u64 - acc) as i64)
+        }
+        return Some(acc as i64)
+    }
+
+    // 任意进制（2..=36）解析成 `u64?`：可选前导 `+`，不接受 `-`；
+    // 整串必须消费完；越界 `u64::MAX` 得 `None`
+    fn to_u64_radix(&self, radix: u32): u64? {
+        if radix < 2 || radix > 36 {
+            return None
+        }
+        let n = self.len() as i64
+        if n == 0 {
+            return None
+        }
+        let mut i: i64 = 0
+        if self[0] == b'+' {
+            i = 1
+        }
+        if i >= n {
+            return None
+        }
+        let base = radix as u64
+        let limit: u64 = 18446744073709551615
+        let mut acc: u64 = 0
+        while i < n {
+            let dv = core_radix_digit(self[i] as u32)
+            if dv < 0 || dv >= radix as i32 {
+                return None
+            }
+            let d = dv as u64
+            if acc > (limit - d) / base {
+                return None
+            }
+            acc = acc * base + d
+            i = i + 1
+        }
+        return Some(acc)
     }
 }
 

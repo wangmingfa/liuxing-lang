@@ -650,6 +650,126 @@ static BUILTIN_METHODS: &[BuiltinRow] = &[
         sig: "x.powf(y): f64",
         doc: "浮点幂。",
     },
+    BuiltinRow {
+        name: "round",
+        sig: "x.round(): T",
+        doc: "浮点就近取整，半值远离零（`f32` 走 `roundf`）。",
+    },
+    BuiltinRow {
+        name: "trunc",
+        sig: "x.trunc(): T",
+        doc: "浮点向零取整（`f32` 走 `truncf`）。",
+    },
+    BuiltinRow {
+        name: "is_nan",
+        sig: "x.is_nan(): bool",
+        doc: "浮点是否为 NaN（仅 `f32`/`f64`）。",
+    },
+    BuiltinRow {
+        name: "sin",
+        sig: "x.sin(): T",
+        doc: "正弦（弧度，libm）。",
+    },
+    BuiltinRow {
+        name: "cos",
+        sig: "x.cos(): T",
+        doc: "余弦（弧度，libm）。",
+    },
+    BuiltinRow {
+        name: "log",
+        sig: "x.log(): T",
+        doc: "自然对数（libm，负数得 NaN、0 得 -inf）。",
+    },
+    BuiltinRow {
+        name: "exp",
+        sig: "x.exp(): T",
+        doc: "e 的 x 次幂（libm）。",
+    },
+    BuiltinRow {
+        name: "checked_add",
+        sig: "x.checked_add(y): T?",
+        doc: "溢出检查加法；越界得 None。",
+    },
+    BuiltinRow {
+        name: "checked_sub",
+        sig: "x.checked_sub(y): T?",
+        doc: "溢出检查减法；越界得 None。",
+    },
+    BuiltinRow {
+        name: "checked_mul",
+        sig: "x.checked_mul(y): T?",
+        doc: "溢出检查乘法；越界得 None。",
+    },
+    BuiltinRow {
+        name: "checked_div",
+        sig: "x.checked_div(y): T?",
+        doc: "溢出检查除法；零除数或 `MIN / -1` 得 None。",
+    },
+    BuiltinRow {
+        name: "checked_rem",
+        sig: "x.checked_rem(y): T?",
+        doc: "溢出检查取余；零除数或 `MIN % -1` 得 None。",
+    },
+    BuiltinRow {
+        name: "checked_neg",
+        sig: "x.checked_neg(): T?",
+        doc: "溢出检查取负（仅有符号整数）；`MIN` 得 None。",
+    },
+    BuiltinRow {
+        name: "checked_shl",
+        sig: "x.checked_shl(n: u32): T?",
+        doc: "溢出检查左移；`n >= 位宽` 得 None。",
+    },
+    BuiltinRow {
+        name: "checked_shr",
+        sig: "x.checked_shr(n: u32): T?",
+        doc: "溢出检查右移；`n >= 位宽` 得 None。",
+    },
+    BuiltinRow {
+        name: "wrapping_add",
+        sig: "x.wrapping_add(y): T",
+        doc: "回绕加法（按位宽取模）。",
+    },
+    BuiltinRow {
+        name: "wrapping_sub",
+        sig: "x.wrapping_sub(y): T",
+        doc: "回绕减法（按位宽取模）。",
+    },
+    BuiltinRow {
+        name: "wrapping_mul",
+        sig: "x.wrapping_mul(y): T",
+        doc: "回绕乘法（按位宽取模）。",
+    },
+    BuiltinRow {
+        name: "wrapping_neg",
+        sig: "x.wrapping_neg(): T",
+        doc: "回绕取负（仅有符号整数；`MIN` 得 `MIN`）。",
+    },
+    BuiltinRow {
+        name: "wrapping_shl",
+        sig: "x.wrapping_shl(n: u32): T",
+        doc: "回绕左移；移位量按位宽减一取掩码。",
+    },
+    BuiltinRow {
+        name: "wrapping_shr",
+        sig: "x.wrapping_shr(n: u32): T",
+        doc: "回绕右移；移位量按位宽减一取掩码。",
+    },
+    BuiltinRow {
+        name: "div_ceil",
+        sig: "x.div_ceil(y): T",
+        doc: "向上取整除法；零除数或结果溢出 panic。",
+    },
+    BuiltinRow {
+        name: "count_ones",
+        sig: "x.count_ones(): u32",
+        doc: "二进制补码中 1 的个数。",
+    },
+    BuiltinRow {
+        name: "leading_zeros",
+        sig: "x.leading_zeros(): u32",
+        doc: "从最高位起的连续 0 个数；0 得位宽。",
+    },
 ];
 
 /// `lx reference [-o 路径] [--check]`

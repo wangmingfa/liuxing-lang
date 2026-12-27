@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.32（标准库数值扩展 P1：浮点新增 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp` 7 个方法；整数新增 `checked_add/sub/mul/div/rem/neg/shl/shr` 8 个 `checked_*`、`wrapping_add/sub/mul/neg/shl/shr` 6 个 `wrapping_*`、`div_ceil` 与 `count_ones`/`leading_zeros`（返回 `u32`）；`core/str.lx` 新增 `str` 方法 `to_i64_radix(radix: u32): i64?` 与 `to_u64_radix(radix: u32): u64?`；全部内建数值方法内联生成，不新增运行库 helper；SPEC §6.16/§6.17、教程 04/05 与 22.reference 同步）
+
 v1.31（落地 Unix socket 异步 `SCM_RIGHTS`：`AsyncUnixStream`/`AsyncUnixDatagram` 新增 async `send_with_fd`/`recv_with_fd`（datagram 另加 `send_to_with_fd`/`recv_from_with_fd`），复用 fd waiter poller 以非阻塞 `sendmsg`/`recvmsg` 传递单个 fd 与 `SCM_RIGHTS` 控制消息，接收端得到新 `core::file::File`；取消只注销 waiter，未发起写系统调用前不消费数据/fd；异步状态/TLS 守卫返回 `AsyncUnixStream: 已关闭`/`AsyncUnixStream: TLS 流不支持 send_with_fd`/`AsyncUnixStream: TLS 流不支持 recv_with_fd`/`AsyncUnixDatagram: 已关闭`/`AsyncUnixDatagram: 未 connect`，Windows 返回 `UnixSocket: 当前平台不支持`；新增内建 `net_async_unix_send_with_fd`/`net_async_unix_recv_with_fd`/`net_async_unix_dgram_send_with_fd`/`net_async_unix_dgram_send_to_with_fd`/`net_async_unix_dgram_recv_with_fd` 与固定布局结果结构；修复异步凭据与 `SCM_RIGHTS` `poll` 中 cmsg 控制缓冲区作用域 UB；异步 `SCM_RIGHTS` 从剩余边界移除，仅剩 Windows AF_UNIX；新增 `examples/async/async_unix_scm_rights.lx` 与集成测试 `net_udp_unix.rs::unix_scm_rights_async_roundtrip_and_errors`，教程 17.16.14/19.9、设计稿阶段 9、系统接口分层 v2 §6.3 与 22.reference 同步）
 
 v1.30（落地最小文件句柄 `core::file::File` 与 Unix socket 同步 `SCM_RIGHTS`：`File { open/create/read/write/close/is_closed/drop }` 无裸 fd 公开 API、`close` 幂等、关闭后读写返回 `File: 已关闭`；同步 `UnixStream`/`UnixDatagram` 新增 `send_with_fd`/`recv_with_fd`（datagram 另加 `send_to_with_fd`/`recv_from_with_fd`），POSIX `sendmsg`/`recvmsg` + `SCM_RIGHTS` 传递单个 fd，空数据/已关闭 fd/无 fd/截断/多 fd 返回固定错误并关闭多余 fd，TLS 流明确拒绝，Windows 返回 `UnixSocket: 当前平台不支持`；异步 `SCM_RIGHTS` 与 Windows AF_UNIX 为剩余边界；新增 `core/file.lx`、`tests/core/file_fd.lx`、`examples/std/unix_scm_rights.lx`、集成测试 `net_udp_unix.rs::unix_scm_rights_sync_roundtrip_and_errors`，教程 17.13.1/17.16.14、设计稿阶段 9、系统接口分层 v2 §6.3 与 22.reference 同步）
@@ -34,6 +36,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.32 | 标准库数值扩展 P1：浮点 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp`；整数 `checked_*`（8 个，失败返回 `None`）、`wrapping_*`（6 个，补码回绕、移位掩码）、`div_ceil`（零除数/结果溢出 panic）、`count_ones`/`leading_zeros`（`u32`）；`str.to_i64_radix`/`to_u64_radix`（`core/str.lx`，radix 2..=36、整串消费、越界 `None`） |
 | v1.31 | 落地 Unix socket 异步 `SCM_RIGHTS`：新增 `AsyncUnixStream`/`AsyncUnixDatagram` 的 async `send_with_fd`/`recv_with_fd`（datagram 另加 `send_to_with_fd`/`recv_from_with_fd`），复用 fd waiter poller，接收端返回新 `File`；新增 `net_async_unix_send_with_fd`/`net_async_unix_recv_with_fd`/`net_async_unix_dgram_send_with_fd`/`net_async_unix_dgram_send_to_with_fd`/`net_async_unix_dgram_recv_with_fd` 内建与固定布局结果结构；修复异步凭据与 `SCM_RIGHTS` `poll` 中 cmsg 控制缓冲区作用域 UB；新增 `examples/async/async_unix_scm_rights.lx` 与 `unix_scm_rights_async_roundtrip_and_errors`，教程 17.16.14/19.9、设计稿阶段 9、系统接口分层 v2 §6.3 与 22.reference 同步；剩余边界仅 Windows AF_UNIX |
 | v1.30 | 落地最小文件句柄 `core::file::File` 与 Unix socket 同步 `SCM_RIGHTS`：同步 `UnixStream`/`UnixDatagram` 新增 `send_with_fd`/`recv_with_fd`（datagram 另加 `send_to_with_fd`/`recv_from_with_fd`），接收端返回新 `File`；Windows 返回 `UnixSocket: 当前平台不支持`；新增 `core/file.lx`、`tests/core/file_fd.lx`、`examples/std/unix_scm_rights.lx`、教程 17.13.1/17.16.14 与 22.reference 同步；异步 `SCM_RIGHTS` 留后续 |
 | v1.22 | 落地 UDP 广播与组播选项：`core::net::UdpSocket`/`AsyncUdpSocket` 新增 `set_broadcast`、`join_multicast_v4`/`leave_multicast_v4`、`join_multicast_v6`/`leave_multicast_v6`、`set_multicast_loop_v4`/`set_multicast_ttl_v4`、`set_multicast_loop_v6`/`set_multicast_ttl_v6`（同步选项方法，关闭后返回已关闭）；新增内建 `net_udp_option_fd`（opt 1..9）与运行时 `lx_net_udp_option`（POSIX `inet_pton` / Windows `InetPtonA`）；TTL 0..255、地址字面量、接口索引校验；教程 17.16.4/19.9、示例与测试同步 |
@@ -834,11 +837,25 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 | `x.pow(e)` | 整数、浮点 | 同类型 | 整数：`e` 必须是 `u32`，快速幂，溢出按 C 回绕；浮点：`e` 仍是 `u32`，`f32` 走 `powf`、`f64` 走 `pow` |
 | `x.sqrt()` / `x.floor()` / `x.ceil()` | **仅浮点** | 同类型 | 平方根 / 向下取整 / 向上取整；`f32` 走 `sqrtf`/`floorf`/`ceilf`，`f64` 走 libm 双精度版 |
 | `x.powf(e)` | **仅浮点** | 同类型 | 浮点幂；`e` 必须与接收者同型（`f32` 配 `f32`、`f64` 配 `f64`），`f32` 走 `powf`、`f64` 走 `pow` |
+| `x.round()` / `x.trunc()` | **仅浮点** | 同类型 | 四舍五入（半值远离零，`roundf`/`round`）/ 向零截断（`truncf`/`trunc`） |
+| `x.is_nan()` | **仅浮点** | `bool` | `isnan`；`NaN` 为 `true`，`inf` 与普通数为 `false` |
+| `x.sin()` / `x.cos()` | **仅浮点** | 同类型 | 正弦 / 余弦（弧度），`sinf`/`sin`、`cosf`/`cos` |
+| `x.log()` / `x.exp()` | **仅浮点** | 同类型 | 自然对数 / 自然指数，`logf`/`log`、`expf`/`exp`；负数 `log` 得 `NaN` |
+| `x.checked_add(y)` / `checked_sub` / `checked_mul` | 全部整数 | `T?` | 溢出返回 `None`，不 panic；`y` 同类型 |
+| `x.checked_div(y)` / `checked_rem(y)` | 全部整数 | `T?` | `y == 0` 或 `MIN` 与 `-1` 运算返回 `None` |
+| `x.checked_neg()` | 有符号整数 | `T?` | `MIN` 返回 `None`；无符号调用报 `LX0251` |
+| `x.checked_shl(n)` / `checked_shr(n)` | 全部整数 | `T?` | `n` 为 `u32`；`n >= 位宽` 返回 `None` |
+| `x.wrapping_add(y)` / `wrapping_sub` / `wrapping_mul` | 全部整数 | 同类型 | 按本类型位宽模回绕（有符号按补码，经同宽无符号运算避免 C 有符号溢出 UB）；`y` 同类型 |
+| `x.wrapping_neg()` | 有符号整数 | 同类型 | 补码取负，`MIN` 仍得 `MIN`；无符号调用报 `LX0251` |
+| `x.wrapping_shl(n)` / `wrapping_shr(n)` | 全部整数 | 同类型 | `n` 为 `u32`，取 `n & (位宽-1)`；有符号右移算术右移 |
+| `x.div_ceil(y)` | 全部整数 | 同类型 | 向上取整除法；`y == 0` panic（`div_ceil: 除数为零`），有符号结果越界 panic（`div_ceil: 结果溢出`） |
+| `x.count_ones()` / `x.leading_zeros()` | 全部整数 | `u32` | 按本类型位宽统计 1 的个数 / 前导零个数 |
 
 1. 方法对接收者只做一次求值：代码生成把接收者绑进语句表达式的临时变量，`f().abs()` 不会调用 `f` 两次。
 2. 不修改接收者，也不涉及所有权/借用规则（标量都是 Copy）。
 3. 浮点数学方法走 C 的 libm，`lx run`/`lx build` 自动链接 `-lm`；`--emit-c` 自行编译时需手动加 `-lm`。
-4. `pow` 的指数接受整数字面量（按期望类型推断为 `u32`）；传 `i32` 变量需先 `as u32`。
+4. `pow` 与 `checked_shl`/`wrapping_shl` 等的指数/移位量接受整数字面量（按期望类型推断为 `u32`）；传 `i32` 变量需先 `as u32`。
+5. checked/wrapping/div_ceil/位计数全部在 `codegen` 内联展开（语句表达式绑临时变量，接收者与参数各只求值一次），不新增运行库 helper；不提供 `wrapping_div`/`wrapping_rem`。
 
 ## 6.17 字符串解析与切分（S2）
 
@@ -849,6 +866,8 @@ typedef struct lx_str { const char *data; int64_t len; } lx_str;
 | `s.to_i32()` | `i32?` | 十进制整数，失败或越界得 `None` |
 | `s.to_i64()` | `i64?` | 同上，范围 `INT64_MIN..INT64_MAX` |
 | `s.to_f64()` | `f64?` | 走 `strtod`，接受 `1e3`/`inf`/`nan` |
+| `s.to_i64_radix(radix)` | `i64?` | 任意进制（`radix: u32`，2..=36）解析；允许前导 `+`/`-`，其余口径同严格整串；不接受 `0x` 前缀/下划线/空白，越界 `None`（`core/str.lx`） |
+| `s.to_u64_radix(radix)` | `u64?` | 同上，范围 `0..=u64::MAX`，不接受 `-` |
 | `s.chars()` | `Vec<char>` | UTF-8 解码后的码点（每个元素是 32 位 `char`） |
 | `s.lines()` | `Vec<str>` | 按 `\n` 切，行尾 `\r` 去掉 |
 | `s.split(sep)` | `Vec<str>` | 非重叠切分，保留空段；`sep` 必须是 `str` |

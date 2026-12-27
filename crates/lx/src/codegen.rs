@@ -46183,6 +46183,40 @@ static void __N___clear(__N__ *m) {
                         Some(recv),
                     ));
                 }
+                // P1：浮点取整/三角/对数/指数与 NaN 判定。
+                "round" | "trunc" | "sin" | "cos" | "log" | "exp" if is_float => {
+                    if !args.is_empty() {
+                        self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let base = match name.as_str() {
+                        "round" => "round",
+                        "trunc" => "trunc",
+                        "sin" => "sin",
+                        "cos" => "cos",
+                        "log" => "log",
+                        _ => "exp",
+                    };
+                    let cfun = if recv == CTy::F32 {
+                        format!("{base}f")
+                    } else {
+                        base.to_string()
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {cfun}(_v); }})"),
+                        Some(recv),
+                    ));
+                }
+                "is_nan" if is_float => {
+                    if !args.is_empty() {
+                        self.err("LX0251", "`is_nan` 不接受参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; (bool)(isnan(_v) != 0); }})"),
+                        Some(CTy::Bool),
+                    ));
+                }
                 "abs" => {
                     let zero = if recv == CTy::F32 {
                         "0.0f"
@@ -46264,6 +46298,254 @@ static void __N___clear(__N__ *m) {
                              {res}; }})"
                         ),
                         Some(recv),
+                    ));
+                }
+                // P1：整数 checked / wrapping / div_ceil / 位计数（全内联，不新增运行库 helper）。
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem"
+                | "checked_shl" | "checked_shr" => {
+                    let is_shift = name.ends_with("_shl") || name.ends_with("_shr");
+                    let want = if is_shift { CTy::U32 } else { recv.clone() };
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(want.clone()));
+                    let o = self.coerce(&ot, &want, o);
+                    let Some(cname) = self.instantiate_enum("Option", &[recv.clone()]) else {
+                        self.err("LX0250", format!("`{name}` 生成 Option 失败"), span);
+                        return Some((arg, Some(recv)));
+                    };
+                    let ct = recv.c();
+                    let bct = want.c();
+                    let uct = int_uc_type(&recv);
+                    let bits = int_bits(&recv);
+                    let (lo, hi) = int_bound_macro(&recv);
+                    let unsigned = int_is_unsigned(&recv);
+                    let ua = format!("(uint64_t)({uct})_v");
+                    let ub = format!("(uint64_t)({uct})_b");
+                    let body = match name.as_str() {
+                        "checked_add" if unsigned => format!(
+                            "uint64_t _ua = {ua}; uint64_t _ub = {ub}; uint64_t _us = _ua + _ub; \
+                             bool _ok = (_us >= _ua) && (_us <= {hi}); \
+                             {ct} _r = _ok ? ({ct})(_us) : ({ct})0;"
+                        ),
+                        "checked_add" => format!(
+                            "bool _ok = (_b > 0) ? (_v <= {hi} - _b) \
+                             : ((_b < 0) ? (_v >= {lo} - _b) : 1); \
+                             {ct} _r = _ok ? ({ct})(_v + _b) : ({ct})0;"
+                        ),
+                        "checked_sub" if unsigned => format!(
+                            "uint64_t _ua = {ua}; uint64_t _ub = {ub}; \
+                             bool _ok = _ua >= _ub; \
+                             {ct} _r = _ok ? ({ct})(_ua - _ub) : ({ct})0;"
+                        ),
+                        "checked_sub" => format!(
+                            "bool _ok = (_b > 0) ? (_v >= {lo} + _b) \
+                             : ((_b < 0) ? (_v <= {hi} + _b) : 1); \
+                             {ct} _r = _ok ? ({ct})(_v - _b) : ({ct})0;"
+                        ),
+                        "checked_mul" if unsigned => format!(
+                            "uint64_t _ua = {ua}; uint64_t _ub = {ub}; \
+                             bool _ok = (_ua == 0) || (_ub <= {hi} / _ua); \
+                             {ct} _r = _ok ? ({ct})(_ua * _ub) : ({ct})0;"
+                        ),
+                        "checked_mul" => format!(
+                            "bool _ok = true; \
+                             if (_v != 0 && _b != 0) {{ \
+                                 if (_v > 0) _ok = (_b > 0) ? (_v <= {hi} / _b) \
+                                     : (_b >= {lo} / _v); \
+                                 else _ok = (_b > 0) ? (_v >= {lo} / _b) \
+                                     : (_v >= {hi} / _b); \
+                             }} \
+                             {ct} _r = _ok ? ({ct})(_v * _b) : ({ct})0;"
+                        ),
+                        "checked_div" | "checked_rem" => {
+                            let op = if name == "checked_div" { "/" } else { "%" };
+                            let extra = if unsigned {
+                                String::new()
+                            } else {
+                                format!(" && !(_v == {lo} && _b == -1)")
+                            };
+                            format!(
+                                "bool _ok = (_b != 0){extra}; \
+                                 {ct} _r = _ok ? ({ct})(_v {op} _b) : ({ct})0;"
+                            )
+                        }
+                        "checked_shl" => {
+                            let shifted = int_wrap_to(&recv, &format!("(uint64_t)({uct})_v << _n"));
+                            format!(
+                                "uint32_t _n = _b; bool _ok = _n < {bits}u; \
+                                 {ct} _r = _ok ? {shifted} : ({ct})0;"
+                            )
+                        }
+                        "checked_shr" => {
+                            let shifted = if unsigned {
+                                format!("({ct})((uint64_t)({uct})_v >> _n)")
+                            } else {
+                                format!("({ct})(_v >> _n)")
+                            };
+                            format!(
+                                "uint32_t _n = _b; bool _ok = _n < {bits}u; \
+                                 {ct} _r = _ok ? {shifted} : ({ct})0;"
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {ct} _v = {arg}; {bct} _b = {o}; {body} \
+                             {cname} _o; if (_ok) {{ _o.tag = 0; _o.u.Some.f0 = _r; }} \
+                             else {{ _o.tag = 1; }} _o; }})"
+                        ),
+                        Some(CTy::Named(cname)),
+                    ));
+                }
+                "checked_neg" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", "`checked_neg` 不接受参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let Some(cname) = self.instantiate_enum("Option", &[recv.clone()]) else {
+                        self.err("LX0250", "`checked_neg` 生成 Option 失败", span);
+                        return Some((arg, Some(recv)));
+                    };
+                    let ct = recv.c();
+                    let (lo, _hi) = int_bound_macro(&recv);
+                    let body = format!(
+                        "bool _ok = _v != {lo}; \
+                         {ct} _r = _ok ? ({ct})(-_v) : ({ct})0;"
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ {ct} _v = {arg}; {body} \
+                             {cname} _o; if (_ok) {{ _o.tag = 0; _o.u.Some.f0 = _r; }} \
+                             else {{ _o.tag = 1; }} _o; }})"
+                        ),
+                        Some(CTy::Named(cname)),
+                    ));
+                }
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
+                    let o = self.coerce(&ot, &recv, o);
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let op = match name.as_str() {
+                        "wrapping_add" => "+",
+                        "wrapping_sub" => "-",
+                        _ => "*",
+                    };
+                    let raw = format!("(uint64_t)({uct})_v {op} (uint64_t)({uct})_b");
+                    let res = int_wrap_to(&recv, &raw);
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {ct} _b = {o}; {res}; }})"),
+                        Some(recv),
+                    ));
+                }
+                "wrapping_neg" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", "`wrapping_neg` 不接受参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let res = int_wrap_to(&recv, &format!("UINT64_C(0) - (uint64_t)({uct})_v"));
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {res}; }})"),
+                        Some(recv),
+                    ));
+                }
+                "wrapping_shl" | "wrapping_shr" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", format!("`{name}` 需要 1 个移位量参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(CTy::U32));
+                    let o = self.coerce(&ot, &CTy::U32, o);
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let mask = int_bits(&recv) - 1;
+                    let res = if name == "wrapping_shl" {
+                        int_wrap_to(&recv, &format!("(uint64_t)({uct})_v << (_b & {mask}u)"))
+                    } else if int_is_unsigned(&recv) {
+                        format!("({ct})(({uct})_v >> (_b & {mask}u))")
+                    } else {
+                        format!("({ct})(_v >> (_b & {mask}u))")
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; uint32_t _b = {o}; {res}; }})"),
+                        Some(recv),
+                    ));
+                }
+                "div_ceil" => {
+                    if args.len() != 1 {
+                        self.err("LX0251", "`div_ceil` 需要 1 个参数", span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let (o, ot) = self.expr_expect(&args[0], Some(recv.clone()));
+                    let o = self.coerce(&ot, &recv, o);
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let (lo, hi) = int_bound_macro(&recv);
+                    let zp = format!(
+                        "lx_panic_raise((lx_str){{ \"div_ceil: 除数为零\", \
+                         (int64_t)(sizeof(\"div_ceil: 除数为零\") - 1) }})"
+                    );
+                    let op = format!(
+                        "lx_panic_raise((lx_str){{ \"div_ceil: 结果溢出\", \
+                         (int64_t)(sizeof(\"div_ceil: 结果溢出\") - 1) }})"
+                    );
+                    let body = if int_is_unsigned(&recv) {
+                        format!(
+                            "uint64_t _ua = (uint64_t)({uct})_v; \
+                             uint64_t _ub = (uint64_t)({uct})_b; \
+                             if (_ub == 0) {{ {zp}; }} \
+                             uint64_t _uq = _ua / _ub; \
+                             if ((_ua % _ub) != 0) {{ _uq += 1; }} \
+                             ({ct})(_uq);"
+                        )
+                    } else {
+                        format!(
+                            "int64_t _aa = (int64_t)({ct})_v; \
+                             int64_t _bb = (int64_t)({ct})_b; \
+                             if (_bb == 0) {{ {zp}; }} \
+                             if (_aa == INT64_MIN && _bb == -1) {{ {op}; }} \
+                             int64_t _qq = _aa / _bb; \
+                             int64_t _mm = _aa % _bb; \
+                             if (_mm != 0 && ((_mm > 0) == (_bb > 0))) {{ _qq += 1; }} \
+                             if (_qq < {lo} || _qq > {hi}) {{ {op}; }} \
+                             ({ct})(_qq);"
+                        )
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {ct} _b = {o}; {body} }})"),
+                        Some(recv),
+                    ));
+                }
+                "count_ones" | "leading_zeros" => {
+                    if !args.is_empty() {
+                        self.err("LX0251", format!("`{name}` 不接受参数"), span);
+                        return Some((arg, Some(recv)));
+                    }
+                    let ct = recv.c();
+                    let uct = int_uc_type(&recv);
+                    let bits = int_bits(&recv);
+                    let body = if name == "count_ones" {
+                        format!("(uint32_t)__builtin_popcountll((uint64_t)({uct})_v)")
+                    } else {
+                        format!(
+                            "uint64_t _u = (uint64_t)({uct})_v; \
+                             (uint32_t)((_u == 0) ? {bits}u \
+                             : (uint32_t)(__builtin_clzll(_u) - {}))",
+                            64 - bits
+                        )
+                    };
+                    return Some((
+                        format!("__extension__ ({{ {ct} _v = {arg}; {body}; }})"),
+                        Some(CTy::U32),
                     ));
                 }
                 // 浮点幂：pow 指数 u32，powf 指数同型；f64 走 pow(double,double)，
@@ -50156,6 +50438,58 @@ fn narrow_wrap(t: &CTy, x: &str) -> String {
             "((int16_t)((int64_t)(((uint64_t)({x}) & UINT64_C(0xFFFF)) ^ UINT64_C(0x8000)) - 32768))"
         ),
         other => format!("(({}){})", other.c(), x),
+    }
+}
+
+/// 整数类型的位宽（`isize`/`usize` 按 64 位目标口径）。
+fn int_bits(t: &CTy) -> u32 {
+    match t {
+        CTy::I8 | CTy::U8 => 8,
+        CTy::I16 | CTy::U16 => 16,
+        CTy::I32 | CTy::U32 => 32,
+        _ => 64,
+    }
+}
+
+fn int_is_unsigned(t: &CTy) -> bool {
+    matches!(t, CTy::U8 | CTy::U16 | CTy::U32 | CTy::U64 | CTy::Usize)
+}
+
+/// 同宽无符号 C 类型名（补码位模式/无符号运算用）。
+fn int_uc_type(t: &CTy) -> &'static str {
+    match int_bits(t) {
+        8 => "uint8_t",
+        16 => "uint16_t",
+        32 => "uint32_t",
+        _ => "uint64_t",
+    }
+}
+
+/// 整数类型的上下界宏（`stdint.h` 的 `INT8_MIN`/`UINT8_MAX` 等）。
+fn int_bound_macro(t: &CTy) -> (&'static str, &'static str) {
+    match (int_bits(t), int_is_unsigned(t)) {
+        (8, false) => ("INT8_MIN", "INT8_MAX"),
+        (16, false) => ("INT16_MIN", "INT16_MAX"),
+        (32, false) => ("INT32_MIN", "INT32_MAX"),
+        (64, false) => ("INT64_MIN", "INT64_MAX"),
+        (8, true) => ("0", "UINT8_MAX"),
+        (16, true) => ("0", "UINT16_MAX"),
+        (32, true) => ("0", "UINT32_MAX"),
+        _ => ("0", "UINT64_MAX"),
+    }
+}
+
+/// 把无符号/宽整数表达式按 `t` 的位宽回绕成 `t`（有符号按补码）。
+fn int_wrap_to(t: &CTy, x: &str) -> String {
+    match t {
+        CTy::I8 | CTy::I16 | CTy::U8 | CTy::U16 => narrow_wrap(t, x),
+        CTy::I32 => format!(
+            "((int32_t)((int64_t)(((uint64_t)({x}) & UINT64_C(0xFFFFFFFF)) ^ UINT64_C(0x80000000)) - 2147483648LL))"
+        ),
+        CTy::U32 => format!("((uint32_t)((uint64_t)({x}) & UINT64_C(0xFFFFFFFF)))"),
+        CTy::I64 | CTy::Isize => format!("((int64_t)(uint64_t)({x}))"),
+        CTy::U64 | CTy::Usize => format!("((uint64_t)({x}))"),
+        _ => format!("(({})({x}))", t.c()),
     }
 }
 
@@ -54600,6 +54934,93 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert_eq!(c.matches("lx_pick()").count(), 1, "{c}");
+    }
+
+    #[test]
+    fn p1_float_methods_emit_libm_and_isnan() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let x: f64 = 2.5\n\
+                 println(x.round())\n\
+                 println(x.trunc())\n\
+                 println(x.is_nan())\n\
+                 println(x.sin())\n\
+                 println(x.cos())\n\
+                 println(x.log())\n\
+                 println(x.exp())\n\
+                 let y: f32 = 1.5\n\
+                 println(y.round())\n\
+                 println(y.trunc())\n\
+                 println(y.sin())\n\
+                 println(y.cos())\n\
+                 println(y.log())\n\
+                 println(y.exp())\n\
+                 println(y.is_nan())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        for call in [
+            "round(_v)",
+            "trunc(_v)",
+            "sin(_v)",
+            "cos(_v)",
+            "log(_v)",
+            "exp(_v)",
+            "isnan(_v)",
+            "roundf(_v)",
+            "truncf(_v)",
+            "sinf(_v)",
+            "cosf(_v)",
+            "logf(_v)",
+            "expf(_v)",
+        ] {
+            assert!(c.contains(call), "缺少 `{call}`：{c}");
+        }
+        assert!(c.contains("#include <math.h>"), "{c}");
+    }
+
+    #[test]
+    fn p1_int_methods_emit_inline_checks_and_option_tags() {
+        let (c, d) = gen_c(
+            "fn main() {\n\
+                 let a: i8 = 127\n\
+                 println(a.checked_add(1).unwrap_or(0))\n\
+                 println(a.checked_neg().is_none())\n\
+                 println(a.checked_shl(1).is_none())\n\
+                 println(a.wrapping_add(1))\n\
+                 println(a.wrapping_neg())\n\
+                 println(a.wrapping_shl(1))\n\
+                 println(a.count_ones())\n\
+                 println(a.leading_zeros())\n\
+                 println(a.div_ceil(2))\n\
+                 let u: u16 = 65535\n\
+                 println(u.checked_mul(2).is_none())\n\
+             }",
+        );
+        assert!(d.is_empty(), "实际：{d:?}");
+        // Option 内联构造：Some tag=0 / None tag=1，量宽为 i8 的 Option
+        assert!(c.contains("Option__i8 _o;"), "{c}");
+        assert!(c.contains("_o.tag = 0;"), "{c}");
+        assert!(c.contains("_o.tag = 1;"), "{c}");
+        assert!(c.contains("bool _ok = (_b > 0)"), "{c}");
+        assert!(c.contains("_v >= INT8_MIN - _b"), "{c}");
+        assert!(c.contains("UINT16_MAX / _ua"), "{c}");
+        assert!(
+            c.contains("__builtin_popcountll((uint64_t)(uint8_t)_v)"),
+            "{c}"
+        );
+        assert!(c.contains("__builtin_clzll"), "{c}");
+        assert!(c.contains("div_ceil: 除数为零"), "{c}");
+        assert!(c.contains("div_ceil: 结果溢出"), "{c}");
+        // 回绕用无符号中间量，不依赖 C 有符号溢出
+        assert!(
+            c.contains("(uint64_t)(uint8_t)_v + (uint64_t)(uint8_t)_b"),
+            "{c}"
+        );
+        // 不新增运行库 helper
+        assert!(!c.contains("lx_checked_"), "{c}");
+        assert!(!c.contains("lx_wrapping_"), "{c}");
+        assert!(!c.contains("lx_div_ceil"), "{c}");
     }
 
     #[test]

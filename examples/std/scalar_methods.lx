@@ -10,7 +10,7 @@ fn main() {
     println(2_i64.pow(10))      // 1024
     println(3_i32.pow(0))       // 1
 
-    // 浮点：abs / min / max / clamp（暂不提供 pow、sqrt）
+    // 浮点：abs / min / max / clamp / sqrt / round 等
     let f: f64 = -2.5
     println(f.abs())            // 2.5
     println(f.min(0.0))         // -2.5
@@ -18,4 +18,20 @@ fn main() {
 
     // 链式：方法结果仍是同类型，可以继续点
     println((a.abs() + 10).clamp(0, 20).max(15))  // 17
+
+    // P1：浮点 round/trunc/is_nan/sin/cos/log/exp
+    println(f.round())          // -3
+    println(f.trunc())          // -2
+    println(f.is_nan())         // false
+    println(0.0f64.sin())       // 0
+    println(1.0f64.log())       // 0
+    println(0.0f64.exp())       // 1
+
+    // P1：整数 checked / wrapping / div_ceil / 位计数
+    let m: i8 = 127
+    println(m.checked_add(1).is_none())   // true
+    println(m.wrapping_add(1))            // -128
+    println(7_i32.div_ceil(2))            // 4
+    println(0xffu8.count_ones())          // 8
+    println(0u8.leading_zeros())          // 8
 }

@@ -16626,6 +16626,120 @@ impl Checker {
                     }
                     return deref.clone();
                 }
+                // 标准库（P1）：整数 checked / wrapping / div_ceil / 位计数。
+                "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, &format!("`{name}` 的另一侧类型不匹配"));
+                    }
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![deref.clone()],
+                    };
+                }
+                "checked_neg" if !it.is_signed() => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    self.err("LX0251", format!("无符号整数没有 `{name}`"));
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![deref.clone()],
+                    };
+                }
+                "checked_neg" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`checked_neg` 不接受参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![deref.clone()],
+                    };
+                }
+                "checked_shl" | "checked_shr" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个移位量参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let want = Ty::Int(IntTy::U32);
+                        let at = self.expr(a, Some(&want));
+                        self.eq_or_report(&at, &want, &format!("`{name}` 的移位量必须是 `u32`"));
+                    }
+                    return Ty::Named {
+                        name: "Option".into(),
+                        args: vec![deref.clone()],
+                    };
+                }
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "div_ceil" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let at = self.expr(a, Some(&deref));
+                        self.eq_or_report(&at, &deref, &format!("`{name}` 的另一侧类型不匹配"));
+                    }
+                    return deref.clone();
+                }
+                "wrapping_neg" if !it.is_signed() => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    self.err("LX0251", format!("无符号整数没有 `{name}`"));
+                    return deref.clone();
+                }
+                "wrapping_neg" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`wrapping_neg` 不接受参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "wrapping_shl" | "wrapping_shr" => {
+                    if args.len() != 1 {
+                        self.err("LX0210", format!("`{name}` 需要 1 个移位量参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    if let Some(a) = args.first() {
+                        let want = Ty::Int(IntTy::U32);
+                        let at = self.expr(a, Some(&want));
+                        self.eq_or_report(&at, &want, &format!("`{name}` 的移位量必须是 `u32`"));
+                    }
+                    return deref.clone();
+                }
+                "count_ones" | "leading_zeros" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Int(IntTy::U32);
+                }
                 "pow" => {
                     if args.len() != 1 {
                         self.err("LX0210", "`pow` 需要 1 个指数参数");
@@ -16694,6 +16808,25 @@ impl Checker {
                         );
                     }
                     return deref.clone();
+                }
+                // 标准库（P1）：浮点取整 / 三角 / 对数 / 指数与 NaN 判定。
+                "round" | "trunc" | "sin" | "cos" | "log" | "exp" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", format!("`{name}` 不接受参数"));
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return deref.clone();
+                }
+                "is_nan" => {
+                    if !args.is_empty() {
+                        self.err("LX0210", "`is_nan` 不接受参数");
+                    }
+                    if let Some((local, path)) = self.place_path(base) {
+                        self.access(local, path, AccessKind::Read);
+                    }
+                    return Ty::Bool;
                 }
                 "min" | "max" => {
                     if args.len() != 1 {
@@ -25951,6 +26084,68 @@ fn main() {
         assert!(codes("fn main(){ println(1_i32.abs(1)) }").contains(&"LX0210"));
         assert!(codes("fn main(){ println(1_i32.clamp(0)) }").contains(&"LX0210"));
         assert!(codes("fn main(){ println(1_i32.pow()) }").contains(&"LX0210"));
+    }
+
+    #[test]
+    fn scalar_p1_methods_typecheck_clean() {
+        let src = "fn main() {\n\
+            let f: f64 = 2.5\n\
+            println(f.round())\n\
+            println(f.trunc())\n\
+            println(f.is_nan())\n\
+            println(f.sin())\n\
+            println(f.cos())\n\
+            println(f.log())\n\
+            println(f.exp())\n\
+            let g: f32 = 1.0\n\
+            println(g.round())\n\
+            let a: i32 = 7\n\
+            let b: i32? = a.checked_add(1)\n\
+            println(b.is_some())\n\
+            let c: i32? = a.checked_neg()\n\
+            let d: i32? = a.checked_shl(1)\n\
+            println(c.is_some())\n\
+            println(d.is_some())\n\
+            println(a.wrapping_add(1))\n\
+            println(a.wrapping_neg())\n\
+            println(a.wrapping_shr(1))\n\
+            println(a.div_ceil(2))\n\
+            let n: u32 = a.count_ones()\n\
+            let z: u32 = a.leading_zeros()\n\
+            println(n + z)\n\
+            let u: u64 = 5\n\
+            println(u.checked_mul(2).is_some())\n\
+            println(u.wrapping_sub(1))\n\
+        }";
+        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
+    }
+
+    #[test]
+    fn scalar_p1_method_diagnostics() {
+        // 无符号没有 checked_neg / wrapping_neg（同 abs 口径）
+        assert!(codes("fn main(){ let u: u32 = 5; println(u.checked_neg()) }").contains(&"LX0251"));
+        assert!(
+            codes("fn main(){ let u: usize = 5; println(u.wrapping_neg()) }").contains(&"LX0251")
+        );
+        // 参数必须同型 / 移位量 u32
+        assert!(codes("fn main(){ println(1_i32.checked_add(2.0)) }").contains(&"LX0211"));
+        assert!(codes("fn main(){ println(1_i32.wrapping_shl(1_i64)) }").contains(&"LX0211"));
+        assert!(codes("fn main(){ println(1_i32.checked_add()) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(1_i32.checked_neg(1)) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(1_i32.count_ones(1)) }").contains(&"LX0210"));
+        assert!(codes("fn main(){ println(1.5f64.round(1)) }").contains(&"LX0210"));
+        // 整数没有浮点方法，浮点没有整数方法
+        assert!(codes("fn main(){ println(1_i32.sin()) }").contains(&"LX0220"));
+        assert!(codes("fn main(){ println(1.5f64.checked_add(1.0)) }").contains(&"LX0220"));
+        // 返回类型：checked 为 T?，位计数为 u32，浮点同型
+        assert!(
+            codes("fn main(){ let v: i64? = 1_i32.checked_add(2); println(v.is_some()) }")
+                .contains(&"LX0211")
+        );
+        assert!(
+            codes("fn main(){ let v: i64 = 1_u32.count_ones(); println(v) }").contains(&"LX0211")
+        );
+        assert!(codes("fn main(){ let v: f64 = 1.0f32.round(); println(v) }").contains(&"LX0211"));
     }
 
     // ---- S2：字符串解析与切分 ----
