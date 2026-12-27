@@ -1,6 +1,6 @@
 # 流星语言 GC 演进设计 v1
 
-> 状态：设计稿（阶段 1、阶段 2、阶段 3 已落地）
+> 状态：设计稿（阶段 1、阶段 2、阶段 3、阶段 4 已落地）
 > 日期：2026-12-24
 > 关联：`docs/design/DESIGN.md` §13–20、`docs/tutorial/18.runtime.md` §18.4、
 > `crates/lx/src/codegen.rs` 内嵌 C runtime
@@ -22,9 +22,9 @@
 
 | 维度 | 现状 | 位置 |
 |---|---|---|
-| 回收算法 | 非移动 Mark-Sweep；阶段 3 起分代：minor 只标新生代 + 记忆集老对象，major 全堆清扫 | `lx_gc_collect_minor_locked` / `lx_gc_collect_locked` |
+| 回收算法 | 非移动 Mark-Sweep；阶段 3 起分代：minor 只标新生代 + 记忆集老对象，major 全堆清扫；阶段 4 起 minor 簿记只碰新生代（对象表拆分 + 老年代基准/晋升增量表与常驻哈希） | `lx_gc_collect_minor_locked` / `lx_gc_collect_locked` |
 | 标记精度 | 按 payload 逐字扫描（保守扫描堆内字，对象本身精确可知） | `lx_gc_mark_word` / `lx_gc_scan` |
-| 对象识别 | 对象表 `lx_gc_objs` + 按起点排序的二分索引 `lx_gc_build_starts` / `lx_gc_find_containing` | 同上 |
+| 对象识别 | 新生代对象表 `lx_gc_objs`，老年代有序表 `lx_gc_old` / `lx_gc_old_new`，各自精确哈希 `lx_gc_tab` / `lx_gc_oldtab`，按需起点索引 `lx_gc_starts` / `lx_gc_find_containing` | 同上 |
 | 根 | 编译期显式登记的栈槽区间（`lx_gc_push` / `lx_gc_keep` / `lx_gc_scope_push`）+ 全局根槽 + 刚分配对象按值兜根 | `lx_gc_mark_all` |
 | 根生命周期 | 词法作用域式：块进入 `scope_push`、每条出口 `scope_pop`；阶段 2 起对块内普通 `let` 绑定做保守活跃性分析，最后一次使用后 `lx_gc_root_release` 提前摘根；函数形参/帧值槽常驻到函数返回 | `gen_block_impl_ctx` / `gc_emit_releases` / `lx_gc_root_release` |
 | 安全点 | 分配、`keep`/`scope_pop`、运行时调用等 GC 操作点；多线程阻塞等待点 | `lx_gc_safepoint` |
@@ -44,7 +44,7 @@
 - 引入代价：需要写屏障（堆字段赋值、全局槽、根栈、FFI 回调、`Vec`/`Map` 内部
   写入全部要拦），或需要对象年龄位与晋升策略；同时非移动语义下「老年代满」
   仍要退化为全堆回收。收益依赖真实分配模式，当前没有 profile 证据。
-- 结论：**阶段 3 已落地**（非移动分代）：写屏障 + 老年代按需回收。每轮 minor 只标新生代与记忆集里的老对象，存活新生代晋升；老年代只在 major 全堆清扫。当前 minor 的对象表扫描/索引重建仍是 O(总对象数)，吞吐收益依赖负载，见阶段 3 实测。
+- 结论：**阶段 3 已落地**（非移动分代）：写屏障 + 老年代按需回收。每轮 minor 只标新生代与记忆集里的老对象，存活新生代晋升；老年代只在 major 全堆清扫。**阶段 4 已落地**：minor 的清标记/清扫/哈希与起点索引维护都只遍历新生代，老年代通过基准表 + 晋升增量表与常驻精确哈希按需维护；keepbuf 中已判定老对象的条目用小位图跳过，因此老年代对象数很大时 minor 总耗时不再被老年代规模拖慢，见阶段 4 实测。
 
 **② 无压缩/移动**
 
@@ -221,9 +221,9 @@
 **边界与限制**：
 
 - 非移动：老对象地址不变，内部指针/切片/FFI 承诺不变。
-- minor 仍遍历 `lx_gc_objs` 做清扫与 `build_starts`/`rebuild_old` 重建（O(总对象数)）；
-  老年代对象数很大时，单轮 minor 的簿记成本会抵消标记扫描收益，后续可拆年轻/年老
-  对象表与增量索引。
+- 阶段 3 时 minor 仍遍历 `lx_gc_objs` 做清扫与 `build_starts`/`rebuild_old` 重建
+  （O(总对象数)），老年代对象数很大时簿记成本会抵消标记扫描收益；阶段 4 已拆年轻/
+  年老对象表并改为增量索引解决。
 - 记忆集按「老对象」粒度登记；写入老对象内大数组时，minor 会扫描该老对象整个
   payload（可后续细化到卡页/槽位）。
 - 编译期 `LX_GC_THRESHOLD` / `LX_GC_NURSERY` / `LX_GC_ON` / `LX_GC_REUSE` 已纳入
@@ -249,6 +249,53 @@
      墙钟 0.81s vs 0.21s——单次暂停约减半，但 O(总对象数) 簿记使总耗时变差，
      印证上面的限制条目。
 
+### 阶段 4：minor 簿记 O(新生代)（已落地）
+
+**目标**：minor 的清标记、清扫、哈希与起点索引维护、根扫描都只与新生代规模相关，
+老年代对象数很大时单轮暂停和总耗时不再随老年代线性增长；不改变地址稳定与非移动语义。
+
+**运行时**：
+
+- 对象表拆分：`lx_gc_objs` 只保存新生代对象，minor 的清标记/清扫/清空哈希只遍历它；
+  晋升对象追加进有序晋升增量表 `lx_gc_old_new`，基准老年代表 `lx_gc_old` 不动。
+- 老年代索引：`lx_gc_oldtab`（老年代常驻精确哈希，minor 把增量插入，装载率
+  `total*10 > cap*7` 时整表重建）；`lx_gc_old_owner` 先在 `lx_gc_old` 二分、再在
+  `lx_gc_old_new` 二分；增量达到基准一半时 `lx_gc_old_merge` 线性归并成新基准表。
+  minor 结束只同步增量并把 `lx_gc_live` 更新为基准 + 增量。
+- 起点索引：`lx_gc_starts` 独立数组按需构建；minor 只收新生代，major 收全堆；
+  标记期间新对象追加会作废索引，下一次内部指针查询重建。
+- major：全部存活对象（老基准就地前向压实 + 增量存活 + 新生代存活晋升）收进
+  `lx_gc_old`，重建 `lx_gc_oldtab` 与起点索引，清空 `lx_gc_objs` / `lx_gc_old_new`。
+- 根扫描优化：keepbuf 每条目附 1 位 `keep_old` 位图；`lx_gc_mark_word` 返回 1/0
+  区分「不可能再指向新生代（非堆内 / 未命中 / 老对象）」与「命中新生代」。minor
+  扫描 keepbuf 时把返回 1 的条目置位，之后按 64 位掩码整字跳过；只有新条目/新生代
+  条目参与哈希查找。major 仍全量扫描 keepbuf，兜根语义不变。作用域 pop 只回退
+  `keep_n`，新条目压入时清位，位图随 keepbuf 一起扩容，线程退出时释放。
+
+**边界与限制**：
+
+- 记忆集仍按老对象粒度登记（写入老对象内大数组时扫描整个 payload 的后续细化不在
+  本阶段）。
+- keepbuf 位图只对 minor 生效；老对象在非移动分代下地址与 `LX_GC_OLD` 位不回退，
+  条目在被作用域弹出之前也不会改值，因此位图判定在条目生命周期内稳定。
+- 老年代增量每轮 minor 排序一次（O(晋升量 log 晋升量)），基准归并摊还 O(总老对象数)。
+
+**验收与实测**：
+
+1. 新增 codegen 单测 `gc_minor_bookkeeping_is_young_only`，断言阶段 4 运行时结构
+   （拆表、老年代增量化、起点索引、keepbuf 位图）存在，既有 776 项单测全绿。
+2. GC 回归（`gc_generational`、`gc_liveness`、`gc_safepoint`、`ffi`、`rawbuf_ffi` 等）
+   全绿；基准程序的输出与 `LX_GC_STATS` 统计字段和阶段 3 逐字节一致。
+3. 实测（本机 macOS，`lx build` 后多次运行取稳定值）：老年代 20 万 `Node`
+   （40 万字符串指针）+ 80MB 新生垃圾：
+   - 阶段 3（优化前）：minor 模式 119 次 minor 共 3.7–4.1s（均 ~33ms/次），墙钟
+     4.3–4.5s；major 模式 8 次 major 共 ~0.50s，墙钟 0.94s。
+   - 阶段 4：minor 模式 119 次 minor 共 ~0.19s（均 ~1.6ms/次），墙钟 0.57–0.58s；
+     major 模式 8 次 major 共 ~0.53s，墙钟 ~1.0s。minor 总耗时已低于 major 模式
+     （满足验收），且标记主热点 keepbuf 老条目从每轮 ~35 万次哈希查找降为整字位图
+     跳过；统计 `runs/live/committed/freed/peak/reused/pool/minor/major/promoted`
+     与输出保持逐字节一致。
+
 ## 4. 明确不做
 
 - **压缩/移动式 GC**：与地址稳定承诺（借用/切片/FFI/`rawbuf`/哈希）冲突。
@@ -257,6 +304,6 @@
 
 ## 5. 文档同步
 
-- `docs/design/DESIGN.md` §13.1 / §16.2 / §18 更新实现现状（阶段 1 循环回边安全点、阶段 2 根活跃性收窄、阶段 3 非移动分代）。
-- `docs/tutorial/18.runtime.md` §18.7 补充分代回收、`LX_GC_NURSERY` 与统计字段说明。
-- `.agents/TASKS.md` 归档时记录阶段 1–3 已落地。
+- `docs/design/DESIGN.md` §13.1 / §16.2 / §18 更新实现现状（阶段 1 循环回边安全点、阶段 2 根活跃性收窄、阶段 3 非移动分代、阶段 4 minor 簿记 O(新生代)）。
+- `docs/tutorial/18.runtime.md` §18.7 补充分代回收、`LX_GC_NURSERY`、minor 簿记范围与统计字段说明。
+- `.agents/TASKS.md` 归档时记录阶段 1–4 已落地。

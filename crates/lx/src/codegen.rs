@@ -12319,6 +12319,11 @@ static inline size_t lx_gc_raw_bytes(const void *payload) {
     return LX_GC_BYTES(h);
 }
 
+/* 阶段 4（minor 簿记 O(新生代)）：对象表按代拆开——
+   lx_gc_objs 只放“自上次回收以来”分配的新生代对象，minor 的清标记/清扫/
+   新生代哈希重建都只看它；老年代对象在 lx_gc_old（基准有序表）+
+   lx_gc_old_new（晋升增量有序表）里，minor 只追加存活新生代，不做全量
+   rebuild_old / rebuild。 */
 static lx_gc_hdr **lx_gc_objs;
 static size_t lx_gc_objs_n;
 static size_t lx_gc_objs_cap;
@@ -12360,8 +12365,10 @@ static int lx_gc_big_exact(size_t size) {
 }
 static size_t lx_gc_reused;
 static size_t lx_gc_pool_bytes;
-static lx_gc_hdr **lx_gc_tab;
+static lx_gc_hdr **lx_gc_tab;      /* 新生代精确哈希（payload → hdr），每轮重建 */
 static size_t lx_gc_tab_cap;
+static lx_gc_hdr **lx_gc_oldtab;   /* 老年代精确哈希（常驻，只在晋升/重大回收变更） */
+static size_t lx_gc_oldtab_cap;
 static size_t lx_gc_live_count(void);
 
 static size_t lx_gc_live;
@@ -12388,6 +12395,12 @@ static size_t lx_gc_wl_cap;
 static lx_gc_hdr **lx_gc_old;
 static size_t lx_gc_old_n;
 static size_t lx_gc_old_cap;
+/* 晋升增量（按 payload 升序）：写屏障归属查询对基准与增量各二分一次；
+   增量攒到基准一半时与基准线性归并（摊还 O(1) 拷贝/晋升），避免每轮 minor
+   全量重建有序老年代表。 */
+static lx_gc_hdr **lx_gc_old_new;
+static size_t lx_gc_old_new_n;
+static size_t lx_gc_old_new_cap;
 static size_t lx_gc_nursery_threshold = (size_t)1048576;
 static size_t lx_gc_young_alloc;
 static int lx_gc_minor_mode;
@@ -12426,6 +12439,7 @@ typedef struct lx_gc_tls {
     size_t top;
     size_t rcap;
     void **keepbuf;          /* 按值保留缓冲 */
+    uint64_t *keep_old;      /* 与 keepbuf 同下标：1=该条目已判定为非新生代根（minor 扫描跳过） */
     size_t keep_n;
     size_t keep_cap;
     lx_gc_mark *mstack;      /* 影子标记栈：进入作用域 push、离开 pop */
@@ -12601,6 +12615,7 @@ static void lx_gc_tls_init(void) {
     t0->rw = (size_t *)malloc(t0->rcap * sizeof(void *));
     t0->keep_cap = 64;
     t0->keepbuf = (void **)malloc(t0->keep_cap * sizeof(void *));
+    t0->keep_old = (uint64_t *)calloc((t0->keep_cap + 63) / 64, sizeof(uint64_t));
     /* 注册进线程表：回收要扫每个线程的根栈与 keepbuf。注册一律持真锁、
        与 mt 开关无关——两个线程同时首次触碰 GC 时，注册表不能写歪。 */
     pthread_mutex_lock(&lx_gc_park_mtx);
@@ -12633,6 +12648,7 @@ static void lx_gc_thread_exit(void) {
     free(lx_gc_t.rb);
     free(lx_gc_t.rw);
     free(lx_gc_t.keepbuf);
+    free(lx_gc_t.keep_old);
     free(lx_gc_t.mstack);
     free(lx_gc_t.wb_keys);
 }
@@ -12696,20 +12712,31 @@ static void lx_gc_leave(lx_gc_mark m) {
     if (m.top < lx_gc_t.top) lx_gc_t.top = m.top;
 }
 
+static void lx_gc_keep_grow(lx_gc_tls *t) {
+    size_t ow = (t->keep_cap + 63) / 64;
+    t->keep_cap *= 2;
+    size_t nw = (t->keep_cap + 63) / 64;
+    t->keepbuf = (void **)realloc(t->keepbuf, t->keep_cap * sizeof(void *));
+    t->keep_old = (uint64_t *)realloc(t->keep_old, nw * sizeof(uint64_t));
+    if (nw > ow) memset(t->keep_old + ow, 0, (nw - ow) * sizeof(uint64_t));
+}
+static inline __attribute__((always_inline)) void lx_gc_keep_put(lx_gc_tls *t, void *payload) {
+    size_t i = t->keep_n;
+    t->keepbuf[i] = payload;
+    t->keep_old[i >> 6] &= ~((uint64_t)1 << (i & 63));
+    t->keep_n = i + 1;
+}
 static void lx_gc_keep_raw_slow(void *payload) {
-    lx_gc_tls_init();
     lx_gc_tls *t = &lx_gc_t;
-    if (t->keep_n == t->keep_cap) {
-        t->keep_cap *= 2;
-        t->keepbuf = (void **)realloc(t->keepbuf, t->keep_cap * sizeof(void *));
-    }
-    t->keepbuf[t->keep_n++] = payload;
+    lx_gc_tls_init();
+    if (t->keep_n == t->keep_cap) lx_gc_keep_grow(t);
+    lx_gc_keep_put(t, payload);
 }
 static inline __attribute__((always_inline)) void lx_gc_keep_raw(void *payload) {
     if (!LX_GC_ON || !payload) return;
     lx_gc_tls *t = &lx_gc_t;
     if (lx_gc_tls_ready && t->keep_n < t->keep_cap) {
-        t->keepbuf[t->keep_n++] = payload;
+        lx_gc_keep_put(t, payload);
         return;
     }
     lx_gc_keep_raw_slow(payload);
@@ -12738,7 +12765,7 @@ static inline void lx_gc_keep_region(const void *base, size_t bytes) {
         if (!w) continue;
         uintptr_t u = (uintptr_t)w;
         if (u >= lo && u < hi) {
-            if (t->keep_n < t->keep_cap) t->keepbuf[t->keep_n++] = w;
+            if (t->keep_n < t->keep_cap) lx_gc_keep_put(t, w);
             else lx_gc_keep_raw_slow(w);
         }
     }
@@ -12812,11 +12839,8 @@ static inline __attribute__((always_inline)) void lx_gc_scope_pop(void) {
    缓冲本身在堆上，所以条目永不悬垂，最多是超额存活。 */
 static void lx_gc_keep_slow(void *payload) {
     lx_gc_tls_init();
-    if (lx_gc_t.keep_n == lx_gc_t.keep_cap) {
-        lx_gc_t.keep_cap *= 2;
-        lx_gc_t.keepbuf = (void **)realloc(lx_gc_t.keepbuf, lx_gc_t.keep_cap * sizeof(void *));
-    }
-    lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+    if (lx_gc_t.keep_n == lx_gc_t.keep_cap) lx_gc_keep_grow(&lx_gc_t);
+    lx_gc_keep_put(&lx_gc_t, payload);
     /* 出口安全点：写完再停车。alloc→keep 之间没有安全点，本函数若在
        写入前停车，回收者会把刚分配、还没进任何根集合的对象收走。 */
     if (lx_gc_mt_load()) lx_gc_safepoint();
@@ -12831,7 +12855,7 @@ static void lx_gc_keep_slow(void *payload) {
 static inline __attribute__((always_inline)) void lx_gc_keep(void *payload) {
     if (!LX_GC_ON || !payload) return;
     if (lx_gc_tls_ready && lx_gc_t.keep_n < lx_gc_t.keep_cap) {
-        lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;
+        lx_gc_keep_put(&lx_gc_t, payload);
         if (lx_gc_mt_load()) lx_gc_safepoint();
         return;
     }
@@ -12844,12 +12868,26 @@ static size_t lx_gc_hash(const void *payload) {
     return x ^ (x >> 29);
 }
 
-static lx_gc_hdr **lx_gc_slot(const void *payload) {
-    size_t mask = lx_gc_tab_cap - 1;
+static lx_gc_hdr **lx_gc_tab_slot(lx_gc_hdr **tab, size_t cap, const void *payload) {
+    size_t mask = cap - 1;
     size_t i = lx_gc_hash(payload) & mask;
-    while (lx_gc_tab[i] && LX_GC_PAYLOAD(lx_gc_tab[i]) != payload)
+    while (tab[i] && LX_GC_PAYLOAD(tab[i]) != payload)
         i = (i + 1) & mask;
-    return &lx_gc_tab[i];
+    return &tab[i];
+}
+
+/* 精确查找：先新生代哈希，再老年代哈希（老年代为空时 cap=0 直接跳过）。
+   命中老年代对象时调用方按 OLD 位判断是否本轮不标。 */
+static lx_gc_hdr *lx_gc_slot(const void *payload) {
+    if (lx_gc_tab_cap) {
+        lx_gc_hdr **s = lx_gc_tab_slot(lx_gc_tab, lx_gc_tab_cap, payload);
+        if (*s) return *s;
+    }
+    if (lx_gc_oldtab_cap) {
+        lx_gc_hdr **s = lx_gc_tab_slot(lx_gc_oldtab, lx_gc_oldtab_cap, payload);
+        if (*s) return *s;
+    }
+    return 0;
 }
 
 /* 登记数组扩容：先留好位置再 malloc，避免分配成功却没地方登记。
@@ -12865,22 +12903,44 @@ static int lx_gc_obj_reserve(void) {
     return 1;
 }
 
-/* 重建索引：必须遍历存活对象表，不能复用旧表——清扫后旧表里还留着
-   已释放对象的指针，照抄会把悬垂表项当成有效对象。 */
+/* 重建新生代索引（O(新生代)）：清扫后新生代全部晋升或释放，表里留着
+   已释放对象的指针，必须整表清空重填而不是复用旧项。 */
 static void lx_gc_rebuild(void) {
     size_t n = 1024;
-    while (n / 2 < lx_gc_live * 2 + 8) n *= 2;
-    lx_gc_hdr **old = lx_gc_tab;
+    while (n / 2 < lx_gc_objs_n * 2 + 8) n *= 2;
+    free(lx_gc_tab);
     lx_gc_tab = (lx_gc_hdr **)calloc(n, sizeof(lx_gc_hdr *));
     lx_gc_tab_cap = n;
-    size_t mask = n - 1;
     for (size_t k = 0; k < lx_gc_objs_n; k += 1) {
         lx_gc_hdr *h = lx_gc_objs[k];
-        size_t j = lx_gc_hash(LX_GC_PAYLOAD(h)) & mask;
-        while (lx_gc_tab[j]) j = (j + 1) & mask;
-        lx_gc_tab[j] = h;
+        *lx_gc_tab_slot(lx_gc_tab, lx_gc_tab_cap, LX_GC_PAYLOAD(h)) = h;
     }
-    free(old);
+}
+
+/* 老年代精确哈希表：按当前基准 + 增量整表重建（major 时清掉已释放对象）。 */
+static void lx_gc_oldtab_rebuild(void) {
+    size_t total = lx_gc_old_n + lx_gc_old_new_n;
+    size_t n = 1024;
+    while (n * 7 < total * 10 + 8) n *= 2;
+    free(lx_gc_oldtab);
+    lx_gc_oldtab = (lx_gc_hdr **)calloc(n, sizeof(lx_gc_hdr *));
+    lx_gc_oldtab_cap = n;
+    for (size_t k = 0; k < lx_gc_old_n; k += 1)
+        *lx_gc_tab_slot(lx_gc_oldtab, n, LX_GC_PAYLOAD(lx_gc_old[k])) = lx_gc_old[k];
+    for (size_t k = 0; k < lx_gc_old_new_n; k += 1)
+        *lx_gc_tab_slot(lx_gc_oldtab, n, LX_GC_PAYLOAD(lx_gc_old_new[k])) = lx_gc_old_new[k];
+}
+
+/* minor 晋升后的老年代哈希同步：装载过高才整表重建（摊还 O(1)），
+   否则只把增量表里的新晋升逐个插入常驻表（同一对象重复插入是幂等覆盖）。 */
+static void lx_gc_oldtab_sync(void) {
+    size_t total = lx_gc_old_n + lx_gc_old_new_n;
+    if (!lx_gc_oldtab_cap || total * 10 > lx_gc_oldtab_cap * 7) {
+        lx_gc_oldtab_rebuild();
+        return;
+    }
+    for (size_t k = 0; k < lx_gc_old_new_n; k += 1)
+        *lx_gc_tab_slot(lx_gc_oldtab, lx_gc_oldtab_cap, LX_GC_PAYLOAD(lx_gc_old_new[k])) = lx_gc_old_new[k];
 }
 
 /* 排序起点索引：切片与字符串视图指向对象 *内部*（`v.data + k`、`s.data + lo`），
@@ -12893,15 +12953,18 @@ static int lx_gc_cmp_start(const void *a, const void *b) {
     return pa < pb ? -1 : 1;
 }
 
-static void lx_gc_build_starts(void) {
-    size_t n = lx_gc_objs_n;
+static lx_gc_hdr **lx_gc_starts;
+static size_t lx_gc_starts_n;
+static size_t lx_gc_starts_cap;
+
+/* 按 payload 地址做 LSD 基数排序（低字节优先），只排地址差异覆盖到的字节，
+   比 qsort + 间接比较器快数倍；分配失败时退回 qsort。 */
+static void lx_gc_sort_by_start(lx_gc_hdr **arr, size_t n) {
     if (n <= 1) return;
-    /* 指针起点索引：按地址做 LSD 基数排序（低字节优先），只排地址差异覆盖到的
-       字节，比 qsort + 间接比较器快数倍；分配失败时退回 qsort。 */
-    uintptr_t mn = (uintptr_t)LX_GC_PAYLOAD(lx_gc_objs[0]);
+    uintptr_t mn = (uintptr_t)LX_GC_PAYLOAD(arr[0]);
     uintptr_t mx = mn;
     for (size_t i = 1; i < n; i += 1) {
-        uintptr_t v = (uintptr_t)LX_GC_PAYLOAD(lx_gc_objs[i]);
+        uintptr_t v = (uintptr_t)LX_GC_PAYLOAD(arr[i]);
         if (v < mn) mn = v;
         if (v > mx) mx = v;
     }
@@ -12915,11 +12978,11 @@ static void lx_gc_build_starts(void) {
         size_t nc = tmpcap ? tmpcap : 256;
         while (nc < n) nc *= 2;
         lx_gc_hdr **nt = (lx_gc_hdr **)realloc(tmp, nc * sizeof(lx_gc_hdr *));
-        if (!nt) { qsort(lx_gc_objs, n, sizeof(lx_gc_hdr *), lx_gc_cmp_start); return; }
+        if (!nt) { qsort(arr, n, sizeof(lx_gc_hdr *), lx_gc_cmp_start); return; }
         tmp = nt;
         tmpcap = nc;
     }
-    lx_gc_hdr **a = lx_gc_objs;
+    lx_gc_hdr **a = arr;
     lx_gc_hdr **b = tmp;
     for (int pass = 0; pass < passes; pass += 1) {
         int shift = pass * 8;
@@ -12937,16 +13000,37 @@ static void lx_gc_build_starts(void) {
         }
         lx_gc_hdr **sw = a; a = b; b = sw;
     }
-    if (a != lx_gc_objs) memcpy(lx_gc_objs, a, n * sizeof(lx_gc_hdr *));
+    if (a != arr) memcpy(arr, a, n * sizeof(lx_gc_hdr *));
+}
+
+/* 起点索引（单独数组，不改对象表顺序）：切片与字符串视图指向对象 *内部*
+   （`v.data + k`、`s.data + lo`），按 payload 起点做精确哈希一定查不到。
+   查不到时先线性试几次，再按需建排序索引供二分；minor 模式只收新生代
+   （老对象本轮不参与标记，不必找），major 收全堆。宁多活一轮也不提前释放。 */
+static void lx_gc_build_starts(void) {
+    size_t n = lx_gc_objs_n;
+    if (!lx_gc_minor_mode) n += lx_gc_old_n + lx_gc_old_new_n;
+    if (n > lx_gc_starts_cap) {
+        size_t nc = lx_gc_starts_cap ? lx_gc_starts_cap : 256;
+        while (nc < n) nc *= 2;
+        lx_gc_hdr **ns = (lx_gc_hdr **)realloc(lx_gc_starts, nc * sizeof(lx_gc_hdr *));
+        if (!ns) { lx_gc_starts_n = 0; return; }
+        lx_gc_starts = ns;
+        lx_gc_starts_cap = nc;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < lx_gc_objs_n; i += 1) lx_gc_starts[k++] = lx_gc_objs[i];
+    if (!lx_gc_minor_mode) {
+        for (size_t i = 0; i < lx_gc_old_n; i += 1) lx_gc_starts[k++] = lx_gc_old[i];
+        for (size_t i = 0; i < lx_gc_old_new_n; i += 1) lx_gc_starts[k++] = lx_gc_old_new[i];
+    }
+    lx_gc_starts_n = k;
+    lx_gc_sort_by_start(lx_gc_starts, k);
 }
 
 static int lx_gc_starts_ready;
 static int lx_gc_fc_queries;
 static lx_gc_hdr *lx_gc_find_containing(void *w) {
-    /* 根槽是保守扫描的：栈上早已失效的旧指针、恰好落进堆地址区间的整数
-       都会走到这里。这类误报每轮只有个别几个，为它排序全部对象太贵；先
-       做几次线性扫描，命中不了就直接返回未找到。只有真的出现大量内部指
-       针（字符串切片视图）时才重建排序索引，供后续二分查找。 */
     if (!lx_gc_starts_ready) {
         if (lx_gc_fc_queries < 8) {
             lx_gc_fc_queries += 1;
@@ -12956,19 +13040,31 @@ static lx_gc_hdr *lx_gc_find_containing(void *w) {
                 unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
                 if (p >= base && p < base + LX_GC_BYTES(h)) return h;
             }
+            if (!lx_gc_minor_mode) {
+                for (size_t i = 0; i < lx_gc_old_n; i += 1) {
+                    lx_gc_hdr *h = lx_gc_old[i];
+                    unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
+                    if (p >= base && p < base + LX_GC_BYTES(h)) return h;
+                }
+                for (size_t i = 0; i < lx_gc_old_new_n; i += 1) {
+                    lx_gc_hdr *h = lx_gc_old_new[i];
+                    unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
+                    if (p >= base && p < base + LX_GC_BYTES(h)) return h;
+                }
+            }
             return 0;
         }
         lx_gc_build_starts();
         lx_gc_starts_ready = 1;
     }
     size_t lo = 0;
-    size_t hi = lx_gc_objs_n;
+    size_t hi = lx_gc_starts_n;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        if (LX_GC_PAYLOAD(lx_gc_objs[mid]) <= w) lo = mid + 1; else hi = mid;
+        if (LX_GC_PAYLOAD(lx_gc_starts[mid]) <= w) lo = mid + 1; else hi = mid;
     }
     if (lo == 0) return 0;
-    lx_gc_hdr *h = lx_gc_objs[lo - 1];
+    lx_gc_hdr *h = lx_gc_starts[lo - 1];
     unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
     unsigned char *p = (unsigned char *)w;
     if (p >= base && p < base + LX_GC_BYTES(h)) return h;
@@ -12978,20 +13074,29 @@ static lx_gc_hdr *lx_gc_find_containing(void *w) {
 /* 阶段 3：写屏障的槽位归属查询。老年代集合在两次回收之间不变（新生代
    对象不进这张表），所以 mutator 只读、无需加锁；索引在停世回收结束时
    重建，与 mutator 之间由停世握手建立 happens-before。 */
-static lx_gc_hdr *lx_gc_old_owner(const void *slot) {
+static lx_gc_hdr *lx_gc_old_owner_in(lx_gc_hdr **tab, size_t n, const void *slot) {
     size_t lo = 0;
-    size_t hi = lx_gc_old_n;
+    size_t hi = n;
     uintptr_t u = (uintptr_t)slot;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        if (u >= (uintptr_t)LX_GC_PAYLOAD(lx_gc_old[mid])) lo = mid + 1; else hi = mid;
+        if (u >= (uintptr_t)LX_GC_PAYLOAD(tab[mid])) lo = mid + 1; else hi = mid;
     }
     if (lo == 0) return 0;
-    lx_gc_hdr *h = lx_gc_old[lo - 1];
+    lx_gc_hdr *h = tab[lo - 1];
     unsigned char *base = (unsigned char *)LX_GC_PAYLOAD(h);
     const unsigned char *sp = (const unsigned char *)slot;
     if (sp >= base && sp < base + LX_GC_BYTES(h)) return h;
     return 0;
+}
+
+/* 阶段 3/4：写屏障的槽位归属查询。老年代集合在两次回收之间不变，所以
+   mutator 只读、无需加锁；索引在停世回收结束时维护，与 mutator 之间由
+   停世握手建立 happens-before。老年代拆成基准表 + 晋升增量表，各二分一次。 */
+static lx_gc_hdr *lx_gc_old_owner(const void *slot) {
+    lx_gc_hdr *h = lx_gc_old_owner_in(lx_gc_old, lx_gc_old_n, slot);
+    if (!h) h = lx_gc_old_owner_in(lx_gc_old_new, lx_gc_old_new_n, slot);
+    return h;
 }
 
 static void lx_gc_wb_add(lx_gc_hdr *h) {
@@ -13032,7 +13137,7 @@ static void lx_gc_wb_add(lx_gc_hdr *h) {
    被扫描，栈/全局/帧值槽是根，malloc 句柄结果槽不在 GC 堆内。 */
 static inline void lx_gc_wb_region(void *base, size_t bytes) {
     (void)bytes;
-    if (!LX_GC_ON || !base || lx_gc_old_n == 0) return;
+    if (!LX_GC_ON || !base || lx_gc_old_n + lx_gc_old_new_n == 0) return;
     uintptr_t bp = (uintptr_t)base;
     if (bp < lx_gc_heap_lo || bp >= lx_gc_heap_hi) return;
     lx_gc_hdr *h = lx_gc_old_owner(base);
@@ -13047,23 +13152,48 @@ static inline void lx_gc_wb_buf(void *payload) {
     if (LX_GC_OLD_P(h)) lx_gc_wb_add(h);
 }
 
-static void lx_gc_rebuild_old(void) {
-    size_t n = 0;
-    for (size_t i = 0; i < lx_gc_objs_n; i += 1)
-        if (LX_GC_OLD_P(lx_gc_objs[i])) n += 1;
-    if (n > lx_gc_old_cap) {
-        size_t nc = lx_gc_old_cap ? lx_gc_old_cap : 64;
-        while (nc < n) nc *= 2;
-        lx_gc_hdr **no = (lx_gc_hdr **)realloc(lx_gc_old, nc * sizeof(lx_gc_hdr *));
-        if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-        lx_gc_old = no;
-        lx_gc_old_cap = nc;
+/* 老年代基准/增量表容量保证（只在停世回收内调用）。 */
+static void lx_gc_old_reserve(lx_gc_hdr ***arr, size_t *cap, size_t need) {
+    if (need <= *cap) return;
+    size_t nc = *cap ? *cap : 64;
+    while (nc < need) nc *= 2;
+    lx_gc_hdr **no = (lx_gc_hdr **)realloc(*arr, nc * sizeof(lx_gc_hdr *));
+    if (!no) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    *arr = no;
+    *cap = nc;
+}
+
+/* 晋升增量与基准归并（两者都已按 payload 升序）：线性 merge 成新的基准表。
+   摊还 O(1) 拷贝/晋升——增量攒到基准一半才触发，基准每次至少 ×1.5。 */
+static void lx_gc_old_merge(void) {
+    if (lx_gc_old_new_n == 0) return;
+    if (lx_gc_old_n == 0) {
+        free(lx_gc_old);
+        lx_gc_old = lx_gc_old_new;
+        lx_gc_old_n = lx_gc_old_new_n;
+        lx_gc_old_cap = lx_gc_old_new_cap;
+        lx_gc_old_new = 0;
+        lx_gc_old_new_n = 0;
+        lx_gc_old_new_cap = 0;
+        return;
     }
-    size_t k = 0;
-    for (size_t i = 0; i < lx_gc_objs_n; i += 1)
-        if (LX_GC_OLD_P(lx_gc_objs[i])) lx_gc_old[k++] = lx_gc_objs[i];
-    if (k > 1) qsort(lx_gc_old, k, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
-    lx_gc_old_n = k;
+    size_t total = lx_gc_old_n + lx_gc_old_new_n;
+    lx_gc_hdr **m = (lx_gc_hdr **)malloc(total * sizeof(lx_gc_hdr *));
+    if (!m) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    size_t i = 0, j = 0, k = 0;
+    while (i < lx_gc_old_n && j < lx_gc_old_new_n) {
+        if (LX_GC_PAYLOAD(lx_gc_old[i]) <= LX_GC_PAYLOAD(lx_gc_old_new[j]))
+            m[k++] = lx_gc_old[i++];
+        else
+            m[k++] = lx_gc_old_new[j++];
+    }
+    while (i < lx_gc_old_n) m[k++] = lx_gc_old[i++];
+    while (j < lx_gc_old_new_n) m[k++] = lx_gc_old_new[j++];
+    free(lx_gc_old);
+    lx_gc_old = m;
+    lx_gc_old_n = total;
+    lx_gc_old_cap = total;
+    lx_gc_old_new_n = 0;
 }
 
 static void lx_gc_clear_wb(void) {
@@ -13073,22 +13203,26 @@ static void lx_gc_clear_wb(void) {
     }
 }
 
-static void lx_gc_mark_word(void *w) {
-    if (!w) return;
+/* 返回 1：该字不可能再指向新生代（非堆内/未命中/已晋升老对象），minor 可长期跳过；
+   返回 0：命中新生代对象（已标/刚标）。 */
+static int lx_gc_mark_word(void *w) {
+    if (!w) return 1;
     uintptr_t u = (uintptr_t)w;
-    if (u < lx_gc_heap_lo || u >= lx_gc_heap_hi) return;
-    lx_gc_hdr *h = *lx_gc_slot(w);
+    if (u < lx_gc_heap_lo || u >= lx_gc_heap_hi) return 1;
+    lx_gc_hdr *h = lx_gc_slot(w);
     if (!h) h = lx_gc_find_containing(w);
-    if (!h || LX_GC_MARKED(h)) return;
+    if (!h) return 1;
     /* minor 只标新生代：老对象不扫（除非在写屏障记忆集里单独扫），也不压栈 */
-    if (lx_gc_minor_mode && LX_GC_OLD_P(h)) return;
+    if (lx_gc_minor_mode && LX_GC_OLD_P(h)) return 1;
+    if (LX_GC_MARKED(h)) return 0;
     LX_GC_SET_MARKED(h);
-    if (LX_GC_NOPTR_P(h)) return;
+    if (LX_GC_NOPTR_P(h)) return 0;
     if (lx_gc_wl_n == lx_gc_wl_cap) {
         lx_gc_wl_cap *= 2;
         lx_gc_wl = (lx_gc_hdr **)realloc(lx_gc_wl, lx_gc_wl_cap * sizeof(lx_gc_hdr *));
     }
     lx_gc_wl[lx_gc_wl_n++] = h;
+    return 0;
 }
 
 static void lx_gc_scan(const void *base, size_t words) {
@@ -13123,12 +13257,38 @@ static void lx_gc_register_global_slot(void *base, size_t bytes) {
     pthread_mutex_unlock(&lx_gc_proots_mtx);
 }
 
+/* minor 扫描 keepbuf：已判定为老对象（或非指针）的条目置位 keep_old 永久跳过，
+   新一轮只处理尚未判定的新生代条目（按 64 位掩码整字跳过）。老对象地址与标志
+   在非移动分代下不会变回新生代，keepbuf 条目在被作用域弹出前也不会改值，
+   因此该缓存对整个条目生命周期成立；major 仍全量扫描 keepbuf。 */
+static void lx_gc_scan_keeps(lx_gc_tls *t) {
+    size_t n = t->keep_n;
+    if (!n) return;
+    size_t nw = (n + 63) >> 6;
+    for (size_t wi = 0; wi < nw; wi += 1) {
+        uint64_t mask = t->keep_old[wi];
+        if (mask == ~(uint64_t)0) continue;
+        size_t base = wi << 6;
+        size_t lim = base + 64;
+        if (lim > n) lim = n;
+        uint64_t bit = (uint64_t)1;
+        for (size_t i = base; i < lim; i += 1, bit <<= 1) {
+            if (mask & bit) continue;
+            if (lx_gc_mark_word(t->keepbuf[i])) {
+                t->keep_old[wi] |= bit;
+                mask |= bit;
+            }
+        }
+    }
+}
+
 static void lx_gc_mark_all(void) {
     /* 回收在 lx_gc_alloc_mtx 内进行：注册表此刻不会增删，各线程缓冲静止。
        每个线程各自的 keepbuf 与根栈都要扫——对象由哪个线程分配、根登记在
        哪个线程，与"它现在被谁引用"无关。 */
     for (lx_gc_tls *t = lx_gc_threads; t; t = t->next) {
-        lx_gc_scan(t->keepbuf, t->keep_n);
+        if (lx_gc_minor_mode) lx_gc_scan_keeps(t);
+        else lx_gc_scan(t->keepbuf, t->keep_n);
         for (size_t i = 0; i < t->top; i += 1)
             lx_gc_scan(t->rb[i], t->rw[i]);
         if (t->ret_base && t->ret_bytes >= sizeof(void *))
@@ -13167,15 +13327,15 @@ static void lx_gc_free_dead(lx_gc_hdr *h) {
     }
 }
 
-/* 阶段 3：minor 回收。只标新生代（根 + 写屏障记忆集里的老对象），
-   存活的新生代晋升老年代，死的新生代回收；老年代不扫不搬。 */
+/* 阶段 3/4：minor 回收。只标新生代（根 + 写屏障记忆集里的老对象），
+   存活的新生代晋升老年代，死的新生代回收；老年代不扫不搬。
+   阶段 4 起簿记只与新生代规模相关：清标记/清扫/新生代哈希重建都只看
+   lx_gc_objs；老年代只追加晋升增量（排序 + 哈希插入），不做全量扫描。 */
 static void lx_gc_collect_minor_locked(void) {
     lx_gc_runs += 1;
     lx_gc_minors += 1;
     int64_t t0 = lx_now_ns();
-    /* 起点索引改为按需构建：只有真的出现指向对象内部的指针（字符串切片/视图）
-       才需要排序，常规对象指针用哈希表精确命中。标记期间有新对象追加，所以每轮
-       在这里作废，下次 find_containing 时重建。 */
+    /* 起点索引按需构建：标记期间有新对象追加，所以每轮在这里作废。 */
     lx_gc_starts_ready = 0;
     lx_gc_fc_queries = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
@@ -13195,82 +13355,110 @@ static void lx_gc_collect_minor_locked(void) {
         lx_gc_scan(LX_GC_PAYLOAD(h), LX_GC_BYTES(h) / sizeof(void *));
     }
     lx_gc_minor_mode = 0;
-    size_t alive = 0;
     size_t dead = 0;
     size_t promoted = 0;
+    /* 只清扫新生代：存活者晋升并追加到老年代增量表，死对象释放；老年代不动 */
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
         lx_gc_hdr *h = lx_gc_objs[i];
-        if (LX_GC_OLD_P(h)) {
-            LX_GC_CLR_MARKED(h);
-            lx_gc_objs[alive] = h;
-            alive += 1;
-        } else if (LX_GC_MARKED(h)) {
+        if (LX_GC_MARKED(h)) {
             LX_GC_CLR_MARKED(h);
             LX_GC_SET_OLD(h);
+            lx_gc_old_reserve(&lx_gc_old_new, &lx_gc_old_new_cap, lx_gc_old_new_n + 1);
+            lx_gc_old_new[lx_gc_old_new_n++] = h;
             promoted += 1;
-            lx_gc_objs[alive] = h;
-            alive += 1;
         } else {
             dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
             lx_gc_free_dead(h);
         }
     }
-    lx_gc_objs_n = alive;
-    lx_gc_live = alive;
+    lx_gc_objs_n = 0;
+    if (lx_gc_tab_cap) memset(lx_gc_tab, 0, lx_gc_tab_cap * sizeof(lx_gc_hdr *));
+    if (promoted) {
+        if (lx_gc_old_new_n > 1)
+            qsort(lx_gc_old_new, lx_gc_old_new_n, sizeof(lx_gc_hdr *), lx_gc_cmp_start);
+        /* 先把增量并入老年代精确哈希（满载才整表重建，摊还 O(1)），再决定是否
+           与基准有序表归并；顺序不能反——归并会把增量清空。 */
+        lx_gc_oldtab_sync();
+        if (lx_gc_old_n == 0 || lx_gc_old_new_n * 2 >= lx_gc_old_n) lx_gc_old_merge();
+    }
+    lx_gc_live = lx_gc_old_n + lx_gc_old_new_n;
     lx_gc_committed -= dead;
     lx_gc_freed += dead;
     lx_gc_promoted += promoted;
     lx_gc_young_alloc = 0;
-    lx_gc_rebuild_old();
     lx_gc_clear_wb();
-    lx_gc_rebuild();
     lx_gc_minor_ns += (size_t)(lx_now_ns() - t0);
 }
 
 /* major 回收：全堆标记清扫，所有存活对象进老年代（此后新生代为空，
-   记忆集清空）。阈值按 §19.2 重新抬升。 */
+   记忆集清空）。阈值按 §19.2 重新抬升。阶段 4 起重建全部老年代索引：
+   存活对象（老基准 + 增量 + 晋升的新生代）收进 lx_gc_old 并排序，老年代
+   哈希表整表重建（顺带清掉已释放对象），增量表清空。 */
 static void lx_gc_collect_locked(void) {
     lx_gc_runs += 1;
     lx_gc_majors += 1;
     int64_t t0 = lx_now_ns();
-    /* 起点索引改为按需构建：只有真的出现指向对象内部的指针（字符串切片/视图）
-       才需要排序，常规对象指针用哈希表精确命中。标记期间有新对象追加，所以每轮
-       在这里作废，下次 find_containing 时重建。 */
     lx_gc_starts_ready = 0;
     lx_gc_fc_queries = 0;
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) LX_GC_CLR_MARKED(lx_gc_objs[i]);
+    for (size_t i = 0; i < lx_gc_old_n; i += 1) LX_GC_CLR_MARKED(lx_gc_old[i]);
+    for (size_t i = 0; i < lx_gc_old_new_n; i += 1) LX_GC_CLR_MARKED(lx_gc_old_new[i]);
     lx_gc_wl_n = 0;
     lx_gc_minor_mode = 0;
     lx_gc_mark_all();
-    size_t alive = 0;
     size_t dead = 0;
     size_t promoted = 0;
-    /* 数组就地压实：保序，所以压实之后起点索引仍然是排好序的 */
+    /* 存活对象统一收进 lx_gc_old：基准表就地前向压实（k <= i 恒成立），
+       增量与新生代存活者依次追加在后，最后整体排序。 */
+    lx_gc_old_reserve(&lx_gc_old, &lx_gc_old_cap, lx_gc_old_n + lx_gc_old_new_n + lx_gc_objs_n);
+    size_t k = 0;
+    for (size_t i = 0; i < lx_gc_old_n; i += 1) {
+        lx_gc_hdr *h = lx_gc_old[i];
+        if (LX_GC_MARKED(h)) {
+            LX_GC_CLR_MARKED(h);
+            lx_gc_old[k++] = h;
+        } else {
+            dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
+            lx_gc_free_dead(h);
+        }
+    }
+    for (size_t i = 0; i < lx_gc_old_new_n; i += 1) {
+        lx_gc_hdr *h = lx_gc_old_new[i];
+        if (LX_GC_MARKED(h)) {
+            LX_GC_CLR_MARKED(h);
+            lx_gc_old[k++] = h;
+        } else {
+            dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
+            lx_gc_free_dead(h);
+        }
+    }
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) {
         lx_gc_hdr *h = lx_gc_objs[i];
         if (LX_GC_MARKED(h)) {
             LX_GC_CLR_MARKED(h);
             if (!LX_GC_OLD_P(h)) { LX_GC_SET_OLD(h); promoted += 1; }
-            lx_gc_objs[alive] = h;
-            alive += 1;
+            lx_gc_old[k++] = h;
         } else {
             dead += LX_GC_BYTES(h) + sizeof(lx_gc_hdr);
             lx_gc_free_dead(h);
         }
     }
-    lx_gc_objs_n = alive;
-    lx_gc_live = alive;
+    lx_gc_objs_n = 0;
+    lx_gc_old_new_n = 0;
+    lx_gc_sort_by_start(lx_gc_old, k);
+    lx_gc_old_n = k;
+    if (lx_gc_tab_cap) memset(lx_gc_tab, 0, lx_gc_tab_cap * sizeof(lx_gc_hdr *));
+    lx_gc_oldtab_rebuild();
+    lx_gc_live = k;
     lx_gc_committed -= dead;
     lx_gc_freed += dead;
     lx_gc_promoted += promoted;
     lx_gc_young_alloc = 0;
-    lx_gc_rebuild_old();
     lx_gc_clear_wb();
     /* §19.2：下一轮的触发线抬到"当前已提交 + 按比例的增长量" */
     size_t grow = (lx_gc_committed * (size_t)LX_GC_GROWTH_PCT) / 100;
     if (grow < (size_t)LX_GC_MIN_GROWTH) grow = (size_t)LX_GC_MIN_GROWTH;
     lx_gc_threshold = lx_gc_committed + grow;
-    lx_gc_rebuild();
     lx_gc_major_ns += (size_t)(lx_now_ns() - t0);
 }
 
@@ -13340,6 +13528,8 @@ static void lx_gc_report(void) {
 static void lx_gc_free_all(void) {
     lx_gc_lock();
     for (size_t i = 0; i < lx_gc_objs_n; i += 1) free(lx_gc_objs[i]);
+    for (size_t i = 0; i < lx_gc_old_n; i += 1) free(lx_gc_old[i]);
+    for (size_t i = 0; i < lx_gc_old_new_n; i += 1) free(lx_gc_old_new[i]);
     /* 空闲链上的块也要还回去，否则 ASan 只看到一堆假泄漏 */
     for (int c = 0; c < LX_GC_NCLASSES; c += 1) {
         lx_gc_hdr *f = lx_gc_free[c];
@@ -13355,6 +13545,13 @@ static void lx_gc_free_all(void) {
     lx_gc_old = 0;
     lx_gc_old_n = 0;
     lx_gc_old_cap = 0;
+    free(lx_gc_old_new);
+    lx_gc_old_new = 0;
+    lx_gc_old_new_n = 0;
+    lx_gc_old_new_cap = 0;
+    free(lx_gc_oldtab);
+    lx_gc_oldtab = 0;
+    lx_gc_oldtab_cap = 0;
     if (lx_gc_main_state.wb_keys) {
         free(lx_gc_main_state.wb_keys);
         lx_gc_main_state.wb_keys = 0;
@@ -13513,9 +13710,10 @@ static inline void *lx_gc_finish(lx_gc_hdr *h, int raw) {
     lx_gc_committed += size + sizeof(lx_gc_hdr);
     lx_gc_young_alloc += size + sizeof(lx_gc_hdr);
     if (lx_gc_committed > lx_gc_peak) lx_gc_peak = lx_gc_committed;
-    size_t need = (lx_gc_live + 1) * 10;
+    /* 新生代哈希按新生代规模扩容；老年代对象不在本表（常驻 lx_gc_oldtab） */
+    size_t need = (lx_gc_objs_n + 1) * 10;
     if (need > lx_gc_tab_cap * 7) lx_gc_rebuild();
-    *lx_gc_slot(p) = h;
+    *lx_gc_tab_slot(lx_gc_tab, lx_gc_tab_cap, p) = h;
     return p;
 }
 
@@ -52288,6 +52486,36 @@ b"""
         );
     }
 
+    /// 阶段 4：minor 簿记 O(新生代)——年轻/年老对象表拆分、老年代基准+晋升增量与
+    /// 常驻精确哈希、按需起点索引、keepbuf 老条目位图跳过。
+    #[test]
+    fn gc_minor_bookkeeping_is_young_only() {
+        let (c, d) = gen_c("fn main() { println(1) }");
+        assert!(d.is_empty(), "实际：{d:?}");
+        assert!(
+            c.contains("static lx_gc_hdr **lx_gc_oldtab;")
+                && c.contains("static lx_gc_hdr **lx_gc_old_new;")
+                && c.contains("static lx_gc_hdr **lx_gc_starts;"),
+            "缺少老年代哈希/晋升增量/起点索引声明"
+        );
+        assert!(
+            c.contains("lx_gc_oldtab_sync();")
+                && c.contains("lx_gc_old_merge();")
+                && !c.contains("lx_gc_rebuild_old("),
+            "minor 未按增量维护老年代索引"
+        );
+        assert!(
+            c.contains("static void lx_gc_scan_keeps(lx_gc_tls *t)")
+                && c.contains("if (lx_gc_minor_mode) lx_gc_scan_keeps(t);")
+                && c.contains("uint64_t *keep_old;"),
+            "keepbuf 缺少老条目跳过位图"
+        );
+        assert!(
+            c.contains("static int lx_gc_mark_word(void *w)"),
+            "标记返回值未区分老对象（keepbuf 位图依赖该判定）"
+        );
+    }
+
     /// M1（§17.1 的运行时前提）：GC 多线程化——TLS 私有状态、线程注册表、
     /// 分配锁停世。单线程快路径（lx_gc_mt==0）行为与原实现一致。
     /// M8（§16.7）：`with_timeout` 站点级 poll 的完整形态——先 poll 内层、
@@ -52523,7 +52751,7 @@ fn main() {
             "缺少 resume 等待"
         );
         assert!(
-            c.contains("lx_gc_t.keepbuf[lx_gc_t.keep_n++] = payload;\n    /* 出口安全点"),
+            c.contains("lx_gc_keep_put(&lx_gc_t, payload);\n    /* 出口安全点"),
             "keep 缺少出口安全点"
         );
         // 执行器等待点登记为安全阻塞，回收不必等空闲/等句柄的线程停车
