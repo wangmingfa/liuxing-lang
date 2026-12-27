@@ -1,0 +1,349 @@
+// UTC 民用时间与有符号纳秒时长（`core::time`）。
+// 纯 lx 实现：公历换算用 Howard Hinnant civil_from_days / days_from_civil 闭式公式，
+// 不查时区数据库、不看 locale；只复用现有 unix_sec/unix_ms/monotonic_* 内建。
+
+// 0000-01-01T00:00:00Z 与 9999-12-31T23:59:59Z 的 epoch 秒/毫秒边界（与 utc_iso 同域）
+fn time_min_sec(): i64 { return -62167219200 }
+fn time_max_sec(): i64 { return 253402300799 }
+fn time_min_ms(): i64 { return -62167219200000 }
+fn time_max_ms(): i64 { return 253402300799999 }
+
+// 向下取整除法（b 必须为正数）：lx `/` 向零截断，1970 前的负 epoch 必须先转 floor
+fn time_floor_div(a: i64, b: i64): i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && r < 0 { return q - 1 }
+    return q
+}
+
+fn time_is_leap(y: i64): bool {
+    return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+fn time_days_in_month(y: i64, m: i64): i64 {
+    if m == 2 {
+        if time_is_leap(y) { return 29 }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    return 31
+}
+
+// days since 1970-01-01 → (year, month, day)
+fn time_civil_from_days(days: i64): (i64, i64, i64) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y0 = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + (if mp < 10 { 3 } else { -9 })
+    let y = if m <= 2 { y0 + 1 } else { y0 }
+    return (y, m, d)
+}
+
+// (year, month, day) → days since 1970-01-01
+fn time_days_from_civil(y: i64, m: i64, d: i64): i64 {
+    let yy = y - (if m <= 2 { 1 } else { 0 })
+    let era = (if yy >= 0 { yy } else { yy - 399 }) / 400
+    let yoe = yy - era * 400
+    let mp = m + (if m > 2 { -3 } else { 9 })
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+fn time_pad(v: u32, width: i64): str {
+    let mut s = to_string(v)
+    while (s.len() as i64) < width {
+        s = "0" + s
+    }
+    return s
+}
+
+fn time_digit(b: u8): i32 {
+    if b >= 48 && b <= 57 { return (b - 48) as i32 }
+    return -1
+}
+
+// 固定位置 cnt 位数字（2 或 4），含非数字返回 -1；调用前保证下标在串长内
+fn time_2dig(s: str, i: i64): i64 {
+    let a = time_digit(s[i])
+    let b = time_digit(s[i + 1])
+    if a < 0 || b < 0 { return -1 }
+    return (a * 10 + b) as i64
+}
+
+fn time_4dig(s: str, i: i64): i64 {
+    let a = time_digit(s[i])
+    let b = time_digit(s[i + 1])
+    let c = time_digit(s[i + 2])
+    let d = time_digit(s[i + 3])
+    if a < 0 || b < 0 || c < 0 || d < 0 { return -1 }
+    return (a * 1000 + b * 100 + c * 10 + d) as i64
+}
+
+fn time_unwrap_i64(v: i64?, msg: str): i64 {
+    match v {
+        Some(x) => { return x },
+        None => { panic(msg) },
+    }
+}
+
+/// UTC 民用时间（格里高利历；不支持闰秒，second 0..=59；year 0000..=9999）
+#[derive(Eq)]
+pub copy struct DateTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nanos: u32,
+}
+
+/// 有符号纳秒时长；范围约 ±292.47 年（i64 纳秒上限）
+#[derive(Eq)]
+pub copy struct Duration {
+    pub nanos: i64,
+}
+
+impl Display for DateTime {
+    /// 等同于 `format_rfc3339`（UTC `Z` 后缀 RFC 3339 串）
+    fn to_string(&self): str {
+        return format_rfc3339(*self)
+    }
+}
+
+impl Duration {
+    /// 直接以纳秒构造
+    fn from_nanos(n: i64): Duration {
+        return Duration { nanos: n }
+    }
+
+    /// 由微秒构造，乘到纳秒超出 i64 时 panic（`Duration::from_micros: 溢出`）
+    fn from_micros(n: i64): Duration {
+        let v = time_unwrap_i64(n.checked_mul(1000), "Duration::from_micros: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 由毫秒构造，乘到纳秒超出 i64 时 panic（`Duration::from_millis: 溢出`）
+    fn from_millis(n: i64): Duration {
+        let v = time_unwrap_i64(n.checked_mul(1000000), "Duration::from_millis: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 由秒构造，乘到纳秒超出 i64 时 panic（`Duration::from_secs: 溢出`）
+    fn from_secs(n: i64): Duration {
+        let v = time_unwrap_i64(n.checked_mul(1000000000), "Duration::from_secs: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 纳秒总量
+    fn as_nanos(&self): i64 { return self.nanos }
+    /// 微秒数（向零截断）
+    fn as_micros(&self): i64 { return self.nanos / 1000 }
+    /// 毫秒数（向零截断）
+    fn as_millis(&self): i64 { return self.nanos / 1000000 }
+    /// 秒数（向零截断）
+    fn as_secs(&self): i64 { return self.nanos / 1000000000 }
+
+    /// 相加，溢出 panic（`Duration::add: 溢出`）
+    fn add(&self, other: Duration): Duration {
+        let v = time_unwrap_i64(self.nanos.checked_add(other.nanos), "Duration::add: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 相减，溢出 panic（`Duration::sub: 溢出`）
+    fn sub(&self, other: Duration): Duration {
+        let v = time_unwrap_i64(self.nanos.checked_sub(other.nanos), "Duration::sub: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 取负，`i64::MIN` 纳秒溢出 panic（`Duration::neg: 溢出`）
+    fn neg(&self): Duration {
+        let v = time_unwrap_i64(self.nanos.checked_neg(), "Duration::neg: 溢出")
+        return Duration { nanos: v }
+    }
+
+    /// 绝对值，`i64::MIN` 纳秒溢出 panic（`Duration::abs: 溢出`）
+    fn abs(&self): Duration {
+        if self.nanos == -9223372036854775807i64 - 1 { panic("Duration::abs: 溢出") }
+        if self.nanos < 0 { return Duration { nanos: -self.nanos } }
+        return *self
+    }
+
+    /// 是否为零时长
+    fn is_zero(&self): bool { return self.nanos == 0 }
+    /// 是否为负时长
+    fn is_negative(&self): bool { return self.nanos < 0 }
+}
+
+/// 校验 DateTime 字段不变式（月日合法性、闰年、时分秒与纳秒范围），不 panic
+pub fn is_valid_datetime(t: DateTime): bool {
+    if t.year < 0 || t.year > 9999 { return false }
+    if t.month < 1 || t.month > 12 { return false }
+    let dim = time_days_in_month(t.year as i64, t.month as i64)
+    if t.day < 1 || (t.day as i64) > dim { return false }
+    if t.hour > 23 || t.minute > 59 || t.second > 59 || t.nanos > 999999999 { return false }
+    return true
+}
+
+/// epoch 秒转 UTC 民用时间；域 -62167219200..=253402300799，越界 panic
+pub fn utc_from_sec(sec: i64): DateTime {
+    if sec < time_min_sec() || sec > time_max_sec() {
+        panic("utc_from_sec: 超出 0000-9999 年范围")
+    }
+    let days = time_floor_div(sec, 86400)
+    let rem = sec - days * 86400
+    let (y, m, d) = time_civil_from_days(days)
+    return DateTime {
+        year: y as i32,
+        month: m as u8,
+        day: d as u8,
+        hour: (rem / 3600) as u8,
+        minute: ((rem % 3600) / 60) as u8,
+        second: (rem % 60) as u8,
+        nanos: 0,
+    }
+}
+
+/// epoch 毫秒转 UTC 民用时间（负数向下取整拆秒，-1ms → 1969-12-31T23:59:59.999Z）
+pub fn utc_from_millis(ms: i64): DateTime {
+    if ms < time_min_ms() || ms > time_max_ms() {
+        panic("utc_from_millis: 超出 0000-9999 年范围")
+    }
+    let sec = time_floor_div(ms, 1000)
+    let ms_rem = ms - sec * 1000
+    let b = utc_from_sec(sec)
+    return DateTime {
+        year: b.year,
+        month: b.month,
+        day: b.day,
+        hour: b.hour,
+        minute: b.minute,
+        second: b.second,
+        nanos: (ms_rem * 1000000) as u32,
+    }
+}
+
+/// 当前 UTC 时间（毫秒精度，nanos 是 1_000_000 的倍数）
+pub fn now_utc(): DateTime {
+    return utc_from_millis(unix_ms())
+}
+
+/// 该时刻所在整秒的 epoch 秒（亚秒向下截断）；字段非法 panic
+pub fn to_unix_sec(t: DateTime): i64 {
+    if !is_valid_datetime(t) { panic("to_unix_sec: 时间字段非法") }
+    let days = time_days_from_civil(t.year as i64, t.month as i64, t.day as i64)
+    return days * 86400 + (t.hour as i64) * 3600 + (t.minute as i64) * 60 + (t.second as i64)
+}
+
+/// epoch 毫秒（nanos 截断到毫秒）；字段非法 panic
+pub fn to_unix_millis(t: DateTime): i64 {
+    if !is_valid_datetime(t) { panic("to_unix_millis: 时间字段非法") }
+    return to_unix_sec(t) * 1000 + (t.nanos / 1000000) as i64
+}
+
+/// 输出 `YYYY-MM-DDTHH:MM:SS[.fraction]Z`（恒 UTC；小数为 3/6/9 位最短表示）；字段非法 panic
+pub fn format_rfc3339(t: DateTime): str {
+    if !is_valid_datetime(t) { panic("format_rfc3339: 时间字段非法") }
+    let mut out = time_pad(t.year as u32, 4) + "-" + time_pad(t.month as u32, 2) + "-" + time_pad(t.day as u32, 2)
+    out = out + "T" + time_pad(t.hour as u32, 2) + ":" + time_pad(t.minute as u32, 2) + ":" + time_pad(t.second as u32, 2)
+    if t.nanos != 0 {
+        if t.nanos % 1000000 == 0 {
+            out = out + "." + time_pad(t.nanos / 1000000, 3)
+        } else if t.nanos % 1000 == 0 {
+            out = out + "." + time_pad(t.nanos / 1000, 6)
+        } else {
+            out = out + "." + time_pad(t.nanos, 9)
+        }
+    }
+    return out + "Z"
+}
+
+/// 解析严格子集 RFC 3339（T/t + HH:MM:SS + 可选 1-9 位小数 + Z/z 或 ±HH:MM 时区）为 UTC DateTime；
+/// 失败 `raise str`（前缀 `rfc3339:`），可用 `or { e }` 捕获；拒绝闰秒、空格分隔、缺时区与前缀多余字符
+pub fn parse_rfc3339(s: str): DateTime raise str {
+    let n = s.len() as i64
+    if n < 20 { raise "rfc3339: 长度不足" }
+    let year = time_4dig(s, 0)
+    let month = time_2dig(s, 5)
+    let day = time_2dig(s, 8)
+    let hour = time_2dig(s, 11)
+    let minute = time_2dig(s, 14)
+    let second = time_2dig(s, 17)
+    if year < 0 || month < 0 || day < 0 || hour < 0 || minute < 0 || second < 0 {
+        raise "rfc3339: 数字非法"
+    }
+    if s[4] != b'-' || s[7] != b'-' || !(s[10] == b'T' || s[10] == b't') || s[13] != b':' || s[16] != b':' {
+        raise "rfc3339: 分隔符非法"
+    }
+    if month < 1 || month > 12 { raise "rfc3339: 月份越界" }
+    if day < 1 || day > time_days_in_month(year, month) { raise "rfc3339: 日期越界" }
+    if hour > 23 { raise "rfc3339: 小时越界" }
+    if minute > 59 { raise "rfc3339: 分钟越界" }
+    if second > 59 { raise "rfc3339: 秒越界" }
+
+    let mut i: i64 = 19
+    let mut nanos: u32 = 0
+    if i < n && s[i] == b'.' {
+        i = i + 1
+        let mut digits: i64 = 0
+        let mut acc: u32 = 0
+        while i < n {
+            let d = time_digit(s[i])
+            if d < 0 { break }
+            if digits >= 9 { raise "rfc3339: 小数位过多" }
+            acc = acc * 10 + d as u32
+            digits = digits + 1
+            i = i + 1
+        }
+        if digits == 0 { raise "rfc3339: 数字非法" }
+        while digits < 9 {
+            acc = acc * 10
+            digits = digits + 1
+        }
+        nanos = acc
+    }
+
+    if i >= n { raise "rfc3339: 缺少时区" }
+    let cb = s[i]
+    let mut offset_sec: i64 = 0
+    if cb == b'Z' || cb == b'z' {
+        i = i + 1
+    } else if cb == b'+' || cb == b'-' {
+        let mut sign: i64 = 1
+        if cb == b'-' { sign = -1 }
+        i = i + 1
+        if n - i < 5 { raise "rfc3339: 缺少时区" }
+        let oh = time_2dig(s, i)
+        let om = time_2dig(s, i + 3)
+        if oh < 0 || om < 0 { raise "rfc3339: 数字非法" }
+        if s[i + 2] != b':' { raise "rfc3339: 分隔符非法" }
+        if oh > 23 || om > 59 { raise "rfc3339: 时区偏移越界" }
+        offset_sec = sign * (oh * 3600 + om * 60)
+        i = i + 5
+    } else {
+        raise "rfc3339: 缺少时区"
+    }
+    if i < n { raise "rfc3339: 多余字符" }
+
+    let local_sec = time_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+    let utc_sec = local_sec - offset_sec
+    if utc_sec < time_min_sec() || utc_sec > time_max_sec() {
+        raise "rfc3339: 超出 0000-9999 年范围"
+    }
+    let b = utc_from_sec(utc_sec)
+    return DateTime {
+        year: b.year,
+        month: b.month,
+        day: b.day,
+        hour: b.hour,
+        minute: b.minute,
+        second: b.second,
+        nanos: nanos,
+    }
+}

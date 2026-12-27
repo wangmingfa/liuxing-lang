@@ -1,0 +1,270 @@
+// tests/core/time_core.lx：core::time 回归（DateTime / Duration / RFC 3339 / now_utc）。
+// 由 crates/lx/tests/time.rs 断言输出与退出码；跨日/闰年/1970 前后与 utc_iso 交叉校验。
+
+use core::time::DateTime
+use core::time::Duration
+use core::time::utc_from_sec
+use core::time::utc_from_millis
+use core::time::now_utc
+use core::time::to_unix_sec
+use core::time::to_unix_millis
+use core::time::format_rfc3339
+use core::time::parse_rfc3339
+use core::time::is_valid_datetime
+
+fn parse_err(s: str): str {
+    let _ = parse_rfc3339(s) or { return e }
+    return "ok"
+}
+
+fn fmt_ok(s: str): str raise str {
+    return format_rfc3339(parse_rfc3339(s))
+}
+
+fn dur_catch(v: Duration): str {
+    let r = v.add(Duration::from_nanos(0)) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.nanos)
+}
+
+fn from_secs_catch(n: i64): str {
+    let r = Duration::from_secs(n) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.as_nanos())
+}
+
+fn from_millis_catch(n: i64): str {
+    let r = Duration::from_millis(n) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.as_nanos())
+}
+
+fn from_micros_catch(n: i64): str {
+    let r = Duration::from_micros(n) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.as_nanos())
+}
+
+fn dur_neg_catch(n: i64): str {
+    let r = Duration::from_nanos(n).neg() catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.nanos)
+}
+
+fn dur_abs_catch(n: i64): str {
+    let r = Duration::from_nanos(n).abs() catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.nanos)
+}
+
+fn dur_add_catch(a: i64, b: i64): str {
+    let r = Duration::from_nanos(a).add(Duration::from_nanos(b)) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.nanos)
+}
+
+fn dur_sub_catch(a: i64, b: i64): str {
+    let r = Duration::from_nanos(a).sub(Duration::from_nanos(b)) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(r.nanos)
+}
+
+fn sec_catch(s: i64): str {
+    let v = to_unix_sec(utc_from_sec(s)) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(v)
+}
+
+fn fmt_catch_dt(t: DateTime): str {
+    let s = format_rfc3339(t) catch (e) { return "PANIC:" + e }
+    return "OK:" + s
+}
+
+fn tosec_catch_dt(t: DateTime): str {
+    let v = to_unix_sec(t) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(v)
+}
+
+fn toms_catch_dt(t: DateTime): str {
+    let v = to_unix_millis(t) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(v)
+}
+
+fn usec_catch(s: i64): str {
+    let t = utc_from_sec(s) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(t.year)
+}
+
+fn ums_catch(ms: i64): str {
+    let t = utc_from_millis(ms) catch (e) { return "PANIC:" + e }
+    return "OK:" + to_string(t.year)
+}
+
+fn main() raise str {
+    println("=== utc_iso 交叉校验 ===")
+    println(format_rfc3339(utc_from_sec(0)) == utc_iso(0))
+    println(format_rfc3339(utc_from_sec(1765000000)) == utc_iso(1765000000))
+    println(format_rfc3339(utc_from_sec(-1)) == utc_iso(-1))
+    println(format_rfc3339(utc_from_sec(-86400)) == utc_iso(-86400))
+    let mut samples: Vec<i64> = Vec::new()
+    samples.push(-62167219200)
+    samples.push(-62167219199)
+    samples.push(253402300799)
+    samples.push(253402300798)
+    samples.push(-2208988800)
+    samples.push(951782400)
+    samples.push(1609459200)
+    for s in samples {
+        println(format_rfc3339(utc_from_sec(s)) == utc_iso(s))
+        println(to_unix_sec(utc_from_sec(s)) == s)
+    }
+    // 全域等距抽样交叉校验 + 往返
+    let mut x: i64 = -62167219200
+    let mut all_cross = true
+    let mut all_rt = true
+    while x <= 253402300799 {
+        if format_rfc3339(utc_from_sec(x)) != utc_iso(x) { all_cross = false }
+        if to_unix_sec(utc_from_sec(x)) != x { all_rt = false }
+        x = x + 123456789
+    }
+    println(all_cross)
+    println(all_rt)
+
+    println("=== utc_from_millis / to_unix_millis ===")
+    println(format_rfc3339(utc_from_millis(-1)))
+    println(format_rfc3339(utc_from_millis(-1001)))
+    println(utc_from_millis(-1).nanos)
+    println(to_unix_millis(utc_from_millis(-1)))
+    println(to_unix_millis(utc_from_millis(-1001)))
+    println(to_unix_millis(utc_from_millis(253402300799999)))
+    println(utc_from_millis(0).year)
+    let mut m: i64 = -62167219200000
+    let mut ms_rt = true
+    while m <= 253402300799999 {
+        if to_unix_millis(utc_from_millis(m)) != m { ms_rt = false }
+        m = m + 98765432101
+    }
+    println(ms_rt)
+
+    println("=== format_rfc3339 小数与 Display / Eq ===")
+    let f3 = DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 0, second: 0, nanos: 500000000 }
+    let f3b = DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 0, second: 0, nanos: 1000000 }
+    let f6 = DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 0, second: 0, nanos: 123000 }
+    let f9 = DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 0, second: 0, nanos: 123456789 }
+    let f100 = DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 0, second: 0, nanos: 100 }
+    println(format_rfc3339(f3))
+    println(format_rfc3339(f3b))
+    println(format_rfc3339(f6))
+    println(format_rfc3339(f9))
+    println(format_rfc3339(f100))
+    println(format_rfc3339(DateTime { year: 0, month: 1, day: 1, hour: 0, minute: 0, second: 0, nanos: 0 }))
+    println(format_rfc3339(DateTime { year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59, nanos: 0 }))
+    println(f3 == f3b)
+    println(f3 == f3)
+    println(f3.to_string() == "2024-02-29T12:00:00.500Z")
+    println(f3)
+    println(`val=${f3}`)
+
+    println("=== parse_rfc3339 接受样例 ===")
+    println(fmt_ok("2026-12-27T19:53:43Z"))
+    println(fmt_ok("2026-12-27t19:53:43.5z"))
+    println(fmt_ok("2026-12-27T19:53:43+08:00"))
+    println(fmt_ok("2026-12-27T00:30:00+01:00"))
+    println(fmt_ok("2026-12-27T23:30:00-01:00"))
+    println(fmt_ok("2026-12-27T00:30:00-05:30"))
+    println(fmt_ok("2026-12-27T00:00:00-00:00"))
+    println(fmt_ok("2026-12-27T00:00:00+00:00"))
+    println(fmt_ok("2026-12-27T00:00:00.123456789Z"))
+    println(fmt_ok("2026-12-27T00:00:00.12345678Z"))
+    println(fmt_ok("2026-12-27T00:00:00.123456Z"))
+    println(fmt_ok("2026-12-27T00:00:00.1234Z"))
+    println(fmt_ok("2024-02-29T12:34:56Z"))
+    println(fmt_ok("0000-01-01T00:00:00+00:00"))
+    println(fmt_ok("9999-12-31T23:59:59-00:00"))
+
+    println("=== parse_rfc3339 拒绝样例 ===")
+    println(parse_err(""))
+    println(parse_err("2026-12-27"))
+    println(parse_err("2026-12-27T19:53:43"))
+    println(parse_err("2026-12-27T19:53:43.5"))
+    println(parse_err("202a-01-01T00:00:00Z"))
+    println(parse_err("2026-01-01 00:00:00Z"))
+    println(parse_err("2026/01/01T00:00:00Z"))
+    println(parse_err("2026-01-01T00:00:00Z "))
+    println(parse_err("2026-01-01T00:00:00Zx"))
+    println(parse_err("2026-13-01T00:00:00Z"))
+    println(parse_err("2026-00-10T00:00:00Z"))
+    println(parse_err("2025-02-29T00:00:00Z"))
+    println(parse_err("2024-04-31T00:00:00Z"))
+    println(parse_err("2026-01-00T00:00:00Z"))
+    println(parse_err("2026-01-01T24:00:00Z"))
+    println(parse_err("2026-01-01T00:60:00Z"))
+    println(parse_err("2026-01-01T00:00:60Z"))
+    println(parse_err("2026-01-01T00:00:00.Z"))
+    println(parse_err("2026-01-01T00:00:00.1234567890Z"))
+    println(parse_err("2026-01-01T00:00:00+24:00"))
+    println(parse_err("2026-01-01T00:00:00+00:60"))
+    println(parse_err("2026-01-01T00:00:00+08;00"))
+    println(parse_err("2026-01-01T00:00:00+0800"))
+    println(parse_err("2026-01-01T00:00:00x08:00"))
+    println(parse_err("0000-01-01T00:00:00+01:00"))
+    println(parse_err("9999-12-31T23:59:59-01:00"))
+    println(parse_err("2026-01-01T00:00:00+1:00"))
+
+    println("=== 非法字段与域越界 panic ===")
+    let bad_day = DateTime { year: 2025, month: 2, day: 29, hour: 0, minute: 0, second: 0, nanos: 0 }
+    println(is_valid_datetime(bad_day))
+    println(is_valid_datetime(f3))
+    println(format_rfc3339(bad_day) catch (e) { "PANIC:" + e })
+    println(tosec_catch_dt(bad_day))
+    println(toms_catch_dt(bad_day))
+    println(frm_bad_month())
+
+    println(frm_bad_nanos())
+    println(usec_catch(-62167219201))
+    println(usec_catch(253402300800))
+    println(ums_catch(-62167219200001))
+    println(ums_catch(253402300800000))
+
+    println("=== Duration ===")
+    let d1 = Duration::from_millis(1500)
+    let d2 = Duration::from_millis(250)
+    println(d1.as_nanos())
+    println(d1.as_micros())
+    println(d1.as_millis())
+    println(d1.as_secs())
+    println(Duration::from_nanos(-1500900000).as_secs())
+    println(Duration::from_nanos(-1500).as_micros())
+    println(Duration::from_micros(1500).as_nanos())
+    println(Duration::from_secs(3).as_nanos())
+    println(Duration::from_secs(9223372036).as_secs())
+    println(d1.add(d2).as_millis())
+    println(d1.sub(d2).as_millis())
+    println(d2.sub(d1).as_millis())
+    println(d2.neg().as_millis())
+    println(d2.neg().abs().as_millis())
+    println(d1.is_zero())
+    println(Duration::from_nanos(0).is_zero())
+    println(d1.is_negative())
+    println(d2.neg().is_negative())
+    println(d1 == Duration::from_secs(1).add(Duration::from_millis(500)))
+    println(dur_catch(d1))
+    println(from_secs_catch(9223372037))
+    println(from_secs_catch(-9223372037))
+    println(from_millis_catch(9223372036855))
+    println(from_micros_catch(9223372036854776))
+    println(dur_neg_catch(-9223372036854775807i64 - 1))
+    println(dur_abs_catch(-9223372036854775807i64 - 1))
+    println(dur_add_catch(9223372036854775807i64, 1))
+    println(dur_sub_catch(-9223372036854775807i64 - 1, 1))
+
+    println("=== now_utc ===")
+    let m0 = unix_ms()
+    let now = now_utc()
+    let m1 = unix_ms()
+    let nms = to_unix_millis(now)
+    println(nms >= m0 - 2000 && nms <= m1 + 2000)
+    println(now.nanos % 1000000 == 0)
+    println(is_valid_datetime(now))
+}
+
+fn frm_bad_month(): str {
+    let t = DateTime { year: 2026, month: 0, day: 1, hour: 0, minute: 0, second: 0, nanos: 0 }
+    return fmt_catch_dt(t)
+}
+
+fn frm_bad_nanos(): str {
+    let t = DateTime { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0, nanos: 1000000000 }
+    return fmt_catch_dt(t)
+}

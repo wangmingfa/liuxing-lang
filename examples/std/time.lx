@@ -1,0 +1,22 @@
+// core::time：UTC 民用时间、RFC 3339 解析/格式化与纳秒 Duration
+// 运行方式：lx run examples/std/time.lx
+
+use core::time::Duration
+use core::time::utc_from_sec
+use core::time::to_unix_millis
+use core::time::format_rfc3339
+use core::time::parse_rfc3339
+
+fn main() {
+    let t = utc_from_sec(1765000000)
+    println(format_rfc3339(t))
+
+    let c = parse_rfc3339("2026-12-27T19:53:43.5+08:00") or { panic(e) }
+    println(format_rfc3339(c))
+    println(to_unix_millis(c) - to_unix_millis(t))
+
+    let span = Duration::from_secs(90).add(Duration::from_millis(250))
+    println(span.as_millis())
+
+    let _ = parse_rfc3339("2025-02-29T00:00:00Z") or { println("拒绝: " + e); return }
+}
