@@ -266,12 +266,14 @@ lx — Liuxing 编译器（流星）
   LX_BUILD_CACHE_DIR 改编译产物缓存目录（默认 <cache_root>/build/v1）
   LX_BUILD_CACHE_STATS=1 在 stderr 打一行 `build-cache: N hit, M miss`（调试用）
   LX_TEST_LIVE=0     关闭 `lx test` 终端实时进度，强制使用顺序输出（管道下始终关闭）
-  LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认系统临时目录下的 lx-rt-cache）
+  LX_RT_CACHE_DIR    运行库 `.o` 缓存目录（默认 <cache_root>/rt/v1；内容寻址去重）
   LX_CACHE_GC=0      关闭缓存容量上限与最旧优先淘汰（默认开启）
   LX_CACHE_MAX_BYTES 覆盖各缓存目录的字节上限（默认 check 64M / codegen 512M / build 256M / frontend 各 192M）
   LX_CACHE_MAX_FILES 覆盖各缓存目录的文件数上限（默认 4000）
   LX_CACHE_GC_MIN_AGE 可淘汰条目的最小年龄（秒，默认 0，并发安全由 .gc.lock 文件锁保证）
   LX_CACHE_UNIT_MAX_BYTES 覆盖 codegen 单元池的字节上限（默认 256M）
+  LX_CACHE_CHUNK_MAX_BYTES 覆盖 codegen CDC 分块池的字节上限（默认 128M）
+  LX_RT_CACHE_MAX_BYTES 覆盖运行库对象缓存 rt/v1 的字节上限（默认 32M）
   LX_CACHE_GC_STATS=1 在 stderr 打印缓存清理统计（目录、文件数与释放字节）
   CARGO_TARGET_DIR   指定 Rust 构建产物目录（默认由 CARGO_HOME/config.toml 决定）
   LX_BIN             指定现成的 lx 可执行文件（仅 lx.sh 用）
@@ -773,26 +775,85 @@ impl CodegenCache {
         format!("{:016x}", h.finish())
     }
 
+    /// 校验旧版整份 payload：`[c_len u64][c_src]`。
+    fn decode_legacy_payload(payload: &[u8]) -> Option<String> {
+        if payload.len() < 8 {
+            return None;
+        }
+        let c_len = u64::from_le_bytes(payload[..8].try_into().ok()?) as usize;
+        if payload.len() != 8 + c_len {
+            return None;
+        }
+        std::str::from_utf8(&payload[8..]).ok().map(str::to_string)
+    }
+
     fn get(&self, key: &str) -> Option<String> {
         if !self.enabled {
             return None;
         }
-        let data = cachecodec::read_payload(
-            &self.dir.join(format!("{key}.bin")),
-            cachecodec::MAGIC_CODEGEN_BIN,
-            cachecodec::MAGIC_CODEGEN_BIN_Z,
-            key,
-        )?;
-        if data.len() < 8 {
+        let path = self.dir.join(format!("{key}.bin"));
+        let raw = std::fs::read(&path).ok()?;
+        if raw.len() < cachecodec::HEADER_LEN || &raw[8..24] != key.as_bytes() {
             return None;
         }
-        let c_len = u64::from_le_bytes(data[..8].try_into().ok()?) as usize;
-        if data.len() != 8 + c_len {
-            return None;
-        }
-        let c_src = std::str::from_utf8(&data[8..]).ok()?.to_string();
+        let c_src = match &raw[..8] {
+            m if m == cachecodec::MAGIC_CODEGEN_BIN_CDC_Z => {
+                let payload = cachecodec::decompress_zlib(&raw[cachecodec::HEADER_LEN..])?;
+                let (raw_len, hashes) = cachecodec::decode_chunk_index(&payload)?;
+                let raw_len = usize::try_from(raw_len).ok()?;
+                let store = cachecodec::ChunkStore::new(&self.dir);
+                let bytes = store.get_all(&hashes, raw_len)?;
+                String::from_utf8(bytes).ok()?
+            }
+            m if m == cachecodec::MAGIC_CODEGEN_BIN_CDC => {
+                let (raw_len, hashes) =
+                    cachecodec::decode_chunk_index(&raw[cachecodec::HEADER_LEN..])?;
+                let raw_len = usize::try_from(raw_len).ok()?;
+                let store = cachecodec::ChunkStore::new(&self.dir);
+                let bytes = store.get_all(&hashes, raw_len)?;
+                String::from_utf8(bytes).ok()?
+            }
+            m if m == cachecodec::MAGIC_CODEGEN_BIN_Z => {
+                let payload = cachecodec::decompress_zlib(&raw[cachecodec::HEADER_LEN..])?;
+                Self::decode_legacy_payload(&payload)?
+            }
+            m if m == cachecodec::MAGIC_CODEGEN_BIN => {
+                Self::decode_legacy_payload(&raw[cachecodec::HEADER_LEN..])?
+            }
+            _ => return None,
+        };
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(c_src)
+    }
+
+    /// 首次写入新格式后清理旧版整份 `.bin`（旧格式仍可读，但每条 0.4–0.5MB，
+    /// 留着会一直占满 512MB 上限、让新的分块索引被淘汰）。只清旧 `.bin`，
+    /// `.split` 等其它格式不动；每个进程只扫一次目录。
+    fn purge_legacy_bins(&self) {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if DONE.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".bin") {
+                continue;
+            }
+            let Ok(mut f) = std::fs::File::open(entry.path()) else {
+                continue;
+            };
+            let mut magic = [0u8; 8];
+            if std::io::Read::read_exact(&mut f, &mut magic).is_err() {
+                continue;
+            }
+            if &magic == cachecodec::MAGIC_CODEGEN_BIN || &magic == cachecodec::MAGIC_CODEGEN_BIN_Z
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn put(&self, key: &str, c_src: &str) {
@@ -803,20 +864,30 @@ impl CodegenCache {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        let mut buf = Vec::with_capacity(8 + c_src.len());
-        buf.extend_from_slice(&(c_src.len() as u64).to_le_bytes());
-        buf.extend_from_slice(c_src.as_bytes());
+        let store = cachecodec::ChunkStore::new(&self.dir);
+        let Some(hashes) = store.put_all(c_src.as_bytes()) else {
+            return;
+        };
+        let payload = cachecodec::encode_chunk_index(c_src.len() as u64, &hashes);
         let dst_name = format!("{key}.bin");
         let dst = self.dir.join(&dst_name);
         let tmp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
-        if !cachecodec::write_payload(&dst, &tmp, cachecodec::MAGIC_CODEGEN_BIN_Z, key, &buf) {
+        if !cachecodec::write_payload(
+            &dst,
+            &tmp,
+            cachecodec::MAGIC_CODEGEN_BIN_CDC_Z,
+            key,
+            &payload,
+        ) {
             return;
         }
+        self.purge_legacy_bins();
         cachegc::maybe_prune(
             &self.dir,
             cachegc::DEFAULT_MAX_BYTES_CODEGEN,
             Some(&dst_name),
         );
+        store.maybe_prune(&self.dir);
     }
 
     /// 增量第三批：`--split` 的切分产物缓存。新版存「压缩小索引 + 内容寻址单元池」，
@@ -3588,13 +3659,186 @@ fn compile_ffi_sources(spec: &BuildSpec) -> Result<Vec<std::path::PathBuf>, Stri
     Ok(objs)
 }
 
+/// 运行库缓存默认目录：`<cache_root>/rt/v1`（`LX_RT_CACHE_DIR` 可覆盖），
+/// 不再放系统临时目录等操作系统清理，并纳入统一缓存根与独立容量上限。
+pub(crate) fn rt_cache_default_dir() -> PathBuf {
+    cachepaths::dir("LX_RT_CACHE_DIR", "rt/v1")
+}
+
+/// 运行库对象缓存默认字节上限（32 MiB）。内容寻址去重后通常只有几 MiB。
+const DEFAULT_RT_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 按键找运行库对象：先读 `rt-<key>.ref` 里记录的内容哈希，再取 `blob-<hash>.o`。
+fn rt_cache_lookup(root: &std::path::Path, key: u64) -> Option<PathBuf> {
+    let ref_path = root.join(format!("rt-{key:016x}.ref"));
+    let hash = std::fs::read_to_string(&ref_path).ok()?;
+    let hash = hash.trim();
+    if !cachecodec::is_hex_hash(hash) {
+        return None;
+    }
+    let blob = root.join(format!("blob-{hash}.o"));
+    blob.is_file().then_some(blob)
+}
+
+/// 把编好的临时 `.o` 按内容哈希去重落盘，并写 `rt-<key>.ref` 指向该内容。
+/// 不同键（例如不同 worktree/CC 字符串）只要对象字节相同就共用一个 blob。
+fn rt_cache_install(root: &std::path::Path, key: u64, tmp: &std::path::Path) -> Option<PathBuf> {
+    let data = std::fs::read(tmp).ok()?;
+    let hash = cachecodec::content_hash_bytes(&data);
+    let blob = root.join(format!("blob-{hash}.o"));
+    if !blob.is_file() {
+        if std::fs::rename(tmp, &blob).is_err() {
+            // 并发撞键/权限失败：别的进程已落盘就直接用它；否则回退用临时文件
+            if !blob.is_file() {
+                return None;
+            }
+            let _ = std::fs::remove_file(tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(tmp);
+    }
+    let ref_dst = root.join(format!("rt-{key:016x}.ref"));
+    let ref_tmp = root.join(format!("rt-{key:016x}.{}.ref.tmp", std::process::id()));
+    if std::fs::write(&ref_tmp, &hash).is_err() {
+        let _ = std::fs::remove_file(&ref_tmp);
+        return Some(blob);
+    }
+    if std::fs::rename(&ref_tmp, &ref_dst).is_err() {
+        // Windows 上目标已存在时 rename 可能失败：删掉再试一次
+        let _ = std::fs::remove_file(&ref_dst);
+        if std::fs::rename(&ref_tmp, &ref_dst).is_err() {
+            let _ = std::fs::remove_file(&ref_tmp);
+        }
+    }
+    Some(blob)
+}
+
+/// 按引用保护 + 容量上限清理运行库对象缓存：删孤立 blob/失效 ref，
+/// 超限时按最旧优先删（blob 连同指向它的 ref），返回（删除文件数，释放字节）。
+fn prune_rt_cache_to(
+    root: &std::path::Path,
+    max_bytes: u64,
+    min_orphan_age: Duration,
+) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return (0, 0);
+    };
+    let mut blobs: HashMap<String, (SystemTime, u64, PathBuf)> = HashMap::new();
+    let mut refs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".tmp") {
+            continue;
+        }
+        if let Some(hash) = name
+            .strip_prefix("blob-")
+            .and_then(|s| s.strip_suffix(".o"))
+        {
+            if !cachecodec::is_hex_hash(hash) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            blobs.insert(
+                hash.to_string(),
+                (
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    meta.len(),
+                    entry.path(),
+                ),
+            );
+        } else if name.starts_with("rt-") && name.ends_with(".ref") {
+            refs.push((name, entry.path()));
+        }
+    }
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let mut referenced: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (name, path) in refs {
+        let key_ok = name.len() == 3 + 16 + 4
+            && name[3..19]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        let hash = std::fs::read_to_string(&path).unwrap_or_default();
+        let hash = hash.trim().to_string();
+        if key_ok && cachecodec::is_hex_hash(&hash) && blobs.contains_key(&hash) {
+            referenced.entry(hash).or_default().push(path);
+        } else if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    let now = SystemTime::now();
+    let mut total = 0u64;
+    let mut live: Vec<(SystemTime, String, u64, PathBuf)> = Vec::new();
+    for (hash, (mtime, len, path)) in blobs {
+        let ref_count = referenced.get(&hash).map(|v| v.len()).unwrap_or(0);
+        if ref_count == 0 {
+            let age = now.duration_since(mtime).unwrap_or_default();
+            if age >= min_orphan_age {
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    freed += len;
+                }
+                continue;
+            }
+        }
+        total += len;
+        live.push((mtime, hash, len, path));
+    }
+    if total > max_bytes {
+        live.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, hash, len, path) in live {
+            if total <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+                removed += 1;
+                freed += len;
+            }
+            if let Some(rs) = referenced.remove(&hash) {
+                for r in rs {
+                    if std::fs::remove_file(&r).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    (removed, freed)
+}
+
+fn maybe_prune_rt_cache(root: &std::path::Path) {
+    const INTERVAL: Duration = Duration::from_secs(30);
+    static LAST: std::sync::Mutex<Option<SystemTime>> = std::sync::Mutex::new(None);
+    let now = SystemTime::now();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = *last
+            && now.duration_since(t).unwrap_or_default() < INTERVAL
+        {
+            return;
+        }
+        *last = Some(now);
+    }
+    let max_bytes = std::env::var("LX_RT_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_RT_CACHE_MAX_BYTES);
+    // 刚写入还没写 ref 的 blob 在 60 秒内不当作孤立项删除，避免和并发安装撞车。
+    prune_rt_cache_to(root, max_bytes, Duration::from_secs(60));
+}
+
 /// 运行库缓存编译：GC/字符串/panic 这几千行 C 每次构建都重编是 `cargo test`
 /// 的主要开销（实测 O0 下单文件 ~7000 行也要 85ms，几十套件串行就是秒级）。
 /// 运行库内容只随「用到的运行时特性」变化（GC 开不开、有没有 executor…），
 /// 与用户代码无关，所以按 (运行库全文, cc, flags, target) 做键缓存 `.o`：
 /// 命中直接复用，未命中编一次再原子 rename 进缓存目录。并发进程撞同一个键
 /// 时各编各的临时文件、只 rename 一次，失败的一方回退现编，不互相污染。
-/// 目录可用 `LX_RT_CACHE_DIR` 覆盖（默认 temp_dir/lx-rt-cache）。
+/// 产物按内容哈希去重（`blob-<sha>.o` + `rt-<key>.ref`），不同键同内容只存一份；
+/// 目录默认 `<cache_root>/rt/v1`，可用 `LX_RT_CACHE_DIR` 覆盖。
 fn runtime_cache_key(src: &str, header: &str, spec: &BuildSpec) -> u64 {
     let mut key = std::collections::hash_map::DefaultHasher::new();
     key.write(src.as_bytes());
@@ -3616,17 +3860,13 @@ fn compile_runtime_cached(
 ) -> Result<(std::path::PathBuf, u64), String> {
     let src = std::fs::read_to_string(rt_c)
         .map_err(|e| format!("读取运行库 `{}` 失败：{e}", rt_c.display()))?;
-    let root = match std::env::var("LX_RT_CACHE_DIR") {
-        Ok(d) => std::path::PathBuf::from(d),
-        Err(_) => std::env::temp_dir().join("lx-rt-cache"),
-    };
+    let root = rt_cache_default_dir();
     let _ = std::fs::create_dir_all(&root);
     let key = runtime_cache_key(&src, header, spec);
-    let cached = root.join(format!("rt-{key:016x}.o"));
-    if cached.exists() {
-        return Ok((cached, key));
+    if let Some(blob) = rt_cache_lookup(&root, key) {
+        return Ok((blob, key));
     }
-    let tmp = root.join(format!("rt-{key:016x}-{}.o", std::process::id()));
+    let tmp = root.join(format!("rt-{key:016x}-{}.o.tmp", std::process::id()));
     let st = std::process::Command::new(&spec.cc)
         .args(&spec.cflags)
         .arg("-c")
@@ -3657,17 +3897,18 @@ fn compile_runtime_cached(
         // 编译失败也要有明确退出码（旧路径直接 return 1，这里用 Err 传递）
         return Err(format!("`{}` 编译运行库失败", spec.cc));
     }
-    match std::fs::rename(&tmp, &cached) {
-        Ok(_) => {}
-        Err(e) => {
+    let out = match rt_cache_install(&root, key, &tmp) {
+        Some(blob) => blob,
+        None => {
             // rename 失败（并发撞键/权限）不致命：临时文件还在就用它
             if tmp.exists() {
                 return Ok((tmp, key));
             }
-            return Err(format!("缓存运行库失败：{e}"));
+            return Err(format!("缓存运行库失败：`{}`", tmp.display()));
         }
-    }
-    Ok((cached, key))
+    };
+    maybe_prune_rt_cache(&root);
+    Ok((out, key))
 }
 
 /// 从运行库正文里搬出「站点表」（`lx_sites[]`，§9.3）：它是程序相关数据，
@@ -6840,5 +7081,119 @@ mod tests {
     #[test]
     fn live_test_disabled_for_list() {
         assert!(!live_test_enabled(true));
+    }
+
+    #[test]
+    fn codegen_cdc_cache_roundtrip_legacy_read_and_purge() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = std::env::temp_dir().join(format!("lx-cg-cdc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = super::CodegenCache {
+            dir: dir.clone(),
+            enabled: true,
+            binary_id: String::new(),
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+        };
+        // 旧版整份压缩格式兼容读取
+        let legacy_key = "1111111111111111";
+        let mut old = Vec::new();
+        old.extend_from_slice(&(5u64).to_le_bytes());
+        old.extend_from_slice(b"int a");
+        let legacy_path = dir.join(format!("{legacy_key}.bin"));
+        assert!(crate::cachecodec::write_payload(
+            &legacy_path,
+            &dir.join("legacy.tmp"),
+            crate::cachecodec::MAGIC_CODEGEN_BIN_Z,
+            legacy_key,
+            &old,
+        ));
+        assert_eq!(cache.get(legacy_key).as_deref(), Some("int a"));
+
+        let count_chunks = |dir: &std::path::Path| -> usize {
+            let mut n = 0;
+            if let Ok(shards) = std::fs::read_dir(dir.join("chunks")) {
+                for shard in shards.flatten() {
+                    if let Ok(files) = std::fs::read_dir(shard.path()) {
+                        n += files
+                            .flatten()
+                            .filter(|f| f.path().extension().and_then(|e| e.to_str()) == Some("c"))
+                            .count();
+                    }
+                }
+            }
+            n
+        };
+
+        // 新格式：分块索引 + 分块池；首次写入顺带清理旧整份 .bin
+        let c1 = format!("fn main() {{}}\n{}", "int x = 1;\n".repeat(40000));
+        let key1 = "2222222222222222";
+        cache.put(key1, &c1);
+        let bin = std::fs::read(dir.join(format!("{key1}.bin"))).unwrap();
+        assert_eq!(&bin[..8], crate::cachecodec::MAGIC_CODEGEN_BIN_CDC_Z);
+        let n1 = count_chunks(&dir);
+        assert!(n1 > 1, "应写入多块，实际 {n1}");
+        assert_eq!(cache.get(key1).as_deref(), Some(c1.as_str()));
+        assert!(!legacy_path.exists(), "旧整份 .bin 应被清掉");
+
+        // 第二份只改尾部：复用绝大多数块，块数只小幅增加
+        let c2 = format!("{c1}\n// tail change\n");
+        let key2 = "3333333333333333";
+        cache.put(key2, &c2);
+        let n2 = count_chunks(&dir);
+        assert!(n2 <= n1 + 2, "改尾部不应重存全部块：{n1} -> {n2}");
+        assert_eq!(cache.get(key2).as_deref(), Some(c2.as_str()));
+
+        // 删掉 key1 引用的第一个块：key1 必须 miss（不能返回残缺 C）
+        let payload = crate::cachecodec::decompress_zlib(&bin[24..]).unwrap();
+        let (_, hashes) = crate::cachecodec::decode_chunk_index(&payload).unwrap();
+        let h0 = &hashes[0];
+        let chunk_path = dir.join("chunks").join(&h0[..2]).join(format!("{h0}.c"));
+        std::fs::remove_file(&chunk_path).unwrap();
+        assert!(
+            cache.get(key1).is_none(),
+            "缺块时缓存必须视为 miss 而不是拼出残缺内容"
+        );
+        // 重新 put 补回块后可再命中
+        cache.put(key1, &c1);
+        assert_eq!(cache.get(key1).as_deref(), Some(c1.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rt_cache_content_dedup_and_prune() {
+        let dir = std::env::temp_dir().join(format!("lx-rt-cdc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let obj = b"identical object bytes".repeat(1000);
+        let tmp1 = dir.join("tmp1.o.tmp");
+        let tmp2 = dir.join("tmp2.o.tmp");
+        std::fs::write(&tmp1, &obj).unwrap();
+        std::fs::write(&tmp2, &obj).unwrap();
+        let b1 = super::rt_cache_install(&dir, 0x11, &tmp1).unwrap();
+        let b2 = super::rt_cache_install(&dir, 0x22, &tmp2).unwrap();
+        assert_eq!(b1, b2, "不同键同内容应共用一个 blob");
+        assert_eq!(super::rt_cache_lookup(&dir, 0x11).unwrap(), b1);
+        assert_eq!(super::rt_cache_lookup(&dir, 0x22).unwrap(), b1);
+        let count = |prefix: &str, suffix: &str| -> usize {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.starts_with(prefix) && n.ends_with(suffix)
+                })
+                .count()
+        };
+        assert_eq!(count("blob-", ".o"), 1, "同内容只应落一份 .o");
+        assert_eq!(count("rt-", ".ref"), 2);
+        // 超上限：最旧 blob 连同引用它的 ref 一并删除
+        let (removed, freed) = super::prune_rt_cache_to(&dir, 10, Duration::ZERO);
+        assert!(removed >= 3 && freed > 0, "removed={removed} freed={freed}");
+        assert!(super::rt_cache_lookup(&dir, 0x11).is_none());
+        assert_eq!(count("blob-", ".o"), 0);
+        assert_eq!(count("rt-", ".ref"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
