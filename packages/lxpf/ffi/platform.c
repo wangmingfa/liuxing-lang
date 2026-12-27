@@ -1810,6 +1810,25 @@ int32_t lxpf_event_menu_action(void* window) {
 #endif
 }
 
+#else /* !__APPLE__：macOS 菜单 API 在 Linux/Windows 提供空实现，供 lxpf 跨平台链接 */
+void lxpf_menu_begin(const char* app_name, int64_t app_name_len) {
+    (void)app_name; (void)app_name_len;
+}
+void lxpf_menu_add_submenu(const char* title, int64_t title_len) {
+    (void)title; (void)title_len;
+}
+void lxpf_menu_add_item(const char* title, int64_t title_len,
+                        const char* key, int64_t key_len,
+                        int32_t modifiers, int32_t action_id) {
+    (void)title; (void)title_len; (void)key; (void)key_len; (void)modifiers; (void)action_id;
+}
+void lxpf_menu_add_separator(void) {}
+void lxpf_menu_end(void) {}
+int32_t lxpf_event_menu_action(void* window) {
+    (void)window;
+    return 0;
+}
+
 #endif /* __APPLE__ */
 
 /* 系统图像解码（macOS ImageIO）：把常见图片格式（含有损 WebP）解成预乘 RGBA8。

@@ -1917,6 +1917,7 @@ fn check<T>(r: T?) {
 
 fn main(): () raise str {
     let mut f = File::open("C:/Windows/win.ini")
+    defer f.close()
     check(UnixDatagram::bind("C:/Temp/lx-scm-windows.sock") or { println("unsupported=" + e); None })
 
 }

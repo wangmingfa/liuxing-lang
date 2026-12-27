@@ -20503,6 +20503,7 @@ struct lx_anet_h2_env {
 };
 static pthread_mutex_t lx_h2_mtx = PTHREAD_MUTEX_INITIALIZER;
 static lx_h2_conn *lx_h2_pool = NULL;
+static uint64_t lx_h2_gen = 0;
 
 /* ---- HPACK Huffman 解码表（RFC 7541 附录 B，规范霍夫曼） ---- */
 static const uint32_t lx_h2_huff_first_code[31] = {
@@ -20945,6 +20946,7 @@ static void lx_h2_stream_finish_ok(lx_h2_conn *c, lx_h2_stream *s) {
         s->st = 1;
     }
     lx_h2_stream_detach(c, s);
+    lx_h2_gen++;
     lx_fdw_wake_fd(c->fd);
 }
 static void lx_h2_stream_fail(lx_h2_conn *c, lx_h2_stream *s, lx_str msg) {
@@ -20952,6 +20954,7 @@ static void lx_h2_stream_fail(lx_h2_conn *c, lx_h2_stream *s, lx_str msg) {
     s->st = 2;
     s->err = msg;
     lx_h2_stream_detach(c, s);
+    lx_h2_gen++;
     lx_fdw_wake_fd(c->fd);
 }
 static void lx_h2_conn_fail(lx_h2_conn *c, lx_str msg) {
@@ -20968,6 +20971,7 @@ static void lx_h2_conn_fail(lx_h2_conn *c, lx_str msg) {
     }
     /* fd 已关闭：等它的请求再也收不到事件，这里主动唤醒（关 fd 之前记下号，
        避免 fd 复用后误唤醒别的连接） */
+    lx_h2_gen++;
     if (dying_fd >= 0) lx_fdw_wake_fd(dying_fd);
     if (c->in_pool) {
         lx_h2_conn **pp = &lx_h2_pool;
@@ -21557,6 +21561,7 @@ static int32_t lx_h2_drive_stream(lx_h2_stream *s, int64_t *wait_fd, int32_t *wa
         /* 初始 SETTINGS 已读入（并发上限等生效）：叫醒等在同一条连接上抢空位的任务 */
         if (c->peer_settings_seen && !c->ready_announced) {
             c->ready_announced = 1;
+            lx_h2_gen++;
             lx_fdw_wake_fd(c->fd);
         }
         if (s->st == 1) return 0;
@@ -21749,20 +21754,12 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
             }
             return 0;
         }
-        /* 在仍持有 lx_h2_mtx 时注册 fd 等待项：否则会出现
-           「本线程判完无空位/未完成 → 解锁 → 另一线程处理 SETTINGS/完成流并唤醒 fd →
-             本线程才注册等待」的丢唤醒，等待者一直睡到对端 30s 超时关闭连接。
-           注册时持锁保证任何状态变化（都要拿 lx_h2_mtx 后才能 wake_fd）
-           要么发生在本轮检查之前，要么发生在注册之后能唤醒本线程。 */
-        if (outcome == 1 && !spin_ms && !again && w) {
-            if (wait_fd < 0) wait_fd = 0;
-            if (wait_evt == 0) wait_evt = 1;
-            e->st = 1;
-            e->wait_evt = wait_evt;
-            e->wid = lx_fdw_register(wait_fd, wait_evt, w);
-            pthread_mutex_unlock(&lx_h2_mtx);
-            return 1;
-        }
+        /* 记录等待代：判断完无空位/未完成后先解锁再注册 fd 等待项，中间存在
+           「另一线程拿锁处理 SETTINGS/完成流并 wake_fd → 本线程才注册」的窗口，
+           直接睡过去会一直等到对端 30s 超时关闭连接。注册后用等待代校验一次：
+           期间状态变过就取消刚注册的等待项、回到循环顶部重新检查。 */
+        uint64_t wait_gen = lx_h2_gen;
+        int will_wait = (outcome == 1 && !spin_ms && !again && w);
         pthread_mutex_unlock(&lx_h2_mtx);
         if (spin_ms) { lx_h2_yield_ms(spin_ms); continue; }
         if (again) continue;
@@ -21771,6 +21768,20 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
         if (!w) {
             lx_fdw_block(wait_fd, wait_evt);
             continue;
+        }
+        e->st = 1;
+        e->wait_evt = wait_evt;
+        e->wid = lx_fdw_register(wait_fd, wait_evt, w);
+        if (will_wait) {
+            pthread_mutex_lock(&lx_h2_mtx);
+            int changed = (lx_h2_gen != wait_gen);
+            pthread_mutex_unlock(&lx_h2_mtx);
+            if (changed) {
+                lx_fdw_cancel(e->wid);
+                e->wid = 0;
+                e->st = 0;
+                continue;
+            }
         }
         return 1;
     }

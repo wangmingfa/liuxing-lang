@@ -215,7 +215,10 @@ fn precedence_binds_to_nearest_type() {
         "闭包返回应按期待 `i32?` 提升：{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "1\n"
+    );
 }
 
 #[test]
