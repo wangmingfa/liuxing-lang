@@ -132,6 +132,22 @@ pub enum Eff {
     Poly,
 }
 
+/// P4 `raise?` 调用点解析结果：`effect` 为 `None` 表示实例化为纯函数（α=Pure），
+/// `Some(E)` 表示实例化为 `T raise E`（内部 Result<T,E>）。
+#[derive(Clone, Debug)]
+pub struct PolyCall {
+    pub decl_key: (usize, usize),
+    pub effect: Option<Ty>,
+}
+
+/// 闭包在 `raise?` 期望上下文里推导出的具体效应（base 返回类型 + 错误类型），
+/// lower 阶段把它回填成闭包的 `: Base raise E` 标注。
+#[derive(Clone, Debug)]
+pub struct PolyClosure {
+    pub base: Ty,
+    pub err: Ty,
+}
+
 impl Eff {
     pub fn is_pure(&self) -> bool {
         matches!(self, Eff::Pure)
@@ -297,7 +313,7 @@ impl Ty {
         }
     }
 
-    fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         match self {
             Ty::Unit => "()".into(),
             Ty::Never => "!".into(),
@@ -753,6 +769,20 @@ pub struct Checker {
     raise_sites: HashMap<(usize, usize), Ty>,
     /// async 调用表达式 span -> 完成后 `.await` 要上抛的错误类型（P4 async 错误位）
     async_call_effects: HashMap<(usize, usize), Ty>,
+    /// P4 `raise?` 调用点 span -> 该点解析出的具体效应
+    poly_calls: HashMap<(usize, usize), PolyCall>,
+    /// `raise?` 声明 span -> 函数体内具体 `raise E` / 具体可失败调用给出的约束
+    poly_body_constraints: HashMap<(usize, usize), Vec<Ty>>,
+    /// 当前正在检查的 `raise?` 声明 span（闭包内清空：闭包效应独立）
+    cur_poly_decl: Option<(usize, usize)>,
+    /// 当前正在检查的函数声明 span（记录对 `raise?` 函数值的调用点）
+    cur_fn_decl: Option<(usize, usize)>,
+    /// `raise?` 声明 span -> 其函数体内调用 `raise?` 函数值（回调）的表达式 span
+    poly_invokes: HashMap<(usize, usize), std::collections::HashSet<(usize, usize)>>,
+    /// 闭包表达式 span -> 在 `raise?` 上下文里推导出的效应（供 lower 注入标注）
+    poly_closures: HashMap<(usize, usize), PolyClosure>,
+    /// 泛型调用推断完成后，为无标注闭包参数补的类型（供 lower 回填到 AST）
+    closure_param_types: HashMap<(usize, usize), Vec<Option<Type>>>,
     /// 当前 expr() 调用栈的 span 起点/终点（用于记录 AutoRaise 键）
     expr_key_stack: Vec<(usize, usize)>,
     /// 闭包无声明/期望返回类型、块体含显式 `return` 时，用首个 return 表达式推断返回类型
@@ -1480,9 +1510,21 @@ fn finish_lower(prog: &Program, mut c: Checker) -> (Program, Vec<Diag>) {
     let mut table = std::mem::take(&mut c.lowered);
     let let_types = std::mem::take(&mut c.inferred_let_types);
     let global_types = std::mem::take(&mut c.inferred_global_types);
-    crate::lower::lower_calls(&mut out, &mut table, &let_types);
     let raise_sites = std::mem::take(&mut c.raise_sites);
-    crate::lower::lower_raise_model(&mut out, &raise_sites);
+    let poly_calls = std::mem::take(&mut c.poly_calls);
+    let poly_invokes = std::mem::take(&mut c.poly_invokes);
+    let poly_closures = std::mem::take(&mut c.poly_closures);
+    let closure_param_types = std::mem::take(&mut c.closure_param_types);
+    let _ = std::mem::take(&mut c.poly_body_constraints);
+    let plan = crate::lower::prepare_poly(&mut out, &poly_calls, &poly_invokes, &raise_sites);
+    crate::lower::lower_calls(&mut out, &mut table, &let_types);
+    crate::lower::lower_raise_model(
+        &mut out,
+        &raise_sites,
+        plan,
+        &poly_closures,
+        &closure_param_types,
+    );
     fill_global_types(&mut out.items, &global_types);
     (out, diags)
 }
@@ -1599,6 +1641,13 @@ impl Checker {
             pending_call_err: None,
             raise_sites: HashMap::new(),
             async_call_effects: HashMap::new(),
+            poly_calls: HashMap::new(),
+            poly_body_constraints: HashMap::new(),
+            cur_poly_decl: None,
+            cur_fn_decl: None,
+            poly_invokes: HashMap::new(),
+            poly_closures: HashMap::new(),
+            closure_param_types: HashMap::new(),
             expr_key_stack: Vec::new(),
             infer_closure_ret: false,
             frames: Vec::new(),
@@ -1736,6 +1785,13 @@ impl Checker {
         self.frames = Vec::new();
         self.cur_span = Span::default();
         self.neg_lit = false;
+        self.poly_calls = HashMap::new();
+        self.poly_body_constraints = HashMap::new();
+        self.poly_invokes = HashMap::new();
+        self.poly_closures = HashMap::new();
+        self.closure_param_types = HashMap::new();
+        self.cur_poly_decl = None;
+        self.cur_fn_decl = None;
         self.in_loop = false;
         self.break_stack = Vec::new();
         self.point = 0;
@@ -1808,6 +1864,10 @@ impl Checker {
         lap!("lower_aliases");
         self.signatures(prog);
         lap!("signatures");
+        for (span, msg) in collect_poly_scope_diags(prog) {
+            self.diags.push(Diag::new("LX0354", msg, span));
+        }
+        lap!("check_raise_poly_scope");
         self.check_rawbuf_unsafe_share();
         lap!("check_rawbuf_unsafe_share");
         self.check_trait_assoc_bounds(prog);
@@ -5513,6 +5573,10 @@ impl Checker {
             f.span,
             &format!("函数 `{}` 的返回类型", f.name),
         );
+        let poly_sig = matches!(decl_eff, Eff::Poly)
+            || f.params
+                .iter()
+                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast));
         if !decl_eff.is_pure() {
             // 自由函数的 LX0355 已在登记处报过；这里只补方法上的 `#[ffi]`。
             if impl_target.is_some() && (f.is_extern || f.attrs.iter().any(|a| a.name == "ffi")) {
@@ -5554,6 +5618,15 @@ impl Checker {
         let saved_eff_span = self.eff_span.take();
         let saved_span = self.cur_span;
         let saved_generics = std::mem::replace(&mut self.cur_generics, generics.clone());
+        let saved_poly_decl = self.cur_poly_decl.take();
+        let saved_fn_decl = self.cur_fn_decl.replace((f.span.start, f.span.end));
+        if poly_sig {
+            self.cur_poly_decl = Some((f.span.start, f.span.end));
+            // 泛型/多态声明可能有多个调用点：先登记空约束表方便调用点查
+            self.poly_body_constraints
+                .entry((f.span.start, f.span.end))
+                .or_default();
+        }
         self.cur_span = f.span;
 
         let fn_local_start = self.locals.len();
@@ -5757,6 +5830,8 @@ impl Checker {
         self.cur_span = saved_span;
         self.cur_bounds = saved_bounds;
         self.cur_generics = saved_generics;
+        self.cur_poly_decl = saved_poly_decl;
+        self.cur_fn_decl = saved_fn_decl;
         // §6.7：形参层的 `MustClose` 值同样要在函数出口前收尾
         self.check_unclosed();
         // 未在调用点推断出类型实参的泛型函数值：在函数出口统一报 LX0252，
@@ -10767,12 +10842,140 @@ impl Checker {
         }
     }
 
+    /// 签名里是否出现 `raise?`（返回类型或任一形参的函数类型）。
+    fn sig_is_poly(params: &[Ty], err: &Eff) -> bool {
+        matches!(err, Eff::Poly) || params.iter().any(Self::ty_has_poly_fn)
+    }
+
+    /// 类型里是否包含带 `raise?` 效应的函数类型。
+    fn ty_has_poly_fn(t: &Ty) -> bool {
+        match t {
+            Ty::Fn {
+                params, ret, err, ..
+            } => {
+                matches!(err, Eff::Poly)
+                    || Self::ty_has_poly_fn(ret)
+                    || params.iter().any(Self::ty_has_poly_fn)
+            }
+            Ty::Named { args, .. } => args.iter().any(Self::ty_has_poly_fn),
+            Ty::Ref { inner, .. } | Ty::Ptr(inner) | Ty::Slice(inner) | Ty::Future(inner) => {
+                Self::ty_has_poly_fn(inner)
+            }
+            Ty::Tuple(xs) => xs.iter().any(Self::ty_has_poly_fn),
+            _ => false,
+        }
+    }
+
+    fn merge_poly_constraint(&mut self, cur: &mut Option<Ty>, e: Ty, span: Span) {
+        if e.is_error() {
+            return;
+        }
+        if let Some(old) = cur {
+            if !self.compatible(old, &e) {
+                self.err_at(
+                    "LX0352",
+                    format!(
+                        "错误类型不一致：{} 与 {}；`raise?` 只能透传同一个错误类型，需要转换请用 `or {{ raise … }}` 显式映射",
+                        old.render(),
+                        e.render()
+                    ),
+                    span,
+                );
+            }
+        } else {
+            *cur = Some(e);
+        }
+    }
+
+    /// 解析一次对 `raise?` 声明的调用：从实参函数类型的错误效应（以及被调
+    /// 声明函数体内已知的具体约束）绑定 α。返回 true 表示已按多态处理。
+    fn resolve_poly_call(
+        &mut self,
+        decl_span: Span,
+        params: &[Ty],
+        actual: &[Ty],
+        call_span: Span,
+        is_async: bool,
+    ) -> bool {
+        let decl_key = (decl_span.start, decl_span.end);
+        let mut eff: Option<Ty> = None;
+        for (p, a) in params.iter().zip(actual.iter()) {
+            let arg_eff = match a {
+                Ty::Fn { err, .. } => Some(err.clone()),
+                _ => None,
+            };
+            // 形参必须是 raise? 函数位（或本身为 raise? 函数类型的值）
+            let want_poly = matches!(p, Ty::Fn { err: Eff::Poly, .. })
+                || matches!(
+                    a,
+                    Ty::Fn { err: Eff::Poly, .. }
+                        | Ty::Fn {
+                            err: Eff::Raise(_),
+                            ..
+                        }
+                );
+            if !want_poly {
+                continue;
+            }
+            match arg_eff {
+                Some(Eff::Raise(e)) => self.merge_poly_constraint(&mut eff, *e, call_span),
+                Some(Eff::Poly) => {
+                    // 实参本身是另一个 raise?：两条 α 合一；若调用点已经给出具体
+                    // E 则沿用，未给出时保持未约束（默认 Pure）。
+                }
+                Some(Eff::Pure) | None => {
+                    // 纯函数可适配到任何 α（需要时由 lower/适配闭包包装），不约束 α。
+                }
+            }
+        }
+        // 被调函数体内显式 `raise e` / 调用具体 raise 函数留下的约束。
+        if let Some(cs) = self.poly_body_constraints.get(&decl_key).cloned() {
+            for c in cs {
+                self.merge_poly_constraint(&mut eff, c, call_span);
+            }
+        }
+        self.poly_calls.insert(
+            (call_span.start, call_span.end),
+            PolyCall {
+                decl_key,
+                effect: eff.clone(),
+            },
+        );
+        if let Some(e) = eff {
+            if is_async {
+                self.async_call_effects
+                    .insert((call_span.start, call_span.end), e);
+            } else {
+                self.pending_call_err = Some(e);
+            }
+        }
+        true
+    }
+
     fn join_eff(&mut self, e: Eff, span: Span) {
+        // P4：`raise?` 函数体内出现的具体错误约束 α；回调调用（Eff::Poly）
+        // 只表示“α 透传”，不产生新约束，也不能把已有的具体约束吞掉。
+        if let Some(key) = self.cur_poly_decl {
+            if let Eff::Raise(t) = &e {
+                self.poly_body_constraints
+                    .entry(key)
+                    .or_default()
+                    .push((**t).clone());
+            }
+            if matches!(e, Eff::Poly) {
+                if matches!(self.cur_eff, Eff::Pure) {
+                    self.cur_eff = Eff::Poly;
+                }
+                return;
+            }
+        }
         let cur = std::mem::replace(&mut self.cur_eff, Eff::Pure);
         self.cur_eff = match (cur, e) {
             (Eff::Pure, x) => x,
             (x, Eff::Pure) => x,
-            (Eff::Poly, _) | (_, Eff::Poly) => Eff::Poly,
+            (Eff::Poly, x @ Eff::Raise(_)) => x,
+            (x @ Eff::Raise(_), Eff::Poly) => x,
+            (Eff::Poly, _) => Eff::Poly,
             (Eff::Raise(a), Eff::Raise(b)) => {
                 if !self.compatible(&a, &b) {
                     self.err_at(
@@ -10991,10 +11194,26 @@ impl Checker {
     }
 
     fn expr_nc(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+        let saved = self.cur_span;
         self.cur_span = e.span;
+        // 与 `expr` 一样在子表达式边界收口 pending_call_err：否则
+        // `parse(s) > 0` 里的调用会把错误记到整个二元表达式 span 上，
+        // lower 只会在 Call/Await 节点包 Try，导致漏掉自动上抛。
+        let saved_pending = self.pending_call_err.take();
+        self.expr_key_stack.push((e.span.start, e.span.end));
         let ty = self.expr_inner(e, expected);
+        let my_call_err = self.pending_call_err.take();
+        self.pending_call_err = saved_pending;
+        let my_key = self.expr_key_stack.pop();
+        if let Some(err) = my_call_err {
+            if let Some(key) = my_key {
+                self.record_raise_effect(key, e.span, err);
+            }
+        }
         let ty = self.fix_enum_expected(e, ty, expected);
-        self.maybe_lift(e, ty, expected)
+        let ty = self.maybe_lift(e, ty, expected);
+        self.cur_span = saved;
+        ty
     }
 
     fn consume(&mut self, e: &Expr) {
@@ -11751,7 +11970,7 @@ impl Checker {
                 result.unwrap_or(Ty::Unit)
             }
             ExprKind::Closure { params, ret, body } => {
-                self.check_closure(params, ret.as_ref(), body, expected)
+                self.check_closure(params, ret.as_ref(), body, expected, e.span)
             }
             ExprKind::Spawn { body } => {
                 // §16.6：spawn 只能写在 task_group 块内（E0410）——块是唯一的
@@ -11775,7 +11994,7 @@ impl Checker {
                 };
                 self.task_body_depth += 1;
                 self.task_kind_stack.push(0);
-                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None, body.span);
                 self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
@@ -11841,7 +12060,7 @@ impl Checker {
                 };
                 self.task_body_depth += 1;
                 self.task_kind_stack.push(2);
-                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None, body.span);
                 self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
@@ -11914,7 +12133,7 @@ impl Checker {
                 };
                 self.task_body_depth += 1;
                 self.task_kind_stack.push(1);
-                let task_ty = self.check_closure(params, ret.as_ref(), cb, None);
+                let task_ty = self.check_closure(params, ret.as_ref(), cb, None, body.span);
                 self.task_kind_stack.pop();
                 self.task_body_depth -= 1;
                 let ret_ty = match &task_ty {
@@ -15262,6 +15481,17 @@ impl Checker {
                     }
                     actual.push(at);
                 }
+                if let Some(info) = callee_fn.as_ref()
+                    && Self::sig_is_poly(&info.params, &info.err)
+                {
+                    self.resolve_poly_call(
+                        info.span,
+                        &info.params,
+                        &actual,
+                        call_span,
+                        info.is_async,
+                    );
+                }
                 if is_variadic {
                     for a in &args[params.len()..] {
                         let at = self.expr(a, None);
@@ -15373,6 +15603,13 @@ impl Checker {
                 }
                 if let Eff::Raise(e) = fn_err {
                     self.pending_call_err = Some(*e);
+                } else if matches!(fn_err, Eff::Poly) {
+                    // 调用 `raise?` 函数值（回调形参）：错误位由 α 透传，
+                    // 记录该表达式 span，lower 生成 Raise 实例时在此包 Try。
+                    let key = (call_span.start, call_span.end);
+                    if let Some(decl) = self.cur_poly_decl {
+                        self.poly_invokes.entry(decl).or_default().insert(key);
+                    }
                 }
                 (*ret).clone()
             }
@@ -15482,6 +15719,29 @@ impl Checker {
             .iter()
             .map(|g| inferred.get(g).cloned().unwrap_or(Ty::Param(g.clone())))
             .collect();
+        // 给无标注闭包实参补上推断后的参数类型标注（codegen 单态化时需要）
+        for (i, a) in args_ast.iter().enumerate() {
+            let ExprKind::Closure { params: cps, .. } = &a.kind else {
+                continue;
+            };
+            let Some(Ty::Fn { params: fp, .. }) = params.get(i) else {
+                continue;
+            };
+            let mut anns: Vec<Option<Type>> = Vec::with_capacity(cps.len());
+            for (j, cp) in cps.iter().enumerate() {
+                if cp.ty.is_some() {
+                    anns.push(None);
+                    continue;
+                }
+                let sub = fp
+                    .get(j)
+                    .map(|t| substitute(&info.generics, &type_args, t))
+                    .and_then(|t| ty_to_ast(&t));
+                anns.push(sub);
+            }
+            self.closure_param_types
+                .insert((a.span.start, a.span.end), anns);
+        }
         self.cur_span = callee.span;
         for (g, bounds) in &info.bounds {
             let Some(t) = inferred.get(g) else { continue };
@@ -18090,6 +18350,7 @@ impl Checker {
             return out_ret.clone();
         }
         if m.own_generics.is_empty() {
+            let mut actual_m = Vec::new();
             for (i, (a, p)) in args.iter().zip(m.params.iter()).enumerate() {
                 if pre.get(i).is_some_and(|t| t.is_some()) {
                     continue;
@@ -18097,8 +18358,11 @@ impl Checker {
                 let at = self.expr(a, Some(p));
                 self.unit_arg_error(&at, p, Some(a));
                 self.eq_or_report(&at, p, "参数类型不匹配");
+                actual_m.push(at);
             }
-            if m.is_async {
+            if Self::sig_is_poly(&m.params, &m.err) {
+                self.resolve_poly_call(m.span, &m.params, &actual_m, call_span, m.is_async);
+            } else if m.is_async {
                 self.note_async_effect(&m.err);
             } else if let Eff::Raise(et) = &m.err {
                 self.pending_call_err = Some((**et).clone());
@@ -18116,6 +18380,9 @@ impl Checker {
             self.fn_end = self.fn_end.max(self.point);
             let at = self.expr(a, Some(p));
             actual.push(at);
+        }
+        if Self::sig_is_poly(&m.params, &m.err) {
+            self.resolve_poly_call(m.span, &m.params, &actual, call_span, m.is_async);
         }
         let info = FnInfo {
             generics: m.own_generics.clone(),
@@ -18310,12 +18577,17 @@ impl Checker {
         let ret = substitute(&m.target_generics, &targs, &m.ret);
         let eff = self.subst_eff(&m.target_generics, &targs, &m.err);
         self.check_target_bounds(m, &targs);
+        if Self::sig_is_poly(&params, &eff) {
+            self.resolve_poly_call(m.span, &params, &actual, call_span, m.is_async);
+        }
         if m.own_generics.is_empty() {
             for (a, p) in actual.iter().zip(params.iter()) {
                 self.unit_arg_error(a, p, None);
                 self.eq_or_report(a, p, "参数类型不匹配");
             }
-            if m.is_async {
+            if Self::sig_is_poly(&params, &eff) {
+                // 已在上面按 raise? 解析并登记 pending/async 效应
+            } else if m.is_async {
                 self.note_async_effect(&eff);
             } else if let Eff::Raise(et) = &eff {
                 self.pending_call_err = Some((**et).clone());
@@ -18619,9 +18891,12 @@ impl Checker {
         ret: Option<&Type>,
         body: &ClosureBody,
         expected: Option<&Ty>,
+        span: Span,
     ) -> Ty {
         let expected_fn = match expected {
-            Some(Ty::Fn { params, ret, .. }) => Some((params.clone(), Some((**ret).clone()))),
+            Some(Ty::Fn {
+                params, ret, err, ..
+            }) => Some((params.clone(), Some((**ret).clone()), err.clone(), span)),
             _ => None,
         };
         self.check_closure_inner(params, ret, body, expected_fn)
@@ -18692,12 +18967,18 @@ impl Checker {
                     is_mut: false,
                     params: vec![elem.clone()],
                     ret: Box::new(Ty::Bool),
-                    err: Eff::Pure,
+                    err: Eff::Poly,
                 };
                 if let Some(a) = args.first() {
                     let at = self.expr(a, Some(&want));
                     if !self.fn_shape_ok(&at, &want) {
                         self.err("LX0211", "`filter` 需要一个 `fn(T): bool` 闭包");
+                    }
+                    if let Ty::Fn {
+                        err: Eff::Raise(e), ..
+                    } = &at
+                    {
+                        self.pending_call_err = Some((**e).clone());
                     }
                 }
                 return Ty::Named {
@@ -18742,10 +19023,13 @@ impl Checker {
                 if let Some((local, path)) = self.place_path(base) {
                     self.access(local, path, AccessKind::Read);
                 }
-                let out = args
+                let (out, eff) = args
                     .first()
-                    .map(|a| self.closure_ret_of(a, &[elem.clone()], name))
-                    .unwrap_or(Ty::Error);
+                    .map(|a| self.closure_ret_eff_of(a, &[elem.clone()], name, Eff::Poly))
+                    .unwrap_or((Ty::Error, Eff::Pure));
+                if let Eff::Raise(e) = eff {
+                    self.pending_call_err = Some(*e);
+                }
                 return Ty::Named {
                     name: "Vec".into(),
                     args: vec![out],
@@ -18909,6 +19193,56 @@ impl Checker {
 
     /// 组合子专用：按给定的参数类型检查闭包，返回它推断出来的返回类型。
     /// 参数标注与容器元素类型不符时同样报 LX0211。
+    /// 内建组合子（map 等）的回调：要求参数类型已知、返回类型未知，错误效应按
+    /// `raise?` 从闭包体/函数值推出；返回 `(成功类型, 实际效应)`。
+    fn closure_ret_eff_of(
+        &mut self,
+        a: &Expr,
+        given: &[Ty],
+        who: &str,
+        want_err: Eff,
+    ) -> (Ty, Eff) {
+        let t = match &a.kind {
+            ExprKind::Closure { params, ret, body } => self.check_closure_inner(
+                params,
+                ret.as_ref(),
+                body,
+                Some((given.to_vec(), None, want_err, a.span)),
+            ),
+            _ => self.expr(a, None),
+        };
+        match t {
+            Ty::Fn {
+                params, ret, err, ..
+            } => {
+                for (i, p) in params.iter().enumerate() {
+                    if let Some(g) = given.get(i) {
+                        if !self.compatible(p, g) && !p.is_error() {
+                            self.err(
+                                "LX0211",
+                                format!(
+                                    "`{who}` 的闭包第 {} 个参数类型 {} 与元素类型 {} 不符",
+                                    i + 1,
+                                    p.render(),
+                                    g.render()
+                                ),
+                            );
+                        }
+                    }
+                }
+                (*ret, err)
+            }
+            Ty::Error => (Ty::Error, Eff::Pure),
+            other => {
+                self.err(
+                    "LX0211",
+                    format!("`{who}` 需要一个闭包，实际是 `{}`", other.render()),
+                );
+                (Ty::Error, Eff::Pure)
+            }
+        }
+    }
+
     fn closure_ret_of(&mut self, a: &Expr, given: &[Ty], who: &str) -> Ty {
         let t = match &a.kind {
             ExprKind::Closure { params, ret, body } => {
@@ -18955,7 +19289,12 @@ impl Checker {
         body: &ClosureBody,
         given: &[Ty],
     ) -> Ty {
-        self.check_closure_inner(params, ret, body, Some((given.to_vec(), None)))
+        self.check_closure_inner(
+            params,
+            ret,
+            body,
+            Some((given.to_vec(), None, Eff::Pure, Span::default())),
+        )
     }
 
     /// `expected_fn` 的第二项是 `None` 表示"只约束参数、返回类型待推断"
@@ -18964,14 +19303,22 @@ impl Checker {
         params: &[Param],
         ret: Option<&Type>,
         body: &ClosureBody,
-        expected_fn: Option<(Vec<Ty>, Option<Ty>)>,
+        expected_fn: Option<(Vec<Ty>, Option<Ty>, Eff, Span)>,
     ) -> Ty {
+        let expected_err = expected_fn
+            .as_ref()
+            .map(|(_, _, e, _)| e.clone())
+            .unwrap_or(Eff::Pure);
+        let closure_span = expected_fn
+            .as_ref()
+            .map(|(_, _, _, s)| *s)
+            .unwrap_or(self.cur_span);
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let ann = p.ty.as_ref().map(|t| self.lower_ty(t, &[], self.cur_span));
             let ty = match (ann, expected_fn.as_ref()) {
                 (Some(t), _) => t,
-                (None, Some((ps, _))) if i < ps.len() => ps[i].clone(),
+                (None, Some((ps, _, _, _))) if i < ps.len() => ps[i].clone(),
                 _ => {
                     self.err(
                         "LX0214",
@@ -18999,7 +19346,9 @@ impl Checker {
         };
         let declared_ret = match (annotated_ret, expected_fn.as_ref()) {
             (Some(t), _) => Some(t),
-            (None, Some((_, Some(r)))) => Some(r.clone()),
+            // 泛型回调位（如 `fn(T): U raise?`）里的 `U` 只是占位：无标注闭包
+            // 应先用闭包体推出真实返回类型，供调用点推断 U / 注入代码生成标注。
+            (None, Some((_, Some(r), _, _))) if !matches!(r, Ty::Param(_)) => Some(r.clone()),
             _ => None,
         };
         let infer_ret = declared_ret.is_none() && matches!(body, ClosureBody::Block(_));
@@ -19028,6 +19377,7 @@ impl Checker {
         let saved_decl_err_c = self.cur_decl_err.replace(closure_eff.clone());
         let saved_cur_eff_c = std::mem::replace(&mut self.cur_eff, Eff::Pure);
         let saved_eff_span_c = self.eff_span.take();
+        let saved_poly_c = self.cur_poly_decl.take();
         // M7：闭包体是自己的「函数体顶层」——nest_depth 从 0 重新计
         //（否则 spawn 任务体的挂起点会被误判为嵌套块）
         let saved_depth = std::mem::replace(&mut self.nest_depth, 0);
@@ -19044,6 +19394,45 @@ impl Checker {
         self.cur_decl_err = saved_decl_err_c;
         self.cur_eff = saved_cur_eff_c;
         self.eff_span = saved_eff_span_c;
+        self.cur_poly_decl = saved_poly_c;
+        // `raise?` 期望位：闭包未写具体错误类型时（无标注或 `raise?` 标注），
+        // 从闭包体实际产生的效应推出具体 E；纯体推出 Pure。
+        let mut closure_eff = closure_eff;
+        if matches!(expected_err, Eff::Poly) {
+            if matches!(
+                ret,
+                Some(Type::Raise {
+                    err: RaiseAnn::Poly,
+                    ..
+                })
+            ) {
+                // 上下文允许的 raise? 标注：由函数体效应定具体 E
+                closure_eff = match &body_eff {
+                    Eff::Raise(_) | Eff::Poly => body_eff.clone(),
+                    _ => Eff::Pure,
+                };
+            } else if ret.is_none() && matches!(body_eff, Eff::Raise(_)) {
+                closure_eff = body_eff.clone();
+            }
+        } else if matches!(
+            ret,
+            Some(Type::Raise {
+                err: RaiseAnn::Poly,
+                ..
+            })
+        ) {
+            self.err_at(
+                "LX0354",
+                "闭包只有位于期待 `fn(...): R raise?` 的函数类型位置时才能标注 `raise?`；这里请写具体 `raise E` 或纯函数类型",
+                closure_span,
+            );
+        } else if ret.is_none() && matches!(expected_err, Eff::Raise(_)) {
+            // 具体 `fn(...): R raise E` 期待位里的无标注闭包：若函数体真的会抛，
+            // 自动采纳上下文的 E（P4 闭包错误位推导）。
+            if matches!(body_eff, Eff::Raise(_)) {
+                closure_eff = expected_err.clone();
+            }
+        }
         self.check_eff_escape(&closure_eff, &body_eff, body_eff_span, "闭包");
         let inferred_ret = if infer_ret && !self.ret_ty.is_error() {
             Some(self.ret_ty.clone())
@@ -19115,6 +19504,23 @@ impl Checker {
                 },
             },
         };
+        if !matches!(
+            ret,
+            Some(Type::Raise {
+                err: RaiseAnn::Concrete(_),
+                ..
+            })
+        ) && let Eff::Raise(e) = &closure_eff
+            && (matches!(expected_err, Eff::Poly) || ret.is_none())
+        {
+            self.poly_closures.insert(
+                (closure_span.start, closure_span.end),
+                PolyClosure {
+                    base: final_ret.clone(),
+                    err: (**e).clone(),
+                },
+            );
+        }
         Ty::Fn {
             is_mut,
             params: param_tys,
@@ -21037,7 +21443,373 @@ fn unify(pat: &Ty, act: &Ty, out: &mut HashMap<String, Ty>) {
 }
 
 /// 把已具体化的语义类型转回 AST 类型（供 lowering 补 `let` 标注）。
-fn ty_to_ast(t: &Ty) -> Option<Type> {
+/// AST 类型里是否出现 `raise?`（递归检查所有嵌套位置）。
+fn type_has_poly_ast(t: &Type) -> bool {
+    match t {
+        Type::Raise { base, err } => {
+            matches!(err, RaiseAnn::Poly)
+                || type_has_poly_ast(base)
+                || match err {
+                    RaiseAnn::Concrete(e) => type_has_poly_ast(e),
+                    RaiseAnn::Poly => false,
+                }
+        }
+        Type::Path { args, .. } => args.iter().any(type_has_poly_ast),
+        Type::Ref { inner, .. } => type_has_poly_ast(inner),
+        Type::Array { elem, .. } => type_has_poly_ast(elem),
+        Type::Slice(inner) => type_has_poly_ast(inner),
+        Type::Tuple(ts) => ts.iter().any(type_has_poly_ast),
+        Type::Fn { params, ret, .. } => {
+            params.iter().any(type_has_poly_ast) || ret.as_deref().is_some_and(type_has_poly_ast)
+        }
+        Type::Dyn(parts) => parts.iter().any(|p| {
+            p.args.iter().any(type_has_poly_ast)
+                || p.bindings.iter().any(|(_, t)| type_has_poly_ast(t))
+        }),
+        Type::Never => false,
+    }
+}
+
+/// 顶层 `raise?` 标注位置白名单（设计稿 §5.2）：
+/// 函数/方法签名顶层返回类型，或形参位置的直接函数类型返回标注；
+/// 其余位置（trait/dyn/extern、字段、类型别名、局部变量、返回值内嵌函数类型）→ LX0354。
+fn poly_scope_check_params(
+    name: &str,
+    params: &[Param],
+    ret: &Option<Type>,
+    allow_top: bool,
+    out: &mut Vec<(Span, String)>,
+) {
+    let msg = |where_: &str| {
+        format!(
+            "`raise?` 不允许出现在 {where_}（函数 `{name}`）的位置；`raise?` 只支持顶层函数、关联函数、impl 方法和函数形参的回调类型，请改写为具体的 `raise E` 或纯函数类型"
+        )
+    };
+    if let Some(r) = ret {
+        match r {
+            Type::Raise { base, err } if matches!(err, RaiseAnn::Poly) => {
+                if !allow_top {
+                    out.push((r.span_or_sig(), msg("trait/extern 签名")));
+                } else if type_has_poly_ast(base) {
+                    out.push((r.span_or_sig(), msg("嵌套函数类型")));
+                }
+            }
+            _ if type_has_poly_ast(r) => out.push((r.span_or_sig(), msg("返回类型内嵌"))),
+            _ => {}
+        }
+    }
+    for p in params {
+        let Some(t) = &p.ty else { continue };
+        match t {
+            Type::Fn {
+                params: ps,
+                ret: Some(rt),
+                ..
+            } if matches!(
+                &**rt,
+                Type::Raise {
+                    err: RaiseAnn::Poly,
+                    ..
+                }
+            ) =>
+            {
+                if !allow_top {
+                    out.push((p.span, msg("trait/extern 签名")));
+                    continue;
+                }
+                let base_ok = match &**rt {
+                    Type::Raise { base, .. } => !type_has_poly_ast(base),
+                    _ => false,
+                };
+                if ps.iter().any(type_has_poly_ast) || !base_ok {
+                    out.push((p.span, msg("嵌套函数类型")));
+                }
+            }
+            _ if type_has_poly_ast(t) => out.push((p.span, msg("非回调形参类型"))),
+            _ => {}
+        }
+    }
+}
+
+trait PolySpanExt {
+    fn span_or_sig(&self) -> Span;
+}
+impl PolySpanExt for Type {
+    fn span_or_sig(&self) -> Span {
+        Span::default()
+    }
+}
+
+fn poly_scope_walk_block(b: &Block, out: &mut Vec<(Span, String)>) -> bool {
+    for s in &b.stmts {
+        if let StmtKind::Let { ty: Some(t), .. } = &s.kind
+            && type_has_poly_ast(t)
+        {
+            out.push((
+                s.span,
+                "`raise?` 不允许出现在局部变量类型注解里；请写具体 `raise E` 或纯函数类型，或把泛型逻辑写成接收回调的函数".to_string(),
+            ));
+        }
+        match &s.kind {
+            StmtKind::Let { init, .. } => poly_scope_walk_expr(init, out),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => poly_scope_walk_expr(e, out),
+            StmtKind::Assign { place, value, .. } => {
+                poly_scope_walk_expr(place, out);
+                poly_scope_walk_expr(value, out);
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                if let Some(e) = e {
+                    poly_scope_walk_expr(e, out);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                poly_scope_walk_expr(cond, out);
+                poly_scope_walk_block(body, out);
+            }
+            StmtKind::Loop(b) => {
+                poly_scope_walk_block(b, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                poly_scope_walk_expr(iter, out);
+                poly_scope_walk_block(body, out);
+            }
+            StmtKind::Expr { expr, .. } => poly_scope_walk_expr(expr, out),
+            StmtKind::Continue => {}
+        }
+    }
+    false
+}
+
+fn poly_scope_walk_expr(e: &Expr, out: &mut Vec<(Span, String)>) {
+    let mut expr_out: Vec<(Span, String)> = Vec::new();
+    let mut stmt_out: Vec<(Span, String)> = Vec::new();
+    crate::lower::walk_ro(
+        e,
+        &mut |ex| match &ex.kind {
+            ExprKind::Closure { params, ret, .. } => {
+                for p in params {
+                    if let Some(t) = &p.ty {
+                        if type_has_poly_ast(t) {
+                            expr_out
+                                .push((p.span, "`raise?` 不允许出现在闭包参数类型里".to_string()));
+                        }
+                    }
+                }
+                if let Some(r) = ret {
+                    if type_has_poly_ast(r)
+                        && !matches!(
+                            r,
+                            Type::Raise {
+                                err: RaiseAnn::Poly,
+                                ..
+                            }
+                        )
+                    {
+                        expr_out.push((
+                            ex.span,
+                            "`raise?` 不允许出现在闭包返回类型的嵌套位置".to_string(),
+                        ));
+                    }
+                }
+            }
+            ExprKind::Cast { ty, .. } if type_has_poly_ast(ty) => {
+                expr_out.push((ex.span, "`raise?` 不允许出现在类型转换里".to_string()))
+            }
+            _ => {}
+        },
+        &mut |st| {
+            if let StmtKind::Let { ty: Some(t), .. } = &st.kind
+                && type_has_poly_ast(t)
+            {
+                stmt_out.push((
+                    st.span,
+                    "`raise?` 不允许出现在局部变量类型注解里；请写具体 `raise E` 或纯函数类型"
+                        .to_string(),
+                ));
+            }
+        },
+    );
+    out.extend(expr_out);
+    out.extend(stmt_out);
+    match &e.kind {
+        ExprKind::Block(b) | ExprKind::Loop(b) | ExprKind::TaskGroup { body: b } => {
+            poly_scope_walk_block(b, out);
+        }
+        ExprKind::Spawn { body }
+        | ExprKind::SpawnBlocking { body }
+        | ExprKind::SpawnThread { body } => poly_scope_walk_expr(body, out),
+        _ => {}
+    }
+}
+
+fn collect_poly_scope_diags(prog: &Program) -> Vec<(Span, String)> {
+    let mut out = Vec::new();
+    fn walk_items(items: &[Item], out: &mut Vec<(Span, String)>) {
+        for it in items {
+            match it {
+                Item::Fn(f) => {
+                    let allow = !f.is_extern;
+                    poly_scope_check_params(&f.name, &f.params, &f.ret, allow, out);
+                    if f.is_extern
+                        && (type_has_poly_ast_opt(&f.ret)
+                            || f.params
+                                .iter()
+                                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
+                    {
+                        out.push((f.span, format!("`extern fn {}` 不允许使用 `raise?`；跨 C ABI 请写具体 `raise E` 或不抛", f.name)));
+                    }
+                    if let Some(b) = &f.body {
+                        poly_scope_walk_block(b, out);
+                        for s in &b.stmts {
+                            if let StmtKind::Expr { expr, .. } = &s.kind {
+                                poly_scope_walk_expr(expr, out);
+                            }
+                        }
+                    }
+                }
+                Item::Struct(s) => {
+                    for field in &s.fields {
+                        if type_has_poly_ast(&field.ty) {
+                            out.push((field.ty.span_or_sig(), "`raise?` 不允许出现在结构体字段类型里；请写具体 `raise E` 或纯函数类型".to_string()));
+                        }
+                    }
+                    for m in &s.methods {
+                        poly_scope_check_params(&m.name, &m.params, &m.ret, !m.is_extern, out);
+                        if m.is_extern
+                            && (type_has_poly_ast_opt(&m.ret)
+                                || m.params
+                                    .iter()
+                                    .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
+                        {
+                            out.push((
+                                m.span,
+                                format!(
+                                    "`extern fn {}` 不允许使用 `raise?`；请写具体 `raise E` 或不抛",
+                                    m.name
+                                ),
+                            ));
+                        }
+                        if let Some(b) = &m.body {
+                            poly_scope_walk_block(b, out);
+                            for s in &b.stmts {
+                                if let StmtKind::Expr { expr, .. } = &s.kind {
+                                    poly_scope_walk_expr(expr, out);
+                                }
+                            }
+                        }
+                    }
+                }
+                Item::Enum(e) => {
+                    for v in &e.variants {
+                        match &v.fields {
+                            VariantFields::Unit => {}
+                            VariantFields::Tuple(ts) => {
+                                for t in ts {
+                                    if type_has_poly_ast(t) {
+                                        out.push((
+                                            t.span_or_sig(),
+                                            "`raise?` 不允许出现在枚举字段类型里".to_string(),
+                                        ));
+                                    }
+                                }
+                            }
+                            VariantFields::Struct(fs) => {
+                                for f in fs {
+                                    if type_has_poly_ast(&f.ty) {
+                                        out.push((
+                                            f.ty.span_or_sig(),
+                                            "`raise?` 不允许出现在枚举字段类型里".to_string(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Item::Trait(t) => {
+                    for m in &t.methods {
+                        if type_has_poly_ast_opt(&m.ret)
+                            || m.params
+                                .iter()
+                                .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast))
+                        {
+                            out.push((m.span, format!("trait 方法 `{}` 不允许使用 `raise?`；trait 方法请写具体 `raise E` 或纯函数类型", m.name)));
+                        }
+                    }
+                }
+                Item::Impl(i) => {
+                    let trait_impl = i.trait_path.is_some();
+                    for m in &i.methods {
+                        if trait_impl {
+                            if type_has_poly_ast_opt(&m.ret)
+                                || m.params
+                                    .iter()
+                                    .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast))
+                            {
+                                out.push((m.span, format!("trait impl 方法 `{}` 不允许使用 `raise?`；请与 trait 声明一致写具体 `raise E`", m.name)));
+                            }
+                        } else {
+                            poly_scope_check_params(&m.name, &m.params, &m.ret, !m.is_extern, out);
+                            if m.is_extern
+                                && (type_has_poly_ast_opt(&m.ret)
+                                    || m.params
+                                        .iter()
+                                        .any(|p| p.ty.as_ref().is_some_and(type_has_poly_ast)))
+                            {
+                                out.push((m.span, format!("`extern fn {}` 不允许使用 `raise?`；请写具体 `raise E` 或不抛", m.name)));
+                            }
+                        }
+                        if let Some(b) = &m.body {
+                            poly_scope_walk_block(b, out);
+                            for s in &b.stmts {
+                                if let StmtKind::Expr { expr, .. } = &s.kind {
+                                    poly_scope_walk_expr(expr, out);
+                                }
+                            }
+                        }
+                    }
+                    for a in &i.assocs {
+                        if type_has_poly_ast(&a.ty) {
+                            out.push((
+                                a.ty.span_or_sig(),
+                                "`raise?` 不允许出现在关联类型绑定里".to_string(),
+                            ));
+                        }
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        walk_items(items, out);
+                    }
+                }
+                Item::TypeAlias(a) => {
+                    if type_has_poly_ast_opt(&Some(a.ty.clone())) {
+                        out.push((a.span, "`raise?` 不允许出现在类型别名里；函数类型别名请写具体 `raise E` 或纯函数类型".to_string()));
+                    }
+                }
+                Item::Const(c) => {
+                    if type_has_poly_ast(&c.ty) {
+                        out.push((c.span, "`raise?` 不允许出现在常量类型里".to_string()));
+                    }
+                }
+                Item::GlobalLet(g) => {
+                    if type_has_poly_ast_opt(&g.ty) {
+                        out.push((g.span, "`raise?` 不允许出现在全局变量类型里".to_string()));
+                    }
+                }
+                Item::Use(_) | Item::ExternType(_) => {}
+            }
+        }
+    }
+    walk_items(&prog.items, &mut out);
+    out
+}
+
+fn type_has_poly_ast_opt(t: &Option<Type>) -> bool {
+    t.as_ref().is_some_and(type_has_poly_ast)
+}
+
+pub(crate) fn ty_to_ast(t: &Ty) -> Option<Type> {
     let scalar = |name: &str| Type::Path {
         path: vec![name.to_string()],
         args: Vec::new(),

@@ -7,7 +7,7 @@
 //! 类型检查与诊断仍在原来的位置发生（`check` 与 `check_and_lower` 诊断一致），
 //! 而 codegen 完全不必知道命名参数的存在。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 归一表键：表达式的 `(span.start, span.end)`。
 /// 不能用单个 `span.start`——`a or b` 与左侧调用、`T?` 提升与外层表达式可能同起点，
@@ -16,7 +16,7 @@ pub type LowerKey = (usize, usize);
 
 use crate::ast::*;
 use crate::diagnostics::Span;
-use crate::sema::Ty;
+use crate::sema::{PolyCall, PolyClosure, Ty};
 
 /// 一个调用点或结构体字面量的归一结果。
 #[derive(Debug, Clone)]
@@ -451,43 +451,741 @@ fn transform_raise_stmt(s: &mut Stmt, raise_sites: &HashMap<LowerKey, Ty>, raise
     }
 }
 
-fn lower_raise_fn(f: &mut FnDecl, raise_sites: &HashMap<LowerKey, Ty>) {
+fn lower_raise_fn(
+    f: &mut FnDecl,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    overrides: &HashMap<String, HashMap<LowerKey, Ty>>,
+) {
+    let sites = overrides.get(&f.name).unwrap_or(raise_sites);
     let has_raise = fn_raise_flag(&f.ret);
     rewrite_params(&mut f.params);
     if let Some(t) = &mut f.ret {
         rewrite_raise_ty(t);
     }
     if let Some(b) = &mut f.body {
-        transform_raise_block(b, raise_sites, has_raise, true, has_raise);
+        transform_raise_block(b, sites, has_raise, true, has_raise);
     }
 }
 
-fn lower_raise_sig(sig: &mut FnSig, raise_sites: &HashMap<LowerKey, Ty>) {
+fn lower_raise_sig(
+    sig: &mut FnSig,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    overrides: &HashMap<String, HashMap<LowerKey, Ty>>,
+) {
+    let sites = overrides.get(&sig.name).unwrap_or(raise_sites);
     let has_raise = fn_raise_flag(&sig.ret);
     rewrite_params(&mut sig.params);
     if let Some(t) = &mut sig.ret {
         rewrite_raise_ty(t);
     }
     if let Some(b) = &mut sig.body {
-        transform_raise_block(b, raise_sites, has_raise, true, has_raise);
+        transform_raise_block(b, sites, has_raise, true, has_raise);
     }
 }
 
-pub fn lower_raise_model(prog: &mut Program, raise_sites: &HashMap<LowerKey, Ty>) {
+fn lower_raise_model_impl(
+    prog: &mut Program,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    overrides: &HashMap<String, HashMap<LowerKey, Ty>>,
+) {
     for item in &mut prog.items {
-        lower_raise_item(item, raise_sites);
+        lower_raise_item(item, raise_sites, overrides);
     }
 }
 
-fn lower_raise_item(item: &mut Item, raise_sites: &HashMap<LowerKey, Ty>) {
+/// 按调用点解析出的 α 把 `raise?` 声明克隆成具体实例。
+/// `effect = None` → 纯实例（所有 `raise?` 折叠为纯类型）；
+/// `Some(E)` → `T raise E` 实例（`raise?` 替换成 `raise E`）。
+fn resolve_poly_ast_ty(t: &mut Type, effect: &Option<Ty>) {
+    match t {
+        Type::Raise { base, err } => {
+            if matches!(err, RaiseAnn::Poly) {
+                resolve_poly_ast_ty(base, effect);
+                match effect {
+                    None => {
+                        let b = std::mem::replace(&mut **base, Type::Never);
+                        *t = b;
+                    }
+                    Some(et) => {
+                        if let Some(ast) = crate::sema::ty_to_ast(et) {
+                            *err = RaiseAnn::Concrete(Box::new(ast));
+                        }
+                    }
+                }
+                return;
+            }
+            if let RaiseAnn::Concrete(e) = err {
+                resolve_poly_ast_ty(base, effect);
+                resolve_poly_ast_ty(e, effect);
+            }
+        }
+        Type::Path { args, .. } => {
+            for a in args.iter_mut() {
+                resolve_poly_ast_ty(a, effect);
+            }
+        }
+        Type::Ref { inner, .. } => resolve_poly_ast_ty(inner, effect),
+        Type::Array { elem, .. } => resolve_poly_ast_ty(elem, effect),
+        Type::Slice(inner) => resolve_poly_ast_ty(inner, effect),
+        Type::Tuple(ts) => {
+            for x in ts.iter_mut() {
+                resolve_poly_ast_ty(x, effect);
+            }
+        }
+        Type::Fn { params, ret, .. } => {
+            for p in params.iter_mut() {
+                resolve_poly_ast_ty(p, effect);
+            }
+            if let Some(r) = ret {
+                resolve_poly_ast_ty(r, effect);
+            }
+        }
+        Type::Dyn(parts) => {
+            for part in parts.iter_mut() {
+                for a in part.args.iter_mut() {
+                    resolve_poly_ast_ty(a, effect);
+                }
+                for (_, bt) in part.bindings.iter_mut() {
+                    resolve_poly_ast_ty(bt, effect);
+                }
+            }
+        }
+        Type::Never => {}
+    }
+}
+
+fn decl_has_poly(f: &FnDecl) -> bool {
+    let ty_poly = |t: &Type| -> bool {
+        fn has(t: &Type) -> bool {
+            match t {
+                Type::Raise { base, err } => {
+                    matches!(err, RaiseAnn::Poly)
+                        || has(base)
+                        || matches!(err, RaiseAnn::Concrete(e) if has(e))
+                }
+                Type::Path { args, .. } => args.iter().any(has),
+                Type::Ref { inner, .. } => has(inner),
+                Type::Array { elem, .. } => has(elem),
+                Type::Slice(inner) => has(inner),
+                Type::Tuple(ts) => ts.iter().any(has),
+                Type::Fn { params, ret, .. } => {
+                    params.iter().any(has)
+                        || match ret {
+                            Some(r) => has(r),
+                            None => false,
+                        }
+                }
+                Type::Dyn(parts) => parts
+                    .iter()
+                    .any(|p| p.args.iter().any(has) || p.bindings.iter().any(|(_, t)| has(t))),
+                Type::Never => false,
+            }
+        }
+        has(t)
+    };
+    f.ret.as_ref().is_some_and(ty_poly)
+        || f.params.iter().any(|p| p.ty.as_ref().is_some_and(ty_poly))
+}
+
+#[derive(Clone)]
+enum ClonePlace {
+    Root,
+    Impl((usize, usize)),
+    Struct((usize, usize)),
+    Mod((usize, usize)),
+}
+
+pub struct PendingClone {
+    place: ClonePlace,
+    decl: FnDecl,
+    sites: HashMap<LowerKey, Ty>,
+}
+
+/// lower 阶段的多态实例化产物：调用点改名 + 待插入克隆 + 每个克隆的 raise_sites。
+pub struct PolyPlan {
+    pending: Vec<PendingClone>,
+    overrides: HashMap<String, HashMap<LowerKey, Ty>>,
+}
+
+fn effect_key(eff: &Option<Ty>) -> String {
+    match eff {
+        None => "pure".to_string(),
+        Some(t) => format!("raise:{}", t.render()),
+    }
+}
+
+fn clone_fn_decl(orig: &FnDecl, name: String, effect: &Option<Ty>) -> FnDecl {
+    let mut d = orig.clone();
+    d.name = name;
+    resolve_poly_ast_ty_opt(&mut d.ret, effect);
+    for p in d.params.iter_mut() {
+        if let Some(t) = &mut p.ty {
+            resolve_poly_ast_ty(t, effect);
+        }
+    }
+    d
+}
+
+fn resolve_poly_ast_ty_opt(t: &mut Option<Type>, effect: &Option<Ty>) {
+    if let Some(x) = t {
+        resolve_poly_ast_ty(x, effect);
+    }
+}
+
+fn rewrite_callee_name(callee: &mut Expr, name: &str) {
+    match &mut callee.kind {
+        ExprKind::Path(p) => {
+            if let Some(last) = p.last_mut() {
+                *last = name.to_string();
+            }
+        }
+        ExprKind::GenericPath { path, .. } => {
+            if let Some(last) = path.last_mut() {
+                *last = name.to_string();
+            }
+        }
+        ExprKind::Field { name: n, .. } => {
+            *n = name.to_string();
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_poly_calls_in_expr(
+    e: &mut Expr,
+    poly_calls: &HashMap<LowerKey, PolyCall>,
+    names: &HashMap<((usize, usize), String), String>,
+) {
+    if let ExprKind::Call { callee, .. } = &mut e.kind {
+        let key = (e.span.start, e.span.end);
+        if let Some(call) = poly_calls.get(&key) {
+            let ek = effect_key(&call.effect);
+            if let Some(new_name) = names.get(&(call.decl_key, ek)) {
+                rewrite_callee_name(callee, new_name);
+            }
+        }
+    }
+    visit_expr_mut(e, &mut |ex| {
+        if let ExprKind::Call { callee, .. } = &mut ex.kind {
+            let key = (ex.span.start, ex.span.end);
+            if let Some(call) = poly_calls.get(&key) {
+                let ek = effect_key(&call.effect);
+                if let Some(new_name) = names.get(&(call.decl_key, ek)) {
+                    rewrite_callee_name(callee, new_name);
+                }
+            }
+        }
+    });
+}
+
+fn rewrite_poly_calls_in_block(
+    b: &mut Block,
+    poly_calls: &HashMap<LowerKey, PolyCall>,
+    names: &HashMap<((usize, usize), String), String>,
+) {
+    for s in b.stmts.iter_mut() {
+        match &mut s.kind {
+            StmtKind::Let { init, .. } => rewrite_poly_calls_in_expr(init, poly_calls, names),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                rewrite_poly_calls_in_expr(e, poly_calls, names)
+            }
+            StmtKind::Assign { place, value, .. } => {
+                rewrite_poly_calls_in_expr(place, poly_calls, names);
+                rewrite_poly_calls_in_expr(value, poly_calls, names);
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                if let Some(e) = e {
+                    rewrite_poly_calls_in_expr(e, poly_calls, names);
+                }
+            }
+            StmtKind::Expr { expr, .. } => rewrite_poly_calls_in_expr(expr, poly_calls, names),
+            StmtKind::While { cond, body } => {
+                rewrite_poly_calls_in_expr(cond, poly_calls, names);
+                rewrite_poly_calls_in_block(body, poly_calls, names);
+            }
+            StmtKind::Loop(b) => rewrite_poly_calls_in_block(b, poly_calls, names),
+            StmtKind::For { iter, body, .. } => {
+                rewrite_poly_calls_in_expr(iter, poly_calls, names);
+                rewrite_poly_calls_in_block(body, poly_calls, names);
+            }
+            StmtKind::Continue => {}
+        }
+    }
+}
+
+fn rewrite_poly_calls_in_fn(
+    f: &mut FnDecl,
+    poly_calls: &HashMap<LowerKey, PolyCall>,
+    names: &HashMap<((usize, usize), String), String>,
+) {
+    if let Some(b) = &mut f.body {
+        rewrite_poly_calls_in_block(b, poly_calls, names);
+    }
+}
+
+fn rewrite_poly_calls_in_items(
+    items: &mut Vec<Item>,
+    poly_calls: &HashMap<LowerKey, PolyCall>,
+    names: &HashMap<((usize, usize), String), String>,
+) {
+    for it in items.iter_mut() {
+        match it {
+            Item::Fn(f) => rewrite_poly_calls_in_fn(f, poly_calls, names),
+            Item::Struct(s) => {
+                for m in &mut s.methods {
+                    rewrite_poly_calls_in_fn(m, poly_calls, names);
+                }
+            }
+            Item::Impl(i) => {
+                for m in &mut i.methods {
+                    rewrite_poly_calls_in_fn(m, poly_calls, names);
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(items) = &mut m.items {
+                    rewrite_poly_calls_in_items(items, poly_calls, names);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 收集声明、生成克隆计划、改写调用点、从原 AST 移除 `raise?` 原声明。
+/// 必须在 `lower_calls` 之前调用（`or` 展开会把操作数 span 改成合成值）。
+pub fn prepare_poly(
+    prog: &mut Program,
+    poly_calls: &HashMap<LowerKey, PolyCall>,
+    poly_invokes: &HashMap<(usize, usize), HashSet<LowerKey>>,
+    raise_sites: &HashMap<LowerKey, Ty>,
+) -> PolyPlan {
+    fn scan_items(
+        items: &[Item],
+        place: ClonePlace,
+        out: &mut Vec<((usize, usize), String, FnDecl, ClonePlace)>,
+    ) {
+        for it in items {
+            match it {
+                Item::Fn(f) if decl_has_poly(f) => {
+                    out.push((
+                        (f.span.start, f.span.end),
+                        f.name.clone(),
+                        f.clone(),
+                        place.clone(),
+                    ));
+                }
+                Item::Struct(s) => {
+                    for m in &s.methods {
+                        if decl_has_poly(m) {
+                            out.push((
+                                (m.span.start, m.span.end),
+                                m.name.clone(),
+                                m.clone(),
+                                ClonePlace::Struct((s.span.start, s.span.end)),
+                            ));
+                        }
+                    }
+                }
+                Item::Impl(i) => {
+                    for m in &i.methods {
+                        if decl_has_poly(m) {
+                            out.push((
+                                (m.span.start, m.span.end),
+                                m.name.clone(),
+                                m.clone(),
+                                ClonePlace::Impl((i.span.start, i.span.end)),
+                            ));
+                        }
+                    }
+                }
+                Item::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        scan_items(items, ClonePlace::Mod((m.span.start, m.span.end)), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    scan_items(&prog.items, ClonePlace::Root, &mut found);
+    let decl_map: HashMap<(usize, usize), (String, FnDecl, ClonePlace)> = found
+        .into_iter()
+        .map(|(k, n, f, p)| (k, (n, f, p)))
+        .collect();
+
+    let mut names: HashMap<((usize, usize), String), String> = HashMap::new();
+    let mut pending: Vec<PendingClone> = Vec::new();
+    let mut overrides: HashMap<String, HashMap<LowerKey, Ty>> = HashMap::new();
+    let mut counter = 0usize;
+    for call in poly_calls.values() {
+        let Some((orig_name, orig_decl, place)) = decl_map.get(&call.decl_key) else {
+            continue;
+        };
+        let ek = effect_key(&call.effect);
+        if names.contains_key(&(call.decl_key, ek.clone())) {
+            continue;
+        }
+        // 合法标识符且全局唯一
+        let cname = format!("{orig_name}__lxpoly_{counter}");
+        counter += 1;
+        names.insert((call.decl_key, ek), cname.clone());
+        let sites = match &call.effect {
+            None => HashMap::new(),
+            Some(_) => {
+                let mut m = raise_sites.clone();
+                if let Some(inv) = poly_invokes.get(&call.decl_key) {
+                    for k in inv {
+                        m.insert(*k, Ty::Unit);
+                    }
+                }
+                m
+            }
+        };
+        let decl = clone_fn_decl(orig_decl, cname.clone(), &call.effect);
+        pending.push(PendingClone {
+            place: place.clone(),
+            decl,
+            sites: sites.clone(),
+        });
+        overrides.insert(cname, sites);
+    }
+    // 调用点改名
+    rewrite_poly_calls_in_items(&mut prog.items, poly_calls, &names);
+    // 移除原多态声明（所有 clone 已生成；未调用的也移除，避免 codegen 遇到 raise?）
+    remove_poly_decls(&mut prog.items);
+    PolyPlan { pending, overrides }
+}
+
+fn remove_poly_decls(items: &mut Vec<Item>) {
+    let mut out = Vec::with_capacity(items.len());
+    for mut it in items.drain(..) {
+        match &mut it {
+            Item::Fn(f) if decl_has_poly(f) => {}
+            Item::Struct(s) => {
+                s.methods.retain(|m| !decl_has_poly(m));
+                out.push(it);
+            }
+            Item::Impl(i) => {
+                i.methods.retain(|m| !decl_has_poly(m));
+                out.push(it);
+            }
+            Item::Mod(m) => {
+                if let Some(inner) = &mut m.items {
+                    remove_poly_decls(inner);
+                }
+                out.push(it);
+            }
+            _ => out.push(it),
+        }
+    }
+    *items = out;
+}
+
+fn insert_pending_clones(items: &mut Vec<Item>, pending: &mut Vec<PendingClone>) {
+    let mut root = Vec::new();
+    for i in 0..pending.len() {
+        match &pending[i].place {
+            ClonePlace::Root => root.push(i),
+            _ => {}
+        }
+    }
+    // 逆序插到根末尾（顺序不敏感）
+    for idx in root.into_iter().rev() {
+        let p = pending.swap_remove(idx);
+        items.push(Item::Fn(p.decl));
+    }
+    // 原来的索引因 swap_remove 变了，重新按 place 扫描处理嵌套容器
+    let mut remaining = std::mem::take(pending);
+    fn place_into(items: &mut Vec<Item>, p: PendingClone) -> bool {
+        match p.place {
+            ClonePlace::Impl(key) => {
+                for it in items.iter_mut() {
+                    match it {
+                        Item::Impl(i) if (i.span.start, i.span.end) == key => {
+                            i.methods.push(p.decl);
+                            return true;
+                        }
+                        Item::Mod(m) => {
+                            if let Some(inner) = &mut m.items {
+                                if place_into(
+                                    inner,
+                                    PendingClone {
+                                        place: p.place.clone(),
+                                        decl: p.decl.clone(),
+                                        sites: p.sites.clone(),
+                                    },
+                                ) {
+                                    return true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
+            ClonePlace::Struct(key) => {
+                for it in items.iter_mut() {
+                    match it {
+                        Item::Struct(s) if (s.span.start, s.span.end) == key => {
+                            s.methods.push(p.decl);
+                            return true;
+                        }
+                        Item::Mod(m) => {
+                            if let Some(inner) = &mut m.items {
+                                if place_into(
+                                    inner,
+                                    PendingClone {
+                                        place: p.place.clone(),
+                                        decl: p.decl.clone(),
+                                        sites: p.sites.clone(),
+                                    },
+                                ) {
+                                    return true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
+            ClonePlace::Mod(key) => {
+                for it in items.iter_mut() {
+                    if let Item::Mod(m) = it
+                        && (m.span.start, m.span.end) == key
+                        && let Some(inner) = &mut m.items
+                    {
+                        inner.push(Item::Fn(p.decl));
+                        return true;
+                    }
+                }
+                false
+            }
+            ClonePlace::Root => {
+                items.push(Item::Fn(p.decl));
+                true
+            }
+        }
+    }
+    for p in remaining.drain(..) {
+        let _ = place_into(items, p);
+    }
+    shared_clone_insert_tail(items);
+}
+
+fn shared_clone_insert_tail(_items: &mut Vec<Item>) {}
+
+fn apply_poly_closures_expr(e: &mut Expr, poly_closures: &HashMap<(usize, usize), PolyClosure>) {
+    visit_expr_mut(e, &mut |ex| {
+        if let ExprKind::Closure { ret, .. } = &mut ex.kind {
+            let key = (ex.span.start, ex.span.end);
+            if let Some(c) = poly_closures.get(&key)
+                && !matches!(
+                    ret,
+                    Some(Type::Raise {
+                        err: RaiseAnn::Concrete(_),
+                        ..
+                    })
+                )
+                && let (Some(base), Some(err)) = (
+                    crate::sema::ty_to_ast(&c.base),
+                    crate::sema::ty_to_ast(&c.err),
+                )
+            {
+                *ret = Some(Type::Raise {
+                    base: Box::new(base),
+                    err: RaiseAnn::Concrete(Box::new(err)),
+                });
+            }
+        }
+    });
+}
+
+fn apply_closure_param_types_expr(
+    e: &mut Expr,
+    closure_param_types: &HashMap<(usize, usize), Vec<Option<Type>>>,
+) {
+    visit_expr_mut(e, &mut |ex| {
+        if let ExprKind::Closure { params, .. } = &mut ex.kind {
+            let key = (ex.span.start, ex.span.end);
+            if let Some(anns) = closure_param_types.get(&key) {
+                for (p, ann) in params.iter_mut().zip(anns.iter()) {
+                    if p.ty.is_none()
+                        && let Some(t) = ann
+                    {
+                        p.ty = Some(t.clone());
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn apply_closure_param_types_block(
+    b: &mut Block,
+    closure_param_types: &HashMap<(usize, usize), Vec<Option<Type>>>,
+) {
+    for s in b.stmts.iter_mut() {
+        match &mut s.kind {
+            StmtKind::Let { init, .. } => apply_closure_param_types_expr(init, closure_param_types),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                apply_closure_param_types_expr(e, closure_param_types)
+            }
+            StmtKind::Assign { place, value, .. } => {
+                apply_closure_param_types_expr(place, closure_param_types);
+                apply_closure_param_types_expr(value, closure_param_types);
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                if let Some(e) = e {
+                    apply_closure_param_types_expr(e, closure_param_types);
+                }
+            }
+            StmtKind::Expr { expr, .. } => {
+                apply_closure_param_types_expr(expr, closure_param_types)
+            }
+            StmtKind::While { cond, body } => {
+                apply_closure_param_types_expr(cond, closure_param_types);
+                apply_closure_param_types_block(body, closure_param_types);
+            }
+            StmtKind::Loop(b) => apply_closure_param_types_block(b, closure_param_types),
+            StmtKind::For { iter, body, .. } => {
+                apply_closure_param_types_expr(iter, closure_param_types);
+                apply_closure_param_types_block(body, closure_param_types);
+            }
+            StmtKind::Continue => {}
+        }
+    }
+}
+
+fn apply_closure_param_types_items(
+    items: &mut Vec<Item>,
+    closure_param_types: &HashMap<(usize, usize), Vec<Option<Type>>>,
+) {
+    for it in items.iter_mut() {
+        match it {
+            Item::Fn(f) => {
+                if let Some(b) = &mut f.body {
+                    apply_closure_param_types_block(b, closure_param_types);
+                }
+            }
+            Item::Struct(s) => {
+                for m in &mut s.methods {
+                    if let Some(b) = &mut m.body {
+                        apply_closure_param_types_block(b, closure_param_types);
+                    }
+                }
+            }
+            Item::Impl(i) => {
+                for m in &mut i.methods {
+                    if let Some(b) = &mut m.body {
+                        apply_closure_param_types_block(b, closure_param_types);
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(inner) = &mut m.items {
+                    apply_closure_param_types_items(inner, closure_param_types);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_poly_closures_block(b: &mut Block, poly_closures: &HashMap<(usize, usize), PolyClosure>) {
+    for s in b.stmts.iter_mut() {
+        match &mut s.kind {
+            StmtKind::Let { init, .. } => apply_poly_closures_expr(init, poly_closures),
+            StmtKind::Defer(e) | StmtKind::ErrDefer(e) => {
+                apply_poly_closures_expr(e, poly_closures)
+            }
+            StmtKind::Assign { place, value, .. } => {
+                apply_poly_closures_expr(place, poly_closures);
+                apply_poly_closures_expr(value, poly_closures);
+            }
+            StmtKind::Return(e) | StmtKind::Break(e) => {
+                if let Some(e) = e {
+                    apply_poly_closures_expr(e, poly_closures);
+                }
+            }
+            StmtKind::Expr { expr, .. } => apply_poly_closures_expr(expr, poly_closures),
+            StmtKind::While { cond, body } => {
+                apply_poly_closures_expr(cond, poly_closures);
+                apply_poly_closures_block(body, poly_closures);
+            }
+            StmtKind::Loop(b) => apply_poly_closures_block(b, poly_closures),
+            StmtKind::For { iter, body, .. } => {
+                apply_poly_closures_expr(iter, poly_closures);
+                apply_poly_closures_block(body, poly_closures);
+            }
+            StmtKind::Continue => {}
+        }
+    }
+}
+
+fn apply_poly_closures_items(
+    items: &mut Vec<Item>,
+    poly_closures: &HashMap<(usize, usize), PolyClosure>,
+) {
+    for it in items.iter_mut() {
+        match it {
+            Item::Fn(f) => {
+                if let Some(b) = &mut f.body {
+                    apply_poly_closures_block(b, poly_closures);
+                }
+            }
+            Item::Struct(s) => {
+                for m in &mut s.methods {
+                    if let Some(b) = &mut m.body {
+                        apply_poly_closures_block(b, poly_closures);
+                    }
+                }
+            }
+            Item::Impl(i) => {
+                for m in &mut i.methods {
+                    if let Some(b) = &mut m.body {
+                        apply_poly_closures_block(b, poly_closures);
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(inner) = &mut m.items {
+                    apply_poly_closures_items(inner, poly_closures);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn lower_raise_model(
+    prog: &mut Program,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    mut plan: PolyPlan,
+    poly_closures: &HashMap<(usize, usize), PolyClosure>,
+    closure_param_types: &HashMap<(usize, usize), Vec<Option<Type>>>,
+) {
+    insert_pending_clones(&mut prog.items, &mut plan.pending);
+    apply_closure_param_types_items(&mut prog.items, closure_param_types);
+    apply_poly_closures_items(&mut prog.items, poly_closures);
+    lower_raise_model_impl(prog, raise_sites, &plan.overrides);
+}
+
+fn lower_raise_item(
+    item: &mut Item,
+    raise_sites: &HashMap<LowerKey, Ty>,
+    overrides: &HashMap<String, HashMap<LowerKey, Ty>>,
+) {
     match item {
-        Item::Fn(f) => lower_raise_fn(f, raise_sites),
+        Item::Fn(f) => lower_raise_fn(f, raise_sites, overrides),
         Item::Struct(s) => {
             for field in &mut s.fields {
                 rewrite_raise_ty(&mut field.ty);
             }
             for m in &mut s.methods {
-                lower_raise_fn(m, raise_sites);
+                lower_raise_fn(m, raise_sites, overrides);
             }
         }
         Item::Enum(e) => {
@@ -509,12 +1207,12 @@ fn lower_raise_item(item: &mut Item, raise_sites: &HashMap<LowerKey, Ty>) {
         }
         Item::Trait(t) => {
             for m in &mut t.methods {
-                lower_raise_sig(m, raise_sites);
+                lower_raise_sig(m, raise_sites, overrides);
             }
         }
         Item::Impl(i) => {
             for m in &mut i.methods {
-                lower_raise_fn(m, raise_sites);
+                lower_raise_fn(m, raise_sites, overrides);
             }
             for a in &mut i.assocs {
                 rewrite_raise_ty(&mut a.ty);
@@ -523,7 +1221,7 @@ fn lower_raise_item(item: &mut Item, raise_sites: &HashMap<LowerKey, Ty>) {
         Item::Mod(m) => {
             if let Some(items) = &mut m.items {
                 for it in items.iter_mut() {
-                    lower_raise_item(it, raise_sites);
+                    lower_raise_item(it, raise_sites, overrides);
                 }
             }
         }

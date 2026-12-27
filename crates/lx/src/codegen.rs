@@ -27113,7 +27113,96 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         let src = format!("{src_ty} _src{{id}} = {recv};");
         let src = |id: usize| src.replace("{id}", &id.to_string());
         match name {
-            "for_each" | "any" | "all" | "filter" => {
+            "filter" => {
+                let Some(a) = args.first() else {
+                    self.err("LX0251", "`filter` 需要 1 个闭包参数", span);
+                    return Some(("0".into(), Some(CTy::Vec(Box::new(elem.clone())))));
+                };
+                let (fc, ft) = self.expr_expect(
+                    a,
+                    Some(CTy::Closure {
+                        params: vec![elem.clone()],
+                        ret: Box::new(CTy::Bool),
+                    }),
+                );
+                let out_ret = match &ft {
+                    Some(CTy::Closure { ret, .. }) => (**ret).clone(),
+                    _ => CTy::Bool,
+                };
+                // raise 版本：闭包返回 Result<bool, E>，整个 filter 返回
+                // Result<Vec<T>, E>；遇到 Err 直接终止并把 Err 作为结果。
+                let result_parts = match &out_ret {
+                    CTy::Named(en)
+                        if self
+                            .inst_base
+                            .get(en)
+                            .map(|b| b == "Result")
+                            .unwrap_or(false) =>
+                    {
+                        let args = self.inst_args.get(en).cloned().unwrap_or_default();
+                        if args.len() == 2 && args[0] == CTy::Bool {
+                            Some((en.clone(), args[1].clone()))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((res_named, err_ty)) = result_parts {
+                    let out_vec_ty = CTy::Vec(Box::new(elem.clone()));
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[out_vec_ty.clone(), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<Vec<T>, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {s} \
+                             {vname} _out{id} = {vname}_new(); \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                             {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; \
+                             {res_named} _r{id} = {call}; \
+                             if (_r{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _r{id}.u.Err.f0; break; }} \
+                             if (_r{id}.u.Ok.f0) {{ {vname}_push(&_out{id}, _x{id}); }} }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _out{id}; }} _res{id}; }})",
+                            s = src(id)
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
+                self.block_id += 1;
+                let id = self.block_id;
+                let loop_call = self.closure_call(
+                    &format!("_f{id}"),
+                    &ft,
+                    std::slice::from_ref(&elem),
+                    "bool",
+                    &[format!("_x{id}")],
+                );
+                Some((
+                    format!(
+                        "__extension__ ({{ lx_closure _f{id} = {fc}; {s} \
+                         {vname} _out{id} = {vname}_new(); \
+                         for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                         {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; \
+                         if ({loop_call}) {{ {vname}_push(&_out{id}, _x{id}); }} }} _out{id}; }})",
+                        s = src(id)
+                    ),
+                    Some(CTy::Vec(Box::new(elem.clone()))),
+                ))
+            }
+            "for_each" | "any" | "all" => {
                 let Some(a) = args.first() else {
                     self.err("LX0251", format!("`{name}` 需要 1 个闭包参数"), span);
                     return Some(("0".into(), Some(CTy::Unit)));
@@ -27193,6 +27282,59 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                     Some(CTy::Closure { ret, .. }) => (**ret).clone(),
                     _ => CTy::Unit,
                 };
+                // raise 版本：闭包返回 Result<U, E>，整个 map 返回
+                // Result<Vec<U>, E>；循环里遇到 Err 立即短路。
+                let result_parts = match &out {
+                    CTy::Named(en)
+                        if self
+                            .inst_base
+                            .get(en)
+                            .map(|b| b == "Result")
+                            .unwrap_or(false) =>
+                    {
+                        let args = self.inst_args.get(en).cloned().unwrap_or_default();
+                        if args.len() == 2 {
+                            Some((en.clone(), args[0].clone(), args[1].clone()))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((res_named, ok_ty, err_ty)) = result_parts {
+                    let oname = self.ensure_vec(&ok_ty);
+                    let out_vec_ty = CTy::Vec(Box::new(ok_ty.clone()));
+                    let Some(out_res) =
+                        self.instantiate_enum("Result", &[out_vec_ty.clone(), err_ty.clone()])
+                    else {
+                        self.err("LX0251", "内建 `Result<Vec<U>, E>` 实例化失败", span);
+                        return Some(("0".into(), Some(CTy::Unit)));
+                    };
+                    self.block_id += 1;
+                    let id = self.block_id;
+                    let call = self.closure_call(
+                        &format!("_f{id}"),
+                        &ft,
+                        std::slice::from_ref(&elem),
+                        &res_named,
+                        &[format!("_x{id}")],
+                    );
+                    return Some((
+                        format!(
+                            "__extension__ ({{ lx_closure _f{id} = {fc}; {s} \
+                             {oname} _out{id} = {oname}_new(); \
+                             {out_res} _res{id}; _res{id}.tag = 0; \
+                             for (int64_t _i{id} = 0; _i{id} < _src{id}.len; _i{id} += 1) {{ \
+                             {e} _x{id} = (({e} *)_src{id}.data)[_i{id}]; \
+                             {res_named} _r{id} = {call}; \
+                             if (_r{id}.tag != 0) {{ _res{id}.tag = 1; _res{id}.u.Err.f0 = _r{id}.u.Err.f0; break; }} \
+                             {oname}_push(&_out{id}, _r{id}.u.Ok.f0); }} \
+                             if (_res{id}.tag == 0) {{ _res{id}.u.Ok.f0 = _out{id}; }} _res{id}; }})",
+                            s = src(id)
+                        ),
+                        Some(CTy::Named(out_res)),
+                    ));
+                }
                 let oname = self.ensure_vec(&out);
                 self.block_id += 1;
                 let id = self.block_id;
@@ -35929,8 +36071,11 @@ static void __N___clear(__N__ *m) {
         let (inner, bt) = match body {
             ClosureBody::Expr(e) => {
                 // 闭包体是独立的 C 函数：表达式体里 `match` 降级出的语句只能落
-                // 在这个函数体内、`return` 之前
-                let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr(e));
+                // 在这个函数体内、`return` 之前。
+                // 返回类型已知时把期望类型传给表达式：`raise E` 降级后的
+                // `Ok(...)` / `Try(...)` 需要从闭包标注推出完整 `Result<T,E>`。
+                let want_ret = ann_ret.clone().or_else(|| expected_ret.clone());
+                let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr_expect(e, want_ret));
                 // 闭包表达式尾也是 unit 函数出口：`println`/`print`/返回 `()` 的用户函数
                 // 不能再生成 `return printf(...)`（void 函数返回值，GCC/Clang 直接报
                 // -Wreturn-mismatch）。与块尾/语句位一致，按语句求值丢弃再 `return;`。
@@ -42666,7 +42811,20 @@ static void __N___clear(__N__ *m) {
                     .filter(|t| *t != CTy::Unit)
                     .or_else(|| (self.fn_ret != CTy::Unit).then(|| self.fn_ret.clone()));
                 let (unit_c, pseudo_ty) = match want {
-                    Some(t) => (format!("({})0", t.c()), t),
+                    Some(t) => {
+                        let z = match &t {
+                            CTy::Named(_)
+                            | CTy::Vec(_)
+                            | CTy::Tuple(_)
+                            | CTy::Str
+                            | CTy::Closure { .. }
+                            | CTy::Array(_, _) => {
+                                format!("(({}){{0}})", t.c())
+                            }
+                            _ => format!("({})0", t.c()),
+                        };
+                        (z, t)
+                    }
                     None => ("(void)0".to_string(), CTy::Unit),
                 };
                 (format!("(lx_panic_raise({x}), {unit_c})"), Some(pseudo_ty))

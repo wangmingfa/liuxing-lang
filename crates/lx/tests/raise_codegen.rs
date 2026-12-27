@@ -55,3 +55,11 @@ fn raise_errdefer_runs() {
 fn raise_async_runs() {
     assert_eq!(run_core("raise_async.lx"), "3\n-1\n6\ncaught:neg\n0\n");
 }
+
+#[test]
+fn raise_poly_runs() {
+    assert_eq!(
+        run_core("raise_poly.lx"),
+        "1\n1\n3\n1\n2\n1\n2\n3\n2\n0\n2\n"
+    );
+}

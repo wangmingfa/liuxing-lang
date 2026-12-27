@@ -1,0 +1,45 @@
+// P4 `raise?` 错误多态：纯/可失败实例、回调泛型、内建组合子与闭包效应推导。
+fn parse(s: str): usize raise str {
+    if s == "bad" { raise "bad input" }
+    s.len()
+}
+
+fn pure_len(s: str): usize { s.len() }
+
+fn callit(f: fn(str): usize raise?): usize raise? {
+    f("x")
+}
+
+fn map_twice<T, U>(v: Vec<T>, f: fn(T): U raise?): Vec<U> raise? {
+    let mut out: Vec<U> = Vec::new()
+    for x in v { out.push(f(x)) }
+    out
+}
+
+fn main() {
+    // 同一签名两次调用，分别实例化为纯函数与 T raise str
+    println(callit(pure_len))
+    println(callit(parse) or { panic(e) })
+
+    // 用户泛型高阶函数 + 闭包在 raise? 位推导错误类型
+    let w1 = vec_of("a", "bb", "ccc")
+    let lens = map_twice(w1, (s) => 1)
+    println(lens.len())
+    let w2 = vec_of("a", "bb")
+    let nums: Vec<usize> = map_twice(w2, (s) => parse(s)) or { panic(e) }
+    for n in nums { println(n) }
+
+    // 内建 Vec::map / filter：纯闭包保持 Vec<T>，抛错闭包短路为 Err
+    let w3 = vec_of("a", "bb", "ccc")
+    let l3 = w3.map((s) => s.len())
+    for n in l3 { println(n) }
+    let w4 = vec_of("a", "bb")
+    let good: Vec<usize> = w4.map((s) => parse(s)) or { panic(e) }
+    println(good.len())
+    let w5 = vec_of("a", "bad", "ccc")
+    let empty: Vec<usize> = w5.map((s) => parse(s)) or { let _ = e; let z: Vec<usize> = Vec::new(); z }
+    println(empty.len())
+    let w6 = vec_of("a", "bb", "ccc")
+    let kept: Vec<str> = w6.filter((s) => parse(s) > 1) or { panic(e) }
+    println(kept.len())
+}
