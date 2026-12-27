@@ -194,7 +194,18 @@ impl SourceMap {
     /// 前端缓存用：把合并源码坐标的 span 转成（原文件路径，文件内局部 span）。
     /// 落在 `mod` 包裹行/来源注释行上的 span 用空路径标记为「绝对偏移」，避免被误映射。
     pub fn cache_span(&self, span: Span) -> (&str, Span) {
-        match self.lookup(span.start) {
+        // 词法器给 EOF 记号的 span 恰在文件末尾（chunk.exp_end），而 `lookup`
+        // 按半开区间 `[exp_start, exp_end)` 查找会漏到下一个 chunk（或落空，
+        // 退化成裸绝对偏移）。跨入口复用解析缓存时，绝对偏移会套到别的文件上，
+        // 让 sema 的 lowered 提升标记错位；零长 span 落在 chunk 末尾时归给该 chunk。
+        let chunk = self.lookup(span.start).or_else(|| {
+            if span.start == span.end {
+                self.chunks.iter().find(|c| c.exp_end == span.start)
+            } else {
+                None
+            }
+        });
+        match chunk {
             Some(c) => {
                 let s = span.start.saturating_sub(c.exp_start) + c.local_start;
                 let e = span.end.saturating_sub(c.exp_start) + c.local_start;

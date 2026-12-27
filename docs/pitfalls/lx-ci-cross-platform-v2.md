@@ -26,7 +26,7 @@
    - **`place_root` 元组下标未归一**：AST 里 `pair.1` 的字段名是 `"1"`，但 drop glue / skip 掩码按 C 字段名 `f1` 记账。`let mut rf = pair.1` 搬出 File 后记不到已移出，元组退出时把 `pair.f1` 再 drop 一次；同一进程多线程下刚释放的 fd 号会被 SCM_RIGHTS 接收复用，陈旧副本再 close 就关掉主线程刚收到的 fd，表现为 `unix_scm_rights_async_roundtrip_and_errors` 偶发 `File close: Bad file descriptor`。`place_root` 把纯数字段名归一成 `fN`；`tests/core/try_move.lx` 增加元组字段搬出回归，验证 drop 只发生一次。
    - CI workflow：`TEST_TIMEOUT` 300s → 900s；Windows 降为 `TEST_PARALLEL=2`/`TEST_THREADS=2` 避免 MinGW `cc1` OOM 与 `collect2` 缺失，Apple 降为 3×2 避免 linc 套件超时，各平台 job timeout 上调。
 5. v1 其余修复（`msghdr`、教程 17 `TEMP`、GC 主线程记录、字符串拼接 statement expression、`unix_abstract` 显式 bind）保持有效。
-6. **linc 的 `Option__f32` 错位还有第二层根因：DSL 合成 span 仍依赖全局偏移**
+6. **linc 的 `Option__f32` 错位还有第二层根因：DSL 合成 span 仍依赖全局偏移**（后经第 8 条校正：真正主因是解析缓存的 `Dsl.content_start` 绝对偏移；本条改动保留为稳定性加固）
    - 现象：CI Ubuntu shard3 跑 `linc` 测试套件（libtest 多线程共享同一 `LX_CACHE_ROOT`）时，`interaction_check` 触发编译 `u_linc__view.c` 报大量 `Option__f32`/`Option__usize` 赋给标量、可选参数错位；同轮 `lsp` 用例还多出 `diagnostics=2`。隔离清缓存单跑 `linc` 19 用例通过。
    - 根因：`fcache::UnitCache` 的 span 本来会经 `Enc::span` → `SourceMap::cache_span` 转成「文件路径 + 文件内局部偏移」，再在命中时 `restore_span`；但 DSL 的 `build_call` 合成 span 是 `usize::MAX/2 + (跨入口全局 span.start % M) * 4096 + n`，**不在任何源文件 chunk 内**，`cache_span` 只能原样存裸数值（path 为空）。linc 的 `interaction_check` 与 `main.lx` 入口不同，`view.lx` 在 `SourceMap` 里的全局起址不同，同一 DSL 调用的合成 span 数值也随之变化；A 入口写进缓存的 lowered（含 `Lift`）键在 B 入口命中后套到 B 入口中**数值相同但其实是另一个调用**的表达式上，表现为 `Option__f32`/`Option__usize` 乱包、`let_types`/诊断串位。
    - 错误尝试：先给 `fcache` 模块键/根项键加入模块全局基址（`unit-base`/`root-item-base`）规避命中，linc 恢复但 `frontend_cache` 四个粒度断言全红——改根文件函数体会让后面所有模块基址变化、全部缓存 miss，等于废掉按模块失效。已回退。
@@ -36,6 +36,12 @@
 7. **`linc_m7_terminal_cli_runs_pty_shell` 断言依赖 shell 是否打印提示符**
    - Ubuntu CI 上交互式 `/bin/sh` 在命令回显前输出了 `$ `，`terminal_summary` 变成 `$ echo hi`，原断言 `contains("terminal_summary=echo hi")` 失败；macOS 本地不打印提示符所以通过。属于测试断言过紧 + `TermWait:800` 在高负载下偏短。
    - 修复：等待放宽到 `TermWait:1500`，断言改为 `terminal_summary=` 行里包含 `echo hi`（不要求提示符后立即匹配），同时去掉重复的 `#[cfg(unix)]`。
+
+8. **跨入口解析缓存命中的真实主因：`ExprKind::Dsl.content_start` 存的是绝对偏移**
+   - 复现（macOS 本地即可）：清空独立 `LX_CACHE_ROOT`，先 `lx run packages/linc/main.lx -- --headless --width 320 --height 200 --out /tmp/s.png`，再用同一缓存 `lx run packages/linc/examples/interaction_check/main.lx`，即报与 CI 完全一致的 `u_linc__view.c` `Option__f32`/`Option__usize` 错位；反过来先跑 `model_check`/`interaction_check` 也会污染其它入口。仅保留 `frontend/v1/parse` 也能触发（`frontend-cache: 0 hit`、`frontend-parse-cache: 93 hit`），说明不是 sema 单元缓存或 codegen 缓存，而是按文件共享的 **parse 缓存**。
+   - 根因：`lexer` 给 `ui\`...\`` 等 DSL 字面量记录的 `content_start` 是**合并展开源码里的绝对偏移**；`astcodec` 编码 `ExprKind::Dsl` 时直接写 `usize(*content_start)`，没有像普通 span 那样走 `SourceMap::cache_span` 归一。`pcache::file_key` 只含「路径+原文」，所以入口 A 写入的 `view.lx` 解析结果被入口 B 命中后，`content_start` 仍是 A 的布局偏移；`dsl::expand` 用它给展开出的调用/表达式赋 span，随后 sema 的 `lowered`（`Lift` 标记、可选实参归一）按 span 建键，就落到 B 里错误的表达式上：本该提升的 `v_theme.border` 没提升，`0.0f`/`row` 等标量反被包成 `Option`。另外 `cache_span` 的 `lookup` 是半开区间，EOF 记号零长 span 落在 chunk `exp_end` 时会漏到下一个 chunk 或退化成裸绝对偏移，一并修正为零长边界归前一个 chunk。
+   - 修复：`astcodec` 编码 `Dsl.content_start` 改为 `content_start - expr.span.start`，解码时 `span.start + delta`；`pcache` 键版本升为 `lx-frontend-parse-v2`；`SourceMap::cache_span` 为 chunk 末尾零长 span 增加归属回退。回归测试 `frontend_cache.rs::frontend_parse_cache_dsl_spans_restore_across_roots`（两入口共享带 `ui` 模板的模块，断言第二入口诊断行号仍指向原文件原位置）。
+   - 验证：上述 main → interaction 双入口共享缓存顺序通过（`interaction_check=ok`，`model_check=ok`）；`cargo test -p lx --test frontend_cache` 9 passed；干净缓存 `cargo test -p lx --test linc -- --test-threads=4` 19 passed。
 
 ## 验证
 

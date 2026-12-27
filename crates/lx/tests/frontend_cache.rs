@@ -642,3 +642,54 @@ fn frontend_cache_root_impl_group_invalidates_only_referencing_consumers() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 解析缓存跨入口复用：共享模块里的 DSL 模板按文件缓存，模板的 `content_start`
+/// 必须按当前展开坐标还原，否则不同入口的根文件长度差会把 DSL 内表达式 span
+/// 套到别的文件/位置（曾让 linc 的 lowered 提升错位、生成非法 C）。
+#[test]
+fn frontend_parse_cache_dsl_spans_restore_across_roots() {
+    let root = temp_root("dsl-cross-root");
+    let dir = root.join("pkg");
+    std::fs::create_dir_all(&dir).expect("建工程目录失败");
+    std::fs::write(
+        dir.join("shared.lx"),
+        "fn text(content~: str = \"\"): str {\n    content\n}\n\npub fn frag(): str {\n    let x = ui`<text content=\"${missing_ident}\"/>`\n    x\n}\n",
+    )
+    .expect("写 shared.lx 失败");
+    std::fs::write(
+        dir.join("a.lx"),
+        "use @shared::frag\n\nfn main() {\n    println(frag())\n}\n",
+    )
+    .expect("写 a.lx 失败");
+    // 根文件明显更长，使共享模块在第二个入口里的展开起点整体后移。
+    let mut b = String::new();
+    for i in 0..200 {
+        b.push_str(&format!("// padding line {i}\n"));
+    }
+    b.push_str("use @shared::frag\n\nfn main() {\n    println(frag())\n}\n");
+    std::fs::write(dir.join("b.lx"), b).expect("写 b.lx 失败");
+
+    let run_check = |entry: &str| -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_lx"));
+        c.arg("check").arg(dir.join(entry));
+        with_fe_env(&mut c, &root);
+        c.output().expect("启动 lx check 失败")
+    };
+    let a = run_check("a.lx");
+    assert!(!a.status.success(), "a.lx 应报未定义名字诊断");
+    let b = run_check("b.lx");
+    assert!(!b.status.success(), "b.lx 应报未定义名字诊断");
+    let a_err = String::from_utf8_lossy(&a.stderr);
+    let b_err = String::from_utf8_lossy(&b.stderr);
+    assert!(
+        a_err.contains("shared.lx:6:33"),
+        "a.lx 诊断位置不对：\n{a_err}"
+    );
+    let (ph, _) = parse_stats(&b.stderr).expect("b.lx 应有 parse 统计行");
+    assert!(ph > 0, "b.lx 应复用共享模块的解析缓存");
+    assert!(
+        b_err.contains("shared.lx:6:33"),
+        "解析缓存跨入口命中后 DSL 内诊断位置漂移：\n{b_err}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
