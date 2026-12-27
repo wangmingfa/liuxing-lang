@@ -18,6 +18,7 @@
 | 新增 `docs/design/流星语言错误路径设计-v2.md`（`T raise E` 错误模型设计稿，P0）：12-26 作者拍板方案 B（`raise` 效应 + 内部降级 `Result` ABI）、就地处理只用 `or {}`、E 为任意普通类型（不做 Error 顶类型/隐式 From/错误并集）、隐式自动上抛（`?` 只留 `T?`）、`raise?` 多态一期同做、语法 `T raise E`/`raise expr`；设计稿 13 节覆盖现状基线（542 个 Result 函数、905 行 `return Result::…`、1597 行尾 Ok/Err、0 处 `raise` 标识符冲突、编译器落点 ast/parser/sema/lower/codegen）、效应 `Eff{Pure,Raise(E),Poly(α)}` 与自动上抛、`or` 双基底先错误后 `T?` 消歧与 `fallible or None` 提升、`raise?` 单效应变量合一与实例化（Pure→T / Raise(E)→内部 Result，mangle/ABI 不变；with_timeout/race v1 内层不抛）、defer/errdefer 清理报告、W0121/W0122/W0130/W0131、硬切迁移规则表、阶段 P0–P6、决策 D1–D12、诊断码 LX0350–LX0358、验收 12 条；关闭 TASKS 待决项 Result→raise；P0 无代码改动，`lx check` 该 md 块、AIGC 与 diff 检查通过；同步 PROGRESS 311 | wangmingfa | `docs/result-raise-design` | 12-26 | `6934730c` |
 | 窗口默认居中显示：`lxpf_window_create`（macOS）新增 `lxpf_center_window`，按屏幕 `visibleFrame` 把窗口 frame 居中（避开菜单栏/Dock，超大窗口贴左上角），lxui/Linc 默认居中；同步 lxpf/linc README、`window.lx` 注释、PROGRESS 267 | wangmingfa | `feat/window-center` | 12-25 | `4102014` |
 | Linc 点 Dock 图标立即回到前台（真正根因）：`lxpf` 事件循环把 `NSEventTypeAppKitDefined`(13)/`NSEventTypeSystemDefined`(14) 交回 `[NSApp sendEvent:]`，修复 `NSApp isActive`/keyWindow/mainWindow 不更新导致窗口等约 1 秒 reopen 才置前；调试日志改 opt-in `LXPF_DEBUG_LOG`；新增踩坑记录 `docs/pitfalls/linc-dock-activation-v2.md` 与索引、PROGRESS 266 | wangmingfa | `fix/linc-dock-event-forward` | 12-25 | `a4bdb3b` |
+| 整数 `/` 与 `%` 运行期检查：零除数与有符号 `MIN / -1`/`MIN % -1` 补运行期守卫并确定性 panic（`整数除法: 除数为零`/`整数除法: 溢出`），同步 SPEC §12、教程 04 §4.6 与回归测试 | wangmingfa | `fix/int-div-panic` | 12-27 | `crates/lx/src/codegen.rs`、`docs/tutorial/04.scalars.md`、`docs/design/SPEC-CORE.md`、`crates/lx/tests/int_widths.rs`、新增 `tests/core/int_div_panic.lx` |
 
 
 
@@ -45,7 +46,6 @@
 | P3（最低） | 包管理：中心化 registry（crates.io 式远程仓库：包发布、版本解析与下载缓存） | 大 | `crates/lx/src/manifest.rs`、`semver.rs`、`lockfile.rs`、`newpkg.rs` | 12-18 拆分新增，优先级最低（远期，本期不做）；等 git 仓库依赖落地后再议；设计先行：仓库协议、发布流程、semver 版本求解、校验与离线缓存 |
 | P3 | 属性测试（QuickCheck）：`check(prop, count, seed)` 自动生成输入、`report` 找反例，需 `Arbitrary`/`Shrink`/`Debug` 生成器体系 | 大 | `core/`（新 `quickcheck` 模块）、`sema.rs`/`codegen.rs` | 12-13 MoonBit 测试机制对比新增；设计先行，生成器 + 收缩 + 反例报告 |
 | P3 | 标准库正则/压缩/哈希/CSV：以 `packages/` 独立包提供，不进 `core/` | 大 | `packages/`（新包）、`packages/linc/search.lx` | 12-24 标准库盘点新增；对照 Go `regexp`/`compress`/`crypto`/`encoding/csv`，`linc/search.lx` 已有正则实用子集可提炼；建议拆成多轮独立任务，设计先行 |
-| P2 | 整数 `/` 与 `%` 运行期检查：零除数与有符号 `MIN / -1` 当前直接落 C `/` `%`（`codegen.rs` 40589 二元运算 lowering，实测生成 `(v_a / v_b)` 无守卫），运行期是未定义行为（SIGFPE/UB），与 `rand_range`/`utc_iso` 的确定 panic 口径不一致；补齐运行期检查并 panic（文案如 `整数除法: 除数为零`/`溢出`），同步教程 04 §4.6 | 小 | `crates/lx/src/codegen.rs`（二元运算 lowering）、`docs/tutorial/04.scalars.md`、测试 | 12-27 设计稿《流星语言标准库时间与数学设计-v1》§2.4/§10 发现并拆出；验收：`/`/`%` 零除数与 `MIN / -1` 打印固定 panic、回归测试覆盖、模板/快检不回归 |
 
 > 12-24 拍板：FFI v1 剩余边界不主动排期（§3 已拍板不放开；§1 均为缺 ABI/生命周期契约的缺口，有适配层绕行，按具体绑定需求再出设计稿），从待认领池移除；清单保留在 `docs/design/流星语言FFI剩余边界-v1.md`。
 > 12-24 拍板：DSL `Fn`/`Type::new` 目标属性 spread 不做（语言层无字段反射，展开期无法校验 `base` 字段；设计稿 §11.1 已记为设计边界），从待认领池移除。
