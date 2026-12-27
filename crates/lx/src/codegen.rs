@@ -14840,7 +14840,7 @@ static bool lx_env_get(lx_str name, lx_str *out) {
     free(_k);
     if (_v == NULL) return false;
     int64_t _n = (int64_t)strlen(_v);
-    char *_b = (char *)lx_gc_alloc((size_t)_n + 1);
+    char *_b = (char *)lx_gc_new_raw((size_t)_n + 1);
     memcpy(_b, _v, (size_t)_n);
     _b[_n] = '\0';
     out->data = _b;
@@ -15009,7 +15009,7 @@ static lx_str lx_utc_iso(int64_t sec) {
     int64_t _h = _rem / INT64_C(3600);
     int64_t _mi = (_rem % INT64_C(3600)) / INT64_C(60);
     int64_t _s = _rem % INT64_C(60);
-    char *_b = (char *)lx_gc_alloc(21);
+    char *_b = (char *)lx_gc_new_raw(21);
     _b[0] = (char)('0' + (int)((_y / INT64_C(1000)) % 10));
     _b[1] = (char)('0' + (int)((_y / INT64_C(100)) % 10));
     _b[2] = (char)('0' + (int)((_y / INT64_C(10)) % 10));
