@@ -5,62 +5,61 @@ use core::net::TlsListener
 use core::net::TlsServerConfig
 
 fn main() {
-    match TlsServerConfig::new("", "k") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_8: core::net::TlsServerConfig? = TlsServerConfig::new("", "k") or { let m = e; println(m); let none_v_8: core::net::TlsServerConfig? = None; none_v_8 }
+    match none_v_8 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match TlsServerConfig::new("c", "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_10: core::net::TlsServerConfig? = TlsServerConfig::new("c", "") or { let m = e; println(m); let none_v_10: core::net::TlsServerConfig? = None; none_v_10 }
+    match none_v_10 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    let r = TlsServerConfig::new("c", "k")
-    let mut cfg: TlsServerConfig = match r {
-        Result::Ok(v) => v,
-        Result::Err(m) => {
+    let mut cfg: TlsServerConfig = TlsServerConfig::new("c", "k") or { let m = e; {
             println(m)
             return
-        },
+        } }
+    cfg.set_client_auth(TlsClientAuth::Required, "") or { let m = e; println(m) }
+    println("ok")
+    cfg.set_client_auth(TlsClientAuth::Optional, "") or { let m = e; println(m) }
+    println("ok")
+    cfg.set_client_auth(TlsClientAuth::None, "") or { let m = e; println(m) }
+    println("auth none ok")
+    let none_v_22: core::net::TlsListener? = TlsListener::bind(&cfg, "127.0.0.1", 0) or { let m = e; println("bind err " + to_string(m.starts_with("TLS 服务端证书加载失败"))); let none_v_22: core::net::TlsListener? = None; none_v_22 }
+    match none_v_22 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match cfg.set_client_auth(TlsClientAuth::Required, "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match cfg.set_client_auth(TlsClientAuth::Optional, "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match cfg.set_client_auth(TlsClientAuth::None, "") {
-        Result::Ok(_) => println("auth none ok"),
-        Result::Err(m) => println(m),
-    }
-    match TlsListener::bind(&cfg, "127.0.0.1", 0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("bind err " + to_string(m.starts_with("TLS 服务端证书加载失败"))),
-    }
-    match TlsClientConfig::new("", "k") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_24: core::net::TlsClientConfig? = TlsClientConfig::new("", "k") or { let m = e; println(m); let none_v_24: core::net::TlsClientConfig? = None; none_v_24 }
+    match none_v_24 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
     let empty: Vec<str> = Vec::new()
-    match cfg.set_alpn(empty) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
+    cfg.set_alpn(empty) or { let m = e; println(m) }
+    println("ok")
     let mut bad: Vec<str> = Vec::new()
     bad.push("")
-    match cfg.set_alpn(bad) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
+    cfg.set_alpn(bad) or { let m = e; println(m) }
+    println("ok")
     let mut protos: Vec<str> = Vec::new()
     protos.push("h2")
     protos.push("http/1.1")
-    match cfg.set_alpn(protos) {
-        Result::Ok(_) => println("alpn ok"),
-        Result::Err(m) => println(m),
-    }
-    match TlsClientConfig::new("c", "") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    cfg.set_alpn(protos) or { let m = e; println(m) }
+    println("alpn ok")
+    let none_v_38: core::net::TlsClientConfig? = TlsClientConfig::new("c", "") or { let m = e; println(m); let none_v_38: core::net::TlsClientConfig? = None; none_v_38 }
+    match none_v_38 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
 }

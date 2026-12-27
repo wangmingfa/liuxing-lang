@@ -10,8 +10,9 @@ use core::http::post
 use core::http::HttpRequest
 
 fn fetch(url: str) {
-    match get(url) {
-        Result::Ok(resp) => {
+    let resp_opt: core::http::HttpResponse? = get(url) or { let m = e; println("error: " + m); let none_resp_13: core::http::HttpResponse? = None; none_resp_13 }
+    match resp_opt {
+        Some(resp) => {
             println("status=" + to_string(resp.status))
             match resp.header("Content-Type") {
                 Some(v) => println("content-type=" + v),
@@ -19,7 +20,7 @@ fn fetch(url: str) {
             }
             println(resp.text())
         }
-        Result::Err(m) => println("error: " + m),
+        None => {}
     }
 }
 
@@ -33,17 +34,16 @@ fn main() {
     fetch("https://")
     fetch("ftp://example.com/")
     fetch("http://127.0.0.1:0/")
-    match post("https://", "text/plain", "hello") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("post error: " + m),
+    let v_opt_37: core::http::HttpResponse? = post("https://", "text/plain", "hello") or { let m = e; println("post error: " + m); let none_v_37: core::http::HttpResponse? = None; none_v_37 }
+    match v_opt_37 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
     let mut req = HttpRequest::get("http://127.0.0.1:8080/hello")
-    match req.set_header("Bad Name", "v") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("header error: " + m),
-    }
-    match req.set_timeout_ms(-1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("timeout error: " + m),
-    }
+    req.set_header("Bad Name", "v") or { let m = e; println("header error: " + m) }
+    println("ok?")
+    req.set_timeout_ms(-1) or { let m = e; println("timeout error: " + m) }
+    println("ok?")
 }

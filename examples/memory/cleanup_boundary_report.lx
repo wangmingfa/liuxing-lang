@@ -27,16 +27,15 @@ struct Conn {
 }
 
 impl Conn {
-    // §6.1：同步、`&mut self`、`Result<(), E>`；§6.3：幂等
-    fn close(&mut self): Result<(), Fail> {
+    // §6.1：同步、`&mut self`、`raise E`；§6.3：幂等
+    fn close(&mut self) raise Fail {
         if self.closed {
-            return Result::Ok(())
+            return ()
         }
         self.closed = true
         if self.fd == 7 {
-            return Result::Err(Fail { code: -7 })
+            raise Fail { code: -7 }
         }
-        Result::Ok(())
     }
 
     fn drop() {

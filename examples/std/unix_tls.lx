@@ -14,53 +14,53 @@ use core::net::UnixTlsListener
 
 fn clean(path: str) {
     let h = spawn_process_or_panic("rm", vec_of("-f", path), false)
-    let _ = proc_wait(h)
+    let _ = proc_wait(h) or { let _ = e; -1i32 }
 }
 
-fn clientOnce(path: str, cert_file: str, key_file: str, has_cert: bool): Result<i64, str> {
+fn clientOnce(path: str, cert_file: str, key_file: str, has_cert: bool): i64 raise str {
     let msg = "ping".to_bytes()
     if has_cert {
-        let ccfg = TlsClientConfig::new(cert_file, key_file)?
-        let mut c = UnixStream::connect_tls_with(path, "localhost", &ccfg)?
+        let ccfg = TlsClientConfig::new(cert_file, key_file)
+        let mut c = UnixStream::connect_tls_with(path, "localhost", &ccfg)
         defer c.close()
-        c.send(&msg[..])?
-        let got = c.recv(64)?
-        return Result::Ok(got.len() as i64)
+        c.send(&msg[..])
+        let got = c.recv(64)
+        return got.len() as i64
     }
-    let mut c = UnixStream::connect_tls(path, "localhost")?
+    let mut c = UnixStream::connect_tls(path, "localhost")
     defer c.close()
-    c.send(&msg[..])?
-    let got = c.recv(64)?
-    Result::Ok(got.len() as i64)
+    c.send(&msg[..])
+    let got = c.recv(64)
+    got.len() as i64
 }
 
-fn startClient(path: str, cert_file: str, key_file: str, has_cert: bool): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(path, cert_file, key_file, has_cert) }
+fn startClient(path: str, cert_file: str, key_file: str, has_cert: bool): JoinHandle<i64> {
+    spawn_thread { clientOnce(path, cert_file, key_file, has_cert) or { let _ = e; -1i64 } }
 }
 
-fn serve(cert: str, key: str, ca: str): Result<(), str> {
+fn serve(cert: str, key: str, ca: str) raise str {
     let path = "/tmp/lx_unix_tls_demo.sock"
     clean(path)
-    let mut cfg = TlsServerConfig::new(cert, key)?
+    let mut cfg = TlsServerConfig::new(cert, key)
     if ca.len() > 0 {
-        cfg.set_client_auth(TlsClientAuth::Required, ca)?
+        cfg.set_client_auth(TlsClientAuth::Required, ca)
     }
-    let mut listener = UnixTlsListener::bind(&cfg, path)?
+    let mut listener = UnixTlsListener::bind(&cfg, path)
     defer listener.close()
     let t = startClient(path, cert, key, ca.len() > 0)
-    let mut conn = listener.accept()?
+    let mut conn = listener.accept()
     defer conn.close()
-    let req = conn.recv(64)?
+    let req = conn.recv(64)
     println("server got " + to_string(req.len() as i64) + " bytes")
     if ca.len() > 0 {
-        let sub = conn.tls_peer_subject()?
+        let sub = conn.tls_peer_subject()
         println("peer subject " + sub)
     }
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
+    conn.send(&pong[..])
     let res = t.await
-    let _ = res?
-    Result::Ok(())
+    let _ = res
+    ()
 }
 
 fn main() {
@@ -70,18 +70,22 @@ fn main() {
         if a.len() >= 3 {
             ca = a[2]
         }
-        match serve(a[0], a[1], ca) {
-            Result::Ok(_) => println("done"),
-            Result::Err(m) => println("error: " + m),
-        }
+        serve(a[0], a[1], ca) or { let m = e; println("error: " + m) }
+        println("done")
         return
     }
-    match UnixStream::connect_tls("", "localhost") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let v_opt_77: core::net::UnixStream? = UnixStream::connect_tls("", "localhost") or { let m = e; println(m); let none_v_77: core::net::UnixStream? = None; none_v_77 }
+    match v_opt_77 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
-    match TlsServerConfig::new("", "server.key") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let v_opt_79: core::net::TlsServerConfig? = TlsServerConfig::new("", "server.key") or { let m = e; println(m); let none_v_79: core::net::TlsServerConfig? = None; none_v_79 }
+    match v_opt_79 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
 }

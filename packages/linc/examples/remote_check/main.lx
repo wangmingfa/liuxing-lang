@@ -30,7 +30,7 @@ use linc::watcher::remote_tree_changed
 use linc::watcher::remote_file_stamp
 use linc::watcher::same_stamp
 
-fn remote_tree_change_seen(w: &mut linc::watcher::Watcher, c: &mut linc::remote::SftpClient): bool {
+fn remote_tree_change_seen(w: &mut linc::watcher::Watcher, c: &mut linc::remote::SftpClient): bool raise str {
     let _ = sftp_write_text(&mut * c, "/remote/watched.txt", "v1\n")
     return remote_tree_changed(&mut * w, &mut * c, "/remote")
 }
@@ -39,7 +39,7 @@ fn remember_remote_doc_for_check(w: &mut linc::watcher::Watcher, c: &mut linc::r
     linc::watcher::remember_remote_doc(&mut * w, &mut * c, "/remote/hello.txt")
 }
 
-fn main() {
+fn main() raise str {
     let pair = remote_parse_target("u@host:/remote")
     assert(pair.0 == "u@host")
     assert(pair.1 == "/remote")
@@ -55,18 +55,11 @@ fn main() {
     assert(c.root == "/remote")
     assert(remote_summary(&c).contains("connected u@host:/remote"))
 
-    match sftp_stat(&mut c, "/remote/hello.txt", true) {
-        Result::Ok(st) => {
-            assert(st.is_file)
-            assert(st.size == 13i64)
-        },
-        Result::Err(_) => { assert(false) },
-    }
+    let st = sftp_stat(&mut c, "/remote/hello.txt", true)
+    assert(st.is_file)
+    assert(st.size == 13i64)
 
-    let entries = match sftp_list_dir(&mut c, "/remote") {
-        Result::Ok(v) => v,
-        Result::Err(_) => Vec::new(),
-    }
+    let entries = sftp_list_dir(&mut c, "/remote")
     let mut names = ""
     let mut i = 0usize
     while i < entries.len() {
@@ -76,29 +69,29 @@ fn main() {
     assert(names.contains("hello.txt"))
     assert(names.contains("sub"))
 
-    let txt = sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("")
+    let txt = (sftp_read_text(&mut c, "/remote/hello.txt") or "")
     assert(txt == "remote hello\n")
 
-    assert(sftp_write_text(&mut c, "/remote/new.txt", "abc\ndef\n").is_ok())
-    let back = sftp_read_text(&mut c, "/remote/new.txt").unwrap_or("")
+    sftp_write_text(&mut c, "/remote/new.txt", "abc\ndef\n")
+    let back = (sftp_read_text(&mut c, "/remote/new.txt") or "")
     assert(back == "abc\ndef\n")
 
-    assert(sftp_mkdir(&mut c, "/remote/dir").is_ok())
-    assert(sftp_rename(&mut c, "/remote/new.txt", "/remote/dir/moved.txt").is_ok())
-    let moved = sftp_read_text(&mut c, "/remote/dir/moved.txt").unwrap_or("")
+    sftp_mkdir(&mut c, "/remote/dir")
+    sftp_rename(&mut c, "/remote/new.txt", "/remote/dir/moved.txt")
+    let moved = (sftp_read_text(&mut c, "/remote/dir/moved.txt") or "")
     assert(moved == "abc\ndef\n")
-    assert(sftp_remove(&mut c, "/remote/dir/moved.txt").is_ok())
+    sftp_remove(&mut c, "/remote/dir/moved.txt")
 
     // WorkspaceBackend SSH 封装
     let mut c2 = sftp_new()
     assert(remote_connect(&mut c2, "u@host:/remote", fake_ssh))
     let mut b = backend_ssh(c2)
     let br = backend_read_text(&mut b, "hello.txt")
-    assert(match br { Result::Ok(s) => s == "remote hello\n", Result::Err(_) => false })
-    assert(backend_stat(&mut b, "hello.txt").is_ok())
+    assert(br == "remote hello\n")
+    let _ = backend_stat(&mut b, "hello.txt")
     let bl = backend_list_dir(&mut b, "")
-    assert(match bl { Result::Ok(v) => v.len() >= 2usize, Result::Err(_) => false })
-    assert(backend_write_text(&mut b, "be.txt", "backend\n").is_ok())
+    assert(bl.len() >= 2usize)
+    backend_write_text(&mut b, "be.txt", "backend\n")
 
     // 断开与重连状态：fake server 每个连接重建内存树，重连后根目录仍可用。
     sftp_disconnect(&mut c)
@@ -107,7 +100,7 @@ fn main() {
     let re = remote_reconnect(&mut c)
     assert(re)
     assert(c.connected)
-    assert(sftp_read_text(&mut c, "/remote/hello.txt").unwrap_or("") == "remote hello\n")
+    assert((sftp_read_text(&mut c, "/remote/hello.txt") or "") == "remote hello\n")
     sftp_disconnect(&mut c)
 
     // 远端文件监视轮询：根目录子项签名变化与打开文档 stamp 变化。
@@ -122,7 +115,7 @@ fn main() {
     let st0 = remote_file_stamp(&mut cw, "/remote/hello.txt")
     assert(st0.exists)
     let before = w.docs[0]
-    assert(sftp_write_text(&mut cw, "/remote/hello.txt", "remote hello changed\n").is_ok())
+    sftp_write_text(&mut cw, "/remote/hello.txt", "remote hello changed\n")
     let st1 = remote_file_stamp(&mut cw, "/remote/hello.txt")
     assert(st1.exists)
     assert(!same_stamp(&before, &st1))

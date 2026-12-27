@@ -3,21 +3,19 @@
 //   lx run examples/async/async_udp_options.lx
 use core::net::AsyncUdpSocket
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let br = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let mut sock = br?
+    let mut sock = br
     defer sock.close()
 
-    sock.set_broadcast(true)?
-    sock.set_multicast_loop_v4(true)?
-    sock.set_multicast_ttl_v4(1)?
-    sock.join_multicast_v4("239.255.0.1", "127.0.0.1")?
-    sock.leave_multicast_v4("239.255.0.1", "127.0.0.1")?
+    sock.set_broadcast(true)
+    sock.set_multicast_loop_v4(true)
+    sock.set_multicast_ttl_v4(1)
+    sock.join_multicast_v4("239.255.0.1", "127.0.0.1")
+    sock.leave_multicast_v4("239.255.0.1", "127.0.0.1")
 
-    match sock.join_multicast_v6("not-an-ip", 0) {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(m) => println(m), // 输出 udp_multicast: 组播地址必须是 IPv6 字面量
-    }
+    sock.join_multicast_v6("not-an-ip", 0) or { let m = e; println(m) }
+    println("unexpected")
     println("async udp options ok")
-    Result::Ok(())
+    ()
 }

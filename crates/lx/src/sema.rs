@@ -769,6 +769,8 @@ pub struct Checker {
     raise_sites: HashMap<(usize, usize), Ty>,
     /// async 调用表达式 span -> 完成后 `.await` 要上抛的错误类型（P4 async 错误位）
     async_call_effects: HashMap<(usize, usize), Ty>,
+    /// 保存 Future 的局部量（`let f = async_call(...)` / 条件表达式）-> 该 Future 完成时的错误类型
+    future_errs: HashMap<usize, Ty>,
     /// P4 `raise?` 调用点 span -> 该点解析出的具体效应
     poly_calls: HashMap<(usize, usize), PolyCall>,
     /// `raise?` 声明 span -> 函数体内具体 `raise E` / 具体可失败调用给出的约束
@@ -804,6 +806,10 @@ pub struct Checker {
     /// 已按单元局部解析出的借用冲突（缓存命中/局部解析路径用，不再回放整份
     /// borrow/access 日志）。
     pending_borrow_conflicts: Vec<crate::fcache::BorrowConflictData>,
+    /// `or` 兜底块与操作数互斥：记录 (操作数起始借用下标, 块前借用数,
+    /// 块起始点, 块结束点)，操作数内建立的借用不因兜底块里的访问而延长
+    ///（NLL 流不敏感修正）。
+    borrow_exclusive: Vec<(usize, usize, usize, usize)>,
     /// 局部变量 -> 它持有的借用
     carriers: HashMap<usize, Vec<usize>>,
     /// 最近一次 `&` / `&mut` 产生的借用，供 let 绑定
@@ -1641,6 +1647,7 @@ impl Checker {
             pending_call_err: None,
             raise_sites: HashMap::new(),
             async_call_effects: HashMap::new(),
+            future_errs: HashMap::new(),
             poly_calls: HashMap::new(),
             poly_body_constraints: HashMap::new(),
             cur_poly_decl: None,
@@ -1660,6 +1667,7 @@ impl Checker {
             accesses: Vec::new(),
             borrows: Vec::new(),
             pending_borrow_conflicts: Vec::new(),
+            borrow_exclusive: Vec::new(),
             carriers: HashMap::new(),
             pending_borrows: Vec::new(),
             pending_captures: Vec::new(),
@@ -1777,6 +1785,7 @@ impl Checker {
         self.pkg_deps = prog.pkg_deps.clone();
         self.pkg_prefixes = prog.pkg_prefixes.clone();
         self.locals = Vec::new();
+        self.future_errs.clear();
         self.local_syms = LocalSyms::default();
         self.scopes = vec![HashMap::new()];
         self.scope_locals = vec![0];
@@ -1799,6 +1808,7 @@ impl Checker {
         self.accesses = Vec::new();
         self.borrows = Vec::new();
         self.pending_borrow_conflicts = Vec::new();
+        self.borrow_exclusive = Vec::new();
         self.carriers = HashMap::new();
         self.pending_borrows = Vec::new();
         self.pending_captures = Vec::new();
@@ -4223,6 +4233,8 @@ impl Checker {
             &self.borrows[borrows_start..],
             &self.accesses[accesses_start..],
             self.fn_end,
+            &self.borrow_exclusive,
+            borrows_start,
         );
         self.pending_borrow_conflicts.extend(conflicts);
         self.borrows.truncate(borrows_start);
@@ -4348,6 +4360,8 @@ impl Checker {
             &self.borrows[borrows_start..],
             &self.accesses[accesses_start..],
             self.fn_end,
+            &self.borrow_exclusive,
+            borrows_start,
         );
         let unit_borrows: Vec<crate::fcache::BorrowConflictData> = abs_conflicts
             .iter()
@@ -5809,10 +5823,18 @@ impl Checker {
             // 只看本函数新增的借用与访问（borrow_base/access_base 在函数体前记录）。
             let access_log = &self.accesses[access_base..];
             for (p, span) in &awaits {
-                for b in self.borrows[borrow_base..].iter() {
+                for (bidx, b) in self.borrows[borrow_base..].iter().enumerate() {
                     let mut bend = b.start;
                     for a in access_log {
-                        if b.carriers.contains(&a.local) && a.point >= b.start {
+                        if b.carriers.contains(&a.local)
+                            && a.point >= b.start
+                            && !borrow_access_excluded(
+                                &self.borrow_exclusive,
+                                borrow_base + bidx,
+                                b.start,
+                                a.point,
+                            )
+                        {
                             bend = bend.max(a.point);
                         }
                     }
@@ -8406,7 +8428,9 @@ impl Checker {
                     init,
                     is_mut,
                 } => {
-                    if matches!(init.kind, ExprKind::Await { .. }) {
+                    if matches!(init.kind, ExprKind::Await { .. })
+                        || matches!(&init.kind, ExprKind::OrElse { operand, .. } if matches!(operand.kind, ExprKind::Await { .. }))
+                    {
                         self.await_stmt_site = true;
                     }
                     self.let_stmt(pat, ty.as_ref(), init, *is_mut);
@@ -8565,7 +8589,9 @@ impl Checker {
                     Ty::Unit
                 }
                 StmtKind::Expr { expr, semi } => {
-                    if matches!(expr.kind, ExprKind::Await { .. }) {
+                    if matches!(expr.kind, ExprKind::Await { .. })
+                        || matches!(&expr.kind, ExprKind::OrElse { operand, .. } if matches!(operand.kind, ExprKind::Await { .. }))
+                    {
                         self.await_stmt_site = true;
                     }
                     // §16.6：语句位置的 `task_group { .. }` 展平进外层状态机，
@@ -8614,9 +8640,25 @@ impl Checker {
             // 外层再拉伸会把整块当作一条语句，让块内前后两次 `&mut` 方法调用互撞。
             let stmt_end = self.point;
             let here = self.scopes.len();
-            for b in &mut self.borrows {
-                if b.start >= stmt_start && b.scope == here && b.min_end < stmt_end {
-                    b.min_end = stmt_end;
+            for (bidx, b) in self.borrows.iter_mut().enumerate() {
+                if b.start < stmt_start || b.scope != here {
+                    continue;
+                }
+                // 借用不必活过语句里的挂起点，也不必活进 `or` 兜底块：
+                // 这两处都是操作数求值结束后的边界，语句末尾拉伸到此为止。
+                let mut limit = stmt_end;
+                for &(p, _) in &self.await_points {
+                    if p >= b.start && p < limit {
+                        limit = p;
+                    }
+                }
+                for &(base, block_bidx, blk_start, _) in &self.borrow_exclusive {
+                    if bidx >= base && bidx < block_bidx && blk_start < limit {
+                        limit = blk_start;
+                    }
+                }
+                if b.min_end < limit {
+                    b.min_end = limit;
                 }
             }
         }
@@ -8755,6 +8797,11 @@ impl Checker {
             self.pending_captures.clear();
             return;
         };
+        if matches!(&bind_ty, Ty::Future(_))
+            && let Some(ferr) = self.expr_future_err(init)
+        {
+            self.future_errs.insert(new_local, ferr);
+        }
 
         // 泛型函数作值：`let f = ident`。这里先记下候选局部；调用点
         // `f(6)` 再从实参反推 `T = i32`，回填 `let` 的类型标注供 codegen 单态化。
@@ -11046,6 +11093,47 @@ impl Checker {
         self.join_eff(eff, span);
     }
 
+    /// 推导一个产出 Future 的表达式在完成时的错误类型：
+    /// 直接 async 调用查 async_call_effects；Future 存进局部量后再 await
+    /// 也能沿着变量/if/match 分支把效应带回来（§6.7）。
+    fn expr_future_err(&self, e: &Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Group(g) => self.expr_future_err(g),
+            ExprKind::Call { .. } => self
+                .async_call_effects
+                .get(&(e.span.start, e.span.end))
+                .cloned(),
+            ExprKind::If {
+                then_block, else_, ..
+            } => self.block_future_err(then_block).or_else(|| {
+                let x = else_.as_ref()?;
+                match &x.kind {
+                    ExprKind::Block(b) => self.block_future_err(b),
+                    _ => self.expr_future_err(x),
+                }
+            }),
+            ExprKind::Block(b) => self.block_future_err(b),
+            ExprKind::Match { arms, .. } => arms.iter().find_map(|a| self.expr_future_err(&a.body)),
+            ExprKind::Path(p) if p.len() == 1 => {
+                let idx = self.lookup_local(&p[0])?;
+                self.future_errs.get(&idx).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn block_future_err(&self, b: &Block) -> Option<Ty> {
+        if let Some(Stmt {
+            kind: StmtKind::Expr { expr, .. },
+            ..
+        }) = b.stmts.last()
+        {
+            self.expr_future_err(expr)
+        } else {
+            None
+        }
+    }
+
     /// 记录 async 调用的“完成后会 raise E”效应到当前调用表达式 span；
     /// 不在调用点本身 raise（Future 创建不抛，`.await` 处才抛）。
     fn note_async_effect(&mut self, eff: &Eff) {
@@ -11501,7 +11589,11 @@ impl Checker {
                 let b = self.expr_nc(base, None);
                 self.field_ty(&b, name)
             }
-            ExprKind::OrElse { operand, block } => {
+            ExprKind::OrElse {
+                operand,
+                block,
+                bare,
+            } => {
                 // `expr or { … }`：错误路径 v2 下有两类基底——
                 //   1) 左侧带可恢复错误效应 `Raise(E)`：先消费错误效应（§4.4），
                 //      兜底块隐式绑定 `e: E`，整体类型是操作数成功类型 T（或期待
@@ -11517,6 +11609,7 @@ impl Checker {
                 let saved_diags = self.diags.len();
                 let saved_refs = self.local_syms.refs.len();
                 let raise_before_or = self.raise_exit_count;
+                let borrow_base_or = self.borrows.len();
                 let outer_eff = std::mem::replace(&mut self.cur_eff, Eff::Pure);
                 let outer_eff_span = self.eff_span.take();
                 let t = self.expr(operand, None);
@@ -11554,9 +11647,14 @@ impl Checker {
                     self.scope_locals.push(self.locals.len());
                     self.scopes.push(HashMap::new());
                     self.declare_local("e", err_ty, false, false, e.span);
+                    let excl_start = self.point;
+                    let block_bidx = self.borrows.len();
                     let bt = self.block(block, lift_target.as_ref().or(None));
+                    let excl_end = self.point;
+                    self.borrow_exclusive
+                        .push((borrow_base_or, block_bidx, excl_start, excl_end));
                     // W0130：兜底块没用 `e` 也没有重抛/早退/panic，提示可简写
-                    if or_block_looks_silent(block) {
+                    if !bare && or_block_looks_silent(block) {
                         self.diags.push(Diag::new(
                             "W0130",
                             "`or` 兜底块未使用错误值 `e`，也没有重抛/return/panic；可改用裸表达式兜底，或写 `let _ = e` 明确忽略",
@@ -12283,10 +12381,26 @@ impl Checker {
                                 cur = g;
                                 key = (cur.span.start, cur.span.end);
                             }
-                            if let Some(et) = self.async_call_effects.get(&key).cloned() {
+                            let future_err = self
+                                .async_call_effects
+                                .get(&key)
+                                .cloned()
+                                .or_else(|| self.expr_future_err(base));
+                            if let Some(et) = future_err {
                                 self.pending_call_err = Some(et);
+                                (*inner).clone()
+                            } else if let Ty::Named { name, args } = &*inner {
+                                if name == "Result" && args.len() == 2 {
+                                    // 内建/旧 async API 的 Future<Result<T,E>>：对外按 `T raise E`
+                                    // 自动上抛，内部 ABI 仍是 Result。
+                                    self.pending_call_err = Some(args[1].clone());
+                                    args[0].clone()
+                                } else {
+                                    (*inner).clone()
+                                }
+                            } else {
+                                (*inner).clone()
                             }
-                            (*inner).clone()
                         }
                     }
                     Ty::Error => Ty::Error,
@@ -12470,6 +12584,51 @@ impl Checker {
     }
 
     fn path_value(&mut self, p: &Path) -> Ty {
+        // 内建同步原语内部 ABI 仍是 Result<T,E>；错误路径 v2 对外统一暴露为 `T raise E`，
+        // 让 core 包装层直接自动上抛。
+        let t = self.path_value_raw(p);
+        if let Ty::Fn {
+            is_mut,
+            params,
+            ret,
+            err,
+        } = t
+        {
+            if matches!(err, Eff::Pure) {
+                if let Ty::Named { name, args } = *ret {
+                    if name == "Result" && args.len() == 2 {
+                        return Ty::Fn {
+                            is_mut,
+                            params,
+                            ret: Box::new(args[0].clone()),
+                            err: Eff::Raise(Box::new(args[1].clone())),
+                        };
+                    }
+                    return Ty::Fn {
+                        is_mut,
+                        params,
+                        ret: Box::new(Ty::Named { name, args }),
+                        err,
+                    };
+                }
+                return Ty::Fn {
+                    is_mut,
+                    params,
+                    ret,
+                    err,
+                };
+            }
+            return Ty::Fn {
+                is_mut,
+                params,
+                ret,
+                err,
+            };
+        }
+        t
+    }
+
+    fn path_value_raw(&mut self, p: &Path) -> Ty {
         if p.len() == 1 {
             let name = &p[0];
             if let Some(idx) = self.lookup_local(name) {
@@ -15167,6 +15326,17 @@ impl Checker {
                     Some(Ty::Error) | None => Ty::Error,
                     Some(other) => bad(self, &other, true),
                 };
+                if let Some(arg1) = args.get(1)
+                    && let Some(et) = self.expr_future_err(arg1)
+                {
+                    self.err(
+                        "LX0352",
+                        format!(
+                            "`with_timeout` 的内层 Future 不能 raise {}（v1 不支持错误并集：超时 Timeout 与内层错误不能同时透传）；请先在内层用 `or {{ … }}` 处理掉错误再包超时",
+                            et.render()
+                        ),
+                    );
+                }
                 return Ty::Future(Box::new(Ty::Named {
                     name: "Result".into(),
                     args: vec![
@@ -16122,51 +16292,6 @@ impl Checker {
                         }
                         return Ty::Bool;
                     }
-                    "ok_or" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`ok_or` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        let err_ty = match args.first() {
-                            Some(a) => self.expr(a, None),
-                            None => Ty::Error,
-                        };
-                        if err_ty.is_error() {
-                            return Ty::Error;
-                        }
-                        return Ty::Named {
-                            name: "Result".into(),
-                            args: vec![elem, err_ty],
-                        };
-                    }
-                    "ok_or_else" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`ok_or_else` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        let at = match args.first() {
-                            Some(a) => self.expr(a, None),
-                            None => Ty::Error,
-                        };
-                        let err_ty = match at {
-                            Ty::Error => return Ty::Error,
-                            Ty::Fn { params, ret, .. } if params.is_empty() => *ret,
-                            other => {
-                                self.err(
-                                    "LX0211",
-                                    format!(
-                                        "`ok_or_else` 需要无参且返回错误类型的函数，实际是 {}",
-                                        other.render()
-                                    ),
-                                );
-                                return Ty::Error;
-                            }
-                        };
-                        return Ty::Named {
-                            name: "Result".into(),
-                            args: vec![elem, err_ty],
-                        };
-                    }
                     "flatten" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`flatten` 不接受参数");
@@ -16188,114 +16313,6 @@ impl Checker {
                         self.err(
                             "LX0250",
                             "v0 不提供裸 `unwrap`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect(\"原因\")` 显式断言",
-                        );
-                        for a in args {
-                            let _ = self.expr(a, None);
-                        }
-                        return elem;
-                    }
-                    _ => {}
-                }
-            }
-            if tyname == "Result" && tyargs.len() == 2 {
-                let elem = tyargs[0].clone();
-                let err = tyargs[1].clone();
-                match name {
-                    "unwrap_or" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`unwrap_or` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&elem));
-                            self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
-                        }
-                        return elem;
-                    }
-                    "unwrap_or_else" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let want = Ty::Fn {
-                                is_mut: false,
-                                params: Vec::new(),
-                                ret: Box::new(elem.clone()),
-                                err: Eff::Pure,
-                            };
-                            let at = self.expr(a, Some(&want));
-                            if !self.compatible(&at, &want) {
-                                self.err(
-                                    "LX0211",
-                                    format!(
-                                        "`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}",
-                                        elem.render(),
-                                        at.render()
-                                    ),
-                                );
-                            }
-                        }
-                        return elem;
-                    }
-                    "expect" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`expect` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&Ty::Str));
-                            self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
-                        }
-                        return elem;
-                    }
-                    "is_ok" | "is_err" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", format!("`{name}` 不接受参数"));
-                        }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Read);
-                        }
-                        return Ty::Bool;
-                    }
-                    "ok" | "err" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", format!("`{name}` 不接受参数"));
-                        }
-                        self.consume_base(base);
-                        let inner = if name == "ok" { elem } else { err };
-                        return Ty::Named {
-                            name: "Option".into(),
-                            args: vec![inner],
-                        };
-                    }
-                    "flatten" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", "`flatten` 不接受参数");
-                        }
-                        self.consume_base(base);
-                        match &elem {
-                            Ty::Named { name, args: iargs }
-                                if name == "Result" && iargs.len() == 2 && iargs[1] == err =>
-                            {
-                                return Ty::Named {
-                                    name: "Result".into(),
-                                    args: vec![iargs[0].clone(), err.clone()],
-                                };
-                            }
-                            _ => {
-                                self.err(
-                                    "LX0211",
-                                    "`Result::flatten` 只能用于 `Result<Result<T, E>, E>`（两层错误类型须一致）",
-                                );
-                                return Ty::Error;
-                            }
-                        }
-                    }
-                    "unwrap" | "unwrap_err" => {
-                        self.err(
-                            "LX0250",
-                            "v0 不提供裸 `unwrap`/`unwrap_err`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect` 显式断言并给出原因",
                         );
                         for a in args {
                             let _ = self.expr(a, None);
@@ -20977,7 +20994,13 @@ impl Checker {
     /// - 访问日志按 `(local, region)` 分组，冲突只查同位置同区域的访问；
     /// - 借用按 local 建“子借用 → 父借用”依赖图，用队列沿载体链传播结束点（固定点）。
     fn resolve_borrows(&mut self) {
-        let mut conflicts = collect_borrow_conflicts(&self.borrows, &self.accesses, self.fn_end);
+        let mut conflicts = collect_borrow_conflicts(
+            &self.borrows,
+            &self.accesses,
+            self.fn_end,
+            &self.borrow_exclusive,
+            0,
+        );
         conflicts.extend(std::mem::take(&mut self.pending_borrow_conflicts));
         let mut out: Vec<Diag> = conflicts.iter().filter_map(borrow_conflict_diag).collect();
         // 同一个借用若同时有读冲突和写冲突，只保留更严重的 LX0217
@@ -21181,10 +21204,28 @@ fn direct_ref(e: &Expr) -> bool {
 /// 对一组借用/访问日志做区间传播与路径重叠检查，输出冲突记录（点号为传入
 /// 日志内的绝对点号）。缓存单元用局部切片调用，非缓存路径用整份日志调用，
 /// 两者共用同一套判定，避免缓存路径漏报或重复实现。
+fn borrow_access_excluded(
+    exclusive: &[(usize, usize, usize, usize)],
+    global_borrow: usize,
+    _borrow_start: usize,
+    access_point: usize,
+) -> bool {
+    exclusive
+        .iter()
+        .any(|&(base, block_bidx, blk_start, blk_end)| {
+            global_borrow >= base
+                && global_borrow < block_bidx
+                && access_point >= blk_start
+                && access_point <= blk_end
+        })
+}
+
 fn collect_borrow_conflicts(
     borrows: &[Borr],
     accesses: &[Access],
     fn_end: usize,
+    exclusive: &[(usize, usize, usize, usize)],
+    borrow_offset: usize,
 ) -> Vec<crate::fcache::BorrowConflictData> {
     let mut max_access_by_local: HashMap<usize, usize> = HashMap::new();
     let mut accesses_by_site: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
@@ -21248,6 +21289,7 @@ fn collect_borrow_conflicts(
         }
     }
     if std::env::var("LX_BORROW_DEBUG").is_ok() {
+        eprintln!("EXCLUSIVE offset={borrow_offset} {:?}", exclusive);
         for (k, b) in borrows.iter().enumerate() {
             eprintln!(
                 "BORROW #{k} local={} path={:?} mut={} start={} min_end={} end={} escaped={} carriers={:?} region={} -> 区间 [{},{}]",
@@ -21274,12 +21316,16 @@ fn collect_borrow_conflicts(
     let mut out = Vec::new();
     for (k, b) in borrows.iter().enumerate() {
         let end = ends[k];
+        let global_k = k + borrow_offset;
         let Some(indices) = accesses_by_site.get(&(b.local, b.region)) else {
             continue;
         };
         for &ai in indices {
             let a = &accesses[ai];
             if !path_overlap(&a.path, &b.path) {
+                continue;
+            }
+            if borrow_access_excluded(exclusive, global_k, b.start, a.point) {
                 continue;
             }
             if a.point < b.start || a.point > end {
@@ -22618,6 +22664,10 @@ impl Checker {
                                             r,
                                             Type::Path { path, .. }
                                                 if path.last().is_some_and(|s| s == "Result")
+                                        ) || matches!(
+                                            r,
+                                            Type::Raise { base, err: RaiseAnn::Concrete(_) }
+                                                if matches!(&**base, Type::Tuple(es) if es.is_empty())
                                         );
                                         if !is_result {
                                             out.push((
@@ -23442,7 +23492,7 @@ mod tests {
     /// 与全局 `core::*` 路径：不能因为包边界把候选键截断在依赖前缀里。
     #[test]
     fn dep_package_resolves_prelude_and_core_paths() {
-        let src = "mod core {\n    mod demo {\n        pub fn make(): i32 { return 1 }\n    }\n}\nfn main() {\n    match json::f() {\n        Result::Ok(x) => println(x),\n        Result::Err(_) => println(0)\n    }\n}\nmod json {\n    pub fn f(): Result<i32, str> {\n        let x = core::demo::make()\n        return Result::Ok(x)\n    }\n}\n";
+        let src = "mod core {\n    mod demo {\n        pub fn make(): i32 { return 1 }\n    }\n}\nfn main() {\n    println(json::f() or 0)\n}\nmod json {\n    pub fn f(): i32 raise str {\n        let x = core::demo::make()\n        return x\n    }\n}\n";
         assert_eq!(codes_with_deps(src, &["json"]), Vec::<&'static str>::new());
     }
 
@@ -25757,151 +25807,17 @@ fn main() {
     }
 
     #[test]
-    fn result_question_and_constructors_are_ok() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 {
-        return Result::Err("bad")
-    }
-    Result::Ok(n + 1)
-}
-fn plus(v: &mut Vec<i32>): Result<i32, str> {
-    let a = get(v.pop().unwrap_or(0))?
-    let b = get(v.pop().unwrap_or(1))?
-    Result::Ok(a + b)
-}
-fn main() {
-    let r: Result<i32, str> = Result::Ok(7)
-    match r {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-    let mut v: Vec<i32> = Vec::new()
-    match plus(&mut v) {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_question_checks_error_type() {
-        let src = r#"
-fn f(r: Result<i32, str>): Result<i32, i32> {
-    let x = r?
-    Result::Ok(x)
-}
-"#;
-        assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_question_allows_different_ok_type() {
-        // `?` 只搬运 Err：成功值类型可以与函数 Ok 类型不同（Rust 语义）。
-        let src = r#"
-fn get(): Result<i32, str> {
-    Result::Ok(3)
-}
-fn make(): Result<Vec<i32>, str> {
-    Result::Ok(Vec::new())
-}
-fn main(): Result<(), str> {
-    let _ = get()?
-    let v = make()?
-    println(v.len())
-    Result::Ok(())
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
     fn question_in_bare_main_still_rejected() {
         let src = r#"
-fn get(): Result<i32, str> {
-    Result::Ok(3)
+fn get(): i32 raise str {
+    3
 }
 fn main() {
     let _ = get()?
     println("no")
 }
 "#;
-        assert!(codes(src).contains(&"LX0224"), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_methods_are_checked() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 { return Result::Err("bad") }
-    Result::Ok(n + 1)
-}
-fn main() {
-    let a: Result<i32, str> = Result::Ok(3)
-    println(a.is_ok())
-    println(a.is_err())
-    println(get(2).unwrap_or(-1))
-    println(get(-2).unwrap_or_else(() => -2))
-    println(get(4).expect("need ok"))
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn option_ok_or_are_checked() {
-        let src = r#"
-fn errmsg(): str { "empty" }
-fn main() {
-    let mut v: Vec<i32> = Vec::new()
-    v.push(1)
-    match v.pop().ok_or("empty") {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-    match v.pop().ok_or_else(errmsg) {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_conversions_are_checked() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 { return Result::Err("bad") }
-    Result::Ok(n + 1)
-}
-fn main() {
-    let a: Result<i32, str> = Result::Ok(3)
-    match a.ok() {
-        Some(x) => println(x),
-        None => println(-1),
-    }
-    match get(-1).err() {
-        Some(e) => println(e),
-        None => println("none"),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_bare_unwrap_is_rejected() {
-        let src = r#"
-fn main() {
-    let a: Result<i32, str> = Result::Ok(1)
-    let x = a.unwrap()
-    println(x)
-}
-"#;
-        assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
+        assert!(codes(src).contains(&"LX0356"), "{:?}", codes(src));
     }
 
     #[test]
@@ -26693,7 +26609,7 @@ async fn quick(): i32 {
     2
 }
 async fn pick(): i32 {
-    let r = with_timeout(deadline_in(10.ms), slow()).await
+    let r = with_timeout(deadline_in(10.ms), slow()).await or { let _ = e; 0 }
     let a = race(slow(), quick()).await
     a
 }
@@ -27006,10 +26922,10 @@ fn main() {
 
     // ---- §6 close 契约与 W0101 ----------------------------------------
 
-    /// 声明了 `close(&mut self): Result<(), E>` 的类型即 `MustClose`
+    /// 声明了 `close(&mut self) raise E` 的类型即 `MustClose`
     const CONN: &str = "struct Conn { fd: i32 }\n\
          impl Conn {\n\
-             fn close(&mut self): Result<(), str> { Result::Ok(()) }\n\
+             fn close(&mut self) raise str { () }\n\
          }\n";
 
     #[test]
@@ -27035,12 +26951,12 @@ fn main() {
         assert!(codes(&defer_src).is_empty(), "{:?}", codes(&defer_src));
 
         let explicit_src = format!(
-            "{CONN} fn run(): Result<(), str> {{\n\
+            "{CONN} fn run() raise str {{\n\
                  let mut a = Conn {{ fd: 1 }}\n\
-                 a.close()?\n\
-                 Result::Ok(())\n\
+                 a.close()\n\
+                 ()\n\
              }}\n\
-             fn main() {{ match run() {{ Result::Ok(_) => println(1), Result::Err(e) => println(e) }} }}"
+             fn main() {{ run() or {{ let _ = e; () }}; println(1) }}"
         );
         assert!(
             codes(&explicit_src).is_empty(),
@@ -27180,9 +27096,9 @@ fn main() {
         let c = codes(
             "struct C { n: i32 }\n\
              impl C {\n\
-                 fn close(&mut self): Result<(), str> {\n\
+                 fn close(&mut self) raise str {\n\
                      self.drop()\n\
-                     Result::Ok(())\n\
+                     ()\n\
                  }\n\
                  fn drop() { println(1) }\n\
              }\n\
@@ -27196,7 +27112,7 @@ fn main() {
         // 取 `&self` 无法推进状态机
         let by_ref = codes(
             "struct C { n: i32 }\n\
-             impl C { fn close(&self): Result<(), str> { Result::Ok(()) } }\n\
+             impl C { fn close(&self) raise str { () } }\n\
              fn main() { println(1) }",
         );
         assert!(by_ref.contains(&"LX0215"), "{by_ref:?}");

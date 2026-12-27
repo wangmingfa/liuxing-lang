@@ -20,7 +20,7 @@ use linc::watcher::reset_remote_watcher
 use linc::watcher::same_stamp
 use linc::watcher::watcher_new
 
-fn main() {
+fn main() raise str {
     let argv = args()
     assert(argv.len() >= 2usize)
     let prog = argv[0] + ""
@@ -36,24 +36,11 @@ fn main() {
     let root = c.root
     assert(root.len() > 0)
 
-    assert(sftp_write_text(&mut c, root + "/real.txt", "real openssh\n").is_ok())
-    match sftp_stat(&mut c, root + "/real.txt", true) {
-        Result::Ok(st) => {
-            assert(st.is_file)
-            assert(st.size == 13i64)
-        },
-        Result::Err(e) => {
-            println("real_ssh_stat_error=" + e)
-            assert(false)
-        },
-    }
-    let entries = match sftp_list_dir(&mut c, root) {
-        Result::Ok(v) => v,
-        Result::Err(e) => {
-            println("real_ssh_list_error=" + e)
-            Vec::new()
-        },
-    }
+    sftp_write_text(&mut c, root + "/real.txt", "real openssh\n")
+    let st = sftp_stat(&mut c, root + "/real.txt", true)
+    assert(st.is_file)
+    assert(st.size == 13i64)
+    let entries = sftp_list_dir(&mut c, root)
     let mut seen = false
     let mut i = 0usize
     while i < entries.len() {
@@ -63,12 +50,12 @@ fn main() {
         i = i + 1usize
     }
     assert(seen)
-    assert(sftp_read_text(&mut c, root + "/real.txt").unwrap_or("") == "real openssh\n")
+    assert((sftp_read_text(&mut c, root + "/real.txt") or "") == "real openssh\n")
 
-    assert(sftp_mkdir(&mut c, root + "/sub").is_ok())
-    assert(sftp_rename(&mut c, root + "/real.txt", root + "/sub/moved.txt").is_ok())
-    assert(sftp_read_text(&mut c, root + "/sub/moved.txt").unwrap_or("") == "real openssh\n")
-    assert(sftp_remove(&mut c, root + "/sub/moved.txt").is_ok())
+    sftp_mkdir(&mut c, root + "/sub")
+    sftp_rename(&mut c, root + "/real.txt", root + "/sub/moved.txt")
+    assert((sftp_read_text(&mut c, root + "/sub/moved.txt") or "") == "real openssh\n")
+    sftp_remove(&mut c, root + "/sub/moved.txt")
 
     // 远端文件监视使用同一条真实 SFTP 连接。
     let mut w = watcher_new(".")
@@ -77,7 +64,7 @@ fn main() {
     reset_remote_watcher(&mut w, &mut c, root, &paths)
     assert(!remote_tree_changed(&mut w, &mut c, root))
     let before = w.docs[0]
-    assert(sftp_write_text(&mut c, root + "/watch.txt", "watch\n").is_ok())
+    sftp_write_text(&mut c, root + "/watch.txt", "watch\n")
     let after = remote_file_stamp(&mut c, root + "/watch.txt")
     assert(after.exists)
     assert(!same_stamp(&before, &after))

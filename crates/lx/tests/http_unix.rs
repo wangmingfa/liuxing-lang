@@ -211,21 +211,21 @@ mod unix_http {
 use core::http::get_unix
 use core::http::post_unix
 
-fn main(): Result<(), str> {{
-    let r1 = get_unix("{s1}", "http://localhost/hello")?
+fn main(): () raise str {{
+    let r1 = get_unix("{s1}", "http://localhost/hello")
     println("1:" + r1.text())
-    let r2 = post_unix("{s1}", "http://localhost/post", "text/plain", "abc")?
+    let r2 = post_unix("{s1}", "http://localhost/post", "text/plain", "abc")
     println("2:" + r2.text())
     let mut req = HttpRequest::get("http://localhost/redir")
-    req.set_unix_socket("{s1}")?
-    req.set_follow_redirects(2)?
-    let r3 = req.send()?
+    req.set_unix_socket("{s1}")
+    req.set_follow_redirects(2)
+    let r3 = req.send()
     println("3:" + r3.text())
-    let r4 = get_unix("{s2}", "http://localhost/hello")?
+    let r4 = get_unix("{s2}", "http://localhost/hello")
     println("4:" + r4.text())
-    let r5 = get_unix("{s1}", "http://localhost/hello")?
+    let r5 = get_unix("{s1}", "http://localhost/hello")
     println("5:" + r5.text())
-    Result::Ok(())
+
 }}
 "#
         );
@@ -263,25 +263,25 @@ use core::http_async::get_unix
 use core::http_async::post_unix
 use core::http_async::request_unix
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let a1 = get_unix("{s1}", "http://localhost/hello").await
-    let r1: HttpResponse = a1?
+    let r1: HttpResponse = a1
     println("1:" + r1.text())
     let a2 = post_unix("{s1}", "http://localhost/post", "text/plain", "abc").await
-    let r2: HttpResponse = a2?
+    let r2: HttpResponse = a2
     println("2:" + r2.text())
     let hs: Vec<(str, str)> = Vec::new()
     let bd: Vec<u8> = Vec::new()
     let a3 = request_unix("{s1}", "GET", "http://localhost/redir", &hs, "", &bd[..], false, 2).await
-    let r3: HttpResponse = a3?
+    let r3: HttpResponse = a3
     println("3:" + r3.text())
     let a4 = get_unix("{s2}", "http://localhost/hello").await
-    let r4: HttpResponse = a4?
+    let r4: HttpResponse = a4
     println("4:" + r4.text())
     let a5 = get_unix("{s1}", "http://localhost/hello").await
-    let r5: HttpResponse = a5?
+    let r5: HttpResponse = a5
     println("5:" + r5.text())
-    Result::Ok(())
+
 }}
 "#
         );

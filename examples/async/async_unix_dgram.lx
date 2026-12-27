@@ -7,42 +7,43 @@
 // Windows 上 Unix socket 方法返回 Err("UnixSocket: 当前平台不支持")。
 use core::net::AsyncUnixDatagram
 
-async fn main(): Result<(), str> {
+async fn recv_from_opt(s: &mut AsyncUnixDatagram, max: usize): (Vec<u8>, str)? {
+    s.recv_from(max).await or { let _ = e; let n: (Vec<u8>, str)? = None; n }
+}
+
+async fn main() raise str {
     let path = "/tmp/lx_async_unix_dgram_demo.sock"
     let b = AsyncUnixDatagram::bind(path).await
-    let mut server = b?
+    let mut server = b
     defer server.close()
 
     // 超时取消 recv_from：只摘等待项，不关闭 socket
-    let tr = with_timeout(deadline_in(50), server.recv_from(64)).await
-    let timed_out = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let to_opt: (Vec<u8>, str)? = with_timeout(deadline_in(50), recv_from_opt(&mut server, 64)).await or { let _ = e; let n: (Vec<u8>, str)? = None; n }
+    let timed_out = match to_opt { Some(_) => false, None => true }
     println("recv timeout cancelled " + to_string(timed_out))
 
     let u = AsyncUnixDatagram::unbound()
-    let mut client = u?
+    let mut client = u
     defer client.close()
     let ping = "ping".to_bytes()
     let sr = client.send_to(&ping[..], path).await
-    sr?
+    sr
     let rr = server.recv_from(64).await
-    let got = rr?
+    let got = rr
     let (data, peer) = got
     println("unbound recv " + to_string(data.len() as i64) + " peer_empty " + to_string(peer == ""))
 
     let c = AsyncUnixDatagram::connect(path).await
-    let mut conn = c?
+    let mut conn = c
     let pong = "pong!".to_bytes()
     let s2 = conn.send(&pong[..]).await
-    s2?
+    s2
     let r2 = server.recv_from(64).await
-    let got2 = r2?
+    let got2 = r2
     let (data2, _) = got2
     println("connected recv " + to_string(data2.len() as i64))
     let cc = conn.close()
-    cc?
+    cc
     println("conn closed " + to_string(conn.is_closed()))
-    Result::Ok(())
+    ()
 }

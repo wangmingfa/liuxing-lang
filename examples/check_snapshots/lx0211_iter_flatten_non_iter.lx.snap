@@ -8,7 +8,7 @@ error[LX0211]: `flatten` 要求元素是 `Iter<U>`，实际是 `i32`
  --> <FILE>:4:13
   |
 4 |     println(v.iter().flatten().count())
-  |             ^
+  |             ^^^^^^^^^^^^^^^^^^
 
 
 1 个错误

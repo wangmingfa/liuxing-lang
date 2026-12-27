@@ -7,68 +7,87 @@ use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-async fn main(): Result<(), str> {
-    match UnixDatagram::bind("@") {
-        Result::Err(m1) => println("dgram_bind_empty " + m1),
-        Result::Ok(_) => println("unexpected"),
+async fn main() raise str {
+    let none_v_11: core::net::UnixDatagram? = UnixDatagram::bind("@") or { let m1 = e; println("dgram_bind_empty " + m1); let none_v_11: core::net::UnixDatagram? = None; none_v_11 }
+    match none_v_11 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    match UnixDatagram::connect("@") {
-        Result::Err(m2) => println("dgram_connect_empty " + m2),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_13: core::net::UnixDatagram? = UnixDatagram::connect("@") or { let m2 = e; println("dgram_connect_empty " + m2); let none_v_13: core::net::UnixDatagram? = None; none_v_13 }
+    match none_v_13 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    match UnixStream::connect("@") {
-        Result::Err(m3) => println("stream_connect_empty " + m3),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_15: core::net::UnixStream? = UnixStream::connect("@") or { let m3 = e; println("stream_connect_empty " + m3); let none_v_15: core::net::UnixStream? = None; none_v_15 }
+    match none_v_15 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    match UnixListener::bind("@") {
-        Result::Err(m4) => println("listener_bind_empty " + m4),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_17: core::net::UnixListener? = UnixListener::bind("@") or { let m4 = e; println("listener_bind_empty " + m4); let none_v_17: core::net::UnixListener? = None; none_v_17 }
+    match none_v_17 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
     let long = "@yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
-    match UnixDatagram::bind(long) {
-        Result::Err(m5) => println("dgram_bind_long " + m5),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_20: core::net::UnixDatagram? = UnixDatagram::bind(long) or { let m5 = e; println("dgram_bind_long " + m5); let none_v_20: core::net::UnixDatagram? = None; none_v_20 }
+    match none_v_20 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    match UnixStream::connect(long) {
-        Result::Err(m6) => println("stream_connect_long " + m6),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_22: core::net::UnixStream? = UnixStream::connect(long) or { let m6 = e; println("stream_connect_long " + m6); let none_v_22: core::net::UnixStream? = None; none_v_22 }
+    match none_v_22 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
     let ur = UnixDatagram::unbound()
-    let mut u = ur?
+    let mut u = ur
     let msg = "x".to_bytes()
-    match u.send_to(&msg[..], "@") {
-        Result::Err(m7) => println("send_to_empty " + m7),
-        Result::Ok(_) => println("unexpected"),
-    }
+    u.send_to(&msg[..], "@") or { let m7 = e; println("send_to_empty " + m7) }
     let _ = u.close()
 
-    let a1 = AsyncUnixDatagram::bind("@").await
-    match a1 {
-        Result::Err(m8) => println("a_dgram_bind_empty " + m8),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_31: core::net::AsyncUnixDatagram? = AsyncUnixDatagram::bind("@").await or { let m8 = e; println("a_dgram_bind_empty " + m8); let none_v_31: core::net::AsyncUnixDatagram? = None; none_v_31 }
+    match none_v_31 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    let a2 = AsyncUnixStream::connect("@").await
-    match a2 {
-        Result::Err(m9) => println("a_stream_connect_empty " + m9),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_33: core::net::AsyncUnixStream? = AsyncUnixStream::connect("@").await or { let m9 = e; println("a_stream_connect_empty " + m9); let none_v_33: core::net::AsyncUnixStream? = None; none_v_33 }
+    match none_v_33 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    let a3 = AsyncUnixListener::bind("@").await
-    match a3 {
-        Result::Err(m10) => println("a_listener_bind_empty " + m10),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_35: core::net::AsyncUnixListener? = AsyncUnixListener::bind("@").await or { let m10 = e; println("a_listener_bind_empty " + m10); let none_v_35: core::net::AsyncUnixListener? = None; none_v_35 }
+    match none_v_35 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
-    let a4 = AsyncUnixDatagram::bind(long).await
-    match a4 {
-        Result::Err(m11) => println("a_dgram_bind_long " + m11),
-        Result::Ok(_) => println("unexpected"),
+    let none_v_37: core::net::AsyncUnixDatagram? = AsyncUnixDatagram::bind(long).await or { let m11 = e; println("a_dgram_bind_long " + m11); let none_v_37: core::net::AsyncUnixDatagram? = None; none_v_37 }
+    match none_v_37 {
+        Some(_) => {
+            println("unexpected")
+        }
+        None => {}
     }
     let au = AsyncUnixDatagram::unbound()
-    let mut aud = au?
-    let a5 = aud.send_to(&msg[..], "@").await
-    match a5 {
-        Result::Err(m12) => println("a_send_to_empty " + m12),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let mut aud = au
+    aud.send_to(&msg[..], "@").await or { let m12 = e; println("a_send_to_empty " + m12) }
     let _ = aud.close()
-    Result::Ok(())
+    ()
 }

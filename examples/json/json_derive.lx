@@ -1,5 +1,5 @@
 // `#[derive(Json)]`：为具名字段 struct 与非泛型 enum 生成
-// `to_json() -> Json` / `from_json(&Json) -> Result<T, JsonDecodeError>`。
+// `to_json() -> Json` / `from_json(&Json) -> T raise JsonDecodeError`。
 use core::json::stringify;
 use core::json::parse;
 
@@ -24,21 +24,23 @@ fn main() {
     let u = User { id: 7, name: "lx", email: None, tags: tags }
     let j = u.to_json()
     println(stringify(&j))
-    let back = parse("{\"id\": 8, \"name\": \"wmf\", \"tags\": []}").unwrap_or(core::json::Json::Null)
-    match User::from_json(&back) {
-        Result::Ok(v) => {
+    let back = parse("{\"id\": 8, \"name\": \"wmf\", \"tags\": []}") or { let _ = e; core::json::Json::Null }
+    let v_opt: User? = User::from_json(&back) or { println(e.describe()); let n: User? = None; n }
+    match v_opt {
+        Some(v) => {
             println(v.id)
             match v.email {
                 Some(e) => println(e),
-                None => println("no-email")
+                None => println("no-email"),
             }
-        },
-        Result::Err(e) => println(e.describe())
+        }
+        None => {},
     }
     let m = Event::Move(3, 4).to_json()
     println(stringify(&m))
-    match Event::from_json(&m) {
-        Result::Ok(v) => println(stringify(&v.to_json())),
-        Result::Err(e) => println(e.describe())
+    let e_opt: Event? = Event::from_json(&m) or { println(e.describe()); let n: Event? = None; n }
+    match e_opt {
+        Some(v) => println(stringify(&v.to_json())),
+        None => {},
     }
 }

@@ -75,16 +75,14 @@ fn main() {
     let p = h.pair(1, 2)
     println(p[0] + p[1])
 
-    let q: str? = Holder::wrap("s")
-    match q {
+    match Holder::wrap("s") {
         Some(x) => println(x),
         None => println("none"),
     }
 
     // 泛型 impl 目标 + 方法自带泛型（闭包给键）
     let pr = Pair { a: 2, b: 3 }
-    let r = pr.map((x) => *x * 10)
-    match r {
+    match pr.map((x) => *x * 10) {
         Some(x) => println(x),
         None => println(0),
     }

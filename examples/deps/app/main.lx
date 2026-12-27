@@ -4,7 +4,7 @@ use json::stringify;
 use json::util::twice as two;
 
 fn main() {
-    let doc = parse("{\"n\": 21, \"name\": \"lx\"}").unwrap_or(core::json::Json::Null)
+    let doc = (parse("{\"n\": 21, \"name\": \"lx\"}") or core::json::Json::Null)
     println(stringify(&doc))        // {"n":21,"name":"lx"}
     match doc.get("n") {
         Some(v) => {

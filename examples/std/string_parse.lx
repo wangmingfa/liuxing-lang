@@ -1,13 +1,13 @@
 // 字符串解析与切分（S2）：to_i32/to_i64/to_f64、chars、lines、split
 fn main() {
-    println("42".to_i32().unwrap_or(-1))
-    println("-7".to_i64().unwrap_or(0))
-    println("3.5".to_f64().unwrap_or(0.0))
-    println("1e3".to_f64().unwrap_or(0.0))
-    println("abc".to_i32().unwrap_or(-1))
-    println("12x".to_i32().unwrap_or(-1))
-    println("".to_i32().unwrap_or(-1))
-    println("9223372036854775808".to_i64().unwrap_or(0))
+    println(("42".to_i32() or -1))
+    println(("-7".to_i64() or 0))
+    println(("3.5".to_f64() or 0.0))
+    println(("1e3".to_f64() or 0.0))
+    println(("abc".to_i32() or -1))
+    println(("12x".to_i32() or -1))
+    println(("".to_i32() or -1))
+    println(("9223372036854775808".to_i64() or 0))
 
     let cs = "流星A".chars().collect()
     println(cs.len())

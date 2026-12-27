@@ -55,7 +55,7 @@ fn main() {
     let biggest = v.reduce((a, b) => {
         if a > b { a } else { b }
     });
-    println(biggest.unwrap_or(-1));
+    println((biggest or -1));
     let mut empty: Vec<i32> = Vec::new();
     println(empty.reduce((a, b) => a + b).is_none());
 

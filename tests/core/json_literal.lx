@@ -34,8 +34,8 @@ fn main() {
     // 2. 期望类型也可来自函数返回值/结构体字段/枚举载荷
     let boxed: Boxed = Boxed { payload: { "k": "v" }, note: "x" }
     println(stringify(&boxed.payload))
-    let opt: Json? = Some({ "opt": [1, 2] })
-    match opt {
+    let optj: Json? = Some({ "opt": [1, 2] })
+    match optj {
         Some(v) => println(stringify(&v)),
         None => println("none"),
     }

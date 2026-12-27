@@ -16,11 +16,11 @@ struct FlushError { code: i32 }
 struct Sink { name: str, closed: bool }
 
 impl Sink {
-    fn close(&mut self): Result<(), FlushError> {
-        if self.closed { return Result::Ok(()) }
+    fn close(&mut self) raise FlushError {
+        if self.closed { return () }
         self.closed = true
         println(`close-${self.name}`)
-        Result::Ok(())
+        ()
     }
 }
 

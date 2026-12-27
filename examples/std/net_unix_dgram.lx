@@ -6,34 +6,34 @@
 // Windows 上 Unix socket 方法返回 Err("UnixSocket: 当前平台不支持")。
 use core::net::UnixDatagram
 
-fn main(): Result<(), str> {
+fn main() raise str {
     let path = "/tmp/lx_unix_dgram_demo.sock"
     let b = UnixDatagram::bind(path)
-    let mut server = b?
+    let mut server = b
     defer server.close()
 
     // 1) 未绑定客户端 send_to 服务端；服务端 recv_from 看到空来源路径
     let u = UnixDatagram::unbound()
-    let mut client = u?
+    let mut client = u
     defer client.close()
     let ping = "ping".to_bytes()
     let sr = client.send_to(&ping[..], path)
-    sr?
+    sr
     let rr = server.recv_from(64)
-    let got = rr?
+    let got = rr
     let (data, peer) = got
     println("unbound recv " + to_string(data.len() as i64) + " peer_empty " + to_string(peer == ""))
 
     // 2) connect 后可直接 send / recv（数据报仍按包边界保留）
     let c = UnixDatagram::connect(path)
-    let mut conn = c?
+    let mut conn = c
     defer conn.close()
     let pong = "pong!".to_bytes()
     let s2 = conn.send(&pong[..])
-    s2?
+    s2
     let r2 = server.recv_from(64)
-    let got2 = r2?
+    let got2 = r2
     let (data2, _) = got2
     println("connected recv " + to_string(data2.len() as i64))
-    Result::Ok(())
+    ()
 }

@@ -35,84 +35,64 @@ fn run_script(name: &str, src: &str, envs: &[(&str, &str)]) -> (String, String, 
 fn sync_udp_roundtrip_timeout_truncation_and_errors() {
     let src = r#"use core::net::UdpSocket
 
-fn main(): Result<(), str> {
-    match UdpSocket::bind("127.0.0.1", -1) {
-        Result::Err(m) => println("bind_err:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UdpSocket::connect("127.0.0.1", 0) {
-        Result::Err(m) => println("connect_err:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let mut wild = UdpSocket::bind("", 0)?
-    let wp = wild.local_port()?
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+fn main(): () raise str {
+    check(UdpSocket::bind("127.0.0.1", -1) or { println("bind_err:" + e); None })
+    check(UdpSocket::connect("127.0.0.1", 0) or { println("connect_err:" + e); None })
+    let mut wild = UdpSocket::bind("", 0)
+    let wp = wild.local_port()
     println("wildcard_port_ok " + to_string(wp > 0))
     let _ = wild.close()
     let _ = wild.close()
     println("wild_closed " + to_string(wild.is_closed()))
-    match wild.local_port() {
-        Result::Err(m) => println("closed_err:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
+    check(wild.local_port() or { println("closed_err:" + e); None })
 
-    let mut server = UdpSocket::bind("127.0.0.1", 0)?
+    let mut server = UdpSocket::bind("127.0.0.1", 0)
     defer server.close()
-    let port = server.local_port()?
-    let mut client = UdpSocket::connect("127.0.0.1", port)?
+    let port = server.local_port()
+    let mut client = UdpSocket::connect("127.0.0.1", port)
     defer client.close()
-    let unconnected = UdpSocket::bind("127.0.0.1", 0)?
+    let unconnected = UdpSocket::bind("127.0.0.1", 0)
     let mut un = unconnected
     defer un.close()
     let msg = "ping".to_bytes()
-    match un.send(&msg[..]) {
-        Result::Err(m) => println("unconnect_send:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match un.recv(16) {
-        Result::Err(m) => println("unconnect_recv:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
+    check(un.send(&msg[..]) or { println("unconnect_send:" + e); None })
+    check(un.recv(16) or { println("unconnect_recv:" + e); None })
 
-    client.send(&msg[..])?
-    server.set_timeout(3000)?
-    let (data, host, from_port) = server.recv_from(64)?
+    client.send(&msg[..])
+    server.set_timeout(3000)
+    let (data, host, from_port) = server.recv_from(64)
     println("recv " + host + " " + to_string(data.len()) + " " + to_string(from_port > 0))
     let pong = "pong".to_bytes()
-    server.send_to(&pong[..], host, from_port)?
-    client.set_timeout(3000)?
-    let back = client.recv(64)?
+    server.send_to(&pong[..], host, from_port)
+    client.set_timeout(3000)
+    let back = client.recv(64)
     println("back " + to_string(back.len()))
 
-    server.set_timeout(80)?
-    match server.recv_from(64) {
-        Result::Err(m) => println("timeout:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
+    server.set_timeout(80)
+    check(server.recv_from(64) or { println("timeout:" + e); None })
     let again = "abc".to_bytes()
-    client.send(&again[..])?
-    server.set_timeout(3000)?
-    let (d2, h2, p2) = server.recv_from(64)?
+    client.send(&again[..])
+    server.set_timeout(3000)
+    let (d2, h2, p2) = server.recv_from(64)
     println("after_timeout " + to_string(d2.len()))
     let _ = h2
     let _ = p2
 
     let big = "0123456789".to_bytes()
-    client.send(&big[..])?
-    match server.recv_from(4) {
-        Result::Err(m) => println("trunc:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match server.recv_from(0) {
-        Result::Err(m) => println("max0:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
+    client.send(&big[..])
+    check(server.recv_from(4) or { println("trunc:" + e); None })
+    check(server.recv_from(0) or { println("max0:" + e); None })
     let last = "zz".to_bytes()
-    client.send(&last[..])?
-    let (d3, _, _) = server.recv_from(64)?
+    client.send(&last[..])
+    let (d3, _, _) = server.recv_from(64)
     println("after_trunc " + to_string(d3.len()))
-    let _ = client.close()?
-    let _ = server.close()?
-    Result::Ok(())
+    let _ = client.close()
+    let _ = server.close()
+
 }
 "#;
     let (out, err, rc) = run_script("sync_udp.lx", src, &[]);
@@ -141,18 +121,18 @@ after_trunc 2
 fn sync_udp_hostname_bind_connect_roundtrip() {
     let src = r#"use core::net::UdpSocket
 
-fn main(): Result<(), str> {
-    let mut server = UdpSocket::bind("localhost", 0)?
+fn main(): () raise str {
+    let mut server = UdpSocket::bind("localhost", 0)
     defer server.close()
-    let port = server.local_port()?
-    let mut client = UdpSocket::connect("localhost", port)?
+    let port = server.local_port()
+    let mut client = UdpSocket::connect("localhost", port)
     defer client.close()
     let msg = "hi".to_bytes()
-    client.send(&msg[..])?
-    server.set_timeout(3000)?
-    let (data, host, from_port) = server.recv_from(32)?
+    client.send(&msg[..])
+    server.set_timeout(3000)
+    let (data, host, from_port) = server.recv_from(32)
     println(to_string(data.len()) + " " + to_string(from_port > 0) + " " + to_string(host.len() > 0))
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script("sync_udp_dns.lx", src, &[]);
@@ -165,93 +145,87 @@ fn main(): Result<(), str> {
 fn async_udp_roundtrip_cancel_truncation_and_hostname() {
     let src = r#"use core::net::AsyncUdpSocket
 
-async fn main(): Result<(), str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+fn is_err<T>(r: T?): bool { r.is_none() }
+
+async fn recv_from_opt(s: &mut AsyncUdpSocket, max: usize): (Vec<u8>, str, i32)? {
+    s.recv_from(max).await or { let _ = e; let n: (Vec<u8>, str, i32)? = None; n }
+}
+
+async fn main(): () raise str {
     let b = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let mut server = b?
+    let mut server = b
     defer server.close()
-    let port = server.local_port()?
+    let port = server.local_port()
     let client = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let c0 = client?
+    let c0 = client
     let mut c = c0
     defer c.close()
     let msg = "ping".to_bytes()
     let sr = c.send_to(&msg[..], "127.0.0.1", port).await
-    sr?
+    sr
     let gr = server.recv_from(64).await
-    let (data, host, from_port) = gr?
+    let (data, host, from_port) = gr
     println("recv " + host + " " + to_string(data.len()))
     let pong = "pong".to_bytes()
     let rr = server.send_to(&pong[..], host, from_port).await
-    rr?
+    rr
     let br = c.recv_from(64).await
-    let (back, bh, bp) = br?
+    let (back, bh, bp) = br
     println("back " + to_string(back.len()) + " " + to_string(bp > 0) + " " + to_string(bh.len() > 0))
 
-    let tr = with_timeout(deadline_in(80), server.recv_from(64)).await
-    let timed_out = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let _to1: (Vec<u8>, str, i32)? = with_timeout(deadline_in(80), recv_from_opt(&mut server, 64)).await or { let _ = e; let _n_to1: (Vec<u8>, str, i32)? = None; _n_to1 }
+    let timed_out = _to1.is_none()
     println(to_string(timed_out))
     // 取消后 server 仍可继续收包
     let msg2 = "again".to_bytes()
     let sr2 = c.send_to(&msg2[..], "127.0.0.1", port).await
-    sr2?
+    sr2
     let gr2 = server.recv_from(64).await
-    let d2 = gr2?
+    let d2 = gr2
     println("after_cancel " + to_string(d2.0.len()))
 
     // 截断：超过 max 整包丢弃并返回固定错误
     let big = "0123456789".to_bytes()
     let sr3 = c.send_to(&big[..], "127.0.0.1", port).await
-    sr3?
-    let trunc = server.recv_from(4).await
-    match trunc {
-        Result::Err(te) => println("trunc:" + te),
-        Result::Ok(_) => println("unexpected"),
-    }
+    sr3
+    let _chk1: (Vec<u8>, str, i32)? = server.recv_from(4).await or { println("trunc:" + e); let _n_chk1: (Vec<u8>, str, i32)? = None; _n_chk1 }
+    check(_chk1)
     let sr4 = c.send_to(&msg[..], "127.0.0.1", port).await
-    sr4?
+    sr4
     let gr4 = server.recv_from(64).await
-    let d4 = gr4?
+    let d4 = gr4
     println("after_trunc " + to_string(d4.0.len()))
 
     // 异步 connect 域名解析 + send/recv
     let hb = AsyncUdpSocket::bind("localhost", 0).await
-    let mut hserver = hb?
+    let mut hserver = hb
     defer hserver.close()
-    let hport = hserver.local_port()?
+    let hport = hserver.local_port()
     let hc = AsyncUdpSocket::connect("localhost", hport).await
-    let mut hclient = hc?
+    let mut hclient = hc
     defer hclient.close()
     let hs = hclient.send(&msg[..]).await
-    hs?
+    hs
     let hg = hserver.recv_from(64).await
-    let hd = hg?
+    let hd = hg
     println("dns " + to_string(hd.0.len()))
 
     // 错误路径
-    let bad_bind = AsyncUdpSocket::bind("127.0.0.1", -1).await
-    match bad_bind {
-        Result::Err(_be) => println("bind_err true"),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let _chk2: AsyncUdpSocket? = AsyncUdpSocket::bind("127.0.0.1", -1).await or { let _ = e; println("bind_err true"); let _n_chk2: AsyncUdpSocket? = None; _n_chk2 }
+    check(_chk2)
     let uc = AsyncUdpSocket::bind("127.0.0.1", 0).await
-    let mut unc = uc?
-    let uerr = unc.send(&msg[..]).await
-    match uerr {
-        Result::Err(ue1) => println("unconnect:" + ue1),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let uerr2 = unc.recv(16).await
-    match uerr2 {
-        Result::Err(ue2) => println("unconnect_recv:" + ue2),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let mut unc = uc
+    let _chk3: ()? = unc.send(&msg[..]).await or { println("unconnect:" + e); let _n_chk3: ()? = None; _n_chk3 }
+    check(_chk3)
+    let _chk4: Vec<u8>? = unc.recv(16).await or { println("unconnect_recv:" + e); let _n_chk4: Vec<u8>? = None; _n_chk4 }
+    check(_chk4)
     let _ = unc.close()
-    let _ = c.close()?
-    let _ = server.close()?
-    Result::Ok(())
+    let _ = c.close()
+    let _ = server.close()
+
 }
 "#;
     let (out, err, rc) = run_script("async_udp.lx", src, &[("LX_DNS_THREADS", "2")]);
@@ -307,129 +281,97 @@ fn sync_unix_roundtrip_timeout_shutdown_and_paths() {
         r#"use core::net::UnixListener
 use core::net::UnixStream
 
-fn clientOnce(path: str): Result<i64, str> {{
+fn check<T>(r: T?) {{
+    if r.is_some() {{ println("unexpected") }}
+}}
+
+fn clientOnce(path: str): i64 raise str {{
     let c = UnixStream::connect(path)
-    let mut s = c?
+    let mut s = c
     let msg = "ping".to_bytes()
     let sr = s.send(&msg[..])
-    sr?
+    sr
     let sh = s.shutdown()
-    sh?
+    sh
     let rr = s.recv(64)
-    let got = rr?
+    let got = rr
     let cl = s.close()
-    cl?
-    Result::Ok(got.len() as i64)
+    cl
+    got.len() as i64
 }}
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientOnce(path) }}
+fn startClient(path: str): JoinHandle<i64> {{
+    spawn_thread {{ clientOnce(path) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn main(): Result<(), str> {{
+fn main(): () raise str {{
     let path = "{ps}"
-    match UnixListener::bind("") {{
-        Result::Err(m) => println("empty_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match UnixStream::connect("") {{
-        Result::Err(m) => println("empty_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(UnixListener::bind("") or {{ println("empty_bind:" + e); None }})
+    check(UnixStream::connect("") or {{ println("empty_connect:" + e); None }})
     let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
-    match UnixListener::bind(long) {{
-        Result::Err(m) => println("long_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match UnixStream::connect(long) {{
-        Result::Err(m) => println("long_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(UnixListener::bind(long) or {{ println("long_bind:" + e); None }})
+    check(UnixStream::connect(long) or {{ println("long_connect:" + e); None }})
 
     let b = UnixListener::bind(path)
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
     let t = startClient(path)
     let a = listener.accept()
-    let mut conn = a?
+    let mut conn = a
     defer conn.close()
     let rr = conn.recv(64)
-    let data = rr?
+    let data = rr
     println("recv " + to_string(data.len() as i64))
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..])
-    sr?
+    sr
     let r2 = conn.recv(64)
-    let eof = r2?
+    let eof = r2
     println("after_shutdown " + to_string(eof.len() as i64))
     let sh = conn.shutdown()
-    sh?
+    sh
     let res = t.await
-    let n = res?
+    let n = res
     println("client_got " + to_string(n))
 
     // bind 不自动 unlink：同路径被占用时再次 bind 返回 Err
-    match UnixListener::bind(path) {{
-        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(UnixListener::bind(path) or {{ println("dup_bind " + to_string(e.len() as i64 > 0)); None }})
 
     // 监听器超时后仍可继续 accept
     let path2 = "{ps2}"
     let b2 = UnixListener::bind(path2)
-    let mut l2 = b2?
+    let mut l2 = b2
     defer l2.close()
     let st = l2.set_timeout(80)
-    st?
-    match l2.accept() {{
-        Result::Err(tm) => println("accept_timeout:" + tm),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    st
+    check(l2.accept() or {{ println("accept_timeout:" + e); None }})
     let t2 = startClient(path2)
     let a2 = l2.accept()
-    let mut c2 = a2?
+    let mut c2 = a2
     let r3 = c2.recv(64)
-    let d3 = r3?
+    let d3 = r3
     println("after_timeout " + to_string(d3.len() as i64))
     let pong2 = "pong".to_bytes()
     let s2 = c2.send(&pong2[..])
-    s2?
+    s2
     let res2 = t2.await
-    let n2 = res2?
+    let n2 = res2
     println("client2_got " + to_string(n2))
     let _ = c2.close()
 
     // 关闭后的错误与幂等
-    let _ = conn.close()?
-    let _ = conn.close()?
+    let _ = conn.close()
+    let _ = conn.close()
     println("stream_closed " + to_string(conn.is_closed()))
-    match conn.send(&pong[..]) {{
-        Result::Err(m) => println("closed_send:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match conn.recv(16) {{
-        Result::Err(m) => println("closed_recv:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match conn.shutdown() {{
-        Result::Err(m) => println("closed_shutdown:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match conn.set_timeout(10) {{
-        Result::Err(m) => println("closed_timeout:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let _ = listener.close()?
+    check(conn.send(&pong[..]) or {{ println("closed_send:" + e); None }})
+    check(conn.recv(16) or {{ println("closed_recv:" + e); None }})
+    check(conn.shutdown() or {{ println("closed_shutdown:" + e); None }})
+    check(conn.set_timeout(10) or {{ println("closed_timeout:" + e); None }})
+    let _ = listener.close()
     println("listener_closed " + to_string(listener.is_closed()))
-    match listener.accept() {{
-        Result::Err(m) => println("closed_accept:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match listener.set_timeout(10) {{
-        Result::Err(m) => println("closed_listener_timeout:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    Result::Ok(())
+    check(listener.accept() or {{ println("closed_accept:" + e); None }})
+    check(listener.set_timeout(10) or {{ println("closed_listener_timeout:" + e); None }})
+
 }}
 "#
     );
@@ -476,121 +418,102 @@ use core::net::AsyncUnixStream
 use core::net::UnixListener
 use core::net::UnixStream
 
-fn clientOnce(path: str): Result<i64, str> {{
+fn check<T>(r: T?) {{
+    if r.is_some() {{ println("unexpected") }}
+}}
+fn is_err<T>(r: T?): bool {{ r.is_none() }}
+
+async fn accept_opt(l: &mut AsyncUnixListener): AsyncUnixStream? {{
+    l.accept().await or {{ let _ = e; let n: AsyncUnixStream? = None; n }}
+}}
+
+fn clientOnce(path: str): i64 raise str {{
     let c = UnixStream::connect(path)
-    let mut s = c?
+    let mut s = c
     let msg = "ping".to_bytes()
     let sr = s.send(&msg[..])
-    sr?
+    sr
     let cl = s.close()
-    cl?
-    Result::Ok(4)
+    cl
+    4
 }}
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientOnce(path) }}
+fn startClient(path: str): JoinHandle<i64> {{
+    spawn_thread {{ clientOnce(path) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let path = "{ps}"
-    let eb = AsyncUnixListener::bind("").await
-    match eb {{
-        Result::Err(ebm) => println("empty_bind:" + ebm),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let ec = AsyncUnixStream::connect("").await
-    match ec {{
-        Result::Err(ecm) => println("empty_connect:" + ecm),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let mc = AsyncUnixStream::connect("/tmp/lx_no_such_unix_socket_zzz.sock").await
-    match mc {{
-        Result::Err(mce) => println("missing_connect " + to_string(mce.len() as i64 > 0)),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk1: AsyncUnixListener? = AsyncUnixListener::bind("").await or {{ println("empty_bind:" + e); let _n_chk1: AsyncUnixListener? = None; _n_chk1 }}
+    check(_chk1)
+    let _chk2: AsyncUnixStream? = AsyncUnixStream::connect("").await or {{ println("empty_connect:" + e); let _n_chk2: AsyncUnixStream? = None; _n_chk2 }}
+    check(_chk2)
+    let _chk3: AsyncUnixStream? = AsyncUnixStream::connect("/tmp/lx_no_such_unix_socket_zzz.sock").await or {{ println("missing_connect " + to_string(e.len() as i64 > 0)); let _n_chk3: AsyncUnixStream? = None; _n_chk3 }}
+    check(_chk3)
 
     let b = AsyncUnixListener::bind(path).await
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
-    let db = AsyncUnixListener::bind(path).await
-    match db {{
-        Result::Err(dbe) => println("dup_bind " + to_string(dbe.len() as i64 > 0)),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk4: AsyncUnixListener? = AsyncUnixListener::bind(path).await or {{ println("dup_bind " + to_string(e.len() as i64 > 0)); let _n_chk4: AsyncUnixListener? = None; _n_chk4 }}
+    check(_chk4)
 
     // accept 超时取消只摘 waiter，不关闭监听 fd，之后可继续 accept
-    let tr = with_timeout(deadline_in(80), listener.accept()).await
-    let timed_out = match tr {{
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }}
+    let _to1: AsyncUnixStream? = with_timeout(deadline_in(80), accept_opt(&mut listener)).await or {{ let _ = e; let _n_to1: AsyncUnixStream? = None; _n_to1 }}
+    let timed_out = _to1.is_none()
     println("accept_timeout " + to_string(timed_out))
 
     let t = startClient(path)
     let a = listener.accept().await
-    let mut conn = a?
+    let mut conn = a
     defer conn.close()
     let rr = conn.recv(64).await
-    let data = rr?
+    let data = rr
     println("recv " + to_string(data.len() as i64))
 
     // 未 quiesce 不能 close；quiesce 后可 close 且幂等
-    let c1 = conn.close()
-    match c1 {{
-        Result::Err(cbe) => println("close_before_quiesce:" + cbe),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(conn.close() or {{ println("close_before_quiesce:" + e); None }})
     let q = conn.quiesce().await
-    q?
+    q
     let q2 = conn.quiesce().await
-    q2?
+    q2
     let c2 = conn.close()
-    c2?
+    c2
     let c3 = conn.close()
-    c3?
+    c3
     println("closed " + to_string(conn.is_closed()))
-    let sr = conn.send(&data[..]).await
-    match sr {{
-        Result::Err(cse) => println("closed_send:" + cse),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let rr2 = conn.recv(16).await
-    match rr2 {{
-        Result::Err(cre) => println("closed_recv:" + cre),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk5: ()? = conn.send(&data[..]).await or {{ println("closed_send:" + e); let _n_chk5: ()? = None; _n_chk5 }}
+    check(_chk5)
+    let _chk6: Vec<u8>? = conn.recv(16).await or {{ println("closed_recv:" + e); let _n_chk6: Vec<u8>? = None; _n_chk6 }}
+    check(_chk6)
     let res = t.await
-    let _ = res?
+    let _ = res
 
     // 异步 connect 对端（服务端再次 accept）
     let ca = AsyncUnixStream::connect(path).await
-    let mut client = ca?
+    let mut client = ca
     let aa = listener.accept().await
-    let mut server = aa?
+    let mut server = aa
     let msg = "pong".to_bytes()
     let sr2 = client.send(&msg[..]).await
-    sr2?
+    sr2
     let gr = server.recv(64).await
-    let got = gr?
+    let got = gr
     println("async_connect_recv " + to_string(got.len() as i64))
     let qc = client.quiesce().await
-    qc?
+    qc
     let cc = client.close()
-    cc?
+    cc
     let qs = server.quiesce().await
-    qs?
+    qs
     let cs = server.close()
-    cs?
+    cs
 
     let lc = listener.close()
-    lc?
+    lc
     println("listener_closed " + to_string(listener.is_closed()))
-    let la = listener.accept().await
-    match la {{
-        Result::Err(cae) => println("closed_accept:" + cae),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    Result::Ok(())
+    let _chk7: AsyncUnixStream? = listener.accept().await or {{ println("closed_accept:" + e); let _n_chk7: AsyncUnixStream? = None; _n_chk7 }}
+    check(_chk7)
+
 }}
 "#
     );
@@ -630,52 +553,26 @@ use core::net::AsyncUnixStream
 use core::net::UnixDatagram
 use core::net::AsyncUnixDatagram
 
-async fn main(): Result<(), str> {
-    match UnixListener::bind("x.sock") {
-        Result::Err(m) => println("sync_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixStream::connect("x.sock") {
-        Result::Err(m) => println("sync_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let ab = AsyncUnixListener::bind("x.sock").await
-    match ab {
-        Result::Err(m) => println("async_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let ac = AsyncUnixStream::connect("x.sock").await
-    match ac {
-        Result::Err(m) => println("async_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixDatagram::bind("x.sock") {
-        Result::Err(m) => println("dgram_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixDatagram::connect("x.sock") {
-        Result::Err(m) => println("dgram_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixDatagram::unbound() {
-        Result::Err(m) => println("dgram_unbound:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let adb = AsyncUnixDatagram::bind("x.sock").await
-    match adb {
-        Result::Err(m) => println("dgram_async_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let adc = AsyncUnixDatagram::connect("x.sock").await
-    match adc {
-        Result::Err(m) => println("dgram_async_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match AsyncUnixDatagram::unbound() {
-        Result::Err(m) => println("dgram_async_unbound:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }
-    Result::Ok(())
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+async fn main(): () raise str {
+    check(UnixListener::bind("x.sock") or { println("sync_bind:" + e); None })
+    check(UnixStream::connect("x.sock") or { println("sync_connect:" + e); None })
+    let _chk1: AsyncUnixListener? = AsyncUnixListener::bind("x.sock").await or { println("async_bind:" + e); let _n_chk1: AsyncUnixListener? = None; _n_chk1 }
+    check(_chk1)
+    let _chk2: AsyncUnixStream? = AsyncUnixStream::connect("x.sock").await or { println("async_connect:" + e); let _n_chk2: AsyncUnixStream? = None; _n_chk2 }
+    check(_chk2)
+    check(UnixDatagram::bind("x.sock") or { println("dgram_bind:" + e); None })
+    check(UnixDatagram::connect("x.sock") or { println("dgram_connect:" + e); None })
+    check(UnixDatagram::unbound() or { println("dgram_unbound:" + e); None })
+    let _chk3: AsyncUnixDatagram? = AsyncUnixDatagram::bind("x.sock").await or { println("dgram_async_bind:" + e); let _n_chk3: AsyncUnixDatagram? = None; _n_chk3 }
+    check(_chk3)
+    let _chk4: AsyncUnixDatagram? = AsyncUnixDatagram::connect("x.sock").await or { println("dgram_async_connect:" + e); let _n_chk4: AsyncUnixDatagram? = None; _n_chk4 }
+    check(_chk4)
+    check(AsyncUnixDatagram::unbound() or { println("dgram_async_unbound:" + e); None })
+
 }
 "#;
     let (out, err, rc) = run_script("win_unix.lx", src, &[]);
@@ -706,93 +603,58 @@ fn sync_unix_dgram_roundtrip_timeout_truncation_and_errors() {
     let src = format!(
         r#"use core::net::UnixDatagram
 
-fn main(): Result<(), str> {{
+fn check<T>(r: T?) {{
+    if r.is_some() {{ println("unexpected") }}
+}}
+
+fn main(): () raise str {{
     let path1 = "{s1}"
     let path2 = "{s2}"
-    match UnixDatagram::bind("") {{
-        Result::Err(m) => println("empty_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match UnixDatagram::connect("") {{
-        Result::Err(m) => println("empty_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(UnixDatagram::bind("") or {{ println("empty_bind:" + e); None }})
+    check(UnixDatagram::connect("") or {{ println("empty_connect:" + e); None }})
     let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
-    match UnixDatagram::bind(long) {{
-        Result::Err(m) => println("long_bind:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match UnixDatagram::connect(long) {{
-        Result::Err(m) => println("long_connect:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let mut server = UnixDatagram::bind(path1)?
+    check(UnixDatagram::bind(long) or {{ println("long_bind:" + e); None }})
+    check(UnixDatagram::connect(long) or {{ println("long_connect:" + e); None }})
+    let mut server = UnixDatagram::bind(path1)
     defer server.close()
-    let mut unbound = UnixDatagram::unbound()?
+    let mut unbound = UnixDatagram::unbound()
     defer unbound.close()
     let msg = "hello".to_bytes()
-    match unbound.send(&msg[..]) {{
-        Result::Err(m) => println("unconnect_send:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match unbound.recv(16) {{
-        Result::Err(m) => println("unconnect_recv:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    unbound.send_to(&msg[..], path1)?
-    server.set_timeout(3000)?
-    let (d0, peer0) = server.recv_from(64)?
+    check(unbound.send(&msg[..]) or {{ println("unconnect_send:" + e); None }})
+    check(unbound.recv(16) or {{ println("unconnect_recv:" + e); None }})
+    unbound.send_to(&msg[..], path1)
+    server.set_timeout(3000)
+    let (d0, peer0) = server.recv_from(64)
     println("unbound_recv " + to_string(d0.len() as i64) + " " + to_string(peer0 == ""))
 
-    let mut client = UnixDatagram::bind(path2)?
+    let mut client = UnixDatagram::bind(path2)
     defer client.close()
-    client.send_to(&msg[..], path1)?
-    let (d1, peer1) = server.recv_from(64)?
+    client.send_to(&msg[..], path1)
+    let (d1, peer1) = server.recv_from(64)
     println("bound_recv " + to_string(d1.len() as i64) + " " + to_string(peer1 == path2))
 
-    client.send_to(&msg[..], path1)?
-    match server.recv_from(2) {{
-        Result::Err(m) => println("trunc:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    server.set_timeout(80)?
-    match server.recv_from(64) {{
-        Result::Err(m) => println("timeout:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match UnixDatagram::bind(path1) {{
-        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let mut conn = UnixDatagram::connect(path1)?
+    client.send_to(&msg[..], path1)
+    check(server.recv_from(2) or {{ println("trunc:" + e); None }})
+    server.set_timeout(80)
+    check(server.recv_from(64) or {{ println("timeout:" + e); None }})
+    check(UnixDatagram::bind(path1) or {{ println("dup_bind " + to_string(e.len() as i64 > 0)); None }})
+    let mut conn = UnixDatagram::connect(path1)
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
-    server.set_timeout(3000)?
-    let (d2, peer2) = server.recv_from(64)?
+    conn.send(&pong[..])
+    server.set_timeout(3000)
+    let (d2, peer2) = server.recv_from(64)
     println("connected_recv " + to_string(d2.len() as i64) + " " + to_string(peer2 == ""))
     let _ = conn.close()
     let _ = conn.close()
     println("conn_closed " + to_string(conn.is_closed()))
-    match conn.send(&pong[..]) {{
-        Result::Err(m) => println("closed_send:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(conn.send(&pong[..]) or {{ println("closed_send:" + e); None }})
     let _ = server.close()
     let _ = server.close()
     println("closed " + to_string(server.is_closed()))
-    match server.recv_from(8) {{
-        Result::Err(m) => println("closed_recv:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match server.send_to(&msg[..], path2) {{
-        Result::Err(m) => println("closed_send_to:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match server.set_timeout(1) {{
-        Result::Err(m) => println("closed_timeout:" + m),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    Result::Ok(())
+    check(server.recv_from(8) or {{ println("closed_recv:" + e); None }})
+    check(server.send_to(&msg[..], path2) or {{ println("closed_send_to:" + e); None }})
+    check(server.set_timeout(1) or {{ println("closed_timeout:" + e); None }})
+
 }}
 "#
     );
@@ -836,102 +698,80 @@ fn async_unix_dgram_roundtrip_timeout_truncation_and_errors() {
     let src = format!(
         r#"use core::net::AsyncUnixDatagram
 
-async fn main(): Result<(), str> {{
+fn check<T>(r: T?) {{
+    if r.is_some() {{ println("unexpected") }}
+}}
+
+async fn recv_from_opt(s: &mut AsyncUnixDatagram, max: usize): (Vec<u8>, str)? {{
+    s.recv_from(max).await or {{ let _ = e; let n: (Vec<u8>, str)? = None; n }}
+}}
+
+async fn main(): () raise str {{
     let path1 = "{s1}"
     let path2 = "{s2}"
-    let eb = AsyncUnixDatagram::bind("").await
-    match eb {{
-        Result::Err(e1) => println("empty_bind:" + e1),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let ec = AsyncUnixDatagram::connect("").await
-    match ec {{
-        Result::Err(e2) => println("empty_connect:" + e2),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk1: AsyncUnixDatagram? = AsyncUnixDatagram::bind("").await or {{ println("empty_bind:" + e); let _n_chk1: AsyncUnixDatagram? = None; _n_chk1 }}
+    check(_chk1)
+    let _chk2: AsyncUnixDatagram? = AsyncUnixDatagram::connect("").await or {{ println("empty_connect:" + e); let _n_chk2: AsyncUnixDatagram? = None; _n_chk2 }}
+    check(_chk2)
     let sr = AsyncUnixDatagram::bind(path1).await
-    let mut server = sr?
+    let mut server = sr
     defer server.close()
     let cr = AsyncUnixDatagram::bind(path2).await
-    let mut client = cr?
+    let mut client = cr
     defer client.close()
-    let dr = AsyncUnixDatagram::bind(path1).await
-    match dr {{
-        Result::Err(e) => println("dup_bind " + to_string(e.len() as i64 > 0)),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk3: AsyncUnixDatagram? = AsyncUnixDatagram::bind(path1).await or {{ println("dup_bind " + to_string(e.len() as i64 > 0)); let _n_chk3: AsyncUnixDatagram? = None; _n_chk3 }}
+    check(_chk3)
     let msg = "hello".to_bytes()
     let s1r = client.send_to(&msg[..], path1).await
-    s1r?
+    s1r
     let r1 = server.recv_from(64).await
-    let (d0, peer0) = r1?
+    let (d0, peer0) = r1
     println("recv " + to_string(d0.len() as i64) + " " + to_string(peer0 == path2))
     let s2r = client.send_to(&msg[..], path1).await
-    s2r?
-    let r2 = server.recv_from(2).await
-    match r2 {{
-        Result::Err(e3) => println("trunc:" + e3),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    s2r
+    let _chk4: (Vec<u8>, str)? = server.recv_from(2).await or {{ println("trunc:" + e); let _n_chk4: (Vec<u8>, str)? = None; _n_chk4 }}
+    check(_chk4)
     // with_timeout 取消 recv_from 不关闭 socket，之后仍可继续收包
-    let tr = with_timeout(deadline_in(80), server.recv_from(16)).await
-    match tr {{
-        Result::Err(_) => println("timeout true"),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk5: (Vec<u8>, str)? = with_timeout(deadline_in(80), recv_from_opt(&mut server, 16)).await or {{ let _ = e; println("timeout true"); let _n_chk5: (Vec<u8>, str)? = None; _n_chk5 }}
+    check(_chk5)
     let s3r = client.send_to(&msg[..], path1).await
-    s3r?
+    s3r
     let r3 = server.recv_from(64).await
-    let (d1, _) = r3?
+    let (d1, _) = r3
     println("after_timeout " + to_string(d1.len() as i64))
 
     let uo = AsyncUnixDatagram::unbound()
-    let mut unbound = uo?
+    let mut unbound = uo
     defer unbound.close()
-    let usr = unbound.send(&msg[..]).await
-    match usr {{
-        Result::Err(e4) => println("unconnect_send:" + e4),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let urr = unbound.recv(16).await
-    match urr {{
-        Result::Err(e5) => println("unconnect_recv:" + e5),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk6: ()? = unbound.send(&msg[..]).await or {{ println("unconnect_send:" + e); let _n_chk6: ()? = None; _n_chk6 }}
+    check(_chk6)
+    let _chk7: Vec<u8>? = unbound.recv(16).await or {{ println("unconnect_recv:" + e); let _n_chk7: Vec<u8>? = None; _n_chk7 }}
+    check(_chk7)
     let s4r = unbound.send_to(&msg[..], path1).await
-    s4r?
+    s4r
     let r4 = server.recv_from(64).await
-    let (d2, peer2) = r4?
+    let (d2, peer2) = r4
     println("unbound_recv " + to_string(d2.len() as i64) + " " + to_string(peer2 == ""))
 
     let co = AsyncUnixDatagram::connect(path1).await
-    let mut conn = co?
+    let mut conn = co
     let pong = "pong".to_bytes()
     let s5r = conn.send(&pong[..]).await
-    s5r?
+    s5r
     let r5 = server.recv_from(64).await
-    let (d3, peer3) = r5?
+    let (d3, peer3) = r5
     println("connected_recv " + to_string(d3.len() as i64) + " " + to_string(peer3 == ""))
     let _ = conn.close()
     println("conn_closed " + to_string(conn.is_closed()))
-    let s6r = conn.send(&pong[..]).await
-    match s6r {{
-        Result::Err(e6) => println("closed_send:" + e6),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _chk8: ()? = conn.send(&pong[..]).await or {{ println("closed_send:" + e); let _n_chk8: ()? = None; _n_chk8 }}
+    check(_chk8)
     let _ = server.close()
     println("closed " + to_string(server.is_closed()))
-    let r6 = server.recv_from(8).await
-    match r6 {{
-        Result::Err(e7) => println("closed_recv:" + e7),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let s7r = server.send_to(&msg[..], path2).await
-    match s7r {{
-        Result::Err(e8) => println("closed_send_to:" + e8),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    Result::Ok(())
+    let _chk9: (Vec<u8>, str)? = server.recv_from(8).await or {{ println("closed_recv:" + e); let _n_chk9: (Vec<u8>, str)? = None; _n_chk9 }}
+    check(_chk9)
+    let _chk10: ()? = server.send_to(&msg[..], path2).await or {{ println("closed_send_to:" + e); let _n_chk10: ()? = None; _n_chk10 }}
+    check(_chk10)
+
 }}
 "#
     );
@@ -1052,60 +892,34 @@ use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-async fn main(): Result<(), str> {
-    match UnixDatagram::bind("@lx-abs-demo") {
-        Result::Err(m1) => println("dgram_bind " + m1),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixDatagram::connect("@lx-abs-demo") {
-        Result::Err(m2) => println("dgram_connect " + m2),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixStream::connect("@lx-abs-demo") {
-        Result::Err(m3) => println("stream_connect " + m3),
-        Result::Ok(_) => println("unexpected"),
-    }
-    match UnixListener::bind("@lx-abs-demo") {
-        Result::Err(m4) => println("listener_bind " + m4),
-        Result::Ok(_) => println("unexpected"),
-    }
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+async fn main(): () raise str {
+    check(UnixDatagram::bind("@lx-abs-demo") or { println("dgram_bind " + e); None })
+    check(UnixDatagram::connect("@lx-abs-demo") or { println("dgram_connect " + e); None })
+    check(UnixStream::connect("@lx-abs-demo") or { println("stream_connect " + e); None })
+    check(UnixListener::bind("@lx-abs-demo") or { println("listener_bind " + e); None })
     let ur = UnixDatagram::unbound()
-    let mut u = ur?
+    let mut u = ur
     let msg = "x".to_bytes()
-    match u.send_to(&msg[..], "@lx-abs-demo") {
-        Result::Err(m5) => println("send_to " + m5),
-        Result::Ok(_) => println("unexpected"),
-    }
+    check(u.send_to(&msg[..], "@lx-abs-demo") or { println("send_to " + e); None })
     let _ = u.close()
-    let a1 = AsyncUnixDatagram::bind("@lx-abs-demo").await
-    match a1 {
-        Result::Err(m6) => println("a_dgram_bind " + m6),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let a2 = AsyncUnixDatagram::connect("@lx-abs-demo").await
-    match a2 {
-        Result::Err(m7) => println("a_dgram_connect " + m7),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let a3 = AsyncUnixStream::connect("@lx-abs-demo").await
-    match a3 {
-        Result::Err(m8) => println("a_stream_connect " + m8),
-        Result::Ok(_) => println("unexpected"),
-    }
-    let a4 = AsyncUnixListener::bind("@lx-abs-demo").await
-    match a4 {
-        Result::Err(m9) => println("a_listener_bind " + m9),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let _chk1: AsyncUnixDatagram? = AsyncUnixDatagram::bind("@lx-abs-demo").await or { println("a_dgram_bind " + e); let _n_chk1: AsyncUnixDatagram? = None; _n_chk1 }
+    check(_chk1)
+    let _chk2: AsyncUnixDatagram? = AsyncUnixDatagram::connect("@lx-abs-demo").await or { println("a_dgram_connect " + e); let _n_chk2: AsyncUnixDatagram? = None; _n_chk2 }
+    check(_chk2)
+    let _chk3: AsyncUnixStream? = AsyncUnixStream::connect("@lx-abs-demo").await or { println("a_stream_connect " + e); let _n_chk3: AsyncUnixStream? = None; _n_chk3 }
+    check(_chk3)
+    let _chk4: AsyncUnixListener? = AsyncUnixListener::bind("@lx-abs-demo").await or { println("a_listener_bind " + e); let _n_chk4: AsyncUnixListener? = None; _n_chk4 }
+    check(_chk4)
     let au = AsyncUnixDatagram::unbound()
-    let mut aud = au?
-    let a5 = aud.send_to(&msg[..], "@lx-abs-demo").await
-    match a5 {
-        Result::Err(m10) => println("a_send_to " + m10),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let mut aud = au
+    let _chk5: ()? = aud.send_to(&msg[..], "@lx-abs-demo").await or { println("a_send_to " + e); let _n_chk5: ()? = None; _n_chk5 }
+    check(_chk5)
     let _ = aud.close()
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script("unix_abstract_unsupported.lx", src, &[]);
@@ -1156,24 +970,26 @@ use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {
-    spawn_thread {
-        clientOnce(path)
-    }
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
 }
 
-fn clientOnce(path: str): Result<i64, str> {
+fn startClient(path: str): JoinHandle<i64> {
+    spawn_thread { clientOnce(path) or { let _ = e; -1i64 } }
+}
+
+fn clientOnce(path: str): i64 raise str {
     let cr = UnixStream::connect(path)
-    let mut c = cr?
+    let mut c = cr
     let msg = "ping".to_bytes()
     let sr = c.send(&msg[..])
-    sr?
+    sr
     let cl = c.close()
-    cl?
-    Result::Ok(4)
+    cl
+    4
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let spath = "@lx-abs-stream-__PID__"
     let spath2 = "@lx-abs-a-stream-__PID__"
     let spath3 = "@lx-abs-a-listener-__PID__"
@@ -1181,113 +997,109 @@ async fn main(): Result<(), str> {
     let dcli = "@lx-abs-dgram-__PID__-cli"
 
     let lr = UnixListener::bind(spath)
-    let mut listener = lr?
-    let dup = UnixListener::bind(spath)
-    match dup {
-        Result::Ok(_) => println("dup_bind false"),
-        Result::Err(m1) => println("dup_bind true " + to_string(m1.len() as i64 > 0)),
-    }
+    let mut listener = lr
+    report("dup_bind false", UnixListener::bind(spath) or { println("dup_bind true " + to_string(e.len() as i64 > 0)); None })
     let t = startClient(spath)
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     let rr = conn.recv(64)
-    let got = rr?
+    let got = rr
     println("stream_recv " + to_string(got.len() as i64))
     let cc = conn.close()
-    cc?
+    cc
     let lc = listener.close()
-    lc?
+    lc
     let jr = t.await
-    let _ = jr?
+    let _ = jr
 
     let l2r = UnixListener::bind(spath2)
-    let mut l2 = l2r?
+    let mut l2 = l2r
     let acr = AsyncUnixStream::connect(spath2).await
-    let mut acli = acr?
+    let mut acli = acr
     let aar = l2.accept()
-    let mut srv2 = aar?
+    let mut srv2 = aar
     let msg2 = "async".to_bytes()
     let asr = acli.send(&msg2[..]).await
-    asr?
+    asr
     let r2 = srv2.recv(64)
-    let got2 = r2?
+    let got2 = r2
     println("async_connect_recv " + to_string(got2.len() as i64))
     let q1 = acli.quiesce().await
-    q1?
+    q1
     let c1 = acli.close()
-    c1?
+    c1
     let c2 = srv2.close()
-    c2?
+    c2
     let c3 = l2.close()
-    c3?
+    c3
 
     let alr = AsyncUnixListener::bind(spath3).await
-    let mut alistener = alr?
+    let mut alistener = alr
     let t2 = startClient(spath3)
     let aacc = alistener.accept().await
-    let mut aconn = aacc?
+    let mut aconn = aacc
     let arr = aconn.recv(64).await
-    let got3 = arr?
+    let got3 = arr
     println("async_listener_recv " + to_string(got3.len() as i64))
     let q2 = aconn.quiesce().await
-    q2?
+    q2
     let c4 = aconn.close()
-    c4?
+    c4
     let c5 = alistener.close()
-    c5?
+    c5
     let jr2 = t2.await
-    let _ = jr2?
+    let _ = jr2
 
     let sbr = UnixDatagram::bind(dsrv)
-    let mut server = sbr?
+    let mut server = sbr
     let cbr = UnixDatagram::bind(dcli)
-    let mut client = cbr?
+    let mut client = cbr
     let msg3 = "hello".to_bytes()
     let s1 = client.send_to(&msg3[..], dsrv)
-    s1?
+    s1
     let r3 = server.recv_from(64)
-    let (d3, peer3) = r3?
+    let (d3, peer3) = r3
     println("dgram_recv " + to_string(d3.len() as i64) + " " + to_string(peer3 == dcli))
     let conr = UnixDatagram::connect(dsrv)
-    let mut conn_d = conr?
+    let mut conn_d = conr
     let s2 = conn_d.send(&msg3[..])
-    s2?
+    s2
     let r4 = server.recv_from(64)
-    let (d4, _) = r4?
+    let (d4, _) = r4
     println("dgram_connected_recv " + to_string(d4.len() as i64))
     let c6 = client.close()
-    c6?
+    c6
     let c7 = conn_d.close()
-    c7?
+    c7
     let c8 = server.close()
-    c8?
+    c8
 
     let ad = "@lx-abs-a-dgram-__PID__"
     let ad2 = "@lx-abs-a-dgram-__PID__-cli"
     let abr = AsyncUnixDatagram::bind(ad).await
-    let mut aserver = abr?
+    let mut aserver = abr
     let abr2 = AsyncUnixDatagram::bind(ad2).await
-    let mut aclient = abr2?
+    let mut aclient = abr2
     let msg4 = "world".to_bytes()
     let as1 = aclient.send_to(&msg4[..], ad).await
-    as1?
+    as1
     let ar4 = aserver.recv_from(64).await
-    let (d5, peer5) = ar4?
+    let (d5, peer5) = ar4
     println("a_dgram_recv " + to_string(d5.len() as i64) + " " + to_string(peer5 == ad2))
     let acon = AsyncUnixDatagram::connect(ad).await
-    let mut aconn_d = acon?
+    let mut aconn_d = acon
     let as2 = aconn_d.send(&msg4[..]).await
-    as2?
+    as2
     let ar5 = aserver.recv_from(64).await
-    let (d6, _) = ar5?
+    let (d6, _) = ar5
     println("a_dgram_connected_recv " + to_string(d6.len() as i64))
     let c9 = aclient.close()
-    c9?
+    c9
     let c10 = aconn_d.close()
-    c10?
+    c10
     let c11 = aserver.close()
-    c11?
-    Result::Ok(())
+    c11
+
 }
 "#;
 
@@ -1434,68 +1246,57 @@ use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-fn clientOnce(path: str): Result<i64, str> {{
+fn check<T>(r: T?) {{
+    if r.is_some() {{ println("unexpected") }}
+}}
+
+fn clientOnce(path: str): i64 raise str {{
     let c = UnixStream::connect(path)
-    let mut s = c?
+    let mut s = c
     let msg = "ping".to_bytes()
     let _ = s.send(&msg[..])
     let _ = s.close()
-    Result::Ok(4)
+    4
 }}
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientOnce(path) }}
+fn startClient(path: str): JoinHandle<i64> {{
+    spawn_thread {{ clientOnce(path) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let path = "{s1}"
     let b = UnixListener::bind(path)
-    let mut listener = b?
+    let mut listener = b
     let t = startClient(path)
     let a = listener.accept()
-    let mut conn = a?
+    let mut conn = a
     let pcr = conn.peer_credentials()
-    let pc = pcr?
+    let pc = pcr
     println("peer pid=" + to_string(pc.pid as i64) + " uid=" + to_string(pc.uid) + " gid=" + to_string(pc.gid))
-    match conn.set_passcred(true) {{
-        Result::Err(e) => println("set_passcred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match conn.recv_with_credentials(16) {{
-        Result::Err(e) => println("recv_cred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(conn.set_passcred(true) or {{ println("set_passcred " + e); None }})
+    check(conn.recv_with_credentials(16) or {{ println("recv_cred " + e); None }})
     let _ = conn.close()
     let _ = listener.close()
     let jr = t.await
-    let _ = jr?
-    match conn.peer_credentials() {{
-        Result::Err(e) => println("closed_peer " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let _ = jr
+    check(conn.peer_credentials() or {{ println("closed_peer " + e); None }})
 
     // 异步客户端 peer_credentials 同步查询，无需 await
     let path2 = "{s2}"
     let b2 = UnixListener::bind(path2)
-    let mut l2 = b2?
+    let mut l2 = b2
     let acr = AsyncUnixStream::connect(path2).await
-    let mut acli = acr?
+    let mut acli = acr
     let ar = l2.accept()
-    let mut asrv = ar?
+    let mut asrv = ar
     let apcr = acli.peer_credentials()
-    let apc = apcr?
+    let apc = apcr
     println("async_peer pid=" + to_string(apc.pid as i64) + " uid=" + to_string(apc.uid) + " gid=" + to_string(apc.gid))
-    match acli.set_passcred(true) {{
-        Result::Err(e) => println("async_set_passcred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let acr2 = acli.recv_with_credentials(16).await
-    match acr2 {{
-        Result::Err(e) => println("async_recv_cred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    check(acli.set_passcred(true) or {{ println("async_set_passcred " + e); None }})
+    let _chk1: (Vec<u8>, PeerCredentials)? = acli.recv_with_credentials(16).await or {{ println("async_recv_cred " + e); let _n_chk1: (Vec<u8>, PeerCredentials)? = None; _n_chk1 }}
+    check(_chk1)
     let q = acli.quiesce().await
-    q?
+    q
     let _ = acli.close()
     let _ = asrv.close()
     let _ = l2.close()
@@ -1503,43 +1304,22 @@ async fn main(): Result<(), str> {{
     // datagram：连接后 max=0 校验先于平台检查；未连接 recv_with_credentials 先报未 connect
     let path3 = "{s3}"
     let db = UnixDatagram::bind(path3)
-    let mut ds = db?
-    match ds.recv_with_credentials(16) {{
-        Result::Err(e) => println("dgram_unconnect " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match ds.set_passcred(true) {{
-        Result::Err(e) => println("dgram_passcred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    match ds.recv_from_with_credentials(16) {{
-        Result::Err(e) => println("dgram_recv_cred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let mut ds = db
+    check(ds.recv_with_credentials(16) or {{ println("dgram_unconnect " + e); None }})
+    check(ds.set_passcred(true) or {{ println("dgram_passcred " + e); None }})
+    check(ds.recv_from_with_credentials(16) or {{ println("dgram_recv_cred " + e); None }})
     let _ = ds.close()
     let ao = AsyncUnixDatagram::unbound()
-    let mut ad = ao?
-    match ad.set_passcred(true) {{
-        Result::Err(e) => println("adgram_passcred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let afr = ad.recv_from_with_credentials(16).await
-    match afr {{
-        Result::Err(e) => println("adgram_recv_cred " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let aur = ad.recv_with_credentials(16).await
-    match aur {{
-        Result::Err(e) => println("adgram_unconnect " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
-    let aor = ad.recv_from_with_credentials(0).await
-    match aor {{
-        Result::Err(e) => println("adgram_zero " + e),
-        Result::Ok(_) => println("unexpected"),
-    }}
+    let mut ad = ao
+    check(ad.set_passcred(true) or {{ println("adgram_passcred " + e); None }})
+    let _chk2: (Vec<u8>, str, PeerCredentials)? = ad.recv_from_with_credentials(16).await or {{ println("adgram_recv_cred " + e); let _n_chk2: (Vec<u8>, str, PeerCredentials)? = None; _n_chk2 }}
+    check(_chk2)
+    let _chk3: (Vec<u8>, PeerCredentials)? = ad.recv_with_credentials(16).await or {{ println("adgram_unconnect " + e); let _n_chk3: (Vec<u8>, PeerCredentials)? = None; _n_chk3 }}
+    check(_chk3)
+    let _chk4: (Vec<u8>, str, PeerCredentials)? = ad.recv_from_with_credentials(0).await or {{ println("adgram_zero " + e); let _n_chk4: (Vec<u8>, str, PeerCredentials)? = None; _n_chk4 }}
+    check(_chk4)
     let _ = ad.close()
-    Result::Ok(())
+
 }}
 "#
     );
@@ -1626,105 +1406,99 @@ use core::net::AsyncUnixListener
 use core::net::AsyncUnixStream
 use core::net::UnixStream
 
-fn clientOnce(path: str): Result<i64, str> {
-    let mut s = UnixStream::connect(path)?
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+fn is_err<T>(r: T?): bool { r.is_none() }
+fn is_ok<T>(r: T?): bool { r.is_some() }
+
+async fn recv_cred_opt(s: &mut AsyncUnixStream, max: usize): (Vec<u8>, PeerCredentials)? {
+    s.recv_with_credentials(max).await or { let _ = e; let n: (Vec<u8>, PeerCredentials)? = None; n }
+}
+
+async fn recv_from_cred_opt(s: &mut AsyncUnixDatagram, max: usize): (Vec<u8>, str, PeerCredentials)? {
+    s.recv_from_with_credentials(max).await or { let _ = e; let n: (Vec<u8>, str, PeerCredentials)? = None; n }
+}
+
+fn clientOnce(path: str): i64 raise str {
+    let mut s = UnixStream::connect(path)
     let gr = s.recv(8)
-    let g = gr?
+    let g = gr
     let msg = "ping".to_bytes()
-    s.send(&msg[..])?
+    s.send(&msg[..])
     let _ = s.close()
-    Result::Ok(g.len() as i64)
+    g.len() as i64
 }
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(path) }
+fn startClient(path: str): JoinHandle<i64> {
+    spawn_thread { clientOnce(path) or { let _ = e; -1i64 } }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let spath = "@lx-async-cred-stream-__PID__"
     let b = AsyncUnixListener::bind(spath).await
-    let mut listener = b?
+    let mut listener = b
     let t = startClient(spath)
     let ar = listener.accept().await
-    let mut conn = ar?
+    let mut conn = ar
     let pcr = conn.peer_credentials()
-    let pc = pcr?
-    let sp = conn.set_passcred(true)
-    let pass_ok = match sp {
-        Result::Ok(_) => true,
-        Result::Err(_) => false,
-    }
-    let tr = with_timeout(deadline_in(80), conn.recv_with_credentials(64)).await
-    let timeout_ok = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let pc = pcr
+    let pass_ok = is_ok(conn.set_passcred(true) or { let _ = e; None })
+    let _to2: (Vec<u8>, PeerCredentials)? = with_timeout(deadline_in(80), recv_cred_opt(&mut conn, 64)).await or { let _ = e; let _n_to2: (Vec<u8>, PeerCredentials)? = None; _n_to2 }
+    let timeout_ok = _to2.is_none()
     println("stream_flags pass_ok=" + to_string(pass_ok) + " timeout=" + to_string(timeout_ok))
     let go = "go".to_bytes()
     let sr = conn.send(&go[..]).await
-    sr?
+    sr
     let rr = conn.recv_with_credentials(64).await
-    let pair = rr?
+    let pair = rr
     let rc = pair.1
     println("stream_recv len=" + to_string(pair.0.len() as i64) + " same_uid=" + to_string(rc.uid == pc.uid) + " same_gid=" + to_string(rc.gid == pc.gid) + " same_pid=" + to_string(rc.pid == pc.pid) + " pid_pos=" + to_string(rc.pid > 0) + " uid=" + to_string(rc.uid) + " gid=" + to_string(rc.gid))
     let er = conn.recv_with_credentials(64).await
-    let ep = er?
+    let ep = er
     let ec = ep.1
     println("stream_eof len=" + to_string(ep.0.len() as i64) + " zeros=" + to_string(ec.pid == 0 && ec.uid == 0 && ec.gid == 0))
     let q = conn.quiesce().await
-    q?
+    q
     let _ = conn.close()
     let _ = listener.close()
     let jr = t.await
-    let _ = jr?
+    let _ = jr
 
     let dpath = "@lx-async-cred-dgram-__PID__-srv"
     let cpath = "@lx-async-cred-dgram-__PID__-cli"
     let sb = AsyncUnixDatagram::bind(dpath).await
-    let mut server = sb?
+    let mut server = sb
     let cb = AsyncUnixDatagram::bind(cpath).await
-    let mut client = cb?
-    let ssp = server.set_passcred(true)
-    let dpass_ok = match ssp {
-        Result::Ok(_) => true,
-        Result::Err(_) => false,
-    }
-    let tr2 = with_timeout(deadline_in(80), server.recv_from_with_credentials(64)).await
-    let dtimeout_ok = match tr2 {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let mut client = cb
+    let dpass_ok = is_ok(server.set_passcred(true) or { let _ = e; None })
+    let _to4: (Vec<u8>, str, PeerCredentials)? = with_timeout(deadline_in(80), recv_from_cred_opt(&mut server, 64)).await or { let _ = e; let _n_to4: (Vec<u8>, str, PeerCredentials)? = None; _n_to4 }
+    let dtimeout_ok = _to4.is_none()
     println("dgram_flags pass_ok=" + to_string(dpass_ok) + " timeout=" + to_string(dtimeout_ok))
     let msg = "hello".to_bytes()
     let sr2 = client.send_to(&msg[..], dpath).await
-    sr2?
+    sr2
     let fr = server.recv_from_with_credentials(64).await
-    let dt = fr?
+    let dt = fr
     let dc = dt.2
     println("dgram_recv len=" + to_string(dt.0.len() as i64) + " peer_ok=" + to_string(dt.1 == cpath) + " same_uid=" + to_string(dc.uid == pc.uid) + " same_gid=" + to_string(dc.gid == pc.gid) + " same_pid=" + to_string(dc.pid == pc.pid) + " pid_pos=" + to_string(dc.pid > 0) + " uid=" + to_string(dc.uid) + " gid=" + to_string(dc.gid))
     let co = AsyncUnixDatagram::connect(dpath).await
-    let mut conn_d = co?
-    let cz = conn_d.recv_with_credentials(0).await
-    match cz {
-        Result::Err(e1) => println("dgram_conn_zero " + e1),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let mut conn_d = co
+    let _chk1: (Vec<u8>, PeerCredentials)? = conn_d.recv_with_credentials(0).await or { println("dgram_conn_zero " + e); let _n_chk1: (Vec<u8>, PeerCredentials)? = None; _n_chk1 }
+    check(_chk1)
     let _ = conn_d.close()
     let npath = "@lx-async-cred-dgram-__PID__-nopass"
     let nb = AsyncUnixDatagram::bind(npath).await
-    let mut nserver = nb?
+    let mut nserver = nb
     let raw = "x".to_bytes()
     let nsr = client.send_to(&raw[..], npath).await
-    nsr?
-    let nr = nserver.recv_from_with_credentials(64).await
-    match nr {
-        Result::Err(e2) => println("dgram_no_cred " + e2),
-        Result::Ok(_) => println("unexpected"),
-    }
+    nsr
+    let _chk2: (Vec<u8>, str, PeerCredentials)? = nserver.recv_from_with_credentials(64).await or { println("dgram_no_cred " + e); let _n_chk2: (Vec<u8>, str, PeerCredentials)? = None; _n_chk2 }
+    check(_chk2)
     let _ = nserver.close()
     let _ = client.close()
     let _ = server.close()
-    Result::Ok(())
+
 }
 "#;
 
@@ -1733,81 +1507,76 @@ const LINUX_CRED_SRC: &str = r#"use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-fn clientOnce(path: str): Result<i64, str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+fn clientOnce(path: str): i64 raise str {
     let c = UnixStream::connect(path)
-    let mut s = c?
+    let mut s = c
     let gr = s.recv(8)
-    let g = gr?
+    let g = gr
     let msg = "ping".to_bytes()
-    s.send(&msg[..])?
+    s.send(&msg[..])
     let pr = s.peer_credentials()
-    let pc = pr?
+    let pc = pr
     println("client_peer pid_pos=" + to_string(pc.pid > 0) + " uid=" + to_string(pc.uid) + " gid=" + to_string(pc.gid))
     let _ = s.close()
-    Result::Ok(g.len() as i64)
+    g.len() as i64
 }
 
-fn startClient(path: str): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(path) }
+fn startClient(path: str): JoinHandle<i64> {
+    spawn_thread { clientOnce(path) or { let _ = e; -1i64 } }
 }
 
-fn main(): Result<(), str> {
+fn main(): () raise str {
     let spath = "@lx-cred-stream-__PID__"
     let b = UnixListener::bind(spath)
-    let mut listener = b?
+    let mut listener = b
     let t = startClient(spath)
     let a = listener.accept()
-    let mut conn = a?
+    let mut conn = a
     let pcr = conn.peer_credentials()
-    let pc = pcr?
+    let pc = pcr
     let sp = conn.set_passcred(true)
-    sp?
-    match conn.recv_with_credentials(0) {
-        Result::Err(e7) => println("stream_zero " + e7),
-        Result::Ok(_) => println("unexpected"),
-    }
+    sp
+    check(conn.recv_with_credentials(0) or { println("stream_zero " + e); None })
     let go = "go".to_bytes()
-    conn.send(&go[..])?
+    conn.send(&go[..])
     let dr = conn.recv_with_credentials(64)
-    let pair = dr?
+    let pair = dr
     let rc = pair.1
     println("stream_recv len=" + to_string(pair.0.len() as i64) + " same_uid=" + to_string(rc.uid == pc.uid) + " same_gid=" + to_string(rc.gid == pc.gid) + " same_pid=" + to_string(rc.pid == pc.pid) + " pid_pos=" + to_string(rc.pid > 0) + " uid=" + to_string(rc.uid) + " gid=" + to_string(rc.gid))
     let _ = conn.close()
     let _ = listener.close()
     let res = t.await
-    let _ = res?
+    let _ = res
 
     let dpath = "@lx-cred-dgram-__PID__-srv"
     let cpath = "@lx-cred-dgram-__PID__-cli"
     let sb = UnixDatagram::bind(dpath)
-    let mut server = sb?
+    let mut server = sb
     let cb = UnixDatagram::bind(cpath)
-    let mut client = cb?
+    let mut client = cb
     // 未启用 SO_PASSCRED 时收到普通数据报没有凭据
     let raw = "a".to_bytes()
-    client.send_to(&raw[..], dpath)?
-    match server.recv_from_with_credentials(64) {
-        Result::Err(e8) => println("dgram_no_cred " + e8),
-        Result::Ok(_) => println("unexpected"),
-    }
+    client.send_to(&raw[..], dpath)
+    check(server.recv_from_with_credentials(64) or { println("dgram_no_cred " + e); None })
     let ssp = server.set_passcred(true)
-    ssp?
+    ssp
     let msg = "hello".to_bytes()
-    client.send_to(&msg[..], dpath)?
+    client.send_to(&msg[..], dpath)
     let rr = server.recv_from_with_credentials(64)
-    let dt = rr?
+    let dt = rr
     let dc = dt.2
     println("dgram_recv len=" + to_string(dt.0.len() as i64) + " peer_ok=" + to_string(dt.1 == cpath) + " same_uid=" + to_string(dc.uid == pc.uid) + " same_gid=" + to_string(dc.gid == pc.gid) + " same_pid=" + to_string(dc.pid == pc.pid) + " pid_pos=" + to_string(dc.pid > 0) + " uid=" + to_string(dc.uid) + " gid=" + to_string(dc.gid))
     let conr = UnixDatagram::connect(dpath)
-    let mut conn_d = conr?
-    match conn_d.recv_with_credentials(0) {
-        Result::Err(e9) => println("dgram_conn_zero " + e9),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let mut conn_d = conr
+    check(conn_d.recv_with_credentials(0) or { println("dgram_conn_zero " + e); None })
     let _ = conn_d.close()
     let _ = client.close()
     let _ = server.close()
-    Result::Ok(())
+
 }
 "#;
 
@@ -1907,70 +1676,65 @@ use core::net::UnixDatagram
 use core::net::UnixListener
 use core::net::UnixStream
 
-fn sender(path: str, fp: str): Result<i64, str> {
-    let c = UnixStream::connect(path)
-    let mut s = c?
-    let mut f = File::open(fp)?
-    let msg = "s".to_bytes()
-    s.send_with_fd(&msg[..], &f)?
-    let _ = f.close()?
-    let _ = s.close()
-    Result::Ok(1)
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
 }
 
-fn main(): Result<(), str> {
+fn sender(path: str, fp: str): i64 raise str {
+    let c = UnixStream::connect(path)
+    let mut s = c
+    let mut f = File::open(fp)
+    let msg = "s".to_bytes()
+    s.send_with_fd(&msg[..], &f)
+    let _ = f.close()
+    let _ = s.close()
+    1
+}
+
+fn main(): () raise str {
     let fp = "__DATA__"
-    let mut w = File::create(fp)?
+    let mut w = File::create(fp)
     let bytes = "abcdef".to_bytes()
-    w.write(&bytes[..])?
-    let _ = w.close()?
-    let mut srcf = File::open(fp)?
+    w.write(&bytes[..])
+    let _ = w.close()
+    let mut srcf = File::open(fp)
     defer srcf.close()
 
-    let mut closed_file = File::open(fp)?
-    let _ = closed_file.close()?
-    let mut dcli = UnixDatagram::unbound()?
+    let mut closed_file = File::open(fp)
+    let _ = closed_file.close()
+    let mut dcli = UnixDatagram::unbound()
     let send = "d".to_bytes()
-    match dcli.send_to_with_fd(&send[..], "__DGRAM__", &closed_file) {
-        Result::Err(e1) => println("closed_err=" + e1),
-        Result::Ok(_) => println("unexpected"),
-    }
+    check(dcli.send_to_with_fd(&send[..], "__DGRAM__", &closed_file) or { println("closed_err=" + e); None })
     let empty = "".to_bytes()
-    match dcli.send_to_with_fd(&empty[..], "__DGRAM__", &srcf) {
-        Result::Err(e2) => println("empty_err=" + e2),
-        Result::Ok(_) => println("unexpected"),
-    }
+    check(dcli.send_to_with_fd(&empty[..], "__DGRAM__", &srcf) or { println("empty_err=" + e); None })
 
-    let mut dserv = UnixDatagram::bind("__DGRAM__")?
+    let mut dserv = UnixDatagram::bind("__DGRAM__")
     defer dserv.close()
-    dcli.send_to_with_fd(&send[..], "__DGRAM__", &srcf)?
-    let r = dserv.recv_from_with_fd(64)?
+    dcli.send_to_with_fd(&send[..], "__DGRAM__", &srcf)
+    let r = dserv.recv_from_with_fd(64)
     let mut rf = r.2
-    let rd = rf.read(64)?
+    let rd = rf.read(64)
     println("dgram_data=" + to_string(r.0.len() as i64) + " read=" + to_string(rd.len() as i64))
-    let _ = rf.close()?
+    let _ = rf.close()
 
     let pm = "p".to_bytes()
-    dcli.send_to(&pm[..], "__DGRAM__")?
-    match dserv.recv_from_with_fd(64) {
-        Result::Err(e3) => println("nofd_err=" + e3),
-        Result::Ok(_) => println("unexpected"),
-    }
+    dcli.send_to(&pm[..], "__DGRAM__")
+    check(dserv.recv_from_with_fd(64) or { println("nofd_err=" + e); None })
     let _ = dcli.close()
 
-    let mut listener = UnixListener::bind("__LISTENER__")?
-    let t = spawn_thread { sender("__LISTENER__", "__DATA__") }
-    let mut conn = listener.accept()?
-    let sr = conn.recv_with_fd(8)?
+    let mut listener = UnixListener::bind("__LISTENER__")
+    let t = spawn_thread { sender("__LISTENER__", "__DATA__") or { let _ = e; -1i64 } }
+    let mut conn = listener.accept()
+    let sr = conn.recv_with_fd(8)
     let mut sf = sr.1
-    let sd = sf.read(64)?
+    let sd = sf.read(64)
     println("stream_data=" + to_string(sr.0.len() as i64) + " read=" + to_string(sd.len() as i64))
-    let _ = sf.close()?
+    let _ = sf.close()
     let _ = conn.close()
     let _ = listener.close()
     let jr = t.await
-    let _ = jr?
-    Result::Ok(())
+    let _ = jr
+
 }
 "#
     .replace("__DATA__", data_file.to_str().unwrap())
@@ -2009,121 +1773,113 @@ use core::net::AsyncUnixDatagram
 use core::net::AsyncUnixListener
 use core::net::UnixStream
 
-fn clientOnce(path: str, fp: str): Result<i64, str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+fn clientOnce(path: str, fp: str): i64 raise str {
     let c = UnixStream::connect(path)
-    let mut s = c?
+    let mut s = c
     let rr = s.recv_with_fd(64)
-    let pair = rr?
+    let pair = rr
     let mut f = pair.1
-    let rd = f.read(64)?
-    let mut f2 = File::open(fp)?
+    let rd = f.read(64)
+    let mut f2 = File::open(fp)
     let back = "ok".to_bytes()
-    s.send_with_fd(&back[..], &f2)?
-    let _ = f.close()?
-    let _ = f2.close()?
+    s.send_with_fd(&back[..], &f2)
+    let _ = f.close()
+    let _ = f2.close()
     let _ = s.close()
-    Result::Ok(rd.len() as i64)
+    rd.len() as i64
 }
 
-fn startClient(path: str, fp: str): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(path, fp) }
+fn startClient(path: str, fp: str): JoinHandle<i64> {
+    spawn_thread { clientOnce(path, fp) or { let _ = e; -1i64 } }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let fp = "__DATA__"
-    let mut w = File::create(fp)?
+    let mut w = File::create(fp)
     let bytes = "abcdef".to_bytes()
-    w.write(&bytes[..])?
-    let _ = w.close()?
+    w.write(&bytes[..])
+    let _ = w.close()
 
-    let mut closed_file = File::open(fp)?
-    let _ = closed_file.close()?
-    let mut valid_file = File::open(fp)?
+    let mut closed_file = File::open(fp)
+    let _ = closed_file.close()
+    let mut valid_file = File::open(fp)
 
-    let mut dcli = AsyncUnixDatagram::unbound()?
+    let mut dcli = AsyncUnixDatagram::unbound()
     let dp = "__DGRAM__"
     let sb = AsyncUnixDatagram::bind(dp).await
-    let mut dserv = sb?
+    let mut dserv = sb
 
     let send = "d".to_bytes()
-    let r1 = dcli.send_to_with_fd(&send[..], dp, &closed_file).await
-    match r1 {
-        Result::Err(e1) => println("closed_err=" + e1),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let _chk1: ()? = dcli.send_to_with_fd(&send[..], dp, &closed_file).await or { println("closed_err=" + e); let _n_chk1: ()? = None; _n_chk1 }
+    check(_chk1)
     let empty = "".to_bytes()
-    let r2 = dcli.send_to_with_fd(&empty[..], dp, &valid_file).await
-    match r2 {
-        Result::Err(e2) => println("empty_err=" + e2),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let _chk2: ()? = dcli.send_to_with_fd(&empty[..], dp, &valid_file).await or { println("empty_err=" + e); let _n_chk2: ()? = None; _n_chk2 }
+    check(_chk2)
 
     let send1 = dcli.send_to_with_fd(&send[..], dp, &valid_file).await
-    send1?
+    send1
     let dr = dserv.recv_from_with_fd(64).await
-    let dpair = dr?
+    let dpair = dr
     let mut dfr = dpair.2
-    let drd = dfr.read(64)?
+    let drd = dfr.read(64)
     println("dgram_recv len=" + to_string(dpair.0.len() as i64) + " read=" + to_string(drd.len() as i64))
-    let _ = dfr.close()?
+    let _ = dfr.close()
 
     let plain = "p".to_bytes()
     let ps = dcli.send_to(&plain[..], dp).await
-    ps?
-    let er = dserv.recv_from_with_fd(64).await
-    match er {
-        Result::Err(e3) => println("nofd_err=" + e3),
-        Result::Ok(_) => println("unexpected"),
-    }
+    ps
+    let _chk3: (Vec<u8>, str, core::file::File)? = dserv.recv_from_with_fd(64).await or { println("nofd_err=" + e); let _n_chk3: (Vec<u8>, str, core::file::File)? = None; _n_chk3 }
+    check(_chk3)
 
     let co = AsyncUnixDatagram::connect(dp).await
-    let mut dconn = co?
-    let mut cfile = File::open(fp)?
+    let mut dconn = co
+    let mut cfile = File::open(fp)
     let ctag = "c".to_bytes()
     let cs = dconn.send_with_fd(&ctag[..], &cfile).await
-    cs?
-    let _ = cfile.close()?
+    cs
+    let _ = cfile.close()
     let cr = dserv.recv_from_with_fd(64).await
-    let cpair = cr?
+    let cpair = cr
     let mut cfr = cpair.2
-    let crd = cfr.read(64)?
+    let crd = cfr.read(64)
     println("dgram_conn_send len=" + to_string(cpair.0.len() as i64) + " read=" + to_string(crd.len() as i64))
-    let _ = cfr.close()?
-    let rz = dconn.recv_with_fd(0).await
-    match rz {
-        Result::Err(e4) => println("dgram_conn_recv_err=" + e4),
-        Result::Ok(_) => println("unexpected"),
-    }
+    let _ = cfr.close()
+    let _chk4: (Vec<u8>, core::file::File)? = dconn.recv_with_fd(0).await or { println("dgram_conn_recv_err=" + e); let _n_chk4: (Vec<u8>, core::file::File)? = None; _n_chk4 }
+    check(_chk4)
     let _ = dconn.close()
     let _ = dcli.close()
     let _ = dserv.close()
-    let _ = valid_file.close()?
+    let _ = valid_file.close()
 
     let lp = "__LISTENER__"
     let lb = AsyncUnixListener::bind(lp).await
-    let mut listener = lb?
+    let mut listener = lb
     let t = startClient(lp, fp)
     let ar = listener.accept().await
-    let mut conn = ar?
-    let mut sf = File::open(fp)?
+    let mut conn = ar
+    let mut sf = File::open(fp)
     let stag = "up".to_bytes()
     let s1 = conn.send_with_fd(&stag[..], &sf).await
-    s1?
-    let _ = sf.close()?
+    s1
+    let _ = sf.close()
     let rr = conn.recv_with_fd(64).await
-    let pair = rr?
+    let pair = rr
     let mut rf = pair.1
-    let rd = rf.read(64)?
+    let rd = rf.read(64)
     println("stream_recv len=" + to_string(pair.0.len() as i64) + " read=" + to_string(rd.len() as i64))
-    let _ = rf.close()?
+    let _ = rf.close()
     let q = conn.quiesce().await
-    q?
+    q
     let _ = conn.close()
     let _ = listener.close()
     let jr = t.await
-    let ck = jr?
+    let ck = jr
     println("client_read=" + to_string(ck))
-    Result::Ok(())
+
 }
 "#
     .replace("__DATA__", data_file.to_str().unwrap())
@@ -2155,13 +1911,14 @@ fn unix_scm_rights_windows_unsupported() {
     let src = r#"use core::file::File
 use core::net::UnixDatagram
 
-fn main(): Result<(), str> {
+fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+fn main(): () raise str {
     let mut f = File::open("C:/Windows/win.ini")
-    match UnixDatagram::bind("C:/Temp/lx-scm-windows.sock") {
-        Result::Err(e) => println("unsupported=" + e),
-        Result::Ok(_) => println("unexpected"),
-    }
-    Result::Ok(())
+    check(UnixDatagram::bind("C:/Temp/lx-scm-windows.sock") or { println("unsupported=" + e); None })
+
 }
 "#;
     let (out, err, code) = run_script("scm-win", src, &[]);

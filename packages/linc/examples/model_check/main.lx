@@ -144,38 +144,26 @@ fn check_syntax() {
 }
 
 fn check_file_roundtrip(path: str) {
-    match write_text(path, "第一行\nsecond") {
-        Result::Ok(_) => {},
-        Result::Err(e) => panic("write_text failed: " + e),
-    }
-    match read_text(path) {
-        Result::Ok(text) => assert(text == "第一行\nsecond"),
-        Result::Err(e) => panic("read_text failed: " + e),
-    }
-    let mut doc: Document = match Document::from_file(path) {
-        Result::Ok(d) => d,
-        Result::Err(e) => {
+    write_text(path, "第一行\nsecond") or { panic("write_text failed: " + e) }
+    {}
+    let text = read_text(path) or { panic("read_text failed: " + e) }
+    assert(text == "第一行\nsecond")
+    let mut doc: Document = Document::from_file(path) or { {
             let _ = panic("from_file failed: " + e)
             Document::new(path, "")
-        },
-    }
+        } }
     assert(doc.text() == "第一行\nsecond")
     assert(!doc.is_dirty())
     doc.set_caret(Position::new(1, 6))
     assert(doc.insert_text("!"))
     assert(doc.is_dirty())
-    match doc.save() {
-        Result::Ok(_) => {},
-        Result::Err(e) => panic("save failed: " + e),
-    }
+    doc.save() or { panic("save failed: " + e) }
+    {}
     assert(!doc.is_dirty())
-    let reloaded: Document = match Document::from_file(path) {
-        Result::Ok(saved) => saved,
-        Result::Err(e) => {
+    let reloaded: Document = Document::from_file(path) or { {
             let _ = panic("reload failed: " + e)
             Document::new(path, "")
-        },
-    }
+        } }
     assert(reloaded.text() == "第一行\nsecond!")
 }
 

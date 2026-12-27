@@ -72,18 +72,27 @@ fn main() {
     s.push(1)
     s.push(3)
     s.push(5)
-    match s.binary_search_by((x) => x.cmp(&3)) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(0 - i as i32),
+    let i_opt: i64? = s.binary_search_by((x) => x.cmp(&3)) or { let i = e; println(0 - i as i32); let none_i_75: i64? = None; none_i_75 }
+    match i_opt {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
-    match s.binary_search_by((x) => x.cmp(&4)) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(i),
+    let i_opt: i64? = s.binary_search_by((x) => x.cmp(&4)) or { let i = e; println(i); let none_i_77: i64? = None; none_i_77 }
+    match i_opt {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
     let empty: Vec<i32> = Vec::new()
-    match empty.binary_search_by((x) => x.cmp(&1)) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(0 - i as i32),
+    let i_opt: i64? = empty.binary_search_by((x) => x.cmp(&1)) or { let i = e; println(0 - i as i32); let none_i_80: i64? = None; none_i_80 }
+    match i_opt {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
 
     // 7) 按结构体字段二分：比较器里算 `p.x.cmp(&2)`
@@ -91,8 +100,11 @@ fn main() {
     bs.push(Pt { x: 1, y: 10 })
     bs.push(Pt { x: 2, y: 20 })
     bs.push(Pt { x: 3, y: 30 })
-    match bs.binary_search_by((p) => p.x.cmp(&2)) {
-        Result::Ok(i) => println(i),
-        Result::Err(i) => println(0 - i as i32),
+    let i_opt: i64? = bs.binary_search_by((p) => p.x.cmp(&2)) or { let i = e; println(0 - i as i32); let none_i_88: i64? = None; none_i_88 }
+    match i_opt {
+        Some(i) => {
+            println(i)
+        }
+        None => {}
     }
 }

@@ -3,27 +3,27 @@ use core::http2::get
 use core::http2::request
 use core::http2::close_all
 
-fn show(label: str, r: Result<core::http::HttpResponse, str>) {
+fn show(label: str, r: core::http::HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label} ok ${res.status}`),
-        Result::Err(e) => println(`${label} err ${e}`),
+        Some(res) => { println(`${label} ok ${res.status}`) }
+        None => {}
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     // 空连接池：close_all 关不掉任何连接
     println("close_all " + to_string(close_all()))
-    let r1 = get("ftp://example.com/").await
-    show("scheme", r1)
+    let r1_opt: core::http::HttpResponse? = get("ftp://example.com/").await or { println(`scheme err ${e}`); let nr1: core::http::HttpResponse? = None; nr1 }
+    show("scheme", r1_opt)
     let hs: Vec<(str, str)> = Vec::new()
     let empty: Vec<u8> = Vec::new()
-    let r2 = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 0).await
-    show("method", r2)
+    let r2_opt: core::http::HttpResponse? = request("BAD METHOD", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 0).await or { println(`method err ${e}`); let nr2: core::http::HttpResponse? = None; nr2 }
+    show("method", r2_opt)
     let mut bad: Vec<(str, str)> = Vec::new()
     bad.push(("Host", "example.com"))
-    let r3 = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false, 0).await
-    show("header", r3)
-    let r4 = request("GET", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 11).await
-    show("redirect", r4)
-    Result::Ok(())
+    let r3_opt: core::http::HttpResponse? = request("GET", "http://127.0.0.1:1/", &bad, "", &empty[..], false, 0).await or { println(`header err ${e}`); let nr3: core::http::HttpResponse? = None; nr3 }
+    show("header", r3_opt)
+    let r4_opt: core::http::HttpResponse? = request("GET", "http://127.0.0.1:1/", &hs, "", &empty[..], false, 11).await or { println(`redirect err ${e}`); let nr4: core::http::HttpResponse? = None; nr4 }
+    show("redirect", r4_opt)
+    ()
 }

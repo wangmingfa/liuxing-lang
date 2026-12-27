@@ -240,9 +240,10 @@ fn main() {
     let mut cfg = default_config()
     let mut cfg_note = ""
     if config_arg.len() > 0 {
-        match load_config_file(config_arg) {
-            Result::Ok(c) => { cfg = c },
-            Result::Err(e) => { cfg_note = "Config error: " + e },
+        let c_opt: Config? = load_config_file(config_arg) or { cfg_note = "Config error: " + e; None }
+        match c_opt {
+            Some(c) => { cfg = c }
+            None => {}
         }
     } else {
         let read = load_workspace_config(root)
@@ -291,25 +292,21 @@ fn main() {
     ed.refresh_tree()
     log("文件树刷新完成 tree=" + to_string(ed.workspace.tree.len() as i64))
     if path.len() > 0 {
-        match ed.open_file(path) {
-            Result::Ok(_) => {},
-            Result::Err(e) => {
+        ed.open_file(path) or { {
                 println("linc: 无法打开 " + path + ": " + e)
                 return
-            },
-        }
+            } }
+        {}
     } else {
         let _ = ed.open_text(demo_path(), demo_text())
     }
     let mut oi = 0usize
     while oi < open_extra.len() {
-        match ed.open_file(open_extra[oi]) {
-            Result::Ok(_) => {},
-            Result::Err(e) => {
+        ed.open_file(open_extra[oi]) or { {
                 println("linc: 无法打开 " + open_extra[oi] + ": " + e)
                 return
-            },
-        }
+            } }
+        {}
         oi = oi + 1
     }
     if cfg_note.len() > 0 {
@@ -530,10 +527,8 @@ fn main() {
         let png = encode_with_progress(&bmp, log_png_progress)
         png_bytes = png.len()
         let _ = log_stderr("linc: PNG 编码完成，写入 " + out_path + "…")
-        match write_bytes(out_path, &png[..]) {
-            Result::Ok(_) => println("snapshot=" + out_path),
-            Result::Err(e) => println("snapshot_error=" + e),
-        }
+        write_bytes(out_path, &png[..]) or { println("snapshot_error=" + e) }
+        println("snapshot=" + out_path)
     }
 
     println("linc=" + @lib::version())

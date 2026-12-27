@@ -7,61 +7,66 @@ use core::json::number_i64;
 use core::json::number_f64;
 
 fn parse_result(s: str): str {
-    let r: Result<core::json::Json, core::json::JsonError> = parse(s)
-    match r {
-        Result::Ok(v) => "OK " + stringify(&v),
-        Result::Err(e) => "ERR " + to_string(e.offset) + " " + e.msg,
-    }
+    let v = parse(s) or { return "ERR " + to_string(e.offset) + " " + e.msg }
+    return "OK " + stringify(&v)
 }
 
 fn main() {
     // 1. 基本类型、空白、对象键顺序、数字原文保留
-    let doc = parse(" { \"a\" : [ 1 , -2.50e+2 , true , false , null ] , \"b\" : {} , \"c\" : [] , \"d\" : \"hi\" } ")
-    match doc {
-        Result::Ok(v) => println(stringify(&v)),
-        Result::Err(e) => println(e.describe()),
+    let v_opt: core::json::Json? = parse(" { \"a\" : [ 1 , -2.50e+2 , true , false , null ] , \"b\" : {} , \"c\" : [] , \"d\" : \"hi\" } ") or { println(e.describe()); let none_v_16: core::json::Json? = None; none_v_16 }
+    match v_opt {
+        Some(v) => {
+            println(stringify(&v))
+        }
+        None => {}
     }
     // 2. 数字精度：超长整数/小数原样往返，as_i64 越界为 None
-    let big = parse("123456789012345678901234567890.123456789")
-    match big {
-        Result::Ok(v) => {
+    let v_opt: core::json::Json? = parse("123456789012345678901234567890.123456789") or { println(e.describe()); let none_v_19: core::json::Json? = None; none_v_19 }
+    match v_opt {
+        Some(v) => {
             println(stringify(&v))
             println(v.as_i64().is_none())
-            println(v.as_f64().unwrap_or(0.0) > 0.0)
-        },
-        Result::Err(e) => println(e.describe()),
+            println((v.as_f64() or 0.0) > 0.0)
+        }
+        None => {}
     }
-    let n = parse("-9223372036854775808")
-    match n {
-        Result::Ok(v) => println(v.as_i64().unwrap_or(1)),
-        Result::Err(e) => println(e.describe()),
+    let v_opt: core::json::Json? = parse("-9223372036854775808") or { println(e.describe()); let none_v_28: core::json::Json? = None; none_v_28 }
+    match v_opt {
+        Some(v) => {
+            println((v.as_i64() or 1))
+        }
+        None => {}
     }
     // 3. 转义与代理对
-    let esc = parse("\"a\\n\\t\\\"\\\\\\u4e2d\\uD83D\\uDE00\"")
-    match esc {
-        Result::Ok(v) => {
+    let v_opt: core::json::Json? = parse("\"a\\n\\t\\\"\\\\\\u4e2d\\uD83D\\uDE00\"") or { println(e.describe()); let none_v_28: core::json::Json? = None; none_v_28 }
+    match v_opt {
+        Some(v) => {
             match v {
                 Json::Str(s) => println(s),
                 _ => println("not-str"),
             }
             println(stringify(&v))
-        },
-        Result::Err(e) => println(e.describe()),
+        }
+        None => {}
     }
-    let slash = parse("\"a\\/b\"")
-    match slash {
-        Result::Ok(v) => println(stringify(&v)),
-        Result::Err(e) => println(e.describe()),
+    let v_opt: core::json::Json? = parse("\"a\\/b\"") or { println(e.describe()); let none_v_42: core::json::Json? = None; none_v_42 }
+    match v_opt {
+        Some(v) => {
+            println(stringify(&v))
+        }
+        None => {}
     }
-    let empty_str = parse("\"\"")
-    match empty_str {
-        Result::Ok(v) => println(stringify(&v)),
-        Result::Err(e) => println(e.describe()),
+    let v_opt: core::json::Json? = parse("\"\"") or { println(e.describe()); let none_v_44: core::json::Json? = None; none_v_44 }
+    match v_opt {
+        Some(v) => {
+            println(stringify(&v))
+        }
+        None => {}
     }
     // 4. 对象 get（重复键取最后）、is_null、手工构造与序列化转义
-    let obj = parse("{\"k\":1,\"k\":2,\"z\":null}")
-    match obj {
-        Result::Ok(v) => {
+    let v_opt: core::json::Json? = parse("{\"k\":1,\"k\":2,\"z\":null}") or { println(e.describe()); let none_v_41: core::json::Json? = None; none_v_41 }
+    match v_opt {
+        Some(v) => {
             match v.get("k") {
                 Some(x) => println(stringify(x)),
                 None => println("missing"),
@@ -75,8 +80,8 @@ fn main() {
                 None => println("none"),
             }
             println(stringify(&v))
-        },
-        Result::Err(e) => println(e.describe()),
+        }
+        None => {}
     }
     let mut pairs: Vec<(str, Json)> = Vec::new()
     pairs.push(("s", Json::Str("a\tb\nc\u{1}\"\\")))
@@ -107,11 +112,11 @@ fn main() {
     // 7. 读取辅助：at / len / as_bool / as_str
     let arr: Json = [true, "hi", { "k": 1 }, []]
     match arr.at(0) {
-        Some(v) => println(v.as_bool().unwrap_or(false)),
+        Some(v) => println((v.as_bool() or false)),
         None => println("missing"),
     }
     match arr.at(1) {
-        Some(v) => println(v.as_str().unwrap_or("")),
+        Some(v) => println((v.as_str() or "")),
         None => println("missing"),
     }
     match arr.at(99) {
@@ -120,7 +125,7 @@ fn main() {
     }
     match arr.at(2) {
         Some(v) => match v.get("k") {
-            Some(n) => println(n.as_i64().unwrap_or(0)),
+            Some(n) => println((n.as_i64() or 0)),
             None => println("missing"),
         },
         None => println("missing"),
@@ -131,18 +136,18 @@ fn main() {
     }
     println(arr.as_bool().is_none())
     let record: Json = { "name": "lx", "flag": true, "n": 3 }
-    println(record.len().unwrap_or(0))
+    println((record.len() or 0))
     println(record.as_bool().is_none())
     match record.as_str() {
         Some(s) => println(s),
         None => println("none"),
     }
     match record.get("name") {
-        Some(v) => println(v.as_str().unwrap_or("")),
+        Some(v) => println((v.as_str() or "")),
         None => println("missing"),
     }
     match record.get("flag") {
-        Some(v) => println(v.as_bool().unwrap_or(false)),
+        Some(v) => println((v.as_bool() or false)),
         None => println("missing"),
     }
 

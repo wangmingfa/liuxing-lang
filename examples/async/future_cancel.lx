@@ -12,11 +12,8 @@ async fn raceLoser(): i64 {
 }
 
 async fn timeoutLoser(): i64 {
-    let r = with_timeout(deadline_in(20), sleep(400)).await
-    let expired = match r {
-        Result::Ok(_) => false,
-        Result::Err(_) => true,
-    }
+    let to_opt: ()? = with_timeout(deadline_in(20), sleep(400)).await or { let _ = e; let n: ()? = None; n }
+    let expired = match to_opt { Some(_) => false, None => true }
     let n = pending_timers()
     if expired { n } else { n + 1000 }   // 真超时 = 取消内层 → 0
 }
@@ -34,11 +31,8 @@ async fn timed(ms: i64, val: i64): i64 {
 }
 
 async fn nestedTimeout(): i64 {
-    let r = with_timeout(deadline_in(20), timed(400, 7)).await
-    let expired = match r {
-        Result::Ok(_) => false,
-        Result::Err(_) => true,
-    }
+    let to_opt: i64? = with_timeout(deadline_in(20), timed(400, 7)).await or { let _ = e; let n: i64? = None; n }
+    let expired = match to_opt { Some(_) => false, None => true }
     let n = pending_timers()
     if expired { n } else { n + 1000 }
 }

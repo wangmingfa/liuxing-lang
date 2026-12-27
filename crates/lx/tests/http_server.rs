@@ -232,151 +232,149 @@ fn logReq(req: &HttpServerRequest) {{
     println(line)
 }}
 
-async fn runFirst(conn: &mut HttpServerConn): Result<(), str> {{
+async fn runFirst(conn: &mut HttpServerConn): () raise str {{
     let rr1 = conn.recv_request().await
-    let rv1 = rr1?
+    let rv1 = rr1
     let req1: HttpServerRequest = match rv1 {{
         Some(x1) => x1,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req1)
     let resp1 = buildResponse(&req1)
     let sr1 = conn.send_response(&resp1).await
-    sr1?
+    sr1
 
     let rr2 = conn.recv_request().await
-    let rv2 = rr2?
+    let rv2 = rr2
     let req2: HttpServerRequest = match rv2 {{
         Some(x2) => x2,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req2)
     let resp2 = buildResponse(&req2)
     let sr2 = conn.send_response(&resp2).await
-    sr2?
+    sr2
 
     let rr3 = conn.recv_request().await
-    let rv3 = rr3?
+    let rv3 = rr3
     let req3: HttpServerRequest = match rv3 {{
         Some(x3) => x3,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req3)
     let resp3 = buildResponse(&req3)
     let sr3 = conn.send_response(&resp3).await
-    sr3?
+    sr3
 
     let rr4 = conn.recv_request().await
-    let rv4 = rr4?
+    let rv4 = rr4
     let req4: HttpServerRequest = match rv4 {{
         Some(x4) => x4,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req4)
     let resp4 = buildResponse(&req4)
     let sr4 = conn.send_response(&resp4).await
-    sr4?
+    sr4
 
     let rr5 = conn.recv_request().await
-    let rv5 = rr5?
+    let rv5 = rr5
     let req5: HttpServerRequest = match rv5 {{
         Some(x5) => x5,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req5)
     let resp5 = buildResponse(&req5)
     let sr5 = conn.send_response(&resp5).await
-    sr5?
+    sr5
 
     let rr6 = conn.recv_request().await
-    let rv6 = rr6?
+    let rv6 = rr6
     let req6: HttpServerRequest = match rv6 {{
         Some(x6) => x6,
         None => {{
             println("unexpected-none")
-            return Result::Ok(())
+            return ()
         }},
     }}
     logReq(&req6)
     let resp6 = buildResponse(&req6)
     let sr6 = conn.send_response(&resp6).await
-    sr6?
+    sr6
 
-    let rr7 = conn.recv_request().await
-    let rv7 = rr7?
-    match rv7 {{
+    let x7_o = conn.recv_request().await
+    match x7_o {{
         Some(x7) => println("unexpected-after-close"),
         None => println("recv-none"),
     }}
     let qr = conn.quiesce().await
-    qr?
+    qr
     let cr = conn.close()
-    cr?
-    Result::Ok(())
+    cr
+
 }}
 
-async fn runHttp10(conn: &mut HttpServerConn): Result<(), str> {{
+async fn runHttp10(conn: &mut HttpServerConn): () raise str {{
     let rr = conn.recv_request().await
-    let rv = rr?
+    let rv = rr
     let req: HttpServerRequest = match rv {{
         Some(x) => x,
         None => {{
             println("unexpected-http10")
-            return Result::Ok(())
+            return ()
         }},
     }}
     println("http10 " + req.method + " " + req.target + " keep=" + to_string(req.keep_alive()))
     let resp = HttpServerResponse::text(200, "ten")
     let sr = conn.send_response(&resp).await
-    sr?
-    let rr2 = conn.recv_request().await
-    let rv2 = rr2?
-    match rv2 {{
+    sr
+    let x2_o = conn.recv_request().await
+    match x2_o {{
         Some(x2) => println("unexpected-http10-after-close"),
         None => println("http10-none"),
     }}
     let qr = conn.quiesce().await
-    qr?
+    qr
     let cr = conn.close()
-    cr?
-    Result::Ok(())
+    cr
+
 }}
 
-async fn serve(): Result<(), str> {{
+async fn serve(): () raise str {{
     let br = HttpListener::bind("127.0.0.1", {port}).await
-    let mut listener = br?
+    let mut listener = br
     defer listener.close()
     let ar1 = listener.accept().await
-    let mut c1 = ar1?
+    let mut c1 = ar1
     defer c1.close()
     let h1 = runFirst(&mut c1).await
-    h1?
+    h1
     let ar2 = listener.accept().await
-    let mut c2 = ar2?
+    let mut c2 = ar2
     defer c2.close()
     let h2 = runHttp10(&mut c2).await
-    h2?
+    h2
     let cr = listener.close()
-    cr?
-    Result::Ok(())
+    cr
+
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let r = serve().await
     r
 }}
@@ -469,43 +467,42 @@ fn http_server_protocol_errors() {
         r#"use core::http_server::HttpListener
 use core::http_server::HttpServerConn
 
-async fn handleErr(listener: &mut HttpListener): Result<(), str> {{
+async fn handleErr(listener: &mut HttpListener): () raise str {{
     let ar = listener.accept().await
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
-    let rr = conn.recv_request().await
-    match rr {{
-        Result::Ok(Some(req)) => println("ok " + req.target),
-        Result::Ok(None) => println("eof"),
-        Result::Err(e) => println("err " + e),
+    let rv: core::http_server::HttpServerRequest? = conn.recv_request().await or {{ println("err " + e); let n: core::http_server::HttpServerRequest? = None; n }}
+    match rv {{
+        Some(req) => println("ok " + req.target),
+        None => println("eof"),
     }}
     let qr = conn.quiesce().await
-    qr?
+    qr
     let cr = conn.close()
-    cr?
-    Result::Ok(())
+    cr
+
 }}
 
-async fn serve(): Result<(), str> {{
+async fn serve(): () raise str {{
     let br = HttpListener::bind("127.0.0.1", {port}).await
-    let mut listener = br?
+    let mut listener = br
     defer listener.close()
     let h1 = handleErr(&mut listener).await
-    h1?
+    h1
     let h2 = handleErr(&mut listener).await
-    h2?
+    h2
     let h3 = handleErr(&mut listener).await
-    h3?
+    h3
     let h4 = handleErr(&mut listener).await
-    h4?
+    h4
     let h5 = handleErr(&mut listener).await
-    h5?
+    h5
     let cr = listener.close()
-    cr?
-    Result::Ok(())
+    cr
+
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let r = serve().await
     r
 }}
@@ -581,114 +578,111 @@ use core::net::TlsClientAuth
 use core::net::TlsClientConfig
 use core::net::TlsServerConfig
 
-fn clientGet(port: i32): Result<i64, str> {{
+fn clientGet(port: i32): i64 raise str {{
     let url = "https://localhost:" + to_string(port as i64) + "/secure?q=1"
     let r = get(url)
-    let resp = r?
+    let resp = r
     println("client status " + to_string(resp.status))
     println("client body " + resp.text())
-    Result::Ok(resp.body.len() as i64)
+    resp.body.len() as i64
 }}
 
-fn startGet(port: i32): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientGet(port) }}
+fn startGet(port: i32): JoinHandle<i64> {{
+    spawn_thread {{ clientGet(port) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn clientMtls(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
-    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+fn clientMtls(port: i32, cert_file: str, key_file: str): i64 raise str {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)
     let cr = TcpStream::connect_tls_with("localhost", port, &ccfg)
-    let mut c = cr?
+    let mut c = cr
     defer c.close()
     let req = "GET /mtls HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".to_bytes()
-    c.send(&req[..])?
-    let got = c.recv(4096)?
+    c.send(&req[..])
+    let got = c.recv(4096)
     let txt = core::http::bytes_to_str(&got[..])
     println("mtls client saw " + to_string(txt.contains("mutual ok")))
-    Result::Ok(got.len() as i64)
+    got.len() as i64
 }}
 
-fn startMtls(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientMtls(port, cert_file, key_file) }}
+fn startMtls(port: i32, cert_file: str, key_file: str): JoinHandle<i64> {{
+    spawn_thread {{ clientMtls(port, cert_file, key_file) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn serve(): Result<(), str> {{
+async fn serve(): () raise str {{
     // 第一段：非 mTLS，core::http 同步客户端 GET 走 HTTPS
-    let mut cfg1 = TlsServerConfig::new("{cert}", "{key}")?
+    let mut cfg1 = TlsServerConfig::new("{cert}", "{key}")
     let mut protos: Vec<str> = Vec::new()
     protos.push("http/1.1")
-    cfg1.set_alpn(protos)?
+    cfg1.set_alpn(protos)
     let br1 = HttpsListener::bind(&cfg1, "127.0.0.1", {port}).await
-    let mut l1 = br1?
+    let mut l1 = br1
     defer l1.close()
     let t1 = startGet({port})
     let ar1 = l1.accept().await
-    let mut c1 = ar1?
+    let mut c1 = ar1
     defer c1.close()
     let rr1 = c1.recv_request().await
-    let rv1 = rr1?
+    let rv1 = rr1
     let req1: HttpServerRequest = match rv1 {{
         Some(x1) => x1,
         None => {{
             println("unexpected-get")
-            return Result::Ok(())
+            return ()
         }},
     }}
     println("https req " + req1.method + " " + req1.path + "?" + req1.query + " alpn='" + c1.tls_alpn_selected() + "'")
     let resp1 = HttpServerResponse::text(200, "secure ok")
     let sr1 = c1.send_response(&resp1).await
-    sr1?
+    sr1
     let qr1 = c1.quiesce().await
-    qr1?
+    qr1
     let cr1 = c1.close()
-    cr1?
+    cr1
     let tr1 = t1.await
-    let n1 = tr1?
+    let n1 = tr1
     println("client bytes " + to_string(n1))
     let lclose = l1.close()
-    lclose?
+    lclose
 
     // 第二段：mTLS（服务端要求客户端证书），查询对端证书主题
     let port2 = {port2}
-    let mut cfg2 = TlsServerConfig::new("{cert}", "{key}")?
-    cfg2.set_client_auth(TlsClientAuth::Required, "{ca}")?
+    let mut cfg2 = TlsServerConfig::new("{cert}", "{key}")
+    cfg2.set_client_auth(TlsClientAuth::Required, "{ca}")
     let br2 = HttpsListener::bind(&cfg2, "127.0.0.1", port2).await
-    let mut l2 = br2?
+    let mut l2 = br2
     defer l2.close()
     let t2 = startMtls(port2, "{cert}", "{key}")
     let ar2 = l2.accept().await
-    let mut c2 = ar2?
+    let mut c2 = ar2
     defer c2.close()
     let rr2 = c2.recv_request().await
-    let rv2 = rr2?
+    let rv2 = rr2
     let req2: HttpServerRequest = match rv2 {{
         Some(x2) => x2,
         None => {{
             println("unexpected-mtls")
-            return Result::Ok(())
+            return ()
         }},
     }}
     println("mtls req " + req2.method + " " + req2.target)
-    let sub = c2.tls_peer_subject()
-    match sub {{
-        Result::Ok(sv) => println("peer subject " + sv),
-        Result::Err(se) => println("peer err " + se),
-    }}
+    let sv = c2.tls_peer_subject() or {{ println("peer err " + e); "" }}
+    if sv != "" {{ println("peer subject " + sv) }}
     let resp2 = HttpServerResponse::text(200, "mutual ok")
     let sr2 = c2.send_response(&resp2).await
-    sr2?
+    sr2
     let qr2 = c2.quiesce().await
-    qr2?
+    qr2
     let cr2 = c2.close()
-    cr2?
+    cr2
     let tr2 = t2.await
-    let n2 = tr2?
+    let n2 = tr2
     println("mtls client bytes " + to_string(n2))
     let lc2 = l2.close()
-    lc2?
-    Result::Ok(())
+    lc2
+
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let r = serve().await
     r
 }}
@@ -725,42 +719,34 @@ fn https_listener_rejects_non_http1_alpn() {
 use core::http_server::HttpsListener
 use core::net::TlsServerConfig
 
-async fn main(): Result<(), str> {
-    let c1 = TlsServerConfig::new("dummy.pem", "dummy.key")?
+fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+async fn main(): () raise str {
+    let c1 = TlsServerConfig::new("dummy.pem", "dummy.key")
     let mut cfg1 = c1
     let mut ps1: Vec<str> = Vec::new()
     ps1.push("h2")
-    cfg1.set_alpn(ps1)?
-    let br1 = HttpsListener::bind(&cfg1, "127.0.0.1", 0).await
-    match br1 {
-        Result::Ok(_) => println("bound?"),
-        Result::Err(e1) => println("bind1 " + e1),
-    }
-    let c2 = TlsServerConfig::new("dummy.pem", "dummy.key")?
+    cfg1.set_alpn(ps1)
+    let b1: HttpsListener? = HttpsListener::bind(&cfg1, "127.0.0.1", 0).await or { println("bind1 " + e); let n: HttpsListener? = None; n }
+    report("bound", b1)
+    let c2 = TlsServerConfig::new("dummy.pem", "dummy.key")
     let mut cfg2 = c2
     let mut ps2: Vec<str> = Vec::new()
     ps2.push("http/1.1")
     ps2.push("h2")
-    cfg2.set_alpn(ps2)?
-    let br2 = HttpsListener::bind(&cfg2, "127.0.0.1", 0).await
-    match br2 {
-        Result::Ok(_) => println("bound?"),
-        Result::Err(e2) => println("bind2 " + e2),
-    }
-    let c3 = TlsServerConfig::new("dummy.pem", "dummy.key")?
+    cfg2.set_alpn(ps2)
+    let b2: HttpsListener? = HttpsListener::bind(&cfg2, "127.0.0.1", 0).await or { println("bind2 " + e); let n: HttpsListener? = None; n }
+    report("bound", b2)
+    let c3 = TlsServerConfig::new("dummy.pem", "dummy.key")
     let mut cfg3 = c3
     let mut ps3: Vec<str> = Vec::new()
     ps3.push("")
-    match cfg3.set_alpn(ps3) {
-        Result::Ok(_) => println("cfg3 ok?"),
-        Result::Err(e3) => println("cfg3 " + e3),
-    }
-    let br4 = HttpListener::bind("127.0.0.1", -1).await
-    match br4 {
-        Result::Ok(_) => println("http bound?"),
-        Result::Err(e4) => println("http bind " + e4),
-    }
-    Result::Ok(())
+    report("cfg3 ok", cfg3.set_alpn(ps3) or { println("cfg3 " + e); None })
+    let b3: HttpListener? = HttpListener::bind("127.0.0.1", -1).await or { println("http bind " + e); let n: HttpListener? = None; n }
+    report("http bound", b3)
+
 }
 "#;
     let dir = std::env::temp_dir().join(format!("lx-https-alpn-{}", std::process::id()));

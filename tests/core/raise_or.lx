@@ -1,4 +1,4 @@
-// `or` 消费 raise 效应、绑定 `e`、嵌套与 `T?` 提升回归（错误路径设计稿 v2 §4.4）。
+// `or` 消费 raise 效应、绑定 `e`、嵌套与 `T` 提升回归（错误路径设计稿 v2 §4.4）。
 fn get(ok: bool): i32 raise str {
     if ok { 5 } else { raise "no" }
 }

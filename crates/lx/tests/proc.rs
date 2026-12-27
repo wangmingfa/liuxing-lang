@@ -53,9 +53,10 @@ fn spawn_wait_and_exit_code() {
         "spawn_wait.lx",
         r#"fn main() {
     let h = spawn_process_or_panic("sh", vec_of("-c", "exit 42"), false)
-    match proc_wait(h) {
-        Result::Ok(c) => println(c),
-        Result::Err(m) => println(m),
+    let r: i32? = proc_wait(h) or { println(e); let n: i32? = None; n }
+    match r {
+        Some(c) => println(c),
+        None => {},
     }
 }
 "#,
@@ -71,9 +72,10 @@ fn captures_stdout() {
         "capture.lx",
         r#"fn main() {
     let h = spawn_process_or_panic("sh", vec_of("-c", "echo hello lx"), true)
-    match proc_output(h) {
-        Result::Ok(o) => println(o.len()),
-        Result::Err(m) => println(m),
+    let r: Vec<u8>? = proc_output(h) or { println(e); let n: Vec<u8>? = None; n }
+    match r {
+        Some(o) => println(o.len()),
+        None => {},
     }
 }
 "#,
@@ -90,9 +92,10 @@ fn exec_failure_reports_127() {
         "missing.lx",
         r#"fn main() {
     let h = spawn_process_or_panic("no_such_cmd_xyz", vec_of(), false)
-    match proc_wait(h) {
-        Result::Ok(c) => println(c),
-        Result::Err(m) => println(m),
+    let r: i32? = proc_wait(h) or { println(e); let n: i32? = None; n }
+    match r {
+        Some(c) => println(c),
+        None => {},
     }
 }
 "#,
@@ -107,14 +110,10 @@ fn spawn_process_result_form() {
     // Result 形态（io.lx 风格：臂体是调用，不绑裸名）
     let p = write(
         "result_form.lx",
-        r#"fn main() {
-    match spawn_process("sh", vec_of("-c", "exit 7"), false) {
-        Result::Ok(h) => match proc_wait(h) {
-            Result::Ok(c) => println(c),
-            Result::Err(m) => println(m),
-        },
-        Result::Err(m) => println(m),
-    }
+        r#"fn main(): () raise str {
+    let h = spawn_process("sh", vec_of("-c", "exit 7"), false)
+    let c = proc_wait(h)
+    println(c)
 }
 "#,
     );
@@ -128,12 +127,13 @@ fn kill_and_scope_exit_reap() {
     // kill 后再丢弃句柄：drop glue 的 close 对已 kill 的进程再回收一次
     let p = write(
         "kill.lx",
-        r#"fn main() {
+        r#"fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+fn main() {
     let h = spawn_process_or_panic("sleep", vec_of("30"), false)
-    match proc_kill(h) {
-        Result::Ok(_) => println("killed"),
-        Result::Err(m) => println(m),
-    }
+    report("killed", proc_kill(h) or { println(e); None })
 }
 "#,
     );
@@ -163,12 +163,13 @@ fn scope_exit_kills_unwaited() {
 fn double_wait_reports_error() {
     let p = write(
         "double.lx",
-        r#"fn main() {
+        r#"fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+fn main() {
     let h = spawn_process_or_panic("sh", vec_of("-c", "true"), false)
-    match proc_wait(h) {
-        Result::Ok(_) => println("first"),
-        Result::Err(m) => println(m),
-    }
+    report("first", proc_wait(h) or { println(e); None })
 }
 "#,
     );

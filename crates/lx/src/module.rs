@@ -391,7 +391,6 @@ pub const CORE_FILES: &[(&str, &str)] = &[
     ("encoding", include_str!("../../../core/encoding.lx")),
     ("path", include_str!("../../../core/path.lx")),
     ("option", include_str!("../../../core/option.lx")),
-    ("result", include_str!("../../../core/result.lx")),
     ("vec", include_str!("../../../core/vec.lx")),
     ("char", include_str!("../../../core/char.lx")),
     ("map", include_str!("../../../core/map.lx")),
@@ -446,8 +445,8 @@ const CORE_ROOT: &str = "core";
 /// 漏拼不会红，只会静默少查。所以这里只放闭包内的模块，越界由 `docmd` 的兜底重查接住；
 /// `tests/doc_core_subset.rs` 会扫 core 源码里的 `core::x::` 引用，断言基础层闭包不变。
 pub const CORE_BASE: &[&str] = &[
-    "str", "vec", "ord", "char", "map", "set", "ffi", "file", "bench", "option", "result",
-    "encoding", "path", "fmt", "xml",
+    "str", "vec", "ord", "char", "map", "set", "ffi", "file", "bench", "option", "encoding",
+    "path", "fmt", "xml",
 ];
 
 /// 序列化层：只有 `json` 章节的示例用到（`core/json.lx` 1974 行，占全量 32%）。

@@ -11,12 +11,12 @@ use core::http_async::get;
 use core::http_async::post;
 use core::http_async::request;
 
-fn serve(mut l: core::net::TcpListener): Result<i64, str> {
+fn serve(mut l: core::net::TcpListener): i64 raise str {
     defer l.close()
     let mut i: i64 = 0
     while i < 4 {
         let a = l.accept()
-        let mut c = a?
+        let mut c = a
         let _ = c.recv(4096)
         let st = c.set_timeout(50)
         let _ = st
@@ -31,49 +31,47 @@ fn serve(mut l: core::net::TcpListener): Result<i64, str> {
         }
         let bytes = resp.to_bytes()
         let sr = c.send(&bytes[..])
-        sr?
+        sr
         let cl = c.close()
-        cl?
+        cl
         i = i + 1
     }
     let cl = l.close()
-    cl?
-    Result::Ok(1)
+    cl
+    1
 }
 
-fn startServer(l: core::net::TcpListener): JoinHandle<Result<i64, str>> {
-    spawn_thread { serve(l) }
+fn startServer(l: core::net::TcpListener): JoinHandle<i64> {
+    spawn_thread { serve(l) or { let _ = e; -1i64 } }
 }
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => {
-            println(`${label}: ${res.status} ${res.header("x-test").unwrap_or("none")} ${res.text()}`)
-        },
-        Result::Err(e) => println(`${label}: ERR ${e}`),
+        Some(res) => { println(`${label}: ${res.status} ${(res.header("x-test") or "none")} ${res.text()}`) }
+        None => {}
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let b = core::net::TcpListener::bind("127.0.0.1", 0)
-    let listener = b?
+    let listener = b
     let lp = listener.local_port()
-    let port = lp?
+    let port = lp
     let h = startServer(listener)
     let base = `http://127.0.0.1:${port}`
 
-    let r1 = get(base + "/hello").await
-    show("hello", r1)
-    let r2 = post(base + "/echo", "text/plain", "abc").await
-    show("post", r2)
+    let r1_opt: HttpResponse? = get(base + "/hello").await or { println(`hello: ERR ${e}`); let nr1: HttpResponse? = None; nr1 }
+    show("hello", r1_opt)
+    let r2_opt: HttpResponse? = post(base + "/echo", "text/plain", "abc").await or { println(`post: ERR ${e}`); let nr2: HttpResponse? = None; nr2 }
+    show("post", r2_opt)
     let hs: Vec<(str, str)> = Vec::new()
     let empty: Vec<u8> = Vec::new()
-    let r3 = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await
-    show("redirect", r3)
-    let r4 = get("https://").await
-    show("https", r4)
+    let r3_opt: HttpResponse? = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await or { println(`redirect: ERR ${e}`); let nr3: HttpResponse? = None; nr3 }
+    show("redirect", r3_opt)
+    let r4_opt: HttpResponse? = get("https://").await or { println(`https: ERR ${e}`); let nr4: HttpResponse? = None; nr4 }
+    show("https", r4_opt)
 
     let res = h.await
-    let _ = res?
-    Result::Ok(())
+    let _ = res
+    ()
 }

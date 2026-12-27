@@ -213,24 +213,30 @@ use core::http::post;
 use core::http::HttpRequest;
 use core::http::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {{
+fn show(label: str, r: HttpResponse?) {{
     match r {{
-        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+        Some(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        None => {{}},
     }}
 }}
 
 fn main() {{
     println("initial " + to_string(close_all()))
-    show("hello", get("{base}/hello"))
-    show("chunked", get("{base}/chunked"))
-    show("post", post("{base}/echo", "text/plain", "abc"))
-    show("chunked_t", get("{base}/chunked-t"))
+    let rr: HttpResponse? = get("{base}/hello") or {{ println("hello ERR " + e); let n: HttpResponse? = None; n }}
+    show("hello", rr)
+    let rr: HttpResponse? = get("{base}/chunked") or {{ println("chunked ERR " + e); let n: HttpResponse? = None; n }}
+    show("chunked", rr)
+    let rr: HttpResponse? = post("{base}/echo", "text/plain", "abc") or {{ println("post ERR " + e); let n: HttpResponse? = None; n }}
+    show("post", rr)
+    let rr: HttpResponse? = get("{base}/chunked-t") or {{ println("chunked_t ERR " + e); let n: HttpResponse? = None; n }}
+    show("chunked_t", rr)
     let mut hreq = HttpRequest::new("HEAD", "{base}/head")
-    show("head", hreq.send())
+    let rr: HttpResponse? = hreq.send() or {{ println("head ERR " + e); let n: HttpResponse? = None; n }}
+    show("head", rr)
     println("pooled " + to_string(close_all()))
     println("pooled2 " + to_string(close_all()))
-    show("stat", get("{base}/stat"))
+    let rr: HttpResponse? = get("{base}/stat") or {{ println("stat ERR " + e); let n: HttpResponse? = None; n }}
+    show("stat", rr)
     println("after_stat " + to_string(close_all()))
 }}
 "#
@@ -267,22 +273,27 @@ fn sync_http_non_reusable_responses_are_not_pooled() {
 use core::http::get;
 use core::http::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {{
+fn show(label: str, r: HttpResponse?) {{
     match r {{
-        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+        Some(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        None => {{}},
     }}
 }}
 
 fn main() {{
-    show("close", get("{base}/close"))
-    show("after_close", get("{base}/hello"))
+    let rr: HttpResponse? = get("{base}/close") or {{ println("close ERR " + e); let n: HttpResponse? = None; n }}
+    show("close", rr)
+    let rr: HttpResponse? = get("{base}/hello") or {{ println("after_close ERR " + e); let n: HttpResponse? = None; n }}
+    show("after_close", rr)
     println("mid " + to_string(close_all()))
-    show("eof", get("{base}/eof"))
+    let rr: HttpResponse? = get("{base}/eof") or {{ println("eof ERR " + e); let n: HttpResponse? = None; n }}
+    show("eof", rr)
     println("eof_pool " + to_string(close_all()))
-    show("http10", get("{base}/http10"))
+    let rr: HttpResponse? = get("{base}/http10") or {{ println("http10 ERR " + e); let n: HttpResponse? = None; n }}
+    show("http10", rr)
     println("http10_pool " + to_string(close_all()))
-    show("stat", get("{base}/stat"))
+    let rr: HttpResponse? = get("{base}/stat") or {{ println("stat ERR " + e); let n: HttpResponse? = None; n }}
+    show("stat", rr)
     println("after_stat " + to_string(close_all()))
 }}
 "#
@@ -317,18 +328,21 @@ fn sync_http_retries_stale_pooled_connection() {
 use core::http::get;
 use core::http::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {{
+fn show(label: str, r: HttpResponse?) {{
     match r {{
-        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+        Some(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        None => {{}},
     }}
 }}
 
 fn main() {{
-    show("stale", get("{base}/stale"))
-    show("after", get("{base}/hello"))
+    let rr: HttpResponse? = get("{base}/stale") or {{ println("stale ERR " + e); let n: HttpResponse? = None; n }}
+    show("stale", rr)
+    let rr: HttpResponse? = get("{base}/hello") or {{ println("after ERR " + e); let n: HttpResponse? = None; n }}
+    show("after", rr)
     println("pooled " + to_string(close_all()))
-    show("stat", get("{base}/stat"))
+    let rr: HttpResponse? = get("{base}/stat") or {{ println("stat ERR " + e); let n: HttpResponse? = None; n }}
+    show("stat", rr)
 }}
 "#
     );
@@ -360,9 +374,10 @@ use core::http::get;
 use core::http::close_all;
 
 fn get_show(label: str, url: str) {{
-    match get(url) {{
-        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+    let rr: HttpResponse? = get(url) or {{ println("label ERR " + e); let n: HttpResponse? = None; n }}
+    match rr {{
+        Some(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        None => {{}},
     }}
 }}
 
@@ -405,33 +420,33 @@ use core::http_async::get;
 use core::http_async::post;
 use core::http_async::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label} ${res.status} ${res.text()}`),
-        Result::Err(e) => println(`${label} ERR ${e}`),
+        Some(res) => println(`${label} ${res.status} ${res.text()}`),
+        None => {},
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let base = "http://127.0.0.1:" + args()[0]
     println("initial " + to_string(close_all()))
-    let r1 = get(base + "/hello").await
+    let r1: HttpResponse? = get(base + "/hello").await or { println(`hello ERR ${e}`); let n: HttpResponse? = None; n }
     show("hello", r1)
-    let r2 = get(base + "/chunked").await
+    let r2: HttpResponse? = get(base + "/chunked").await or { println(`chunked ERR ${e}`); let n: HttpResponse? = None; n }
     show("chunked", r2)
-    let r3 = post(base + "/echo", "text/plain", "abc").await
+    let r3: HttpResponse? = post(base + "/echo", "text/plain", "abc").await or { println(`post ERR ${e}`); let n: HttpResponse? = None; n }
     show("post", r3)
     println("pooled " + to_string(close_all()))
-    let r4 = get(base + "/chunked-t").await
+    let r4: HttpResponse? = get(base + "/chunked-t").await or { println(`chunked_t ERR ${e}`); let n: HttpResponse? = None; n }
     show("chunked_t", r4)
-    let r5 = get(base + "/stale").await
+    let r5: HttpResponse? = get(base + "/stale").await or { println(`stale ERR ${e}`); let n: HttpResponse? = None; n }
     show("stale", r5)
-    let r6 = get(base + "/hello").await
+    let r6: HttpResponse? = get(base + "/hello").await or { println(`after ERR ${e}`); let n: HttpResponse? = None; n }
     show("after", r6)
     println("pooled2 " + to_string(close_all()))
-    let r7 = get(base + "/stat").await
+    let r7: HttpResponse? = get(base + "/stat").await or { println(`stat ERR ${e}`); let n: HttpResponse? = None; n }
     show("stat", r7)
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script("async_keepalive.lx", script, &[&port_s], &[]);
@@ -467,24 +482,24 @@ fn async_http_pool_idle_timeout() {
 use core::http_async::get;
 use core::http_async::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label} ${res.status} ${res.text()}`),
-        Result::Err(e) => println(`${label} ERR ${e}`),
+        Some(res) => println(`${label} ${res.status} ${res.text()}`),
+        None => {},
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let base = "http://127.0.0.1:" + args()[0]
-    let r1 = get(base + "/hello").await
+    let r1: HttpResponse? = get(base + "/hello").await or { println(`a ERR ${e}`); let n: HttpResponse? = None; n }
     show("a", r1)
     sleep(260).await
-    let r2 = get(base + "/hello").await
+    let r2: HttpResponse? = get(base + "/hello").await or { println(`b ERR ${e}`); let n: HttpResponse? = None; n }
     show("b", r2)
     println("pooled " + to_string(close_all()))
-    let r3 = get(base + "/stat").await
+    let r3: HttpResponse? = get(base + "/stat").await or { println(`stat ERR ${e}`); let n: HttpResponse? = None; n }
     show("stat", r3)
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script(
@@ -513,23 +528,23 @@ async fn main(): Result<(), str> {
 use core::http_async::get;
 use core::http_async::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label} ${res.status} ${res.text()}`),
-        Result::Err(e) => println(`${label} ERR ${e}`),
+        Some(res) => println(`${label} ${res.status} ${res.text()}`),
+        None => {},
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let base = "http://127.0.0.1:" + args()[0]
-    let r1 = get(base + "/hello").await
+    let r1: HttpResponse? = get(base + "/hello").await or { println(`a ERR ${e}`); let n: HttpResponse? = None; n }
     show("a", r1)
     println("pooled " + to_string(close_all()))
-    let r2 = get(base + "/hello").await
+    let r2: HttpResponse? = get(base + "/hello").await or { println(`b ERR ${e}`); let n: HttpResponse? = None; n }
     show("b", r2)
-    let r3 = get(base + "/stat").await
+    let r3: HttpResponse? = get(base + "/stat").await or { println(`stat ERR ${e}`); let n: HttpResponse? = None; n }
     show("stat", r3)
-    Result::Ok(())
+
 }
 "#;
     let (out2, err2, rc2) = run_script(
@@ -561,27 +576,27 @@ fn async_http_non_reusable_responses_are_not_pooled() {
 use core::http_async::get;
 use core::http_async::close_all;
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => println(`${label} ${res.status} ${res.text()}`),
-        Result::Err(e) => println(`${label} ERR ${e}`),
+        Some(res) => println(`${label} ${res.status} ${res.text()}`),
+        None => {},
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let base = "http://127.0.0.1:" + args()[0]
-    let r1 = get(base + "/close").await
+    let r1: HttpResponse? = get(base + "/close").await or { println(`close ERR ${e}`); let n: HttpResponse? = None; n }
     show("close", r1)
     println("p1 " + to_string(close_all()))
-    let r2 = get(base + "/eof").await
+    let r2: HttpResponse? = get(base + "/eof").await or { println(`eof ERR ${e}`); let n: HttpResponse? = None; n }
     show("eof", r2)
     println("p2 " + to_string(close_all()))
-    let r3 = get(base + "/hello").await
+    let r3: HttpResponse? = get(base + "/hello").await or { println(`hello ERR ${e}`); let n: HttpResponse? = None; n }
     show("hello", r3)
     println("p3 " + to_string(close_all()))
-    let r4 = get(base + "/stat").await
+    let r4: HttpResponse? = get(base + "/stat").await or { println(`stat ERR ${e}`); let n: HttpResponse? = None; n }
     show("stat", r4)
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script("async_keepalive_noreuse.lx", script, &[&port_s], &[]);

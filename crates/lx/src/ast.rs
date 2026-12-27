@@ -647,6 +647,8 @@ pub enum ExprKind {
     OrElse {
         operand: Box<Expr>,
         block: Block,
+        /// `or 默认值` 单表达式形式（解析期包成合成块）；显式 `or { … }` 为 false。
+        bare: bool,
     },
     /// `raise expr`：可恢复错误的显式抛出（错误路径设计稿 v2 §3.3）。
     /// 类型 `!`，效应 `Raise(typeof(expr))`；lower 降级为内部 `Try(Result::Err(expr))`。
@@ -1434,7 +1436,7 @@ fn dump_expr(d: &mut Dumper, depth: usize, e: &Expr) {
             d.line(depth, "Try");
             dump_expr(d, depth + 1, e);
         }
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             d.line(depth, "OrElse");
             dump_expr(d, depth + 1, operand);
             dump_block(d, depth + 1, block);

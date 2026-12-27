@@ -1,3 +1,6 @@
+fn is_err<T>(r: T?): bool { r.is_none() }
+fn is_ok<T>(r: T?): bool { r.is_some() }
+
 // tests/core/fileio_core.lx：core::file 文件 I/O 扩展回归。
 //
 // 覆盖 create_dir(_all)/remove_dir/remove_file/rename/copy/metadata/
@@ -22,6 +25,16 @@ use core::file::write_string
 use core::file::is_dir
 use core::file::is_file
 
+fn is_ok<T>(mut f: fn mut(): T raise str): bool {
+    f() or { return false }
+    true
+}
+
+fn is_err<T>(mut f: fn mut(): T raise str): bool {
+    f() or { return true }
+    false
+}
+
 fn main() {
     let root = "/tmp/lx_fileio_regress"
     let sub = root + "/a/b"
@@ -31,12 +44,12 @@ fn main() {
     let txt = sub + "/text.txt"
 
     // ---- 目录：create_dir_all / create_dir / remove_dir ----
-    println(create_dir_all(sub).is_ok())         // true
+    println(is_ok(() => create_dir_all(sub)))         // true
     println(is_dir(sub))                         // true
-    println(create_dir(sub).is_err())            // true（已存在）
+    println(is_err(() => create_dir(sub)))            // true（已存在）
     let one = root + "/one"
-    println(create_dir(one).is_ok())             // true
-    println(remove_dir(one).is_ok())             // true
+    println(is_ok(() => create_dir(one)))             // true
+    println(is_ok(() => remove_dir(one)))             // true
     println(is_dir(one))                         // false
 
     // ---- 字节读写：write_bytes / read_bytes ----
@@ -44,8 +57,8 @@ fn main() {
     raw.push(0u8)
     raw.push(1u8)
     raw.push(255u8)
-    println(write_bytes(p, &raw[..]).is_ok())    // true
-    let back = read_bytes(p).unwrap_or(Vec::new())
+    println(is_ok(() => write_bytes(p, &raw[..])))    // true
+    let back: Vec<u8> = read_bytes(p) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(back.len() as i64)                   // 3
     println(back[0] as i64)                      // 0
     println(back[1] as i64)                      // 1
@@ -53,82 +66,78 @@ fn main() {
     println(is_file(p))                          // true
 
     // ---- 文本读写仍可用 ----
-    println(write_string(txt, "hello 文件").is_ok()) // true
-    println(read_to_string(txt).unwrap_or("bad"))    // hello 文件
+    println(is_ok(() => write_string(txt, "hello 文件"))) // true
+    println((read_to_string(txt) or "bad"))    // hello 文件
 
     // ---- metadata ----
-    match metadata(p) {
-        Result::Ok(m) => {
+    let none_m_60: core::file::Metadata? = metadata(p) or { println("meta=" + e); let none_m_60: core::file::Metadata? = None; none_m_60 }
+    match none_m_60 {
+        Some(m) => {
             println(m.is_file)                   // true
             println(m.is_dir)                    // false
             println(m.len as i64)                // 3
             println(m.modified_sec > 0)          // true
-        },
-        Result::Err(e) => println("meta=" + e),
+        }
+        None => {}
     }
-    match metadata(sub) {
-        Result::Ok(m) => {
+    let none_m_67: core::file::Metadata? = metadata(sub) or { println("meta=" + e); let none_m_67: core::file::Metadata? = None; none_m_67 }
+    match none_m_67 {
+        Some(m) => {
             println(m.is_dir)                    // true
             println(m.is_file)                   // false
-        },
-        Result::Err(e) => println("meta=" + e),
+        }
+        None => {}
     }
-    println(metadata(root + "/missing").is_err()) // true
+    println(is_err(() => metadata(root + "/missing"))) // true
 
     // ---- copy / rename ----
-    println(copy_file(p, cp).unwrap_or(-1))           // 3
-    let copied = read_bytes(cp).unwrap_or(Vec::new())
+    println((copy_file(p, cp) or -1i64))           // 3
+    let copied: Vec<u8> = read_bytes(cp) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(copied.len() as i64)                 // 3
     println(copied[2] as i64)                    // 255
-    println(rename(cp, rn).is_ok())              // true
+    println(is_ok(() => rename(cp, rn)))              // true
     println(is_file(cp))                         // false
     println(is_file(rn))                         // true
-    println(read_bytes(rn).unwrap_or(Vec::new()).len() as i64) // 3
+    println({ let v: Vec<u8> = read_bytes(rn) or { let _ = e; let z: Vec<u8> = Vec::new(); z }; v }.len() as i64) // 3
 
     // ---- File::seek / File::flush ----
     let seq = sub + "/seq.txt"
-    let mut w = match File::create(seq) {
-        Result::Ok(f) => f,
-        Result::Err(e) => { println("open=" + e); return },
-    }
+    let mut w = File::create(seq) or { { println("open=" + e); return } }
     let sb = "abcdef".to_bytes()
-    println(w.write(&sb[..]).is_ok())            // true
-    println(w.flush().is_ok())                   // true
-    let _ = w.close()
-    println(w.seek(0, SEEK_SET).is_err())        // true（已关闭）
-    println(w.flush().is_err())                  // true（已关闭）
+    println(is_ok(() => w.write(&sb[..])))            // true
+    println(is_ok(() => w.flush()))                   // true
+    let _ = w.close() or { let _ = e; () }
+    println(is_err(() => w.seek(0, SEEK_SET)))        // true（已关闭）
+    println(is_err(() => w.flush()))                  // true（已关闭）
 
-    let mut r = match File::open(seq) {
-        Result::Ok(f) => f,
-        Result::Err(e) => { println("open=" + e); return },
-    }
-    let c1 = r.read(2).unwrap_or(Vec::new())
+    let mut r = File::open(seq) or { { println("open=" + e); return } }
+    let c1: Vec<u8> = r.read(2) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(c1.len() as i64)                     // 2
-    println(r.seek(2, SEEK_SET).unwrap_or(-1))   // 2
-    let c2 = r.read(2).unwrap_or(Vec::new())
+    println((r.seek(2, SEEK_SET) or -1i64))   // 2
+    let c2: Vec<u8> = r.read(2) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(c2.len() as i64)                     // 2
-    println(r.seek(-1, SEEK_END).unwrap_or(-1))  // 5
-    let c3 = r.read(2).unwrap_or(Vec::new())
+    println((r.seek(-1, SEEK_END) or -1i64))  // 5
+    let c3: Vec<u8> = r.read(2) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(c3.len() as i64)                     // 1
-    println(r.seek(-2, SEEK_CUR).unwrap_or(-1))  // 4
-    let c4 = r.read(2).unwrap_or(Vec::new())
+    println((r.seek(-2, SEEK_CUR) or -1i64))  // 4
+    let c4: Vec<u8> = r.read(2) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
     println(c4.len() as i64)                     // 2
-    println(r.seek(0, 9).is_err())               // true（非法 whence）
-    let _ = r.close()
+    println(is_err(() => r.seek(0, 9)))               // true（非法 whence）
+    let _ = r.close() or { let _ = e; () }
 
     // ---- 错误分支 ----
-    println(remove_dir(sub).is_err())            // true（非空）
-    println(remove_file(root + "/missing").is_err()) // true
-    println(remove_dir(root + "/missing").is_err())  // true
-    println(rename(root + "/missing", root + "/x").is_err()) // true
-    println(copy_file(root + "/missing", root + "/x").is_err())   // true
+    println(is_err(() => remove_dir(sub)))            // true（非空）
+    println(is_err(() => remove_file(root + "/missing"))) // true
+    println(is_err(() => remove_dir(root + "/missing")))  // true
+    println(is_err(() => rename(root + "/missing", root + "/x"))) // true
+    println(is_err(() => copy_file(root + "/missing", root + "/x")))   // true
 
     // ---- 清理 ----
-    println(remove_file(p).is_ok())              // true
-    println(remove_file(rn).is_ok())             // true
-    println(remove_file(txt).is_ok())            // true
-    println(remove_file(seq).is_ok())            // true
-    println(remove_dir(sub).is_ok())             // true
-    println(remove_dir(root + "/a").is_ok())     // true
-    println(remove_dir(root).is_ok())            // true
+    println(is_ok(() => remove_file(p)))              // true
+    println(is_ok(() => remove_file(rn)))             // true
+    println(is_ok(() => remove_file(txt)))            // true
+    println(is_ok(() => remove_file(seq)))            // true
+    println(is_ok(() => remove_dir(sub)))             // true
+    println(is_ok(() => remove_dir(root + "/a")))     // true
+    println(is_ok(() => remove_dir(root)))            // true
 }

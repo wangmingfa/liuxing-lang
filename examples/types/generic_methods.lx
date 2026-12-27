@@ -69,7 +69,7 @@ fn main() {
 
     let n: Maybe<i32> = Maybe::None
     println(n.is_some())
-    println(n.unwrap_or(-1))
+    println((n or -1))
 
     let nf = Maybe::Some(2)
     let nf2 = nf.map((v) => v * 2)

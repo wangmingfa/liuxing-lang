@@ -460,7 +460,7 @@ fn record_row(b: &mut Bench, row: Row): Stats {
     let st = row.stats
     match &b.report_path {
         Some(p) => {
-            let _ = append_file(p, row_json(&row) + "\n")
+            let _ = append_file(p, row_json(&row) + "\n") or 0i64
         }
         None => {}
     }

@@ -20,14 +20,16 @@ fn main() {
     };
     println(n);
 
-    let r = work();
-    match r {
-        Result::Ok(v) => println(v),
-        Result::Err(e) => println("失败：" + e),
+    let v_opt: i32? = work() or { println("失败：" + e); let none_v_23: i32? = None; none_v_23 }
+    match v_opt {
+        Some(v) => {
+            println(v)
+        }
+        None => {}
     }
 }
 
-fn work(): Result<i32, str> {
+fn work(): i32 raise str {
     let mut committed = false;
     defer finish(&mut committed);
     println("提交前");
@@ -35,16 +37,16 @@ fn work(): Result<i32, str> {
     // 块表达式当右值，里面照样能 `?` 早退（退出的是 work 这一层）
     let n = {
         let a = 1;
-        fail()?;
+        fail();
         a
     };
 
     committed = true;
-    Result::Ok(n)
+    n
 }
 
-fn fail(): Result<(), str> {
-    Result::Err("失败")
+fn fail() raise str {
+    raise "失败"
 }
 
 fn finish(c: &mut bool) {

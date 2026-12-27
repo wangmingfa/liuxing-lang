@@ -1,7 +1,8 @@
 fn main() {
     let h = spawn_process_or_panic("sh", vec_of("-c", "exit 42"), false)
-    match proc_wait(h) {
-        Result::Ok(c) => println(c),
-        Result::Err(m) => println(m),
+    let r: i32? = proc_wait(h) or { println(e); let n: i32? = None; n }
+    match r {
+        Some(c) => println(c),
+        None => {},
     }
 }

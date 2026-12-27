@@ -489,24 +489,13 @@ fn http2_multiplex_and_reuse_over_tls() {
     let port = srv.port;
     let script = format!(
         r#"use core::http2::get
-async fn main(): Result<(), str> {{
-    task_group {{
-        let h1 = spawn get("https://localhost:{port}/slow").await
-        let h2 = spawn get("https://localhost:{port}/fast").await
-        let h3 = spawn get("https://localhost:{port}/huff").await
-        let r1 = h1.await
-        let r2 = h2.await
-        let r3 = h3.await
-        match r1 {{
-            Result::Ok(ra) => println("slow " + to_string(ra.status) + " " + ra.text()),
-            Result::Err(ea) => println("slow ERR " + ea),
-        }}
-        match r2 {{
-            Result::Ok(rb) => println("fast " + to_string(rb.status) + " " + rb.text()),
-            Result::Err(eb) => println("fast ERR " + eb),
-        }}
-        match r3 {{
-            Result::Ok(rc) => {{
+use core::http::HttpResponse
+async fn fetchLine(url: str, label: str): str {{
+    let mut emsg = ""
+    let r: HttpResponse? = get(url).await or {{ emsg = e; let n: HttpResponse? = None; n }}
+    match r {{
+        Some(rc) => {{
+            if label == "huff" {{
                 let mut hv = ""
                 let mut i = 0
                 while i < rc.headers.len() as i64 {{
@@ -515,22 +504,37 @@ async fn main(): Result<(), str> {{
                     }}
                     i = i + 1
                 }}
-                println("huff " + to_string(rc.status) + " " + to_string(rc.body.len()) + " " + hv + " " + rc.text())
-            }},
-            Result::Err(ec) => println("huff ERR " + ec),
-        }}
+                "huff " + to_string(rc.status) + " " + to_string(rc.body.len()) + " " + hv + " " + rc.text()
+            }} else {{
+                label + " " + to_string(rc.status) + " " + rc.text()
+            }}
+        }},
+        None => label + " ERR " + emsg,
     }}
-    let s1 = get("https://localhost:{port}/seq1").await
+}}
+async fn main(): () {{
+    task_group {{
+        let h1 = spawn fetchLine("https://localhost:{port}/slow", "slow").await
+        let h2 = spawn fetchLine("https://localhost:{port}/fast", "fast").await
+        let h3 = spawn fetchLine("https://localhost:{port}/huff", "huff").await
+        let l1 = h1.await
+        let l2 = h2.await
+        let l3 = h3.await
+        println(l1)
+        println(l2)
+        println(l3)
+    }}
+    let s1: HttpResponse? = get("https://localhost:{port}/seq1").await or {{ println("seq1 ERR " + e); let n: HttpResponse? = None; n }}
     match s1 {{
-        Result::Ok(rs1) => println("seq1 " + rs1.text()),
-        Result::Err(es1) => println("seq1 ERR " + es1),
+        Some(rs1) => println("seq1 " + rs1.text()),
+        None => {{}},
     }}
-    let s2 = get("https://localhost:{port}/seq2").await
+    let s2: HttpResponse? = get("https://localhost:{port}/seq2").await or {{ println("seq2 ERR " + e); let n: HttpResponse? = None; n }}
     match s2 {{
-        Result::Ok(rs2) => println("seq2 " + rs2.text()),
-        Result::Err(es2) => println("seq2 ERR " + es2),
+        Some(rs2) => println("seq2 " + rs2.text()),
+        None => {{}},
     }}
-    Result::Ok(())
+
 }}
 "#
     );
@@ -564,9 +568,9 @@ fn http2_post_large_body_flow_control() {
     let script = format!(
         r#"use core::http2::post_bytes
 use core::http2::get
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let g0 = get("https://localhost:{port}/get").await
-    let g = g0?
+    let g = g0
     println("get " + to_string(g.status) + " " + g.text())
     let mut big: Vec<u8> = Vec::new()
     let mut i: i64 = 0
@@ -575,9 +579,9 @@ async fn main(): Result<(), str> {{
         i = i + 1
     }}
     let p0 = post_bytes("https://localhost:{port}/big", "application/octet-stream", &big[..]).await
-    let p = p0?
+    let p = p0
     println("big " + to_string(p.status) + " " + to_string(p.body.len()))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -600,11 +604,11 @@ fn http2_h2c_plaintext_prior_knowledge() {
     let port = srv.port;
     let script = format!(
         r#"use core::http2::get
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let r0 = get("http://127.0.0.1:{port}/plain").await
-    let r = r0?
+    let r = r0
     println(to_string(r.status) + " " + r.text())
-    Result::Ok(())
+
 }}
 "#
     );
@@ -626,12 +630,13 @@ fn http2_alpn_mismatch_reports_error() {
     let port = srv.port;
     let script = format!(
         r#"use core::http2::get
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
 async fn main() {{
-    let r = get("https://localhost:{port}/").await
-    match r {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(e) => println("ERR " + e),
-    }}
+    let r: core::http::HttpResponse? = get("https://localhost:{port}/").await or {{ println("ERR " + e); let n: core::http::HttpResponse? = None; n }}
+    report("ok", r)
 }}
 "#
     );
@@ -660,33 +665,33 @@ fn http2_redirect_following() {
         r#"use core::http2::get
 use core::http2::request
 
-fn show(label: str, r: Result<core::http::HttpResponse, str>) {{
+fn show(label: str, r: core::http::HttpResponse?) {{
     match r {{
-        Result::Ok(res) => println(label + " " + to_string(res.status) + " " + res.text()),
-        Result::Err(e) => println(label + " ERR " + e),
+        Some(res) => println(label + " " + to_string(res.status) + " " + res.text()),
+        None => {{}},
     }}
 }}
 
-async fn main(): Result<(), str> {{
+async fn main(): () {{
     let hs: Vec<(str, str)> = Vec::new()
     let bytes = "payload".to_bytes()
-    let a = request("POST", "https://localhost:{port}/r302", &hs, "text/plain", &bytes[..], true, 3).await
+    let a: core::http::HttpResponse? = request("POST", "https://localhost:{port}/r302", &hs, "text/plain", &bytes[..], true, 3).await or {{ println("r302 ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("r302", a)
-    let b = request("POST", "https://localhost:{port}/r303", &hs, "text/plain", &bytes[..], true, 3).await
+    let b: core::http::HttpResponse? = request("POST", "https://localhost:{port}/r303", &hs, "text/plain", &bytes[..], true, 3).await or {{ println("r303 ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("r303", b)
-    let c = request("POST", "https://localhost:{port}/r307", &hs, "text/plain", &bytes[..], true, 3).await
+    let c: core::http::HttpResponse? = request("POST", "https://localhost:{port}/r307", &hs, "text/plain", &bytes[..], true, 3).await or {{ println("r307 ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("r307", c)
-    let d = request("GET", "https://localhost:{port}/rabs", &hs, "", &bytes[..], false, 3).await
+    let d: core::http::HttpResponse? = request("GET", "https://localhost:{port}/rabs", &hs, "", &bytes[..], false, 3).await or {{ println("rabs ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("rabs", d)
-    let e = request("GET", "https://localhost:{port}/loop", &hs, "", &bytes[..], false, 2).await
+    let e: core::http::HttpResponse? = request("GET", "https://localhost:{port}/loop", &hs, "", &bytes[..], false, 2).await or {{ println("loop ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("loop", e)
-    let f = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 0).await
+    let f: core::http::HttpResponse? = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 0).await or {{ println("nofollow ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("nofollow", f)
-    let g = get("https://localhost:{port}/r302").await
+    let g: core::http::HttpResponse? = get("https://localhost:{port}/r302").await or {{ println("get ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("get", g)
-    let h = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 11).await
+    let h: core::http::HttpResponse? = request("GET", "https://localhost:{port}/r302", &hs, "", &bytes[..], false, 11).await or {{ println("bad ERR " + e); let n: core::http::HttpResponse? = None; n }}
     show("bad", h)
-    Result::Ok(())
+
 }}
 "#
     );
@@ -725,34 +730,31 @@ fn http2_respects_peer_max_concurrent_streams() {
     let port = srv.port;
     let script = format!(
         r#"use core::http2::get
-async fn main(): Result<(), str> {{
-    task_group {{
-        let h1 = spawn get("https://localhost:{port}/m1").await
-        let h2 = spawn get("https://localhost:{port}/m2").await
-        let h3 = spawn get("https://localhost:{port}/m3").await
-        let h4 = spawn get("https://localhost:{port}/m4").await
-        let r1 = h1.await
-        let r2 = h2.await
-        let r3 = h3.await
-        let r4 = h4.await
-        match r1 {{
-            Result::Ok(ra) => println("m1 " + to_string(ra.status) + " " + ra.text()),
-            Result::Err(ea) => println("m1 ERR " + ea),
-        }}
-        match r2 {{
-            Result::Ok(rb) => println("m2 " + to_string(rb.status) + " " + rb.text()),
-            Result::Err(eb) => println("m2 ERR " + eb),
-        }}
-        match r3 {{
-            Result::Ok(rc) => println("m3 " + to_string(rc.status) + " " + rc.text()),
-            Result::Err(ec) => println("m3 ERR " + ec),
-        }}
-        match r4 {{
-            Result::Ok(rd) => println("m4 " + to_string(rd.status) + " " + rd.text()),
-            Result::Err(ed) => println("m4 ERR " + ed),
-        }}
+use core::http::HttpResponse
+async fn fetchLine(url: str, label: str): str {{
+    let mut emsg = ""
+    let r: HttpResponse? = get(url).await or {{ emsg = e; let n: HttpResponse? = None; n }}
+    match r {{
+        Some(rc) => label + " " + to_string(rc.status) + " " + rc.text(),
+        None => label + " ERR " + emsg,
     }}
-    Result::Ok(())
+}}
+async fn main(): () {{
+    task_group {{
+        let h1 = spawn fetchLine("https://localhost:{port}/m1", "m1").await
+        let h2 = spawn fetchLine("https://localhost:{port}/m2", "m2").await
+        let h3 = spawn fetchLine("https://localhost:{port}/m3", "m3").await
+        let h4 = spawn fetchLine("https://localhost:{port}/m4", "m4").await
+        let l1 = h1.await
+        let l2 = h2.await
+        let l3 = h3.await
+        let l4 = h4.await
+        println(l1)
+        println(l2)
+        println(l3)
+        println(l4)
+    }}
+
 }}
 "#
     );
@@ -788,19 +790,20 @@ fn http2_retries_stale_pooled_connection() {
     let port = srv.port;
     let script = format!(
         r#"use core::http2::get
-async fn main(): Result<(), str> {{
-    let a = get("https://localhost:{port}/one").await
-    match a {{
-        Result::Ok(ra) => println("one " + ra.text()),
-        Result::Err(ea) => println("one ERR " + ea),
+use core::http::HttpResponse
+async fn main(): () {{
+    let r1: HttpResponse? = get("https://localhost:{port}/one").await or {{ println("one ERR " + e); let n: HttpResponse? = None; n }}
+    match r1 {{
+        Some(ra) => println("one " + ra.text()),
+        None => {{}},
     }}
     sleep(300).await
-    let b = get("https://localhost:{port}/two").await
-    match b {{
-        Result::Ok(rb) => println("two " + rb.text()),
-        Result::Err(eb) => println("two ERR " + eb),
+    let r2: HttpResponse? = get("https://localhost:{port}/two").await or {{ println("two ERR " + e); let n: HttpResponse? = None; n }}
+    match r2 {{
+        Some(rb) => println("two " + rb.text()),
+        None => {{}},
     }}
-    Result::Ok(())
+
 }}
 "#
     );
@@ -829,31 +832,32 @@ fn http2_close_all_and_idle_eviction() {
     let script = format!(
         r#"use core::http2::get
 use core::http2::close_all
-async fn main(): Result<(), str> {{
-    let a = get("https://localhost:{port}/a").await
-    match a {{
-        Result::Ok(ra) => println("a " + ra.text()),
-        Result::Err(ea) => println("a ERR " + ea),
+use core::http::HttpResponse
+async fn main(): () {{
+    let ra: HttpResponse? = get("https://localhost:{port}/a").await or {{ println("a ERR " + e); let n: HttpResponse? = None; n }}
+    match ra {{
+        Some(ra) => println("a " + ra.text()),
+        None => {{}},
     }}
     // 两次 close_all 显式按顺序求值，不依赖 C 函数实参求值顺序（GCC 从右到左）
     let c1 = close_all()
     let c2 = close_all()
     println("closed " + to_string(c1) + " " + to_string(c2))
-    let b = get("https://localhost:{port}/b").await
+    let b: HttpResponse? = get("https://localhost:{port}/b").await or {{ println("b ERR " + e); let n: HttpResponse? = None; n }}
     match b {{
-        Result::Ok(rb) => println("b " + rb.text()),
-        Result::Err(eb) => println("b ERR " + eb),
+        Some(rb) => println("b " + rb.text()),
+        None => {{}},
     }}
     // 空闲淘汰：连接空闲超过 LX_H2_IDLE_MS 后在下一次请求时被回收，
     // 所以这里 close_all 只关得掉 b 那条连接。
     sleep(250).await
-    let c = get("https://localhost:{port}/c").await
-    match c {{
-        Result::Ok(rc) => println("c " + rc.text()),
-        Result::Err(ec) => println("c ERR " + ec),
+    let rc: HttpResponse? = get("https://localhost:{port}/c").await or {{ println("c ERR " + e); let n: HttpResponse? = None; n }}
+    match rc {{
+        Some(rc) => println("c " + rc.text()),
+        None => {{}},
     }}
     println("closed2 " + to_string(close_all()))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -943,38 +947,36 @@ use core::http2::post_unix
 use core::http2::post_bytes_unix
 use core::http2::request_unix
 
-async fn main(): Result<(), str> {{
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
+async fn main(): () raise str {{
     // 同一 socket 连续两次请求走连接池复用（服务端 echo 模式同一时刻只接受一条连接，若未复用会失败）
     let r10 = get_unix("{sock_a}", "http://localhost/one").await
-    let r1 = r10?
+    let r1 = r10
     println("1:" + r1.text())
     let r20 = post_unix("{sock_a}", "http://localhost/two", "text/plain", "abc").await
-    let r2 = r20?
+    let r2 = r20
     println("2:" + r2.text())
     // 不同 socket 路径必须隔离连接池（同 host/URL 也必须连到各自的 socket）
     let r30 = get_unix("{sock_b}", "http://localhost/one").await
-    let r3 = r30?
+    let r3 = r30
     println("3:" + r3.text())
     let r40 = get_unix("{sock_a}", "http://localhost/one").await
-    let r4 = r40?
+    let r4 = r40
     println("4:" + r4.text())
     let hs: Vec<(str, str)> = Vec::new()
     let body = "xyz".to_bytes()
     let r50 = request_unix("{sock_b}", "POST", "http://localhost/up", &hs, "text/plain", &body[..], true, 0).await
-    let r5 = r50?
+    let r5 = r50
     println("5:" + r5.text())
     // 空路径与非法重定向次数在发起连接前就报错
-    let r70 = get_unix("", "http://localhost/x").await
-    match r70 {{
-        Result::Ok(_) => println("bad"),
-        Result::Err(e1) => println("6:" + e1),
-    }}
-    let r6 = request_unix("{sock_a}", "GET", "http://localhost/x", &hs, "", &body[..], false, 11).await
-    match r6 {{
-        Result::Ok(_) => println("bad"),
-        Result::Err(e2) => println("7:" + e2),
-    }}
-    Result::Ok(())
+    let b1: core::http::HttpResponse? = get_unix("", "http://localhost/x").await or {{ println("6:" + e); let n: core::http::HttpResponse? = None; n }}
+    report("bad", b1)
+    let b2: core::http::HttpResponse? = request_unix("{sock_a}", "GET", "http://localhost/x", &hs, "", &body[..], false, 11).await or {{ println("7:" + e); let n: core::http::HttpResponse? = None; n }}
+    report("bad", b2)
+
 }}
 "#
     );
@@ -1002,15 +1004,15 @@ fn http2_over_unix_tls_alpn_and_redirect() {
     let script = format!(
         r#"use core::http2::get_unix
 use core::http2::post_bytes_unix
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let r0 = get_unix("{sock}", "https://localhost/tls").await
-    let r = r0?
+    let r = r0
     println("1:" + to_string(r.status) + " " + r.text())
     let body = "hi".to_bytes()
     let r20 = post_bytes_unix("{sock}", "https://localhost/b", "text/plain", &body[..]).await
-    let r2 = r20?
+    let r2 = r20
     println("2:" + r2.text())
-    Result::Ok(())
+
 }}
 "#
     );
@@ -1035,21 +1037,21 @@ async fn main(): Result<(), str> {{
     let script2 = format!(
         r#"use core::http2::get_unix
 use core::http2::request_unix
-async fn main(): Result<(), str> {{
+async fn main(): () raise str {{
     let hs: Vec<(str, str)> = Vec::new()
     let body: Vec<u8> = Vec::new()
     // max_redirects=0：不跟随，返回首个 302
     let r00 = request_unix("{sock2}", "GET", "https://localhost/r302", &hs, "", &body[..], false, 0).await
-    let r0 = r00?
+    let r0 = r00
     println("0:" + to_string(r0.status))
     // max_redirects>0：继续在同一 socket 上跟随 Location
     let r10 = request_unix("{sock2}", "GET", "https://localhost/r302", &hs, "", &body[..], false, 1).await
-    let r1 = r10?
+    let r1 = r10
     println("1:" + to_string(r1.status) + " " + r1.text())
     let r20 = get_unix("{sock2}", "https://localhost/r302").await
-    let r2 = r20?
+    let r2 = r20
     println("2:" + to_string(r2.status))
-    Result::Ok(())
+
 }}
 "#
     );

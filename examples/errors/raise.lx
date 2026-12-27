@@ -1,0 +1,31 @@
+// T raise E：raise 抛出、自动上抛与 or 兜底
+fn get(n: i32): i32 raise str {
+    if n < 0 {
+        raise "bad"
+    }
+    n + 1
+}
+
+fn plus(v: &mut Vec<i32>): i32 raise str {
+    let a = get(v.pop() or 0)
+    let b = get(v.pop() or 1)
+    a + b
+}
+
+fn main() {
+    let x = get(4) or { println(e); -1 }
+    println(x)
+    let y = get(-1) or { println(e); -1 }
+    println(y)
+
+    let mut v: Vec<i32> = Vec::new()
+    v.push(4)
+    v.push(5)
+    let s = plus(&mut v) or { println(e); -1 }
+    println(s)
+
+    // 安全方法：不提供裸 unwrap，用兜底值或显式 panic
+    println(get(2) or -1)
+    println(get(-2) or -1)
+    println(get(4) or { panic("need ok") })
+}

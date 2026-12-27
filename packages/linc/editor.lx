@@ -271,12 +271,8 @@ fn is_binary_preview_kind(kind: i32): bool {
 }
 
 /// 远端目录扁平化为可见行（与 `workspace::flatten_dir` 同规则，目录在前按名排序、展开态递归）。
-fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expanded: &Vec<str>): Result<Vec<TreeEntry>, str> {
-    let listed = sftp_list_dir(&mut * remote, dir_path)
-    let items: Vec<RemoteEntry> = match listed {
-        Result::Ok(v) => v,
-        Result::Err(e) => { return Result::Err(e) },
-    }
+fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expanded: &Vec<str>): Vec<TreeEntry> raise str {
+    let items: Vec<RemoteEntry> = sftp_list_dir(&mut * remote, dir_path) or { { raise e } }
     let mut entries: Vec<TreeEntry> = Vec::new()
     let mut i = 0usize
     while i < items.len() {
@@ -297,7 +293,7 @@ fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expa
         return a.name < b.name
     })
     if depth >= 8usize {
-        return Result::Ok(entries)
+        return entries
     }
     let mut out: Vec<TreeEntry> = Vec::new()
     let mut j = 0usize
@@ -309,8 +305,9 @@ fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expa
         let d = entries[j].depth
         out.push(TreeEntry { name: name, path: path, is_dir: is_dir, is_file: is_file, depth: d })
         if is_dir && expanded_contains(expanded, path) {
-            match flatten_remote_dir(&mut * remote, path, depth + 1usize, expanded) {
-                Result::Ok(kids) => {
+            let kids_opt: Vec<TreeEntry>? = flatten_remote_dir(&mut * remote, path, depth + 1usize, expanded) or { let _ = e; None }
+            match kids_opt {
+                Some(kids) => {
                     let mut k = 0usize
                     while k < kids.len() {
                         out.push(TreeEntry {
@@ -322,13 +319,13 @@ fn flatten_remote_dir(remote: &mut SftpClient, dir_path: str, depth: usize, expa
                         })
                         k = k + 1usize
                     }
-                },
-                Result::Err(_) => {},
+                }
+                None => {}
             }
         }
         j = j + 1usize
     }
-    return Result::Ok(out)
+    return out
 }
 
 pub struct Editor {
@@ -530,15 +527,14 @@ impl Editor {
                 expanded.push(self.workspace.expanded[ei])
                 ei = ei + 1usize
             }
-            let listed = flatten_remote_dir(&mut self.remote, root, 0usize, &expanded)
-            match listed {
-                Result::Ok(tree) => {
-                    self.workspace.tree = tree
-                },
-                Result::Err(e) => {
-                    self.status = "Remote list failed: " + e
-                    self.workspace.tree = Vec::new()
-                },
+            let tree_opt: Vec<TreeEntry>? = flatten_remote_dir(&mut self.remote, root, 0usize, &expanded) or {
+                self.status = "Remote list failed: " + e
+                self.workspace.tree = Vec::new()
+                None
+            }
+            match tree_opt {
+                Some(tree) => { self.workspace.tree = tree }
+                None => {}
             }
             let rroot = self.remote.root
             self.watcher.tree_sig = remote_tree_signature(&mut self.remote, rroot)
@@ -606,8 +602,13 @@ impl Editor {
                     self.status = "Deleted on remote: " + @workspace::short_name(path)
                     changed = true
                 } else {
-                    match sftp_read_text(&mut self.remote, path) {
-                        Result::Ok(text) => {
+                    let text_opt: str? = sftp_read_text(&mut self.remote, path) or {
+                        let _ = e; self.status = "Remote watch error: " + @workspace::short_name(path)
+                        changed = true
+                        None
+                    }
+                    match text_opt {
+                        Some(text) => {
                             let norm = normalize_text(text)
                             if norm == self.docs[di].text() {
                                 // 内容一致（例如自己刚保存），只更新快照。
@@ -621,11 +622,8 @@ impl Editor {
                                     self.refresh_preview()
                                 }
                             }
-                        },
-                        Result::Err(_) => {
-                            self.status = "Remote watch error: " + @workspace::short_name(path)
-                            changed = true
-                        },
+                        }
+                        None => {}
                     }
                 }
                 di = di + 1usize
@@ -671,8 +669,13 @@ impl Editor {
                 self.status = "Deleted on disk: " + @workspace::short_name(path)
                 changed = true
             } else {
-                match read_text(path) {
-                    Result::Ok(text) => {
+                let text_opt: str? = read_text(path) or {
+                    let _ = e; self.status = "Watch error: " + @workspace::short_name(path)
+                    changed = true
+                    None
+                }
+                match text_opt {
+                    Some(text) => {
                         let norm = normalize_text(text)
                         if norm == self.docs[di].text() {
                             // 内容与缓冲一致（例如自己刚保存），只更新快照。
@@ -689,11 +692,8 @@ impl Editor {
                             self.status = "Watch error: " + @workspace::short_name(path)
                             changed = true
                         }
-                    },
-                    Result::Err(_) => {
-                        self.status = "Watch error: " + @workspace::short_name(path)
-                        changed = true
-                    },
+                    }
+                    None => {}
                 }
             }
             di = di + 1usize
@@ -748,66 +748,58 @@ impl Editor {
         return self.remote.root + "/" + path
     }
 
-    fn open_file(&mut self, path: str): Result<usize, str> {
+    fn open_file(&mut self, path: str): usize raise str {
         if self.remote.connected {
             let abs = self.remote_abs_path(path)
             let existing = self.find_tab(abs)
             if existing >= 0i64 {
                 let idx = existing as usize
                 self.switch_to(idx)
-                return Result::Ok(idx)
+                return idx
             }
-            match sftp_read_text(&mut self.remote, abs) {
-                Result::Ok(text) => {
-                    let doc = Document::new(abs, text)
-                    let idx = self.add_loaded(doc)
-                    self.status = "Opened remote " + abs
-                    return Result::Ok(idx)
-                },
-                Result::Err(e) => {
+            let text = sftp_read_text(&mut self.remote, abs) or { {
                     if is_binary_preview_kind(preview_kind_for_path(abs)) {
-                        match sftp_read_bytes(&mut self.remote, abs) {
-                            Result::Ok(_) => {
-                                let doc = Document::new_binary_preview(abs)
-                                let idx = self.add_loaded(doc)
-                                self.status = "Preview only (remote) " + abs
-                                return Result::Ok(idx)
-                            },
-                            Result::Err(_) => {},
+                        let _ = sftp_read_bytes(&mut self.remote, abs) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
+                        {
+                            let doc = Document::new_binary_preview(abs)
+                            let idx = self.add_loaded(doc)
+                            self.status = "Preview only (remote) " + abs
+                            return idx
                         }
                     }
                     self.status = "Open failed: " + e
-                    return Result::Err(e)
-                },
+                    raise e
+                } }
+            {
+                let doc = Document::new(abs, text)
+                let idx = self.add_loaded(doc)
+                self.status = "Opened remote " + abs
+                return idx
             }
         }
         let existing = self.find_tab(path)
         if existing >= 0 {
             let idx = existing as usize
             self.switch_to(idx)
-            return Result::Ok(idx)
+            return idx
         }
-        match Document::from_file(path) {
-            Result::Ok(doc) => {
-                let idx = self.add_loaded(doc)
-                self.status = "Opened " + path
-                return Result::Ok(idx)
-            },
-            Result::Err(e) => {
+        let doc = Document::from_file(path) or { {
                 if is_binary_preview_kind(preview_kind_for_path(path)) {
-                    match read_bytes(path) {
-                        Result::Ok(_) => {
-                            let doc = Document::new_binary_preview(path)
-                            let idx = self.add_loaded(doc)
-                            self.status = "Preview only " + path
-                            return Result::Ok(idx)
-                        },
-                        Result::Err(_) => {},
+                    let _ = read_bytes(path) or { let _ = e; let empty: Vec<u8> = Vec::new(); empty }
+                    {
+                        let doc = Document::new_binary_preview(path)
+                        let idx = self.add_loaded(doc)
+                        self.status = "Preview only " + path
+                        return idx
                     }
                 }
                 self.status = "Open failed: " + e
-                return Result::Err(e)
-            },
+                raise e
+            } }
+        {
+            let idx = self.add_loaded(doc)
+            self.status = "Opened " + path
+            return idx
         }
     }
 
@@ -948,14 +940,14 @@ impl Editor {
         } else {
             self.theme_name = n
         }
-        match apply_keymap_overrides(default_keymap(), &cfg.keymap) {
-            Result::Ok(km) => {
-                self.keymap = km
-            },
-            Result::Err(e) => {
-                self.status = "Keymap error: " + e
-                ok = false
-            },
+        let km_opt: Keymap? = apply_keymap_overrides(default_keymap(), &cfg.keymap) or {
+            self.status = "Keymap error: " + e
+            ok = false
+            None
+        }
+        match km_opt {
+            Some(km) => { self.keymap = km }
+            None => {}
         }
         return ok
     }
@@ -1405,8 +1397,9 @@ impl Editor {
                 // 有未保存改动的打开标签跳过，避免磁盘替换与缓冲互相覆盖。
                 skipped = skipped + 1usize
             } else {
-                match replace_in_file_opts(full, q, repl, opts) {
-                    Result::Ok(count) => {
+                let count_opt: usize? = replace_in_file_opts(full, q, repl, opts) or { let _ = e; failed = failed + 1usize; None }
+                match count_opt {
+                    Some(count) => {
                         if count > 0usize {
                             changed = changed + 1usize
                             total = total + count
@@ -1414,8 +1407,8 @@ impl Editor {
                                 let _ = self.docs[existing as usize].reload_from_disk()
                             }
                         }
-                    },
-                    Result::Err(_) => { failed = failed + 1usize },
+                    }
+                    None => {}
                 }
             }
             fi = fi + 1usize
@@ -1551,19 +1544,17 @@ impl Editor {
                 let _ = self.switch_to(idx)
                 return true
             }
-            match Document::from_file(full) {
-                Result::Ok(doc) => {
-                    let path_copy = doc.path
-                    let _ = self.close_palette()
-                    let _ = self.add_loaded(doc)
-                    self.status = "Opened " + path_copy
-                    return true
-                },
-                Result::Err(e) => {
+            let doc = Document::from_file(full) or { {
                     let _ = self.close_palette()
                     self.status = "Open failed: " + e
                     return true
-                },
+                } }
+            {
+                let path_copy = doc.path
+                let _ = self.close_palette()
+                let _ = self.add_loaded(doc)
+                self.status = "Opened " + path_copy
+                return true
             }
         }
         if kind == PALETTE_PROJECT_SEARCH || kind == PALETTE_PROJECT_REPLACE {
@@ -1578,14 +1569,12 @@ impl Editor {
             if existing >= 0i64 {
                 let _ = self.switch_to(existing as usize)
             } else {
-                match Document::from_file(full) {
-                    Result::Ok(doc) => {
-                        let _ = self.add_loaded(doc)
-                    },
-                    Result::Err(e) => {
+                let doc = Document::from_file(full) or { {
                         self.status = "Open failed: " + e
                         return true
-                    },
+                    } }
+                {
+                    let _ = self.add_loaded(doc)
                 }
             }
             if self.has_active() {
@@ -1617,47 +1606,42 @@ impl Editor {
         if self.remote.connected {
             let saved_path = self.docs[idx].path
             let text = self.docs[idx].text()
-            match sftp_write_text(&mut self.remote, saved_path, text) {
-                Result::Ok(_) => {
-                    self.docs[idx].mark_saved()
-                    self.status = "Saved remote " + saved_path
-                    if self.lsp_enabled {
-                        self.lsp_notify_save(saved_path)
-                    }
-                    if self.preview_visible {
-                        self.refresh_preview()
-                    }
-                    return true
-                },
-                Result::Err(e) => {
+            sftp_write_text(&mut self.remote, saved_path, text) or { {
                     self.status = "Save failed: " + e
                     return false
-                },
-            }
-        }
-        let res: Result<(), str> = self.docs[idx].save()
-        match res {
-            Result::Ok(_) => {
-                let saved_path = self.docs[idx].path
-                self.status = "Saved " + saved_path
-                if self.git.available {
-                    self.refresh_git()
-                }
+                } }
+            {
+                self.docs[idx].mark_saved()
+                self.status = "Saved remote " + saved_path
                 if self.lsp_enabled {
                     self.lsp_notify_save(saved_path)
-                    if self.format_on_save && self.lsp.caps.formatting {
-                        let _ = self.lsp_request_formatting_mode(true)
-                    }
                 }
                 if self.preview_visible {
                     self.refresh_preview()
                 }
                 return true
-            },
-            Result::Err(e) => {
+            }
+        }
+        self.docs[idx].save() or { {
                 self.status = "Save failed: " + e
                 return false
-            },
+            } }
+        {
+            let saved_path = self.docs[idx].path
+            self.status = "Saved " + saved_path
+            if self.git.available {
+                self.refresh_git()
+            }
+            if self.lsp_enabled {
+                self.lsp_notify_save(saved_path)
+                if self.format_on_save && self.lsp.caps.formatting {
+                    let _ = self.lsp_request_formatting_mode(true)
+                }
+            }
+            if self.preview_visible {
+                self.refresh_preview()
+            }
+            return true
         }
     }
 
@@ -2216,14 +2200,11 @@ impl Editor {
     fn git_open_file(&mut self, abs_path: str): bool {
         let mut idx = self.find_tab(abs_path)
         if idx < 0i64 {
-            let opened = self.open_file(abs_path)
-            match opened {
-                Result::Ok(v) => { idx = v as i64 },
-                Result::Err(e) => {
+            let v = self.open_file(abs_path) or { {
                     self.status = "Open failed: " + e
                     return false
-                },
-            }
+                } }
+            { idx = v as i64 }
         }
         if idx >= 0i64 {
             self.workspace.active = idx as usize
@@ -2322,18 +2303,15 @@ impl Editor {
             return true
         }
         let root = self.workspace.root
-        let res = git_commit(root, msg)
-        match res {
-            Result::Ok(_) => {
-                let _ = self.close_palette()
-                self.refresh_git()
-                self.status = "Committed: " + msg
-                return true
-            },
-            Result::Err(e) => {
+        git_commit(root, msg) or { {
                 self.status = "Commit failed: " + e
                 return true
-            },
+            } }
+        {
+            let _ = self.close_palette()
+            self.refresh_git()
+            self.status = "Committed: " + msg
+            return true
         }
     }
 
@@ -2370,34 +2348,30 @@ impl Editor {
         }
         let root = self.workspace.root
         if make_staged {
-            match git_stage(root, rel) {
-                Result::Ok(_) => {
-                    self.refresh_git()
-                    if self.palette_kind == PALETTE_GIT_STATUS {
-                        self.palette_refresh()
-                    }
-                    self.status = "Staged: " + rel
-                    return true
-                },
-                Result::Err(e) => {
+            git_stage(root, rel) or { {
                     self.status = "Stage failed: " + e
                     return true
-                },
+                } }
+            {
+                self.refresh_git()
+                if self.palette_kind == PALETTE_GIT_STATUS {
+                    self.palette_refresh()
+                }
+                self.status = "Staged: " + rel
+                return true
             }
         } else {
-            match git_unstage(root, rel) {
-                Result::Ok(_) => {
-                    self.refresh_git()
-                    if self.palette_kind == PALETTE_GIT_STATUS {
-                        self.palette_refresh()
-                    }
-                    self.status = "Unstaged: " + rel
-                    return true
-                },
-                Result::Err(e) => {
+            git_unstage(root, rel) or { {
                     self.status = "Unstage failed: " + e
                     return true
-                },
+                } }
+            {
+                self.refresh_git()
+                if self.palette_kind == PALETTE_GIT_STATUS {
+                    self.palette_refresh()
+                }
+                self.status = "Unstaged: " + rel
+                return true
             }
         }
     }
@@ -2562,16 +2536,16 @@ impl Editor {
         let text = self.docs[idx].text()
         let mut data: Vec<u8> = Vec::new()
         if self.remote.connected {
-            match sftp_read_bytes(&mut self.remote, path) {
-                Result::Ok(bytes) => { data = bytes },
-                Result::Err(_) => {},
+            let bytes_opt: Vec<u8>? = sftp_read_bytes(&mut self.remote, path) or { let _ = e; None }
+            match bytes_opt {
+                Some(bytes) => { data = bytes }
+                None => {}
             }
         } else {
-            match read_bytes(path) {
-                Result::Ok(bytes) => {
-                    data = bytes
-                },
-                Result::Err(_) => {},
+            let bytes_opt: Vec<u8>? = read_bytes(path) or { let _ = e; None }
+            match bytes_opt {
+                Some(bytes) => { data = bytes }
+                None => {}
             }
         }
         self.preview_doc = build_preview(path, text, &data[..])
@@ -2931,49 +2905,15 @@ impl Editor {
             self.status = "LSP disabled"
             return false
         }
-        let spawn_res = lsp_spawn(command)
-        match spawn_res {
-            Result::Ok(client) => { self.lsp = client },
-            Result::Err(e) => {
+        let client = lsp_spawn(command) or { {
                 self.lsp = lsp_disabled()
                 self.lsp_enabled = false
                 self.lsp_record_error("LSP start failed", e)
                 return false
-            },
-        }
+            } }
+        { self.lsp = client }
         let root = self.workspace.root
-        let init_res = self.lsp.initialize_blocking(root, 5000i32)
-        match init_res {
-            Result::Ok(caps) => {
-                self.lsp_enabled = true
-                self.lsp_docs = Vec::new()
-                self.lsp_pending = Vec::new()
-                self.lsp_completions = Vec::new()
-                self.lsp_completion_all = Vec::new()
-                self.lsp_completion_prefix = ""
-                self.lsp_completion_open = false
-                self.lsp_completion_index = 0usize
-                self.lsp_hover = ""
-                self.lsp_diagnostic_all = Vec::new()
-                self.lsp_diagnostic_entries = Vec::new()
-                self.lsp_code_actions = Vec::new()
-                self.lsp_code_action_view = Vec::new()
-                self.lsp_signature = ""
-                self.lsp_symbol_all = Vec::new()
-                self.lsp_symbol_entries = Vec::new()
-                self.lsp_symbol_workspace = false
-                self.lsp_inlay_hints = Vec::new()
-                self.lsp_inlays_enabled = false
-                self.lsp_last_error = ""
-                let mut label = "LSP ready"
-                if caps.server_name.len() > 0 {
-                    label = label + ": " + caps.server_name
-                }
-                self.status = label
-                let _ = self.lsp_sync_documents()
-                return true
-            },
-            Result::Err(e) => {
+        let caps = self.lsp.initialize_blocking(root, 5000i32) or { {
                 self.lsp.close()
                 self.lsp = lsp_disabled()
                 self.lsp_enabled = false
@@ -2981,7 +2921,35 @@ impl Editor {
                 self.lsp_pending = Vec::new()
                 self.lsp_record_error("LSP init failed", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_enabled = true
+            self.lsp_docs = Vec::new()
+            self.lsp_pending = Vec::new()
+            self.lsp_completions = Vec::new()
+            self.lsp_completion_all = Vec::new()
+            self.lsp_completion_prefix = ""
+            self.lsp_completion_open = false
+            self.lsp_completion_index = 0usize
+            self.lsp_hover = ""
+            self.lsp_diagnostic_all = Vec::new()
+            self.lsp_diagnostic_entries = Vec::new()
+            self.lsp_code_actions = Vec::new()
+            self.lsp_code_action_view = Vec::new()
+            self.lsp_signature = ""
+            self.lsp_symbol_all = Vec::new()
+            self.lsp_symbol_entries = Vec::new()
+            self.lsp_symbol_workspace = false
+            self.lsp_inlay_hints = Vec::new()
+            self.lsp_inlays_enabled = false
+            self.lsp_last_error = ""
+            let mut label = "LSP ready"
+            if caps.server_name.len() > 0 {
+                label = label + ": " + caps.server_name
+            }
+            self.status = label
+            let _ = self.lsp_sync_documents()
+            return true
         }
     }
 
@@ -3069,16 +3037,13 @@ impl Editor {
             if found < 0i64 {
                 let uri = uri_from_path(path)
                 let params = did_open_params(uri, lang, 1i64, text)
-                let res = self.lsp.send_notification("textDocument/didOpen", params)
-                match res {
-                    Result::Ok(_) => {
-                        self.lsp_docs.push(LspDocSync { path: path, uri: uri, version: 1i64, text: text })
-                        sent = true
-                    },
-                    Result::Err(e) => {
+                self.lsp.send_notification("textDocument/didOpen", params) or { {
                         self.lsp_record_error("LSP didOpen", e)
                         return sent
-                    },
+                    } }
+                {
+                    self.lsp_docs.push(LspDocSync { path: path, uri: uri, version: 1i64, text: text })
+                    sent = true
                 }
             } else {
                 let sidx = found as usize
@@ -3087,17 +3052,14 @@ impl Editor {
                     let uri = self.lsp_docs[sidx].uri
                     let next_ver = self.lsp_docs[sidx].version + 1i64
                     let params = did_change_full_params(uri, next_ver, text)
-                    let res = self.lsp.send_notification("textDocument/didChange", params)
-                    match res {
-                        Result::Ok(_) => {
-                            self.lsp_docs[sidx].version = next_ver
-                            self.lsp_docs[sidx].text = text
-                            sent = true
-                        },
-                        Result::Err(e) => {
+                    self.lsp.send_notification("textDocument/didChange", params) or { {
                             self.lsp_record_error("LSP didChange", e)
                             return sent
-                        },
+                        } }
+                    {
+                        self.lsp_docs[sidx].version = next_ver
+                        self.lsp_docs[sidx].text = text
+                        sent = true
                     }
                 }
             }
@@ -3119,15 +3081,12 @@ impl Editor {
             if !still_open {
                 let uri = self.lsp_docs[si].uri
                 let params = did_close_params(uri)
-                let res = self.lsp.send_notification("textDocument/didClose", params)
-                match res {
-                    Result::Ok(_) => {
-                        sent = true
-                    },
-                    Result::Err(e) => {
+                self.lsp.send_notification("textDocument/didClose", params) or { {
                         self.lsp_record_error("LSP didClose", e)
                         return sent
-                    },
+                    } }
+                {
+                    sent = true
                 }
                 let _ = self.lsp_docs.remove(si)
             } else {
@@ -3143,11 +3102,8 @@ impl Editor {
         }
         let uri = uri_from_path(path)
         let params = did_save_params(uri)
-        let res = self.lsp.send_notification("textDocument/didSave", params)
-        match res {
-            Result::Ok(_) => {},
-            Result::Err(e) => { self.lsp_record_error("LSP didSave", e) },
-        }
+        self.lsp.send_notification("textDocument/didSave", params) or { { self.lsp_record_error("LSP didSave", e) } }
+        {}
     }
 
     fn lsp_push_pending(&mut self, id: i64, kind: str, uri: str, extra: str) {
@@ -3181,17 +3137,14 @@ impl Editor {
         let line = self.lsp_cursor_line()
         let character = self.lsp_cursor_character()
         let params = completion_params(uri, line, character)
-        let res = self.lsp.send_request("textDocument/completion", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "completion", uri, "")
-                self.status = "LSP completion…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/completion", params) or { {
                 self.lsp_record_error("LSP completion", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "completion", uri, "")
+            self.status = "LSP completion…"
+            return true
         }
     }
 
@@ -3205,17 +3158,14 @@ impl Editor {
         let line = self.lsp_cursor_line()
         let character = self.lsp_cursor_character()
         let params = hover_params(uri, line, character)
-        let res = self.lsp.send_request("textDocument/hover", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "hover", uri, "")
-                self.status = "LSP hover…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/hover", params) or { {
                 self.lsp_record_error("LSP hover", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "hover", uri, "")
+            self.status = "LSP hover…"
+            return true
         }
     }
 
@@ -3229,17 +3179,14 @@ impl Editor {
         let line = self.lsp_cursor_line()
         let character = self.lsp_cursor_character()
         let params = definition_params(uri, line, character)
-        let res = self.lsp.send_request("textDocument/definition", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "definition", uri, "")
-                self.status = "LSP definition…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/definition", params) or { {
                 self.lsp_record_error("LSP definition", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "definition", uri, "")
+            self.status = "LSP definition…"
+            return true
         }
     }
 
@@ -3257,17 +3204,14 @@ impl Editor {
         let line = self.lsp_cursor_line()
         let character = self.lsp_cursor_character()
         let params = rename_params(uri, line, character, new_name)
-        let res = self.lsp.send_request("textDocument/rename", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "rename", uri, new_name)
-                self.status = "LSP rename…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/rename", params) or { {
                 self.lsp_record_error("LSP rename", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "rename", uri, new_name)
+            self.status = "LSP rename…"
+            return true
         }
     }
 
@@ -3283,22 +3227,19 @@ impl Editor {
         let _ = self.lsp_sync_documents()
         let uri = self.lsp_active_uri()
         let params = formatting_params(uri, 4i64, true)
-        let res = self.lsp.send_request("textDocument/formatting", params)
-        match res {
-            Result::Ok(id) => {
-                let extra = if save_after { "save" } else { "" }
-                self.lsp_push_pending(id, "formatting", uri, extra)
-                if save_after {
-                    self.status = "LSP format on save…"
-                } else {
-                    self.status = "LSP formatting…"
-                }
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/formatting", params) or { {
                 self.lsp_record_error("LSP formatting", e)
                 return false
-            },
+            } }
+        {
+            let extra = if save_after { "save" } else { "" }
+            self.lsp_push_pending(id, "formatting", uri, extra)
+            if save_after {
+                self.status = "LSP format on save…"
+            } else {
+                self.status = "LSP formatting…"
+            }
+            return true
         }
     }
 
@@ -3312,17 +3253,14 @@ impl Editor {
         let line = self.lsp_cursor_line()
         let character = self.lsp_cursor_character()
         let params = signature_help_params(uri, line, character)
-        let res = self.lsp.send_request("textDocument/signatureHelp", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "signature", uri, "")
-                self.status = "LSP signature…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/signatureHelp", params) or { {
                 self.lsp_record_error("LSP signature", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "signature", uri, "")
+            self.status = "LSP signature…"
+            return true
         }
     }
 
@@ -3334,17 +3272,14 @@ impl Editor {
         let _ = self.lsp_sync_documents()
         let uri = self.lsp_active_uri()
         let params = document_symbol_params(uri)
-        let res = self.lsp.send_request("textDocument/documentSymbol", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "documentSymbols", uri, uri)
-                self.status = "LSP document symbols…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/documentSymbol", params) or { {
                 self.lsp_record_error("LSP documentSymbol", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "documentSymbols", uri, uri)
+            self.status = "LSP document symbols…"
+            return true
         }
     }
 
@@ -3364,18 +3299,15 @@ impl Editor {
         self.search_hits = Vec::new()
         self.palette_refresh()
         let params = workspace_symbol_params("")
-        let res = self.lsp.send_request("workspace/symbol", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "workspaceSymbols", "", "")
-                self.status = "LSP workspace symbols…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("workspace/symbol", params) or { {
                 let _ = self.close_palette()
                 self.lsp_record_error("LSP workspace/symbol", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "workspaceSymbols", "", "")
+            self.status = "LSP workspace symbols…"
+            return true
         }
     }
 
@@ -3406,18 +3338,15 @@ impl Editor {
         let end_ch = utf16_col_from_cp(last_text, last_text.len_chars())
         let range = lsp_range(0i64, 0i64, last_line as i64, end_ch)
         let params = inlay_hint_params(uri, range)
-        let res = self.lsp.send_request("textDocument/inlayHint", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_inlays_enabled = true
-                self.lsp_push_pending(id, "inlayHints", uri, "")
-                self.status = "LSP inlay hints…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/inlayHint", params) or { {
                 self.lsp_record_error("LSP inlayHint", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_inlays_enabled = true
+            self.lsp_push_pending(id, "inlayHints", uri, "")
+            self.status = "LSP inlay hints…"
+            return true
         }
     }
 
@@ -3441,17 +3370,14 @@ impl Editor {
             utf16_col_from_cp(end_line, end.col),
         )
         let params = code_action_params(uri, range)
-        let res = self.lsp.send_request("textDocument/codeAction", params)
-        match res {
-            Result::Ok(id) => {
-                self.lsp_push_pending(id, "codeAction", uri, "")
-                self.status = "LSP code action…"
-                return true
-            },
-            Result::Err(e) => {
+        let id = self.lsp.send_request("textDocument/codeAction", params) or { {
                 self.lsp_record_error("LSP codeAction", e)
                 return false
-            },
+            } }
+        {
+            self.lsp_push_pending(id, "codeAction", uri, "")
+            self.status = "LSP code action…"
+            return true
         }
     }
 
@@ -3612,7 +3538,7 @@ impl Editor {
     }
 
     /// 把 WorkspaceEdit 应用到已打开文档或磁盘文件；返回修改的文件数。
-    fn lsp_apply_workspace_edits(&mut self, edits: &Vec<LspFileEdit>): Result<i64, str> {
+    fn lsp_apply_workspace_edits(&mut self, edits: &Vec<LspFileEdit>): i64 raise str {
         let mut count = 0i64
         let mut i = 0usize
         while i < edits.len() {
@@ -3630,15 +3556,11 @@ impl Editor {
                     count = count + 1i64
                 }
             } else if path.len() > 0 {
-                match read_text(path) {
-                    Result::Ok(old) => {
-                        let next = lsp_apply_text_edits(old, &edits[i].edits)
-                        match write_text(path, next) {
-                            Result::Ok(_) => { count = count + 1i64 },
-                            Result::Err(e) => { return Result::Err("write " + path + ": " + e) },
-                        }
-                    },
-                    Result::Err(e) => { return Result::Err("read " + path + ": " + e) },
+                let old = read_text(path) or { { raise "read " + path + ": " + e } }
+                {
+                    let next = lsp_apply_text_edits(old, &edits[i].edits)
+                    write_text(path, next) or { { raise "write " + path + ": " + e } }
+                    { count = count + 1i64 }
                 }
             }
             i = i + 1usize
@@ -3646,214 +3568,190 @@ impl Editor {
         if count > 0i64 {
             let _ = self.lsp_sync_documents()
         }
-        return Result::Ok(count)
+        return count
     }
 
     fn lsp_apply_rename(&mut self, msg: &Json): bool {
-        let parsed = parse_rename_response(msg)
-        match parsed {
-            Result::Ok(file_edits) => {
-                let n = file_edits.len()
-                let applied = self.lsp_apply_workspace_edits(&file_edits)
-                match applied {
-                    Result::Ok(count) => {
-                        self.status = "Renamed " + to_string(count) + " file(s) in " + to_string(n as i64) + " edit set(s)"
-                        return true
-                    },
-                    Result::Err(e) => {
-                        self.lsp_record_error("LSP rename apply", e)
-                        return false
-                    },
-                }
-            },
-            Result::Err(e) => {
+        let file_edits = parse_rename_response(msg) or { {
                 self.status = "LSP rename: " + e
                 return true
-            },
+            } }
+        {
+            let n = file_edits.len()
+            let count = self.lsp_apply_workspace_edits(&file_edits) or { {
+                    self.lsp_record_error("LSP rename apply", e)
+                    return false
+                } }
+            {
+                self.status = "Renamed " + to_string(count) + " file(s) in " + to_string(n as i64) + " edit set(s)"
+                return true
+            }
         }
     }
 
     fn lsp_apply_formatting(&mut self, msg: &Json, save_after: bool): bool {
-        let parsed = parse_formatting_response(msg)
-        match parsed {
-            Result::Ok(edits) => {
-                if edits.len() == 0usize {
-                    if save_after {
-                        self.status = "Saved (format on save: no changes)"
-                    } else {
-                        self.status = "LSP formatting: no changes"
-                    }
-                    return true
-                }
-                let idx = self.workspace.active
-                let old = self.docs[idx].text()
-                let next = lsp_apply_text_edits(old, &edits)
-                let changed = self.docs[idx].set_text(next)
-                if changed {
-                    let _ = self.lsp_sync_documents()
-                    self.ensure_cursor_visible()
-                    if save_after {
-                        let save_res: Result<(), str> = self.docs[idx].save()
-                        match save_res {
-                            Result::Ok(_) => {
-                                let saved_path = self.docs[idx].path
-                                self.status = "Saved (formatted) " + saved_path
-                                self.lsp_notify_save(saved_path)
-                            },
-                            Result::Err(e) => {
-                                self.lsp_record_error("Save formatted", e)
-                            },
-                        }
-                    } else {
-                        self.status = "LSP formatting applied"
-                    }
-                    return true
-                }
+        let edits = parse_formatting_response(msg) or { {
+                self.status = "LSP formatting: " + e
+                return true
+            } }
+        {
+            if edits.len() == 0usize {
                 if save_after {
                     self.status = "Saved (format on save: no changes)"
                 } else {
                     self.status = "LSP formatting: no changes"
                 }
                 return true
-            },
-            Result::Err(e) => {
-                self.status = "LSP formatting: " + e
+            }
+            let idx = self.workspace.active
+            let old = self.docs[idx].text()
+            let next = lsp_apply_text_edits(old, &edits)
+            let changed = self.docs[idx].set_text(next)
+            if changed {
+                let _ = self.lsp_sync_documents()
+                self.ensure_cursor_visible()
+                if save_after {
+                    self.docs[idx].save() or { {
+                            self.lsp_record_error("Save formatted", e)
+                        } }
+                    {
+                        let saved_path = self.docs[idx].path
+                        self.status = "Saved (formatted) " + saved_path
+                        self.lsp_notify_save(saved_path)
+                    }
+                } else {
+                    self.status = "LSP formatting applied"
+                }
                 return true
-            },
+            }
+            if save_after {
+                self.status = "Saved (format on save: no changes)"
+            } else {
+                self.status = "LSP formatting: no changes"
+            }
+            return true
         }
     }
 
     fn lsp_apply_code_action_edits(&mut self, title: str, edits: &Vec<LspFileEdit>): bool {
-        let applied = self.lsp_apply_workspace_edits(edits)
-        match applied {
-            Result::Ok(count) => {
-                self.status = "Code action: " + title + " (" + to_string(count) + " file(s))"
-                return true
-            },
-            Result::Err(e) => {
+        let count = self.lsp_apply_workspace_edits(edits) or { {
                 self.lsp_record_error("LSP code action apply", e)
                 return false
-            },
+            } }
+        {
+            self.status = "Code action: " + title + " (" + to_string(count) + " file(s))"
+            return true
         }
     }
 
     fn lsp_apply_code_actions(&mut self, msg: &Json): bool {
-        let parsed = parse_code_actions_response(msg)
-        match parsed {
-            Result::Ok(raw_actions) => {
-                let mut actions = raw_actions
-                if actions.len() == 0usize {
-                    self.status = "LSP code actions: none"
-                    return true
-                }
-                let mut actionable = 0usize
-                let mut first_idx = -1i64
-                let mut ai = 0usize
-                while ai < actions.len() {
-                    if actions[ai].edits.len() > 0usize {
-                        if first_idx < 0i64 {
-                            first_idx = ai as i64
-                        }
-                        actionable = actionable + 1usize
-                    }
-                    ai = ai + 1usize
-                }
-                if actionable == 0usize {
-                    let mut names = ""
-                    let mut k = 0usize
-                    while k < actions.len() {
-                        if k > 0usize {
-                            names = names + ", "
-                        }
-                        names = names + actions[k].title
-                        k = k + 1usize
-                    }
-                    self.status = "Code actions: " + names
-                    return true
-                }
-                if actionable == 1usize {
-                    let fi = first_idx as usize
-                    let title = actions[fi].title
-                    return self.lsp_apply_code_action_edits(title, &actions[fi].edits)
-                }
-                // 多个可执行动作：取出带 edits 的候选，用浮层让用户选择。
-                let mut chosen: Vec<LspCodeAction> = Vec::new()
-                let mut ri = actions.len()
-                while ri > 0usize {
-                    ri = ri - 1usize
-                    if actions[ri].edits.len() > 0usize {
-                        let removed = actions.remove(ri)
-                        match removed {
-                            Some(a) => { chosen.push(a) },
-                            None => {},
-                        }
-                    }
-                }
-                chosen.reverse()
-                self.lsp_code_actions = chosen
-                self.lsp_code_action_view = Vec::new()
-                let _ = self.lsp_close_completion()
-                self.palette_kind = PALETTE_CODE_ACTIONS
-                self.palette_query = ""
-                self.palette_selected = 0usize
-                self.palette_all = Vec::new()
-                self.palette_items = Vec::new()
-                self.search_hits = Vec::new()
-                self.palette_refresh()
-                self.status = "Code actions: " + to_string(actionable as i64)
-                return true
-            },
-            Result::Err(e) => {
+        let raw_actions = parse_code_actions_response(msg) or { {
                 self.status = "LSP codeAction: " + e
                 return true
-            },
+            } }
+        {
+            let mut actions = raw_actions
+            if actions.len() == 0usize {
+                self.status = "LSP code actions: none"
+                return true
+            }
+            let mut actionable = 0usize
+            let mut first_idx = -1i64
+            let mut ai = 0usize
+            while ai < actions.len() {
+                if actions[ai].edits.len() > 0usize {
+                    if first_idx < 0i64 {
+                        first_idx = ai as i64
+                    }
+                    actionable = actionable + 1usize
+                }
+                ai = ai + 1usize
+            }
+            if actionable == 0usize {
+                let mut names = ""
+                let mut k = 0usize
+                while k < actions.len() {
+                    if k > 0usize {
+                        names = names + ", "
+                    }
+                    names = names + actions[k].title
+                    k = k + 1usize
+                }
+                self.status = "Code actions: " + names
+                return true
+            }
+            if actionable == 1usize {
+                let fi = first_idx as usize
+                let title = actions[fi].title
+                return self.lsp_apply_code_action_edits(title, &actions[fi].edits)
+            }
+            // 多个可执行动作：取出带 edits 的候选，用浮层让用户选择。
+            let mut chosen: Vec<LspCodeAction> = Vec::new()
+            let mut ri = actions.len()
+            while ri > 0usize {
+                ri = ri - 1usize
+                if actions[ri].edits.len() > 0usize {
+                    let removed = actions.remove(ri)
+                    match removed {
+                        Some(a) => { chosen.push(a) },
+                        None => {},
+                    }
+                }
+            }
+            chosen.reverse()
+            self.lsp_code_actions = chosen
+            self.lsp_code_action_view = Vec::new()
+            let _ = self.lsp_close_completion()
+            self.palette_kind = PALETTE_CODE_ACTIONS
+            self.palette_query = ""
+            self.palette_selected = 0usize
+            self.palette_all = Vec::new()
+            self.palette_items = Vec::new()
+            self.search_hits = Vec::new()
+            self.palette_refresh()
+            self.status = "Code actions: " + to_string(actionable as i64)
+            return true
         }
     }
 
     fn lsp_apply_definition(&mut self, msg: &Json): bool {
-        let parsed = parse_definition_response(msg)
-        match parsed {
-            Result::Ok(locs) => {
-                if locs.len() == 0usize {
-                    self.status = "LSP definition: not found"
-                    return true
-                }
-                let loc = locs[0]
-                let path = loc.path
-                let line = loc.range.start.line
-                let ch = loc.range.start.character
-                if path.len() == 0 {
-                    self.status = "LSP definition: invalid uri"
-                    return true
-                }
-                let mut idx = self.find_tab(path)
-                if idx < 0i64 {
-                    let opened = self.open_file(path)
-                    match opened {
-                        Result::Ok(v) => { idx = v as i64 },
-                        Result::Err(e) => {
-                            self.status = "LSP definition open failed: " + e
-                            return true
-                        },
-                    }
-                }
-                if idx >= 0i64 {
-                    let di = idx as usize
-                    self.workspace.active = di
-                    let line_idx = if line < 0i64 { 0usize } else { line as usize }
-                    let line_text = self.docs[di].buffer.line(line_idx)
-                    let cp = cp_col_from_utf16(line_text, ch)
-                    self.docs[di].set_caret(Position::new(line_idx, cp))
-                    self.viewport_top = 0usize
-                    self.ensure_cursor_visible()
-                    self.status = "Definition: " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(ch + 1i64)
-                }
-                return true
-            },
-            Result::Err(e) => {
+        let locs = parse_definition_response(msg) or { {
                 self.status = "LSP definition: " + e
                 return true
-            },
+            } }
+        {
+            if locs.len() == 0usize {
+                self.status = "LSP definition: not found"
+                return true
+            }
+            let loc = locs[0]
+            let path = loc.path
+            let line = loc.range.start.line
+            let ch = loc.range.start.character
+            if path.len() == 0 {
+                self.status = "LSP definition: invalid uri"
+                return true
+            }
+            let mut idx = self.find_tab(path)
+            if idx < 0i64 {
+                let v = self.open_file(path) or { {
+                        self.status = "LSP definition open failed: " + e
+                        return true
+                    } }
+                { idx = v as i64 }
+            }
+            if idx >= 0i64 {
+                let di = idx as usize
+                self.workspace.active = di
+                let line_idx = if line < 0i64 { 0usize } else { line as usize }
+                let line_text = self.docs[di].buffer.line(line_idx)
+                let cp = cp_col_from_utf16(line_text, ch)
+                self.docs[di].set_caret(Position::new(line_idx, cp))
+                self.viewport_top = 0usize
+                self.ensure_cursor_visible()
+                self.status = "Definition: " + @workspace::short_name(path) + ":" + to_string(line + 1i64) + ":" + to_string(ch + 1i64)
+            }
+            return true
         }
     }
 
@@ -3864,14 +3762,11 @@ impl Editor {
         }
         let mut idx = self.find_tab(path)
         if idx < 0i64 {
-            let opened = self.open_file(path)
-            match opened {
-                Result::Ok(v) => { idx = v as i64 },
-                Result::Err(e) => {
+            let v = self.open_file(path) or { {
                     self.status = "Diagnostic open failed: " + e
                     return true
-                },
-            }
+                } }
+            { idx = v as i64 }
         }
         if idx >= 0i64 {
             let di = idx as usize
@@ -3987,14 +3882,11 @@ impl Editor {
         }
         let mut idx = self.find_tab(path)
         if idx < 0i64 {
-            let opened = self.open_file(path)
-            match opened {
-                Result::Ok(v) => { idx = v as i64 },
-                Result::Err(e) => {
+            let v = self.open_file(path) or { {
                     self.status = "Symbol open failed: " + e
                     return true
-                },
-            }
+                } }
+            { idx = v as i64 }
         }
         if idx >= 0i64 {
             let di = idx as usize
@@ -4035,112 +3927,94 @@ impl Editor {
         let extra = self.lsp_pending[pi].extra
         let _ = self.lsp_pending.remove(pi)
         if kind == "completion" {
-            let parsed = parse_completion_response(msg)
-            match parsed {
-                Result::Ok(items) => {
-                    self.lsp_completion_all = items
-                    self.lsp_completion_index = 0usize
-                    self.lsp_completion_refilter()
-                    return true
-                },
-                Result::Err(e) => {
+            let items = parse_completion_response(msg) or { {
                     self.status = "LSP completion: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_completion_all = items
+                self.lsp_completion_index = 0usize
+                self.lsp_completion_refilter()
+                return true
             }
         }
         if kind == "hover" {
-            let parsed = parse_hover_response(msg)
-            match parsed {
-                Result::Ok(text) => {
-                    self.lsp_hover = text
-                    if text.len() > 0 {
-                        self.status = "LSP hover"
-                    } else {
-                        self.status = "LSP hover: none"
-                    }
-                    return true
-                },
-                Result::Err(e) => {
+            let text = parse_hover_response(msg) or { {
                     self.status = "LSP hover: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_hover = text
+                if text.len() > 0 {
+                    self.status = "LSP hover"
+                } else {
+                    self.status = "LSP hover: none"
+                }
+                return true
             }
         }
         if kind == "signature" {
-            let parsed = parse_signature_help_response(msg)
-            match parsed {
-                Result::Ok(help) => {
-                    self.lsp_signature = lsp_format_signature(&help)
-                    self.status = "LSP signature"
-                    return true
-                },
-                Result::Err(e) => {
+            let help = parse_signature_help_response(msg) or { {
                     self.lsp_signature = ""
                     self.status = "LSP signature: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_signature = lsp_format_signature(&help)
+                self.status = "LSP signature"
+                return true
             }
         }
         if kind == "documentSymbols" {
-            let parsed = parse_document_symbols_response(msg, extra)
-            match parsed {
-                Result::Ok(syms) => {
-                    self.lsp_symbol_all = syms
-                    self.lsp_symbol_workspace = false
-                    if self.lsp_symbol_all.len() == 0usize {
-                        self.status = "No document symbols"
-                        return true
-                    }
-                    let _ = self.lsp_close_completion()
-                    self.palette_kind = PALETTE_SYMBOLS
-                    self.palette_query = ""
-                    self.palette_selected = 0usize
-                    self.palette_all = Vec::new()
-                    self.palette_items = Vec::new()
-                    self.search_hits = Vec::new()
-                    self.lsp_symbol_entries = Vec::new()
-                    self.palette_refresh()
-                    self.status = "Symbols: " + to_string(self.lsp_symbol_all.len() as i64)
-                    return true
-                },
-                Result::Err(e) => {
+            let syms = parse_document_symbols_response(msg, extra) or { {
                     self.status = "LSP documentSymbol: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_symbol_all = syms
+                self.lsp_symbol_workspace = false
+                if self.lsp_symbol_all.len() == 0usize {
+                    self.status = "No document symbols"
+                    return true
+                }
+                let _ = self.lsp_close_completion()
+                self.palette_kind = PALETTE_SYMBOLS
+                self.palette_query = ""
+                self.palette_selected = 0usize
+                self.palette_all = Vec::new()
+                self.palette_items = Vec::new()
+                self.search_hits = Vec::new()
+                self.lsp_symbol_entries = Vec::new()
+                self.palette_refresh()
+                self.status = "Symbols: " + to_string(self.lsp_symbol_all.len() as i64)
+                return true
             }
         }
         if kind == "workspaceSymbols" {
-            let parsed = parse_workspace_symbols_response(msg)
-            match parsed {
-                Result::Ok(syms) => {
-                    self.lsp_symbol_all = syms
-                    self.lsp_symbol_workspace = true
-                    if self.palette_kind == PALETTE_SYMBOLS && self.lsp_symbol_workspace {
-                        self.palette_selected = 0usize
-                        self.palette_refresh()
-                    }
-                    self.status = "Workspace symbols: " + to_string(self.lsp_symbol_all.len() as i64)
-                    return true
-                },
-                Result::Err(e) => {
+            let syms = parse_workspace_symbols_response(msg) or { {
                     self.status = "LSP workspace/symbol: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_symbol_all = syms
+                self.lsp_symbol_workspace = true
+                if self.palette_kind == PALETTE_SYMBOLS && self.lsp_symbol_workspace {
+                    self.palette_selected = 0usize
+                    self.palette_refresh()
+                }
+                self.status = "Workspace symbols: " + to_string(self.lsp_symbol_all.len() as i64)
+                return true
             }
         }
         if kind == "inlayHints" {
-            let parsed = parse_inlay_hints_response(msg)
-            match parsed {
-                Result::Ok(hints) => {
-                    self.lsp_inlay_hints = hints
-                    self.status = "Inlay hints: " + to_string(self.lsp_inlay_hints.len() as i64)
-                    return true
-                },
-                Result::Err(e) => {
+            let hints = parse_inlay_hints_response(msg) or { {
                     self.status = "LSP inlayHint: " + e
                     return true
-                },
+                } }
+            {
+                self.lsp_inlay_hints = hints
+                self.status = "Inlay hints: " + to_string(self.lsp_inlay_hints.len() as i64)
+                return true
             }
         }
         if kind == "definition" {
@@ -4199,23 +4073,20 @@ impl Editor {
         let mut changed = self.lsp_sync_documents()
         let mut steps = 0usize
         while steps < 16usize {
-            let polled = self.lsp.poll_message(0i32)
-            match polled {
-                Result::Ok(next) => {
-                    match next {
-                        Some(msg) => {
-                            if self.lsp_process_one(&msg) {
-                                changed = true
-                            }
-                        },
-                        None => { break },
-                    }
-                },
-                Result::Err(e) => {
+            let next = self.lsp.poll_message(0i32) or { {
                     self.lsp_record_error("LSP", e)
                     changed = true
                     break
-                },
+                } }
+            {
+                match next {
+                    Some(msg) => {
+                        if self.lsp_process_one(&msg) {
+                            changed = true
+                        }
+                    },
+                    None => { break },
+                }
             }
             steps = steps + 1usize
         }
@@ -4237,44 +4108,38 @@ impl Editor {
             if now >= deadline {
                 break
             }
-            let polled = self.lsp.poll_message(20i32)
-            match polled {
-                Result::Ok(next) => {
-                    match next {
-                        Some(msg) => {
-                            if self.lsp_process_one(&msg) {
-                                changed = true
-                            }
-                        },
-                        None => {},
-                    }
-                },
-                Result::Err(e) => {
+            let next = self.lsp.poll_message(20i32) or { {
                     self.lsp_record_error("LSP", e)
                     changed = true
                     break
-                },
+                } }
+            {
+                match next {
+                    Some(msg) => {
+                        if self.lsp_process_one(&msg) {
+                            changed = true
+                        }
+                    },
+                    None => {},
+                }
             }
         }
         let mut steps = 0usize
         while steps < 8usize {
-            let polled = self.lsp.poll_message(0i32)
-            match polled {
-                Result::Ok(next) => {
-                    match next {
-                        Some(msg) => {
-                            if self.lsp_process_one(&msg) {
-                                changed = true
-                            }
-                        },
-                        None => { break },
-                    }
-                },
-                Result::Err(e) => {
+            let next = self.lsp.poll_message(0i32) or { {
                     self.lsp_record_error("LSP", e)
                     changed = true
                     break
-                },
+                } }
+            {
+                match next {
+                    Some(msg) => {
+                        if self.lsp_process_one(&msg) {
+                            changed = true
+                        }
+                    },
+                    None => { break },
+                }
             }
             steps = steps + 1usize
         }
@@ -4296,23 +4161,20 @@ impl Editor {
             if now >= deadline {
                 break
             }
-            let polled = self.lsp.poll_message(20i32)
-            match polled {
-                Result::Ok(next) => {
-                    match next {
-                        Some(msg) => {
-                            if self.lsp_process_one(&msg) {
-                                changed = true
-                            }
-                        },
-                        None => {},
-                    }
-                },
-                Result::Err(e) => {
+            let next = self.lsp.poll_message(20i32) or { {
                     self.lsp_record_error("LSP", e)
                     changed = true
                     break
-                },
+                } }
+            {
+                match next {
+                    Some(msg) => {
+                        if self.lsp_process_one(&msg) {
+                            changed = true
+                        }
+                    },
+                    None => {},
+                }
             }
         }
         return changed
@@ -4329,21 +4191,18 @@ impl Editor {
             if now >= deadline {
                 return false
             }
-            let polled = self.lsp.poll_message(20i32)
-            match polled {
-                Result::Ok(next) => {
-                    match next {
-                        Some(msg) => {
-                            let _ = self.lsp_process_one(&msg)
-                            return true
-                        },
-                        None => {},
-                    }
-                },
-                Result::Err(e) => {
+            let next = self.lsp.poll_message(20i32) or { {
                     self.lsp_record_error("LSP", e)
                     return true
-                },
+                } }
+            {
+                match next {
+                    Some(msg) => {
+                        let _ = self.lsp_process_one(&msg)
+                        return true
+                    },
+                    None => {},
+                }
             }
         }
     }

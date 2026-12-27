@@ -26,7 +26,7 @@ impl Counter {
     }
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let mut c = Counter::make(10).await
     c.add(5).await
     let v = c.value().await
@@ -41,5 +41,5 @@ async fn main(): Result<(), str> {
         let x = h.await
         println(x)
     }
-    Result::Ok(())
+    ()
 }

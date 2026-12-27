@@ -12,29 +12,38 @@ use core::file::metadata
 use core::file::read_bytes
 use core::file::write_bytes
 
+fn is_ok<T>(mut f: fn mut(): T raise str): bool {
+    f() or { return false }
+    true
+}
+
+fn is_err<T>(mut f: fn mut(): T raise str): bool {
+    f() or { return true }
+    false
+}
+
 fn main() {
     let dir = "/tmp/lx_example_fileio"
     let p = dir + "/a.bin"
-    println(create_dir_all(dir).is_ok())          // 输出 true
+    println(is_ok(() => create_dir_all(dir)))          // 输出 true
     let data = "hi".to_bytes()
-    println(write_bytes(p, &data[..]).is_ok())    // 输出 true
-    println(read_bytes(p).unwrap_or(Vec::new()).len() as i64) // 输出 2
-    match metadata(p) {
-        Result::Ok(m) => {
+    println(is_ok(() => write_bytes(p, &data[..])))    // 输出 true
+    let rb: Vec<u8> = read_bytes(p) or { let _ = e; let v: Vec<u8> = Vec::new(); v }
+    println(rb.len() as i64) // 输出 2
+    let m_opt: core::file::Metadata? = metadata(p) or { println(e); let none_m_22: core::file::Metadata? = None; none_m_22 }
+    match m_opt {
+        Some(m) => {
             println(m.is_file)                    // 输出 true
             println(m.len as i64)                 // 输出 2
-        },
-        Result::Err(e) => println(e),
+        }
+        None => {}
     }
-    println(copy_file(p, dir + "/b.bin").unwrap_or(-1)) // 输出 2
-    println(rename(dir + "/b.bin", dir + "/c.bin").is_ok()) // 输出 true
-    let mut f = match File::open(p) {
-        Result::Ok(f) => f,
-        Result::Err(e) => { println(e); return },
-    }
-    println(f.seek(1, SEEK_SET).unwrap_or(-1))    // 输出 1
-    let _ = f.close()
-    println(remove_file(p).is_ok())               // 输出 true
-    println(remove_file(dir + "/c.bin").is_ok())  // 输出 true
-    println(remove_dir(dir).is_ok())              // 输出 true
+    println((copy_file(p, dir + "/b.bin") or -1i64)) // 输出 2
+    println(is_ok(() => rename(dir + "/b.bin", dir + "/c.bin"))) // 输出 true
+    let mut f = File::open(p) or { { println(e); return } }
+    println((f.seek(1, SEEK_SET) or -1i64))    // 输出 1
+    let _ = f.close() or { let _ = e; () }
+    println(is_ok(() => remove_file(p)))               // 输出 true
+    println(is_ok(() => remove_file(dir + "/c.bin")))  // 输出 true
+    println(is_ok(() => remove_dir(dir)))              // 输出 true
 }

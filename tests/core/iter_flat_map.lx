@@ -49,14 +49,14 @@ fn main() {
     println(a.iter().flat_map((x) => b.iter()).take(3).count()); // 3
     let c = a.iter().flat_map((x) => b.iter()).collect();
     println(c.len());                                           // 6
-    println(*c.get(4).unwrap_or(& - 1));                          // 6
+    println(*(c.get(4) or & - 1));                          // 6
 
     // ---- 手写 next：子链取空后自动接下一个元素 ----
     let mut it = a.iter().flat_map((x) => b.iter());
-    println(it.next().unwrap_or(-1));                           // 5
-    println(it.next().unwrap_or(-1));                           // 6
-    println(it.next().unwrap_or(-1));                           // 7
-    println(it.next().unwrap_or(-1));                           // 5
+    println((it.next() or -1));                           // 5
+    println((it.next() or -1));                           // 6
+    println((it.next() or -1));                           // 7
+    println((it.next() or -1));                           // 5
 
     // ---- 叠 map / filter / step_by / chain ----
     let mut m = 0;

@@ -31,7 +31,7 @@ fn main() {
     let en = s.enumerate();
     println(en[2].1);
     let rr = s.reduce((a, b) => a + b);
-    println(rr.unwrap_or(0));
+    println((rr or 0));
     // 惰性链：中间结果不落地成向量
     let mut chain: i32 = 0;
     for x in s.iter().map((x) => x + 1) {

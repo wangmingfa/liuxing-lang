@@ -84,11 +84,7 @@ impl Fetcher for F {
     async fn fetch(&self, x: i64): i64 { x + self.n }
 }
 async fn run(f: &dyn Fetcher): i64 {
-    let a = with_timeout(monotonic_ms() + 1000, f.fetch(3)).await
-    match a {
-        Ok(v) => v,
-        Err(_) => -1
-    }
+    with_timeout(monotonic_ms() + 1000, f.fetch(3)).await or -1i64
 }
 async fn main() {
     let s = S { n: 2 }

@@ -1,34 +1,55 @@
 // 文件读写内建：`write_file` / `append_file` / `read_file` / `read_file_or_panic`。
 // 会在当前工作目录生成 `io_demo.txt`（运行完可手动删除）。
 fn main() {
-    match write_file("io_demo.txt", "hello\nlx\n") {
-        Result::Ok(n) => println(n),
-        Result::Err(m) => println(m),
+    let n_opt: i64? = write_file("io_demo.txt", "hello\nlx\n") or { let m = e; println(m); let none_n_4: i64? = None; none_n_4 }
+    match n_opt {
+        Some(n) => {
+            println(n)
+        }
+        None => {}
     }
     println(read_file_or_panic("io_demo.txt").len())
-    match append_file("io_demo.txt", "tail") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1),
+    let n_opt: i64? = append_file("io_demo.txt", "tail") or { let _ = e; println(-1); let none_n_7: i64? = None; none_n_7 }
+    match n_opt {
+        Some(n) => {
+            println(n)
+        }
+        None => {}
     }
-    match read_file("io_demo.txt") {
-        Result::Ok(s) => println(s.len()),
-        Result::Err(_) => println(-1),
+    let s_opt: str? = read_file("io_demo.txt") or { let _ = e; println(-1); let none_s_9: str? = None; none_s_9 }
+    match s_opt {
+        Some(s) => {
+            println(s.len())
+        }
+        None => {}
     }
-    match write_file("io_empty.txt", "") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1),
+    let n_opt: i64? = write_file("io_empty.txt", "") or { let _ = e; println(-1); let none_n_11: i64? = None; none_n_11 }
+    match n_opt {
+        Some(n) => {
+            println(n)
+        }
+        None => {}
     }
-    match read_file("io_empty.txt") {
-        Result::Ok(s) => println(s.len()),
-        Result::Err(_) => println(-1),
+    let s_opt: str? = read_file("io_empty.txt") or { let _ = e; println(-1); let none_s_13: str? = None; none_s_13 }
+    match s_opt {
+        Some(s) => {
+            println(s.len())
+        }
+        None => {}
     }
-    match read_file("io_never_exists.txt") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(_) => println("err"),
+    let v_opt_15: str? = read_file("io_never_exists.txt") or { let _ = e; println("err"); let none_v_15: str? = None; none_v_15 }
+    match v_opt_15 {
+        Some(_) => {
+            println("ok?")
+        }
+        None => {}
     }
-    match write_file("io_demo.txt", "z") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1),
+    let n_opt: i64? = write_file("io_demo.txt", "z") or { let _ = e; println(-1); let none_n_17: i64? = None; none_n_17 }
+    match n_opt {
+        Some(n) => {
+            println(n)
+        }
+        None => {}
     }
     println(read_file_or_panic("io_demo.txt"))
 }

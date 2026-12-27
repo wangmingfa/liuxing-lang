@@ -4,56 +4,56 @@
 // 预期输出：server got: / 5 / client got: / 4 / listener closed before: / false /
 // listener closed after: / true
 
-fn clientOnce(port: i32): Result<i64, str> {
+fn clientOnce(port: i32): i64 raise str {
     let c = core::net::TcpStream::connect("127.0.0.1", port)
-    let mut s = c?
+    let mut s = c
     let msg = "ping\n".to_bytes()
     let sr = s.send(&msg[..])
-    sr?
+    sr
     let rr = s.recv(64)
-    let got = rr?
+    let got = rr
     let cl = s.close()
-    cl?
-    Result::Ok(got.len() as i64)
+    cl
+    got.len() as i64
 }
 
-fn startClient(port: i32): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(port) }
+fn startClient(port: i32): JoinHandle<i64> {
+    spawn_thread { clientOnce(port) or { let _ = e; -1i64 } }
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let b = core::net::AsyncTcpListener::bind("127.0.0.1", 0).await
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
     let lp = listener.local_port()
-    let port = lp?
+    let port = lp
 
     let h = startClient(port)
     let a = listener.accept().await
-    let mut server = a?
+    let mut server = a
     defer server.close()
 
     let cr = server.recv(64).await
-    let got = cr?
+    let got = cr
     println("server got:")
     println(got.len() as i64)
     let rep = "PONG".to_bytes()
     let sr = server.send(&rep[..]).await
-    sr?
+    sr
     let q = server.quiesce().await
-    q?
+    q
     let cl = server.close()
-    cl?
+    cl
 
     let res = h.await
-    let n = res?
+    let n = res
     println("client got:")
     println(n)
     println("listener closed before:")
     println(listener.is_closed())
     let cl2 = listener.close()
-    cl2?
+    cl2
     println("listener closed after:")
     println(listener.is_closed())
-    Result::Ok(())
+    ()
 }

@@ -1,9 +1,5 @@
-fn main() {
-    match spawn_process("sh", vec_of("-c", "exit 7"), false) {
-        Result::Ok(h) => match proc_wait(h) {
-            Result::Ok(c) => println(c),
-            Result::Err(m) => println(m),
-        },
-        Result::Err(m) => println(m),
-    }
+fn main(): () raise str {
+    let h = spawn_process("sh", vec_of("-c", "exit 7"), false)
+    let c = proc_wait(h)
+    println(c)
 }

@@ -276,7 +276,7 @@ fn transform_raise_expr(e: &mut Expr, raise_sites: &HashMap<LowerKey, Ty>, raise
             }
         }
         ExprKind::Field { base, .. } => transform_raise_expr(base, raise_sites, raise_fn),
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             transform_raise_expr(operand, raise_sites, raise_fn);
             transform_raise_block(block, raise_sites, raise_fn, false, false);
         }
@@ -1287,7 +1287,7 @@ pub fn walk_ro(e: &Expr, on_expr: &mut impl FnMut(&Expr), on_stmt: &mut impl FnM
             }
         }
         ExprKind::Field { base, .. } => walk_ro(base, on_expr, on_stmt),
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             walk_ro(operand, on_expr, on_stmt);
             walk_block_ro(block, on_expr, on_stmt);
         }
@@ -1445,7 +1445,7 @@ pub fn visit_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
             }
         }
         ExprKind::Field { base, .. } => visit_expr_mut(base, f),
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             visit_expr_mut(operand, f);
             visit_block_mut(block, f);
         }
@@ -1841,6 +1841,7 @@ fn lower_expr_node(
         let ExprKind::OrElse {
             mut operand,
             mut block,
+            ..
         } = kind
         else {
             unreachable!()
@@ -1864,6 +1865,7 @@ fn lower_expr_node(
         let ExprKind::OrElse {
             mut operand,
             mut block,
+            ..
         } = kind
         else {
             unreachable!()
@@ -1922,7 +1924,7 @@ fn lower_expr_node(
             }
         }
         ExprKind::Field { base, .. } => lower_expr(base, table, let_types),
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             lower_expr(operand, table, let_types);
             lower_block(block, table, let_types);
         }

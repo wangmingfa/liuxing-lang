@@ -97,3 +97,38 @@ fn raise_errors_and_warnings() {
         "期望同时给 W0131 提示，实际：\n{out}"
     );
 }
+
+#[test]
+fn retired_result_surface_is_rejected() {
+    for (name, src) in [
+        ("res_ty", "fn f(): Result<i32, str> { 1 }\nfn main() {}\n"),
+        (
+            "res_ok",
+            "fn main() { let x: i32 = Result::Ok(1)\nprintln(x) }\n",
+        ),
+        (
+            "res_err",
+            "fn f(): i32 raise str { Result::Err(\"bad\") }\nfn main() {}\n",
+        ),
+        ("bare_ok", "fn main() { let x: i32 = Ok(1)\nprintln(x) }\n"),
+        (
+            "bare_err",
+            "fn main() { let x: i32 = Err(\"bad\")\nprintln(x) }\n",
+        ),
+        ("use_res", "use Result::Ok\nfn main() {}\n"),
+    ] {
+        let (ok, out) = check(name, src);
+        assert!(!ok, "旧 Result 表面应当报 LX0358：\n{out}");
+        assert!(out.contains("LX0358"), "期望 LX0358，实际：\n{out}");
+        assert!(out.contains("raise"), "LX0358 应带改写建议，实际：\n{out}");
+    }
+}
+
+#[test]
+fn user_variant_named_ok_is_not_rejected() {
+    expect_ok(
+        "branch_ok",
+        "enum Branch { Ok(i32), Err(str) }\n\
+         fn main() {\n    let b = Branch::Ok(1)\n    match b { Branch::Ok(v) => println(v), Branch::Err(e) => println(e) }\n}\n",
+    );
+}

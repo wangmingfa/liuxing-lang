@@ -1,75 +1,99 @@
 // UDP / Unix socket 离线自测：参数校验、未 connect、已关闭等不依赖外网的路径。
 fn main() {
-    match core::net::UdpSocket::bind("127.0.0.1", -1) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_3: core::net::UdpSocket? = core::net::UdpSocket::bind("127.0.0.1", -1) or { let m = e; println(m); let none_v_3: core::net::UdpSocket? = None; none_v_3 }
+    match none_v_3 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::UdpSocket::bind("127.0.0.1", 70000) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_5: core::net::UdpSocket? = core::net::UdpSocket::bind("127.0.0.1", 70000) or { let m = e; println(m); let none_v_5: core::net::UdpSocket? = None; none_v_5 }
+    match none_v_5 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::UdpSocket::connect("127.0.0.1", 0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_7: core::net::UdpSocket? = core::net::UdpSocket::connect("127.0.0.1", 0) or { let m = e; println(m); let none_v_7: core::net::UdpSocket? = None; none_v_7 }
+    match none_v_7 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::UdpSocket::connect("", 80) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_9: core::net::UdpSocket? = core::net::UdpSocket::connect("", 80) or { let m = e; println(m); let none_v_9: core::net::UdpSocket? = None; none_v_9 }
+    match none_v_9 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    let r = core::net::UdpSocket::bind("127.0.0.1", 0)
-    let mut sock: core::net::UdpSocket = match r {
-        Result::Ok(v) => v,
-        Result::Err(m) => {
+    let mut sock: core::net::UdpSocket = core::net::UdpSocket::bind("127.0.0.1", 0) or { let m = e; {
             println(m)
             return
-        },
-    }
+        } }
     let msg = "x".to_bytes()
-    match sock.send(&msg[..]) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    sock.send(&msg[..]) or { let m = e; println(m) }
+    println("ok")
+    let none_v_18: Vec<u8>? = sock.recv(16) or { let m = e; println(m); let none_v_18: Vec<u8>? = None; none_v_18 }
+    match none_v_18 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match sock.recv(16) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    sock.send_to(&msg[..], "127.0.0.1", 0) or { let m = e; println(m) }
+    println("ok")
+    let none_v_22: (Vec<u8>, str, i32)? = sock.recv_from(0) or { let m = e; println(m); let none_v_22: (Vec<u8>, str, i32)? = None; none_v_22 }
+    match none_v_22 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match sock.send_to(&msg[..], "127.0.0.1", 0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    match sock.recv_from(0) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
-    println("port_ok " + to_string(sock.local_port().is_ok()))
-    let _ = sock.close()
-    let _ = sock.close()
+    let lp = sock.local_port() or { let m = e; println(m); -1i32 }
+    println("port_ok " + to_string(lp > 0))
+    let _ = sock.close() or { let _ = e; () }
+    let _ = sock.close() or { let _ = e; () }
     println("closed " + to_string(sock.is_closed()))
-    match sock.local_port() {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_28: i32? = sock.local_port() or { let m = e; println(m); let none_v_28: i32? = None; none_v_28 }
+    match none_v_28 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match sock.set_timeout(10) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }
+    sock.set_timeout(10) or { let m = e; println(m) }
+    println("ok")
 
     // Unix domain socket 离线参数校验（不创建文件）
-    match core::net::UnixListener::bind("") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_34: core::net::UnixListener? = core::net::UnixListener::bind("") or { let m = e; println(m); let none_v_34: core::net::UnixListener? = None; none_v_34 }
+    match none_v_34 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::UnixStream::connect("") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_36: core::net::UnixStream? = core::net::UnixStream::connect("") or { let m = e; println(m); let none_v_36: core::net::UnixStream? = None; none_v_36 }
+    match none_v_36 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
     let long = "x0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
-    match core::net::UnixListener::bind(long) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_39: core::net::UnixListener? = core::net::UnixListener::bind(long) or { let m = e; println(m); let none_v_39: core::net::UnixListener? = None; none_v_39 }
+    match none_v_39 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
-    match core::net::UnixStream::connect(long) {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
+    let none_v_41: core::net::UnixStream? = core::net::UnixStream::connect(long) or { let m = e; println(m); let none_v_41: core::net::UnixStream? = None; none_v_41 }
+    match none_v_41 {
+        Some(_) => {
+            println("ok")
+        }
+        None => {}
     }
 }

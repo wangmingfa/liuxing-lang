@@ -375,7 +375,9 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
             if let ExprKind::Call { callee, .. } = &base.kind {
                 match &callee.kind {
                     ExprKind::Path(p) if p.len() == 1 => out.push(p[0].clone()),
-                    ExprKind::Path(p) if p.len() == 2 => out.push(METHOD_AWAIT_ORIGIN.to_string()),
+                    // 多段路径既可能是 `Type::method` 也可能是 `mod::fn` / 全限定
+                    // 函数路径；预判拿不到完整解析信息，按挂起源保守处理。
+                    ExprKind::Path(p) if p.len() >= 2 => out.push(METHOD_AWAIT_ORIGIN.to_string()),
                     ExprKind::Field { .. } => out.push(METHOD_AWAIT_ORIGIN.to_string()),
                     _ => {}
                 }
@@ -408,6 +410,10 @@ fn collect_suspend_edges(e: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Field { base, .. } => collect_suspend_edges(base, out),
         ExprKind::Try(x) | ExprKind::Group(x) => collect_suspend_edges(x, out),
+        ExprKind::OrElse { operand, block, .. } | ExprKind::Catch { operand, block, .. } => {
+            collect_suspend_edges(operand, out);
+            collect_suspend_block(block, out);
+        }
         ExprKind::Cast { expr, .. } => collect_suspend_edges(expr, out),
         ExprKind::Tuple(items) | ExprKind::Array(items) => {
             for x in items {
@@ -507,11 +513,19 @@ fn collect_suspend_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
 /// `h.await`（局部句柄）与「局部 Future 的 await」都落到这里；后者在状态机体
 /// 里仍走同步等待，不影响语义（详见 gen_sm_boundary）。
 fn is_handle_await_init(init: &Expr) -> bool {
-    let ExprKind::Await { base } = &init.kind else {
-        return false;
-    };
-    !matches!(&base.kind, ExprKind::Call { callee, args, .. }
-        if matches!(&callee.kind, ExprKind::Path(p) if p.len() == 1))
+    let mut cur = init;
+    // 错误路径 v2 的自动上抛会给可失败 await 包一层 `Try`（如 `let x = fut.await`
+    // 在 `raise str` 函数里），组/括号也可能再包一层；剥掉后再认 Await 形态。
+    loop {
+        match &cur.kind {
+            ExprKind::Try(x) | ExprKind::Group(x) => cur = x,
+            ExprKind::Await { base } => {
+                return !matches!(&base.kind, ExprKind::Call { callee, args: _, .. }
+                    if matches!(&callee.kind, ExprKind::Path(p) if p.len() == 1));
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// M10：把句柄挂起源记进 async fn 的 await 边（只看函数体顶层语句）。
@@ -1246,7 +1260,7 @@ fn unwind_reads_node(e: &Expr, in_defer: bool, out: &mut UnwindReads) {
                 unwind_reads(&a.body, in_defer, out);
             }
         }
-        ExprKind::OrElse { operand, block } => {
+        ExprKind::OrElse { operand, block, .. } => {
             unwind_reads(operand, in_defer, out);
             unwind_block(block, in_defer, out);
         }
@@ -1852,7 +1866,7 @@ fn liveness_expr(e: &Expr, idx: usize, live: &mut GcLiveness) {
         ExprKind::Try(inner) | ExprKind::Cast { expr: inner, .. } | ExprKind::Group(inner) => {
             liveness_expr(inner, idx, live)
         }
-        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+        ExprKind::OrElse { operand, block, .. } | ExprKind::Catch { operand, block, .. } => {
             liveness_expr(operand, idx, live);
             liveness_block(block, idx, live);
         }
@@ -1992,7 +2006,7 @@ fn collect_expr_names(e: &Expr, out: &mut Vec<String>) {
                 collect_expr_names(x, out);
             }
         }
-        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+        ExprKind::OrElse { operand, block, .. } | ExprKind::Catch { operand, block, .. } => {
             collect_expr_names(operand, out);
             collect_block_names(block, out);
         }
@@ -4936,7 +4950,7 @@ fn expr_has_early_exit(e: &Expr) -> bool {
             expr_has_early_exit(callee) || args.iter().any(expr_has_early_exit)
         }
         ExprKind::Index { base, index } => expr_has_early_exit(base) || expr_has_early_exit(index),
-        ExprKind::OrElse { operand, block } | ExprKind::Catch { operand, block, .. } => {
+        ExprKind::OrElse { operand, block, .. } | ExprKind::Catch { operand, block, .. } => {
             expr_has_early_exit(operand) || block_has_early_exit(block)
         }
         _ => false,
@@ -6142,6 +6156,48 @@ impl Codegen {
                 }
                 _ => {}
             }
+        }
+        // 错误路径 v2：`Result<T, E>` 不再是用户可见的 core 类型（core/result.lx 已删），
+        // 但 `T raise E` 的内部降级 / async 内建 Future / `or` 展开仍需要它的枚举布局，
+        // 这里补一份隐藏的内建声明，只供 codegen 实例化使用。
+        if !self.generic_enums.contains_key("Result") {
+            self.generic_enums.insert(
+                "Result".into(),
+                EnumDecl {
+                    span: Span::default(),
+                    attrs: Vec::new(),
+                    is_pub: false,
+                    is_copy: false,
+                    is_unsafe_share: false,
+                    name: "Result".into(),
+                    generics: vec![
+                        GenericParam {
+                            name: "T".into(),
+                            bounds: Vec::new(),
+                        },
+                        GenericParam {
+                            name: "E".into(),
+                            bounds: Vec::new(),
+                        },
+                    ],
+                    variants: vec![
+                        VariantDecl {
+                            name: "Ok".into(),
+                            fields: VariantFields::Tuple(vec![Type::Path {
+                                path: vec!["T".into()],
+                                args: Vec::new(),
+                            }]),
+                        },
+                        VariantDecl {
+                            name: "Err".into(),
+                            fields: VariantFields::Tuple(vec![Type::Path {
+                                path: vec!["E".into()],
+                                args: Vec::new(),
+                            }]),
+                        },
+                    ],
+                },
+            );
         }
         for item in &prog.items {
             let Item::Struct(s) = item else { continue };
@@ -24171,10 +24227,10 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                 ExprKind::Path(p) if p.len() == 1 => {
                     return is_suspend_origin(&p[0]) || self.suspending_fns.contains(&p[0]);
                 }
-                ExprKind::Path(p) if p.len() == 2 => {
-                    if self.methods.contains_key(&(p[0].clone(), p[1].clone())) {
-                        return true;
-                    }
+                ExprKind::Path(p) if p.len() >= 2 => {
+                    // `Type::method` / `mod::fn` / `a::b::f` 统一按挂起源保守判定
+                    //（sema 已保证 await 的 base 是 Future；生成状态机不会改语义）。
+                    return true;
                 }
                 // 异步方法调用 / 返回句柄的方法调用：`.await` 都按挂起源处理；
                 // 任务体预判阶段拿不到局部变量类型，因此这里按语法形态保守判定。
@@ -24605,6 +24661,26 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
         self.gen_sm_stmts(&b.stmts, ret, fname, s);
     }
 
+    /// 识别语句级挂起点在 lower 之后的三种形态：
+    /// - `await`（无 raise 效应）
+    /// - `Try(await)`（自动上抛把 await 包了一层 Try）
+    /// - `match await { Ok/Err ... }`（`await or { … }` 展开后的形态）
+    /// 返回内层 await 的 base 与折叠方式（true 表示结果槽是内部 Result 需要再消费）。
+    fn await_stmt_form<'a>(init: &'a Expr) -> Option<(&'a Expr, u8, Vec<MatchArm>)> {
+        match &init.kind {
+            ExprKind::Await { base } => Some((base, 0, Vec::new())),
+            ExprKind::Try(inner) => match &inner.kind {
+                ExprKind::Await { base } => Some((base, 1, Vec::new())),
+                _ => None,
+            },
+            ExprKind::Match { scrutinee, arms } => match &scrutinee.kind {
+                ExprKind::Await { base } => Some((base, 2, arms.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// 语句序列的状态机发射（不带 `case 0` 开关）：展平后的 `task_group`
     /// 组体与函数体/任务体顶层语句走同一套生成，挂起点照样切 `case`。
     fn gen_sm_stmts(&mut self, stmts: &[Stmt], ret: CTy, fname: &str, s: &mut String) {
@@ -24625,28 +24701,109 @@ static inline lx_str lx_json_stringify_fast(const __JSON_C__ *v) {
                         self.gen_sm_flat_group(body, body_ret, fname, s);
                     }
                 }
-                StmtKind::Let { pat, init, .. } => {
-                    if let (Pat::Binding(name, _), ExprKind::Await { base }) = (pat, &init.kind)
+                StmtKind::Let {
+                    pat,
+                    init,
+                    ty,
+                    is_mut,
+                } => {
+                    if let Some((base, mode, arms)) = Self::await_stmt_form(init)
                         && self.is_suspending_base(base)
                     {
                         self.open_boundary_case(s);
-                        self.gen_sm_boundary(base, Some(name), s, false);
+                        if mode == 0 {
+                            if let Pat::Binding(name, _) = pat {
+                                self.gen_sm_boundary(base, Some(name), s, false);
+                                continue;
+                            }
+                            // `let _ = await`：直接丢弃结果
+                            let id = self.block_id;
+                            self.block_id += 1;
+                            let raw = format!("__await_raw{id}");
+                            self.gen_sm_boundary(base, Some(&raw), s, false);
+                            continue;
+                        }
+                        // Try(await) / match await：先让边界把内部 Result 落到临时槽，
+                        // 再用普通语句路径消费它（Try 会按错误早退，match 走 or 分支）。
+                        let id = self.block_id;
+                        self.block_id += 1;
+                        let raw = format!("__await_raw{id}");
+                        self.gen_sm_boundary(base, Some(&raw), s, false);
+                        let raw_expr = Expr::new(ExprKind::Path(vec![raw]), init.span);
+                        let new_init = if mode == 1 {
+                            Expr::new(ExprKind::Try(Box::new(raw_expr)), init.span)
+                        } else {
+                            Expr::new(
+                                ExprKind::Match {
+                                    scrutinee: Box::new(raw_expr),
+                                    arms,
+                                },
+                                init.span,
+                            )
+                        };
+                        let synth = Stmt {
+                            kind: StmtKind::Let {
+                                pat: pat.clone(),
+                                ty: ty.clone(),
+                                init: new_init,
+                                is_mut: *is_mut,
+                            },
+                            span: st.span,
+                        };
+                        s.push_str(&self.gen_stmt(&synth));
                         continue;
                     }
                     s.push_str(&self.gen_stmt(st));
                 }
                 StmtKind::Expr { expr, semi } => {
-                    if let ExprKind::Await { base } = &expr.kind
+                    if let Some((base, mode, arms)) = Self::await_stmt_form(expr)
                         && self.is_suspending_base(base)
                     {
                         let wants_tail = is_tail_expr && !*semi;
                         self.open_boundary_case(s);
-                        self.gen_sm_boundary(base, None, s, wants_tail);
+                        if mode == 0 {
+                            self.gen_sm_boundary(base, None, s, wants_tail);
+                            continue;
+                        }
+                        let id = self.block_id;
+                        self.block_id += 1;
+                        let raw = format!("__await_raw{id}");
+                        self.gen_sm_boundary(base, Some(&raw), s, false);
+                        let raw_expr = Expr::new(ExprKind::Path(vec![raw]), expr.span);
+                        let new_expr = if mode == 1 {
+                            Expr::new(ExprKind::Try(Box::new(raw_expr)), expr.span)
+                        } else {
+                            Expr::new(
+                                ExprKind::Match {
+                                    scrutinee: Box::new(raw_expr),
+                                    arms,
+                                },
+                                expr.span,
+                            )
+                        };
+                        let synth = Stmt {
+                            kind: StmtKind::Expr {
+                                expr: new_expr,
+                                // 尾表达式必须保留值通道，否则状态机 `_ret` 留零
+                                //（异步函数尾部的 `await or …` / 自动上抛 await 会返回 0）
+                                semi: !wants_tail,
+                            },
+                            span: st.span,
+                        };
+                        if wants_tail {
+                            self.gen_sm_stmts(std::slice::from_ref(&synth), ret.clone(), fname, s);
+                        } else {
+                            s.push_str(&self.gen_stmt(&synth));
+                        }
                         continue;
                     }
                     if is_tail_expr {
                         // 普通尾值：求值写 _ret，随后落出 switch 由统一尾部收尾
                         //（复合表达式不是左值，先落临时再 memcpy）
+                        // 状态机尾表达式把局部量按值搬进返回值（如构造含句柄的
+                        // 结构体返回）时，必须记为已移出：否则 Ready 出口统一尾部
+                        // 析构会把已随返回值交出的句柄再 close 一次（fd 变坏）。
+                        self.mark_moves_in_expr(expr);
                         let (pre, (x, t)) =
                             self.hoist_scope(|cg| cg.expr_expect(expr, Some(ret.clone())));
                         s.push_str(&pre);
@@ -32543,6 +32700,14 @@ static void __N___clear(__N__ *m) {
                             }
                             _ => {
                                 self.mark_moves_in_expr(expr);
+                                // `raise` 折成的 Try(Result::Err) 是发散表达式，不产出块值
+                                if Self::is_raise_diverging_expr(expr) {
+                                    let (pre, (v, _)) =
+                                        self.hoist_scope(|cg| cg.expr_expect(expr, None));
+                                    s.push_str(&pre);
+                                    let _ = writeln!(s, "{}(void)({});", self.indent(), v);
+                                    continue;
+                                }
                                 let (pre, (v, vt)) =
                                     self.hoist_scope(|cg| cg.expr_expect(expr, Some(ty.clone())));
                                 s.push_str(&pre);
@@ -32927,6 +33092,22 @@ static void __N___clear(__N__ *m) {
 
     /// 把块当表达式求值（match 分支 `{ ... }` / 块值）
     /// 末尾未写分号的表达式作为值，整体是 GNU 语句表达式。
+    /// lower 把 `raise e` 折成 `Try(Result::Err(e))`：它是发散表达式，
+    /// 在块尾/匹配臂里不产出值，不能按普通尾表达式去赋值给目标类型。
+    fn is_raise_diverging_expr(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Group(g) => Self::is_raise_diverging_expr(g),
+            ExprKind::Try(inner) => match &inner.kind {
+                ExprKind::Call { callee, .. } => matches!(
+                    &callee.kind,
+                    ExprKind::Path(p) if p.len() == 2 && p[0] == "Result" && p[1] == "Err"
+                ),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn gen_block_value(
         &mut self,
         b: &Block,
@@ -32956,7 +33137,8 @@ static void __N___clear(__N__ *m) {
         }
         let var = format!("m_blk{}", self.block_id);
         self.block_id += 1;
-        let ret = expected.clone();
+        // Unit 块值不需要临时量（`void m_blk;` 既不能赋值也不能交出）
+        let ret = expected.clone().filter(|t| *t != CTy::Unit);
         let mut code = String::from("__extension__ ({\n");
         self.gc_scope_anon(&mut code);
         let mut gc_closed = false;
@@ -32982,6 +33164,13 @@ static void __N___clear(__N__ *m) {
                     self.gc_scope_close(&mut code);
                     gc_closed = true;
                     // 尾表达式的 `match` 降级语句落在块值体里、赋值之前
+                    if ret.is_some() && Self::is_raise_diverging_expr(expr) {
+                        let (pre, (x, _)) = self.hoist_scope(|cg| cg.expr_expect(expr, None));
+                        code.push_str(&pre);
+                        let _ = writeln!(code, "{}(void)({});", self.indent(), x);
+                        val_ty = ret.clone();
+                        continue;
+                    }
                     let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr_expect(expr, ret.clone()));
                     code.push_str(&pre);
                     if let Some(w) = &ret {
@@ -32998,7 +33187,8 @@ static void __N___clear(__N__ *m) {
                         val_ty = Some(ty);
                         tail_var = true;
                     } else {
-                        let _ = writeln!(code, "{}{};", self.indent(), x);
+                        // 无值块尾：显式转 void，避免 `0;` / 占位值触发 -Wunused-value
+                        let _ = writeln!(code, "{}(void)({});", self.indent(), x);
                         val_ty = t;
                     }
                     continue;
@@ -35092,6 +35282,31 @@ static void __N___clear(__N__ *m) {
         // 临时值释放 / GC 根 / 清理保护边界都不用再写一遍。
         // 类型标注（`let _: T = …`）在这里不参与推断——结果反正被丢弃。
         if matches!(pat, Pat::Wild) {
+            // 标注仍要给初值提供期待类型：`let _: T? = fallible() or { None }`
+            // 的 `None` / `or` 展开都要靠它定型；用一层短块绑定再立刻退出，
+            // 维持 `let _ = …` 在语句结束时就释放临时值的语义。
+            if ty.as_ref().and_then(|t| self.cty_of(t)).is_some() {
+                self.block_id += 1;
+                let hidden = format!("__lx_wild_{}", self.block_id);
+                let block = Block {
+                    stmts: vec![Stmt {
+                        kind: StmtKind::Let {
+                            pat: Pat::Binding(hidden, st.span),
+                            ty: ty.clone(),
+                            init: init.clone(),
+                            is_mut: false,
+                        },
+                        span: st.span,
+                    }],
+                };
+                let mut s = String::new();
+                let _ = writeln!(s, "{}{{", self.indent());
+                self.depth += 1;
+                s.push_str(&self.gen_stmt_block(&block));
+                self.depth -= 1;
+                let _ = writeln!(s, "{}}}", self.indent());
+                return s;
+            }
             let synth = Stmt {
                 kind: StmtKind::Expr {
                     expr: init.clone(),
@@ -35349,7 +35564,9 @@ static void __N___clear(__N__ *m) {
                 // 有值表达式作语句时结果被丢弃：非 void 转一次 void，
                 // 避免 cc 的 -Wunused-value 噪声（嵌套块里的结果被
                 // 语句表达式“用”了，展平进 case 后没有这个掩护）。
-                let non_void = t.as_ref().is_some_and(|t| !matches!(t, CTy::Unit));
+                // 类型未知（None）时也保守转 void：`(void)(x)` 对 void 调用同样合法，
+                // 能避免整数/占位尾值生成裸 `0;` 触发 -Wunused-value。
+                let non_void = !matches!(t.as_ref(), Some(CTy::Unit));
                 // §4.3：语句结束时释放临时拥有值。place 表达式（局部量、字段、下标）
                 // 指向既有存储，不是临时值，不能被释放。
                 let mut bare = expr;
@@ -35395,11 +35612,10 @@ static void __N___clear(__N__ *m) {
                 } else {
                     // 块表达式（`?`、`match` 等）作语句时结果被丢弃，
                     // 显式转 void，避免 cc 的 -Wunused-value 噪声
-                    let stmt = if non_void || unit_place || e.starts_with("__extension__") {
-                        format!("(void)({e})")
-                    } else {
-                        e
-                    };
+                    // 一律显式转 void：`(void)(void 调用)` 合法，而 unit 字面量 `0;`
+                    // / 占位值留在语句位置会触发 cc 的 -Wunused-value。
+                    let _ = (non_void, unit_place);
+                    let stmt = format!("(void)({e})");
                     let _ = writeln!(s, "{}{};", self.indent(), stmt);
                 }
             }
@@ -36029,6 +36245,10 @@ static void __N___clear(__N__ *m) {
         let saved_var_cell = self.var_cell.clone();
         for (p, t) in params.iter().zip(ptypes.iter()) {
             if let Some(n) = &p.name {
+                // 形参遮蔽外层同名局部量：必须清掉外层留下的槽位/捕获单元映射，
+                // 否则闭包体里会引用外层 `_cell_*` 或别名槽
+                self.var_expr.remove(n);
+                self.var_cell.remove(n);
                 self.env.insert(n.clone(), t.clone());
             }
         }
@@ -36101,7 +36321,12 @@ static void __N___clear(__N__ *m) {
                 // 在这个函数体内、`return` 之前。
                 // 返回类型已知时把期望类型传给表达式：`raise E` 降级后的
                 // `Ok(...)` / `Try(...)` 需要从闭包标注推出完整 `Result<T,E>`。
-                let want_ret = ann_ret.clone().or_else(|| expected_ret.clone());
+                // 上下文里的 `fn(...): ()` 常常只是调用点的占位（map/find_map/
+                // flat_map 还不知道回调返回类型），不能拿它当表达式体的期待类型，
+                // 否则 `(x) => if … { Some(..) } else { .. }` 会被压成 unit。
+                let want_ret = ann_ret
+                    .clone()
+                    .or_else(|| expected_ret.clone().filter(|t| *t != CTy::Unit));
                 let (pre, (x, t)) = self.hoist_scope(|cg| cg.expr_expect(e, want_ret));
                 // 闭包表达式尾也是 unit 函数出口：`println`/`print`/返回 `()` 的用户函数
                 // 不能再生成 `return printf(...)`（void 函数返回值，GCC/Clang 直接报
@@ -36954,7 +37179,7 @@ static void __N___clear(__N__ *m) {
                 _ => None,
             },
             ExprKind::If { then_block, .. } => self.peek_block_tail(then_block),
-            ExprKind::Match { arms, .. } => arms.first().and_then(|a| self.peek_ty(&a.body)),
+            ExprKind::Match { arms, .. } => arms.iter().find_map(|a| self.peek_ty(&a.body)),
             // `or` 的值类型就是操作数成功分支的载荷（`Result<T, E>`/`Option<T>` 的 T）
             ExprKind::OrElse { operand, .. } => match self.peek_ty(operand) {
                 Some(CTy::Named(oname)) => {
@@ -37058,6 +37283,41 @@ static void __N___clear(__N__ *m) {
                 self.free_vars(base, bound, out);
                 self.free_vars(index, bound, out);
             }
+            ExprKind::Slice { base, lo, hi, .. } => {
+                self.free_vars(base, bound, out);
+                if let Some(l) = lo {
+                    self.free_vars(l, bound, out);
+                }
+                if let Some(h) = hi {
+                    self.free_vars(h, bound, out);
+                }
+            }
+            ExprKind::OrElse { operand, block, .. } => {
+                self.free_vars(operand, bound, out);
+                self.free_vars_block(block, bound, out);
+            }
+            ExprKind::Raise(inner) => self.free_vars(inner, bound, out),
+            ExprKind::Catch {
+                operand,
+                bind,
+                block,
+            } => {
+                self.free_vars(operand, bound, out);
+                let saved = bound.clone();
+                if let Some(n) = bind {
+                    if !bound.iter().any(|b| b == n) {
+                        bound.push(n.clone());
+                    }
+                }
+                self.free_vars_block(block, bound, out);
+                *bound = saved;
+            }
+            ExprKind::JsonObject(fields) => {
+                for (_, v) in fields {
+                    self.free_vars(v, bound, out);
+                }
+            }
+            ExprKind::Loop(b) => self.free_vars_block(b, bound, out),
             ExprKind::Field { base, .. } => self.free_vars(base, bound, out),
             ExprKind::Cast { expr, .. } | ExprKind::Group(expr) => self.free_vars(expr, bound, out),
             ExprKind::Tuple(items) | ExprKind::Array(items) => {
@@ -37100,6 +37360,9 @@ static void __N___clear(__N__ *m) {
                         if !bound.iter().any(|b| b == &n) {
                             bound.push(n);
                         }
+                    }
+                    if let Some(g) = &a.guard {
+                        self.free_vars(g, bound, out);
                     }
                     self.free_vars(&a.body, bound, out);
                     *bound = saved;
@@ -37828,6 +38091,18 @@ static void __N___clear(__N__ *m) {
         val: &str,
         direct: bool,
     ) -> String {
+        // `raise` 折成的 Try(Result::Err) 是发散表达式：臂不产出值，不能按 ret_ty 赋值
+        if ret_ty.is_some() && Self::is_raise_diverging_expr(body) {
+            self.depth += 1;
+            let (pre, (b, _)) = self.hoist_scope(|cg| cg.expr_expect(body, None));
+            self.depth -= 1;
+            self.mark_moves_in_expr(body);
+            let mut out = format!("{pre}{}(void)({});\n", self.indent(), b);
+            if pre.is_empty() {
+                out = format!("{}(void)({});\n", self.indent(), b);
+            }
+            return out;
+        }
         if direct {
             if let ExprKind::Block(b) = &body.kind {
                 self.mark_moves_in_expr(body);
@@ -38420,7 +38695,9 @@ static void __N___clear(__N__ *m) {
     fn seed_pat_binds(&mut self, pat: &Pat, ty: &CTy, span: Span) {
         match pat {
             Pat::Binding(name, _) => {
-                self.env.insert(name.clone(), ty.deref());
+                // 绑定变量拿到的就是载荷本身；载荷本身可以已经是 `&T`（如 `Vec::get or &default`），
+                // 不能再无条件 deref，否则 `infer_match_ret` 会把结果类型推成 T 而不是 &T。
+                self.env.insert(name.clone(), ty.clone());
             }
             Pat::As { pat, name, .. } => {
                 let bt = self.as_bind_cty(pat, ty);
@@ -41433,7 +41710,7 @@ static void __N___clear(__N__ *m) {
     }
 
     fn gen_or_else_expr(&mut self, e: &Expr) -> (String, Option<CTy>) {
-        let ExprKind::OrElse { operand, block } = &e.kind else {
+        let ExprKind::OrElse { operand, block, .. } = &e.kind else {
             return ("0".into(), None);
         };
         // `expr or { … }` 零新增 codegen：按操作数类型展开成 `match`
@@ -49252,7 +49529,9 @@ static void __N___clear(__N__ *m) {
 fn arm_value(dest: &str, body: &str, bt: &Option<CTy>, ret_ty: &Option<CTy>) -> String {
     match ret_ty {
         Some(r) => format!("{dest} = {};", coerce_basic(bt, r, body.to_string())),
-        None => format!("{};", body),
+        // 无值通道（unit 语句 / 丢弃结果的 match）：显式转 void，
+        // 避免 `v;` / `(e->v);` / `0;` 触发 cc 的 -Wunused-value 噪声
+        None => format!("(void)({});", body),
     }
 }
 
@@ -51545,99 +51824,6 @@ b"""
         assert!(c.contains("_opt") && c.contains(".tag =="), "实际：{c}");
     }
 
-    #[test]
-    fn result_constructors_and_question_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let r: Result<i32, str> = Result::Ok(7)\n\
-                 match r {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("Result__i32__s"), "实际：{c}");
-        assert!(c.contains(".u.Ok.f0") && c.contains(".u.Err"), "实际：{c}");
-    }
-
-    #[test]
-    fn result_methods_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let a: Result<i32, str> = Result::Ok(3)\n\
-                 println(a.is_ok())\n\
-                 println(a.is_err())\n\
-                 println(get(2).unwrap_or(-1))\n\
-                 println(get(-2).unwrap_or_else(() => -2))\n\
-                 println(get(4).expect(\"need ok\"))\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("_res") && c.contains(".u.Ok.f0"), "实际：{c}");
-        assert!(c.contains("_f") && c.contains(".env"), "实际：{c}");
-    }
-
-    #[test]
-    fn option_ok_or_are_emitted() {
-        let (c, d) = gen_c(
-            "fn errmsg(): str { \"empty\" }\n\
-             fn main() {\n\
-                 let mut v: Vec<i32> = Vec::new()\n\
-                 v.push(1)\n\
-                 match v.pop().ok_or(\"empty\") {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-                 match v.pop().ok_or_else(errmsg) {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(
-            c.contains("Result__i32__s") && c.contains("u.Ok.f0"),
-            "实际：{c}"
-        );
-        assert!(
-            c.contains("u.Err.f0") && c.contains("lx_closure"),
-            "实际：{c}"
-        );
-    }
-
-    #[test]
-    fn result_ok_err_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let a: Result<i32, str> = Result::Ok(3)\n\
-                 match a.ok() { Some(x) => println(x), None => println(-1) }\n\
-                 match get(-1).err() { Some(e) => println(e), None => println(\"none\") }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(
-            c.contains("Option__i32") && c.contains("Option__s"),
-            "实际：{c}"
-        );
-        assert!(
-            c.contains("u.Some.f0 = _res") && c.contains("u.Err.f0"),
-            "实际：{c}"
-        );
-    }
-
     /// `?` 传播是函数出口之一，必须与 `return` 一样先跑已登记的 defer
     /// B9.2：map 的新元素类型来自闭包体推断，不是容器元素类型
     #[test]
@@ -53469,7 +53655,7 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_task_cancel(v_h);") && c.contains("lx_check_cancelled()"),
+            c.contains("lx_task_cancel(v_h)") && c.contains("lx_check_cancelled()"),
             "cancel / check_cancelled 没有接上"
         );
     }
@@ -54525,7 +54711,7 @@ fn main() {{}}"
         assert!(d.is_empty(), "实际：{d:?}");
         // §4.3：语句产生的临时拥有值在该语句结束时释放，早于后续语句
         let tmp_at = after(&c, "lx_drop_L(&_tmp");
-        let print_at = after(&c, "printf(\"%d\\n\", 1);");
+        let print_at = after(&c, "(void)(printf(\"%d\\n\", 1));");
         assert!(tmp_at < print_at, "临时值应在语句结束处释放：{c}");
     }
 

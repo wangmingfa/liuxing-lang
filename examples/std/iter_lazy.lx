@@ -24,9 +24,9 @@ fn main() {
 
     // 手工驱动：next 返回 Option<T>
     let mut it = v.iter();
-    println(it.next().unwrap_or(-1));
-    println(it.next().unwrap_or(-1));
-    println(it.next().unwrap_or(-1));
+    println((it.next() or -1));
+    println((it.next() or -1));
+    println((it.next() or -1));
 
     // for 循环走同一套 next
     let mut odd_sum = 0;

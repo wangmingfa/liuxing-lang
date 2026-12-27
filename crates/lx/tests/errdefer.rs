@@ -1,7 +1,7 @@
 //! `errdefer`（错误路径设计稿 §5）端到端回归。
 //!
 //! 覆盖：
-//! - 运行 `tests/core/errdefer.lx`：`?` 早退触发 `errdefer`（normal 先于
+//! - 运行 `tests/core/errdefer.lx`：`?`/`raise` 早退触发 `errdefer`（normal 先于
 //!   error，同段内部逆序）、正常块尾 / `return` / `break` / `continue` 不触发、
 //!   Option 的 `?` 同样触发、嵌套作用域逐层顺序、`errdefer` 引用块内局部量
 //! - panic 展开触发 `defer` + `errdefer` 并以非零码退出
@@ -54,6 +54,7 @@ defer:option
 errdefer:option
 -3
 defer:return
+errdefer:return
 -4
 inner-defer
 inner-errdefer
@@ -88,15 +89,15 @@ fn boom(): i32 {
     panic(\"炸了\")
 }
 
-fn guard(): Result<i32, str> {
+fn guard(): i32 raise str {
     errdefer println(\"errd\")
     defer println(\"defer\")
     let v = boom()
-    Result::Ok(v)
+    v
 }
 
 fn main() {
-    let x = guard() or { -1 }
+    let x = guard() or -1
     println(x)
 }
 ";
@@ -117,13 +118,13 @@ fn errdefer_warns_without_error_exit_path() {
     assert!(err.contains("W0122"), "期望 W0122，实际：\n{err}");
     assert!(err.contains("没有错误退出路径"), "消息应说明原因：\n{err}");
 
-    // 返回类型是 Result 就不告警（即使块内暂时没写 `?`）
+    // 声明了错误效应就不告警（即使块内暂时没写 `raise`）
     let (ok, err) = check(
-        "no-warn-result",
-        "fn f(): Result<i32, str> {\n    errdefer println(\"清理\")\n    Result::Ok(1)\n}\n\nfn main() {\n    let _ = f()\n}\n",
+        "no-warn-raise",
+        "fn f(): i32 raise str {\n    errdefer println(\"清理\")\n    1\n}\n\nfn main() {\n    let _ = f() or -1\n}\n",
     );
     assert!(ok, "应当编译通过：\n{err}");
-    assert!(!err.contains("W0122"), "返回 Result 不该告警：\n{err}");
+    assert!(!err.contains("W0122"), "声明 raise 不该告警：\n{err}");
 }
 
 #[test]
@@ -144,7 +145,7 @@ fn errdefer_rejects_non_call_and_bad_return() {
 
     let (ok, err) = check(
         "badret",
-        "fn n(): i32 {\n    1\n}\n\nfn f(): Result<i32, str> {\n    errdefer n()\n    Result::Ok(1)\n}\n\nfn main() {\n    let _ = f()\n}\n",
+        "fn n(): i32 {\n    1\n}\n\nfn f(): i32 raise str {\n    errdefer n()\n    1\n}\n\nfn main() {\n    let _ = f() or -1\n}\n",
     );
     assert!(!ok, "返回 i32 的 errdefer 调用应当报错：\n{err}");
     assert!(err.contains("LX0211"), "期望 LX0211，实际：\n{err}");
@@ -155,7 +156,7 @@ fn errdefer_rejects_non_call_and_bad_return() {
 fn fmt_keeps_errdefer_idempotent() {
     let p = write_temp(
         "fmt",
-        "fn f(): Result<i32, str> {\n    errdefer   println(\"清理\")\n    Result::Ok(1)\n}\n\nfn main() {\n    let _ = f()\n}\n",
+        "fn f(): i32 raise str {\n    errdefer   println(\"清理\")\n    1\n}\n\nfn main() {\n    let _ = f() or -1\n}\n",
     );
     let path = p.to_str().unwrap();
     let first = run_lx(&["fmt", path]);

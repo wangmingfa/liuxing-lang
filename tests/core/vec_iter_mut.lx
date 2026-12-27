@@ -73,8 +73,7 @@ fn main() {
     u.push(10)
     u.push(20)
     let mut it = u.iter_mut()
-    let first = it.next()
-    match first {
+    match it.next() {
         Some(r) => {
             *r = 99
         }

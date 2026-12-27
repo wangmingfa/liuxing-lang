@@ -61,8 +61,7 @@ fn main() {
     let f: Filter = (s: str): bool => non_empty(s)
     println(@text::keep_ok("hi", f))
     println(run_check(f, ""))
-    let opt: Pred? = Some(make_positive())
-    match opt {
+    match Some(make_positive()) {
         Some(p) => println(p(0)),
         None => println(false),
     }

@@ -708,15 +708,10 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                                         let _ = ed.set_sidebar_hover(sidebar_hover_index(&ed, mx, my, cur_h as f32))
                                         changed = true
                                     } else {
-                                        let opened = ed.open_file(ent_path)
+                                        let opened: usize? = ed.open_file(ent_path) or { let msg = e; ed.status = msg; changed = true; None }
                                         match opened {
-                                            Result::Ok(_) => {
-                                                changed = true
-                                            }
-                                            Result::Err(msg) => {
-                                                ed.status = msg
-                                                changed = true
-                                            }
+                                            Some(_) => { changed = true }
+                                            None => {}
                                         }
                                     }
                                 }

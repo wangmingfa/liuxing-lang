@@ -33,7 +33,7 @@ fn main() {
     let mut ctrl: Vec<u8> = Vec::new()
     ctrl.push(1)
     ctrl.push(2)
-    let ctrl_str = str::from_utf8(ctrl).unwrap_or("")
+    let ctrl_str = (str::from_utf8(ctrl) or "")
     println(core::fmt::json_quote(ctrl_str))       // "\u0001\u0002"
     println(core::fmt::json_quote(""))              // ""
 }

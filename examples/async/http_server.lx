@@ -8,37 +8,37 @@ use core::http_server::HttpListener
 use core::http_server::HttpServerRequest
 use core::http_server::HttpServerResponse
 
-fn clientOnce(port: i32): Result<i64, str> {
+fn clientOnce(port: i32): i64 raise str {
     let url = "http://127.0.0.1:" + to_string(port as i64) + "/hello?name=lx"
     let r = get(url)
-    let resp = r?
+    let resp = r
     println("client status " + to_string(resp.status))
     println("client body " + resp.text())
-    Result::Ok(resp.body.len() as i64)
+    resp.body.len() as i64
 }
 
-fn startClient(port: i32): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(port) }
+fn startClient(port: i32): JoinHandle<i64> {
+    spawn_thread { clientOnce(port) or { let _ = e; -1i64 } }
 }
 
-async fn serve(): Result<(), str> {
+async fn serve() raise str {
     let br = HttpListener::bind("127.0.0.1", 0).await
-    let mut listener = br?
+    let mut listener = br
     defer listener.close()
     let pr = listener.local_port()
-    let port = pr?
+    let port = pr
     println("listening " + to_string(port as i64))
     let t = startClient(port)
     let ar = listener.accept().await
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
     let rr = conn.recv_request().await
-    let rv = rr?
+    let rv = rr
     let req: HttpServerRequest = match rv {
         Some(x) => x,
         None => {
             println("connection closed before request")
-            return Result::Ok(())
+            return ()
         },
     }
     let mut host = ""
@@ -49,18 +49,18 @@ async fn serve(): Result<(), str> {
     println("server req " + req.method + " " + req.path + " query=" + req.query + " host=" + host)
     let resp = HttpServerResponse::text(200, "hello from HttpListener")
     let sr = conn.send_response(&resp).await
-    sr?
+    sr
     let qr = conn.quiesce().await
-    qr?
+    qr
     let cr = conn.close()
-    cr?
+    cr
     let tr = t.await
-    let n = tr?
+    let n = tr
     println("client bytes " + to_string(n))
-    Result::Ok(())
+    ()
 }
 
-async fn main(): Result<(), str> {
+async fn main() raise str {
     let r = serve().await
     r
 }

@@ -5,45 +5,59 @@ use core::http2::post_bytes_unix
 use core::http2::post_unix
 use core::http2::request_unix
 
-async fn main(): Result<(), str> {
-    let r1 = get_unix("", "http://localhost/").await
-    match r1 {
-        Result::Ok(_) => println("get ok?"),
-        Result::Err(m1) => println("get " + m1),
+async fn main() raise str {
+    let none_v_9: core::http::HttpResponse? = get_unix("", "http://localhost/").await or { let m1 = e; println("get " + m1); let none_v_9: core::http::HttpResponse? = None; none_v_9 }
+    match none_v_9 {
+        Some(_) => {
+            println("get ok")
+        }
+        None => {}
     }
-    let r2 = post_unix("", "http://localhost/", "text/plain", "x").await
-    match r2 {
-        Result::Ok(_) => println("post ok?"),
-        Result::Err(m2) => println("post " + m2),
+    let none_v_11: core::http::HttpResponse? = post_unix("", "http://localhost/", "text/plain", "x").await or { let m2 = e; println("post " + m2); let none_v_11: core::http::HttpResponse? = None; none_v_11 }
+    match none_v_11 {
+        Some(_) => {
+            println("post ok")
+        }
+        None => {}
     }
     let body: Vec<u8> = Vec::new()
-    let r3 = post_bytes_unix("", "http://localhost/", "text/plain", &body[..]).await
-    match r3 {
-        Result::Ok(_) => println("post_bytes ok?"),
-        Result::Err(m3) => println("post_bytes " + m3),
+    let none_v_14: core::http::HttpResponse? = post_bytes_unix("", "http://localhost/", "text/plain", &body[..]).await or { let m3 = e; println("post_bytes " + m3); let none_v_14: core::http::HttpResponse? = None; none_v_14 }
+    match none_v_14 {
+        Some(_) => {
+            println("post_bytes ok")
+        }
+        None => {}
     }
     let hs: Vec<(str, str)> = Vec::new()
-    let ar = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &hs, "", &body[..], false, 11).await
-    match ar {
-        Result::Ok(_) => println("redirects ok?"),
-        Result::Err(m4) => println("redirects " + m4),
+    let none_v_17: core::http::HttpResponse? = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &hs, "", &body[..], false, 11).await or { let m4 = e; println("redirects " + m4); let none_v_17: core::http::HttpResponse? = None; none_v_17 }
+    match none_v_17 {
+        Some(_) => {
+            println("redirects ok")
+        }
+        None => {}
     }
-    let r5 = get_unix("/tmp/lx-http2-unix-offline.sock", "ftp://example.com/").await
-    match r5 {
-        Result::Ok(_) => println("scheme ok?"),
-        Result::Err(m5) => println("scheme " + m5),
+    let none_v_19: core::http::HttpResponse? = get_unix("/tmp/lx-http2-unix-offline.sock", "ftp://example.com/").await or { let m5 = e; println("scheme " + m5); let none_v_19: core::http::HttpResponse? = None; none_v_19 }
+    match none_v_19 {
+        Some(_) => {
+            println("scheme ok")
+        }
+        None => {}
     }
-    let mr = request_unix("/tmp/lx-http2-unix-offline.sock", "BAD METHOD", "http://localhost/", &hs, "", &body[..], false, 0).await
-    match mr {
-        Result::Ok(_) => println("method ok?"),
-        Result::Err(m6) => println("method " + m6),
+    let none_v_21: core::http::HttpResponse? = request_unix("/tmp/lx-http2-unix-offline.sock", "BAD METHOD", "http://localhost/", &hs, "", &body[..], false, 0).await or { let m6 = e; println("method " + m6); let none_v_21: core::http::HttpResponse? = None; none_v_21 }
+    match none_v_21 {
+        Some(_) => {
+            println("method ok")
+        }
+        None => {}
     }
     let mut bad: Vec<(str, str)> = Vec::new()
     bad.push(("Host", "example.com"))
-    let hr = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &bad, "", &body[..], false, 0).await
-    match hr {
-        Result::Ok(_) => println("header ok?"),
-        Result::Err(m7) => println("header " + m7),
+    let none_v_25: core::http::HttpResponse? = request_unix("/tmp/lx-http2-unix-offline.sock", "GET", "http://localhost/", &bad, "", &body[..], false, 0).await or { let m7 = e; println("header " + m7); let none_v_25: core::http::HttpResponse? = None; none_v_25 }
+    match none_v_25 {
+        Some(_) => {
+            println("header ok")
+        }
+        None => {}
     }
-    Result::Ok(())
+    ()
 }

@@ -177,7 +177,7 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
                 core/*|crates/lx/src/*) CORE_OR_SRC=1 ;;
             esac
             case "$f" in
-                *.lx) CHANGED_LX+=("$f") ;;
+                *.lx) [ -f "$f" ] && CHANGED_LX+=("$f") ;;
             esac
             case "$f" in
                 docs/tutorial/*.md|docs/design/*.md) [ -f "$f" ] && CHANGED_MD+=("$f") ;;
@@ -424,6 +424,7 @@ if [ "$OVER" != "0" ]; then
     echo "check-quick: ✓ 全绿，但总耗时 ${TOTAL}s 超出 ${BUDGET}s 预算 ${OVER}s —— 套件选重了："
     echo "check-quick:   按 AGENTS.md 收窄到受影响的 1–3 个套件（或拆成两轮），全量交给 GitHub CI。"
 else
-    echo "check-quick: ✓ 全绿，总耗时 ${TOTAL}s，在 ${BUDGET}s 预算内（余 $(python3 -c "print(f'{float('$BUDGET') - float('$TOTAL'):.0f}')")s）。"
+    REMAIN="$(python3 -c 'import sys; print("{:.0f}".format(float(sys.argv[1]) - float(sys.argv[2])))' "$BUDGET" "$TOTAL")"
+echo "check-quick: ✓ 全绿，总耗时 ${TOTAL}s，在 ${BUDGET}s 预算内（余 ${REMAIN}s）。"
 fi
 exit 0

@@ -1,37 +1,26 @@
 // 一次性文件读写（内置 `read_file` / `write_file` / `append_file` / `read_file_or_panic`）
 // 所有路径都是相对路径，由 Rust 侧测试把工作目录指到临时目录，避免污染仓库。
 fn main() {
-    match write_file("io_a.txt", "hello\nlx\n") {
-        Result::Ok(n) => println(n),
-        Result::Err(m) => println(m)
-    }
+    let n = write_file("io_a.txt", "hello\nlx\n") or { println(e); -1i64 }
+    println(n)
     println(read_file_or_panic("io_a.txt").len())
-    match append_file("io_a.txt", "tail") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1)
-    }
-    match read_file("io_a.txt") {
-        Result::Ok(s) => println(s.len()),
-        Result::Err(_) => println(-1)
-    }
+    let n = append_file("io_a.txt", "tail") or { let _ = e; println(-1); -1i64 }
+    println(n)
+    let s = read_file("io_a.txt") or { let _ = e; println(-1); "" }
+    println(s.len())
     // 空文件：写入 0 字节也算成功，读回来长度 0
-    match write_file("io_empty.txt", "") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1)
-    }
-    match read_file("io_empty.txt") {
-        Result::Ok(s) => println(s.len()),
-        Result::Err(_) => println(-1)
-    }
-    // 缺文件：Err 的载荷是可打印的消息（这里只看「是不是 Err」，具体文本随平台）
-    match read_file("io_missing.txt") {
-        Result::Ok(_) => println("ok?"),
-        Result::Err(_) => println("err")
+    let n = write_file("io_empty.txt", "") or { let _ = e; println(-1); -1i64 }
+    println(n)
+    let s = read_file("io_empty.txt") or { let _ = e; println(-1); "" }
+    println(s.len())
+    // 缺文件：错误载荷是可打印的消息（这里只看成功/失败，具体文本随平台）
+    let missing_opt: str? = read_file("io_missing.txt") or { let _ = e; println("err"); let n: str? = None; n }
+    match missing_opt {
+        Some(_) => println("ok"),
+        None => {},
     }
     // 再写一次是覆盖，不是追加
-    match write_file("io_a.txt", "z") {
-        Result::Ok(n) => println(n),
-        Result::Err(_) => println(-1)
-    }
+    let n = write_file("io_a.txt", "z") or { let _ = e; println(-1); -1i64 }
+    println(n)
     println(read_file_or_panic("io_a.txt"))
 }

@@ -40,7 +40,7 @@ fn check(name: &str, src: &str) -> (bool, String) {
     (out.status.success(), err)
 }
 
-const RESULT_FN: &str = "fn may_fail(): Result<i32, str> {\n    Result::Ok(1)\n}\n";
+const RESULT_FN: &str = "fn may_fail(): i32 raise str {\n    1\n}\n";
 const OPTION_FN: &str = "fn maybe(): i32? {\n    Some(2)\n}\n";
 
 #[test]
@@ -51,7 +51,7 @@ fn let_wild_runs_and_keeps_side_effects() {
     let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
     assert!(out.status.success(), "stderr:\n{stderr}");
     assert_eq!(
-        stdout, "调用了 Result 版本\n调用了 Option 版本\n块照常执行\n完成\n",
+        stdout, "调用了 raise 版本\n调用了 Option 版本\n块照常执行\n完成\n",
         "stderr:\n{stderr}"
     );
     // 显式丢弃不告警
@@ -62,12 +62,13 @@ fn let_wild_runs_and_keeps_side_effects() {
 }
 
 #[test]
-fn dropped_result_warns_but_exits_zero() {
-    let src = format!("{RESULT_FN}fn main() {{\n    may_fail()\n    println(\"ok\")\n}}\n");
+fn dropped_result_auto_raises_without_warning() {
+    // 错误路径 v2：可恢复错误调用在语句位置自动上抛，不再报 W0121
+    let src =
+        format!("{RESULT_FN}fn main() raise str {{\n    may_fail()\n    println(\"ok\")\n}}\n");
     let (ok, err) = check("drop-result", &src);
-    assert!(ok, "告警不该阻断编译：\n{err}");
-    assert!(err.contains("W0121"), "期望 W0121，实际：\n{err}");
-    assert!(err.contains("`Result`"), "消息应点明 Result：\n{err}");
+    assert!(ok, "自动上抛的 main 应编译通过：\n{err}");
+    assert!(!err.contains("W0121"), "可恢复错误不该再报 W0121：\n{err}");
 }
 
 #[test]
@@ -84,7 +85,9 @@ fn dropped_option_warns() {
 
 #[test]
 fn let_wild_silences_dropped_result() {
-    let src = format!("{RESULT_FN}fn main() {{\n    let _ = may_fail()\n    println(\"ok\")\n}}\n");
+    let src = format!(
+        "{RESULT_FN}fn main() raise str {{\n    let _ = may_fail()\n    println(\"ok\")\n}}\n"
+    );
     let (ok, err) = check("silence", &src);
     assert!(ok, "应当编译通过：\n{err}");
     assert!(!err.contains("W0121"), "`let _ =` 应当压掉告警：\n{err}");
@@ -94,7 +97,7 @@ fn let_wild_silences_dropped_result() {
 fn non_call_shapes_do_not_warn() {
     // 裸变量与 `if` 语句都不在「调用形状」里：值类型是拼出来的，报了只是噪音
     let src = format!(
-        "{RESULT_FN}fn main() {{\n    let r = may_fail()\n    r\n    if true {{\n        println(\"ok\")\n    }}\n}}\n"
+        "{RESULT_FN}fn main() raise str {{\n    let r = may_fail()\n    r\n    if true {{\n        println(\"ok\")\n    }}\n}}\n"
     );
     let (ok, err) = check("noncall", &src);
     assert!(ok, "应当编译通过：\n{err}");
@@ -105,7 +108,7 @@ fn non_call_shapes_do_not_warn() {
 fn fmt_keeps_let_wild_idempotent() {
     let p = write_temp(
         "fmt",
-        &format!("{RESULT_FN}fn main() {{\n    let _=may_fail()\n}}\n"),
+        &format!("{RESULT_FN}fn main() raise str {{\n    let _=may_fail()\n}}\n"),
     );
     let path = p.to_str().unwrap();
     let first = run_lx(&["fmt", path]);

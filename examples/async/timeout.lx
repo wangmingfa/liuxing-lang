@@ -13,11 +13,7 @@ async fn slowTask(): i32 {
 }
 
 async fn bounded(limit: i64): i32 {
-    let r = with_timeout(deadline_in(limit), slowTask()).await
-    match r {
-        Result::Ok(v) => v,
-        Result::Err(t) => -1,
-    }
+    with_timeout(deadline_in(limit), slowTask()).await or { let t = e; -1 }
 }
 
 fn main() {

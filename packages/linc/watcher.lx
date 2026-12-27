@@ -54,9 +54,9 @@ pub fn same_stamp(a: &FileStamp, b: &FileStamp): bool {
 /// 工作区根目录直接子项的签名（`d:名字` / `f:名字` / `o:名字`，list_dir 已按名排序）。
 pub fn tree_signature(root: str): Vec<str> {
     let mut out: Vec<str> = Vec::new()
-    let listed = list_dir(root)
-    match listed {
-        Result::Ok(items) => {
+    let items_opt: Vec<core::file::DirEntry>? = list_dir(root) or { let _ = e; None }
+    match items_opt {
+        Some(items) => {
             let mut i = 0usize
             while i < items.len() {
                 let it = &items[i]
@@ -70,8 +70,8 @@ pub fn tree_signature(root: str): Vec<str> {
                 out.push(kind + it.name)
                 i = i + 1usize
             }
-        },
-        Result::Err(_) => {},
+        }
+        None => {}
     }
     return out
 }
@@ -144,21 +144,20 @@ pub fn reset_watcher(w: &mut Watcher, root: str, doc_paths: &Vec<str>) {
 // ============================================================================
 
 pub fn remote_file_stamp(c: &mut SftpClient, path: str): FileStamp {
-    match sftp_stat(&mut * c, path, true) {
-        Result::Ok(a) => {
-            return FileStamp { path: path, exists: true, mtime_ns: a.mtime * 1000000000i64, size: a.size }
-        },
-        Result::Err(_) => {
+    let a = sftp_stat(&mut * c, path, true) or { let _ = e; {
             return FileStamp { path: path, exists: false, mtime_ns: 0i64, size: 0i64 }
-        },
+        } }
+    {
+        return FileStamp { path: path, exists: true, mtime_ns: a.mtime * 1000000000i64, size: a.size }
     }
 }
 
 /// SFTP 根目录直接子项签名，按名字排序保证重复轮询可比。
 pub fn remote_tree_signature(c: &mut SftpClient, root: str): Vec<str> {
     let mut out: Vec<str> = Vec::new()
-    match sftp_list_dir(&mut * c, root) {
-        Result::Ok(items) => {
+    let items_opt: Vec<RemoteEntry>? = sftp_list_dir(&mut * c, root) or { let _ = e; None }
+    match items_opt {
+        Some(items) => {
             let mut i = 0usize
             while i < items.len() {
                 let it = &items[i]
@@ -172,8 +171,8 @@ pub fn remote_tree_signature(c: &mut SftpClient, root: str): Vec<str> {
                 out.push(kind + it.name)
                 i = i + 1usize
             }
-        },
-        Result::Err(_) => {},
+        }
+        None => {}
     }
     // 插入排序（SFTP READDIR 顺序由服务端决定，不保证跨次稳定）。
     let mut a = 1usize

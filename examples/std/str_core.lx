@@ -70,10 +70,10 @@ fn main() {
     println("   ".split_whitespace().len())
 
     // strip_prefix / strip_suffix：命中得 Some，否则 None
-    show("prefix-body".strip_prefix("prefix-").unwrap_or("?"))
-    show("body-suffix".strip_suffix("-suffix").unwrap_or("?"))
-    show("abc".strip_prefix("x").unwrap_or("none"))
-    show("abc".strip_suffix("x").unwrap_or("none"))
+    show(("prefix-body".strip_prefix("prefix-") or "?"))
+    show(("body-suffix".strip_suffix("-suffix") or "?"))
+    show(("abc".strip_prefix("x") or "none"))
+    show(("abc".strip_suffix("x") or "none"))
 
     // rindex_of：最后一次出现，空模式得 len
     println("a.b.c".rindex_of("."))

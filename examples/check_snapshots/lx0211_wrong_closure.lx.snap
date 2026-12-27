@@ -8,7 +8,7 @@ error[LX0211]: `filter` 需要一个 `fn(T): bool` 闭包
  --> <FILE>:4:13
   |
 4 |     let r = v.filter(1)
-  |             ^
+  |             ^^^^^^^^^^^
 
 
 1 个错误

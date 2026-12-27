@@ -13,15 +13,15 @@ fn make(name: str): Res {
     Res { name: name }
 }
 
-fn fail(): Result<i32, str> {
-    Result::Err("boom")
+fn fail(): i32 raise str {
+    raise "boom"
 }
 
-fn pipeline(): Result<i32, str> {
+fn pipeline(): i32 raise str {
     let a = make("a")
     let b = make("b")
-    let v = fail()?
-    Result::Ok(v)
+    let v = fail()
+    v
 }
 
 fn main() {
@@ -29,6 +29,10 @@ fn main() {
     make("temp")
     println("temp-end")
 
-    println(pipeline().is_ok())
+    let p_opt: i32? = pipeline() or { let _ = e; let n: i32? = None; n }
+    match p_opt {
+        Some(_) => println("true"),
+        None => println("false"),
+    }
     println("done")
 }

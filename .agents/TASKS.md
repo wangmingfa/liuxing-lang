@@ -83,6 +83,8 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| 错误路径 v2 P5 全仓迁移 + P6 硬切收口：全仓 `.lx`/文档代码块迁到 `T raise E`/自动上抛/`or`、删 `core/result.lx`；parser 硬切旧 `Result` 表面（LX0358 改写建议）、移除 sema 旧 Result/Option ok_or 兼容分支、修 `with_timeout` 缺参 panic；定向套件 + 文档/参考/fmt 全绿 | wangmingfa | `feat/raise-model` | 12-27 | c42d7593 |
+
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
 | lx 死代码裁剪 Phase 2（split 整单元淘汰）：`dce::trim_split_units` 扫描各单元顶层非 static 函数与对外变量定义（typedef/static/extern/预处理忽略、未知对外声明整单元当根、`always_inline`/`unused` 不误当根），全文标识符从 main 单元/根单元（站点表）/公共头与运行库引用/`__attribute__` 根求单元级可达闭包；`generate_split` 过滤不可达整单元，保留单元文本逐字节不变（跨程序 `.o` 复用）、fail-open、`LX_NO_DEADCODE_TRIM=1` 关闭、开关进 split codegen 缓存键；hello/collections_iter 单元 23→4（单元 C -95.3%/-93.1%，冷 split 构建 5.04→3.50s / 5.46→3.61s，切分 exe 1.62MB→379KB / 1.64MB→396KB），dsl 48→23（-54.8%，12.89→10.51s，exe 2.94→1.55MB）；新增 dce 单测 4 例 + `deadcode_trim` 集成 3 例；`cargo test -p lx --bin lx` 786 绿，split/增量/缓存/FFI/raise 等回归绿；既有 main 红同 Phase 1（bench_cli/core_std/check_snapshots） | wangmingfa | `perf/deadcode-trim-split` | 12-27 | `90e5ac0e` |

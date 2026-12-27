@@ -237,39 +237,39 @@ fn tls_server_sync_roundtrip_and_listener_close() {
 use core::net::TlsListener
 use core::net::TlsServerConfig
 
-fn clientFn(port: i32): Result<i64, str> {{
+fn clientFn(port: i32): i64 raise str {{
     let r = TcpStream::connect_tls("localhost", port)
-    let mut c = r?
+    let mut c = r
     defer c.close()
     let msg = "ping".to_bytes()
-    c.send(&msg[..])?
+    c.send(&msg[..])
     let rr = c.recv(64)
-    let got = rr?
-    Result::Ok(got.len() as i64)
+    let got = rr
+    got.len() as i64
 }}
 
-fn main(): Result<(), str> {{
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
-    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)?
+fn main(): () raise str {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", 0)
     defer listener.close()
     let pr = listener.local_port()
-    let port = pr?
-    let t = spawn_thread {{ clientFn(port) }}
+    let port = pr
+    let t = spawn_thread {{ clientFn(port) or {{ let _ = e; -1i64 }} }}
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
     let cl = listener.close()
-    cl?
+    cl
     let cr = conn.recv(64)
-    let req = cr?
+    let req = cr
     println("server " + to_string(req.len() as i64))
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..])
-    sr?
+    sr
     let tr = t.await
-    let n = tr?
+    let n = tr
     println("client " + to_string(n))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -297,49 +297,32 @@ fn tls_server_config_errors_and_closed_listener() {
 use core::net::TlsListener
 use core::net::TlsServerConfig
 
-fn main(): Result<(), str> {{
-    let c0 = TlsServerConfig::new("{missing_cert}", "{key}")?
-    match TlsListener::bind(&c0, "127.0.0.1", 0) {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("cert " + to_string(m.starts_with("TLS 服务端证书加载失败"))),
-    }}
-    let c1 = TlsServerConfig::new("{cert}", "{missing_key}")?
-    match TlsListener::bind(&c1, "127.0.0.1", 0) {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("key " + to_string(m.starts_with("TLS 服务端私钥加载失败"))),
-    }}
-    let c2 = TlsServerConfig::new("{cert}", "{bad_key}")?
-    match TlsListener::bind(&c2, "127.0.0.1", 0) {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }}
-    let mut c3 = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = c3.set_client_auth(TlsClientAuth::Required, "{missing_ca}")?
-    match TlsListener::bind(&c3, "127.0.0.1", 0) {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println("ca " + to_string(m.starts_with("TLS 服务端 CA 加载失败"))),
-    }}
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
-    let mut l = TlsListener::bind(&cfg, "127.0.0.1", 0)?
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
+fn main(): () raise str {{
+    let c0 = TlsServerConfig::new("{missing_cert}", "{key}")
+    report("ok", TlsListener::bind(&c0, "127.0.0.1", 0) or {{ println("cert " + to_string(e.starts_with("TLS 服务端证书加载失败"))); None }})
+    let c1 = TlsServerConfig::new("{cert}", "{missing_key}")
+    report("ok", TlsListener::bind(&c1, "127.0.0.1", 0) or {{ println("key " + to_string(e.starts_with("TLS 服务端私钥加载失败"))); None }})
+    let c2 = TlsServerConfig::new("{cert}", "{bad_key}")
+    report("ok", TlsListener::bind(&c2, "127.0.0.1", 0) or {{ println(e); None }})
+    let mut c3 = TlsServerConfig::new("{cert}", "{key}")
+    let _ = c3.set_client_auth(TlsClientAuth::Required, "{missing_ca}")
+    report("ok", TlsListener::bind(&c3, "127.0.0.1", 0) or {{ println("ca " + to_string(e.starts_with("TLS 服务端 CA 加载失败"))); None }})
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", 0)
     let pr = l.local_port()
-    let port = pr?
+    let port = pr
     println("port_ok " + to_string(port > 0))
-    l.close()?
-    l.close()?
+    l.close()
+    l.close()
     println("closed " + to_string(l.is_closed()))
-    match l.accept() {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }}
-    match l.local_port() {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }}
-    match l.set_timeout(10) {{
-        Result::Ok(_) => println("ok?"),
-        Result::Err(m) => println(m),
-    }}
-    Result::Ok(())
+    report("ok", l.accept() or {{ println(e); None }})
+    report("ok", l.local_port() or {{ println(e); None }})
+    report("ok", l.set_timeout(10) or {{ println(e); None }})
+
 }}
 "#
     );
@@ -378,108 +361,110 @@ use core::net::TlsClientConfig
 use core::net::TlsListener
 use core::net::TlsServerConfig
 
-fn clientNoCert(port: i32): Result<i64, str> {{
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+fn is_err<T>(r: T?): bool {{ r.is_none() }}
+
+fn clientNoCert(port: i32): i64 raise str {{
     let r = TcpStream::connect_tls("localhost", port)
-    let mut c = r?
+    let mut c = r
     defer c.close()
     let msg = "hello".to_bytes()
-    c.send(&msg[..])?
+    c.send(&msg[..])
     let rr = c.recv(64)
-    let got = rr?
-    Result::Ok(got.len() as i64)
+    let got = rr
+    got.len() as i64
 }}
 
-fn clientWith(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
-    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+fn clientWith(port: i32, cert_file: str, key_file: str): i64 raise str {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)
     let r = TcpStream::connect_tls_with("localhost", port, &ccfg)
-    let mut c = r?
+    let mut c = r
     defer c.close()
     let msg = "hello".to_bytes()
-    c.send(&msg[..])?
+    c.send(&msg[..])
     let rr = c.recv(64)
-    let got = rr?
-    Result::Ok(got.len() as i64)
+    let got = rr
+    got.len() as i64
 }}
 
-fn startNoCert(port: i32): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientNoCert(port) }}
+fn startNoCert(port: i32): JoinHandle<i64> {{
+    spawn_thread {{ clientNoCert(port) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn startWith(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientWith(port, cert_file, key_file) }}
+fn startWith(port: i32, cert_file: str, key_file: str): JoinHandle<i64> {{
+    spawn_thread {{ clientWith(port, cert_file, key_file) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn main(): Result<(), str> {{
-    let mut scfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = scfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
-    let mut listener = TlsListener::bind(&scfg, "127.0.0.1", 0)?
+fn main(): () raise str {{
+    let mut scfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = scfg.set_client_auth(TlsClientAuth::Required, "{ca}")
+    let mut listener = TlsListener::bind(&scfg, "127.0.0.1", 0)
     defer listener.close()
     let pr = listener.local_port()
-    let port = pr?
+    let port = pr
 
     let t1 = startNoCert(port)
-    let a1 = listener.accept()
+    let a1: TcpStream? = listener.accept() or {{ println("no cert server " + e); let n: TcpStream? = None; n }}
     match a1 {{
-        Result::Ok(c) => {{
+        Some(c) => {{
             let mut cc = c
             let _ = cc.close()
-            println("no cert server ok?")
+            println("no cert server ok")
         }},
-        Result::Err(m) => println("no cert server " + m),
+        None => {{}},
     }}
-    let r1 = t1.await
-    match r1 {{
-        Result::Ok(_) => println("no cert client ok?"),
-        Result::Err(_) => println("no cert client err"),
-    }}
+    let n1 = t1.await
+    if n1 > 0 {{ println("no cert client ok") }} else {{ println("no cert client err") }}
 
     let t2 = startWith(port, "{rogue_cert}", "{rogue_key}")
-    let a2 = listener.accept()
+    let a2: TcpStream? = listener.accept() or {{ println("bad server " + to_string(e.starts_with("TLS 客户端证书校验失败"))); let n: TcpStream? = None; n }}
     match a2 {{
-        Result::Ok(c) => {{
+        Some(c) => {{
             let mut cc = c
             let _ = cc.close()
-            println("bad server ok?")
+            println("bad server ok")
         }},
-        Result::Err(m) => println("bad server " + to_string(m.starts_with("TLS 客户端证书校验失败"))),
+        None => {{}},
     }}
     let r2 = t2.await
-    println("bad client " + to_string(r2.is_err()))
+    println("bad client " + to_string(r2 < 0))
 
     let t3 = startWith(port, "{cert}", "{key}")
     let a3 = listener.accept()
-    let mut conn = a3?
+    let mut conn = a3
     defer conn.close()
     let cr = conn.recv(64)
-    let req = cr?
+    let req = cr
     println("valid server " + to_string(req.len() as i64))
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..])
-    sr?
+    sr
     let r3 = t3.await
-    let n3 = r3?
+    let n3 = r3
     println("valid client " + to_string(n3))
 
-    let mut ocfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = ocfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
-    let mut olistener = TlsListener::bind(&ocfg, "127.0.0.1", 0)?
+    let mut ocfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = ocfg.set_client_auth(TlsClientAuth::Optional, "{ca}")
+    let mut olistener = TlsListener::bind(&ocfg, "127.0.0.1", 0)
     defer olistener.close()
     let opr = olistener.local_port()
-    let oport = opr?
+    let oport = opr
     let t4 = startNoCert(oport)
     let oa = olistener.accept()
-    let mut oc = oa?
+    let mut oc = oa
     defer oc.close()
     let ocr = oc.recv(64)
-    let oreq = ocr?
+    let oreq = ocr
     println("optional server " + to_string(oreq.len() as i64))
     let okbody = "ok".to_bytes()
     let osr = oc.send(&okbody[..])
-    osr?
+    osr
     let r4 = t4.await
-    let n4 = r4?
+    let n4 = r4
     println("optional client " + to_string(n4))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -521,129 +506,132 @@ use core::net::TlsListener
 use core::net::AsyncTcpStream
 use core::net::AsyncTlsListener
 
-fn rawClient(port: i32): Result<i64, str> {{
+fn is_err<T>(r: T?): bool {{ r.is_none() }}
+
+fn rawClient(port: i32): i64 raise str {{
     let r = TcpStream::connect("127.0.0.1", port)
-    let mut c = r?
+    let mut c = r
     let rr = c.recv(64)
-    let got = rr?
+    let got = rr
     let _ = c.close()
-    Result::Ok(got.len() as i64)
+    got.len() as i64
 }}
 
-fn tlsClient(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
-    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+fn tlsClient(port: i32, cert_file: str, key_file: str): i64 raise str {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)
     let r = TcpStream::connect_tls_with("localhost", port, &ccfg)
-    let mut c = r?
+    let mut c = r
     let msg = "ping".to_bytes()
     let sr = c.send(&msg[..])
-    sr?
+    sr
     let rr = c.recv(64)
-    let got = rr?
+    let got = rr
     let _ = c.close()
-    Result::Ok(got.len() as i64)
+    got.len() as i64
 }}
 
-fn syncServer(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
-    let cfg = TlsServerConfig::new(cert_file, key_file)?
-    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", port)?
+fn syncServer(port: i32, cert_file: str, key_file: str): i64 raise str {{
+    let cfg = TlsServerConfig::new(cert_file, key_file)
+    let mut listener = TlsListener::bind(&cfg, "127.0.0.1", port)
     defer listener.close()
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
     let rr = conn.recv(64)
-    let data = rr?
+    let data = rr
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..])
-    sr?
-    Result::Ok(data.len() as i64)
+    sr
+    data.len() as i64
 }}
 
-fn startRaw(port: i32): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ rawClient(port) }}
+fn startRaw(port: i32): JoinHandle<i64> {{
+    spawn_thread {{ rawClient(port) or {{ let _ = e; 0i64 }} }}
 }}
 
-fn startTls(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ tlsClient(port, cert_file, key_file) }}
+fn startTls(port: i32, cert_file: str, key_file: str): JoinHandle<i64> {{
+    spawn_thread {{ tlsClient(port, cert_file, key_file) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn startServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ syncServer(port, cert_file, key_file) }}
+fn startServer(port: i32, cert_file: str, key_file: str): JoinHandle<i64> {{
+    spawn_thread {{ syncServer(port, cert_file, key_file) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn main(): Result<(), str> {{
-    let mut cfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = cfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
+async fn accept_opt(l: &mut AsyncTlsListener): AsyncTcpStream? {{
+    l.accept().await or {{ let _ = e; let n: AsyncTcpStream? = None; n }}
+}}
+
+async fn main(): () raise str {{
+    let mut cfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = cfg.set_client_auth(TlsClientAuth::Required, "{ca}")
     let br = AsyncTlsListener::bind(&cfg, "127.0.0.1", 0).await
-    let mut listener = br?
+    let mut listener = br
     defer listener.close()
     let pr = listener.local_port()
-    let port = pr?
+    let port = pr
 
     let raw = startRaw(port)
-    let tr = with_timeout(deadline_in(80), listener.accept()).await
-    let timed_out = match tr {{
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }}
+    let tr: AsyncTcpStream? = with_timeout(deadline_in(80), accept_opt(&mut listener)).await or {{ let _ = e; let n: AsyncTcpStream? = None; n }}
+    let timed_out = is_err(tr)
     println("timeout " + to_string(timed_out))
     let rawres = raw.await
-    let rn = rawres?
+    let rn = rawres
     println("raw closed " + to_string(rn))
 
     let t = startTls(port, "{cert}", "{key}")
     let ar = listener.accept().await
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
     let rr = conn.recv(64).await
-    let req = rr?
+    let req = rr
     println("async server " + to_string(req.len() as i64))
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..]).await
-    sr?
+    sr
     let tres = t.await
-    let n = tres?
+    let n = tres
     println("async client " + to_string(n))
 
-    let ccfg = TlsClientConfig::new("{cert}", "{key}")?
+    let ccfg = TlsClientConfig::new("{cert}", "{key}")
     let st2 = startServer({port2}, "{cert}", "{key}")
     sleep(100).await
     let cr2 = AsyncTcpStream::connect_tls_with("localhost", {port2}, &ccfg).await
-    let mut ac2 = cr2?
+    let mut ac2 = cr2
     defer ac2.close()
     let msg2 = "ping".to_bytes()
     let asr2 = ac2.send(&msg2[..]).await
-    asr2?
+    asr2
     let arr2 = ac2.recv(64).await
-    let agot2 = arr2?
+    let agot2 = arr2
     println("aconnect " + to_string(agot2.len() as i64))
     let q2 = ac2.quiesce().await
-    q2?
+    q2
     let cl2 = ac2.close()
-    cl2?
+    cl2
     let sr2 = st2.await
-    let sn2 = sr2?
+    let sn2 = sr2
     println("sync server2 " + to_string(sn2))
 
     let st3 = startServer({port3}, "{cert}", "{key}")
     sleep(100).await
     let cr3 = AsyncTcpStream::connect("127.0.0.1", {port3}).await
-    let mut ac3 = cr3?
+    let mut ac3 = cr3
     defer ac3.close()
     let tsr3 = ac3.start_tls_with("localhost", &ccfg).await
-    tsr3?
+    tsr3
     let asr3 = ac3.send(&msg2[..]).await
-    asr3?
+    asr3
     let arr3 = ac3.recv(64).await
-    let agot3 = arr3?
+    let agot3 = arr3
     println("astart " + to_string(agot3.len() as i64))
     let q3 = ac3.quiesce().await
-    q3?
+    q3
     let cl3 = ac3.close()
-    cl3?
+    cl3
     let sr3 = st3.await
-    let sn3 = sr3?
+    let sn3 = sr3
     println("sync server3 " + to_string(sn3))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -687,121 +675,118 @@ use core::net::AsyncTcpStream
 use core::net::AsyncTlsListener
 use core::http2::get
 
-fn queryClient(port: i32, cert_file: str, key_file: str): Result<str, str> {{
-    let ccfg = TlsClientConfig::new(cert_file, key_file)?
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
+async fn get_opt(url: str): core::http::HttpResponse? {{
+    get(url).await or {{ let _ = e; let n: core::http::HttpResponse? = None; n }}
+}}
+
+fn queryClient(port: i32, cert_file: str, key_file: str): str raise str {{
+    let ccfg = TlsClientConfig::new(cert_file, key_file)
     let cr = TcpStream::connect_tls_with("localhost", port, &ccfg)
-    let mut c = cr?
+    let mut c = cr
     defer c.close()
-    let sub = c.tls_peer_subject()?
+    let sub = c.tls_peer_subject()
     let al = c.tls_alpn_selected()
     let msg = "ping".to_bytes()
     let sr = c.send(&msg[..])
-    sr?
+    sr
     let rr = c.recv(64)
-    let got = rr?
-    Result::Ok(to_string(got.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == ""))
+    let got = rr
+    to_string(got.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == "")
 }}
 
-fn queryServer(port: i32, cert_file: str, key_file: str): Result<str, str> {{
-    let mut cfg = TlsServerConfig::new(cert_file, key_file)?
+fn queryServer(port: i32, cert_file: str, key_file: str): str raise str {{
+    let mut cfg = TlsServerConfig::new(cert_file, key_file)
     let mut ps: Vec<str> = Vec::new()
     ps.push("h2")
     ps.push("http/1.1")
     let ar0 = cfg.set_alpn(ps)
-    ar0?
-    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    ar0
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)
     defer l.close()
     let ar = l.accept()
-    let mut c = ar?
+    let mut c = ar
     defer c.close()
-    let sub = c.tls_peer_subject()?
+    let sub = c.tls_peer_subject()
     let al = c.tls_alpn_selected()
     let rr = c.recv(64)
-    let req = rr?
+    let req = rr
     let pong = "pong".to_bytes()
     let sr = c.send(&pong[..])
-    sr?
-    Result::Ok(to_string(req.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == ""))
+    sr
+    to_string(req.len() as i64) + "|" + to_string(sub == "/CN=localhost") + "|" + to_string(al == "")
 }}
 
-fn startQueryClient(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
-    spawn_thread {{ queryClient(port, cert_file, key_file) }}
+fn startQueryClient(port: i32, cert_file: str, key_file: str): JoinHandle<str> {{
+    spawn_thread {{ queryClient(port, cert_file, key_file) or {{ let _ = e; "" }} }}
 }}
 
-fn startQueryServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
-    spawn_thread {{ queryServer(port, cert_file, key_file) }}
+fn startQueryServer(port: i32, cert_file: str, key_file: str): JoinHandle<str> {{
+    spawn_thread {{ queryServer(port, cert_file, key_file) or {{ let _ = e; "" }} }}
 }}
 
-fn h2Server(port: i32, cert_file: str, key_file: str): Result<str, str> {{
-    let mut cfg = TlsServerConfig::new(cert_file, key_file)?
+fn h2Server(port: i32, cert_file: str, key_file: str): str raise str {{
+    let mut cfg = TlsServerConfig::new(cert_file, key_file)
     let mut ps: Vec<str> = Vec::new()
     ps.push("http/1.1")
     ps.push("h2")
     let ar0 = cfg.set_alpn(ps)
-    ar0?
-    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+    ar0
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)
     defer l.close()
     let ar = l.accept()
-    let mut c = ar?
+    let mut c = ar
     defer c.close()
     let al = c.tls_alpn_selected()
-    let sr = c.tls_peer_subject()
-    let submsg = match sr {{
-        Result::Ok(_) => "ok?",
-        Result::Err(eh) => eh,
-    }}
-    Result::Ok(to_string(al == "h2") + "|" + submsg)
+    let mut submsg = "ok"
+    let _sv: str = c.tls_peer_subject() or {{ submsg = e; "" }}
+    to_string(al == "h2") + "|" + submsg
 }}
 
-fn startH2Server(port: i32, cert_file: str, key_file: str): JoinHandle<Result<str, str>> {{
-    spawn_thread {{ h2Server(port, cert_file, key_file) }}
+fn startH2Server(port: i32, cert_file: str, key_file: str): JoinHandle<str> {{
+    spawn_thread {{ h2Server(port, cert_file, key_file) or {{ let _ = e; "" }} }}
 }}
 
-fn echoServer(port: i32, cert_file: str, key_file: str): Result<i64, str> {{
-    let cfg = TlsServerConfig::new(cert_file, key_file)?
-    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)?
+fn echoServer(port: i32, cert_file: str, key_file: str): i64 raise str {{
+    let cfg = TlsServerConfig::new(cert_file, key_file)
+    let mut l = TlsListener::bind(&cfg, "127.0.0.1", port)
     defer l.close()
     let ar = l.accept()
-    let mut c = ar?
+    let mut c = ar
     defer c.close()
     let rr = c.recv(64)
-    let req = rr?
+    let req = rr
     let pong = "pong".to_bytes()
     let sr = c.send(&pong[..])
-    sr?
-    Result::Ok(req.len() as i64)
+    sr
+    req.len() as i64
 }}
 
-fn startEchoServer(port: i32, cert_file: str, key_file: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ echoServer(port, cert_file, key_file) }}
+fn startEchoServer(port: i32, cert_file: str, key_file: str): JoinHandle<i64> {{
+    spawn_thread {{ echoServer(port, cert_file, key_file) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn plainClient(port: i32): Result<i64, str> {{
+fn plainClient(port: i32): i64 raise str {{
     let cr = TcpStream::connect("127.0.0.1", port)
-    let mut c = cr?
+    let mut c = cr
     let _ = c.close()
-    Result::Ok(1)
+    1
 }}
 
-fn startPlain(port: i32): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ plainClient(port) }}
+fn startPlain(port: i32): JoinHandle<i64> {{
+    spawn_thread {{ plainClient(port) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn main(): Result<(), str> {{
-    let mut cfg = TlsServerConfig::new("{cert}", "{key}")?
+async fn main(): () raise str {{
+    let mut cfg = TlsServerConfig::new("{cert}", "{key}")
     let empty: Vec<str> = Vec::new()
-    let e0 = cfg.set_alpn(empty)
-    match e0 {{
-        Result::Ok(_) => println("empty alpn ok?"),
-        Result::Err(em1) => println("empty alpn " + em1),
-    }}
+    report("empty alpn ok", cfg.set_alpn(empty) or {{ println("empty alpn " + e); None }})
     let mut bad: Vec<str> = Vec::new()
     bad.push("")
-    let e1 = cfg.set_alpn(bad)
-    match e1 {{
-        Result::Ok(_) => println("bad alpn ok?"),
-        Result::Err(em2) => println("bad alpn " + em2),
-    }}
+    report("bad alpn ok", cfg.set_alpn(bad) or {{ println("bad alpn " + e); None }})
     let mut long = ""
     let mut li: i64 = 0
     while li < 256 {{
@@ -810,120 +795,109 @@ async fn main(): Result<(), str> {{
     }}
     let mut badlong: Vec<str> = Vec::new()
     badlong.push(long)
-    let e2 = cfg.set_alpn(badlong)
-    match e2 {{
-        Result::Ok(_) => println("long alpn ok?"),
-        Result::Err(em3) => println("long alpn " + em3),
-    }}
+    report("long alpn ok", cfg.set_alpn(badlong) or {{ println("long alpn " + e); None }})
 
     // 同步：客户端未提供 ALPN（普通 TLS 客户端），服务端不选 ALPN；双向查询证书主题
-    let mut scfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = scfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
+    let mut scfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = scfg.set_client_auth(TlsClientAuth::Optional, "{ca}")
     let mut ps: Vec<str> = Vec::new()
     ps.push("h2")
     ps.push("http/1.1")
     let sr0 = scfg.set_alpn(ps)
-    sr0?
-    let mut sl = TlsListener::bind(&scfg, "127.0.0.1", 0)?
+    sr0
+    let mut sl = TlsListener::bind(&scfg, "127.0.0.1", 0)
     defer sl.close()
     let spr = sl.local_port()
-    let port = spr?
+    let port = spr
     let tc = startQueryClient(port, "{cert}", "{key}")
     let sa = sl.accept()
-    let mut sconn = sa?
+    let mut sconn = sa
     defer sconn.close()
-    let ssub = sconn.tls_peer_subject()?
+    let ssub = sconn.tls_peer_subject()
     let sal = sconn.tls_alpn_selected()
     let srr = sconn.recv(64)
-    let sreq = srr?
+    let sreq = srr
     let spong = "pong".to_bytes()
     let ssr = sconn.send(&spong[..])
-    ssr?
+    ssr
     println("sync server " + to_string(sreq.len() as i64) + "|" + to_string(ssub == "/CN=localhost") + "|" + to_string(sal == ""))
     let cr = tc.await
-    let cs = cr?
+    let cs = cr
     println("sync client " + cs)
 
     // HTTP/2 客户端（TLS ALPN 只提供 h2）：服务端选中 h2，并能查到对端证书主题
     let th = startH2Server({port2}, "{cert}", "{key}")
     sleep(150).await
-    let hf = with_timeout(deadline_in(3000), get("https://localhost:{port2}/")).await
+    let hf: core::http::HttpResponse? = with_timeout(deadline_in(3000), get_opt("https://localhost:{port2}/")).await or {{ let _ = e; let n: core::http::HttpResponse? = None; n }}
     let _ = hf
     let hr = th.await
-    let hs = hr?
+    let hs = hr
     println("h2 server " + hs)
 
     // 异步客户端查询对端信息：连接同步服务端
     let te = startEchoServer({port3}, "{cert}", "{key}")
     sleep(100).await
-    let accfg = TlsClientConfig::new("{cert}", "{key}")?
+    let accfg = TlsClientConfig::new("{cert}", "{key}")
     let acr = AsyncTcpStream::connect_tls_with("localhost", {port3}, &accfg).await
-    let mut ac = acr?
+    let mut ac = acr
     defer ac.close()
-    let acsub = ac.tls_peer_subject()?
+    let acsub = ac.tls_peer_subject()
     let acal = ac.tls_alpn_selected()
     let amsg = "ping".to_bytes()
     let asr = ac.send(&amsg[..]).await
-    asr?
+    asr
     let arr = ac.recv(64).await
-    let agot = arr?
+    let agot = arr
     let qa = ac.quiesce().await
-    qa?
+    qa
     let ca = ac.close()
-    ca?
+    ca
     println("async client " + to_string(agot.len() as i64) + "|" + to_string(acsub == "/CN=localhost") + "|" + to_string(acal == ""))
     let er = te.await
-    let en = er?
+    let en = er
     println("async client sync server " + to_string(en))
 
     // 异步服务端查询对端信息：mTLS 可选，客户端出示证书
-    let mut ascfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = ascfg.set_client_auth(TlsClientAuth::Optional, "{ca}")?
+    let mut ascfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = ascfg.set_client_auth(TlsClientAuth::Optional, "{ca}")
     let mut aps: Vec<str> = Vec::new()
     aps.push("h2")
     let asr0 = ascfg.set_alpn(aps)
-    asr0?
+    asr0
     let abr = AsyncTlsListener::bind(&ascfg, "127.0.0.1", 0).await
-    let mut al = abr?
+    let mut al = abr
     defer al.close()
     let apr = al.local_port()
-    let ap = apr?
+    let ap = apr
     let tcl = startQueryClient(ap, "{cert}", "{key}")
     let acpt = al.accept().await
-    let mut asc = acpt?
+    let mut asc = acpt
     defer asc.close()
-    let asub = asc.tls_peer_subject()?
+    let asub = asc.tls_peer_subject()
     let aal = asc.tls_alpn_selected()
     println("async server " + to_string(asub == "/CN=localhost") + "|" + to_string(aal == ""))
     let aq = asc.quiesce().await
-    aq?
+    aq
     let acl = asc.close()
-    acl?
-    let aclres = tcl.await
-    match aclres {{
-        Result::Ok(_) => println("async server client done"),
-        Result::Err(em4) => println("async server client err " + em4),
-    }}
+    acl
+    let qc = tcl.await
+    if qc != "" {{ println("async server client done") }}
 
     // 非 TLS 的 TcpStream：查询报错，ALPN 为空串
     let plr = TcpListener::bind("127.0.0.1", 0)
-    let mut pl = plr?
+    let mut pl = plr
     defer pl.close()
     let ppr = pl.local_port()
-    let pp = ppr?
+    let pp = ppr
     let tp = startPlain(pp)
     let pa = pl.accept()
-    let mut pc = pa?
+    let mut pc = pa
     defer pc.close()
-    let psub = pc.tls_peer_subject()
-    match psub {{
-        Result::Ok(_) => println("plain subject ok?"),
-        Result::Err(em5) => println("plain subject " + em5),
-    }}
+    report("plain subject ok", pc.tls_peer_subject() or {{ println("plain subject " + e); None }})
     println("plain alpn " + to_string(pc.tls_alpn_selected() == ""))
     let tr = tp.await
-    let _ = tr?
-    Result::Ok(())
+    let _ = tr
+
 }}
 "#
     );
@@ -968,101 +942,94 @@ use core::net::TlsServerConfig
 use core::net::UnixStream
 use core::net::UnixTlsListener
 
-fn clientFn(path: str): Result<str, str> {{
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
+fn clientFn(path: str): str raise str {{
     let r = UnixStream::connect_tls(path, "localhost")
-    let mut c = r?
+    let mut c = r
     defer c.close()
-    let sr = c.tls_peer_subject()
+    let sr: str? = c.tls_peer_subject() or {{ let _ = e; let n: str? = None; n }}
     let subj = match sr {{
-        Result::Ok(s) => s.starts_with("/CN=localhost"),
-        Result::Err(_) => false,
+        Some(s) => s.starts_with("/CN=localhost"),
+        None => false,
     }}
     let alpn_len = c.tls_alpn_selected().len() as i64
-    let again = c.start_tls("localhost")
-    let again_msg = match again {{
-        Result::Ok(_) => "ok",
-        Result::Err(m) => m,
-    }}
+    let mut again_msg = "ok"
+    let _again: () = c.start_tls("localhost") or {{ again_msg = e; () }}
     let msg = "ping".to_bytes()
-    c.send(&msg[..])?
-    let got = c.recv(64)?
-    Result::Ok(to_string(got.len() as i64) + " " + to_string(subj) + " " + to_string(alpn_len) + " " + again_msg)
+    c.send(&msg[..])
+    let got = c.recv(64)
+    to_string(got.len() as i64) + " " + to_string(subj) + " " + to_string(alpn_len) + " " + again_msg
 }}
 
-fn clientMtls(path: str, cert: str, key: str): Result<i64, str> {{
-    let ccfg = TlsClientConfig::new(cert, key)?
+fn clientMtls(path: str, cert: str, key: str): i64 raise str {{
+    let ccfg = TlsClientConfig::new(cert, key)
     let r = UnixStream::connect_tls_with(path, "localhost", &ccfg)
-    let mut c = r?
+    let mut c = r
     defer c.close()
     let msg = "ping".to_bytes()
-    c.send(&msg[..])?
-    let got = c.recv(64)?
-    Result::Ok(got.len() as i64)
+    c.send(&msg[..])
+    let got = c.recv(64)
+    got.len() as i64
 }}
 
-fn startClient(path: str): JoinHandle<Result<str, str>> {{
-    spawn_thread {{ clientFn(path) }}
+fn startClient(path: str): JoinHandle<str> {{
+    spawn_thread {{ clientFn(path) or {{ let _ = e; "" }} }}
 }}
 
-fn startMtls(path: str, cert: str, key: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ clientMtls(path, cert, key) }}
+fn startMtls(path: str, cert: str, key: str): JoinHandle<i64> {{
+    spawn_thread {{ clientMtls(path, cert, key) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn main(): Result<(), str> {{
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
-    match UnixTlsListener::bind(&cfg, "") {{
-        Result::Ok(_) => println("empty ok?"),
-        Result::Err(m) => println("empty " + m),
-    }}
-    let mut listener = UnixTlsListener::bind(&cfg, "{path}")?
+fn main(): () raise str {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    report("empty ok", UnixTlsListener::bind(&cfg, "") or {{ println("empty " + e); None }})
+    let mut listener = UnixTlsListener::bind(&cfg, "{path}")
     defer listener.close()
-    listener.set_timeout(3000)?
+    listener.set_timeout(3000)
     let t = startClient("{path}")
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
-    let req = conn.recv(64)?
+    let req = conn.recv(64)
     println("server " + to_string(req.len() as i64))
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
+    conn.send(&pong[..])
     let cl = listener.close()
-    cl?
+    cl
     println("closed " + to_string(listener.is_closed()))
-    match listener.accept() {{
-        Result::Ok(_) => println("accept ok?"),
-        Result::Err(m) => println("accept " + m),
-    }}
+    report("accept ok", listener.accept() or {{ println("accept " + e); None }})
     let tr = t.await
-    let n = tr?
+    let n = tr
     println("client " + to_string(n))
 
-    let mut mcfg = TlsServerConfig::new("{cert}", "{key}")?
-    let _ = mcfg.set_client_auth(TlsClientAuth::Required, "{ca}")?
-    let mut mlistener = UnixTlsListener::bind(&mcfg, "{path_mtls}")?
+    let mut mcfg = TlsServerConfig::new("{cert}", "{key}")
+    let _ = mcfg.set_client_auth(TlsClientAuth::Required, "{ca}")
+    let mut mlistener = UnixTlsListener::bind(&mcfg, "{path_mtls}")
     defer mlistener.close()
     let tbad = startClient("{path_mtls}")
-    match mlistener.accept() {{
-        Result::Ok(_) => println("nocert ok?"),
-        Result::Err(_) => println("nocert err"),
-    }}
+    report("nocert ok", mlistener.accept() or {{ let _ = e; println("nocert err"); None }})
     let _ = tbad.await
     let tgood = startMtls("{path_mtls}", "{cert}", "{key}")
     let mconn = mlistener.accept()
-    let mut mc = mconn?
+    let mut mc = mconn
     defer mc.close()
-    let ms = mc.tls_peer_subject()
-    match ms {{
-        Result::Ok(s) => println("mtls subject " + to_string(s.starts_with("/CN=localhost"))),
-        Result::Err(m) => println("mtls subject err " + m),
+    let mut perr = ""
+    let msub: str? = mc.tls_peer_subject() or {{ perr = e; let n: str? = None; n }}
+    match msub {{
+        Some(s) => println("mtls subject " + to_string(s.starts_with("/CN=localhost"))),
+        None => println("mtls subject err " + perr),
     }}
-    let mreq = mc.recv(64)?
+    let mreq = mc.recv(64)
     println("mtls server " + to_string(mreq.len() as i64))
     let mpong = "pong".to_bytes()
-    mc.send(&mpong[..])?
+    mc.send(&mpong[..])
     let mt = tgood.await
-    let mn = mt?
+    let mn = mt
     println("mtls client " + to_string(mn))
-    Result::Ok(())
+
 }}
 "#
     );
@@ -1119,168 +1086,171 @@ use core::net::TlsServerConfig
 use core::net::UnixStream
 use core::net::UnixTlsListener
 
-fn syncClient(path: str): Result<i64, str> {{
+fn is_err<T>(r: T?): bool {{ r.is_none() }}
+
+fn syncClient(path: str): i64 raise str {{
     let r = UnixStream::connect_tls(path, "localhost")
-    let mut c = r?
+    let mut c = r
     defer c.close()
     let msg = "ping".to_bytes()
-    c.send(&msg[..])?
-    let got = c.recv(64)?
-    Result::Ok(got.len() as i64)
+    c.send(&msg[..])
+    let got = c.recv(64)
+    got.len() as i64
 }}
 
-fn syncServer(path: str, cert: str, key: str): Result<i64, str> {{
-    let cfg = TlsServerConfig::new(cert, key)?
-    let mut listener = UnixTlsListener::bind(&cfg, path)?
+fn syncServer(path: str, cert: str, key: str): i64 raise str {{
+    let cfg = TlsServerConfig::new(cert, key)
+    let mut listener = UnixTlsListener::bind(&cfg, path)
     defer listener.close()
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
-    let req = conn.recv(64)?
+    let req = conn.recv(64)
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
-    Result::Ok(req.len() as i64)
+    conn.send(&pong[..])
+    req.len() as i64
 }}
 
-fn syncMtlsServer(path: str, cert: str, key: str, ca: str): Result<i64, str> {{
-    let mut cfg = TlsServerConfig::new(cert, key)?
-    let _ = cfg.set_client_auth(TlsClientAuth::Required, ca)?
-    let mut listener = UnixTlsListener::bind(&cfg, path)?
+fn syncMtlsServer(path: str, cert: str, key: str, ca: str): i64 raise str {{
+    let mut cfg = TlsServerConfig::new(cert, key)
+    let _ = cfg.set_client_auth(TlsClientAuth::Required, ca)
+    let mut listener = UnixTlsListener::bind(&cfg, path)
     defer listener.close()
     let ar = listener.accept()
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
-    let req = conn.recv(64)?
+    let req = conn.recv(64)
     let pong = "pong".to_bytes()
-    conn.send(&pong[..])?
-    Result::Ok(req.len() as i64)
+    conn.send(&pong[..])
+    req.len() as i64
 }}
 
-fn startSyncClient(path: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ syncClient(path) }}
+fn startSyncClient(path: str): JoinHandle<i64> {{
+    spawn_thread {{ syncClient(path) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn startSyncServer(path: str, cert: str, key: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ syncServer(path, cert, key) }}
+fn startSyncServer(path: str, cert: str, key: str): JoinHandle<i64> {{
+    spawn_thread {{ syncServer(path, cert, key) or {{ let _ = e; -1i64 }} }}
 }}
 
-fn startSyncMtlsServer(path: str, cert: str, key: str, ca: str): JoinHandle<Result<i64, str>> {{
-    spawn_thread {{ syncMtlsServer(path, cert, key, ca) }}
+fn startSyncMtlsServer(path: str, cert: str, key: str, ca: str): JoinHandle<i64> {{
+    spawn_thread {{ syncMtlsServer(path, cert, key, ca) or {{ let _ = e; -1i64 }} }}
 }}
 
-async fn main(): Result<(), str> {{
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
+async fn accept_opt(l: &mut AsyncUnixTlsListener): AsyncUnixStream? {{
+    l.accept().await or {{ let _ = e; let n: AsyncUnixStream? = None; n }}
+}}
+
+async fn main(): () raise str {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
     let br = AsyncUnixTlsListener::bind(&cfg, "{p1}").await
-    let mut listener = br?
+    let mut listener = br
     defer listener.close()
-    let tr = with_timeout(deadline_in(50), listener.accept()).await
-    println("timeout " + to_string(tr.is_err()))
+    let tr: AsyncUnixStream? = with_timeout(deadline_in(50), accept_opt(&mut listener)).await or {{ let _ = e; let n: AsyncUnixStream? = None; n }}
+    println("timeout " + to_string(is_err(tr)))
 
     let t = startSyncClient("{p1}")
     let ar = listener.accept().await
-    let mut conn = ar?
+    let mut conn = ar
     defer conn.close()
     let rr = conn.recv(64).await
-    let req = rr?
+    let req = rr
     println("async listener server " + to_string(req.len() as i64))
     let pong = "pong".to_bytes()
     let sr = conn.send(&pong[..]).await
-    sr?
+    sr
     let tres = t.await
-    let tn = tres?
+    let tn = tres
     println("sync client " + to_string(tn))
     let q = conn.quiesce().await
-    q?
+    q
     let cl = conn.close()
-    cl?
+    cl
     let lcl = listener.close()
-    lcl?
+    lcl
     println("listener closed " + to_string(listener.is_closed()))
-    let ar2 = listener.accept().await
-    let lmsg = match ar2 {{
-        Result::Ok(_) => "ok?",
-        Result::Err(m) => m,
-    }}
+    let mut lmsg = "ok"
+    let ar2: AsyncUnixStream? = listener.accept().await or {{ lmsg = e; let n: AsyncUnixStream? = None; n }}
     println("accept " + lmsg)
 
     let st2 = startSyncServer("{p2}", "{cert}", "{key}")
     sleep(100).await
     let cr2 = AsyncUnixStream::connect_tls("{p2}", "localhost").await
-    let mut ac2 = cr2?
+    let mut ac2 = cr2
     defer ac2.close()
     let m2 = "ping".to_bytes()
     let s2 = ac2.send(&m2[..]).await
-    s2?
+    s2
     let r2 = ac2.recv(64).await
-    let g2 = r2?
+    let g2 = r2
     println("connect_tls " + to_string(g2.len() as i64))
     let q2 = ac2.quiesce().await
-    q2?
+    q2
     let c2 = ac2.close()
-    c2?
+    c2
     let sr2 = st2.await
-    let sn2 = sr2?
+    let sn2 = sr2
     println("sync server2 " + to_string(sn2))
 
     let st3 = startSyncServer("{p3}", "{cert}", "{key}")
     sleep(100).await
     let cr3 = AsyncUnixStream::connect("{p3}").await
-    let mut ac3 = cr3?
+    let mut ac3 = cr3
     defer ac3.close()
     let tsr3 = ac3.start_tls("localhost").await
-    tsr3?
+    tsr3
     let s3 = ac3.send(&m2[..]).await
-    s3?
+    s3
     let r3 = ac3.recv(64).await
-    let g3 = r3?
+    let g3 = r3
     println("start_tls " + to_string(g3.len() as i64))
     let q3 = ac3.quiesce().await
-    q3?
+    q3
     let c3 = ac3.close()
-    c3?
+    c3
     let sr3 = st3.await
-    let sn3 = sr3?
+    let sn3 = sr3
     println("sync server3 " + to_string(sn3))
 
-    let ccfg = TlsClientConfig::new("{cert}", "{key}")?
+    let ccfg = TlsClientConfig::new("{cert}", "{key}")
     let st4 = startSyncMtlsServer("{p4}", "{cert}", "{key}", "{ca}")
     sleep(100).await
     let cr4 = AsyncUnixStream::connect_tls_with("{p4}", "localhost", &ccfg).await
-    let mut ac4 = cr4?
+    let mut ac4 = cr4
     defer ac4.close()
     let s4 = ac4.send(&m2[..]).await
-    s4?
+    s4
     let r4 = ac4.recv(64).await
-    let g4 = r4?
+    let g4 = r4
     println("connect_tls_with " + to_string(g4.len() as i64))
     let q4 = ac4.quiesce().await
-    q4?
+    q4
     let c4 = ac4.close()
-    c4?
+    c4
     let sr4 = st4.await
-    let sn4 = sr4?
+    let sn4 = sr4
     println("sync server4 " + to_string(sn4))
 
     let st5 = startSyncMtlsServer("{p5}", "{cert}", "{key}", "{ca}")
     sleep(100).await
     let cr5 = AsyncUnixStream::connect("{p5}").await
-    let mut ac5 = cr5?
+    let mut ac5 = cr5
     defer ac5.close()
     let tsr5 = ac5.start_tls_with("localhost", &ccfg).await
-    tsr5?
+    tsr5
     let s5 = ac5.send(&m2[..]).await
-    s5?
+    s5
     let r5 = ac5.recv(64).await
-    let g5 = r5?
+    let g5 = r5
     println("start_tls_with " + to_string(g5.len() as i64))
     let q5 = ac5.quiesce().await
-    q5?
+    q5
     let c5 = ac5.close()
-    c5?
+    c5
     let sr5 = st5.await
-    let sn5 = sr5?
+    let sn5 = sr5
     println("sync server5 " + to_string(sn5))
-    Result::Ok(())
+
 }}
 "#,
         p1 = paths[0],
@@ -1350,18 +1320,18 @@ fn http_client_tls_over_unix_sync_and_async() {
     let _ = std::fs::remove_file(&ps);
     let _ = std::fs::remove_file(&pa);
 
-    let server = r#"fn serveOne(mut l: UnixTlsListener, resp: str): Result<i64, str> {
+    let server = r#"fn serveOne(mut l: UnixTlsListener, resp: str): i64 raise str {
     defer l.close()
-    let mut c = l.accept()?
+    let mut c = l.accept()
     defer c.close()
-    let req = c.recv(4096)?
+    let req = c.recv(4096)
     let rb = resp.to_bytes()
-    c.send(&rb[..])?
-    Result::Ok(req.len() as i64)
+    c.send(&rb[..])
+    req.len() as i64
 }
 
-fn startServer(l: UnixTlsListener, resp: str): JoinHandle<Result<i64, str>> {
-    spawn_thread { serveOne(l, resp) }
+fn startServer(l: UnixTlsListener, resp: str): JoinHandle<i64> {
+    spawn_thread { serveOne(l, resp) or { let _ = e; -1i64 } }
 }
 "#;
 
@@ -1371,16 +1341,15 @@ use core::net::TlsServerConfig
 use core::net::UnixTlsListener
 
 {server}
-fn main(): Result<(), str> {{
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
-    let listener = UnixTlsListener::bind(&cfg, "{sock}")?
+fn main(): () raise str {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    let listener = UnixTlsListener::bind(&cfg, "{sock}")
     let resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsecure!!"
     let t = startServer(listener, resp)
-    let r = get_unix("{sock}", "https://localhost/hello")?
+    let r = get_unix("{sock}", "https://localhost/hello")
     println("status=" + to_string(r.status) + " body=" + r.text())
-    let sr = t.await
-    sr?
-    Result::Ok(())
+    let _tr = t.await
+
 }}
 "#,
         server = server,
@@ -1408,17 +1377,16 @@ use core::net::TlsServerConfig
 use core::net::UnixTlsListener
 
 {server}
-async fn main(): Result<(), str> {{
-    let cfg = TlsServerConfig::new("{cert}", "{key}")?
-    let listener = UnixTlsListener::bind(&cfg, "{sock}")?
+async fn main(): () raise str {{
+    let cfg = TlsServerConfig::new("{cert}", "{key}")
+    let listener = UnixTlsListener::bind(&cfg, "{sock}")
     let resp = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nsecure!!"
     let t = startServer(listener, resp)
     let ar = get_unix("{sock}", "https://localhost/hello").await
-    let r: HttpResponse = ar?
+    let r: HttpResponse = ar
     println("status=" + to_string(r.status) + " body=" + r.text())
-    let sr = t.await
-    sr?
-    Result::Ok(())
+    let _tr = t.await
+
 }}
 "#,
         server = server,

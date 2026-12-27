@@ -65,7 +65,7 @@ pub fn config_path(root: str): str {
     return root + "/" + CONFIG_REL_PATH
 }
 
-fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
+fn parse_object(items: &Vec<(str, Json)>): Config raise str {
     let mut cfg = default_config()
     let mut i = 0usize
     while i < items.len() {
@@ -77,27 +77,27 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                 Json::Str(s) => {
                     let n = normalize_theme_name(s)
                     if n.len() == 0 {
-                        return Result::Err("unknown theme: " + s)
+                        raise "unknown theme: " + s
                     }
                     cfg.theme = n
                 },
-                _ => { return Result::Err("theme must be a string") },
+                _ => { raise "theme must be a string" },
             }
         } else if key == "show_sidebar" {
             match val {
                 Json::Bool(b) => { cfg.show_sidebar = b },
-                _ => { return Result::Err("show_sidebar must be a boolean") },
+                _ => { raise "show_sidebar must be a boolean" },
             }
         } else if key == "lsp" {
             match val {
                 Json::Str(s) => { cfg.lsp = s },
                 Json::Null => { cfg.lsp = "" },
-                _ => { return Result::Err("lsp must be a string") },
+                _ => { raise "lsp must be a string" },
             }
         } else if key == "format_on_save" {
             match val {
                 Json::Bool(b) => { cfg.format_on_save = b },
-                _ => { return Result::Err("format_on_save must be a boolean") },
+                _ => { raise "format_on_save must be a boolean" },
             }
         } else if key == "vim" {
             match val {
@@ -108,13 +108,13 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                         if vp.0 == "enabled" {
                             match &vp.1 {
                                 Json::Bool(b) => { cfg.vim_enabled = b },
-                                _ => { return Result::Err("vim.enabled must be a boolean") },
+                                _ => { raise "vim.enabled must be a boolean" },
                             }
                         }
                         vi = vi + 1usize
                     }
                 },
-                _ => { return Result::Err("vim must be an object") },
+                _ => { raise "vim must be an object" },
             }
         } else if key == "terminal" {
             match val {
@@ -125,24 +125,24 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                         if tp.0 == "shell" {
                             match &tp.1 {
                                 Json::Str(s) => { cfg.terminal_shell = s },
-                                _ => { return Result::Err("terminal.shell must be a string") },
+                                _ => { raise "terminal.shell must be a string" },
                             }
                         } else if tp.0 == "scrollback" {
                             match &tp.1 {
                                 Json::Number(num, _) => {
                                     let n = num as i64
                                     if n < 100i64 {
-                                        return Result::Err("terminal.scrollback must be >= 100")
+                                        raise "terminal.scrollback must be >= 100"
                                     }
                                     cfg.terminal_scrollback = n as usize
                                 },
-                                _ => { return Result::Err("terminal.scrollback must be a number") },
+                                _ => { raise "terminal.scrollback must be a number" },
                             }
                         }
                         ti = ti + 1usize
                     }
                 },
-                _ => { return Result::Err("terminal must be an object") },
+                _ => { raise "terminal must be an object" },
             }
         } else if key == "remote" {
             match val {
@@ -157,18 +157,18 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                                     while hi < items.len() {
                                         match items[hi].as_str() {
                                             Some(s) => { cfg.remote_hosts.push(s) },
-                                            None => { return Result::Err("remote.hosts entries must be strings") },
+                                            None => { raise "remote.hosts entries must be strings" },
                                         }
                                         hi = hi + 1usize
                                     }
                                 },
-                                _ => { return Result::Err("remote.hosts must be an array") },
+                                _ => { raise "remote.hosts must be an array" },
                             }
                         }
                         ri = ri + 1usize
                     }
                 },
-                _ => { return Result::Err("remote must be an object") },
+                _ => { raise "remote must be an object" },
             }
         } else if key == "keymap" {
             match val {
@@ -181,49 +181,43 @@ fn parse_object(items: &Vec<(str, Json)>): Result<Config, str> {
                             Json::Str(chord_text) => {
                                 cfg.keymap.push((act, chord_text))
                             },
-                            _ => { return Result::Err("keymap value must be a string") },
+                            _ => { raise "keymap value must be a string" },
                         }
                         ki = ki + 1usize
                     }
                 },
-                _ => { return Result::Err("keymap must be an object") },
+                _ => { raise "keymap must be an object" },
             }
         }
         i = i + 1usize
     }
-    match apply_keymap_overrides(default_keymap(), &cfg.keymap) {
-        Result::Ok(_) => {},
-        Result::Err(e) => { return Result::Err(e) },
-    }
-    return Result::Ok(cfg)
+    apply_keymap_overrides(default_keymap(), &cfg.keymap) or { { raise e } }
+    {}
+    return cfg
 }
 
 /// 解析配置 JSON 文本。
-pub fn parse_config(text: str): Result<Config, str> {
-    match parse(text) {
-        Result::Ok(j) => {
-            match &j {
-                Json::Object(items) => {
-                    return parse_object(&items)
-                },
-                _ => { return Result::Err("config root must be a JSON object") },
-            }
-        },
-        Result::Err(e) => {
-            return Result::Err("invalid JSON (" + e.describe() + ")")
-        },
+pub fn parse_config(text: str): Config raise str {
+    let j = parse(text) or { {
+            raise "invalid JSON (" + e.describe() + ")"
+        } }
+    {
+        match &j {
+            Json::Object(items) => {
+                return parse_object(&items)
+            },
+            _ => { raise "config root must be a JSON object" },
+        }
     }
 }
 
 /// 读取并解析一个配置文件。
-pub fn load_config_file(path: str): Result<Config, str> {
-    match read_text(path) {
-        Result::Ok(text) => {
-            return parse_config(text)
-        },
-        Result::Err(e) => {
-            return Result::Err(e)
-        },
+pub fn load_config_file(path: str): Config raise str {
+    let text = read_text(path) or { {
+            raise e
+        } }
+    {
+        return parse_config(text)
     }
 }
 
@@ -233,12 +227,10 @@ pub fn load_workspace_config(root: str): ConfigRead {
     if !is_file(path) {
         return ConfigRead { config: default_config(), found: false, error: "", path: path }
     }
-    match load_config_file(path) {
-        Result::Ok(cfg) => {
-            return ConfigRead { config: cfg, found: true, error: "", path: path }
-        },
-        Result::Err(e) => {
+    let cfg = load_config_file(path) or { {
             return ConfigRead { config: default_config(), found: true, error: e, path: path }
-        },
+        } }
+    {
+        return ConfigRead { config: cfg, found: true, error: "", path: path }
     }
 }

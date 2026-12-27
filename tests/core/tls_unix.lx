@@ -4,25 +4,35 @@ use core::net::AsyncUnixStream
 use core::net::TlsClientConfig
 use core::net::UnixStream
 
-async fn main(): Result<(), str> {
-    match UnixStream::connect_tls("", "localhost") {
-        Result::Ok(_) => println("sync tls ok?"),
-        Result::Err(m1) => println("sync tls " + m1),
+async fn main() raise str {
+    let none_v_8: core::net::UnixStream? = UnixStream::connect_tls("", "localhost") or { let m1 = e; println("sync tls " + m1); let none_v_8: core::net::UnixStream? = None; none_v_8 }
+    match none_v_8 {
+        Some(_) => {
+            println("sync tls ok")
+        }
+        None => {}
     }
-    let ccfg = TlsClientConfig::new("client.crt", "client.key")?
-    match UnixStream::connect_tls_with("", "localhost", &ccfg) {
-        Result::Ok(_) => println("sync mtls ok?"),
-        Result::Err(m2) => println("sync mtls " + m2),
+    let ccfg = TlsClientConfig::new("client.crt", "client.key")
+    let none_v_11: core::net::UnixStream? = UnixStream::connect_tls_with("", "localhost", &ccfg) or { let m2 = e; println("sync mtls " + m2); let none_v_11: core::net::UnixStream? = None; none_v_11 }
+    match none_v_11 {
+        Some(_) => {
+            println("sync mtls ok")
+        }
+        None => {}
     }
-    let ar = AsyncUnixStream::connect_tls("", "localhost").await
-    match ar {
-        Result::Ok(_) => println("async tls ok?"),
-        Result::Err(m3) => println("async tls " + m3),
+    let none_v_13: core::net::AsyncUnixStream? = AsyncUnixStream::connect_tls("", "localhost").await or { let m3 = e; println("async tls " + m3); let none_v_13: core::net::AsyncUnixStream? = None; none_v_13 }
+    match none_v_13 {
+        Some(_) => {
+            println("async tls ok")
+        }
+        None => {}
     }
-    let ar2 = AsyncUnixStream::connect_tls_with("", "localhost", &ccfg).await
-    match ar2 {
-        Result::Ok(_) => println("async mtls ok?"),
-        Result::Err(m4) => println("async mtls " + m4),
+    let none_v_15: core::net::AsyncUnixStream? = AsyncUnixStream::connect_tls_with("", "localhost", &ccfg).await or { let m4 = e; println("async mtls " + m4); let none_v_15: core::net::AsyncUnixStream? = None; none_v_15 }
+    match none_v_15 {
+        Some(_) => {
+            println("async mtls ok")
+        }
+        None => {}
     }
-    Result::Ok(())
+    ()
 }

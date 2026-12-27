@@ -21,7 +21,7 @@ fn main() {
     v.push(9)
     v.push_twice(1)
     println(v.len())       // 3（按值传会是 1）
-    println(v.last().unwrap_or(-1))  // 1
+    println((v.last() or -1))  // 1
 
     let mut m: Map<str, i32> = Map::new()
     m.bump("a")

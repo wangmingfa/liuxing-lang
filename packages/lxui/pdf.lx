@@ -1368,19 +1368,19 @@ fn render_glyph_stream(bmp: &mut Bitmap, content: &Vec<u8>,
                 stack.push(fr); stack.push(fg); stack.push(fb); stack.push(sr); stack.push(sg); stack.push(sb); stack.push(lw)
             } else if op == "Q" {
                 if stack.len() >= 13usize {
-                    lw = stack.pop().unwrap_or(0.0f32)
-                    sb = stack.pop().unwrap_or(0.0f32)
-                    sg = stack.pop().unwrap_or(0.0f32)
-                    sr = stack.pop().unwrap_or(0.0f32)
-                    fb = stack.pop().unwrap_or(0.0f32)
-                    fg = stack.pop().unwrap_or(0.0f32)
-                    fr = stack.pop().unwrap_or(0.0f32)
-                    cf = stack.pop().unwrap_or(0.0f32)
-                    ce = stack.pop().unwrap_or(0.0f32)
-                    cd = stack.pop().unwrap_or(0.0f32)
-                    cc = stack.pop().unwrap_or(0.0f32)
-                    cb = stack.pop().unwrap_or(0.0f32)
-                    ca = stack.pop().unwrap_or(0.0f32)
+                    lw = (stack.pop() or 0.0f32)
+                    sb = (stack.pop() or 0.0f32)
+                    sg = (stack.pop() or 0.0f32)
+                    sr = (stack.pop() or 0.0f32)
+                    fb = (stack.pop() or 0.0f32)
+                    fg = (stack.pop() or 0.0f32)
+                    fr = (stack.pop() or 0.0f32)
+                    cf = (stack.pop() or 0.0f32)
+                    ce = (stack.pop() or 0.0f32)
+                    cd = (stack.pop() or 0.0f32)
+                    cc = (stack.pop() or 0.0f32)
+                    cb = (stack.pop() or 0.0f32)
+                    ca = (stack.pop() or 0.0f32)
                 }
             } else if op == "cm" && n >= 6usize {
                 let ma = operands[n - 6usize]; let mb2 = operands[n - 5usize]
@@ -3312,28 +3312,28 @@ pub fn rasterize(data: &Vec<u8>, max_dim: i64): Bitmap? {
                     mask_stack.push(cur_mask)
                 } else if op == "Q" {
                     if stack.len() >= 13usize {
-                        lw = stack.pop().unwrap_or(0.0f32)
-                        sb = stack.pop().unwrap_or(0.0f32)
-                        sg = stack.pop().unwrap_or(0.0f32)
-                        sr = stack.pop().unwrap_or(0.0f32)
-                        fb = stack.pop().unwrap_or(0.0f32)
-                        fg = stack.pop().unwrap_or(0.0f32)
-                        fr = stack.pop().unwrap_or(0.0f32)
-                        cf = stack.pop().unwrap_or(0.0f32)
-                        ce = stack.pop().unwrap_or(0.0f32)
-                        cd = stack.pop().unwrap_or(0.0f32)
-                        cc = stack.pop().unwrap_or(0.0f32)
-                        cb = stack.pop().unwrap_or(0.0f32)
-                        ca = stack.pop().unwrap_or(0.0f32)
+                        lw = (stack.pop() or 0.0f32)
+                        sb = (stack.pop() or 0.0f32)
+                        sg = (stack.pop() or 0.0f32)
+                        sr = (stack.pop() or 0.0f32)
+                        fb = (stack.pop() or 0.0f32)
+                        fg = (stack.pop() or 0.0f32)
+                        fr = (stack.pop() or 0.0f32)
+                        cf = (stack.pop() or 0.0f32)
+                        ce = (stack.pop() or 0.0f32)
+                        cd = (stack.pop() or 0.0f32)
+                        cc = (stack.pop() or 0.0f32)
+                        cb = (stack.pop() or 0.0f32)
+                        ca = (stack.pop() or 0.0f32)
                     }
                     if clip_marks.len() > 0usize {
-                        let mark = clip_marks.pop().unwrap_or(0usize)
+                        let mark = (clip_marks.pop() or 0usize)
                         while clips.len() > mark {
                             let _ = clips.pop()
                         }
                     }
                     if mask_stack.len() > 0usize {
-                        cur_mask = mask_stack.pop().unwrap_or(-1i32)
+                        cur_mask = (mask_stack.pop() or -1i32)
                     }
                 } else if op == "cm" && n >= 6usize {
                     let ma = operands[n - 6usize]

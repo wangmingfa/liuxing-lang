@@ -77,11 +77,11 @@ fn guarded(k: Kind): i32 {
 
 struct Wrap { v: i32 }
 
-fn make_wrap(ok: bool): Result<Wrap, str> {
+fn make_wrap(ok: bool): Wrap raise str {
     if ok {
-        return Result::Ok(Wrap { v: 5 })
+        return Wrap { v: 5 }
     }
-    return Result::Err("bad")
+    raise "bad"
 }
 
 fn panic_branch_compiles() {
@@ -94,13 +94,10 @@ fn panic_branch_compiles() {
 }
 
 fn inferred_match_let() {
-    let x = match make_wrap(true) {
-        Result::Ok(w) => w,
-        Result::Err(e) => {
+    let x = make_wrap(true) or { {
             println(e)
             return
-        },
-    }
+        } }
     println(x.v)
     let opt: Wrap? = None
     let y = match opt {
@@ -135,8 +132,7 @@ fn main() {
         println("no")
     }
     println(guarded(Kind::Row) * 1 + 0)
-    let o: i32? = None
-    match o {
+    match None {
         Some(_) => println("有值")
         None => println("空")
     }

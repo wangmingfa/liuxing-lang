@@ -79,16 +79,20 @@ fn tcp_echo_roundtrip_and_close() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "tcp_echo.lx",
-        r#"fn main(): Result<(), str> {
+        r#"fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let mut s = core::net::TcpStream::connect("127.0.0.1", port)?
+    let mut s = core::net::TcpStream::connect("127.0.0.1", port)
     defer s.close()
     let msg = "ping\n".to_bytes()
-    s.send(&msg[..])?
-    s.shutdown()?
+    s.send(&msg[..])
+    s.shutdown()
     let mut all: Vec<u8> = Vec::new()
     loop {
-        let chunk = s.recv(4096)?
+        let chunk = s.recv(4096)
         if chunk.len() == 0 {
             break
         }
@@ -101,13 +105,10 @@ fn tcp_echo_roundtrip_and_close() {
         i = i + 1
     }
     println(str::from_chars(cs))
-    s.close()?
-    match s.close() {
-        Result::Ok(_) => println("idempotent"),
-        Result::Err(e) => println(e),
-    }
+    s.close()
+    report("idempotent", s.close() or { println(e); None })
     println(s.is_closed())
-    Result::Ok(())
+
 }
 "#,
         &[&port_s],
@@ -128,11 +129,11 @@ fn tcp_connect_refused_propagates_through_main() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "tcp_refused.lx",
-        r#"fn main(): Result<(), str> {
+        r#"fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let _ = core::net::TcpStream::connect("127.0.0.1", port)?
+    let _ = core::net::TcpStream::connect("127.0.0.1", port)
     println("unexpected")
-    Result::Ok(())
+
 }
 "#,
         &[&port_s],
@@ -157,16 +158,17 @@ fn tcp_recv_timeout() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "tcp_timeout.lx",
-        r#"fn main(): Result<(), str> {
+        r#"fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let mut s = core::net::TcpStream::connect("127.0.0.1", port)?
+    let mut s = core::net::TcpStream::connect("127.0.0.1", port)
     defer s.close()
-    s.set_timeout(150)?
-    match s.recv(16) {
-        Result::Ok(v) => println(`ok ${v.len()}`),
-        Result::Err(e) => println(e),
+    s.set_timeout(150)
+    let r: Vec<u8>? = s.recv(16) or { println(e); let n: Vec<u8>? = None; n }
+    match r {
+        Some(v) => println(`ok ${v.len()}`),
+        None => {},
     }
-    Result::Ok(())
+
 }
 "#,
         &[&port_s],
@@ -268,22 +270,28 @@ fn http_get_post_framing_and_errors() {
 use core::http::get;
 use core::http::post;
 
-fn show(label: str, r: Result<HttpResponse, str>) {{
+fn show(label: str, r: HttpResponse?) {{
     match r {{
-        Result::Ok(res) => {{
+        Some(res) => {{
             println(`${{label}} ${{res.status}} ${{res.header("x-test").unwrap_or("none")}} ${{res.text()}}`)
         }}
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+        None => {{}},
     }}
 }}
 
 fn main() {{
-    show("hello", get("{base}/hello"))
-    show("chunked", get("{base}/chunked"))
-    show("close", get("{base}/close"))
-    show("post", post("{base}/echo", "text/plain", "abc"))
-    show("https", get("https://"))
-    show("bad", get("ftp://x"))
+    let rr: HttpResponse? = get("{base}/hello") or {{ println("hello ERR " + e); let n: HttpResponse? = None; n }}
+    show("hello", rr)
+    let rr: HttpResponse? = get("{base}/chunked") or {{ println("chunked ERR " + e); let n: HttpResponse? = None; n }}
+    show("chunked", rr)
+    let rr: HttpResponse? = get("{base}/close") or {{ println("close ERR " + e); let n: HttpResponse? = None; n }}
+    show("close", rr)
+    let rr: HttpResponse? = post("{base}/echo", "text/plain", "abc") or {{ println("post ERR " + e); let n: HttpResponse? = None; n }}
+    show("post", rr)
+    let rr: HttpResponse? = get("https://") or {{ println("https ERR " + e); let n: HttpResponse? = None; n }}
+    show("https", rr)
+    let rr: HttpResponse? = get("ftp://x") or {{ println("bad ERR " + e); let n: HttpResponse? = None; n }}
+    show("bad", rr)
 }}
 "#
     );
@@ -342,15 +350,22 @@ fn async_main_fetches_via_spawn_blocking() {
         r#"use core::http::HttpResponse;
 use core::http::get;
 
-async fn fetch(url: str): Result<HttpResponse, str> {{
-    let h = spawn_blocking {{ get(url) }}
-    return h.await
+fn fetch_sync() {{
+    let rr: HttpResponse? = get("http://127.0.0.1:{port}/hello") or {{ println(e); let n: HttpResponse? = None; n }}
+    match rr {{
+        Some(res) => println(`async ${{res.status}} ${{res.text()}}`),
+        None => {{}},
+    }}
+}}
+async fn fetch(): i64 {{
+    let h = spawn_blocking {{ fetch_sync() }}
+    h.await
+    0
 }}
 
-async fn main(): Result<(), str> {{
-    let res = fetch("http://127.0.0.1:{port}/hello").await?
-    println(`async ${{res.status}} ${{res.text()}}`)
-    Result::Ok(())
+async fn main(): () raise str {{
+    let x = fetch().await
+    if x != 0 {{ println("bad") }}
 }}
 "#
     );
@@ -365,9 +380,9 @@ async fn main(): Result<(), str> {{
 fn async_main_result_err_prints_stderr_and_exits_1() {
     let (out, err, rc) = run_script(
         "async_main_err.lx",
-        r#"async fn main(): Result<(), str> {
+        r#"async fn main(): () raise str {
     yield_now().await
-    Result::Err("async boom")
+    raise "async boom"
 }
 "#,
         &[],
@@ -405,26 +420,26 @@ fn async_tcp_connect_hostname_uses_resolver_pool() {
     // 服务端只监听 IPv4 时由候选地址回退完成连接。
     let (out, err, rc) = run_script_env(
         "async_dns_hostname.lx",
-        r#"async fn main(): Result<(), str> {
+        r#"async fn main(): () raise str {
     let b = core::net::TcpListener::bind("127.0.0.1", 0)
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
-    let port = listener.local_port()?
+    let port = listener.local_port()
     let c = core::net::AsyncTcpStream::connect("localhost", port).await
-    let mut client = c?
+    let mut client = c
     defer client.close()
     let a = listener.accept()
-    let mut server = a?
+    let mut server = a
     defer server.close()
     let msg = "ok\n".to_bytes()
     let sr = client.send(&msg[..]).await
-    sr?
-    let got = server.recv(16)?
+    sr
+    let got = server.recv(16)
     println(got.len() as i64)
     let q = client.quiesce().await
-    q?
-    client.close()?
-    Result::Ok(())
+    q
+    client.close()
+
 }
 "#,
         &[],
@@ -441,30 +456,32 @@ fn async_tcp_connect_dns_timeout_is_non_blocking_and_retryable() {
     // 被取消的解析 job 丢弃后，后续 connect 仍可正常解析并建立连接。
     let (out, err, rc) = run_script_env(
         "async_dns_timeout.lx",
-        r#"async fn main(): Result<(), str> {
+        r#"fn is_err<T>(r: T?): bool { r.is_none() }
+
+async fn connect_opt(host: str, port: i32): core::net::AsyncTcpStream? {
+    core::net::AsyncTcpStream::connect(host, port).await or { let _ = e; let n: core::net::AsyncTcpStream? = None; n }
+}
+async fn main(): () raise str {
     let b = core::net::TcpListener::bind("127.0.0.1", 0)
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
-    let port = listener.local_port()?
+    let port = listener.local_port()
     let t0 = monotonic_ms()
-    let r = with_timeout(deadline_in(40), core::net::AsyncTcpStream::connect("localhost", port)).await
+    let r: core::net::AsyncTcpStream? = with_timeout(deadline_in(40), connect_opt("localhost", port)).await or { let _ = e; let n: core::net::AsyncTcpStream? = None; n }
     let dt = monotonic_ms() - t0
-    let timed_out = match r {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let timed_out = is_err(r)
     println(timed_out)
     println(dt < 2000)
     let c = core::net::AsyncTcpStream::connect("localhost", port).await
-    let mut client = c?
+    let mut client = c
     defer client.close()
     let a = listener.accept()
-    let mut server = a?
+    let mut server = a
     defer server.close()
     let q = client.quiesce().await
-    q?
-    client.close()?
-    Result::Ok(())
+    q
+    client.close()
+
 }
 "#,
         &[],
@@ -508,10 +525,10 @@ fn tcp_missing_close_warns_w0101() {
         "tcp_must_close.lx",
         r#"use core::net::TcpStream
 
-fn main(): Result<(), str> {
-    let s = TcpStream::connect("127.0.0.1", 0)?
+fn main(): () raise str {
+    let s = TcpStream::connect("127.0.0.1", 0)
     println(s.is_closed())
-    Result::Ok(())
+
 }
 "#,
     );
@@ -526,15 +543,15 @@ fn tcp_listener_accept_roundtrip_and_local_port() {
     // 先在 lx 里绑定临时端口并读取 local_port，再由 Rust 客户端连上完成收发。
     let probe = write_script(
         "tcp_listener_port.lx",
-        r#"fn main(): Result<(), str> {
-    let mut l = core::net::TcpListener::bind("127.0.0.1", 0)?
+        r#"fn main(): () raise str {
+    let mut l = core::net::TcpListener::bind("127.0.0.1", 0)
     defer l.close()
-    let p = l.local_port()?
+    let p = l.local_port()
     if p > 0 {
         println("positive")
     }
     println(p)
-    Result::Ok(())
+
 }
 "#,
     );
@@ -548,18 +565,18 @@ fn tcp_listener_accept_roundtrip_and_local_port() {
     // 用同端口启动服务端脚本，等它 accept 后回显客户端发来的内容。
     let script = write_script(
         "tcp_listener_echo.lx",
-        r#"fn main(): Result<(), str> {
+        r#"fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let mut l = core::net::TcpListener::bind("127.0.0.1", port)?
+    let mut l = core::net::TcpListener::bind("127.0.0.1", port)
     defer l.close()
     println("ready")
-    let mut c = l.accept()?
+    let mut c = l.accept()
     defer c.close()
-    let data = c.recv(64)?
-    c.send(&data[..])?
-    c.shutdown()?
-    println(c.local_port()? > 0)
-    Result::Ok(())
+    let data = c.recv(64)
+    c.send(&data[..])
+    c.shutdown()
+    println(c.local_port() > 0)
+
 }
 "#,
     );
@@ -601,10 +618,10 @@ fn tcp_listener_missing_close_warns_w0101() {
         "tcp_listener_must_close.lx",
         r#"use core::net::TcpListener
 
-fn main(): Result<(), str> {
-    let l = TcpListener::bind("127.0.0.1", 0)?
-    println(l.local_port()? > 0)
-    Result::Ok(())
+fn main(): () raise str {
+    let l = TcpListener::bind("127.0.0.1", 0)
+    println(l.local_port() > 0)
+
 }
 "#,
     );
@@ -718,76 +735,70 @@ fn http_request_builder_headers_redirects_and_timeout() {
         r#"use core::http::HttpRequest;
 use core::http::HttpResponse;
 
-fn show(label: str, r: Result<HttpResponse, str>) {{
+fn report<T>(ok_msg: str, r: T?) {{
+    if r.is_some() {{ println(ok_msg) }}
+}}
+
+fn show(label: str, r: HttpResponse?) {{
     match r {{
-        Result::Ok(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
-        Result::Err(e) => println(`${{label}} ERR ${{e}}`),
+        Some(res) => println(`${{label}} ${{res.status}} ${{res.text()}}`),
+        None => {{}},
     }}
 }}
 
 fn main() {{
     let mut req = HttpRequest::new("PUT", "{base}/custom")
-    match req.set_header("X-Custom", "AbC") {{
-        Result::Ok(_) => {{}},
-        Result::Err(e) => println(e),
-    }}
+    req.set_header("X-Custom", "AbC") or {{ println(e) }}
     req.set_body_str("text/plain", "xyz")
-    show("custom", req.send())
+    let rr: HttpResponse? = req.send() or {{ println("custom ERR " + e); let n: HttpResponse? = None; n }}
+    show("custom", rr)
 
     let mut redir = HttpRequest::get("{base}/start")
-    let _ = redir.set_follow_redirects(3)
-    show("redirect", redir.send())
+    redir.set_follow_redirects(3) or {{ let _ = e }}
+    let rr: HttpResponse? = redir.send() or {{ println("redirect ERR " + e); let n: HttpResponse? = None; n }}
+    show("redirect", rr)
 
     let mut post307 = HttpRequest::post("{base}/post-start")
     post307.set_body_str("text/plain", "xx")
-    let _ = post307.set_follow_redirects(3)
-    show("307", post307.send())
+    post307.set_follow_redirects(3) or {{ let _ = e }}
+    let rr: HttpResponse? = post307.send() or {{ println("307 ERR " + e); let n: HttpResponse? = None; n }}
+    show("307", rr)
 
     let mut post303 = HttpRequest::post("{base}/see-other")
     post303.set_body_str("text/plain", "yy")
-    let _ = post303.set_follow_redirects(2)
-    show("303", post303.send())
+    post303.set_follow_redirects(2) or {{ let _ = e }}
+    let rr: HttpResponse? = post303.send() or {{ println("303 ERR " + e); let n: HttpResponse? = None; n }}
+    show("303", rr)
 
     let mut rel = HttpRequest::get("{base}/dir/start")
-    let _ = rel.set_follow_redirects(2)
-    show("rel", rel.send())
+    rel.set_follow_redirects(2) or {{ let _ = e }}
+    let rr: HttpResponse? = rel.send() or {{ println("rel ERR " + e); let n: HttpResponse? = None; n }}
+    show("rel", rr)
 
     let mut loop_req = HttpRequest::get("{base}/loop")
-    let _ = loop_req.set_follow_redirects(2)
-    show("loop", loop_req.send())
+    loop_req.set_follow_redirects(2) or {{ let _ = e }}
+    let rr: HttpResponse? = loop_req.send() or {{ println("loop ERR " + e); let n: HttpResponse? = None; n }}
+    show("loop", rr)
 
     let mut missing = HttpRequest::get("{base}/missing")
-    let _ = missing.set_follow_redirects(1)
-    show("missing", missing.send())
+    missing.set_follow_redirects(1) or {{ let _ = e }}
+    let rr: HttpResponse? = missing.send() or {{ println("missing ERR " + e); let n: HttpResponse? = None; n }}
+    show("missing", rr)
 
     let mut badh = HttpRequest::get("{base}/custom")
-    match badh.set_header("Bad Name", "v") {{
-        Result::Ok(_) => println("badhdr ok?"),
-        Result::Err(e) => println(`badhdr ERR ${{e}}`),
-    }}
+    report("badhdr ok", badh.set_header("Bad Name", "v") or {{ println(`badhdr ERR ${{e}}`); None }})
     let mut badv = HttpRequest::get("{base}/custom")
-    match badv.set_header("X-Test", "a\nb") {{
-        Result::Ok(_) => println("badval ok?"),
-        Result::Err(e) => println(`badval ERR ${{e}}`),
-    }}
+    report("badval ok", badv.set_header("X-Test", "a\nb") or {{ println(`badval ERR ${{e}}`); None }})
     let mut hosth = HttpRequest::get("{base}/custom")
-    match hosth.set_header("Host", "evil") {{
-        Result::Ok(_) => println("host ok?"),
-        Result::Err(e) => println(`host ERR ${{e}}`),
-    }}
+    report("host ok", hosth.set_header("Host", "evil") or {{ println(`host ERR ${{e}}`); None }})
     let mut neg = HttpRequest::get("{base}/custom")
-    match neg.set_timeout_ms(-1) {{
-        Result::Ok(_) => println("neg ok?"),
-        Result::Err(e) => println(`neg ERR ${{e}}`),
-    }}
+    report("neg ok", neg.set_timeout_ms(-1) or {{ println(`neg ERR ${{e}}`); None }})
     let mut many = HttpRequest::get("{base}/custom")
-    match many.set_follow_redirects(11) {{
-        Result::Ok(_) => println("redir ok?"),
-        Result::Err(e) => println(`redir ERR ${{e}}`),
-    }}
+    report("redir ok", many.set_follow_redirects(11) or {{ println(`redir ERR ${{e}}`); None }})
     let mut slow = HttpRequest::get("{base}/slow")
-    let _ = slow.set_timeout_ms(100)
-    show("timeout", slow.send())
+    slow.set_timeout_ms(100) or {{ let _ = e }}
+    let rr: HttpResponse? = slow.send() or {{ println("timeout ERR " + e); let n: HttpResponse? = None; n }}
+    show("timeout", rr)
 }}
 "#
     );
@@ -842,15 +853,19 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "async_tcp_echo.lx",
-        r#"async fn main(): Result<(), str> {
+        r#"fn report<T>(ok_msg: str, r: T?) {
+    if r.is_some() { println(ok_msg) }
+}
+
+async fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
     let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    let mut s = c?
+    let mut s = c
     let msg = "ping\n".to_bytes()
     let sr = s.send(&msg[..]).await
-    sr?
+    sr
     let cr = s.recv(64).await
-    let got = cr?
+    let got = cr
     let mut cs: Vec<char> = Vec::new()
     let mut i: i64 = 0
     while i < (got.len() as i64) {
@@ -858,29 +873,20 @@ fn async_tcp_stream_roundtrip_and_two_phase_close() {
         i = i + 1
     }
     println("reply:" + str::from_chars(cs))
-    match s.close() {
-        Result::Ok(_) => println("early-ok?"),
-        Result::Err(_) => println("early-err"),
-    }
+    report("early-ok", s.close() or { let _ = e; println("early-err"); None })
     let q = s.quiesce().await
-    q?
-    let q2 = s.quiesce().await
-    match q2 {
-        Result::Ok(_) => println("quiesce-idempotent"),
-        Result::Err(_) => println("quiesce-twice-err?"),
-    }
+    q
+    let _chk1: ()? = s.quiesce().await or { let _ = e; println("quiesce-twice-err"); None }
+    report("quiesce-idempotent", _chk1)
     let cl = s.close()
-    cl?
+    cl
     let cl2 = s.close()
-    cl2?
+    cl2
     println("closed-idempotent")
     println(s.is_closed())
-    let q3 = s.quiesce().await
-    match q3 {
-        Result::Ok(_) => println("after-close-ok?"),
-        Result::Err(_) => println("after-close-err"),
-    }
-    Result::Ok(())
+    let _chk2: ()? = s.quiesce().await or { let _ = e; println("after-close-err"); None }
+    report("after-close-ok", _chk2)
+
 }
 "#,
         &[&port_s],
@@ -921,37 +927,37 @@ fn async_tcp_poller_multiplexes_concurrent_sockets() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "async_tcp_poller_multi.lx",
-        r#"async fn worker(tag: str): Result<str, str> {
+        r#"async fn worker(tag: str): str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    let mut s = c?
+    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await or { let _ = e; return "" }
+    let mut s = c
     defer s.close()
     let msg = tag.to_bytes()
-    let sr = s.send(&msg[..]).await
-    sr?
-    let rr = s.recv(32).await
-    let got = rr?
+    let sr: () = s.send(&msg[..]).await or { let _ = e; return "" }
+    sr
+    let rr: Vec<u8> = s.recv(32).await or { let _ = e; return "" }
+    let got = rr
     let mut cs: Vec<char> = Vec::new()
     let mut i: i64 = 0
     while i < (got.len() as i64) {
         cs.push(got[i as usize] as char)
         i = i + 1
     }
-    Result::Ok(str::from_chars(cs))
+    str::from_chars(cs)
 }
-async fn main(): Result<(), str> {
+async fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
     task_group {
         let h1 = spawn worker("one").await
         let h2 = spawn worker("two").await
-        let v1: Result<str, str> = h1.await
-        let v2: Result<str, str> = h2.await
-        let r1 = v1?
-        let r2 = v2?
+        let v1: str = h1.await
+        let v2: str = h2.await
+        let r1 = v1
+        let r2 = v2
         println(r1)
         println(r2)
     }
-    Result::Ok(())
+
 }
 "#,
         &[&port_s],
@@ -970,20 +976,19 @@ fn async_tcp_stream_connect_refused_and_drop_releases() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "async_tcp_refused.lx",
-        r#"async fn main(): Result<(), str> {
+        r#"fn check<T>(r: T?) {
+    if r.is_some() { println("unexpected") }
+}
+
+async fn main(): () raise str {
     let port = args()[0].to_i32().unwrap_or(0)
-    let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    match c {
-        Result::Ok(_) => println("unexpected"),
-        Result::Err(e) => {
-            if e.len() > 0 {
+    let c: core::net::AsyncTcpStream? = core::net::AsyncTcpStream::connect("127.0.0.1", port).await or { if e.len() > 0 {
                 println("refused")
             } else {
                 println("empty-err")
-            }
-        }
-    }
-    Result::Ok(())
+            }; let n: core::net::AsyncTcpStream? = None; n }
+    check(c)
+
 }
 "#,
         &[&port_s],
@@ -1009,34 +1014,35 @@ fn async_tcp_recv_timeout_cancels_state_machine() {
     let port_s = port.to_string();
     let (out, err, rc) = run_script(
         "async_tcp_recv_timeout.lx",
-        r#"async fn recvTimeout(): Result<i64, str> {
+        r#"fn is_err<T>(r: T?): bool { r.is_none() }
+
+async fn recv_opt(s: &mut core::net::AsyncTcpStream): Vec<u8>? {
+    s.recv(64).await or { let _ = e; let n: Vec<u8>? = None; n }
+}
+async fn recvTimeout(): i64 raise str {
     let port = args()[0].to_i32().unwrap_or(0)
     let c = core::net::AsyncTcpStream::connect("127.0.0.1", port).await
-    let mut s = c?
-    let r = with_timeout(deadline_in(40), s.recv(64)).await
-    let timed_out = match r {
-        Result::Ok(_) => false,
-        Result::Err(_) => true,
-    }
+    let mut s = c
+    let r: Vec<u8>? = with_timeout(deadline_in(40), recv_opt(&mut s)).await or { let _ = e; let n: Vec<u8>? = None; n }
+    let timed_out = is_err(r)
     let n = pending_timers()
     let q = s.quiesce().await
-    q?
+    q
     let cl = s.close()
-    cl?
+    cl
     if timed_out && n == 0 {
-        Result::Ok(1)
+        1
     } else {
-        Result::Ok(0)
+        0
     }
+}
+async fn recv_timeout_opt(): i64 {
+    recvTimeout().await or { println(e); -1i64 }
 }
 fn main() {
     task_group {
-        let h = spawn recvTimeout().await
-        let r: Result<i64, str> = h.await
-        match r {
-            Result::Ok(v) => println(v),
-            Result::Err(e) => println(e),
-        }
+        let h = spawn recv_timeout_opt().await
+        println(h.await)
     }
 }
 "#,
@@ -1075,65 +1081,70 @@ fn async_tcp_listener_accept_timeout_keeps_listener_and_retries() {
     // 之后可以继续 accept；关闭后 local_port/accept 返回 Err，close 幂等。
     let (out, err, rc) = run_script(
         "async_tcp_listener_cancel.lx",
-        r#"fn clientOnce(port: i32): Result<i64, str> {
+        r#"fn is_err<T>(r: T?): bool { r.is_none() }
+
+fn clientOnce(port: i32): i64 raise str {
     let c = core::net::TcpStream::connect("127.0.0.1", port)
-    let mut s = c?
+    let mut s = c
     let msg = "z".to_bytes()
     let sr = s.send(&msg[..])
-    sr?
+    sr
     let cl = s.close()
-    cl?
-    Result::Ok(1)
+    cl
+    1
 }
 
-fn startClient(port: i32): JoinHandle<Result<i64, str>> {
-    spawn_thread { clientOnce(port) }
+fn startClient(port: i32): JoinHandle<i64> {
+    spawn_thread { clientOnce(port) or { let _ = e; -1i64 } }
 }
 
-async fn main(): Result<(), str> {
-    let bad = core::net::AsyncTcpListener::bind("127.0.0.1", 70000).await
-    let bad_ok = match bad { Result::Ok(_) => false, Result::Err(_) => true }
+async fn accept_opt(l: &mut core::net::AsyncTcpListener): core::net::AsyncTcpStream? {
+    l.accept().await or { let _ = e; let n: core::net::AsyncTcpStream? = None; n }
+}
+async fn main(): () raise str {
+    let bad: core::net::AsyncTcpListener? = core::net::AsyncTcpListener::bind("127.0.0.1", 70000).await or { let _ = e; let n: core::net::AsyncTcpListener? = None; n }
+    let bad_ok = is_err(bad)
     println(bad_ok)
 
     let b = core::net::AsyncTcpListener::bind("127.0.0.1", 0).await
-    let mut listener = b?
+    let mut listener = b
     defer listener.close()
     let lp = listener.local_port()
-    let port = lp?
+    let port = lp
 
-    let r = with_timeout(deadline_in(40), listener.accept()).await
-    let timed_out = match r { Result::Ok(_) => false, Result::Err(_) => true }
+    let r: core::net::AsyncTcpStream? = with_timeout(deadline_in(40), accept_opt(&mut listener)).await or { let _ = e; let n: core::net::AsyncTcpStream? = None; n }
+    let timed_out = is_err(r)
     println(timed_out)
     println(pending_timers())
     println(listener.is_closed())
 
     let h = startClient(port)
     let a = listener.accept().await
-    let mut s = a?
+    let mut s = a
     defer s.close()
     let rr = s.recv(16).await
-    let got = rr?
+    let got = rr
     println(got.len() as i64)
     let q = s.quiesce().await
-    q?
+    q
     let cl = s.close()
-    cl?
+    cl
     let res = h.await
-    let n = res?
+    let n = res
     println(n)
 
     let cl2 = listener.close()
-    cl2?
+    cl2
     let cl3 = listener.close()
-    cl3?
+    cl3
     println(listener.is_closed())
-    let lp2 = listener.local_port()
-    let lp2_err = match lp2 { Result::Ok(_) => false, Result::Err(_) => true }
+    let lp2: i32? = listener.local_port() or { let _ = e; let n: i32? = None; n }
+    let lp2_err = is_err(lp2)
     println(lp2_err)
-    let a2 = listener.accept().await
-    let a2_err = match a2 { Result::Ok(_) => false, Result::Err(_) => true }
+    let a2: core::net::AsyncTcpStream? = listener.accept().await or { let _ = e; let n: core::net::AsyncTcpStream? = None; n }
+    let a2_err = is_err(a2)
     println(a2_err)
-    Result::Ok(())
+
 }
 "#,
         &[],
@@ -1304,63 +1315,63 @@ use core::http_async::post;
 use core::http_async::post_bytes;
 use core::http_async::request;
 
-fn show(label: str, r: Result<HttpResponse, str>) {
+fn is_err<T>(r: T?): bool { r.is_none() }
+
+fn show(label: str, r: HttpResponse?) {
     match r {
-        Result::Ok(res) => {
+        Some(res) => {
             println(`${label} ${res.status} ${res.header("x-test").unwrap_or("none")} ${res.text()}`)
         }
-        Result::Err(e) => println(`${label} ERR ${e}`),
+        None => {},
     }
 }
 
-async fn main(): Result<(), str> {
+async fn get_opt(url: str): HttpResponse? {
+    get(url).await or { let _ = e; let n: HttpResponse? = None; n }
+}
+
+async fn main(): () raise str {
     let base = "http://127.0.0.1:" + args()[0]
-    let r_hello = get(base + "/hello").await
+    let r_hello: HttpResponse? = get(base + "/hello").await or { println("hello ERR " + e); let n: HttpResponse? = None; n }
     show("hello", r_hello)
-    let r_chunked = get(base + "/chunked").await
+    let r_chunked: HttpResponse? = get(base + "/chunked").await or { println("chunked ERR " + e); let n: HttpResponse? = None; n }
     show("chunked", r_chunked)
-    let r_close = get(base + "/close").await
+    let r_close: HttpResponse? = get(base + "/close").await or { println("close ERR " + e); let n: HttpResponse? = None; n }
     show("close", r_close)
-    let r_post = post(base + "/echo", "text/plain", "abc").await
+    let r_post: HttpResponse? = post(base + "/echo", "text/plain", "abc").await or { println("post ERR " + e); let n: HttpResponse? = None; n }
     show("post", r_post)
     let bb = "xyz".to_bytes()
-    let r_postb = post_bytes(base + "/echo", "application/octet-stream", &bb[..]).await
+    let r_postb: HttpResponse? = post_bytes(base + "/echo", "application/octet-stream", &bb[..]).await or { println("postb ERR " + e); let n: HttpResponse? = None; n }
     show("postb", r_postb)
     let hs: Vec<(str, str)> = Vec::new()
     let empty: Vec<u8> = Vec::new()
-    let r_redirect = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await
+    let r_redirect: HttpResponse? = request("GET", base + "/redirect", &hs, "", &empty[..], false, 3).await or { println("redirect ERR " + e); let n: HttpResponse? = None; n }
     show("redirect", r_redirect)
-    let r_loop = request("GET", base + "/loop", &hs, "", &empty[..], false, 2).await
+    let r_loop: HttpResponse? = request("GET", base + "/loop", &hs, "", &empty[..], false, 2).await or { println("loop ERR " + e); let n: HttpResponse? = None; n }
     show("loop", r_loop)
-    let r_noloc = request("GET", base + "/noloc", &hs, "", &empty[..], false, 2).await
+    let r_noloc: HttpResponse? = request("GET", base + "/noloc", &hs, "", &empty[..], false, 2).await or { println("noloc ERR " + e); let n: HttpResponse? = None; n }
     show("noloc", r_noloc)
     let pbody = "abc".to_bytes()
-    let r_303 = request("POST", base + "/r303", &hs, "text/plain", &pbody[..], true, 1).await
+    let r_303: HttpResponse? = request("POST", base + "/r303", &hs, "text/plain", &pbody[..], true, 1).await or { println("r303 ERR " + e); let n: HttpResponse? = None; n }
     show("r303", r_303)
-    let r_307 = request("POST", base + "/r307", &hs, "text/plain", &pbody[..], true, 1).await
+    let r_307: HttpResponse? = request("POST", base + "/r307", &hs, "text/plain", &pbody[..], true, 1).await or { println("r307 ERR " + e); let n: HttpResponse? = None; n }
     show("r307", r_307)
 
     let t0 = monotonic_ms()
-    let tr = with_timeout(deadline_in(40), get(base + "/slow")).await
-    let timed_out = match tr {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let tr: HttpResponse? = with_timeout(deadline_in(40), get_opt(base + "/slow")).await or { let _ = e; let n: HttpResponse? = None; n }
+    let timed_out = is_err(tr)
     let dt = monotonic_ms() - t0
     println(`timeout ${timed_out} ${dt < 1000} ${pending_timers()}`)
 
     let t1 = monotonic_ms()
-    let tr2 = with_timeout(deadline_in(40), get(base + "/slowbody")).await
-    let timed_out2 = match tr2 {
-        Result::Err(_) => true,
-        Result::Ok(_) => false,
-    }
+    let tr2: HttpResponse? = with_timeout(deadline_in(40), get_opt(base + "/slowbody")).await or { let _ = e; let n: HttpResponse? = None; n }
+    let timed_out2 = is_err(tr2)
     let dt2 = monotonic_ms() - t1
     println(`timeout_body ${timed_out2} ${dt2 < 1000} ${pending_timers()}`)
 
-    let r_after = get(base + "/hello").await
+    let r_after: HttpResponse? = get(base + "/hello").await or { println("after ERR " + e); let n: HttpResponse? = None; n }
     show("after", r_after)
-    Result::Ok(())
+
 }
 "#;
     let (out, err, rc) = run_script("async_http_client.lx", script, &[&port_s]);

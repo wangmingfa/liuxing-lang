@@ -1,4 +1,4 @@
-// P4 `raise?` 错误多态：纯/可失败实例、回调泛型、内建组合子与闭包效应推导。
+// P4 `raise` 错误多态：纯/可失败实例、回调泛型、内建组合子与闭包效应推导。
 fn parse(s: str): usize raise str {
     if s == "bad" { raise "bad input" }
     s.len()
@@ -21,7 +21,7 @@ fn main() {
     println(callit(pure_len))
     println(callit(parse) or { panic(e) })
 
-    // 用户泛型高阶函数 + 闭包在 raise? 位推导错误类型
+    // 用户泛型高阶函数 + 闭包在 raise 位推导错误类型
     let w1 = vec_of("a", "bb", "ccc")
     let lens = map_twice(w1, (s) => 1)
     println(lens.len())
