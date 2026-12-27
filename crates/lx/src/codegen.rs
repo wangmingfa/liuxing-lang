@@ -21749,6 +21749,20 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
             }
             return 0;
         }
+        /* 在仍持有 lx_h2_mtx 时注册 fd 等待项：否则会出现
+           「本线程判完无空位/未完成 → 解锁 → 另一线程处理 SETTINGS/完成流并唤醒 fd →
+             本线程才注册等待」的丢唤醒，等待者一直睡到对端 30s 超时关闭连接。
+           注册时持锁保证任何状态变化（都要拿 lx_h2_mtx 后才能 wake_fd）
+           要么发生在本轮检查之前，要么发生在注册之后能唤醒本线程。 */
+        if (outcome == 1 && !spin_ms && !again && w) {
+            if (wait_fd < 0) wait_fd = 0;
+            if (wait_evt == 0) wait_evt = 1;
+            e->st = 1;
+            e->wait_evt = wait_evt;
+            e->wid = lx_fdw_register(wait_fd, wait_evt, w);
+            pthread_mutex_unlock(&lx_h2_mtx);
+            return 1;
+        }
         pthread_mutex_unlock(&lx_h2_mtx);
         if (spin_ms) { lx_h2_yield_ms(spin_ms); continue; }
         if (again) continue;
@@ -21758,9 +21772,6 @@ static int lx_anet_h2_poll(void *envv, void *ret, void *w) {
             lx_fdw_block(wait_fd, wait_evt);
             continue;
         }
-        e->st = 1;
-        e->wait_evt = wait_evt;
-        e->wid = lx_fdw_register(wait_fd, wait_evt, w);
         return 1;
     }
 }

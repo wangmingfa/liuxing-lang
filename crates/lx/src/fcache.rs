@@ -672,7 +672,7 @@ impl Session {
             for item in &program.items {
                 let Item::Mod(m) = item else { continue };
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-unit-v4");
+                h.feed_str("lx-frontend-unit-v5");
                 h.feed_str(binary_id);
                 h.feed_str(&m.name);
                 feed_common(&mut h);
@@ -741,7 +741,7 @@ impl Session {
                 let text = &root_texts[&idx];
                 let is_use = matches!(item, Item::Use(_));
                 let mut h = Fnv64::new();
-                h.feed_str("lx-frontend-root-v5");
+                h.feed_str("lx-frontend-root-v6");
                 h.feed_str(binary_id);
                 // 根文件直接项的缓存产物里保存的是「根文件路径 + 文件内局部 span」。
                 // 两份脚本里逐字相同的根函数（如测试夹具里的 serveOne）必须分开缓存，

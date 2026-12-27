@@ -59,6 +59,7 @@ fn expand_impl(prog: Program, diags: &mut Vec<Diag>, cfg: CfgLookup<'_>) -> Prog
         syms: &syms,
         cfg,
         mod_path: Vec::new(),
+        synth_seq: HashMap::new(),
     };
     for item in &mut prog.items {
         expand_item(item, &mut cx);
@@ -98,6 +99,10 @@ struct Ctx<'d, 's> {
     cfg: CfgLookup<'s>,
     /// 当前正在展开的模块路径（`ui` 标签/类型的解析视角）
     mod_path: Vec<String>,
+    /// 同一源码位置上第几次合成调用（`build_call` 的占位 span 序号）。按源码偏移计数，
+    /// 不依赖全程序展开顺序：不同入口/模块子集展开同一文件时得到相同 span，
+    /// 前端缓存才能跨入口复用 sema 结果。
+    synth_seq: HashMap<usize, usize>,
 }
 
 fn expand_item(item: &mut Item, cx: &mut Ctx) {
@@ -1703,6 +1708,8 @@ struct UiCtx<'a> {
     prefix: &'a str,
     /// 配置 XML 基座的节点表；`None` 表示 `ui` 的自动标签映射
     cfg_nodes: Option<&'a [DslNode]>,
+    /// 按源码偏移计数的合成调用序号（见 Ctx::synth_seq）
+    synth_seq: &'a mut HashMap<usize, usize>,
 }
 
 /// 子标签返回类型的期望（来自父标签 `children: Vec<T>` 的元素类型 `T`）。
@@ -1725,15 +1732,6 @@ impl UiCtx<'_> {
         let n = *self.next;
         *self.next += 1;
         format!("__dsl_{n}_{kind}")
-    }
-
-    /// 合成调用点的占位 span：必须与源码 span 以及其它合成调用互不相同，
-    /// 否则 sema 按 `span.start` 索引的命名实参归一表会互相覆盖（lower 错套实参）。
-    fn synth_span(&mut self) -> Span {
-        let n = *self.next;
-        *self.next += 1;
-        let p = usize::MAX / 2 + n;
-        Span::new(p, p)
     }
 }
 
@@ -2412,7 +2410,7 @@ fn build_call(
     cx: &mut UiCtx,
     callee: Vec<String>,
     args: Vec<(Option<String>, Expr)>,
-    _span: Span,
+    span: Span,
 ) -> Expr {
     let mut exprs = Vec::with_capacity(args.len());
     let mut labels = Vec::with_capacity(args.len());
@@ -2420,7 +2418,20 @@ fn build_call(
         labels.push(l);
         exprs.push(e);
     }
-    let call_span = cx.synth_span();
+    // 合成调用点的占位 span：必须与源码 span 以及其它合成调用互不相同，
+    // 否则 sema 按 `span.start` 索引的命名实参归一表/缓存会互相覆盖（lower 错套实参）。
+    // 不能依赖全程序展开顺序的全局计数器：同一模板在不同入口（先生成哪些模块）
+    // 展开时计数不同，前端缓存的 lowered 表会把别处调用的提升错套过来。
+    // 以源码偏移为基、同偏移调用序号为低位，得到跨入口稳定的唯一 span。
+    let n = {
+        let e = cx.synth_seq.entry(span.start).or_insert(0);
+        let n = *e;
+        *e += 1;
+        n
+    };
+    let base = (span.start % ((usize::MAX / 4) / 4096)).saturating_mul(4096);
+    let p = usize::MAX / 2 + base + (n % 4096);
+    let call_span = Span::new(p, p);
     Expr::new(
         ExprKind::Call {
             callee: Box::new(path_expr_vec(callee, call_span)),
@@ -2891,6 +2902,7 @@ fn expand_ui_call(
                                 text_fn: &text_fn,
                                 prefix: &prefix,
                                 cfg_nodes,
+                                synth_seq: &mut cx.synth_seq,
                             };
                             let resolved = resolve_render(&mut tcx, &text_fn, txt_span);
                             let tty = target_ret_ty(&tcx, &resolved);
@@ -2904,6 +2916,7 @@ fn expand_ui_call(
                                 text_fn: &text_fn,
                                 prefix: &prefix,
                                 cfg_nodes,
+                                synth_seq: &mut cx.synth_seq,
                             };
                             let texpr = expand_ui_text(&mut tcx, segs, txt_span);
                             if let (Some(exp), Some(rt)) = (&child_expect, &tty) {
@@ -3085,6 +3098,7 @@ fn expand_ui(raw: &str, base: usize, span: Span, cx: &mut Ctx) -> Expr {
         text_fn: "text",
         prefix: "ui",
         cfg_nodes: None,
+        synth_seq: &mut cx.synth_seq,
     };
     let root_count = roots.len();
     if root_count == 1 {
@@ -3258,6 +3272,7 @@ fn expand_str_dsl(
                 text_fn: &entry.text_render,
                 prefix: &entry.prefix,
                 cfg_nodes: None,
+                synth_seq: &mut cx.synth_seq,
             };
             let elem_ty = match &entry.render {
                 None => Type::Path {
@@ -3339,6 +3354,7 @@ fn expand_cfg_xml(
                 text_fn: &entry.text_render,
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
+                synth_seq: &mut cx.synth_seq,
             };
             let attr_whitelist = ucx
                 .cfg_nodes
@@ -3365,6 +3381,7 @@ fn expand_cfg_xml(
                 text_fn: &entry.text_render,
                 prefix: &entry.prefix,
                 cfg_nodes: Some(&entry.nodes),
+                synth_seq: &mut cx.synth_seq,
             };
             let root_count = roots.len();
             if root_count == 1 {

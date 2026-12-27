@@ -71,17 +71,12 @@ impl Session {
         }
     }
 
-    fn file_key(&self, path: &str, src: &str, exp_start: usize) -> String {
+    fn file_key(&self, path: &str, src: &str) -> String {
         let mut h = Fnv64::new();
-        h.feed_str("lx-frontend-parse-v2");
+        h.feed_str("lx-frontend-parse-v1");
         h.feed_str(&self.binary_id);
         h.feed_str(path);
         h.feed_str(src);
-        // AST 里的 span 是展开包缓冲区的绝对偏移（lex_at 的 base=exp_start）。
-        // 同一源文件在不同入口/不同 core 子集下 exp_start 不同；键必须包含 base，
-        // 否则缓存复用旧偏移的 AST，跨模块 lowered/let_types 表（按 span 索引）
-        // 会把别处同偏移节点的提升/类型错套到本模块。
-        h.feed_str(&exp_start.to_string());
         format!("{:016x}", h.finish())
     }
 
@@ -169,7 +164,7 @@ impl Session {
         let mut token_count = 0usize;
         for (module, path, src, exp_start, _exp_end) in &chunks {
             ensure_path(module, &mut children);
-            let key = self.file_key(path, src, *exp_start);
+            let key = self.file_key(path, src);
             let (items, file_diags) = if let Some((items, file_diags, tc)) = self.get_file(&key) {
                 token_count += tc;
                 (items, file_diags)

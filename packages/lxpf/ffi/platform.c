@@ -1970,6 +1970,7 @@ typedef struct PlatformGlyphInfo {
 
 /* ========== 窗口 ========== */
 
+#ifdef __APPLE__
 /* 把窗口放到屏幕可用区域（visibleFrame，避开菜单栏与 Dock）的正中央。
  * 不设置位置时 NSWindow 会落在左下角；窗口比可用区域大时贴左上角。 */
 static void lxpf_center_window(id window) {
@@ -2023,6 +2024,7 @@ static void lxpf_set_window_position_raw(id window, double x, double y) {
     ((void(*)(id, SEL, CGRect, BOOL))objc_msgSend)(window, sel_registerName("setFrame:display:"), fr, 1);
     lxpf_traffic_light_apply(window);
 }
+#endif
 
 void* lxpf_window_create(const char* title, int64_t title_len, int32_t width, int32_t height,
                          int32_t x, int32_t y, int32_t has_position) {
