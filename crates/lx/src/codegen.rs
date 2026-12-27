@@ -54950,8 +54950,11 @@ fn main() {{}}"
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(!c.contains("void f0;"), "不该生成 void 字段：{c}");
         assert!(c.contains("unsigned char f0;"), "应落成 1 字节占位：{c}");
-        // 构造时占位字段写 0，而不是 `(void)0`
-        assert!(c.contains(".u.Ok = { .f0 = 0 }"), "{c}");
+        // 构造时先求值 `()` 实参的副作用再写占位 0（P5 起包一层 `(void)(...)`）
+        assert!(
+            c.contains(".u.Ok = { .f0 = __extension__ ({ (void)(0); 0; }) }"),
+            "{c}"
+        );
     }
 
     #[test]
@@ -55281,7 +55284,7 @@ fn main() {{}}"
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_nothing();\n    unsigned char v_r = 0;"),
+            c.contains("(void)(lx_nothing());\n    unsigned char v_r = 0;"),
             "没有拆成「语句 + 占位」：{c}"
         );
         assert!(!c.contains("unsigned char v_r = lx_nothing()"), "{c}");
@@ -55295,7 +55298,7 @@ fn main() {{}}"
                  let r = h.await\n        println(1)\n    }\n}",
         );
         assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("((void)lx_task_wait(v_h));"), "{c}");
+        assert!(c.contains("(void)(((void)lx_task_wait(v_h)));"), "{c}");
         assert!(c.contains("unsigned char v_r = 0;"), "{c}");
         assert!(!c.contains("unsigned char v_r = ((void)"), "{c}");
     }
