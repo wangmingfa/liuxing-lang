@@ -604,7 +604,6 @@ fn linc_m7_vim_cli_edits_via_mode_keys() {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 #[test]
 fn linc_m7_terminal_cli_runs_pty_shell() {
     let dir = temp_dir("m7-term");
@@ -621,7 +620,7 @@ fn linc_m7_terminal_cli_runs_pty_shell() {
         "--shell",
         "/bin/sh",
         "--keys",
-        "Term:echo hi,TermEnter,TermWait:800",
+        "Term:echo hi,TermEnter,TermWait:1500",
     ]);
     assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("terminal=on\n"), "stdout:\n{stdout}");
@@ -629,8 +628,12 @@ fn linc_m7_terminal_cli_runs_pty_shell() {
         stdout.contains("terminal_alive=true\n"),
         "stdout:\n{stdout}"
     );
+    // 不同发行版的交互式 /bin/sh 可能先输出提示符（如 `$ `），这里只要求
+    // 摘要行里能看到已输入的 `echo hi`，避免把 shell 提示符差异当成失败。
     assert!(
-        stdout.contains("terminal_summary=echo hi"),
+        stdout
+            .lines()
+            .any(|l| l.starts_with("terminal_summary=") && l.contains("echo hi")),
         "stdout:\n{stdout}"
     );
     let _ = fs::remove_dir_all(&dir);

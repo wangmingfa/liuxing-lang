@@ -33,6 +33,10 @@
    - 修复：`dsl::expand` 接收当前 `SourceMap`（`expand_with_scopes` 传 map、`pcache::parse_cfg` 走新增的 `expand_with_cfg_map`）；`build_call` 的合成 span 改用 `sm.cache_span(span)` 得到的「文件路径 + 文件内局部偏移」做 FNV 哈希作基址，再加同位置调用序号。这样合成 span 跨入口/文件表顺序稳定，`fcache` 仍按路径+局部偏移复用；版本仍升到 `lx-frontend-unit-v6` / `lx-frontend-root-v7` 使旧缓存失效。`fcache` 的模块/根项键不放基址。
    - 验证：隔离 `LX_CACHE_ROOT`，先 `lx run packages/linc/examples/interaction_check/main.lx`（写缓存），再 `lx build --emit-c packages/linc/main.lx`；成功且生成 C 的 `lx_view__workspace_height` 保持普通 `float` 运算，无 `Option__f32` 错位。`cargo test -p lx --test frontend_cache` 8 passed（按模块失效粒度恢复）。
 
+7. **`linc_m7_terminal_cli_runs_pty_shell` 断言依赖 shell 是否打印提示符**
+   - Ubuntu CI 上交互式 `/bin/sh` 在命令回显前输出了 `$ `，`terminal_summary` 变成 `$ echo hi`，原断言 `contains("terminal_summary=echo hi")` 失败；macOS 本地不打印提示符所以通过。属于测试断言过紧 + `TermWait:800` 在高负载下偏短。
+   - 修复：等待放宽到 `TermWait:1500`，断言改为 `terminal_summary=` 行里包含 `echo hi`（不要求提示符后立即匹配），同时去掉重复的 `#[cfg(unix)]`。
+
 ## 验证
 
 - `cargo test -p lx --test frontend_cache`：8 passed（恢复 parse 缓存增量命中语义）。
