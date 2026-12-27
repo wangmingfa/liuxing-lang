@@ -15326,7 +15326,9 @@ impl Checker {
                     Some(Ty::Error) | None => Ty::Error,
                     Some(other) => bad(self, &other, true),
                 };
-                if let Some(et) = self.expr_future_err(&args[1]) {
+                if let Some(arg1) = args.get(1)
+                    && let Some(et) = self.expr_future_err(arg1)
+                {
                     self.err(
                         "LX0352",
                         format!(
@@ -16290,51 +16292,6 @@ impl Checker {
                         }
                         return Ty::Bool;
                     }
-                    "ok_or" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`ok_or` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        let err_ty = match args.first() {
-                            Some(a) => self.expr(a, None),
-                            None => Ty::Error,
-                        };
-                        if err_ty.is_error() {
-                            return Ty::Error;
-                        }
-                        return Ty::Named {
-                            name: "Result".into(),
-                            args: vec![elem, err_ty],
-                        };
-                    }
-                    "ok_or_else" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`ok_or_else` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        let at = match args.first() {
-                            Some(a) => self.expr(a, None),
-                            None => Ty::Error,
-                        };
-                        let err_ty = match at {
-                            Ty::Error => return Ty::Error,
-                            Ty::Fn { params, ret, .. } if params.is_empty() => *ret,
-                            other => {
-                                self.err(
-                                    "LX0211",
-                                    format!(
-                                        "`ok_or_else` 需要无参且返回错误类型的函数，实际是 {}",
-                                        other.render()
-                                    ),
-                                );
-                                return Ty::Error;
-                            }
-                        };
-                        return Ty::Named {
-                            name: "Result".into(),
-                            args: vec![elem, err_ty],
-                        };
-                    }
                     "flatten" => {
                         if !args.is_empty() {
                             self.err("LX0210", "`flatten` 不接受参数");
@@ -16356,114 +16313,6 @@ impl Checker {
                         self.err(
                             "LX0250",
                             "v0 不提供裸 `unwrap`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect(\"原因\")` 显式断言",
-                        );
-                        for a in args {
-                            let _ = self.expr(a, None);
-                        }
-                        return elem;
-                    }
-                    _ => {}
-                }
-            }
-            if tyname == "Result" && tyargs.len() == 2 {
-                let elem = tyargs[0].clone();
-                let err = tyargs[1].clone();
-                match name {
-                    "unwrap_or" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`unwrap_or` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&elem));
-                            self.eq_or_report(&at, &elem, "`unwrap_or` 的默认值类型不匹配");
-                        }
-                        return elem;
-                    }
-                    "unwrap_or_else" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`unwrap_or_else` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let want = Ty::Fn {
-                                is_mut: false,
-                                params: Vec::new(),
-                                ret: Box::new(elem.clone()),
-                                err: Eff::Pure,
-                            };
-                            let at = self.expr(a, Some(&want));
-                            if !self.compatible(&at, &want) {
-                                self.err(
-                                    "LX0211",
-                                    format!(
-                                        "`unwrap_or_else` 需要无参且返回 {} 的函数，实际是 {}",
-                                        elem.render(),
-                                        at.render()
-                                    ),
-                                );
-                            }
-                        }
-                        return elem;
-                    }
-                    "expect" => {
-                        if args.len() != 1 {
-                            self.err("LX0210", "`expect` 需要 1 个参数");
-                        }
-                        self.consume_base(base);
-                        if let Some(a) = args.first() {
-                            let at = self.expr(a, Some(&Ty::Str));
-                            self.eq_or_report(&at, &Ty::Str, "`expect` 的消息必须是 str");
-                        }
-                        return elem;
-                    }
-                    "is_ok" | "is_err" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", format!("`{name}` 不接受参数"));
-                        }
-                        if let Some((local, path)) = self.place_path(base) {
-                            self.access(local, path, AccessKind::Read);
-                        }
-                        return Ty::Bool;
-                    }
-                    "ok" | "err" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", format!("`{name}` 不接受参数"));
-                        }
-                        self.consume_base(base);
-                        let inner = if name == "ok" { elem } else { err };
-                        return Ty::Named {
-                            name: "Option".into(),
-                            args: vec![inner],
-                        };
-                    }
-                    "flatten" => {
-                        if !args.is_empty() {
-                            self.err("LX0210", "`flatten` 不接受参数");
-                        }
-                        self.consume_base(base);
-                        match &elem {
-                            Ty::Named { name, args: iargs }
-                                if name == "Result" && iargs.len() == 2 && iargs[1] == err =>
-                            {
-                                return Ty::Named {
-                                    name: "Result".into(),
-                                    args: vec![iargs[0].clone(), err.clone()],
-                                };
-                            }
-                            _ => {
-                                self.err(
-                                    "LX0211",
-                                    "`Result::flatten` 只能用于 `Result<Result<T, E>, E>`（两层错误类型须一致）",
-                                );
-                                return Ty::Error;
-                            }
-                        }
-                    }
-                    "unwrap" | "unwrap_err" => {
-                        self.err(
-                            "LX0250",
-                            "v0 不提供裸 `unwrap`/`unwrap_err`：请用 `unwrap_or`/`unwrap_or_else` 兜底，或用 `expect` 显式断言并给出原因",
                         );
                         for a in args {
                             let _ = self.expr(a, None);
@@ -23643,7 +23492,7 @@ mod tests {
     /// 与全局 `core::*` 路径：不能因为包边界把候选键截断在依赖前缀里。
     #[test]
     fn dep_package_resolves_prelude_and_core_paths() {
-        let src = "mod core {\n    mod demo {\n        pub fn make(): i32 { return 1 }\n    }\n}\nfn main() {\n    match json::f() {\n        Result::Ok(x) => println(x),\n        Result::Err(_) => println(0)\n    }\n}\nmod json {\n    pub fn f(): Result<i32, str> {\n        let x = core::demo::make()\n        return Result::Ok(x)\n    }\n}\n";
+        let src = "mod core {\n    mod demo {\n        pub fn make(): i32 { return 1 }\n    }\n}\nfn main() {\n    println(json::f() or 0)\n}\nmod json {\n    pub fn f(): i32 raise str {\n        let x = core::demo::make()\n        return x\n    }\n}\n";
         assert_eq!(codes_with_deps(src, &["json"]), Vec::<&'static str>::new());
     }
 
@@ -25958,151 +25807,17 @@ fn main() {
     }
 
     #[test]
-    fn result_question_and_constructors_are_ok() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 {
-        return Result::Err("bad")
-    }
-    Result::Ok(n + 1)
-}
-fn plus(v: &mut Vec<i32>): Result<i32, str> {
-    let a = get(v.pop().unwrap_or(0))?
-    let b = get(v.pop().unwrap_or(1))?
-    Result::Ok(a + b)
-}
-fn main() {
-    let r: Result<i32, str> = Result::Ok(7)
-    match r {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-    let mut v: Vec<i32> = Vec::new()
-    match plus(&mut v) {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_question_checks_error_type() {
-        let src = r#"
-fn f(r: Result<i32, str>): Result<i32, i32> {
-    let x = r?
-    Result::Ok(x)
-}
-"#;
-        assert!(codes(src).contains(&"LX0211"), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_question_allows_different_ok_type() {
-        // `?` 只搬运 Err：成功值类型可以与函数 Ok 类型不同（Rust 语义）。
-        let src = r#"
-fn get(): Result<i32, str> {
-    Result::Ok(3)
-}
-fn make(): Result<Vec<i32>, str> {
-    Result::Ok(Vec::new())
-}
-fn main(): Result<(), str> {
-    let _ = get()?
-    let v = make()?
-    println(v.len())
-    Result::Ok(())
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
     fn question_in_bare_main_still_rejected() {
         let src = r#"
-fn get(): Result<i32, str> {
-    Result::Ok(3)
+fn get(): i32 raise str {
+    3
 }
 fn main() {
     let _ = get()?
     println("no")
 }
 "#;
-        assert!(codes(src).contains(&"LX0224"), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_methods_are_checked() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 { return Result::Err("bad") }
-    Result::Ok(n + 1)
-}
-fn main() {
-    let a: Result<i32, str> = Result::Ok(3)
-    println(a.is_ok())
-    println(a.is_err())
-    println(get(2).unwrap_or(-1))
-    println(get(-2).unwrap_or_else(() => -2))
-    println(get(4).expect("need ok"))
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn option_ok_or_are_checked() {
-        let src = r#"
-fn errmsg(): str { "empty" }
-fn main() {
-    let mut v: Vec<i32> = Vec::new()
-    v.push(1)
-    match v.pop().ok_or("empty") {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-    match v.pop().ok_or_else(errmsg) {
-        Result::Ok(x) => println(x),
-        Result::Err(e) => println(e),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_conversions_are_checked() {
-        let src = r#"
-fn get(n: i32): Result<i32, str> {
-    if n < 0 { return Result::Err("bad") }
-    Result::Ok(n + 1)
-}
-fn main() {
-    let a: Result<i32, str> = Result::Ok(3)
-    match a.ok() {
-        Some(x) => println(x),
-        None => println(-1),
-    }
-    match get(-1).err() {
-        Some(e) => println(e),
-        None => println("none"),
-    }
-}
-"#;
-        assert!(diags_of(src).is_empty(), "{:?}", codes(src));
-    }
-
-    #[test]
-    fn result_bare_unwrap_is_rejected() {
-        let src = r#"
-fn main() {
-    let a: Result<i32, str> = Result::Ok(1)
-    let x = a.unwrap()
-    println(x)
-}
-"#;
-        assert!(codes(src).contains(&"LX0250"), "{:?}", codes(src));
+        assert!(codes(src).contains(&"LX0356"), "{:?}", codes(src));
     }
 
     #[test]
@@ -26894,7 +26609,7 @@ async fn quick(): i32 {
     2
 }
 async fn pick(): i32 {
-    let r = with_timeout(deadline_in(10.ms), slow()).await
+    let r = with_timeout(deadline_in(10.ms), slow()).await or { let _ = e; 0 }
     let a = race(slow(), quick()).await
     a
 }
@@ -27207,10 +26922,10 @@ fn main() {
 
     // ---- §6 close 契约与 W0101 ----------------------------------------
 
-    /// 声明了 `close(&mut self): Result<(), E>` 的类型即 `MustClose`
+    /// 声明了 `close(&mut self) raise E` 的类型即 `MustClose`
     const CONN: &str = "struct Conn { fd: i32 }\n\
          impl Conn {\n\
-             fn close(&mut self): Result<(), str> { Result::Ok(()) }\n\
+             fn close(&mut self) raise str { () }\n\
          }\n";
 
     #[test]
@@ -27236,12 +26951,12 @@ fn main() {
         assert!(codes(&defer_src).is_empty(), "{:?}", codes(&defer_src));
 
         let explicit_src = format!(
-            "{CONN} fn run(): Result<(), str> {{\n\
+            "{CONN} fn run() raise str {{\n\
                  let mut a = Conn {{ fd: 1 }}\n\
-                 a.close()?\n\
-                 Result::Ok(())\n\
+                 a.close()\n\
+                 ()\n\
              }}\n\
-             fn main() {{ match run() {{ Result::Ok(_) => println(1), Result::Err(e) => println(e) }} }}"
+             fn main() {{ run() or {{ let _ = e; () }}; println(1) }}"
         );
         assert!(
             codes(&explicit_src).is_empty(),
@@ -27381,9 +27096,9 @@ fn main() {
         let c = codes(
             "struct C { n: i32 }\n\
              impl C {\n\
-                 fn close(&mut self): Result<(), str> {\n\
+                 fn close(&mut self) raise str {\n\
                      self.drop()\n\
-                     Result::Ok(())\n\
+                     ()\n\
                  }\n\
                  fn drop() { println(1) }\n\
              }\n\
@@ -27397,7 +27112,7 @@ fn main() {
         // 取 `&self` 无法推进状态机
         let by_ref = codes(
             "struct C { n: i32 }\n\
-             impl C { fn close(&self): Result<(), str> { Result::Ok(()) } }\n\
+             impl C { fn close(&self) raise str { () } }\n\
              fn main() { println(1) }",
         );
         assert!(by_ref.contains(&"LX0215"), "{by_ref:?}");

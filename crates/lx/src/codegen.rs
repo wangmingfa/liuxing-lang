@@ -51807,99 +51807,6 @@ b"""
         assert!(c.contains("_opt") && c.contains(".tag =="), "实际：{c}");
     }
 
-    #[test]
-    fn result_constructors_and_question_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let r: Result<i32, str> = Result::Ok(7)\n\
-                 match r {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("Result__i32__s"), "实际：{c}");
-        assert!(c.contains(".u.Ok.f0") && c.contains(".u.Err"), "实际：{c}");
-    }
-
-    #[test]
-    fn result_methods_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let a: Result<i32, str> = Result::Ok(3)\n\
-                 println(a.is_ok())\n\
-                 println(a.is_err())\n\
-                 println(get(2).unwrap_or(-1))\n\
-                 println(get(-2).unwrap_or_else(() => -2))\n\
-                 println(get(4).expect(\"need ok\"))\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(c.contains("_res") && c.contains(".u.Ok.f0"), "实际：{c}");
-        assert!(c.contains("_f") && c.contains(".env"), "实际：{c}");
-    }
-
-    #[test]
-    fn option_ok_or_are_emitted() {
-        let (c, d) = gen_c(
-            "fn errmsg(): str { \"empty\" }\n\
-             fn main() {\n\
-                 let mut v: Vec<i32> = Vec::new()\n\
-                 v.push(1)\n\
-                 match v.pop().ok_or(\"empty\") {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-                 match v.pop().ok_or_else(errmsg) {\n\
-                     Result::Ok(x) => println(x),\n\
-                     Result::Err(e) => println(e),\n\
-                 }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(
-            c.contains("Result__i32__s") && c.contains("u.Ok.f0"),
-            "实际：{c}"
-        );
-        assert!(
-            c.contains("u.Err.f0") && c.contains("lx_closure"),
-            "实际：{c}"
-        );
-    }
-
-    #[test]
-    fn result_ok_err_are_emitted() {
-        let (c, d) = gen_c(
-            "fn get(n: i32): Result<i32, str> {\n\
-                 if n < 0 { return Result::Err(\"bad\") }\n\
-                 Result::Ok(n + 1)\n\
-             }\n\
-             fn main() {\n\
-                 let a: Result<i32, str> = Result::Ok(3)\n\
-                 match a.ok() { Some(x) => println(x), None => println(-1) }\n\
-                 match get(-1).err() { Some(e) => println(e), None => println(\"none\") }\n\
-             }",
-        );
-        assert!(d.is_empty(), "实际：{d:?}");
-        assert!(
-            c.contains("Option__i32") && c.contains("Option__s"),
-            "实际：{c}"
-        );
-        assert!(
-            c.contains("u.Some.f0 = _res") && c.contains("u.Err.f0"),
-            "实际：{c}"
-        );
-    }
-
     /// `?` 传播是函数出口之一，必须与 `return` 一样先跑已登记的 defer
     /// B9.2：map 的新元素类型来自闭包体推断，不是容器元素类型
     #[test]
@@ -53731,7 +53638,7 @@ fn main() {
         );
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(
-            c.contains("lx_task_cancel(v_h);") && c.contains("lx_check_cancelled()"),
+            c.contains("lx_task_cancel(v_h)") && c.contains("lx_check_cancelled()"),
             "cancel / check_cancelled 没有接上"
         );
     }
@@ -54787,7 +54694,7 @@ fn main() {{}}"
         assert!(d.is_empty(), "实际：{d:?}");
         // §4.3：语句产生的临时拥有值在该语句结束时释放，早于后续语句
         let tmp_at = after(&c, "lx_drop_L(&_tmp");
-        let print_at = after(&c, "printf(\"%d\\n\", 1);");
+        let print_at = after(&c, "(void)(printf(\"%d\\n\", 1));");
         assert!(tmp_at < print_at, "临时值应在语句结束处释放：{c}");
     }
 

@@ -83,6 +83,8 @@
 
 ## 已完成（保留最近 20 条，更早的删掉）
 
+| 错误路径 v2 P5 全仓迁移 + P6 硬切收口：全仓 `.lx`/文档代码块迁到 `T raise E`/自动上抛/`or`、删 `core/result.lx`；parser 硬切旧 `Result` 表面（LX0358 改写建议）、移除 sema 旧 Result/Option ok_or 兼容分支、修 `with_timeout` 缺参 panic；定向套件 + 文档/参考/fmt 全绿 | wangmingfa | `feat/raise-model` | 12-27 | c42d7593 |
+
 | 任务 | owner | 分支 | 完成 | 提交 |
 | --- | --- | --- | --- | --- |
 | lx 可达性死代码裁剪（B 项 Phase 1）：非 split 生成 C 程序段字节级扫描 + 从 main/test/bench/非 static/`__attribute__`/顶层声明引用求标识符可达闭包，删不可达 `static` 函数及对应原型（运行库段/类型/静态表/可达函数保留，fail-open，`LX_NO_DEADCODE_TRIM=1` 关闭，开关入非 split codegen 缓存键，`--emit-c` 输出裁剪版，单测线程 `cfg(test)` 关闭钩子）；hello C 2.31MB→612KB（-73.5%）、`cc -O0 -c` 0.91→0.26s、codegen 键 317KB→138KB（-56.4%），rt 共享 blob 不变；新增 `dce.rs` 7 单测 + `deadcode_trim` 4 集成；独立 `fix(ci)` `8e2eb61f` 同步 P5 后 3 个 codegen 单测断言；既有 main 红：`bench_cli`/`core_std iter_consumers`/`check_snapshots` 与本改动无关 | wangmingfa | `perf/deadcode-trim` | 12-27 | `5cad4f3a` |

@@ -53,9 +53,66 @@ pub fn parse_program_with_scopes_and_prefixes(
     )
 }
 
+/// 错误路径 v2 §9：旧 `Result` 表面硬切（LX0358）。
+///
+/// 在 token 层统一拦截，类型/表达式/模式/`use`/声明都覆盖，且不误伤用户自己枚举的
+/// `Branch::Ok`（`::` 之后的 Ok/Err 是变体名，不拦）；编译器 lower 生成的内部
+/// `Result` 走 AST 构造、不再经过 parser，因此不受影响。
+fn reject_retired_result_surface(toks: &[Token], diags: &mut Vec<Diag>) {
+    // 旧 Result 内部 ABI 单元测试仍需要解析历史片段；生产二进制（含集成测试
+    // 启动的 lx）与 CLI 一律硬切。外部回归见 crates/lx/tests/raise_surface.rs。
+    if cfg!(test) {
+        return;
+    }
+    let mut after_colon2 = false;
+    let mut prev_sig: Option<&Tok> = None;
+    let mut depth: i32 = 0;
+    let mut enum_body_depth: Option<i32> = None;
+    let mut pending_enum = false;
+    for t in toks {
+        if matches!(t.tok, Tok::Newline) {
+            continue;
+        }
+        if matches!(t.tok, Tok::Enum) {
+            pending_enum = true;
+        } else if matches!(t.tok, Tok::LBrace) {
+            depth += 1;
+            if pending_enum {
+                enum_body_depth = Some(depth);
+                pending_enum = false;
+            }
+        } else if matches!(t.tok, Tok::RBrace) {
+            if enum_body_depth == Some(depth) {
+                enum_body_depth = None;
+            }
+            depth -= 1;
+        }
+        if let Tok::Ident(name) = &t.tok {
+            let enum_variant_decl = enum_body_depth == Some(depth)
+                && matches!(prev_sig, Some(Tok::LBrace | Tok::Comma));
+            match name.as_str() {
+                "Result" => diags.push(Diag::new(
+                    "LX0358",
+                    "`Result` 已退役并保留给编译器内部：`Result<T, E>` → `T raise E`；`Result::Ok(v)` → `v`；`Result::Err(e)` → `raise e`；`?` → 去掉；`.unwrap_or(x)` → `or x`；`.expect(m)` → `or { panic(m) }`；`match Ok/Err` → `or { … }`",
+                    t.span,
+                )),
+                "Ok" | "Err" if !after_colon2 && !enum_variant_decl => diags.push(Diag::new(
+                    "LX0358",
+                    format!("`{name}` 随 `Result` 退役：成功值直接写 `v`，错误写 `raise e`；请把函数返回类型改为 `T raise E`"),
+                    t.span,
+                )),
+                _ => {}
+            }
+        }
+        after_colon2 = matches!(t.tok, Tok::ColonColon);
+        prev_sig = Some(&t.tok);
+    }
+}
+
 /// 只做核心语法解析（不跑 struct 方法提升 / 生命周期归一 / DSL / derive）。
 /// 供前端按文件缓存：每个源文件片段独立解析后，再统一走 `finish_parsed_program`。
 pub fn parse_program_items_raw(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<Item> {
+    reject_retired_result_surface(toks, diags);
     let mut p = Parser {
         toks,
         pos: 0,
@@ -93,6 +150,7 @@ fn parse_program_no_derive_with_dsl(
     diags: &mut Vec<Diag>,
     cfg: &DslConfig,
 ) -> Program {
+    reject_retired_result_surface(toks, diags);
     let mut p = Parser {
         toks,
         pos: 0,
@@ -108,6 +166,7 @@ fn parse_program_no_derive_with_dsl(
 
 /// 解析单个表达式片段；模板字符串的 `${ ... }` 用这个入口。
 pub fn parse_expr_tokens(toks: &[Token], diags: &mut Vec<Diag>) -> Option<Expr> {
+    reject_retired_result_surface(toks, diags);
     let mut p = Parser {
         toks,
         pos: 0,
