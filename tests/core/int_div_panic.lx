@@ -1,0 +1,121 @@
+// 整数 `/` 与 `%` 运行期守卫：零除数与有符号 `MIN / -1`（含 `MIN % -1`）确定性 panic。
+// 浮点 `/` 与 `%` 保持 IEEE-754 / fmod 语义，不 panic。
+
+fn lhs(): i32 {
+    print("L ")
+    10
+}
+
+fn rhs(b: i32): i32 {
+    print("R ")
+    b
+}
+
+fn main() {
+    // ---- 1. 正常截断除法与取余（符号、窄整数、无符号大数、浮点对照） ----
+    println(-7 / 2)
+    println(-7 % 2)
+    println(7 / -2)
+    println(7 % -2)
+    println(200u8 / 3)
+    println(200u8 % 3)
+    let mn16: i16 = -32768
+    let sv: i16 = 7
+    println(mn16 % sv)
+    println(18446744073709551615u64 / 3u64)
+    let zf = 0.0
+    let finf = 1.0 / zf
+    println(finf > 1e308)
+    println((7.5 % 0.0) != 7.5)
+
+    // ---- 2. 全部 10 种整数宽度的零除数 `/` 与 `%` ----
+    let z8: i8 = 0
+    let v8: i8 = 100
+    println((v8 / z8) catch (e) { if e == "整数除法: 除数为零" { 0i8 } else { 9i8 } })
+    println((v8 % z8) catch (e) { if e == "整数除法: 除数为零" { 0i8 } else { 9i8 } })
+    let z16: i16 = 0
+    let v16: i16 = 100
+    println((v16 / z16) catch (e) { if e == "整数除法: 除数为零" { 0i16 } else { 9i16 } })
+    println((v16 % z16) catch (e) { if e == "整数除法: 除数为零" { 0i16 } else { 9i16 } })
+    let z32: i32 = 0
+    let v32: i32 = 100
+    println((v32 / z32) catch (e) { if e == "整数除法: 除数为零" { 0i32 } else { 9i32 } })
+    println((v32 % z32) catch (e) { if e == "整数除法: 除数为零" { 0i32 } else { 9i32 } })
+    let z64: i64 = 0
+    let v64: i64 = 100
+    println((v64 / z64) catch (e) { if e == "整数除法: 除数为零" { 0i64 } else { 9i64 } })
+    println((v64 % z64) catch (e) { if e == "整数除法: 除数为零" { 0i64 } else { 9i64 } })
+    let zis: isize = 0
+    let vis: isize = 100
+    println((vis / zis) catch (e) { if e == "整数除法: 除数为零" { 0isize } else { 9isize } })
+    println((vis % zis) catch (e) { if e == "整数除法: 除数为零" { 0isize } else { 9isize } })
+    let zu8: u8 = 0
+    let vu8: u8 = 100
+    println((vu8 / zu8) catch (e) { if e == "整数除法: 除数为零" { 0u8 } else { 9u8 } })
+    println((vu8 % zu8) catch (e) { if e == "整数除法: 除数为零" { 0u8 } else { 9u8 } })
+    let zu16: u16 = 0
+    let vu16: u16 = 100
+    println((vu16 / zu16) catch (e) { if e == "整数除法: 除数为零" { 0u16 } else { 9u16 } })
+    println((vu16 % zu16) catch (e) { if e == "整数除法: 除数为零" { 0u16 } else { 9u16 } })
+    let zu32: u32 = 0
+    let vu32: u32 = 100
+    println((vu32 / zu32) catch (e) { if e == "整数除法: 除数为零" { 0u32 } else { 9u32 } })
+    println((vu32 % zu32) catch (e) { if e == "整数除法: 除数为零" { 0u32 } else { 9u32 } })
+    let zu64: u64 = 0
+    let vu64: u64 = 100
+    println((vu64 / zu64) catch (e) { if e == "整数除法: 除数为零" { 0u64 } else { 9u64 } })
+    println((vu64 % zu64) catch (e) { if e == "整数除法: 除数为零" { 0u64 } else { 9u64 } })
+    let zus: usize = 0
+    let vus: usize = 100
+    println((vus / zus) catch (e) { if e == "整数除法: 除数为零" { 0usize } else { 9usize } })
+    println((vus % zus) catch (e) { if e == "整数除法: 除数为零" { 0usize } else { 9usize } })
+
+    // ---- 3. 各有符号宽度 `MIN / -1` 与 `MIN % -1` 都报溢出 ----
+    let mn8: i8 = -128
+    let n8: i8 = -1
+    println((mn8 / n8) catch (e) { if e == "整数除法: 溢出" { 0i8 } else { 9i8 } })
+    println((mn8 % n8) catch (e) { if e == "整数除法: 溢出" { 0i8 } else { 9i8 } })
+    let n16: i16 = -1
+    println((mn16 / n16) catch (e) { if e == "整数除法: 溢出" { 0i16 } else { 9i16 } })
+    println((mn16 % n16) catch (e) { if e == "整数除法: 溢出" { 0i16 } else { 9i16 } })
+    let mn32: i32 = -2147483648
+    let n32: i32 = -1
+    println((mn32 / n32) catch (e) { if e == "整数除法: 溢出" { 0i32 } else { 9i32 } })
+    println((mn32 % n32) catch (e) { if e == "整数除法: 溢出" { 0i32 } else { 9i32 } })
+    let mut mn64: i64 = -9223372036854775807
+    mn64 = mn64 - 1
+    let n64: i64 = -1
+    println((mn64 / n64) catch (e) { if e == "整数除法: 溢出" { 0i64 } else { 9i64 } })
+    println((mn64 % n64) catch (e) { if e == "整数除法: 溢出" { 0i64 } else { 9i64 } })
+    let mut mnis: isize = -9223372036854775807
+    mnis = mnis - 1
+    let nis: isize = -1
+    println((mnis / nis) catch (e) { if e == "整数除法: 溢出" { 0isize } else { 9isize } })
+    println((mnis % nis) catch (e) { if e == "整数除法: 溢出" { 0isize } else { 9isize } })
+    // 字面量 `-1` 除数（非 const 声明，走运行期表达式）同样拦截
+    println((mn32 / -1) catch (e) { if e == "整数除法: 溢出" { 0i32 } else { 9i32 } })
+    println((mn32 % -1) catch (e) { if e == "整数除法: 溢出" { 0i32 } else { 9i32 } })
+
+    // ---- 4. `MIN / 1` 不溢出 ----
+    let o64: i64 = 1
+    println(mn64 / o64)
+    let o32: i32 = 1
+    println(mn32 / o32)
+
+    // ---- 5. 左右操作数先左后右、各只求值一次（含 panic 路径） ----
+    println(lhs() / rhs(3))
+    let caught = (lhs() / rhs(0)) catch (e) {
+        if e == "整数除法: 除数为零" { -1 } else { -2 }
+    }
+    println(caught)
+
+    // ---- 6. 长二元链（>=16 个节点走 gen_binary_chain）与嵌套临时量隔离 ----
+    let zc: i32 = 0
+    println((1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / 1 / zc) catch (e) {
+        if e == "整数除法: 除数为零" { 7 } else { 8 }
+    })
+    println(1024 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 1 / 1 / 1 / 1 / 1 / 1 / 1)
+    let a = 100
+    let c = 5
+    println((a / 2) / (c / 2))
+}

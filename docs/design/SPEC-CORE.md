@@ -1,5 +1,7 @@
 # Liuxing 核心语言规范：语法与类型系统
 
+v1.34（整数 `/` 与 `%` 运行期守卫补齐 SPEC §12 第 3 条「除零 panic」并扩展 `MIN / -1` 口径：全部整数宽度在 `gen_binary_apply` 内联语句表达式守卫——两侧先按源码顺序绑临时量各只求值一次，除数为零 panic `整数除法: 除数为零`，有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（走 `lx_panic_raise`、可 `catch`、未捕获退出码 101），不再裸落 C `/`/`%` 触发 SIGFPE/UB；浮点 `/` 与 `%` 不检查；教程 04 §4.6 同步）
+
 v1.33（标准库时间扩展 P2：新增纯 lx 模块 `core/time.lx`（`core::time`，登记 `CORE_FILES` 与 `CORE_BASE`），提供 `#[derive(Eq)] pub copy struct DateTime`（含 `Display`）与 `Duration`（含 `from_*`/`as_*`/`add`/`sub`/`neg`/`abs`/`is_zero`/`is_negative`），以及 `utc_from_sec`/`utc_from_millis`/`now_utc`/`to_unix_sec`/`to_unix_millis`/`format_rfc3339`/`parse_rfc3339`/`is_valid_datetime` 8 个函数；时间域与 `utc_iso` 一致，RFC 3339 严格子集、解析失败 `raise str`（`rfc3339:` 前缀）、域越界与 `Duration` 溢出确定性 panic；教程 18.13.1 与 22.reference 同步）
 
 v1.32（标准库数值扩展 P1：浮点新增 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp` 7 个方法；整数新增 `checked_add/sub/mul/div/rem/neg/shl/shr` 8 个 `checked_*`、`wrapping_add/sub/mul/neg/shl/shr` 6 个 `wrapping_*`、`div_ceil` 与 `count_ones`/`leading_zeros`（返回 `u32`）；`core/str.lx` 新增 `str` 方法 `to_i64_radix(radix: u32): i64?` 与 `to_u64_radix(radix: u32): u64?`；全部内建数值方法内联生成，不新增运行库 helper；SPEC §6.16/§6.17、教程 04/05 与 22.reference 同步）
@@ -38,6 +40,7 @@ v1.20（v1.20 落地 TLS 服务端阶段 2a：`TlsServerConfig::set_alpn(protoco
 
 | 版本 | 内容 |
 |---|---|
+| v1.34 | 整数 `/` 与 `%` 运行期检查：全部整数宽度零除数 panic `整数除法: 除数为零`、有符号 `MIN / -1` 与 `MIN % -1` panic `整数除法: 溢出`（`lx_panic_raise`，可 `catch`、未捕获退出码 101，不再是 C UB/SIGFPE）；浮点 `/` 与 `%` 不检查 |
 | v1.33 | 新增纯 lx 模块 `core::time`（`core/time.lx`）：`DateTime`/`Duration` 两个 copy 结构体、RFC 3339 解析/格式化（严格子集、UTC `Z` 输出 3/6/9 位小数）、`now_utc`、与 `utc_iso` 同域的 epoch 秒/毫秒互转；解析 `raise str`，域越界与 `Duration` 溢出 panic |
 | v1.32 | 标准库数值扩展 P1：浮点 `round`/`trunc`/`is_nan`/`sin`/`cos`/`log`/`exp`；整数 `checked_*`（8 个，失败返回 `None`）、`wrapping_*`（6 个，补码回绕、移位掩码）、`div_ceil`（零除数/结果溢出 panic）、`count_ones`/`leading_zeros`（`u32`）；`str.to_i64_radix`/`to_u64_radix`（`core/str.lx`，radix 2..=36、整串消费、越界 `None`） |
 | v1.31 | 落地 Unix socket 异步 `SCM_RIGHTS`：新增 `AsyncUnixStream`/`AsyncUnixDatagram` 的 async `send_with_fd`/`recv_with_fd`（datagram 另加 `send_to_with_fd`/`recv_from_with_fd`），复用 fd waiter poller，接收端返回新 `File`；新增 `net_async_unix_send_with_fd`/`net_async_unix_recv_with_fd`/`net_async_unix_dgram_send_with_fd`/`net_async_unix_dgram_send_to_with_fd`/`net_async_unix_dgram_recv_with_fd` 内建与固定布局结果结构；修复异步凭据与 `SCM_RIGHTS` `poll` 中 cmsg 控制缓冲区作用域 UB；新增 `examples/async/async_unix_scm_rights.lx` 与 `unix_scm_rights_async_roundtrip_and_errors`，教程 17.16.14/19.9、设计稿阶段 9、系统接口分层 v2 §6.3 与 22.reference 同步；剩余边界仅 Windows AF_UNIX |
@@ -1307,7 +1310,7 @@ v0 代码生成的实际实现见 §6.8 与 §6.9：`Vec::new`、`push`、`pop`�
 
 1. 无符号整数默认 `u32`，有符号默认 `i32`；上下文可决定字面量类型。
 2. 整数溢出在 debug 与 release 下均 panic（确定性优先）；显式环绕用 `wrapping_add` 等方法。
-3. 除零 panic；整数除法向零截断；`%` 符号跟随被除数。整数 `%` 是 C 整数取余；浮点 `%` 走 libm 的 `fmod`（结果符号跟随被除数，与 C 的 `fmod` 同口径）。
+3. 除零 panic；整数除法向零截断；`%` 符号跟随被除数。整数 `/` 与 `%` 的除数为零时运行期 panic（`整数除法: 除数为零`），有符号 `MIN / -1` 与 `MIN % -1` 运行期 panic（`整数除法: 溢出`），均走 `lx_panic_raise`（可 `catch` 捕获，未捕获退出码 101）；整数 `%` 是 C 整数取余。浮点 `/` 与 `%` 不做除零/溢出检查：浮点 `/` 遵循 IEEE-754，浮点 `%` 走 libm 的 `fmod`（结果符号跟随被除数，与 C 的 `fmod` 同口径）。
 4. 移位：右操作数必须小于位宽，否则 panic；有符号右移为算术移位。
 5. 位运算仅对整数，`bool` 用 `&&`/`||`/`!`。
 6. 浮点遵循 IEEE-754：`NaN != NaN`，`+0.0 == -0.0`；浮点可比较、可 `==`，但不实现 `Eq`，因此不能用在要求 `Eq` 的泛型位置。

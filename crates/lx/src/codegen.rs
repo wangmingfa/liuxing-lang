@@ -40720,6 +40720,46 @@ static void __N___clear(__N__ *m) {
                 _ => lt.clone().or(rt.clone()),
             }
         };
+        // 整数 `/` 与 `%`：零除数与有符号 `MIN / -1`（`MIN % -1` 在 C `idiv` 上同样溢出）
+        // 不能裸落 C 运算符（SIGFPE / 未定义行为）。两侧按源码顺序绑进临时量（各只求值一次），
+        // 检查失败走 `lx_panic_raise`（可被 `catch` 捕获，未捕获退出码 101）。
+        // 浮点 `/` 与 `%` 保持 IEEE-754 / `fmod` 语义，不在这里检查。
+        if matches!(op, BinOp::Div | BinOp::Rem) {
+            if let Some(it) = t.clone().filter(|it| it.is_int()) {
+                let ct = it.c();
+                let id = self.block_id;
+                self.block_id += 1;
+                let va = format!("_dv{id}");
+                let vb = format!("_db{id}");
+                let zp = format!(
+                    "lx_panic_raise((lx_str){{ \"整数除法: 除数为零\", \
+                     (int64_t)(sizeof(\"整数除法: 除数为零\") - 1) }})"
+                );
+                let ov = format!(
+                    "lx_panic_raise((lx_str){{ \"整数除法: 溢出\", \
+                     (int64_t)(sizeof(\"整数除法: 溢出\") - 1) }})"
+                );
+                let ov_check = if int_is_unsigned(&it) {
+                    String::new()
+                } else {
+                    let (lo, _) = int_bound_macro(&it);
+                    format!("if ({va} == {lo} && {vb} == -1) {{ {ov}; }} ")
+                };
+                let raw = format!("({va} {o} {vb})");
+                let val = if it.is_narrow_int() {
+                    narrow_wrap(&it, &raw)
+                } else {
+                    format!("({ct}){raw}")
+                };
+                return (
+                    format!(
+                        "__extension__ ({{ {ct} {va} = {l}; {ct} {vb} = {r}; \
+                         if ({vb} == 0) {{ {zp}; }} {ov_check}{val}; }})"
+                    ),
+                    t,
+                );
+            }
+        }
         // 窄宽度的结果回落到本类型：C 里整型提升会把 `u8 + u8` 算成 int，
         // 不截断就等于没有宽度（改前 `200u8 + 200u8` 打成 400）。
         match &t {
@@ -54668,7 +54708,11 @@ fn main() {
         assert!(d.is_empty(), "实际：{d:?}");
         assert!(c.contains("uint32_t v_big"), "u32 应落地成 uint32_t：{c}");
         assert!(c.contains("printf(\"%u\\n\""), "u32 应按无符号打印：{c}");
-        assert!(c.contains("(v_big / 2)"), "字面量应跟随 u32 宽度：{c}");
+        assert!(c.contains("uint32_t _db"), "字面量应跟随 u32 宽度：{c}");
+        assert!(
+            c.contains("整数除法: 除数为零"),
+            "整数除法应有零除数守卫：{c}"
+        );
     }
 
     #[test]

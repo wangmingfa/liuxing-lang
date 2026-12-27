@@ -406,3 +406,95 @@ fn impl_ord_on_narrow_still_rejected() {
         "`impl Ord for u8` 应当报 LX0249，stderr:\n{stderr}"
     );
 }
+
+/// 整数 `/` 与 `%` 运行期守卫：全宽度零除数与有符号 `MIN / -1`（含 `MIN % -1`）
+/// 都能被 `catch` 捕获且文案固定，浮点 `/`、`%` 不检查，左右求值顺序与次数不变。
+#[test]
+fn int_div_rem_runtime_checks() {
+    let (code, stdout, stderr) = run_case("int_div_panic.lx");
+    assert_eq!(
+        code,
+        Some(0),
+        "int_div_panic 应当正常退出\nstderr:\n{stderr}"
+    );
+    assert!(stderr.is_empty(), "不应有 stderr：{stderr}");
+    let mut want = String::from("-3\n-1\n-3\n1\n66\n2\n-1\n6148914691236517205\ntrue\ntrue\n");
+    for _ in 0..32 {
+        want.push_str("0\n");
+    }
+    want.push_str("-9223372036854775808\n-2147483648\nL R 3\nL R -1\n7\n2\n25\n");
+    assert_eq!(stdout, want, "整数除法/取模运行期输出不符");
+}
+
+/// 未捕获的整数除零/溢出必须走语言 panic 通道（退出码 101），
+/// 不能是 C 的 SIGFPE（Unix 下 `status.code()` 为 `None`）；浮点除零仍不 panic。
+#[test]
+fn int_div_rem_uncaught_panic_not_sigfpe() {
+    let cases: [(&str, &str, i32, &str, &str); 5] = [
+        (
+            "div_zero.lx",
+            "fn main() {\n    let z = 0\n    println(7 / z)\n}\n",
+            101,
+            "",
+            "panic: 整数除法: 除数为零",
+        ),
+        (
+            "rem_zero.lx",
+            "fn main() {\n    let z: i64 = 0\n    println(7i64 % z)\n}\n",
+            101,
+            "",
+            "panic: 整数除法: 除数为零",
+        ),
+        (
+            "div_ov.lx",
+            "fn main() {\n    let n: i32 = -1\n    let m: i32 = -2147483648\n    println(m / n)\n}\n",
+            101,
+            "",
+            "panic: 整数除法: 溢出",
+        ),
+        (
+            "rem_ov.lx",
+            "fn main() {\n    let z: i64 = -1\n    let mut m: i64 = -9223372036854775807\n    m = m - 1\n    println(m % z)\n}\n",
+            101,
+            "",
+            "panic: 整数除法: 溢出",
+        ),
+        (
+            "float_div_zero.lx",
+            "fn main() {\n    let z = 0.0\n    println((1.0 / z) > 1e308)\n}\n",
+            0,
+            "true\n",
+            "",
+        ),
+    ];
+    for (idx, (name, src, want_code, want_out, want_err)) in cases.iter().enumerate() {
+        let dir =
+            std::env::temp_dir().join(format!("lx_int_div_panic_{}_{}", std::process::id(), idx));
+        fs::create_dir_all(&dir).expect("建临时目录失败");
+        let path = dir.join(name);
+        fs::write(&path, src).expect("写临时文件失败");
+        let out = Command::new(env!("CARGO_BIN_EXE_lx"))
+            .arg("run")
+            .arg(&path)
+            .output()
+            .expect("启动 lx 失败");
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(
+            out.status.code(),
+            Some(*want_code),
+            "{name} 退出码不符（不应是 SIGFPE 信号终止）：status={:?}\nstderr:\n{stderr}",
+            out.status
+        );
+        assert_eq!(stdout.as_str(), *want_out, "{name} stdout 不符");
+        if want_err.is_empty() {
+            assert!(stderr.is_empty(), "{name} 不应有 stderr：{stderr}");
+        } else {
+            assert!(
+                stderr.contains(want_err),
+                "{name} stderr 缺少 `{want_err}`：{stderr}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
