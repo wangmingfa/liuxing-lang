@@ -2,7 +2,8 @@
 use core::file::File
 
 fn main() raise str {
-    let p = "/tmp/lx_core_file_fd_test.txt"
+    let dir = env("TMPDIR") or { env("TEMP") or "/tmp" }
+    let p = dir + "/lx_core_file_fd_test.txt"
     let mut w = File::create(p)
     let data = "hello".to_bytes()
     w.write(&data[..])
@@ -41,7 +42,7 @@ fn main() raise str {
     }
 
     probe_open("", true)
-    probe_open("/tmp/lx_core_file_fd_missing_987654.txt", false)
+    probe_open(dir + "/lx_core_file_fd_missing_987654.txt", false)
 }
 
 fn probe_open(path: str, empty_path: bool) {

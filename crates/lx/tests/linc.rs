@@ -604,6 +604,7 @@ fn linc_m7_vim_cli_edits_via_mode_keys() {
 }
 
 #[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn linc_m7_terminal_cli_runs_pty_shell() {
     let dir = temp_dir("m7-term");

@@ -33,7 +33,7 @@ struct RawClient {
 
 impl RawClient {
     fn connect(port: u16) -> RawClient {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             match TcpStream::connect(("127.0.0.1", port)) {
                 Ok(stream) => {

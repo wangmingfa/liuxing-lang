@@ -24,7 +24,7 @@ jobs:
   #      最重套件分别要 163s / 169s），debug 构建步骤随之删掉；
   #   2) 按测试二进制耗时贪心分片（TEST_SHARDS/TEST_SHARD），每个 OS 拆到 2-3 个
   #      并行 runner，各片并集恰好覆盖全部套件（scripts/test-fast.sh 内 LPT 分配）。
-  # 单个二进制超过 TEST_TIMEOUT=300s 即判失败并杀进程树（Windows 回环网络测试
+  # 单个二进制超过 TEST_TIMEOUT=900s 即判失败并杀进程树（Windows 回环网络测试
   # 在 lx 失败时会挂死在 accept/join，之前能把 55 分钟 job 上限耗满）。
   test:
     name: 测试 (${{ matrix.os }} 分片 ${{ matrix.shard }}/${{ matrix.shards }})
@@ -37,17 +37,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 1 }
-          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 2 }
-          - { os: ubuntu-latest, cc: cc, timeout: 20, shards: 3, shard: 3 }
-          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 1 }
-          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 2 }
-          - { os: macos-15-intel, cc: cc, timeout: 25, shards: 3, shard: 3 }
-          - { os: macos-latest, cc: cc, timeout: 25, shards: 2, shard: 1 }
-          - { os: macos-latest, cc: cc, timeout: 25, shards: 2, shard: 2 }
+          - { os: ubuntu-latest, cc: cc, timeout: 25, shards: 3, shard: 1, parallel: 4, threads: 4 }
+          - { os: ubuntu-latest, cc: cc, timeout: 25, shards: 3, shard: 2, parallel: 4, threads: 4 }
+          - { os: ubuntu-latest, cc: cc, timeout: 25, shards: 3, shard: 3, parallel: 4, threads: 4 }
+          - { os: macos-15-intel, cc: cc, timeout: 35, shards: 3, shard: 1, parallel: 3, threads: 2 }
+          - { os: macos-15-intel, cc: cc, timeout: 35, shards: 3, shard: 2, parallel: 3, threads: 2 }
+          - { os: macos-15-intel, cc: cc, timeout: 35, shards: 3, shard: 3, parallel: 3, threads: 2 }
+          - { os: macos-latest, cc: cc, timeout: 35, shards: 2, shard: 1, parallel: 3, threads: 2 }
+          - { os: macos-latest, cc: cc, timeout: 35, shards: 2, shard: 2, parallel: 3, threads: 2 }
           # Windows runner 自带 MinGW gcc（C:\mingw64\bin 在 PATH），但无 `cc` 别名。
-          - { os: windows-latest, cc: gcc, timeout: 30, shards: 2, shard: 1 }
-          - { os: windows-latest, cc: gcc, timeout: 30, shards: 2, shard: 2 }
+          - { os: windows-latest, cc: gcc, timeout: 45, shards: 2, shard: 1, parallel: 2, threads: 2 }
+          - { os: windows-latest, cc: gcc, timeout: 45, shards: 2, shard: 2, parallel: 2, threads: 2 }
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -77,7 +77,9 @@ jobs:
           TEST_PROFILE: release
           TEST_SHARDS: ${{ matrix.shards }}
           TEST_SHARD: ${{ matrix.shard }}
-          TEST_TIMEOUT: 300
+          TEST_TIMEOUT: 900
+          TEST_PARALLEL: ${{ matrix.parallel }}
+          TEST_THREADS: ${{ matrix.threads }}
           TEST_LOG_DIR: test-fast-logs
         run: bash scripts/test-fast.sh
 

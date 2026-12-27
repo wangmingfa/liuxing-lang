@@ -924,6 +924,7 @@ async fn main(): () raise str {{
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn tls_unix_sync_roundtrip_mtls_and_errors() {
     let dir = std::env::temp_dir().join(format!("lx-tls-unix-sync-{}", std::process::id()));
@@ -1063,6 +1064,7 @@ fn main(): () raise str {{
     let _ = std::fs::remove_file(&path_mtls);
 }
 
+#[cfg(unix)]
 #[test]
 fn tls_unix_async_listener_and_stream_variants() {
     let dir = std::env::temp_dir().join(format!("lx-tls-unix-async-{}", std::process::id()));
@@ -1290,6 +1292,7 @@ async fn main(): () raise str {{
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn tls_unix_offline_path_validation() {
     let p = format!(
@@ -1308,6 +1311,7 @@ fn tls_unix_offline_path_validation() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn http_client_tls_over_unix_sync_and_async() {
     let dir = std::env::temp_dir().join(format!("lx-tls-http-unix-{}", std::process::id()));

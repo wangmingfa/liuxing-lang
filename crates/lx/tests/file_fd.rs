@@ -12,13 +12,14 @@ fn lx() -> Command {
 /// 文件句柄最小集离线回归：`tests/core/file_fd.lx`。
 #[test]
 fn file_handle_offline_paths() {
-    let _ = std::fs::remove_file("/tmp/lx_core_file_fd_test.txt");
+    let tmp_file = std::env::temp_dir().join("lx_core_file_fd_test.txt");
+    let _ = std::fs::remove_file(&tmp_file);
     let out = lx()
         .arg("run")
         .arg(repo_root().join("tests/core/file_fd.lx"))
         .output()
         .expect("启动 lx");
-    let _ = std::fs::remove_file("/tmp/lx_core_file_fd_test.txt");
+    let _ = std::fs::remove_file(&tmp_file);
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
