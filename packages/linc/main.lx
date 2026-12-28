@@ -31,6 +31,8 @@ use @terminal_panel::terminal_panel_write_text
 use @vim::vim_feed_text
 use @vim_state::vim_mode_name
 use @search::count_matches
+use @session::session_data_dir
+use @session::session_restore
 use @textfont::setup_default_font
 use @theme::normalize_theme_name
 use @theme::THEME_CONTRAST
@@ -291,13 +293,20 @@ fn main() {
     }
     ed.refresh_tree()
     log("文件树刷新完成 tree=" + to_string(ed.workspace.tree.len() as i64))
+    let mut restored_session = false
+    if window_mode && path.len() == 0usize && open_extra.len() == 0usize && !ed.remote.connected {
+        restored_session = session_restore(&mut ed, session_data_dir())
+        if restored_session {
+            log("会话恢复完成 tabs=" + to_string(ed.docs.len() as i64))
+        }
+    }
     if path.len() > 0 {
         ed.open_file(path) or { {
                 println("linc: 无法打开 " + path + ": " + e)
                 return
             } }
         {}
-    } else {
+    } else if !restored_session {
         let _ = ed.open_text(demo_path(), demo_text())
     }
     let mut oi = 0usize

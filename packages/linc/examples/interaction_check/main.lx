@@ -65,6 +65,12 @@ use linc::search::search_text
 use linc::search::search_text_opts
 use linc::search::SearchOptions
 use linc::selection::Position
+use linc::session::session_data_dir
+use linc::session::session_flush
+use linc::session::session_quit_allows_exit
+use linc::session::session_restore
+use linc::session::session_signature
+use core::file::list_dir
 use linc::theme::next_theme_name
 use linc::theme::normalize_theme_name
 use linc::theme::theme_for
@@ -654,6 +660,112 @@ fn check_tab_indent() {
     assert(ed.docs[di].text() == "fn f() {\n    x\n}\n")
     assert(!handle_key_event(&mut ed, 48, true, false, false, false, "\t"))
     assert(ed.workspace.active == di)
+}
+
+/// 会话恢复与热退出备份回归（参照 Winc Hot Exit）：
+/// 正常退出不被未保存文档拦截；下次启动恢复标签顺序、活动标签、未命名文档与未保存全文。
+fn check_session_hot_exit() {
+    let base = "/tmp/linc_session_check"
+    let root = base + "/proj"
+    let other = base + "/other"
+    let data = base + "/data"
+    let data2 = base + "/data2"
+    let _ = run_shell("rm -rf '" + base + "' && mkdir -p '" + root + "' '" + other + "'") or { let _ = e; panic("unexpected error") }
+    let fa = root + "/a.lx"
+    let disk_text = "fn a() {\n}\n"
+    write_text(fa, disk_text) or { let _ = e; panic("unexpected error") }
+
+    let mut ed = Editor::new(root)
+    ed.open_file(fa) or { let _ = e; panic("unexpected error") }
+    ed.docs[0].set_caret(Position::new(1usize, 0usize))
+    let _ = ed.insert_text("// edit\n")
+    let _ = ed.new_untitled()
+    let _ = ed.insert_text("hello 未保存\n")
+    let _ = ed.new_untitled()
+    let _ = ed.insert_text("第二段")
+    assert(ed.docs.len() == 3usize)
+    assert(ed.docs[1].untitled_name == "untitled" && ed.docs[2].untitled_name == "untitled-2")
+    assert(ed.docs[0].is_dirty() && ed.docs[1].is_dirty() && ed.docs[2].is_dirty())
+    // 保存选区与活动标签，验证下次启动一并恢复。
+    ed.docs[0].set_caret(Position::new(1usize, 3usize))
+    ed.docs[1].set_caret(Position::new(0usize, 3usize))
+    let _ = ed.switch_to(1usize)
+    assert(session_flush(&ed, data))
+
+    let mut ed2 = Editor::new(root)
+    assert(session_restore(&mut ed2, data))
+    assert(ed2.docs.len() == 3usize)
+    assert(ed2.workspace.active == 1usize)
+    assert(ed2.docs[0].path == fa)
+    assert(ed2.docs[0].text() == "fn a() {\n// edit\n}\n")
+    assert(ed2.docs[0].is_dirty())
+    assert(ed2.docs[0].selection.cursor.line == 1usize && ed2.docs[0].selection.cursor.col == 3usize)
+    assert(ed2.docs[1].untitled_name == "untitled")
+    assert(ed2.docs[1].text() == "hello 未保存\n")
+    assert(ed2.docs[1].is_dirty())
+    assert(ed2.docs[1].selection.cursor.line == 0usize && ed2.docs[1].selection.cursor.col == 3usize)
+    assert(ed2.docs[2].untitled_name == "untitled-2")
+    assert(ed2.docs[2].text() == "第二段")
+    assert(ed2.docs[2].is_dirty())
+    // 热退出不覆盖磁盘原文件。
+    assert((read_text(fa) or { let _ = e; "" }) == disk_text)
+
+    // 退出请求：存在未保存内容仍允许退出，并写好备份供下次恢复。
+    let mut qed = Editor::new(root)
+    qed.open_file(fa) or { let _ = e; panic("unexpected error") }
+    let _ = qed.new_untitled()
+    let _ = qed.insert_text("退出前的未保存内容")
+    assert(qed.docs[1].is_dirty())
+    assert(session_quit_allows_exit(&mut qed, data2))
+    let mut qed2 = Editor::new(root)
+    assert(session_restore(&mut qed2, data2))
+    assert(qed2.docs.len() == 2usize)
+    assert(!qed2.docs[0].is_dirty())
+    assert(qed2.docs[1].untitled_name == "untitled")
+    assert(qed2.docs[1].text() == "退出前的未保存内容")
+    assert(qed2.docs[1].is_dirty())
+    assert(qed2.workspace.active == 1usize)
+
+    // 未命名保存为磁盘文件并刷新备份：旧备份被清理，下次恢复为干净文档。
+    let saved_path = root + "/saved_untitled.lx"
+    assert(qed2.save_active_as(saved_path))
+    assert(session_flush(&qed2, data2))
+    let mut qed3 = Editor::new(root)
+    assert(session_restore(&mut qed3, data2))
+    assert(qed3.docs.len() == 2usize)
+    assert(qed3.docs[1].path == saved_path)
+    assert(qed3.docs[1].text() == "退出前的未保存内容")
+    assert(!qed3.docs[1].is_dirty())
+
+    // 不同工作区会话互不覆盖；无会话数据目录/缺失会话返回 false。
+    write_text(other + "/other.lx", "other") or { let _ = e; panic("unexpected error") }
+    let mut oed = Editor::new(other)
+    oed.open_file(other + "/other.lx") or { let _ = e; panic("unexpected error") }
+    assert(session_flush(&oed, data))
+    let mut r3 = Editor::new(root)
+    assert(session_restore(&mut r3, data))
+    assert(r3.docs.len() == 3usize)
+    let mut o2 = Editor::new(other)
+    assert(session_restore(&mut o2, data))
+    assert(o2.docs.len() == 1usize && o2.docs[0].path == other + "/other.lx")
+    let mut fresh = Editor::new(base + "/empty")
+    assert(!session_restore(&mut fresh, data))
+    assert(!session_flush(&ed, ""))
+
+    // 会话签名随脏内容/选区变化（运行期每秒据此刷新备份）。
+    let mut siged = Editor::new(root)
+    let _ = siged.open_text(fa, "abc\n")
+    siged.docs[0].set_caret(Position::new(0usize, 3usize))
+    let s0 = session_signature(&siged)
+    let _ = siged.insert_text("x")
+    let s1 = session_signature(&siged)
+    assert(s1 != s0)
+    siged.docs[0].set_caret(Position::new(0usize, 0usize))
+    assert(session_signature(&siged) != s1)
+
+    // 数据目录环境变量覆盖（测试结束后恢复为空）。
+    let _ = list_dir(data + "/sessions") or { let _ = e; panic("unexpected error") }
+    assert(session_data_dir().len() > 0usize)
 }
 
 fn check_scroll_and_clipboard_classification() {
@@ -1553,6 +1665,17 @@ fn check_ui_scrollbar_cursor_menu() {
     let cy2 = (lines_top() + LINE_HEIGHT + 1.0f32 + 5.0f32) as i32
     let ci2 = (((cy2 as i64) * (cb2.width as i64) + (cx2 as i64)) * 4i64) as usize
     assert(cb2.pixels[ci2] == 255u8 && cb2.pixels[ci2 + 1] == 255u8 && cb2.pixels[ci2 + 2] == 255u8)
+
+    // 中文宽字符：插入符按字形前进宽度（全角 13px）落在“刚刚”之后，不再按固定半角宽度压在字上。
+    let mut zed = Editor::new(".")
+    let _ = zed.open_text("/tmp/zh_caret_ui.lx", "刚刚\n")
+    let _ = zed.set_viewport_lines(viewport_lines_for(200.0f32))
+    zed.docs[0].set_caret(Position::new(0usize, 2usize))
+    let zb = render_frame(&zed, 320.0f32, 200.0f32, 1.0f32)
+    let zx = (editor_origin_x(&zed) + EDITOR_PAD + LINE_TEXT_OFFSET + 26.0f32 + 1.0f32) as i32
+    let zy = (lines_top() + 1.0f32 + 5.0f32) as i32
+    let zi = (((zy as i64) * (zb.width as i64) + (zx as i64)) * 4i64) as usize
+    assert(zb.pixels[zi] == 255u8 && zb.pixels[zi + 1] == 255u8 && zb.pixels[zi + 2] == 255u8)
 
     // 插入符垂直居中：高度 12、行顶偏移 0.5，中心与 13px 字形行盒中心对齐。
     let line_top = (lines_top()) as i32
@@ -3530,6 +3653,7 @@ fn main() {
     check_file_icons()
     check_keymap_text_modifiers()
     check_tab_indent()
+    check_session_hot_exit()
     check_scroll_and_clipboard_classification()
     check_damage_redraw()
     check_ime_composition()

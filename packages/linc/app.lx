@@ -32,6 +32,10 @@ use @keymap::CLIPBOARD_PASTE
 use @scroll::discrete_scroll_lines
 use @scroll::ScrollAccumulator
 use @selection::Position
+use @session::session_data_dir
+use @session::session_flush
+use @session::session_quit_request
+use @session::session_signature
 use @view::CHROME_H
 use @view::editor_drag_pos_at_in
 use @view::editor_pos_at_in
@@ -318,32 +322,14 @@ fn linc_on_quit() {
 }
 
 /// 处理一次退出请求（Cmd+Q / Alt+F4 / 关闭窗口 / 系统退出 / 菜单退出）：
-/// 返回 true 表示允许退出；有未保存文档时拦截并提示，返回 false。
+/// 参照 Winc Hot Exit，不因未保存文档拦截退出；允许退出前写会话与未保存文档备份。
 fn handle_quit_request(quit_state: &mut QuitState, ed: &mut Editor): bool {
-    let allowed = quit_state.request()
-    if allowed {
-        return true
+    let data_dir = session_data_dir()
+    let ok = session_quit_request(quit_state, ed, data_dir)
+    if ok {
+        log("退出：已写入会话与未保存文档备份")
     }
-    if !quit_state.pending() {
-        return false
-    }
-    let mut dirty = false
-    let mut i = 0usize
-    while i < ed.docs.len() {
-        if ed.docs[i].is_dirty() {
-            dirty = true
-            break
-        }
-        i = i + 1usize
-    }
-    if dirty {
-        quit_state.cancel()
-        ed.status = "未保存的修改：请先保存（Cmd+S）再退出"
-        log("退出被拦截：存在未保存的文档")
-        return false
-    }
-    quit_state.confirm()
-    return true
+    return ok
 }
 
 /// 运行真实窗口事件循环：返回 0 正常退出，-1 窗口创建失败。
@@ -394,6 +380,9 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
     let mut scroll_drag_grab = 0.0f32
     let mut scroll_acc = ScrollAccumulator::new()
     let mut last_watch_ms = monotonic_ms()
+    let session_dir = session_data_dir()
+    let mut last_session_ms = monotonic_ms()
+    let mut last_session_sig = session_signature(&ed)
     ed.window_active = window_is_active(window) != 0
     let mut caret_focused = ed.caret_focused()
     let mut last_blink_ms = monotonic_ms()
@@ -907,6 +896,15 @@ pub fn run_window(mut ed: Editor, width: i32, height: i32, x: i32?, y: i32?): Ed
                         let bh = fbmp.height
                         let _ = present_frame_rgba(window, &fbmp.pixels[..], bw, bh, bw * 4)
                     }
+                }
+            }
+            // 参照 Winc Hot Exit：约每秒检查会话签名，变化时增量刷新会话与脏文档备份。
+            if now - last_session_ms >= 1000i64 {
+                last_session_ms = now
+                let sig = session_signature(&ed)
+                if sig != last_session_sig {
+                    last_session_sig = sig
+                    let _ = session_flush(&ed, session_dir)
                 }
             }
             // 空闲节拍：插入符相位翻转（无文档/终端聚焦/IME 组合时只更新时间戳，不闪烁）。

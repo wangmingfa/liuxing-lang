@@ -752,6 +752,39 @@ fn col_at_x_in_line(line: str, rel_x: f32): usize {
     return col
 }
 
+/// 行内码点列 → 横坐标：按与 `col_at_x_in_line` 相同的字形前进宽度累加，
+/// 供插入符定位使用，避免中文等全角字符按固定半角宽度计算导致光标压在字上。
+fn x_at_col_in_line(line: str, col: usize): f32 {
+    let mut i = 0usize
+    let mut c = 0usize
+    let mut x = 0.0f32
+    while i < line.len() && c < col {
+        let w = utf8_byte_width(line[i])
+        if i + w > line.len() {
+            break
+        }
+        x = x + grapheme_advance(line[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
+        i = i + w
+        c = c + 1usize
+    }
+    return x
+}
+
+/// 纯文本宽度的字形前进宽度之和（IME 预编辑片段用）。
+fn text_advance_width(text: str): f32 {
+    let mut i = 0usize
+    let mut x = 0.0f32
+    while i < text.len() {
+        let w = utf8_byte_width(text[i])
+        if i + w > text.len() {
+            break
+        }
+        x = x + grapheme_advance(text[i..i + w], EDITOR_FONT_SIZE, 1.0f32)
+        i = i + w
+    }
+    return x
+}
+
 /// 复制 `Option<Color>`（`Color` 是 copy，`Option` 不是）。
 fn copy_bg(o: &Color?): Color? {
     return match o {
@@ -1503,20 +1536,21 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     let mut line_nodes: Vec<Widget> = Vec::new()
     let mut status = "Ln 0, Col 0  UTF-8"
     let mut cursor_line: usize = 0usize
-    let mut cursor_col: usize = 0usize
+    let mut caret_prefix_width: f32 = 0.0f32
     let mut cursor_visible: bool = false
     let mut current_line_visible: bool = false
     let mut token_total: usize = 0usize
     if ed.has_active() {
         let doc = &ed.docs[ed.workspace.active]
         cursor_line = doc.selection.cursor.line
-        cursor_col = doc.selection.cursor.col
+        let caret_src = doc.buffer.line(cursor_line)
+        caret_prefix_width = x_at_col_in_line(caret_src, doc.selection.cursor.col)
         if ed.ime_preedit.len() > 0 {
             let mut ic = ed.ime_cursor
             if ic > ed.ime_preedit.len() {
                 ic = ed.ime_preedit.len()
             }
-            cursor_col = cursor_col + ed.ime_preedit[..ic].len_chars()
+            caret_prefix_width = caret_prefix_width + text_advance_width(ed.ime_preedit[..ic])
         }
         current_line_visible = cursor_line >= ed.viewport_top && cursor_line < ed.viewport_top + ed.viewport_lines
         cursor_visible = ed.caret_focused() && current_line_visible
@@ -1799,7 +1833,7 @@ pub fn build_shell(ed: &Editor, width: f32, height: f32, scale: f32): Widget {
     }
     ed_stack.push(single(ui`<container w_fill h_fill overflow_hidden scroll_both="true">...${line_nodes}</container>`))
     if cursor_visible {
-        let caret_x = LINE_TEXT_OFFSET + (cursor_col as f32) * CHAR_WIDTH
+        let caret_x = LINE_TEXT_OFFSET + caret_prefix_width
         let caret_y = ((cursor_line - ed.viewport_top) as f32) * LINE_HEIGHT + (EDITOR_FONT_SIZE - CARET_HEIGHT) * 0.5f32
         // 插入符：暗色主题为纯白（#ffffff），亮色主题用前景深色保证对比度。
         let caret_base = if theme.background.r < 0.5f32 { Color::white() } else { theme.foreground }

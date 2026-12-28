@@ -705,3 +705,25 @@ M1 明确不做：真实窗口事件循环、鼠标/键盘交互、目录树扫�
 - **控制器（`editor.lx`）**：新增 `indent()`/`outdent()` 调活动文档并 `ensure_cursor_visible()`；`handle_key` 普通编辑分支 `Key::Tab => self.indent()`、`Key::Backtab => self.outdent()`。
 - **回归**：`interaction_check` 新增 `check_tab_indent`（上下文补齐 4 空格、缩进区内补到下一个停位、单次整段撤销、行内对齐下一 4 列停位、Ctrl/Cmd+Tab 切标签、Shift+Tab 反缩进不切标签、多行选区缩进跳过空行且末行 col0 不含、闭括号/无缩进行反缩进到边界返回 false），并把 `check_keymap_text_modifiers` 的切换标签断言改为 Ctrl/Cmd+Tab；同步 `packages/linc/README.md`。
 - **验证**：`LX_CACHE_ROOT=/tmp/lx-cache-tabindent lx run packages/linc/examples/interaction_check/main.lx` 输出 `interaction_check=ok`；`lx fmt --check`、`lx check packages/linc`、`check-quick linc` 全绿。
+
+
+## 31. 2026-12-28 中文/全角字符插入符定位修复
+
+- **现象**：在编辑区输入中文（如 `刚刚`）后，插入符仍停在第一个/第二个字内部，与字形重叠（状态栏列号正确）。
+- **根因**：`view.lx` 绘制插入符用 `LINE_TEXT_OFFSET + cursor_col * CHAR_WIDTH`（固定 7.8px/字符），而编辑行文本与鼠标命中/拖拽（`col_at_x_in_line`）都按 `grapheme_advance`：ASCII 0.6em=7.8px、非 ASCII 全角 1em=13px；中文列按 7.8px 计算导致光标落点偏左。
+- **修复**：新增 `x_at_col_in_line(line, col)` 与 `text_advance_width(text)`，按与 `col_at_x_in_line` 相同的字形前进宽度累加行内码点宽度；`render_frame` 用 `x_at_col_in_line(line, cursor.col)` 加 IME 预编辑前缀宽度 `text_advance_width(preedit[..ime_cursor])` 作为 `caret_prefix_width`，`caret_x = LINE_TEXT_OFFSET + caret_prefix_width`，保证 ASCII、中文/全角与 IME 组合态插入符都与文字排版一致。
+- **回归**：`interaction_check::check_text_render_pixels` 增加中文用例：打开 `刚刚` 把光标放到第 2 列，断言插入符白色像素位于 `LINE_TEXT_OFFSET + 26px`（2×13px）处。
+
+## 32. 2026-12-28 退出不拦截与 Hot Exit 会话恢复（参照 Winc）
+
+- **需求**：有未保存内容时也能正常退出；下次启动自动恢复上次打开的标签，并把未保存内容恢复为脏缓冲。
+- **Winc 实现参考**：上游 `DEEIX-AI/Winc` 的 Hot Exit 在 `winc-app/src/app/lifecycle/closing.rs` 中不因脏文档阻止退出，先 `persist_all_editors_to_disk` 再允许退出；`startup.rs` 启动时逐工作区恢复会话（干净文件重新读取、备份恢复为相冲突/脏文档）；`winc-app/src/app/lifecycle/backup.rs` 用约 1 秒的定时器把未保存编辑器的完整文本写入应用支持目录 `backups/<folder_hash>/`（魔数 + JSON 头 + 原文），`state.json` 的 `sessions` 记录每个工作区打开的 `files` 与 `active`，干净文档在关闭/保存时清理备份。Linc 沿用相同行为与按工作区隔离的数据布局，简化为每工作区独立会话文件。
+- **新增 `packages/linc/session.lx`**：
+  - 数据目录 `session_data_dir()`：`LINC_DATA_DIR` 优先；macOS 默认 `~/Library/Application Support/linc`，其它平台 `~/.config/linc`；空串表示禁用。`workspace_abs_root(root)` 将默认 `"."` 结合 `PWD` 规范化为绝对路径，会话/备份按该路径 FNV-1a 64 位哈希隔离：`sessions/<hash>.json` 与 `backups/<hash>/<key>`。
+  - `session_flush(ed, data_dir)`：逐标签写入 `path`/`untitled`/`anchorLine`/`anchorCol`/`cursorLine`/`cursorCol` 到会话 JSON（含 `folder` 与 `active`）；对 dirty 且非二进制预览文档写备份文件（首行 `LINC_BACKUP_V1` + 一行 JSON 头 + 原始全文，命名文件 key 为 `f-<path hash>`、未命名文档为 `u-<untitled_name>`）；写完后清理该工作区中已不再是脏文档的旧备份（保存/关闭/清空的文档不留残留）；写备份失败时保留旧备份并返回 false。
+  - `session_restore(ed, data_dir)`：读取当前工作区会话；未命名标签先用 `Document::new_untitled` 创建、若有备份用新 `Document::restore_backup_text` 恢复为脏；命名标签有备份时以磁盘文件为新基线（文件不存在则空基线）再恢复备份全文为脏、无备份时 `open_file` 从磁盘打开；逐标签应用选区并恢复活动标签、重置视口；无会话文件/解析失败/工作区不匹配返回 false。无会话文件时 `main.lx` 仍走原默认演示文件。
+  - `session_signature(ed)`：混合工作区、活动标签、标签列表、脏标记、脏全文哈希与选区，供事件循环约每 1s 比较并只在变化时刷新备份（参照 Winc 的 1s Hot Exit 定时器）。
+  - `session_quit_request(quit_state, ed, data_dir)`：先请求退出状态机；挂起时写入会话与备份后 `confirm()` 并始终允许退出（保存失败仅写 `status`，不再取消退出）；`session_quit_allows_exit` 供不依赖 lxui 的回归模拟拦截态。
+- **接入**：`document.lx` 新增 `restore_backup_text`（保留 `saved_text` 磁盘基线，只替换缓冲/选区/历史，内容与基线不同即 dirty）；`app.lx::handle_quit_request` 改调 `session_quit_request`，删除原先 `未保存的修改：请先保存` 拦截逻辑；`run_window` 持有 `session_dir`/`last_session_sig` 并在 `EVENT_NONE` 中每秒刷新；`main.lx` 仅在 GUI、未显式传文件/`--open`、非远端连接时在打开默认演示前调用 `session_restore`，无会话才打开内置 demo，`--headless` 不读会话避免影响快照测试；会话恢复不把脏缓冲写回磁盘原文件。
+- **回归**：`interaction_check` 新增 `check_session_hot_exit` 覆盖：脏命名文件 + 两个未命名文档热备份后恢复标签顺序/活动标签/选区/内容/dirty、磁盘原文件未被改写、`session_quit_allows_exit` 对脏文档允许退出、退出后恢复未命名未保存内容、未命名另存为后清理旧备份并在下次恢复为干净文件、不同工作区会话互不覆盖、缺失数据目录/会话返回 false、`session_signature` 随内容与选区变化。
+- **验证**：`interaction_check=ok`；`lx check packages/linc`（43 文件）、`lx fmt --check`、`check-quick linc`、设计稿 `--verify-output` 全绿。边界：SSH 远端工作区暂不持久化会话；备份不保留未保存文件的撤销历史；备份按编辑缓冲规范化后的文本保存（与原编辑器既有 CRLF 归一保存一致）。

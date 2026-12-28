@@ -13,7 +13,7 @@ Linc 取自 lx + Winc（L + INC），是用 lx 实现的 Winc 复刻编辑器。
 Editor（editor.lx）───────────────┐
    │ 持有 Workspace / Vec<Document> / 视口 / 剪贴板 / 查找、命令面板与项目搜索/替换状态
    ├─ document.lx / text.lx / selection.lx / editing.lx
-   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx
+   ├─ search.lx / syntax.lx / workspace.lx / palette.lx / keys.lx / config.lx / theme.lx / fileio.lx / watcher.lx / lsp.lx / git.lx / preview.lx / terminal.lx / session.lx
    ├─ terminal_panel.lx（PTY 面板）/ vim_state.lx+vim.lx（Vim 模式）/ plugin_state.lx+plugin.lx（插件宿主）/ remote.lx（SFTP/SSH 工作区）
    │
    ├─ 默认 GUI 模式：app.lx 通过 lxpf 开窗口、等事件
@@ -23,7 +23,7 @@ Editor（editor.lx）───────────────┐
          │ 绘制：view.render_frame → lxpf::present::present_frame_rgba
 ```
 
-- `view.lx` 负责窗口壳（岛式浮起面板：窗口深色底上左边侧栏岛 + 右边编辑/终端岛，圆角 6、外边距与岛间距各 6，状态栏在两岛外底部；`build_chrome` 顶栏叠在两岛顶部，侧栏文件树与标签/编辑/终端内容从 y=36 起；终端与预览分栏和右岛共用同一岛色、无缝融合；macOS 用原生菜单，窗口内不再自绘菜单条）、固定几何常量、命中测试、侧栏/编辑区滚动条几何与命中（6px 胶囊滑块、仅滑块无轨道、右缘距所在窗格边界/分割线 2px、默认隐藏且仅鼠标悬停对应滚动区域时显示；鼠标悬停在滑块上时再加宽 2px 并向左扩展、颜色由 `border_strong` 向 `muted_foreground` 混合 60%（比纯 `muted_foreground` 略收，避免暗色主题过白）；`Editor.scroll_hover` / `scrollbar_hover` 由 `app.lx` 鼠标事件通过 `scroll_hover_region_at` / `scrollbar_thumb_hover_at` 维护）、编辑区光标绘制与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较。
+- `view.lx` 负责窗口壳（岛式浮起面板：窗口深色底上左边侧栏岛 + 右边编辑/终端岛，圆角 6、外边距与岛间距各 6，状态栏在两岛外底部；`build_chrome` 顶栏叠在两岛顶部，侧栏文件树与标签/编辑/终端内容从 y=36 起；终端与预览分栏和右岛共用同一岛色、无缝融合；macOS 用原生菜单，窗口内不再自绘菜单条）、固定几何常量、命中测试、侧栏/编辑区滚动条几何与命中（6px 胶囊滑块、仅滑块无轨道、右缘距所在窗格边界/分割线 2px、默认隐藏且仅鼠标悬停对应滚动区域时显示；鼠标悬停在滑块上时再加宽 2px 并向左扩展、颜色由 `border_strong` 向 `muted_foreground` 混合 60%（比纯 `muted_foreground` 略收，避免暗色主题过白）；`Editor.scroll_hover` / `scrollbar_hover` 由 `app.lx` 鼠标事件通过 `scroll_hover_region_at` / `scrollbar_thumb_hover_at` 维护）、编辑区光标绘制与编辑行富文本片段；编辑行用 `<span>` 片段拼装并直接以 `ui` DSL `<rich-spans>...${spans}</rich-spans>` 模板构造；`TokenKind` 使用 `#[derive(Eq)]` 与 `==`/`!=` 比较；插入符横坐标改用 `x_at_col_in_line` 按 `grapheme_advance` 累加行内码点真实前进宽度（ASCII 0.6em、中文/全角 1em，IME 预编辑片段用 `text_advance_width`），不再按固定 `CHAR_WIDTH * 列数` 计算，修复中文光标压在字上的问题。
 - `keymap.lx` 是纯 lx 的键盘事件映射（macOS 虚拟键码 + 修饰键位 + 实际 UTF-8 文本 → 编辑命令 / 快捷键），不依赖平台 FFI，便于无头断言。
 - `palette.lx` 提供快速打开的工作区文件遍历、模糊匹配排序与命令注册表；`search.lx` 提供文件内查找、工作区多文件搜索与替换；`keys.lx`/`config.lx`/`theme.lx` 提供键位表、工作区配置与主题；`watcher.lx` 基于 `lxpf::watch` 元数据轮询工作区根目录与已打开文档的外部改动；`lsp.lx` 通过 `lxpf::process` 与语言服务器通信并由 `Editor` 驱动同步/诊断/请求；`git.lx` 通过同一进程层同步执行 git CLI，解析 porcelain 状态、差异、暂存/提交与历史，编辑器状态栏/浮层展示分支、改动计数、差异视图、文件历史与冲突标记；`view.lx` 以叠放浮层渲染查询框与候选/命中列表、LSP 补全/悬浮/签名帮助面板、诊断面板、代码动作选择器、符号面板、Git 状态/差异/提交/历史面板与行尾 inlay hints，项目替换面板额外显示替换输入行，编辑区 gutter/状态栏显示诊断与 Git 摘要；M6 在编辑区右侧增加预览分栏（Markdown/CSV/HTML/SVG 文本化/安全栅格化预览、PNG/BMP/GIF/JPEG/WebP（VP8L 无损、有损 VP8 与纯 lx 动画逐帧合成）/SVG（含 `<use>/<text>/clipPath/mask` 与高级滤镜）/PDF（矢量页、嵌入图像/裁剪、Type3 嵌入字形轮廓、ExtGState 软蒙版、扫描件 macOS Vision OCR）/Office（docx/pptx/xlsx 多页分页/注册字形缓存；docx/pptx/xlsx 像素级版式）预览图用 `ui` DSL `<image fit="contain" sampling="bilinear"/>` 渲染、PDF 文本抽取（含 ToUnicode CMap）与 Office 文本抽取/富摘要与安全提示），状态栏显示预览类型，`hit_test_in`/`editor_pos_at_in` 会吞掉预览区点击。
 - 遇到语言、`lxui` 或 `lxpf` 缺失能力时：在代码对应位置留 `TODO`，并把缺口登记到 `.agents/TASKS.md` 与设计稿 §6。
@@ -45,6 +45,7 @@ Editor（editor.lx）───────────────┐
 | `editing.lx` | `Change`/`Transaction`/`History`，连续同位置输入合并为一条撤销 |
 | `search.lx` | 非重叠子串查找、计数与区间；项目搜索 `ProjectHit`/`search_text`/`search_files`/`search_workspace`（行/码点列/预览）；项目替换 `replace_all_text`/`replace_in_file`；带选项版本 `*_opts`（大小写、整词、正则子集） |
 | `syntax.lx` | LX 完整语法高亮：跨行状态机（嵌套块注释 `/* */`、`"""` 三引号串、反引号模板串含 `${}` 插值、`#[...]`/`#![...]` 属性）、`///`/`//!` 文档注释、全量关键字、内建值（true/false/Some/None/Ok/Err/self/Self）、类型名（i8..usize/f32/f64/bool/char/str/Vec/Map/Set/Option/Result）、数字（含 0x/0b/0o 与后缀）；`tokenize_line_in` 按行推进 `SyntaxState` |
+| `session.lx` | 会话恢复与热退出备份（参照 Winc Hot Exit）：`session_data_dir`（`LINC_DATA_DIR` 覆盖，默认 macOS `~/Library/Application Support/linc`、其它 `~/.config/linc`）、`workspace_abs_root`、`session_flush`（为每个脏文档写 `LINC_BACKUP_V1` 魔数 + JSON 头 + 原文备份，写 `sessions/<workspace_hash>.json` 标签/活动/选区，清理已保存/已关闭文档的旧备份）、`session_restore`（按工作区恢复标签顺序/活动标签/选区：干净文件磁盘打开、备份文档恢复为脏缓冲、未命名文档连内容恢复）、`session_signature`（脏内容/选区/标签签名供 GUI 每秒增量刷新）、`session_quit_request`/`session_quit_allows_exit`（退出不再拦截，先写会话备份再放行）；数据目录不可用/远端连接时安全返回 |
 | `workspace.lx` | 工作区根、目录文件树 `tree`（扁平行含 `depth` 层级；`expanded` 记录展开目录，`flatten_dir` 递归展开已展开目录，目录在前按名排序）、`is_expanded`/`toggle_expanded`、活动文件列表 |
 | `palette.lx` | 工作区文件遍历、模糊匹配排序、命令注册表（36 个命令：编辑器命令、三套主题切换、14 个 LSP 命令、6 个 Git 命令与 2 个预览命令 `preview_toggle`/`preview_refresh`）与标题/默认快捷键提示
 | `keys.lx` | 键位表数据层：`KeyChord`/`KeyBinding`/`Keymap`、44 个 action、默认键位（含 `mod+shift+t` 重开、14 个 LSP 快捷键、5 个 Git 快捷键：`⇧⌘G`/`⌥G`/`⌥S`/`⌥M`/`⌥L` 与 2 个预览快捷键 `⇧⌘V`/`⌥⇧V`）、`parse_chord`/`chord_label`/`chord_text`、`find_action`/`action_hint`、`apply_keymap_overrides` 校验与覆盖
@@ -89,8 +90,9 @@ Linc 启动时通过 `lxui::log` 输出带 `[lxui] ` 前缀的里程碑日志到
 
 Linc 的窗口退出统一走 `lxui::quit::QuitState`（`app.lx::handle_quit_request`）：
 
-- **默认退出**：macOS 下 `Cmd+Q`（无论是否安装原生菜单）、窗口关闭按钮、Dock/系统退出与菜单「Quit Linc」都转成退出请求；没有未保存文档时直接允许退出，执行 `on_quit` 自定义动作（日志 `退出动作：执行退出前自定义操作`），随后停止插件/终端/LSP 并销毁窗口。
-- **拦截**：存在未保存文档（`Document::is_dirty()`）时取消退出，状态栏提示 `未保存的修改：请先保存（Cmd+S）再退出`，窗口保持运行；保存后可再次退出。
+- **默认退出（Hot Exit，参照 Winc）**：macOS 下 `Cmd+Q`（无论是否安装原生菜单）、窗口关闭按钮、Dock/系统退出与菜单「Quit Linc」都转成退出请求；存在未保存文档也不再拦截，而是先由 `session.lx::session_quit_request` 把当前工作区会话与脏文档备份写入应用数据目录，再允许退出，执行 `on_quit` 自定义动作，随后停止插件/终端/LSP 并销毁窗口。
+- **会话与备份**：数据目录优先取 `LINC_DATA_DIR`，macOS 默认 `~/Library/Application Support/linc`，其它平台 `~/.config/linc`；每个工作区按绝对根路径哈希独立保存 `<data>/sessions/<hash>.json`（标签顺序/活动标签/选区）与 `<data>/backups/<hash>/<key>`（脏文档全文：`LINC_BACKUP_V1` 首行 + JSON 头 + 原文；命名文件按路径哈希、未命名按名称）。GUI 事件循环约每秒按 `session_signature` 检查内容/选区/标签变化并增量刷新备份（等同 Winc 约 1s 的 Hot Exit 定时器）；退出前无条件刷新，保存后的旧备份在下一次刷新时清理。
+- **下次启动恢复**：GUI 模式且未显式传文件参数时，`main.lx` 在打开默认演示文件前调用 `session_restore` 恢复该工作区上次的标签：干净文档从磁盘打开，带备份的文档恢复全文并保持未保存（dirty）状态，未命名临时文档连同名称与内容一起恢复，并恢复标签顺序、活动标签与光标选区；不会把脏缓冲写回磁盘原文件。`--headless` 不读会话，避免影响无头快照/测试；远端 SSH 工作区当前不持久化会话；会话文件缺失/损坏/工作区不匹配时回退默认演示文件。
 - **Alt+F4**：`lxui::quit::is_quit_shortcut` 已识别 Windows/Linux 的 `Alt+F4`，宿主事件循环收到对应按键事件时同样走 `handle_quit_request`；当前 `lxpf` 的 Windows/Linux 窗口实现仍是 stub，待平台层落地后生效。
 
 ## 快速开始
@@ -100,7 +102,7 @@ Linc 的窗口退出统一走 `lxui::quit::QuitState`（`app.lx::handle_quit_req
 **默认启动 GUI 窗口**（macOS 通过 `lxpf` 开真实窗口；`--` 之后才是 Linc 的参数）：
 
 ```sh
-# 启动 Linc（默认打开内置演示文件）
+# 启动 Linc（默认恢复当前工作区上次会话；首次启动打开内置演示文件）
 ./lx.sh run packages/linc
 
 # 打开指定文件；文件所在目录自动作为工作区根
