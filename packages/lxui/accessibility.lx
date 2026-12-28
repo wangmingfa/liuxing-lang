@@ -579,6 +579,9 @@ fn child_id(parent: Id, w: &Widget, index: usize): Id {
 
 /// 在值树里定位模态对话框节点，只导出该子树（child_base 偏移在找到后生效）。
 fn extract_modal_rec(w: &Widget, id: Id, modal_id: u64, child_base: usize, focus: u64?, inh_disabled: bool): Vec<A11yNode> {
+    if w.ghost {
+        return Vec::new()
+    }
     let disabled = inh_disabled || w.disabled
     if id.raw == modal_id {
         return extract_rec(w, child_base, id, focus, false, 0usize, None, 0usize, false, disabled)
@@ -639,6 +642,9 @@ fn a11y_bar_panel(items: &Vec<MenuNode>, path: &Vec<str>, out: &mut Vec<MenuNode
 }
 
 fn extract_rec(w: &Widget, child_base: usize, id: Id, focus: u64?, sort_bound: bool, sort_col: usize, sort_dir: u32?, col: usize, req: bool, inh_disabled: bool): Vec<A11yNode> {
+    if w.ghost {
+        return Vec::new()
+    }
     let disabled = inh_disabled || w.disabled
     let field_req = match &w.content {
         Content::Field { .. } => w.field_required,

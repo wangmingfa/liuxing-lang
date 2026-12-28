@@ -456,6 +456,9 @@ pub struct Widget {
     pub key: u64?,
     /// 声明式属性过渡（`<transition>` DSL 标签设置；None 不参与过渡，见 `motion.lx`）。
     pub transition: TransitionSpec?,
+    /// 退场幽灵标记：由 `motion.lx` 在退出动画期间置位（参与布局与绘制，
+    /// 交互遍历按禁用处理、命中测试跳过）；普通构建恒为 false。
+    pub ghost: bool,
     /// 覆盖内容固有尺寸（文本测量结果或显式占位）。
     pub measured: (f32, f32)?,
     /// 浮层位置：设置后不占父节点流内空间。
@@ -707,6 +710,7 @@ impl Widget {
             children: children,
             key: None,
             transition: None,
+            ghost: false,
             measured: None,
             float_place: None,
             pin: None,

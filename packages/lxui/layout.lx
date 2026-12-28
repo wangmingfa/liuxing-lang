@@ -79,6 +79,8 @@ pub struct LayoutNode {
     pub yields: bool,
     /// 指针穿透：命中测试跳过本节点（图标不吞点击）。
     pub ignores_pointer: bool,
+    /// 退场幽灵：命中测试跳过整棵子树（仍参与布局与绘制）。
+    pub ghost: bool,
     /// 滚动偏移（物理像素）。
     pub scroll_x: i32,
     pub scroll_y: i32,
@@ -537,6 +539,7 @@ impl LayoutTree {
             breaks: w.breaks,
             yields: w.yields,
             ignores_pointer: w.ignores_pointer,
+            ghost: w.ghost,
             scroll_x: w.scroll_x,
             scroll_y: w.scroll_y,
             both_axes: w.both_axes,

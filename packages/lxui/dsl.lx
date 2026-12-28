@@ -1068,24 +1068,32 @@ pub fn single(frag: Vec<Widget>): Widget {
     return frag[0]
 }
 
-/// 属性过渡扩展标签（对应 `lxui::transition` / `lxui::motion`）：给唯一子节点挂
-/// 声明式属性过渡。终态仍写在内层标签的属性上；目标值变化时由
+/// 过渡扩展标签（对应 `lxui::transition` / `lxui::motion`）：给唯一子节点挂
+/// 声明式过渡声明。终态仍写在内层标签的属性上；目标值变化时由
 /// `lxui::motion::apply_transitions` 在布局前按 `duration`（毫秒，缺省 180）与
 /// `easing`（`linear`/`ease-in`/`ease-out`/`ease-in-out`，缺省 `ease-out`）
 /// 从当前显示值补间到新目标。`prop` 为可动画属性白名单（逗号/空白分隔，`all` 全部，
 /// `none` 关闭且缺省即无过渡）：`width`/`height`（仅固定像素值之间插值）、`p`/`pl`/`pr`、
 /// `gap`、`left`/`top`/`right`、`offset_x`/`offset_y`、`rounded`、`opacity`、
-/// `bg`（颜色插值）、`scale`、`translate_x`/`translate_y`。`key` 给出子节点稳定 Id
+/// `bg`（颜色插值）、`scale`、`translate_x`/`translate_y`。`enter`/`exit` 为节点出现/消失时的覆盖值
+/// （`属性=值` 空白或逗号分隔，如 `opacity=0 translate_y=8 bg=#00000000`；`bg` 接受
+/// `#RGB`/`#RRGGBB`/`#RRGGBBAA`），`enter_duration`/`exit_duration` 单独指定时长
+/// （缺省回落 `duration`），`appear` 为 true 时状态首帧也播放入场。`key` 给出子节点稳定 Id
 /// （同 `Widget.key`）。多子节点按默认竖排容器包装（推荐只包单子节点）；本标签不产生
-/// 额外布局节点。详见设计稿 §7.195。
+/// 额外布局节点。详见设计稿 §7.195、§7.196。
 pub fn transition(
     children~: Vec<Widget> = Vec::new(),
     prop~: str = "none",
     duration~: str = "",
     easing~: str = "ease-out",
+    enter~: str = "",
+    exit~: str = "",
+    enter_duration~: str = "",
+    exit_duration~: str = "",
+    appear~: bool = false,
     key?: u64,
 ): Widget {
-    let spec = transition_parse(prop, duration, easing)
+    let spec = transition_parse(prop, duration, easing, enter, exit, enter_duration, exit_duration, appear)
     let n = children.len()
     let mut wid = Widget::boxed(Style::default())
     if n == 1 {

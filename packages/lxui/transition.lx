@@ -4,6 +4,8 @@
 // `TransitionState`/`TransitionTrack` 也定义在此，由 `motion.lx::apply_transitions`
 // 在布局前推进（影响 width/gap/offset 等布局属性的过渡必须在布局前改写值树样式）。
 // 默认无过渡：仅挂了 `Widget.transition`（TransitionSpec?）的节点参与。
+// v2（设计稿 §7.196）扩展：`enter`/`exit` 单边覆盖样式（`opacity=0 translate_y=8` 形式）、
+// 独立的进入/退出时长与首帧 `appear` 入场；跨帧推进与退场幽灵见 `motion.lx`。
 
 use @color::Color
 use @style::Corners
@@ -52,6 +54,13 @@ pub const TRANSITION_PROP_TRANSLATE_Y: u32 = 65536u32
 /// 全部可动画属性（`prop="all"`）。
 pub const TRANSITION_ALL: u32 = 131071u32
 
+/// 轨道类别：属性/入场补间（普通节点）——`from`→`to` 进度推进。
+pub const TRANSITION_KIND_PROP: u8 = 0u8
+/// 轨道类别：入场补间（节点首次出现，`mask` 为 enter 覆盖位）。
+pub const TRANSITION_KIND_ENTER: u8 = 1u8
+/// 轨道类别：退场补间（幽灵节点，由 `motion.lx` 独立推进）。
+pub const TRANSITION_KIND_EXIT: u8 = 2u8
+
 /// 缓动曲线：`linear` / `ease-in` / `ease-out` / `ease-in-out`（缺省 `ease-out`）。
 pub copy enum TransitionEasing {
     Linear,
@@ -60,11 +69,44 @@ pub copy enum TransitionEasing {
     EaseInOut,
 }
 
-/// 解析后的过渡声明：可动画属性位图 + 时长（毫秒）+ 缓动。
-pub copy struct TransitionSpec {
+/// 解析后的过渡声明：可动画属性位图 + 时长（毫秒）+ 缓动 + 入场/退场覆盖样式。
+/// 含 `Style`（非 copy），复制时用 `dup()`。
+pub struct TransitionSpec {
     pub props: u32,
     pub duration_ms: f32,
     pub easing: TransitionEasing,
+    /// 入场覆盖属性位图（`enter` 中出现的属性，0 表示不播入场）。
+    pub enter_mask: u32,
+    /// 入场起始样式字段（仅 `enter_mask` 选中的字段有效）。
+    pub enter_style: Style,
+    /// 退场覆盖属性位图（`exit` 中出现的属性，0 表示不播退场）。
+    pub exit_mask: u32,
+    /// 退场终态样式字段（仅 `exit_mask` 选中的字段有效）。
+    pub exit_style: Style,
+    /// 入场时长（毫秒；未单独指定时回落到 `duration_ms`）。
+    pub enter_duration_ms: f32,
+    /// 退场时长（毫秒；未单独指定时回落到 `duration_ms`）。
+    pub exit_duration_ms: f32,
+    /// 状态首帧是否也播放入场（缺省 false：首帧直接落终态）。
+    pub appear: bool,
+}
+
+impl TransitionSpec {
+    /// 复制一份声明（含两份样式覆盖）。
+    fn dup(&self): TransitionSpec {
+        return TransitionSpec {
+            props: self.props,
+            duration_ms: self.duration_ms,
+            easing: self.easing,
+            enter_mask: self.enter_mask,
+            enter_style: self.enter_style.dup(),
+            exit_mask: self.exit_mask,
+            exit_style: self.exit_style.dup(),
+            enter_duration_ms: self.enter_duration_ms,
+            exit_duration_ms: self.exit_duration_ms,
+            appear: self.appear,
+        }
+    }
 }
 
 /// 解析时长文本：纯数字或带 `ms` / `s` 后缀（如 `"180"`、`"180ms"`、`"0.18s"`）。
@@ -205,39 +247,294 @@ fn transition_prop_bit(name: str): u32 {
     return 0u32
 }
 
-/// 解析 `<transition>` 标签的三个参数：`prop`（逗号/空白分隔白名单，`all` 全部，
-/// `none`/空/全未知名返回 `None`）、`duration`（缺省 180ms）、`easing`（缺省 ease-out）。
-pub fn transition_parse(props: str, duration: str, easing: str): TransitionSpec? {
-    let p = props.trim().to_lower()
-    if p.len() == 0 || p == "none" {
-        return None
+/// 十六进制半字节转整数，非法返回 -1。
+fn transition_hex_nibble(c: u8): i32 {
+    if c >= 48u8 && c <= 57u8 {
+        return (c - 48u8) as i32
     }
-    let toks = p.split_whitespace()
+    if c >= 65u8 && c <= 70u8 {
+        return (c - 55u8) as i32
+    }
+    if c >= 97u8 && c <= 102u8 {
+        return (c - 87u8) as i32
+    }
+    return -1i32
+}
+
+fn transition_hex_byte(a: u8, b: u8): i32 {
+    let hi = transition_hex_nibble(a)
+    let lo = transition_hex_nibble(b)
+    if hi < 0 || lo < 0 {
+        return -1i32
+    }
+    return hi * 16 + lo
+}
+
+/// 解析 `enter`/`exit` 里的颜色值：`#RGB`、`#RRGGBB` 或 `#RRGGBBAA`（`#` 可省）。
+fn transition_edge_color_parse(raw: str): Color? {
+    let t = raw.trim().to_lower()
+    let mut hex = t
+    match t.strip_prefix("#") {
+        Some(v) => {
+            hex = v
+        }
+        None => {}
+    }
+    let n = hex.len()
+    if n == 3usize {
+        let r = transition_hex_nibble(hex[0])
+        let g = transition_hex_nibble(hex[1])
+        let b = transition_hex_nibble(hex[2])
+        if r < 0 || g < 0 || b < 0 {
+            return None
+        }
+        return Some(Color::from_u8((r * 17) as u8, (g * 17) as u8, (b * 17) as u8, 255u8))
+    }
+    if n == 6usize {
+        let r = transition_hex_byte(hex[0], hex[1])
+        let g = transition_hex_byte(hex[2], hex[3])
+        let b = transition_hex_byte(hex[4], hex[5])
+        if r < 0 || g < 0 || b < 0 {
+            return None
+        }
+        return Some(Color::from_u8(r as u8, g as u8, b as u8, 255u8))
+    }
+    if n == 8usize {
+        let r = transition_hex_byte(hex[0], hex[1])
+        let g = transition_hex_byte(hex[2], hex[3])
+        let b = transition_hex_byte(hex[4], hex[5])
+        let a = transition_hex_byte(hex[6], hex[7])
+        if r < 0 || g < 0 || b < 0 || a < 0 {
+            return None
+        }
+        return Some(Color::from_u8(r as u8, g as u8, b as u8, a as u8))
+    }
+    return None
+}
+
+/// 解析单边（`enter` 或 `exit`）覆盖文本：空白/逗号分隔的 `属性=值`，属性名复用可动画
+/// 属性白名单（数值），`bg`/`background` 接受 `#RGB`/`#RRGGBB`/`#RRGGBBAA`；
+/// `p`/`padding` 作用于四边，`rounded`/`radius` 作用于四角。返回（位图, 覆盖样式）。
+pub fn transition_edge_parse(raw: str): (u32, Style) {
     let mut mask = 0u32
+    let mut st = Style::default()
+    let s = raw.trim().to_lower()
+    if s.len() == 0 {
+        return (mask, st)
+    }
+    let toks = s.split_whitespace()
     let mut i: usize = 0
     while i < toks.len() {
-        let parts = toks[i].split_terminator(",")
+        let chunks = toks[i].split_terminator(",")
         let mut j: usize = 0
-        while j < parts.len() {
-            let name = parts[j].trim()
-            if name.len() > 0 {
-                mask = mask | transition_prop_bit(name)
+        while j < chunks.len() {
+            let chunk = chunks[j].trim()
+            if chunk.len() > 0 {
+                match chunk.split_once("=") {
+                    Some(pair) => {
+                        let name = pair.0.trim()
+                        let val = pair.1.trim()
+                        if name == "bg" || name == "background" {
+                            match transition_edge_color_parse(val) {
+                                Some(c) => {
+                                    st.background = Some(c)
+                                    mask = mask | TRANSITION_PROP_BG
+                                }
+                                None => {}
+                            }
+                        } else {
+                            match val.to_f32() {
+                                Some(v) => {
+                                    if name == "width" {
+                                        st.width = Sizing::Fixed(v)
+                                        mask = mask | TRANSITION_PROP_WIDTH
+                                    } else if name == "height" {
+                                        st.height = Sizing::Fixed(v)
+                                        mask = mask | TRANSITION_PROP_HEIGHT
+                                    } else if name == "p" || name == "padding" {
+                                        st.padding = Edges { left: v, right: v, top: v, bottom: v }
+                                        mask = mask | TRANSITION_PROP_PADDING
+                                    } else if name == "pl" || name == "padding_left" {
+                                        st.padding = Edges { left: v, right: st.padding.right, top: st.padding.top, bottom: st.padding.bottom }
+                                        mask = mask | TRANSITION_PROP_PADDING_LEFT
+                                    } else if name == "pr" || name == "padding_right" {
+                                        st.padding = Edges { left: st.padding.left, right: v, top: st.padding.top, bottom: st.padding.bottom }
+                                        mask = mask | TRANSITION_PROP_PADDING_RIGHT
+                                    } else if name == "gap" {
+                                        st.gap = v
+                                        mask = mask | TRANSITION_PROP_GAP
+                                    } else if name == "left" {
+                                        st.inset.left = Some(v)
+                                        mask = mask | TRANSITION_PROP_LEFT
+                                    } else if name == "top" {
+                                        st.inset.top = Some(v)
+                                        mask = mask | TRANSITION_PROP_TOP
+                                    } else if name == "right" {
+                                        st.inset.right = Some(v)
+                                        mask = mask | TRANSITION_PROP_RIGHT
+                                    } else if name == "offset_x" {
+                                        st.offset = (v, st.offset.1)
+                                        mask = mask | TRANSITION_PROP_OFFSET_X
+                                    } else if name == "offset_y" {
+                                        st.offset = (st.offset.0, v)
+                                        mask = mask | TRANSITION_PROP_OFFSET_Y
+                                    } else if name == "rounded" || name == "radius" {
+                                        st.radius = Corners { top_left: v, top_right: v, bottom_right: v, bottom_left: v }
+                                        mask = mask | TRANSITION_PROP_ROUNDED
+                                    } else if name == "opacity" {
+                                        st.opacity = v
+                                        mask = mask | TRANSITION_PROP_OPACITY
+                                    } else if name == "scale" {
+                                        st.scale = v
+                                        mask = mask | TRANSITION_PROP_SCALE
+                                    } else if name == "translate_x" {
+                                        st.translate_x = v
+                                        mask = mask | TRANSITION_PROP_TRANSLATE_X
+                                    } else if name == "translate_y" {
+                                        st.translate_y = v
+                                        mask = mask | TRANSITION_PROP_TRANSLATE_Y
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
             }
             j = j + 1
         }
         i = i + 1
     }
-    if mask == 0u32 {
+    return (mask, st)
+}
+
+fn transition_opt_f32_copy(o: &f32?): f32? {
+    return match o {
+        Some(v) => Some(v),
+        None => None,
+    }
+}
+
+fn transition_opt_color_copy(o: &Color?): Color? {
+    return match o {
+        Some(v) => Some(v),
+        None => None,
+    }
+}
+
+/// 把单边覆盖样式按 `mask` 叠加到 `base` 上（未选中的字段保持 `base`）。
+pub fn transition_edge_apply(base: &Style, edge: &Style, mask: u32): Style {
+    let mut s = base.dup()
+    if mask & TRANSITION_PROP_WIDTH != 0u32 {
+        s.width = edge.width.dup()
+    }
+    if mask & TRANSITION_PROP_HEIGHT != 0u32 {
+        s.height = edge.height.dup()
+    }
+    if mask & TRANSITION_PROP_PADDING != 0u32 {
+        s.padding = edge.padding
+    }
+    if mask & TRANSITION_PROP_PADDING_LEFT != 0u32 {
+        s.padding = Edges { left: edge.padding.left, right: s.padding.right, top: s.padding.top, bottom: s.padding.bottom }
+    }
+    if mask & TRANSITION_PROP_PADDING_RIGHT != 0u32 {
+        s.padding = Edges { left: s.padding.left, right: edge.padding.right, top: s.padding.top, bottom: s.padding.bottom }
+    }
+    if mask & TRANSITION_PROP_GAP != 0u32 {
+        s.gap = edge.gap
+    }
+    if mask & TRANSITION_PROP_LEFT != 0u32 {
+        s.inset.left = transition_opt_f32_copy(&edge.inset.left)
+    }
+    if mask & TRANSITION_PROP_TOP != 0u32 {
+        s.inset.top = transition_opt_f32_copy(&edge.inset.top)
+    }
+    if mask & TRANSITION_PROP_RIGHT != 0u32 {
+        s.inset.right = transition_opt_f32_copy(&edge.inset.right)
+    }
+    if mask & TRANSITION_PROP_OFFSET_X != 0u32 {
+        s.offset = (edge.offset.0, s.offset.1)
+    }
+    if mask & TRANSITION_PROP_OFFSET_Y != 0u32 {
+        s.offset = (s.offset.0, edge.offset.1)
+    }
+    if mask & TRANSITION_PROP_ROUNDED != 0u32 {
+        s.radius = edge.radius
+    }
+    if mask & TRANSITION_PROP_OPACITY != 0u32 {
+        s.opacity = edge.opacity
+    }
+    if mask & TRANSITION_PROP_BG != 0u32 {
+        s.background = transition_opt_color_copy(&edge.background)
+    }
+    if mask & TRANSITION_PROP_SCALE != 0u32 {
+        s.scale = edge.scale
+    }
+    if mask & TRANSITION_PROP_TRANSLATE_X != 0u32 {
+        s.translate_x = edge.translate_x
+    }
+    if mask & TRANSITION_PROP_TRANSLATE_Y != 0u32 {
+        s.translate_y = edge.translate_y
+    }
+    return s
+}
+
+/// 解析 `<transition>` 标签的全部参数：`prop`（逗号/空白分隔白名单，`all` 全部，
+/// `none`/空/全未知名视为无属性过渡）、`duration`（缺省 180ms）、`easing`（缺省 ease-out）、
+/// `enter`/`exit`（单边覆盖 `属性=值`）、`enter_duration`/`exit_duration`（缺省回落 `duration`）、
+/// `appear`（首帧是否播入场）。三者（prop/enter/exit）全空时返回 `None`。
+pub fn transition_parse(props: str, duration: str, easing: str, enter: str, exit: str, enter_duration: str, exit_duration: str, appear: bool): TransitionSpec? {
+    let p = props.trim().to_lower()
+    let mut mask = 0u32
+    if p.len() > 0 && p != "none" {
+        let toks = p.split_whitespace()
+        let mut i: usize = 0
+        while i < toks.len() {
+            let parts = toks[i].split_terminator(",")
+            let mut j: usize = 0
+            while j < parts.len() {
+                let name = parts[j].trim()
+                if name.len() > 0 {
+                    mask = mask | transition_prop_bit(name)
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+    }
+    let edge_enter = transition_edge_parse(enter)
+    let edge_exit = transition_edge_parse(exit)
+    let enter_mask = edge_enter.0
+    let enter_style = edge_enter.1
+    let exit_mask = edge_exit.0
+    let exit_style = edge_exit.1
+    if mask == 0u32 && enter_mask == 0u32 && exit_mask == 0u32 {
         return None
     }
     let dur = match transition_duration_parse(duration) {
         Some(v) => v,
         None => TRANSITION_DEFAULT_MS,
     }
+    let enter_dur = match transition_duration_parse(enter_duration) {
+        Some(v) => v,
+        None => dur,
+    }
+    let exit_dur = match transition_duration_parse(exit_duration) {
+        Some(v) => v,
+        None => dur,
+    }
     return Some(TransitionSpec {
         props: mask,
         duration_ms: dur,
         easing: transition_easing_parse(easing),
+        enter_mask: enter_mask,
+        enter_style: enter_style,
+        exit_mask: exit_mask,
+        exit_style: exit_style,
+        enter_duration_ms: enter_dur,
+        exit_duration_ms: exit_dur,
+        appear: appear,
     })
 }
 
@@ -510,7 +807,7 @@ pub fn transition_blend_style(from: &Style, to: &Style, target: &Style, t: f32, 
 // ---- 跨帧状态 ----
 
 /// 单个节点的过渡轨道：起点/目标样式快照、进度与声明参数，以及本帧是否仍出现
-/// （`last_seen` 等于当前帧号；未出现则被清理）。
+/// （`last_seen` 等于当前帧号；未出现则被清理）。退场幽灵轨道由 `motion.lx` 推进。
 pub struct TransitionTrack {
     pub id: u64,
     pub from: Style,
@@ -520,6 +817,10 @@ pub struct TransitionTrack {
     pub easing: TransitionEasing,
     pub props: u32,
     pub last_seen: i64,
+    /// 轨道类别：`TRANSITION_KIND_PROP` / `TRANSITION_KIND_ENTER` / `TRANSITION_KIND_EXIT`。
+    pub kind: u8,
+    /// 当前补间实际插值的属性位图（入场为 enter 位图，退场为 exit 位图，普通为 props）。
+    pub mask: u32,
 }
 
 /// 跨帧过渡状态：由宿主持有并在每帧布局前传给 `motion.lx::apply_transitions`；
